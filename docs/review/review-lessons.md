@@ -4038,3 +4038,14 @@ Entry format:
 - rule-gap (candidate, dim 9, Swift): *an optimistic mark set on press is taken back on every outcome that did not store it: a throw and a `false` ("wrote nothing") alike. A helper whose `landed` is true for a write that changed no row is the tell.*
 - rule-gap (candidate, dim 7): *a test of an in-flight guard blocks only the first call, so a broken guard fails an assertion and does not hang or recurse.*
 - outcome: TBD
+
+## 2026-12-27 — wt/session-10-7 (#3700, d81f7868de: computer-use dialogs that Claude Code draws itself show as Needs approval; PreToolUse opens a `permission_requests` row with `terminal_call_id`, `approval` follows after 3 s, lines are held, only the terminal answers; 49 files +1695/−105; panel: prosecutor + codex + a general reviewer for the pr-review-toolkit trio + style-guardian; judge verified by reading, no runs) — verdict: changes-needed
+
+- contested: `inputAnswersDialog` reads only `.needsApproval` (4 lanes, codex major). Held as minor, and the proposed swap to `promptUp` refused for the draft model and the host hint: the row is pending for up to 3 s with no dialog on screen, so the owner's typing would go uncounted and a later line could be submitted with it. A false draft only holds a line. The swap is right for the Return checks. [6]
+- contested: the card is never read when the dialog opens over a stored `approval`. Upheld as major. PROJ-21's own accepted limit (approval stays while an allowed tool runs) makes the starting state ordinary. Moving `agent_state_at` to force the read is the wrong fix, since a Stop stamped earlier would then lose the time order; the read key needs the id of the dialog to show. [6]
+- false-positive: hub expiry leaves `approval` (same for ordinary rows; holding is the safe side). Interrupted subagent call clears a parallel ordinary prompt (PROJ-21 lists that as an accepted, fail-safe limit). Stream Deck guide line called wrong: its next sentence names the computer-use case. [6]
+- miss: no lane compared the diff with PROJ-11's sentences "a subagent's `PreToolUse` writes nothing" and "an interrupted subagent tool records nothing", both now false and absent from the owner's ask. [8]
+- weak-dimension: 7. The 3 s card delay was tested by calling `pendingPermission` twice; nothing tested what makes the pane call it the second time.
+- rule-gap (candidate, dim 6): *a read filtered by age (`created_at <= now - delay`) needs a trigger that fires when the age is reached; a view key made only of stored values never changes at that moment.*
+- rule-gap (candidate, dim 8): *an ask for a contract amendment is checked by grepping the contract for each event the diff now lets write ("writes nothing", "records nothing", "never"), not by listing the new behaviours.*
+- outcome: TBD

@@ -318,12 +318,13 @@ test('a failed read of the week limit throws', async () => {
 
 // Agents that wait for a permission, read by the plugin's own queries. `host` stands for the session host: every session given is live.
 const ASKED_AT = '2030-01-01T12:00:00.500Z';
-function agents(t, sessions, requests) {
+// `old`: a database from before permission_requests.terminal_call_id.
+function agents(t, sessions, requests, old = false) {
   const db = new DatabaseSync(':memory:'), { run, calls } = commands(t, { asks: [row([QUESTION])] });
   t.after(() => db.close());
-  db.exec(`CREATE TABLE permission_requests (id INTEGER PRIMARY KEY, terminal_session_id INTEGER, tool_name TEXT, summary TEXT, summary_clipped INTEGER, status TEXT, created_at TEXT)`);
-  const put = db.prepare('INSERT INTO permission_requests VALUES (?, ?, ?, ?, ?, ?, ?)');
-  for (const r of requests) put.run(r.id, r.session ?? 4, r.tool ?? 'Bash', r.summary ?? ' ls  -la\n', r.clipped ?? 0, r.status ?? 'pending', r.at ?? ASKED_AT);
+  db.exec(`CREATE TABLE permission_requests (id INTEGER PRIMARY KEY, terminal_session_id INTEGER, tool_name TEXT, summary TEXT, summary_clipped INTEGER, status TEXT, created_at TEXT${old ? '' : ", terminal_call_id TEXT NOT NULL DEFAULT ''"})`);
+  const put = db.prepare(`INSERT INTO permission_requests VALUES (?, ?, ?, ?, ?, ?, ?${old ? '' : ', ?'})`);
+  for (const r of requests) put.run(r.id, r.session ?? 4, r.tool ?? 'Bash', r.summary ?? ' ls  -la\n', r.clipped ?? 0, r.status ?? 'pending', r.at ?? ASKED_AT, ...(old ? [] : [r.call ?? '']));
   const queries = [], rows = sessions.map((s) => ({ bench: 3, title: 'Mail drafts', st: 'approval', at: ASKED_AT, seen: ASKED_AT, ...s }));
   const fake = async (cmd, args) => {
     const q = args.at(-1);
@@ -367,13 +368,35 @@ const NEWEST = [
   ['an older pending one under a newer allowed one', [{ id: 5 }, { id: 6, status: 'allowed' }], null],
   ['shortened, of another tool', [{ id: 5, clipped: 1, tool: 'WebFetch', summary: 'https://example.com' }], WITH(5, { clipped: true, tool: 'WebFetch', summary: 'https://example.com' })]
 ];
-for (const [what, requests, want] of NEWEST) {
-  test(`the newest request: ${what}`, async (t) => {
-    const got = await data.snapshot([], agents(t, [{ id: 4 }], requests).run);
+for (const [what, requests, want] of NEWEST) for (const old of [false, true]) {
+  test(`the newest request${old ? ', before terminal_call_id' : ''}: ${what}`, async (t) => {
+    const got = await data.snapshot([], agents(t, [{ id: 4 }], requests, old).run);
     assert.deepEqual(hands(got), want ? [want] : []);
     assert.deepEqual(got.answered, new Set(want ? [] : [4]));
     assert.deepEqual([got.requests, got.requestError], [new Map(), '']);
     assert.deepEqual(got.sessions.map((s) => [s.id, s.name]), [[4, 'approval']], "the session's own key stays orange");
+  });
+}
+
+// #3700: a computer-use dialog, which only the terminal answers.
+const DIALOG = (extra) => ({ id: 6, call: 'toolu_D', tool: 'mcp__computer-use__request_access', at: BEFORE, ...extra });
+for (const [what, requests, want] of [
+  ['alone', [DIALOG()], BARE],
+  ['over an older ordinary prompt', [{ id: 5 }, DIALOG()], WITH(5)],
+  ['under a newer ordinary prompt', [DIALOG(), { id: 7 }], WITH(7)],
+  ['still open when the ordinary prompt was allowed', [{ id: 5, status: 'allowed' }, DIALOG()], BARE],
+  ['still open when the ordinary prompt was denied', [DIALOG(), { id: 7, status: 'denied', at: AFTER }], BARE],
+  ['too young to show, the ordinary prompt allowed', [{ id: 5, status: 'allowed' }, DIALOG({ at: AFTER })], null],
+  ['over, the ordinary prompt allowed', [{ id: 5, status: 'allowed' }, DIALOG({ status: 'answered_on_mac' })], null],
+  ["another session's", [{ id: 5, status: 'allowed' }, DIALOG({ session: 9 })], null]
+]) {
+  test(`a terminal dialog: ${what}`, async (t) => {
+    const { run, queries } = agents(t, [{ id: 4 }], requests);
+    t.mock.timers.enable({ apis: ['Date'], now: Date.parse(BEFORE) + 3000 });
+    const got = await data.snapshot([], run);
+    assert.deepEqual(hands(got), want ? [want] : []);
+    assert.deepEqual(got.answered, new Set(want ? [] : [4]));
+    assert.deepEqual([got.requestError, queries.length], ['', 1]);
   });
 }
 
