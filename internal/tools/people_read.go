@@ -106,6 +106,7 @@ func NewListPeople() *Tool {
 		InputSchema: mustSchema[listPeopleArgs]("list_people"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawProcessed,
 		Execute: func(_ context.Context, d *db.DB, call Call) (any, error) {
 			var a listPeopleArgs
 			if err := json.Unmarshal(call.Args, &a); err != nil {
@@ -134,6 +135,7 @@ func NewGetPerson() *Tool {
 		InputSchema: mustSchema[getPersonArgs]("get_person"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawProcessed,
 		Execute: func(_ context.Context, d *db.DB, call Call) (any, error) {
 			var a getPersonArgs
 			if err := json.Unmarshal(call.Args, &a); err != nil {
@@ -262,6 +264,8 @@ func NewListTracks() *Tool {
 		InputSchema: mustSchema[listTracksArgs]("list_tracks"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawFilter,
+		RawSources:  AllLocalSources(), // a watch instruction can quote any
 		Execute: func(_ context.Context, d *db.DB, call Call) (any, error) {
 			var a listTracksArgs
 			if err := json.Unmarshal(call.Args, &a); err != nil {
@@ -280,6 +284,9 @@ func NewListTracks() *Tool {
 			if tracks == nil {
 				tracks = []db.Track{}
 			}
+			for i := range tracks {
+				hideTrack(call, &tracks[i])
+			}
 			return tracks, nil
 		},
 	}
@@ -293,6 +300,8 @@ func NewGetTrack() *Tool {
 		InputSchema: mustSchema[getTrackArgs]("get_track"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawFilter,
+		RawSources:  AllLocalSources(), // a watch instruction can quote any
 		Execute: func(_ context.Context, d *db.DB, call Call) (any, error) {
 			var a getTrackArgs
 			if err := json.Unmarshal(call.Args, &a); err != nil {
@@ -305,6 +314,7 @@ func NewGetTrack() *Tool {
 				}
 				return nil, fmt.Errorf("getting track: %w", err)
 			}
+			hideTrack(call, track)
 			return track, nil
 		},
 	}
@@ -318,6 +328,7 @@ func NewListUpcomingEvents() *Tool {
 		InputSchema: mustSchema[listUpcomingEventsArgs]("list_upcoming_events"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawProcessed,
 		Execute: func(_ context.Context, d *db.DB, call Call) (any, error) {
 			var a listUpcomingEventsArgs
 			if err := json.Unmarshal(call.Args, &a); err != nil {

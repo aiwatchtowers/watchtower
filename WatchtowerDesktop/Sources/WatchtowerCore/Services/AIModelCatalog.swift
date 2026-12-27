@@ -214,6 +214,16 @@ package final class AIModelCatalog {
         provider(id)?.kind == "cli"
     }
 
+    /// Whether an answer stored under provider id may come from a local model,
+    /// so may quote what the owner keeps on this Mac. Anything but a known CLI
+    /// provider counts, an unknown id and a catalog not read yet included. An
+    /// answer with no provider ran on the default one and does not count, as
+    /// in Go's `NotLocalChatReply`.
+    package func mayBeLocalAnswer(_ id: String?) -> Bool {
+        guard let id, !id.isEmpty else { return false }
+        return !isKnownCLI(id)
+    }
+
     /// The providers whose chats get tools (`isKnownCLI`), as a sentence
     /// names them: "Claude, Codex, OpenCode or GitHub Copilot". A neutral phrase before
     /// the catalog is read.

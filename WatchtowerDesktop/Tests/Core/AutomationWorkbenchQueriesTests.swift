@@ -28,7 +28,8 @@ final class AutomationWorkbenchQueriesTests: XCTestCase {
             let run = try TestDatabase.insertAutomationRun(db, automationID: a, status: "waiting", waitingReason: "app")
             let wanted = try TestDatabase.insertAutomationStep(
                 db, runID: run, seq: 1, kind: "session",
-                argsJSON: args(prompt: "-Review PR 7", agent: "codex", title: "⚙ Nightly · run #\(run)"), status: "waiting"
+                argsJSON: args(prompt: "-Review PR 7", agent: "codex", title: "⚙ Nightly · run #\(run)"),
+                resultSummary: #"{"raw_reads":[]}"#, status: "waiting"
             )
             // Attached already.
             let other = try TestDatabase.insertAutomationRun(db, automationID: a, status: "waiting", waitingReason: "app")
@@ -81,6 +82,30 @@ final class AutomationWorkbenchQueriesTests: XCTestCase {
         XCTAssertEqual(unreadable, broken)
         XCTAssertEqual(requests.map(\.title), ["⚙ review · run #\(run)"])
         XCTAssertEqual(requests.map(\.automationName), ["review"])
+    }
+
+    /// What the run read, in the shape Go's `sessionRawReads` writes. A summary
+    /// that does not say counts as every source.
+    func testPendingRequestCarriesTheRunsReads() throws {
+        for (summary, sources) in [
+            ("", LocalOnlySettings.Source.allCases), // a step from before the reads were stored
+            (#"{"raw_reads":[]}"#, []),
+            (#"{"raw_reads":[{"source":"email","by":"list_emails"}]}"#, [.email]),
+            (#"{"raw_reads":[{"source":"new","by":"list_new"}]}"#, LocalOnlySettings.Source.allCases),
+            (#"{"other":1}"#, LocalOnlySettings.Source.allCases),
+            ("cut", LocalOnlySettings.Source.allCases)
+        ] as [(String, [LocalOnlySettings.Source])] {
+            let queue = try TestDatabase.create()
+            try queue.write { db in
+                let p = try TestDatabase.insertWorkbench(db)
+                let a = try TestDatabase.insertAutomation(db, workbenchID: p)
+                let run = try TestDatabase.insertAutomationRun(db, automationID: a, status: "waiting", waitingReason: "app")
+                try TestDatabase.insertAutomationStep(db, runID: run, seq: 1, kind: "session", argsJSON: args(),
+                                                      resultSummary: summary, status: "waiting")
+            }
+            let (requests, _) = try queue.read { try AutomationQueries.fetchPendingSessionRequests($0) }
+            XCTAssertEqual(requests.first?.reads.map(\.source), sources, summary)
+        }
     }
 
     func testUnattachedSessionForRun() throws {

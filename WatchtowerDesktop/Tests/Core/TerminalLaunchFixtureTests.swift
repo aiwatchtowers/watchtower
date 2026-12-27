@@ -55,11 +55,14 @@ final class TerminalLaunchFixtureTests: XCTestCase {
         let codex: Codex?
         let setup: String
         let automationRunID: Int64
+        /// The config file of the starter; nil = none is set.
+        var configFile: String?
         var want: Want?
 
         enum CodingKeys: String, CodingKey {
             case name, shell, folder, row, mode, codex, setup, want
             case automationRunID = "automation_run_id"
+            case configFile = "config_file"
         }
     }
 
@@ -74,6 +77,7 @@ final class TerminalLaunchFixtureTests: XCTestCase {
     private static let flagArgs = Codex(binary: "/opt/o'code/bin/opencode", pathPrepend: "/opt/o'code/bin",
                                         args: ["--standalone"], sessionFlag: "-s", promptFlag: "-p")
     private static let setup = "npm ci && echo 'ready'"
+    private static let configFile = "/data/it's my \"own\"/config.yaml"
 
     private static func input(
         _ name: String,
@@ -82,10 +86,11 @@ final class TerminalLaunchFixtureTests: XCTestCase {
         mode: Mode,
         codex: Codex? = nil,
         setup: String = "",
-        automationRunID: Int64 = 0
+        automationRunID: Int64 = 0,
+        configFile: String? = nil
     ) -> Case {
         Case(name: name, shell: shell, folder: "/work/acme", row: row, mode: mode, codex: codex,
-             setup: setup, automationRunID: automationRunID, want: nil)
+             setup: setup, automationRunID: automationRunID, configFile: configFile, want: nil)
     }
 
     private static func claude(_ prompt: String? = nil) -> Mode {
@@ -136,11 +141,19 @@ final class TerminalLaunchFixtureTests: XCTestCase {
         input("automation run on a resume", mode: resumeClaude, automationRunID: 41),
         input("automation run on a codex start with setup", mode: codex(), codex: codexArgs, setup: setup,
               automationRunID: 41),
+        input("config file on a new claude", mode: claude(), configFile: configFile),
+        input("config file on a new claude with a prompt and setup", mode: claude("hello"), setup: setup, configFile: configFile),
+        input("config file on a resume", mode: resumeClaude, configFile: configFile),
+        input("config file on a codex start with setup", mode: codex("go"), codex: codexArgs, setup: setup, configFile: configFile),
+        input("config file never on a shell", mode: shell, configFile: configFile),
+        input("config file needs codex launch args", mode: codex(), configFile: configFile),
         input("opencode new, no prompt", mode: flagged(), codex: flagArgs),
         input("opencode new, prompt starting with a dash", mode: flagged("-s 'x'"), codex: flagArgs, setup: setup),
         input("opencode new, prompt ending in an @word", mode: flagged("say hello @notes.txt"), codex: flagArgs),
         input("opencode resume", mode: flagged(resume: true), codex: flagArgs),
-        input("opencode new without launch args", mode: flagged("go"))
+        input("opencode new without launch args", mode: flagged("go")),
+        input("config file on an opencode start with setup", mode: flagged("go"), codex: flagArgs, setup: setup, configFile: configFile),
+        input("config file on an opencode resume", mode: flagged(resume: true), codex: flagArgs, configFile: configFile)
     ]
 
     static func make(_ c: Case) throws -> Want {
@@ -156,7 +169,7 @@ final class TerminalLaunchFixtureTests: XCTestCase {
                 prompt: c.mode.prompt
             )
         }
-        let launch = TerminalLaunch.make(
+        let made = TerminalLaunch.make(
             shell: c.shell.isEmpty ? nil : c.shell,
             folder: c.folder,
             mode: mode,
@@ -168,6 +181,7 @@ final class TerminalLaunchFixtureTests: XCTestCase {
             setup: c.setup.isEmpty ? nil : c.setup,
             automationRunID: c.automationRunID == 0 ? nil : c.automationRunID
         )
+        let launch = made.withConfigFile(c.configFile ?? "")
         return Want(executable: launch.executable, args: launch.args, dir: launch.currentDirectory,
                     env: launch.environment, row: launch.rowID ?? 0)
     }

@@ -11,6 +11,7 @@ import (
 	"watchtower/internal/automations/watch"
 	"watchtower/internal/customtracks"
 	"watchtower/internal/db"
+	"watchtower/internal/digest"
 )
 
 // SkippedNoOwner is why a watch recipe did not run when no owner identity is connected: its track
@@ -111,7 +112,7 @@ func trackScan(ctx context.Context, d *db.DB, s WatchScanner, owner func() (db.O
 	// The pipeline reports no cost: the meter prices the tokens (usageOf).
 	usage := usageOf(in1-in0, out1-out0, 0, 0)
 	if err != nil {
-		if sync {
+		if sync && !digest.ProviderDeferred(err) { // a scan that waits for the model is no failure of the track
 			s.RecordFailure(t.ID, now, err)
 		}
 		return automations.PrimitiveResult{Usage: usage}, err

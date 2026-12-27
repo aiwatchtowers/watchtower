@@ -73,8 +73,9 @@ enum IdeaChatSurface {
     /// The `=== IDEA ===` block: kind/status/title/essence, plus a
     /// `=== MENTIONS ===` chronology (assistant chat mentions left out,
     /// `IdeaMention.isAgentVisible`). Also carried with the message on
-    /// resumed sessions.
-    static func ideaContextBlock(_ idea: Idea, mentions: [IdeaMention]) -> String {
+    /// resumed sessions. A quote of a source kept on this Mac is left out:
+    /// who said it, when and the ref stay.
+    static func ideaContextBlock(_ idea: Idea, mentions: [IdeaMention], localOnly: LocalOnlySettings = .current()) -> String {
         var b = """
         === IDEA ===
         Kind: \(idea.kindRaw)  Status: \(idea.statusRaw)
@@ -86,10 +87,16 @@ enum IdeaChatSurface {
         if mentions.isEmpty {
             b += "\n(none recorded)"
         }
+        var hidden: [LocalOnlySettings.Source] = []
         for mention in mentions {
             let author = mention.author.isEmpty ? mention.sourceKind.rawValue : mention.author
-            b += "\n- [\(author) at \(mention.saidAt)] \(mention.quote) (ref: \(mention.ref))"
+            b += "\n- [\(author) at \(mention.saidAt)]"
+            let hiding = localOnly.hiding(mention.rawOrigin)
+            if hiding.isEmpty { b += " \(mention.quote)" }
+            hidden += hiding
+            b += " (ref: \(mention.ref))"
         }
+        if !hidden.isEmpty { b += "\n" + LocalOnlySettings.notice(hidden) }
         return b
     }
 
@@ -98,8 +105,11 @@ enum IdeaChatSurface {
         mentions: [IdeaMention],
         dbPool: DatabasePool,
         skillsDir: String? = SkillsCatalog.defaultDir(),
-        hasToolMode: Bool = false
+        hasToolMode: Bool = false,
+        localOnly: LocalOnlySettings = .current()
     ) -> String {
+        let messagesTool = localOnly.covers(.slack)
+            ? "" : "\n- list_messages — search/list the user's Slack messages by person, channel, and/or keyword."
         let brief = (try? dbPool.read { db in try SecretaryProfileQueries.fetch(db) }) ?? ""
         let style = (try? dbPool.read { db in try SecretaryProfileQueries.fetchStyle(db).text }) ?? ""
         let styleBlock = style.isEmpty ? "" : "\n\n=== OWNER'S COMMUNICATION STYLE ===\n\(style)"
@@ -116,7 +126,7 @@ enum IdeaChatSurface {
         (an idea, decision, or note). Help them think it through — clarify the reasoning, surface risks, \
         or expand on it as asked.
 
-        \(ideaContextBlock(idea, mentions: mentions))
+        \(ideaContextBlock(idea, mentions: mentions, localOnly: localOnly))
 
         === WHO THE OWNER IS ===
         \(brief.isEmpty ? "(no brief provided)" : brief)\(styleBlock)
@@ -127,8 +137,7 @@ enum IdeaChatSurface {
         - list_ideas / get_idea — the ideas/decisions/notes registry, including every mention across sources.
         - search_knowledge / get_knowledge_document — relevance search across Slack, mail, Jira, Confluence, calendar, \
         transcripts, recaps, digests, decisions and ideas; open a hit in full by its ref. Pass 2-5 queries: \
-        key terms, synonyms, Russian and English variants, stems ending in * for Russian word forms.
-        - list_messages — search/list the user's Slack messages by person, channel, and/or keyword.
+        key terms, synonyms, Russian and English variants, stems ending in * for Russian word forms.\(messagesTool)
         - get_person / list_people — people cards; get_target / list_tracks / list_digests / list_jira_issues — work context.
         Never ask for a database path, never ask the user to authorize Slack, and never use claude.ai connectors \
         (the Slack connector or any other) — the data is already local and these tools are already connected. \

@@ -508,6 +508,21 @@ func TestChat04_EngineSessionArgvCarriesNoContent(t *testing.T) {
 	})
 }
 
+// A session reads the config file of the process the engine runs in: what is
+// kept on this Mac is judged by it.
+func TestChatengine_SessionGetsTheEnginesFlags(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := newRig(t, fakeOpts{})
+		g.cfg.Flags = []string{"--config", "/data/other.yaml"}
+		e := g.newEngine()
+		t.Cleanup(func() { _ = e.Close(context.Background()) })
+		_, err := e.Turn(context.Background(), turnReq(newConversation(t, g.d), "hello", ""))
+		require.NoError(t, err)
+		synctest.Wait()
+		assert.Equal(t, "/data/other.yaml", flagValue(g.f.all()[0].argv, "--config"))
+	})
+}
+
 // TestChatengine_SendAfterStopReplaysSavedText: a stopped turn keeps its
 // streamed text as `partial`; the next send starts after it with no
 // --resume (the history replays from the database).

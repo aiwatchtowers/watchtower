@@ -200,11 +200,13 @@ struct CustomTrackControlsSection: View {
                     }
                     .buttonStyle(.kitQuiet)
                     .controlSize(.small)
+                    // A bound track's editor is `WatchTrackSection`, which reads the recipe first.
+                    .disabled(track.automationID != nil)
                 }
             }
             VStack(alignment: .leading, spacing: Spacing.compact) {
                 Text("Watch instruction").font(.headline)
-                if state.editingInstruction {
+                if state.editingInstruction, track.automationID == nil {
                     editor
                 } else if !state.instruction.isEmpty {
                     Text(verbatim: state.instruction)
@@ -319,18 +321,19 @@ struct WatchTrackSection: View {
                 Spacer()
                 if watch.templateShaped, !state.editingInstruction {
                     Button {
-                        watch.instructionDraft = state.instruction
+                        watch.instructionDraft = watch.editableInstruction ?? ""
                         state.editingInstruction = true
                     } label: {
                         Label("Edit", systemImage: "pencil")
                     }
                     .buttonStyle(.kitQuiet)
                     .controlSize(.small)
+                    .disabled(watch.editableInstruction == nil)
                 }
             }
             VStack(alignment: .leading, spacing: Spacing.compact) {
                 Text("Watch instruction").font(.headline)
-                if state.editingInstruction, watch.templateShaped {
+                if state.editingInstruction, watch.editableInstruction != nil {
                     editor
                 } else if !state.instruction.isEmpty {
                     Text(verbatim: state.instruction)

@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
+	"watchtower/internal/config"
 	"watchtower/internal/db"
 )
 
@@ -103,6 +105,8 @@ func NewGetTaskContext() *Tool {
 		InputSchema: mustSchema[getTaskContextArgs]("get_task_context"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawFilter,
+		RawSources:  []string{config.LocalOnlySlack, config.LocalOnlyMeetings},
 		Execute: func(ctx context.Context, d *db.DB, call Call) (any, error) {
 			var args getTaskContextArgs
 			if err := json.Unmarshal(call.Args, &args); err != nil {
@@ -125,7 +129,7 @@ func NewGetTaskContext() *Tool {
 				if lin == nil {
 					return nil, fmt.Errorf("no issue with key %s", key)
 				}
-				return linearTaskContext(d, lin), nil
+				return linearTaskContext(d, lin, call), nil
 			}
 
 			out := taskContext{Issue: taskIssue{
@@ -139,8 +143,9 @@ func NewGetTaskContext() *Tool {
 			people.add(issue.ReporterDisplayName)
 
 			out.Comments, out.Notes = collectTaskComments(d, key, people, out.Notes)
-			out.Threads, out.Notes = collectTaskThreads(d, key, people, out.Notes)
+			out.Threads, out.Notes = collectTaskThreads(d, call, key, people, out.Notes)
 			out.Meetings, out.Notes = collectTaskMeetings(d, key, out.Notes)
+			hideMeetingSnippets(call, out.Meetings)
 			out.Decisions, out.Notes = collectTaskDecisions(d, "jira", []string{key}, out.Notes)
 			out.Confluence, out.Notes = collectTaskConfluence(ctx, d, key, out.Notes)
 			out.People = people.list()
@@ -166,18 +171,24 @@ func collectTaskComments(d *db.DB, key string, people *personSet, notes []string
 	return out, notes
 }
 
-func collectTaskThreads(d *db.DB, key string, people *personSet, notes []string) ([]taskThread, []string) {
+func collectTaskThreads(d *db.DB, call Call, key string, people *personSet, notes []string) ([]taskThread, []string) {
 	links, err := d.GetJiraSlackLinksByIssue(key)
 	if err != nil {
 		return nil, append(notes, "linked slack threads unavailable: "+err.Error())
 	}
-	return threadsFromLinks(d, links, people, notes)
+	return threadsFromLinks(d, call, links, people, notes)
 }
 
 // threadsFromLinks resolves each mention link to its Slack thread (deduped,
 // capped at taskContextMaxThreads) — the shared body of the Jira and Linear
 // dossiers' thread sections.
-func threadsFromLinks(d *db.DB, links []db.IssueSlackLink, people *personSet, notes []string) ([]taskThread, []string) {
+func threadsFromLinks(d *db.DB, call Call, links []db.IssueSlackLink, people *personSet, notes []string) ([]taskThread, []string) {
+	if call.Hides(config.LocalOnlySlack) {
+		if slices.ContainsFunc(links, func(l db.IssueSlackLink) bool { return l.ChannelID != "" && l.MessageTS != "" }) {
+			notes = append(notes, "linked Slack threads left out: "+KeptOnThisMac(config.LocalOnlySlack))
+		}
+		return nil, notes
+	}
 	var out []taskThread
 	seen := map[string]bool{}
 	for _, l := range links {

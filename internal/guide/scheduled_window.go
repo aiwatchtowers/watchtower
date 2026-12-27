@@ -66,13 +66,32 @@ func (p *Pipeline) runScheduledWindow(ctx context.Context) (int, error) {
 	if p.DeferredSchedule && digest.RoutingEnabled(p.generator, ctx) && !p.ForceRegenerate {
 		p.RunStartedAt = started
 	}
-	return p.RunForWindow(ctx, from, to)
+	n, err := p.RunForWindow(ctx, from, to)
+	// What is left of the window is in the waiting rows; kept open, it would
+	// stand in for the next day's.
+	if left, lerr := p.waitingPeople(false); lerr == nil && len(left) > 0 && left[0].from == from {
+		if derr := p.dropPendingWindow(ctx); derr != nil {
+			p.logger.Printf("people: %v", derr)
+		}
+	}
+	return n, err
 }
 
 // AcknowledgeWindow is called only after the daemon durably writes its success
 // stamp, or discards a window with no eligible input. A crash before
-// acknowledgement reopens the same covered window.
+// acknowledgement reopens the same covered window. Nobody waits any more then.
 func (p *Pipeline) AcknowledgeWindow(contexts ...context.Context) error {
+	left, err := p.waitingPeople(false)
+	if err != nil {
+		return err
+	}
+	for _, w := range left {
+		p.forgetWaiting(w)
+	}
+	return p.dropPendingWindow(contexts...)
+}
+
+func (p *Pipeline) dropPendingWindow(contexts ...context.Context) error {
 	if !p.DeferredSchedule || !digest.RoutingEnabled(p.generator, contexts...) || p.ForceRegenerate {
 		return nil
 	}

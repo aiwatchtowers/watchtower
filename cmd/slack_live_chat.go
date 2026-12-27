@@ -35,6 +35,17 @@ func newestSlackLive(rows []db.SlackLiveStatus, provider string) (db.SlackLiveSt
 	return db.SlackLiveStatus{}, false
 }
 
+// probedSlackLive is newestSlackLive without a local_only verdict: that one
+// tells about the setting, not the connector, so once Slack is unticked the
+// connector counts as never checked.
+func probedSlackLive(rows []db.SlackLiveStatus, provider string) (db.SlackLiveStatus, bool) {
+	r, ok := newestSlackLive(rows, provider)
+	if !ok || r.ErrorClass == slackLiveClassLocalOnly {
+		return db.SlackLiveStatus{}, false
+	}
+	return r, true
+}
+
 // claudeSlackLive: the claude.ai connector loads by itself, so a Claude chat
 // with connectors on may use it unless the owner switched Slack off or the
 // newest probe is a known failure; no row yet is allowed (the first call
@@ -43,18 +54,18 @@ func claudeSlackLive(rows []db.SlackLiveStatus, connectorsOn, slackDisabled bool
 	if !connectorsOn || slackDisabled {
 		return false
 	}
-	r, ok := newestSlackLive(rows, "claude")
+	r, ok := probedSlackLive(rows, "claude")
 	return !ok || r.Status == "ok"
 }
 
 // codexSlackConnector is the Slack app id a Codex chat may use, "" = apps
 // stay off: the owner is signed in with ChatGPT and the newest Codex probe
-// is ok with a known connector id.
-func codexSlackConnector(rows []db.SlackLiveStatus, codexHome string) string {
-	if !codex.ChatGPTLogin(codexHome) {
+// is ok with a known connector id. Off while Slack is kept on this Mac.
+func codexSlackConnector(cfg *config.Config, rows []db.SlackLiveStatus, codexHome string) string {
+	if cfg.AI.LocalOnly.Covers(config.LocalOnlySlack) || !codex.ChatGPTLogin(codexHome) {
 		return ""
 	}
-	r, ok := newestSlackLive(rows, "codex")
+	r, ok := probedSlackLive(rows, "codex")
 	if !ok || r.Status != "ok" {
 		return ""
 	}
@@ -81,14 +92,14 @@ type slackLiveChat struct {
 // claudeSlackLiveChat: the claude.ai connector, when claude.ai tools are on
 // for the chat (claudeSlackLive).
 func claudeSlackLiveChat(in slackLiveChatInput) slackLiveChat {
-	slackOff := chat.DisabledConnectorTokens(in.cfg.AI.ClaudeAI.DisabledConnectors)[slackconnector.ClaudeServer]
+	slackOff := chat.DisabledConnectorTokens(effectiveDisabledConnectors(in.cfg))[slackconnector.ClaudeServer]
 	return slackLiveChat{live: in.claudeAI.mode.On && claudeSlackLive(in.rows, in.claudeAI.mode.Connectors, slackOff)}
 }
 
 // codexSlackLiveChat: the Codex Slack app, read-only, when the newest probe
 // found it (codexSlackConnector); an overrides failure fails closed.
 func codexSlackLiveChat(in slackLiveChatInput) slackLiveChat {
-	id := codexSlackConnector(in.rows, codex.OwnerHome())
+	id := codexSlackConnector(in.cfg, in.rows, codex.OwnerHome())
 	if id == "" {
 		return slackLiveChat{}
 	}
@@ -215,7 +226,7 @@ func (w *slackLiveWatcher) maybeProbe(provider string) {
 		log.Printf("slack live: reading the status before a %s probe: %v", provider, err)
 		return
 	}
-	if r, ok := newestSlackLive(rows, provider); ok && w.now().Sub(r.CheckedAt) < slackLiveProbeAge {
+	if r, ok := probedSlackLive(rows, provider); ok && w.now().Sub(r.CheckedAt) < slackLiveProbeAge {
 		return
 	}
 	w.startProbe(provider)

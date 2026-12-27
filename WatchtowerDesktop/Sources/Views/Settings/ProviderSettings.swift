@@ -37,6 +37,7 @@ struct ProviderSettings: View {
             // subscription quota (its capability row).
             if catalog.capabilities(for: preferred).quota { healthSection }
             Text(ProviderFallbackPreview.scope).font(.caption).foregroundStyle(.secondary)
+            LocalOnlySettingsSection()
             BackgroundAISettingsSection(config: config, catalog: catalog)
         }
         .controlSize(.small)
@@ -91,9 +92,6 @@ struct ProviderSettings: View {
     }
     private var ollamaSection: some View {
         SettingsSection(title: ProviderSettingsCopy.server) {
-            TextField(ProviderSettingsCopy.server, text: Binding(
-                get: { config.aiOllamaURL ?? "" }, set: { config.aiOllamaURL = $0.isEmpty ? nil : $0 }
-            ), prompt: Text(ProviderSettingsCopy.defaultOllamaURL))
             pathField("claude")
             Text(ProviderSettingsCopy.localExplanation).font(.caption).foregroundStyle(.secondary)
         }

@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"watchtower/internal/db"
+	"watchtower/internal/digest"
 )
 
 // digestCompareLookback bounds the daemon-tail compare to the legacy channel
@@ -66,7 +67,8 @@ type CompareStats struct {
 // its window's memory episodes and shadow-stores the diff. It is the shared core
 // of the daemon tail (runDigestCompare) and the CLI report. Pure reader of the
 // legacy tables; writes only memory_digest_shadow. A top-level digest-list read
-// failure aborts (returned); a per-channel failure is isolated and counted.
+// failure or a call that has to wait for the model aborts (returned); a
+// per-channel failure is isolated and counted.
 func (p *Pipeline) CompareDigests(ctx context.Context, since time.Time) (CompareStats, error) {
 	var cs CompareStats
 	if p.generator == nil {
@@ -92,6 +94,9 @@ func (p *Pipeline) CompareDigests(ctx context.Context, since time.Time) (Compare
 			continue
 		}
 		cc, rejected, cerr := p.compareOneChannel(ctx, d)
+		if digest.ProviderDeferred(cerr) {
+			return cs, cerr // the next windows would wait too; none has a shadow row yet
+		}
 		if cerr != nil {
 			cs.Failed++
 			p.logf("memory: digest compare [%s]: %v", d.ChannelID, cerr)
@@ -396,6 +401,10 @@ func (p *Pipeline) runDigestCompare(ctx context.Context, runID int64, stats *Run
 	stats.DigestsCompared += cs.ShadowsWritten
 	stats.CompareFailed += cs.Failed
 	stats.CompareRefsRejected += cs.RefsRejected
+	if stats.waits(err) {
+		p.logf("memory: digest compare waits: %v", err)
+		return
+	}
 	step := p.nextSemanticStep(runID, 0)
 	p.recordSemanticStep(runID, &step, "digest-compare", stepStatus(err), nil, start)
 	if err != nil {

@@ -55,7 +55,10 @@ func NewGetAutomation(d Deps) *tools.Tool {
 			recipeDataNote,
 		InputSchema: schema,
 		Access:      tools.AccessRead,
-		Surfaces:    tools.AllChatSurfaces(),
+		// The instruction of a watch recipe can quote any source (InstructionOriginLine).
+		RawText:    tools.RawFilter,
+		RawSources: tools.AllLocalSources(),
+		Surfaces:   tools.AllChatSurfaces(),
 		Execute: func(_ context.Context, database *db.DB, call tools.Call) (any, error) {
 			return getAutomation(runsDB(d, database), call)
 		},
@@ -126,8 +129,12 @@ func getAutomation(database *db.DB, call tools.Call) (any, error) {
 	if name == "" {
 		name = au.Slug
 	}
+	text := au.RecipeText
+	if len(call.HiddenSources()) > 0 && automations.InstructionOriginUnknown(database, au) {
+		call.HideRaw(&text, "")
+	}
 	return map[string]any{
 		"id": au.ID, "name": name, "slug": au.Slug, "scope": au.Scope, "workbench_id": au.ProjectID,
-		"recipe_text": au.RecipeText, "parse_error": au.ParseError,
+		"recipe_text": text, "parse_error": au.ParseError,
 	}, nil
 }

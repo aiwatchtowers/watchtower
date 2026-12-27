@@ -62,6 +62,9 @@ type Server struct {
 	callGate    func(ctx context.Context, t *tools.Tool, args json.RawMessage) (json.RawMessage, error)
 	resultCheck func(result []byte) error
 	readSession string
+	hidden      func() []string
+	// recipeSources is WithRecipeSources' function.
+	recipeSources func(automationID int64) []string
 
 	readyFile string // WithReadyFile
 	readyLock readyLock
@@ -123,6 +126,19 @@ func WithReadSession(key string) ServerOption {
 	return func(srv *Server) { srv.readSession = key }
 }
 
+// WithHiddenSources sets the sources kept on this Mac
+// (tools.Registry.SetHiddenSources) on whichever registry the server mounts,
+// the dev-mode one included: the agent behind an MCP server is a cloud model.
+func WithHiddenSources(fn func() []string) ServerOption {
+	return func(srv *Server) { srv.hidden = fn }
+}
+
+// WithRecipeSources sets what a recipe may read of those sources
+// (tools.Registry.SetRecipeSources) on whichever registry the server mounts.
+func WithRecipeSources(fn func(automationID int64) []string) ServerOption {
+	return func(srv *Server) { srv.recipeSources = fn }
+}
+
 // WithReadyFile makes the server create path once a client confirmed its
 // initialize answer. For a caller whose agent CLI answers all the same when
 // this server never came up.
@@ -156,6 +172,12 @@ func NewServer(database *db.DB, opts ...ServerOption) *Server {
 	}
 	if srv.readSession != "" {
 		srv.registry.SetProcessSession(srv.readSession)
+	}
+	if srv.hidden != nil {
+		srv.registry.SetHiddenSources(srv.hidden)
+	}
+	if srv.recipeSources != nil {
+		srv.registry.SetRecipeSources(srv.recipeSources)
 	}
 	// The dependency-carrying read tools (memory_*, load_skill) cannot sit in the
 	// zero-arg ReadTools() list — they close over the vault path, skills dir and

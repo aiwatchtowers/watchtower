@@ -154,7 +154,7 @@ cmd/session_host_watch.go | ident CodexWatchStore | 1
 cmd/session_host_watch.go | ident codexWatchBusy | 2
 cmd/session_host_watch.go | ident openCodexWatchStore | 1
 cmd/session_host_watch.go | ident recordCodexPull | 2
-cmd/slack_live.go | ident ClaudeAI | 2
+cmd/slack_live.go | ident ClaudeAI | 1
 cmd/slack_live.go | ident ClaudeAIToolsAllowed | 1
 cmd/slack_live.go | ident ClaudeProbe | 2
 cmd/slack_live.go | ident ClaudeServer | 1
@@ -164,7 +164,6 @@ cmd/slack_live.go | ident claudeSlackLiveProbe | 1
 cmd/slack_live.go | ident codexSlackLiveProbe | 1
 cmd/slack_live.go | literal "claude" | 3
 cmd/slack_live.go | literal "codex" | 2
-cmd/slack_live_chat.go | ident ClaudeAI | 1
 cmd/slack_live_chat.go | ident ClaudeServer | 1
 cmd/slack_live_chat.go | ident ClaudeStepPrefix | 2
 cmd/slack_live_chat.go | ident CodexStepPrefix | 2

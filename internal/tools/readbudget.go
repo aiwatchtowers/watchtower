@@ -258,7 +258,7 @@ func (r *Registry) executeRecorded(ctx context.Context, t *Tool, args json.RawMe
 			onPanic()
 		}
 	}()
-	res, err = t.Execute(ctx, r.db, Call{Args: args, Binding: b})
+	res, err = r.executeRead(ctx, t, args, b)
 	finished = true
 	return res, err
 }

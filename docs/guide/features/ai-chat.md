@@ -224,6 +224,7 @@ When your request can be read two ways, the assistant asks with a card of one to
 - **Chat is not ready.** **Chat is starting…** shows while the background service starts on its own. After 10 seconds without it, **Chat is unavailable — Watchtower's background service is not running** shows; press **Retry**. If you stopped it yourself: **Chat needs Watchtower's background service, which is stopped**; press **Start** (the chat does not restart it by itself). Your draft stays.
 - **A reply fails.** Your message stays. After a started-turn limit, **Review actions** opens saved actions; send a new message after checking. Other errors may offer **Retry**.
 - **Answers miss recent items.** The assistant sees only synced data. Check **Connections** or see [Search and knowledge](search-and-knowledge.md).
+- **"…kept on this Mac":** [why](../concepts/privacy.md#keep-raw-text-on-this-mac)
 - **An attachment is refused.** It is over the size cap, or the provider can't read that type (Codex, OpenCode and GitHub Copilot: no PDFs; Ollama: no images or PDFs); the reason shows under the field.
 - **A project edit seems ignored.** A reply being written finishes first; the change applies next message.
 

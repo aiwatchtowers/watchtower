@@ -1,15 +1,16 @@
 import Foundation
 
 /// The top-level keys of a recipe's frontmatter block that
-/// `RecipeFrontmatter.splice` carries over verbatim: `artifacts:` and the
-/// start form's `inputs:`, which the edit form does not edit. A line scanner
+/// `RecipeFrontmatter.splice` carries over verbatim, since the edit form does
+/// not edit them: `artifacts:`, the start form's `inputs:` and a watch's
+/// `instruction_origin:`. A line scanner
 /// that knows just enough YAML to find those keys the way Go's parser reads
 /// them (quoted or spaced: `"inputs":`, `inputs :`) and to keep each value
 /// whole — flow collections continued at any column, block scalars with their
 /// trailing blank lines. It never interprets a value; Go's parser judges the
 /// spliced text.
 enum FrontmatterKeptKeys {
-    static let names: Set<String> = ["artifacts", "inputs"]
+    static let names: Set<String> = ["artifacts", "inputs", "instruction_origin"]
 
     /// The kept keys' lines of `block` (the frontmatter, `---` lines
     /// included), each `\n`-terminated. Blank and column-0 comment lines after

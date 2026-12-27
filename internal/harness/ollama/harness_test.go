@@ -30,7 +30,7 @@ func TestModule_RegisteredWithTodaysRows(t *testing.T) {
 	// Today's row, written out: Caps() reads caps.For, so comparing the two
 	// alone would pin nothing.
 	want := caps.Capabilities{Tools: caps.ToolsWithConnections, ToolEvents: true, TextStream: "token", Usage: "totals",
-		ReadFolder: caps.ReadFolderNone, TurnCap: "native", Interrupt: "kill_turn", Connect: caps.ConnectNone}
+		ReadFolder: caps.ReadFolderNone, TurnCap: "native", Interrupt: "kill_turn", Connect: caps.ConnectNone, LocalServer: true}
 	if row, _ := caps.For("ollama"); row != want {
 		t.Fatalf("caps.For(ollama) = %+v, want today's row %+v", row, want)
 	}

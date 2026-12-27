@@ -38,6 +38,45 @@ func newChatSession(t *testing.T, database *db.DB, reg *tools.Registry, binding 
 	return cs
 }
 
+// get_action hides what `watchtower actions show` hides under an agent
+// (tools.HideActionText): the text of a proposal, except an agent session's own.
+func TestGetAction_HidesTextWhenASourceIsKept(t *testing.T) {
+	database := db.OpenTestDB(t)
+	const words = "zebrafinch"
+	add := func(surface string) int64 {
+		id, err := database.InsertAgentAction(db.AgentAction{Tool: "create_target", Surface: surface,
+			ArgsJSON: `{"text":"` + words + `"}`, Reason: words, Error: words, ResultJSON: `{"text":"` + words + `"}`})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	var hidden []string
+	get := func(b tools.Binding, id int64) string {
+		reg := chatRegistry(t, database) // a server takes its registry for itself
+		reg.SetHiddenSources(func() []string { return hidden })
+		res, err := newChatSession(t, database, reg, b).CallTool(context.Background(),
+			&mcpsdk.CallToolParams{Name: "get_action", Arguments: map[string]any{"id": id}})
+		if err != nil || res.IsError {
+			t.Fatalf("get_action = %v, %v", res, err)
+		}
+		return textContent(t, res)
+	}
+	main := tools.Binding{Surface: "main"}
+	id := add("main")
+	if got := get(main, id); !strings.Contains(got, words) || strings.Contains(got, "note") {
+		t.Errorf("nothing kept: %s", got)
+	}
+	hidden = []string{"email"}
+	got := get(main, id)
+	if strings.Contains(got, words) || !strings.Contains(got, tools.KeptOnThisMac("email")) || !strings.Contains(got, `"status"`) {
+		t.Errorf("email kept: %s", got)
+	}
+	if got := get(tools.Binding{Surface: "main", LocalModel: true}, id); !strings.Contains(got, words) {
+		t.Errorf("a model on this Mac: %s", got)
+	}
+}
+
 func chatRegistry(t *testing.T, database *db.DB) *tools.Registry {
 	t.Helper()
 	reg := tools.New(database)

@@ -61,7 +61,7 @@ func (p *Pipeline) runScheduledChannelWindows(ctx context.Context, windows []cha
 			if candidate, ok := due[c.ID]; ok {
 				since := max(c.From, channelDigestSince(candidate, c.From, floor))
 				if since < to {
-					windows = append(windows, channelWindow{channelID: c.ID, since: since})
+					windows = append(windows, channelWindow{channelID: c.ID, since: since, unmarked: isUnmarked(candidate)})
 				}
 			}
 		}
