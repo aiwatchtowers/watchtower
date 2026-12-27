@@ -1309,15 +1309,21 @@ func EnsureGitExclude(ctx context.Context, dir string, lines []string) ([]string
 // Lines outside the block are the owner's and are never touched. Like
 // EnsureGitExclude, a write runs under the exclude lock, waited for with ctx.
 func RemoveGitExclude(ctx context.Context, dir string, lines []string) error {
+	return removeGitExclude(ctx, dir, func() []string { return lines })
+}
+
+// removeGitExclude is RemoveGitExclude with the lines asked for at each read
+// of the file, so once more under the lock.
+func removeGitExclude(ctx context.Context, dir string, lines func() []string) error {
 	loc, ok, err := locateGitExclude(dir)
 	if err != nil || !ok {
 		return err
 	}
-	drop := make(map[string]bool, len(lines))
-	for _, l := range lines {
-		drop[loc.anchor(l)] = true
-	}
 	return editGitExclude(ctx, loc, func(doc *excludeDoc) bool {
+		drop := map[string]bool{}
+		for _, l := range lines() {
+			drop[loc.anchor(l)] = true
+		}
 		kept := slices.DeleteFunc(slices.Clone(doc.block), func(p string) bool { return drop[trimCR(p)] })
 		if len(kept) == len(doc.block) {
 			return false
@@ -1341,6 +1347,7 @@ func editGitExclude(ctx context.Context, loc excludeLoc, edit func(*excludeDoc) 
 	if !edit(&doc) {
 		return nil
 	}
+	excludeStep(excludeStepLock)
 	unlock, err := gitdir.LockExclude(ctx, loc.common)
 	if err != nil {
 		return err
@@ -1352,6 +1359,7 @@ func editGitExclude(ctx context.Context, loc excludeLoc, edit func(*excludeDoc) 
 	if !edit(&doc) {
 		return nil
 	}
+	excludeStep(excludeStepWrite)
 	return writeExclude(loc.file, doc)
 }
 

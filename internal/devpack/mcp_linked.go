@@ -103,13 +103,9 @@ func MainCheckout(folder string) (main string, linked bool) {
 // pointsBack reports whether the admin dir's `gitdir` file names top's `.git`:
 // a copied worktree folder keeps a pointer to the original and is not linked.
 func pointsBack(adminDir, top string) bool {
-	b, err := os.ReadFile(filepath.Join(adminDir, "gitdir"))
+	got, err := backlink(adminDir)
 	if err != nil {
 		return false
-	}
-	got := strings.TrimSpace(string(b))
-	if !filepath.IsAbs(got) { // worktree.useRelativePaths: relative to the admin dir
-		got = adminDir + string(filepath.Separator) + got // uncleaned: a symlink before ".." resolves as the OS does
 	}
 	a, aErr := os.Stat(got)
 	w, wErr := os.Stat(filepath.Join(top, ".git"))

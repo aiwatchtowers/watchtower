@@ -16,7 +16,6 @@ import (
 
 	"watchtower/internal/devpack"
 	"watchtower/internal/gitbin"
-	"watchtower/internal/gitdir"
 	"watchtower/internal/harness"
 	"watchtower/internal/sessionagent"
 )
@@ -116,10 +115,14 @@ func (module) InstallFolder(ctx context.Context, o devpack.WorkbenchInstallOptio
 		}
 	}
 	rec := devpack.ReadFolderRecord(o.Folder)
-	hadSkills := devpack.Exists(filepath.Join(o.AgentsSkillsDir(), devpack.WorkbenchSkillName))
+	hadSkills := devpack.AgentsSkillsThere(o)
 	var errs []error
 	rep.Skill, rep.Flow, rep.SingleFileLayout, errs = devpack.InstallAgentsSkills(o)
-	rec.Skills = rec.Skills || !hadSkills
+	for _, name := range devpack.AgentsSkillsThere(o) {
+		if !slices.Contains(hadSkills, name) && !slices.Contains(rec.Skills, name) {
+			rec.Skills = append(rec.Skills, name)
+		}
+	}
 	hide := append(slices.Clone(devpack.AgentsSkillExcludeLines), devpack.FolderRecordRel)
 	var show []string
 	for _, e := range edits {
@@ -134,7 +137,7 @@ func (module) InstallFolder(ctx context.Context, o devpack.WorkbenchInstallOptio
 			rec.Created = append(rec.Created, e.rel)
 		}
 		switch {
-		case !res.onlyOurs:
+		case res.foreign:
 			show = append(show, e.rel)
 		case res.created && !res.tracked && !hiddenForOwner(ctx, o.Folder, e.rel):
 			hide = append(hide, e.rel)
@@ -167,22 +170,26 @@ func (module) RemoveFolder(ctx context.Context, o devpack.WorkbenchInstallOption
 	}
 	rec := devpack.ReadFolderRecord(o.Folder)
 	var errs []error
+	var show []string
 	for _, e := range removeEdits {
-		f, _, err := e.apply(ctx, o.Folder, slices.Contains(rec.Created, e.rel))
+		f, res, err := e.apply(ctx, o.Folder, slices.Contains(rec.Created, e.rel))
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
 		rep.Files = append(rep.Files, f)
 		rec.Created = slices.DeleteFunc(rec.Created, func(r string) bool { return r == e.rel })
+		if res.foreign { // his to see, whatever another worktree hides
+			show = append(show, e.rel)
+		}
 	}
 	ours := []string{hooksRel, mcpRel, devpack.FolderRecordRel}
-	if len(errs) == 0 && rec.Skills && !devpack.FolderAgentSetUp(o.Folder, ID) {
+	if len(errs) == 0 && len(rec.Skills) > 0 && !devpack.FolderAgentSetUp(o.Folder, ID) {
 		var skillErrs []error
-		if rep.Skill, skillErrs = devpack.RemoveAgentsSkills(o); len(skillErrs) > 0 {
+		if rep.Skill, skillErrs = devpack.RemoveAgentsSkills(o, rec.Skills); len(skillErrs) > 0 {
 			errs = append(errs, skillErrs...)
 		} else {
-			rec.Skills = false
+			rec.Skills = nil
 		}
 		ours = append(ours, devpack.AgentsSkillExcludeLines...)
 	}
@@ -190,13 +197,10 @@ func (module) RemoveFolder(ctx context.Context, o devpack.WorkbenchInstallOption
 		errs = append(errs, err)
 	}
 	devpack.RemoveIfEmpty(filepath.Join(o.Folder, ".agents"))
-	gone := slices.DeleteFunc(devpack.GoneExcludeLines(o.Folder, ours), func(l string) bool {
-		others, known := otherWorktrees(ctx, o.Folder)
-		return !known || slices.ContainsFunc(others, func(dir string) bool {
-			return devpack.Exists(filepath.Join(dir, filepath.FromSlash(l)))
-		})
-	})
-	if err := devpack.RemoveGitExclude(ctx, o.Folder, gone); err != nil {
+	if err := devpack.RemoveGitExclude(ctx, o.Folder, show); err != nil {
+		errs = append(errs, err)
+	}
+	if err := devpack.RemoveGoneGitExclude(ctx, o.Folder, ours); err != nil {
 		errs = append(errs, err)
 	}
 	return rep, errors.Join(errs...)
@@ -363,8 +367,8 @@ func (e folderEdit) look(folder string) (folderFile, []byte, error) {
 // applied is what apply knows of the file after its edit.
 type applied struct {
 	// created: an install made the file, and it held our entries alone ever
-	// since. tracked: git tracks it. onlyOurs: it has no entry but ours.
-	created, tracked, onlyOurs bool
+	// since. tracked: git tracks it. foreign: it holds an entry not ours.
+	created, tracked, foreign bool
 }
 
 // apply writes the edit through a temp file and a rename. A file that changed
@@ -391,7 +395,7 @@ func (e folderEdit) apply(ctx context.Context, folder string, created bool) (rep
 		if res.tracked && rep.State != devpack.StateUnchanged {
 			rep.Diff = lineDiff(f.data, want)
 		}
-		res.onlyOurs = onlyOurs(e.rel, want)
+		res.foreign = want != nil && !onlyOurs(e.rel, want)
 		res.created = f.info == nil || created && onlyOurs(e.rel, f.data)
 		return rep, res, nil
 	}
@@ -470,44 +474,10 @@ func gitRead(ctx context.Context, folder string, args ...string) (out []byte, ok
 	return out, err == nil
 }
 
-// otherWorktrees is folder's place in every other worktree of its repository:
-// they share one info/exclude. known is false when git cannot list them.
-func otherWorktrees(ctx context.Context, folder string) (dirs []string, known bool) {
-	if !gitbin.InsideRepository(folder) {
-		return nil, true
-	}
-	resolved, err := filepath.EvalSymlinks(folder)
-	if err != nil {
-		return nil, false
-	}
-	root, _, found, err := gitdir.FindWorkTree(resolved)
-	if err != nil || !found {
-		return nil, false
-	}
-	rel, err := filepath.Rel(root, resolved)
-	if err != nil {
-		return nil, false
-	}
-	out, ok := gitRead(ctx, folder, "worktree", "list", "--porcelain", "-z")
-	if !ok {
-		return nil, false
-	}
-	for field := range strings.SplitSeq(string(out), "\x00") {
-		dir, isTree := strings.CutPrefix(field, "worktree ")
-		if target, err := filepath.EvalSymlinks(dir); err == nil {
-			dir = target
-		}
-		if isTree && dir != root {
-			dirs = append(dirs, filepath.Join(dir, rel))
-		}
-	}
-	return dirs, true
-}
-
 // hiddenForOwner reports whether a line for rel would hide an untracked file
 // with the owner's entries in another worktree.
 func hiddenForOwner(ctx context.Context, folder, rel string) bool {
-	others, _ := otherWorktrees(ctx, folder)
+	others, _ := devpack.OtherWorktrees(folder)
 	return slices.ContainsFunc(others, func(dir string) bool {
 		f, err := readFolderFile(dir, rel)
 		return err == nil && f.info != nil && !onlyOurs(rel, f.data) && !gitTracks(ctx, dir, rel)

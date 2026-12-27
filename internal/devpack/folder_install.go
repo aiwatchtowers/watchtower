@@ -49,7 +49,7 @@ var AgentsSkillExcludeLines = []string{".agents/skills/" + WorkbenchSkillName + 
 // same bytes as the Claude copy, I7).
 func InstallAgentsSkills(o WorkbenchInstallOptions) (core, flow SkillStatus, singleFile bool, errs []error) {
 	dir := o.AgentsSkillsDir()
-	if err := SkillDirsInside(o.Folder, dir, o.CoreSkill(), o.FlowSkill(), BrowserPackSkill()); err != nil {
+	if err := SkillDirsInside(o.Folder, dir, agentsSkills(o)...); err != nil {
 		return core, flow, false, []error{err}
 	}
 	core, flow, singleFile, errs = InstallSkillPair(dir, o)

@@ -129,6 +129,35 @@ func TestInstallAgy_ForeignEntryUnhidesTheFile(t *testing.T) {
 	assert.JSONEq(t, `{"mine":{"Stop":[]}}`, folderText(t, hooksPath(dir)))
 }
 
+// A file we made that stays with the owner's entries is his to see in git,
+// also when no install ran in between and another worktree hides a copy of
+// ours alone.
+func TestRemoveAgy_ForeignEntryUnhidesTheFile(t *testing.T) {
+	for _, rel := range []string{hooksRel, mcpRel} {
+		for name, linked := range map[string]bool{"one worktree": false, "a copy of ours in a second worktree": true} {
+			t.Run(rel+", "+name, func(t *testing.T) {
+				dir, o := installFolder(t)
+				install(t, o)
+				if linked {
+					other := o
+					other.Folder = linkedWorktree(t, dir)
+					install(t, other)
+				}
+				path := filepath.Join(dir, filepath.FromSlash(rel))
+				raw, err := setMember([]byte(folderText(t, path)), "mine", map[string]any{"Stop": []any{}}, 0)
+				require.NoError(t, err)
+				writeFolderFile(t, path, string(raw))
+				require.Contains(t, excluded(t, dir), "/"+rel+"\n")
+
+				remove(t, o)
+				assert.JSONEq(t, `{"mine":{"Stop":[]}}`, folderText(t, path))
+				assert.NotContains(t, excluded(t, dir), rel)
+				assert.Contains(t, gitIn(t, dir, "status", "--porcelain", "-uall"), rel)
+			})
+		}
+	}
+}
+
 // info/exclude is one file for every worktree: a line goes with the last file
 // it hides.
 func TestRemoveAgy_KeepsLinesOfOtherWorktrees(t *testing.T) {
@@ -169,6 +198,27 @@ func TestRemoveAgy_Skills(t *testing.T) {
 		remove(t, o)
 		assert.FileExists(t, skill(dir))
 		assert.Contains(t, excluded(t, dir), "/.agents/skills/"+devpack.WorkbenchSkillName+"/\n")
+	})
+	t.Run("one there before, the others brought by the install", func(t *testing.T) {
+		dir, o := installFolder(t)
+		_, err := devpack.InstallSkill(o.AgentsSkillsDir(), devpack.BrowserPackSkill())
+		require.NoError(t, err)
+		install(t, o)
+		install(t, o)
+		remove(t, o)
+		assert.NoFileExists(t, skill(dir))
+		assert.NoDirExists(t, filepath.Join(o.AgentsSkillsDir(), devpack.FlowSkillName))
+		assert.FileExists(t, filepath.Join(o.AgentsSkillsDir(), devpack.BrowserSkillName, "SKILL.md"))
+	})
+	t.Run("the workbench skill there before, the others brought", func(t *testing.T) {
+		dir, o := installFolder(t)
+		_, err := devpack.InstallSkill(o.AgentsSkillsDir(), o.CoreSkill())
+		require.NoError(t, err)
+		install(t, o)
+		remove(t, o)
+		assert.FileExists(t, skill(dir))
+		assert.NoDirExists(t, filepath.Join(o.AgentsSkillsDir(), devpack.FlowSkillName))
+		assert.NoDirExists(t, filepath.Join(o.AgentsSkillsDir(), devpack.BrowserSkillName))
 	})
 	t.Run("another workbench's folder now", func(t *testing.T) {
 		dir, o := installFolder(t)
@@ -211,4 +261,42 @@ func TestRemoveAgy_KeepsTheFileWhenGitCannotTell(t *testing.T) {
 	remove(t, o)
 	assert.Equal(t, "{}\n", folderText(t, hooksPath(dir)))
 	assert.Equal(t, "{}\n", folderText(t, mcpPath(dir)))
+}
+
+// A record we do not recognise is not ours to delete.
+func TestRemoveAgy_KeepsAForeignRecord(t *testing.T) {
+	for name, content := range map[string]string{
+		"malformed": "{", "another shape": `{"mine": true}`, "an empty object": "{}\n", "not an object": "[]",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, o := installFolder(t)
+			install(t, o)
+			record := filepath.Join(dir, filepath.FromSlash(devpack.FolderRecordRel))
+			writeFolderFile(t, record, content)
+			remove(t, o)
+			assert.Equal(t, content, folderText(t, record))
+		})
+	}
+	t.Run("a link", func(t *testing.T) {
+		dir, o := installFolder(t)
+		install(t, o)
+		record := filepath.Join(dir, filepath.FromSlash(devpack.FolderRecordRel))
+		target := filepath.Join(dir, "record.json")
+		require.NoError(t, os.Rename(record, target))
+		require.NoError(t, os.Symlink(target, record))
+		remove(t, o)
+		info, err := os.Lstat(record)
+		require.NoError(t, err)
+		assert.NotZero(t, info.Mode()&os.ModeSymlink)
+		assert.Equal(t, "{}\n", folderText(t, target), "it claims nothing any more")
+	})
+	t.Run("a directory", func(t *testing.T) {
+		dir, o := installFolder(t)
+		install(t, o)
+		record := filepath.Join(dir, filepath.FromSlash(devpack.FolderRecordRel))
+		require.NoError(t, os.Remove(record))
+		require.NoError(t, os.Mkdir(record, 0o755))
+		remove(t, o)
+		assert.DirExists(t, record)
+	})
 }

@@ -410,6 +410,29 @@ func TestRemoveCodex_KeepsAnEditedSkillAndItsExcludeLine(t *testing.T) {
 	assert.Contains(t, readTestFile(t, filepath.Join(folder, ".git", "info", "exclude")), "/.agents/skills/watchtower-workbench/")
 }
 
+// info/exclude is one file for every worktree: the skills' lines stay while
+// another worktree has them.
+func TestRemoveCodex_KeepsLinesOfOtherWorktrees(t *testing.T) {
+	folder, wt := fakeRepo(t), t.TempDir()
+	admin := filepath.Join(folder, ".git", "worktrees", "s1")
+	writeTestFile(t, filepath.Join(admin, "gitdir"), filepath.Join(wt, ".git")+"\n")
+	writeTestFile(t, filepath.Join(admin, "commondir"), "../..\n")
+	writeTestFile(t, filepath.Join(wt, ".git"), "gitdir: "+admin+"\n")
+	for _, dir := range []string{folder, wt} {
+		_, err := InstallCodex(context.Background(), codexOpts(dir), codexNotFound)
+		require.NoError(t, err)
+	}
+	exclude := filepath.Join(folder, ".git", "info", "exclude")
+	_, err := RemoveCodex(context.Background(), codexOpts(folder))
+	require.NoError(t, err)
+	for _, l := range devpack.AgentsSkillExcludeLines {
+		assert.Contains(t, readTestFile(t, exclude), "/"+l+"\n")
+	}
+	_, err = RemoveCodex(context.Background(), codexOpts(wt))
+	require.NoError(t, err)
+	assert.NotContains(t, readTestFile(t, exclude), ".agents")
+}
+
 func TestCodex_FolderGoneAndBadOptions(t *testing.T) {
 	gone := filepath.Join(t.TempDir(), "gone")
 	_, err := InstallCodex(context.Background(), codexOpts(gone), codexNotFound)

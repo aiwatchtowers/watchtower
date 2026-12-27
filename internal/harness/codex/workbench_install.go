@@ -114,7 +114,7 @@ func InstallFilesFor(ctx context.Context, o devpack.WorkbenchInstallOptions, age
 // A copy only other agents of the folder use is not codex's.
 func CodexSkillInstalled(folder string) bool {
 	return devpack.Exists(filepath.Join(folder, ".agents", "skills", devpack.WorkbenchSkillName, "SKILL.md")) &&
-		!devpack.ReadFolderRecord(folder).Skills
+		!slices.Contains(devpack.ReadFolderRecord(folder).Skills, devpack.WorkbenchSkillName)
 }
 
 // codexAppServerArgs are the flags the trust step starts the app-server
@@ -166,12 +166,14 @@ func InstallCodex(ctx context.Context, o devpack.WorkbenchInstallOptions, srv fu
 	}
 	var st CodexStatus
 	var errs []error
-	if _, err := devpack.EnsureGitExclude(ctx, o.Folder, devpack.AgentsSkillExcludeLines); err != nil {
-		errs = append(errs, err)
-	}
 	sk, flow, singleFile, skillErrs := devpack.InstallAgentsSkills(o)
 	st.FlowState, st.SingleFileLayout = flow.State, singleFile
 	errs = append(errs, skillErrs...)
+	// After the files: a removal in another worktree keeps the lines of files
+	// it sees (devpack.RemoveGoneGitExclude).
+	if _, err := devpack.EnsureGitExclude(ctx, o.Folder, devpack.AgentsSkillExcludeLines); err != nil {
+		errs = append(errs, err)
+	}
 	if err := devpack.ShareAgentsSkills(o.Folder, false); err != nil {
 		errs = append(errs, err)
 	}
@@ -191,7 +193,8 @@ func InstallCodex(ctx context.Context, o devpack.WorkbenchInstallOptions, srv fu
 
 // RemoveCodex undoes InstallCodex in the folder (PROJ-02): our un-edited
 // skill copy, .agents/skills and .agents once empty, our hook commands in
-// .codex, and the exclude line of a path that is gone. The skills stay, and
+// .codex, and the exclude line of a path that is gone
+// from every worktree of the repository. The skills stay, and
 // the state is zero, while another agent's part of the folder uses them: they
 // go with that one. It never touches the
 // hook trust in ~/.codex/config.toml: one launch-flag trust key serves every
@@ -212,12 +215,12 @@ func RemoveCodex(ctx context.Context, o devpack.WorkbenchInstallOptions) (devpac
 			errs = append(errs, err)
 		}
 	} else {
-		sk, errs = devpack.RemoveAgentsSkills(o)
+		sk, errs = devpack.RemoveAgentsSkills(o, devpack.AgentsSkillNames)
 	}
 	if _, err := dedupeImportedHooks(o.Folder, o.WorkbenchID); err != nil {
 		errs = append(errs, err)
 	}
-	if err := devpack.RemoveGitExclude(ctx, o.Folder, devpack.GoneExcludeLines(o.Folder, lines)); err != nil {
+	if err := devpack.RemoveGoneGitExclude(ctx, o.Folder, lines); err != nil {
 		errs = append(errs, err)
 	}
 	return sk, errors.Join(errs...)
