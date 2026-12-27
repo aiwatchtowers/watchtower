@@ -26,6 +26,10 @@ var redactionRules = []struct {
 	{"name of a live run's root", regexp.MustCompile(`agy-probe`), func(string) bool { return false }},
 	{"call id", regexp.MustCompile(`\bcall_\d{6,}`), func(string) bool { return false }},
 	{"account tier", regexp.MustCompile(`"tier":\s*\{`), func(string) bool { return false }},
+	{"account plan beside the email", regexp.MustCompile(`(<email>|\S+@\S+) \([^)\n]*\)`), func(m string) bool {
+		return strings.HasSuffix(m, "(<plan>)") || strings.HasSuffix(m, "(Google OAuth)")
+	}},
+	{"account plan", regexp.MustCompile(`Antigravity [^()<\n]*Quota`), func(string) bool { return false }},
 	{"grounding URL", regexp.MustCompile(`vertexaisearch|grounding-api-redirect`), func(string) bool { return false }},
 	{"Google token or JWT", regexp.MustCompile(`ya29\.|AIza|eyJ`), func(string) bool { return false }},
 }
@@ -88,12 +92,13 @@ func TestAgyRedactionRulesCatch(t *testing.T) {
 		"/private" + "/x", "/var" + "/folders/x", "/tmp" + "/x", ".agy-" + "probe-0", "call_" + "1234567", `"ti` + `er": {`,
 		"vertexai" + "search.example.com", "/grounding-api-" + "redirect/x",
 		"12345678-1234-4234-8234-123456789abc", "ya" + "29.x", "AI" + "zaSy", "ey" + "J0",
+		"<email> (" + "Some Plan)", "Antigravity " + "Some Quota",
 	} {
 		if len(unredacted(bad)) == 0 {
 			t.Errorf("%q passes", bad)
 		}
 	}
-	if got := unredacted("/Users/user/x user@example.com " + zeroUUID); got != nil {
+	if got := unredacted("/Users/user/x user@example.com <email> (<plan>) <email> (Google OAuth) " + zeroUUID); got != nil {
 		t.Errorf("placeholders fail: %v", got)
 	}
 }
