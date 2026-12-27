@@ -1302,4 +1302,56 @@ final class SessionHostHeldPromptTests: XCTestCase {
             (center.process(for: row.id) as? HostedTerminalSession)?.detachFromHost()
         }
     }
+
+    /// The host goes away during a background start with no run mark: before
+    /// the Launch went out nothing ran; after it a run may live, so the start
+    /// is not called failed. A session closed and opened again is another start.
+    func testABackgroundStartWhoseHostOrPaneGoesAway() async throws {
+        enum Case: CaseIterable { case goneAtOnce, goneUnsent, goneSent, reopened }
+        for what in Case.allCases {
+            try tearDownAndSetUp()
+            let row = try await usedRow()
+            let vm = try viewModel()
+            center.runMark = nil // the view model sets it
+            silenceThePane()
+            if what == .goneAtOnce { meanwhile = { self.goneAfter = self.transports.count + 1 } }
+            var looks = 0
+            vm.startConfirmationSleep = { _ in
+                looks += 1
+                guard looks == 1, what != .goneAtOnce else { return await Task.yield() }
+                await self.wait(for: "\(what): the pane asks") { self.paneAsks }
+                switch what {
+                case .goneAtOnce: break
+                case .goneUnsent:
+                    self.goneAfter = self.transports.count
+                    let pane = self.center.process(for: row.id) as? HostedTerminalSession
+                    self.transports.last?.hangUp()
+                    await pane?.connecting?.value
+                case .goneSent:
+                    self.answerThePane()
+                    await self.wait(for: "the launch") { self.transports.contains { !$0.sent(.launch).isEmpty } }
+                    self.transports.last { !$0.sent(.launch).isEmpty }?.hangUp()
+                case .reopened:
+                    self.silentAfter = nil
+                    self.meanwhile = nil
+                    await self.center.close(sessionID: row.id)
+                    _ = await self.center.launch(row, fresh: false)
+                }
+            }
+            var thrown: WorkbenchesViewModel.TargetStartError?
+            do {
+                _ = try await vm.resume(row, placement: .background)
+            } catch let error as WorkbenchesViewModel.TargetStartError {
+                thrown = error
+            }
+            switch what {
+            case .goneAtOnce, .goneUnsent:
+                XCTAssertEqual(thrown, .failed(GoSessionStartWait.noReason), "\(what)")
+                XCTAssertTrue(try launches.isEmpty, "\(what)")
+            case .goneSent: XCTAssertNil(thrown)
+            case .reopened: XCTAssertEqual(thrown, .closedElsewhere)
+            }
+            (center.process(for: row.id) as? HostedTerminalSession)?.detachFromHost()
+        }
+    }
 }

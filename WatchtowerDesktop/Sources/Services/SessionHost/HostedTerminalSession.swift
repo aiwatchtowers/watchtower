@@ -46,7 +46,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
     /// The host answered Launched or Attached: the connection holds the run.
     private var bound = false
     /// The current run is over (or none started): its output is ignored.
-    private(set) var exited = true
+    private var exited = true
     /// A Start fresh launch (#2965), set by `TerminalCenter` for the next
     /// `start` only: a launch the host refuses because another run holds
     /// the row is not attached (that run keeps the conversation Start fresh
@@ -160,6 +160,8 @@ final class HostedTerminalSession: TerminalSessionProcess {
     /// The current launch's Launch frame has not gone to the host: it still
     /// starts it, or waits for its answer. Never true for an attach.
     private(set) var launchUnsent = false
+    /// The current launch ended before its Launch went out: nothing ran.
+    private(set) var endedUnsent = false
     /// Holds this session while a run is live; released when it ends or
     /// the app lets go of it (`detachFromHost`).
     private var keepAlive: HostedTerminalSession?
@@ -324,6 +326,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
             ))
         }
         launchUnsent = true
+        endedUnsent = false
     }
 
     /// The owner closed the pane, or the app quits: a launch whose Launch has
@@ -371,6 +374,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
         settling = nil
         hostHeld = false
         heldLaunch = 0
+        endedUnsent = false
         endOutage()
     }
 
@@ -1160,6 +1164,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
         transport?.close()
         transport = nil
         requested = false
+        if launchUnsent { endedUnsent = true }
         launchUnsent = false
         bound = false
     }

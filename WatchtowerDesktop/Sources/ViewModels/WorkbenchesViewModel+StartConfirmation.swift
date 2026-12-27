@@ -58,9 +58,8 @@ extension WorkbenchesViewModel {
     ) async throws {
         guard let center = terminalCenter else { return }
         let opened = center.process(for: row.id) != nil
-        // The launch this start made: a reopen meanwhile has a pane of its own.
+        // This start's pane: one opened after a close meanwhile is another start's.
         let pane = center.process(for: row.id) as? HostedTerminalSession
-        let sending = pane?.launchUnsent == true
         var record = center.runRecord(of: row.id)
         var looks = 0, unsent = 0
         while record == .pending || pane?.launchUnsent == true, looks < Self.startConfirmationPolls {
@@ -86,8 +85,9 @@ extension WorkbenchesViewModel {
         if center.process(for: row.id) == nil, opened || center.states[row.id] == .running {
             throw TargetStartError.closedElsewhere
         }
-        // With no mark to go by, a launch that ended before the host had it.
-        if sending, record == .unknown, let pane, pane.exited, pane.neverStarted { record = .unreached }
+        if let pane, center.process(for: row.id) !== pane { throw TargetStartError.closedElsewhere }
+        // With no mark to go by, only this says that nothing ran.
+        if record == .unknown, pane?.endedUnsent == true { record = .unreached }
         switch record {
         case .missing: throw notStarted(row, GoSessionStartContract.runNotMarkedReason)
         case .pending where listedExited: throw notStarted(row, GoSessionStartContract.runNotMarkedReason)
