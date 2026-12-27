@@ -272,7 +272,8 @@ func guardCallText(question string) string {
 
 // lostGuardAnswers is what the next stall ping of session id adds: the lines
 // of the answers that never reached it for sure ("" = none). A pass that ran
-// out is given again, once, for GuardPassFor from now. told hears how the ping
+// out is given again, once, for GuardPassFor from now; a merge's is not, the
+// agent runs it again for a new check. told hears how the ping
 // went: typed, the answers are told; in any other case the passes end again as
 // before and the next ping gives them.
 func (t *Twin) lostGuardAnswers(id int64, now time.Time) (text string, told func(delivery string)) {
@@ -287,6 +288,11 @@ func (t *Twin) lostGuardAnswers(id int64, now time.Time) (text string, told func
 	for _, a := range lost {
 		if len(ids) == guardPingAnswers {
 			break
+		}
+		if a.MergePR != nil && a.Allow && !a.PassUntil.After(now) {
+			ids = append(ids, a.ID)
+			text += " " + guardMergeAgainLine(*a.MergePR)
+			continue
 		}
 		if a.Allow && !a.PassUntil.After(now) {
 			ok, err := t.d.DB.MoveGuardPass(a.ID, a.PassUntil, now.Add(GuardPassFor))

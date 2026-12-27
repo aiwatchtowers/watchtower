@@ -329,10 +329,16 @@ func (db *DB) AllowGuardStopTx(tx *sql.Tx, itemID int64, key string, now time.Ti
 }
 
 // DenyGuardStopTx settles the owner's stop itemID and the session's same ones
-// with no pass, and drops their text. settled as in AllowGuardStopTx; a stop
+// with no pass, and drops their text. Watchman's checks and unused passes of
+// the same pull request end with it. settled as in AllowGuardStopTx; a stop
 // whose pass is running is settled too.
 func (db *DB) DenyGuardStopTx(tx *sql.Tx, itemID int64, now time.Time) (settled bool, err error) {
-	return answerGuardStop(tx, itemID, now, func(*WatchmanItem) error { return settleGuardStops(tx, now, `id = ?`, itemID) })
+	return answerGuardStop(tx, itemID, now, func(*WatchmanItem) error {
+		if err := dropGuardMergeChecks(tx, itemID, now); err != nil {
+			return err
+		}
+		return settleGuardStops(tx, now, `id = ?`, itemID)
+	})
 }
 
 // answerGuardStop runs answer on the open stop itemID and settles the same

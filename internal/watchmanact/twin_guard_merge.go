@@ -38,6 +38,14 @@ func (j *job) guardMergeCheck(ctx context.Context, pr db.GuardPR) {
 		j.guardMergeToOwner(ctx, pr, "auto_merge of this project does not cover it")
 		return
 	}
+	switch learning, err := stillLearning(j.t.d.DB, j.it.WorkbenchID); {
+	case err != nil:
+		j.guardMergeFailed(ctx, pr, err)
+		return
+	case learning: // Watchman's own merges wait for its end too
+		j.guardMergeToOwner(ctx, pr, "Watchman is still learning")
+		return
+	}
 	readCtx, cancel := context.WithTimeout(ctx, guardPRWait)
 	defer cancel()
 	folder, err := j.benchFolderOf(readCtx, pr.Repo)
@@ -69,6 +77,8 @@ func (j *job) guardMergeCheck(ctx context.Context, pr db.GuardPR) {
 		j.guardMergeRefused(ctx, ciFailedReason(pr.Number, failed)+" Fix it, push, then merge it again.")
 	case ci == CINone && age >= mergeGrace:
 		j.guardMergeToOwner(ctx, pr, reasonNoCI)
+	case info.Truncated && ci != CIGreen && allButTruncatedGreen(info.Checks):
+		j.guardMergeToOwner(ctx, pr, "it has more CI checks than Watchman can read")
 	case ci != CIGreen && age >= mergeWaitMax:
 		j.guardMergeRefused(ctx, fmt.Sprintf("CI on pull request #%d did not finish within a day. Look at why, then merge it again.", pr.Number))
 	case ci != CIGreen:
@@ -82,7 +92,7 @@ func (j *job) guardMergeCheck(ctx context.Context, pr db.GuardPR) {
 		switch {
 		case err != nil:
 			j.guardMergeFailed(ctx, pr, err)
-		case fresh.Head != info.HeadOID: // pushed between the two reads: its CI was not read
+		case fresh.Head != info.HeadOID || fresh.Base != info.BaseRef: // pushed or retargeted between the two reads: its CI was not read
 			j.deferFor(guardMergeSoon)
 		default:
 			j.guardMergeAllowed(ctx, fresh, folder)
@@ -124,6 +134,14 @@ func (j *job) guardMergeAllowed(ctx context.Context, pr db.GuardPR, folder int64
 	o := j.outcome(OutcomeAnswered)
 	o.Rationale = fmt.Sprintf("CI on pull request #%d is green and it has no conflicts; auto_merge is all.", pr.Number)
 	j.endGuard(ctx, true, guardMergeLine(pr), func(tx *sql.Tx, now time.Time) (bool, error) {
+		// Read again under the write lock: the owner may have changed it while
+		// GitHub was read. The check goes back to the queue and is parked there.
+		switch s, err := db.WatchmanEffectiveSettings(tx, j.it.WorkbenchID); {
+		case err != nil:
+			return false, err
+		case s.Values["auto_merge"].Value != "all":
+			return false, errors.New("auto_merge changed during the check")
+		}
 		return j.t.d.DB.AllowGuardMergeTx(tx, j.it.ID, j.lease, MergePassKey(PinnedMerge(pr)), pr, folder, o, now)
 	})
 }
@@ -133,7 +151,9 @@ func (j *job) guardMergeAllowed(ctx context.Context, pr db.GuardPR, folder int64
 func (j *job) guardMergeRefused(ctx context.Context, why string) {
 	o := j.outcome(OutcomeAnswered)
 	o.Rationale = why
-	j.answerGuard(ctx, guardCallText(j.it.Question), false, o)
+	j.endGuard(ctx, false, guardAnswerLine(false, guardCallText(j.it.Question), why), func(tx *sql.Tx, now time.Time) (bool, error) {
+		return j.t.d.DB.RefuseGuardMergeTx(tx, j.it.ID, j.lease, o, now)
+	})
 }
 
 // guardMergeToOwner makes the check the owner's stop.
@@ -166,6 +186,19 @@ func (j *job) guardMergeUnread(ctx context.Context, pr db.GuardPR, errText strin
 	o.Rationale = fmt.Sprintf("Watchman could not read pull request #%d. Try the merge again later.", pr.Number)
 	o.Error = errText
 	j.answerGuard(ctx, guardCallText(j.it.Question), false, o)
+}
+
+// guardMergeAgainLine is for a pass that ran out before its line reached the
+// agent. CI may have changed since, so the pass is not given again.
+func guardMergeAgainLine(pr db.GuardPR) string {
+	return fmt.Sprintf("Watchman: pull request #%d was ready to merge, but the pass ran out before you heard of it. Run the merge again to have it checked again.", pr.Number)
+}
+
+// allButTruncatedGreen reports whether the checks that were read are green
+// (info appends the mark of a cut list last).
+func allButTruncatedGreen(checks []Check) bool {
+	ci, _ := ClassifyChecks(checks[:len(checks)-1])
+	return ci == CIGreen
 }
 
 // guardMergeLine gives the agent the one command its pass is for, whole.

@@ -224,11 +224,13 @@ func (db *DB) QueueGuardCheck(c GuardCall, now time.Time) (id int64, inserted bo
 			return err
 		}
 		var open, recent int
-		if err := tx.QueryRow(`SELECT COALESCE(SUM(state != 'done'), 0), COALESCE(SUM(created_at > ?), 0)
+		if err := tx.QueryRow(`SELECT COALESCE(SUM(state != 'done' AND merge_pr = ''), 0), COALESCE(SUM(created_at > ?), 0)
 			FROM watchman_items WHERE session_id = ? AND `+guardIsCheckClause, wmTime(now.Add(-time.Hour)), c.SessionID).Scan(&open, &recent); err != nil {
 			return err
 		}
-		if open >= guardChecksOpen || recent >= guardChecksAnHour {
+		// A merge waits as long as its CI, so it neither fills the places of
+		// the other checks nor needs one: there is one check a pull request.
+		if (c.MergePR == nil && open >= guardChecksOpen) || recent >= guardChecksAnHour {
 			return ErrTooManyChecks
 		}
 		id, err = insertGuardItem(tx, WatchmanItem{State: "queued", GuardText: c.Text}.ofCall(c), now)
@@ -387,16 +389,57 @@ func (db *DB) AllowGuardMergeTx(tx *sql.Tx, id int64, lease time.Time, key strin
 	}
 	// The owner is not asked any more about a merge Watchman allowed.
 	if err := settleGuardStops(tx, now, `id != ?2 AND session_id = (SELECT session_id FROM watchman_items WHERE id = ?2)
-		AND CASE WHEN json_valid(merge_pr) THEN json_extract(merge_pr, '$.repo') = ?3 COLLATE NOCASE AND json_extract(merge_pr, '$.number') = ?4 END
+		AND CASE WHEN json_valid(merge_pr) THEN json_extract(merge_pr, '$.repo') = ?3 COLLATE NOCASE AND json_extract(merge_pr, '$.number') = ?4
+			AND COALESCE(json_extract(merge_pr, '$.host'), '') IN ('', 'github.com') END
 		AND `+GuardStopOpenSQL("?5"), id, pr.Repo, pr.Number, wmTime(now)); err != nil {
 		return false, fmt.Errorf("settling the owner's stops of the merge of check %d: %w", id, err)
 	}
-	return true, nil
+	return true, endGuardMergePasses(tx, id)
+}
+
+// RefuseGuardMergeTx is AnswerGuardCheckTx's deny for the check of a merge
+// whose pull request was read: a pass an earlier check gave for it ends too.
+func (db *DB) RefuseGuardMergeTx(tx *sql.Tx, id int64, lease time.Time, o WatchmanOutcome, now time.Time) (bool, error) {
+	ok, err := db.AnswerGuardCheckTx(tx, id, lease, false, o, now)
+	if err != nil || !ok {
+		return false, err
+	}
+	return true, endGuardMergePasses(tx, id)
+}
+
+// sameGuardMergeSQL picks the guard items, but item ?1 itself, about its
+// session's merge of the same pull request.
+const sameGuardMergeSQL = `id != ?1 AND kind = 'guard' AND EXISTS (SELECT 1 FROM watchman_items o
+	WHERE o.id = ?1 AND o.session_id = watchman_items.session_id
+	  AND CASE WHEN json_valid(o.merge_pr) AND json_valid(watchman_items.merge_pr)
+		THEN json_extract(o.merge_pr, '$.number') > 0 AND json_extract(o.merge_pr, '$.number') = json_extract(watchman_items.merge_pr, '$.number')
+			AND json_extract(o.merge_pr, '$.repo') = json_extract(watchman_items.merge_pr, '$.repo') COLLATE NOCASE END)`
+
+// endGuardMergePasses withdraws Watchman's unused passes for the pull request
+// of item id. With no end left they are not announced any more either.
+func endGuardMergePasses(tx *sql.Tx, id int64) error {
+	if _, err := tx.Exec(`UPDATE watchman_items SET pass_until = NULL
+		WHERE pass_by = '`+GuardByWatchman+`' AND pass_used_at IS NULL AND `+sameGuardMergeSQL, id); err != nil {
+		return fmt.Errorf("ending the earlier passes of the merge of item %d: %w", id, err)
+	}
+	return nil
+}
+
+// dropGuardMergeChecks is the owner's no to the merge of stop id: Watchman's
+// open checks of the same pull request are closed, also one being decided
+// (its lease no longer holds), and his unused passes end.
+func dropGuardMergeChecks(tx *sql.Tx, id int64, now time.Time) error {
+	if _, err := tx.Exec(`UPDATE watchman_items SET state = 'done', outcome = 'superseded', error = '', guard_text = '', decided_at = ?2, lease_until = NULL
+		WHERE state IN ('queued', 'deciding') AND `+sameGuardMergeSQL, id, wmTime(now)); err != nil {
+		return fmt.Errorf("closing the checks of the merge of stop %d: %w", id, err)
+	}
+	return endGuardMergePasses(tx, id)
 }
 
 // ParkGuardCheckTx makes check id the owner's stop, as the hook would have
-// parked it: its limit, text and pull request stay. false as in
-// AnswerGuardCheckTx.
+// parked it now: its limit, text and pull request stay, and it is as old as
+// the stop, not as the check (watchmanblock leaves out old stops). false as
+// in AnswerGuardCheckTx.
 func (db *DB) ParkGuardCheckTx(tx *sql.Tx, id int64, lease time.Time, o WatchmanOutcome, now time.Time) (bool, error) {
 	var limit string
 	switch err := tx.QueryRow(`SELECT park_reason FROM watchman_items WHERE id = ? AND kind = 'guard'`, id).Scan(&limit); {
@@ -406,7 +449,14 @@ func (db *DB) ParkGuardCheckTx(tx *sql.Tx, id int64, lease time.Time, o Watchman
 		return false, fmt.Errorf("reading guard check %d: %w", id, err)
 	}
 	o.Outcome, o.Choice, o.ParkReason, o.Error, o.DecidedAt = "parked", "", limit, "", now
-	return db.FinishWatchmanItemTx(tx, id, lease, o)
+	ok, err := db.FinishWatchmanItemTx(tx, id, lease, o)
+	if err != nil || !ok {
+		return false, err
+	}
+	if _, err := tx.Exec(`UPDATE watchman_items SET created_at = ? WHERE id = ?`, wmTime(now), id); err != nil {
+		return false, fmt.Errorf("dating the stop of guard check %d: %w", id, err)
+	}
+	return true, endGuardMergePasses(tx, id)
 }
 
 // GuardChecksFailedTx counts sessionID's checks in a row, up to the newest
@@ -437,14 +487,16 @@ type GuardAnswer struct {
 
 // UntoldGuardAnswers lists, oldest first, sessionID's answers to checks with
 // no line known to be typed (NoteWatchmanItemDelivery) that the agent may
-// still wait for: not one with a newer item of the same call, a used pass,
+// still wait for: not one with a newer item of the same call or the same pull request, a used pass,
 // or a pass that ran out after it was given again (MoveGuardPass).
 func (db *DB) UntoldGuardAnswers(sessionID int64, now time.Time) ([]GuardAnswer, error) {
 	rows, err := db.Query(`SELECT id, choice, question, rationale, pass_until, decided_at, merge_pr FROM watchman_items i
 		WHERE session_id = ? AND state = 'done' AND kind = 'guard' AND outcome = 'answered' AND choice IN ('`+guardAllow+`', '`+guardDeny+`')
 		  AND delivery NOT IN ('submitted', 'typed') AND pass_used_at IS NULL
-		  AND NOT EXISTS (SELECT 1 FROM watchman_items n WHERE n.session_id = i.session_id AND n.guard_key = i.guard_key
-			AND n.kind = 'guard' AND n.id > i.id)
+		  AND NOT EXISTS (SELECT 1 FROM watchman_items n WHERE n.session_id = i.session_id AND n.kind = 'guard' AND n.id > i.id
+			AND (n.guard_key = i.guard_key OR CASE WHEN json_valid(i.merge_pr) AND json_valid(n.merge_pr)
+				THEN json_extract(n.merge_pr, '$.repo') = json_extract(i.merge_pr, '$.repo') COLLATE NOCASE
+					AND json_extract(n.merge_pr, '$.number') = json_extract(i.merge_pr, '$.number') END))
 		ORDER BY id`, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("reading the untold guard answers of session %d: %w", sessionID, err)

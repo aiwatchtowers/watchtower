@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"testing"
 	"time"
 
@@ -83,9 +84,10 @@ func TestAllowGuardMerge(t *testing.T) {
 func TestParkGuardCheck(t *testing.T) {
 	d := ownerStopDB(t)
 	id, lease := wmMergeCheck(t, d, 1, wmGuardNow)
+	parkedAt := wmGuardNow.Add(2 * time.Hour).UTC()
 	park := func(lease time.Time) (ok bool) {
 		require.NoError(t, d.WithTx(func(tx *sql.Tx) (err error) {
-			ok, err = d.ParkGuardCheckTx(tx, id, lease, WatchmanOutcome{Rationale: "it comes from a fork"}, wmGuardNow)
+			ok, err = d.ParkGuardCheckTx(tx, id, lease, WatchmanOutcome{Rationale: "it comes from a fork"}, parkedAt)
 			return err
 		}))
 		return ok
@@ -93,9 +95,10 @@ func TestParkGuardCheck(t *testing.T) {
 	assert.False(t, park(lease.Add(-time.Second)), "another daemon has the lease")
 	require.True(t, park(lease))
 	it := wmGuardItem(t, d, id)
+	assert.Equal(t, parkedAt, it.CreatedAt.UTC(), "a stop is as old as its park")
 	assert.Equal(t, []string{"parked", "main_ref", "gh pr merge 48", ""}, []string{it.Outcome, it.ParkReason, it.GuardText, it.PassBy})
 	assert.Equal(t, 48, it.MergePR.Number)
-	open, err := d.GuardStopOpen(context.Background(), id, wmGuardNow)
+	open, err := d.GuardStopOpen(context.Background(), id, parkedAt)
 	require.NoError(t, err)
 	assert.True(t, open)
 }
@@ -113,4 +116,99 @@ func TestWatchmanAutoMerge(t *testing.T) {
 	require.NoError(t, d.Close())
 	_, err := d.WatchmanAutoMerge(1)
 	assert.Error(t, err)
+}
+
+func TestGuardMergeChecks_LeaveRoomForOthers(t *testing.T) {
+	d := ownerStopDB(t)
+	queue := func(key string, pr *GuardPR) error {
+		c := wmGuardCall(1, key)
+		c.MergePR = pr
+		_, _, err := d.QueueGuardCheck(c, wmGuardNow)
+		return err
+	}
+	for i := range guardChecksOpen + 1 {
+		require.NoError(t, queue(fmt.Sprintf("merge %d", i), &GuardPR{Repo: "acme/x", Number: i + 1}))
+	}
+	for i := range guardChecksOpen {
+		require.NoError(t, queue(fmt.Sprintf("call %d", i), nil))
+	}
+	require.ErrorIs(t, queue("one more", nil), ErrTooManyChecks)
+	require.NoError(t, queue("a merge", &GuardPR{Repo: "acme/x", Number: 99}))
+}
+
+// A check that waits for CI holds the stall watch off for an hour, not a day.
+func TestGuardMergeCheck_StallWatch(t *testing.T) {
+	d := ownerStopDB(t)
+	wmMergeCheck(t, d, 1, wmGuardNow)
+	for after, want := range map[time.Duration]bool{mergeCheckHolds - time.Second: true, mergeCheckHolds: false} {
+		got, err := d.WatchmanSessionItemsPending(1, wmGuardNow.Add(after))
+		require.NoError(t, err)
+		assert.Equal(t, want, got, after)
+	}
+}
+
+// A lost answer about a pull request is not told once a newer one exists, also
+// after the pass took the key of its command.
+func TestUntoldGuardAnswers_NewerCheckOfThePullRequest(t *testing.T) {
+	d := ownerStopDB(t)
+	home, err := d.HomeFolderID(context.Background(), 1)
+	require.NoError(t, err)
+	old, lease := wmMergeCheck(t, d, 1, wmGuardNow)
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+		_, err := d.AnswerGuardCheckTx(tx, old, lease, false, WatchmanOutcome{Rationale: "CI failed"}, wmGuardNow)
+		return err
+	}))
+	untold := func() (ids []int64) {
+		got, err := d.UntoldGuardAnswers(1, wmGuardNow)
+		require.NoError(t, err)
+		for _, a := range got {
+			ids = append(ids, a.ID)
+		}
+		return ids
+	}
+	require.Equal(t, []int64{old}, untold())
+	id, lease := wmMergeCheck(t, d, 1, wmGuardNow)
+	ok, err := wmAllowMerge(t, d, id, lease, "pinned", GuardPR{Repo: "Acme/x", Number: 48, Head: "abc"}, home, wmGuardNow)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, []int64{id}, untold())
+	require.True(t, wmTakePass(t, d, 1, GuardByWatchman, wmGuardNow, "pinned").Passed)
+	assert.Empty(t, untold())
+}
+
+// The owner's no wins over a check of the same merge under way, and over a
+// pass not used yet; another pull request's stay.
+func TestDenyGuardStop_EndsWatchmansMerge(t *testing.T) {
+	d := ownerStopDB(t)
+	home, err := d.HomeFolderID(context.Background(), 1)
+	require.NoError(t, err)
+	stop := func() int64 {
+		return ownerStop(t, d, 1, "call", wmGuardNow, func(it *WatchmanItem) { it.MergePR = &GuardPR{Repo: "Acme/x", Number: 48} })
+	}
+	deny := func(id int64) {
+		require.NoError(t, d.WithTx(func(tx *sql.Tx) error { _, err := d.DenyGuardStopTx(tx, id, wmGuardNow); return err }))
+	}
+	pr := GuardPR{Repo: "acme/x", Number: 48, Head: "abc"}
+
+	other := wmGuardCall(1, "other")
+	other.MergePR = &GuardPR{Repo: "acme/x", Number: 49}
+	otherID, _, err := d.QueueGuardCheck(other, wmGuardNow)
+	require.NoError(t, err)
+	id, lease := wmMergeCheck(t, d, 1, wmGuardNow)
+	deny(stop())
+	ok, err := wmAllowMerge(t, d, id, lease, "pinned", pr, home, wmGuardNow)
+	require.NoError(t, err)
+	assert.False(t, ok)
+	assert.Equal(t, "superseded", wmGuardItem(t, d, id).Outcome)
+	assert.Equal(t, "queued", wmGuardItem(t, d, otherID).State)
+
+	id, lease = wmMergeCheck(t, d, 1, wmGuardNow)
+	ok, err = wmAllowMerge(t, d, id, lease, "pinned", pr, home, wmGuardNow)
+	require.NoError(t, err)
+	require.True(t, ok)
+	deny(stop())
+	assert.False(t, wmTakePass(t, d, 1, GuardByWatchman, wmGuardNow, "pinned").Passed)
+	lost, err := d.UntoldGuardAnswers(1, wmGuardNow)
+	require.NoError(t, err)
+	assert.Empty(t, lost)
 }

@@ -24,6 +24,7 @@ type mergeCheckEnv struct {
 	origin string
 	pr     map[string]any // `gh pr view` of the check's first read
 	later  string         // the head the second read sees; "" the same
+	base   string         // the base the second read sees; "" the same
 	gh     func()         // runs before each gh call
 	err    error          // of every gh call
 	reads  int
@@ -46,6 +47,16 @@ func ciRun(status, conclusion string) map[string]any {
 	return map[string]any{"__typename": "CheckRun", "name": "Go", "status": status, "conclusion": conclusion}
 }
 
+// manyRuns is a list of checks that may be cut, the last with conclusion.
+func manyRuns(conclusion string) []any {
+	runs := make([]any, rollupLimit)
+	for i := range runs {
+		runs[i] = ciRun("COMPLETED", "SUCCESS")
+	}
+	runs[len(runs)-1] = ciRun("COMPLETED", conclusion)
+	return runs
+}
+
 func (e *mergeCheckEnv) run48(_ context.Context, _, name string, args ...string) ([]byte, error) {
 	line := name + " " + strings.Join(args, " ")
 	if strings.HasPrefix(line, "git config --get-regexp ") {
@@ -65,6 +76,9 @@ func (e *mergeCheckEnv) run48(_ context.Context, _, name string, args ...string)
 		}
 		if e.later != "" && !strings.Contains(line, "statusCheckRollup") {
 			pr["headRefOid"] = e.later
+		}
+		if e.base != "" && !strings.Contains(line, "statusCheckRollup") {
+			pr["baseRefName"] = e.base
 		}
 		return json.Marshal(pr)
 	case strings.HasPrefix(line, "gh repo view acme/x "):
@@ -149,11 +163,15 @@ func TestWATCHMAN01_MergeNotGreenGetsNoPass(t *testing.T) {
 		"unknown for a day":    {change: func(e *mergeCheckEnv) { e.pr["mergeable"] = "UNKNOWN" }, age: mergeWaitMax, want: refuse, line: "can be merged"},
 		"a draft":              {change: func(e *mergeCheckEnv) { e.pr["isDraft"] = true }, want: refuse, line: "is a draft"},
 		"merged already":       {change: func(e *mergeCheckEnv) { e.pr["state"] = "MERGED" }, want: refuse, line: "is merged already"},
+		"still learning":       {change: func(e *mergeCheckEnv) { e.unlearn(false) }, want: owner, line: "still learning"},
+		"too many checks":      {change: func(e *mergeCheckEnv) { e.pr["statusCheckRollup"] = manyRuns("SUCCESS") }, want: owner, line: "more CI checks"},
+		"too many, one is red": {change: func(e *mergeCheckEnv) { e.pr["statusCheckRollup"] = manyRuns("FAILURE") }, want: refuse, line: "Fix it, push"},
 		"a fork":               {change: func(e *mergeCheckEnv) { e.pr["isCrossRepository"] = true }, want: owner, line: "from a fork"},
 		"another repository":   {repo: "other/y", want: owner, line: "other/y is no repository of this workbench"},
 		"another host":         {change: func(e *mergeCheckEnv) { e.origin = "git@git.example.com:acme/x.git" }, want: owner}, // leak-check:allow: test git remote URL, not an email
 		"auto_merge umbrella":  {change: func(e *mergeCheckEnv) { e.set("umbrella") }, want: owner, line: "does not cover it"},
 		"auto_merge off":       {change: func(e *mergeCheckEnv) { e.set("off") }, want: owner, line: "does not cover it"},
+		"retargeted meanwhile": {change: func(e *mergeCheckEnv) { e.base = "release" }, want: wait},
 		"pushed between reads": {change: func(e *mergeCheckEnv) { e.later = headTwo }, want: wait},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -231,6 +249,24 @@ func TestGuardMergeCheck_GitHubFails(t *testing.T) {
 	assert.Empty(t, e.ownerItems())
 }
 
+// Only failures in a row end the check: a read that works clears the earlier.
+func TestGuardMergeCheck_FailuresInARow(t *testing.T) {
+	e := newMergeCheckEnv(t)
+	e.pr["statusCheckRollup"] = []any{ciRun("QUEUED", "")}
+	id := e.merge("acme/x")
+	for range MaxAttempts + 1 {
+		e.err = errors.New("HTTP 502")
+		require.Equal(t, 1, e.run())
+		e.pass(guardMergeSoon)
+		e.err = nil
+		require.Equal(t, 1, e.run())
+		it := e.full(id)
+		require.Equal(t, "queued", it.State)
+		require.Zero(t, it.Attempts)
+		e.pass(ciDefer)
+	}
+}
+
 // The daemon stops in the middle of the read: the check waits as it was, and
 // the next daemon answers it.
 func TestGuardMergeCheck_StoppingDaemonReleases(t *testing.T) {
@@ -264,4 +300,55 @@ func TestGuardMergeCheck_LostLineKeepsItsCommand(t *testing.T) {
 	require.Len(t, lost, 1)
 	require.NotNil(t, lost[0].MergePR)
 	assert.Contains(t, guardMergeLine(*lost[0].MergePR), ": "+pinned48+headOne)
+}
+
+// A pass that ran out before its line was typed is not given again: CI may
+// have changed. The agent hears once that it has to run the merge again.
+func TestGuardMergeCheck_LostPassIsNotRenewed(t *testing.T) {
+	e := newMergeCheckEnv(t)
+	e.port.outcome = askanswer.DeliverNoSession
+	id := e.merge("acme/x")
+	require.Equal(t, 1, e.run())
+	until := *e.full(id).PassUntil
+	e.pass(GuardPassFor + time.Second)
+	text, told := e.twin.lostGuardAnswers(e.session, e.clock())
+	assert.Equal(t, " "+guardMergeAgainLine(db.GuardPR{Number: 48}), text)
+	assert.Equal(t, until, *e.full(id).PassUntil)
+	told(askanswer.DeliveryTyped)
+	text, _ = e.twin.lostGuardAnswers(e.session, e.clock())
+	assert.Empty(t, text)
+}
+
+// The owner turns auto_merge off while GitHub is read: no pass, and the
+// next look makes the check his stop. The stop he had stays open.
+func TestWATCHMAN01_SettingChangedDuringTheCheck(t *testing.T) {
+	e := newMergeCheckEnv(t)
+	owners := e.parkMerge("gh pr merge 48", &db.GuardPR{Repo: "acme/x", Number: 48})
+	id := e.merge("acme/x")
+	e.gh = func() { e.set("off") }
+	require.Equal(t, 1, e.run())
+	assert.Equal(t, "queued", e.full(id).State)
+	open, err := e.db.GuardStopOpen(context.Background(), owners, e.clock())
+	e.must(err)
+	assert.True(t, open)
+	e.pass(ReleaseBackoff)
+	require.Equal(t, 1, e.run())
+	wantOutcome(t, e.full(id), OutcomeParked)
+	assert.Empty(t, e.full(id).PassBy)
+}
+
+// CI of the same head turns red after the pass: the check that sees it ends
+// the pass.
+func TestWATCHMAN01_ARefusalEndsTheEarlierPass(t *testing.T) {
+	e := newMergeCheckEnv(t)
+	first := e.merge("acme/x")
+	require.Equal(t, 1, e.run())
+	require.NotNil(t, e.full(first).PassUntil)
+	e.pr["statusCheckRollup"] = []any{ciRun("COMPLETED", "FAILURE")}
+	second := e.merge("acme/x")
+	require.Equal(t, 1, e.run())
+	require.Equal(t, "deny", e.full(second).Choice)
+	state, err := e.db.TakeGuardPass(e.session, []string{MergePassKey(pinned48 + headOne)}, db.GuardByWatchman, e.clock())
+	e.must(err)
+	assert.False(t, state.Passed)
 }

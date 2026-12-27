@@ -34,6 +34,8 @@ type PRInfo struct {
 	// "" when open or unknown).
 	EndedAt string
 	Fork    bool // its head is in another repository than its base
+	// Truncated: the list of checks may be cut; the last of Checks says so.
+	Truncated bool
 }
 
 // Check is one entry of a PR's status rollup. A StatusContext carries its
@@ -161,6 +163,7 @@ func (raw *prRaw) info() *PRInfo {
 	}
 	if len(raw.Rollup) >= rollupLimit {
 		// Possibly truncated: fail closed so it never reads green.
+		pr.Truncated = true
 		pr.Checks = append(pr.Checks, Check{Name: "(checks list may be truncated)", Status: "PENDING"})
 	}
 	return pr
