@@ -68,7 +68,9 @@ struct WatchmanChatView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                WatchmanScreenTitle(session: model.sessionID, title: session?.title, since: model.record?.since)
+                WatchmanTitleMenu(chat: chat?.session) {
+                    WatchmanScreenTitle(session: model.sessionID, title: session?.title, since: model.record?.since)
+                }
             }
         }
         .onChange(of: model.record.map(ChatKey.init), initial: true) {

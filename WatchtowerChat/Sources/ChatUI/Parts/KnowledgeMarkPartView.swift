@@ -12,5 +12,6 @@ struct KnowledgeMarkPartView: View {
             .font(.caption)
             .foregroundStyle(.secondary)
             .accessibilityIdentifier("chat.knowledgeMark")
+            .chatVoiceOverActions()
     }
 }

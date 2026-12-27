@@ -357,7 +357,7 @@ Both are idempotent and check the caller themselves: a socket caller must be the
   on; an older one is refused `stale` and the sheet says "Changed elsewhere — reload". A refusal that lands after
   the sheet closed shows over the screen with the hub's message, and **Dismiss** drops the outbox row.
 - **Decisions, Serves, Changes and History on the phone** (#2732 Task 10b; wire in go-hub.md). A decision line of the
-  Watchman chat (`goal.decisions[].message_id`, through `ChatFeedContext.messageAccessory`) and its detail (a timeline
+  Watchman chat (`goal.decisions[].message_id`, through `ChatFeedContext.messageFrame`) and its detail (a timeline
   or journal `item:N` that the record lists; **Decision · time ● new**, **Asked**, **Answered**, **In chat ›** back to the
   chat) carry **OK** / **Correct…** while the decision is new (`WatchmanJudgeRow`; Kit `WatchmanFeedbackModel`, one per
   hub in `WatchmanSessionCenter`, keyed by the item). A sent judgement says "Sent — waits for your tower" until the record

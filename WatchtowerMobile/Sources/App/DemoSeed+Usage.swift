@@ -7,6 +7,10 @@ import WatchtowerSync
 /// read fresh: the Mac's plan fetched three minutes ago with the 5-hour window projected to be reached, the second
 /// provider not fetched yet, and spend counted since ten days back (the 30-day period says "Counted since").
 extension DemoSeed {
+    /// The demo Mac's two agents, as the usage record and the chat list name them.
+    static let primaryAgent = (id: "claude", label: "Claude")
+    static let secondaryAgent = (id: "codex", label: "Codex")
+
     static func usageRecords(now: Date, calendar: Calendar = .current) throws -> [CloudRecord] {
         try [usageRecord(usageJSON(now: now, calendar: calendar), now: now)]
     }
@@ -55,7 +59,7 @@ extension DemoSeed {
             "plans_enabled": true,
             "plans": [
                 [
-                    "provider": "claude", "title": "Claude", "tool": "Claude Code", "state": "ok", "reason": "", "plan": "Max",
+                    "provider": primaryAgent.id, "title": primaryAgent.label, "tool": "Claude Code", "state": "ok", "reason": "", "plan": "Max",
                     "fetched_at": stamp(-60), "limits_more": 0,
                     "limits": [
                         limit("session", "5-hour", window: 300, percent: 42, primary: true, resets: 10_740, hit: 8_640),
@@ -64,7 +68,8 @@ extension DemoSeed {
                     ]
                 ],
                 [
-                    "provider": "codex", "title": "Codex", "tool": "Codex", "state": "unavailable", "reason": "not_fetched", "plan": "",
+                    "provider": secondaryAgent.id, "title": secondaryAgent.label, "tool": secondaryAgent.label,
+                    "state": "unavailable", "reason": "not_fetched", "plan": "",
                     "fetched_at": NSNull(), "limits_more": 0, "limits": [Any]()
                 ]
             ],

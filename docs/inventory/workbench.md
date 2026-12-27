@@ -9,7 +9,7 @@
 > the targets readers, `internal/tools/workbench*.go`, `cmd/workbench*.go`,
 > `cmd/integrate_workbench.go`, `internal/devpack/workbench*.go`,
 > `internal/gitbin/`, `internal/workbenchgit/`, `internal/sessionreport/`,
-> `internal/sessioncleanup/`, `internal/sessionhost/`, `WatchtowerDesktop/Sources/Services/SessionHost/`, `WatchtowerDesktop/Sources/Services/TerminalCenter.swift`, or
+> `internal/sessioncleanup/`, `internal/sessionhost/`, `WatchtowerDesktop/Sources/Services/SessionHost/`, `WatchtowerDesktop/Sources/Services/{TerminalCenter,PalettedTerminalView}.swift`, or
 > `WatchtowerDesktop/Sources/**/Workbench*`,
 > `WatchtowerDesktop/Sources/WatchtowerCore/Services/{PendingSessionDeletes,SessionDeletePolicy}.swift`,
 > `WatchtowerDesktop/Sources/Services/SessionCleanupCenter.swift`,

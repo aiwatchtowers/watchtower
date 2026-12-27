@@ -287,7 +287,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
     }
 
     var view: NSView { terminal }
-    var bracketedPasteMode: Bool { terminal.getTerminal().bracketedPasteMode }
+    var bracketedPasteMode: Bool { terminal.terminalInputStateSnapshot()?.bracketedPasteMode ?? false }
 
     /// Launches `launch` in the host under a fresh run token, with the
     /// launch's environment (`processEnvironment`) and the
@@ -321,7 +321,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
             return .json(.launch, SessionHostLaunchRequest(
                 row: key.row, run: key.run, executable: launch.executable, args: launch.args,
                 env: launch.processEnvironment, cwd: launch.currentDirectory,
-                cols: terminal.getTerminal().cols, rows: terminal.getTerminal().rows, scope: scope, agent: agent,
+                cols: terminal.terminalDimensions.cols, rows: terminal.terminalDimensions.rows, scope: scope, agent: agent,
                 watch: watch
             ))
         }
@@ -381,8 +381,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
     /// A launch the host refused because the row already runs `key.run`:
     /// the pane attaches that run instead (its pid comes with Attached).
     private func attachLive(_ key: SessionHostAttachRequest) {
-        terminal.getTerminal().resetToInitialState()
-        terminal.syncMouseReporting()
+        terminal.resetToInitialState()
         terminal.dropsTerminalReplies = true
         pid = 0
         if let takeBack = takeBackPrompt {
@@ -559,8 +558,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
 
     /// `attach` within the current run (`lookUp`).
     private func reattach(_ info: SessionHostSessionInfo) {
-        terminal.getTerminal().resetToInitialState()
-        terminal.syncMouseReporting()
+        terminal.resetToInitialState()
         terminal.dropsTerminalReplies = true
         // An exited run's pid may already belong to another process group.
         pid = info.exited ? 0 : pid_t(info.pid)
@@ -824,7 +822,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
                 endReplayQuiet(after: transport, thenReportSize: sizeLater)
             }
         case .output:
-            terminal.feedOutput(frame.payload[...])
+            terminal.feed(byteArray: frame.payload[...])
         case .exit:
             neverStarted = false // the host ran it
             hostHasRun()
@@ -888,7 +886,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
     /// Returns whether the real size is still to be sent; with one column
     /// it goes at once.
     private func nudgeRedraw() -> Bool {
-        let size = terminal.getTerminal()
+        let size = terminal.terminalDimensions
         guard size.cols > 1 else {
             terminal.reportHostSize()
             return false
