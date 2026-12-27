@@ -396,6 +396,16 @@ final class SplitDrawerTests: XCTestCase {
         XCTAssertEqual(shownAsk(vm), askA)
         XCTAssertEqual(vm.asks.drafts.askDraft(for: askA).note, "half done")
 
+        // Expanded, it is the only pane on screen.
+        set(vm, (.board, terminalA))
+        vm.toggleExpand(terminalA, projectID: project)
+        XCTAssertEqual(vm.layout(projectID: project).visiblePanes, [terminalA])
+        XCTAssertEqual(shownAsk(vm), askA)
+        vm.toggleSplit(projectID: project)
+        XCTAssertFalse(vm.layout(projectID: project).isSplit)
+        XCTAssertEqual(vm.layout(projectID: project).visiblePanes, [terminalA])
+        XCTAssertEqual(shownAsk(vm), askA)
+
         set(vm, (.board, terminalA))
         vm.asks.closeDrawer(projectID: project)
         vm.toggleSplit(projectID: project)

@@ -27,6 +27,20 @@ extension WorkbenchesViewModel {
         return asks.drawerClosedList(projectID: projectID).map { .asks(sessionID: $0.sessionID) }
     }
 
+    /// The pane whose drawer is open: a split's, or the one inside the only
+    /// pane on screen. nil without one, and for an ask with no session.
+    func drawerHost(projectID: Int64) -> WorkspacePane? {
+        let layout = layout(projectID: projectID)
+        if layout.visiblePanes.count == 2 { return splitDrawer(projectID: projectID)?.host }
+        if let id = openAsks(projectID: projectID)?.sessionID,
+           let host = WorkspaceDrawer.host(ofSession: id, in: layout, tuning: visibleTuningSessionID(projectID: projectID)) {
+            return host
+        }
+        return layout.visiblePanes.first { pane in
+            WorkspaceLayout.sessionID(of: pane).flatMap { browserPanel($0, projectID: projectID) }?.isOpen == true
+        }
+    }
+
     /// The browser panel `drawer` shows, alone or in the tabs with an ask.
     /// Branch review and Analytics host asks only.
     func browser(of drawer: WorkspaceDrawer, projectID: Int64) -> BrowserPanelModel? {
