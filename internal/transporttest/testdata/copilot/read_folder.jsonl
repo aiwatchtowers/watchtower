@@ -11,3 +11,4 @@
 {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"00000000-0000-4000-8000-000000000001","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_1","status":"completed","rawOutput":{"content":"hello"}}}}
 {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"00000000-0000-4000-8000-000000000001","update":{"sessionUpdate":"agent_message_chunk","messageId":"m2","content":{"type":"text","text":"It says hello."}}}}
 {"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","usage":{"inputTokens":7,"outputTokens":20,"totalTokens":1027,"thoughtTokens":0,"cachedReadTokens":1000,"cachedWriteTokens":0}}}
+#! stdin-end

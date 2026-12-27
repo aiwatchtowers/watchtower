@@ -34,6 +34,8 @@
 //	argv-has <text>      exit 97 unless the space-joined argv contains <text>
 //	argv-lacks <text>    exit 97 if the space-joined argv contains <text>
 //	stdin-has <text>     read stdin lines until one contains <text>; exit 98 at EOF
+//	stdin-end            read stdin to its end: an agent lives until its client
+//	                     leaves, and its tool server with it
 //	no-ready-file        from here on, do not make the ready file of a
 //	                     watchtower server that session/new names
 //	stop-tool-server     let go of the lock on the ready file, as a server
@@ -52,6 +54,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -253,6 +256,8 @@ func run(lines []string, argv []string) {
 			toolServer = nil
 		case "rollout":
 			appendRollout(arg)
+		case "stdin-end":
+			_, _ = io.Copy(io.Discard, os.Stdin)
 		case "stdin-has":
 			if stdin == nil {
 				stdin = bufio.NewReaderSize(os.Stdin, 1<<20)
