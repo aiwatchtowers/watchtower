@@ -11,7 +11,7 @@ const ok = (result) => () => ({ status: 'ok', result });
 const refused = (code) => () => ({ status: 'refused', refusal: { code, sentence: 'acme' } });
 // A daemon: `answer` gives the response to a request, or nothing. Each connection is kept, with its requests.
 function daemon(answer) {
-  const d = { answer, connections: [], folders: 0, logs: [] };
+  const d = { answer, connections: [], folders: 0, logs: [], ms: 0, folder: async () => '/nowhere/acme' };
   const connect = (sock) => {
     const c = Object.assign(new EventEmitter(), { sock, asked: [], destroyed: false, setEncoding() {}, destroy() { c.destroyed = true; } });
     c.write = (text) => {
@@ -24,8 +24,8 @@ function daemon(answer) {
     d.connections.push(c);
     return c;
   };
-  const workspace = async () => { d.folders++; if (d.noFolder) throw d.noFolder; return '/nowhere/acme'; };
-  d.read = () => readLoad(connect, workspace, (line) => d.logs.push(line));
+  const workspace = async () => { d.folders++; return d.folder(); };
+  d.read = () => readLoad(connect, workspace, (line) => d.logs.push(line), () => d.ms);
   return d;
 }
 
@@ -83,7 +83,7 @@ test('a socket that never answers: null after 1 s, and the next read starts anew
   assert.equal(d.connections[0].destroyed, true);
   d.answer = ok(STATE);
   assert.equal((await d.read()).cpu, 34);
-  assert.deepEqual([d.connections.length, d.folders, d.logs], [2, 2, ['load not read: no answer']]);
+  assert.deepEqual([d.connections.length, d.folders, d.logs], [2, 1, ['load not read: no answer']]);
 });
 
 test('a folder that comes after the second is over opens no connection', async (t) => {
@@ -106,17 +106,71 @@ test('the daemon restarts: the next read connects again', async () => {
   assert.deepEqual([d.connections.length, d.folders, d.logs], [2, 1, []]);
 });
 
-test('the connection breaks during a read: null, one line with the code, and the folder is looked up again', async () => {
+test('the connection breaks during a read: null, and one line with the code', async () => {
   const d = daemon(), broken = () => { queueMicrotask(() => d.connections.at(-1).emit('error', Object.assign(new Error('connect ENOENT /nowhere/acme/tower.sock'), { code: 'ENOENT' }))); };
   d.answer = broken;
   assert.equal(await d.read(), null);
   assert.equal(await d.read(), null);
-  assert.deepEqual([d.logs, d.folders], [['load not read: socket: ENOENT'], 2]);
+  assert.deepEqual(d.logs, ['load not read: socket: ENOENT']);
   d.answer = ok(STATE);
   assert.equal((await d.read()).cpu, 34);
   d.answer = broken; // it worked in between, so this is news
   assert.equal(await d.read(), null);
   assert.equal(d.logs.length, 2);
+});
+
+const BROKEN = () => 'broken\n';
+test('failed reads look for the folder at most once a minute, and the new one is used', async () => {
+  const d = daemon(ok(STATE));
+  await d.read();
+  d.answer = BROKEN;
+  for (let i = 0; i < 29; i++) { d.ms += 2000; assert.equal(await d.read(), null); }
+  assert.deepEqual([d.folders, d.connections.length], [1, 29], 'a new connection each time, to the known folder');
+  d.folder = async () => '/nowhere/other';
+  for (let i = 0; i < 29; i++) { d.ms += 2000; await d.read(); await settle(); }
+  assert.equal(d.folders, 2);
+  assert.equal(d.connections.at(-1).sock, '/nowhere/other/tower.sock');
+});
+
+test('a daemon restarted long after the lookup is found on the next read, without another one', async () => {
+  const d = daemon(ok(STATE));
+  await d.read();
+  d.ms += 30000; d.answer = BROKEN;
+  assert.equal(await d.read(), null);
+  d.ms += 3600e3; d.answer = ok(STATE);
+  assert.equal((await d.read()).cpu, 34);
+  assert.deepEqual([d.folders, d.connections.length], [1, 2]);
+});
+
+test('a lookup that fails is not repeated within a minute either', async () => {
+  const d = daemon(ok(STATE));
+  d.folder = async () => { throw new Error('acme'); };
+  for (let i = 0; i < 30; i++) { assert.equal(await d.read(), null); d.ms += 1999; }
+  assert.deepEqual([d.folders, d.logs], [1, ['load not read: socket: failed']]);
+  d.folder = async () => '/nowhere/acme'; d.ms = 60000;
+  assert.equal((await d.read()).cpu, 34);
+  assert.equal(d.folders, 2);
+});
+
+test('a lookup that hangs stays the only one, and a known folder is used meanwhile', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const d = daemon(ok(STATE));
+  let give;
+  d.folder = () => new Promise((yes) => { give = yes; });
+  for (let i = 0; i < 3; i++) {
+    const read = d.read();
+    await settle(); t.mock.timers.tick(1000);
+    assert.equal(await read, null);
+    d.ms += 61000;
+  }
+  assert.equal(d.folders, 1);
+  give('/nowhere/acme'); await settle();
+  assert.equal((await d.read()).cpu, 34);
+  d.answer = BROKEN;
+  await d.read(); // starts the second lookup, which hangs
+  d.answer = ok(STATE);
+  assert.equal((await d.read()).cpu, 34);
+  assert.equal(d.folders, 2);
 });
 
 test('nothing of an answer or an error is logged', async () => {
@@ -127,7 +181,7 @@ test('nothing of an answer or an error is logged', async () => {
     assert.doesNotMatch(d.logs[0], /acme|secret/);
   }
   const d = daemon();
-  d.noFolder = new Error('/home/acme');
+  d.folder = async () => { throw new Error('/home/acme'); };
   assert.equal(await d.read(), null);
   assert.deepEqual([d.logs, d.connections.length], [['load not read: socket: failed'], 0]);
 });

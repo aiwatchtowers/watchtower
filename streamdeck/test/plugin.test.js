@@ -1182,6 +1182,19 @@ test('the load is read every 2 s while its keys are drawn, and a press opens it 
   assert.equal(p.shown.length, 3);
 });
 
+test('no answer: dashes only after the load was on, else the keys stay dark', async () => {
+  const p = await start(snapshot()), NONE = { cpu: null, ram: null, ssd: null, pressure: undefined };
+  const dark = /^(?!.*<text)/, dashes = />–</;
+  for (const [load, want, why] of [
+    [null, dark, 'from the start'], ['off', dark, 'off'], [null, dark, 'off, then no answer'], [NONE, dashes, 'on, without numbers'], ['off', dark, 'dashes, then off'],
+    [null, dark, 'no answer again'], [LOAD, />34%</, 'numbers'], [null, dashes, 'numbers, then no answer'], ['off', dark, 'and off'], [null, dark, 'the last answer counts']
+  ]) {
+    p.load = load;
+    await p.pass(2500);
+    assert.match(p.image(27), want, why);
+  }
+});
+
 test('a load that does not come holds nothing up: the poll keeps its times, and there is one read', async () => {
   const p = await start(snapshot()), slow = held(), usual = await start(snapshot());
   await p.pass(2500); await usual.pass(2500);

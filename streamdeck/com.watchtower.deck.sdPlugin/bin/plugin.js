@@ -67,7 +67,7 @@ async function poll(now = false) {
     if (mine !== polls) return;
     if (late(false)) return retry();
     if (e.locked === false) lock(false); // the lock was read and the rest was not
-    else if (!screen.locked) { rest(); screen.limits({ claude: null, codex: null }); if (screen.load !== 'off') screen.load = null; } // nobody knows: no limits until it is
+    else if (!screen.locked) { rest(); screen.limits({ claude: null, codex: null }); screen.measured(null); } // nobody knows: no limits until it is
     screen.error = 'x'; draw();
     if (failing !== why(e)) log('read failed: ' + (failing = why(e)));
   }
@@ -121,7 +121,7 @@ async function load() {
   frames = 7; asking = true;
   const got = await readLoad(net.connect, data.workspace, log);
   asking = false;
-  if (looking()) screen.load = got; // else the keys went away meanwhile, and the next look reads again
+  if (looking()) screen.measured(got); // else the keys went away meanwhile, and the next look reads again
 }
 // The Mac falls asleep in a second. No poll starts until it wakes, and one under way is dropped.
 function sleep() {

@@ -18,7 +18,7 @@ class Screen {
     this.answers = answers; this.now = now; this.t = 0;
     this.launches = new Launcher({ keys: answers.keys, post: answers.post, now: answers.now, random: answers.random });
     this.data = null; this.locked = false; this.error = ''; this.level = { claude: null, codex: null };
-    this.load = 'off'; // what load.js read last
+    this.load = 'off'; // see measured()
     this.seen = new Map(); this.answered = new Set(); this.listed = false; // see compare()
     this.open = null; this.item = null; this.fx = null;
     this.follows = new Follow(); this.others = new Others({ now }); this.show('picker');
@@ -30,6 +30,8 @@ class Screen {
   // What the next read looks up.
   wants() { return { watch: this.answers.watch, requests: this.requests, reply: this.launches.wantsReply }; }
   limits(level) { this.level = level; }
+  // What load.js read. No answer is a dash only when the last answer was "on": the keys of a load that is off, or was never on, stay dark.
+  measured(load) { if (load || this.load !== 'off') this.load = load; }
   // `bench`, `sessions` or `picker`, on its first pages. An open ask stays over it. A wave belongs to the screen it began on.
   // `read`: a read brought it, not the owner, whose finger may be on its way to the second press.
   show(view, { read = false } = {}) {

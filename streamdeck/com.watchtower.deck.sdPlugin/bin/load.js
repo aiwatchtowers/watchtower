@@ -1,26 +1,29 @@
 // How loaded the Mac is: the daemon's command mac_load.get, asked over its socket (internal/tower/socket.go).
-// It starts no process; `workspace` starts one, for the first read and after a failure.
+// A read starts no process. `workspace`, which finds the folder, starts one: for the first read, and at most once a minute while reads fail.
 'use strict';
 const fs = require('node:fs/promises'), path = require('node:path');
 const { Reason, because } = require('./data.js');
 const LIMIT = 1000; // for a whole read
-// By `connect`, what stays from one read to the next. `folder`: the workspace. `line`: the open connection. `reason`: the last one logged.
+const AGAIN = 60e3; // from one lookup of the folder to the next
+// By `connect`, what stays from one read to the next. `folder`: the workspace, null until it is found.
+// `looked`: when it was last looked up. `lookup`: the one under way. `missing`: why it failed. `line`: the open connection. `reason`: the last one logged.
 const kept = new WeakMap();
 // { cpu, ram, ssd, pressure }: whole percent, null for an absent number. 'off': switched off, or a daemon without the command. null: no answer.
-// One read at a time. It never throws; `log` gets why there is no answer, once until that changes.
-async function readLoad(connect, workspace, log = () => {}) {
-  if (!kept.has(connect)) kept.set(connect, { folder: null, line: null, reason: '', count: 0 });
-  const k = kept.get(connect), turn = { over: false };
+// One read at a time. It never throws; `log` gets why there is no answer, once until that changes. `now` never goes back.
+async function readLoad(connect, workspace, log = () => {}, now = () => performance.now()) {
+  if (!kept.has(connect)) kept.set(connect, { folder: null, looked: -Infinity, lookup: null, missing: null, line: null, reason: '', count: 0 });
+  const k = kept.get(connect), turn = { over: false }, look = () => lookUp(k, workspace, now());
   let timer, got = null, reason = '';
   try {
     const late = new Promise((_, no) => { timer = setTimeout(() => no(new Reason('no answer')), LIMIT); });
-    const { status, result, refusal } = await Promise.race([late, ask(k, turn, connect, workspace)]);
+    const { status, result, refusal } = await Promise.race([late, ask(k, turn, connect, look)]);
     if (status === 'refused' && refusal?.code === 'unsupported') { reason = 'unsupported'; got = 'off'; }
     else if (status !== 'ok') throw new Reason('refused');
     else if (typeof result?.enabled !== 'boolean') throw new Reason('not readable');
     else got = result.enabled ? numbers(result) : 'off';
   } catch (e) {
-    k.line?.close(); k.line = k.folder = null; // the next read starts anew
+    k.line?.close(); k.line = null; // the next read connects again
+    look(); // the app may have opened another workspace; the known folder stays until the answer
     reason = because('socket', e).message;
   }
   turn.over = true; clearTimeout(timer);
@@ -28,9 +31,16 @@ async function readLoad(connect, workspace, log = () => {}) {
   k.reason = reason;
   return got;
 }
+// One lookup at a time, also when it hangs, and none within a minute of the last one, whatever became of that.
+function lookUp(k, workspace, at) {
+  if (k.lookup || at - k.looked < AGAIN) return;
+  k.looked = at;
+  k.lookup = workspace().then((folder) => { k.folder = folder; }, (e) => { k.missing = e; }).then(() => { k.lookup = null; });
+}
 // The daemon's response.
-async function ask(k, turn, connect, workspace) {
-  k.folder ??= await workspace();
+async function ask(k, turn, connect, look) {
+  if (!k.folder) { look(); await k.lookup; }
+  if (!k.folder) throw k.missing;
   if (!k.line) {
     const sock = await socket(k.folder);
     if (turn.over) throw new Reason('no answer'); // the read ended meanwhile, and a newer one may have a connection
