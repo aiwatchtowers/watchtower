@@ -27,6 +27,10 @@ final class AppState {
     let featureVisibility = FeatureVisibilityStore()
 
     var databaseManager: DatabaseManager?
+
+    /// Publishes the open workbench for the Stream Deck plugin. Nil until the
+    /// running app sets it, before any database opens.
+    @ObservationIgnored var streamDeckWorkbench: StreamDeckWorkbenchPublisher?
     var errorMessage: String?
     /// Workspaces the launch-time DB open refused to choose between (no
     /// `active_workspace`, several databases). Non-empty → `NavigationRoot`
@@ -1824,6 +1828,7 @@ final class AppState {
         vm.goSessionStart = cliRunner == nil ? nil : GoSessionStartWait() // Go starts new sessions (Go hub 3 Task 8)
         vm.managedPolicy = { [managedPolicy] in managedPolicy.policy }
         vm.automationsReady = { [weak self] in self?.automationsReady ?? false }
+        vm.workbenchOpened = streamDeckWorkbench?.opened
         wireCodeViewer(vm, dbPool: dbPool)
         wireWorkbenchRemoved(vm)
         vm.closeTerminal = { [weak self] projectID in

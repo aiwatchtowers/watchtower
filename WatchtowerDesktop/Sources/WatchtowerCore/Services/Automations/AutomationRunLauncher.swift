@@ -68,6 +68,9 @@ package final class AutomationRunLauncher {
     private final class Submission {
         var inFlight: Task<String?, Never>?
         var outcome = Outcome.cancelled
+        let cli: AutomationsCLI
+
+        init(cli: AutomationsCLI) { self.cli = cli }
     }
 
     private let cli: AutomationsCLI
@@ -125,21 +128,24 @@ package final class AutomationRunLauncher {
     /// automation is on its way): nothing is sent and the form says so.
     /// `onAttemptEnd` follows every CLI call `onSubmit` let through, with
     /// or without a form (`queued`: the CLI took it), so a caller counts the
-    /// calls on their way exactly.
+    /// calls on their way exactly. `logNote`, when given, is all the app's log
+    /// gets of what the CLI wrote.
     package func run(
         _ subject: StartFormSubject,
         rerunOf: Int64? = nil,
         remembered: [String: StartFormValue]? = nil,
+        logNote: String? = nil,
         onSubmit: @escaping @MainActor () -> String? = { nil },
         onAttemptEnd: @escaping @MainActor (_ queued: Bool) -> Void = { _ in }
     ) async throws -> Outcome {
         if bringOpenFormForward() { return .cancelled }
         if subject.formUnreadable { throw FormUnreadable() }
+        let cli = logNote.map(self.cli.logging(only:)) ?? self.cli
         guard !subject.inputs.isEmpty else {
             if let wait = onSubmit() { throw Held(message: wait) }
             var queued = false
             defer { onAttemptEnd(queued) }
-            let outcome = try await perform(subject, rerunOf: rerunOf, input: nil)
+            let outcome = try await perform(subject, rerunOf: rerunOf, input: nil, with: cli)
             queued = true
             return outcome
         }
@@ -150,7 +156,7 @@ package final class AutomationRunLauncher {
                 ?? StartFormPrefill.defaults(subject.inputs),
             rerunOf: remembered == nil ? nil : rerunOf
         )
-        let submission = Submission()
+        let submission = Submission(cli: cli)
         openModel = model
         openSubmission = submission
         defer {
@@ -198,7 +204,7 @@ package final class AutomationRunLauncher {
                 onAttemptEnd(submission.outcome != .cancelled) // refused or not
             }
             do {
-                submission.outcome = try await perform(subject, rerunOf: rerunOf, input: values)
+                submission.outcome = try await perform(subject, rerunOf: rerunOf, input: values, with: submission.cli)
                 return nil
             } catch {
                 let message = AutomationsViewModel.message(for: error)
@@ -213,7 +219,8 @@ package final class AutomationRunLauncher {
     private func perform(
         _ subject: StartFormSubject,
         rerunOf: Int64?,
-        input: [String: StartFormValue]?
+        input: [String: StartFormValue]?,
+        with cli: AutomationsCLI
     ) async throws -> Outcome {
         switch subject.mode {
         case .run:

@@ -1,6 +1,7 @@
 // Fakes the tests share. Nothing here starts a process or waits on real time.
 'use strict';
-const assert = require('node:assert/strict'), { EventEmitter } = require('node:events'), fs = require('node:fs'), path = require('node:path');
+const assert = require('node:assert/strict'), { EventEmitter } = require('node:events'), fs = require('node:fs'), net = require('node:net'), path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
 const BIN = path.join(__dirname, '../com.watchtower.deck.sdPlugin/bin');
 const FIXTURE = require('../testdata/answer-mac.json');
 
@@ -15,6 +16,43 @@ function fakeSpawn() {
     return child;
   };
   return { spawn, children };
+}
+// The session host is the one read of data.js that takes no `run`: one socket that answers with these sessions.
+function fakeHost(t, sessions) {
+  t.mock.method(fs, 'readdirSync', () => ['watchtower-sh-1.sock']);
+  t.mock.method(net, 'connect', () => {
+    const c = Object.assign(new EventEmitter(), { destroy() {}, write() {} });
+    const body = Buffer.from(JSON.stringify({ sessions })), head = Buffer.alloc(5);
+    head[0] = 0x86; head.writeUInt32BE(body.length, 1);
+    queueMicrotask(() => c.emit('data', Buffer.concat([head, body])));
+    return c;
+  });
+}
+// An error as Node's execFile makes it: "Command failed: ", the command line, a new line, stderr.
+function execError(cmd, args, code, stderr = '') {
+  const line = [cmd, ...args].join(' ');
+  return Object.assign(new Error('Command failed: ' + line + '\n' + stderr), { code, killed: false, signal: null, cmd: line });
+}
+let shared; // building the schema takes half a second, so a test file builds it once and each test rolls back
+// A database with Watchtower's own schema and every command of a snapshot: the queries run on it, the rest is answered from
+// `commands`: a command's name or a preference's key, with its output or the error it fails with.
+function workspace(t, { sessions = [], commands = {} } = {}) {
+  if (!shared) { shared = new DatabaseSync(':memory:'); shared.exec(fs.readFileSync(path.join(__dirname, '../../internal/db/schema.sql'), 'utf8')); }
+  const db = shared, calls = [];
+  db.exec('BEGIN');
+  t.after(() => db.exec('ROLLBACK'));
+  fakeHost(t, sessions);
+  const known = { ioreg: '', getconf: '/acme\n', pgrep: '1\n', 'streamDeck.keyID': KEY_ID + '\n', ...commands };
+  const run = async (cmd, args) => {
+    calls.push([cmd, args]);
+    if (args.includes('shell')) return JSON.stringify(db.prepare(args.at(-1)).all());
+    const name = path.basename(cmd) === 'defaults' ? args.at(-1) : path.basename(cmd), got = known[name];
+    if (got === undefined) throw execError(cmd, args, 1); // `defaults` without such a key
+    if (got instanceof Error) throw got;
+    return got;
+  };
+  const insert = (table, row) => Number(db.prepare(`INSERT INTO ${table} (${Object.keys(row)}) VALUES (${Object.keys(row).map(() => '?')})`).run(...Object.values(row)).lastInsertRowid);
+  return { db, run, calls, insert };
 }
 // Lets every settled promise run its handlers.
 const settle = () => new Promise((ok) => setImmediate(ok));
@@ -42,7 +80,10 @@ const request = (id = 5, extra = {}) => ({
   key: 'r' + id, kind: 'hand', request: id, tool: 'Bash', summary: 'git push origin feature/export-csv\n# Push the export branch', clipped: false,
   title: 'Export to CSV', bench: 1, session: 1, ...extra
 });
-const snapshot = (extra = {}) => ({ locked: false, hostUp: true, sessions: [], wait: [ask()], keyID: KEY_ID, watched: new Map(), ...extra });
+const snapshot = (extra = {}) => ({
+  locked: false, hostUp: true, sessions: [], wait: [ask()], keyID: KEY_ID, watched: new Map(),
+  benches: [{ id: 1, name: 'acme' }], published: '1:1700000000000', appUp: true, reply: null, automations: [], approvals: [], automationError: '', ...extra
+});
 
 // An Answerer over fakes: a clock that moves by hand, posts that are kept, a Keychain read the test ends.
 function rig({ post } = {}) {
@@ -62,6 +103,18 @@ function rig({ post } = {}) {
     async ready() { answers.update(snapshot()); answers.press(ask(), 0); await this.allow(); }
   };
 }
+// A Launcher over the same fakes. `read` is a poll that found these automations; `look` is what the key of one shows.
+function starter({ post } = {}) {
+  const { Launcher } = require(path.join(BIN, 'launch.js')), r = rig({ post }), { keys, post: send, now, random } = r.answers;
+  const launches = new Launcher({ keys, post: send, now, random });
+  return Object.assign(r, {
+    launches,
+    read(automations, extra) { launches.update(snapshot({ automations, ...extra })); },
+    look: (a) => launches.look(a),
+    pass(ms) { r.clock.ms += ms; launches.tick(); },
+    async key() { r.keys.read(KEY_ID); await r.allow(); } // the key is in memory
+  });
+}
 // One picture of the whole deck. Every key names its gradient "g", so each gets its own id here.
 function sheet(keys, columns = 8) {
   const w = columns * 168 - 24, h = Math.ceil(keys.length / columns) * 168 - 24;
@@ -74,4 +127,83 @@ function matches(name, keys, columns) {
   if (process.env.UPDATE_SNAPSHOTS) fs.writeFileSync(file, got);
   assert.equal(got, fs.readFileSync(file, 'utf8'), name);
 }
-module.exports = { BIN, FIXTURE, KEY_ID, OTHER_KEY_ID, fakeSpawn, settle, option, ask, review, request, snapshot, rig, matches };
+// Every tag is closed in order, and nothing outside a tag or in an attribute is a raw < or &.
+function wellFormed(xml) {
+  const open = [];
+  let at = 0;
+  for (const m of xml.matchAll(/<(\/?)([\w]+)((?: [\w:-]+="[^"<]*")*)(\/?)>|[^<]+/g)) {
+    assert.equal(m.index, at, 'a raw < in ' + xml);
+    at += m[0].length;
+    assert.doesNotMatch(m[0], /&(?!(amp|lt|gt|quot);)/);
+    if (!m[2]) assert.ok(open.length, 'text outside the root');
+    else if (m[1]) assert.equal(open.pop(), m[2]);
+    else if (!m[4]) open.push(m[2]);
+  }
+  assert.equal(at, xml.length, 'a raw < in ' + xml);
+  assert.deepEqual(open, []);
+}
+// The screen over these samples, for the tests of what the keys show.
+const { Screen } = require(path.join(BIN, 'screen.js')), D = require(path.join(BIN, 'draw.js'));
+// The sample texts of docs/design/mockups/stream-deck-answers/boards.png.
+const session = (id, tone, face, title) => ({ id, bench: 1, title, tone, face, live: true });
+const SNAPSHOT = {
+  ...snapshot(),
+  sessions: [
+    session(1, 'green', 'work', 'Mail drafts are lost after a restart'), session(2, 'orange', 'wait', 'Flaky API tests'),
+    session(3, 'purple', 'check', 'Search spec'), session(4, 'blue', 'finished', 'Export to CSV'),
+    session(5, 'red', 'failed', 'Relay reconnect'), session(6, 'grey', 'stopped', 'Guide pages')
+  ],
+  wait: [
+    ask(1),
+    review(2, { title: 'Search spec review', review: 'open' })
+  ]
+};
+const LOCKED = { locked: true };
+const screen = (data = SNAPSHOT, answers = rig().answers) => { const s = new Screen(answers, { now: () => 5 }); s.limits({ claude: 22, codex: 11 }); s.update(data); return s; };
+// The screen of one ask, opened by its key.
+function card(item, answers, extra = {}) {
+  const s = screen({ ...SNAPSHOT, wait: [item], ...extra }, answers);
+  s.keys()[0].act();
+  return s;
+}
+const words = (key) => [...key.image.matchAll(/<text[^>]*>([^<]*)<\/text>/g)].map((m) => m[1]);
+const said = (key) => words(key).join(' ');
+const blank = (keys) => keys.forEach((k, i) => assert.deepEqual(k, { image: D.svg('') }, `key ${i}`));
+const EMPTY = { image: D.svg('') };
+// The five workbenches of docs/design/mockups/stream-deck-bench-screens, with the limits of its bottom row.
+const PLACES = ['acme-app', 'website', 'infra', 'mobile', 'notes'];
+const at = (bench, id, title, face = 'work', tone = 'green', live = true) => ({ ...session(id, tone, face, title), bench, live });
+const auto = (id, bench, label, ...runs) => ({
+  id, bench, where: bench === null ? 'Personal' : PLACES[bench - 1], label, hash: 'h', form: 'none', asksFirst: false,
+  runs: runs.map(([run, status, reason = '']) => ({ id: run, status, reason, dry: false }))
+});
+const approval = (id, bench, title, automation = 90) => ({ key: 'm' + id, kind: 'run', id, automation, bench, title, at: null });
+const ACME = {
+  ...snapshot(),
+  benches: PLACES.map((name, i) => ({ id: i + 1, name })),
+  sessions: [
+    at(1, 1, 'Search is slow'), at(1, 2, 'Cache design', 'wait', 'orange'), at(1, 3, 'Release notes', 'finished', 'blue'), at(1, 4, 'Login screen'),
+    at(1, 5, 'macOS 13 support', 'wait', 'orange'), at(1, 6, 'Library tab', 'wait', 'orange'), at(1, 7, 'Flaky tests'), at(1, 8, 'Export to PDF', 'check', 'purple'),
+    at(1, 9, 'Crash on launch'), at(1, 10, 'Dark theme', 'stopped', 'grey', false), at(1, 11, 'Update packages', 'finished', 'blue', false),
+    at(1, 12, 'Old import', 'failed', 'red', false), at(1, 13, 'Guide pages', 'stopped', 'grey', false),
+    at(2, 21, 'Pricing page', 'wait', 'orange'), at(2, 22, 'Blog import'), at(3, 31, 'CI token', 'wait', 'orange'), at(4, 41, 'Push alerts')
+  ],
+  wait: [
+    ask(1, { title: 'Which cache do we use?', session: 2 }), ask(2, { title: 'Drop support for macOS 13?', session: 5 }), ask(3, { title: 'Where does the new tab go?', session: 6 }),
+    ask(4, { title: 'Publish the pricing page?', bench: 2, session: 21 }), ask(5, { title: 'Rotate the CI token now?', bench: 3, session: 31 })
+  ],
+  automations: [
+    auto(1, 1, 'Release'), auto(2, 1, 'New GitHub issues'), auto(3, 1, 'New Linear issues'), auto(4, 1, 'Week plan'), auto(5, 1, 'Clean builds'),
+    auto(6, 3, 'Cost report'), auto(7, 2, 'Deploy site'), auto(8, 2, 'Check links')
+  ]
+};
+const DRAWN = (k) => k.image !== D.svg('');
+const drawn = (keys, from = 0, to = 32) => keys.flatMap((k, i) => (i >= from && i < to && DRAWN(k) ? [i] : []));
+const range = (from, to) => Array.from({ length: to - from }, (_, i) => from + i);
+const list = (length, make) => Array.from({ length }, (_, i) => make(i + 1));
+const picker = (data) => { const s = screen(data); if (s.view !== 'picker') s.keys()[25].act(); return s; };
+const opens = (bench, stamp = 5, data = ACME) => ({ ...data, published: `${bench}:${stamp}` });
+module.exports = {
+  fakeHost, execError, workspace, BIN, FIXTURE, KEY_ID, OTHER_KEY_ID, fakeSpawn, settle, option, ask, review, request, snapshot, rig, starter, matches, wellFormed,
+  session, SNAPSHOT, LOCKED, screen, card, words, said, blank, EMPTY, at, auto, approval, ACME, drawn, range, list, picker, opens
+};

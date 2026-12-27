@@ -1,0 +1,32 @@
+// Prints a line for each macOS notification the plugin needs: osascript -l JavaScript watch.jxa [<name of the lock notification>].
+// First `ready`, when it listens, then `lock`, `unlock`, `sleep` or `wake`. A test gives a name of its own for the lock.
+// It ends when the process that started it is gone.
+function run(a) {
+  ObjC.import('AppKit');
+  ObjC.import('stdlib');
+  ObjC.import('unistd');
+  const out = $.NSFileHandle.fileHandleWithStandardOutput;
+  const say = (line) => out.writeData($(line + '\n').dataUsingEncoding($.NSUTF8StringEncoding));
+  const on = (f) => ({ types: ['void', ['id']], implementation: f });
+  ObjC.registerSubclass({
+    name: 'WatchtowerDeckWatch',
+    methods: {
+      'lock:': on(() => say('lock')),
+      'unlock:': on(() => say('unlock')),
+      // macOS waits for this method: a second to send the logo to the keys.
+      'sleep:': on(() => { say('sleep'); $.NSThread.sleepForTimeInterval(1); }),
+      'wake:': on(() => say('wake')),
+      'check:': on(() => { if ($.getppid() === 1) $.exit(0); }) // an orphan's parent is launchd
+    }
+  });
+  const me = $.WatchtowerDeckWatch.alloc.init;
+  const all = $.NSDistributedNotificationCenter.defaultCenter, mac = $.NSWorkspace.sharedWorkspace.notificationCenter;
+  const now = 4; // NSNotificationSuspensionBehaviorDeliverImmediately
+  all.addObserverSelectorNameObjectSuspensionBehavior(me, 'lock:', a[0] || 'com.apple.screenIsLocked', $(), now);
+  all.addObserverSelectorNameObjectSuspensionBehavior(me, 'unlock:', 'com.apple.screenIsUnlocked', $(), now);
+  mac.addObserverSelectorNameObject(me, 'sleep:', 'NSWorkspaceWillSleepNotification', $());
+  mac.addObserverSelectorNameObject(me, 'wake:', 'NSWorkspaceDidWakeNotification', $());
+  $.NSTimer.scheduledTimerWithTimeIntervalTargetSelectorUserInfoRepeats(3, me, 'check:', $(), true);
+  say('ready');
+  $.NSRunLoop.currentRunLoop.run;
+}
