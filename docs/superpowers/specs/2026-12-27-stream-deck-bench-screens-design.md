@@ -157,6 +157,8 @@ The first row that applies decides:
 | 6 | It asks first (`confirm: true`) | **Run? Press again** for 5 seconds; nothing is sent. A second press on it sends the message. Any other press, a new screen, a changed recipe or label, or the end of the 5 seconds cancels it |
 | 7 | Otherwise | Sends the message |
 
+A key that has shown **Run? Press again** never starts something at once within those 5 seconds, or while it still shows the question. If a read puts another automation, a changed recipe or another workbench's row on that key, the first press there only asks, also where rows 5 and 7 would send; the second press sends with `confirmed` `1`. A new screen that the owner opens on the deck, a press on another key and a lock end this.
+
 ### After a press
 
 The deck shows what the database says about runs, not what it hopes:
