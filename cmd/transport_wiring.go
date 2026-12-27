@@ -475,6 +475,9 @@ func specReviewReadFolder(ctx context.Context, cfg *config.Config, model, folder
 		// providers.ByID would read such an id as Claude.
 		return "", wrapSpecReviewErr("reviewer", transport.UnwiredError(cfg.AI.Provider))
 	}
+	if err := providers.Allowed(cfg.AI.Provider); err != nil {
+		return "", wrapSpecReviewErr("reviewer", err)
+	}
 	if p := providers.ByID(cfg.AI.Provider); p.Caps.ReadFolder == caps.ReadFolderFolderTools {
 		c, cleanup, err := specReviewModuleClient(cfg, model, folder)
 		defer cleanup()
