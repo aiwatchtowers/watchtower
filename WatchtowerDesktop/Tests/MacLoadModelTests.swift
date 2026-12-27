@@ -1,0 +1,364 @@
+import SwiftUI
+import UserNotifications
+import ViewInspector
+import WatchtowerCore
+import WatchtowerInterface
+import WatchtowerTestSupport
+import XCTest
+import Yams
+@testable import WatchtowerDesktop
+
+/// The Mac app's side of the Mac's load (mac load spec §5): when it asks the
+/// daemon, what the tab, the tray line and the switch do.
+@MainActor
+final class MacLoadModelTests: XCTestCase {
+    /// A daemon that answers what the test sets, or holds its answer.
+    @MainActor
+    private final class FakeDaemon {
+        var state: MacLoadState? = MacLoadState(enabled: true, at: "2026-12-27T10:00:00Z", cpuPercent: 34)
+        var points: [MacLoadPeriod: [MacLoadPoint]] = [:]
+        var holds = false
+        private(set) var gets = 0
+        private(set) var periods: [MacLoadPeriod] = []
+        private var held: [CheckedContinuation<Void, Never>] = []
+
+        func get() async -> MacLoadState? {
+            gets += 1
+            if holds { await withCheckedContinuation { held.append($0) } }
+            return state
+        }
+
+        func history(_ period: MacLoadPeriod) async -> MacLoadHistory? {
+            periods.append(period)
+            guard let state else { return nil }
+            guard state.enabled else { return MacLoadHistory(enabled: false) }
+            return MacLoadHistory(
+                enabled: true, start: "2026-12-26T10:00:00Z", end: "2026-12-27T10:00:00Z", stepSeconds: 480,
+                points: points[period] ?? [MacLoadPoint(at: "2026-12-27T09:52:00Z", cpuPercent: 30)])
+        }
+
+        func release() {
+            holds = false
+            held.forEach { $0.resume() }
+            held = []
+        }
+    }
+
+    private let clock = TowerTestClock()
+    private let daemon = FakeDaemon()
+    private lazy var model = MacLoadModel(clock: clock, get: daemon.get, history: daemon.history)
+
+    /// Lets the model's tasks run until `condition` holds.
+    private func settle(_ message: String, _ condition: () -> Bool, line: UInt = #line) async {
+        for _ in 0..<2_000 {
+            if condition() { return }
+            await Task.yield()
+        }
+        XCTFail("never: \(message)", line: line)
+    }
+
+    /// Enough turns for anything that is going to happen without time moving.
+    private func turns() async {
+        for _ in 0..<200 { await Task.yield() }
+    }
+
+    // MARK: - Asking
+
+    func testNobodyLookingAsksNothing() async {
+        _ = model
+        await turns()
+        clock.advance(by: .seconds(600))
+        await turns()
+        XCTAssertEqual(daemon.gets, 0)
+        XCTAssertEqual(daemon.periods, [])
+        XCTAssertEqual(clock.sleeperCount, 0)
+    }
+
+    func testTabAndTrayShareOneLoopThatEndsWithTheLastOfThem() async {
+        model.appear(.tab)
+        model.appear(.tray)
+        await clock.waitForSleepers(2) // the loop's 2 s and the charts' minute
+        XCTAssertEqual(daemon.gets, 1)
+        clock.advance(by: .seconds(2))
+        await settle("a second read") { daemon.gets == 2 }
+
+        model.disappear(.tab)
+        await clock.waitForSleepers(1)
+        clock.advance(by: .seconds(2))
+        await settle("the tray still reads") { daemon.gets == 3 }
+
+        model.disappear(.tray)
+        await clock.waitForSleepers(0)
+        clock.advance(by: .seconds(600))
+        await turns()
+        XCTAssertEqual(daemon.gets, 3)
+        XCTAssertEqual(daemon.periods, [.day])
+        XCTAssertEqual(model.live, .waiting, "old numbers are not shown to the next viewer")
+    }
+
+    func testTheTrayAloneReadsNoHistory() async {
+        model.appear(.tray)
+        await clock.waitForSleeper(at: .seconds(2))
+        XCTAssertEqual(daemon.periods, [])
+    }
+
+    func testHistoryIsReadOnAPeriodChangeAndOnceAMinute() async {
+        model.appear(.tab)
+        await settle("the first history") { daemon.periods == [.day] }
+        await clock.waitForSleepers(2)
+        model.period = .week
+        await settle("the week") { daemon.periods == [.day, .week] }
+        await clock.waitForSleepers(2)
+        clock.advance(by: .seconds(60))
+        await settle("a minute later") { daemon.periods == [.day, .week, .week] }
+        await settle("the week shown") {
+            if case .data(let data) = model.charts { data.period == .week } else { false }
+        }
+    }
+
+    // MARK: - No history
+
+    func testNoHistoryAnywhereSaysThatItStartsNow() async {
+        daemon.points = [.day: [], .year: []]
+        model.appear(.tab)
+        await settle("no history") { model.charts == .empty }
+        XCTAssertEqual(model.live.note(charts: model.charts), MacLoadPresentation.historyStarts)
+    }
+
+    /// The Mac slept through the period: the other periods stay in reach.
+    func testAnEmptyPeriodWithOlderHistoryKeepsTheCharts() async {
+        daemon.points = [.day: []]
+        model.appear(.tab)
+        await settle("the empty day") {
+            if case .data(let data) = model.charts { data.isEmpty && data.period == .day } else { false }
+        }
+    }
+
+    // MARK: - No answer
+
+    func testNoAnswerThenAnAnswerBringsTheNumbersBack() async {
+        daemon.state = nil
+        model.appear(.tab)
+        await settle("no answer") { model.live == .noAnswer }
+        XCTAssertNil(model.live.trayState)
+        XCTAssertEqual(daemon.periods, [])
+        await clock.waitForSleepers(1)
+
+        daemon.state = MacLoadState(enabled: true, at: "2026-12-27T10:00:02Z", cpuPercent: 12)
+        clock.advance(by: .seconds(2))
+        await settle("the numbers") { model.live.trayState?.cpuPercent == 12 }
+        await settle("the charts") { daemon.periods == [.day] }
+    }
+
+    /// A read that hangs is not waited out: the screen says so, and no
+    /// second read starts beside it.
+    func testAReadThatHangsCountsAsNoAnswer() async {
+        daemon.holds = true
+        model.appear(.tab)
+        await clock.waitForSleepers(1)
+        XCTAssertEqual(model.live, .waiting)
+        clock.advance(by: MacLoadModel.answerLimit)
+        await settle("no answer") { model.live == .noAnswer }
+        clock.advance(by: .seconds(10))
+        await turns()
+        XCTAssertEqual(daemon.gets, 1)
+        daemon.release()
+        await settle("the late answer") { model.live.trayState?.cpuPercent == 34 }
+    }
+
+    /// Closed while a read hangs: its late answer changes nothing.
+    func testAnAnswerAfterTheLastViewerLeftIsDropped() async {
+        daemon.holds = true
+        model.appear(.tray)
+        await clock.waitForSleepers(1)
+        model.disappear(.tray)
+        daemon.release()
+        await turns()
+        XCTAssertEqual(model.live, .waiting)
+        XCTAssertEqual(clock.sleeperCount, 0)
+    }
+
+    /// The daemon has not noticed the switch yet: dashes, not the sentence.
+    func testADaemonStillOffShowsDashesOnly() async {
+        daemon.state = MacLoadState(enabled: false)
+        model.appear(.tab)
+        await clock.waitForSleeper(at: .seconds(2))
+        XCTAssertNil(model.live.note(charts: model.charts))
+        XCTAssertEqual(daemon.periods, [])
+    }
+
+    // MARK: - Who counts as a viewer
+
+    /// Never ordered in; says what the test wants of its place on screen.
+    private final class StubWindow: NSWindow {
+        var shown = true
+        override var isVisible: Bool { shown }
+        override var occlusionState: NSWindow.OcclusionState { shown ? .visible : [] }
+    }
+
+    @Observable
+    final class Switch {
+        var isOn = true
+    }
+
+    private struct Viewer: View {
+        let flag: Switch
+        let model: MacLoadModel
+
+        var body: some View {
+            Color.clear.macLoadViewer(.tray, of: flag.isOn ? model : nil)
+        }
+    }
+
+    /// The popup keeps its view when it closes, so its window decides.
+    func testOnlyAViewOnScreenWithTheSwitchOnIsAViewer() {
+        let window = StubWindow(contentRect: NSRect(x: 0, y: 0, width: 50, height: 50), styleMask: [], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let flag = Switch()
+        window.contentView = NSHostingView(rootView: Viewer(flag: flag, model: model))
+        func waits(_ sleepers: Int, _ message: String, line: UInt = #line) {
+            for _ in 0..<200 where clock.sleeperCount != sleepers {
+                window.contentView?.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.005))
+            }
+            XCTAssertEqual(clock.sleeperCount, sleepers, message, line: line)
+        }
+        func show(_ shown: Bool) {
+            window.shown = shown
+            NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        }
+        waits(1, "on screen: the loop runs")
+        show(false)
+        waits(0, "closed: it stops")
+        show(true)
+        waits(1, "open again")
+        flag.isOn = false
+        waits(0, "the switch goes off")
+        flag.isOn = true
+        waits(1, "and on")
+        window.contentView = nil
+        waits(0, "the view is gone")
+    }
+
+    // MARK: - The tab
+
+    func testTheTabIsListedOnlyWhileTheSwitchIsOn() {
+        XCTAssertEqual(UsageView.Tab.listed(macLoad: false), [.plan, .watchtower, .progress, .usage])
+        XCTAssertEqual(UsageView.Tab.listed(macLoad: true).last?.title, "This Mac")
+        XCTAssertEqual(UsageView.Tab.thisMac.shown(macLoad: false), .plan)
+        XCTAssertEqual(UsageView.Tab.thisMac.shown(macLoad: true), .thisMac)
+        XCTAssertEqual(UsageView.Tab.progress.shown(macLoad: false), .progress)
+    }
+
+    func testTheTabShowsTheNumbersOrTheSentence() throws {
+        let load = MacLoadState(enabled: true, at: "2026-12-27T10:00:00Z", cpuPercent: 34)
+        let shown = MacLoadContent(live: .answered(load), charts: .empty, period: .constant(.day))
+        XCTAssertNoThrow(try shown.inspect().find(text: "34%"))
+        XCTAssertNoThrow(try shown.inspect().find(text: MacLoadPresentation.historyStarts))
+        let down = MacLoadContent(live: .noAnswer, charts: .waiting, period: .constant(.day))
+        XCTAssertNoThrow(try down.inspect().find(text: MacLoadPresentation.noService))
+        XCTAssertEqual(try down.inspect().findAll(ViewType.Text.self) { try $0.string() == "–" }.count, 3)
+    }
+
+    // MARK: - Navigation
+
+    private func keepingSelectedTab() {
+        let defaults = UserDefaults.standard
+        let saved = defaults.object(forKey: UsageView.selectedTabKey)
+        addTeardownBlock { @MainActor in defaults.set(saved, forKey: UsageView.selectedTabKey) }
+        defaults.set(UsageView.Tab.progress.rawValue, forKey: UsageView.selectedTabKey)
+    }
+
+    private var selectedTab: String? { UserDefaults.standard.string(forKey: UsageView.selectedTabKey) }
+
+    private func appState(switchOn: Bool) -> AppState {
+        let appState = AppState.isolated()
+        appState.sharedConfig = ConfigService(configPath: tempConfig("mac_load: {enabled: \(switchOn)}"))
+        return appState
+    }
+
+    /// The deck's press arrives forwarded; the tab opens, or Plans when off.
+    func testMacLoadNavigationOpensTheTabOrPlans() async {
+        keepingSelectedTab()
+        for (isOn, tab) in [(true, UsageView.Tab.thisMac), (false, .plan)] {
+            let appState = appState(switchOn: isOn)
+            await NotificationDelegate.route(actionID: UNNotificationDefaultActionIdentifier, userInfo: ["type": "mac_load"],
+                                             appState: appState, forwarded: true)
+            XCTAssertEqual(appState.selectedDestination, .usage)
+            XCTAssertEqual(selectedTab, tab.rawValue)
+        }
+    }
+
+    func testAClickOnTheTrayLineOpensTheTabAndClosesThePopup() throws {
+        keepingSelectedTab()
+        let appState = appState(switchOn: true)
+        var steps: [String] = []
+        let load = MacLoadState(enabled: true, at: "2026-12-27T10:00:00Z", cpuPercent: 34)
+        let panel = PlansMenuPanel(
+            model: PlansPopupPresentation(screen: PlansShotFixtures.model()), showInMenuBar: .constant(true),
+            macLoad: MacLoadModel(live: .answered(load), get: { nil }, history: { _ in nil }),
+            openMacLoad: {
+                appState.openMacLoadFromTray(closePopup: { steps.append("close") }, showWindow: { steps.append("window") })
+            },
+            openPlans: {}, refresh: { _ in }, refreshAll: {})
+        try panel.inspect().find(MacLoadTrayLine.self).find(ViewType.Button.self).tap()
+        XCTAssertEqual(steps, ["close", "window"])
+        XCTAssertEqual(appState.selectedDestination, .usage)
+        XCTAssertEqual(selectedTab, UsageView.Tab.thisMac.rawValue)
+    }
+
+    func testTheTrayLineIsHiddenWithoutAnAnswer() throws {
+        let line = MacLoadTrayLine(model: MacLoadModel(live: .noAnswer, get: { nil }, history: { _ in nil })) {}
+        XCTAssertThrowsError(try line.inspect().find(ViewType.Button.self))
+    }
+
+    // MARK: - The switch
+
+    private func tempConfig(_ yaml: String) -> String {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("watchtower-macload-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appendingPathComponent("config.yaml").path
+        try? yaml.write(toFile: path, atomically: true, encoding: .utf8)
+        return path
+    }
+
+    private func onDisk(_ path: String) throws -> [String: Any] {
+        try XCTUnwrap(try Yams.load(yaml: String(contentsOfFile: path, encoding: .utf8)) as? [String: Any])
+    }
+
+    func testTheSwitchSurvivesASaveAndAReloadAndLeavesOtherKeys() throws {
+        let path = tempConfig("mac_load: {other: kept}\ncustom: {a: 1}\nsync: {workers: 2}")
+        let config = ConfigService(configPath: path)
+        XCTAssertFalse(config.macLoadEnabled, "off by default")
+        config.macLoadEnabled = true
+        XCTAssertFalse(config.savedMacLoadEnabled, "the screens follow the saved value")
+        XCTAssertTrue(config.hasUnsavedEdits)
+        try config.save()
+        XCTAssertTrue(config.savedMacLoadEnabled)
+
+        let yaml = try onDisk(path)
+        let section = yaml["mac_load"] as? [String: Any]
+        XCTAssertEqual(section?["enabled"] as? Bool, true)
+        XCTAssertEqual(section?["other"] as? String, "kept")
+        XCTAssertEqual((yaml["custom"] as? [String: Any])?["a"] as? Int, 1)
+        XCTAssertEqual((yaml["sync"] as? [String: Any])?["workers"] as? Int, 2)
+
+        config.reload()
+        XCTAssertTrue(config.macLoadEnabled)
+        XCTAssertTrue(ConfigService(configPath: path).savedMacLoadEnabled)
+    }
+
+    /// An unrelated Save neither creates the key nor undoes another writer.
+    func testAnUntouchedSwitchIsNotWritten() throws {
+        let path = tempConfig("sync: {workers: 2}")
+        let config = ConfigService(configPath: path)
+        try config.save()
+        XCTAssertNil(try onDisk(path)["mac_load"])
+        try "mac_load: {enabled: true}".write(toFile: path, atomically: true, encoding: .utf8)
+        try config.save()
+        XCTAssertEqual((try onDisk(path)["mac_load"] as? [String: Any])?["enabled"] as? Bool, true)
+        XCTAssertTrue(config.savedMacLoadEnabled)
+        XCTAssertTrue(config.macLoadEnabled)
+    }
+}
