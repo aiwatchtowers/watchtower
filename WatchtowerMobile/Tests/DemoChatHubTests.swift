@@ -274,6 +274,23 @@ final class DemoChatHubTests: XCTestCase {
         XCTAssertEqual(try feed(hub, newest.id).conversation.project?.id, DemoSeed.Chat.projectID, "the open chat names it too")
     }
 
+    func testNewChatKeepsTheRoutingItWasStartedWith() throws {
+        for (routing, provider, model) in [
+            (ChatRouting(mode: "pinned", provider: "codex", model: "gpt-5.6-sol"), "codex", "gpt-5.6-sol"),
+            (ChatRouting(mode: "auto"), "claude", "")
+        ] {
+            let hub = DemoChatHub(transport: InMemoryCloudTransport())
+            let created = try XCTUnwrap(hub.respond(kind: .chatNew, params: try ChatNewParams(clientKey: "k", routing: routing).wireParams()))
+            guard case let .integer(id)? = created.result?["conversation_id"] else { return XCTFail("no conversation id") }
+            let shown = try feed(hub, id).conversation
+            XCTAssertEqual(shown.routing.mode, routing.mode)
+            XCTAssertEqual(shown.routing.provider, routing.provider)
+            XCTAssertEqual(shown.routing.model, routing.model)
+            XCTAssertEqual(shown.actualProvider, provider)
+            XCTAssertEqual(shown.actualModel, model)
+        }
+    }
+
     func testNewChatTakesItsTitleFromTheFirstQuestion() throws {
         let hub = DemoChatHub(transport: InMemoryCloudTransport())
         let created = try XCTUnwrap(hub.respond(kind: .chatNew, params: try ChatNewParams(clientKey: "k").wireParams()))

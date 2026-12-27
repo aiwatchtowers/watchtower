@@ -73,6 +73,15 @@ final class DemoChatHub {
         var project: ChatList.Project?
         /// A new chat takes its first question as the title, until the owner names it.
         var untitled = false
+
+        /// A turn or a new chat that names a routing sets it; one without keeps what there is.
+        mutating func take(_ pick: ChatRouting?) {
+            guard let pick else { return }
+            let pinned = pick.mode == "pinned"
+            routing = pick
+            actualProvider = (pinned ? pick.provider : nil) ?? "claude"
+            actualModel = (pinned ? pick.model : nil) ?? ""
+        }
     }
 
     private let transport: any CloudSyncTransport
@@ -192,7 +201,7 @@ final class DemoChatHub {
                 guard conversations[request.conversationID] != nil else { return .gone }
                 return Reply(records: try feedRecords(request.conversationID))
             case .chatNew:
-                return try newChat(projectID: try ChatNewParams(wireParams: params).projectID)
+                return try newChat(try ChatNewParams(wireParams: params))
             case .chatTurn:
                 return try turn(try ChatTurnParams(wireParams: params))
             case .chatCancel:
@@ -228,11 +237,13 @@ final class DemoChatHub {
 
     // MARK: - Operations
 
-    private func newChat(projectID: Int64?) throws -> Reply {
+    private func newChat(_ params: ChatNewParams) throws -> Reply {
         let id = take()
         // The demo has one project.
-        let project = projectID == DemoSeed.Chat.projectID ? Self.seedProject : nil
-        conversations[id] = Conversation(id: id, title: "New chat", project: project, untitled: true)
+        let project = params.projectID == DemoSeed.Chat.projectID ? Self.seedProject : nil
+        var conversation = Conversation(id: id, title: "New chat", project: project, untitled: true)
+        conversation.take(params.routing)
+        conversations[id] = conversation
         upsertListEntry(id) { entry in
             entry["title"] = "New chat"
             entry["project"] = project.map(Self.projectPayload)
@@ -270,12 +281,7 @@ final class DemoChatHub {
             if conversation.untitled { conversation.title = String(params.text.prefix(40)) }
             conversation.untitled = false
         }
-        if let routing = params.routing {
-            let pinned = routing.mode == "pinned"
-            conversation.routing = routing
-            conversation.actualProvider = (pinned ? routing.provider : nil) ?? "claude"
-            conversation.actualModel = (pinned ? routing.model : nil) ?? ""
-        }
+        conversation.take(params.routing)
         let assistantID = take()
         conversation.messages.append(Message(id: assistantID, role: "assistant", text: Self.demoAnswer, createdAt: stamp))
         conversation.turnID = nil
