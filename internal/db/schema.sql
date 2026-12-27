@@ -2944,6 +2944,7 @@ CREATE TABLE IF NOT EXISTS terminal_sessions (
     workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL, -- the workbench folder the session was started for (its cwd is that folder or a worktree of it); NULL = a standalone terminal, or a row the Desktop wrote without the CLI (read as the home folder) (00209)
     parent_session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL, -- the session that started this one as a sub-session; NULL = none (00209)
     launch_gen        INTEGER NOT NULL DEFAULT 0, -- bumped by every launch of the row, in the statement or transaction that reads the conversation id it launches (Desktop open, Start fresh, Go reopen); Start fresh's undo writes only while it still holds the value Start fresh got (00237)
+    agent_open_tools  TEXT, -- JSON {"<conversation id>": {"<step>": open time}}, times in agent_state_at format: the agent's tool calls now open, each perhaps with a permission dialog no hook reports (00269); a call opened before the running process started is not open; NULL = none (Go only: the hooks and the session host)
     claude_session_id TEXT GENERATED ALWAYS AS (agent_session_id) VIRTUAL, -- read-only alias of agent_session_id for binaries built before 00262 (an adopted session host's watch); never read or written by current code (00262)
     CHECK (title != '' AND folder_path != '')
 );

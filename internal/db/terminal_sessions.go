@@ -462,11 +462,11 @@ func switchAgentSessionIDOn(db txExecer, id, workbenchID int64, sessionID string
 	return n > 0, nil
 }
 
-// SetTerminalAgentSessionID stores the session id a codex row's first
-// SessionStart reported (Codex mints its own id, spec 2026-10-12 §5): it
-// writes only over a NULL id on workbench workbenchID's codex row id, never
-// moves an id once set (that is SwitchTerminalAgentSessionID's switch path),
-// and never touches a claude row. transcriptPath goes to
+// SetTerminalAgentSessionID stores the session id the first hook of an agent
+// that mints its own id reported (Codex, spec 2026-10-12 §5): it writes only
+// over a NULL id on workbench workbenchID's agent row id and never moves an id
+// once set (that is SwitchTerminalAgentSessionID's switch path), so a row whose
+// id the app gave at launch never changes. transcriptPath goes to
 // agent_transcript_path ("" stores NULL). Like SwitchTerminalAgentSessionID it
 // clears the turn order, the background agent count, the agent turns and
 // the chat question. false when a guard held it back or sessionID is "".
@@ -484,7 +484,7 @@ func setAgentSessionIDOn(db txExecer, id, workbenchID int64, sessionID, transcri
 		agent_background = NULL, agent_background_at = NULL, agent_background_shells = NULL,
 		chat_question = NULL, chat_question_at = NULL,
 		agent_turns = NULL
-		WHERE id = ? AND project_id = ? AND kind = 'codex' AND agent_session_id IS NULL`,
+		WHERE id = ? AND project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND agent_session_id IS NULL`,
 		sessionID, transcriptPath, id, workbenchID)
 	if err != nil {
 		return false, fmt.Errorf("setting terminal session %d agent session id: %w", id, err)
