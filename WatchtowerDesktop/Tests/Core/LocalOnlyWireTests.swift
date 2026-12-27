@@ -3,8 +3,8 @@ import XCTest
 @testable import WatchtowerCore
 
 /// Go's own `cmd/testdata` files, read in place, so a key renamed in
-/// `ai local status` or `ai local sent` breaks these tests instead of reading
-/// as "work waits" (ai_local_wire_test.go writes them).
+/// `ai local status`, `sent` or `models` breaks these tests instead of reading
+/// as "work waits" or as no answer (cmd/ai_local_*_test.go write them).
 @MainActor
 final class LocalOnlyWireTests: XCTestCase {
     private func sample(_ name: String) throws -> Data {
@@ -44,6 +44,17 @@ final class LocalOnlyWireTests: XCTestCase {
         XCTAssertEqual(unreadable, expected)
         XCTAssertNil(unreadable.sentLine)
         XCTAssertNotNil(unreadable.sendingLine)
+    }
+
+    func testModels() throws {
+        let list = try JSONDecoder().decode(LocalModelList.self, from: sample("ai_local_models"))
+        XCTAssertTrue(list.isReady)
+        XCTAssertEqual(list.serverText, "")
+        XCTAssertEqual(list.version, "0.40.10")
+        XCTAssertEqual(list.models.map(\.name), ["Muse Glimmer 1.5", "Qwen 4 35B"])
+        XCTAssertEqual(list.models.map(\.minServer), ["0.40.25", "0.40.21"])
+        XCTAssertEqual(list.models.map(\.needsNewerServer), [true, true])
+        XCTAssertEqual(list.models.map(\.installed), [true, false])
     }
 
     func testSent() async throws {

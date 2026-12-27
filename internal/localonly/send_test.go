@@ -340,12 +340,13 @@ func TestSend_NeverFor(t *testing.T) {
 			r.state = ready
 			r.state.ContextTokens = minContextTokens
 		}},
-		"shortened":               {ctx: WithShortened},
-		"always-on host":          {set: func(_ *testing.T, r *sendRig) { r.d.HostWaits = func() bool { return true } }},
-		"nobody knows the host":   {set: func(_ *testing.T, r *sendRig) { r.d.HostWaits = nil }},
-		"main provider is Ollama": {set: func(_ *testing.T, r *sendRig) { r.setting.Provider, r.setting.InFile.Provider = "ollama", "ollama" }},
-		"the call goes to Ollama": {set: func(_ *testing.T, r *sendRig) { r.cloud.on = r.ask("ollama") }},
-		"the call goes to nobody": {set: func(_ *testing.T, r *sendRig) { r.cloud.on = r.ask("nobody") }},
+		"shortened":                               {ctx: WithShortened},
+		"always-on host":                          {set: func(_ *testing.T, r *sendRig) { r.d.HostWaits = func() bool { return true } }},
+		"nobody knows the host":                   {set: func(_ *testing.T, r *sendRig) { r.d.HostWaits = nil }},
+		"main provider is Ollama":                 {set: func(_ *testing.T, r *sendRig) { r.setting.Provider, r.setting.InFile.Provider = "ollama", "ollama" }},
+		"the call goes to Ollama":                 {set: func(_ *testing.T, r *sendRig) { r.cloud.on = r.ask("ollama") }},
+		"the call goes to another cloud provider": {set: func(_ *testing.T, r *sendRig) { r.cloud.on = r.ask("opencode") }},
+		"the call goes to nobody":                 {set: func(_ *testing.T, r *sendRig) { r.cloud.on = r.ask("nobody") }},
 		"carried text, no fitting": {ctx: func(ctx context.Context) context.Context {
 			return digest.WithCarriedSources(digest.WithSource(ctx, "day_plan.generate"), digest.RawSlack)
 		}},

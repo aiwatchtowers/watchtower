@@ -22,7 +22,7 @@ const DefaultBaseURL = "http://localhost:11434"
 // could not be confirmed stays false or 0.
 type State struct {
 	Reachable bool // a server listed its models at the address
-	Installed bool // the server lists the model
+	Installed bool // the server lists the model, or describes it under this name
 	// OnThisMac is true only when the address is loopback and the server
 	// described the model with no sign of it running elsewhere.
 	OnThisMac bool

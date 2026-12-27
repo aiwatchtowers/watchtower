@@ -178,15 +178,8 @@ func TestAILocalModels_Wire(t *testing.T) {
 	setupOllama(t, `{"models":[{"name":"muse-glimmer-1.5:30b"}]}`, "0.40.10")
 	out, err := runAILocal(t, "models", "--json")
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"models":[
-		{"name":"Muse Glimmer 1.5","tag":"muse-glimmer-1.5:30b","line":"The most accurate in our tests. Slower.",
-		 "download_gb":19,"needs_free_gb":29,"min_memory_gb":64,"min_server":"0.40.25",
-		 "installed":true,"fits_memory":true,"fits_disk":true,"needs_newer_server":true,"recommended":true},
-		{"name":"Qwen 4 35B","tag":"qwen4:35b-a3b-nvfp4","line":"The fastest in our tests. Sometimes puts Chinese characters into answers.",
-		 "download_gb":36,"needs_free_gb":46,"min_memory_gb":64,"min_server":"0.40.21",
-		 "installed":false,"fits_memory":true,"fits_disk":false,"needs_newer_server":true,"recommended":false}],
-		"server_state":"ready","server_text":"","other_program":false,"version":"0.40.10","server":"`+os.Getenv("WATCHTOWER_AI_OLLAMA_URL")+`",
-		"memory_gb":64,"free_gb":12,"allowed":true}`, out)
+	out = strings.ReplaceAll(out, os.Getenv("WATCHTOWER_AI_OLLAMA_URL"), "http://127.0.0.1:11434")
+	checkGolden(t, "cmd/testdata/ai_local_models.golden.json", indented(t, out))
 }
 
 // A private build may not say its version: no reason to stop.
