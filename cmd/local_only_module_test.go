@@ -14,17 +14,17 @@ import (
 	"watchtower/internal/harness/llmclient"
 )
 
-// recordingBuilder keeps the options its clients were built with.
-type recordingBuilder struct{ got []llmclient.Options }
+// optionsBuilder keeps the options its clients were built with.
+type optionsBuilder struct{ got []llmclient.Options }
 
-func (b *recordingBuilder) NewGenerator(llmclient.Options) digest.Generator { return nil }
+func (b *optionsBuilder) NewGenerator(llmclient.Options) digest.Generator { return nil }
 
-func (b *recordingBuilder) NewQuerier(o llmclient.Options) ai.Provider {
+func (b *optionsBuilder) NewQuerier(o llmclient.Options) ai.Provider {
 	b.got = append(b.got, o)
 	return nil
 }
 
-func (b *recordingBuilder) NewAgentClient(o llmclient.Options) (ai.Provider, func(), error) {
+func (b *optionsBuilder) NewAgentClient(o llmclient.Options) (ai.Provider, func(), error) {
 	b.got = append(b.got, o)
 	return nil, func() {}, nil
 }
@@ -36,7 +36,7 @@ func TestLocalOnly_ModuleClientsPassTheServerItsArguments(t *testing.T) {
 	args := []string{"--config", "/other/config.yaml", "--automation-ready-file", "/run/ready"}
 	h, err := harness.Lookup("opencode")
 	require.NoError(t, err)
-	b := &recordingBuilder{}
+	b := &optionsBuilder{}
 	w := moduleWiring(h, b)
 
 	_, err = w.newChatBackend(sessionWiring{cfg: &config.Config{}, conv: &db.ChatConversation{ID: 1}, database: db.OpenTestDB(t), dbPath: "/w/watchtower.db", mcpArgs: args})

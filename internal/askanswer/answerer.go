@@ -536,7 +536,7 @@ func (a *Answerer) SubmitLineNow(ctx context.Context, sessionID int64, stoppedSi
 		}
 		return sessionstate.Resolve(r, now), r, true
 	}
-	if s, r, fresh := read(ctx); !fresh || !sameStop(s, r) {
+	if s, r, fresh := read(ctx); !fresh || !sameStop(s, r) || sessionstate.MayShowDialog(r, s) {
 		return DeliveryHeld
 	}
 	// lineCheck's gates and the same stop on one read: a Return only when

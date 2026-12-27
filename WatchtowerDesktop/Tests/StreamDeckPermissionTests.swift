@@ -585,6 +585,22 @@ final class StreamDeckPermissionTests: XCTestCase {
         try await assertRefused(try press(request, .deny), .notRunning, "deny")
     }
 
+    /// #3700: only the terminal answers a computer-use dialog. A plugin older
+    /// than this change still draws keys for one; its press is refused, and an
+    /// ordinary prompt behind it is answered as usual.
+    func testProj21_ATerminalDialogIsNeverDecidedFromTheDeck() async throws {
+        let prompt = try await fileRequest()
+        let dialog = try await fileRequest(tool: "mcp__computer-use__request_access", summary: #"{"apps":["Notes"]}"#)
+        try await execute("""
+            UPDATE permission_requests SET terminal_call_id = 'toolu_D', created_at = '2020-01-01T00:00:00.000Z' WHERE id = \(dialog.id)
+            """)
+        try await assertRefused(try press(dialog), .requestClosed, "the prompt comes first")
+        try await assertStored(try press(prompt), "allowed", "the prompt behind the dialog")
+        for behavior in [Behavior.allow, .deny] {
+            try await assertRefused(try press(dialog, behavior), .terminalOnly, behavior.rawValue)
+        }
+    }
+
     func testNoSessionControlIsNotOpenYet() async throws {
         let request = try await fileRequest()
         mac.workbenches = nil

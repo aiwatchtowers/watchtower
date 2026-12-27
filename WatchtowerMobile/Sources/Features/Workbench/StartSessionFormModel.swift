@@ -136,6 +136,10 @@ struct StartSessionFormModel {
     let startCaption: String?
     /// "Bring the window forward on the Mac" for a Mac tower; nil for a server, which has no window (#1783).
     let bringForwardTitle: String?
+    /// Why Watchman cannot be chosen (#3675); nil when it can.
+    let watchmanBlock: WatchmanStartBlock?
+    /// Who the form starts the session for: the owner, unless Watchman is picked and can be.
+    let runner: SessionRunner
 
     /// What the start is on; nil while neither a target nor "No target" is
     /// picked.
@@ -160,7 +164,8 @@ struct StartSessionFormModel {
         attempt: StartAttempt?,
         inFlight: Set<String>,
         now: Date,
-        startsTurnedOn: Bool = true
+        startsTurnedOn: Bool = true,
+        runner: SessionRunner = .me
     ) {
         guard let workbench = snapshot.workbench(workbenchID) else { return nil }
         self.workbenchID = workbenchID
@@ -174,6 +179,9 @@ struct StartSessionFormModel {
         targetIntent = target.map { $0.intent.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
         targetOptions = NewBoardTargetDraft.parentOptions(workbenchID: workbenchID, snapshot: snapshot)
             .map { TargetOption(id: $0.id, label: $0.label) }
+        let block = WatchmanStartBlock.of(targetID: target?.id, snapshot: snapshot, grant: grant, startsTurnedOn: startsTurnedOn)
+        watchmanBlock = block
+        self.runner = block == nil ? runner : .me
         let host = TowerHost(snapshot.heartbeat, device: grant?.deviceID)
         let grantProblem = grant == nil ? snapshot.grantProblem : nil
         let grant = StartGrant(grant)
@@ -183,7 +191,8 @@ struct StartSessionFormModel {
         } else {
             briefCaption = target.map { $0.workOnPromptClipped == true ? SessionStartText.clippedBrief : SessionStartText.briefReady }
         }
-        existing = target.flatMap { Self.existingSession(of: $0, in: snapshot, now: now) }
+        // The session Watchman has shows on its own panel.
+        existing = block?.workingSession != nil ? nil : target.flatMap { Self.existingSession(of: $0, in: snapshot, now: now) }
         let subject: StartSubject? = isUntargeted ? .untargeted(workbenchID: workbenchID) : target.map { .target($0.id) }
         progress = subject.flatMap { StartProgressModel.of($0, attempt: attempt, snapshot: snapshot, now: now) }
         let sending = subject.map { inFlight.contains(SessionStarter.startKey($0)) } ?? false

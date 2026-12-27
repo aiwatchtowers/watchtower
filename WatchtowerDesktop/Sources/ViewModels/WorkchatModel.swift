@@ -498,7 +498,9 @@ final class WorkchatModel {
         switch result {
         case .awaitingApproval:
             // The prompt is drawn before its card shows.
-            stopError = "A permission prompt is open — answer it on the card or in the terminal"
+            stopError = permission?.answeredInTerminal == true
+                ? "A permission prompt is open — answer it in the terminal"
+                : "A permission prompt is open — answer it on the card or in the terminal"
         case .eventsLost:
             stopError = "Watchtower lost this agent's events, so a permission prompt may be open — stop it in the terminal"
         case .stateReadFailed:
@@ -520,15 +522,26 @@ final class WorkchatModel {
     struct PermissionReadKey: Hashable {
         let kind: SessionSwitcherPresentation.State.Kind?
         let at: String?
+        /// A terminal dialog opened or ended (#3700): one that ends beside an
+        /// ordinary prompt changes neither the kind nor the stamp.
+        let terminalDialog: Bool
+        /// The request the card shows: it changes when an ordinary prompt
+        /// opens or is decided beside a dialog, when a dialog passes the
+        /// delay over a state that is already Needs approval, and when the
+        /// newer of two ends. The state poll reads it each second, changes or
+        /// not.
+        let shownRequestID: Int64?
 
         init(_ status: SessionAgentStatus?) {
             kind = status?.state.kind
             at = status?.at
+            terminalDialog = status?.terminalDialog ?? false
+            shownRequestID = status?.shownRequestID
         }
     }
 
     /// Reads the session's pending permission request again. Called on each
-    /// hook write for the session (the pane's `.task(id:)` over
+    /// hook write for the session and when another request is to show (the pane's `.task(id:)` over
     /// `PermissionReadKey`) and after an answer; no timer of its own. A read that
     /// fails keeps the card as it was.
     func refreshPermission() async {
@@ -551,7 +564,7 @@ final class WorkchatModel {
     /// update the phone uses. Answered elsewhere → the card leaves; an allow
     /// that may not be given here keeps the card with Deny only.
     func answer(allow: Bool) async {
-        guard let prompt = permission, !answering else { return }
+        guard let prompt = permission, !prompt.answeredInTerminal, !answering else { return }
         answering = true
         defer { answering = false }
         permissionError = nil
@@ -567,7 +580,7 @@ final class WorkchatModel {
             return
         }
         switch result {
-        case .applied, .notPending, .notFound:
+        case .applied, .notPending, .notFound, .terminalOnly:
             permission = nil
             await refreshPermission()
         case let .allowBlocked(block):

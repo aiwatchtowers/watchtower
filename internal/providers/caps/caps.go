@@ -24,6 +24,9 @@ const (
 	ReadFolderNone         = "none"
 	ReadFolderTools        = "tools"
 	ReadFolderShellSandbox = "shell_sandbox"
+	// ReadFolderFolderTools: Watchtower's own folder tools
+	// (`mcp --read-folder`), the CLI's file tools closed.
+	ReadFolderFolderTools = "folder_tools"
 
 	// Connect: how the provider's agent can guide a connection (spec
 	// 2026-11-21 agent connect). Browser drives the owner's browser, words
@@ -48,7 +51,7 @@ type Capabilities struct {
 	Images       bool   `json:"images"`
 	PDFs         bool   `json:"pdfs"`
 	WebSearch    bool   `json:"web_search"`
-	// ReadFolder: none | tools | shell_sandbox.
+	// ReadFolder: none | tools | shell_sandbox | folder_tools.
 	ReadFolder string `json:"read_folder"`
 	// TurnCap: native | counted | none (unit: model turns).
 	TurnCap string `json:"turn_cap"`

@@ -17,8 +17,8 @@ import (
 	"watchtower/internal/workbenchgit"
 )
 
-// Run budget (spec §3): wall clock of the model call and the turn cap of a
-// claude run.
+// Run budget (spec §3): wall clock of the model call and the turn cap of
+// every reviewer that has one.
 const (
 	RunTimeout = 10 * time.Minute
 	MaxTurns   = 40

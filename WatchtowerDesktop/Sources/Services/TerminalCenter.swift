@@ -251,6 +251,18 @@ final class TerminalCenter {
     /// Whether the session's agent shows a permission dialog right now (its
     /// agent status is `needsApproval`). Set by `WorkbenchesViewModel`.
     @ObservationIgnored var inputAnswersDialog: (_ sessionID: Int64) -> Bool = { _ in false }
+    /// Whether a call of the session may be drawing a dialog of its own that
+    /// its state does not show yet (#3700). Set by `WorkbenchesViewModel`.
+    @ObservationIgnored var terminalDialogMayBeUp: (_ sessionID: Int64) -> Bool = { _ in false }
+    /// Whether a Return may have gone, or would go, into a dialog (Go
+    /// `sessionstate.MayShowDialog`): only the two checks after a line's pause ask
+    /// it. What the owner types is judged by `inputAnswersDialog` alone: such
+    /// a call is mostly under way with no dialog drawn, and text typed into
+    /// the prompt then must count as a draft, or the next line's Return would
+    /// send it too.
+    func dialogMayBeUp(_ sessionID: Int64) -> Bool {
+        inputAnswersDialog(sessionID) || terminalDialogMayBeUp(sessionID)
+    }
     /// Whether the session's events are lost (`SessionAgentStatus.eventsLost`):
     /// `inputAnswersDialog` then holds for the rest of the run.
     @ObservationIgnored var eventsLost: (_ sessionID: Int64) -> Bool = { _ in false }
@@ -800,14 +812,14 @@ final class TerminalCenter {
     private func afterPause(_ sessionID: Int64, run: Int, fresh: Bool, canSubmit: () -> Bool) -> AfterPause {
         guard fresh else { return .withheld("the state read after the pause failed") }
         if ownerReturnsInPause.contains(run) {
-            // `inputAnswersDialog` may have been up to a second stale when
+            // `dialogMayBeUp` may have been up to a second stale when
             // that Return came, so it may have gone into a dialog shown
             // during the pause: re-asked after the read, a dialog keeps the
             // line typed (the bar may be a false one, never a Return of
             // ours). The caller's other conditions do not count — the
             // owner's Return starts a turn, and its `working` may land
             // before the read.
-            return inputAnswersDialog(sessionID)
+            return dialogMayBeUp(sessionID)
                 ? .withheld("a permission prompt after the owner's Return in the pause") : .ownerSent
         }
         guard canSubmit() else { return .withheld("the session's state, after the pause") }
