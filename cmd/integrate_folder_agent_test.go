@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -31,11 +32,21 @@ func useFolderAgents(t *testing.T, found bool) {
 	t.Cleanup(func() { folderAgentFound = prev })
 }
 
+// repoWorkbench is testWorkbench in a repository git can read: a file it
+// cannot answer for is kept.
+func repoWorkbench(t *testing.T) *db.Workbench {
+	t.Helper()
+	p := testWorkbench(t)
+	out, err := exec.Command("git", "init", "-q", p.FolderPath).CombinedOutput()
+	require.NoError(t, err, string(out))
+	return p
+}
+
 // `integrate agy --workbench N` sets the folder up, twice the same, and
 // --remove takes it out; a file it cannot read stays and the command fails.
 func TestIntegrateAgy(t *testing.T) {
 	useFakeWorkbenchClaude(t)
-	p := testWorkbench(t)
+	p := repoWorkbench(t)
 	h, err := harness.Lookup("agy")
 	require.NoError(t, err)
 	hooks := filepath.Join(p.FolderPath, agyHooksFile)
@@ -69,7 +80,7 @@ func TestIntegrateAgy(t *testing.T) {
 func TestIntegrateStatus_FolderAgentPending(t *testing.T) {
 	useFakeWorkbenchClaude(t)
 	useCopilotBinary(t, "/opt/acme/bin/copilot")
-	p := testWorkbench(t)
+	p := repoWorkbench(t)
 	h, err := harness.Lookup("agy")
 	require.NoError(t, err)
 	if _, pending := harness.As[harness.LaunchPending](h); !pending {
@@ -95,7 +106,7 @@ func TestIntegrateStatus_FolderAgentPending(t *testing.T) {
 // and a workbench's deletion takes it out.
 func TestResync_FolderAgents(t *testing.T) {
 	useFakeWorkbenchClaude(t)
-	p := testWorkbench(t)
+	p := repoWorkbench(t)
 	hooks := filepath.Join(p.FolderPath, agyHooksFile)
 	ctx := context.Background()
 
@@ -196,7 +207,7 @@ func TestIntegrateRemove_SharedSkillsStayForTheLastAgent(t *testing.T) {
 			names = append(names, s.name)
 		}
 		t.Run(strings.Join(names, ", "), func(t *testing.T) {
-			p := testWorkbench(t)
+			p := repoWorkbench(t)
 			var out bytes.Buffer
 			for _, s := range c.steps {
 				require.NoError(t, s.run(context.Background(), &out, p), s.name)
@@ -210,7 +221,8 @@ func TestIntegrateRemove_SharedSkillsStayForTheLastAgent(t *testing.T) {
 				}
 			}
 			if !c.left {
-				assert.NoDirExists(t, filepath.Join(p.FolderPath, ".agents"))
+				left, _ := filepath.Glob(filepath.Join(p.FolderPath, ".agents", "*"))
+				assert.NoDirExists(t, filepath.Join(p.FolderPath, ".agents"), "left: %v", left)
 			}
 		})
 	}
