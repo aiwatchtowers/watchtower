@@ -22,6 +22,7 @@ In a bench folder set to **In Git** the app writes `<folder>/.watchtower/automat
 - D12. A deleted recipe that is still on main stays in the list until it is settled. — ask #3242
 - D13. The queue keeps the approved text itself, and that text is what gets pushed, never the file as it is at push time. The approval hash leaves out the name, the description, the button label and `pause_timeout_hours`, so a "still confirmed" file can hold text nobody approved. — this spec
 - D14. If the folder's branch lacks the hook file that main has, the push runs from a temporary full checkout of main, so the check is not skipped. — this spec
+- D15. A text edited outside the app gets a way to main: the existing confirmation banner and review. The banner after a hook refusal shows the check's findings, not its last line. — ask #3243
 
 ## 1. What gets pushed
 
@@ -33,10 +34,10 @@ A row is pushed only when all of these hold at the moment of the push. "No file"
 
 1. The folder is on the bench and its state is `git` (`ReadFolderAutomations`).
 2. The approved text differs from main's. If it is equal, the row becomes `pushed` without a push, and §4 runs.
-3. The change is not one the folder's branch already carries to main. Compare three texts of the file: `HEAD`'s, the merge base's of `HEAD` and main, and main's. If the approved text is not `HEAD`'s, push it. If it is `HEAD`'s, push it only when `HEAD`'s equals the merge base's **and** main's is the blob this app pushed (`pushed_blob`): the owner went back to the older text after the app had put a newer one on main. In every other case the text either arrives with the branch (a colleague's recipe the owner confirmed) or is simply older than somebody else's change, and it is not pushed.
+3. The app has put this recipe on main before (`pushed_blob` is set), **or** the approved text differs from `HEAD`'s. A recipe the app never pushed and whose text is already committed on the folder's branch reaches main with that branch, so confirming a colleague's recipe does not push it. Once the app has pushed a recipe, every later approved text goes to main, also when it is committed on the branch: going back to an older version must arrive too.
 4. For a deletion, the file is gone from disk (§7).
 
-If 1 or 3 fails, the row is dropped silently.
+If 1 or 3 fails, the row is dropped silently. Rule 3 can only drop a row without `pushed_blob`, so the app's memory of what it pushed is never lost that way. In every other case an approved text ends on main or in a state the owner sees (§6).
 
 Out of scope: personal recipes, built-in copies, folders without an `origin` remote (the file stays as today and the card shows no git line), recipes edited by hand and not confirmed in the app, and committing any other file.
 
@@ -52,14 +53,15 @@ New table `automation_pushes`, one row per recipe path:
 | `recipe_text` | `write`: the exact approved bytes. `delete`: the text that was deleted, for the list row and **Restore** |
 | `state` | `pending`, `waiting_network`, `refused_hook`, `conflict`, `refused_remote`, `refused_setup`, `pushed` |
 | `generation` | +1 on every enqueue |
-| `pushed_blob` | the blob id this app last put on main, or the one the owner accepted in **Compare…**; `''` = none |
+| `pushed_blob` | the blob id this app last put on main, found there equal to the approved text, or the owner accepted in **Compare…**; `''` = none |
+| `pushed_commit` | the commit of main that `pushed_blob` was seen in |
 | `detail` | git's or the hook's last lines, at most 2000 characters |
 | `attempts`, `next_attempt_at` | the retry schedule |
 | `synced` | 0 until the folder was brought into step (§4) |
 | `notified_at` | the notification for this state was sent |
 | `queued_at`, `updated_at` | UTC |
 
-A `pushed` row is kept: its `pushed_blob` is what rule 3 of §1 and the conflict check read.
+A `pushed` row is kept: its `pushed_blob` and `pushed_commit` are what rule 3 of §1 and the conflict check read.
 
 **Writers.**
 
@@ -82,7 +84,7 @@ A `pushed` row is kept: its `pushed_blob` is what rule 3 of §1 and the conflict
 For each row, in `queued_at` order:
 
 1. Check §1. Read `origin`'s default branch and fetch it: `git fetch --no-tags --no-recurse-submodules --no-auto-maintenance origin +refs/heads/<main>:refs/remotes/origin/<main>`, holding the repository's worktree lock as `fetchBase` does (#2470).
-2. **Conflict check.** Main's blob for the path must be one the owner's text was built on: the merge base's of `HEAD` and main, `HEAD`'s, or `pushed_blob`. Anything else is `conflict`.
+2. **Conflict check.** The push goes on only when main's blob for the path is `pushed_blob`, or, when the owner's folder has already caught up with what this app pushed, the text the folder is built on. Exactly: the merge base's or `HEAD`'s blob is accepted only if `pushed_commit` is empty or an ancestor of the merge base. Anything else is `conflict`. So a colleague who reverts the app's push on main is a conflict too, not an old text to overwrite.
 3. Build the commit with a private index file in the scratch folder: `read-tree <main sha>`, `hash-object -w --no-filters`, `update-index --cacheinfo` (or `--force-remove`), `write-tree`, `commit-tree -p <main sha>`. An existing file keeps its mode. The author is the repository's identity. The message is `automations: add|update|delete <slug>`: the slug is already public as the file name, and nothing else of the recipe goes into it. The folder's index, work tree, branch and `HEAD` do not change.
 4. `git push --porcelain --no-follow-tags --no-recurse-submodules origin <commit>:refs/heads/<main>` from the bench folder, never forced. The pre-push hook runs there; commit hooks do not run, because `commit-tree` has none.
    **Missing hook (D14):** when `git rev-parse --git-path hooks/pre-push` names a path inside the checkout, the file is absent there and main's tree has it, the push runs from a detached scratch worktree of main (full checkout, `LockWorktrees`, removed afterwards). If that checkout cannot be made, the row stays `pending`; it is never pushed without the hook.
@@ -94,14 +96,14 @@ Each network call has the existing budget and each git process its own process g
 
 **Trust.** The hook and the credential helpers are the ones the owner's own `git push` in that folder would run. An agent that can edit the folder's hook file can already have it run on the owner's next push; the change is that the app now runs it without the owner typing the command. No text from the recipe reaches a command line; the slug is already limited to the recipe file-name pattern.
 
-**Reading the result.** Decided by exit code and porcelain output, never by a hook's wording:
+**Reading the result.** Decided by exit code and porcelain ref lines (flag, tab, refs, tab), never by a hook's wording; the hook's own output on stdout is not a ref line:
 
 | Result | State |
 |---|---|
 | exit 0 | `pushed` |
 | ref line `[rejected]`, or `[remote rejected]` with a ref-lock reason | somebody pushed first: start again from step 1, up to 3 times in one run, then `pending` with the next retry time |
 | any other `[remote rejected]` | `refused_remote` |
-| exit 1 and no ref line | `refused_hook`, `detail` = the last lines of stderr |
+| exit 1 and no ref line | `refused_hook`, `detail` = stderr without git's own `error:` and `hint:` lines at its end |
 | step 1's network call fails with a name-resolution, connection or timeout message, or hits its budget | `waiting_network` |
 | any other failure of step 1 or 4 (sign-in, permission, no identity) | `pending` twice, then `refused_setup` with git's line |
 | the push hits its 5-minute limit | `pending`; at the third time in a row `refused_hook` with "The repository's pre-push hook did not finish in 5 minutes." |
@@ -140,17 +142,18 @@ As approved in asks #3240 and #3242. `automations git-status --json` gives the D
 | `conflict` | In Git · differs from main | Also changed on main | **Compare…** |
 | `refused_remote` | In Git · not on main | \<folder\> does not accept pushes to main | **Project Setup…** |
 | `refused_setup` | In Git · not on main | Could not push to main | **Try Again** |
-| nothing queued and the file differs from main's | In Git · not on main | | |
+| nothing queued and the file differs from main's | In Git · not on main | the confirmation banner, if the text is not `HEAD`'s | its button |
 
 - "Equals main's" is read from the local `refs/remotes/origin/<main>`, with no network call.
 - The `refused_setup` banner's text is git's last line plus "The recipe stays on this Mac."
-- The `refused_hook` banner's text is "The repository's check said: " and the last non-empty line of the hook's output, cut at 200 characters. The app does not know the check's name or a line number. Without output: "The repository's check refused it."
+- The `refused_hook` banner's text is "The repository's check said:" and up to three lines of `detail`: the lines that name the recipe's file, or, when none does, the last three lines. Leak Check prints its findings with the file and the line and ends with general advice, so the findings are what the owner sees. Each line is cut at 200 characters; the whole `detail` is in the banner's tooltip. Without output: "The repository's check refused it."
+- **A text edited outside the app**, or an old recipe never put in git (D10). When the file's text is neither the approved text, nor main's, nor `HEAD`'s, and nothing is queued, the card shows today's confirmation banner and its button, titled "Not on main yet", with the text "This text was not saved in Watchtower. Confirm it to push it." **Review…** opens the editor on the unchanged bytes as today. Here its **Changed** box also lists the fields the approval hash leaves out (name, description, button label, `pause_timeout_hours`), and its confirm button is on although the hash is already confirmed. Confirming queues the text. The automation keeps running as today if its approval hash did not change; the list row and the notifications stay quiet.
 - The list row changes its last line, in the warning tone, only in the banner cases: "Not on main: the repository's check refused it", "Also changed on main", "<folder> does not accept pushes to main", "Could not push to main". A failed run keeps priority on that line.
 - **A deleted recipe** with a `delete` row in one of the four refused states stays in the list, built from the row's `recipe_text`, with the last line "Deleted here, still on main". Its card has no Run Now or Edit, only the banner: `conflict` has **Compare…** (their text beside "Deleted"); `refused_hook` has "Deletion not pushed to main" with **Restore** and **Try Again**; the other two have the buttons of the table above. While the row is `pending` or `waiting_network` the recipe is simply gone. A notification opens this card.
-- **Restore** (`automations push-resolve <path> --restore`) writes `recipe_text` back through `Indexer.WriteRecipe`, turned off and unconfirmed, and drops the row. It refuses if a file is already there.
+- **Restore** (`automations push-resolve <path> --restore`) writes `recipe_text` back through `Indexer.WriteRecipe`, turned off and unconfirmed. The row becomes `pushed` with main's blob and commit and `synced = 0`, and the verb runs §4, so the file is staged and does not block a later pull. It refuses if a file is already there.
 - **Choosing In Git** shows "Push 2 recipes to main?" with the names when `--set git` would find some; **Cancel** leaves the folder's setting as it was. Without such recipes the switch works at once.
 - Project Setup's In Git row says "Recipes are committed and pushed to main automatically." While rows wait it adds "1 recipe is waiting for the network. Watchtower will push it by itself." The "Recipes will show up in git status" warning stays only for untracked recipes that are not queued.
-- **Compare…** opens the side panel (`PanelSplit`, not a sheet) with main's text and this Mac's approved text, in the existing diff view. **Keep Mine** runs `automations push-resolve <path> --keep mine --main-blob <id>`: that blob becomes `pushed_blob` and the row `pending`. If main moved again since the panel opened, the push finds a new conflict instead of overwriting it. **Take Main's** (`--keep main`) writes main's text through `Indexer.WriteRecipe`, or removes the file when main has none, and drops the row. The automation then needs the owner's confirmation if its approval hash changed (AUTO-06). Both verbs are owner-only. When the owner had deleted the recipe, **Take Main's** brings it back with main's text, unconfirmed. Closing the panel changes nothing.
+- **Compare…** opens the side panel (`PanelSplit`, not a sheet) with main's text and this Mac's approved text, in the existing diff view. **Keep Mine** runs `automations push-resolve <path> --keep mine --main-blob <id>`: that blob and its commit become `pushed_blob` and `pushed_commit`, and the row `pending`. If main moved again since the panel opened, the push finds a new conflict instead of overwriting it. **Take Main's** (`--keep main`) writes main's text through `Indexer.WriteRecipe`, or removes the file when main has none. The row becomes `pushed` with main's blob and commit and `synced = 0`, and the verb runs §4, so the file is staged and does not block a later pull. The automation then needs the owner's confirmation if its approval hash changed (AUTO-06). Both verbs are owner-only. When the owner had deleted the recipe, **Take Main's** brings it back with main's text, unconfirmed. Closing the panel changes nothing.
 
 **Notification.** One new kind, `automation.not_pushed`, category `automations`, title "Automation not pushed", Mac and phone capable like `automation.disabled`. The key is `automation.not_pushed:<path hash>:<generation>`, or per folder for `refused_remote` and `refused_setup`, so a retry never repeats it. A click opens the recipe's card, the compare panel or Project Setup. The body names the recipe and the reason's kind, never the hook's output, which may quote the text it refused.
 
@@ -169,7 +172,8 @@ As approved in asks #3240 and #3242. `automations git-status --json` gives the D
 | The folder leaves the bench, is moved, or becomes Only on This Mac | the row is dropped | T2 |
 | The file is edited after the approval, while the push waits | the approved text goes out; the edit stays on this Mac as an ordinary local change | T2, T3 |
 | The app dies in the middle of a push from the scratch checkout (D14) | the next run removes the leftover worktree by its marker name and pushes again | T2 |
-| It dies during **Restore** or **Take Main's**, after the file is written | the row is still there; pressing again finds the same text and only drops the row | T4 |
+| It dies during **Restore** or **Take Main's**, after the file is written | the row still shows the same choice; pressing again writes the same text and finishes the row | T4 |
+| It dies after the row is written, before the file is staged | `synced` is 0; the next run stages it | T3, T4 |
 | The hook hangs | killed with its process group at 5 minutes | T2 |
 | The owner saves during a push | the generation check keeps the new save pending | T1, T2 |
 
@@ -180,9 +184,9 @@ Tests use real git in temporary repositories with a bare `origin` (`gittest.Disa
 | Task | Covers | Main tests |
 |---|---|---|
 | T1 Queue | §2: migration, both transactions, `--set git` | `TestConfirm_EnqueuesPushInOneTransaction`, `TestDeleteIdle_EnqueuesDelete`, `TestEnqueue_WinsOverARunningPush`, `TestConfirm_PersonalEnqueuesNothing`, `TestConfirm_RefusesAnotherContentHash` (only the description changed), `TestSetGit_QueuesOnlyNamedRecipes`, `TestSetGit_WithoutPushQueuesNothing` |
-| T2 Push | §1, §3: runner mode, commit building, results, retries | one test per row of the result table and per §1 condition; `TestPush_LeavesFolderUntouched` (index, `HEAD`, branch, dirty and unpushed files), `TestPush_HookRunsInFolder`, `TestPush_MissingHookRunsFromMainCheckout`, `TestPush_MissingHookNeverSkipsCheck`, `TestPush_SendsApprovedTextNotLaterEdit`, `TestPush_BackToHeadTextAfterOwnPush`, `TestPush_BackToAbsentAfterOwnPush`, `TestPush_BranchRecipeIsNotSent`, `TestPush_OldTextNeverUndoesSomebodyElse`, `TestPush_DeleteConflict`, `TestPush_NeverForces`, `TestPush_ResumesAfterCrash`, `TestPush_KillsHangingHook`, `TestAgent07_AutomationsPushRefusedUnderAgent` |
+| T2 Push | §1, §3: runner mode, commit building, results, retries | one test per row of the result table and per §1 condition; `TestPush_LeavesFolderUntouched` (index, `HEAD`, branch, dirty and unpushed files), `TestPush_HookRunsInFolder`, `TestPush_MissingHookRunsFromMainCheckout`, `TestPush_MissingHookNeverSkipsCheck`, `TestPush_SendsApprovedTextNotLaterEdit`, `TestPush_BackToHeadTextAfterOwnPush`, `TestPush_BackToAbsentAfterOwnPush`, `TestPush_BackToTextCommittedOnBranch` (v2 pushed and committed, v3 pushed, v2 again), `TestPush_NeverPushedBranchRecipeIsNotSent`, `TestPush_DropNeverLosesPushedBlob`, `TestPush_SomebodyRevertedOursIsConflict`, `TestPush_HookDetailWithoutGitLines`, `TestPush_DeleteConflict`, `TestPush_NeverForces`, `TestPush_ResumesAfterCrash`, `TestPush_KillsHangingHook`, `TestAgent07_AutomationsPushRefusedUnderAgent` |
 | T3 Step | §4 | on main; on a branch; with the owner's commits; with a dirty conflicting file; with foreign staged content; during a rebase; resume with `synced = 0`; a new and an existing recipe edited after the approval |
-| T4 Status and resolve | §6: `git-status`, `push-resolve` | one test per state; `TestResolve_KeepMineAfterMainMovedConflictsAgain`, `TestResolve_TakeMainNeedsConfirmation`, `TestResolve_DeletedRecipe` (Keep Mine, Take Main's, Restore), `TestResolve_RestoreRefusesExistingFile`, `TestGitStatus_DeletedRecipeStaysUntilSettled`, `TestAgent07_PushResolveRefusedUnderAgent` |
+| T4 Status and resolve | §6: `git-status`, `push-resolve` | one test per state; `TestResolve_KeepMineAfterMainMovedConflictsAgain`, `TestResolve_TakeMainNeedsConfirmation`, `TestResolve_DeletedRecipe` (Keep Mine, Take Main's, Restore), `TestResolve_RestoreRefusesExistingFile`, `TestResolve_TakeMainThenPullPasses`, `TestResolve_RestoreThenPullPasses`, `TestGitStatus_EditedOutsideAsksForConfirmation`, `TestGitStatus_HookFindingsNameTheFile`, `TestGitStatus_DeletedRecipeStaysUntilSettled`, `TestAgent07_PushResolveRefusedUnderAgent` |
 | T5 Notification | §6 kind on both sides, routing | catalogue tests; one notice per generation; one per folder; the body carries no hook output |
 | T6 Desktop center | §5 | start when due, one run at a time, network return, quit stops the child, launch retry |
 | T7 Desktop UI | §6 card, banner, row, deleted recipe, compare panel, Project Setup and its question | presentation tests per state, design shots |
