@@ -164,7 +164,7 @@ enum WorkbenchStripChipShotFixtures {
                 let session = try vm.dbPool.write { d in
                     try TerminalSessionQueries.create(d, .init(projectID: project.id, kind: .claude, title: "Fix login",
                                                                folderPath: "/tmp/acme",
-                                                               claudeSessionID: "00000000-0000-4000-8000-000000002527"))
+                                                               agentSessionID: "00000000-0000-4000-8000-000000002527"))
                 }
                 vm.terminalSessions[project.id] = [session]
                 let root = vm.activeCodeRoot(project: project)

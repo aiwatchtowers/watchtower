@@ -65,7 +65,7 @@ func ratio(num, den float64, n int) Value {
 // workbench 0 the agent metrics cover the analytics-on workbenches only, while
 // the spec-review and review-comment counts cover every workbench. Sessions
 // that start at or after until are left out. agent keeps one agent's sessions
-// (agentreport.AgentAll, "claude" or "codex"; see AgentFor): it filters the
+// (agentreport.AgentAll or an agent kind; see AgentFor): it filters the
 // four agent metrics only, the spec-review and review-comment counts belong to
 // no agent.
 func Measure(main *db.DB, al *agentlogdb.DB, workbenchID int64, since, until time.Time, agent string) (Metrics, error) {
@@ -154,8 +154,12 @@ func (m Metrics) OfSignal(id, arg string) Value {
 // target procedure (both agents' briefs, update_target), the skill pack
 // overlay and the workbench's workflow.md — on every session (owner, ask
 // #1196); every other destination on Claude sessions. The chat instructions
-// stay on Claude: they reach the AI chats, not an agent session.
+// stay on Claude: they reach the AI chats, not an agent session. A module
+// destination is measured on its own harness's sessions.
 func AgentFor(destination string) string {
+	if h := ModuleDestinationAgent(destination); h != "" {
+		return h
+	}
 	switch destination {
 	case DestCodexSkillUser, DestCodexAgentsMDUser, DestCodexRulesAllow, DestRepoAgentsMD, DestRepoCodexSkill:
 		return string(agentkind.Codex)

@@ -122,7 +122,7 @@ extension ChatRoutingPresentationTests {
                 let view = ChatRoutingPresentation(pair: pair, automatic: true, actualProvider: pair.reserve.id,
                                                    actualModel: "persisted-model", reason: "quota_exhausted", health: health,
                                                    busy: false, capabilities: caps)
-                if caps.claudeAITools {
+                if caps.assistantConnectors {
                     XCTAssertNil(view.nativeToolsNotice)
                 } else {
                     XCTAssertEqual(view.nativeToolsNotice,

@@ -10,7 +10,7 @@ final class UnsupportedAgentSessionTests: XCTestCase {
     private func session(_ kind: TerminalSession.Kind) -> TerminalSession {
         TerminalSession(
             id: 42, projectID: 1, kind: kind, title: "Newer", titleSource: .auto, targetID: nil,
-            folderPath: FileManager.default.temporaryDirectory.path, claudeSessionID: nil,
+            folderPath: FileManager.default.temporaryDirectory.path, agentSessionID: nil,
             createdAt: "2026-11-08T10:00:00Z", lastActiveAt: "2026-11-08T10:00:00Z"
         )
     }

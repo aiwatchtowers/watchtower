@@ -120,7 +120,7 @@ func TestValidateChatProposal_Refusals(t *testing.T) {
 			fmt.Sprintf("the text is over its budget of %d characters", skillBudget(len("Read the plan.\nRun tests.\n")))},
 		{"unsafe codex rule", with(func(e *ChatEdit) {
 			e.Destination, e.Skill, e.Replace = DestCodexRulesAllow, "", `prefix_rule(pattern=["rm"], decision="allow")`
-		}), validateCodexRules("", `prefix_rule(pattern=["rm"], decision="allow")`+"\n").Error()},
+		}), mustCodexRules().CoachValidateRules("", `prefix_rule(pattern=["rm"], decision="allow")`+"\n").Error()},
 		{"spacing only", with(func(e *ChatEdit) { e.Find, e.Replace, e.Kind = "Run tests.\n", "run tests\n", "replace" }),
 			"the edit changes only spacing, case or punctuation"},
 		{"same edit again", sameEdit, fmt.Sprintf("already proposed as #%d (declined)", declined)},
@@ -341,7 +341,7 @@ func TestValidateChatProposal_UnreadableTexts(t *testing.T) {
 	link.Skill = "link"
 	two := chatEdit()
 	two.Destination, two.Skill = DestCodexSkillUser, "two"
-	rules := ChatEdit{Destination: DestCodexRulesAllow, Kind: "add", Replace: CodexRuleLine([]string{"cat"}),
+	rules := ChatEdit{Destination: DestCodexRulesAllow, Kind: "add", Replace: ruleCat,
 		Title: "t", Why: "w", Metric: "corrections", Signal: "none"}
 
 	for name, c := range map[string]struct {
@@ -380,7 +380,7 @@ func TestValidateChatProposal_EveryDestinationKindPasses(t *testing.T) {
 		{DestPromptAdd, prompts.SpecReview, "", "Do not flag naming choices.", "Do not flag naming choices."},
 		{DestPackOverlay, "", devpack.WorkbenchSkillName, "Ask before a long run.", "Ask before a long run."},
 		{DestSettingsAllow, "", "", "Bash(cat:*)", "Bash(ls:*)\nBash(cat:*)"},
-		{DestCodexRulesAllow, "", "", CodexRuleLine([]string{"cat"}), CodexRuleLine([]string{"cat"}) + "\n"},
+		{DestCodexRulesAllow, "", "", ruleCat, ruleCat + "\n"},
 	} {
 		e := base
 		e.Destination, e.PromptID, e.Skill, e.Replace = c.dest, c.prompt, c.skill, c.replace

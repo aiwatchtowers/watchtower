@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"watchtower/internal/db"
+	_ "watchtower/internal/harness/all" // the hook-plugin kinds EventsLost reads
 )
 
 type fixtureRow struct {
@@ -30,6 +31,8 @@ type fixtureRow struct {
 	RunStartedAt          string  `json:"run_started_at"`
 	// LiveChildren is Row.LiveChildren (absent = 0).
 	LiveChildren int `json:"live_children"`
+	// AgentWatchIssue is agent_watch_issue as stored (absent or null = none).
+	AgentWatchIssue *string `json:"agent_watch_issue"`
 }
 
 type fixtureCase struct {
@@ -43,6 +46,10 @@ type fixtureCase struct {
 		NeedsApproval bool   `json:"needs_approval"`
 		// BackgroundShells is the shell count shown (absent = 0).
 		BackgroundShells int `json:"background_shells"`
+		// EventsLost and MayShowDialog: absent = false, but a case that
+		// needs approval always may show a dialog.
+		EventsLost    bool `json:"events_lost"`
+		MayShowDialog bool `json:"may_show_dialog"`
 	} `json:"expect"`
 }
 
@@ -73,6 +80,9 @@ func TestStatusFixtures(t *testing.T) {
 				OpenReviewAsks: c.Row.OpenReviewAsks, SpecReviewRound: c.Row.SpecReviewRound, RunStartedAt: c.Row.RunStartedAt,
 				LiveChildren: c.Row.LiveChildren,
 			}
+			if c.Row.AgentWatchIssue != nil {
+				r.AgentWatchIssue = *c.Row.AgentWatchIssue
+			}
 			s := Resolve(r, now)
 			if string(s) != c.Expect.State {
 				t.Errorf("state = %q, want %q", s, c.Expect.State)
@@ -89,6 +99,12 @@ func TestStatusFixtures(t *testing.T) {
 			if got := NeedsApproval(s); got != c.Expect.NeedsApproval {
 				t.Errorf("NeedsApproval = %v, want %v", got, c.Expect.NeedsApproval)
 			}
+			if got := EventsLost(r); got != c.Expect.EventsLost {
+				t.Errorf("EventsLost = %v, want %v", got, c.Expect.EventsLost)
+			}
+			if got, want := MayShowDialog(r, s), c.Expect.MayShowDialog || c.Expect.NeedsApproval; got != want {
+				t.Errorf("MayShowDialog = %v, want %v", got, want)
+			}
 			if got := BackgroundShells(r, now); got != c.Expect.BackgroundShells {
 				t.Errorf("BackgroundShells = %d, want %d", got, c.Expect.BackgroundShells)
 			}
@@ -99,7 +115,7 @@ func TestStatusFixtures(t *testing.T) {
 func TestLoadReadsRowAndOpenAsks(t *testing.T) {
 	d := openTestDB(t)
 	mustExec(t, d, `INSERT INTO projects(id,name,folder_path) VALUES (1,'wb','/tmp/wb')`)
-	mustExec(t, d, `INSERT INTO terminal_sessions(id,project_id,kind,title,folder_path,claude_session_id,agent_state,agent_state_at,agent_background,agent_background_at)
+	mustExec(t, d, `INSERT INTO terminal_sessions(id,project_id,kind,title,folder_path,agent_session_id,agent_state,agent_state_at,agent_background,agent_background_at)
 		VALUES (7,1,'claude','t','/tmp/wb','sid','waiting','2026-10-31T11:30:00.000Z',2,'2026-10-31T11:31:00.000Z')`)
 	for _, k := range []string{"question", "review", "check"} {
 		mustExec(t, d, `INSERT INTO owner_asks(project_id,session_id,kind,title,doc_path) VALUES (1,7,?, 'a', ?)`, k, map[bool]string{true: "x.md", false: ""}[k == "review"])
@@ -124,7 +140,7 @@ func TestLoadReadsRowAndOpenAsks(t *testing.T) {
 func TestLoadReadsSpecReviewRound(t *testing.T) {
 	d := openTestDB(t)
 	mustExec(t, d, `INSERT INTO projects(id,name,folder_path) VALUES (1,'wb','/tmp/wb')`)
-	mustExec(t, d, `INSERT INTO terminal_sessions(id,project_id,kind,title,folder_path,claude_session_id)
+	mustExec(t, d, `INSERT INTO terminal_sessions(id,project_id,kind,title,folder_path,agent_session_id)
 		VALUES (7,1,'claude','t','/tmp/wb','sid')`)
 	for i, round := range []int{1, 3} {
 		mustExec(t, d, `INSERT INTO owner_asks(id,project_id,session_id,kind,title,doc_path) VALUES (?,1,7,'review','a','x.md')`, i+1)
@@ -158,7 +174,7 @@ func TestSpecReviewSessionTakesInput(t *testing.T) {
 func TestWorkbenchStatus_IgnoresDeletingRow(t *testing.T) {
 	d := openTestDB(t)
 	mustExec(t, d, `INSERT INTO projects(id,name,folder_path) VALUES (1,'wb','/tmp/wb')`)
-	mustExec(t, d, `INSERT INTO terminal_sessions(id,project_id,kind,title,folder_path,claude_session_id,agent_state,agent_state_at)
+	mustExec(t, d, `INSERT INTO terminal_sessions(id,project_id,kind,title,folder_path,agent_session_id,agent_state,agent_state_at)
 		VALUES (7,1,'claude','t','/tmp/wb','sid','working','2026-10-31T11:30:00.000Z')`)
 	if _, err := Load(context.Background(), d, 7); err != nil {
 		t.Fatalf("live row: %v", err)
@@ -226,9 +242,9 @@ func TestNoEscalationWhileChildrenAreLive(t *testing.T) {
 func TestCountLiveChildren(t *testing.T) {
 	d := openTestDB(t)
 	mustExec(t, d, `INSERT INTO projects(id,name,folder_path) VALUES (1,'wb','/tmp/wb')`)
-	mustExec(t, d, `INSERT INTO terminal_sessions(id,project_id,kind,title,folder_path,claude_session_id) VALUES (1,1,'claude','p','/tmp/wb','a')`)
+	mustExec(t, d, `INSERT INTO terminal_sessions(id,project_id,kind,title,folder_path,agent_session_id) VALUES (1,1,'claude','p','/tmp/wb','a')`)
 	for _, c := range []struct{ id, parent int64 }{{2, 1}, {3, 1}, {4, 1}, {5, 2}, {6, 1}} {
-		mustExec(t, d, `INSERT INTO terminal_sessions(id,project_id,kind,title,folder_path,claude_session_id,parent_session_id)
+		mustExec(t, d, `INSERT INTO terminal_sessions(id,project_id,kind,title,folder_path,agent_session_id,parent_session_id)
 			VALUES (?,1,'claude','c','/tmp/wb',?,?)`, c.id, "s"+strconv.FormatInt(c.id, 10), c.parent)
 	}
 	mustExec(t, d, `UPDATE terminal_sessions SET delete_requested_at = '2026-11-18T12:00:00Z' WHERE id = 6`)
@@ -319,5 +335,18 @@ func TestStoppedSince(t *testing.T) {
 				t.Fatalf("StoppedSince = %v, %v; want %v, %v", got, ok, c.want, c.ok)
 			}
 		})
+	}
+}
+
+// #3700: a call that may be drawing a dialog holds every paste, Return and
+// Esc of ours although the state does not say Needs approval yet.
+func TestMayShowDialog_TerminalDialog(t *testing.T) {
+	r := Row{Kind: "claude", TerminalDialog: true}
+	if !DialogUp(r, StateWorking) || !MayShowDialog(r, StateWorking) {
+		t.Error("a pending terminal dialog may be up while the state says working")
+	}
+	r.TerminalDialog = false
+	if DialogUp(r, StateWorking) || MayShowDialog(r, StateWorking) {
+		t.Error("nothing may be up without it")
 	}
 }

@@ -65,7 +65,7 @@ func TestReadSidecar_SkipsUnknownLines(t *testing.T) {
 // sidecarSession inserts a live claude session of workbench wb and arms it.
 func sidecarSession(t *testing.T, d *db.DB, wb int64, folder string) int64 {
 	t.Helper()
-	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, 'claude', 'acme', ?, ?)`, wb, folder, "sid-"+filepath.Base(folder))
 	require.NoError(t, err)
 	id, err := res.LastInsertId()
@@ -174,7 +174,7 @@ func TestRefreshSidecar_LimitsReadFailureWritesArmingAndMarker(t *testing.T) {
 	d := db.OpenTestDB(t)
 	_, err := d.Exec(`INSERT INTO projects (id, name, folder_path) VALUES (1, 'acme', '/tmp/acme')`)
 	require.NoError(t, err)
-	_, err = d.Exec(`INSERT INTO terminal_sessions (id, project_id, kind, title, folder_path, claude_session_id) VALUES (7, 1, 'claude', 'acme', '/tmp/acme/wt', 'sid-7')`)
+	_, err = d.Exec(`INSERT INTO terminal_sessions (id, project_id, kind, title, folder_path, agent_session_id) VALUES (7, 1, 'claude', 'acme', '/tmp/acme/wt', 'sid-7')`)
 	require.NoError(t, err)
 	require.NoError(t, d.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: 7, ArmedAt: time.Now(), ArmedBy: "cli"}))
 	_, err = d.Exec(`DROP TABLE watchman_extra_limits`)

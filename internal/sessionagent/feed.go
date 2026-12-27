@@ -7,15 +7,16 @@ import (
 	"time"
 
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 	"watchtower/internal/sessionfeed"
 )
 
 // ReadSession is the entries of `workbench session-feed --session S --json`
 // read whole (no cursor), or with toolUseID set those of `--subagent T`: the
 // one reader the CLI and the hub's session_chat slice share. The session's
-// conversations come from its agent's adapter. A missing session wraps
+// conversations come from its agent's adapter, under its home in e. A missing session wraps
 // db.ErrTerminalSessionNotFound; a shell session is refused.
-func ReadSession(ctx context.Context, d *db.DB, sessionID int64, toolUseID string, dirs sessionfeed.Dirs) ([]sessionfeed.Entry, error) {
+func ReadSession(ctx context.Context, d *db.DB, sessionID int64, toolUseID string, e harness.Env) ([]sessionfeed.Entry, error) {
 	sess, err := LoadSession(d, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("session %d: %w", sessionID, err)
@@ -24,12 +25,12 @@ func ReadSession(ctx context.Context, d *db.DB, sessionID int64, toolUseID strin
 	if !ok {
 		return nil, fmt.Errorf("session %d is not an agent session", sessionID)
 	}
-	convs, err := a.Conversations(ctx, d, sessionID, sess.FolderPath, sess.TranscriptPath.String, dirs)
+	convs, err := a.Conversations(ctx, d, sessionID, sess.FolderPath, sess.TranscriptPath.String, e)
 	if err != nil {
 		return nil, err
 	}
 	if toolUseID != "" {
-		res, _, err := sessionfeed.FindSubagent(convs, toolUseID)
+		res, _, err := sessionfeed.FindSubagentContext(ctx, convs, toolUseID)
 		if err != nil {
 			return nil, err
 		}
@@ -39,18 +40,43 @@ func ReadSession(ctx context.Context, d *db.DB, sessionID int64, toolUseID strin
 	if sess.WorkbenchID.Valid {
 		lookup = sessionfeed.AskLookupFor(d, sess.WorkbenchID.Int64)
 	}
-	feed, err := sessionfeed.Build(convs, nil, lookup)
+	feed, err := sessionfeed.BuildContext(ctx, convs, nil, lookup)
 	if err != nil {
 		return nil, err
 	}
 	return feed.Entries, nil
 }
 
+// DropSession tells the session's module that the reader of what ReadSession
+// returned for the same arguments is done with it. A session that cannot be
+// looked up drops every chat the modules hold: a read after that is complete
+// all the same.
+func DropSession(ctx context.Context, d *db.DB, sessionID int64, toolUseID string, e harness.Env) {
+	convs, err := func() ([]sessionfeed.Conversation, error) {
+		sess, err := LoadSession(d, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		a, ok := Of(sess.Kind)
+		if !ok {
+			return nil, nil
+		}
+		return a.Conversations(ctx, d, sessionID, sess.FolderPath, sess.TranscriptPath.String, e)
+	}()
+	if err != nil {
+		sessionfeed.DropAll()
+		return
+	}
+	for _, c := range convs {
+		c.Drop(toolUseID)
+	}
+}
+
 // ReadSessionLive is sessionfeed.LiveOf over the session's newest main
 // conversation, its conversations located as ReadSession locates them. A
 // session no agent runs in, or one with no transcript yet, is nil, nil; a
 // missing session wraps db.ErrTerminalSessionNotFound.
-func ReadSessionLive(ctx context.Context, d *db.DB, sessionID int64, dirs sessionfeed.Dirs, now time.Time) (*sessionfeed.Live, error) {
+func ReadSessionLive(ctx context.Context, d *db.DB, sessionID int64, e harness.Env, now time.Time) (*sessionfeed.Live, error) {
 	sess, err := LoadSession(d, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("session %d: %w", sessionID, err)
@@ -61,7 +87,7 @@ func ReadSessionLive(ctx context.Context, d *db.DB, sessionID int64, dirs sessio
 	}
 	// All, not only those with a transcript: until the current conversation
 	// has one, an older one's activity is not what the agent does.
-	convs, err := a.AllConversations(ctx, d, sessionID, sess.FolderPath, sess.TranscriptPath.String, dirs)
+	convs, err := a.AllConversations(ctx, d, sessionID, sess.FolderPath, sess.TranscriptPath.String, e)
 	if err != nil {
 		return nil, fmt.Errorf("session %d conversations: %w", sessionID, err)
 	}
@@ -69,8 +95,8 @@ func ReadSessionLive(ctx context.Context, d *db.DB, sessionID int64, dirs sessio
 	// conversation its last one is not the current one: the row's id names it
 	// (cmd/watchman_progress.go picks it the same way).
 	i := len(convs) - 1
-	if sess.ClaudeSessionID.Valid {
-		i = slices.IndexFunc(convs, func(c sessionfeed.Conversation) bool { return c.AgentSessionID == sess.ClaudeSessionID.String })
+	if sess.AgentSessionID.Valid {
+		i = slices.IndexFunc(convs, func(c sessionfeed.Conversation) bool { return c.AgentSessionID == sess.AgentSessionID.String })
 	}
 	if i < 0 || convs[i].Path == "" {
 		return nil, nil

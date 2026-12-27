@@ -51,6 +51,9 @@ type world struct {
 	// watched is every database a launch asked the host to watch
 	// (Options.CodexWatch), in order.
 	watched []string
+	// refuseMark, onRunStarted: see runStartedCLI.
+	refuseMark   bool
+	onRunStarted func(row int64) error
 }
 
 func newWorld(t *testing.T) *world {
@@ -115,7 +118,7 @@ type goneWatchStore struct{}
 func (goneWatchStore) Row(int64) (db.CodexWatchRow, error) {
 	return db.CodexWatchRow{}, db.ErrTerminalSessionNotFound
 }
-func (goneWatchStore) RecordTurn(db.CodexWatchRow, sessionfeed.CodexTurn) error { return nil }
+func (goneWatchStore) RecordTurn(db.CodexWatchRow, sessionfeed.Turn) error { return nil }
 func (goneWatchStore) SetIssue(db.CodexWatchRow, string, time.Time) (bool, error) {
 	return false, nil
 }
@@ -237,7 +240,7 @@ func (w *world) row(id int64) sessionRow {
 	w.t.Helper()
 	var r sessionRow
 	var claude, state, stateAt, failedAt sql.NullString
-	require.NoError(w.t, w.db.QueryRow(`SELECT kind, title, folder_path, COALESCE(worktree_branch, ''), claude_session_id,
+	require.NoError(w.t, w.db.QueryRow(`SELECT kind, title, folder_path, COALESCE(worktree_branch, ''), agent_session_id,
 		agent_state, agent_state_at, agent_failed_at, agent_error, target_id FROM terminal_sessions WHERE id = ?`, id).
 		Scan(&r.kind, &r.title, &r.folder, &r.branch, &claude, &state, &stateAt, &failedAt, &r.agentError, &r.target))
 	r.claudeID, r.agentState = claude.String, state.String

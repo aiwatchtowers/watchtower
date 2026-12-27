@@ -35,7 +35,7 @@ func addWorkbench(t *testing.T, d *db.DB, folder string) int64 {
 func addSession(t *testing.T, d *db.DB, wb int64, agentID string) int64 {
 	t.Helper()
 	id, err := d.CreateTerminalSession(context.Background(), db.NewTerminalSession{
-		WorkbenchID: wb, Kind: "claude", Title: "s", FolderPath: t.TempDir(), ClaudeSessionID: agentID,
+		WorkbenchID: wb, Kind: "claude", Title: "s", FolderPath: t.TempDir(), AgentSessionID: agentID,
 	})
 	if err != nil {
 		t.Fatal(err)

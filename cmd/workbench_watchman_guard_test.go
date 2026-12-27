@@ -19,6 +19,7 @@ import (
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmanact"
 )
@@ -117,6 +118,24 @@ func TestWATCHMAN01_HardLimitsDeniedWhileArmed(t *testing.T) {
 		v := watchmanGuardDecision(hookEvent{ToolName: ask.Tool}, true, ask, extra)
 		assert.Equal(t, watchman.ClassPass, v.Class, "%s %s: %s", ask.Tool, ask.Summary, v.Limit)
 	}
+	// The same shell rows as OpenCode's plugin sends them.
+	t.Run("opencode", func(t *testing.T) {
+		for _, tc := range cases {
+			if tc.ask.Tool != "Bash" {
+				continue
+			}
+			in, err := readHookEvent(context.Background(), strings.NewReader(envelope(t, "tool.execute.before", "", shellCall(tc.ask.Summary))),
+				hookStdinLimit, hookModule(t, "opencode"))
+			require.NoError(t, err)
+			ask := tc.ask
+			ask.Tool, ask.Summary = in.ToolName, watchmanGuardSummary(in)
+			v := watchmanGuardDecision(in, true, ask, extra)
+			assert.Equal(t, watchman.ClassOwner, v.Class, tc.ask.Summary)
+			assert.Equal(t, tc.limit, v.Limit, tc.ask.Summary)
+			v = watchmanGuardDecision(in, false, ask, extra)
+			assert.Equal(t, watchman.ClassPass, v.Class, tc.ask.Summary)
+		}
+	})
 }
 
 // countingGuardStore records each store call the guard makes.
@@ -236,7 +255,11 @@ func guardInput(t *testing.T, tool string, input any, cwd string) string {
 
 func runGuardHook(deps watchmanGuardDeps, input string) (stdout, stderr string) {
 	var out, errOut bytes.Buffer
-	runWatchmanGuard(strings.NewReader(input), &out, &errOut, agentkind.Claude, deps)
+	h, err := harness.Lookup(harness.ID(agentkind.Claude))
+	if err != nil {
+		panic(err) // the claude module registers at init
+	}
+	runWatchmanGuard(strings.NewReader(input), &out, &errOut, h, deps)
 	return out.String(), errOut.String()
 }
 
@@ -504,6 +527,11 @@ func (s blockedGuardStore) RecordGuardRewrite(db.GuardCall, time.Time) error {
 func (s blockedGuardStore) EndTerminalDialog(db.TerminalDialog) error {
 	<-s.release
 	return errors.New("interrupted")
+}
+
+func (s blockedGuardStore) GuardPassJustUsed(int64, time.Time) (bool, error) {
+	<-s.release
+	return false, errors.New("database is locked")
 }
 
 func (blockedGuardStore) Close() error { return nil }
@@ -1380,7 +1408,7 @@ func TestWatchmanGuard_DeniedBeforeTheItemIsWritten(t *testing.T) {
 			}
 			return s, err
 		}
-		runWatchmanGuard(strings.NewReader(guardInput(t, "Bash", map[string]string{"command": command}, folder)), &out, &errOut, agentkind.Claude, deps)
+		runWatchmanGuard(strings.NewReader(guardInput(t, "Bash", map[string]string{"command": command}, folder)), &out, &errOut, hookModule(t, "claude"), deps)
 		assert.True(t, wrote, command)
 		assert.Contains(t, store.calls, want)
 	}
@@ -1407,7 +1435,7 @@ func TestWatchmanGuard_DeniedCallEndsItsDialog(t *testing.T) {
 			require.NoError(t, err)
 			row, err := d.GetTerminalSession(id)
 			require.NoError(t, err)
-			_, err = d.SetTerminalClaudeSessionID(id, row.WorkbenchID.Int64, "sid")
+			_, err = d.SwitchTerminalAgentSessionID(id, row.WorkbenchID.Int64, "sid")
 			require.NoError(t, err)
 			var store *countingGuardStore
 			deps := guardDeps(t, &store)

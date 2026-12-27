@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"watchtower/internal/agentkind"
 )
 
 // A terminal dialog (#3700) is one Claude Code draws itself for a call and
@@ -64,7 +66,7 @@ func insertTerminalDialog(ex txExecer, d TerminalDialog, status, decidedAt, extr
 		(terminal_session_id, workbench_id, tool_name, summary, summary_clipped, status, created_at, decided_at,
 		 terminal_call_id, terminal_agent_id)
 		SELECT id, project_id, ?, ?, ?, ?, ?, ?, ?, ? FROM terminal_sessions
-		WHERE id = ? AND project_id = ? AND kind = 'claude' AND claude_session_id = ?`+extraWhere+`
+		WHERE id = ? AND project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND agent_session_id = ?`+extraWhere+`
 		ON CONFLICT DO NOTHING`, args...)
 }
 

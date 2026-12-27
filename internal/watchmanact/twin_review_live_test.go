@@ -49,7 +49,7 @@ func newLiveRepo(t *testing.T, files map[string]string) *liveRepo {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := r.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id) VALUES (?, 'claude', 's', ?, 'uuid')`,
+	res, err := r.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id) VALUES (?, 'claude', 's', ?, 'uuid')`,
 		r.wb, p.FolderPath)
 	if err != nil {
 		t.Fatal(err)

@@ -55,8 +55,9 @@ type ErrorClassRow struct {
 	Count    int            `json:"count"`
 	Sessions []SessionCount `json:"sessions"`
 
-	ms        int64 // the failed calls' lost time (see Trouble; T1's estimate)
-	nSessions int   // sessions with the class, Sessions is cut
+	ms        int64    // the failed calls' lost time (see Trouble; T1's estimate)
+	nSessions int      // sessions with the class, Sessions is cut
+	agents    []string // the agents of those sessions
 }
 
 // SessionCount is how often something happened in one session.
@@ -75,10 +76,17 @@ type DenialRow struct {
 
 type denialAgg struct {
 	DenialRow
-	verb     string         // what an allow rule names: the shell verb, else the tool
-	safe     bool           // T2 may suggest an allow rule for verb
-	ms       int64          // the denied calls' lost time (see Trouble)
-	sessions map[string]int // denied calls per session
+	verb     string // what an allow rule names: the shell verb, else the tool
+	safe     bool   // T2 may suggest an allow rule for verb
+	sessions map[string]*deniedIn
+}
+
+// deniedIn is a denial row's calls in one session and their lost time (see
+// Trouble).
+type deniedIn struct {
+	agent string
+	count int
+	ms    int64
 }
 
 // sessionTrouble is a session's interrupts plus rejections and the time of
@@ -93,6 +101,7 @@ type classAgg struct {
 	ms       int64 // the failed calls' lost time
 	tools    map[string]int
 	sessions map[string]int
+	agents   map[string]bool
 }
 
 // Trouble measures the period's trouble from the sessions' events (keyed by
@@ -136,7 +145,7 @@ func Trouble(sessions []agentlogdb.AgentReportSession, events map[string][]agent
 			case "tool":
 				switch e.Outcome {
 				case "error":
-					c := addClass(classes, s.SessionUUID, e)
+					c := addClass(classes, s, e)
 					pending[e.AgentID] = append(pending[e.AgentID], pendingCall{&c.ms, at, durMS(e)})
 				case "denied":
 					if e.ErrorClass == DenialRejected {
@@ -147,7 +156,7 @@ func Trouble(sessions []agentlogdb.AgentReportSession, events map[string][]agent
 						turn[e.AgentID] = end
 						continue
 					}
-					d := addDenial(denials, s.SessionUUID, e)
+					d := addDenial(denials, s, e)
 					pending[e.AgentID] = append(pending[e.AgentID], pendingCall{&d.ms, at, durMS(e)})
 				}
 			case "owner_turn":
@@ -215,28 +224,36 @@ func since(start, end time.Time) int64 {
 	return max(end.Sub(start).Milliseconds(), 0)
 }
 
-func addClass(classes map[string]*classAgg, sid string, e agentlogdb.AgentReportEvent) *classAgg {
+func addClass(classes map[string]*classAgg, s agentlogdb.AgentReportSession, e agentlogdb.AgentReportEvent) *classAgg {
 	class := cmp.Or(e.ErrorClass, agentlog.ClassOther)
 	c := classes[class]
 	if c == nil {
-		c = &classAgg{tools: map[string]int{}, sessions: map[string]int{}}
+		c = &classAgg{tools: map[string]int{}, sessions: map[string]int{}, agents: map[string]bool{}}
 		classes[class] = c
 	}
 	c.tools[e.Name]++
-	c.sessions[sid]++
+	c.sessions[s.SessionUUID]++
+	c.agents[cmp.Or(s.Agent, defaultAgent)] = true
 	return c
 }
 
-func addDenial(denials map[DenialRow]*denialAgg, sid string, e agentlogdb.AgentReportEvent) *denialAgg {
+// addDenial adds the call to its row and returns the row's part of the
+// session, which its lost time goes to.
+func addDenial(denials map[DenialRow]*denialAgg, s agentlogdb.AgentReportSession, e agentlogdb.AgentReportEvent) *deniedIn {
 	k := DenialRow{Kind: e.ErrorClass, Tool: e.Name, Target: e.Target}
 	d := denials[k]
 	if d == nil {
-		d = &denialAgg{DenialRow: k, verb: cmp.Or(verb(e), e.Name), safe: safeToAllow(e), sessions: map[string]int{}}
+		d = &denialAgg{DenialRow: k, verb: cmp.Or(verb(e), e.Name), safe: safeToAllow(e), sessions: map[string]*deniedIn{}}
 		denials[k] = d
 	}
 	d.Count++
-	d.sessions[sid]++
-	return d
+	in := d.sessions[s.SessionUUID]
+	if in == nil {
+		in = &deniedIn{agent: cmp.Or(s.Agent, defaultAgent)}
+		d.sessions[s.SessionUUID] = in
+	}
+	in.count++
+	return in
 }
 
 // fileWriteTools write files; T2 never suggests allowing them.
@@ -287,7 +304,8 @@ func byCount(m map[string]int) []string {
 func classRows(classes map[string]*classAgg) []ErrorClassRow {
 	out := []ErrorClassRow{}
 	for class, c := range classes {
-		row := ErrorClassRow{Class: class, Tool: byCount(c.tools)[0], Sessions: []SessionCount{}, ms: c.ms, nSessions: len(c.sessions)}
+		row := ErrorClassRow{Class: class, Tool: byCount(c.tools)[0], Sessions: []SessionCount{}, ms: c.ms, nSessions: len(c.sessions),
+			agents: sortedAgents(c.agents)}
 		for _, n := range c.tools {
 			row.Count += n
 		}
@@ -340,8 +358,8 @@ func failedClasses(in HintInput) []Hint {
 		if !ok || c.Count < ClassMin || len(c.Sessions) == 0 {
 			continue
 		}
-		h := Hint{ID: "T1", EstimateMS: c.ms, Action: l.f(action), Fix: &Fix{Kind: FixOpenSession, Ref: c.Sessions[0].UUID},
-			Finding: l.f("t1.finding", l.f("t1.class."+c.Class), l.count(c.Count, "time"), c.Tool,
+		h := Hint{ID: "T1", EstimateMS: c.ms, Action: l.forAgents(c.agents, action), Agents: c.agents, Fix: &Fix{Kind: FixOpenSession, Ref: c.Sessions[0].UUID},
+			Finding: l.f("t1.finding", l.forAgents(c.agents, "t1.class."+c.Class), l.count(c.Count, "time"), c.Tool,
 				l.count(c.nSessions, "session.in"), l.dur(c.ms))}
 		for _, s := range c.Sessions {
 			h.Evidence = append(h.Evidence, sessionEv(s.UUID, l.count(s.Count, "failure")))
@@ -352,18 +370,39 @@ func failedClasses(in HintInput) []Hint {
 }
 
 // T2: the commands denied DenialMin+ times by auto mode or a permission rule,
-// in one hint whose fix copies the allow rules of the safe ones (safeToAllow);
-// with none safe there is no fix and the action asks to review them. The
-// estimate is the denied calls' lost time.
-func deniedCalls(in HintInput) []Hint {
+// in one hint per agent: each keeps its permissions in a place of its own. The
+// default agent's fix copies the allow rules of the safe ones (safeToAllow),
+// lines of its settings; with none safe, and for any other agent, there is no
+// fix and the action asks to review them. The estimate is the denied calls'
+// lost time.
+func deniedCalls(in HintInput, period []string) []Hint {
+	agents := map[string]bool{}
+	for _, d := range in.Trouble.denials {
+		for _, s := range d.sessions {
+			agents[s.agent] = true
+		}
+	}
+	var out []Hint
+	for _, agent := range sortedAgents(agents) {
+		out = append(out, deniedCallsOf(in, agent, agentPrefix(period, agent))...)
+	}
+	return out
+}
+
+func deniedCallsOf(in HintInput, agent, prefix string) []Hint {
 	count := map[string]int{}
 	safe := map[string]bool{}
 	var ms int64
 	sessions := map[string]int{}
 	for _, d := range in.Trouble.denials {
-		if t2Kind(d.Kind) {
-			count[d.verb] += d.Count
-			safe[d.verb] = d.safe
+		if !t2Kind(d.Kind) {
+			continue
+		}
+		for _, s := range d.sessions {
+			if s.agent == agent {
+				count[d.verb] += s.count
+				safe[d.verb] = d.safe
+			}
 		}
 	}
 	verbs := slices.DeleteFunc(byCount(count), func(v string) bool { return count[v] < DenialMin })
@@ -373,18 +412,20 @@ func deniedCalls(in HintInput) []Hint {
 	n := 0
 	for _, d := range in.Trouble.denials {
 		if t2Kind(d.Kind) && slices.Contains(verbs, d.verb) {
-			n += d.Count
-			ms += d.ms
-			for sid, c := range d.sessions {
-				sessions[sid] += c
+			for sid, s := range d.sessions {
+				if s.agent == agent {
+					n += s.count
+					ms += s.ms
+					sessions[sid] += s.count
+				}
 			}
 		}
 	}
-	l := in.Lang
-	h := Hint{ID: "T2", EstimateMS: ms, Action: l.f("t2.action.review"),
-		Finding: l.f("t2.finding", l.count(n, "call"), l.count(len(verbs), "command.of"), l.dur(ms), strings.Join(verbs, ", "))}
+	l, agents := in.Lang, []string{agent}
+	h := Hint{ID: "T2", EstimateMS: ms, Action: l.forAgents(agents, "t2.action.review"), Agents: agents, PerAgent: true,
+		Finding: prefix + l.forAgents(agents, "t2.finding", l.count(n, "call"), l.count(len(verbs), "command.of"), l.dur(ms), strings.Join(verbs, ", "))}
 	for _, v := range verbs {
-		if safe[v] {
+		if safe[v] && agent == defaultAgent {
 			if h.Fix == nil {
 				h.Fix, h.Action = &Fix{Kind: FixCopyAllowRules}, l.f("t2.action")
 			}

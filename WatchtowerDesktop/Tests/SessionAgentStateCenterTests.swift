@@ -247,7 +247,7 @@ final class SessionAgentStateCenterTests: XCTestCase {
             let project = try TestDatabase.insertWorkbench(db, name: "acme", folder: dir)
             return try TerminalSessionQueries.create(db, .init(
                 projectID: project, kind: kind, title: title, folderPath: dir,
-                claudeSessionID: kind == .claude ? UUID().uuidString.lowercased() : nil
+                agentSessionID: kind == .claude ? UUID().uuidString.lowercased() : nil
             ))
         }
     }
@@ -270,7 +270,7 @@ final class SessionAgentStateCenterTests: XCTestCase {
             try db.execute(
                 sql: """
                     UPDATE terminal_sessions SET agent_state = ?, agent_state_at = ?
-                    WHERE id = ? AND kind = 'claude' AND claude_session_id IS NOT NULL
+                    WHERE id = ? AND kind = 'claude' AND agent_session_id IS NOT NULL
                       AND agent_state IS NOT ?
                       AND (agent_state_at IS NULL OR agent_state_at < ?)
                     """,
@@ -946,9 +946,10 @@ final class SessionAgentStateCenterTests: XCTestCase {
     /// The app's own reader and a live session that needs approval since
     /// second 1, with the control its card reads through.
     private func dialogFixture(_ clock: ManualClock) async throws -> (SessionAgentStateCenter, TerminalSession, SessionControl) {
+        let now: @Sendable () -> Date = { clock.now }
         let center = SessionAgentStateCenter(
             dbPool: pool, terminalCenter: terminals, notifier: notifier, routes: TestNotificationRoutes().store,
-            notificationCenter: activations, clock: { clock.now }
+            notificationCenter: activations, clock: now
         )
         center.sleep = LoopTicker().sleep
         centers.append(center)
@@ -957,7 +958,7 @@ final class SessionAgentStateCenterTests: XCTestCase {
         try hookWrites(row.id, "approval", at: 1)
         let control = SessionControl(
             dbPool: pool, terminalCenter: terminals, lineDelivery: SessionLineDelivery(terminalCenter: terminals),
-            status: { [weak center] in center?.statuses[$0] }, now: { clock.now }
+            status: { [weak center] in center?.statuses[$0] }, now: now
         )
         return (center, row, control)
     }

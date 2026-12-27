@@ -21,6 +21,7 @@ import (
 
 	"watchtower/internal/asks"
 	"watchtower/internal/db"
+	"watchtower/internal/sessionline"
 	"watchtower/internal/sessionstate"
 )
 
@@ -414,7 +415,7 @@ func (a *Answerer) deliverUnsure(ctx context.Context, line heldLine) (string, bo
 		return DeliveryNoSession, false
 	}
 	line.run, line.pinned = live.Run, true
-	if s, r, fresh := ReadState(ctx, a.d.DB, line.sessionID, live, a.d.Clock()); !fresh || sessionstate.DialogUp(r, s) {
+	if s, r, fresh := ReadState(ctx, a.d.DB, line.sessionID, live, a.d.Clock()); !fresh || sessionstate.MayShowDialog(r, s) {
 		a.hold(line)
 		return DeliveryHeld, false
 	}
@@ -480,16 +481,13 @@ func (a *Answerer) unknown(line heldLine) string {
 }
 
 // lineCheck is the re-check after a line's paste (PROJ-12): the Return
-// follows only when the hooks reported this run and no permission prompt
-// shows.
+// follows only when the hooks reported this run and no permission prompt can
+// show (sessionline.Vouch).
 func (a *Answerer) lineCheck(sessionID int64, live LiveRun) func(ctx context.Context) CheckAnswer {
 	return func(ctx context.Context) CheckAnswer {
 		s, r, fresh := ReadState(ctx, a.d.DB, sessionID, live, a.d.Clock())
-		return CheckAnswer{
-			Fresh:         fresh,
-			CanSubmit:     fresh && sessionstate.HooksReported(r) && !sessionstate.DialogUp(r, s),
-			AnswersDialog: sessionstate.DialogUp(r, s),
-		}
+		fresh, canSubmit, dialog := sessionline.Vouch(r, s, fresh)
+		return CheckAnswer{Fresh: fresh, CanSubmit: canSubmit, AnswersDialog: dialog}
 	}
 }
 
@@ -538,18 +536,15 @@ func (a *Answerer) SubmitLineNow(ctx context.Context, sessionID int64, stoppedSi
 		}
 		return sessionstate.Resolve(r, now), r, true
 	}
-	if s, r, fresh := read(ctx); !fresh || !sameStop(s, r) || sessionstate.DialogUp(r, s) {
+	if s, r, fresh := read(ctx); !fresh || !sameStop(s, r) || sessionstate.MayShowDialog(r, s) {
 		return DeliveryHeld
 	}
 	// lineCheck's gates and the same stop on one read: a Return only when
 	// that read succeeded and confirms both.
 	check := func(ctx context.Context) CheckAnswer {
 		s, r, fresh := read(ctx)
-		return CheckAnswer{
-			Fresh:         fresh,
-			CanSubmit:     fresh && sessionstate.HooksReported(r) && !sessionstate.DialogUp(r, s) && sameStop(s, r),
-			AnswersDialog: sessionstate.DialogUp(r, s),
-		}
+		fresh, canSubmit, dialog := sessionline.Vouch(r, s, fresh)
+		return CheckAnswer{Fresh: fresh, CanSubmit: canSubmit && sameStop(s, r), AnswersDialog: dialog}
 	}
 	res, err := a.d.Sessions.Deliver(ctx, DeliverRequest{
 		SessionID: sessionID, Run: live.Run, Text: line, HoldIfPromptText: true, Settle: SubmitSettle,

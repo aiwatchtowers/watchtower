@@ -3,9 +3,10 @@ import GRDB
 
 /// Independent reads of published provider snapshots. Go owns writes.
 package enum PlanUsageQueries {
-    package static func status(_ db: Database, provider: PlanUsageProvider = .claude) throws -> PlanUsageStatus? {
-        let table = provider.subscription.statusTable
-        guard let row = try Row.fetchOne(db, sql: "SELECT * FROM \(table) WHERE id = 1") else { return nil }
+    package static func status(_ db: Database, provider: PlanUsageProvider) throws -> PlanUsageStatus? {
+        // One row per provider, keyed by its harness id (00264).
+        guard let row = try Row.fetchOne(db, sql: "SELECT * FROM plan_usage_status WHERE provider = ?",
+                                         arguments: [provider.rawValue]) else { return nil }
         let state: String = row["state"]
         guard ["ok", "stale", "unavailable", "error", "disabled"].contains(state) else {
             throw PlanUsageStorageError.invalidSnapshot
@@ -79,20 +80,20 @@ package enum PlanUsageQueries {
         fetched: Date,
         reset: Date
     ) throws -> [PlanUsageSample] {
-        let table = provider.subscription.samplesTable
-        let scopeClause = provider.subscription.scopedIdentity ? "AND scope = ?" : ""
-        var values: [DatabaseValueConvertible] = [
+        // A provider without a scoped identity writes scope ''.
+        let values: [DatabaseValueConvertible] = [
+            provider.rawValue,
+            provider.subscription.scopedIdentity ? scope : "",
             key,
             PlanUsageDates.format(since),
             PlanUsageDates.format(fetched),
             PlanUsageDates.format(reset.addingTimeInterval(-60)),
             PlanUsageDates.format(reset.addingTimeInterval(60))
         ]
-        if provider.subscription.scopedIdentity { values.append(scope) }
         let rows = try Row.fetchAll(db, sql: """
-            SELECT taken_at, percent, resets_at FROM \(table)
-            WHERE limit_key = ? AND taken_at >= ? AND taken_at <= ?
-              AND resets_at >= ? AND resets_at <= ? \(scopeClause) ORDER BY taken_at
+            SELECT taken_at, percent, resets_at FROM plan_usage_samples
+            WHERE provider = ? AND scope = ? AND limit_key = ? AND taken_at >= ? AND taken_at <= ?
+              AND resets_at >= ? AND resets_at <= ? ORDER BY taken_at
             """, arguments: StatementArguments(values))
         return try rows.map(decodeSample)
     }
@@ -102,14 +103,5 @@ package enum PlanUsageQueries {
         let percent: Double = row["percent"]
         guard percent.isFinite, (0...100).contains(percent) else { throw PlanUsageStorageError.invalidSnapshot }
         return PlanUsageSample(takenAt: taken, percent: percent, resetsAt: try date(row["resets_at"]))
-    }
-
-    /// Archival query; Plans consumes only snapshot-bound `status.history`.
-    package static func samples(_ db: Database, key: String, since: Date) throws -> [PlanUsageSample] {
-        let rows = try Row.fetchAll(db, sql: """
-            SELECT taken_at, percent, resets_at FROM plan_usage_samples
-            WHERE limit_key = ? AND taken_at >= ? ORDER BY taken_at
-            """, arguments: [key, since == .distantPast ? "" : PlanUsageDates.format(since)])
-        return try rows.map(decodeSample)
     }
 }

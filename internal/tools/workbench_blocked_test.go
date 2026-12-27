@@ -406,7 +406,7 @@ func TestUpdateTarget_SameStepAfterAnAnswer(t *testing.T) {
 					require.NoError(t, fx.d.QueryRow(`SELECT blocked_at, COALESCE(needs_owner_at, '') || needs_owner_text FROM targets WHERE id = ?`, fx.aTarget).Scan(&blocked, &told))
 					return blocked, told
 				}
-				exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id) VALUES (?, 'claude', 'New session', '/w/a', 'uuid', ?)`, fx.a, fx.aTarget)
+				exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id) VALUES (?, 'claude', 'New session', '/w/a', 'uuid', ?)`, fx.a, fx.aTarget)
 				say("The page needs a login")
 				exec(`UPDATE targets SET blocked_at = ?, needs_owner_at = ?, needs_owner_text = 'Sign in' WHERE id = ?`, at(time.Hour), at(time.Hour), fx.aTarget)
 				exec(`UPDATE target_status_history SET changed_at = ? WHERE target_id = ?`, at(time.Hour), fx.aTarget)
@@ -480,7 +480,7 @@ func TestUpdateTarget_StepTakenBackIsNotedOnItsStops(t *testing.T) {
 			args := func(rest string) string {
 				return fmt.Sprintf(`{"target_id":%d,"reason":"r",%s}`, fx.aTarget, rest)
 			}
-			res, err := fx.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id) VALUES (?, 'claude', 's', '/tmp/x', 'uuid-s', ?)`, fx.a, fx.aTarget)
+			res, err := fx.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id) VALUES (?, 'claude', 's', '/tmp/x', 'uuid-s', ?)`, fx.a, fx.aTarget)
 			require.NoError(t, err)
 			session, err := res.LastInsertId()
 			require.NoError(t, err)

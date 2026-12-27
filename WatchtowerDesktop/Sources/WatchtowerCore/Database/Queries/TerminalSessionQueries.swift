@@ -5,12 +5,16 @@ package enum TerminalSessionQueryError: LocalizedError, Equatable {
     case emptyTitle
     case notFound(Int64)
     case missingSessionID
+    /// A kind no session row has: Go's refusal word for word
+    /// (`AgentKind.unsupportedRefusal`), the one string every hub sends.
+    case unsupportedKind(String)
 
     package var errorDescription: String? {
         switch self {
         case .emptyTitle: "A session needs a name."
         case let .notFound(id): "Terminal session \(id) no longer exists."
         case .missingSessionID: "A Claude Code session needs a session id."
+        case let .unsupportedKind(raw): AgentKind.unsupportedRefusal(raw)
         }
     }
 }
@@ -44,7 +48,7 @@ package enum TerminalSessionQueries {
         /// The agent's own session id. Required (non-empty) when the app
         /// chooses it (`AgentSessionCaps.appSessionID`); nil for a shell, and
         /// for a new row of an agent that mints its own (Codex).
-        package var claudeSessionID: String?
+        package var agentSessionID: String?
         /// Set when Watchtower created the session's worktree (00114).
         package var worktreeBranch: String?
         package var worktreeBase: String?
@@ -61,7 +65,7 @@ package enum TerminalSessionQueries {
             title: String,
             targetID: Int64? = nil,
             folderPath: String,
-            claudeSessionID: String? = nil,
+            agentSessionID: String? = nil,
             worktreeBranch: String? = nil,
             worktreeBase: String? = nil,
             automationRunID: Int64? = nil,
@@ -72,7 +76,7 @@ package enum TerminalSessionQueries {
             self.title = title
             self.targetID = targetID
             self.folderPath = folderPath
-            self.claudeSessionID = claudeSessionID
+            self.agentSessionID = agentSessionID
             self.worktreeBranch = worktreeBranch
             self.worktreeBase = worktreeBase
             self.automationRunID = automationRunID
@@ -81,12 +85,19 @@ package enum TerminalSessionQueries {
     }
 
     /// Throws `missingSessionID` for a row of an agent whose id the app
-    /// chooses (`AgentSessionCaps.appSessionID`: Claude Code) without one
-    /// (the schema's CHECK would reject a NULL one; an empty one too, here).
+    /// chooses (`AgentSessionCaps.appSessionID`: Claude Code) without one,
+    /// NULL or empty, and `unsupportedKind` for a kind this build does not
+    /// know. Since 00262 the schema names no agent, so these two checks are
+    /// the Desktop writer's (Go's is `db.RegisterKindValidator`).
     /// A workbench row records its folder (00209): the given one, else the
     /// home folder; a standalone terminal none.
     package static func create(_ db: Database, _ new: NewSession) throws -> TerminalSession {
-        if new.kind.agent?.session.caps.appSessionID == true, new.claudeSessionID?.isEmpty ?? true {
+        // The kind is checked against the agent registry before any row
+        // exists: an id no session row has is refused, never stored.
+        if new.kind.isUnsupported {
+            throw TerminalSessionQueryError.unsupportedKind(new.kind.rawValue)
+        }
+        if new.kind.agent?.session.caps.appSessionID == true, new.agentSessionID?.isEmpty ?? true {
             throw TerminalSessionQueryError.missingSessionID
         }
         var folderID = new.workbenchFolderID
@@ -96,13 +107,13 @@ package enum TerminalSessionQueries {
         try db.execute(
             sql: """
                 INSERT INTO terminal_sessions
-                    (project_id, kind, title, target_id, folder_path, claude_session_id,
+                    (project_id, kind, title, target_id, folder_path, agent_session_id,
                      worktree_branch, worktree_base, automation_run_id, workbench_folder_id)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
             arguments: [
                 new.projectID, new.kind.rawValue, new.title, new.targetID, new.folderPath,
-                new.claudeSessionID, new.worktreeBranch, new.worktreeBase, new.automationRunID, folderID
+                new.agentSessionID, new.worktreeBranch, new.worktreeBase, new.automationRunID, folderID
             ]
         )
         let id = db.lastInsertedRowID
@@ -114,8 +125,19 @@ package enum TerminalSessionQueries {
         try TerminalSession.fetchOne(db, sql: "SELECT \(sessionColumns()) FROM terminal_sessions WHERE id = ?", arguments: [id])
     }
 
+    /// Whether the row's agent reported a state in this run: a relaunch
+    /// clears `agent_state`. False for a row being deleted. Not part of `TerminalSession`: only the title
+    /// poll reads it with the row.
+    package static func hasReportedState(_ db: Database, id: Int64) throws -> Bool {
+        try Bool.fetchOne(
+            db, sql: "SELECT agent_state IS NOT NULL FROM terminal_sessions WHERE id = ? AND delete_requested_at IS NULL",
+            arguments: [id]
+        ) ?? false
+    }
+
     /// Where a start Go runs (`workbench session start`, Go hub 3 Task 8)
-    /// stands for its row, as the row says it. Read-only: Go writes it.
+    /// stands for its row, as the row says it. Go writes it; the Desktop only
+    /// its launches' hook sentence in the notice (`HookNotice`).
     /// (Deliberately not part of `TerminalSession`: only a start reads it.)
     package struct GoStartRow: Equatable, Sendable {
         /// Go recorded the start's failure (`agent_failed_at` set): its
@@ -141,6 +163,25 @@ package enum TerminalSessionQueries {
         let reason: String? = row["agent_error"]
         let notice: String? = row["start_notice"]
         return GoStartRow(failure: failedAt == nil ? nil : reason ?? "", notice: notice?.isEmpty == false ? notice : nil)
+    }
+
+    /// The row's start notice as `HookNotice` edits it, "" for none; nil when
+    /// the row is gone or marked for deletion.
+    static func startNotice(_ db: Database, id: Int64) throws -> String? {
+        try String.fetchOne(
+            db, sql: "SELECT COALESCE(start_notice, '') FROM terminal_sessions WHERE id = ? AND delete_requested_at IS NULL",
+            arguments: [id]
+        )
+    }
+
+    /// Writes the start notice while it still reads `held`; false when
+    /// another writer changed it (or the row is gone).
+    static func replaceStartNotice(_ db: Database, id: Int64, held: String, with next: String) throws -> Bool {
+        try db.execute(
+            sql: "UPDATE terminal_sessions SET start_notice = NULLIF(?, '') WHERE id = ? AND COALESCE(start_notice, '') = ?",
+            arguments: [next, id, held]
+        )
+        return db.changesCount > 0
     }
 
     /// Whether row `id`'s agent called `finish_session` and has not worked
@@ -265,6 +306,7 @@ package enum TerminalSessionQueries {
         let cwdAt = try hasAgentCwd(db) ? "s.agent_cwd_at" : "NULL"
         let watchIssue = try hasColumn(db, "agent_watch_issue") ? "s.agent_watch_issue" : "NULL"
         let shells = try hasColumn(db, "agent_background_shells") ? "s.agent_background_shells" : "NULL"
+        let startNotice = try hasColumn(db, "start_notice") ? "s.start_notice" : "NULL"
         // Migration 00209 brought both the sub-session link and session_messages.
         let multiFolder = try hasColumn(db, "parent_session_id")
         let parent = multiFolder ? "s.parent_session_id" : "NULL"
@@ -287,7 +329,7 @@ package enum TerminalSessionQueries {
                        s.agent_background, s.agent_background_at, \(shells) AS agent_background_shells,
                        s.chat_question, s.chat_question_at,
                        \(cwdAt) AS agent_cwd_at, \(watchIssue) AS agent_watch_issue,
-                       \(parent) AS parent_session_id,
+                       \(parent) AS parent_session_id, \(startNotice) AS start_notice,
                        \(inPrompt) AS prompt_messages, EXISTS(SELECT 1 \(openDialogs)) AS terminal_dialog,
                        (SELECT MAX(id) \(openDialogs) AND created_at <= ?) AS shown_dialog_id,
                        (SELECT COUNT(*) FROM owner_asks a WHERE a.session_id = s.id AND a.status = 'open' AND \(open)) AS open_asks,
@@ -309,7 +351,7 @@ package enum TerminalSessionQueries {
         )
     }
 
-    /// `permission_requests.terminal_call_id` (migration 00267, #3700), or
+    /// `permission_requests.terminal_call_id` (migration 00268, #3700), or
     /// `''` on a database without it: every request reads as an ordinary one.
     package static func terminalCallColumn(_ db: Database) throws -> String {
         try db.columns(in: "permission_requests").contains { $0.name == "terminal_call_id" } ? "terminal_call_id" : "''"
@@ -425,7 +467,7 @@ package enum TerminalSessionQueries {
     /// working directory (`agent_cwd`) stays. The background shell count
     /// (migration 00186, board #1712) goes too where the column exists.
     /// `agent_turns` goes whole, its run mark (`since`) included. Of Go's id
-    /// writers only `SetTerminalClaudeSessionID` keeps the run mark through
+    /// writers only `SwitchTerminalAgentSessionID` keeps the run mark through
     /// a conversation switch (the row's run goes on); Start fresh hands the
     /// row a conversation no run has opened yet, so the mark goes until
     /// that conversation's first run sets it (`MarkTerminalAgentRun`).
@@ -442,12 +484,12 @@ package enum TerminalSessionQueries {
     /// old conversation's columns go with it (the old transcript path
     /// included), so the row never shows the previous conversation's counts
     /// until the next run mark overwrites them (board #552). Unlike Go's
-    /// `SetTerminalClaudeSessionID`, the run mark goes too (see
+    /// `SwitchTerminalAgentSessionID`, the run mark goes too (see
     /// `conversationResetColumns`); Start fresh's undo puts it back.
-    package static func replaceClaudeSessionID(_ db: Database, id: Int64, uuid: String) throws {
+    package static func replaceAgentSessionID(_ db: Database, id: Int64, uuid: String) throws {
         try db.execute(
             sql: """
-                UPDATE terminal_sessions SET claude_session_id = ?, agent_transcript_path = NULL,
+                UPDATE terminal_sessions SET agent_session_id = ?, agent_transcript_path = NULL,
                 \(try conversationResetColumns(db))
                 WHERE id = ?
                 """,
@@ -459,16 +501,16 @@ package enum TerminalSessionQueries {
     /// "Start fresh" on a codex row: NULLs the stored session id and
     /// transcript path, so the next launch starts a new Codex session whose
     /// first SessionStart reports the new id, and clears the old
-    /// conversation's columns, run mark included, as `replaceClaudeSessionID`
+    /// conversation's columns, run mark included, as `replaceAgentSessionID`
     /// does. Go's first Codex SessionStart (`SetTerminalAgentSessionID`)
     /// clears the same ones, run mark included, when it stores the id, and
     /// `MarkTerminalAgentRun` then sets the new run's mark. Any other kind is left
-    /// untouched (a claude row keeps its id: see `replaceClaudeSessionID`).
+    /// untouched (a claude row keeps its id: see `replaceAgentSessionID`).
     /// Throws `notFound` when the row is gone.
     package static func resetAgentSession(_ db: Database, id: Int64) throws {
         try db.execute(
             sql: """
-                UPDATE terminal_sessions SET claude_session_id = NULL, agent_transcript_path = NULL,
+                UPDATE terminal_sessions SET agent_session_id = NULL, agent_transcript_path = NULL,
                 \(try conversationResetColumns(db))
                 WHERE id = ? AND kind = 'codex'
                 """,
@@ -487,6 +529,17 @@ package enum TerminalSessionQueries {
         try String.fetchOne(
             db, sql: "SELECT agent_turns FROM terminal_sessions WHERE id = ? AND delete_requested_at IS NULL", arguments: [id]
         )
+    }
+
+    /// The mark the row's latest marked run left before its agent started
+    /// (Go's `StartHookPluginRun`; `SessionRunMark` is its reader there); nil
+    /// when there is none or the row is gone. Only a new run writes another
+    /// value: a hook of a run keeps it or clears it.
+    package static func runMark(_ db: Database, id: Int64) throws -> String? {
+        try String.fetchOne(db, sql: """
+            SELECT CASE WHEN json_valid(agent_turns) THEN CAST(json_extract(agent_turns, '$.since') AS TEXT) END
+            FROM terminal_sessions WHERE id = ?
+            """, arguments: [id])
     }
 
     /// Undoes a Start fresh that never launched (#2965): the replaced
@@ -512,8 +565,8 @@ package enum TerminalSessionQueries {
     ) throws -> Bool {
         try db.execute(
             sql: """
-                UPDATE terminal_sessions SET claude_session_id = ?, agent_transcript_path = ?, agent_turns = ?
-                WHERE id = ? AND claude_session_id IS ? AND launch_gen = ?
+                UPDATE terminal_sessions SET agent_session_id = ?, agent_transcript_path = ?, agent_turns = ?
+                WHERE id = ? AND agent_session_id IS ? AND launch_gen = ?
                 """,
             arguments: [sessionID, transcriptPath, agentTurns, id, replaced, launchGen]
         )
@@ -524,7 +577,7 @@ package enum TerminalSessionQueries {
     /// (#2965): the run that won the row resumed the replaced conversation
     /// and its hook may have stored that id (`winner`) back. `fresh` (nil
     /// for Codex) is written, with the old conversation's columns cleared as
-    /// `replaceClaudeSessionID` clears them, only while the row exists, is
+    /// `replaceAgentSessionID` clears them, only while the row exists, is
     /// not marked deleting, holds `winner` or `fresh`, and was not launched
     /// since the generation the pending undo holds (`launchGen`, Start
     /// fresh's own). The winner launched before Start fresh (it resumed the
@@ -541,11 +594,11 @@ package enum TerminalSessionQueries {
         try Int64.fetchOne(
             db,
             sql: """
-                UPDATE terminal_sessions SET claude_session_id = ?, agent_transcript_path = NULL,
+                UPDATE terminal_sessions SET agent_session_id = ?, agent_transcript_path = NULL,
                 \(try conversationResetColumns(db)),
                 last_active_at = \(now), launch_gen = launch_gen + 1
                 WHERE id = ? AND delete_requested_at IS NULL AND launch_gen = ?
-                AND (claude_session_id IS ? OR claude_session_id IS ?)
+                AND (agent_session_id IS ? OR agent_session_id IS ?)
                 RETURNING launch_gen
                 """,
             arguments: [fresh, id, launchGen, winner, fresh]

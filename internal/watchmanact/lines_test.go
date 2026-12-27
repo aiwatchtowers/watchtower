@@ -211,7 +211,7 @@ func TestDeliverLines(t *testing.T) {
 		assert.Empty(t, e.port.delivered())
 	})
 	second := func(e *stallEnv) int64 {
-		res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id)
+		res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id)
 			VALUES (?, 'claude', 'Second', '/tmp/acme', 'uuid2', ?)`, e.wb, e.target)
 		e.must(err)
 		id, err := res.LastInsertId()

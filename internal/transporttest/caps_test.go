@@ -32,7 +32,7 @@ func TestTransportSuite_LLMCapsMatchProviders(t *testing.T) {
 			t.Errorf("%s: provider %q has no production capability row", a.Name, a.Provider)
 			continue
 		}
-		prod.ClaudeAITools, prod.ReservePeer, prod.Connect, prod.ChatGate = false, "", "", false
+		prod.AssistantConnectors, prod.ReservePeer, prod.Connect, prod.ChatGate = false, "", "", false
 		if a.Name == "ollama" {
 			prod.Tools, prod.ToolEvents, prod.TurnCap = "none", false, "none"
 		}
@@ -41,7 +41,7 @@ func TestTransportSuite_LLMCapsMatchProviders(t *testing.T) {
 		}
 		seen[a.Provider] = true
 	}
-	for _, id := range []string{"claude", "codex", "ollama"} {
+	for _, id := range []string{"claude", "codex", "ollama", "copilot", "opencode"} {
 		if !seen[id] {
 			t.Errorf("provider %q has no adapter in the suite", id)
 		}

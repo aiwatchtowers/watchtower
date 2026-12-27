@@ -20,10 +20,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/agentkind"
-	"watchtower/internal/codex"
 	"watchtower/internal/devpack"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/gitbin"
+	"watchtower/internal/harness/codex"
 	"watchtower/internal/sessionstart"
 	"watchtower/internal/workbenchcheck"
 	"watchtower/internal/workbenchgit"
@@ -357,6 +357,29 @@ func TestSpareCodexTrustFailureLeavesItUnmarkedUntilTheNextPrep(t *testing.T) {
 	assert.Empty(t, runSpare(t, f.idArg))
 	_, state = spareState(t, f.folder, f.id)
 	assert.Equal(t, workbenchgit.SpareReady, state)
+}
+
+// OpenCode's plugin runs its hooks: a new worktree for it needs nothing of
+// Codex's, on either install path, though Codex is there.
+func TestWorktreeForOpenCodeInstallsNothingOfCodex(t *testing.T) {
+	f := newWorktreeFixture(t)
+	useFakeCmdCodex(t)
+	started := 0
+	codexAppServerStart = func(context.Context, string, []string, []string) (codex.AppServer, error) {
+		started++
+		return nil, errors.New("app-server down")
+	}
+	ctx := context.Background()
+	codexSkills := filepath.Join(f.folder, ".agents")
+	require.NoError(t, installIntegration(ctx, f.id, f.folder, "opencode", true))
+	require.NoError(t, installWorktreeFiles(ctx, f.id, f.folder, "opencode"))
+	assert.Zero(t, started)
+	assert.NoDirExists(t, codexSkills)
+	// The same folder for Codex.
+	require.NoError(t, installWorktreeFiles(ctx, f.id, f.folder, agentkind.Codex))
+	assert.DirExists(t, codexSkills)
+	require.Error(t, installIntegration(ctx, f.id, f.folder, agentkind.Codex, true))
+	assert.Positive(t, started)
 }
 
 // The claim's install runs claude only when the main checkout's

@@ -104,7 +104,7 @@ final class ChatReadingPlaceMacTests: XCTestCase {
         let echo = HeldAnswer()
         let client = RecordingChatClient()
         client.beforeAnswer = { _ in await echo.wait() }
-        let vm = ChatViewModel(client: client, dbPool: pool)
+        let vm = ChatViewModel(client: client, dbPool: pool, provider: .claude)
         defer {
             vm.conversation.stop()
             echo.release()
@@ -787,7 +787,7 @@ final class ChatReadingPlaceMacTests: XCTestCase {
     }
 
     private func mainChat(messages: ClosedRange<Int>, hasMore: Bool = false, client: RecordingChatClient = .init()) -> ChatViewModel {
-        let vm = ChatViewModel(client: client, dbPool: pool)
+        let vm = ChatViewModel(client: client, dbPool: pool, provider: .claude)
         vm.select(conversationID: 7)
         vm.conversation.stop()
         vm.conversation.store.apply(.snapshot(Self.feed(messages, hasMore: hasMore)))
@@ -870,7 +870,7 @@ final class ChatReadingPlaceMacTests: XCTestCase {
         XCTAssertEqual(store.entries.count, runner.tail.count)
         vm.feedStores[5] = store
         let row = TerminalSession(id: 5, projectID: 1, kind: .claude, title: "Plan", titleSource: .auto, targetID: nil,
-                                  folderPath: "/tmp", claudeSessionID: UUID().uuidString.lowercased(), createdAt: "",
+                                  folderPath: "/tmp", agentSessionID: UUID().uuidString.lowercased(), createdAt: "",
                                   lastActiveAt: "")
         vm.terminalSessions[1] = [row]
         let run = SessionHostSessionInfo(row: 5, run: "r", pid: 1, startedAtMs: 0, exited: false, code: nil)
@@ -927,6 +927,7 @@ final class ChatReadingPlaceMacTests: XCTestCase {
     private final class IdleControl: WorkchatControl {
         func lineCheck(_ sessionID: Int64) -> SessionControl.LineCheck { .hold(.agentBusy) }
         func workchatLineCheck(_ sessionID: Int64) -> SessionControl.LineCheck { .hold(.agentBusy) }
+        func mayReturn(_ sessionID: Int64) -> Bool { true }
         func isWorking(_ sessionID: Int64) -> Bool { false }
         func interrupt(_ sessionID: Int64) async throws -> SessionControl.InterruptResult { .notWorking }
         func pendingPermission(_ sessionID: Int64) async throws -> SessionControl.PermissionPrompt? { nil }

@@ -12,8 +12,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"watchtower/internal/codexrun"
 	"watchtower/internal/db"
+	"watchtower/internal/harness/codex/codexrun"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionhost"
 )
@@ -161,7 +161,7 @@ func TestCodexOnAHostWithoutRouteThreadRegistersNothing(t *testing.T) {
 	t.Run("relay", func(t *testing.T) {
 		setRouteEnv(t)
 		fakeRouteHost(t, nativeOnly(t))
-		register := codexRunRegister(os.Getenv)
+		register := relayRegister(os.Getenv, sessionagent.RouteAppServer)
 		require.NotNil(t, register)
 		for _, thread := range []string{"", codexTUISession} {
 			assert.NoError(t, register(t.Context(), "/s/cx-00000001-n", thread, 1), "nothing to retry: the host takes no address")
@@ -203,7 +203,7 @@ func TestCodexStartupMovesTheRowToTheRouteThread(t *testing.T) {
 		assert.Empty(t, errOut)
 		assert.Equal(t, routeToken, <-h.asks)
 		s := codexRow(t, database, row)
-		assert.Equal(t, codexTUISession, s.ClaudeSessionID.String, "the row moves")
+		assert.Equal(t, codexTUISession, s.AgentSessionID.String, "the row moves")
 		assert.Equal(t, codexTUIRollout, s.TranscriptPath.String, "its transcript path is stored")
 		assert.False(t, s.AgentState.Valid, "the old thread's state goes")
 		assert.WithinDuration(t, time.Now(), s.AgentStateAt, time.Minute, "the run is marked")
@@ -224,7 +224,7 @@ func TestCodexStartupMovesTheRowToTheRouteThread(t *testing.T) {
 
 		assert.Empty(t, errOut)
 		assert.Len(t, h.asks, 3, "asked until the startup's own id")
-		assert.Equal(t, codexTUISession, codexRow(t, database, row).ClaudeSessionID.String, "the row moves")
+		assert.Equal(t, codexTUISession, codexRow(t, database, row).AgentSessionID.String, "the row moves")
 	})
 	t.Run("a nested codex exec", func(t *testing.T) {
 		setRouteEnv(t)
@@ -312,13 +312,13 @@ func TestCodexRunRegistersTheRelaysThread(t *testing.T) {
 		setRouteEnv(t)
 		h := newRelayHost("")
 		fakeRouteHost(t, h.serve)
-		register := codexRunRegister(os.Getenv)
+		register := relayRegister(os.Getenv, sessionagent.RouteAppServer)
 		require.NotNil(t, register)
 		require.NoError(t, register(t.Context(), "/s/cx-00000001", "", 1))
 		require.NoError(t, register(t.Context(), "/s/cx-00000001", codexTUISession, 2))
 		for i, thread := range []string{"", codexTUISession} {
 			assert.Equal(t, sessionhost.RegisterRouteMsg{
-				RunToken: routeToken, Kind: sessionagent.RouteCodexAppServer, Socket: "/s/cx-00000001", Conversation: thread,
+				RunToken: routeToken, Kind: sessionagent.RouteAppServer, Socket: "/s/cx-00000001", Conversation: thread,
 				Revision: uint64(i + 1),
 			}, <-h.routes)
 		}
@@ -335,7 +335,7 @@ func TestCodexRunRegistersTheRelaysThread(t *testing.T) {
 			h := newRelayHost("")
 			h.refuse = code
 			fakeRouteHost(t, h.serve)
-			err := codexRunRegister(os.Getenv)(t.Context(), "/s/cx-00000001", "", 1)
+			err := relayRegister(os.Getenv, sessionagent.RouteAppServer)(t.Context(), "/s/cx-00000001", "", 1)
 			if want == nil {
 				assert.NoError(t, err)
 				return
@@ -353,14 +353,14 @@ func TestCodexRunRegistersTheRelaysThread(t *testing.T) {
 				}
 			}
 		})
-		assert.NoError(t, codexRunRegister(os.Getenv)(t.Context(), "/s/cx-00000001", codexTUISession, 1))
+		assert.NoError(t, relayRegister(os.Getenv, sessionagent.RouteAppServer)(t.Context(), "/s/cx-00000001", codexTUISession, 1))
 	})
 	for _, missing := range []string{sessionhost.RunTokenEnv, sessionhost.RunHostSocketEnv} {
 		t.Run("without "+missing, func(t *testing.T) {
 			setRouteEnv(t)
 			fakeRouteHost(t, nil)
 			t.Setenv(missing, "")
-			assert.Nil(t, codexRunRegister(os.Getenv))
+			assert.Nil(t, relayRegister(os.Getenv, sessionagent.RouteAppServer))
 		})
 	}
 }

@@ -13,7 +13,7 @@ import (
 func testRoutingCatalog() *chatengine.RoutingCatalog {
 	return &chatengine.RoutingCatalog{
 		Providers: []chatengine.RoutingProvider{
-			{ID: "claude", DisplayName: "Claude", ReservePeer: "codex", Images: true, PDFs: true, ReadFolder: true, ClaudeAI: true},
+			{ID: "claude", DisplayName: "Claude", ReservePeer: "codex", Images: true, PDFs: true, ReadFolder: true, AssistantConnectors: true},
 			{ID: "codex", DisplayName: "Codex", ReservePeer: "claude", Images: true, ReadFolder: true},
 		},
 		Status: &providerrouting.Output{Revision: "r1", PreferredProvider: "claude", Enabled: true,

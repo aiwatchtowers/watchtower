@@ -1,0 +1,74 @@
+{
+  "entries": [
+    {
+      "id": "00000000-0000-0000-0000-000000000001",
+      "kind": "owner",
+      "at": "2026-11-05T12:00:00Z",
+      "text": "please add a flag",
+      "conversation": "conformance"
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000002",
+      "kind": "agent",
+      "at": "2026-11-05T12:00:01Z",
+      "text": "reading the flags file",
+      "conversation": "conformance"
+    },
+    {
+      "id": "toolu_02",
+      "kind": "subagent",
+      "at": "2026-11-05T12:00:03Z",
+      "subagent": {
+        "tool_use_id": "toolu_02",
+        "agent_id": "",
+        "type": "Explore",
+        "description": "find the flag users",
+        "status": "unknown"
+      },
+      "conversation": "conformance"
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000006",
+      "kind": "event",
+      "at": "2026-11-05T12:00:05Z",
+      "text": "task-id: bg1\nstatus: completed\nsummary: Background build finished",
+      "title": "Background build finished",
+      "event_type": "task",
+      "task": {
+        "task_id": "bg1",
+        "tool_use_id": "",
+        "status": "completed",
+        "summary": "Background build finished",
+        "result": "",
+        "output_file": "",
+        "tokens": 0,
+        "tool_uses": 0,
+        "duration_ms": 0,
+        "kind": "agent"
+      },
+      "conversation": "conformance"
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000007",
+      "kind": "agent",
+      "at": "2026-11-05T12:00:06Z",
+      "text": "done, flag added",
+      "conversation": "conformance"
+    }
+  ],
+  "subagents": [
+    {
+      "id": "toolu_02",
+      "kind": "subagent",
+      "at": "2026-11-05T12:00:03Z",
+      "subagent": {
+        "tool_use_id": "toolu_02",
+        "agent_id": "",
+        "type": "Explore",
+        "description": "find the flag users",
+        "status": "unknown"
+      },
+      "conversation": "conformance"
+    }
+  ]
+}

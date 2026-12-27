@@ -14,6 +14,7 @@ import (
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 	"watchtower/internal/sessionagent"
 )
 
@@ -33,39 +34,12 @@ func addHookAgentFlag(cmd *cobra.Command, v *string) {
 		"run as a Codex hook (codex; the workbench comes from "+terminalSessionEnv+", instead of --"+workbenchFlag+")")
 }
 
-// hookAgentFor is the agent a hook invocation runs for: Claude Code without
-// --agent (today's hooks, which take --workbench N), Codex for `--agent
-// codex` without an id flag. Any other --agent value, or --agent next to
-// --workbench, is a usage error.
-func hookAgentFor(cmd *cobra.Command, raw string) (agentkind.Kind, error) {
-	fs := cmd.Flags()
-	if !fs.Changed(hookAgentFlag) {
-		return agentkind.Claude, nil
-	}
-	k, ok := agentkind.Parse(raw)
-	if !ok || !launchHooks(k) {
-		return "", fmt.Errorf("unsupported --%s %q (only codex)", hookAgentFlag, briefClip(raw, 40))
-	}
-	if fs.Changed(workbenchFlag) {
-		return "", errAgentWithWorkbench
-	}
-	return k, nil
-}
-
-// launchHooks says agent's hook set arrives with its launch flags and a
-// hook finds its row through the terminal env var
-// (sessionagent.Caps.LaunchHooks): the hooks that take `--agent <kind>`
-// instead of `--workbench N`.
-func launchHooks(agent agentkind.Kind) bool {
-	return sessionagent.CapsOf(string(agent)).LaunchHooks
-}
-
-// resolveCodexHookRow is the codex terminal_sessions row a Codex hook runs
-// in, named by the terminal env var (read through env); the row gives its
+// resolveCodexHookRow is the terminal_sessions row of kind a launch hook
+// (Codex's) runs in, named by the terminal env var (read through env); the row gives its
 // own workbench. ok is false, with a nil error, when the hook has no row to
 // act on: no or an unparsable variable, a deleted row, a row of another kind
 // or without a workbench. err is a database read failure.
-func resolveCodexHookRow(d *db.DB, env func(string) string) (db.TerminalSession, bool, error) {
+func resolveCodexHookRow(d *db.DB, env func(string) string, kind agentkind.Kind) (db.TerminalSession, bool, error) {
 	raw := strings.TrimSpace(env(terminalSessionEnv))
 	if raw == "" {
 		return db.TerminalSession{}, false, nil
@@ -81,7 +55,7 @@ func resolveCodexHookRow(d *db.DB, env func(string) string) (db.TerminalSession,
 	if err != nil {
 		return db.TerminalSession{}, false, err
 	}
-	if row.Kind != string(agentkind.Codex) || !row.WorkbenchID.Valid || row.WorkbenchID.Int64 <= 0 {
+	if row.Kind != string(kind) || !row.WorkbenchID.Valid || row.WorkbenchID.Int64 <= 0 {
 		return db.TerminalSession{}, false, nil
 	}
 	return *row, true, nil
@@ -100,12 +74,12 @@ func positiveRowID(raw string) (int64, bool) {
 // Silent when the row has no id yet, the payload carries none, or the ids
 // match.
 func noteForeignCodexSession(w io.Writer, row db.TerminalSession, incoming, what string) {
-	stored := row.ClaudeSessionID.String
-	if !row.ClaudeSessionID.Valid || stored == "" || incoming == "" || incoming == stored {
+	stored := row.AgentSessionID.String
+	if !row.AgentSessionID.Valid || stored == "" || incoming == "" || incoming == stored {
 		return
 	}
-	fmt.Fprintf(w, "watchtower: codex %s ignored: terminal session %d stores session %s, the hook came from session %s\n",
-		what, row.ID, stored, briefClip(incoming, 40))
+	fmt.Fprintf(w, "watchtower: %s %s ignored: terminal session %d stores session %s, the hook came from session %s\n",
+		row.Kind, what, row.ID, stored, briefClip(incoming, 40))
 }
 
 // codexHookRow opens the database with open and resolves the Codex row the
@@ -113,7 +87,7 @@ func noteForeignCodexSession(w io.Writer, row db.TerminalSession, incoming, what
 // when there is no row to act on, the database stays closed then; a failure
 // is one stderr line prefixed with what, and the hook still exits 0 (spec
 // I3: a Codex hook never fails a turn).
-func codexHookRow(stderr io.Writer, what string, open func() (*db.DB, error)) (database *db.DB, row db.TerminalSession, ok bool) {
+func codexHookRow(h harness.Harness, stderr io.Writer, what string, open func() (*db.DB, error)) (database *db.DB, row db.TerminalSession, ok bool) {
 	if strings.TrimSpace(os.Getenv(terminalSessionEnv)) == "" {
 		return nil, db.TerminalSession{}, false
 	}
@@ -122,7 +96,7 @@ func codexHookRow(stderr io.Writer, what string, open func() (*db.DB, error)) (d
 		fmt.Fprintf(stderr, "watchtower: %s: %s\n", what, hookErrorText(err))
 		return nil, db.TerminalSession{}, false
 	}
-	row, ok, err = resolveCodexHookRow(database, os.Getenv)
+	row, ok, err = resolveCodexHookRow(database, os.Getenv, agentkind.Kind(h.ID()))
 	if err != nil {
 		fmt.Fprintf(stderr, "watchtower: %s: %v\n", what, err)
 	}
@@ -140,20 +114,30 @@ func openHookDB() (*db.DB, error) {
 	return database, err
 }
 
-// readCodexHook resolves the Codex row a state, Stop or ask-guard hook runs
+// readLaunchHook resolves the Codex row a state, Stop or ask-guard hook runs
 // in, then reads its event (at most limit bytes, waiting at most wait). It
 // records nothing: the Codex event mapping (spec §6.3, §6.4) consumes the
 // row and event it returns. ok is false when there is no row or no event; a
 // real failure is one stderr line prefixed with what.
-func readCodexHook(stdin io.Reader, stderr io.Writer, what string, wait time.Duration, limit int64,
+func readLaunchHook(h harness.Harness, stdin io.Reader, stderr io.Writer, what string, wait time.Duration, limit int64,
 	open func() (*db.DB, error)) (row db.TerminalSession, ev hookEvent, ok bool) {
-	database, row, ok := codexHookRow(stderr, what, open)
+	return readLaunchHookLook(h, stdin, stderr, what, wait, limit, open, nil)
+}
+
+// readLaunchHookLook is readLaunchHook with one more read (look) on the
+// database it opened for the row, so the caller opens none of its own for it.
+func readLaunchHookLook(h harness.Harness, stdin io.Reader, stderr io.Writer, what string, wait time.Duration, limit int64,
+	open func() (*db.DB, error), look func(*db.DB, db.TerminalSession)) (row db.TerminalSession, ev hookEvent, ok bool) {
+	database, row, ok := codexHookRow(h, stderr, what, open)
 	if !ok {
 		return db.TerminalSession{}, hookEvent{}, false
 	}
+	if look != nil {
+		look(database, row)
+	}
 	_ = database.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
-	ev, err := readHookEvent(ctx, stdin, limit, agentkind.Codex)
+	ev, err := readHookEvent(ctx, stdin, limit, h)
 	cancel()
 	if err != nil {
 		if !errors.Is(err, io.EOF) {

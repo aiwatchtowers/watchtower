@@ -64,7 +64,7 @@ func (f *dialogFixture) hookErr(sec int, payload string) string {
 	f.t.Helper()
 	f.at(sec)
 	var stderr bytes.Buffer
-	runSessionStateHook(strings.NewReader(payload), &stderr, strconv.FormatInt(f.pid, 10))
+	runSessionStateHook(hookModule(f.t, "claude"), strings.NewReader(payload), &stderr, strconv.FormatInt(f.pid, 10))
 	return stderr.String()
 }
 
@@ -483,9 +483,9 @@ func TestTerminalDialog_StopInsideASubagentsDelay(t *testing.T) {
 // close and its writes leaves no open request behind.
 func TestTerminalDialog_StartBesideSessionStart(t *testing.T) {
 	f := newDialogFixture(t)
-	orig := setTerminalClaudeSessionID
-	t.Cleanup(func() { setTerminalClaudeSessionID = orig })
-	setTerminalClaudeSessionID = func(d *db.DB, id, workbenchID int64, sessionID string) (bool, error) {
+	orig := switchTerminalAgentSessionID
+	t.Cleanup(func() { switchTerminalAgentSessionID = orig })
+	switchTerminalAgentSessionID = func(d *db.DB, id, workbenchID int64, sessionID string) (bool, error) {
 		f.open(5, "toolu_D")
 		f.requireOpen("toolu_D")
 		f.at(6)
@@ -495,4 +495,47 @@ func TestTerminalDialog_StartBesideSessionStart(t *testing.T) {
 	runBriefHook(t, f.pid, `{"session_id":"`+briefClearedID+`","source":"resume","hook_event_name":"SessionStart"}`)
 	assert.Equal(t, db.PermissionAnsweredOnMac, f.status("toolu_D"))
 	assert.NotEqual(t, agentStateApproval, f.state())
+}
+
+// Only Claude Code opens a dialog: the same call in another agent's state
+// hook stores no request, waits for nothing and leaves the row as it was; so
+// does Claude Code's own hook line run by Copilot from a trusted folder.
+func TestTerminalDialog_OnlyClaudeCodeOpensOne(t *testing.T) {
+	orig := terminalDialogPause
+	terminalDialogPause = func(time.Duration) { t.Error("the hook waited") }
+	t.Cleanup(func() { terminalDialogPause = orig })
+	snake := func(session string) string {
+		return `{"hook_event_name":"PreToolUse","session_id":"` + session + `","cwd":"/tmp/acme","tool_use_id":"toolu_D","tool_name":"` +
+			accessTool + `","tool_input":{"apps":["Notes"]}}`
+	}
+	camel := `{"sessionId":"` + copilotSessionID + `","timestamp":0,"cwd":"/tmp/acme","toolCallId":"toolu_D","toolName":"` + accessTool + `","toolArgs":{}}`
+	for name, tc := range map[string]struct {
+		row    func(t *testing.T) (*db.DB, int64, int64)
+		agent  string
+		inputs []string
+	}{
+		"codex": {func(t *testing.T) (*db.DB, int64, int64) { return codexRowFixture(t, briefLaunchID) }, "codex", []string{snake(briefLaunchID)}},
+		"copilot": {func(t *testing.T) (*db.DB, int64, int64) {
+			database, pid, _ := briefSessionFixture(t)
+			return database, pid, copilotRowIn(t, database, pid)
+		}, "copilot", []string{snake(copilotSessionID), camel}},
+		"claude's hook under copilot": {func(t *testing.T) (*db.DB, int64, int64) {
+			database, pid, _ := briefSessionFixture(t)
+			return database, pid, copilotRowIn(t, database, pid)
+		}, "claude", []string{snake(copilotSessionID)}},
+		"opencode": {openCodeRow, "opencode", []string{snake(openCodeSession),
+			`{"event":"tool.execute.before","session_id":"` + openCodeSession + `","cwd":"/tmp/acme","payload":{"tool":"` + accessTool + `","id":"toolu_D","input":{}}}`}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			database, pid, row := tc.row(t)
+			before := rowSnapshot(t, database, row)
+			for _, in := range tc.inputs {
+				runCodexHook(t, in, "hook", "--agent", tc.agent, "--workbench", strconv.FormatInt(pid, 10), "session-state")
+			}
+			var n int
+			require.NoError(t, database.QueryRow(`SELECT COUNT(*) FROM permission_requests`).Scan(&n))
+			assert.Zero(t, n)
+			assert.Equal(t, before, rowSnapshot(t, database, row))
+		})
+	}
 }

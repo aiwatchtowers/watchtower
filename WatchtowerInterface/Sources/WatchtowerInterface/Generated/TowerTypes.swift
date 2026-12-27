@@ -250,6 +250,7 @@ public enum ActionState: Codable, Hashable, Sendable {
 
 public struct Approval: Codable, Hashable, Sendable {
     public var tool: String
+    public var toolClass: String?
     public var title: String
     public var summary: String
     public var argsSHA256: String
@@ -278,6 +279,7 @@ public struct Approval: Codable, Hashable, Sendable {
 
     public init(
         tool: String,
+        toolClass: String? = nil,
         title: String,
         summary: String,
         argsSHA256: String,
@@ -305,6 +307,7 @@ public struct Approval: Codable, Hashable, Sendable {
         surface: String? = nil
     ) {
         self.tool = tool
+        self.toolClass = toolClass
         self.title = title
         self.summary = summary
         self.argsSHA256 = argsSHA256
@@ -334,6 +337,7 @@ public struct Approval: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case tool
+        case toolClass = "tool_class"
         case title
         case summary
         case argsSHA256 = "args_sha256"
@@ -364,6 +368,7 @@ public struct Approval: Codable, Hashable, Sendable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.tool = try container.decode(String.self, forKey: .tool)
+        self.toolClass = try container.decodeIfPresent(String.self, forKey: .toolClass)
         self.title = try container.decode(String.self, forKey: .title)
         self.summary = try container.decode(String.self, forKey: .summary)
         self.argsSHA256 = try container.decode(String.self, forKey: .argsSHA256)
@@ -394,6 +399,7 @@ public struct Approval: Codable, Hashable, Sendable {
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(self.tool, forKey: .tool)
+        try container.encodeIfPresent(self.toolClass, forKey: .toolClass)
         try container.encode(self.title, forKey: .title)
         try container.encode(self.summary, forKey: .summary)
         try container.encode(self.argsSHA256, forKey: .argsSHA256)

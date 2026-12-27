@@ -123,7 +123,7 @@ func showKeptDialog(database *db.DB, row *db.TerminalSession, kept []db.OpenDial
 		}
 		var shown bool
 		if err := lock.write(database, func() (err error) {
-			shown, err = setTerminalAgentState(database, row.ID, row.WorkbenchID.Int64, row.ClaudeSessionID.String,
+			shown, err = setTerminalAgentState(database, row.ID, row.WorkbenchID.Int64, row.AgentSessionID.String,
 				agentStateApproval, at, "", nil, false, db.AgentOrder{Dialog: d.ID})
 			return err
 		}); err != nil || shown {

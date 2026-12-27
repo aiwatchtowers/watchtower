@@ -342,7 +342,7 @@ final class WorkbenchesViewModelFoldersTests: XCTestCase {
         let session = try await pool.write { [bench] db in
             try TerminalSessionQueries.create(db, .init(
                 projectID: bench, kind: .claude, title: "s", folderPath: "/tmp/acme-app",
-                claudeSessionID: UUID().uuidString.lowercased()
+                agentSessionID: UUID().uuidString.lowercased()
             ))
         }
         let runner = runner([.init(id: hub, path: "/tmp/acme-hub", branch: "feature/hub")])
@@ -387,7 +387,7 @@ final class WorkbenchesViewModelFoldersTests: XCTestCase {
         let session = try await pool.write { [bench] db in
             try TerminalSessionQueries.create(db, .init(
                 projectID: bench, kind: .claude, title: "s", folderPath: "/tmp/acme-app",
-                claudeSessionID: UUID().uuidString.lowercased()
+                agentSessionID: UUID().uuidString.lowercased()
             ))
         }
         let vm = makeVM(runner([.init(id: hub, path: "/tmp/acme-hub", branch: "feature/hub")]))
@@ -451,7 +451,7 @@ final class WorkbenchesViewModelFoldersTests: XCTestCase {
         let session = try await pool.write { [bench] db in
             try TerminalSessionQueries.create(db, .init(
                 projectID: bench, kind: .claude, title: "s", folderPath: "/tmp/acme-hub",
-                claudeSessionID: UUID().uuidString.lowercased(), workbenchFolderID: hub
+                agentSessionID: UUID().uuidString.lowercased(), workbenchFolderID: hub
             ))
         }
         let runner = runner([.init(id: hub, path: "/tmp/acme-hub", branch: "feature/hub")])

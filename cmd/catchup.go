@@ -148,7 +148,9 @@ func catchupPipeline() (*catchup.Pipeline, *db.DB, func(), error) {
 	if flagWorkspace != "" {
 		cfg.ActiveWorkspace = flagWorkspace
 	}
-	applyProviderOverride(cfg)
+	if err := applyProviderOverride(cfg); err != nil {
+		return nil, nil, nil, err
+	}
 	if err := cfg.ValidateWorkspace(); err != nil {
 		return nil, nil, nil, err
 	}

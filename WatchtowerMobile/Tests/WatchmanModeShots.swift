@@ -90,6 +90,7 @@ extension ScreenshotTourTests {
             link: .init(send: { _, _, _, _ in }, dismiss: { _ in }, withdraw: { _ in }, sendError: { _ in "" }, undelivered: { "" }),
             now: { Date() },
             wait: { _ in try await sleepUntilCancelled() })
+        model.receive(agent: .claudeCode)
         model.receive(record: record)
         return model
     }

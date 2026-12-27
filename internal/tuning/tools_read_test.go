@@ -34,6 +34,7 @@ type fixture struct {
 	reg     *tools.Registry
 	wb      int64
 	home    string
+	getenv  func(string) string // the coach env's Getenv (nil: no variables)
 	reports []reportCall
 	report  any // what the fake AgentReport returns
 	deps    Deps
@@ -63,7 +64,7 @@ func newFixture(t *testing.T) *fixture {
 			return map[string]any{"period": period}, nil
 		},
 		Now:      func() time.Time { return testNow },
-		CoachEnv: func() coach.Env { return coach.Env{Home: f.home, RepoState: gitRepoState} },
+		CoachEnv: func() coach.Env { return coach.Env{Home: f.home, Getenv: f.getenv, RepoState: gitRepoState} },
 	}
 	for _, tl := range ReadTools(deps) {
 		require.NoError(t, f.reg.Register(tl))
@@ -214,7 +215,7 @@ func TestGetAgentSession_ByListSessionsID(t *testing.T) {
 		if uuid == nil {
 			kind = "codex" // a codex row has no id until its first SessionStart
 		}
-		res, err := f.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+		res, err := f.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 			VALUES (?, ?, 'billing', '/tmp/acme', ?)`, wb, kind, uuid)
 		require.NoError(t, err)
 		id, err := res.LastInsertId()
@@ -338,7 +339,7 @@ func TestGoalScope_GetAgentSession(t *testing.T) {
 		return id
 	}
 	session := func(target int64, uuid string) int64 {
-		res, err := f.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id)
+		res, err := f.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id)
 			VALUES (?, 'claude', 'billing', '/tmp/acme', ?, ?)`, f.wb, uuid, target)
 		require.NoError(t, err)
 		id, err := res.LastInsertId()
@@ -441,7 +442,7 @@ func newGoalReadFx(t *testing.T) *goalReadFx {
 
 func (g *goalReadFx) session(t *testing.T, target int64, uuid string) int64 {
 	t.Helper()
-	res, err := g.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id)
+	res, err := g.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id)
 		VALUES (?, 'claude', 'billing', '/tmp/acme', ?, ?)`, g.wb, uuid, target)
 	require.NoError(t, err)
 	id, err := res.LastInsertId()
@@ -463,7 +464,7 @@ func TestGoalScope_GetAgentSessionReadsCheckedUUID(t *testing.T) {
 	in := g.session(t, g.goal, "s-1")
 	g.session(t, g.other, "s-9")
 	afterGoalScope = func() {
-		_, err := g.d.Exec(`UPDATE terminal_sessions SET claude_session_id = 's-9' WHERE id = ?`, in)
+		_, err := g.d.Exec(`UPDATE terminal_sessions SET agent_session_id = 's-9' WHERE id = ?`, in)
 		require.NoError(t, err)
 	}
 	t.Cleanup(func() { afterGoalScope = nil })
@@ -510,4 +511,18 @@ func TestGoalScope_GetAgentSessionNoGoal(t *testing.T) {
 	require.ErrorAs(t, g.call(b, "s-1"), &ve)
 	assert.Equal(t, "this chat has no project", ve.Msg)
 	assert.Empty(t, g.read)
+}
+
+// The report reads' agent argument names every registered agent.
+func TestReadTools_AgentSchemaNamesTheAgents(t *testing.T) {
+	f := newFixture(t)
+	seen := 0
+	for _, tl := range ReadTools(f.deps) {
+		if tl.Name != "get_agent_report" && tl.Name != "list_agent_sessions" {
+			continue
+		}
+		seen++
+		assert.Equal(t, "claude, codex, opencode or copilot; omit for every agent", tl.InputSchema.Properties["agent"].Description, tl.Name)
+	}
+	assert.Equal(t, 2, seen)
 }

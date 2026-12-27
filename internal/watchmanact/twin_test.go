@@ -112,7 +112,7 @@ func newTwinEnv(t *testing.T) *twinEnv {
 		VALUES ('Ship the export', 'custom', 'project', '2026-11-18', '2026-11-18', 'chat', ?)`, wb)
 	e.must(err)
 	e.target, _ = res.LastInsertId()
-	res, err = e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id, agent_state, agent_state_at)
+	res, err = e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id, agent_state, agent_state_at)
 		VALUES (?, 'claude', 'New session', '/tmp/acme', 'uuid', ?, 'waiting', ?)`, wb, e.target, db.AgentStateStamp(time.Now()))
 	e.must(err)
 	e.session, _ = res.LastInsertId()
@@ -405,6 +405,29 @@ func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 		// session, queues no final merge and journals nothing on a target
 		// that is not armed.
 		t.Run(c.name+"/no drive", func(t *testing.T) { driveUnarmed(t, c.unarmDrive) })
+		// The permission-evaluate hook answers no permission question of an
+		// unarmed session: neither allows a clean command nor denies and parks
+		// a hard limit's.
+		t.Run(c.name+"/no permission-evaluate opinion", func(t *testing.T) {
+			e := newTwinEnv(t)
+			branch := func(context.Context, string) string { return "feature/x" }
+			for command, armed := range map[string]string{"go test ./...": PermissionAllow, "git push origin main": PermissionDeny} {
+				e.arm()
+				q := PermissionQuestion{Tool: "Bash", Summary: command}
+				if got, _, err := EvaluatePermission(context.Background(), e.db, e.session, q, branch, nil, time.Now()); err != nil || got != armed {
+					t.Fatalf("%s, armed: %q, %v, want %q", command, got, err, armed)
+				}
+				_, err := e.db.Exec(`DELETE FROM watchman_items`)
+				e.must(err)
+				c.unarm(e)
+				got, _, err := EvaluatePermission(context.Background(), e.db, e.session, q, branch, nil, time.Now())
+				var parked int
+				e.must(e.db.QueryRow(`SELECT COUNT(*) FROM watchman_items`).Scan(&parked))
+				if err != nil || got != "" || parked != 0 {
+					t.Fatalf("%s, unarmed: %q, %v, %d parked: want no opinion", command, got, err, parked)
+				}
+			}
+		})
 	}
 	// The merge gate's owed check (spec 2026-12-01-watchman-autofinish §3):
 	// the relevance pass neither fetches nor calls the model for a request
@@ -413,7 +436,7 @@ func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 		m := newRelevantMerge(t, watchman.RelevanceVerdict{Verdict: watchman.RelevanceObsolete, Reason: "gone", Commits: []string{"abc1234"}}, nil)
 		// A second session on the target that was never armed, with an item
 		// whose request reaches the queue.
-		res, err := m.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id)
+		res, err := m.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id)
 			VALUES (?, 'claude', 'Never armed', '/tmp/acme', 'uuid3', ?)`, m.wb, m.target)
 		m.must(err)
 		never, _ := res.LastInsertId()

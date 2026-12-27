@@ -13,6 +13,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/providers"
 )
 
 // pointOllamaAt appends an ai.ollama_url override to the test config so
@@ -65,7 +67,7 @@ func TestAIModels_JSONShape(t *testing.T) {
 	require.NoError(t, json.Unmarshal(buf.Bytes(), &parsed), "output: %s", buf.String())
 
 	assert.Equal(t, "claude", parsed.ActiveProvider)
-	require.Len(t, parsed.Providers, 3)
+	require.Len(t, parsed.Providers, len(providers.All()))
 
 	byID := map[string]int{}
 	for i, p := range parsed.Providers {
@@ -152,6 +154,7 @@ func TestAIModels_HumanOutput(t *testing.T) {
 	assert.Contains(t, out, "strong: opus")
 	assert.Contains(t, out, "Codex (codex)")
 	assert.Contains(t, out, "Ollama / Local (ollama)")
+	assert.Contains(t, out, "OpenCode (opencode)\n    light:  (provider default)\n    strong: (provider default)\n", "a CLI that picks its own model needs none")
 }
 
 // `ai models --json` carries each provider's capability row under
@@ -182,7 +185,7 @@ func TestAIModels_JSONCarriesCapabilities(t *testing.T) {
 		} `json:"providers"`
 	}
 	require.NoError(t, json.Unmarshal(buf.Bytes(), &parsed), "output: %s", buf.String())
-	require.Len(t, parsed.Providers, 3)
+	require.Len(t, parsed.Providers, len(providers.All()))
 	type row struct {
 		ID           string          `json:"id"`
 		DisplayName  string          `json:"display_name"`
@@ -195,7 +198,7 @@ func TestAIModels_JSONCarriesCapabilities(t *testing.T) {
 		require.NotEmpty(t, p.Capabilities, p.ID)
 		var keys map[string]any
 		require.NoError(t, json.Unmarshal(p.Capabilities, &keys))
-		assert.Len(t, keys, 17, "%s: every capability key", p.ID)
+		assert.Len(t, keys, 18, "%s: every capability key (assistant_connectors: the P3 shim of claude_ai_tools)", p.ID)
 		rows = append(rows, row(p))
 	}
 	got, err := json.MarshalIndent(map[string]any{"providers": rows}, "", "  ")

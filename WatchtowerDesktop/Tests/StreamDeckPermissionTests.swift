@@ -104,6 +104,7 @@ final class StreamDeckPermissionTests: XCTestCase {
 
         func lineCheck(_ sessionID: Int64) -> SessionControl.LineCheck { real.lineCheck(sessionID) }
         func workchatLineCheck(_ sessionID: Int64) -> SessionControl.LineCheck { real.workchatLineCheck(sessionID) }
+        func mayReturn(_ sessionID: Int64) -> Bool { real.mayReturn(sessionID) }
         func isWorking(_ sessionID: Int64) -> Bool { real.isWorking(sessionID) }
         func interrupt(_ sessionID: Int64) async throws -> SessionControl.InterruptResult { try await real.interrupt(sessionID) }
         func pendingPermission(_ sessionID: Int64) async throws -> SessionControl.PermissionPrompt? {
@@ -171,7 +172,7 @@ final class StreamDeckPermissionTests: XCTestCase {
             let sessions = try ["one", "two", "three"].map { title in
                 try TerminalSessionQueries.create(d, .init(
                     projectID: project, kind: .claude, title: title, folderPath: folderPath,
-                    claudeSessionID: UUID().uuidString.lowercased()))
+                    agentSessionID: UUID().uuidString.lowercased()))
             }
             return (project, sessions)
         }
