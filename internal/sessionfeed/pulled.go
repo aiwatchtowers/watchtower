@@ -72,6 +72,8 @@ type LiveEvent struct {
 	// Agent is a subagent's state, joined to the earlier one of the same
 	// Ref.ToolUseID: an empty field keeps what is known.
 	Agent *LiveAgent
+	// Agents are the same for a line that tells of several.
+	Agents []LiveAgent
 }
 
 // Pulled reports that c's harness reads its conversations itself.
@@ -114,6 +116,9 @@ func (r *liveReader) event(e LiveEvent) {
 	}
 	if e.Agent != nil {
 		r.pulledAgent(*e.Agent)
+	}
+	for _, a := range e.Agents {
+		r.pulledAgent(a)
 	}
 	if e.TurnEnd {
 		r.live.TurnActive = false

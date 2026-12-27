@@ -33,6 +33,9 @@ const (
 	ownerDeclined = "user denied permission"
 	// turnWindowBytes is how much of the transcript's end the first read takes.
 	turnWindowBytes = 256 << 10
+	// fullTranscript is a conversation's transcript with nothing cut. The
+	// shorter transcript.jsonl beside it is not used.
+	fullTranscript = "transcript_full.jsonl"
 )
 
 // lastTurn reports how the transcript's last step ended: Aborted when the
@@ -169,7 +172,7 @@ func (puller) Locate(home, sessionID, storedPath string) (string, bool) {
 	if home == "" {
 		return "", false
 	}
-	path := filepath.Join(home, "brain", sessionID, ".system_generated", "logs", "transcript_full.jsonl")
+	path := filepath.Join(logsIn(filepath.Join(home, "brain"), sessionID), fullTranscript)
 	return path, isFile(path)
 }
 

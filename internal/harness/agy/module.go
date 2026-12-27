@@ -9,6 +9,7 @@ import (
 	"watchtower/internal/harness/llmclient"
 	"watchtower/internal/providers/caps"
 	"watchtower/internal/sessionagent"
+	"watchtower/internal/sessionfeed"
 )
 
 // ID is the Antigravity CLI harness's id: the agent kind, the provider id and
@@ -27,7 +28,7 @@ func New() harness.Harness { return module{} }
 // transport over ACP (llm.go, chat.go, clients.go), a session agent started
 // through `workbench launch-args` (launch.go, with the folder trust of
 // trust.go), and the plan-usage reader the daemon polls (plan_usage.go).
-// It serves no feed facet, and its analytics import nothing.
+// The session feed reads its transcripts (feed.go); its analytics import nothing.
 type module struct{}
 
 // ID implements harness.Harness.
@@ -104,8 +105,11 @@ func (module) LegacyHookCommands() []harness.LegacyHook    { return nil }
 // ReportsToolCalls implements harness.ToolCallReporter.
 func (module) ReportsToolCalls() bool { return adapter{}.ReportsToolCalls() }
 
+// TranscriptDir implements harness.Feed.
+func (module) TranscriptDir(e harness.Env) string { return adapter{}.Home(e) }
+
 // AnalyticsRoots implements harness.Analytics: no folder is scanned
-// (Caps().Session.Analytics is off) until the module reads its transcripts.
+// (Caps().Session.Analytics is off) until the importer reads its transcripts.
 func (module) AnalyticsRoots(harness.Env) []string { return nil }
 
 // AnalyticsReport implements harness.Analytics: nothing is imported, so no
@@ -125,4 +129,6 @@ var (
 	_ harness.StopMessageReader = module{}
 	_ harness.PlanUsage         = module{}
 	_ harness.Presenter         = module{}
+	_ harness.Feed              = module{}
+	_ sessionfeed.PulledFeed    = module{}
 )

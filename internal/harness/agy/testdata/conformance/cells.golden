@@ -55,6 +55,12 @@ failure/auth pass
 failure/overload pass
 failure/quota pass
 failure/rate-limit pass
+feed/cursor-resume pass
+feed/format-version pass
+feed/seq-gap unsupported: agy has no export to fetch a lost record from: its transcript is the only source
+feed/transcript pass
+feed/truncated-last-line pass
+feed/unknown-record pass
 llm/batch/fail-auth pass
 llm/batch/fail-model pass
 llm/batch/fail-overload pass
@@ -104,25 +110,25 @@ llm/stream/turn-cap-text pass
 llm/stream/two-messages pass
 llm/stream/usage-cache pass
 planusage/buckets pass
-session/session-analytics unsupported: the module has no session row in the transport suite until its launch and feed land
-session/session-compressed-transcript unsupported: the module has no session row in the transport suite until its launch and feed land
-session/session-failure unsupported: the module has no session row in the transport suite until its launch and feed land
-session/session-foreign-id unsupported: the module has no session row in the transport suite until its launch and feed land
-session/session-idle-notice unsupported: the module has no session row in the transport suite until its launch and feed land
-session/session-interrupt unsupported: the module has no session row in the transport suite until its launch and feed land
-session/session-midturn-line unsupported: the module has no session row in the transport suite until its launch and feed land
-session/session-not-watched unsupported: the module has no session row in the transport suite until its launch and feed land
-session/session-older-event unsupported: the module has no session row in the transport suite until its launch and feed land
-session/session-permission unsupported: the module has no session row in the transport suite until its launch and feed land
-session/session-phone-refusals unsupported: the module has no session row in the transport suite until its launch and feed land
-session/session-prompt unsupported: the module has no session row in the transport suite until its launch and feed land
-session/session-start-sources unsupported: the module has no session row in the transport suite until its launch and feed land
-session/session-stop unsupported: the module has no session row in the transport suite until its launch and feed land
-session/session-subagent-feed unsupported: the module has no session row in the transport suite until its launch and feed land
-session/session-subagents unsupported: the module has no session row in the transport suite until its launch and feed land
-session/session-tool unsupported: the module has no session row in the transport suite until its launch and feed land
-session/session-transcript unsupported: the module has no session row in the transport suite until its launch and feed land
-session/session-unreadable-rollout unsupported: the module has no session row in the transport suite until its launch and feed land
+session/session-analytics unsupported: the module has no session row in the transport suite yet
+session/session-compressed-transcript unsupported: the module has no session row in the transport suite yet
+session/session-failure unsupported: the module has no session row in the transport suite yet
+session/session-foreign-id unsupported: the module has no session row in the transport suite yet
+session/session-idle-notice unsupported: the module has no session row in the transport suite yet
+session/session-interrupt unsupported: the module has no session row in the transport suite yet
+session/session-midturn-line unsupported: the module has no session row in the transport suite yet
+session/session-not-watched unsupported: the module has no session row in the transport suite yet
+session/session-older-event unsupported: the module has no session row in the transport suite yet
+session/session-permission unsupported: the module has no session row in the transport suite yet
+session/session-phone-refusals unsupported: the module has no session row in the transport suite yet
+session/session-prompt unsupported: the module has no session row in the transport suite yet
+session/session-start-sources unsupported: the module has no session row in the transport suite yet
+session/session-stop unsupported: the module has no session row in the transport suite yet
+session/session-subagent-feed unsupported: the module has no session row in the transport suite yet
+session/session-subagents unsupported: the module has no session row in the transport suite yet
+session/session-tool unsupported: the module has no session row in the transport suite yet
+session/session-transcript unsupported: the module has no session row in the transport suite yet
+session/session-unreadable-rollout unsupported: the module has no session row in the transport suite yet
 setup/auth/not-installed pass
 setup/auth/signed_in pass
 setup/auth/signed_out unsupported: the sign-in state is the exit of `agy login --status`, not a home folder: the suite's binary exits 0, which reads as signed in (TestAgyAuthStatus covers the other exits)

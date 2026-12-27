@@ -1,0 +1,471 @@
+package agy
+
+import (
+	"encoding/json"
+	"errors"
+	"maps"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"watchtower/internal/sessionfeed"
+)
+
+const (
+	stepUser   = "USER_INPUT"
+	stepResult = "GENERIC"
+	stepSystem = "SYSTEM_MESSAGE"
+
+	toolSubagent = "invoke_subagent"
+	toolMessage  = "send_message"
+
+	// markerPrefix and the child's conversation id are a marker's id.
+	markerPrefix = string(ID) + ":"
+	// stoppedNotice begins agy's own message after its restart: no subagent runs.
+	stoppedNotice = "[Notice] All your subagents and background tasks have been stopped"
+
+	maxResultRunes  = 600
+	maxUnknownTypes = 64
+	maxUnknownRunes = 80
+)
+
+var (
+	conversationRe = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+	// afterRequestRe is what agy adds behind the owner's text.
+	afterRequestRe = regexp.MustCompile(`(?s)^(\s*(<ADDITIONAL_METADATA>.*?</ADDITIONAL_METADATA>|<USER_SETTINGS_CHANGE>.*?</USER_SETTINGS_CHANGE>))*\s*$`)
+	messageRe      = regexp.MustCompile(`(?s)\n<SYSTEM_MESSAGE>\n\[Message\] timestamp=\S* sender=(\S+) priority=\S* content=(.*)\n</SYSTEM_MESSAGE>\s*$`)
+	createdRe      = regexp.MustCompile(`(?s)^Created At: [^\n]*\nCompleted At: [^\n]*\nCreated the following subagent:\n(\{.*?\n\})`)
+	completedRe    = regexp.MustCompile(`^Created At: [^\n]*\nCompleted At: ([^\n]*)`)
+)
+
+// feedStep is a transcript line as the feed reads it.
+type feedStep struct {
+	step
+	StepIndex json.RawMessage `json:"step_index"`
+	CreatedAt string          `json:"created_at"`
+	Model     string          `json:"model"`
+}
+
+type lineKind int
+
+const (
+	lineStep  lineKind = iota
+	lineOther          // a step in a form we do not know
+	lineAlien          // JSON, but no step of agy's
+	lineBad            // no JSON
+)
+
+func decodeStep(line []byte) (feedStep, lineKind) {
+	var s feedStep
+	err := json.Unmarshal(line, &s) // fills the fields it can on a type error
+	var wrongType *json.UnmarshalTypeError
+	switch {
+	case err != nil && !errors.As(err, &wrongType):
+		return s, lineBad
+	case len(s.StepIndex) == 0:
+		return s, lineAlien
+	case err != nil:
+		return s, lineOther
+	}
+	switch s.Type {
+	case stepUser, stepModel, stepResult, stepSystem:
+		return s, lineStep
+	}
+	return s, lineOther
+}
+
+func (s feedStep) at() time.Time {
+	at, err := time.Parse(time.RFC3339Nano, s.CreatedAt)
+	if err != nil {
+		return time.Time{}
+	}
+	return at.UTC()
+}
+
+// ended is when a result was there: its second line, else the step's start.
+func (s feedStep) ended() time.Time {
+	if g := completedRe.FindStringSubmatch(s.Content); g != nil {
+		if at, err := time.Parse(time.RFC3339Nano, g[1]); err == nil {
+			return at.UTC()
+		}
+	}
+	return s.at()
+}
+
+// declined reports that the owner ended the step: no hook tells it.
+func (s step) declined() bool {
+	return s.Status == stepCanceled || s.Status == stepError && strings.Contains(s.Error, ownerDeclined)
+}
+
+// ownerText is what the owner typed of a USER_INPUT: the text agy wrapped, or
+// all of it when it is wrapped another way. The owner may type the same tags,
+// so the last closing one that only agy's own blocks follow is the wrapper's.
+func (s step) ownerText() string {
+	body, ok := strings.CutPrefix(s.Content, "<USER_REQUEST>\n")
+	if !ok {
+		return s.Content
+	}
+	const end = "\n</USER_REQUEST>"
+	i := strings.LastIndex("\n"+body, end)
+	if i < 0 || !afterRequestRe.MatchString(("\n" + body)[i+len(end):]) {
+		return s.Content
+	}
+	return strings.TrimPrefix(("\n" + body)[:i], "\n")
+}
+
+// message is who sent a SYSTEM_MESSAGE and what it says.
+func (s step) message() (sender, text string, ok bool) {
+	g := messageRe.FindStringSubmatch(s.Content)
+	if g == nil {
+		return "", "", false
+	}
+	return g[1], strings.TrimSpace(g[2]), true
+}
+
+// createdChild is the conversation an invoke_subagent result names. The path
+// beside it is not used.
+func (s step) createdChild() (string, bool) {
+	g := createdRe.FindStringSubmatch(s.Content)
+	if g == nil {
+		return "", false
+	}
+	var made struct {
+		ID string `json:"conversationId"`
+	}
+	err := json.Unmarshal([]byte(g[1]), &made)
+	return made.ID, err == nil && conversationRe.MatchString(made.ID)
+}
+
+// call is one tool call of a PLANNER_RESPONSE.
+type call struct {
+	name string
+	args map[string]json.RawMessage
+}
+
+// newCall reads a call. The short transcript has each argument as JSON inside
+// a string: arguments that are all such strings are taken out of them.
+func newCall(raw []byte) call {
+	var c struct {
+		Name string                     `json:"name"`
+		Args map[string]json.RawMessage `json:"args"`
+	}
+	_ = json.Unmarshal(raw, &c) // what cannot be read stays empty
+	inner := make(map[string]json.RawMessage, len(c.Args))
+	for k, v := range c.Args {
+		var s string
+		if json.Unmarshal(v, &s) != nil || !json.Valid([]byte(s)) {
+			return call{c.Name, c.Args}
+		}
+		inner[k] = json.RawMessage(s)
+	}
+	return call{c.Name, inner}
+}
+
+// text is a string argument, "" for any other.
+func (c call) text(arg string) string {
+	var s string
+	_ = json.Unmarshal(c.args[arg], &s)
+	return s
+}
+
+// calls are the tool calls of the last answer. A result names no call: they
+// come in the order of the calls.
+type calls struct {
+	list []call
+	done int
+}
+
+func callsOf(s feedStep) calls {
+	var cs calls
+	for _, raw := range s.ToolCalls {
+		cs.list = append(cs.list, newCall(raw))
+	}
+	return cs
+}
+
+// at is call i, an empty one when there are not so many.
+func (cs calls) at(i int) call {
+	if i < 0 || i >= len(cs.list) {
+		return call{}
+	}
+	return cs.list[i]
+}
+
+// newRef is the subagent child that an invoke_subagent call started.
+func newRef(c call, child string, at time.Time) sessionfeed.SubagentRef {
+	return sessionfeed.SubagentRef{ToolUseID: markerPrefix + child, AgentID: child, Type: sessionfeed.ClipSummary(c.text("TypeName")),
+		Description: sessionfeed.ClipSummary(first(c.text("Role"), c.text("Prompt"))), Status: sessionfeed.StatusRunning, StartedAt: at}
+}
+
+// mapper turns the steps of one conversation into feed entries.
+type mapper struct {
+	conv   string
+	parent string // set for a subagent's chat: the conversation that started it
+	// ofParent: the first step is parent's message.
+	ofParent bool
+
+	entries []sessionfeed.Entry
+	index   map[string]int // entry id -> index in entries
+	unknown map[string]int
+	skipped int
+	known   bool // a step was read
+	told    bool // the format notice was given
+	partial bool
+
+	calls   calls
+	planned bool // calls are of an answer this mapper read
+	kids    map[string]sessionfeed.SubagentRef
+	// earlier reads the lines before this read's first, for what a line
+	// refers back to; nil when there are none or they were read.
+	earlier func() *mapper
+}
+
+func newMapper(conv string) *mapper {
+	return &mapper{conv: conv, index: map[string]int{}, unknown: map[string]int{}, kids: map[string]sessionfeed.SubagentRef{}}
+}
+
+func (m *mapper) result() *sessionfeed.Result {
+	return &sessionfeed.Result{Entries: m.entries, Skipped: m.skipped, Unknown: m.unknown, Partial: m.partial}
+}
+
+// put adds e, or replaces the entry of its id in its place. An id that starts
+// with ":" is of the conversation, not of a step.
+func (m *mapper) put(e sessionfeed.Entry) {
+	if strings.HasPrefix(e.ID, ":") {
+		e.ID = m.conv + e.ID
+	}
+	e.Conversation = m.conv
+	if i, ok := m.index[e.ID]; ok {
+		m.entries[i] = e
+		return
+	}
+	m.index[e.ID] = len(m.entries)
+	m.entries = append(m.entries, e)
+}
+
+func (m *mapper) putMarker(ref sessionfeed.SubagentRef) {
+	m.kids[ref.AgentID] = ref
+	m.put(sessionfeed.Entry{ID: ref.ToolUseID, Kind: sessionfeed.KindSubagent, At: ref.StartedAt, Subagent: &ref})
+}
+
+// kid is the subagent child, also one an earlier read saw start.
+func (m *mapper) kid(child string) (sessionfeed.SubagentRef, bool) {
+	if _, ok := m.kids[child]; !ok {
+		m.recall()
+	}
+	ref, ok := m.kids[child]
+	return ref, ok
+}
+
+// recall adds what the lines before this read say. It runs only for a line
+// that needs it.
+func (m *mapper) recall() {
+	if m.earlier == nil {
+		return
+	}
+	e := m.earlier()
+	m.earlier = nil
+	if e == nil {
+		return
+	}
+	if !m.planned {
+		e.calls.done += m.calls.done
+		m.calls = e.calls
+	}
+	for id, ref := range e.kids {
+		if _, ok := m.kids[id]; !ok {
+			m.kids[id] = ref
+		}
+	}
+}
+
+// line maps the line at offset off (nil: a line over the limit). An entry's id
+// is its line's offset, so the same bytes read again give the same entry.
+func (m *mapper) line(off int64, line []byte) {
+	if line == nil {
+		m.skipped++
+		return
+	}
+	s, kind := decodeStep(line)
+	switch kind {
+	case lineBad:
+		m.skipped++
+		return
+	case lineAlien:
+		m.count(s.Type)
+		return
+	case lineOther:
+		m.count(s.Type)
+		m.otherFormat(s.at())
+		return
+	case lineStep:
+	}
+	firstStep := !m.known
+	m.known = true
+	id := m.conv + "@" + strconv.FormatInt(off, 10)
+	switch s.Type {
+	case stepUser:
+		m.prompt(id, s)
+	case stepModel:
+		m.answer(id, s)
+	case stepResult:
+		m.toolResult(s)
+	case stepSystem:
+		m.system(id, s, firstStep)
+	}
+}
+
+// count notes a record the reader does not know, by its type.
+func (m *mapper) count(typ string) {
+	switch _, seen := m.unknown[typ]; {
+	case typ == "":
+		typ = "<none>"
+	case utf8.RuneCountInString(typ) > maxUnknownRunes:
+		typ = "<long>"
+	case !seen && len(m.unknown) >= maxUnknownTypes:
+		typ = "<other>"
+	}
+	m.unknown[typ]++
+}
+
+// otherFormat says once that a part of the chat is not shown.
+func (m *mapper) otherFormat(at time.Time) {
+	m.partial = true
+	if m.told {
+		return
+	}
+	m.told = true
+	e := notice(formatSuffix, "This Antigravity writes a chat format Watchtower does not know", formatText)
+	if !at.IsZero() {
+		e.At = at
+	}
+	m.put(e)
+}
+
+func (m *mapper) prompt(id string, s feedStep) {
+	text := s.ownerText()
+	if strings.TrimSpace(text) == "" { // perhaps only an image: no capture shows one
+		m.count(s.Type)
+		m.otherFormat(s.at())
+		return
+	}
+	if e, ok := promptEntry(id, text); ok {
+		e.At = s.at()
+		m.put(e)
+	}
+}
+
+// promptEntry tells the owner's text from the start brief and Watchtower's own
+// lines, as every reader does.
+func promptEntry(id, text string) (sessionfeed.Entry, bool) {
+	e, ok := sessionfeed.ClassifyUserText(id, text)
+	if ok && e.Kind == sessionfeed.KindOwner && strings.HasPrefix(e.Text, sessionfeed.BriefPrefix) {
+		e.Kind = sessionfeed.KindBrief
+	}
+	return e, ok
+}
+
+// answer is the model's step: its text is shown, its thinking and calls are
+// not (FEED-02). A subagent answers its parent with a call.
+func (m *mapper) answer(id string, s feedStep) {
+	m.calls, m.planned = callsOf(s), true
+	if text := strings.TrimSpace(s.Content); text != "" {
+		m.put(sessionfeed.Entry{ID: id, Kind: sessionfeed.KindAgent, At: s.at(), Text: text})
+	}
+	for i, c := range m.calls.list {
+		if c.name != toolMessage {
+			continue
+		}
+		to, text := c.text("Recipient"), strings.TrimSpace(c.text("Message"))
+		if m.parent != "" && to == m.parent {
+			if text != "" {
+				m.put(sessionfeed.Entry{ID: id + "." + strconv.Itoa(i), Kind: sessionfeed.KindAgent, At: s.at(), Text: text})
+			}
+			continue
+		}
+		if ref, ok := m.kid(to); ok && ref.Status != sessionfeed.StatusRunning {
+			ref.Status = sessionfeed.StatusRunning
+			m.putMarker(ref)
+		}
+	}
+}
+
+func (m *mapper) toolResult(s feedStep) {
+	if child, ok := s.createdChild(); ok {
+		if !m.planned {
+			m.recall()
+		}
+		// Another tool can print the same text: only the call's own result counts.
+		if c := m.calls.at(m.calls.done); c.name == toolSubagent {
+			m.putMarker(newRef(c, child, s.at()))
+		}
+	}
+	m.calls.done++
+}
+
+// system is a message no one typed: a subagent's to its parent, the parent's
+// to a subagent, or agy's own, which is not shown (FEED-02).
+func (m *mapper) system(id string, s feedStep, firstStep bool) {
+	sender, text, ok := s.message()
+	if !ok {
+		m.count(s.Type)
+		return
+	}
+	if sender == "system" {
+		if strings.HasPrefix(text, stoppedNotice) {
+			m.stopAll()
+		}
+		return
+	}
+	if m.parent != "" && sender == m.parent {
+		m.ofParent = m.ofParent || firstStep
+		m.put(sessionfeed.Entry{ID: id, Kind: sessionfeed.KindBrief, At: s.at(), Text: text})
+		return
+	}
+	title := "Message from another agent"
+	var task *sessionfeed.TaskRef
+	eventType := ""
+	if ref, ok := m.kid(sender); ok {
+		ref.Status = sessionfeed.StatusFinished
+		m.putMarker(ref)
+		title = "Agent answered"
+		if ref.Description != "" {
+			title = `Agent "` + ref.Description + `" answered`
+		}
+		eventType = sessionfeed.EventTask
+		task = &sessionfeed.TaskRef{TaskID: sender, ToolUseID: ref.ToolUseID, Status: "completed", Summary: title, Result: firstPart(text), Kind: "agent"}
+	}
+	m.put(sessionfeed.Entry{ID: id, Kind: sessionfeed.KindEvent, EventType: eventType, At: s.at(), Title: title, Text: text, Task: task})
+}
+
+// stopAll ends the subagents that ran: agy started anew.
+func (m *mapper) stopAll() {
+	m.recall()
+	for _, id := range slices.Sorted(maps.Keys(m.kids)) {
+		if ref := m.kids[id]; ref.Status == sessionfeed.StatusRunning {
+			ref.Status = sessionfeed.StatusFinished
+			m.putMarker(ref)
+		}
+	}
+}
+
+// firstPart is s's first paragraph, cut to a task result's length.
+func firstPart(s string) string {
+	s, _, _ = strings.Cut(s, "\n\n")
+	if utf8.RuneCountInString(s) > maxResultRunes {
+		s = string([]rune(s)[:maxResultRunes]) + "…"
+	}
+	return strings.TrimSpace(s)
+}
+
+func first(ss ...string) string {
+	for _, s := range ss {
+		if s != "" {
+			return s
+		}
+	}
+	return ""
+}
