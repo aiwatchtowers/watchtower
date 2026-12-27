@@ -25,7 +25,7 @@ Differences from Claude Code you may notice:
 - **A failed turn** shows a red **Error: …** state with the kind of error when OpenCode names it. The full text is in the terminal. The next turn clears it.
 - **Messages from other sessions** never wake a stopped OpenCode session.
 - **Idle notices** are not available.
-- **Watchman** takes a session once OpenCode has loaded Watchtower's plugin. If the plugin stays silent or its check stops answering, Watchtower stops the handed-over session and tells you under **Waiting for you**.
+- **Watchman** takes a session once OpenCode has loaded Watchtower's plugin. If the plugin stays silent or its check stops answering, Watchtower stops the handed-over session and tells you in **Inbox → Watchman**.
 - **Switching conversation** inside OpenCode is not followed by Watchtower.
 
 ## Using it
@@ -61,7 +61,7 @@ Press **Watchman** on the session's strip, or hand over its target; see [Watchma
 ## When it's empty or wrong
 
 - **"OpenCode can't enforce Watchman's limits".** The plugin has not reported since the session started. Exit OpenCode in its terminal, press **Restart**, then hand the session over again.
-- **"Stopped: OpenCode did not load Watchtower's plugin…"** under **Waiting for you**. Nothing checked the agent's calls, so the session was stopped. **Restart** it; if it stops again, update OpenCode and Watchtower. Watchman starts no new session on that target until a restarted one works or you mark the item done.
+- **"Stopped: OpenCode did not load Watchtower's plugin…"** in **Inbox → Watchman**. Nothing checked the agent's calls, so the session was stopped. **Restart** it; if it stops again, update OpenCode and Watchtower. Watchman starts no new session on that target until a restarted one works or you mark the item done.
 - **"(not installed)" next to OpenCode.** Watchtower cannot find OpenCode 2. Run `opencode upgrade` if you have an older one. If it is installed in an unusual place, type its path into **OpenCode CLI path**: in **Settings → System → AI** when OpenCode is your preferred provider, otherwise in **Settings → System → Workbench** when it is the **Default Agent**.
 - **Watchtower prints a line in the terminal as the session starts.** It says what could not be applied, for example an `opencode.json` of yours that cannot be read. The session starts without the settings in that file.
 - **Working · not watched.** Watchtower lost the session's events and holds everything it would type. Exit OpenCode in its terminal, then press **Restart**. You can still type in the terminal.
