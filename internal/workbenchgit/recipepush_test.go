@@ -822,8 +822,8 @@ func (f *recipeRepo) pushChecked(t *testing.T, folder string) {
 	f.assertScratchEmpty(t)
 }
 
-// pushNotTried wants an error and no push.
-func (f *recipeRepo) pushNotTried(t *testing.T) {
+// pushNotTried wants an error and no push; it returns the error's text.
+func (f *recipeRepo) pushNotTried(t *testing.T) string {
 	t.Helper()
 	id, main := f.build(t)
 	rec := &recorder{}
@@ -834,6 +834,7 @@ func (f *recipeRepo) pushNotTried(t *testing.T) {
 		assert.NotContains(t, argv, "push")
 	}
 	f.assertScratchEmpty(t)
+	return fmt.Sprint(err)
 }
 
 func (f *recipeRepo) pushLands(t *testing.T) {
@@ -993,6 +994,213 @@ func TestPush_HooksPathInASubmoduleOfMain(t *testing.T) {
 	gitIn(t, f.dir, "switch", "-q", "-c", "old", "HEAD^")
 	gitIn(t, f.dir, "config", "core.hooksPath", "tools/hooks")
 	f.pushNotTried(t)
+}
+
+// --- fix round 2 ---
+
+// `git worktree list` does not name these folders' own top level.
+func TestPush_FolderGitDoesNotListAsAWorktree(t *testing.T) {
+	// The configured folder is there, without the hook.
+	otherHook := func(t *testing.T, dir string) {
+		t.Helper()
+		hooks := filepath.Join(dir, "scripts", "hooks")
+		require.NoError(t, os.MkdirAll(hooks, 0o755))
+		script(t, filepath.Join(hooks, "commit-msg"), "exit 0")
+	}
+	separate := func(t *testing.T, f *recipeRepo) {
+		t.Helper()
+		store := filepath.Join(filepath.Dir(f.dir), "store")
+		require.NoError(t, os.MkdirAll(store, 0o755))
+		gitIn(t, f.dir, "init", "-q", "--separate-git-dir", filepath.Join(store, "work"))
+	}
+	t.Run("a separate git dir", func(t *testing.T) {
+		f := newRecipeRepo(t)
+		f.hookOnlyOnMain(t, "scripts/hooks", 1)
+		otherHook(t, f.dir)
+		separate(t, f)
+		f.pushChecked(t, f.dir)
+	})
+	t.Run("a separate git dir and no hook on main", func(t *testing.T) {
+		f := newRecipeRepo(t)
+		gitIn(t, f.dir, "config", "core.hooksPath", ".husky/_")
+		separate(t, f)
+		f.pushLands(t)
+	})
+	t.Run("a submodule", func(t *testing.T) {
+		f := newRecipeRepo(t)
+		f.checkOnlyOnMain(t, "scripts/hooks/pre-push", 1)
+		super := filepath.Join(filepath.Dir(f.dir), "super")
+		gitIn(t, f.dir, "init", "-q", "-b", "main", super)
+		gitIn(t, super, "-c", "protocol.file.allow=always", "submodule", "add", "-q", f.origin, "sub")
+		f.dir = filepath.Join(super, "sub")
+		gitIn(t, f.dir, "switch", "-q", "-c", "old", "HEAD^")
+		gitIn(t, f.dir, "config", "core.hooksPath", "scripts/hooks")
+		otherHook(t, f.dir)
+		f.pushChecked(t, f.dir)
+	})
+	t.Run("a worktree moved by hand", func(t *testing.T) {
+		f := newRecipeRepo(t)
+		f.hookOnlyOnMain(t, "scripts/hooks", 1)
+		wt := filepath.Join(filepath.Dir(f.dir), "wt")
+		gitIn(t, f.dir, "worktree", "add", "-q", "--detach", wt, "old")
+		require.NoError(t, os.Rename(wt, wt+"2"))
+		f.dir = wt + "2"
+		otherHook(t, f.dir)
+		f.pushChecked(t, f.dir)
+	})
+}
+
+// The store of a bare repository is no work tree: its hooks/pre-push is not
+// the tracked file of that name.
+func TestPush_BareStoreIsNoWorktree(t *testing.T) {
+	f := newRecipeRepo(t)
+	f.checkOnlyOnMain(t, "hooks/pre-push", 1)
+	bare := filepath.Join(filepath.Dir(f.dir), "bare.git")
+	gitIn(t, f.dir, "clone", "-q", "--bare", f.origin, bare)
+	wt := filepath.Join(bare, "wt")
+	gitIn(t, bare, "worktree", "add", "-q", "--detach", wt, "main^")
+	f.dir = wt
+	f.pushLands(t)
+	gitIn(t, f.origin, "update-ref", "refs/heads/main", "main^")
+	// The same store, now with hooks that lead into its work tree.
+	require.NoError(t, os.RemoveAll(filepath.Join(bare, "hooks")))
+	require.NoError(t, os.Symlink("wt/hooks", filepath.Join(bare, "hooks")))
+	f.pushChecked(t, f.dir)
+}
+
+// linkOnMain puts a link and whatever is staged on main, and goes to a
+// branch without them.
+func (f *recipeRepo) linkOnMain(t *testing.T, name, target string) {
+	t.Helper()
+	gitIn(t, f.dir, "switch", "-q", "main")
+	path := filepath.Join(f.dir, name)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.Symlink(target, path))
+	gitIn(t, f.dir, "add", name)
+	gitIn(t, f.dir, "commit", "-q", "-m", "link "+name)
+	gitIn(t, f.dir, "push", "-q", Remote, "main")
+	gitIn(t, f.dir, "switch", "-q", "old")
+}
+
+func TestPush_RemovedNestedWorktreeWithLinkedHooks(t *testing.T) {
+	gone := func(f *recipeRepo, name string) string { return filepath.Join(f.dir, ".worktrees/gone", name) }
+	t.Run("the folder is a link on main", func(t *testing.T) {
+		f := newRecipeRepo(t)
+		f.checkOnlyOnMain(t, "tools/hooks/pre-push", 1)
+		f.linkOnMain(t, "scripts/hooks", "../tools/hooks")
+		gitIn(t, f.dir, "config", "core.hooksPath", gone(f, "scripts/hooks"))
+		f.pushNotTried(t)
+	})
+	t.Run("the installed link has another name", func(t *testing.T) {
+		f := newRecipeRepo(t)
+		f.checkOnlyOnMain(t, "scripts/check.sh", 1)
+		require.NoError(t, os.MkdirAll(filepath.Join(f.dir, ".git/hooks"), 0o755))
+		require.NoError(t, os.Symlink(gone(f, "scripts/check.sh"), filepath.Join(f.dir, ".git/hooks/pre-push")))
+		assert.Contains(t, f.pushNotTried(t), "scripts/check.sh")
+	})
+}
+
+// `..` after a link is the parent of where the link leads.
+func TestPush_DotDotAfterALink(t *testing.T) {
+	t.Run("in the hooks link", func(t *testing.T) {
+		f := newRecipeRepo(t)
+		f.checkOnlyOnMain(t, "tools/hooks/pre-push", 1)
+		require.NoError(t, os.MkdirAll(filepath.Join(f.dir, "tools", "current"), 0o755))
+		require.NoError(t, os.Symlink("tools/current", filepath.Join(f.dir, "current")))
+		require.NoError(t, os.RemoveAll(filepath.Join(f.dir, ".git", "hooks")))
+		require.NoError(t, os.Symlink("../current/../hooks", filepath.Join(f.dir, ".git", "hooks")))
+		f.pushChecked(t, f.dir)
+	})
+	t.Run("in core.hooksPath", func(t *testing.T) {
+		f := newRecipeRepo(t)
+		f.checkOnlyOnMain(t, "tools/hooks/pre-push", 1)
+		gitIn(t, f.dir, "config", "core.hooksPath", "current/../hooks")
+		require.NoError(t, os.MkdirAll(filepath.Join(f.dir, "tools", "current"), 0o755))
+		require.NoError(t, os.Symlink("tools/current", filepath.Join(f.dir, "current")))
+		f.pushChecked(t, f.dir)
+	})
+	t.Run("in a link on main", func(t *testing.T) {
+		f := newRecipeRepo(t)
+		f.checkOnlyOnMain(t, "tools/hooks/pre-push", 1)
+		gitIn(t, f.dir, "switch", "-q", "main")
+		addFile(t, f.dir, "tools/current/README", "x\n", 0o644)
+		gitIn(t, f.dir, "switch", "-q", "old")
+		f.linkOnMain(t, "current", "tools/current")
+		f.linkOnMain(t, "scripts/hooks", "../current/../hooks")
+		gitIn(t, f.dir, "config", "core.hooksPath", "scripts/hooks")
+		f.pushChecked(t, f.dir)
+	})
+}
+
+// main has a file named pre-push that is not at the hook's place.
+func TestPush_MainHasAPrePushElsewhere(t *testing.T) {
+	const onMain = ".husky/pre-push"
+	config := func(path string) func(*testing.T, *recipeRepo) {
+		return func(t *testing.T, f *recipeRepo) { gitIn(t, f.dir, "config", "core.hooksPath", path) }
+	}
+	for _, c := range []struct {
+		name    string
+		onMain  string
+		prepare func(*testing.T, *recipeRepo)
+		refused bool
+	}{
+		{"nothing installed", onMain, func(*testing.T, *recipeRepo) {}, false},
+		{"nothing installed, no hooks folder", onMain, func(t *testing.T, f *recipeRepo) {
+			require.NoError(t, os.RemoveAll(filepath.Join(f.dir, ".git/hooks")))
+		}, false},
+		{"the git dir is a link", onMain, func(t *testing.T, f *recipeRepo) {
+			store := filepath.Join(filepath.Dir(f.dir), "store.git")
+			require.NoError(t, os.Rename(filepath.Join(f.dir, ".git"), store))
+			require.NoError(t, os.Symlink(store, filepath.Join(f.dir, ".git")))
+		}, false},
+		{"hooks of the home folder", onMain, func(t *testing.T, f *recipeRepo) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			require.NoError(t, os.Mkdir(filepath.Join(home, ".githooks"), 0o755))
+			config("~/.githooks")(t, f)
+		}, false},
+		{"hooks off", onMain, config("/dev/null"), false},
+		{"git's own folder by name", onMain, func(t *testing.T, f *recipeRepo) {
+			require.NoError(t, os.MkdirAll(filepath.Join(f.dir, ".git/hooks"), 0o755))
+			config(".git/hooks")(t, f)
+		}, false},
+		{"no such file on main", "scripts/check.sh", config(".husky/_"), false},
+		{"husky not set up here", onMain, config(".husky/_"), true},
+		{"a link into the checkout", onMain, func(t *testing.T, f *recipeRepo) {
+			hooks := filepath.Join(f.dir, ".git/hooks")
+			require.NoError(t, os.RemoveAll(hooks))
+			require.NoError(t, os.Symlink("../tools", hooks))
+		}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newRecipeRepo(t)
+			f.checkOnlyOnMain(t, c.onMain, 1)
+			c.prepare(t, f)
+			if c.refused {
+				assert.Contains(t, f.pushNotTried(t), c.onMain)
+				return
+			}
+			f.pushLands(t)
+		})
+	}
+}
+
+func TestPush_ScratchFollowsALinkInTheOriginsPath(t *testing.T) {
+	f := newRecipeRepo(t)
+	f.hookOnlyOnMain(t, "scripts/hooks", 0)
+	id, main := f.build(t)
+	far := filepath.Join(filepath.Dir(f.dir), "far")
+	require.NoError(t, os.MkdirAll(filepath.Join(far, "sub"), 0o755))
+	theirs, decoy := filepath.Join(far, "origin.git"), filepath.Join(f.dir, "origin.git")
+	gitIn(t, f.dir, "clone", "-q", "--bare", f.origin, theirs)
+	gitIn(t, f.dir, "clone", "-q", "--bare", f.origin, decoy)
+	require.NoError(t, os.Symlink(filepath.Join(far, "sub"), filepath.Join(f.dir, "mirror")))
+	gitIn(t, f.dir, "config", "remote.origin.url", "mirror/../origin.git")
+	res, err := PushRecipeCommit(context.Background(), f.options(nil), id, main)
+	require.NoError(t, err)
+	assert.Equal(t, PushOutcome{Verdict: PushOK}, res)
+	assert.Equal(t, id, gitIn(t, theirs, "rev-parse", "refs/heads/main"))
+	assert.Equal(t, main.Commit, gitIn(t, decoy, "rev-parse", "refs/heads/main"), "another repository was pushed to")
 }
 
 // From the scratch checkout a relative address would name another place.
