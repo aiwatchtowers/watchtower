@@ -2,6 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+**Status:** approved by the owner (ask #3274), screen 13 with it.
+
 **Goal:** A new user sees only what is theirs: the Inbox is set up from their own words, unused modules look the same everywhere, a target is created as written, and help is one press away.
 
 **Architecture:** Go owns the Inbox rules: one matching function, its result stored on each item, and every reader takes it from there. The one-time deletion is a daemon step in one transaction, not a migration. The Desktop owns module state and draws the setup, the module rows, the target sheet and the "?"; the short brief is computed in Go, so the Mac and the phone match.

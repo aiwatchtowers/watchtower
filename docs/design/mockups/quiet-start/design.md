@@ -2,7 +2,7 @@
 
 **Mockups:** [index.html](index.html) (thirteen screens, numbered as below)
 **Umbrella branch:** `feature/quiet-start`
-**Status:** approved by the owner (ask #3265). Screens 9–12 were added with the spec and are approved together with it. Screen 13 was added by the plan's review and is approved together with the plan. No product code before the spec and the plan are approved.
+**Status:** approved by the owner (ask #3265). Screens 9–12 were added with the spec and are approved together with it. Screen 13 was added by the plan's review and approved with the plan (ask #3274). No product code before the spec and the plan are approved.
 
 ## Why
 
