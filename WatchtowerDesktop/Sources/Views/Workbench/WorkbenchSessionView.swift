@@ -287,6 +287,8 @@ struct SessionLineHint: View {
     var heldBy: WatchmanArmedState?
     /// The agent's events are lost: a line left typed says to look first.
     private var eventsLost: Bool { center.eventsLost(session.id) }
+    /// So does one whose agent has a tool call open: it may wait at a prompt.
+    private var toolOpen: Bool { center.toolCallOpen(session.id) }
 
     var body: some View {
         let shared = center.sharedPrompts.contains(session.id)
@@ -296,7 +298,8 @@ struct SessionLineHint: View {
             EmptyView()
         } else if let hint = center.answerHints[session.id] {
             AnswerReturnHint(
-                hint: hint, returnHeld: returnHeld, shared: shared, eventsLost: eventsLost, agent: session.kind.agent, heldBy: heldBy
+                hint: hint, returnHeld: returnHeld, shared: shared, eventsLost: eventsLost, toolOpen: toolOpen,
+                agent: session.kind.agent, heldBy: heldBy
             ) {
                 // A held answer's Dismiss cancels its typing: the brief lists it.
                 if hint.isHeld, let asks {
@@ -326,7 +329,7 @@ struct SessionLineHint: View {
         let note = if copied {
             OwnerAsksViewModel.copiedNote
         } else {
-            OwnerAsksViewModel.pastedNote(into: agent, besideText: shared, eventsLost: eventsLost)
+            OwnerAsksViewModel.pastedNote(into: agent, besideText: shared, eventsLost: eventsLost, toolOpen: toolOpen)
         }
         return heldBy.map { WatchmanArmingCopy.takeBackFirst($0, note: note) } ?? note
     }
@@ -347,6 +350,7 @@ private struct AnswerReturnHint: View {
     let returnHeld: Bool
     let shared: Bool
     let eventsLost: Bool
+    let toolOpen: Bool
     /// The session's agent, named in the held text.
     let agent: AgentKind?
     let heldBy: WatchmanArmedState?
@@ -389,7 +393,7 @@ private struct AnswerReturnHint: View {
 
     private var note: String {
         switch hint {
-        case .typed: OwnerAsksViewModel.answerTypedNote(besideText: shared, eventsLost: eventsLost)
+        case .typed: OwnerAsksViewModel.answerTypedNote(besideText: shared, eventsLost: eventsLost, toolOpen: toolOpen)
         case .copied: OwnerAsksViewModel.answerCopiedNote
         case .held: OwnerAsksViewModel.answerHeldNote(for: agent)
         case .stillHeld: OwnerAsksViewModel.answerStillHeldNote

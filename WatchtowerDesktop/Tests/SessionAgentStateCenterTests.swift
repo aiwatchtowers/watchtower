@@ -983,6 +983,21 @@ final class SessionAgentStateCenterTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(center.statuses[row.id]).toolCallOpen)
     }
 
+    /// A hook that keeps its change while the rows are read is not missed,
+    /// nor is one applied and removed meanwhile: the newer of two looks counts.
+    func testProj12_ToolChangesKeptDuringTheRowReadCount() async throws {
+        let kept = Date(timeIntervalSince1970: 1_790_000_005)
+        for (name, before, after) in [("kept meanwhile", [:], [7: kept]), ("removed meanwhile", [7: kept], [:]),
+                                      ("a newer one", [7: kept.addingTimeInterval(-3)], [7: kept])] as [(String, [Int64: Date], [Int64: Date])] {
+            var files = before
+            let rows = try await SessionAgentStateCenter.rowsWithKeptChanges(unrecorded: { files }, rows: {
+                files = after
+                return [SessionAgentStateRow(id: 7, projectID: 1, title: "S", agentState: nil, agentStateAt: nil, workbenchName: nil)]
+            })
+            XCTAssertEqual(rows.map(\.toolsUnrecordedAt), [kept], name)
+        }
+    }
+
     /// The state is Needs approval already when a dialog opens, and nothing
     /// in the row changes any more: the poll's clock alone brings its card.
     func testADialogOverAnApprovalIsReadOncePastTheDelay() async throws {

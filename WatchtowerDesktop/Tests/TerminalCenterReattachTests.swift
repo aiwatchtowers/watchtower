@@ -607,6 +607,43 @@ final class TerminalCenterReattachTests: XCTestCase {
         hosted.detachFromHost()
     }
 
+    /// The pane lost a run whose Return the host holds and reads it as ended;
+    /// taking the same run over again brings the hold and its bar back, as the
+    /// host still presses that Return. Another run holds nothing.
+    func testAdoptingTheSameRunKeepsItsHeldReturn() async throws {
+        let row = try await sessionRow()
+        func info(_ run: String) -> SessionHostSessionInfo {
+            SessionHostSessionInfo(row: row.id, run: run, pid: 7500, startedAtMs: 1, exited: false, code: nil)
+        }
+        func event(_ kind: SessionHostDeliveryEvent.Kind, held: Bool = false) -> SessionHostDeliveryEvent {
+            SessionHostDeliveryEvent(row: row.id, run: "run-h", kind: kind, id: "l1", endsInBackslash: false, returnHeld: held)
+        }
+        var ends: [TerminalCenter.HeldReturnEnd] = []
+        center.onHeldReturnEnded = { ends.append($1) }
+        center.adopt(row, info: info("run-h"))
+        let hosted = try XCTUnwrap(center.process(for: row.id) as? HostedTerminalSession)
+        hosted.onDeliveryEvent?(event(.leftTyped, held: true))
+        XCTAssertEqual(center.heldReturns[row.id], "l1")
+
+        hosted.onExit?(nil)
+        XCTAssertNil(center.heldReturns[row.id])
+        center.adopt(row, info: info("run-h"))
+
+        XCTAssertEqual(center.heldReturns[row.id], "l1")
+        XCTAssertTrue(center.pasteHints.contains(row.id), "its bar says it goes by itself")
+        hosted.onDeliveryEvent?(event(.submitted))
+        XCTAssertNil(center.heldReturns[row.id])
+        XCTAssertFalse(center.pasteHints.contains(row.id))
+        XCTAssertEqual(ends, [.sessionEnded, .submitted])
+
+        hosted.onDeliveryEvent?(event(.leftTyped, held: true))
+        hosted.onExit?(nil)
+        center.adopt(row, info: info("run-other"))
+        XCTAssertNil(center.heldReturns[row.id])
+        XCTAssertFalse(center.pasteHints.contains(row.id))
+        hosted.detachFromHost()
+    }
+
     /// Restart with no live run of the row in the host launches as before.
     func testRestartWithoutALiveRunLaunches() async throws {
         let row = try await endedRow()

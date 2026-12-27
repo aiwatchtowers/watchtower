@@ -234,9 +234,12 @@ final class TerminalCenter {
     /// The line whose Return each session's host holds for an open tool call
     /// (`holdReturn`): the bars of a line left typed say it goes by itself.
     var heldReturns: [Int64: String] = [:]
-    /// The held Return of line `id` ended: pressed by the host (`sent`), or
-    /// left to the owner.
-    @ObservationIgnored var onHeldReturnEnded: ((_ id: String, _ sent: Bool) -> Void)?
+    /// Sessions whose owner pressed Return himself since the hold began.
+    @ObservationIgnored var ownerReturnsInHold: Set<Int64> = []
+    /// The hold each session's run had when the pane saw it end (`restoreHeldReturn`).
+    @ObservationIgnored var endedHolds: [Int64: EndedHold] = [:]
+    /// The held Return of line `id` ended (`HeldReturnEnd`).
+    @ObservationIgnored var onHeldReturnEnded: ((_ id: String, _ end: HeldReturnEnd) -> Void)?
     /// Sessions whose prompt holds a line the host left without its Return
     /// next to other text not submitted (its `left_typed` event with
     /// `beside_text`, board #380). The pane's "press Return" bar says the
@@ -1125,8 +1128,9 @@ final class TerminalCenter {
             if let process, processes[id] === process { workchatStartupRuns[id] = nil }
             states[id] = .exited(code)
             hostLinks[id] = nil
+            rememberHeldReturn(id, run: (process as? HostedTerminalSession)?.key?.run)
             answerHints[id] = nil
-            endHeldReturn(id, sent: false)
+            endHeldReturn(id, as: .sessionEnded)
             onSessionExit?(id, code, closedByApp)
             onRowExit?(id)
         }
@@ -1167,7 +1171,7 @@ final class TerminalCenter {
         // waits for a Return there (board #389), and its host has no hint.
         clearPromptDraft(id)
         pasteHints.remove(id)
-        endHeldReturn(id, sent: false)
+        endHeldReturn(id, as: .sessionEnded)
         sentPromptHints[id] = nil
         states[id] = .running
     }
@@ -1211,6 +1215,7 @@ final class TerminalCenter {
             process = makeHosted(host)
         }
         wire(process, session: session, startedAt: Date(timeIntervalSince1970: Double(info.startedAtMs) / 1000))
+        restoreHeldReturn(session.id, info: info)
         // The run's prompt may hold text typed before the restart. A v2 host knows it and holds a line by itself,
         // so the mirror starts exact and empty; with a v1-only host the Mac types and adds its own Return, so the
         // mirror cannot vouch for an empty prompt until a submit (final review, codex #1) — nor for what precedes the
@@ -1505,7 +1510,8 @@ final class TerminalCenter {
         clearPromptDraft(sessionID)
         ownerKeys[sessionID] = nil
         heldLines[sessionID] = nil
-        endHeldReturn(sessionID, sent: false)
+        endHeldReturn(sessionID, as: .sessionEnded)
+        endedHolds[sessionID] = nil
         sentPromptHints[sessionID] = nil
         clipboardHints.remove(sessionID)
         pasteHints.remove(sessionID)

@@ -33,8 +33,8 @@ final class SessionLineDelivery {
         case typed
         /// Pasted; the session host presses Return itself once the agent's
         /// open tool call ends. How it ended comes as one more
-        /// `HeldEvent.tried`: `.submitted`, or `.typed` when the host left
-        /// the Return to the owner.
+        /// `HeldEvent.tried`: `.submitted`, `.typed` when the host left the
+        /// Return to the owner, or `.noSession` when its run ended first.
         case returnHeld
         /// Bracketed paste was off: on the clipboard, nothing typed.
         case copied
@@ -190,20 +190,33 @@ final class SessionLineDelivery {
     init(terminalCenter: TerminalCenter?) {
         self.terminalCenter = terminalCenter
         terminalCenter?.onDraftChanged = { [weak self] in self?.draftChanged($0) }
-        terminalCenter?.onHeldReturnEnded = { [weak self] in self?.heldReturnEnded($0, sent: $1) }
+        terminalCenter?.onHeldReturnEnded = { [weak self] in self?.heldReturnEnded($0, as: $1) }
     }
+
+    /// Whether a tool call of the session is open (`TerminalCenter.toolCallOpen`).
+    func toolCallOpen(_ sessionID: Int64) -> Bool { terminalCenter?.toolCallOpen(sessionID) ?? false }
 
     /// The line `key` just came to `delivery`: a Return the host holds is
     /// told to `onEvent` once it ends.
     private func followHeldReturn(_ delivery: Delivery, key: LineKey, sessionID: Int64, onEvent: @escaping (HeldEvent) -> Void) {
         guard delivery == .returnHeld, let id = returnHeldIDs.removeValue(forKey: key) else { return }
+        // The host holds one Return per session: an earlier line's is over.
+        heldReturns = heldReturns.filter { $0.value.sessionID != sessionID }
         heldReturns[id] = (sessionID, onEvent)
     }
 
-    private func heldReturnEnded(_ id: String, sent: Bool) {
-        guard let line = heldReturns.removeValue(forKey: id) else { return }
-        if sent { lastSubmit[line.sessionID] = now() }
-        line.onEvent(.tried(sent ? .submitted : .typed))
+    private func heldReturnEnded(_ id: String, as end: TerminalCenter.HeldReturnEnd) {
+        guard let line = heldReturns[id] else { return }
+        // Kept when the run ended: the pane may take the same run over again
+        // (`TerminalCenter.adopt`), and its host then says how the Return ended.
+        if end != .sessionEnded { heldReturns[id] = nil }
+        switch end {
+        case .submitted:
+            lastSubmit[line.sessionID] = now()
+            line.onEvent(.tried(.submitted))
+        case .givenUp: line.onEvent(.tried(.typed))
+        case .sessionEnded: line.onEvent(.tried(.noSession))
+        }
     }
 
     /// The owner's draft in a session changed (`TerminalCenter.onDraftChanged`):

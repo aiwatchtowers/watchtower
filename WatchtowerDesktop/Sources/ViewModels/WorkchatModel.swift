@@ -105,6 +105,8 @@ final class WorkchatModel {
     var holdsUntilIdle: Bool { agent.map { !caps($0).takesLineWhileWorking } ?? true }
     /// Watchtower lost the session's events: a permission prompt may be up unseen.
     var eventsLost: Bool { lineDelivery.eventsLost(sessionID) }
+    /// A tool call of the agent is open, or may be: a Return could answer its prompt.
+    var toolOpen: Bool { lineDelivery.toolCallOpen(sessionID) }
     /// The session capability rows (`AgentSessionCaps.of`; tests swap them).
     @ObservationIgnored private let caps: (AgentKind) -> AgentSessionCaps
     /// The session's terminal prompt line as its screen shows it (`TerminalCenter.promptPreview`):

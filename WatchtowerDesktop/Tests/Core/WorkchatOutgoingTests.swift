@@ -184,6 +184,16 @@ final class WorkchatOutgoingTests: XCTestCase {
         XCTAssertTrue(WorkchatOutgoing.matches(owner("see [image]"), line: spaced), "an image was sent")
     }
 
+    /// PROJ-12: a Return pressed while a call is open could answer its prompt.
+    func testATypedLinesCaptionWithACallOpenSaysToLookFirst() {
+        func caption(_ state: WorkchatOutgoing.State = .typed, lost: Bool = false) -> String? {
+            WorkchatOutgoing.caption(state: state, working: true, holdsUntilIdle: false, eventsLost: lost, toolOpen: true)
+        }
+        XCTAssertEqual(caption(), "Typed into the terminal, not sent. \(WorkchatOutgoing.lookFirstToolOpen) ·")
+        XCTAssertEqual(caption(lost: true), "Typed into the terminal, not sent. \(WorkchatOutgoing.lookFirst) ·")
+        XCTAssertEqual(caption(.returnHeld), "Typed into the terminal, \(WorkchatOutgoing.goesByItself)")
+    }
+
     /// Spec §6.3: a queued line's caption says why it waits; the hold reason
     /// counts only while it is queued.
     func testHoldCaptionsSayWhyTheLineWaits() {

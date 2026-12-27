@@ -373,7 +373,70 @@ final class TerminalCenterSubmitTests: XCTestCase {
         XCTAssertFalse(center.pasteHints.contains(s.id))
     }
 
-    /// The run ends with the Return held: no event comes, nothing goes by itself.
+    /// PROJ-12: given up while the call is still open (or not known to have
+    /// ended), a Return could answer its prompt: every text says to look at
+    /// the terminal first, and asks for the plain Return once nothing is open.
+    func testProj12_AReturnGivenUpWithACallOpenSaysToLookFirst() async throws {
+        let (p, s, askID) = try await runningCodexSession()
+        let vm = makeVM()
+        var open = true
+        center.toolCallOpen = { _ in open }
+        let ask = try await pickedAsk(vm, project: p, id: askID)
+        _ = await vm.asks.answer(ask)
+        processes[0].host.giveUpHeldReturn()
+
+        let notice = try XCTUnwrap(vm.asks.answerNotices[askID])
+        let look = "Answer typed, not sent. \(WorkchatOutgoing.lookFirstToolOpen)"
+        let hint = SessionLineHint(center: center, session: s, asks: vm.asks)
+        XCTAssertEqual(vm.asks.noticeText(notice, ask: ask), look)
+        XCTAssertNoThrow(try hint.inspect().find(text: look))
+        open = false
+        XCTAssertEqual(vm.asks.noticeText(notice, ask: ask), OwnerAsksViewModel.answerTypedNote)
+        XCTAssertNoThrow(try hint.inspect().find(text: OwnerAsksViewModel.answerTypedNote))
+    }
+
+    /// The same for a line of no ask: a goal's line the hub left typed, whose
+    /// Return is never held, or the app's own.
+    func testAPastedLinesBarWithACallOpenSaysToLookFirst() async throws {
+        let (_, s, _) = try await runningCodexSession()
+        var open = true
+        center.toolCallOpen = { _ in open }
+        center.deliveryEvent(s.id, SessionHostDeliveryEvent(row: s.id, run: "", kind: .leftTyped, id: "hub-1", endsInBackslash: false))
+        let hint = SessionLineHint(center: center, session: s, asks: nil)
+        XCTAssertNoThrow(try hint.inspect().find(text: "Pasted into Codex, not sent. \(WorkchatOutgoing.lookFirstToolOpen)"))
+        open = false
+        XCTAssertNoThrow(try hint.inspect().find(text: OwnerAsksViewModel.sentNote(into: .codex)))
+    }
+
+    /// The owner's own key that made the host give the Return up was a
+    /// Return: nothing asks him to press it again.
+    func testAReturnGivenUpAfterTheOwnersReturnAsksForNothing() async throws {
+        let (p, s, askID) = try await runningCodexSession()
+        let vm = makeVM()
+        center.toolCallOpen = { _ in true }
+        let ask = try await pickedAsk(vm, project: p, id: askID)
+        _ = await vm.asks.answer(ask)
+        center.ownerInput(s.id, Array("x".utf8))
+        center.ownerInput(s.id, [0x0D])
+        center.ownerInput(s.id, Array("y".utf8))
+        processes[0].host.giveUpHeldReturn()
+        XCTAssertNil(center.answerHints[s.id])
+        XCTAssertFalse(center.pasteHints.contains(s.id))
+
+        // The next hold starts anew: given up without the owner's Return, it asks for it.
+        _ = await center.deliver("Go on", sessionID: s.id) { true }
+        processes[0].host.giveUpHeldReturn()
+        XCTAssertTrue(center.pasteHints.contains(s.id))
+        processes[0].host.newRun() // the prompt is empty again
+        _ = await center.deliver("Go on", sessionID: s.id) { true }
+        XCTAssertNotNil(center.heldReturns[s.id])
+        center.ownerInput(s.id, [0x0D])
+        processes[0].host.giveUpHeldReturn()
+        XCTAssertFalse(center.pasteHints.contains(s.id), "the bar that said it goes by itself goes too")
+    }
+
+    /// The run ends with the Return held: no event comes, nothing goes by
+    /// itself, and nothing is left to press: the next brief has the answer.
     func testAHeldReturnEndsWithItsRun() async throws {
         let (p, s, askID) = try await runningCodexSession()
         let vm = makeVM()
@@ -385,7 +448,7 @@ final class TerminalCenterSubmitTests: XCTestCase {
 
         XCTAssertNil(center.heldReturns[s.id])
         XCTAssertNil(center.answerHints[s.id])
-        XCTAssertEqual(vm.asks.answerNotices[askID], .delivered(.typed))
+        XCTAssertEqual(vm.asks.answerNotices[askID], .delivered(.noSession))
     }
 
     /// A host before `return_held` holds the Return without a word: its line

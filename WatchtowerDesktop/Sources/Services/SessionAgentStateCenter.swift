@@ -129,14 +129,27 @@ final class SessionAgentStateCenter {
         self.clock = clock
         self.read = read ?? { ids in
             let now = clock()
-            // Before the rows: a kept change's file goes only after its commit.
-            let unrecorded = await KeptToolChanges.unrecorded(databasePath: dbPool.path, sessionIDs: ids)
-            var rows = try await dbPool.read { try TerminalSessionQueries.fetchAgentStates($0, liveIDs: ids, now: now) }
-            for index in rows.indices { rows[index].toolsUnrecordedAt = unrecorded[rows[index].id] }
-            return rows
+            return try await Self.rowsWithKeptChanges(unrecorded: {
+                await KeptToolChanges.unrecorded(databasePath: dbPool.path, sessionIDs: ids)
+            }, rows: {
+                try await dbPool.read { try TerminalSessionQueries.fetchAgentStates($0, liveIDs: ids, now: now) }
+            })
         }
         prober = probeRunner.map { SessionBackgroundProber(runner: $0) }
         prober?.onSettled = { [weak self] in self?.refresh() }
+    }
+
+    /// `rows` with each session's kept tool change. Looked for before the read
+    /// (a kept change's file goes only after its commit) and after it (a hook
+    /// may have kept one meanwhile): the newer counts, as Go's `sessionstate.Load`.
+    static func rowsWithKeptChanges(
+        unrecorded: () async -> [Int64: Date], rows read: () async throws -> [SessionAgentStateRow]
+    ) async rethrows -> [SessionAgentStateRow] {
+        let before = await unrecorded()
+        var rows = try await read()
+        let kept = await before.merging(unrecorded(), uniquingKeysWith: max)
+        for index in rows.indices { rows[index].toolsUnrecordedAt = kept[rows[index].id] }
+        return rows
     }
 
     /// Whether the 1 s loop is running (a test seam).

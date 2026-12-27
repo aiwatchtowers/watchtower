@@ -55,6 +55,23 @@ final class OpenToolsFixtureTests: XCTestCase {
         XCTAssertEqual(KeptToolChanges.unrecordedAt(databasePath: database, sessionID: 7), .distantFuture, "not a folder")
     }
 
+    /// A database behind a link: the changes lie beside the real file (Go
+    /// `db.keptToolsDir`), so both processes read one folder.
+    func testKeptToolChangesFollowALinkedDatabase() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let tools = root.appendingPathComponent("real/sessions/7/tools")
+        try FileManager.default.createDirectory(at: tools, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("linked"), withIntermediateDirectories: true)
+        let real = root.appendingPathComponent("real/watchtower.db"), link = root.appendingPathComponent("linked/watchtower.db")
+        try Data().write(to: real)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        try Data("{}".utf8).write(to: tools.appendingPathComponent("1790000005000-a1.json"))
+        for path in [real.path, link.path] {
+            XCTAssertEqual(KeptToolChanges.unrecordedAt(databasePath: path, sessionID: 7), Date(timeIntervalSince1970: 1_790_000_005))
+        }
+    }
+
     /// PROJ-12: a change of this run the database missed holds the Return;
     /// one of an earlier run does not, nor for a session with no process.
     func testProj12_KeptToolChangeHoldsTheReturn() throws {

@@ -128,6 +128,8 @@ struct WorkchatOutgoingBubble: View {
     var holdPreview: String?
     /// The agent's events are lost (`WorkchatModel.eventsLost`).
     var eventsLost = false
+    /// A tool call of the agent is open (`WorkchatModel.toolOpen`).
+    var toolOpen = false
     /// Send together, offered for a line held for the prompt's text (`WorkchatModel.sendTogether`).
     var onSendTogether: (() -> Void)?
     let onCancel: () -> Void
@@ -174,7 +176,7 @@ struct WorkchatOutgoingBubble: View {
     private var caption: some View {
         let text = WorkchatOutgoing.caption(
             state: line.state, working: working, holdsUntilIdle: holdsUntilIdle, sentWhileBusy: line.sentWhileBusy,
-            holdReason: line.holdReason, eventsLost: eventsLost
+            holdReason: line.holdReason, eventsLost: eventsLost, toolOpen: toolOpen
         )
         if line.state == .queued, line.holdReason != nil, let text {
             VStack(alignment: .trailing, spacing: Spacing.tight) {

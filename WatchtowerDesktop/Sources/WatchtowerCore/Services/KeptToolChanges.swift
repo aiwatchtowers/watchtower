@@ -8,10 +8,13 @@ import Foundation
 package enum KeptToolChanges {
     /// When the newest kept change of session `sessionID` happened; nil =
     /// none. A folder that cannot be read counts as one of any run
-    /// (`distantFuture`). Read it before the row: a writer commits first and
-    /// then removes the file (Go twin `db.ToolsUnrecordedAt`).
+    /// (`distantFuture`). Read it before the row, as a writer commits first and
+    /// then removes the file, and after it, as a hook may have kept one
+    /// meanwhile. The folder is beside the real file of a linked database (Go
+    /// twin `db.ToolsUnrecordedAt`).
     package static func unrecordedAt(databasePath: String, sessionID: Int64) -> Date? {
-        let folder = URL(fileURLWithPath: databasePath).deletingLastPathComponent()
+        let database = URL(fileURLWithPath: databasePath).resolvingSymlinksInPath()
+        let folder = database.deletingLastPathComponent()
             .appendingPathComponent("sessions/\(sessionID)/tools", isDirectory: true)
         let names: [String]
         do {
