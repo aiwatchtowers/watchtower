@@ -103,6 +103,18 @@ function rig({ post } = {}) {
     async ready() { answers.update(snapshot()); answers.press(ask(), 0); await this.allow(); }
   };
 }
+// A Launcher over the same fakes. `read` is a poll that found these automations; `look` is what the key of one shows.
+function starter({ post } = {}) {
+  const { Launcher } = require(path.join(BIN, 'launch.js')), r = rig({ post }), { keys, post: send, now, random } = r.answers;
+  const launches = new Launcher({ keys, post: send, now, random });
+  return Object.assign(r, {
+    launches,
+    read(automations, extra) { launches.update(snapshot({ automations, ...extra })); },
+    look: (a) => launches.look(a),
+    pass(ms) { r.clock.ms += ms; launches.tick(); },
+    async key() { r.keys.read(KEY_ID); await r.allow(); } // the key is in memory
+  });
+}
 // One picture of the whole deck. Every key names its gradient "g", so each gets its own id here.
 function sheet(keys, columns = 8) {
   const w = columns * 168 - 24, h = Math.ceil(keys.length / columns) * 168 - 24;
@@ -192,6 +204,6 @@ const list = (length, make) => Array.from({ length }, (_, i) => make(i + 1));
 const picker = (data) => { const s = screen(data); if (s.view !== 'picker') s.keys()[25].act(); return s; };
 const opens = (bench, stamp = 5, data = ACME) => ({ ...data, published: `${bench}:${stamp}` });
 module.exports = {
-  fakeHost, execError, workspace, BIN, FIXTURE, KEY_ID, OTHER_KEY_ID, fakeSpawn, settle, option, ask, review, request, snapshot, rig, matches, wellFormed,
+  fakeHost, execError, workspace, BIN, FIXTURE, KEY_ID, OTHER_KEY_ID, fakeSpawn, settle, option, ask, review, request, snapshot, rig, starter, matches, wellFormed,
   session, SNAPSHOT, LOCKED, screen, card, words, said, blank, EMPTY, at, auto, approval, ACME, drawn, range, list, picker, opens
 };

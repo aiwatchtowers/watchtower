@@ -112,14 +112,14 @@ test('an approval on the first row: after the asks, Waits and the name', () => {
   assert.deepEqual([1, 2, 3, null].map((id) => s.waits(id).map((w) => w.key)), [['a1', 'a2', 'a3', 'm70'], ['a4', 'm50'], ['a5'], ['m60']]);
 });
 
-test('an automation shows and opens its active run, or does nothing', () => {
+test('an automation shows and opens its active run; without one a press starts it', () => {
   const s = screen({ ...ACME, automations: [
     auto(1, 1, 'Queued', [11, 'queued'], [10, 'succeeded']), auto(2, 1, 'Running', [21, 'running']), auto(3, 1, 'Waiting', [31, 'waiting', 'session']), auto(4, 1, 'Ended', [41, 'failed']), auto(5, 1, 'Never')
   ] }), keys = s.keys();
   const run = (automationId, runId) => ({ type: 'automation_run', automationId, runId });
   assert.deepEqual(range(16, 21).map((i) => keys[i].go), [run('1', '11'), run('2', '21'), run('3', '31'), undefined, undefined]);
   assert.deepEqual(range(16, 21).map((i) => keys[i].image), [['Queued', 'running'], ['Running', 'running'], ['Waiting', 'waits'], ['Ended'], ['Never']].map(([label, look]) => D.auto({ label, where: null, look }, 0)));
-  for (const i of range(16, 21)) assert.equal(keys[i].act, undefined);
+  assert.deepEqual(range(16, 21).map((i) => typeof keys[i].act), ['undefined', 'undefined', 'undefined', 'function', 'function']);
 });
 
 test('all sessions: opens, turns its page, Back', () => {

@@ -1,13 +1,11 @@
 // The screen: what each of the 32 keys shows now and what its press does.
 'use strict';
-const D = require('./draw.js'), { Follow } = require('./follow.js'), { Others, identity } = require('./others.js'), { noAllow } = require('./request.js');
+const D = require('./draw.js'), { Follow } = require('./follow.js'), { Others, identity } = require('./others.js'), { noAllow } = require('./request.js'), { Launcher, openRun } = require('./launch.js');
 const LOOK = 'Look at this review on your Mac.';
 const REASON = { questions: 'It has questions to answer.', open: 'The review has open points.' }; // any other: LOOK
 const DOCUMENT = { spec: 'Spec', design: 'Design', plan: 'Plan' };
 // The Answerer's name for what an item asks: an ask's number, or 'r' and a request's. An agent without a request has none.
 const stateID = (w) => (w.request ? 'r' + w.request : w.ask);
-const ACTIVE = ['queued', 'running', 'waiting'];
-const openRun = (automation, run) => ({ type: 'automation_run', automationId: String(automation), runId: String(run) });
 // The items of one page, how many are on the others, and the page after it. `turn` is cut to the pages there are.
 function page(items, size, turn) {
   if (items.length <= size) return { shown: items, rest: 0, turn: 0, next: 0 };
@@ -17,6 +15,7 @@ function page(items, size, turn) {
 class Screen {
   constructor(answers, { now = Date.now } = {}) {
     this.answers = answers; this.now = now; this.t = 0;
+    this.launches = new Launcher({ keys: answers.keys, post: answers.post, now: answers.now, random: answers.random });
     this.data = null; this.locked = false; this.error = ''; this.level = { claude: null, codex: null };
     this.seen = new Map(); this.answered = new Set(); this.listed = false; // see compare()
     this.open = null; this.item = null; this.fx = null;
@@ -25,12 +24,17 @@ class Screen {
   get bench() { return this.follows.bench; }
   // Which screen is up, with which open item, and which workbenches there are. When a read changes it, the keys drawn before lead nowhere.
   get place() { return JSON.stringify([this.view, this.bench, this.open, this.data?.benches.map((b) => b.id)]); }
-  get unsettled() { return this.answers.unsettled; }
+  get unsettled() { return this.answers.unsettled || this.launches.unsettled; }
   // What the next read looks up.
-  wants() { return { watch: this.answers.watch, requests: this.requests, reply: false }; }
+  wants() { return { watch: this.answers.watch, requests: this.requests, reply: this.launches.wantsReply }; }
   limits(level) { this.level = level; }
   // `bench`, `sessions` or `picker`, on its first pages. An open ask stays over it. A wave belongs to the screen it began on.
-  show(view) { this.view = view; this.fx = null; this.page = this.autoPage = this.sessionPage = this.benchPage = this.pickPage = 0; this.settle(); }
+  // `read`: a read brought it, not the owner, whose finger may be on its way to the second press.
+  show(view, { read = false } = {}) {
+    this.view = view; this.fx = null;
+    if (read) this.launches.retire(); else this.launches.cancel();
+    this.page = this.autoPage = this.sessionPage = this.benchPage = this.pickPage = 0; this.settle();
+  }
   // A view with nothing to show falls back. Every change of the view or the workbench ends here.
   settle() {
     if (this.bench === null) this.view = 'picker';
@@ -45,14 +49,15 @@ class Screen {
   // The first row of one workbench: what waits for the owner there. null: the personal approvals.
   waits(bench) { return [...this.data.wait, ...this.data.approvals].filter((w) => w.bench === bench); }
   update(data) {
+    if (this.error) this.launches.retire(); // No data was up: a new screen, which a read brought
     this.error = ''; this.locked = data.locked;
-    this.answers.update(data);
+    this.answers.update(data); this.launches.update(data);
     // The data before the lock is kept, so unlocking compares with it.
     if (data.locked) { this.fx = null; return; }
     const first = !this.data, { view } = this, { fresh, closed } = this.compare(data);
     this.data = data;
     const switched = this.follows.update(data.published, data.benches);
-    if (switched) this.show('bench'); else this.settle();
+    if (switched) this.show('bench', { read: true }); else this.settle();
     const all = [null, ...data.benches.map((b) => b.id)].flatMap((id) => this.waits(id));
     this.others.update(all, this.onScreen, { fresh: first ? new Set() : fresh, known: this.seen });
     if (first) return;
@@ -102,6 +107,8 @@ class Screen {
   result() { return !['allow', undefined].includes(this.answers.state(stateID(this.item))?.name); }
   tick() {
     this.t++;
+    this.launches.tick();
+    this.answers.allowed(); // the dialog that closed may be one an automation opened
     for (const id of this.answers.tick()) if (this.open && stateID(this.item) === id) this.open = null;
     this.follow(); // Not sent is over: the keys are live again only if the item still waits
   }
@@ -114,7 +121,7 @@ class Screen {
     if (this.locked && !this.error) return out;
     if (this.error || !d) {
       if (this.error) { put(11, D.button('No')); put(12, D.button('data')); if (!this.locked) this.app(put); }
-      return out;
+      return this.forgetful(out);
     }
     if (this.open) this.card(this.item, put);
     else {
@@ -130,13 +137,19 @@ class Screen {
         if (layer) out[i].image = D.over(out[i].image, layer);
       }
     }
+    return this.forgetful(out);
+  }
+  // While a key waits for its second press, every other one forgets that, a blank one too, and then does its own work.
+  forgetful(out) {
+    const { asked } = this.launches;
+    if (asked) out.forEach((k, i) => { const { act } = k; if (i !== asked.at) k.act = () => { this.launches.cancel(); return act?.(); }; });
     return out;
   }
   // One band of keys from `first`. `turn` names the field with its page; More is its last key and turns only this band.
   band(put, first, size, items, turn, key) {
     const p = page(items, size, this[turn]);
     this[turn] = p.turn;
-    p.shown.forEach((x, i) => put(first + i, ...key(x)));
+    p.shown.forEach((x, i) => put(first + i, ...key(x, first + i)));
     if (p.rest) put(first + size - 1, D.more(p.rest), { act: () => { this[turn] = p.next; } });
   }
   // One workbench: what waits, its sessions, its automations.
@@ -145,7 +158,7 @@ class Screen {
     this.band(put, 0, 8, this.waits(this.bench), 'page', (w) => (w.kind === 'run' ? this.approval(w, null, t) : [D.waiting(w, t), { go: this.route(w), act: () => this.openItem(w) }]));
     sessions.slice(0, many ? 7 : 8).forEach((s, i) => put(8 + i, ...this.session(s, t)));
     if (many) put(15, D.all(sessions.length), { act: () => this.show('sessions') });
-    this.band(put, 16, 8, (d.automations || []).filter((a) => a.bench === this.bench), 'autoPage', (a) => this.automation(a, null, t));
+    this.band(put, 16, 8, (d.automations || []).filter((a) => a.bench === this.bench), 'autoPage', (a, at) => this.automation(a, null, t, at));
   }
   all(put, t) {
     this.band(put, 0, 23, this.sessions(this.bench), 'sessionPage', (s) => this.session(s, t));
@@ -158,13 +171,14 @@ class Screen {
       const image = D.bench({ name, live: live.length, waits: this.waits(id).length, work: live.some((s) => s.face === 'work') }, t);
       return [image, { go: { type: 'project', projectId: String(id), pane: 'board' }, act: () => this.enter(id) }];
     });
-    this.band(put, 16, 8, [...this.waits(null), ...(d.automations || [])], 'pickPage', (a) => (a.kind === 'run' ? this.approval(a, 'Personal', t) : this.automation(a, a.where, t)));
+    this.band(put, 16, 8, [...this.waits(null), ...(d.automations || [])], 'pickPage', (a, at) => (a.kind === 'run' ? this.approval(a, 'Personal', t) : this.automation(a, a.where, t, at)));
   }
   session(s, t) { return [D.session(s, t), { go: { type: 'project', projectId: String(s.bench), pane: 'terminal', subjectId: String(s.id) } }]; }
   approval(w, where, t) { return [D.auto({ label: w.title, where, look: 'waits' }, t), { go: openRun(w.automation, w.id) }]; }
-  automation(a, where, t) {
-    const run = a.runs.find((r) => ACTIVE.includes(r.status));
-    return [D.auto({ label: a.label, where, look: !run ? 'ready' : run.status === 'waiting' ? 'waits' : 'running' }, t), run ? { go: openRun(a.id, run.id) } : {}];
+  // Only a key drawn live starts it: a state can end before the next frame draws the key live again.
+  automation(a, where, t, at) {
+    const look = this.launches.look(a, at), press = () => ({ act: () => this.launches.press(a, at, look === 'runAgain') });
+    return [D.auto({ label: a.label, where, look }, t), look === 'ready' || look === 'runAgain' ? press() : this.launches.goTo(a)];
   }
   // The keys of the bottom row that need no data of the deck: the app, and the limits.
   app(put) {
