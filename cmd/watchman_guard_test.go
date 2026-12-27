@@ -480,6 +480,7 @@ func (r *guardRepo) mustRefuse(args ...string) string {
 // A stop on a merge asks nobody outside: the daemon reads the pull request.
 func TestGuardHook_NoNetwork(t *testing.T) {
 	r := newGuardRepo(t)
+	setAutoMerge(t, r.d, "off") // the owner's merges
 	bin := t.TempDir()
 	ran := filepath.Join(bin, "ran")
 	for _, name := range []string{"gh", "curl", "ssh"} {
@@ -503,6 +504,7 @@ func TestGuardHook_NoNetwork(t *testing.T) {
 
 func TestWatchmanGuardVerbs(t *testing.T) {
 	r := newGuardRepo(t)
+	setAutoMerge(t, r.d, "off") // the owner's merges
 	head := guardHead
 	ghAnswers(t, &head)
 	r.git("remote", "set-url", "origin", "git@github.com:acme/x.git") // leak-check:allow: test git remote URL, not an email
@@ -556,6 +558,7 @@ func TestWatchmanGuardVerbs(t *testing.T) {
 // owner confirms in the running app what he is shown.
 func TestWATCHMAN01_OwnerPassNeedsTheDesktop(t *testing.T) {
 	r := newGuardRepo(t)
+	setAutoMerge(t, r.d, "off") // the owner's merges
 	head := guardHead
 	ghAnswers(t, &head)
 	r.git("remote", "set-url", "origin", "git@github.com:acme/x.git") // leak-check:allow: test git remote URL, not an email
@@ -825,6 +828,7 @@ func TestWatchmanGuard_PushBesideAnotherAction(t *testing.T) {
 // nor no counts.
 func TestWatchmanGuard_Seen(t *testing.T) {
 	r := newGuardRepo(t)
+	setAutoMerge(t, r.d, "off") // the owner's merges
 	head := "1111111111111111111111111111111111111111"
 	ghAnswers(t, &head)
 	const moved = `{"ok":false,"settled":false,"moved":true,"told":false,"error":""}`

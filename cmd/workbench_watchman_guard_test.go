@@ -499,6 +499,11 @@ func (s blockedGuardStore) WatchmanExtraLimits() ([]db.WatchmanExtraLimit, error
 	return nil, nil
 }
 
+func (s blockedGuardStore) WatchmanAutoMerge(int64) (string, error) {
+	<-s.release
+	return "", errors.New("database is locked")
+}
+
 func (s blockedGuardStore) ParkWatchmanGuard(db.WatchmanItem, time.Time) error {
 	<-s.release
 	return nil

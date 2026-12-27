@@ -637,16 +637,11 @@ final class WorkspaceLayoutTests: XCTestCase {
 
     func testSessionTabLitForEverySessionFamilyPane() {
         for pane in [WorkspacePane.session(1), .sessionChat(1), .sessionReport(1), .changes(1)] {
-            var l = WorkspaceLayout.default
-            l.show(pane)
-            XCTAssertTrue(l.isShowingSessionView, "\(pane)")
+            XCTAssertEqual(WorkspaceLayout.sessionID(ofAny: pane), 1, "\(pane)")
         }
         for pane in [WorkspacePane.board, .files, .analytics] {
-            var l = WorkspaceLayout.default
-            l.show(pane)
-            XCTAssertFalse(l.isShowingSessionView, "\(pane)")
+            XCTAssertNil(WorkspaceLayout.sessionID(ofAny: pane), "\(pane)")
         }
-        XCTAssertTrue(split().isShowingSessionView)
     }
 
     func testHideSessionViewsLeavesTheOtherPaneAlone() {

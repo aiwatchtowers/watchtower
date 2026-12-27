@@ -33,6 +33,9 @@ type PRInfo struct {
 	// EndedAt is when a MERGED or CLOSED PR was merged or closed (RFC 3339,
 	// "" when open or unknown).
 	EndedAt string
+	Fork    bool // its head is in another repository than its base
+	// Truncated: the list of checks may be cut; the last of Checks says so.
+	Truncated bool
 }
 
 // Check is one entry of a PR's status rollup. A StatusContext carries its
@@ -124,7 +127,17 @@ func ReadPR(ctx context.Context, run RunFunc, dir, branch string) (*PRInfo, erro
 // ReadPRNumber reads PR number n in dir (`gh pr view <n>`): the PR a merge
 // call named, whatever branch now points where.
 func ReadPRNumber(ctx context.Context, run RunFunc, dir string, n int) (*PRInfo, error) {
-	out, err := run(ctx, dir, "gh", "pr", "view", strconv.Itoa(n), "--json", prFields)
+	return readPRNumberIn(ctx, run, dir, "", n)
+}
+
+// readPRNumberIn is ReadPRNumber in repo ([host/]owner/name); "" is the
+// repository of dir.
+func readPRNumberIn(ctx context.Context, run RunFunc, dir, repo string, n int) (*PRInfo, error) {
+	args := []string{"pr", "view", strconv.Itoa(n)}
+	if repo != "" {
+		args = append(args, "-R", repo)
+	}
+	out, err := run(ctx, dir, "gh", append(args, "--json", prFields)...)
 	if err != nil {
 		return nil, fmt.Errorf("reading PR #%d: %w", n, err)
 	}
@@ -141,7 +154,7 @@ func ReadPRNumber(ctx context.Context, run RunFunc, dir string, n int) (*PRInfo,
 // info maps a gh PR record to PRInfo.
 func (raw *prRaw) info() *PRInfo {
 	pr := &PRInfo{Number: raw.Number, State: raw.State, IsDraft: raw.IsDraft, BaseRef: raw.BaseRef,
-		HeadOID: raw.HeadOID, Mergeable: raw.Mergeable, URL: raw.URL, Title: raw.Title, Checks: latestChecks(raw.Rollup)}
+		HeadOID: raw.HeadOID, Mergeable: raw.Mergeable, URL: raw.URL, Title: raw.Title, Checks: latestChecks(raw.Rollup), Fork: raw.IsCrossRepository}
 	switch raw.State {
 	case "MERGED":
 		pr.EndedAt = zeroTime(raw.MergedAt)
@@ -150,6 +163,7 @@ func (raw *prRaw) info() *PRInfo {
 	}
 	if len(raw.Rollup) >= rollupLimit {
 		// Possibly truncated: fail closed so it never reads green.
+		pr.Truncated = true
 		pr.Checks = append(pr.Checks, Check{Name: "(checks list may be truncated)", Status: "PENDING"})
 	}
 	return pr

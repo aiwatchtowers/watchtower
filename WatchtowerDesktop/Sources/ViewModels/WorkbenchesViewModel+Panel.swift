@@ -161,11 +161,13 @@ extension WorkbenchesViewModel {
         visibleSessionPane(projectID: projectID).flatMap(WorkspaceLayout.sessionID(of:)).map { .session($0) }
     }
 
-    /// The pane — a terminal or a Workchat — `visibleSession` picks.
+    /// The pane — a terminal or a Workchat — `visibleSession` picks: never
+    /// the one under a split's drawer.
     func visibleSessionPane(projectID: Int64) -> WorkspacePane? {
         let layout = layout(projectID: projectID)
+        let covered = coveredPane(projectID: projectID)
         let candidates = layout.expanded.map { [$0] } ?? [layout.secondary, layout.primary].compactMap(\.self)
-        return candidates.first { WorkspaceLayout.sessionID(of: $0) != nil }
+        return candidates.first { $0 != covered && WorkspaceLayout.sessionID(of: $0) != nil }
     }
 
     /// A workbench page is on screen: ⌘1…⌘9 and ⌘T act on it.
@@ -243,7 +245,8 @@ extension WorkbenchesViewModel {
               terminalSessions[projectID]?.contains(where: { $0.id == sessionID }) == true else { return }
         var updated = layout(projectID: projectID)
         Self.revealTerminal(sessionID, keeping: .board, in: &updated)
-        setLayout(updated, projectID: projectID)
+        setLayout(updated, projectID: projectID, asking: .session(sessionID),
+                  closing: drawersAtSwitch[projectID])
     }
 
     /// A level-2 click on a session — or a pick in the collapsed header's
@@ -292,7 +295,9 @@ extension WorkbenchesViewModel {
         beginSwitch(projectID: projectID)
         var updated = layout(projectID: projectID)
         if updated.isSplit {
-            updated.unsplit()
+            // The host of the drawer that is open stays, with the drawer beside
+            // it; also an expanded one, the only pane on screen.
+            updated.unsplit(keeping: drawerHost(projectID: projectID))
         } else if [.terminal, .watchman].contains(WorkspaceView(updated.primary)) {
             updated.split(with: .board)
         } else if let id = activeSessionID(projectID: projectID) {
@@ -301,7 +306,7 @@ extension WorkbenchesViewModel {
             // Never an empty Files pane (#2731): Files is there while a file is open.
             updated.split(with: updated.primary == .board ? .analytics : .board)
         }
-        setLayout(updated, projectID: projectID)
+        setLayout(updated, projectID: projectID, asking: updated.secondary)
     }
 
     /// The pane of a view with no session of its own.
@@ -320,7 +325,13 @@ extension WorkbenchesViewModel {
     /// most recent open session is resumed, or a new one starts.
     func showView(_ view: WorkspaceView, project: Workbench) async {
         var updated = layout(projectID: project.id)
-        guard !updated.isShowing(view) else { return }
+        guard !uncoveredPanes(projectID: project.id).contains(where: view.matches) else { return }
+        // On screen under a drawer: the drawer closes, nothing moves.
+        if let covered = coveredPane(projectID: project.id), view.matches(covered) {
+            beginSwitch(projectID: project.id)
+            uncover(covered, projectID: project.id)
+            return
+        }
         switch view {
         case .board, .files, .analytics:
             updated.showWorkbenchView(Self.workbenchPane(view))
@@ -358,7 +369,7 @@ extension WorkbenchesViewModel {
             Self.revealTerminal(id, keeping: kept, in: &updated)
         }
         beginSwitch(projectID: project.id)
-        setLayout(updated, projectID: project.id)
+        setLayout(updated, projectID: project.id, asking: updated.visiblePanes.first(where: view.matches))
     }
 
     /// Session `id`'s terminal on screen beside `kept`, and Terminal its
@@ -402,7 +413,7 @@ extension WorkbenchesViewModel {
         closePageScreen(projectID: projectID)
         var updated = layout(projectID: projectID)
         Self.placeBesideItsSession(pane, sessionID: sessionID, in: &updated)
-        setLayout(updated, projectID: projectID)
+        setLayout(updated, projectID: projectID, asking: pane)
     }
 
     /// A session strip's Terminal or Workchat over that session's report or
@@ -414,6 +425,10 @@ extension WorkbenchesViewModel {
     /// succeeded keeps it.
     func showSession(_ id: Int64, workchat: Bool, inPane slot: WorkspacePane, projectID: Int64) async {
         beginSwitch(projectID: projectID)
+        if let pane = coveredMode(sessionID: id, projectID: projectID), pane.isWorkchat == workchat {
+            showCoveredMode(pane, sessionID: id, projectID: projectID)
+            return
+        }
         var updated = layout(projectID: projectID)
         let previous = updated.pane(forSession: id).isWorkchat
         updated.setMode(workchat, sessionID: id)
@@ -444,13 +459,16 @@ extension WorkbenchesViewModel {
     func showTerminalFromWorkchat(sessionID id: Int64, projectID: Int64) async {
         beginSwitch(projectID: projectID)
         var updated = layout(projectID: projectID)
-        guard !updated.visiblePanes.contains(.session(id)) else { return }
+        guard !updated.visiblePanes.contains(.session(id)) else {
+            uncover(.session(id), projectID: projectID)
+            return
+        }
         guard updated.primary == .sessionChat(id) || updated.secondary == .sessionChat(id) else {
             await showTerminal(sessionID: id, projectID: projectID)
             return
         }
         updated.toggleMode(sessionID: id)
-        setLayout(updated, projectID: projectID)
+        setLayout(updated, projectID: projectID, asking: .session(id))
     }
 
     private func showSession(_ id: Int64, workchat: Bool, projectID: Int64) async {
@@ -468,15 +486,15 @@ extension WorkbenchesViewModel {
     /// focused agent toggles itself; any other split keeps #711's pick.
     func workchatToggleSession(projectID: Int64) -> Int64? {
         guard let id = workchatToggleCandidate(projectID: projectID),
-              layout(projectID: projectID).togglesVisibly(sessionID: id) else { return nil }
+              layout(projectID: projectID).togglesVisibly(sessionID: id)
+                || coveredMode(sessionID: id, projectID: projectID) != nil else { return nil }
         return id
     }
 
     /// The session ⌃` picks, whether or not the toggle would change anything.
     private func workchatToggleCandidate(projectID: Int64) -> Int64? {
         let layout = layout(projectID: projectID)
-        let shown = (layout.expanded.map { [$0] } ?? [layout.primary] + (layout.secondary.map { [$0] } ?? []))
-            .compactMap(WorkspaceLayout.sessionID(of:))
+        let shown = uncoveredPanes(projectID: projectID).compactMap(WorkspaceLayout.sessionID(of:))
         let focused = terminalCenter?.focusOrder.last(where: shown.contains)
         if let focused, !offersSessionViews(focused, projectID: projectID) { return nil }
         guard let id = visibleSessionPane(projectID: projectID).flatMap(WorkspaceLayout.sessionID(of:)) else { return nil }
@@ -489,7 +507,7 @@ extension WorkbenchesViewModel {
     /// nothing.
     func workchatTogglePane(projectID: Int64) -> WorkspacePane? {
         guard let id = workchatToggleSession(projectID: projectID) else { return nil }
-        return layout(projectID: projectID).visiblePanes.first { WorkspaceLayout.sessionID(of: $0) == id }
+        return uncoveredPanes(projectID: projectID).first { WorkspaceLayout.sessionID(of: $0) == id }
     }
 
     /// Why ⌃` is off, when Watchman's having the session it picks is the
@@ -520,12 +538,30 @@ extension WorkbenchesViewModel {
 
     /// ⌃` and a session strip's Terminal | Workchat (spec 2026-10-20, call
     /// 8): the slot holding session `id` shows its other mode, in place —
-    /// the other pane of a split stays — and that mode is recorded.
+    /// the other pane of a split stays — and that mode is recorded. The
+    /// other mode under a split's drawer shows instead (`showCoveredMode`).
     func toggleMode(sessionID id: Int64, projectID: Int64) {
         beginSwitch(projectID: projectID)
+        if let pane = coveredMode(sessionID: id, projectID: projectID) {
+            showCoveredMode(pane, sessionID: id, projectID: projectID)
+            return
+        }
         var updated = layout(projectID: projectID)
         updated.toggleMode(sessionID: id)
         setLayout(updated, projectID: projectID)
+    }
+
+    /// The terminal or Workchat of session `id` under a split's drawer.
+    private func coveredMode(sessionID id: Int64, projectID: Int64) -> WorkspacePane? {
+        coveredPane(projectID: projectID).flatMap { WorkspaceLayout.sessionID(of: $0) == id ? $0 : nil }
+    }
+
+    /// The owner asked for the mode of session `id` that a drawer covers
+    /// (`pane`): the drawer closes, no pane moves, and that mode is recorded.
+    private func showCoveredMode(_ pane: WorkspacePane, sessionID id: Int64, projectID: Int64) {
+        var updated = layout(projectID: projectID)
+        updated.setMode(pane.isWorkchat, sessionID: id)
+        setLayout(updated, projectID: projectID, asking: pane)
     }
 
     /// The session's Changes pane model, made once per session; nil without
@@ -648,9 +684,10 @@ extension WorkbenchesViewModel {
     func openFile(_ relPath: String, root: CodeRoot, preview: Bool) async {
         // An edit still unsent in the preview tab keeps it before a preview
         // open could replace it.
+        let closing = openDrawers(projectID: root.workbenchID)
         await codeFiles.pullPending(root)
         codeFiles.open(relPath, root: root, preview: preview)
-        showFilesPane(projectID: root.workbenchID)
+        showFilesPane(projectID: root.workbenchID, closing: closing)
     }
 
     /// A path clicked in a session's Workchat (spec 2026-11-24-workchat-polish §2): the file in a preview tab of the
@@ -673,6 +710,7 @@ extension WorkbenchesViewModel {
     ) async -> Bool {
         let projectID = root.workbenchID
         guard layout(projectID: projectID).visiblePanes.contains(pane) else { return false }
+        let closing = openDrawers(projectID: projectID)
         guard await stillValid(), !Task.isCancelled else { return false }
         await codeFiles.pullPending(root)
         // The click's chat left, its pane is off screen or its lookup went stale during the pull: nothing opens,
@@ -683,9 +721,9 @@ extension WorkbenchesViewModel {
         if updated.isSplit {
             beginSwitch(projectID: projectID)
             updated.openBeside(.files, keeping: pane)
-            setLayout(updated, projectID: projectID)
+            setLayout(updated, projectID: projectID, asking: .files, closing: closing)
         } else {
-            showFilesPane(projectID: projectID)
+            showFilesPane(projectID: projectID, closing: closing)
         }
         if let project = summaries.first(where: { $0.id == projectID })?.project {
             selectFilesRoot(root, project: project)
@@ -703,17 +741,19 @@ extension WorkbenchesViewModel {
     func openFile(at target: OpenQuicklyTarget, root: CodeRoot, beside: Bool) async {
         let location = CodeNavLocation(path: target.path, line: target.line ?? 0, col: target.col ?? 1)
         if let destination = keyDestination(for: root), destination.show(location, root: root) { return }
+        let closing = openDrawers(projectID: root.workbenchID)
         await codeFiles.pullPending(root)
         codeFiles.open(target.path, root: root, preview: true)
         codeFiles.requestReveal(target.path, line: target.line, col: target.col, root: root)
         guard beside else {
-            showFilesPane(projectID: root.workbenchID)
+            showFilesPane(projectID: root.workbenchID, closing: closing)
             return
         }
         var updated = layout(projectID: root.workbenchID)
-        let kept = updated.visiblePanes.first { $0 != .files } ?? updated.primary
+        let kept = uncoveredPanes(projectID: root.workbenchID).first { $0 != .files }
+            ?? updated.visiblePanes.first { $0 != .files } ?? updated.primary
         updated.openBeside(.files, keeping: kept)
-        setLayout(updated, projectID: root.workbenchID)
+        setLayout(updated, projectID: root.workbenchID, asking: .files, closing: closing)
     }
 
     /// A ⌘-clicked `path:line` in a workbench session's terminal (spec
@@ -772,11 +812,11 @@ extension WorkbenchesViewModel {
     }
 
     /// The Files pane on screen, the way the header's Files button puts it.
-    func showFilesPane(projectID: Int64) {
+    func showFilesPane(projectID: Int64, closing: Set<OpenDrawer>? = nil) {
         beginSwitch(projectID: projectID)
         var updated = layout(projectID: projectID)
         updated.showWorkbenchView(.files)
-        setLayout(updated, projectID: projectID)
+        setLayout(updated, projectID: projectID, asking: .files, closing: closing)
     }
 
     /// A header view button turned off: closes that pane of a split.
@@ -799,6 +839,12 @@ extension WorkbenchesViewModel {
     /// Terminal's path would open the most recent row, which can be a shell.
     /// With no session, or no agent, Terminal's path.
     func showSessionTab(project: Workbench) async {
+        // Its session is on screen under a drawer: the drawer closes.
+        if let covered = coveredPane(projectID: project.id), WorkspaceLayout.sessionID(ofAny: covered) != nil {
+            beginSwitch(projectID: project.id)
+            uncover(covered, projectID: project.id)
+            return
+        }
         var updated = layout(projectID: project.id)
         let target = sessionViewTarget(projectID: project.id)
         guard let id = target, updated.pane(forSession: id).isWorkchat else {
@@ -811,7 +857,7 @@ extension WorkbenchesViewModel {
         }
         updated.reveal(.sessionChat(id), keeping: updated.visiblePanes.first ?? updated.primary)
         beginSwitch(projectID: project.id)
-        setLayout(updated, projectID: project.id)
+        setLayout(updated, projectID: project.id, asking: .sessionChat(id))
     }
 
     /// The Session tab's terminal-mode half: `target` is nil or a session
@@ -822,7 +868,7 @@ extension WorkbenchesViewModel {
         if let id = target, let slot = updated.sessionIDs.first, !offersSessionViews(slot, projectID: project.id) {
             Self.revealTerminal(id, keeping: kept, in: &updated)
             beginSwitch(projectID: project.id)
-            setLayout(updated, projectID: project.id)
+            setLayout(updated, projectID: project.id, asking: .session(id))
             return
         }
         if let id = target, updated.sessionIDs.isEmpty, !updated.shownSessionIDs.contains(id),
@@ -849,7 +895,7 @@ extension WorkbenchesViewModel {
         guard case let .session(id) = item else {
             var updated = layout(projectID: projectID)
             updated.replace(slot, with: item)
-            setLayout(updated, projectID: projectID)
+            setLayout(updated, projectID: projectID, asking: item)
             return
         }
         if session(id, projectID: projectID) == nil {

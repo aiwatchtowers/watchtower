@@ -331,7 +331,7 @@ func TestWatchmanSessionItemsPending(t *testing.T) {
 	other := newTestSession(t, d, wb)
 	pending := func() bool {
 		t.Helper()
-		yes, err := d.WatchmanSessionItemsPending(s)
+		yes, err := d.WatchmanSessionItemsPending(s, time.Now())
 		require.NoError(t, err)
 		return yes
 	}
@@ -491,7 +491,7 @@ func TestWatchmanSessionItemsPending_Cases(t *testing.T) {
 		t.Run(c.Name, func(t *testing.T) {
 			d := openTestDB(t)
 			c.seed(t, d)
-			got, err := d.WatchmanSessionItemsPending(c.SessionID)
+			got, err := d.WatchmanSessionItemsPending(c.SessionID, time.Now())
 			require.NoError(t, err)
 			assert.Equal(t, c.Pending, got)
 		})

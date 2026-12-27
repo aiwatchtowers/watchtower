@@ -62,9 +62,10 @@ extension WorkbenchesViewModel {
     func openInSplit(session: TerminalSession) async {
         guard let projectID = selectedWorkbenchID, session.projectID == projectID else { return }
         let current = layout(projectID: projectID)
-        // The focused session's pane, else the first pane on screen.
-        var kept = current.expanded ?? current.primary
-        if let focused = terminalCenter?.focusOrder.last, current.visiblePanes.contains(.session(focused)) {
+        // The focused session's pane, else the first pane the owner sees.
+        let shown = uncoveredPanes(projectID: projectID)
+        var kept = shown.first ?? current.primary
+        if let focused = terminalCenter?.focusOrder.last, shown.contains(.session(focused)) {
             kept = .session(focused)
         }
         await open(session, placement: .beside(kept))

@@ -5,10 +5,12 @@ import WatchtowerCore
 /// the ask its sign-in came with.
 extension WorkbenchesViewModel {
     /// Only where a new ask opens by itself (`openNewAsk`): the session is on the selected
-    /// workbench's screen with room beside its terminal. Behind an ask that is there.
+    /// workbench's screen with room beside its terminal, and in a split the other pane may
+    /// be covered. Behind an ask that is there.
     func browserOpening(_ sessionID: Int64, projectID: Int64) -> BrowserPanelModel.Opening {
         guard selectedWorkbenchID == projectID, asks.roomySessions.contains(sessionID),
-              layout(projectID: projectID).showsSession(sessionID) else { return .no }
+              layout(projectID: projectID).showsSession(sessionID),
+              !drawsDrawerInSplit(projectID: projectID) || mayOpenInSplit(sessionID: sessionID, projectID: projectID) else { return .no }
         let shown = asks.drawerAsk(projectID: projectID)?.sessionID ?? asks.drawerClosedList(projectID: projectID)?.sessionID
         return shown == sessionID ? .behind : .inFront
     }
