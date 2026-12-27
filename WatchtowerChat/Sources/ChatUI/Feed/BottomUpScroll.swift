@@ -92,8 +92,8 @@ private struct UprightBarEdges: ViewModifier {
                 Color.clear
                     .overlay(alignment: .top) { Rectangle().fill(.background).frame(height: insets.top) }
                     .overlay(alignment: .bottom) { Rectangle().fill(.background).frame(height: insets.bottom) }
-                .ignoresSafeArea(edges: .vertical)
-                .allowsHitTesting(false)
+                    .ignoresSafeArea(edges: .vertical)
+                    .allowsHitTesting(false)
             }
     }
 

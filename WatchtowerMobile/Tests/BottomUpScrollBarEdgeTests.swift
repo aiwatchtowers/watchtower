@@ -14,7 +14,8 @@ final class BottomUpScrollBarEdgeTests: XCTestCase {
     private static let band: CGFloat = 80
     private static let composerHeight: CGFloat = 80
     /// The composer with the keyboard under it: with the tab bar they are taller than what they leave of the feed.
-    private static let keyboardHeight: CGFloat = 330
+    /// A part of the screen's height, so that holds on any iPhone.
+    private static let keyboardHeight = UIScreen.main.bounds.height * 0.4
 
     /// A feed in a tab's navigation stack, as the chat screens put it.
     private struct Screen<Feed: View>: View {
