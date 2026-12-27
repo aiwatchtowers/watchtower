@@ -457,7 +457,7 @@ func (w *pluginWatch) typePrompt() {
 		sess.endPauseLocked()
 		return
 	}
-	sess.event(EventPasted, false)
+	sess.event(EventPasted)
 	// Before the Return, so no report comes first. Not stored: a command that
 	// was sent is told to the owner as not sent.
 	if err := w.store.MarkHeldPromptTyped(w.row, w.start, w.text); err != nil {

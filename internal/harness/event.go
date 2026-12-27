@@ -191,9 +191,9 @@ type FileChange struct {
 
 // WholeInput is all the agent sent for the call: what a one-time pass is for
 // and what the owner is shown.
-func (e Event) WholeInput() json.RawMessage {
-	if e.RawInput != nil {
-		return e.RawInput
+func (ev Event) WholeInput() json.RawMessage {
+	if ev.RawInput != nil {
+		return ev.RawInput
 	}
-	return e.ToolInput
+	return ev.ToolInput
 }

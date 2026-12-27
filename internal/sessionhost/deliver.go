@@ -284,7 +284,7 @@ func (s *Server) pasteLine(c *conn, sess *session, req DeliverReq, payload []byt
 		}
 		return DeliveredMsg{Outcome: OutcomeNoSession}
 	}
-	sess.event(EventPasted, false)
+	sess.event(EventPasted)
 	if !pause {
 		sess.leftTyped(req.ID, besideText, pasteEndsInBackslash(payload))
 		reason := TypedNoSubmit
@@ -355,7 +355,7 @@ func (s *Server) afterPause(sess *session, req DeliverReq, reply DeliverCheckRep
 		reason = TypedOwnerReturnDialog
 	case ownerReturned:
 		sess.mu.Unlock()
-		sess.event(EventSubmitted, false)
+		sess.event(EventSubmitted)
 		return DeliveredMsg{Outcome: OutcomeSubmitted}
 	case !reply.CanSubmit:
 		reason = TypedCannotSubmit
@@ -376,7 +376,7 @@ func (s *Server) afterPause(sess *session, req DeliverReq, reply DeliverCheckRep
 	if err := s.writeSubmit(sess); err != nil {
 		return DeliveredMsg{Outcome: OutcomeNoSession, Reason: ReturnLost}
 	}
-	sess.event(EventSubmitted, false)
+	sess.event(EventSubmitted)
 	return DeliveredMsg{Outcome: OutcomeSubmitted}
 }
 
@@ -397,8 +397,8 @@ func (s *session) endPauseLocked() {
 }
 
 // event sends a DeliveryEvent to the session's attached client, if any.
-func (s *session) event(kind string, besideText bool) {
-	s.sendEvent(DeliveryEventMsg{Kind: kind, BesideText: besideText})
+func (s *session) event(kind string) {
+	s.sendEvent(DeliveryEventMsg{Kind: kind})
 }
 
 // leftTyped sends the EventLeftTyped of delivery id, whose line ends in `\`
