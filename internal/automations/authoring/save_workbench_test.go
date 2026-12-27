@@ -93,6 +93,9 @@ func TestSaveAutomation_WorkbenchWritesIntoItsFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertWorkbenchRecipeRow(t, a, want, wbID)
+	if push, err := f.d.GetAutomationPush(a.Path); err != nil || !push.SavedHere || push.RecipeText != text {
+		t.Errorf("queued push = %+v, %v; want the approved text, saved here", push, err)
+	}
 	if save, err := f.d.LatestAppliedAutomationSave(a.Path, p.Scope, a.ApprovalHash); err != nil || save == nil {
 		t.Errorf("LatestAppliedAutomationSave = %v, %v; want the applied save", save, err)
 	}
