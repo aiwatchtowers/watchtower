@@ -477,13 +477,13 @@ final class AppState {
     var pendingPersonUserID: String?
 
     /// Watches for new digests and sends notifications.
-    private(set) var digestWatcher: DigestWatcher?
+    var digestWatcher: DigestWatcher?
 
     /// Drives all meeting-reminder surfaces: the pre-meeting push, the
     /// stop-recording push, and the global countdown banner. Created with the
     /// DB (not gated on notification permission — the in-app banner needs
     /// none; the pushes silently no-op without it).
-    private(set) var meetingReminderCenter: MeetingReminderCenter?
+    var meetingReminderCenter: MeetingReminderCenter?
 
     /// Manages app updates from GitHub Releases.
     let updateService = UpdateService()
@@ -2081,22 +2081,6 @@ final class AppState {
             (owner, ownerPendingSource) = resolved
         } catch {
             print("[AppState] owner resolve failed, keeping the last value: \(error.localizedDescription)")
-        }
-    }
-
-    private func startMeetingReminders(dbPool: DatabasePool) {
-        let center = MeetingReminderCenter(dbPool: dbPool, recorderCenter: meetingRecorderCenter)
-        meetingReminderCenter = center
-        center.start()
-    }
-
-    private func startDigestWatcher(dbPool: DatabasePool) {
-        Task {
-            let granted = await NotificationService.shared.requestPermission()
-            guard granted else { return }
-            let watcher = DigestWatcher(dbPool: dbPool)
-            self.digestWatcher = watcher
-            watcher.start()
         }
     }
 }
