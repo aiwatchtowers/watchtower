@@ -272,6 +272,7 @@ final class HubSessionFirstLoadTests: XCTestCase {
         let hint = FirstLoadHint(link: Self.link, epoch: 3, ready: false, kinds: ["workbench": 3], missing: nil)
         // After the mark is read: before the next read's snapshot when there is one, else within the same one.
         let steps = OSAllocatedUnfairLock(initialState: (markRead: false, committed: false))
+        let write = DispatchGroup()
         try await onEveryReader(of: store) { db in
             db.trace { event in
                 let sql = event.expandedDescription
@@ -280,24 +281,26 @@ final class HubSessionFirstLoadTests: XCTestCase {
                     guard steps.markRead, !steps.committed, sql.contains("BEGIN") || sql.contains("first_load_hint")
                     else { return false }
                     steps.committed = true
+                    write.enter()
                     return true
                 }
                 guard isDue else { return }
                 // The feed's own commit, on the writer while this reader waits.
-                let written = DispatchSemaphore(value: 0)
                 DispatchQueue.global().async {
                     do {
                         try store.noteFirstLoadHint(hint)
                     } catch {
                         XCTFail("the hint was not stored: \(error)")
                     }
-                    written.signal()
+                    write.leave()
                 }
-                written.wait()
+                write.wait()
             }
         }
         wired.session.refreshFirstLoad()
         XCTAssertTrue(steps.withLock { $0.committed }, "the hint came during the look")
+        // An observation's reader may have taken the commit instead of the look's: then the look did not wait for it.
+        await withCheckedContinuation { done in write.notify(queue: .global()) { done.resume() } }
         wired.session.refreshFirstLoad()
         XCTAssertEqual(try state(wired).received, 0)
         XCTAssertEqual(try state(wired).total, 3)

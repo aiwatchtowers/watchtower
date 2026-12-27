@@ -17,11 +17,12 @@ final class NotDeliveredModelTests: XCTestCase {
         seq: UInt64 = 1,
         at: Date? = nil,
         delivery: Delivery = .undelivered,
-        reason: UndeliveredReason? = .refused
+        reason: UndeliveredReason? = .refused,
+        isAnswered: Bool = false
     ) -> OutboxItem {
         OutboxItem(
             id: id, kind: kind, entityRecordName: entity, params: params, createdAt: at ?? now, seq: seq,
-            delivery: delivery, reason: reason)
+            delivery: delivery, reason: reason, isAnswered: isAnswered)
     }
 
     private func model(
@@ -92,12 +93,37 @@ final class NotDeliveredModelTests: XCTestCase {
         }
     }
 
+    /// A Watchman start the tower answered and never finished (#3675) may run: sent again it would start a second
+    /// session. One the tower never answered started nothing.
+    func testAnsweredWatchmanStartHasNoRetry() async throws {
+        for (status, session) in [(ActionStatus.received, Int64?.none), (.held, nil), (.held, 10)] {
+            let hub = try await WatchmanStartHub()
+            try await hub.giveUp(try await hub.start(), after: status, session: session)
+            let pending = try await hub.pending()
+            let model = try model(OutboxItem.rows(pending, .undelivered))
+            let row = try XCTUnwrap(model.rows.first)
+            XCTAssertFalse(row.canRetry, status.rawValue)
+            XCTAssertTrue(
+                row.detail.hasSuffix("got it but never said how it ended. The session may be running: check Workbench"), row.detail)
+            XCTAssertTrue(model.footer.contains("or it never said how they ended"), model.footer)
+        }
+        let silent = try model([item("a", .watchmanStart, entity: "workbench_target-415", reason: .noAnswer)])
+        XCTAssertEqual(silent.rows.first?.canRetry, true)
+        XCTAssertFalse(silent.footer.contains("never said"), "today's footer")
+        // Another action the tower answered keeps its Retry.
+        let ordinary = try model([item("a", .sessionStart, entity: "workbench_target-415", reason: .noAnswer, isAnswered: true)])
+        XCTAssertEqual(ordinary.rows.first?.canRetry, true)
+    }
+
     func testTheWatchmanModeSummaries() throws {
         let snapshot = try demoSnapshot(now: now)
         let edit: [String: JSONValue] = ["target_id": .integer(415), "goal": .string("g"),
                                          "criteria": .array([.string("c")]), "revision": .integer(1)]
         let cases: [(ActionKind, String?, [String: JSONValue], String)] = [
             (.watchmanHandOver, "terminal_session-10", [:], "Hand “Session report” to Watchman"),
+            (.watchmanStart, "workbench_target-415", [:], "Start Watchman on “Archive Closed Targets Now”"),
+            (.watchmanStart, nil, ["brief": .string("Fix the header")], "Start Watchman on “Fix the header”"),
+            (.watchmanStartDraft, "workbench_target-415", [:], "Draft a goal for “Archive Closed Targets Now”"),
             (.watchmanGoalEdit, "terminal_session-10", edit, "Change Watchman's goal on “Session report”"),
             (.watchmanInstructionEdit, "terminal_session-10", ["instruction": .string("i")],
              "Change Watchman's instruction on “Session report”"),
@@ -283,6 +309,48 @@ final class NotDeliveredDismissTests: XCTestCase {
         let row = try XCTUnwrap(try session.store.pendingActions().first { $0.id == ids[0] }, "the answer stays")
         XCTAssertEqual(row.delivery, .settled)
         XCTAssertEqual(row.errorMessage, "refused")
+    }
+
+    /// The list's Retry and Dismiss on a start of a session reach the starter: never a second start, and an open start
+    /// sheet follows (#3675).
+    func testAStartsRetryAndDismissReachTheStarter() async throws {
+        let bed = try await Bed.make(self, on: .cloudKit)
+        let session = try await bed.orderedSession()
+        let starter = session.sessionStarts
+        let subject = StartSubject.untargeted(workbenchID: DemoSeed.acmeID)
+        func undeliveredStart() async throws -> String {
+            await starter.startWatchman(subject, params: WatchmanStartHub.params)
+            let id = try XCTUnwrap(starter.watchmanAttempts[subject]?.actionID)
+            _ = try? await session.outbox.flush()
+            try session.store.markUndelivered(actionIDs: [id], reason: .noAnswer, message: "No answer")
+            return id
+        }
+        let first = try await undeliveredStart()
+        try await session.retry(actionID: first)
+        let second = try XCTUnwrap(starter.watchmanAttempts[subject]?.actionID)
+        XCTAssertNotEqual(second, first, "the sheet follows the new action")
+        _ = try? await session.outbox.flush()
+        try session.store.markUndelivered(actionIDs: [second], reason: .noAnswer, message: "No answer")
+
+        let ordinary = SessionStartParams(
+            workbenchID: DemoSeed.acmeID, mode: .new, planFirst: false, bringForward: false, brief: "Fix the header")
+        let other = try await session.outbox.enqueue(
+            kind: .sessionStart, entityRecordName: nil, params: try ordinary.wireParams())
+        do {
+            try await session.retry(actionID: second)
+            XCTFail("a second start was sent")
+        } catch {
+            XCTAssertEqual(NotDeliveredModel.retryErrorText(error), "A start is already on its way.")
+        }
+        XCTAssertEqual(Set(try session.store.pendingActions().map(\.id)), [second, other])
+
+        XCTAssertTrue(try session.dismissUndelivered(actionID: second))
+        XCTAssertNil(starter.watchmanAttempts[subject], "the form is back")
+        try session.store.settleFailedAction(id: other, errorMessage: "refused", reason: .conflict, result: nil)
+        XCTAssertTrue(try session.store.dismissAction(id: other), "nothing is on its way")
+        _ = try await undeliveredStart()
+        try session.dismissAllUndelivered()
+        XCTAssertNil(starter.watchmanAttempts[subject])
     }
 
     func testAFailedDismissKeepsTheRowWithTheError() async throws {

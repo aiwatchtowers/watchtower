@@ -851,6 +851,10 @@ func TestWatchmanStartRefusesAnUnguardedAgent(t *testing.T) {
 		require.ErrorAs(t, err, &refusal, agent)
 		assert.Equal(t, CodeAgentUnguarded, refusal.Code)
 		assert.Equal(t, string(opencode.ID), refusal.Agent)
+		// The owner's start for Watchman (the phone's) is refused the same.
+		_, owners := Begin(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(w.target("For Watchman " + agent)),
+			Agent: agent, Place: "folder", ForWatchman: true})
+		assert.Equal(t, err, owners)
 		// The check before a claim answers as the start does.
 		assert.Equal(t, err, newPort(d, nil).CheckWatchmanStart(context.Background(), agent))
 		assert.Contains(t, err.Error(), "Watchman can't start sessions of OpenCode: nothing checks OpenCode's tool calls")

@@ -308,8 +308,8 @@ Both are idempotent and check the caller themselves: a socket caller must be the
   `WatchmanSessionCenter` on the phone) and `WatchmanGoalForm` hold the screen. `SessionScreen` replaces the bare
   workchat everywhere a session opens: the **Watchman chat** (`WatchmanChatView`: a status card over the target's
   `watchman_goal` chat on the Tune path, composer "Message Watchman…") while the session is armed with a goal, else
-  the workchat. The workchat's **⋯** gets **Hand to Watchman** while the session is not armed; the toolbar's **◈**
-  (while armed) opens **Progress**, **Goal and criteria…**, **Instruction…**, **Journal for this session** (the record's
+  the workchat. The workchat's **⋯** gets **Hand to Watchman** while the session is not armed. While armed, the Watchman
+  chat's **⋯** (without a goal, the workchat toolbar's shield) opens **Progress**, **Goal and criteria…**, **Instruction…** (only with a goal), **Journal for this session** (the record's
   `journal`: today's finished items this session raised itself, merges left out, 50 per session —
   `watchmangoal.LoadJournals`, one query per build; the progress timeline is the goal's, shared by its sessions,
   `TestWatchmanSessionSlice_JournalIsTheSessionsOwn`; a read journal is a list, `[]` for nothing today, and a failed
@@ -325,6 +325,24 @@ Both are idempotent and check the caller themselves: a socket caller must be the
   target's goal. The chat pane is keyed on the shown goal's target, so a move starts the new chat. After **Take
   back**, a session still held through a target above gets the Mac's "#N is still handed over…" line instead of the
   **Undo** toast; the toast shows 8 s, its Undo only until 30 s after the applied Take back (the tower keeps it 38 s); later, none.
+- **The look and the start on the iPhone** (#3675). Watchman always has the shield (`shield.lefthalf.filled`), never
+  colour alone: a workbench lists its armed sessions in a **With Watchman** block below **Asks**, the workchat header
+  has a shield button exactly when **⋯** has **Hand to Watchman**, and a board target has a **Watchman** button beside
+  **Work on it in a session**; **New session** has **Who runs it** (**Me** / **Watchman**). **Start with Watchman**
+  sends `watchman_start`, and the form's draft is `watchman_start_draft` (wire in go-hub.md). The tower answers `held`
+  with the session as soon as it runs, so the screen follows the steps to **Watchman works on it**. A launch slower than
+  the handler deadline is the exception: its `held` has no session, and the id comes only with the late final echo. One
+  start of either kind per target or workbench is on its way at a time: another press sends nothing, and **Retry** in
+  Not delivered says "A start is already on its way."
+- **A start that did not finish** (the session runs without Watchman, the hand-over is unconfirmed, or a session may
+  have started) is kept on the phone with its goal and criteria, on its target or in **New session**. Only **Dismiss**,
+  an applied hand-over or a record that shows it (an arming of the session's own, or the kept goal), or a new Watchman
+  start of the same target or workbench removes it (one whose target left the board shows in New session, and a new start there does not remove it); an ordinary
+  start never removes it. **Not delivered** gives no **Retry** to a start the tower answered and never finished, and the
+  24 h sweep lists such a start there. A hand-over form closed unsent settles nothing. An applied hand-over sent from
+  the form a start filled settles that start when the tower named no session for it, also when the form was closed and
+  opened again in between; that link is not kept over a relaunch, then only the same goal, target and workbench settle
+  it.
 - **Which agents the phone offers.** `canHandOver` reads the session's agent from its `terminal_session` record and the
   bundled registry's `caps.unguarded` (`AgentSessionCapabilities.canBeHandedToWatchman`), the Mac's rule. An agent the
   phone's build does not know, or a session whose record is not here yet, is not offered; the Mac says the same of a
@@ -342,7 +360,7 @@ Both are idempotent and check the caller themselves: a socket caller must be the
   Watchman chat (`goal.decisions[].message_id`, through `ChatFeedContext.messageAccessory`) and its detail (a timeline
   or journal `item:N` that the record lists; **Decision · time ● new**, **Asked**, **Answered**, **In chat ›** back to the
   chat) carry **OK** / **Correct…** while the decision is new (`WatchmanJudgeRow`; Kit `WatchmanFeedbackModel`, one per
-  hub in `WatchmanSessionCenter`, keyed by the item). A sent judgement says "Sent — waits for your Mac" until the record
+  hub in `WatchmanSessionCenter`, keyed by the item). A sent judgement says "Sent — waits for your tower" until the record
   shows it, after a relaunch too (the outbox row); a refusal shows the hub's sentence with **Dismiss**; one whose decision no record shows (pushed out by newer lines, or the goal dropped by a Take back) is a stray (`WatchmanFeedbackModel.strayProblems(in:)`) and shows over its own session's screen (the session is read off the record that showed the decision; one from before a relaunch whose session no record told shows on every session's), the Watchman chat and the workchat alike (`WatchmanLines.lines`), under "A Watchman decision no longer shown here", until **Dismiss** (#2811). The record's
   judgement wins over the phone's own. The task detail adds **Serves** (the criteria with their marks, each opening
   its detail) and **Changes** (PR or branch, `+a −d`, commits); the criterion detail adds **History**; the hand-over

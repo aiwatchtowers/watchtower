@@ -41,6 +41,32 @@ final class BoardModelTests: XCTestCase {
         XCTAssertTrue(node.opensDetail)
     }
 
+    /// "Sessions on it" marks the session Watchman has, in the words and with the shield of the list's block (#3675).
+    func testSessionsOnATargetShowWhichOneIsWatchmans() throws {
+        var replica = try demoSnapshot(now: now)
+        let target = try XCTUnwrap(replica.targets.first { $0.sessionIDs.count == 1 && $0.workbenchID == DemoSeed.acmeID })
+        let plain = try XCTUnwrap(target.sessionIDs.first)
+        replica.sessions += [
+            try mirror(TerminalSessionState.self, DemoSeed.JSON.session(501, workbench: DemoSeed.acmeID, ["target_id": target.id]))
+        ]
+        replica.targets = [try mirror(WorkbenchTarget.self, DemoSeed.JSON.target(
+            target.id, workbench: DemoSeed.acmeID, ["session_ids": [plain, 501]]))]
+        func record(_ id: Int64, armed: Bool) -> WatchmanSession {
+            WatchmanSession(
+                sessionID: id, targetID: target.id, armed: armed, since: nil, goal: nil, merging: .notSet, reviews: nil, progress: nil)
+        }
+        replica.watchmanSessions = [record(plain, armed: false), record(501, armed: true)]
+        let detail = try XCTUnwrap(BoardTargetDetailModel(targetID: target.id, snapshot: replica, now: now))
+        XCTAssertEqual(detail.sessions.map(\.id), [plain, 501])
+        let ordinary = detail.sessions[0], watchman = detail.sessions[1]
+        XCTAssertEqual(ordinary.dot, .session(tone: ordinary.tone, isRing: ordinary.isRing))
+        XCTAssertEqual(ordinary, SessionRowModel(try XCTUnwrap(replica.session(plain)), now: now), "unchanged")
+        XCTAssertEqual(watchman.dot, .watchman)
+        let sign = try XCTUnwrap(watchman.metaItems.first { $0.text == "With Watchman" })
+        XCTAssertEqual(sign.tone, .purple)
+        XCTAssertTrue(MetaLine.spokenLabel(watchman.metaItems).contains("With Watchman"))
+    }
+
     func testRowShowsColumnTitle() throws {
         let withColumn = try snapshot(column: "QA")
         let target = try XCTUnwrap(withColumn.targets.first)
