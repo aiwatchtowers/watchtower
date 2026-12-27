@@ -3,9 +3,11 @@ package agy
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -27,8 +29,14 @@ const (
 // storedTree is a private root with a stored result, its links resolved.
 func storedTree(t *testing.T) (root, file string) {
 	t.Helper()
-	root, err := filepath.EvalSymlinks(t.TempDir())
+	return storedTreeIn(t, "root")
+}
+
+func storedTreeIn(t *testing.T, name string) (root, file string) {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
+	root = filepath.Join(dir, name)
 	file = filepath.Join(root, "gemini", "data") + storedAt
 	putFile(t, file, storedText)
 	return root, file
@@ -108,6 +116,8 @@ func TestAgyGuard_StoredResultPlace(t *testing.T) {
 		return at
 	}
 	require.NoError(t, os.MkdirAll(filepath.Join(steps, "20", "output.txt"), 0o700))
+	putFile(t, filepath.Join(root, "gemini")+storedAt, "x")
+	putFile(t, filepath.Join(root, "x")+storedAt, "x")
 	conversation := place("conversations/x.json")
 	for name, tc := range map[string]struct {
 		path string
@@ -123,6 +133,9 @@ func TestAgyGuard_StoredResultPlace(t *testing.T) {
 		"a step that is no number": {place("brain/0c5e-41/.system_generated/steps/4a/output.txt"), false},
 		"the logs":                 {place("brain/0c5e-41/.system_generated/logs/4/output.txt"), false},
 		"steps outside brain":      {place("0c5e-41/.system_generated/steps/4/output.txt"), false},
+		"gemini, not data":         {filepath.Join(root, "gemini") + storedAt, false},
+		"beside gemini":            {filepath.Join(root, "x") + storedAt, false},
+		"below data":               {place("x" + storedAt), false},
 		"no conversation":          {place("brain/.system_generated/steps/4/output.txt"), false},
 		"up and down":              {steps + "/../steps/4/output.txt", false},
 		"up in the conversation":   {data + "/brain/0c5e-41/../0c5e-41/.system_generated/steps/4/output.txt", false},
@@ -167,6 +180,8 @@ func TestAgyGuard_StoredResultShown(t *testing.T) {
 	require.NoError(t, os.Symlink("/etc/hosts", step("5")))
 	putFile(t, step("6"), strings.Repeat("a", maxStoredResult-1)+"\u00e9 and more")
 	putFile(t, step("7"), "")
+	putFile(t, step("10"), "kept in "+root+"/gemini")
+	putFile(t, step("11"), "see /home/other/a.txt, 100%")
 	require.NoError(t, os.MkdirAll(step("8"), 0o700))
 
 	assert.Equal(t, storedText, shownResult(t, root, "file://"+file))
@@ -179,18 +194,80 @@ func TestAgyGuard_StoredResultShown(t *testing.T) {
 	assert.Equal(t, strings.Repeat("a", maxStoredResult-1), shownResult(t, root, "file://"+step("6")), "cut at the bound, between two characters")
 	assert.Empty(t, shownResult(t, root, "file://"+step("7")))
 
+	assert.Equal(t, "see /home/other/a.txt, 100%", shownResult(t, root, "file://"+step("11")))
+
 	_, foreign := storedTree(t)
+	for name, tc := range map[string]struct{ result, want string }{
+		"no scheme":           {file, storedResultGone},
+		"words around it":     {"see file://" + file, storedResultGone},
+		"a line behind":       {"file://" + file + "\n", storedText},
+		"another host":        {"file://host" + file, storedResultGone},
+		"its text names root": {"file://" + step("10"), storedResultGone},
+	} {
+		t.Run(name, func(t *testing.T) { assert.Equal(t, tc.want, shownResult(t, root, tc.result)) })
+	}
 	for name, result := range map[string]string{
-		"text":            "pong",
-		"empty":           "",
-		"no scheme":       file,
-		"words around it": "see file://" + file,
-		"a line behind":   "file://" + file + "\n",
-		"another file":    "file:///etc/hosts",
-		"another root's":  "file://" + foreign,
+		"text":           "pong",
+		"empty":          "",
+		"spaces":         " pong\n",
+		"a percent sign": "100% of %zz, 5%",
+		"files of ours":  `{"path":"/home/other/a%20b.txt"}`,
+		"another file":   "file:///etc/hosts",
+		"another root's": "file://" + foreign,
 	} {
 		t.Run(name, func(t *testing.T) { assert.Equal(t, result, shownResult(t, root, result)) })
 	}
+}
+
+// The address of a stored result can be written as it is or percent-encoded,
+// and it is never shown in either way.
+func TestAgyGuard_StoredResultAddress(t *testing.T) {
+	for _, name := range []string{"plain", "a space", "caf\u00e9", "50%", "a%20b", "a#b?c"} {
+		t.Run(name, func(t *testing.T) {
+			root, file := storedTreeIn(t, name)
+			encoded := (&url.URL{Scheme: "file", Path: file}).String()
+			lower := "file://" + strings.ReplaceAll(url.PathEscape(file), "%2F", "%2f")
+			for _, address := range []string{"file://" + file, encoded, lower} {
+				assert.Equal(t, storedText, shownResult(t, root, address))
+				assert.Equal(t, storedText, shownResult(t, root, "\n"+address+" \n"))
+				for _, more := range []string{"see " + address, address + address, address + "\n" + address, strings.TrimPrefix(address, "file://"), "100% " + address} {
+					assert.Equal(t, storedResultGone, shownResult(t, root, more), more)
+				}
+			}
+		})
+	}
+	t.Run("a root that is a link", func(t *testing.T) {
+		root, file := storedTreeIn(t, "a space")
+		at := filepath.Join(t.TempDir(), "l k")
+		require.NoError(t, os.Symlink(root, at))
+		for _, path := range []string{file, strings.Replace(file, root, at, 1)} {
+			address := (&url.URL{Scheme: "file", Path: path}).String()
+			assert.Equal(t, storedText, shownResult(t, at, address))
+			assert.Equal(t, storedResultGone, shownResult(t, at, "see "+address))
+		}
+	})
+}
+
+// What is at a checked path can change before it is opened.
+func TestAgyGuard_StoredResultSwapped(t *testing.T) {
+	root, file := storedTree(t)
+	g := newToolGuard(true, root, func() {})
+	got, ok := g.readStored(file)
+	require.True(t, ok)
+	require.Equal(t, storedText, got)
+
+	_, foreign := storedTree(t)
+	step := filepath.Dir(file)
+	require.NoError(t, os.Rename(step, step+"0"))
+	require.NoError(t, os.Symlink(filepath.Dir(foreign), step))
+	_, ok = g.readStored(file)
+	assert.False(t, ok, "a step folder that leads out")
+
+	require.NoError(t, os.Remove(step))
+	require.NoError(t, os.Mkdir(step, 0o700))
+	require.NoError(t, syscall.Mkfifo(file, 0o600))
+	_, ok = g.readStored(file)
+	assert.False(t, ok, "a pipe")
 }
 
 // storedTurn is a turn whose tool result agy stored: the call, the read of the

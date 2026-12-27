@@ -37,6 +37,18 @@
 | long | 34.4 s, 27.9 s of it after the first tool result | 5 calls, 2312 words |
 | cancelled | 10.9 s | no process left |
 
+**Antigravity CLI 1.5.30, model gemini-helium.**
+
+- First run: `files` failed, the other three passed. agy gives the model a tool result inline up to about 9 KB (9022 bytes seen inline, about 10.3 KB not). A longer one it writes to a file under its private root and reads with its own `read_file`, and Watchtower's guard stopped the turn there. The guard now lets exactly that read pass. In a separate probe, results of 10.3, 13.7 and 16.4 KB reached the model whole this way, for one more model turn each.
+- Second run, with that fix: all four passed, with one server start each. The server was alive at the end of the three finished turns.
+
+| Turn | Time | Seen |
+|---|---|---|
+| files | 18.4 s | 3 `folder_read`; all four marker words of the page in the answer; the server refused both forbidden files (the answer names both), neither word in the client's tool results or in the answer |
+| short | 3.3 s | no call |
+| long | 69.8 s, 58.1 s of it after the first tool result | 5 calls, 4138 words |
+| cancelled | 7.2 s | no process of agy or of the server left |
+
 **OpenCode v2.5.1.** All four stopped before any request: it was not signed in on the test machine. Nothing learned, so its row stays `read_folder: none` and #3712 stays open until this run is done.
 
 **Limits.** Only the `--folder-only` server ran live, the one with `--db-path` did not. A search match that loses context lines to stay within the limit was not seen live.

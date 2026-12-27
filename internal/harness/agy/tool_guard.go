@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -271,7 +273,7 @@ func (g *toolGuard) inDescriptions(path string) bool {
 // private root. Live turns of agy 1.5.30 (2026-12-27): 9022 bytes went to the
 // model as they were; about 10.3 KB went to such a file, the call's whole result
 // was its file:// address, and the model read it with readTool.
-var storedShape = regexp.MustCompile(`^/(?:[^/]+/)*brain/[A-Za-z0-9-]{1,64}/\.system_generated/steps/[0-9]{1,9}/output\.txt$`)
+var storedShape = regexp.MustCompile(`^/` + geminiFolder + `/` + dataFolder + `/brain/[A-Za-z0-9-]{1,64}/\.system_generated/steps/[0-9]{1,9}/output\.txt$`)
 
 // lineNumber is the value of a stored read's StartLine or EndLine.
 var lineNumber = regexp.MustCompile(`^[0-9]{1,9}$`)
@@ -310,27 +312,77 @@ const (
 )
 
 // shownResult is a result of our tool as the reader sees it. The address of a
-// stored one holds the owner's home, so the reader gets the file's text, or
-// that there is none; any other result is as it came.
+// stored one holds the owner's home, so the reader gets the file's text. It is
+// agy's to write that address: as it is or percent-encoded, with other text or
+// not. So whatever would be shown and still names this call's root is replaced
+// by a fixed sentence. That goes for a stored file's own text too: all of it is
+// lost to the reader, not to the model, when it names the root. Other paths,
+// another call's root among them, are what the tool said and stay.
 func (g *toolGuard) shownResult(result string) string {
-	path, isFile := strings.CutPrefix(result, "file://")
-	if !isFile || !g.isStoredResult(filepath.Clean(path)) {
-		return result
+	if address, isFile := strings.CutPrefix(strings.TrimSpace(result), "file://"); isFile {
+		paths := []string{address} // first as it is: a folder's name can hold a %
+		if decoded, err := url.PathUnescape(address); err == nil {
+			paths = append(paths, decoded)
+		}
+		for _, path := range paths {
+			target, ok := ownFile(path, g.isStoredResult)
+			if !ok {
+				continue
+			}
+			if result, ok = g.readStored(target); !ok {
+				return storedResultGone
+			}
+			break
+		}
 	}
-	target, ok := ownFile(path, g.isStoredResult)
-	if !ok {
+	if g.namesRoot(result) {
 		return storedResultGone
 	}
-	f, err := os.OpenFile(target, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) // no link or pipe put there since
-	if err != nil {
-		return storedResultGone
+	return result
+}
+
+// readStored is the text of the stored result at target, a path with its links
+// resolved, up to maxStoredResult. Its folders can change after that, so it is
+// opened below the root, which no link leads out of, and looked at once open; a
+// pipe does not hold the open up.
+func (g *toolGuard) readStored(target string) (string, bool) {
+	for _, at := range g.roots {
+		below, in := strings.CutPrefix(target, at+"/")
+		if !in {
+			continue
+		}
+		root, err := os.OpenRoot(at)
+		if err != nil {
+			return "", false
+		}
+		defer func() { _ = root.Close() }()
+		f, err := root.OpenFile(below, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			return "", false
+		}
+		defer f.Close()
+		if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+			return "", false
+		}
+		stored, err := io.ReadAll(io.LimitReader(f, maxStoredResult))
+		return strings.ToValidUTF8(string(stored), ""), err == nil // the bound can cut a character
 	}
-	defer f.Close()
-	stored, err := io.ReadAll(io.LimitReader(f, maxStoredResult))
-	if err != nil {
-		return storedResultGone
-	}
-	return strings.ToValidUTF8(string(stored), "") // the bound can cut a character
+	return "", false
+}
+
+// percentEncoded is one encoded byte of an address.
+var percentEncoded = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
+
+// namesRoot reports whether said has the private root in it, as it is or
+// percent-encoded.
+func (g *toolGuard) namesRoot(said string) bool {
+	decoded := percentEncoded.ReplaceAllStringFunc(said, func(b string) string {
+		n, _ := strconv.ParseUint(b[1:], 16, 8) // two hex digits
+		return string([]byte{byte(n)})
+	})
+	return slices.ContainsFunc(g.roots, func(root string) bool {
+		return strings.Contains(said, root) || strings.Contains(decoded, root)
+	})
 }
 
 // capturedFields is the fields of a tool's input. The names are matched as
