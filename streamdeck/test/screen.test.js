@@ -3,37 +3,8 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert/strict');
 const path = require('node:path');
-const { BIN, OTHER_KEY_ID, option, ask, review, request, snapshot, rig, matches } = require('./support.js');
+const { BIN, OTHER_KEY_ID, option, ask, review, request, snapshot, rig, matches, session, SNAPSHOT, LOCKED, screen, card, words, said, blank, EMPTY, ACME, drawn } = require('./support.js');
 const { Screen } = require(path.join(BIN, 'screen.js')), D = require(path.join(BIN, 'draw.js'));
-
-// The sample texts of docs/design/mockups/stream-deck-answers/boards.png.
-const session = (id, tone, face, title) => ({ id, bench: 1, title, tone, face, live: true });
-const SNAPSHOT = {
-  ...snapshot(),
-  sessions: [
-    session(1, 'green', 'work', 'Mail drafts are lost after a restart'), session(2, 'orange', 'wait', 'Flaky API tests'),
-    session(3, 'purple', 'check', 'Search spec'), session(4, 'blue', 'finished', 'Export to CSV'),
-    session(5, 'red', 'failed', 'Relay reconnect'), session(6, 'grey', 'stopped', 'Guide pages')
-  ],
-  wait: [
-    ask(1),
-    review(2, { title: 'Search spec review', review: 'open' })
-  ]
-};
-const screen = (data = SNAPSHOT, answers = rig().answers) => { const s = new Screen(answers); s.level = 62; s.update(data); return s; };
-
-test('the main screen', () => {
-  matches('main.svg', screen().keys());
-});
-
-// The screen of one ask, opened by its key.
-function card(item, answers, extra = {}) {
-  const s = screen({ ...SNAPSHOT, wait: [item], ...extra }, answers);
-  s.keys()[0].act();
-  return s;
-}
-const words = (key) => [...key.image.matchAll(/<text[^>]*>([^<]*)<\/text>/g)].map((m) => m[1]);
-const said = (key) => words(key).join(' ');
 
 test('the screen of an ask with three options', () => {
   matches('ask.svg', card(ask()).keys());
@@ -335,7 +306,7 @@ test('the answer is shown on its own screen after the ask left the list, then th
     assert.equal(o.s.open, 'a1');
     o.pass(1);
     assert.equal(o.s.open, null);
-    assert.equal(said(o.s.keys()[24]), 'Mac');
+    assert.equal(said(o.s.keys()[25]), 'Benches');
   }
 });
 
@@ -394,7 +365,7 @@ test('Not sent stays on its screen after the ask left the list, then the main sc
       assert.equal(o.s.open, 'a1');
       o.pass(1);
       assert.equal(o.s.open, null, 'no live key for an ask that is gone');
-      assert.equal(said(o.s.keys()[24]), 'Mac');
+      assert.equal(said(o.s.keys()[25]), 'Benches');
     }
   }
 });
@@ -444,13 +415,24 @@ test('a locked Mac draws 32 empty keys that do nothing', () => {
   for (const k of keys) assert.deepEqual(k, { image: D.svg('') });
 });
 
-test('a failed read draws No data and nothing else', () => {
-  const s = screen();
+test('a failed read: No data, the logo and the limits, and the workbench is kept', () => {
+  const s = screen(ACME), before = s.keys();
+  before[15].act();
   s.error = 'x'; // what plugin.js sets when a read throws
   const keys = s.keys();
   assert.deepEqual(keys[11], { image: D.button('No') });
   assert.deepEqual(keys[12], { image: D.button('data') });
-  keys.forEach((k, i) => { if (i !== 11 && i !== 12) assert.deepEqual(k, { image: D.svg('') }, `key ${i}`); });
+  for (const i of [24, 30, 31]) assert.deepEqual(keys[i], before[i], `key ${i}`);
+  keys.forEach((k, i) => { if (![11, 12, 24, 30, 31].includes(i)) assert.deepEqual(k, { image: D.svg('') }, `key ${i}`); });
+  s.update(ACME);
+  assert.deepEqual([s.bench, s.view], [1, 'sessions']);
+  // The first read fails: the same, and a failed read after a locked one draws no limit.
+  const first = new Screen(rig().answers);
+  first.error = 'x';
+  assert.deepEqual(drawn(first.keys()), [11, 12, 24, 30, 31]);
+  s.update(LOCKED);
+  s.error = 'x';
+  assert.deepEqual(drawn(s.keys()), [11, 12]);
 });
 
 // Every picture goes through encodeURIComponent in the frame timer: half a surrogate pair throws there.
@@ -519,9 +501,6 @@ test('the work of wrapping a long word grows with its length, not with its squar
   assert.ok(reads(1800) <= once * 2.1);
 });
 
-const blank = (keys) => keys.forEach((k, i) => assert.deepEqual(k, { image: D.svg('') }, `key ${i}`));
-const LOCKED = { locked: true };
-
 test('a locked first snapshot blanks the deck, and unlocking draws it', () => {
   const s = screen(LOCKED);
   assert.equal(s.keys().length, 32);
@@ -542,7 +521,7 @@ test('locking and unlocking keeps the open ask and starts no wave', () => {
   assert.deepEqual(s.keys().map((k) => k.image), before);
 });
 
-const ring = (level) => D.limit(level);
+const ring = (level) => D.plan('Claude', level);
 
 test('a full week is a full circle', () => {
   for (const level of [100, 99.99, 104]) {
@@ -553,27 +532,27 @@ test('a full week is a full circle', () => {
 });
 
 test('an unknown week is the grey ring with a dash', () => {
-  const image = new Screen(rig().answers);
-  image.update(SNAPSHOT);
-  const key = image.keys()[31].image;
+  const s = new Screen(rig().answers);
+  s.update(SNAPSHOT);
+  const key = s.keys()[30].image;
   assert.equal(key, ring(null));
   assert.match(key, /stroke="#2a2e38"/);
   assert.match(key, />–<\/text>/);
-  assert.match(key, />week<\/text>/);
+  assert.match(key, />Claude<\/text>/);
   assert.doesNotMatch(key, /<path|%|#30d158/);
 });
 
-test('a failed limit read drops the old number and is logged', async () => {
-  const s = screen(), logged = [];
-  await s.readLimit(async () => { throw new Error('no CLI'); }, (m) => logged.push(m));
-  assert.equal(s.level, null);
-  assert.deepEqual(logged, ['limits failed: no CLI']);
-  await s.readLimit(async () => 7, () => {});
-  assert.equal(s.level, 7);
+test('both limits, one missing, none after a failure', () => {
+  const s = screen(), limits = () => [30, 31].map((i) => said(s.keys()[i]));
+  assert.deepEqual(limits(), ['22% Claude', '11% Codex']);
+  for (const i of [30, 31]) assert.deepEqual(s.keys()[i].go, { type: 'plan_usage' });
+  s.limits({ claude: null, codex: 0 });
+  assert.deepEqual(limits(), ['– Claude', '0% Codex']);
+  s.limits({ claude: null, codex: null });
+  assert.deepEqual(limits(), ['– Claude', '– Codex']);
 });
 
 // An agent's request on the screen.
-const EMPTY = { image: D.svg('') };
 const AGENT_ROUTE = { type: 'project', projectId: '1', pane: 'terminal', subjectId: '1' };
 const bare = (session = 1) => ({ key: 'p' + session, kind: 'hand', title: 'Export to CSV', bench: 1, session });
 const good = (wait, requests = [], answered = []) => ({ ...SNAPSHOT, wait, requests: new Map(requests), requestError: '', answered: new Set(answered) });
@@ -711,7 +690,7 @@ test('a newer request does not take the key', async () => {
     over(o.s.keys(), pressed || 24);
     o.pass(1);
     assert.equal(o.s.open, null);
-    assert.equal(said(o.s.keys()[24]), 'Mac');
+    assert.equal(said(o.s.keys()[25]), 'Benches');
     o.press(0);
     assert.deepEqual(o.s.keys()[8].image, D.request('rm -r build')[0]);
     o.press(26);

@@ -6,15 +6,17 @@ const { BIN, FIXTURE, fakeSpawn, settle, ask, review, request, snapshot } = requ
 
 async function start(first) {
   const { spawn, children } = fakeSpawn(), clock = { ms: 1700000000000 };
-  const p = { children, clock, sent: [], shown: [], posted: [], watches: [], requests: [], timers: [], exits: [], data: first, postError: null };
-  const { KeyReader } = require(path.join(BIN, 'key.js')), { Answerer } = require(path.join(BIN, 'answer.js'));
+  const p = { children, clock, sent: [], shown: [], posted: [], watches: [], requests: [], timers: [], exits: [], data: first, postError: null, showError: null, launchError: null, launched: 0, replies: [], limits: { claude: 22, codex: 11 } };
+  const { KeyReader } = require(path.join(BIN, 'key.js')), { Answerer } = require(path.join(BIN, 'answer.js')), { Screen } = require(path.join(BIN, 'screen.js'));
   const fakes = {
-    './screen.js': require(path.join(BIN, 'screen.js')),
+    './screen.js': { Screen: class extends Screen { constructor(a) { super(a, { now: () => clock.ms }); p.screen = this; } } },
     './key.js': { KeyReader: class extends KeyReader { constructor(o) { super({ ...o, spawn }); } } },
     './answer.js': { Answerer: class extends Answerer { constructor(o) { super({ ...o, now: () => clock.ms }); p.answers = this; } } },
     './data.js': {
-      snapshot: async (watch, _run, requests) => { p.watches.push(watch); p.requests.push(requests); if (p.data instanceof Error) throw p.data; return p.data; },
-      week: async () => 62, show: async (go) => { p.shown.push(go); },
+      snapshot: async (watch, _run, requests, reply) => { p.watches.push(watch); p.requests.push(requests); p.replies.push(reply); if (p.data instanceof Error) throw p.data; return p.data; },
+      limits: async () => { if (p.limits instanceof Error) throw p.limits; return p.limits; },
+      show: async (go) => { p.shown.push(go); await p.hold?.(go); if (p.showError) throw p.showError; },
+      launch: async () => { p.launched++; if (p.launchError) throw p.launchError; },
       post: async (json) => { p.posted.push(JSON.parse(json)); if (p.postError) throw p.postError; }
     }
   };
@@ -44,6 +46,7 @@ async function start(first) {
   };
   p.image = (key) => decodeURIComponent(p.sent.findLast((m) => m.event === 'setImage' && m.context === 'c' + key).payload.image);
   p.logs = () => p.sent.filter((m) => m.event === 'logMessage').map((m) => m.payload.message);
+  p.alerts = () => p.sent.filter((m) => m.event === 'showAlert').map((m) => m.context);
   p.close = () => ws.onclose(); p.signal = () => handlers.SIGTERM();
   ws.onopen();
   await settle();
@@ -178,7 +181,7 @@ test('a write that lands during Not sent is shown, by the polls of the plugin it
     await p.pass(750);
     assert.match(p.image(8), new RegExp(`>${word}<`));
     await p.pass(2000);
-    assert.match(p.image(24), />Mac</);
+    assert.match(p.image(25), />Benches</);
     assert.equal(p.pollTimer().ms, 2000);
   }
 });
@@ -248,7 +251,7 @@ test('Approve from the press to Approved', async () => {
   assert.match(p.image(8), />Approved</);
   assert.equal(p.pollTimer().ms, 2000);
   p.clock.ms += 2000; p.frame();
-  assert.match(p.image(24), />Mac</);
+  assert.match(p.image(25), />Benches</);
 });
 
 test('an approval that could not be posted is logged without the title', async () => {
@@ -330,4 +333,232 @@ test('a decision that could not be posted is logged with the number of the reque
   await p.poll();
   assert.deepEqual(p.logs(), ['request 5 not sent: Watchtower is not running', 'requests not read: database is locked']);
   assert.doesNotMatch(p.logs().join(), /Bash|git|export/i);
+});
+
+const CLOSED = new Error('Watchtower is not running');
+const TWO_BENCHES = (extra) => snapshot({ benches: [{ id: 1, name: 'acme' }, { id: 2, name: 'website' }], ...extra });
+
+test('the logo brings the app to the front, and starts it when it does not run', async () => {
+  const p = await start(snapshot());
+  await p.press(24);
+  assert.deepEqual([p.shown, p.launched], [[{}], 0]);
+  p.showError = CLOSED;
+  await p.press(24);
+  assert.deepEqual([p.launched, p.alerts(), p.logs()], [1, [], []]);
+  p.launchError = new Error('open failed');
+  await p.press(24);
+  assert.deepEqual([p.launched, p.alerts(), p.logs()], [2, ['c24'], ['launch failed: open failed']]);
+  p.showError = new Error('osascript failed'); // the app runs
+  await p.press(24);
+  assert.deepEqual([p.launched, p.alerts(), p.logs().at(-1)], [2, ['c24', 'c24'], 'show failed: osascript failed']);
+});
+
+test('no other key starts the app', async () => {
+  const p = await start(snapshot());
+  p.showError = CLOSED;
+  await p.press(31);
+  assert.deepEqual([p.launched, p.alerts()], [0, ['c31']]);
+});
+
+test('a chosen workbench without the app: the deck switches alone and the key shows the alert', async () => {
+  const p = await start(TWO_BENCHES({ wait: [ask(1), ask(2, { bench: 2, title: 'There' })] }));
+  await p.press(25);
+  assert.deepEqual(p.shown, [], 'the picker does not change the Mac');
+  p.showError = CLOSED;
+  await p.press(1);
+  assert.deepEqual(p.shown, [{ type: 'project', projectId: '2', pane: 'board' }]);
+  assert.match(p.image(0), />There</);
+  assert.deepEqual([p.alerts(), p.logs(), p.launched], [['c1'], ['show failed: Watchtower is not running'], 0]);
+  await p.poll();
+  p.frame();
+  assert.match(p.image(0), />There</, 'the next poll does not undo it');
+});
+
+test('a plugin restart: the published workbench, and no open screen', async () => {
+  const data = TWO_BENCHES({ published: '2:9' }), p = await start(data);
+  await p.press(25); await p.press(0);
+  assert.equal(p.screen.bench, 1);
+  const again = await start(data);
+  assert.deepEqual([again.screen.bench, again.screen.view, again.screen.open], [2, 'bench', null]);
+});
+
+test('only changed keys are sent', async () => {
+  const p = await start(TWO_BENCHES()), count = () => p.sent.filter((m) => m.event === 'setImage').length;
+  const before = count();
+  p.frame();
+  await p.poll();
+  p.frame();
+  assert.equal(count(), before);
+  await p.press(25);
+  // The first two keys (an ask and nothing) become workbenches, Benches is lit, and Others counts everywhere.
+  assert.deepEqual(p.sent.filter((m) => m.event === 'setImage').slice(before).map((m) => m.context), ['c0', 'c1', 'c25', 'c26']);
+});
+
+test('the poll is fast while the screen is unsettled, also after a press', async () => {
+  const p = await start(snapshot());
+  let unsettled = false;
+  Object.defineProperty(p.screen, 'unsettled', { get: () => unsettled });
+  await p.poll();
+  assert.equal(p.pollTimer().ms, 2000);
+  unsettled = true;
+  await p.press(25);
+  assert.equal(p.pollTimer().ms, 500);
+  await p.poll();
+  assert.equal(p.pollTimer().ms, 500);
+  unsettled = false;
+  await p.poll();
+  assert.equal(p.pollTimer().ms, 2000);
+});
+
+test('what the screen wants reaches the read', async () => {
+  const p = await start(snapshot());
+  assert.deepEqual(p.replies, [false]);
+  p.screen.wants = () => ({ watch: [3], requests: [4], reply: true });
+  await p.poll();
+  assert.deepEqual([p.watches.at(-1), p.requests.at(-1), p.replies.at(-1)], [[3], [4], true]);
+});
+
+test('what a press returns is shown on the Mac', async () => {
+  const p = await start(snapshot());
+  let go = { type: 'project', projectId: '1', pane: 'board' };
+  p.screen.keys = () => Array.from({ length: 32 }, () => ({ image: '<svg></svg>', act: () => go }));
+  p.frame();
+  await p.press(5);
+  assert.deepEqual(p.shown, [go]);
+  go = undefined;
+  await p.press(5);
+  assert.equal(p.shown.length, 1);
+});
+
+test('a failed post is named by its id', async () => {
+  const p = await start(snapshot());
+  p.postError = CLOSED;
+  for (const id of [1, 'r7', 'm7']) await assert.rejects(p.answers.post('{}', id));
+  assert.deepEqual(p.logs(), ['ask 1', 'request 7', 'automation 7'].map((x) => x + ' not sent: Watchtower is not running'));
+});
+
+test('a failed read of the automations is logged once until it changes', async () => {
+  const failed = (automationError) => snapshot({ automations: null, automationError });
+  const p = await start(failed('database is locked'));
+  await p.poll();
+  p.data = { locked: true };
+  await p.poll();
+  p.data = failed('database is locked');
+  await p.poll();
+  assert.deepEqual(p.logs(), ['automations not read: database is locked']);
+  p.data = snapshot();
+  await p.poll();
+  p.data = failed('database is locked');
+  await p.poll();
+  assert.equal(p.logs().length, 2);
+});
+
+test('the limits are read every minute; a failure drops both numbers and is logged', async () => {
+  const p = await start(snapshot());
+  assert.match(p.image(30), />22%</); assert.match(p.image(31), />11%</);
+  p.limits = new Error('no CLI');
+  await p.pass(60250);
+  assert.match(p.image(30), />–</); assert.match(p.image(31), />–</);
+  assert.deepEqual(p.logs(), ['limits failed: no CLI']);
+  p.limits = { claude: 7, codex: null };
+  await p.pass(60250);
+  assert.match(p.image(30), />7%</); assert.match(p.image(31), />–</);
+});
+
+test('a failed read keeps the logo and the limits alive', async () => {
+  const p = await start(snapshot());
+  p.data = new Error('no CLI');
+  await p.poll();
+  p.frame();
+  await p.press(24); await p.press(30); await p.press(25);
+  assert.deepEqual(p.shown, [{}, { type: 'plan_usage' }]);
+  assert.match(p.image(11), />No</);
+});
+
+test('two fast picks: the Mac gets the second one last, also when the first is slow or fails', async () => {
+  for (const fails of [false, true]) {
+    const p = await start(TWO_BENCHES()), done = [];
+    let release;
+    p.hold = (go) => new Promise((ok, no) => { release = () => { if (fails && !done.length) no(new Error('osascript failed')); else ok(); done.push(go.projectId); }; });
+    await p.press(25); await p.press(0);
+    await p.press(25); await p.press(1);
+    assert.deepEqual(p.shown.map((g) => g.projectId), ['1'], 'the second waits for the first');
+    release(); await settle();
+    assert.deepEqual(p.shown.map((g) => g.projectId), ['1', '2']);
+    release(); await settle();
+    assert.deepEqual(done, ['1', '2']);
+    assert.equal(p.screen.bench, 2);
+    assert.deepEqual([p.alerts(), p.logs()], fails ? [['c0'], ['show failed: osascript failed']] : [[], []]);
+  }
+});
+
+test('the Mac opened a workbench, and the owner chose another before the poll: the choice stays', async () => {
+  const p = await start(TWO_BENCHES());
+  p.data = TWO_BENCHES({ published: `2:${p.clock.ms + 10}` });
+  p.clock.ms += 20;
+  await p.press(25); await p.press(0);
+  await p.poll();
+  assert.equal(p.screen.bench, 1);
+});
+
+// The three below press right after a poll, before the next frame.
+test('a workbench deleted by a read cannot be chosen', async () => {
+  const p = await start(TWO_BENCHES());
+  await p.press(25);
+  p.data = snapshot();
+  await p.poll();
+  const t = p.screen.t;
+  await p.press(1);
+  assert.deepEqual([p.shown, p.screen.bench, p.screen.view], [[], 1, 'picker']);
+  assert.equal(p.screen.t, t, 'the animations did not move');
+});
+
+test('a card that a read closes is redrawn at once, and its keys are dead', async () => {
+  const p = await ready();
+  p.data = snapshot({ wait: [] });
+  await p.poll();
+  assert.doesNotMatch(p.image(8), />In the</);
+  await p.press(8);
+  assert.deepEqual(p.posted, []);
+  // An agent that no longer waits, with its request still stored as pending.
+  const q = await start(pending());
+  await q.press(0); await q.press(24);
+  q.children[0].exit(0, FIXTURE.key + '\n'); await settle();
+  q.frame();
+  q.data = pending(5, { wait: [] });
+  await q.poll();
+  assert.doesNotMatch(q.image(24), />Allow</);
+  await q.press(24);
+  assert.deepEqual(q.posted, []);
+});
+
+test('keys of the workbench the Mac left do nothing in the new one', async () => {
+  const sessions = Array.from({ length: 30 }, (_, i) => ({ id: i + 1, bench: 1, title: 's' + i, tone: 'grey', face: 'stopped', live: true }));
+  const wait = [1, 2].flatMap((bench) => Array.from({ length: 17 }, (_, i) => ask(bench * 100 + i, { bench })));
+  const opened = async (...keys) => {
+    const p = await start(TWO_BENCHES({ sessions, wait }));
+    for (const k of keys) await p.press(k);
+    p.data = TWO_BENCHES({ sessions, wait, published: `2:${p.clock.ms + 1}` });
+    await p.poll();
+    return p;
+  };
+  // Both rows have three pages. The old More, on the second page, led to the third.
+  const row = await opened(7);
+  await row.press(7);
+  assert.deepEqual([row.screen.bench, row.screen.page], [2, 1], 'the new More leads to the second page');
+  const all = await opened(15);
+  await all.press(22); await all.press(23);
+  assert.deepEqual([all.screen.bench, all.screen.view, all.screen.sessionPage], [2, 'bench', 0]);
+  assert.doesNotMatch(all.image(23), />Back</);
+  assert.doesNotMatch((await opened()).image(15), />all</);
+});
+
+test('after a failed read no key of the last screen works', async () => {
+  const p = await start(TWO_BENCHES());
+  await p.press(25);
+  p.data = new Error('no CLI');
+  await p.poll();
+  await p.press(1);
+  assert.deepEqual([p.shown, p.screen.bench], [[], 1]);
+  assert.match(p.image(11), />No</);
 });
