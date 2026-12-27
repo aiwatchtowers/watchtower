@@ -16,6 +16,8 @@ final class ReviewNavigationDestination: CodeLocationDestination, CodeDefinition
     var root: CodeRoot?
     /// A view spanning the pane (`ReviewDestinationAnchor`).
     weak var anchor: NSView?
+    /// A drawer lies over the pane: a focus inside its bounds is the drawer's.
+    var isCovered = false
     /// The centres the pages' messages go to; nil = no navigation.
     weak var definitions: CodeNavigationCenter?
     weak var usages: CodeUsagesCenter?
@@ -23,7 +25,7 @@ final class ReviewNavigationDestination: CodeLocationDestination, CodeDefinition
     weak var page: (any CodeDefinitionPage & CodeUsagesPage)?
 
     var isKeyDestination: Bool {
-        guard let anchor, let window = anchor.window else { return false }
+        guard !isCovered, let anchor, let window = anchor.window else { return false }
         // Open Quickly's panel takes key while it is up; the window under it
         // stays main and keeps its first responder.
         guard window.isKeyWindow || window.isMainWindow,
@@ -70,11 +72,13 @@ struct ReviewDestinationAnchor: NSViewRepresentable {
     func makeNSView(context: Context) -> PassThroughView {
         let view = PassThroughView()
         destination.anchor = view
+        destination.isCovered = context.environment.askDrawerCovers
         return view
     }
 
     func updateNSView(_ view: PassThroughView, context: Context) {
         destination.anchor = view
+        destination.isCovered = context.environment.askDrawerCovers
     }
 
     /// Never takes a click.

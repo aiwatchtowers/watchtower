@@ -448,11 +448,18 @@ final class SplitDrawerTests: XCTestCase {
         let vm: WorkbenchesViewModel
     }
 
-    private func host(_ vm: WorkbenchesViewModel, width: CGFloat) throws -> Hosted {
+    /// A window the owner works in.
+    private final class MainWindow: NSWindow {
+        override var isMainWindow: Bool { true }
+    }
+
+    private func host(_ vm: WorkbenchesViewModel, width: CGFloat, isMain: Bool = false) throws -> Hosted {
         let bench = try XCTUnwrap(vm.selectedWorkbench)
         let host = NSHostingView(rootView: WorkbenchCoveredWorkspace(vm: vm, project: bench).environment(appState))
         host.frame = NSRect(x: 0, y: 0, width: width, height: 500)
-        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        let window = isMain
+            ? MainWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            : NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
         settle()
@@ -585,6 +592,35 @@ final class SplitDrawerTests: XCTestCase {
             let drawer = try XCTUnwrap(drawers.first)
             XCTAssertEqual(drawer.convert(drawer.bounds, to: nil).minX, 607, accuracy: 1, "\(host), ask \(ask)")
         }
+    }
+
+    /// The keyboard in the drawer is not in the Branch review it covers: a file link opens Files.
+    func testACoveredBranchReviewTakesNoJump() async throws {
+        try "package a\n".write(to: folder.appendingPathComponent("a.go"), atomically: true, encoding: .utf8)
+        let vm = try await page((terminalA, .changes(a.id)))
+        vm.askPlaceTimeout = .zero
+        let hosted = try host(vm, width: 1207, isMain: true)
+        defer { hosted.window.close() }
+        // The page, measured, opened the ask by itself.
+        vm.asks.closeDrawer(projectID: project)
+        settle()
+        XCTAssertNil(vm.coveredPane(projectID: project))
+        let bench = try XCTUnwrap(vm.selectedWorkbench)
+        let root = vm.codeRoot(sessionID: a.id, project: bench)
+        // In the right pane, and in the drawer once it is there.
+        let editor = NSTextView(frame: NSRect(x: 850, y: 200, width: 100, height: 40))
+        hosted.window.contentView?.addSubview(editor)
+        hosted.window.makeFirstResponder(editor)
+        XCTAssertTrue(vm.keyDestination(for: root) is ReviewNavigationDestination, "on screen it takes the jump")
+
+        await vm.showAsk(askA, projectID: project)
+        settle()
+        XCTAssertEqual(vm.coveredPane(projectID: project), .changes(a.id))
+        hosted.window.makeFirstResponder(editor)
+        XCTAssertNil(vm.keyDestination(for: root))
+        let opened = await vm.openAskLink(OpenQuicklyTarget(path: "a.go", line: 1, col: nil), projectID: project, sessionID: a.id)
+        XCTAssertTrue(opened)
+        XCTAssertEqual(vm.uncoveredPanes(projectID: project), [terminalA, .files])
     }
 
     /// The panel's kept section is that of the session the owner sees.
