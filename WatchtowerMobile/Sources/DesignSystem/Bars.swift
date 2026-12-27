@@ -104,16 +104,15 @@ struct SmallActionStyle: ButtonStyle {
     }
 }
 
-/// A composer's round ↑: white on the tone, grey while there is nothing to send.
+/// A composer's round ↑: white on the accent, grey while there is nothing to send.
 struct RoundSendLabel: View {
-    var tone = PhoneTone.accent
     @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         Image(systemName: "arrow.up.circle.fill")
             .font(.title)
             .symbolRenderingMode(.palette)
-            .foregroundStyle(isEnabled ? Color.white : Color.secondary, isEnabled ? tone.color : Fill.card)
+            .foregroundStyle(isEnabled ? Color.white : Color.secondary, isEnabled ? PhoneTone.accent.color : Fill.card)
             .frame(minWidth: PhoneMetrics.minTouch, minHeight: PhoneMetrics.minTouch)
             .contentShape(Rectangle())
     }

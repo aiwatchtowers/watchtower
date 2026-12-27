@@ -389,7 +389,7 @@ public struct ChatSelectionQuoteOverlay: View {
                 // A mouse click reaches the tracker first
                 // (`handleMouseDown`); the button's own action is a fallback.
                 Button { tracker.askAboutSelection() } label: {
-                    Label("Ask about this", systemImage: "text.quote")
+                    Label(ChatMessageMenuItem.askLabel, systemImage: "text.quote")
                         .font(.callout)
                         .lineLimit(1)
                         .frame(width: button.width, height: button.height)
