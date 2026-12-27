@@ -1,6 +1,6 @@
 # Mac load: CPU, memory and disk on the Mac, the iPhone and the Stream Deck
 
-**Status:** waiting for the owner's review
+**Status:** approved (ask #1530)
 **Target:** #1437
 **Mockup:** [`docs/design/mockups/mac-load/`](../../design/mockups/mac-load/README.md) (approved in ask #1528; [all screens on one page](https://claude.ai/artifact/3SqcskoY6jxNqCdK4is2GG), private to the owner). Where it and this spec differ, this spec wins
 
