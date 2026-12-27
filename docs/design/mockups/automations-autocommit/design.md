@@ -12,6 +12,20 @@ The app does everything. There are no buttons, and nothing to look at in Project
 
 If the folder has other changes that git would have to overwrite, step 3 stops at staging. The owner's changes are never touched.
 
+## On the automation itself
+
+The card gets one new line under the schedule, only for recipes in an **In Git** folder:
+
+| State | Line |
+|---|---|
+| Pushed | In Git · on main |
+| Just saved | In Git · pushing to main… |
+| No network | In Git · will be pushed when the network is back |
+| Refused by a hook, or `main` refuses direct pushes | In Git · not on main |
+| Changed by somebody else on `main` | In Git · differs from main |
+
+When only the owner can decide, the card also shows a banner like today's "Needs your confirmation", with one button: **Edit** (a hook refused it), **Compare…** (changed on `main`) or **Project Setup…** (direct pushes refused). The row in the list on the left changes its last line in those three cases only. Personal automations and **Only on This Mac** folders show none of this.
+
 ## When something fails
 
 | What happened | What the app does |
