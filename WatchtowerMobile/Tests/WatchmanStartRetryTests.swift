@@ -544,7 +544,7 @@ final class WatchmanStartRetryTests: XCTestCase {
         hub.starter.startSheetHandOvers[.inbox] = 501
         let model = hub.center.model(sessionID: session)
 
-        hub.starter.retryFilledSheet(model, session: session, filledFrom: progress.row, on: .workbench)
+        XCTAssertTrue(hub.starter.retryKept(progress, sessions: hub.center, on: .workbench))
         XCTAssertEqual(hub.starter.startSheetHandOvers[.workbench], session)
         XCTAssertEqual(model.form?.goal, Hub.params.goal, "the hand-over opens filled from the kept start")
 

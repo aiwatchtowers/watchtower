@@ -33,6 +33,9 @@ struct WorkbenchView: View {
     @State private var showOlder = false
     /// The opened row inside a fold the list was taken to; the fold's content scrolls on to it once built.
     @State private var pendingRow: OpenedScroll.Pending?
+    /// The folds whose content is built now (its `onAppear` without its `onDisappear`): only a row in one of them can
+    /// be scrolled to straight away.
+    @State private var builtFolds: Set<RowFold> = []
     /// The session whose Close Session… waits for the confirmation, and the confirmation shown.
     @State private var closingSession: Int64?
     @State private var closeShown: SessionActionsModel.CloseConfirmation?
@@ -315,13 +318,13 @@ struct WorkbenchView: View {
     /// The session or ask the detail column shows, when its row is in this list and the list is beside the detail:
     /// the fold that holds it (older sessions, closed asks) opens and the list scrolls to it. A lazy stack has no frame
     /// for a row it has not built yet, and a row inside a fold may sit below the built rows (a long list): the list goes
-    /// to the fold first, and the fold's content, once built, takes it on to the row (`scrollToPendingRow`).
+    /// to the fold first, and the fold's content, once built, takes it on to the row (`foldBuilt`).
     private func scrollToOpened(_ menu: WorkbenchMenuModel, _ proxy: ScrollViewProxy) {
         guard mode != .stack, let anchor = Self.openedAnchor(menu, detail: env.navigation.workbenchDetailPath.first) else {
             pendingRow = nil
             return
         }
-        let scroll = OpenedScroll(anchor) { $0 == .older ? showOlder : showClosed }
+        let scroll = OpenedScroll(anchor) { builtFolds.contains($0) }
         pendingRow = scroll.pending
         switch scroll.pending?.fold {
         case .older?: showOlder = true
@@ -333,16 +336,17 @@ struct WorkbenchView: View {
     }
 
     /// `fold`'s content was built: the row the list was taken to that fold for is now there to scroll to.
-    private func scrollToPendingRow(in fold: RowFold, _ proxy: ScrollViewProxy) {
-        guard let pending = pendingRow, pending.fold == fold else { return }
-        pendingRow = nil
-        Task { proxy.scrollTo(pending.row, anchor: .center) }
+    private func foldBuilt(_ fold: RowFold, _ proxy: ScrollViewProxy) {
+        builtFolds.insert(fold)
+        guard let row = OpenedScroll.consume(&pendingRow, built: fold) else { return }
+        Task { proxy.scrollTo(row, anchor: .center) }
     }
 
-    /// Where the list goes for the opened row (final review F6 round 2): straight to a row outside the folds or in a
-    /// fold already open; to a closed fold, which opens and takes the list on to the row once its content is built.
+    /// Where the list goes for the opened row (final review F6, rounds 2 and 3): straight to a row outside the folds
+    /// or in a fold whose content is built; otherwise to the fold first, open or not (a list built again, a switch back
+    /// to Sessions, has not built a fold below the screen yet), and the fold's content takes it on to the row once built.
     struct OpenedScroll: Equatable {
-        /// The row a closed fold's content scrolls on to.
+        /// The row a fold's content scrolls on to once built.
         struct Pending: Equatable {
             let fold: RowFold
             let row: String
@@ -352,17 +356,24 @@ struct WorkbenchView: View {
         let atTop: Bool
         let pending: Pending?
 
-        init(_ anchor: (fold: RowFold?, row: String), expanded: (RowFold) -> Bool) {
-            if let fold = anchor.fold, !expanded(fold) {
+        init(_ anchor: (fold: RowFold?, row: String), built: (RowFold) -> Bool) {
+            if let fold = anchor.fold, !built(fold) {
                 (target, atTop, pending) = (fold.scrollID, true, Pending(fold: fold, row: anchor.row))
             } else {
                 (target, atTop, pending) = (anchor.row, false, nil)
             }
         }
+
+        /// `fold`'s content was built: the row waiting for it, once; nil for another fold's or none.
+        static func consume(_ pending: inout Pending?, built fold: RowFold) -> String? {
+            guard let waiting = pending, waiting.fold == fold else { return nil }
+            pending = nil
+            return waiting.row
+        }
     }
 
     /// The fold of Sessions that holds a row.
-    enum RowFold: Equatable {
+    enum RowFold: Hashable {
         case older, closed
 
         var scrollID: String {
@@ -420,7 +431,8 @@ struct WorkbenchView: View {
                 if let older = menu.olderLabel {
                     DisclosureGroup(older, isExpanded: $showOlder) {
                         SessionCard(rows: menu.older, menu: listMenu) { askClose($0) }
-                            .onAppear { scrollToPendingRow(in: .older, proxy) }
+                            .onAppear { foldBuilt(.older, proxy) }
+                            .onDisappear { builtFolds.remove(.older) }
                     }
                     .id(WorkbenchRowAnchor.olderFold)
                     .font(.footnote)
@@ -444,7 +456,8 @@ struct WorkbenchView: View {
                                 .openedRow(AskRoute(id: ask.id), in: .workbench, scrollID: WorkbenchRowAnchor.ask(ask.id))
                             }
                         }
-                        .onAppear { scrollToPendingRow(in: .closed, proxy) }
+                        .onAppear { foldBuilt(.closed, proxy) }
+                        .onDisappear { builtFolds.remove(.closed) }
                     }
                     .id(WorkbenchRowAnchor.closedFold)
                     .font(.footnote)

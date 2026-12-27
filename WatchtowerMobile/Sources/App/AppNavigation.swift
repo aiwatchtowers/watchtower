@@ -62,6 +62,7 @@ final class AppNavigation {
             // The pushes and the sheet first: a start form that closed with its workbench lets its run go too.
             if !localPushes.isEmpty || sheet[.workbench] != nil { pruneLocalPushes() }
             forgetClosedWorkbench()
+            closeCoveredConfirmation(over: oldValue)
         }
     }
 
@@ -221,6 +222,15 @@ final class AppNavigation {
             let shown: AutomationRunModel? = if case let .startForm(_, .automations(run))? = sheet[.workbench] { run } else { nil }
             automationRuns = automationRuns.filter { $0.key == opened || $0.value === shown }
         }
+    }
+
+    /// A push over the opened workbench in one stack (a row's link, the close queue's next session) covers its
+    /// Automations segment: its Run confirmation closes, or it would come back over the list on Back (final review
+    /// round 3). A fold writes no path, so it keeps the dialog; in two columns the list stays beside the detail.
+    private func closeCoveredConfirmation(over old: [WorkbenchScreen]) {
+        guard columnMode == .stack, workbenchPath.count > max(old.count, 1),
+              case let .workbench(route)? = workbenchPath.first else { return }
+        automationRuns[route.id]?.flow.confirming = nil
     }
 
     /// Drops every Automations run, and a start form one of them has open: the hub's session was replaced under the

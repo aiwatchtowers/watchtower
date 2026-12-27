@@ -172,20 +172,60 @@ final class DuoFinalFixTests: XCTestCase {
         XCTAssertNil(WorkbenchView.openedAnchor(menu, detail: nil))
     }
 
-    /// Round 2: a row outside the folds or in a fold already open is scrolled to straight away, nothing left
-    /// pending; a closed fold is scrolled to and opens, its row waiting for the fold's content.
-    func testOpenedScrollGoesStraightToARowInAnOpenFold() {
+    /// Rounds 2 and 3: a row outside the folds or in a fold whose content is built is scrolled to straight away,
+    /// nothing left pending; a row in a fold not built yet (closed, or open on a list built again) goes to the fold
+    /// first, and the fold's content, once built, takes the list on to the row once.
+    func testOpenedScrollGoesFoldFirstUnlessTheFoldIsBuilt() {
         let row = WorkbenchRowAnchor.session(7)
-        let open = WorkbenchView.OpenedScroll((.older, row)) { _ in true }
-        XCTAssertEqual(open, WorkbenchView.OpenedScroll((nil, row)) { _ in false }, "as a row outside the folds")
-        XCTAssertEqual(open.target, row)
-        XCTAssertFalse(open.atTop)
-        XCTAssertNil(open.pending, "nothing waits for a fold already built")
+        let built = WorkbenchView.OpenedScroll((.older, row)) { _ in true }
+        XCTAssertEqual(built, WorkbenchView.OpenedScroll((nil, row)) { _ in false }, "as a row outside the folds")
+        XCTAssertEqual(built.target, row)
+        XCTAssertFalse(built.atTop)
+        XCTAssertNil(built.pending, "nothing waits for a fold already built")
 
-        let closed = WorkbenchView.OpenedScroll((.closed, row)) { $0 == .older }
-        XCTAssertEqual(closed.target, WorkbenchView.RowFold.closed.scrollID)
-        XCTAssertTrue(closed.atTop)
-        XCTAssertEqual(closed.pending, .init(fold: .closed, row: row))
+        // Open (or closed) but not built: the Older fold of a Sessions list shown again after Board.
+        var notBuilt = WorkbenchView.OpenedScroll((.older, row)) { $0 == .closed }
+        XCTAssertEqual(notBuilt.target, WorkbenchView.RowFold.older.scrollID)
+        XCTAssertTrue(notBuilt.atTop)
+        XCTAssertEqual(notBuilt.pending, .init(fold: .older, row: row))
+
+        var pending = notBuilt.pending
+        XCTAssertNil(WorkbenchView.OpenedScroll.consume(&pending, built: .closed), "another fold's content leaves it")
+        XCTAssertEqual(WorkbenchView.OpenedScroll.consume(&pending, built: .older), row)
+        XCTAssertNil(pending)
+        XCTAssertNil(WorkbenchView.OpenedScroll.consume(&pending, built: .older), "taken once")
+        notBuilt = WorkbenchView.OpenedScroll((.closed, row)) { _ in false }
+        XCTAssertEqual(notBuilt.pending, .init(fold: .closed, row: row))
+    }
+
+    /// Round 3 item 1: the closed asks' fold stays open across Board and back; the Sessions list built again (lazy,
+    /// the fold below its first screen) still comes back at the opened ask's row.
+    func testSessionsAgainScrollsToTheOpenedRowInAnOpenFold() async throws {
+        let (root, host) = try await workbenchTab(size: DuoLayoutTests.landscape)
+        defer { host.close() }
+        let closed = try XCTUnwrap(try menu(root).closedAsks.last, "the demo has a closed ask")
+        let navigation = root.env.navigation
+        navigation.workbenchPath = [DuoLayoutTests.acme, .ask(AskRoute(id: closed.id))]
+        let onScreen = {
+            HostedStack.labelledFrames(in: host.window).contains { element in
+                element.label.contains(closed.title) && element.frame.minX < PhoneMetrics.listColumn
+                    && element.frame.minY >= 0 && element.frame.maxY <= DuoLayoutTests.landscape.height
+            }
+        }
+        try await DuoLayoutTests.turn(host, "the closed ask's row on screen") { navigation.columnMode == .columns && onScreen() }
+
+        try await Self.select("Board", host)
+        try await DuoLayoutTests.turn(host, "the board shown") { !onScreen() }
+        try await Self.select("Sessions", host)
+        try await DuoLayoutTests.turn(host, "the row on screen again, its fold still open") { onScreen() }
+    }
+
+    /// Picks `title` on the workbench's segments, as a tap does (a segment takes no accessibility activation).
+    private static func select(_ title: String, _ host: HostedStack) async throws {
+        try await DuoLayoutTests.turn(host, "the segments") { DuoLayoutTests.segments(host) != nil }
+        let control = try XCTUnwrap(DuoLayoutTests.segments(host))
+        control.selectedSegmentIndex = try XCTUnwrap((0..<control.numberOfSegments).first { control.titleForSegment(at: $0) == title })
+        control.sendActions(for: .valueChanged)
     }
 
     // MARK: - Round 2: the goal sheet and the Run confirmation
@@ -252,6 +292,32 @@ final class DuoFinalFixTests: XCTestCase {
         _ = host.pump { false }
         XCTAssertTrue(navigation.automationRuns[DemoSeed.acmeID] === run, "the same run")
         XCTAssertEqual(run.flow.confirming, release, "the confirmation is still up after the fold")
+    }
+
+    /// Round 3 item 2: a push over the workbench in one stack (here the close queue's next session) covers the
+    /// Automations segment and closes its Run confirmation, so Back shows none; in two columns the list stays beside
+    /// the detail and keeps it.
+    func testAPushOverAutomationsClosesTheRunConfirmation() async throws {
+        let env = try await WorkbenchHostedDemo.root(self).env
+        let navigation = env.navigation
+        navigation.workbenchPath = [DuoLayoutTests.acme]
+        navigation.workbenchSegments[DemoSeed.acmeID] = .automations
+        let release = try XCTUnwrap(env.workbenchReplica.snapshot.workbench(DemoSeed.acmeID)?.automations?.first)
+        let run = WorkbenchAutomationsView.run(DemoSeed.acmeID, replica: env.workbenchReplica, writer: env.boardWriter, env: env)
+
+        navigation.columnMode = .columns
+        run.tap(release)
+        navigation.workbenchPath.append(DuoLayoutTests.session(10))
+        XCTAssertEqual(run.flow.confirming, release, "beside the detail the list is not covered")
+        navigation.workbenchPath = [DuoLayoutTests.acme]
+
+        navigation.columnMode = .stack
+        XCTAssertEqual(run.flow.confirming, release, "a fold leaves it")
+        navigation.workbenchPath.append(DuoLayoutTests.session(10))
+        XCTAssertNil(run.flow.confirming, "the push covers the segment")
+        navigation.workbenchPath = [DuoLayoutTests.acme]
+        XCTAssertTrue(navigation.automationRuns[DemoSeed.acmeID] === run)
+        XCTAssertNil(run.flow.confirming, "Back shows none")
     }
 
     /// Item 3: switching the segment closes the confirmation, and leaving the workbench drops the run with it, so

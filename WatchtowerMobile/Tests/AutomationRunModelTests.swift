@@ -1,3 +1,4 @@
+import SwiftUI
 import WatchtowerKit
 import WatchtowerSync
 import XCTest
@@ -14,8 +15,25 @@ final class AutomationRunModelTests: XCTestCase {
         try await WorkbenchHostedDemo.root(self).env
     }
 
-    private func run(_ env: AppEnvironment) -> AutomationRunModel {
-        WorkbenchAutomationsView.run(DemoSeed.acmeID, replica: env.workbenchReplica, writer: env.boardWriter, env: env)
+    private func run(_ env: AppEnvironment, workbench: Int64 = DemoSeed.acmeID) -> AutomationRunModel {
+        WorkbenchAutomationsView.run(workbench, replica: env.workbenchReplica, writer: env.boardWriter, env: env)
+    }
+
+    /// A workbench the demo Mac holds besides the seed: "Forms", with one recipe ("Stamp") that has a start form
+    /// (`inputs`, as the Mac sends it) and no confirmation.
+    private static let formsID: Int64 = 98
+    private static let stampID: Int64 = 81
+    private static let noteJSON: [String: Any] = ["key": "note", "label": "Note", "type": "text"]
+
+    private static func forms(inputs: [[String: Any]]) throws -> CloudRecord {
+        let stamp: [String: Any] = ["id": stampID, "name": "Stamp", "kind": "button", "asks_first": false, "state": "runnable", "inputs": inputs]
+        let json = DemoSeed.JSON.workbench(formsID, ["name": "Forms", "automations": [stamp]])
+        return try DemoSeed.record(kind: .workbench, id: formsID, json: json, modifiedAt: Date())
+    }
+
+    /// "Stamp" as the replica holds it.
+    private func formStamp(_ env: AppEnvironment) throws -> WorkbenchAutomation {
+        try XCTUnwrap(env.workbenchReplica.snapshot.workbench(Self.formsID)?.automations?.first { $0.id == Self.stampID })
     }
 
     /// The demo's "Release notes" (asks first, no form).
@@ -54,45 +72,59 @@ final class AutomationRunModelTests: XCTestCase {
         XCTAssertNil(run.flow.message)
     }
 
-    /// A start form's Run sends through the writer's sheet path: one run, carrying the sheet's values. The demo's
-    /// running "Changelog check" (no confirmation, no form) stands in for the replica's record: Run is checked
-    /// against it, and a running automation still takes a run.
+    /// A start form's Run sends through the writer's sheet path: one run, carrying the values filled in the sheet.
+    /// The hub's "Forms" workbench holds a recipe with a form and no confirmation.
     func testAFormSheetsRunSendsTheSheet() async throws {
-        let env = try await demo()
-        env.navigation.workbenchPath = [DuoLayoutTests.acme]
-        let run = run(env)
-        let changelog = try XCTUnwrap(env.workbenchReplica.snapshot.workbench(DemoSeed.acmeID)?.automations?.first { $0.id == 72 })
-        let sheet = StartFormSheetModel(name: changelog.name, fields: changelog.inputs)
+        let env = try await WorkbenchHostedDemo.root(self, extra: [try Self.forms(inputs: [Self.noteJSON])]).env
+        env.navigation.workbenchPath = [.workbench(WorkbenchRoute(id: Self.formsID))]
+        let run = run(env, workbench: Self.formsID)
+        let stamp = try formStamp(env)
+        XCTAssertEqual(stamp.inputs, [Self.note])
+        run.tap(stamp)
+        let sheet = try XCTUnwrap(run.flow.form, "its form opens")
+        sheet.setText("Ship v2", for: "note")
 
-        run.submit(changelog, sheet: sheet)
+        run.submit(try XCTUnwrap(run.flow.formAutomation), sheet: sheet)
         try await poll({ self.sentRuns(env) == 1 }, "the sheet's run is sent")
         let row = try XCTUnwrap(try env.activeSession.store.pendingActions().first { $0.action.kind == .automationRun })
-        XCTAssertEqual(row.entityRecordName, BoardWriter.automationRecordName(72))
+        XCTAssertEqual(row.entityRecordName, BoardWriter.automationRecordName(Self.stampID))
+        let params = try AutomationRunParams(wireParams: row.action.params)
+        XCTAssertEqual(params.input, ["note": .string("Ship v2")], "the sheet's values go with the run")
+        XCTAssertTrue(params.confirmed)
         XCTAssertNil(run.flow.message)
     }
 
-    /// A Run on an automation that changed meanwhile waits for its sheet to close, then takes the new route: here the
-    /// confirmation the replica's record now asks for. Nothing is sent before it.
+    /// A Run on a form whose recipe changed meanwhile waits for its sheet to close, then opens the new form, saying
+    /// why. The sheet closes from the UIKit side, as a swipe closes it: the host's dismissal sends the run its close.
+    /// Nothing is sent.
     func testARerouteTakesItsRouteOnceTheSheetClosed() async throws {
-        let env = try await demo()
-        env.navigation.workbenchPath = [DuoLayoutTests.acme]
-        let run = run(env)
-        let release = try release(env)
-        run.tap(try withForm(env))
+        let (root, publish) = try await WorkbenchHostedDemo.publishing(self, extra: [try Self.forms(inputs: [Self.noteJSON])])
+        let env = root.env
+        let host = HostedStack(Color.clear.tabSheetHost(.workbench), env: env, linking: root.linking, size: DuoLayoutTests.phone)
+        defer { host.close() }
+        env.navigation.tab = .workbench
+        env.navigation.workbenchPath = [.workbench(WorkbenchRoute(id: Self.formsID))]
+        let run = run(env, workbench: Self.formsID)
+        run.tap(try formStamp(env))
         let form = try XCTUnwrap(run.flow.form)
-        // Presented without a form or a confirmation; the replica's record asks first now.
-        let presented = WorkbenchAutomation(id: release.id, name: release.name, kind: release.kind, asksFirst: false, state: .runnable)
+        try await DuoLayoutTests.turn(host, "the form is up") { host.window.rootViewController?.presentedViewController != nil }
 
-        run.submit(presented, sheet: form)
-        XCTAssertEqual(run.flow.pendingReroute, release)
+        let place = ["key": "place", "label": "Place", "type": "text"]
+        try await publish([try Self.forms(inputs: [Self.noteJSON, place])])
+        try await poll({ (try? self.formStamp(env).inputs.count) == 2 }, "the replica holds the changed form")
+        run.submit(try XCTUnwrap(run.flow.formAutomation), sheet: form)
+        XCTAssertNotNil(run.flow.pendingReroute)
         XCTAssertEqual(run.flow.message, StartFormText.changed)
-        XCTAssertNil(run.flow.confirming, "the sheet is still up: nothing presents yet")
+        XCTAssertTrue(shownForm(env)?.0 === form, "the sheet is still up: nothing presents yet")
 
-        env.navigation.dismissSheet(in: .workbench)
-        run.closed()
+        host.window.rootViewController?.dismiss(animated: false)
+        try await DuoLayoutTests.turn(host, "the new form presents") {
+            if let shown = shownForm(env)?.0 { shown !== form } else { false }
+        }
+        let shown = try XCTUnwrap(shownForm(env)?.0)
+        XCTAssertEqual(shown.fields.map(\.key), ["note", "place"], "the form as the recipe holds it now")
+        XCTAssertEqual(shown.notice, StartFormText.changed)
         XCTAssertNil(run.flow.pendingReroute)
-        XCTAssertEqual(run.flow.confirming, release, "the new route: the confirmation")
-        XCTAssertNil(env.navigation.sheet[.workbench])
         XCTAssertEqual(sentRuns(env), 0)
     }
 

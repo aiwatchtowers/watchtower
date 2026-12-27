@@ -78,11 +78,23 @@ final class DuoSheetGuardTests: XCTestCase {
         for nested in Self.nestedInHostSheet {
             // `Parent(`, `Parent.init(`, with any space or line break before the parenthesis.
             let construction = try NSRegularExpression(pattern: #"\b"# + nested.parent + #"\s*(\.init)?\s*\("#)
-            let builders = try files.filter { $0 != nested.file }.filter { file in
+            let builders = try files.filter { file in
                 let text = try String(contentsOf: sources.appendingPathComponent(file), encoding: .utf8)
                 return construction.firstMatch(in: text, range: NSRange(location: 0, length: (text as NSString).length)) != nil
             }
             XCTAssertEqual(builders, ["App/TabSheetHost.swift"], "\(nested.parent) is built only by the tab's host")
+        }
+    }
+
+    /// Final review F2: the start sheet's Try again on a kept start goes through `SessionStarter.retryKept`, which
+    /// records the hand-over under the sheet's host tab (`WatchmanStartRetryTests`); a bare `openHandOver` or
+    /// `retryFilledSheet` from the sheet would skip or bypass that path.
+    func testStartSheetRetriesAKeptStartThroughTheStarter() throws {
+        let sheet = try String(
+            contentsOf: sources.appendingPathComponent("Features/Workbench/StartSessionSheet.swift"), encoding: .utf8)
+        XCTAssertTrue(sheet.contains("starter.retryKept(progress, sessions: env.watchmanSessions, on: hostTab)"))
+        for bypass in ["openHandOver(", "retryFilledSheet(", "handOverKept("] {
+            XCTAssertFalse(sheet.contains(bypass), "the start sheet calls \(bypass) itself")
         }
     }
 

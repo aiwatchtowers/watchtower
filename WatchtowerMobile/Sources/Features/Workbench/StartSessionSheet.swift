@@ -681,12 +681,10 @@ private extension StartSessionSheet {
             watchman?.fill(from: progress.params)
             (runner, startsAnew) = (.watchman, true)
             updateShown()
-        case let .filledSheet(session)?:
-            starter.retryFilledSheet(env.watchmanSessions.model(sessionID: session), session: session, filledFrom: progress.row, on: hostTab)
+        case .filledSheet?, .handOver?:
+            // The kept start's retry lives on the starter, where its tests drive it (final review F2).
             retried = progress.actionID
-        case let .handOver(row)?:
-            retried = progress.actionID
-            Task { await starter.handOverKept(row) }
+            starter.retryKept(progress, sessions: env.watchmanSessions, on: hostTab)
         case nil:
             break
         }
