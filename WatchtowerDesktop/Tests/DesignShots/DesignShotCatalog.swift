@@ -86,6 +86,10 @@ enum DesignShotCatalog {
             DesignShot(name: "session-rows-title-narrow", size: NSSize(width: 214, height: 0)) {
                 DesignShotFixtures.sessionRowsTitle(width: 190)
             },
+            // Board #1475: a hovered Ready-to-check row stays inside the panel.
+            DesignShot(name: "session-row-review-hover", size: NSSize(width: 244, height: 0)) {
+                DesignShotFixtures.sessionRowReviewHover(width: 220)
+            },
             // #2850 Task 10 (spec P1): a kind no registry row has, as "unknown agent gemini".
             DesignShot(name: "session-row-unknown-agent", size: NSSize(width: 300, height: 0)) {
                 UnknownAgentShotFixtures.sessionRows(width: 276)
@@ -1144,6 +1148,32 @@ enum DesignShotFixtures {
                                reportProgress: 0.6, quickDelete: {}, showsDelete: true, opensIn: .terminal)
                 .panelTab(isSelected: true)
             TerminalSessionRow(row: shell, actions: actions)
+        }
+        .frame(width: width)
+        .padding(Spacing.medium)
+        .shotFrame()
+        .panelBackground())
+    }
+
+    /// A Ready-to-check row at rest, then hovered: Review Branch and the ✕
+    /// join its details line.
+    static func sessionRowReviewHover(width: CGFloat) -> AnyView {
+        let session = TerminalSession(
+            id: 42, projectID: 1, kind: .codex, title: "acme billing export and invoice reconciliation",
+            titleSource: .user, folderPath: "/tmp/acme",
+            createdAt: "2026-10-01T12:00:00Z", lastActiveAt: "2026-10-01T12:00:00Z"
+        )
+        let row = SessionSwitcherPresentation.Row(
+            session: session, state: .live(.readyToCheck, openAsks: 1, openQuestionAsks: 0, openReviewAsks: 1),
+            caption: "Ready for review", badge: nil, shortcut: nil
+        )
+        let actions = SessionRowActions(open: { _ in }, rename: { _ in }, delete: { _ in }, reviewChanges: { _ in })
+        return AnyView(VStack(alignment: .leading, spacing: Spacing.medium) {
+            ForEach([false, true], id: \.self) { hovered in
+                TerminalSessionRow(row: row, actions: actions, openAsks: 1, reportLine: "#42 · 3/5",
+                                   reportProgress: 0.6, quickDelete: {}, showsDelete: hovered, opensIn: .terminal)
+                    .panelTab(isSelected: hovered)
+            }
         }
         .frame(width: width)
         .padding(Spacing.medium)

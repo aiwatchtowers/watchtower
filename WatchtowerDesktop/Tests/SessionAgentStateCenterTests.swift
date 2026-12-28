@@ -1303,7 +1303,7 @@ final class SessionAgentStateCenterTests: XCTestCase {
                                             title: session.title, state: state, at: "t")
             let row = SessionSwitcherPresentation.rows([session], liveIDs: [id], statuses: [id: status], now: Date())[0]
             let view = TerminalSessionRow(row: row, actions: actions, showsDelete: true)
-            return try view.inspect().findAll(ViewType.Button.self).compactMap { try? $0.labelView().text().string() }
+            return try view.inspect().findAll(ViewType.Button.self).compactMap { try? $0.accessibilityLabel().string() }
         }
         let ready = try hoverLabels(.live(.readyToCheck, openAsks: 1, openQuestionAsks: 0, openReviewAsks: 1))
         let stopped = try hoverLabels(.live(.stopped))

@@ -108,11 +108,17 @@ struct TerminalSessionRow: View {
     }
 
     /// Review Branch on a Ready-to-check row and the ✕, shown on hover.
+    /// Icons only: a text button does not shrink, and beside the ask counts
+    /// it pushed the row past the panel's edge (board #1475).
     @ViewBuilder private var hoverButtons: some View {
         if row.state.kind == .readyToCheck, session.projectID != nil, let reviewChanges = actions.reviewChanges {
-            Button("Review Branch") { reviewChanges(session) }
-                .buttonStyle(.kitQuiet)
-                .help("Review this session's branch")
+            Button { reviewChanges(session) } label: {
+                Image(systemName: "plus.forwardslash.minus")
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.borderless)
+            .help("Review Branch")
+            .accessibilityLabel("Review Branch")
         }
         if let quickDelete {
             SessionRowDeleteButton {

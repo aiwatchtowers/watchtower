@@ -240,6 +240,35 @@ final class WorkbenchSessionReportLineTests: XCTestCase {
         }
     }
 
+    /// A Ready-to-check row with everything on its details line stays inside
+    /// the panel while hovered (board #1475): a wider row runs past the
+    /// panel's edge and the list gives it a wrong height.
+    func testAFullRowStaysInsideThePanelWhileHovered() async throws {
+        let projectID = try await workbench()
+        let row = try await session(projectID: projectID)
+        let vm = WorkbenchesViewModel(dbPool: pool, cli: nil, defaults: defaults)
+        let state = SessionSwitcherPresentation.State.live(.readyToCheck, openAsks: 1, openQuestionAsks: 0, openReviewAsks: 1)
+        let status = SessionAgentStatus(sessionID: row.id, workbenchID: projectID, workbenchName: "acme",
+                                        title: row.title, state: state, at: "t")
+        let presented = SessionSwitcherPresentation.rows([row], liveIDs: [row.id], statuses: [row.id: status], now: Date())[0]
+        let actions = SessionRowActions(open: { _ in }, rename: { _ in }, delete: { _ in }, reviewChanges: { _ in })
+        // The default panel less the list's margins and one nesting step.
+        let width = PanelResizeHandle.defaultWidth - 24 - SessionsPanelSessionRow.nestIndent
+        for hovered in [false, true] {
+            var drawn: CGFloat = 0
+            let view = TerminalSessionRow(
+                row: presented, actions: actions, openAsks: 1, reportLine: "#314 · 14/15 · PR #147 open", reportProgress: 0.9,
+                closedAsks: OwnerAskClosedButton(vm: vm, projectID: projectID, sessionID: row.id, count: 12),
+                quickDelete: {}, showsDelete: hovered, opensIn: .terminal
+            )
+            .onGeometryChange(for: CGFloat.self, of: \.size.width) { drawn = $0 }
+            _ = try ViewRenderProbe(size: NSSize(width: width, height: 120))
+                .render(view, XCTUnwrap(NSAppearance(named: .darkAqua)))
+            XCTAssertGreaterThan(drawn, 0, "precondition: the row was laid out")
+            XCTAssertLessThanOrEqual(drawn, width, "hovered: \(hovered)")
+        }
+    }
+
     func testARunningStandaloneTerminalKeepsOneLine() async throws {
         let row = try await session(projectID: nil, kind: .shell)
         let presented = SessionSwitcherPresentation.rows([row], liveIDs: [row.id], statuses: [:], now: Date())[0]
