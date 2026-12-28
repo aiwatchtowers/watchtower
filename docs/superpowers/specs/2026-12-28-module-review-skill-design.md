@@ -106,7 +106,7 @@ Refuters run on Fable for every level. Seam and architecture agents run on Fable
 
 ## A finding
 
-`unit`, `check`, `severity` (Critical, High, Medium, Low), `path:line` at the pinned commit, `claim`, `scenario`, `evidence`, `fix` in one line, and `test` that should exist. The script refuses a file where a required field is empty or a path does not exist.
+`unit`, `check`, `severity` (Critical, High, Medium, Low), `path:line` at the pinned commit, `claim`, `scenario`, `evidence`, `fix` in one line, and `test` that should exist. The script refuses a file where a required field is empty or a path is not in the commit.
 
 The refuter answers `confirmed`, `rejected` or `unproven`, each with a reason and a code reference. Rejected findings leave the report; only their count stays. Unproven ones go to a separate section with what would settle them. All code in this review is read, not run, so "confirmed" means "confirmed by reading the code", and the report says so.
 
@@ -159,7 +159,7 @@ Each result file has one writer: the agent of that unit and role. The controller
 
 About 1.2 million lines without Go tests. Reading them once is an estimated 12–15 million tokens. C1 is read twice and refutation comes on top, so the total is several times more. The pilot measures the real figure before anyone commits to the rest.
 
-Measured in the first live run (25 agents, 2026-12-28): about $3 of API list price for each reviewer agent and $1.20 for each refuter. The harness reports only the size of an agent's last request, so the skill counts agents and multiplies; it does not add up tokens.
+Measured in the first live run (25 agents, 2026-12-28): about $3 of API list price for each reviewer agent and $1.20 for each refuter. The run had three small modules, so this is a lower bound for full units. The harness reports only the size of an agent's last request, so the skill counts agents and multiplies; it does not add up tokens.
 
 ## Guard tests
 

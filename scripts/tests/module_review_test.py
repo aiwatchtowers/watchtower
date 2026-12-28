@@ -127,7 +127,8 @@ class ModuleReviewTest(unittest.TestCase):
         data = {
             "commit": self.units()["commit"], "unit": unit, "role": role,
             "findings": list(findings), "not_reviewed": [],
-            "tests_seen": [{"case": "worst mistake", "test": ""}],
+            "tests_seen": [{"module": self.units()["units"][0]["modules"][0]["path"],
+                            "case": "worst mistake", "test": ""}],
         }
         data.update(fields)
         self.write(path, json.dumps(data))
@@ -546,8 +547,9 @@ class ModuleReviewTest(unittest.TestCase):
         unit = self.one_module()
         at = {"commit": self.units()["commit"], "unit": unit}
         here = {"location": "internal/a/a.go:1"}
+        seen = [dict(t, module="internal/a") for t in shapes[0]["tests_seen"]]
         self.check(self.raw(unit, "danger", **dict(
-            shapes[0], **at, findings=[dict(finding, **here)])))
+            shapes[0], **at, findings=[dict(finding, **here)], tests_seen=seen)))
         self.write(os.path.join(self.run_dir, "verdicts", unit + ".json"), json.dumps(dict(
             shapes[1], **at, verdicts=[dict(shapes[1]["verdicts"][0], **here)])))
         self.check(os.path.join(self.run_dir, "verdicts", unit + ".json"))
@@ -719,6 +721,25 @@ class ModuleReviewTest(unittest.TestCase):
         self.raw(unit, "danger", [good])
         for name in ("id", "verdict", "reason", "location"):
             self.assertIn(name, self.check(self.verdicts(unit, "danger-1", **{name: ""}), code=1))
+
+    def test_tests_seen_module(self):
+        # A unit can hold several modules; the report counts gaps for each one.
+        unit = self.one_module()
+        case = {"case": "c", "test": ""}
+        for bad in (case, dict(case, module=""), dict(case, module="internal/b"),
+                    dict(case, module=["internal/a"])):
+            self.assertIn("module", self.check(self.raw(unit, "danger", tests_seen=[bad]), code=1))
+        self.check(self.raw(unit, "danger", tests_seen=[dict(case, module="internal/a")]))
+
+    def test_location_not_in_commit(self):
+        # A build output is in the worktree, but not in the next one that resume makes.
+        self.setup_repo(table("Alpha: Go", ("a", "C1")),
+                        {"internal/a/a.go": go_file("a", 3), ".gitignore": "build/\n"})
+        unit = self.plan("c1")["units"][0]["id"]
+        self.write(os.path.join(self.repo, "build", "out.go"), "package out\n")
+        out = self.check(self.raw(
+            unit, "danger", [self.finding("danger-1", location="build/out.go:1")]), code=1)
+        self.assertIn("not in the commit", out)
 
     def test_invalid_json(self):
         unit = self.one_module()

@@ -645,6 +645,7 @@ class Run:
             self.data = read_json(path)
             self.commit, self.repo = self.data["commit"], self.data["repo"]
             self.units = {u["id"]: u for u in self.data["units"]}
+            self.tracked = None  # filled by the first location
         except (OSError, ValueError, KeyError, TypeError) as e:
             raise Problem("%s cannot be read: %r" % (path, e)) from None
 
@@ -688,6 +689,10 @@ class Run:
             return "outside the repository"
         if not os.path.isfile(full):
             return "no such file"
+        if self.tracked is None:
+            self.tracked = set(tracked_files(self.repo))
+        if os.path.normpath(path) not in self.tracked:
+            return "not in the commit under this name"
         total = count_lines(full)
         if not 1 <= int(line) <= total:
             return "the file has %d lines" % total
@@ -761,9 +766,13 @@ class Run:
                 errors.append("not_reviewed %d: empty or not a text" % i)
         for i, seen_test in enumerate(self.items(data, "tests_seen", errors), 1):
             where = "tests_seen %d" % i
-            if self.check_item(seen_test, where, ("case",), errors) \
-                    and not isinstance(seen_test.get("test"), str):
+            if not self.check_item(seen_test, where, ("case",), errors):
+                continue
+            if not isinstance(seen_test.get("test"), str):
                 errors.append("%s: test is not a text" % where)
+            paths = [m["path"] for m in self.units[unit]["modules"]]
+            if role not in CROSS_ROLES and seen_test.get("module") not in paths:
+                errors.append("%s: module is not one of %s" % (where, ", ".join(paths)))
         return errors, findings
 
     def valid_findings(self, unit):

@@ -45,8 +45,8 @@ An agent reads "Every role" and the section of its own role.
   ],
   "not_reviewed": ["internal/x/big.go: lines 900-1400 not read"],
   "tests_seen": [
-    {"case": "the token is revoked during a sync", "test": "TestSyncRevoked"},
-    {"case": "the disk is full during the write", "test": ""}
+    {"module": "internal/x", "case": "the token is revoked during a sync", "test": "TestSyncRevoked"},
+    {"module": "internal/x", "case": "the disk is full during the write", "test": ""}
   ]
 }
 ```
@@ -55,7 +55,7 @@ An agent reads "Every role" and the section of its own role.
 - `check`: `vulnerability`, `documents`, `bug`, `failure`, `seam`, `ui`, `architecture`, `speed`, `prompt` or `dead code`.
 - What your section lists under "Read first" is required reading, and so are the engine files that the codes ask for. A long feature note or contract file may be searched, but read the whole passages on your unit. A result without this reading comes back to you.
 - `not_reviewed`: every file, or part of a file, that you did not read, and every question you could not settle, with the reason. `[]` when there is none. It is no shame; silence is a mistake.
-- `tests_seen`: a case and the test that would go red if it broke. An empty `test` means that you looked and no test does, or that the test stays green when the case breaks. That is a gap in the tests, not a finding.
+- `tests_seen`: a case and the test that would go red if it broke. An empty `test` means that you looked and no test does, or that the test stays green when the case breaks. That is a gap in the tests, not a finding. `module` is the `path` of the module in your unit; `seam`, `architecture` and `ui` leave it out.
 - No findings is a good result: `"findings": []`. Do not fill the list with doubtful ones.
 
 **Known vulnerabilities** (`danger`, `full`, `light`). Compare every finding with check `vulnerability` with `known-security.md` in the run folder. The same defect at the same place, also when the line moved: `known` is `<disposition>:<KEY>` from that file, for example `open:KEY` or `fixed:KEY`. No match: `""`. Report a known one all the same.
