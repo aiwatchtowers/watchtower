@@ -235,6 +235,15 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
         let error = try XCTUnwrap(vm.sessionActionErrors[p])
         XCTAssertTrue(error.hasPrefix("Could not check Codex's saved sessions"), error)
         XCTAssertTrue(error.contains("the saved session was kept"), error)
+        XCTAssertTrue(error.contains("Codex's home folder is unknown"), error)
+    }
+
+    /// The reason names the agent it is about, not always Codex.
+    func testAnUnresolvedHomeNamesItsAgent() {
+        let agent = AgentKind(registryID: "sample-agent")
+        let reason = AgentHomeUnresolved(agent: agent).localizedDescription
+        XCTAssertTrue(reason.contains("so \(agent.displayName)'s home folder is unknown"), reason)
+        XCTAssertFalse(reason.contains("CODEX_HOME"), reason)
     }
 
     /// Work on It for Watchman (#1397) says so: nobody started.
