@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 )
 
 func TestTickTotal(t *testing.T) {
@@ -75,7 +76,10 @@ func TestReader_ReadsDriveBytes(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, c.DiskRead == nil, c.DiskWritten == nil, "one sum without the other")
 	if c.DiskRead == nil {
-		t.Skip("no drive bytes: expected only on a VM whose every drive is virtual")
+		vm, err := unix.SysctlUint32("kern.hv_vmm_present")
+		require.NoError(t, err)
+		require.EqualValues(t, 1, vm, "no drive bytes on a real Mac")
+		t.Skip("no drive bytes: a VM whose every drive is virtual")
 	}
 	// This Mac started from one of these drives.
 	assert.Positive(t, *c.DiskRead)
