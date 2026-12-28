@@ -339,7 +339,9 @@ func (s *session) look(ctx context.Context, p db.AutomationPush) (seen onMainNow
 	seen.main = main
 	blob, text, err := workbenchgit.RecipeOnMain(ctx, rc.o, rc.rel, main)
 	if errors.Is(err, workbenchgit.ErrNotOnThisMac) {
-		log.Printf("automations: %s: %v", p.Path, err)
+		// err names the command that prints main's text, and an agent that must
+		// not get that text sees the log.
+		log.Printf("automations: %s: main's version is %v", p.Path, workbenchgit.ErrNotOnThisMac)
 		return seen, fmt.Errorf("%s's version of this recipe is %w. To get it, run: git -C %s show %s", main.Branch,
 			workbenchgit.ErrNotOnThisMac, shellQuote(rc.o.Folder), shellQuote("origin/"+main.Branch+":./"+rc.rel))
 	}

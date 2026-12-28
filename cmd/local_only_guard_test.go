@@ -68,6 +68,7 @@ var localOnlyDecisions = map[string]rawDecision{
 	"automations steps":            {rawFilters, "arguments, results and errors of each step"},
 	"automations dry-run":          {rawFilters, "error and step results"},
 	"automations show":             {rawFilters, "the instruction a watch gave its track, or a recipe with one of unknown origin (--json)"},
+	"automations git-status":       {rawFilters, "both recipe texts of --compare; the output of the repository's check, which can quote a recipe"},
 	"briefing generate":            {rawFilters, "the error of the recipe's run"},
 	"day-plan generate":            {rawFilters, "the error of the recipe's run"},
 	"tracks generate":              {rawFilters, "the error of the recipe's run"},
@@ -75,12 +76,14 @@ var localOnlyDecisions = map[string]rawDecision{
 	"ideas mine":                   {rawFilters, "the error of the recipe's run"},
 	"reaction-commands list":       {rawFilters, "the error of the recipe's run"},
 
-	"actions approve":      {rawOwnerOnly, "the owner's decision"},
-	"actions apply":        {rawOwnerOnly, "the owner's decision"},
-	"actions dismiss":      {rawOwnerOnly, "the owner's decision"},
-	"actions propose":      {rawOwnerOnly, "the owner's Inbox press"},
-	"actions settle-draft": {rawOwnerOnly, "the owner's save"},
-	"automations preview":  {rawOwnerOnly, "the owner's dry run of a draft"},
+	"actions approve":          {rawOwnerOnly, "the owner's decision"},
+	"actions apply":            {rawOwnerOnly, "the owner's decision"},
+	"actions dismiss":          {rawOwnerOnly, "the owner's decision"},
+	"actions propose":          {rawOwnerOnly, "the owner's Inbox press"},
+	"actions settle-draft":     {rawOwnerOnly, "the owner's save"},
+	"automations preview":      {rawOwnerOnly, "the owner's dry run of a draft"},
+	"automations push":         {rawOwnerOnly, "the Desktop's push; detail is the output of git and the repository's check"},
+	"automations push-resolve": {rawOwnerOnly, "the owner's choice"},
 
 	"":                {rawElsewhere, "the REPL refuses while a source is ticked, as ask does"},
 	"ask":             {rawElsewhere, "refuses while a source is ticked, whoever runs it"},
@@ -378,13 +381,14 @@ func (f *rawFixture) cases() []rawCase {
 // Every refusing and filtering command is run by a case below, or by the test
 // given here.
 var rawProvedApart = map[string]func(*testing.T){
-	"inbox task":        TestLocalOnly_InboxTaskCopiesNothing,
-	"actions reject":    TestLocalOnly_ActionsRejectHidesTheRow,
-	"briefing generate": TestLocalOnlyProof_RunErrorUnderAgent,
-	"day-plan generate": TestLocalOnlyProof_RunErrorUnderAgent,
-	"tracks generate":   TestLocalOnlyProof_RunErrorUnderAgent,
-	"tracks scan":       TestLocalOnlyProof_RunErrorUnderAgent,
-	"ideas mine":        TestLocalOnlyProof_RunErrorUnderAgent,
+	"inbox task":             TestLocalOnly_InboxTaskCopiesNothing,
+	"actions reject":         TestLocalOnly_ActionsRejectHidesTheRow,
+	"automations git-status": TestLocalOnly_GitStatusOfARecipe,
+	"briefing generate":      TestLocalOnlyProof_RunErrorUnderAgent,
+	"day-plan generate":      TestLocalOnlyProof_RunErrorUnderAgent,
+	"tracks generate":        TestLocalOnlyProof_RunErrorUnderAgent,
+	"tracks scan":            TestLocalOnlyProof_RunErrorUnderAgent,
+	"ideas mine":             TestLocalOnlyProof_RunErrorUnderAgent,
 }
 
 func TestLocalOnly_EveryGuardedCommandHasACase(t *testing.T) {
