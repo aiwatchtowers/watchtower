@@ -16,6 +16,7 @@ import (
 
 	"watchtower/internal/automations"
 	"watchtower/internal/db"
+	"watchtower/internal/devpack"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/workbenchgit"
 )
@@ -168,7 +169,7 @@ func (s *session) handle(ctx context.Context, p db.AutomationPush) error {
 		return s.resumeStep(ctx, p)
 	}
 	for range maxRaces {
-		rc, ready, err := s.ready(ctx, p)
+		rc, ready, err := s.ready(ctx, p, s.locate)
 		if err != nil || !ready {
 			return err
 		}
@@ -180,10 +181,13 @@ func (s *session) handle(ctx context.Context, p db.AutomationPush) error {
 	return s.fail(p, failMoment, "Somebody else keeps pushing to main at the same time.")
 }
 
-// ready checks that p may be sent from its folder now (spec §1). When it may
-// not, the row holds the reason already.
-func (s *session) ready(ctx context.Context, p db.AutomationPush) (rc recipe, ok bool, err error) {
-	rc, reason, err := s.locate(ctx, p)
+// finder is locate or place.
+type finder func(context.Context, db.AutomationPush) (recipe, string, error)
+
+// ready checks that p may be sent from its folder now (spec §1 rules 1 and
+// 4). When it may not, the row holds the reason already.
+func (s *session) ready(ctx context.Context, p db.AutomationPush, find finder) (rc recipe, ok bool, err error) {
+	rc, reason, err := find(ctx, p)
 	if err != nil {
 		return rc, false, s.failed(ctx, p, err)
 	}
@@ -215,9 +219,29 @@ func recipeFolder(path string) string {
 	return filepath.Dir(filepath.Dir(filepath.Dir(path)))
 }
 
+const notInGit = "The folder's automations are not kept in git."
+
 // locate finds the row's folder; reason says why the recipe stays on this
 // Mac.
 func (s *session) locate(ctx context.Context, p db.AutomationPush) (rc recipe, reason string, err error) {
+	rc, reason, err = s.place(ctx, p)
+	if err != nil || reason != "" {
+		return rc, reason, err
+	}
+	fa, err := workbenchgit.ReadFolderAutomations(ctx, rc.o)
+	if err != nil {
+		return rc, "", err
+	}
+	if fa.State != workbenchgit.AutomationsGit {
+		return rc, notInGit, nil
+	}
+	rc.key, err = repositoryKey(rc.folder.FolderPath)
+	return rc, "", err
+}
+
+// place is the part of locate that runs no git: the folder is on the bench,
+// at its path, and not switched to Only on This Mac. It leaves rc.key empty.
+func (s *session) place(ctx context.Context, p db.AutomationPush) (rc recipe, reason string, err error) {
 	dir := recipeFolder(p.Path)
 	slug, isRecipe := strings.CutSuffix(filepath.Base(p.Path), recipeExt)
 	if !isRecipe || automations.WorkbenchDir(dir) != filepath.Dir(p.Path) {
@@ -238,17 +262,14 @@ func (s *session) locate(ctx context.Context, p db.AutomationPush) (rc recipe, r
 		return rc, "The folder is no longer at its path.", nil
 	}
 	rc = recipe{folder: *folder, o: s.options(folder.FolderPath), slug: slug}
-	fa, err := workbenchgit.ReadFolderAutomations(ctx, rc.o)
+	local, err := devpack.HasOwnGitExclude(folder.FolderPath, devpack.AutomationsExcludeLine)
 	if err != nil {
 		return rc, "", err
 	}
-	if fa.State != workbenchgit.AutomationsGit {
-		return rc, "The folder's automations are not kept in git.", nil
+	if local {
+		return rc, notInGit, nil
 	}
-	if rc.rel, err = filepath.Rel(dir, p.Path); err != nil {
-		return rc, "", err
-	}
-	rc.key, err = repositoryKey(folder.FolderPath)
+	rc.rel, err = filepath.Rel(dir, p.Path)
 	return rc, "", err
 }
 
@@ -345,18 +366,20 @@ func (s *session) push(ctx context.Context, p db.AutomationPush, rc recipe, main
 	if err := s.reached("built"); err != nil {
 		return false, err
 	}
-	stopped, stopErr := false, error(nil)
-	rc.o.BeforePush = func(ctx context.Context) error {
-		ok, err := s.stillWanted(ctx, p)
-		if ok && err == nil {
+	last, lastErr := lastCheckPush, error(nil)
+	o := rc.o
+	o.BeforePush = func(ctx context.Context) error {
+		if last, lastErr = s.lastCheck(ctx, p, rc, main); last == lastCheckPush && lastErr == nil {
 			return nil
 		}
-		stopped, stopErr = true, err
 		return errStopped
 	}
-	outcome, err := workbenchgit.PushRecipeCommit(ctx, rc.o, commit, main)
-	if stopped {
-		return false, stopErr
+	outcome, err := workbenchgit.PushRecipeCommit(ctx, o, commit, main)
+	if errors.Is(err, errStopped) {
+		if last == lastCheckAgain {
+			s.mains.moved(rc.key)
+		}
+		return last == lastCheckAgain, lastErr
 	}
 	if err != nil {
 		return false, s.failed(ctx, p, err)
@@ -388,19 +411,39 @@ func (s *session) push(ctx context.Context, p db.AutomationPush, rc recipe, main
 
 var errStopped = errors.New("the recipe is not to be pushed any more")
 
-// stillWanted is asked directly before git push: the folder may be local or
-// off the bench by now, and saves and the owner's choices do not take the
-// lock. A change made while git push itself runs, its pre-push hook included,
-// is not seen: nothing can be asked between the hook and the sending.
-func (s *session) stillWanted(ctx context.Context, p db.AutomationPush) (bool, error) {
-	if _, ok, err := s.ready(ctx, p); !ok || err != nil {
-		return false, err
+// lastResult is what the check before git push found.
+type lastResult int
+
+const (
+	lastCheckPush  lastResult = iota
+	lastCheckStop             // the row says why, or is not this one any more
+	lastCheckAgain            // the comparison came out differently: start again from step 1
+)
+
+// lastCheck repeats, directly before git push, what the push was decided on:
+// the owner's choices, saves and commits do not take the lock. git is read
+// first, as it takes the longest; then what needs no git, the row last. A
+// change made while git push itself runs, its pre-push hook included, is not
+// seen: nothing can be asked between the hook and the sending.
+func (s *session) lastCheck(ctx context.Context, p db.AutomationPush, rc recipe, main workbenchgit.MainRef) (lastResult, error) {
+	if _, ok, err := s.ready(ctx, p, s.locate); !ok || err != nil {
+		return lastCheckStop, err
+	}
+	_, v, err := compare(ctx, rc, p, main)
+	if err != nil {
+		return lastCheckStop, s.failed(ctx, p, err)
+	}
+	if v != verdictPush {
+		return lastCheckAgain, nil
+	}
+	if _, ok, err := s.ready(ctx, p, s.place); !ok || err != nil {
+		return lastCheckStop, err
 	}
 	now, err := s.current(p.Path)
-	if err != nil || now == nil {
-		return false, err
+	if err != nil || now == nil || now.Generation != p.Generation || now.WorkbenchID != p.WorkbenchID {
+		return lastCheckStop, err
 	}
-	return now.Generation == p.Generation && now.WorkbenchID == p.WorkbenchID, nil
+	return lastCheckPush, nil
 }
 
 // onMain records that main holds the row's text as blob, seen in main.Commit,

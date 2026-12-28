@@ -1,11 +1,15 @@
 package gitpush
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -994,30 +998,127 @@ func TestPush_ChecksTheFolderOnEveryTry(t *testing.T) {
 	r.wantState("digest", db.PushIdle)
 }
 
-// The checkout of main for its hook can take minutes.
-func TestPush_ChangeDuringTheCheckoutOfMainIsSeen(t *testing.T) {
-	t.Parallel()
-	r := newRig(t)
+// duringCheckout runs do while main is checked out for its pre-push hook, and
+// returns how many limits the runs took: the checkout one, the push another.
+func (r *rig) duringCheckout(do func()) *int {
+	r.t.Helper()
 	dir := r.colleagueClone()
 	r.script(filepath.Join(dir, "scripts/hooks/pre-push"), "exit 0")
-	gitIn(t, dir, "add", "-A")
-	gitIn(t, dir, "commit", "-q", "-m", "hook")
-	gitIn(t, dir, "push", "-q", "origin", "HEAD")
-	gitIn(t, r.work, "config", "core.hooksPath", "scripts/hooks")
-	r.save("digest", v1)
-	limits := 0 // the checkout takes the first, the push the second
+	gitIn(r.t, dir, "add", "-A")
+	gitIn(r.t, dir, "commit", "-q", "-m", "hook")
+	gitIn(r.t, dir, "push", "-q", "origin", "HEAD")
+	gitIn(r.t, r.work, "config", "core.hooksPath", "scripts/hooks")
+	limits := 0
 	r.runner.GitOptions = func(folder string) workbenchgit.Options {
 		return workbenchgit.Options{Folder: folder, PushContext: func(ctx context.Context) (context.Context, context.CancelFunc) {
 			if limits++; limits == 1 {
-				r.onlyOnThisMac()
+				do()
 			}
 			return context.WithCancel(ctx)
 		}}
 	}
+	return &limits
+}
+
+// The checkout of main for its hook can take minutes.
+func TestPush_ChangeDuringTheCheckoutOfMainIsSeen(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	limits := r.duringCheckout(r.onlyOnThisMac)
+	r.save("digest", v1)
 	r.run(Request{})
-	assert.Equal(t, 1, limits)
+	assert.Equal(t, 1, *limits)
 	r.wantState("digest", db.PushIdle)
 	assert.Empty(t, r.onMain("digest"))
+}
+
+// A text that was only confirmed stays on its branch, also when it is
+// committed there after the comparison: a commit does not touch the row.
+func TestPush_ConfirmedTextCommittedDuringTheRun(t *testing.T) {
+	t.Parallel()
+	for name, when := range map[string]func(*rig, func()){
+		"commit built":           func(r *rig, do func()) { r.at("built", do) },
+		"main being checked out": func(r *rig, do func()) { r.duringCheckout(do) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			when(r, func() { r.commit("digest", v1) })
+			before := r.commits()
+			r.confirm("digest", v1)
+			r.run(Request{})
+			r.wantState("digest", db.PushIdle)
+			assert.Equal(t, before, r.commits(), "main is unchanged")
+		})
+	}
+}
+
+// gitCalls lets see look at every git call of the run after "built"; its
+// error is returned in place of the call.
+func (r *rig) gitCalls(see func(args []string) error) {
+	armed := false
+	r.runner.after = func(p string) error {
+		armed = p == "built"
+		return nil
+	}
+	r.runner.GitOptions = func(string) workbenchgit.Options {
+		return workbenchgit.Options{Run: func(ctx context.Context, dir string, stdin []byte, name string, args ...string) ([]byte, int, error) {
+			if armed {
+				if err := see(args); err != nil {
+					return nil, -1, err
+				}
+			}
+			c := exec.CommandContext(ctx, name, args...)
+			c.Dir, c.Stdin = dir, bytes.NewReader(stdin)
+			out, err := c.Output()
+			return out, c.ProcessState.ExitCode(), err
+		}}
+	}
+}
+
+// The last check reads git first: what the owner does meanwhile is seen.
+func TestPush_FolderChangesDuringTheLastCheck(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(*rig){
+		"only on this Mac": (*rig).onlyOnThisMac,
+		"off the bench":    (*rig).leaveBench,
+	} {
+		for _, call := range []string{"--diff-filter=D", "hash-object"} { // the folder's state, the last of the comparison
+			t.Run(name+", "+call, func(t *testing.T) {
+				t.Parallel()
+				r := newRig(t)
+				r.save("digest", v1)
+				changed := false
+				r.gitCalls(func(args []string) error {
+					if !changed && slices.Contains(args, call) {
+						changed = true
+						change(r)
+					}
+					return nil
+				})
+				r.run(Request{})
+				assert.True(t, changed)
+				r.wantState("digest", db.PushIdle)
+				assert.Empty(t, r.onMain("digest"))
+			})
+		}
+	}
+}
+
+func TestPush_GitThatDidNotStartIsNoSetupFailure(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.save("digest", v1)
+	r.gitCalls(func(args []string) error {
+		if slices.Contains(args, "push") {
+			return &os.PathError{Op: "fork/exec", Path: "git", Err: syscall.EMFILE}
+		}
+		return nil
+	})
+	for i := range 3 {
+		r.run(Request{RetryNow: true})
+		assert.Equal(t, i+1, r.wantState("digest", db.PushPending).Attempts)
+	}
 }
 
 func TestPush_MainResetDuringTheRunStaysReset(t *testing.T) {

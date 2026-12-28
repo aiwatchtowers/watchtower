@@ -594,7 +594,7 @@ const (
 	PushRemoteRefused PushVerdict = "remote_refused" // a protected branch, a server hook
 	PushHookRefused   PushVerdict = "hook_refused"   // the folder's pre-push hook
 	PushTimedOut      PushVerdict = "timed_out"
-	PushUnreachable   PushVerdict = "unreachable" // no connection to origin
+	PushUnreachable   PushVerdict = "unreachable" // no connection to origin, or it broke
 	PushFailed        PushVerdict = "failed"
 )
 
@@ -721,6 +721,10 @@ func pushCommit(ctx context.Context, o Options, r *repo, config []string, commit
 	case pctx.Err() != nil:
 		return PushOutcome{Verdict: PushTimedOut}, nil
 	}
+	var exited *exec.ExitError
+	if !errors.As(err, &exited) { // git did not start: this Mac's trouble, no answer
+		return PushOutcome{}, err
+	}
 	return refusedPush(string(out), code, err, refspec), nil
 }
 
@@ -737,7 +741,7 @@ func refusedPush(out string, code int, err error, refspec string) PushOutcome {
 	} else if code == 1 && !endsInTransport(res.Detail) {
 		res.Verdict, fallback = PushHookRefused, out // the hook's own stdout
 	}
-	if res.Verdict == PushFailed && re != nil && containsAny(withoutRemoteLines(re.stderr), networkFailures) {
+	if res.Verdict == PushFailed && re != nil && connectionFailed(re.stderr, res.Detail) {
 		res.Verdict = PushUnreachable
 	}
 	if res.Detail == "" {
@@ -747,6 +751,16 @@ func refusedPush(out string, code int, err error, refspec string) PushOutcome {
 		res.Detail = string(d[len(d)-pushDetailLimit:])
 	}
 	return res
+}
+
+// connectionFailed: origin was not reached, or the connection broke. An HTTP
+// status is an answer of the server, whatever git says after it.
+func connectionFailed(stderr, detail string) bool {
+	own := withoutRemoteLines(stderr)
+	if strings.Contains(own, "RPC failed; HTTP ") {
+		return false
+	}
+	return endsInTransport(detail) || containsAny(own, networkFailures)
 }
 
 // withoutRemoteLines drops what the server said: its own trouble with
