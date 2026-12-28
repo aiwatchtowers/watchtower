@@ -269,6 +269,30 @@ func TestAgyRunMovesToTheNewConversation(t *testing.T) {
 	assert.Equal(t, agentStateWorking, s.AgentState.String)
 }
 
+// The watch marked the row (its transcript was lost); the next prompt's hook
+// says the agent is heard again. Another conversation's Stop says nothing.
+func TestAgyNextHookClearsTheWatchIssue(t *testing.T) {
+	agyClock(t)
+	database, _, row := agyRowFixture(t)
+	agyHooks(t, agyPayload(t, "SessionStart", agyRoot, nil), agyPayload(t, "PreInvocation", agyRoot, nil))
+	_, err := database.Exec(`UPDATE terminal_sessions SET agent_watch_issue = ?, agent_watch_issue_at = ? WHERE id = ?`,
+		db.WatchIssueMissing, db.AgentStateStamp(time.Now()), row)
+	require.NoError(t, err)
+	issue := func() string {
+		t.Helper()
+		var v sql.NullString
+		require.NoError(t, database.QueryRow(`SELECT agent_watch_issue FROM terminal_sessions WHERE id = ?`, row).Scan(&v))
+		return v.String
+	}
+
+	_, errOut := agyHook(t, agyPayload(t, "Stop", agyOther, nil))
+	assert.Contains(t, errOut, "ignored")
+	assert.Equal(t, db.WatchIssueMissing, issue(), "a foreign conversation's Stop")
+
+	agyHooks(t, agyPayload(t, "PreInvocation", agyRoot, nil))
+	assert.Empty(t, issue(), "the session's own hook")
+}
+
 // A turn in its hooks' order: working through the tool, idle after the Stop.
 func TestAgyTurnStates(t *testing.T) {
 	agyClock(t)

@@ -53,8 +53,13 @@ func (w *world) nextHost(name string) (closeHost func(live sessionhost.SessionIn
 	return func(live sessionhost.SessionInfo) {
 		w.t.Helper()
 		require.Greater(w.t, live.Pid, 1)
-		// Whatever fails below, the group does not outlive the test.
+		// Whatever fails below, the group does not outlive the test. Once it
+		// was reaped its id may be another process's.
+		reaped := false
 		w.t.Cleanup(func() {
+			if reaped {
+				return
+			}
 			_ = syscall.Kill(-live.Pid, syscall.SIGKILL)
 			proctest.WaitProcessExit(w.t, live.Pid)
 		})
@@ -63,6 +68,7 @@ func (w *world) nextHost(name string) (closeHost func(live sessionhost.SessionIn
 		closed = true
 		require.NoError(w.t, syscall.Kill(-live.Pid, syscall.SIGKILL))
 		proctest.WaitProcessExit(w.t, live.Pid)
+		reaped = true
 	}
 }
 
