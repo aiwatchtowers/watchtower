@@ -270,7 +270,7 @@ Plan `docs/superpowers/plans/2026-10-14-automations-p5.md` (Tasks 1–7), spec �
 
 ## Committing and pushing recipes
 
-Spec `docs/superpowers/specs/2026-12-27-automations-autocommit-design.md`, contract AUTO-14, board #3778. A recipe of a workbench folder that is **In Git** is committed and pushed to the repository's main branch by the app. A push sends the recipe file only; the folder's branch and its other changes are not sent. A push needs the app running: while it is closed, the queue waits.
+Spec `docs/superpowers/specs/2026-12-27-automations-autocommit-design.md`, contract AUTO-14, board #3778. A recipe of a workbench folder that is **In Git** is committed and pushed to the repository's main branch by the app. A push sends the recipe file only; the folder's branch and its other changes are not sent. Not every save or confirmation ends in a commit: `automations save` without `--confirm-hash` queues nothing, a text that was only confirmed and is committed on the folder's branch is left to that branch, and a text main already has adds no commit. A push needs the app running: while it is closed, the queue waits.
 
 **The queue** is `automation_pushes` (migration 00275), one row per recipe path: `op` `write|delete`, the text to send, `state` (`pending`, `waiting_network`, `refused_hook`, `conflict`, `refused_remote`, `refused_setup`, `pushed`, `idle`), a `generation` that counts saves, what was last pushed, whether the folder followed (`synced`) and the retry and notice times.
 
@@ -278,11 +278,12 @@ Spec `docs/superpowers/specs/2026-12-27-automations-autocommit-design.md`, contr
 
 | Writer | What it writes |
 |---|---|
-| `db.ConfirmAutomation` (every confirmation: `confirm`, `save --confirm-hash`, `save_automation`, Start Watching, custom tracks, the built-ins' upgrade) | a `write` row, in the confirmation's transaction |
-| `db.DeleteIdleAutomation` (`delete`) | a `delete` row, in the deletion's transaction |
+| `db.ConfirmAutomation` (every confirmation: `confirm`, `save --confirm-hash`, `save_automation`, Start Watching, custom tracks, the built-ins' upgrade) | for a workbench recipe only, a `write` row, in the confirmation's transaction |
+| `db.DeleteIdleAutomation` (`delete`) | for a workbench recipe only, a `delete` row, in the deletion's transaction |
 | `db.EnqueueAutomationPushes` (`workbench folder automations --set git --push`) | a `write` row for a confirmed recipe; a row that already holds another text to write is skipped |
 | `automations push` | the result, the pushed blob and commit, `synced`, the notice mark |
 | `automations push-resolve` | the owner's choice |
+| a workbench folder merge (`internal/workbenchfolders/merge.go`) | moves the rows' `workbench_id` to the workbench that stays |
 
 A new save always wins: it replaces the row, sets `pending` and raises `generation`. A push that was running for the older save drops its result (it still records what it sent, so the next push knows main holds it). `push-resolve` is refused when the row is no longer what the panel showed. `automations push` runs one at a time per workspace (`<workspace>/automation-push.lock`; a second run answers `busy`). The daemon never writes the queue and never imports the pusher (`TestDaemonNeverImportsGitpush`).
 
@@ -290,29 +291,31 @@ A new save always wins: it replaces the row, sets `pending` and raises `generati
 
 1. The folder is still a bench folder at the same path and In Git, else `idle`. A deletion waits up to 1 minute for its file to go.
 2. Fetch main, the default branch of `origin`. No `origin` → `idle`.
-3. Compare. Main already has the text → `pushed`. Main has a text that the app did not send and the folder is not built on → `conflict`.
+3. Compare. Main already has the text → `pushed`. A text that was only confirmed, not saved in the app, and is committed on the folder's branch → `idle`: it reaches main with that branch (spec D16). Main has a text that the app did not send and the folder is not built on → `conflict`.
 4. Build one commit on main with a private index (`automations: add|update|delete <slug>`); the folder's index, files and branch do not change.
 5. Read everything again, then `git push --force-with-lease=<main>:<the compared commit>` of a commit whose only parent is that commit. If somebody pushed first, start again from step 2, up to 3 times.
 6. Bring the folder into step: stage main's version of the recipe unless the index entry is the owner's work, and fast-forward only when the folder is on main. Never during a merge, rebase, cherry-pick, revert or bisect. A step that cannot run now is tried after 30 s, then every 2 min.
 
-**Results.** Retries of `pending` and `waiting_network` are after 30 s, 2 min, 10 min, then every 30 min. `refused_hook` and `conflict` wait for a new save or a choice. `refused_remote` and `refused_setup` are tried again at app launch, on the next save in that folder and by **Try Again**. A failure the pusher does not recognise is `pending` twice, then `refused_setup` with git's line. The Desktop runs the push (`AutomationPushCenter`: polls the queue every 3 s, retries at launch and when the network returns, never runs git or writes the database) and sends the `automation.not_pushed` notice: one per recipe save and state, and one per folder when the server or the setup refused.
+**Results.** Retries of `pending` and `waiting_network` are after 30 s, 2 min, 10 min, then every 30 min. `refused_hook` and `conflict` wait for a new save or a choice. `refused_remote` and `refused_setup` are tried again at app launch and when the network returns (both run `push --retry-now`), on the next save in that folder and by **Try Again**. A failure the pusher does not recognise is `pending` twice, then `refused_setup` with git's line. The Desktop runs the push (`AutomationPushCenter`: polls the queue every 3 s, retries at launch and when the network returns, never runs git or writes the database) and sends the `automation.not_pushed` notice: one per recipe save and state, and one per folder when the server or the setup refused.
 
-**What the card shows** comes from `automations git-status`, which reads the queue row and the folder and uses no network. **Compare…** shows main's text beside this Mac's approved one; **Keep Mine** and **Take Main's** (`push-resolve`) work only while both are what was shown, and **Restore** brings a deleted recipe back, turned off and unconfirmed.
+**What the card shows** comes from `automations git-status`, which reads the queue row and the folder and uses no network. **Compare…** shows main's text beside this Mac's approved one; **Keep Mine** and **Take Main's** (`push-resolve`) work only while both are what was shown, main being the one this Mac last fetched (a newer main on the server is met at the push after **Keep Mine**, which stops as a conflict again), and **Restore** brings a deleted recipe back, turned off and unconfirmed.
 
 **Name of main** when there is no network: the server's name at the last fetch, else `origin/HEAD`, else `origin/main`, else `origin/master`. The fetched names are in `<workspace>/automation-push/main-branches.json`, written by `automations push` only, under its lock, by atomic replace; a missing or broken file counts as empty.
 
-**Crash and restart.** The row is committed with the confirmation, so a push survives a restart. A run that dies before the push changed nothing; one that dies after it finds main equal to the text and marks `pushed`; one that dies before the folder step leaves `synced = 0` and finishes it next time. Leftover scratch files and worktrees are removed by a later run.
+**Crash and restart.** The row is committed with the confirmation, so a push survives a restart. A run that dies before the push changed nothing; one that dies after it finds main equal to the text and marks `pushed`; one that dies before the folder step leaves `synced = 0` and finishes it next time. A killed run's scratch index and checkout of main are removed by the next push of the same repository, not by any other run.
 
 **Hooks.**
 
 - The `pre-push` hook of the folder runs, and is never skipped or passed with `--no-verify`. Commit hooks do not run (the commit is made with `commit-tree`).
 - A hook that is missing or cannot run in the folder, while main has it, is run from a detached scratch checkout of main. When that checkout cannot be made, or it cannot be shown that main has no such hook, nothing is pushed.
-- The push, hook included, has a 5-minute limit: `pending`, and at the third time in a row `refused_hook`.
+- The push, hook included, has a 5-minute limit: `pending`. It becomes `refused_hook` when a timeout is the third failure in a row that left the row `pending`; the two before it may be of any kind that does that.
 - Each write of the folder step has the same 5-minute limit, the merge together with the owner's `post-merge` hook.
 - When the app quits it gives the child 10 s. A folder write that has begun is not stopped, and after that nothing enforces its limit: a `post-merge` hook that never ends keeps running.
-- Rare cases where a hook can still be missed: a linked worktree of a `--separate-git-dir` repository whose `core.hooksPath` is an absolute path into the main checkout; both are very rare.
+- Known rare cases where main's hook can still be missed, both in a linked worktree of a `--separate-git-dir` repository whose `core.hooksPath` is an absolute path into the main checkout: the separate git folder is itself named `.git`, or the path leads to a husky stub (`_/pre-push`) whose script the main checkout does not have. In other such worktrees, when git finds no hook there that it can run and main has a file named `pre-push`, nothing is pushed.
 - Any hooks folder named `_` is treated as husky's: when main has a `pre-push` script one folder up and the folder does not, nothing is pushed.
 - A push limit that ends a fast-forward half-way can leave half-written files, and a stale `.lock` file keeps the folder step waiting until it is removed.
+
+**Known limit: recipes confirmed before this version.** A recipe that was confirmed and never queued has no stored approved text. When the owner answers **Push and Switch** to the In Git question, the text the index holds now is queued. An edit made since the confirmation of only the name, the description, a button's label or `pause_timeout_hours` (fields the approval hash leaves out) therefore goes with it.
 
 ## Workbench automations in the Desktop (P5 part 2, 2026-10-16)
 

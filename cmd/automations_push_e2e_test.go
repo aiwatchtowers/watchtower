@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -16,8 +17,11 @@ import (
 // TestAuto14_SaveReachesMainAndNothingElseMoves is the whole path of AUTO-14
 // through the commands: a recipe saved on a feature branch with a dirty file
 // and an unpushed commit reaches main as approved, an edit made afterwards
-// stays here, and the deletion follows. Nothing else moves.
+// stays here, even once the index holds it, and the deletion follows. Nothing
+// else moves.
 func TestAuto14_SaveReachesMainAndNothingElseMoves(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	c := newAutoCLI(t)
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
@@ -31,7 +35,7 @@ func TestAuto14_SaveReachesMainAndNothingElseMoves(t *testing.T) {
 	gitAt(t, dir, "commit", "-q", "-m", "one")
 	gitAt(t, dir, "init", "-q", "--bare", "-b", "main", origin)
 	gitAt(t, dir, "remote", "add", "origin", origin)
-	gitAt(t, dir, "push", "-q", "origin", "main")
+	gitAt(t, dir, "push", "-q", "origin", "main", "main:refs/heads/other", "main:refs/tags/v1")
 	gitAt(t, dir, "checkout", "-q", "-b", "feature")
 	require.NoError(t, os.WriteFile(notes, []byte("two\n"), 0o644))
 	gitAt(t, dir, "commit", "-q", "-am", "not pushed")
@@ -56,6 +60,24 @@ func TestAuto14_SaveReachesMainAndNothingElseMoves(t *testing.T) {
 		require.NoError(t, err)
 		return n
 	}
+	refs := func() map[string]string {
+		t.Helper()
+		all := map[string]string{}
+		for _, line := range strings.Split(gitAt(t, origin, "for-each-ref", "--format=%(refname) %(objectname)"), "\n") {
+			name, id, _ := strings.Cut(line, " ")
+			all[name] = id
+		}
+		return all
+	}
+	// onlyMainMoved: since before, origin has no new or gone ref and only
+	// main points elsewhere.
+	onlyMainMoved := func(before map[string]string) {
+		t.Helper()
+		after := refs()
+		assert.NotEqual(t, before["refs/heads/main"], after["refs/heads/main"])
+		before["refs/heads/main"] = after["refs/heads/main"]
+		assert.Equal(t, before, after)
+	}
 	onlyRecipeChanged := func() {
 		t.Helper()
 		assert.Equal(t, choiceRecipe, gitAt(t, origin, "diff-tree", "--no-commit-id", "--name-only", "-r", "main"))
@@ -71,15 +93,26 @@ func TestAuto14_SaveReachesMainAndNothingElseMoves(t *testing.T) {
 	saved := runAutomationsJSON(t, "save", "--file", source, "--path", path,
 		"--confirm-hash", automations.ApprovalHash(recipe))
 	require.Equal(t, true, saved["confirmed"])
-	require.NoError(t, os.WriteFile(path, []byte(recipeSaying("edited later")), 0o644))
+	// The name is outside the approval hash: the recipe stays confirmed, and a
+	// rescan, as the daemon's, puts the later text into the index.
+	later := strings.Replace(approved, "name: Digest", "name: Digest, edited later", 1)
+	require.NoError(t, os.WriteFile(path, []byte(later), 0o644))
+	_, err = runAutomations(t, "rescan", "--workbench", strconv.FormatInt(bench, 10))
+	require.NoError(t, err)
+	listed, err := c.d.ListAutomations(db.AutomationFilter{Scope: "workbench"})
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	require.Equal(t, later, listed[0].RecipeText)
+	require.True(t, listed[0].Confirmed())
 
-	before := mainCommits()
+	before, start := mainCommits(), refs()
 	_, err = runAutomations(t, "push")
 	require.NoError(t, err)
 	row := pushRow(t, c.d, path)
 	require.Equal(t, db.PushPushed, row.State, row.Detail)
 	assert.Equal(t, before+1, mainCommits())
 	onlyRecipeChanged()
+	onlyMainMoved(start)
 	assert.Equal(t, gitAt(t, dir, "hash-object", "--no-filters", source),
 		gitAt(t, origin, "rev-parse", "main:"+choiceRecipe), "main has the approved bytes")
 	assert.Equal(t, "automations: add digest", gitAt(t, origin, "log", "-1", "--format=%B", "main"))
@@ -88,7 +121,7 @@ func TestAuto14_SaveReachesMainAndNothingElseMoves(t *testing.T) {
 	assert.Equal(t, gitAt(t, origin, "rev-parse", "main:"+choiceRecipe), gitAt(t, dir, "rev-parse", ":"+choiceRecipe))
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
-	assert.Equal(t, recipeSaying("edited later"), string(data), "the later edit stays on this Mac")
+	assert.Equal(t, later, string(data), "the later edit stays on this Mac")
 
 	recipes := runAutomationsJSON(t, "git-status")["recipes"].([]any)
 	require.Len(t, recipes, 1)
@@ -97,12 +130,7 @@ func TestAuto14_SaveReachesMainAndNothingElseMoves(t *testing.T) {
 	require.NotNil(t, status["banner"])
 	assert.Equal(t, "Not on main yet", status["banner"].(map[string]any)["title"])
 
-	// The list holds the text it last read; a delete wants the file's.
-	_, err = runAutomations(t, "rescan", "--workbench", strconv.FormatInt(bench, 10))
-	require.NoError(t, err)
-	listed, err := c.d.ListAutomations(db.AutomationFilter{Scope: "workbench"})
-	require.NoError(t, err)
-	require.Len(t, listed, 1)
+	start = refs()
 	_, err = runAutomations(t, "delete", strconv.FormatInt(listed[0].ID, 10))
 	require.NoError(t, err)
 	_, err = runAutomations(t, "push")
@@ -111,6 +139,7 @@ func TestAuto14_SaveReachesMainAndNothingElseMoves(t *testing.T) {
 	require.Equal(t, db.PushPushed, row.State, row.Detail)
 	assert.Equal(t, before+2, mainCommits())
 	onlyRecipeChanged()
+	onlyMainMoved(start)
 	assert.Empty(t, gitAt(t, origin, "ls-tree", "--name-only", "main", choiceRecipe), "main has no file")
 	assert.Equal(t, "automations: delete digest", gitAt(t, origin, "log", "-1", "--format=%B", "main"))
 	untouched()

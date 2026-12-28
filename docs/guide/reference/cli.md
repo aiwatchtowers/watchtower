@@ -96,7 +96,7 @@ Account groups differ: Slack, Google, Jira and Linear list with `accounts`, the 
 | `watchtower automations run morning-brief` | A [built-in automation](../features/automations-built-in.md) runs at the next sync, which starts at once; on a watch, `--since <date>` sets where the scan starts; `enable`, `disable`, `delete` and `auto` refuse a built-in and say what to use instead |
 | `watchtower automations push` | Sends the waiting recipes of [In Git folders](../features/automations-in-git.md) to main; yours to run (asks you to confirm). `--retry-now` skips the wait, `--path <file>` takes one recipe |
 | `watchtower automations git-status` | Where each workbench recipe is; `--compare <file>` shows main's text beside yours. Reads only |
-| `watchtower automations push-resolve <file>` | Settles a recipe main refused: `--keep mine\|main` with `--main-blob` and `--generation` from `--compare`, or `--restore` for a deleted one; yours to run |
+| `watchtower automations push-resolve <file>` | Settles a recipe main refused: `--keep mine\|main` with `--main-blob` and `--generation` from `--compare`, or `--restore` for a deleted one (only while the removal's state is `refused_hook` or `idle`, and it needs the network); yours to run |
 | `watchtower automations reset <id>` | Put a built-in back on its shipped version, deleting your edited copy (asks you to confirm) |
 | `watchtower automations upgrade-builtins` | Retry moving your old settings and prompt edits into the built-ins and watches (the Inbox's **Retry**); refused in a coding agent's shell. Restart the daemon after "moved" |
 | `watchtower automations run <id> --input <json>` | Runs with [start form](../features/automations-start-form.md) values, a JSON object such as `{"project":"OPS"}`; omitted fields take their defaults. `dry-run` takes it too |
@@ -121,7 +121,7 @@ This keeps an agent that was talked into running such a command from going ahead
 | Command | What it does |
 |---|---|
 | `watchtower workbench` | [Workbenches](../features/workbench/README.md): board, comments, sessions, asks, review, cleanup |
-| `watchtower workbench folder automations --workbench <id> --folder <name> [--set git\|local] [--untrack] [--push <file>]` | Whether a folder's recipes go to git or stay [only on this Mac](../features/workbench/folders.md#keep-automations-out-of-git); `--untrack` stages their removal from git and commits nothing; `--push`, once per recipe and with `--set git`, queues it for main. A coding agent's shell can only read it |
+| `watchtower workbench folder automations --workbench <id> --folder <name> [--set git\|local] [--untrack] [--push <file>]` | Whether a folder's recipes go to git or stay [only on this Mac](../features/workbench/folders.md#keep-automations-out-of-git); `--untrack` stages their removal from git and commits nothing; `--push`, once per recipe and with `--set git`, queues it for main; `<file>` is the absolute path as the command's answer lists it. A coding agent's shell can only read it |
 | `watchtower integrate claude-code\|codex\|status\|remove` | Wire Watchtower into [Claude Code or Codex](../features/claude-code-integration.md) |
 | `watchtower mcp` | Run the MCP server over stdio |
 | `watchtower mcp --targets` | The MCP server for an agent that [manages your targets](../features/claude-code-integration.md#let-your-agent-organise-your-targets): read tools plus target changes that wait for your **Approve**; runs alone (no other mode flag) |

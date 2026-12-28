@@ -874,9 +874,10 @@ loosened, publishes something the owner did not approve or destroys a
 colleague's work.
 
 **Test guards:**
-- `cmd/automations_push_e2e_test.go` — `TestAuto14_SaveReachesMainAndNothingElseMoves` (save, a later edit on disk, push, delete: main gets the approved bytes of that one file; the branch and the dirty tree stay)
+- `cmd/automations_push_e2e_test.go` — `TestAuto14_SaveReachesMainAndNothingElseMoves` (save, a later edit on disk that the index takes in, push, delete: main gets the approved bytes of that one file and no other ref of origin moves; the branch and the dirty tree stay)
 - `internal/automations/gitpush/runner_test.go` — `TestPush_SendsApprovedTextNotLaterEdit`, `TestPush_SomebodyRevertedOursIsConflict`
-- `internal/workbenchgit/recipepush_test.go` — `TestPush_MissingHookNeverSkipsCheck`, `TestPush_NeverForces`
+- `internal/workbenchgit/recipepush_test.go` — `TestPush_MissingHookNeverSkipsCheck`, `TestPush_MissingHookRunsFromMainCheckout`, `TestPush_NeverForces`, `TestPush_MainResetIsARace`, `TestPush_RefusesACommitNotBuiltOnMainAlone`
+- `cmd/automations_push_test.go` — `TestAgent07_AutomationsPushRefusedUnderAgent`; `cmd/automations_push_resolve_test.go` — `TestAgent07_PushResolveRefusedUnderAgent` (only the owner starts a push or settles a conflict)
 - `internal/db/automation_pushes_test.go` — `TestConfirm_RefusesAnotherContentHash` (the bytes queued are the bytes the owner was shown)
 
 **Locked since:** 2026-12-28 (owner approved with the spec's §10)

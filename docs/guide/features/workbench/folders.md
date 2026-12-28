@@ -90,7 +90,7 @@ since: 0.30.0
 action: nav:projects
 -->
 
-Recipes in a folder's `.watchtower/automations/` go to git by default and are [pushed to main](../automations-in-git.md). To keep them on this Mac, open **Project Setup…** from the workbench header: the **Automations** section of **Workflow** has one row per folder with **In Git** and **Only on This Mac**. New recipes from the app are saved in the main folder, the row that says **New automations are saved here.**
+Recipes in a folder's `.watchtower/automations/` go to git by default; [saving in the app pushes them](../automations-in-git.md). To keep them on this Mac, open **Project Setup…** from the workbench header: the **Automations** section of **Workflow** has one row per folder with **In Git** and **Only on This Mac**. New recipes from the app are saved in the main folder, the row that says **New automations are saved here.**
 
 **Only on This Mac** writes one line into `.git/info/exclude`; nothing is written into the repository. All checkouts of the repository on this Mac share that file and choice. A session worktree checks out the recipes its starting commit still tracks; once that commit no longer tracks them, a new session worktree has none. To change one by hand, edit the bench folder's file.
 
