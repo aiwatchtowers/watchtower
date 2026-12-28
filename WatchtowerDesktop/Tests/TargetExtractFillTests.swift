@@ -3,7 +3,7 @@ import XCTest
 import WatchtowerCore
 
 /// Pure-logic coverage for `TargetExtractFill` — the projection that decides
-/// what an "Extract with AI" result does to the New Target form: fill it in
+/// what an "Split into several…" result does to the New Target form: fill it in
 /// place (single proposal), hand off to the selection sheet (2+), or report
 /// that the model found nothing.
 final class TargetExtractFillTests: XCTestCase {

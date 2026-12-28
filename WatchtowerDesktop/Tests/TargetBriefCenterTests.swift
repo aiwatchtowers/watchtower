@@ -717,6 +717,69 @@ final class TargetBriefCenterTests: XCTestCase {
         XCTAssertEqual(center.phase(for: 1), .idle)
         XCTAssertEqual(center.phase(for: 2), .failed(targetID: 2, message: "B failed"))
     }
+
+    // MARK: - Brainstorm (quiet start, part 3)
+
+    /// The brainstorm's chat tab cannot be opened: the brief fails on its own
+    /// target with the reason, nothing is sent, and the queue goes on.
+    func testAChatThatCannotBeOpenedFailsWithItsReason() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let targetA = try makeTarget(manager, text: "target A")
+        let targetB = try makeTarget(manager, text: "target B")
+        struct NoTab: Error, LocalizedError {
+            var errorDescription: String? { "Failed to open a new chat: the daemon is not running" }
+        }
+        let mock = MockClaudeService(events: [.sessionID("s1"), .text("ok"), .done])
+        let center = TargetBriefCenter()
+        center.watchPause = { await Task.yield() }
+        center.makeChatVM = { target in
+            if target.id == targetA.id { throw NoTab() }
+            return self.makeChatVM(manager, target: target, service: mock)
+        }
+
+        center.startBrief(target: targetA, text: "brief A")
+        center.startBrief(target: targetB, text: "brief B")
+        await waitUntil("B to finish") { center.phase(for: targetB.id) == .idle && !mock.prompts.isEmpty }
+
+        XCTAssertEqual(center.phase(for: targetA.id), .failed(
+            targetID: targetA.id, message: "Failed to open a new chat: the daemon is not running"))
+        XCTAssertEqual(mock.prompts, ["brief B"])
+        XCTAssertFalse(try hasConversation(manager, targetID: targetA.id))
+    }
+
+    /// Brainstorm pressed again is the owner's answer to the failure on that
+    /// target: the old reason goes, another target's stays.
+    func testANewBriefReplacesTheTargetsEarlierFailure() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let target = try makeTarget(manager)
+        let mock = MockClaudeService(events: [.sessionID("s1"), .text("ok"), .done])
+        let center = makeCenter(manager: manager, mock: mock)
+        center.markFailed(targetID: target.id, message: "an earlier failure")
+        center.markFailed(targetID: target.id + 1, message: "another target's failure")
+
+        center.startBrief(target: target, text: "brief text")
+
+        XCTAssertEqual(center.phase(for: target.id), .briefing(targetID: target.id))
+        await center.task?.value
+        XCTAssertEqual(center.phase(for: target.id), .idle)
+        XCTAssertEqual(center.phase(for: target.id + 1),
+                       .failed(targetID: target.id + 1, message: "another target's failure"))
+    }
+
+    /// A copy of a brief that went back into a chat's box is taken out when a
+    /// later brief of that target is sent, wherever the owner left it among
+    /// their own words; a copy they changed is theirs and stays.
+    func testReturnedCopyIsTakenOutOfTheBox() {
+        typealias Center = TargetBriefCenter
+        XCTAssertEqual(Center.withoutCopy(of: "brief", in: "brief"), "")
+        XCTAssertEqual(Center.withoutCopy(of: "brief", in: "draft\n\nbrief"), "draft")
+        XCTAssertEqual(Center.withoutCopy(of: "brief", in: "brief\n\nand more"), "and more")
+        XCTAssertEqual(Center.withoutCopy(of: "brief", in: "before\n\nbrief\n\nafter"), "before\n\nafter")
+        XCTAssertEqual(Center.withoutCopy(of: "brief text", in: "brief, edited"), "brief, edited")
+        XCTAssertEqual(Center.withoutCopy(of: "  ", in: "draft"), "draft")
+    }
 }
 
 /// Fails the first stream (an owner turn) and serves every later one from a

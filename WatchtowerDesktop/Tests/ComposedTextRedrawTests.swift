@@ -21,7 +21,7 @@ final class ComposedTextRedrawTests: XCTestCase {
 
     private static let comment: Editor = { AnyView(CommentTextEditor(text: $0)) }
     private static let target: Editor = { text in
-        AnyView(ComposerTextInput(text: text, onSubmit: {}, onSilentSubmit: {}))
+        AnyView(ComposerTextInput(text: text, onCreate: {}, onBrainstorm: {}))
     }
 
     func testARedrawKeepsAPhraseComposedInAComment() throws { try checkARedrawKeepsThePhrase(Self.comment) }
@@ -75,28 +75,55 @@ final class ComposedTextRedrawTests: XCTestCase {
         XCTAssertFalse(view.hasMarkedText())
     }
 
-    /// ⌘Return is the sheet's own shortcut: the editor never sees the key.
+    /// ⌘Return is the sheet's own shortcut (Brainstorm): the editor never sees
+    /// the key, and the target is created with the phrase.
     func testCommandReturnCreatesATargetWithThePhraseStillComposed() async throws {
+        try await checkTheSheetTakesThePhrase(.brainstorm) { window in
+            let event = try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+            ))
+            XCTAssertTrue(window.performKeyEquivalent(with: event))
+        }
+    }
+
+    /// The sheet's buttons take the phrase too, each by its own way.
+    func testCreateButtonTakesThePhraseStillComposed() async throws {
+        try await checkTheSheetTakesThePhrase(.create) { try self.press("Create", in: $0) }
+    }
+
+    func testBrainstormButtonTakesThePhraseStillComposed() async throws {
+        try await checkTheSheetTakesThePhrase(.brainstorm) { try self.press("Brainstorm", in: $0) }
+    }
+
+    /// A phrase composed in the New Target sheet is in the target that
+    /// `submit` makes, and the sheet reports the button that made it.
+    private func checkTheSheetTakesThePhrase(
+        _ action: TargetCreationLanding.Action, _ submit: (NSWindow) throws -> Void
+    ) async throws {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let appState = AppState.isolated()
         appState.databaseManager = manager
         let created = expectation(description: "created")
+        var pressed: [TargetCreationLanding.Action] = []
         let (window, _) = host(Box()) { _ in
-            AnyView(CreateTargetSheet(prefill: nil) { _ in created.fulfill() }.environment(appState))
+            AnyView(CreateTargetSheet(prefill: nil, origin: .subTarget) { _, action in
+                pressed.append(action)
+                created.fulfill()
+            }.environment(appState))
         }
         defer { window.close() }
         let view = try composing("Note ", in: window)
         view.insertText("Note ", replacementRange: NSRange(location: NSNotFound, length: 0))
         _ = try composing("milk", in: window)
-        let event = try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber,
-            context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
-        ))
-        XCTAssertTrue(window.performKeyEquivalent(with: event))
+        try submit(window)
         await fulfillment(of: [created], timeout: 10)
         let titles = try await manager.dbPool.read { try String.fetchAll($0, sql: "SELECT text FROM targets") }
         XCTAssertEqual(titles, ["Note milk"])
+        XCTAssertEqual(pressed, [action])
+        // Create starts nothing in the target's chat; Brainstorm does.
+        XCTAssertEqual(appState.targetBriefCenter.briefs.isEmpty, action == .create)
     }
 
     /// The phrase replaces the answer with a blank: the card was complete only

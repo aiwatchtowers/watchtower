@@ -6,6 +6,9 @@ struct TargetsListView: View {
     @State private var viewModel: TargetsViewModel?
     @State private var selectedItemID: Int?
     @State private var showCreateSheet = false
+    /// The row to bring into view after a target was opened from outside
+    /// the list (Create, a digest's Open).
+    @State private var listScroll = TargetListScroll()
     @State private var searchText = ""
     @State private var pendingDeleteTarget: Target?
     /// The open Move to… sheet: its targets read once, when it opens.
@@ -65,7 +68,7 @@ struct TargetsListView: View {
         .onAppear {
             initViewModel()
             if let id = appState.pendingTargetID {
-                selectedItemID = id
+                open(id)
                 appState.pendingTargetID = nil
             }
         }
@@ -73,24 +76,15 @@ struct TargetsListView: View {
         .onChange(of: appState.isDBAvailable) { initViewModel() }
         .onChange(of: appState.pendingTargetID) { _, newID in
             if let id = newID {
-                selectedItemID = id
+                open(id)
                 appState.pendingTargetID = nil
             }
         }
         .sheet(isPresented: $showCreateSheet) {
-            CreateTargetSheet { newID in
-                // An Enter-submit (brief) lands the user on the new target's
-                // chat — streaming, queued behind an earlier brief, or showing
-                // the hand-off failure banner; a ⌘Enter silent create stays
-                // put. The brief center already carries this target's phase
-                // before onCreated fires.
-                switch appState.targetBriefCenter.phase(for: newID) {
-                case .queued, .briefing, .failed:
-                    selectedItemID = newID
-                case .idle:
-                    break
-                }
-            }
+            // The new target opens on the right through `pendingTargetID`
+            // (`TargetCreationLanding`): on Details after Create, on
+            // Assistant after Brainstorm.
+            CreateTargetSheet(origin: .targets)
         }
         .background {
             Button("") { showCreateSheet = true }
@@ -153,6 +147,14 @@ struct TargetsListView: View {
         .background(Color.orange.opacity(0.12))
     }
 
+    /// Opens a target named from outside the list and scrolls the list to its
+    /// row. A row a filter or a search hides is not scrolled to: the target
+    /// still opens (the detail reads it by id) and the filter stays.
+    private func open(_ id: Int) {
+        selectedItemID = id
+        if let viewModel { listScroll.open(id, in: viewModel) }
+    }
+
     /// Builds the VM once and (re)starts its observation: onDisappear stops it.
     private func initViewModel() {
         if viewModel == nil, let db = appState.databaseManager {
@@ -212,16 +214,27 @@ struct TargetsListView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        let combined = vm.todayTargets + vm.allTargets
-                        todaySection(vm.todayTargets, allTargets: combined, vm: vm)
-                        allSection(vm.allTargets, allTargets: combined, vm: vm)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            let combined = vm.todayTargets + vm.allTargets
+                            todaySection(vm.todayTargets, allTargets: combined, vm: vm)
+                            allSection(vm.allTargets, allTargets: combined, vm: vm)
+                        }
                     }
+                    // The request may be older than this list (a target
+                    // opened from another tab): it is answered on appear too.
+                    .onAppear { scrollToRequestedRow(proxy) }
+                    .onChange(of: listScroll) { scrollToRequestedRow(proxy) }
                 }
             }
         }
         .frame(minWidth: 280, idealWidth: 320, maxWidth: 360)
+    }
+
+    private func scrollToRequestedRow(_ proxy: ScrollViewProxy) {
+        guard let id = listScroll.rowID else { return }
+        withAnimation(Motion.panel) { proxy.scrollTo(id, anchor: .center) }
     }
 
     // MARK: - Toolbar

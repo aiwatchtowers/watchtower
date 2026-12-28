@@ -144,7 +144,7 @@ final class AppState {
     /// indicator survives navigating away from a track's detail.
     let trackScanCenter = TrackScanCenter()
 
-    /// App-wide, single-slot registry for the "Extract with AI" target
+    /// App-wide, single-slot registry for the "Split into several…" target
     /// extraction call, so its state survives the New Target sheet being
     /// closed mid-extraction.
     let targetExtractCenter = TargetExtractCenter()
@@ -164,11 +164,13 @@ final class AppState {
     @ObservationIgnored private var idleReleaseSweep: Timer?
     var embeddedChatCenter: EmbeddedChatCenter { embeddedChats.center }
 
-    /// App-wide, single-slot registry for the creation-time "brief the
-    /// secretary" chat run, so the send + streaming + execute-mode auto-apply
-    /// survive the composer sheet being dismissed and any navigation away.
-    /// Its chat-VM factory is wired below once the DB pool opens.
+    /// App-wide queue for a target's brainstorm chat run, so the send +
+    /// streaming + execute-mode auto-apply survive the New Target sheet being
+    /// dismissed and any navigation away. Its chat-VM factory is wired below
+    /// once the DB pool opens.
     let targetBriefCenter = TargetBriefCenter()
+    /// The Brainstorm button of a target's page: a press survives leaving it.
+    let targetPageBrainstorm = TargetPageBrainstorm()
 
     /// App-wide, single-slot registry for meeting recording + transcription, so
     /// an in-flight recording and its transcription survive navigating away from
@@ -723,7 +725,12 @@ final class AppState {
                 viewModel: TargetsViewModel(dbManager: manager, tower: screenTower),
                 dbManager: manager
             )
-            return await container.readyChat()
+            // The brainstorm's chat, chosen now that the job starts (D12):
+            // the empty active chat, or a new tab beside a conversation.
+            guard let chat = await container.brainstormChat() else {
+                throw TargetBrainstormChatError(reason: container.errorMessage)
+            }
+            return chat
         }
         targetBriefCenter.targetExists = { [weak self] id in
             guard let manager = self?.databaseManager else { return true }

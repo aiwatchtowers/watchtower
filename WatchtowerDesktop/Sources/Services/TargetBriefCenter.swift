@@ -1,10 +1,11 @@
 import Foundation
 import WatchtowerCore
 
-/// App-wide FIFO queue for the creation-time "brief the assistant" chat run
-/// (spec §9.6). `CreateTargetSheet`'s Enter path creates the target row
-/// mechanically, then hands the full composer text here — the center
-/// constructs the target's `TargetChatViewModel`, sends the text through the
+/// App-wide FIFO queue for a target's brainstorm chat run (spec §9.6; quiet
+/// start, part 3). Brainstorm — in the New Target sheet (`TargetCreationModel`,
+/// after the row is created) or on a target's page (`TargetPageBrainstorm`) —
+/// hands the text here. The center asks for the target's brainstorm chat when
+/// the job starts, not on the press, sends the text through the
 /// VM's normal send path (so persistence, streaming, and execute-mode
 /// auto-apply all ride), and holds the VM while the run streams, so the run
 /// survives the composer sheet being dismissed and any navigation away (the
@@ -16,7 +17,7 @@ import WatchtowerCore
 /// from the composer keeps streaming into the very chat the owner opens.
 ///
 /// Briefs run one at a time, oldest first (`MeetingRecorderCenter`'s
-/// `jobs`/`activeJobID` precedent, owner decision 16): a second Enter-create
+/// `jobs`/`activeJobID` precedent, owner decision 16): a second Brainstorm
 /// **queues behind** the first instead of superseding it, so an owner
 /// instruction is never silently truncated mid-stream. A failed brief stays in
 /// the queue, visible on its own target's banner until that target's failure
@@ -90,10 +91,22 @@ final class TargetBriefCenter {
     /// Factory for the target chat VM — wired by AppState once the DB pool
     /// opens (centers are constructed before the DB). nil (no DB yet) fails
     /// the brief cleanly; the target row itself already exists (mechanical
-    /// create, TGT-BRIEF-02). Async: a target's first chat tab is written on
-    /// first use, awaiting the writer (board #670); a nil result fails the
-    /// brief the same way.
-    var makeChatVM: ((Target) async -> TargetChatViewModel?)?
+    /// create, TGT-BRIEF-02). Async: the brainstorm's chat tab may have to be
+    /// written first, awaiting the writer (board #670). A nil result fails
+    /// the brief the same way; a thrown error fails it with its own reason
+    /// (the tab could not be created).
+    var makeChatVM: ((Target) async throws -> TargetChatViewModel?)?
+
+    /// A brief that went back into a chat's box (`returnBrief`): the copy is
+    /// taken out again when a later brief of that target is sent, so the text
+    /// goes out once and never also waits in a box.
+    private struct ReturnedCopy {
+        let targetID: Int
+        weak var chat: TargetChatViewModel?
+        let text: String
+    }
+
+    @ObservationIgnored private var returnedCopies: [ReturnedCopy] = []
 
     /// Whether the target row still exists — wired by AppState next to
     /// `makeChatVM`. Asked when a queued brief falls due, so a target deleted
@@ -157,9 +170,12 @@ final class TargetBriefCenter {
 
     /// Enqueue a brief run. A brief already streaming — for this target or any
     /// other — keeps streaming: nothing is cancelled here, and this job starts
-    /// when the queue reaches it. An earlier target's `.failed` banner is left
-    /// standing too; only `dismissFailure(targetID:)` clears one.
+    /// when the queue reaches it. Another target's `.failed` banner is left
+    /// standing too; this target's own goes, since this is the owner asking
+    /// again.
     func startBrief(target: Target, text: String) {
+        // Asking again answers this target's own earlier failure.
+        dismissFailure(targetID: target.id)
         briefs.append(BriefJob(targetID: target.id,
                                request: BriefJob.Request(target: target, text: text)))
         drain()
@@ -185,8 +201,12 @@ final class TargetBriefCenter {
             return
         }
         task = Task { [weak self] in
-            let chatVM = await makeChatVM(next.request.target)
-            await self?.run(next, chatVM: chatVM)
+            do {
+                let chatVM = try await makeChatVM(next.request.target)
+                await self?.run(next, chatVM: chatVM)
+            } catch {
+                self?.failToStart(next.id, message: error.localizedDescription)
+            }
         }
     }
 
@@ -203,14 +223,15 @@ final class TargetBriefCenter {
         // VM, and the watcher would then mistake the OWNER's run for the
         // brief's — so a busy chat fails the brief visibly instead.
         guard !chatVM.isStreaming else {
-            let returned = Self.returnBrief(next.request.text, to: chatVM)
+            let returned = returnBrief(next, to: chatVM)
             failToStart(next.id, message: "The chat was busy when this brief was due"
                 + (returned ? Self.backInTheBox : " — re-ask here."))
             return
         }
         setVM(chatVM, for: next.id)
+        takeOutReturnedCopies(of: next.request.target.id)
         guard await send(next.request.text, on: chatVM) else {
-            let returned = Self.returnBrief(next.request.text, to: chatVM)
+            let returned = returnBrief(next, to: chatVM)
             failToStart(next.id, message: (chatVM.errorMessage ?? "The brief could not be sent")
                 + (returned ? Self.backInTheBox : " — re-ask here."))
             return
@@ -259,11 +280,35 @@ final class TargetBriefCenter {
     /// A brief that never went out lands in the chat's composer, after any
     /// owner draft, so re-asking is one press instead of a retype. False for
     /// a blank brief (nothing to give back).
-    private static func returnBrief(_ text: String, to chatVM: TargetChatViewModel) -> Bool {
+    private func returnBrief(
+        _ job: (id: BriefJob.ID, request: BriefJob.Request), to chatVM: TargetChatViewModel
+    ) -> Bool {
+        let text = job.request.text
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         let draft = chatVM.inputText.trimmingCharacters(in: .whitespacesAndNewlines)
         chatVM.inputText = draft.isEmpty ? text : "\(chatVM.inputText)\n\n\(text)"
+        returnedCopies.append(ReturnedCopy(targetID: job.request.target.id, chat: chatVM, text: text))
         return true
+    }
+
+    /// Before a brief of `targetID` is sent: every copy an earlier one left in
+    /// a box of that target's chats goes, the owner's own words there stay.
+    private func takeOutReturnedCopies(of targetID: Int) {
+        for copy in returnedCopies where copy.targetID == targetID {
+            guard let chat = copy.chat else { continue }
+            chat.inputText = Self.withoutCopy(of: copy.text, in: chat.inputText)
+        }
+        returnedCopies.removeAll { $0.targetID == targetID || $0.chat == nil }
+    }
+
+    /// `field` without the first `copy` in it, the words around it joined by
+    /// a blank line. A copy the owner changed is theirs: the field stays.
+    static func withoutCopy(of copy: String, in field: String) -> String {
+        guard !copy.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let range = field.range(of: copy) else { return field }
+        let before = field[..<range.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+        let after = field[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        return [before, after].filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
 
     /// Poll until `isStreaming` clears, which observes the whole run (stream
@@ -337,6 +382,7 @@ final class TargetBriefCenter {
     /// Forget every waiting or failed brief for a target that is being
     /// deleted. A brief already streaming is left to finish on its own.
     func drop(targetID: Int) {
+        returnedCopies.removeAll { $0.targetID == targetID }
         briefs.removeAll { $0.targetID == targetID && $0.id != activeBriefID }
     }
 

@@ -525,6 +525,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(TargetMoveSheetShotFixtures.shots)
     }
 
+    /// The New Target sheet and a target's Details with Brainstorm (quiet start, part 3).
+    func testNewTargetShotsRender() throws {
+        try renderShots(NewTargetShotFixtures.shots)
+    }
+
     /// Needs approval's Approve all header (spec 2026-12-20).
     func testApprovalGroupHeaderShotsRender() throws {
         try renderShots(ApprovalGroupHeaderShotFixtures.shots)
