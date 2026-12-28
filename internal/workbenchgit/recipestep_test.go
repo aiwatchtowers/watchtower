@@ -144,18 +144,75 @@ func TestStep_DirtyConflictingFileKeepsStagedRecipe(t *testing.T) {
 			writeFile(t, f.dir, ".git/info/exclude", "theirs.txt\n")
 			writeFile(t, f.dir, "theirs.txt", "mine\n")
 		},
+		"tracked, edited": func(t *testing.T, f *recipeRepo) {
+			f.land(t, recipeText) // a base with the file, then main's change of it
+			gitIn(t, f.dir, "pull", "-q", "--ff-only", Remote, "main")
+			other := filepath.Join(t.TempDir(), "other")
+			gitIn(t, f.dir, "clone", "-q", f.origin, other)
+			commit(t, other, "theirs.txt", "newer\n", "newer")
+			gitIn(t, other, "push", "-q", Remote, "main")
+			writeFile(t, f.dir, "theirs.txt", "mine\n")
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newRecipeRepo(t)
-			before := head(t, f.dir)
 			f.colleaguePushes(t)
 			block(t, f)
-			f.step(t, f.save(t, recipeText))
+			before := head(t, f.dir)
+			f.step(t, f.save(t, secondText))
 			assert.Equal(t, before, head(t, f.dir))
-			assert.Equal(t, recipeText, staged(t, f.dir))
+			assert.Equal(t, secondText, staged(t, f.dir))
 			assert.Equal(t, "mine\n", readFile(t, f.dir, "theirs.txt"))
 		})
 	}
+	t.Run("an untracked folder in a file's place", func(t *testing.T) {
+		f := newRecipeRepo(t)
+		before := head(t, f.dir)
+		f.colleaguePushes(t)
+		require.NoError(t, os.Mkdir(filepath.Join(f.dir, "theirs.txt"), 0o755))
+		writeFile(t, f.dir, "theirs.txt/mine", "mine\n")
+		f.step(t, f.save(t, recipeText))
+		assert.Equal(t, before, head(t, f.dir))
+		assert.Equal(t, "mine\n", readFile(t, f.dir, "theirs.txt/mine"))
+	})
+}
+
+// The owner commits on main at the last moment: git has nothing to
+// fast-forward any more.
+func TestStep_CommitAtTheLastMomentIsNoFailure(t *testing.T) {
+	f := newRecipeRepo(t)
+	main := f.save(t, recipeText)
+	o := f.options(&recorder{before: func(args []string) {
+		if args[0] == "merge" {
+			gitIn(t, f.dir, "commit", "-q", "--allow-empty", "-m", "mine")
+		}
+	}})
+	done, err := stepIn(f.dir, o, main)
+	require.NoError(t, err)
+	assert.True(t, done)
+	assert.Equal(t, "mine", gitIn(t, f.dir, "log", "-1", "--format=%s"))
+}
+
+// A fast-forward that broke, not refused, is tried again. Here main's new
+// file cannot be read.
+func TestStep_BrokenFastForwardIsTriedAgain(t *testing.T) {
+	f := newRecipeRepo(t)
+	before := head(t, f.dir)
+	f.colleaguePushes(t)
+	main := f.save(t, recipeText)
+	blob := gitIn(t, f.dir, "rev-parse", main.Commit+":theirs.txt")
+	object := filepath.Join(f.dir, ".git/objects", blob[:2], blob[2:])
+	require.NoError(t, os.Rename(object, object+".away"))
+	done, err := stepIn(f.dir, f.options(nil), main)
+	require.ErrorContains(t, err, "unable to read")
+	assert.False(t, done)
+	assert.Equal(t, before, head(t, f.dir))
+	assert.Equal(t, recipeText, staged(t, f.dir))
+
+	require.NoError(t, os.Rename(object+".away", object))
+	f.step(t, main)
+	assert.Equal(t, main.Commit, head(t, f.dir))
+	assert.Empty(t, gitIn(t, f.dir, "status", "--porcelain", "-uall"))
 }
 
 // merge.autoStash would put the owner's staged work back unstaged.
@@ -304,16 +361,21 @@ func TestStep_BusyRepository(t *testing.T) {
 	})
 }
 
-// Another git takes the index between the look and the write.
-func TestStep_IndexLockedAtTheLastMoment(t *testing.T) {
-	for _, call := range []string{"update-index", "merge"} {
-		t.Run(call, func(t *testing.T) {
+// Another git takes a lock between the look and the write.
+func TestStep_LockedAtTheLastMoment(t *testing.T) {
+	for _, c := range []struct{ call, lock string }{
+		{"update-index", "index.lock"},
+		{"merge", "index.lock"},
+		{"merge", "HEAD.lock"},
+		{"merge", "refs/heads/main.lock"},
+	} {
+		t.Run(c.call+", "+c.lock, func(t *testing.T) {
 			f := newRecipeRepo(t)
 			before := head(t, f.dir)
 			main := f.save(t, recipeText)
-			lock := filepath.Join(f.dir, ".git/index.lock")
+			lock := filepath.Join(f.dir, ".git", c.lock)
 			o := f.options(&recorder{before: func(args []string) {
-				if args[0] == call {
+				if args[0] == c.call {
 					require.NoError(t, os.WriteFile(lock, nil, 0o600))
 				}
 			}})
@@ -324,6 +386,7 @@ func TestStep_IndexLockedAtTheLastMoment(t *testing.T) {
 			require.NoError(t, os.Remove(lock))
 			f.step(t, main) // the rest of the step
 			assert.Equal(t, main.Commit, head(t, f.dir))
+			assert.Empty(t, gitIn(t, f.dir, "status", "--porcelain", "-uall"))
 		})
 	}
 }

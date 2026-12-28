@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"watchtower/internal/gitbin"
@@ -62,11 +63,35 @@ func isBusy(gitDir string) (bool, error) {
 	return err == nil, err
 }
 
-// tookIndex reports git's failure to take the index, which another git has.
-// The step's git runs in the C locale.
-func tookIndex(err error) bool {
+// lockHeld reports that git did not get the index's or a ref's lock: another
+// git has it. The step's git runs in the C locale.
+func lockHeld(err error) bool {
 	var re *runError
-	return errors.As(err, &re) && strings.Contains(re.stderr, "index.lock': File exists")
+	return errors.As(err, &re) && strings.Contains(re.stderr, ".lock': File exists")
+}
+
+// refusals are the lines git merge ends on before it changed anything, when
+// the owner's files or commits are in its way. A merge that broke exits with
+// the same codes.
+var refusals = []string{
+	"error: Your local changes to the following files would be overwritten by merge:",
+	"error: The following untracked working tree files would be overwritten by merge:",
+	"error: The following untracked working tree files would be removed by merge:",
+	"error: Updating the following directories would lose untracked files in them:",
+	"fatal: Not possible to fast-forward, aborting.",
+}
+
+func refusedMerge(err error) bool {
+	var re *runError
+	if !errors.As(err, &re) {
+		return false
+	}
+	for line := range strings.Lines(re.stderr) {
+		if slices.Contains(refusals, strings.TrimSpace(line)) {
+			return true
+		}
+	}
+	return false
 }
 
 // fileEntry is a file as a tree or the index holds it; the zero one is no
@@ -107,7 +132,7 @@ func stageRecipe(ctx context.Context, o Options, r *repo, s RecipeStep, head str
 		change = []string{"update-index", "--add", "--cacheinfo", want.mode + "," + want.blob + "," + path}
 	}
 	_, err = r.git(ctx, change...)
-	if tookIndex(err) {
+	if lockHeld(err) {
 		return false, nil
 	}
 	return err == nil, err
@@ -161,9 +186,9 @@ func replaceable(ctx context.Context, r *repo, path string, have fileEntry, head
 
 // fastForward moves the folder to main when it is on main and has no commits
 // of its own. git's refusal, over files that would be overwritten, is no
-// failure: the recipe stays staged. The merge and the owner's post-merge hook
-// have the limit of a push; when that ends them it is an error, and the next
-// try looks at the folder anew.
+// failure: the recipe stays staged. Any other failure is an error, and the
+// next try looks at the folder anew; so is the end of the limit, a push's,
+// that the merge and the owner's post-merge hook have.
 func fastForward(ctx context.Context, o Options, r *repo, head string, main MainRef) (bool, error) {
 	if behind, err := IsAncestor(ctx, o, head, main.Commit); !behind || err != nil {
 		return err == nil, err
@@ -183,14 +208,12 @@ func fastForward(ctx context.Context, o Options, r *repo, head string, main Main
 	// stashed away, and an ignored file is not overwritten.
 	_, err = r.git(gitbin.WithProcessGroup(mctx), "merge", "--ff-only", "--no-squash", "--no-autostash",
 		"--no-overwrite-ignore", "--quiet", main.Commit)
-	var exited *exec.ExitError
 	switch {
-	case err == nil, errors.Is(err, exec.ErrWaitDelay): // git exited 0, its hook left a process
+	// ErrWaitDelay: git exited 0, and its hook left a process.
+	case err == nil, errors.Is(err, exec.ErrWaitDelay), refusedMerge(err):
 		return true, nil
-	case tookIndex(err):
+	case lockHeld(err):
 		return false, nil
-	case mctx.Err() != nil, !errors.As(err, &exited):
-		return false, err
 	}
-	return true, nil
+	return false, err
 }
