@@ -26,18 +26,18 @@ Review links open text in **Files** (the ask closes to its banner, your draft st
 
 ### How the answer reaches the agent
 
-Your answer is saved first. Then one line goes to the agent's own input, not its terminal prompt, for example "Ask #12 answered (review: approved) — read it with get_ask 12 using the watchtower-workbench skill." If the agent is still working, Claude Code queues the line for its next turn.
+Your answer is saved first. Then one line goes to the agent's own input, not its terminal prompt, for example "Ask #12 answered (review: approved) — read it with get_ask 12 using the watchtower-workbench skill." If the agent works, Claude Code queues the line for its next turn.
 
 Watchtower does not talk over you:
 
 - If a permission prompt is waiting, nothing is typed into it. The line **Answer saved — it goes to Claude once the permission prompt is resolved** shows. **Dismiss** cancels the sending and gives the answer to the agent in the session's next brief.
-- A session without that input gets the line typed. If unsent text is there, it is not sent: **Answer typed into the terminal — press Return to send**. While a tool permission may be open, it waits: **Answer typed into the terminal — it goes by itself when the tool ends**. Don't press Return: that answers it.
-- If the session is not running, nothing is typed: the agent reads the answer when it starts again.
+- A session without that input gets the line typed, but not sent if unsent text is there: **Answer typed into the terminal — press Return to send**. While a tool permission may be open, it waits: **Answer typed into the terminal — it goes by itself when the tool ends**. Don't press Return yet: that answers it. Line still in the prompt after the tool ends? Look, then press Return.
+- If the session is not running, the agent reads the answer when it starts again.
 - If the agent withdrew the ask or replaced it with a newer round while you answered, nothing is sent and your draft is kept (**Discard draft** drops it).
 
 ### Asks from an automation
 
-A workbench automation can ask you something too: a yes/no check or a question. It joins **Waiting for you** labelled "⚙ <automation> · run #N" where an agent's ask names its session, and you answer it the same way. Your answer goes back to the automation, never into a terminal: **Answer saved — the automation goes on with it**. Answered ones are under "⚙ Automations · ▸ N closed".
+A workbench automation can ask you too: a yes/no check or a question. It joins **Waiting for you** labelled "⚙ <automation> · run #N" where an agent's ask names its session. Your answer goes back to the automation, never into a terminal: **Answer saved — the automation goes on with it**. Answered ones are under "⚙ Automations · ▸ N closed".
 
 ### The ask guard
 
