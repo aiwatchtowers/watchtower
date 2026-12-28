@@ -76,6 +76,8 @@ The migration inserts the row with `state = 'new'`. `fresh_start` is `pending` w
 
 **`module_state`** (part 2): `module_id` TEXT PRIMARY KEY, `set_up_at`, `removed_at`, both nullable.
 
+**`chat_conversations`** gets `brainstorm` TEXT (`''`, `open`, `accepted`), default `''`: the mark of part 3.
+
 **Always-on host.** `inbox_rules` and `inbox_setup` are class `Config`: the Mac writes, the host receives. Rule arrays carry namespaced Slack ids, so they need the account mapping `inbox_learned_rules.scope_key` has. `module_state` is `HostLocal`. `inbox_fresh_seen` is class `Journal`, like the `inbox_items` it stands in for, with its account mapped by `source` and a CalDAV or ICS event id in `ref` mapped by the `@calendar_id` remap, as in `calendar_events`: the host must know what is old when it runs the detectors. When an account's data is wiped (`docs/features/revoke-purge.md`), its rows here go too; `DeleteCalendarAccount` and `DeleteEmailAccount` delete theirs in the same transaction.
 
 ### 1.2 How a rule matches
@@ -220,7 +222,7 @@ Modules: Workbench, Watchman, Meetings, Catch Up, Digests, People, Memory, Stati
 Not set up = `set_up_at` is NULL **and** (its switch is off, or it needs a source, a folder or a confirmation).
 
 - The migration sets `set_up_at` for every module that already has output, with one `INSERT … SELECT` per module. It runs before the fresh start deletes briefs and cards, so clearing the Inbox cannot make a used module look new.
-- Output is a real result, not a trace of an attempt: a recap counts when it is `ready`, a people card when it is `active` (not the `insufficient_data` placeholder), an idea when the module found it (`source = 'mined'`), not when the owner saved it from a chat. Synced messages count for Statistics and calendar events for Meetings, opened or not: while the source is connected, neither is "not set up" anyway.
+- Output is a real result, not a trace of an attempt: a recap counts when it is `ready` and has at least one topic, decision, meeting or "needs you" line (a period with nothing in it also ends `ready`); a people card when it is `active` (not the `insufficient_data` placeholder). Morning brief counts by a brief or a day plan, Idea finder by an idea it found (`source = 'mined'`, not one the owner saved from a chat), Track my threads by a track it started (`origin = 'auto'`, not the owner's own), and each of the three also by a card it wrote. A run that succeeded and made nothing does not count. Synced messages count for Statistics and calendar events for Meetings, opened or not: while the source is connected, neither is "not set up" anyway.
 - After that the Desktop sets it the first time readiness finds output. For Workbench that is the first folder, for Watchman the first workbench handed to it.
 - Once set it never goes back. An empty but used module shows its ordinary empty state.
 - Until readiness is known, nothing is drawn. No flash of Try on a used module.
@@ -262,7 +264,7 @@ The goals start unchosen. Continue works with none chosen and still goes through
 - **Split into several…** is "Extract with AI" with a new name.
 - Shift+Enter is a new line, as now. The iPhone sheet does not change.
 
-**Brainstorm instructions** are their own block, placed before the ready-answers block that must end the prompt. They say: ask at most three questions, one at a time, with ready answers where they fit; stop at "Enough, write it down"; then propose the text; never apply it; set a due date only if the owner named one. The app does not rely on the wording: in a brainstorm chat an `execute` action is shown as a proposal until the owner accepts the first one, and until then a write tool the owner had trusted to run without asking waits for Approve too. The mark is kept with the chat, so a restart does not lose it. While it is on, the chat says "Brainstorm: every change waits for your Approve" with an **End Brainstorm** button, for the owner who writes the target without accepting anything; it brings the ordinary behaviour back.
+**Brainstorm instructions** are their own block, placed before the ready-answers block that must end the prompt. They say: ask at most three questions, one at a time, with ready answers where they fit; stop at "Enough, write it down"; then propose the text; never apply it; set a due date only if the owner named one. The app does not rely on the wording: in a brainstorm chat an `execute` action is shown as a proposal until the owner accepts the first one, and until then a write tool the owner had trusted to run without asking waits for Approve too. The mark is kept with the chat (`chat_conversations.brainstorm`, 1.1), so a restart does not lose it. While it is on, the chat says "Brainstorm: every change waits for your Approve" with an **End Brainstorm** button, for the owner who writes the target without accepting anything; it brings the ordinary behaviour back.
 
 | Failure | Result |
 |---|---|
@@ -373,6 +375,7 @@ Each row becomes at least one task check in the plan. Tests use fake clocks and 
 | P16 | A new install does not see the line | 1 | migration on an empty and on a used database |
 | P17 | The phone shows the line until setup, and an old phone still decodes | 1 | Kit decoding with and without the fields; view test |
 | P18 | A used module is never "not set up", also after the fresh start | 2 | migration plus the fresh start, for every module |
+| P18a | An attempt is not output | 2 | a building, a failed and an empty recap, an `insufficient_data` card, an owner's idea and one saved from a chat, an owner's track (for Track my threads), a succeeded run with nothing made: neither the migration nor the app sets the module up |
 | P19 | Remove and Bring Back act on Home, sidebar, Inbox line and Settings together | 2 | view model test for each surface; quit between the two writes; a module that was on comes back off, and Try turns it on |
 | P20 | Set up wins over Remove | 2 | both orders |
 | P21 | No macOS panel without an explanation | 2 | every first-workbench entry point |
@@ -397,7 +400,7 @@ Each row becomes at least one task check in the plan. Tests use fake clocks and 
 
 Four parts, as in the design. Parts 2, 3 and 4 can start at once on different computers. Shared edges:
 
-- The migration is one task, first, for parts 1 and 2 together. No other task adds a migration file. If a later task finds a column missing, it is added to this same file, with the snapshots, before the umbrella is merged to `main`; never after.
+- The migration is one task, first, for parts 1, 2 and 3 together. No other task adds a migration file. If a later task finds a column missing, it is added to this same file, with the snapshots, before the umbrella is merged to `main`; never after.
 - The Inbox's "Not set up" line needs parts 1 and 2.
 - The fresh start is the last task of part 1.
 - Both the "?" and part 1 touch the Inbox header. The "?" task goes first.

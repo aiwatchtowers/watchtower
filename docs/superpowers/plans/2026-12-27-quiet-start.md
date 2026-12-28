@@ -88,7 +88,7 @@ Compare the list with `.github/workflows/*.yml` before the first gate: the workf
 
 ### Task 1: The migration
 
-**Depends on:** none. **Weight:** hard. **Covers:** §1.1, §2.2 (first bullet), P16, P18 (first half).
+**Depends on:** none. **Weight:** hard. **Covers:** §1.1, §2.2 (first two bullets), P16, P18 (first half), P18a (migration).
 
 **Files:**
 - Create: `internal/db/migrations/00274_quiet_start.sql`, `internal/db/quiet_start_migration_test.go`
@@ -105,13 +105,13 @@ Follow the `add-migration` skill. Only new tables and `ADD COLUMN`, so no table 
 | `workbench` | `projects` |
 | `watchman` | `watchman_arming` or `watchman_workbenches` |
 | `meetings` | `calendar_events` or `meeting_transcripts` |
-| `catch-up` | `catchup_recaps` with `status = 'ready'` |
+| `catch-up` | `catchup_recaps` with `status = 'ready'` and a non-empty `topics`, `decisions`, `meetings` or `needs_you` in `body_json` (a `body_json` that is not valid JSON counts as empty) |
 | `digests` | `digests` or `stream_digests` |
 | `people` | `people_cards` with `status = 'active'` |
 | `memory` | `memory_nodes` |
 | `statistics` | `messages` |
 | `tracks` | `tracks` |
-| `morning-brief`, `idea-finder`, `track-my-threads` | `automation_outputs` or a succeeded `automation_runs` row of that built-in; Morning brief also `briefings`, Idea finder also `ideas` with `source = 'mined'` |
+| `morning-brief`, `idea-finder`, `track-my-threads` | `automation_outputs` of that built-in; Morning brief also `briefings` or `day_plans`, Idea finder also `ideas` with `source = 'mined'`, Track my threads also `tracks` with `origin = 'auto'`. A succeeded run alone does not count |
 
 Task 11 reads the same table to set the mark later.
 
@@ -125,9 +125,12 @@ func TestQuietStart_UsedDatabase(t *testing.T)
 //   inbox_items row; briefings row; automation_outputs kind inbox; owner folder.
 // An automation_outputs row of kind report alone gives "none"
 func TestQuietStart_ModulesWithOutputAreSetUp(t *testing.T)
-// one subtest per module id: output present → set_up_at not NULL; the other eleven stay unset
+// one subtest per module id: output present → set_up_at not NULL; the other eleven stay unset.
+// One exception: a track with origin auto sets up both tracks and track-my-threads; the tracks case uses a custom one
 func TestQuietStart_AttemptsAreNotOutput(t *testing.T)
-// a building and a failed recap, an insufficient_data people card, an owner idea and a chat-born one: no module is set up
+// one subtest per row, checked for its own module: a building, a failed and a ready but empty recap (catch-up);
+// an insufficient_data card (people); an owner idea and a chat-born one (idea-finder); a custom track
+// (track-my-threads; the tracks module is set up by it); a succeeded run with no output (each of the three built-ins)
 func TestPurge02_FreshSeenGoesWithItsAccount(t *testing.T)
 // two google accounts, a caldav and an imap account: deleting one removes only its rows
 func TestAOH_FreshSeenAndRulesAreRemapped(t *testing.T)
@@ -663,7 +666,7 @@ Swift `testOldTrackEventKeepsItsSlackLink`, `testOpenCardGoneAfterFreshStart`.
 
 ### Task 11: The module table and its state
 
-**Depends on:** T1. **Weight:** hard. **Covers:** §2.1–2.3, P19 (state), P20.
+**Depends on:** T1. **Weight:** hard. **Covers:** §2.1–2.3, P18a (app), P19 (state), P20.
 
 **Files:**
 - Create: `WatchtowerDesktop/Sources/WatchtowerCore/Services/ModuleTable.swift`, `WatchtowerCore/Database/Queries/ModuleStateQueries.swift`, `WatchtowerDesktop/Sources/Services/ModuleStateStore.swift`, `Views/Components/ModuleNotSetUpView.swift`, `Tests/Core/ModuleTableTests.swift`, `Tests/Core/ModuleStateQueriesTests.swift`, `Tests/ModuleStateStoreTests.swift`
@@ -701,7 +704,7 @@ struct ModuleNotSetUpView: View { enum Size { case compact, full } }
 
 If `SidebarDestination` cannot be seen from Core, `tab` is its raw value. Words for Workbench, Watchman and Idea finder come from screens 4, 5 and 12; the other sentences reuse `EmptyStateCopyTable`. Every not-set-up case of `TabEmptyState` draws `ModuleNotSetUpView(.full)`; its "getting ready" and "used but empty" cases stay.
 
-- [ ] **Step 1: Write the failing tests:** `testEveryModuleHasARow` (12 rows; name, sentence and need not empty), `testUnknownReadinessDrawsNothing`, `testOnWithSourceAndNoOutputIsGettingReady`, `testSetUpNeverGoesBack` (output gone, switch off), `testSetUpThenRemove` and `testRemoveThenSetUp` (P20: both end set up, not removed), `testRemoveTurnsTheSwitchOffFirst`, `testRemoveWithAFailedSwitchMarksNothing`, `testQuitBetweenTheTwoWrites` (a new store: off, visible, Try), `testBringBackLeavesItOffAndTryTurnsItOn`, `testRemoveOffersNothingWhenSetUp`, `testFailedWriteShowsTheReason`, `testOutputTableMatchesTheMigration` (one row per output table: `withOutput` names that module and no other), `testAttemptsAreNotOutput` (the rows of T1's `TestQuietStart_AttemptsAreNotOutput`: `withOutput` is empty).
+- [ ] **Step 1: Write the failing tests:** `testEveryModuleHasARow` (12 rows; name, sentence and need not empty), `testUnknownReadinessDrawsNothing`, `testOnWithSourceAndNoOutputIsGettingReady`, `testSetUpNeverGoesBack` (output gone, switch off), `testSetUpThenRemove` and `testRemoveThenSetUp` (P20: both end set up, not removed), `testRemoveTurnsTheSwitchOffFirst`, `testRemoveWithAFailedSwitchMarksNothing`, `testQuitBetweenTheTwoWrites` (a new store: off, visible, Try), `testBringBackLeavesItOffAndTryTurnsItOn`, `testRemoveOffersNothingWhenSetUp`, `testFailedWriteShowsTheReason`, `testOutputTableMatchesTheMigration` (one row per output table: `withOutput` names that module and no other, except that an `auto` track names both `tracks` and `track-my-threads`), `testAttemptsAreNotOutput` (the rows of T1's `TestQuietStart_AttemptsAreNotOutput`: `withOutput` does not name that module).
 - [ ] **Step 2:** Run `make test-swift FILTER='ModuleTableTests|ModuleStateQueriesTests|ModuleStateStoreTests'`. Expected: FAIL.
 - [ ] **Step 3:** Implement. **Step 4:** the same, plus `FILTER='EmptyState|InboxDayPaneTests|FeatureReadinessTests|GettingReadyTests|WatchmanJournalCopyTests|ViewDatabaseWriteCallSiteTests'`. Expected: PASS; each present case is kept for the new component.
 - [ ] **Step 5:** Commit `feat(desktop): one look for a module that is not set up`.
@@ -912,7 +915,7 @@ JSON names are snake_case. Attention `source_type` that qualify: `inbox`, `targe
 | P5 | 3 | P15 | 10 | P25 | 15, 16 |
 | P6 | 4, 5, 7 | P16 | 1 | P26 | 17 |
 | P7 | 5 | P17 | 6 | P27 | 17 |
-| P8 | 5 | P18 | 1, 10 | P28 | 18 |
+| P8 | 5 | P18, P18a | 1, 10; 1, 11 | P28 | 18 |
 | P9 | 8 | P19 | 11, 12, 19 | P29 | 1, 9 |
 | P10 | 10 | P20 | 11 | P30 | 4, 5, 7 |
 | P31 | 3, 6, 7, 10 | | | | |
