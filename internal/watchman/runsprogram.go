@@ -21,12 +21,14 @@ func RunsProgram(command string, programs []string) bool {
 }
 
 // namesAny reports a text with one of names in it, quotes, backslashes and
-// expansions that may be empty taken out. Of braces it knows only the lists
-// that commands expands within its bounds: no range ({c..c}), none in an
-// array, none in a long text. A longer name (name.rs, names) is another one.
+// expansions that may be empty taken out (emptyExpansion). Of braces it knows
+// only the lists that commands expands within its bounds: no range ({c..c}),
+// none in an array, none in a long text. A longer name (name.rs, names) is
+// another one.
 func namesAny(text string, names []string) bool {
 	var made strings.Builder
 	made.WriteString(unquoted(text))
+	made.WriteString("\n" + unquoted(emptyExpansion.ReplaceAllString(specialExpansion.ReplaceAllString(text, ""), "$1")))
 	if len(text) <= maxCommandBytes && strings.Contains(text, "{") {
 		for _, c := range commands(text) {
 			made.WriteString("\n" + strings.Join(c.w, " "))
@@ -44,6 +46,11 @@ func namesAny(text string, names []string) bool {
 	})
 }
 
+// emptyExpansion is what specialExpansion leaves of the expansions that may be
+// empty: $name, $(), an empty backquote pair, the $ in front of a quote, and a
+// ${…} with a brace or one more ${…} in it. One nested deeper stays.
+var emptyExpansion = regexp.MustCompile(`\$(?:[A-Za-z_][A-Za-z0-9_]*|\(\s*\)|\{[^}]*\}|(['"]))|` + "`\\s*`")
+
 var longerName = regexp.MustCompile(`^(?:[a-z0-9_]|[.-][a-z0-9_])`)
 
 // mentionRows are the commands that may stand in a call that only mentions a
@@ -58,7 +65,8 @@ var mentionRows = map[string]optionSet{
 	// Neither may open the owner's editor, which reads a pipe as its keys.
 	"git add":    options("-A -u -v -f -n -N --all --update --force --intent-to-add --dry-run"),
 	"git commit": options("-a -s -q -n -m: -F: --all --signoff --quiet --no-verify --message --file --amend --no-edit --allow-empty"),
-	"go test":    repoCommands["go test"],
+	// Without -coverprofile, which writes a file.
+	"go test": options(goOptions, "-run -skip -bench -benchmem -count -timeout -short -failfast -json -list -parallel -shuffle -cover -covermode"),
 	"cargo test": options(`-p: --package --workspace --lib --bin --bins --test --tests --doc --release --features --all-features
 		--no-default-features --no-run --no-fail-fast -q --quiet -v --verbose -j: --jobs --locked --offline
 		--nocapture --exact --ignored --include-ignored --skip --test-threads --show-output`),
@@ -90,24 +98,24 @@ func mentionRow(w []string) (ok, runs, tests bool) {
 var commitText = regexp.MustCompile(`^(?:-[asqn]*[mF]|--(?:message|file)(?:=|$)|--no-edit$)`)
 
 // onlyMentions reports a call of mentionRows alone, in the plain syntax of
-// readMentions. A file is written by a command that stands alone, or it is the
-// log of a test run or a commit. A command that may start files of the work
-// folder writes only what is named as a log, alone or not: it could start the
-// file it has just written.
+// readMentions, none of which enters a .git folder or writes there. A file is
+// written by a command that stands alone, or it is the log of a test run or a
+// commit. A command that may start files of the work folder writes only what
+// is named as a log, alone or not: it could start the file it has just written.
 func onlyMentions(call string) bool {
 	all, ok := readMentions(call)
 	return ok && !slices.ContainsFunc(all, func(c mention) bool {
 		known, runs, tests := mentionRow(c.words)
-		return !known || gitDirWord(c.outs, false) || slices.ContainsFunc(c.outs, func(f string) bool {
-			return f != "/dev/null" && (len(all) > 1 && !tests || runs && !logName.MatchString(f))
+		return !known || gitDirWord(c.outs, false) || c.words[0] == "cd" && gitDirWord(c.words, false) || slices.ContainsFunc(c.outs, func(f string) bool {
+			return f != "" && f != "/dev/null" && (len(all) > 1 && !tests || runs && !logName.MatchString(f))
 		})
 	})
 }
 
 var logName = regexp.MustCompile(`(?:^|[/._-])(?:log|txt|out)$`)
 
-// mention is one simple command: its words, and the files it writes.
-// There is at least one word.
+// mention is one simple command: its words, at least one, and the files it
+// writes, "" for a redirect to another stream.
 type mention struct{ words, outs []string }
 
 // readMentions reads a call in the one syntax that a mention may have, and
@@ -137,9 +145,7 @@ func readMentions(text string) (all []mention, ok bool) {
 			if file, n = plainRedirect(rest); n == 0 {
 				return nil, false
 			}
-			if file != "" {
-				cur.outs = append(cur.outs, file)
-			}
+			cur.outs = append(cur.outs, file)
 		case !inWord && !had && strings.HasPrefix(rest, "<<"):
 			m := plainDoc.FindStringSubmatch(rest[:min(len(rest), 80)])
 			if m == nil || !pieceEnds(rest[len(m[0]):]) {

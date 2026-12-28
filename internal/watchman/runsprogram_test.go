@@ -93,6 +93,8 @@ func TestRunsProgram(t *testing.T) {
 		"apply_{patch,} p",
 		"{apply_patch,p}",
 		"echo ${x:-'}; rg ' ; apply_patch p '",
+		// The name with an expansion in it that may be empty.
+		`apply"$x"_patch p`, "apply_$()patch p", "apply_``patch p", "apply${x:-${y}}_patch p", "apply$''_patch p", `apply$""_patch p`, "apply${x+{}_patch p",
 		// Mentions, but beside or in a command that is not on the table.
 		"rg apply_patch . > out.txt; head out.txt",
 		"rg apply_patch . # don't stop",
@@ -188,6 +190,13 @@ func TestRunsProgram_PlainSyntaxOnly(t *testing.T) {
 		"cat <<< apply_patch", "cat <<'A' <<'B'\napply_patch\nA\nB", "cat <<'A'\nA\ncat <<'B'\napply_patch\nB", "cat <<-'A'\napply_patch\nA", "cat <<\\A\napply_patch\nA", "cat <<'A'B\napply_patch\nAB",
 		"cat <<'A-B'\napply_patch\nA-B", "cat 0<<'A'\napply_patch\nA", "cat <<'A'\napply_patch", "cat <<'A'\napply_patch\nA ", "cat <<'A' 'x\ny'\napply_patch\nA", "cat apply_patch <<'A'",
 		"cat <<A\napply_patch $x\nA", "cat <<A\napply_patch `x`\nA", "cat <<A\napply_patch \\\nA\nA", "<<'A'\napply_patch\nA",
+		"cat <<A\nx\\\nA\necho '\nA\napply_patch p\necho '", "cat <<A'B'\nx\nA\necho '\nAB\napply_patch p\necho '",
+		// A redirect with no command.
+		"2>&1\nrg apply_patch", ">&2\nrg apply_patch", "rg apply_patch\n2>&1", "rg apply_patch |\n2>&1\nhead", "rg apply_patch | 2>&1", "rg apply_patch; >&2; ls",
+		// The git folder, and an option that writes a file.
+		"cd .git && git log --grep=apply_patch", "cd .git/hooks && rg apply_patch .", "cd x/.GIT; rg apply_patch .",
+		"go test ./x -run apply_patch -coverprofile=a.sh", "go test ./x -run apply_patch --coverprofile a.sh",
+		"cargo test apply_patch --target-dir a", "cargo test apply_patch -- --logfile a", "git log --grep=apply_patch --output=a", "git diff --output a apply_patch",
 		// Commands that are not whole.
 		"; rg apply_patch", "rg apply_patch ;; ls", "rg apply_patch |", "rg apply_patch &&\n", "rg apply_patch\n| cat", "rg apply_patch ||| ls",
 	}

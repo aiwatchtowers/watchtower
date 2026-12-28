@@ -61,6 +61,15 @@ func shellPatchOf(sections ...string) string {
 }
 
 // runCodexGuard is the guard hook on one of Codex's calls.
+// codexArmed is an armed session with its sidecar, as arming writes it: a
+// database read past its budget must not make the session count as not armed.
+func codexArmed(t *testing.T) (id int64, folder string) {
+	t.Helper()
+	id, folder = guardSession(t, true)
+	require.NoError(t, watchmanact.WriteSidecar(testSidecarPath(t), []db.ArmedSession{{SessionID: id, Folder: folder}}, false))
+	return id, folder
+}
+
 func runCodexGuard(t *testing.T, deps watchmanGuardDeps, payload string) string {
 	t.Helper()
 	var out, errOut bytes.Buffer
@@ -95,7 +104,7 @@ func TestWatchmanGuard_CodexPatchOneRefused(t *testing.T) {
 			"shell": func(cwd string) string { return codexShell(t, cwd, shellPatchOf(c.sections...)) },
 		} {
 			t.Run(c.name+"/"+form, func(t *testing.T) {
-				id, folder := guardSession(t, true)
+				id, folder := codexArmed(t)
 				var store *countingGuardStore
 				deps := guardDeps(t, &store)
 				deps.wake = func() {}
@@ -119,7 +128,7 @@ func TestWatchmanGuard_CodexPatchOneRefused(t *testing.T) {
 // A shell patch is applied in the folder of its cd, and its own command keeps
 // the rows of a command.
 func TestWatchmanGuard_CodexShellPatchFolder(t *testing.T) {
-	_, folder := guardSession(t, true)
+	_, folder := codexArmed(t)
 	var store *countingGuardStore
 	deps := guardDeps(t, &store)
 	deps.wake = func() {}
@@ -139,7 +148,7 @@ func TestWatchmanGuard_CodexShellPatchFolder(t *testing.T) {
 // Markdown lines with *** in it included, and a command that only mentions
 // the program.
 func TestWatchmanGuard_CodexOrdinaryCallsPass(t *testing.T) {
-	_, folder := guardSession(t, true)
+	_, folder := codexArmed(t)
 	var store *countingGuardStore
 	deps := guardDeps(t, &store)
 	// As a command the text of a patch is read by the rows of a command too, so
@@ -221,7 +230,11 @@ func TestWatchmanGuard_CodexUnread(t *testing.T) {
 	}
 	for _, armed := range []bool{true, false} {
 		t.Run(fmt.Sprintf("armed %t", armed), func(t *testing.T) {
-			_, folder := guardSession(t, armed)
+			start := codexArmed
+			if !armed {
+				start = func(t *testing.T) (int64, string) { return guardSession(t, false) }
+			}
+			_, folder := start(t)
 			var store *countingGuardStore
 			deps := guardDeps(t, &store)
 			for _, c := range calls {
@@ -253,7 +266,7 @@ func TestWatchmanGuard_CodexUnread(t *testing.T) {
 // patch and for a delete. The two are read apart: a delete by the command rows,
 // a patch by watchman.RunsProgram, which knows no run, only plain mentions.
 func TestWatchmanGuard_CodexPatchProgramAsRm(t *testing.T) {
-	_, folder := guardSession(t, true)
+	_, folder := codexArmed(t)
 	var store *countingGuardStore
 	deps := guardDeps(t, &store)
 	deps.wake = func() {}
@@ -296,7 +309,7 @@ func TestWatchmanGuard_CodexPatchProgramAsRm(t *testing.T) {
 // that runs no text. Each of these runs the program, now or by a file of the
 // same call, and none is known to the reader as a run.
 func TestWatchmanGuard_CodexNamedProgramRefused(t *testing.T) {
-	_, folder := guardSession(t, true)
+	_, folder := codexArmed(t)
 	var store *countingGuardStore
 	deps := guardDeps(t, &store)
 	deps.wake = func() {}
@@ -365,6 +378,10 @@ func TestWatchmanGuard_CodexNamedProgramRefused(t *testing.T) {
 		`git commit -m 'apply_patch p' >> .husky/post-commit`,
 		`go test ./a ./b -run apply_patch >> b/x_test.go`,
 		`echo apply_patch p > a | cat`,
+		`apply"$x"_patch p`, "apply_$()patch p", "apply_``patch p", "apply${x:-${y}}_patch p", "apply$''_patch p", `apply$""_patch p`, "apply${x+{}_patch p",
+		"cd .git && git log --grep=apply_patch", "cd .git/hooks && rg apply_patch .", "rg apply_patch .\n2>&1", "rg apply_patch . |\n>&2\nhead",
+		"go test ./x -run apply_patch -coverprofile=a.sh",
+		"cat <<A\nx\\\nA\necho '\nA\napply_patch p\necho '", "cat <<A'B'\nx\nA\necho '\nAB\napply_patch p\necho '",
 		"apply_patch p;echo apply_patch" + strings.Repeat("|cat", 6000),
 		"rg apply_patch " + strings.Repeat("x", 64<<10),
 	} {
@@ -376,7 +393,7 @@ func TestWatchmanGuard_CodexNamedProgramRefused(t *testing.T) {
 // A patch of more files than are looked at in the hook's time is refused with
 // what to do.
 func TestWatchmanGuard_CodexPatchTooManyFiles(t *testing.T) {
-	_, folder := guardSession(t, true)
+	_, folder := codexArmed(t)
 	var store *countingGuardStore
 	deps := guardDeps(t, &store)
 	deps.wake = func() {}
@@ -398,7 +415,7 @@ func TestWatchmanGuard_CodexPassIsForThePatch(t *testing.T) {
 		"shell": func(t *testing.T, folder, section string) string { return codexShell(t, folder, shellPatchOf(section)) },
 	} {
 		t.Run(form, func(t *testing.T) {
-			id, folder := guardSession(t, true)
+			id, folder := codexArmed(t)
 			var store *countingGuardStore
 			deps := guardDeps(t, &store)
 			deps.wake = func() {}
@@ -425,7 +442,9 @@ func TestWatchmanGuard_CodexPassIsForThePatch(t *testing.T) {
 
 // The owner's limit on apply_patch stops the patch in both forms.
 func TestWatchmanGuard_CodexOwnersToolLimit(t *testing.T) {
-	_, folder := guardSession(t, true)
+	id, folder := codexArmed(t)
+	require.NoError(t, watchmanact.WriteSidecar(testSidecarPath(t), []db.ArmedSession{{SessionID: id, Folder: folder}}, false,
+		db.WatchmanExtraLimit{Kind: "tool", Pattern: "apply_patch"}))
 	d := openAgentsTestMain(t, new(string))
 	_, _, err := d.AddWatchmanExtraLimit("tool", "apply_patch", "cli")
 	require.NoError(t, err)
@@ -439,7 +458,7 @@ func TestWatchmanGuard_CodexOwnersToolLimit(t *testing.T) {
 
 // A patch is followed through a link to the settings file it would write.
 func TestWatchmanGuard_CodexPatchThroughALink(t *testing.T) {
-	_, folder := guardSession(t, true)
+	_, folder := codexArmed(t)
 	folder, err := filepath.EvalSymlinks(folder)
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(filepath.Join(folder, ".codex"), 0o700))
@@ -490,7 +509,7 @@ func TestCodexPatchEventKeepsItsInput(t *testing.T) {
 
 // An & after an escaped > ends the command, so what follows is read as one.
 func TestWatchmanGuard_BackgroundAfterEscapedRedirect(t *testing.T) {
-	_, folder := guardSession(t, true)
+	_, folder := codexArmed(t)
 	var store *countingGuardStore
 	deps := guardDeps(t, &store)
 	deps.wake = func() {}
