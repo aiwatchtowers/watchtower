@@ -106,6 +106,13 @@ final class ConfigService {
     /// The last `save()` wrote a new purge setting. The daemon reads the
     /// config only at startup, so Settings restarts it after such a Save.
     private(set) var lastSaveChangedPurge = false
+    /// `mac_load.enabled`: the daemon measures this Mac's load and the app,
+    /// the iPhone and the Stream Deck show it.
+    var macLoadEnabled = false
+    /// `mac_load.enabled` as last read from or written to disk. The Usage tab
+    /// and the tray line follow it, not an unsaved edit, and `save()` writes
+    /// the switch only when it was changed here.
+    private(set) var savedMacLoadEnabled = false
     var parseError: String?
     /// `ai.background_runs`, the owner's background AI answer, raw as read
     /// (nil when absent). Read only: its one writer is
@@ -295,8 +302,14 @@ final class ConfigService {
 
         purgeRevokedData = (yaml["privacy"] as? [String: Any])?["purge_revoked_data"] as? Bool
         diskPurgeRevokedData = purgeRevokedData
+        adoptMacLoad(from: yaml)
 
         parseError = nil
+    }
+
+    private func adoptMacLoad(from yaml: [String: Any]) {
+        savedMacLoadEnabled = ((yaml["mac_load"] as? [String: Any])?["enabled"] as? Bool) ?? false
+        macLoadEnabled = savedMacLoadEnabled
     }
 
     private func loadDayPlan(_ yaml: [String: Any]) {
@@ -1020,6 +1033,7 @@ final class ConfigService {
         adoptBackgroundRuns(.mapping(yaml, anyKeyed: []))
         lastSaveChangedPurge = purgeChanged
         diskPurgeRevokedData = purgeRevokedData
+        adoptMacLoad(from: yaml)
         // The paths and their errors as the file just written holds them: an
         // edit was written, an unedited path another writer changed since the
         // load (`config set`) is what the form shows and the test passes.
@@ -1103,6 +1117,12 @@ final class ConfigService {
 
         try applyWorkbenchSection(to: &yaml)
 
+        if macLoadEnabled != savedMacLoadEnabled {
+            var macLoad = (yaml["mac_load"] as? [String: Any]) ?? [:]
+            macLoad["enabled"] = macLoadEnabled
+            yaml["mac_load"] = macLoad
+        }
+
         // Privacy section: absent stays absent until the owner sets it.
         let purgeChanged = purgeRevokedData != nil && purgeRevokedData != diskPurgeRevokedData
         if let purgeRevokedData {
@@ -1129,7 +1149,8 @@ final class ConfigService {
     private static let nonEditableFields: Set<String> = [
         "configPath", "fileAccess", "routingApplication", "_rawYAML", "_parseError", "_lastSaveChangedPurge",
         "_backgroundRuns", "_backgroundRunsUnreadable", "_savedAIProvider", "_saveCount", "_aiOllamaURL",
-        "_diskCalendarEnabled", "_diskGmailEnabled", "_diskPurgeRevokedData", "loadedFields", "loadedAgentPaths", "_agentPathErrors",
+        "_diskCalendarEnabled", "_diskGmailEnabled", "_diskPurgeRevokedData", "_savedMacLoadEnabled",
+        "loadedFields", "loadedAgentPaths", "_agentPathErrors",
         "_providerBuckets", "_editedProviderBuckets", "editedModelTiers",
         "_providerConnection", "_providerHealth", "providerConnection", "providerHealth", "loadedFallbackEnabled", "loadedFallbackProvider",
         "loadedWorkbenchDefaultAgent", "loadedAIProvider", "loadedModels"

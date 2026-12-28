@@ -74,6 +74,12 @@ public actor ActionOutbox {
     var queuedFlush: Task<OutboxFlushReport, Error>?
     /// The failed rows a `retry(id:)` is re-enqueueing now: a second Retry of one of them does nothing.
     var retrying: Set<String> = []
+    /// The actions `sendNow` sent since launch whose final echo has not come.
+    var sentNow: Set<String> = []
+    /// The `sendNow` calls running now, each by an id of its own.
+    var sendingNow: [UUID: Task<Bool, Error>] = [:]
+    /// Tests only: awaited by `sendNow` right after the seal, so a test can start a hold there.
+    var sendNowSealedHook: (@Sendable () async -> Void)?
     /// Set by `holdFlushes()` once the hub moved to another transport: this outbox writes nothing more (rule 13).
     var flushesHeld = false
     /// Set at init (`heldUntilListed`) for a session whose outbox still holds actions owed a listing (an app's route
@@ -202,9 +208,15 @@ public actor ActionOutbox {
     /// still-`pending` payload is our own enqueue reflecting back: inert.
     ///
     /// An ordered echo (`actionSeq` set, or an ordered row) goes the ordered way (`applyOrderedEcho`). Returns
-    /// whether it was the final echo of an ordered action, so the feed deletes it; a legacy echo returns false.
+    /// whether it was the final echo of an ordered action, so the feed deletes it; a legacy echo returns false. The
+    /// final echo of a `sendNow` action returns true too and changes nothing else.
     @discardableResult
     public func applyEcho(_ action: ActionRequestPayload) throws -> Bool {
+        if sentNow.contains(action.id) {
+            guard action.status.isFinal else { return false }
+            sentNow.remove(action.id)
+            return true
+        }
         if try action.actionSeq != nil || store.isOrderedAction(id: action.id) {
             return try applyOrderedEcho(action)
         }

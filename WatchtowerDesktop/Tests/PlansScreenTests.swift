@@ -10,7 +10,8 @@ final class PlansScreenTests: XCTestCase {
     func testPlanTabKeepsPersistedValueAndUsesPlansTitle() {
         XCTAssertEqual(UsageView.Tab.plan.rawValue, "Claude plan")
         XCTAssertEqual(UsageView.Tab.plan.title, "Plans")
-        XCTAssertEqual(UsageView.Tab.allCases.map(\.title), ["Plans", "Watchtower", "Progress", "Usage"])
+        XCTAssertEqual(UsageView.Tab.listed(macLoad: false).map(\.title), ["Plans", "Watchtower", "Progress", "Usage"])
+        XCTAssertEqual(UsageView.Tab.listed(macLoad: true).map(\.title), ["Plans", "Watchtower", "Progress", "Usage", "This Mac"])
     }
 
     func testProductionFixturesUsePublishedLinesAndSourceStates() throws {

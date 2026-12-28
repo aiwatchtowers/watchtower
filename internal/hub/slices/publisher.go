@@ -71,6 +71,14 @@ var errEpochMoved = errors.New("slices: epoch rotated mid-cycle")
 // errGrantID: a device_grant item whose id is not a canonical device id.
 var errGrantID = errors.New("slices: device_grant id is not an uppercase device id")
 
+// ErrKeepPublished is what a Source's Items returns (wrapped) when it cannot
+// tell its records now and nothing else must wait for them. The kind's
+// published records stay as they are, neither saved nor deleted, and unlike
+// any other error it is no failure (CycleReport.Kept): no retry before the
+// next full diff, no stuck_since, and the first load goes on without the
+// kind. For a side feature whose absence the phone can bear.
+var ErrKeepPublished = errors.New("slices: the kind stays as published")
+
 // Item is one record of a slice: ID makes the record name "<kind>-<ID>" (the
 // heartbeat's is empty), Payload is the plain JSON (wire.Marshal), Notify the
 // frame's notify level ("" for none), Asset and AssetPath an already sealed
@@ -94,7 +102,8 @@ type Item struct {
 
 // Source computes one kind's whole current slice: a record missing from what
 // Items returns is deleted from the zone. An Items error skips the kind for
-// the cycle (nothing of it saved or deleted).
+// the cycle (nothing of it saved or deleted) and is a failure of the kind,
+// except ErrKeepPublished.
 type Source interface {
 	Kind() Kind
 	Items(ctx context.Context) ([]Item, error)
@@ -203,6 +212,9 @@ type CycleReport struct {
 	// Joined is the kinds a PublishNow brought into the cycle after it
 	// began (not among the kinds it was asked for).
 	Joined []Kind
+	// Kept is the kinds left as published (ErrKeepPublished): not failed,
+	// and nothing of them was published either.
+	Kept []Kind
 	// pastRetryStarted is each kind the cycle started (read its source)
 	// with the past-retry mark it held then: Run clears those marks only.
 	pastRetryStarted map[Kind]uint64
@@ -1008,7 +1020,7 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 		skipped := len(rep.Skipped)
 		p.startPastRetry(k, &rep)
 		wrote, err := p.publishKind(ctx, k, srcs, &rep)
-		if err == nil && !slices.Contains(rep.Failed, k) {
+		if err == nil && !slices.Contains(rep.Failed, k) && !slices.Contains(rep.Kept, k) {
 			p.kindPublished(k)
 			published++
 			if p.c.Latency != nil {
@@ -1196,14 +1208,19 @@ func (p *Publisher) publishKind(ctx context.Context, k Kind, srcs []Source, rep 
 }
 
 // readItems reads every source of k. ok is false, with no error, when a
-// source failed (the kind is skipped this cycle and retried); an error is
-// the cycle's context ending.
+// source failed (the kind is skipped this cycle and retried) or asked to keep
+// what is published (ErrKeepPublished); an error is the cycle's context
+// ending.
 func (p *Publisher) readItems(ctx context.Context, k Kind, srcs []Source, rep *CycleReport) (items []Item, ok bool, err error) {
 	for _, s := range srcs {
 		got, err := s.Items(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, false, ctx.Err()
+			}
+			if errors.Is(err, ErrKeepPublished) {
+				rep.Kept = append(rep.Kept, k)
+				return nil, false, nil // the source logs why
 			}
 			p.failLog.Printf("hub slices: %s source failed (%s): kind skipped this cycle", k, logreason.With(errClass(err), err))
 			rep.Failed = append(rep.Failed, k)

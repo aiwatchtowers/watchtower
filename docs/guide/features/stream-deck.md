@@ -15,7 +15,7 @@ The deck shows the workbench you last chose on it or opened in Watchtower, one r
 - what waits for you there, automation runs that wait for an approval included;
 - its sessions, running or active in the last 12 hours (no plain shell terminals), in Watchtower's state colours;
 - its automations;
-- the Watchtower logo (opens the app), **Benches**, **Others** and your **Claude** and **Codex** weekly limits.
+- the Watchtower logo (opens the app), **Benches**, **Others**, your **Claude** and **Codex** weekly limits and, with [Show this Mac's load](mac-load.md) on, **CPU**, **RAM** and **SSD**.
 
 A **+N** key turns a full row, and **all** opens every session. Pressing anything that waits, or a session, also opens it on your Mac.
 

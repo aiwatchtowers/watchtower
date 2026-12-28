@@ -69,6 +69,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(QuickCaptureShotFixtures.shots)
     }
 
+    /// This Mac's load alone, against docs/design/mockups/mac-load.
+    func testMacLoadShotsRender() throws {
+        try renderShots(MacLoadShotFixtures.shots)
+    }
+
     /// Inbox builder A's shots alone (mockups a-01 … a-11).
     func testInboxBuilderAShotsRender() throws {
         try renderShots(InboxBuilderAShotFixtures.shots)
