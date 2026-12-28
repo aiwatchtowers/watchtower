@@ -21,6 +21,10 @@ This file says what to build and how it fails. The plan splits it into tasks. So
 | D7 | `TGT-BRIEF-02` changes: the assistant gets the brief on Brainstorm, not on Enter | ask #3264 |
 | D8 | The lists of what is deleted and kept, open approvals and agent questions kept, and the one-time exception to `FOLDER-01` | ask #3265 |
 | D9 | This session writes documents only. The work is an umbrella built on several computers | ask #3261 |
+| D10 | "?" opens a small card, not the chat. A question from it never goes into a work chat | ask #1548 |
+| D11 | "?" stands in the top row of the menu on the left, one place for every tab | ask #1558 |
+| D12 | A ready question always works: with no AI tool installed it opens its section of the guide | ask #1564 |
+| D13 | One to three questions on a tab, not always three | ask #1571 |
 
 Choices made while writing this spec (the builder's part of the design, or a reading of it):
 
@@ -35,6 +39,7 @@ Choices made while writing this spec (the builder's part of the design, or a rea
 | C7 | The Inbox watermark is not moved. What was stored at the deletion is remembered row by row where a time cannot tell old from new | Jira, Linear and calendar are scanned by the source's own dates, and mail and calendar sync rewrite `synced_at`. Moving the watermark would lose a ticket updated before the deletion and synced after it |
 | C8 | Channel statistics lose the open targets made from old Inbox items | The count finds the channel through the deleted item. Keeping it needs a new column on `targets` for one number; the targets themselves are not touched |
 | C9 | Tracks may miss an item deleted before their next scan | Tracks read Inbox items on their own schedule, and what they had not read by `T` is gone, so such an event may be absent from its track. The message, ticket or mail itself stays. Running a tracks scan first would put an AI call before the deletion |
+| C10 | Help questions share one ordinary chat while it is fresh (2 hours, the window Chats already uses), then a new one starts | The owner left this open (ask #1576). A chat per question would fill Chats in the first hour; a hidden kind of chat needs a migration and rules on both devices |
 
 ## Part 1. Inbox
 
@@ -278,11 +283,72 @@ The Desktop is the only writer at creation. Afterwards the owner's edit and an a
 
 ### 4.1 Help
 
-`ScreenHelpButton` in the design kit, in the top right corner of every tab's header. It opens the help chat that ⌘/ opens, with the tab's name and three ready questions from one table keyed by `SidebarDestination`. Pressing a question sends it. On Chats the "?" opens the same panel; ⌘/ there still puts the cursor in the composer.
+**The button.** One "?" in the top row of the menu on the left, beside the fold button, on every tab. With the menu folded it stands under the fold button. The row belongs to the window, so no tab's header changes, and a new tab gets the button by itself. While the welcome tour covers the window it does nothing, like ⌘/.
 
-In the Inbox it replaces the reaction "?". "Which reactions are commands?" is one of its three questions and opens the cheat sheet directly, without AI.
+**The card.** "?" opens a small card to its right, over the tab: the title "About <tab>", one to three ready questions, the field "Ask about this screen", and **Read the guide**, which opens the guide in the browser. "?" again, Esc, a click outside or a change of tab closes it. ⌘/ closes it and does what it does today: ⌘/ itself is not changed.
 
-With no provider the panel shows the questions disabled and today's reason; the cheat sheet still opens. A chat already running keeps its reply, and the ready question waits in the box.
+**A question with AI.** Pressing a ready question, or sending the field, closes the card and sends the words at once with the current screen, as ⌘/ does.
+
+- They go to the **help chat**: an ordinary chat in Chats, outside any project. The last help chat is used while its last activity is less than 2 hours old or it is still answering; otherwise, or when it was deleted or archived, a new one starts. The app remembers its id for each database; there is no migration.
+- The answer is shown in the ⌘/ panel; on the Chats tab, in the tab itself.
+- The help chat then is the last chat, so Chats and ⌘/ open it first. The work chat stays in the list. Its running reply, and any unsent text, quotes or files, on the new-chat screen too, are not changed.
+- When the help chat is still answering, the question waits in the queue it already has.
+- When the chat cannot be reached, nothing is lost: the question is put into the help chat's box, after any text already there, under the line the chat shows today. It is not sent later by itself.
+
+**A question without AI.** When the card opens, the app checks that the preferred provider's tool is installed. While the check runs, or if it fails, AI counts as available; so does a provider that needs no tool, such as Ollama.
+
+- With no tool, a ready question opens its section of the guide in the browser and is marked with an arrow. In place of the field the card says "AI isn't set up. Questions open the guide." with **Set Up AI**, which opens Settings → AI.
+- A tool that is installed but not signed in is known only after sending. The chat shows today's error, and under it **Read in the guide** opens the section of that question. It is shown only for a ready question that failed because the provider is not signed in or did not start, and is gone after the app restarts.
+
+**Inbox.** The reaction "?" leaves the Inbox header. "Which reactions are commands?" is one of the Inbox's questions and opens the cheat sheet in the Inbox directly, with or without AI. When the Inbox is empty the cheat sheet is drawn in it as today.
+
+**Questions.** One table keyed by `SidebarDestination`. Each question names a section of `docs/guide/`; a test fails when the section does not exist. The test cannot tell whether the section really answers: that is read at review, and a page changed by another task of this work keeps its answer.
+
+| Tab | Question | Guide section |
+|---|---|---|
+| Home | What is on this page? | `features/home.md#how-it-works` |
+|  | What is Waiting for you? | `features/home.md#waiting-for-you` |
+|  | What should I try first? | `start/first-week.md` |
+| Chats | What can I ask here? | `features/ai-chat.md#why-use-it` |
+|  | Where do the answers come from? | `features/ai-chat.md#how-it-works` |
+|  | What can it change for me? | `features/ai-chat-actions.md` |
+| Catch Up | What is a recap made from? | `features/catch-up.md#how-it-works` |
+|  | How do I build one? | `features/catch-up.md#build-a-recap` |
+| Inbox | What waits for me here, and what doesn't? | `features/inbox.md#what-waits-and-what-doesnt` |
+|  | How do I get fewer cards here? | `features/inbox-tune.md#using-it` |
+|  | Which reactions are commands? | `features/inbox.md#reaction-commands` |
+| Meetings | Where do these meetings come from? | `features/calendar-and-meeting-prep.md#where-events-come-from` |
+|  | How do I record a meeting? | `features/meeting-recording.md#using-it` |
+|  | What does Prepare do? | `features/calendar-and-meeting-prep.md#what-prepare-reads` |
+| Targets | What is a target for? | `features/targets.md#why-use-it` |
+|  | How do I split a target into steps? | `features/targets.md#how-it-works` |
+|  | What can the assistant do with it? | `features/targets.md#how-it-works` |
+| Workbench | What is a workbench for? | `features/workbench/README.md#why-use-it` |
+|  | How do I start one? | `features/workbench/README.md#using-it` |
+|  | An agent asked me something. Where do I answer? | `features/workbench/asks.md#find-your-asks` |
+| Automations | What can I automate? | `features/automations-recipes.md#the-templates` |
+|  | How do I make one? | `features/automations.md#make-one` |
+|  | Can it send or change things without asking me? | `features/automations-safety.md#what-a-run-can-write` |
+| Digests | What gets a digest, and when? | `features/digests.md#how-it-works` |
+|  | How do I leave a channel out? | `features/statistics.md#how-it-works` |
+| People | Who gets a card? | `features/people.md#how-it-works` |
+|  | How do I stop a card for someone? | `features/people.md#using-it` |
+| Memory | What does it remember? | `features/memory.md#how-it-works` |
+|  | How do I correct it? | `features/memory.md#using-it` |
+| Statistics | What does Mute for AI do? | `features/statistics.md#how-it-works` |
+|  | How do I stop syncing a channel? | `features/statistics.md#using-it` |
+| Connections | What does each source give me? | `concepts/sources-and-accounts.md#what-each-source-gives` |
+|  | What happens if I remove an account? | `concepts/sources-and-accounts.md#what-removing-an-account-does` |
+|  | What leaves my Mac? | `concepts/privacy.md` |
+| Usage | What do these numbers mean? | `concepts/ai-providers-and-cost.md#where-to-see-usage` |
+|  | How do I spend less on AI? | `concepts/ai-providers-and-cost.md#what-drives-cost` |
+| MCP Server | What is the MCP server for? | `features/claude-code-integration.md#why-use-it` |
+|  | How do I connect Cursor or Codex? | `features/claude-code-integration.md#install-for-another-client` |
+|  | Can it change my data? | `features/claude-code-integration.md#let-your-agent-organise-your-targets` |
+| Notifications | How do I turn one kind off? | `features/notifications.md#choose-where-each-kind-goes` |
+|  | How do I silence everything for a while? | `features/notifications.md#pause-or-quiet-your-notifications` |
+
+**Ways considered.** Opening the ⌘/ chat with the questions inside: less code, but ⌘/ resumes the last chat, so a question would land in a work conversation. A "?" in each tab's header: sixteen edits, and no common place, since the Inbox and Automations have their title over the left list, Home's scrolls away and Statistics has none. A common strip over every tab: one place, but it takes a line of height everywhere.
 
 ### 4.2 Short brief
 
@@ -343,7 +409,7 @@ Found by search, not by running them. "Fails" means it fails until the named fix
 | `OnboardingGoalsModelTests`, `OnboardingFeaturePlanTests` | yes | the default is empty (D6) |
 | `ComposedTextRedrawTests`, `TargetBriefCenterTests`, `TargetComposerLogicTests` | yes | Enter creates only (D7) |
 | `TargetChatViewModelTests` (the prompt ends with the questions block) | no | the new block goes before it |
-| `ActionStripActionsViewTests`, `InboxReadingPaneTests`, `NoOwnerEmptyStateViewTests` | yes | the cheat sheet is opened from the shared "?" |
+| `ActionStripActionsViewTests`, `InboxReadingPaneTests`, `NoOwnerEmptyStateViewTests` | yes | the cheat sheet is opened from the help card |
 | `docs/guide` size and link tests | maybe | keep pages under 8 KB |
 
 A guard is never relaxed to pass. If one listed as "no" fails, stop and ask the owner.
@@ -379,12 +445,14 @@ Each row becomes at least one task check in the plan. Tests use fake clocks and 
 | P23 | Goals start empty, Connect is still shown, a second run keeps what is on | 2 | onboarding model and state machine |
 | P24 | Create keeps every character and calls no AI | 3 | one line, many lines, a 300-character first line; a provider that fails the test if called |
 | P25 | Brainstorm creates first and never applies by itself | 3 | an `execute` reply becomes a proposal; a trusted write tool waits for Approve; restart in between; no provider |
-| P26 | The same "?" on every tab with three questions | 4 | a test over all `SidebarDestination` cases |
+| P26 | The same "?" in one place on every tab, with one to three questions, each with an existing guide section | 4 | a test over all `SidebarDestination` cases, menu open and folded; every section is looked up in `docs/guide/` |
 | P27 | The cheat sheet opens without AI | 4 | no provider connected |
 | P28 | At most three lines, each with a reason and a working action | 4 | Go cases: none, many, duplicates, a deleted record; the same fixture on Mac and phone |
 | P29 | A record that left the database and came back still counts as old | 1 | delete and store again a mail, a Google event, a Google event whose time was moved before `T`, and an ICS event without LAST-MODIFIED whose DTSTAMP changes on each export; removing one account deletes only its own rows; a CalDAV row maps to the host's account id |
 | P30 | More than 20 rules cannot be saved, and the owner sees why | 1 | draft of 22; the save command refuses 21 |
 | P31 | The clearing is never silent and keeps what was set up while it waited | 1 | rules saved while `pending`, then the clearing: rules and state equal, the line is shown; a failed one shows its reason |
+| P32 | A help question never enters a work chat and never changes a draft | 4 | a work chat open, answering, with a draft; the new-chat screen with a draft; the help chat fresh, 2 hours old, deleted |
+| P33 | A ready question gives something with no AI | 4 | no tool: the guide opens and no chat call is made; not signed in: the link under the error; the check fails or is still running; Ollama |
 
 ## Documents changed with the code
 
@@ -399,7 +467,7 @@ Four parts, as in the design. Parts 2, 3 and 4 can start at once on different co
 - The migration is one task, first, for parts 1 and 2 together. No other task adds a migration.
 - The Inbox's "Not set up" line needs parts 1 and 2.
 - The fresh start is the last task of part 1.
-- Both the "?" and part 1 touch the Inbox header. The "?" task goes first.
+- The "?" task removes one button from the Inbox header, which part 1 also touches. Neither waits for the other; whoever merges second keeps both changes.
 
 The umbrella is not merged to `main` in pieces: a release with the fresh start but without setup would leave an empty Inbox. Each task runs only its package's tests. The full set of CI jobs runs once before a task merges into the umbrella, and once on the umbrella before its PR.
 

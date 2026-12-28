@@ -83,7 +83,7 @@ The first workbench gets the full size: what a workbench is, then **Choose Folde
 
 ### 7. Help on every screen
 
-The same "?" in the same corner of each tab. It opens the help chat that ⌘/ opens today, with three ready questions for that screen. In the Inbox it replaces today's "?" for reaction commands; that cheat sheet becomes one of the three questions.
+The same "?" in the top row of the menu on the left, on every tab. It opens a small card: "About <tab>", one to three ready questions, a field to ask about the screen, and a link to the guide. A question opens in a chat for help, never in a work chat. With no AI tool installed the questions open the guide instead, and the card offers to set AI up. In the Inbox today's "?" for reaction commands goes away; its cheat sheet is one of the Inbox's questions.
 
 ### 8. After the update, and on the iPhone
 
@@ -158,6 +158,6 @@ Parts 2, 3 and 4 do not depend on part 1, except the "not set up" line in the In
 ## Left to the builder
 
 - Storage of rules and of the "set up" and "removed" marks; the threshold for a guess.
-- The exact sentence for each module and the three help questions for each tab.
+- The exact sentence for each module and the one to three help questions for each tab.
 - Animation, spacing and keyboard focus, within the style guide.
 - Whether the short brief is a view over today's brief or a new prompt version.

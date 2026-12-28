@@ -59,7 +59,7 @@
 | D, help and brief | T17, T18 | at once |
 | last | T20 | after everything |
 
-T3 and T4 may run side by side after T2. T7 also waits for T17 (both edit the Inbox header). T9 waits for T3. T10 waits for T4, T7, T8 and T9 and is the last task of part 1 to merge. T19 (lane B) also waits for T7 (lane A). T18 and T3 both edit `internal/inboxfeed` and the tower API: whoever merges second runs `make gen-interface` again and never merges generated files by hand.
+T3 and T4 may run side by side after T2. T7 does not wait for T17: T17 only removes the reaction "?" from the Inbox header, and whoever merges second keeps both changes. T9 waits for T3. T10 waits for T4, T7, T8 and T9 and is the last task of part 1 to merge. T19 (lane B) also waits for T7 (lane A). T18 and T3 both edit `internal/inboxfeed` and the tower API: whoever merges second runs `make gen-interface` again and never merges generated files by hand.
 
 **On another computer.** Clone, `git fetch`, `git switch feature/quiet-start`, `make hooks` once, then `git worktree add ../qs-tNN -b feature/quiet-start-tNN`. Read this plan, the spec, the design and the `docs/features/` note the task names. The Watchtower board is local to one Mac, so progress is kept in git: **the merge commit into the umbrella is named `quiet start TNN: <title>`**, and `git log --merges feature/quiet-start` shows what is done. Before starting a task, push its empty branch: a branch on the remote means the task is taken. Before merging, fetch and merge the umbrella into the task branch; after merging, push the umbrella. If the push is refused, fetch, merge, run the task's tests again, push. Never force.
 
@@ -452,7 +452,7 @@ The group is last, closed by default, titled "Folded by your rules · N". Opened
 
 ### Task 7: The setup screens on the Mac
 
-**Depends on:** T4, T5, T6, T17. **Weight:** hard. **Covers:** §1.5 screens 1, 2, 9, 10, 11, 13, P6 (view model), P30 (screen).
+**Depends on:** T4, T5, T6. **Weight:** hard. **Covers:** §1.5 screens 1, 2, 9, 10, 11, 13, P6 (view model), P30 (screen).
 
 **Files:**
 - Create: `WatchtowerDesktop/Sources/ViewModels/InboxSetupViewModel.swift`, `WatchtowerDesktop/Sources/Views/Inbox/Setup/{InboxSetupView,InboxSetupCheckView,InboxGuessRow}.swift`, `WatchtowerDesktop/Tests/InboxSetupViewModelTests.swift`
@@ -819,25 +819,35 @@ yourself. Set a due date only if the owner named one.
 
 ### Task 17: The same "?" on every tab
 
-**Depends on:** none. **Weight:** hard. **Covers:** §4.1, P26, P27.
+**Depends on:** none. **Weight:** hard. **Covers:** §4.1, P26, P27, P32, P33.
 
-**Files:** Create `DesignKit/ScreenHelpButton.swift`, `WatchtowerCore/Services/ScreenHelpTable.swift`, `Tests/ScreenHelpTests.swift`. Modify each tab's header, `App/AppState+HelpChat.swift:39`, `Views/Chat/HelpChatPanel.swift`, `Views/Inbox/ActionStripView.swift`, `Views/Inbox/ReactionCheatSheetView.swift`, `docs/features/in-app-help.md`.
+**Files:** Create `DesignKit/ScreenHelpButton.swift`, `WatchtowerCore/Services/ScreenHelpTable.swift`, `WatchtowerCore/Services/HelpChatChoice.swift`, `Views/Chat/ScreenHelpCard.swift`, `Tests/ScreenHelpTests.swift`. Modify `App/Navigation.swift` (`sidebarToggleRow`), `App/AppState+HelpChat.swift`, `ViewModels/ChatViewModel.swift`, `Views/Chat/HelpChatPanel.swift`, `Views/Chat/ChatView.swift`, `Views/Inbox/ActionStripView.swift`, `Views/Inbox/List/{InboxListPanel,InboxListSwitcher}.swift`, `docs/features/in-app-help.md`, `docs/guide/features/{ai-chat,menu,inbox}.md`. No tab's header is touched.
 
 **Interfaces — Produces:**
 
 ```swift
-struct ScreenHelp { let title: String; let questions: [ScreenQuestion] } // exactly three
-enum ScreenQuestion: Equatable { case ask(String), reactionCheatSheet }
+struct GuideSection: Equatable { let path: String; let anchor: String? }
+struct ScreenQuestion: Equatable { let text: String; let guide: GuideSection; let action: Action
+    enum Action { case ask, reactionCheatSheet } }
+struct ScreenHelp { let title: String; let questions: [ScreenQuestion] } // one to three
 enum ScreenHelpTable { static func help(for: SidebarDestination) -> ScreenHelp } // a switch without default
-struct ScreenHelpButton: View { init(destination: SidebarDestination) }
+enum HelpChatChoice { static func decide(last: ChatLandingPolicy.LastConversation?, now: Date) -> ChatLandingPolicy.Decision }
+extension AppState { func askHelp(_ text: String, guide: GuideSection?) async }
 ```
 
-Questions for all 16 cases are written in this task: short, answerable from `docs/guide/`, and for Targets those of screen 7. The title is "About <tab>".
+The questions and their sections are the table of §4.1, word for word. If `ScreenHelpTable` cannot see `SidebarDestination` from `WatchtowerCore`, it lives beside it in `App/`.
 
-- [ ] **Step 1: Write the failing tests:** `testEveryDestinationHasThreeQuestions` (over `allCases`: three, different, none empty), `testEveryTabHeaderHasTheButton` (the wiring over `allCases`), `testPressingAQuestionSendsIt`, `testNoProviderDisablesQuestionsAndShowsTheReason`, `testCheatSheetOpensWithoutAProvider` (P27: no chat call), `testRunningReplyIsKeptAndTheQuestionWaitsInTheBox`, `testOnChatsTheButtonOpensThePanelAndCommandSlashTheComposer`, `testInboxHasOneQuestionMark`. **Step 2:** `make test-swift FILTER=ScreenHelpTests`: FAIL.
-- [ ] **Step 3:** Implement. The question is sent with `openHelpChat(prefill:)`'s own screen context. **Step 4:** `FILTER='ScreenHelpTests|HelpChatPolicyTests|ActionStripActionsViewTests|InboxReadingPaneTests|NoOwnerEmptyStateViewTests'`: PASS. **Step 5:** shots of every tab: the button is in the same place. Commit `feat(help): the same question mark on every tab`.
+- [ ] **Step 1: Write the failing tests.**
+  - Table: `testEveryDestinationHasOneToThreeQuestions` (over `allCases`: different, none empty), `testEveryQuestionNamesAnExistingGuideSection` (reads `docs/guide/`, the anchors made as `guide.go` makes them).
+  - Button: `testTheButtonIsInTheMenuRowOpenAndFolded`, `testInboxHasOneQuestionMark`, `testTheTourKeepsTheCardClosed`, `testCardClosesOnEscTabChangeAndCommandSlash`.
+  - Help chat: `testAQuestionGoesToAFreshHelpChatElseToANewOne` (just under and exactly 2 hours, deleted, archived, still answering), `testTheWorkChatItsReplyAndItsDraftAreUntouched` (a saved chat and the new-chat screen), `testAQuestionWaitsBehindARunningHelpReply`, `testUnreachableChatKeepsTheQuestionInTheBox`, `testOnChatsTheAnswerIsInTheTab`.
+  - No AI: `testNoToolOpensTheGuideAndMakesNoChatCall`, `testAPendingOrFailedCheckCountsAsAvailable`, `testAProviderWithoutAToolCountsAsAvailable`, `testNotSignedInShowsReadInTheGuide` (and not for a typed question or another error), `testCheatSheetOpensWithoutAProvider` (P27: no chat call).
+- [ ] **Step 2:** `make test-swift FILTER=ScreenHelpTests`: FAIL.
+- [ ] **Step 3:** Implement. The question is sent without passing through the open chat's draft.
+- [ ] **Step 4:** `FILTER='ScreenHelpTests|HelpChatPolicyTests|ActionStripActionsViewTests|InboxReadingPaneTests|NoOwnerEmptyStateViewTests'`: PASS; `go test ./docs/guide/` for the changed pages.
+- [ ] **Step 5:** Shots: the card on Targets, Inbox and Usage; the menu folded; no AI; the link under the error. Commit `feat(help): the same question mark on every tab`.
 
-**Failure and restart:** the panel's present errors and Retry apply; a question not yet sent when the app quits is not sent later.
+**Failure and restart:** the panel's present errors and Retry apply. A question not yet sent when the app quits is not sent later. The id of the help chat survives a restart; the link under an error does not.
 
 ---
 
@@ -912,4 +922,4 @@ JSON names are snake_case. Attention `source_type` that qualify: `inbox`, `targe
 | P8 | 5 | P18 | 1, 10 | P28 | 18 |
 | P9 | 8 | P19 | 11, 12, 19 | P29 | 1, 9 |
 | P10 | 10 | P20 | 11 | P30 | 4, 5, 7 |
-| P31 | 3, 6, 7, 10 | | | | |
+| P31 | 3, 6, 7, 10 | P32 | 17 | P33 | 17 |
