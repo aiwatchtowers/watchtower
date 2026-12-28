@@ -20,6 +20,15 @@ final class RecipeGitStatusTests: XCTestCase {
         return Dictionary(uniqueKeysWithValues: all.map { (($0.path as NSString).lastPathComponent, $0) })
     }
 
+    func testSyncedDecodes() throws {
+        func synced(_ field: String) throws -> Bool {
+            try JSONDecoder().decode(RecipeGitStatus.self, from: Data(#"{"path":"/w/a.md","state":"pushed"\#(field)}"#.utf8)).synced
+        }
+        XCTAssertFalse(try synced(#","synced":false"#))
+        XCTAssertTrue(try synced(#","synced":true"#))
+        XCTAssertTrue(try synced(""), "an older CLI does not say")
+    }
+
     func testDecodesGosSample() async throws {
         let all = try await recipes(try Self.goFixture("git-status.json"))
         XCTAssertEqual(Set(all.keys), ["conflict.md", "edited.md", "mail.md", "on-main.md", "refused.md", "removed.md"])

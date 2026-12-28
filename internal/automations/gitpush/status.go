@@ -17,19 +17,22 @@ import (
 // RecipeStatus is what the app shows about one recipe and its repository's
 // main (spec 2026-12-27 §6). The texts are ready to show.
 type RecipeStatus struct {
-	Path         string  `json:"path"`
-	WorkbenchID  int64   `json:"workbench_id"`
-	FolderID     int64   `json:"folder_id"`
-	FolderName   string  `json:"folder_name"`
-	AutomationID int64   `json:"automation_id"` // 0 = deleted here
-	Name         string  `json:"name"`
-	Op           string  `json:"op"`
-	State        string  `json:"state"` // the queue's, "" = nothing was queued
-	Generation   int64   `json:"generation"`
-	MainBranch   string  `json:"main_branch"`
-	Line         string  `json:"line"`
-	Banner       *Banner `json:"banner"`
-	RowLine      string  `json:"row_line"`
+	Path         string `json:"path"`
+	WorkbenchID  int64  `json:"workbench_id"`
+	FolderID     int64  `json:"folder_id"`
+	FolderName   string `json:"folder_name"`
+	AutomationID int64  `json:"automation_id"` // 0 = deleted here
+	Name         string `json:"name"`
+	Op           string `json:"op"`
+	State        string `json:"state"` // the queue's, "" = nothing was queued
+	Generation   int64  `json:"generation"`
+	// Synced: the folder was brought into step after the push. Until then a
+	// pushed recipe may still be untracked there.
+	Synced     bool    `json:"synced"`
+	MainBranch string  `json:"main_branch"`
+	Line       string  `json:"line"`
+	Banner     *Banner `json:"banner"`
+	RowLine    string  `json:"row_line"`
 	// ConfirmPushes: confirming the recipe sends it to main.
 	ConfirmPushes bool `json:"confirm_pushes"`
 	Deleted       bool `json:"deleted"`
@@ -133,16 +136,14 @@ type folderView struct {
 // git. With an error it is what is known without git.
 func (s *session) view(ctx context.Context, entries []entry) (*folderView, error) {
 	p := db.AutomationPush{Path: entries[0].path, WorkbenchID: entries[0].workbench()}
-	v := &folderView{branch: fallbackMain}
+	remembered := RememberedMain(s.WorkspaceDir, recipeFolder(p.Path))
+	v := &folderView{branch: mainName(workbenchgit.MainRef{}, remembered)}
 	rc, reason, err := s.locate(ctx, p)
 	if reason != "" {
 		return nil, nil
 	}
 	if v.folder = rc.folder; v.folder.Name == "" {
 		v.folder.Name = filepath.Base(recipeFolder(p.Path))
-	}
-	if name := RememberedMain(s.WorkspaceDir, recipeFolder(p.Path)); name != "" {
-		v.branch = name
 	}
 	if err != nil {
 		return v, err
@@ -151,7 +152,7 @@ func (s *session) view(ctx context.Context, entries []entry) (*folderView, error
 	if err != nil || !found {
 		return v, err
 	}
-	v.branch = main.Branch
+	v.branch = mainName(main, remembered)
 	v.recipes, err = workbenchgit.ReadFolderRecipes(ctx, rc.o, readableFiles(entries), main)
 	if errors.Is(err, workbenchgit.ErrNotOnThisMac) {
 		// A partial clone, or a damaged one: main is not known here.
@@ -200,7 +201,7 @@ func (v *folderView) status(e entry) *RecipeStatus {
 	st.AutomationID, st.Name = e.live.ID, e.live.Name
 	// The file of a deletion came back: the queue says nothing about it.
 	if e.row != nil && e.row.Op == db.PushOpWrite {
-		st.Op, st.State, st.Generation = e.row.Op, e.row.State, e.row.Generation
+		st.Op, st.State, st.Generation, st.Synced = e.row.Op, e.row.State, e.row.Generation, e.row.Synced
 		if v.queued(st, *e.row) {
 			return st
 		}
@@ -250,7 +251,7 @@ func (v *folderView) deleted(st *RecipeStatus, e entry) *RecipeStatus {
 	if present, err := filePresent(p.Path); p.Op != db.PushOpDelete || present || err != nil {
 		return nil // a file that is back is listed by the next scan
 	}
-	st.Op, st.State, st.Generation, st.Deleted = p.Op, p.State, p.Generation, true
+	st.Op, st.State, st.Generation, st.Synced, st.Deleted = p.Op, p.State, p.Generation, p.Synced, true
 	st.Name = deletedName(p)
 	switch {
 	case p.State == db.PushIdle:

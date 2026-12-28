@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"watchtower/internal/automations"
+	"watchtower/internal/automations/gitpush"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
 	"watchtower/internal/workbenchfolders"
@@ -36,7 +37,8 @@ var workbenchFolderAutomationsCmd = &cobra.Command{
 		"folder's .watchtower/automations/, --set git removes it. --untrack stages the removal\n" +
 		"of the recipes git still tracks (git rm --cached; the files stay, nothing is committed).\n" +
 		"push_candidates are the confirmed recipes git does not track; --set git queues the ones\n" +
-		"named by --push for the default branch, and none without it.\n" +
+		"named by --push for the default branch, and none without it. main_branch is that\n" +
+		"branch's name as this Mac knows it, without asking the server.\n" +
 		"The line applies to every checkout of the repository on this Mac.",
 	Args: cobra.NoArgs,
 	RunE: runWorkbenchFolderAutomations,
@@ -73,6 +75,9 @@ type folderAutomationsJSON struct {
 	// branch; Queued are the paths this run queued (--push).
 	PushCandidates []pushCandidateJSON `json:"push_candidates"`
 	Queued         []string            `json:"queued"`
+	// MainBranch is the default branch's name as this Mac knows it, "main"
+	// when it does not; absent outside git.
+	MainBranch string `json:"main_branch,omitempty"`
 }
 
 // pushCandidateJSON is a recipe the owner can name in --push.
@@ -188,6 +193,9 @@ func runWorkbenchFolderAutomations(cmd *cobra.Command, _ []string) error {
 	out := folderAutomationsJSON{FolderID: f.ID, State: string(fa.State), IgnoredBy: fa.IgnoredBy,
 		Tracked: fa.Tracked, StagedRemoval: fa.StagedRemoval, Untracked: fa.Untracked, Warning: warning,
 		PushCandidates: []pushCandidateJSON{}, Queued: queued}
+	if fa.State != workbenchgit.AutomationsNotGit {
+		out.MainBranch = gitpush.MainName(ctx, fc.cfg.WorkspaceDir(), o)
+	}
 	for _, a := range candidates {
 		out.PushCandidates = append(out.PushCandidates, pushCandidateJSON{Path: a.Path, Name: a.Name})
 	}

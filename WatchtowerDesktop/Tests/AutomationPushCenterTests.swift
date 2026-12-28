@@ -645,6 +645,26 @@ final class AutomationPushCenterTests: XCTestCase {
         await pages.untilCancelled()
     }
 
+    /// Project setup drops what it knows from a write only for these.
+    func testRefreshedIsTrueOnlyForAGoodReadOfItsOwn() async throws {
+        go.setRecipes([PushStatusFixture(path: recipe)])
+        let center = makeCenter()
+        var good = await center.refreshed()
+        XCTAssertFalse(good, "not ready: nothing was read")
+        await started(center)
+        good = await center.refreshed()
+        XCTAssertTrue(good)
+        go.onStatus { throw PushGo.failure }
+        good = await center.refreshed()
+        XCTAssertFalse(good, "the read failed")
+        go.onStatus {}
+        good = await center.refreshed()
+        XCTAssertTrue(good)
+        center.stop()
+        good = await center.refreshed()
+        XCTAssertFalse(good, "stopped: the old statuses only")
+    }
+
     func testAFailedStatusReadKeepsTheLastOne() async throws {
         go.setRecipes([PushStatusFixture(path: recipe, line: "known")])
         let center = makeCenter()

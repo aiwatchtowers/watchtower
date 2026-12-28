@@ -1,6 +1,7 @@
 package gitpush
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,6 +29,23 @@ func RememberedMain(workspaceDir, folder string) string {
 		return ""
 	}
 	return readMainBranches(filepath.Join(workspaceDir, scratchDir, mainBranchesFile))[key]
+}
+
+// MainName is the name of main for the texts about o's folder, as Status
+// names it: without the network, and "main" when it cannot be read.
+func MainName(ctx context.Context, workspaceDir string, o workbenchgit.Options) string {
+	remembered := RememberedMain(workspaceDir, o.Folder)
+	main, _, err := workbenchgit.LocalMain(workbenchgit.WithoutLazyFetch(ctx), o, remembered)
+	if err != nil {
+		log.Printf("automations: reading the name of main in %s: %v", o.Folder, err)
+	}
+	return mainName(main, remembered)
+}
+
+// mainName: main as found here (zero when it was not), else what its server
+// named last, else "main".
+func mainName(main workbenchgit.MainRef, remembered string) string {
+	return cmp.Or(main.Branch, remembered, fallbackMain)
 }
 
 // readMainBranches is empty for a missing or broken file: the next fetch

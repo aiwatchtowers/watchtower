@@ -10,6 +10,7 @@
       "op": "write",
       "state": "conflict",
       "generation": 1,
+      "synced": true,
       "main_branch": "main",
       "line": "In Git · differs from main",
       "banner": {
@@ -35,6 +36,7 @@
       "op": "",
       "state": "",
       "generation": 0,
+      "synced": false,
       "main_branch": "main",
       "line": "In Git · not on main",
       "banner": {
@@ -60,6 +62,7 @@
       "op": "write",
       "state": "pending",
       "generation": 2,
+      "synced": false,
       "main_branch": "main",
       "line": "In Git · pushing to main…",
       "banner": null,
@@ -78,6 +81,7 @@
       "op": "write",
       "state": "pushed",
       "generation": 1,
+      "synced": true,
       "main_branch": "main",
       "line": "In Git · on main",
       "banner": null,
@@ -96,6 +100,7 @@
       "op": "write",
       "state": "refused_hook",
       "generation": 1,
+      "synced": true,
       "main_branch": "main",
       "line": "In Git · not on main",
       "banner": {
@@ -121,6 +126,7 @@
       "op": "delete",
       "state": "refused_hook",
       "generation": 2,
+      "synced": false,
       "main_branch": "main",
       "line": "In Git · not on main",
       "banner": {
