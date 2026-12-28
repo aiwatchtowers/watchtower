@@ -130,14 +130,26 @@ func TestContextReadsRunEveryStatementUnderTheirContext(t *testing.T) {
 	for name, c := range reads {
 		t.Run(name, func(t *testing.T) {
 			var got []string
+			var seen []context.Context
 			d := &DB{DB: dbtest.OpenWatched(t, path, func(ctx context.Context, query string) {
 				got = append(got, query)
+				seen = append(seen, ctx)
 				if ctx.Value(callerKey{}) == nil {
 					t.Errorf("a statement ran without the caller's ctx: %s", query)
 				}
 			})}
-			if err := c.read(context.WithValue(context.Background(), callerKey{}, true), d); err != nil {
+			ctx, cancel := context.WithCancel(context.WithValue(context.Background(), callerKey{}, true))
+			defer cancel()
+			if err := c.read(ctx, d); err != nil {
 				t.Fatal(err)
+			}
+			// A ctx that keeps the caller's values but not its cancel would
+			// leave the statement queued after the caller gave up.
+			cancel()
+			for i, sc := range seen {
+				if sc.Err() == nil {
+					t.Errorf("statement %d ran under a ctx the caller's cancel does not end", i)
+				}
 			}
 			if len(got) != len(c.want) {
 				t.Fatalf("%d statements, want %d:\n%s", len(got), len(c.want), strings.Join(got, "\n"))

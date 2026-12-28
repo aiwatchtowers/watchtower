@@ -131,14 +131,26 @@ func TestReportReadsRunEveryStatementUnderTheRunsContext(t *testing.T) {
 	for name, c := range runs {
 		t.Run(name, func(t *testing.T) {
 			var last string
+			var seen []context.Context
 			d := &db.DB{DB: dbtest.OpenWatched(t, path, func(ctx context.Context, query string) {
 				last = query
+				seen = append(seen, ctx)
 				if ctx.Value(runKey{}) == nil {
 					t.Errorf("a statement ran without the run's ctx: %s", query)
 				}
 			})}
-			if err := c.read(context.WithValue(context.Background(), runKey{}, true), d); err != nil {
+			ctx, cancel := context.WithCancel(context.WithValue(context.Background(), runKey{}, true))
+			defer cancel()
+			if err := c.read(ctx, d); err != nil {
 				t.Fatal(err)
+			}
+			// A ctx that keeps the run's values but not its cancel would leave
+			// the statement queued after the run gave up.
+			cancel()
+			for i, sc := range seen {
+				if sc.Err() == nil {
+					t.Errorf("statement %d ran under a ctx the run's cancel does not end", i)
+				}
 			}
 			if !strings.Contains(last, c.last) {
 				t.Errorf("the last statement is %q, want one with %q", last, c.last)
