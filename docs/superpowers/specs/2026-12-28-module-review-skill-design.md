@@ -92,7 +92,7 @@ Refuters run on Fable for every level. Seam and architecture agents run on Fable
 
 ## What is checked
 
-- **Vulnerabilities.** Only for modules whose map row has secrets, raw data or outside effects. The agent uses the matching files of `security-audit/engine/` and `docs/security/surfaces.md`; the skill has no rules of its own. Findings already in the latest private security report are marked "known".
+- **Vulnerabilities.** Only for modules whose map row has secrets, raw data or outside effects. The agent uses the matching files of `security-audit/engine/` and `docs/security/surfaces.md`; the skill has no rules of its own. Findings already in a private security report are marked "known"; one that was marked fixed there is a regression.
 - **Code against documents.** `docs/inventory/` contracts first, then `docs/features/`, then `docs/guide/`. The finding says which side looks wrong. A broken contract is never below High.
 - **Bugs.** Each needs "do X, get Y". Without a scenario it is not a finding.
 - **Failures.** Crash half-way, restart, no network, full disk, account revoked. Is data lost or left half-written? Does the user see an error?
