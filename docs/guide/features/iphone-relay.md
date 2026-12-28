@@ -10,15 +10,15 @@ Answer an ask on the phone and the session goes on: over iCloud in tens of secon
 ## How it works
 <!-- learn: none -->
 
-Relay carries the same sealed records as iCloud: our server can't read them. A subscription belongs to one iPhone and holds up to 3 Macs. You choose iCloud or Relay for each Mac, and linking a subscribed iPhone chooses Relay; the choice applies to every phone of that Mac.
+Relay carries the same sealed records as iCloud: our server can't read them. A subscription belongs to one iPhone and holds up to 3 Macs. You choose iCloud or Relay for each Mac, and linking a subscribed iPhone chooses Relay; it applies to every phone of that Mac.
 
-A subscribed iPhone newly linking a Mac on iCloud links over Relay. An older Mac or one without Relay links over iCloud, as does a full subscription (3 other Macs) if iCloud works, else the phone asks you to remove one. An already linked phone doesn't move by scanning again: use **Connection** → **Relay**.
+A subscribed iPhone newly linking a Mac on iCloud links over Relay. An older Mac or one without Relay links over iCloud, as does a full subscription (3 other Macs) if iCloud works, else the phone asks you to remove one. Scanning again doesn't move a linked phone: use **Connection** → **Relay**.
 
 If other phones use the Mac over iCloud, it warns first: "Linking this iPhone moves Work Mac to Relay. iPhones linked over iCloud without Relay lose their connection until they subscribe." After **Link**, the Mac moves once Relay confirms the phone pays: in seconds, or up to 5 minutes after a recent switch; until Relay answers it stays on iCloud, and the phone is linked either way. If the Mac's iCloud is off or restricted, only a subscribed iPhone can link it; Settings → **Mobile** and the link code say so.
 
 A phone with no subscription gets no updates from a Mac on Relay. An unreachable Relay never switches a Mac by itself: changes wait on the phone until it's back or you switch (except a phone whose subscription ended, below).
 
-A Mac moves back to iCloud on its own in two ways. When it hears that a subscription ended, it moves if no other subscribed phone holds it, whether or not those phones work over iCloud. If it never hears, it moves only after Relay has listed no subscribed phone for it on two checks 5 minutes apart, and only when every linked phone also works over iCloud; a Relay-only phone keeps it on Relay until the Mac hears after all (a refused write, Relay's notice, or the phone's request), and then it moves by the first rule and that phone loses its connection until you link it again.
+A Mac moves back to iCloud on its own in two ways. When it hears that a subscription ended, it moves if no other subscribed phone holds it, whether or not those phones work over iCloud. If it never hears, it moves only after Relay has listed no subscribed phone for it on two checks 5 minutes apart, and only if every linked phone also works over iCloud; a Relay-only phone keeps it on Relay until the Mac hears after all (a refused write, Relay's notice, or the phone's request); then it moves, and you link that phone again.
 
 A Mac with nothing to send hears nothing and stays. A phone linked over Relay on another Apple ID, or one that lost its iCloud, loses its connection when the Mac moves: link it again, or switch the Mac back to Relay from a subscribed phone.
 
@@ -41,7 +41,7 @@ Your Macs stay where they are until you choose. A subscription with a payment pr
 
 Open **Apps → Towers**, tap one, and pick **Relay** or **iCloud** under **Connection**. The row reads "Switching to Relay…" while it runs, and "Waiting for Work Mac. It switches when it's back." if that Mac is closed.
 
-A Mac can go to Relay only 5 minutes after its last switch: "Switching to Relay is possible again in 4 min". "Your subscription already has 3 towers." means one has to leave first: **Manage towers**. A Mac that gives no answer for a day says "Work Mac didn't answer for a day, so nothing changed. Try again when it's back."
+A Mac can go to Relay only 5 minutes after its last switch: "Switching to Relay is possible again in 4 min". "Your subscription already has 3 towers." means one has to leave first: **Manage towers**. After a day with no answer: "Work Mac didn't answer for a day, so nothing changed. Try again when it's back." If the Mac can't reach iCloud: "Work Mac couldn't switch right now. Try again in a minute."
 
 A hub with no iCloud path (a Linux box) says "This hub works over Relay only".
 

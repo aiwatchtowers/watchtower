@@ -99,10 +99,12 @@ func (s *Switcher) Pending() bool {
 // (not_paying; an account that cannot be read counts as paying), accepted, or,
 // for the transport the hub is on or moving to, the asking phone is sent where
 // the hub runs. Rejected here only on a hub with no such side. Toward CloudKit
-// it is always accepted, behind any request still waiting so the last one read
-// wins. An accepted request is recorded (the last one wins) and carried out by
-// Step. A request toward CloudKit with reason entitlement_expired is the phone's
-// lapse (sim rule 16, entitlement.go).
+// it is accepted, behind any request still waiting so the last one read wins,
+// unless CloudKit is silent (its last silentAfter polls failed) and the hub is
+// not on it or moving to it: unavailable, with the wait. An accepted request is
+// recorded (the last one wins) and carried out by Step. A request toward CloudKit
+// with reason entitlement_expired is the phone's lapse (sim rule 16,
+// entitlement.go), taken however silent CloudKit is.
 func (s *Switcher) Request(_ context.Context, k transport.Kind, from string, target transport.Kind, reason string) error {
 	if s.transport(target) == nil {
 		return &actions.SwitchRejected{Reason: actions.SwitchNotSupported}
@@ -157,6 +159,17 @@ func (s *Switcher) accept(from string, target transport.Kind, now time.Time) (bo
 	return ok, err
 }
 
+// headingOf is heading under s.mu for the switch record r (has: there is one).
+func (s *Switcher) headingOf(r switchRecord, has bool) transport.Kind {
+	switch {
+	case !has || r.Done:
+		return s.active
+	case r.Epoch != 0 && r.Next != nil:
+		return r.Next.Target
+	}
+	return r.Target
+}
+
 // acceptTx is accept inside the caller's transaction.
 func (s *Switcher) acceptTx(tx *sql.Tx, from string, target transport.Kind, now time.Time) (bool, error) {
 	r, has, err := recordTx(tx)
@@ -164,14 +177,7 @@ func (s *Switcher) acceptTx(tx *sql.Tx, from string, target transport.Kind, now 
 		return false, err
 	}
 	pending := has && !r.Done
-	heading := s.active
-	switch {
-	case pending && r.Epoch != 0 && r.Next != nil:
-		heading = r.Next.Target
-	case pending:
-		heading = r.Target
-	}
-	if target == heading {
+	if target == s.headingOf(r, has) {
 		return false, nil
 	}
 	if target == transport.KindRelay {

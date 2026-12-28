@@ -534,6 +534,19 @@ decisions asks #843, #851, #956; the plan's Global Constraints are the contract)
   toward the relay waits at least 5 minutes after the previous one; a switch toward CloudKit is immediate. Every
   accepted switch rotates the keyring. A notice is left in the transport being left (decision 1), and old keys are
   kept for 7 days (decision 2). `hub_meta.transport` is `cloudkit|relay`.
+- **A person's switch to a silent CloudKit is refused** (#3866). `Switcher.PollOther` polls the inactive transport
+  every 30 s and counts its failed polls in a row, per transport, in memory (`failed`, under `s.mu`). After
+  `silentAfter` (3, about 90 s) of them a person's request toward CloudKit is answered `transport_switch_rejected`,
+  `unavailable` with `retry_after_s` 60; the hub stays on the relay and nothing is recorded. The next good poll
+  accepts requests again. A switch for `entitlement_expired` still goes, a request toward the relay never reads the
+  count, and a hub already on CloudKit or heading there answers with where it runs, as before.
+  - Counts as a failure: any error of the pass, one phone's mailbox, a later page or the old-side timeout included.
+    Starts the count over: a pass with no error (an empty mailbox and records refused one by one too), and the hub
+    moving to that transport. Changes nothing: a pass cut off by the host closing, and one that ended after the hub moved to the
+    transport it polled.
+  - A restart starts at zero, so the first request is accepted however CloudKit is doing. The first good poll still
+    refuses a request it reads itself (one written on iCloud alone during the outage): the count changes when the poll
+    ends, and the phone's own second request a minute later is taken.
 - **The code `hub pair` issues follows the active transport** (#1127). On a host whose active transport is CloudKit
   (`hubRuntime.cloudKitCodes`: the switch on CloudKit and the bridge's `transport.Shares`) `OpPair` issues a CloudKit
   code (`link.Center.IssueCloudKitFor`: v4, `transport: cloudkit`, `transports: ["cloudkit"]` plus `relay` only when

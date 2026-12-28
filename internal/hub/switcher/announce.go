@@ -302,6 +302,7 @@ func (s *Switcher) announce(r switchRecord) error {
 	})
 	if err == nil {
 		s.active = r.Target
+		delete(s.failed, r.Target) // counted from its next poll as the inactive side
 	}
 	s.mu.Unlock()
 	if err != nil {
