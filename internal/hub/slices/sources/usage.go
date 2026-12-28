@@ -27,14 +27,19 @@ const (
 	maxUsagePlan   = 80
 )
 
-// usageMinGap is the default rebuild gap: half the publisher's
-// FullDiffEvery. `built` is stamped part-way through a cycle, and a dirty
-// pass can rebuild between two full diffs, so a write right after a build is
-// served from the cache until a pass at least usageMinGap after that build:
-// the next full diff, or the one after it. A change therefore reaches the
-// phone within FullDiffEvery + usageMinGap (90 s) of the write, while the
-// ledger is still read at most twice a minute.
-const usageMinGap = hubslices.FullDiffEvery / 2
+// usageMinGap is the default rebuild gap. The spend moves with every AI call,
+// so on a busy tower each rebuild is one more save, and every save costs the
+// hosted relay row writes. A write right after a build is served from the
+// cache until the first pass at least usageMinGap after that build, so a
+// change reaches the published record within FullDiffEvery + usageMinGap
+// (6 min) of the write.
+const usageMinGap = 5 * hubslices.FullDiffEvery
+
+// usageRetryGap is the gap after a build with a failed read, so one busy
+// database does not leave an error on the phone for usageMinGap. It doubles
+// with each such build in a row, up to the full gap: a read that stays broken
+// must not keep the record on the short gap.
+const usageRetryGap = hubslices.FullDiffEvery / 2
 
 // UsageSpend is the tower's AI spend the usage record carries: the LLM
 // usage report (`watchtower usage llm`) reduced to totals, one period each.
@@ -73,19 +78,20 @@ type UsageOptions struct {
 	// Spend (nil = spend_error "unavailable") builds the AI spend.
 	Spend  func(ctx context.Context, now time.Time) (UsageSpend, error)
 	Now    func() time.Time
-	MinGap time.Duration // 0 = usageMinGap (30 s)
+	MinGap time.Duration // 0 = usageMinGap (5 min)
 }
 
 // Usage is the `usage` slice (#2819), one record `usage-tower`: the Claude
 // and Codex plan limits as planusage.ReadStatus publishes them (never
 // fetched here, never written) and the tower's AI spend for today, 7 days
 // and 30 days. Every commit marks the kind dirty and the spend reads the
-// whole ledger, so the payload is rebuilt at most once per MinGap; in
-// between Items serves the last one (a change shows within one full-diff
-// period plus the gap). A rebuild whose only change is the clock keeps the
-// cached bytes, so an idle tower is not republished. A failed plan read is that provider's
-// `error`/`storage`, a failed spend `spend: null` with a spend_error class:
-// no error text reaches the phone. Wire shape: the Kit's UsageSnapshot.
+// whole ledger, so the payload is rebuilt at most once per MinGap (sooner
+// after a failed read, usageRetryGap); in between Items serves the last one
+// (a change shows within one full-diff period plus the gap). A rebuild whose
+// only change is the clock keeps the cached bytes, so an idle tower is not
+// republished. A failed plan read is that provider's `error`/`storage`, a
+// failed spend `spend: null` with a spend_error class: no error text reaches
+// the phone. Wire shape: the Kit's UsageSnapshot.
 func Usage(o UsageOptions) hubslices.Source {
 	if o.Now == nil {
 		o.Now = time.Now
@@ -107,6 +113,9 @@ type usageSource struct {
 	// failing remembers which reads failed on the last build, so a lasting
 	// failure is logged once when it starts, not on every rebuild.
 	failing map[string]bool
+	// gap is set by a finished build only: a cancelled one keeps the old item
+	// and its gap. retry is the last gap after a failed read (nextGap).
+	gap, retry time.Duration
 }
 
 // logChange logs msg when the read named key starts failing; a success
@@ -172,7 +181,7 @@ func (s *usageSource) Items(ctx context.Context) ([]hubslices.Item, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.o.Now()
-	if s.item != nil && !now.Before(s.built) && now.Sub(s.built) < s.o.MinGap {
+	if s.item != nil && !now.Before(s.built) && now.Sub(s.built) < s.gap {
 		return []hubslices.Item{*s.item}, nil
 	}
 	p, err := s.build(ctx, now)
@@ -184,6 +193,7 @@ func (s *usageSource) Items(ctx context.Context) ([]hubslices.Item, error) {
 		return nil, err
 	}
 	s.built = now
+	s.gap = s.nextGap()
 	if s.item != nil && bytes.Equal(content, s.content) {
 		return []hubslices.Item{*s.item}, nil
 	}
@@ -194,6 +204,16 @@ func (s *usageSource) Items(ctx context.Context) ([]hubslices.Item, error) {
 	item := hubslices.Item{ID: usageRecordID, Payload: b}
 	s.item, s.content = &item, content
 	return []hubslices.Item{item}, nil
+}
+
+// nextGap is the least time from the build just finished to the next one.
+func (s *usageSource) nextGap() time.Duration {
+	if len(s.failing) == 0 {
+		s.retry = 0
+		return s.o.MinGap
+	}
+	s.retry = min(max(2*s.retry, usageRetryGap), s.o.MinGap)
+	return s.retry
 }
 
 // usageContent is the payload without what moves with the clock alone:
