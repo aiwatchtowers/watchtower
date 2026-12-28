@@ -35,13 +35,11 @@ final class SessionLineDelivery {
         /// Pasted; the session host presses Return itself once the agent's
         /// open tool call ends. How it ended comes as one more
         /// `HeldEvent.tried`: `.submitted`, `.typed` when the host left the
-        /// Return to the owner, `.ownerReturned` when he had pressed it
-        /// already, `.noSession` when its run ended first, or `.unknown` when
-        /// the run ended and nobody here saw whether the Return went.
+        /// Return to the owner, `.noSession` when its run ended first, or
+        /// `.unknown` when the owner had pressed Return there himself (it may
+        /// have answered a prompt instead), or the run ended and nobody here
+        /// saw whether the Return went.
         case returnHeld
-        /// Pasted, its Return held by the host, and then the owner pressed
-        /// Return there himself: nothing is left to press, no hint asks.
-        case ownerReturned
         /// Bracketed paste was off: on the clipboard, nothing typed.
         case copied
         /// The session waits on a permission prompt, or its state could not
@@ -58,8 +56,8 @@ final class SessionLineDelivery {
         /// did not confirm it, or its delivery broke after the request went
         /// out: it may have reached the session. Never typed, never sent
         /// again, never queued (P25); the answer or review stays saved. The
-        /// same for a line whose run ended while its Return was held, when the
-        /// pane had lost the host meanwhile.
+        /// same for a line whose Return was held when the owner pressed his
+        /// own, or when its run ended after the pane had lost the host.
         case unknown
     }
 
@@ -221,7 +219,7 @@ final class SessionLineDelivery {
 
     private func heldReturnEnded(_ id: String, as end: TerminalCenter.HeldReturnEnd) {
         guard let line = heldReturns[id] else { return }
-        // Kept when the run ended: the pane may take the same run over again
+        // Kept when the run ended (`.unknown` may be that): the pane may take the same run over again
         // (`TerminalCenter.adopt`), and its host then says how the Return ended.
         if end != .sessionEnded, end != .unknown { heldReturns[id] = nil }
         switch end {
@@ -229,7 +227,6 @@ final class SessionLineDelivery {
             lastSubmit[line.sessionID] = now()
             line.onEvent(.tried(.submitted))
         case .givenUp: line.onEvent(.tried(.typed))
-        case .ownerReturned: line.onEvent(.tried(.ownerReturned))
         case .sessionEnded: line.onEvent(.tried(.noSession))
         case .unknown: line.onEvent(.tried(.unknown))
         }
@@ -559,7 +556,6 @@ final class SessionLineDelivery {
         case let .returnHeld(id):
             returnHeldIDs[key] = id
             return .returnHeld
-        case .ownerReturned: return .ownerReturned
         case .mayBeTyped:
             cutOff.insert(key)
             return .typed

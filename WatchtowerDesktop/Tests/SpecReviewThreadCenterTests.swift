@@ -352,7 +352,6 @@ final class SpecReviewThreadCenterTests: XCTestCase {
         await engine.finished()
         XCTAssertEqual(systemRows(engine).last, SpecReviewThreadCenter.typedNotice(lookFirst: delivery.look))
         delivery.onHeld?(.tried(.submitted))
-        delivery.onHeld?(.tried(.ownerReturned))
         await engine.finished()
         XCTAssertEqual(systemRows(engine).count, 2, "sent: nothing to say")
     }

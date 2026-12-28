@@ -65,7 +65,6 @@ final class OwnerAsksViewModel {
             case .delivered(.submitted): OwnerAsksViewModel.answerSentNote(to: agent)
             case .delivered(.typed): OwnerAsksViewModel.answerTypedNote
             case .delivered(.returnHeld): OwnerAsksViewModel.answerReturnHeldNote
-            case .delivered(.ownerReturned): OwnerAsksViewModel.answerOwnerReturnedNote
             case .delivered(.copied): OwnerAsksViewModel.answerCopiedNote
             case .delivered(.held): OwnerAsksViewModel.answerHeldNote(for: agent)
             case .delivered(.queued): OwnerAsksViewModel.answerQueuedNote
@@ -140,7 +139,6 @@ final class OwnerAsksViewModel {
     nonisolated static let answerUnknownNote = "May not have reached the session. The answer is saved."
     nonisolated static let answerTypedNote = "Answer typed into the terminal — press Return to send"
     nonisolated static let answerReturnHeldNote = "Answer typed into the terminal — \(WorkchatOutgoing.goesByItself)"
-    nonisolated static let answerOwnerReturnedNote = "Answer typed into the terminal — \(WorkchatOutgoing.ownerPressedReturn)"
     /// `answerTypedNote` when the prompt holds other text not sent too, such
     /// as a hand-off that crossed the answer (`TerminalCenter.sharedPrompts`).
     nonisolated static let answerTypedBesideTextNote =
@@ -1393,7 +1391,7 @@ final class OwnerAsksViewModel {
         switch result {
         case let .delivered(delivery):
             // A sent line needs no notice where the owner tapped.
-            if delivery != .submitted, delivery != .ownerReturned { quickAnswered[ask.id] = ask }
+            if delivery != .submitted { quickAnswered[ask.id] = ask }
             openAsks[ask.projectID]?.removeAll { $0.id == ask.id }
         case .notOpen:
             quickAnswered[ask.id] = ask
@@ -1594,7 +1592,7 @@ final class OwnerAsksViewModel {
             .sorted { $0.id < $1.id }
             .compactMap { ask in
                 guard let notice = answerNotices[ask.id],
-                      ![.delivered(.submitted), .delivered(.ownerReturned)].contains(notice) else { return nil }
+                      notice != .delivered(.submitted) else { return nil }
                 return QuickNotice(ask: ask, notice: notice)
             }
     }
@@ -1632,7 +1630,7 @@ final class OwnerAsksViewModel {
             answerNotices[askID] = answerNotice(delivery, askID: askID)
             // Sent: its Quick notice, if any, has nothing left to say. Not
             // confirmed: the notice says so wherever the answer was given.
-            if delivery == .submitted || delivery == .ownerReturned { quickAnswered[askID] = nil }
+            if delivery == .submitted { quickAnswered[askID] = nil }
             if delivery == .unknown { quickAnswered[askID] = ask }
             showHint(delivery, askID: askID, sessionID: sessionID)
         }
@@ -1667,8 +1665,7 @@ final class OwnerAsksViewModel {
         case .held: isHeldForLostEvents(delivery, askID: askID) ? .heldEventsLost : .held
         case .queued: .queued
         // An unknown line asks for no Return: it may have arrived (P25).
-        // The owner's own Return leaves nothing to press.
-        case .submitted, .ownerReturned, .noSession, .unknown: nil
+        case .submitted, .noSession, .unknown: nil
         }
         guard let hint else { return }
         show(hint, sessionID: sessionID)

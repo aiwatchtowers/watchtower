@@ -383,7 +383,7 @@ final class WatchmanCorrectTests: XCTestCase {
     }
 
     /// PROJ-12 (#3033): a correction left typed while a call may be open says
-    /// to look first; one the owner sent himself asks for nothing.
+    /// to look first; one the owner pressed Return for himself that it may have been sent.
     func testACorrectionWhoseHeldReturnEnded() async {
         let recorder = Recorder()
         recorder.look = WorkchatOutgoing.lookFirstToolOpen
@@ -392,8 +392,8 @@ final class WatchmanCorrectTests: XCTestCase {
         recorder.heldCallback?(.tried(.typed))
         XCTAssertEqual(vm.page?.decided.first?.sendLine,
                        "Typed into session 3, not sent. \(WorkchatOutgoing.lookFirstToolOpen)")
-        recorder.heldCallback?(.tried(.ownerReturned))
-        XCTAssertEqual(vm.page?.decided.first?.sendLine, WatchmanJournalCopy.ownerReturnedInSession(3))
+        recorder.heldCallback?(.tried(.unknown))
+        XCTAssertEqual(vm.page?.decided.first?.sendLine, WatchmanJournalCopy.mayHaveReached(3))
         XCTAssertEqual(vm.page?.decided.first?.sendFailed, false)
     }
 
@@ -424,7 +424,6 @@ final class WatchmanCorrectTests: XCTestCase {
         let unconfirmed = WatchmanFeedbackWrite.correctionProblem(1826, WatchmanItem.unconfirmedCorrection)
         for (end, stored, failed) in [
             (SessionLineDelivery.Delivery.submitted, WatchmanFeedbackWrite.correctionSent(1826), false),
-            (.ownerReturned, .correctionSent(1826), false),
             (.typed, .correctionSent(1826), false),
             (.noSession, .correctionProblem(1826, WatchmanJournalCopy.sessionStopped), true),
             (.unknown, unconfirmed, false)

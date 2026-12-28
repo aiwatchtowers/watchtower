@@ -666,7 +666,7 @@ final class WorkchatModel {
     private func settle(_ id: UUID, _ delivery: Delivery) {
         guard let index = outgoing.firstIndex(where: { $0.id == id }) else { return }
         let state: WorkchatOutgoing.State = switch delivery {
-        case .submitted, .ownerReturned: .sent
+        case .submitted: .sent
         case .held, .queued: .queued
         case .typed: .typed
         case .returnHeld: .returnHeld
@@ -692,9 +692,7 @@ final class WorkchatModel {
                 sentPastes[id] = nil
             }
             takeBackRestored(id)
-            // The owner's own Return may lie well before the host told of it:
-            // no time to judge its echo by.
-            outgoing[index].deliveredAt = delivery == .ownerReturned ? nil : now()
+            outgoing[index].deliveredAt = now()
             // The feed read that holds its echo may have come while it was
             // still on its way; no later read would bring it again.
             reconcile(with: lastEntries)

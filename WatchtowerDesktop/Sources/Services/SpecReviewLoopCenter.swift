@@ -318,7 +318,7 @@ final class SpecReviewLoopCenter {
             self?.returnEnded(askID: round.askID, key: key, end)
         }
         switch sent {
-        case .submitted, .ownerReturned, .typed, .copied:
+        case .submitted, .typed, .copied:
             delivered.insert(key)
         case .returnHeld:
             // Its end may have come before this answer: it stands.
@@ -356,7 +356,7 @@ final class SpecReviewLoopCenter {
         case .unknown:
             holding.remove(key)
             mayHaveGone(askID: askID, key: key)
-        case .submitted, .ownerReturned, .typed, .copied, .noSession:
+        case .submitted, .typed, .copied, .noSession:
             holding.remove(key)
             unknownRounds.remove(key)
             unknownAsks.remove(askID)

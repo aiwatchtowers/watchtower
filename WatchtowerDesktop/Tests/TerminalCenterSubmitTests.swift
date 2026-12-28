@@ -408,9 +408,9 @@ final class TerminalCenterSubmitTests: XCTestCase {
         XCTAssertNoThrow(try hint.inspect().find(text: OwnerAsksViewModel.sentNote(into: .codex)))
     }
 
-    /// The owner's own key that made the host give the Return up was a
-    /// Return: nothing asks him to press it again.
-    func testAReturnGivenUpAfterTheOwnersReturnAsksForNothing() async throws {
+    /// PROJ-12 (#3033): the owner's own key that made the host give the Return up was a Return. The open call may
+    /// have waited at a permission prompt that took it, so the line is neither sent nor unsent: nobody knows.
+    func testProj12_AReturnGivenUpAfterTheOwnersReturnIsUnsure() async throws {
         let (p, s, askID) = try await runningCodexSession()
         let vm = makeVM()
         center.toolCallOpen = { _ in true }
@@ -422,8 +422,8 @@ final class TerminalCenterSubmitTests: XCTestCase {
         processes[0].host.giveUpHeldReturn()
         XCTAssertNil(center.answerHints[s.id])
         XCTAssertFalse(center.pasteHints.contains(s.id))
-        XCTAssertEqual(vm.asks.answerNotices[askID], .delivered(.ownerReturned))
-        XCTAssertFalse(try XCTUnwrap(vm.asks.answerNotices[askID]).text.contains("press Return"))
+        XCTAssertEqual(vm.asks.answerNotices[askID], .delivered(.unknown))
+        XCTAssertTrue(center.promptHoldsText(s.id), "the line may still sit there: no other line goes beside it")
 
         // The next hold starts anew: given up without the owner's Return, it asks for it.
         _ = await center.deliver("Go on", sessionID: s.id) { true }
@@ -447,21 +447,21 @@ final class TerminalCenterSubmitTests: XCTestCase {
             host.giveUpHeldReturn()
         }
         let delivery = await center.deliver("Go on", sessionID: s.id) { true }
-        XCTAssertEqual(delivery, .ownerReturned)
+        XCTAssertEqual(delivery, .unknown)
         XCTAssertFalse(center.pasteHints.contains(s.id))
     }
 
-    /// The owner's Return, then the run's end (its host lost or not), before the reply came: the owner sent the line,
-    /// so it is never "not sent".
+    /// The owner's Return, then the run's end (its host lost or not), before the reply came: that Return may have
+    /// sent the line, so it is never "not sent", nor "sent".
     func testARunEndedAfterTheOwnersReturnBeforeItsReply() async throws {
-        try await assertOwnersReturnWinsOverTheRunsEnd(givenUp: false)
+        try await assertOwnersReturnLeavesTheRunsEndUnsure(givenUp: false)
     }
 
     func testARunEndedAfterTheOwnersReturnWasTakenBeforeItsReply() async throws {
-        try await assertOwnersReturnWinsOverTheRunsEnd(givenUp: true)
+        try await assertOwnersReturnLeavesTheRunsEndUnsure(givenUp: true)
     }
 
-    private func assertOwnersReturnWinsOverTheRunsEnd(givenUp: Bool) async throws {
+    private func assertOwnersReturnLeavesTheRunsEndUnsure(givenUp: Bool) async throws {
         let (_, s, _) = try await runningCodexSession()
         center.toolCallOpen = { _ in true }
         let process = processes[0]
@@ -471,7 +471,7 @@ final class TerminalCenterSubmitTests: XCTestCase {
             process.onExit?(0)
         }
         let delivery = await center.deliver("Go on", sessionID: s.id) { true }
-        XCTAssertEqual(delivery, .ownerReturned)
+        XCTAssertEqual(delivery, .unknown)
         XCTAssertNil(center.heldReturns[s.id])
     }
 
@@ -489,7 +489,25 @@ final class TerminalCenterSubmitTests: XCTestCase {
         XCTAssertEqual(ends, [.unknown])
     }
 
-    /// The same once the line's reply came: the run's end after the owner's Return is his send.
+    /// The link came back and the host gave the Return up: the call was open when the link dropped, so the Return
+    /// the owner typed meanwhile leaves the line unsure too, never "press Return".
+    func testAReturnTypedWithTheHostAwayThenGivenUpIsUnsure() async throws {
+        let (_, s, _) = try await runningCodexSession()
+        center.toolCallOpen = { _ in true }
+        var ends: [TerminalCenter.HeldReturnEnd] = []
+        center.onHeldReturnEnded = { ends.append($1) }
+        _ = await center.deliver("Go on", sessionID: s.id) { true }
+        center.hostLinks[s.id] = .reconnecting
+        center.hostLinkMoved(s.id, connected: false)
+        center.ownerInput(s.id, [0x0D])
+        center.hostLinks[s.id] = nil
+        center.hostLinkMoved(s.id, connected: true)
+        processes[0].host.giveUpHeldReturn()
+        XCTAssertEqual(ends, [.unknown])
+        XCTAssertFalse(center.pasteHints.contains(s.id))
+    }
+
+    /// The same once the line's reply came: the run's end after the owner's Return is unsure, though the pane saw it.
     func testARunEndedAfterTheOwnersReturnInTheHold() async throws {
         let (_, s, _) = try await runningCodexSession()
         center.toolCallOpen = { _ in true }
@@ -497,9 +515,8 @@ final class TerminalCenterSubmitTests: XCTestCase {
         center.onHeldReturnEnded = { ends.append($1) }
         _ = await center.deliver("Go on", sessionID: s.id) { true }
         center.ownerInput(s.id, [0x0D])
-        center.hostLinkMoved(s.id, connected: false)
         processes[0].onExit?(0)
-        XCTAssertEqual(ends, [.ownerReturned])
+        XCTAssertEqual(ends, [.unknown])
     }
 
     /// PROJ-12: the pane had lost the host during the hold, so the Return may

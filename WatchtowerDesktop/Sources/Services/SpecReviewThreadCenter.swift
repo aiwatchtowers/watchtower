@@ -277,7 +277,7 @@ final class SpecReviewThreadCenter {
             self?.returnEnded(pending, end)
         }
         switch sent {
-        case .submitted, .ownerReturned:
+        case .submitted:
             undelivered[pending.id] = nil
             delivered.insert(pending.id)
         case .typed:
@@ -321,7 +321,7 @@ final class SpecReviewThreadCenter {
             undelivered[pending.id] = pending
             startPolling()
             return
-        case .submitted, .ownerReturned:
+        case .submitted:
             break
         case .typed:
             tellIfOpen(pending, Self.typedNotice(lookFirst: delivery.lookFirst(pending.sessionID)))

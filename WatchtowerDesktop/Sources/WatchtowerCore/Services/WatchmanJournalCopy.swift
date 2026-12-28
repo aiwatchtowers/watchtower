@@ -357,10 +357,6 @@ package enum WatchmanJournalCopy {
         "Typed into session \(sessionID) — \(WorkchatOutgoing.goesByItself)"
     }
 
-    package static func ownerReturnedInSession(_ sessionID: Int64) -> String {
-        "Typed into session \(sessionID) — \(WorkchatOutgoing.ownerPressedReturn)"
-    }
-
     /// Nobody here saw whether the line went: never "Not sent", never sent again.
     package static func mayHaveReached(_ sessionID: Int64) -> String {
         "Session \(sessionID) did not confirm it: it may have been sent. Look at its terminal"

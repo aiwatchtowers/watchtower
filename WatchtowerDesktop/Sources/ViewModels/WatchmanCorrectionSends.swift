@@ -56,8 +56,6 @@ final class WatchmanCorrectionSends {
             states[item.id] = .done(WatchmanJournalCopy.sentToSession(session))
         case .typed:
             states[item.id] = .done(WatchmanJournalCopy.typedIntoSession(session, lookFirst: lookFirst))
-        case .ownerReturned:
-            states[item.id] = .done(WatchmanJournalCopy.ownerReturnedInSession(session))
         case .returnHeld, .unknown:
             states[item.id] = .done(delivery == .unknown ? WatchmanJournalCopy.mayHaveReached(session)
                 : WatchmanJournalCopy.returnHeldInSession(session))

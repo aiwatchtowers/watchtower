@@ -20,7 +20,8 @@ package struct WorkchatOutgoing: Identifiable, Equatable, Sendable {
         case sent
         /// The session ended before it went: the text is back in the field.
         case notSent
-        /// The session ended and nobody here saw whether its Return went:
+        /// The session ended and nobody here saw whether its Return went, or
+        /// the owner pressed his own while the host held the line's:
         /// it may have been sent, so the text is not put back.
         case unconfirmed
     }
@@ -116,7 +117,7 @@ package struct WorkchatOutgoing: Identifiable, Equatable, Sendable {
         case .returnHeld: "Typed into the terminal, \(goesByItself)"
         case .copied: "Copied to the clipboard: the terminal does not accept pasted text ·"
         case .notSent: "Not sent: the session ended"
-        case .unconfirmed: "The session ended before this was confirmed: it may have been sent"
+        case .unconfirmed: "Not confirmed: it may have been sent. Look at the terminal"
         case .sent: sentWhileBusy && working ? "Queued · the agent reads it at its next step" : nil
         }
     }
@@ -142,10 +143,6 @@ package struct WorkchatOutgoing: Identifiable, Equatable, Sendable {
     /// A line whose Return the session host holds for an open tool call: the
     /// asks drawer, the terminal's bar and the review say it too.
     package static let goesByItself = "it goes by itself when the tool ends"
-
-    /// The same line once the owner pressed Return there himself: nothing is
-    /// left to press.
-    package static let ownerPressedReturn = "you pressed Return there"
 
     /// A held line's actions (spec §6.3): Send together for one held for the
     /// prompt's text, Cancel for any queued line.

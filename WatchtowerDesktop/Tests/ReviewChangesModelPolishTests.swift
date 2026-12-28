@@ -159,7 +159,7 @@ extension ReviewChangesModelTests {
     }
 
     /// PROJ-12 (#3033): the toolbar and the approved banner ask for no Return
-    /// the owner pressed already, and say to look first while a call is open.
+    /// once the owner pressed his own, and say to look first while a call is open.
     func testARoundLinesTextAfterItsHeldReturnEnded() async throws {
         let h = try harness()
         h.baseScript()
@@ -181,9 +181,9 @@ extension ReviewChangesModelTests {
         h.sink.look = nil
         XCTAssertEqual(ReviewToolbar.deliveryText(h.model.lastSend, lookFirst: h.model.lineLookFirst),
                        "Line pasted — press Return in the terminal")
-        retry(.ownerReturned)
-        XCTAssertNil(ReviewToolbar.deliveryText(h.model.lastSend, lookFirst: h.model.lineLookFirst))
-        XCTAssertTrue(ReviewApprovePresentation.delivery(h.model.lastSend).reached)
-        XCTAssertFalse(ReviewApprovePresentation.delivery(h.model.lastSend).text.contains("press Return"))
+        retry(.unknown) // the owner's own Return, or an end nobody saw
+        XCTAssertEqual(ReviewToolbar.deliveryText(h.model.lastSend, lookFirst: h.model.lineLookFirst),
+                       SessionLineDelivery.reviewUnknownNote)
+        XCTAssertFalse(ReviewApprovePresentation.delivery(h.model.lastSend).reached)
     }
 }

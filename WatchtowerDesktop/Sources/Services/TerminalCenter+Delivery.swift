@@ -15,9 +15,6 @@ extension TerminalCenter {
         /// Pasted; the host presses Return itself once the open tool call
         /// ends (`heldReturns`). `onHeldReturnEnded` says how line `id` ended.
         case returnHeld(id: String)
-        /// Pasted; the host gave up the Return it held after the owner had
-        /// pressed his own there: nothing is left to press.
-        case ownerReturned
         /// Bracketed paste was off: on the clipboard (`clipboardHints`).
         case copied
         /// `holdIfPromptText` and the prompt held text: nothing written.
@@ -28,8 +25,10 @@ extension TerminalCenter {
         case mayBeTyped
         /// A line that may go through the run's own channel (`allowNative`)
         /// that the channel did not confirm, or whose delivery broke after
-        /// the request went out: it may have reached the session. Never
-        /// sent again, never "typed", no paste hint (P25).
+        /// the request went out: it may have reached the session. The same
+        /// for one whose held Return ended after the owner pressed his own
+        /// (`HeldReturnEnd.unknown`). Never sent again, never "typed", no
+        /// paste hint (P25).
         case unknown
         case noSession
     }
@@ -170,8 +169,8 @@ extension TerminalCenter {
     /// before this reply (another connection).
     private func returnHeldReplied(_ id: String, sessionID: Int64, sameRun: Bool, own: OwnLine?) -> HandoffDelivery {
         if own?.event == .submitted { return .submitted }
-        // Before the run's end: a Return already seen, the owner's too, took the line along.
-        if own?.ownerReturned == true { return .ownerReturned }
+        // Before the run's end: the owner's own Return may have sent it.
+        if own?.returnUnsure == true { return .unknown }
         // Its run ended with the Return held: not sent, if the pane saw all of it.
         guard sameRun, states[sessionID] == .running else { return own?.linkDropped == false ? .noSession : .unknown }
         guard let own, !own.returnGivenUp else { return .pasted }
@@ -359,15 +358,17 @@ extension TerminalCenter {
 
     /// The host gave the held Return up (the owner typed, another line came):
     /// the owner presses it now, so the bar asks for it, also after a Dismiss
-    /// of the one that said it goes by itself. A Return of the owner's own
-    /// since the hold began took the line along: no bar asks for another.
+    /// of the one that said it goes by itself. After a Return of the owner's
+    /// own since the hold began nobody knows: it sent the line, or answered a
+    /// prompt of the open call the agent does not report. No bar asks for
+    /// another, and the draft stays inexact, as the line may still be there.
     private func heldReturnGivenUp(_ sessionID: Int64, besideText: Bool) {
         if let id = heldReturns[sessionID] { ownLines[id]?.returnGivenUp = true }
         heldLines[sessionID] = nil
         leaveDraftInexact(sessionID)
         if ownerReturnsInHold.contains(sessionID) {
-            if let id = heldReturns[sessionID] { ownLines[id]?.ownerReturned = true }
-            endHeldReturn(sessionID, as: .ownerReturned)
+            if let id = heldReturns[sessionID] { ownLines[id]?.returnUnsure = true }
+            endHeldReturn(sessionID, as: .unknown)
             dropPasteHint(sessionID)
             if answerHints[sessionID] == .typed { answerHints[sessionID] = nil }
             return
@@ -393,13 +394,12 @@ extension TerminalCenter {
         case submitted
         /// The host left it to the owner: the line sits in the prompt.
         case givenUp
-        /// The host left it, or its run ended, after the owner pressed Return himself: nothing is left to press.
-        case ownerReturned
         /// Its run ended under the pane's eyes with no event: the line was not sent, and no prompt holds it.
         case sessionEnded
         /// The pane had lost the run's host for a while since the hold began,
         /// or let the run go without seeing it end: the host may press the
-        /// Return unseen.
+        /// Return unseen. Or the owner pressed his own Return during the hold:
+        /// it sent the line, or answered a prompt the open call waited at.
         case unknown
     }
 
@@ -414,15 +414,13 @@ extension TerminalCenter {
     }
 
     /// The session's run ended, or the pane let it go, with the Return held.
-    /// A Return of the owner's own since the hold began sent the line, whatever
-    /// the pane missed after it. `seenToEnd`: this is the run's exit; without
-    /// it the host may still run it and press the Return.
+    /// A Return of the owner's own since the hold began may have sent the line,
+    /// so that end is unknown even when seen. `seenToEnd`: this is the run's
+    /// exit; without it the host may still run it and press the Return.
     func endHeldReturnWithItsRun(_ sessionID: Int64, seenToEnd: Bool) {
-        if ownerReturnsInHold.contains(sessionID) {
-            if let id = heldReturns[sessionID] { ownLines[id]?.ownerReturned = true }
-            return endHeldReturn(sessionID, as: .ownerReturned)
-        }
-        endHeldReturn(sessionID, as: seenToEnd && !unseenHolds.contains(sessionID) ? .sessionEnded : .unknown)
+        let ownerReturned = ownerReturnsInHold.contains(sessionID)
+        if ownerReturned, let id = heldReturns[sessionID] { ownLines[id]?.returnUnsure = true }
+        endHeldReturn(sessionID, as: seenToEnd && !ownerReturned && !unseenHolds.contains(sessionID) ? .sessionEnded : .unknown)
     }
 
     /// A Return the host held when the pane saw its run end, and the bar that
@@ -432,6 +430,8 @@ extension TerminalCenter {
         let id: String
         let answerBar: Bool
         let pasteBar: Bool
+        /// The owner had pressed Return himself during the hold.
+        let ownerReturned: Bool
     }
 
     /// The pane sees run `run` end. The run may live on in the host (the pane
@@ -439,7 +439,8 @@ extension TerminalCenter {
     func rememberHeldReturn(_ sessionID: Int64, run: String?) {
         guard let run, let id = heldReturns[sessionID] else { return }
         endedHolds[sessionID] = EndedHold(
-            run: run, id: id, answerBar: answerHints[sessionID] == .typed, pasteBar: pasteHints.contains(sessionID)
+            run: run, id: id, answerBar: answerHints[sessionID] == .typed, pasteBar: pasteHints.contains(sessionID),
+            ownerReturned: ownerReturnsInHold.contains(sessionID)
         )
     }
 
@@ -450,6 +451,7 @@ extension TerminalCenter {
         guard let hold = endedHolds.removeValue(forKey: sessionID), hold.run == info.run, !info.exited else { return }
         heldReturns[sessionID] = hold.id
         unseenHolds.insert(sessionID)
+        if hold.ownerReturned { ownerReturnsInHold.insert(sessionID) }
         leaveDraftInexact(sessionID)
         if hold.answerBar { answerHints[sessionID] = .typed }
         if hold.pasteBar { pasteHints.insert(sessionID) }
@@ -528,8 +530,8 @@ extension TerminalCenter {
         var event = LineEvent.pending
         /// The host held the line's Return and gave it up.
         var returnGivenUp = false
-        /// The owner had pressed Return himself before the host gave it up.
-        var ownerReturned = false
+        /// The owner had pressed Return himself during the hold: the line may have gone.
+        var returnUnsure = false
         /// The pane lost the session's host while the line was under way.
         var linkDropped = false
     }
@@ -632,8 +634,8 @@ extension TerminalCenter {
             endTypedBarOfLostEvents(sessionID, bytes)
         case .submit:
             sharedPrompts.remove(sessionID)
-            // One typed while the pane has no link to the host never reached it.
-            if heldReturns[sessionID] != nil, hostLinks[sessionID] == nil { ownerReturnsInHold.insert(sessionID) }
+            // Typed without a link to the host too: the call was open when the link dropped, so nobody knows.
+            if heldReturns[sessionID] != nil { ownerReturnsInHold.insert(sessionID) }
             if let run = runs[sessionID] {
                 // An empty Return can confirm a startup prompt before the first message.
                 if before.hasText { setWorkchatStartupTerminal(false, sessionID: sessionID, run: run) }

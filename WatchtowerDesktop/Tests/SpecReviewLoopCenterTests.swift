@@ -205,10 +205,10 @@ final class SpecReviewLoopCenterTests: XCTestCase {
         XCTAssertEqual(center.unknownAsks, [ask])
     }
 
-    /// A held Return that went, or that the owner sent or was left, leaves no mark.
+    /// A held Return that went, or that was left to the owner, leaves no mark.
     func testAHeldRoundThatWentLeavesNoMark() async throws {
         _ = try await insertRound()
-        for end in [SessionLineDelivery.Delivery.submitted, .ownerReturned, .typed] {
+        for end in [SessionLineDelivery.Delivery.submitted, .typed] {
             relaunch()
             delivery.answers = [.returnHeld]
             await center.poll()

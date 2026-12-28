@@ -1025,7 +1025,7 @@ final class WatchmanJournalViewModel {
         if let refusal { return await courierFailed(item.id, refusal) }
         let delivery: SessionLineDelivery.Delivery = if case let .delivered(delivery) = outcome { delivery } else { .unknown }
         switch delivery {
-        case .submitted, .ownerReturned, .typed, .returnHeld, .unknown:
+        case .submitted, .typed, .returnHeld, .unknown:
             await settle(delivery, item)
         case .held, .queued:
             courierHeld[item.id] = CourierHold(run: run)

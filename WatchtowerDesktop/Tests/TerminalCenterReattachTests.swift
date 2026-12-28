@@ -671,13 +671,24 @@ final class TerminalCenterReattachTests: XCTestCase {
         XCTAssertNil(center.heldReturns[row.id])
         XCTAssertTrue(signals.isEmpty)
 
-        // The owner's own Return sent the line, whatever comes after.
+        // The owner's own Return may have sent the line or answered the call's prompt: unsure, though the end was seen.
         // A key first: an adopted run's prompt may end in `\`, which makes a bare Return a line break.
         _ = try hold("run-owner")
         center.ownerInput(row.id, [0x61])
         center.ownerInput(row.id, [0x0D])
-        await center.detachAll()
-        XCTAssertEqual(ends, [.sessionEnded, .unknown, .ownerReturned])
+        let hosted = try XCTUnwrap(center.process(for: row.id) as? HostedTerminalSession)
+        hosted.onExit?(nil)
+        XCTAssertEqual(ends, [.sessionEnded, .unknown, .unknown])
+
+        // The same run is back and its host gives the Return up: the owner's Return still counts.
+        center.adopt(row, info: SessionHostSessionInfo(row: row.id, run: "run-owner", pid: 7500, startedAtMs: 1, exited: false,
+                                                       code: nil))
+        XCTAssertEqual(center.heldReturns[row.id], "l1")
+        hosted.onDeliveryEvent?(SessionHostDeliveryEvent(row: row.id, run: "run-owner", kind: .leftTyped, id: "l1",
+                                                         endsInBackslash: false))
+        XCTAssertEqual(ends, [.sessionEnded, .unknown, .unknown, .unknown])
+        XCTAssertFalse(center.pasteHints.contains(row.id), "no bar asks for a Return")
+        hosted.detachFromHost()
     }
 
     /// Restart with no live run of the row in the host launches as before.

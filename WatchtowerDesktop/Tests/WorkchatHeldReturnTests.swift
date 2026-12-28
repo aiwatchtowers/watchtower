@@ -101,15 +101,22 @@ final class WorkchatHeldReturnTests: XCTestCase {
         XCTAssertEqual(model.draft, "")
     }
 
-    /// The owner pressed Return himself: the bubble asks for nothing.
-    func testALineTheOwnerReturnedHimselfAsksForNothing() async throws {
-        _ = try await holdLine()
+    /// PROJ-12 (#3033): the owner pressed Return himself while the call was open, which may have answered its prompt:
+    /// the bubble is neither sent (its file and paste would be dropped) nor offered as unsent.
+    func testProj12_ALineTheOwnerReturnedHimselfIsUnconfirmed() async throws {
+        let typed = try await holdLine()
+        let held = try XCTUnwrap(center.heldReturns[sessionID])
         center.ownerInput(sessionID, [0x0D])
         processes[0].host.giveUpHeldReturn()
 
-        let line = try XCTUnwrap(model.outgoing.first)
-        XCTAssertEqual(line.state, .sent)
-        XCTAssertNil(WorkchatOutgoing.caption(state: line.state, working: false, holdsUntilIdle: false, toolOpen: true))
+        XCTAssertEqual(model.outgoing.map(\.state), [.unconfirmed])
+        XCTAssertEqual(model.draft, "")
+        XCTAssertTrue(model.attachments.isEmpty)
+        // Nothing of it is dropped: once known not to have gone, all of it comes back.
+        center.onHeldReturnEnded?(held, .sessionEnded)
+        XCTAssertEqual(model.draft, typed)
+        XCTAssertEqual(model.attachments.map(\.name), ["spec.pdf"])
+        XCTAssertEqual(model.pastes.count, 1)
     }
 
     /// The host was away while it held the Return, and the run ended: nobody

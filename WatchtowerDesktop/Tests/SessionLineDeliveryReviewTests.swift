@@ -77,7 +77,8 @@ final class SessionLineDeliveryReviewTests: XCTestCase {
     }
 
     /// PROJ-12 (#3033): the host gave the held Return up after the owner's
-    /// own: the round's line has its own outcome, never `.typed`.
+    /// own, which may have answered the open call's prompt: nobody knows
+    /// whether the round's line went, so never `.typed`, never `.submitted`.
     func testAReviewLineTheOwnerReturnedHimself() async {
         delivery.hasHookState = { _ in true }
         center.toolCallOpen = { _ in true }
@@ -87,7 +88,7 @@ final class SessionLineDeliveryReviewTests: XCTestCase {
         XCTAssertEqual(delivery.lookFirst(sessionID), WorkchatOutgoing.lookFirstToolOpen)
         center.ownerInput(sessionID, [0x0D])
         sessions[0].host.giveUpHeldReturn()
-        XCTAssertEqual(tried, [.tried(.ownerReturned)])
+        XCTAssertEqual(tried, [.tried(.unknown)])
         center.toolCallOpen = { _ in false }
         XCTAssertNil(delivery.lookFirst(sessionID))
     }
