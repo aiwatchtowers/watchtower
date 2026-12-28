@@ -172,7 +172,9 @@ change beyond its capability row.
    `opencodetest.Unguarded` or, in Swift, `.bundled(unguarded:)`. `Event.UnreadHint`
    may tell the agent another way to do an unread call; `Event.Files` lists
    the files of a call that changes several, each judged on its own, a deleted
-   one also as an `rm`. A module that rebuilds `ToolInput` keeps the original in
+   one also as an `rm` (of a `Bash` call: beside the command itself), and
+   `Event.UnreadRuns` names programs a shell command must not run while armed,
+   because their files cannot be read out of it. A module that rebuilds `ToolInput` keeps the original in
    `Event.RawInput`, and one whose MCP names do not show where the server's ends
    sets `Event.FlatTool`. The state writes of such an agent order by time: the
    run marks itself before its agent starts (`workbench run-started` in
