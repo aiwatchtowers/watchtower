@@ -56,6 +56,17 @@ private final class GatedRunner: CLIRunnerProtocol, @unchecked Sendable {
         _ = await iterator.next()
     }
 
+    /// Like `waitForHeld()`, but false when `driver` ends without the call.
+    func waitForHeld(from driver: Task<Void, Never>) async -> Bool {
+        let watch = Task {
+            await driver.value
+            if !Task.isCancelled { arrival.finish() }
+        }
+        defer { watch.cancel() }
+        var iterator = arrived.makeAsyncIterator()
+        return await iterator.next() != nil
+    }
+
     func release(_ json: String) {
         let held = lock.withLock { () -> CheckedContinuation<Data, Error>? in
             defer { self.held = nil }
@@ -90,16 +101,24 @@ private final class FakePushes: FolderPushStatuses {
     var statusReadFailed = false
     private(set) var refreshes = 0
     var whileRefreshing: () -> Void = {}
+    /// Runs during the n-th refresh.
+    var refreshing: (Int) async -> Void = { _ in }
+    weak var model: FolderAutomationsViewModel?
 
-    func refresh() async {
+    /// False: the center is not ready, so no read begins.
+    var reads = true
+
+    func refreshed() async -> Bool {
         refreshes += 1
         whileRefreshing()
+        await refreshing(refreshes)
+        return reads && hasRead && !statusReadFailed
     }
 
-    func rows(folderID: Int64, states: [String], mainBranch: String = "main") throws {
+    func rows(folderID: Int64, states: [String], synced: Bool = true) throws {
         for (index, state) in states.enumerated() {
             let path = "/tmp/acme-docs/.watchtower/automations/r\(index).md"
-            let json = #"{"path":"\#(path)","workbench_id":7,"folder_id":\#(folderID),"state":"\#(state)","main_branch":"\#(mainBranch)"}"#
+            let json = #"{"path":"\#(path)","workbench_id":7,"folder_id":\#(folderID),"state":"\#(state)","synced":\#(synced)}"#
             statuses[path] = try JSONDecoder().decode(RecipeGitStatus.self, from: Data(json.utf8))
         }
     }
@@ -118,9 +137,14 @@ final class FolderAutomationsViewModelTests: XCTestCase {
     ], homeID: 1)
 
     /// `bench` with acme-docs moved (`workbench folder locate`: same id).
-    private static let moved = BenchFolders(folders: bench.folders.map {
-        $0.id == 2 ? WorkbenchFolder(id: 2, workbenchID: 7, folderPath: "/tmp/acme-docs-2", position: 0, name: "acme-docs") : $0
-    }, homeID: 1)
+    private static let moved = moving(2)
+
+    private static func moving(_ id: Int64) -> BenchFolders {
+        BenchFolders(folders: bench.folders.map {
+            $0.id != id ? $0 : WorkbenchFolder(id: id, workbenchID: 7, folderPath: $0.folderPath + "-2",
+                                               position: $0.position, name: $0.name)
+        }, homeID: 1)
+    }
 
     nonisolated private static func json(
         _ id: Int64,
@@ -131,13 +155,15 @@ final class FolderAutomationsViewModelTests: XCTestCase {
         untracked: [String] = [],
         warning: String? = nil,
         candidates: [String] = [],
-        queued: [String] = []
+        queued: [String] = [],
+        mainBranch: String? = nil
     ) -> String {
         func list(_ items: [String]) -> String { "[" + items.map { "\"\($0)\"" }.joined(separator: ",") + "]" }
         var fields = [#""folder_id":\#(id)"#, #""state":"\#(state)""#,
                       #""tracked":\#(list(tracked))"#, #""staged_removal":\#(list(staged))"#, #""untracked":\#(list(untracked))"#]
         if let ignoredBy { fields.append(#""ignored_by":"\#(ignoredBy)""#) }
         if let warning { fields.append(#""warning":"\#(warning)""#) }
+        if let mainBranch { fields.append(#""main_branch":"\#(mainBranch)""#) }
         let asked = candidates.map { #"{"path":"\#(candidatePath($0))","name":"\#($0)"}"# }.joined(separator: ",")
         fields += [#""push_candidates":[\#(asked)]"#, #""queued":\#(list(queued))"#]
         return "{" + fields.joined(separator: ",") + "}"
@@ -708,13 +734,22 @@ final class FolderAutomationsViewModelTests: XCTestCase {
         XCTAssertNil(model.writing)
     }
 
+    /// The screen's close dismisses the sheet; a press that still lands
+    /// after it writes nothing.
     func testTheScreenClosingWithTheQuestionOpenWritesNothing() async throws {
         let runner = AutomationsRunner(Self.withCandidates(["Triage"]))
-        var model: FolderAutomationsViewModel? = await loaded(runner)
-        await model?.set(.git, folderID: 1)
-        XCTAssertNotNil(model?.pendingPushQuestion)
-        model = nil
+        let model = await loaded(runner)
+        await model.set(.git, folderID: 1)
+        let sheet = section(model).question
+        XCTAssertEqual(sheet.wrappedValue?.names, ["Triage"])
+        sheet.wrappedValue = nil
+        XCTAssertNil(model.pendingPushQuestion)
+        await model.confirmPush()
         XCTAssertEqual(writes(runner.invocations), [])
+    }
+
+    private func section(_ model: FolderAutomationsViewModel) -> AgentSettingsAutomationsSection {
+        AgentSettingsAutomationsSection(model: model, workbenchID: 7, folders: Self.bench, foldersError: nil) {}
     }
 
     func testWhileTheQuestionIsOpenNothingElseRuns() async throws {
@@ -730,18 +765,19 @@ final class FolderAutomationsViewModelTests: XCTestCase {
     }
 
     func testAMovedOrRemovedFolderDropsTheQuestion() async throws {
-        let runner = AutomationsRunner(Self.withCandidates(["Triage"]))
-        let model = await loaded(runner)
-        await model.set(.git, folderID: 1)
-        let question = try XCTUnwrap(model.pendingPushQuestion)
-        await model.load(workbenchID: 7, folders: Self.bench)
-        XCTAssertNotNil(model.pendingPushQuestion, "the same folders keep it")
-        let without = BenchFolders(folders: Self.bench.folders.filter { $0.id != 1 }, homeID: 2)
-        await model.load(workbenchID: 7, folders: without)
-        XCTAssertNil(model.pendingPushQuestion)
-        XCTAssertEqual(question.folderID, 1)
-        await model.confirmPush()
-        XCTAssertEqual(writes(runner.invocations), [], "a press on the dropped question writes nothing")
+        let removed = BenchFolders(folders: Self.bench.folders.filter { $0.id != 1 }, homeID: 2)
+        for (what, folders) in [("removed", removed), ("moved", Self.moving(1))] {
+            let runner = AutomationsRunner(Self.withCandidates(["Triage"]))
+            let model = await loaded(runner)
+            await model.set(.git, folderID: 1)
+            XCTAssertNotNil(model.pendingPushQuestion, what)
+            await model.load(workbenchID: 7, folders: Self.bench)
+            XCTAssertNotNil(model.pendingPushQuestion, "the same folders keep it")
+            await model.load(workbenchID: 7, folders: folders)
+            XCTAssertNil(model.pendingPushQuestion, what)
+            await model.confirmPush()
+            XCTAssertEqual(writes(runner.invocations), [], "\(what): a press on the dropped question writes nothing")
+        }
     }
 
     func testAFolderThatMovesDuringTheReadIsNotAskedAbout() async throws {
@@ -787,12 +823,18 @@ final class FolderAutomationsViewModelTests: XCTestCase {
                        "2 recipes are waiting for the network. Watchtower will push them by itself.")
     }
 
-    func testTheBranchNameIsTheStatuses() async throws {
-        let model = await loaded(AutomationsRunner(Self.standard))
-        let pushes = FakePushes()
-        try pushes.rows(folderID: 2, states: ["pushed"], mainBranch: "master")
-        model.pushes = pushes
-        XCTAssertTrue(model.row(folderID: 2)?.captions.contains("Recipes are committed and pushed to master automatically.") ?? false)
+    /// The caption names the branch of the row's answer, the question the one
+    /// of the fresh read before it.
+    func testTheBranchsRealNameIsShown() async throws {
+        let runner = AutomationsRunner { args in Self.json(Self.folderID(args), "git", mainBranch: "trunk") }
+        let model = await loaded(runner)
+        XCTAssertTrue(model.row(folderID: 2)?.captions.contains("Recipes are committed and pushed to trunk automatically.") ?? false)
+
+        runner.answer { args in Self.json(Self.folderID(args), "local", candidates: ["Triage"], mainBranch: "develop") }
+        await model.set(.git, folderID: 1)
+        XCTAssertEqual(model.pendingPushQuestion?.title, "Push 1 recipe to develop?")
+        XCTAssertEqual(model.pendingPushQuestion?.message, "acme-app already has a recipe that is not in git: Triage. "
+                       + "Watchtower will commit it and push it to develop.")
     }
 
     func testTheStatusesAreAskedForAfterAWrite() async throws {
@@ -826,6 +868,255 @@ final class FolderAutomationsViewModelTests: XCTestCase {
         XCTAssertEqual(during, [])
         XCTAssertEqual(model.row(folderID: 1)?.warnings, ["Recipes will show up in git status"],
                        "once read, the statuses decide")
+    }
+
+    /// Pushes acme-app's Triage, which every read lists as untracked.
+    private func pushed(_ pushes: FakePushes) async -> FolderAutomationsViewModel {
+        let untracked = [".watchtower/automations/Triage.md"]
+        let model = await loaded(AutomationsRunner { args in
+            guard Self.folderID(args) == 1 else { return Self.standard(args) }
+            return Self.json(1, "git", untracked: untracked, candidates: ["Triage"],
+                             queued: args.contains("--set") ? [Self.candidatePath("Triage")] : [])
+        })
+        model.pushes = pushes
+        await model.set(.git, folderID: 1)
+        await model.confirmPush()
+        return model
+    }
+
+    /// Without a good read of the statuses the write's own answer still
+    /// covers what it queued; the next good one decides.
+    func testWhatAWriteQueuedStaysCoveredWithoutAGoodRead() async throws {
+        let notReady = FakePushes()
+        notReady.reads = false
+        let waiting = await pushed(notReady)
+        XCTAssertEqual(waiting.row(folderID: 1)?.warnings, [], "the center was not ready")
+        await waiting.pushesChanged().value
+        XCTAssertEqual(waiting.row(folderID: 1)?.warnings, [], "still not")
+        notReady.reads = true
+        await waiting.pushesChanged().value
+        XCTAssertEqual(waiting.row(folderID: 1)?.warnings, Self.warning)
+
+        let failing = FakePushes()
+        failing.statusReadFailed = true
+        let model = await pushed(failing)
+        XCTAssertEqual(model.row(folderID: 1)?.warnings, [], "the read failed")
+        let asked = failing.refreshes
+        await model.pushesChanged().value
+        XCTAssertEqual(failing.refreshes, asked, "a failed read asks for no other")
+        failing.statusReadFailed = false
+        await model.pushesChanged().value
+        XCTAssertEqual(model.row(folderID: 1)?.warnings, Self.warning)
+    }
+
+    /// The lock is free while a write's status read runs: that read says
+    /// nothing about what a second write queues meanwhile.
+    func testAStatusReadDoesNotDropALaterWritesQueue() async throws {
+        let pushes = FakePushes()
+        var second: Task<Void, Never>?
+        let answers = AsyncStream<Void>.makeStream()
+        pushes.refreshing = { count in
+            guard count == 1 else {
+                answers.continuation.finish()   // the second write is done with its answer
+                pushes.reads = false
+                return
+            }
+            second = Task {
+                await pushes.model?.set(.git, folderID: 1)
+                answers.continuation.finish()
+            }
+            for await _ in answers.stream {}
+            pushes.reads = true
+        }
+        let untracked = [".watchtower/automations/Triage.md"]
+        let model = await loaded(AutomationsRunner { args in
+            guard Self.folderID(args) == 1 else { return Self.standard(args) }
+            return Self.json(1, "git", untracked: untracked, queued: args.contains("--set") ? [Self.candidatePath("Triage")] : [])
+        })
+        model.pushes = pushes
+        pushes.model = model
+        await model.set(.git, folderID: 1)
+        await second?.value
+        XCTAssertEqual(pushes.refreshes, 2)
+        XCTAssertEqual(model.row(folderID: 1)?.warnings, [])
+    }
+
+    // MARK: - A recipe that is not on its way any more
+
+    private static let warning = ["Recipes will show up in git status"]
+    nonisolated private static let r0 = ".watchtower/automations/r0.md"
+
+    /// acme-docs, In Git, with r0 untracked and queued.
+    private func queuedDocs(_ runner: any CLIRunnerProtocol) async throws -> (FolderAutomationsViewModel, FakePushes) {
+        let model = FolderAutomationsViewModel(cli: WorkbenchCLI(runner: runner))
+        await model.load(workbenchID: 7, folders: Self.bench)
+        let pushes = FakePushes()
+        try pushes.rows(folderID: 2, states: ["pending"])
+        model.pushes = pushes
+        await model.pushesChanged().value
+        XCTAssertEqual(model.row(folderID: 2)?.warnings, [])
+        return (model, pushes)
+    }
+
+    nonisolated private static func docs(untracked: Bool) -> @Sendable ([String]) -> String {
+        { args in
+            guard folderID(args) == 2 else { return withCandidates(["Triage"])(args) }
+            return json(2, "git", tracked: untracked ? [] : [r0], untracked: untracked ? [r0] : [])
+        }
+    }
+
+    private func docsReads(_ calls: [[String]]) -> Int { calls.filter { Self.folderID($0) == 2 }.count }
+
+    func testAFolderIsReadAgainOnceItsRecipeIsPushed() async throws {
+        let runner = AutomationsRunner(Self.docs(untracked: true))
+        let (model, pushes) = try await queuedDocs(runner)
+        let before = runner.invocations.count
+
+        try pushes.rows(folderID: 2, states: ["pushed"], synced: false)
+        await model.pushesChanged().value
+        XCTAssertEqual(model.row(folderID: 2)?.warnings, [], "its step is still to come")
+        XCTAssertEqual(runner.invocations.count, before, "so there is nothing to read")
+
+        runner.answer(Self.docs(untracked: false))
+        try pushes.rows(folderID: 2, states: ["pushed"])
+        XCTAssertEqual(model.row(folderID: 2)?.warnings, [], "no warning before the read")
+        await model.pushesChanged().value
+        XCTAssertEqual(model.row(folderID: 2)?.warnings, [])
+        XCTAssertEqual(try model.rows[2]?.get().tracked, [Self.r0])
+        XCTAssertEqual(runner.invocations.count, before + 1, "this folder only")
+        await model.pushesChanged().value
+        XCTAssertEqual(runner.invocations.count, before + 1, "once, not on each poll")
+    }
+
+    func testARecipeStillUntrackedAfterItsPushWarns() async throws {
+        let runner = AutomationsRunner(Self.docs(untracked: true))
+        let (model, pushes) = try await queuedDocs(runner)
+        let before = docsReads(runner.invocations)
+        try pushes.rows(folderID: 2, states: ["pushed"])
+        await model.pushesChanged().value
+        XCTAssertEqual(docsReads(runner.invocations), before + 1)
+        XCTAssertEqual(model.row(folderID: 2)?.warnings, Self.warning)
+    }
+
+    func testAFailedReadAfterAPushKeepsTheRow() async throws {
+        let runner = AutomationsRunner(Self.docs(untracked: true))
+        let (model, pushes) = try await queuedDocs(runner)
+        let row = try XCTUnwrap(model.row(folderID: 2))
+        runner.answer { _ in throw CLIRunnerError.nonZeroExit(code: 1, stderr: "git is busy") }
+        try pushes.rows(folderID: 2, states: ["pushed"])
+        let before = runner.invocations.count
+        await model.pushesChanged().value
+        await model.pushesChanged().value
+        XCTAssertEqual(runner.invocations.count, before + 1)
+        let after = try XCTUnwrap(model.row(folderID: 2))
+        XCTAssertEqual(after.warnings, [])
+        XCTAssertEqual(after.captions, row.captions)
+        XCTAssertTrue(after.error?.contains("git is busy") ?? false)
+
+        runner.answer(Self.docs(untracked: true))
+        await model.load(workbenchID: 7, folders: Self.bench)
+        XCTAssertEqual(model.row(folderID: 2)?.warnings, Self.warning, "a good read decides")
+    }
+
+    func testAPushThatEndsDuringAWriteIsReadAfterIt() async throws {
+        let runner = GatedRunner(Self.docs(untracked: true))
+        let (model, pushes) = try await queuedDocs(runner)
+        runner.hold { Self.folderID($0) == 2 }
+        let write = Task { await model.set(.local, folderID: 1) }
+        let held = await runner.waitForHeld(from: write)
+        XCTAssertTrue(held)
+        let before = docsReads(runner.invocations)
+        try pushes.rows(folderID: 2, states: ["pushed"])
+        await model.pushesChanged().value
+        XCTAssertEqual(docsReads(runner.invocations), before, "the write is not over")
+        runner.answer(Self.docs(untracked: false))
+        runner.release(Self.docs(untracked: true)(["--folder", "2"]))
+        await write.value
+        XCTAssertEqual(docsReads(runner.invocations), before + 1)
+        XCTAssertEqual(model.row(folderID: 2)?.warnings, [])
+    }
+
+    func testAPushThatEndsDuringTheQuestionIsReadAfterIt() async throws {
+        for confirms in [false, true] {
+            let runner = AutomationsRunner(Self.docs(untracked: true))
+            let (model, pushes) = try await queuedDocs(runner)
+            await model.set(.git, folderID: 1)
+            XCTAssertNotNil(model.pendingPushQuestion)
+            let before = docsReads(runner.invocations)
+            runner.answer(Self.docs(untracked: false))
+            try pushes.rows(folderID: 2, states: ["pushed"])
+            await model.pushesChanged().value
+            XCTAssertEqual(docsReads(runner.invocations), before, "the question is open")
+            XCTAssertEqual(model.row(folderID: 2)?.warnings, [])
+            if confirms { await model.confirmPush() } else { await model.cancelPush().value }
+            XCTAssertEqual(docsReads(runner.invocations), before + 1, "confirmed: \(confirms)")
+            XCTAssertEqual(model.row(folderID: 2)?.warnings, [])
+        }
+    }
+
+    /// The read after a push is under way when the owner chooses In Git: it
+    /// does not land under the question, and comes again after it.
+    func testAReadThatEndsUnderAQuestionComesAgain() async throws {
+        let runner = GatedRunner(Self.docs(untracked: true))
+        let (model, pushes) = try await queuedDocs(runner)
+        runner.hold { Self.folderID($0) == 2 }
+        try pushes.rows(folderID: 2, states: ["pushed"])
+        let read = model.pushesChanged()
+        let held = await runner.waitForHeld(from: read)
+        XCTAssertTrue(held)
+        await model.set(.git, folderID: 1)
+        XCTAssertNotNil(model.pendingPushQuestion)
+        runner.answer(Self.docs(untracked: false))
+        let before = docsReads(runner.invocations)
+        runner.release(Self.docs(untracked: true)(["--folder", "2"]))
+        await read.value
+        XCTAssertEqual(model.row(folderID: 2)?.warnings, [])
+        await model.cancelPush().value
+        XCTAssertEqual(docsReads(runner.invocations), before + 1)
+        XCTAssertEqual(try model.rows[2]?.get().tracked, [Self.r0])
+    }
+
+    func testAnOlderReadNeverPublishesOverTheOneAfterThePush() async throws {
+        let runner = GatedRunner(Self.docs(untracked: true))
+        let (model, pushes) = try await queuedDocs(runner)
+        runner.hold { Self.folderID($0) == 2 }
+        let load = Task { await model.load(workbenchID: 7, folders: Self.bench) }
+        let held = await runner.waitForHeld(from: load)
+        XCTAssertTrue(held)
+        runner.answer(Self.docs(untracked: false))
+        try pushes.rows(folderID: 2, states: ["pushed"])
+        await model.pushesChanged().value
+        runner.release(Self.docs(untracked: true)(["--folder", "2"]))
+        await load.value
+        XCTAssertEqual(try model.rows[2]?.get().tracked, [Self.r0])
+        XCTAssertEqual(model.row(folderID: 2)?.warnings, [])
+    }
+
+    /// The read nobody asked for does not take away why a write failed.
+    func testTheReadAfterAPushKeepsAWritesError() async throws {
+        let runner = AutomationsRunner(Self.docs(untracked: true))
+        let (model, pushes) = try await queuedDocs(runner)
+        runner.answer { args in
+            if args.contains("--set") { throw CLIRunnerError.nonZeroExit(code: 1, stderr: "exclude is read-only") }
+            return Self.docs(untracked: false)(args)
+        }
+        await model.set(.local, folderID: 2)
+        try pushes.rows(folderID: 2, states: ["pushed"])
+        let before = docsReads(runner.invocations)
+        await model.pushesChanged().value
+        XCTAssertEqual(docsReads(runner.invocations), before + 1)
+        XCTAssertTrue(model.row(folderID: 2)?.error?.contains("exclude is read-only") ?? false)
+    }
+
+    func testTheSectionTellsTheModelThatTheStatusesChanged() async throws {
+        let (model, pushes) = try await queuedDocs(AutomationsRunner(Self.docs(untracked: true)))
+        let old = model.readPushes
+        try pushes.rows(folderID: 2, states: ["pushed"])
+        XCTAssertNotEqual(model.readPushes, old)
+        _ = try section(model).inspect().find {
+            (try? $0.callOnChange(oldValue: old, newValue: model.readPushes)) != nil
+        }
+        XCTAssertEqual(model.owed, [2])
     }
 
     func testTheSheetsButtons() async throws {

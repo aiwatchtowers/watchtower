@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 import WatchtowerCore
 
 /// One row of Project setup's Automations section (#2596, spec
@@ -86,7 +87,7 @@ struct FolderAutomationsRow: Equatable {
         defer { if let warning = info.warning, !warning.isEmpty { warnings.append(warning) } }
         switch info.state {
         case .git:
-            captions.append(Self.pushedCaption(branch: pushes.branch))
+            captions.append(Self.pushedCaption(branch: info.mainBranch))
             if !info.untracked.allSatisfy({ pushes.covers($0, answered: info.queued) }) {
                 warnings.append(Self.untrackedWarning)
             }
@@ -141,15 +142,31 @@ protocol FolderPushStatuses: AnyObject {
     var statuses: [String: RecipeGitStatus] { get }
     var hasRead: Bool { get }
     var statusReadFailed: Bool { get }
-    func refresh() async
+    /// Reads them again; true when they come from a good read that began
+    /// after the call.
+    func refreshed() async -> Bool
 }
 
-extension AutomationPushCenter: FolderPushStatuses {}
+extension AutomationPushCenter: FolderPushStatuses {
+    func refreshed() async -> Bool {
+        // While it is not ready `refresh()` reads nothing and leaves what an
+        // earlier read said.
+        let began = OSAllocatedUnfairLock(initialState: isReading)
+        withObservationTracking { _ = isReading } onChange: { began.withLock { $0 = true } }
+        await refresh()
+        return began.withLock { $0 } && isStarted && hasRead && !statusReadFailed
+    }
+}
+
+/// What the statuses said last, to notice a change.
+struct ReadPushes: Equatable {
+    var statuses: [String: RecipeGitStatus] = [:]
+    /// They come from a read that worked.
+    var good = false
+}
 
 /// What the push statuses say about one folder.
 struct FolderPushes: Equatable {
-    /// The default branch's name; "main" while no status carries it.
-    var branch = "main"
     /// Recipes that wait for the network; 0 also when the statuses are not
     /// read or their last read failed.
     var waiting = 0
@@ -167,17 +184,22 @@ struct FolderPushes: Equatable {
     init() {}
 
     @MainActor
-    init(folder: WorkbenchFolder, source: (any FolderPushStatuses)?, justQueued: [String]) {
+    init(folder: WorkbenchFolder, source: (any FolderPushStatuses)?, alsoQueued: Set<String>) {
         folderPath = folder.folderPath
-        queued = Set(justQueued)
+        queued = alsoQueued
         guard let source else { return }
         let mine = source.statuses.values.filter { $0.folderID == folder.id }
-        branch = mine.map(\.mainBranch).filter { !$0.isEmpty }.min() ?? "main"
-        queued.formUnion(mine.filter { $0.state == .pending || $0.state == .waitingNetwork }.map(\.path))
+        queued.formUnion(mine.filter(\.isOnItsWay).map(\.path))
         if source.hasRead, !source.statusReadFailed {
             waiting = mine.filter { $0.state == .waitingNetwork }.count
         }
     }
+}
+
+private extension RecipeGitStatus {
+    /// git in the folder may not track it yet. A pushed recipe is there only
+    /// once its folder followed.
+    var isOnItsWay: Bool { state == .pending || state == .waitingNetwork || (state == .pushed && !synced) }
 }
 
 /// The question In Git asks before it pushes recipes that were only on this
@@ -228,9 +250,17 @@ final class FolderAutomationsViewModel {
     /// Set by the screen; nil before the database is open.
     var pushes: (any FolderPushStatuses)?
     private(set) var pendingPushQuestion: PushQuestion?
-    /// What a write's answer queued, per folder id, until the statuses are
-    /// read again: the reads after the write answer no `queued`.
-    private var justQueued: [Int64: [String]] = [:]
+    /// What the writes' answers queued, per folder id, until a good read of
+    /// the statuses that began after them: a folder read answers no `queued`.
+    private var justQueued: [Int64: JustQueued] = [:]
+    /// The recipes on their way per folder id, as last looked at.
+    private var onTheirWay: [Int64: Set<String>] = [:]
+    /// Recipes that left `onTheirWay` since the folder's last good read:
+    /// whether git tracks them now is not known yet, so they do not warn.
+    private var arrived: [Int64: Set<String>] = [:]
+    /// Folders to read again because a recipe left `onTheirWay`; the read
+    /// waits for the end of a write and of the question.
+    private(set) var owed: Set<Int64> = []
     /// The last answer per folder id.
     private(set) var rows: [Int64: Result<FolderAutomations, Error>] = [:]
     /// A write's failure per folder id.
@@ -246,8 +276,18 @@ final class FolderAutomationsViewModel {
     private var mainID: Int64?
     /// The newest refresh; an older one's answers are dropped.
     private var refreshGeneration = 0
+    /// The newest read per folder id; an older one's answer is dropped.
+    private var lastRead: [Int64: Int] = [:]
     /// A load arrived while a write ran; the write refreshes once more.
     private var pendingReload = false
+
+    private var lastWrite = 0
+
+    private struct JustQueued {
+        var paths: Set<String> = []
+        /// Another value after each write.
+        var write = 0
+    }
 
     init(cli: WorkbenchCLI?) {
         self.cli = cli
@@ -260,13 +300,17 @@ final class FolderAutomationsViewModel {
         guard let folder = folders.first(where: { $0.id == folderID }) else { return nil }
         var row = FolderAutomationsRow(folderID: folderID, name: folder.name, isMain: folderID == mainID,
                                        state: rows[folderID], error: writeErrors[folderID] ?? readErrors[folderID],
-                                       pushes: FolderPushes(folder: folder, source: pushes,
-                                                            justQueued: justQueued[folderID] ?? []))
+                                       pushes: folderPushes(folder, with: onTheirWay, arrived))
         if writing != nil || pendingPushQuestion != nil {
             row.pickerEnabled = false
             row.removeEnabled = false
         }
         return row
+    }
+
+    private func folderPushes(_ folder: WorkbenchFolder, with more: [Int64: Set<String>]...) -> FolderPushes {
+        FolderPushes(folder: folder, source: pushes,
+                     alsoQueued: more.reduce(into: justQueued[folder.id]?.paths ?? []) { $0.formUnion($1[folder.id] ?? []) })
     }
 
     /// Takes the bench's live folders and reads them all. Earlier answers
@@ -284,6 +328,9 @@ final class FolderAutomationsViewModel {
         writeErrors = writeErrors.filter { kept.contains($0.key) }
         readErrors = readErrors.filter { kept.contains($0.key) }
         justQueued = justQueued.filter { kept.contains($0.key) }
+        onTheirWay = onTheirWay.filter { kept.contains($0.key) }
+        arrived = arrived.filter { kept.contains($0.key) }
+        owed.formIntersection(kept)
         if let asked = pendingPushQuestion, !holds(folderID: asked.folderID, at: asked.folderPath) {
             pendingPushQuestion = nil
         }
@@ -327,10 +374,11 @@ final class FolderAutomationsViewModel {
             question = PushQuestion(
                 folderID: folderID, folderName: folder.name, folderPath: folder.folderPath,
                 names: now.pushCandidates.map(\.name), paths: now.pushCandidates.map(\.path),
-                mainBranch: FolderPushes(folder: folder, source: pushes, justQueued: []).branch)
+                mainBranch: now.mainBranch)
             return nil
         }
         if let question, holds(folderID: folderID, at: question.folderPath) { pendingPushQuestion = question }
+        await readOwed()
     }
 
     /// **Push and Switch**: exactly the recipes the question named.
@@ -343,14 +391,59 @@ final class FolderAutomationsViewModel {
         }
     }
 
-    func cancelPush() {
+    /// The task ends with the reads that waited for the question.
+    @discardableResult
+    func cancelPush() -> Task<Void, Never> {
         pendingPushQuestion = nil
+        return Task { await readOwed() }
     }
 
     /// Has the push statuses read once; on opening and after each write. It
     /// never tells the center that its page is up.
     func refreshPushes() async {
-        await pushes?.refresh()
+        noteArrivals()
+        let before = justQueued
+        if await pushes?.refreshed() == true {
+            for (folderID, queued) in before where justQueued[folderID]?.write == queued.write {
+                justQueued[folderID] = nil
+            }
+        }
+        noteArrivals()
+        await readOwed()
+    }
+
+    /// What `pushesChanged()` has to be called for.
+    var readPushes: ReadPushes {
+        guard let pushes else { return ReadPushes() }
+        return ReadPushes(statuses: pushes.statuses, good: pushes.hasRead && !pushes.statusReadFailed)
+    }
+
+    /// The center read its statuses. A folder whose recipe is not on its way
+    /// any more is read again: git may track the recipe now. The task ends
+    /// with that read.
+    @discardableResult
+    func pushesChanged() -> Task<Void, Never> {
+        noteArrivals()
+        return Task {
+            // These statuses may be older than the write.
+            if !justQueued.isEmpty, readPushes.good { await refreshPushes() }
+            await readOwed()
+        }
+    }
+
+    private func noteArrivals() {
+        for folder in folders {
+            let now = folderPushes(folder).queued
+            let gone = (onTheirWay[folder.id] ?? []).subtracting(now)
+            onTheirWay[folder.id] = now
+            arrived[folder.id] = (arrived[folder.id] ?? []).union(gone).subtracting(now)
+            if !gone.isEmpty { owed.insert(folder.id) }
+        }
+    }
+
+    private func readOwed() async {
+        guard writing == nil, pendingPushQuestion == nil, let cli, let workbenchID, !owed.isEmpty else { return }
+        await read(owed, workbenchID: workbenchID, cli: cli, isOwed: true)
     }
 
     private func holds(folderID: Int64, at path: String) -> Bool {
@@ -368,29 +461,45 @@ final class FolderAutomationsViewModel {
     /// Reads every live folder; supersedes any refresh in flight. The
     /// generation is reserved here, before any read starts.
     private func refreshAll() async {
-        let generation = refreshGeneration &+ 1
-        refreshGeneration = generation
+        refreshGeneration &+= 1
         guard let cli, let workbenchID else {
             for folder in folders { rows[folder.id] = .failure(FolderSuggestionError.noCLI) }
             return
         }
-        let ids = folders.map(\.id)
+        await read(Set(folders.map(\.id)), workbenchID: workbenchID, cli: cli)
+    }
+
+    /// Reads these folders for the refresh generation of now.
+    private func read(_ ids: Set<Int64>, workbenchID: Int64, cli: WorkbenchCLI, isOwed: Bool = false) async {
+        let generation = refreshGeneration
+        owed.subtract(ids)
         await withTaskGroup(of: Void.self) { group in
             for id in ids {
-                group.addTask { await self.read(folderID: id, workbenchID: workbenchID, cli: cli, generation: generation) }
+                group.addTask {
+                    await self.read(folderID: id, workbenchID: workbenchID, cli: cli, generation: generation, isOwed: isOwed)
+                }
             }
         }
     }
 
-    private func read(folderID: Int64, workbenchID: Int64, cli: WorkbenchCLI, generation: Int) async {
+    private func read(folderID: Int64, workbenchID: Int64, cli: WorkbenchCLI, generation: Int, isOwed: Bool) async {
+        let turn = (lastRead[folderID] ?? 0) &+ 1
+        lastRead[folderID] = turn
         let answer: Result<FolderAutomations, Error>
         do {
             answer = .success(try await cli.folderAutomations(workbenchID: workbenchID, folderID: folderID))
         } catch {
-            if error is CancellationError || Task.isCancelled { return }
+            if error is CancellationError || Task.isCancelled {
+                if isOwed { owed.insert(folderID) }
+                return
+            }
             answer = .failure(error)
         }
-        guard generation == refreshGeneration else { return }
+        guard generation == refreshGeneration, turn == lastRead[folderID] else { return }
+        if isOwed, writing != nil || pendingPushQuestion != nil {
+            owed.insert(folderID)
+            return
+        }
         switch (answer, rows[folderID]) {
         case (.failure(let error), .success?):
             readErrors[folderID] = error.localizedDescription
@@ -399,8 +508,11 @@ final class FolderAutomationsViewModel {
             readErrors[folderID] = nil
         }
         // A good read after the write is done replaces that write's error;
-        // the write's own refresh keeps it.
-        if case .success = answer, writing == nil { writeErrors[folderID] = nil }
+        // the write's own refresh and a read nobody asked for keep it.
+        guard case .success = answer else { return }
+        if writing == nil, !isOwed { writeErrors[folderID] = nil }
+        // A recipe that arrived after this read began has its own read owed.
+        if !owed.contains(folderID) { arrived[folderID] = nil }
     }
 
     /// Runs one write while no other runs and no question waits, then has
@@ -415,7 +527,6 @@ final class FolderAutomationsViewModel {
         }
         guard await locked(folderID: folderID, { try await call(cli, workbenchID) }) else { return }
         await refreshPushes()
-        justQueued[folderID] = nil
     }
 
     /// The part of `write` under the lock: the call, then every live folder
@@ -434,7 +545,10 @@ final class FolderAutomationsViewModel {
             }
             rows[folderID] = .success(answer)
             readErrors[folderID] = nil
-            justQueued[folderID] = answer.queued
+            lastWrite &+= 1
+            justQueued[folderID, default: JustQueued()].paths.formUnion(answer.queued)
+            justQueued[folderID]?.write = lastWrite
+            noteArrivals()
         } catch {
             if !(error is CancellationError || Task.isCancelled) {
                 writeErrors[folderID] = error.localizedDescription

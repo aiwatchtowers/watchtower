@@ -51,7 +51,7 @@ enum PushRecipesShotFixtures {
         var statuses: [String: RecipeGitStatus] = [:]
         let hasRead = true
         let statusReadFailed = false
-        func refresh() async {}
+        func refreshed() async -> Bool { true }
     }
 
     private struct Runner: CLIRunnerProtocol {

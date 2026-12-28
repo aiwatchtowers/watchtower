@@ -256,6 +256,8 @@ struct FolderAutomations: Decodable, Equatable, Sendable {
     var pushCandidates: [FolderPushCandidate] = []
     /// Recipes this very call queued (`--push`); a read answers none.
     var queued: [String] = []
+    /// The default branch's name; "main" when the CLI does not say.
+    var mainBranch = "main"
 
     enum CodingKeys: String, CodingKey {
         case state, tracked, untracked, warning, queued
@@ -263,12 +265,14 @@ struct FolderAutomations: Decodable, Equatable, Sendable {
         case ignoredBy = "ignored_by"
         case stagedRemoval = "staged_removal"
         case pushCandidates = "push_candidates"
+        case mainBranch = "main_branch"
     }
 }
 
 extension FolderAutomations {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        let branch = try c.decodeIfPresent(String.self, forKey: .mainBranch) ?? ""
         self.init(
             folderID: try c.decode(Int64.self, forKey: .folderID),
             state: try c.decode(FolderAutomationsState.self, forKey: .state),
@@ -277,9 +281,10 @@ extension FolderAutomations {
             stagedRemoval: try c.decode([String].self, forKey: .stagedRemoval),
             untracked: try c.decode([String].self, forKey: .untracked),
             warning: try c.decodeIfPresent(String.self, forKey: .warning),
-            // An older CLI sends neither.
+            // An older CLI sends none of these.
             pushCandidates: try c.decodeIfPresent([FolderPushCandidate].self, forKey: .pushCandidates) ?? [],
-            queued: try c.decodeIfPresent([String].self, forKey: .queued) ?? []
+            queued: try c.decodeIfPresent([String].self, forKey: .queued) ?? [],
+            mainBranch: branch.isEmpty ? "main" : branch
         )
     }
 }

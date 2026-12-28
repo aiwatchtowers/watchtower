@@ -67,6 +67,9 @@ package struct RecipeGitStatus: Decodable, Equatable, Sendable, Identifiable {
     package let state: AutomationPushState
     /// The save number the row was read at; 0 when nothing was queued.
     package let generation: Int64
+    /// The folder was brought into step after the push; until then a pushed
+    /// recipe may still be untracked there. An older CLI does not say: true.
+    package let synced: Bool
     package let mainBranch: String
     package let line: String
     package let banner: Banner?
@@ -82,7 +85,7 @@ package struct RecipeGitStatus: Decodable, Equatable, Sendable, Identifiable {
     package var fileStem: String { ((path as NSString).lastPathComponent as NSString).deletingPathExtension }
 
     enum CodingKeys: String, CodingKey {
-        case path, name, op, state, generation, line, banner, deleted
+        case path, name, op, state, generation, synced, line, banner, deleted
         case workbenchID = "workbench_id", folderID = "folder_id", folderName = "folder_name"
         case automationID = "automation_id", mainBranch = "main_branch", rowLine = "row_line"
         case confirmPushes = "confirm_pushes", needsNotice = "needs_notice"
@@ -99,6 +102,7 @@ package struct RecipeGitStatus: Decodable, Equatable, Sendable, Identifiable {
         op = try c.decodeIfPresent(String.self, forKey: .op) ?? ""
         state = AutomationPushState(rawValue: try c.decodeIfPresent(String.self, forKey: .state) ?? "")
         generation = try c.decodeIfPresent(Int64.self, forKey: .generation) ?? 0
+        synced = try c.decodeIfPresent(Bool.self, forKey: .synced) ?? true
         mainBranch = try c.decodeIfPresent(String.self, forKey: .mainBranch) ?? ""
         line = try c.decodeIfPresent(String.self, forKey: .line) ?? ""
         banner = try c.decodeIfPresent(Banner.self, forKey: .banner)

@@ -189,6 +189,15 @@ final class FolderAutomationsDecodingTests: XCTestCase {
                                                untracked: ["c.md"], warning: "careful"))
     }
 
+    func testTheMainBranchsName() throws {
+        func name(_ field: String) throws -> String {
+            try decode(#"{"folder_id":5,"state":"git","tracked":[],"staged_removal":[],"untracked":[]\#(field)}"#).mainBranch
+        }
+        XCTAssertEqual(try name(#","main_branch":"trunk""#), "trunk")
+        XCTAssertEqual(try name(#","main_branch":"""#), "main")
+        XCTAssertEqual(try name(""), "main", "an older CLI does not say")
+    }
+
     /// Go's push questions (spec §5): absent from an older CLI's answer.
     func testPushCandidatesAndTheirAnswer() async throws {
         let old = try decode(#"{"folder_id":5,"state":"git","tracked":[],"staged_removal":[],"untracked":[]}"#)

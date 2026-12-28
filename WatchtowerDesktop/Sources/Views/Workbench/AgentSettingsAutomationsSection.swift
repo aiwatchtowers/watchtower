@@ -32,6 +32,11 @@ struct AgentSettingsAutomationsSection: View {
         return ["\(workbenchID)", "\(folders.homeID ?? 0)"] + folders.live.map { "\($0.id):\($0.folderPath)" }
     }
 
+    /// The sheet's item: any dismissal is a Cancel.
+    var question: Binding<PushQuestion?> {
+        Binding(get: { model.pendingPushQuestion }, set: { if $0 == nil { model.cancelPush() } })
+    }
+
     var body: some View {
         SettingsSection(title: "Automations", footer: FolderAutomationsRow.footer) {
             let rows = model.folderRows
@@ -56,7 +61,8 @@ struct AgentSettingsAutomationsSection: View {
             model.pushes = pushes
             await model.refreshPushes()
         }
-        .sheet(item: Binding(get: { model.pendingPushQuestion }, set: { if $0 == nil { model.cancelPush() } })) { question in
+        .onChange(of: model.readPushes, initial: true) { model.pushesChanged() }
+        .sheet(item: question) { question in
             PushRecipesSheet(question: question) {
                 model.cancelPush()
             } push: {
