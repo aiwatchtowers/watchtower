@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** the first version was approved by the owner (ask #3274), screen 13 with it. The changes of 2026-12-28 (the migration rules in Global Constraints, Tasks 1, 11 and 20) wait for the owner's yes on ask #1572 or the round that replaces it; Tasks 1 and 11 do not start before that.
+**Status:** approved by the owner (ask #3274, screen 13 with it; the changes of 2026-12-28 to the migration rules and Tasks 1, 11 and 20, ask #1575).
 
 **Goal:** A new user sees only what is theirs: the Inbox is set up from their own words, unused modules look the same everywhere, a target is created as written, and help is one press away.
 
