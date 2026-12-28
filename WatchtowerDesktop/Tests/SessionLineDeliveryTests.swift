@@ -1003,12 +1003,12 @@ final class SessionLineDeliveryTests: XCTestCase {
         XCTAssertFalse(SessionLineDelivery.LineKey.specReview(7).keepsLineBreaks)
         XCTAssertFalse(SessionLineDelivery.LineKey.specReview(7).keepsFormatCharacters)
 
-        let sent = await vm.lineDelivery.deliverSpecReviewLine("round\nline", askID: 7, sessionID: s.id)
+        let sent = await vm.lineDelivery.deliverSpecReviewLine("round\nline", askID: 7, sessionID: s.id) { _ in }
         XCTAssertEqual(sent, .submitted)
         XCTAssertFalse(typedText.contains { $0.contains("\n") }, "no line break typed: \(typedText)")
 
         vm.lineDelivery.needsApproval = { _ in true }
-        let held = await vm.lineDelivery.deliverSpecReviewLine("again", askID: 7, sessionID: s.id)
+        let held = await vm.lineDelivery.deliverSpecReviewLine("again", askID: 7, sessionID: s.id) { _ in }
         XCTAssertEqual(held, .held)
         XCTAssertTrue(vm.lineDelivery.heldKeys(sessionID: s.id).isEmpty)
     }
@@ -1021,12 +1021,12 @@ final class SessionLineDeliveryTests: XCTestCase {
         let vm = makeVM()
         let notLive = s.id + 100
 
-        let early = await vm.lineDelivery.deliverSpecReviewLine("line", askID: 7, sessionID: notLive)
+        let early = await vm.lineDelivery.deliverSpecReviewLine("line", askID: 7, sessionID: notLive) { _ in }
         XCTAssertEqual(early, .held)
         XCTAssertTrue(vm.lineDelivery.heldKeys(sessionID: notLive).isEmpty)
 
         center.markHostRunsSettled()
-        let settled = await vm.lineDelivery.deliverSpecReviewLine("line", askID: 7, sessionID: notLive)
+        let settled = await vm.lineDelivery.deliverSpecReviewLine("line", askID: 7, sessionID: notLive) { _ in }
         XCTAssertEqual(settled, .noSession)
     }
 
@@ -1038,12 +1038,12 @@ final class SessionLineDeliveryTests: XCTestCase {
         let vm = makeVM()
         let notLive = s.id + 100
 
-        let early = await vm.lineDelivery.deliverSpecReviewQuestion("line", questionID: 5, sessionID: notLive)
+        let early = await vm.lineDelivery.deliverSpecReviewQuestion("line", questionID: 5, sessionID: notLive) { _ in }
         XCTAssertEqual(early, .held)
         XCTAssertTrue(vm.lineDelivery.heldKeys(sessionID: notLive).isEmpty, "the thread center owns the retry")
 
         center.markHostRunsSettled()
-        let settled = await vm.lineDelivery.deliverSpecReviewQuestion("line", questionID: 5, sessionID: notLive)
+        let settled = await vm.lineDelivery.deliverSpecReviewQuestion("line", questionID: 5, sessionID: notLive) { _ in }
         XCTAssertEqual(settled, .noSession)
     }
 

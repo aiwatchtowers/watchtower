@@ -91,3 +91,17 @@ func (db *DB) WatchmanItemFeedback(ctx context.Context, itemID int64, verdict, t
 func watchmanFeedbackStamp(t time.Time) string {
 	return t.UTC().Format(time.RFC3339)
 }
+
+// WatchmanCorrectionUnconfirmed is the correction_problem the Mac stores for
+// a correction its session did not confirm: it may have been sent, so nobody
+// offers to send it again (Swift twin WatchmanItem.unconfirmedCorrection).
+const WatchmanCorrectionUnconfirmed = "the session did not confirm it: it may have been sent, so look at its terminal"
+
+// WatchmanCorrectionMayHaveGone reports a correction_problem that says the
+// correction may have been sent (Swift twin
+// WatchmanItem.correctionUnconfirmed). A reason stored before
+// WatchmanCorrectionUnconfirmed existed counts too.
+func WatchmanCorrectionMayHaveGone(problem string) bool {
+	return problem == WatchmanCorrectionUnconfirmed ||
+		(strings.HasPrefix(problem, "the line to session ") && strings.HasSuffix(problem, " was cut off and may be in its prompt"))
+}

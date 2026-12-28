@@ -1726,7 +1726,7 @@ final class AppStateTests: XCTestCase {
             systemLanguage: "English",
             checkAgents: {
                 OnboardingAgentCheckResult(
-                    statuses: [.claude: .ready, .codex: .notInstalled, .opencode: .notInstalled, .copilot: .notInstalled]
+                    statuses: [.claude: .ready, .codex: .notInstalled, .opencode: .notInstalled, .agy: .notInstalled, .copilot: .notInstalled]
                 )
             },
             configuredProvider: { "claude" },
@@ -1866,7 +1866,7 @@ final class AppStateTests: XCTestCase {
             systemLanguage: "English",
             checkAgents: {
                 OnboardingAgentCheckResult(
-                    statuses: [.claude: .ready, .codex: .notInstalled, .opencode: .notInstalled, .copilot: .notInstalled]
+                    statuses: [.claude: .ready, .codex: .notInstalled, .opencode: .notInstalled, .agy: .notInstalled, .copilot: .notInstalled]
                 )
             },
             configuredProvider: { "claude" },

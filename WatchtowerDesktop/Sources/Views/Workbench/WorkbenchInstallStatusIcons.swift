@@ -46,7 +46,7 @@ struct WorkbenchInstallStatusIcons: View {
         Menu {
             Text(notice.title)
             Button("Set up Codex") { Task { await vm.setUpCodex(projectID: project.id) } }
-                .disabled(vm.isInstalling(projectID: project.id) || !canSetUp)
+                .disabled(vm.refusesInstall(projectID: project.id) || !canSetUp)
         } label: {
             Label(notice.title, systemImage: notice.isWarning ? "exclamationmark.triangle" : "plus.circle")
                 .font(.caption)

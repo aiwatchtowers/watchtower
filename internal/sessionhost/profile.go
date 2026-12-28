@@ -28,6 +28,10 @@ type Profile struct {
 	// fact (Claude Code and OpenCode have it); a shell's, an unknown
 	// agent's and Codex's draft stays inexact after any key until a submit.
 	ExactDraft bool
+	// ReportsTools: the agent's hooks report its tool calls
+	// (sessionagent.HookToolReporter), so the first Return takes a last look
+	// at them too.
+	ReportsTools bool
 }
 
 // ProfileFor returns the agent's profile: Return submits, the pauses are
@@ -39,6 +43,9 @@ func ProfileFor(agent string) Profile {
 	if a, ok := sessionagent.Of(agent); ok {
 		p.Newline = a.ComposerNewline()
 		p.ExactDraft = a.ComposerExactBackspace()
+		if r, ok := a.(sessionagent.HookToolReporter); ok {
+			p.ReportsTools = r.ReportsToolCalls()
+		}
 	}
 	return p
 }

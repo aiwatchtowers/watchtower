@@ -16,8 +16,8 @@ final class PlansScreenTests: XCTestCase {
 
     func testProductionFixturesUsePublishedLinesAndSourceStates() throws {
         let filled = PlansShotFixtures.model()
-        XCTAssertEqual(filled.providers.map { $0.primary?.percent }, ["76 %", "42 %"])
-        XCTAssertEqual(filled.providers.map { $0.selected(.weekly)?.line?.endPercent }, [100, 55.25])
+        XCTAssertEqual(filled.providers.map { $0.primary?.percent }, ["76 %", "42 %", nil], "Antigravity is not read in these fixtures")
+        XCTAssertEqual(filled.providers.map { $0.selected(.weekly)?.line?.endPercent }, [100, 55.25, nil])
         for state in [PlansShotFixtures.State.unknownID, .stale, .error] {
             XCTAssertNil(PlansShotFixtures.model(state).providers[1].selected(.weekly)?.line)
         }
@@ -91,16 +91,18 @@ final class PlansScreenTests: XCTestCase {
     func testMenuEmptyLoadingBusyAndUnknownIdentityCopy() throws {
         let empty = PlansMenuPresentation(screen: PlansShotFixtures.model(.empty))
         XCTAssertEqual(empty.providers.map(\.message), ["No Claude plan data yet. Refresh to load limits.",
-                                                        "No Codex plan data yet. Refresh to load limits."])
-        XCTAssertEqual(empty.providers.map(\.action), ["Refresh Claude", "Refresh Codex"])
+                                                        "No Codex plan data yet. Refresh to load limits.",
+                                                        "No Antigravity plan data yet. Refresh to load limits."])
+        XCTAssertEqual(empty.providers.map(\.action), ["Refresh Claude", "Refresh Codex", "Refresh Antigravity"])
         let loading = PlansMenuPresentation(screen: PlansShotFixtures.model(.loading))
-        XCTAssertEqual(loading.providers.map(\.message), ["Loading Claude limits…", "Loading Codex limits…"])
+        XCTAssertEqual(loading.providers.map(\.message), ["Loading Claude limits…", "Loading Codex limits…", "Loading Antigravity limits…"])
         XCTAssertTrue(loading.providers.allSatisfy { !$0.canRefresh && $0.lines.isEmpty })
         let loadingRows = PlansTrayRows(model: loading, openPlans: {}, refresh: { _ in })
         XCTAssertTrue(try loadingRows.inspect().find(button: "Refreshing Codex…").isDisabled())
         let busy = PlansMenuPresentation(screen: PlansShotFixtures.model(.busy))
-        XCTAssertEqual(busy.providers.map(\.message), ["Refreshing Claude limits…", "Refreshing Codex limits…"])
-        XCTAssertTrue(busy.providers.allSatisfy { !$0.canRefresh && !$0.lines.isEmpty })
+        XCTAssertEqual(busy.providers.map(\.message), ["Refreshing Claude limits…", "Refreshing Codex limits…", "Loading Antigravity limits…"])
+        XCTAssertTrue(busy.providers.allSatisfy { !$0.canRefresh })
+        XCTAssertEqual(busy.providers.map(\.lines.isEmpty), [false, false, true])
         let unknown = PlansShotFixtures.model(.unknownID)
         XCTAssertFalse(unknown.providers[1].showsSummary)
         XCTAssertEqual(unknown.providers[1].primary?.forecast, "Current usage only — account identity is unavailable.")

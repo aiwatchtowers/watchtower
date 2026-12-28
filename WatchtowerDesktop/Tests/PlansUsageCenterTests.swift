@@ -69,7 +69,7 @@ final class PlansUsageCenterTests: XCTestCase {
         XCTAssertNil(center.providerStatus(.codex))
         XCTAssertNil(center.readErrors[.claude])
         XCTAssertEqual(center.readErrors[.codex]?.code, "storage")
-        XCTAssertEqual(center.loadedProviders, [.claude, .codex])
+        XCTAssertEqual(center.loadedProviders, [.claude, .codex, .agy])
     }
 
     func testStopDuringReadDropsLateResults() async throws {

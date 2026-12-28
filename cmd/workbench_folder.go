@@ -155,7 +155,7 @@ func checkFolderWriter() error {
 // for tests.
 var folderInstall = func(ctx context.Context, p *db.Workbench) error {
 	var res workbenchResyncJSON
-	return errors.Join(resyncIntegration(ctx, p, &res), resyncCodex(ctx, p, &res))
+	return errors.Join(resyncIntegration(ctx, p, &res), resyncCodex(ctx, p, &res), resyncFolderAgents(ctx, p, &res))
 }
 
 // folderLiveSessions counts the session host's live runs of the folder's

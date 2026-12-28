@@ -963,6 +963,54 @@ final class SessionAgentStateCenterTests: XCTestCase {
         return (center, row, control)
     }
 
+    /// PROJ-12: a tool change its hook could not write (Go
+    /// `db.KeepToolChange`) leaves the calls unknown until it is applied. One
+    /// of an agent started inside this session's terminal does not: it has the
+    /// row's id and another kind.
+    func testProj12_KeptToolChangeReadsAsAnOpenCall() async throws {
+        let clock = ManualClock(started.addingTimeInterval(20))
+        let (center, row, _) = try await dialogFixture(clock)
+        await center.poll()
+        XCTAssertFalse(try XCTUnwrap(center.statuses[row.id]).toolCallOpen)
+
+        let session = URL(fileURLWithPath: pool.path).deletingLastPathComponent().appendingPathComponent("sessions/\(row.id)")
+        func keep(_ kind: String) throws -> URL {
+            let tools = session.appendingPathComponent("tools-\(kind)")
+            try FileManager.default.createDirectory(at: tools, withIntermediateDirectories: true)
+            let kept = tools.appendingPathComponent("\(Int64(started.timeIntervalSince1970 * 1000) + 10_000)-a1.json")
+            try Data("{}".utf8).write(to: kept)
+            return kept
+        }
+        _ = try keep("other")
+        await center.poll()
+        XCTAssertFalse(try XCTUnwrap(center.statuses[row.id]).toolCallOpen, "another agent's change")
+
+        let kept = try keep(row.kind.rawValue)
+        await center.poll()
+        XCTAssertTrue(try XCTUnwrap(center.statuses[row.id]).toolCallOpen)
+
+        try FileManager.default.removeItem(at: kept)
+        await center.poll()
+        XCTAssertFalse(try XCTUnwrap(center.statuses[row.id]).toolCallOpen)
+    }
+
+    /// A hook that keeps its change while the rows are read is not missed,
+    /// nor is one applied and removed meanwhile: the newer of two looks counts.
+    func testProj12_ToolChangesKeptDuringTheRowReadCount() async throws {
+        let kept = Date(timeIntervalSince1970: 1_790_000_005)
+        for (name, before, after) in [("kept meanwhile", [:], [7: kept]), ("removed meanwhile", [7: kept], [:]),
+                                      ("a newer one", [7: kept.addingTimeInterval(-3)], [7: kept])] as [(String, [Int64: Date], [Int64: Date])] {
+            func own(_ files: [Int64: Date]) -> [Int64: [String: Date]] { files.mapValues { ["agy": $0, "other": .distantFuture] } }
+            var files = own(before)
+            let rows = try await SessionAgentStateCenter.rowsWithKeptChanges(unrecorded: { files }, rows: {
+                files = own(after)
+                return [SessionAgentStateRow(id: 7, projectID: 1, title: "S", agentState: nil, agentStateAt: nil, workbenchName: nil,
+                                             kind: "agy")]
+            })
+            XCTAssertEqual(rows.map(\.toolsUnrecordedAt), [kept], name)
+        }
+    }
+
     /// The state is Needs approval already when a dialog opens, and nothing
     /// in the row changes any more: the poll's clock alone brings its card.
     func testADialogOverAnApprovalIsReadOncePastTheDelay() async throws {

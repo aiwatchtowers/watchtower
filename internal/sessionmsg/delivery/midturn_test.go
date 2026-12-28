@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -132,4 +133,32 @@ func TestCopilotMessageCutShortIsFinal(t *testing.T) {
 			assert.Equal(t, 1, sent, "never pasted again")
 		})
 	}
+}
+
+// The host keeps the Return of a line pasted while a tool call was open and
+// presses it when the call ends: the sender hears that, not that the message
+// waits for somebody, and is asked not to send it again. The row is the typed
+// one: the text is in the prompt now, and its flag goes once the prompt reads
+// empty (the Return went, or the owner removed the text). A new daemon never
+// pastes it again.
+func TestProj23_AHeldReturnTellsTheSenderItGoesByItself(t *testing.T) {
+	w := newWorld(t)
+	from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
+	w.port.setRun(to, runStart, true)
+	w.port.outcomes = []handlers.DeliverResult{{Outcome: handlers.DeliverTyped, ReturnHeld: true}}
+	id := w.queue(t, sessionmsg.KindMessage, from, to, "hi")
+
+	w.del.Tick(t.Context())
+	assert.Equal(t, row{state: "delivered", reason: "typed_not_submitted"}, w.row(t, id))
+	requireTold(t, w, from, sessionmsg.TypedHeldLine(to))
+	assert.NotEqual(t, sessionmsg.TypedLine(to), sessionmsg.TypedHeldLine(to))
+
+	w.port.prompt = func(context.Context) (bool, bool, error) { return true, true, nil }
+	w.deliverer().Tick(t.Context())
+	assert.False(t, w.row(t, id).cleared, "the Return is still held")
+	w.port.prompt = func(context.Context) (bool, bool, error) { return false, true, nil }
+	w.deliverer().Tick(t.Context())
+	assert.True(t, w.row(t, id).cleared, "the Return went")
+	assert.Len(t, w.port.deliveries(), 1, "pasted once, also after a restart")
+	assert.Len(t, w.toSession(t, from), 1, "told once")
 }

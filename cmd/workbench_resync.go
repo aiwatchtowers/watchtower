@@ -95,6 +95,10 @@ type workbenchResyncJSON struct {
 	// is found or the folder already has the codex skill copy; absent
 	// otherwise.
 	Codex *resyncCodexJSON `json:"codex,omitempty"`
+	// FolderAgents is the refresh of each other agent with files of its own
+	// in the folder: run when its CLI is found or the folder already has
+	// them; absent otherwise. Additive.
+	FolderAgents []resyncFolderAgentJSON `json:"folder_agents,omitempty"`
 
 	// Folders is the install in each other live folder of the workbench
 	// (multi-folder workbench, spec 2026-11-18 §6.14); the fields above are
@@ -136,6 +140,9 @@ func (r workbenchResyncJSON) failed() bool {
 	failed := !r.IntegrationOK || !r.IndexOK || r.SuggestionsError != "" || (r.Codex != nil && !r.Codex.OK) || r.FoldersError != ""
 	for _, f := range r.Folders {
 		failed = failed || !f.OK
+	}
+	for _, a := range r.FolderAgents {
+		failed = failed || !a.OK
 	}
 	return failed
 }
@@ -190,6 +197,9 @@ func resyncWorkbench(ctx context.Context, database *db.DB, p *db.Workbench, know
 	}
 	if err := resyncCodex(ctx, p, &res); err != nil {
 		errs = append(errs, fmt.Errorf("installing the codex integration: %w", err))
+	}
+	if err := resyncFolderAgents(ctx, p, &res); err != nil {
+		errs = append(errs, fmt.Errorf("installing in the folder: %w", err))
 	}
 	if err := resyncOtherFolders(ctx, database, p, &res); err != nil {
 		errs = append(errs, err)
@@ -391,6 +401,13 @@ func printResyncReport(w io.Writer, p *db.Workbench, res workbenchResyncJSON) {
 		printCodexInstallBody(w, res.codex, res.codexErr)
 		if !res.Codex.OK {
 			fmt.Fprintf(w, "  FAILED — %s\n", res.Codex.Error)
+		}
+	}
+	for _, a := range res.FolderAgents {
+		if a.OK {
+			fmt.Fprintf(w, "%s integration: set up\n", a.ID)
+		} else {
+			fmt.Fprintf(w, "%s integration: FAILED — %s\n", a.ID, a.Error)
 		}
 	}
 	if len(res.Suggestions) > 0 || res.SuggestionsError != "" {

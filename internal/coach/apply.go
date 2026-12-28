@@ -596,10 +596,11 @@ func (a *Applier) writeClaudeMD(cur CurrentText, after string) (written, error) 
 	}}, nil
 }
 
-// writeUserFile replaces a skill's or AGENTS.md's text cur.Text by after,
-// refused with ErrStale when the file is no longer cur.Text. The undo puts
-// cur.Text back only while the file still holds after; an AGENTS.md this write
-// created is written back empty, never removed.
+// writeUserFile replaces the text cur.Text of a skill or of an agent's
+// instruction file (AGENTS.md, GEMINI.md) by after, refused with ErrStale when
+// the file is no longer cur.Text. The undo puts cur.Text back only while the
+// file still holds after; an instruction file this write created is written
+// back empty, never removed.
 func (a *Applier) writeUserFile(p db.CoachProposal, cur CurrentText, after string) (written, error) {
 	u, err := userFileOf(a.env(), p.Destination, p.Skill)
 	if err != nil {
@@ -675,9 +676,10 @@ func (a *Applier) restoreDestination(p db.CoachProposal, cur CurrentText, now ti
 	return errNotSupported
 }
 
-// restoreUserFile is Rollback of a user skill or AGENTS.md. Like CLAUDE.md:
-// the file must still be what Rollback read. A created AGENTS.md goes back to
-// its empty before-text and stays.
+// restoreUserFile is Rollback of a user skill or an agent's instruction file
+// (AGENTS.md, GEMINI.md). Like CLAUDE.md: the file must still be what Rollback
+// read. A created instruction file goes back to its empty before-text and
+// stays.
 func (a *Applier) restoreUserFile(p db.CoachProposal, cur CurrentText) error {
 	u, err := userFileOf(a.env(), p.Destination, p.Skill)
 	if err != nil {

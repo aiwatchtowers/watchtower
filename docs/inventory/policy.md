@@ -63,7 +63,8 @@
 **Test guards:**
 - `internal/historybackfill/policy_test.go`: `TestPolicyBackfill_SkipKeepsRowState`.
 - `cmd/provider_policy_test.go`: `TestProviderPolicy_ConfigSetRefused`.
-- `cmd/provider_policy_test.go::TestProviderPolicy_SpecReviewRefused`: a provider the policy forbids is not given the spec to review; the review fails with the policy error before a client is built or a process starts. It loops over Claude, Codex and every provider with folder tools (OpenCode, GitHub Copilot).
+- `internal/providers/policy_test.go::TestProviderPolicy_AgyFollowsThePolicy`.
+- `cmd/provider_policy_test.go::TestProviderPolicy_SpecReviewRefused`: a provider the policy forbids is not given the spec to review; the review fails with the policy error before a client is built or a process starts. It loops over Claude, Codex and every provider with folder tools (OpenCode, Antigravity, GitHub Copilot).
 - Atlassian API tokens (#1887 Task 17, D24): `cmd/jira_apitoken_test.go::TestJiraAPIToken_PolicyRefusesAdd`, `TestJiraAPIToken_PolicyStopsSyncKeepsData`, `internal/jira/apitoken_test.go::TestJiraClient_APITokenPolicyStopsRequests`.
 - Own Google projects (#1887 Task 18, D24): `cmd/google_own_project_test.go::TestGoogleAddClientID_PolicyRefuses`, `TestOwnProjectPolicy_StopsPersonalKeepsCompanyAndBridged`, `TestOwnProjectPolicy_RefusesReloginAndCLISync`, `internal/daemon/account_policy_test.go::TestAccountPolicy_StopsOneAccountKeepsOthers`, `internal/purge/own_google_test.go::TestPurge01_PolicyStoppedOwnGoogleHoldsLease`.
 - Go hub (phase 1, **ask #807**), the Go twins: `internal/hub/hub_test.go::TestPolicy03_OffStopsHubKeepsSetting`, `internal/hub/hub_test.go::TestPolicy03_LooseningDoesNotStartHubWhenSettingOff` (`MobileSync` off stops the Go hub and deletes what it published, `hub_meta.enabled` untouched; loosening never starts a hub the owner left off).
@@ -73,6 +74,8 @@
 
 ## Changelog
 
+- 2026-12-28 (Antigravity CLI, board #3033): POLICY-03 lists the guard `TestProviderPolicy_AgyFollowsThePolicy`. No contract text changed.
+- 2026-12-27 (Antigravity reads folders, #3033): POLICY-03's guard `TestProviderPolicy_SpecReviewRefused` runs for it too, from the capability. No guard changed.
 - 2026-12-26 (folder tools for OpenCode and Copilot, board #3712): strengthening, no guard relaxed. POLICY-03 gains the guard `TestProviderPolicy_SpecReviewRefused` for each of the spec reviewer's clients (Claude, Codex, a module's; `specReviewReadFolder`). Text unchanged.
 - 2026-12-25 (board #1370): strengthening, no guard relaxed. POLICY-01 and POLICY-02 gain the key `AllowCloudWhenLocalUnavailable` (boolean; absent = each person may choose, a wrong type = `false`). POLICY-03 holds for it unchanged: the saved choice is kept and comes back.
 - 2026-12-14 (harness modules #2850 Task 10): strengthening, no guard relaxed. POLICY-02/03 on the Desktop check `AllowedAIProviders` against the agent registry's rows with the LLM role (`ManagedPolicy.knownProviders(in:)`, exactly Go's `caps.Known`: the registered LLM modules plus the legacy capability table, all LLM rows) instead of a fixed list: a registry LLM provider the policy names is allowed, one it omits is refused, and an id no LLM row has — unknown, or a session-only agent — is dropped from the list and refused on both sides (`ManagedPolicyTests.allowlistReadsTheRegistry`, `allowlistDropsASessionOnlyAgent`). `ManagedPolicyCenter` normalizes again when the registry is replaced (`ManagedPolicyCenterTests.registryReplaceRenormalizes`). The shared fixture and its assertions are unchanged.

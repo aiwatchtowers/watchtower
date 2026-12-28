@@ -159,11 +159,10 @@ func moduleInstructionFile(harnessID string) string {
 
 // ModuleUserSkillDirs are a module's home skill folders: its "~/" entries
 // below e.Home and its absolute ones, in the facet's order; the one in the
-// owner's folder for a module with CoachFolders.
+// owner's folder for a CoachFolders module with a user skill destination.
 func ModuleUserSkillDirs(e Env, harnessID string) []string {
-	if c, ok := coachFoldersOf(harnessID); ok {
-		login, _ := readLogin(e)
-		dir, _ := c.CoachFolders(e.Home, login)
+	if c, ok := coachFoldersOf(harnessID); ok && c.CoachDestinations()[moduleSkillUser] != "" {
+		dir, _ := ownerFolder(e, c)
 		return []string{filepath.Join(dir, "skills")}
 	}
 	c, ok := coachOf(harnessID)
@@ -275,10 +274,10 @@ var errInstructionsFolderMissing = errors.New("its folder does not exist in the 
 // (repoFileOf); in a missing folder it is missing.
 func repoTextKind(rel string) textFile {
 	base := path.Base(rel)
-	return textFile{label: base, tmp: "." + base + ".coach-*",
-		notRegular: fmt.Errorf("%s %w", base, errUnsafeFile), tooBig: fmt.Errorf("%s %w", base, errUnsafeFile),
-		changed: errors.New(base + " changed while it was being written"),
-		missing: fmt.Errorf("%s not found: %w", rel, errInstructionsFolderMissing), createMode: 0o644, folderMustExist: true}
+	kind := instructionFileKind(base)
+	kind.missing = fmt.Errorf("%s not found: %w", rel, errInstructionsFolderMissing)
+	kind.createMode, kind.folderMustExist = 0o644, true
+	return kind
 }
 
 // ModuleSkills is one module's skill destinations for the tuning session's
@@ -313,8 +312,8 @@ func ModuleSkillKinds() []ModuleSkills {
 }
 
 // ModuleInstructionDests are the module workbench instruction-file
-// destinations, sorted, without the ones that edit the workbench's AGENTS.md:
-// that text is repo_agents_md's (textOf).
+// destinations, sorted, without the ones whose file a built-in destination
+// already is (textOf): the workbench's AGENTS.md is repo_agents_md's.
 func ModuleInstructionDests() []string {
 	var out []string
 	for name, class := range moduleDestinations() {
@@ -323,6 +322,47 @@ func ModuleInstructionDests() []string {
 		}
 	}
 	slices.Sort(out)
+	return out
+}
+
+// ContextFile is a workbench instruction file that an agent reads and no
+// destination edits.
+type ContextFile struct {
+	// Path is relative to the workbench folder.
+	Path string
+	Text string
+	// Err is why the file was not read; it names no folder.
+	Err error
+}
+
+// ContextFiles are folder's existing ContextFile files, sorted by path: every
+// InstructionFiles entry of a module that no instruction destination edits.
+func ContextFiles(folder string) []ContextFile {
+	seen := map[string]bool{}
+	for dest := range repoDestinations {
+		if rel, ok := RepoRelPath(dest, ""); ok { // a skill needs a name
+			seen[rel] = true
+		}
+	}
+	for _, dest := range ModuleInstructionDests() {
+		rel, _ := RepoRelPath(dest, "")
+		seen[rel] = true
+	}
+	var out []ContextFile
+	for _, h := range harness.With[harness.Coach]() {
+		c, _ := harness.As[harness.Coach](h)
+		for _, rel := range c.InstructionFiles() {
+			if seen[rel] {
+				continue
+			}
+			seen[rel] = true
+			raw, _, exists, err := instructionFileKind(path.Base(rel)).read(folder, filepath.Join(folder, filepath.FromSlash(rel)))
+			if exists || err != nil {
+				out = append(out, ContextFile{Path: rel, Text: string(raw), Err: err})
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b ContextFile) int { return strings.Compare(a.Path, b.Path) })
 	return out
 }
 

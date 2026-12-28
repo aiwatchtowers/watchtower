@@ -19,6 +19,20 @@ final class PlanUsageNoticePolicyTests: XCTestCase {
         XCTAssertEqual(first.notices.count, 1)
         let second = PlanUsageNoticePolicy.evaluate(s, sent: first.sent, now: now)
         XCTAssertTrue(second.notices.isEmpty)
+
+        let bucket = st([lim("agy:5h", 92, "safe")])
+        let once = PlanUsageNoticePolicy.evaluate(bucket, sent: first.sent, now: now)
+        XCTAssertEqual(once.notices.count, 1)
+        XCTAssertTrue(PlanUsageNoticePolicy.evaluate(bucket, sent: once.sent, now: now).notices.isEmpty)
+        let next = st([lim("agy:5h", 92, "safe", resetIn: 6 * 3600)])
+        XCTAssertEqual(PlanUsageNoticePolicy.evaluate(next, sent: once.sent, now: now).notices.count, 1, "the next window")
+
+        // The keys name no provider, so a provider that does not notify gives none.
+        let agy = PlanUsageStatus(state: "ok", reason: "", plan: "", fetchedAt: now, lastError: "",
+                                  limits: [lim("agy:weekly", 95, "safe")], breakdown: [], provider: .agy)
+        let quiet = PlanUsageNoticePolicy.evaluate(agy, sent: first.sent, now: now)
+        XCTAssertTrue(quiet.notices.isEmpty)
+        XCTAssertEqual(quiet.sent, first.sent)
     }
 
     func testNinetyPercentIsSeparateFromWillHit() {

@@ -75,6 +75,9 @@ final class SessionHostFrameTests: XCTestCase {
             "id", "row", "run", "launch", "text", "keep_line_breaks", "keep_format", "settle_ms", "submit_if", "hold_if_prompt_text"
         ])
         XCTAssertEqual(try keys(DeliverCheckReply(id: "d1", fresh: true, canSubmit: false)), ["id", "fresh", "can_submit", "answers_dialog"])
+        let held = DeliverCheckReply(id: "d1", fresh: true, canSubmit: false, toolOpen: true)
+        XCTAssertEqual(try keys(held), ["id", "fresh", "can_submit", "answers_dialog", "tool_open"], "omitted while false, as Go's")
+        XCTAssertEqual(try JSONDecoder().decode(DeliverCheckReply.self, from: JSONEncoder().encode(held)), held)
         XCTAssertEqual(try keys(SessionHostPromptHint(row: 1, run: "r", dialog: true)), ["row", "run", "dialog"])
         XCTAssertEqual(try keys(SessionHostStopRequest(row: 1, run: "r", launch: 2)), ["row", "run", "launch"])
         // Go `InputToReq.Data` is a `[]byte`: base64 in the JSON, as `Data` encodes.
@@ -92,6 +95,13 @@ final class SessionHostFrameTests: XCTestCase {
         let named = #"{"row":1,"run":"r","kind":"left_typed","id":"m-1","ends_in_backslash":false}"#
         XCTAssertEqual(try JSONDecoder().decode(SessionHostDeliveryEvent.self, from: Data(named.utf8)),
                        SessionHostDeliveryEvent(row: 1, run: "r", kind: .leftTyped, id: "m-1", endsInBackslash: false))
+        let returnHeld = #"{"row":1,"run":"r","kind":"left_typed","id":"m-1","ends_in_backslash":false,"return_held":true}"#
+        XCTAssertEqual(try JSONDecoder().decode(SessionHostDeliveryEvent.self, from: Data(returnHeld.utf8)).returnHeld, true)
+        XCTAssertFalse(try JSONDecoder().decode(SessionHostDeliveryEvent.self, from: Data(named.utf8)).returnHeld)
+        for (body, want) in [(#"{"id":"d1","outcome":"typed","reason":"tool_open","return_held":true}"#, DeliverOutcome.returnHeld),
+                             (#"{"id":"d1","outcome":"typed","reason":"tool_open"}"#, .typed)] {
+            XCTAssertEqual(DeliverOutcome(try JSONDecoder().decode(DeliveredMessage.self, from: Data(body.utf8))), want, body)
+        }
         XCTAssertEqual(try JSONDecoder().decode(SessionHostExit.self, from: Data(#"{"code":0,"requested":true}"#.utf8)),
                        SessionHostExit(code: 0, requested: true))
         XCTAssertEqual(try JSONDecoder().decode(SessionHostExit.self, from: Data(#"{"code":null}"#.utf8)),

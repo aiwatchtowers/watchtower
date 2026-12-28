@@ -39,16 +39,17 @@ func checkAgents(def *string, kind string) func(context.Context, string) error {
 // A fix session runs the agent of the item's own session, so that agent is
 // the one asked about, not the default.
 func TestMerge_FixStartAsksAboutTheItemsAgent(t *testing.T) {
-	t.Run("only the default agent is unguarded", func(t *testing.T) {
-		e := newFixStartEnv(t)
-		def := "acme"
-		e.twin.d.CheckAgent = checkAgents(&def, "acme")
-		e.run()
-		require.Len(t, e.places, 1)
-		assert.Equal(t, "claude", e.places[0].Agent)
-		assert.Equal(t, "waiting_fix", e.full(e.itemID).State)
-		assert.Empty(t, e.driveCardsOf())
-	})
+	for _, def := range []string{"acme", "agy"} {
+		t.Run("only the default agent is unguarded: "+def, func(t *testing.T) {
+			e := newFixStartEnv(t)
+			e.twin.d.CheckAgent = checkAgents(&def, def)
+			e.run()
+			require.Len(t, e.places, 1)
+			assert.Equal(t, "claude", e.places[0].Agent)
+			assert.Equal(t, "waiting_fix", e.full(e.itemID).State)
+			assert.Empty(t, e.driveCardsOf())
+		})
+	}
 	t.Run("only the session's agent is unguarded", func(t *testing.T) {
 		e := newFixStartEnv(t)
 		def := "codex"

@@ -222,6 +222,9 @@ func checkInstalledHooks(t *testing.T, p *harnessProblems, k string, a sessionag
 	}
 	installed := sa.Session.installed(t, t.TempDir(), 1)
 	for _, h := range a.HookSpecs() {
+		if sa.Session.noPermissionHook && h.Event == "PermissionRequest" {
+			p.add(k, "noPermissionHook, but the adapter installs a PermissionRequest hook: drop the flag and declare permission_wait")
+		}
 		if !slices.ContainsFunc(installed[h.Event], func(c string) bool { return strings.Contains(c, h.Subcommand) }) {
 			p.add(k, "devpack does not install hook spec %s %q", h.Event, h.Subcommand)
 		}

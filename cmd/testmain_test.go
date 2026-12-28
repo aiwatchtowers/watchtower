@@ -21,12 +21,14 @@ import (
 	"watchtower/internal/browserwire/wiretest"
 	"watchtower/internal/calendar"
 	"watchtower/internal/chat/listenstub"
+	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/dbkey"
 	"watchtower/internal/devpack"
 	"watchtower/internal/externalmcp"
 	"watchtower/internal/extract"
 	"watchtower/internal/gittest"
+	"watchtower/internal/harness"
 	"watchtower/internal/harness/acpkit/acpkittest"
 	_ "watchtower/internal/harness/all"
 	"watchtower/internal/harness/codex"
@@ -243,6 +245,7 @@ func TestMain(m *testing.M) {
 	// No cmd test may run a real codex (its app-server writes
 	// ~/.codex/config.toml): codex is not found unless a test says otherwise.
 	codexFindBinary = func() (string, error) { return "", devpack.ErrCodexNotFound }
+	folderAgentFound = func(harness.Harness, *config.Config) bool { return false }
 	codexAppServerStart = func(context.Context, string, []string, []string) (codex.AppServer, error) {
 		return nil, errors.New("the codex app-server is stubbed out in cmd tests")
 	}

@@ -18,6 +18,11 @@ const (
 	CodeStorage         = "storage"
 	CodeBusy            = "busy"
 	CodeFeatureDisabled = "feature_disabled"
+	// CodeFailed: the harness's CLI ended without an answer; one that is
+	// signed out may read so too.
+	CodeFailed = "failed"
+	// CodeFormat: the CLI answered in a form the module cannot read.
+	CodeFormat = "format"
 )
 
 func codeSet(codes ...string) map[string]bool {
@@ -35,17 +40,20 @@ var (
 	// plan label and numbers are cleared.
 	AccountCodes = codeSet(CodeNoCredentials, CodeUnsupportedAuth, CodeCloudBedrock, CodeCloudVertex, CodeCloudFoundry)
 	// quietCodes are steady states that persist until the user changes
-	// something; Provider.Run logs each once per change.
+	// something; Provider.Run logs each once per change. CodeFailed is one
+	// because a signed-out CLI answers so until the user signs in, CodeFormat
+	// because the answer stays unreadable until the CLI or this app is
+	// updated. Both are still polled with the back-off of an error.
 	quietCodes = codeSet(CodeCLIMissing, CodeUnsupportedCLI, CodeNoCredentials, CodeUnsupportedAuth,
-		CodeCloudBedrock, CodeCloudVertex, CodeCloudFoundry)
+		CodeCloudBedrock, CodeCloudVertex, CodeCloudFoundry, CodeFailed, CodeFormat)
 	// storedReasons are the reasons a status row may carry and a reader
 	// shows as themselves (safeStoredReason).
 	storedReasons = codeSet(CodeNoCredentials, CodeUnsupportedAuth, CodeCloudBedrock, CodeCloudVertex, CodeCloudFoundry,
-		CodeCLIMissing, CodeUnsupportedCLI, CodeNetwork, CodeParse, CodeTimeout)
+		CodeCLIMissing, CodeUnsupportedCLI, CodeNetwork, CodeParse, CodeTimeout, CodeFailed, CodeFormat)
 	// publicCodes are the `usage plans --json` error codes; the Desktop's
 	// PlansOperationError.codes must list exactly these
 	// (TestPlanUsageCodes_SwiftPublicSetMatches).
 	publicCodes = codeSet(CodeNoCredentials, CodeUnsupportedAuth, CodeCloudBedrock, CodeCloudVertex, CodeCloudFoundry,
 		CodeCLIMissing, CodeUnsupportedCLI, CodeNetwork, CodeParse, CodeStorage, CodeBusy, CodeFeatureDisabled,
-		CodeCancelled, CodeTimeout)
+		CodeCancelled, CodeTimeout, CodeFailed, CodeFormat)
 )

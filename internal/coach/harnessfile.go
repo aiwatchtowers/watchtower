@@ -14,14 +14,28 @@ import (
 // which no variable of this process can tell. They are chat destinations
 // only: the weekly pass never proposes one (textDestinations).
 
-// readLogin reads the login shell's environment once: login answers with that
-// read, and guess is true when the shell could not be read.
-func readLogin(e Env) (login func() map[string]string, guess bool) {
-	if e.LoginEnv == nil {
-		return nil, false
+// ownerFolder is the module's folder in the owner's home. guess is true when
+// the module asked for the login shell's environment, which may move that
+// folder, and the shell could not be read.
+func ownerFolder(e Env, c harness.CoachFolders) (dir string, guess bool) {
+	var login func() map[string]string
+	if e.LoginEnv != nil {
+		login = func() map[string]string {
+			env := e.LoginEnv()
+			guess = env == nil
+			return env
+		}
 	}
-	env := e.LoginEnv()
-	return func() map[string]string { return env }, env == nil
+	dir, _ = c.CoachFolders(e.Home, login)
+	return dir, guess
+}
+
+// ownerFile is the name of the instruction file in that folder.
+func ownerFile(c harness.CoachFolders) string {
+	if f, ok := c.(harness.CoachUserFile); ok {
+		return f.CoachUserFile()
+	}
+	return "AGENTS.md"
 }
 
 // coachFoldersOf is a registered module's CoachFolders facet.
@@ -38,9 +52,9 @@ func coachFoldersOf(harnessID string) (harness.CoachFolders, bool) {
 // not be read the folder is a guess: a file there that holds the expected text
 // may be edited, a missing or a different one is errFolderUnknown.
 func folderUserFile(e Env, c harness.CoachFolders, class, skill string) (userFile, error) {
-	login, guess := readLogin(e)
-	dir, _ := c.CoachFolders(e.Home, login)
-	kind, rel, create := agentsMDKind, "AGENTS.md", !guess
+	dir, guess := ownerFolder(e, c)
+	rel, create := ownerFile(c), !guess
+	kind := instructionFileKind(rel)
 	if class == moduleSkillUser {
 		kind, rel, create = skillFileKind, filepath.Join("skills", skill, "SKILL.md"), false
 	}
@@ -52,29 +66,39 @@ func folderUserFile(e Env, c harness.CoachFolders, class, skill string) (userFil
 	return u, err
 }
 
-// textOf is the destination whose text dest edits: a workbench has one
-// AGENTS.md, whatever agent an edit of it is for, so its key and its
-// fingerprint are the ones of repo_agents_md.
+// textOf is the destination whose text dest edits. A workbench has one
+// AGENTS.md and one .agents/skills/<name>/SKILL.md, whatever agent an edit is
+// for: a module destination whose file a built-in destination already is has
+// that one's key and fingerprint.
 func textOf(dest string) string {
-	if class, h, ok := moduleDestOf(dest); ok && class == moduleInstructionsRepo && moduleInstructionFile(h) == "AGENTS.md" {
-		return DestRepoAgentsMD
+	class, h, ok := moduleDestOf(dest)
+	if !ok {
+		return dest
+	}
+	const anySkill = "a" // the folder decides, not the name
+	rel, ok := moduleRepoRelPath(class, h, anySkill)
+	if !ok {
+		return dest
+	}
+	for builtin := range repoDestinations {
+		if r, _ := RepoRelPath(builtin, anySkill); r == rel {
+			return builtin
+		}
 	}
 	return dest
 }
 
 // SameText is the other destination names of the text dest edits (textOf),
-// for the check that a text has one open proposal.
+// sorted, for the check that a text has one open proposal.
 func SameText(dest string) []string {
-	if textOf(dest) != DestRepoAgentsMD {
-		return nil
-	}
-	names := []string{DestRepoAgentsMD}
-	for _, h := range harness.With[harness.Coach]() {
-		c, _ := harness.As[harness.Coach](h)
-		if name := c.CoachDestinations()[moduleInstructionsRepo]; name != DestRepoAgentsMD && textOf(name) == DestRepoAgentsMD {
+	text := textOf(dest)
+	names := []string{text}
+	for name := range moduleDestinations() {
+		if name != text && textOf(name) == text {
 			names = append(names, name)
 		}
 	}
+	slices.Sort(names)
 	return slices.DeleteFunc(names, func(name string) bool { return name == dest })
 }
 
@@ -84,8 +108,10 @@ type HarnessFolder struct {
 	Agent string
 	// User is the agent's config folder in the owner's home.
 	User string
-	// InstructionsUser is the destination of its AGENTS.md; "" for none.
+	// InstructionsUser is the destination of the owner's instruction file in
+	// User, "" for none; InstructionsFile is that file's name.
 	InstructionsUser string
+	InstructionsFile string
 	// Guess is errFolderUnknown when the login shell could not be read: a
 	// file that User lacks may be in the owner's real folder. Else nil.
 	Guess error
@@ -96,14 +122,13 @@ func HarnessFolders(e Env) []HarnessFolder {
 	var out []HarnessFolder
 	for _, h := range harness.With[harness.CoachFolders]() {
 		c, _ := harness.As[harness.CoachFolders](h)
-		login, guess := readLogin(e)
-		user, _ := c.CoachFolders(e.Home, login)
+		user, guess := ownerFolder(e, c)
 		var unknown error
 		if guess {
 			unknown = errFolderUnknown
 		}
 		out = append(out, HarnessFolder{Agent: string(h.ID()), User: user, Guess: unknown,
-			InstructionsUser: c.CoachDestinations()[moduleInstructionsUser]})
+			InstructionsUser: c.CoachDestinations()[moduleInstructionsUser], InstructionsFile: ownerFile(c)})
 	}
 	return out
 }

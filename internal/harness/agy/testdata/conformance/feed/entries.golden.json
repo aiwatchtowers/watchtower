@@ -1,0 +1,67 @@
+{
+  "entries": [
+    {
+      "id": "conformance@0",
+      "kind": "owner",
+      "at": "2026-12-27T10:00:00Z",
+      "text": "Fix the parser",
+      "conversation": "conformance"
+    },
+    {
+      "id": "conformance@415",
+      "kind": "agent",
+      "at": "2026-12-27T10:00:01Z",
+      "text": "I will look at the parser.",
+      "conversation": "conformance"
+    },
+    {
+      "id": "conformance@1371",
+      "kind": "agent",
+      "at": "2026-12-27T10:00:04Z",
+      "text": "Found it.",
+      "conversation": "conformance"
+    },
+    {
+      "id": "conformance@1547",
+      "kind": "owner",
+      "at": "2026-12-27T10:00:05Z",
+      "text": "Ask a second agent",
+      "conversation": "conformance"
+    },
+    {
+      "id": "agy:00000000-0000-0000-0000-000000000002",
+      "kind": "subagent",
+      "at": "2026-12-27T10:00:07Z",
+      "subagent": {
+        "tool_use_id": "agy:00000000-0000-0000-0000-000000000002",
+        "agent_id": "00000000-0000-0000-0000-000000000002",
+        "type": "research",
+        "description": "Bug finder",
+        "status": "running"
+      },
+      "conversation": "conformance"
+    },
+    {
+      "id": "conformance@2695",
+      "kind": "agent",
+      "at": "2026-12-27T10:00:08Z",
+      "text": "Started an agent.",
+      "conversation": "conformance"
+    }
+  ],
+  "subagents": [
+    {
+      "id": "agy:00000000-0000-0000-0000-000000000002",
+      "kind": "subagent",
+      "at": "2026-12-27T10:00:07Z",
+      "subagent": {
+        "tool_use_id": "agy:00000000-0000-0000-0000-000000000002",
+        "agent_id": "00000000-0000-0000-0000-000000000002",
+        "type": "research",
+        "description": "Bug finder",
+        "status": "running"
+      },
+      "conversation": "conformance"
+    }
+  ]
+}

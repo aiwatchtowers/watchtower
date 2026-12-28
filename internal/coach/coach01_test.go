@@ -257,6 +257,9 @@ func TestCOACH01_RepoFilesOnlyInTheWorkbenchFolder(t *testing.T) {
 		// OpenCode's: its instruction file is the workbench's AGENTS.md.
 		"skill_repo:opencode":        ".opencode/skills/a/SKILL.md",
 		"instructions_repo:opencode": "AGENTS.md",
+		// Antigravity's: the files Codex reads.
+		"skill_repo:agy":        ".agents/skills/a/SKILL.md",
+		"instructions_repo:agy": "AGENTS.md",
 	}
 	got := map[string]bool{}
 	for dest := range repoDestinations {
@@ -380,7 +383,8 @@ func TestCOACH01_HarnessDestinationsArePinned(t *testing.T) {
 		require.True(t, ok, "%s has coach folders and no destinations", h.ID())
 		got = slices.AppendSeq(got, maps.Values(c.CoachDestinations()))
 	}
-	want := []string{"instructions_user:opencode", "instructions_repo:opencode", "skill_user:opencode", "skill_repo:opencode"}
+	want := []string{"instructions_user:opencode", "instructions_repo:opencode", "skill_user:opencode", "skill_repo:opencode",
+		"instructions_user:agy", "instructions_repo:agy", "skill_repo:agy"}
 	assert.ElementsMatch(t, want, got, "adding a destination is an owner decision: update COACH-01")
 
 	home, folder := t.TempDir(), t.TempDir()
@@ -388,11 +392,12 @@ func TestCOACH01_HarnessDestinationsArePinned(t *testing.T) {
 	for dest, path := range map[string]string{
 		"instructions_user:opencode": filepath.Join(config, "AGENTS.md"),
 		"skill_user:opencode":        filepath.Join(config, "skills", "a", "SKILL.md"),
+		"instructions_user:agy":      filepath.Join(home, ".gemini", "GEMINI.md"),
 	} {
 		u, err := userFileOf(Env{Home: home}, dest, map[bool]string{true: "a"}[isSkillDest(dest)])
 		require.NoError(t, err, dest)
 		assert.Equal(t, path, u.path)
-		assert.Equal(t, !isSkillDest(dest), u.create, "only AGENTS.md may be created")
+		assert.Equal(t, !isSkillDest(dest), u.create, "only an instruction file may be created")
 		assert.True(t, isGlobalDest(dest), dest)
 		assert.False(t, isRepoDest(dest), dest)
 		_, err = repoFileOf(folder, dest, "a")
@@ -401,6 +406,8 @@ func TestCOACH01_HarnessDestinationsArePinned(t *testing.T) {
 	for dest, rel := range map[string]string{
 		"instructions_repo:opencode": "AGENTS.md",
 		"skill_repo:opencode":        ".opencode/skills/a/SKILL.md",
+		"instructions_repo:agy":      "AGENTS.md",
+		"skill_repo:agy":             ".agents/skills/a/SKILL.md",
 	} {
 		u, err := repoFileOf(folder, dest, map[bool]string{true: "a"}[isSkillDest(dest)])
 		require.NoError(t, err, dest)
@@ -425,14 +432,19 @@ func TestCOACH01_HarnessDestinationsArePinned(t *testing.T) {
 	for _, bad := range []string{"../../x", "", "a/b", ".hidden"} {
 		_, err := userFileOf(Env{Home: home}, "skill_user:opencode", bad)
 		require.ErrorIs(t, err, errBadSkillName, bad)
-		_, err = repoFileOf(folder, "skill_repo:opencode", bad)
-		require.ErrorIs(t, err, errBadSkillName, bad)
+		for _, dest := range []string{"skill_repo:opencode", "skill_repo:agy"} {
+			_, err = repoFileOf(folder, dest, bad)
+			require.ErrorIs(t, err, errBadSkillName, "%s %s", dest, bad)
+		}
 	}
 
 	// Below its root no link is followed: neither the file nor a folder.
 	outside := t.TempDir()
 	writeFile(t, filepath.Join(outside, "skills", "a", "SKILL.md"), "X")
 	require.NoError(t, os.Symlink(outside, filepath.Join(folder, ".opencode")))
+	require.NoError(t, os.Symlink(outside, filepath.Join(folder, ".agents")))
+	require.NoError(t, os.MkdirAll(filepath.Join(home, ".gemini"), 0o700))
+	require.NoError(t, os.Symlink(filepath.Join(outside, "skills", "a", "SKILL.md"), filepath.Join(home, ".gemini", "GEMINI.md")))
 	require.NoError(t, os.MkdirAll(config, 0o700))
 	require.NoError(t, os.Symlink(filepath.Join(outside, "skills"), filepath.Join(config, "skills")))
 	require.NoError(t, os.Symlink(filepath.Join(outside, "skills", "a", "SKILL.md"), filepath.Join(config, "AGENTS.md")))

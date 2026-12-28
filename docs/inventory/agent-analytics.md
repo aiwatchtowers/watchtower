@@ -23,6 +23,7 @@
 **Test guards:**
 - `internal/agentlog/claude_test.go::TestParseClaude_StoresNoText`
 - `internal/agentlog/codex_test.go::TestAgentlog01_CodexNoTranscriptText`
+- `internal/harness/agy/analytics_test.go::TestAgentlog01_AgyStoresNoText`
 - `internal/agentlog/claude_tools_test.go::TestParseClaude_ToolPairingOutcomesAndTargets`
 - `internal/agentlog/claude_tools_test.go::TestShellTarget_ContentSafe`
 - `internal/agentlog/claude_tools_test.go::TestParseClaude_RejectDecisionMarksDenied`
@@ -106,6 +107,8 @@ A Codex sub-agent's rollout is also read when, and only when, a rollout Watchtow
 
 **Copilot (amended 2026-12-25, owner approved in ask #3052, board #3035):** a Copilot session's log, `<Copilot home>/session-state/<session id>/events.jsonl`, is read only for a `copilot` `terminal_sessions` row of the workbench, by a conversation id that row has or had: one session's own file at a time, never a walk of the home and never through a symlink below `session-state`. The analytics do not follow the stored path. A log with no row, or with another workbench's or another agent's row, is never opened.
 
+**Antigravity (amended 2026-12-28, owner approved in ask #3277, board #3033):** an agy conversation's transcript, `<agy home>/brain/<conversation id>/.system_generated/logs/transcript_full.jsonl`, is read only for an `agy` `terminal_sessions` row of the workbench, by a conversation id that row has or had: one conversation's own file at a time, never a walk of the home and never through a symlink below `brain`. The analytics do not follow the stored path. A conversation with no row (an ACP chat or a background call of Watchtower), or with another workbench's or another agent's row, is never opened.
+
 **Why locked:** The same directory holds every project the owner ever ran; reading an unrelated one would leak it into this workbench's analytics.
 
 **Test guards:**
@@ -122,6 +125,8 @@ A Codex sub-agent's rollout is also read when, and only when, a rollout Watchtow
 - `internal/harness/copilot/analytics_test.go::TestCopilotImportSkipsForeignSessions`
 - `internal/harness/copilot/analytics_paths_test.go::TestCopilotSessionLogStrictLocate`
 - `internal/harness/copilot/analytics_paths_test.go::TestCopilotSessionLogRecordedHomeStrict` (the search for the home too)
+- `internal/harness/agy/analytics_test.go::TestAgyAnalyticsLogFile`
+- `internal/harness/agy/analytics_test.go::TestAgyAnalyticsSkipsACPConversations`
 
 **Locked since:** 2026-10-15
 
@@ -133,11 +138,14 @@ A Codex sub-agent's rollout is also read when, and only when, a rollout Watchtow
 
 **Copilot (amended 2026-12-25, owner approved in ask #3052, board #3035):** the same holds for the Copilot home: the analytics only read `events.jsonl`. Watchtower's own hook file there is written by the session launch and `integrate user-setup`, not by the analytics (PROJ-27).
 
+**Antigravity (amended 2026-12-28, owner approved in ask #3277, board #3033):** the same holds for agy's home: the analytics only read `transcript_full.jsonl`, and write, move and delete nothing there.
+
 **Why locked:** The transcripts are the agent's own state; modifying them could corrupt a resumable session.
 
 **Test guards:**
 - `internal/agentlog/codex_test.go::TestAgentlog05_CodexReadOnly` (codex: plain and compressed rollouts, every file's mode, mtime and hash under `CODEX_HOME` unchanged, nothing added; extended, not relaxed, to cover sub-agent rollouts too: a parent, a child and a grandchild)
 - `internal/harness/copilot/analytics_test.go::TestAgentlog05_CopilotReadOnly` (every entry of the Copilot home unchanged after a first scan and after one of the grown log, nothing added)
+- `internal/harness/agy/analytics_test.go::TestAgentlog05_AgyReadOnly` (the same for agy's home)
 
 **Locked since:** 2026-10-15
 
@@ -249,3 +257,4 @@ A Codex sub-agent's rollout is also read when, and only when, a rollout Watchtow
 - 2026-12-17 (board #3124, final review): the daily rollup rewrites a stored day and agent of the same workbench whose calls all moved to another day (a replay re-stamping them) as a zero row with a zero signature; the row is kept, never dropped, so AGENTLOG-08 holds as worded. Only days from the workbench's oldest day with a call on are reconciled (an older row may be the only record left), and the zero rows are written only after every other day of the pass was written, so the calls are never missing from History while their new day is unstored. Another workbench's rows are not touched. The signature gains `sig_parser` and `sig_results` (migration 00005, unshipped, edited in place). Guards `TestAgentlog08_*` unchanged; new tests `TestRollupDaily_MovedCallsZeroTheirOldDay`, `TestRollupDaily_MovedDayZeroedOnlyAfterItsNewDay`, `TestRollupDaily_KeepsDaysBeforeTheOldestCall`. Nothing relaxed.
 - 2026-12-21 (board #3436, native session delivery Task 8): Claude parser v6 (`CodexParserVersion` stays 5) — a `user` record with a peer origin (a line another session or the session's own subagent sent) is stored as an `owner_turn` with trigger `notification` plus one notifications insert, not as the owner's turn, so the idle gap it closes is no longer model time (AGENTLOG-06); a queued peer attachment stays an insert only. Files read by an older build are reparsed once and the same key now says `notification` (`TestScan_ReparseTurnsAPeerRecordFromOwnerToNotification`, `TestTimeModel_PeerWakeOfAnIdleSessionIsNotModelTime`). `TestAgentlogPeerPromptIsNotTheOwners` (this task's own test) now expects the two peer user records as notification turns. Every inventory guard runs unchanged. Nothing relaxed.
 - 2026-12-25 (board #3399, OpenCode harness Task A1): AGENTLOG-09 added (OpenCode conversations pulled through `session export`). agentlog.db migration 00008 adds `agent_log_cursors` (written as 00007, renumbered when the branch met Copilot's 00007 `reported_nano_aiu`); `TestOpen_SchemaAndPerms` counts eight migrations, and the three `TestMigration00006_*` tests open their file at version 6, where 00006 is the newest, with every assertion unchanged. AGENTLOG-01..08 and their guards are not edited. Review round 1 (same branch, before the first merge): the cursor is per workbench folder and compared by `revision`, long conversations are stored in slices, and AGENTLOG-09 names the ownership exception. Round 2: guards for the order of sub-agents, one named by a conversation that did not start it, and a conversation in two rows. Nothing relaxed.
+- 2026-12-28 (Antigravity, board #3033, Task A1): guards for agy session transcripts added to AGENTLOG-04 (`TestAgyAnalyticsLogFile`, `TestAgyAnalyticsSkipsACPConversations`) and AGENTLOG-05 (`TestAgentlog05_AgyReadOnly`). The text of both is amended with one Antigravity paragraph each (owner approved in ask #3277), and AGENTLOG-01's list gets `TestAgentlog01_AgyStoresNoText`. No older sentence and no older guard is edited.

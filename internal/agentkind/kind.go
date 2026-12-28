@@ -36,6 +36,9 @@ type Descriptor struct {
 	// HookPlugin: a plugin of ours, loaded into each session, runs the kind's
 	// hooks (harness.Caps.HookPlugin).
 	HookPlugin bool
+	// ReportsToolCalls: the kind's hooks report the start and end of each
+	// tool call (harness.ToolCallReporter), so a Return waits while one is open.
+	ReportsToolCalls bool
 	// NotLaunchable is, while the kind's session launch is not built yet,
 	// why: the kind is known (rows, hooks, feeds) but no start, default
 	// agent or agent flag may pick it (LaunchError). "" = launchable.
@@ -262,6 +265,18 @@ func (k Kind) Unguarded() bool {
 func (k Kind) HookPlugin() bool {
 	d, _ := lookup(string(k))
 	return d.HookPlugin
+}
+
+// ToolCallReporters is the kinds whose hooks report their tool calls
+// (Descriptor.ReportsToolCalls).
+func ToolCallReporters() []Kind {
+	var out []Kind
+	for _, d := range descriptors() {
+		if d.ReportsToolCalls {
+			out = append(out, d.Kind)
+		}
+	}
+	return out
 }
 
 // SQLHookPlugins is the kinds whose hooks a plugin of ours runs, as an SQL

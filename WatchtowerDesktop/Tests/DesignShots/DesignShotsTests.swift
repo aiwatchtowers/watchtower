@@ -320,6 +320,12 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(OnboardingAgentShotFixtures.openCodeShots + HarnessSettingsShotFixtures.openCodeShots)
     }
 
+    /// The scenes of `docs/design/mockups/harness-agy` alone.
+    func testAgyShotsRender() throws {
+        try renderShots(OnboardingAgentShotFixtures.agyShots + HarnessSettingsShotFixtures.agyShots
+            + AgyStartPromptsShotFixtures.shots)
+    }
+
     /// The plan limits without a token spec's mockups (#1885).
     func testPlanLimitsNoTokenShotsRender() throws {
         try renderShots(PlanLimitsNoTokenShotFixtures.shots)

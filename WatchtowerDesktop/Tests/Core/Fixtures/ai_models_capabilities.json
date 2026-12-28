@@ -119,6 +119,37 @@
       }
     },
     {
+      "id": "agy",
+      "display_name": "Antigravity",
+      "kind": "cli",
+      "capabilities": {
+        "tools": "watchtower",
+        "tool_events": true,
+        "text_stream": "token",
+        "usage": "split",
+        "cost_reported": false,
+        "images": true,
+        "pdfs": false,
+        "web_search": false,
+        "read_folder": "folder_tools",
+        "turn_cap": "counted",
+        "interrupt": "in_turn",
+        "warm_session": true,
+        "claude_ai_tools": false,
+        "reserve_peer": "",
+        "quota": true,
+        "connect": "none",
+        "chat_gate": false,
+        "assistant_connectors": false
+      },
+      "subscription": {
+        "agent_name": "Antigravity CLI",
+        "plan": "the Google account or API key set up in Antigravity CLI",
+        "usage": "the Google account or API key set up in Antigravity CLI, and the runs count toward your limits or your bill there, the same as when you use Antigravity CLI yourself",
+        "limit": "Antigravity's"
+      }
+    },
+    {
       "id": "copilot",
       "display_name": "GitHub Copilot",
       "kind": "cli",

@@ -58,6 +58,7 @@ action: nav:projects
 
 - [Sessions](sessions.md)
 - [Codex](codex.md)
+- [Antigravity](antigravity.md)
 - [Workbench](README.md)
 
 For developers: [docs/features/copilot-harness.md](../../../features/copilot-harness.md)

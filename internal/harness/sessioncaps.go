@@ -49,9 +49,11 @@ type SessionCaps struct {
 	// Analytics: the session's transcript is imported into agent analytics
 	// (AGENTLOG-01..07).
 	Analytics bool `json:"analytics"`
-	// LaunchHooks: the whole hook set arrives with the launch (its flags, or
-	// the session's own plugin), the same in every folder, and a hook finds its row (and workbench) through
-	// WATCHTOWER_TERMINAL_SESSION_ID (`--agent <kind>`); otherwise the hooks
+	// LaunchHooks: a hook finds its row (and workbench) through
+	// WATCHTOWER_TERMINAL_SESSION_ID (`--agent <kind>`), and the hook set is the
+	// same in every folder: it arrives with the launch (its flags, or the
+	// session's own plugin), or lies in a file of the folder that names no
+	// workbench (a devpack.FolderInstaller). Otherwise the hooks
 	// are installed into the folder and name the workbench (`--workbench N`).
 	LaunchHooks bool `json:"launch_hooks"`
 	// BackgroundTasks: the agent's Stop and SubagentStop list the background
@@ -84,6 +86,11 @@ type SessionCaps struct {
 	// 2026-12-21-native-session-delivery): RouteMessagingSocket,
 	// RouteAppServer, or "" for an agent that has none.
 	NativeRoute string `json:"native_route"`
+	// StartPrompts: the agent can stop at a prompt of its own before its
+	// first hook (a first-run setup, a folder trust question), so a live
+	// session without a hook in this run may be waiting for the owner. Shown
+	// only; holding lines until the first hook is every agent's rule.
+	StartPrompts bool `json:"start_prompts"`
 }
 
 // The kinds of SessionCaps.NativeRoute. The values are stored in

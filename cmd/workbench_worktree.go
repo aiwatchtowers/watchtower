@@ -197,11 +197,27 @@ func installWorktreeIntegration(ctx context.Context, id int64, folder string, ag
 // launch backstop's reinstall) takes the full registration path.
 func installIntegration(ctx context.Context, id int64, folder string, agent agentkind.Kind, newFolder bool) error {
 	claudeErr, codexErr := installIntegrationParts(ctx, id, folder, agent, newFolder)
-	return errors.Join(claudeErr, codexErr)
+	return errors.Join(claudeErr, codexErr, installWorktreeAgents(ctx, id, folder, agent))
+}
+
+// installWorktreeAgents is installFolderAgents in workbench id's worktree
+// folder.
+func installWorktreeAgents(ctx context.Context, id int64, folder string, agent agentkind.Kind) error {
+	o, err := workbenchSetupOptions(&db.Workbench{ID: id, FolderPath: folder})
+	if err != nil {
+		return err
+	}
+	cfg, err := config.Load(flagConfig)
+	if err != nil {
+		cfg = nil // the CLI is then looked for without a configured path
+	}
+	return installFolderAgents(ctx, o, agent, cfg)
 }
 
 // installIntegrationParts is installIntegration with the Claude install's
-// failure and codex's (skill copy, hook trust) apart.
+// failure and codex's (skill copy, hook trust) apart. The agents with files of
+// their own in the folder are not in it: a spare is prepared with it, and what
+// they change in a tracked file would keep the spare from being ready.
 func installIntegrationParts(ctx context.Context, id int64, folder string, agent agentkind.Kind, newFolder bool) (claudeErr, codexErr error) {
 	o, err := workbenchSetupOptions(&db.Workbench{ID: id, FolderPath: folder})
 	if err != nil {

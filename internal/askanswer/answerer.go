@@ -86,13 +86,15 @@ const SubmitSettle = 500 * time.Millisecond
 // the owner's draft, a pending Return or a line left typed (every phone line
 // of PROJ-16 sets it; an answer's line does not). AllowNative lets the host
 // hand the line to the agent's own channel instead of the prompt (an answer's
-// and a review round's line only; the zero value pastes).
+// and a review round's line only; the zero value pastes). NeverHold leaves the
+// line typed where the host would hold its Return for an open tool call (a goal
+// chat's line).
 type DeliverRequest struct {
 	SessionID                                    int64
 	Run                                          uint64
 	Text                                         string
 	KeepLineBreaks, KeepFormat, HoldIfPromptText bool
-	AllowNative                                  bool
+	AllowNative, NeverHold                       bool
 	Settle                                       time.Duration
 	Check                                        func(ctx context.Context) CheckAnswer
 }
@@ -101,11 +103,18 @@ type DeliverRequest struct {
 // succeeded, CanSubmit = the Return may follow (the hooks reported this run
 // and no permission prompt shows), AnswersDialog = a permission prompt shows,
 // so the owner's own Return during the pause answered it, not the line.
-type CheckAnswer struct{ Fresh, CanSubmit, AnswersDialog bool }
+// ToolOpen = CanSubmit is false only for an open tool call: the host then
+// keeps the pasted line's Return and presses it once no call is open.
+type CheckAnswer struct{ Fresh, CanSubmit, AnswersDialog, ToolOpen bool }
 
 // DeliverResult is the host's answer: Outcome one of the Deliver* values,
-// Reason why the host held it (prompt_has_text).
-type DeliverResult struct{ Outcome, Reason string }
+// Reason why the host held it (prompt_has_text). ReturnHeld, with
+// DeliverTyped: the host presses the line's Return itself when the open tool
+// call ends; the owner presses nothing.
+type DeliverResult struct {
+	Outcome, Reason string
+	ReturnHeld      bool
+}
 
 // LiveRun is one session as session-host's non-attaching list shows it:
 // Run is the launch counter, StartedAt when that launch began (the run start
@@ -239,6 +248,9 @@ type Result struct {
 	Stored    bool
 	Delivery  string
 	SessionID int64
+	// ReturnHeld is DeliverResult's, with DeliveryTyped: as it was when the
+	// line was typed, for the host may still give the Return up.
+	ReturnHeld bool
 }
 
 // answeredAtLayout is owner_asks.answered_at's form.
@@ -298,8 +310,9 @@ func (a *Answerer) Answer(ctx context.Context, r AnswerRequest) (Result, error) 
 	}
 	ask := *r.Ask
 	ask.SessionID = session
-	return Result{Stored: true, SessionID: session.Int64,
-		Delivery: a.deliverAnswer(ctx, &ask, asks.DeliveryLine(r.Ask.ID, r.Ask.Kind, r.Answer))}, nil
+	done := Result{Stored: true, SessionID: session.Int64}
+	done.Delivery = a.deliverAnswer(ctx, &ask, asks.DeliveryLine(r.Ask.ID, r.Ask.Kind, r.Answer), &done.ReturnHeld)
+	return done, nil
 }
 
 // writeMarks upserts the answer's spec review marks (an empty UpdatedAt is
@@ -321,8 +334,9 @@ func writeMarks(tx *sql.Tx, askID int64, marks []db.SpecReviewMark, at string) e
 	return nil
 }
 
-// deliverAnswer types a stored answer's line into its session.
-func (a *Answerer) deliverAnswer(ctx context.Context, ask *db.OwnerAsk, line string) string {
+// deliverAnswer types a stored answer's line into its session; returnHeld is
+// Result.ReturnHeld.
+func (a *Answerer) deliverAnswer(ctx context.Context, ask *db.OwnerAsk, line string, returnHeld *bool) string {
 	// Never typed, held or queued for an automation's ask, whatever session
 	// it names.
 	if ask.AutomationRunID.Valid {
@@ -331,7 +345,7 @@ func (a *Answerer) deliverAnswer(ctx context.Context, ask *db.OwnerAsk, line str
 	if !ask.SessionID.Valid {
 		return DeliveryNoSession
 	}
-	return a.deliver(ctx, heldLine{askID: ask.ID, sessionID: ask.SessionID.Int64, line: line, native: true})
+	return a.deliver(ctx, heldLine{askID: ask.ID, sessionID: ask.SessionID.Int64, line: line, native: true, returnHeld: returnHeld})
 }
 
 // DeliverLine types a line that answers no ask into sessionID, as an
@@ -444,6 +458,9 @@ func (a *Answerer) deliverUnsure(ctx context.Context, line heldLine) (string, bo
 		}
 		return DeliverySubmitted, false
 	case DeliverTyped:
+		if line.returnHeld != nil {
+			*line.returnHeld = res.ReturnHeld
+		}
 		return DeliveryTyped, false
 	case DeliverHeld:
 		// Under AllowNative every hold (native_busy, native_slow, a moved
@@ -486,8 +503,8 @@ func (a *Answerer) unknown(line heldLine) string {
 func (a *Answerer) lineCheck(sessionID int64, live LiveRun) func(ctx context.Context) CheckAnswer {
 	return func(ctx context.Context) CheckAnswer {
 		s, r, fresh := ReadState(ctx, a.d.DB, sessionID, live, a.d.Clock())
-		fresh, canSubmit, dialog := sessionline.Vouch(r, s, fresh)
-		return CheckAnswer{Fresh: fresh, CanSubmit: canSubmit, AnswersDialog: dialog}
+		fresh, canSubmit, dialog, toolOpen := sessionline.Vouch(r, s, fresh)
+		return CheckAnswer{Fresh: fresh, CanSubmit: canSubmit, AnswersDialog: dialog, ToolOpen: toolOpen}
 	}
 }
 
@@ -498,7 +515,7 @@ func (a *Answerer) lineCheck(sessionID int64, live LiveRun) func(ctx context.Con
 // the paste and again after the pause), and the host holds it rather than
 // paste it beside the owner's draft (HoldIfPromptText). Nothing is ever kept
 // for later — a line the session cannot take now returns DeliveryHeld (a
-// failed read, a permission prompt, the owner's draft, an agent that went on
+// failed read, a permission prompt, an open tool call, the owner's draft, an agent that went on
 // or asked since), DeliveryNoSession or DeliveryCannotType and is not
 // queued; the caller tries again itself. An agent that went on during the
 // pause, or a re-check that could not read the state, gets no Return: the
@@ -536,14 +553,14 @@ func (a *Answerer) SubmitLineNow(ctx context.Context, sessionID int64, stoppedSi
 		}
 		return sessionstate.Resolve(r, now), r, true
 	}
-	if s, r, fresh := read(ctx); !fresh || !sameStop(s, r) || sessionstate.MayShowDialog(r, s) {
+	if s, r, fresh := read(ctx); !fresh || !sameStop(s, r) || sessionstate.MayShowDialog(r, s) || sessionstate.ToolOpen(r) {
 		return DeliveryHeld
 	}
 	// lineCheck's gates and the same stop on one read: a Return only when
 	// that read succeeded and confirms both.
 	check := func(ctx context.Context) CheckAnswer {
 		s, r, fresh := read(ctx)
-		fresh, canSubmit, dialog := sessionline.Vouch(r, s, fresh)
+		fresh, canSubmit, dialog, _ := sessionline.Vouch(r, s, fresh)
 		return CheckAnswer{Fresh: fresh, CanSubmit: canSubmit && sameStop(s, r), AnswersDialog: dialog}
 	}
 	res, err := a.d.Sessions.Deliver(ctx, DeliverRequest{

@@ -9,6 +9,7 @@ extension AgentKind {
     package static let claude = AgentKind(registryID: "claude")
     package static let codex = AgentKind(registryID: "codex")
     package static let opencode = AgentKind(registryID: "opencode")
+    package static let agy = AgentKind(registryID: "agy")
     package static let copilot = AgentKind(registryID: "copilot")
 }
 
@@ -16,6 +17,7 @@ extension TerminalSession.Kind {
     package static let claude = TerminalSession.Kind.agent(.claude)
     package static let codex = TerminalSession.Kind.agent(.codex)
     package static let opencode = TerminalSession.Kind.agent(.opencode)
+    package static let agy = TerminalSession.Kind.agent(.agy)
     package static let copilot = TerminalSession.Kind.agent(.copilot)
 }
 
@@ -24,12 +26,14 @@ extension AIProvider {
     package static let codex = AIProvider(registryID: "codex")
     package static let ollama = AIProvider(registryID: "ollama")
     package static let opencode = AIProvider(registryID: "opencode")
+    package static let agy = AIProvider(registryID: "agy")
     package static let copilot = AIProvider(registryID: "copilot")
 }
 
 extension PlanUsageProvider {
     package static let claude = PlanUsageProvider(registryID: "claude")
     package static let codex = PlanUsageProvider(registryID: "codex")
+    package static let agy = PlanUsageProvider(registryID: "agy")
 }
 
 /// What Go's harness registry says of each row, for the tests that compare
@@ -39,11 +43,11 @@ package enum AgentFixtures {
     package static let primaryAgent = "claude"
     package static let primaryProvider = "claude"
     /// The session rows' ids, in the registry's order.
-    package static let sessionKinds: [String] = ["claude", "codex", "opencode", "copilot"]
+    package static let sessionKinds: [String] = ["claude", "codex", "opencode", "agy", "copilot"]
     /// The LLM rows' ids (the chat's providers), in the registry's order.
-    package static let llmProviders: [String] = ["claude", "codex", "ollama", "opencode", "copilot"]
+    package static let llmProviders: [String] = ["claude", "codex", "ollama", "opencode", "agy", "copilot"]
     /// The rows with plan usage, in the registry's order.
-    package static let planUsageProviders: [String] = ["claude", "codex"]
+    package static let planUsageProviders: [String] = ["claude", "codex", "agy"]
     /// Every stored tool name of the connector_call class.
     package static let connectorCallToolNames: Set<String> = ["claude_ai_connector_call"]
     package static let rows: [AgentFixtureRow] = [
@@ -62,7 +66,7 @@ package enum AgentFixtures {
             launchViaCLI: false,
             assistantConnectors: true,
             unguarded: false,
-            sessionCaps: ["analytics": true, "analytics_context": true, "app_session_id": true, "background_tasks": true, "claude_session_files": true, "compressed_transcript": false, "elicitation": true, "idle_signal": true, "launch_hooks": false, "midturn_input": true, "permission_wait": true, "phone_input": true, "registry_probe": true, "subagent_feed": true, "wake": true],
+            sessionCaps: ["analytics": true, "analytics_context": true, "app_session_id": true, "background_tasks": true, "claude_session_files": true, "compressed_transcript": false, "elicitation": true, "idle_signal": true, "launch_hooks": false, "midturn_input": true, "permission_wait": true, "phone_input": true, "registry_probe": true, "start_prompts": false, "subagent_feed": true, "wake": true],
             failureSignal: "hook",
             transcriptLookup: "session_file",
             submit: [0x0D],
@@ -105,7 +109,7 @@ package enum AgentFixtures {
             launchViaCLI: true,
             assistantConnectors: false,
             unguarded: false,
-            sessionCaps: ["analytics": true, "analytics_context": false, "app_session_id": false, "background_tasks": false, "claude_session_files": false, "compressed_transcript": true, "elicitation": false, "idle_signal": false, "launch_hooks": true, "midturn_input": true, "permission_wait": false, "phone_input": true, "registry_probe": true, "subagent_feed": true, "wake": false],
+            sessionCaps: ["analytics": true, "analytics_context": false, "app_session_id": false, "background_tasks": false, "claude_session_files": false, "compressed_transcript": true, "elicitation": false, "idle_signal": false, "launch_hooks": true, "midturn_input": true, "permission_wait": false, "phone_input": true, "registry_probe": true, "start_prompts": false, "subagent_feed": true, "wake": false],
             failureSignal: "pull",
             transcriptLookup: "rollout",
             submit: [0x0D],
@@ -193,7 +197,7 @@ package enum AgentFixtures {
             unguarded: false,
             preparesSession: true,
             hookPlugin: true,
-            sessionCaps: ["analytics": true, "analytics_context": false, "app_session_id": true, "background_tasks": false, "claude_session_files": false, "compressed_transcript": false, "elicitation": false, "idle_signal": false, "launch_hooks": true, "midturn_input": true, "permission_wait": false, "phone_input": true, "registry_probe": false, "subagent_feed": true, "wake": false],
+            sessionCaps: ["analytics": true, "analytics_context": false, "app_session_id": true, "background_tasks": false, "claude_session_files": false, "compressed_transcript": false, "elicitation": false, "idle_signal": false, "launch_hooks": true, "midturn_input": true, "permission_wait": false, "phone_input": true, "registry_probe": false, "start_prompts": false, "subagent_feed": true, "wake": false],
             failureSignal: "hook",
             transcriptLookup: "none",
             submit: [0x0D],
@@ -222,6 +226,51 @@ package enum AgentFixtures {
             planNotify: false
         ),
         AgentFixtureRow(
+            id: "agy",
+            label: "agy",
+            displayName: "Antigravity",
+            productName: "Antigravity CLI",
+            tag: "Antigravity",
+            tint: "gray",
+            icon: "arrow.up.circle",
+            docsURL: "https://antigravity.google/docs/cli/reference",
+            wireAgent: "agy",
+            session: true,
+            llm: true,
+            launchViaCLI: true,
+            assistantConnectors: false,
+            unguarded: true,
+            preparesSession: true,
+            reportsToolCalls: true,
+            sessionCaps: ["analytics": true, "analytics_context": false, "app_session_id": false, "background_tasks": false, "claude_session_files": false, "compressed_transcript": false, "elicitation": false, "idle_signal": false, "launch_hooks": true, "midturn_input": false, "permission_wait": false, "phone_input": true, "registry_probe": false, "start_prompts": true, "subagent_feed": true, "wake": false],
+            failureSignal: "hook",
+            transcriptLookup: "stored_path",
+            submit: [0x0D],
+            newline: [0x0A],
+            pasteSettleMS: 150,
+            submitSettleMS: 500,
+            exactDraft: true,
+            launchBinary: nil,
+            notFoundMessage: "Antigravity CLI is not installed. Install it with `curl -fsSL https://antigravity.google/cli/install.sh | bash`, then run `agy login`.",
+            notFoundReason: "agent_not_found",
+            permissionPrompt: "Antigravity is waiting for your answer in its terminal.",
+            installNative: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+            loginArgv: ["agy", "login"],
+            loginHelpArgv: ["agy", "login", "--help"],
+            loginNote: "",
+            pathKey: "agents.agy.path",
+            legacyPathKey: "",
+            nativeRoots: [".local/bin/"],
+            updateKinds: ["native"],
+            hasPlanUsage: true,
+            planTitle: "Antigravity",
+            planLayout: "grouped",
+            planStorage: "legacy",
+            planDefaultBucket: nil,
+            planSurfaceBreakdown: false,
+            planNotify: false
+        ),
+        AgentFixtureRow(
             id: "copilot",
             label: "copilot-cli",
             displayName: "Copilot",
@@ -236,7 +285,7 @@ package enum AgentFixtures {
             launchViaCLI: true,
             assistantConnectors: false,
             unguarded: false,
-            sessionCaps: ["analytics": true, "analytics_context": false, "app_session_id": true, "background_tasks": false, "claude_session_files": false, "compressed_transcript": false, "elicitation": false, "idle_signal": false, "launch_hooks": true, "midturn_input": false, "permission_wait": false, "phone_input": true, "registry_probe": false, "subagent_feed": false, "wake": false],
+            sessionCaps: ["analytics": true, "analytics_context": false, "app_session_id": true, "background_tasks": false, "claude_session_files": false, "compressed_transcript": false, "elicitation": false, "idle_signal": false, "launch_hooks": true, "midturn_input": false, "permission_wait": false, "phone_input": true, "registry_probe": false, "start_prompts": false, "subagent_feed": false, "wake": false],
             failureSignal: "none",
             transcriptLookup: "session_state",
             submit: [0x0D],
@@ -289,6 +338,7 @@ package struct AgentFixtureRow: Sendable {
     package let unguarded: Bool
     package var preparesSession = false
     package var hookPlugin = false
+    package var reportsToolCalls = false
     /// The session capability row's boolean caps by their JSON key.
     package let sessionCaps: [String: Bool]
     package let failureSignal: String

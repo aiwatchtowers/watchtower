@@ -159,6 +159,38 @@ final class SessionAgentTests: XCTestCase {
                        "a relative home is ignored")
     }
 
+    /// A "stored_path" lookup reads the stored path alone, needs no home, and
+    /// takes a file it could not look at as there.
+    func testStoredPathLookup() throws {
+        let agy = AgentKind.agy.session
+        let lookups = AgentTranscriptLookups(
+            sessionFile: { _ in XCTFail("not its lookup"); return true },
+            rollout: { _, _, _ in XCTFail("not its lookup"); return true },
+            sessionState: { _, _, _ in XCTFail("not its lookup"); return true }
+        )
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("wt stored \(UUID().uuidString)")
+        let closed = folder.appendingPathComponent("closed")
+        try FileManager.default.createDirectory(at: closed, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: closed.path)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let file = folder.appendingPathComponent("t.jsonl")
+        try Data("{}".utf8).write(to: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: closed.path)
+
+        func exists(_ path: String?) throws -> Bool { try agy.transcriptExists(id: id, storedPath: path, home: nil, in: lookups) }
+        XCTAssertTrue(try exists(file.path))
+        XCTAssertTrue(try exists(closed.appendingPathComponent("t.jsonl").path), "it could not be looked at")
+        XCTAssertFalse(try exists(folder.appendingPathComponent("gone.jsonl").path))
+        XCTAssertFalse(try exists(file.appendingPathComponent("t.jsonl").path), "below a file nothing is there")
+        XCTAssertFalse(try exists(nil))
+        XCTAssertFalse(try exists(""))
+        XCTAssertTrue(agy.looksUpTranscripts)
+        XCTAssertNil(agy.transcriptHome(environment: ["HOME": "/x"]))
+        for kind in AgentKind.allCases { XCTAssertEqual(kind.session.looksUpStoredPathAlone, kind == .agy, kind.rawValue) }
+    }
+
     // MARK: - A covered session's first prompt (Go `TestLaunch_CoveredPromptWaits`)
 
     /// What one `HeldPromptLaunch.prepare` did, in order.

@@ -87,6 +87,8 @@ final class WorkchatModel {
     @ObservationIgnored private var sentAttachments: [UUID: [ChatAttachment]] = [:]
     /// The paste payloads of a line on its way, to bring back with its tokenized draft.
     @ObservationIgnored private var sentPastes: [UUID: [Int: PastePayload]] = [:]
+    /// What each line read as not sent put back into the field (`takeBackRestored`).
+    @ObservationIgnored private var restoredLines: [UUID: Restored] = [:]
     /// Paste numbers given out whose token the draft has not shown yet (the
     /// field inserts it after `paste` returns): not pruned until it has, and
     /// Send waits for them; a token the field could not insert is let go
@@ -105,6 +107,8 @@ final class WorkchatModel {
     var holdsUntilIdle: Bool { agent.map { !caps($0).takesLineWhileWorking } ?? true }
     /// Watchtower lost the session's events: a permission prompt may be up unseen.
     var eventsLost: Bool { lineDelivery.eventsLost(sessionID) }
+    /// A tool call of the agent is open, or may be: a Return could answer its prompt.
+    var toolOpen: Bool { lineDelivery.toolCallOpen(sessionID) }
     /// The session capability rows (`AgentSessionCaps.of`; tests swap them).
     @ObservationIgnored private let caps: (AgentKind) -> AgentSessionCaps
     /// The session's terminal prompt line as its screen shows it (`TerminalCenter.promptPreview`):
@@ -185,6 +189,7 @@ final class WorkchatModel {
         pastes = [:]
         pendingPastes = []
         lastPasteNumber = 0
+        restoredLines = [:] // the field is the new line's
         let sent = attachments
         attachments = []
         await deliver(text, typed: typed, paths: chipPaths + imagePaths.map(\.1), attachments: sent,
@@ -442,18 +447,47 @@ final class WorkchatModel {
         togetherAttempts[id] = nil
         gateHolds[id] = nil
         restore(id, typed: line.typedText)
+        restoredLines[id] = nil // dropped for good: it cannot go any more
+    }
+
+    /// What `restore` put back into the field, and all the field held then.
+    private struct Restored {
+        let draft: String
+        let attachments: [ChatAttachment]
+        let hasText: Bool
+        let hasChips: Bool
+    }
+
+    /// A line that was read as not sent went after all (its run was taken
+    /// over again): what it put back would go twice, so it leaves the field —
+    /// unless the owner changed anything there since.
+    private func takeBackRestored(_ id: UUID) {
+        guard let restored = restoredLines.removeValue(forKey: id),
+              draft == restored.draft, attachments == restored.attachments else { return }
+        if restored.hasText {
+            draft = ""
+            pastes = [:]
+            pendingPastes = []
+            lastPasteNumber = 0
+        }
+        if restored.hasChips { attachments = [] }
     }
 
     /// Puts a line that did not go back: its typed text and paste payloads
     /// only into an empty field, its files only when no chips wait.
     private func restore(_ id: UUID, typed: String) {
-        if draft.isEmpty {
+        let hasText = draft.isEmpty
+        if hasText {
             let restored = sentPastes[id] ?? [:]
             pastes.merge(restored) { _, restored in restored }
             lastPasteNumber = max(lastPasteNumber, restored.keys.max() ?? 0)
             draft = typed
         }
-        if attachments.isEmpty, let chips = sentAttachments[id] { attachments = chips }
+        let chips = attachments.isEmpty ? sentAttachments[id] ?? [] : []
+        if !chips.isEmpty { attachments = chips }
+        if hasText || !chips.isEmpty {
+            restoredLines[id] = Restored(draft: draft, attachments: attachments, hasText: hasText, hasChips: !chips.isEmpty)
+        }
         sentAttachments[id] = nil
         sentPastes[id] = nil
     }
@@ -477,6 +511,8 @@ final class WorkchatModel {
                 continue
             }
             claimed.insert(echo.id)
+            sentAttachments[line.id] = nil
+            sentPastes[line.id] = nil
         }
         guard !claimed.isEmpty else { return }
         claimedEntries.formUnion(claimed)
@@ -609,7 +645,7 @@ final class WorkchatModel {
             let since = (entry.at ?? delivered).timeIntervalSince(delivered)
             // A line sent mid-turn is echoed when the agent reads it.
             return since >= -echoLead && (line.sentWhileBusy || since <= WorkchatOutgoing.echoWindow)
-        case .typed, .copied: return true
+        case .typed, .returnHeld, .copied, .unconfirmed: return true
         case .sending, .queued, .notSent: return false
         }
     }
@@ -633,14 +669,14 @@ final class WorkchatModel {
         case .submitted: .sent
         case .held, .queued: .queued
         case .typed: .typed
+        case .returnHeld: .returnHeld
         case .copied: .copied
         case .noSession: .notSent
-        // A Workchat line always pastes (`LineKey.goesNative`); were one ever unconfirmed, it may have
-        // arrived: never put back for a second send (P25).
-        case .unknown: .sent
+        // It may have arrived: never put back for a second send (P25).
+        case .unknown: .unconfirmed
         }
         outgoing[index].state = state
-        if state == .sent || state == .typed, let attempt = togetherAttempts[id] {
+        if [.sent, .typed, .returnHeld, .unconfirmed].contains(state), let attempt = togetherAttempts[id] {
             outgoing[index].sentTogetherAt = attempt
         }
         if state != .queued, state != .sending { togetherAttempts[id] = nil }
@@ -649,9 +685,13 @@ final class WorkchatModel {
         gateHolds[id] = nil
         if state == .sent, !holdsUntilIdle { outgoing[index].sentWhileBusy = control.isWorking(sessionID) }
         switch state {
-        case .sent, .typed, .copied:
-            sentAttachments[id] = nil
-            sentPastes[id] = nil
+        case .sent, .typed, .returnHeld, .copied, .unconfirmed:
+            // Not final: the line may still come back whole (`restore`).
+            if state != .returnHeld, state != .unconfirmed {
+                sentAttachments[id] = nil
+                sentPastes[id] = nil
+            }
+            takeBackRestored(id)
             outgoing[index].deliveredAt = now()
             // The feed read that holds its echo may have come while it was
             // still on its way; no later read would bring it again.

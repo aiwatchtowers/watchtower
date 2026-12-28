@@ -4,7 +4,7 @@ An ask brings you a review, a manual check or a decision from a workbench agent.
 
 ## Why use it
 
-A question in a terminal is easy to miss and blocks the agent. An ask is filed on the board instead. The agent goes on with what doesn't depend on your answer, and all open asks wait in one list.
+A question in a terminal is easy to miss and blocks the agent. An ask goes on the board instead: the agent continues with what doesn't depend on it, and all open asks wait in one list.
 
 ## How it works
 
@@ -26,22 +26,22 @@ Review links open text in **Files** (the ask closes to its banner, your draft st
 
 ### How the answer reaches the agent
 
-Your answer is saved first. Then one line goes to the agent's own input, not its terminal prompt, for example "Ask #12 answered (review: approved) — read it with get_ask 12 using the watchtower-workbench skill." If the agent is still working, Claude Code queues the line for its next turn.
+Your answer is saved first. Then one line goes to the agent's own input, not its terminal prompt, for example "Ask #12 answered (review: approved) — read it with get_ask 12 using the watchtower-workbench skill." If the agent works, Claude Code queues the line for its next turn.
 
 Watchtower does not talk over you:
 
-- If a permission prompt is waiting, nothing is typed into it. The line **Answer saved — it goes to Claude once the permission prompt is resolved** shows, and the answer follows afterwards. **Dismiss** cancels the sending and gives the answer to the agent in the session's next brief.
-- A session without that input gets the line typed. If unsent text is there, it is not sent: **Answer typed into the terminal — press Return to send**.
-- If the session is not running, nothing is typed: the agent reads the answer when it starts again.
+- If a permission prompt is waiting, nothing is typed into it. The line **Answer saved — it goes to Claude once the permission prompt is resolved** shows. **Dismiss** cancels the sending and gives the answer to the agent in the session's next brief.
+- A session without that input gets the line typed, but not sent if unsent text is there: **Answer typed into the terminal — press Return to send**. While a tool permission may be open, it waits: **Answer typed into the terminal — it goes by itself when the tool ends**. Don't press Return yet: that answers it. Line still there afterwards? Look, then press Return.
+- If the session is not running, the agent reads the answer when it starts again.
 - If the agent withdrew the ask or replaced it with a newer round while you answered, nothing is sent and your draft is kept (**Discard draft** drops it).
 
 ### Asks from an automation
 
-A workbench automation can ask you something too: a yes/no check or a question. It joins **Waiting for you** labelled "⚙ <automation> · run #N" where an agent's ask names its session, and you answer it the same way. Your answer goes back to the automation, never into a terminal: **Answer saved — the automation goes on with it**. Answered ones are under "⚙ Automations · ▸ N closed".
+A workbench automation can ask you too: a yes/no check or a question. It joins **Waiting for you** labelled "⚙ <automation> · run #N" where an agent's ask names its session. Your answer goes back to the automation, never into a terminal: **Answer saved — the automation goes on with it**. Answered ones are under "⚙ Automations · ▸ N closed".
 
 ### The ask guard
 
-A question an agent writes as plain text in the terminal is sent back to it to file as an ask, so it lands in **Waiting for you**. How the guard works and how to change it: [The ask guard](ask-guard.md).
+A question the agent writes as plain text in the terminal is sent back to be filed as an ask in **Waiting for you**. See [The ask guard](ask-guard.md).
 
 ## Using it
 
@@ -94,9 +94,9 @@ replaces: [asks-not-clear]
 changed: The entry moved from under the whole ask to each question and step, each with its own chat.
 -->
 
-Each question of an ask, open or closed, ends with **Not clear?**, and each step of a check has a small **?** on its row. Click one and the drawer becomes a chat about that item: a short card of the question and its options (or the step and its hint) stays on top, and the first message explains it in plain words. **Back to question** (**Back to check** for a step; or Esc, unless the composer holds text) brings back your picks and notes, scrolled where you left them.
+Each question of an ask, open or closed, ends with **Not clear?**, and each step of a check has a small **?** on its row. Click one and the drawer becomes a chat about that item, with the question and options (or step and hint) pinned on top; its first message explains it in plain words. **Back to question** (**Back to check** for a step; or Esc, unless the composer holds text) brings back your picks and notes, scrolled where you left them.
 
-The assistant reads the whole ask and, except on Ollama, the workbench folder; it never answers for you. Codex, OpenCode and GitHub Copilot get no write tools or Quick Connections here.
+The assistant reads the whole ask and, except on Ollama, the workbench folder; it never answers for you. Codex, OpenCode, Antigravity and GitHub Copilot get no write tools or Quick Connections here.
 
 Each item keeps its own chat. It runs on your provider's strong model, only when you click, on the Mac only.
 
@@ -141,7 +141,7 @@ Watchtower notifies you when an agent files an ask (**Agent asks: <title>**). Se
 
 ## When it's empty or wrong
 
-- **The drawer did not open.** There was no room, you were typing in the pane it would cover, or another session's drawer is already open; use **Open** on the banner. Or you closed it with **Later**; it stays closed until the next Full ask.
+- **The drawer did not open.** No room, you were typing in the pane it would cover, or another session's drawer is open: use **Open** on the banner. After **Later** it stays closed until the next Full ask.
 - **The answer did not reach the agent.** Follow the highlighted line over the terminal. If the ask shows **May not have reached the session. The answer is saved.**, it is not sent again: the agent reads it in its next brief.
 - **Withdrawn or Replaced.** The agent withdrew the ask or filed a newer round. It moves to **▸ N closed**.
 - **No Not clear?** Review asks have none; it sits under each question and, as **?**, on each check step.

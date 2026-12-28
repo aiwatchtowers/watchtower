@@ -1212,6 +1212,12 @@ func outsideRoot(realRoot, target string) bool {
 // so a symlinked settings or exclude file keeps pointing at its target
 // instead of being replaced by a plain file.
 func AtomicWriteFile(path string, data []byte, mode os.FileMode) error {
+	return AtomicWriteFileIf(path, data, mode, func() error { return nil })
+}
+
+// AtomicWriteFileIf is AtomicWriteFile that asks ok right before the rename:
+// its error is returned as it is and path stays untouched.
+func AtomicWriteFileIf(path string, data []byte, mode os.FileMode, ok func() error) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("creating %s: %w", dir, err)
@@ -1235,6 +1241,9 @@ func AtomicWriteFile(path string, data []byte, mode os.FileMode) error {
 	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("closing %s: %w", tmp.Name(), err)
+	}
+	if err := ok(); err != nil {
+		return err
 	}
 	if err := os.Rename(tmp.Name(), path); err != nil {
 		return fmt.Errorf("replacing %s: %w", path, err)
@@ -1300,22 +1309,31 @@ func EnsureGitExclude(ctx context.Context, dir string, lines []string) ([]string
 // Lines outside the block are the owner's and are never touched. Like
 // EnsureGitExclude, a write runs under the exclude lock, waited for with ctx.
 func RemoveGitExclude(ctx context.Context, dir string, lines []string) error {
+	_, err := removeGitExclude(ctx, dir, func() []string { return lines })
+	return err
+}
+
+// removeGitExclude is RemoveGitExclude with the lines asked for at each read
+// of the file, so once more under the lock.
+func removeGitExclude(ctx context.Context, dir string, lines func() []string) (removed []string, err error) {
 	loc, ok, err := locateGitExclude(dir)
 	if err != nil || !ok {
-		return err
+		return nil, err
 	}
-	drop := make(map[string]bool, len(lines))
-	for _, l := range lines {
-		drop[loc.anchor(l)] = true
-	}
-	return editGitExclude(ctx, loc, func(doc *excludeDoc) bool {
-		kept := slices.DeleteFunc(slices.Clone(doc.block), func(p string) bool { return drop[trimCR(p)] })
-		if len(kept) == len(doc.block) {
-			return false
+	err = editGitExclude(ctx, loc, func(doc *excludeDoc) bool {
+		removed = nil // the edit runs again under the lock
+		drop := map[string]bool{}
+		for _, l := range lines() {
+			p := loc.anchor(l)
+			if slices.ContainsFunc(doc.block, func(b string) bool { return trimCR(b) == p }) {
+				drop[p] = true
+				removed = append(removed, l)
+			}
 		}
-		doc.block = kept
-		return true
+		doc.block = slices.DeleteFunc(slices.Clone(doc.block), func(p string) bool { return drop[trimCR(p)] })
+		return len(removed) > 0
 	})
+	return removed, err
 }
 
 // editGitExclude applies edit, which reports whether it changed the doc, to
@@ -1332,6 +1350,7 @@ func editGitExclude(ctx context.Context, loc excludeLoc, edit func(*excludeDoc) 
 	if !edit(&doc) {
 		return nil
 	}
+	excludeStep(excludeStepLock)
 	unlock, err := gitdir.LockExclude(ctx, loc.common)
 	if err != nil {
 		return err
@@ -1343,6 +1362,7 @@ func editGitExclude(ctx context.Context, loc excludeLoc, edit func(*excludeDoc) 
 	if !edit(&doc) {
 		return nil
 	}
+	excludeStep(excludeStepWrite)
 	return writeExclude(loc.file, doc)
 }
 

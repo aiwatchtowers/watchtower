@@ -8,6 +8,7 @@ A highlighted line over the terminal after you answered an ask:
 
 - "Answer saved — it goes to Claude once the permission prompt is resolved" (the agent's name varies), later "Still waiting for the permission prompt — Dismiss to send the answer through the session's brief instead".
 - "Answer typed into the terminal — press Return to send".
+- "Answer typed into the terminal — it goes by itself when the tool ends": nothing to do, Return now would answer the agent's permission prompt. If the line is still in the prompt after the tool ends, look at the terminal and press Return.
 - "Answer copied — paste it into the terminal and press Return".
 - "Answer saved — it goes to the session's brief when it starts".
 - "The agent withdrew this ask — your draft is kept".
@@ -31,7 +32,7 @@ A session that was running when Watchtower updated keeps the old ask tools, whic
 4. **Session not running:** press **Resume** or **Restart**. The agent reads the answer when it starts.
 5. **Green dot only, or an orange install icon:** open the **…** menu in the workbench's title row and choose **Repair install**; it only adds what is missing. **Re-run Setup** brings an older folder fully up to date.
 6. **Working that never changes:** you may have interrupted the agent with Esc or Ctrl+C. That reports nothing, so send a prompt.
-7. **"Claude Code was not found …" "Codex was not found …", "OpenCode 2 is needed …" or "GitHub Copilot CLI was not found …":** see [The Claude or Codex tool is not found or not signed in](ai-tool-not-found-or-not-signed-in.md).
+7. **"Claude Code was not found …" "Codex was not found …", "OpenCode 2 is needed …", "Antigravity CLI was not found …" or "GitHub Copilot CLI was not found …":** see [The Claude or Codex tool is not found or not signed in](ai-tool-not-found-or-not-signed-in.md).
 8. A Codex session with no state: **Repair install**, then start a new session.
 9. **"verdict: required for a review":** press **Restart** on the session, or in Claude Code type `/mcp` to reconnect. Your answer is kept, and the agent reads it then.
 

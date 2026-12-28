@@ -317,18 +317,22 @@ package struct DeliverCheck: Codable, Equatable, Sendable {
 /// Go `DeliverCheckReplyMsg`. `fresh`: the re-read succeeded; `canSubmit`:
 /// the caller's conditions for a Return still hold; `answersDialog`: a
 /// permission dialog is up, so an owner's Return in the pause may have
-/// answered it.
+/// answered it. `toolOpen`: only an open tool call keeps the Return back: the
+/// host holds it and presses it once no call is open (a host before the field
+/// leaves the line typed).
 package struct DeliverCheckReply: Codable, Equatable, Sendable {
     package var id: String
     package let fresh: Bool
     package let canSubmit: Bool
     package let answersDialog: Bool
+    package let toolOpen: Bool
 
-    package init(id: String = "", fresh: Bool, canSubmit: Bool, answersDialog: Bool = false) {
+    package init(id: String = "", fresh: Bool, canSubmit: Bool, answersDialog: Bool = false, toolOpen: Bool = false) {
         self.id = id
         self.fresh = fresh
         self.canSubmit = canSubmit
         self.answersDialog = answersDialog
+        self.toolOpen = toolOpen
     }
 
     package init(from decoder: any Decoder) throws {
@@ -337,12 +341,23 @@ package struct DeliverCheckReply: Codable, Equatable, Sendable {
         fresh = try container.decode(Bool.self, forKey: .fresh)
         canSubmit = try container.decode(Bool.self, forKey: .canSubmit)
         answersDialog = try container.decodeIfPresent(Bool.self, forKey: .answersDialog) ?? false
+        toolOpen = try container.decodeIfPresent(Bool.self, forKey: .toolOpen) ?? false
+    }
+
+    package func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(fresh, forKey: .fresh)
+        try container.encode(canSubmit, forKey: .canSubmit)
+        try container.encode(answersDialog, forKey: .answersDialog)
+        if toolOpen { try container.encode(true, forKey: .toolOpen) } // omitempty, as Go's
     }
 
     enum CodingKeys: String, CodingKey {
         case id, fresh
         case canSubmit = "can_submit"
         case answersDialog = "answers_dialog"
+        case toolOpen = "tool_open"
     }
 }
 
@@ -351,11 +366,36 @@ package struct DeliveredMessage: Codable, Equatable, Sendable {
     package let id: String
     package let outcome: String
     package let reason: String?
+    /// With `typed`: the host keeps the line's Return and presses it itself
+    /// once the open tool call ends. false from a host before it.
+    package let returnHeld: Bool
 
-    package init(id: String, outcome: String, reason: String? = nil) {
+    package init(id: String, outcome: String, reason: String? = nil, returnHeld: Bool = false) {
         self.id = id
         self.outcome = outcome
         self.reason = reason
+        self.returnHeld = returnHeld
+    }
+
+    package init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        outcome = try container.decode(String.self, forKey: .outcome)
+        reason = try container.decodeIfPresent(String.self, forKey: .reason)
+        returnHeld = try container.decodeIfPresent(Bool.self, forKey: .returnHeld) ?? false
+    }
+
+    package func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(outcome, forKey: .outcome)
+        try container.encodeIfPresent(reason, forKey: .reason)
+        if returnHeld { try container.encode(true, forKey: .returnHeld) } // omitempty, as Go's
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, outcome, reason
+        case returnHeld = "return_held"
     }
 }
 
@@ -365,6 +405,9 @@ package enum DeliverOutcome: Equatable, Sendable {
     case submitted
     /// Pasted and left in the prompt without its Return.
     case typed
+    /// As `typed`, but the host keeps the Return for an open tool call: it
+    /// presses it, or gives it up, and says which in one more delivery event.
+    case returnHeld
     /// Nothing written, for the host's reason (`prompt_has_text`).
     case held(String)
     /// No running session of that row, run and launch.
@@ -386,7 +429,7 @@ package enum DeliverOutcome: Equatable, Sendable {
     package init(_ message: DeliveredMessage) {
         switch message.outcome {
         case "submitted": self = .submitted
-        case "typed": self = .typed
+        case "typed": self = message.returnHeld ? .returnHeld : .typed
         case "held": self = .held(message.reason ?? "")
         case "no_paste_mode": self = .noPasteMode
         case "unknown": self = .unknown
@@ -412,11 +455,16 @@ package struct SessionHostDeliveryEvent: Codable, Equatable, Sendable {
     package let besideText: Bool
     /// With `leftTyped`: the delivery's request id (the requester's own, so
     /// the app tells its own line from another client's by it). nil from a
-    /// host before it.
+    /// host before it. With `submitted`: only for a line first told left
+    /// typed, whose Return an open tool call held; nil for any other.
     package let id: String?
     /// With `leftTyped`: whether the line left typed ends in `\`. nil from a
     /// host before it: unknown, read as possible.
     package let endsInBackslash: Bool? // swiftlint:disable:this discouraged_optional_boolean
+    /// With `leftTyped`: the host holds the line's Return for an open tool
+    /// call. One more event names the line: `submitted`, or `leftTyped`
+    /// without this, the Return given up; none when the run ends first.
+    package let returnHeld: Bool
 
     package init(
         row: Int64,
@@ -424,8 +472,10 @@ package struct SessionHostDeliveryEvent: Codable, Equatable, Sendable {
         kind: Kind,
         besideText: Bool = false,
         id: String? = nil,
-        endsInBackslash: Bool? = nil // swiftlint:disable:this discouraged_optional_boolean
+        endsInBackslash: Bool? = nil, // swiftlint:disable:this discouraged_optional_boolean
+        returnHeld: Bool = false
     ) {
+        self.returnHeld = returnHeld
         self.row = row
         self.run = run
         self.kind = kind
@@ -442,10 +492,12 @@ package struct SessionHostDeliveryEvent: Codable, Equatable, Sendable {
         besideText = try container.decodeIfPresent(Bool.self, forKey: .besideText) ?? false
         id = try container.decodeIfPresent(String.self, forKey: .id)
         endsInBackslash = try container.decodeIfPresent(Bool.self, forKey: .endsInBackslash)
+        returnHeld = try container.decodeIfPresent(Bool.self, forKey: .returnHeld) ?? false
     }
 
     enum CodingKeys: String, CodingKey {
         case row, run, kind, id
+        case returnHeld = "return_held"
         case besideText = "beside_text"
         case endsInBackslash = "ends_in_backslash"
     }
