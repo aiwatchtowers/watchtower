@@ -2604,6 +2604,12 @@
       ]
     },
     {
+      "action_kind": "mac_load_request",
+      "slice_kinds": [
+        "mac_load"
+      ]
+    },
+    {
       "action_kind": "tune_start",
       "slice_kinds": [
         "tune_feed"

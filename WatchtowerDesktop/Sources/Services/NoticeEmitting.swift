@@ -77,13 +77,13 @@ extension NotificationKind {
         case .meetingReminder, .meetingStillRecording, .meetingCallAudioSilent, .meetingTranscript,
              .meetingVoicesToLabel:
             "tab:calendar"
-        case .automationRun, .automationDisabled:
+        case .automationRun, .automationDisabled, .automationNotPushed:
             "tab:automations"
         case .briefingReady, .briefingDecision, .agentTargetDone, .agentTaskNeedsYou, .agentActionApproval,
              .accountPlanLimit, .accountPurge:
             "tab:inbox"
         case .agentAsk, .agentPermission, .agentSessionStopped, .agentSessionFailed, .agentChatAnswer,
-             .targetsExtract, .accountUpdate, .accountPhoneTyping, .accountBoardConfig:
+             .targetsExtract, .accountUpdate, .accountPhoneTyping, .accountBoardConfig, .accountLocalSent:
             "tab:home"
         }
     }

@@ -1,0 +1,176 @@
+agy 1.5.30
+=== acp
+Usage: agy acp [flags]
+
+Start the Agent Client Protocol (ACP) stdio server
+
+Flags:
+  --add-dir                         Add a directory to the workspace (repeatable) (default [])
+  --agent                           Agent for the ACP session
+  --app-data-dir                    Path where application data is stored (default antigravity-cli)
+  --app_data_dir                    Path where application data is stored (default antigravity-cli)
+  --cli_dir_name                    Subdirectory under app_data_dir for CLI settings and logs
+  --cli_log_file                    Override ACP log file path
+  --cloud_code_endpoint             CCPA API URL (default https://daily-cloudcode-pa.googleapis.com)
+  --dangerously-skip-permissions    Auto-approve all tool permission requests
+  --disable-telemetry               If true, disable telemetry
+  --disable_telemetry               If true, disable telemetry
+  --gemini-dir                      Path where Gemini files are stored (default .gemini)
+  --gemini_dir                      Path where Gemini files are stored (default .gemini)
+  -h                                Show help
+  --help                            Show help
+  --ide-mcp-port                    Port for host IDE tools MCP server (requires 'nc' in $PATH) (default 0)
+  --ide_mcp_port                    Port for host IDE tools MCP server (requires 'nc' in $PATH) (default 0)
+  --include-default-customizations  Include default customizations (default true)
+  --is_google3_workspace            Whether running in Google environment
+  --is_google_internal              Deprecated: use is_google3_workspace
+  --log-file                        Override ACP log file path
+  --login                           Log in with Google interactively, then exit (ACP terminal auth)
+  --override_user_agent_name        Override user agent name for HTTP requests
+  --process-per-session             Serve each session from an isolated worker process
+  --sandbox                         Run in a sandbox with terminal restrictions enabled
+  --stdio                           Use stdio JSON-RPC transport (default)
+  --use_stubby_auth                 Use LOAS auth
+  --worker                          Serve a single session for an ACP front process (internal)
+
+=== agent
+Usage: agy agent [flags]
+
+List available agents
+
+Flags:
+  -h      Show help
+  --help  Show help
+
+=== agents
+Usage: agy agent [flags]
+
+List available agents
+
+Flags:
+  -h      Show help
+  --help  Show help
+
+=== changelog
+Usage: agy changelog [flags]
+
+Show changelog and release notes
+
+Flags:
+  -h      Show help
+  --help  Show help
+
+=== conversations
+Usage: agy conversations <subcommand> [flags] [args]
+
+Available subcommands:
+  list     List saved conversations and disk usage
+  clean    Delete old or specific saved conversations
+  compact  Shrink idle conversations, keeping the originals as backups
+
+Run "agy conversations <subcommand> --help" for flags and examples.
+
+=== install
+Usage: agy install [flags]
+
+Configure environment paths and shell settings
+
+Flags:
+  --dir           Custom directory target to configure PATH for
+  -h              Show help
+  --help          Show help
+  --skip-aliases  Bypasses shell profile alias purging
+  --skip-path     Bypasses shell profile PATH appending
+
+=== login
+Usage: agy login [flags]
+
+Sign in to your account
+
+Flags:
+  -h            Show help
+  --help        Show help
+  --no-browser  Print the sign-in URL and paste the authorization code instead of opening a browser
+  --status      Check current authentication status and exit (0 if signed in, 1 otherwise)
+
+=== logout
+Usage: agy logout [flags]
+
+Sign out and clear saved credentials
+
+Flags:
+  -h      Show help
+  --help  Show help
+
+=== mcp
+Usage: agy mcp <subcommand> [flags] [args]
+
+Available subcommands:
+  add      Add or update an MCP server configuration
+  remove   Remove an MCP server configuration
+  list     List all configured MCP servers
+  enable   Enable an MCP server
+  disable  Disable an MCP server
+
+Run "agy mcp <subcommand> --help" for flags, argument rules, and examples.
+
+=== mic-serve
+Usage: agy mic-serve [flags]
+
+Serve this machine's microphone to a CLI on another host
+
+Flags:
+  --addr  Address to listen on; keep it on loopback (default 127.0.0.1:4713)
+  -h      Show help
+  --help  Show help
+
+=== models
+Usage: agy models [flags]
+
+List available models
+
+Flags:
+  -h      Show help
+  --help  Show help
+
+=== plugin
+Usage: agy plugin <command> [arguments]
+
+Commands:
+  list [--json]          List installed plugins
+  import [source]        Import plugins from gemini or claude
+  install <target>       Install a plugin (supports plugin[@marketplace])
+  uninstall <name>       Uninstall a plugin
+  enable <name>          Enable a plugin
+  disable <name>         Disable a plugin
+  validate [target] [--strict] [--json]
+                         Check a plugin's manifest and files: a directory,
+                         a .zip, a URL, or the plugins of a marketplace.json
+                         (see validate --help)
+  link <mp> <target>     Generate link to a marketplace
+  help                   Show this help
+
+=== remote-control
+Usage: agy remote-control <subcommand>
+
+Available subcommands:
+  start    Register and start the remote-control daemon
+  status   Show the daemon's status
+  stop     Stop the daemon and unregister it
+
+Run "agy remote-control <subcommand> --help" for flags.
+
+=== update
+Usage of update:
+
+=== usage
+Usage: agy usage [flags]
+
+Show account quota usage
+
+Flags:
+  -h               Show help
+  --help           Show help
+  --json           Shorthand for --output-format json
+  --output-format  Output format (text, json, stream-json)
+

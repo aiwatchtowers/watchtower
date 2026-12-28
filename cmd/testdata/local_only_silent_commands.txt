@@ -15,6 +15,9 @@ ai background allow
 ai background pause
 ai background status
 ai connect-guard
+ai local models
+ai local pull
+ai local sent
 ai local set
 ai local status
 ai local test
@@ -194,6 +197,7 @@ instructions set
 instructions show
 instructions suggestion add
 instructions suggestion dismiss
+integrate agy
 integrate claude-code
 integrate codex
 integrate remove

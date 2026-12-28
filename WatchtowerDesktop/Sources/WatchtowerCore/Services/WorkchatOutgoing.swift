@@ -11,12 +11,19 @@ package struct WorkchatOutgoing: Identifiable, Equatable, Sendable {
         case queued
         /// Pasted without Return: the owner presses it in the terminal.
         case typed
+        /// Pasted; the session host presses Return once the agent's open
+        /// tool call ends.
+        case returnHeld
         /// On the clipboard: the terminal took no pasted text.
         case copied
         /// Submitted: waits for its echo in the feed.
         case sent
         /// The session ended before it went: the text is back in the field.
         case notSent
+        /// The session ended and nobody here saw whether its Return went, or
+        /// the owner pressed his own while the host held the line's:
+        /// it may have been sent, so the text is not put back.
+        case unconfirmed
     }
 
     /// Why a queued line waits: the reason its check held it
@@ -87,23 +94,30 @@ package struct WorkchatOutgoing: Identifiable, Equatable, Sendable {
     /// (`WorkchatModel.holdsUntilIdle`), otherwise only for a prompt, the
     /// owner's typing or the settle after the previous line. A queued line's
     /// `holdReason` says why it waits (its actions go on a row of their own).
-    /// `eventsLost`: a typed line's agent is not heard any more (`lookFirst`).
+    /// `eventsLost`, `toolOpen`: why a typed line says to look first (`lookFirst(eventsLost:toolOpen:)`).
     package static func caption(
         state: State,
         working: Bool,
         holdsUntilIdle: Bool,
         sentWhileBusy: Bool = false,
         holdReason: HoldReason? = nil,
-        eventsLost: Bool = false
+        eventsLost: Bool = false,
+        toolOpen: Bool = false
     ) -> String? {
         switch state {
-        case .typed where eventsLost: "Typed into the terminal, not sent. \(lookFirst) ·"
         case .queued where holdReason != nil: holdCaption(holdReason, working: working, holdsUntilIdle: holdsUntilIdle)
         case .sending: "Sending…"
         case .queued: holdsUntilIdle ? "Queued · sends when the agent stops ·" : "Queued · sends in a moment ·"
-        case .typed: "Typed into the terminal, not sent: press Return there ·"
+        case .typed:
+            if let look = lookFirst(eventsLost: eventsLost, toolOpen: toolOpen) {
+                "Typed into the terminal, not sent. \(look) ·"
+            } else {
+                "Typed into the terminal, not sent: press Return there ·"
+            }
+        case .returnHeld: "Typed into the terminal, \(goesByItself)"
         case .copied: "Copied to the clipboard: the terminal does not accept pasted text ·"
         case .notSent: "Not sent: the session ended"
+        case .unconfirmed: "Not confirmed: it may have been sent. Look at the terminal"
         case .sent: sentWhileBusy && working ? "Queued · the agent reads it at its next step" : nil
         }
     }
@@ -113,6 +127,22 @@ package struct WorkchatOutgoing: Identifiable, Equatable, Sendable {
     /// can see. The asks drawer and the terminal's bar say it too.
     package static let lookFirst =
         "Watchtower lost this agent's events, so a permission prompt may be open: look at the terminal before you press Return"
+
+    /// The same while the agent's tool call is open, or not known to have ended
+    /// (`SessionAgentStatus.toolCallOpen`): it may wait at a prompt that a
+    /// Return would answer.
+    package static let lookFirstToolOpen =
+        "A tool call may still be open, with a permission prompt waiting: look at the terminal before you press Return"
+
+    /// What a line left typed says in place of "press Return"; nil = nothing
+    /// is known to wait for one.
+    package static func lookFirst(eventsLost: Bool, toolOpen: Bool) -> String? {
+        eventsLost ? lookFirst : toolOpen ? lookFirstToolOpen : nil
+    }
+
+    /// A line whose Return the session host holds for an open tool call: the
+    /// asks drawer, the terminal's bar and the review say it too.
+    package static let goesByItself = "it goes by itself when the tool ends"
 
     /// A held line's actions (spec §6.3): Send together for one held for the
     /// prompt's text, Cancel for any queued line.

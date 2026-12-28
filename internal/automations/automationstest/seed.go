@@ -68,7 +68,7 @@ func SeedAutomation(t *testing.T, d *db.DB, recipeText string, opts SeedOptions)
 		t.Fatalf("SeedAutomation: %s does not parse: %s", opts.Slug, a.ParseError)
 	}
 	if !opts.Unconfirmed {
-		if err := d.ConfirmAutomation(a.ID, a.ApprovalHash, opts.Now); err != nil {
+		if err := d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, db.NoPushBase, opts.Now); err != nil {
 			t.Fatalf("SeedAutomation: confirming %s: %v", opts.Slug, err)
 		}
 	}

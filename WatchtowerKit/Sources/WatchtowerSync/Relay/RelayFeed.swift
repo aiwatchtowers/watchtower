@@ -412,7 +412,7 @@ public actor RelayFeed {
             // A still-pending record is our OWN enqueue reflecting back
             // through the shared zone — not a desktop verdict. Skip.
             guard action.status != .pending else { break }
-            // A final echo of an ordered action is deleted under the version read; a legacy echo never is.
+            // A final echo of an ordered or a `sendNow` action is deleted under the version read; a legacy echo never is.
             let final = try await outbox.applyEcho(action)
             return Routed(echoes: 1, appliedEcho: action.status == .applied, delete: final ? Self.delete(record) : nil)
         case .heartbeat:

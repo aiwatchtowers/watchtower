@@ -14,20 +14,22 @@ import (
 // A session of any agent but Claude is found by the agent session ledger, so
 // its report reads the folder it ran in, not the workbench folder.
 func TestSessionFolder_LedgerAgentInAnotherFolder(t *testing.T) {
-	d, wb := buildDB(t)
-	folder := filepath.Join(t.TempDir(), "side")
-	res, err := d.Exec(`INSERT INTO workbench_folders (workbench_id, folder_path, position, added_by, name)
-		VALUES (?, ?, 9, 'owner', 'side')`, wb, folder)
-	require.NoError(t, err)
-	folderID, err := res.LastInsertId()
-	require.NoError(t, err)
-	_, err = d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, workbench_folder_id)
-		VALUES (?, 'opencode', 'T', ?, 'ses_1', ?)`, wb, folder, folderID)
-	require.NoError(t, err)
+	for agent, uuid := range map[string]string{openCode: "ses_1", agy: "00000000-0000-0000-0000-000000000001"} {
+		d, wb := buildDB(t)
+		folder := filepath.Join(t.TempDir(), "side")
+		res, err := d.Exec(`INSERT INTO workbench_folders (workbench_id, folder_path, position, added_by, name)
+			VALUES (?, ?, 9, 'owner', 'side')`, wb, folder)
+		require.NoError(t, err)
+		folderID, err := res.LastInsertId()
+		require.NoError(t, err)
+		_, err = d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, workbench_folder_id)
+			VALUES (?, ?, 'T', ?, ?, ?)`, wb, agent, folder, uuid, folderID)
+		require.NoError(t, err)
 
-	got, err := sessionFolder(d.DB, wb, agentlogdb.AgentReportSession{SessionUUID: "ses_1", Agent: "opencode"})
-	require.NoError(t, err)
-	assert.Equal(t, folder, got)
+		got, err := sessionFolder(d.DB, wb, agentlogdb.AgentReportSession{SessionUUID: uuid, Agent: agent})
+		require.NoError(t, err)
+		assert.Equal(t, folder, got, agent)
+	}
 }
 
 // The refused agent filter names every registered agent.

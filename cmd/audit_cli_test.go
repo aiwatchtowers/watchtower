@@ -168,6 +168,9 @@ var cliNoContentCommands = map[string]bool{
 	"ai background pause":             true,
 	"ai background status":            true,
 	"ai connect-guard":                true, // A hook's allow/deny on one URL; reads only stdin.
+	"ai local models":                 true, // The built-in model list, Ollama's state and version, this Mac's memory and disk only.
+	"ai local pull":                   true, // A model download's progress and Ollama's message about it only.
+	"ai local sent":                   true, // Times, kinds of work, source names and providers only.
 	"ai local set":                    true, // Config, counts and the local model's state only.
 	"ai local status":                 true,
 	"ai local test":                   true,
@@ -194,8 +197,11 @@ var cliNoContentCommands = map[string]bool{
 	"automations disable":             true,
 	"automations dry-run":             true,
 	"automations enable":              true,
+	"automations git-status":          true,
 	"automations install-template":    true,
 	"automations list":                true,
+	"automations push":                true,
+	"automations push-resolve":        true,
 	"automations reply":               true,
 	"automations rescan":              true,
 	"automations reset":               true,
@@ -350,6 +356,7 @@ var cliNoContentCommands = map[string]bool{
 	"instructions suggestion add":     true,
 	"instructions suggestion dismiss": true,
 	"integrate claude-code":           true,
+	"integrate agy":                   true,
 	"integrate codex":                 true,
 	"integrate remove":                true,
 	"integrate status":                true,

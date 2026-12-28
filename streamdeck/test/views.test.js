@@ -233,11 +233,14 @@ test('a page that is gone', () => {
 });
 
 test('the bottom row: the same on the three views, absent on an open ask', () => {
-  const s = screen(ACME), keys = s.keys();
+  const s = screen(ACME);
+  for (const k of s.keys().slice(27, 30)) assert.deepEqual(k, EMPTY); // the load is off
+  s.load = { cpu: 34, ram: 64, ssd: 78, pressure: 'normal' };
+  const keys = s.keys();
   assert.deepEqual(keys[24], { image: D.logo(), go: {}, launch: true });
   assert.equal(keys[26].image, D.others(2, 0, false));
   assert.deepEqual(Object.keys(keys[26]), ['image', 'act']);
-  for (const i of [27, 28, 29]) assert.deepEqual(keys[i], EMPTY);
+  assert.deepEqual(keys.slice(27, 30).map(said), ['34% CPU', '64% RAM', '78% SSD']);
   assert.deepEqual([keys[30].image, keys[31].image], [D.plan('Claude', 22), D.plan('Codex', 11)]);
   s.keys()[15].act();
   assert.deepEqual(s.keys().slice(24).map((k) => k.image), keys.slice(24).map((k) => k.image));

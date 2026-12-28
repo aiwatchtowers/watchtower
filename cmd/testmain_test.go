@@ -21,16 +21,19 @@ import (
 	"watchtower/internal/browserwire/wiretest"
 	"watchtower/internal/calendar"
 	"watchtower/internal/chat/listenstub"
+	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/dbkey"
 	"watchtower/internal/devpack"
 	"watchtower/internal/externalmcp"
 	"watchtower/internal/extract"
 	"watchtower/internal/gittest"
+	"watchtower/internal/harness"
 	"watchtower/internal/harness/acpkit/acpkittest"
 	_ "watchtower/internal/harness/all"
 	"watchtower/internal/harness/codex"
 	"watchtower/internal/harness/codex/codexrun"
+	"watchtower/internal/localsetup"
 	"watchtower/internal/ownerconfirm"
 	"watchtower/internal/policy"
 	"watchtower/internal/secretstore"
@@ -130,6 +133,13 @@ func TestMain(m *testing.M) {
 		if sock := os.Getenv(testBrowserSockEnv); sock != "" {
 			browserDial = func(ctx context.Context, _ string, h browserwire.Hello) (*browserwire.Client, error) {
 				return wiretest.DialSock(ctx, sock, h)
+			}
+		}
+		// The download test must not depend on this computer's memory and
+		// disk (test binary only).
+		if os.Getenv(testBigMachineEnv) == "1" {
+			aiLocalMachine = func(string) (localsetup.Machine, error) {
+				return localsetup.Machine{MemoryGB: 64, FreeBytes: 500 * diskGB}, nil
 			}
 		}
 		// The source-guard Execute test's policy (test binary only; the
@@ -235,6 +245,7 @@ func TestMain(m *testing.M) {
 	// No cmd test may run a real codex (its app-server writes
 	// ~/.codex/config.toml): codex is not found unless a test says otherwise.
 	codexFindBinary = func() (string, error) { return "", devpack.ErrCodexNotFound }
+	folderAgentFound = func(harness.Harness, *config.Config) bool { return false }
 	codexAppServerStart = func(context.Context, string, []string, []string) (codex.AppServer, error) {
 		return nil, errors.New("the codex app-server is stubbed out in cmd tests")
 	}

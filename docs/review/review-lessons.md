@@ -4051,6 +4051,18 @@ Entry format:
 - rule-gap (candidate, dim 7): *a test of an in-flight guard blocks only the first call, so a broken guard fails an assertion and does not hang or recurse.*
 - outcome: TBD
 
+## 2026-12-25 — feature/local-llm-setup (On This Mac Only v2: local model setup, sending ticked data to Claude or Codex after a 30-minute outage; panel: prosecutor (4) + codex (0) + silent-failure-hunter (9) + pr-test-analyzer (7) + code-reviewer (8); judge verified by reading, no runs) — verdict: changes-needed
+
+- contested: silent 2 (the status line says "has been going to Claude or Codex" while quota, a pause or a lost login holds everything). Upheld as major although the spec prescribes the words: the fix is a sentence that is true in every case, not a detector of reasons. [6]
+- contested: silent 7 ("Saved" with the old 30-minute count still alive). Kept as minor. The obvious fix (clear first, refuse on error) would have blocked the choice on a database without the new table; a missing table has to count as "nothing to clear". [6/9]
+- false-positive: silent 9 (the count line vanishes when the list can't be read) is the spec's own rule. tests 7 (two downloads at the same moment) is covered by `TestPull_WaitsForTheStateOfTheOther`. [6/7]
+- miss: codex returned 0 findings and missed F1 and F2. F2 (a model name in another case counts as missing) was rated minor by the lane that found it; a try on a live server showed that the model runs, and that longer names (`library/…`) have the same hole. [6/8]
+- weak-dimension: 6 for contract documents. The briefs named `docs/inventory/` as waiting for the owner, so no lane checked the contract's wording against the plan.
+- rule-gap (candidate, dim 6): *when a spec amends an inventory contract, the review checks that `docs/inventory/` is in the diff and that its wording matches the approved text; a feature note that links to the contract is no substitute.*
+- rule-gap (candidate, dim 7): *a function that says "this may happen" (allowed, sending, will retry) has one test through the component that does it; three tests of the promise alone held F1 in place.*
+- rule-gap (candidate, dim 6): *a status line that claims an ongoing action is derived from the last time it happened, or worded as a permission.*
+- outcome: TBD
+
 ## 2026-12-27 — wt/session-10-7 (#3700, d81f7868de: computer-use dialogs that Claude Code draws itself show as Needs approval; PreToolUse opens a `permission_requests` row with `terminal_call_id`, `approval` follows after 3 s, lines are held, only the terminal answers; 49 files +1695/−105; panel: prosecutor + codex + a general reviewer for the pr-review-toolkit trio + style-guardian; judge verified by reading, no runs) — verdict: changes-needed
 
 - contested: `inputAnswersDialog` reads only `.needsApproval` (4 lanes, codex major). Held as minor, and the proposed swap to `promptUp` refused for the draft model and the host hint: the row is pending for up to 3 s with no dialog on screen, so the owner's typing would go uncounted and a later line could be submitted with it. A false draft only holds a line. The swap is right for the Return checks. [6]
@@ -4060,4 +4072,17 @@ Entry format:
 - weak-dimension: 7. The 3 s card delay was tested by calling `pendingPermission` twice; nothing tested what makes the pane call it the second time.
 - rule-gap (candidate, dim 6): *a read filtered by age (`created_at <= now - delay`) needs a trigger that fires when the age is reached; a view key made only of stored values never changes at that moment.*
 - rule-gap (candidate, dim 8): *an ask for a contract amendment is checked by grepping the contract for each event the diff now lets write ("writes nothing", "records nothing", "never"), not by listing the new behaviours.*
+- outcome: TBD
+
+## 2026-12-28 — feature/mac-load (final review before the PR: the daemon measures CPU, memory and disk and serves the Mac app, the Stream Deck and the iPhone, with history; off by default; 150 files; panel: prosecutor (10) + codex (1) + silent-failure-hunter (17) + pr-test-analyzer (11 gaps, 8 fragile tests) + a general reviewer who had read two of the other reports; judge verified by reading, no runs) — verdict: changes-needed
+
+- contested: the RAM ring that is green at an unreadable pressure. Upheld, cut from high to minor. A code comment and a test pinned it, but no spec line did, and "absent, never 0" covers a colour that is the only sign of a value. [6]
+- contested: an error logged every 2 s by a shared fault hook because the client retries at that pace. Fixed at the client's pace, not in the hook: each fault logged once is right for every other command. [9]
+- contested: a lost phone request, called self-healing by its lane. Upheld for its timing: the first request goes out as the app comes to the front, when the network is least likely to be up, and the patience (30 s) is shorter than the interval (60 s). [6]
+- false-positive: a note about files outside the database said to miss the new folder; that note is no full list. A project file reordered by its generator. Skipped damaged lines, which the spec asks for. [5/9]
+- miss: only codex saw that the set of sent ids lives in memory while its echo can outlive the process. Its fix by kind alone could delete another phone's echo; it needs the device id. [6]
+- weak-dimension: 7. A skip that hides the removal of the code under test, an assertion on the wrong folder, and a fixed number of yields before a clock moves, each past its task review.
+- rule-gap (candidate, dim 6): *a "no answer" text whose patience is shorter than the repeat interval needs a quick retry for a request known not to have gone out.*
+- rule-gap (candidate, dim 7): *a test that reads a fixture outside its own tree adds that file to its CI job's path filter.*
+- rule-gap (candidate, dim 4): *for a feature behind a switch, each client's polling is checked in the off state too, not only the producer's.*
 - outcome: TBD

@@ -507,6 +507,21 @@ final class NotificationService: @unchecked Sendable {
         post(Self.accountPurgeRequest(notice), kind: .accountPurge)
     }
 
+    /// Ticked data goes to Claude or Codex because the local model is missing
+    /// (`LocalSentWatch`, once per outage); a click opens Settings → System.
+    /// `reason` is the list entry's. One fixed identifier, so a later
+    /// outage's banner replaces the older one.
+    func sendLocalSentNotice(sources: [LocalOnlySettings.Source], reason: String) {
+        let content = UNMutableNotificationContent()
+        content.title = "\(LocalOnlySettings.names(sources)) text is going to Claude or Codex"
+        content.body = reason == "model_missing"
+            ? "The local model isn't installed. Set it up again to keep the data on this Mac."
+            : "The local server isn't running. Open Ollama to keep the data on this Mac."
+        content.sound = .default
+        content.userInfo = ["type": "local_sent"]
+        post(UNNotificationRequest(identifier: "local-sent", content: content, trigger: nil), kind: .accountLocalSent)
+    }
+
     /// A run started from the "Run Automation…" palette or the tray ended
     /// (spec §12.7); one identifier per run, so a second post replaces the
     /// first. The texts come from `AutomationRunNotifier`. Its emit key is
@@ -560,6 +575,19 @@ final class NotificationService: @unchecked Sendable {
         post(
             UNNotificationRequest(identifier: identifier, content: content, trigger: nil), kind: kind,
             emitKey: AutomationRunNotifier.summaryEmitKey(kind: kind, at: now()))
+    }
+
+    /// A recipe waits for the owner before it can go to main. A second notice
+    /// of the same save (a new reason, or the app died before the first was
+    /// marked) replaces the banner.
+    func sendAutomationNotPushed(_ notice: AutomationPushNotifier.Notice) {
+        let content = UNMutableNotificationContent()
+        content.title = AutomationPushNotifier.title
+        content.body = String(notice.body.prefix(200))
+        content.sound = .default
+        content.userInfo = AutomationPushNotifier.userInfo(notice)
+        post(UNNotificationRequest(identifier: notice.identifier, content: content, trigger: nil),
+             kind: .automationNotPushed, emitKey: notice.key)
     }
 
     /// Every delivered session banner goes — on launch and on quit, when

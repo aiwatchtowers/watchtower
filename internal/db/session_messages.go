@@ -52,7 +52,9 @@ const (
 	SessionMessageDelivered = "delivered"
 	SessionMessageFailed    = "failed"
 	// SessionMessageTypedNotSubmitted: the text was typed into the
-	// receiver's prompt but not submitted.
+	// receiver's prompt and not submitted when the row settled. The session
+	// host may still press a Return it holds; prompt_cleared_at then says
+	// that the text left the prompt.
 	SessionMessageTypedNotSubmitted = "typed_not_submitted"
 )
 

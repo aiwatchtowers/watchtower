@@ -1,0 +1,21 @@
+{
+  "items": [
+    {
+      "at": "2030-03-10T10:10:00Z",
+      "tag": "briefing.daily",
+      "sources": [
+        "slack",
+        "email"
+      ],
+      "provider": "claude"
+    },
+    {
+      "at": "2030-03-08T10:20:00Z",
+      "tag": "digest.channel",
+      "sources": [
+        "slack"
+      ],
+      "provider": "codex"
+    }
+  ]
+}

@@ -278,7 +278,14 @@ type HeartbeatCapabilities struct {
 	// watchman_start_draft (#3675): WatchmanStartOn; absent without Watchman
 	// and from an older hub, whose phone then does not offer the start.
 	WatchmanStart string `json:"watchman_start,omitempty"`
+	// MacLoad says the hub measures its Mac's load and takes
+	// mac_load_request: MacLoadOn while the owner's switch is on; absent
+	// otherwise and from an older hub, whose phone then shows no Mac load.
+	MacLoad string `json:"mac_load,omitempty"`
 }
+
+// MacLoadOn is the mac_load capability of a hub that measures its Mac's load.
+const MacLoadOn = "on"
 
 // WatchmanStartOn is the watchman_start capability of a hub that starts a
 // session with Watchman.

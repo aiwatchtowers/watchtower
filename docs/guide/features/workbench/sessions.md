@@ -1,6 +1,6 @@
 # Sessions
 
-A session is one Claude Code, Codex, OpenCode or Copilot conversation in a terminal in a workbench folder. Use this page to read a session's state, and to start, resume and clear sessions.
+A session is one Claude Code, Codex, OpenCode, Antigravity or Copilot conversation in a terminal in a workbench folder. Here: state, start, resume and clear.
 
 ## Why use it
 
@@ -88,8 +88,8 @@ action: nav:projects
 - **+** in the sessions panel starts a session of the default agent (hold it to pick one; ⌘T on a workbench page). It shows at once and reads **Starting…** while it is set up (and its [worktree](worktrees-and-cleanup.md) made, when it gets one).
 - **New Terminal** (⇧⌘T) opens a shell, not an agent: [Terminals in a workbench](terminal.md).
 - **Work on It** on a board card starts a session for that target. See [Board and targets](board-and-targets.md).
-- **Resume** continues a stopped session where it left off. **Restart** appears when one exits and **Start fresh** when it cannot be resumed.
-- **Settings → System → Workbench → Default Agent** picks the agent for new sessions. See [Codex](codex.md), [OpenCode](opencode.md), [Copilot](copilot.md).
+- **Resume** continues a stopped session where it left off. **Restart** appears when one exits, **Start fresh** when it can't be resumed.
+- **Settings → System → Workbench → Default Agent** picks the agent for new sessions. See [Codex](codex.md), [OpenCode](opencode.md), [Antigravity](antigravity.md), [Copilot](copilot.md).
 
 ### Find a session
 <!-- learn
@@ -123,7 +123,7 @@ action: nav:projects
 - A session finished with no open ask moves into **▸ N finished** at the bottom, newest first. The group remembers if it is open; a session you look at never jumps.
 - Drag a session to reorder it; right-click for **Rename…** and **Delete…**.
 - Right-click an agent session, **Session Target**, to pick the target its progress counts; **None — Count What It Touched** resets it.
-- Hover a **Ready to check** session for **Review Branch**, which opens its [Branch review](diff-review.md); the right-click menu has it for every session.
+- Hover a **Ready to check** session for **±** (**Review Branch**), which opens its [Branch review](diff-review.md); the right-click menu has it for every session.
 - Hover a session that is finished, idle, failed or not running to get a **✕**. One click deletes it without a dialog. Any other session needs **Delete…**.
 - After a delete, **Undo** in the bar brings it back with its report, target links and asks for about five seconds. Then its merged or pushed worktrees and branches go in the background; one left **Not fully cleaned** stays listed ([details](worktrees-and-cleanup.md#what-a-delete-cleans-up)).
 - Quitting before the bar goes away deletes at the next launch; a busy database can hold the quit a few seconds ("Finishing session deletes…").

@@ -2959,7 +2959,7 @@ CREATE TABLE IF NOT EXISTS terminal_sessions (
     agent_background_shells INTEGER CHECK (agent_background_shells IS NULL OR agent_background_shells >= 0), -- in-flight background shells (run_in_background Bash) at the last Stop of this run, lowered by a SubagentStop's snapshot; set and NULLed with agent_background; NULL = none / unknown
     chat_question     TEXT, -- a question the Stop ask guard let through and recorded for escalation: strict, a short one while the owner was present; soft, any chat question or full request, present or away: JSON {"question": "...", "options": [{"label","recommended"}], "level": "full"} (level only for a full request soft recorded with the message's own text); NULL = none (written by Go; the Desktop's Start fresh clears it)
     chat_question_at  TEXT, -- the guard's Stop time, agent_state_at format; NULL with chat_question
-    agent_turns       TEXT, -- JSON {"since": run mark, "turns": {"<agent_id>": {"start": stamp, "stop": stamp}}, "held_typed": the first prompt the session host typed}: the last SubagentStart/SubagentStop per subagent or teammate of this run, open while start > stop; a stamp before since writes nothing; NULL = none (written by Go; the Desktop's Start fresh clears it)
+    agent_turns       TEXT, -- JSON {"since": run mark, "turns": {"<agent_id>": {"start": stamp, "stop": stamp}}, "held_typed": the first prompt the session host typed, "brief": "<run>/<conversation>" last handed the workbench brief by a hook, "brief_owed": [the same form, begun in a run and still without theirs]}: the last SubagentStart/SubagentStop per subagent or teammate of this run, open while start > stop; a stamp before since writes nothing; NULL = none (written by Go; the Desktop's Start fresh clears it)
     agent_transcript_path TEXT, -- the transcript path the agent's SessionStart hook reported (00109); NULL = none (written by Go; the Desktop's Start fresh clears it)
     agent_cwd         TEXT, -- the main agent's working directory as the last main-thread hook reported it (absolute; Go only); NULL = unknown
     agent_cwd_at      TEXT, -- that report's event time, agent_state_at format; NULL with agent_cwd
@@ -2976,6 +2976,7 @@ CREATE TABLE IF NOT EXISTS terminal_sessions (
     workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL, -- the workbench folder the session was started for (its cwd is that folder or a worktree of it); NULL = a standalone terminal, or a row the Desktop wrote without the CLI (read as the home folder) (00209)
     parent_session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL, -- the session that started this one as a sub-session; NULL = none (00209)
     launch_gen        INTEGER NOT NULL DEFAULT 0, -- bumped by every launch of the row, in the statement or transaction that reads the conversation id it launches (Desktop open, Start fresh, Go reopen); Start fresh's undo writes only while it still holds the value Start fresh got (00237)
+    agent_open_tools  TEXT, -- JSON {"<conversation id>": {"<step>": open time}}, times in agent_state_at format: the agent's tool calls now open, each perhaps with a permission dialog no hook reports (00276); a call opened before the running process started is not open; NULL = none (Go only: the hooks and the session host)
     claude_session_id TEXT GENERATED ALWAYS AS (agent_session_id) VIRTUAL, -- read-only alias of agent_session_id for binaries built before 00262 (an adopted session host's watch); never read or written by current code (00262)
     hook_plugin_at    TEXT, -- when the plugin that runs this agent's hooks first reported in the current run with its pre-tool guard, agent_state_at format; NULL = not in this run; the Desktop only clears it at Start fresh and puts it back when that is undone (00271)
     held_prompt       TEXT, -- the first prompt a held start waits with; NULL = none (00271)
@@ -4346,7 +4347,7 @@ CREATE TABLE IF NOT EXISTS watchman_items (
     owner_done_at TEXT,       -- the owner marked a waiting item done (Desktop only)
     correction_sent_at TEXT,  -- the owner's correction reached a session (Desktop only)
     feedback_device TEXT NOT NULL DEFAULT '',  -- the phone that judged (hub device id); '' = the Mac (00229)
-    correction_problem TEXT NOT NULL DEFAULT '',  -- why the Mac's courier did not send a phone's correction; Mac-only, while correction_sent_at IS NULL (00229)
+    correction_problem TEXT NOT NULL DEFAULT '',  -- why a correction was not sent, or that its session did not confirm it (db.WatchmanCorrectionUnconfirmed); Mac-only, while correction_sent_at IS NULL (00229)
     moves         INTEGER,    -- review_code: times its diff moved after the decision (00207)
     approved_head TEXT NOT NULL DEFAULT '',  -- merge: the PR head the review approved (00215)
     fix_reason    TEXT NOT NULL DEFAULT '',  -- merge: why the PR was sent back for a fix
@@ -5058,4 +5059,47 @@ CREATE TABLE IF NOT EXISTS ai_local_state (
     reason    TEXT NOT NULL DEFAULT '',
     reason_at TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (kind, tag, item)
+);
+
+-- ai_local_outage: at most one row, present while the local model is missing (see 00274). since = first found missing, seen = the last look that found it missing, both UTC '2006-01-02T15:04:05Z'; server and model = what was looked for, '' matches none.
+CREATE TABLE IF NOT EXISTS ai_local_outage (
+    id     INTEGER PRIMARY KEY CHECK (id = 1),
+    since  TEXT NOT NULL,
+    seen   TEXT NOT NULL,
+    server TEXT NOT NULL DEFAULT '',
+    model  TEXT NOT NULL DEFAULT ''
+);
+
+-- ai_local_sent: calls of ticked data sent to a provider because the local model was missing (see 00274). Never text or message ids. at = UTC '2006-01-02T15:04:05Z', tag = the AI call's tag, sources = JSON array of the ticked sources, outage = the since of the outage the call belongs to. Rows are deleted 30 days after at.
+CREATE TABLE IF NOT EXISTS ai_local_sent (
+    id       INTEGER PRIMARY KEY,
+    at       TEXT NOT NULL,
+    tag      TEXT NOT NULL,
+    sources  TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    outage   TEXT NOT NULL,
+    reason   TEXT NOT NULL CHECK (reason IN ('server_down', 'model_missing'))
+);
+CREATE INDEX IF NOT EXISTS idx_ai_local_sent_at ON ai_local_sent(at);
+
+-- automation_pushes: approved workbench recipes on their way to the default branch of an In Git folder, one row per recipe path (#3778). No foreign key on path: a deletion outlives its automation. Never journalled.
+CREATE TABLE IF NOT EXISTS automation_pushes (
+    path            TEXT PRIMARY KEY,                    -- absolute recipe path
+    workbench_id    INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    op              TEXT NOT NULL CHECK (op IN ('write','delete')),
+    recipe_text     TEXT NOT NULL,                       -- the exact approved bytes; 'delete': the text that was deleted
+    state           TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','waiting_network','refused_hook','conflict','refused_remote','refused_setup','pushed','idle')), -- idle = nothing to push
+    saved_here      INTEGER NOT NULL DEFAULT 0 CHECK (saved_here IN (0,1)), -- 1 = saved or deleted in the app, 0 = only confirmed
+    generation      INTEGER NOT NULL DEFAULT 1,          -- +1 on every enqueue and owner's choice
+    pushed_blob     TEXT NOT NULL DEFAULT '',            -- the blob last known on main; '' with a pushed_commit = no such file there
+    pushed_commit   TEXT NOT NULL DEFAULT '',            -- main's commit pushed_blob was seen in; '' = nothing known yet
+    base_commit     TEXT NOT NULL DEFAULT '',            -- the folder's HEAD at the approval; '' = unknown
+    main_exact      INTEGER NOT NULL DEFAULT 0 CHECK (main_exact IN (0,1)), -- 1 = Keep Mine: only pushed_blob may be replaced on main
+    detail          TEXT NOT NULL DEFAULT '',            -- git's or the hook's last lines
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TEXT,                                -- RFC 3339 UTC
+    synced          INTEGER NOT NULL DEFAULT 0 CHECK (synced IN (0,1)), -- 1 = the folder was brought into step
+    notified_at     TEXT,                                -- the owner was told about this state
+    queued_at       TEXT NOT NULL,
+    updated_at      TEXT NOT NULL
 );

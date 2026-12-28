@@ -13,8 +13,13 @@ import (
 // is past the load limit and between two cycles. Only a piece that cannot be
 // made smaller counts as a failed attempt.
 
-// StaysLocal reports whether the call on ctx would run on the local model.
+// StaysLocal reports whether the call on ctx would run on the local model. One
+// of a plan for the cloud never does, whatever the guard could read by now: no
+// failure of it counts as the local model's.
 func StaysLocal(ctx context.Context, gen Generator) bool {
+	if CloudPlanned(ctx) {
+		return false
+	}
 	gen = ResolveGenerator(ctx, gen)
 	if local, ok := gen.(interface{ StaysLocal(context.Context) bool }); ok {
 		return local.StaysLocal(ctx)
@@ -23,6 +28,47 @@ func StaysLocal(ctx context.Context, gen Generator) bool {
 		return StaysLocal(ctx, wrapper.wrappedGenerator())
 	}
 	return false
+}
+
+type cloudPlanKey struct{}
+
+// WithCloudPlan says that the work of the calls on ctx was sized for the cloud,
+// although it may hold raw text of a ticked source.
+func WithCloudPlan(ctx context.Context) context.Context {
+	return context.WithValue(ctx, cloudPlanKey{}, true)
+}
+
+// CloudPlanned reports whether ctx carries WithCloudPlan.
+func CloudPlanned(ctx context.Context) bool {
+	planned, _ := ctx.Value(cloudPlanKey{}).(bool)
+	return planned
+}
+
+// PlanCall answers in one question whether the calls on ctx would run on the
+// local model and under which context to make them, so the plan and its calls
+// cannot disagree. A generator with a PlanCall of its own decides; for any
+// other it is StaysLocal and ctx as it is.
+func PlanCall(ctx context.Context, gen Generator) (planned context.Context, local bool) {
+	gen = ResolveGenerator(ctx, gen)
+	if planner, ok := gen.(interface {
+		PlanCall(context.Context) (context.Context, bool)
+	}); ok {
+		return planner.PlanCall(ctx)
+	}
+	if wrapper, ok := gen.(generatorWrapper); ok {
+		return PlanCall(ctx, wrapper.wrappedGenerator())
+	}
+	return ctx, StaysLocal(ctx, gen)
+}
+
+// PlanFor is PlanCall for the calls of a tag. The context it returns for them is
+// ctx without the tag, which each call still names itself.
+func PlanFor(ctx context.Context, gen Generator, tag string) (planned context.Context, local bool) {
+	tagged, local := PlanCall(WithSource(ctx, tag), gen)
+	if CloudPlanned(tagged) {
+		ctx = WithCloudPlan(ctx)
+	}
+	return ctx, local
 }
 
 func isVisible(m db.Message) bool { return m.Text != "" && !m.IsDeleted }

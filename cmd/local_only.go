@@ -1,13 +1,16 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"sync"
+	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
 
 	"watchtower/internal/config"
+	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/localonly"
 	"watchtower/internal/prompts"
@@ -17,9 +20,66 @@ import (
 // switch off the guard passes every call through.
 func localGuard(cfg *config.Config, cloud digest.Generator) digest.Generator {
 	noteLocalOnly(localOnlyPath(), cfg.AI.LocalOnly)
+	sending := localSendingAt(cfg.DBPath())
 	return localonly.Wrap(cfg, cloud, localonly.Deps{
-		Settings: localOnlySettings,
-		Schema:   func(tag string) *jsonschema.Schema { return localCallSchemas()[tag] },
+		Settings:   localOnlySettings,
+		Schema:     func(tag string) *jsonschema.Schema { return localCallSchemas()[tag] },
+		HostWaits:  localHostWaits,
+		Outage:     sending.outage,
+		RecordSent: sending.record,
+	})
+}
+
+// localSending reads the local model's outage and writes the list of what was
+// sent because of it, straight in the workspace database at path. The file is
+// opened on the first use only, as it is: a process that needs neither opens
+// nothing, and none is created or migrated. A failed open is tried again next
+// time. Until then, and in a database without the tables, nothing is sent.
+type localSending struct {
+	path     string
+	mu       sync.Mutex
+	database *db.DB
+}
+
+// localSendings holds one localSending a path: a process builds many guards.
+var localSendings sync.Map
+
+func localSendingAt(path string) *localSending {
+	s, _ := localSendings.LoadOrStore(path, &localSending{path: path})
+	return s.(*localSending)
+}
+
+func (s *localSending) open() (*db.DB, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.database == nil {
+		d, err := db.OpenExistingRW(s.path, ledgerFallbackBusy)
+		if err != nil {
+			return nil, err
+		}
+		s.database = d
+	}
+	return s.database, nil
+}
+
+func (s *localSending) outage(context.Context) (localonly.Outage, bool, error) {
+	d, err := s.open()
+	if err != nil {
+		return localonly.Outage{}, false, err
+	}
+	o, ok, err := d.LocalOutage()
+	return localonly.Outage(o), ok, err
+}
+
+func (s *localSending) record(_ context.Context, e localonly.SentEntry) error {
+	d, err := s.open()
+	if err != nil {
+		return err
+	}
+	return d.AddLocalSent(db.LocalSent{
+		At: e.At, Tag: e.Tag, Sources: e.Sources, Provider: e.Provider, Reason: e.Reason,
+		// The very text of ai_local_outage.since: the app compares the two.
+		Outage: e.Outage.UTC().Format(time.RFC3339),
 	})
 }
 

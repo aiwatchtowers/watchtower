@@ -191,6 +191,9 @@ type Deps struct {
 	Windows     SessionWindows
 	ChatWatches ChatWatches
 	Reports     ReportRequests
+	// MacLoad takes mac_load_request; nil = this hub does not measure, so it
+	// is refused not_supported.
+	MacLoad MacLoadRequests
 	// Sealer seals the sidecar copy of a held phone line's action
 	// (held_session_lines.action); a line cannot be held without it.
 	Sealer LocalSealer
@@ -363,6 +366,7 @@ func Register(d *actions.Dispatcher, deps Deps) *Handlers {
 	reg("session_interrupt", h.sessionInterrupt)
 	reg("session_report_request", h.sessionReportRequest)
 	reg("session_chat_request", h.sessionChatRequest)
+	reg(macLoadRequestKind, h.macLoadRequest)
 	for kind, fn := range h.chatKinds() {
 		reg(kind, fn)
 	}

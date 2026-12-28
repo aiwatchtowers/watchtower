@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	kindWorkbench   hubslices.Kind = "workbench"
+	kindAsk         hubslices.Kind = "owner_ask"
 	kindBoardTarget hubslices.Kind = "workbench_target"
 )
 
@@ -106,8 +106,9 @@ func (t stallSaves) Save(ctx context.Context, items []transport.SaveItem) ([]tra
 }
 
 // midCycle is a world with a real publisher run over three kinds of one
-// record each, in publish order: the phone's device_grant, workbench and
-// workbench_target.
+// record each, in publish order: the asks, the phone's device_grant and
+// workbench_target. The first two are urgent, so each goes in a save of its
+// own on the relay too.
 type midCycle struct {
 	t     *testing.T
 	w     *world
@@ -115,8 +116,8 @@ type midCycle struct {
 	phone string
 	pub   *hubslices.Publisher
 
-	bench, target *stallSource
-	save          *stall
+	ask, target *stallSource
+	save        *stall
 }
 
 // newMidCycle starts the publisher, lets its first full diff publish on
@@ -128,13 +129,13 @@ func newMidCycle(t *testing.T) *midCycle {
 	// The production old-side timeout, not the rig's short one.
 	w.rebuild(func(c *switcher.Config) { c.OldSideTimeout = 0 })
 	m.phone = w.addPhone(true).ID().String()
-	m.bench = &stallSource{kind: kindWorkbench, stall: &stall{}, payload: `{"v":1}`}
+	m.ask = &stallSource{kind: kindAsk, stall: &stall{}, payload: `{"v":1}`}
 	m.target = &stallSource{kind: kindBoardTarget, stall: &stall{}, payload: `{"v":1}`}
 	start := time.Now()
 	m.pub = hubslices.NewPublisher(hubslices.Config{
 		Store: w.st, Transport: stallSaves{Transport: w.sw.Front(), stall: m.save},
 		Sealer: w.cfg.Actions.Sealer, DataZone: transport.DataZone(hubRelayID),
-		Sources: []hubslices.Source{hubslices.GrantSource(w.center), m.bench, m.target},
+		Sources: []hubslices.Source{hubslices.GrantSource(w.center), m.ask, m.target},
 		Clock:   func() time.Time { return w.clock().Add(time.Since(start)) },
 	})
 	w.sw.SetPublisher(m.pub)
@@ -168,7 +169,7 @@ func (m *midCycle) pastSpacing() {
 func (m *midCycle) stick(s *stall) {
 	m.t.Helper()
 	s.arm()
-	m.pub.PublishNow(kindWorkbench, kindBoardTarget)
+	m.pub.PublishNow(kindAsk, kindBoardTarget)
 	m.wantStuck(s)
 }
 
@@ -207,7 +208,7 @@ func (m *midCycle) request(target transport.Kind) {
 func (m *midCycle) wantResealed(f *memfake.Fake, want int) {
 	m.t.Helper()
 	published := map[string]bool{} // by wire name
-	for _, k := range []hubslices.Kind{hubslices.KindDeviceGrant, kindWorkbench, kindBoardTarget} {
+	for _, k := range []hubslices.Kind{hubslices.KindDeviceGrant, kindAsk, kindBoardTarget} {
 		rows, err := m.w.st.SliceHashes(string(k))
 		if err != nil {
 			m.t.Fatal(err)
@@ -284,18 +285,18 @@ func TestASwitchDoesNotWaitForTheRunningPublishCycle(t *testing.T) {
 	}
 
 	bubble("stuck in a source read", func(t *testing.T, m *midCycle) {
-		m.stick(m.bench.stall)
+		m.stick(m.ask.stall)
 		if took := m.switchTo(transport.KindRelay); took != 0 {
 			t.Errorf("the switch waited %v for a read", took)
 		}
-		wantCancelled(t, m.bench.stall)
+		wantCancelled(t, m.ask.stall)
 		m.pastSpacing()
 		m.wantResealed(m.w.relay, 3)
 		m.wantRepublished("complete, 3 records")
 	})
 
 	bubble("stuck in a save", func(t *testing.T, m *midCycle) {
-		m.bench.set(`{"v":2}`)
+		m.ask.set(`{"v":2}`)
 		m.stick(m.save)
 		if took := m.switchTo(transport.KindRelay); took != switcher.OldSideTimeout {
 			t.Errorf("the switch waited %v for a save, want the publisher's write grace, "+
@@ -311,7 +312,7 @@ func TestASwitchDoesNotWaitForTheRunningPublishCycle(t *testing.T) {
 	// the resumed full diff defers it for its spacing and reseals it later.
 	bubble("a save that answers within the grace", func(t *testing.T, m *midCycle) {
 		m.save.release = make(chan struct{})
-		m.bench.set(`{"v":2}`)
+		m.ask.set(`{"v":2}`)
 		m.stick(m.save)
 		before := m.w.epoch()
 		m.request(transport.KindRelay)

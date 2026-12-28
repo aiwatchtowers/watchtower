@@ -26,6 +26,9 @@ final class ManualTestClock: Clock, @unchecked Sendable {
     var now: Instant { lock.withLock { current } }
     var minimumResolution: Duration { .zero }
 
+    /// How many tasks sleep on this clock now.
+    var sleeperCount: Int { lock.withLock { sleepers.count } }
+
     /// Someone sleeps until no later than `within` from now (a reconnect's backoff, not a 130 s answer limit).
     func hasSleeper(within: Duration) -> Bool {
         lock.withLock { sleepers.contains { $0.deadline <= current.advanced(by: within) } }

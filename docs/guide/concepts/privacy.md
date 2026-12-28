@@ -117,13 +117,13 @@ Other backup tools may ignore Time Machine's flag: exclude the two folders there
 Most of what Watchtower knows lives in the database; a few things are files beside it.
 
 - **Logs** name channels, people and meetings by id and record counts and errors, never message text, titles or AI answers. Log files from an earlier version may hold text until they rotate out.
-- **AI calls leave no session files.** Watchtower's own Claude, Codex and Copilot calls write nothing to the agent's history folder; a chat picks up again from its saved messages. OpenCode saves every conversation in its own database; Watchtower asks it to delete ours when the call or the chat ends. The text can still stay in OpenCode's database files until OpenCode writes over it, and a call is not deleted when OpenCode or Watchtower stops before it ends. Workbench sessions are the agent's own and keep their history.
+- **AI calls leave no session files.** Watchtower's own Claude, Codex, Copilot and Antigravity calls write nothing to the agent's history folder; a chat picks up again from its saved messages. Antigravity works in a temporary folder of Watchtower's, which holds the prompts and answers while it exists: until the call ends, or for a chat until Watchtower lets its process go. If that process dies by itself, the folder stays until your next message there or until the chat closes. One left after Watchtower stops or a removal fails goes at the next Antigravity call. OpenCode saves every conversation in its own database; Watchtower asks it to delete ours when the call or the chat ends. The text can still stay in OpenCode's database files until OpenCode writes over it, and a call is not deleted when OpenCode or Watchtower stops before it ends. Workbench sessions are the agent's own and keep their history.
 - **Still files:** meeting recordings, chat attachments, target images, Memory's notes, AI provider keys and chat connectors, readable only by your user. FileVault protects them at rest; when it is off, Settings → Privacy and Connections → Slack say so and open its settings.
 - **What you paste into a session's Workchat** is deleted when that session ends.
 
 ## What goes to your AI provider
 
-Every AI feature sends the relevant text to the provider you chose in [AI providers, models and cost](ai-providers-and-cost.md), and it arrives under the terms of your own Claude, Codex, GitHub Copilot or other account. With OpenCode it goes to the provider you signed in to in OpenCode, or to one you [defined in your `opencode.json`](ai-providers-and-cost.md#use-a-provider-from-your-opencodejson); Watchtower copies such a definition without its key. Watchtower does not control that provider's retention.
+Every AI feature sends the relevant text to the provider you chose in [AI providers, models and cost](ai-providers-and-cost.md), and it arrives under the terms of your own Claude, Codex, GitHub Copilot, Google (Antigravity) or other account. With OpenCode it goes to the provider you signed in to in OpenCode, or to one you [defined in your `opencode.json`](ai-providers-and-cost.md#use-a-provider-from-your-opencodejson); Watchtower copies such a definition without its key. Watchtower does not control that provider's retention.
 
 - **Digests, tracks, people and rollups:** message text of the channels that are not muted for AI.
 - **Mail and Jira digests:** the text of new mail and changed issues and comments.
@@ -135,7 +135,7 @@ Every AI feature sends the relevant text to the provider you chose in [AI provid
 - **Knowledge search:** new images (strong model). Links are never opened, so no page behind a link is sent. See [Images](../features/search-and-knowledge.md#images).
 - **Agent coach:** the numbers from a workbench's **Analytics**, your Watchtower prompts, skills, instruction files and allow rules, your spec and code review findings and comments, and the lines you sent to agents and chats.
 - **Tuning session:** a workbench session, so the **Workbench sessions** entry below covers it.
-- **Workbench sessions:** run by Claude Code, Codex, OpenCode or GitHub Copilot in your folder, so they go to that agent's provider. Anything that agent reads or writes is its provider's concern.
+- **Workbench sessions:** run by Claude Code, Codex, OpenCode, Antigravity or GitHub Copilot in your folder, so they go to that agent's provider. Anything that agent reads or writes is its provider's concern.
 
 To keep the raw text of Slack, mail or meetings away from Claude and Codex, tick them in **On This Mac Only** ([below](#keep-raw-text-on-this-mac)).
 
@@ -150,11 +150,25 @@ Other network traffic: calls to each source's own service (Watchtower never open
 ## Keep raw text on this Mac
 <!-- learn: none -->
 
-In **Settings → System → AI → On This Mac Only** you can tick **Slack**, **Email** and **Meetings**. AI work that reads the raw messages, mail or transcripts of a ticked source then runs on a model on this Mac, or waits until that model can run. It never moves to Claude or Codex by itself. How to set it up: [AI providers, models and cost](ai-providers-and-cost.md#keep-slack-mail-or-meetings-on-this-mac).
+In **Settings → System → AI → On This Mac Only** you can tick **Slack**, **Email** and **Meetings**. AI work that reads the raw messages, mail or transcripts of a ticked source then runs on a model on this Mac, or waits until that model can run. It goes to Claude or Codex only if you choose that for the times when the model is missing: [When the local model is unavailable](ai-providers-and-cost.md#when-the-local-model-is-unavailable). Your company can lock that choice on **Wait**. How to set it up: [AI providers, models and cost](ai-providers-and-cost.md#keep-slack-mail-or-meetings-on-this-mac).
 
 Chats, workbench agents and automation agents stay on Claude or Codex, so they stop getting the raw text of ticked sources. They still read summaries, digests, tracks, ideas and recaps. Live Slack is off while Slack is ticked, and so are the claude.ai tools for Slack or for mail; Microsoft 365 goes off as a whole, its calendar and files too.
 
-Ollama may keep working data from the texts it processes in its own cache on this Mac (`~/Library/Caches/ollama`), usually for 24 hours. To turn that off, set `OLLAMA_KV_CACHE_DISK_SIZE=0` before Ollama starts.
+### Ollama's own cache
+<!-- learn: none -->
+
+Ollama may keep working data from the texts it processes in a cache on this Mac, in the folder `~/Library/Caches/ollama`. By its own rules it drops what was not used for 24 hours, but only while Ollama runs, and uses up to 10% of the disk. In our test one text of about 4,600 tokens, a few pages, took about 350 MB.
+
+To turn the cache off for the Ollama app:
+
+1. In Terminal, run `launchctl setenv OLLAMA_KV_CACHE_DISK_SIZE 0`.
+2. Quit Ollama and open it again.
+
+After you restart the Mac, do both steps again: we have not tested whether the setting survives a restart.
+
+If you start Ollama yourself with `ollama serve`, set `OLLAMA_KV_CACHE_DISK_SIZE=0` for that command.
+
+From then on Ollama writes no new cache files. Do not count on it to remove the files that are already there: in our test they stayed. To remove them, quit Ollama first, then delete the folder `~/Library/Caches/ollama`. Your models are in another folder, `~/.ollama/models`.
 
 ### What this does not protect
 <!-- learn: none -->
@@ -163,13 +177,14 @@ The switch covers raw text from the moment you tick a source. Text can still lea
 
 - **What is already made.** Summaries, digests, tracks, ideas and recaps may quote a message. A target made from a message keeps its text. Titles of meetings stay visible.
 - **Who wrote to you.** The name or address of a mail's sender stays visible to assistants and agents. The subject and the text do not.
-- **What was already sent.** Old chats and sessions keep what they read before. A chat answer, an AI call or an agent session that is running when you tick a source finishes as it started.
+- **What was already sent.** Old chats and sessions keep what they read before. A chat answer, an AI call or an agent session that is running when you tick a source finishes as it started. A session that got its first prompt before you ticked the source, but could not start then, still gets that prompt when it starts.
+- **What you allowed for the times without a local model.** With **Send to Claude or Codex** chosen, raw text of ticked sources goes there while the local model is missing. What was sent can't be taken back. Watchtower keeps a list of these calls for 30 days, without the text: **Show** in the same section, or `watchtower ai local sent`.
 - **What you give yourself.** Text you type or paste, notes you ask Watchtower to remember, your comments on artifacts, and what you hand over with a button, such as starting an agent on a task. Your own sent messages can still be used to learn your writing style.
 - **Quick Connections and connectors.** A Quick Connection gets what an assistant or an automation sends it; a local model can send it raw text too. Meeting-notes tools on claude.ai are not switched off.
 - **Automations.** What a recipe sends with `mcp()` or `shell()` goes where the recipe says. Text it saved or put on a card before you ticked the source stays there. What a recipe itself writes into an idea, a track, a task, a reminder or a question to you can be read by assistants later, also when the recipe copied a message word for word. Numbers, dates and yes/no values a recipe keeps between runs can reach an agent it starts.
 - **Hints from search.** An assistant that finds an idea or a recording by a word learns that the word is in it.
 - **An agent that works around the rules.** An agent in a terminal runs with your rights. Watchtower's commands refuse it raw text, but they do not stop one that sets out to get it, for example by opening the database itself.
-- **An always-on host.** Raw Slack messages and mail are still copied to an [always-on host](../start/always-on-host.md) you linked, ticked or not; transcripts never are. "On this Mac" then means "on your own computers": the host follows the ticks you set on the Mac and does not send that text to Claude or Codex either. Two gaps: a host with an older Watchtower ignores the ticks, so update it first; and a tick you set while the Mac is offline, or just before it sleeps, reaches the host only when the Mac is back. To keep the text on the Mac alone, remove the host.
+- **An always-on host.** Raw Slack messages and mail are still copied to an [always-on host](../start/always-on-host.md) you linked, ticked or not; transcripts never are. "On this Mac" then means "on your own computers": the host follows the ticks you set on the Mac and never sends that text to Claude or Codex, also if you allowed it on the Mac. Two gaps: a host with an older Watchtower ignores the ticks, so update it first; and a tick you set while the Mac is offline, or just before it sleeps, reaches the host only when the Mac is back. To keep the text on the Mac alone, remove the host.
 - **Other sources.** Jira, Linear, Confluence and calendars have no checkbox.
 
 When you untick a source, its waiting work goes to Claude or Codex; the app asks first.
@@ -187,7 +202,7 @@ since: 0.24.0
 
 Nothing, unless you turn on **Mobile sync** in **Settings → Mobile**. It is off by default.
 
-When it is on, your Mac publishes a trimmed view of its data to your own iCloud (CloudKit) for your iPhone app: Workbench boards with their targets and comments, sessions and their reports, asks, a session's chat (only while the phone has it open), calendar events, meeting transcripts and recaps, and the status of phone recordings (never tokens). The phone sends back actions and recordings.
+When it is on, your Mac publishes a trimmed view of its data to your own iCloud (CloudKit) for your iPhone app: Workbench boards with their targets and comments, sessions and their reports, asks, a session's chat (only while the phone has it open), calendar events, meeting transcripts and recaps, the status of phone recordings (never tokens), and your Mac's CPU, memory and disk numbers (only with [Show this Mac's load](../features/mac-load.md) on, refreshed while the phone shows them). The phone sends back actions and recordings.
 
 It is end-to-end encrypted.
 

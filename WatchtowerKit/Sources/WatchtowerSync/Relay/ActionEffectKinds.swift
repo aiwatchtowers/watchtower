@@ -43,6 +43,7 @@ public enum ActionEffectKinds {
         "inbox_act": ["inbox_card", "inbox_folder", "inbox_brief_day"],
         "watchman_act": ["inbox_card", "inbox_folder", "orchestrator_feed", "orchestrator_setup"],
         "notifications_act": ["notification_settings"],
+        "mac_load_request": ["mac_load"],
         "tune_start": ["tune_feed"],
         "tune_turn": ["tune_feed", "orchestrator_feed", "orchestrator_setup"],
         "tune_cancel": ["tune_feed"],

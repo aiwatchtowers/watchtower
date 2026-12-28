@@ -49,6 +49,9 @@ const (
 	// notifications.get reads them: one record, notification_settings-tower,
 	// published under both MobileSync modes.
 	KindNotificationSettings Kind = "notification_settings"
+	// KindMacLoad is this Mac's load: mac_load-now and a
+	// mac_load-history-<period> for each chart a phone asked for.
+	KindMacLoad Kind = "mac_load"
 )
 
 // AllKinds is the Kit's SliceKind.allCases, in its order. A new Kit kind is
@@ -62,7 +65,7 @@ var AllKinds = []Kind{
 	KindChatPage, KindChatSearch, KindInboxFolder, KindInboxCard, KindInboxBriefDay, KindTuneFeed,
 	KindWatchmanSession,
 	KindOrchestratorFeed, KindOrchestratorSetup,
-	KindUsage, KindNotificationSettings,
+	KindUsage, KindNotificationSettings, KindMacLoad,
 }
 
 // RetiredKinds are kinds no source publishes any more whose records an

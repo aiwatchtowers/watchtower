@@ -79,7 +79,7 @@ A chat opens where you left it: [Where a chat opens](where-a-chat-opens.md).
 
 **Memory.** When the Memory feature's **Chat surface** switch is on, the assistant starts each chat with a short map of what it remembers and can look things up. See [Memory](memory.md).
 
-**Other assistant chats.** The same chat appears in a target's **Assistant** tab, a track, idea, decision, recording or automation, and the Settings setup assistant, without attachments, @-mentions or branches. All but the setup assistant act through proposals; on Codex, OpenCode and GitHub Copilot, one that reads a folder only reads. At most three replies across all of them run at once; a fourth shows **Queued**.
+**Other assistant chats.** The same chat appears in a target's **Assistant** tab, a track, idea, decision, recording or automation, and the Settings setup assistant, without attachments, @-mentions or branches. All but the last act through proposals; on Codex, OpenCode, Antigravity and GitHub Copilot, one that reads a folder only reads. At most three replies across all of them run at once; a fourth shows **Queued**.
 
 **Questions about Watchtower itself.** The assistant searches this guide and links the section it used. An answer can link a sidebar screen such as **Inbox**; the link opens that tab.
 
@@ -225,7 +225,7 @@ When your request can be read two ways, the assistant asks with a card of one to
 - **A reply fails.** Your message stays. After a started-turn limit, **Review actions** opens saved actions; send a new message after checking. Other errors may offer **Retry**.
 - **Answers miss recent items.** The assistant sees only synced data. Check **Connections** or see [Search and knowledge](search-and-knowledge.md).
 - **"…kept on this Mac":** [why](../concepts/privacy.md#keep-raw-text-on-this-mac)
-- **An attachment is refused.** It is over the size cap, or the provider can't read that type (Codex, OpenCode and GitHub Copilot: no PDFs; Ollama: no images or PDFs); the reason shows under the field.
+- **An attachment is refused.** It is over the size cap, or the provider can't read that type (Codex, OpenCode, Antigravity and GitHub Copilot: no PDFs; Ollama: no images or PDFs); the reason shows under the field.
 - **A project edit seems ignored.** A reply being written finishes first; the change applies next message.
 
 Provider not signed in? See [The Claude or Codex tool is not found or not signed in](../troubleshooting/ai-tool-not-found-or-not-signed-in.md).

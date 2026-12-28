@@ -372,11 +372,13 @@ func newLocalModel(t *testing.T, state serverState, answers []answer) *localMode
 // markers, the fakes of both clouds and a local server.
 type proofEnv struct {
 	*c3CLI
-	cloud  *cloudFakes
-	local  *localModel
-	ids    map[string]int64
-	ticked []string
-	server serverState
+	cloud *cloudFakes
+	local *localModel
+	ids   map[string]int64
+	// gitRecipe is the path of seedGitRecipe's recipe.
+	gitRecipe string
+	ticked    []string
+	server    serverState
 	// printed is what the commands of the path printed: a coding agent may run
 	// any of them, and then its cloud model reads it.
 	printed strings.Builder
@@ -425,7 +427,15 @@ ai:
 	e.cfg, err = config.Load(flagConfig)
 	require.NoError(t, err)
 	require.Equal(t, r.ticked, tickedSources(e.cfg.AI.LocalOnly))
+	if afterTick != nil {
+		afterTick(t, e)
+	}
 }
+
+// afterTick, when set, changes the config each run has just written: a test of
+// this proof can be run again with sending open
+// (TestLocalOnlyProof_SendingOpenRunsTheFirstProof).
+var afterTick func(t *testing.T, e *proofEnv)
 
 func (e *proofEnv) exec(t *testing.T, query string, args ...any) {
 	t.Helper()

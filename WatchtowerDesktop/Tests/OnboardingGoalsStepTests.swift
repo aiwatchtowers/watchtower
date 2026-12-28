@@ -100,7 +100,7 @@ final class OnboardingGoalsStepTests: XCTestCase {
     }
 
     private static let claudeSignedOut = OnboardingAgentCheckResult(
-        statuses: [.claude: .signedOut, .codex: .notInstalled, .opencode: .notInstalled, .copilot: .notInstalled]
+        statuses: [.claude: .signedOut, .codex: .notInstalled, .opencode: .notInstalled, .agy: .notInstalled, .copilot: .notInstalled]
     )
 
     /// A coordinator whose model shows Claude signed out and its sign-in running.
@@ -188,7 +188,7 @@ final class OnboardingGoalsStepTests: XCTestCase {
             path: "/Users/acme/.local/share/claude/versions/1.0.88", kind: .native, executable: executable
         )
         fakes.result = OnboardingAgentCheckResult(
-            statuses: [.claude: .signedOut, .codex: .notInstalled, .opencode: .notInstalled, .copilot: .notInstalled],
+            statuses: [.claude: .signedOut, .codex: .notInstalled, .opencode: .notInstalled, .agy: .notInstalled, .copilot: .notInstalled],
             installs: [.claude: install],
             outdated: [.claude]
         )
@@ -210,7 +210,7 @@ final class OnboardingGoalsStepTests: XCTestCase {
     func testLeavingDuringTheRecheckOpensNoTerminal() async throws {
         let install = Choice.Install(path: "/Users/acme/.local/share/claude/versions/1.0.88", kind: .native)
         fakes.result = OnboardingAgentCheckResult(
-            statuses: [.claude: .signedOut, .codex: .notInstalled, .opencode: .notInstalled, .copilot: .notInstalled],
+            statuses: [.claude: .signedOut, .codex: .notInstalled, .opencode: .notInstalled, .agy: .notInstalled, .copilot: .notInstalled],
             installs: [.claude: install], outdated: [.claude]
         )
         let coordinator = makeCoordinator()
@@ -234,7 +234,7 @@ final class OnboardingGoalsStepTests: XCTestCase {
     func testCheckAgainReadyClosesTheTerminal() async throws {
         let (coordinator, session) = try await runningSignIn()
         fakes.result = OnboardingAgentCheckResult(
-            statuses: [.claude: .ready, .codex: .notInstalled, .opencode: .notInstalled, .copilot: .notInstalled]
+            statuses: [.claude: .ready, .codex: .notInstalled, .opencode: .notInstalled, .agy: .notInstalled, .copilot: .notInstalled]
         )
         await coordinator.checkAgain()
         XCTAssertEqual(session.stops, 1)
@@ -281,7 +281,7 @@ final class OnboardingGoalsStepTests: XCTestCase {
         try Data().write(to: blocker)
         configPathOverride = blocker.appendingPathComponent("config.yaml").path
         fakes.result = OnboardingAgentCheckResult(
-            statuses: [.claude: .notInstalled, .codex: .notInstalled, .opencode: .notInstalled, .copilot: .notInstalled]
+            statuses: [.claude: .notInstalled, .codex: .notInstalled, .opencode: .notInstalled, .agy: .notInstalled, .copilot: .notInstalled]
         )
         let coordinator = makeCoordinator()
         await coordinator.model.runAgentCheck()
@@ -300,14 +300,14 @@ final class OnboardingGoalsStepTests: XCTestCase {
 
     func testChooseExecutableSavesThePickedAgentsPath() async throws {
         fakes.result = OnboardingAgentCheckResult(
-            statuses: [.claude: .notInstalled, .codex: .notInstalled, .opencode: .notInstalled, .copilot: .notInstalled]
+            statuses: [.claude: .notInstalled, .codex: .notInstalled, .opencode: .notInstalled, .agy: .notInstalled, .copilot: .notInstalled]
         )
         let coordinator = makeCoordinator()
         await coordinator.model.runAgentCheck()
 
         fakes.picked = "/opt/acme/bin/codex"
         fakes.result = OnboardingAgentCheckResult(
-            statuses: [.claude: .notInstalled, .codex: .ready, .opencode: .notInstalled, .copilot: .notInstalled]
+            statuses: [.claude: .notInstalled, .codex: .ready, .opencode: .notInstalled, .agy: .notInstalled, .copilot: .notInstalled]
         )
         await coordinator.chooseExecutable(for: .codex)
         let saved = try String(contentsOfFile: configPath, encoding: .utf8)

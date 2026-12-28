@@ -10,10 +10,21 @@ private final class FakeQuestionDelivery: SpecReviewQuestionDelivering {
     var answers: [SessionLineDelivery.Delivery] = []
     private(set) var lines: [(line: String, questionID: Int64, sessionID: Int64)] = []
 
-    func deliverSpecReviewQuestion(_ line: String, questionID: Int64, sessionID: Int64) async -> SessionLineDelivery.Delivery {
+    func deliverSpecReviewQuestion(
+        _ line: String,
+        questionID: Int64,
+        sessionID: Int64,
+        onHeldEvent: @escaping (SessionLineDelivery.HeldEvent) -> Void
+    ) async -> SessionLineDelivery.Delivery {
         lines.append((line, questionID, sessionID))
+        onHeld = onHeldEvent
         return answers.isEmpty ? .submitted : answers.removeFirst()
     }
+
+    /// How the last line's held Return ended is told here.
+    private(set) var onHeld: ((SessionLineDelivery.HeldEvent) -> Void)?
+    var look: String?
+    func lookFirst(_ sessionID: Int64) -> String? { look }
 
     private(set) var forgotten: [Int64] = []
     func forgetSpecReviewQuestion(questionID: Int64) { forgotten.append(questionID) }
@@ -60,7 +71,7 @@ private final class OrderedDelivery: SpecReviewLineDelivering, SpecReviewQuestio
     var answers: [SessionLineDelivery.Delivery] = []
     private(set) var tried: [String] = []
     private(set) var pasted: [String] = []
-    lazy var order = SpecReviewLineOrder { [weak self] line, _, _ in
+    lazy var order = SpecReviewLineOrder { [weak self] line, _, _, _ in
         guard let self else { return .noSession }
         self.tried.append(line)
         let answer = self.answers.isEmpty ? .submitted : self.answers.removeFirst()
@@ -68,12 +79,22 @@ private final class OrderedDelivery: SpecReviewLineDelivering, SpecReviewQuestio
         return answer
     }
 
-    func deliverSpecReviewLine(_ line: String, askID: Int64, sessionID: Int64) async -> SessionLineDelivery.Delivery {
-        await order.send(line, key: .specReview(askID), sessionID: sessionID)
+    func deliverSpecReviewLine(
+        _ line: String,
+        askID: Int64,
+        sessionID: Int64,
+        onHeldEvent: @escaping (SessionLineDelivery.HeldEvent) -> Void
+    ) async -> SessionLineDelivery.Delivery {
+        await order.send(line, key: .specReview(askID), sessionID: sessionID, onHeldEvent: onHeldEvent)
     }
 
-    func deliverSpecReviewQuestion(_ line: String, questionID: Int64, sessionID: Int64) async -> SessionLineDelivery.Delivery {
-        await order.send(line, key: .specReviewQuestion(questionID), sessionID: sessionID)
+    func deliverSpecReviewQuestion(
+        _ line: String,
+        questionID: Int64,
+        sessionID: Int64,
+        onHeldEvent: @escaping (SessionLineDelivery.HeldEvent) -> Void
+    ) async -> SessionLineDelivery.Delivery {
+        await order.send(line, key: .specReviewQuestion(questionID), sessionID: sessionID, onHeldEvent: onHeldEvent)
     }
 
     func forgetSpecReviewLine(askID: Int64) { order.forget(.specReview(askID)) }
@@ -290,6 +311,87 @@ final class SpecReviewThreadCenterTests: XCTestCase {
         delivery.answers = [.copied]
         await askAuthor("Calendar day?")
         await waitUntil { self.systemRows(engine).contains(SpecReviewThreadCenter.copiedNotice) }
+    }
+
+    /// PROJ-12 (#3033): left typed while a tool call may still be open, the
+    /// thread says to look at the terminal first; the owner's own Return
+    /// leaves nothing to say.
+    func testTypedWithACallOpenSaysToLookFirst() async throws {
+        let make = try await engineMaker(chats)
+        await center.register(thread: thread, engine: make)
+        delivery.answers = [.typed]
+        delivery.look = WorkchatOutgoing.lookFirstToolOpen
+        await askAuthor()
+        let engine = try XCTUnwrap(make())
+        // The rows asked for by now are written, whatever they say: a notice that never came fails below.
+        await engine.finished()
+        let rows = systemRows(engine)
+        XCTAssertTrue(rows.contains { $0.contains(WorkchatOutgoing.lookFirstToolOpen) }, "\(rows)")
+        XCTAssertFalse(rows.contains(SpecReviewThreadCenter.typedNotice))
+    }
+
+    /// PROJ-12 (#3033): a question whose Return the host holds says nothing until that Return ends; then the thread
+    /// hears of an end nobody confirmed and of a line left typed, and of no other.
+    func testAHeldQuestionsReturnEndIsToldInTheThread() async throws {
+        let make = try await engineMaker(chats)
+        await center.register(thread: thread, engine: make)
+        delivery.answers = [.returnHeld]
+        await askAuthor()
+        let engine = try XCTUnwrap(make())
+        await engine.finished()
+        XCTAssertEqual(systemRows(engine), [], "it goes by itself: nothing to say yet")
+
+        delivery.onHeld?(.tried(.unknown))
+        await engine.finished()
+        XCTAssertEqual(systemRows(engine), [SessionLineDelivery.reviewUnknownNote])
+        await center.poll()
+        XCTAssertEqual(delivery.lines.count, 1, "it may have gone: never sent again")
+
+        delivery.look = WorkchatOutgoing.lookFirstToolOpen
+        delivery.onHeld?(.tried(.typed))
+        await engine.finished()
+        XCTAssertEqual(systemRows(engine).last, SpecReviewThreadCenter.typedNotice(lookFirst: delivery.look))
+        delivery.onHeld?(.tried(.submitted))
+        await engine.finished()
+        XCTAssertEqual(systemRows(engine).count, 2, "sent: nothing to say")
+    }
+
+    /// PROJ-12 (#3033): a question closed while the host held its Return. How that Return ended is not said under the
+    /// question asked since, which hears of its own only.
+    func testAClosedQuestionsLateReturnEndIsNotToldUnderTheNextOne() async throws {
+        let make = try await engineMaker(chats)
+        await center.register(thread: thread, engine: make)
+        delivery.answers = [.returnHeld, .returnHeld]
+        await askAuthor()
+        let first = try XCTUnwrap(center.questions[thread]?.first?.id)
+        let firstEnded = try XCTUnwrap(delivery.onHeld)
+        try await setState(first, "expired")
+        await askAuthor("Per channel?")
+        XCTAssertEqual(delivery.lines.count, 2)
+        let engine = try XCTUnwrap(make())
+        let notices = [SpecReviewThreadCenter.typedNotice, SpecReviewThreadCenter.copiedNotice, SessionLineDelivery.reviewUnknownNote]
+        for end in [SessionLineDelivery.Delivery.typed, .copied, .unknown] { firstEnded(.tried(end)) }
+        // The thread's rows are written in order: the second question's own notice comes after any of the first one's.
+        delivery.onHeld?(.tried(.unknown))
+        await waitUntil { self.systemRows(engine).contains(SessionLineDelivery.reviewUnknownNote) }
+        XCTAssertEqual(systemRows(engine).filter(notices.contains), [SessionLineDelivery.reviewUnknownNote],
+                       "the first question's ends are not told under the second")
+        await center.poll()
+        XCTAssertEqual(delivery.lines.count, 2, "neither is sent again")
+    }
+
+    /// The run ended with the question's Return held and the pane saw all of it: it was not sent, so the next pass
+    /// tries it again, and a session that is gone closes it.
+    func testAHeldQuestionThatNeverWentIsTriedAgain() async throws {
+        delivery.answers = [.returnHeld, .noSession]
+        await askAuthor()
+        await center.poll()
+        XCTAssertEqual(delivery.lines.count, 1, "held by the host: not tried again")
+
+        delivery.onHeld?(.tried(.noSession))
+        await center.poll()
+        XCTAssertEqual(delivery.lines.count, 2)
+        XCTAssertEqual(cli.closed.map(\.reason), ["gone"])
     }
 
     /// A refusal for a thread whose chat is not loaded is not lost: it

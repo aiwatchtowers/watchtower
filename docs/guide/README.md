@@ -1,6 +1,6 @@
 # Watchtower user guide
 
-Watchtower is a macOS app that mirrors your Slack, Google, Jira and meetings into a database on your Mac. It puts AI on top: briefings, a day plan, an inbox of what needs you, and a chat that knows your work. Its Workbench lets Claude Code, Codex, OpenCode or GitHub Copilot work from a board of targets you control.
+Watchtower is a macOS app that mirrors your Slack, Google, Jira and meetings into a database on your Mac. It puts AI on top: briefings, a day plan, an inbox of what needs you, and a chat that knows your work. Its Workbench lets Claude Code, Codex, OpenCode, Antigravity or GitHub Copilot work from a board of targets you control.
 
 Every page of the guide is listed below, once, grouped by what it helps with.
 
@@ -21,7 +21,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [Sources and accounts](concepts/sources-and-accounts.md) — what each connected source gives, several accounts of one kind, what removing one does, and why Watchtower needs to know who you are
 - [History backfill](concepts/history-backfill.md) — how the first month of a new source loads in the background, and what it skips
 - [Turning features on and off](concepts/features-on-and-off.md) — the switches, what feeds what, and how to read an empty tab's status line
-- [AI providers, models and cost](concepts/ai-providers-and-cost.md) — Claude, Codex, OpenCode, GitHub Copilot or Ollama, light and strong models, what costs tokens, and where usage is recorded
+- [AI providers, models and cost](concepts/ai-providers-and-cost.md) — Claude, Codex, OpenCode, Antigravity, GitHub Copilot or Ollama, light and strong models, what costs tokens, and where usage is recorded
 - [Privacy](concepts/privacy.md) — what stays on your Mac, what goes to your AI provider, and what goes to iCloud
 - [Revoked access deletes an account's data](concepts/revoked-access.md) — when a revoked or long-unreached account's synced data is deleted, what is kept, and how to stop it
 - [Managed by your organization](concepts/managed-by-your-organization.md) — what a locked control means, what your company can decide, and that your data stays
@@ -64,7 +64,8 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 
 ## Insights
 
-- [Plans and subscription limits](features/plans.md) — separate Claude and Codex limits, history, forecasts and menu bar actions
+- [Plans and subscription limits](features/plans.md) — separate Claude, Codex and Antigravity limits, history, forecasts and menu bar actions
+- [This Mac's load](features/mac-load.md) — CPU, memory and disk of your Mac, now and over the last hour to year, also in the menu bar popup, on the iPhone and on a Stream Deck
 - [Digests](features/digests.md) — per-channel, daily, mail, Jira and meeting summaries in one feed, with a journal of decisions
 - [People](features/people.md) — a card per colleague with style, role and tips, plus a team summary
 - [Statistics](features/statistics.md) — channel and user activity, and the mute switch that decides what the AI reads
@@ -98,6 +99,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [Codex](features/workbench/codex.md) — run Codex instead of Claude Code in a workbench
 - [OpenCode](features/workbench/opencode.md) — run OpenCode in a workbench: install, what differs, and what its notices mean
 - [GitHub Copilot](features/workbench/copilot.md) — run GitHub Copilot CLI in a workbench: install, what differs, and what its notices mean
+- [Antigravity](features/workbench/antigravity.md) — run Antigravity CLI in a workbench: install, set up the folder, what differs, and what to check when a row only waits
 - [Agent browser](features/workbench/agent-browser.md) — let a session's agent or the main chat work on the websites you allow, in a browser panel inside Watchtower, and step in at any time
 - [Agent analytics](features/agent-analytics.md) — tokens, cost and tool use of the agent sessions in a workbench, on the Analytics view or from the command line
 - [Agent coach](features/agent-coach.md) — weekly suggestions to improve your instructions, prompts and agent settings, each applied only when you accept it
@@ -122,6 +124,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [Memory](features/memory.md) — the assistant's long-term notebook of people, projects and beliefs, in plain files you can edit
 - [Automations](features/automations.md) — recipes the daemon runs on a schedule, on sync events or on demand, with confirmation, budgets and auto grants
 - [Built-in automations](features/automations-built-in.md) — Morning brief, Track my threads, Idea finder and Reactions: when they run, on and off, editing and reset
+- [Automations in git](features/automations-in-git.md) — how a workbench recipe reaches main by itself, what the card says and how to settle a refused push
 - [Automations: recipes and templates](features/automations-recipes.md) — the parts of a recipe, event triggers and the five ready-made templates
 - [How an automation's card looks](features/automations-card-look.md) — the editor's Look step, laid-out Inbox cards drawn from a dry run, and cards that stay current
 - [Buttons on automation cards](features/automations-inbox-buttons.md) — Open, Chat, Agent, Task and Reply buttons on an automation's Inbox card, and what a press does
@@ -147,6 +150,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [iPhone: the workchat](features/iphone-workbench.md) — follow a session's chat, answer what waits on you and write to the agent from your phone, even while it works
 - [iPhone: images](features/iphone-images.md) — paste or attach pictures to a session line, a new session or a new target from your phone
 - [iPhone: close a session](features/iphone-close-session.md) — stop a session and remove its worktree and branch from your phone, when nothing unsaved is left
+- [iPhone: a foldable iPhone](features/iphone-foldable.md) — two columns on the unfolded screen in landscape, the list over the item in portrait, and nothing lost when you fold
 - [iPhone: changes that are not delivered](features/iphone-not-delivered.md) — what Waiting to send and Not delivered mean on the phone, Retry and Dismiss All
 - [iPhone: work alerts](features/iphone-alerts.md) — alerts on your iPhone when work stops or a notice you chose comes; tap one to open its ask, session or screen
 - [iPhone: Relay](features/iphone-relay.md) — a paid link between your phone and your Macs that carries changes in under a second instead of waiting on iCloud

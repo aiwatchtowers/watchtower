@@ -27,8 +27,6 @@ final class WorkchatModelTests: XCTestCase {
         (pool, path) = try TestDatabase.createPool()
         folder = FileManager.default.temporaryDirectory.appendingPathComponent("wt workchat \(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        processes = []
-        statuses = [:]
         clock = LinkTestClock(Date())
         center = TerminalCenter(
             makeProcess: { [weak self] in
@@ -376,6 +374,18 @@ final class WorkchatModelTests: XCTestCase {
         XCTAssertEqual(model.outgoing.first?.state, .sent)
         XCTAssertTrue(typedText.contains("Fix the flaky test"))
         XCTAssertTrue(typedText.contains("\r"), "submitted with Return")
+    }
+
+    func testARunThatEndsWithTheReturnHeldGivesTheTextBack() async throws {
+        let session = try await liveSession()
+        setState(session, .working)
+        let model = try makeModel(session)
+        center.toolCallOpen = { _ in true }
+        await model.sendLine("Fix the flaky test")
+        XCTAssertEqual(model.outgoing.first?.state, .returnHeld)
+        try XCTUnwrap(processes.last).onExit?(0)
+        XCTAssertEqual(model.outgoing.first?.state, .notSent)
+        XCTAssertEqual(model.draft, "Fix the flaky test")
     }
 
     func testSendWhileWorkingSubmitsAtOnce() async throws {

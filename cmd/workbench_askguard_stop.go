@@ -509,7 +509,7 @@ func runAskGuardStop(parent context.Context, h harness.Harness, stdin io.Reader,
 		return // a deleted workbench's leftover hook: nothing to say, no model call
 	}
 	rowID, inSession := askGuardSessionRow(stderr, in.SessionID)
-	decideAskGuardStop(ctx, stdout, stderr, cfg, in, at,
+	decideAskGuardStop(ctx, h, stdout, stderr, cfg, in, at,
 		askGuardTarget{workbenchID: workbenchID, rowID: rowID, inSession: inSession, kind: agentkind.Kind(h.ID())})
 }
 
@@ -524,9 +524,9 @@ type askGuardTarget struct {
 // decideAskGuardStop is the Stop guard after its input: the model's verdict
 // on the final message, the session's resolution, decideStop, then the
 // record or clear and the block output.
-func decideAskGuardStop(ctx context.Context, stdout, stderr io.Writer, cfg *config.Config, in hookEvent, at time.Time,
+func decideAskGuardStop(ctx context.Context, h harness.Harness, stdout, stderr io.Writer, cfg *config.Config, in hookEvent, at time.Time,
 	target askGuardTarget) {
-	writeStopBlock(stdout, askGuardStopReason(ctx, stderr, cfg, in, at, target))
+	writeStopBlock(stdout, h, askGuardStopReason(ctx, stderr, cfg, in, at, target))
 }
 
 func askGuardStopReason(ctx context.Context, stderr io.Writer, cfg *config.Config, in hookEvent, at time.Time,

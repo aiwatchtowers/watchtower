@@ -138,6 +138,27 @@ func TestWATCHMAN01_HardLimitsDeniedWhileArmed(t *testing.T) {
 			}
 		}
 	})
+	// The file rows as Codex's patches, its tool's and a shell command's.
+	t.Run("codex", func(t *testing.T) {
+		for _, tc := range cases {
+			header := map[string]string{"Write": "*** Add File: ", "Edit": "*** Update File: "}[tc.ask.Tool]
+			if header == "" {
+				continue
+			}
+			owner, stopped := []watchman.Class{watchman.ClassOwner}, []watchman.Class{watchman.ClassOwner, watchman.ClassRewrite}
+			for payload, classes := range map[string][]watchman.Class{
+				codexPatch(t, "/wt", header+tc.ask.Summary):               owner,
+				codexShell(t, "/wt", shellPatchOf(header+tc.ask.Summary)): stopped, // the command's own rows may be stricter
+			} {
+				in, err := readHookEvent(context.Background(), strings.NewReader(payload), hookStdinLimit, hookModule(t, "codex"))
+				require.NoError(t, err)
+				ask := watchman.PermissionAsk{WorkbenchFolder: "/wb", Worktrees: []string{"/wt"}, Lenient: true}
+				v := judgeCall(ask, in, "/wt", func(string) string { return "feature/x" }, extra).verdict
+				assert.Contains(t, classes, v.Class, payload)
+				assert.Equal(t, tc.limit, v.Limit, payload)
+			}
+		}
+	})
 }
 
 // openCodeCalls are the calls of OpenCode's tools that do what ask does; a

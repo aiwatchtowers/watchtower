@@ -21,6 +21,7 @@ func registryKinds(t *testing.T, mode string) []string {
 		Mode: mode, AssetDir: filepath.Join(t.TempDir(), "assets"),
 		InboxFeed:            func(context.Context, inboxfeed.Options) (api.Feed, error) { return api.Feed{}, nil },
 		Orchestrator:         &OrchestratorOptions{},
+		MacLoad:              newMacLoadEnv(t).open(),
 		NotificationSettings: func(context.Context) (api.NotificationsState, error) { return api.NotificationsState{}, nil },
 	})
 	if err != nil {
@@ -34,7 +35,7 @@ func registryKinds(t *testing.T, mode string) []string {
 	return kinds
 }
 
-var workbenchOnlyKinds = []string{"ask_alert", "notification_settings", "orchestrator_feed", "orchestrator_setup", "owner_ask",
+var workbenchOnlyKinds = []string{"ask_alert", "mac_load", "notification_settings", "orchestrator_feed", "orchestrator_setup", "owner_ask",
 	"permission_request", "session_chat", "session_report", "session_timeline", "terminal_session", "watchman_session", "workbench",
 	"workbench_comment", "workbench_target"}
 
@@ -100,6 +101,19 @@ func TestNotificationSettingsSource_PublishedUnderWorkbenchOnly(t *testing.T) {
 	}
 }
 
+// The Mac's load is no company data either: both modes publish it, while
+// usage stays out of workbench_only (TestWorkbenchOnlyPublishesNoUsage).
+func TestMacLoadSource_PublishedUnderWorkbenchOnly(t *testing.T) {
+	for _, mode := range []string{policy.MobileWorkbenchOnly, policy.MobileAllowed} {
+		if got := registryKinds(t, mode); !slices.Contains(got, "mac_load") {
+			t.Errorf("%s: mac_load missing from %v", mode, got)
+		}
+	}
+	if !slices.Contains(WorkbenchOnlyKinds, "mac_load") {
+		t.Error("the hub's workbench_only filter drops mac_load")
+	}
+}
+
 func TestPolicyOffToWorkbenchOnlyStartsRestricted(t *testing.T) {
 	if got := registryKinds(t, policy.MobileOff); len(got) != 0 {
 		t.Errorf("off kinds = %v", got)
@@ -157,7 +171,7 @@ func TestChangeTablesCoverTheDatabaseKinds(t *testing.T) {
 		}
 	}
 	for _, k := range registryKinds(t, policy.MobileAllowed) {
-		runnerFed := k == "session_chat" || k == "session_report" || k == "recording_job" || k == "chat_page" || k == "chat_search"
+		runnerFed := k == "session_chat" || k == "session_report" || k == "recording_job" || k == "chat_page" || k == "chat_search" || k == "mac_load"
 		if fed[k] == runnerFed {
 			t.Errorf("%s: in ChangeTables = %v", k, fed[k])
 		}

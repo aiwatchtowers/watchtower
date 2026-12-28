@@ -68,6 +68,9 @@ var knownNonLLMExec = map[string]string{
 	"opencode.runEnv":                    "opencode --version, auth list and models (sign-in state, the Settings model list) and the login shell's PATH and environment, no model call",
 	"opencode.runExport":                 "opencode session export: prints a stored chat for the session feed, no model call",
 	"harness.loginShellOutput":           "unexported; its callers LoginShellPATH and LoginShellWhich run only `echo $PATH` and `which <bare binary name>`, for the binary lookups, no model call",
+	"agy.probeAuth":                      "agy login --status: the sign-in probe, only its exit code is read, no model call",
+	"agy.readModels":                     "agy models: the CLI's model list, no prompt, no model call",
+	"agy.readPlanUsage":                  "agy usage --json: the CLI's own quota read, no turn, no model call",
 	"copilot.probeAuth":                  "copilot sessions list --remote --json: the sign-in probe, lists the account's remote sessions, no model call",
 	"daemon.runPSLocaleIndependent":      "ps -p",
 	"externalmcp.stdioTransport":         "starts an owner Quick Connection's MCP server (a tool server, not an LLM) to list its tools",
@@ -99,6 +102,7 @@ var knownNonLLMExec = map[string]string{
 var knownNonLLMHTTP = map[string]string{
 	"ollama.Do":             "the transport; its callers are scanned",
 	"ollama.ListModels":     "model list, no generation",
+	"ollama.Pull":           "the model download: nothing is generated",
 	"ollama.nativeAPI.call": "model checks and the load request with no prompt: nothing is generated",
 }
 

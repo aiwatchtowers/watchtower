@@ -325,6 +325,8 @@ watchtower workbench spec-review show --ask 5
 watchtower browser status --json
 watchtower browser act click e5
 watchtower automations list --json
+watchtower automations git-status --json
+watchtower automations git-status --compare a.md
 watchtower automations validate a.md
 watchtower automations dry-run 5
 watchtower automations save --path a.md --file f

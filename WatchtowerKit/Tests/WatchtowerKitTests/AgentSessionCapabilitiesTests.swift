@@ -26,7 +26,7 @@ final class AgentSessionCapabilitiesTests: XCTestCase {
                        "copy internal/sessionagent/agent_capabilities.json into the Kit's Resources")
         let table = try AgentSessionCapabilities.decode(go)
         XCTAssertEqual(AgentSessionCapabilities.bundled, table.agents, "the bundled resource is the fixture")
-        XCTAssertEqual(Set(table.agents.keys), ["claude", "codex", "opencode", "copilot"])
+        XCTAssertEqual(Set(table.agents.keys), ["claude", "codex", "opencode", "agy", "copilot"])
 
         let claude = try XCTUnwrap(AgentSessionCapabilities.of("claude"))
         XCTAssertEqual(claude.failureSignal, "hook")
@@ -119,7 +119,7 @@ final class AgentSessionCapabilitiesTests: XCTestCase {
             "state_events", "failure_signal", "interrupt_signal", "idle_signal", "permission_wait", "midturn_input",
             "phone_input", "elicitation", "registry_probe", "compressed_transcript", "subagent_feed", "analytics",
             "launch_hooks", "background_tasks", "app_session_id", "analytics_context",
-            "claude_session_files", "wake", "native_route"
+            "claude_session_files", "wake", "native_route", "start_prompts"
         ]
         for (kind, row) in agents {
             XCTAssertEqual(Set(row.keys), known, kind)

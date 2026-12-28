@@ -26,6 +26,9 @@ package struct SubscriptionUsagePolicy: Sendable {
     package var retainsSavedLimits: Bool { storage == .legacy }
     package let suppliesSurfaceBreakdown: Bool
     package let sendsNotifications: Bool
+    /// The owner may well not have this agent: until its first reading no
+    /// failure is a warning.
+    package let isOptional: Bool
     package let messages: SubscriptionUsageMessages
     package var legacyDurations: Bool { storage == .legacy }
 }

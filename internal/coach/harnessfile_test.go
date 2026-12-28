@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -92,10 +93,24 @@ func TestHarnessFile_ChatAcceptRollback(t *testing.T) {
 	}
 }
 
+// sharedAgentsMD is every order of two names of a workbench's AGENTS.md.
+func sharedAgentsMD() [][2]string {
+	var out [][2]string
+	names := []string{DestRepoAgentsMD, ocRepo, agyRepo}
+	for _, first := range names {
+		for _, second := range names {
+			if first != second {
+				out = append(out, [2]string{first, second})
+			}
+		}
+	}
+	return out
+}
+
 // A workbench has one AGENTS.md: the edit proposed for one agent is not
 // proposed, and not written, a second time for the other.
 func TestCoachSharedInstructionsFileOnce(t *testing.T) {
-	for _, order := range [][2]string{{DestRepoAgentsMD, ocRepo}, {ocRepo, DestRepoAgentsMD}} {
+	for _, order := range sharedAgentsMD() {
 		d := openDBs(t)
 		const owner = "Owner's rule.\n"
 		folder := repoFolderWith(t, map[string]string{"AGENTS.md": owner})
@@ -129,12 +144,13 @@ func TestCoachSharedInstructionsFileOnce(t *testing.T) {
 // Two chats that both pass validation before either files: the insert itself
 // refuses the second name of the workbench's AGENTS.md.
 func TestCoachSharedInstructionsFile_InsertRace(t *testing.T) {
-	assert.Equal(t, []string{ocRepo}, SameText(DestRepoAgentsMD))
-	assert.Equal(t, []string{DestRepoAgentsMD}, SameText(ocRepo))
-	for _, dest := range []string{ocUser, ocSkillRepo, ocSkillUser, DestRepoClaudeMD, DestSession} {
+	assert.Equal(t, []string{agyRepo, ocRepo}, SameText(DestRepoAgentsMD))
+	assert.Equal(t, []string{agyRepo, DestRepoAgentsMD}, SameText(ocRepo))
+	assert.Equal(t, []string{ocRepo, DestRepoAgentsMD}, SameText(agyRepo))
+	for _, dest := range []string{ocUser, agyUser, ocSkillRepo, ocSkillUser, DestRepoClaudeMD, DestSession} {
 		assert.Empty(t, SameText(dest), dest)
 	}
-	for _, order := range [][2]string{{DestRepoAgentsMD, ocRepo}, {ocRepo, DestRepoAgentsMD}} {
+	for _, order := range sharedAgentsMD() {
 		d := openDBs(t)
 		wb := repoWorkbench(t, d, repoFolderWith(t, map[string]string{"AGENTS.md": "Owner's rule.\n"}))
 		a, _ := repoApplier(t, d)
@@ -335,9 +351,7 @@ func TestHarnessFile_FailedWriteKeepsTheFile(t *testing.T) {
 func TestHarnessFile_LoginEnvMovesTheFolder(t *testing.T) {
 	home, moved := t.TempDir(), t.TempDir()
 	user := func(login map[string]string) string {
-		fs := HarnessFolders(Env{Home: home, LoginEnv: func() map[string]string { return login }})
-		require.Len(t, fs, 1)
-		return fs[0].User
+		return harnessFolder(t, Env{Home: home, LoginEnv: func() map[string]string { return login }}, "opencode").User
 	}
 	def := filepath.Join(home, ".config", "opencode")
 	assert.Equal(t, def, user(map[string]string{"HOME": "/elsewhere"}))
@@ -347,9 +361,30 @@ func TestHarnessFile_LoginEnvMovesTheFolder(t *testing.T) {
 
 	t.Setenv("XDG_CONFIG_HOME", moved) // a nil map: this process's environment
 	assert.Equal(t, filepath.Join(moved, "opencode"), user(nil))
-	fs := HarnessFolders(Env{Home: home})
-	require.Len(t, fs, 1)
-	assert.Equal(t, def, fs[0].User, "no seam: no environment")
+	assert.Equal(t, def, harnessFolder(t, Env{Home: home}, "opencode").User, "no seam: no environment")
+}
+
+// harnessFolder is one agent's HarnessFolders entry.
+func harnessFolder(t *testing.T, e Env, agent string) HarnessFolder {
+	t.Helper()
+	fs := HarnessFolders(e)
+	i := slices.IndexFunc(fs, func(f HarnessFolder) bool { return f.Agent == agent })
+	require.GreaterOrEqual(t, i, 0, agent)
+	return fs[i]
+}
+
+// Only an agent whose folder the login shell may move is a guess when the
+// shell does not answer; each names its own instruction file.
+func TestHarnessFolders_GuessOnlyWhereTheShellDecides(t *testing.T) {
+	t.Setenv("OPENCODE_CONFIG_DIR", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	e := Env{Home: t.TempDir(), LoginEnv: func() map[string]string { return nil }}
+	oc, agy := harnessFolder(t, e, "opencode"), harnessFolder(t, e, "agy")
+	require.ErrorIs(t, oc.Guess, errFolderUnknown)
+	assert.Equal(t, "AGENTS.md", oc.InstructionsFile)
+	require.NoError(t, agy.Guess)
+	assert.Equal(t, HarnessFolder{Agent: "agy", User: filepath.Join(e.Home, ".gemini"), InstructionsUser: agyUser,
+		InstructionsFile: "GEMINI.md"}, agy)
 }
 
 // What Accept writes to the owner's folder is in the config folder of the

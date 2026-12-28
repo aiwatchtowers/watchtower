@@ -255,8 +255,8 @@ private struct AskSourceLinksView: View {
         FlowRow(spacing: Spacing.regular) {
             ForEach(links) { link in
                 switch link.destination {
-                case let .session(id): NavigationLink(value: SessionRoute(id: id)) { label(link) }.buttonStyle(.plain)
-                case let .target(id): NavigationLink(value: BoardTargetRoute(id: id)) { label(link) }.buttonStyle(.plain)
+                case let .session(id): RouteLink(SessionRoute(id: id)) { label(link) }.buttonStyle(.plain)
+                case let .target(id): RouteLink(BoardTargetRoute(id: id)) { label(link) }.buttonStyle(.plain)
                 }
             }
         }

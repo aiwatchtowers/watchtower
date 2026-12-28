@@ -19,7 +19,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": []
@@ -81,7 +82,8 @@
           ],
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": []
@@ -108,7 +110,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": []
@@ -140,7 +143,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": [
@@ -175,7 +179,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": [
@@ -207,7 +212,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": [
@@ -244,7 +250,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": [
@@ -276,7 +283,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": []
@@ -303,7 +311,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": [
@@ -335,7 +344,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": [
@@ -367,7 +377,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": [
@@ -399,7 +410,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": [
@@ -431,7 +443,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": [
@@ -463,7 +476,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": []
@@ -494,7 +508,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": []
@@ -529,7 +544,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": []
@@ -561,7 +577,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": [
@@ -597,10 +614,117 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
+        },
+        "reserved_not_enforced": [],
+        "errors": []
+      }
+    },
+    {
+      "name": "providers_agy_allowed",
+      "raw": {
+        "AllowedAIProviders": [
+          "agy"
+        ]
+      },
+      "want": {
+        "managed": true,
+        "domain": "com.watchtower.desktop",
+        "keys": {
+          "AllowedSources": null,
+          "MobileSync": null,
+          "AllowedQuickConnections": null,
+          "AllowAutomationShell": null,
+          "AllowedAIProviders": [
+            "agy"
+          ],
+          "AllowClaudeAITools": null,
+          "PurgeRevokedData": null,
+          "PurgeGraceHours": null,
+          "AllowBackgroundAI": null,
+          "AllowCloudWhenLocalUnavailable": null,
+          "SlackApps": null,
+          "CompanyBundle": null,
+          "AllowAtlassianAPIToken": null,
           "AllowOwnGoogleProject": null
         },
         "reserved_not_enforced": [],
         "errors": []
+      }
+    },
+    {
+      "name": "providers_agy_denied",
+      "raw": {
+        "AllowedAIProviders": [
+          "claude",
+          "codex",
+          "ollama"
+        ]
+      },
+      "want": {
+        "managed": true,
+        "domain": "com.watchtower.desktop",
+        "keys": {
+          "AllowedSources": null,
+          "MobileSync": null,
+          "AllowedQuickConnections": null,
+          "AllowAutomationShell": null,
+          "AllowedAIProviders": [
+            "claude",
+            "codex",
+            "ollama"
+          ],
+          "AllowClaudeAITools": null,
+          "PurgeRevokedData": null,
+          "PurgeGraceHours": null,
+          "AllowBackgroundAI": null,
+          "AllowCloudWhenLocalUnavailable": null,
+          "SlackApps": null,
+          "CompanyBundle": null,
+          "AllowAtlassianAPIToken": null,
+          "AllowOwnGoogleProject": null
+        },
+        "reserved_not_enforced": [],
+        "errors": []
+      }
+    },
+    {
+      "name": "providers_agy_mixed",
+      "raw": {
+        "AllowedAIProviders": [
+          "agy",
+          "gpt"
+        ]
+      },
+      "want": {
+        "managed": true,
+        "domain": "com.watchtower.desktop",
+        "keys": {
+          "AllowedSources": null,
+          "MobileSync": null,
+          "AllowedQuickConnections": null,
+          "AllowAutomationShell": null,
+          "AllowedAIProviders": [
+            "agy"
+          ],
+          "AllowClaudeAITools": null,
+          "PurgeRevokedData": null,
+          "PurgeGraceHours": null,
+          "AllowBackgroundAI": null,
+          "AllowCloudWhenLocalUnavailable": null,
+          "SlackApps": null,
+          "CompanyBundle": null,
+          "AllowAtlassianAPIToken": null,
+          "AllowOwnGoogleProject": null
+        },
+        "reserved_not_enforced": [],
+        "errors": [
+          {
+            "key": "AllowedAIProviders",
+            "problem": "unknown_value"
+          }
+        ]
       }
     },
     {
@@ -629,7 +753,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": [
@@ -663,7 +788,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": [
@@ -701,7 +827,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": [
@@ -733,7 +860,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": []
@@ -760,7 +888,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [
           "RetentionDays"
@@ -793,7 +922,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [
           "RequireDatabaseEncryption",
@@ -833,7 +963,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": []
@@ -862,7 +993,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": [
@@ -911,7 +1043,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": [
@@ -958,7 +1091,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": [
@@ -1000,7 +1134,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": [
@@ -1034,7 +1169,8 @@
           "SlackApps": null,
           "CompanyBundle": "eyJ2IjoxLCJjb21wYW55IjoiQWNtZSIsImF0bGFzc2lhbiI6eyJjbGllbnRfaWQiOiJhY21lQ2xpZW50SWQwMSIsImNsaWVudF9zZWNyZXQiOiJhY21lLXNlY3JldCIsInNpdGUiOiJodHRwczovL2FjbWUuYXRsYXNzaWFuLm5ldCIsImNvbmZsdWVuY2UiOnRydWV9fQ",
           "AllowAtlassianAPIToken": false,
-          "AllowOwnGoogleProject": true
+          "AllowOwnGoogleProject": true,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": []
@@ -1063,7 +1199,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": false,
-          "AllowOwnGoogleProject": false
+          "AllowOwnGoogleProject": false,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": [
@@ -1103,7 +1240,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": [
@@ -1135,7 +1273,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": [
@@ -1186,7 +1325,8 @@
           ],
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": []
@@ -1213,7 +1353,8 @@
           "SlackApps": [],
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": [
@@ -1267,7 +1408,8 @@
           ],
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": [
@@ -1313,7 +1455,8 @@
           ],
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": [
@@ -1345,7 +1488,8 @@
           "SlackApps": [],
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": []
@@ -1372,7 +1516,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": []
@@ -1399,7 +1544,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": []
@@ -1426,7 +1572,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": [
@@ -1461,7 +1608,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": [
@@ -1505,7 +1653,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": []
@@ -1532,7 +1681,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": []
@@ -1559,7 +1709,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": []
@@ -1586,7 +1737,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": []
@@ -1613,7 +1765,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": [
@@ -1645,7 +1798,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": [
@@ -1677,7 +1831,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": [
@@ -1709,7 +1864,8 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": [
@@ -1741,12 +1897,140 @@
           "SlackApps": null,
           "CompanyBundle": null,
           "AllowAtlassianAPIToken": null,
-          "AllowOwnGoogleProject": null
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": null
         },
         "reserved_not_enforced": [],
         "errors": [
           {
             "key": "PurgeGraceHours",
+            "problem": "wrong_type"
+          }
+        ]
+      }
+    },
+    {
+      "name": "cloud_when_local_unavailable_true",
+      "raw": {
+        "AllowCloudWhenLocalUnavailable": true
+      },
+      "want": {
+        "managed": true,
+        "domain": "com.watchtower.desktop",
+        "keys": {
+          "AllowedSources": null,
+          "MobileSync": null,
+          "AllowedQuickConnections": null,
+          "AllowAutomationShell": null,
+          "AllowedAIProviders": null,
+          "AllowClaudeAITools": null,
+          "PurgeRevokedData": null,
+          "PurgeGraceHours": null,
+          "AllowBackgroundAI": null,
+          "SlackApps": null,
+          "CompanyBundle": null,
+          "AllowAtlassianAPIToken": null,
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": true
+        },
+        "reserved_not_enforced": [],
+        "errors": []
+      }
+    },
+    {
+      "name": "cloud_when_local_unavailable_false",
+      "raw": {
+        "AllowCloudWhenLocalUnavailable": false
+      },
+      "want": {
+        "managed": true,
+        "domain": "com.watchtower.desktop",
+        "keys": {
+          "AllowedSources": null,
+          "MobileSync": null,
+          "AllowedQuickConnections": null,
+          "AllowAutomationShell": null,
+          "AllowedAIProviders": null,
+          "AllowClaudeAITools": null,
+          "PurgeRevokedData": null,
+          "PurgeGraceHours": null,
+          "AllowBackgroundAI": null,
+          "SlackApps": null,
+          "CompanyBundle": null,
+          "AllowAtlassianAPIToken": null,
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": false
+        },
+        "reserved_not_enforced": [],
+        "errors": []
+      }
+    },
+    {
+      "name": "cloud_when_local_unavailable_as_integer",
+      "raw": {
+        "AllowCloudWhenLocalUnavailable": 1
+      },
+      "want": {
+        "managed": true,
+        "domain": "com.watchtower.desktop",
+        "keys": {
+          "AllowedSources": null,
+          "MobileSync": null,
+          "AllowedQuickConnections": null,
+          "AllowAutomationShell": null,
+          "AllowedAIProviders": null,
+          "AllowClaudeAITools": null,
+          "PurgeRevokedData": null,
+          "PurgeGraceHours": null,
+          "AllowBackgroundAI": null,
+          "SlackApps": null,
+          "CompanyBundle": null,
+          "AllowAtlassianAPIToken": null,
+          "AllowOwnGoogleProject": null,
+          "AllowCloudWhenLocalUnavailable": false
+        },
+        "reserved_not_enforced": [],
+        "errors": [
+          {
+            "key": "AllowCloudWhenLocalUnavailable",
+            "problem": "wrong_type"
+          }
+        ]
+      }
+    },
+    {
+      "name": "cloud_when_local_unavailable_wrong_type_keeps_key_order",
+      "raw": {
+        "AllowCloudWhenLocalUnavailable": "true",
+        "AllowOwnGoogleProject": 1
+      },
+      "want": {
+        "managed": true,
+        "domain": "com.watchtower.desktop",
+        "keys": {
+          "AllowedSources": null,
+          "MobileSync": null,
+          "AllowedQuickConnections": null,
+          "AllowAutomationShell": null,
+          "AllowedAIProviders": null,
+          "AllowClaudeAITools": null,
+          "PurgeRevokedData": null,
+          "PurgeGraceHours": null,
+          "AllowBackgroundAI": null,
+          "SlackApps": null,
+          "CompanyBundle": null,
+          "AllowAtlassianAPIToken": null,
+          "AllowOwnGoogleProject": false,
+          "AllowCloudWhenLocalUnavailable": false
+        },
+        "reserved_not_enforced": [],
+        "errors": [
+          {
+            "key": "AllowOwnGoogleProject",
+            "problem": "wrong_type"
+          },
+          {
+            "key": "AllowCloudWhenLocalUnavailable",
             "problem": "wrong_type"
           }
         ]

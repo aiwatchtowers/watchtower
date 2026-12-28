@@ -212,12 +212,13 @@ func pauseDuringWrite(t *testing.T, p *Publisher, tr *stuckWrite, answer bool) (
 var writeOps = []string{"save", "delete"}
 
 // stuckKinds is a publisher of two kinds whose next cycle hangs in op of the
-// first one, src; later is published after it.
+// first one, src; later is published after it. src is an urgent kind, so its
+// save is its own on the relay (batch_pause_test.go has the batch's).
 func stuckKinds(t *testing.T, op string) (r *rig, p *Publisher, tr *stuckWrite, src, later *fakeSource) {
 	t.Helper()
 	r = newRig(t, transport.KindRelay)
-	src, later = &fakeSource{kind: "target"}, &fakeSource{kind: "workbench"}
-	if slices.Index(publishOrder, "target") > slices.Index(publishOrder, "workbench") {
+	src, later = &fakeSource{kind: "owner_ask"}, &fakeSource{kind: "workbench"}
+	if slices.Index(publishOrder, "owner_ask") > slices.Index(publishOrder, "workbench") {
 		src, later = later, src
 	}
 	src.set(item("1", `{"v":1}`))

@@ -65,7 +65,10 @@ type HeartbeatFacts struct {
 	// WatchmanStart: the hub starts a session with Watchman from the phone
 	// (watchman_start, #3675); false carries no capability.
 	WatchmanStart bool
-	Recordings    func() bool
+	// MacLoad says whether this Mac's load is measured now; nil or false
+	// carries no capability.
+	MacLoad    func() bool
+	Recordings func() bool
 	// Chat says whether the AI chat is on and, when off, why (wire.ChatOff*);
 	// nil carries no chat capability.
 	Chat func() (on bool, reason string)
@@ -206,6 +209,9 @@ func (h *heartbeatSource) Items(ctx context.Context) ([]Item, error) {
 	}
 	if h.f.WatchmanStart {
 		caps.WatchmanStart = wire.WatchmanStartOn
+	}
+	if h.f.MacLoad != nil && h.f.MacLoad() {
+		caps.MacLoad = wire.MacLoadOn
 	}
 	var stuck time.Time
 	if h.f.StuckSince != nil {

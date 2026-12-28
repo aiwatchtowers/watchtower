@@ -211,14 +211,16 @@ enum WatchmanPhoneText {
     static let correctionSent = "Sent to the session"
     static let correctionOnItsWay = "Saved. Your tower sends it to the session when it can."
     static func correctionNotSent(_ problem: String) -> String { "Not sent — \(problem). Retry it in the journal on your tower." }
+    static let correctionUnconfirmed = "The session did not confirm it: it may have been sent. Look at its terminal on your tower."
     static let correctionTooLong = "Keep it under 4,000 characters"
     static let otherDecision = "A Watchman decision no longer shown here"
 
-    /// Where a correction the tower stored stands: sent to a session; Not sent, with the reason the Mac gave; or
-    /// saved, with no promise (an older Mac never says, H7). Nil for an OK, and while the judgement is on its way.
+    /// Where a correction the tower stored stands: sent to a session; maybe sent, with nothing to confirm it
+    /// (never sent again, #3033); Not sent, with the reason the Mac gave; or saved, with no promise (an older Mac never says, H7). Nil for an OK, and while the judgement is on its way.
     static func correctionDelivery(_ decision: WatchmanSession.Decision, verdict: String) -> String? {
         guard verdict == "corrected" else { return nil }
         if decision.correctionSentAt != nil { return correctionSent }
+        if decision.correctionUnconfirmed { return correctionUnconfirmed }
         return decision.correctionProblem.isEmpty ? correctionOnItsWay : correctionNotSent(decision.correctionProblem)
     }
 

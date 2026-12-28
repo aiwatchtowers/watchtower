@@ -32,7 +32,7 @@ package enum PlanUsageNoticePolicy {
             guard let reset = PlanUsageDates.parse(entry.split(separator: "|").last.map(String.init)) else { return false }
             return reset.addingTimeInterval(60) >= now
         }
-        guard !PlanUsagePresentation.isStale(s, now: now) else { return (notices: [], sent: kept) }
+        guard s.provider.subscription.sendsNotifications, !PlanUsagePresentation.isStale(s, now: now) else { return (notices: [], sent: kept) }
 
         var notices: [PlanUsageNotice] = []
         for limit in s.limits {

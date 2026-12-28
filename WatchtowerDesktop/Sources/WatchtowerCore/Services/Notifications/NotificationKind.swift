@@ -96,12 +96,14 @@ package enum NotificationKind: String, CaseIterable, Sendable {
     case briefingDecision = "briefing.decision"
     case automationRun = "automation.run"
     case automationDisabled = "automation.disabled"
+    case automationNotPushed = "automation.not_pushed"
     case targetsExtract = "targets.extract"
     case accountPlanLimit = "account.plan_limit"
     case accountPurge = "account.purge"
     case accountUpdate = "account.update"
     case accountPhoneTyping = "account.phone_typing"
     case accountBoardConfig = "account.board_config"
+    case accountLocalSent = "account.local_sent"
 
     package var info: NotificationKindInfo {
         switch self {
@@ -114,11 +116,11 @@ package enum NotificationKind: String, CaseIterable, Sendable {
         case .meetingStillRecording: .both(.meetings, locked: true)
         case .meetingCallAudioSilent: .macOnly(.meetings)
         case .briefingReady, .briefingDecision: .both(.briefing)
-        case .automationRun, .automationDisabled: .both(.automations)
+        case .automationRun, .automationDisabled, .automationNotPushed: .both(.automations)
         case .targetsExtract: .macOnly(.targets)
         case .accountPlanLimit: .both(.account)
         case .accountPurge: .both(.account, locked: true)
-        case .accountUpdate, .accountPhoneTyping, .accountBoardConfig: .macOnly(.account)
+        case .accountUpdate, .accountPhoneTyping, .accountBoardConfig, .accountLocalSent: .macOnly(.account)
         }
     }
 }

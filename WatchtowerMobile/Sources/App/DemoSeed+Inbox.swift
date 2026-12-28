@@ -31,8 +31,8 @@ extension DemoSeed {
         static let replyProposal = "a102"
         static let weeklyReport = "o901"
 
-        /// The heartbeat's capabilities on a hub that publishes the Inbox (and chat).
-        static let capabilities = HeartbeatCapabilities(chat: "on", inbox: "on")
+        /// The heartbeat's capabilities on a hub that publishes the Inbox (and chat, and its Mac's load).
+        static let capabilities = HeartbeatCapabilities(chat: "on", inbox: "on", macLoad: "on")
 
         static func feed(now: Date) -> Feed {
             Feed(v: 1, builtAt: stamp(now), folders: folders(), cards: cards(now: now))

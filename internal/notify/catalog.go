@@ -110,12 +110,14 @@ var kinds = []Kind{
 	both("briefing.decision", "briefing", "New decision", ""),
 	both("automation.run", "automations", "Run finished", ""),
 	both("automation.disabled", "automations", "Automation turned off", ""),
+	both("automation.not_pushed", "automations", "Automation not pushed", ""),
 	macOnly("targets.extract", "targets", "Extraction ready or failed", ""),
 	both("account.plan_limit", "account", "Plan limits", ""),
 	locked(both("account.purge", "account", "Data removal after revoked access", "")),
 	macOnly("account.update", "account", "Update available", ""),
 	macOnly("account.phone_typing", "account", "A phone asks to type on this Mac", ""),
 	macOnly("account.board_config", "account", "Jira board settings changed", ""),
+	macOnly("account.local_sent", "account", "Ticked data is being sent", ""),
 }
 
 var kindIndex = func() map[string]int {

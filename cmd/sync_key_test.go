@@ -25,6 +25,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/dbkey"
 	"watchtower/internal/dbkey/dbkeytest"
+	"watchtower/internal/macload"
 	"watchtower/internal/tower"
 )
 
@@ -77,7 +78,7 @@ func TestSyncDaemon_LockedRetriesThenRuns(t *testing.T) {
 	startChatEngineFn = func(context.Context, *config.Config, func() bool, *log.Logger) (*chatengine.Engine, func()) {
 		return nil, func() {}
 	}
-	startGoHubFn = func(context.Context, *config.Config, *db.DB, *tower.Tower, notifyPhones, *chatengine.Engine, *log.Logger) func() {
+	startGoHubFn = func(context.Context, *config.Config, *db.DB, *tower.Tower, notifyPhones, *macload.Service, *chatengine.Engine, *log.Logger) func() {
 		return func() {}
 	}
 	runCtx, runCancel := context.WithCancel(context.Background())

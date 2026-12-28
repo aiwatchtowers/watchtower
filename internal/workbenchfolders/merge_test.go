@@ -677,6 +677,51 @@ func TestMergeMovesSessionDecisions(t *testing.T) {
 	assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM session_decisions`))
 }
 
+// The push queue (00275) moves whole: a waiting save, a deletion whose
+// automation is gone, and a settled row, which holds what is known about main.
+func TestMergeMovesTheAutomationPushes(t *testing.T) {
+	ctx := context.Background()
+	d := testDB(t)
+	a := bench(t, d, "acme", dir(t, "acme"))
+	bDir := dir(t, "tools")
+	b := bench(t, d, "tools", bDir)
+	now := time.Date(2026, 12, 27, 9, 0, 0, 0, time.UTC)
+	recipe := func(slug string) *db.Automation {
+		t.Helper()
+		id, err := d.UpsertAutomationIndex(db.Automation{
+			Slug: slug, Scope: "workbench", ProjectID: b, Path: filepath.Join(bDir, ".watchtower", "automations", slug+".md"),
+			Name: slug, TriggerKind: "manual", RecipeText: slug, ContentHash: "c", ApprovalHash: "h",
+		})
+		require.NoError(t, err)
+		require.NoError(t, d.ConfirmAutomation(id, db.AutomationSeen{ApprovalHash: "h", ContentHash: "c", SavedHere: true}, db.NoPushBase, now))
+		got, err := d.GetAutomation(id)
+		require.NoError(t, err)
+		return got
+	}
+	recipe("waiting")
+	deleted, settled := recipe("deleted"), recipe("settled")
+	require.NoError(t, d.DeleteIdleAutomation(deleted.ID, db.NoPushBase, now))
+	read, err := d.GetAutomationPush(settled.Path)
+	require.NoError(t, err)
+	ok, err := d.FinishAutomationPush(*read, db.AutomationPushResult{
+		State: db.PushPushed, PushedBlob: "blob", PushedCommit: "commit", Synced: true}, now)
+	require.NoError(t, err)
+	require.True(t, ok)
+	want, err := d.ListAutomationPushes()
+	require.NoError(t, err)
+	require.Len(t, want, 3)
+	for i := range want {
+		want[i].WorkbenchID = a
+	}
+
+	_, err = Merge(ctx, d, b, a, nil)
+	require.NoError(t, err)
+
+	got, err := d.ListAutomationPushes()
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
+}
+
 // SDEC-02: the merge re-keys the decisions journal and never deletes from it,
 // so its mergeTables entry must be the plain re-key (opDrop and opDedupe
 // delete rows). The db-side guard scans SQL text, which the generic UPDATE

@@ -39,6 +39,24 @@ func (Module) Look(ctx context.Context, baseURL, model string) (names []string, 
 	return Look(ctx, baseURL, model)
 }
 
+// Version implements localserver.Server.
+func (Module) Version(ctx context.Context, baseURL string) (string, error) {
+	return Version(ctx, baseURL)
+}
+
+// OtherProgram implements localserver.Server.
+func (Module) OtherProgram(ctx context.Context, baseURL string) bool {
+	return OtherProgram(ctx, baseURL)
+}
+
+// Pull implements localserver.Server.
+func (Module) Pull(ctx context.Context, baseURL, model string, progress func(localserver.PullProgress)) error {
+	return Pull(ctx, baseURL, model, progress)
+}
+
+// SameModel implements localserver.Server.
+func (Module) SameModel(a, b string) bool { return SameModel(a, b) }
+
 // HasCloudName implements localserver.Server.
 func (Module) HasCloudName(model string) bool { return HasCloudName(model) }
 

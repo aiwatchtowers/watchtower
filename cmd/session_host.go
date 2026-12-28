@@ -80,7 +80,7 @@ func runSessionHost(cmd *cobra.Command, _ []string) error {
 	defer stop()
 	logOut := cmd.ErrOrStderr()
 	srv := newSessionHostServer(sessionhost.Options{IdleExit: sessionHostIdleExit, RingSize: sessionHostRingSize,
-		CodexWatch: openCodexWatchStore, PluginWatch: openPluginWatchStore,
+		CodexWatch: openCodexWatchStore, PluginWatch: openPluginWatchStore, ToolGate: sessionToolGate{},
 		Logf: func(format string, args ...any) { fmt.Fprintf(logOut, format+"\n", args...) }})
 	if err := srv.Serve(ctx, l); err != nil {
 		return fmt.Errorf("session-host: %w", err)

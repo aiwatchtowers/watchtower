@@ -87,6 +87,10 @@ extension WorkbenchesViewModel {
         do {
             try await resume(row, placement: .background)
             applyTuning(.running(row.id), projectID: projectID, generation: generation)
+        } catch TargetStartError.inProgress {
+            // The owner's own open of it is under way: the panel follows the
+            // session's live state from here.
+            applyTuning(.running(row.id), projectID: projectID, generation: generation)
         } catch {
             applyTuning(.failed(Self.tuningStartMessage(error)), retry: .tune, projectID: projectID, generation: generation)
         }

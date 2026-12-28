@@ -33,6 +33,6 @@ func TestWake_ResumedRunReachesTheLineGate(t *testing.T) {
 	require.NoError(t, err)
 	hold, _ := sessionline.Gate(state, now)
 	assert.Empty(t, hold, "the resumed run is admitted")
-	_, canSubmit, _ := sessionline.Vouch(state, s, true)
+	_, canSubmit, _, _ := sessionline.Vouch(state, s, true)
 	assert.True(t, canSubmit, "its hooks vouch for the Return")
 }

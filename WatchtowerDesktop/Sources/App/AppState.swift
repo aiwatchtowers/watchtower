@@ -56,7 +56,8 @@ final class AppState {
     let managedPolicy: ManagedPolicyCenter
     @ObservationIgnored private(set) lazy var backgroundAIRefresher = makeBackgroundAIRefresher() // #1886, started with the policy
     var backgroundAIConsentSheet = BackgroundAIConsentSheet() // #1886, AppState+BackgroundAI
-    @ObservationIgnored private(set) lazy var localOnlySettings = makeLocalOnlySettings() // a write or a test outlives the Settings window
+    @ObservationIgnored lazy var localOnlySettings = makeLocalOnlySettings() // a write or a test outlives the Settings window; tests set their own
+    @ObservationIgnored private(set) lazy var localModelSetup = makeLocalModelSetup() // a download outlives the sheet and Settings
     var localOnly = LocalOnlySettings.off // for what a screen draws, `reloadLocalOnly()`; a press reads the file itself
     var isDBAvailable: Bool { databaseManager != nil }
 
@@ -94,8 +95,7 @@ final class AppState {
     /// The owner (`OwnerQueries.resolve`, OWNER-01); unknown → `NoOwnerEmptyState` (OWNER-02). Re-read on
     /// DB open, account reloads and Day Plan/Briefings/Inbox appear (the daemon fills Jira's cross-process).
     private(set) var owner: Owner = .unknown
-    /// With the owner unknown, the source still to report it (`OwnerQueries.pendingIdentitySource`).
-    private(set) var ownerPendingSource: String?
+    private(set) var ownerPendingSource: String? // owner unknown: the source still to report it (`pendingIdentitySource`)
 
     var settingsTab: SettingsTab = .general // the Settings window's selected tab: an in-app link opens Settings on it
     var settingsAnchor: SettingsAnchor? // a section the tab scrolls to once it shows (the tab clears it)
@@ -378,6 +378,11 @@ final class AppState {
     /// Launches the sessions automation runs request (spec §13.1); built
     /// once with the Workbench wiring, polling while the feature is on.
     private(set) var automationSessionCenter: AutomationSessionCenter?
+    /// Sends approved recipes to main and reads each one's git status.
+    private(set) var automationPushCenter: AutomationPushCenter?
+    @ObservationIgnored var ownerConfirmSocket = OwnerConfirmSocket.untried
+    /// A "not pushed" click waiting for the model it opens.
+    var pendingAutomationPush: AutomationPushTarget?
     /// The "Run Automation…" palette (⌃⌘R) is up.
     var isRunAutomationPaletteShown = false
     private(set) var automationKeys: LeaderHotKeyController? // the leader + key sequences (spec §3.2); nil without hotkeys
@@ -391,6 +396,7 @@ final class AppState {
     /// Claude plan limits (menu bar text, tray rows, Usage tab); nil until the database is open.
     private(set) var planUsageCenter: PlanUsageCenter?
     var accountPurgeCenter: AccountPurgeCenter? // the account purge ledger (board #601): red lines, Home banner, notices
+    @ObservationIgnored var localSentWatch: LocalSentWatch? // tells once per outage that ticked data goes to Claude or Codex
     let fileVault = FileVaultWatch() // `fdesetup status` at launch and on activation (#1769)
     var slackLiveStatusCenter: SlackLiveStatusCenter? // the Slack Live probe's verdicts (Connections → Slack)
     var slackConnectListener: SlackConnectListenerHost? // `slack connect serve` on 18551 (#1709); none under XCTest
@@ -563,8 +569,9 @@ final class AppState {
     /// children or ask macOS for permissions; nil runs the real thing
     /// (`daemonManager`, `wireAppDatabase`'s body).
     @ObservationIgnored var daemonControlOverride: (any DaemonControl)?
-    /// The Desktop's one tower client (`AppState+Tower`); tests set their own.
+    /// The tower client the screens share (`AppState+Tower`); tests set their own. Only the Mac's load has another (`AppState+MacLoad`).
     @ObservationIgnored lazy var towerClient: TowerClient = makeTowerClient()
+    @ObservationIgnored lazy var macLoad = makeMacLoadModel() // AppState+MacLoad: Usage → This Mac and the tray line
     @ObservationIgnored lazy var notificationsViewModel = makeNotificationsViewModel() // AppState+Tower
     /// The owner's pause, from `tower.hello` or the last Pause/Resume (the tray).
     var syncPaused = false
@@ -826,9 +833,9 @@ final class AppState {
                     // Sessions waiting in the Undo batch were deleted in the
                     // quit's async phase (PROJ-17, `QuitCoordinator`).
                     self?.stopHubCenterForQuit()
-                    self?.automationsViewModel?.stop(); self?.automationSessionCenter?.stop()
+                    self?.automationsViewModel?.stop(); self?.automationSessionCenter?.stop(); self?.automationPushCenter?.stop()
                     self?.homeCenter.endReading(); self?.learnCenter.stop()
-                    self?.readinessCenter.stop(); NotificationRoutesStore.shared.stop()
+                    self?.readinessCenter.stop(); self?.localSentWatch?.stop(); NotificationRoutesStore.shared.stop()
                 }
             }
         }
@@ -1396,6 +1403,10 @@ final class AppState {
         wireInboxRoute(vm)
         automationEditorCenter = editorCenter
         automationTemplatePanels = makeTemplatePanels(vm: vm, cli: cli)
+        automationPushCenter = makeAutomationPushCenter(dbPool: dbPool)
+        automationPushCenter?.setOnScreen(uiVisibility.isOnScreen)
+        syncAutomationPushCenter()
+        deliverAutomationPush()
     }
 
     /// The onboarding on screen was started from Settings: it can be
@@ -1571,9 +1582,8 @@ final class AppState {
         initFeatureViewModels(manager: manager)
     }
 
-    /// Builds every feature ViewModel and starts their sync-tolerant polling,
-    /// once the DB is open and splash has decided to hand off to the main UI.
-    /// Pulled out of `initialize()` to keep that function under the lint limit.
+    /// Builds every feature ViewModel and starts their sync-tolerant polling, once the DB is open
+    /// and splash hands off to the main UI. Out of `initialize()` for the lint limit.
     private func initFeatureViewModels(manager: DatabaseManager) {
         startNotificationRoutes(dbPool: manager.dbPool) // before every center that posts
         initCalendar(dbPool: manager.dbPool)
@@ -1599,7 +1609,7 @@ final class AppState {
         initAccountPurges(dbPool: manager.dbPool, cliRunner: ProcessCLIRunner.makeDefault())
         initSlackLive(dbPool: manager.dbPool, cliRunner: ProcessCLIRunner.makeDefault())
         startDigestWatcher(dbPool: manager.dbPool)
-        startMeetingReminders(dbPool: manager.dbPool)
+        startMeetingReminders(dbPool: manager.dbPool); initLocalSentWatch(dbPool: manager.dbPool); readLocalModelSetup()
         startWarmEnginePolicy(dbPool: manager.dbPool)
         readinessCenter.start(pool: manager.dbPool)
         homeCenter.beginReading(pool: manager.dbPool)
@@ -1890,6 +1900,7 @@ final class AppState {
             vm.hostRestartListURL = HostRestartList.defaultURL() // the reattach leaves the restart's rows to it
         }
         vm.startHostReattach()
+        vm.followOutsideRuns() // sub-sessions and woken sessions go live without a click
         // Board #1716: sessions whose delete cleanup a quit or crash cut short are cleaned again, once.
         Task { [weak vm] in await vm?.requeueDeletingRowsAtLaunch() }
         startHostRestart() // after the reattach: it stops what the reattach adopted
@@ -1902,6 +1913,7 @@ final class AppState {
             automationSessionCenter = makeAutomationSessionCenter(dbPool: dbPool, cliRunner: cliRunner)
         }
         syncAutomationSessionCenter()
+        deliverAutomationPush()
     }
 
     /// The spec review author loop and Discuss threads (#1121, #1036): the

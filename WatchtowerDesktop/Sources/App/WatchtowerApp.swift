@@ -94,7 +94,7 @@ class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
     /// `forwarded` flag of its own — so widening the wire payload cannot re-open it.
     ///
     /// The keys the FORWARDED branches read (`type`, `digestId`, `ideaId`, `trackId`, `transcriptID`,
-    /// `projectId`, `pane`, `subjectId`, `askId`, `automationId`, `runId`) must stay in sync with
+    /// `projectId`, `pane`, `subjectId`, `askId`, `automationId`, `runId`, `recipePath`, `place`) must stay in sync with
     /// `NotificationForwarding.routedKeys`, the allowlist of what crosses the boundary.
     /// The self-received branches legitimately read more (`eventId`, `conferenceUrl`):
     /// those keys are absent by design from the forwarded payload and must stay so.
@@ -118,7 +118,7 @@ class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
                 appState?.selectedDestination = .digests
             }
         case "track", "track_update", "briefing", "task_overdue", "target_extract", "daily_summary", "update",
-             "agent_action", "plan_usage":
+             "agent_action", "plan_usage", "mac_load", "local_sent", AutomationPushNotifier.pushType:
             routeNavigation(userInfo["type"] as? String, userInfo: userInfo, appState: appState)
         case "account_purge":
             appState?.openAccountConnection(source: userInfo["source"] as? String ?? "")
@@ -194,6 +194,14 @@ class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
         case "plan_usage":
             UserDefaults.standard.set(UsageView.Tab.plan.rawValue, forKey: UsageView.selectedTabKey)
             appState?.selectedDestination = .usage
+        case "mac_load":
+            // A press on the Stream Deck's CPU, RAM or SSD key.
+            appState?.openMacLoad()
+        case "local_sent":
+            // Settings → System holds AI → On This Mac Only.
+            appState?.openSettings(.system, anchor: nil)
+        case AutomationPushNotifier.pushType:
+            routeAutomationPush(userInfo, appState: appState)
         case "update":
             // An update push opens the Software Update window, where it installs.
             if let present = appState?.updateService.presentUpdateWindow {

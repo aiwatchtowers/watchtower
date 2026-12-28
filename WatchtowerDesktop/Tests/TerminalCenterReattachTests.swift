@@ -607,6 +607,90 @@ final class TerminalCenterReattachTests: XCTestCase {
         hosted.detachFromHost()
     }
 
+    /// The pane lost a run whose Return the host holds and reads it as ended;
+    /// taking the same run over again brings the hold and its bar back, as the
+    /// host still presses that Return. Another run holds nothing.
+    func testAdoptingTheSameRunKeepsItsHeldReturn() async throws {
+        let row = try await sessionRow()
+        func info(_ run: String) -> SessionHostSessionInfo {
+            SessionHostSessionInfo(row: row.id, run: run, pid: 7500, startedAtMs: 1, exited: false, code: nil)
+        }
+        func event(_ kind: SessionHostDeliveryEvent.Kind, held: Bool = false) -> SessionHostDeliveryEvent {
+            SessionHostDeliveryEvent(row: row.id, run: "run-h", kind: kind, id: "l1", endsInBackslash: false, returnHeld: held)
+        }
+        var ends: [TerminalCenter.HeldReturnEnd] = []
+        center.onHeldReturnEnded = { ends.append($1) }
+        center.adopt(row, info: info("run-h"))
+        let hosted = try XCTUnwrap(center.process(for: row.id) as? HostedTerminalSession)
+        hosted.onDeliveryEvent?(event(.leftTyped, held: true))
+        XCTAssertEqual(center.heldReturns[row.id], "l1")
+
+        hosted.onHostLinkChange?(.reconnecting)
+        hosted.onHostLinkChange?(.connected)
+        hosted.onExit?(nil)
+        XCTAssertNil(center.heldReturns[row.id])
+        center.adopt(row, info: info("run-h"))
+
+        XCTAssertEqual(center.heldReturns[row.id], "l1")
+        XCTAssertTrue(center.pasteHints.contains(row.id), "its bar says it goes by itself")
+        hosted.onDeliveryEvent?(event(.submitted))
+        XCTAssertNil(center.heldReturns[row.id])
+        XCTAssertFalse(center.pasteHints.contains(row.id))
+        XCTAssertEqual(ends, [.unknown, .submitted], "the host may have pressed it while the pane was away")
+
+        hosted.onDeliveryEvent?(event(.leftTyped, held: true))
+        hosted.onExit?(nil)
+        center.adopt(row, info: info("run-other"))
+        XCTAssertNil(center.heldReturns[row.id])
+        XCTAssertFalse(center.pasteHints.contains(row.id))
+        hosted.detachFromHost()
+    }
+
+    /// PROJ-12 (#3033): only a pane that saw its run end may say the held Return was not sent. One that lets go of a
+    /// run the host keeps (Keep Sessions and Quit, an update) leaves the end unknown: the host may still press it.
+    func testOnlyARunSeenToEndSaysItsHeldReturnWasNotSent() async throws {
+        let row = try await sessionRow()
+        var ends: [TerminalCenter.HeldReturnEnd] = []
+        center.onHeldReturnEnded = { ends.append($1) }
+        func hold(_ run: String) throws -> HostedTerminalSession {
+            center.adopt(row, info: SessionHostSessionInfo(row: row.id, run: run, pid: 7500, startedAtMs: 1, exited: false,
+                                                           code: nil))
+            let hosted = try XCTUnwrap(center.process(for: row.id) as? HostedTerminalSession)
+            hosted.onDeliveryEvent?(SessionHostDeliveryEvent(row: row.id, run: run, kind: .leftTyped, id: "l1",
+                                                             endsInBackslash: false, returnHeld: true))
+            XCTAssertEqual(center.heldReturns[row.id], "l1")
+            return hosted
+        }
+
+        try hold("run-seen").onExit?(0)
+        XCTAssertEqual(ends, [.sessionEnded], "the pane saw all of it")
+
+        _ = try hold("run-kept")
+        await center.detachAll()
+        XCTAssertEqual(ends, [.sessionEnded, .unknown], "the host keeps the run and its Return")
+        XCTAssertNil(center.heldReturns[row.id])
+        XCTAssertTrue(signals.isEmpty)
+
+        // The owner's own Return may have sent the line or answered the call's prompt: unsure, though the end was seen.
+        // A key first: an adopted run's prompt may end in `\`, which makes a bare Return a line break.
+        _ = try hold("run-owner")
+        center.ownerInput(row.id, [0x61])
+        center.ownerInput(row.id, [0x0D])
+        let hosted = try XCTUnwrap(center.process(for: row.id) as? HostedTerminalSession)
+        hosted.onExit?(nil)
+        XCTAssertEqual(ends, [.sessionEnded, .unknown, .unknown])
+
+        // The same run is back and its host gives the Return up: the owner's Return still counts.
+        center.adopt(row, info: SessionHostSessionInfo(row: row.id, run: "run-owner", pid: 7500, startedAtMs: 1, exited: false,
+                                                       code: nil))
+        XCTAssertEqual(center.heldReturns[row.id], "l1")
+        hosted.onDeliveryEvent?(SessionHostDeliveryEvent(row: row.id, run: "run-owner", kind: .leftTyped, id: "l1",
+                                                         endsInBackslash: false))
+        XCTAssertEqual(ends, [.sessionEnded, .unknown, .unknown, .unknown])
+        XCTAssertFalse(center.pasteHints.contains(row.id), "no bar asks for a Return")
+        hosted.detachFromHost()
+    }
+
     /// Restart with no live run of the row in the host launches as before.
     func testRestartWithoutALiveRunLaunches() async throws {
         let row = try await endedRow()
@@ -759,6 +843,74 @@ final class TerminalCenterReattachTests: XCTestCase {
         XCTAssertEqual(center.states[row.id], .exited(3))
         XCTAssertNil(center.hostLinks[row.id])
         XCTAssertEqual(exits.map(\.1), [3])
+    }
+
+    /// An open that adopted a live run is over at once: the run ends while it
+    /// still waits for the previous session's title, and the next open launches.
+    func testAnOpenThatAdoptedARunIsNotJoinedOnceItEnded() async throws {
+        let row = try await endedRow()
+        let previous = try await pool.write { db in
+            try TerminalSessionQueries.create(db, .init(
+                projectID: row.projectID, kind: .claude, title: "p", folderPath: row.folderPath,
+                agentSessionID: UUID().uuidString.lowercased()
+            ))
+        }
+        center.start(previous, fresh: true)
+        center.focus(previous.id)
+        control.listed = [SessionHostSessionInfo(row: row.id, run: "run-live", pid: 7700, startedAtMs: 1, exited: false, code: nil)]
+        let title = PauseOnce()
+        vm.titleService = { row in
+            if row.id == previous.id { await title.pass() }
+            return .init(title: "", written: false)
+        }
+        let vm = try XCTUnwrap(vm)
+
+        async let first: Void = vm.open(row)
+        await title.reached()
+        let adopted = try XCTUnwrap(center.process(for: row.id) as? HostedTerminalSession)
+        await adopted.connecting?.value
+        control.listed = []
+        let session = try XCTUnwrap(transports.last)
+        let info = SessionHostSessionInfo(row: row.id, run: "run-live", pid: 7700, startedAtMs: 1, exited: true, code: 0)
+        session.push(.json(.attached, info))
+        session.push(.json(.exit, SessionHostExit(code: 0, requested: false)))
+        XCTAssertEqual(center.states[row.id], .exited(0))
+        let turns = OpenTurns(center)
+        await vm.open(row)
+
+        guard case .launches? = turns.taken.last else { return XCTFail("joined an open that is over") }
+        XCTAssertEqual(center.states[row.id], .running)
+        title.open()
+        await first
+    }
+
+    /// An open taken over by Start fresh while the host lists the row's run
+    /// does not adopt it.
+    func testAStoppedOpenAdoptsNothing() async throws {
+        let row = try await sessionRow()
+        let turn = center.takeOpen(row.id, ticket: nil)
+        control.listed = [SessionHostSessionInfo(row: row.id, run: "run-live", pid: 7700, startedAtMs: 1, exited: false, code: nil)]
+        await center.close(sessionID: row.id)
+
+        let answer = await center.adoptLiveHostRun(row, turn: turn)
+
+        XCTAssertEqual(answer, .none)
+        XCTAssertNil(center.process(for: row.id))
+        XCTAssertNil(center.states[row.id])
+    }
+
+    /// The same from the press of Start fresh, before it closed anything.
+    func testAnOpenOverAtStartFreshAdoptsNothing() async throws {
+        let row = try await sessionRow()
+        let turn = center.takeOpen(row.id, ticket: nil)
+        control.listed = [SessionHostSessionInfo(row: row.id, run: "run-live", pid: 7700, startedAtMs: 1, exited: false, code: nil)]
+        _ = center.beginFreshStart(row.id)
+
+        let answer = await center.adoptLiveHostRun(row, turn: turn)
+
+        XCTAssertEqual(answer, .none)
+        XCTAssertFalse(center.isLaunching(row.id))
+        XCTAssertNil(center.process(for: row.id))
     }
 
     /// Start fresh never runs beside a live run of the row the host holds:

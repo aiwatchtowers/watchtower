@@ -23,7 +23,9 @@ final class PlansPresentationTests: XCTestCase {
             "cloud_bedrock": "Claude Code is using Bedrock here, so plan limits don't apply.",
             "cloud_vertex": "Claude Code is using Vertex here, so plan limits don't apply.",
             "cloud_foundry": "Claude Code is using Foundry here, so plan limits don't apply.",
-            "network": "Couldn't update Claude limits. Retry to update."
+            "network": "Couldn't update Claude limits. Retry to update.",
+            "failed": "Couldn't update Claude limits. Retry to update.",
+            "format": "Couldn't update Claude limits. Retry to update."
         ]) { $1 }
         XCTAssertEqual(Set(expected.keys), Set(PlansOperationError.codes))
         for (code, text) in expected {
@@ -44,7 +46,9 @@ final class PlansPresentationTests: XCTestCase {
             "cloud_bedrock": "Couldn't update Codex limits. Retry to update.",
             "cloud_vertex": "Couldn't update Codex limits. Retry to update.",
             "cloud_foundry": "Couldn't update Codex limits. Retry to update.",
-            "network": "Couldn't update Codex limits. Retry to update."
+            "network": "Couldn't update Codex limits. Retry to update.",
+            "failed": "Couldn't update Codex limits. Retry to update.",
+            "format": "Couldn't update Codex limits. Retry to update."
         ]) { $1 }
         XCTAssertEqual(Set(expected.keys), Set(PlansOperationError.codes))
         for (code, text) in expected { XCTAssertEqual(PlansPresentation.errorText(code, provider: .codex), text, code) }

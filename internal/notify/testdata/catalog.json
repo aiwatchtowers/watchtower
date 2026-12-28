@@ -231,6 +231,18 @@
       "hub_native": false
     },
     {
+      "id": "automation.not_pushed",
+      "category": "automations",
+      "title": "Automation not pushed",
+      "caption": "",
+      "mac_capable": true,
+      "phone_capable": true,
+      "default_mac": true,
+      "default_phone": false,
+      "locked_mac": false,
+      "hub_native": false
+    },
+    {
       "id": "targets.extract",
       "category": "targets",
       "title": "Extraction ready or failed",
@@ -294,6 +306,18 @@
       "id": "account.board_config",
       "category": "account",
       "title": "Jira board settings changed",
+      "caption": "",
+      "mac_capable": true,
+      "phone_capable": false,
+      "default_mac": true,
+      "default_phone": false,
+      "locked_mac": false,
+      "hub_native": false
+    },
+    {
+      "id": "account.local_sent",
+      "category": "account",
+      "title": "Ticked data is being sent",
       "caption": "",
       "mac_capable": true,
       "phone_capable": false,

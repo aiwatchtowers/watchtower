@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/devpack"
+	"watchtower/internal/harness/opencode"
 	"watchtower/internal/hub/actions/handlers"
 )
 
@@ -84,6 +85,10 @@ func TestTheStartersConfigFileWinsOverTheProfile(t *testing.T) {
 	writeScript(t, filepath.Join(bin, "claude"), stub)
 	prompt := "say 'hi'\n\"$HOME\""
 	args := &devpack.LaunchArgs{Binary: codex, PathPrepend: bin, Args: []string{"-c", "a=['b c']"}}
+	// OpenCode's command is a script that a second shell reads.
+	openCode, openCodeID := string(opencode.ID), "ses_0123456789abcdefghijABCDEF"
+	openCodeArgs := &devpack.LaunchArgs{Binary: filepath.Join(bin, "opencode"), PathPrepend: bin, SessionFlag: "-s", PromptFlag: "-p"}
+	writeScript(t, openCodeArgs.Binary, stub)
 
 	modes := map[string]struct {
 		mode  Mode
@@ -97,6 +102,10 @@ func TestTheStartersConfigFileWinsOverTheProfile(t *testing.T) {
 		"codex with a prompt":  {Mode{Agent: "codex", Prompt: &prompt}, "", []string{"-c", "a=['b c']", "--", prompt}},
 		"codex with setup":     {Mode{Agent: "codex"}, "true", []string{"-c", "a=['b c']"}},
 		"codex resumed":        {Mode{Agent: "codex", SessionID: id, Resume: true}, "", []string{"-c", "a=['b c']", "resume", id}},
+		"opencode new":         {Mode{Agent: openCode, SessionID: openCodeID}, "", []string{"-s", openCodeID}},
+		"opencode with a prompt and setup": {Mode{Agent: openCode, SessionID: openCodeID, Prompt: &prompt}, "true",
+			[]string{"-s", openCodeID, "-p", prompt + " "}}, // the space closes OpenCode's suggestion list
+		"opencode resumed": {Mode{Agent: openCode, SessionID: openCodeID, Resume: true}, "", []string{"-s", openCodeID}},
 	}
 	ran := 0
 	for _, shell := range []string{
@@ -109,7 +118,11 @@ func TestTheStartersConfigFileWinsOverTheProfile(t *testing.T) {
 		ran++
 		for name, m := range modes {
 			t.Run(shell+" "+name, func(t *testing.T) {
-				spec, err := Launch(m.mode, 7, home, shell, args, m.setup)
+				launchArgs := args
+				if m.mode.Agent == openCode {
+					launchArgs = openCodeArgs
+				}
+				spec, err := Launch(m.mode, 7, home, shell, launchArgs, m.setup)
 				require.NoError(t, err)
 				got := runLaunch(t, spec.WithConfigFile(config), home, bin)
 				if m.setup != "" {

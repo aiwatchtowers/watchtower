@@ -208,7 +208,7 @@ func TestAllTablesExist(t *testing.T) {
 		"review_notes", "review_overviews", "review_overview_parts", "review_reverts", "review_lessons", "review_reviewer_threads", "permission_requests", "owner_instructions", "instruction_suggestions", "instruction_chat_lines", "instruction_chat_outcomes", "session_decisions", "chat_tool_rules",
 		"terminal_session_worktrees", "terminal_session_agent_sessions", "agent_session_tombstones",
 		"notification_routes", "notification_settings", "notification_events",
-		"automations", "automation_runs", "automation_run_steps", "automation_run_replay", "automation_state", "automation_outputs",
+		"automations", "automation_runs", "automation_run_steps", "automation_run_replay", "automation_state", "automation_outputs", "automation_pushes",
 		"plan_usage_samples", "plan_usage_status",
 		"linear_accounts", "linear_teams", "linear_sync_state", "linear_issues", "linear_comments",
 		"linear_issue_history", "linear_cycles", "linear_projects", "linear_relations", "linear_user_map",
@@ -219,7 +219,7 @@ func TestAllTablesExist(t *testing.T) {
 		"handback_log", "handback_applying", "handback_applied", "handback_account_map", "handback_row_order",
 		"handback_ship_state", "handback_batches", "handback_batch_rows", "handback_skipped", "handback_apply_skipped", "handback_ship_saving", "handback_ship_replace", "handback_watermarks", "handback_account_stall", "handback_account_seen", "handback_batch_directory", "handback_host_secret", "owner_actions", "handback_action_outbox", "owner_presses",
 		"handback_purge_generation", "handback_purge_pending", "handback_map_rekey", "handback_purge_relay", "handback_purge_peer",
-		"ai_local_state",
+		"ai_local_state", "ai_local_outage", "ai_local_sent",
 	}
 
 	for _, table := range expectedTables {

@@ -20,10 +20,10 @@ type ownCommand struct {
 }
 
 var ownCommands = []ownCommand{
-	{path: "ai local set"}, {path: "ai query", flags: []string{"--compose=watchman_goal"}},
+	{path: "ai local pull"}, {path: "ai local set"}, {path: "ai query", flags: []string{"--compose=watchman_goal"}},
 	{path: "aoh accept"}, {path: "aoh link"}, {path: "aoh unlink"},
 	{path: "automations auto", unless: "off"}, {path: "automations confirm"}, {path: "automations delete"}, {path: "automations enable"},
-	{path: "automations preview"}, {path: "automations reply"}, {path: "automations reset"},
+	{path: "automations preview"}, {path: "automations push"}, {path: "automations push-resolve"}, {path: "automations reply"}, {path: "automations reset"},
 	{path: "automations save", flags: []string{"--confirm-hash", "--path=builtin:"}},
 	{path: "automations session-ended"}, {path: "automations session-launched"}, {path: "automations upgrade-builtins"},
 	{path: "browser disable"}, {path: "browser enable"},
@@ -38,6 +38,7 @@ var ownCommands = []ownCommand{
 	{path: "inbox folders create"}, {path: "inbox folders delete"}, {path: "inbox folders move"}, {path: "inbox folders route"}, {path: "inbox folders update"},
 	{path: "service install"}, {path: "service uninstall"},
 	{path: "tracks enable"}, {path: "tracks instruction"}, {path: "tracks start"},
+	{path: "workbench folder automations", flags: []string{"--push"}},
 	{path: "workbench methodology", flags: []string{"--ask-guard", "--finish-check"}},
 	{path: "workbench review approve"}, {path: "workbench review lessons accept"}, {path: "workbench review lessons dismiss"},
 	{path: "workbench review lessons propose"}, {path: "workbench review revert-hunk"}, {path: "workbench review send"},

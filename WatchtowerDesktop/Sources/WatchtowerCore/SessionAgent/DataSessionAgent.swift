@@ -27,7 +27,8 @@ package struct DataSessionAgent: SessionAgent {
             permissionWait: caps["permission_wait"], idleSignal: caps["idle_signal"], elicitation: caps["elicitation"],
             rolloutWatch: caps.failureSignal == "pull" || caps.interruptSignal == "pull",
             pullEndsApproval: caps.interruptSignal == "pull" && caps.failureSignal != "pull", launchHooks: caps["launch_hooks"],
-            appSessionID: caps["app_session_id"], analyticsContext: caps["analytics_context"]
+            appSessionID: caps["app_session_id"], analyticsContext: caps["analytics_context"],
+            startPrompts: caps["start_prompts"]
         )
     }
 
@@ -129,8 +130,9 @@ package struct DataSessionAgent: SessionAgent {
     }
 
     /// `script` for launch arguments with a session flag: `<binary>
-    /// <launch-args…> <session flag> '<id>' [<prompt flag> "$PROMPT"]`, a new
-    /// session and a resume alike, after the prepared files' notice line, if
+    /// <launch-args…> <session flag> '<id>' [<prompt flag> "$PROMPT "]`, a new
+    /// session and a resume alike, the flag left out without an id (an agent
+    /// that mints its own), after the prepared files' notice line, if
     /// any (`TerminalLaunch.launchNoticeEnv`), and their exports, evaluated
     /// after the login profile so it cannot replace them
     /// (`TerminalLaunch.launchExportsEnv`).
@@ -140,8 +142,14 @@ package struct DataSessionAgent: SessionAgent {
         var words = ["exec", "env", "-u", TerminalLaunch.firstPromptEnv, "-u", TerminalLaunch.agentCommandEnv,
                      "-u", TerminalLaunch.launchNoticeEnv, "-u", TerminalLaunch.launchExportsEnv,
                      quote(launch.binary)] + launch.args.map(quote)
-        words += [quote(launch.sessionFlag), quote(start.sessionID ?? "")]
-        if start.newPrompt != nil { words += [quote(launch.promptFlag), "\"$\(TerminalLaunch.firstPromptEnv)\""] }
+        if let id = start.sessionID, !id.isEmpty { words += [quote(launch.sessionFlag), quote(id)] }
+        if start.newPrompt != nil {
+            // The space closes a list a short "/word" or a last "@word" opens,
+            // which would take the Return; an empty prompt stays empty. As Go's
+            // `FlagLaunchCommand` (internal/sessionagent/launch.go).
+            let env = TerminalLaunch.firstPromptEnv
+            words += [quote(launch.promptFlag), "\"${\(env):+$\(env) }\""]
+        }
         return "[ -z \(notice) ] || printf '%s\\n' \(notice); eval \"$\(TerminalLaunch.launchExportsEnv)\"; "
             + pathPrefix(launch) + words.joined(separator: " ")
     }
@@ -178,26 +186,40 @@ package struct DataSessionAgent: SessionAgent {
     }
 
     /// The row's own lookup: "session_file" by id alone, "rollout" and
-    /// "session_state" by the stored path and the home; any other (or an unknown agent) finds none.
+    /// "session_state" by the stored path and the home, "stored_path" by that
+    /// path alone; any other (or an unknown agent) finds none.
     package func transcriptExists(id: String, storedPath: String?, home: URL?, in lookups: AgentTranscriptLookups) throws -> Bool {
         switch row?.session?.transcriptLookup {
         case AgentRow.lookupSessionFile: lookups.sessionFile(id)
         case AgentRow.lookupRollout: try lookups.rollout(id, storedPath, home)
         case AgentRow.lookupSessionState: lookups.sessionState(id, storedPath, home)
+        case AgentRow.lookupStoredPath: Self.mayBeThere(storedPath)
         default: false
         }
     }
 
     package var looksUpTranscripts: Bool {
         switch row?.session?.transcriptLookup {
-        case AgentRow.lookupSessionFile, AgentRow.lookupRollout, AgentRow.lookupSessionState: true
+        case AgentRow.lookupSessionFile, AgentRow.lookupRollout, AgentRow.lookupSessionState, AgentRow.lookupStoredPath: true
         default: false
         }
     }
 
+    package var looksUpStoredPathAlone: Bool { row?.session?.transcriptLookup == AgentRow.lookupStoredPath }
+
+    /// Whether the stored transcript may be there: only a path that is
+    /// certainly gone is not, so a file that could not be looked at keeps its
+    /// conversation. Go's `fileGone` (internal/sessionstart/fresh.go).
+    private static func mayBeThere(_ storedPath: String?) -> Bool {
+        guard let storedPath, !storedPath.isEmpty else { return false }
+        var info = stat()
+        return stat(storedPath, &info) == 0 || (errno != ENOENT && errno != ENOTDIR)
+    }
+
     /// A rollout's home (`$CODEX_HOME` when absolute, else `~/.codex`,
     /// `CodexRollout.home`) or a session-state agent's
-    /// (`SessionStateTranscript.home`); a session-file lookup finds its folder itself.
+    /// (`SessionStateTranscript.home`); a session-file lookup finds its folder itself,
+    /// and a stored-path lookup needs none.
     package func transcriptHome(environment: [String: String]) -> URL? {
         switch row?.session?.transcriptLookup {
         case AgentRow.lookupRollout: CodexRollout.home(environment: environment)
@@ -216,6 +238,7 @@ extension AgentRow {
     package static let lookupSessionFile = "session_file"
     static let lookupRollout = "rollout"
     static let lookupSessionState = "session_state"
+    static let lookupStoredPath = "stored_path"
 
     /// `launch-args` resolves the start for one session, so it needs the
     /// session's id and row: the CLI launches the agent and the app chooses
@@ -290,6 +313,7 @@ extension SubscriptionUsagePolicy {
             icon: row?.icon ?? "",
             suppliesSurfaceBreakdown: usage?.surfaceBreakdown ?? false,
             sendsNotifications: usage?.notify ?? false,
+            isOptional: usage?.isOptional ?? false,
             messages: SubscriptionUsageMessages(
                 cliMissing: messages?.cliMissing ?? "", unsupportedCLI: messages?.unsupportedCLI ?? "",
                 noCredentials: messages?.noCredentials ?? "", unsupportedAuth: messages?.unsupportedAuth ?? "",

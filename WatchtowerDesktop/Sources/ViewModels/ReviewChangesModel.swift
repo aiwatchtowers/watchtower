@@ -17,6 +17,12 @@ protocol ReviewLineSink {
         sessionID: Int64,
         onRetry: @escaping @MainActor (SessionLineDelivery.Delivery) -> Void
     ) async -> SessionLineDelivery.Delivery
+    /// What a line left typed says in place of "press Return" (`SessionLineDelivery.lookFirst`).
+    func lookFirst(_ sessionID: Int64) -> String?
+}
+
+extension ReviewLineSink {
+    func lookFirst(_ sessionID: Int64) -> String? { nil }
 }
 
 extension SessionLineDelivery: ReviewLineSink {
@@ -133,6 +139,9 @@ final class ReviewChangesModel {
     /// Whether a refresh asked for while one ran wants a new overview.
     private var refreshAgainRegenerates = false
     private(set) var lastSend: SessionLineDelivery.Delivery?
+    /// Why the owner looks at the terminal before he presses Return on a line
+    /// left typed; nil = nothing is known to wait for one.
+    var lineLookFirst: String? { lineDelivery.lookFirst(sessionID) }
     /// When this model approved the round (#964): the banner's time.
     private(set) var approvedAt: Date?
     /// The round's session was deleted: Approve is off (Go refuses it too).

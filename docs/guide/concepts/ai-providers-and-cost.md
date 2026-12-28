@@ -22,12 +22,15 @@ since: 0.36.0
 | **Ollama / Local** | Any OpenAI-compatible server (Ollama, LM Studio, vLLM), at `http://localhost:11434` unless you change it | A running server and a chosen model |
 | **OpenCode** | The OpenCode command-line tool, version 2 (`opencode`) | Installed and signed in to a provider in OpenCode |
 | **GitHub Copilot** | The GitHub Copilot command-line tool (`copilot`) | Installed and signed in |
+| **Antigravity** | The Antigravity command-line tool (`agy`) | Installed and signed in |
 
 OpenCode sends the text to the AI provider you signed in to in OpenCode. It runs the background features and Watchtower's tools and reads images. It reads a project folder in the chats and reviews about code, with [some limits](#what-opencode-and-github-copilot-read-in-a-folder). It has no PDF reading, web search, commands and file edits, Quick Connections, reserve provider or plan limits in Watchtower. It can also use [a provider from your own `opencode.json`](#use-a-provider-from-your-opencodejson). An automation's `agent()` step gets no provider key from the environment: sign in with `opencode auth login`, or keep the key in a file (below). An `llm()` step works like any other AI call of Watchtower.
 
 GitHub Copilot runs every background feature, Watchtower's tools and images. It also reads a project folder in the chats and reviews about code, with the same limits. It has no PDF reading, web search, commands and file edits, Quick Connections, reserve provider or plan limits in Watchtower.
 
-Setup checks the Claude, Codex, OpenCode or Copilot tool and keeps **Continue** off until it finds one ([Set up Watchtower](../start/setup.md)). When no provider is picked and only Codex is installed, setup picks Codex for you. If Watchtower cannot find the tool, set its path under **Settings → System → AI** (the field shows "Auto-detect"), then press **Test connection**. The main chat also has a provider and model pill for switching per chat. If your company's profile limits providers, the provider picker in **Settings → System → AI** lists only those; a configured provider it forbids shows "(not allowed)" there, and every AI call fails until you pick another.
+Antigravity does the same as GitHub Copilot here, and reads a project folder with the same limits. Unlike GitHub Copilot, it shows its [plan limits](../features/plans.md).
+
+Setup checks the Claude, Codex, OpenCode, Antigravity or Copilot tool and keeps **Continue** off until it finds one ([Set up Watchtower](../start/setup.md)). When no provider is picked and only Codex is installed, setup picks Codex for you. If Watchtower cannot find the tool, set its path under **Settings → System → AI** (the field shows "Auto-detect"), then press **Test connection**. The main chat also has a provider and model pill for switching per chat. If your company's profile limits providers, the provider picker in **Settings → System → AI** lists only those; a configured provider it forbids shows "(not allowed)" there, and every AI call fails until you pick another.
 
 ### What OpenCode and GitHub Copilot read in a folder
 <!-- learn
@@ -41,7 +44,7 @@ since: 0.36.0
 action: nav:projects
 -->
 
-With OpenCode or GitHub Copilot, the assistant can read the folder in a question about code, **Not clear?**, **Discuss**, spec review and the **Reviewer** of **Branch review**. It only reads.
+With OpenCode, Antigravity or GitHub Copilot, the assistant can read the folder in a question about code, **Not clear?**, **Discuss**, spec review and the **Reviewer** of **Branch review**. It only reads. All of this section holds for Antigravity too.
 
 In these chats it has no tools that write or send, such as creating a target or a Slack message, and no Quick Connections. Ollama reads no folder.
 
@@ -105,6 +108,7 @@ Defaults:
 - **Codex:** `gpt-5.6-luna` (light) and `gpt-5.6-sol` (strong), the models the Codex tool offers on a ChatGPT sign-in. A newer model such as `gpt-6-astra` needs an up-to-date Codex: run `codex update`, then type it into **Strong model**.
 - **Ollama / Local:** none, so pick a model; one model then serves both tiers.
 - **OpenCode:** none. While a tier is empty, OpenCode picks a model of a provider you signed in to or defined; Watchtower does not read the default in your own `opencode.json`. To choose one, type it as `provider/model`. OpenCode's own free models work only when you type one.
+- **Antigravity:** none. `agy` picks the model; to choose one, type its name.
 - **GitHub Copilot:** `auto` for both tiers, so Copilot picks the model. To choose one, type its name.
 
 Override either tier in **Light model** and **Strong model**, or press **Provider default** to clear it.
@@ -165,16 +169,12 @@ action: hotkey:settings
 
 You can use Claude or Codex and still keep some sources away from them. In **Settings → System → AI → On This Mac Only**, tick **Slack**, **Email** or **Meetings**: AI work that reads their raw text then runs on a model on this Mac. [Privacy](privacy.md#keep-raw-text-on-this-mac) says what this protects and what it does not.
 
-You need [Ollama](https://ollama.com) running on this Mac and a model in it that handles at least 32,000 tokens of context. Other local servers, such as LM Studio, do not work for this. Watchtower does not install or start the server.
-
-1. Choose the model in **Local model**. Change **Local server** only if yours is not at the usual address.
-2. Turn on **Process selected data on this Mac only**, then tick the sources. Changes here apply at once, without **Save**.
-3. Press **Test**. It runs one short prompt and checks the context size. If **Local model's context is too small** shows, raise the context length in Ollama's settings: Ollama must load the model with at least 32,000 tokens.
-4. Decide on **Run on battery power**. With it off, the work waits until the Mac is plugged in.
+1. Get a local model: press **Set Up Local Model…** and follow [the three steps](#set-up-a-local-model). If you already have one in [Ollama](https://ollama.com), choose it in **Local model**.
+2. Turn on **Process selected data on this Mac only**, then tick the sources. Changes here apply at once, without **Save**. If you chose the model yourself, press **Test** now: the button works only while the switch is on.
+3. Decide on **Run on battery power**. With it off, the work waits until the Mac is plugged in.
+4. Decide what happens [when the local model is unavailable](#when-the-local-model-is-unavailable). Out of the box the work waits.
 
 **What runs locally.** Everything that can see the ticked text: digests, tracks, people cards, memory, mail digests and recaps, and also the briefing, Catch Up, meeting prep, ideas, reaction commands and `llm()` steps of automations. A local model is slower and can miss more. It does one thing at a time, and a button you press goes before background work.
-
-**When the model is away.** The work waits and starts by itself later. The line in the section says why, for example **Local server isn't running** or **Waiting for power**, and since when. Two things do not wait: something you started yourself fails at once and tells you the reason, and so does a run of your own automation, which is not repeated.
 
 **When the model fails on something.** After three tries Watchtower passes that one mail thread, stretch of a channel or idea source, so it will be missing from digests, memory or ideas. **N items skipped this week** counts them. Memory reads a very long mail thread without its oldest part.
 
@@ -182,7 +182,66 @@ You need [Ollama](https://ollama.com) running on this Mac and a model in it that
 
 **Turning it off.** If work is waiting, Watchtower asks first: **Waiting work will go to Claude or Codex.** Choose **Turn Off** or **Cancel**.
 
-**When something is wrong.** **Server or model isn't on this Mac** means the address points to another machine, or Ollama runs that model in the cloud. **The local model couldn't be loaded** means Ollama answers and has the model but cannot start it, often for lack of memory: choose a smaller model or quit other apps. **Watchtower can't open the local model's lock file** means Watchtower cannot write in its own folder in your home folder. **Watchtower's settings can't be read** means the settings file is damaged: until you repair it as the line says, all three sources stay on this Mac.
+**When something is wrong.** **Server or model isn't on this Mac** means the address points to another machine, or Ollama runs that model in the cloud. **The local model couldn't be loaded** means Ollama answers and has the model but cannot start it, often for lack of memory: choose a smaller model or quit other apps. **Watchtower can't open the local model's lock file** means Watchtower cannot write in its own folder in your home folder. **Watchtower's settings can't be read** means the settings file is damaged: until you repair it as the line says, all three sources stay on this Mac. **Local server gives no valid answer** often means that another program, not Ollama, answers at the address: LM Studio and other local servers do not work for this.
+
+### Set up a local model
+<!-- learn
+id: ai-set-up-local-model
+title: Set up a local model in three steps
+text: **Set Up Local Model…** in Settings opens Ollama, downloads a model that passed our tests and tries it.
+area: setup
+level: power
+kind: feature
+since: next
+action: hotkey:settings
+-->
+
+In **Settings → System → AI → On This Mac Only**, press **Set Up Local Model…** (**Set Up…** once you have a model). It has three steps:
+
+1. **Ollama.** If it is not running, press **Open Ollama**. If it is not installed, **Open ollama.com** takes you to its download page; you install it yourself.
+2. **The model.** Choose one and press **Download … GB**, or **Use This Model** if Ollama already has it. **Recommended** marks the one we suggest for this Mac.
+3. **The test.** The model answers a short made-up question. If the test passes, this is your **Local model**. If not, your settings stay as they were.
+
+Setup does not turn On This Mac Only on: do that and tick the sources afterwards.
+
+| Model | Download | Mac memory | In our tests |
+|---|---|---|---|
+| Muse Glimmer 1.5 | 19 GB | 64 GB or more | The most accurate, slower |
+| Qwen 4 35B | 36 GB | 64 GB or more | The fastest, sometimes puts Chinese characters into answers |
+
+Keep 10 GB of disk free on top of the download. With less memory setup offers no model: the smaller ones we tried missed too much. You can still add one in Ollama yourself and choose it under **Local model**. It must handle at least 32,000 tokens of context.
+
+You can close the window while the model downloads; the settings show the progress, and the download goes on while Watchtower is open. After the Mac sleeps it goes on by itself if the internet is back within 5 minutes. If it failed, press **Show**, then **Try Again**. If it stopped, for example because you quit Watchtower, press **Show**, then **Continue**: it goes on where it was, also if Ollama was restarted.
+
+If the test says that the context is too small, move the context length in Ollama's settings to 32k or more and try again.
+
+### When the local model is unavailable
+<!-- learn
+id: ai-local-model-unavailable
+title: Choose what happens without the model
+text: **When the local model is unavailable**: let the work wait, or allow Claude or Codex to do it after 30 minutes.
+area: setup
+level: power
+kind: feature
+since: next
+action: hotkey:settings
+-->
+
+The menu **When the local model is unavailable** in **On This Mac Only** has two choices.
+
+**Wait** is the default. The work waits and starts by itself later. The line in the section says why, for example **Local server isn't running** or **Waiting for power**, and since when. Two things do not wait: something you started yourself fails at once and tells you the reason, and so does a run of your own automation, which is not repeated.
+
+**Send to Claude or Codex** lets raw text of the ticked sources leave this Mac when the local model has been missing for 30 minutes. Watchtower asks **Let ticked data leave this Mac?** first. Work that is already waiting goes too, and what was sent can't be taken back. It uses your Claude or Codex plan like any other AI work: after a long wait the waiting work can use up a noticeable part of your plan's limit. Choosing **Wait** stops it.
+
+- **What counts as missing.** Ollama is not running, or the model is not in it. For any other reason, such as battery power, a slow answer or too small a context, the work goes on waiting.
+- **When the 30 minutes start.** When Watchtower first finds the model missing. They start again if the model comes back, the Mac sleeps, Watchtower restarts, or you change something in this section.
+- **What is sent.** AI work of Watchtower itself: background work, buttons you press, and `llm()` steps of your automations. Chats and agents still do not get the raw text, and images are not sent.
+- **Paused background AI** sends nothing in the background, but a button you press may still send. **Pause Sync** does not stop the 30 minutes, and a button may send then too.
+- **How you notice.** A notification says that the text is going to Claude or Codex, once each time the model goes missing. A notification that was off or paused at that moment does not come later. While sending is allowed, an orange line names the sources that can leave, and while the model is missing the state line says from when work goes to Claude or Codex, or since when it can.
+- **What was sent.** The section shows **N items sent to Claude or Codex this week**. An item is one AI call, which can hold many messages. **Show** beside it lists the calls of the last 30 days with the time and the kind of work, not the text. The line goes away after a week without sending; `watchtower ai local sent` still shows the list.
+- **When you can't choose it.** It needs a ticked source, and Claude or Codex as your AI provider. Your organization can lock the menu on **Wait**. An [always-on host](../start/always-on-host.md) always waits.
+
+To stop it, choose **Wait**: from the next call on, nothing more is sent.
 
 ## What drives cost
 <!-- learn
@@ -220,14 +279,14 @@ changed: Usage now shows every AI call by job, with cost, on the Watchtower tab.
 
 **Usage** has four tabs:
 
-- **Plans**: Claude and Codex subscription limits, history and forecasts ([Plans and subscription limits](../features/plans.md)).
+- **Plans**: Claude, Codex and Antigravity subscription limits, history and forecasts ([Plans and subscription limits](../features/plans.md)).
 - **Watchtower**: what Watchtower, your automations and your chats spend on AI, for **Today**, **7 days** or **30 days**. A totals row shows calls, fresh input, cache, output and cost for Watchtower, your automations and chats together, the same total Home shows; workbenches are not in it. Below it, **Watchtower collecting and processing** lists each job (digests, briefing, ideas, memory, images, built-in automations and so on) with calls, tokens, output, cost and tokens per call, and its own tokens and cost next to the title. **Your automations** is a separate section with one row per automation of your own. Tokens everywhere on the tab count fresh input, cache and output together, so the rows add up to their section's title. **Chats and workbenches** shows one line each: your chats, and workbench sessions plus the helper calls Watchtower makes for workbenches. Workbench sessions count only for workbenches with analytics on; the tab names the ones left out.
 - **Progress**: history of the background runs and their steps, without tokens.
 - **Usage**: pick a day to see its run log, one entry per background run with status, duration, items and errors. It shows no tokens or money; **Open Watchtower tab** takes you there.
 
 Reading the numbers:
 
-- Cost is what the provider reports, which for Claude is the price at API rates even on a subscription, so it is not your bill. A figure with **≈** is an estimate from a price table, and **≥** means some calls have no price (Codex, GitHub Copilot and local models), so the real total is higher; those calls still count in the token columns.
+- Cost is what the provider reports, which for Claude is the price at API rates even on a subscription, so it is not your bill. A figure with **≈** is an estimate from a price table, and **≥** means some calls have no price (Codex, Antigravity, GitHub Copilot and local models), so the real total is higher; those calls still count in the token columns.
 - A grey line under the totals names every gap in them: calls where the provider gave no usage (counted by length), calls with no price, and **Untagged** calls, which a Watchtower job lists with the command that made it.
 - The tab starts counting from the first AI call after the update ("Recording starts with the next AI call"), keeps 90 days and refreshes every minute. Home shows today's total as **AI spend** (Watchtower, your automations and chats, without workbenches).
 - A call that could not be written anywhere is missing from the tab; the cause (usually a full disk) leaves a line in `watchtower.log`.
@@ -237,9 +296,9 @@ For a terminal, `watchtower usage llm` prints the same numbers ([Command-line re
 ## Claude plan limits
 <!-- learn: none -->
 
-**Usage → Plans** shows Claude and Codex subscription limits separately, with history, forecasts and independent refresh. Claude's limits belong to the account, so chats and Claude Code draw from the same windows.
+**Usage → Plans** shows Claude, Codex and Antigravity subscription limits separately, with history, forecasts and independent refresh. Claude's limits belong to the account, so chats and Claude Code draw from the same windows.
 
-Both readers use existing sign-ins without AI model calls. The common **Subscription plan limits** feature switches them off together. Claude's limit notices have their own switch, the **Plan limits** row in [Notifications](../features/notifications.md); Codex adds information to Plans and the menu.
+All three readers use existing sign-ins without AI model calls. The common **Subscription plan limits** feature switches them off together. Claude's limit notices have their own switch, the **Plan limits** row in [Notifications](../features/notifications.md); Codex and Antigravity send no notices and only add information to Plans and the menu.
 
 See [Plans and subscription limits](../features/plans.md) for window selection, menu counters, stale data and sign-in fixes.
 

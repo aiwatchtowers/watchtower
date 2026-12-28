@@ -50,3 +50,40 @@ func TestPlanUsageStatus_UpsertGet(t *testing.T) {
 	assert.True(t, got.FetchedAt.Equal(now))
 	assert.Equal(t, `[{"key":"session"}]`, got.LimitsJSON)
 }
+
+// Each provider's samples, status and pruning are its own.
+func TestPlanUsageOf_RowsPerProvider(t *testing.T) {
+	d := openTestDB(t)
+	ctx := t.Context()
+	t0 := time.Date(2026, 10, 15, 8, 0, 0, 0, time.UTC)
+	reset := t0.Add(3 * time.Hour)
+	other := d.PlanUsageOf("acme")
+	sample := func(percent float64) []PlanUsageSample {
+		return []PlanUsageSample{{LimitKey: "session", TakenAt: t0, Percent: percent, ResetsAt: reset}}
+	}
+	require.NoError(t, d.InsertPlanUsageSamples(sample(4)))
+	require.NoError(t, other.InsertPlanUsageSamplesContext(ctx, sample(9)))
+	require.NoError(t, d.UpsertPlanUsageStatus(PlanUsageStatus{State: "ok", Plan: "max", LimitsJSON: "[]", BreakdownJSON: "[]", UpdatedAt: t0}))
+
+	st, err := other.GetPlanUsageStatusContext(ctx)
+	require.NoError(t, err)
+	assert.Nil(t, st, "the other provider has no status yet")
+	require.NoError(t, other.UpsertPlanUsageStatusContext(ctx, PlanUsageStatus{State: "error", Reason: "failed", LimitsJSON: "[]", BreakdownJSON: "[]", UpdatedAt: t0}))
+	st, err = other.GetPlanUsageStatusContext(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, "failed", st.Reason)
+	st, err = d.GetPlanUsageStatus()
+	require.NoError(t, err)
+	assert.Equal(t, "max", st.Plan)
+
+	n, err := other.PrunePlanUsageSamplesContext(ctx, t0.Add(time.Minute))
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), n)
+	got, err := d.PlanUsageHistory("session", t0.Add(-time.Hour), t0, reset)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, 4.0, got[0].Percent)
+	got, err = other.PlanUsageHistory("session", t0.Add(-time.Hour), t0, reset)
+	require.NoError(t, err)
+	assert.Empty(t, got)
+}

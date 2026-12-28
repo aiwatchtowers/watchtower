@@ -64,9 +64,19 @@ final class DesignShotsTests: XCTestCase {
         })
     }
 
+    /// In Git's push question and the waiting row alone (#3778).
+    func testPushRecipesShotsRender() throws {
+        try renderShots(PushRecipesShotFixtures.shots)
+    }
+
     /// The Quick Capture window alone (#3483).
     func testQuickCaptureShotsRender() throws {
         try renderShots(QuickCaptureShotFixtures.shots)
+    }
+
+    /// This Mac's load alone, against docs/design/mockups/mac-load.
+    func testMacLoadShotsRender() throws {
+        try renderShots(MacLoadShotFixtures.shots)
     }
 
     /// Inbox builder A's shots alone (mockups a-01 … a-11).
@@ -124,6 +134,10 @@ final class DesignShotsTests: XCTestCase {
 
     func testProviderFallbackShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("provider-") })
+    }
+
+    func testSessionRowReviewHoverShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("session-row-review-hover") })
     }
 
     func testSessionCapsShotsRender() throws {
@@ -306,6 +320,12 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(OnboardingAgentShotFixtures.openCodeShots + HarnessSettingsShotFixtures.openCodeShots)
     }
 
+    /// The scenes of `docs/design/mockups/harness-agy` alone.
+    func testAgyShotsRender() throws {
+        try renderShots(OnboardingAgentShotFixtures.agyShots + HarnessSettingsShotFixtures.agyShots
+            + AgyStartPromptsShotFixtures.shots)
+    }
+
     /// The plan limits without a token spec's mockups (#1885).
     func testPlanLimitsNoTokenShotsRender() throws {
         try renderShots(PlanLimitsNoTokenShotFixtures.shots)
@@ -314,6 +334,21 @@ final class DesignShotsTests: XCTestCase {
     /// Settings' On This Mac Only section, every state (spec 2026-12-24).
     func testLocalOnlyShotsRender() throws {
         try renderShots(LocalOnlyShotFixtures.shots)
+    }
+
+    /// The setup window of a local model and its row, every state (spec 2026-12-25).
+    func testLocalModelSetupShotsRender() throws {
+        try renderShots(LocalModelSetupShotFixtures.shots)
+    }
+
+    /// Settings → System → Privacy with the lines of a sample profile.
+    func testOrganizationPolicyShotRenders() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name == "settings-organization-policy" })
+    }
+
+    /// What happens to ticked data without the local model, every state (same spec).
+    func testLocalUnavailableShotsRender() throws {
+        try renderShots(LocalUnavailableShotFixtures.shots)
     }
 
     /// A recording's Recap tab without a recap or chapters (same spec).
@@ -503,6 +538,11 @@ final class DesignShotsTests: XCTestCase {
         let hints: Set<String> = ["company-overview-empty", "company-overview-empty-narrow", "company-overview-codeOpen",
                                   "company-overview-codeOpen-narrow", "company-overview-codePaste"]
         try renderShots(CompanySetupShotFixtures.shots.filter { hints.contains($0.name) })
+    }
+
+    /// Where an automation's recipe is: the card, the deleted card and the list (#3778).
+    func testAutomationGitShotsRender() throws {
+        try renderShots(AutomationShotFixtures.gitShots)
     }
 
     /// The automation key launcher's shots alone (#2683 T6).

@@ -191,6 +191,9 @@ package final class AutomationsViewModel {
     /// editor) through `consumePendingConfirm()`; held here so it opens when
     /// the tab appears.
     package var pendingConfirmID: Int64?
+    /// A click on an "Automation not pushed" notice: taken by the page when
+    /// it opens (`consumePendingPushRequest()`), held until then.
+    package var pendingPushRequest: AutomationPushRequest?
     /// Quick run's finish watch (`QuickRunCenter` registers itself): each
     /// poll tick checks it, and the poll stays fast while it watches a run.
     @ObservationIgnored package weak var runWatcher: QuickRunCenter?
@@ -508,6 +511,42 @@ package final class AutomationsViewModel {
         select(id)
     }
 
+    /// Shows the card of a recipe deleted here, in its workbench's group; the
+    /// automation's own card when the recipe lives again.
+    package func showDeletedRecipe(path: String, workbenchID: Int64) {
+        refresh()
+        if openLiveRecipe(path) { return }
+        select(nil)
+        panel = .deletedRecipe(path)
+        reveal(AutomationListSections.workbenchID(workbenchID))
+    }
+
+    /// Opens the card of the listed automation whose recipe is at `path`;
+    /// false when the list has none.
+    private func openLiveRecipe(_ path: String) -> Bool {
+        guard let item = items.first(where: { $0.automation.path == path }) else { return false }
+        showCard(item.id)
+        return true
+    }
+
+    /// **Compare…**: both versions of a recipe, in its workbench's group. No
+    /// card is selected, so a failed run is not marked seen meanwhile.
+    package func showCompare(path: String, workbenchID: Int64) {
+        refresh()
+        select(nil)
+        panel = .compare(path: path, workbenchID: workbenchID)
+        reveal(AutomationListSections.workbenchID(workbenchID))
+    }
+
+    /// Leaves the compare panel of `path` for what the recipe is now: its
+    /// card, the deleted one's while it waits, else the first row. Nothing
+    /// when the owner has opened something else.
+    package func closeCompare(path: String, first: Int64?, deleted: [String]?) {
+        guard case let .compare(shown, workbenchID) = panel, shown == path else { return }
+        showDeletedRecipe(path: path, workbenchID: workbenchID)
+        autoSelect(first: first, deleted: deleted)
+    }
+
     /// Opens the New automation flow; no row stays selected meanwhile.
     package func showNew(_ flow: AutomationNewFlow) {
         if selectedID != nil { expandedRuns = [] }
@@ -602,17 +641,34 @@ package final class AutomationsViewModel {
     }
 
     /// The list's first row (`first`) is shown while the panel is empty, or
-    /// in place of a card whose automation is gone; New, a template and the
-    /// editor are never replaced by a list change.
-    package func autoSelect(first: Int64?) {
+    /// in place of a card whose automation, or whose deletion, is gone; New, a
+    /// template and the editor are never replaced by a list change. `deleted`:
+    /// the deleted recipes that wait for the owner, by path; nil until the
+    /// statuses are read. A deleted recipe that is back (Restore) opens its
+    /// automation's card.
+    package func autoSelect(first: Int64?, deleted: [String]? = nil) {
         switch panel {
         case .empty:
             if let first { select(first) }
         case let .card(id) where !items.map(\.id).contains(id):
             select(first)
-        case .card, .new, .template, .editor:
+        case let .deletedRecipe(path):
+            replaceDeleted(path, first: first, isGone: deleted?.contains(path) == false)
+        case .card, .new, .template, .editor, .compare:
             break
         }
+    }
+
+    /// `isGone`: the statuses no longer have the deletion. The list on screen
+    /// may be older than they are, so it is read again before the first row
+    /// is taken; a read that fails proves nothing, and the panel waits for
+    /// the next one.
+    private func replaceDeleted(_ path: String, first: Int64?, isGone: Bool) {
+        if openLiveRecipe(path) { return }
+        guard isGone else { return }
+        refresh()
+        if openLiveRecipe(path) || lastErrorIsRead { return }
+        select(first)
     }
 
     /// `pendingConfirmID` opens that automation's card and is cleared.
@@ -620,6 +676,24 @@ package final class AutomationsViewModel {
         guard let id = pendingConfirmID else { return }
         pendingConfirmID = nil
         showCard(id)
+    }
+
+    /// Opens what `pendingPushRequest` names and clears it: the compare panel
+    /// for a conflict, else the recipe's card, a deleted one's too. `first`
+    /// and `deleted` as for
+    /// `autoSelect(first:deleted:)`: with the statuses already read, nothing
+    /// changes later that would settle a recipe that is gone.
+    package func consumePendingPushRequest(first: Int64? = nil, deleted: [String]? = nil) {
+        guard let request = pendingPushRequest else { return }
+        pendingPushRequest = nil
+        if request.place == .compare {
+            showCompare(path: request.path, workbenchID: request.workbenchID)
+        } else if request.automationID > 0 {
+            showCard(request.automationID)
+        } else {
+            showDeletedRecipe(path: request.path, workbenchID: request.workbenchID)
+            autoSelect(first: first, deleted: deleted)
+        }
     }
 
     /// **Discard Draft** of a new draft: its cached drafts go (so it is no
@@ -1084,11 +1158,12 @@ package final class AutomationsViewModel {
         await perform(.enabling, on: id) { cli in try await cli.setEnabled(id, on) }
     }
 
-    /// Deletes the recipe; the card's state, and an open editor's draft of
+    /// Deletes the recipe the owner was shown (`contentHash` is its text's as
+    /// the confirmation opened); the card's state, and an open editor's draft of
     /// it, go only once the CLI succeeded (from the tab or the Inbox alike).
     @discardableResult
-    package func delete(_ id: Int64) async -> AutomationCallResult {
-        let result = await perform(.deleting, on: id) { cli in try await cli.delete(id) }
+    package func delete(_ id: Int64, contentHash: String) async -> AutomationCallResult {
+        let result = await perform(.deleting, on: id) { cli in try await cli.delete(id, contentHash: contentHash) }
         guard result == .done else { return result }
         if selectedID == id { select(nil) }
         discardEditorDraft(id)

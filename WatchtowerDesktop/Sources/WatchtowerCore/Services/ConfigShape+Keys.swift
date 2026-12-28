@@ -116,6 +116,8 @@ extension ConfigShape {
         "linear.backfill_days": .number,
         "linear.enabled": .flag,
         "linear.sync_interval_mins": .number,
+        "mac_load": .section,
+        "mac_load.enabled": .flag,
         "memory": .section,
         "memory.batch_max_channels": .number,
         "memory.batch_max_messages": .number,

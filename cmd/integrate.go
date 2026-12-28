@@ -78,6 +78,7 @@ var (
 func init() {
 	rootCmd.AddCommand(integrateCmd)
 	integrateCmd.AddCommand(integrateClaudeCodeCmd, integrateCodexCmd, integrateStatusCmd, integrateRemoveCmd)
+	addFolderAgentCommands()
 	integrateCodexCmd.Flags().Int64Var(&integrateWorkbenchID, workbenchFlag, 0, "the Watchtower workbench whose folder to set up (required)")
 	integrateCodexCmd.Flags().BoolVar(&integrateCodexRemove, "remove", false, "take the codex part out of the folder instead")
 

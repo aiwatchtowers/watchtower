@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/automations"
 	"watchtower/internal/automations/automationstest"
 	"watchtower/internal/db"
 	"watchtower/internal/kb"
@@ -56,6 +57,11 @@ var printPaths = []printPath{
 	{"automations steps", rowCommand("run", "automations", "steps"), []string{"slack/step", "email/step", "meetings/step"}},
 	{"automations dry-run", rowCommand("reader", "automations", "dry-run"), []string{"slack/message", "email/body", "meetings/transcript"}},
 	{"automations show", rowCommand("watch", "automations", "show", "--json"), watchMarks},
+	{"automations git-status", func(e *proofEnv) []string {
+		return []string{"automations", "git-status", "--compare", e.gitRecipe, "--json"}
+	},
+		[]string{"slack/gitmine", "email/gitmine", "meetings/gitmine", "slack/gitmain", "email/gitmain", "meetings/gitmain"}},
+	{"automations git-status", fixedCommand("automations", "git-status"), []string{"slack/check", "email/check", "meetings/check"}},
 	{"reaction-commands list", fixedCommand("reaction-commands", "list"), []string{"slack/reactionerror"}},
 }
 
@@ -83,8 +89,37 @@ func seedCommands(t *testing.T, e *proofEnv) {
 	}
 	e.exec(t, `INSERT INTO reaction_commands (account_id, channel_id, message_ts, emoji, status, error)
 		VALUES (1, 'C1', '1.1', 'eyes', 'failed', ?)`, mark("slack", "reactionerror"))
+	seedGitRecipe(t, e)
 	e.ids["reader"] = automationstest.SeedAutomation(t, e.d, "---\nname: Reader\ntrigger:\n  manual: true\npermissions:\n"+readsAllPermissions+
 		"outputs: [report]\n---\nReads.\n\n```js\n"+readsAll(e)+"output.report({title: \"Reader\", body: seen});\n```\n", automationstest.SeedOptions{Slug: "reader"}).ID
+}
+
+// seedGitRecipe adds a recipe with an instruction of unknown origin that the
+// repository's check refused, and another version of it on main.
+func seedGitRecipe(t *testing.T, e *proofEnv) {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	e.gitRecipe = filepath.Join(dir, filepath.FromSlash(choiceRecipe))
+	texts := func(place string) string {
+		return mark("slack", place) + " " + mark("email", place) + " " + mark("meetings", place)
+	}
+	mine := "---\nname: Digest\ntrigger: {schedule: \"0 9 * * *\"}\n" + automations.InstructionOriginLine + "\n---\n" + texts("gitmine") + "\n"
+	require.NoError(t, os.MkdirAll(filepath.Dir(e.gitRecipe), 0o755))
+	require.NoError(t, os.WriteFile(e.gitRecipe, []byte(recipeSaying(texts("gitmain"))), 0o600))
+	gitAt(t, dir, "init", "-q", "-b", "main")
+	gitAt(t, dir, "remote", "add", "origin", filepath.Join(dir, "none.git"))
+	gitAt(t, dir, "add", "-A")
+	gitAt(t, dir, "commit", "-q", "-m", "one")
+	gitAt(t, dir, "update-ref", "refs/remotes/origin/main", "HEAD")
+	require.NoError(t, os.WriteFile(e.gitRecipe, []byte(mine), 0o600))
+	bench, err := e.d.CreateWorkbench("acme", dir)
+	require.NoError(t, err)
+	e.exec(t, `INSERT INTO automations (scope, project_id, slug, path, name, trigger_kind, recipe_text)
+		VALUES ('workbench', ?, 'digest', ?, 'Digest', 'schedule', ?)`, bench, e.gitRecipe, mine)
+	e.exec(t, `INSERT INTO automation_pushes (path, workbench_id, op, recipe_text, state, detail, queued_at, updated_at)
+		VALUES (?, ?, 'write', ?, 'refused_hook', ?, '2026-01-02T03:04:05Z', '2026-01-02T03:04:05Z')`,
+		e.gitRecipe, bench, mine, "digest.md: "+texts("check"))
 }
 
 // A merge moves an idea's quotes to another one. The idea that got them is

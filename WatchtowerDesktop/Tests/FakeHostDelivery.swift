@@ -69,11 +69,16 @@ final class FakeHostDelivery {
     private var pausing = 0
     private var textDuringPause = false
     private var ownerReturnedInPause = false
+    /// The line whose Return waits for the open tool calls to end (Go `holdReturn`).
+    private(set) var heldReturn: SessionDeliverLine?
+    /// The host says that it holds a Return (`return_held`); false: one before that.
+    var tellsHeldReturn = true
 
     /// A new process run: an empty prompt.
     func newRun() {
         run += 1
         leftTyped = false
+        heldReturn = nil
         draft = DraftModel()
     }
 
@@ -147,10 +152,11 @@ final class FakeHostDelivery {
         guard run == started else { return .noSession }
         if ownerReturnedInPause {
             // The owner's Return sent it, unless the re-check cannot vouch.
-            guard reply.fresh, !reply.answersDialog else { return leaveTyped(line, besideText: false) }
+            guard reply.fresh, !reply.answersDialog, !reply.toolOpen else { return leaveTyped(line, besideText: false) }
             send(.submitted)
             return .submitted
         }
+        if reply.fresh, reply.toolOpen, !reply.answersDialog, !textDuringPause { heldReturn = line }
         guard reply.fresh, reply.canSubmit, !reply.answersDialog, !textDuringPause else {
             return leaveTyped(line, besideText: textDuringPause)
         }
@@ -158,6 +164,28 @@ final class FakeHostDelivery {
         draft = DraftModel()
         send(.submitted)
         return .submitted
+    }
+
+    /// The last open tool call ended: the held Return goes, its event naming
+    /// the line. The host's own gates (the owner typed meanwhile) are its Go
+    /// tests' (`toolgate_test.go`).
+    func releaseHeldReturn() {
+        guard let line = heldReturn else { return }
+        heldReturn = nil
+        leftTyped = false
+        draft = DraftModel()
+        write([0x0D])
+        event(SessionHostDeliveryEvent(row: 0, run: "", kind: .submitted, id: line.id))
+    }
+
+    /// The host gives the held Return up (Go `heldVerdict`: the owner typed,
+    /// a dialog is up): the line stays typed, told by its id once more.
+    func giveUpHeldReturn(besideText: Bool = false) {
+        guard let line = heldReturn else { return }
+        heldReturn = nil
+        event(SessionHostDeliveryEvent(
+            row: 0, run: "", kind: .leftTyped, besideText: besideText, id: line.id, endsInBackslash: false
+        ))
     }
 
     /// A fake process's `onOwnerInput`: the center's callback, with the
@@ -190,12 +218,14 @@ final class FakeHostDelivery {
     private func leaveTyped(_ line: SessionDeliverLine, besideText: Bool, endsInBackslash: Bool = false) -> DeliverOutcome {
         leftTyped = true
         draft.markInexact()
+        let held = tellsHeldReturn && heldReturn?.id == line.id
         let typedEvent = SessionHostDeliveryEvent(
-            row: 0, run: "", kind: .leftTyped, besideText: besideText, id: line.id, endsInBackslash: endsInBackslash
+            row: 0, run: "", kind: .leftTyped, besideText: besideText, id: line.id, endsInBackslash: endsInBackslash,
+            returnHeld: held
         )
         if defersLeftTyped { deferredEvents.append(typedEvent) } else { event(typedEvent) }
         beforeTypedReply?()
-        return .typed
+        return held ? .returnHeld : .typed
     }
 
     private func send(_ kind: SessionHostDeliveryEvent.Kind) {

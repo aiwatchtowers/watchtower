@@ -178,7 +178,7 @@ func TestAWriteByAnotherConnectionPublishesWithinOnePoll(t *testing.T) {
 	}
 	r.write("Renamed")
 	start := r.pubFT.Now()
-	for range 20 { // one active poll, then the debounce
+	for range 60 { // one active poll, then the relay batch's window
 		r.step(25 * time.Millisecond)
 		if len(r.tr.times()) == 2 {
 			break
@@ -186,16 +186,16 @@ func TestAWriteByAnotherConnectionPublishesWithinOnePoll(t *testing.T) {
 	}
 	saves := r.tr.times()
 	if len(saves) != 2 {
-		t.Fatalf("the write was not published within one poll and the debounce (%d saves)", len(saves))
+		t.Fatalf("the write was not published within one poll and the batch window (%d saves)", len(saves))
 	}
-	if took := saves[1].Sub(start); took > slices.ActivePoll+slices.Debounce {
-		t.Fatalf("published after %v, more than a poll (%v) plus the debounce", took, slices.ActivePoll)
+	if took := saves[1].Sub(start); took > slices.ActivePoll+slices.MaxDebounceWait {
+		t.Fatalf("published after %v, more than a poll (%v) plus the batch window", took, slices.ActivePoll)
 	}
 }
 
 // TestNudgeAfterApplyPublishesTheMappedKinds: a board write applied by the
 // hub's own handler is published by the nudge its NudgeTable entry names,
-// within the debounce and without waiting for a poll.
+// within the relay batch's window and without waiting for a poll.
 func TestNudgeAfterApplyPublishesTheMappedKinds(t *testing.T) {
 	r := newChangeRig(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -210,7 +210,7 @@ func TestNudgeAfterApplyPublishesTheMappedKinds(t *testing.T) {
 	n := r.pubFT.Armed()
 	r.pub.PublishSoon(kinds...)
 	waitArmed(t, r.pubFT, n)
-	if n := r.pubFT.Armed(); r.pubFT.Advance(slices.Debounce) {
+	if n := r.pubFT.Armed(); r.pubFT.Advance(slices.MaxDebounceWait) {
 		waitArmed(t, r.pubFT, n)
 	}
 	if got := len(r.tr.times()); got != 2 {
@@ -218,24 +218,26 @@ func TestNudgeAfterApplyPublishesTheMappedKinds(t *testing.T) {
 	}
 }
 
-func TestContinuousWritesStillPublishWithinOneSecond(t *testing.T) {
+// Writes that never pause do not hold publishing off: the batch's window ends
+// MaxDebounceWait after the poll that found the first of them.
+func TestContinuousWritesStillPublishWithinAPollAndTheWindow(t *testing.T) {
 	r := newChangeRig(t)
 	r.run()
 	last := r.pubFT.Now()
 	seen := len(r.tr.times())
 	cycles := 0
-	for i := range 30 { // a write every 100 ms for 3 s
+	for i := range 40 { // a write every 100 ms for 4 s
 		r.write("Text " + string(rune('a'+i%26)))
 		r.step(100 * time.Millisecond)
 		if n := len(r.tr.times()); n > seen {
 			seen, cycles, last = n, cycles+1, r.pubFT.Now()
 		}
-		if gap := r.pubFT.Now().Sub(last); gap > slices.MaxDebounceWait {
-			t.Fatalf("a dirty kind waited %v, more than %v", gap, slices.MaxDebounceWait)
+		if gap := r.pubFT.Now().Sub(last); gap > slices.ActivePoll+slices.MaxDebounceWait { // from the last save: a poll finds the write, then the window
+			t.Fatalf("%v without a save, more than a poll and %v", gap, slices.MaxDebounceWait)
 		}
 	}
 	if cycles < 3 {
-		t.Fatalf("%d published cycles in 3 s of writes, want one at least every %v", cycles, slices.MaxDebounceWait)
+		t.Fatalf("%d published cycles in 4 s of writes, want one at least every %v", cycles, slices.MaxDebounceWait)
 	}
 }
 

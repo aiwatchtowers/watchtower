@@ -111,14 +111,30 @@ func (h *Handlers) applyAskAnswer(ctx context.Context, r actions.Request) action
 		return failed(reasonAskNotOpen, askNotOpenMessage)
 	}
 	delivery := res.Delivery
-	h.rememberDelivery(r.RecordName, delivery)
+	kept := delivery
+	if res.ReturnHeld {
+		kept = keptReturnHeld
+	}
+	h.rememberDelivery(r.RecordName, kept)
 	if delivery == deliveryCannotType {
 		return failed(reasonCannotType, cannotTypeSavedMessage)
 	}
 	if ask.AutomationRunID.Valid {
 		h.wake()
 	}
-	return actions.Outcome{Status: wire.StatusApplied, Delivery: delivery}
+	return deliveredOutcome(delivery, res.ReturnHeld)
+}
+
+// deliveredOutcome is an applied echo of a line that went to delivery.
+// returnHeld adds result.return_held beside `typed`: the host presses the
+// Return itself when the open tool call ends. A phone before it reads `typed`
+// alone, as it did.
+func deliveredOutcome(delivery string, returnHeld bool) actions.Outcome {
+	o := actions.Outcome{Status: wire.StatusApplied, Delivery: delivery}
+	if returnHeld {
+		o.Result = map[string]any{"return_held": true}
+	}
+	return o
 }
 
 // rerun answers an ask no longer open: applied again when it holds this very
@@ -142,7 +158,10 @@ func (h *Handlers) rerun(r actions.Request, ask *db.OwnerAsk, payload asks.Paylo
 	if delivery == deliveryCannotType {
 		return failed(reasonCannotType, cannotTypeSavedMessage)
 	}
-	return actions.Outcome{Status: wire.StatusApplied, Delivery: delivery}
+	if delivery == keptReturnHeld {
+		return deliveredOutcome(deliveryTyped, true)
+	}
+	return deliveredOutcome(delivery, false)
 }
 
 func (h *Handlers) beginAnswering(askID int64) bool {
@@ -183,8 +202,8 @@ func (h *Handlers) readState(ctx context.Context, sessionID int64, live LiveRun)
 
 // vouch is a delivery check's answer over a readState (sessionline.Vouch).
 func vouch(s sessionstate.State, row sessionstate.Row, fresh bool) CheckAnswer {
-	fresh, canSubmit, answersDialog := sessionline.Vouch(row, s, fresh)
-	return CheckAnswer{Fresh: fresh, CanSubmit: canSubmit, AnswersDialog: answersDialog}
+	fresh, canSubmit, answersDialog, toolOpen := sessionline.Vouch(row, s, fresh)
+	return CheckAnswer{Fresh: fresh, CanSubmit: canSubmit, AnswersDialog: answersDialog, ToolOpen: toolOpen}
 }
 
 // DeliverHeld tries every held answer again (askanswer.Answerer.DeliverHeld,
@@ -215,6 +234,10 @@ func (h *Handlers) afterHeldAnswers(ctx context.Context) {
 	// attached, once their backoff ended (#2572 F1).
 	h.d.Running.RetryDone()
 }
+
+// keptReturnHeld is what ask_answer_deliveries keeps for a line left typed
+// whose Return the host held; never echoed.
+const keptReturnHeld = "typed_return_held"
 
 // rememberDelivery keeps the delivery of a stored answer for a re-run of the
 // same action (ask_answer_deliveries). A failure costs a re-run only its

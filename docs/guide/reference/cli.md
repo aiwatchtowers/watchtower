@@ -94,6 +94,9 @@ Account groups differ: Slack, Google, Jira and Linear list with `accounts`, the 
 |---|---|
 | `watchtower automations` | [Automations](../features/automations.md): list, validate, run, enable, templates |
 | `watchtower automations run morning-brief` | A [built-in automation](../features/automations-built-in.md) runs at the next sync, which starts at once; on a watch, `--since <date>` sets where the scan starts; `enable`, `disable`, `delete` and `auto` refuse a built-in and say what to use instead |
+| `watchtower automations push` | Sends the waiting recipes of [In Git folders](../features/automations-in-git.md) to main; yours to run (asks you to confirm). `--retry-now` skips the wait, `--path <file>` takes one recipe |
+| `watchtower automations git-status` | Where each workbench recipe is; `--compare <file>` shows main's text beside yours. Reads only |
+| `watchtower automations push-resolve <file>` | Settles a recipe main refused: `--keep mine\|main` with `--main-blob` and `--generation` from `--compare`, or `--restore` for a deleted one (only while the removal's state is `refused_hook` or `idle`, and it needs the network); yours to run |
 | `watchtower automations reset <id>` | Put a built-in back on its shipped version, deleting your edited copy (asks you to confirm) |
 | `watchtower automations upgrade-builtins` | Retry moving your old settings and prompt edits into the built-ins and watches (the Inbox's **Retry**); refused in a coding agent's shell. Restart the daemon after "moved" |
 | `watchtower automations run <id> --input <json>` | Runs with [start form](../features/automations-start-form.md) values, a JSON object such as `{"project":"OPS"}`; omitted fields take their defaults. `dry-run` takes it too |
@@ -103,7 +106,7 @@ Account groups differ: Slack, Google, Jira and Linear list with `accounts`, the 
 
 ### Why the app asks you to confirm a command
 
-Some commands are yours alone: `actions approve`, `dismiss`, `apply`, `settle-draft` and `propose --approve`, `actions trust … execute`, `tracks start`, `tracks watch`, `tracks instruction` and `tracks enable` of a watch, `automations confirm`, `enable`, `delete`, `reset`, `reply`, `auto … on` and `dry-run` of a recipe not confirmed yet, review Undo, lessons, send and approve, and the ask guard and finish check of `workbench methodology`. Run one from a terminal and Watchtower shows a **Confirm in Watchtower** window with the whole command and what it changes (the action's args, the recipe, the hunk). The command waits up to 100 seconds; **Confirm** turns on after a second, and **Deny**, Return and Escape refuse it.
+Some commands are yours alone: `actions approve`, `dismiss`, `apply`, `settle-draft` and `propose --approve`, `actions trust … execute`, `tracks start`, `tracks watch`, `tracks instruction` and `tracks enable` of a watch, `automations confirm`, `enable`, `delete`, `reset`, `reply`, `push`, `push-resolve`, `auto … on` and `dry-run` of a recipe not confirmed yet, review Undo, lessons, send and approve, and the ask guard and finish check of `workbench methodology`. Run one from a terminal and Watchtower shows a **Confirm in Watchtower** window with the whole command and what it changes (the action's args, the recipe, the hunk). The command waits up to 100 seconds; **Confirm** turns on after a second, and **Deny**, Return and Escape refuse it.
 
 - The buttons in the app never ask: the app confirms its own commands.
 - With the app closed, the command is refused with **open Watchtower to confirm this**.
@@ -118,7 +121,7 @@ This keeps an agent that was talked into running such a command from going ahead
 | Command | What it does |
 |---|---|
 | `watchtower workbench` | [Workbenches](../features/workbench/README.md): board, comments, sessions, asks, review, cleanup |
-| `watchtower workbench folder automations --workbench <id> --folder <name> [--set git\|local] [--untrack]` | Whether a folder's recipes go to git or stay [only on this Mac](../features/workbench/folders.md#keep-automations-out-of-git); `--untrack` stages their removal from git and commits nothing. A coding agent's shell can only read it |
+| `watchtower workbench folder automations --workbench <id> --folder <name> [--set git\|local] [--untrack] [--push <file>]` | Whether a folder's recipes go to git or stay [only on this Mac](../features/workbench/folders.md#keep-automations-out-of-git); `--untrack` stages their removal from git and commits nothing; `--push`, once per recipe and with `--set git`, queues it for main; `<file>` is the absolute path as the command's answer lists it. A coding agent's shell can only read it |
 | `watchtower integrate claude-code\|codex\|status\|remove` | Wire Watchtower into [Claude Code or Codex](../features/claude-code-integration.md) |
 | `watchtower mcp` | Run the MCP server over stdio |
 | `watchtower mcp --targets` | The MCP server for an agent that [manages your targets](../features/claude-code-integration.md#let-your-agent-organise-your-targets): read tools plus target changes that wait for your **Approve**; runs alone (no other mode flag) |
@@ -178,16 +181,19 @@ Commands for an [always-on host](../start/always-on-host.md). Add `--json` to `s
 | `watchtower ai background status [--json]` | Whether [background AI](../concepts/features-on-and-off.md#paused-is-not-off-background-ai) may run and who decided: you, nobody yet, or your organization (`effective`, `reason`, `answer`, `policy`) |
 | `watchtower ai background allow [--yes]` | Let Watchtower run AI on its own. On a terminal it shows what runs and asks **Allow background AI? [y/N]**; without a terminal it needs `--yes`. Refused when your organization turned background AI off. Wakes the running daemon |
 | `watchtower ai background pause` | Pause it; sync and everything you start yourself keep running |
-| `watchtower ai local status [--json]` | The state of [On This Mac Only](../concepts/ai-providers-and-cost.md#keep-slack-mail-or-meetings-on-this-mac): what is ticked, whether the local model can work, what waits |
-| `watchtower ai local test [--json]` | One short prompt on the local model, with its context size |
-| `watchtower ai local set` | Change it: `--enabled`, `--add-source`, `--remove-source` (`slack`, `email`, `meetings`), `--model`, `--server`, `--on-battery`. When waiting work would go to Claude or Codex it changes nothing and names the number to pass with `--confirm-waiting`. Refused in a coding agent's shell. On an [always-on host](../start/always-on-host.md) only `--server` and `--on-battery` work; change the rest on your Mac |
+| `watchtower ai local status [--json]` | The state of [On This Mac Only](../concepts/ai-providers-and-cost.md#keep-slack-mail-or-meetings-on-this-mac): what is ticked, whether the local model can work, what waits, a running download, and from when work goes to Claude or Codex, or since when it can |
+| `watchtower ai local test [--model <name>] [--json]` | One short prompt on the local model, with its context size. `--model` tests another model without saving it |
+| `watchtower ai local set` | Change it: `--enabled`, `--add-source`, `--remove-source` (`slack`, `email`, `meetings`), `--model`, `--server`, `--on-battery`, `--when-unavailable wait\|cloud` ([what happens while the local model is missing](../concepts/ai-providers-and-cost.md#when-the-local-model-is-unavailable)). When turning it off or removing a source lets waiting work go to Claude or Codex, it changes nothing and names the number to pass with `--confirm-waiting`. `--when-unavailable cloud` is saved without that question and covers work that already waits. Refused in a coding agent's shell. On an [always-on host](../start/always-on-host.md) only `--server` and `--on-battery` work; change the rest on your Mac |
+| `watchtower ai local models [--json]` | The local models that passed our tests, and whether this Mac has the memory, the disk space and the Ollama version for each |
+| `watchtower ai local pull <model>`, `pull --cancel` | Download one of those models into Ollama and show the progress, or cancel the download. A stopped download goes on where it was. Refused in a coding agent's shell |
+| `watchtower ai local sent [--json]` | What went to Claude or Codex in the last 30 days because the local model was missing: time, kind of work, sources and provider, never the text |
 | `watchtower ai which --provider claude\|codex --json` | The claude or codex executable Watchtower would run (`provider`, `path`, `found`); the Desktop app asks it, and offers **Connect with Claude** or **Codex** only for one it finds |
 | `watchtower ai query --tools connect --connect-service <service> --connect-mode browser\|words\|probe` | One turn of the [connect assistant](../features/connect-with-an-agent.md), run by the app: only that service's connect tools (and Claude in Chrome in `browser` mode, limited to the playbook's sites); refused for a provider that can't guide a connection or that your organization blocks |
 | `watchtower usage plan` | Claude plan limits (5-hour, weekly) |
-| `watchtower usage plans --json [--now] [--provider all\|claude\|codex]` | Separate subscription snapshots; `--now` refreshes selected sources, with partial results on failure |
+| `watchtower usage plans --json [--now] [--provider all\|claude\|codex\|agy]` | Separate subscription snapshots; `--now` refreshes selected sources, with partial results on failure |
 | `watchtower usage llm [--since today\|week\|7d\|30d] [--json]` | AI calls, tokens and cost: Watchtower, your automations, chats, workbenches ([AI providers, models and cost](../concepts/ai-providers-and-cost.md)) |
 | `watchtower prompts`, `tune` | Prompt templates and feedback-based tuning |
-| `--provider claude\|codex\|ollama\|opencode\|copilot` | Per-command provider override |
+| `--provider claude\|codex\|ollama\|opencode\|copilot\|agy` | Per-command provider override |
 
 `terminal` and `chat` are helpers the Desktop app calls; `ai` is too, apart from `ai models`, `ai background` and `ai local`.
 
@@ -195,4 +201,4 @@ While a source is ticked in On This Mac Only, a coding agent's shell does not ge
 
 A daemon started without the app (a [headless host](../features/headless-host.md) included) keeps background AI paused until you run `watchtower ai background allow`; `watchtower status` prints a **Background AI:** line. `config set ai.background_runs` is refused: use `ai background`.
 
-For `usage plans`, `--provider` selects subscriptions, independently of the AI backend. Read-only calls return saved data without creating or migrating a database. Refresh exits 3 when **Subscription plan limits** is off; source/read failures exit 1 with partial JSON, and SIGINT/SIGTERM use 130/143 when a partial response can be written.
+For `usage plans`, `--provider` selects subscriptions, independently of the AI backend. Read-only calls return saved data without creating or migrating a database. Refresh exits 3 when **Subscription plan limits** is off; source/read failures exit 1 with partial JSON (without `--provider`, Antigravity is no failure until its limits have been read once), and SIGINT/SIGTERM use 130/143 when a partial response can be written.

@@ -99,6 +99,10 @@ type AIConfig struct {
 	ClaudeAI ClaudeAIConfig `mapstructure:"claude_ai"`
 	// LocalOnly names the sources whose raw text stays on this Mac (#1351).
 	LocalOnly LocalOnlyConfig `mapstructure:"local_only"`
+	// InFile is the provider and its reserve as config.yaml names them
+	// (AIRoutingInFile), where the fields above may come from the environment.
+	// Only ReadLocalOnly sets it, and nil means that nobody could read them.
+	InFile *AIConfig `mapstructure:"-" json:"-"`
 }
 
 // The sources ai.local_only.sources accepts.
@@ -109,7 +113,8 @@ const (
 )
 
 // LocalOnlyConfig is Settings → AI → On This Mac Only: raw text of the ticked
-// sources goes only to a local model. Every zero value is the default.
+// sources goes only to a local model, except as WhenUnavailable allows. Every
+// zero value is the default.
 type LocalOnlyConfig struct {
 	// Enabled is the main switch; off keeps the ticks without applying them.
 	Enabled bool     `mapstructure:"enabled"`
@@ -118,6 +123,31 @@ type LocalOnlyConfig struct {
 	Model string `mapstructure:"model"`
 	// OnBattery lets the local model run while the Mac is on battery.
 	OnBattery bool `mapstructure:"on_battery"`
+	// WhenUnavailable is the file's when_unavailable, one of the words below;
+	// ask SendsWhenUnavailable. unmarshalLocalOnly fills it, so that a value
+	// that is no text waits like any unknown word instead of failing the load.
+	WhenUnavailable string `mapstructure:"-" json:",omitempty"`
+}
+
+// The words of ai.local_only.when_unavailable.
+const (
+	LocalOnlyWait  = "wait"
+	LocalOnlyCloud = "cloud"
+)
+
+// SendsWhenUnavailable reports whether the owner chose to send ticked data to
+// Claude or Codex while the local model is missing. Any other word waits.
+func (c LocalOnlyConfig) SendsWhenUnavailable() bool { return c.WhenUnavailable == LocalOnlyCloud }
+
+// unmarshalLocalOnly reads ai.local_only from v, which holds a config file and
+// is not bound to the environment.
+func unmarshalLocalOnly(v *viper.Viper) (LocalOnlyConfig, error) {
+	var c LocalOnlyConfig
+	if err := v.UnmarshalKey("ai.local_only", &c); err != nil {
+		return LocalOnlyConfig{}, err
+	}
+	c.WhenUnavailable, _ = v.Get("ai.local_only.when_unavailable").(string)
+	return c, nil
 }
 
 // Covers reports whether source's raw text must stay on this Mac.
@@ -232,6 +262,12 @@ type ApprovalCardsConfig struct {
 // 5-hour and weekly Claude limits (spec 2026-10-15). No AI, no cost.
 type PlanUsageConfig struct {
 	Enabled bool `mapstructure:"enabled"` // poll the Claude plan usage endpoint (default: true)
+}
+
+// MacLoadConfig controls Mac load — the daemon samples this Mac's CPU, memory
+// and disk once a minute (spec 2026-12-27). No AI, no cost.
+type MacLoadConfig struct {
+	Enabled bool `mapstructure:"enabled"` // measure and show this Mac's load (default: false)
 }
 
 // CatchupConfig controls the on-demand absence recap.
@@ -481,6 +517,7 @@ type Config struct {
 	ReactionCommands ReactionCommandsConfig      `mapstructure:"reaction_commands"`
 	PlanUsage        PlanUsageConfig             `mapstructure:"plan_usage"`
 	ApprovalCards    ApprovalCardsConfig         `mapstructure:"approval_cards"`
+	MacLoad          MacLoadConfig               `mapstructure:"mac_load"`
 	Tracks           TracksConfig                `mapstructure:"tracks"`
 	People           PeopleConfig                `mapstructure:"people"`
 	Calendar         CalendarConfig              `mapstructure:"calendar"`
@@ -602,6 +639,7 @@ func LoadBytes(raw []byte) (*Config, error) {
 	v.SetDefault("reaction_commands.interval_hours", DefaultReactionCommandsIntervalHours)
 	v.SetDefault("plan_usage.enabled", DefaultPlanUsageEnabled)
 	v.SetDefault("approval_cards.enabled", DefaultApprovalCardsEnabled)
+	v.SetDefault("mac_load.enabled", DefaultMacLoadEnabled)
 	v.SetDefault("tracks.enabled", DefaultTracksEnabled)
 	v.SetDefault("people.enabled", DefaultPeopleEnabled)
 	v.SetDefault("targets.next_step.enabled", DefaultTargetsNextStepEnabled)
@@ -696,8 +734,8 @@ func LoadBytes(raw []byte) (*Config, error) {
 	// ai.local_only is read before the environment is bound: only the file
 	// decides it, so a variable set for one command (by an agent in the
 	// terminal, say) cannot switch the protection off.
-	var localOnly LocalOnlyConfig
-	if err := v.UnmarshalKey("ai.local_only", &localOnly); err != nil {
+	localOnly, err := unmarshalLocalOnly(v)
+	if err != nil {
 		return nil, fmt.Errorf("unmarshaling ai.local_only: %w", err)
 	}
 	// Viper takes "" for off and any number for on.

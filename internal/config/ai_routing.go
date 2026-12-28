@@ -1,9 +1,12 @@
 package config
 
 import (
+	"bytes"
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/spf13/viper"
 
 	"watchtower/internal/providers/caps"
 )
@@ -65,6 +68,22 @@ func (a AIConfig) Validate() error {
 		return invalidValue("enabled fallback requires a %s pair", FallbackPairName(peers))
 	}
 	return a.LocalOnly.validate()
+}
+
+// AIRoutingInFile reads the provider and its reserve as a config.yaml's bytes
+// write them, where LoadBytes lets the environment override them. Only these
+// two fields are filled.
+func AIRoutingInFile(data []byte) (AIConfig, error) {
+	v := viper.New()
+	v.SetConfigType("yaml")
+	if err := v.ReadConfig(bytes.NewReader(data)); err != nil {
+		return AIConfig{}, fmt.Errorf("reading config: %w", err)
+	}
+	ai := AIConfig{Provider: v.GetString("ai.provider")}
+	if err := v.UnmarshalKey("ai.fallback", &ai.Fallback); err != nil {
+		return AIConfig{}, fmt.Errorf("unmarshaling ai.fallback: %w", err)
+	}
+	return ai, ai.Validate()
 }
 
 // validate refuses an unknown source even with the switch off: it would

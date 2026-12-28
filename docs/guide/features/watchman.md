@@ -33,14 +33,14 @@ The backtest hides a category's 30 newest such decisions, lets the stand-in deci
 - **Weak**: measured, and missed that bar.
 - **Not measured**: fewer than 30 decisions, or fewer than 20 left to score after the handed ones.
 
-The verdict is **go** when at least three categories are strong and one is permission, design or scope, otherwise **stop**. It gates nothing yet: Watchman answers for handed-over sessions either way and marks every decision **Unsure**.
+The verdict is **go** when at least three categories are strong and one is permission, design or scope, otherwise **stop**. It gates nothing yet: Watchman answers handed-over sessions either way and marks every decision **Unsure**.
 
 ## Using it
 
 1. Open the workbench's **…** menu and choose **Project Setup…**. It holds the goal, who approves and [who merges](watchman-finish.md#who-merges). **Learning** estimates the decisions and labelling's token cost.
-2. Press **Start learning**. It runs in one go; the line reads "Learning… N of M".
+2. Press **Start learning**. It runs in one go, reading "Learning… N of M".
 3. When learning is done, press **Run backtest** (the daemon reruns it weekly). It shows one line.
-4. A run that fails shows its error with **Retry**.
+4. A failed run shows its error and **Retry**.
 
 ### Edit what it learned and its limits
 <!-- learn
@@ -80,7 +80,7 @@ A stopped agent is nudged after 3 minutes, at most three times, then waits for y
 
 **Take back** (**Undo** for 8 seconds) stops new decisions; one under way finishes. If its target is handed over too, only the direct one ends.
 
-The first hand-over on a workbench starts its learning (the sheet shows the estimate). Until it finishes, questions wait for it (the journal counts them) or for you; permission prompts come to you. It warns when main is unprotected, the git guard cannot enter a repository, or a session's folder lacks Watchman's guard (Repair the workbench, restart the session). Pushing to main, releases, messages to people and your own limits stay yours: a guard stops the agent and you press **Allow** or **Don't allow…**. The full list: [Stopped commands and blocked tasks](watchman-blocked.md).
+The first hand-over on a workbench starts its learning (estimated on the sheet). Until it finishes, questions wait for it (the journal counts them) or for you; permission prompts come to you. It warns when main is unprotected, the git guard cannot enter a repository, or a session's folder lacks Watchman's guard (Repair the workbench, restart the session). Pushing to main, releases, messages to people and your own limits stay yours: a guard stops the agent and you press **Allow** or **Don't allow…**. The full list: [Stopped commands and blocked tasks](watchman-blocked.md).
 
 ### Who approves
 <!-- learn
@@ -106,7 +106,7 @@ kind: feature
 since: 0.33.0
 -->
 
-A handed-over session gets a progress report in its Watchman view (Mac) and session screen (iPhone): what moved, what is stuck, what Watchman did about it. It comes every two hours; change or turn it off under **Progress report** in **Project Setup…** (Mac or iPhone), or with `watchtower watchman settings set --workbench N --key checkin_every --value 4h`. A report never acts on a session: a change to the goal, instructions or an agent's line is a card you approve. If it needs you, it asks; your answer brings the next report sooner. When away, your phone gets one notification per report ([iPhone alerts](iphone-alerts.md)). Reports stop when the goal is reached or taken back.
+A handed-over session gets a progress report in its Watchman view (Mac) and session screen (iPhone): what moved, what is stuck, what Watchman did about it. It comes every two hours; change or turn it off under **Progress report** in **Project Setup…** (Mac, iPhone) or with `watchtower watchman settings set --workbench N --key checkin_every --value 4h`. A report never acts on a session: a change to the goal, instructions or an agent's line is a card you approve. If it needs you, it asks; your answer brings the next report sooner. When away, your phone gets one notification per report ([iPhone alerts](iphone-alerts.md)). Reports stop when the goal is reached or taken back.
 
 ### Read the night's journal
 <!-- learn
@@ -121,7 +121,7 @@ replaces: [watchman-tab-journal]
 changed: The journal is back in the Inbox's **Watchman** entry.
 -->
 
-**Inbox → Watchman** lists each night. **WAITING FOR YOU** comes first, merge cards on top, one per open merge on any workbench; below sit stopped commands, parked items, with **Open session**, and failures. **Decided** lists what Watchman chose, why and how sure, then the commands it checked. The scope menu narrows it to one workbench. Home's **Journal ›** opens it; a session's **Journal** opens it filtered to that session. Home's Watchman row also says "N merges wait for you".
+**Inbox → Watchman** lists each night. **WAITING FOR YOU** comes first, merge cards on top, one per open merge on any workbench; below sit stopped commands, parked items, with **Open session**, and failures. **Decided** lists what Watchman chose, why and how sure, then the commands it checked. The scope menu narrows it to one workbench. Home's **Journal ›** opens it, a session's **Journal** filtered to it. Home's Watchman row also says "N merges wait for you".
 
 ### OK and Correct…
 <!-- learn
@@ -136,7 +136,7 @@ replaces: [watchman-tab-feedback]
 changed: The buttons are back in the Inbox's **Watchman** entry.
 -->
 
-**OK** keeps a decision and teaches it to Watchman. **Correct…** asks what you would have decided and types it into the session, or, if it ended, starts one on its target (not handed over). If it can't send: "Not sent — …" with **Retry**. On the iPhone they sit on the decision lines of a session's Watchman chat; how a phone's correction reaches the session is in [Watchman view](watchman-view.md).
+**OK** keeps a decision and teaches it to Watchman. **Correct…** asks what you would have decided and types it into the session; an ended one gets a new session on its target (not handed over). A failure reads "Not sent — …" with **Retry**. Unconfirmed, it may have been sent: check the terminal (no Retry). On the iPhone both are on a session's Watchman chat decision lines; see [Watchman view](watchman-view.md) for a phone's corrections.
 
 ## When it's empty or wrong
 

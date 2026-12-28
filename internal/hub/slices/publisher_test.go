@@ -568,7 +568,7 @@ func TestDebounceCoalescesBurst(t *testing.T) {
 	if n := len(src.readTimes()); n != 1 {
 		t.Fatalf("read %d times inside the burst", n)
 	}
-	ru.step(Debounce)
+	ru.step(MaxDebounceWait - 100*time.Millisecond) // the window counts from the first mark
 	ru.step(Debounce)
 	if n := len(src.readTimes()); n != 2 {
 		t.Fatalf("source read %d times after a burst, want 1 + 1", n)

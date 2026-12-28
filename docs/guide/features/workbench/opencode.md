@@ -73,6 +73,7 @@ Press **Watchman** on the session's strip, or hand over its target; see [Watchma
 - [Sessions](sessions.md)
 - [Codex](codex.md)
 - [GitHub Copilot](copilot.md)
+- [Antigravity](antigravity.md)
 - [Workbench](README.md)
 
 For developers: [docs/features/opencode-harness.md](../../../features/opencode-harness.md)

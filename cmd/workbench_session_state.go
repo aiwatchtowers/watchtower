@@ -54,8 +54,9 @@ var workbenchSessionStateCmd = &cobra.Command{
 		"input on stdin and stores working / waiting / approval, records subagent and teammate\n" +
 		"turns, and lowers the Stop's count of background agents, on the Desktop terminal's row\n" +
 		"named by WATCHTOWER_TERMINAL_SESSION_ID, so the Workbench\n" +
-		"shows it. Without that variable it does nothing. It never prints to stdout and always\n" +
-		"exits 0.",
+		"shows it. Without that variable it does nothing. It always exits 0. Its stdout is\n" +
+		"empty, except for an agent that takes the workbench brief from this hook: there it is\n" +
+		"one JSON object with the brief, or an empty one.",
 	// No root schema/config pre-run: a broken config must not fail the hook
 	// (the `workbench check` precedent); the DB is opened by the command.
 	PersistentPreRunE:  func(*cobra.Command, []string) error { return nil },
@@ -330,8 +331,9 @@ func launchStateEvent(h harness.Harness, event string) bool {
 // runCodexSessionStateHook is the session-state hook of a launch-hook
 // module h (`workbench session-state --agent codex`): the Claude Code
 // hook's contract (nothing on stdout, exit 0, a real failure is one stderr
-// line) on h's row the hook runs in.
-func runCodexSessionStateHook(h harness.Harness, stdin io.Reader, stderr io.Writer) {
+// line) on h's row the hook runs in. Only an agent that takes its brief from
+// this hook has a stdout (hookBriefer), written last.
+func runCodexSessionStateHook(h harness.Harness, stdin io.Reader, stdout, stderr io.Writer) {
 	defer func() {
 		if r := recover(); r != nil {
 			fmt.Fprintf(stderr, "watchtower: session state not recorded: panic: %v\n", r)
@@ -339,21 +341,35 @@ func runCodexSessionStateHook(h harness.Harness, stdin io.Reader, stderr io.Writ
 	}()
 	at := hookNow()
 	reported := true
+	briefer, pluginMark := hookBrieferFor(h), lookForPluginMark(h, &reported)
+	defer briefer.close()
+	look := func(database *db.DB, row db.TerminalSession) {
+		if pluginMark != nil {
+			pluginMark(database, row)
+		}
+		briefer.look(database, row)
+	}
 	row, in, ok := readLaunchHookLook(h, stdin, stderr, "session state not recorded", sessionStateInputWait,
-		sessionStateStdinLimit, openHookDB, lookForPluginMark(h, &reported))
+		sessionStateStdinLimit, openHookDB, look, keepHookToolChange(h, stderr, at))
 	if !ok {
 		return
 	}
-	row = followRouteThread(stderr, row, in, at, os.Getenv, openHookDB)
+	recordToolChange(stderr, row, in, at)
+	if in.MovesRow {
+		row = followHookConversation(stderr, row, in, at, openHookDB)
+	} else {
+		row = followRouteThread(stderr, row, in, at, os.Getenv, openHookDB)
+	}
 	if launchStateEvent(h, in.Event) {
 		noteForeignCodexSession(stderr, row, in.SessionID, in.Event)
 	}
-	err := recordCodexHookState(h, stderr, row, in, at)
+	err := recordLaunchHookState(h, stderr, row, in, at)
 	if !reported {
 		err = errors.Join(err, recordHookPluginHeartbeat(row, in, at))
 	}
 	err = errors.Join(err, recordSentPrompt(row, in, at))
 	reportStateHookError(stderr, err)
+	briefer.print(stdout, stderr, row, in)
 }
 
 // recordHookPluginLost records that the plugin of the row's own session no
@@ -474,13 +490,45 @@ func followRouteThread(stderr io.Writer, row db.TerminalSession, in hookEvent, a
 	}
 	start := in
 	start.Source = "startup"
+	return startOnRow(stderr, row, start, at.Add(-time.Millisecond), open)
+}
+
+// followHookConversation applies an event that names the conversation the
+// terminal is on now (Event.MovesRow) to row as a SessionStart of it: the
+// row's first conversation, or another one, which replaces the stored one.
+// So the last conversation seen in the terminal is the row's.
+//
+// Any event that is no SessionStart comes with a state of its own, so its
+// run's mark is 1 ms older (see followRouteThread). One of the conversation
+// the row already has marks no run: it stores a changed transcript path at
+// most, and its state replaces what an earlier run left.
+func followHookConversation(stderr io.Writer, row db.TerminalSession, in hookEvent, at time.Time,
+	open func() (*db.DB, error)) db.TerminalSession {
+	start := in
+	start.Source = "startup"
+	if in.Event != "SessionStart" {
+		at = at.Add(-time.Millisecond)
+		if row.AgentSessionID.String == in.SessionID {
+			if path := absTranscriptPath(in.TranscriptPath); path == "" || path == row.TranscriptPath.String {
+				return row
+			}
+			start.Source = "compact" // the same run
+		}
+	}
+	return startOnRow(stderr, row, start, at, open)
+}
+
+// startOnRow makes start's writes on row, moving it to start's conversation,
+// and returns the row as stored after them.
+func startOnRow(stderr io.Writer, row db.TerminalSession, start hookEvent, at time.Time,
+	open func() (*db.DB, error)) db.TerminalSession {
 	database, err := open()
 	if err != nil {
 		fmt.Fprintf(stderr, "watchtower: session state: row not moved to the resumed thread: %s\n", hookErrorText(err))
 		return row
 	}
 	defer database.Close()
-	if err := applyLaunchSessionStart(database, row, start, thread, at.Add(-time.Millisecond)); err != nil {
+	if err := applyLaunchSessionStart(database, row, start, start.SessionID, at); err != nil {
 		fmt.Fprintf(stderr, "watchtower: session state: row not moved to the resumed thread: %v\n", err)
 		return row
 	}
@@ -492,7 +540,57 @@ func followRouteThread(stderr io.Writer, row db.TerminalSession, in hookEvent, a
 	return *moved
 }
 
-// recordCodexHookState records a Codex state event of row's session (spec
+// recordToolChange applies what the event says about row's open tool calls
+// (Event.Tools). It counts for every event, a subagent's and one with no state
+// included: a permission prompt of any of them may be on the screen. A change
+// the database refuses (another writer held it past the hook's budget) is kept
+// in the session's folder: the readers of the calls hold a Return until the
+// row's next change applies it (db.KeepToolChange).
+func recordToolChange(stderr io.Writer, row db.TerminalSession, in hookEvent, at time.Time) {
+	if in.Tools == nil {
+		return
+	}
+	database, err := openHookDB()
+	if err == nil {
+		defer database.Close()
+		if err = database.SetBusyTimeout(sessionRecordBusyTimeout); err == nil {
+			err = database.ApplyToolChange(row.ID, *in.Tools, at)
+		}
+	}
+	if err == nil {
+		return
+	}
+	fmt.Fprintf(stderr, "watchtower: open tool call not recorded: %s\n", hookErrorText(err))
+	keepToolChange(stderr, row.ID, row.Kind, in, at)
+}
+
+// keepHookToolChange is what h's hook does with its event when its row could
+// not be read: the change is kept by the row id its environment names, as h's
+// own (the terminal may be another agent's). nil for an agent whose hooks
+// report no tool calls: it has nothing to keep.
+func keepHookToolChange(h harness.Harness, stderr io.Writer, at time.Time) func(hookEvent) {
+	a, _ := sessionagent.Of(string(h.ID()))
+	if r, ok := a.(sessionagent.HookToolReporter); !ok || !r.ReportsToolCalls() {
+		return nil
+	}
+	return func(in hookEvent) {
+		if id, ok := positiveRowID(strings.TrimSpace(os.Getenv(terminalSessionEnv))); ok && in.Tools != nil {
+			keepToolChange(stderr, id, string(h.ID()), in, at)
+		}
+	}
+}
+
+func keepToolChange(stderr io.Writer, row int64, kind string, in hookEvent, at time.Time) {
+	cfg, err := loadCmdConfig()
+	if err == nil {
+		err = db.KeepToolChange(cfg.DBPath(), row, kind, *in.Tools, at)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "watchtower: open tool call not kept either: %s\n", hookErrorText(err))
+	}
+}
+
+// recordLaunchHookState records a launch-hook agent's state event of row's session (spec
 // §6.3) the way the Claude Code hook does, with two differences: the
 // subagent turns count the background agents themselves (Codex sends no
 // background_tasks), and a main-thread tool result is ordered by time only —
@@ -502,7 +600,7 @@ func followRouteThread(stderr io.Writer, row db.TerminalSession, in hookEvent, a
 // state write comes the session's worktree ledger, as for Claude Code. Every
 // event clears the row's watch issue (spec 2026-11-05 §3.5), except the one
 // that says a plugin lost its events: it sets one.
-func recordCodexHookState(h harness.Harness, stderr io.Writer, row db.TerminalSession, in hookEvent, at time.Time) error {
+func recordLaunchHookState(h harness.Harness, stderr io.Writer, row db.TerminalSession, in hookEvent, at time.Time) error {
 	if in.StateLost {
 		return recordHookPluginLost(row, in, at)
 	}

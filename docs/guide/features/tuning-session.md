@@ -19,7 +19,7 @@ The Analytics numbers tell you that cost per task grew or that a skill never run
 
 ## How it works
 
-Tune starts a real workbench session called **Tuning**, in the workbench's main folder, with your default agent from Settings → System → Workbench → Default Agent (Claude Code, Codex, OpenCode or GitHub Copilot). It has what any session has: your shell, files, plugins, permission prompts and the Watchtower tools. The Analytics pane stays on the left and the session's chat sits on the right.
+Tune starts a real workbench session called **Tuning**, in the workbench's main folder, with your default agent from Settings → System → Workbench → Default Agent (Claude Code, Codex, OpenCode, Antigravity or GitHub Copilot). Like any session, it has your shell, files, plugins, permission prompts and the Watchtower tools. Analytics stays left, the chat right.
 
 Its tuning tools read this workbench's agent report and sessions, Watchtower's AI spending and prompts, your skills, instruction files and allow rules, and the coach's proposals. They read no Slack, mail, Jira, Linear or meeting text.
 
@@ -27,7 +27,7 @@ When the session files a proposal, the coach's card appears in the pane's **Prop
 
 - extra lines for a Watchtower prompt, or for a Watchtower skill (added under **Owner additions (approved by the owner)**, so skill updates still reach you);
 - one of your skills in `~/.claude/skills` or, for Codex, `~/.agents/skills` or `~/.codex/skills`, or, for OpenCode, `~/.config/opencode/skills`, or, for Copilot, `~/.copilot/skills`. The skill must already exist;
-- `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, your instructions and target procedure, or the allow rules of Claude Code or Codex (`~/.codex/rules/default.rules`, read-only commands and tests only);
+- `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md` for Antigravity, your instructions and target procedure, or the allow rules of Claude Code or Codex (`~/.codex/rules/default.rules`, read-only commands and tests only);
 - a file in the workbench folder itself (next section).
 
 Proposals from the session do not count toward the weekly pass's three open suggestions, and one text has only one open proposal at a time.

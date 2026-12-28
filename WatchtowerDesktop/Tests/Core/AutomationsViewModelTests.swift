@@ -368,6 +368,173 @@ final class AutomationsViewModelTests: XCTestCase {
         XCTAssertEqual(vm.panel, .empty)
     }
 
+    // MARK: - A deleted recipe's card
+
+    private static let restoredPath = "/tmp/acme/.watchtower/automations/1-digest.md"
+
+    /// The recipe deleted here, and another automation with its slug and name.
+    private func insertDeletedRecipe() throws -> (deleted: Int64, other: Int64) {
+        try pool.write { db in
+            _ = try TestDatabase.insertWorkbench(db)
+            return (try TestDatabase.insertAutomation(db, removedAt: "2026-10-01T09:00:00Z", workbenchID: 1),
+                    try TestDatabase.insertAutomation(db))
+        }
+    }
+
+    private func bringBack(_ id: Int64) throws {
+        try pool.write { try $0.execute(sql: "UPDATE automations SET removed_at = NULL WHERE id = ?", arguments: [id]) }
+    }
+
+    /// Restore ended and the list read the recipe before the statuses did
+    /// (they still call it deleted, or its press lasts).
+    func testARestoredRecipesCardOpensWhenTheListHasItFirst() throws {
+        let (id, other) = try insertDeletedRecipe()
+        let vm = makeViewModel()
+        vm.showDeletedRecipe(path: Self.restoredPath, workbenchID: 1)
+        vm.refresh()
+        vm.autoSelect(first: other, deleted: [Self.restoredPath])
+        XCTAssertEqual(vm.panel, .deletedRecipe(Self.restoredPath), "not back yet; the namesake is not it")
+        try bringBack(id)
+        vm.refresh()
+        vm.autoSelect(first: other, deleted: [Self.restoredPath])
+        XCTAssertEqual(vm.panel, .card(id))
+        XCTAssertEqual(vm.selectedID, id)
+    }
+
+    /// The statuses are read first: the list on screen does not have the
+    /// recipe yet, the database does.
+    func testARestoredRecipesCardOpensWhenTheStatusesAreReadFirst() throws {
+        let (id, other) = try insertDeletedRecipe()
+        let vm = makeViewModel()
+        vm.showDeletedRecipe(path: Self.restoredPath, workbenchID: 1)
+        vm.refresh()
+        try bringBack(id)
+        vm.autoSelect(first: other, deleted: [])
+        XCTAssertEqual(vm.panel, .card(id))
+    }
+
+    func testARecipeGoneFromBothReadsGivesWayToTheFirstRow() throws {
+        let (_, other) = try insertDeletedRecipe()
+        let vm = makeViewModel()
+        vm.showDeletedRecipe(path: Self.restoredPath, workbenchID: 1)
+        vm.autoSelect(first: other, deleted: [])
+        XCTAssertEqual(vm.panel, .card(other))
+    }
+
+    func testARestoreDoesNotTakeTheOwnerBack() throws {
+        let (id, other) = try insertDeletedRecipe()
+        let vm = makeViewModel()
+        let elsewhere: [(AutomationsPanel, () -> Void)] = [
+            (.card(other), { vm.select(other) }), (.new(AutomationNewFlow()), { vm.showNew(AutomationNewFlow()) }),
+            (.deletedRecipe("/w/other.md"), { vm.showDeletedRecipe(path: "/w/other.md", workbenchID: 1) })
+        ]
+        for (panel, open) in elsewhere {
+            vm.showDeletedRecipe(path: Self.restoredPath, workbenchID: 1)
+            open()
+            try bringBack(id)
+            vm.refresh()
+            vm.autoSelect(first: id, deleted: ["/w/other.md"])
+            XCTAssertEqual(vm.panel, panel)
+            try pool.write { try $0.execute(sql: "UPDATE automations SET removed_at = 'x' WHERE id = ?", arguments: [id]) }
+        }
+    }
+
+    /// A list that cannot be read proves nothing: the panel waits for the
+    /// next read, whose success clears the error and asks again.
+    func testAFailedListReadDoesNotJumpToTheFirstRow() throws {
+        let (id, other) = try insertDeletedRecipe()
+        let vm = makeViewModel()
+        vm.showDeletedRecipe(path: Self.restoredPath, workbenchID: 1)
+        try bringBack(id)
+        try pool.write { try $0.execute(sql: "ALTER TABLE automation_runs RENAME TO automation_runs_away") }
+        vm.autoSelect(first: other, deleted: [])
+        XCTAssertEqual(vm.panel, .deletedRecipe(Self.restoredPath))
+        XCTAssertNotNil(vm.lastError)
+        try pool.write { try $0.execute(sql: "ALTER TABLE automation_runs_away RENAME TO automation_runs") }
+        vm.refresh()
+        XCTAssertNil(vm.lastError)
+        vm.autoSelect(first: other, deleted: [])
+        XCTAssertEqual(vm.panel, .card(id))
+    }
+
+    /// **Compare…** and a notice of a conflict open the panel, for a live
+    /// recipe and a deleted one; a list change never replaces it.
+    func testAConflictNoticeOpensTheComparePanel() throws {
+        let (id, other) = try insertDeletedRecipe()
+        let vm = makeViewModel()
+        for automationID in [other, 0] {
+            vm.select(other)
+            vm.pendingPushRequest = AutomationPushRequest(
+                path: Self.restoredPath, automationID: automationID, workbenchID: 1, place: .compare)
+            vm.consumePendingPushRequest(first: other, deleted: [])
+            XCTAssertEqual(vm.panel, .compare(path: Self.restoredPath, workbenchID: 1))
+            XCTAssertNil(vm.selectedID)
+            XCTAssertNil(vm.pendingPushRequest)
+        }
+        vm.refresh()
+        vm.autoSelect(first: id, deleted: [])
+        XCTAssertEqual(vm.panel, .compare(path: Self.restoredPath, workbenchID: 1))
+    }
+
+    /// Closing lands on what the recipe is now: the deleted card while it
+    /// waits, the live card when it is back, else the first row.
+    func testClosingTheComparePanelShowsTheRecipesCard() throws {
+        let (id, other) = try insertDeletedRecipe()
+        let vm = makeViewModel()
+        func close(deleted: [String]) {
+            vm.showCompare(path: Self.restoredPath, workbenchID: 1)
+            vm.closeCompare(path: Self.restoredPath, first: other, deleted: deleted)
+        }
+        close(deleted: [Self.restoredPath])
+        XCTAssertEqual(vm.panel, .deletedRecipe(Self.restoredPath))
+        close(deleted: [])
+        XCTAssertEqual(vm.panel, .card(other))
+        try bringBack(id)
+        close(deleted: [])
+        XCTAssertEqual(vm.panel, .card(id))
+    }
+
+    /// The owner opened something else while the choice ran: it stays.
+    func testALateCloseDoesNotReplaceWhatTheOwnerOpened() throws {
+        let (_, other) = try insertDeletedRecipe()
+        let vm = makeViewModel()
+        vm.showCompare(path: Self.restoredPath, workbenchID: 1)
+        vm.showNew(AutomationNewFlow())
+        vm.closeCompare(path: Self.restoredPath, first: other, deleted: [])
+        XCTAssertEqual(vm.panel, .new(AutomationNewFlow()))
+
+        vm.showCompare(path: "/w/other.md", workbenchID: 1)
+        vm.closeCompare(path: Self.restoredPath, first: other, deleted: [])
+        XCTAssertEqual(vm.panel, .compare(path: "/w/other.md", workbenchID: 1))
+    }
+
+    /// An old notice of a deletion: the page's statuses are already read, so
+    /// nothing changes after the click that would ask again.
+    func testAnOldDeletionNoticeOpensWhatTheRecipeIsNow() throws {
+        let (id, other) = try insertDeletedRecipe()
+        let vm = makeViewModel()
+        func click(deleted: [String]?) {
+            vm.pendingPushRequest = AutomationPushRequest(path: Self.restoredPath, automationID: 0, workbenchID: 1, place: .card)
+            vm.consumePendingPushRequest(first: other, deleted: deleted)
+        }
+        click(deleted: [Self.restoredPath])
+        XCTAssertEqual(vm.panel, .deletedRecipe(Self.restoredPath), "still waits for the owner")
+        click(deleted: [])
+        XCTAssertEqual(vm.panel, .card(other), "settled and gone")
+
+        click(deleted: nil)
+        XCTAssertEqual(vm.panel, .deletedRecipe(Self.restoredPath), "the statuses were not read yet")
+        vm.autoSelect(first: other, deleted: [])
+        XCTAssertEqual(vm.panel, .card(other), "settled and gone, by the first read")
+
+        try bringBack(id)
+        for deleted in [nil, []] as [[String]?] {
+            vm.showNew(AutomationNewFlow())
+            click(deleted: deleted)
+            XCTAssertEqual(vm.panel, .card(id), "it lives again")
+        }
+    }
+
     /// A finished template opens its first copy's card once, and only while
     /// that template's panel is shown.
     func testTemplateFinishedOpensTheCardOnlyFromItsPanel() {
@@ -884,7 +1051,7 @@ final class AutomationsViewModelTests: XCTestCase {
         let vm = makeViewModel()
         vm.select(id)
 
-        await vm.delete(id)
+        await vm.delete(id, contentHash: "c1")
 
         XCTAssertEqual(vm.items.map(\.id), [id], "a failed delete keeps the row")
         XCTAssertEqual(vm.selectedID, id)
@@ -895,9 +1062,9 @@ final class AutomationsViewModelTests: XCTestCase {
             try pool.write { db in try db.execute(sql: "DELETE FROM automations WHERE id = ?", arguments: [id]) }
             return Data()
         }
-        await vm.delete(id)
+        await vm.delete(id, contentHash: "c1")
 
-        XCTAssertEqual(runner.invocations.last, ["automations", "delete", String(id)])
+        XCTAssertEqual(runner.invocations.last, ["automations", "delete", String(id), "--content-hash", "c1"])
         XCTAssertEqual(vm.items, [])
         XCTAssertNil(vm.selectedID)
         XCTAssertNil(vm.runs[id])
@@ -1270,9 +1437,9 @@ extension AutomationsViewModelTests {
         let id = try await pool.write { db in try TestDatabase.insertAutomation(db) }
         runner.hold("delete")
         let vm = makeViewModel()
-        let first = Task { await vm.delete(id) }
+        let first = Task { await vm.delete(id, contentHash: "c1") }
         await runner.untilHolding()
-        let second = await vm.delete(id)
+        let second = await vm.delete(id, contentHash: "c1")
         XCTAssertEqual(second, .busy)
         runner.release()
         _ = await first.value
@@ -1287,12 +1454,12 @@ extension AutomationsViewModelTests {
         vm.showEditor(.existing(id))
 
         runner.on("delete") { _ in throw Self.failure }
-        await vm.delete(id)
+        await vm.delete(id, contentHash: "c1")
         XCTAssertEqual(discarded, [], "a failed delete keeps the draft")
         XCTAssertEqual(vm.panel, .editor(.existing(id)))
 
         runner.on("delete") { _ in Data() }
-        await vm.delete(id)
+        await vm.delete(id, contentHash: "c1")
         XCTAssertEqual(discarded, [id])
         XCTAssertEqual(vm.panel, .empty)
     }
@@ -1305,7 +1472,7 @@ extension AutomationsViewModelTests {
         let vm = makeViewModel()
         let run = await vm.runNow(id)
         let disable = await vm.setEnabled(id, false)
-        let delete = await vm.delete(id)
+        let delete = await vm.delete(id, contentHash: "c1")
         for result in [run, disable, delete] {
             XCTAssertEqual(result, .failed("automation 7 is not runnable: disabled"))
             XCTAssertEqual(result, vm.lastError.map(AutomationCallResult.failed), "the same text as the tab's line")

@@ -41,12 +41,14 @@ final class LegacyNotificationImportTests: XCTestCase {
         "briefing.decision": (.ok, .routeOff),
         "automation.run": (.ok, .routeOff),
         "automation.disabled": (.ok, .routeOff),
+        "automation.not_pushed": (.ok, .routeOff),
         "targets.extract": (.ok, .notCapable),
         "account.plan_limit": (.ok, .routeOff),
         "account.purge": (.ok, .routeOff),
         "account.update": (.ok, .notCapable),
         "account.phone_typing": (.ok, .notCapable),
-        "account.board_config": (.ok, .notCapable)
+        "account.board_config": (.ok, .notCapable),
+        "account.local_sent": (.ok, .notCapable)
     ]
 
     /// Each old switch and the kinds it silenced on the Mac.

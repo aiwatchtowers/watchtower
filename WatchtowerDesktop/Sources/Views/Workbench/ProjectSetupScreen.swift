@@ -156,10 +156,10 @@ struct ProjectSetupScreen: View {
             model: automations,
             workbenchID: project.id,
             folders: vm.benchFolders[project.id],
-            foldersError: vm.benchFolderErrors[project.id]
-        ) { [vm, id = project.id] in
-            await vm.loadBenchFolders(projectID: id)
-        }
+            foldersError: vm.benchFolderErrors[project.id],
+            loadFolders: { [vm, id = project.id] in await vm.loadBenchFolders(projectID: id) },
+            pushes: appState.automationPushCenter
+        )
     }
 
     private func setting(_ key: WorkbenchMethodologyKey, state: WorkbenchMethodologyState) -> some View {
