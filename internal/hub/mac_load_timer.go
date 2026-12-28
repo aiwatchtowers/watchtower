@@ -40,7 +40,7 @@ func (t *macLoadTimer) run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.src.Requested():
+		case <-t.src.Wake():
 		case <-next:
 		}
 	}
@@ -49,7 +49,7 @@ func (t *macLoadTimer) run(ctx context.Context) {
 // check refreshes and publishes what is due, and says when to check again;
 // false when no phone looks.
 func (t *macLoadTimer) check(ctx context.Context) (wait time.Duration, looking bool) {
-	now := t.now()
+	now := t.now().Round(0) // wall time only: a Mac's sleep counts too
 	periods := t.src.Asked(now)
 	if len(periods) == 0 {
 		t.src.Save()
@@ -81,7 +81,7 @@ func (t *macLoadTimer) check(ctx context.Context) (wait time.Duration, looking b
 		t.saved = now
 		t.src.Save()
 	}
-	return max(0, every-t.now().Sub(t.measured)), true
+	return min(every, max(0, every-t.now().Round(0).Sub(t.measured))), true
 }
 
 // due says whether every has passed since last. A clock set back makes it due.

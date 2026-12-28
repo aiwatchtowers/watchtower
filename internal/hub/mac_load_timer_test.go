@@ -13,6 +13,7 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	"unsafe"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -21,6 +22,7 @@ import (
 	"watchtower/internal/hub/hubtest"
 	"watchtower/internal/hub/secure"
 	hubslices "watchtower/internal/hub/slices"
+	"watchtower/internal/hub/slices/sources"
 	"watchtower/internal/hub/state"
 	"watchtower/internal/hub/transport"
 	"watchtower/internal/hub/transport/memfake"
@@ -95,14 +97,14 @@ func (r *loadRig) start() {
 	}
 	r.h.tr = r.fake
 	r.began, r.writes = time.Now(), nil
-	sources := []hubslices.Source{hubslices.HeartbeatSource(r.h.heartbeat(r.h.st, "Mac"))}
+	published := []hubslices.Source{hubslices.HeartbeatSource(r.h.heartbeat(r.h.st, "Mac"))}
 	for _, s := range r.w.set.Sources {
 		if r.mode == policy.MobileAllowed || workbenchOnly(s.Kind()) {
-			sources = append(sources, s)
+			published = append(published, s)
 		}
 	}
 	r.h.pub = hubslices.NewPublisher(hubslices.Config{
-		Store: r.h.st, Transport: r.fake, Sealer: secure.NewSealer(r.h.kr), DataZone: "data/hubtest-acme", Sources: sources,
+		Store: r.h.st, Transport: r.fake, Sealer: secure.NewSealer(r.h.kr), DataZone: "data/hubtest-acme", Sources: published,
 		OnSaved: func(kind hubslices.Kind, id string, at time.Time, unchanged bool) {
 			if kind == hubslices.KindMacLoad && !unchanged {
 				r.mu.Lock()
@@ -259,6 +261,81 @@ func TestMacLoadTimer_TwoPhonesTwoPeriods(t *testing.T) {
 		assert.Contains(t, r.published(), "mac_load-history-day")
 		assert.Contains(t, r.published(), "mac_load-history-week")
 	})
+}
+
+// Off and on again within one iCloud wait dropped the records: a phone that
+// asks then gets its chart at once.
+func TestMacLoadTimer_OffAndOnWithinOneWait(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		r := newLoadRig(t, policy.MobileAllowed, transport.KindCloudKit)
+		r.start()
+		r.ask(macload.PeriodDay, 0)
+		time.Sleep(5 * time.Second)
+		require.Len(t, r.published(), 2)
+		r.on.Store(false)
+		time.Sleep(checkEvery + time.Second)
+		r.on.Store(true)
+		time.Sleep(checkEvery + time.Second)
+		require.Empty(t, r.published())
+		reads := r.reader.reads.Load()
+
+		r.ask(macload.PeriodDay, 0)
+		time.Sleep(5 * time.Second)
+		assert.Contains(t, r.published(), "mac_load-now")
+		assert.Contains(t, r.published(), "mac_load-history-day")
+		assert.Greater(t, r.reader.reads.Load(), reads)
+	})
+}
+
+// A crash loses at most a minute: the file is written while the phone looks.
+func TestMacLoadTimer_SavesEveryMinuteOfLooking(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		r := newLoadRig(t, policy.MobileAllowed, transport.KindRelay)
+		r.start()
+		r.ask(macload.PeriodHour, 0)
+		time.Sleep(50 * time.Second)
+		assert.NoFileExists(t, r.file())
+		time.Sleep(20 * time.Second) // the request still counts
+		assert.FileExists(t, r.file())
+	})
+}
+
+// asleep is t after the Mac slept for d: the wall clock moved, the monotonic
+// one stood still. Package time cannot build such a time, so its wall field
+// (seconds above 30 bits of nanoseconds) is moved here.
+func asleep(t time.Time, d time.Duration) time.Time {
+	*(*uint64)(unsafe.Pointer(&t)) += uint64(d/time.Second) << 30 //nolint:gosec // G103: a test-only change of a local copy
+	return t
+}
+
+// In real time: a bubble has no monotonic clock.
+func TestMacLoadTimer_ASleepOfTheMacCounts(t *testing.T) {
+	var slept time.Duration
+	now := func() time.Time { return asleep(time.Now(), slept) }
+	service := macload.NewService(macload.Options{
+		Reader: &loadReader{}, History: macload.OpenHistory(t.TempDir()), Enabled: func() bool { return true }, Now: now, Logf: t.Logf,
+	})
+	published := 0
+	timer := &macLoadTimer{
+		src: sources.NewMacLoad(sources.MacLoadOptions{Service: service, Path: filepath.Join(t.TempDir(), "phone.json")}),
+		now: now, onRelay: func() bool { return false }, publish: func(...hubslices.Kind) { published++ },
+	}
+	check := func() {
+		timer.src.Request(macload.PeriodHour, now())
+		_, looking := timer.check(context.Background())
+		require.True(t, looking)
+	}
+	check()
+	check()
+	require.Equal(t, 1, published, "nothing is due yet")
+
+	before := now()
+	slept = time.Hour
+	require.Less(t, now().Sub(before), time.Second, "the monotonic clock stood still")
+	require.GreaterOrEqual(t, now().Round(0).Sub(before.Round(0)), time.Hour)
+	check()
+	assert.Equal(t, 2, published)
+	assert.WithinDuration(t, now(), timer.charted[macload.PeriodHour], time.Minute, "the chart too")
 }
 
 func TestMacLoadTimer_ALateRequestStartsNothing(t *testing.T) {

@@ -48,9 +48,9 @@ type MacLoadOptions struct {
 // a file, so the first cycle after one finds the same bytes and sends
 // nothing. While the switch is off there are no records and no file.
 type MacLoad struct {
-	o     MacLoadOptions
-	asks  *ChatRequests[macload.Period]
-	asked chan struct{}
+	o    MacLoadOptions
+	asks *ChatRequests[macload.Period]
+	wake chan struct{}
 
 	mu      sync.Mutex
 	loaded  bool // the file was looked at
@@ -69,7 +69,7 @@ type macLoadKept struct {
 // NewMacLoad is the source; it reads nothing yet.
 func NewMacLoad(o MacLoadOptions) *MacLoad {
 	return &MacLoad{
-		o: o, asks: NewChatRequests[macload.Period](), asked: make(chan struct{}, 1), failing: map[string]bool{},
+		o: o, asks: NewChatRequests[macload.Period](), wake: make(chan struct{}, 1), failing: map[string]bool{},
 	}
 }
 
@@ -86,6 +86,9 @@ func (m *MacLoad) On() bool {
 	}
 	if !m.dropped {
 		m.asks.DropAll()
+		if m.loaded {
+			m.wakeTimer() // it forgets when it last did what
+		}
 		m.kept, m.loaded, m.unsaved = macLoadKept{}, false, false
 		err := os.Remove(m.o.Path)
 		if errors.Is(err, fs.ErrNotExist) {
@@ -101,14 +104,19 @@ func (m *MacLoad) On() bool {
 // Mac's sleep counts too.
 func (m *MacLoad) Request(p macload.Period, at time.Time) {
 	m.asks.Request(p, at.Round(0).Add(MacLoadRequestHold))
+	m.wakeTimer()
+}
+
+func (m *MacLoad) wakeTimer() {
 	select {
-	case m.asked <- struct{}{}:
+	case m.wake <- struct{}{}:
 	default:
 	}
 }
 
-// Requested receives after each Request.
-func (m *MacLoad) Requested() <-chan struct{} { return m.asked }
+// Wake receives when the timer must look again: after a Request, and once
+// what was published is dropped.
+func (m *MacLoad) Wake() <-chan struct{} { return m.wake }
 
 // Asked are the periods whose requests still count at now, none while off.
 func (m *MacLoad) Asked(now time.Time) []macload.Period {
@@ -168,9 +176,9 @@ func (m *MacLoad) keep(step string, err error, set func()) bool {
 	if err != nil || m.dropped {
 		return false
 	}
-	m.load()
+	_ = m.load() // logged; what was just read counts without it
 	set()
-	m.unsaved = true
+	m.loaded, m.unsaved = true, true
 	return true
 }
 
@@ -182,7 +190,9 @@ func (m *MacLoad) Items(context.Context) ([]hubslices.Item, error) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.load()
+	if err := m.load(); err != nil {
+		return nil, err
+	}
 	var items []hubslices.Item
 	if m.kept.Now != nil {
 		items = append(items, hubslices.Item{ID: macLoadNowID, Payload: slices.Clone(m.kept.Now)})
@@ -196,35 +206,46 @@ func (m *MacLoad) Items(context.Context) ([]hubslices.Item, error) {
 }
 
 // load takes what the last daemon published, once. Without a readable file
-// the newest collected minute stands for the load now, with its own time.
-func (m *MacLoad) load() {
+// the newest collected minute stands for the load now, with its own time. A
+// history that cannot be read is an error, and the next call tries again: no
+// records would delete the phone's.
+func (m *MacLoad) load() error {
 	if m.loaded {
-		return
+		return nil
 	}
-	m.loaded = true
 	if kept, ok := readMacLoadKept(m.o.Path); ok {
-		m.kept = kept
-		return
+		m.kept, m.loaded = kept, true
+		return nil
 	}
 	sample, ok, err := m.o.Service.Newest()
+	var now []byte
 	if err == nil && ok {
-		m.kept.Now, err = wire.Marshal(macload.StateOf(sample))
-		m.unsaved = err == nil
+		now, err = wire.Marshal(macload.StateOf(sample))
 	}
 	m.note("the newest minute", err)
+	if err != nil {
+		return err
+	}
+	m.kept.Now, m.unsaved, m.loaded = now, ok, true
+	return nil
 }
 
-// readMacLoadKept reads the file; false when it is missing or any part of it
-// is not a payload.
+// readMacLoadKept reads the file; false when it is missing, holds no payload
+// or any part of it is not one. Charts may be there without the load now.
 func readMacLoadKept(path string) (macLoadKept, bool) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return macLoadKept{}, false
 	}
 	var kept macLoadKept
-	var now api.MacLoadState
-	if json.Unmarshal(data, &kept) != nil || json.Unmarshal(kept.Now, &now) != nil || now.At == "" {
+	if json.Unmarshal(data, &kept) != nil || (kept.Now == nil && len(kept.History) == 0) {
 		return macLoadKept{}, false
+	}
+	if kept.Now != nil {
+		var now api.MacLoadState
+		if json.Unmarshal(kept.Now, &now) != nil || now.At == "" {
+			return macLoadKept{}, false
+		}
 	}
 	for p, payload := range kept.History {
 		var h api.MacLoadHistory
