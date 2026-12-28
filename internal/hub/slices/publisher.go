@@ -941,39 +941,19 @@ func (p *Publisher) Cycle(caller context.Context, kinds []Kind) (CycleReport, er
 	var handled []handledKind
 	defer func() { p.stampCycleDone(handled) }()
 	rep := CycleReport{Deferred: map[Kind]time.Time{}}
-	ctx, cancel := context.WithCancel(caller)
-	defer cancel()
-	p.mu.Lock()
-	paused, retryHeld := p.paused, p.runRetry // the map is replaced, never written
-	if !paused {
-		p.cancelCycle = cancel // set with the pause read: no pause falls between
-	}
-	p.mu.Unlock()
-	defer func() {
-		p.mu.Lock()
-		p.cancelCycle = nil
-		p.mu.Unlock()
-	}()
-	// cutOff: a pause cancelled this cycle (a Resume since does not undo
-	// it). The caller's own end is not a pause.
-	cutOff := func() bool { return ctx.Err() != nil && caller.Err() == nil }
+	ctx, end, paused, retryHeld := p.beginCycle(caller)
+	defer end()
 	if paused {
 		// Paused after Run chose to cycle: nothing is read or written.
 		rep.Aborted, rep.paused = true, true
-		rep.Unfinished = kinds
-		if kinds == nil {
-			rep.Unfinished = p.sourceKinds()
-		}
+		rep.Unfinished = p.askedKinds(kinds)
 		return rep, nil
 	}
 	linked := true
 	if p.c.Linked != nil {
 		var err error
 		if linked, err = p.c.Linked(); err != nil {
-			rep.Unfinished = kinds
-			if kinds == nil {
-				rep.Unfinished = p.sourceKinds()
-			}
+			rep.Unfinished = p.askedKinds(kinds)
 			return rep, fmt.Errorf("slices: reading the link state: %w", err)
 		}
 	}
@@ -1000,12 +980,7 @@ func (p *Publisher) Cycle(caller context.Context, kinds []Kind) (CycleReport, er
 	if newlyLinked {
 		order = fillOrder
 	}
-	var todo []Kind
-	for _, k := range order {
-		if in(k) && len(p.sourcesOf(k)) > 0 {
-			todo = append(todo, k)
-		}
-	}
+	todo := p.kindsToDo(order, in)
 	// A kind asked for that this cycle cannot publish (no source, no
 	// linked phone) is settled: its past-retry mark goes, or Run would ask
 	// for it again at once.
@@ -1018,29 +993,16 @@ func (p *Publisher) Cycle(caller context.Context, kinds []Kind) (CycleReport, er
 		errs             []error
 		tried, published int
 	)
-	// endPaused ends a cycle a pause cut off, left being the kinds it did
-	// not finish.
-	endPaused := func(left []Kind) (CycleReport, error) {
-		rep.Aborted, rep.paused = true, true
-		for _, k := range left {
-			if !slices.Contains(rep.Unfinished, k) { // a kept record already left it unfinished
-				rep.Unfinished = append(rep.Unfinished, k)
-			}
-		}
-		if published > 0 {
-			p.notePublished(tried, published)
-		}
-		return rep, errors.Join(errs...)
-	}
 	for i := 0; i < len(todo); i++ {
 		// A newly linked cycle first tries its kinds of firstOfFill, then
 		// counts the others (once per fill), then publishes them.
 		beforeCount := newlyLinked && slices.ContainsFunc(todo[i:], func(k Kind) bool { return slices.Contains(firstOfFill, k) })
-		if newlyLinked && !beforeCount && !cutOff() {
+		if newlyLinked && !beforeCount {
 			p.countFill(ctx)
 		}
-		if cutOff() {
-			return endPaused(todo[i:])
+		if cutOff(ctx, caller) {
+			p.endPaused(&rep, todo[i:], published)
+			return rep, errors.Join(errs...)
 		}
 		if i > 0 {
 			todo = p.joinNow(todo, i, linked, beforeCount, &rep)
@@ -1056,12 +1018,13 @@ func (p *Publisher) Cycle(caller context.Context, kinds []Kind) (CycleReport, er
 		skipped := len(rep.Skipped)
 		p.startPastRetry(k, &rep)
 		wrote, err := p.publishKind(ctx, k, srcs, &rep)
-		if err != nil && cutOff() {
+		if err != nil && cutOff(ctx, caller) {
 			// The pause's doing, not k's: k is not stuck, failed or retried.
 			if wrote {
 				p.lastWrite[k] = now
 			}
-			return endPaused(todo[i:])
+			p.endPaused(&rep, todo[i:], published)
+			return rep, errors.Join(errs...)
 		}
 		if err == nil && !slices.Contains(rep.Failed, k) {
 			p.kindPublished(k)
@@ -1121,6 +1084,62 @@ func (p *Publisher) Cycle(caller context.Context, kinds []Kind) (CycleReport, er
 	p.endFill()
 	p.notePublished(tried, published)
 	return rep, errors.Join(errs...)
+}
+
+// beginCycle, under cycleMu, gives a cycle its own context, which a PauseFor
+// cancels until end is called, and reads the pause and Run's retry holds.
+func (p *Publisher) beginCycle(caller context.Context) (ctx context.Context, end func(), paused bool, retryHeld map[Kind]bool) {
+	ctx, cancel := context.WithCancel(caller)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.paused {
+		p.cancelCycle = cancel // set with the pause read: no pause falls between
+	}
+	end = func() {
+		p.mu.Lock()
+		p.cancelCycle = nil
+		p.mu.Unlock()
+		cancel()
+	}
+	return ctx, end, p.paused, p.runRetry // the map is replaced, never written
+}
+
+// cutOff: a pause cancelled the cycle that runs under ctx (a Resume since
+// does not undo it). The caller's own end is not a pause.
+func cutOff(ctx, caller context.Context) bool { return ctx.Err() != nil && caller.Err() == nil }
+
+// endPaused notes in rep the end of a cycle a pause cut off: left is the
+// kinds it did not finish, published how many it did.
+func (p *Publisher) endPaused(rep *CycleReport, left []Kind, published int) {
+	rep.Aborted, rep.paused = true, true
+	for _, k := range left {
+		if !slices.Contains(rep.Unfinished, k) { // a kept record already left it unfinished
+			rep.Unfinished = append(rep.Unfinished, k)
+		}
+	}
+	if published > 0 {
+		p.notePublished(published, published)
+	}
+}
+
+// askedKinds is the kinds a cycle was given: nil means every one with a
+// source.
+func (p *Publisher) askedKinds(kinds []Kind) []Kind {
+	if kinds == nil {
+		return p.sourceKinds()
+	}
+	return kinds
+}
+
+// kindsToDo is the kinds of order that in takes and that have a source.
+func (p *Publisher) kindsToDo(order []Kind, in func(Kind) bool) []Kind {
+	var todo []Kind
+	for _, k := range order {
+		if in(k) && len(p.sourcesOf(k)) > 0 {
+			todo = append(todo, k)
+		}
+	}
+	return todo
 }
 
 // joinNow puts the kinds of a PublishNow that came in while todo[:i] were

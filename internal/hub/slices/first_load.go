@@ -175,7 +175,7 @@ func (p *Publisher) countFill(ctx context.Context) {
 	p.mu.Lock()
 	done := p.fill.counted != nil
 	p.mu.Unlock()
-	if done {
+	if done || ctx.Err() != nil {
 		return
 	}
 	counts := map[Kind]int{}
