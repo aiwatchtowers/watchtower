@@ -497,7 +497,7 @@ func hiddenActions(r PermissionAsk, call callActions, extra []db.WatchmanExtraLi
 // length stays within a few times the call's. verbs is all of it but the plain
 // words of Watchtower's own commands, which ownersVerb read.
 func unreadParts(r PermissionAsk, call callActions) (own map[int]string, rest, verbs string) {
-	u := unread{r: r, alias: setsAlias.MatchString(r.Summary), several: severalWords(r)}
+	u := unread{r: r, alias: setsAlias.MatchString(r.Summary), several: severalWords(r), braces: newBraceBudget()}
 	own = map[int]string{}
 	var out, toVerbs strings.Builder
 	whole := readsMessages(r)
@@ -529,7 +529,7 @@ func unjudgedText(r PermissionAsk) string {
 	if !r.api().named {
 		return ""
 	}
-	u := unread{r: r, alias: setsAlias.MatchString(r.Summary), several: severalWords(r)}
+	u := unread{r: r, alias: setsAlias.MatchString(r.Summary), several: severalWords(r), braces: newBraceBudget()}
 	var out strings.Builder
 	for _, c := range r.read.cmds {
 		if !slices.Contains(httpPrograms, c.w[0]) {
@@ -552,6 +552,7 @@ func writesHook(c shellCmd) bool {
 type unread struct {
 	r              PermissionAsk
 	alias, several bool // the call sets a git alias; a variable of several words
+	braces         *braceBudget
 }
 
 var (
@@ -762,7 +763,37 @@ func severalWords(r PermissionAsk) bool {
 var findOption = regexp.MustCompile(`^-[HLPEXdsx]+$`)
 
 // bracedAction is an action of find inside a brace left as it is written.
-var bracedAction = regexp.MustCompile(`\{(?:[^{}]*,)?-(?:exec|ok|delete)`)
+var bracedAction = regexp.MustCompile(`\{(?:[^{}]*,)?-(?:exec|ok)`)
+
+// letterRange is a brace of letters or digits in a row.
+var letterRange = regexp.MustCompile(`\{(\w)\.\.(\w)(?:\.\.-?\d+)?\}`)
+
+// openRanges writes the ranges of letters in the unquoted braces of text as
+// the lists they stand for.
+func openRanges(text string, spans []shellread.Span) string {
+	var out strings.Builder
+	at := 0
+	for _, s := range spans {
+		word := text[s.Start:s.End]
+		if !letterRange.MatchString(word) {
+			continue
+		}
+		out.WriteString(text[at:s.Start] + letterRange.ReplaceAllStringFunc(word, func(m string) string {
+			ends := letterRange.FindStringSubmatch(m)
+			from, to := min(ends[1][0], ends[2][0]), max(ends[1][0], ends[2][0])
+			if from == to {
+				return ends[1]
+			}
+			var list []string
+			for ch := from; ch <= to; ch++ {
+				list = append(list, string(rune(ch)))
+			}
+			return "{" + strings.Join(list, ",") + "}"
+		}))
+		at = s.End
+	}
+	return out.String() + text[at:]
+}
 
 // deletes is text for the programs besides rm that delete: "" when
 // every folder they work in is a visible one inside.
@@ -774,14 +805,22 @@ func (u unread) deletes(c shellCmd) string {
 	}
 	find, starts, named := c.w[0] == "find", true, 0
 	text := c.raw
-	if find && unquotedAny(strings.ReplaceAll(c.raw, "{}", ""), "{") { // as its braces make it
-		text += "\n" + strings.Join(c.w, " ")
+	if find && unquotedAny(c.raw, "{") { // as its braces make it
+		spans, _ := shellread.SplitSpans(c.raw)
+		if opened := openRanges(c.raw, spans); opened != c.raw {
+			if words, ok := partWords(opened, u.braces); ok {
+				args = words[min(1, len(words)):]
+			}
+		}
+		text += "\n" + quoted(args)
+		for _, s := range spans { // a brace with a blank in it: no shell makes it one word
+			if bracedAction.MatchString(s.Text) && unquotedAny(c.raw[s.Start:s.End], "{") {
+				return text
+			}
+		}
 	}
 	inside := !c.xargs && !(c.cwd == cwdUnknown)
 	for i, a := range args {
-		if find && bracedAction.MatchString(a) {
-			return text // a brace with a blank in it: no shell makes it one word
-		}
 		if find && strings.HasPrefix(a, "-") && !findOption.MatchString(a) {
 			starts = false
 			if strings.HasPrefix(a, "-exec") || strings.HasPrefix(a, "-ok") {

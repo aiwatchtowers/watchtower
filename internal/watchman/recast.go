@@ -1,97 +1,262 @@
 package watchman
 
 import (
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
 
 	"watchtower/internal/db"
+	"watchtower/internal/shellread"
 )
 
 // Words the exact rows take for data can be a command all the same: a shell
 // alias, a git alias or another git setting that names a program, and the
-// string env -S splits. recast is the text of what such a call may run. It is
-// searched for signs of an owner's action like every text nobody read as a
-// command; it is no reading of the shell.
+// string env -S splits. recast writes out the text such a call may run. That
+// text is searched for signs of an owner's action like every text nobody read
+// as a command, and read again as a call of its own, for one shape in another;
+// it is no reading of the shell.
 type recast struct {
-	out     strings.Builder
-	unseen  bool // the program of a part cannot be seen
-	over    bool // there is more of it than is looked at
-	aliases map[string]string
+	r      PermissionAsk
+	out    strings.Builder // what is searched
+	next   []recastText    // what is read again
+	seen   map[string]bool
+	left   int  // bytes still taken in
+	unseen bool // the program of a part cannot be seen
+	over   bool // there is more of it than is looked at
+
+	setters []shellCmd // the commands whose variables count
+	vars    *callVars
+	shell   map[string]string       // the aliases of the text being read
+	git     map[string][]gitSetting // git's, by name in small letters
+	moved   bool                    // an alias left the folder
 }
 
-// maxAliasDepth bounds aliases that name aliases.
-const maxAliasDepth = 8
+// recastText is a text to read again. moved says its folder is not known.
+type recastText struct {
+	text  string
+	moved bool
+}
+
+// gitSetting is a git alias's value and the command that gives it.
+type gitSetting struct {
+	value string
+	from  shellCmd
+	used  bool
+}
+
+const (
+	// maxAliasDepth bounds aliases that name aliases.
+	maxAliasDepth = 8
+	// maxRecasts bounds one shape inside another, maxRecastTexts how many
+	// texts are read again.
+	maxRecasts     = 4
+	maxRecastTexts = 2048
+)
 
 var (
 	// aliasWord is a text's piece that may be an alias's name.
 	aliasWord = regexp.MustCompile("[^\\s;|&()<>\"'`\\\\=$]+")
 	// splitEscape is what env -S reads as a blank.
 	splitEscape = regexp.MustCompile(`\\[_tnrfv]`)
-	// gitSettingVar is a variable git takes a setting's value from.
-	gitSettingVar = regexp.MustCompile(`^GIT_CONFIG_(?:VALUE_\d+|PARAMETERS)$`)
+	// folderOfProgram is a variable in front of a program's own name.
+	folderOfProgram = regexp.MustCompile(`\$(?:\w+|\{\w+\})((?:/[\w.@+-]+)+)`)
+	// leavesFolder is a text that changes the folder for the commands after it.
+	leavesFolder = regexp.MustCompile(`(?:^|[;&|\n{])\s*(?:builtin\s+)?(?:cd|chdir|pushd|popd)(?:\s|$)`)
+	// plainWord is a word that needs no quotes; a $ in one still counts.
+	plainWord = regexp.MustCompile(`^[^\s"'\\;|&()<>{}#]+$`)
+	// compoundWords stand in front of a command inside a shell's compound one.
+	compoundWords = []string{"if", "then", "elif", "else", "while", "until", "do", "!", "{"}
+
+	// gitProgram are git's settings whose value it runs, in small letters:
+	// the closed list. Any other setting is data.
+	gitProgram = regexp.MustCompile(`^(?:alias\..+` +
+		`|core\.(?:pager|editor|sshcommand|fsmonitor|askpass|gitproxy|alternaterefscommand)|pager\..+|sequence\.editor` +
+		`|interactive\.difffilter|diff\.external|diff\..+\.(?:command|textconv)|(?:difftool|mergetool|guitool|browser|man)\..+\.(?:cmd|path)` +
+		`|merge\..+\.driver|filter\..+\.(?:clean|smudge|process)|credential\.(?:.+\.)?helper|gpg\.(?:.+\.)?program|gpg\.ssh\.defaultkeycommand` +
+		`|remote\..+\.(?:uploadpack|receivepack)|uploadpack\.packobjectshook|submodule\..+\.update|tar\..+\.command|trailer\..+\.(?:cmd|command)` +
+		`|sendemail\.(?:.+\.)?(?:sendmailcmd|smtpserver|tocmd|cccmd|headercmd))$`)
+	// gitProgramVars are the variables git takes a program from.
+	gitProgramVars = []string{"GIT_EXTERNAL_DIFF", "GIT_SSH", "GIT_SSH_COMMAND", "GIT_PAGER", "PAGER", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR",
+		"EDITOR", "VISUAL", "GIT_ASKPASS", "GIT_PROXY_COMMAND"}
 )
+
+// gitRuns reports a git setting whose value is a program, or whose key hides
+// which setting it is. A setting's middle part is a free name.
+func gitRuns(key string) bool {
+	section, rest, _ := strings.Cut(key, ".")
+	return strings.ContainsAny(section+rest[strings.LastIndex(rest, ".")+1:], "$`") || gitProgram.MatchString(strings.ToLower(key))
+}
 
 // recastActions are the owner's limits the call's recast text shows a sign
 // of. A text that cannot be seen into goes back when a hard-limit word is in
 // the call.
 func recastActions(r PermissionAsk, call callActions, extra []db.WatchmanExtraLimit) (found limitSet, onlyRm bool) {
-	t := recast{aliases: map[string]string{}}
-	cmds := r.read.cmds
+	t := recast{r: r, seen: map[string]bool{}, left: maxCommandBytes, git: map[string][]gitSetting{}}
+	cmds, bare := r.read.cmds, r.read.bare
 	if call.plain { // a line of a message git or gh reads is text
-		cmds = slices.DeleteFunc(slices.Clone(cmds), func(c shellCmd) bool { return c.body })
+		body := func(c shellCmd) bool { return c.body }
+		cmds, bare = slices.DeleteFunc(slices.Clone(cmds), body), slices.DeleteFunc(slices.Clone(bare), body)
 	}
+	t.level(cmds, bare)
+	verb, finds := false, unread{r: r, braces: newBraceBudget()}
+	for depth := 0; len(t.next) > 0 && !t.over; depth++ {
+		texts := t.next
+		t.next = nil
+		cmds, bare = nil, nil
+		for _, again := range texts {
+			read := readCall(again.text, r.Cwd)
+			for _, c := range read.cmds {
+				verb = verb || ownersVerb(c)
+				t.unseen = t.unseen || hiddenShape(c, "|")
+				if c.w[0] == "find" { // no row reads this one
+					t.out.WriteString(finds.deletes(c) + "\n")
+				}
+				c.elsewhere = c.elsewhere || again.moved
+				cmds = append(cmds, c)
+			}
+			bare = append(bare, read.bare...)
+		}
+		t.level(cmds, bare)
+		t.over = t.over || depth == maxRecasts && len(t.next) > 0
+	}
+	found, onlyRm = r.signsIn(t.out.String(), extra)
+	if verb || (t.unseen || t.over) && lenientLimitHit(r.Summary) {
+		found.add(LimitUnreadable)
+	}
+	return found, onlyRm
+}
+
+// level takes in what the commands of one text may run.
+func (t *recast) level(cmds, bare []shellCmd) {
+	cmds = compoundOpened(cmds)
+	t.setters = slices.Concat(t.setters, bare, cmds)
+	t.vars = readVars(t.setters)
+	t.shell, t.moved = map[string]string{}, false
 	for _, c := range cmds {
-		t.define(r, c)
+		t.define(c)
+		if c.w[0] == "git" {
+			t.gitSettings(c)
+		}
 	}
+	t.gitVariables()
 	last := ""
 	for _, c := range cmds {
 		if c.split != "" {
-			t.add(r, c, splitEscape.ReplaceAllString(c.split, " "), "")
+			t.add(c, "env "+splitEscape.ReplaceAllString(c.split, " "), "")
 		}
-		if len(t.aliases) > 0 && c.raw != last && !definesAlias(c) {
+		if len(t.shell) > 0 && c.raw != last && !definesAlias(c) {
 			last = c.raw // a mark and its command share one text
 			if text := t.expand(c.raw, nil); text != c.raw {
-				t.add(r, c, text, "")
+				t.add(c, text, "")
+				t.moved = t.moved || leavesFolder.MatchString(text)
+			} else if t.moved && namesDelete(c.raw) {
+				c.cwd = cwdUnknown
+				t.add(c, c.raw, "")
 			}
 		}
-		if c.w[0] == "git" {
-			t.git(r, c)
+		switch c.w[0] {
+		case "git":
+			t.useGitAlias(c)
+		case "find":
+			t.found(c)
 		}
 	}
-	for name, values := range r.read.vars.values {
-		if gitSettingVar.MatchString(name) {
-			for _, v := range values {
-				t.add(r, shellCmd{}, v[max(0, strings.Index(v, "!")):], "")
+	for _, name := range slices.Sorted(maps.Keys(t.git)) {
+		for i := range t.git[name] {
+			if s := &t.git[name][i]; !s.used {
+				s.used = true
+				t.add(s.from, s.value, "")
 			}
 		}
 	}
-	found, onlyRm = r.signsIn(t.out.String(), extra)
-	if (t.unseen || t.over) && lenientLimitHit(r.Summary) {
-		found.add(LimitUnreadable)
-		onlyRm = false
+}
+
+// compoundOpened is cmds with a command behind then, do and the like read
+// without that word.
+func compoundOpened(cmds []shellCmd) []shellCmd {
+	if !slices.ContainsFunc(cmds, func(c shellCmd) bool { return slices.Contains(compoundWords, c.w[0]) }) {
+		return cmds
 	}
-	return found, onlyRm
+	var out []shellCmd
+	for _, c := range cmds {
+		if !slices.Contains(compoundWords, c.w[0]) {
+			out = append(out, c)
+			continue
+		}
+		text := strings.TrimSpace(c.raw)
+		for {
+			word, rest, _ := strings.Cut(text, " ")
+			if !slices.Contains(compoundWords, word) {
+				break
+			}
+			text = strings.TrimSpace(rest)
+		}
+		for _, inner := range readCall(text, "").cmds {
+			inner.cwd = c.cwd
+			out = append(out, inner)
+		}
+	}
+	return out
 }
 
 // add takes in a program with its words, and the arguments c gives it.
 // Behind a cd or an option that leads out of the folder its relative paths
 // cannot be placed, and xargs adds paths.
-func (t *recast) add(r PermissionAsk, c shellCmd, program, args string) {
-	program = strings.TrimLeft(program, "! ")
-	if t.out.Len()+len(program)+len(args) > maxCommandBytes {
-		t.over = true
+func (t *recast) add(c shellCmd, program, args string) {
+	program = strings.TrimLeft(program, "! ") + " " + args
+	if c.xargs {
+		program += " $"
+	}
+	moved := c.elsewhere || c.cwd == cwdUnknown || c.cwd != "" && !t.r.inside(c.cwd, false)
+	if !t.again(program, moved) {
 		return
 	}
-	t.unseen = t.unseen || hidesProgram.MatchString(program)
-	if c.elsewhere || c.cwd == cwdUnknown || c.cwd != "" && !r.inside(c.cwd, false) {
+	t.unseen = t.unseen || strings.Contains(program, overBudget) || hidesProgram.MatchString(folderOfProgram.ReplaceAllString(program, ".$1"))
+	if moved {
 		t.out.WriteString("cd $ ; ")
 	}
-	t.out.WriteString(program + " " + args)
-	if c.xargs {
-		t.out.WriteString(" $")
+	t.out.WriteString(program + "\n")
+}
+
+// again marks a text to read once more; false for one already taken in, or
+// past the bound.
+func (t *recast) again(text string, moved bool) bool {
+	key := text
+	if moved {
+		key = "cd $ ; " + text
 	}
-	t.out.WriteString("\n")
+	if t.seen[key] || t.over {
+		return false
+	}
+	t.seen[key] = true
+	if t.left -= len(text); t.left < 0 || len(t.next) >= maxRecastTexts {
+		t.over = true
+		return false
+	}
+	t.next = append(t.next, recastText{text, moved})
+	return true
+}
+
+// values are what a word may stand for: itself when no variable of the call
+// is in it.
+func (t *recast) values(word string) []string {
+	if out := t.vars.expand(word); len(out) > 0 {
+		return out
+	}
+	return []string{word}
+}
+
+// quoted joins words into a text that reads as the same words.
+func quoted(words []string) string {
+	out := make([]string, len(words))
+	for i, w := range words {
+		if !plainWord.MatchString(w) {
+			w = `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(w) + `"`
+		}
+		out[i] = w
+	}
+	return strings.Join(out, " ")
 }
 
 // aliasModifiers are the shell's words that may stand in front of alias.
@@ -104,20 +269,23 @@ func definesAlias(c shellCmd) bool {
 
 // define takes in the aliases c defines. One for a file's ending (zsh's
 // alias -s) runs without its name in sight.
-func (t *recast) define(r PermissionAsk, c shellCmd) {
+func (t *recast) define(c shellCmd) {
 	if !definesAlias(c) {
 		return
 	}
 	suffix := false
-	for _, w := range c.w[1:] {
-		name, value, ok := strings.Cut(w, "=")
-		if !ok {
-			suffix = suffix || strings.HasPrefix(w, "-") && strings.Contains(w, "s")
-			continue
-		}
-		t.aliases[name] += "; " + value // every value it is given
-		if suffix {
-			t.add(r, c, value, "")
+	for _, word := range c.w[1:] {
+		for _, w := range t.values(word) {
+			name, value, ok := strings.Cut(w, "=")
+			t.unseen = t.unseen || strings.ContainsAny(name, "$`") || w == overBudget
+			if !ok {
+				suffix = suffix || strings.HasPrefix(w, "-") && strings.Contains(w, "s")
+				continue
+			}
+			t.shell[name] += "; " + value // every value it is given
+			if suffix {
+				t.add(c, value, "")
+			}
 		}
 	}
 }
@@ -127,7 +295,7 @@ func (t *recast) define(r PermissionAsk, c shellCmd) {
 func (t *recast) expand(text string, open []string) string {
 	left := maxCommandBytes
 	return aliasWord.ReplaceAllStringFunc(text, func(w string) string {
-		value, ok := t.aliases[w]
+		value, ok := t.shell[w]
 		if !ok || slices.Contains(open, w) || t.over {
 			return w
 		}
@@ -144,20 +312,10 @@ func (t *recast) expand(text string, open []string) string {
 	})
 }
 
-// git takes in the settings c gives git. An alias with ! in front is a
-// program that gets the words behind it; one without is a command of git's,
-// read as the call stands. Another setting's value may be a program too.
-func (t *recast) git(r PermissionAsk, c shellCmd) {
+// gitSettings takes in the settings git command c gives or writes down.
+func (t *recast) gitSettings(c shellCmd) {
 	sub, elsewhere := gitGlobals(c.w)
 	c.elsewhere = c.elsewhere || elsewhere
-	args := strings.Join(c.w[min(sub+1, len(c.w)):], " ")
-	set := func(key, value string) {
-		if !setsAlias.MatchString(key) {
-			t.add(r, c, value, "")
-		} else if strings.HasPrefix(value, "!") {
-			t.add(r, c, value, args)
-		}
-	}
 	for i := 1; i < min(sub, len(c.w)); i++ {
 		option, setting, attached := strings.Cut(c.w[i], "=")
 		if !gitValuedGlobals[option] {
@@ -167,23 +325,123 @@ func (t *recast) git(r PermissionAsk, c shellCmd) {
 			i++
 			setting = c.w[min(i, len(c.w)-1)]
 		}
-		key, value, _ := strings.Cut(setting, "=")
 		switch option {
 		case "-c":
-			set(key, value)
+			t.setting(c, setting)
 		case "--config-env":
-			values := r.read.vars.values[value]
-			t.unseen = t.unseen || setsAlias.MatchString(key) && (len(values) == 0 || slices.Contains(values, overBudget))
-			for _, v := range values {
-				set(key, v)
-			}
+			key, name, _ := strings.Cut(setting, "=")
+			t.set(c, key, "$"+name)
 		}
 	}
 	if rest, ok := c.sub("git", "config"); ok {
-		for _, w := range rest {
-			if strings.HasPrefix(w, "!") {
-				t.add(r, c, w, "")
+		for i := 0; i+1 < len(rest); i++ {
+			for _, key := range t.values(rest[i]) {
+				t.set(c, key, rest[i+1])
 			}
 		}
+	}
+}
+
+// gitVariables takes in the settings and programs git finds in the call's
+// variables.
+func (t *recast) gitVariables() {
+	for _, name := range gitProgramVars {
+		for _, v := range t.vars.values[name] {
+			t.set(shellCmd{}, "core.pager", v)
+		}
+	}
+	for _, v := range t.vars.values["GIT_CONFIG_PARAMETERS"] {
+		words, _ := shellread.SplitWords(v) // git refuses one it cannot split
+		for _, w := range words {
+			t.setting(shellCmd{}, w)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(t.vars.values)) {
+		n, ok := strings.CutPrefix(name, "GIT_CONFIG_VALUE_")
+		if !ok {
+			continue
+		}
+		keys := t.vars.values["GIT_CONFIG_KEY_"+n]
+		if len(keys) == 0 {
+			keys = []string{"$"} // set out of sight
+		}
+		for _, key := range keys {
+			for _, v := range t.vars.values[name] {
+				t.set(shellCmd{}, key, v)
+			}
+		}
+	}
+}
+
+// setting takes in one key=value word.
+func (t *recast) setting(c shellCmd, word string) {
+	for _, s := range t.values(word) {
+		key, value, ok := strings.Cut(s, "=")
+		t.unseen = t.unseen || !ok && strings.ContainsAny(key, "$`") || s == overBudget
+		t.set(c, key, value)
+	}
+}
+
+// set takes in a git setting when git runs its value. An alias waits for the
+// command that uses it.
+func (t *recast) set(c shellCmd, key, value string) {
+	if !gitRuns(key) {
+		return
+	}
+	section, name, _ := strings.Cut(strings.ToLower(key), ".")
+	for _, v := range t.values(value) {
+		if section != "alias" {
+			t.add(c, v, "")
+			continue
+		}
+		t.unseen = t.unseen || strings.HasPrefix(v, "$") || v == overBudget
+		if strings.ContainsAny(name, "$`") {
+			name = "$"
+		}
+		if !slices.ContainsFunc(t.git[name], func(s gitSetting) bool { return s.value == v }) {
+			// One without a ! in front is a command of git's, which other rows read.
+			t.git[name] = append(t.git[name], gitSetting{value: v, from: c, used: !strings.HasPrefix(v, "!")})
+		}
+	}
+}
+
+// useGitAlias takes in the alias git command c runs, with its arguments. One
+// with ! in front is a program.
+func (t *recast) useGitAlias(c shellCmd) {
+	sub, elsewhere := gitGlobals(c.w)
+	if sub >= len(c.w) || len(t.git) == 0 {
+		return
+	}
+	c.elsewhere = c.elsewhere || elsewhere
+	args := quoted(c.w[sub+1:])
+	names := []string{strings.ToLower(c.w[sub]), "$"}
+	for _, name := range names {
+		for i := range t.git[name] {
+			if t.over {
+				return
+			}
+			s := &t.git[name][i]
+			s.used = true
+			if first, _, _ := strings.Cut(s.value, " "); strings.HasPrefix(s.value, "!") {
+				t.add(c, s.value, args)
+			} else if first != name { // git leaves its own commands alone
+				t.again("git "+s.value+" "+args, c.elsewhere)
+			}
+		}
+	}
+}
+
+// found marks the commands find runs to read again.
+func (t *recast) found(c shellCmd) {
+	for i := 1; i < len(c.w); i++ {
+		if !slices.Contains([]string{"-exec", "-execdir", "-ok", "-okdir"}, c.w[i]) {
+			continue
+		}
+		words := c.w[i+1:]
+		if end := slices.IndexFunc(words, func(w string) bool { return w == ";" || w == "+" }); end >= 0 {
+			words = words[:end]
+		}
+		i += len(words)
+		t.again(quoted(words), c.elsewhere || c.cwd == cwdUnknown)
 	}
 }

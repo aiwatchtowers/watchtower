@@ -209,12 +209,7 @@ const hiddenMark = "<hidden>"
 // stripWrappers removes leading env assignments and wrappers, with their
 // options and the options' operands.
 func stripWrappers(words []string, c *shellCmd) []string {
-	wrapped, split := false, ""
-	defer func() {
-		if split != "" {
-			c.split = split + " " + strings.Join(words, " ")
-		}
-	}()
+	wrapped := false
 	for len(words) > 0 {
 		w := words[0]
 		if i := strings.Index(w, "="); i > 0 && !strings.ContainsAny(w[:i], "/-") {
@@ -244,8 +239,13 @@ func stripWrappers(words []string, c *shellCmd) []string {
 			}
 			moved := chdirOpts[path.Base(w)][name]
 			c.elsewhere, c.chdir = c.elsewhere || moved, c.chdir || moved
-			if path.Base(w) == "env" && (name == "-S" || name == "--split-string") {
-				split += " " + optionOperand(opt, name, takesNext, words)
+			if path.Base(w) == "env" && c.split == "" && (name == "-S" || name == "--split-string") {
+				c.split = optionOperand(opt, name, takesNext, words) + " "
+				if takesNext {
+					c.split += quoted(words[min(1, len(words)):])
+				} else {
+					c.split += quoted(words)
+				}
 			}
 			if takesNext && len(words) > 0 {
 				words = words[1:]

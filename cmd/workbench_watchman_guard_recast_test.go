@@ -14,6 +14,8 @@ var recastDeletes = []string{
 	"env -S 'rm -rf /elsewhere' rg x",
 	"find . {-exec,rm -rf /elsewhere} ';'",
 	"find . -exec {rm,-rf,/elsewhere} ';'",
+	"find . -exec env -S'rm -rf /elsewhere' x ';'",
+	"git config alias.a '!rm -rf build'; git a /elsewhere",
 }
 
 // TestWATCHMAN01_GuardStopsRecastDeletes (#3882): the hook refuses them while
