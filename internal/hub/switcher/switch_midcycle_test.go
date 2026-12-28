@@ -4,14 +4,17 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"watchtower/internal/hub/secure"
 	hubslices "watchtower/internal/hub/slices"
 	"watchtower/internal/hub/switcher"
 	"watchtower/internal/hub/transport"
+	"watchtower/internal/hub/transport/memfake"
 	"watchtower/internal/logcanary"
 )
 
@@ -21,12 +24,15 @@ const (
 )
 
 // stall blocks the first call made after arm until that call's context ends,
-// as a read or a write on a starved or silent Mac does. Nothing else ends it.
+// as a read or a write on a starved or silent Mac does, or until release is
+// closed (a call that answers late).
 type stall struct {
+	release chan struct{} // nil: the call never answers
+
 	mu    sync.Mutex
 	armed bool
 	hit   bool
-	ended error // the stalled call's context error
+	ended error // the stalled call's context error, nil if it answered
 }
 
 func (s *stall) arm() {
@@ -43,7 +49,11 @@ func (s *stall) wait(ctx context.Context) error {
 	if !first {
 		return nil
 	}
-	<-ctx.Done()
+	select {
+	case <-s.release:
+		return nil
+	case <-ctx.Done():
+	}
 	s.mu.Lock()
 	s.ended = ctx.Err()
 	s.mu.Unlock()
@@ -82,77 +92,55 @@ func (s *stallSource) set(payload string) {
 	s.payload = payload
 }
 
-// stallSaves is the publisher's transport: a Save can stall, and the records
-// it saved are counted by the transport that was active for them.
+// stallSaves is the publisher's transport: a Save can stall.
 type stallSaves struct {
 	transport.Transport
 	stall *stall
-
-	mu    sync.Mutex
-	saved map[transport.Kind]int
 }
 
-func (t *stallSaves) Save(ctx context.Context, items []transport.SaveItem) ([]transport.Outcome, error) {
+func (t stallSaves) Save(ctx context.Context, items []transport.SaveItem) ([]transport.Outcome, error) {
 	if err := t.stall.wait(ctx); err != nil {
 		return nil, err
 	}
-	kind := t.Kind()
-	outs, err := t.Transport.Save(ctx, items)
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	for _, o := range outs {
-		if o.Saved {
-			t.saved[kind]++
-		}
-	}
-	return outs, err
+	return t.Transport.Save(ctx, items)
 }
 
-func (t *stallSaves) savedOn(k transport.Kind) int {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.saved[k]
+// midCycle is a world with a real publisher run over three kinds of one
+// record each, in publish order: the phone's device_grant, workbench and
+// workbench_target.
+type midCycle struct {
+	t     *testing.T
+	w     *world
+	logs  *logcanary.Sink
+	phone string
+	pub   *hubslices.Publisher
+
+	bench, target *stallSource
+	save          *stall
 }
 
-// A switch asked for while a publish cycle is stuck in a source read or in a
-// save does not wait for the cycle: the read is cancelled at once, the save
-// within the old-side timeout. The publisher then runs again, and its full
-// diff on the new transport reseals everything (the rotation republish ends
-// "complete"). Time is the bubble's: a pause that only waited for the cycle
-// would never return here, and go test's timeout would report it in PauseFor.
-func TestASwitchDoesNotWaitForTheRunningPublishCycle(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		inWrite bool
-	}{
-		{name: "stuck in a source read"},
-		{name: "stuck in a save", inWrite: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) { switchMidCycle(t, tc.inWrite) })
-		})
-	}
-}
-
-func switchMidCycle(t *testing.T, inWrite bool) {
-	logs := logcanary.Capture(t)
-	w := virtualWorld(t)
-	a := w.addPhone(true)
-
-	read, write := &stall{}, &stall{}
-	target := &stallSource{kind: kindBoardTarget, stall: read, payload: `{"v":1}`}
-	bench := &stallSource{kind: kindWorkbench, stall: read, payload: `{"v":1}`}
-	tr := &stallSaves{Transport: w.sw.Front(), stall: write, saved: map[transport.Kind]int{}}
+// newMidCycle starts the publisher, lets its first full diff publish on
+// CloudKit and waits past the spacing. Call it inside a synctest bubble.
+func newMidCycle(t *testing.T) *midCycle {
+	t.Helper()
+	m := &midCycle{t: t, logs: logcanary.Capture(t), w: virtualWorld(t), save: &stall{}}
+	w := m.w
+	// The production old-side timeout, not the rig's short one.
+	w.rebuild(func(c *switcher.Config) { c.OldSideTimeout = 0 })
+	m.phone = w.addPhone(true).ID().String()
+	m.bench = &stallSource{kind: kindWorkbench, stall: &stall{}, payload: `{"v":1}`}
+	m.target = &stallSource{kind: kindBoardTarget, stall: &stall{}, payload: `{"v":1}`}
 	start := time.Now()
-	pub := hubslices.NewPublisher(hubslices.Config{
-		Store: w.st, Transport: tr, Sealer: w.cfg.Actions.Sealer, DataZone: transport.DataZone(hubRelayID),
-		Sources: []hubslices.Source{hubslices.GrantSource(w.center), target, bench},
+	m.pub = hubslices.NewPublisher(hubslices.Config{
+		Store: w.st, Transport: stallSaves{Transport: w.sw.Front(), stall: m.save},
+		Sealer: w.cfg.Actions.Sealer, DataZone: transport.DataZone(hubRelayID),
+		Sources: []hubslices.Source{hubslices.GrantSource(w.center), m.bench, m.target},
 		Clock:   func() time.Time { return w.clock().Add(time.Since(start)) },
 	})
-	w.sw.SetPublisher(pub)
+	w.sw.SetPublisher(m.pub)
 	ctx, cancel := context.WithCancel(w.ctx)
 	done := make(chan error, 1)
-	go func() { done <- pub.Run(ctx) }()
+	go func() { done <- m.pub.Run(ctx) }()
 	t.Cleanup(func() {
 		cancel()
 		if err := <-done; !errors.Is(err, context.Canceled) {
@@ -160,55 +148,211 @@ func switchMidCycle(t *testing.T, inWrite bool) {
 		}
 	})
 
-	// The first full diff publishes a record of each of the three kinds.
 	synctest.Wait()
-	if n := tr.savedOn(transport.KindCloudKit); n != 3 {
-		t.Fatalf("%d records published before the switch, want 3", n)
-	}
-	time.Sleep(5 * time.Second) // past the spacing, on the bubble's clock
+	m.wantResealed(w.ckFake, 3)
+	m.pastSpacing()
+	return m
+}
 
-	stuck := read
-	if inWrite {
-		stuck = write
-		target.set(`{"v":2}`)
-		bench.set(`{"v":2}`)
-	}
-	stuck.arm()
-	pub.PublishNow(kindBoardTarget, kindWorkbench)
-	synctest.Wait()
-	if hit, ended := stuck.state(); !hit || ended != nil {
-		t.Fatalf("no cycle is stuck: hit %v, ended %v", hit, ended)
-	}
-
-	if err := w.sw.Request(w.ctx, w.sw.Active().Kind(), a.ID().String(), transport.KindRelay, ""); err != nil {
-		t.Fatal(err)
-	}
-	asked := time.Now()
-	if err := w.sw.Step(w.ctx); err != nil {
-		t.Fatal(err)
-	}
-	took := time.Since(asked)
-	switch {
-	case !inWrite && took != 0:
-		t.Errorf("the switch waited %v for a read", took)
-	case inWrite && (took <= 0 || took > switcher.OldSideTimeout):
-		t.Errorf("the switch waited %v for a save, want its grace, at most %v", took, switcher.OldSideTimeout)
-	}
-	w.wantActive(transport.KindRelay)
-	if _, ended := stuck.state(); !errors.Is(ended, context.Canceled) {
-		t.Fatalf("the stuck call ended with %v, want it cancelled by the pause", ended)
-	}
-
-	// Resumed: the full diff reseals all three under the new epoch, on the
-	// new transport, to its end.
+// pastSpacing moves the bubble's clock 5 s, more than either transport's
+// spacing between two writes of one kind (CloudKit's is the longer, 2 s), so
+// a kind the publisher deferred goes, and waits for it to settle. It is far
+// below the 60 s full diff, which would hide a missed one.
+func (m *midCycle) pastSpacing() {
 	time.Sleep(5 * time.Second)
 	synctest.Wait()
-	if n := tr.savedOn(transport.KindRelay); n != 3 {
-		t.Errorf("%d records published on the relay after the switch, want 3", n)
+}
+
+// stick starts a cycle over the two source kinds and returns once it is
+// stuck in s.
+func (m *midCycle) stick(s *stall) {
+	m.t.Helper()
+	s.arm()
+	m.pub.PublishNow(kindWorkbench, kindBoardTarget)
+	m.wantStuck(s)
+}
+
+func (m *midCycle) wantStuck(s *stall) {
+	m.t.Helper()
+	synctest.Wait()
+	if hit, ended := s.state(); !hit || ended != nil {
+		m.t.Fatalf("no cycle is stuck: hit %v, ended %v", hit, ended)
 	}
-	lines := regexp.MustCompile(`hub: rotation republish: .*`).FindAllString(logs.String(), -1)
-	want := regexp.MustCompile(`^hub: rotation republish: complete, 3 records, `)
-	if len(lines) != 1 || !want.MatchString(lines[0]) {
-		t.Errorf("republish lines %q, want one complete line with 3 records", lines)
+}
+
+// switchTo asks for target and carries the switch out; took is the bubble
+// time Step needed.
+func (m *midCycle) switchTo(target transport.Kind) (took time.Duration) {
+	m.t.Helper()
+	m.request(target)
+	asked := time.Now()
+	if err := m.w.sw.Step(m.w.ctx); err != nil {
+		m.t.Fatal(err)
+	}
+	took = time.Since(asked)
+	m.w.wantActive(target)
+	return took
+}
+
+func (m *midCycle) request(target transport.Kind) {
+	m.t.Helper()
+	w := m.w
+	if err := w.sw.Request(w.ctx, w.sw.Active().Kind(), m.phone, target, ""); err != nil {
+		m.t.Fatal(err)
+	}
+}
+
+// wantResealed checks how many of the three records f itself holds sealed in
+// the current epoch.
+func (m *midCycle) wantResealed(f *memfake.Fake, want int) {
+	m.t.Helper()
+	published := map[string]bool{} // by wire name
+	for _, k := range []hubslices.Kind{hubslices.KindDeviceGrant, kindWorkbench, kindBoardTarget} {
+		rows, err := m.w.st.SliceHashes(string(k))
+		if err != nil {
+			m.t.Fatal(err)
+		}
+		for _, r := range rows {
+			published[r.WireName] = true
+		}
+	}
+	got, since := 0, uint64(0)
+	for {
+		b, err := f.Changes(m.w.ctx, transport.DataZone(hubRelayID), since)
+		if err != nil {
+			m.t.Fatal(err)
+		}
+		for _, rec := range b.Changed {
+			if !published[rec.Name] {
+				continue
+			}
+			h, err := secure.ParseHeader(rec.Envelope)
+			if err != nil {
+				m.t.Fatal(err)
+			}
+			if h.Epoch == m.w.epoch() {
+				got++
+			}
+		}
+		if since = b.NewSeq; !b.More {
+			break
+		}
+	}
+	if got != want {
+		m.t.Errorf("%d records sealed in epoch %d on the %s store, want %d", got, m.w.epoch(), f.Kind(), want)
+	}
+}
+
+// wantRepublished checks the rotation republish lines, in order, each given
+// as its outcome and record count, and that no cycle failed on the way (a
+// line reached only by a retry would not do).
+func (m *midCycle) wantRepublished(want ...string) {
+	m.t.Helper()
+	logs := m.logs.String()
+	var got []string
+	for _, l := range regexp.MustCompile(`hub: rotation republish: (\w+, \d+ records),`).FindAllStringSubmatch(logs, -1) {
+		got = append(got, l[1])
+	}
+	if !slices.Equal(got, want) {
+		m.t.Errorf("republish lines %q, want %q", got, want)
+	}
+	if failed := regexp.MustCompile(`hub slices: (publish cycle failed|\S+ source failed).*`).FindAllString(logs, -1); failed != nil {
+		m.t.Errorf("failures logged: %q", failed)
+	}
+}
+
+// A switch asked for while a publish cycle is stuck in a source read or in a
+// save does not wait for the cycle: a read is cancelled at once, a save after
+// the publisher's write grace, which production keeps equal to the old-side
+// timeout (the switcher does not pass its own bound to the pause). The
+// publisher then runs again, and its full diff on the new transport reseals
+// everything (the rotation republish ends "complete"). Time is the bubble's:
+// a pause that only waited for the cycle would never return here, and go
+// test's timeout would report it in PauseFor.
+func TestASwitchDoesNotWaitForTheRunningPublishCycle(t *testing.T) {
+	bubble := func(name string, fn func(t *testing.T, m *midCycle)) {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) { fn(t, newMidCycle(t)) })
+		})
+	}
+
+	bubble("stuck in a source read", func(t *testing.T, m *midCycle) {
+		m.stick(m.bench.stall)
+		if took := m.switchTo(transport.KindRelay); took != 0 {
+			t.Errorf("the switch waited %v for a read", took)
+		}
+		wantCancelled(t, m.bench.stall)
+		m.pastSpacing()
+		m.wantResealed(m.w.relay, 3)
+		m.wantRepublished("complete, 3 records")
+	})
+
+	bubble("stuck in a save", func(t *testing.T, m *midCycle) {
+		m.bench.set(`{"v":2}`)
+		m.stick(m.save)
+		if took := m.switchTo(transport.KindRelay); took != switcher.OldSideTimeout {
+			t.Errorf("the switch waited %v for a save, want the publisher's write grace, "+
+				"which production keeps equal to the old-side timeout %v", took, switcher.OldSideTimeout)
+		}
+		wantCancelled(t, m.save)
+		m.pastSpacing()
+		m.wantResealed(m.w.relay, 3)
+		m.wantRepublished("complete, 3 records")
+	})
+
+	// The save answers within the grace: the kind counts as just written, so
+	// the resumed full diff defers it for its spacing and reseals it later.
+	bubble("a save that answers within the grace", func(t *testing.T, m *midCycle) {
+		m.save.release = make(chan struct{})
+		m.bench.set(`{"v":2}`)
+		m.stick(m.save)
+		m.request(transport.KindRelay)
+		asked := time.Now()
+		stepped := make(chan error, 1)
+		go func() { stepped <- m.w.sw.Step(m.w.ctx) }()
+		synctest.Wait()
+		select {
+		case err := <-stepped:
+			t.Fatalf("the switch did not wait for the save in progress: %v", err)
+		default:
+		}
+		close(m.save.release)
+		if err := <-stepped; err != nil {
+			t.Fatal(err)
+		}
+		if took := time.Since(asked); took != 0 {
+			t.Errorf("the switch waited %v past the save's answer", took)
+		}
+		m.w.wantActive(transport.KindRelay)
+		if _, ended := m.save.state(); ended != nil {
+			t.Fatalf("the save ended with %v, want it answered", ended)
+		}
+		synctest.Wait()
+		m.wantResealed(m.w.relay, 2)
+		m.pastSpacing()
+		m.wantResealed(m.w.relay, 3)
+		m.wantRepublished("complete, 3 records")
+	})
+
+	// A second switch cuts the first one's republish part way through.
+	bubble("switched back during the republish", func(t *testing.T, m *midCycle) {
+		m.target.stall.arm()
+		m.switchTo(transport.KindRelay)
+		m.wantStuck(m.target.stall)
+		m.wantResealed(m.w.relay, 2) // all but the stuck kind
+		if took := m.switchTo(transport.KindCloudKit); took != 0 {
+			t.Errorf("the switch back waited %v for a read", took)
+		}
+		wantCancelled(t, m.target.stall)
+		m.pastSpacing()
+		m.wantResealed(m.w.ckFake, 3)
+		m.wantRepublished("interrupted, 2 records", "complete, 3 records")
+	})
+}
+
+func wantCancelled(t *testing.T, s *stall) {
+	t.Helper()
+	if _, ended := s.state(); !errors.Is(ended, context.Canceled) {
+		t.Fatalf("the stuck call ended with %v, want it cancelled by the pause", ended)
 	}
 }
