@@ -359,7 +359,7 @@ func readHead(ctx context.Context, r *repo, main MainRef, v *RecipeVersions) err
 
 // mergeBase is the last commit two commits share, "" for no common history.
 func mergeBase(ctx context.Context, r *repo, a, b string) (string, error) {
-	out, code, err := r.run(ctx, "merge-base", a, b)
+	out, code, err := r.run(ctx, noReplace, "merge-base", a, b)
 	if code == 1 {
 		return "", nil
 	}
@@ -410,7 +410,7 @@ func haveCommits(ctx context.Context, r *repo, ids ...string) (bool, error) {
 			return false, nil
 		}
 	}
-	out, _, err := r.o.Run(ctx, r.o.Folder, []byte(strings.Join(ids, "\n")+"\n"), r.bin, "cat-file", "--batch-check=%(objecttype)")
+	out, _, err := r.o.Run(ctx, r.o.Folder, []byte(strings.Join(ids, "\n")+"\n"), r.bin, noReplace, "cat-file", "--batch-check=%(objecttype)")
 	return err == nil && string(out) == strings.Repeat("commit\n", len(ids)), err
 }
 
@@ -521,10 +521,16 @@ func readEnv(ctx context.Context) []string {
 	return env
 }
 
-// readObject is a git call that reads objects of a commit. git says a missing
+// noReplace is git's option to read objects as they are. A replace ref
+// (`git replace`) is this Mac's own view: with it a read of main shows, and a
+// commit built on main holds, what origin does not have.
+const noReplace = "--no-replace-objects"
+
+// readObject is a git call that reads objects of a commit, without replace
+// refs. git says a missing
 // one in several ways, all of them as a failure.
 func (r *repo) readObject(ctx context.Context, args ...string) ([]byte, error) {
-	out, code, err := r.run(ctx, args...)
+	out, code, err := r.run(ctx, append([]string{noReplace}, args...)...)
 	if code > 0 && isWithoutLazyFetch(ctx) {
 		err = fmt.Errorf("%w: %w", ErrNotOnThisMac, err)
 	}
@@ -570,7 +576,7 @@ func IsAncestor(ctx context.Context, o Options, commit, of string) (bool, error)
 	if ok, err := haveCommits(ctx, r, commit, of); !ok || err != nil {
 		return false, err
 	}
-	_, code, err := r.run(ctx, "merge-base", "--is-ancestor", commit, of)
+	_, code, err := r.run(ctx, noReplace, "merge-base", "--is-ancestor", commit, of)
 	if code == 1 {
 		return false, nil
 	}
@@ -634,7 +640,7 @@ func recipeMessage(c RecipeCommit, onMain bool) string {
 // recipeTree is main's tree with c applied; ctx carries the index file it
 // is put together in. mode is the file's on main, "" when it is not there.
 func recipeTree(ctx context.Context, r *repo, c RecipeCommit, path, mode string) (tree, blob string, err error) {
-	if _, err := r.git(ctx, "read-tree", c.Main.Commit); err != nil {
+	if _, err := r.git(ctx, noReplace, "read-tree", c.Main.Commit); err != nil {
 		return "", "", err
 	}
 	change := []string{"update-index", "--force-remove", "--", path}
@@ -750,10 +756,28 @@ func PushRecipeCommit(ctx context.Context, o Options, commit string, main MainRe
 	return pushCommit(ctx, o, s, config, commit, main)
 }
 
+// ClearLeftCheckout removes the checkout of main that a killed push of the
+// folder's repository left in o.Scratch. One left half-added fails every fetch
+// of the repository (TestWorktreeLock_FetchFailsOnAHalfAddedWorktree), so it
+// goes before the first one. A push that still runs uses the same checkout:
+// the caller holds the lock that allows one push at a time.
+func ClearLeftCheckout(ctx context.Context, o Options) error {
+	ctx = gitbin.WithProcessGroup(ctx)
+	r, p, err := openTop(ctx, o)
+	if err != nil {
+		return err
+	}
+	scratch := recipeScratch(o.Scratch, "recipe-main", p.commonDir)
+	if _, err := os.Lstat(scratch); err == nil || len(registrations(p, scratch)) > 0 {
+		removeScratch(ctx, o, r, p, scratch)
+	}
+	return nil
+}
+
 // builtOnMainAlone refuses a commit whose parents are not exactly
 // main.Commit. It reads the commit as it is sent, without replace refs.
 func builtOnMainAlone(ctx context.Context, r *repo, commit string, main MainRef) error {
-	raw, err := r.git(ctx, "--no-replace-objects", "cat-file", "commit", commit)
+	raw, err := r.git(ctx, noReplace, "cat-file", "commit", commit)
 	if err != nil {
 		return err
 	}

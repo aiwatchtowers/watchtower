@@ -92,11 +92,17 @@ func newMains(file string) *mains {
 	return &mains{file: file, names: readMainBranches(file), fetched: map[string]fetchedMain{}}
 }
 
+// fetch is main as origin has it, asked once per run. The caller holds the
+// queue's lock.
 func (m *mains) fetch(ctx context.Context, key string, o workbenchgit.Options) (workbenchgit.MainRef, error) {
 	if f, ok := m.fetched[key]; ok {
 		return f.main, f.err
 	}
-	main, err := workbenchgit.FetchMain(ctx, o)
+	err := workbenchgit.ClearLeftCheckout(ctx, o)
+	var main workbenchgit.MainRef
+	if err == nil {
+		main, err = workbenchgit.FetchMain(ctx, o)
+	}
 	m.fetched[key] = fetchedMain{main, err}
 	if err == nil && m.names[key] != main.Branch {
 		m.names[key] = main.Branch

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -410,7 +411,7 @@ func TestPush_LateStepReadErrorIsTriedAgain(t *testing.T) {
 	r.crashAt("written")
 	r.runner.GitOptions = func(string) workbenchgit.Options {
 		return workbenchgit.Options{Run: func(ctx context.Context, dir string, stdin []byte, name string, args ...string) ([]byte, int, error) {
-			if args[0] == "merge-base" {
+			if slices.Contains(args, "merge-base") {
 				return nil, -1, assert.AnError
 			}
 			return workbenchgit.DefaultRunner()(ctx, dir, stdin, name, args...)
