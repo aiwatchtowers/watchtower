@@ -53,6 +53,7 @@ An agent reads "Every role" and the section of its own role.
 
 - `id`: `<role>-1`, `<role>-2` and so on. `location`: one `path:line` of a real line; other places go into `evidence`.
 - `check`: `vulnerability`, `documents`, `bug`, `failure`, `seam`, `ui`, `architecture`, `speed`, `prompt` or `dead code`.
+- What your section lists under "Read first" is required reading, and so are the engine files that the codes ask for. A long feature note or contract file may be searched, but read the whole passages on your unit. A result without this reading comes back to you.
 - `not_reviewed`: every file, or part of a file, that you did not read, and every question you could not settle, with the reason. `[]` when there is none. It is no shame; silence is a mistake.
 - `tests_seen`: a case and the test that would go red if it broke. An empty `test` means that you looked and no test does, or that the test stays green when the case breaks. That is a gap in the tests, not a finding.
 - No findings is a good result: `"findings": []`. Do not fill the list with doubtful ones.

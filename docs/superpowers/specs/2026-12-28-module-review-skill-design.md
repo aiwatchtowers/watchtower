@@ -43,7 +43,7 @@ The owner chose waves over one full pass. The choice of approach 1 is a proposal
 | `/module-review <module> …` | only the named modules |
 | `/module-review resume` | continues the latest unfinished run |
 
-The skill states its model at the start. If the session is not on Fable, it stops and asks the owner to switch. At the end of a wave it gives the report path, the counts and the real cost, and asks about the next wave with `ask_owner`. It never starts the next wave itself.
+The skill states its model at the start. If the session is not on Fable, it stops and asks the owner to switch. At the end of a wave it gives the report path, the counts, the number of agents and their estimated cost, and asks about the next wave with `ask_owner`. It never starts the next wave itself.
 
 **Pilot set:** `dbkey`, `secretstore`, `purge`, `ownerconfirm`, `workbenchgit` (about 11,000 lines, all C1, and between them secrets, deletion, owner approval and git writes), plus the Desktop `Connections` screens.
 
@@ -118,7 +118,7 @@ The refuter answers `confirmed`, `rejected` or `unproven`, each with a reason an
 4. Seams and architecture.
 5. Unproven findings, with what would settle each one.
 6. What was not reviewed and why: units not finished, screens not seen, numbers not measured, modules not in the map.
-7. Cost: agents and tokens per level, and the estimate for the next wave.
+7. Cost: agents per level and role, their estimated cost, and the estimate for the next wave.
 
 Findings stay in this folder. They do not go into git, board comments, PRs or published pages. After the report the owner names the findings that become targets.
 
@@ -158,6 +158,8 @@ Each result file has one writer: the agent of that unit and role. The controller
 ## Cost
 
 About 1.2 million lines without Go tests. Reading them once is an estimated 12–15 million tokens. C1 is read twice and refutation comes on top, so the total is several times more. The pilot measures the real figure before anyone commits to the rest.
+
+Measured in the first live run (25 agents, 2026-12-28): about $3 of API list price for each reviewer agent and $1.20 for each refuter. The harness reports only the size of an agent's last request, so the skill counts agents and multiplies; it does not add up tokens.
 
 ## Guard tests
 
