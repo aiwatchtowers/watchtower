@@ -1,6 +1,7 @@
 package gitpush
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -9,6 +10,12 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/db"
+	"watchtower/internal/gitbin"
+	"watchtower/internal/gittest"
+	"watchtower/internal/workbenchgit"
 )
 
 func TestIsLocalTrouble(t *testing.T) {
@@ -34,4 +41,37 @@ func TestCutDetail(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, "short", cutDetail("  short\n"))
 	assert.Equal(t, strings.Repeat("я", 2000), cutDetail(strings.Repeat("ж", 10)+strings.Repeat("я", 2000)), "the last lines, whole characters")
+}
+
+// A process that keeps git's output open for a moment longer than git itself, as
+// a fork of a busy process does, is no failure: the recipe is pushed, no attempt
+// is counted and the owner reads nothing about it.
+func TestPush_OutputHeldOpenIsNoFailure(t *testing.T) {
+	t.Parallel()
+	r := newStepRig(t, "main")
+	bin, _ := gitbin.Locate()
+	held := gittest.LeavesOutputOpen(t, bin)
+	r.git = func(string) workbenchgit.Options {
+		return workbenchgit.Options{Locate: func() (string, bool) { return held, true }}
+	}
+	r.runner = r.newRunner()
+
+	r.save("digest", v1)
+	r.crashAt("written") // the step is a later run's
+	r.run(Request{})
+	p := r.wantSynced(true)
+	assert.Empty(t, p.Detail)
+	assert.Zero(t, p.Attempts)
+	assert.Nil(t, p.NextAttemptAt)
+	assert.Equal(t, v1, r.onMain("digest"))
+	assert.Equal(t, p.PushedCommit, r.head())
+	assert.Nil(t, r.wantLine("digest", "In Git · on main").Banner)
+
+	r.colleague("digest", v2)
+	r.save("digest", v3)
+	r.run(Request{})
+	r.wantState("digest", db.PushConflict)
+	c, err := Compare(context.Background(), r.runner, r.path("digest"))
+	require.NoError(t, err)
+	assert.Equal(t, v2, *c.MainText)
 }

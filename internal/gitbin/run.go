@@ -754,6 +754,20 @@ func WithGracefulStop(ctx context.Context, grace time.Duration) context.Context 
 	return context.WithValue(ctx, gracefulKey{}, grace)
 }
 
+// outputFilesKey marks a context of WithOutputFiles.
+type outputFilesKey struct{}
+
+// WithOutputFiles is ctx under which git's output, and what it reads, go
+// through files and not through pipes. A pipe ends only when every process that
+// has it open is gone: one that git left behind, or a fork of this process that
+// has not reached its exec. If that takes longer than WaitDelay, a git that did
+// its work returns exec.ErrWaitDelay, with an output that may be cut short.
+// With files the output is whole when git ends. For a caller that has to tell a
+// failed git from a computer that was busy.
+func WithOutputFiles(ctx context.Context) context.Context {
+	return context.WithValue(ctx, outputFilesKey{}, true)
+}
+
 // run is ExecEnv; group (or a WithProcessGroup ctx) puts the process in its
 // own process group, killed whole when ctx ends; so does WithGracefulStop,
 // with its warning first.
@@ -773,6 +787,9 @@ func run(ctx context.Context, dir string, extraEnv []string, stdin []byte, group
 	})
 	env = append(env, "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true", "GH_PROMPT_DISABLED=1", "LC_ALL=C")
 	c.Env = append(env, extraEnv...)
+	if ctx.Value(outputFilesKey{}) != nil {
+		return runWithFiles(c, stdin)
+	}
 	if stdin != nil {
 		c.Stdin = bytes.NewReader(stdin)
 	}
@@ -780,6 +797,55 @@ func run(ctx context.Context, dir string, extraEnv []string, stdin []byte, group
 	c.Stdout, c.Stderr = &out, &errOut
 	err = c.Run()
 	return out.Bytes(), bytes.TrimSpace(errOut.Bytes()), err
+}
+
+// runWithFiles is c's run under WithOutputFiles.
+func runWithFiles(c *exec.Cmd, stdin []byte) (stdout, stderr []byte, err error) {
+	var files [3]*os.File // stdin, stdout, stderr
+	for i := range files {
+		if files[i], err = unnamedFile(); err != nil {
+			return nil, nil, err
+		}
+		defer files[i].Close()
+	}
+	if stdin != nil {
+		if _, err := files[0].WriteAt(stdin, 0); err != nil {
+			return nil, nil, err
+		}
+		c.Stdin = files[0]
+	}
+	c.Stdout, c.Stderr = files[1], files[2]
+	runErr := c.Run()
+	if stdout, err = writtenTo(files[1]); err == nil {
+		stderr, err = writtenTo(files[2])
+	}
+	if runErr != nil {
+		err = runErr
+	}
+	return stdout, bytes.TrimSpace(stderr), err
+}
+
+// unnamedFile is a temporary file that is gone once nobody has it open.
+func unnamedFile() (*os.File, error) {
+	f, err := os.CreateTemp("", "watchtower-git-*")
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Remove(f.Name()); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// writtenTo is what f holds now. It leaves f's offset alone: a process that
+// git left behind shares it.
+func writtenTo(f *os.File) ([]byte, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(io.NewSectionReader(f, 0, info.Size()))
 }
 
 // stopGracefully sets c up for WithGracefulStop. sweep, called once c has

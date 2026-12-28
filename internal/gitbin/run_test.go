@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"watchtower/internal/gittest"
 	"watchtower/internal/proctest"
 )
 
@@ -376,6 +377,56 @@ func TestExec_WithGracefulStopKillsAGroupThatStays(t *testing.T) {
 		t.Fatal("a cut-off run reported success")
 	}
 	proctest.WaitProcessExit(t, pid)
+}
+
+// A process that still has the output open when the command ends turns a good
+// run into exec.ErrWaitDelay, with an output that may be cut short. Under
+// WithOutputFiles nothing has to be waited for: the output is whole.
+func TestExec_WithOutputFilesNeedsNoEndOfOutput(t *testing.T) {
+	sh := gittest.LeavesOutputOpen(t, "/bin/sh")
+	ctx := WithOutputFiles(context.Background())
+	big := strings.Repeat("0123456789abcdef", 1<<16) // more than a pipe holds
+	out, errOut, err := Exec(ctx, t.TempDir(), []byte(big), sh, "-c", "cat; echo ' said ' >&2")
+	mustNoErr(t, err)
+	if string(out) != big {
+		t.Fatalf("stdout has %d bytes, want the %d of stdin", len(out), len(big))
+	}
+	if string(errOut) != "said" {
+		t.Fatalf("stderr = %q, want %q", errOut, "said")
+	}
+
+	out, errOut, err = Exec(ctx, t.TempDir(), nil, sh, "-c", "cat; echo part; echo why >&2; exit 3")
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 3 || string(out) != "part\n" || string(errOut) != "why" {
+		t.Fatalf("a failed run = %q, %q, %v; want its output and exit code 3", out, errOut, err)
+	}
+}
+
+// The files change nothing in how a cut-off run ends.
+func TestExec_WithOutputFilesKillsTheProcessGroup(t *testing.T) {
+	dir := t.TempDir()
+	pid, cancel, result := startedChild(t, WithOutputFiles(WithProcessGroup(context.Background())), func(ctx context.Context, script, fifo string) error {
+		_, _, err := Exec(ctx, dir, nil, "/bin/sh", "-c", script, "sh", fifo)
+		return err
+	})
+	cancel()
+	if err := <-result; err == nil {
+		t.Fatal("a cut-off run reported success")
+	}
+	proctest.WaitProcessExit(t, pid)
+}
+
+// Without a place for the files nothing runs.
+func TestExec_WithOutputFilesNoTempDir(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("TMPDIR", filepath.Join(dir, "gone"))
+	_, _, err := Exec(WithOutputFiles(context.Background()), dir, nil, "/bin/sh", "-c", "echo > ran")
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("err = %v, want one that says the directory is gone", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "ran")); err == nil {
+		t.Fatal("the command ran")
+	}
 }
 
 // ExecOwnerNetwork never prompts (no terminal, no askpass, ssh in batch

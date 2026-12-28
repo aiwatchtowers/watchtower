@@ -38,6 +38,7 @@ type rig struct {
 	clock              *automationstest.FakeClock
 	runner             *Runner
 	stepper            func(context.Context, workbenchgit.Options, workbenchgit.RecipeStep) (bool, error) // every newRunner's Step
+	git                func(folder string) workbenchgit.Options                                           // every newRunner's GitOptions
 }
 
 func gitIn(t *testing.T, dir string, args ...string) string {
@@ -95,7 +96,7 @@ func (r *rig) bench(name, folder string) int64 {
 // newRunner is a runner of its own over the same workspace, as another
 // process has.
 func (r *rig) newRunner() *Runner {
-	return &Runner{DB: r.d, WorkspaceDir: r.root, Clock: r.clock, Step: r.stepper}
+	return &Runner{DB: r.d, WorkspaceDir: r.root, Clock: r.clock, Step: r.stepper, GitOptions: r.git}
 }
 
 func recipeIn(folder, slug string) string {
@@ -189,8 +190,8 @@ func (r *rig) crashAt(point string) {
 		}
 		return nil
 	}
-	_, err := crashed.Run(context.Background(), Request{})
-	require.ErrorIs(r.t, err, assert.AnError)
+	rep, err := crashed.Run(context.Background(), Request{})
+	require.ErrorIs(r.t, err, assert.AnError, "the run did not reach %q: %+v", point, rep.Results)
 }
 
 // at runs do once, when the next run reaches point.
