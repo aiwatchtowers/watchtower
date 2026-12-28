@@ -147,7 +147,7 @@ final class NotificationRouteTests: XCTestCase {
             "decision", "track", "track_update", "task_overdue", "target_extract",
             "daily_summary", "voice_label", "meeting_reminder", "meeting_stop_recording",
             "test", "briefing", "board_config_changed", "meeting_transcript", "project", "update", "agent_action", "plan_usage",
-            "automation_run", "account_purge"
+            "automation_run", "account_purge", "mac_load"
         ]
         let actionIDs = [
             UNNotificationDefaultActionIdentifier,
