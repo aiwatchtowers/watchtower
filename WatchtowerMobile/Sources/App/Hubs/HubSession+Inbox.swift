@@ -14,6 +14,7 @@ extension HubSession {
     func startReplicaModels() {
         calendarReplica.start(store: store)
         usageReplica.start(store: store)
+        macLoad.start(store: store)
         chats.start(store: store)
         let hubName: @MainActor () -> String = { [weak self] in self?.displayName ?? "" }
         inbox.hubName = hubName

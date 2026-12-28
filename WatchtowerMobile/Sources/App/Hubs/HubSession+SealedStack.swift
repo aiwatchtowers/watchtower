@@ -6,6 +6,11 @@ import WatchtowerHostedRelay
 /// around them. Split out of `HubSession.swift` to keep it under the file-length cap.
 extension HubSession {
 
+    /// The transport a route talks over.
+    nonisolated static func transportKind(of route: HubRoute) -> TransportKind {
+        route.cloudKitScope != nil ? .cloudKit : .relay
+    }
+
     /// The replica keeps the hub's envelopes and opens them with the phone's key store; the outbox, the uploader
     /// and the link flow seal, and the feed opens, through one SecureTransport. Without device keys or a hub
     /// every seal throws keysUnavailable and the replica refuses every batch. F29: the seq ceiling persists in

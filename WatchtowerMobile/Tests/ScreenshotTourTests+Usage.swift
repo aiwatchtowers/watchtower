@@ -1,10 +1,12 @@
 import SwiftUI
 import WatchtowerKit
+@testable import WatchtowerSync
 import XCTest
 @testable import WatchtowerMobile
 
 /// U1–U6 (iPhone usage mockup): the usage line on the Inbox, the Usage tile on Apps, the Usage screen, and the screen
-/// with the Mac asleep, with a plan signed in by an API key and with plan limits off on the Mac.
+/// with the Mac asleep, with a plan signed in by an API key and with plan limits off on the Mac. U7–U10 (mac load mockup,
+/// phone.png): "This Mac" live, not answering, before the first numbers, and on a screen the policy leaves without usage.
 extension ScreenshotTourTests {
     /// `SHOTS_ONLY=usage` runs `testTheUsageShots` alone.
     static let onlyUsage = ProcessInfo.processInfo.environment["WATCHTOWER_SHOTS_ONLY"] == "usage"
@@ -25,7 +27,7 @@ extension ScreenshotTourTests {
         XCTAssertEqual(written.count, 2 * rows.count)
     }
 
-    /// U1–U6. Puts the Mac to sleep and wakes it, and republishes the demo's usage record twice; leaves the demo's
+    /// U1–U10. Puts the Mac to sleep and wakes it, and republishes the demo's usage record twice; leaves the demo's
     /// own record and an awake Mac behind.
     func captureUsage(host: ScreenshotHost, demo: DemoHub) async throws -> [ScreenshotHost.IndexRow] {
         let env = host.env
@@ -57,8 +59,10 @@ extension ScreenshotTourTests {
         try await host.capture("U6-usage-plans-off", usageScreen(env))
 
         try await republishUsage(DemoSeed.usageJSON(now: Date()), demo, env: env) { $0.plansEnabled && $0.plans.first?.reason.isEmpty == true }
+        try await captureMacLoad(host: host, demo: demo, usageScreen: usageScreen)
         env.navigation.appsPath = NavigationPath()
         let screen = "Features/Usage/UsageScreen.swift"
+        let section = "Features/Usage/MacLoadSection.swift"
         func row(_ number: String, _ view: String, _ source: String, _ reached: String) -> ScreenshotHost.IndexRow {
             ScreenshotHost.IndexRow(number: number, view: view, source: source, reached: reached)
         }
@@ -68,8 +72,57 @@ extension ScreenshotTourTests {
             row("U3", "UsageScreen", screen, "full app, Apps → Usage: plan cards, AI spend today"),
             row("U4", "UsageScreen", screen, "full app, Mac asleep: the numbers as of the last update"),
             row("U5", "UsageScreen", screen, "full app, a plan signed in with an API key"),
-            row("U6", "UsageScreen", screen, "full app, plan limits off on the Mac: spend only")
+            row("U6", "UsageScreen", screen, "full app, plan limits off on the Mac: spend only"),
+            row("U7", "MacLoadSection", section, "the section alone: numbers just taken"),
+            row("U8", "MacLoadSection", section, "the section alone: nothing new for 30 s, numbers 14 minutes old"),
+            row("U9", "MacLoadSection", section, "the section alone: no record yet"),
+            row("U10", "UsageScreen", screen, "full app, the Inbox off by policy: the section under the empty text")
         ]
+    }
+
+    /// U7–U10. The section alone runs on a watch of its own whose clock the test moves; the last frame puts the policy on
+    /// the demo Mac and takes it off again.
+    private func captureMacLoad(
+        host: ScreenshotHost, demo: DemoHub, usageScreen: (AppEnvironment) -> some View
+    ) async throws {
+        let now = Date()
+        func section(_ snapshot: MacLoadSnapshot?, silent: Bool = false) async throws -> some View {
+            let clock = ManualTestClock()
+            let watch = MacLoadWatch(patience: .seconds(30), foreground: true, clock: clock) { _ in }
+            if let snapshot { watch.receive(snapshot) }
+            if silent {
+                watch.appear(UUID())
+                try await poll({ clock.hasSleeper(within: .seconds(30)) }, "the silence is counted")
+                clock.advance(by: .seconds(30))
+                try await poll({ watch.notAnswering }, "the Mac is not answering")
+            }
+            return NavigationStack {
+                List { MacLoadSection(watch: watch, now: now) }
+                    .listStyle(.insetGrouped)
+                    .navigationTitle("Usage")
+                    .navigationBarTitleDisplayMode(.inline)
+            }
+        }
+        try await host.capture("U7-usage-this-mac", section(DemoSeed.macLoadSnapshot(now: now)))
+        let old = DemoSeed.macLoadSnapshot(now: now.addingTimeInterval(-14 * 60))
+        try await host.capture("U8-usage-this-mac-not-answering", section(old, silent: true))
+        try await host.capture("U9-usage-this-mac-waiting", section(nil))
+
+        let beat = try XCTUnwrap(DemoSeed.records(now: Date()).first { $0.recordName == HeartbeatPayload.recordName })
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: beat.payload) as? [String: Any])
+        var capabilities = try XCTUnwrap(json["capabilities"] as? [String: Any])
+        capabilities["inbox"] = InboxCapability.policyOff
+        json["capabilities"] = capabilities
+        let blocked = CloudRecord(
+            recordName: beat.recordName, zone: beat.zone, kind: beat.kind, modifiedAt: beat.modifiedAt,
+            payload: try JSONSerialization.data(withJSONObject: json))
+        let sealing = DemoSeed.hubTransport(inner: demo.transport, seq: DemoSeed.hubSeq(defaults: demo.defaults, now: Date()))
+        try await sealing.save([blocked])
+        _ = await host.env.refresh(.pull)
+        try await poll({ host.env.usageContext(now: Date()).policyOff }, "the policy arrived")
+        try await host.capture("U10-usage-this-mac-policy", usageScreen(host.env))
+        try await wakeDemoMac(demo, env: host.env)
+        try await poll({ !host.env.usageContext(now: Date()).policyOff }, "the policy went")
     }
 
     /// The demo hub publishes `json` as its usage record and the phone pulls it until `arrived` holds.

@@ -34,6 +34,7 @@ final class ReplicaWiringTests: XCTestCase {
         .chatList: 1,
         .inboxFolder: 6,
         .inboxCard: 12,
+        .macLoad: 5,
         .usage: 1,
         .notificationSettings: 1,
         // The past brief days the demo hub keeps for the phone (`DemoSeed.Inbox.briefDays`), from the seed itself.
