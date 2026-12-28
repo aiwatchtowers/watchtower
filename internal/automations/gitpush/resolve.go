@@ -127,10 +127,13 @@ func (r *Runner) Restore(ctx context.Context, path string) error {
 	if !known {
 		now := r.Clock.Now()
 		next.State, next.NotifiedAt = db.PushConflict, &now // the owner is looking at it
-		bringMain(ctx, rc, main)
 	}
-	if err := r.resolve(p, &next); err != nil || !known {
+	if err := r.resolve(p, &next); err != nil {
 		return err
+	}
+	if !known {
+		bringMain(ctx, rc, main)
+		return nil
 	}
 	return newSession(r, Request{}).step(ctx, next, main)
 }
@@ -200,10 +203,27 @@ func onlyShownText(p db.AutomationPush, main *string) error {
 		texts = append(texts, *main)
 	}
 	ok, err := freeOrHolds(p.Path, texts...)
-	if err == nil && !ok {
-		err = fmt.Errorf("%s has changes that are not approved in the app yet. Review them there first, then compare again", p.Path)
+	if err != nil || ok {
+		return err
 	}
-	return err
+	if what := notAFile(p.Path); what != "" {
+		return fmt.Errorf("%s is %s, not a recipe file. Remove or rename it, then compare again", p.Path, what)
+	}
+	return fmt.Errorf("%s has changes that are not approved in the app yet. Review them there first, then compare again", p.Path)
+}
+
+// notAFile names what is at path when it is no plain file, else "".
+func notAFile(path string) string {
+	info, err := os.Lstat(path)
+	switch {
+	case err != nil || info.Mode().IsRegular():
+		return ""
+	case info.IsDir():
+		return "a folder"
+	case info.Mode()&os.ModeSymlink != 0:
+		return "a link"
+	}
+	return "a special file"
 }
 
 // freeOrHolds reports whether nothing is at path, or a plain file with one of
@@ -319,7 +339,9 @@ func (s *session) look(ctx context.Context, p db.AutomationPush) (seen onMainNow
 	seen.main = main
 	blob, text, err := workbenchgit.RecipeOnMain(ctx, rc.o, rc.rel, main)
 	if errors.Is(err, workbenchgit.ErrNotOnThisMac) {
-		log.Printf("automations: %s: %v", p.Path, err)
+		// err names the command that prints main's text, and an agent that must
+		// not get that text sees the log.
+		log.Printf("automations: %s: main's version is %v", p.Path, workbenchgit.ErrNotOnThisMac)
 		return seen, fmt.Errorf("%s's version of this recipe is %w. To get it, run: git -C %s show %s", main.Branch,
 			workbenchgit.ErrNotOnThisMac, shellQuote(rc.o.Folder), shellQuote("origin/"+main.Branch+":./"+rc.rel))
 	}
@@ -334,7 +356,8 @@ func (s *session) look(ctx context.Context, p db.AutomationPush) (seen onMainNow
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
 // bringMain gets main's text while the network is there, for the comparison
-// that follows. Without it the comparison says what to run.
+// that follows. The conflict is recorded already: this may take a while, and
+// without it the comparison says what to run.
 func bringMain(ctx context.Context, rc recipe, main workbenchgit.MainRef) {
 	if err := workbenchgit.BringRecipe(ctx, rc.o, rc.rel, main); err != nil {
 		log.Printf("automations: reading %s's %s: %v", main.Branch, rc.rel, err)

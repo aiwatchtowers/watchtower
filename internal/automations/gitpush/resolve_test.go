@@ -2,8 +2,10 @@ package gitpush
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -333,6 +335,7 @@ func TestResolve_TakeMainKeepsAnEditMadeOutsideTheApp(t *testing.T) {
 			r.wantSynced(true)
 		})
 	}
+	// Nothing there can be reviewed in the app: the owner moves it away.
 	for name, put := range map[string]func(t *testing.T, path string){
 		"a link": func(t *testing.T, path string) {
 			writeFile(t, path+".kept", mine, 0o644)
@@ -348,11 +351,17 @@ func TestResolve_TakeMainKeepsAnEditMadeOutsideTheApp(t *testing.T) {
 			put(t, r.path("digest"))
 			was, err := os.Lstat(r.path("digest"))
 			require.NoError(t, err)
-			require.ErrorContains(t, r.takeMain(), notApproved)
+			err = r.takeMain()
+			require.ErrorContains(t, err, "is "+name+", not a recipe file. Remove or rename it, then compare again")
+			require.NotContains(t, err.Error(), notApproved)
 			now, err := os.Lstat(r.path("digest"))
 			require.NoError(t, err)
 			assert.Equal(t, was.Mode(), now.Mode())
 			assert.Equal(t, before, r.row("digest"))
+
+			require.NoError(t, os.Rename(r.path("digest"), r.path("digest")+".away"))
+			require.NoError(t, r.takeMain())
+			assert.Equal(t, theirs, r.onDisk())
 		})
 	}
 	t.Run("the file is gone", func(t *testing.T) {
@@ -621,6 +630,56 @@ func TestResolve_RestoreAfterColleaguesEditIsConflict(t *testing.T) {
 				r.run(Request{})
 				r.wantState("digest", db.PushConflict)
 				assert.Equal(t, theirs, r.onMain("digest"))
+			})
+		}
+	}
+}
+
+// Reading main's text for the panel may take the network's time: the conflict
+// is recorded before it, and stays when it fails.
+func TestConflict_IsRecordedBeforeMainsTextIsRead(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		arrange func(*testing.T) *rig
+		act     func(*rig) error
+	}{
+		"restore": {
+			func(t *testing.T) *rig { return newDeleted(t, "work", db.PushIdle) },
+			(*rig).restore,
+		},
+		"push": {
+			func(t *testing.T) *rig {
+				r := newStepRig(t, "work")
+				r.own(mine)
+				return r
+			},
+			func(r *rig) error { r.run(Request{}); return nil },
+		},
+	} {
+		for _, fails := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, the read fails: %v", name, fails), func(t *testing.T) {
+				t.Parallel()
+				r := tc.arrange(t)
+				r.colleague("digest", theirs)
+				var during []db.AutomationPush
+				r.runner.GitOptions = func(string) workbenchgit.Options {
+					var o workbenchgit.Options
+					o.Run = func(ctx context.Context, dir string, stdin []byte, name string, args ...string) ([]byte, int, error) {
+						if slices.Contains(args, "cat-file") && slices.Contains(args, "blob") {
+							during = append(during, r.row("digest"))
+							if fails {
+								return nil, -1, assert.AnError
+							}
+						}
+						return workbenchgit.DefaultRunner()(ctx, dir, stdin, name, args...)
+					}
+					return o
+				}
+				require.NoError(t, tc.act(r))
+				require.Len(t, during, 1)
+				assert.Equal(t, db.PushConflict, during[0].State)
+				assert.Equal(t, during[0], r.row("digest"))
+				assert.Equal(t, mine, r.onDisk())
 			})
 		}
 	}

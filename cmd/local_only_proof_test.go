@@ -372,11 +372,13 @@ func newLocalModel(t *testing.T, state serverState, answers []answer) *localMode
 // markers, the fakes of both clouds and a local server.
 type proofEnv struct {
 	*c3CLI
-	cloud  *cloudFakes
-	local  *localModel
-	ids    map[string]int64
-	ticked []string
-	server serverState
+	cloud *cloudFakes
+	local *localModel
+	ids   map[string]int64
+	// gitRecipe is the path of seedGitRecipe's recipe.
+	gitRecipe string
+	ticked    []string
+	server    serverState
 	// printed is what the commands of the path printed: a coding agent may run
 	// any of them, and then its cloud model reads it.
 	printed strings.Builder

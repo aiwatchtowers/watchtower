@@ -154,7 +154,9 @@ func (s *session) view(ctx context.Context, entries []entry) (*folderView, error
 	v.branch = main.Branch
 	v.recipes, err = workbenchgit.ReadFolderRecipes(ctx, rc.o, readableFiles(entries), main)
 	if errors.Is(err, workbenchgit.ErrNotOnThisMac) {
-		return v, nil // a partial clone: main is not known here
+		// A partial clone, or a damaged one: main is not known here.
+		log.Printf("automations git-status: %s: %v", recipeFolder(p.Path), err)
+		return v, nil
 	}
 	if err != nil {
 		return v, err

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -557,6 +558,46 @@ func TestGitStatus_PartialCloneFetchesNothing(t *testing.T) {
 			assert.Equal(t, theirs, *c.MainText)
 		})
 	}
+}
+
+// A full clone that lost an object says why main is not known. Not parallel:
+// it reads the process's log.
+func TestGitStatus_DamagedCloneIsLogged(t *testing.T) {
+	r := newRig(t)
+	r.save("digest", v1)
+	r.run(Request{})
+	r.dropRow("digest")
+	r.wantLine("digest", "In Git · on main")
+	r.colleague("digest", v2)
+	r.fetch()
+	tree := gitIn(t, r.work, "rev-parse", "origin/main^{tree}")
+	require.NoError(t, os.Remove(filepath.Join(r.work, ".git/objects", tree[:2], tree[2:])))
+
+	var logged strings.Builder
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+	assert.Nil(t, r.status("digest"))
+	assert.Contains(t, logged.String(), workbenchgit.ErrNotOnThisMac.Error())
+	assert.Contains(t, logged.String(), "ls-tree", "git's own words are kept")
+}
+
+// The caller may be an agent that must not get main's text, and it sees the
+// log: no line of a comparison holds the command that prints that text. Not
+// parallel: it reads the process's log.
+func TestGitStatus_CompareLogsNoCommand(t *testing.T) {
+	r := newPartial(t, "blob:none")
+	r.own(newest)
+	r.fetch()
+	r.setState("digest", db.PushConflict, "")
+
+	var logged strings.Builder
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	_, err := Compare(context.Background(), r.runner, r.path("digest"))
+	require.ErrorIs(t, err, workbenchgit.ErrNotOnThisMac)
+	assert.Contains(t, logged.String(), r.path("digest"))
+	assert.NotContains(t, logged.String(), "cat-file")
+	assert.NotContains(t, logged.String(), r.blob(theirs))
 }
 
 // The push that finds the conflict is on the network: it brings main's text

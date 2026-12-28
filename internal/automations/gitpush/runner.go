@@ -18,6 +18,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
 	"watchtower/internal/fsutil"
+	"watchtower/internal/gitbin"
 	"watchtower/internal/workbenchgit"
 )
 
@@ -149,6 +150,15 @@ func (r *Runner) options(folder string) workbenchgit.Options {
 		o = r.GitOptions(folder)
 	}
 	o.Folder, o.Scratch = folder, r.scratch()
+	// Output that is still open when git ends would count as a failed attempt,
+	// and the third one tells the owner.
+	run := o.Run
+	if run == nil {
+		run = workbenchgit.DefaultRunner()
+	}
+	o.Run = func(ctx context.Context, dir string, stdin []byte, name string, args ...string) ([]byte, int, error) {
+		return run(gitbin.WithOutputFiles(ctx), dir, stdin, name, args...)
+	}
 	return o
 }
 
@@ -331,8 +341,11 @@ func (s *session) send(ctx context.Context, p db.AutomationPush, rc recipe) (rac
 			s.mains.moved(rc.key)
 			return s.send(ctx, p, rc)
 		}
+		if err := s.settle(p, db.PushConflict, ""); err != nil {
+			return false, err
+		}
 		bringMain(ctx, rc, main)
-		return false, s.settle(p, db.PushConflict, "")
+		return false, nil
 	case verdictPush:
 	}
 	return s.push(ctx, p, rc, main)
