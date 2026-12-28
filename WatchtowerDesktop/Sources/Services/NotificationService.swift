@@ -577,6 +577,18 @@ final class NotificationService: @unchecked Sendable {
             emitKey: AutomationRunNotifier.summaryEmitKey(kind: kind, at: now()))
     }
 
+    /// A recipe waits for the owner before it can go to main. The same key
+    /// again (the app died before it was marked) replaces the banner.
+    func sendAutomationNotPushed(_ notice: AutomationPushNotifier.Notice) {
+        let content = UNMutableNotificationContent()
+        content.title = AutomationPushNotifier.title
+        content.body = String(notice.body.prefix(200))
+        content.sound = .default
+        content.userInfo = AutomationPushNotifier.userInfo(notice)
+        post(UNNotificationRequest(identifier: notice.key, content: content, trigger: nil),
+             kind: .automationNotPushed, emitKey: notice.key)
+    }
+
     /// Every delivered session banner goes — on launch and on quit, when
     /// none can name a running session. Reads what was delivered; asks for
     /// no authorization.

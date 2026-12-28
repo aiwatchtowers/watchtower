@@ -690,7 +690,10 @@ package final class AutomationEditorCenter {
             }
         }
         guard let link else {
-            await confirmForeign(id, shownHash: plan.validated.approvalHash, enable: switching == .enable)
+            // The draft is clean here: its base is the text on screen.
+            await confirmForeign(id, shownHash: plan.validated.approvalHash,
+                                 contentHash: drafts[id]?.buffer.baseContentHash ?? plan.validated.contentHash,
+                                 enable: switching == .enable)
             return
         }
         confirmations[id] = .confirming
@@ -715,6 +718,7 @@ package final class AutomationEditorCenter {
         }
         let contentHash = draft.buffer.baseContentHash
         guard case let .landed(turnOnFailure) = await landConfirm(id, shownHash: plan.validated.approvalHash,
+                                                                  contentHash: contentHash,
                                                                   enable: switching == .enable) else { return }
         // Busy (`.confirming`) until the settle is done: only then is the
         // outcome published.
@@ -816,20 +820,23 @@ package final class AutomationEditorCenter {
     // MARK: - Confirm
 
     /// The panel's confirm of unchanged bytes (`confirmShown`):
-    /// `confirm --hash <shown hash>`. A stale hash re-reads the detail and
-    /// asks the owner to review again.
+    /// `confirm --hash <shown hash> --content-hash <the text on screen's>`. A
+    /// stale hash re-reads the detail and asks the owner to review again.
     /// Returns whether the confirm landed (its turn-on may still have failed).
     @discardableResult
-    package func confirmForeign(_ id: Int64, shownHash: String, enable: Bool = false) async -> Bool {
+    package func confirmForeign(
+        _ id: Int64, shownHash: String, contentHash: String, enable: Bool = false
+    ) async -> Bool {
         guard confirmations[id] != .confirming else { return false }
         confirmations[id] = .confirming
-        return await performConfirm(id, shownHash: shownHash, enable: enable)
+        return await performConfirm(id, shownHash: shownHash, contentHash: contentHash, enable: enable)
     }
 
     /// `confirmForeign` once `confirmations[id]` is `.confirming`: lands the
     /// confirm and publishes its outcome.
-    private func performConfirm(_ id: Int64, shownHash: String, enable: Bool) async -> Bool {
-        guard case let .landed(turnOnFailure) = await landConfirm(id, shownHash: shownHash, enable: enable) else {
+    private func performConfirm(_ id: Int64, shownHash: String, contentHash: String, enable: Bool) async -> Bool {
+        guard case let .landed(turnOnFailure) = await landConfirm(id, shownHash: shownHash, contentHash: contentHash,
+                                                                  enable: enable) else {
             return false
         }
         confirmations[id] = turnOnFailure.map { .failed($0) } ?? .done
@@ -846,9 +853,11 @@ package final class AutomationEditorCenter {
     /// The confirm (and its turn-on) while `confirmations[id]` is
     /// `.confirming`; a landed confirm leaves it `.confirming` for the caller
     /// to publish.
-    private func landConfirm(_ id: Int64, shownHash: String, enable: Bool) async -> ConfirmLanding {
+    private func landConfirm(
+        _ id: Int64, shownHash: String, contentHash: String, enable: Bool
+    ) async -> ConfirmLanding {
         do {
-            try await cli.confirm(id, hash: shownHash)
+            try await cli.confirm(id, hash: shownHash, contentHash: contentHash)
         } catch {
             let message = Self.message(for: error)
             confirmations[id] = message.contains("approval hash does not match") ? .stale(Self.changedAgain)

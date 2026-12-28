@@ -810,7 +810,7 @@ final class AutomationEditorCenterTests: XCTestCase {
         runner.on("confirm") { _ in Data() }
         runner.on("enable") { _ in throw CLIRunnerError.nonZeroExit(code: 1, stderr: "Error: daemon busy\n") }
         let center = makeCenter()
-        await center.confirmForeign(7, shownHash: "h2", enable: true)
+        await center.confirmForeign(7, shownHash: "h2", contentHash: "screen", enable: true)
         XCTAssertEqual(center.confirmations[7], .failed(AutomationEditorCenter.confirmedNotEnabled("Error: daemon busy")))
         XCTAssertTrue(center.turnOnPending.contains(7))
 
@@ -917,7 +917,7 @@ final class AutomationEditorCenterTests: XCTestCase {
         // A confirm that landed unwatched is dropped too.
         runner.on("confirm") { _ in Data() }
         await center.beginEdit(7, chatNewestText: nil)
-        await center.confirmForeign(7, shownHash: "h1")
+        await center.confirmForeign(7, shownHash: "h1", contentHash: "screen")
         XCTAssertEqual(center.confirmations[7], .done)
         center.settleUnwatched(7)
         XCTAssertNil(center.confirmations[7])
@@ -1025,9 +1025,12 @@ final class AutomationEditorCenterTests: XCTestCase {
         let center = makeCenter()
         await center.beginEdit(7, chatNewestText: nil)
         let plan = try await checkedPlan(center, 7)
+        let shownText = try XCTUnwrap(center.drafts[7]).buffer.baseContentHash
+        XCTAssertFalse(shownText.isEmpty)
         await center.confirmShown(7, plan: plan, switching: .enable)
         XCTAssertEqual(runner.invocations.suffix(2),
-                       [["automations", "confirm", "7", "--hash", "h1"], ["automations", "enable", "7"]])
+                       [["automations", "confirm", "7", "--hash", "h1", "--content-hash", shownText],
+                        ["automations", "enable", "7"]])
         XCTAssertFalse(subcommands.contains("save"), "unchanged bytes are confirmed, not saved")
         XCTAssertEqual(center.confirmations[7], .done)
     }
@@ -1070,14 +1073,14 @@ final class AutomationEditorCenterTests: XCTestCase {
 
     func testAuto06_ConfirmSheetPassesTheShownHash() async {
         let center = makeCenter()
-        await center.confirmForeign(7, shownHash: "abc123")
-        XCTAssertEqual(runner.invocations, [["automations", "confirm", "7", "--hash", "abc123"]])
+        await center.confirmForeign(7, shownHash: "abc123", contentHash: "screen")
+        XCTAssertEqual(runner.invocations, [["automations", "confirm", "7", "--hash", "abc123", "--content-hash", "screen"]])
         XCTAssertEqual(center.confirmations[7], .done)
         XCTAssertEqual(refreshed, [7])
 
-        await center.confirmForeign(8, shownHash: "def456", enable: true)
+        await center.confirmForeign(8, shownHash: "def456", contentHash: "screen", enable: true)
         XCTAssertEqual(runner.invocations.suffix(2),
-                       [["automations", "confirm", "8", "--hash", "def456"], ["automations", "enable", "8"]])
+                       [["automations", "confirm", "8", "--hash", "def456", "--content-hash", "screen"], ["automations", "enable", "8"]])
     }
 
     func testStaleConfirmReloads() async {
@@ -1086,7 +1089,7 @@ final class AutomationEditorCenterTests: XCTestCase {
                 + "recipe changed since you reviewed it; check it again with `watchtower automations show 7`\n")
         }
         let center = makeCenter()
-        await center.confirmForeign(7, shownHash: "old", enable: true)
+        await center.confirmForeign(7, shownHash: "old", contentHash: "screen", enable: true)
         XCTAssertEqual(center.confirmations[7], .stale("The recipe changed again — review it once more."))
         XCTAssertEqual(refreshed, [7], "the sheet's detail is read again")
         XCTAssertFalse(runner.invocations.contains { $0[1] == "enable" })

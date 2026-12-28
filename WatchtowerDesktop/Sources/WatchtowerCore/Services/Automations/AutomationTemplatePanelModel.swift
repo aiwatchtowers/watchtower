@@ -222,7 +222,8 @@ package final class AutomationTemplatePanelModel {
             let hash = file.validate.approvalHash
             guard !hash.isEmpty, copy.approvalHash == hash else { return .stopped(Self.differs, ids: ids) }
             do {
-                try await cli.confirm(copy.automationID, hash: hash)
+                try await cli.confirm(copy.automationID, hash: hash,
+                                      contentHash: AutomationDraftColumnModel.contentHash(file.text))
             } catch {
                 return .stopped(Self.notConfirmed(AutomationsViewModel.message(for: error)), ids: ids)
             }

@@ -559,6 +559,7 @@ struct MainNavigationView: View {
                     actions: automationsTabActions,
                     emptyStateContext: appState.emptyStateContext,
                     editor: appState.automationEditorCenter,
+                    pushCenter: appState.automationPushCenter,
                     hooks: automationHooks(vm),
                     reactionDictionary: appState.reactionDictionaryViewModel,
                     isApplyingFeatures: appState.featureManager.isApplying,

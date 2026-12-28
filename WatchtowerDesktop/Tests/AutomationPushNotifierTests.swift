@@ -1,0 +1,217 @@
+import CryptoKit
+import XCTest
+import UserNotifications
+@testable import WatchtowerDesktop
+import WatchtowerCore
+import WatchtowerTestSupport
+
+@MainActor
+final class AutomationPushNotifierTests: XCTestCase {
+    /// Notices and marks in the order they happened.
+    private var events: [String] = []
+    private var notices: [AutomationPushNotifier.Notice] = []
+    private var marked: [String] = []
+    private var markFails = false
+
+    private let folder = "/w/acme-app/.watchtower/automations"
+
+    private func makeNotifier() -> AutomationPushNotifier {
+        AutomationPushNotifier { [weak self] notice in
+            self?.notices.append(notice)
+            self?.events.append("notice")
+        }
+    }
+
+    private func mark(_ path: String, _ generation: Int64) throws {
+        if markFails { throw CLIRunnerError.nonZeroExit(code: 1, stderr: "database is locked") }
+        marked.append("\((path as NSString).lastPathComponent)@\(generation)")
+        events.append("mark")
+    }
+
+    private func notify(
+        _ notifier: AutomationPushNotifier, _ recipes: [PushStatusFixture], queuedAt: [String: String] = [:]
+    ) async throws {
+        await notifier.notify(try PushStatusFixture.decoded(recipes), queuedAt: queuedAt) { try self.mark($0, $1) }
+    }
+
+    /// First 12 hex digits of the path's SHA-256, computed here by hand.
+    private func hash(_ path: String) -> String {
+        String(SHA256.hash(data: Data(path.utf8)).map { String(format: "%02x", $0) }.joined().prefix(12))
+    }
+
+    func testOneNoticePerGeneration() async throws {
+        let notifier = makeNotifier()
+        let path = "\(folder)/a.md"
+        try await notify(notifier, [.refused(path)])
+        XCTAssertEqual(notices.map(\.key), ["automation.not_pushed:\(hash(path)):1"])
+        XCTAssertEqual(marked, ["a.md@1"])
+
+        // Marked: Go says needs_notice false.
+        var told = PushStatusFixture.refused(path)
+        told.needsNotice = false
+        try await notify(notifier, [told])
+        XCTAssertEqual(notices.count, 1)
+
+        // The owner saved a new version, refused again.
+        try await notify(notifier, [.refused(path, generation: 2)])
+        XCTAssertEqual(notices.last?.key, "automation.not_pushed:\(hash(path)):2")
+        XCTAssertEqual(notices.count, 2)
+        XCTAssertEqual(marked, ["a.md@1", "a.md@2"])
+    }
+
+    func testStatesThatNeedNobodyAreSilent() async throws {
+        var edited = PushStatusFixture(path: "\(folder)/edited.md", state: "")
+        edited.hasBanner = true
+        var parked = PushStatusFixture.refused("\(folder)/new.md", "parked")
+        parked.hasBanner = true
+        try await notify(makeNotifier(), [
+            PushStatusFixture(path: "\(folder)/a.md"), PushStatusFixture(path: "\(folder)/b.md", state: "waiting_network"),
+            PushStatusFixture(path: "\(folder)/c.md", state: "pushed"), edited, parked
+        ])
+        XCTAssertEqual(notices, [])
+        XCTAssertEqual(marked, [])
+    }
+
+    func testOneNoticePerFolderForRemoteAndSetup() async throws {
+        for state in ["refused_remote", "refused_setup"] {
+            notices = []
+            marked = []
+            let paths = ["c", "a", "b"].map { "\(folder)/\($0).md" }
+            let queued = [paths[0]: "2026-10-01T09:00:02Z", paths[1]: "2026-10-01T09:00:03Z",
+                          paths[2]: "2026-10-01T09:00:01Z"]
+            try await notify(makeNotifier(), paths.map { .refused($0, state, generation: 4) }, queuedAt: queued)
+            XCTAssertEqual(notices.map(\.key), ["automation.not_pushed:folder:1:\(state):\(hash(paths[2])):4"],
+                           "the oldest queued recipe names it")
+            XCTAssertEqual(Set(marked), ["a.md@4", "b.md@4", "c.md@4"])
+            XCTAssertTrue(try XCTUnwrap(notices.first).body.contains("acme-app"))
+        }
+    }
+
+    /// The hook's and the conflict's reasons are the recipe's own, not the folder's.
+    func testHookAndConflictAreOneNoticeEach() async throws {
+        try await notify(makeNotifier(), [
+            .refused("\(folder)/a.md"), .refused("\(folder)/b.md"), .refused("\(folder)/c.md", "conflict")
+        ])
+        XCTAssertEqual(notices.count, 3)
+    }
+
+    func testTwoFoldersAreTwoNotices() async throws {
+        var other = PushStatusFixture.refused("/w/other/.watchtower/automations/a.md", "refused_remote")
+        other.folderID = 2
+        try await notify(makeNotifier(), [.refused("\(folder)/a.md", "refused_remote"), other])
+        XCTAssertEqual(notices.count, 2)
+    }
+
+    func testTheBodyHasNoHookOutput() async throws {
+        for state in ["refused_hook", "conflict", "refused_remote", "refused_setup"] {
+            for op in ["write", "delete"] {
+                notices = []
+                var recipe = PushStatusFixture.refused("\(folder)/a.md", state)
+                recipe.op = op
+                try await notify(makeNotifier(), [recipe])
+                let body = try XCTUnwrap(notices.first).body
+                XCTAssertTrue(body.contains("Morning digest"), "\(state): the recipe is named")
+                XCTAssertFalse(body.contains("secret hook output"), state)
+                XCTAssertFalse(body.contains("check said"), state)
+            }
+        }
+        XCTAssertEqual(AutomationPushNotifier.title, "Automation not pushed")
+    }
+
+    /// Sign-in fixed, broken again two days later: Go cleared the mark with
+    /// the new save, so the row asks again and its key is another one.
+    func testANewFailureInTheSameFolderGetsANewKey() async throws {
+        let notifier = makeNotifier()
+        let path = "\(folder)/a.md"
+        try await notify(notifier, [.refused(path, "refused_remote")])
+        try await notify(notifier, [PushStatusFixture(path: path, state: "pushed")])
+        try await notify(notifier, [.refused(path, "refused_remote", generation: 2)])
+        XCTAssertEqual(notices.count, 2)
+        XCTAssertEqual(Set(notices.map(\.key)).count, 2)
+    }
+
+    func testARowJoiningANotifiedFolderIsOnlyMarked() async throws {
+        var told = PushStatusFixture.refused("\(folder)/a.md", "refused_remote")
+        told.needsNotice = false
+        try await notify(makeNotifier(), [told, .refused("\(folder)/b.md", "refused_remote")])
+        XCTAssertEqual(notices, [])
+        XCTAssertEqual(marked, ["b.md@1"])
+    }
+
+    /// The app dies between the notice and the mark: the next launch's notice
+    /// has the same key, so it takes the first one's place.
+    func testMarksAfterTheNoticeIsEmitted() async throws {
+        let recipe = PushStatusFixture.refused("\(folder)/a.md")
+        markFails = true
+        let first = makeNotifier()
+        try await notify(first, [recipe])
+        XCTAssertEqual(events, ["notice"])
+        // The same app: the mark alone is tried again.
+        markFails = false
+        try await notify(first, [recipe])
+        XCTAssertEqual(events, ["notice", "mark"])
+        // Another launch, the mark never having landed.
+        try await notify(makeNotifier(), [recipe])
+        XCTAssertEqual(events, ["notice", "mark", "notice", "mark"])
+        XCTAssertEqual(Set(notices.map(\.key)).count, 1)
+    }
+
+    // MARK: - The click
+
+    func testAClickOpensItsPlace() async throws {
+        let expected: [(String, AutomationPushPlace)] = [
+            ("refused_hook", .card), ("refused_setup", .card), ("conflict", .compare), ("refused_remote", .projectSetup)
+        ]
+        for (state, place) in expected {
+            notices = []
+            let path = "\(folder)/a.md"
+            var recipe = PushStatusFixture.refused(path, state)
+            recipe.workbenchID = 3
+            try await notify(makeNotifier(), [recipe])
+            let notice = try XCTUnwrap(notices.first)
+            XCTAssertEqual(notice.place, place, state)
+
+            // Through the click of a second copy of the app too: the same request.
+            let info = AutomationPushNotifier.userInfo(notice)
+            let wire = NotificationForwarding.encode(actionID: UNNotificationDefaultActionIdentifier, userInfo: info)
+            let forwarded = try XCTUnwrap(wire.flatMap(NotificationForwarding.decode)).userInfo
+            for userInfo in [info as [AnyHashable: Any], forwarded] {
+                XCTAssertEqual(NotificationDelegate.automationPushTarget(userInfo),
+                               AutomationPushTarget(place: place, path: path, automationID: 6, workbenchID: 3))
+            }
+        }
+    }
+
+    func testAClickWithoutItsKeysOpensTheTab() async {
+        let appState = AppState.isolated()
+        await NotificationDelegate.route(actionID: UNNotificationDefaultActionIdentifier,
+                                         userInfo: ["type": AutomationPushNotifier.pushType],
+                                         appState: appState, forwarded: false) { _ in true }
+        XCTAssertEqual(appState.selectedDestination, .automations)
+        XCTAssertNil(NotificationDelegate.automationPushTarget(["place": "somewhere", "recipePath": "/w/a.md"]))
+    }
+
+    /// The Automations page takes the request when it opens: the recipe's
+    /// card; the request stays readable for the compare panel (Task 10) and
+    /// for a deleted recipe, which has no card of the list's own.
+    func testThePageTakesTheRequest() async throws {
+        let (pool, dbPath) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: dbPath) }
+        let vm = AutomationsViewModel(dbPool: pool, cli: AutomationsCLI(runner: UnresolvedCLIRunner()))
+        defer { vm.stop() }
+        vm.pendingPushRequest = AutomationPushRequest(path: "/w/a.md", automationID: 6, place: .card)
+        vm.consumePendingPushRequest()
+        XCTAssertNil(vm.pendingPushRequest)
+        XCTAssertEqual(vm.panel, .card(6))
+
+        vm.pendingPushRequest = AutomationPushRequest(path: "/w/b.md", automationID: 7, place: .compare)
+        vm.consumePendingPushRequest()
+        XCTAssertEqual(vm.panel, .card(7), "until the compare panel exists")
+
+        let deleted = AutomationPushRequest(path: "/w/c.md", automationID: 0, place: .card)
+        vm.pendingPushRequest = deleted
+        vm.consumePendingPushRequest()
+        XCTAssertEqual(vm.pendingPushRequest, deleted, "kept for the deleted recipe's card")
+        XCTAssertEqual(vm.panel, .card(7))
+    }
+}

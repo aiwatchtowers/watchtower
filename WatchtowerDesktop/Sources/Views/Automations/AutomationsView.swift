@@ -44,6 +44,8 @@ struct AutomationsView: View {
     var actions = AutomationsTabActions()
     var emptyStateContext: EmptyStateContext = .neutral
     var editor: AutomationEditorCenter?
+    /// The recipes' git statuses, read more often while the page is shown.
+    var pushCenter: AutomationPushCenter?
     let hooks: AutomationEditorChatHooks
     /// The Reactions built-in's emoji table, edited on its card.
     var reactionDictionary: ReactionDictionaryViewModel?
@@ -94,12 +96,19 @@ struct AutomationsView: View {
         .navigationTitle("Automations")
         .onAppear {
             vm.setTabVisible(true)
+            pushCenter?.setPageVisible(true)
             autoSelect()
         }
-        .onDisappear { vm.setTabVisible(false) }
+        .onDisappear {
+            vm.setTabVisible(false)
+            pushCenter?.setPageVisible(false)
+        }
         .onChange(of: vm.items.map(\.id)) { _, _ in autoSelect() }
         .onChange(of: vm.pendingConfirmID, initial: true) { _, _ in
             vm.consumePendingConfirm()
+        }
+        .onChange(of: vm.pendingPushRequest, initial: true) { _, _ in
+            vm.consumePendingPushRequest()
         }
     }
 

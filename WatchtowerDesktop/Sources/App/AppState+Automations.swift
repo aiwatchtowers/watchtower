@@ -158,8 +158,41 @@ extension AppState {
     func syncAutomationSessionCenter() {
         let ready = automationsReady
         if ready { workbenchesViewModel?.automationsBecameReady() }
+        syncAutomationPushCenter()
         guard let center = automationSessionCenter else { return }
         if ready { center.start() } else { center.stop() }
+    }
+
+    // MARK: - Recipes on their way to main
+
+    /// Its runner stops a child gently: a push may be writing into the
+    /// owner's folder. A test without its own runner starts no child.
+    func makeAutomationPushCenter(dbPool: DatabasePool) -> AutomationPushCenter {
+        let isTest = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil || NSClassFromString("XCTestCase") != nil
+        let live: (any CLIRunnerProtocol)? = isTest ? nil : GracefulCLIRunner.makeDefault()
+        let cli = AutomationsCLI(runner: automationsRunnerOverride ?? live ?? UnresolvedCLIRunner())
+        return AutomationPushCenter(dbPool: dbPool, cli: cli, notifier: AutomationPushNotifier())
+    }
+
+    /// Runs while the Automations feature is on, as the session center does.
+    func syncAutomationPushCenter() {
+        if automationsReady { automationPushCenter?.start() } else { automationPushCenter?.stop() }
+    }
+
+    /// A click on an "Automation not pushed" notice.
+    func openAutomationPush(_ target: AutomationPushTarget) {
+        switch target.place {
+        case .card, .compare:
+            automationsViewModel?.pendingPushRequest = AutomationPushRequest(
+                path: target.path, automationID: target.automationID, place: target.place == .compare ? .compare : .card)
+            navigateToAutomations()
+        case .projectSetup:
+            selectedDestination = .workbench
+            guard let vm = workbenchesViewModel, target.workbenchID > 0 else { return }
+            vm.selectedWorkbenchID = target.workbenchID
+            vm.beginSwitch(projectID: target.workbenchID)
+            vm.openProjectSetup(projectID: target.workbenchID)
+        }
     }
 
     // MARK: - Tray "Run automation ▸" (spec §12.7)
