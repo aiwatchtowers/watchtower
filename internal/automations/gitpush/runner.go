@@ -43,9 +43,10 @@ type Runner struct {
 	Clock        automations.Clock
 	// GitOptions are a folder's git options; nil is the plain ones.
 	GitOptions func(folder string) workbenchgit.Options
-	// Step brings folder into step with the recipe that main holds now; false
-	// or an error is tried again later. nil means there is nothing to do.
-	Step func(ctx context.Context, folder db.WorkbenchFolder, p db.AutomationPush, main workbenchgit.MainRef) (bool, error)
+	// Step brings the folder into step with the recipe that main holds
+	// (workbenchgit.StepFolder); false or an error is tried again later. nil
+	// means there is nothing to do.
+	Step func(ctx context.Context, o workbenchgit.Options, step workbenchgit.RecipeStep) (bool, error)
 
 	// after is a seam for tests: "built", "pushed" or "written". An error ends
 	// the run there, as a crash would.
@@ -166,7 +167,7 @@ func newSession(r *Runner, req Request) *session {
 func (s *session) handle(ctx context.Context, p db.AutomationPush) error {
 	stepOnly := p.State == db.PushPushed || p.State == db.PushIdle && !p.Synced
 	if stepOnly {
-		return s.resumeStep(ctx, p)
+		return s.step(ctx, p, workbenchgit.MainRef{})
 	}
 	for range maxRaces {
 		rc, ready, err := s.ready(ctx, p, s.locate)
@@ -178,7 +179,7 @@ func (s *session) handle(ctx context.Context, p db.AutomationPush) error {
 			return err
 		}
 	}
-	return s.fail(p, failMoment, "Somebody else keeps pushing to main at the same time.")
+	return s.fail(p, failMoment, "Main or the folder kept changing during the push.")
 }
 
 // finder is locate or place.
@@ -316,13 +317,13 @@ func (s *session) send(ctx context.Context, p db.AutomationPush, rc recipe) (rac
 	if err != nil {
 		return false, s.fetchFailed(ctx, p, err)
 	}
-	approved, v, err := compare(ctx, rc, p, main)
+	c, err := compare(ctx, rc, p, main)
 	if err != nil {
 		return false, s.failed(ctx, p, err)
 	}
-	switch v {
+	switch c.verdict {
 	case verdictAlreadyThere:
-		return false, s.onMain(ctx, p, rc, approved, main)
+		return false, s.onMain(ctx, p, c.approved, main)
 	case verdictIdle:
 		return false, s.setAside(p, "The text is committed on the folder's branch.")
 	case verdictConflict:
@@ -336,22 +337,29 @@ func (s *session) send(ctx context.Context, p db.AutomationPush, rc recipe) (rac
 	return s.push(ctx, p, rc, main)
 }
 
-// compare is what the row needs against main, with the approved text's blob.
-func compare(ctx context.Context, rc recipe, p db.AutomationPush, main workbenchgit.MainRef) (approved string, v verdict, err error) {
+// comparison is what the row needs against main.
+type comparison struct {
+	verdict  verdict
+	approved string // the approved text's blob
+	head     string // the commit HEAD named
+}
+
+func compare(ctx context.Context, rc recipe, p db.AutomationPush, main workbenchgit.MainRef) (c comparison, err error) {
 	versions, err := workbenchgit.ReadRecipeVersions(ctx, rc.o, rc.rel, main)
 	if err != nil {
-		return "", "", err
+		return c, err
 	}
 	if p.Op == db.PushOpWrite {
-		if approved, err = workbenchgit.RecipeBlobID(ctx, rc.o, []byte(p.RecipeText)); err != nil {
-			return "", "", err
+		if c.approved, err = workbenchgit.RecipeBlobID(ctx, rc.o, []byte(p.RecipeText)); err != nil {
+			return c, err
 		}
 	}
 	behind, err := workbenchgit.IsAncestor(ctx, rc.o, p.PushedCommit, versions.MergeBaseCommit)
 	if err != nil {
-		return "", "", err
+		return c, err
 	}
-	return approved, decide(p, versions, approved, behind), nil
+	c.verdict, c.head = decide(p, versions, c.approved, behind), versions.HeadCommit
+	return c, nil
 }
 
 // push makes the commit and pushes it, unless the row or its folder changed
@@ -390,7 +398,7 @@ func (s *session) push(ctx context.Context, p db.AutomationPush, rc recipe, main
 	switch outcome.Verdict {
 	case workbenchgit.PushOK:
 		s.mains.moved(rc.key)
-		return false, s.onMain(ctx, p, rc, blob, workbenchgit.MainRef{Branch: main.Branch, Commit: commit})
+		return false, s.onMain(ctx, p, blob, workbenchgit.MainRef{Branch: main.Branch, Commit: commit})
 	case workbenchgit.PushRaced:
 		s.mains.moved(rc.key)
 		return true, nil
@@ -421,19 +429,27 @@ const (
 )
 
 // lastCheck repeats, directly before git push, what the push was decided on:
-// the owner's choices, saves and commits do not take the lock. git is read
-// first, as it takes the longest; then what needs no git, the row last. A
-// change made while git push itself runs, its pre-push hook included, is not
-// seen: nothing can be asked between the hook and the sending.
+// the owner's choices, saves and commits do not take the lock. The longest
+// reads go first. A commit made during them shows in HEAD, git's last answer;
+// the choices kept without git and the row are read after it. A change made
+// after its own read here, or while git push and its pre-push hook run, is
+// not seen: nothing can be asked between the hook and the sending.
 func (s *session) lastCheck(ctx context.Context, p db.AutomationPush, rc recipe, main workbenchgit.MainRef) (lastResult, error) {
-	if _, ok, err := s.ready(ctx, p, s.locate); !ok || err != nil {
-		return lastCheckStop, err
-	}
-	_, v, err := compare(ctx, rc, p, main)
+	c, err := compare(ctx, rc, p, main)
 	if err != nil {
 		return lastCheckStop, s.failed(ctx, p, err)
 	}
-	if v != verdictPush {
+	if c.verdict != verdictPush {
+		return lastCheckAgain, nil
+	}
+	if _, ok, err := s.ready(ctx, p, s.locate); !ok || err != nil {
+		return lastCheckStop, err
+	}
+	head, err := workbenchgit.HeadCommit(ctx, rc.o)
+	if err != nil {
+		return lastCheckStop, s.failed(ctx, p, err)
+	}
+	if head != c.head {
 		return lastCheckAgain, nil
 	}
 	if _, ok, err := s.ready(ctx, p, s.place); !ok || err != nil {
@@ -448,7 +464,7 @@ func (s *session) lastCheck(ctx context.Context, p db.AutomationPush, rc recipe,
 
 // onMain records that main holds the row's text as blob, seen in main.Commit,
 // and brings the folder into step.
-func (s *session) onMain(ctx context.Context, p db.AutomationPush, rc recipe, blob string, main workbenchgit.MainRef) error {
+func (s *session) onMain(ctx context.Context, p db.AutomationPush, blob string, main workbenchgit.MainRef) error {
 	res := db.AutomationPushResult{State: db.PushPushed, PushedBlob: blob, PushedCommit: main.Commit}
 	written, err := s.DB.FinishAutomationPush(p, res, s.Clock.Now())
 	if err != nil {
@@ -461,7 +477,7 @@ func (s *session) onMain(ctx context.Context, p db.AutomationPush, rc recipe, bl
 		return err
 	}
 	p.State, p.PushedBlob, p.PushedCommit, p.Synced, p.Attempts = res.State, blob, main.Commit, false, 0
-	return s.step(ctx, p, rc.folder, main)
+	return s.step(ctx, p, main)
 }
 
 // recordPushed keeps what main took on a row that changed during the push: a
@@ -479,10 +495,12 @@ func (s *session) recordPushed(p db.AutomationPush, blob, commit string) error {
 	return s.DB.RecordPushedBlob(*now, blob, commit)
 }
 
-// resumeStep tries the folder step of a row again: one that was pushed, or
-// one Restore left idle with its file still to be put in step. A folder that
-// is no longer pushed from has nothing to bring into step.
-func (s *session) resumeStep(ctx context.Context, p db.AutomationPush) error {
+// step brings the folder of a row into step: one that is pushed, or one that
+// Restore left idle with its file still to be put in step. main is zero on a
+// later try; it is then read without the network. A folder that is no longer
+// pushed from, which it can become during the push too, has nothing to bring
+// into step.
+func (s *session) step(ctx context.Context, p db.AutomationPush, main workbenchgit.MainRef) error {
 	if s.Step == nil {
 		return s.stepDone(p)
 	}
@@ -493,25 +511,45 @@ func (s *session) resumeStep(ctx context.Context, p db.AutomationPush) error {
 	if reason != "" {
 		return s.stepDone(p)
 	}
-	main, found, err := s.mains.local(ctx, rc.key, rc.o)
-	if err == nil && !found {
-		err = errors.New("the folder has no origin/main yet")
+	if main == (workbenchgit.MainRef{}) {
+		if main, err = s.stepTarget(ctx, p, rc); err != nil {
+			return s.stepFailed(ctx, p, err)
+		}
+		if main.Commit == "" {
+			return s.stepDone(p)
+		}
 	}
-	if err != nil {
-		return s.stepFailed(ctx, p, err)
-	}
-	return s.step(ctx, p, rc.folder, main)
-}
-
-func (s *session) step(ctx context.Context, p db.AutomationPush, folder db.WorkbenchFolder, main workbenchgit.MainRef) error {
-	if s.Step == nil {
-		return s.stepDone(p)
-	}
-	synced, err := s.Step(ctx, folder, p, main)
-	if err != nil || !synced {
+	done, err := s.Step(ctx, rc.o, workbenchgit.RecipeStep{Rel: rc.rel, Main: main})
+	if err != nil || !done {
 		return s.stepFailed(ctx, p, err)
 	}
 	return s.stepDone(p)
+}
+
+// stepTarget is the commit a later try of the step goes to: the pushed one,
+// not what main got since, or the main this Mac knows for a row that Restore
+// left idle. No commit: as far as this Mac knows, main no longer has the
+// pushed one, and the step must not bring back what was taken back.
+func (s *session) stepTarget(ctx context.Context, p db.AutomationPush, rc recipe) (workbenchgit.MainRef, error) {
+	main, found, err := s.mains.local(ctx, rc.key, rc.o)
+	if err != nil {
+		return main, err
+	}
+	if p.State != db.PushPushed {
+		if !found {
+			err = errors.New("the folder has no origin/main yet")
+		}
+		return main, err
+	}
+	// Without a ref main.Commit is "", which has no ancestor. A clone whose
+	// refspec leaves main out does not move origin/main when it pushes, so
+	// main may have the commit all the same; the two look alike from here.
+	has, err := workbenchgit.IsAncestor(ctx, rc.o, p.PushedCommit, main.Commit)
+	if err != nil || !has {
+		return workbenchgit.MainRef{}, err
+	}
+	main.Commit = p.PushedCommit
+	return main, nil
 }
 
 func (s *session) stepDone(p db.AutomationPush) error {

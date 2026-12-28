@@ -15,6 +15,7 @@ import (
 	"watchtower/internal/automations"
 	"watchtower/internal/automations/gitpush"
 	"watchtower/internal/db"
+	"watchtower/internal/workbenchgit"
 )
 
 func newAutomationsPushCmd() *cobra.Command {
@@ -55,7 +56,8 @@ func runAutomationsPush(cmd *cobra.Command, _ []string) error {
 	}
 	ctx, stop := signal.NotifyContext(cmdContext(cmd), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	runner := &gitpush.Runner{DB: database, WorkspaceDir: cfg.WorkspaceDir(), Clock: automations.RealClock{}}
+	runner := &gitpush.Runner{DB: database, WorkspaceDir: cfg.WorkspaceDir(), Clock: automations.RealClock{},
+		Step: workbenchgit.StepFolder}
 	rep, err := runner.Run(ctx, req)
 	if err != nil {
 		return fmt.Errorf("pushing recipes: %w", err)

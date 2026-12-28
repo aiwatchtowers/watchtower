@@ -354,14 +354,9 @@ func readHead(ctx context.Context, r *repo, main MainRef, v *RecipeVersions) err
 		return err
 	}
 	v.OnMain = strings.TrimSpace(string(out)) == heads+main.Branch
-	out, code, err = r.run(ctx, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
-	switch {
-	case code == 1: // unborn
-		return nil
-	case err != nil:
+	if v.HeadCommit, err = headCommit(ctx, r); err != nil || v.HeadCommit == "" {
 		return err
 	}
-	v.HeadCommit = strings.TrimSpace(string(out))
 	out, code, err = r.run(ctx, "merge-base", v.HeadCommit, main.Commit)
 	switch {
 	case code == 1: // no common history
@@ -371,6 +366,23 @@ func readHead(ctx context.Context, r *repo, main MainRef, v *RecipeVersions) err
 	}
 	v.MergeBaseCommit = strings.TrimSpace(string(out))
 	return nil
+}
+
+// HeadCommit is the commit HEAD names, "" while the branch has none.
+func HeadCommit(ctx context.Context, o Options) (string, error) {
+	r, err := openRecipe(o)
+	if err != nil {
+		return "", err
+	}
+	return headCommit(gitbin.WithProcessGroup(ctx), r)
+}
+
+func headCommit(ctx context.Context, r *repo) (string, error) {
+	out, code, err := r.run(ctx, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+	if code == 1 { // unborn
+		return "", nil
+	}
+	return strings.TrimSpace(string(out)), err
 }
 
 // recipeAt is the mode and blob of path in a commit, "" for no file.
@@ -393,21 +405,11 @@ func recipeAt(ctx context.Context, r *repo, commit, path string) (mode, blob str
 func regularMode(mode string) bool { return mode == "100644" || mode == "100755" }
 
 func indexBlob(ctx context.Context, r *repo, path string) (string, error) {
-	out, err := r.git(ctx, "ls-files", "-s", "-z", "--", ":(literal)"+path)
-	if err != nil || len(out) == 0 {
-		return "", err
+	e, err := indexEntry(ctx, r, path)
+	if err == nil && e.mode != "" && !regularMode(e.mode) {
+		return "", fmt.Errorf("%w: %s has mode %s in the index", ErrNotRegularFile, path, e.mode)
 	}
-	entry, _, _ := strings.Cut(string(out), "\t") // <mode> <id> <stage>\t<path>
-	f := strings.Fields(entry)
-	switch {
-	case len(f) != 3:
-		return "", fmt.Errorf("git ls-files: unexpected output %q", out)
-	case f[2] != "0":
-		return unmergedIndex, nil
-	case !regularMode(f[0]):
-		return "", fmt.Errorf("%w: %s has mode %s in the index", ErrNotRegularFile, path, f[0])
-	}
-	return f[1], nil
+	return e.blob, err
 }
 
 func fileBlob(ctx context.Context, r *repo, file string) (string, error) {
