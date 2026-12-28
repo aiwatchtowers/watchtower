@@ -322,6 +322,40 @@ func TestGitStatus_IdleDeletionStaysInList(t *testing.T) {
 	assert.Nil(t, r.status("digest"), "main has no such recipe")
 }
 
+// The folder may have left the bench or moved when the deletion stopped.
+func TestGitStatus_IdleDeletionOfAnotherReason(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.deletedWhileLocal("digest", v1)
+	r.inGitAgain()
+	r.setState("digest", db.PushIdle, "The folder is no longer at its path.")
+	assert.Equal(t, &Banner{Title: "Deletion not pushed to main", Text: "The deletion was not sent.",
+		Buttons: []string{"restore", "try_again"}}, r.wantLine("digest", "In Git · not on main").Banner)
+}
+
+// Restore while git push sends the deletion, and the run dies before it can
+// record that: the row is an idle write and main lost the recipe. A
+// colleague's deletion of a pushed recipe looks the same but for the state.
+func TestGitStatus_RestoredWhileTheDeletionWentOut(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.save("digest", v1)
+	r.run(Request{})
+	r.colleague("digest", "")
+	r.fetch()
+	for state, line := range map[string]string{
+		db.PushIdle:   "In Git · not on main",
+		db.PushPushed: "In Git · main has a newer version",
+	} {
+		r.setState("digest", state, "")
+		s := r.wantLine("digest", line)
+		assert.Nil(t, s.Banner)
+		assert.False(t, s.ConfirmPushes)
+		assert.False(t, s.NeedsNotice)
+		assert.Empty(t, s.RowLine)
+	}
+}
+
 func TestGitStatus_DeletedRecipeStaysUntilSettled(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)

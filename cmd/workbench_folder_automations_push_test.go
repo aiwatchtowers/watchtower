@@ -70,6 +70,10 @@ func TestSetGit_QueuesOnlyNamedRecipes(t *testing.T) {
 	assert.Equal(t, db.PushOpWrite, rows[0].Op)
 	assert.Equal(t, db.PushPending, rows[0].State)
 	assert.True(t, rows[0].SavedHere)
+	head, err := workbenchgit.HeadCommit(t.Context(), workbenchgit.Options{Folder: repo})
+	require.NoError(t, err)
+	require.NotEmpty(t, head)
+	assert.Equal(t, head, string(rows[0].BaseCommit))
 	assert.Equal(t, int64(1), rows[0].Generation, "a path named twice is queued once")
 }
 
@@ -198,6 +202,19 @@ func TestSetGit_EditedSinceTheAppApprovedIsNoCandidate(t *testing.T) {
 
 	f.confirmInApp(t, daily.ID)
 	assert.Equal(t, candidatesOf(daily), f.readAutomations(t, id).PushCandidates)
+}
+
+// The index has not read the file's text yet: the owner has not seen it.
+func TestSetGit_UnscannedEditIsNoCandidate(t *testing.T) {
+	f := newFolderFixture(t)
+	repo, id := f.gitRepoOnBench(t)
+	f.readAutomations(t, id, "--set", "local")
+	daily := f.inGitRecipe(t, repo, "daily", true)
+	require.NoError(t, os.WriteFile(daily.Path, []byte(daily.RecipeText+"\n"), 0o644))
+	assert.Empty(t, f.readAutomations(t, id).PushCandidates)
+	res := f.refusedAutomations(t, id, "--set", "git", "--push", daily.Path)
+	assert.Equal(t, folderCodeBadArgs, res.ErrorCode)
+	assert.Empty(t, f.pushRows(t))
 }
 
 func TestSetGit_IgnoredElsewhereQueuesNothing(t *testing.T) {

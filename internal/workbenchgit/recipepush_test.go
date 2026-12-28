@@ -260,8 +260,8 @@ func TestReadVersions(t *testing.T) {
 	gitIn(t, f.dir, "config", "core.autocrlf", "input") // a filter would hash "file\n"
 	writeFile(t, f.dir, recipeRel, "file\r\n")
 
-	want := RecipeVersions{Main: blob("main\n"), Head: blob("head\n"), MergeBase: blob("base\n"),
-		Index: blob("index\n"), File: blob("file\r\n"), MergeBaseCommit: base, HeadCommit: head}
+	want := RecipeVersions{Main: blob("main\n"), Head: blob("head\n"),
+		Index: blob("index\n"), File: blob("file\r\n"), HeadCommit: head}
 	got, err = ReadRecipeVersions(ctx, f.options(nil), recipeRel, main)
 	require.NoError(t, err)
 	assert.Equal(t, want, got)
@@ -275,7 +275,11 @@ func TestReadVersions(t *testing.T) {
 
 	got, err = ReadRecipeVersions(ctx, f.options(nil), ".watchtower/automations/none.yml", main)
 	require.NoError(t, err)
-	assert.Equal(t, RecipeVersions{MergeBaseCommit: base, HeadCommit: head}, got)
+	assert.Equal(t, RecipeVersions{HeadCommit: head}, got)
+
+	built, err := ReadRecipeBase(ctx, sub, "automations/acme.yml", head, main)
+	require.NoError(t, err)
+	assert.Equal(t, RecipeBase{Own: blob("head\n"), Merge: blob("base\n"), MergeCommit: base}, built)
 
 	onMain, text, err := RecipeOnMain(ctx, sub, "automations/acme.yml", main)
 	require.NoError(t, err)
@@ -308,7 +312,7 @@ func TestReadVersions_UnbornAndDetachedHead(t *testing.T) {
 	gitIn(t, f.dir, "switch", "-q", "--detach")
 	got, err := ReadRecipeVersions(ctx, f.options(nil), recipeRel, main)
 	require.NoError(t, err)
-	assert.Equal(t, RecipeVersions{MergeBaseCommit: main.Commit, HeadCommit: main.Commit}, got)
+	assert.Equal(t, RecipeVersions{HeadCommit: main.Commit}, got)
 
 	gitIn(t, f.dir, "switch", "-q", "--orphan", "fresh")
 	got, err = ReadRecipeVersions(ctx, f.options(nil), recipeRel, main)
@@ -319,6 +323,25 @@ func TestReadVersions_UnbornAndDetachedHead(t *testing.T) {
 	got, err = ReadRecipeVersions(ctx, f.options(nil), recipeRel, main)
 	require.NoError(t, err)
 	assert.Equal(t, RecipeVersions{HeadCommit: gitIn(t, f.dir, "rev-parse", "HEAD")}, got)
+}
+
+func TestReadRecipeBase_Unknown(t *testing.T) {
+	f := newRecipeRepo(t)
+	addFile(t, f.dir, recipeRel, "head\n", 0o644)
+	gitIn(t, f.dir, "push", "-q", Remote, "main")
+	main := f.fetch(t)
+	for name, base := range map[string]string{
+		"none": "", "gone": strings.Repeat("a", 40), "no commit": gitIn(t, f.dir, "rev-parse", "HEAD:"+recipeRel),
+	} {
+		got, err := ReadRecipeBase(context.Background(), f.options(nil), recipeRel, base, main)
+		require.NoError(t, err, name)
+		assert.Equal(t, RecipeBase{}, got, name)
+	}
+	gitIn(t, f.dir, "switch", "-q", "--orphan", "fresh")
+	addFile(t, f.dir, recipeRel, "alone\n", 0o644)
+	got, err := ReadRecipeBase(context.Background(), f.options(nil), recipeRel, gitIn(t, f.dir, "rev-parse", "HEAD"), main)
+	require.NoError(t, err)
+	assert.Equal(t, RecipeBase{Own: gitIn(t, f.dir, "rev-parse", "HEAD:"+recipeRel)}, got, "no common history")
 }
 
 func TestReadVersions_SymlinkOnMain(t *testing.T) {

@@ -1007,6 +1007,7 @@ saved_here INTEGER NOT NULL DEFAULT 0 CHECK (saved_here IN (0,1)),
 generation INTEGER NOT NULL DEFAULT 1,
 pushed_blob TEXT NOT NULL DEFAULT '',
 pushed_commit TEXT NOT NULL DEFAULT '',
+base_commit TEXT NOT NULL DEFAULT '',
 main_exact INTEGER NOT NULL DEFAULT 0 CHECK (main_exact IN (0,1)),
 detail TEXT NOT NULL DEFAULT '',
 attempts INTEGER NOT NULL DEFAULT 0,
@@ -5678,14 +5679,15 @@ GROUP BY up.ancestor
 6	generation	INTEGER	notnull=1	dflt=1	pk=0
 7	pushed_blob	TEXT	notnull=1	dflt=''	pk=0
 8	pushed_commit	TEXT	notnull=1	dflt=''	pk=0
-9	main_exact	INTEGER	notnull=1	dflt=0	pk=0
-10	detail	TEXT	notnull=1	dflt=''	pk=0
-11	attempts	INTEGER	notnull=1	dflt=0	pk=0
-12	next_attempt_at	TEXT	notnull=0	dflt=NULL	pk=0
-13	synced	INTEGER	notnull=1	dflt=0	pk=0
-14	notified_at	TEXT	notnull=0	dflt=NULL	pk=0
-15	queued_at	TEXT	notnull=1	dflt=NULL	pk=0
-16	updated_at	TEXT	notnull=1	dflt=NULL	pk=0
+9	base_commit	TEXT	notnull=1	dflt=''	pk=0
+10	main_exact	INTEGER	notnull=1	dflt=0	pk=0
+11	detail	TEXT	notnull=1	dflt=''	pk=0
+12	attempts	INTEGER	notnull=1	dflt=0	pk=0
+13	next_attempt_at	TEXT	notnull=0	dflt=NULL	pk=0
+14	synced	INTEGER	notnull=1	dflt=0	pk=0
+15	notified_at	TEXT	notnull=0	dflt=NULL	pk=0
+16	queued_at	TEXT	notnull=1	dflt=NULL	pk=0
+17	updated_at	TEXT	notnull=1	dflt=NULL	pk=0
 
 ## automation_run_replay
 0	run_id	INTEGER	notnull=1	dflt=NULL	pk=1

@@ -5092,6 +5092,7 @@ CREATE TABLE IF NOT EXISTS automation_pushes (
     generation      INTEGER NOT NULL DEFAULT 1,          -- +1 on every enqueue and owner's choice
     pushed_blob     TEXT NOT NULL DEFAULT '',            -- the blob last known on main; '' with a pushed_commit = no such file there
     pushed_commit   TEXT NOT NULL DEFAULT '',            -- main's commit pushed_blob was seen in; '' = nothing known yet
+    base_commit     TEXT NOT NULL DEFAULT '',            -- the folder's HEAD at the approval; '' = unknown
     main_exact      INTEGER NOT NULL DEFAULT 0 CHECK (main_exact IN (0,1)), -- 1 = Keep Mine: only pushed_blob may be replaced on main
     detail          TEXT NOT NULL DEFAULT '',            -- git's or the hook's last lines
     attempts        INTEGER NOT NULL DEFAULT 0,

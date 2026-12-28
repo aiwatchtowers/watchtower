@@ -207,7 +207,7 @@ func TestBriefingGenerate_UsesOwnerCopyPrompt(t *testing.T) {
 	shipped, err := e.DefaultPrompt("brief", "")
 	require.NoError(t, err)
 	a := c.writeCopy(t, "OWNER COPY MARKER\n"+shipped)
-	require.NoError(t, c.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, time.Now()))
+	require.NoError(t, c.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, db.NoPushBase, time.Now()))
 
 	code, stderr := executeCLI(t, "briefing", "generate")
 	require.Equal(t, 0, code, stderr)
@@ -727,7 +727,7 @@ func (c *c3CLI) writeBuiltinCopy(t *testing.T, id, name, marker string, confirm 
 	a := c.builtinRow(t, id)
 	require.True(t, a.Overridden)
 	if confirm {
-		require.NoError(t, c.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, time.Now()))
+		require.NoError(t, c.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, db.NoPushBase, time.Now()))
 		a = c.builtinRow(t, id)
 	}
 	return a

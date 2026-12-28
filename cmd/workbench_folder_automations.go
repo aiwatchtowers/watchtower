@@ -129,6 +129,7 @@ func runWorkbenchFolderAutomations(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	var push pushSelection
+	var base db.PushBase
 	queued := []string{}
 	if write {
 		// An untrack and a push need git: never judged from a state git did
@@ -141,6 +142,7 @@ func runWorkbenchFolderAutomations(cmd *cobra.Command, _ []string) error {
 		}
 		// Every --push path is checked before the first write.
 		if len(folderFlagPush) > 0 {
+			base = automations.HeadPushBase(ctx, automations.ScopeWorkbench, filepath.Join(automations.WorkbenchDir(f.FolderPath), "any.md"))
 			candidates, err := pushCandidates(fc.database, f, fa, warning)
 			if err != nil {
 				return err
@@ -179,7 +181,7 @@ func runWorkbenchFolderAutomations(cmd *cobra.Command, _ []string) error {
 			return err
 		}
 		if fa.State == workbenchgit.AutomationsGit {
-			ids, err := fc.database.EnqueueAutomationPushes(push.ids, time.Now())
+			ids, err := fc.database.EnqueueAutomationPushes(push.ids, base, time.Now())
 			if err != nil {
 				return fmt.Errorf("%s: the setting was changed, but queueing the recipes failed (run the command again): %w", f.Name, err)
 			}
@@ -207,9 +209,9 @@ func runWorkbenchFolderAutomations(cmd *cobra.Command, _ []string) error {
 }
 
 // pushCandidates are the recipes of folder f that the owner can name in
-// --push: confirmed, their file present, not tracked by git, and no queue row
-// holding another text to write (then this one was not approved in the app).
-// None outside git, or when git did not say what it tracks (warning).
+// --push: confirmed, their file still holding the indexed text, not tracked by
+// git, and no queue row holding another text to write (then this one was not
+// approved in the app). None outside git, or when git did not say what it tracks (warning).
 func pushCandidates(database *db.DB, f db.WorkbenchFolder, fa workbenchgit.FolderAutomations, warning string) ([]db.Automation, error) {
 	if warning != "" || fa.State == workbenchgit.AutomationsNotGit {
 		return nil, nil
@@ -247,7 +249,14 @@ func pushCandidates(database *db.DB, f db.WorkbenchFolder, fa workbenchgit.Folde
 		if err != nil {
 			return nil, fmt.Errorf("looking at %s: %w", a.Path, err)
 		}
-		if st.Mode().IsRegular() {
+		if !st.Mode().IsRegular() {
+			continue
+		}
+		_, hash, err := automations.ReadRecipeFile(a.Path)
+		if err != nil {
+			return nil, fmt.Errorf("reading %s: %w", a.Path, err)
+		}
+		if hash == a.ContentHash {
 			out = append(out, a)
 		}
 	}

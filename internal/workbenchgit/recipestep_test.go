@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -375,7 +376,7 @@ func TestStep_LockedAtTheLastMoment(t *testing.T) {
 			main := f.save(t, recipeText)
 			lock := filepath.Join(f.dir, ".git", c.lock)
 			o := f.options(&recorder{before: func(args []string) {
-				if args[0] == c.call {
+				if slices.Contains(args, c.call) {
 					require.NoError(t, os.WriteFile(lock, nil, 0o600))
 				}
 			}})
@@ -490,7 +491,7 @@ func TestStep_SwitchedBranchIsNotFastForwarded(t *testing.T) {
 	main := f.save(t, recipeText)
 	before := head(t, f.dir)
 	o := f.options(&recorder{before: func(args []string) {
-		if args[0] == "merge-base" && args[len(args)-2] == before { // the last look before the merge
+		if slices.Contains(args, "merge-base") && args[len(args)-2] == before { // the last look before the merge
 			gitIn(t, f.dir, "switch", "-q", "-c", "work")
 		}
 	}})
@@ -850,7 +851,7 @@ func TestStep_SignaturePolicyIsARefusal(t *testing.T) {
 
 // Failures that say nothing about the owner's work are tried again.
 func TestStep_FailureIsAnError(t *testing.T) {
-	for _, call := range []string{"rev-parse", "ls-files", "update-index", "merge-base", "symbolic-ref", "merge --ff-only"} {
+	for _, call := range []string{"rev-parse", "ls-files", "update-index", noReplace + " merge-base", "symbolic-ref", "merge --ff-only"} {
 		t.Run(call, func(t *testing.T) {
 			f := newRecipeRepo(t)
 			main := f.save(t, recipeText)

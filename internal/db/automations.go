@@ -452,14 +452,14 @@ type AutomationSeen struct {
 }
 
 // ConfirmAutomation records the owner's confirmation of the recipe in seen
-// and, in the same transaction, queues a workbench recipe's push. A hash that
+// and, in the same transaction, queues a workbench recipe's push from base. A hash that
 // is empty or not the row's current one fails with ErrHashMismatch and leaves
 // everything unchanged; a missing row fails with ErrAutomationNotFound.
 // A confirmation that changes confirmed_hash also sets last_scheduled_for =
 // now, so the scheduler never catches up on the ticks
 // the recipe spent unconfirmed (the same rule as enabling); confirming the
 // already confirmed hash again keeps the schedule point.
-func (db *DB) ConfirmAutomation(id int64, seen AutomationSeen, now time.Time) error {
+func (db *DB) ConfirmAutomation(id int64, seen AutomationSeen, base PushBase, now time.Time) error {
 	if seen.ApprovalHash == "" || seen.ContentHash == "" {
 		return fmt.Errorf("automation %d: empty hash: %w", id, ErrHashMismatch)
 	}
@@ -480,7 +480,7 @@ func (db *DB) ConfirmAutomation(id int64, seen AutomationSeen, now time.Time) er
 		if n == 0 {
 			return nil
 		}
-		_, err = enqueueAutomationPush(tx, id, PushOpWrite, seen.SavedHere, now, "")
+		_, err = enqueueAutomationPush(tx, id, PushOpWrite, seen.SavedHere, base, now, "")
 		return err
 	})
 	if err != nil {

@@ -70,7 +70,7 @@ func TestAuto06_OwnerCopyNeedsConfirmation(t *testing.T) {
 	if o := f.slotOnce(t); o.Skipped != SkippedNotConfirmed || len(f.runs(t)) != 0 {
 		t.Errorf("slot = %+v with %d runs, want not_confirmed and no run", o, len(f.runs(t)))
 	}
-	if err := f.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, f.clock.Now()); err != nil {
+	if err := f.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, db.NoPushBase, f.clock.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if o := f.slotOnce(t); o.Status != db.RunSucceeded {
@@ -98,7 +98,7 @@ func TestAuto06_HandEditedCopyStopsTheBuiltIn(t *testing.T) {
 			f.writeCopy(t, confirmed)
 			f.sync(t)
 			a := f.row(t)
-			if err := f.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, f.clock.Now()); err != nil {
+			if err := f.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, db.NoPushBase, f.clock.Now()); err != nil {
 				t.Fatal(err)
 			}
 			edited := edit(confirmed)

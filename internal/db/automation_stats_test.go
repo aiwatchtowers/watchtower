@@ -41,7 +41,7 @@ func TestDeleteIdleAutomation_RefusesWhileARunIsActive(t *testing.T) {
 	run, _ := mustEnqueueAutomationRun(t, d, EnqueueRequest{AutomationID: a, Trigger: TriggerManual})
 	mustClaimAutomationRun(t, d, run)
 
-	err := d.DeleteIdleAutomation(a, runTestNow)
+	err := d.DeleteIdleAutomation(a, NoPushBase, runTestNow)
 	wantErrIs(t, "delete with a running run", err, ErrAutomationActive)
 	if _, err := d.GetAutomation(a); err != nil {
 		t.Fatalf("the automation is gone: %v", err)
@@ -49,9 +49,9 @@ func TestDeleteIdleAutomation_RefusesWhileARunIsActive(t *testing.T) {
 	if _, err := d.CancelAutomationRun(run, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.DeleteIdleAutomation(a, runTestNow); err != nil {
+	if err := d.DeleteIdleAutomation(a, NoPushBase, runTestNow); err != nil {
 		t.Fatalf("idle delete: %v", err)
 	}
 	wantErrIs(t, "run after delete", func() error { _, err := d.GetAutomationRun(run); return err }(), ErrAutomationRunNotFound)
-	wantErrIs(t, "second delete", d.DeleteIdleAutomation(a, runTestNow), ErrAutomationNotFound)
+	wantErrIs(t, "second delete", d.DeleteIdleAutomation(a, NoPushBase, runTestNow), ErrAutomationNotFound)
 }

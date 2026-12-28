@@ -523,6 +523,13 @@ func clearScratch(ctx context.Context, r *repo, p paths, dir string) {
 // whose work tree is dir, if one is left — the entry `worktree remove`
 // could not drop because the folder was already gone — and no other.
 func forgetWorktree(p paths, dir string) {
+	for _, entry := range registrations(p, dir) {
+		_ = os.RemoveAll(entry)
+	}
+}
+
+// registrations are the entries of the repository whose work tree is dir.
+func registrations(p paths, dir string) []string {
 	want := map[string]bool{filepath.Clean(dir): true}
 	if parent, err := filepath.EvalSymlinks(filepath.Dir(dir)); err == nil {
 		want[filepath.Join(parent, filepath.Base(dir))] = true
@@ -530,8 +537,9 @@ func forgetWorktree(p paths, dir string) {
 	admin := filepath.Join(p.commonDir, "worktrees")
 	entries, err := os.ReadDir(admin)
 	if err != nil {
-		return
+		return nil
 	}
+	var found []string
 	for _, e := range entries {
 		entry := filepath.Join(admin, e.Name())
 		raw, err := os.ReadFile(filepath.Join(entry, "gitdir")) // <work tree>/.git
@@ -543,9 +551,10 @@ func forgetWorktree(p paths, dir string) {
 			gitdir = filepath.Join(entry, gitdir)
 		}
 		if want[filepath.Dir(filepath.Clean(gitdir))] {
-			_ = os.RemoveAll(entry)
+			found = append(found, entry)
 		}
 	}
+	return found
 }
 
 // commitInScratch adds the detached worktree at the base commit without a

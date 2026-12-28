@@ -33,7 +33,7 @@ func (r *rig) own(text string) *db.Automation {
 	a, err := automations.NewIndexer(r.d, r.root, r.clock).WriteRecipe(context.Background(),
 		automations.Scope{Kind: automations.ScopeWorkbench, WorkbenchID: r.wb}, dir, r.path("digest"), []byte(text))
 	require.NoError(r.t, err)
-	require.NoError(r.t, r.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash, SavedHere: true}, r.clock.Now()))
+	require.NoError(r.t, r.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash, SavedHere: true}, headBase(r.work), r.clock.Now()))
 	return a
 }
 
@@ -135,7 +135,7 @@ func (r *rig) wantNothingToPush() {
 	require.NotNil(r.t, a)
 	r.runner = r.newRunner()
 	r.run(Request{RetryNow: true})
-	queued, err := r.d.EnqueueAutomationPushes([]int64{a.ID}, r.clock.Now())
+	queued, err := r.d.EnqueueAutomationPushes([]int64{a.ID}, headBase(r.work), r.clock.Now())
 	require.NoError(r.t, err)
 	assert.Empty(r.t, queued)
 	assert.Equal(r.t, before, r.commits())

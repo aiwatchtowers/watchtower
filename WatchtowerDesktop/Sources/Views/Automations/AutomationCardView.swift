@@ -26,7 +26,8 @@ struct AutomationCardView: View {
     /// **Edit** and the banner's **Review…**: the editor on this automation.
     let onEdit: () -> Void
 
-    @State private var confirmingDelete = false
+    /// The recipe as Delete… was pressed: it may change behind the dialog.
+    @State private var pendingDelete: Automation?
 
     private var automation: Automation { item.automation }
     private var detail: AutomationDetail? { vm.details[automation.id] }
@@ -109,13 +110,16 @@ struct AutomationCardView: View {
         .task(id: NewestRunKey(id: automation.id, newestRunID: vm.runs[automation.id]?.first?.id)) {
             vm.expandNewestRun(automation.id)
         }
-        .confirmationDialog("Delete “\(automation.name)”?", isPresented: $confirmingDelete) {
+        .confirmationDialog(
+            "Delete “\((pendingDelete ?? automation).name)”?",
+            isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
+            presenting: pendingDelete
+        ) { shown in
             Button("Delete", role: .destructive) {
-                let id = automation.id
-                Task { await vm.delete(id) }
+                Task { await vm.delete(shown.id, contentHash: shown.contentHash) }
             }
             Button("Cancel", role: .cancel) {}
-        } message: {
+        } message: { _ in
             Text("This removes the recipe file with its runs, state and outputs.")
         }
     }
@@ -179,7 +183,7 @@ struct AutomationCardView: View {
                 }
                 .disabled(!buttons.dryRun.enabled)
                 Divider()
-                Button("Delete…", role: .destructive) { confirmingDelete = true }
+                Button("Delete…", role: .destructive) { pendingDelete = automation }
             } label: {
                 Image(systemName: "ellipsis")
             }

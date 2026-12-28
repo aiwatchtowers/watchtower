@@ -118,7 +118,12 @@ func (r *rig) approveIn(wb int64, folder, slug, text string, saved bool) {
 	id, err := r.d.UpsertAutomationIndex(db.Automation{Slug: slug, Scope: "workbench", ProjectID: wb, Path: path,
 		Name: slug, TriggerKind: "manual", RecipeText: text, ContentHash: hash, ApprovalHash: hash})
 	require.NoError(r.t, err)
-	require.NoError(r.t, r.d.ConfirmAutomation(id, db.AutomationSeen{ApprovalHash: hash, ContentHash: hash, SavedHere: saved}, r.clock.Now()))
+	require.NoError(r.t, r.d.ConfirmAutomation(id, db.AutomationSeen{ApprovalHash: hash, ContentHash: hash, SavedHere: saved}, headBase(folder), r.clock.Now()))
+}
+
+// headBase is the base an approval made now has.
+func headBase(folder string) db.PushBase {
+	return automations.HeadPushBase(context.Background(), automations.ScopeWorkbench, recipeIn(folder, "digest"))
 }
 
 func (r *rig) save(slug, text string)    { r.t.Helper(); r.approve(slug, text, true) }
@@ -131,7 +136,7 @@ func (r *rig) queueDelete(slug string, keepFile bool) {
 	require.NoError(r.t, err)
 	for _, a := range all {
 		if a.Path == r.path(slug) {
-			require.NoError(r.t, r.d.DeleteIdleAutomation(a.ID, r.clock.Now()))
+			require.NoError(r.t, r.d.DeleteIdleAutomation(a.ID, headBase(r.work), r.clock.Now()))
 		}
 	}
 	if !keepFile {

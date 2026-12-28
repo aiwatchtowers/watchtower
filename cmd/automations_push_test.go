@@ -29,7 +29,7 @@ func queuedRecipe(t *testing.T, d *db.DB) string {
 	id, err := d.UpsertAutomationIndex(db.Automation{Slug: "digest", Scope: "workbench", ProjectID: wb, Path: path,
 		Name: "digest", TriggerKind: "manual", RecipeText: "text", ContentHash: "c", ApprovalHash: "h"})
 	require.NoError(t, err)
-	require.NoError(t, d.ConfirmAutomation(id, db.AutomationSeen{ApprovalHash: "h", ContentHash: "c", SavedHere: true}, time.Now()))
+	require.NoError(t, d.ConfirmAutomation(id, db.AutomationSeen{ApprovalHash: "h", ContentHash: "c", SavedHere: true}, db.NoPushBase, time.Now()))
 	return path
 }
 

@@ -988,6 +988,23 @@ final class FolderAutomationsViewModelTests: XCTestCase {
         XCTAssertEqual(runner.invocations.count, before + 1, "once, not on each poll")
     }
 
+    /// The center had read its rows before the screen was opened.
+    func testAPushThatEndsAfterTheLoadIsReadToo() async throws {
+        let runner = AutomationsRunner(Self.docs(untracked: true))
+        let model = FolderAutomationsViewModel(cli: WorkbenchCLI(runner: runner))
+        let pushes = FakePushes()
+        try pushes.rows(folderID: 2, states: ["pending"])
+        model.pushes = pushes
+        await model.load(workbenchID: 7, folders: Self.bench)
+        XCTAssertEqual(model.row(folderID: 2)?.warnings, [])
+
+        runner.answer(Self.docs(untracked: false))
+        try pushes.rows(folderID: 2, states: ["pushed"])
+        await model.pushesChanged().value
+        XCTAssertEqual(model.row(folderID: 2)?.warnings, [])
+        XCTAssertEqual(try model.rows[2]?.get().tracked, [Self.r0])
+    }
+
     func testARecipeStillUntrackedAfterItsPushWarns() async throws {
         let runner = AutomationsRunner(Self.docs(untracked: true))
         let (model, pushes) = try await queuedDocs(runner)

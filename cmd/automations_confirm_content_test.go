@@ -13,6 +13,7 @@ import (
 	"watchtower/internal/automations"
 	"watchtower/internal/db"
 	"watchtower/internal/ownerconfirm"
+	"watchtower/internal/workbenchgit"
 )
 
 func TestAutomationsConfirm_ContentHashFlag(t *testing.T) {
@@ -132,6 +133,40 @@ func TestAutomationsDelete_RefusesAFileTheIndexHasNotSeen(t *testing.T) {
 	assert.Equal(t, newer, p.RecipeText)
 }
 
+// A pull and a rescan while the delete dialog is open: the colleague's text is
+// not deleted here and then on main.
+func TestAutomationsDelete_ContentHashFlag(t *testing.T) {
+	c := newAutoCLI(t)
+	folder, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	wb, err := c.d.CreateWorkbench("beta", folder)
+	require.NoError(t, err)
+	src := writeRecipe(t, t.TempDir(), "draft", autoCLIRecipeText(`return 1`))
+	target := filepath.Join(automations.WorkbenchDir(folder), "wb.md")
+	id := int64(runAutomationsJSON(t, "save", "--file", src, "--path", target)["automation_id"].(float64))
+	shown, err := c.d.GetAutomation(id)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(target, []byte(autoCLIRecipeText(`return 2`)), 0o644))
+	out, err := runAutomations(t, "rescan", "--workbench", idArg(wb))
+	require.NoError(t, err, out)
+
+	for _, hash := range []string{shown.ContentHash, ""} {
+		_, err = runAutomations(t, "delete", idArg(id), "--content-hash", hash)
+		require.ErrorIs(t, err, db.ErrHashMismatch)
+		assert.Contains(t, err.Error(), "the recipe changed since you reviewed it")
+	}
+	assert.FileExists(t, target)
+	pushes, err := c.d.ListAutomationPushes()
+	require.NoError(t, err)
+	assert.Empty(t, pushes)
+
+	now, err := c.d.GetAutomation(id)
+	require.NoError(t, err)
+	out, err = runAutomations(t, "delete", idArg(id), "--content-hash", now.ContentHash)
+	require.NoError(t, err, out)
+	assert.NoFileExists(t, target)
+}
+
 // A personal deletion is never queued for main, so there is no text to lose
 // track of: an edit the index has not read, or a file that cannot be read,
 // does not stop it.
@@ -216,4 +251,46 @@ func TestAutomationsCLI_QueuesWorkbenchRecipePush(t *testing.T) {
 	out, err = runAutomations(t, "delete", idArg(a.ID))
 	require.NoError(t, err, out)
 	assert.Equal(t, db.PushOpDelete, push(a.Path).Op)
+}
+
+// Each approval of a workbench recipe carries the commit its folder's HEAD
+// named (spec 2026-12-27 D17).
+func TestAutomationsCLI_ApprovalsCarryTheFoldersHead(t *testing.T) {
+	c := newAutoCLI(t)
+	folder, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	_, err = c.d.CreateWorkbench("beta", folder)
+	require.NoError(t, err)
+	gitIn(t, folder, "init", "-q", "-b", "main")
+	head := func() string {
+		t.Helper()
+		gitIn(t, folder, "-c", "user.name=Acme", "-c", "user.email=acme@example.com", "commit", "-q", "--allow-empty", "-m", "work")
+		commit, err := workbenchgit.HeadCommit(context.Background(), workbenchgit.Options{Folder: folder})
+		require.NoError(t, err)
+		return commit
+	}
+	target := filepath.Join(automations.WorkbenchDir(folder), "wb.md")
+	args := []string{"save", "--file", writeRecipe(t, t.TempDir(), "draft", autoCLIRecipeText(`return 1`)), "--path", target}
+	saved := runAutomationsJSON(t, args...)
+	id, hash := idArg(int64(saved["automation_id"].(float64))), saved["approval_hash"].(string)
+
+	want := head()
+	runAutomationsJSON(t, append(args, "--confirm-hash", hash)...)
+	assert.Equal(t, want, string(pushRow(t, c.d, target).BaseCommit), "save")
+	want = head()
+	_, err = runAutomations(t, "confirm", id, "--hash", hash)
+	require.NoError(t, err)
+	assert.Equal(t, want, string(pushRow(t, c.d, target).BaseCommit), "confirm")
+
+	// A pull brought another text, and the owner still sees the old one.
+	require.NoError(t, os.WriteFile(target, []byte(autoCLIRecipeText(`return 2`)), 0o644))
+	_, err = runAutomations(t, "confirm", id, "--hash", hash)
+	require.NoError(t, err)
+	assert.Empty(t, pushRow(t, c.d, target).BaseCommit, "confirm of a text the folder no longer holds")
+	require.NoError(t, os.WriteFile(target, []byte(autoCLIRecipeText(`return 1`)), 0o644))
+
+	want = head()
+	_, err = runAutomations(t, "delete", id)
+	require.NoError(t, err)
+	assert.Equal(t, want, string(pushRow(t, c.d, target).BaseCommit), "delete")
 }

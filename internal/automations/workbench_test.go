@@ -84,7 +84,7 @@ func TestRescan_WorkbenchRecipeNeedsConfirmation(t *testing.T) {
 	}
 	confirmEnable := func(a db.Automation) {
 		t.Helper()
-		if err := d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, exStart); err != nil {
+		if err := d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, db.NoPushBase, exStart); err != nil {
 			t.Fatal(err)
 		}
 		if err := d.SetAutomationEnabled(a.ID, true, exStart); err != nil {
@@ -407,7 +407,7 @@ func TestWorkbenchDelete_MidRunExecutorDropsRun(t *testing.T) {
 	writeWorkbenchRecipe(t, folder, "release", exRecipeText(`llm("x"); return 1`, ""))
 	rescanWorkbench(t, f.ix, wb, folder)
 	a := workbenchRow(t, f.d, wb, "release")
-	if err := f.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, exStart); err != nil {
+	if err := f.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, db.NoPushBase, exStart); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.d.SetAutomationEnabled(a.ID, true, exStart); err != nil {

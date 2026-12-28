@@ -284,6 +284,7 @@ func executeSave(ctx context.Context, d Deps, raw json.RawMessage) (*SaveResult,
 	if path != p.Path {
 		return nil, errors.New(msgRecipePathChanged)
 	}
+	base := automations.HeadPushBase(ctx, scope.Kind, path)
 	// Not atomic with the write below: a hand edit landing in between is
 	// overwritten — the same accepted window as `save --expect-content-hash`.
 	_, hash, _, err := recipeFileNow(path)
@@ -304,7 +305,7 @@ func executeSave(ctx context.Context, d Deps, raw json.RawMessage) (*SaveResult,
 	// A confirm that changes the hash restarts a schedule from now: no
 	// catch-up for the unconfirmed window (db.ConfirmAutomation).
 	seen := db.AutomationSeen{ApprovalHash: p.ApprovalHash, ContentHash: automations.ContentHash([]byte(p.RecipeText)), SavedHere: true}
-	if err := d.DB.ConfirmAutomation(a.ID, seen, clock.Now()); err != nil {
+	if err := d.DB.ConfirmAutomation(a.ID, seen, base, clock.Now()); err != nil {
 		return nil, fmt.Errorf("saved %s but not confirmed: %w", a.Path, err)
 	}
 	return &SaveResult{AutomationID: a.ID, Path: a.Path, ApprovalHash: p.ApprovalHash, Confirmed: true}, nil
