@@ -192,6 +192,57 @@ func TestWithCallTimeout_ParentDeadlineIsNotReportedAsTheCap(t *testing.T) {
 
 // TestCallTimeout_ReportsTheBound: the wiring tests that pin an unattended AI
 // path as bounded (H8) need boundedness to be observable from outside.
+// The cap covers the wait for a free worker too, but such a call never ran.
+func TestHitCallCap_OnlyForAPromptThatWasSent(t *testing.T) {
+	for _, sent := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			asked := 0
+			ctx := WithSendCheck(context.Background(), func() error { asked++; return nil })
+			gen := genFunc(func(ctx context.Context) error {
+				if sent {
+					require.NoError(t, CheckSend(ctx))
+				}
+				<-ctx.Done()
+				return ctx.Err()
+			})
+			// Two caps, as around the daemon's pool: the outer one ends the call.
+			_, _, _, err := WithCallTimeout(WithCallTimeout(gen, time.Minute), time.Minute).Generate(ctx, "", "", "")
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			require.ErrorIs(t, err, ErrAICall)
+			assert.Equal(t, sent, HitCallCap(err))
+			assert.Equal(t, sent, asked == 1, "the caller's own check is still asked")
+		})
+	}
+}
+
+// A cap around a call that tries one provider after the other, each under a
+// mark of its own: a prompt the first one got says nothing about the second.
+func TestCapMark_BelongsToTheAttempt(t *testing.T) {
+	for _, sent := range []bool{true, false} {
+		guard, markGuard := WithCapMark(context.Background())
+		route, markRoute := WithCapMark(guard)
+
+		first, _ := WithCapMark(route)
+		require.NoError(t, CheckSend(first))
+		require.True(t, HitCallCap(markGuard(context.DeadlineExceeded)))
+		require.True(t, HitCallCap(markRoute(context.DeadlineExceeded)))
+
+		second, markSecond := WithCapMark(route)
+		if sent {
+			require.NoError(t, CheckSend(second))
+		}
+		for name, mark := range map[string]func(error) error{"guard": markGuard, "route": markRoute, "second": markSecond} {
+			assert.Equal(t, sent, HitCallCap(mark(context.DeadlineExceeded)), "%s, second sent=%v", name, sent)
+		}
+	}
+}
+
+type genFunc func(ctx context.Context) error
+
+func (f genFunc) Generate(ctx context.Context, _, _, _ string) (string, *Usage, string, error) {
+	return "", nil, "", f(ctx)
+}
+
 func TestCallTimeout_ReportsTheBound(t *testing.T) {
 	d, ok := CallTimeout(WithCallTimeout(&fastGenerator{}, 3*time.Minute))
 	assert.True(t, ok)

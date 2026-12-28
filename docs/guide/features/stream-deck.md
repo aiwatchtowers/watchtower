@@ -56,7 +56,7 @@ text: Install the plugin, turn it on in **Settings → General**; answer, approv
 area: development
 level: power
 kind: feature
-since: next
+since: 0.36.0
 -->
 
 1. Open **Settings → General**. The **Stream Deck** section appears once the plugin is installed.
@@ -80,6 +80,15 @@ since: next
 The first press that needs the Keychain key after the Stream Deck software starts shows **Allow on Mac** and sends nothing. In the macOS dialog, from `security` and naming `com.watchtower.deck`, press **Allow**, then press the key again. **Always Allow** lets any program read the key, so Watchtower makes a new one: the next press that sends shows **Not sent**, the one after it asks again.
 
 ### Allow or deny an agent's request
+<!-- learn
+id: stream-deck-allow-deny
+title: Allow agents' requests from Stream Deck
+text: Press the blinking agent on the deck, read the request, then press **Allow** or **Deny**.
+area: development
+level: power
+kind: feature
+since: 0.36.0
+-->
 
 1. Press the blinking agent. You see the tool's name, the session's title and the request.
 2. Read all of it. A blue mark on the left starts a new line of the request; an amber mark on the right means the word is cut and goes on.

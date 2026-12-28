@@ -21,6 +21,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/historybackfill"
+	"watchtower/internal/localonly"
 	"watchtower/internal/sync"
 )
 
@@ -134,6 +135,10 @@ func (r *Run) Range(ctx context.Context, floor, upper time.Time) error {
 			}
 			if errors.Is(err, ErrPurgeRunning) || errors.Is(err, ErrPurgedDuringRun) {
 				return err
+			}
+			if localonly.AsWait(err) != nil {
+				// The owner is shown the reason alone, so say the rest here.
+				fmt.Fprintf(r.Out, "%s: the messages are saved, their digests wait; resume with --to %s\n", days, last)
 			}
 			return fmt.Errorf("%s: %w; resume with --to %s", days, err, last)
 		}

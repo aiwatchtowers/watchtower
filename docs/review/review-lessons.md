@@ -4029,6 +4029,18 @@ Entry format:
 - rule-gap (candidate, dim 6): *a confirmation carries what it confirmed (the row's kind and link), not only an id matched again at press time.*
 - outcome: TBD
 
+## 2026-12-25 — feature/local-only-raw-data (first version at c00babb1dd: On This Mac Only, i.e. the guard before every AI call, local running with waits and attempt limits, filtered tools and commands, the settings section, LOCAL-01/02; 588 files; panel: prosecutor in three parts (F 8, B 6, C 9) + codex (5) + silent-failure-hunter (8) + code-reviewer (3) + pr-test-analyzer (12); judge verified by reading, no runs; no query plan measured) — verdict: changes-needed
+
+- contested: F1 (a queued call or the reserve provider sends after a tick). Kept as major although the spec lets a running call finish: a queued call has not started, and the reserve is not the model it started with. The guard's own comment claimed a second check that nothing supplied. [6]
+- contested: C1 and F2 (a settings file Go and Swift judge differently). Cut to minor: the owner's own ticks hold on both sides, or the status line says that nothing is protected. [6]
+- false-positive: F6 (a tick between a turn's start and its send) is an exception the contract names. T11 compared two paths that one initializer sets equal. [6/7]
+- miss: the leaks through stored text came from codex alone (recipe state between runs, a scan prompt kept on a track), and no lane asked the same of the other write tools a script has (create_idea, create_track). [9]
+- miss: two fixes already under way still changed behaviour with the switch off, the very thing the findings were about; one had a test asserting it with nothing ticked. [8]
+- weak-dimension: 7. The end-to-end proof wired its own copy of the daemon, and a prompt that was empty or a recipe that failed early passed as "no leak".
+- rule-gap (candidate, dim 9): *a taint rule ("this run has read X") is checked at every place the text can be stored and read back later, not only at the calls of the same run.*
+- rule-gap (candidate, dim 7): *an end-to-end proof builds the system through the production constructor; a hand-made copy of the wiring proves the copy.*
+- rule-gap (candidate, dim 8): *for a feature behind a switch, every change that also acts with the switch off is listed in the spec, and a fix is checked against that list too.*
+
 ## 2026-12-25 — wt/session-5-10 (deba0d1f1c: Watchman's OK shows from the press and is pressed once, in the session view and the journal; Mark done is off while saving; panel: prosecutor (5) + codex (none) + silent-failure-hunter + pr-test-analyzer + code-reviewer; judge verified by reading, no runs) — verdict: changes-needed
 
 - contested: the journal's `ok()` keeps its optimistic mark when the write returns false (judged elsewhere); rated from low to major, and 8/10 as a coverage gap. Held as major, not blocker: a good reread shows the real feedback, so the false "You marked this OK" lasts only while the reread fails. But main left the buttons there, the branch's own doc sentence promises "refused … with its line", and the session twin does it right. [6/9]
@@ -4037,6 +4049,18 @@ Entry format:
 - weak-dimension: 7. The journal's test named "shows before the reread" checks only after `ok()` returned, and two new tests hang or recurse, not fail, when the guard they pin is removed.
 - rule-gap (candidate, dim 9, Swift): *an optimistic mark set on press is taken back on every outcome that did not store it: a throw and a `false` ("wrote nothing") alike. A helper whose `landed` is true for a write that changed no row is the tell.*
 - rule-gap (candidate, dim 7): *a test of an in-flight guard blocks only the first call, so a broken guard fails an assertion and does not hang or recurse.*
+- outcome: TBD
+
+## 2026-12-25 — feature/local-llm-setup (On This Mac Only v2: local model setup, sending ticked data to Claude or Codex after a 30-minute outage; panel: prosecutor (4) + codex (0) + silent-failure-hunter (9) + pr-test-analyzer (7) + code-reviewer (8); judge verified by reading, no runs) — verdict: changes-needed
+
+- contested: silent 2 (the status line says "has been going to Claude or Codex" while quota, a pause or a lost login holds everything). Upheld as major although the spec prescribes the words: the fix is a sentence that is true in every case, not a detector of reasons. [6]
+- contested: silent 7 ("Saved" with the old 30-minute count still alive). Kept as minor. The obvious fix (clear first, refuse on error) would have blocked the choice on a database without the new table; a missing table has to count as "nothing to clear". [6/9]
+- false-positive: silent 9 (the count line vanishes when the list can't be read) is the spec's own rule. tests 7 (two downloads at the same moment) is covered by `TestPull_WaitsForTheStateOfTheOther`. [6/7]
+- miss: codex returned 0 findings and missed F1 and F2. F2 (a model name in another case counts as missing) was rated minor by the lane that found it; a try on a live server showed that the model runs, and that longer names (`library/…`) have the same hole. [6/8]
+- weak-dimension: 6 for contract documents. The briefs named `docs/inventory/` as waiting for the owner, so no lane checked the contract's wording against the plan.
+- rule-gap (candidate, dim 6): *when a spec amends an inventory contract, the review checks that `docs/inventory/` is in the diff and that its wording matches the approved text; a feature note that links to the contract is no substitute.*
+- rule-gap (candidate, dim 7): *a function that says "this may happen" (allowed, sending, will retry) has one test through the component that does it; three tests of the promise alone held F1 in place.*
+- rule-gap (candidate, dim 6): *a status line that claims an ongoing action is derived from the last time it happened, or worded as a permission.*
 - outcome: TBD
 
 ## 2026-12-27 — wt/session-10-7 (#3700, d81f7868de: computer-use dialogs that Claude Code draws itself show as Needs approval; PreToolUse opens a `permission_requests` row with `terminal_call_id`, `approval` follows after 3 s, lines are held, only the terminal answers; 49 files +1695/−105; panel: prosecutor + codex + a general reviewer for the pr-review-toolkit trio + style-guardian; judge verified by reading, no runs) — verdict: changes-needed

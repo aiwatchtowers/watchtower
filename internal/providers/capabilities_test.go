@@ -22,7 +22,7 @@ func TestCapabilities_TableMatchesSpec(t *testing.T) {
 			Images: true, WebSearch: true, ReadFolder: "shell_sandbox", TurnCap: "counted", Interrupt: "kill_turn",
 			ReservePeer: "claude", Quota: true, Connect: "words"},
 		"ollama": {Tools: "watchtower+quick_connections", ToolEvents: true, TextStream: "token", Usage: "totals",
-			ReadFolder: "none", TurnCap: "native", Interrupt: "kill_turn", Connect: "none"},
+			ReadFolder: "none", TurnCap: "native", Interrupt: "kill_turn", Connect: "none", LocalServer: true},
 		"opencode": {Tools: "watchtower", ToolEvents: true, TextStream: "token", Usage: "split",
 			CostReported: true, Images: true, ReadFolder: "folder_tools", TurnCap: "counted", Interrupt: "in_turn",
 			WarmSession: true, Connect: "none"},
@@ -63,6 +63,20 @@ func TestCapabilities_OneProviderSet(t *testing.T) {
 	assert.True(t, PairsFor(nil, "", "codex"), `"" pairs as the default provider`)
 }
 
+// LOCAL-01 names Claude and Codex as the only ones that may get ticked data.
+// A new provider that would pass here goes to the owner first.
+func TestTakesTicked(t *testing.T) {
+	var takes []string
+	for _, p := range All() {
+		if TakesTicked(p.ID) {
+			takes = append(takes, p.ID)
+		}
+	}
+	assert.ElementsMatch(t, []string{"claude", "codex"}, takes)
+	assert.True(t, TakesTicked(""), `"" is the default provider`)
+	assert.False(t, TakesTicked("gemini"))
+}
+
 // The JSON keys the Desktop decodes (ProviderCapabilities.swift).
 func TestCapabilities_JSONKeysPinned(t *testing.T) {
 	c, _ := CapsFor("claude")
@@ -92,6 +106,14 @@ func TestCaps_ChatGateOnlyClaude(t *testing.T) {
 	}
 	assert.Len(t, All(), len(want), "a new provider names its chat gate here")
 	assert.False(t, CapsOf("gemini").ChatGate, "an unknown id has no gate")
+}
+
+// The Desktop reads a local server from the registry row's kind
+// (AIModelCatalog.isLocalServer), Go from the capability: they agree.
+func TestCaps_LocalServerIsWhatTheDesktopReadsFromKind(t *testing.T) {
+	for _, p := range All() {
+		assert.Equal(t, p.Kind == "http", p.Caps.LocalServer, p.ID)
+	}
 }
 
 // How each provider's agent can guide a connection (agent connect, #2133):

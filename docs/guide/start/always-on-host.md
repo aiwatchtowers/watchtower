@@ -20,6 +20,13 @@ The Pi gets a copy of your workspace: the last 30 days of synced messages and ev
 
 The Pi's database is encrypted, but its key is a file, `dbkey.dev`, in the same folder, so whoever can read the Pi's disk can open it. Keep the Pi somewhere you trust, or encrypt its disk. To back up, [stop every writer](../troubleshooting/database-cannot-be-unlocked.md#stop-every-writer) and copy the whole workspace folder: it holds `dbkey.dev`, `dbkey.json` and the database's `-wal` file.
 
+[On This Mac Only](../concepts/ai-providers-and-cost.md#keep-slack-mail-or-meetings-on-this-mac) holds on the Pi too: it does not send the text of a ticked source to Claude or Codex either. Raw Slack messages and mail are still copied to the Pi; transcripts never are. If you want them on the Mac alone, [remove the Pi](#remove-it).
+
+- **Update the Pi first.** [Update it](#update-it) before you turn the switch on: an older Watchtower ignores it.
+- **Who does the work.** With Ollama and the model you chose on the Mac, the Pi does it itself. Without them the work waits until your Mac takes over, also if you chose **Send to Claude or Codex** on the Mac: the Pi never sends that text.
+- **Change it on your Mac.** On the Pi, `watchtower ai local set` changes only the model server and whether the model runs on battery.
+- **A late change.** One you make while the Mac is offline, or just before it sleeps, reaches the Pi when the Mac is back. Until then the Pi works by the old setting.
+
 ## Using it
 <!-- learn: none -->
 

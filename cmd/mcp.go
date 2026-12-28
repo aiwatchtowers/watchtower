@@ -693,11 +693,15 @@ func mcpAutomationOptions(cfg *config.Config, database *db.DB) ([]internalmcp.Se
 	}
 	dryRun := run.Trigger == db.TriggerDryRun
 	reg := buildToolRegistry(cfg, database)
+	binding := tools.Binding{
+		Surface: tools.AutomationSurface, ContextType: tools.AutomationContextType, ContextID: strconv.FormatInt(runID, 10),
+		AutomationRunID: runID, WorkbenchID: a.ProjectID, AutomationAgent: true,
+	}
+	if ready := mcpFlagAutomationReadyFile; ready != "" {
+		binding.OnRawRead = func(sources []string) error { return noteAgentRawRead(ready, sources) }
+	}
 	return []internalmcp.ServerOption{
-		internalmcp.WithRegistry(reg, tools.Binding{
-			Surface: tools.AutomationSurface, ContextType: tools.AutomationContextType, ContextID: strconv.FormatInt(runID, 10),
-			AutomationRunID: runID, WorkbenchID: a.ProjectID, AutomationAgent: true,
-		}),
+		internalmcp.WithRegistry(reg, binding),
 		// Computed per tool at mount time: the memory and skill tools join the
 		// registry inside NewServer, after these options are built.
 		internalmcp.WithToolFilter(func(t *tools.Tool) bool {
@@ -849,6 +853,8 @@ func runMCP(cmd *cobra.Command, args []string) error {
 		// One read budget per agent session (READ-01): chat and automation
 		// bindings key on their conversation or run, everything else here.
 		internalmcp.WithReadSession(mcpProcessSessionKey(os.Getenv, os.Getpid())),
+		internalmcp.WithHiddenSources(hiddenSourcesFor(cfg)),
+		internalmcp.WithRecipeSources(recipeSourcesFor(cfg, database)),
 		internalmcp.WithReadyFile(mcpFlagReadyFile),
 	}
 	modeOpts, err := mcpModeOptions(cfg, database, turn, turnFunc)

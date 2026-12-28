@@ -35,7 +35,8 @@ final class ConfigService {
     @ObservationIgnored private var editedModelTiers: Set<String> = []
     var aiModelLight: String? { didSet { editedModelTiers.insert("light") } }
     var aiModelStrong: String? { didSet { editedModelTiers.insert("strong") } }
-    var aiOllamaURL: String?
+    /// `ai.ollama_url` as saved. Read only: `watchtower ai local set` writes it.
+    private(set) var aiOllamaURL: String?
     var aiWorkers: Int?
     var briefingHour: Int = 8
     var aiProvider: String?
@@ -118,6 +119,9 @@ final class ConfigService {
     /// agent Settings → System → AI → Background AI names. An unreadable file keeps
     /// the last one.
     private(set) var savedAIProvider: String?
+    /// How many times this instance has saved the file: what a CLI read out of
+    /// it before is old then.
+    private(set) var saveCount = 0
     let routingApplication: ProviderRoutingApplication
 
     private let configPath: String
@@ -310,6 +314,13 @@ final class ConfigService {
     /// stay; `parseError` is left to `reload()`.
     func reloadBackgroundRuns() {
         adoptBackgroundRuns(Self.readConfig(atPath: configPath))
+    }
+
+    /// Re-reads only `ai.ollama_url`, after the On This Mac Only section
+    /// changed it. Unsaved Settings edits stay.
+    func reloadLocalServer() {
+        guard case let .mapping(yaml, _) = Self.readConfig(atPath: configPath) else { return }
+        aiOllamaURL = (try? Self.aiSection(yaml))?["ollama_url"] as? String
     }
 
     private func adoptBackgroundRuns(_ read: ConfigRead) {
@@ -755,7 +766,6 @@ final class ConfigService {
         if aiProviderEdited {
             if let val = aiProvider, !val.isEmpty { ai["provider"] = val } else { ai.removeValue(forKey: "provider") }
         }
-        if let val = aiOllamaURL, !val.isEmpty { ai["ollama_url"] = val } else { ai.removeValue(forKey: "ollama_url") }
         if !ai.isEmpty { yaml[aiKey] = ai } else { yaml.removeValue(forKey: aiKey) }
     }
 
@@ -943,19 +953,37 @@ final class ConfigService {
         return out
     }
 
+    /// `yaml` without On This Mac Only (`ai.local_only`), in every spelling
+    /// and key case Go looks for: a snapshot's `enabled: false` would turn off
+    /// protection that was turned on since. While the file does not say it,
+    /// the daemon goes on holding what it held.
+    static func withoutLocalOnly(_ yaml: [String: Any]) -> [String: Any] {
+        func drop(_ section: String, from map: [String: Any]) -> [String: Any] {
+            map.filter { key, _ in
+                let key = key.lowercased()
+                return key != section && !key.hasPrefix(section + ".")
+            }
+        }
+        var out = drop("ai.local_only", from: yaml)
+        for (key, value) in out where key.lowercased() == "ai" {
+            if let ai = value as? [String: Any] { out[key] = drop("local_only", from: ai) }
+        }
+        return out
+    }
+
     /// Re-reads the file inside the config write lock (`ConfigFileLock`),
     /// lets `change` edit it and writes the whole file through
     /// `ConfigFileWriter` (owner-only: it holds tokens). Returns what was
     /// written. Reading inside the lock, not the `rawYAML` snapshot of the
     /// last reload(), keeps the sections another process wrote meanwhile
     /// (`watchtower jira login`, `ai background allow`, …); `rawYAML` is the
-    /// fallback only when the file is gone, without `ai.background_runs`. A file that exists but cannot be
-    /// read or parsed throws `ConfigUnreadableError` and is not written: a
+    /// fallback only when the file is gone, without `ai.background_runs` and
+    /// `ai.local_only`. A file that exists but cannot be read or parsed throws `ConfigUnreadableError` and is not written: a
     /// snapshot would drop the keys only the file holds.
     private func writeLocked(_ change: (inout [String: Any]) throws -> Void) throws -> [String: Any] {
         var written: [String: Any] = [:]
         try fileAccess.withLock(configPath) { token in
-            var yaml = try lockedYAMLOnDisk() ?? Self.withoutBackgroundRuns(rawYAML)
+            var yaml = try lockedYAMLOnDisk() ?? Self.withoutLocalOnly(Self.withoutBackgroundRuns(rawYAML))
             try change(&yaml)
             // A `!!binary` Go does not read as text is refused, naming its
             // key (#2850): `load` turned every other one into its text, and
@@ -977,6 +1005,7 @@ final class ConfigService {
         let yaml = try writeLocked { yaml in
             purgeChanged = try applySettings(to: &yaml)
         }
+        saveCount += 1
         // An unedited default agent shows what the file holds now (another
         // writer's value since the load included).
         if keepDefaultAgent { workbenchDefaultAgent = Self.agent(fromYAML: yaml) }
@@ -1099,7 +1128,7 @@ final class ConfigService {
     /// Bookkeeping, not settings: left out of the edit check.
     private static let nonEditableFields: Set<String> = [
         "configPath", "fileAccess", "routingApplication", "_rawYAML", "_parseError", "_lastSaveChangedPurge",
-        "_backgroundRuns", "_backgroundRunsUnreadable", "_savedAIProvider",
+        "_backgroundRuns", "_backgroundRunsUnreadable", "_savedAIProvider", "_saveCount", "_aiOllamaURL",
         "_diskCalendarEnabled", "_diskGmailEnabled", "_diskPurgeRevokedData", "loadedFields", "loadedAgentPaths", "_agentPathErrors",
         "_providerBuckets", "_editedProviderBuckets", "editedModelTiers",
         "_providerConnection", "_providerHealth", "providerConnection", "providerHealth", "loadedFallbackEnabled", "loadedFallbackProvider",

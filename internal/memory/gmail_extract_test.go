@@ -2,11 +2,14 @@ package memory
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -97,6 +100,46 @@ func TestGmailExtract_ThreadBecomesOneEpisode(t *testing.T) {
 	slackWM, err := d.MemoryWatermark()
 	require.NoError(t, err)
 	assert.Zero(t, slackWM)
+}
+
+// TestGmailExtract_LogsNoWordsOfTheMail: whether the batch failed or was written
+// with a hint unresolved, the log and the vault history hold ids and counts,
+// never a subject or the words the model took from the mail.
+func TestGmailExtract_LogsNoWordsOfTheMail(t *testing.T) {
+	iso, unix := gmailMsgTime(0)
+	reply := strings.Replace(emailEpisodeJSON("Budget cut", [2]string{"mail:m1", fmt.Sprint(unix)}),
+		`"entity_hints": []`, `"entity_hints": ["zzhint"]`, 1)
+	for name, tc := range map[string]struct {
+		reply  string
+		err    error
+		logged []string
+	}{
+		"failed":  {err: errors.New("boom"), logged: []string{"1 thread(s) of account 1: generate: boom"}},
+		"written": {reply: reply, logged: []string{"1 entity hint(s) unresolved"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v, d := newTestVault(t), newTestDB(t)
+			seedWorkspaceRow(t, d)
+			seedGmailMessage(t, d, "m1", "thr-1", "a@example.com", "Ann", "zzsubject", "zzbody", iso)
+			var log strings.Builder
+			gen := &fakeGen{reply: func(string) (string, error) { return tc.reply, tc.err }}
+			p := NewPipeline(d, v, gen, gmailPipelineConfig(), func(format string, args ...any) { fmt.Fprintf(&log, format+"\n", args...) })
+
+			_, err := p.Run(context.Background())
+			require.NoError(t, err)
+			for _, line := range tc.logged {
+				assert.Contains(t, log.String(), line)
+			}
+			assert.NotContains(t, log.String(), "zz")
+
+			commits, err := v.repo.Log(&git.LogOptions{})
+			require.NoError(t, err)
+			require.NoError(t, commits.ForEach(func(c *object.Commit) error {
+				assert.NotContains(t, c.Message, "zz")
+				return nil
+			}))
+		})
+	}
 }
 
 // TestGmailExtract_ExtraEpisodeForOneThreadKeepsTheOthers: a reply with two

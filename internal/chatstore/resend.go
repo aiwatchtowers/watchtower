@@ -27,6 +27,6 @@ func (s *Store) Resend(ctx context.Context, st Started) (Started, error) {
 	if err != nil {
 		return st, err
 	}
-	st.SendText, st.Attachments, st.Replay = composeTurnText(text, ""), atts, true
+	st.SendText, st.LocalSendText, st.Attachments, st.Replay = composeTurnText(text, ""), "", atts, true
 	return st, nil
 }

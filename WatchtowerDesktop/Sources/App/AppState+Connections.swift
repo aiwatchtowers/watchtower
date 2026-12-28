@@ -6,7 +6,14 @@ import GRDB
 import WatchtowerCore
 
 extension AppState {
-    /// Opens the Connections tab: `service`'s detail, or the overview for nil.
+    /// A Slack/Google/Jira/email account-list reload: re-resolves the owner
+    /// (OWNER-02) and the connected sources the sidebar gates on.
+    func accountsChanged() async {
+        await refreshOwner()
+        await refreshConnectedSources()
+    }
+
+    /// Opens the Connections tab:`service`'s detail, or the overview for nil.
     /// `page` selects that page (and closes a Jira drill-in); without one the
     /// service keeps the page it had. A caller outside the main window
     /// (Settings) brings that window forward itself.

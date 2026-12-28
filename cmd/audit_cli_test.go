@@ -168,6 +168,12 @@ var cliNoContentCommands = map[string]bool{
 	"ai background pause":             true,
 	"ai background status":            true,
 	"ai connect-guard":                true, // A hook's allow/deny on one URL; reads only stdin.
+	"ai local models":                 true, // The built-in model list, Ollama's state and version, this Mac's memory and disk only.
+	"ai local pull":                   true, // A model download's progress and Ollama's message about it only.
+	"ai local sent":                   true, // Times, kinds of work, source names and providers only.
+	"ai local set":                    true, // Config, counts and the local model's state only.
+	"ai local status":                 true,
+	"ai local test":                   true,
 	"ai models":                       true,
 	"ai routing-status":               true, // Local provider health/revision metadata only.
 	"ai session":                      true,

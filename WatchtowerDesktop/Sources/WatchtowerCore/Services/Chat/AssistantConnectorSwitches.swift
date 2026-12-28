@@ -84,7 +84,7 @@ package struct AssistantConnectorSwitches: Equatable, Sendable {
         guard let section else { return defaults }
         var switches = defaults
         if let raw = section["connectors"], !(raw is NSNull) {
-            switches.connectors = try weakBool(raw, key: key)
+            switches.connectors = try weakBool(raw, key: "\(key).connectors")
         }
         switch section["disabled_connectors"] {
         case nil, is NSNull:
@@ -111,18 +111,18 @@ package struct AssistantConnectorSwitches: Equatable, Sendable {
     /// viper decodes weakly (`WeaklyTypedInput`): a number is true unless
     /// 0, "" is false, another string is read by Go's `strconv.ParseBool`;
     /// anything else fails Go's load.
-    private static func weakBool(_ value: Any, key: String) throws -> Bool {
+    static func weakBool(_ value: Any, key: String) throws -> Bool {
         switch value {
         case let bool as Bool: return bool
         case let int as Int: return int != 0
         case let double as Double: return double != 0
         case let text as String where ["1", "t", "T", "TRUE", "true", "True"].contains(text): return true
         case let text as String where ["", "0", "f", "F", "FALSE", "false", "False"].contains(text): return false
-        default: throw failure("\(key).connectors in config.yaml is not true or false")
+        default: throw failure("\(key) in config.yaml is not true or false")
         }
     }
 
-    private static func scalarText(_ value: Any) -> String? {
+    static func scalarText(_ value: Any) -> String? {
         switch value {
         case is String, is Int, is Double, is Bool: return String(describing: value)
         default: return nil

@@ -55,7 +55,7 @@ func PromoteConcepts(v *Vault, database *db.DB, minEpisodes, maxCreate int) (int
 			promotions = append(promotions, promotion{h.Hint, existingID})
 			continue
 		} else if !errors.Is(lerr, sql.ErrNoRows) {
-			return created, fmt.Errorf("memory: promote lookup %q: %w", alias, lerr)
+			return created, fmt.Errorf("memory: promote lookup: %w", lerr) // no alias: a model may take it from a message
 		}
 
 		n := Node{

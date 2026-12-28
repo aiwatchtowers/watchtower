@@ -485,7 +485,8 @@ func callerWatchmanArmed(database *db.DB) (bool, error) {
 // launch-args, the per-session launch's host, the worktree integration, the
 // default agent.
 func sessionStartDeps(cfg *config.Config, database *db.DB) sessionstart.Deps {
-	d := sessionstart.Deps{DB: database, DBPath: cfg.DBPath(), Shell: workbenchSessionShell}
+	d := sessionstart.Deps{DB: database, DBPath: cfg.DBPath(), Env: configScopeEnv(), ConfigPath: ownConfigPath(),
+		Shell: workbenchSessionShell}
 	if bin, err := workbenchExecutable(); err == nil {
 		d.CLIPath = bin
 	}

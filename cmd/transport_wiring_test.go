@@ -42,6 +42,7 @@ func TestTransportWiring_EveryRegistryIDHasConstructors(t *testing.T) {
 			// others run the runtime-B loop, which needs the tools.
 			assert.Equal(t, providers.RunsChild(p.ID), w.newAgentClient != nil, "a CLI child per agent() call")
 			assert.True(t, w.newAgentClient != nil || p.Caps.HasTools(), "agent() needs tools")
+			assert.Equal(t, p.Caps.LocalServer, w.onThisMac != nil, "a local server's transport checks where its model runs")
 		})
 	}
 }

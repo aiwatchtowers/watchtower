@@ -92,6 +92,7 @@ func NewListJiraIssues() *Tool {
 		InputSchema: mustSchema[listJiraIssuesArgs]("list_jira_issues"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawProcessed,
 		Execute: func(_ context.Context, d *db.DB, call Call) (any, error) {
 			var a listJiraIssuesArgs
 			if err := json.Unmarshal(call.Args, &a); err != nil {
@@ -251,6 +252,7 @@ func NewGetJiraIssue() *Tool {
 		InputSchema: mustSchema[getJiraIssueArgs]("get_jira_issue"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawProcessed,
 		Execute: func(_ context.Context, d *db.DB, call Call) (any, error) {
 			var a getJiraIssueArgs
 			if err := json.Unmarshal(call.Args, &a); err != nil {

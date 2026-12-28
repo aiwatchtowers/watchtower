@@ -13,8 +13,9 @@ import (
 // daemon calls it while the Knowledge switch is off, the only time nothing
 // drains the marks: phaseKnowledgeIndex then runs the guide alone, so the
 // marks the source tables' triggers (migrations 00139, 00156, 00164), the
-// Atlassian erase (db.EraseAtlassianPeople) and the always-on hub's journal
-// Apply (internal/aoh/journal kbMark, AOH-02) keep writing would otherwise
+// Atlassian erase (db.EraseAtlassianPeople), a merge of two ideas
+// (db.MergeIdeaTx) and the always-on hub's journal Apply
+// (internal/aoh/journal kbMark, AOH-02) keep writing would otherwise
 // pile up on a host that never indexes (an always-on hub with Knowledge
 // off, always-on hub spec §6.3, Task 16).
 //

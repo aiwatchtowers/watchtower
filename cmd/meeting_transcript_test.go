@@ -73,6 +73,7 @@ func resetTranscriptFlags(t *testing.T) {
 		transcriptListFlagEventID = ""
 		transcriptFollowupChapter = -1
 		transcriptSaveFlagPrivate = false
+		transcriptSaveFlagAuto = false
 		transcriptExportFlagFormat = ""
 		transcriptExportFlagOutput = ""
 	})
@@ -88,6 +89,7 @@ func resetTranscriptFlags(t *testing.T) {
 	transcriptListFlagEventID = ""
 	transcriptFollowupChapter = -1
 	transcriptSaveFlagPrivate = false
+	transcriptSaveFlagAuto = false
 	transcriptExportFlagFormat = ""
 	transcriptExportFlagOutput = ""
 }

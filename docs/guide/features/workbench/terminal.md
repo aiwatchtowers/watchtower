@@ -28,7 +28,7 @@ changed: It opens in the bench folder's root, no longer in an agent's worktree.
 area: development
 level: next
 kind: shortcut
-since: next
+since: 0.36.0
 action: nav:projects
 -->
 

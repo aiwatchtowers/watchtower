@@ -22,7 +22,7 @@ package enum MeetingRecapQueries {
     /// The recap row a recording's Recap tab renders: the durable
     /// `transcript_id` link first (it survives the event's deletion), then
     /// the event's row. Nil = the tab falls back to the transcript's own
-    /// `summary_json`. Go's `storeTranscriptRecap` (cmd/meeting_transcript.go)
+    /// `summary_json`. Go's `storeRecap` (internal/meeting/save_generations.go)
     /// writes to the same precedence — keep the two in step.
     package static func fetchForRecording(
         _ db: Database, transcriptID: Int64, eventID: String?

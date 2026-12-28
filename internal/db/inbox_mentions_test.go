@@ -1,7 +1,10 @@
 package db
 
 import (
+	"bytes"
 	"fmt"
+	"log"
+	"os"
 	"strings"
 	"testing"
 
@@ -150,6 +153,9 @@ func TestAppendInboxMentions_MalformedListReseeds(t *testing.T) {
 	id, err := d.CreateInboxItem(InboxItem{ChannelID: "1:C1", MessageTS: "100.0", SenderUserID: "1:U1",
 		TriggerType: "mention", Snippet: "own", Mentions: "not json"})
 	require.NoError(t, err)
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	grew, err := d.AppendInboxMentions(int(id), InboxItem{MessageTS: "200.0", Snippet: "new"}, []InboxMention{{TS: "200.0", Text: "new"}})
 	require.NoError(t, err)
 	assert.True(t, grew)
@@ -158,6 +164,9 @@ func TestAppendInboxMentions_MalformedListReseeds(t *testing.T) {
 	list := mustMentions(t, it.Mentions)
 	require.Len(t, list, 2)
 	assert.Equal(t, "own", list[0].Text)
+	// The value may hold message text, and agents can read the log.
+	assert.Contains(t, logged.String(), fmt.Sprintf("item %d has malformed mentions (8 bytes)", id))
+	assert.NotContains(t, logged.String(), "not json")
 }
 
 // A malformed list never fails a detector query: the dedupe clause reads it

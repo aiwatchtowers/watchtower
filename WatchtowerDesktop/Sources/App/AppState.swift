@@ -56,6 +56,9 @@ final class AppState {
     let managedPolicy: ManagedPolicyCenter
     @ObservationIgnored private(set) lazy var backgroundAIRefresher = makeBackgroundAIRefresher() // #1886, started with the policy
     var backgroundAIConsentSheet = BackgroundAIConsentSheet() // #1886, AppState+BackgroundAI
+    @ObservationIgnored lazy var localOnlySettings = makeLocalOnlySettings() // a write or a test outlives the Settings window; tests set their own
+    @ObservationIgnored private(set) lazy var localModelSetup = makeLocalModelSetup() // a download outlives the sheet and Settings
+    var localOnly = LocalOnlySettings.off // for what a screen draws, `reloadLocalOnly()`; a press reads the file itself
     var isDBAvailable: Bool { databaseManager != nil }
 
     /// Live per-feature readiness behind the tabs' empty states, here so a
@@ -92,8 +95,7 @@ final class AppState {
     /// The owner (`OwnerQueries.resolve`, OWNER-01); unknown → `NoOwnerEmptyState` (OWNER-02). Re-read on
     /// DB open, account reloads and Day Plan/Briefings/Inbox appear (the daemon fills Jira's cross-process).
     private(set) var owner: Owner = .unknown
-    /// With the owner unknown, the source still to report it (`OwnerQueries.pendingIdentitySource`).
-    private(set) var ownerPendingSource: String?
+    private(set) var ownerPendingSource: String? // owner unknown: the source still to report it (`pendingIdentitySource`)
 
     var settingsTab: SettingsTab = .general // the Settings window's selected tab: an in-app link opens Settings on it
     var settingsAnchor: SettingsAnchor? // a section the tab scrolls to once it shows (the tab clears it)
@@ -215,6 +217,8 @@ final class AppState {
 
     /// Same pattern for "generate chapters" runs (Recap tab).
     let transcriptChaptersCenter = TranscriptChaptersCenter()
+
+    let transcriptRecapCenter = TranscriptRecapCenter() // same pattern for "Retry recap" runs
 
     /// Same pattern for a recording's Private toggle and Export runs.
     let recordingActionsCenter = RecordingActionsCenter()
@@ -387,6 +391,7 @@ final class AppState {
     /// Claude plan limits (menu bar text, tray rows, Usage tab); nil until the database is open.
     private(set) var planUsageCenter: PlanUsageCenter?
     var accountPurgeCenter: AccountPurgeCenter? // the account purge ledger (board #601): red lines, Home banner, notices
+    @ObservationIgnored var localSentWatch: LocalSentWatch? // tells once per outage that ticked data goes to Claude or Codex
     let fileVault = FileVaultWatch() // `fdesetup status` at launch and on activation (#1769)
     var slackLiveStatusCenter: SlackLiveStatusCenter? // the Slack Live probe's verdicts (Connections → Slack)
     var slackConnectListener: SlackConnectListenerHost? // `slack connect serve` on 18551 (#1709); none under XCTest
@@ -824,7 +829,7 @@ final class AppState {
                     self?.stopHubCenterForQuit()
                     self?.automationsViewModel?.stop(); self?.automationSessionCenter?.stop()
                     self?.homeCenter.endReading(); self?.learnCenter.stop()
-                    self?.readinessCenter.stop(); NotificationRoutesStore.shared.stop()
+                    self?.readinessCenter.stop(); self?.localSentWatch?.stop(); NotificationRoutesStore.shared.stop()
                 }
             }
         }
@@ -1567,9 +1572,8 @@ final class AppState {
         initFeatureViewModels(manager: manager)
     }
 
-    /// Builds every feature ViewModel and starts their sync-tolerant polling,
-    /// once the DB is open and splash has decided to hand off to the main UI.
-    /// Pulled out of `initialize()` to keep that function under the lint limit.
+    /// Builds every feature ViewModel and starts their sync-tolerant polling, once the DB is open
+    /// and splash hands off to the main UI. Out of `initialize()` for the lint limit.
     private func initFeatureViewModels(manager: DatabaseManager) {
         startNotificationRoutes(dbPool: manager.dbPool) // before every center that posts
         initCalendar(dbPool: manager.dbPool)
@@ -1595,7 +1599,7 @@ final class AppState {
         initAccountPurges(dbPool: manager.dbPool, cliRunner: ProcessCLIRunner.makeDefault())
         initSlackLive(dbPool: manager.dbPool, cliRunner: ProcessCLIRunner.makeDefault())
         startDigestWatcher(dbPool: manager.dbPool)
-        startMeetingReminders(dbPool: manager.dbPool)
+        startMeetingReminders(dbPool: manager.dbPool); initLocalSentWatch(dbPool: manager.dbPool); readLocalModelSetup()
         startWarmEnginePolicy(dbPool: manager.dbPool)
         readinessCenter.start(pool: manager.dbPool)
         homeCenter.beginReading(pool: manager.dbPool)
@@ -2018,13 +2022,6 @@ final class AppState {
     @ObservationIgnored private(set) var connectedSourcesRefresh: Task<Void, Never>?
     /// The sidebar counts' build `completeOnboarding()` kicked off (tests cancel it).
     @ObservationIgnored private(set) var sidebarCountsSetup: Task<Void, Never>?
-
-    /// A Slack/Google/Jira/email account-list reload: re-resolves the owner
-    /// (OWNER-02) and the connected sources the sidebar gates on.
-    func accountsChanged() async {
-        await refreshOwner()
-        await refreshConnectedSources()
-    }
 
     /// Re-reads which sources are connected, so a tab whose source was just
     /// connected (or removed) in Settings shows (or hides) at once. A failed

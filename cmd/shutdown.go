@@ -9,6 +9,8 @@ import (
 	"syscall"
 
 	"github.com/spf13/cobra"
+
+	"watchtower/internal/localonly"
 )
 
 // notifyShutdownContext wraps signal.NotifyContext(parent, os.Interrupt,
@@ -62,7 +64,9 @@ func notifyShutdownContext(parent context.Context, logf func(string, ...any)) (c
 		stop()
 	}()
 
-	return ctx, cancel
+	// A local AI call outlives its caller's own deadline; the signal must
+	// still stop it.
+	return localonly.WithStop(ctx), cancel
 }
 
 // cancelAIChildOnSignal makes cmd's context cancel on SIGINT/SIGTERM and

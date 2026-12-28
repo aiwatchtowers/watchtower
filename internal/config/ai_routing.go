@@ -1,9 +1,12 @@
 package config
 
 import (
+	"bytes"
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/spf13/viper"
 
 	"watchtower/internal/providers/caps"
 )
@@ -53,7 +56,7 @@ func (a AIConfig) Validate() error {
 	// off) on a pair the list does not hold, and `config set` refuses
 	// unknown entries and a list that breaks the enabled pair.
 	if a.Fallback.customPeers() {
-		return nil
+		return a.LocalOnly.validate()
 	}
 	peers := DefaultFallbackPeers
 	if reserve != "" {
@@ -63,6 +66,38 @@ func (a AIConfig) Validate() error {
 	}
 	if a.Fallback.Enabled && (reserve == "" || !caps.PairsIn(peers, preferred, reserve)) {
 		return invalidValue("enabled fallback requires a %s pair", FallbackPairName(peers))
+	}
+	return a.LocalOnly.validate()
+}
+
+// AIRoutingInFile reads the provider and its reserve as a config.yaml's bytes
+// write them, where LoadBytes lets the environment override them. Only these
+// two fields are filled.
+func AIRoutingInFile(data []byte) (AIConfig, error) {
+	v := viper.New()
+	v.SetConfigType("yaml")
+	if err := v.ReadConfig(bytes.NewReader(data)); err != nil {
+		return AIConfig{}, fmt.Errorf("reading config: %w", err)
+	}
+	ai := AIConfig{Provider: v.GetString("ai.provider")}
+	if err := v.UnmarshalKey("ai.fallback", &ai.Fallback); err != nil {
+		return AIConfig{}, fmt.Errorf("unmarshaling ai.fallback: %w", err)
+	}
+	return ai, ai.Validate()
+}
+
+// validate refuses an unknown source even with the switch off: it would
+// protect nothing once the switch is on.
+func (c LocalOnlyConfig) validate() error {
+	for _, source := range c.Sources {
+		switch source {
+		case LocalOnlySlack, LocalOnlyEmail, LocalOnlyMeetings:
+		default:
+			return invalidValue("unknown ai.local_only source %q", source)
+		}
+	}
+	if c.Enabled && strings.TrimSpace(c.Model) == "" {
+		return invalidValue("enabled ai.local_only requires a model")
 	}
 	return nil
 }

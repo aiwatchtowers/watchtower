@@ -69,7 +69,8 @@ final class EmbeddedChatEngineTests: XCTestCase {
         let spec = spec ?? self.spec()
         let clock = self.clock
         let store = store ?? DatabaseEmbeddedChatStore(dbPool: pool, conversationID: spec.key.conversationID ?? 0)
-        return EmbeddedChatEngine(spec: spec, store: store, aiService: ai, gate: gate, draftMirror: mirror) { clock.now }
+        return EmbeddedChatEngine(spec: spec, store: store, aiService: ai, gate: gate, draftMirror: mirror,
+                                  localOnly: { .off }, clock: { clock.now })
     }
 
     private func rows(_ id: Int64? = nil) throws -> [ChatMessageRecord] {

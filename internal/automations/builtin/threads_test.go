@@ -3,6 +3,7 @@ package builtin
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"watchtower/internal/automations"
@@ -53,6 +54,13 @@ func TestTrackMyThreads_PrimitivePassesPromptAndTracks(t *testing.T) {
 	res, err = TrackMyThreadsPrimitives(p, ThreadsHooks{})["tracks.extract"](context.Background(), c)
 	if err == nil || res.Usage.InputTokens != 40 || len(p.opts) != 2 {
 		t.Errorf("failed run: %+v, %v", res, err)
+	}
+	// A refused run has none of its own: what the pipeline holds is the other
+	// run's, still in use.
+	p.err = fmt.Errorf("wrapped: %w", tracks.ErrStillRunning)
+	res, err = TrackMyThreadsPrimitives(p, ThreadsHooks{})["tracks.extract"](context.Background(), c)
+	if !errors.Is(err, tracks.ErrStillRunning) || res.Note != "" || res.Fields != nil || res.Usage != (automations.PrimitiveUsage{}) {
+		t.Errorf("refused run: %+v, %v", res, err)
 	}
 	if _, err := TrackMyThreadsPrimitives(nil, ThreadsHooks{})["tracks.extract"](context.Background(), c); !errors.Is(err, errNotWired) {
 		t.Errorf("unwired = %v", err)

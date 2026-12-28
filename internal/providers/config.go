@@ -77,6 +77,17 @@ func RoutingRevision(cfg *config.Config) string {
 	if preferred == "" {
 		preferred = config.DefaultAIProvider
 	}
+	// Left out at its defaults, so the revision stays the one computed before
+	// the setting existed and an upgrade alone reloads nothing.
+	// when_unavailable is left out in the same way while it waits.
+	var localOnly *config.LocalOnlyConfig
+	c := cfg.AI.LocalOnly
+	if !c.SendsWhenUnavailable() {
+		c.WhenUnavailable = ""
+	}
+	if c.Enabled || len(c.Sources) > 0 || c.Model != "" || c.OnBattery || c.WhenUnavailable != "" {
+		localOnly = &c
+	}
 	// FallbackPeers is set only for a list other than the default, so the
 	// revision of every config without ai.fallback.peers stays what it was.
 	var peers []string
@@ -89,9 +100,10 @@ func RoutingRevision(cfg *config.Config) string {
 		Models                           map[string]models
 		ClaudePath, CodexPath, OllamaURL string
 		ContextBudget, Workers           int
-		FallbackPeers                    []string          `json:",omitempty"`
-		AgentPaths                       map[string]string `json:",omitempty"`
-	}{preferred, cfg.AI.Fallback, buckets, cfg.ClaudePath, cfg.CodexPath, cfg.AI.OllamaURL, cfg.AI.ContextBudget, cfg.AI.Workers, peers, paths}
+		LocalOnly                        *config.LocalOnlyConfig `json:",omitempty"`
+		FallbackPeers                    []string                `json:",omitempty"`
+		AgentPaths                       map[string]string       `json:",omitempty"`
+	}{preferred, cfg.AI.Fallback, buckets, cfg.ClaudePath, cfg.CodexPath, cfg.AI.OllamaURL, cfg.AI.ContextBudget, cfg.AI.Workers, localOnly, peers, paths}
 	data, _ := json.Marshal(payload)
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])

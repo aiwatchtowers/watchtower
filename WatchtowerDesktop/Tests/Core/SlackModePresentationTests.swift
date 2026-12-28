@@ -217,6 +217,8 @@ final class SlackModePresentationTests: XCTestCase {
             ("claude", "connectors_off", "Connectors are off in Watchtower's chat settings."),
             ("claude", "disabled", "The Slack connector is switched off in Watchtower's chat settings."),
             ("claude", "policy", "Your organization's policy turns this off."),
+            ("claude", "local_only", "Slack is kept on this Mac, so Slack Live is off."),
+            ("codex", "local_only", "Slack is kept on this Mac, so Slack Live is off."),
             ("claude", "workspace_not_connected", "The connector reads a different Slack workspace."),
             ("codex", "connector_id_unknown", "Codex has not loaded its Slack app yet. Check again later."),
             ("claude", "no_connector", "Turn on the Slack connector in your Claude or ChatGPT account."),
