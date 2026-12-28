@@ -8,12 +8,16 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 
+	"watchtower/internal/automations"
+	"watchtower/internal/automations/gitpush"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
 	"watchtower/internal/workbenchfolders"
@@ -32,6 +36,9 @@ var workbenchFolderAutomationsCmd = &cobra.Command{
 		"ignored_elsewhere or not_git. --set local adds Watchtower's exclude line for the\n" +
 		"folder's .watchtower/automations/, --set git removes it. --untrack stages the removal\n" +
 		"of the recipes git still tracks (git rm --cached; the files stay, nothing is committed).\n" +
+		"push_candidates are the confirmed recipes git does not track; --set git queues the ones\n" +
+		"named by --push for the default branch, and none without it. main_branch is that\n" +
+		"branch's name as this Mac knows it, without asking the server.\n" +
 		"The line applies to every checkout of the repository on this Mac.",
 	Args: cobra.NoArgs,
 	RunE: runWorkbenchFolderAutomations,
@@ -40,6 +47,7 @@ var workbenchFolderAutomationsCmd = &cobra.Command{
 var (
 	folderFlagSet     string
 	folderFlagUntrack bool
+	folderFlagPush    []string
 )
 
 // The verb's refusal codes beside workbenchfolders' not_found.
@@ -63,6 +71,19 @@ type folderAutomationsJSON struct {
 	// Warning is a git read that failed while the state is still known
 	// (no git binary: the state is our line's alone).
 	Warning string `json:"warning,omitempty"`
+	// PushCandidates are the recipes that can be pushed to the default
+	// branch; Queued are the paths this run queued (--push).
+	PushCandidates []pushCandidateJSON `json:"push_candidates"`
+	Queued         []string            `json:"queued"`
+	// MainBranch is the default branch's name as this Mac knows it, "main"
+	// when it does not; absent outside git.
+	MainBranch string `json:"main_branch,omitempty"`
+}
+
+// pushCandidateJSON is a recipe the owner can name in --push.
+type pushCandidateJSON struct {
+	Path string `json:"path"` // absolute
+	Name string `json:"name"`
 }
 
 // folderAutomationsOptions is the git setup of a read or an untrack; a seam
@@ -81,6 +102,9 @@ func runWorkbenchFolderAutomations(cmd *cobra.Command, _ []string) error {
 	}
 	if setGiven && folderFlagSet != string(workbenchgit.AutomationsGit) && folderFlagSet != string(workbenchgit.AutomationsLocal) {
 		return folderFailed(cmd, folderCodeBadArgs, fmt.Errorf("--set takes git or local, not %q", folderFlagSet))
+	}
+	if len(folderFlagPush) > 0 && (!setGiven || folderFlagSet != string(workbenchgit.AutomationsGit)) {
+		return folderFailed(cmd, folderCodeBadArgs, errors.New("--push goes only with --set git"))
 	}
 	write := setGiven || folderFlagUntrack
 	ctx := cmdContext(cmd)
@@ -104,13 +128,28 @@ func runWorkbenchFolderAutomations(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	var push pushSelection
+	var base db.PushBase
+	queued := []string{}
 	if write {
-		// An untrack needs git: never judged from a state git did not verify.
-		if folderFlagUntrack && warning != "" {
+		// An untrack and a push need git: never judged from a state git did
+		// not verify.
+		if (folderFlagUntrack || len(folderFlagPush) > 0) && warning != "" {
 			return folderRefused(cmd, fc.database, &workbenchfolders.Refusal{Code: folderCodeGitMissing, Detail: "git is not available on this Mac."})
 		}
 		if r := automationsRefusal(fa, f.Name, setGiven); r != nil {
 			return folderRefused(cmd, fc.database, r)
+		}
+		// Every --push path is checked before the first write.
+		if len(folderFlagPush) > 0 {
+			base = automations.HeadPushBase(ctx, automations.ScopeWorkbench, filepath.Join(automations.WorkbenchDir(f.FolderPath), "any.md"))
+			candidates, err := pushCandidates(fc.database, f, fa, warning)
+			if err != nil {
+				return err
+			}
+			if push, err = selectPushes(candidates, folderFlagPush, f.Name); err != nil {
+				return folderRefused(cmd, fc.database, err)
+			}
 		}
 		applied := true
 		switch {
@@ -128,17 +167,136 @@ func runWorkbenchFolderAutomations(cmd *cobra.Command, _ []string) error {
 			return folderRefused(cmd, fc.database, &workbenchfolders.Refusal{Code: folderCodeNotApplied,
 				Detail: f.Name + "'s info/exclude already has the line outside Watchtower's block, so nothing was written. Remove that line, or keep it and leave the setting as it is."})
 		}
-		if fa, warning, err = readFolderAutomations(cmd, o); err != nil {
+		// The queue comes after the exclude line, so a run that dies between
+		// the two is repeated with the same arguments. It is filled only when
+		// git, read again, takes the recipes.
+		fa, warning, err = readFolderAutomations(cmd, o)
+		if len(push.ids) > 0 && (err != nil || warning != "") {
+			if err == nil {
+				err = errors.New(warning)
+			}
+			return fmt.Errorf("%s: the setting was changed, but nothing was queued, its state could not be verified (run the command again): %w", f.Name, err)
+		}
+		if err != nil {
 			return err
 		}
+		if fa.State == workbenchgit.AutomationsGit {
+			ids, err := fc.database.EnqueueAutomationPushes(push.ids, base, time.Now())
+			if err != nil {
+				return fmt.Errorf("%s: the setting was changed, but queueing the recipes failed (run the command again): %w", f.Name, err)
+			}
+			queued = push.pathsOf(ids)
+		}
+	}
+	candidates, err := pushCandidates(fc.database, f, fa, warning)
+	if err != nil {
+		return err
 	}
 	out := folderAutomationsJSON{FolderID: f.ID, State: string(fa.State), IgnoredBy: fa.IgnoredBy,
-		Tracked: fa.Tracked, StagedRemoval: fa.StagedRemoval, Untracked: fa.Untracked, Warning: warning}
+		Tracked: fa.Tracked, StagedRemoval: fa.StagedRemoval, Untracked: fa.Untracked, Warning: warning,
+		PushCandidates: []pushCandidateJSON{}, Queued: queued}
+	if fa.State != workbenchgit.AutomationsNotGit {
+		out.MainBranch = gitpush.MainName(ctx, fc.cfg.WorkspaceDir(), o)
+	}
+	for _, a := range candidates {
+		out.PushCandidates = append(out.PushCandidates, pushCandidateJSON{Path: a.Path, Name: a.Name})
+	}
 	if folderFlagJSON {
 		return writeJSON(cmd.OutOrStdout(), out)
 	}
 	printFolderAutomations(cmd.OutOrStdout(), f.Name, out)
 	return nil
+}
+
+// pushCandidates are the recipes of folder f that the owner can name in
+// --push: confirmed, their file still holding the indexed text, not tracked by
+// git, and no queue row holding another text to write (then this one was not
+// approved in the app). None outside git, or when git did not say what it tracks (warning).
+func pushCandidates(database *db.DB, f db.WorkbenchFolder, fa workbenchgit.FolderAutomations, warning string) ([]db.Automation, error) {
+	if warning != "" || fa.State == workbenchgit.AutomationsNotGit {
+		return nil, nil
+	}
+	all, err := database.ListAutomations(db.AutomationFilter{Scope: string(automations.ScopeWorkbench), ProjectID: f.WorkbenchID})
+	if err != nil {
+		return nil, err //nolint:wrapcheck // names the listing
+	}
+	rows, err := database.ListAutomationPushes()
+	if err != nil {
+		return nil, err //nolint:wrapcheck // names the listing
+	}
+	approved := map[string]string{}
+	for _, r := range rows {
+		if r.Op == db.PushOpWrite {
+			approved[r.Path] = r.RecipeText
+		}
+	}
+	tracked := map[string]bool{}
+	for _, p := range fa.Tracked {
+		tracked[filepath.Join(f.FolderPath, filepath.FromSlash(p))] = true
+	}
+	var out []db.Automation
+	for _, a := range all {
+		if !a.Confirmed() || filepath.Dir(a.Path) != automations.WorkbenchDir(f.FolderPath) || tracked[a.Path] {
+			continue
+		}
+		if text, ok := approved[a.Path]; ok && text != a.RecipeText {
+			continue
+		}
+		st, err := os.Lstat(a.Path)
+		if gonePath(err) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("looking at %s: %w", a.Path, err)
+		}
+		if !st.Mode().IsRegular() {
+			continue
+		}
+		_, hash, err := automations.ReadRecipeFile(a.Path)
+		if err != nil {
+			return nil, fmt.Errorf("reading %s: %w", a.Path, err)
+		}
+		if hash == a.ContentHash {
+			out = append(out, a)
+		}
+	}
+	return out, nil
+}
+
+// pushSelection are the candidates --push named, each once.
+type pushSelection struct {
+	ids   []int64
+	paths map[int64]string
+}
+
+// pathsOf are the paths of ids, never nil.
+func (s pushSelection) pathsOf(ids []int64) []string {
+	out := []string{}
+	for _, id := range ids {
+		out = append(out, s.paths[id])
+	}
+	return out
+}
+
+// selectPushes picks the candidates at paths; a path that is not one of them
+// refuses (bad_args) the whole selection.
+func selectPushes(candidates []db.Automation, paths []string, folder string) (pushSelection, error) {
+	byPath := map[string]int64{}
+	for _, a := range candidates {
+		byPath[a.Path] = a.ID
+	}
+	out := pushSelection{paths: map[int64]string{}}
+	for _, p := range paths {
+		id, ok := byPath[p]
+		if !ok {
+			return pushSelection{}, &workbenchfolders.Refusal{Code: folderCodeBadArgs,
+				Detail: fmt.Sprintf("%s is not a recipe of %s that can be pushed: it has to be confirmed as it is now, present and not in git.", p, folder)}
+		}
+		if !slices.Contains(out.ids, id) {
+			out.ids, out.paths[id] = append(out.ids, id), p
+		}
+	}
+	return out, nil
 }
 
 // resolveAutomationsFolder is the bench folder --folder names
@@ -276,10 +434,13 @@ func printFolderAutomations(w io.Writer, name string, a folderAutomationsJSON) {
 	for _, l := range []struct {
 		label string
 		paths []string
-	}{{"in git", a.Tracked}, {"removal staged", a.StagedRemoval}, {"untracked", a.Untracked}} {
+	}{{"in git", a.Tracked}, {"removal staged", a.StagedRemoval}, {"untracked", a.Untracked}, {"queued for the default branch", a.Queued}} {
 		for _, p := range l.paths {
 			fmt.Fprintf(w, "  %s: %s\n", l.label, p)
 		}
+	}
+	for _, c := range a.PushCandidates {
+		fmt.Fprintf(w, "  can be pushed: %s (%s)\n", c.Path, c.Name)
 	}
 	if a.Warning != "" {
 		fmt.Fprintf(w, "warning: %s\n", a.Warning)

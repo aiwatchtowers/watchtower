@@ -66,7 +66,7 @@ func TestAOHWorkbenchRunNeverStoppedByTheLease(t *testing.T) {
 	writeWorkbenchRecipe(t, folder, "bench", "---\nname: Bench\ntrigger:\n  manual: true\npermissions:\n  - llm:light\n---\nA bench recipe.\n\n```js\nllm(\"x\"); return 1\n```\n")
 	rescanWorkbench(t, f.ix, wb, folder)
 	bench := workbenchRow(t, f.d, wb, "bench")
-	if err := f.d.ConfirmAutomation(bench.ID, bench.ApprovalHash, exStart); err != nil {
+	if err := f.d.ConfirmAutomation(bench.ID, db.AutomationSeen{ApprovalHash: bench.ApprovalHash, ContentHash: bench.ContentHash}, db.NoPushBase, exStart); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.d.SetAutomationEnabled(bench.ID, true, exStart); err != nil {

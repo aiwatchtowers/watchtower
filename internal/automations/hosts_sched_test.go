@@ -40,7 +40,7 @@ func (f *schedFixture) seedWorkbenchSchedule(t *testing.T) db.Automation {
 	rescanWorkbench(t, f.ix, wb, folder)
 	a := workbenchRow(t, f.d, wb, "bench")
 	now := f.clock.Now()
-	if err := f.d.ConfirmAutomation(a.ID, a.ApprovalHash, now); err != nil {
+	if err := f.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, db.NoPushBase, now); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.d.SetAutomationEnabled(a.ID, true, now); err != nil {
@@ -60,7 +60,7 @@ func (f *schedFixture) seedPersonalText(t *testing.T, slug, text string) db.Auto
 	}
 	a := f.indexed(t, slug)
 	now := f.clock.Now()
-	if err := f.d.ConfirmAutomation(a.ID, a.ApprovalHash, now); err != nil {
+	if err := f.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, db.NoPushBase, now); err != nil {
 		t.Fatalf("confirm: %v", err)
 	}
 	if err := f.d.SetAutomationEnabled(a.ID, true, now); err != nil {

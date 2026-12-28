@@ -73,8 +73,13 @@ func TestWorktreeLock_PublishHoldsItForAddAndRemove(t *testing.T) {
 // HEAD of zeros — and returns what removes it again.
 func halfAddedWorktree(t *testing.T, commonDir, name string) func() {
 	t.Helper()
+	return registerHalfAdded(t, commonDir, name, filepath.Join(t.TempDir(), name))
+}
+
+// registerHalfAdded is halfAddedWorktree with the work tree at work.
+func registerHalfAdded(t *testing.T, commonDir, name, work string) func() {
+	t.Helper()
 	entry := filepath.Join(commonDir, "worktrees", name)
-	work := filepath.Join(t.TempDir(), name)
 	require.NoError(t, os.MkdirAll(entry, 0o755))
 	require.NoError(t, os.MkdirAll(work, 0o755))
 	writeFile(t, work, ".git", "gitdir: "+entry+"\n")

@@ -12,7 +12,7 @@ func seedResumableRun(t *testing.T, d *DB, slug string) (automationID, runID int
 	t.Helper()
 	automationID = seedRunAutomation(t, d, slug, 1)
 	hash := "h-" + slug
-	if err := d.ConfirmAutomation(automationID, hash, runTestNow); err != nil {
+	if err := d.ConfirmAutomation(automationID, seenHash(hash), NoPushBase, runTestNow); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.SetAutomationEnabled(automationID, true, runTestNow); err != nil {

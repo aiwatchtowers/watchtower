@@ -124,6 +124,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [Memory](features/memory.md) — the assistant's long-term notebook of people, projects and beliefs, in plain files you can edit
 - [Automations](features/automations.md) — recipes the daemon runs on a schedule, on sync events or on demand, with confirmation, budgets and auto grants
 - [Built-in automations](features/automations-built-in.md) — Morning brief, Track my threads, Idea finder and Reactions: when they run, on and off, editing and reset
+- [Automations in git](features/automations-in-git.md) — how a workbench recipe reaches main by itself, what the card says and how to settle a refused push
 - [Automations: recipes and templates](features/automations-recipes.md) — the parts of a recipe, event triggers and the five ready-made templates
 - [How an automation's card looks](features/automations-card-look.md) — the editor's Look step, laid-out Inbox cards drawn from a dry run, and cards that stay current
 - [Buttons on automation cards](features/automations-inbox-buttons.md) — Open, Chat, Agent, Task and Reply buttons on an automation's Inbox card, and what a press does

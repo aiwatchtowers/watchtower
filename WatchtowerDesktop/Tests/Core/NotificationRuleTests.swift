@@ -65,7 +65,7 @@ final class NotificationRuleTests: XCTestCase {
             XCTAssertEqual(category.title, entry.title, "category \(entry.id) title")
         }
 
-        XCTAssertEqual(catalog.kinds.count, 24)
+        XCTAssertEqual(catalog.kinds.count, 25)
         XCTAssertEqual(catalog.kinds.map(\.id), NotificationKind.allCases.map(\.rawValue), "ids and order")
         for entry in catalog.kinds {
             let kind = try XCTUnwrap(NotificationKind(rawValue: entry.id))

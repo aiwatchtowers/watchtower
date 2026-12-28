@@ -64,6 +64,11 @@ final class DesignShotsTests: XCTestCase {
         })
     }
 
+    /// In Git's push question and the waiting row alone (#3778).
+    func testPushRecipesShotsRender() throws {
+        try renderShots(PushRecipesShotFixtures.shots)
+    }
+
     /// The Quick Capture window alone (#3483).
     func testQuickCaptureShotsRender() throws {
         try renderShots(QuickCaptureShotFixtures.shots)
@@ -533,6 +538,11 @@ final class DesignShotsTests: XCTestCase {
         let hints: Set<String> = ["company-overview-empty", "company-overview-empty-narrow", "company-overview-codeOpen",
                                   "company-overview-codeOpen-narrow", "company-overview-codePaste"]
         try renderShots(CompanySetupShotFixtures.shots.filter { hints.contains($0.name) })
+    }
+
+    /// Where an automation's recipe is: the card, the deleted card and the list (#3778).
+    func testAutomationGitShotsRender() throws {
+        try renderShots(AutomationShotFixtures.gitShots)
     }
 
     /// The automation key launcher's shots alone (#2683 T6).

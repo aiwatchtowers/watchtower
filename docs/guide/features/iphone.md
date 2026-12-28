@@ -8,7 +8,7 @@ You step away while a session waits on a question. The phone shows an orange car
 
 ## How it works
 
-The Mac is the **hub**. With **Mobile sync** on, it puts asks, Workbench boards and sessions, calendar and recaps into your iCloud. The phone reads them and sends requests back; the Mac applies them when awake, in order on newer hubs; see [not delivered](iphone-not-delivered.md).
+The Mac is the **hub**. With **Mobile sync** on, it puts asks, Workbench boards and sessions, calendar and recaps into your iCloud. The phone reads them and sends requests back; the Mac applies them when awake, in order on newer hubs ([not delivered](iphone-not-delivered.md)).
 
 Everything is sealed with keys exchanged at linking; iCloud holds only ciphertext. The phone never gets terminal output or a raw transcript; a session's chat is the exception (below).
 

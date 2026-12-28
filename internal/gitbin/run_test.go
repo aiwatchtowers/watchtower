@@ -11,7 +11,9 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
+	"watchtower/internal/gittest"
 	"watchtower/internal/proctest"
 )
 
@@ -330,6 +332,171 @@ func TestExec_WithProcessGroupReapsChildrenOnTimeout(t *testing.T) {
 	proctest.WaitProcessExit(t, pid)
 }
 
+// WithGracefulStop asks the group to end before it kills it; nobody else's
+// process gets the chance. The loop keeps the shell there for its signal when
+// the sleep goes first.
+func TestExec_WithGracefulStopAsksTheGroupFirst(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		ctx  context.Context
+		want bool
+	}{
+		{"graceful", WithGracefulStop(context.Background(), time.Minute), true},
+		{"process group", WithProcessGroup(context.Background()), false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			pid, cancel, result := startedChild(t, c.ctx, func(ctx context.Context, script, fifo string) error {
+				// Not before the sleep is forked, which would catch the signal
+				// with the shell's trap until it is a sleep.
+				script = strings.Replace(script, "&", "& trap 'echo > asked; exit 1' TERM;", 1) + "; while :; do :; done"
+				_, _, err := Exec(ctx, dir, nil, "/bin/sh", "-c", script, "sh", fifo)
+				return err
+			})
+			cancel()
+			if err := <-result; err == nil {
+				t.Fatal("a cut-off run reported success")
+			}
+			proctest.WaitProcessExit(t, pid)
+			if _, err := os.Stat(filepath.Join(dir, "asked")); (err == nil) != c.want {
+				t.Fatalf("asked to end = %v, want %v", err == nil, c.want)
+			}
+		})
+	}
+}
+
+// A group that does not end when asked is killed after the grace.
+func TestExec_WithGracefulStopKillsAGroupThatStays(t *testing.T) {
+	dir := t.TempDir()
+	pid, cancel, result := startedChild(t, WithGracefulStop(context.Background(), time.Millisecond), func(ctx context.Context, script, fifo string) error {
+		_, _, err := Exec(ctx, dir, nil, "/bin/sh", "-c", "trap '' TERM; "+script, "sh", fifo)
+		return err
+	})
+	cancel()
+	if err := <-result; err == nil {
+		t.Fatal("a cut-off run reported success")
+	}
+	proctest.WaitProcessExit(t, pid)
+}
+
+// orphanedChild runs a shell under ctx whose child ignores the request to end
+// and does then once the shell has died of it. It cuts the run off when the
+// child is there, and returns when the run has.
+func orphanedChild(t *testing.T, ctx context.Context, dir, then string) (pid int) {
+	t.Helper()
+	for _, name := range []string{"ready", "parent"} {
+		if err := syscall.Mkfifo(filepath.Join(dir, name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		// The shell alone holds parent open for writing: it reads as ended when
+		// the shell has.
+		_, _, err := Exec(ctx, dir, nil, "/bin/sh", "-c",
+			`exec 3<>parent; /bin/sh -c 'trap "" TERM; exec 4<parent 3>&-; echo $$ >ready; read x <&4; '"$1" & wait`, "sh", then)
+		result <- err
+	}()
+	raw, err := os.ReadFile(filepath.Join(dir, "ready"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pid, err = strconv.Atoi(strings.TrimSpace(string(raw))); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+		proctest.WaitProcessExit(t, pid)
+	})
+	cancel()
+	if err := <-result; err == nil {
+		t.Fatal("a cut-off run reported success")
+	}
+	return pid
+}
+
+// The grace is the whole group's: a git that a hook runs removes its lock file
+// also when the command that started the hook has ended before it. The run waits
+// for that and no longer.
+func TestExec_WithGracefulStopWaitsForTheGroup(t *testing.T) {
+	const grace = time.Hour
+	for name, ctx := range map[string]context.Context{
+		"pipes": context.Background(),
+		"files": WithOutputFiles(context.Background()),
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			lock := filepath.Join(dir, "index.lock")
+			mustNoErr(t, os.WriteFile(lock, nil, 0o600))
+			orphanedChild(t, WithGracefulStop(ctx, grace), dir, "rm index.lock")
+			if _, err := os.Stat(lock); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("the lock file is still there: %v", err)
+			}
+		})
+	}
+}
+
+// What is left of the group after the grace is killed.
+func TestExec_WithGracefulStopKillsAnOrphanThatStays(t *testing.T) {
+	ctx := WithGracefulStop(WithOutputFiles(context.Background()), 20*time.Millisecond)
+	pid := orphanedChild(t, ctx, t.TempDir(), "exec sleep 1000000")
+	// A child that was not killed sleeps on, and this hangs until go test -timeout.
+	proctest.WaitProcessExit(t, pid)
+}
+
+// A process that still has the output open when the command ends turns a good
+// run into exec.ErrWaitDelay, with an output that may be cut short. Under
+// WithOutputFiles nothing has to be waited for: the output is whole.
+func TestExec_WithOutputFilesNeedsNoEndOfOutput(t *testing.T) {
+	sh := gittest.LeavesOutputOpen(t, "/bin/sh")
+	ctx := WithOutputFiles(context.Background())
+	big := strings.Repeat("0123456789abcdef", 1<<16) // more than a pipe holds
+	out, errOut, err := Exec(ctx, t.TempDir(), []byte(big), sh, "-c", "cat; echo ' said ' >&2")
+	mustNoErr(t, err)
+	if string(out) != big {
+		t.Fatalf("stdout has %d bytes, want the %d of stdin", len(out), len(big))
+	}
+	if string(errOut) != "said" {
+		t.Fatalf("stderr = %q, want %q", errOut, "said")
+	}
+
+	out, errOut, err = Exec(ctx, t.TempDir(), nil, sh, "-c", "cat; echo part; echo why >&2; exit 3")
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 3 || string(out) != "part\n" || string(errOut) != "why" {
+		t.Fatalf("a failed run = %q, %q, %v; want its output and exit code 3", out, errOut, err)
+	}
+}
+
+// WithProcessGroup kills the whole group under WithOutputFiles too. The run no
+// longer waits for a child's end of output, so the child may still be ending.
+func TestExec_WithOutputFilesKillsTheProcessGroup(t *testing.T) {
+	dir := t.TempDir()
+	pid, cancel, result := startedChild(t, WithOutputFiles(WithProcessGroup(context.Background())), func(ctx context.Context, script, fifo string) error {
+		_, _, err := Exec(ctx, dir, nil, "/bin/sh", "-c", script, "sh", fifo)
+		return err
+	})
+	cancel()
+	if err := <-result; err == nil {
+		t.Fatal("a cut-off run reported success")
+	}
+	proctest.WaitProcessExit(t, pid)
+}
+
+// Without a place for the files nothing runs.
+func TestExec_WithOutputFilesNoTempDir(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("TMPDIR", filepath.Join(dir, "gone"))
+	_, _, err := Exec(WithOutputFiles(context.Background()), dir, nil, "/bin/sh", "-c", "echo > ran")
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("err = %v, want one that says the directory is gone", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "ran")); err == nil {
+		t.Fatal("the command ran")
+	}
+}
+
 // ExecOwnerNetwork never prompts (no terminal, no askpass, ssh in batch
 // mode) but keeps the owner's ssh agent, and its argv clears every
 // credential helper before naming gh as the only one, with no hook and no
@@ -371,6 +538,59 @@ func TestExecOwnerNetwork_CredentialsAndNoPrompt(t *testing.T) {
 	if got := ownerNetworkArgs("gh", "fetch")[len(readConfig)+3]; got != "credential.helper=!gh auth git-credential" {
 		t.Errorf("a bare gh is not quoted: %q", got)
 	}
+}
+
+// ExecOwnerPush runs as the owner's own push would — the repository's hooks
+// and the configured credential helpers stay — but never prompts, and
+// no fsmonitor command runs.
+func TestExecOwnerPush_KeepsHelpersNeverPrompts(t *testing.T) {
+	noSSHSettings(t)
+	t.Setenv("GIT_ASKPASS", "/inherited/askpass")
+	t.Setenv("SSH_ASKPASS", "/inherited/askpass")
+	t.Setenv("SSH_AUTH_SOCK", "/owner/agent")
+	t.Setenv("GIT_DIR", "/elsewhere")
+	fake := filepath.Join(t.TempDir(), "git")
+	script := "#!/bin/sh\ncase \"$*\" in *sshcommand*) exit 1;; esac\nprintf '%s|%s|%s|%s|%s|%s|%s|%s|%s\\n' \"$GIT_SSH_COMMAND\" \"${GIT_ASKPASS-unset}\" \"${SSH_ASKPASS-unset}\" " +
+		"\"$SSH_ASKPASS_REQUIRE\" \"${GIT_PROXY_COMMAND-unset}\" \"$GIT_ALLOW_PROTOCOL\" \"$GIT_TERMINAL_PROMPT\" \"${SSH_AUTH_SOCK-unset}\" \"${GIT_DIR-unset}\"\n" +
+		"for a in \"$@\"; do printf '%s\\n' \"$a\"; done\n"
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"push", "--porcelain", "origin", "abc:refs/heads/main"}
+	out, _, err := ExecOwnerPush(context.Background(), t.TempDir(), fake, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+	wantEnv := "ssh -o BatchMode=yes -o ConnectTimeout=10|||never||git:http:https:ssh:file|0|/owner/agent|unset"
+	if lines[0] != wantEnv {
+		t.Errorf("env = %q, want %q", lines[0], wantEnv)
+	}
+	if want := OwnerArgs(args...); !slices.Equal(lines[1:], want) {
+		t.Errorf("argv = %q, want OwnerArgs %q", lines[1:], want)
+	}
+	if argv := strings.Join(lines[1:], " "); strings.Contains(argv, "credential.helper") || strings.Contains(argv, "core.hooksPath") {
+		t.Errorf("argv %q drops the owner's helpers or hooks", argv)
+	}
+}
+
+// An owner's push cut off by its context is killed with its whole process
+// group, the hook's children included.
+func TestExecOwnerPush_KillsTheProcessGroup(t *testing.T) {
+	fake := filepath.Join(t.TempDir(), "git")
+	// The fake skips OwnerArgs' -c pairs and runs the script it is given.
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\nwhile [ \"$1\" = -c ]; do shift 2; done\n[ \"$1\" = config ] && exit 1\nexec /bin/sh -c \"$1\" sh \"$2\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pid, cancel, result := startedChild(t, context.Background(), func(ctx context.Context, script, fifo string) error {
+		_, _, err := ExecOwnerPush(ctx, t.TempDir(), fake, script, fifo)
+		return err
+	})
+	cancel()
+	if err := <-result; err == nil {
+		t.Fatal("want the cut-off run to fail")
+	}
+	proctest.WaitProcessExit(t, pid)
 }
 
 // A push names its target a second time as a command-line-only remote, so

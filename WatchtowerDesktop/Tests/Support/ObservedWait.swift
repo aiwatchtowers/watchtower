@@ -46,6 +46,19 @@ public func untilTurn(_ condition: @MainActor () -> Bool) async {
     }
 }
 
+/// `untilTurn` that gives up: false when `condition` still does not hold after a great many main-actor turns.
+/// For a wait whose event a regression would lose for good, so that the test fails instead of hanging. No clock,
+/// but it is bounded by turns: when the event needs another thread or process, a starved machine could use them
+/// up first and fail the test.
+@MainActor
+public func metWithinTurns(_ limit: Int = 1_000_000, _ condition: @MainActor () -> Bool) async -> Bool {
+    for _ in 0..<limit {
+        if condition() { return true }
+        await Task.yield()
+    }
+    return condition()
+}
+
 /// Lets a test wait for plain state a fake keeps under its own lock (a call count, a held call). The fake
 /// calls `changed()` after every mutation, OUTSIDE its own lock; `until` checks the condition under the
 /// signal's lock, so a change between the check and the registration is never missed. No clock.

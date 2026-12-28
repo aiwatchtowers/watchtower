@@ -27,7 +27,7 @@ What the module does not support is named, with the reason, in its `Caps().Unsup
 - `module.go`: `Info`, `Caps`, the provider row. `presentation.go`, `setup.go`, `authstatus.go`, `models.go`: texts, install recipes, the binary lookup, the sign-in probe, the model list.
 - LLM side: `clients.go`, `llm.go`, `chat.go`, `private_root.go`, `isolation.go`, `tool_guard.go`, `child.go`, `failure.go`, `usage.go`, over `internal/harness/acpkit`.
 - Session side: `session.go` (the adapter), `launch.go` (`harness.CLILauncher`), `trust.go`, `workbench_install.go`, `normalize.go`, `toolwindow.go`, `feed*.go`, `analytics.go`, `coach.go`, `plan_usage.go`.
-- Host side, neutral: `internal/db/terminal_open_tools.go` (migration 00275), `internal/sessionhost/toolgate.go`, `internal/sessionstart/fresh.go`.
+- Host side, neutral: `internal/db/terminal_open_tools.go` (migration 00276), `internal/sessionhost/toolgate.go`, `internal/sessionstart/fresh.go`.
 
 The binary is `agents.agy.path` when that names a file, else the first `agy` in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, then `PATH`; no login shell is asked. The sign-in probe is `agy login --status` with a 5 s limit: exit 0 signed in, 1 signed out, anything else unknown. Its output is thrown away. The model list is `agy models` (20 s limit), which sends no prompt.
 

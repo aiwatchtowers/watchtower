@@ -810,7 +810,7 @@ final class AutomationEditorCenterTests: XCTestCase {
         runner.on("confirm") { _ in Data() }
         runner.on("enable") { _ in throw CLIRunnerError.nonZeroExit(code: 1, stderr: "Error: daemon busy\n") }
         let center = makeCenter()
-        await center.confirmForeign(7, shownHash: "h2", enable: true)
+        await center.confirmForeign(7, shownHash: "h2", contentHash: "screen", enable: true)
         XCTAssertEqual(center.confirmations[7], .failed(AutomationEditorCenter.confirmedNotEnabled("Error: daemon busy")))
         XCTAssertTrue(center.turnOnPending.contains(7))
 
@@ -917,7 +917,7 @@ final class AutomationEditorCenterTests: XCTestCase {
         // A confirm that landed unwatched is dropped too.
         runner.on("confirm") { _ in Data() }
         await center.beginEdit(7, chatNewestText: nil)
-        await center.confirmForeign(7, shownHash: "h1")
+        await center.confirmForeign(7, shownHash: "h1", contentHash: "screen")
         XCTAssertEqual(center.confirmations[7], .done)
         center.settleUnwatched(7)
         XCTAssertNil(center.confirmations[7])
@@ -1025,11 +1025,149 @@ final class AutomationEditorCenterTests: XCTestCase {
         let center = makeCenter()
         await center.beginEdit(7, chatNewestText: nil)
         let plan = try await checkedPlan(center, 7)
+        let shownText = try XCTUnwrap(center.drafts[7]).buffer.baseContentHash
+        XCTAssertFalse(shownText.isEmpty)
         await center.confirmShown(7, plan: plan, switching: .enable)
         XCTAssertEqual(runner.invocations.suffix(2),
-                       [["automations", "confirm", "7", "--hash", "h1"], ["automations", "enable", "7"]])
+                       [["automations", "confirm", "7", "--hash", "h1", "--content-hash", shownText],
+                        ["automations", "enable", "7"]])
         XCTAssertFalse(subcommands.contains("save"), "unchanged bytes are confirmed, not saved")
         XCTAssertEqual(center.confirmations[7], .done)
+    }
+
+    /// The draft was loaded again (another text, nothing unsaved) while the
+    /// press took in the page's last edit: the approval on screen is of the
+    /// old text, so the new one is checked, not confirmed.
+    func testConfirmShownOfADraftReloadedDuringTheFlushIsCheckedAgain() async throws {
+        runner.on("validate") { _ in try Fixtures.validateJSON(approval: "h1") }
+        let center = makeCenter()
+        await center.beginEdit(7, chatNewestText: nil)
+        let plan = try await checkedPlan(center, 7)
+        let form = try XCTUnwrap(center.drafts[7])
+        form.buffer.flushPending = {
+            form.buffer.flushPending = nil
+            form.buffer.reset(text: Fixtures.recipe + "// pulled\n", contentHash: "c-pulled")
+        }
+        let checks = subcommands.filter { $0 == "validate" }.count
+        await center.confirmShown(7, plan: plan, switching: .enable)
+        XCTAssertFalse(subcommands.contains("confirm"))
+        XCTAssertFalse(subcommands.contains("enable"))
+        XCTAssertGreaterThan(subcommands.filter { $0 == "validate" }.count, checks, "checked again")
+        XCTAssertNil(center.confirmations[7])
+
+        // What the new check showed is confirmed with its own text's hash.
+        guard case let .review(fresh) = center.saving[7] else { return XCTFail("checked") }
+        await center.confirmShown(7, plan: fresh, switching: .keep)
+        XCTAssertEqual(runner.invocations.last, ["automations", "confirm", "7", "--hash", "h1", "--content-hash", "c-pulled"])
+    }
+
+    // MARK: - A recipe that is not on main (#3778)
+
+    /// The saved recipe, checked, as the panel's column shows it.
+    private func unchangedColumn(_ center: AutomationEditorCenter, unhashed: Bool) throws -> AutomationDraftColumnModel {
+        let form = try XCTUnwrap(center.drafts[7])
+        return AutomationDraftColumnModel(
+            text: form.renderedText(), validated: center.lastChecked[7], isChecking: false, newestChatEntry: nil,
+            confirmedText: form.detail.recipeText, isNew: false, plan: nil,
+            unhashedLines: unhashed ? AutomationChangePresentation.unhashedLines(form.detail) : []
+        )
+    }
+
+    private func loadUnchanged(_ center: AutomationEditorCenter) async throws -> AutomationSavePlan {
+        let hash = AutomationDraftColumnModel.contentHash(Fixtures.recipe)
+        runner.on("validate") { _ in
+            var object = try XCTUnwrap(JSONSerialization.jsonObject(
+                with: Fixtures.validateJSON(approval: "h1", contentHash: hash)) as? [String: Any])
+            object["changes"] = [String]()
+            object["changes_known"] = true
+            return try JSONSerialization.data(withJSONObject: object)
+        }
+        await center.beginEdit(7, chatNewestText: nil)
+        return try await checkedPlan(center, 7)
+    }
+
+    /// What the approval hash leaves out is named with its value: Go keeps
+    /// no earlier one to compare with.
+    func testReviewOfAnUnhashedEditListsItsFields() async throws {
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: Fixtures.showJSON()) as? [String: Any])
+        object["trigger_kind"] = "button"
+        object["trigger_spec"] = #"{"button":{"label":"Sort mail"}}"#
+        let detail = try JSONDecoder().decode(AutomationDetail.self, from: JSONSerialization.data(withJSONObject: object))
+        XCTAssertEqual(AutomationChangePresentation.unhashedLines(detail),
+                       ["Name: Digest", "Description: Summarises the week.", "Button label: Sort mail",
+                        "Waits for you up to 72 h"])
+
+        let center = makeCenter()
+        _ = try await loadUnchanged(center)
+        let lines = ["Name: Digest", "Description: Summarises the week.", "Waits for you up to 72 h"]
+        let column = try unchangedColumn(center, unhashed: true)
+        XCTAssertTrue(column.showsAllFields)
+        XCTAssertEqual(column.changes, lines)
+        // The pinned row carries them on the steps without the Changed box.
+        for step in AutomationEditorStep.allCases {
+            XCTAssertEqual(column.changeMarks(on: step), lines, "\(step)")
+        }
+        XCTAssertEqual(try unchangedColumn(center, unhashed: false).changes, [])
+    }
+
+    func testReviewButtonIsOnForAConfirmedHashNotOnMain() async throws {
+        let center = makeCenter()
+        let plan = try await loadUnchanged(center)
+        let form = try XCTUnwrap(center.drafts[7])
+        XCTAssertFalse(form.detail.needsConfirmation)
+        XCTAssertFalse(form.buffer.isDirty)
+        XCTAssertTrue(center.canSave(7))
+        for enabled in [true, false] {
+            let footer = AutomationDraftFooter.make(isNew: false, bytesChanged: false, enabled: enabled,
+                                                    needsConfirmation: false, confirmPushes: true)
+            XCTAssertEqual(footer.primary, .confirm, "the automation stays on or off as it is")
+            XCTAssertTrue(footer.primaryEnabled)
+            XCTAssertNil(footer.secondary)
+            XCTAssertEqual(footer.hint, AutomationDraftFooter.confirmHint)
+        }
+        await center.confirmShown(7, plan: plan, switching: .keep)
+        XCTAssertEqual(runner.invocations.last,
+                       ["automations", "confirm", "7", "--hash", "h1", "--content-hash", form.buffer.baseContentHash])
+        XCTAssertEqual(center.confirmations[7], .done)
+
+        // AUTO-06: never on while a hashed field is not shown.
+        let hidden = AutomationDraftFooter.make(isNew: false, bytesChanged: false, enabled: true,
+                                                needsConfirmation: false, showsAllFields: false, confirmPushes: true)
+        XCTAssertFalse(hidden.primaryEnabled)
+        XCTAssertEqual(hidden.primary, .confirm)
+    }
+
+    /// Without git, and where nothing waits for a push, the rule is today's.
+    func testEditorWithoutGitKeepsItsButtonRule() {
+        for confirmPushes in [false, true] {
+            let make = { (dirty: Bool, needs: Bool, enabled: Bool) in
+                AutomationDraftFooter.make(isNew: false, bytesChanged: dirty, enabled: enabled, needsConfirmation: needs,
+                                           confirmPushes: confirmPushes)
+            }
+            XCTAssertEqual(make(true, false, true).primary, .saveAndConfirm)
+            XCTAssertEqual(make(true, false, false).primary, .saveAndTurnOn)
+            XCTAssertEqual(make(false, true, true).primary, .confirm)
+            XCTAssertEqual(make(false, true, false).primary, .confirmAndTurnOn)
+        }
+        let unchanged = AutomationDraftFooter.make(isNew: false, bytesChanged: false, enabled: true,
+                                                   needsConfirmation: false)
+        XCTAssertFalse(unchanged.primaryEnabled)
+        XCTAssertEqual(unchanged.hint, AutomationDraftFooter.noChangesHint)
+    }
+
+    /// The recipe changed in the folder while its editor was open: Go
+    /// refuses the shown text's hash, and the owner reads why.
+    func testConfirmOfARecipeChangedMeanwhileIsRefused() async throws {
+        let center = makeCenter()
+        let plan = try await loadUnchanged(center)
+        runner.on("confirm") { _ in
+            throw CLIRunnerError.nonZeroExit(code: 1, stderr: "the recipe changed since you looked")
+        }
+        await center.confirmShown(7, plan: plan, switching: .keep)
+        guard case let .failed(message) = center.confirmations[7] else {
+            return XCTFail("\(String(describing: center.confirmations[7]))")
+        }
+        XCTAssertTrue(message.contains("the recipe changed since you looked"), message)
     }
 
     /// A check whose flush is still under way when a save starts leaves the
@@ -1070,14 +1208,14 @@ final class AutomationEditorCenterTests: XCTestCase {
 
     func testAuto06_ConfirmSheetPassesTheShownHash() async {
         let center = makeCenter()
-        await center.confirmForeign(7, shownHash: "abc123")
-        XCTAssertEqual(runner.invocations, [["automations", "confirm", "7", "--hash", "abc123"]])
+        await center.confirmForeign(7, shownHash: "abc123", contentHash: "screen")
+        XCTAssertEqual(runner.invocations, [["automations", "confirm", "7", "--hash", "abc123", "--content-hash", "screen"]])
         XCTAssertEqual(center.confirmations[7], .done)
         XCTAssertEqual(refreshed, [7])
 
-        await center.confirmForeign(8, shownHash: "def456", enable: true)
+        await center.confirmForeign(8, shownHash: "def456", contentHash: "screen", enable: true)
         XCTAssertEqual(runner.invocations.suffix(2),
-                       [["automations", "confirm", "8", "--hash", "def456"], ["automations", "enable", "8"]])
+                       [["automations", "confirm", "8", "--hash", "def456", "--content-hash", "screen"], ["automations", "enable", "8"]])
     }
 
     func testStaleConfirmReloads() async {
@@ -1086,7 +1224,7 @@ final class AutomationEditorCenterTests: XCTestCase {
                 + "recipe changed since you reviewed it; check it again with `watchtower automations show 7`\n")
         }
         let center = makeCenter()
-        await center.confirmForeign(7, shownHash: "old", enable: true)
+        await center.confirmForeign(7, shownHash: "old", contentHash: "screen", enable: true)
         XCTAssertEqual(center.confirmations[7], .stale("The recipe changed again — review it once more."))
         XCTAssertEqual(refreshed, [7], "the sheet's detail is read again")
         XCTAssertFalse(runner.invocations.contains { $0[1] == "enable" })

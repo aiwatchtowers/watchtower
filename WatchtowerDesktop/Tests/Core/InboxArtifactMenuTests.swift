@@ -335,6 +335,28 @@ final class InboxArtifactMenuTests: XCTestCase {
         XCTAssertNil(menu.pendingDelete)
     }
 
+    /// A pull changes the recipe while the confirmation is open: Go gets the
+    /// hash of the text it opened on, and its refusal is the header's.
+    func testDeleteNamesTheTextTheConfirmationOpenedOn() async throws {
+        let owner = ids.owner
+        let write = { [pool] (hash: String) in
+            try await XCTUnwrap(pool).write { db in
+                try db.execute(sql: "UPDATE automations SET content_hash = ? WHERE id = ?", arguments: [hash, owner])
+            }
+        }
+        try await write("shown")
+        vm.refresh()
+        runner.on("delete") { _ in throw Self.failure("the recipe changed since you reviewed it") }
+        let menu = model()
+        await menu.perform(.delete, on: card(owner))
+        let pending = try XCTUnwrap(menu.pendingDelete)
+        try await write("theirs")
+        vm.refresh()
+        await menu.confirmDelete(pending)
+        XCTAssertEqual(runner.invocations.last, ["automations", "delete", String(owner), "--content-hash", "shown"])
+        XCTAssertEqual(menu.headerErrors[ids.ownerOutput], "the recipe changed since you reviewed it")
+    }
+
     func testCancelledDeleteSendsNothing() async {
         let menu = model()
         await menu.perform(.delete, on: card(ids.owner))

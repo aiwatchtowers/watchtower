@@ -94,7 +94,7 @@ package struct SessionAgentStateRow: Decodable, FetchableRecord, Equatable, Send
     /// prompt, else the newest dialog past
     /// `SessionAgentStatus.terminalDialogDelay`. nil with neither.
     package var shownRequestID: Int64?
-    /// `terminal_sessions.agent_open_tools` (migration 00275, Go writes): the
+    /// `terminal_sessions.agent_open_tools` (migration 00276, Go writes): the
     /// tool calls open now, JSON conversation -> step -> stamp, of an agent
     /// that reports no permission prompt; nil = none, or a database without
     /// the column. Read through `SessionAgentStatus.toolCallOpen`.

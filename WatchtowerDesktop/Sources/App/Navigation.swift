@@ -487,6 +487,10 @@ struct MainNavigationView: View {
             appState.selectedDestination = .workbench
             Task { await vm.showAsk(askID, projectID: projectID) }
         }
+        actions.onOpenProjectSetup = {
+            appState.openAutomationPush(AutomationPushTarget(
+                place: .projectSetup, path: $0.path, automationID: $0.automationID, workbenchID: $0.workbenchID))
+        }
         return actions
     }
 
@@ -559,6 +563,7 @@ struct MainNavigationView: View {
                     actions: automationsTabActions,
                     emptyStateContext: appState.emptyStateContext,
                     editor: appState.automationEditorCenter,
+                    pushCenter: appState.automationPushCenter,
                     hooks: automationHooks(vm),
                     reactionDictionary: appState.reactionDictionaryViewModel,
                     isApplyingFeatures: appState.featureManager.isApplying,
