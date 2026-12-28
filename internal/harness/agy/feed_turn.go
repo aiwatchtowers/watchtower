@@ -174,8 +174,9 @@ type puller struct{}
 // NewPuller is agy's pull reader of turn ends.
 func NewPuller() sessionagent.Puller { return puller{} }
 
-// Locate is the stored path when it is in the conversation's folder, else the
-// place agy keeps the conversation's full transcript under home.
+// Locate is the stored path when it is an absolute path of a regular file with
+// the conversation's id as one of its folders (or its name), else the place agy
+// keeps the conversation's full transcript under home.
 func (puller) Locate(home, sessionID, storedPath string) (string, bool) {
 	if sessionID == "" || sessionID == "." || sessionID == ".." || strings.ContainsRune(sessionID, filepath.Separator) {
 		return "", false

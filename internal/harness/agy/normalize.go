@@ -53,10 +53,12 @@ const (
 // The conversation id and the transcript come with the root conversation's
 // SessionStart and with every PreInvocation of it. /clear and /new are one
 // command: the next prompt opens a new conversation with its own
-// SessionStart. After `agy -r` and after a move in agy's conversation picker
-// there is none, so the move shows as the next prompt's id. The first model
-// call of a turn reads as the prompt, a later one as work that goes on. PostInvocation only closes tool calls. A Stop with a subagent
-// still running is work that goes on: agy starts the next call by itself.
+// SessionStart. After `agy -r` (also with an id it does not know) and after a
+// move in agy's conversation picker there is none, so the move shows as the
+// next prompt's id. The first model call of a turn reads as the prompt, a later
+// one as work that goes on. PostInvocation only closes tool calls. A Stop with
+// a subagent still running is work that goes on: agy starts the next call by
+// itself.
 //
 // A subagent's event keeps no Event, id, path or folder, only its tool calls.
 // An event of a name we do not know is ignored.
@@ -109,7 +111,7 @@ func genericEvent(p hookPayload) string {
 		return "PostToolUse" // working, about no tool
 	case hookStop:
 		switch {
-		case stopFailed(p):
+		case stopFailed(p): // first: a failure with a subagent still at work is not captured, and reads as one
 			return "StopFailure"
 		case !p.FullyIdle:
 			return "PostToolUse" // working, about no tool

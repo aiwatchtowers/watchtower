@@ -149,6 +149,13 @@ func TestAgyStopNotFullyIdleStaysWorking(t *testing.T) {
 	assert.Empty(t, ev.ToolName)
 }
 
+// A failed Stop while a subagent works reads as the failure. No such Stop is
+// captured; this pins what we chose.
+func TestAgyFailedStopNotFullyIdleIsAFailure(t *testing.T) {
+	stop := edited(t, firstHook(t, "subagent_turn", "Stop"), map[string]any{"error": "model call failed"})
+	assert.Equal(t, "StopFailure", normalized(t, stop).Event)
+}
+
 func TestAgyNormalizeUnknownEvent(t *testing.T) {
 	raw := edited(t, firstHook(t, "plain_turn", "Stop"), map[string]any{"hookEventName": "Later", "surprise": 1})
 	ev := normalized(t, raw)

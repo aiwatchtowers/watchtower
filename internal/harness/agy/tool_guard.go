@@ -262,7 +262,7 @@ func ownFile(path string, ours func(string) bool) (target string, ok bool) {
 func (g *toolGuard) inDescriptions(path string) bool {
 	dir, _ := filepath.Split(path)
 	for _, root := range g.roots {
-		if rest, in := strings.CutPrefix(dir, root); in && strings.HasSuffix(rest, "/mcp/"+serverName+"/") {
+		if rest, in := strings.CutPrefix(dir, root+"/"); in && strings.HasSuffix("/"+rest, "/mcp/"+serverName+"/") {
 			return true
 		}
 	}
