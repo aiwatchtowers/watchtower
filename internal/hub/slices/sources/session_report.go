@@ -125,6 +125,9 @@ type SessionReportRunner struct {
 	o         SessionReportOptions
 	wake      *runnerWake
 	summaries *cadence[map[int64]ReportSummary]
+	// Runs given up on that have not returned: reports by session, summaries
+	// by workbench.
+	reportRuns, summaryRuns *inflight
 
 	mu      sync.Mutex
 	entries map[int64]*reportEntry
@@ -192,8 +195,9 @@ func SessionReport(d *db.DB, o SessionReportOptions) (*SessionReportRunner, erro
 	}
 	return &SessionReportRunner{
 		d: d, o: o, wake: newRunnerWake(o.MinimumGap),
-		summaries: newCadence[map[int64]ReportSummary](o.Timing.SummaryEvery, o.Timing.SummarySpacing),
-		entries:   map[int64]*reportEntry{}, lastText: map[int64]string{},
+		summaries:  newCadence[map[int64]ReportSummary](o.Timing.SummaryEvery, o.Timing.SummarySpacing),
+		reportRuns: newInflight("session report for session"), summaryRuns: newInflight("session report summary for workbench"),
+		entries: map[int64]*reportEntry{}, lastText: map[int64]string{},
 	}, nil
 }
 
@@ -353,7 +357,8 @@ func (r *SessionReportRunner) nextWait() time.Duration {
 // sidecar to the window, runs the due reports one after the other (phone
 // requests first), then the due summaries. A ctx that ends during the pass
 // stops it before its next run; the run in flight stores nothing and every
-// session the pass did not finish stays due. It returns the sessions whose
+// session the pass did not finish stays due, as does one whose run was given
+// up on earlier and still runs (inflight). It returns the sessions whose
 // report was started.
 func (r *SessionReportRunner) RunDue(ctx context.Context) []int64 {
 	if err := r.Seed(ctx); err != nil {
@@ -399,14 +404,19 @@ func (r *SessionReportRunner) RunDue(ctx context.Context) []int64 {
 	}
 	due := r.takeDue(listed, stored)
 	var attempted []int64
+	var skipped []reportTaken
 	for len(due) > 0 && ctx.Err() == nil {
+		if r.reportRuns.busy(ctx, due[0].sessionID, r.o.Timing.Timeout) {
+			skipped, due = append(skipped, due[0]), due[1:]
+			continue
+		}
 		attempted = append(attempted, due[0].sessionID)
 		if !r.run(ctx, due[0]) {
 			break
 		}
 		due = due[1:]
 	}
-	r.restore(due)
+	r.restore(append(skipped, due...))
 	if ctx.Err() == nil {
 		r.runSummaries(ctx, listed)
 	}
@@ -543,7 +553,7 @@ func (r *SessionReportRunner) restore(unfinished []reportTaken) {
 // (nothing stored). A failure keeps the stored report and counts as
 // finished.
 func (r *SessionReportRunner) run(ctx context.Context, t reportTaken) bool {
-	rep, err := bounded(ctx, r.o.Timing.Timeout, func(ctx context.Context) (sessionreport.Report, error) {
+	rep, err := boundedFor(ctx, r.reportRuns, t.sessionID, r.o.Timing.Timeout, func(ctx context.Context) (sessionreport.Report, error) {
 		return r.o.Fetch(ctx, t.workbenchID, t.sessionID, t.network)
 	})
 	if ctx.Err() != nil {
@@ -611,9 +621,14 @@ func (r *SessionReportRunner) runSummaries(ctx context.Context, listed []windowe
 	due := r.summaries.takeDue(sortedUnion(r.summaries.ids(), live), published, r.o.Now(),
 		func(id int64, requested bool) bool { return live[id] || requested },
 		func(id int64) bool { return live[id] })
+	var skipped []cadenceTaken
 	for len(due) > 0 && ctx.Err() == nil {
 		id := due[0].id
-		rows, err := bounded(ctx, r.o.Timing.SummaryTimeout, func(ctx context.Context) ([]sessionreport.Summary, error) {
+		if r.summaryRuns.busy(ctx, id, r.o.Timing.SummaryTimeout) {
+			skipped, due = append(skipped, due[0]), due[1:]
+			continue
+		}
+		rows, err := boundedFor(ctx, r.summaryRuns, id, r.o.Timing.SummaryTimeout, func(ctx context.Context) ([]sessionreport.Summary, error) {
 			return r.o.Summaries(ctx, id)
 		})
 		if ctx.Err() != nil {
@@ -635,7 +650,7 @@ func (r *SessionReportRunner) runSummaries(ctx context.Context, listed []windowe
 		}
 		due = due[1:]
 	}
-	r.summaries.restore(due)
+	r.summaries.restore(append(skipped, due...))
 }
 
 // changed tells the hub a stored value changed.

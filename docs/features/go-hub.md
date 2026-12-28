@@ -1248,6 +1248,17 @@ report milestones of `session_timeline` — still follow the state change's `sig
   first pass after the start runs every live session and every session without a stored report (offline, no gh) and
   republishes the stored reports (`TestSessionReportAChangeWhileTheHubWasOffRunsOnTheFirstPass`); the phone repeats
   `session_chat_request` every minute and may repeat a report request.
+- **Runs given up on.** The main database's pool has one connection, so a run whose reads ignore its timeout keeps
+  waiting for it while the next run queues behind. The board reads behind the report, its summaries and the git
+  refresher therefore take the run's ctx (`GetWorkbenchBoardContext`, `SessionLinkedTargetsContext`,
+  `GetWorkbenchContext` and their siblings in `internal/db`): a timed-out read leaves the queue
+  (`TestTimedOutReportReadLeavesNoWaiter`, `TestContextReadsLeaveTheConnectionQueue`). A run that still has not
+  returned (a call that takes no ctx) is tracked per session (reports) or workbench (summaries, git status) by
+  `inflight` in `runner.go`: no second run starts for that key until it returns, the stored value stays, one line is
+  logged, and the skipped run stays due (`TestNoSecondRunWhileAnAbandonedOneLives`,
+  `TestARunSkippedForAnAbandonedOneStaysDue`). A run cut by a stop is first waited for, up to its timeout
+  (`TestARunCutByAStopIsWaitedForThenGivenUp`). The tracker is memory only: a hub restart ends the run with its
+  process. The session chat runner is not covered.
 - **Writers.** The cached report (sidecar `session_reports`) is written only by the report runner's loop
   (`save`, pruned by `RunDue`), and the session chat payloads only by the chat loop's `run`: background and requested
   passes are the same loop, serial, so the later pass's value wins. The request state (`reportEntry.networkRequested`,

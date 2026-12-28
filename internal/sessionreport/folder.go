@@ -48,7 +48,7 @@ func homeFolder(ctx context.Context, d *db.DB, workbenchID int64) (benchFolder, 
 	if !errors.Is(err, db.ErrWorkbenchNotFound) {
 		return benchFolder{}, err
 	}
-	wb, err := d.GetWorkbench(workbenchID)
+	wb, err := d.GetWorkbenchContext(ctx, workbenchID)
 	if err != nil {
 		return benchFolder{}, err
 	}
@@ -58,9 +58,9 @@ func homeFolder(ctx context.Context, d *db.DB, workbenchID int64) (benchFolder, 
 // folderPRStates is the PR cache of bench folder folderID of workbench
 // workbenchID; a folder id 0 (a bench with no folder row) has no cache: an
 // empty map, never a failed report.
-func folderPRStates(d *db.DB, workbenchID, folderID int64) (map[string]db.PRState, error) {
+func folderPRStates(ctx context.Context, d *db.DB, workbenchID, folderID int64) (map[string]db.PRState, error) {
 	if folderID == 0 {
 		return map[string]db.PRState{}, nil
 	}
-	return d.PRStates(workbenchID, folderID)
+	return d.PRStatesContext(ctx, workbenchID, folderID)
 }

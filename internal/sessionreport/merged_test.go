@@ -91,7 +91,7 @@ func TestProj14_SharedBranchNeverCountsMerged(t *testing.T) {
 
 func TestMergeBase(t *testing.T) {
 	d := mergedFixture(t)
-	b, err := loadBoard(d, 1)
+	b, err := loadBoard(context.Background(), d, 1)
 	require.NoError(t, err)
 	for id, want := range map[int64]string{
 		111: "feature/x", 112: "feature/x", 116: "feature/x", 121: "feature/x-ui",

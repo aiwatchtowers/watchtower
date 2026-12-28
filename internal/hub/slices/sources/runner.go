@@ -9,6 +9,7 @@ package sources
 import (
 	"context"
 	"errors"
+	"log"
 	"slices"
 	"sync"
 	"time"
@@ -139,6 +140,92 @@ func bounded[T any](ctx context.Context, timeout time.Duration, fn func(context.
 			return zero, errRunTimedOut
 		}
 		return zero, ctx.Err()
+	}
+}
+
+// inflight tracks the runs a runner gave up on that have not returned, by
+// session or workbench id. One may still hold or wait for the database's one
+// connection, or sit in a system call: a second run for its key would only
+// queue behind it, so the runner starts none until it returns.
+type inflight struct {
+	what string // the runs' name in the log
+
+	mu   sync.Mutex
+	runs map[int64]*abandonedRun
+}
+
+// abandonedRun is a run bounded returned without.
+type abandonedRun struct {
+	done chan struct{} // closed when the run returned
+	// stopped: a stop cut it, not its timeout, so it is likely on its way
+	// out and the next pass first waits for it.
+	stopped bool
+	logged  bool
+}
+
+func newInflight(what string) *inflight {
+	return &inflight{what: what, runs: map[int64]*abandonedRun{}}
+}
+
+// boundedFor is bounded for key's run, noted in f when it is given up on.
+func boundedFor[T any](ctx context.Context, f *inflight, key int64, timeout time.Duration, fn func(context.Context) (T, error)) (T, error) {
+	done := make(chan struct{})
+	v, err := bounded(ctx, timeout, func(ctx context.Context) (T, error) {
+		defer close(done)
+		return fn(ctx)
+	})
+	if !closed(done) {
+		f.mu.Lock()
+		f.runs[key] = &abandonedRun{done: done, stopped: ctx.Err() != nil}
+		f.mu.Unlock()
+	}
+	return v, err
+}
+
+// busy reports whether key's abandoned run still lives, so no new one may
+// start; it logs that once per abandoned run. A run cut by a stop is first
+// waited for, up to timeout.
+func (f *inflight) busy(ctx context.Context, key int64, timeout time.Duration) bool {
+	f.mu.Lock()
+	for id, r := range f.runs {
+		if closed(r.done) {
+			delete(f.runs, id)
+		}
+	}
+	r, ok := f.runs[key]
+	wait := ok && r.stopped
+	f.mu.Unlock()
+	if !ok {
+		return false
+	}
+	if wait {
+		t := time.NewTimer(timeout)
+		defer t.Stop()
+		select {
+		case <-r.done:
+			return false
+		case <-ctx.Done():
+			return true
+		case <-t.C:
+		}
+	}
+	f.mu.Lock()
+	first := !r.logged
+	r.stopped, r.logged = false, true
+	f.mu.Unlock()
+	if first {
+		log.Printf("hub slices: %s %d was given up on and is still running; keeping the last value, no new run until it returns", f.what, key)
+	}
+	return true
+}
+
+// closed reports whether ch is closed, without blocking.
+func closed(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
 	}
 }
 

@@ -63,6 +63,7 @@ type GitRefresher struct {
 	d    *db.DB
 	o    GitRefresherOptions
 	c    *cadence[GitSnapshot]
+	runs *inflight
 	wake *runnerWake
 }
 
@@ -78,7 +79,7 @@ func NewGitRefresher(d *db.DB, o GitRefresherOptions) *GitRefresher {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	g := &GitRefresher{d: d, o: o, c: newCadence[GitSnapshot](o.Timing.Every, o.Timing.MinSpacing), wake: newRunnerWake(o.MinimumGap)}
+	g := &GitRefresher{d: d, o: o, c: newCadence[GitSnapshot](o.Timing.Every, o.Timing.MinSpacing), runs: newInflight("git status for workbench"), wake: newRunnerWake(o.MinimumGap)}
 	if g.o.Fetch == nil {
 		g.o.Fetch = g.readStatus
 	}
@@ -112,7 +113,8 @@ func (g *GitRefresher) Run(ctx context.Context) error {
 // RefreshDue is one pass: every due workbench, one after the other. A ctx
 // that ends during the pass stops it before its next read; the read in
 // flight stores nothing and every workbench the pass did not finish stays
-// due. It returns the workbenches whose read was started.
+// due, as does one whose read was given up on earlier and still runs
+// (inflight). It returns the workbenches whose read was started.
 func (g *GitRefresher) RefreshDue(ctx context.Context) []int64 {
 	ids, err := g.publishedIDs(ctx)
 	if err != nil {
@@ -126,21 +128,26 @@ func (g *GitRefresher) RefreshDue(ctx context.Context) []int64 {
 	always := func(int64) bool { return true }
 	due := g.c.takeDue(ids, keep, g.o.Now(), func(int64, bool) bool { return true }, always)
 	var attempted []int64
+	var skipped []cadenceTaken
 	for len(due) > 0 && ctx.Err() == nil {
+		if g.runs.busy(ctx, due[0].id, g.o.Timing.Timeout) {
+			skipped, due = append(skipped, due[0]), due[1:]
+			continue
+		}
 		attempted = append(attempted, due[0].id)
 		if !g.refresh(ctx, due[0].id) {
 			break
 		}
 		due = due[1:]
 	}
-	g.c.restore(due)
+	g.c.restore(append(skipped, due...))
 	return attempted
 }
 
 // refresh reads one workbench; false when ctx ended during the read
 // (nothing stored). A failure counts as finished: it keeps the last value.
 func (g *GitRefresher) refresh(ctx context.Context, id int64) bool {
-	st, err := bounded(ctx, g.o.Timing.Timeout, func(ctx context.Context) (workbenchgit.Status, error) {
+	st, err := boundedFor(ctx, g.runs, id, g.o.Timing.Timeout, func(ctx context.Context) (workbenchgit.Status, error) {
 		return g.o.Fetch(ctx, id)
 	})
 	if ctx.Err() != nil {
@@ -189,7 +196,7 @@ func (g *GitRefresher) publishedIDs(ctx context.Context) ([]int64, error) {
 // readStatus is `workbench git status --workbench N --json` in-process: the
 // workbench folder's status, every git process in its own group.
 func (g *GitRefresher) readStatus(ctx context.Context, id int64) (workbenchgit.Status, error) {
-	w, err := g.d.GetWorkbench(id)
+	w, err := g.d.GetWorkbenchContext(ctx, id)
 	if err != nil {
 		return workbenchgit.Status{}, fmt.Errorf("workbench %d: %w", id, err)
 	}
