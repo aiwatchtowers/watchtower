@@ -33,11 +33,14 @@ class Clock {
   settled(): Promise<void> {
     return this.noHook() ? Promise.resolve() : new Promise((done) => this.settling.push(done))
   }
-  // drained resolves once the queue has nothing more it may run now, so a
-  // test can tell from the hooks count that a call was not made.
+  heard: () => Promise<void> = async () => {} // Bell.heard, set by World
+  // drained resolves once the queue has nothing more it may run now and the
+  // bell has told of every call that ended, so a test can tell from the hooks
+  // count, or from the calls, that one was not made.
   async drained() {
     do {
       await this.settled()
+      await this.heard()
       await new Promise((r) => setImmediate(r))
     } while (!this.noHook())
   }
@@ -78,6 +81,7 @@ class Clock {
 class Bell {
   calls: Call[] = []
   waiters: { n: number; hook: string; done: (c: Call) => void }[] = []
+  hearing: (() => void)[] = []
   closed = false
   text = ""
   root: string
@@ -98,7 +102,16 @@ class Bell {
       this.read()
     })
   }
+  // heard resolves once every line now in the FIFO is read: a hook may be seen
+  // to exit before the line it wrote is.
+  heard(): Promise<void> {
+    return new Promise((done) => {
+      this.hearing.push(done)
+      fs.writeSync(this.fd, "heard\n")
+    })
+  }
   ring(line: string) {
+    if (line === "heard") return this.hearing.shift()!()
     const [pid, hook] = line.split(" ")
     const raw = fs.readFileSync(join(this.root, "calls", pid), "utf8")
     const cut = raw.indexOf("\n")
@@ -150,6 +163,7 @@ class World {
     // gone, so no stub outlives the test run.
     this.holdFd = fs.openSync(join(this.root, "hold"), fs.constants.O_RDWR)
     this.bell = new Bell(this.root)
+    this.clock.heard = () => this.bell.heard()
     // The held cat starts before the bell rings, so a SIGTERM sent on the bell
     // reaches it too, and "hold" is open by then, so release cannot come before
     // the open; opened read-write, the bell never blocks an orphan.
