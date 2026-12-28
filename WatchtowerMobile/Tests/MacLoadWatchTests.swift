@@ -26,14 +26,26 @@ final class MacLoadWatchTests: XCTestCase {
         MacLoadWatch(patience: patience, foreground: true, clock: clock) { [weak self] in self?.asked.append($0) }
     }
 
-    /// Lets every task that is ready run: nothing here waits on a real clock.
-    private func settle() async {
+    /// Waits until the watch's timers sleep: the request's while it looks, and the silence's until it is reported. A
+    /// timer goes to sleep off the main actor, so time that moves before that would shift its deadline.
+    private func parked(_ watch: MacLoadWatch, line: UInt = #line) async throws {
+        try await pollBounded({
+            self.clock.sleeperCount == (watch.isLooking ? (watch.notAnswering ? 1 : 2) : 0)
+        }, "the watch's timers sleep", line: line)
+        // A request that should not have gone out would be recorded by now.
         for _ in 0..<50 { await Task.yield() }
     }
 
-    private func advance(_ seconds: Int) async {
+    private func advance(_ watch: MacLoadWatch, _ seconds: Int, line: UInt = #line) async throws {
+        try await parked(watch, line: line)
         clock.advance(by: .seconds(seconds))
-        await settle()
+        try await parked(watch, line: line)
+    }
+
+    /// Waits for the requests that must have gone out by now.
+    private func asks(_ expected: [MacLoadPeriod], _ message: String = "asked", line: UInt = #line) async throws {
+        try await pollBounded({ self.asked.count >= expected.count }, message, line: line)
+        XCTAssertEqual(asked, expected, message, line: line)
     }
 
     private func numbers(at seconds: TimeInterval) -> MacLoadSnapshot {
@@ -42,148 +54,132 @@ final class MacLoadWatchTests: XCTestCase {
 
     // MARK: - Requests
 
-    func testAsksAtOnceAndEveryMinuteWhileOnScreen() async {
+    func testAsksAtOnceAndEveryMinuteWhileOnScreen() async throws {
         let watch = watch()
-        await settle()
+        try await parked(watch)
         XCTAssertEqual(asked, [], "nobody looks")
         watch.appear(screen)
-        await settle()
-        XCTAssertEqual(asked, [.day])
+        try await asks([.day])
         for minute in 1...3 {
-            await advance(59)
+            try await advance(watch, 59)
             XCTAssertEqual(asked.count, minute)
-            await advance(1)
-            XCTAssertEqual(asked.count, minute + 1)
+            try await advance(watch, 1)
+            try await asks(Array(repeating: .day, count: minute + 1))
         }
         watch.disappear(screen)
-        await settle()
-        await advance(300)
+        try await advance(watch, 300)
         XCTAssertEqual(asked.count, 4, "left")
     }
 
-    func testAsksNothingInTheBackgroundAndAtOnceOnTheReturn() async {
+    func testAsksNothingInTheBackgroundAndAtOnceOnTheReturn() async throws {
         let watch = watch()
         watch.appear(screen)
-        await settle()
+        try await asks([.day])
         watch.setForeground(false)
-        await settle()
-        await advance(300)
+        try await advance(watch, 300)
         XCTAssertEqual(asked.count, 1)
         watch.setForeground(true)
-        await settle()
-        XCTAssertEqual(asked.count, 2)
+        try await asks([.day, .day])
 
         watch.setForeground(false)
         watch.disappear(screen)
         watch.appear(screen)
-        await settle()
+        try await parked(watch)
         XCTAssertEqual(asked.count, 2, "on screen, but the app is not in front")
     }
 
-    func testAnotherPeriodIsAskedAtOnce() async {
+    func testAnotherPeriodIsAskedAtOnce() async throws {
         let watch = watch()
         watch.period = .week
-        await settle()
+        try await parked(watch)
         XCTAssertEqual(asked, [])
         watch.appear(screen)
-        await settle()
-        await advance(20)
+        try await advance(watch, 20)
         watch.period = .year
-        await settle()
-        XCTAssertEqual(asked, [.week, .year])
-        await advance(59)
+        try await asks([.week, .year])
+        try await advance(watch, 59)
         XCTAssertEqual(asked.count, 2)
-        await advance(1)
-        XCTAssertEqual(asked, [.week, .year, .year])
+        try await advance(watch, 1)
+        try await asks([.week, .year, .year])
     }
 
     /// SwiftUI may show the next screen before it takes the last one away.
-    func testOneOfTwoScreensLeavingKeepsAsking() async {
+    func testOneOfTwoScreensLeavingKeepsAsking() async throws {
         let watch = watch()
         watch.appear(screen)
         watch.appear(UUID())
-        await settle()
-        XCTAssertEqual(asked.count, 1)
+        try await asks([.day])
         watch.disappear(screen)
-        await settle()
-        await advance(60)
-        XCTAssertEqual(asked.count, 2)
+        try await advance(watch, 60)
+        try await asks([.day, .day])
     }
 
     /// A send that hangs is not joined by more of the same.
-    func testAHungRequestIsNotRepeated() async {
+    func testAHungRequestIsNotRepeated() async throws {
         var held: [CheckedContinuation<Void, Never>] = []
+        var ended = 0
         let watch = MacLoadWatch(patience: .seconds(30), foreground: true, clock: clock) { [weak self] period in
             self?.asked.append(period)
             await withCheckedContinuation { held.append($0) }
+            ended += 1
         }
         watch.appear(screen)
-        await settle()
-        await advance(60)
+        try await asks([.day])
+        try await advance(watch, 60)
         XCTAssertEqual(asked, [.day])
         held.forEach { $0.resume() }
         held = []
-        await settle()
-        await advance(60)
-        XCTAssertEqual(asked, [.day, .day])
+        try await pollBounded({ ended == 1 }, "the first request ended")
+        try await advance(watch, 60)
+        try await asks([.day, .day])
         held.forEach { $0.resume() }
     }
 
     /// Scrolled to the spend and back: the same look goes on, with its minute and its silence.
-    func testAShortAbsenceIsTheSameLook() async {
+    func testAShortAbsenceIsTheSameLook() async throws {
         let watch = watch()
         watch.appear(screen)
-        await settle()
-        await advance(20)
+        try await advance(watch, 20)
         watch.disappear(screen)
-        await settle()
-        await advance(4)
+        try await advance(watch, 4)
         watch.appear(screen)
-        await settle()
+        try await parked(watch)
         XCTAssertEqual(asked.count, 1, "asked 24 s ago")
-        await advance(5)
+        try await advance(watch, 5)
         XCTAssertFalse(watch.notAnswering)
-        await advance(1)
+        try await advance(watch, 1)
         XCTAssertTrue(watch.notAnswering, "30 s from the first request")
 
         watch.disappear(screen)
-        await settle()
-        await advance(4)
+        try await advance(watch, 4)
         watch.appear(screen)
         XCTAssertTrue(watch.notAnswering, "still silent, at once")
-        await settle()
-        await advance(25)
+        try await advance(watch, 25)
         XCTAssertEqual(asked.count, 1)
-        await advance(1)
-        XCTAssertEqual(asked.count, 2, "60 s after the first")
+        try await advance(watch, 1)
+        try await asks([.day, .day], "60 s after the first")
     }
 
     /// The minute came while the section was away: nothing then, one request on the return.
-    func testARequestDueInAShortAbsenceGoesOutOnTheReturn() async {
+    func testARequestDueInAShortAbsenceGoesOutOnTheReturn() async throws {
         let watch = watch()
         watch.appear(screen)
-        await settle()
-        await advance(58)
+        try await advance(watch, 58)
         watch.disappear(screen)
-        await settle()
-        await advance(4)
+        try await advance(watch, 4)
         XCTAssertEqual(asked.count, 1)
         watch.appear(screen)
-        await settle()
-        XCTAssertEqual(asked.count, 2)
+        try await asks([.day, .day])
     }
 
-    func testALongerAbsenceIsANewLook() async {
+    func testALongerAbsenceIsANewLook() async throws {
         let watch = watch()
         watch.appear(screen)
-        await settle()
-        await advance(30)
+        try await advance(watch, 30)
         watch.disappear(screen)
-        await settle()
-        await advance(10)
+        try await advance(watch, 10)
         watch.appear(screen)
-        await settle()
-        XCTAssertEqual(asked.count, 2)
+        try await asks([.day, .day])
         XCTAssertFalse(watch.notAnswering)
     }
 
@@ -196,10 +192,9 @@ final class MacLoadWatchTests: XCTestCase {
             let watch = watch(patience: .seconds(seconds))
             watch.receive(numbers(at: 0)) // what the phone kept
             watch.appear(screen)
-            await settle()
-            await advance(seconds - 1)
+            try await advance(watch, seconds - 1)
             XCTAssertFalse(watch.notAnswering)
-            await advance(1)
+            try await advance(watch, 1)
             XCTAssertTrue(watch.notAnswering)
             watch.disappear(screen)
         }
@@ -209,44 +204,37 @@ final class MacLoadWatchTests: XCTestCase {
         let watch = watch()
         watch.receive(numbers(at: 0))
         watch.appear(screen)
-        await settle()
-        await advance(20)
+        try await advance(watch, 20)
         watch.receive(numbers(at: 860))
-        await settle()
-        await advance(29)
+        try await advance(watch, 29)
         XCTAssertFalse(watch.notAnswering, "29 s after the answer")
-        await advance(1)
+        try await advance(watch, 1)
         XCTAssertTrue(watch.notAnswering)
         // A number rebuilt after a restart of the daemon may carry an earlier time: still an answer.
         watch.receive(numbers(at: 840))
         XCTAssertFalse(watch.notAnswering)
     }
 
-    func testThePeriodDoesNotStartTheSilenceAnew() async {
+    func testThePeriodDoesNotStartTheSilenceAnew() async throws {
         let watch = watch()
         watch.appear(screen)
-        await settle()
-        await advance(20)
+        try await advance(watch, 20)
         watch.period = .hour
-        await settle()
-        await advance(10)
+        try await advance(watch, 10)
         XCTAssertTrue(watch.notAnswering, "30 s from the first request of this look")
     }
 
-    func testEachLookStartsPatientAgain() async {
+    func testEachLookStartsPatientAgain() async throws {
         let watch = watch()
         watch.appear(screen)
-        await settle()
-        await advance(30)
+        try await advance(watch, 30)
         XCTAssertTrue(watch.notAnswering)
         watch.disappear(screen)
         XCTAssertFalse(watch.notAnswering)
-        await settle()
-        await advance(300)
+        try await advance(watch, 300)
         XCTAssertFalse(watch.notAnswering, "nobody asks")
         watch.appear(screen)
-        await settle()
-        await advance(29)
+        try await advance(watch, 29)
         XCTAssertFalse(watch.notAnswering)
     }
 
@@ -254,8 +242,7 @@ final class MacLoadWatchTests: XCTestCase {
         let watch = watch()
         watch.receive(numbers(at: 0))
         watch.appear(screen)
-        await settle()
-        await advance(30)
+        try await advance(watch, 30)
         watch.receive(MacLoadSnapshot())
         XCTAssertTrue(watch.notAnswering)
     }
@@ -453,8 +440,8 @@ final class MacLoadWatchTests: XCTestCase {
         XCTAssertFalse(labels(host).contains("CPU, 34%"))
         XCTAssertTrue(second.macLoad.isLooking)
         var sent: [ActionRequestPayload] = []
-        for _ in 0..<1_000 where sent.isEmpty {
-            await Task.yield()
+        for _ in 0..<pollMaxSleeps where sent.isEmpty {
+            await pollSleepStep()
             sent = try await requests(DemoSeed.secondary, demo)
         }
         XCTAssertEqual(sent.map(\.params), [["period": .string("day")]])
