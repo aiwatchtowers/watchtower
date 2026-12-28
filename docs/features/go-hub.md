@@ -336,12 +336,13 @@ rulings asks #827, #881, #883). The hub leaves the test workspace for real data 
   no handler run, sessions untouched; re-read every 5 min (`NeedsRelayPoll`) and at once on `ENTITLEMENT_EXPIRED`,
   `SLOT_REMOVED` or `ENTITLEMENT_INACTIVE`; pairing is never paused. Resume publishes one full diff.
   Any publisher pause (`PauseFor`: this one, a transport switch, no iCloud, a CloudKit reset, staged assets) ends a
-  cycle already running. Its reads are cancelled at once and no further kind is read. A save or delete in progress
-  gets up to `pauseWriteGrace` (10 s) to answer and is then recorded in `slice_state` as usual; the cycle ends before
-  its next request (an alert's signal record still follows its alert). Only a write that has not answered by then is
-  cancelled. `PauseFor` returns once the cycle has ended (a call that ignores its context holds it longer). Such a
-  cycle is no failure: no error, no retry backoff, no `stuck_since` for the kinds it cut off, which the full diff
-  after Resume covers; a kind that failed before the pause, or a refusal that arrives with it, keeps its error and its
+  cycle already running. Its reads are cancelled at once and no further kind is read. The one Save or
+  Delete call in progress gets up to `pauseWriteGrace` (10 s): all its requests (its chunks, the relay's asset
+  uploads) may still go out within the grace, and once it answers it is recorded in `slice_state` as usual. No other
+  Save or Delete call begins, except the one for an alert's signals, which follow their alert within the same grace.
+  A call that outlives the grace, be it by a later chunk, is cancelled and unrecorded as a whole. `PauseFor` returns once the cycle has ended (a call that ignores its context holds it longer). Such a
+  cycle is no failure: no error, no retry backoff, no `stuck_since` for the kinds it cut off (unless a record of the
+  kind was refused before), which the full diff after Resume covers; a kind that failed before the pause, or a refusal that arrives with it, keeps its error and its
   backoff. Known limit: a write cancelled after the grace has an unknown outcome and records nothing, as when the
   daemon stops in one, and the next full diff saves the record again. So a new record whose save landed and whose item
   then leaves its source stays in the zone; a record whose delete landed and whose item then returns unchanged stays

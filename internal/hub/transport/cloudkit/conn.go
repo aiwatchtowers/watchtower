@@ -144,6 +144,9 @@ func (c *Client) connect(ctx context.Context) (*conn, error) {
 	var d net.Dialer
 	nc, err := d.DialContext(ctx, "unix", path)
 	if err != nil {
+		if ctx.Err() != nil { // the caller gave up: no word on the bridge
+			return nil, ctx.Err()
+		}
 		return nil, fmt.Errorf("cloudkit: bridge not reachable: %w", unreachable(err))
 	}
 	uc, ok := nc.(*net.UnixConn)

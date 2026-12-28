@@ -494,8 +494,10 @@ func (p *Publisher) Resume() { p.ResumeFor("") }
 // PauseFor holds the publisher for reason. Holds are a set: it runs again
 // only once every reason was released, so one pauser (the transport switch)
 // never lifts another's (the admission gate). A cycle already running ends:
-// its reads are cancelled at once, and a save or delete in progress has
-// pauseWriteGrace to answer and be recorded before it is cancelled too. PauseFor
+// its reads are cancelled at once, and the one Save or Delete call in progress
+// has pauseWriteGrace to send all its requests (its chunks, the relay's asset
+// uploads; an alert's signals too), answer and be recorded before it is
+// cancelled, unrecorded as a whole even if some chunks landed. PauseFor
 // returns once the cycle has ended; only a source or transport call that
 // ignores its context holds it longer. A cancelled write's outcome is unknown:
 // it may have reached the zone, and the CloudKit bridge, which has no cancel,
@@ -961,11 +963,13 @@ func (p *Publisher) Run(ctx context.Context) error {
 // refused) or ctx ended: then it stops there. Every failure comes back in
 // the cycle's (joined) error. A pause (PauseFor) ends the cycle, Aborted, with
 // the kind it interrupted and those after it in Unfinished, and is no failure:
-// a read ends at once, a write in progress is recorded when it answers within
-// pauseWriteGrace, and no further request is sent (an alert's signal still
-// follows its alert). A write cancelled after the grace has an unknown outcome
-// and records nothing, as when the daemon stops in one; the next full diff
-// writes it again.
+// a read ends at once, and no Save or Delete call begins after the pause but
+// an alert's signals, which follow their alert. The one call in progress may
+// send all its requests (its chunks, the relay's asset uploads) within
+// pauseWriteGrace and is recorded when it answers by then. One that outlives
+// the grace, be it by its last chunk, is cancelled and unrecorded as a whole,
+// as when the daemon stops in one: its outcome is unknown and the next full
+// diff writes it again.
 func (p *Publisher) Cycle(caller context.Context, kinds []Kind) (CycleReport, error) {
 	if !p.cycleMu.TryLock() {
 		if p.cycleBlocked != nil {
@@ -1051,14 +1055,21 @@ func (p *Publisher) Cycle(caller context.Context, kinds []Kind) (CycleReport, er
 			continue
 		}
 		tried++
-		skipped := len(rep.Skipped)
+		skipped, saved := len(rep.Skipped), rep.Saved
 		p.startPastRetry(k, &rep)
 		wrote, err := p.publishKind(ctx, k, srcs, &rep)
 		if ctx.paused() && errors.Is(err, context.Canceled) {
-			// The pause's doing, not k's: k is not stuck, failed or retried. Any
-			// other error (a refusal that came with the pause) is k's own.
+			// The pause's doing, not k's: k is not failed or retried. Any other
+			// error (a refusal that came with the pause) is k's own. What k's
+			// save did before the pause stopped its delete counts as usual.
 			if wrote {
 				p.lastWrite[k] = now
+			}
+			if rep.Saved > saved {
+				p.stampSaved(k)
+			}
+			if len(rep.Skipped) > skipped {
+				p.noteKindOutcome(k, false, now)
 			}
 			p.endPaused(&rep, todo[i:], published)
 			return rep, errors.Join(errs...)

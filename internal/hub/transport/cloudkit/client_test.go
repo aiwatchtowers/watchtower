@@ -701,6 +701,21 @@ func TestAnEndedContextStopsBeforeTheNextChunk(t *testing.T) {
 	}
 }
 
+// TestADialCutByItsContextIsNoOutage: a call whose ctx ends while the client
+// connects to the bridge reports the ctx, not a bridge that is unavailable.
+func TestADialCutByItsContextIsNoOutage(t *testing.T) {
+	r := newRig(t) // nothing sent yet: the first call dials
+	ctx, cancel := context.WithCancel(r.ctx)
+	cancel()
+	_, err := r.c.Changes(ctx, dataZone, 0)
+	if !errors.Is(err, context.Canceled) || errors.Is(err, transport.ErrUnavailable) {
+		t.Errorf("a dial with its ctx cancelled = %v, want the cancellation", err)
+	}
+	if _, err := r.c.Changes(r.ctx, dataZone, 0); err != nil {
+		t.Errorf("the next call = %v, want it to connect", err)
+	}
+}
+
 // TestAHeldCallReturnsWhenItsContextEnds: a request the bridge holds (a slow
 // CloudKit call) ends with its ctx: the client gives up on the socket read,
 // which is what bounds the switcher's old side on CloudKit. No clock: the

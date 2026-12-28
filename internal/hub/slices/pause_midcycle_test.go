@@ -85,6 +85,8 @@ type stuckWrite struct {
 	op     string
 	landed bool
 	refuse error
+	// refuseRecord is the wire name of the one record an answered save refuses.
+	refuseRecord string
 
 	once    sync.Once
 	writing chan struct{}   // closed once the op is in progress
@@ -128,7 +130,25 @@ func (s *stuckWrite) do(ctx context.Context, op string, write func() ([]transpor
 }
 
 func (s *stuckWrite) Save(ctx context.Context, items []transport.SaveItem) ([]transport.Outcome, error) {
-	return s.do(ctx, "save", func() ([]transport.Outcome, error) { return s.Fake.Save(ctx, items) })
+	return s.do(ctx, "save", func() ([]transport.Outcome, error) {
+		var (
+			outs = make([]transport.Outcome, len(items))
+			sent []transport.SaveItem
+			at   []int
+		)
+		for i, it := range items {
+			if s.refuseRecord != "" && it.Record.WireName() == s.refuseRecord {
+				outs[i] = transport.Outcome{Refused: transport.ErrRecordTooLarge}
+				continue
+			}
+			sent, at = append(sent, it), append(at, i)
+		}
+		got, err := s.Fake.Save(ctx, sent)
+		for j, o := range got {
+			outs[at[j]] = o
+		}
+		return outs, err
+	})
 }
 
 func (s *stuckWrite) Delete(ctx context.Context, zone string, items []transport.DeleteItem) ([]transport.Outcome, error) {
@@ -299,6 +319,32 @@ func TestPauseForEndsAKindBetweenItsSaveAndItsDelete(t *testing.T) {
 	hashes, err := r.st.SliceHashes("target")
 	if err != nil || len(hashes) != 2 || len(r.live()) != 2 {
 		t.Errorf("slice state = %v %v, %d live records; want both records in both", hashes, err, len(r.live()))
+	}
+}
+
+// What a save did before the pause stopped the kind's delete counts as in any
+// cycle: the latency recorder gets it, and a record the transport refused
+// makes the kind stuck. Only the delete is left to the next diff.
+func TestPauseAccountsTheSaveBeforeACutDelete(t *testing.T) {
+	r := newRig(t, transport.KindRelay)
+	src := &fakeSource{kind: "target"}
+	src.set(item("1", `{"v":1}`))
+	r.cycle(r.publisher(src))
+	src.set(item("2", `{"v":1}`), item("3", `{"v":1}`))
+	tr := newStuckWrite(r.tr, "save")
+	tr.refuseRecord = r.wireName("target-3")
+	lat := &fakeSaveLatency{}
+	p := r.publisherWith(Config{Transport: tr, Latency: lat}, src)
+
+	rep, err := pauseDuringWrite(t, p, tr, true)
+	if err != nil || rep.Saved != 1 || rep.Deleted != 0 || len(rep.Skipped) != 1 {
+		t.Fatalf("cycle = %+v %v; want one record saved, one refused, no delete", rep, err)
+	}
+	if len(lat.stamps) != 1 {
+		t.Errorf("the latency recorder got %d saves, want 1", len(lat.stamps))
+	}
+	if _, ok := p.StuckSince(); !ok {
+		t.Error("a kind with a refused record is not stuck")
 	}
 }
 
