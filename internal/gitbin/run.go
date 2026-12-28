@@ -610,7 +610,10 @@ var fetchEnv = []string{
 }
 
 // batchSSH is every fetch's ssh: no prompt of its own, a connect timeout.
-const batchSSH = "ssh -o BatchMode=yes -o ConnectTimeout=10"
+const batchSSH = "ssh" + quietSSH
+
+// quietSSH keeps OpenSSH from asking and from waiting for a dead host.
+const quietSSH = " -o BatchMode=yes -o ConnectTimeout=10"
 
 // unattendedSSH is the ssh of a fetch nobody asked for (the Desktop's
 // automatic one): no ssh agent — a password manager's agent or `ssh-add -c`
@@ -714,11 +717,16 @@ func ExecOwnerNetwork(ctx context.Context, dir, ghPath, name string, args ...str
 
 // ExecOwnerPush runs a git push as the owner's own from a terminal: the
 // repository's hooks run (OwnerArgs) and the configured credential helpers
-// stay. Unlike a terminal's it never prompts (ownerNetworkEnv), and it has
-// its own process group, killed whole when ctx ends, the hook's children
-// included.
+// stay, and ssh is the owner's (ownerSSH). Unlike a terminal's it never
+// prompts (ownerNetworkEnv), and it has its own process group, killed whole
+// when ctx ends, the hook's children included.
 func ExecOwnerPush(ctx context.Context, dir, name string, args ...string) (stdout, stderr []byte, err error) {
-	return run(ctx, dir, ownerNetworkEnv, nil, true, name, OwnerArgs(args...)...)
+	ssh, stderr, err := ownerSSH(ctx, dir, name)
+	if err != nil {
+		return nil, stderr, err
+	}
+	env := append(slices.Clone(ownerNetworkEnv), ssh...) // the last of a name counts
+	return run(ctx, dir, env, nil, true, name, OwnerArgs(args...)...)
 }
 
 // ExecEnv is Exec with extraEnv appended after the inherited repository

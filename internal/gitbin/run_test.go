@@ -544,12 +544,13 @@ func TestExecOwnerNetwork_CredentialsAndNoPrompt(t *testing.T) {
 // and the configured credential helpers stay — but never prompts, and
 // no fsmonitor command runs.
 func TestExecOwnerPush_KeepsHelpersNeverPrompts(t *testing.T) {
+	noSSHSettings(t)
 	t.Setenv("GIT_ASKPASS", "/inherited/askpass")
 	t.Setenv("SSH_ASKPASS", "/inherited/askpass")
 	t.Setenv("SSH_AUTH_SOCK", "/owner/agent")
 	t.Setenv("GIT_DIR", "/elsewhere")
 	fake := filepath.Join(t.TempDir(), "git")
-	script := "#!/bin/sh\nprintf '%s|%s|%s|%s|%s|%s|%s|%s|%s\\n' \"$GIT_SSH_COMMAND\" \"${GIT_ASKPASS-unset}\" \"${SSH_ASKPASS-unset}\" " +
+	script := "#!/bin/sh\ncase \"$*\" in *sshcommand*) exit 1;; esac\nprintf '%s|%s|%s|%s|%s|%s|%s|%s|%s\\n' \"$GIT_SSH_COMMAND\" \"${GIT_ASKPASS-unset}\" \"${SSH_ASKPASS-unset}\" " +
 		"\"$SSH_ASKPASS_REQUIRE\" \"${GIT_PROXY_COMMAND-unset}\" \"$GIT_ALLOW_PROTOCOL\" \"$GIT_TERMINAL_PROMPT\" \"${SSH_AUTH_SOCK-unset}\" \"${GIT_DIR-unset}\"\n" +
 		"for a in \"$@\"; do printf '%s\\n' \"$a\"; done\n"
 	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
@@ -578,7 +579,7 @@ func TestExecOwnerPush_KeepsHelpersNeverPrompts(t *testing.T) {
 func TestExecOwnerPush_KillsTheProcessGroup(t *testing.T) {
 	fake := filepath.Join(t.TempDir(), "git")
 	// The fake skips OwnerArgs' -c pairs and runs the script it is given.
-	if err := os.WriteFile(fake, []byte("#!/bin/sh\nwhile [ \"$1\" = -c ]; do shift 2; done\nexec /bin/sh -c \"$1\" sh \"$2\"\n"), 0o755); err != nil {
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\nwhile [ \"$1\" = -c ]; do shift 2; done\n[ \"$1\" = config ] && exit 1\nexec /bin/sh -c \"$1\" sh \"$2\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	pid, cancel, result := startedChild(t, context.Background(), func(ctx context.Context, script, fifo string) error {
