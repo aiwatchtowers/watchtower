@@ -323,17 +323,24 @@ func TestRun_AIFailureMarksRecapFailed(t *testing.T) {
 // Work kept on this Mac fails at once: the owner reads the reason alone, on the
 // recap and on the digests the run made first.
 func TestRun_LocalWaitShowsTheReasonAlone(t *testing.T) {
-	wait := &localonly.Waiting{Reason: localonly.ServerDown}
-	p, d := newPipeline(t, &mockGenerator{err: wait}, &fakeTopUp{channelErr: fmt.Errorf("digesting C1: %w", wait)})
-	seedDigest(t, d, 1500, 1900)
-	res, err := p.Run(context.Background(), RunOptions{Spec: WindowSpec{From: time.Unix(1000, 0)}})
-	require.NoError(t, err)
-	assert.Equal(t, wait.Error(), res.Error)
-	assert.Equal(t, wait.Error(), res.Coverage.TopupError)
-	r, err := d.GetCatchupRecap(res.RecapID)
-	require.NoError(t, err)
-	assert.Equal(t, "failed", r.Status)
-	assert.Equal(t, wait.Error(), r.Error)
+	for _, reason := range []localonly.Reason{
+		localonly.ServerDown, localonly.ServerSlow, localonly.ServerInvalid, localonly.ModelBack,
+	} {
+		t.Run(string(reason), func(t *testing.T) {
+			wait := &localonly.Waiting{Reason: reason}
+			p, d := newPipeline(t, &mockGenerator{err: wait}, &fakeTopUp{channelErr: fmt.Errorf("digesting C1: %w", wait)})
+			seedDigest(t, d, 1500, 1900)
+			res, err := p.Run(context.Background(), RunOptions{Spec: WindowSpec{From: time.Unix(1000, 0)}})
+			require.NoError(t, err)
+			assert.Same(t, wait, res.Wait)
+			assert.Equal(t, wait.Error(), res.Error)
+			assert.Equal(t, wait.Error(), res.Coverage.TopupError)
+			r, err := d.GetCatchupRecap(res.RecapID)
+			require.NoError(t, err)
+			assert.Equal(t, "failed", r.Status)
+			assert.Equal(t, wait.Error(), r.Error)
+		})
+	}
 }
 
 func TestRun_GeneratorErrorMarksRecapFailed(t *testing.T) {

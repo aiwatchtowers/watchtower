@@ -39,11 +39,12 @@ package enum OrganizationPolicyPresentation {
         if let wire = p.companyBundle, case .success(let bundle) = CompanyBundle.parse(wire, origin: .mdm) {
             out.append(Line(label: "Company", value: bundle.company))
         }
-        if let b = p.allowAtlassianAPIToken {
-            out.append(Line(label: "Atlassian API tokens", value: allowed(b)))
-        }
-        if let b = p.allowOwnGoogleProject {
-            out.append(Line(label: "Own Google projects", value: allowed(b)))
+        for (label, value) in [
+            ("Atlassian API tokens", p.allowAtlassianAPIToken),
+            ("Own Google projects", p.allowOwnGoogleProject),
+            ("Sending to Claude or Codex when the local model is unavailable", p.allowCloudWhenLocalUnavailable)
+        ] {
+            if let value { out.append(Line(label: label, value: allowed(value))) }
         }
         if let b = p.allowBackgroundAI {
             out.append(Line(label: "Background AI", value: b ? "Allowed by your organization" : "Turned off by your organization"))

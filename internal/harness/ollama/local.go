@@ -55,9 +55,11 @@ func CheckAddress(baseURL string) error {
 // A server that is down, or is not Ollama, is localserver.State{} with an error. An
 // address that is not loopback is localserver.State{} with no error, and gets no request.
 // The address is used exactly as the chat calls use it, so one they cannot
-// work with (ending in /v1) does not pass here either.
+// work with (ending in /v1) does not pass here either. localserver.AnswerFrom tells the
+// results apart, also those of the checks below.
 func CheckOnThisMac(ctx context.Context, baseURL, model string) (localserver.State, error) {
-	return newNativeAPI(checkClient, baseURL).checkOnThisMac(ctx, model)
+	st, err := newNativeAPI(checkClient, baseURL).checkOnThisMac(ctx, model)
+	return st, localserver.Checked(err)
 }
 
 // CheckLocal is CheckOnThisMac plus the context size. Reading the size loads
@@ -67,7 +69,8 @@ func CheckOnThisMac(ctx context.Context, baseURL, model string) (localserver.Sta
 // Reachable and OnThisMac next to an error say that the server answered and
 // could not load the model. When it stopped answering, Reachable is false.
 func CheckLocal(ctx context.Context, baseURL, model string) (localserver.State, error) {
-	return newNativeAPI(checkClient, baseURL).checkLocal(ctx, model)
+	st, err := newNativeAPI(checkClient, baseURL).checkLocal(ctx, model)
+	return st, localserver.Checked(err)
 }
 
 // CheckLoaded is CheckLocal without the loading, for a screen that is only
@@ -85,7 +88,7 @@ func Look(ctx context.Context, baseURL, model string) (names []string, st locals
 	a := newNativeAPI(checkClient, baseURL)
 	models, local, err := a.installed(ctx)
 	if err != nil || !local {
-		return nil, st, err
+		return nil, st, localserver.Checked(err)
 	}
 	for _, m := range models {
 		if m.Name != "" && !m.isRemote() && !HasCloudName(m.Name) {
@@ -97,21 +100,82 @@ func Look(ctx context.Context, baseURL, model string) (names []string, st locals
 	}
 	st, err = a.describe(ctx, models, model)
 	if err != nil || !st.OnThisMac {
-		return names, st, err
+		return names, st, localserver.Checked(err)
 	}
 	st.ContextTokens, err = a.loadedContext(ctx, model)
-	return names, st, err
+	return names, st, localserver.Checked(err)
+}
+
+// Version is the version of the Ollama server at baseURL. An address that is
+// not loopback gets no request; AnswerOf reads its error as AnswerElsewhere.
+func Version(ctx context.Context, baseURL string) (string, error) {
+	a := newNativeAPI(checkClient, baseURL)
+	local, err := a.isLoopback()
+	if err != nil {
+		return "", localserver.Checked(err)
+	}
+	if !local {
+		return "", localserver.Checked(fmt.Errorf("the ollama address is %w", localserver.ErrElsewhere))
+	}
+	var answer struct {
+		Version string `json:"version"`
+	}
+	if err := a.quickCall(ctx, http.MethodGet, "/api/version", nil, &answer); err != nil {
+		return "", localserver.Checked(err)
+	}
+	if answer.Version == "" {
+		return "", localserver.Checked(replyError{errors.New("ollama /api/version: the answer has no version")})
+	}
+	return answer.Version, nil
+}
+
+// OtherProgram reports whether a program that is not Ollama answers at
+// baseURL: an HTTP reply came and holds no version of Ollama's. A connection
+// that broke, no answer and an address elsewhere say nothing: false. It is for
+// an address whose answer was AnswerInvalid.
+func OtherProgram(ctx context.Context, baseURL string) bool {
+	_, err := Version(ctx, baseURL)
+	var reply replyError
+	return errors.As(err, &reply)
+}
+
+// replyError is about an HTTP reply that came in whole, or with a status that
+// is no success, and cannot be used.
+type replyError struct{ error }
+
+func (e replyError) Unwrap() error { return e.error }
+
+// noModelError is the server's word that it has no model of the name asked for.
+type noModelError struct{ error }
+
+func (e noModelError) Unwrap() error { return e.error }
+
+// saysNoModel reports whether a reply is Ollama's "model 'x' not found". The
+// status alone is not enough: a server without the endpoint answers 404 too.
+func saysNoModel(status int, body []byte) bool {
+	var reply struct {
+		Error string `json:"error"`
+	}
+	if status != http.StatusNotFound || json.Unmarshal(body, &reply) != nil {
+		return false
+	}
+	text := strings.ToLower(reply.Error)
+	return strings.Contains(text, "model") && strings.Contains(text, "not found")
+}
+
+func (a nativeAPI) isLoopback() (bool, error) {
+	u, err := url.Parse(a.root)
+	if err != nil {
+		return false, fmt.Errorf("parsing the ollama address: %w", err)
+	}
+	return netsec.IsLoopbackHost(u.Hostname()), nil
 }
 
 // installed reads the server's model list. An address that is not loopback is
 // not asked: local is false.
 func (a nativeAPI) installed(ctx context.Context) (models []listedModel, local bool, err error) {
-	u, err := url.Parse(a.root)
-	if err != nil {
-		return nil, false, fmt.Errorf("parsing the ollama address: %w", err)
-	}
-	if !netsec.IsLoopbackHost(u.Hostname()) {
-		return nil, false, nil
+	if local, err := a.isLoopback(); err != nil || !local {
+		return nil, false, err
 	}
 	var tags struct {
 		Models []listedModel `json:"models"`
@@ -121,6 +185,10 @@ func (a nativeAPI) installed(ctx context.Context) (models []listedModel, local b
 	}
 	if tags.Models == nil {
 		return nil, true, errors.New("ollama /api/tags: the answer has no model list")
+	}
+	// Another program's list, in which no model being found says nothing.
+	if slices.ContainsFunc(tags.Models, func(m listedModel) bool { return m.Name == "" && m.Model == "" }) {
+		return nil, true, errors.New("ollama /api/tags: the list has an entry without a name")
 	}
 	return tags.Models, true, nil
 }
@@ -133,7 +201,10 @@ func (a nativeAPI) checkOnThisMac(ctx context.Context, model string) (localserve
 	return a.describe(ctx, models, model)
 }
 
-// describe finds model among the server's models and asks where it runs.
+// describe finds model among the server's models and asks where it runs. The
+// server knows a model by more names than it lists ("library/name" and others),
+// so one that is not listed is asked about too, and only the server's own word
+// that it has no such model is localserver.State{Reachable} without an error.
 func (a nativeAPI) describe(ctx context.Context, models []listedModel, model string) (localserver.State, error) {
 	st := localserver.State{Reachable: true}
 	remote := HasCloudName(model)
@@ -143,7 +214,7 @@ func (a nativeAPI) describe(ctx context.Context, models []listedModel, model str
 			remote = remote || m.isRemote()
 		}
 	}
-	if !st.Installed || remote {
+	if st.Installed && remote {
 		return st, nil
 	}
 
@@ -152,14 +223,23 @@ func (a nativeAPI) describe(ctx context.Context, models []listedModel, model str
 		ModelInfo map[string]json.RawMessage `json:"model_info"`
 	}
 	if err := a.quickCall(ctx, http.MethodPost, "/api/show", map[string]any{"model": model}, &show); err != nil {
+		var none noModelError
+		if !st.Installed && errors.As(err, &none) {
+			return st, nil
+		}
 		return st, err
 	}
 	if show.isRemote() {
+		st.Installed = true
 		return st, nil
 	}
 	// Without a description, a missing cloud mark proves nothing.
 	if len(show.ModelInfo) == 0 {
 		return st, errors.New("ollama /api/show: the answer does not describe the model")
+	}
+	st.Installed = true
+	if remote {
+		return st, nil
 	}
 	st.OnThisMac = true
 	return st, nil
@@ -249,7 +329,13 @@ type listedModel struct {
 }
 
 func (m listedModel) is(model string) bool {
-	return slices.Contains([]string{m.Name, m.Model}, withTag(model))
+	return SameModel(m.Name, model) || SameModel(m.Model, model)
+}
+
+// SameModel reports whether two names are one model for Ollama: upper and lower
+// case are the same to it, and a missing tag is ":latest".
+func SameModel(a, b string) bool {
+	return strings.EqualFold(withTag(a), withTag(b))
 }
 
 // withTag adds the tag Ollama assumes when a model's name has none.
@@ -313,14 +399,18 @@ func (a nativeAPI) call(ctx context.Context, method, path string, in, out any) e
 
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return &statusError{resp.StatusCode, logredact.Errorf("ollama %s returned HTTP %d: %s", path, resp.StatusCode, logredact.Text(b))}
+		var err error = &statusError{resp.StatusCode, logredact.Errorf("ollama %s returned HTTP %d: %s", path, resp.StatusCode, logredact.Text(b))}
+		if saysNoModel(resp.StatusCode, b) {
+			err = noModelError{err}
+		}
+		return replyError{err}
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxNativeAnswer))
 	if err != nil {
 		return fmt.Errorf("ollama %s: reading the answer: %w", path, err)
 	}
 	if err := json.Unmarshal(b, out); err != nil {
-		return fmt.Errorf("ollama %s: decoding the answer: %w", path, err)
+		return replyError{fmt.Errorf("ollama %s: decoding the answer: %w", path, err)}
 	}
 	return nil
 }
