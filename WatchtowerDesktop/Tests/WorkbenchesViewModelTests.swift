@@ -793,21 +793,149 @@ final class WorkbenchesViewModelTests: XCTestCase {
         XCTAssertEqual(run.sessions, [AgentKind.primary.rawValue])
     }
 
-    /// Codex's step failed with an older skill copy in the folder: it stays
-    /// the setup agent, as before, and its step is not run a second time.
-    func testSetupRunsCodexOnceWhenItsStepFails() async throws {
+    /// Codex's step fails, then another agent's step writes the shared skill,
+    /// so the Codex row reads as good enough to start: the primary agent runs
+    /// the setup session, and Codex's step is not run a second time.
+    func testSetupStartsThePrimaryAgentWhenCodexsStepFailed() async throws {
         let id = try await pool.write { try TestDatabase.insertWorkbench($0) }
-        let status = agentsStatus(id, agentRow("codex", id, state: "broken", mcp: "null"))
+        let bare = agentRow("codex", id, state: "not_set_up", skill: false, mcp: "null")
+        let shared = agentRow("codex", id, state: "ready", mcp: "null")
         let runner = ScriptedCLIRunner(results: [
-            .success(createdJSON(id)), .success(Data()), .success(status),
-            .failure(CLIRunnerError.nonZeroExit(code: 1, stderr: "codex app-server timed out")), .success(status)
+            .success(createdJSON(id)), .success(Data()),
+            .success(agentsStatus(id, bare, agentRow("sample-agent", id, state: "not_set_up", skill: false))),
+            .failure(CLIRunnerError.nonZeroExit(code: 1, stderr: "codex app-server timed out")),
+            .success(agentsStatus(id, bare, agentRow("sample-agent", id, state: "not_set_up", skill: false))),
+            .success(Data()),
+            .success(agentsStatus(id, shared, agentRow("sample-agent", id, state: "ready", mcp: "true")))
         ])
         let vm = makeVM(runner)
         vm.readDefaultAgent = { .codex }
         await vm.createWorkbench(folder: URL(fileURLWithPath: "/tmp/acme"))
         XCTAssertEqual(runner.invocations.filter { $0.starts(with: ["integrate", "codex"]) }.count, 1)
+        XCTAssertEqual(runner.invocations.filter { $0.starts(with: ["integrate", "sample-agent"]) }.count, 1)
         let rows = try await pool.read { try TerminalSessionQueries.fetchForWorkbench($0, projectID: id) }
-        XCTAssertEqual(rows.map(\.kind), [.codex])
+        XCTAssertEqual(rows.map(\.kind.rawValue), [AgentKind.primary.rawValue])
+    }
+
+    /// The same rule with a CLI that sends no `agents[]`.
+    func testSetupStartsThePrimaryAgentWhenTheOlderCodexStepFailed() async throws {
+        let id = try await pool.write { try TestDatabase.insertWorkbench($0) }
+        let runner = ScriptedCLIRunner(results: [
+            .success(createdJSON(id)), .success(Data()), .success(statusJSON(codex: codexBroken)),
+            .failure(CLIRunnerError.nonZeroExit(code: 1, stderr: "codex app-server timed out")),
+            .success(statusJSON(codex: codexBroken))
+        ])
+        let vm = makeVM(runner)
+        vm.readDefaultAgent = { .codex }
+        await vm.createWorkbench(folder: URL(fileURLWithPath: "/tmp/acme"))
+        let rows = try await pool.read { try TerminalSessionQueries.fetchForWorkbench($0, projectID: id) }
+        XCTAssertEqual(rows.map(\.kind.rawValue), [AgentKind.primary.rawValue])
+    }
+
+    /// The owner opens another workbench while an agent's step runs: the
+    /// notice and the setup session still go to the created one.
+    func testSetupFinishesOnTheCreatedWorkbenchAfterASwitch() async throws {
+        let (id, other) = try await pool.write { d in
+            (try TestDatabase.insertWorkbench(d), try TestDatabase.insertWorkbench(d, name: "beta", folder: "/tmp/beta"))
+        }
+        let runner = HeldStepRunner(holding: "sample-agent", results: createResults(id))
+        defer { runner.release() }
+        let vm = makeVM(runner)
+        var announced: [Int64] = []
+        vm.onWorkbenchCreated = { project, _ in announced.append(project.id) }
+        let create = Task { await vm.createWorkbench(folder: URL(fileURLWithPath: "/tmp/acme")) }
+        await runner.held.wait()
+        vm.selectedWorkbenchID = other
+        runner.release()
+        await create.value
+
+        XCTAssertEqual(announced, [id])
+        let sessions = try await pool.read { d in
+            (try TerminalSessionQueries.fetchForWorkbench(d, projectID: id).count,
+             try TerminalSessionQueries.fetchForWorkbench(d, projectID: other).count)
+        }
+        XCTAssertEqual(sessions.0, 1, "the created workbench has its setup session")
+        XCTAssertEqual(sessions.1, 0, "the other workbench has none")
+        XCTAssertEqual(vm.selectedWorkbenchID, other, "the owner stays where they went")
+    }
+
+    /// Setup holds the folder's install lock from its first install to its
+    /// end: Re-run Setup and Repair start nothing meanwhile.
+    func testSetupBlocksAParallelInstallUntilItEnds() async throws {
+        let id = try await pool.write { try TestDatabase.insertWorkbench($0) }
+        for step in ["claude-code", "sample-agent"] {
+            let runner = HeldStepRunner(holding: step, results: createResults(id))
+            defer { runner.release() }
+            let vm = makeVM(runner)
+            let create = Task { await vm.createWorkbench(folder: URL(fileURLWithPath: "/tmp/acme")) }
+            await runner.held.wait()
+            XCTAssertTrue(vm.isInstalling(projectID: id), step)
+            let before = runner.invocations.count
+            await vm.resync(projectID: id)
+            await vm.repairInstall(projectID: id)
+            XCTAssertEqual(runner.invocations.count, before, "no second install while \(step) runs")
+            runner.release()
+            await create.value
+            XCTAssertFalse(vm.isInstalling(projectID: id), step)
+        }
+    }
+
+    /// The lock goes with every way out of Setup: a failed install, and a
+    /// workbench that is no longer there when the steps end.
+    func testSetupReleasesTheInstallLockOnEveryExit() async throws {
+        let id = try await pool.write { try TestDatabase.insertWorkbench($0) }
+        let failure = Result<Data, Error>.failure(CLIRunnerError.nonZeroExit(code: 1, stderr: "stopped"))
+        for (project, results) in [(id, [failure]), (id + 100, [.success(Data()), failure])] {
+            let vm = makeVM(ScriptedCLIRunner(results: [.success(createdJSON(project))] + results))
+            await vm.createWorkbench(folder: URL(fileURLWithPath: "/tmp/acme"))
+            XCTAssertFalse(vm.isInstalling(projectID: project), "\(project)")
+            XCTAssertFalse(vm.isCreating)
+        }
+    }
+
+    /// The app closes while an agent's step runs. The next app finds the
+    /// folder half set up and holds no lock: Re-run Setup finishes the part.
+    func testAHalfSetUpFolderIsFinishedByRerunSetupAfterARestart() async throws {
+        let id = try await pool.write { try TestDatabase.insertWorkbench($0) }
+        let closed = HeldStepRunner(holding: "sample-agent", results: createResults(id))
+        defer { closed.release() }
+        let first = makeVM(closed)
+        let create = Task { await first.createWorkbench(folder: URL(fileURLWithPath: "/tmp/acme")) }
+        await closed.held.wait()
+
+        let runner = ScriptedCLIRunner(results: [
+            .success(agentsStatus(id, agentRow("sample-agent", id, state: "not_set_up"))),
+            .success(Data(#"""
+            {"id":\#(id),"integration_ok":true,"integration_error":"","skill":"unchanged","hooks_added":false,"excluded":[],
+             "mcp_registered":true,"mcp_command":"","suggestions":[],"suggestions_error":""}
+            """#.utf8)),
+            .success(agentsStatus(id, agentRow("sample-agent", id, state: "ready", mcp: "true")))
+        ])
+        let second = makeVM(runner)
+        await second.reload()
+        await second.refreshInstallStatus(projectID: id)
+        XCTAssertEqual(second.installStatus[id]?.setupParts.map(\.id), ["sample-agent"])
+        XCTAssertFalse(second.isInstalling(projectID: id), "the ⋯ menu's Re-run Setup is off only then")
+        await second.resync(projectID: id)
+        XCTAssertEqual(runner.invocations.map { Array($0.prefix(2)) }, [
+            ["integrate", "status"], ["workbench", "resync"], ["integrate", "status"]
+        ])
+        XCTAssertNil(second.resyncErrors[id])
+        XCTAssertEqual(second.installStatus[id]?.setupParts.map(\.id), [])
+
+        closed.release()
+        await create.value
+    }
+
+    /// Setup's calls with one more agent to set up: create, the primary
+    /// install, the status, the agent's step, the status after it.
+    private func createResults(_ id: Int64) -> [Result<Data, Error>] {
+        [
+            .success(createdJSON(id)), .success(Data()),
+            .success(agentsStatus(id, agentRow("sample-agent", id, state: "not_set_up"))),
+            .success(Data()),
+            .success(agentsStatus(id, agentRow("sample-agent", id, state: "ready", mcp: "true")))
+        ]
     }
 
     /// Repair runs each agent's part only when it needs it; a Codex failure
@@ -1255,5 +1383,33 @@ final class ScriptedCLIRunner: CLIRunnerProtocol, @unchecked Sendable {
             return results.count > 1 ? results.removeFirst() : results[0]
         }
         return try next.get()
+    }
+}
+
+/// A scripted runner that holds the first `integrate <agent>` until
+/// `release()`; a second one passes, so a test of the lock fails, not hangs.
+private final class HeldStepRunner: CLIRunnerProtocol, @unchecked Sendable {
+    /// Released once the held step was asked for.
+    let held = AsyncGate()
+    private let finish = AsyncGate()
+    private let agent: String
+    private let scripted: ScriptedCLIRunner
+
+    init(holding agent: String, results: [Result<Data, Error>]) {
+        self.agent = agent
+        scripted = ScriptedCLIRunner(results: results)
+    }
+
+    var invocations: [[String]] { scripted.invocations }
+
+    func release() { finish.release() }
+
+    func run(args: [String]) async throws -> Data {
+        let result = try await scripted.run(args: args)
+        if args.starts(with: ["integrate", agent]), invocations.filter({ $0.starts(with: ["integrate", agent]) }).count == 1 {
+            held.release()
+            await finish.wait()
+        }
+        return result
     }
 }

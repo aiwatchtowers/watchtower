@@ -1460,6 +1460,9 @@ final class WorkbenchesViewModel {
     /// points at Repair and reports `installed: false` to `onWorkbenchCreated`.
     /// A folder bound since the list was read (another window, the CLI)
     /// opens its workbench instead of the refusal.
+    /// From the first install to the end it holds the folder's install lock
+    /// (`isInstalling`). The owner may open another workbench meanwhile: the
+    /// notice and the setup session stay with the created one.
     func createWorkbench(folder: URL) async {
         guard !isCreating else { return }
         guard let cli else {
@@ -1481,6 +1484,8 @@ final class WorkbenchesViewModel {
             errorMessage = "Could not create the workbench: \(error.localizedDescription)"
             return
         }
+        repairing.insert(created.id)
+        defer { repairing.remove(created.id) }
         var installed = true
         do {
             try await cli.install(projectID: created.id)
@@ -1493,12 +1498,16 @@ final class WorkbenchesViewModel {
         await refreshInstallStatus(projectID: created.id)
         // D5: the Codex part only when codex is found (the status says so);
         // its failure never fails the Claude Code setup.
-        if let status = installStatus[created.id], status.codexNeedsSetup || status.codexNeedsRepair,
-           await setUpCodexPartAfterCreate(status, projectID: created.id) {
-            await refreshInstallStatus(projectID: created.id)
+        var failed: Set<String> = []
+        if let status = installStatus[created.id], status.codexNeedsSetup || status.codexNeedsRepair {
+            let ran = await setUpCodexPartAfterCreate(status, projectID: created.id)
+            // Taken before the refresh, which drops the error of a part that
+            // reads as whole.
+            failed.formUnion((agentSetupErrors[created.id] ?? [:]).keys)
+            if ran { await refreshInstallStatus(projectID: created.id) }
         }
-        let failed = await setUpOtherPartsAfterCreate(projectID: created.id)
-        guard let project = selectedWorkbench else { return }
+        failed.formUnion(await setUpOtherPartsAfterCreate(projectID: created.id))
+        guard let project = summaries.first(where: { $0.id == created.id })?.project else { return }
         onWorkbenchCreated?(project, installed)
         // After a failed install the setup would run without the skill, hook
         // and MCP server it relies on, so no first-run session.
@@ -1516,8 +1525,9 @@ final class WorkbenchesViewModel {
     /// An id no row has, or an agent that cannot start yet, is returned as is:
     /// the start refuses it by name (spec P1), it is never swapped for the
     /// primary agent.
-    /// `failed` are the agents whose own step just failed: none of them runs,
-    /// whatever the status read after it says.
+    /// `failed` are the agents whose own step just failed or could not run:
+    /// none of them runs, whatever the status read after it says (another
+    /// agent's step may have written the skill they share).
     private func setupAgent(projectID: Int64, failed: Set<String>) -> AgentKind {
         let agent = currentDefaultAgent()
         guard agent.isKnown, agent.launchRefusal == nil else { return agent }
@@ -1786,7 +1796,7 @@ final class WorkbenchesViewModel {
         await refreshInstallStatus(projectID: projectID)
     }
 
-    /// Repair and Re-run Setup both run the folder install (`claude mcp`
+    /// Setup, Repair and Re-run Setup all run the folder install (`claude mcp`
     /// remove/add, the settings merge); never two at once for one project.
     func isInstalling(projectID: Int64) -> Bool {
         repairing.contains(projectID) || resyncing.contains(projectID)
