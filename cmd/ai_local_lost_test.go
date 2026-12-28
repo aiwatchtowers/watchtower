@@ -90,16 +90,22 @@ func TestAILocalStatus_AnEmptyModelMenuIsExplained(t *testing.T) {
 		t.Cleanup(srv.Close)
 		return srv.URL
 	}
+	other := func(t *testing.T) string {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("<html>")) }))
+		t.Cleanup(srv.Close)
+		return srv.URL
+	}
 	at := func(url string) func(*testing.T) string { return func(*testing.T) string { return url } }
 	for name, tc := range map[string]struct {
 		server func(*testing.T) string
 		ai     string
 		want   string
 	}{
-		"server stopped": {at("http://127.0.0.1:1"), "", "Local server isn't running"},
-		"remote address": {at("http://192.0.2.1:11434"), "", "Server or model isn't on this Mac"},
-		"no model":       {empty, "", "Model isn't installed"},
-		"a model chosen": {empty, section(false), ""},
+		"server stopped":  {at("http://127.0.0.1:1"), "", "Set up a local model to turn this on"},
+		"another program": {other, "", "Set up a local model to turn this on"},
+		"remote address":  {at("http://192.0.2.1:11434"), "", "Set up a local model to turn this on"},
+		"no model":        {empty, "", "Set up a local model to turn this on"},
+		"a model chosen":  {empty, section(false), ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			aiLocalFixture(t, tc.ai)
@@ -112,7 +118,7 @@ func TestAILocalStatus_AnEmptyModelMenuIsExplained(t *testing.T) {
 	t.Run("models to choose from", func(t *testing.T) {
 		aiLocalFixture(t, "")
 		localOllama(t, "OK")
-		assert.Empty(t, aiLocalStatus(t).Text)
+		assert.Equal(t, "Choose a local model to turn this on", aiLocalStatus(t).Text)
 	})
 }
 
@@ -133,7 +139,7 @@ func TestAILocalStatus_WaitingSinceAnotherDayNamesTheDay(t *testing.T) {
 			emptyOllama(t)
 			aiLocalNow = func() time.Time { return now }
 			require.NoError(t, d.MarkLocalWaiting("digest.channel", "", tc.at))
-			assert.Equal(t, "Local server isn't running · work has been waiting since "+tc.want, aiLocalStatus(t).Text)
+			assert.Equal(t, "Local server gives no valid answer · work has been waiting since "+tc.want, aiLocalStatus(t).Text)
 		})
 	}
 }
@@ -244,11 +250,13 @@ func TestAILocal_AFailedLoadIsForgotten(t *testing.T) {
 		args []string
 		want string
 	}{
-		"another model":  {[]string{"set", "--model=other"}, localReady},
-		"another server": {[]string{"set", "--server=http://localhost:11434"}, localReady},
-		"another source": {[]string{"set", "--add-source=email"}, "model_not_loaded"},
-		"the same model": {[]string{"set", "--model=qwen"}, "model_not_loaded"},
-		"a passed test":  {[]string{"test"}, localReady},
+		"another model":                      {[]string{"set", "--model=other"}, localReady},
+		"another server":                     {[]string{"set", "--server=http://localhost:11434"}, localReady},
+		"another source":                     {[]string{"set", "--add-source=email"}, "model_not_loaded"},
+		"the same model":                     {[]string{"set", "--model=qwen"}, "model_not_loaded"},
+		"a passed test":                      {[]string{"test"}, localReady},
+		"a passed test of another model":     {[]string{"test", "--model=other"}, "model_not_loaded"},
+		"a passed test of the model by name": {[]string{"test", "--model=QWEN:latest"}, localReady},
 	} {
 		t.Run(name, func(t *testing.T) {
 			d, _ := aiLocalFixture(t, section(true, "slack"))
@@ -304,7 +312,7 @@ func TestAILocalStatus_AnotherLastReasonLeavesReady(t *testing.T) {
 // The server's own trouble, which is seen now, goes before what work met.
 func TestAILocalStatus_AStoppedServerGoesBeforeTheLastReason(t *testing.T) {
 	d, _ := aiLocalFixture(t, section(true, "slack"))
-	emptyOllama(t)
+	t.Setenv("WATCHTOWER_AI_OLLAMA_URL", "http://127.0.0.1:1")
 	require.NoError(t, d.MarkLocalWaiting("digest.channel", "", time.Now()))
 	require.NoError(t, d.NoteLocalWait("digest.channel", "", string(localonly.ModelNotLoaded), time.Now()))
 	assert.Contains(t, aiLocalStatus(t).Text, "Local server isn't running · ")
@@ -319,12 +327,12 @@ func TestAILocal_WorkNoTickedSourceCoversDoesNotWait(t *testing.T) {
 	aiLocalNow = func() time.Time { return now }
 	require.NoError(t, d.MarkLocalWaiting("meeting.recap", "1", now.AddDate(0, 0, -30)))
 	st := aiLocalStatus(t)
-	assert.Equal(t, "Local server isn't running", st.Text)
+	assert.Equal(t, "Local server gives no valid answer", st.Text)
 	assert.Empty(t, st.WaitingSince)
 
 	require.NoError(t, d.MarkLocalWaiting("digest.channel", "", now.Add(-time.Hour)))
 	require.NoError(t, d.MarkLocalWaiting("briefing.daily", "", now.Add(-2*time.Hour))) // slack is one of its sources
-	assert.Equal(t, "Local server isn't running · work has been waiting since 13:00", aiLocalStatus(t).Text)
+	assert.Equal(t, "Local server gives no valid answer · work has been waiting since 13:00", aiLocalStatus(t).Text)
 	assert.Equal(t, 2, aiLocalSet(t, "--enabled=false").Waiting, "the kinds covered before the change")
 }
 
@@ -438,5 +446,5 @@ func TestAILocalTest_EndsAfterItsLimit(t *testing.T) {
 			return localserver.State{}, context.DeadlineExceeded
 		}
 	}
-	assert.Equal(t, aiLocalTestJSON{Text: "The test took too long and was stopped"}, aiLocalTest(context.Background()))
+	assert.Equal(t, aiLocalTestJSON{Text: "The test took too long and was stopped", Reason: "timed_out"}, aiLocalTest(context.Background()))
 }

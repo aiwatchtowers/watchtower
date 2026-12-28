@@ -19,12 +19,14 @@ type unitPlan struct {
 	skipped func(item string) bool // the units passed over; nil for none
 }
 
-func (p *Pipeline) planUnits(ctx context.Context, limit int) unitPlan {
-	if !p.staysLocal(ctx, prompts.IdeasConsolidate) {
-		return unitPlan{limit: limit}
+// planUnits plans the next input of run. One for the cloud holds all that is
+// left, also after the local model cut the inputs before it.
+func (p *Pipeline) planUnits(local bool, run *localRun) unitPlan {
+	if !local {
+		return unitPlan{limit: run.left}
 	}
 	return unitPlan{
-		limit:   limit,
+		limit:   run.limit,
 		failing: p.localFailing(prompts.IdeasConsolidate),
 		skipped: func(item string) bool { return p.localSkipped(prompts.IdeasConsolidate, item) },
 	}
@@ -53,12 +55,12 @@ type localRun struct {
 // begin takes in as the run's input. It is false when in is larger than what an
 // earlier run that was cut short left to start with (Pipeline.unitBatch): the
 // caller then gathers again, with the limit set.
-func (p *Pipeline) begin(ctx context.Context, r *localRun, in *consolidateInput) bool {
+func (p *Pipeline) begin(local bool, r *localRun, in *consolidateInput) bool {
 	if r.left > 0 {
 		return true
 	}
 	r.left, r.more = in.included, in.cutAtFailing
-	if in.memFloors != nil || p.unitBatch == 0 || p.unitBatch >= in.included || !p.staysLocal(ctx, prompts.IdeasConsolidate) {
+	if in.memFloors != nil || p.unitBatch == 0 || p.unitBatch >= in.included || !local {
 		return true
 	}
 	r.limit, r.halved = p.unitBatch, true

@@ -17,7 +17,9 @@ import (
 )
 
 // The raw text of a source ticked in Settings → AI → On This Mac Only
-// (ai.local_only) goes only to a local model. An AI agent that runs
+// (ai.local_only) is kept from cloud models. The owner's choice to send it while
+// the local model is missing covers Watchtower's own calls, never what an agent
+// reads. An AI agent that runs
 // `watchtower` hands what a command prints to its own cloud model, so under an
 // agent's marker (aiconsent.UnderAgent) the commands that print synced text
 // refuse it or leave it out. The owner's terminal and the Desktop, which

@@ -34,6 +34,14 @@ struct OrganizationPolicyPresentationTests {
         ])
     }
 
+    @Test("sending when the local model is unavailable: a line only for a set key")
+    func cloudWhenLocalUnavailableLine() {
+        let label = "Sending to Claude or Codex when the local model is unavailable"
+        #expect(text(["AllowCloudWhenLocalUnavailable": true]) == ["\(label): allowed"])
+        #expect(text(["AllowCloudWhenLocalUnavailable": false]) == ["\(label): not allowed"])
+        #expect(!text(["AllowBackgroundAI": true]).contains { $0.hasPrefix(label) })
+    }
+
     @Test("PurgeGraceHours: hours, none for 0, the standard notice for a refused value")
     func graceLine() {
         let label = "Notice before a revoked or removed account's data is deleted"

@@ -23,6 +23,12 @@ const (
 	// SettingsUnread: the setting cannot be read, so nothing says that the
 	// call may leave this Mac.
 	SettingsUnread Reason = "settings_unread"
+	ServerSlow     Reason = "server_slow"
+	// ServerInvalid: the connection broke, or what answers is no working Ollama.
+	ServerInvalid Reason = "server_invalid"
+	// ModelBack: the call was planned for the cloud, and the local model can
+	// run again. The next try is planned for it.
+	ModelBack Reason = "model_back"
 	// ModelNotLoaded: the server has the model and cannot start it, for example
 	// for lack of memory.
 	ModelNotLoaded Reason = "model_not_loaded"
@@ -41,6 +47,9 @@ var reasonTexts = map[Reason]string{
 	Busy:            "The local model is busy",
 	ImageHeld:       "The local model takes no images",
 	SettingsUnread:  "Watchtower's settings can't be read",
+	ServerSlow:      "Local server is slow to answer",
+	ServerInvalid:   "Local server gives no valid answer",
+	ModelBack:       "The local model is back. Try again.",
 	ModelNotLoaded:  "The local model couldn't be loaded",
 	LockFileTrouble: "Watchtower can't open the local model's lock file",
 }
@@ -49,7 +58,9 @@ var reasonTexts = map[Reason]string{
 func (r Reason) Text() string { return reasonTexts[r] }
 
 // Waiting is a call that must stay on this Mac and cannot run now. The work
-// waits: no attempt is spent, and it never goes to the cloud.
+// waits: no attempt is spent. With Missing set, the guard may send the call to
+// Claude or Codex instead of returning this (send.go); after any other reason
+// it does not.
 //
 // Its text is the reason alone, and it unwraps to digest.ErrAICall only: Cause
 // stays out of the chain, where a deadline or a transport failure would make
@@ -58,6 +69,10 @@ type Waiting struct {
 	Reason Reason
 	Cause  error // what was found out, for the log; may be nil
 	Sent   bool  // the local model was given the prompt before this came up
+	// Missing: a check before any sending found that nothing listens at the
+	// address or that the server does not list the model, and this call had not
+	// loaded it.
+	Missing bool
 }
 
 func (w *Waiting) Error() string { return w.Reason.Text() }

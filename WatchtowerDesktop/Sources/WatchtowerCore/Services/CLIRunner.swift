@@ -142,10 +142,13 @@ package enum CLIRunnerError: LocalizedError {
     package static let localWaitTexts = [
         "Local AI is turned off by your organization",
         "Local model's context is too small",
+        "Local server gives no valid answer",
+        "Local server is slow to answer",
         "Local server isn't running",
         "Model isn't installed",
         "Server or model isn't on this Mac",
         "The local model couldn't be loaded",
+        "The local model is back. Try again.",
         "The local model is busy",
         "The local model takes no images",
         "Waiting for power",
