@@ -47,6 +47,7 @@ func TestAgyCoach_ChatAcceptRollback(t *testing.T) {
 		e.Skill, e.WorkbenchID = c.skill, c.wb
 		id := fileChat(t, d, e, a.env())
 		assert.Equal(t, c.dest, proposal(t, d, id).Destination)
+		assert.Equal(t, "agy", AgentFor(c.dest), "measured on agy sessions")
 		require.NoError(t, a.acceptErr(id, ""), c.dest)
 		text := readFile(t, c.path)
 		assert.Contains(t, text, added, c.dest)
