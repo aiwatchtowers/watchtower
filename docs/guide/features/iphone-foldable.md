@@ -15,13 +15,25 @@ Folding or unfolding keeps what you have open: the card, chat or session, a half
 ## Using it
 
 ### Work in two columns
+<!-- learn
+id: iphone-foldable-two-columns
+title: Use two columns on a foldable iPhone
+text: Unfold the phone in landscape: **Inbox**, **Chats** and **Workbench** show the list beside the opened item.
+area: iphone
+level: next
+kind: feature
+since: 0.37.0
+-->
+
 1. Unfold the phone and turn it to landscape.
 2. Tap a row on the left. It opens on the right and stays marked in the list; until you pick one the right side says **Pick a card**, **Pick a chat**, **Pick a workbench** or **Pick a session**.
-3. In **Workbench**, the left side shows the workbench you opened, with its **Sessions** and **Board**; a session or target opens on the right.
+3. In **Workbench**, the left side shows the workbench you opened, with its **Sessions**, **Board** and, if it has any, **Automations**; a session or target opens on the right.
 
 A chat keeps a readable column in the middle of the right side instead of stretching across it.
 
 ### Reach the list in portrait
+<!-- learn: none -->
+
 Tap **Show list** (top left) to slide the list over the opened item. Pick a row and the list slides away; tap the dimmed item beside it to close the list without picking.
 
 ## When it's empty or wrong

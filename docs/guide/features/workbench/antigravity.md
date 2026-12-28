@@ -36,7 +36,7 @@ text: Pick Antigravity from the new-session menu, or make it the **Default Agent
 area: development
 level: next
 kind: feature
-since: next
+since: 0.37.0
 action: nav:projects
 -->
 

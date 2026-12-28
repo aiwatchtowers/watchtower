@@ -10,7 +10,7 @@ text: Turn on **Show this Mac's load** in **Settings → General** for CPU, memo
 area: setup
 level: next
 kind: feature
-since: next
+since: 0.37.0
 action: hotkey:settings
 -->
 

@@ -4,16 +4,16 @@
 
 ## Why use it
 <!-- learn
-id: plans-subscription-limits
+id: plans-antigravity-limits
 title: Watch your subscription limits
 text: **Usage → Plans** shows each subscription's usage history and forecast before its own reset.
 area: setup
 level: next
 kind: feature
-since: 0.28.0
+since: 0.37.0
 action: nav:usage
 requires: feature:claude-plan-limits
-replaces: [ai-plan-limits]
+replaces: [plans-subscription-limits]
 changed: Plans adds Antigravity subscription limits beside Claude and Codex.
 -->
 

@@ -4,15 +4,15 @@ Watchtower has no AI of its own and no API key to paste. It calls a provider you
 
 ## The providers
 <!-- learn
-id: ai-pick-any-provider
+id: ai-pick-provider-antigravity
 title: Pick the AI provider you already use
-text: Choose Claude, Codex, OpenCode, GitHub Copilot or a local model in **Settings → System → AI**.
-replaces: [ai-pick-provider]
-changed: OpenCode and GitHub Copilot can now run Watchtower's AI.
+text: Choose Claude, Codex, OpenCode, GitHub Copilot, Antigravity or a local model in **Settings → System → AI**.
+replaces: [ai-pick-any-provider]
+changed: Antigravity can now run Watchtower's AI.
 area: setup
 level: next
 kind: feature
-since: 0.36.0
+since: 0.37.0
 -->
 
 | Provider | How it runs | Needs |
@@ -192,7 +192,7 @@ text: **Set Up Local Model…** in Settings opens Ollama, downloads a model that
 area: setup
 level: power
 kind: feature
-since: next
+since: 0.37.0
 action: hotkey:settings
 -->
 
@@ -223,7 +223,7 @@ text: **When the local model is unavailable**: let the work wait, or allow Claud
 area: setup
 level: power
 kind: feature
-since: next
+since: 0.37.0
 action: hotkey:settings
 -->
 

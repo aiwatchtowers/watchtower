@@ -34,7 +34,7 @@ edits everything, a phone edits the iPhone column and the global rules.
 
 ## Catalog (`internal/notify/catalog.go`)
 
-`notify.Kinds()` is an ordered static registry of 24 kinds; `notify.Categories()` gives the six categories in screen
+`notify.Kinds()` is an ordered static registry of 25 kinds; `notify.Categories()` gives the six categories in screen
 order: `agents` "Agents & Workbench", `meetings` "Meetings", `briefing` "Briefing & Decisions", `automations`
 "Automations", `targets` "Targets", `account` "Account & System". A `Kind` has `ID` (dotted, stable), `Category`,
 `Title`, `Caption`, `MacCapable`, `PhoneCapable`, `DefaultMac`, `DefaultPhone`, `LockedMac` and `HubNative`.

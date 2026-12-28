@@ -15,7 +15,7 @@ text: Save a workbench automation in an In Git folder, and Watchtower commits it
 area: automations
 level: power
 kind: feature
-since: next
+since: 0.37.0
 action: nav:automations
 -->
 
