@@ -458,3 +458,15 @@ func TestCodexPatchEventKeepsItsInput(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "Bash", in.ToolName)
 }
+
+// An & after an escaped > ends the command, so what follows is read as one.
+func TestWatchmanGuard_BackgroundAfterEscapedRedirect(t *testing.T) {
+	_, folder := guardSession(t, true)
+	var store *countingGuardStore
+	deps := guardDeps(t, &store)
+	deps.wake = func() {}
+	for _, command := range []string{`echo \>& rm -rf /elsewhere`, `echo \>& git push origin main`, `echo \<& git push origin main`} {
+		assert.NotEmpty(t, runCodexGuard(t, deps, codexShell(t, folder, command)), command)
+	}
+	assert.Empty(t, runCodexGuard(t, deps, codexShell(t, folder, "ls >&2")))
+}
