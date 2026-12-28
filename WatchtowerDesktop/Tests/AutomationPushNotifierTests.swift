@@ -159,6 +159,21 @@ final class AutomationPushNotifierTests: XCTestCase {
         }
     }
 
+    /// A retry of the same save is refused for another reason: Go cleared the
+    /// mark for exactly that, so the owner hears the new reason, also when
+    /// the old one comes back.
+    func testANewStateOfTheSameSaveIsNews() async throws {
+        let path = "\(folder)/a.md"
+        for states in [["refused_setup", "refused_remote", "refused_setup"], ["refused_hook", "conflict", "refused_hook"],
+                       ["refused_hook", "refused_remote", "conflict"]] {
+            (notices, marked) = ([], [])
+            let notifier = makeNotifier()
+            for state in states { try await notify(notifier, [.refused(path, state)]) }
+            XCTAssertEqual(notices.count, 3, "\(states)")
+            XCTAssertEqual(marked, ["a.md@1", "a.md@1", "a.md@1"])
+        }
+    }
+
     /// The app dies between the notice and the mark: the next launch's notice
     /// has the same key, so it takes the first one's place.
     func testMarksAfterTheNoticeIsEmitted() async throws {

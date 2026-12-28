@@ -24,7 +24,9 @@ struct AutomationPushTarget: Equatable, Sendable {
     let workbenchID: Int64
 }
 
-/// Tells the owner once per save when a recipe waits for him alone (spec §6).
+/// Tells the owner once per save and reason when a recipe waits for him alone
+/// (spec §6): a retry of the same save that is refused for another reason is
+/// news, as Go clears its mark for that.
 /// The mark follows the notice, so an app that dies between them tells him
 /// again under the same key, never not at all; within one app a mark that
 /// failed is repeated without its notice.
@@ -46,13 +48,17 @@ final class AutomationPushNotifier {
     nonisolated static let pushType = "automation_push"
 
     private let send: (Notice) -> Void
-    private var sent: Set<String> = []
-    /// The saves a notice of this app named, marked or not.
-    private var told: Set<Save> = []
+    /// What the last notice of this app said about each recipe, marked or not.
+    private var told: [String: Refusal] = [:]
 
-    private struct Save: Hashable {
-        let path: String
+    private struct Refusal: Equatable {
         let generation: Int64
+        let state: AutomationPushState
+
+        init(_ status: RecipeGitStatus) {
+            generation = status.generation
+            state = status.state
+        }
     }
 
     init(send: @escaping (Notice) -> Void = NotificationService.shared.sendAutomationNotPushed) {
@@ -65,7 +71,9 @@ final class AutomationPushNotifier {
         let waiting = statuses.filter(Self.concerns)
         let folderWide = waiting.filter { Self.isFolderWide($0.state) }
         for status in waiting where status.needsNotice && !Self.isFolderWide(status.state) {
-            tell([status], key: "automation.not_pushed:\(Self.pathHash(status.path)):\(status.generation)")
+            if !isTold(status) {
+                tell([status], key: "automation.not_pushed:\(Self.pathHash(status.path)):\(status.generation)")
+            }
             await record([status], mark)
         }
         struct Group: Hashable {
@@ -79,7 +87,7 @@ final class AutomationPushNotifier {
             guard let oldest = untold.first else { continue }
             // The owner already knows about this folder: its new row is only
             // marked. He does too when a mark of its notice failed.
-            if all.allSatisfy({ $0.needsNotice && !told.contains(Save(path: $0.path, generation: $0.generation)) }) {
+            if all.allSatisfy({ $0.needsNotice && !isTold($0) }) {
                 tell(untold, key: "automation.not_pushed:folder:\(group.folderID):\(group.state.rawValue):"
                     + "\(Self.pathHash(oldest.path)):\(oldest.generation)")
             }
@@ -87,9 +95,11 @@ final class AutomationPushNotifier {
         }
     }
 
+    private func isTold(_ status: RecipeGitStatus) -> Bool { told[status.path] == Refusal(status) }
+
     private func tell(_ statuses: [RecipeGitStatus], key: String) {
-        told.formUnion(statuses.map { Save(path: $0.path, generation: $0.generation) })
-        guard let first = statuses.first, let place = Self.place(first.state), sent.insert(key).inserted else { return }
+        for status in statuses { told[status.path] = Refusal(status) }
+        guard let first = statuses.first, let place = Self.place(first.state) else { return }
         send(Notice(key: key, body: Self.body(statuses), place: place, path: first.path,
                     workbenchID: first.workbenchID, automationID: first.automationID))
     }

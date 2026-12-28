@@ -174,10 +174,12 @@ extension AppState {
         return AutomationPushCenter(dbPool: dbPool, cli: cli, notifier: AutomationPushNotifier())
     }
 
-    /// The owner-confirm socket is served from here on: without it Go refuses
-    /// a push as nobody's, so the center starts no earlier.
-    func ownerConfirmIsUp() {
-        ownerConfirmServed = true
+    /// The one try to serve the owner-confirm socket ended. The center starts
+    /// no earlier: without the socket Go refuses a push as nobody's. When this
+    /// process does not serve it, another one may, and that one would ask the
+    /// owner to confirm our pushes: the center stays off and says why.
+    func ownerConfirmTried(served: Bool) {
+        ownerConfirmSocket = served ? .served : .notServed
         syncAutomationPushCenter()
     }
 
@@ -185,7 +187,8 @@ extension AppState {
     /// Not once the app stops for good: a launch that goes on during a quit
     /// would start a child that nobody waits for.
     func syncAutomationPushCenter() {
-        if automationsReady, ownerConfirmServed, !stoppingForGood { automationPushCenter?.start() } else { automationPushCenter?.stop() }
+        automationPushCenter?.cannotStart = ownerConfirmSocket == .notServed ? AutomationPushCenter.confirmNotServed : nil
+        if automationsReady, ownerConfirmSocket == .served, !stoppingForGood { automationPushCenter?.start() } else { automationPushCenter?.stop() }
     }
 
     /// A click on an "Automation not pushed" notice. One that comes while the

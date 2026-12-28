@@ -801,6 +801,41 @@ final class AutomationPushCenterTests: XCTestCase {
         XCTAssertEqual(go.pushes, [["--retry-now"]])
     }
 
+    /// "Still working" is true only while it does.
+    func testStillAtWorkGoesWithThePressThatCausedIt() async throws {
+        let gate = AsyncGate(), other = AsyncGate(), push = AsyncGate()
+        let center = makeCenter()
+        await started(center)
+        go.onResolve { await gate.wait() }
+        let press = Task { await center.resolve(recipe, .restore) }
+        await untilObserved { center.acting == [self.recipe] }
+        let refused = await center.resolve(recipe, .restore)
+        XCTAssertFalse(refused)
+        XCTAssertEqual(center.lastError, AutomationPushCenter.stillAtWork)
+        gate.release()
+        let done = await press.value
+        XCTAssertTrue(done)
+        XCTAssertNil(center.lastError, "it is done")
+
+        // Another recipe's press that ends says nothing about this one.
+        go.onResolve { await other.wait() }
+        let long = Task { await center.resolve(recipe, .restore) }
+        await untilObserved { center.acting == [self.recipe] }
+        go.onPush { _ in
+            await push.wait()
+            return PushGo.done
+        }
+        let short = Task { await center.tryAgain(second) }
+        await untilObserved { center.acting.count == 2 }
+        await center.resolve(recipe, .restore)
+        push.release()
+        await short.value
+        XCTAssertEqual(center.lastError, AutomationPushCenter.stillAtWork)
+        other.release()
+        _ = await long.value
+        XCTAssertNil(center.lastError)
+    }
+
     /// The quit asks a choice being recorded to stop and waits for it, as for
     /// a push. Whether Go took it is not known then: never shown as accepted.
     func testStopWaitsForAChoiceUnderWay() async throws {

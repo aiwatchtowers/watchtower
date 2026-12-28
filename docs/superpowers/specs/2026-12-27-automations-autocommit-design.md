@@ -200,6 +200,7 @@ The first matching row wins. The six queue states come first. The last four rows
 | The app dies in the middle of a push from the scratch checkout (D14) | the next run removes the leftover worktree by its marker name and pushes again | T2 |
 | It dies during **Take Main's**, after the file is written | the card still shows the conflict; pressing again finds main's text in the file, writes it again and finishes the row | T4 |
 | It dies during **Restore**, after the file is written | the file is back, so the list shows the recipe as an ordinary unconfirmed one; the stale `delete` row can only become `idle` (§1 rule 4), and the owner's confirmation or save replaces it | T4 |
+| **Restore** is recorded while `git push` already sends the deletion | main loses the recipe all the same. The file is back; when the push ends the row becomes `conflict`, the owner is told, and **Compare…** → **Keep Mine** brings it back to main. A run that dies between the two leaves the row `idle`: nothing is deleted again, and the card shows that main has a newer version | T8 |
 | It dies after the row is written, before the file is staged | `synced` is 0; the next run stages it | T3, T4 |
 | The hook hangs | killed with its process group at 5 minutes | T2 |
 | The owner saves during a push | the generation check keeps the new save pending | T1, T2 |

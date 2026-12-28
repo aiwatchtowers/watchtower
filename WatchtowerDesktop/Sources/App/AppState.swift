@@ -380,7 +380,7 @@ final class AppState {
     private(set) var automationSessionCenter: AutomationSessionCenter?
     /// Sends approved recipes to main and reads each one's git status.
     private(set) var automationPushCenter: AutomationPushCenter?
-    @ObservationIgnored var ownerConfirmServed = false
+    @ObservationIgnored var ownerConfirmSocket = OwnerConfirmSocket.untried
     /// A "not pushed" click waiting for the model it opens.
     var pendingAutomationPush: AutomationPushTarget?
     /// The "Run Automation…" palette (⌃⌘R) is up.

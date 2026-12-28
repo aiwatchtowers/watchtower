@@ -30,6 +30,7 @@ final class AutomationPushCenter {
     /// queue busy, or left a due row due; the last step repeats.
     static let brakeSteps: [TimeInterval] = [30, 120, 600, 1800]
     static let choiceNotSaved = "Watchtower is stopping or starting, so your choice may not be saved. Check the recipe, then try again."
+    static let confirmNotServed = "Watchtower could not set up its confirmation window, so recipes are not pushed until you quit and reopen it."
     static let stillAtWork = "Watchtower is still working on this recipe. Try again when it is done."
 
     /// The last statuses read, by recipe path.
@@ -38,9 +39,15 @@ final class AutomationPushCenter {
     private(set) var acting: Set<String> = []
     /// The refusal or failure of the owner's last press first: a later read
     /// that works must not hide it before he saw it.
-    var lastError: String? { pressError ?? runError ?? queueError ?? readError }
+    var lastError: String? { cannotStart ?? pressedAgainError ?? pressError ?? runError ?? queueError ?? readError }
 
+    /// Why the app does not start the center, for the owner; nil when it may.
+    var cannotStart: String?
     private var pressError: String?
+    /// The recipe pressed again during its own press; it is said only while
+    /// that press lasts.
+    private var pressedAgain: String?
+    private var pressedAgainError: String? { pressedAgain.map(acting.contains) == true ? Self.stillAtWork : nil }
     private var runError: String?
     private var queueError: String?
     private var readError: String?
@@ -116,7 +123,7 @@ final class AutomationPushCenter {
 
     // MARK: - Life
 
-    /// A no-op while started, and for good once the app quits.
+    /// A no-op while started, and once the app quits (`quitGivenUp`).
     func start() {
         guard !active, !quitting else { return }
         active = true
@@ -162,7 +169,7 @@ final class AutomationPushCenter {
         }
     }
 
-    /// The quit (and an update's relaunch): nothing starts any more, and it
+    /// The quit, an update's relaunch and the full reset: nothing starts any more, and it
     /// returns once the child is gone. A push must not be cut off while it
     /// writes into the owner's folder; `GracefulCLIRunner` bounds the wait.
     func stopForQuit() async {
@@ -170,6 +177,9 @@ final class AutomationPushCenter {
         stop()
         await ending?.value
     }
+
+    /// The app goes on after all: `start()` works again.
+    func quitGivenUp() { quitting = false }
 
     private func becomeReady(_ epoch: Int) {
         guard epoch == self.epoch else { return }
@@ -457,7 +467,7 @@ final class AutomationPushCenter {
             return false
         }
         guard !acting.contains(path) else {
-            pressError = Self.stillAtWork
+            pressedAgain = path
             return false
         }
         let epoch = epoch, cli = cli
@@ -517,6 +527,7 @@ final class AutomationPushCenter {
     private func beginPress(_ path: String) {
         acting.insert(path)
         pressError = nil
+        pressedAgain = nil
         postponed.removeAll { $0 == path }
     }
 

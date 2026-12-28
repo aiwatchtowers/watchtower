@@ -47,8 +47,9 @@ public func untilTurn(_ condition: @MainActor () -> Bool) async {
 }
 
 /// `untilTurn` that gives up: false when `condition` still does not hold after a great many main-actor turns.
-/// For a wait whose event a regression would lose for good, so that the test fails instead of hanging. No clock:
-/// what the code under test has queued runs between the turns, however slow the machine is.
+/// For a wait whose event a regression would lose for good, so that the test fails instead of hanging. No clock,
+/// but it is bounded by turns: when the event needs another thread or process, a starved machine could use them
+/// up first and fail the test.
 @MainActor
 public func metWithinTurns(_ limit: Int = 1_000_000, _ condition: @MainActor () -> Bool) async -> Bool {
     for _ in 0..<limit {

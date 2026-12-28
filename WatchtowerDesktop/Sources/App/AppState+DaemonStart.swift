@@ -198,6 +198,7 @@ extension AppState {
     func releaseStopForGood() async {
         stoppingForGood = false
         await chatClient?.holdForStop(false)
+        automationPushCenter?.quitGivenUp()
         syncAutomationPushCenter()
     }
 
@@ -205,7 +206,7 @@ extension AppState {
         "The background sync did not restart: \(error.localizedDescription)"
     }
 
-    /// Settings → Data's full reset: stop the daemon, wait until it is really
+    /// Settings → Data's full reset: end the recipe pushes, stop the daemon, wait until it is really
     /// gone, and only then `remove` everything — one start-queue item, so no
     /// start lands in between. False: it did not stop and nothing was removed.
     func stopDaemonAndRemoveEverything(_ remove: @escaping @MainActor () -> Void) async -> Bool {
@@ -216,6 +217,9 @@ extension AppState {
             // nothing writes into what is about to be removed — and no start
             // follows (the app quits after the wipe).
             await self.shutdownChat(forGood: true)
+            // A push reads the database and writes into the owner's folder:
+            // it is over before the daemon stops, as in the quit.
+            await self.automationPushCenter?.stopForQuit()
             if daemon.daemonIsRunning() {
                 await daemon.stopDaemonNow()
             }
