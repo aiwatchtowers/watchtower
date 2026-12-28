@@ -213,6 +213,9 @@ final class AutomationTemplatePanelModelTests: XCTestCase {
         runner.answer("install-template", Self.installJSON(["a", "x", "c"]))
         await model.saveAndTurnOn()
         XCTAssertEqual(writes, ["install-template", "confirm 11 --hash a", "enable 11"])
+        XCTAssertEqual(runner.invocations.first { $0[1] == "confirm" }?.suffix(2),
+                       ["--content-hash", AutomationDraftColumnModel.contentHash("---\nname: R0\n---\n")],
+                       "the text on screen")
         XCTAssertEqual(model.state, .stopped(AutomationTemplatePanelModel.differs, ids: [11, 12, 13]))
     }
 

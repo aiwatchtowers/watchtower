@@ -485,7 +485,10 @@ func (s *session) onMain(ctx context.Context, p db.AutomationPush, blob string, 
 		return err
 	}
 	if !written {
-		return s.recordPushed(p, blob, main.Commit)
+		if err := s.recordPushed(p, blob, main.Commit); err != nil || p.Op != db.PushOpDelete {
+			return err
+		}
+		return s.restoredTooLate(p.Path)
 	}
 	if err := s.reached("written"); err != nil {
 		return err
@@ -507,6 +510,25 @@ func (s *session) recordPushed(p db.AutomationPush, blob, commit string) error {
 		return err
 	}
 	return s.DB.RecordPushedBlob(*now, blob, commit)
+}
+
+// restoredTooLate settles a recipe that Restore brought back while git push
+// sent its deletion. Restore still saw the recipe on main and left the row
+// idle, which nothing takes up again, but main has lost it: a conflict, as for
+// a Restore that comes after the deletion. The owner is not told yet. A row in
+// any other state has a newer choice or save and keeps it.
+func (s *session) restoredTooLate(path string) error {
+	now, err := s.current(path)
+	if err != nil || now == nil || now.Op != db.PushOpWrite || now.State != db.PushIdle {
+		return err
+	}
+	next := unsettled(*now)
+	next.State = db.PushConflict
+	err = s.DB.ResolveAutomationPush(*now, next, s.Clock.Now())
+	if errors.Is(err, db.ErrAutomationPushChanged) {
+		return nil
+	}
+	return err
 }
 
 // step brings the folder of a row into step: one that is pushed, or one that

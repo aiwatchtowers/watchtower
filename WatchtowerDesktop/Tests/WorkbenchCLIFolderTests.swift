@@ -189,6 +189,27 @@ final class FolderAutomationsDecodingTests: XCTestCase {
                                                untracked: ["c.md"], warning: "careful"))
     }
 
+    /// Go's push questions (spec §5): absent from an older CLI's answer.
+    func testPushCandidatesAndTheirAnswer() async throws {
+        let old = try decode(#"{"folder_id":5,"state":"git","tracked":[],"staged_removal":[],"untracked":[]}"#)
+        XCTAssertEqual(old.pushCandidates, [])
+        XCTAssertEqual(old.queued, [])
+        let json = #"{"folder_id":5,"state":"git","tracked":[],"staged_removal":[],"untracked":[],"#
+            + #""push_candidates":["/w/a.md","/w/b.md"],"queued":["/w/c.md"]}"#
+        let runner = FakeCLIRunner(stdout: Data(json.utf8))
+        let cli = WorkbenchCLI(runner: runner)
+        let got = try await cli.folderAutomations(workbenchID: 7, folderID: 5, set: .git, push: ["/w/a.md", "/w/b.md"])
+        XCTAssertEqual(got.pushCandidates, ["/w/a.md", "/w/b.md"])
+        XCTAssertEqual(got.queued, ["/w/c.md"])
+        // Go takes --push only with --set git.
+        _ = try await cli.folderAutomations(workbenchID: 7, folderID: 5, set: .local, push: ["/w/a.md"])
+        XCTAssertEqual(runner.invocations, [
+            ["workbench", "folder", "automations", "--workbench", "7", "--folder", "5", "--set", "git",
+             "--push", "/w/a.md", "--push", "/w/b.md", "--json"],
+            ["workbench", "folder", "automations", "--workbench", "7", "--folder", "5", "--set", "local", "--json"]
+        ])
+    }
+
     func testArgvAndARefusal() async throws {
         let ok = #"{"folder_id":5,"state":"local","tracked":[],"staged_removal":[],"untracked":[]}"#
         let runner = FakeCLIRunner(stdout: Data(ok.utf8))

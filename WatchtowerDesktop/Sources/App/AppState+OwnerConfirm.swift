@@ -19,11 +19,16 @@ enum AgentBrowserHome {
     static let panels = BrowserPanelCenter()
 }
 
+/// Whether this process serves the owner-confirm socket.
+enum OwnerConfirmSocket {
+    case untried, served, notServed
+}
+
 extension AppState {
     /// The owner-confirm socket, the agent browser's, then the session host —
     /// all before the workbenches: their reattach waits for the session host.
     func startHostServices(dbPool: DatabasePool) {
-        startOwnerConfirm(databasePath: dbPool.path)
+        ownerConfirmTried(served: startOwnerConfirm(databasePath: dbPool.path))
         startAgentBrowser(dbPool: dbPool)
         startSessionHost()
     }
@@ -54,9 +59,9 @@ extension AppState {
     /// owner-only CLI gesture run outside the Desktop waits for the owner's
     /// click in `OwnerConfirmWindow`. Without it such a gesture is refused,
     /// so a socket another process already serves is shown to the owner.
-    /// Once per process.
-    func startOwnerConfirm(databasePath: String) {
-        guard !OwnerConfirmHost.attempted else { return }
+    /// Once per process; whether this process serves it.
+    func startOwnerConfirm(databasePath: String) -> Bool {
+        guard !OwnerConfirmHost.attempted else { return OwnerConfirmHost.server != nil }
         OwnerConfirmHost.attempted = true
         let path = OwnerConfirmServer.socketPath(databasePath: databasePath)
         let server = OwnerConfirmServer(path: path) { OwnerConfirmWindow.present($0) }
@@ -80,5 +85,6 @@ extension AppState {
         } catch {
             print("[OwnerConfirm] not serving the confirmation socket: \(error)")
         }
+        return OwnerConfirmHost.server != nil
     }
 }

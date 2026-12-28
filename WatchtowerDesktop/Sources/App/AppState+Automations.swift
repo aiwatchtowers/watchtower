@@ -158,8 +158,67 @@ extension AppState {
     func syncAutomationSessionCenter() {
         let ready = automationsReady
         if ready { workbenchesViewModel?.automationsBecameReady() }
+        syncAutomationPushCenter()
         guard let center = automationSessionCenter else { return }
         if ready { center.start() } else { center.stop() }
+    }
+
+    // MARK: - Recipes on their way to main
+
+    /// Its runner stops a child gently: a push may be writing into the
+    /// owner's folder. A test without its own runner starts no child.
+    func makeAutomationPushCenter(dbPool: DatabasePool) -> AutomationPushCenter {
+        let isTest = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil || NSClassFromString("XCTestCase") != nil
+        let live: (any CLIRunnerProtocol)? = isTest ? nil : GracefulCLIRunner.makeDefault()
+        let cli = AutomationsCLI(runner: automationsRunnerOverride ?? live ?? UnresolvedCLIRunner())
+        return AutomationPushCenter(dbPool: dbPool, cli: cli, notifier: AutomationPushNotifier())
+    }
+
+    /// The one try to serve the owner-confirm socket ended. The center starts
+    /// no earlier: without the socket Go refuses a push as nobody's. When this
+    /// process does not serve it, another one may, and that one would ask the
+    /// owner to confirm our pushes: the center stays off and says why.
+    func ownerConfirmTried(served: Bool) {
+        ownerConfirmSocket = served ? .served : .notServed
+        syncAutomationPushCenter()
+    }
+
+    /// Runs while the Automations feature is on, as the session center does.
+    /// Not once the app stops for good: a launch that goes on during a quit
+    /// would start a child that nobody waits for.
+    func syncAutomationPushCenter() {
+        automationPushCenter?.cannotStart = ownerConfirmSocket == .notServed ? AutomationPushCenter.confirmNotServed : nil
+        if automationsReady, ownerConfirmSocket == .served, !stoppingForGood { automationPushCenter?.start() } else { automationPushCenter?.stop() }
+    }
+
+    /// A click on an "Automation not pushed" notice. One that comes while the
+    /// app still launches waits for the model it needs; the newest wins.
+    func openAutomationPush(_ target: AutomationPushTarget) {
+        switch target.place {
+        case .card, .compare: navigateToAutomations()
+        case .projectSetup: selectedDestination = .workbench
+        }
+        pendingAutomationPush = target
+        deliverAutomationPush()
+    }
+
+    /// Hands a click over once, when its model is there.
+    func deliverAutomationPush() {
+        guard let target = pendingAutomationPush else { return }
+        switch target.place {
+        case .card, .compare:
+            guard let vm = automationsViewModel else { return }
+            pendingAutomationPush = nil
+            vm.pendingPushRequest = AutomationPushRequest(
+                path: target.path, automationID: target.automationID, place: target.place == .compare ? .compare : .card)
+        case .projectSetup:
+            guard let vm = workbenchesViewModel else { return }
+            pendingAutomationPush = nil
+            guard target.workbenchID > 0 else { return }
+            vm.selectedWorkbenchID = target.workbenchID
+            vm.beginSwitch(projectID: target.workbenchID)
+            vm.openProjectSetup(projectID: target.workbenchID)
+        }
     }
 
     // MARK: - Tray "Run automation ▸" (spec §12.7)

@@ -800,6 +800,58 @@ func TestResolve_BeatsARunningPush(t *testing.T) {
 	})
 }
 
+// Restore is recorded while git push sends the deletion, after the last look at
+// the row: main loses the recipe all the same. The file is back, the card says
+// that main differs, no later run deletes it again, and Keep Mine brings it
+// back to main: the same end as a Restore after the deletion was sent.
+func TestResolve_RestoreWhileItsDeletionIsSent(t *testing.T) {
+	t.Parallel()
+	for _, branch := range []string{"main", "work"} {
+		t.Run(branch, func(t *testing.T) {
+			t.Parallel()
+			r := newDeleted(t, branch, db.PushRefusedHook)
+			restored := 0
+			r.runner.GitOptions = func(string) workbenchgit.Options {
+				return workbenchgit.Options{Run: func(ctx context.Context, dir string, stdin []byte, name string, args ...string) ([]byte, int, error) {
+					if restored == 0 && slices.Contains(args, "push") && slices.Contains(args, "--porcelain") {
+						restored++
+						require.NoError(t, r.newRunner().Restore(context.Background(), r.path("digest")))
+					}
+					return workbenchgit.DefaultRunner()(ctx, dir, stdin, name, args...)
+				}}
+			}
+			r.run(Request{Path: r.path("digest")})
+			require.Equal(t, 1, restored)
+			assert.Empty(t, r.onMain("digest"), "the deletion was under way")
+
+			wantKept := func() {
+				t.Helper()
+				assert.Equal(t, mine, r.onDisk())
+				r.wantOff()
+				st := r.wantLine("digest", "In Git · differs from main")
+				assert.False(t, st.Deleted)
+				assert.True(t, st.NeedsNotice, "Restore ended well, so nobody told the owner")
+				require.NotNil(t, st.Banner)
+				assert.Equal(t, []string{"compare"}, st.Banner.Buttons)
+			}
+			wantKept()
+			commits := r.commits()
+			r.clock.Advance(time.Hour)
+			r.run(Request{RetryNow: true})
+			assert.Equal(t, commits, r.commits(), "nothing is deleted a second time")
+			wantKept()
+
+			c := r.compared()
+			assert.Nil(t, c.MainText)
+			assert.Equal(t, mine, *c.MineText)
+			require.NoError(t, r.keepMine(c.MainBlob))
+			r.run(Request{})
+			assert.Equal(t, mine, r.onMain("digest"))
+			r.wantLine("digest", "In Git · on main")
+		})
+	}
+}
+
 func (r *rig) wantTriedLater(state string) {
 	r.t.Helper()
 	p := r.wantState("digest", state)

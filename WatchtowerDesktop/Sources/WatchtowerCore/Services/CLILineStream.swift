@@ -8,7 +8,8 @@ import Foundation
 /// `slack connect serve`) whose steps the Desktop shows while they run.
 ///
 /// Every child runs in a process group of its own: cancelling the stream (or
-/// `terminate()` on a session) kills the whole group and the child is reaped.
+/// `terminate()` on a session) kills the whole group and the child is reaped;
+/// a stream with a `CLIStopGrace` asks the child to stop first.
 /// A secret goes over stdin, never argv.
 package protocol CLILineStreaming: Sendable {
     /// One run: `stdin`, when given, is written and stdin closed (EOF either
@@ -45,10 +46,25 @@ package protocol CLILineSession: AnyObject, Sendable {
     func write(_ data: Data)
     /// Closes the child's stdin: the child reads EOF.
     func closeInput()
-    /// Kills the child's whole process group (SIGKILL).
+    /// Kills the child's whole process group (SIGKILL); with a
+    /// `CLIStopGrace`, SIGTERM to the child first.
     func terminate()
     /// Returns once the child has exited and been reaped.
     func waitForExit() async
+}
+
+/// How a child that must not be cut off half-way is stopped: SIGTERM to the
+/// child alone, and SIGKILL to its group only when it is still there after
+/// `bound`. Without one, stopping is SIGKILL to the group at once.
+package struct CLIStopGrace: Sendable {
+    package let bound: Duration
+    /// Returns early when its task is cancelled (the child ended).
+    package let sleep: @Sendable (Duration) async -> Void
+
+    package init(bound: Duration, sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }) {
+        self.bound = bound
+        self.sleep = sleep
+    }
 }
 
 // MARK: - ProcessCLILineStream
@@ -58,13 +74,16 @@ package protocol CLILineSession: AnyObject, Sendable {
 /// `Process` cannot give a child its own group).
 package struct ProcessCLILineStream: CLILineStreaming {
     package let binaryPath: String
+    private let stopGrace: CLIStopGrace?
     private let environment: @Sendable () async -> [String: String]
 
     package init(
         binaryPath: String,
+        stopGrace: CLIStopGrace? = nil,
         environment: @escaping @Sendable () async -> [String: String] = { await Constants.resolvedEnvironmentAsync() }
     ) {
         self.binaryPath = binaryPath
+        self.stopGrace = stopGrace
         self.environment = environment
     }
 
@@ -82,7 +101,7 @@ package struct ProcessCLILineStream: CLILineStreaming {
     }
 
     package func session(args: [String]) -> any CLILineSession {
-        let session = ProcessCLILineSession(path: binaryPath, args: args)
+        let session = ProcessCLILineSession(path: binaryPath, args: args, stopGrace: stopGrace)
         let environment = environment
         Task.detached(priority: .userInitiated) {
             let env = await environment()
@@ -103,6 +122,7 @@ final class ProcessCLILineSession: CLILineSession, @unchecked Sendable {
     private let continuation: AsyncThrowingStream<String, Error>.Continuation
     private let path: String
     private let args: [String]
+    private let stopGrace: CLIStopGrace?
     /// Writes and the close run in order here; it starts once the child is
     /// spawned (or failed to), so nothing written before is lost.
     private let inputQueue = DispatchQueue(label: "watchtower.cli-line-session.stdin", attributes: .initiallyInactive)
@@ -113,13 +133,16 @@ final class ProcessCLILineSession: CLILineSession, @unchecked Sendable {
     private var pid: pid_t = 0
     private var reaped = false
     private var cancelled = false
+    /// The bound of a graceful stop; cancelled when the child ends first.
+    private var stopTimer: Task<Void, Never>?
     /// The stream finished: every line delivered and the child reaped.
     private var ended = false
     private var exitWaiters: [CheckedContinuation<Void, Never>] = []
 
-    init(path: String, args: [String]) {
+    init(path: String, args: [String], stopGrace: CLIStopGrace? = nil) {
         self.path = path
         self.args = args
+        self.stopGrace = stopGrace
         (lines, continuation) = AsyncThrowingStream.makeStream(of: String.self)
         continuation.onTermination = { [weak self] termination in
             if case .cancelled = termination { self?.terminate() }
@@ -154,8 +177,31 @@ final class ProcessCLILineSession: CLILineSession, @unchecked Sendable {
 
     func terminate() {
         lock.lock(); defer { lock.unlock() }
+        // A second SIGTERM would end a Go verb outright.
+        if stopGrace != nil, cancelled { return }
         cancelled = true
-        if pid > 0, !reaped { _ = killpg(pid, SIGKILL) }
+        signalStop()
+    }
+
+    /// Under the lock. SIGTERM goes to the child alone: what it started
+    /// ends the way the child decides.
+    private func signalStop() {
+        guard pid > 0, !reaped else { return }
+        guard let stopGrace else {
+            _ = killpg(pid, SIGKILL)
+            return
+        }
+        _ = kill(pid, SIGTERM)
+        stopTimer = Task.detached { [weak self] in
+            await stopGrace.sleep(stopGrace.bound)
+            guard !Task.isCancelled else { return }
+            self?.killGroup()
+        }
+    }
+
+    private func killGroup() {
+        lock.lock(); defer { lock.unlock() }
+        if !reaped { _ = killpg(pid, SIGKILL) }
     }
 
     func waitForExit() async {
@@ -174,9 +220,17 @@ final class ProcessCLILineSession: CLILineSession, @unchecked Sendable {
     // MARK: Spawn
 
     func spawn(environment: [String: String]) {
+        if stoppedBeforeStart() {
+            inputQueue.activate()
+            _ = resumeExitWaiters()
+            continuation.finish()
+            return
+        }
         let child: SpawnedChild
         do {
-            child = try SpawnedChild.start(path: path, args: args, environment: environment)
+            child = try SpawnedChild.start(
+                path: path, args: args, environment: environment, unblocksSignals: stopGrace != nil
+            )
         } catch {
             CLILog.failure(args: args, exitCode: -1, stderr: "\(error)")
             inputQueue.activate()
@@ -189,9 +243,16 @@ final class ProcessCLILineSession: CLILineSession, @unchecked Sendable {
         OwnerConfirmGrants.shared.register(args, pid: child.pid)
         lock.lock()
         pid = child.pid
-        if cancelled { _ = killpg(child.pid, SIGKILL) }
+        if cancelled { signalStop() }
         lock.unlock()
         run(child)
+    }
+
+    /// A child that may write into the owner's folder is not started only to
+    /// be stopped.
+    private func stoppedBeforeStart() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return stopGrace != nil && cancelled
     }
 
     private func run(_ child: SpawnedChild) {
@@ -270,6 +331,8 @@ final class ProcessCLILineSession: CLILineSession, @unchecked Sendable {
         let waiters = exitWaiters
         exitWaiters = []
         let wasCancelled = cancelled
+        stopTimer?.cancel()
+        stopTimer = nil
         lock.unlock()
         waiters.forEach { $0.resume() }
         return wasCancelled
@@ -304,9 +367,16 @@ struct SpawnedChild {
 
     typealias PipeFactory = () throws -> (read: Int32, write: Int32)
 
+    /// `unblocksSignals`: for a child that is stopped by a signal. It inherits
+    /// the calling thread's mask, and a dispatch worker's blocks SIGTERM: the
+    /// child, and every child of its own, would never hear the stop.
     /// `makePipe` is a seam for tests (a pipe that fails part-way).
     static func start(
-        path: String, args: [String], environment: [String: String], makePipe: PipeFactory = pipePair
+        path: String,
+        args: [String],
+        environment: [String: String],
+        unblocksSignals: Bool = false,
+        makePipe: PipeFactory = pipePair
     ) throws -> Self {
         // Every descriptor is closed on any failure until the spawn succeeds;
         // then the parent keeps its ends and closes the child's.
@@ -333,7 +403,14 @@ struct SpawnedChild {
         posix_spawnattr_init(&attr)
         defer { posix_spawnattr_destroy(&attr) }
         // A group of its own; CLOEXEC_DEFAULT: no other descriptor of the app leaks in.
-        posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT))
+        var flags = POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT
+        if unblocksSignals {
+            var none = sigset_t()
+            sigemptyset(&none)
+            posix_spawnattr_setsigmask(&attr, &none)
+            flags |= POSIX_SPAWN_SETSIGMASK
+        }
+        posix_spawnattr_setflags(&attr, Int16(flags))
         posix_spawnattr_setpgroup(&attr, 0)
 
         let argv = ([path] + args).map { strdup($0) } + [nil]

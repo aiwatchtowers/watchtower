@@ -191,6 +191,11 @@ package final class AutomationsViewModel {
     /// editor) through `consumePendingConfirm()`; held here so it opens when
     /// the tab appears.
     package var pendingConfirmID: Int64?
+    /// A click on an "Automation not pushed" notice: taken by the page when
+    /// it opens (`consumePendingPushRequest()`), held until then. A request
+    /// for a deleted recipe (`automationID` 0) stays, since the list has no
+    /// card to open for it.
+    package var pendingPushRequest: AutomationPushRequest?
     /// Quick run's finish watch (`QuickRunCenter` registers itself): each
     /// poll tick checks it, and the poll stays fast while it watches a run.
     @ObservationIgnored package weak var runWatcher: QuickRunCenter?
@@ -620,6 +625,15 @@ package final class AutomationsViewModel {
         guard let id = pendingConfirmID else { return }
         pendingConfirmID = nil
         showCard(id)
+    }
+
+    /// Opens the recipe's card for `pendingPushRequest` and clears it; the
+    /// compare panel (`place` `.compare`) is not built yet, so that one opens
+    /// the card too. A deleted recipe has no card here: its request stays.
+    package func consumePendingPushRequest() {
+        guard let request = pendingPushRequest, request.automationID > 0 else { return }
+        pendingPushRequest = nil
+        showCard(request.automationID)
     }
 
     /// **Discard Draft** of a new draft: its cached drafts go (so it is no
