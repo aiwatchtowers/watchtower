@@ -65,8 +65,12 @@ public struct MacLoadSnapshot: Equatable, Sendable {
         return snapshot
     }
 
-    /// When the live numbers were taken; nil before the first ones. A chart says itself when it ends (`MacLoadChart.ticks`).
-    public var takenAt: Date? { now?.at.flatMap(MacLoadChart.date) }
+    /// When the numbers on screen were taken: the live ones, whatever the chart's age (it says itself when it ends,
+    /// `MacLoadChart.ticks`). Without live ones the end of `period`'s chart, else of the newest there is. Nil without a
+    /// record.
+    public func takenAt(_ period: MacLoadPeriod) -> Date? {
+        now?.at.flatMap(MacLoadChart.date) ?? charts[period]?.end ?? charts.values.map(\.end).max()
+    }
 
     /// Nothing has been collected yet, as far as this phone knows: `period`'s chart is there and no chart has a point.
     public func historyStarts(_ period: MacLoadPeriod) -> Bool {
@@ -218,15 +222,28 @@ public struct MacLoadChart: Equatable, Sendable {
     static let lag: TimeInterval = 180
 
     /// The times under the charts: round ones, and the end, which is "now" unless the chart is older than the live
-    /// numbers, taken at `numbersAt`: then its own time. A round time too near an end is left out, so that no label
-    /// runs into the last one or out of the card.
-    public func ticks(numbersAt: Date?, calendar: Calendar = .current) -> [(date: Date, label: String)] {
+    /// numbers, taken at `numbersAt`: then its own time. `labelShare` is a time label's width as a part of the axis: a
+    /// round time is left out where its label, centred on it, would pass the axis' start, touch the one before it or
+    /// run into the last one.
+    public func ticks(
+        numbersAt: Date?,
+        labelShare: Double = Self.usualLabelShare,
+        calendar: Calendar = .current
+    ) -> [(date: Date, label: String)] {
         let length = end.timeIntervalSince(start)
-        let shown = start.addingTimeInterval(0.06 * length)...end.addingTimeInterval(-0.16 * length)
         let format = Self.formatter(period.tickFormat, calendar)
-        return roundTimes(calendar).filter(shown.contains).map { ($0, format.string(from: $0)) }
-            + [(end, endLabel(numbersAt: numbersAt, calendar: calendar))]
+        var ticks: [(date: Date, label: String)] = []
+        for date in roundTimes(calendar) {
+            let place = date.timeIntervalSince(start) / length
+            guard place >= 0.55 * labelShare, place <= 1 - 1.5 * labelShare else { continue }
+            if let last = ticks.last, date.timeIntervalSince(last.date) < 1.2 * labelShare * length { continue }
+            ticks.append((date, format.string(from: date)))
+        }
+        return ticks + [(end, endLabel(numbersAt: numbersAt, calendar: calendar))]
     }
+
+    /// `labelShare` on a phone at the usual text size.
+    public static let usualLabelShare = 0.108
 
     private func endLabel(numbersAt: Date?, calendar: Calendar) -> String {
         guard let numbersAt, numbersAt.timeIntervalSince(end) > Self.lag else { return "now" }

@@ -14,7 +14,7 @@ struct MacLoadSection: View {
 
     var body: some View {
         let load = watch.snapshot.now
-        let takenAt = watch.snapshot.takenAt
+        let takenAt = watch.snapshot.takenAt(watch.period)
         Section {
             VStack(alignment: .leading, spacing: Spacing.large) {
                 tiles {
@@ -56,8 +56,8 @@ struct MacLoadSection: View {
             Text(MacLoadPresentation.historyStarts).font(TypeScale.meta).foregroundStyle(.secondary)
         } else if let chart = watch.snapshot.charts[watch.period] {
             MacLoadCharts(
-                chart: chart, ticks: chart.ticks(numbersAt: takenAt).map(MacLoadCharts.Tick.init),
-                installedMemory: load?.memTotal, diskNote: MacLoadPresentation.diskNote(load)
+                chart: chart, numbersAt: takenAt, installedMemory: load?.memTotal,
+                diskNote: MacLoadPresentation.diskNote(load)
             )
             .equatable()
         } else if !watch.notAnswering {
@@ -80,13 +80,8 @@ struct MacLoadSection: View {
 
 /// The four charts on one time axis. Equatable: the numbers above change every few seconds, the charts once a minute.
 private struct MacLoadCharts: View, Equatable {
-    struct Tick: Equatable {
-        let date: Date
-        let label: String
-    }
-
     let chart: MacLoadChart
-    let ticks: [Tick]
+    let numbersAt: Date?
     let installedMemory: Int64?
     let diskNote: String
 
@@ -95,10 +90,14 @@ private struct MacLoadCharts: View, Equatable {
 
     /// One width for all four scales, so that the time axes line up.
     @ScaledMetric(relativeTo: .caption2) private var scaleWidth: CGFloat = 44
-    @Environment(\.dynamicTypeSize) private var typeSize
+    /// A label like "06:00".
+    @ScaledMetric(relativeTo: .caption2) private var timeWidth: CGFloat = 30
+    @State private var width: CGFloat = 0
 
+    /// `numbersAt` changes every few seconds; the charts show it only as the label of their end.
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.chart == rhs.chart && lhs.ticks == rhs.ticks && lhs.installedMemory == rhs.installedMemory && lhs.diskNote == rhs.diskNote
+        lhs.chart == rhs.chart && lhs.chart.ticks(numbersAt: lhs.numbersAt).last?.label == rhs.chart.ticks(numbersAt: rhs.numbersAt).last?.label
+            && lhs.installedMemory == rhs.installedMemory && lhs.diskNote == rhs.diskNote
     }
 
     private struct Line {
@@ -121,6 +120,7 @@ private struct MacLoadCharts: View, Equatable {
                                         Line(name: "write, MB/s", spokenName: "write", points: chart.written, tone: .green)],
                   top: chart.speedTop, unit: "", spokenUnit: " MB/s", showsTimes: true)
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
 
     /// One chart under its title. Two lines are named beside it. VoiceOver reads the block as one sentence.
@@ -183,9 +183,10 @@ private struct MacLoadCharts: View, Equatable {
         }
         .chartXAxis {
             if showsTimes {
+                let ticks = chart.ticks(numbersAt: numbersAt, labelShare: labelShare)
                 // `aligned` centres a label on its tick; the automatic preset starts it there.
-                AxisMarks(preset: .aligned, values: shownTicks.map(\.date)) { value in
-                    AxisValueLabel { Text(shownTicks[value.index].label) }
+                AxisMarks(preset: .aligned, values: ticks.map(\.date)) { value in
+                    AxisValueLabel { Text(ticks[value.index].label) }
                 }
             }
         }
@@ -193,9 +194,9 @@ private struct MacLoadCharts: View, Equatable {
         .chartPlotStyle { $0.frame(height: Self.height) }
     }
 
-    /// Large text has room for the first time and the last one.
-    private var shownTicks: [Tick] {
-        typeSize.isAccessibilitySize && ticks.count > 2 ? [ticks[0], ticks[ticks.count - 1]] : ticks
+    /// A time label's part of the axis, which is what the scale leaves of the width.
+    private var labelShare: Double {
+        width > scaleWidth ? timeWidth / (width - scaleWidth) : MacLoadChart.usualLabelShare
     }
 
     private static func alone(_ points: [MacLoadChartPoint]) -> [MacLoadChartPoint] {
