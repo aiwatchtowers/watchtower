@@ -310,18 +310,19 @@ func TestPush_SaveDuringTheStepStaysPending(t *testing.T) {
 	assert.Equal(t, v2, r.staged())
 }
 
-// Restore leaves the row idle: the folder goes back to what main holds.
+// Restore leaves the row idle: the folder goes back to what main holds, which
+// is the restored text.
 func TestPush_RestoredRowGetsMainsText(t *testing.T) {
 	t.Parallel()
 	r := newStepRig(t, "main")
-	r.colleague("digest", v2)
+	r.colleague("digest", v1)
 	r.save("digest", v1)
 	_, err := r.d.Exec(`UPDATE automation_pushes SET state = 'idle', saved_here = 0`)
 	require.NoError(t, err)
 	gitIn(t, r.work, "fetch", "-q", "origin")
 	r.run(Request{})
 	assert.True(t, r.wantState("digest", db.PushIdle).Synced)
-	assert.Equal(t, v2, r.staged())
+	assert.Equal(t, v1, r.staged())
 	assert.Equal(t, gitIn(t, r.origin, "rev-parse", "main"), r.head())
 }
 

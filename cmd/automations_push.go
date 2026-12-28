@@ -14,6 +14,7 @@ import (
 
 	"watchtower/internal/automations"
 	"watchtower/internal/automations/gitpush"
+	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/workbenchgit"
 )
@@ -56,9 +57,7 @@ func runAutomationsPush(cmd *cobra.Command, _ []string) error {
 	}
 	ctx, stop := signal.NotifyContext(cmdContext(cmd), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	runner := &gitpush.Runner{DB: database, WorkspaceDir: cfg.WorkspaceDir(), Clock: automations.RealClock{},
-		Step: workbenchgit.StepFolder}
-	rep, err := runner.Run(ctx, req)
+	rep, err := newPushRunner(cfg, database).Run(ctx, req)
 	if err != nil {
 		return fmt.Errorf("pushing recipes: %w", err)
 	}
@@ -67,6 +66,11 @@ func runAutomationsPush(cmd *cobra.Command, _ []string) error {
 	}
 	printPushReport(cmd.OutOrStdout(), rep)
 	return nil
+}
+
+func newPushRunner(cfg *config.Config, database *db.DB) *gitpush.Runner {
+	return &gitpush.Runner{DB: database, WorkspaceDir: cfg.WorkspaceDir(), Clock: automations.RealClock{},
+		Step: workbenchgit.StepFolder}
 }
 
 // markPushNotified records the notice about path's save number generation. A
