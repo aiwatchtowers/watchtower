@@ -5,6 +5,7 @@ import (
 	"os"
 	"testing"
 
+	"watchtower/internal/db"
 	"watchtower/internal/gittest"
 )
 
@@ -19,6 +20,10 @@ func TestMain(m *testing.M) {
 		if err := os.Setenv(k, v); err != nil {
 			log.Fatal(err)
 		}
+	}
+	// Without the template every test database runs all migrations.
+	if err := db.InitTestTemplate(); err != nil {
+		log.Fatal(err)
 	}
 	os.Exit(m.Run())
 }
