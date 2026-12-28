@@ -79,7 +79,7 @@ extension ScreenshotTourTests {
             row("U9", "MacLoadSection", section, "the section alone: no record yet"),
             row("U10", "UsageScreen", screen, "full app, the Inbox off by policy: the section under the empty text"),
             row("U11", "MacLoadSection", section, "the section alone: live numbers over a chart of an earlier look"),
-            row("U12", "MacLoadSection", section, "the section alone at an accessibility text size: the tiles stacked"),
+            row("U12", "MacLoadSection", section, "the section alone at the largest text size: the tiles and the legends stacked"),
             row("U13", "MacLoadSection", section, "U12 scrolled to its end")
         ]
     }
@@ -117,7 +117,7 @@ extension ScreenshotTourTests {
         try await host.capture("U11-usage-this-mac-old-chart", section(kept))
         try await host.capture(
             "U12-usage-this-mac-large-text",
-            section(DemoSeed.macLoadSnapshot(now: now)).dynamicTypeSize(.accessibility3), endName: "U13-usage-this-mac-large-text-end")
+            section(DemoSeed.macLoadSnapshot(now: now)).dynamicTypeSize(.accessibility5), endName: "U13-usage-this-mac-large-text-end")
 
         let beat = try XCTUnwrap(DemoSeed.records(now: Date()).first { $0.recordName == HeartbeatPayload.recordName })
         var json = try XCTUnwrap(JSONSerialization.jsonObject(with: beat.payload) as? [String: Any])

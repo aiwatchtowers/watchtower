@@ -54,7 +54,7 @@ final class MacLoadTests: XCTestCase {
         XCTAssertEqual(Text.cpu(read.now), "34%")
         XCTAssertEqual(Text.memory(read.now), "41/64 GB")
         XCTAssertEqual(Text.disk(read.now), "228 GB")
-        XCTAssertEqual(read.takenAt, taken)
+        XCTAssertEqual(read.takenAt(.week), taken)
 
         XCTAssertEqual(Set(read.charts.keys), [.hour, .year])
         let hour = try XCTUnwrap(read.charts[.hour])
@@ -94,7 +94,7 @@ final class MacLoadTests: XCTestCase {
     func testNoRecordsReadAsNothing() async throws {
         let read = try await snapshot([:])
         XCTAssertEqual(read, MacLoadSnapshot())
-        XCTAssertNil(read.takenAt)
+        XCTAssertNil(read.takenAt(.day))
     }
 
     func testTheRequestIsAsTheHubReadsIt() throws {
@@ -131,8 +131,8 @@ final class MacLoadTests: XCTestCase {
         let numbers = taken.addingTimeInterval(90)
         var read = MacLoadSnapshot(now: MacLoadState(enabled: true, at: "2026-12-27T10:01:30Z"))
         read.charts[.week] = try chart([], start: "2026-12-17T10:00:00Z", end: "2026-12-24T10:00:00Z", period: .week)
-        XCTAssertEqual(read.takenAt, numbers)
-        XCTAssertNil(MacLoadSnapshot().takenAt)
+        XCTAssertEqual(read.takenAt(.week), numbers)
+        XCTAssertNil(MacLoadSnapshot().takenAt(.day))
 
         func end(_ end: String, numbersAt: Date?) throws -> String? {
             try chart([], start: "2026-12-20T10:00:00Z", end: end, period: .week).ticks(numbersAt: numbersAt, calendar: gmt).last?.label
@@ -190,6 +190,28 @@ final class MacLoadTests: XCTestCase {
         let ticks = try chart([], start: "2026-12-26T12:08:00Z", end: "2026-12-27T12:08:00Z", period: .day).ticks(numbersAt: nil, calendar: gmt)
         XCTAssertEqual(ticks.first?.date, MacLoadChart.date("2026-12-26T18:00:00Z"))
         XCTAssertEqual(ticks.last?.date, MacLoadChart.date("2026-12-27T12:08:00Z"))
+    }
+
+    /// Charts without live numbers: the section is as old as the chart on screen, or as the newest one there is.
+    func testWithoutLiveNumbersTheChartTellsTheAge() throws {
+        var read = MacLoadSnapshot()
+        read.charts[.day] = try chart([], end: "2026-12-27T09:46:00Z", period: .day)
+        read.charts[.week] = try chart([], start: "2026-12-17T10:00:00Z", end: "2026-12-24T10:00:00Z", period: .week)
+        XCTAssertEqual(Text.status(takenAt: read.takenAt(.day), now: taken, notAnswering: false), "Updated 14 min ago")
+        XCTAssertEqual(Text.status(takenAt: read.takenAt(.week), now: taken, notAnswering: true), "Updated 3 d ago. Your Mac is not answering.")
+        XCTAssertEqual(read.takenAt(.year), MacLoadChart.date("2026-12-27T09:46:00Z"), "no chart of this period yet")
+    }
+
+    /// Large text: a label is a larger part of the axis. None passes the start or runs into its neighbour or the end.
+    func testWideLabelsKeepTheirDistance() throws {
+        let data = try chart([], start: "2026-12-26T16:00:00Z", end: "2026-12-27T16:00:00Z", period: .day)
+        func labels(_ share: Double) -> [String] {
+            data.ticks(numbersAt: nil, labelShare: share, calendar: gmt).map(\.label)
+        }
+        XCTAssertEqual(labels(0.108), ["18:00", "00:00", "06:00", "12:00", "now"])
+        XCTAssertEqual(labels(0.2), ["00:00", "06:00", "now"], "18:00 is at 8% of the axis, 12:00 at 83%")
+        XCTAssertEqual(labels(0.22), ["00:00", "now"], "06:00 is too near 00:00")
+        XCTAssertEqual(labels(0.7), ["now"])
     }
 
     /// The night the clocks change is an hour shorter: the hours stay round.

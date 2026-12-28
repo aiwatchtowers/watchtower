@@ -354,7 +354,7 @@ final class MacLoadWatchTests: XCTestCase {
     func testTheSectionShowsTheKeptNumbersWithTheirAgeAndAsks() async throws {
         let demo = try await demo()
         let watch = demo.env.activeSession.macLoad
-        let taken = try XCTUnwrap(watch.snapshot.takenAt)
+        let taken = try XCTUnwrap(watch.snapshot.takenAt(.day))
         let host = host(demo, clock: UsageScreenClock { taken.addingTimeInterval(14 * 60) })
         defer { host.close() }
         try await host.settle { self.labels(host).contains("Updated 14 min ago") }
@@ -370,6 +370,25 @@ final class MacLoadWatchTests: XCTestCase {
         XCTAssertTrue(watch.isLooking)
         host.close()
         try await pollBounded({ !watch.isLooking }, "the screen went")
+    }
+
+    /// Charts without live numbers: they are shown, with dashes above and their own age below.
+    func testChartsWithoutLiveNumbersAreShown() async throws {
+        let demo = try await demo()
+        demo.env.activate(DemoSeed.secondary.hubID)
+        let taken = Date()
+        let charts = try DemoSeed.macLoadRecords(now: taken).filter { $0.recordName != "mac_load-now" }
+        XCTAssertEqual(charts.count, 4)
+        try await publish(charts + [heartbeat(inbox: "on")], to: DemoSeed.secondary, demo)
+        let session = demo.env.activeSession
+        try await pollBounded({ session.offersMacLoad && session.macLoad.snapshot.charts.count == 4 }, "the charts")
+        let host = host(demo, clock: UsageScreenClock { taken.addingTimeInterval(14 * 60) })
+        defer { host.close() }
+        try await host.settle { self.labels(host).contains("Updated 14 min ago") }
+        let shown = labels(host)
+        XCTAssertTrue(shown.contains("CPU, –"), "\(shown)")
+        XCTAssertTrue(shown.contains { $0.hasPrefix("Memory, highest used") }, "\(shown)")
+        XCTAssertFalse(shown.contains(MacLoadPresentation.waiting))
     }
 
     func testNoCapabilityNoSectionAndNoRequests() async throws {
