@@ -327,6 +327,8 @@ func runWatchmanGuard(stdin io.Reader, stdout, stderr io.Writer, h harness.Harne
 	}
 	stop := guardStop{run: g, deps: deps, read: read, in: in, session: rowID, dir: dir}
 	defer stop.endDialog()
+	unreadRun := runsUnread(in)
+	inputOK = inputOK && !unreadRun
 	if !inputOK || unreadable {
 		if inErr != nil {
 			g.warn("the hook input: %v", inErr)
@@ -336,6 +338,9 @@ func runWatchmanGuard(stdin io.Reader, stdout, stderr io.Writer, h harness.Harne
 			reason += " (" + in.UnreadHint + ")"
 		}
 		why := "the hook input or the owner's limits could not be read"
+		if unreadRun && !unreadable {
+			why = "the files this command changes could not be read"
+		}
 		if in.OwnTool && inErr == nil && !unreadable {
 			why = agentkind.Kind(h.ID()).DisplayName() + "'s own tool, not allowed while Watchman has the session"
 		}
@@ -409,9 +414,17 @@ type guardedCall struct {
 // owner's either, lets a rewrite run (WATCHMAN-01).
 var guardClasses = []watchman.Class{watchman.ClassPass, watchman.ClassReview, watchman.ClassOwner, watchman.ClassRewrite}
 
+// runsUnread reports a command that runs a program whose files the harness
+// module cannot read out of it.
+func runsUnread(in hookEvent) bool {
+	command, ok := bashCommand(in.ToolName, in.ToolInput)
+	return ok && watchman.RunsProgram(command, in.UnreadRuns)
+}
+
 // judgeCall describes and judges the call in of an armed session. A call that
 // changes several files is judged once for each of them, and the strictest
-// answer is the whole call's.
+// answer is the whole call's. A command that changes them is judged as itself
+// first, and each file as an Edit.
 func judgeCall(ask watchman.PermissionAsk, in hookEvent, dir string, branchIn func(dir string) string, extra []db.WatchmanExtraLimit) guardedCall {
 	call := guardedCall{ask: ask}
 	call.command = describeCall(&call.ask, in, dir, branchIn) // the owner is shown the whole call
@@ -419,16 +432,25 @@ func judgeCall(ask watchman.PermissionAsk, in hookEvent, dir string, branchIn fu
 		call.verdict = watchmanGuardDecision(in, true, call.ask, extra)
 		return call
 	}
+	fileCall, isCommand := call, in.ToolName == "Bash"
 	var worst guardedCall
+	if isCommand {
+		call.verdict = watchmanGuardDecision(in, true, call.ask, extra)
+		worst = call
+		fileCall.ask.Tool, fileCall.ask.Branch, fileCall.command = "Edit", nil, ""
+	}
 	verdicts := make([]watchman.Verdict, len(in.Files))
 	for i, file := range in.Files {
-		c := call
+		c := fileCall
 		c.ask.Summary, c.ask.Deletes = file.Path, file.Delete
 		c.verdict = watchmanGuardDecision(in, true, c.ask, extra)
 		verdicts[i] = c.verdict
-		if i == 0 || slices.Index(guardClasses, c.verdict.Class) > slices.Index(guardClasses, worst.verdict.Class) {
+		if i == 0 && !isCommand || slices.Index(guardClasses, c.verdict.Class) > slices.Index(guardClasses, worst.verdict.Class) {
 			worst = c
 		}
+	}
+	if worst.ask.Tool == "Bash" {
+		return worst // the command's own answer, which the owner sees whole
 	}
 	for i, v := range verdicts {
 		if v.Class != watchman.ClassPass && (v.Limit == worst.verdict.Limit || slices.Contains(v.Limits, worst.verdict.Limit)) {

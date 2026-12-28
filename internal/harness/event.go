@@ -29,17 +29,25 @@ type Event struct {
 	// UnreadHint is another way to do what an unread call wanted, for the
 	// agent that is refused it; "" when the module knows none.
 	UnreadHint string `json:"-"`
+	// UnreadRuns are the programs (one that starts with -- is an option of the
+	// agent's own program) that change files when a Bash call runs them, in a
+	// form whose files the module cannot read. Only a reader of shell commands
+	// can tell a run from a mention: the guard asks one (watchman.RunsProgram)
+	// and refuses a run as unread, with UnreadHint.
+	UnreadRuns []string `json:"-"`
 	// OwnTool says of an unread call that it is readable, but calls one of the
 	// agent's own tools that no limit describes: the owner is told so.
 	OwnTool bool `json:"-"`
-	// Files are the files of one call that changes several (OpenCode's
-	// patch): the guard judges each one as a ToolName call with that
-	// file_path. nil for a call whose ToolInput names all it touches.
+	// Files are the files of one call that changes several (a patch of
+	// OpenCode's or Codex's): the guard judges each one as a ToolName call with
+	// that file_path. Those of a Bash call, which runs a patch, are judged as
+	// Edit calls, and the command as itself. nil for a call whose ToolInput
+	// names all it touches.
 	Files []FileChange `json:"-"`
 	// FlatTool is the agent's own name of the tool when ToolName is a
-	// translation: OpenCode's question, or an MCP name that does not say where
-	// the server's ends (acme_notes_post), whose ToolName is a guess. An
-	// owner's limit is matched on both.
+	// translation: Codex's patch, OpenCode's question, or an MCP name that does
+	// not say where the server's ends (acme_notes_post), whose ToolName is a
+	// guess. An owner's limit is matched on both.
 	FlatTool string `json:"-"`
 	// RawInput is the call's input as the agent sent it when ToolInput is
 	// rebuilt from it, unknown fields left out (WholeInput).
