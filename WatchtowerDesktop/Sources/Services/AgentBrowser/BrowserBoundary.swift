@@ -55,7 +55,10 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         var unclear: (url: URL, since: ContinuousClock.Instant)?
         /// A page let through that takes the page away and has not started yet: WebKit
         /// starts it a while later, and meanwhile tells nothing of it. Only its own start,
-        /// commit or failure ends it, or the page's end; nothing tells of one WebKit drops.
+        /// commit or failure ends it, or the page's end; nothing tells of one WebKit drops,
+        /// as `window.stop()` and `document.open()` may make it do. A move to another part
+        /// of the page may drop it too, but does not end the mark: a page of another site
+        /// comes all the same when its process is already on its way (seen with https).
         var starting: (url: URL, since: ContinuousClock.Instant)?
         var committed = 0
         /// What became of the page `load` asked for last, and which call that was.
