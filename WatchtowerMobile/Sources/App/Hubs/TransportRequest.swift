@@ -234,7 +234,8 @@ final class TransportRequester {
         _ = await run { await self.pass(); return .underWay }
     }
 
-    /// After a fetch: as `resume()`, at most every `TransportRequest.resumeInterval`, not awaited (`idle()` waits).
+    /// After a fetch and on the session's pending-switch timer: as `resume()`, at most every
+    /// `TransportRequest.resumeInterval`, not awaited (`idle()` waits).
     func resumeAfterFetch() {
         guard !stopped, hasOpenRequest else { return }
         if let lastResumeAt, now().timeIntervalSince(lastResumeAt) < TransportRequest.resumeInterval { return }
@@ -355,6 +356,7 @@ final class TransportRequester {
         current.transportRequest = TransportRequestRecord(
             target: .cloudKit, controlID: UUID().uuidString, reason: reason, at: now())
         guard host.persistRoute(current) else { return .refused(.unavailable) }
+        session.pendingSwitchChanged()
         await pass()
         return outcome()
     }

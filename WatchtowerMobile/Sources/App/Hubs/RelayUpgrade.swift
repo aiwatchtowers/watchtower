@@ -296,7 +296,8 @@ enum RelayKeyboxMerge: Equatable {
 /// wait for the hub's answer (read on iCloud by the session's feed and on the relay here). The answers end it: the
 /// follower's move to the relay or `requestAnswered` (`switched`), a rejection (`rejected(_:)`). Passes run one at a
 /// time; `upgrade()` starts or restarts one, `resume()` goes on with a pending one at launch and on the return to the
-/// foreground, `resumeAfterFetch()` after a fetch (at most every `RelayUpgrade.resumeInterval`, while active).
+/// foreground, `resumeAfterFetch()` after a fetch and, at `.requested`, on the session's pending-switch timer (at most
+/// every `RelayUpgrade.resumeInterval`, while active).
 ///
 /// Every write is a compare-and-set on the row's upgrade record: a pass that finds the record changed meanwhile (a
 /// rejection, a switch) stops without writing. Nothing is written before the first checks pass. A transient answer
@@ -568,6 +569,7 @@ final class RelayUpgrader {
         run.upgrade.requestID = UUID().uuidString
         run.upgrade.askQueued = false
         guard commit(&run) else { return nil }
+        session.pendingSwitchChanged()
         return await queueRequest(&run, mac: mac, host: host, session: session)
     }
 

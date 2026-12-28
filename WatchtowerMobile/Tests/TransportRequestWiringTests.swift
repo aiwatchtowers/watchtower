@@ -743,6 +743,42 @@ final class TransportRequestWiringTests: XCTestCase {
         XCTAssertFalse(text.contains("hubOnRelayAt"))
     }
 
+    // MARK: - The pending-switch timer
+
+    /// An open request goes on by the timer (here its refused iCloud copy) in the foreground only; an ended one stops it.
+    func testThePendingSwitchTimerStopsAwayAndWhenTheRequestEnds() async throws {
+        let (bed, session) = try await relayBed()
+        XCTAssertFalse(session.pendingSwitch.isRunning, "nothing is pending")
+        await bed.cloud.refuse(.transient(code: "offline"))
+        _ = await session.requestTransport(reason: nil)
+        XCTAssertTrue(session.pendingSwitch.isRunning, "the filed request started it")
+        let filed = await bed.cloud.conditionalSaves.count
+
+        session.setActive(false)
+        XCTAssertFalse(session.pendingSwitch.isRunning)
+        while bed.switchTimer.waitingCount > 0 { await Task.yield() }
+        bed.clock.advance(31)
+        bed.switchTimer.tick()
+        await session.transportRequester?.idle()
+        let away = await bed.cloud.conditionalSaves.count
+        XCTAssertEqual(away, filed, "no pass in the background")
+
+        await bed.cloud.refuse(nil)
+        session.setActive(true)
+        bed.clock.advance(31)
+        await bed.tickPendingSwitch(session)
+        XCTAssertEqual(try bed.row()?.link.transportRequest?.iCloudWritten, true, "the copy went out")
+
+        // The hub's answer ends the request: the next period finds nothing pending.
+        let answer = ControlPayload(
+            id: UUID().uuidString, kind: .transportSwitchRejected, deviceID: TestE2E.deviceID.uuidString, hubID: hubID,
+            reason: RelayUpgrade.notSupported)
+        XCTAssertEqual(session.transportRequester?.rejected(answer), true)
+        await bed.tickPendingSwitch(session)
+        XCTAssertFalse(session.pendingSwitch.isRunning)
+        XCTAssertEqual(bed.switchTimer.waitingCount, 0)
+    }
+
     // MARK: - Helpers
 
     /// A hub on the relay that reads controls in order, its session booted.

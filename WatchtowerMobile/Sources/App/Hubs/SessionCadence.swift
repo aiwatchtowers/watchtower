@@ -31,6 +31,10 @@ enum SessionCadence {
     /// drain of a mailbox the phone left (rule 15).
     static let otherMailboxInterval: Duration = .seconds(TransportFollowerPolicy.otherMailboxEvery)
 
+    /// How often a pending switch of transport looks for the hub's answer while the app is active: the limit
+    /// `resumeAfterFetch()` keeps itself.
+    static let pendingSwitchInterval: Duration = .seconds(RelayUpgrade.resumeInterval)
+
     /// The return to the foreground fetches at once unless the last
     /// successful fetch is younger than this: a Control Center peek for
     /// the session on screen, five minutes for the others.
