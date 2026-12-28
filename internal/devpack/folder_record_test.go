@@ -19,8 +19,8 @@ func TestFolderRecord_WriteKeepsWhatIsNotARecord(t *testing.T) {
 		"another shape": `{"mine": true}`, "malformed": "{", "an empty file": "", "an empty object": "{}\n",
 	} {
 		t.Run(name, func(t *testing.T) {
-			folder, record := t.TempDir(), ""
-			record = folderRecordPath(folder)
+			folder := t.TempDir()
+			record := folderRecordPath(folder)
 			require.NoError(t, os.MkdirAll(filepath.Dir(record), 0o755))
 			require.NoError(t, os.WriteFile(record, []byte(content), 0o600))
 			err := mine.Write(folder)
