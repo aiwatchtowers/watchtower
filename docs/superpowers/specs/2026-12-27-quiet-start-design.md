@@ -80,7 +80,7 @@ The migration inserts the row with `state = 'new'`. `fresh_start` is `pending` w
 
 **`track_events`** gets `source_permalink` TEXT, default `''` (1.7, Links).
 
-**`chat_conversations`** gets `brainstorm` TEXT, default `''`, one of `''`, `open`, `accepted` (part 3). Only the Desktop changes it, through the command `chat.set_brainstorm`, because Go alone writes the chat tables; Go also reads it before a trusted write tool runs. The plan's Task 16 lists what changes it.
+**`chat_conversations`** gets `brainstorm` TEXT, default `''`, one of `''`, `open`, `accepted` (part 3). Only the Mac changes it, through the command `chat.set_brainstorm`, which refuses any other caller, because Go alone writes the chat tables; Go also reads it before a trusted write tool runs. The plan's Task 16 lists what changes it.
 
 **`module_state`** (part 2): `module_id` TEXT PRIMARY KEY, `set_up_at`, `removed_at`, both nullable.
 
@@ -291,7 +291,7 @@ The goals start unchosen. Continue works with none chosen and still goes through
 | Creating fails | the sheet stays open with the text and the reason |
 | No provider, or the chat is busy | the target exists; the text waits in the chat's box |
 | The new chat tab cannot be created | the target and its other chats stay as they were; Assistant shows the reason, and Brainstorm can be pressed again |
-| The brainstorm mark cannot be written at the start | nothing is sent; the target and the text stay, the chat shows the reason, and Brainstorm can be pressed again |
+| The brainstorm mark cannot be written at the start | nothing is sent, and the text is not put into the chat's box: from there it would go out as an ordinary message, whose reply may change the target by itself. The target keeps the text, the chat shows the reason with "Press Brainstorm again" |
 | The target is deleted while its brainstorm waits | nothing is sent |
 | The app quits during a reply | the target and the partial reply stay; Retry continues |
 | Brainstorm is pressed again after a send that failed | the text goes out once, and no copy of it stays in the chat's box; words the owner added there stay |
