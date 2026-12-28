@@ -10,6 +10,8 @@ import XCTest
 final class MacLoadWatchTests: XCTestCase {
     private let clock = ManualTestClock()
     private var asked: [MacLoadPeriod] = []
+    /// Whether the transport takes a request.
+    private var takes = true
     private let screen = UUID()
 
     override func setUp() {
@@ -23,7 +25,10 @@ final class MacLoadWatchTests: XCTestCase {
     }
 
     private func watch(patience: Duration = .seconds(30)) -> MacLoadWatch {
-        MacLoadWatch(patience: patience, foreground: true, clock: clock) { [weak self] in self?.asked.append($0) }
+        MacLoadWatch(patience: patience, foreground: true, clock: clock) { [weak self] in
+            self?.asked.append($0)
+            return self?.takes ?? false
+        }
     }
 
     /// Waits until the watch's timers sleep: the request's while it looks, and the silence's until it is reported. A
@@ -122,6 +127,7 @@ final class MacLoadWatchTests: XCTestCase {
             self?.asked.append(period)
             await withCheckedContinuation { held.append($0) }
             ended += 1
+            return true
         }
         watch.appear(screen)
         try await asks([.day])
@@ -133,6 +139,61 @@ final class MacLoadWatchTests: XCTestCase {
         try await advance(watch, 60)
         try await asks([.day, .day])
         held.forEach { $0.resume() }
+    }
+
+    /// The network is not up yet as the app comes to the front: asked again 5 s later, not a minute, so the sentence does
+    /// not blame a healthy Mac.
+    func testARequestThatWasNotTakenIsAskedAgainSoon() async throws {
+        takes = false
+        let watch = watch()
+        watch.appear(screen)
+        try await asks([.day])
+        try await advance(watch, 4)
+        XCTAssertEqual(asked.count, 1)
+        takes = true
+        try await advance(watch, 1)
+        try await asks([.day, .day])
+        watch.receive(numbers(at: 0)) // the Mac answers
+        try await advance(watch, 25)
+        XCTAssertFalse(watch.notAnswering, "30 s from the first request")
+        try await advance(watch, 34)
+        XCTAssertEqual(asked.count, 2)
+        try await advance(watch, 1)
+        try await asks([.day, .day, .day], "a minute after the one that was taken")
+    }
+
+    /// Nobody looks any more: nothing is asked until somebody does.
+    func testARequestThatWasNotTakenIsNotAskedAgainForNobody() async throws {
+        takes = false
+        let watch = watch()
+        watch.appear(screen)
+        try await asks([.day])
+        watch.disappear(screen)
+        try await advance(watch, 300)
+        XCTAssertEqual(asked.count, 1)
+    }
+
+    /// The day's request fails after the week was picked and asked for: the week is not asked again for it.
+    func testALateRefusalForAnotherPeriodChangesNothing() async throws {
+        var held: CheckedContinuation<Void, Never>?
+        var refused = false
+        let watch = MacLoadWatch(patience: .seconds(30), foreground: true, clock: clock) { [weak self] period in
+            self?.asked.append(period)
+            guard period == .day else { return true }
+            await withCheckedContinuation { held = $0 }
+            refused = true
+            return false
+        }
+        watch.appear(screen)
+        try await asks([.day])
+        watch.period = .week
+        try await asks([.day, .week])
+        held?.resume()
+        try await pollBounded({ refused }, "the day's refusal")
+        try await advance(watch, 59)
+        XCTAssertEqual(asked, [.day, .week])
+        try await advance(watch, 1)
+        try await asks([.day, .week, .week])
     }
 
     /// Scrolled to the spend and back: the same look goes on, with its minute and its silence.
@@ -307,7 +368,8 @@ final class MacLoadWatchTests: XCTestCase {
         let demo = try await demo()
         let session = demo.env.activeSession
         let before = try session.store.pendingActions().count
-        await MacLoadWatch.request(.week, through: session.outbox)
+        let taken = await MacLoadWatch.request(.week, through: session.outbox)
+        XCTAssertTrue(taken)
         let sent = try await requests(DemoSeed.primary, demo)
         XCTAssertEqual(sent.map(\.params), [["period": .string("week")]])
         XCTAssertEqual(try session.store.pendingActions().count, before)
@@ -320,7 +382,8 @@ final class MacLoadWatchTests: XCTestCase {
         try await session.outbox.enableOrderedActions()
         let before = try session.store.pendingActions()
         await demo.transports[DemoSeed.primary.hubID]?.refuseNext(.unreachable, count: 1)
-        await MacLoadWatch.request(.day, through: session.outbox)
+        let taken = await MacLoadWatch.request(.day, through: session.outbox)
+        XCTAssertFalse(taken)
         _ = try await session.outbox.flush()
         let sent = try await requests(DemoSeed.primary, demo)
         XCTAssertEqual(sent.count, 0)

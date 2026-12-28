@@ -8,12 +8,14 @@ import WatchtowerSync
 /// One Mac's load on the phone (mac load spec §5): the last published numbers and the requests that keep them coming.
 /// The hub publishes for 2 minutes after a request, so while the section is on screen and the app in front ("a look")
 /// this asks at once, on a change of the period and every minute. A few seconds away (scrolled past and back) do not end
-/// a look. A request that does not go out is gone
-/// (`ActionOutbox.sendNow`): the next minute asks again. One per hub session, so two Macs' numbers never mix.
+/// a look. A request that does not go out is gone (`ActionOutbox.sendNow`): the next one follows after `retry`. One per
+/// hub session, so two Macs' numbers never mix.
 @MainActor
 @Observable
 final class MacLoadWatch {
     static let interval = Duration.seconds(60)
+    /// After a request that was not taken: the network is often not up yet as the app comes to the front.
+    static let retry = Duration.seconds(5)
     /// The section may be away this long within one look.
     static let absence = Duration.seconds(5)
 
@@ -42,14 +44,14 @@ final class MacLoadWatch {
     @ObservationIgnored private let clock: any Clock<Duration>
     /// The time on `clock` since this watch was made.
     @ObservationIgnored private let elapsed: () -> Duration
-    @ObservationIgnored private let send: @MainActor (MacLoadPeriod) async -> Void
+    @ObservationIgnored private let send: @MainActor (MacLoadPeriod) async -> Bool
     nonisolated private static let logger = Logger(subsystem: "WatchtowerMobile", category: "MacLoadWatch")
 
     init<C: Clock>(
         patience: Duration,
         foreground: Bool,
         clock: C = ContinuousClock(),
-        send: @escaping @MainActor (MacLoadPeriod) async -> Void
+        send: @escaping @MainActor (MacLoadPeriod) async -> Bool
     ) where C.Duration == Duration {
         self.patience = patience
         self.foreground = foreground
@@ -66,13 +68,16 @@ final class MacLoadWatch {
         return .seconds(90)
     }
 
-    /// One request, sent now or not at all.
-    static func request(_ period: MacLoadPeriod, through outbox: ActionOutbox) async {
+    /// One request, sent now or not at all. Returns whether the transport took it.
+    static func request(_ period: MacLoadPeriod, through outbox: ActionOutbox) async -> Bool {
         do {
             let params = try MacLoadRequestParams(period: period).wireParams()
-            try await outbox.sendNow(kind: MacLoadRequestParams.actionKind, params: params)
+            let taken = try await outbox.sendNow(kind: MacLoadRequestParams.actionKind, params: params)
+            if !taken { logger.info("mac load request not taken") }
+            return taken
         } catch {
             logger.info("mac load request not sent: \(String(describing: type(of: error)), privacy: .public)")
+            return false
         }
     }
 
@@ -138,9 +143,17 @@ final class MacLoadWatch {
         let period = period
         guard sending.insert(period).inserted else { return }
         Task {
-            await send(period)
+            let taken = await send(period)
             sending.remove(period)
+            if !taken { askSoon(period) }
         }
+    }
+
+    /// The request for `period` was not taken. Another period picked meanwhile has a request of its own.
+    private func askSoon(_ period: MacLoadPeriod) {
+        guard period == self.period else { return }
+        nextRequest = min(nextRequest, elapsed() + Self.retry)
+        restartRequests()
     }
 
     /// Counts the silence since the look's first request, or since the last thing that came.

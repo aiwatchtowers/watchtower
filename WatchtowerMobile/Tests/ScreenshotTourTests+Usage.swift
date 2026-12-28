@@ -92,7 +92,7 @@ extension ScreenshotTourTests {
         let now = Date()
         func section(_ snapshot: MacLoadSnapshot?, silent: Bool = false) async throws -> some View {
             let clock = ManualTestClock()
-            let watch = MacLoadWatch(patience: .seconds(30), foreground: true, clock: clock) { _ in }
+            let watch = MacLoadWatch(patience: .seconds(30), foreground: true, clock: clock) { _ in true }
             if let snapshot { watch.receive(snapshot) }
             if silent {
                 watch.appear(UUID())
