@@ -228,12 +228,18 @@ public struct HeartbeatCapabilities: Codable, Equatable, Sendable {
     /// The hub serves `watchman_start` and `watchman_start_draft` (#3675): "on"; absent from an older hub, which
     /// answers both as unknown.
     public let watchmanStart: String?
+    /// The hub measures its Mac's load and serves `mac_load_request`: "on" while the owner's switch is; absent while
+    /// it is off, from a hub that is no Mac and from an older hub.
+    public let macLoad: String?
 
     /// The hub sends the first-load hint.
     public var firstLoadOn: Bool { firstLoad == "on" }
 
     /// The hub starts a session for Watchman.
     public var watchmanStartOn: Bool { watchmanStart == "on" }
+
+    /// The hub measures its Mac's load.
+    public var macLoadOn: Bool { macLoad == "on" }
 
     /// The hub dedupes Inbox presses by `press_id`.
     public var pressIDsOn: Bool { pressIDs == "on" }
@@ -263,6 +269,7 @@ public struct HeartbeatCapabilities: Codable, Equatable, Sendable {
         case pressIDs = "pressIds"
         case firstLoad
         case watchmanStart
+        case macLoad
     }
 
     public init(
@@ -276,7 +283,8 @@ public struct HeartbeatCapabilities: Codable, Equatable, Sendable {
         builtinAlways: String? = nil,
         pressIDs: String? = nil,
         firstLoad: String? = nil,
-        watchmanStart: String? = nil
+        watchmanStart: String? = nil,
+        macLoad: String? = nil
     ) {
         self.recordings = recordings
         self.chat = chat
@@ -289,6 +297,7 @@ public struct HeartbeatCapabilities: Codable, Equatable, Sendable {
         self.pressIDs = pressIDs
         self.firstLoad = firstLoad
         self.watchmanStart = watchmanStart
+        self.macLoad = macLoad
     }
 }
 

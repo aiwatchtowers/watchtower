@@ -888,6 +888,7 @@ enum DesignShotCatalog {
             + HarnessSettingsShotFixtures.shots // GitHub Copilot in the agent lists, against docs/design/mockups/harness-copilot.
             + TargetMoveSheetShotFixtures.shots // The Targets tab's Move to… sheet (spec 2026-12-20).
             + MeetingsShotFixtures.shots // The Meetings tab and its search in recordings (spec 2026-12-25).
+            + MacLoadShotFixtures.shots // Usage → This Mac, the tray line and the switch (spec 2026-12-27).
     }
 }
 

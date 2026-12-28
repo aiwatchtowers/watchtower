@@ -71,17 +71,28 @@ final class UsageScreenHostedTests: XCTestCase {
         try assertPushed(ScreenID.usage, host)
     }
 
+    /// The spend stands under "This Mac", below the first screenful, and a List builds only the rows near the screen.
+    private static func showWholeList(_ host: HostedStack) {
+        host.window.frame.size.height = 3_000
+    }
+
+    /// The spend's segment, not the one of "This Mac".
+    private static func spendPeriod(in window: UIWindow) -> UISegmentedControl? {
+        views(UISegmentedControl.self, in: window).first { $0.titleForSegment(at: 0) == UsageScreen.periods[0].title }
+    }
+
     /// The segment switches the total: today $3.20, then 7 days $12.80 on the same screen.
     func testThePeriodSwitchesTheTotal() async throws {
         let root = try await demo()
         let host = HostedStack(NavigationStack { UsageScreen() }, env: root.env, linking: root.linking)
         defer { host.close() }
+        Self.showWholeList(host)
         var labels: [String] = []
         XCTAssertTrue(host.pump {
             labels = HostedStack.accessibilityLabels(in: host.window)
             return labels.contains("$3.20")
         }, "today shows $3.20: \(labels)")
-        let control = try XCTUnwrap(Self.views(UISegmentedControl.self, in: host.window).first, "the period segment")
+        let control = try XCTUnwrap(Self.spendPeriod(in: host.window), "the period segment")
         XCTAssertEqual(control.selectedSegmentIndex, 0)
         control.selectedSegmentIndex = 1
         control.sendActions(for: .valueChanged)
@@ -115,6 +126,7 @@ final class UsageScreenHostedTests: XCTestCase {
         let clock = UsageScreenClock { now }
         let host = HostedStack(NavigationStack { UsageScreen(clock: clock) }, env: env, linking: root.linking)
         defer { host.close() }
+        Self.showWholeList(host)
         var labels: [String] = []
         var controls: [UIRefreshControl] = []
         XCTAssertTrue(host.pump {
@@ -150,7 +162,7 @@ final class UsageScreenHostedTests: XCTestCase {
         // No floor: the clock set back to the start reads fresh again on the next redraw, which here is the period
         // segment's (not a pull): the pull left no time behind.
         now = start
-        let segment = try XCTUnwrap(Self.views(UISegmentedControl.self, in: host.window).first, "the period segment")
+        let segment = try XCTUnwrap(Self.spendPeriod(in: host.window), "the period segment")
         segment.selectedSegmentIndex = 1
         segment.sendActions(for: .valueChanged)
         XCTAssertTrue(host.pump {

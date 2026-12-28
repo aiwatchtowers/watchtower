@@ -24,6 +24,7 @@ Per-feature notes — architecture, contracts, dual paths, v1 limits — live in
 - LLM usage ledger — `llm-usage-ledger.md`
 - SQLite write-lock metrics — `db-lock-metrics.md`
 - Subscription plan limits — `claude-plan-limits.md`
+- Mac load — CPU, memory and disk on the Mac, the iPhone and the Stream Deck — `mac-load.md`
 - Agent analytics — `agent-analytics.md`
 - In-app help — `in-app-help.md`
 - Attention detection — `attention-detection.md`

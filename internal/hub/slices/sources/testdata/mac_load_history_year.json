@@ -1,0 +1,1 @@
+{"enabled":true,"end":"2026-12-27T10:00:00Z","period":"year","points":[{"at":"2026-12-24T09:00:00Z","cpu_peak":90,"cpu_percent":55,"disk_used_percent":77.1,"mem_used":35075566250,"read_per_second":1048576,"swap_used":0,"written_per_second":524288}],"start":"2025-12-27T10:00:00Z","step_seconds":262800}

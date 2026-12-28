@@ -202,7 +202,7 @@ since: 0.24.0
 
 Nothing, unless you turn on **Mobile sync** in **Settings → Mobile**. It is off by default.
 
-When it is on, your Mac publishes a trimmed view of its data to your own iCloud (CloudKit) for your iPhone app: Workbench boards with their targets and comments, sessions and their reports, asks, a session's chat (only while the phone has it open), calendar events, meeting transcripts and recaps, and the status of phone recordings (never tokens). The phone sends back actions and recordings.
+When it is on, your Mac publishes a trimmed view of its data to your own iCloud (CloudKit) for your iPhone app: Workbench boards with their targets and comments, sessions and their reports, asks, a session's chat (only while the phone has it open), calendar events, meeting transcripts and recaps, the status of phone recordings (never tokens), and your Mac's CPU, memory and disk numbers (only with [Show this Mac's load](../features/mac-load.md) on, refreshed while the phone shows them). The phone sends back actions and recordings.
 
 It is end-to-end encrypted.
 

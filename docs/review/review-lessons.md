@@ -4073,3 +4073,16 @@ Entry format:
 - rule-gap (candidate, dim 6): *a read filtered by age (`created_at <= now - delay`) needs a trigger that fires when the age is reached; a view key made only of stored values never changes at that moment.*
 - rule-gap (candidate, dim 8): *an ask for a contract amendment is checked by grepping the contract for each event the diff now lets write ("writes nothing", "records nothing", "never"), not by listing the new behaviours.*
 - outcome: TBD
+
+## 2026-12-28 — feature/mac-load (final review before the PR: the daemon measures CPU, memory and disk and serves the Mac app, the Stream Deck and the iPhone, with history; off by default; 150 files; panel: prosecutor (10) + codex (1) + silent-failure-hunter (17) + pr-test-analyzer (11 gaps, 8 fragile tests) + a general reviewer who had read two of the other reports; judge verified by reading, no runs) — verdict: changes-needed
+
+- contested: the RAM ring that is green at an unreadable pressure. Upheld, cut from high to minor. A code comment and a test pinned it, but no spec line did, and "absent, never 0" covers a colour that is the only sign of a value. [6]
+- contested: an error logged every 2 s by a shared fault hook because the client retries at that pace. Fixed at the client's pace, not in the hook: each fault logged once is right for every other command. [9]
+- contested: a lost phone request, called self-healing by its lane. Upheld for its timing: the first request goes out as the app comes to the front, when the network is least likely to be up, and the patience (30 s) is shorter than the interval (60 s). [6]
+- false-positive: a note about files outside the database said to miss the new folder; that note is no full list. A project file reordered by its generator. Skipped damaged lines, which the spec asks for. [5/9]
+- miss: only codex saw that the set of sent ids lives in memory while its echo can outlive the process. Its fix by kind alone could delete another phone's echo; it needs the device id. [6]
+- weak-dimension: 7. A skip that hides the removal of the code under test, an assertion on the wrong folder, and a fixed number of yields before a clock moves, each past its task review.
+- rule-gap (candidate, dim 6): *a "no answer" text whose patience is shorter than the repeat interval needs a quick retry for a request known not to have gone out.*
+- rule-gap (candidate, dim 7): *a test that reads a fixture outside its own tree adds that file to its CI job's path filter.*
+- rule-gap (candidate, dim 4): *for a feature behind a switch, each client's polling is checked in the off state too, not only the producer's.*
+- outcome: TBD

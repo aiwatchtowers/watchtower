@@ -218,6 +218,8 @@ final class HubSession {
     let calendarReplica = CalendarReplicaModel()
     /// The tower's plan limits and AI spend as the usage line, the Apps tile and the Usage screen draw them.
     let usageReplica = UsageReplicaModel()
+    /// This Mac's load on the Usage screen, asked for while it is looked at.
+    @ObservationIgnored private(set) lazy var macLoad = Self.makeMacLoad(outbox, route: route, foreground: isActive)
     /// The ordered outbox as the phone shows it (relay client Phase 1): waiting and Not delivered counts, and
     /// whether the outbox's last flush stopped on a refusal. Always empty for a hub on today's path.
     private(set) var outboxBacklog = OutboxBacklog.empty
@@ -1358,6 +1360,7 @@ final class HubSession {
         recorder.setForeground(active)
         // The chats' prefetch runs in the foreground only.
         chats.setForeground(active)
+        macLoad.setForeground(active)
         guard active else {
             // The return's wake and reads stop with the app (live link R6): the next return reads again from the
             // stored cursors.
@@ -1740,11 +1743,6 @@ final class HubSession {
     /// The hub's transport marker's plain record name.
     static let transportMarkerName = TransportMarker.recordName
 
-    /// The transport a route talks over.
-    nonisolated static func transportKind(of route: HubRoute) -> TransportKind {
-        route.cloudKitScope != nil ? .cloudKit : .relay
-    }
-
     // MARK: - The other transport's mailbox (relay client Phase 3 Task 12)
 
     /// Takes `reader` as this hub's side mailbox reader and starts it (`AppRoot.wire`).
@@ -1968,6 +1966,7 @@ final class HubSession {
         stopFirstLoadWatch()
         chats.closeFiles()
         inbox.stop()
+        macLoad.setForeground(false)
         unlockObserver = nil
         transportStartTask?.cancel()
         finishBootWork()

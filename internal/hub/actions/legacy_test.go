@@ -130,6 +130,34 @@ func TestOrderedModeStartsAtFirstSeq(t *testing.T) {
 	})
 }
 
+// A phone on ordered actions sends a request that is worth something only now
+// (mac_load_request) without a seq: it is applied outside the order, even
+// while a gap holds the ordered ones, and moves nothing in it.
+func TestActionWithoutSeqFromAnOrderedPhoneIsAppliedOutsideTheOrder(t *testing.T) {
+	eachKind(t, func(t *testing.T, w *world) {
+		first := w.act("test_noop")
+		w.settle()
+		gap, err := w.phone.Queue(w.phone.NewAction("test_noop")) // never written
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.phone.Queue(w.phone.NewAction("test_noop")); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.phone.Send(gap + 1); err != nil {
+			t.Fatal(err)
+		}
+		w.pass()
+		now := w.sendLegacy("test_noop")
+		w.pass()
+		w.sync(w.phone)
+		w.wantLegacyEcho(now.ID, wire.StatusApplied, "")
+		if d := w.device(w.phone); !d.Ordered || d.LastAppliedActionSeq != first {
+			t.Fatalf("device %+v, want ordered at %d", d, first)
+		}
+	})
+}
+
 func TestLegacyRepeatEchoesOnlyToTheOwner(t *testing.T) {
 	eachKind(t, func(t *testing.T, w *world) {
 		w.disp.Register("secret", func(context.Context, Request) Outcome {

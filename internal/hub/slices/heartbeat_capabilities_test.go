@@ -189,3 +189,26 @@ func TestHeartbeatCarriesTheWatchmanStartCapability(t *testing.T) {
 		t.Fatalf("payload without the fact: %s", p)
 	}
 }
+
+// TestHeartbeatFollowsTheMacLoadSwitch: mac_load is "on" while the owner's
+// switch is, absent otherwise and from a hub that cannot measure; a change
+// restamps the heartbeat at once.
+func TestHeartbeatFollowsTheMacLoadSwitch(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	on := true
+	f := heartbeatFacts(func() time.Time { return now }, nil)
+	f.MacLoad = func() bool { return on }
+	src := HeartbeatSource(f)
+	if p := onlyItem(t, src).Payload; !bytes.Contains(p, []byte(`"capabilities":{"mac_load":"on"}`)) {
+		t.Fatalf("payload %s", p)
+	}
+	on = false
+	now = now.Add(time.Second)
+	if p := onlyItem(t, src).Payload; bytes.Contains(p, []byte("mac_load")) {
+		t.Fatalf("switched off: %s", p)
+	}
+	f.MacLoad = nil
+	if p := onlyItem(t, HeartbeatSource(f)).Payload; bytes.Contains(p, []byte("mac_load")) {
+		t.Fatalf("payload without the fact: %s", p)
+	}
+}
