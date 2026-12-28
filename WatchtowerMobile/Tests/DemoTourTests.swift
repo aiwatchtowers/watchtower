@@ -110,7 +110,7 @@ final class DemoTourTests: XCTestCase {
         XCTAssertNil(tour.failure)
     }
 
-    /// The tour lends the live app's Relay account (#3353, ask #2821): App Review has no Mac, so the card and the
+    /// The tour lends the live app's Relay account and its deletion (#3353, ask #2821; #3349): App Review has no Mac, so the card and the
     /// subscription screen are the live ones; the demo Macs stay on iCloud (a transport line, no Mac
     /// screen). Exit leaves the live center as it was.
     func testTheTourShowsTheLiveRelayCardButKeepsItsMacsOnICloud() async throws {
@@ -122,6 +122,13 @@ final class DemoTourTests: XCTestCase {
             defaults: try makeDefaults()
         ) { [] }
         liveEnv.relayAccount = center
+        let deletion = RelayAccountDeletion(
+            link: RelayAccountLink(hasIdentity: { false }, account: { nil }, events: { nil }), towers: FakeDeletionTowers([]),
+            defaults: try makeDefaults()
+        )
+        liveEnv.relayDeletion = deletion
+        let entitlement: @Sendable () async -> StoreKitSubscription = { .active }
+        liveEnv.relayEntitlement = entitlement
         let live = try AppRoot.demo(liveEnv, defaults: try makeDefaults())
         let tour = managed(DemoTour())
 
@@ -129,6 +136,8 @@ final class DemoTourTests: XCTestCase {
         let env = try XCTUnwrap(tour.root).env
 
         XCTAssertTrue(env.relayAccount === center, "the card and the subscription screen read the live account")
+        XCTAssertTrue(env.relayDeletion === deletion, "the card's Delete Relay Account deletes the live account (5.1.1(v))")
+        XCTAssertNotNil(env.relayEntitlement, "the deletion's result reads the live subscription")
         XCTAssertEqual(env.relay.availability, relay.availability)
         let items = env.hubListItems(try XCTUnwrap(tour.root).linking.links, now: Date())
         XCTAssertEqual(items.count, 2)
@@ -144,6 +153,7 @@ final class DemoTourTests: XCTestCase {
         tour.exit()
         await tour.ending?.value
         XCTAssertTrue(live.env.relayAccount === center, "the live app keeps its account")
+        XCTAssertTrue(live.env.relayDeletion === deletion, "and its deletion")
     }
 
     /// A kill mid-tour leaves its files: the live launch and the next tour
