@@ -27,6 +27,9 @@ CREATE INDEX idx_agent_log_events_session ON agent_log_events(session_uuid, ts)
 index	idx_agent_log_sessions_project
 CREATE INDEX idx_agent_log_sessions_project ON agent_log_sessions(project_id, started_at)
 
+index	idx_ai_local_sent_at
+CREATE INDEX idx_ai_local_sent_at ON ai_local_sent(at)
+
 index	idx_automation_outputs_automation
 CREATE INDEX idx_automation_outputs_automation ON automation_outputs(automation_id)
 
@@ -936,6 +939,38 @@ table	agent_session_tombstones
 CREATE TABLE agent_session_tombstones (
 agent_session_id TEXT PRIMARY KEY,
 deleted_at TEXT NOT NULL
+)
+
+table	ai_local_outage
+CREATE TABLE ai_local_outage (
+id INTEGER PRIMARY KEY CHECK (id = 1),
+since TEXT NOT NULL,
+seen TEXT NOT NULL,
+server TEXT NOT NULL DEFAULT '',
+model TEXT NOT NULL DEFAULT ''
+)
+
+table	ai_local_sent
+CREATE TABLE ai_local_sent (
+id INTEGER PRIMARY KEY,
+at TEXT NOT NULL,
+tag TEXT NOT NULL,
+sources TEXT NOT NULL,
+provider TEXT NOT NULL,
+outage TEXT NOT NULL,
+reason TEXT NOT NULL CHECK (reason IN ('server_down', 'model_missing'))
+)
+
+table	ai_local_state
+CREATE TABLE ai_local_state (
+kind TEXT NOT NULL CHECK (kind IN ('waiting', 'failing', 'skipped')),
+tag TEXT NOT NULL,
+item TEXT NOT NULL,
+attempts INTEGER NOT NULL DEFAULT 0,
+at TEXT NOT NULL,
+reason TEXT NOT NULL DEFAULT '',
+reason_at TEXT NOT NULL DEFAULT '',
+PRIMARY KEY (kind, tag, item)
 )
 
 table	automation_draft_cache
@@ -5554,6 +5589,31 @@ GROUP BY up.ancestor
 ## agent_session_tombstones
 0	agent_session_id	TEXT	notnull=0	dflt=NULL	pk=1
 1	deleted_at	TEXT	notnull=1	dflt=NULL	pk=0
+
+## ai_local_outage
+0	id	INTEGER	notnull=0	dflt=NULL	pk=1
+1	since	TEXT	notnull=1	dflt=NULL	pk=0
+2	seen	TEXT	notnull=1	dflt=NULL	pk=0
+3	server	TEXT	notnull=1	dflt=''	pk=0
+4	model	TEXT	notnull=1	dflt=''	pk=0
+
+## ai_local_sent
+0	id	INTEGER	notnull=0	dflt=NULL	pk=1
+1	at	TEXT	notnull=1	dflt=NULL	pk=0
+2	tag	TEXT	notnull=1	dflt=NULL	pk=0
+3	sources	TEXT	notnull=1	dflt=NULL	pk=0
+4	provider	TEXT	notnull=1	dflt=NULL	pk=0
+5	outage	TEXT	notnull=1	dflt=NULL	pk=0
+6	reason	TEXT	notnull=1	dflt=NULL	pk=0
+
+## ai_local_state
+0	kind	TEXT	notnull=1	dflt=NULL	pk=1
+1	tag	TEXT	notnull=1	dflt=NULL	pk=2
+2	item	TEXT	notnull=1	dflt=NULL	pk=3
+3	attempts	INTEGER	notnull=1	dflt=0	pk=0
+4	at	TEXT	notnull=1	dflt=NULL	pk=0
+5	reason	TEXT	notnull=1	dflt=''	pk=0
+6	reason_at	TEXT	notnull=1	dflt=''	pk=0
 
 ## automation_draft_cache
 0	conversation_id	INTEGER	notnull=1	dflt=NULL	pk=1

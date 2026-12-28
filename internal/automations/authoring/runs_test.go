@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/automations"
 	"watchtower/internal/db"
 	"watchtower/internal/tools"
 )
@@ -138,6 +139,26 @@ func TestGetAutomationRun_UnknownRun(t *testing.T) {
 	require.NoError(t, err)
 	_, err = callRunTool(t, NewGetAutomationRun(Deps{DB: d}), `{"run_id":`+strconv.FormatInt(run, 10)+`}`)
 	require.True(t, errors.As(err, &ve))
+}
+
+// The sources kept beside a state value are the engine's: the chat gets the value.
+func TestGetAutomationRun_ShowsAStateValueAlone(t *testing.T) {
+	d := openRunsTestDB(t)
+	run := seedRun(t, d, seedRunsAutomation(t, d, "personal", 0, "digest"), "succeeded")
+	_, err := d.Exec(`INSERT INTO automation_run_steps (run_id, seq, kind, name, result_summary, status, started_at)
+		VALUES (?, 1, 'state', 'get', '{"value":"kept text","raw_sources":[]}', 'ok', '2026-10-24T10:00:00Z')`, run)
+	require.NoError(t, err)
+	out, err := callRunTool(t, NewGetAutomationRun(Deps{DB: d}), `{"run_id":`+strconv.FormatInt(run, 10)+`}`)
+	require.NoError(t, err)
+	assert.Equal(t, `"kept text"`, out["steps"].([]any)[0].(map[string]any)["result"])
+}
+
+func TestDryRunOf_ShowsAStateValueAlone(t *testing.T) {
+	run, err := dryRunOf(context.Background(), openRunsTestDB(t), &automations.DryRunReport{Steps: []db.AutomationRunStep{
+		{Kind: "state", Name: "all", ResultSummary: `{"value":{"seen":"kept text"},"raw_sources":["email"]}`},
+	}})
+	require.NoError(t, err)
+	assert.Equal(t, `{"seen":"kept text"}`, run.Steps[0].Result)
 }
 
 func TestGetAutomationRun_CapsStepsAndOutputs(t *testing.T) {

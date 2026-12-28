@@ -90,6 +90,10 @@ type Policy struct {
 	Catalog Catalog
 	// Disabled holds the server tokens switched off in Settings → Profile → claude.ai tools.
 	Disabled map[string]bool
+	// Refuse, when set, answers a connector call (its server name and bare
+	// tool name) that must not run whatever the owner's switches say, with
+	// the reason; "" leaves the call to the other rules.
+	Refuse func(server, tool string) string
 	// PathCheck returns nil only for a path inside the session's publish dir.
 	PathCheck  func(path string) error
 	PublishDir string
@@ -129,6 +133,11 @@ func (p Policy) Decide(c Call) Decision {
 	server, tool, ok := ParseToolName(c.Tool)
 	if !ok || !strings.HasPrefix(c.Server, "claude.ai ") || ServerToken(c.Server) != server {
 		return deny("%s is not available in this chat", c.Tool)
+	}
+	if p.Refuse != nil {
+		if reason := p.Refuse(c.Server, tool); reason != "" {
+			return Decision{Verdict: Deny, Reason: reason}
+		}
 	}
 	name := displayName(c.Server)
 	if p.Disabled[server] {

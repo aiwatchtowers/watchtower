@@ -1,9 +1,11 @@
 package agy
 
 import (
+	"fmt"
 	"os"
 	"testing"
 
+	"watchtower/internal/db"
 	"watchtower/internal/gittest"
 	"watchtower/internal/harness/acpkit/acpkittest"
 	"watchtower/internal/llmusage"
@@ -17,6 +19,10 @@ func TestMain(m *testing.M) {
 	acpkittest.Main(os.Getenv(acpkittest.EnvScenario))
 	acpkittest.FolderServerMain()
 	gittest.DisableBackgroundGit()
+	if err := db.InitTestTemplate(); err != nil {
+		fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
+		os.Exit(1)
+	}
 	llmusage.SetSink(&ledgerSink{}) // else each call complains it has no ledger
 	os.Exit(m.Run())
 }

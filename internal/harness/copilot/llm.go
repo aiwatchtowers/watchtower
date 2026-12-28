@@ -527,8 +527,8 @@ func (c *Client) request(system, user string) turnRequest {
 }
 
 // serverArgs is the command line of the watchtower MCP server, nil for none.
-// With a folder it takes no other flag of the caller, and the database only
-// when the call may have it.
+// With a folder it takes no flag of the caller but its config scope, which
+// goes with the database, and the database only when the call may have it.
 func (c *Client) serverArgs() []string {
 	db := c.dbPath
 	if c.noDatabase() {

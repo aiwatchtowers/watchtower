@@ -12,8 +12,20 @@ import (
 	"time"
 
 	"watchtower/internal/digest"
+	"watchtower/internal/harness/localserver"
 	"watchtower/internal/providers"
 )
+
+// applyOptions adds a call's options to its request.
+func applyOptions(o localserver.CallOptions, r *chatRequest) {
+	r.ReasoningEffort = o.Reasoning
+	if o.Schema != nil {
+		r.ResponseFormat = &responseFormat{
+			Type:       "json_schema",
+			JSONSchema: replySchema{Name: "reply", Strict: true, Schema: o.Schema},
+		}
+	}
+}
 
 // Generator implements digest.Generator using the Ollama OpenAI-compatible API.
 type Generator struct {
@@ -46,11 +58,14 @@ func (g *Generator) Generate(ctx context.Context, systemPrompt, userMessage, _ s
 		model = g.modelLight
 	}
 
-	body, err := json.Marshal(chatRequest{
+	chat := chatRequest{
 		Model:    model,
 		Messages: buildMessages(systemPrompt, userMessage),
 		Stream:   false,
-	})
+	}
+	options, hasOptions := localserver.CallOptionsOf(ctx)
+	applyOptions(options, &chat)
+	body, err := json.Marshal(chat)
 	if err != nil {
 		return "", nil, "", providers.WithFailure("ollama", providers.Unknown, fmt.Errorf("marshaling request: %w", err))
 	}
@@ -71,7 +86,7 @@ func (g *Generator) Generate(ctx context.Context, systemPrompt, userMessage, _ s
 		recordOllamaCall(ctx, model, start, result.Usage, systemPrompt+userMessage, text, ok)
 	}()
 
-	resp, err := g.http.Do(req)
+	resp, err := Do(g.http, req)
 	if err != nil {
 		return "", nil, "", providers.OllamaRequestFailure(fmt.Errorf("ollama request failed: %w", err))
 	}
@@ -99,6 +114,10 @@ func (g *Generator) Generate(ctx context.Context, systemPrompt, userMessage, _ s
 	}
 
 	text = strings.TrimSpace(result.Choices[0].Message.Content)
+	// Before the empty check: reasoning can use up the limit and leave no text.
+	if hasOptions && result.Choices[0].FinishReason == "length" {
+		return "", nil, "", providers.WithFailure("ollama", providers.InvalidOutput, localserver.ErrCutReply)
+	}
 	if text == "" {
 		return "", nil, "", providers.WithFailure("ollama", providers.InvalidOutput, errors.New("ollama returned empty result"))
 	}

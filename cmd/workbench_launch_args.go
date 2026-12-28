@@ -135,7 +135,7 @@ func cliLaunchArgs(id harness.ID, e harness.Env, bin string, workbenchID int64) 
 	if !ok {
 		return harness.LaunchArgs{}, harness.ErrBinaryNotFound
 	}
-	return launcher.CLILaunchArgs(e, harness.SessionLaunch{CLI: bin, WorkbenchID: workbenchID}) //nolint:wrapcheck // its not-found error is matched
+	return launcher.CLILaunchArgs(e, harness.SessionLaunch{CLI: bin, MCPArgs: configScopeArgs(), WorkbenchID: workbenchID}) //nolint:wrapcheck // its not-found error is matched
 }
 
 // prepareLaunchRow writes the files of terminal session rowID before the

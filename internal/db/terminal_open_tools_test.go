@@ -153,14 +153,14 @@ func TestOpenTools_ConcurrentWriters(t *testing.T) {
 }
 
 func TestMigrationOpenTools_UpDown(t *testing.T) {
-	raw := openRawDBAtVersion(t, 273)
+	raw := openRawDBAtVersion(t, 274)
 	tcExec(t, raw, `INSERT INTO terminal_sessions (kind, title, folder_path) VALUES ('codex', 'one', '/f')`)
 	applyNextMigration(t, raw)
 	var v sql.NullString
 	require.NoError(t, raw.QueryRow(`SELECT agent_open_tools FROM terminal_sessions`).Scan(&v))
 	assert.False(t, v.Valid, "an existing row has nothing open")
 	tcExec(t, raw, `UPDATE terminal_sessions SET agent_open_tools = '{}'`)
-	require.NoError(t, gooseDownTo(raw, "migrations", 273))
+	require.NoError(t, gooseDownTo(raw, "migrations", 274))
 	require.Error(t, raw.QueryRow(`SELECT agent_open_tools FROM terminal_sessions`).Scan(&v))
 	var title string
 	require.NoError(t, raw.QueryRow(`SELECT title FROM terminal_sessions`).Scan(&title))

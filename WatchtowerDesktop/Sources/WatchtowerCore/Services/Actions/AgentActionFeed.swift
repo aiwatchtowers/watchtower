@@ -373,18 +373,24 @@ package final class AgentActionFeed {
     /// A read failure returns nil AND records the error rather than passing an
     /// empty list off as "nothing was decided" — telling the model no decision
     /// landed on a proposal the owner did approve is worse than saying nothing.
-    package func outcomesBlock(after: Date?) -> String? {
+    /// `statusOnly`: see `AgentToolsContract.actionsSinceLastTurnBlock`.
+    package func outcomesBlock(after: Date?, statusOnly: Bool = false) -> String? {
         guard let after, let conversationID else { return nil }
         let floor = Self.timestampString(after)
         do {
             let decided = try dbPool.read { db in
                 try AgentActionQueries.fetchDecidedAfter(db, conversationID: conversationID, after: floor)
             }
-            return AgentToolsContract.actionsSinceLastTurnBlock(decided)
+            return AgentToolsContract.actionsSinceLastTurnBlock(decided, statusOnly: statusOnly)
         } catch {
             lastError = error.localizedDescription
             return nil
         }
+    }
+
+    /// The outcomes a turn's prompt opens with.
+    package func outcomesBlock(for input: ChatTurnInput) -> String? {
+        outcomesBlock(after: input.previousOwnerMessageAt, statusOnly: input.leavesOutLocalText)
     }
 
     package static func timestampString(_ date: Date) -> String {

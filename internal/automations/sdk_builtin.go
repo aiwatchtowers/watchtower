@@ -14,6 +14,7 @@ import (
 	"github.com/dop251/goja"
 
 	"watchtower/internal/db"
+	"watchtower/internal/digest"
 )
 
 // BuiltinInput is a slot run's manual input (event_json {"builtin": BuiltinInput}).
@@ -416,10 +417,19 @@ func (s *builtinSDK) call(env *Env, name string, raw any, argErr error) (any, er
 		}
 		pc := PrimitiveCall{Name: name, BuiltinID: builtinIDOf(env), Prompt: args.prompt, Args: maps.Clone(args.extra),
 			Trigger: env.Trigger, Input: input, Role: role}
+		// The script writes the prompt, so it may hold what the script read. The
+		// guard before the cloud decides per model call: on this Mac, or refused.
+		reads := rawReads(env.Journal, s.b.Registry)
 		var res PrimitiveResult
 		err = env.meteredAttempts(step, func(ctx context.Context) (ModelUsage, error) {
+			if len(reads) > 0 {
+				ctx = digest.WithCarriedSources(ctx, carriedSources(reads)...)
+			}
 			var err error
 			res, err = fn(ctx, pc)
+			if refused := keptRefusal(ErrNamePrimitiveFailed, name+"()", err, reads); refused != nil {
+				err = refused
+			}
 			if err == nil && res.Status != primitiveDone && res.Status != primitiveSkipped {
 				err = fmt.Errorf("%s returned status %q (want %q or %q)", name, res.Status, primitiveDone, primitiveSkipped)
 			}

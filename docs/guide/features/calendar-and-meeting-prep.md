@@ -61,6 +61,8 @@ requires: source:calendar
 
 Attendees are matched to Slack people by email. An attendee with no Slack match gets no people context, and the prep says so under **Missing Context**. The result is stored per event, so reopening **Prepare** shows it again.
 
+Below the prep, **Recordings** lists the event's recordings; open one for its transcript, **Retry recap** and **Re-transcribe**.
+
 ### Reminders
 <!-- learn
 id: calendar-join-record
@@ -107,7 +109,7 @@ text: In **Meetings**, click the magnifying glass and type a word, a name or a t
 area: meetings
 level: next
 kind: feature
-since: next
+since: 0.36.0
 action: nav:calendar
 -->
 

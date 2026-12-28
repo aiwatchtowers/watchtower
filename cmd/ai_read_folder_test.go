@@ -285,8 +285,9 @@ func TestAIQuery_ReadFolderToolsChatRoutedToFolderToolsDropsTheTools(t *testing.
 	assert.Equal(t, "done", text)
 
 	args := stub.mcpArgs(t) // of the only server
-	require.Len(t, args, 7)
-	assert.Equal(t, []string{"mcp", "--read-folder", folder, "--db-path", dbPath, "--ready-file"}, args[:6], "no chat flag")
+	require.Len(t, args, 9)
+	assert.Equal(t, []string{"mcp", "--read-folder", folder, "--db-path", dbPath, "--config", ownConfigPath(), "--ready-file"}, args[:8],
+		"no chat flag; the config file, by which the server judges the sources kept on this Mac")
 	prompts := stub.prompts(t)
 	require.Len(t, prompts, 1)
 	assert.Equal(t, 1, strings.Count(prompts[0], "THIS TURN RUNS WITHOUT WRITE TOOLS"), "the note is there once")

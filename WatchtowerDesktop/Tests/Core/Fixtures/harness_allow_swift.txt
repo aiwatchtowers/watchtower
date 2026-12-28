@@ -67,8 +67,7 @@ WatchtowerDesktop/Sources/ViewModels/WorkbenchesViewModel.swift | ident setUpCod
 WatchtowerDesktop/Sources/ViewModels/WorkbenchesViewModel.swift | ident setUpCodexPartAfterCreate | 2
 WatchtowerDesktop/Sources/Views/Chat/Embedded/EmbeddedChatView.swift | ident builtinsNeedClaudeLine | 1
 WatchtowerDesktop/Sources/Views/Settings/ImportExternalConnectionsView.swift | literal "codex" | 1
-WatchtowerDesktop/Sources/Views/Settings/ProviderSettings.swift | ident aiOllamaURL | 4
-WatchtowerDesktop/Sources/Views/Settings/ProviderSettings.swift | ident defaultOllamaURL | 1
+WatchtowerDesktop/Sources/Views/Settings/ProviderSettings.swift | ident aiOllamaURL | 2
 WatchtowerDesktop/Sources/Views/Settings/ProviderSettings.swift | ident ollamaSection | 2
 WatchtowerDesktop/Sources/Views/Settings/ProviderSettings.swift | literal "claude" | 1
 WatchtowerDesktop/Sources/Views/Settings/QuickConnectionsDetail.swift | ident codexImportNotice | 1
@@ -134,8 +133,6 @@ WatchtowerDesktop/Sources/WatchtowerCore/Services/CodexRollout.swift | ident cod
 WatchtowerDesktop/Sources/WatchtowerCore/Services/ConnectionTest.swift | ident classifyCodexTurn | 3
 WatchtowerDesktop/Sources/WatchtowerCore/Services/ConnectionTest.swift | ident codexTurnError | 1
 WatchtowerDesktop/Sources/WatchtowerCore/Services/ConnectionTest.swift | ident codexTurnMessage | 3
-WatchtowerDesktop/Sources/WatchtowerCore/Services/ProviderConnection.swift | ident defaultOllamaURL | 1
-WatchtowerDesktop/Sources/WatchtowerCore/Services/ProviderSettingsCopy.swift | ident defaultOllamaURL | 1
 WatchtowerDesktop/Sources/WatchtowerCore/Services/QuickConnectionsProviderNotice.swift | ident codexImportNotice | 1
 WatchtowerDesktop/Sources/WatchtowerCore/Services/QuickConnectionsProviderNotice.swift | ident codexImportNoticeDismissedKey | 1
 WatchtowerDesktop/Sources/WatchtowerCore/Services/QuickConnectionsProviderNotice.swift | ident codexServers | 2

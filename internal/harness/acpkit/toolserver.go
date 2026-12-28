@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"strings"
 
 	"watchtower/internal/fsutil"
 	"watchtower/internal/logredact"
@@ -40,7 +41,8 @@ func ToolServerAlive(readyFile string) error {
 
 // ToolServerArgs is the command line of a call's `watchtower mcp` server; nil =
 // the call has none. dbPath is "" when the call may not have the database. The
-// server of a call with a folder takes no other flag, so more stays out of it.
+// server of a call with a folder takes no flag of more but its config scope,
+// which goes with the database.
 func ToolServerArgs(readFolder, dbPath string, more []string) []string {
 	switch {
 	case readFolder == "" && dbPath == "":
@@ -50,7 +52,7 @@ func ToolServerArgs(readFolder, dbPath string, more []string) []string {
 	case dbPath == "":
 		return []string{"mcp", "--read-folder", readFolder, "--folder-only"}
 	}
-	return []string{"mcp", "--read-folder", readFolder, "--db-path", dbPath}
+	return append([]string{"mcp", "--read-folder", readFolder, "--db-path", dbPath}, ConfigScope(more)...)
 }
 
 // ToolsLost is what the owner reads when an answer does not count since the
@@ -72,4 +74,24 @@ func ToolsLost(err error, product string) error {
 		err = at.Err // without the path
 	}
 	return logredact.Errorf("Watchtower could not check that its tools were there to the end of the answer. Try again. The check said: %s", logredact.Text(err.Error()))
+}
+
+// ConfigScope keeps the flags of args that say which config file and workspace
+// a watchtower process reads (--config, --workspace) and drops the rest. A
+// server that takes no other flag of the caller still gets these: it judges the
+// sources kept on this Mac by that file (LOCAL-01).
+func ConfigScope(args []string) []string {
+	var scope []string
+	for i := 0; i < len(args); i++ {
+		name, _, joined := strings.Cut(args[i], "=")
+		if name != "--config" && name != "--workspace" {
+			continue
+		}
+		scope = append(scope, args[i])
+		if !joined && i+1 < len(args) {
+			i++
+			scope = append(scope, args[i])
+		}
+	}
+	return scope
 }

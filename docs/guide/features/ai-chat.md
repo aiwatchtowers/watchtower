@@ -67,7 +67,7 @@ action: chat:How do I make an automation that runs every Monday?
 
 **Where answers come from.** The assistant searches what Watchtower synced and indexed (Slack, mail, Jira with comments, calendar, transcripts and recaps, digests, decisions, ideas). That search follows the Knowledge search feature switch. Each answer folds its steps into "Worked for 12s · 4 steps"; a line below it opens the **Sources** panel.
 
-**The web.** On Claude and Codex the assistant can search the public web and lists each page under **Web** in **Sources**. Your private data never goes into a search, and a link you give is never fetched; Codex's search index can miss a recent page. Ollama has no web search.
+**The web.** Only on Claude and Codex can the assistant search the public web; it lists each page under **Web** in **Sources**. Your private data never goes into a search, and a link you give is never fetched; Codex's search index can miss a recent page.
 
 **Providers.** Choose **Preferred + reserve · Auto** or **Only** a provider. See [limits, pins and recovery](../concepts/ai-providers-and-cost.md#a-reserve-provider-for-quota-limits).
 
@@ -224,6 +224,7 @@ When your request can be read two ways, the assistant asks with a card of one to
 - **Chat is not ready.** **Chat is starting…** shows while the background service starts on its own. After 10 seconds without it, **Chat is unavailable — Watchtower's background service is not running** shows; press **Retry**. If you stopped it yourself: **Chat needs Watchtower's background service, which is stopped**; press **Start** (the chat does not restart it by itself). Your draft stays.
 - **A reply fails.** Your message stays. After a started-turn limit, **Review actions** opens saved actions; send a new message after checking. Other errors may offer **Retry**.
 - **Answers miss recent items.** The assistant sees only synced data. Check **Connections** or see [Search and knowledge](search-and-knowledge.md).
+- **"…kept on this Mac":** [why](../concepts/privacy.md#keep-raw-text-on-this-mac)
 - **An attachment is refused.** It is over the size cap, or the provider can't read that type (Codex, OpenCode and GitHub Copilot: no PDFs; Ollama: no images or PDFs); the reason shows under the field.
 - **A project edit seems ignored.** A reply being written finishes first; the change applies next message.
 

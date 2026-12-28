@@ -103,21 +103,21 @@ func TestToolServerAlive(t *testing.T) {
 }
 
 func TestToolServerArgs(t *testing.T) {
-	more := []string{"--session", "7"}
+	more := []string{"--session", "7", "--config", "/o.yaml"}
 	for name, tc := range map[string]struct {
 		folder, db string
 		want       []string
 	}{
 		"no folder, no database":  {"", "", nil},
-		"the database":            {"", "/w/a.db", []string{"mcp", "--db-path", "/w/a.db", "--session", "7"}},
+		"the database":            {"", "/w/a.db", []string{"mcp", "--db-path", "/w/a.db", "--session", "7", "--config", "/o.yaml"}},
 		"the folder alone":        {"/f", "", []string{"mcp", "--read-folder", "/f", "--folder-only"}},
-		"the folder and database": {"/f", "/w/a.db", []string{"mcp", "--read-folder", "/f", "--db-path", "/w/a.db"}},
+		"the folder and database": {"/f", "/w/a.db", []string{"mcp", "--read-folder", "/f", "--db-path", "/w/a.db", "--config", "/o.yaml"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			assert.Equal(t, tc.want, ToolServerArgs(tc.folder, tc.db, more))
 		})
 	}
-	assert.Equal(t, []string{"--session", "7"}, more, "the caller's flags stay as they were")
+	assert.Equal(t, []string{"--session", "7", "--config", "/o.yaml"}, more, "the caller's flags stay as they were")
 }
 
 func TestToolsLost(t *testing.T) {

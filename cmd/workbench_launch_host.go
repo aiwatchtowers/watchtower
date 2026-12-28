@@ -42,7 +42,7 @@ func stableCLIPath() (string, error) {
 // the config and workspace this process uses: none for the built-in
 // defaults. A default from WATCHTOWER_CONFIG_PATH is named: the agent need
 // not pass that variable on.
-func launchMCPArgs() []string { return configScopeArgsOver(builtinConfigPath()) }
+func launchMCPArgs() []string { return configScopeArgs() }
 
 // sessionEnv is e for the agent session sessionID of database's workspace: a
 // module that records each session's home beside its launch files answers

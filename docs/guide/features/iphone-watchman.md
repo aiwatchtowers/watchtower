@@ -24,7 +24,7 @@ text: Tap **Watchman** on a board target, check the goal and press **Start with 
 area: iphone
 level: next
 kind: feature
-since: next
+since: 0.36.0
 -->
 
 1. On a board target tap **Watchman**, or open **New session** and pick **Watchman** under **Who runs it**. Without a target, write the **Task**.

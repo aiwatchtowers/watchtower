@@ -64,8 +64,13 @@
 
 ## Session reopen locks (2026-12-13, agent bus #2965)
 
+- **`<workspace>/meeting_locks/<id>.recap.lock`, `<id>.chapters.lock`**: empty flock files, one per recording and result, in a folder created 0700 (`internal/meeting/save_generations.go`). They carry no content: the name is the recording's id. The app's save, the Generate buttons, the CLI and the daemon's waiting recaps hold one while they make and store that result, so it is made once; the kernel frees it when the holder dies.
 - **`<db>.session-locks/<row>.lock`**: one empty flock file per terminal session row that a Go reopen opened, in a folder beside the database file (`watchtower.db.session-locks/`, created 0700). It carries no content: the name is the row id. The daemon's wake, the hub's (phone's) open and `workbench session resume` hold it from before they list the session host until the host holds the launch (`sessionstart.lockReopen`), so a second reopen of the same row sees the first one's run instead of launching again ([agent-bus.md](agent-bus.md)); the kernel frees it when the holder dies. The Desktop's own launches never take it.
 - **Never deleted.** The files stay, one per row ever reopened, even after the row is gone. Deleting one while another process waits on it would split the lock (the waiter locks the deleted inode, the next opener a new file) and let two reopens launch one row; that delete is the bug, never a cleanup. The folder sits under the data root, so the Time Machine exclusion covers it ([time-machine-exclusion.md](time-machine-exclusion.md)).
+
+## Local model locks (2026-12-26)
+
+- **`~/.local/share/watchtower/ai-local.lock`, `ai-local-owner.lock`**: two empty 0600 flock files in the data root, one pair for all workspaces (`internal/localonly/lock.go`). They carry no content. The first is held during a call of the local model, the second while a button waits for it ([local-only-raw-data.md](local-only-raw-data.md)); the kernel frees both when the holder dies. Never delete them: a waiter would hold the deleted inode and two calls would run at once.
 
 ## Chat reading places (2026-12-20)
 
@@ -74,6 +79,16 @@
 - **When it is removed**: the Mac's "Remove everything" closes the store (no later write can bring it back) and then removes the preference domains; the phone removes its hub's value when the hub is removed (`DeviceSettings.removeChoices`). A chat that is deleted leaves its record until the limit pushes it out; a record of a forgotten chat opens it at its end. A value that does not decode counts as empty and is replaced at the next write.
 - **Writers**: one in-memory store per scope and process, written 2 s after the last change, when a chat goes out of sight and at quit. The Mac's tray runs in the app process, and the main window and the ⌘/ panel share one store through `AppState.shared`. If two processes wrote the same scope, the last write wins; it can also bring back an older place, not only drop a record, and a lost record only means a chat opens at its end.
 
+## The marker of On This Mac Only (2026-12-24)
+
+- **`config.yaml.local-only`**: an empty 0600 file beside config.yaml. It says that On This Mac Only was turned on and not turned off again, and names no data. Without it, a process that never saw the switch on would take a config.yaml that lost `ai.local_only`, or is lost itself, for "off", and raw text could go to the cloud. On a Mac where the switch was never on the file does not exist.
+- **What it changes**: with the marker, a file that does not say on or off, or is missing or damaged, counts as a setting that cannot be read: everything is held and every source is hidden. `enabled: false` in the file is off, marker or not. Readers: `config.ReadLocalOnly` (the guard, and the publisher of the always-on host's config record), `ai local status`, and `LocalOnlySettings.current` on the Desktop. Both sides run the table `internal/config/testdata/local_only_marker.json`.
+- **Writers**: any process that reads "on" while the marker is missing (`config.KeepLocalOnlyMarker`, `LocalOnlyMarker.keep`); a failure never fails the read and is logged once. `ai local set --enabled=true` writes it before the settings and refuses when it cannot. On the always-on host the apply of the config record writes it too (`config.WriteLocalOnlyCopy`): with "on", with a setting the Mac cannot read (then it also takes an "off" out of the file, so everything is held), and when the settings themselves cannot be written.
+- **When it is removed**: when `ai local set`, or that apply, has written settings that say off. "Remove everything" removes it with its folder. No reader removes it.
+- **Races**: every write and removal happens under config.yaml's write lock, but for the marker the apply leaves after a failed write (the lock may be what failed; beside a file that says off it holds nothing, so the daemon of that host also remembers the failed write and holds everything until one succeeds). A reader does not wait for the lock, and under it reads the file again: only a file that still says on gets a marker, so a reader late by an off does not bring it back.
+- **No list of sources**: the marker does not say which sources were ticked. A file that says on and has no `sources` value is damaged, marker or not, so everything is held; `sources: []`, which `ai local set` writes, is nothing ticked. An `enabled` that is no boolean (`""`, a word, a number other than 0 and 1) is damaged too.
+- **Limit: a process remembers "on".** One that read "on" forgets it only when it reads a file that loads and says off. If the setting is lost before that read, it holds everything until such a read or a restart; a new process, `ai local status` and the settings screen among them, says "off" then, so the screen does not explain the wait.
+- **Limit: no fsync.** Neither config.yaml nor the marker is synced to the disk. A power cut right after the first "on" can lose both, and the Mac reads as off.
 ## Copilot homes of LLM calls (2026-12-24, #3035)
 
 - **`<workspace>/harness/copilot-home/<random>/`** (0700): one Copilot home per LLM call, for every role: background work, the chat, `ai query`, an automation's `agent()`. Copilot writes the prompt and the answer there as plain text (`session-state/<id>`, `session-store.db` and its `-wal`, logs) and has no option we know of to turn that off. The call removes the whole folder when it ends, answered, failed or cancelled, after its process group is gone. Nothing reads the folder; the usage comes from the prompt's answer.
@@ -108,6 +123,16 @@
 - **`agy-trust.json`** in Watchtower's Application Support folder (0600, its lock `agy-trust.lock` beside it): the worktree paths Watchtower added to `trustedWorkspaces` in agy's own `settings.json`, each with the repository folder whose trust it copied. One for all workspaces, as agy's settings are. Before each start and resume Watchtower copies the owner's trust of a repository to the worktree the session starts in; it never trusts a folder whose repository the owner did not trust.
 - **Taken back** at the next launch or cleanup pass, when the worktree is gone while its repository is there, or when the owner trusts the repository no more. Only recorded paths are removed; an entry the owner made stays.
 - **A failure** (an unreadable file, a lock held for 5 s) changes nothing and never stops the start: agy asks in its terminal. The log names the reason, no path.
+
+## The download of a local model (2026-12-25)
+
+Three files beside config.yaml, all 0600. They name a listed model and byte counts, no message data. Ollama's error text in the state file may hold a path or a URL, so it is never logged.
+
+- **`ai-local-pull.lock`**: a flock, held by the one `ai local pull` that downloads.
+- **`ai-local-pull.json`**: the state of the last download. Only the holder of the lock writes it, atomically and at most once a second. `running` with the lock free means that the process is gone: stopped.
+- **`ai-local-pull-<id>.cancel`**: an empty file by which `ai local pull --cancel` tells the running download to end. `<id>` is that download's own (16 hex digits), so a late cancel cannot hit the next one. A new download removes the old ones.
+
+The model itself is in Ollama's own folder.
 
 ## Not in Stage A
 

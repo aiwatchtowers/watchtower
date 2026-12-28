@@ -727,6 +727,8 @@ private final class FailsFirstService: AIServiceProtocol, @unchecked Sendable {
     private let lock = NSLock()
     private var calls = 0
 
+    func withPrompt(elsewhere _: String) -> any AIServiceProtocol { self }
+
     init(failing: MockClaudeService, succeeding: MockClaudeService) {
         self.failing = failing
         self.succeeding = succeeding

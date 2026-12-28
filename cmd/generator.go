@@ -43,7 +43,8 @@ func validateModel(_ *config.Config) error {
 	return nil
 }
 
-// legacyCLIGenerator creates a bare Generator for one-off CLI commands.
+// legacyCLIGenerator creates a Generator for one-off CLI commands, without a
+// pool, a time limit or a per-call policy check.
 // The provider comes from cfg.AI.Provider; the per-tier models resolve
 // through the provider registry (config overrides win, registry defaults
 // otherwise — see providers.ResolveModelsFor).
@@ -61,7 +62,7 @@ func legacyCLIGenerator(cfg *config.Config) digest.Generator {
 	if err := aiconsent.Check(context.Background()); err != nil {
 		return newRefusedProvider(err)
 	}
-	return buildGenerator(cfg)
+	return sendingGenerator{inner: buildGenerator(cfg), provider: cfg.AI.Provider}
 }
 
 // cliGenerator routes isolated one-off computations; Stop/ask guards use
@@ -75,7 +76,7 @@ func routedGenerator(cfg *config.Config, legacy digest.Generator, pool *sessions
 	snapshot := *cfg
 	snapshot.AI.Providers = maps.Clone(cfg.AI.Providers)
 	cfg = &snapshot
-	return providerrouting.WrapGenerator(cfg, legacy, func(provider string) digest.Generator {
+	return localGuard(cfg, providerrouting.WrapGenerator(cfg, legacy, func(provider string) digest.Generator {
 		leafConfig := *cfg
 		leafConfig.AI.Provider = provider
 		leaf := checkedGenerator(&leafConfig)
@@ -88,7 +89,7 @@ func routedGenerator(cfg *config.Config, legacy digest.Generator, pool *sessions
 			return pooled
 		}
 		return leaf
-	}, providerrouting.GeneratorOptions{Pinned: flagProvider != "" || aiFlagModel != "" || (cfg.AI.ConfiguredProvider != "" && cfg.AI.Provider != cfg.AI.ConfiguredProvider), Timeout: timeout})
+	}, providerrouting.GeneratorOptions{Pinned: flagProvider != "" || aiFlagModel != "" || (cfg.AI.ConfiguredProvider != "" && cfg.AI.Provider != cfg.AI.ConfiguredProvider), Timeout: timeout}))
 }
 
 // buildGenerator is the configured provider's generator, unchecked.
@@ -172,9 +173,14 @@ func buildAIClient(cfg *config.Config, dbPath, modelOverride string) ai.Provider
 }
 
 // buildQuerier is the configured provider's client built with opts (its
-// Config set to cfg), unchecked.
+// Config set to cfg), unchecked. A run that gives the Watchtower server it
+// mounts no arguments of its own passes this process's config scope: the
+// server judges the ticked sources by that file.
 func buildQuerier(cfg *config.Config, opts transport.Options) ai.Provider {
 	opts.Config = cfg
+	if opts.DBPath != "" && opts.MCPArgs == nil {
+		opts.MCPArgs = configScopeArgs()
+	}
 	return transport.For(cfg.AI.Provider).NewQuerier(opts)
 }
 

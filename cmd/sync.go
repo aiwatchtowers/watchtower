@@ -60,6 +60,7 @@ import (
 	"watchtower/internal/llmusage"
 	"watchtower/internal/logredact"
 	"watchtower/internal/media"
+	"watchtower/internal/meeting"
 	"watchtower/internal/notify"
 	"watchtower/internal/oauthclient"
 	"watchtower/internal/ownerconfirm"
@@ -1368,38 +1369,13 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	d.SetAIWorkerPool(gen.pool)
 	d.SetRoutingJob(gen.bindSync)
 	d.SetRoutingWatch(func(watchCtx context.Context) { gen.watch(watchCtx, flagConfig, logger) })
+	pipe, tracksPipe := wireDaemonPipelines(d, cfg, database, gen, orchestrators, logger)
 	// One shared detector across both pipelines, so the known-project-key set
 	// is loaded once rather than once per pipeline.
-	pipe, tracksPipe := newLinkedDigestPipeline(cfg, database, gen, logger)
 	if det := newIssueKeyDetector(cfg, database, logger); det != nil {
 		pipe.SetJiraKeyDetector(det)
 		tracksPipe.SetJiraKeyDetector(det)
 	}
-	d.SetDigestPipeline(pipe)
-	d.SetTracksPipeline(tracksPipe)
-	peoplePipe := guide.New(database, cfg, gen, logger)
-	peoplePipe.SetPromptStore(prompts.New(database, nil))
-	d.SetPeoplePipeline(peoplePipe)
-	briefingPipe := briefing.New(database, cfg, gen, logger)
-	briefingPipe.SetPromptStore(prompts.New(database, nil))
-	d.SetBriefingPipeline(briefingPipe)
-	inboxPipe := inbox.New(database, cfg, gen, logger)
-	inboxPipe.SetPromptStore(prompts.New(database, nil))
-	d.SetInboxPipeline(inboxPipe)
-	wireIdeasPipeline(d, database, cfg, gen, logger)
-	wireReactionCommandsPipeline(d, database, cfg, gen, logger)
-	wireMemoryPipelineWithGenerator(d, database, cfg, gen, logger)
-	nextStepPipe := targets.New(database, &cfg.Targets, gen, nil, cfg.Digest.Language, logger)
-	nextStepPipe.SetPromptStore(prompts.New(database, nil))
-	d.SetNextStepPipeline(nextStepPipe)
-	customTracksPipe := customtracks.New(database, gen, cfg.Digest.Language, logger)
-	d.SetCustomTracksPipeline(customTracksPipe)
-	dayPlanPipe := dayplan.New(database, cfg, gen, logger)
-	dayPlanPipe.SetPromptStore(prompts.New(database, nil))
-	d.SetDayPlanPipeline(dayPlanPipe)
-	mediaPipe := newMediaPipeline(cfg, database, gen, logger)
-	wireSlackMedia(mediaPipe, orchestrators, newIssueKeyDetector(cfg, database, logger), logger)
-	d.SetMediaPipeline(mediaPipe)
 	// Seed jira_accounts from a pre-multi-account legacy token file
 	// before wiring, so a single-account install keeps syncing without
 	// a re-login.
@@ -1448,6 +1424,7 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	}
 	// Subscription limits: one independent reader per source (no AI).
 	wirePlanUsage(d, database, cfg, logger)
+	wireLocalOutage(d, database, logger)
 	// Refresh the shipped assistant skills in the workspace. Log-only: a skills
 	// directory we cannot write is not a reason to refuse to run the daemon.
 	deployShippedSkills(cfg, logger)
@@ -1484,6 +1461,44 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 		defer serveTower(ctx, ws, tw, logger)()
 		return d.Run(ctx)
 	}))
+}
+
+// wireDaemonPipelines gives d every AI pipeline of its cycle, all on gen. The
+// proof of LOCAL-01 runs its daemon cycles through it (daemonCycle), so a
+// pipeline that is left out or gets another generator shows there. The issue
+// key detector of the returned pipelines is the caller's to set
+// (TestJiraKeyDetectorIsWiredIntoBothPipelines).
+func wireDaemonPipelines(d *daemon.Daemon, cfg *config.Config, database *db.DB, gen *daemonRouting, orchestrators []*sync.Orchestrator, logger *log.Logger) (*digest.Pipeline, *tracks.Pipeline) {
+	pipe, tracksPipe := newLinkedDigestPipeline(cfg, database, gen, logger)
+	d.SetDigestPipeline(pipe)
+	d.SetTracksPipeline(tracksPipe)
+	peoplePipe := guide.New(database, cfg, gen, logger)
+	peoplePipe.SetPromptStore(prompts.New(database, nil))
+	d.SetPeoplePipeline(peoplePipe)
+	briefingPipe := briefing.New(database, cfg, gen, logger)
+	briefingPipe.SetPromptStore(prompts.New(database, nil))
+	d.SetBriefingPipeline(briefingPipe)
+	inboxPipe := inbox.New(database, cfg, gen, logger)
+	inboxPipe.SetPromptStore(prompts.New(database, nil))
+	d.SetInboxPipeline(inboxPipe)
+	wireIdeasPipeline(d, database, cfg, gen, logger)
+	wireReactionCommandsPipeline(d, database, cfg, gen, logger)
+	wireMemoryPipelineWithGenerator(d, database, cfg, gen, logger)
+	nextStepPipe := targets.New(database, &cfg.Targets, gen, nil, cfg.Digest.Language, logger)
+	nextStepPipe.SetPromptStore(prompts.New(database, nil))
+	d.SetNextStepPipeline(nextStepPipe)
+	customTracksPipe := customtracks.New(database, gen, cfg.Digest.Language, logger)
+	d.SetCustomTracksPipeline(customTracksPipe)
+	dayPlanPipe := dayplan.New(database, cfg, gen, logger)
+	dayPlanPipe.SetPromptStore(prompts.New(database, nil))
+	d.SetDayPlanPipeline(dayPlanPipe)
+	mediaPipe := newMediaPipeline(cfg, database, gen, logger)
+	wireSlackMedia(mediaPipe, orchestrators, newIssueKeyDetector(cfg, database, logger), logger)
+	d.SetMediaPipeline(mediaPipe)
+	meetingPipe := meeting.New(database, cfg, gen, logger)
+	meetingPipe.SetPromptStore(prompts.New(database, nil))
+	d.SetMeetingPipeline(meetingPipe)
+	return pipe, tracksPipe
 }
 
 // notifyPhones are the late-bound phone facts the tower's notifications.get
@@ -1543,7 +1558,7 @@ func startChatEngine(ctx context.Context, cfg *config.Config, writer func() bool
 	// Sessions run detached on their sockets (Workspace): a restart leaves
 	// the turns running and the next engine reattaches (D23).
 	eng := chatengine.New(chatengine.Config{Exe: exe, DBPath: dbPath, Dir: filepath.Join(ws, "chatengine"),
-		Workspace: ws, TempDir: tmp,
+		Workspace: ws, TempDir: tmp, Flags: configScopeArgs(),
 		DB: write, Read: read, FilesDir: filepath.Join(ws, chatstore.FilesDirName), SkillsDir: skills.Dir(ws),
 		// The AI title after a chat's first complete answer, `watchtower chat
 		// title`'s code; the automatic routing's preferred provider is the
@@ -1994,7 +2009,8 @@ func startGoHub(ctx context.Context, cfg *config.Config, database *db.DB, tw *to
 	o.PlanUsageEnabled = planUsageEnabled
 	// The spend runs inside the publisher's cycle: three report reads over
 	// the ledger (~0.1 s for 30k calls, measured), at most once per the
-	// usage source's gap (30 s), with the context checked between periods.
+	// usage source's gap (5 min; sooner after a failed read), with the
+	// context checked between periods.
 	o.UsageSpend = hubUsageSpend(cfg)
 	ctx, cancel := context.WithCancel(ctx)
 	interval := cfg.Sync.PollInterval
@@ -2898,7 +2914,7 @@ func runPostSyncPipelines(ctx context.Context, database *db.DB, cfg *config.Conf
 	}
 	n, usage, err := pipe.Run(ctx)
 	if err != nil {
-		digestSpinner.Stop(fmt.Sprintf("Digest error: %v", err))
+		digestSpinner.Stop(fmt.Sprintf("Digest error: %v", reasonAlone(err)))
 	} else if n > 0 {
 		if usage != nil && (usage.InputTokens() > 0 || usage.OutputTokens() > 0) {
 			digestSpinner.Stop(fmt.Sprintf("Generated %d digest(s) (%d+%d tokens)",
@@ -2923,8 +2939,14 @@ func runPostSyncPipelines(ctx context.Context, database *db.DB, cfg *config.Conf
 			peopleSpinner.UpdateProgress(done, total, status)
 		}
 		pn, err := peoplePipe.Run(ctx)
-		if err != nil {
-			peopleSpinner.Stop(fmt.Sprintf("People cards error: %v", err))
+		wait := peoplePipe.LocalWait()
+		if wait != nil {
+			err = wait
+		}
+		if wait != nil && pn > 0 {
+			peopleSpinner.Stop(fmt.Sprintf("Generated %d people card(s); others wait: %v", pn, wait))
+		} else if err != nil {
+			peopleSpinner.Stop(fmt.Sprintf("People cards error: %v", reasonAlone(err)))
 		} else if pn > 0 {
 			peopleSpinner.Stop(fmt.Sprintf("Generated %d people card(s)", pn))
 		} else {
@@ -3055,6 +3077,12 @@ func newMediaPipeline(cfg *config.Config, database *db.DB, gen digest.Generator,
 		Openers:      map[string]media.Opener{"chat": local, "target": local, "gmail": gmailMediaOpener(cfg, database), "imap": imapMediaOpener(cfg, database, logger)},
 		WorkspaceDir: wd,
 		Logger:       logger,
+		HiddenParentKinds: func() []string {
+			ai, err := localOnlySettings()
+			return media.HiddenKinds(func(s digest.RawSource) bool {
+				return err != nil || ai.LocalOnly.Covers(string(s))
+			})
+		},
 	}
 }
 

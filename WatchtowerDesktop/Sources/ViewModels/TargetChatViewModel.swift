@@ -342,7 +342,7 @@ final class TargetChatViewModel {
     /// one. The target context and the action contract are in the system
     /// prompt every turn carries (no session is resumed, #604 G11).
     private func turnPrompt(_ input: ChatTurnInput) -> String {
-        let outcomes = actionFeed.outcomesBlock(after: input.previousOwnerMessageAt)
+        let outcomes = actionFeed.outcomesBlock(for: input)
         let prompt = outcomes.map { "\($0)\n\n\(input.text)" } ?? input.text
         // A Retry of a turn whose reply was lost after its writes landed.
         guard !input.alreadyApplied.isEmpty else { return prompt }
@@ -1009,13 +1009,39 @@ final class TargetChatViewModel {
         return Array(subjects)
     }
 
+    /// The TOOLS section, without a tool Go hides while its source stays on
+    /// this Mac: the model would spend the turn looking for it.
+    nonisolated private static func toolsBlock(_ localOnly: LocalOnlySettings) -> String {
+        let messagesTool = localOnly.covers(.slack) ? "" : """
+            - list_messages — search/list the user's Slack messages by person, channel, and/or keyword, \
+            newest first. This is how you check what happened in Slack (it is already synced locally).
+
+            """
+        let transcriptsTool = localOnly.covers(.meetings)
+            ? "- list_transcripts — recorded meetings, without their text."
+            : "- list_transcripts / get_transcript — recorded meeting transcripts."
+        return """
+            === TOOLS (local Watchtower data — already connected; use them, never ask the user) ===
+            You have read-only tools over the user's OWN local Watchtower database. \
+            Use them to look things up instead of asking the user:
+            - search_knowledge / get_knowledge_document — relevance search across Slack, mail, Jira, Confluence, calendar, \
+            transcripts, recaps, digests, decisions and ideas; open a hit in full by its ref. Pass 2-5 queries: \
+            key terms, synonyms, Russian and English variants, stems ending in * for Russian word forms.
+            \(messagesTool)- list_targets / get_target — other targets and their links (resolve ids for link_target here).
+            - get_person / list_people — people cards; list_tracks / list_digests / list_jira_issues — work context.
+            \(transcriptsTool)
+            \(ChatPromptRules.toolModeSourcesRule)
+            """
+    }
+
     nonisolated static func buildSystemPrompt(
         target: Target,
         dbPool: DatabasePool,
         memoryChatEnabled: Bool = Constants.memorySurfacesChatEnabled(),
         memoryVaultDir: String? = Constants.memoryVaultDir(),
         skillsDir: String? = SkillsCatalog.defaultDir(),
-        toolsAvailable: Bool = true
+        toolsAvailable: Bool = true,
+        localOnly: LocalOnlySettings = .current()
     ) -> String {
         let ws: Workspace? = try? dbPool.read { db in
             try WorkspaceQueries.fetchWorkspace(db)
@@ -1047,26 +1073,10 @@ final class TargetChatViewModel {
         // it cannot act on, nor a linking rule that sources ids from a tool
         // call — it would spend the turn looking for `list_messages` and then
         // ask the owner to connect it.
-        let toolsSection = toolsAvailable
-            ? """
-            === TOOLS (local Watchtower data — already connected; use them, never ask the user) ===
-            You have read-only tools over the user's OWN local Watchtower database. \
-            Use them to look things up instead of asking the user:
-            - search_knowledge / get_knowledge_document — relevance search across Slack, mail, Jira, Confluence, calendar, \
-            transcripts, recaps, digests, decisions and ideas; open a hit in full by its ref. Pass 2-5 queries: \
-            key terms, synonyms, Russian and English variants, stems ending in * for Russian word forms.
-            - list_messages — search/list the user's Slack messages by person, channel, and/or keyword, \
-            newest first. This is how you check what happened in Slack (it is already synced locally).
-            - list_targets / get_target — other targets and their links (resolve ids for link_target here).
-            - get_person / list_people — people cards; list_tracks / list_digests / list_jira_issues — work context.
-            - list_transcripts / get_transcript — recorded meeting transcripts.
-            \(ChatPromptRules.toolModeSourcesRule)
-            """
-            : AgentToolsContract.noToolsBlock
-        let linkSourceRule = toolsAvailable
-            ? "\n- list_messages returns channel_id, ts, and thread_ts for every message, so you can always build correct links" +
-              "\n- \(ChatPromptRules.knowledgeLinkRule)"
-            : ""
+        let toolsSection = toolsAvailable ? toolsBlock(localOnly) : AgentToolsContract.noToolsBlock
+        let messagesRule = localOnly.covers(.slack) ? ""
+            : "\n- list_messages returns channel_id, ts, and thread_ts for every message, so you can always build correct links"
+        let linkSourceRule = toolsAvailable ? "\(messagesRule)\n- \(ChatPromptRules.knowledgeLinkRule)" : ""
 
         return """
         You are Watchtower, an AI assistant helping the user make progress on a specific \

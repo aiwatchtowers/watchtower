@@ -32,6 +32,7 @@ private final class TabReads {
 private struct ScheduleUpdates: ViewModifier {
     let savedTick: Int
     let writeTick: Int
+    let recapsEnded: [Int64: Int]
     let days: [DayEvents]
     let recordings: [RecordingListItem]
     let isSearchOpen: Bool
@@ -48,6 +49,8 @@ private struct ScheduleUpdates: ViewModifier {
             .onChange(of: savedTick) { _, _ in recordingsChanged() }
             // A delete or an edit begun in the search can finish after it closed.
             .onChange(of: writeTick) { _, _ in recordingsChanged() }
+            // The list marks recordings with a recap.
+            .onChange(of: recapsEnded) { _, _ in recordingsChanged() }
             .onChange(of: days) { _, _ in rebuild() }
             .onChange(of: recordings) { _, _ in rebuild() }
             .onChange(of: isSearchOpen) { _, isOpen in
@@ -296,6 +299,7 @@ struct CalendarEventsView: View {
         ScheduleUpdates(
             savedTick: appState.meetingRecorderCenter.savedTick,
             writeTick: appState.recordingSearch?.writeTick ?? 0,
+            recapsEnded: appState.transcriptRecapCenter.ended,
             days: appState.calendarViewModel?.dailyEvents ?? [],
             recordings: recordings,
             isSearchOpen: appState.recordingSearch?.isOpen ?? false,

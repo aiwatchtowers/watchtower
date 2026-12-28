@@ -14,11 +14,17 @@ struct TranscriptSectionView: View {
 
     @Environment(AppState.self) private var appState
     @State private var transcripts: [MeetingTranscript] = []
+    /// Why a recording's recap is missing (`ai_local_state`).
+    @State private var localStates: [Int64: RecordingLocalState] = [:]
+    /// The recordings with a recap of their own, not only their event's.
+    @State private var ownRecaps: Set<Int64> = []
     @State private var errorMessage: String?
-    @State private var retryingRecapID: Int64?
+    /// Reads begun so far; only the last one's rows are shown.
+    @State private var loads = 0
 
     var body: some View {
-        Group {
+        // Not a Group: an empty one runs no `onAppear`, so nothing would ever load.
+        VStack(alignment: .leading, spacing: 0) {
             if !transcripts.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 6) {
@@ -38,9 +44,22 @@ struct TranscriptSectionView: View {
                         transcriptRow(transcript)
                     }
                 }
+                // The host's gap, here so that an event without recordings has none.
+                .padding(.bottom, Spacing.page)
             }
         }
         .onAppear(perform: load)
+        .onChange(of: hasRecap) { load() }
+        // A run for one of these ended, whichever screen started it.
+        .onChange(of: appState.transcriptRecapCenter.ended) { before, now in
+            guard transcripts.compactMap(\.id).contains(where: { before[$0] != now[$0] }) else { return }
+            load()
+            onChanged()
+        }
+        .followsLocalWaits(localStates, in: appState.databaseManager) {
+            load()
+            onChanged()
+        }
         .onChange(of: appState.meetingRecorderCenter.savedTick) { _, _ in
             // A just-saved transcription lands as a new row — and its save may
             // have generated the event's recap, so the host must refetch too
@@ -68,13 +87,7 @@ struct TranscriptSectionView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
-                ScrollView {
-                    Text(transcript.transcriptText)
-                        .font(.callout)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(maxHeight: 300)
+                TranscriptTextBox(transcript: transcript)
 
                 TranscriptAudioControl(transcript: transcript, center: appState.audioPlaybackCenter)
 
@@ -82,9 +95,11 @@ struct TranscriptSectionView: View {
                     PrivateRecordingNotice()
                 }
 
+                recapStatus(transcript)
+
                 HStack(spacing: 8) {
                     // MEETPRIV-01: no AI action on a private recording.
-                    if !hasRecap && !transcript.isPrivate {
+                    if !hasRecap && !transcript.isPrivate && recapLine(transcript) == nil {
                         Button {
                             retryRecap(transcript)
                         } label: {
@@ -93,7 +108,7 @@ struct TranscriptSectionView: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
-                        .disabled(retryingRecapID == transcript.id)
+                        .disabled(isRetrying(transcript))
                     }
 
                     if transcript.audioPath != nil {
@@ -124,24 +139,51 @@ struct TranscriptSectionView: View {
         }
     }
 
+    // MARK: - Missing recap
+
+    /// A recap is on screen: the event's, or the one the recording keeps.
+    private func showsRecap(_ transcript: MeetingTranscript) -> Bool {
+        hasRecap || transcript.parsedSummary != nil
+    }
+
+    private func localState(_ transcript: MeetingTranscript) -> RecordingLocalState? {
+        transcript.id.flatMap { localStates[$0] }
+    }
+
+    private func recapLine(_ transcript: MeetingTranscript) -> String? {
+        transcript.isPrivate ? nil : localState(transcript)?.recapLine(hasRecap: showsRecap(transcript))
+    }
+
+    private func isRetrying(_ transcript: MeetingTranscript) -> Bool {
+        transcript.id.map { appState.transcriptRecapCenter.retrying.contains($0) } ?? false
+    }
+
+    @ViewBuilder
+    private func recapStatus(_ transcript: MeetingTranscript) -> some View {
+        let state = localState(transcript)
+        let error = transcript.id.flatMap { appState.transcriptRecapCenter.error($0, state: state) }
+        if let line = recapLine(transcript) {
+            LocalWaitCard(title: "Recap", line: line, isWaiting: state?.recap == .waiting, error: error,
+                          buttonTitle: "Retry recap", isRunning: isRetrying(transcript)) { retryRecap(transcript) }
+        } else if !transcript.isPrivate {
+            GenerationErrorLine(error: error)
+        }
+    }
+
     // MARK: - Actions
 
     private func retryRecap(_ transcript: MeetingTranscript) {
         // MEETPRIV-01: the button is hidden for a private recording; this
         // keeps a stale one from reaching the CLI (which refuses too).
-        guard !transcript.isPrivate, let id = transcript.id, let runner = ProcessCLIRunner.makeDefault() else {
+        guard !transcript.isPrivate, let id = transcript.id else { return }
+        guard let runner = ProcessCLIRunner.makeDefault() else {
+            errorMessage = "watchtower CLI not found"
             return
         }
-        retryingRecapID = id
-        Task {
-            defer { retryingRecapID = nil }
-            do {
-                _ = try await TranscriptSaveService(runner: runner).retryRecap(transcriptID: id)
-                load()
-                onChanged()
-            } catch {
-                errorMessage = error.localizedDescription
-            }
+        appState.transcriptRecapCenter.retry(
+            transcriptID: id, service: TranscriptSaveService(runner: runner), hasOwnRecap: ownRecaps.contains(id)
+        ) { [pool = appState.databaseManager?.dbPool] in
+            await RecordingLocalStateQueries.current(pool, transcriptID: id)?.recap == .waiting
         }
     }
 
@@ -166,14 +208,61 @@ struct TranscriptSectionView: View {
 
     private func load() {
         guard let db = appState.databaseManager else { return }
-        do {
-            transcripts = try db.dbPool.read { conn in
-                try MeetingTranscriptQueries.fetchForEvent(conn, eventID: eventID)
+        let eventID = eventID
+        loads += 1
+        let turn = loads
+        Task {
+            do {
+                let loaded = try await db.dbPool.read { conn in
+                    let rows = try MeetingTranscriptQueries.fetchForEvent(conn, eventID: eventID)
+                    let ids = rows.compactMap(\.id)
+                    let own = try ids.filter { try MeetingRecapQueries.fetch(conn, transcriptID: $0) != nil }
+                        + rows.filter { $0.parsedSummary != nil }.compactMap(\.id)
+                    return (rows, try RecordingLocalStateQueries.fetch(conn, transcriptIDs: ids), Set(own))
+                }
+                guard turn == loads else { return } // a later read has newer rows
+                (transcripts, localStates, ownRecaps) = loaded
+                for transcript in transcripts {
+                    guard let id = transcript.id else { continue }
+                    appState.transcriptRecapCenter.seen(
+                        transcriptID: id, hasOwnRecap: ownRecaps.contains(id),
+                        state: localStates[id], isPrivate: transcript.isPrivate)
+                }
+            } catch {
+                // Render-nothing on failure, but never silently: an empty section
+                // and a failed read must be distinguishable in the logs.
+                print("TranscriptSectionView load failed: \(error)")
             }
-        } catch {
-            // Render-nothing on failure, but never silently: an empty section
-            // and a failed read must be distinguishable in the logs.
-            print("TranscriptSectionView load failed: \(error)")
+        }
+    }
+}
+
+/// A recording's text, read once its row is open (`fetchForEvent` leaves it out).
+private struct TranscriptTextBox: View {
+    let transcript: MeetingTranscript
+
+    @Environment(AppState.self) private var appState
+    @State private var text = ""
+    @State private var errorMessage: String?
+
+    var body: some View {
+        ScrollView {
+            Text(errorMessage ?? text)
+                .font(.callout)
+                .foregroundStyle(errorMessage == nil ? AnyShapeStyle(.primary) : AnyShapeStyle(Tone.error))
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxHeight: 300)
+        .task(id: transcript.updatedAt) {
+            guard let id = transcript.id, let db = appState.databaseManager else { return }
+            do {
+                text = try await db.dbPool.read { try MeetingTranscriptQueries.fetchText($0, id: id) } ?? ""
+                errorMessage = nil
+            } catch is CancellationError { // the row was closed
+            } catch {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 }

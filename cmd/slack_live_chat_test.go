@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/chat"
+	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/slacklive"
 )
@@ -28,17 +29,17 @@ func codexHomeWith(t *testing.T, mode string) string {
 func TestCodexChatApps_OnlyForChatGPTLogin(t *testing.T) {
 	now := time.Now()
 	rows := []db.SlackLiveStatus{liveRow("codex", "ok", "conn_x", now)}
-	assert.Equal(t, "conn_x", codexSlackConnector(rows, codexHomeWith(t, "chatgpt")))
-	assert.Empty(t, codexSlackConnector(rows, codexHomeWith(t, "apikey")), "an API-key login has no connectors")
+	assert.Equal(t, "conn_x", codexSlackConnector(&config.Config{}, rows, codexHomeWith(t, "chatgpt")))
+	assert.Empty(t, codexSlackConnector(&config.Config{}, rows, codexHomeWith(t, "apikey")), "an API-key login has no connectors")
 }
 
 func TestBuildSystemPrompt_CodexSlackLiveNeedsOkRow(t *testing.T) {
 	home := codexHomeWith(t, "chatgpt")
 	now := time.Now()
-	assert.Empty(t, codexSlackConnector(nil, home), "no row: no apps, no promise")
-	assert.Empty(t, codexSlackConnector([]db.SlackLiveStatus{liveRow("codex", "ok", "", now)}, home), "an ok row without a connector id")
-	assert.Empty(t, codexSlackConnector([]db.SlackLiveStatus{liveRow("codex", "needs_admin", "conn_x", now)}, home))
-	assert.Equal(t, "conn_x", codexSlackConnector([]db.SlackLiveStatus{liveRow("codex", "ok", "conn_x", now)}, home))
+	assert.Empty(t, codexSlackConnector(&config.Config{}, nil, home), "no row: no apps, no promise")
+	assert.Empty(t, codexSlackConnector(&config.Config{}, []db.SlackLiveStatus{liveRow("codex", "ok", "", now)}, home), "an ok row without a connector id")
+	assert.Empty(t, codexSlackConnector(&config.Config{}, []db.SlackLiveStatus{liveRow("codex", "needs_admin", "conn_x", now)}, home))
+	assert.Equal(t, "conn_x", codexSlackConnector(&config.Config{}, []db.SlackLiveStatus{liveRow("codex", "ok", "conn_x", now)}, home))
 }
 
 func TestBuildSystemPrompt_SlackLiveOffAfterKnownFailure(t *testing.T) {

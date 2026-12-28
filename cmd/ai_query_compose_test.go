@@ -586,7 +586,7 @@ func TestQueryCompose_DeletedWhileWaitingForTheLockIsNotFound(t *testing.T) {
 		require.NoError(t, err)
 	}
 	t.Cleanup(func() { composeWaitHook = nil })
-	turn, err := beginCompose(context.Background(), nil, dbPath, "Hi")
+	turn, err := beginCompose(context.Background(), &config.Config{}, dbPath, "Hi")
 	require.Nil(t, turn)
 	requireNotFound(t, err)
 	held, err := fsutil.ProbeLockFile(chatstore.TurnLockPath(dir, conv))
@@ -615,7 +615,7 @@ func TestQueryCompose_StopEndsTheComposing(t *testing.T) {
 		return "", "", ctx.Err()
 	}
 	composeKinds["inbox_tuning"] = slow
-	_, err = beginCompose(ctx, nil, dbPath, "Hi")
+	_, err = beginCompose(ctx, &config.Config{}, dbPath, "Hi")
 	require.ErrorIs(t, err, context.Canceled)
 	held, err := fsutil.ProbeLockFile(chatstore.TurnLockPath(dir, conv))
 	require.NoError(t, err)
@@ -653,7 +653,7 @@ func TestQueryCompose_DeletedWhileBusyIsNotFound(t *testing.T) {
 		require.NoError(t, err)
 	}
 	t.Cleanup(func() { composeWaitHook, composeLockWait = nil, saved })
-	turn, err := beginCompose(context.Background(), nil, e.dbPath, "Hi")
+	turn, err := beginCompose(context.Background(), &config.Config{}, e.dbPath, "Hi")
 	require.Nil(t, turn)
 	requireNotFound(t, err)
 	assert.False(t, signal.Ignored(syscall.SIGPIPE), "the CLI path ignores SIGPIPE, never beginCompose in this test binary")
@@ -985,7 +985,7 @@ func TestQueryCompose_StaleCheckOnADeletedChatIsNotFound(t *testing.T) {
 		require.NoError(t, err)
 	}
 	t.Cleanup(func() { composeWaitHook = nil })
-	turn, err := beginCompose(context.Background(), nil, dbPath, "Hi")
+	turn, err := beginCompose(context.Background(), &config.Config{}, dbPath, "Hi")
 	require.Nil(t, turn)
 	requireNotFound(t, err)
 }
@@ -1009,7 +1009,7 @@ func TestQueryCompose_ExpectReplyLookupFailureIsStale(t *testing.T) {
 		return chatstore.TuneNewestReply{}, false, errors.New("disk I/O error")
 	}
 	t.Cleanup(func() { newestTuneReply = saved })
-	turn, err := beginCompose(context.Background(), nil, dbPath, "Hi")
+	turn, err := beginCompose(context.Background(), &config.Config{}, dbPath, "Hi")
 	require.Nil(t, turn)
 	var refusal *composeRefusal
 	require.ErrorAs(t, err, &refusal, "%v", err)

@@ -119,7 +119,12 @@ enum TargetPrefillBuilder {
 
     // MARK: - fromInbox
 
+    /// A task goes to its chat, the next step and an agent's brief, so the
+    /// message is quoted only while its source may leave this Mac (the rule of
+    /// Hand to Agent…, `InboxCardSubject`). The sender, the channel, the AI's
+    /// reason and the link stay.
     static func fromInbox(_ item: InboxItem, db: DatabaseManager) async throws -> TargetPrefill {
+        let hidden = LocalOnlySettings.current().hiding(item.rawOrigin)
         let (senderName, channelName) = try await db.dbPool.read { dbConn -> (String, String) in
             let display = try UserQueries.fetchDisplayName(dbConn, forID: item.senderUserID)
             let chName = try ChannelQueries.fetchByID(dbConn, id: item.channelID)?.name ?? item.channelID
@@ -130,7 +135,7 @@ enum TargetPrefillBuilder {
         lines.append("From @\(senderName) in #\(channelName) (\(item.triggerType)):")
         let snippetTrimmed = item.snippet.trimmingCharacters(in: .whitespacesAndNewlines)
         if !snippetTrimmed.isEmpty {
-            lines.append("\"\(snippetTrimmed)\"")
+            lines.append(hidden.isEmpty ? "\"\(snippetTrimmed)\"" : LocalOnlySettings.notice(hidden))
         }
         let aiReason = item.aiReason.trimmingCharacters(in: .whitespacesAndNewlines)
         if !aiReason.isEmpty {
@@ -150,7 +155,7 @@ enum TargetPrefillBuilder {
         ]
 
         return TargetPrefill(
-            text: item.snippet,
+            text: hidden.isEmpty ? item.snippet : "Inbox message #\(item.id)",
             intent: lines.joined(separator: "\n"),
             sourceType: "inbox",
             sourceID: String(item.id),

@@ -150,6 +150,15 @@ func TestRoutingReloadPublishAndAckFailuresAndLatestSaved(t *testing.T) {
 	require.Equal(t, providers.RoutingRevision(r.current.Load().cfg), ack.Revision)
 }
 
+func TestRoutingReloadPublishesItsOwnLocalOnlySources(t *testing.T) {
+	r := testDaemonRouting(t)
+	saved := reloadConfig("claude")
+	saved.AI.LocalOnly = config.LocalOnlyConfig{Enabled: true, Sources: []string{config.LocalOnlySlack}, Model: "local-model"}
+	r.publish(saved)
+	saved.AI.LocalOnly.Sources[0] = config.LocalOnlyEmail
+	require.True(t, r.current.Load().cfg.AI.LocalOnly.Covers(config.LocalOnlySlack), "a published generation is immutable")
+}
+
 // A new binary path alone reaches the running daemon, for every provider that
 // runs a child: the ack must not claim a path that the calls do not use.
 func TestRoutingReloadPathOnlyChangePublishes(t *testing.T) {

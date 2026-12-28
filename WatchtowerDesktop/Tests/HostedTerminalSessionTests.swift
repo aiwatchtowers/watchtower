@@ -192,6 +192,51 @@ final class HostedTerminalSessionTests: XCTestCase {
         XCTAssertGreaterThan(request.cols, 0)
     }
 
+    /// The session's stored hooks and MCP server read the app's config file.
+    func testAConfigFileOfTheAppGoesToTheSession() {
+        let launch = TerminalLaunch(executable: "/bin/zsh", args: ["-l"], currentDirectory: "/tmp/acme")
+        let name = "WATCHTOWER_CONFIG_PATH"
+        XCTAssertTrue(launch.processEnvironment(app: [name: "/data/other.yaml"]).contains("\(name)=/data/other.yaml"))
+        XCTAssertFalse(launch.processEnvironment(app: [:]).contains { $0.hasPrefix(name) })
+    }
+
+    /// The owner's profile may export another config file, so an agent's
+    /// command sets the app's one after it, the built-in one too. The owner's
+    /// own shell is left as it is.
+    func testAnAgentsCommandSetsTheAppsConfigFile() async throws {
+        let (session, transport) = try await startedSession(
+            .make(shell: "/bin/zsh", folder: "/tmp/acme", mode: .resumeClaude(uuid: "0e5c5d2a-1b3c-4d5e-8f90-a1b2c3d4e5f6"), rowID: 7)
+        )
+        let request = try transport.sent[1].decoded(SessionHostLaunchRequest.self)
+        XCTAssertTrue(request.env.contains("WATCHTOWER_SESSION_CONFIG_PATH=\(Constants.configPath)"))
+        let command = try XCTUnwrap(request.args.last)
+        XCTAssertTrue(command.contains("WATCHTOWER_CONFIG_PATH=\"$WATCHTOWER_SESSION_CONFIG_PATH\""), command)
+        XCTAssertTrue(command.hasSuffix(" claude --resume 0e5c5d2a-1b3c-4d5e-8f90-a1b2c3d4e5f6"), command)
+        withExtendedLifetime(session) {}
+
+        let shell = TerminalLaunch.make(shell: "/bin/zsh", folder: "/tmp/acme", mode: .shell, rowID: 7)
+        XCTAssertEqual(shell.withConfigFile("/data/other.yaml"), shell)
+    }
+
+    /// With nothing kept on this Mac an agent's request is the launch as it
+    /// was, but for the config file's variable and the `/bin/sh` that moves it
+    /// (what the agent then gets: `TerminalLaunchConfigFileTests`).
+    func testAnAgentsRequestDiffersByTheConfigFileOnly() async throws {
+        XCTAssertEqual(LocalOnlySettings.current(), .off)
+        let uuid = "0e5c5d2a-1b3c-4d5e-8f90-a1b2c3d4e5f6"
+        let launch = TerminalLaunch.make(shell: "/bin/zsh", folder: "/tmp/acme", mode: .resumeClaude(uuid: uuid), rowID: 7)
+        let (session, transport) = try await startedSession(launch)
+        let request = try transport.sent[1].decoded(SessionHostLaunchRequest.self)
+        XCTAssertEqual(request.env, launch.processEnvironment() + ["WATCHTOWER_SESSION_CONFIG_PATH=\(Constants.configPath)"])
+        XCTAssertEqual(request.executable, launch.executable)
+        XCTAssertEqual(request.cwd, launch.currentDirectory)
+        XCTAssertEqual(request.args.dropLast(), launch.args.dropLast())
+        let agent = try XCTUnwrap(launch.args.last?.dropFirst("exec ".count))
+        XCTAssertEqual(request.args.last, "exec /bin/sh -c 'WATCHTOWER_CONFIG_PATH=\"$WATCHTOWER_SESSION_CONFIG_PATH\"; "
+            + "export WATCHTOWER_CONFIG_PATH; unset WATCHTOWER_SESSION_CONFIG_PATH; exec \"$@\"' sh \(agent)")
+        withExtendedLifetime(session) {}
+    }
+
     func testARelaunchUsesANewRunOnANewConnection() async throws {
         let (session, first) = try await startedSession()
         let firstRun = try XCTUnwrap(session.key?.run)
