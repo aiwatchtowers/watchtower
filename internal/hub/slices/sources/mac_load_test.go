@@ -203,6 +203,67 @@ func TestMacLoad_WithoutTheFileNowIsTheNewestMinute(t *testing.T) {
 	}
 }
 
+// A history that cannot be read is not an empty one: without the error the
+// publisher would delete the phone's last numbers.
+func TestMacLoad_AnUnreadableHistoryIsAnErrorAndIsReadAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newMacLoadEnv(t)
+		require.NoError(t, os.WriteFile(e.dir, nil, 0o600)) // a file where the folder belongs
+		m := e.open()
+		for range 2 {
+			items, err := m.Items(context.Background())
+			require.Error(t, err)
+			assert.Empty(t, items)
+		}
+		// A measurement does not wait for the history.
+		measured := e.open()
+		require.True(t, measured.RefreshNow(context.Background()))
+		assert.Contains(t, macLoadRecords(t, measured)["now"], `"cpu_percent":34.2`)
+
+		require.NoError(t, os.Remove(e.dir))
+		e.minute(time.Hour, 10)
+		assert.Contains(t, macLoadRecords(t, m)["now"], `"cpu_percent":10`)
+	})
+}
+
+// The live reading can fail while the history can be read: the file then
+// holds charts alone, and they survive a restart.
+func TestMacLoad_AChartWithoutNowSurvivesARestart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newMacLoadEnv(t)
+		m := e.open()
+		require.True(t, m.RefreshHistory(macload.PeriodDay))
+		want := macLoadRecords(t, m)
+		require.Len(t, want, 1)
+		m.Save()
+		assert.Equal(t, want, macLoadRecords(t, e.open()))
+	})
+}
+
+// Dropping what was published wakes the timer once, also when the file
+// cannot be removed and each On tries again.
+func TestMacLoad_ADropWakesTheTimerOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newMacLoadEnv(t)
+		m := e.open()
+		require.True(t, m.RefreshNow(context.Background()))
+		require.NoError(t, os.MkdirAll(filepath.Join(e.file(), "x"), 0o700)) // cannot be removed
+		e.on.Store(false)
+		require.False(t, m.On())
+		select {
+		case <-m.Wake():
+		default:
+			t.Fatal("not woken")
+		}
+		require.False(t, m.On())
+		select {
+		case <-m.Wake():
+			t.Fatal("woken again")
+		default:
+		}
+	})
+}
+
 func TestMacLoad_NothingCollectedMeansNoRecords(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := newMacLoadEnv(t)

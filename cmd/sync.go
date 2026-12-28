@@ -1506,10 +1506,11 @@ var (
 )
 
 // withChatAndHub starts the chat engine, then the Go hub with it, the
-// tower tw, the phone facts it sets (phones) and the Mac load service, runs run, then stops the hub and after it the engine (unified
-// chat spec §7). writer is the always-on hub's side-effect-free lease
-// probe (Daemon.LeaseHolder; nil: no workspace link), asked inside the
-// chat's knowledge-prefix write.
+// tower tw, the phone facts it sets (phones) and the Mac load service, runs
+// run, then stops the hub and after it the engine (unified chat spec §7).
+// writer is the always-on hub's side-effect-free lease probe
+// (Daemon.LeaseHolder; nil: no workspace link), asked inside the chat's
+// knowledge-prefix write.
 func withChatAndHub(ctx context.Context, cfg *config.Config, database *db.DB, tw *tower.Tower, phones notifyPhones, macLoad *macload.Service, writer func() bool, logger *log.Logger, run func() error) error {
 	eng, stopChat := startChatEngineFn(ctx, cfg, writer, logger)
 	defer stopChat()
@@ -1952,8 +1953,8 @@ func phoneWatchmanDeps(cfg *config.Config, database *db.DB, logger *log.Logger) 
 // and logs whether it did; the returned func stops it and waits. Its cycle
 // tick is the daemon's poll interval; tw is the daemon's tower (the phone
 // Inbox), phones the late-bound phone facts tw's notifications.get reports
-// (the hub sets them while it runs), macLoad this Mac's load, eng the daemon's chat engine (nil =
-// chat off on the phone).
+// (the hub sets them while it runs), macLoad this Mac's load, eng the
+// daemon's chat engine (nil = chat off on the phone).
 func startGoHub(ctx context.Context, cfg *config.Config, database *db.DB, tw *tower.Tower, phones notifyPhones, macLoad *macload.Service, eng *chatengine.Engine, logger *log.Logger) (stop func()) {
 	o, err := hub.Resolve(cfg, database, hostProbe())
 	if err != nil {
