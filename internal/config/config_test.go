@@ -220,6 +220,23 @@ func TestLocalOnly_LoadsEveryField(t *testing.T) {
 	}, cfg.AI.LocalOnly)
 }
 
+// Only the exact word sends; anything else waits and is no error.
+func TestLocalOnly_WhenUnavailable(t *testing.T) {
+	for value, sends := range map[string]bool{
+		"": false, "wait": false, "cloud": true, `"cloud"`: true, "Cloud": false, `" cloud"`: false,
+		"yes": false, "true": false, "1": false, "[cloud]": false, "[]": false, "{cloud: true}": false,
+	} {
+		t.Run(value, func(t *testing.T) {
+			body := "ai:\n  local_only:\n    enabled: true\n    model: local-model\n    sources: [slack]\n"
+			cfg, err := Load(writeTestConfig(t, body+"    when_unavailable: "+value+"\n"))
+			require.NoError(t, err)
+			assert.Equal(t, sends, cfg.AI.LocalOnly.SendsWhenUnavailable())
+			assert.True(t, cfg.AI.LocalOnly.Covers(LocalOnlySlack))
+		})
+	}
+	assert.False(t, LocalOnlyConfig{}.SendsWhenUnavailable(), "absent")
+}
+
 func TestLocalOnly_CoversNeedsTheSwitch(t *testing.T) {
 	c := LocalOnlyConfig{Sources: []string{LocalOnlySlack}, Model: "local-model"}
 	assert.False(t, c.Covers(LocalOnlySlack), "ticked, but the switch is off")
@@ -257,6 +274,22 @@ func TestLoad_LocalOnlyIgnoresTheEnvironment(t *testing.T) {
 			}, cfg.AI.LocalOnly)
 		})
 	}
+}
+
+func TestLoad_TheChoiceIgnoresTheEnvironment(t *testing.T) {
+	const on = "ai:\n  local_only:\n    enabled: true\n    sources: [slack]\n    model: local-model\n"
+	for name, body := range map[string]string{"absent": on, "wait": on + "    when_unavailable: wait\n"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("WATCHTOWER_AI_LOCAL_ONLY_WHEN_UNAVAILABLE", "cloud")
+			cfg, err := Load(writeTestConfig(t, body))
+			require.NoError(t, err)
+			assert.False(t, cfg.AI.LocalOnly.SendsWhenUnavailable())
+		})
+	}
+	t.Setenv("WATCHTOWER_AI_LOCAL_ONLY_WHEN_UNAVAILABLE", "wait")
+	cfg, err := Load(writeTestConfig(t, on+"    when_unavailable: cloud\n"))
+	require.NoError(t, err)
+	assert.True(t, cfg.AI.LocalOnly.SendsWhenUnavailable())
 }
 
 func TestLoad_AmbiguousLocalOnlyIsRefused(t *testing.T) {

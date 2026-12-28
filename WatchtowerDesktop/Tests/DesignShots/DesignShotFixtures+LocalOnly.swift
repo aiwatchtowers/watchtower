@@ -2,6 +2,7 @@ import AppKit
 import DesignKit
 import SwiftUI
 import WatchtowerCore
+import WatchtowerTestSupport
 @testable import WatchtowerDesktop
 
 /// Settings → System → AI → On This Mac Only: the real section over a canned
@@ -29,7 +30,8 @@ enum LocalOnlyShotFixtures {
             """
             {"state":"\(state)","text":"\(text)","skipped_week":\(skipped),"models":\(models),"enabled":\(enabled),
              "sources":\(enabled ? sources : "[]"),"model":"\(model ?? (enabled ? "local-model:30b" : ""))","server":"\(server)",
-             "on_battery":false,"allowed":\(allowed),"waiting_text":"\(waitingText)","work_error":"\(workError)","file_broken":\(fileBroken)}
+             "on_battery":false,"allowed":\(allowed),"waiting_text":"\(waitingText)","work_error":"\(workError)","file_broken":\(fileBroken),
+             "when_unavailable":"wait","cloud_allowed":\(allowed),"cloud_capable":true,"host_waits":false,"sent_week":0}
             """
         }
     }
@@ -86,7 +88,8 @@ enum LocalOnlyShotFixtures {
     private static func shot(_ name: String, _ make: @escaping @MainActor () async -> LocalOnlySettingsModel) -> DesignShot {
         DesignShot(name: "local-only-\(name)", prepare: {
             let model = await make()
-            return AnyView(LocalOnlySettingsForm(model: model).controlSize(.small).padding(Spacing.page).detailBackground())
+            return AnyView(LocalOnlySettingsForm(model: model, setup: LocalModelSetupStage().setup)
+                .controlSize(.small).padding(Spacing.page).detailBackground())
         }, size: NSSize(width: 560, height: 0))
     }
 

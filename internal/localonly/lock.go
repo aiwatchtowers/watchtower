@@ -16,8 +16,8 @@ import (
 )
 
 const (
-	// lockFile is held during a local call: one at a time on the whole Mac, for
-	// every workspace of the user.
+	// lockFile is held during a local call, and during a cloud call made in
+	// its place: one at a time on the whole Mac, for every workspace of the user.
 	lockFile = "ai-local.lock"
 	// ownerLockFile is held while an action the owner started loads the model
 	// and waits for lockFile. Background work starts nothing meanwhile.

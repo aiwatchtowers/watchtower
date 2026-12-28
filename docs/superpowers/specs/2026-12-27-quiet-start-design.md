@@ -38,6 +38,7 @@ Choices made while writing this spec (the builder's part of the design, or a rea
 | C7 | The Inbox watermark is not moved. What was stored at the deletion is remembered row by row where a time cannot tell old from new | Jira, Linear and calendar are scanned by the source's own dates, and mail and calendar sync rewrite `synced_at`. Moving the watermark would lose a ticket updated before the deletion and synced after it |
 | C8 | Channel statistics lose the open targets made from old Inbox items | The count finds the channel through the deleted item. Keeping it needs a new column on `targets` for one number; the targets themselves are not touched |
 | C9 | Tracks may miss an item deleted before their next scan | Tracks read Inbox items on their own schedule, and what they had not read by `T` is gone, so such an event may be absent from its track. The message, ticket or mail itself stays. Running a tracks scan first would put an AI call before the deletion |
+| C10 | An attempt that gave nothing does not make a module used: an empty recap or day plan, a succeeded run with nothing made, Memory's first entity pages (2.2) | The mark is for good and takes Try and Remove away. Someone whose module is off or lacks a source, and who never got anything from it, sees Try and Remove again |
 | C11 | Create from a digest stays in the digest and shows "Target created" with **Open** | The owner is reading it. Without the line nothing on that screen says the target was made |
 | C12 | Brainstorm always goes to the new target's chat, also from a digest or Add sub-target | Its first question waits for an answer there. A chat started out of sight looks as if nothing happened |
 | C13 | A brainstorm's tab is named "Brainstorm", the next one of the same target "Brainstorm 2" and so on | The owner sees which chat asks for Approve, and two brainstorms can be told apart |
@@ -228,6 +229,7 @@ Modules: Workbench, Watchman, Meetings, Catch Up, Digests, People, Memory, Stati
 Not set up = `set_up_at` is NULL **and** (its switch is off, or it needs a source, a folder or a confirmation).
 
 - The migration sets `set_up_at` for every module that already has output, with one `INSERT … SELECT` per module. It runs before the fresh start deletes briefs and cards, so clearing the Inbox cannot make a used module look new.
+- Output is a real result, not a trace of an attempt: a recap counts when it is `ready` and has at least one topic, decision, meeting or "needs you" line (a period with nothing in it also ends `ready`); a people card when it is `active` (not the `insufficient_data` placeholder). Memory counts by anything but an entity page, because pages for people and channels are made before any reading; Digests by a digest with a summary or a mail or tracker digest with topics; Tracks by any track, the owner's own included. Morning brief counts by a brief or a day plan with at least one item the plan itself proposed (not the owner's own, and not a meeting copied from the calendar), Idea finder by an idea it found (`source = 'mined'`, not one the owner saved from a chat), Track my threads by a track it started (`origin = 'auto'`, not the owner's own), and each of the three also by a card it wrote. A run that succeeded and made nothing does not count. Synced messages count for Statistics and calendar events for Meetings, opened or not: while the source is connected, neither is "not set up" anyway.
 - After that the Desktop sets it the first time readiness finds output. For Workbench that is the first folder, for Watchman the first workbench handed to it.
 - Once set it never goes back. An empty but used module shows its ordinary empty state.
 - Until readiness is known, nothing is drawn. No flash of Try on a used module.
@@ -404,6 +406,7 @@ Each row becomes at least one task check in the plan. Tests use fake clocks and 
 | P16 | A new install does not see the line | 1 | migration on an empty and on a used database |
 | P17 | The phone shows the line until setup, and an old phone still decodes | 1 | Kit decoding with and without the fields; view test |
 | P18 | A used module is never "not set up", also after the fresh start | 2 | migration plus the fresh start, for every module |
+| P18a | An attempt is not output | 2 | a building, a failed and an empty recap, an `insufficient_data` card, an owner's idea and one saved from a chat, an owner's track (for Track my threads), a day plan with no items and one with only copied meetings and the owner's own items, a memory with entity pages only, an empty digest, a succeeded run with nothing made: neither the migration nor the app sets the module up |
 | P19 | Remove and Bring Back act on Home, sidebar, Inbox line and Settings together | 2 | view model test for each surface; quit between the two writes; a module that was on comes back off, and Try turns it on |
 | P20 | Set up wins over Remove | 2 | both orders |
 | P21 | No macOS panel without an explanation | 2 | every first-workbench entry point |
@@ -432,7 +435,7 @@ Each row becomes at least one task check in the plan. Tests use fake clocks and 
 
 Four parts, as in the design. Parts 2, 3 and 4 can start at once on different computers, except what waits for the migration. Shared edges:
 
-- The migration is one task, first, for parts 1, 2 and 3 together. In part 3 the sheet and the target's page do not need it; the brainstorm mark does. No other task adds a migration.
+- The migration is one task, first, for parts 1, 2 and 3 together. In part 3 the sheet and the target's page do not need it; the brainstorm mark does. No other task adds a migration file. If a later task finds a column missing, it is added to this same file, with the snapshots, before the umbrella is merged to `main`; never after.
 - The Inbox's "Not set up" line needs parts 1 and 2.
 - The fresh start is the last task of part 1.
 - Both the "?" and part 1 touch the Inbox header. The "?" task goes first.

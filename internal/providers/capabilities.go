@@ -1,6 +1,7 @@
 package providers
 
 import (
+	"slices"
 	"strings"
 
 	"watchtower/internal/config"
@@ -37,6 +38,16 @@ func RunsChild(id string) bool {
 		}
 	}
 	return false
+}
+
+// TakesTicked reports whether data ticked in On This Mac Only may be sent to
+// provider id once the owner allowed sending: only the default fallback pair,
+// which the setting names to the owner. "" is the default provider.
+func TakesTicked(id string) bool {
+	if id == "" {
+		id = rows()[0].ID
+	}
+	return slices.Contains(config.DefaultFallbackPeers, id)
 }
 
 // ChildNames is the display names of the providers that run an MCP child

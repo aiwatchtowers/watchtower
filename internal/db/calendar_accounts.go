@@ -96,7 +96,8 @@ func (db *DB) GetCalendarAccount(id int64) (CalendarAccount, error) {
 // row can't be dropped while events still reference it); the whole cleanup
 // runs in one transaction. Deleting the events cascades meeting_prep_cache
 // (ON DELETE CASCADE) and detaches meeting_transcripts (ON DELETE SET NULL) —
-// transcripts outlive events by design.
+// transcripts outlive events by design. What the fresh start remembered of
+// the account's events (inbox_fresh_seen) goes in the same transaction.
 func (db *DB) DeleteCalendarAccount(id int64) error {
 	tx, err := db.Begin()
 	if err != nil {
@@ -119,6 +120,11 @@ func (db *DB) DeleteCalendarAccount(id int64) error {
 	}
 	if _, err := tx.Exec(`DELETE FROM calendar_calendars WHERE id = ?`, calID); err != nil {
 		return fmt.Errorf("deleting calendar account %d calendar row: %w", id, err)
+	}
+	// A CalDAV and an ICS account share calendar_accounts, so one id names
+	// one account whatever its provider.
+	if err := deleteFreshSeenTx(tx, "calendar", id); err != nil {
+		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM calendar_accounts WHERE id = ?`, id); err != nil {
 		return fmt.Errorf("deleting calendar account %d: %w", id, err)
