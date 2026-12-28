@@ -761,6 +761,9 @@ func severalWords(r PermissionAsk) bool {
 // findOption is an option of find that stands before its folders.
 var findOption = regexp.MustCompile(`^-[HLPEXdsx]+$`)
 
+// bracedAction is an action of find inside a brace left as it is written.
+var bracedAction = regexp.MustCompile(`\{(?:[^{}]*,)?-(?:exec|ok|delete)`)
+
 // deletes is text for the programs besides rm that delete: "" when
 // every folder they work in is a visible one inside.
 func (u unread) deletes(c shellCmd) string {
@@ -770,15 +773,22 @@ func (u unread) deletes(c shellCmd) string {
 		args = args[1:]
 	}
 	find, starts, named := c.w[0] == "find", true, 0
+	text := c.raw
+	if find && unquotedAny(strings.ReplaceAll(c.raw, "{}", ""), "{") { // as its braces make it
+		text += "\n" + strings.Join(c.w, " ")
+	}
 	inside := !c.xargs && !(c.cwd == cwdUnknown)
 	for i, a := range args {
+		if find && bracedAction.MatchString(a) {
+			return text // a brace with a blank in it: no shell makes it one word
+		}
 		if find && strings.HasPrefix(a, "-") && !findOption.MatchString(a) {
 			starts = false
 			if strings.HasPrefix(a, "-exec") || strings.HasPrefix(a, "-ok") {
 				if i+1 < len(args) && programName(args[i+1]) != "rm" || slices.ContainsFunc(args[min(i+2, len(args)):], func(w string) bool {
 					return !strings.HasPrefix(w, "-") && w != "{}" && w != ";" && w != "+"
 				}) {
-					return c.raw // it runs another program, or deletes more
+					return text // it runs another program, or deletes more
 				}
 			}
 		}
@@ -795,7 +805,7 @@ func (u unread) deletes(c shellCmd) string {
 	if inside && (find || named > 0) {
 		return ""
 	}
-	return c.raw
+	return text
 }
 
 // cwdOr is the folder c runs in, start without a cd.

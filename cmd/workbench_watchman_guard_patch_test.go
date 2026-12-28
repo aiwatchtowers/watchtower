@@ -295,7 +295,7 @@ func TestWatchmanGuard_CodexPatchProgramAsRm(t *testing.T) {
 		}
 	}
 	for _, command := range []string{
-		"alias rg=env; rg apply_patch p", "git -c alias.a='!apply_patch p' a", // wider than the reading of rm
+		"alias rg=env; rg apply_patch p", "git -c alias.a='!apply_patch p' a",
 		`exec -a apply_patch codex "$(cat p.diff)"`, "codex --codex-run-as-apply-patch p", "cat <<END-Q\ntext\nEND-Q\n" + shellPatchOf("*** Add File: a"),
 		"apply_pa${a}tch p", "apply_pa$1tch p", `apply\_patch p`, "ap'ply_pa'tch p", "cd 1 && " + shellPatchOf("*** Add File: a"),
 		"cd 12 && " + shellPatchOf("*** Add File: a"), "cd 0x1 && " + shellPatchOf("*** Add File: a"),
