@@ -7,7 +7,9 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -27,7 +29,7 @@ func TestMacLoadSwitch(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	loads := 0
 	var logs bytes.Buffer
-	s := macLoadSwitch{path: path, logf: log.New(&logs, "", 0).Printf, load: func(p string) (*config.Config, error) {
+	s := macLoadSwitch{path: path, now: time.Now, logf: log.New(&logs, "", 0).Printf, load: func(p string) (*config.Config, error) {
 		loads++
 		return config.Load(p)
 	}}
@@ -49,13 +51,61 @@ func TestMacLoadSwitch(t *testing.T) {
 	write("mac_load: [not, a, switch\n")
 	assert.True(t, s.enabled(), "an unreadable config keeps the last value")
 	assert.True(t, s.enabled())
-	assert.Equal(t, 2, loads, "and is not read again until it changes")
+	assert.Equal(t, 2, loads, "and is not read again at once")
 	assert.Equal(t, "mac load: the config did not load (error); the switch stays as it was\n", logs.String())
 	require.NoError(t, os.Remove(path))
 	assert.True(t, s.enabled(), "so does a missing one")
 
 	write("mac_load:\n  enabled: false\n")
 	assert.False(t, s.enabled())
+}
+
+// A failure outside the file (here too many open files) ends without a change
+// of the file.
+func TestMacLoadSwitch_AFailedLoadIsTriedAgainEachMinute(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("mac_load:\n  enabled: true\n"), 0o600))
+	now := time.Now()
+	loads := 0
+	var logs bytes.Buffer
+	var fail error
+	s := macLoadSwitch{path: path, now: func() time.Time { return now }, logf: log.New(&logs, "", 0).Printf,
+		load: func(p string) (*config.Config, error) {
+			loads++
+			if fail != nil {
+				return nil, fail
+			}
+			return config.Load(p)
+		}}
+	lines := func() int { return strings.Count(logs.String(), "\n") }
+
+	fail = syscall.EMFILE
+	for range 60 { // two minutes of a viewer's questions
+		assert.False(t, s.enabled())
+		now = now.Add(2 * time.Second)
+	}
+	assert.Equal(t, 2, loads)
+	assert.Equal(t, 1, lines(), logs.String())
+
+	fail = os.ErrPermission
+	assert.False(t, s.enabled())
+	assert.Equal(t, 2, lines(), "another class")
+	fail = syscall.EMFILE
+	now = now.Add(time.Minute)
+	assert.False(t, s.enabled())
+	assert.Equal(t, 2, lines(), "each class once: %s", logs.String())
+
+	fail = nil
+	now = now.Add(time.Minute)
+	assert.True(t, s.enabled())
+	now = now.Add(time.Hour)
+	assert.True(t, s.enabled())
+	assert.Equal(t, 5, loads, "loaded, so not again until the file changes")
+
+	fail = syscall.EMFILE
+	require.NoError(t, os.WriteFile(path, []byte("mac_load:\n  enabled: false\n"), 0o600))
+	assert.True(t, s.enabled())
+	assert.Equal(t, 3, lines(), "it worked in between, so this is news")
 }
 
 func TestStartMacLoad_StopWaitsForTheLoop(t *testing.T) {

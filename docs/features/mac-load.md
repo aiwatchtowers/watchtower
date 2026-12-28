@@ -23,7 +23,7 @@ Spec: `docs/superpowers/specs/2026-12-27-mac-load-design.md`; plan: `docs/superp
 
 `mac_load.enabled`, default false. **Settings → General → Show this Mac's load** writes it on **Save**, and only when it was changed there.
 
-- The daemon needs no restart: it looks at the config file each time it is asked and once a minute, and reads the file again only when it changed. A config that does not load leaves the switch as it was.
+- The daemon needs no restart: it looks at the config file each time it is asked and once a minute, and reads the file again only when it changed. A config that does not load leaves the switch as it was and is tried again at most once a minute.
 - Off: no reading, no tab, no tray line, no phone section, dark deck keys. The loop still wakes once a minute to look at the switch and tidies the history files once an hour, so what was collected ages out.
 - Switching off drops the previous readings, so no number spans the time off. The first minute after switching on therefore has no CPU and no disk speed.
 - The app follows the saved value, not an unsaved edit. If **This Mac** was the selected tab, Usage shows **Plans**.
