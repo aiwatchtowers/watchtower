@@ -182,7 +182,8 @@ type handledKind struct {
 // CycleReport is what one cycle did. Skipped names records not published
 // this cycle and not hashed, so a later cycle retries them (oversized,
 // unsealable, refused by the transport, an invalid id), and records whose
-// delete the transport refused (still known, so retried too). Deferred holds the
+// delete the transport refused (still known, so retried too); not the records
+// of a write refused whole as unavailable, which is a Stop. Deferred holds the
 // kinds the spacing rule kept back, with the time they may be written.
 // Failed lists the kinds whose source failed, or kept a record it could not
 // rebuild (Item.Keep). Aborted is true when an epoch
@@ -204,6 +205,9 @@ type CycleReport struct {
 	Unfinished     []Kind
 	Errors         map[Kind]error
 	Stop           error
+	// FirstRefused names the first record of the write that ended the cycle
+	// by refusing every record as unavailable; "" for any other cycle.
+	FirstRefused string
 	// Joined is the kinds a PublishNow brought into the cycle after it
 	// began (not among the kinds it was asked for).
 	Joined []Kind
@@ -213,6 +217,15 @@ type CycleReport struct {
 	// pastRetryStarted is each kind the cycle started (read its source)
 	// with the past-retry mark it held then: Run clears those marks only.
 	pastRetryStarted map[Kind]uint64
+}
+
+// firstRefused is FirstRefused for the cycle's failure line (FILES-01: a
+// record name is a kind and an id, as in warnOnce).
+func (rep CycleReport) firstRefused() string {
+	if rep.FirstRefused == "" {
+		return ""
+	}
+	return "; first refused: record " + rep.FirstRefused
 }
 
 // Publisher is the slice publisher. PublishSoon is safe from any goroutine;
@@ -871,9 +884,15 @@ func (p *Publisher) Run(ctx context.Context) error {
 			}
 			if err != nil {
 				// Keyed by the reason alone: the kinds retried vary from
-				// cycle to cycle through one outage (#1873).
+				// cycle to cycle through one outage (#1873). A write
+				// refused whole has a key of its own, so that a failed
+				// call's line does not hold back the record it names.
 				why := logreason.With(errClass(err), err)
-				p.failLog.Keyed("cycle "+why, fmt.Sprintf("hub slices: publish cycle failed (%s); kinds retried: %s", why, kindList(rep.retried())))
+				key := "cycle " + why
+				if rep.FirstRefused != "" {
+					key += " refused whole"
+				}
+				p.failLog.Keyed(key, fmt.Sprintf("hub slices: publish cycle failed (%s)%s; kinds retried: %s", why, rep.firstRefused(), kindList(rep.retried())))
 				if p.c.OnError != nil {
 					p.c.OnError(err)
 				}
@@ -959,7 +978,9 @@ func (p *Publisher) Run(ctx context.Context) error {
 // cycle; the count does not wait for a heartbeat left out this way. A
 // kind written less than the spacing ago is not read and comes back in
 // Deferred. A record that cannot be sealed or is refused is skipped (logged
-// once per payload); a source error skips its kind. A kind whose save or
+// once per payload), unless the write refused every record as unavailable:
+// that is a failure of the write, and cycle-wide (refusedWhole). A source
+// error skips its kind. A kind whose save or
 // state write fails is left unfinished and the cycle goes on with the rest
 // (#1761), unless the failure is cycle-wide (the transport or the zone
 // refused) or ctx ended: then it stops there. Every failure comes back in
@@ -1465,6 +1486,8 @@ func (p *Publisher) diffItems(k Kind, items []Item, known map[string]state.Slice
 // saveChanged saves k's changed records in one Save, then their signals,
 // and records the hashes of those saved in one transaction (refused while
 // the epoch moved since the cycle read it); wrote is true when any was saved.
+// A save that refused every record as unavailable is an error, as a failed
+// call is (refusedWhole).
 func (p *Publisher) saveChanged(ctx cycleCtx, k Kind, epoch uint32, saves []transport.SaveItem, pending []pushed, rep *CycleReport) (wrote bool, err error) {
 	// One Save per kind, not chunked here: after a rotation or a new phone
 	// a big kind goes as one Save of up to N sealed records. The transport
@@ -1480,6 +1503,9 @@ func (p *Publisher) saveChanged(ctx cycleCtx, k Kind, epoch uint32, saves []tran
 	}
 	if len(outs) != len(saves) {
 		return false, fmt.Errorf("slices: saving %s: %d outcomes for %d records", k, len(outs), len(saves))
+	}
+	if err := refusedWhole("saving "+string(k), pending[0].name, outs, rep); err != nil {
+		return false, err
 	}
 	var (
 		done     []pushed
@@ -1501,11 +1527,9 @@ func (p *Publisher) saveChanged(ctx cycleCtx, k Kind, epoch uint32, saves []tran
 	p.countSaved(k, accepted)
 	// Sent after a pause too, within its grace: an alert whose signal is left
 	// out is in the zone unrecorded, and no phone hears of it.
-	if done, err = p.saveSignals(ctx.write, done, rep); err != nil {
-		return true, err
-	}
+	done, sigErr := p.saveSignals(ctx.write, done, rep)
 	if len(done) == 0 {
-		return false, nil
+		return sigErr != nil, sigErr
 	}
 	at := p.clock()
 	// Recorded even when ctx ended after the Save (and its signals): a
@@ -1529,7 +1553,7 @@ func (p *Publisher) saveChanged(ctx cycleCtx, k Kind, epoch uint32, saves []tran
 		return nil
 	})
 	if err != nil {
-		return true, err
+		return true, errors.Join(err, sigErr)
 	}
 	rep.Saved += len(done)
 	for _, d := range done {
@@ -1541,12 +1565,30 @@ func (p *Publisher) saveChanged(ctx cycleCtx, k Kind, epoch uint32, saves []tran
 			p.c.OnSaved(k, d.id, at, false)
 		}
 	}
-	return true, nil
+	return true, sigErr
+}
+
+// refusedWhole is the failure of a write (doing, whose first record is
+// first) that refused every record as unavailable: the transport does not
+// answer, which says nothing about a record, so it is cycle-wide like a
+// failed call (#3866). It is nil for any other outcomes; the relay's own
+// failure of an op is no such refusal, as in cycleWide (#1872).
+func refusedWhole(doing, first string, outs []transport.Outcome, rep *CycleReport) error {
+	for _, o := range outs {
+		if o.Saved || !errors.Is(o.Refused, transport.ErrUnavailable) || errors.Is(o.Refused, relay.ErrRelayInternal) {
+			return nil
+		}
+	}
+	if len(outs) == 0 {
+		return nil
+	}
+	rep.FirstRefused = first
+	return fmt.Errorf("slices: %s: every record refused, record %s first (%s): %w", doing, first, errClass(outs[0].Refused), transport.ErrUnavailable)
 }
 
 // deleteGone deletes from the zone k's records its sources no longer list
 // (an alert with its signal) and forgets those deleted; deleted is true
-// when any was.
+// when any was. A delete refused whole is an error (refusedWhole).
 func (p *Publisher) deleteGone(ctx cycleCtx, k Kind, known map[string]state.SliceRecord, seen map[string]bool, rep *CycleReport) (deleted bool, err error) {
 	var gone []string
 	for name := range known {
@@ -1579,6 +1621,9 @@ func (p *Publisher) deleteGone(ctx cycleCtx, k Kind, known map[string]state.Slic
 	}
 	if len(outs) != len(dels) {
 		return false, fmt.Errorf("slices: deleting %s: %d outcomes for %d records", k, len(outs), len(dels))
+	}
+	if err := refusedWhole("deleting "+string(k), gone[0], outs, rep); err != nil {
+		return false, err
 	}
 	logSignalDeletes(outs[len(gone):])
 	var done []string
@@ -1683,6 +1728,8 @@ func logSignalDeletes(outs []transport.Outcome) {
 // the condition that it is absent: one that exists already counts as saved
 // and is never re-created. An alert whose signal was refused is dropped from
 // done, so its hash is not recorded and the next cycle tries both again.
+// Signals refused whole (refusedWhole) are an error beside the alerts still
+// to record, those that owed no signal.
 func (p *Publisher) saveSignals(ctx context.Context, done []pushed, rep *CycleReport) ([]pushed, error) {
 	var (
 		sigs  []transport.SaveItem
@@ -1709,6 +1756,7 @@ func (p *Publisher) saveSignals(ctx context.Context, done []pushed, rep *CycleRe
 	if len(outs) != len(sigs) {
 		return nil, fmt.Errorf("slices: saving alert signals: %d outcomes for %d records", len(outs), len(sigs))
 	}
+	whole := refusedWhole("saving alert signals", done[owner[0]].name, outs, rep)
 	refused := map[int]bool{}
 	for j, o := range outs {
 		if o.Saved || o.Refused == nil {
@@ -1717,6 +1765,9 @@ func (p *Publisher) saveSignals(ctx context.Context, done []pushed, rep *CycleRe
 		}
 		d := done[owner[j]]
 		refused[owner[j]] = true
+		if whole != nil {
+			continue
+		}
 		rep.Skipped = append(rep.Skipped, d.name)
 		p.warnOnce(d.name, d.hash, "signal refused by the transport ("+errClass(o.Refused)+")")
 	}
@@ -1729,7 +1780,7 @@ func (p *Publisher) saveSignals(ctx context.Context, done []pushed, rep *CycleRe
 			kept = append(kept, d)
 		}
 	}
-	return kept, nil
+	return kept, whole
 }
 
 // alertFields reads an alert's payload for its push; an unreadable one is

@@ -119,10 +119,11 @@ Target: #3866. Weight: hard. Depends on: Task 2 (same test file).
 
 Target: #3866. Weight: mechanical. Depends on: Task 3 (same file).
 
-**Files:** `internal/hub/slices/publisher.go` (`saveChanged`), `publisher_test.go`.
+**Files:** `internal/hub/slices/publisher.go` (`saveChanged`, `deleteGone`, `saveSignals`), `publisher_test.go`, `cloudkit_test.go`; `BridgeTransport.swift` (error class mapping) and `CloudKitBridgeCloudTests.swift`.
 
 - [ ] T14 (red first): the fake transport refuses every record of a save with `transport.ErrUnavailable`; the cycle stops at that kind with a cycle-wide error, later kinds are unfinished, and `Run` backs off.
-- [ ] In `saveChanged`, when `len(outs) > 0` and every outcome is `Refused` with `ErrUnavailable`, return an error wrapping `transport.ErrUnavailable` (the existing `cycleWide` path). A partly refused save keeps today's per-record path.
+- [ ] In `saveChanged`, when `len(outs) > 0` and every outcome is `Refused` with `ErrUnavailable`, return an error wrapping `transport.ErrUnavailable` (the existing `cycleWide` path). A partly refused save keeps today's per-record path. `deleteGone` and `saveSignals` follow the same rule, and the error and the cycle's log line name the first record refused.
+- [ ] The bridge answers `bad_request`, not `unavailable`, in one record's own result, for `assetFileNotFound`, `assetFileModified`, `assetNotAvailable` and a save reply that is no record of the hub's, so a record refused for good is skipped and does not stop every cycle. A whole call keeps the old mapping, `serverRejectedRequest` and `incompatibleVersion` stay `unavailable`.
 - [ ] `go test ./internal/hub/slices`, `make lint-diff`. Commit.
 
 ### Task 8: The bridge logs the CloudKit error it maps to `unavailable`

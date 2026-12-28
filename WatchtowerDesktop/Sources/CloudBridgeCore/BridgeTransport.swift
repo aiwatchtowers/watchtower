@@ -142,8 +142,19 @@ public func bridgeFailureClass(_ error: any Error) -> String {
     listedFailureClass(error) ?? "unavailable"
 }
 
+/// The class word for one record's own result in a save or a deletion. The hub stops its publish cycle at a write
+/// refused `unavailable` whole (#3866), so a code about that record's asset is `bad_request`. Only here: the same
+/// code from a whole call says nothing about a record. Not in `listedFailureClass`, so the log names the code.
+func recordFailureClass(_ error: any Error) -> String {
+    switch (error as? CKError)?.code {
+    case .assetFileNotFound, .assetFileModified, .assetNotAvailable: "bad_request"
+    default: bridgeFailureClass(error)
+    }
+}
+
 /// The class an error is listed under; nil = it has none of its own and is answered `unavailable` for want of
-/// one. The mapping and the log (`UnlistedErrors`, `bridgeFailureLabel`) both decide by this.
+/// one (`recordFailureClass` has the exception). The mapping and the log (`UnlistedErrors`, `bridgeFailureLabel`)
+/// both decide by this.
 private func listedFailureClass(_ error: any Error) -> String? {
     if let failure = error as? BridgeCloudFailure { return failure.failureClass }
     guard let ck = error as? CKError else { return nil }
@@ -177,7 +188,7 @@ struct UnlistedErrors {
     func log() {
         guard !counts.isEmpty else { return }
         let summary = counts.sorted { $0.key < $1.key }.map { "\($0.key) x\($0.value)" }.joined(separator: ", ")
-        bridgeLogger.error("errors mapped to unavailable:\(summary, privacy: .public)")
+        bridgeLogger.error("errors with no listed class:\(summary, privacy: .public)")
     }
 }
 
@@ -542,12 +553,13 @@ public struct CloudKitBridgeCloud: BridgeCloud {
                         for (i, pending) in part {
                             switch saved[pending.record.recordID] {
                             case .saved(let server)?:
-                                results[i] = item(server, kind: kind).map { .done($0) } ?? .refused("unavailable")
+                                // CloudKit answered: a reply that is no record of the hub's refuses this one alone.
+                                results[i] = item(server, kind: kind).map { .done($0) } ?? .refused("bad_request")
                             case .changed(let server)?:
                                 results[i] = .conflict(server.flatMap { item($0, kind: kind) })
                             case .failed(let error)?:
                                 unlisted.add(error)
-                                results[i] = .refused(bridgeFailureClass(error))
+                                results[i] = .refused(recordFailureClass(error))
                             case nil:
                                 results[i] = .refused("unavailable")
                             }
@@ -614,7 +626,7 @@ public struct CloudKitBridgeCloud: BridgeCloud {
                             results[i] = .done(nil)
                         case .failure(let error)?:
                             unlisted.add(error)
-                            results[i] = .refused(bridgeFailureClass(error))
+                            results[i] = .refused(recordFailureClass(error))
                         case .success?, nil:
                             results[i] = .done(nil)
                         }
