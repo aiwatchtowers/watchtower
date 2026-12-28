@@ -216,9 +216,15 @@ has one cause fewer.
   `transport_switch_rejected` with reason `unavailable` (an existing wire
   reason the phone already shows). A switch for an expired entitlement is
   still carried out: the hub has no other transport to offer.
-- A save in which every record is refused with `unavailable` is a cycle-wide
-  failure: the cycle stops and backs off instead of trying every kind.
-- The bridge logs the CloudKit error code it maps to `unavailable`.
+- A save, a delete or a save of alert signals in which every record is refused
+  with `unavailable` is a cycle-wide failure: the cycle stops and backs off
+  instead of trying every kind. Its log line names the first record refused.
+- So the bridge answers `unavailable` only when CloudKit does not answer. A
+  CloudKit code that refuses the record itself (`serverRejectedRequest`, the
+  asset codes, `incompatibleVersion`) and a save reply that is no record of the
+  hub's are `bad_request`: that record is skipped and the later kinds go.
+- The bridge logs the CloudKit error code it maps to `unavailable`, and the
+  codes of the records it refuses with `bad_request` this way.
 
 Failure cases: daemon restart → the count starts at zero, so the first request
 is accepted as today (T12 covers the refusal, T13 the restart); CloudKit

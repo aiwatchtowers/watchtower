@@ -198,11 +198,40 @@ final class CloudKitBridgeCloudTests: XCTestCase {
         XCTAssertEqual(bridgeFailureClass(CKError(.networkFailure)), "unavailable")
     }
 
-    /// Codes the mapping does not list (the ones the log names) keep the `unavailable` class.
+    /// The codes that say CloudKit does not answer (and the ones the mapping does not list) keep the
+    /// `unavailable` class.
     func testUnlistedCKErrorCodesStayUnavailable() {
-        for code in [CKError.Code.internalError, .serverRejectedRequest, .partialFailure] {
+        for code in [
+            CKError.Code.internalError, .partialFailure, .networkUnavailable, .networkFailure, .serviceUnavailable,
+            .serverResponseLost, .accountTemporarilyUnavailable, .operationCancelled
+        ] {
             XCTAssertEqual(bridgeFailureClass(CKError(code)), "unavailable", "\(code.rawValue)")
         }
+    }
+
+    /// #3866: a code that refuses the record is never `unavailable` (the hub stops its publish cycle at a save
+    /// refused so), and the log still names it.
+    func testCodesThatRefuseARecordAreBadRequest() {
+        for code in [
+            CKError.Code.serverRejectedRequest, .assetFileNotFound, .assetFileModified, .assetNotAvailable,
+            .incompatibleVersion
+        ] {
+            XCTAssertEqual(bridgeFailureClass(CKError(code)), "bad_request", "\(code.rawValue)")
+            XCTAssertEqual(UnlistedErrors.key(CKError(code)), "\(CKError.errorDomain)/\(code.rawValue)")
+        }
+    }
+
+    /// The save's answers about one record: a refusal of it, a reply that is no record of the hub's, no answer.
+    func testARecordRefusedAloneIsBadRequestAndAMissingAnswerIsUnavailable() async throws {
+        let stray = CKRecord(recordType: "Other", recordID: CKRecord.ID(recordName: "stray", zoneID: zoneID(data)))
+        db.saveAnswers = [
+            "refused": .failed(CKError(.serverRejectedRequest)),
+            "stray": .saved(DatabaseRecord(record: stray, changeTag: "t-1")),
+            "silent": DatabaseSaveResult?.none
+        ]
+        let results = try await cloud.save(zone: data, ["refused", "stray", "silent", "good"].map { CloudWrite(name: $0, envelope: env) })
+        XCTAssertEqual(Array(results.prefix(3)), [.refused("bad_request"), .refused("bad_request"), .refused("unavailable")])
+        guard case .done = results[3] else { return XCTFail("\(results)") }
     }
 
     func testUnlistedErrorsAreCountedByDomainAndCode() {
@@ -284,6 +313,7 @@ final class FakeDatabase: BridgeDatabase, @unchecked Sendable {
     private var _saveFailureAfter = 0
     private var _passedSaves = 0
     private var _saveSizes: [Int] = []
+    private var _saveAnswers: [String: DatabaseSaveResult?] = [:]
     private var _deleteSizes: [Int] = []
 
     var policies: [CKModifyRecordsOperation.RecordSavePolicy] { lock.withLock { _policies } }
@@ -318,6 +348,11 @@ final class FakeDatabase: BridgeDatabase, @unchecked Sendable {
     var saveFailureAfter: Int {
         get { lock.withLock { _saveFailureAfter } }
         set { lock.withLock { _saveFailureAfter = newValue } }
+    }
+    /// Answers a save gives for these names instead of storing them; nil leaves the name out of the answer.
+    var saveAnswers: [String: DatabaseSaveResult?] {
+        get { lock.withLock { _saveAnswers } }
+        set { lock.withLock { _saveAnswers = newValue } }
     }
     /// Records per save / delete request, in call order (refused requests included).
     var saveSizes: [Int] { lock.withLock { _saveSizes } }
@@ -376,6 +411,10 @@ final class FakeDatabase: BridgeDatabase, @unchecked Sendable {
             var out: [CKRecord.ID: DatabaseSaveResult] = [:]
             for save in saves {
                 let id = save.record.recordID
+                if let answer = _saveAnswers[id.recordName] {
+                    out[id] = answer
+                    continue
+                }
                 let current = store[id]
                 if policy == .ifServerRecordUnchanged, save.baseTag != current?.changeTag {
                     out[id] = .changed(current)
