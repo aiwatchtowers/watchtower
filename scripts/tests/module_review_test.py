@@ -491,6 +491,20 @@ class ModuleReviewTest(unittest.TestCase):
         self.assertIn("role ui: 2 results, 12 lines", out)
         self.assertIn("no business parts in the map: no seam units", out)
 
+    def test_ui_as_code(self):
+        """Screen code that only a module unit holds: nobody looks at it as a screen."""
+        app, view = "WatchtowerDesktop/Sources/App/", "import Foundation\nimport SwiftUI\n"
+        self.setup_repo(
+            table("Mac app: targets", ("App", "C1"))
+            + table("Mac app: screens", ("Home", "C1"), ("Bare", "C4")),
+            {app + "Main.swift": view, app + "Plain.swift": "// import SwiftUI\nimport SwiftUIX\n",
+             app + "Late.swift": "@preconcurrency import SwiftUI\n",
+             VIEWS + "Home/h.swift": view, VIEWS + "Bare/b.swift": view,
+             VIEWS + "Loose.swift": view, "WatchtowerDesktop/Tests/T.swift": view})
+        self.assertEqual(self.plan("c1")["ui_as_code"], [app + "Late.swift", app + "Main.swift"])
+        self.assertEqual(self.replan("c2")["ui_as_code"], [VIEWS + "Loose.swift"])
+        self.assertEqual(self.replan("c3")["ui_as_code"], [])
+
     def test_parts_unreadable(self):
         text = business(("Daily work", "Mac", "`a`", "Views/Home"))
         for broken in (text.replace("### Daily work", "### Daily job"),

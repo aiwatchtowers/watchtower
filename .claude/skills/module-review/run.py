@@ -424,6 +424,14 @@ def add_ui_units(units, modules, repo, limit):
                              tests_of(m, files), lines, ["ui"])
 
 
+def ui_as_code(units, repo):
+    """The SwiftUI files that a module unit holds and no ui unit does."""
+    screens = {f for u in units if u["roles"] == ["ui"] for f in u["files"]}
+    rest = {f for u in units for f in u["files"] if f.endswith(".swift")} - screens
+    return sorted(f for f in rest if re.search(
+        r"^(@\w+ )*import SwiftUI\b", read_text(os.path.join(repo, f)), re.M))
+
+
 def parts_of_wave(parts, modules, wave, full):
     """The parts whose seams this wave checks. A part has modules of several levels;
     c1, c2 and c3 take it once, with its most dangerous one."""
@@ -608,6 +616,7 @@ def cmd_plan(args):
         "unread": count_importers(unread, repo, tracked),
         "empty": [{"path": m["path"], "level": m["level"]} for m in empty],
         "go_packages": go_packages(picked), "not_taken": rest,
+        "ui_as_code": ui_as_code(units, repo),
     })
     print("%d units, %d lines, %d modules not read (C4)"
           % (len(units), sum(u["lines"] for u in units if u["roles"] != ["ui"]), len(unread)))

@@ -36,7 +36,7 @@ State your model. If it is not Fable, stop and ask the owner to switch with `/mo
 2. `umask 077; mkdir -p <state>/worktrees <run>`, then `cp <skill>/briefs.md <run>/`.
 3. Write `<run>/run.json`: `{"commit", "wave", "modules": [], "architecture": false, "worktree", "started"}`. `wave` is `pilot`, `c1`, `c2`, `c3` or `modules`.
 4. `git worktree add --detach <worktree> <commit>`
-5. `run.py plan --run <run> --map <state>/modules.md --repo <worktree> --wave <wave>`. For named modules: `--wave modules --module <name> …`, and `--architecture` if the owner asked for it. Keep its output for step 4.
+5. `run.py plan --run <run> --map <state>/modules.md --repo <worktree> --wave <wave>`. For named modules: `--wave modules --module <name> …`, and `--architecture` if the owner asked for it.
 6. Write `<run>/known-security.md` (below).
 
 **Resume.** Take the newest folder in `<state>/runs` with a `run.json` and no `report.md`. Take the claim before anything else. Then do only what is missing:
@@ -60,10 +60,10 @@ Then go on with every step below. Each one skips what is done.
 
 ## 4. Size and start
 
-Show the owner: units, agents, estimated tokens.
+Show the owner: units, agents, estimated tokens. Count from `units.json`; on `resume`, only what `status` still lists.
 
-- Agents: the results of every `role` line that `plan` printed (seam, UI and architecture included), plus one refuter for each unit at most.
-- Tokens: 12 for each line on the `role` lines, 70,000 for each seam or architecture agent, 30,000 for each refuter. When an earlier run has a `cost.tsv`, use its mean for each role, and say so.
+- Agents: one for each entry in `roles` of each unit (seam, UI and architecture included), plus one refuter for each unit at most.
+- Tokens: 12 × `lines` of the unit for each of its roles, 70,000 for each seam or architecture agent, 30,000 for each refuter. When an earlier run has a `cost.tsv`, use its mean for each role, and say so.
 
 The pilot and named modules start at once. For `c1`, `c2` and `c3` ask with `ask_owner` (kind `question`) first, and start only after a yes. On a no, stop and leave the run folder: a later `resume` takes it up as an unfinished run and asks again. On `resume` ask only when `raw/` has no results. Outside a workbench, ask in the session.
 
@@ -82,13 +82,13 @@ Only for `ui` units. In the background, in `<worktree>`, one app after the other
 - a module path in `WatchtowerDesktop` or `WatchtowerChat`: `make desktop-shots DESKTOP_SHOTS=<run>/shots/mac > <run>/shots-mac.log 2>&1; echo "exit $?" > <run>/shots-mac.done`
 - a module path in `WatchtowerMobile` or `WatchtowerChat`: `make mobile-shots SHOTS_DIR=<run>/shots/iphone > <run>/shots-iphone.log 2>&1; echo "exit $?" > <run>/shots-iphone.done`
 
-If the exit is not 0, write in `notes.md`: "<app>: screens without a picture are not seen", with the reason from the log. Go on.
+If a `.done` file, new or old, has an exit other than 0 and `notes.md` has no line for that app, write in `notes.md`: "<app>: screens without a picture are not seen", with the reason from the log. Go on.
 
 ## 7. Review
 
 `run.py status --run <run>` prints `todo <unit> <role>` for each result that is missing or not valid. It needs a worktree with no changed tracked files. If it names changes (a build can make them), write them in `notes.md`, run `git -C <worktree> restore --staged --worktree .` and go on.
 
-Start a `module-reviewer` for each `todo` of a reviewer role, at most 6 agents at a time in the whole run. If its result file already exists, it is broken or cut off: delete it first. Order: module units, then `ui`, then step 8. Model:
+Start a `module-reviewer` for each `todo` of a reviewer role, at most 6 agents at a time in the whole run. If its result file already exists, it is broken or cut off: delete it first. Order: module units, then `ui`, then step 8. A `ui` agent starts only when the `.done` files of the apps it needs exist (step 6); the notification of the background task tells you, do not poll. Model:
 
 | Role | `model` |
 |---|---|
@@ -143,14 +143,12 @@ Write `<run>/report.tmp.md`, in the owner's language, with seven sections:
 3. **Modules**: a table with level, coverage number, coverage gaps (`tests_seen` with an empty `test`, not from `ui`), number of findings.
 4. **Seams and architecture.**
 5. **Unproven**, with what would settle each one. The findings of a unit whose `verdicts` failed go here, marked "no second check".
-6. **Not reviewed**, with reasons: failed roles (from `status`); every `not_reviewed` line; screens not seen; UI code that no `ui` unit holds (below); coverage not measured; from `units.json` `missing`, `unmapped` ("not in the map", reviewed as C2), `empty` ("no code of its own"), `not_taken` (counts of files that no unit holds) and `unread` (C4); all of `notes.md`.
+6. **Not reviewed**, with reasons: failed roles (from `status`); every `not_reviewed` line; screens not seen; `ui_as_code` from `units.json` ("read as code only, no screen review", by folder); coverage not measured; from `units.json` `missing`, `unmapped` ("not in the map", reviewed as C2), `empty` ("no code of its own"), `not_taken` (counts of files that no unit holds) and `unread` (C4); all of `notes.md`.
 7. **Cost**: agents and tokens for each level and role from `cost.tsv`, and the estimate for the next wave.
 
 Give only the count of rejected findings.
 
 `unread` gives the importers of each C4 module. `0` is "no importer found", `null` is "use not checked". Commands and test helpers have no importer by nature: write "possibly dead" only after you searched the worktree for the name and found no use.
-
-UI code that no `ui` unit holds is read as code, but nobody judged it as a screen. Name its folders: `git -C <worktree> grep -lE '^import (SwiftUI|AppKit|UIKit)' -- 'Watchtower*.swift'`, without `Tests`, `WatchtowerDesktop/Sources/Views`, `WatchtowerMobile/Sources/Features` and `WatchtowerChat/Sources/ChatUI`.
 
 Then `git worktree remove <worktree>`, without force. If git refuses, name the worktree in the report and leave it. Last, `mv <run>/report.tmp.md <run>/report.md`: this marks the run as finished.
 

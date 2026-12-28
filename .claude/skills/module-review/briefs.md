@@ -65,13 +65,13 @@ Vulnerabilities and failures of one unit. Read all of `files`, in whole.
 
 Read first: the `protected` documents of the modules, their contracts in `docs/inventory/` (`docs/inventory/README.md` maps modules to files), and `docs/security/surfaces.md`.
 
-**1. Vulnerabilities.** Only where a module has secrets, raw data or people (S, M, P, D, C) or an effect outside its own tables (E, A, N, R, F, X). O, T and W alone do not count. When a module has no codes, decide from its code. For each code read the file in `.claude/skills/security-audit/engine/` first:
+**1. Vulnerabilities.** Only where a module has secrets, raw data or people (S, M, P, D, C) or an effect outside its own tables (E, A, N, R, F, X). O, T and W alone do not count; once another code lets the module in, their rows count too. When a module has no codes, decide from its code. For each code read the file in `.claude/skills/security-audit/engine/` first:
 
 | Code or place | Engine file |
 |---|---|
 | any | `ATTACK-CLASSES.md`, `VALIDATION-AND-REPORTING.md` |
 | S | `WEB-PROTOCOL-AND-AUTH.md`, `DATA-ISOLATION-AND-LIFECYCLE.md` |
-| M, P, D, X | `DATA-ISOLATION-AND-LIFECYCLE.md` |
+| M, P, D, O, W, X | `DATA-ISOLATION-AND-LIFECYCLE.md` |
 | A, or text that reaches a model | `AI-AND-LLM.md` |
 | N | `PROTOCOLS-RPC-AND-MESSAGING.md`, `WEB-PROTOCOL-AND-AUTH.md`, `RESOURCE-EXHAUSTION-AND-AVAILABILITY.md` |
 | E | `AI-AND-LLM.md` (who can cause the action), `WEB-PROTOCOL-AND-AUTH.md` |
