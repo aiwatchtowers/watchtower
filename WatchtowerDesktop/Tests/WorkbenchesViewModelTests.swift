@@ -880,6 +880,34 @@ final class WorkbenchesViewModelTests: XCTestCase {
         }
     }
 
+    /// While `create` runs its workbench may already be listed, with no id
+    /// known here: no install starts on any workbench until the create says it.
+    func testNoInstallStartsWhileTheCreateRuns() async throws {
+        let id = try await pool.write { try TestDatabase.insertWorkbench($0) }
+        for created in [true, false] {
+            let refused = Result<Data, Error>.failure(CLIRunnerError.nonZeroExit(code: 1, stderr: "stopped"))
+            let runner = HeldStepRunner(prefix: ["workbench", "create"], results: [
+                .success(statusJSON(codex: codexBare))
+            ] + (created ? createResults(id) : [refused]))
+            defer { runner.release() }
+            let vm = makeVM(runner)
+            await vm.reload()
+            await vm.refreshInstallStatus(projectID: id)
+            let create = Task { await vm.createWorkbench(folder: URL(fileURLWithPath: "/tmp/acme")) }
+            await runner.held.wait()
+            XCTAssertTrue(vm.refusesInstall(projectID: id), "the buttons are off")
+            XCTAssertFalse(vm.isInstalling(projectID: id), "nothing runs in that folder yet")
+            let before = runner.invocations.count
+            await vm.resync(projectID: id)
+            await vm.repairInstall(projectID: id)
+            await vm.setUpCodex(projectID: id)
+            XCTAssertEqual(runner.invocations.count, before, "no install while the create runs")
+            runner.release()
+            await create.value
+            XCTAssertFalse(vm.refusesInstall(projectID: id), "created: \(created)")
+        }
+    }
+
     /// The lock goes with every way out of Setup: a failed install, and a
     /// workbench that is no longer there when the steps end.
     func testSetupReleasesTheInstallLockOnEveryExit() async throws {
@@ -1386,17 +1414,21 @@ final class ScriptedCLIRunner: CLIRunnerProtocol, @unchecked Sendable {
     }
 }
 
-/// A scripted runner that holds the first `integrate <agent>` until
-/// `release()`; a second one passes, so a test of the lock fails, not hangs.
+/// A scripted runner that holds the first `integrate <agent>` (or another
+/// call by its prefix) until `release()`; a second one passes, so a test of the lock fails, not hangs.
 private final class HeldStepRunner: CLIRunnerProtocol, @unchecked Sendable {
     /// Released once the held step was asked for.
     let held = AsyncGate()
     private let finish = AsyncGate()
-    private let agent: String
+    private let prefix: [String]
     private let scripted: ScriptedCLIRunner
 
-    init(holding agent: String, results: [Result<Data, Error>]) {
-        self.agent = agent
+    convenience init(holding agent: String, results: [Result<Data, Error>]) {
+        self.init(prefix: ["integrate", agent], results: results)
+    }
+
+    init(prefix: [String], results: [Result<Data, Error>]) {
+        self.prefix = prefix
         scripted = ScriptedCLIRunner(results: results)
     }
 
@@ -1405,11 +1437,12 @@ private final class HeldStepRunner: CLIRunnerProtocol, @unchecked Sendable {
     func release() { finish.release() }
 
     func run(args: [String]) async throws -> Data {
-        let result = try await scripted.run(args: args)
-        if args.starts(with: ["integrate", agent]), invocations.filter({ $0.starts(with: ["integrate", agent]) }).count == 1 {
+        let result: Result<Data, Error>
+        do { result = .success(try await scripted.run(args: args)) } catch { result = .failure(error) }
+        if args.starts(with: prefix), invocations.filter({ $0.starts(with: prefix) }).count == 1 {
             held.release()
             await finish.wait()
         }
-        return result
+        return try result.get()
     }
 }

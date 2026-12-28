@@ -58,6 +58,9 @@ final class WorkbenchesViewModel {
         }
     }
     private(set) var isCreating = false
+    /// `workbench create` runs: the CLI may have stored a workbench whose id
+    /// is not known here yet (`refusesInstall`).
+    private var isCreatingRow = false
     private(set) var repairing: Set<Int64> = []
     private(set) var resyncing: Set<Int64> = []
     /// The last Re-run setup result per project, until the owner dismisses it.
@@ -1461,7 +1464,8 @@ final class WorkbenchesViewModel {
     /// A folder bound since the list was read (another window, the CLI)
     /// opens its workbench instead of the refusal.
     /// From the first install to the end it holds the folder's install lock
-    /// (`isInstalling`). The owner may open another workbench meanwhile: the
+    /// (`isInstalling`), and before that no install starts at all
+    /// (`refusesInstall`). The owner may open another workbench meanwhile: the
     /// notice and the setup session stay with the created one.
     func createWorkbench(folder: URL) async {
         guard !isCreating else { return }
@@ -1474,9 +1478,11 @@ final class WorkbenchesViewModel {
         defer { isCreating = false }
 
         let created: WorkbenchCreated
+        isCreatingRow = true
         do {
             created = try await cli.create(folder: folder.path, name: nil)
         } catch {
+            isCreatingRow = false
             if Self.isFolderTaken(error), await reload(), let bound = workbenchID(boundTo: folder) {
                 await switchTo(workbenchID: bound)
                 return
@@ -1484,7 +1490,8 @@ final class WorkbenchesViewModel {
             errorMessage = "Could not create the workbench: \(error.localizedDescription)"
             return
         }
-        repairing.insert(created.id)
+        repairing.insert(created.id) // no await since the create: nothing gets in between
+        isCreatingRow = false
         defer { repairing.remove(created.id) }
         var installed = true
         do {
@@ -1630,7 +1637,7 @@ final class WorkbenchesViewModel {
     /// part that no longer needs setup or repair runs nothing either. A
     /// no-op does not refresh the status.
     func setUpCodex(projectID: Int64) async {
-        guard !isInstalling(projectID: projectID),
+        guard !refusesInstall(projectID: projectID),
               let status = installStatus[projectID],
               status.codexNeedsSetup || status.codexNeedsRepair else { return }
         repairing.insert(projectID)
@@ -1713,7 +1720,7 @@ final class WorkbenchesViewModel {
             await resync(projectID: projectID)
             return
         }
-        guard let cli, !isInstalling(projectID: projectID) else { return }
+        guard let cli, !refusesInstall(projectID: projectID) else { return }
         repairing.insert(projectID)
         defer { repairing.remove(projectID) }
         installNotes[projectID] = nil
@@ -1773,7 +1780,7 @@ final class WorkbenchesViewModel {
     /// the page reloads what it may have changed. Additive only — it never
     /// creates targets; the result's suggestions say what to ask the agent.
     func resync(projectID: Int64) async {
-        guard !isInstalling(projectID: projectID) else { return }
+        guard !refusesInstall(projectID: projectID) else { return }
         guard let cli else {
             // The button is always shown, so say why nothing happened.
             resyncErrors[projectID] = "The watchtower CLI was not found."
@@ -1800,6 +1807,13 @@ final class WorkbenchesViewModel {
     /// remove/add, the settings merge); never two at once for one project.
     func isInstalling(projectID: Int64) -> Bool {
         repairing.contains(projectID) || resyncing.contains(projectID)
+    }
+
+    /// Whether an install of this project would start nothing now: one runs,
+    /// or `workbench create` does. The list may show the new workbench before
+    /// its id is known here, so it cannot be told from the others yet.
+    func refusesInstall(projectID: Int64) -> Bool {
+        isCreatingRow || isInstalling(projectID: projectID)
     }
 
     /// The header menu's "Archive Closed Targets After" (board #301). The
