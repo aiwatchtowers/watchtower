@@ -3,7 +3,7 @@
 const D = require('./draw.js'), { Follow } = require('./follow.js'), { Others, identity } = require('./others.js'), { noAllow } = require('./request.js'), { Launcher, openRun } = require('./launch.js');
 const LOOK = 'Look at this review on your Mac.';
 const REASON = { questions: 'It has questions to answer.', open: 'The review has open points.' }; // any other: LOOK
-const PRESSURE = new Map([['warning', D.TONE.orange.c], ['critical', D.TONE.red.c]]); // any other: green
+const PRESSURE = new Map([['normal', D.TONE.green.c], ['warning', D.TONE.orange.c], ['critical', D.TONE.red.c]]), UNKNOWN = '#9aa1ae'; // any other pressure: a neutral ring
 const DOCUMENT = { spec: 'Spec', design: 'Design', plan: 'Plan' };
 // The Answerer's name for what an item asks: an ask's number, or 'r' and a request's. An agent without a request has none.
 const stateID = (w) => (w.request ? 'r' + w.request : w.ask);
@@ -191,7 +191,7 @@ class Screen {
     put(24, D.logo(), { go: {}, launch: true });
     if (this.load !== 'off') {
       const { cpu = null, ram = null, ssd = null, pressure } = this.load ?? {}, go = { type: 'mac_load' };
-      put(27, D.plan('CPU', cpu), { go }); put(28, D.plan('RAM', ram, PRESSURE.get(pressure) ?? D.TONE.green.c), { go }); put(29, D.plan('SSD', ssd), { go });
+      put(27, D.plan('CPU', cpu), { go }); put(28, D.plan('RAM', ram, PRESSURE.get(pressure) ?? UNKNOWN), { go }); put(29, D.plan('SSD', ssd), { go });
     }
     put(30, D.plan('Claude', this.level.claude), { go: { type: 'plan_usage' } }); put(31, D.plan('Codex', this.level.codex), { go: { type: 'plan_usage' } });
   }

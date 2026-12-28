@@ -5,9 +5,9 @@ const test = require('node:test'), assert = require('node:assert/strict'), fs = 
 const { BIN, FIXTURE, fakeSpawn, settle, ask, review, request, snapshot, auto } = require('./support.js');
 
 const bare = (image) => image.replace('data:image/svg+xml;charset=utf8,', '');
-async function start(first) {
+async function start(first, load = 'off') {
   const { spawn, children } = fakeSpawn(), clock = { ms: 1700000000000 };
-  const p = { children, clock, sent: [], shown: [], posted: [], watches: [], requests: [], timers: [], exits: [], limitReads: 0, helper: null, data: first, postError: null, showError: null, launchError: null, launched: 0, replies: [], load: 'off', loadReads: 0, limits: { claude: 22, codex: 11 }, lock: false, lockReads: 0 };
+  const p = { children, clock, sent: [], shown: [], posted: [], watches: [], requests: [], timers: [], exits: [], limitReads: 0, helper: null, data: first, postError: null, showError: null, launchError: null, launched: 0, replies: [], load, loadReads: 0, limits: { claude: 22, codex: 11 }, lock: false, lockReads: 0 };
   const { KeyReader } = require(path.join(BIN, 'key.js')), { Answerer } = require(path.join(BIN, 'answer.js')), { Screen } = require(path.join(BIN, 'screen.js')), { Sleeper } = require(path.join(BIN, 'sleep.js'));
   const fakes = {
     './screen.js': { Screen: class extends Screen { constructor(a) { super(a, { now: () => clock.ms }); p.screen = this; } } },
@@ -1165,8 +1165,7 @@ test('an error of the code itself is logged by its name only', async () => {
 
 const LOAD = { cpu: 34, ram: 64, ssd: 78, pressure: 'normal' };
 test('the load is read every 2 s while its keys are drawn, and a press opens it on the Mac', async () => {
-  const p = await start(snapshot());
-  p.load = LOAD;
+  const p = await start(snapshot(), LOAD);
   await p.pass(20000);
   assert.ok(p.loadReads >= 9 && p.loadReads <= 11, String(p.loadReads));
   assert.match(p.image(27), />34%</); assert.match(p.image(28), />64%</); assert.match(p.image(29), />78%</);
@@ -1182,6 +1181,26 @@ test('the load is read every 2 s while its keys are drawn, and a press opens it 
   assert.equal(p.shown.length, 3);
 });
 
+test('until the load is on it is read every 30 s, at once when its keys appear; a daemon that stops later is asked every 2 s', async () => {
+  for (const load of ['off', null]) {
+    const p = await start(snapshot(), load), reads = async (ms) => { const n = p.loadReads; await p.pass(ms); return p.loadReads - n; };
+    assert.equal(p.loadReads, 1, 'at once');
+    assert.equal(await reads(28000), 0, String(load));
+    assert.equal(await reads(5000), 1, String(load));
+    for (const k of [27, 28, 29]) await p.keyEvent('willDisappear', k);
+    await p.pass(500);
+    p.appear(27);
+    assert.equal(await reads(500), 1, 'its key is back');
+    p.load = LOAD;
+    await p.pass(33000);
+    assert.match(p.image(27), />34%</);
+    for (const answer of [LOAD, null]) { p.load = answer; const n = await reads(20000); assert.ok(n >= 9 && n <= 11, `on, then ${answer}: ${n}`); }
+    p.load = 'off';
+    await p.pass(4000);
+    assert.equal(await reads(26000), 0, 'off again');
+  }
+});
+
 test('no answer: dashes only after the load was on, else the keys stay dark', async () => {
   const p = await start(snapshot()), NONE = { cpu: null, ram: null, ssd: null, pressure: undefined };
   const dark = /^(?!.*<text)/, dashes = />–</;
@@ -1190,27 +1209,27 @@ test('no answer: dashes only after the load was on, else the keys stay dark', as
     [null, dark, 'no answer again'], [LOAD, />34%</, 'numbers'], [null, dashes, 'numbers, then no answer'], ['off', dark, 'and off'], [null, dark, 'the last answer counts']
   ]) {
     p.load = load;
-    await p.pass(2500);
+    await p.pass(33000); // while the keys are dark, a read comes every 30 s
     assert.match(p.image(27), want, why);
   }
 });
 
 test('a load that does not come holds nothing up: the poll keeps its times, and there is one read', async () => {
-  const p = await start(snapshot()), slow = held(), usual = await start(snapshot());
+  const p = await start(snapshot(), LOAD), slow = held(), usual = await start(snapshot(), LOAD);
   await p.pass(2500); await usual.pass(2500);
   p.load = () => slow.promise;
   const reads = p.loadReads;
   await p.pass(20000); await usual.pass(20000);
   assert.equal(p.watches.length, usual.watches.length);
   assert.equal(p.loadReads, reads + 1);
-  slow.ok(LOAD); await settle(); p.frame();
-  assert.match(p.image(27), />34%</);
+  slow.ok({ ...LOAD, cpu: 35 }); await settle(); p.frame();
+  assert.match(p.image(27), />35%</);
 });
 
 test('no read of the load while locked, asleep, on an open ask, or without its keys on the deck', async () => {
   const quiet = async (p, why) => { const n = p.loadReads; await p.pass(10000); assert.equal(p.loadReads, n, why); };
   const again = async (p, why) => { const n = p.loadReads; await p.pass(500); assert.equal(p.loadReads, n + 1, why + ': at once'); };
-  const p = await start(snapshot());
+  const p = await start(snapshot(), LOAD);
   await p.pass(1000);
   p.data = LOCKED; await p.poll();
   await quiet(p, 'locked');
@@ -1233,14 +1252,13 @@ test('no read of the load while locked, asleep, on an open ask, or without its k
 
 test('nobody knows the lock: the load is not read, and its keys show dashes, or stay dark when it is off', async () => {
   for (const [load, want] of [[LOAD, />–</], ['off', /^(?!.*<text)/]]) {
-    const p = await start(snapshot());
-    p.load = load;
+    const p = await start(snapshot(), load);
     await p.pass(2500);
     p.data = new Error('ioreg');
     await p.poll();
     p.frame();
     const reads = p.loadReads;
-    await p.pass(5000);
+    await p.pass(33000);
     assert.equal(p.loadReads, reads);
     assert.match(p.image(27), want);
     assert.match(p.image(11), />No</);
@@ -1248,9 +1266,8 @@ test('nobody knows the lock: the load is not read, and its keys show dashes, or 
 });
 
 test('the load is read while the database fails, and its log line reaches the deck', async () => {
-  const p = await start(snapshot());
+  const p = await start(snapshot(), (log) => { log('load not read: ENOENT'); return LOAD; });
   p.data = Object.assign(new Error('no CLI'), { locked: false });
-  p.load = (log) => { log('load not read: ENOENT'); return LOAD; };
   await p.poll();
   await p.pass(2250);
   assert.match(p.image(27), />34%</); assert.match(p.image(11), />No</);

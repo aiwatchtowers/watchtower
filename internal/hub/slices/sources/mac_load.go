@@ -210,12 +210,14 @@ func (m *MacLoad) Items(context.Context) ([]hubslices.Item, error) {
 // load takes what the last daemon published, once. Without a readable file
 // the newest collected minute stands for the load now, with its own time. A
 // history that cannot be read is an error, and the next call tries again: no
-// records would delete the phone's.
+// records would delete the phone's. A damaged file is only logged.
 func (m *MacLoad) load() error {
 	if m.loaded {
 		return nil
 	}
-	if kept, ok := readMacLoadKept(m.o.Path); ok {
+	kept, err := readMacLoadKept(m.o.Path)
+	m.note("reading the phone's copy", err)
+	if kept.Now != nil || len(kept.History) > 0 {
 		m.kept, m.loaded = kept, true
 		return nil
 	}
@@ -232,30 +234,43 @@ func (m *MacLoad) load() error {
 	return nil
 }
 
-// readMacLoadKept reads the file; false when it is missing, holds no payload
-// or any part of it is not one. Charts may be there without the load now.
-func readMacLoadKept(path string) (macLoadKept, bool) {
+// readMacLoadKept reads the file. A missing one, or one without a payload,
+// gives nothing kept; one that cannot be read, or of which any part is not a
+// payload, is an error. Charts may be there without the load now.
+func readMacLoadKept(path string) (macLoadKept, error) {
 	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return macLoadKept{}, nil
+	}
 	if err != nil {
-		return macLoadKept{}, false
+		return macLoadKept{}, err
 	}
 	var kept macLoadKept
-	if json.Unmarshal(data, &kept) != nil || (kept.Now == nil && len(kept.History) == 0) {
-		return macLoadKept{}, false
+	if err := json.Unmarshal(data, &kept); err != nil {
+		return macLoadKept{}, err
 	}
 	if kept.Now != nil {
 		var now api.MacLoadState
-		if json.Unmarshal(kept.Now, &now) != nil || now.At == "" {
-			return macLoadKept{}, false
+		if err := json.Unmarshal(kept.Now, &now); err != nil {
+			return macLoadKept{}, err
+		}
+		if now.At == "" {
+			return macLoadKept{}, errors.New("the load now has no time")
 		}
 	}
 	for p, payload := range kept.History {
+		if !slices.Contains(macload.Periods, p) {
+			return macLoadKept{}, errors.New("unknown period")
+		}
 		var h api.MacLoadHistory
-		if !slices.Contains(macload.Periods, p) || json.Unmarshal(payload, &h) != nil || h.End == "" {
-			return macLoadKept{}, false
+		if err := json.Unmarshal(payload, &h); err != nil {
+			return macLoadKept{}, err
+		}
+		if h.End == "" {
+			return macLoadKept{}, errors.New("a chart has no end")
 		}
 	}
-	return kept, true
+	return kept, nil
 }
 
 // Save writes the kept payloads to the file, if they changed since.

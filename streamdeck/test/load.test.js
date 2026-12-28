@@ -5,7 +5,7 @@ const fs = require('node:fs'), net = require('node:net'), os = require('node:os'
 const { BIN, settle, screen, said, EMPTY } = require('./support.js');
 const { readLoad } = require(path.join(BIN, 'load.js')), D = require(path.join(BIN, 'draw.js')), data = require(path.join(BIN, 'data.js'));
 const STATE = require('../../internal/tower/api/testdata/MacLoadState.json');
-const GREEN = '#30d158', ORANGE = '#ff9f0a', RED = '#ff453a';
+const GREEN = '#30d158', ORANGE = '#ff9f0a', RED = '#ff453a', GREY = '#9aa1ae';
 
 const ok = (result) => () => ({ status: 'ok', result });
 const refused = (code) => () => ({ status: 'refused', refusal: { code, sentence: 'acme' } });
@@ -238,9 +238,10 @@ test('the colours: CPU and SSD by the number, RAM by the memory pressure', () =>
   const colour = (load, i) => keys({ ...LOAD, ...load })[i].image.match(/<path[^>]* stroke="(#\w+)"/)?.[1];
   for (const [at, name] of [[0, 'cpu'], [2, 'ssd']]) for (const [n, want] of [[69, GREEN], [78, ORANGE], [90, RED]]) assert.equal(colour({ [name]: n }, at), want, `${name} ${n}`);
   for (const [ram, pressure, want] of [
-    [92, 'normal', GREEN], [92, 'critical', RED], [30, 'warning', ORANGE], [30, 'critical', RED], [92, undefined, GREEN], [92, 'acme', GREEN], [92, 'constructor', GREEN]
+    [92, 'normal', GREEN], [92, 'critical', RED], [30, 'warning', ORANGE], [30, 'critical', RED], [92, undefined, GREY], [92, 'acme', GREY], [92, 'constructor', GREY]
   ]) assert.equal(colour({ ram, pressure }, 1), want, `${ram} ${pressure}`);
   assert.match(keys({ ...LOAD, ram: 100, pressure: 'normal' })[1].image, new RegExp(`<circle[^>]*stroke="${GREEN}"`), 'a full ring too');
+  assert.equal(said(keys({ ...LOAD, pressure: undefined })[1]), '64% RAM', 'the number stays');
 });
 
 test('off: dark keys without a press; no answer: dashes, and a press still works', () => {

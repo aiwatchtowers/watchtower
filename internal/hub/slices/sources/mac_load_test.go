@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -181,27 +182,72 @@ func TestMacLoad_WithoutTheFileNowIsTheNewestMinute(t *testing.T) {
 	const newest = `{"at":"2026-12-25T09:59:00Z","cpu_percent":41.3,"disk_free":227633266688,"disk_total":994662584320,` +
 		`"enabled":true,"mem_pressure":"warning","mem_total":68719476736,"mem_used":44023414784,"swap_used":0}`
 	valid := `{"now":` + newest + `,"history":{`
-	for name, file := range map[string]string{
-		"missing":          "",
-		"cut short":        `{"now":{"enabled":true,"at":"2026-`,
-		"no now":           `{"history":{}}`,
-		"now is null":      `{"now":null}`,
-		"unknown period":   valid + `"decade":{"enabled":true}}}`,
-		"chart is no JSON": valid + `"day":7}}`,
+	for name, tc := range map[string]struct {
+		file   string
+		logged bool // damaged, not merely absent
+	}{
+		"missing":          {"", false},
+		"no now":           {`{"history":{}}`, false},
+		"no payload":       {`{}`, false},
+		"cut short":        {`{"now":{"enabled":true,"at":"2026-`, true},
+		"now is null":      {`{"now":null}`, true},
+		"now has no time":  {`{"now":{"enabled":true}}`, true},
+		"unknown period":   {valid + `"decade":{"enabled":true}}}`, true},
+		"chart is no JSON": {valid + `"day":7}}`, true},
+		"chart has no end": {valid + `"day":{"enabled":true}}}`, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				e := newMacLoadEnv(t)
 				e.minute(48*time.Hour+3*time.Minute, 10)
 				e.minute(48*time.Hour+time.Minute, 41.26)
-				if file != "" {
-					require.NoError(t, os.WriteFile(e.file(), []byte(file), 0o600))
+				if tc.file != "" {
+					require.NoError(t, os.WriteFile(e.file(), []byte(tc.file), 0o600))
 				}
-				assert.Equal(t, map[string]string{"now": newest}, macLoadRecords(t, e.open()))
+				sink := logcanary.Capture(t)
+				m := e.open()
+				for range 2 {
+					assert.Equal(t, map[string]string{"now": newest}, macLoadRecords(t, m))
+				}
 				assert.Zero(t, e.reads.Load())
+				if tc.logged {
+					assertOneCopyLine(t, sink.String(), e.dir)
+				} else {
+					assert.Empty(t, sink.String())
+				}
 			})
 		})
 	}
+}
+
+// assertOneCopyLine: the damaged phone.json was logged once, by class only
+// (FILES-01).
+func assertOneCopyLine(t *testing.T, logged, dir string) {
+	t.Helper()
+	assert.Equal(t, 1, strings.Count(logged, "\n"), logged)
+	assert.Contains(t, logged, "reading the phone's copy failed (error: ")
+	for _, private := range []string{dir, "phone.json", "decade", "2026-12-25"} {
+		assert.NotContains(t, logged, private)
+	}
+}
+
+// While the history cannot be read either, each cycle looks at the file
+// again; its failure is still one line.
+func TestMacLoad_AnUnreadableCopyIsLoggedOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newMacLoadEnv(t)
+		require.NoError(t, os.WriteFile(e.dir, nil, 0o600)) // a file where the folder belongs
+		sink := logcanary.Capture(t)
+		m := e.open()
+		for range 3 {
+			_, err := m.Items(context.Background())
+			require.ErrorIs(t, err, hubslices.ErrKeepPublished)
+		}
+		assert.Equal(t, 1, strings.Count(sink.String(), "reading the phone's copy failed"), sink.String())
+		assert.Equal(t, 1, strings.Count(sink.String(), "the newest minute failed"), sink.String())
+		assert.NotContains(t, sink.String(), e.dir)
+		assert.NotContains(t, sink.String(), "phone.json")
+	})
 }
 
 // A history that cannot be read is not an empty one: without the error the
