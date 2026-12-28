@@ -41,9 +41,9 @@ func ReadTools(deps Deps) []*tools.Tool {
 				"automation behind it (automation_id, automation); no card body, titles cut at 512 bytes. "+
 				"open_folder_id is the folder the "+
 				"owner had open when this chat started; more counts the cards left out.",
-			true,
-			func(ctx context.Context, d *db.DB, b tools.Binding, _ struct{}) (any, error) {
-				return overview(ctx, d, b, deps)
+			true, tools.RawFilter,
+			func(ctx context.Context, d *db.DB, call tools.Call, _ struct{}) (any, error) {
+				return overview(ctx, d, call, deps)
 			}),
 		readTool[pressesArgs]("inbox_presses",
 			"Count, per automation, what happened to its Inbox cards in the last days (default 14, at most 90), each "+
@@ -52,8 +52,8 @@ func ReadTools(deps Deps) []*tools.Tool {
 				"noisiest first, with totals. An automation with nothing in the window is not listed. The counts reflect "+
 				"each card's current state, not a full event history: a rewrite that changes a living card's content "+
 				"clears its read, done and dismissed marks.",
-			false,
-			func(ctx context.Context, d *db.DB, _ tools.Binding, a pressesArgs) (any, error) {
+			false, tools.RawUndecided, // counts and names, no card text
+			func(ctx context.Context, d *db.DB, _ tools.Call, a pressesArgs) (any, error) {
 				return presses(ctx, d, deps, a.Days)
 			}),
 	}
@@ -65,26 +65,31 @@ type pressesArgs struct {
 
 // readTool builds one read tool over typed arguments. companyData marks a
 // read that returns synced source text (card titles), READ-01.
-func readTool[A any](name, desc string, companyData bool, run func(context.Context, *db.DB, tools.Binding, A) (any, error)) *tools.Tool {
+func readTool[A any](name, desc string, companyData bool, raw tools.RawMark, run func(context.Context, *db.DB, tools.Call, A) (any, error)) *tools.Tool {
 	schema, err := jsonschema.For[A](nil)
 	if err != nil {
 		panic(name + " schema: " + err.Error())
 	}
-	return &tools.Tool{
+	t := &tools.Tool{
 		Name:        name,
 		Description: desc,
 		InputSchema: schema,
 		Access:      tools.AccessRead,
 		CompanyData: companyData,
+		RawText:     raw,
 		Surfaces:    []string{tools.SurfaceInboxTuning},
 		Execute: func(ctx context.Context, d *db.DB, call tools.Call) (any, error) {
 			var a A
 			if err := json.Unmarshal(call.Args, &a); err != nil {
 				return nil, &tools.ValidationError{Msg: "invalid arguments: " + err.Error()}
 			}
-			return run(ctx, d, call.Binding, a)
+			return run(ctx, d, call, a)
 		},
 	}
+	if raw == tools.RawFilter {
+		t.RawSources = tools.AllLocalSources()
+	}
+	return t
 }
 
 type overviewFolder struct {
@@ -114,7 +119,7 @@ type overviewResult struct {
 
 // overview is the feed the Inbox draws (inboxfeed.Build, one read-only
 // transaction), reduced to titles and kinds.
-func overview(ctx context.Context, d *db.DB, b tools.Binding, deps Deps) (any, error) {
+func overview(ctx context.Context, d *db.DB, call tools.Call, deps Deps) (any, error) {
 	if deps.Now == nil {
 		return nil, fmt.Errorf("inbox_overview: the clock is not wired")
 	}
@@ -130,13 +135,14 @@ func overview(ctx context.Context, d *db.DB, b tools.Binding, deps Deps) (any, e
 	res := overviewResult{Folders: make([]overviewFolder, 0, len(feed.Folders)), Cards: make([]overviewCard, 0, len(feed.Cards))}
 	for _, f := range feed.Folders {
 		res.Folders = append(res.Folders, overviewFolder{ID: f.ID, Kind: string(f.Kind), Title: f.Title, Hidden: f.Hidden})
-		if b.ContextType == ContextType && strconv.FormatInt(f.ID, 10) == b.ContextID {
+		if b := call.Binding; b.ContextType == ContextType && strconv.FormatInt(f.ID, 10) == b.ContextID {
 			id := f.ID
 			res.OpenFolderID = &id
 		}
 	}
 	for _, c := range feed.Cards {
 		title, _ := inboxfeed.Clip(c.Title, titleClipBytes)
+		call.HideRaw(&title, "") // a card may quote any source
 		oc := overviewCard{ID: c.ID, FolderID: c.FolderID, Title: title, Kind: string(c.CardKind),
 			Group: string(c.Group), Unread: c.Unread}
 		if c.Automation != nil {

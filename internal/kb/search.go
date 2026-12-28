@@ -55,6 +55,10 @@ type Request struct {
 	// WorkbenchID is the project session searching, 0 for every other caller:
 	// project documents are visible only to their own project (PROJ-08).
 	WorkbenchID int64
+
+	// Hidden names the sources the owner keeps on this Mac (config
+	// ai.local_only) whose raw text this caller may not read (HiddenSources).
+	Hidden []string
 }
 
 // Hit is one matching document. Chunk is the index of its best-matching
@@ -83,6 +87,8 @@ type Result struct {
 	Hits      []Hit  `json:"hits"`
 	IndexNote string `json:"index_note,omitempty"`
 	ScopeNote string `json:"scope_note,omitempty"`
+	// HiddenNote is the caller's to fill too: which sources Request.Hidden left out.
+	HiddenNote string `json:"hidden_note,omitempty"`
 }
 
 // RequestError reports an invalid Request (the caller's fault, not the index's).
@@ -237,12 +243,8 @@ func (f *fusion) addQuery(ctx context.Context, d *db.DB, and, or string, req Req
 	return nil
 }
 
-// retrieve returns up to `candidates` chunks matching match, best bm25 first
-// (ties by chunk id, so fusion is deterministic), honouring the source and
-// time filters, and only req.Scope's documents when scoped. Each candidate
-// says whether it is in req.Scope. All rows are read before returning
-// (single connection).
-func retrieve(ctx context.Context, d *db.DB, match string, req Request, scoped bool) ([]candidate, error) {
+// retrieveQuery is retrieve's SQL with its arguments.
+func retrieveQuery(match string, req Request, scoped bool) (string, []any) {
 	inScope, args := "0", []any{}
 	var scopePred string
 	var scopeArgs []any
@@ -276,10 +278,59 @@ func retrieve(ctx context.Context, d *db.DB, match string, req Request, scoped b
 		sb.WriteString(` AND d.doc_time_unix < ?`)
 		args = append(args, float64(req.To.Unix()))
 	}
+	if cond, condArgs := HiddenSources("d", req.Hidden); cond != "" {
+		sb.WriteString(` AND ` + cond)
+		args = append(args, condArgs...)
+	}
 	sb.WriteString(` ORDER BY bm25(kb_fts, 4.0, 1.0, 2.0), c.id LIMIT ?`)
-	args = append(args, candidates)
+	return sb.String(), append(args, candidates)
+}
 
-	rows, err := d.QueryContext(ctx, sb.String(), args...)
+// retrieve returns up to `candidates` chunks matching match, best bm25 first
+// (ties by chunk id, so fusion is deterministic), honouring the source and
+// time filters, leaving out what req.Hidden hides, and only req.Scope's
+// documents when scoped. Each candidate says whether it is in req.Scope. All
+// rows are read before returning (single connection).
+func retrieve(ctx context.Context, d *db.DB, match string, req Request, scoped bool) ([]candidate, error) {
+	var out []candidate
+	err := readIndex(ctx, d, req.Hidden, func(q Queryer) error {
+		var err error
+		if out, err = queryCandidates(ctx, q, match, req, scoped); err != nil || len(req.Hidden) == 0 {
+			return err
+		}
+		out, err = dropStaleIdeas(ctx, q, out)
+		return err
+	})
+	return out, err
+}
+
+// dropStaleIdeas leaves out the ideas whose indexed text the live quotes do not
+// vouch for (ideaTextIsCurrent).
+func dropStaleIdeas(ctx context.Context, q Queryer, list []candidate) ([]candidate, error) {
+	current := map[string]bool{}
+	out := list[:0]
+	for _, c := range list {
+		if c.source == "idea" {
+			ok, known := current[c.docID]
+			if !known {
+				var err error
+				if ok, err = ideaTextIsCurrent(ctx, q, c.docID); err != nil {
+					return nil, err
+				}
+				current[c.docID] = ok
+			}
+			if !ok {
+				continue
+			}
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+func queryCandidates(ctx context.Context, q Queryer, match string, req Request, scoped bool) ([]candidate, error) {
+	query, args := retrieveQuery(match, req, scoped)
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		// match is built only from quoted letter/digit terms, so an FTS
 		// syntax error here is a bug in BuildMatch, not bad user input.
@@ -438,15 +489,40 @@ type DocOptions struct {
 	// WorkbenchID is the project session opening, 0 for every other caller:
 	// another project's document reads as not found (PROJ-08).
 	WorkbenchID int64
+	// Hidden is Request.Hidden: a document it hides answers with a
+	// HiddenError.
+	Hidden []string
 }
 
 // ErrNotFound is returned by GetDocument for an unknown ref.
 var ErrNotFound = errors.New("kb: document not found")
 
+// documentQuery is GetDocument's read of the document row, with its arguments.
+func documentQuery(ref string, opts DocOptions) (string, []any) {
+	query := `SELECT d.source, d.title, d.doc_time, d.link, d.anchor_json, d.chunk_count
+		FROM kb_documents d WHERE d.id = ? AND ` + workbenchDocVisible
+	args := []any{ref, strconv.FormatInt(opts.WorkbenchID, 10)}
+	if cond, condArgs := HiddenSources("d", opts.Hidden); cond != "" {
+		query += ` AND ` + cond
+		args = append(args, condArgs...)
+	}
+	return query, args
+}
+
 // GetDocument returns a document's chunks from opts.FromChunk on, joined in
 // order and capped at opts.MaxChars runes. A FromChunk outside the document
 // is a RequestError.
 func GetDocument(ctx context.Context, d *db.DB, ref string, opts DocOptions) (DocView, error) {
+	var v DocView
+	err := readIndex(ctx, d, opts.Hidden, func(q Queryer) error {
+		var err error
+		v, err = getDocument(ctx, q, ref, opts)
+		return err
+	})
+	return v, err
+}
+
+func getDocument(ctx context.Context, q Queryer, ref string, opts DocOptions) (DocView, error) {
 	maxChars := opts.MaxChars
 	if maxChars <= 0 {
 		maxChars = DefaultDocChars
@@ -454,20 +530,29 @@ func GetDocument(ctx context.Context, d *db.DB, ref string, opts DocOptions) (Do
 	maxChars = min(maxChars, MaxDocChars)
 	v := DocView{Ref: ref, FromChunk: opts.FromChunk}
 	var anchorJS string
-	err := d.QueryRowContext(ctx, `SELECT d.source, d.title, d.doc_time, d.link, d.anchor_json, d.chunk_count
-		FROM kb_documents d WHERE d.id = ? AND `+workbenchDocVisible, ref, strconv.FormatInt(opts.WorkbenchID, 10)).
+	query, args := documentQuery(ref, opts)
+	err := q.QueryRowContext(ctx, query, args...).
 		Scan(&v.Source, &v.Title, &v.When, &v.Link, &anchorJS, &v.ChunkCount)
 	if errors.Is(err, sql.ErrNoRows) {
-		return DocView{}, fmt.Errorf("%w: %s", ErrNotFound, ref)
+		return DocView{}, missingDocument(ctx, q, ref, opts)
 	}
 	if err != nil {
 		return DocView{}, fmt.Errorf("kb: reading %s: %w", ref, err)
+	}
+	if v.Source == "idea" && len(opts.Hidden) > 0 {
+		current, err := ideaTextIsCurrent(ctx, q, ref)
+		if err != nil {
+			return DocView{}, err
+		}
+		if !current {
+			return DocView{}, &HiddenError{Sources: opts.Hidden}
+		}
 	}
 	if v.Anchor, err = parseAnchor(anchorJS); err != nil {
 		return DocView{}, fmt.Errorf("kb: anchor of %s: %w", ref, err)
 	}
 	if v.Source == WorkbenchDocSource {
-		names, err := workbenchDocNames(ctx, d, opts.WorkbenchID)
+		names, err := workbenchDocNames(ctx, q, opts.WorkbenchID)
 		if err != nil {
 			return DocView{}, err
 		}
@@ -476,7 +561,7 @@ func GetDocument(ctx context.Context, d *db.DB, ref string, opts DocOptions) (Do
 	if opts.FromChunk < 0 || opts.FromChunk >= v.ChunkCount {
 		return DocView{}, &RequestError{Msg: fmt.Sprintf("from_chunk %d is outside the document (chunks 0–%d)", opts.FromChunk, v.ChunkCount-1)}
 	}
-	bodies, err := queryStrings(ctx, d, `SELECT body FROM kb_chunks WHERE doc_id = ? AND idx >= ? ORDER BY idx`, ref, opts.FromChunk)
+	bodies, err := queryStrings(ctx, q, `SELECT body FROM kb_chunks WHERE doc_id = ? AND idx >= ? ORDER BY idx`, ref, opts.FromChunk)
 	if err != nil {
 		return DocView{}, fmt.Errorf("kb: reading chunks of %s: %w", ref, err)
 	}

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"watchtower/internal/digest"
+	"watchtower/internal/localonly"
 	"watchtower/internal/prompts"
 )
 
@@ -93,6 +94,7 @@ type renderedActionItem struct {
 func (p *Pipeline) renderChannelDigest(ctx context.Context, channelID string, episodes []renderEpisode, gapMsgs []gapMessage) (renderedDigest, int, *digest.Usage, error) {
 	system, user := buildRenderPrompt(p.getPrompt(prompts.MemoryRenderChannelDigest), p.Language, channelID, episodes, gapMsgs)
 	raw, usage, _, err := p.generator.Generate(digest.WithSource(ctx, renderChannelDigestSource), system, user, "")
+	localonly.NoteCall(ctx, p.db, p.logf, renderChannelDigestSource, err)
 	if err != nil {
 		return renderedDigest{}, 0, usage, fmt.Errorf("memory: render channel %s: generate: %w", channelID, err)
 	}

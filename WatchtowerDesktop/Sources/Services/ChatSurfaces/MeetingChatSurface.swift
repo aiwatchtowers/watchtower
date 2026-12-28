@@ -101,15 +101,18 @@ enum MeetingChatSurface {
     // MARK: - System prompt
 
     /// The `=== MEETING RECORDING ===` block: transcript metadata + recap.
-    /// Also carried with the message on resumed sessions.
+    /// Also carried with the message on resumed sessions. With Meetings kept on
+    /// this Mac it says so in place of the hint to read the transcript.
     static func meetingContextBlock(
-        _ transcript: MeetingTranscript, recapContent: MeetingRecap.Content?
+        _ transcript: MeetingTranscript, recapContent: MeetingRecap.Content?, localOnly: LocalOnlySettings = .current()
     ) -> String {
+        let kept = localOnly.covers(.meetings)
+        let readHint = kept ? "" : " (fetch the FULL text with the get_transcript tool)"
         var b = """
         === MEETING RECORDING ===
         Title: \(transcript.title)
         Recorded: \(transcript.createdAt)  Duration: \(transcript.durationSec)s
-        Transcript id: \(transcript.id.map(String.init) ?? "?") (fetch the FULL text with the get_transcript tool)
+        Transcript id: \(transcript.id.map(String.init) ?? "?")\(readHint)
         """
         if let recap = recapContent {
             if !recap.summary.isEmpty { b += "\nRecap summary: \(recap.summary)" }
@@ -117,6 +120,7 @@ enum MeetingChatSurface {
             if !recap.actionItems.isEmpty { b += "\nAction items:\n- " + recap.actionItems.joined(separator: "\n- ") }
             if !recap.openQuestions.isEmpty { b += "\nOpen questions:\n- " + recap.openQuestions.joined(separator: "\n- ") }
         }
+        if kept { b += "\n" + LocalOnlySettings.notice([.meetings]) }
         return b
     }
 
@@ -146,10 +150,18 @@ enum MeetingChatSurface {
         memoryChatEnabled: Bool = Constants.memorySurfacesChatEnabled(),
         memoryVaultDir: String? = Constants.memoryVaultDir(),
         skillsDir: String? = SkillsCatalog.defaultDir(),
-        hasToolMode: Bool = false
+        hasToolMode: Bool = false,
+        localOnly: LocalOnlySettings = .current()
     ) -> String {
-        let excerpt = String(transcript.transcriptText.prefix(transcriptExcerptLimit))
-        let truncated = transcript.transcriptText.count > transcriptExcerptLimit
+        // Meetings kept on this Mac: the recap speaks for the meeting, and no
+        // line sends the assistant to the transcript.
+        let readsTranscript = !localOnly.covers(.meetings)
+        let excerptBlock = readsTranscript ? transcriptExcerpt(transcript) + "\n\n" : ""
+        let transcriptTools = readsTranscript
+            ? "\n- get_transcript / list_transcripts — the full transcript text of this and other recordings." : ""
+        let quoteRule = readsTranscript
+            ? "\n- Quote the transcript verbatim when the user asks \"what exactly was said\"." : ""
+        let messagesTool = localOnly.covers(.slack) ? "" : "list_messages, "
 
         // memoryChatEnabled/memoryVaultDir default to the config-derived values
         // in production; tests inject them explicitly — same pattern as
@@ -172,27 +184,31 @@ enum MeetingChatSurface {
         You are the user's AI assistant, discussing ONE recorded meeting. \
         Help them recall what was said, clarify decisions, and draft follow-ups when asked.
 
-        \(meetingContextBlock(transcript, recapContent: recapContent))
+        \(meetingContextBlock(transcript, recapContent: recapContent, localOnly: localOnly))
 
-        \(memoryBlock)=== TRANSCRIPT EXCERPT (may mix ru/uk/en; a "[label]" line prefix identifies the speaker — \
-        "[Я]" is the recording owner, "[Speaker N]" an unidentified voice, anything else a real name; \
-        a line with no prefix carries no attribution) ===
-        \(excerpt)
-        \(truncated ? "(…truncated — use get_transcript with the transcript id above for the full text)" : "(full transcript shown)")
-
-        === TOOLS (local Watchtower data — already connected; use them, never ask the user) ===
+        \(memoryBlock)\(excerptBlock)=== TOOLS (local Watchtower data — already connected; use them, never ask the user) ===
         - search_knowledge / get_knowledge_document — relevance search across Slack, mail, Jira, Confluence, calendar, \
         transcripts, recaps, digests, decisions and ideas; open a hit in full by its ref. Pass 2-5 queries: \
-        key terms, synonyms, Russian and English variants, stems ending in * for Russian word forms.
-        - get_transcript / list_transcripts — the full transcript text of this and other recordings.
-        - list_messages, get_person / list_people, get_target / list_tracks — surrounding work context.
+        key terms, synonyms, Russian and English variants, stems ending in * for Russian word forms.\(transcriptTools)
+        - \(messagesTool)get_person / list_people, get_target / list_tracks — surrounding work context.
         Never ask for a database path; the data is already local and the tools are already connected.
         \(ChatPromptRules.sourcesRule(hasToolMode: hasToolMode))
 
         === RESPONSE STYLE ===
         - Match the user's language in conversation.
-        - Be concise; this is a working discussion, not a report.
-        - Quote the transcript verbatim when the user asks "what exactly was said".
+        - Be concise; this is a working discussion, not a report.\(quoteRule)
         """ + skillsSuffix + "\n\n" + ChatQuestionsContract.promptBlock
+    }
+
+    /// The `=== TRANSCRIPT EXCERPT ===` block.
+    private static func transcriptExcerpt(_ transcript: MeetingTranscript) -> String {
+        let truncated = transcript.transcriptText.count > transcriptExcerptLimit
+        return """
+        === TRANSCRIPT EXCERPT (may mix ru/uk/en; a "[label]" line prefix identifies the speaker — \
+        "[Я]" is the recording owner, "[Speaker N]" an unidentified voice, anything else a real name; \
+        a line with no prefix carries no attribution) ===
+        \(transcript.transcriptText.prefix(transcriptExcerptLimit))
+        \(truncated ? "(…truncated — use get_transcript with the transcript id above for the full text)" : "(full transcript shown)")
+        """
     }
 }

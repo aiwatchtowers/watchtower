@@ -33,7 +33,15 @@ The list is Pinned, then Recent (7 days), then **N older**. A dot shows the stat
 Opening a chat loads its newest 60 messages; **Load earlier messages** brings older ones. The twenty most recent chats are fetched in the background while the app is open and reachable, and stay readable offline.
 
 ### Ask something
-<!-- learn: none -->
+<!-- learn
+id: iphone-chat-message-menu
+title: Touch and hold a message for its menu
+text: Press and hold a message in **Chats** to copy it, ask about a passage, edit it or get a new answer.
+area: iphone
+level: next
+kind: tip
+since: 0.36.0
+-->
 
 **✎** starts a chat. **@** mentions a person, channel or issue and **/** picks a skill; both show as chips above the field. **+** attaches a photo, a picture from your library or a file (images to 5 MB, PDF to 32 MB, text to 256 KB, 30 MB per message; a large photo is made smaller first). To paste an image, hold the field, tap **Paste**. A message takes 4 images, 32 files; files saved with a draft outlive a restart. Return continues a list, and a long paste becomes a chip you tap to read ([details](ai-chat-composer.md)). While an answer runs, whoever runs it, the round button is a square (**Stop**) while there is no text, file or quote to send, else an arrow (**Send**): the message waits above the field (**Queued · sends when the answer ends**) with **Edit** and **✕**, and takes the files attached to it. Stopping the answer, a failed answer or leaving the chat puts queued messages back in the field; while the Mac can't be reached they wait (**Queued · sends when Watchtower is back**).
 
@@ -47,7 +55,15 @@ Press and hold a message for its menu:
 On a question, an approval card or **Worked**, press and hold the title. Tap outside the menu to close it. While the Mac is offline the field and buttons turn off and your text stays.
 
 ### Choose the model
-<!-- learn: none -->
+<!-- learn
+id: iphone-chat-title-menu
+title: Pick a chat's model on your iPhone
+text: Tap a chat's title to change its model between answers, or its project before the first message.
+area: iphone
+level: next
+kind: tip
+since: 0.36.0
+-->
 
 Tap the chat's title. It lists your Mac's models and the **Project**. The model can change between answers, the project only before the first message. **Preferred + reserve · Auto model** lets your tower move to the reserve provider when the preferred one reaches its limit; **Only Claude** keeps the chat on one provider.
 

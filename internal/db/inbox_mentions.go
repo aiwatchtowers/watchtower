@@ -211,7 +211,7 @@ func (db *DB) AppendInboxMentions(id int, latest InboxItem, add []InboxMention) 
 	}
 	list, ok := ParseInboxMentions(raw)
 	if !ok {
-		log.Printf("inbox: item %d has malformed mentions %q, reseeding from the row", id, raw)
+		log.Printf("inbox: item %d has malformed mentions (%d bytes), reseeding from the row", id, len(raw))
 		list, earlier = nil, 0
 	}
 	if len(list) == 0 {

@@ -61,6 +61,9 @@ package struct AgentRow: Decodable, Equatable, Sendable {
         package var launchViaCLI: Bool = false
         package var assistantConnectors: Bool = false
         package var quota: Bool = false
+        /// The provider that stands in for this one at its limit (`llm.reserve_peer`);
+        /// empty for one without a stand-in, and for a row without the llm role.
+        package var reservePeer: String = ""
         /// Nothing checks its tool calls against Watchman's limits yet:
         /// Watchman takes no session of it (Go's `harness.Caps.Unguarded`);
         /// a row that does not say reads as unguarded, as in the Kit.
@@ -80,9 +83,18 @@ package struct AgentRow: Decodable, Equatable, Sendable {
             launchViaCLI = c.value("launch_via_cli", false)
             assistantConnectors = c.value("assistant_connectors", false)
             quota = c.value("quota", false)
+            reservePeer = (c.optional("llm") as Provider?)?.reservePeer ?? ""
             unguarded = c.value("unguarded", true)
             preparesSession = c.value("prepares_session", false)
             hookPlugin = c.value("hook_plugin", false)
+        }
+
+        private struct Provider: Decodable {
+            var reservePeer: String
+
+            init(from decoder: Decoder) throws {
+                reservePeer = try decoder.container(keyedBy: AnyKey.self).value("reserve_peer", "")
+            }
         }
     }
 

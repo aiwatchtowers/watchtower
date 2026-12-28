@@ -166,6 +166,7 @@ func readTool[A any](name, desc string, run func(context.Context, *db.DB, tools.
 		InputSchema: schema,
 		Access:      tools.AccessRead,
 		CompanyData: true,
+		RawText:     tools.RawProcessed,
 		Surfaces:    []string{tools.WorkbenchSurface},
 		Execute: func(ctx context.Context, d *db.DB, call tools.Call) (any, error) {
 			var a A

@@ -97,6 +97,16 @@ final class MeetingPrepViewModelTests: XCTestCase {
         XCTAssertFalse(vm.isLoading)
     }
 
+    func testLocalModelWaitShowsTheReasonAloneAfterALongLog() async {
+        let log = String(repeating: "[meeting] gathering context\n", count: 40)
+        let cli = FakeCLIRunner(error: CLIRunnerError.nonZeroExit(code: 1, stderr: log + "Waiting for power\n"))
+        let vm = MeetingPrepViewModel(cliRunner: cli)
+
+        await runToCompletion(vm) { vm.generate(eventID: "evt-1") }
+
+        XCTAssertEqual(vm.error, "Waiting for power")
+    }
+
     func testNonZeroExitWithEmptyStderrNamesExitCode() async {
         let cli = FakeCLIRunner(error: CLIRunnerError.nonZeroExit(code: 2, stderr: ""))
         let vm = MeetingPrepViewModel(cliRunner: cli)

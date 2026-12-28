@@ -8,8 +8,8 @@ import Foundation
 /// written back from a stale snapshot. Readers take no lock: the writer
 /// replaces the file with an atomic rename.
 package enum ConfigFileLock {
-    /// Proof that `withLock` holds the lock for one config path. Only this
-    /// file can make one, and it stops covering its path once the `withLock`
+    /// Proof that the lock is held for one config path. Only this
+    /// file can make one, and it stops covering its path once the lock's
     /// body returns.
     package struct Token {
         fileprivate let state: HeldState
@@ -83,9 +83,7 @@ package enum ConfigFileLock {
             withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700]
         )
-        let lockFile = lockPath(for: configPath)
-        let fd = open(lockFile, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
-        guard fd >= 0 else { throw LockError.system(errno) }
+        let fd = try openLockFile(lockPath(for: configPath))
         defer { close(fd) }
         try acquire(fd, wait: wait)
         defer { flock(fd, LOCK_UN) }
@@ -93,6 +91,36 @@ package enum ConfigFileLock {
         let state = HeldState(key: key)
         defer { state.release() }
         return try body(Token(state: state))
+    }
+
+    /// Runs `body` under the lock when nobody holds it, else not at all: for a
+    /// reader, which must not wait. A `withLock` of this process waits for it
+    /// like for another process, so the path is not marked as held. A missing
+    /// folder is not created.
+    static func ifFree(configPath: String, _ body: (Token) throws -> Void) throws {
+        let fd: Int32
+        do {
+            fd = try openLockFile(lockPath(for: configPath))
+        } catch LockError.system(ENOENT) {
+            return
+        }
+        defer { close(fd) }
+        do {
+            try acquire(fd, wait: Wait(attempts: 1, interval: 0) { _ in })
+        } catch LockError.busy {
+            return
+        }
+        defer { flock(fd, LOCK_UN) }
+
+        let state = HeldState(key: key(configPath))
+        defer { state.release() }
+        try body(Token(state: state))
+    }
+
+    private static func openLockFile(_ path: String) throws -> Int32 {
+        let fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw LockError.system(errno) }
+        return fd
     }
 
     private static func acquire(_ fd: Int32, wait: Wait) throws {

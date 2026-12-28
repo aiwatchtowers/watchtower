@@ -113,10 +113,22 @@ func automationBackends(cfg *config.Config, database *db.DB, gen digest.Generato
 		Registry:   buildAutomationRegistry(cfg, database),
 		Clock:      automations.RealClock{},
 		Workbench:  automationWorkbenchResolver(cfg, database),
-		Shell:      automations.NewProcessShellRunner(),
+		Shell:      scopedShell{next: automations.NewProcessShellRunner(), env: configScopeEnv()},
 		MCP:        newAutomationMCPCaller(cfg, database),
 		Agent:      newAutomationAgentRunner(cfg, flagConfig, cfg.DBPath(), database),
 	}
+}
+
+// scopedShell runs a recipe's shell() with env added to its environment: a
+// `watchtower` command in it then reads the config file of this process.
+type scopedShell struct {
+	next automations.ShellRunner
+	env  []string
+}
+
+func (s scopedShell) Run(ctx context.Context, c automations.ShellCommand) (automations.ShellResult, error) {
+	c.Env = slices.Concat(c.Env, s.env)
+	return s.next.Run(ctx, c) //nolint:wrapcheck // the runner's own errors are matched
 }
 
 // automationWorkbenchResolver is the workbench lookup of the executors and
@@ -256,6 +268,11 @@ func (r *cliAgentRunner) Run(ctx context.Context, req automations.AgentRequest) 
 	if err := aiconsent.Check(ctx); err != nil {
 		return automations.AgentResult{}, automations.PolicyError(err) // BGAI-01: nothing spawned, nothing metered
 	}
+	if len(req.RawSources) > 0 { // the child's model is a cloud one
+		if err := tools.RefuseKept(req.RawSources, hiddenSourcesFor(r.cfg)()); err != nil {
+			return automations.AgentResult{}, err
+		}
+	}
 	if !r.prepared {
 		selected, err := r.Prepare(ctx, req.Tier)
 		if err != nil {
@@ -272,6 +289,9 @@ func (r *cliAgentRunner) Run(ctx context.Context, req automations.AgentRequest) 
 		systemPrompt += agentSlackLivePromptLine
 		defer func() {
 			res.UsedSlackLive, res.SlackLiveDenied = live.result()
+			if res.UsedSlackLive { // the connector gives raw messages, past the server
+				res.RawRead = append(res.RawRead, config.LocalOnlySlack)
+			}
 			res.SlackLiveUnavailable = live.unavailableReason()
 		}()
 	}
@@ -287,6 +307,7 @@ func (r *cliAgentRunner) Run(ctx context.Context, req automations.AgentRequest) 
 	}
 	defer func() { _ = os.RemoveAll(readyDir) }()
 	readyFile := filepath.Join(readyDir, "ready")
+	defer func() { res.RawRead = append(res.RawRead, agentRawRead(readyFile)...) }()
 	mcpArgs := append(r.mcpArgs(req), "--automation-ready-file", readyFile)
 	env := automationAgentEnv(ctx, req.RunID)
 	newClient := wiringFor(r.provider).newAgentClient
@@ -345,6 +366,36 @@ func (r *cliAgentRunner) Run(ctx context.Context, req automations.AgentRequest) 
 		return res, errAgentToolsNeverConnected
 	}
 	return res, nil
+}
+
+// agentRawReadFile is where an agent() child's server lists, one per line, the
+// sources whose raw text it gave the child. It lies beside the ready file.
+func agentRawReadFile(readyFile string) string { return readyFile + ".raw" }
+
+// noteAgentRawRead adds sources to that list; the read fails when it cannot.
+func noteAgentRawRead(readyFile string, sources []string) error {
+	f, err := os.OpenFile(agentRawReadFile(readyFile), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return fmt.Errorf("noting what the agent reads: %w", err)
+	}
+	_, err = f.WriteString(strings.Join(sources, "\n") + "\n")
+	if err := errors.Join(err, f.Close()); err != nil {
+		return fmt.Errorf("noting what the agent reads: %w", err)
+	}
+	return nil
+}
+
+// agentRawRead reads that list. One that is there and cannot be read counts as
+// every source.
+func agentRawRead(readyFile string) []string {
+	data, err := os.ReadFile(agentRawReadFile(readyFile))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil // it read nothing raw
+	case err != nil:
+		return tools.AllLocalSources()
+	}
+	return slices.Compact(slices.Sorted(slices.Values(strings.Fields(string(data)))))
 }
 
 // agentUsageObserver keeps the tool child's leaf usage even when QuerySync
@@ -549,7 +600,13 @@ func (r *runtimeBAgentRunner) Run(ctx context.Context, req automations.AgentRequ
 	if allowed == nil {
 		allowed = []string{} // nil would offer every surface tool
 	}
-	c := agentloop.NewClientWithOptions(tierModel(r.cfg, r.cfg.AI.Provider, req.Tier), r.cfg.AI.OllamaURL, r.reg, req.Binding,
+	var rawRead []string
+	binding := req.Binding
+	binding.OnRawRead = func(sources []string) error {
+		rawRead = append(rawRead, sources...)
+		return nil
+	}
+	c := agentloop.NewClientWithOptions(tierModel(r.cfg, r.cfg.AI.Provider, req.Tier), r.cfg.AI.OllamaURL, r.reg, binding,
 		agentloop.Options{
 			Tools: allowed,
 			Gate: func(ctx context.Context, t *tools.Tool, args json.RawMessage) (json.RawMessage, error) {
@@ -559,10 +616,14 @@ func (r *runtimeBAgentRunner) Run(ctx context.Context, req automations.AgentRequ
 			MaxIterations:   automationAgentMaxTurns,
 			BeforeModelCall: req.BeforeModelCall,
 			AfterModelCall:  req.AfterModelCall,
+			RawInput:        req.RawSources,
 		})
+	c.SetHiddenSources(hiddenSourcesFor(r.cfg))
 	text, usage, err := c.QuerySync(ctx, automationAgentSystemPrompt, req.Instruction, "")
 	if err != nil {
-		return automations.AgentResult{}, err
+		return automations.AgentResult{RawRead: rawRead}, err
 	}
-	return agentResult(req.Instruction, text, usage), nil
+	res := agentResult(req.Instruction, text, usage)
+	res.RawRead = rawRead
+	return res, nil
 }

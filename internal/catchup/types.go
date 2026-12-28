@@ -60,6 +60,9 @@ type Coverage struct {
 	// WindowTruncated: the auto window was clamped to the 31-day cap, so the
 	// recap does not reach back to the last acknowledged recap.
 	WindowTruncated bool `json:"window_truncated,omitempty"`
+	// Correction is the owner's correction a regen applied, kept so that a
+	// retry of a failed one applies it too.
+	Correction string `json:"correction,omitempty"`
 }
 
 // IsEmpty reports whether the recap has nothing to show.

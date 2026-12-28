@@ -460,7 +460,7 @@ package struct AutomationRunStep: FetchableRecord, Identifiable, Equatable, Send
             kind: row["kind"],
             name: row["name"],
             argsJSON: row["args_json"],
-            resultSummary: row["result_summary"],
+            resultSummary: Self.shownResult(kind: row["kind"], name: row["name"], summary: row["result_summary"]),
             status: row["status"],
             auto: row["auto"],
             permission: row["permission"],
@@ -476,6 +476,31 @@ package struct AutomationRunStep: FetchableRecord, Identifiable, Equatable, Send
             startedAt: AutomationDates.parse(row["started_at"]),
             finishedAt: AutomationDates.parse(row["finished_at"])
         )
+    }
+
+    /// A stored result as the owner reads it: of a state read the value alone,
+    /// without the sources the engine keeps beside it (Go's `ShownStepResult`).
+    private static func shownResult(kind: String, name: String, summary: String) -> String {
+        struct StateRead: Decodable {
+            let sources: [String]
+
+            enum CodingKeys: String, CodingKey { case sources = "raw_sources" }
+        }
+        // Only a cut value has `cut`: decoding fails for the others.
+        struct CutValue: Decodable {
+            let value: String
+            let cut: Bool
+        }
+
+        let head = #"{"value":"#
+        guard kind == "state", name != "set", summary.hasPrefix(head),
+              (try? JSONDecoder().decode(StateRead.self, from: Data(summary.utf8))) != nil,
+              // Taken from the text, since decoding would reorder an object's keys.
+              let end = summary.range(of: #","raw_sources":["#, options: .backwards) else { return summary }
+        if let text = try? JSONDecoder().decode(CutValue.self, from: Data(summary.utf8)) {
+            return text.value
+        }
+        return String(summary[summary.index(summary.startIndex, offsetBy: head.count)..<end.lowerBound])
     }
 }
 
@@ -694,7 +719,8 @@ package struct AutomationListItem: Identifiable, Equatable, Sendable {
 
 /// A `session()` step waiting for the Desktop to launch its session (spec
 /// §13.1): its run waits for the app. `title` is the step's resolved title
-/// (Go's `⚙ <title or name> · run #N`), `agent` the resolved agent.
+/// (Go's `⚙ <title or name> · run #N`), `agent` the resolved agent, `reads`
+/// what the run may have put into the prompt.
 package struct PendingSessionRequest: Equatable, Sendable {
     package let stepID: Int64
     package let runID: Int64
@@ -704,6 +730,7 @@ package struct PendingSessionRequest: Equatable, Sendable {
     package let prompt: String
     package let title: String
     package let agent: AgentKind
+    package let reads: [LocalOnlySettings.ScriptRead]
 
     package init(
         stepID: Int64,
@@ -713,8 +740,10 @@ package struct PendingSessionRequest: Equatable, Sendable {
         automationName: String,
         prompt: String,
         title: String,
-        agent: AgentKind
+        agent: AgentKind,
+        reads: [LocalOnlySettings.ScriptRead] = []
     ) {
+        self.reads = reads
         self.stepID = stepID
         self.runID = runID
         self.automationID = automationID

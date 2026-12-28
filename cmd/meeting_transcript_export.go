@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 
+	"watchtower/internal/config"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/kb"
 	"watchtower/internal/meeting"
@@ -69,11 +70,14 @@ func runTranscriptExport(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("invalid transcript id %q: %w", args[0], err)
 	}
 
-	_, database, err := transcriptEnv()
+	cfg, database, err := transcriptEnv()
 	if err != nil {
 		return err
 	}
 	defer database.Close()
+	if err := refuseRawForAgent(cfg, config.LocalOnlyMeetings); err != nil {
+		return err
+	}
 
 	tr, err := database.GetMeetingTranscript(id)
 	if err != nil {

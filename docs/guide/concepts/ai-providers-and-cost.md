@@ -4,13 +4,15 @@ Watchtower has no AI of its own and no API key to paste. It calls a provider you
 
 ## The providers
 <!-- learn
-id: ai-pick-provider
-title: Pick Claude, Codex or a local model
-text: Choose the provider for every AI feature in **Settings → System → AI**; **Ollama / Local** keeps text on your Mac.
+id: ai-pick-any-provider
+title: Pick the AI provider you already use
+text: Choose Claude, Codex, OpenCode, GitHub Copilot or a local model in **Settings → System → AI**.
+replaces: [ai-pick-provider]
+changed: OpenCode and GitHub Copilot can now run Watchtower's AI.
 area: setup
 level: next
 kind: feature
-since: 0.24.0
+since: 0.36.0
 -->
 
 | Provider | How it runs | Needs |
@@ -35,7 +37,7 @@ text: Select code in **Files** and press ⌘I: the assistant reads the workbench
 area: development
 level: power
 kind: feature
-since: next
+since: 0.36.0
 action: nav:projects
 -->
 
@@ -56,7 +58,7 @@ text: Write a provider's key in `opencode.json` as `{env:NAME}` or `{file:path}`
 area: setup
 level: power
 kind: tip
-since: next
+since: 0.36.0
 -->
 
 Watchtower's AI calls through OpenCode can use a provider, such as your company's gateway, that you defined in OpenCode's global config folder (`~/.config/opencode`, `opencode.json` or `opencode.jsonc`). Watchtower copies the definition without the key, so write the key as a reference:
@@ -103,6 +105,7 @@ Defaults:
 - **Codex:** `gpt-5.6-luna` (light) and `gpt-5.6-sol` (strong), the models the Codex tool offers on a ChatGPT sign-in. A newer model such as `gpt-6-astra` needs an up-to-date Codex: run `codex update`, then type it into **Strong model**.
 - **Ollama / Local:** none, so pick a model; one model then serves both tiers.
 - **OpenCode:** none. While a tier is empty, OpenCode picks a model of a provider you signed in to or defined; Watchtower does not read the default in your own `opencode.json`. To choose one, type it as `provider/model`. OpenCode's own free models work only when you type one.
+- **GitHub Copilot:** `auto` for both tiers, so Copilot picks the model. To choose one, type its name.
 
 Override either tier in **Light model** and **Strong model**, or press **Provider default** to clear it.
 
@@ -137,7 +140,7 @@ watchtower config set ai.fallback.enabled true
 
 Use `claude` as the provider when Codex is your main one. Background summaries and your automations' AI steps switch only on a confirmed quota error, with the reserve's own **Light model** and **Strong model**. When both are out of quota, supported unfinished AI steps wait for a later sync; source syncing continues. A provider your company's profile forbids is never used as the reserve. Workbench sessions keep their own agent.
 
-New chats use **Preferred + reserve · Auto**. **Only Claude**, **Only Codex**, **Only Ollama** or an explicit model pins the chat; old chats keep their pins until you explicitly choose **Preferred + reserve · Auto model**. **Current provider** shows who actually answers and its model. Codex reads the images you attach to a message, with that message only (attach one again to ask about it later), but not PDFs or a project's images and PDFs; Ollama reads none of them, so with Ollama the paperclip picks text files only and a line under the chat says what it can't do. They start fresh on every reply and re-read the text files you sent earlier, newest first, up to 256 KB; an older file past that is named instead of read, so attach it again. A reserve missing a required tool or attachment is refused before startup.
+New chats use **Preferred + reserve · Auto**. **Only** with a provider's name (such as **Only Claude** or **Only GitHub Copilot**) or an explicit model pins the chat; old chats keep their pins until you explicitly choose **Preferred + reserve · Auto model**. **Current provider** shows who actually answers and its model. Codex reads the images you attach to a message, with that message only (attach one again to ask about it later), but not PDFs or a project's images and PDFs; Ollama reads none of them, so with Ollama the paperclip picks text files only and a line under the chat says what it can't do. They start fresh on every reply and re-read the text files you sent earlier, newest first, up to 256 KB; an older file past that is named instead of read, so attach it again. A reserve missing a required tool or attachment is refused before startup.
 
 The reserve is chosen before a new turn starts. A quota failure after work starts keeps the partial reply and offers **Review actions**, which opens saved actions without sending, approving or repeating anything. Check those actions, choose a provider if needed, then send a new message.
 
@@ -148,6 +151,38 @@ An automatic chat moves to the reserve at a quota limit even when it was offered
 To stop using the reserve, turn off **Use reserve when limits are reached** and save. Without it, chats never move to another provider. Future jobs use the preferred provider and active work finishes with its current settings; your model settings, chats, pending source data, usage and sign-ins stay in place.
 
 If you change the preferred provider later, the saved reserve may no longer pair with it. Settings then shows **Reserve … no longer pairs with the preferred provider, so automatic switching is off.** Press **Clear** and save, or pick another reserve. Other settings still save while this warning shows.
+## Keep Slack, mail or meetings on this Mac
+<!-- learn
+id: ai-on-this-mac-only
+title: Keep raw messages on this Mac
+text: Tick Slack, Email or Meetings in **On This Mac Only**: a local model reads their raw text, not Claude or Codex.
+area: setup
+level: power
+kind: feature
+since: 0.36.0
+action: hotkey:settings
+-->
+
+You can use Claude or Codex and still keep some sources away from them. In **Settings → System → AI → On This Mac Only**, tick **Slack**, **Email** or **Meetings**: AI work that reads their raw text then runs on a model on this Mac. [Privacy](privacy.md#keep-raw-text-on-this-mac) says what this protects and what it does not.
+
+You need [Ollama](https://ollama.com) running on this Mac and a model in it that handles at least 32,000 tokens of context. Other local servers, such as LM Studio, do not work for this. Watchtower does not install or start the server.
+
+1. Choose the model in **Local model**. Change **Local server** only if yours is not at the usual address.
+2. Turn on **Process selected data on this Mac only**, then tick the sources. Changes here apply at once, without **Save**.
+3. Press **Test**. It runs one short prompt and checks the context size. If **Local model's context is too small** shows, raise the context length in Ollama's settings: Ollama must load the model with at least 32,000 tokens.
+4. Decide on **Run on battery power**. With it off, the work waits until the Mac is plugged in.
+
+**What runs locally.** Everything that can see the ticked text: digests, tracks, people cards, memory, mail digests and recaps, and also the briefing, Catch Up, meeting prep, ideas, reaction commands and `llm()` steps of automations. A local model is slower and can miss more. It does one thing at a time, and a button you press goes before background work.
+
+**When the model is away.** The work waits and starts by itself later. The line in the section says why, for example **Local server isn't running** or **Waiting for power**, and since when. Two things do not wait: something you started yourself fails at once and tells you the reason, and so does a run of your own automation, which is not repeated.
+
+**When the model fails on something.** After three tries Watchtower passes that one mail thread, stretch of a channel or idea source, so it will be missing from digests, memory or ideas. **N items skipped this week** counts them. Memory reads a very long mail thread without its oldest part.
+
+**What stops.** Images from ticked sources get no description, and `watchtower ask` refuses while anything is ticked; ask in the chat instead. In chats, answers a local model gave earlier are not sent to Claude or Codex.
+
+**Turning it off.** If work is waiting, Watchtower asks first: **Waiting work will go to Claude or Codex.** Choose **Turn Off** or **Cancel**.
+
+**When something is wrong.** **Server or model isn't on this Mac** means the address points to another machine, or Ollama runs that model in the cloud. **The local model couldn't be loaded** means Ollama answers and has the model but cannot start it, often for lack of memory: choose a smaller model or quit other apps. **Watchtower can't open the local model's lock file** means Watchtower cannot write in its own folder in your home folder. **Watchtower's settings can't be read** means the settings file is damaged: until you repair it as the line says, all three sources stay on this Mac.
 
 ## What drives cost
 <!-- learn

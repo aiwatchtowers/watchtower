@@ -1,0 +1,5 @@
+{
+  "bad_reply": "The local model's answer can't be used",
+  "timed_out": "The local model took too long to answer",
+  "too_long": "The text is too long for the local model"
+}

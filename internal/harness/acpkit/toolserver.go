@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"strings"
 
 	"watchtower/internal/fsutil"
 )
@@ -35,4 +36,24 @@ func ToolServerAlive(readyFile string) error {
 		return ErrToolsStopped
 	}
 	return nil
+}
+
+// ConfigScope keeps the flags of args that say which config file and workspace
+// a watchtower process reads (--config, --workspace) and drops the rest. A
+// server that takes no other flag of the caller still gets these: it judges the
+// sources kept on this Mac by that file (LOCAL-01).
+func ConfigScope(args []string) []string {
+	var scope []string
+	for i := 0; i < len(args); i++ {
+		name, _, joined := strings.Cut(args[i], "=")
+		if name != "--config" && name != "--workspace" {
+			continue
+		}
+		scope = append(scope, args[i])
+		if !joined && i+1 < len(args) {
+			i++
+			scope = append(scope, args[i])
+		}
+	}
+	return scope
 }
