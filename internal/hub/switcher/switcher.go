@@ -79,7 +79,9 @@ const (
 	// switch up.
 	OldSideTimeout = 10 * time.Second
 	// silentAfter is how many polls of the inactive transport in a row must
-	// fail (about 90 s) before a person's switch to CloudKit is refused.
+	// fail before a person's switch to CloudKit is refused. Run polls on every
+	// turn of its loop, so a kicked or backing-off Run can reach it in seconds;
+	// left alone it takes about a minute.
 	silentAfter = 3
 	// The backoff of a failed Step.
 	backoffFirst = time.Second
@@ -490,10 +492,11 @@ func (s *Switcher) Run(ctx context.Context) error {
 func (s *Switcher) PollOther(ctx context.Context) {
 	if k := s.other(); k != "" {
 		octx, cancel := context.WithTimeout(ctx, s.oldSide())
-		_, err := s.procs[k].Pass(octx)
+		rep, err := s.procs[k].Pass(octx)
+		late := octx.Err() != nil // a pass can use the time up and only log it
 		cancel()
 		if ctx.Err() == nil { // the host closing says nothing about the transport
-			s.notePoll(k, err)
+			s.notePoll(k, rep.Reach, late, err)
 			if err != nil {
 				log.Printf("hub: polling the %s mailboxes: %s", k, errClass(err))
 			}
@@ -512,20 +515,21 @@ func (s *Switcher) PollOther(ctx context.Context) {
 	}
 }
 
-// notePoll counts the end of a poll of k: any error of the pass (the old-side
-// timeout too) is one more failure in a row, a pass without one starts the count
-// over. A poll that ends after the hub moved to k is not counted. The count
-// changes only once the pass is over: a request read over iCloud by the first good
-// poll after an outage is still refused, and the phone's next one, a minute later,
-// is taken.
-func (s *Switcher) notePoll(k transport.Kind, err error) {
+// notePoll counts the end of a poll of k by what it says about k: a transport
+// that could not be read (actions.ReachFailed) or a poll that ran out of the
+// old-side timeout (late) is one more failure in a row, and a poll k answered
+// with no error starts the count over. Everything else says nothing and leaves
+// the count: a poll that read nothing (held for a CloudKit reset, say), the hub's
+// own store failing, one phone's record. So does a poll that ends after the hub
+// moved to k.
+func (s *Switcher) notePoll(k transport.Kind, reach actions.Reach, late bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch {
 	case s.active == k:
-	case err != nil:
+	case reach == actions.ReachFailed || late:
 		s.failed[k]++
-	default:
+	case err == nil && reach == actions.ReachAnswered:
 		delete(s.failed, k)
 	}
 }

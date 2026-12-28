@@ -2,7 +2,9 @@ package switcher_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -163,29 +165,152 @@ func TestTheICloudCopyOfARefusedRequestMovesNothing(t *testing.T) {
 		w.onRelay(ph)
 		w.settle(ph)
 		w.wantActive(transport.KindRelay)
+		w.onCloudKit(ph)
+		if _, err := ph.Sync(); err != nil {
+			t.Fatal(err)
+		}
+		w.onRelay(ph)
+		if n := count(ph, wire.ControlSwitchRejected); n != 1 {
+			t.Fatalf("%d transport_switch_rejected after the copy was read, want the first one only", n)
+		}
 		w.moveTo(ph, wire.TransportCloudKit)
 	})
 }
 
-// A request written on iCloud alone during the outage is read by the first good
-// poll, which still counts as silent until it ends: refused once, and the
-// phone's next request is taken.
-func TestTheFirstGoodPollStillRefusesTheRequestItReads(t *testing.T) {
+// A request read on iCloud proves iCloud answers: one written there alone during
+// the outage is taken by the first good poll, whatever was counted before it.
+func TestARequestReadOnICloudIsTaken(t *testing.T) {
 	eachFlavour(t, func(t *testing.T, w *world) {
 		ph := w.onRelayWith()
 		w.ckFake.SetAvailable(false)
 		w.polls(3)
+		w.wantRefused(ph)
 		w.ckFake.SetAvailable(true)
 		w.onCloudKit(ph)
 		w.ask(ph, wire.TransportCloudKit)
 		w.settle(ph)
-		w.wantActive(transport.KindRelay)
-		if n := count(ph, wire.ControlSwitchRejected); n != 1 {
-			t.Fatalf("%d transport_switch_rejected on iCloud, want 1", n)
-		}
-		w.ask(ph, wire.TransportCloudKit)
-		w.settle(ph)
 		w.wantActive(transport.KindCloudKit)
+		if n := count(ph, wire.ControlSwitchRejected); n != 0 {
+			t.Fatalf("%d transport_switch_rejected on iCloud, want none", n)
+		}
+	})
+}
+
+// ckProc is CloudKit's processor, the one an unusable iCloud account or a
+// CloudKit reset holds.
+func (w *world) ckProc() *actions.Processor { return w.sw.Processor(transport.KindCloudKit) }
+
+// A Mac whose iCloud account cannot be used reads nothing there: each such poll
+// is a failed one, until the account is back and a poll reads.
+func TestASignedOutICloudIsSilent(t *testing.T) {
+	eachFlavour(t, func(t *testing.T, w *world) {
+		ph := w.onRelayWith()
+		w.ckProc().PauseFor(actions.PauseNoICloud)
+		w.polls(3)
+		w.wantRefused(ph)
+		w.ckProc().ResumeFor(actions.PauseNoICloud)
+		w.polls(1)
+		w.wantAccepted(ph)
+	})
+}
+
+// A poll held for another reason (a CloudKit reset) read nothing and says
+// nothing: it neither clears the failures before it nor counts as one.
+func TestAPausedPollNeitherCountsNorClears(t *testing.T) {
+	for name, tc := range map[string]struct {
+		failed  int
+		refused bool
+	}{"after two failures": {2, false}, "after three failures": {3, true}} {
+		t.Run(name, func(t *testing.T) {
+			eachFlavour(t, func(t *testing.T, w *world) {
+				ph := w.onRelayWith()
+				w.ckFake.SetAvailable(false)
+				w.polls(tc.failed)
+				w.ckFake.SetAvailable(true)
+				w.ckProc().PauseFor("cloudkit_reset")
+				w.polls(3)
+				if tc.refused {
+					w.wantRefused(ph)
+				} else {
+					w.wantAccepted(ph)
+				}
+			})
+		})
+	}
+}
+
+func (w *world) exec(q string) {
+	w.t.Helper()
+	if err := w.st.WithTx(w.ctx, func(tx *sql.Tx) error { _, err := tx.Exec(q); return err }); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// The hub's own store failing says nothing about CloudKit: such a poll neither
+// counts nor clears.
+func TestAStoreErrorIsNotCloudKitsFailure(t *testing.T) {
+	eachFlavour(t, func(t *testing.T, w *world) {
+		ph := w.onRelayWith()
+		broken := func(n int) {
+			w.exec(`ALTER TABLE devices RENAME TO devices_away`)
+			w.polls(n)
+			w.exec(`ALTER TABLE devices_away RENAME TO devices`)
+		}
+		w.ckFake.SetAvailable(false)
+		w.polls(3)
+		w.ckFake.SetAvailable(true)
+		broken(1)
+		w.wantRefused(ph)
+		w.polls(1)
+		broken(3)
+		w.wantAccepted(ph)
+	})
+}
+
+// A held-back hello is one record's failure, even one that met an unavailable
+// service of its own: the mailbox was read, so it does not count.
+func TestAHeldBackHelloIsNotCloudKitsFailure(t *testing.T) {
+	eachFlavour(t, func(t *testing.T, w *world) {
+		seen := 0
+		w.rebuild(func(c *switcher.Config) {
+			c.Actions.Hello = func(context.Context, transport.Stored) error {
+				seen++
+				return fmt.Errorf("the relay account: %w", transport.ErrUnavailable)
+			}
+		})
+		ph := w.onRelayWith()
+		w.onCloudKit(ph)
+		if err := ph.Hello(transport.SharedMailboxZone(hubRelayID)); err != nil {
+			t.Fatal(err)
+		}
+		seen = 0
+		w.polls(3)
+		if seen != 3 {
+			t.Fatalf("the hello was tried %d times in 3 polls", seen)
+		}
+		w.wantAccepted(ph)
+	})
+}
+
+// A poll that used up the old-side timeout is a failed one, even when what hung
+// was only logged (the delete of a control the hub read).
+func TestAPollOutOfTimeCountsWithNoError(t *testing.T) {
+	eachFlavourHung(t, func(t *testing.T, w *world) {
+		h := w.hookCloudKit(nil)
+		ph := w.onRelayWith()
+		w.onCloudKit(ph)
+		h.hangDeletes(true)
+		nowhere := "nowhere" // a switch to no transport: read with no effect, then deleted
+		for range 3 {
+			if _, err := ph.WriteControl(wire.Control{Kind: wire.ControlSwitch, Target: &nowhere}); err != nil {
+				t.Fatal(err)
+			}
+			w.polls(1)
+		}
+		if n := h.deleted(); n != 3 {
+			t.Fatalf("%d deletes hung in 3 polls, want 3", n)
+		}
+		w.wantRefused(ph)
 	})
 }
 
@@ -269,6 +394,38 @@ type hookedCloudKit struct {
 	mu   sync.Mutex
 	hook func(call int) (more bool, err error) // nil = pass through
 	n    int
+	hang bool // Delete waits for its context's end
+	dels int
+}
+
+func (h *hookedCloudKit) reads() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.n
+}
+
+func (h *hookedCloudKit) hangDeletes(on bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.hang, h.dels = on, 0
+}
+
+func (h *hookedCloudKit) deleted() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.dels
+}
+
+func (h *hookedCloudKit) Delete(ctx context.Context, zone string, items []transport.DeleteItem) ([]transport.Outcome, error) {
+	h.mu.Lock()
+	h.dels++
+	hang := h.hang
+	h.mu.Unlock()
+	if hang {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return h.Transport.Delete(ctx, zone, items)
 }
 
 func (h *hookedCloudKit) set(hook func(int) (bool, error)) {
@@ -322,8 +479,8 @@ func TestAPollThatFailsPartWayIsAFailure(t *testing.T) {
 			return true, nil
 		})
 		w.polls(3)
-		if h.n != 6 {
-			t.Fatalf("%d reads in 3 polls, want two pages each", h.n)
+		if n := h.reads(); n != 6 {
+			t.Fatalf("%d reads in 3 polls, want two pages each", n)
 		}
 		w.wantRefused(ph)
 	})

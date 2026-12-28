@@ -100,8 +100,9 @@ func (s *Switcher) Pending() bool {
 // for the transport the hub is on or moving to, the asking phone is sent where
 // the hub runs. Rejected here only on a hub with no such side. Toward CloudKit
 // it is accepted, behind any request still waiting so the last one read wins,
-// unless CloudKit is silent (its last silentAfter polls failed) and the hub is
-// not on it or moving to it: unavailable, with the wait. An accepted request is
+// unless CloudKit is silent (its last silentAfter polls failed), the hub is not
+// on it or moving to it, and the request was read elsewhere (one read there proves
+// it answers): unavailable, with the wait. An accepted request is
 // recorded (the last one wins) and carried out by Step. A request toward CloudKit
 // with reason entitlement_expired is the phone's lapse (sim rule 16,
 // entitlement.go), taken however silent CloudKit is.

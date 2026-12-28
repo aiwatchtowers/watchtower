@@ -107,12 +107,12 @@ Target: #3864. Weight: hard. Depends on: none.
 
 Target: #3866. Weight: hard. Depends on: Task 2 (same test file).
 
-**Files:** `internal/hub/switcher/switcher.go` (`PollOther`), `accept.go` (`Request`), `switcher_test.go`.
+**Files:** `internal/hub/switcher/switcher.go` (`PollOther`), `asks.go` (`requestToCloudKit`), `internal/hub/actions/processor.go` (`PassReport.Reach`), `silent_test.go`.
 
 - [ ] T12 (red first): three failed `PollOther` passes on CloudKit, then a person's `Request` toward CloudKit returns `*actions.SwitchRejected{Reason: wire.SwitchUnavailable}`; a request with the entitlement reason is still queued; one good pass, and a person's request is accepted.
 - [ ] T13: a new `Switcher` over the same store (a restart) accepts the first request.
-- [ ] `PollOther` counts consecutive failed passes per transport under `s.mu` (`silentAfter = 3`); a good pass resets the count.
-- [ ] `Request` refuses a person's request toward a silent CloudKit before `requestToCloudKit`. Requests toward the relay are not changed (the relay has its own link check).
+- [ ] `PollOther` counts consecutive failed passes per transport under `s.mu` (`silentAfter = 3`); a good pass and the commit of a switch reset the count. Only an unavailable transport, the old-side timeout and a hold for an unusable iCloud account count; other errors and holds leave the count alone.
+- [ ] `Request` refuses a person's request toward a silent CloudKit inside `requestToCloudKit` (it needs the switch record: a hub already heading to CloudKit is not refused), unless the request was read on CloudKit. Requests toward the relay are not changed (the relay has its own link check).
 - [ ] `go test ./internal/hub/switcher ./internal/hub/actions`, `make lint-diff`. Note in `go-hub.md`; check the user guide page on switching the phone's connection and add one sentence if it describes the refusal reasons. Commit.
 
 ### Task 7: A save refused `unavailable` for every record stops the cycle
