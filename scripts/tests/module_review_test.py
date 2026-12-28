@@ -547,7 +547,7 @@ class ModuleReviewTest(unittest.TestCase):
         unit = self.one_module()
         at = {"commit": self.units()["commit"], "unit": unit}
         here = {"location": "internal/a/a.go:1"}
-        seen = [dict(t, module="internal/a") for t in shapes[0]["tests_seen"]]
+        seen = [dict(t, module=t["module"].replace("internal/x", "internal/a")) for t in shapes[0]["tests_seen"]]
         self.check(self.raw(unit, "danger", **dict(
             shapes[0], **at, findings=[dict(finding, **here)], tests_seen=seen)))
         self.write(os.path.join(self.run_dir, "verdicts", unit + ".json"), json.dumps(dict(

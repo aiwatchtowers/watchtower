@@ -52,7 +52,7 @@ The skill states its model at the start. If the session is not on Fable, it stop
 The work list is `~/.local/state/watchtower/module-review/modules.md`, the private copy of the module map. The owner keeps the map out of the repository (ask #3283). It gives the level, data, effects, worst mistake and contracts of each module.
 
 - The map is missing: the skill stops and names the path. It does not invent levels.
-- A module exists in the code but not in the map: it is reviewed as C2 and listed in the report as "not in the map".
+- A module exists in the code but not in the map: it is reviewed as C2, in the wave `c2` or when the owner names it, and every report lists it as "not in the map".
 - A module is in the map but not in the code: listed in the report, not reviewed.
 
 ## A run

@@ -80,7 +80,7 @@ Go on with step 6 when it ends, also when tests fail. Then `run.py coverage --ru
 
 ## 6. Screens
 
-Only for `ui` units. In the background, in `<worktree>`, one app after the other. Do not wait for it: go on with step 7. Skip an app whose `.done` file exists, also after a failure. To make its pictures again, the owner deletes that file, and with it `raw/<unit>.ui.json` and `verdicts/<unit>.json` of the `ui` units; else their old results stay.
+Only for `ui` units. In the background, in `<worktree>`, one app after the other. Do not wait for it: go on with step 7. Skip an app whose `.done` file exists, also after a failure. To make its pictures again, the owner deletes that file, and with it `raw/<unit>.ui.json`, `verdicts/<unit>.json`, `failed/<unit>.ui.json` and `failed/<unit>.verdicts.json` of the `ui` units; else their old results stay. Then take the old line about missing pictures out of `notes.md`.
 
 - a module path in `WatchtowerDesktop` or `WatchtowerChat`: `make desktop-shots DESKTOP_SHOTS=<run>/shots/mac > <run>/shots-mac.log 2>&1; echo "exit $?" > <run>/shots-mac.done`
 - a module path in `WatchtowerMobile` or `WatchtowerChat`: the command below
@@ -90,8 +90,8 @@ Only for `ui` units. In the background, in `<worktree>`, one app after the other
 ```
 S=module-review-<name>; xcrun simctl delete "$S" 2>/dev/null
 { xcrun simctl create "$S" "iPhone 18 Pro" && make mobile-shots SIM="$S" SHOTS_DIR=<run>/shots/iphone; } > <run>/shots-iphone.log 2>&1
-echo "exit $?" > <run>/shots-iphone.done
-xcrun simctl shutdown "$S" 2>/dev/null; xcrun simctl delete "$S"
+E=$?; xcrun simctl shutdown "$S" 2>/dev/null; xcrun simctl delete "$S"
+echo "exit $E" > <run>/shots-iphone.done
 ```
 
 If a `.done` file, new or old, has an exit other than 0 and `notes.md` has no line for that app, write in `notes.md`: "<app>: screens without a picture are not seen", with the reason from the log, or "cause not known", and the number of pictures that exist. The `ui` agents use those pictures. Go on.
@@ -100,7 +100,7 @@ If a `.done` file, new or old, has an exit other than 0 and `notes.md` has no li
 
 Read `<run>/briefs.md` once: the checks below need its "Read first" lists and its table of engine files.
 
-`run.py status --run <run>` prints `todo <unit> <role>` for each result that is missing or not valid. It and `check` need a worktree with no changed tracked files. A message `run.py: the worktree … has changed files` says nothing about a result: never count it as `bad`. A build can make such changes: write them in `notes.md`, run `git -C <worktree> restore --staged --worktree .`, and run the same command again.
+`run.py status --run <run>` prints `todo <unit> <role>` for each result that is missing or not valid. It and `check` need a worktree with no changed tracked files. A message `run.py: the worktree … has changed files` says nothing about a result: never count it as `bad`. A build can make such changes: write them in `notes.md`, run `git -C <worktree> restore --staged --worktree .`, and run the same command again. When it says that the worktree is gone or at another commit, repair it as in "Resume".
 
 Start a `module-reviewer` for each `todo` of a reviewer role, at most 6 agents at a time in the whole run; the commands of steps 5 and 6 do not count. If its result file already exists, it is broken or cut off: delete it first. Order: module units, then seams, then `architecture`, and a `ui` unit as soon as the `.done` files of the apps it needs exist (step 6); the notification of the background task tells you, do not poll. Never leave a place free while a role that can start is left; refuters (step 9) take free places too. Model:
 
@@ -123,7 +123,7 @@ Write your result to: <run>/raw/<unit>.<role>.json
 
 When an agent ends, run `run.py check --run <run> <file>`, then add its line to `cost.tsv`.
 
-- **Valid, but required reading is missing**: a line of `not_reviewed` names a document that the brief of the role lists under "Read first", or an engine file that its codes ask for. Send the same agent one message: read these files, complete the result, write the file again. Check it again. Do this once, and not when the agent can no longer be reached; what is still missing stays in `not_reviewed`. This is not a failed attempt, and the agent keeps one line in `cost.tsv`. Until the second `check`, the role is not done, whatever `status` prints: start no refuter for this unit.
+- **Valid, but required reading is missing**: a line of `not_reviewed` names a document that the brief of the role lists under "Read first", or an engine file that its codes ask for. Send the same agent one message: read these files, complete the result, write the file again. Check it again. Do this once, and not when the agent can no longer be reached; what is still missing stays in `not_reviewed`. This is not a failed attempt, and the agent has one line in `cost.tsv`, written after the last `check`. Until the second `check`, the role is not done, whatever `status` prints: start no refuter for this unit.
 - **Not valid, first time** (`bad`): delete the file and start a new agent with the same prompt and the errors that `check` printed.
 - **Not valid, second time**: `run.py fail --run <run> <unit> <role> --reason "<why>"`. The role goes to "not reviewed". The other roles of the unit go on, and their findings still get a refuter.
 - **Stopped by a usage limit** (`limit`): this is not a failed attempt. Stop, and tell the owner to run `/module-review resume` after the reset. On `resume`, count the `bad` lines in `cost.tsv`.
@@ -143,7 +143,7 @@ Write your verdicts to: <run>/verdicts/<unit>.json
 
 Name only files that `check` accepts; leave out a failed role. Check, repeat and give up as in step 7; for `run.py fail` the role is `verdicts`.
 
-The wave is done when `status` prints no `todo`.
+The wave is done when `status` prints no `todo` and no agent is at work.
 
 ## 10. Worktree
 
@@ -158,8 +158,8 @@ Write `<run>/report.tmp.md`, in the owner's language. First the commit, the wave
 3. **Modules**: a table with level, coverage number, coverage gaps (`tests_seen` with an empty `test`, by its `module`), number of findings.
 4. **Seams and architecture.**
 5. **Unproven**, with what would settle each one. The findings of a unit whose `verdicts` failed go here, marked "no second check".
-6. **Not reviewed**, with reasons: failed roles (from `status`); every `not_reviewed` line; screens not seen; `ui_as_code` from `units.json` ("read as code only, no screen review", by folder); coverage not measured; from `units.json` `missing`, `unmapped` ("not in the map": "reviewed as C2" only when a finished unit in `units.json` holds a module of that name, else "not in this run"), `empty` ("no code of its own"), `not_taken` (counts of files that no unit holds) and `unread` (C4); all of `notes.md`. Copy the `not_reviewed` lines as they are, in English, grouped by unit. Write also: "`ui_as_code` finds SwiftUI only; screens built with AppKit or UIKit alone are not detected."
-7. **Cost**: agents for each level and role from `cost.tsv`, the estimate of step 4 for them, and the estimate for the next wave. The waves go `pilot`, `c1`, `c2`, `c3`; after named modules there is no next wave. To count its agents, run `plan` as in step 3 with `--run` on `<state>/next-wave`, made empty with `umask 077`, and delete that folder after.
+6. **Not reviewed**, with reasons: failed roles (from `status`); every `not_reviewed` line; screens not seen; `ui_as_code` from `units.json` ("read as code only, no screen review", by folder); coverage not measured; from `units.json` `missing`, `unmapped` ("not in the map": "reviewed as C2" only when a unit with the role `full` holds a module of that name and that role is done, else "not in this run"), `empty` ("no code of its own"), `not_taken` (counts of files that no unit holds) and `unread` (C4); all of `notes.md`. Copy the `not_reviewed` lines as they are, in English, grouped by unit. Write also: "`ui_as_code` finds SwiftUI only; screens built with AppKit or UIKit alone are not detected."
+7. **Cost**: agents for each level and role from `cost.tsv`, the estimate of step 4 for them, and the estimate for the next wave. The waves go `pilot`, `c1`, `c2`, `c3`; after named modules there is no next wave. To count its agents, run `plan` as in step 3 with `--run` on `<run>/next-wave`, made empty with `umask 077`, and delete that folder after.
 
 Give only the count of rejected findings.
 
