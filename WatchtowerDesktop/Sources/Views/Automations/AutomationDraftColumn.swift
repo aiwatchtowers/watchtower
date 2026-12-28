@@ -218,14 +218,26 @@ struct AutomationDraftColumn: View {
 /// A recipe diff's rows: `+` added, `−` removed, unchanged lines dimmed
 /// (the draft column's **Show recipe**, a built-in's **Show changes**).
 struct AutomationDiffLines: View {
-    let diff: OwnerAskSnapshotDiff
+    private let lines: [OwnerAskSnapshotDiff.Line]
+    private let isIdentical: Bool
+
+    init(diff: OwnerAskSnapshotDiff) {
+        lines = diff.lines
+        isIdentical = diff.isIdentical
+    }
+
+    /// One side's rows of a comparison (**Compare…**).
+    init(lines: [OwnerAskSnapshotDiff.Line]) {
+        self.lines = lines
+        isIdentical = false
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if diff.isIdentical {
+            if isIdentical {
                 Text("No change to the recipe text").foregroundStyle(.secondary)
             }
-            ForEach(Array(diff.lines.enumerated()), id: \.offset) { _, line in row(line) }
+            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in row(line) }
         }
     }
 

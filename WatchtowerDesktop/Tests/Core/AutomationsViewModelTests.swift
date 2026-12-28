@@ -457,6 +457,57 @@ final class AutomationsViewModelTests: XCTestCase {
         XCTAssertEqual(vm.panel, .card(id))
     }
 
+    /// **Compare…** and a notice of a conflict open the panel, for a live
+    /// recipe and a deleted one; a list change never replaces it.
+    func testAConflictNoticeOpensTheComparePanel() throws {
+        let (id, other) = try insertDeletedRecipe()
+        let vm = makeViewModel()
+        for automationID in [other, 0] {
+            vm.select(other)
+            vm.pendingPushRequest = AutomationPushRequest(
+                path: Self.restoredPath, automationID: automationID, workbenchID: 1, place: .compare)
+            vm.consumePendingPushRequest(first: other, deleted: [])
+            XCTAssertEqual(vm.panel, .compare(path: Self.restoredPath, workbenchID: 1))
+            XCTAssertNil(vm.selectedID)
+            XCTAssertNil(vm.pendingPushRequest)
+        }
+        vm.refresh()
+        vm.autoSelect(first: id, deleted: [])
+        XCTAssertEqual(vm.panel, .compare(path: Self.restoredPath, workbenchID: 1))
+    }
+
+    /// Closing lands on what the recipe is now: the deleted card while it
+    /// waits, the live card when it is back, else the first row.
+    func testClosingTheComparePanelShowsTheRecipesCard() throws {
+        let (id, other) = try insertDeletedRecipe()
+        let vm = makeViewModel()
+        func close(deleted: [String]) {
+            vm.showCompare(path: Self.restoredPath, workbenchID: 1)
+            vm.closeCompare(path: Self.restoredPath, first: other, deleted: deleted)
+        }
+        close(deleted: [Self.restoredPath])
+        XCTAssertEqual(vm.panel, .deletedRecipe(Self.restoredPath))
+        close(deleted: [])
+        XCTAssertEqual(vm.panel, .card(other))
+        try bringBack(id)
+        close(deleted: [])
+        XCTAssertEqual(vm.panel, .card(id))
+    }
+
+    /// The owner opened something else while the choice ran: it stays.
+    func testALateCloseDoesNotReplaceWhatTheOwnerOpened() throws {
+        let (_, other) = try insertDeletedRecipe()
+        let vm = makeViewModel()
+        vm.showCompare(path: Self.restoredPath, workbenchID: 1)
+        vm.showNew(AutomationNewFlow())
+        vm.closeCompare(path: Self.restoredPath, first: other, deleted: [])
+        XCTAssertEqual(vm.panel, .new(AutomationNewFlow()))
+
+        vm.showCompare(path: "/w/other.md", workbenchID: 1)
+        vm.closeCompare(path: Self.restoredPath, first: other, deleted: [])
+        XCTAssertEqual(vm.panel, .compare(path: "/w/other.md", workbenchID: 1))
+    }
+
     /// An old notice of a deletion: the page's statuses are already read, so
     /// nothing changes after the click that would ask again.
     func testAnOldDeletionNoticeOpensWhatTheRecipeIsNow() throws {

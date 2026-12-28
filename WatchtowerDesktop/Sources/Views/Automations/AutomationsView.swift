@@ -213,7 +213,7 @@ struct AutomationsView: View {
                             AutomationListRow(
                                 item: item,
                                 changes: vm.details[item.id]?.changes,
-                                isSelected: vm.selectedID == item.id,
+                                isSelected: vm.selectedID == item.id || isComparing(item.automation.path),
                                 now: now,
                                 policyBlocked: policyBlocked(item.automation),
                                 backgroundAI: backgroundAI,
@@ -221,7 +221,10 @@ struct AutomationsView: View {
                             ) { vm.select(item.id) }
                         }
                         ForEach(section.deleted) { status in
-                            DeletedRecipeListRow(status: status, isSelected: vm.panel == .deletedRecipe(status.path)) {
+                            DeletedRecipeListRow(
+                                status: status,
+                                isSelected: vm.panel == .deletedRecipe(status.path) || isComparing(status.path)
+                            ) {
                                 vm.showDeletedRecipe(path: status.path, workbenchID: status.workbenchID)
                             }
                         }
@@ -294,6 +297,8 @@ struct AutomationsView: View {
             }
         case let .deletedRecipe(path):
             deletedCard(path)
+        case let .compare(path, _):
+            comparePanel(path)
         case let .new(flow):
             AutomationNewPanel(flow: flow, scopes: hooks.scopes, templates: vm.templates,
                                templatesLoading: vm.templatesLoading) { scope, start in
@@ -339,6 +344,22 @@ struct AutomationsView: View {
 
     // MARK: - The recipe in git
 
+    @ViewBuilder private func comparePanel(_ path: String) -> some View {
+        if let pushCenter {
+            RecipeCompareHost(pushCenter: pushCenter, path: path) {
+                vm.closeCompare(path: path, first: firstRow, deleted: openableDeleted)
+            }
+            .id(path)
+        } else {
+            emptyPanel
+        }
+    }
+
+    /// The row whose two versions the panel shows stays marked.
+    private func isComparing(_ path: String) -> Bool {
+        if case .compare(path, _) = vm.panel { true } else { false }
+    }
+
     @ViewBuilder private func deletedCard(_ path: String) -> some View {
         if let status = deletedRecipes.first(where: { $0.path == path }) {
             let git = gitState(path)
@@ -364,8 +385,10 @@ struct AutomationsView: View {
             case .tryAgain: Task { await pushCenter.tryAgain(path) }
             case .restore: Task { await pushCenter.resolve(path, .restore) }
             case .projectSetup: if let status { actions.onOpenProjectSetup?(status) }
-            // The card's own (the editor); Compare… is not shown yet.
-            case .edit, .review, .compare: break
+            case .compare:
+                if let status { vm.showCompare(path: path, workbenchID: status.workbenchID) }
+            // The card's own (the editor).
+            case .edit, .review: break
             }
         }
     }

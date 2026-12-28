@@ -529,6 +529,24 @@ package final class AutomationsViewModel {
         return true
     }
 
+    /// **Compare…**: both versions of a recipe, in its workbench's group. No
+    /// card is selected, so a failed run is not marked seen meanwhile.
+    package func showCompare(path: String, workbenchID: Int64) {
+        refresh()
+        select(nil)
+        panel = .compare(path: path, workbenchID: workbenchID)
+        reveal(AutomationListSections.workbenchID(workbenchID))
+    }
+
+    /// Leaves the compare panel of `path` for what the recipe is now: its
+    /// card, the deleted one's while it waits, else the first row. Nothing
+    /// when the owner has opened something else.
+    package func closeCompare(path: String, first: Int64?, deleted: [String]?) {
+        guard case let .compare(shown, workbenchID) = panel, shown == path else { return }
+        showDeletedRecipe(path: path, workbenchID: workbenchID)
+        autoSelect(first: first, deleted: deleted)
+    }
+
     /// Opens the New automation flow; no row stays selected meanwhile.
     package func showNew(_ flow: AutomationNewFlow) {
         if selectedID != nil { expandedRuns = [] }
@@ -636,7 +654,7 @@ package final class AutomationsViewModel {
             select(first)
         case let .deletedRecipe(path):
             replaceDeleted(path, first: first, isGone: deleted?.contains(path) == false)
-        case .card, .new, .template, .editor:
+        case .card, .new, .template, .editor, .compare:
             break
         }
     }
@@ -660,15 +678,17 @@ package final class AutomationsViewModel {
         showCard(id)
     }
 
-    /// Opens the recipe's card for `pendingPushRequest`, a deleted one's too,
-    /// and clears it; the compare panel (`place` `.compare`) is not built yet,
-    /// so that one opens the card as well. `first` and `deleted` as for
+    /// Opens what `pendingPushRequest` names and clears it: the compare panel
+    /// for a conflict, else the recipe's card, a deleted one's too. `first`
+    /// and `deleted` as for
     /// `autoSelect(first:deleted:)`: with the statuses already read, nothing
     /// changes later that would settle a recipe that is gone.
     package func consumePendingPushRequest(first: Int64? = nil, deleted: [String]? = nil) {
         guard let request = pendingPushRequest else { return }
         pendingPushRequest = nil
-        if request.automationID > 0 {
+        if request.place == .compare {
+            showCompare(path: request.path, workbenchID: request.workbenchID)
+        } else if request.automationID > 0 {
             showCard(request.automationID)
         } else {
             showDeletedRecipe(path: request.path, workbenchID: request.workbenchID)
