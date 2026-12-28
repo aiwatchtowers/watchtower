@@ -105,13 +105,13 @@ Follow the `add-migration` skill. Only new tables and `ADD COLUMN`, so no table 
 | `workbench` | `projects` |
 | `watchman` | `watchman_arming` or `watchman_workbenches` |
 | `meetings` | `calendar_events` or `meeting_transcripts` |
-| `catch-up` | `catchup_recaps` with `status = 'ready'` and a non-empty `topics`, `decisions`, `meetings` or `needs_you` in `body_json` (a `body_json` that is not valid JSON counts as empty) |
-| `digests` | `digests` or `stream_digests` |
+| `catch-up` | `catchup_recaps` with `status = 'ready'` and a non-empty `topics`, `decisions`, `meetings` or `needs_you` in `body_json` (JSON that is not valid counts as empty, here and in `topics_json`) |
+| `digests` | `digests` with a non-empty `summary`, or `stream_digests` with a non-empty array in `topics_json` |
 | `people` | `people_cards` with `status = 'active'` |
-| `memory` | `memory_nodes` |
+| `memory` | `memory_nodes` with `type != 'entity'` |
 | `statistics` | `messages` |
 | `tracks` | `tracks` |
-| `morning-brief`, `idea-finder`, `track-my-threads` | `automation_outputs` of that built-in; Morning brief also `briefings` or `day_plans`, Idea finder also `ideas` with `source = 'mined'`, Track my threads also `tracks` with `origin = 'auto'`. A succeeded run alone does not count |
+| `morning-brief`, `idea-finder`, `track-my-threads` | `automation_outputs` of that built-in; Morning brief also `briefings` or a `day_plan_items` row with `source_type != 'manual'`, Idea finder also `ideas` with `source = 'mined'`, Track my threads also `tracks` with `origin = 'auto'`. A succeeded run alone does not count |
 
 Task 11 reads the same table to set the mark later.
 
@@ -130,7 +130,8 @@ func TestQuietStart_ModulesWithOutputAreSetUp(t *testing.T)
 func TestQuietStart_AttemptsAreNotOutput(t *testing.T)
 // one subtest per row, checked for its own module: a building, a failed and a ready but empty recap (catch-up);
 // an insufficient_data card (people); an owner idea and a chat-born one (idea-finder); a custom track
-// (track-my-threads; the tracks module is set up by it); a succeeded run with no output (each of the three built-ins)
+// (track-my-threads; the tracks module is set up by it); a day plan with no items and one with a manual item only
+// (morning-brief); entity nodes only (memory); a digest with no summary and a stream digest with no topics (digests); a succeeded run with no output (each of the three built-ins)
 func TestPurge02_FreshSeenGoesWithItsAccount(t *testing.T)
 // two google accounts, a caldav and an imap account: deleting one removes only its rows
 func TestAOH_FreshSeenAndRulesAreRemapped(t *testing.T)
