@@ -11,6 +11,8 @@ import WatchtowerSync
 /// A session row's long press offers Close Session… (phone session close,
 /// mockup screen 6); a close the tower kept or refused opens its session to
 /// show the kept card or the refusal.
+/// Its pushes go on the tab's path (iPhone Duo spec §4): a started session, Project setup and a close result land in
+/// the detail column in two columns and on top of the stack on an iPhone.
 struct WorkbenchView: View {
     enum Segment: String, CaseIterable, Identifiable {
         case sessions = "Sessions"
@@ -22,16 +24,18 @@ struct WorkbenchView: View {
     }
 
     @Environment(AppEnvironment.self) private var env
+    @Environment(\.columnMode) private var mode
     let replica: WorkbenchReplicaModel
     let writer: BoardWriter
     @State private var workbenchID: Int64
     @State private var segment: Segment
     @State private var showClosed = false
     @State private var showOlder = false
-    @State private var addingTarget = false
-    @State private var startingSession = false
-    @State private var openSession: SessionRoute?
-    @State private var openSetup = false
+    /// The opened row inside a fold the list was taken to; the fold's content scrolls on to it once built.
+    @State private var pendingRow: OpenedScroll.Pending?
+    /// The folds whose content is built now (its `onAppear` without its `onDisappear`): only a row in one of them can
+    /// be scrolled to straight away.
+    @State private var builtFolds: Set<RowFold> = []
     /// The session whose Close Session… waits for the confirmation, and the confirmation shown.
     @State private var closingSession: Int64?
     @State private var closeShown: SessionActionsModel.CloseConfirmation?
@@ -44,6 +48,11 @@ struct WorkbenchView: View {
     /// The switcher's items drawn on the screen as well as in the title menu (tests only: a hosted `Menu` never shows
     /// its items, so a test taps them here, wired to this view's own selection and Project setup).
     private let inlineSwitcher: Bool
+    /// The same, for the `WorkbenchView` the Workbench tab builds on its path (`\.inlineWorkbenchSwitcher`).
+    @Environment(\.inlineWorkbenchSwitcher) private var inlineFromEnvironment
+    /// Opened on the Workbench path (`WorkbenchScreenView`): picking another workbench in the title switcher opens it
+    /// on the path, so a fold, the tab's close queue and the detail all follow the new one.
+    private let onPath: Bool
 
     /// `segment` and `feed` are for the screenshot tour and the tests; the app always opens Sessions over the replica.
     init(
@@ -52,7 +61,8 @@ struct WorkbenchView: View {
         workbenchID: Int64,
         segment: Segment = .sessions,
         feed: WatchmanFeedSource? = nil,
-        inlineSwitcher: Bool = false
+        inlineSwitcher: Bool = false,
+        onPath: Bool = false
     ) {
         self.replica = replica
         self.writer = writer
@@ -60,6 +70,7 @@ struct WorkbenchView: View {
         _segment = State(initialValue: segment)
         givenFeed = feed
         self.inlineSwitcher = inlineSwitcher
+        self.onPath = onPath
         _feed = State(initialValue: feed)
     }
 
@@ -76,11 +87,25 @@ struct WorkbenchView: View {
             }
         }
         .safeAreaInset(edge: .top) {
-            if inlineSwitcher { VStack(alignment: .leading) { switcherItems } }
+            if inlineSwitcher || inlineFromEnvironment {
+                VStack(alignment: .leading) { switcherItems.inline() }
+            }
         }
         .navigationBarTitleDisplayMode(.inline)
         // Another workbench, or the last automation removed, leaves no Automations segment.
         .onChange(of: segments) { if !segments.contains(segment) { segment = .sessions } }
+        // The segment outlives a fold, which builds this view again (in memory only); the memory goes with the
+        // workbench leaving the path, so a reopened workbench opens on Sessions (`AppNavigation.workbenchSegments`).
+        .onAppear { restoreSegment() }
+        .onChange(of: segment) { old, _ in
+            // The owner leaving the Board segment: the board opens as before next time (its filter and search are
+            // kept only while Board stays chosen, `BoardView.restoreMemory`).
+            if old == .board, onPath { env.navigation.workbenchBoards[workbenchID] = nil }
+            rememberSegment()
+        }
+        // A pick in the switcher: the segment shown now is the new workbench's.
+        .onChange(of: workbenchID) { rememberSegment() }
+        // Show sessions from a Watchman start: a workbench screen already on the stack goes to its Sessions.
         .onChange(of: env.navigation.sessionsAsked) { segment = .sessions }
         .toolbar {
             ToolbarItem(placement: .principal) { switcher }
@@ -88,10 +113,13 @@ struct WorkbenchView: View {
             if segment != .automations {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
+                        // Both open on the tab's host (`TabSheet`), so a fold keeps them and their text.
+                        let tab = AppTab.workbench
                         if segment == .board {
-                            addingTarget = true
+                            env.navigation.present(.newTarget(workbenchID: workbenchID, parentID: nil), in: tab)
                         } else {
-                            startingSession = true
+                            let request = StartSessionRequest(workbenchID: workbenchID, target: nil, fixed: false, opens: .workbench)
+                            env.navigation.present(.startSession(request), in: tab)
                         }
                     } label: {
                         Label(segment == .board ? "New target" : "New session", systemImage: "plus")
@@ -99,18 +127,6 @@ struct WorkbenchView: View {
                     .disabled(replica.snapshot.workbench(workbenchID) == nil)
                 }
             }
-        }
-        .sheet(isPresented: $addingTarget) {
-            NewBoardTargetSheet(replica: replica, writer: writer, images: env.activeSession.stagedImages(workbenchID: workbenchID))
-        }
-        .sheet(isPresented: $startingSession) {
-            StartSessionSheet(workbenchID: workbenchID, target: nil, fixed: false) { openSession = SessionRoute(id: $0) }
-        }
-        .navigationDestination(item: $openSession) { route in
-            SessionScreen(replica: replica, sessionID: route.id, store: env.store, requester: env.chatRequests)
-        }
-        .navigationDestination(isPresented: $openSetup) {
-            ProjectSetupScreen(replica: replica, workbenchID: workbenchID)
         }
         .task(id: workbenchID) { feed = givenFeed ?? WatchmanFeedSource(store: env.store, workbenchID: workbenchID) }
         .closeConfirmation(
@@ -123,25 +139,32 @@ struct WorkbenchView: View {
         } message: {
             Text(sendError ?? "")
         }
-        .onChange(of: env.sessionStarts.sessionToOpen(pending: replica.snapshot.pending, workbenchID: workbenchID), initial: true) {
-            openNextClose()
-        }
-        // The next queued close result waits for the screen on top to go.
-        .onChange(of: openSession) { if openSession == nil { openNextClose() } }
+        .closeQueue(workbenchID: workbenchID, replica: replica)
     }
 
-    private func openNextClose() {
-        if let route = Self.nextCloseOpen(
-            env.sessionStarts, pending: replica.snapshot.pending, workbenchID: workbenchID,
-            open: openSession, onScreen: env.navigation.sessionScreenOnTop
-        ) {
-            openSession = route
+    private func restoreSegment() {
+        guard onPath else { return }
+        if let kept = env.navigation.workbenchSegments[workbenchID], segments.contains(kept), kept != segment {
+            segment = kept
+        } else {
+            rememberSegment()
         }
+    }
+
+    private func rememberSegment() {
+        guard onPath, env.navigation.workbenchSegments[workbenchID] != segment else { return }
+        env.navigation.workbenchSegments[workbenchID] = segment
+    }
+
+    /// A session New session started: the detail's screen (the right column in two columns, on top of the list on an
+    /// iPhone), in place of what the detail showed.
+    static func openStarted(_ sessionID: Int64, navigation: AppNavigation) {
+        navigation.open(WorkbenchScreen.session(SessionRoute(id: sessionID)), in: .workbench)
     }
 
     /// One step of the list's close opens: the session to push for the next close result `workbenchID`'s list sent,
-    /// marking it handled. While the list's own push shows another session, the next result stays queued (pushing it
-    /// would replace that screen and its card); the list asks again once that screen goes.
+    /// marking it handled. While another session is on top of the path (`open`), the next result stays queued; the
+    /// list asks again once that screen goes.
     static func nextCloseOpen(
         _ starter: SessionStarter, pending: [PendingAction], workbenchID: Int64, open: SessionRoute?, onScreen: AlertDestination?
     ) -> SessionRoute? {
@@ -211,9 +234,22 @@ struct WorkbenchView: View {
     }
 
     private var switcherItems: WorkbenchSwitcherItems {
-        WorkbenchSwitcherItems(
-            workbenches: replica.snapshot.orderedWorkbenches, selection: $workbenchID, openSetup: $openSetup,
+        let navigation = env.navigation
+        let id = workbenchID
+        return WorkbenchSwitcherItems(
+            workbenches: replica.snapshot.orderedWorkbenches, selection: selection,
+            openSetup: { navigation.open(WorkbenchScreen.setup(workbenchID: id), in: .workbench) },
             hasWorkbench: replica.snapshot.workbench(workbenchID) != nil)
+    }
+
+    /// The switcher's pick. On the path it opens the workbench there: the list column shows it and the detail of the
+    /// one switched from empties (`AppNavigation.workbenchListPath`).
+    private var selection: Binding<Int64> {
+        Binding(get: { workbenchID }, set: { [onPath, navigation = env.navigation] id in
+            workbenchID = id
+            // The same workbench again keeps the detail (`workbenchListPath`).
+            if onPath { navigation.open(WorkbenchRoute(id: id), in: .workbench) }
+        })
     }
 
     private var switcher: some View {
@@ -259,7 +295,7 @@ struct WorkbenchView: View {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     sessions(self.menu(at: context.date) ?? menu)
                 }
-            case .board: BoardView(replica: replica, writer: writer, workbenchID: menu.id, now: now)
+            case .board: BoardView(replica: replica, writer: writer, workbenchID: menu.id, now: now, remembers: onPath)
             case .automations: WorkbenchAutomationsView(replica: replica, writer: writer, workbenchID: menu.id, now: now)
             }
         }
@@ -269,6 +305,105 @@ struct WorkbenchView: View {
     /// asks, With Watchman (#3675), one card per section, the older fold, then the closed asks. A `ScrollView`,
     /// so each row is its own link.
     private func sessions(_ menu: WorkbenchMenuModel) -> some View {
+        ScrollViewReader { proxy in
+            sessionsScroll(menu, proxy)
+                // A fold builds this list again: it opens at the row the detail shows (iPhone Duo spec §5).
+                .onAppear { scrollToOpened(menu, proxy) }
+                // A fold closed before its content took the list on: a later open must not jump to that row.
+                .onChange(of: showOlder) { _, shown in if !shown, pendingRow?.fold == .older { pendingRow = nil } }
+                .onChange(of: showClosed) { _, shown in if !shown, pendingRow?.fold == .closed { pendingRow = nil } }
+        }
+    }
+
+    /// The session or ask the detail column shows, when its row is in this list and the list is beside the detail:
+    /// the fold that holds it (older sessions, closed asks) opens and the list scrolls to it. A lazy stack has no frame
+    /// for a row it has not built yet, and a row inside a fold may sit below the built rows (a long list): the list goes
+    /// to the fold first, and the fold's content, once built, takes it on to the row (`foldBuilt`).
+    private func scrollToOpened(_ menu: WorkbenchMenuModel, _ proxy: ScrollViewProxy) {
+        guard mode != .stack, let anchor = Self.openedAnchor(menu, detail: env.navigation.workbenchDetailPath.first) else {
+            pendingRow = nil
+            return
+        }
+        let scroll = OpenedScroll(anchor) { builtFolds.contains($0) }
+        pendingRow = scroll.pending
+        switch scroll.pending?.fold {
+        case .older?: showOlder = true
+        case .closed?: showClosed = true
+        case nil: break
+        }
+        // After the rows are laid out.
+        Task { proxy.scrollTo(scroll.target, anchor: scroll.atTop ? .top : .center) }
+    }
+
+    /// `fold`'s content was built: the row the list was taken to that fold for is now there to scroll to.
+    private func foldBuilt(_ fold: RowFold, _ proxy: ScrollViewProxy) {
+        builtFolds.insert(fold)
+        guard let row = OpenedScroll.consume(&pendingRow, built: fold) else { return }
+        Task { proxy.scrollTo(row, anchor: .center) }
+    }
+
+    /// Where the list goes for the opened row (final review F6, rounds 2 and 3): straight to a row outside the folds
+    /// or in a fold whose content is built; otherwise to the fold first, open or not (a list built again, a switch back
+    /// to Sessions, has not built a fold below the screen yet), and the fold's content takes it on to the row once built.
+    struct OpenedScroll: Equatable {
+        /// The row a fold's content scrolls on to once built.
+        struct Pending: Equatable {
+            let fold: RowFold
+            let row: String
+        }
+
+        let target: String
+        let atTop: Bool
+        let pending: Pending?
+
+        init(_ anchor: (fold: RowFold?, row: String), built: (RowFold) -> Bool) {
+            if let fold = anchor.fold, !built(fold) {
+                (target, atTop, pending) = (fold.scrollID, true, Pending(fold: fold, row: anchor.row))
+            } else {
+                (target, atTop, pending) = (anchor.row, false, nil)
+            }
+        }
+
+        /// `fold`'s content was built: the row waiting for it, once; nil for another fold's or none.
+        static func consume(_ pending: inout Pending?, built fold: RowFold) -> String? {
+            guard let waiting = pending, waiting.fold == fold else { return nil }
+            pending = nil
+            return waiting.row
+        }
+    }
+
+    /// The fold of Sessions that holds a row.
+    enum RowFold: Hashable {
+        case older, closed
+
+        var scrollID: String {
+            switch self {
+            case .older: WorkbenchRowAnchor.olderFold
+            case .closed: WorkbenchRowAnchor.closedFold
+            }
+        }
+    }
+
+    /// Where the row for `detail` (what the detail column shows) sits in `menu`: its scroll id and the fold that holds
+    /// it, nil for a row outside the folds; nil when the list has no row for it (final review F6: one pure function).
+    static func openedAnchor(_ menu: WorkbenchMenuModel, detail: WorkbenchScreen?) -> (fold: RowFold?, row: String)? {
+        switch detail {
+        case let .session(route)?:
+            let row = WorkbenchRowAnchor.session(route.id)
+            if menu.older.contains(where: { $0.id == route.id }) { return (.older, row) }
+            let listed = menu.sections.contains { $0.rows.contains { $0.id == route.id } }
+                || menu.watchman.contains { $0.id == route.id }
+            return listed ? (nil, row) : nil
+        case let .ask(route)?:
+            let row = WorkbenchRowAnchor.ask(route.id)
+            if menu.closedAsks.contains(where: { $0.id == route.id }) { return (.closed, row) }
+            return menu.unattachedAsks.contains { $0.destination == .ask(route.id) } ? (nil, row) : nil
+        default:
+            return nil
+        }
+    }
+
+    private func sessionsScroll(_ menu: WorkbenchMenuModel, _ proxy: ScrollViewProxy) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 // A record of the workbench switched from never shows on this one.
@@ -296,7 +431,10 @@ struct WorkbenchView: View {
                 if let older = menu.olderLabel {
                     DisclosureGroup(older, isExpanded: $showOlder) {
                         SessionCard(rows: menu.older, menu: listMenu) { askClose($0) }
+                            .onAppear { foldBuilt(.older, proxy) }
+                            .onDisappear { builtFolds.remove(.older) }
                     }
+                    .id(WorkbenchRowAnchor.olderFold)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, Spacing.small)
@@ -304,18 +442,24 @@ struct WorkbenchView: View {
                 }
                 if let closed = menu.closedLabel {
                     DisclosureGroup(closed, isExpanded: $showClosed) {
-                        ForEach(menu.closedAsks) { ask in
-                            NavigationLink(value: AskRoute(id: ask.id)) {
-                                VStack(alignment: .leading, spacing: Spacing.tight) {
-                                    Text(ask.title).font(TypeScale.rowTitle).foregroundStyle(.primary)
-                                    Text(AskText.status(ask)).font(TypeScale.meta).foregroundStyle(.secondary)
+                        VStack(alignment: .leading) {
+                            ForEach(menu.closedAsks) { ask in
+                                RouteLink(AskRoute(id: ask.id)) {
+                                    VStack(alignment: .leading, spacing: Spacing.tight) {
+                                        Text(ask.title).font(TypeScale.rowTitle).foregroundStyle(.primary)
+                                        Text(AskText.status(ask)).font(TypeScale.meta).foregroundStyle(.secondary)
+                                    }
+                                    .frame(maxWidth: .infinity, minHeight: PhoneMetrics.minTouch, alignment: .leading)
+                                    .contentShape(Rectangle())
                                 }
-                                .frame(maxWidth: .infinity, minHeight: PhoneMetrics.minTouch, alignment: .leading)
-                                .contentShape(Rectangle())
+                                .buttonStyle(.plain)
+                                .openedRow(AskRoute(id: ask.id), in: .workbench, scrollID: WorkbenchRowAnchor.ask(ask.id))
                             }
-                            .buttonStyle(.plain)
                         }
+                        .onAppear { foldBuilt(.closed, proxy) }
+                        .onDisappear { builtFolds.remove(.closed) }
                     }
+                    .id(WorkbenchRowAnchor.closedFold)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, Spacing.small)
@@ -343,10 +487,12 @@ private struct SessionCard: View {
                 if index > 0 {
                     CardRowDivider()
                 }
-                NavigationLink(value: SessionRoute(id: row.id)) {
+                RouteLink(SessionRoute(id: row.id)) {
                     PhoneStateRow(icon: row.icon, title: row.title, metaItems: row.panelMetaItems, time: row.time)
                 }
                 .buttonStyle(.plain)
+                // The row whose session the detail column shows (iPhone Duo spec §5).
+                .openedRow(SessionRoute(id: row.id), in: .workbench, scrollID: WorkbenchRowAnchor.session(row.id))
                 .contextMenu { SessionRowMenu(id: row.id, menu: menu, onClose: onClose) }
             }
         }
@@ -361,17 +507,120 @@ struct WorkbenchSwitcherItems: View {
 
     let workbenches: [Workbench]
     @Binding var selection: Int64
-    @Binding var openSetup: Bool
+    let openSetup: () -> Void
     let hasWorkbench: Bool
+    /// Drawn on a screen (tests only): each workbench a button, as a `Picker` outside a `Menu` is a menu button
+    /// whose items a hosted test cannot reach.
+    private var isInline = false
+
+    init(workbenches: [Workbench], selection: Binding<Int64>, openSetup: @escaping () -> Void, hasWorkbench: Bool) {
+        self.workbenches = workbenches
+        _selection = selection
+        self.openSetup = openSetup
+        self.hasWorkbench = hasWorkbench
+    }
+
+    func inline() -> Self {
+        var items = self
+        items.isInline = true
+        return items
+    }
 
     var body: some View {
-        Picker("Workbench", selection: $selection) {
+        if isInline {
             ForEach(workbenches) { workbench in
-                Text(workbench.name).tag(workbench.id)
+                Button(workbench.name) { selection = workbench.id }
+            }
+        } else {
+            Picker("Workbench", selection: $selection) {
+                ForEach(workbenches) { workbench in
+                    Text(workbench.name).tag(workbench.id)
+                }
             }
         }
         Divider()
-        Button(Self.projectSetupItem, systemImage: "gearshape") { openSetup = true }
+        Button(Self.projectSetupItem, systemImage: "gearshape", action: openSetup)
             .disabled(!hasWorkbench)
     }
+}
+
+extension View {
+    /// The list's close opens for `workbenchID` (none when nil): each close result its list sent is pushed on top of
+    /// the Workbench path. `WorkbenchView` carries it, and so does the Workbench tab for the workbench its path opens:
+    /// a view a pushed screen covers gets no updates, and a result arriving while a target covers the list still
+    /// lands on top of it. Both ask the same queue on the main actor and the first marks the result handled, so it is
+    /// pushed once.
+    func closeQueue(workbenchID: Int64?, replica: WorkbenchReplicaModel) -> some View {
+        modifier(CloseQueueModifier(workbenchID: workbenchID, replica: replica))
+    }
+}
+
+private struct CloseQueueModifier: ViewModifier {
+    @Environment(AppEnvironment.self) private var env
+    let workbenchID: Int64?
+    let replica: WorkbenchReplicaModel
+
+    /// One structure whether or not a workbench is open: a branch on the id would rebuild the whole tab, its detail
+    /// stack included, each time Back empties the list column.
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: queued, initial: true) { openNextClose() }
+            // The next queued close result waits for the session on top to go.
+            .onChange(of: env.navigation.workbenchPath.last) { if sessionOnTop == nil { openNextClose() } }
+    }
+
+    private var queued: Int64? {
+        workbenchID.flatMap { env.sessionStarts.sessionToOpen(pending: replica.snapshot.pending, workbenchID: $0) }
+    }
+
+    /// The session on top of the tab's path, however it was opened: a close result for another session waits for it.
+    private var sessionOnTop: SessionRoute? {
+        if case let .session(route)? = env.navigation.workbenchPath.last { return route }
+        return nil
+    }
+
+    /// A close result is pushed on top of whatever the path shows (a target, an ask), never in its place.
+    /// The list overlay closes with the push: the result would land behind it, unseen.
+    private func openNextClose() {
+        guard let workbenchID else { return }
+        if let route = WorkbenchView.nextCloseOpen(
+            env.sessionStarts, pending: replica.snapshot.pending, workbenchID: workbenchID,
+            open: sessionOnTop, onScreen: env.navigation.sessionScreenOnTop
+        ) {
+            env.navigation.listOverlay.remove(.workbench)
+            env.navigation.workbenchPath.append(.session(route))
+        }
+    }
+}
+
+/// The scroll ids of the Workbench's rows, so a list built again by a fold scrolls to the row the detail shows.
+enum WorkbenchRowAnchor {
+    static func session(_ id: Int64) -> String { "session-\(id)" }
+    static func target(_ id: Int64) -> String { "target-\(id)" }
+    static func ask(_ id: Int64) -> String { "ask-\(id)" }
+    static let olderFold = "fold-older"
+    static let closedFold = "fold-closed"
+}
+
+extension View {
+    /// Closes the screens this view pushed itself (a local `navigationDestination` with an item or a flag) on an alert tap
+    /// (`AppNavigation.ownPushDismissals`) while it is on the Workbench tab, so the alert's screen is the one on top.
+    func dismissesOwnPushes(_ dismiss: @escaping () -> Void) -> some View {
+        modifier(OwnPushDismissal(dismiss: dismiss))
+    }
+}
+
+private struct OwnPushDismissal: ViewModifier {
+    @Environment(AppEnvironment.self) private var env
+    @Environment(\.columnTab) private var tab
+    let dismiss: () -> Void
+
+    func body(content: Content) -> some View {
+        content.onChange(of: env.navigation.ownPushDismissals) { if tab == .workbench { dismiss() } }
+    }
+}
+
+extension EnvironmentValues {
+    /// Tests only: the Workbench tab's `WorkbenchView` draws its switcher's items on the screen (`inlineSwitcher`).
+    @Entry var inlineWorkbenchSwitcher = false
 }

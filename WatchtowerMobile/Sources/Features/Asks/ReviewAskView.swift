@@ -13,7 +13,9 @@ struct ReviewAskView: View {
     var specReview: OwnerAsk.SpecReviewLine?
     let model: AskViewModel
     let isEditable: Bool
-    @State private var composing: ReviewParagraph?
+    @Environment(AppEnvironment.self) private var env
+    @Environment(\.columnTab) private var columnTab
+    @Environment(\.localPushScope) private var pushScope
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.regular) {
@@ -41,9 +43,12 @@ struct ReviewAskView: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .sheet(item: $composing) { paragraph in
-            ReviewCommentSheet(paragraph: paragraph, review: review, model: model) { composing = nil }
-        }
+    }
+
+    /// The comment opens on the tab's host (`TabSheet.reviewComment`), so a fold keeps it and its text.
+    private func compose(_ paragraph: ReviewParagraph) {
+        let request = ReviewCommentRequest(paragraph: paragraph, review: review, model: model)
+        env.navigation.present(.reviewComment(request), in: columnTab ?? env.navigation.tab, scope: pushScope)
     }
 
     /// The path, the Mac reviewer's line, the cut notice and the comment hint.
@@ -76,11 +81,11 @@ struct ReviewAskView: View {
                 .contentShape(Rectangle())
                 .contextMenu {
                     if isEditable {
-                        Button { composing = paragraph } label: { Label(AskText.comment, systemImage: "text.bubble") }
+                        Button { compose(paragraph) } label: { Label(AskText.comment, systemImage: "text.bubble") }
                     }
                     Button { UIPasteboard.general.string = paragraph.text } label: { Label(AskText.copy, systemImage: "doc.on.doc") }
                 }
-                .accessibilityAction(named: AskText.comment) { if isEditable { composing = paragraph } }
+                .accessibilityAction(named: AskText.comment) { if isEditable { compose(paragraph) } }
             // The paragraph is right above: a whole-paragraph quote is not repeated.
             ForEach(comments) { commentCard($0, showQuote: $0.quote != paragraph.text) }
         }
@@ -156,7 +161,7 @@ struct ReviewAskView: View {
 /// The comment on one paragraph: the paragraph selectable (a selection
 /// narrows the quote to it; none keeps the whole paragraph), then the
 /// comment, Cancel and Add.
-private struct ReviewCommentSheet: View {
+struct ReviewCommentSheet: View {
     let paragraph: ReviewParagraph
     let review: AskFormModel.Review
     let model: AskViewModel

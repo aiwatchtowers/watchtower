@@ -37,7 +37,8 @@ final class WorkchatDraft {
         let uploadIDs: [String]
     }
 
-    /// The composer is gone for good (a screen pushed over it keeps it): its staged images go with it.
+    /// The draft is gone for good: `AppNavigation` keeps one per session until the hub changes (`resetStacks`), so a
+    /// pop or a fold keeps the staged images; only a hub switch lets them go.
     deinit {
         guard let images = _images else { return }
         Task { @MainActor in images.close() }

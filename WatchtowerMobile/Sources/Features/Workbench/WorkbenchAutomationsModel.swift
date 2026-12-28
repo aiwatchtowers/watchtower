@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import WatchtowerKit
 import WatchtowerSync
 
@@ -276,5 +277,86 @@ struct AutomationRunFlow {
             message = text
         }
         return nil
+    }
+}
+
+/// One workbench's Automations run (`AutomationRunFlow`) and what sends it, kept in `AppNavigation.automationRuns`
+/// rather than the segment's `@State` (iPhone Duo spec §7, A3): its start form is presented from the tab's host
+/// (`TabSheet.startForm`), so a fold that builds the segment again keeps the sheet, and its Run and close still reach
+/// this run. All on the main actor.
+@MainActor
+@Observable
+final class AutomationRunModel {
+    var flow = AutomationRunFlow()
+    let workbenchID: Int64
+    @ObservationIgnored private let replica: WorkbenchReplicaModel
+    @ObservationIgnored private let writer: BoardWriter
+    @ObservationIgnored private let device: () -> String?
+    /// Presents the start form on the tab the segment is on (`AppNavigation.present`).
+    @ObservationIgnored var presentForm: (StartFormSheetModel) -> Void = { _ in }
+
+    init(workbenchID: Int64, replica: WorkbenchReplicaModel, writer: BoardWriter, device: @escaping () -> String?) {
+        self.workbenchID = workbenchID
+        self.replica = replica
+        self.writer = writer
+        self.device = device
+    }
+
+    var host: TowerHost { TowerHost(replica.snapshot.heartbeat, device: device()) }
+
+    /// A row's Run.
+    func tap(_ automation: WorkbenchAutomation) {
+        send(flow.tap(automation, notAllowed: AutomationRunText.notAllowed(host)))
+        presentOpenForm()
+    }
+
+    /// The confirmation's or the sheet's Run: sent only when the automation is still what was presented; a changed
+    /// one takes its new route once the sheet or dialog has closed (#2683).
+    func submit(_ presented: WorkbenchAutomation, sheet: StartFormSheetModel?) {
+        let current = WorkbenchAutomationsModel.lookup(presented, workbenchID: workbenchID, in: replica.snapshot)
+        send(flow.submit(presented, current: current, sheet: sheet))
+        // The dialog may have closed before its button's action ran.
+        if flow.confirming == nil, flow.form == nil { closed() }
+    }
+
+    /// The sheet or dialog finished closing: a waiting re-route presents now.
+    func closed() {
+        send(flow.dismissed(notAllowed: AutomationRunText.notAllowed(host)))
+        presentOpenForm()
+    }
+
+    private func presentOpenForm() {
+        if let form = flow.form { presentForm(form) }
+    }
+
+    /// Sends the run with the automation as the replica holds it now, checked again right before the writer: one
+    /// that changed or left the workbench meanwhile sends nothing and shows why.
+    private func send(_ send: AutomationRunFlow.Send?) {
+        guard let send else { return }
+        Task {
+            let presented = switch send {
+            case let .run(automation, _), let .sheet(automation, _): automation
+            }
+            let current = WorkbenchAutomationsModel.lookup(presented, workbenchID: workbenchID, in: replica.snapshot)
+            guard let fresh = flow.revalidate(send, current: current) else { return }
+            do {
+                switch fresh {
+                case let .run(automation, confirmed):
+                    try await writer.runAutomation(automation, workbenchID: workbenchID, confirmed: confirmed)
+                case let .sheet(automation, sheet):
+                    try await writer.runAutomation(automation, workbenchID: workbenchID, sheet: sheet)
+                }
+            } catch {
+                flow.message = BoardWriteText.sendError(error)
+            }
+        }
+    }
+
+    func dismiss(_ failure: WorkbenchAutomationsModel.Failure) {
+        do {
+            try writer.dismissRun(failure)
+        } catch {
+            flow.message = error.localizedDescription
+        }
     }
 }
