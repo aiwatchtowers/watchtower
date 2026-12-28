@@ -8,6 +8,15 @@ public enum MacLoadPeriod: String, Codable, CaseIterable, Sendable {
     case hour, day, week, year
 
     public var title: String { rawValue.capitalized }
+
+    /// The times under this period's charts.
+    var tickFormat: String {
+        switch self {
+        case .hour, .day: "HH:mm"
+        case .week: "EEE"
+        case .year: "MMM"
+        }
+    }
 }
 
 /// `mac_load_request`, no entity: the hub publishes the load and this period's chart for 2 minutes. Sent again every
@@ -24,11 +33,8 @@ public struct MacLoadRequestParams: ActionParams {
 
 /// What the hub last published of its Mac's load (mac load spec §5): `mac_load-now`, the `mac_load.get` result, and a
 /// `mac_load-history-<period>` per period asked for so far, the `mac_load.history` result. The records stay when nobody
-/// looks; `takenAt` says how old they are.
+/// looks; `takenAt` says how old the numbers are.
 public struct MacLoadSnapshot: Equatable, Sendable {
-    /// A chart is published once a minute and `now` every few seconds, so a chart this much older is still of one look.
-    static let chartLag: TimeInterval = 180
-
     public var now: MacLoadState?
     public var charts: [MacLoadPeriod: MacLoadChart] = [:]
     /// Records that did not open or decode in this read.
@@ -59,14 +65,8 @@ public struct MacLoadSnapshot: Equatable, Sendable {
         return snapshot
     }
 
-    /// When the numbers on screen with `period`'s chart were taken: the time of `now`, or the chart's own when it was
-    /// kept from an earlier look. Nil without a record.
-    public func takenAt(_ period: MacLoadPeriod) -> Date? {
-        let end = charts[period]?.end
-        guard let at = now?.at.flatMap(MacLoadChart.date) else { return end }
-        guard let end, at.timeIntervalSince(end) > Self.chartLag else { return at }
-        return end
-    }
+    /// When the live numbers were taken; nil before the first ones. A chart says itself when it ends (`MacLoadChart.ticks`).
+    public var takenAt: Date? { now?.at.flatMap(MacLoadChart.date) }
 
     /// Nothing has been collected yet, as far as this phone knows: `period`'s chart is there and no chart has a point.
     public func historyStarts(_ period: MacLoadPeriod) -> Bool {
@@ -119,6 +119,26 @@ public enum MacLoadPresentation {
         default: "\(seconds / 86_400) d ago"
         }
         return "Updated \(age)" + (notAnswering ? ". \(Self.notAnswering)" : "")
+    }
+
+    /// What VoiceOver says for a chart: its title and note, the highest value of each line that has one, the period.
+    public static func spoken(
+        _ title: String,
+        note: String? = nil,
+        highest lines: [(name: String, points: [MacLoadChartPoint])],
+        unit: String,
+        period: MacLoadPeriod
+    ) -> String {
+        let values = lines.compactMap { line in
+            line.points.map(\.value).max().map { (line.name.isEmpty ? "" : line.name + " ") + scale($0) + unit }
+        }
+        let highest = values.isEmpty ? nil : "highest " + values.joined(separator: ", ")
+        return [title, note, highest, "over the last \(period.rawValue)"].compactMap { $0 }.joined(separator: ", ")
+    }
+
+    /// A number of a chart's scale: at most one digit after the point.
+    public static func scale(_ value: Double) -> String {
+        value.formatted(.number.precision(.fractionLength(0...1)).grouping(.never).locale(Locale(identifier: "en_US_POSIX")))
     }
 
     private static func whole(_ value: Double) -> Int { Int(value.rounded()) }
@@ -194,21 +214,51 @@ public struct MacLoadChart: Equatable, Sendable {
         Self.roundTop((read + written).map(\.value).max() ?? 0)
     }
 
-    /// Five times across the axis; the last is now.
-    public func ticks(timeZone: TimeZone = .current) -> [(date: Date, label: String)] {
-        let format = DateFormatter()
-        format.locale = Locale(identifier: "en_US_POSIX")
-        format.timeZone = timeZone
-        format.dateFormat = switch period {
-        case .hour, .day: "HH:mm"
-        case .week: "EEE"
-        case .year: "MMM"
+    /// A chart is published once a minute and the live numbers every few seconds: up to this much older it is of one look.
+    static let lag: TimeInterval = 180
+
+    /// The times under the charts: round ones, and the end, which is "now" unless the chart is older than the live
+    /// numbers, taken at `numbersAt`: then its own time. A round time too near an end is left out, so that no label
+    /// runs into the last one or out of the card.
+    public func ticks(numbersAt: Date?, calendar: Calendar = .current) -> [(date: Date, label: String)] {
+        let length = end.timeIntervalSince(start)
+        let shown = start.addingTimeInterval(0.06 * length)...end.addingTimeInterval(-0.16 * length)
+        let format = Self.formatter(period.tickFormat, calendar)
+        return roundTimes(calendar).filter(shown.contains).map { ($0, format.string(from: $0)) }
+            + [(end, endLabel(numbersAt: numbersAt, calendar: calendar))]
+    }
+
+    private func endLabel(numbersAt: Date?, calendar: Calendar) -> String {
+        guard let numbersAt, numbersAt.timeIntervalSince(end) > Self.lag else { return "now" }
+        return Self.formatter(calendar.isDate(end, inSameDayAs: numbersAt) ? "HH:mm" : "MMM d", calendar).string(from: end)
+    }
+
+    /// Every quarter of an hour, 6 hours, midnight or quarter of a year around the axis.
+    private func roundTimes(_ calendar: Calendar) -> [Date] {
+        let day = calendar.startOfDay(for: start)
+        switch period {
+        case .hour:
+            let hour = calendar.dateInterval(of: .hour, for: start)?.start ?? start
+            return (0...8).compactMap { calendar.date(byAdding: .minute, value: 15 * $0, to: hour) }
+        case .day:
+            // By the hour of the day, not by adding hours: the day the clocks change is not 24 hours long.
+            return (0...1).compactMap { calendar.date(byAdding: .day, value: $0, to: day) }.flatMap { day in
+                [0, 6, 12, 18].compactMap { calendar.date(bySettingHour: $0, minute: 0, second: 0, of: day) }
+            }
+        case .week:
+            return (0...7).compactMap { calendar.date(byAdding: .day, value: $0, to: day) }
+        case .year:
+            let year = calendar.dateInterval(of: .year, for: start)?.start ?? start
+            return (0...8).compactMap { calendar.date(byAdding: .month, value: 3 * $0, to: year) }
         }
-        let quarter = end.timeIntervalSince(start) / 4
-        return (0..<4).map { index in
-            let date = start.addingTimeInterval(quarter * Double(index))
-            return (date, format.string(from: date))
-        } + [(end, "now")]
+    }
+
+    private static func formatter(_ format: String, _ calendar: Calendar) -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = calendar.timeZone
+        formatter.dateFormat = format
+        return formatter
     }
 
     /// The first of 1, 2, 5, 10, 20, 50, … that is not below `value`.

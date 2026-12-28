@@ -10,13 +10,14 @@ struct MacLoadSection: View {
     @Bindable var watch: MacLoadWatch
     let now: Date
     @State private var viewer = UUID()
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let load = watch.snapshot.now
-        let takenAt = watch.snapshot.takenAt(watch.period)
+        let takenAt = watch.snapshot.takenAt
         Section {
             VStack(alignment: .leading, spacing: Spacing.large) {
-                HStack(spacing: Spacing.regular) {
+                tiles {
                     tile("CPU", MacLoadPresentation.cpu(load))
                     tile("Memory", MacLoadPresentation.memory(load))
                     tile("Disk", MacLoadPresentation.disk(load))
@@ -27,7 +28,7 @@ struct MacLoadSection: View {
                     }
                     .pickerStyle(.segmented)
                     .accessibilityIdentifier("macload.period")
-                    charts(load)
+                    charts(load, takenAt: takenAt)
                 }
             }
             .padding(.vertical, Spacing.small)
@@ -43,13 +44,22 @@ struct MacLoadSection: View {
         .id(ObjectIdentifier(watch))
     }
 
+    /// Side by side, or one under another where the text is too large for a third of the width.
+    private var tiles: AnyLayout {
+        typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: Spacing.regular)) : AnyLayout(HStackLayout(spacing: Spacing.regular))
+    }
+
     @ViewBuilder
-    private func charts(_ load: MacLoadState?) -> some View {
+    private func charts(_ load: MacLoadState?, takenAt: Date?) -> some View {
         if watch.snapshot.historyStarts(watch.period) {
             Text(MacLoadPresentation.historyStarts).font(TypeScale.meta).foregroundStyle(.secondary)
         } else if let chart = watch.snapshot.charts[watch.period] {
-            MacLoadCharts(chart: chart, installedMemory: load?.memTotal, diskNote: MacLoadPresentation.diskNote(load))
-                .equatable()
+            MacLoadCharts(
+                chart: chart, ticks: chart.ticks(numbersAt: takenAt).map(MacLoadCharts.Tick.init),
+                installedMemory: load?.memTotal, diskNote: MacLoadPresentation.diskNote(load)
+            )
+            .equatable()
         } else if !watch.notAnswering {
             // A period this phone never asked for.
             ProgressView().frame(maxWidth: .infinity)
@@ -70,16 +80,30 @@ struct MacLoadSection: View {
 
 /// The four charts on one time axis. Equatable: the numbers above change every few seconds, the charts once a minute.
 private struct MacLoadCharts: View, Equatable {
+    struct Tick: Equatable {
+        let date: Date
+        let label: String
+    }
+
     let chart: MacLoadChart
+    let ticks: [Tick]
     let installedMemory: Int64?
     let diskNote: String
 
     private static let height: CGFloat = 66
-    private static let scaleWidth: CGFloat = 44
     private static let dotArea: CGFloat = 12
+
+    /// One width for all four scales, so that the time axes line up.
+    @ScaledMetric(relativeTo: .caption2) private var scaleWidth: CGFloat = 44
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.chart == rhs.chart && lhs.ticks == rhs.ticks && lhs.installedMemory == rhs.installedMemory && lhs.diskNote == rhs.diskNote
+    }
 
     private struct Line {
         let name: String
+        let spokenName: String
         let points: [MacLoadChartPoint]
         let tone: PhoneTone
     }
@@ -87,21 +111,27 @@ private struct MacLoadCharts: View, Equatable {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.large) {
             block("CPU", note: chart.cpuAverage.map { "average " + MacLoadPresentation.percent($0) },
-                  lines: [Line(name: "CPU", points: chart.cpu, tone: .blue)], top: 100, unit: "%")
-            block("Memory", lines: [Line(name: "used", points: chart.memory, tone: .purple),
-                                    Line(name: "swap", points: chart.swap, tone: .swapLine)],
+                  lines: [Line(name: "CPU", spokenName: "", points: chart.cpu, tone: .blue)], top: 100, unit: "%")
+            block("Memory", lines: [Line(name: "used", spokenName: "used", points: chart.memory, tone: .purple),
+                                    Line(name: "swap", spokenName: "swap", points: chart.swap, tone: .swapLine)],
                   top: chart.memoryTop(installed: installedMemory), unit: " GB")
             block("Disk space", note: diskNote,
-                  lines: [Line(name: "used", points: chart.diskUsed, tone: .green)], top: 100, unit: "%")
-            block("Disk speed", lines: [Line(name: "read", points: chart.read, tone: .blue),
-                                        Line(name: "write, MB/s", points: chart.written, tone: .green)],
-                  top: chart.speedTop, unit: "", showsTimes: true)
+                  lines: [Line(name: "used", spokenName: "", points: chart.diskUsed, tone: .green)], top: 100, unit: "%")
+            block("Disk speed", lines: [Line(name: "read", spokenName: "read", points: chart.read, tone: .blue),
+                                        Line(name: "write, MB/s", spokenName: "write", points: chart.written, tone: .green)],
+                  top: chart.speedTop, unit: "", spokenUnit: " MB/s", showsTimes: true)
         }
     }
 
-    /// One chart under its title. Two lines are named beside it.
+    /// One chart under its title. Two lines are named beside it. VoiceOver reads the block as one sentence.
     private func block(
-        _ title: String, note: String? = nil, lines: [Line], top: Double, unit: String, showsTimes: Bool = false
+        _ title: String,
+        note: String? = nil,
+        lines: [Line],
+        top: Double,
+        unit: String,
+        spokenUnit: String? = nil,
+        showsTimes: Bool = false
     ) -> some View {
         VStack(alignment: .leading, spacing: Spacing.regular) {
             HStack(spacing: Spacing.medium) {
@@ -117,9 +147,10 @@ private struct MacLoadCharts: View, Equatable {
                 }
             }
             plot(lines, top: top, unit: unit, showsTimes: showsTimes)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel([title, note, "over the last \(chart.period.rawValue)"].compactMap { $0 }.joined(separator: ", "))
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(MacLoadPresentation.spoken(
+            title, note: note, highest: lines.map { ($0.spokenName, $0.points) }, unit: spokenUnit ?? unit, period: chart.period))
     }
 
     private func plot(_ lines: [Line], top: Double, unit: String, showsTimes: Bool) -> some View {
@@ -145,24 +176,26 @@ private struct MacLoadCharts: View, Equatable {
             AxisMarks(position: .trailing, values: [0, top / 2, top]) { value in
                 AxisGridLine()
                 AxisValueLabel {
-                    // One width, so that the four time axes line up.
-                    Text((value.as(Double.self) ?? 0).formatted(.number.precision(.fractionLength(0...1)).grouping(.never)) + unit)
-                        .frame(width: Self.scaleWidth, alignment: .leading)
+                    Text(MacLoadPresentation.scale(value.as(Double.self) ?? 0) + unit)
+                        .frame(width: scaleWidth, alignment: .leading)
                 }
             }
         }
         .chartXAxis {
             if showsTimes {
-                let ticks = chart.ticks()
-                AxisMarks(values: ticks.map(\.date)) { value in
-                    AxisValueLabel(anchor: value.index == 0 ? .topLeading : value.index == ticks.count - 1 ? .topTrailing : .top) {
-                        Text(ticks[value.index].label)
-                    }
+                // `aligned` centres a label on its tick; the automatic preset starts it there.
+                AxisMarks(preset: .aligned, values: shownTicks.map(\.date)) { value in
+                    AxisValueLabel { Text(shownTicks[value.index].label) }
                 }
             }
         }
         // The times are below the plot, not part of its height.
         .chartPlotStyle { $0.frame(height: Self.height) }
+    }
+
+    /// Large text has room for the first time and the last one.
+    private var shownTicks: [Tick] {
+        typeSize.isAccessibilitySize && ticks.count > 2 ? [ticks[0], ticks[ticks.count - 1]] : ticks
     }
 
     private static func alone(_ points: [MacLoadChartPoint]) -> [MacLoadChartPoint] {

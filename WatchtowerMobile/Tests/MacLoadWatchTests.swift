@@ -129,6 +129,64 @@ final class MacLoadWatchTests: XCTestCase {
         held.forEach { $0.resume() }
     }
 
+    /// Scrolled to the spend and back: the same look goes on, with its minute and its silence.
+    func testAShortAbsenceIsTheSameLook() async {
+        let watch = watch()
+        watch.appear(screen)
+        await settle()
+        await advance(20)
+        watch.disappear(screen)
+        await settle()
+        await advance(4)
+        watch.appear(screen)
+        await settle()
+        XCTAssertEqual(asked.count, 1, "asked 24 s ago")
+        await advance(5)
+        XCTAssertFalse(watch.notAnswering)
+        await advance(1)
+        XCTAssertTrue(watch.notAnswering, "30 s from the first request")
+
+        watch.disappear(screen)
+        await settle()
+        await advance(4)
+        watch.appear(screen)
+        XCTAssertTrue(watch.notAnswering, "still silent, at once")
+        await settle()
+        await advance(25)
+        XCTAssertEqual(asked.count, 1)
+        await advance(1)
+        XCTAssertEqual(asked.count, 2, "60 s after the first")
+    }
+
+    /// The minute came while the section was away: nothing then, one request on the return.
+    func testARequestDueInAShortAbsenceGoesOutOnTheReturn() async {
+        let watch = watch()
+        watch.appear(screen)
+        await settle()
+        await advance(58)
+        watch.disappear(screen)
+        await settle()
+        await advance(4)
+        XCTAssertEqual(asked.count, 1)
+        watch.appear(screen)
+        await settle()
+        XCTAssertEqual(asked.count, 2)
+    }
+
+    func testALongerAbsenceIsANewLook() async {
+        let watch = watch()
+        watch.appear(screen)
+        await settle()
+        await advance(30)
+        watch.disappear(screen)
+        await settle()
+        await advance(10)
+        watch.appear(screen)
+        await settle()
+        XCTAssertEqual(asked.count, 2)
+        XCTAssertFalse(watch.notAnswering)
+    }
+
     // MARK: - Not answering
 
     func testNotAnsweringOnlyAfterTheRoutesPatience() async throws {
@@ -286,7 +344,7 @@ final class MacLoadWatchTests: XCTestCase {
 
     private func host(_ demo: Demo, clock: UsageScreenClock = UsageScreenClock()) -> HostedStack {
         let host = HostedStack(NavigationStack { UsageScreen(clock: clock) }, env: demo.env, linking: demo.root.linking)
-        // The section is at the end of a List, which builds its rows as they come near the screen.
+        // A List builds its rows as they come near the screen: tall enough for all of them.
         host.window.frame.size.height = 3_000
         return host
     }
@@ -296,7 +354,7 @@ final class MacLoadWatchTests: XCTestCase {
     func testTheSectionShowsTheKeptNumbersWithTheirAgeAndAsks() async throws {
         let demo = try await demo()
         let watch = demo.env.activeSession.macLoad
-        let taken = try XCTUnwrap(watch.snapshot.takenAt(.day))
+        let taken = try XCTUnwrap(watch.snapshot.takenAt)
         let host = host(demo, clock: UsageScreenClock { taken.addingTimeInterval(14 * 60) })
         defer { host.close() }
         try await host.settle { self.labels(host).contains("Updated 14 min ago") }
@@ -343,6 +401,23 @@ final class MacLoadWatchTests: XCTestCase {
         }
     }
 
+    /// The switch goes off on the Mac while the section is looked at.
+    func testTheSectionGoesWithTheCapability() async throws {
+        let demo = try await demo()
+        demo.env.activate(DemoSeed.secondary.hubID)
+        let session = demo.env.activeSession
+        try await publish([heartbeat(inbox: "on")], to: DemoSeed.secondary, demo)
+        try await pollBounded({ session.offersMacLoad }, "the switch is on")
+        let host = host(demo)
+        defer { host.close() }
+        try await host.settle { session.macLoad.isLooking }
+        XCTAssertTrue(labels(host).contains(MacLoadPresentation.title))
+
+        try await publish([heartbeat(inbox: "on", macLoad: nil)], to: DemoSeed.secondary, demo)
+        try await pollBounded({ !session.offersMacLoad }, "the switch is off")
+        try await host.settle { !session.macLoad.isLooking && !self.labels(host).contains(MacLoadPresentation.title) }
+    }
+
     /// Another Mac on screen: never the first one's numbers, and it is asked at once.
     func testAnotherMacShowsItsOwnNumbersAndIsAskedAtOnce() async throws {
         let demo = try await demo()
@@ -366,13 +441,13 @@ final class MacLoadWatchTests: XCTestCase {
         XCTAssertEqual(sent.map(\.params), [["period": .string("day")]])
     }
 
-    private func heartbeat(inbox: String) throws -> CloudRecord {
+    private func heartbeat(inbox: String, macLoad: String? = "on") throws -> CloudRecord {
         let (hub, now) = (DemoSeed.secondary, Date())
         let beat = HeartbeatPayload(
             updatedAt: now, appVersion: "demo", hubID: hub.hubID, macName: hub.macName, flavor: hub.flavor,
             lastPublishAt: now, lastRelayAt: now, relayBacklog: 0, accounts: [], enabledAt: now.addingTimeInterval(-86_400),
             ownerUser: "", sharing: .none, hubKind: hub.kind,
-            capabilities: HeartbeatCapabilities(inbox: inbox, inboxReason: "policy", macLoad: "on")
+            capabilities: HeartbeatCapabilities(inbox: inbox, inboxReason: "policy", macLoad: macLoad)
         )
         return try CloudRecordFactory.record(for: beat, modifiedAt: now)
     }

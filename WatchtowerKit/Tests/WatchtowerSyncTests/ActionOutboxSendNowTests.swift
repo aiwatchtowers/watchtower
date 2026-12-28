@@ -97,4 +97,73 @@ final class ActionOutboxSendNowTests: XCTestCase {
         XCTAssertTrue(final)
         XCTAssertTrue(try phone.store.pendingActions().isEmpty, "a refusal is listed nowhere")
     }
+
+    // MARK: - A transport move and a shutdown
+
+    /// Lets every task that is ready run.
+    private func settle() async {
+        for _ in 0..<200 { await Task.yield() }
+    }
+
+    /// The hold came while the action was being sealed: it is not written.
+    func testAHoldDuringTheSealStopsTheWrite() async throws {
+        let phone = try await makePhone(ordered: true)
+        let outbox = phone.outbox
+        let held = expectation(description: "the hold returned")
+        await outbox.setSendNowSealedHook {
+            Task {
+                await outbox.holdFlushes()
+                held.fulfill()
+            }
+            while await !outbox.flushesHeld { await Task.yield() }
+        }
+        let sent = try await outbox.sendNow(kind: .macLoadRequest)
+        XCTAssertFalse(sent)
+        await fulfillment(of: [held], timeout: 5)
+        let writes = await phone.recorder.conditionalSaves
+        XCTAssertTrue(writes.isEmpty)
+    }
+
+    /// `holdFlushes()` and `drain()` promise that nothing is written once they return: they wait for a running send.
+    func testAHoldAndADrainWaitForARunningSend() async throws {
+        let waits: [@Sendable (ActionOutbox) async -> Void] = [{ await $0.holdFlushes() }, { await $0.drain() }]
+        for wait in waits {
+            let phone = try await makePhone(ordered: true)
+            let outbox = phone.outbox
+            let gate = await phone.inner.suspendNextSave()
+            let sending = Task { try await outbox.sendNow(kind: .macLoadRequest) }
+            await gate.waitUntilReached()
+            let returned = Flag()
+            let waiting = Task {
+                await wait(outbox)
+                await returned.set()
+            }
+            await settle()
+            let early = await returned.isSet
+            XCTAssertFalse(early, "a write is still running")
+            gate.open()
+            await waiting.value
+            let sent = try await sending.value
+            XCTAssertTrue(sent)
+        }
+    }
+
+    /// The other way round nothing waits: a send that hangs holds up no queued action.
+    func testAHungSendDelaysNoQueuedAction() async throws {
+        let phone = try await makePhone(ordered: true)
+        let outbox = phone.outbox
+        let gate = await phone.inner.suspendNextSave()
+        let sending = Task { try await outbox.sendNow(kind: .macLoadRequest) }
+        await gate.waitUntilReached()
+        let id = try await outbox.enqueue(kind: .targetDone, entityRecordName: "target-42")
+        _ = try await outbox.flush()
+        XCTAssertEqual(try phone.store.pendingActions().first { $0.id == id }?.delivery, .sent)
+        gate.open()
+        _ = try await sending.value
+    }
+
+    private actor Flag {
+        private(set) var isSet = false
+        func set() { isSet = true }
+    }
 }

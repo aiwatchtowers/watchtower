@@ -54,7 +54,7 @@ final class MacLoadTests: XCTestCase {
         XCTAssertEqual(Text.cpu(read.now), "34%")
         XCTAssertEqual(Text.memory(read.now), "41/64 GB")
         XCTAssertEqual(Text.disk(read.now), "228 GB")
-        XCTAssertEqual(read.takenAt(.hour), taken)
+        XCTAssertEqual(read.takenAt, taken)
 
         XCTAssertEqual(Set(read.charts.keys), [.hour, .year])
         let hour = try XCTUnwrap(read.charts[.hour])
@@ -94,7 +94,7 @@ final class MacLoadTests: XCTestCase {
     func testNoRecordsReadAsNothing() async throws {
         let read = try await snapshot([:])
         XCTAssertEqual(read, MacLoadSnapshot())
-        XCTAssertNil(read.takenAt(.day))
+        XCTAssertNil(read.takenAt)
     }
 
     func testTheRequestIsAsTheHubReadsIt() throws {
@@ -126,15 +126,21 @@ final class MacLoadTests: XCTestCase {
         XCTAssertEqual(status(-600), "Updated just now")
     }
 
-    /// The charts come once a minute, the numbers every few seconds: a chart that is only that much behind does not age
-    /// the section, one kept from an earlier look does.
-    func testAnOldChartAgesTheSection() throws {
+    /// The status line tells the age of the live numbers. A chart kept from an earlier look says itself when it ends.
+    func testAnOldChartEndsWithItsOwnTime() throws {
+        let numbers = taken.addingTimeInterval(90)
         var read = MacLoadSnapshot(now: MacLoadState(enabled: true, at: "2026-12-27T10:01:30Z"))
-        read.charts[.hour] = try chart([])
-        XCTAssertEqual(read.takenAt(.hour), taken.addingTimeInterval(90))
-        XCTAssertEqual(read.takenAt(.week), taken.addingTimeInterval(90))
         read.charts[.week] = try chart([], start: "2026-12-17T10:00:00Z", end: "2026-12-24T10:00:00Z", period: .week)
-        XCTAssertEqual(read.takenAt(.week), taken.addingTimeInterval(-3 * 86_400))
+        XCTAssertEqual(read.takenAt, numbers)
+        XCTAssertNil(MacLoadSnapshot().takenAt)
+
+        func end(_ end: String, numbersAt: Date?) throws -> String? {
+            try chart([], start: "2026-12-20T10:00:00Z", end: end, period: .week).ticks(numbersAt: numbersAt, calendar: gmt).last?.label
+        }
+        XCTAssertEqual(try end("2026-12-27T10:00:00Z", numbersAt: numbers), "now")
+        XCTAssertEqual(try end("2026-12-27T09:58:30Z", numbersAt: numbers), "now", "3 minutes")
+        XCTAssertEqual(try end("2026-12-27T09:58:29Z", numbersAt: numbers), "09:58")
+        XCTAssertEqual(try end("2026-12-24T10:00:00Z", numbersAt: numbers), "Dec 24", "another day")
     }
 
     // MARK: - Charts
@@ -164,14 +170,46 @@ final class MacLoadTests: XCTestCase {
         XCTAssertEqual(try chart([]).speedTop, 1)
     }
 
+    private var gmt: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        return calendar
+    }
+
+    private func labels(_ start: String, _ end: String, _ period: MacLoadPeriod, _ calendar: Calendar? = nil) throws -> [String] {
+        try chart([], start: start, end: end, period: period).ticks(numbersAt: nil, calendar: calendar ?? gmt).map(\.label)
+    }
+
+    /// Round times, none so near an end that its label would run into "now" or out of the card.
     func testTheTimesUnderTheCharts() throws {
-        func labels(_ start: String, _ period: MacLoadPeriod) throws -> [String] {
-            try chart([], start: start, end: "2026-12-27T12:00:00Z", period: period).ticks(timeZone: .gmt).map(\.label)
-        }
-        XCTAssertEqual(try labels("2026-12-27T11:00:00Z", .hour), ["11:00", "11:15", "11:30", "11:45", "now"])
-        XCTAssertEqual(try labels("2026-12-26T12:00:00Z", .day), ["12:00", "18:00", "00:00", "06:00", "now"])
-        XCTAssertEqual(try labels("2026-12-20T12:00:00Z", .week), ["Sun", "Tue", "Thu", "Fri", "now"])
-        XCTAssertEqual(try labels("2025-12-27T12:00:00Z", .year), ["Dec", "Mar", "Jun", "Sep", "now"])
+        XCTAssertEqual(try labels("2026-12-27T11:08:00Z", "2026-12-27T12:08:00Z", .hour), ["11:15", "11:30", "11:45", "now"])
+        XCTAssertEqual(try labels("2026-12-26T12:08:00Z", "2026-12-27T12:08:00Z", .day), ["18:00", "00:00", "06:00", "now"])
+        XCTAssertEqual(try labels("2026-12-26T16:00:00Z", "2026-12-27T16:00:00Z", .day), ["18:00", "00:00", "06:00", "12:00", "now"])
+        XCTAssertEqual(try labels("2026-12-20T12:08:00Z", "2026-12-27T12:08:00Z", .week), ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "now"])
+        XCTAssertEqual(try labels("2025-12-27T12:08:00Z", "2026-12-27T12:08:00Z", .year), ["Apr", "Jul", "Oct", "now"])
+        let ticks = try chart([], start: "2026-12-26T12:08:00Z", end: "2026-12-27T12:08:00Z", period: .day).ticks(numbersAt: nil, calendar: gmt)
+        XCTAssertEqual(ticks.first?.date, MacLoadChart.date("2026-12-26T18:00:00Z"))
+        XCTAssertEqual(ticks.last?.date, MacLoadChart.date("2026-12-27T12:08:00Z"))
+    }
+
+    /// The night the clocks change is an hour shorter: the hours stay round.
+    func testTheHoursStayRoundWhenTheClocksChange() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        XCTAssertEqual(try labels("2026-03-07T21:00:00Z", "2026-03-08T21:00:00Z", .day, calendar), ["18:00", "00:00", "06:00", "12:00", "now"])
+    }
+
+    func testTheSpokenChartNamesItsHighestValues() throws {
+        let data = try chart([
+            MacLoadPoint(at: "2026-12-27T09:00:00Z", cpuPercent: 10, memUsed: 44 * gib, readPerSecond: 1_500_000),
+            MacLoadPoint(at: "2026-12-27T09:01:00Z", cpuPercent: 52, memUsed: 40 * gib)
+        ])
+        XCTAssertEqual(Text.spoken("CPU", note: "average 31%", highest: [("", data.cpu)], unit: "%", period: .hour),
+                       "CPU, average 31%, highest 52%, over the last hour")
+        XCTAssertEqual(Text.spoken("Memory", highest: [("used", data.memory), ("swap", data.swap)], unit: " GB", period: .hour),
+                       "Memory, highest used 44 GB, over the last hour", "no swap was read")
+        XCTAssertEqual(Text.spoken("Disk speed", highest: [("read", data.read)], unit: " MB/s", period: .hour),
+                       "Disk speed, highest read 1.5 MB/s, over the last hour")
     }
 
     func testTheDiskNoteTakesTheUsedShare() {

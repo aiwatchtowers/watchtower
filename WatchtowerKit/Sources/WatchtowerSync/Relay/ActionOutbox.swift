@@ -76,6 +76,10 @@ public actor ActionOutbox {
     var retrying: Set<String> = []
     /// The actions `sendNow` sent since launch whose final echo has not come.
     var sentNow: Set<String> = []
+    /// The `sendNow` calls running now, each by an id of its own.
+    var sendingNow: [UUID: Task<Bool, Error>] = [:]
+    /// Tests only: awaited by `sendNow` right after the seal, so a test can start a hold there.
+    var sendNowSealedHook: (@Sendable () async -> Void)?
     /// Set by `holdFlushes()` once the hub moved to another transport: this outbox writes nothing more (rule 13).
     var flushesHeld = false
     /// Set at init (`heldUntilListed`) for a session whose outbox still holds actions owed a listing (an app's route

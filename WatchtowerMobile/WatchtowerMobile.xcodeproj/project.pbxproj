@@ -310,6 +310,7 @@
 		85906C65622DBB179B5AA6CD /* HostedStack.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9B36395090AC010CA5D10E8 /* HostedStack.swift */; };
 		860FBE1732F3A0F8ED1F56B6 /* InboxApprovalState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E5358EA2BD807B41E0638F9 /* InboxApprovalState.swift */; };
 		86886F1BC8E073451E37DFCD /* SessionDetailModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C31DCEEDF952183BAF4ECC6 /* SessionDetailModel.swift */; };
+		86905B0421640681B54C60E7 /* HubSession+Route.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A3F0607C144C8076CE45E79 /* HubSession+Route.swift */; };
 		8765A16977897B4DC5DF91D2 /* RelayUpgradeWiringTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95B98F90EB8CC76A6479FA03 /* RelayUpgradeWiringTests.swift */; };
 		87B5A9169905994CA11D1762 /* EventDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69EA29ACA1FC531EAFBFC1EC /* EventDetailView.swift */; };
 		881A82500886AF1637714550 /* ChatSendTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9403473D4755D9239D806F3 /* ChatSendTests.swift */; };
@@ -887,6 +888,7 @@
 		78DCED28B8F3FC973EC75173 /* RouteStashTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RouteStashTests.swift; sourceTree = "<group>"; };
 		790EDA0792AA0F8934CF6925 /* TransportRequest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransportRequest.swift; sourceTree = "<group>"; };
 		79C6B10F877A72110F44E3CF /* RelayLinkBed.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayLinkBed.swift; sourceTree = "<group>"; };
+		7A3F0607C144C8076CE45E79 /* HubSession+Route.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "HubSession+Route.swift"; sourceTree = "<group>"; };
 		7A42D8F07ABDB5B3EB3ABC5A /* RelayChatClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayChatClient.swift; sourceTree = "<group>"; };
 		7B9E50CC046843A2E4AC8F54 /* PendingOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PendingOverlay.swift; sourceTree = "<group>"; };
 		7BA74B68775BD3EFDA241742 /* WatchmanShield.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchmanShield.swift; sourceTree = "<group>"; };
@@ -1629,6 +1631,7 @@
 				3F85904478D4CEABAE6CE7DB /* HubSession+Overlays.swift */,
 				4856D6B222E9182B2632BE9B /* HubSession+ReaderStatus.swift */,
 				2C7BE965E32256F4C81D29A0 /* HubSession+RecordingHandover.swift */,
+				7A3F0607C144C8076CE45E79 /* HubSession+Route.swift */,
 				875EDFDCC672C2519A222DD3 /* HubSession+SealedStack.swift */,
 				FA2466DA58D361D0BBFD4A7D /* HubSession+Wake.swift */,
 				B056349E0EE896D46C6B9B7B /* HubSession+Watchman.swift */,
@@ -2367,6 +2370,7 @@
 				2566B87550293F9A17166902 /* HubSession+Overlays.swift in Sources */,
 				8FB166E987D0412D7DDBC10E /* HubSession+ReaderStatus.swift in Sources */,
 				ED65ED4CF15623705631BC86 /* HubSession+RecordingHandover.swift in Sources */,
+				86905B0421640681B54C60E7 /* HubSession+Route.swift in Sources */,
 				F315DC24557F63C696376B33 /* HubSession+SealedStack.swift in Sources */,
 				CD7632D37E7B6B71B272D44B /* HubSession+Wake.swift in Sources */,
 				94681A436DD0C22A7A396D3C /* HubSession+Watchman.swift in Sources */,

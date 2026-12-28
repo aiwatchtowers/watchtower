@@ -5,8 +5,9 @@ import XCTest
 @testable import WatchtowerMobile
 
 /// U1–U6 (iPhone usage mockup): the usage line on the Inbox, the Usage tile on Apps, the Usage screen, and the screen
-/// with the Mac asleep, with a plan signed in by an API key and with plan limits off on the Mac. U7–U10 (mac load mockup,
-/// phone.png): "This Mac" live, not answering, before the first numbers, and on a screen the policy leaves without usage.
+/// with the Mac asleep, with a plan signed in by an API key and with plan limits off on the Mac. U7–U13 (mac load mockup,
+/// phone.png): "This Mac" live, not answering, before the first numbers, on a screen the policy leaves without usage, with an old
+/// chart, and at an accessibility text size.
 extension ScreenshotTourTests {
     /// `SHOTS_ONLY=usage` runs `testTheUsageShots` alone.
     static let onlyUsage = ProcessInfo.processInfo.environment["WATCHTOWER_SHOTS_ONLY"] == "usage"
@@ -27,7 +28,7 @@ extension ScreenshotTourTests {
         XCTAssertEqual(written.count, 2 * rows.count)
     }
 
-    /// U1–U10. Puts the Mac to sleep and wakes it, and republishes the demo's usage record twice; leaves the demo's
+    /// U1–U13. Puts the Mac to sleep and wakes it, and republishes the demo's usage record twice; leaves the demo's
     /// own record and an awake Mac behind.
     func captureUsage(host: ScreenshotHost, demo: DemoHub) async throws -> [ScreenshotHost.IndexRow] {
         let env = host.env
@@ -76,11 +77,14 @@ extension ScreenshotTourTests {
             row("U7", "MacLoadSection", section, "the section alone: numbers just taken"),
             row("U8", "MacLoadSection", section, "the section alone: nothing new for 30 s, numbers 14 minutes old"),
             row("U9", "MacLoadSection", section, "the section alone: no record yet"),
-            row("U10", "UsageScreen", screen, "full app, the Inbox off by policy: the section under the empty text")
+            row("U10", "UsageScreen", screen, "full app, the Inbox off by policy: the section under the empty text"),
+            row("U11", "MacLoadSection", section, "the section alone: live numbers over a chart of an earlier look"),
+            row("U12", "MacLoadSection", section, "the section alone at an accessibility text size: the tiles stacked"),
+            row("U13", "MacLoadSection", section, "U12 scrolled to its end")
         ]
     }
 
-    /// U7–U10. The section alone runs on a watch of its own whose clock the test moves; the last frame puts the policy on
+    /// U7–U13. The section alone runs on a watch of its own whose clock the test moves; the last frame puts the policy on
     /// the demo Mac and takes it off again.
     private func captureMacLoad(
         host: ScreenshotHost, demo: DemoHub, usageScreen: (AppEnvironment) -> some View
@@ -107,6 +111,13 @@ extension ScreenshotTourTests {
         let old = DemoSeed.macLoadSnapshot(now: now.addingTimeInterval(-14 * 60))
         try await host.capture("U8-usage-this-mac-not-answering", section(old, silent: true))
         try await host.capture("U9-usage-this-mac-waiting", section(nil))
+
+        var kept = DemoSeed.macLoadSnapshot(now: now)
+        kept.charts = DemoSeed.macLoadSnapshot(now: now.addingTimeInterval(-3 * 86_400)).charts
+        try await host.capture("U11-usage-this-mac-old-chart", section(kept))
+        try await host.capture(
+            "U12-usage-this-mac-large-text",
+            section(DemoSeed.macLoadSnapshot(now: now)).dynamicTypeSize(.accessibility3), endName: "U13-usage-this-mac-large-text-end")
 
         let beat = try XCTUnwrap(DemoSeed.records(now: Date()).first { $0.recordName == HeartbeatPayload.recordName })
         var json = try XCTUnwrap(JSONSerialization.jsonObject(with: beat.payload) as? [String: Any])

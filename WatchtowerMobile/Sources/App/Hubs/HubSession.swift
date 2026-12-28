@@ -219,7 +219,7 @@ final class HubSession {
     /// The tower's plan limits and AI spend as the usage line, the Apps tile and the Usage screen draw them.
     let usageReplica = UsageReplicaModel()
     /// This Mac's load on the Usage screen, asked for while it is looked at.
-    let macLoad: MacLoadWatch
+    @ObservationIgnored private(set) lazy var macLoad = Self.makeMacLoad(outbox, route: route, foreground: isActive)
     /// The ordered outbox as the phone shows it (relay client Phase 1): waiting and Not delivered counts, and
     /// whether the outbox's last flush stopped on a refusal. Always empty for a hub on today's path.
     private(set) var outboxBacklog = OutboxBacklog.empty
@@ -611,7 +611,7 @@ final class HubSession {
             transport: secure, store: store, deviceID: device?.deviceID, route: route ?? .cloudKit(.private),
             heldUntilListed: link?.relayActionsOwed == true, now: now)
         self.outbox = outbox
-        (reportRequests, macLoad) = (.sending(through: outbox), Self.makeMacLoad(outbox, route: route, foreground: startsActive))
+        reportRequests = SessionReportRequester.sending(through: outbox)
         chatRequests = SessionChatRequester.sending(through: outbox, store: store, timings: openTimings)
         (overlays, boardWriter, askAnswerer) = Self.makeWriters(outbox: outbox, store: store, drafts: askDrafts, hubID: hubID, route: route)
         sessionStarts = SessionStarter.sending(through: outbox, store: store, now: now)
