@@ -291,6 +291,7 @@ The goals start unchosen. Continue works with none chosen and still goes through
 | Creating fails | the sheet stays open with the text and the reason |
 | No provider, or the chat is busy | the target exists; the text waits in the chat's box |
 | The new chat tab cannot be created | the target and its other chats stay as they were; Assistant shows the reason, and Brainstorm can be pressed again |
+| The brainstorm mark cannot be written at the start | nothing is sent; the target and the text stay, the chat shows the reason, and Brainstorm can be pressed again |
 | The target is deleted while its brainstorm waits | nothing is sent |
 | The app quits during a reply | the target and the partial reply stay; Retry continues |
 | The app quits before the first message is sent | the target stays with its full text; Brainstorm can be opened from it |
@@ -325,6 +326,7 @@ Everything else is behind **What else happened**, unchanged. With no line that q
 | Contract | Change | Approval |
 |---|---|---|
 | `TGT-BRIEF-02` | brief on Brainstorm (in the sheet or on the target's page), not on Enter | asks #3264, #3265, #1556 |
+| `TGT-BRIEF-01` | one clause added to axis 3: the owner's trust setting does not apply while the chat's brainstorm is open. The guards are unchanged | this spec |
 | `TGT-BRIEF-03` | strengthened: while a chat's brainstorm is open, an `execute` block is a pending card too, and a trusted write tool waits for Approve. Everything else in it and its guards stay | this spec |
 | `FOLDER-01` | one-time exception in the text; the guard is unchanged | ask #3265 |
 
@@ -334,7 +336,7 @@ New contracts, written into `docs/inventory/` with their guards:
 - `INBOX-11`: the fresh start runs once, whole or not at all, and never touches an approval.
 - `MODULE-01`: a module that has produced something is never shown as not set up and cannot be removed.
 
-Unchanged and checked: `APPROVAL-01`, `INBOX-02`, `INBOX-05`, `INBOX-09` (the watermark is not written by the fresh start), `BGAI-01`, `BGAI-02`, `LOCAL-01`, `FEAT-01`, `FEAT-02`, `AUTO-04`, `AOH-01`, `CHAT-04`, `LEARN-01`, `TGT-BRIEF-01`.
+Unchanged and checked: `APPROVAL-01`, `INBOX-02`, `INBOX-05`, `INBOX-09` (the watermark is not written by the fresh start), `BGAI-01`, `BGAI-02`, `LOCAL-01`, `FEAT-01`, `FEAT-02`, `AUTO-04`, `AOH-01`, `CHAT-04`, `LEARN-01`.
 
 ## Guard tests that read the touched code
 
@@ -368,6 +370,7 @@ Found by search, not by running them. "Fails" means it fails until the named fix
 | `ViewDatabaseWriteCallSiteTests` | no | writes go through a view model |
 | `OnboardingGoalsModelTests`, `OnboardingFeaturePlanTests` | yes | the default is empty (D6) |
 | `ComposedTextRedrawTests`, `TargetBriefCenterTests`, `TargetComposerLogicTests` | yes | Enter creates only (D7) |
+| `KeyboardShortcutCatalogTests` | only if one of the two lists is left behind | change the catalog and `docs/guide/reference/keyboard-shortcuts.md` together |
 | `TargetChatViewModelTests` (the prompt ends with the questions block) | no | the new block goes before it |
 | `ActionStripActionsViewTests`, `InboxReadingPaneTests`, `NoOwnerEmptyStateViewTests` | yes | the cheat sheet is opened from the shared "?" |
 | `docs/guide` size and link tests | maybe | keep pages under 8 KB |
