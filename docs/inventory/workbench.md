@@ -576,9 +576,11 @@ Since 2026-12-27 (board #3033, Antigravity CLI, owner approved with the spec
 `docs/superpowers/specs/2026-12-13-agy-harness-design.md`): `watchtower
 integrate agy --workbench N` merges one hook group and one MCP entry of ours
 into the folder's `.agents/hooks.json` and `.agents/mcp_config.json`, both
-files of the owner's repository. Every other byte stays, our entries are
-recognised by their command as above, and a file that is not the expected
-JSON, or a link that leaves the folder, is left alone and reported. Each file
+files of the owner's repository. Every other byte stays, our hooks are
+recognised by their command as above and our MCP entry by its name
+`watchtower-workbench`, as Claude Code's registration is, and a file that is
+not the expected JSON, or a link that leaves the folder, is left alone and
+reported. Each file
 is written whole through a temp file and a rename; one that changed since it
 was read, or whose link now leads elsewhere, is read and merged once more and
 then left as it is. A tracked file is never hidden from git: its diff is
@@ -589,7 +591,7 @@ always visible to git, also when another worktree still has a copy with
 nothing but ours. What the installs made, each skill by its name, is kept in
 `.agents/.watchtower-install.json` (`devpack.FolderRecord`, untracked and
 hidden); a file there that is not such a record, or is a link, is not ours
-and stays. `--remove` deletes a file only when the record says so, git does not
+and stays, and an install that would have written it says so. `--remove` deletes a file only when the record says so, git does not
 track it, it is no link and nothing of the owner's is in it; any other one
 keeps the owner's entries, or `{}`. A lost record therefore keeps the file.
 Any other exclude line, those of the shared skills included, stays while
@@ -625,7 +627,7 @@ skill, would make every later `integrate` a risk to the owner's own setup.
 - Session cleanup (2026-10-14, board #535) — in `internal/devpack/workbench_cleanup_permission_test.go`: `TestProj04_CleanupPermissionKeepsOwnerPermissions` (the owner's allow and deny entries, their order and other keys stay next to exactly one rule of ours), `TestProj04_MalformedPermissionsRefusedByEveryWorkbenchStep`, `TestProj04_CleanupPermissionRefusesASymlinkOutsideTheFolder`; supporting: `TestCleanupAllowRuleAndCommandQuoteTheBinaryTheSameWay`, `TestCleanupPermission_IdempotentAndReplacesStaleBin`, `TestCleanupPermission_MalformedSettingsIsAnErrorNotAnOverwrite`, `TestCleanupPermission_WriteKeepsAnEntryAddedMeanwhile`, `TestCleanupPermission_OwnerBareOrRelativeRuleIsNeverOurs`, `TestCleanupPermission_SymlinkInsideTheFolderIsFollowed`, `TestCleanupPermission_DirectoryLinkOutsideWithNoFile`
 - supporting: `internal/devpack/workbench_ask_guard_test.go::TestAskToolBlock_InAnotherMatcherGroupIsRepaired` (our entry under `""`, `"*"`, no matcher or `Bash` counts as missing and moves back to its own group, the owner's hooks there kept), `TestRemoveAskGuardHooksKeepsTheOwnerEntries`, `TestStatusWorkbench_AskGuardFlagsEachMissingHook` (a marker prompt alone is not installed, Repair replaces it)
 - `internal/devpack/workbench_methodology_test.go::TestProj04_PresetNoneRemovesOnlyOurFlow` (2026-10-15: ours removed, an edited copy and a foreign file byte-identical)
-- Antigravity CLI (2026-12-27, board #3033) — `internal/harness/agy/workbench_install_test.go::TestProj04_AgyInstallKeepsOwnerHooks`, `internal/harness/agy/workbench_remove_test.go::TestProj04_AgyRemovalKeepsOwnerFiles`; supporting, in the same files: `TestInstallAgy_ForeignEntryUnhidesTheFile`, `TestRemoveAgy_ForeignEntryUnhidesTheFile`, `TestRemoveAgy_KeepsAForeignRecord`, `TestRemoveAgy_KeepsLinesOfOtherWorktrees`, `TestRemoveAgy_Skills`, `TestInstallAgy_RepointedLink`, `TestInstallAgy_Atomic`; `internal/devpack/exclude_worktrees_test.go`; `cmd/integrate_folder_agent_test.go::TestIntegrateRemove_SharedSkillsStayForTheLastAgent`
+- Antigravity CLI (2026-12-27, board #3033) — `internal/harness/agy/workbench_install_test.go::TestProj04_AgyInstallKeepsOwnerHooks`, `internal/harness/agy/workbench_remove_test.go::TestProj04_AgyRemovalKeepsOwnerFiles`; supporting, in the same files: `TestInstallAgy_ForeignEntryUnhidesTheFile`, `TestRemoveAgy_ForeignEntryUnhidesTheFile`, `TestRemoveAgy_KeepsAForeignRecord`, `TestRemoveAgy_KeepsLinesOfOtherWorktrees`, `TestRemoveAgy_Skills`, `TestInstallAgy_RepointedLink`, `TestInstallAgy_Atomic`; `internal/devpack/exclude_worktrees_test.go`, `internal/devpack/folder_record_test.go::TestFolderRecord_WriteKeepsWhatIsNotARecord`; `cmd/integrate_folder_agent_test.go::TestIntegrateRemove_SharedSkillsStayForTheLastAgent`
 - `internal/devpack/workbench_methodology_test.go::TestProj04_DriftedV8KeepsSingleFileNoFlow` (Claude Code and Codex copies)
 - Multi-folder workbench (2026-11-18, board #2003, spec §6.7, owner approved with the spec): one more entry of ours under `PostToolUse` — the synchronous `workbench outside-touch --workbench N` (`timeout: 5`) in its own group with matcher `Read|Edit|Write|MultiEdit|NotebookEdit|Glob|Grep`, beside (never inside) the state entry's group and the owner's groups; installed and removed with the state hooks but not one of them (`state_hooks` does not count it; `integrate status` reports it as `outside_touch`) — `internal/devpack/workbench_outside_touch_test.go::TestProj04_OutsideTouchHookKeepsOwnerHooks` (the owner's `Read` group and no-matcher entry kept exactly, ours once in its own group, a stale binary's entry updated in place with the owner's key on it kept); `TestInstallWorkbenchInstallsTheStateHooks`, `TestInstallStateHooksAddsSubagentStopAndStart` and the legacy migration tests now expect that second `PostToolUse` group (assertions added, none relaxed)
 - Multi-folder workbench (2026-11-18, board #2003, ask #1545) — supporting, the install runs in every folder under the same rules: `cmd/workbench_folder_test.go` (`TestFolderAddInstallsWithTheBenchID`, `TestFolderAddInstallFailureKeepsTheFolder`, `TestFolderLocateReinstallsAtTheNewPath`, `TestResyncInstallsEveryFolder`), `cmd/workbench_merge_test.go` (`TestWorkbenchMergeMovesAndReinstalls`, `TestWorkbenchSessionEnsureInstallReinstallsAMergedFolder`), `internal/workbenchfolders/merge_test.go::TestMergeReinstallsWorktreesOfMovedSessions`
@@ -3566,6 +3568,7 @@ owner never saw.
 
 ## Changelog
 
+- 2026-12-28 (Antigravity CLI, board #3033, final review): **PROJ-04** — the Antigravity paragraph says what the install does: our MCP entry is known by its name, as Claude Code's registration is, and an install record is never written over a file that is not one, or through a link. New guard: `TestFolderRecord_WriteKeepsWhatIsNotARecord`.
 - 2026-12-28 (Antigravity CLI, board #3033, final review): **PROJ-12** — an owner's Return pressed while a line's Return is held leaves that line's end unknown in every case, a give-up included: it is never shown as sent, never offered as unsent and never sent again. This replaces fix round 4's "the owner's own Return wins", text of the branch that no release had; no released guard relaxed or renamed.
 - 2026-12-28 (Antigravity CLI, board #3033, the workbench brief): guard names only, no contract text changed — an Antigravity session now gets the same session brief, the owner's instructions (**PROJ-22**) and the channel hint line (**PROJ-26**) included, from its `SessionStart` hook, or from the first `PreInvocation` of a resumed run, which has no `SessionStart`. **PROJ-22** lists three supporting tests.
 - 2026-12-28 (Antigravity CLI, board #3033): guard names only, no contract text changed — **PROJ-12** lists `TestAgyNothingSubmittedBeforeFirstHook` and `TestProj12_AgyInsideAnotherAgentsTerminalHoldsNothing`, **PROJ-13** lists `TestProj13_AgyStopFollowsTheMode`.

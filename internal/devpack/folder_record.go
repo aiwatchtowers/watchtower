@@ -43,6 +43,7 @@ func ReadFolderRecord(folder string) FolderRecord {
 
 // Write stores r as the folder's record; an empty one removes the file, when
 // it is a record of ours. A link to one stays, its target claiming nothing.
+// Nothing is recorded over a link or a file that is no record of ours.
 func (r FolderRecord) Write(folder string) error {
 	path, err := ResolveSymlinkInside(folderRecordPath(folder), folder)
 	if err != nil {
@@ -50,6 +51,14 @@ func (r FolderRecord) Write(folder string) error {
 	}
 	if len(r.Created) == 0 && len(r.Skills) == 0 {
 		return clearFolderRecord(folder, path)
+	}
+	switch info, err := os.Lstat(folderRecordPath(folder)); {
+	case os.IsNotExist(err):
+	case err != nil:
+		return fmt.Errorf("inspecting %s: %w", FolderRecordRel, err)
+	case !info.Mode().IsRegular() || !isFolderRecord(path):
+		return fmt.Errorf("%s is not a file Watchtower wrote, so it was left as it is and this setup was not recorded; "+
+			"move it away and set up again", FolderRecordRel)
 	}
 	slices.Sort(r.Created)
 	slices.Sort(r.Skills)
