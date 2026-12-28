@@ -860,3 +860,111 @@ func TestStep_FailureIsAnError(t *testing.T) {
 		})
 	}
 }
+
+// Main's history is read only for what neither HEAD nor the file settles: in
+// a treeless partial clone the read may fetch.
+func TestStep_OwnersCommitWithMainsFileReadsNoHistory(t *testing.T) {
+	f := newRecipeRepo(t)
+	main := f.land(t, recipeText)
+	addFile(t, f.dir, recipeRel, editedText, 0o644)
+	put(t, f.dir, recipeText)
+	r := &recorder{}
+	done, err := stepIn(f.dir, f.options(r), main)
+	require.NoError(t, err)
+	require.True(t, done)
+	assert.Equal(t, recipeText, staged(t, f.dir))
+	history := 0
+	for _, args := range r.calls {
+		if args[0] == "--literal-pathspecs" && args[1] == "log" {
+			history++
+		}
+	}
+	assert.Zero(t, history, "reads of main's history")
+}
+
+// The end of the run that comes before a write starts none.
+func TestStep_QuitBeforeAWriteStartsNone(t *testing.T) {
+	for write, last := range map[string]string{"update-index": "ls-files", "merge": "symbolic-ref"} {
+		t.Run(write, func(t *testing.T) {
+			f := newRecipeRepo(t)
+			main := f.save(t, recipeText)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			o, reads, written := f.options(nil), 0, false
+			o.Run = func(c context.Context, dir string, stdin []byte, name string, args ...string) ([]byte, int, error) {
+				written = written || args[0] == write
+				out, code, err := execRunner(c, dir, stdin, name, args...)
+				if args[0] == last {
+					// The index is read twice before it is written.
+					if reads++; write == "merge" || reads == 2 {
+						cancel()
+					}
+				}
+				return out, code, err
+			}
+			done, err := StepFolder(ctx, o, RecipeStep{Rel: recipeRel, Main: main})
+			require.ErrorIs(t, err, context.Canceled)
+			assert.False(t, done)
+			assert.False(t, written)
+			f.step(t, main) // the next run finishes
+			assert.Equal(t, main.Commit, head(t, f.dir))
+		})
+	}
+}
+
+// Main once had a folder where the recipe is now. A file below it is not a
+// version of the recipe, though a literal pathspec prints it too.
+func TestStep_HistoryBelowThePathIsNotTheRecipes(t *testing.T) {
+	below := recipeRel + "/inner"
+	for _, c := range []struct {
+		name    string
+		prepare func(t *testing.T, f *recipeRepo)
+		want    string
+	}{
+		{name: "the owner staged that file's text", want: editedText, prepare: func(t *testing.T, f *recipeRepo) {
+			put(t, f.dir, editedText)
+			gitIn(t, f.dir, "add", recipeRel)
+		}},
+		{name: "the owner untracked the recipe", want: "", prepare: func(t *testing.T, f *recipeRepo) {
+			addFile(t, f.dir, recipeRel, secondText, 0o644)
+			gitIn(t, f.dir, "rm", "-q", "--cached", recipeRel)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newRecipeRepo(t)
+			addFile(t, f.dir, below, editedText, 0o644)
+			gitIn(t, f.dir, "rm", "-q", "-r", recipeRel)
+			gitIn(t, f.dir, "commit", "-q", "-m", "no folder")
+			gitIn(t, f.dir, "push", "-q", Remote, "main")
+			main := f.land(t, recipeText)
+			c.prepare(t, f)
+			f.step(t, main)
+			assert.Equal(t, c.want, staged(t, f.dir))
+		})
+	}
+}
+
+// The owner committed the pushed text with a mode of their own.
+func TestStep_OwnersModeIsLeft(t *testing.T) {
+	f := newRecipeRepo(t)
+	main := f.land(t, recipeText)
+	addFile(t, f.dir, recipeRel, recipeText, 0o755)
+	before := folderState(t, f.dir)
+	f.step(t, main)
+	assert.Equal(t, before, folderState(t, f.dir))
+}
+
+// Main itself changed the mode: the version HEAD has was main's.
+func TestStep_ModeChangedOnMain(t *testing.T) {
+	f := newRecipeRepo(t)
+	addFile(t, f.dir, recipeRel, recipeText, 0o644)
+	gitIn(t, f.dir, "push", "-q", Remote, "main")
+	other := filepath.Join(t.TempDir(), "other")
+	gitIn(t, f.dir, "clone", "-q", f.origin, other)
+	gitIn(t, other, "update-index", "--chmod=+x", recipeRel)
+	gitIn(t, other, "commit", "-q", "-m", "mode")
+	gitIn(t, other, "push", "-q", Remote, "main")
+	gitIn(t, f.dir, "switch", "-q", "-c", "work")
+	f.step(t, f.fetch(t))
+	assert.True(t, strings.HasPrefix(gitIn(t, f.dir, "ls-files", "-s", "--", recipeRel), "100755 "))
+}

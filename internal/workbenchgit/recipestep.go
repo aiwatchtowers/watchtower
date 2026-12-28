@@ -72,10 +72,14 @@ const stopGrace = 5 * time.Second
 
 // writeContext is what a write to the owner's index or files runs under: a
 // push's limit, but not ctx's end. git killed half-way leaves a lock that
-// stops the owner's own git, or a half-written checkout.
-func (s folderStep) writeContext(ctx context.Context) (context.Context, context.CancelFunc) {
+// stops the owner's own git, or a half-written checkout. A ctx that has ended
+// already starts no write.
+func (s folderStep) writeContext(ctx context.Context) (context.Context, context.CancelFunc, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
 	ctx, cancel := pushContext(context.WithoutCancel(ctx), s.o)
-	return gitbin.WithGracefulStop(ctx, stopGrace), cancel
+	return gitbin.WithGracefulStop(ctx, stopGrace), cancel, nil
 }
 
 // isBusy: an operation is in progress, or another git writes the index. Both
@@ -164,7 +168,10 @@ func (s folderStep) stageRecipe(ctx context.Context) (bool, error) {
 	if want.blob != "" {
 		change = []string{"update-index", "--add", "--cacheinfo", want.mode + "," + want.blob + "," + s.path}
 	}
-	wctx, cancel := s.writeContext(ctx)
+	wctx, cancel, err := s.writeContext(ctx)
+	if err != nil {
+		return false, err
+	}
 	defer cancel()
 	_, err = s.r.git(wctx, change...)
 	if lockHeld(err) {
@@ -202,7 +209,8 @@ func indexEntry(ctx context.Context, r *repo, path string) (fileEntry, error) {
 // replaceable: the index entry holds no work of the owner's. It is what main
 // had once, a removal included: an earlier step staged that. It may also be
 // absent where HEAD has no file either, or the owner's own commit, when their
-// file on disk is main's version already.
+// file on disk is main's version already. The owner's commit of main's text
+// with a mode of their own stays.
 func (s folderStep) replaceable(ctx context.Context, have, want fileEntry) (bool, error) {
 	inHead, err := entryAt(ctx, s.r, s.head, s.path)
 	if err != nil {
@@ -211,13 +219,13 @@ func (s folderStep) replaceable(ctx context.Context, have, want fileEntry) (bool
 	if have == (fileEntry{}) && inHead == have {
 		return true, nil
 	}
-	if had, err := s.mainHad(ctx, have); had || err != nil {
-		return had, err
+	// Before main's history: in a treeless partial clone that read may fetch.
+	if have == inHead && have.blob != want.blob {
+		if same, err := s.onDisk(ctx, want.blob); same || err != nil {
+			return same, err
+		}
 	}
-	if have != inHead {
-		return false, nil
-	}
-	return s.onDisk(ctx, want.blob)
+	return s.mainHad(ctx, have)
 }
 
 // mainHad: main's history held e at the path, or, for no file, deleted the
@@ -225,15 +233,20 @@ func (s folderStep) replaceable(ctx context.Context, have, want fileEntry) (bool
 func (s folderStep) mainHad(ctx context.Context, e fileEntry) (bool, error) {
 	// Every commit and every parent of a merge; the owner's log settings must
 	// not change what is printed.
-	out, err := s.r.git(ctx, "--literal-pathspecs", "log", "--format=", "--raw", "--no-abbrev", "--no-renames",
+	out, err := s.r.git(ctx, "--literal-pathspecs", "log", "--format=", "--raw", "-z", "--no-abbrev", "--no-renames",
 		"--full-history", "--diff-merges=separate", "--no-follow", "--no-show-signature", s.main.Commit, "--", s.path)
 	if err != nil {
 		return false, err
 	}
-	for line := range strings.Lines(string(out)) { // :<old mode> <new mode> <old id> <new id> <status>\t<path>
-		f := strings.Fields(strings.TrimPrefix(line, ":"))
-		if len(f) < 5 {
-			continue
+	// :<old mode> <new mode> <old id> <new id> <status>\0<path>\0
+	records := strings.Split(string(out), "\x00")
+	for i := 0; i+1 < len(records); i += 2 {
+		f := strings.Fields(strings.TrimPrefix(strings.TrimSpace(records[i]), ":"))
+		if len(f) != 5 {
+			return false, fmt.Errorf("git log: unexpected output %q", records[i])
+		}
+		if records[i+1] != s.path {
+			continue // below the path: main once had a folder there
 		}
 		if e == (fileEntry{}) {
 			if f[4] == "D" {
@@ -279,7 +292,10 @@ func (s folderStep) fastForward(ctx context.Context) (bool, error) {
 	if strings.TrimSpace(string(branch)) != heads+s.main.Branch {
 		return true, nil
 	}
-	wctx, cancel := s.writeContext(ctx)
+	wctx, cancel, err := s.writeContext(ctx)
+	if err != nil {
+		return false, err
+	}
 	defer cancel()
 	// Whatever the owner's merge settings say: their staged work is not
 	// stashed away, and an ignored file is not overwritten.
