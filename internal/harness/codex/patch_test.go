@@ -2,6 +2,7 @@ package codex
 
 import (
 	"encoding/json"
+	"fmt"
 	"math/rand"
 	"path/filepath"
 	"slices"
@@ -49,8 +50,8 @@ func TestPatchFiles(t *testing.T) {
 		"a header after an update": {wrapped("*** Update File: a", "+x", "*** Add File: b\t"), []harness.FileChange{kept("/w/a"), kept("/w/b")}},
 		"a move onto another":      {wrapped("*** Update File: a", "*** Move to: b", "+x", "*** Delete File: b"), []harness.FileChange{gone("/w/a"), gone("/w/b")}},
 	} {
-		files, ok := patchFiles(c.patch, "/w")
-		assert.True(t, ok, name)
+		files, hint := patchFiles(c.patch, "/w")
+		assert.Empty(t, hint, name)
 		assert.Equal(t, c.want, files, name)
 	}
 }
@@ -76,14 +77,34 @@ func TestPatchFilesRefused(t *testing.T) {
 		"one file twice":        wrapped("*** Add File: a", "*** Delete File: ./a"),
 		"a NUL":                 wrapped("*** Add File: a\x00b"),
 	} {
-		_, ok := patchFiles(patch, "/w")
-		assert.False(t, ok, name)
+		_, hint := patchFiles(patch, "/w")
+		assert.Equal(t, patchHint, hint, name)
 	}
-	_, ok := patchFiles(wrapped("*** Add File: /a", "*** Add File: b"), "")
-	assert.False(t, ok, "a relative name and no folder")
-	files, ok := patchFiles(wrapped("*** Add File: /a"), "")
-	assert.True(t, ok)
+	_, hint := patchFiles(wrapped("*** Add File: /a", "*** Add File: b"), "")
+	assert.Equal(t, patchHint, hint, "a relative name and no folder")
+	files, hint := patchFiles(wrapped("*** Add File: /a"), "")
+	assert.Empty(t, hint)
 	assert.Equal(t, []harness.FileChange{{Path: "/a"}}, files)
+}
+
+func TestPatchFilesTooMany(t *testing.T) {
+	var headers []string
+	for i := range maxPatchFiles / 2 { // a move is two files
+		headers = append(headers, fmt.Sprintf("*** Update File: a%d", i), fmt.Sprintf("*** Move to: b%d", i), "+x")
+	}
+	files, hint := patchFiles(wrapped(headers...), "/w")
+	assert.Empty(t, hint)
+	assert.Len(t, files, maxPatchFiles)
+
+	patch := wrapped(append(headers, "*** Delete File: c")...)
+	files, hint = patchFiles(patch, "/w")
+	assert.Empty(t, files)
+	assert.Equal(t, patchManyHint, hint)
+	assert.Equal(t, patchManyHint, hookCall(t, "apply_patch", patch, "/w").UnreadHint)
+	ev := hookCall(t, "Bash", "apply_patch <<'EOF'\n"+patch+"\nEOF\n", "/w")
+	assert.Empty(t, ev.Files)
+	assert.Equal(t, patchManyHint, ev.UnreadHint)
+	assert.Equal(t, patchPrograms, ev.UnreadRuns)
 }
 
 func TestNormalizePatchCall(t *testing.T) {
@@ -132,6 +153,8 @@ func TestNormalizeShellPatch(t *testing.T) {
 		doc("cd /x/y && apply_patch <<'EOF'"):             "/x/y/a",
 		doc(`cd "a b" && apply_patch <<'EOF'`):            "/w/a b/a",
 		doc("cd 'a b' && apply_patch <<'EOF'"):            "/w/a b/a",
+		doc("cd '1' && apply_patch <<'EOF'"):              "/w/1/a",
+		doc("cd 1a && apply_patch <<'EOF'"):               "/w/1a/a",
 		"\n" + doc("cd .. && apply_patch << 'EOF'") + " ": "/a",
 	} {
 		ev := hookCall(t, "Bash", command, "/w")
@@ -148,6 +171,9 @@ func TestNormalizeShellPatch(t *testing.T) {
 		doc(`cd "$X" && apply_patch <<'EOF'`),
 		doc("cd ~/x && apply_patch <<'EOF'"),
 		doc("cd - && apply_patch <<'EOF'"),
+		doc("cd 1 && apply_patch <<'EOF'"),
+		doc("cd 12 && apply_patch <<'EOF'"),
+		doc("cd 0x1f && apply_patch <<'EOF'"),
 		doc("cd sub; apply_patch <<'EOF'"),
 		doc("cd sub || apply_patch <<'EOF'"),
 		doc("apply_patch <<-'EOF'"),

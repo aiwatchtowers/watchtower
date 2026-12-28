@@ -23,8 +23,13 @@ var patchPrograms = []string{patchTool, "applypatch", "--codex-run-as-apply-patc
 // changes.
 const (
 	patchHint      = "the files of this patch are not clear: send one apply_patch with *** Begin Patch, one *** Add File, *** Update File or *** Delete File section for each file, and *** End Patch"
+	patchManyHint  = "this patch changes too many files to check: split it into patches of at most 500 files each"
 	patchShellHint = "use the apply_patch tool, not a shell command, to change these files"
 )
+
+// maxPatchFiles bounds the files of one patch: each is judged apart, within the
+// guard hook's few seconds, and Codex runs a call whose hook did not answer.
+const maxPatchFiles = 1000
 
 // readPatchCall makes one Edit of an apply_patch call that names every file it
 // changes, and adds its files to a shell command that Codex applies as a
@@ -35,13 +40,14 @@ func readPatchCall(ev *harness.Event) {
 		patch := commandText(ev.ToolInput)
 		original := ev.ToolInput
 		ev.ToolName, ev.ToolInput = "", nil
-		ev.UnreadTool, ev.UnreadHint = patchTool, patchHint
-		files, ok := patchFiles(patch, ev.Cwd)
-		if !ok {
+		files, hint := patchFiles(patch, ev.Cwd)
+		ev.UnreadTool, ev.UnreadHint = patchTool, hint
+		if hint != "" {
 			return
 		}
 		raw, err := json.Marshal(map[string]string{"file_path": files[0].Path, "patch": patch})
 		if err != nil {
+			ev.UnreadHint = patchHint
 			return
 		}
 		ev.ToolName, ev.ToolInput, ev.RawInput = "Edit", raw, original
@@ -49,19 +55,20 @@ func readPatchCall(ev *harness.Event) {
 		ev.FlatTool, ev.Files = patchTool, files
 	case "Bash":
 		command := commandText(ev.ToolInput)
-		if files, ok := shellPatchFiles(command, ev.Cwd); ok {
+		files, hint := shellPatchFiles(command, ev.Cwd)
+		if hint == "" {
 			ev.FlatTool, ev.Files = patchTool, files
 			return
 		}
 		if mayNamePatch(command) {
-			ev.UnreadRuns, ev.UnreadHint = patchPrograms, patchShellHint
+			ev.UnreadRuns, ev.UnreadHint = patchPrograms, hint
 		}
 	}
 }
 
 // mayNamePatch reports a text with the letters every one of patchPrograms has,
-// in their order: whatever a shell drops between them (quotes, backslashes,
-// empty expansions), a command that names one is never missed.
+// in their order, whatever a shell drops between them (quotes, backslashes,
+// empty expansions). Only such a command is read for a run of one.
 func mayNamePatch(text string) bool {
 	rest := "applypatch"
 	for _, r := range strings.ToLower(text) {
@@ -88,29 +95,40 @@ func commandText(input json.RawMessage) string {
 var shellPatch = regexp.MustCompile(`^\s*(?:cd[ \t]+(?:([\w./@+,:=][\w./@+,:=-]*)|"([^"$` + "`" + `\\\n~]+)"|'([^'\\\n~]+)')[ \t]+&&[ \t]*)?` +
 	`(?:apply_patch|applypatch)[ \t]*<<[ \t]*(?:(\w+)|'(\w+)'|"(\w+)")[ \t]*\n`)
 
+// shellNumber is an unquoted word Codex's shell grammar takes for a number.
+var shellNumber = regexp.MustCompile(`^(?:0[xX][0-9a-fA-F]+|[0-9]+)$`)
+
 // shellPatchFiles are the files of a command in that form. With an unquoted
 // delimiter a text the shell could change is not read: what Codex sees and
-// what a shell would pass on may then differ.
-func shellPatchFiles(command, cwd string) ([]harness.FileChange, bool) {
+// what a shell would pass on may then differ. hint is what to do instead, ""
+// for a patch that was read.
+func shellPatchFiles(command, cwd string) (files []harness.FileChange, hint string) {
 	m := shellPatch.FindStringSubmatch(command)
 	if m == nil {
-		return nil, false
+		return nil, patchShellHint
 	}
 	folder, delimiter := m[1]+m[2]+m[3], m[4]+m[5]+m[6]
 	body, after, found := strings.Cut("\n"+command[len(m[0]):]+"\n", "\n"+delimiter+"\n")
 	if !found || strings.TrimSpace(after) != "" || m[4] != "" && strings.ContainsAny(body, "$`\\") {
-		return nil, false
+		return nil, patchShellHint
+	}
+	if shellNumber.MatchString(m[1]) { // no folder's name to Codex: a shell runs it all
+		return nil, patchShellHint
 	}
 	if folder != "" {
 		if strings.HasPrefix(folder, "-") {
-			return nil, false
+			return nil, patchShellHint
 		}
 		var ok bool
 		if cwd, ok = patchPath(folder, cwd); !ok {
-			return nil, false
+			return nil, patchShellHint
 		}
 	}
-	return patchFiles(body, cwd)
+	files, hint = patchFiles(body, cwd)
+	if hint == patchHint {
+		hint = patchShellHint
+	}
+	return files, hint
 }
 
 // patchPath is a path of a patch as Codex resolves it: joined to the call's
@@ -129,37 +147,42 @@ func patchPath(p, cwd string) (string, bool) {
 }
 
 // patchFiles are the files a patch changes, both names of a move (the old one
-// is deleted). ok is false for a patch Codex refuses and for one whose files
-// are not certain.
-func patchFiles(patch, cwd string) (files []harness.FileChange, ok bool) {
+// is deleted). hint is what to do instead with a patch Codex refuses, one whose
+// files are not certain and one of more than maxPatchFiles, "" otherwise.
+func patchFiles(patch, cwd string) (files []harness.FileChange, hint string) {
 	hunks, ok := parsePatch(patch)
 	if !ok || len(hunks) == 0 {
-		return nil, false
+		return nil, patchHint
 	}
-	add := func(name string, deleted bool) bool {
-		p, ok := patchPath(name, cwd)
-		if !ok {
-			return false
-		}
-		if i := slices.IndexFunc(files, func(f harness.FileChange) bool { return f.Path == p }); i >= 0 {
+	at := map[string]int{} // where each file is in files
+	add := func(p string, deleted bool) {
+		if i, seen := at[p]; seen {
 			files[i].Delete = files[i].Delete || deleted
-			return true
+			return
 		}
+		at[p] = len(files)
 		files = append(files, harness.FileChange{Path: p, Delete: deleted})
-		return true
 	}
 	changed := map[string]bool{}
 	for _, h := range hunks {
 		p, ok := patchPath(h.path, cwd)
 		if !ok || changed[p] { // Codex refuses two changes of one file
-			return nil, false
+			return nil, patchHint
 		}
 		changed[p] = true
-		if !add(h.path, h.deletes || h.moved) || h.moved && !add(h.moveTo, false) {
-			return nil, false
+		add(p, h.deletes || h.moved)
+		if h.moved {
+			to, ok := patchPath(h.moveTo, cwd)
+			if !ok {
+				return nil, patchHint
+			}
+			add(to, false)
+		}
+		if len(files) > maxPatchFiles {
+			return nil, patchManyHint
 		}
 	}
-	return files, true
+	return files, ""
 }
 
 const (

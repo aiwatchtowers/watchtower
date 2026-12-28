@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -165,6 +166,18 @@ func TestWatchmanGuard_CodexOrdinaryCallsPass(t *testing.T) {
 		"cat > notes.md <<'EOF'\napply_patch writes files\nEOF",
 		"command -v apply_patch",
 		"git log --oneline --grep=apply_patch | head -5",
+		"cd 'sub' && rg apply_patch .",
+		"rg -n '`apply_patch`' docs",
+		"rg -n '$(apply_patch)' docs",
+		"git commit -m 'use `apply_patch` tool'",
+		"echo 'use `apply_patch` here' >> notes.md",
+		"$GO test ./... -run apply_patch",
+		"$EDITOR apply_patch.rs",
+		`eval "$(mise activate)" && go test -run apply_patch ./x`,
+		"cargo test apply_patch",
+		"cargo test -p x apply_patch -- --nocapture",
+		"which apply_patch",
+		"psql <<'EOF'\nselect 1\napply_patch\nEOF",
 	} {
 		assert.Empty(t, runCodexGuard(t, deps, codexShell(t, folder, command)), command)
 	}
@@ -233,6 +246,65 @@ func TestWatchmanGuard_CodexUnread(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A command that starts a program in a place the reader does not know is
+// refused for a patch as for a delete: both names go by the same reading.
+func TestWatchmanGuard_CodexPatchProgramAsRm(t *testing.T) {
+	_, folder := guardSession(t, true)
+	var store *countingGuardStore
+	deps := guardDeps(t, &store)
+	deps.wake = func() {}
+	placeholder := regexp.MustCompile(`\bX\b`)
+	for _, shape := range []string{
+		"X", "ls && X", "ls\nX", "sudo X", "env A=1 X", "timeout 5 X", "(X)", "{ X; }", "! X", "if true; then X; fi",
+		"echo $(X)", "echo `X`", "echo \"$(X)\"", "a=$(X)", "diff <(X) b", "f() { X; }; f",
+		"bash -c 'X'", `bash -lc "X"`, "eval 'X'", "echo 'X' | sh", "sh <<'EOF'\nX\nEOF", "cat <<'EOF' | sh\nX\nEOF",
+		"case a in (a) X;; esac", "case a in a) X;; esac", "trap 'X' EXIT", "exec -a n X", "bash <(echo 'X')", `echo $'\''; X #'`,
+		"noglob X", "nocorrect X", "repeat 1 X", "- X", "setsid X", "arch -arm64 X", "gtimeout 5 X", "flock a X", "flock a -c 'X'",
+		"script -q /dev/null X", "taskpolicy -b X", "sandbox-exec -p a X", "watch X", "watch 'X'", "unbuffer X", "npx X", "uv run X",
+		"direnv exec . X", `find . -exec sh -c 'X' \;`, "fish -c 'X'", "tcsh -c 'X'", "su -c 'X'", "busybox sh -c 'X'", "tmux new -d 'X'",
+		"$RUN X", "rg() { \"$@\"; }; rg X", "rg a --pre 'X' .", "git rebase -x 'X' HEAD~1",
+		"cat <<END-Q\ntext\nEND-Q\nX", "cat <<END.X\ntext\nEND.X\nX", "cat <<'END-Q'\ntext\nEND-Q\nX", "cat <<EOF\n\tEOF\nEOF\nX",
+		"cat <<-EOF\ntext\n\tEOF\nX", "cat <<\\EOF\ntext\nEOF\nX", "cat <<E'O'F\ntext\nEOF\nX", "cat <<A <<B\na\nA\nb\nB\nX",
+		"cat > a.md <<END-Q\ntext\nEND-Q\nX", "echo 'X' > a.sh; sh a.sh", "psql <<'EOF'\n\\! X\nEOF",
+	} {
+		for _, program := range []string{"rm -rf /elsewhere", "apply_patch p.diff", "applypatch p.diff"} {
+			command := placeholder.ReplaceAllString(shape, program)
+			got := runCodexGuard(t, deps, codexShell(t, folder, command))
+			if program == "rm -rf /elsewhere" {
+				assert.NotEmpty(t, got, command)
+			} else {
+				assert.Truef(t, strings.HasPrefix(got, patchShell), "%s: %q", command, got)
+			}
+		}
+	}
+	for _, command := range []string{
+		"alias rg=env; rg apply_patch p", "git -c alias.a='!apply_patch p' a", // wider than the reading of rm
+		`exec -a apply_patch codex "$(cat p.diff)"`, "codex --codex-run-as-apply-patch p", "cat <<END-Q\ntext\nEND-Q\n" + shellPatchOf("*** Add File: a"),
+		"apply_pa${a}tch p", "apply_pa$1tch p", `apply\_patch p`, "ap'ply_pa'tch p", "cd 1 && " + shellPatchOf("*** Add File: a"),
+		"cd 12 && " + shellPatchOf("*** Add File: a"), "cd 0x1 && " + shellPatchOf("*** Add File: a"),
+	} {
+		got := runCodexGuard(t, deps, codexShell(t, folder, command))
+		assert.Truef(t, strings.HasPrefix(got, patchShell), "%s: %q", command, got)
+	}
+}
+
+// A patch of more files than are looked at in the hook's time is refused with
+// what to do.
+func TestWatchmanGuard_CodexPatchTooManyFiles(t *testing.T) {
+	_, folder := guardSession(t, true)
+	var store *countingGuardStore
+	deps := guardDeps(t, &store)
+	deps.wake = func() {}
+	many := make([]string, 1001)
+	for i := range many {
+		many[i] = fmt.Sprintf("*** Add File: a%d", i)
+	}
+	const split = "split it"
+	assert.Contains(t, runCodexGuard(t, deps, codexPatch(t, folder, many...)), split)
+	assert.Contains(t, runCodexGuard(t, deps, codexShell(t, folder, shellPatchOf(many...))), split)
+	assert.Empty(t, runCodexGuard(t, deps, codexPatch(t, folder, many[:1000]...)))
 }
 
 // A pass is for one patch: another text for the same file is another call.

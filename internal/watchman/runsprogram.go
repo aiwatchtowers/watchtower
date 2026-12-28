@@ -8,94 +8,146 @@ import (
 	"watchtower/internal/shellread"
 )
 
-// RunsProgram reports a shell command that runs one of programs, by its base
-// name, at any depth this reader follows; a name that starts with -- is an
-// option that counts as the first argument of any program. A command that only
-// mentions a name (a search, a commit message, a file's text) does not run it.
-// A part that cannot be read runs it when the name stands where a program may.
-// Not seen: a program that starts another from its own code or from a file.
+// RunsProgram reports a shell command that may run one of programs. As for an
+// rm in a text no row reads (rmSigns), a name in any place counts, quotes and
+// backslashes inside it dropped. Only what the reader knows to read or print
+// it is a mention: a search, a commit message, a test's name, a file's text
+// (withoutMentions). A name that starts with -- is an option of any program.
+//
+// Not seen: a name the shell puts together (a pattern, a variable's part, an
+// escape in $'…'), an alias or a copy under another name from an earlier call,
+// a program that starts it from its own code or from a file, and text kept
+// elsewhere and run later.
 func RunsProgram(command string, programs []string) bool {
+	command = goVariable(command)
 	if !namesAny(command, programs) {
 		return false
 	}
-	text := withoutDataHeredocs(command)
-	return slices.ContainsFunc(readCall(text, "").cmds, func(c shellCmd) bool {
-		if c.w[0] == hiddenMark || c.w[0] == unresolved {
-			return hiddenRuns(c.raw, text, programs)
+	return len(command) > maxCommandBytes || namesAny(withoutMentions(plainHeredoc(command)), programs)
+}
+
+// namesAny reports a text that holds one of names as a word: no file with an
+// extension (name.rs), no folder (name/x), no part of a longer name.
+func namesAny(text string, names []string) bool {
+	made := unquoted(text)
+	if strings.Contains(text, "{") { // {name,a}, na{me,}
+		for _, c := range commands(text) {
+			made += "\n" + strings.Join(c.w, " ")
 		}
-		if asksForProgram.MatchString(c.raw) {
-			return false
-		}
-		for i, w := range c.w {
-			ran := i == 0 || slices.Contains([]string{"-exec", "-execdir", "-ok", "-okdir"}, c.w[i-1])
-			if ran && slices.Contains(programs, programName(w)) || i == 1 && strings.HasPrefix(w, "--") && slices.Contains(programs, w) {
+	}
+	made = strings.ToLower(made)
+	return slices.ContainsFunc(names, func(name string) bool {
+		for at := 0; ; {
+			i := strings.Index(made[at:], name)
+			if i < 0 {
+				return false
+			}
+			from, to := at+i, at+i+len(name)
+			if beforeName.MatchString(made[max(0, from-maxCluster):from]) && !longerName.MatchString(made[to:min(len(made), to+2)]) {
 				return true
 			}
+			at = to
 		}
-		spans, ok := shellread.SplitSpans(c.raw)
-		return ok && commandStarts(c.raw, spans, programs) // <(name), ! name, a case's name
 	})
 }
 
-// asksForProgram is command -v <name>, which runs nothing.
-var asksForProgram = regexp.MustCompile(`^\s*command\s+-[vV]\b`)
+// maxCluster bounds the letters of an option a name may be attached to.
+const maxCluster = 8
 
-// namesAny reports a text that holds one of names, also with quotes or
-// backslashes inside it.
-func namesAny(text string, names []string) bool {
-	text = strings.ToLower(unquoted(text))
-	return slices.ContainsFunc(names, func(n string) bool { return strings.Contains(text, n) })
+var (
+	// beforeName is what may stand right before a program's name: no letter,
+	// or the option it is attached to (-cname).
+	beforeName = regexp.MustCompile(`(?:^|[^a-z0-9_.-]|(?:^|\s)-[a-z]+)$`)
+	longerName = regexp.MustCompile(`^(?:[a-z0-9_/]|[.-][a-z0-9_])`)
+)
+
+// goVariable is text with $GO, a Makefile's or a script's name for the go
+// tool, read as go when the call does not set it.
+func goVariable(text string) string {
+	if strings.Contains(text, "GO=") {
+		return text
+	}
+	return goProgram.ReplaceAllString(text, "${1}go ")
 }
 
-// hiddenRuns is RunsProgram for one command, raw, of the call text that the
-// reader cannot see into.
-func hiddenRuns(raw, text string, programs []string) bool {
-	spans, ok := shellread.SplitSpans(raw)
-	if !ok {
-		return namesAny(raw, programs)
+var goProgram = regexp.MustCompile(`(^|[\n;&|][ \t]*)(?:\$GO|"\$GO"|\$\{GO\}|"\$\{GO\}")[ \t]+`)
+
+// plainHeredoc is text with its one heredoc's delimiter in quotes when
+// nothing in the body is for the shell: the same to a shell, and a form
+// heredocBodies follows.
+func plainHeredoc(text string) string {
+	m := bareHeredoc.FindStringSubmatchIndex(text)
+	if m == nil || strings.Count(text, "<<") != 1 {
+		return text
 	}
-	words := make([]string, len(spans))
-	for i, s := range spans {
-		words[i] = s.Text
+	word := text[m[2]:m[3]]
+	_, body, _ := strings.Cut(text[m[3]:], "\n")
+	if end := heredocEnd(body, word); end < 0 || strings.ContainsAny(body[:end], "$`\\") {
+		return text
 	}
-	for len(words) > 0 && slices.Contains(startWords, words[0]) {
-		words = words[1:]
-	}
-	words = stripWrappers(words, &shellCmd{})
-	if len(words) == 0 {
-		return commandStarts(raw, spans, programs) // assignments alone
-	}
-	program := programName(strings.TrimLeft(words[0], "({"))
-	switch {
-	case shells[program], program == "eval", strings.HasPrefix(program, "$"):
-		return namesAny(text, programs) // the program or its commands may come from any part
-	case program == unresolved, program == "source", program == ".":
-		return namesAny(raw, programs)
-	}
-	return commandStarts(raw, spans, programs)
+	return text[:m[2]] + "'" + word + "'" + text[m[3]:]
 }
 
-// commandStarts reports one of programs where a command of raw may start. What
-// a quoted word holds in front of its first substitution is text.
-func commandStarts(raw string, spans []shellread.Span, programs []string) bool {
+var bareHeredoc = regexp.MustCompile(`<<[ \t]*([A-Za-z0-9_]+)(?:[ \t;&|>][^\n]*)?\n`)
+
+var (
+	// quoteUnclear is an expansion that may hold a quote; ownNames gives a
+	// known program another meaning; lastWord is a word of an earlier command.
+	quoteUnclear = regexp.MustCompile(`\$['"]|\$\{[^{}]*['"\\]`)
+	ownNames     = regexp.MustCompile(`\(\s*\)|\b(?:alias|function|hash|enable)\b|\bPATH=`)
+	lastWord     = regexp.MustCompile(`\$_\b|\$\{_\b`)
+	// foundIn is a search whose output is a list or a variable's value.
+	foundIn = regexp.MustCompile(`(\bin[ \t]+|\w=)"?\$\((?:rg|grep)[ \t][^()$` + "`" + `;|&<>\n]*\)"?`)
+	// leading are the words of a compound command, and the settings that name
+	// no program, in front of one.
+	leading = regexp.MustCompile(`^\s*(?:(?:if|then|elif|else|while|until|do|time|!|(?:LC_ALL|LANG|RUST_LOG|RUST_BACKTRACE|CGO_ENABLED)=[\w.-]*)\s+)+`)
+)
+
+// withoutMentions is text without what only reads or prints a name. All of it
+// comes back when a quote, a heredoc or a program's name may mean something
+// else than this reader takes it for.
+func withoutMentions(text string) string {
+	if strings.Contains(text, "\r") || quoteUnclear.MatchString(text) && unquotedAny(text, "$") || ownNames.MatchString(text) || lastWord.MatchString(text) {
+		return text
+	}
+	if _, _, followed := heredocBodies(text); !followed && unquotedHeredoc(text) {
+		return text
+	}
+	if found := foundIn.ReplaceAllString(text, "${1}x"); !strings.Contains(text, "--pre") && !hidesProgram.MatchString(found) {
+		text = found
+	}
+	segments := heredocSegments(text)
+	if slices.ContainsFunc(segments, func(s segment) bool { return !s.body && sendsOutput(s.text) }) {
+		return text
+	}
+	if !slices.ContainsFunc(segments, func(s segment) bool { return !s.body && !onlyReads(s.text) }) {
+		return "" // nothing in the call runs what it prints or writes
+	}
 	var out strings.Builder
-	at := 0
-	for _, s := range spans {
-		w := raw[s.Start:s.End]
-		out.WriteString(raw[at:s.Start])
-		at = s.End
-		switch from := substitution.FindStringIndex(w); {
-		case !strings.ContainsAny(w, `"'`) || !strings.ContainsAny(w, " \t\n;|&(){}`"):
-			out.WriteString(escapedOperator.ReplaceAllString(w, "_"))
-		case from != nil && !messageHeredoc(s.Text):
-			out.WriteString(w[from[0]:])
-		default:
-			out.WriteString("text")
+	line := "" // the commands before a body
+	for _, s := range segments {
+		if s.body {
+			if !readsBody(line, s.text) {
+				out.WriteString(s.text + "\n")
+			}
+			continue
+		}
+		line = s.text
+		parts := shellread.SplitCommands(line)
+		for i := range parts {
+			out.WriteString(unmentioned(parts, i) + "\n")
 		}
 	}
-	out.WriteString(raw[at:])
-	for _, m := range runStart.FindAllStringSubmatch(out.String(), -1) {
-		if name := programName(strings.NewReplacer(`"`, "", `'`, "", `\`, "").Replace(m[1])); slices.Contains(programs, name) {
+	return out.String()
+}
+
+// sendsOutput reports a line that sends what other commands print to a file or
+// a program: at the end of a compound command, or with exec for the rest.
+func sendsOutput(line string) bool {
+	parts := shellread.SplitCommands(line)
+	for i, p := range parts {
+		text := leading.ReplaceAllString(p.Text, "")
+		if blockEnd.MatchString(text) && passedOn(parts, i) || execWord.MatchString(text) && unquotedAny(text, "<>") {
 			return true
 		}
 	}
@@ -103,71 +155,132 @@ func commandStarts(raw string, spans []shellread.Span, programs []string) bool {
 }
 
 var (
-	substitution    = regexp.MustCompile("\\$\\(|`")
-	escapedOperator = regexp.MustCompile(`\\[;|&(){}]`)
-	// runStart is a word where a shell may look for a program, behind the
-	// words that may stand in front of one, a case's pattern included.
-	runStart = regexp.MustCompile("(?:^(?:[^()]*\\))?|[\\n;|&({`])\\s*" +
-		`(?:(?:!|coproc|do|then|else|elif|if|while|until|time|exec|command|builtin|nohup|sudo|env|xargs|\w+=[^\s;|&()]*|\d*(?:<|>>?)[ \t]*[^\s;|&()<>]+)[ \t]+(?:-p[ \t]+)?)*` +
-		"([^\\s;|&(){}<>`]+)")
-	// catHeredoc is the start of a word that is a heredoc's text.
-	catHeredoc = regexp.MustCompile(`^\$\(cat <<-?[ \t]*(?:(\w+)|'(\w+)'|"(\w+)")[ \t]*\n`)
+	blockEnd = regexp.MustCompile(`^\s*(?:(?:done|fi|esac)\b|[})])`)
+	execWord = regexp.MustCompile(`^\s*(?:(?:command|builtin)\s+)*exec\b`)
 )
 
-// messageHeredoc reports a word that is exactly $(cat <<D …) whose text runs
-// nothing: the usual form of a long commit message.
-func messageHeredoc(word string) bool {
-	if isQuotedHeredocCat(word) {
-		return true
+// unmentioned is what command i of a line has to say but its mentions.
+func unmentioned(parts []shellread.Part, i int) string {
+	text := leading.ReplaceAllString(parts[i].Text, "")
+	if passedOn(parts, i) {
+		return text
 	}
-	m := catHeredoc.FindStringSubmatch(word)
-	if m == nil {
+	words, ok := readableWords(text)
+	if ok {
+		if inner, isShell, _ := shellInner(words); isShell && inner != "" {
+			return withoutMentions(plainHeredoc(inner))
+		}
+		if mentions(words) {
+			return ""
+		}
+	}
+	text, _ = messagesBlanked(shellread.Part{Text: text})
+	return text
+}
+
+// readableWords are the words of a command, its wrappers (timeout 5) taken
+// off; ok is false when a part of it is another command.
+func readableWords(text string) (words []string, ok bool) {
+	if shellread.HiddenText(text) || unquotedAny(text, "(") {
+		return nil, false
+	}
+	if words, ok = shellread.SplitWords(text); !ok {
+		return nil, false
+	}
+	if len(words) > 1 && words[0] == "command" && (words[1] == "-v" || words[1] == "-V") {
+		return []string{"which"}, true // it only looks the names up
+	}
+	var c shellCmd
+	words = stripWrappers(words, &c)
+	return words, len(words) > 0 && len(c.assigns) == 0 && !c.xargs
+}
+
+// onlyReads reports a line whose every command reads, prints or commits.
+func onlyReads(line string) bool {
+	return !slices.ContainsFunc(shellread.SplitCommands(line), func(p shellread.Part) bool {
+		if strings.TrimSpace(p.Text) == "" {
+			return false
+		}
+		text, _ := messagesBlanked(p)
+		words, ok := readableWords(text)
+		return !ok || !mentions(words) || slices.Contains(runsFiles, words[0]) || gitDirWord(words, true)
+	})
+}
+
+// readsBody reports commands, up to a heredoc's body, that take it for text.
+func readsBody(line, body string) bool {
+	parts := shellread.SplitCommands(strings.TrimSuffix(line, "\n"))
+	at := slices.IndexFunc(parts, func(p shellread.Part) bool { return unquotedHeredoc(p.Text) })
+	if at < 0 || passedOn(parts, at) {
 		return false
 	}
-	body, after, found := cutHeredoc(word[len(m[0]):], m[1]+m[2]+m[3])
-	return found && strings.TrimSpace(after) == ")" && (m[1] == "" || !substitution.MatchString(body))
+	words, ok := readableWords(parts[at].Text)
+	return ok && (mentions(words) && !slices.Contains(runsFiles, words[0]) || words[0] == "psql" && !strings.ContainsAny(body, "\\"))
 }
 
-// cutHeredoc cuts text at the first line that is the delimiter alone; tabs in
-// front of it (<<-) do not count.
-func cutHeredoc(text, delimiter string) (body, after string, found bool) {
-	for at := 0; at < len(text); {
-		line, _, _ := strings.Cut(text[at:], "\n")
-		next := min(at+len(line)+1, len(text))
-		if strings.TrimLeft(line, "\t") == delimiter {
-			return text[:at], text[next:], true
-		}
-		at = next
+// passedOn reports command i of a line whose output goes to a file, or on to
+// a program that may run it.
+func passedOn(parts []shellread.Part, i int) bool {
+	if unquotedAny(noFileRedirect.ReplaceAllString(parts[i].Text, "$1"), ">") {
+		return true
 	}
-	return "", "", false
+	if words, ok := readableWords(parts[i].Text); ok && words[0] == "tee" {
+		return true
+	}
+	if i+1 == len(parts) || parts[i+1].Sep != "|" {
+		return false
+	}
+	words, ok := readableWords(strings.TrimPrefix(strings.TrimSpace(parts[i+1].Text), "xargs "))
+	return !ok || !mentions(words) || slices.Contains(runsFiles, words[0]) || passedOn(parts, i+1)
 }
 
-// heredocLine is a line with one heredoc.
-var heredocLine = regexp.MustCompile(`^[^\n]*?<<-?[ \t]*(?:(\w+)|'(\w+)'|"(\w+)")`)
+var (
+	// runsFiles are the known programs that run files of the work folder.
+	runsFiles = []string{"go", "make", "swift", "cargo", "pytest"}
+	// namesFiles take names of files or programs and run none.
+	namesFiles = []string{"which", "type", "whereis", "tee", "rm", "chmod", "touch", "stat", "file", "diff", "uniq", "column", "nl"}
+	cargoVerbs = []string{"test", "nextest", "bench", "check", "build", "clippy"}
+	// plainSed and plainAwk are scripts that run no program.
+	plainSed = regexp.MustCompile(`^(?:s[/|#,][^;\n]*[/|#,][gpI0-9]*|/[^;\n]*/[dp]|[0-9,$]+[dp])$`)
+	plainAwk = regexp.MustCompile(`^[^|]*$`)
+)
 
-// withoutDataHeredocs is text without the bodies of its heredocs that only
-// dataReaders get and in which a shell runs nothing.
-func withoutDataHeredocs(text string) string {
-	var out strings.Builder
-	from := 0 // where the commands not yet written start
-	for at := 0; at < len(text); {
-		line, _, more := strings.Cut(text[at:], "\n")
-		next := at + len(line) + 1
-		if !more {
-			break
-		}
-		m := heredocLine.FindStringSubmatch(line)
-		if m == nil || strings.Count(line, "<<") != 1 || !feedsDataReaders(text[from:next]) {
-			at = next
-			continue
-		}
-		body, after, found := cutHeredoc(text[next:], m[1]+m[2]+m[3])
-		if !found || m[1] != "" && substitution.MatchString(body) {
-			break
-		}
-		out.WriteString(strings.Replace(text[from:next], "<<", " ", 1))
-		from = len(text) - len(after)
-		at = from
+// mentions reports a command, written directly, that takes every name among
+// its words for text, a file or a test.
+func mentions(w []string) bool {
+	has := func(prefixes ...string) bool {
+		return slices.ContainsFunc(w[1:], func(a string) bool {
+			return slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(a, p) })
+		})
 	}
-	return out.String() + text[from:]
+	scripts := func(known *regexp.Regexp) bool { // its first word that is no option
+		i := slices.IndexFunc(w[1:], func(a string) bool { return a != "" && !strings.HasPrefix(a, "-") })
+		return i >= 0 && known.MatchString(w[1+i])
+	}
+	if w[0] == "git" && len(w) > 3 && w[1] == "-C" {
+		w = append([]string{"git"}, w[3:]...)
+	}
+	switch prog := w[0]; {
+	case searchCommands[prog]:
+		return !has("--pre", "--hostname-bin")
+	case slices.Contains(namesFiles, prog), plainReader(w), plainRepoCommand(w), plainMessageTaker(w):
+		return true
+	case prog == "git":
+		return len(w) > 1 && w[1] == "grep" && !has("--o") && !slices.ContainsFunc(w[1:], runsPager.MatchString)
+	case prog == "test", prog == "[": // an index in a word is run
+		return !slices.ContainsFunc(w, func(a string) bool { return strings.ContainsAny(a, "$`[") && a != "[" })
+	case prog == "cargo":
+		return len(w) > 1 && slices.Contains(cargoVerbs, w[1]) && !has("--config")
+	case prog == "pytest":
+		return true
+	case prog == "sort":
+		return !has("--comp")
+	case prog == "find":
+		return !has("-exec", "-ok", "-fprint")
+	case prog == "sed":
+		return !has("-f", "-e", "--f", "--e") && scripts(plainSed)
+	case prog == "awk":
+		return !has("-f", "-e", "--") && scripts(plainAwk) && !slices.ContainsFunc(w, func(a string) bool { return strings.Contains(a, "system") })
+	}
+	return false
 }
