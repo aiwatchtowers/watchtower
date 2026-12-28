@@ -1266,10 +1266,12 @@ test('nobody knows the lock: the load is not read, and its keys show dashes, or 
 });
 
 test('the load is read while the database fails, and its log line reaches the deck', async () => {
-  const p = await start(snapshot(), (log) => { log('load not read: ENOENT'); return LOAD; });
+  const p = await start(snapshot(), LOAD);
   p.data = Object.assign(new Error('no CLI'), { locked: false });
   await p.poll();
+  // Set only now, so that neither the number nor the line can come from a read before the failure.
+  p.load = (log) => { log('load not read: ENOENT'); return { ...LOAD, cpu: 56 }; };
   await p.pass(2250);
-  assert.match(p.image(27), />34%</); assert.match(p.image(11), />No</);
+  assert.match(p.image(27), />56%</); assert.match(p.image(11), />No</);
   assert.ok(p.logs().includes('load not read: ENOENT'));
 });
