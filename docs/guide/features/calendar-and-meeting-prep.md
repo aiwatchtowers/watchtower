@@ -109,7 +109,7 @@ text: In **Meetings**, click the magnifying glass and type a word, a name or a t
 area: meetings
 level: next
 kind: feature
-since: next
+since: 0.36.0
 action: nav:calendar
 -->
 
