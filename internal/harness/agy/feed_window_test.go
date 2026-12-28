@@ -166,6 +166,43 @@ func TestAgyFeedChildBeforeTheLookBack(t *testing.T) {
 	}
 }
 
+// After an answer that cannot be read, its subagent's own transcript tells whose
+// it is. It takes no earlier call's description, and one that has answered does
+// not run again.
+func TestAgyFeedChildOfAnUnreadableAnswer(t *testing.T) {
+	unread := `{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","content":[1],"tool_calls":[{"name":"invoke_subagent","args":{"Role":"B"}}]}` + "\n"
+	running := shown{"subagent", "", kidID + "   running"}
+	for name, c := range map[string]struct {
+		head     string
+		stranger bool
+		want     []shown
+	}{
+		"no call before":       {userLine("one") + unread, false, []shown{running}},
+		"a call before":        {userLine("one") + answerWith("A") + unread, false, []shown{running}},
+		"another's child":      {userLine("one") + unread, true, nil},
+		"a child that answers": {callsLine() + resultLine("files") + resultLine(createdKid) + messageLine(kidID, "pear") + unread, false, []shown{{"subagent", "", kidID + " research Bug finder finished"}}},
+	} {
+		brain, path := brainWith(t)
+		if c.stranger {
+			kid := filepath.Join(logsIn(brain, kidID), fullTranscript)
+			require.NoError(t, os.WriteFile(kid, bytes.ReplaceAll(readFile(t, kid), []byte(parentID), []byte(rootID)), 0o600))
+		}
+		markers := func(es []sessionfeed.Entry) (out []shown) {
+			for _, e := range shownIn(es) {
+				if e.Kind == "subagent" {
+					out = append(out, e)
+				}
+			}
+			return out
+		}
+		require.NoError(t, os.WriteFile(path, []byte(c.head), 0o600))
+		first := readFeed(t, convAt(path), nil)
+		require.NoError(t, os.WriteFile(path, []byte(c.head+resultLine(createdKid)), 0o600))
+		assert.Equal(t, c.want, markers(readFeed(t, convAt(path), nil).Entries), name)
+		assert.Equal(t, c.want, markers(upsert(first, readFeed(t, convAt(path), cursorOf(t, first)))), "%s, in two reads", name)
+	}
+}
+
 // longResults are results without an answer, longer than a look-back.
 func longResults() string {
 	return strings.Repeat(resultLine(strings.Repeat("y", 1<<20)), lookback>>20+2)

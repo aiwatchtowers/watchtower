@@ -84,6 +84,12 @@ func knownType(typ string) bool {
 	return slices.Contains([]string{stepUser, stepModel, stepResult, stepSystem, stepCompact}, typ)
 }
 
+// index is the step's number in its conversation, false when it is no whole number.
+func (s feedStep) index() (int64, bool) {
+	n, err := strconv.ParseInt(string(s.StepIndex), 10, 64)
+	return n, err == nil && n >= 0
+}
+
 func (s feedStep) at() time.Time {
 	at, err := time.Parse(time.RFC3339Nano, s.CreatedAt)
 	if err != nil {
@@ -565,17 +571,22 @@ func (m *mapper) toolResult(s feedStep) {
 		m.recall()
 	}
 	if m.planned {
-		if c, child, ok := m.calls.result(s); ok {
+		c, child, started := m.calls.result(s)
+		if started {
 			m.putMarker(newRef(c, child, s.at()))
 		}
-		return
+		if len(m.calls.all) > 0 { // the calls are known: the result is of one of them
+			return
+		}
+	} else {
+		m.missed(stepResult)
 	}
-	m.missed(stepResult)
 	if !ok {
 		return
 	}
-	// The call is before the look-back: the subagent's transcript tells.
-	if ref, mine := m.kid(made); mine {
+	// The call is before the look-back or in an answer that could not be read:
+	// the subagent's transcript tells. One known by now started before.
+	if ref, mine := m.kid(made); mine && ref.Status == "" {
 		ref.Status = sessionfeed.StatusRunning
 		m.putMarker(ref)
 	}

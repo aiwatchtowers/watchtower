@@ -23,7 +23,7 @@
       "CostEstimated": false
     },
     {
-      "Key": "owner_turn:agy:00000000-0000-0000-0000-000000000001@305",
+      "Key": "owner_turn:agy:00000000-0000-0000-0000-000000000001@1",
       "Kind": "owner_turn",
       "Name": "",
       "Target": "",
@@ -37,7 +37,7 @@
       "CostEstimated": false
     },
     {
-      "Key": "api_call:agy:00000000-0000-0000-0000-000000000001@587",
+      "Key": "api_call:agy:00000000-0000-0000-0000-000000000001@2",
       "Kind": "api_call",
       "Name": "example-model",
       "Target": "",
@@ -51,7 +51,7 @@
       "CostEstimated": true
     },
     {
-      "Key": "tool:agy:00000000-0000-0000-0000-000000000001@587.0",
+      "Key": "tool:agy:00000000-0000-0000-0000-000000000001@2.0",
       "Kind": "tool",
       "Name": "Read",
       "Target": "\u003coutside\u003e",
@@ -65,7 +65,7 @@
       "CostEstimated": false
     },
     {
-      "Key": "tool:agy:00000000-0000-0000-0000-000000000001@587.1",
+      "Key": "tool:agy:00000000-0000-0000-0000-000000000001@2.1",
       "Kind": "tool",
       "Name": "Bash",
       "Target": "go test",
@@ -79,7 +79,7 @@
       "CostEstimated": false
     },
     {
-      "Key": "api_call:agy:00000000-0000-0000-0000-000000000001@1403",
+      "Key": "api_call:agy:00000000-0000-0000-0000-000000000001@5",
       "Kind": "api_call",
       "Name": "example-model",
       "Target": "",
@@ -93,7 +93,7 @@
       "CostEstimated": true
     },
     {
-      "Key": "tool:agy:00000000-0000-0000-0000-000000000001@1403.0",
+      "Key": "tool:agy:00000000-0000-0000-0000-000000000001@5.0",
       "Kind": "tool",
       "Name": "mcp__example__find",
       "Target": "",
@@ -107,7 +107,7 @@
       "CostEstimated": false
     },
     {
-      "Key": "api_call:agy:00000000-0000-0000-0000-000000000001@1991",
+      "Key": "api_call:agy:00000000-0000-0000-0000-000000000001@7",
       "Kind": "api_call",
       "Name": "example-model",
       "Target": "",
@@ -121,7 +121,7 @@
       "CostEstimated": true
     },
     {
-      "Key": "tool:agy:00000000-0000-0000-0000-000000000001@1991.0",
+      "Key": "tool:agy:00000000-0000-0000-0000-000000000001@7.0",
       "Kind": "tool",
       "Name": "Agent",
       "Target": "research",
@@ -135,7 +135,7 @@
       "CostEstimated": false
     },
     {
-      "Key": "tool:agy:00000000-0000-0000-0000-000000000001@1991.1",
+      "Key": "tool:agy:00000000-0000-0000-0000-000000000001@7.1",
       "Kind": "tool",
       "Name": "Bash",
       "Target": "git status",
@@ -149,7 +149,7 @@
       "CostEstimated": false
     },
     {
-      "Key": "api_call:agy:00000000-0000-0000-0000-000000000001@2928",
+      "Key": "api_call:agy:00000000-0000-0000-0000-000000000001@10",
       "Kind": "api_call",
       "Name": "example-model",
       "Target": "",
@@ -163,7 +163,7 @@
       "CostEstimated": true
     },
     {
-      "Key": "owner_turn:agy:00000000-0000-0000-0000-000000000001@3171",
+      "Key": "owner_turn:agy:00000000-0000-0000-0000-000000000001@11",
       "Kind": "owner_turn",
       "Name": "",
       "Target": "",
@@ -177,7 +177,7 @@
       "CostEstimated": false
     },
     {
-      "Key": "api_call:agy:00000000-0000-0000-0000-000000000001@3545",
+      "Key": "api_call:agy:00000000-0000-0000-0000-000000000001@12",
       "Kind": "api_call",
       "Name": "example-model",
       "Target": "",
@@ -191,7 +191,7 @@
       "CostEstimated": true
     },
     {
-      "Key": "owner_turn:agy:00000000-0000-0000-0000-000000000001@3545",
+      "Key": "owner_turn:agy:00000000-0000-0000-0000-000000000001@12",
       "Kind": "owner_turn",
       "Name": "",
       "Target": "",
@@ -205,7 +205,7 @@
       "CostEstimated": false
     },
     {
-      "Key": "tool:agy:00000000-0000-0000-0000-000000000001@3545.0",
+      "Key": "tool:agy:00000000-0000-0000-0000-000000000001@12.0",
       "Kind": "tool",
       "Name": "Bash",
       "Target": "sleep",
@@ -219,7 +219,7 @@
       "CostEstimated": false
     },
     {
-      "Key": "owner_turn:agy:00000000-0000-0000-0000-000000000001@4204",
+      "Key": "owner_turn:agy:00000000-0000-0000-0000-000000000001@15",
       "Kind": "owner_turn",
       "Name": "",
       "Target": "",
@@ -233,7 +233,7 @@
       "CostEstimated": false
     },
     {
-      "Key": "api_call:agy:00000000-0000-0000-0000-000000000001@4489",
+      "Key": "api_call:agy:00000000-0000-0000-0000-000000000001@16",
       "Kind": "api_call",
       "Name": "example-model",
       "Target": "",
@@ -247,7 +247,7 @@
       "CostEstimated": true
     },
     {
-      "Key": "owner_turn:agy:00000000-0000-0000-0000-000000000001@4489",
+      "Key": "owner_turn:agy:00000000-0000-0000-0000-000000000001@16",
       "Kind": "owner_turn",
       "Name": "",
       "Target": "",
@@ -261,7 +261,7 @@
       "CostEstimated": false
     },
     {
-      "Key": "owner_turn:agy:00000000-0000-0000-0000-000000000001@4727",
+      "Key": "owner_turn:agy:00000000-0000-0000-0000-000000000001@17",
       "Kind": "owner_turn",
       "Name": "",
       "Target": "",
@@ -275,7 +275,7 @@
       "CostEstimated": false
     },
     {
-      "Key": "api_call:agy:00000000-0000-0000-0000-000000000001@5012",
+      "Key": "api_call:agy:00000000-0000-0000-0000-000000000001@18",
       "Kind": "api_call",
       "Name": "example-model",
       "Target": "",

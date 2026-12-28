@@ -9,6 +9,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -189,6 +192,17 @@ func analyticsLog(t *testing.T) string {
 	return string(readFile(t, "testdata/conformance/analytics/events.jsonl"))
 }
 
+var stepIndexRe = regexp.MustCompile(`("step_index": ?)\d+`)
+
+// numbered gives the steps of text the numbers agy gives them: 0, 1, 2 and so on.
+func numbered(text string) string {
+	n := -1
+	return stepIndexRe.ReplaceAllStringFunc(text, func(field string) string {
+		n++
+		return stepIndexRe.FindStringSubmatch(field)[1] + strconv.Itoa(n)
+	})
+}
+
 // parsed reads text from offset start on, in slices of maxRows rows.
 func parsed(t *testing.T, text string, start, maxRows int) (events []agentlogdb.AgentLogEvent, results []agentlogdb.AgentToolResult, end int) {
 	t.Helper()
@@ -297,7 +311,7 @@ func TestAgyAnalyticsOutcomes(t *testing.T) {
 		n++
 		sid := fmt.Sprintf("00000000-0000-0000-0000-%012d", n)
 		f.session(f.wb, string(ID), sid)
-		f.write(sid, c.text)
+		f.write(sid, numbered(c.text))
 		require.NoError(t, f.scan().FirstFailure, name)
 		t.Run(name, func(t *testing.T) {
 			tools, turns := f.says(sid)
@@ -316,7 +330,7 @@ func TestAgyAnalyticsLostLineBeforeResults(t *testing.T) {
 		n++
 		sid := fmt.Sprintf("00000000-0000-0000-0000-%012d", n)
 		f.session(f.wb, string(ID), sid)
-		f.write(sid, text)
+		f.write(sid, numbered(text))
 		require.NoError(t, f.scan().FirstFailure)
 		got, _ := f.says(sid)
 		return got
@@ -447,6 +461,7 @@ func TestAgyAnalyticsEveryCutGivesTheSameRows(t *testing.T) {
 	}
 	reads := 0
 	for name, text := range texts {
+		text = numbered(text)
 		lines := strings.SplitAfter(strings.TrimSuffix(text, "\n"), "\n")
 		lines[len(lines)-1] += "\n"
 		reads = max(reads, len(lines))
@@ -475,11 +490,11 @@ func TestAgyAnalyticsEveryCutGivesTheSameRows(t *testing.T) {
 // table of the ledger.
 func TestAgentlog01_AgyStoresNoText(t *testing.T) {
 	const secret = "zqprivatezq"
-	f, res := imported(t, userLine(secret)+
+	f, res := imported(t, numbered(userLine(secret)+
 		stepLine(stepModel, secret, `,"thinking":"`+secret+`","model":"example-model","tool_calls":[{"name":"run_command","args":{"CommandLine":"git commit -m '`+secret+`'","toolSummary":"`+secret+`"}},{"name":"read_file","args":{"Path":"/`+secret+`/x"}},{"name":"invoke_subagent","args":{"Role":"`+secret+`","Prompt":"`+secret+`"}},{"name":"call_mcp_tool","args":{"ServerName":"s","ToolName":"t","Arguments":{"a":"`+secret+`"}}}]`)+
 		resultLine(secret)+failedWith(secret)+madeKid(kidID)+failedWith(hookDenied+" "+secret)+
 		checkpointLine(secret)+messageLine(kidID, secret)+messageLine("system", secret)+
-		stepLine("NEW_STEP", secret, "")+secret+"\n")
+		stepLine("NEW_STEP", secret, "")+secret+"\n"))
 	require.NoError(t, res.FirstFailure)
 	kinds := f.count(`SELECT COUNT(DISTINCT kind) FROM agent_log_events`)
 	require.Equal(t, 4, kinds, "turn, call, tool and compaction are stored")
@@ -629,7 +644,7 @@ func TestAgyAnalyticsImportIdempotent(t *testing.T) {
 	f.al, err = agentlogdb.Open(filepath.Join(f.dir, "agentlog.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = f.al.Close() })
-	late := userLine("late")
+	late := numbered(text + userLine("late"))[len(text):]
 	f.write(parentID, late[:20]) // agy is in the middle of a line
 	require.NoError(t, f.scan().FirstFailure)
 	assert.Equal(t, int64(len(text)), f.offset(parentID), "the half line waits")
@@ -646,8 +661,9 @@ func TestAgyAnalyticsImportIdempotent(t *testing.T) {
 // The transcript is read while an answer's calls run: the offset stays before
 // the answer, so the results that come later find their calls.
 func TestAgyAnalyticsHostClosesBetweenCallAndResult(t *testing.T) {
-	start := userLine("go")
-	turn := answerWith("A", "run_command") + exited("1") + madeKid(kidID)
+	text := numbered(userLine("go") + answerWith("A", "run_command") + exited("1") + madeKid(kidID))
+	start, turn, _ := strings.Cut(text, "\n")
+	start += "\n"
 	lines := strings.SplitAfter(turn, "\n")
 	f, _ := imported(t, start)
 	for i, tools := range [][]string{
@@ -672,10 +688,10 @@ func TestAgyAnalyticsHostClosesBetweenCallAndResult(t *testing.T) {
 // Slices of any size give what one read gives, also where a slice is full in
 // the middle of an answer's results.
 func TestAgyAnalyticsSliceCut(t *testing.T) {
-	text := analyticsLog(t) + answerWith("A", "run_command", "run_command") + exited("1") + userLine("x") + exited("0") + madeKid(kidID) +
-		answerWith("run_command") + answerWith("run_command") + exited("0") + answerWith("run_command")
+	text := numbered(analyticsLog(t) + answerWith("A", "run_command", "run_command") + exited("1") + userLine("x") + exited("0") + madeKid(kidID) +
+		answerWith("run_command") + answerWith("run_command") + exited("0") + answerWith("run_command"))
 	events, results, end := parsed(t, text, 0, 0)
-	assert.Equal(t, len(text)-len(answerWith("run_command")), end)
+	assert.Equal(t, strings.LastIndex(text, "\n{")+1, end)
 	for size := 1; size <= len(events)+len(results); size++ {
 		e, r, at := parsed(t, text, 0, size)
 		assert.Equal(t, events, e, size)
@@ -686,13 +702,84 @@ func TestAgyAnalyticsSliceCut(t *testing.T) {
 
 // A transcript that was cut or written anew is read from its start.
 func TestAgyAnalyticsShrunkTranscript(t *testing.T) {
-	f, _ := imported(t, userLine("one")+capture(t, "tool_run"))
-	text := userLine("one") + answerWith("run_command") + exited("0")
+	f, _ := imported(t, numbered(userLine("one")+capture(t, "tool_run")))
+	text := numbered(userLine("one") + answerWith("run_command") + exited("0"))
 	require.NoError(t, os.WriteFile(f.logPath(parentID), []byte(text), 0o600))
 	require.NoError(t, f.scan().FirstFailure)
 	assert.Equal(t, int64(len(text)), f.offset(parentID))
 	assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM agent_log_events WHERE kind = 'owner_turn' AND src_offset = 0`), "the same line is the same row")
 	assert.Equal(t, 1, f.count(fmt.Sprintf(`SELECT COUNT(*) FROM agent_log_events WHERE kind = 'tool' AND src_offset = %d AND outcome = 'ok'`, len(userLine("one")))))
+}
+
+// A transcript written anew without an earlier step, the others keeping their
+// step_index, doubles nothing (AGENTLOG-03): a step kept is the same row, and
+// the dropped step's rows stay.
+func TestAgyAnalyticsRewrittenShorter(t *testing.T) {
+	text := analyticsLog(t)
+	for name, dropped := range map[string][]int{"a prompt": {1}, "an answer and its result": {5, 6}, "the first steps": {0, 1, 2, 3, 4}} {
+		f, _ := imported(t, text)
+		before := f.rows()
+		var kept string
+		for i, line := range strings.SplitAfter(text, "\n") {
+			if !slices.Contains(dropped, i) {
+				kept += line
+			}
+		}
+		require.NoError(t, os.WriteFile(f.logPath(parentID), []byte(kept), 0o600))
+		require.NoError(t, f.scan().FirstFailure)
+		assert.Equal(t, int64(len(kept)), f.offset(parentID), name)
+		assert.ElementsMatch(t, before, f.rows(), name)
+	}
+}
+
+// Two steps with one step_index are one row of a kind, merged by the ledger's
+// rule for a row stored twice: the later step's trigger, target and result win,
+// the first one's time and place stay, and the tokens are of the answer that
+// wrote more.
+func TestAgyAnalyticsRepeatedStepIndex(t *testing.T) {
+	answer := func(output string) string {
+		return stepLine(stepModel, "x", `,"input_tokens":1`+output+`,"output_tokens":`+output)
+	}
+	command := func(line string) string {
+		return stepLine(stepModel, "x", `,"tool_calls":[{"name":"run_command","args":{"CommandLine":"`+line+`"}}]`)
+	}
+	f, res := imported(t, userLine("one")+userLine(sessionfeed.BriefPrefix+"1 x")+answer("7")+answer("5"))
+	require.NoError(t, res.FirstFailure)
+	_, turns := f.says(parentID)
+	assert.Equal(t, []string{"hook"}, turns)
+	assert.Zero(t, f.count(`SELECT src_offset FROM agent_log_events WHERE kind = 'owner_turn'`))
+	assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM agent_log_events WHERE kind = 'api_call'`))
+	assert.Equal(t, 17, f.count(`SELECT input_tokens FROM agent_log_events WHERE kind = 'api_call'`))
+
+	f, res = imported(t, command("ls")+exited("0")+command("cat")+exited("1"))
+	require.NoError(t, res.FirstFailure)
+	tools, _ := f.says(parentID)
+	assert.Equal(t, []string{"Bash cat: error, exit_code"}, tools)
+}
+
+// A step whose step_index is no whole number has no key: it gives no row, and
+// is to the calls what an unreadable line of its type is.
+func TestAgyAnalyticsOddStepIndex(t *testing.T) {
+	for _, index := range []string{"null", `"1"`, "-1", "1.5", "1e3", "[1]", "99999999999999999999"} {
+		odd := func(line string) string {
+			return strings.Replace(line, `"step_index":1,`, `"step_index":`+index+",", 1)
+		}
+		pr, err := module{}.ParseSessionLog(strings.NewReader(odd(userLine("x"))+odd(checkpointLine("x"))+odd(messageLine(kidID, "x"))), 0,
+			agentlog.ParseOptions{SessionUUID: parentID})
+		require.NoError(t, err, index)
+		assert.Empty(t, pr.Events, index)
+		assert.Equal(t, map[string]int{stepUser: 1, stepCompact: 1, stepSystem: 1}, pr.Unknown, index)
+
+		// The result of an odd answer is not the call's before it; an odd result ends its call.
+		events, results, _ := parsed(t, answerWith("run_command")+odd(answerWith("run_command"))+exited("0"), 0, 0)
+		assert.Len(t, events, 2, index)
+		assert.Empty(t, results, index)
+		_, results, _ = parsed(t, answerWith("run_command", "read_file")+odd(exited("1"))+exited("0"), 0, 0)
+		if assert.Len(t, results, 1, index) {
+			assert.True(t, strings.HasSuffix(results[0].ToolUseID, ".1"), index)
+			assert.Equal(t, "ok", results[0].Outcome, index)
+		}
+	}
 }
 
 // Two importers of one transcript: the first commit of a slice wins the
@@ -703,7 +790,7 @@ func TestAgyAnalyticsConcurrentImporters(t *testing.T) {
 	for i := range calls {
 		body.WriteString(stepLine(stepModel, "x", fmt.Sprintf(`,"model":"example-model","input_tokens":%d`, i+1)))
 	}
-	text := body.String()
+	text := numbered(body.String())
 	head := strings.Join(strings.SplitAfter(text, "\n")[:primed], "")
 	f, first := imported(t, head)
 	require.Equal(t, primed, first.EventsWritten)
@@ -734,10 +821,11 @@ func TestAgyAnalyticsConcurrentImporters(t *testing.T) {
 // While an answer waits for results the offset stays before it, so two scans
 // can both store it: its rows are there once, with the outcomes of the whole.
 func TestAgyAnalyticsConcurrentImportersOfAnOpenAnswer(t *testing.T) {
-	open := answerWith("A", "run_command", "run_command") + exited("1") + exited("0")
+	open := numbered(answerWith("A", "run_command", "run_command") + exited("1") + exited("0"))
 	want, _ := imported(t, open)
-	f, _ := imported(t, answerWith("A", "run_command", "run_command"))
-	f.write(parentID, strings.SplitAfterN(open, "\n", 2)[1])
+	parts := strings.SplitAfterN(open, "\n", 2)
+	f, _ := imported(t, parts[0])
+	f.write(parentID, parts[1])
 	al2, err := agentlogdb.Open(filepath.Join(f.dir, "agentlog.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = al2.Close() })
@@ -758,10 +846,9 @@ func TestAgyAnalyticsConcurrentImportersOfAnOpenAnswer(t *testing.T) {
 // A reader that read less of an open answer and stores it last puts its older
 // outcomes back; the next scan stores the newer ones again.
 func TestAgyAnalyticsOlderReaderIsCorrected(t *testing.T) {
-	calls := answerWith("A", "run_command", "run_command", "B")
-	older := calls + endedAs("PAUSED") + exited("0")
+	older := numbered(answerWith("A", "run_command", "run_command", "B") + endedAs("PAUSED") + exited("0"))
 	f, _ := imported(t, older)
-	f.write(parentID, madeKid(kidID))
+	f.write(parentID, numbered(older + madeKid(kidID))[len(older):])
 	require.NoError(t, f.scan().FirstFailure)
 	newer := []string{"Agent: ok", "Bash: pending", "Bash: ok", "Agent: pending"}
 	tools, _ := f.says(parentID)
@@ -878,7 +965,8 @@ func TestAgyAnalyticsUnreadableTranscript(t *testing.T) {
 func TestAgentlog05_AgyReadOnly(t *testing.T) {
 	f := newImportFixture(t)
 	f.session(f.wb, string(ID), parentID)
-	f.write(parentID, analyticsLog(t))
+	text := analyticsLog(t)
+	f.write(parentID, text)
 	read := 0
 	for range 2 {
 		before := homeSnapshot(t, f.home)
@@ -887,7 +975,7 @@ func TestAgentlog05_AgyReadOnly(t *testing.T) {
 		require.Greater(t, n, read, "the transcript was read")
 		read = n
 		assert.Equal(t, before, homeSnapshot(t, f.home))
-		f.write(parentID, userLine("more"))
+		f.write(parentID, numbered(text + userLine("more"))[len(text):])
 	}
 }
 

@@ -68,8 +68,9 @@ func (module) SessionLogFile(e harness.Env, sessionID, _ string) (string, bool, 
 //   - tool for each call of an answer, with its result;
 //   - api_call and compaction for a compaction: its step names no model.
 //
-// A row's key is the session and its line's offset, so the same line read again
-// is the same row. No text, argument or output is stored (AGENTLOG-01).
+// A row's key is the session and its step's step_index, so the same step read
+// again is the same row, also in a file written anew (AGENTLOG-03). A step
+// without such a number gives no row. No text, argument or output is stored (AGENTLOG-01).
 //
 // A result names no call, so an answer is read together with its results. While
 // one of them may still come, Consumed stays before the answer: what is known
@@ -93,6 +94,10 @@ func (module) ParseSessionLog(r io.Reader, startOffset int64, o agentlog.ParseOp
 			return p.res, nil
 		}
 		s, kind := decodeStep(line)
+		index, ok := s.index()
+		if kind == lineStep && !ok {
+			kind = lineOther // no key for its rows
+		}
 		if line != nil && kind == lineStep && s.Type == stepModel {
 			p.flush(true) // no result of the answer before comes any more
 			p.res.Consumed = off - startOffset
@@ -101,7 +106,7 @@ func (module) ParseSessionLog(r io.Reader, startOffset int64, o agentlog.ParseOp
 				return p.res, nil
 			}
 		}
-		p.line(off, line, s, kind)
+		p.line(place{off, index}, line, s, kind)
 		off += n
 		if p.unit.calls.open() {
 			continue
@@ -123,17 +128,20 @@ type importer struct {
 	unit      unit
 }
 
+// place is where a step is: its line's offset, and its number, which keys its rows.
+type place struct{ off, index int64 }
+
 // unit is an answer and the results of its calls.
 type unit struct {
-	off     int64
+	in      place
 	calls   calls
 	results []*agentlogdb.AgentToolResult // of the call at the same index; nil: none
 	stopped time.Time                     // the owner interrupted the answer or a call of it
 	refused bool                          // a call was denied: a canceled one beside it is no interrupt
 }
 
-// line maps the line at offset off (nil: over the limit), decoded as s.
-func (p *importer) line(off int64, line []byte, s feedStep, kind lineKind) {
+// line maps the line at in (nil: over the limit), decoded as s.
+func (p *importer) line(in place, line []byte, s feedStep, kind lineKind) {
 	switch {
 	case line == nil:
 		p.res.LongLines++
@@ -155,22 +163,22 @@ func (p *importer) line(off int64, line []byte, s feedStep, kind lineKind) {
 	switch s.Type {
 	case stepUser:
 		if trigger := promptTrigger(s.ownerText()); trigger != "" {
-			p.add(off, "owner_turn", at, agentlogdb.AgentLogEvent{Trigger: trigger})
+			p.add(in, "owner_turn", at, agentlogdb.AgentLogEvent{Trigger: trigger})
 		} else {
 			p.unknown(s.Type)
 		}
 	case stepModel:
-		p.answer(off, line, s)
+		p.answer(in, line, s)
 	case stepResult:
 		p.toolResult(line, s)
 	case stepCompact:
-		p.compaction(off, line, s)
+		p.compaction(in, line, s)
 	case stepSystem:
 		// Who sent it: agy itself, or a subagent that answers.
 		if sender, _, ok := s.message(); !ok {
 			p.unknown(s.Type)
 		} else if sender != "system" {
-			p.add(off, "owner_turn", at, agentlogdb.AgentLogEvent{Trigger: "notification"})
+			p.add(in, "owner_turn", at, agentlogdb.AgentLogEvent{Trigger: "notification"})
 		}
 	}
 }
@@ -193,8 +201,8 @@ func promptTrigger(text string) string {
 }
 
 // answer stores the model's call and the tool calls it asks for.
-func (p *importer) answer(off int64, line []byte, s feedStep) {
-	p.unit = unit{off: off, calls: callsOf(s)}
+func (p *importer) answer(in place, line []byte, s feedStep) {
+	p.unit = unit{in: in, calls: callsOf(s)}
 	p.unit.results = make([]*agentlogdb.AgentToolResult, len(p.unit.calls.all))
 	at := s.at()
 	if s.Status == stepCanceled {
@@ -203,17 +211,17 @@ func (p *importer) answer(off int64, line []byte, s feedStep) {
 	if s.Model != "" {
 		p.session(at).Model = s.Model
 	}
-	p.apiCall(off, line, s)
+	p.apiCall(in, line, s)
 	for i, c := range p.unit.calls.all {
 		name, target := c.stored(p.o.Folder)
-		p.add(off, "tool", at, agentlogdb.AgentLogEvent{Key: "tool:" + p.toolUseID(off, i), Name: name, Target: target, Outcome: "pending"})
+		p.add(in, "tool", at, agentlogdb.AgentLogEvent{Key: "tool:" + p.toolUseID(in, i), Name: name, Target: target, Outcome: "pending"})
 	}
 }
 
 // compaction stores the model's call that wrote the summary, and the
 // compaction. The size after it is not told.
-func (p *importer) compaction(off int64, line []byte, s feedStep) {
-	before := p.apiCall(off, line, s)
+func (p *importer) compaction(in place, line []byte, s feedStep) {
+	before := p.apiCall(in, line, s)
 	if s.Status != stepDone {
 		p.unknown("<agy-status>")
 		return
@@ -222,11 +230,11 @@ func (p *importer) compaction(off int64, line []byte, s feedStep) {
 	if before > 0 {
 		e.PreTokens = &before
 	}
-	p.add(off, "compaction", s.at(), e)
+	p.add(in, "compaction", s.at(), e)
 }
 
 // apiCall stores the model's call of step s and returns its context's size.
-func (p *importer) apiCall(off int64, line []byte, s feedStep) int64 {
+func (p *importer) apiCall(in place, line []byte, s feedStep) int64 {
 	var u struct {
 		Input  int64 `json:"input_tokens"` // without the cached ones
 		Cached int64 `json:"cache_read_tokens"`
@@ -237,7 +245,7 @@ func (p *importer) apiCall(off int64, line []byte, s feedStep) int64 {
 		u.Input, u.Cached, u.Output = 0, 0, 0
 	}
 	usd, known := agentlog.CostFor(string(ID), s.Model, "", u.Input, u.Output, u.Cached, 0, 0)
-	p.add(off, "api_call", s.at(), agentlogdb.AgentLogEvent{Name: s.Model,
+	p.add(in, "api_call", s.at(), agentlogdb.AgentLogEvent{Name: s.Model,
 		InputTokens: u.Input, OutputTokens: u.Output, CacheReadTokens: u.Cached,
 		CostUSD: usd, CostEstimated: !known, PriceVersion: agentlog.PriceVersion})
 	return u.Input + u.Cached
@@ -308,7 +316,7 @@ func (p *importer) outcome(line []byte, s feedStep) *agentlogdb.AgentToolResult 
 }
 
 // flush adds what is known of the open answer's calls and leaves it. At most
-// one interrupt is stored for an answer, under the answer's offset. Not final:
+// one interrupt is stored for an answer, under the answer's key. Not final:
 // more results may come, and one of them can say that a canceled call was no
 // interrupt. A stored row is never taken back, so none is stored on that ground.
 func (p *importer) flush(final bool) {
@@ -318,14 +326,14 @@ func (p *importer) flush(final bool) {
 		if r == nil {
 			continue
 		}
-		r.ToolUseID = p.toolUseID(u.off, i)
+		r.ToolUseID = p.toolUseID(u.in, i)
 		p.res.ToolResults = append(p.res.ToolResults, *r)
 		if final && r.Outcome == "interrupted" && !u.refused && u.stopped.IsZero() {
 			u.stopped, _ = time.Parse(time.RFC3339Nano, r.TS)
 		}
 	}
 	if !u.stopped.IsZero() {
-		p.add(u.off, "owner_turn", u.stopped, agentlogdb.AgentLogEvent{Trigger: "interrupt"})
+		p.add(u.in, "owner_turn", u.stopped, agentlogdb.AgentLogEvent{Trigger: "interrupt"})
 	}
 }
 
@@ -346,17 +354,20 @@ func (p *importer) session(at time.Time) *agentlogdb.AgentLogSession {
 	return s
 }
 
-// toolUseID is the id that pairs call i of the answer at off with its result.
-func (p *importer) toolUseID(off int64, i int) string {
-	return string(ID) + ":" + p.o.SessionUUID + "@" + strconv.FormatInt(off, 10) + "." + strconv.Itoa(i)
+// rowID names the step at in, the same in every read of the conversation.
+func (p *importer) rowID(in place) string {
+	return string(ID) + ":" + p.o.SessionUUID + "@" + strconv.FormatInt(in.index, 10)
 }
 
-// add stores a row of the line at offset off, keyed by it unless e has a key.
-func (p *importer) add(off int64, kind string, at time.Time, e agentlogdb.AgentLogEvent) {
+// toolUseID is the id that pairs call i of the answer at in with its result.
+func (p *importer) toolUseID(in place, i int) string { return p.rowID(in) + "." + strconv.Itoa(i) }
+
+// add stores a row of the step at in, keyed by it unless e has a key.
+func (p *importer) add(in place, kind string, at time.Time, e agentlogdb.AgentLogEvent) {
 	if e.Key == "" {
-		e.Key = kind + ":" + string(ID) + ":" + p.o.SessionUUID + "@" + strconv.FormatInt(off, 10)
+		e.Key = kind + ":" + p.rowID(in)
 	}
-	e.Kind, e.SessionUUID, e.TS, e.SrcPath, e.SrcOffset = kind, p.o.SessionUUID, stamp(at), p.o.Path, off
+	e.Kind, e.SessionUUID, e.TS, e.SrcPath, e.SrcOffset = kind, p.o.SessionUUID, stamp(at), p.o.Path, in.off
 	p.res.Events = append(p.res.Events, e)
 }
 
