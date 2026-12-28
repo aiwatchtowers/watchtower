@@ -135,6 +135,13 @@ type AccountRef struct {
 	Source string
 	// IDColumn holds the local account id.
 	IDColumn string
+	// ZeroIsNone says that 0 in IDColumn names no account, where the
+	// column is NOT NULL and part of the key (inbox_fresh_seen: an event of
+	// a calendar that names no account). Such a row is logged with no
+	// account and ships under the no-account tag; without it the journal
+	// would look account 0 up, find no such account and drop the row as one
+	// of an account gone here. Apply never maps a zero id (mapIDValue).
+	ZeroIsNone bool
 	// ByKind, with Source "@<column>", names per value of that column the
 	// column that holds the account: a local account id, or a namespaced
 	// column listed in NamespacedColumns.
@@ -167,6 +174,13 @@ type AccountRef struct {
 	// behind a pipeline prefix: "channel:<slack account>:<id>",
 	// "sender:<slack account>:<id>", "channel:gmail:<account>:…",
 	// "channel:imap:<account>:…"; a mail sender's address names none).
+	// "@inbox_rule_ids" (inbox_rules.senders and channels: a JSON array
+	// whose every element is mapped like "@inbox_source_key", being an
+	// inbox item's sender_user_id or channel_id; a mail address, a Jira or
+	// Linear key and text that is not a JSON array pass. An element of an
+	// account gone here leaves the array; when that leaves an array that
+	// named somebody empty, the row is dropped, because an empty array
+	// means "any" and the rule would match everybody).
 	// "@agent_action_args" (args_json: "$.account_id" of the tool's connector
 	// account — Slack for send_slack_message, which also pins
 	// "$.target.account_id" or, when the recipient is in several
@@ -636,7 +650,19 @@ var Tables = map[string]TableSpec{
 		NaturalKey: []string{"id"},
 		Account:    &AccountRef{NamespacedEmbedded: []string{"waiting_user_ids"}, Rules: map[string]string{"channel_id": "@inbox_source_key", "sender_user_id": "@inbox_source_key"}},
 		Remap:      map[string]string{"target_id": "targets"},
-		Columns:    []string{"id", "channel_id", "message_ts", "thread_ts", "sender_user_id", "trigger_type", "snippet", "context", "raw_text", "permalink", "status", "priority", "ai_reason", "resolved_reason", "snooze_until", "waiting_user_ids", "target_id", "read_at", "created_at", "updated_at", "item_class", "archived_at", "archive_reason", "why_matters", "thread_digest", "draft_reply", "card_status", "card_generated_at", "composed_at", "mentions", "mentions_earlier", "mentioned_at"},
+		Columns:    []string{"id", "channel_id", "message_ts", "thread_ts", "sender_user_id", "trigger_type", "snippet", "context", "raw_text", "permalink", "status", "priority", "ai_reason", "resolved_reason", "snooze_until", "waiting_user_ids", "target_id", "read_at", "created_at", "updated_at", "item_class", "archived_at", "archive_reason", "why_matters", "thread_digest", "draft_reply", "card_status", "card_generated_at", "composed_at", "mentions", "mentions_earlier", "mentioned_at", "rule_action", "rule_key"},
+	},
+	// what the fresh start remembered as already stored (quiet start §1.1):
+	// the detectors on either host ask it what is old. The account is named
+	// by source (0 = a calendar that names none); a CalDAV or ICS event id in
+	// ref embeds the calendar account
+	"inbox_fresh_seen": {
+		Class:      Journal,
+		NaturalKey: []string{"source", "account_id", "kind", "ref"},
+		Account:    &AccountRef{Source: "@source", IDColumn: "account_id", ZeroIsNone: true},
+		Columns:    []string{"source", "account_id", "kind", "ref", "version"},
+		Remap:      map[string]string{"ref": "@calendar_id"},
+		RemapIf:    map[string][2]string{"ref": {"kind", "event"}},
 	},
 	// derived from the owner's Inbox feedback; scope_key is mixed-source
 	"inbox_learned_rules": {
@@ -683,7 +709,7 @@ var Tables = map[string]TableSpec{
 	"track_events": {
 		Class:      JournalOwner,
 		NaturalKey: []string{"id"},
-		Columns:    []string{"id", "track_id", "summary", "detail", "source_type", "source_id", "source_refs", "decision", "proposed_action", "action_status", "read_at", "created_at"},
+		Columns:    []string{"id", "track_id", "summary", "detail", "source_type", "source_id", "source_refs", "decision", "proposed_action", "action_status", "read_at", "created_at", "source_permalink"},
 	},
 	// child of tracks
 	"track_states": {
@@ -1081,6 +1107,21 @@ var Tables = map[string]TableSpec{
 			"automation_id": "automations",
 		},
 	},
+	// the owner's Inbox rules (quiet start §1.1); senders and channels hold
+	// the ids of inbox items, each mapped to this host's account
+	"inbox_rules": {
+		Class:      Config,
+		NaturalKey: []string{"rule_key"},
+		Account:    &AccountRef{Rules: map[string]string{"senders": "@inbox_rule_ids", "channels": "@inbox_rule_ids"}},
+		Columns:    []string{"rule_key", "action", "senders", "channels", "projects", "kinds", "label", "origin", "position", "created_at"},
+	},
+	// the Inbox setup and the fresh start: the AOH never runs the fresh
+	// start and learns its state and moment from the primary
+	"inbox_setup": {
+		Class:      Config,
+		NaturalKey: []string{"id"},
+		Columns:    []string{"id", "state", "words", "revision", "fresh_start", "fresh_start_at", "fresh_start_error", "updated_at"},
+	},
 	// the owner's profile steers the pipelines
 	"user_profile": {
 		Class:      Config,
@@ -1143,6 +1184,7 @@ var Tables = map[string]TableSpec{
 	"ai_local_state":            {Class: HostLocal}, // work waiting for, or failed on, this host's own local model
 	"ai_local_outage":           {Class: HostLocal}, // how long this host's own local model is missing
 	"ai_local_sent":             {Class: HostLocal}, // calls this host sent to a provider meanwhile
+	"module_state":              {Class: HostLocal}, // the Desktop's marks of modules set up or removed
 	"meeting_prep_cache":        {Class: HostLocal}, // cache
 	// the outbox of notices this host detected, read by this host's own
 	// hub and pruned after 7 days; a peer's rows would push them twice

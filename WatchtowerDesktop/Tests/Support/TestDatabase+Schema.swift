@@ -533,7 +533,7 @@ CREATE TABLE IF NOT EXISTS track_events (
                     CHECK(action_status IN ('none','pending','applied','dismissed')),
     read_at         TEXT,
     created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
-);
+, source_permalink TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS situations (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     title           TEXT NOT NULL,
@@ -1108,7 +1108,7 @@ CREATE TABLE IF NOT EXISTS chat_conversations (
     created_at   REAL NOT NULL,
     updated_at   REAL NOT NULL
 , pinned INTEGER NOT NULL DEFAULT 0, archived_at REAL, title_source TEXT NOT NULL DEFAULT 'prefix'
-    CHECK(title_source IN ('prefix','ai','user')), provider TEXT, model TEXT, project_id INTEGER REFERENCES chat_projects(id) ON DELETE SET NULL, active_leaf_message_id INTEGER, read_at REAL, routing_mode TEXT NOT NULL DEFAULT 'preferred_reserve' CHECK(routing_mode IN ('pinned','preferred_reserve')), actual_provider TEXT NOT NULL DEFAULT '', actual_model TEXT NOT NULL DEFAULT '', routing_reason TEXT NOT NULL DEFAULT '', live_slack_since INTEGER, tail_floor INTEGER);
+    CHECK(title_source IN ('prefix','ai','user')), provider TEXT, model TEXT, project_id INTEGER REFERENCES chat_projects(id) ON DELETE SET NULL, active_leaf_message_id INTEGER, read_at REAL, routing_mode TEXT NOT NULL DEFAULT 'preferred_reserve' CHECK(routing_mode IN ('pinned','preferred_reserve')), actual_provider TEXT NOT NULL DEFAULT '', actual_model TEXT NOT NULL DEFAULT '', routing_reason TEXT NOT NULL DEFAULT '', live_slack_since INTEGER, tail_floor INTEGER, brainstorm TEXT NOT NULL DEFAULT '' CHECK (brainstorm IN ('', 'open', 'accepted')));
 CREATE TABLE IF NOT EXISTS chat_messages (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     conversation_id INTEGER NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
@@ -1912,7 +1912,7 @@ CREATE TABLE IF NOT EXISTS "inbox_items" (
     draft_reply     TEXT NOT NULL DEFAULT '',
     card_status     TEXT NOT NULL DEFAULT 'none' CHECK(card_status IN ('none','ready','failed')),
     card_generated_at TEXT,
-    composed_at     TEXT, mentions TEXT NOT NULL DEFAULT '[]', mentions_earlier INTEGER NOT NULL DEFAULT 0, mentioned_at TEXT NOT NULL DEFAULT '',
+    composed_at     TEXT, mentions TEXT NOT NULL DEFAULT '[]', mentions_earlier INTEGER NOT NULL DEFAULT 0, mentioned_at TEXT NOT NULL DEFAULT '', rule_action TEXT NOT NULL DEFAULT '', rule_key TEXT NOT NULL DEFAULT '',
     UNIQUE(channel_id, message_ts)
 );
 CREATE TABLE IF NOT EXISTS issue_slack_links (
@@ -3052,6 +3052,41 @@ CREATE TABLE IF NOT EXISTS ai_local_sent (
     provider TEXT NOT NULL,
     outage   TEXT NOT NULL,
     reason   TEXT NOT NULL CHECK (reason IN ('server_down', 'model_missing'))
+);
+CREATE TABLE IF NOT EXISTS inbox_rules (
+    rule_key   TEXT NOT NULL PRIMARY KEY,
+    action     TEXT NOT NULL CHECK (action IN ('top', 'fold')),
+    senders    TEXT NOT NULL DEFAULT '[]',
+    channels   TEXT NOT NULL DEFAULT '[]',
+    projects   TEXT NOT NULL DEFAULT '[]',
+    kinds      TEXT NOT NULL DEFAULT '[]',
+    label      TEXT NOT NULL DEFAULT '',
+    origin     TEXT NOT NULL CHECK (origin IN ('words', 'guess')),
+    position   INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+CREATE TABLE IF NOT EXISTS inbox_setup (
+    id                INTEGER PRIMARY KEY CHECK (id = 1),
+    state             TEXT NOT NULL DEFAULT 'new' CHECK (state IN ('new', 'rules', 'skipped')),
+    words             TEXT NOT NULL DEFAULT '',
+    revision          INTEGER NOT NULL DEFAULT 0,
+    fresh_start       TEXT NOT NULL DEFAULT 'none' CHECK (fresh_start IN ('none', 'pending', 'done')),
+    fresh_start_at    INTEGER NOT NULL DEFAULT 0,
+    fresh_start_error TEXT NOT NULL DEFAULT '',
+    updated_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+CREATE TABLE IF NOT EXISTS inbox_fresh_seen (
+    source     TEXT NOT NULL,
+    account_id INTEGER NOT NULL,
+    kind       TEXT NOT NULL,
+    ref        TEXT NOT NULL,
+    version    TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (source, account_id, kind, ref)
+);
+CREATE TABLE IF NOT EXISTS module_state (
+    module_id  TEXT NOT NULL PRIMARY KEY,
+    set_up_at  INTEGER,
+    removed_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS handback_log (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,

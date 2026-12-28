@@ -542,7 +542,8 @@ CREATE TABLE IF NOT EXISTS track_events (
     action_status   TEXT NOT NULL DEFAULT 'none'
                     CHECK(action_status IN ('none','pending','applied','dismissed')),
     read_at         TEXT,
-    created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+    created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    source_permalink TEXT NOT NULL DEFAULT '' -- the message link of the Inbox item the event came from, kept when the fresh start deletes that item; '' = read the item's own (00275)
 );
 CREATE INDEX IF NOT EXISTS idx_track_events_track ON track_events(track_id, created_at DESC);
 
@@ -594,6 +595,8 @@ CREATE TABLE IF NOT EXISTS inbox_items (
     mentions        TEXT NOT NULL DEFAULT '[]', -- channel-level Slack items: JSON [{ts,sender,trigger,text,permalink}] of the folded messages, oldest first, the 20 newest
     mentions_earlier INTEGER NOT NULL DEFAULT 0, -- older folded messages that fell off the 20-entry list
     mentioned_at    TEXT NOT NULL DEFAULT '', -- when a fold last added a message ('' = never); Catch-Up windows use MAX(created_at, mentioned_at)
+    rule_action     TEXT NOT NULL DEFAULT '', -- what the owner's inbox_rules decide for this item: '' = no rule, 'top' or 'fold'; Go writes it in the transaction that writes the item or the rules (00275)
+    rule_key        TEXT NOT NULL DEFAULT '', -- inbox_rules.rule_key of the rule that decided rule_action; '' = none (00275)
     UNIQUE(channel_id, message_ts)
 );
 CREATE INDEX IF NOT EXISTS idx_inbox_items_status ON inbox_items(status);
@@ -617,6 +620,57 @@ CREATE TABLE IF NOT EXISTS inbox_learned_rules (
     UNIQUE(rule_type, scope_key)
 );
 CREATE INDEX IF NOT EXISTS idx_inbox_learned_rules_scope ON inbox_learned_rules(rule_type, scope_key);
+
+-- Quiet start (00275). inbox_rules: the owner's Inbox rules, written by the
+-- Inbox setup and by Learned Rules, at most 20. A rule matches an item when
+-- every non-empty array matches, any value of an array being enough; a rule
+-- with all four arrays empty is refused. 'top' beats 'fold'; among equals the
+-- lower position gives inbox_items.rule_key. Only Go writes it, in one
+-- transaction with inbox_setup and the re-match of every open item.
+CREATE TABLE IF NOT EXISTS inbox_rules (
+    rule_key   TEXT NOT NULL PRIMARY KEY,                            -- random id; never reused
+    action     TEXT NOT NULL CHECK (action IN ('top', 'fold')),
+    senders    TEXT NOT NULL DEFAULT '[]',                           -- JSON array of inbox_items.sender_user_id values: namespaced Slack user ids ("<account>:<user>") and mail addresses; [] = any
+    channels   TEXT NOT NULL DEFAULT '[]',                           -- JSON array of inbox_items.channel_id values: namespaced Slack channel ids ("<account>:<channel>"), or a mail key ("gmail:<account>:…", "imap:<account>:…"); [] = any
+    projects   TEXT NOT NULL DEFAULT '[]',                           -- JSON array of "jira:<KEY>" and "linear:<KEY>"; [] = any
+    kinds      TEXT NOT NULL DEFAULT '[]',                           -- JSON array of mention | dm | thread_reply | reaction | assigned | comment | email; [] = any
+    label      TEXT NOT NULL DEFAULT '',                             -- the line the owner reads
+    origin     TEXT NOT NULL CHECK (origin IN ('words', 'guess')),   -- from the owner's words, or from a guess marked important
+    position   INTEGER NOT NULL DEFAULT 0,                           -- order in the list
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+
+-- inbox_setup: the Inbox setup and the one-time fresh start, one row
+-- (00275). The migration inserts it with state 'new', and fresh_start
+-- 'pending' when the database already held an Inbox to clear (an inbox item,
+-- a brief, an automation card of kind inbox, or an owner folder), else
+-- 'none'. The fresh start is a daemon step in one transaction, never a
+-- migration; inbox_last_processed_ts is not written by it.
+CREATE TABLE IF NOT EXISTS inbox_setup (
+    id                INTEGER PRIMARY KEY CHECK (id = 1),
+    state             TEXT NOT NULL DEFAULT 'new' CHECK (state IN ('new', 'rules', 'skipped')), -- new = not set up; rules = set up (also after the last rule was removed); skipped = the owner skipped the setup
+    words             TEXT NOT NULL DEFAULT '',                      -- what the owner wrote in the setup field
+    revision          INTEGER NOT NULL DEFAULT 0,                    -- compare-and-set: a save carries the revision it was shown, as in inbox_folder_state
+    fresh_start       TEXT NOT NULL DEFAULT 'none' CHECK (fresh_start IN ('none', 'pending', 'done')),
+    fresh_start_at    INTEGER NOT NULL DEFAULT 0,                    -- the moment of the deletion, Unix seconds; 0 = never
+    fresh_start_error TEXT NOT NULL DEFAULT '',                      -- why the last try failed; '' = none
+    updated_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+
+-- inbox_fresh_seen: what was already stored when the fresh start ran, one
+-- short row per record, so a detector can tell an old record from a new one
+-- where a time cannot (00275). A second condition next to the Inbox
+-- watermark, never instead of it. Written once by the fresh start and never
+-- cleaned up, except with their account: an account purge and the delete of a
+-- Google, mail or calendar account remove its rows.
+CREATE TABLE IF NOT EXISTS inbox_fresh_seen (
+    source     TEXT NOT NULL,              -- the account's kind: google | imap | calendar | jira | linear
+    account_id INTEGER NOT NULL,           -- the account of that kind (no foreign key: five account tables). A Google event takes its calendar's account; a CalDAV or ICS event the id inside its calendar_id (calendar_accounts.id); 0 = a calendar that names no account
+    kind       TEXT NOT NULL,              -- mail | event | issue | comment
+    ref        TEXT NOT NULL,              -- the record's own id or key; a CalDAV or ICS event id embeds the calendar account ("caldav:<id>:…", "ics:<id>:…")
+    version    TEXT NOT NULL DEFAULT '',   -- '' for mail and comments (seen for good); an issue's updated_at; an event's start, end, status and whether the owner is invited
+    PRIMARY KEY (source, account_id, kind, ref)
+);
 
 -- Catch-Up — one persisted absence recap per time window (see 00061)
 CREATE TABLE IF NOT EXISTS catchup_recaps (
@@ -2570,7 +2624,8 @@ CREATE TABLE IF NOT EXISTS chat_conversations (
     actual_model           TEXT NOT NULL DEFAULT '',
     routing_reason         TEXT NOT NULL DEFAULT '',
     live_slack_since       INTEGER,                             -- chat_messages.id of the first Live Slack turn; NULL = never (00188)
-    tail_floor             INTEGER                              -- newest chat_messages.id when the retention sweep last ran: a row at or below it with no parent is a root on purpose, not an older binary's unlinked tail; NULL = none (00238)
+    tail_floor             INTEGER,                             -- newest chat_messages.id when the retention sweep last ran: a row at or below it with no parent is a root on purpose, not an older binary's unlinked tail; NULL = none (00238)
+    brainstorm             TEXT NOT NULL DEFAULT '' CHECK (brainstorm IN ('', 'open', 'accepted')) -- the brainstorm mark of a new target's chat: 'open' while its proposals wait for the owner, 'accepted' after the first one was accepted; '' = not a brainstorm (00275)
 );
 CREATE INDEX IF NOT EXISTS idx_chat_conversations_project ON chat_conversations(project_id);
 
@@ -5080,3 +5135,14 @@ CREATE TABLE IF NOT EXISTS ai_local_sent (
     reason   TEXT NOT NULL CHECK (reason IN ('server_down', 'model_missing'))
 );
 CREATE INDEX IF NOT EXISTS idx_ai_local_sent_at ON ai_local_sent(at);
+
+-- module_state: which modules the owner has used or removed (00275). A row
+-- per module id: workbench, watchman, meetings, catch-up, digests, people,
+-- memory, statistics, tracks, morning-brief, idea-finder, track-my-threads.
+-- The migration sets set_up_at for every module that already had output;
+-- after it the Desktop is the only writer. Per host: never shipped.
+CREATE TABLE IF NOT EXISTS module_state (
+    module_id  TEXT NOT NULL PRIMARY KEY,
+    set_up_at  INTEGER,                    -- Unix seconds of the first output seen; once set it never goes back; NULL = not set up
+    removed_at INTEGER                     -- Unix seconds of the owner's Remove; NULL = shown
+);
