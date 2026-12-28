@@ -121,17 +121,21 @@ func TestAgentlogReport_AgyReadsCommittedOnly(t *testing.T) {
 	first.write(parentID, text)
 	_, err := first.al.Exec(fail)
 	require.NoError(t, err)
-	require.Error(t, first.scan().FirstFailure)
+	require.ErrorContains(t, first.scan().FirstFailure, "synthetic failure")
 	ov, det := first.report(parentID)
 	assert.Empty(t, ov.Sessions)
 	assert.True(t, det.NoData)
 
-	f, _ := imported(t, head)
+	f, res := imported(t, head)
+	require.NoError(t, res.FirstFailure)
+	ov, det = f.report(parentID)
+	require.Len(t, ov.Sessions, 1)
+	require.NotZero(t, det.Time.ActiveMS)
 	before := f.shownReport()
 	f.write(parentID, text[len(head):])
 	_, err = f.al.Exec(fail)
 	require.NoError(t, err)
-	require.Error(t, f.scan().FirstFailure)
+	require.ErrorContains(t, f.scan().FirstFailure, "synthetic failure")
 	assert.Equal(t, before, f.shownReport())
 
 	_, err = f.al.Exec(`DROP TRIGGER test_fail`)
@@ -175,8 +179,7 @@ func TestAgyCoachMeasuresAgySessions(t *testing.T) {
 }
 
 // The weekly pass reads agy's rows: calls its hook refused become a signal
-// that names agy, backs no rule for another agent and quotes none of its
-// files.
+// that names agy and quotes none of its files.
 func TestAgyCoachSignalsReadAgyRows(t *testing.T) {
 	t.Setenv("HOME", t.TempDir()) // Collect reads the owner's own texts
 	denied := stepLine(stepModel, "", `,"tool_calls":[{"name":"run_command","args":{"CommandLine":"go test ./x"}}]`) +
