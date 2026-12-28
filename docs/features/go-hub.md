@@ -534,6 +534,27 @@ decisions asks #843, #851, #956; the plan's Global Constraints are the contract)
   toward the relay waits at least 5 minutes after the previous one; a switch toward CloudKit is immediate. Every
   accepted switch rotates the keyring. A notice is left in the transport being left (decision 1), and old keys are
   kept for 7 days (decision 2). `hub_meta.transport` is `cloudkit|relay`.
+- **A person's switch to a silent CloudKit is refused** (#3866). `Switcher.PollOther` polls the inactive transport
+  on every turn of `Run`'s loop (30 s apart at most, sooner after a kick or during a backoff) and counts its failed
+  polls in a row, per transport, in memory (`failed`, under `s.mu`). After `silentAfter` (3) of them, which can take
+  seconds, a person's request toward CloudKit is answered `transport_switch_rejected`, `unavailable` with
+  `retry_after_s` 60; the hub stays on the relay and nothing is recorded. The next good poll accepts requests again.
+  A switch for `entitlement_expired` still goes, a request toward the relay never reads the count, and a hub already
+  on CloudKit or heading there answers with where it runs, as before.
+  - Counts as a failure only what speaks about the transport (`PassReport.Reach`): a mailbox read that failed with
+    `transport.ErrUnavailable` (a later page included), a poll that used up the old-side timeout even if it returned
+    no error, and a pass held because the Mac's iCloud account cannot be used (`actions.PauseNoICloud`).
+    Starts the count over: any other pass whose mailbox read was answered, even one that ended with an error of its
+    own (one phone's record, a held-back hello), and the hub moving to that transport. Changes nothing: a pass that
+    read nothing (the hub's own store failing first, a read refused with another transport error, a hold for another
+    reason such as a CloudKit reset), one cut off by the host closing, and one that ended after the hub moved to the
+    transport it polled.
+  - A request read on iCloud proves iCloud answers, so it is never refused as silent (`requestToCloudKit`). The iCloud
+    copy of a request already refused over the relay is dropped as a repeat of the same control: the phone has its
+    answer, and asks again with a new request.
+  - A restart starts at zero, so the first request is accepted however CloudKit is doing.
+  - Known limit: the bridge refuses a whole change page as `unavailable` when one record fails with an unlisted
+    CKError, so such a page counts as a failed poll.
 - **The code `hub pair` issues follows the active transport** (#1127). On a host whose active transport is CloudKit
   (`hubRuntime.cloudKitCodes`: the switch on CloudKit and the bridge's `transport.Shares`) `OpPair` issues a CloudKit
   code (`link.Center.IssueCloudKitFor`: v4, `transport: cloudkit`, `transports: ["cloudkit"]` plus `relay` only when

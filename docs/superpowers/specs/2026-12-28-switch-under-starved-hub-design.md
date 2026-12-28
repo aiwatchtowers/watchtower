@@ -210,8 +210,17 @@ has one cause fewer.
 ### 5. A switch to a silent CloudKit is refused (G5, #3866)
 
 - The switcher counts consecutive failed `PollOther` passes per transport, in
-  memory. Three in a row (about 90 s) make the transport *silent*; one good
+  memory. Three in a row make the transport *silent* (within seconds when the
+  switcher's loop is kicked or backing off, about a minute otherwise); one good
   pass clears it.
+- Only what speaks about the transport counts as a failure: a mailbox read
+  that failed as unavailable, a pass that used up the old-side timeout, and a
+  pass held because the Mac's iCloud account cannot be used. Any other
+  pass whose mailbox read was answered clears the count, even if it ended with
+  an error of its own (one phone's record, a held-back hello). A pass that read
+  nothing (the hub's own store failing first, a hold for a CloudKit reset) and
+  a pass cut off by the host closing neither count nor clear.
+- A request read on CloudKit itself is not refused: CloudKit answered.
 - A person's request toward a silent CloudKit is answered
   `transport_switch_rejected` with reason `unavailable` (an existing wire
   reason the phone already shows). A switch for an expired entitlement is
@@ -226,8 +235,10 @@ recovers → one good pass and the next request is accepted (T12); request and
 poll at the same moment → the count is read under the switcher's lock, the
 request sees the count before or after the pass, both are valid.
 
-Writers: the count has one writer (`PollOther`) and one reader (`Request`),
-under `s.mu`.
+Writers: the count has two writers, `PollOther` and the commit of a switch
+(which clears the count of the transport the hub moved to), and one reader
+(`Request`), all under `s.mu`. A pass that ends after the hub moved to the
+transport it polled does not write.
 
 ## Tests
 
@@ -244,7 +255,7 @@ under `s.mu`.
 | T9 | failing CloudKit fetch, relay notice still followed | `WatchtowerMobile/Tests/RelayUpgradeWiringTests.swift` | #3864 |
 | T10 | hung CloudKit fetch, same | same file | #3864 |
 | T11 | the timer stops in the background | `WatchtowerMobile/Tests/TransportRequestWiringTests.swift` | #3864 |
-| T12 | silent CloudKit refuses a person, accepts after a good pass, entitlement switch still goes | `internal/hub/switcher/switcher_test.go` | #3866 |
+| T12 | silent CloudKit refuses a person, accepts after a good pass, entitlement switch still goes; a signed-out iCloud is refused too | `internal/hub/switcher/silent_test.go`, `internal/hub/nopayer_wiring_test.go` | #3866 |
 | T13 | after a restart the first request is accepted | same file | #3866 |
 | T14 | a save refused `unavailable` for every record stops the cycle | `internal/hub/slices/publisher_test.go` | #3866 |
 | T15 | a switch with a cycle in progress finishes within the old-side timeout | `internal/hub/switcher/switcher_test.go` | #3863 |

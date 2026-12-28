@@ -7,11 +7,13 @@ import (
 	"testing"
 	"time"
 
+	"watchtower/internal/hub/actions"
 	"watchtower/internal/hub/identity"
 	"watchtower/internal/hub/state"
 	"watchtower/internal/hub/switcher"
 	"watchtower/internal/hub/transport"
 	"watchtower/internal/hub/transport/relay/relayv1"
+	"watchtower/internal/hub/wire"
 	"watchtower/internal/policy/policytest"
 )
 
@@ -287,4 +289,39 @@ func (g *g2Rig) decideLapse(t *testing.T) {
 		}
 		g.clock.Advance(unvouchedPoll)
 	}
+}
+
+// A desktop host on the relay whose Mac has no usable iCloud account refuses a
+// person's switch to iCloud once its polls of it have read nothing three times
+// (switch-under-starved-hub spec §5), and takes it once the account is back.
+func TestASwitchToASignedOutICloudIsRefused(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		g := startG2(t, false)
+		devices, err := g.h.st.Devices()
+		if err != nil || len(devices) != 1 {
+			t.Fatalf("%d linked phones, %v", len(devices), err)
+		}
+		ask := func() error {
+			return g.h.sw.Request(context.Background(), transport.KindRelay, devices[0].ID, transport.KindCloudKit, "")
+		}
+		account := func(a transport.Account) {
+			g.h.mu.Lock()
+			g.h.ckAccount = a
+			g.h.mu.Unlock()
+			g.h.applyICloudHold()
+		}
+		account(transport.AccountNoAccount)
+		for range 3 {
+			g.h.sw.PollOther(context.Background())
+		}
+		var rej *actions.SwitchRejected
+		if err := ask(); !errors.As(err, &rej) || rej.Reason != wire.SwitchUnavailable {
+			t.Fatalf("a switch to iCloud on a Mac signed out of it: %v, want unavailable", err)
+		}
+		account(transport.AccountAvailable)
+		g.h.sw.PollOther(context.Background())
+		if err := ask(); err != nil {
+			t.Fatalf("a switch to iCloud once the account is back: %v", err)
+		}
+	})
 }

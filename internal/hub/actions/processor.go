@@ -152,6 +152,10 @@ type Processor struct {
 	unread map[string]bool
 }
 
+// PauseNoICloud is the hold (PauseFor) of CloudKit's processor while the Mac's
+// iCloud account cannot be used; a Pass it held reports ReachFailed.
+const PauseNoICloud = "no_icloud"
+
 // SetPaused pauses the processor (spec §7.3, a headless hub with no paying
 // phone) or ends the pause. A paused Pass, FlushControls and Hygiene read
 // and write nothing and return at once; a LateEcho records its outcome and
@@ -194,16 +198,39 @@ func (p *Processor) ResumeFor(reason string) {
 	p.paused.Store(len(p.holds) > 0)
 }
 
+func (p *Processor) heldFor(reason string) bool {
+	p.holdMu.Lock()
+	defer p.holdMu.Unlock()
+	return p.holds[reason]
+}
+
 // PassReport counts one pass: phone records read (opened), actions applied
 // (a final outcome committed, handler or not), repeats echoed again, actions
 // held, echoes queued, queued rows written, and phone records left for the
 // next pass by BatchLimit (> 0 means "run again now"). OwnEcho marks an
 // event pass that did nothing: the event stood only for the hub's own writes.
+// Reach is what a Pass learned about its transport.
 type PassReport struct {
 	Read, Applied, Repeats, Held, Echoed, ControlsWritten int
 	Remaining                                             int
 	OwnEcho                                               bool
+	Reach                                                 Reach
 }
+
+// Reach is what a pass's mailbox reads say about the transport itself; the
+// hub's own store, one phone's record and the writes never change it.
+type Reach int
+
+const (
+	// ReachUnknown: no mailbox was read (none, the store failed, or a hold), or a
+	// read failed with something else than transport.ErrUnavailable.
+	ReachUnknown Reach = iota
+	// ReachAnswered: the transport answered a mailbox read.
+	ReachAnswered
+	// ReachFailed: a mailbox read failed with transport.ErrUnavailable, whatever
+	// else was read, or the Mac's iCloud account cannot be used (PauseNoICloud).
+	ReachFailed
+)
 
 // NewProcessor returns a processor over c.
 func NewProcessor(c Config) *Processor {
@@ -361,6 +388,9 @@ func (p *Processor) Pass(ctx context.Context) (PassReport, error) {
 func (p *Processor) passAll(ctx context.Context) (PassReport, error) {
 	ps := p.newPass()
 	if p.paused.Load() {
+		if p.heldFor(PauseNoICloud) {
+			ps.report.Reach = ReachFailed
+		}
 		return ps.report, nil
 	}
 	boxes, err := p.mailboxes()
@@ -455,7 +485,7 @@ func (p *Processor) readEvent(ctx context.Context, ep EventPuller, ev transport.
 			return apply(batch)
 		}
 		if unread {
-			return p.pull(ctx, b.zone, seen)
+			return p.pullNoted(ctx, b.zone, ps, seen)
 		}
 		return ep.PullEvent(ctx, ev, seen)
 	})
@@ -605,7 +635,7 @@ func (p *Processor) readZone(ctx context.Context, g zoneGroup, ps *pass, errs []
 		// Held actions that are next in line first: a drain an earlier
 		// pass left at the batch limit (or a crash) resumes here.
 		errs = p.passError(b, p.readBox(ctx, b, ps, func(apply func(transport.Batch) error) error {
-			return p.pull(ctx, b.zone, apply)
+			return p.pullNoted(ctx, b.zone, ps, apply)
 		}), errs)
 	}
 	return errs
@@ -658,6 +688,23 @@ type Puller interface {
 // errBudget stops a pull at BatchLimit: the page's token is not stored, so
 // the rest comes back next pass.
 var errBudget = errors.New("actions: batch limit reached")
+
+// pullNoted is pull, noting in ps what the read says about the transport
+// (Reach): an error of apply is a record's, not the transport's.
+func (p *Processor) pullNoted(ctx context.Context, zone string, ps *pass, apply func(transport.Batch) error) error {
+	var applied error
+	err := p.pull(ctx, zone, func(b transport.Batch) error {
+		applied = apply(b)
+		return applied
+	})
+	switch {
+	case err == nil || applied != nil:
+		ps.report.Reach = max(ps.report.Reach, ReachAnswered)
+	case errors.Is(err, transport.ErrUnavailable):
+		ps.report.Reach = ReachFailed
+	}
+	return err
+}
 
 // pull reads zone's changes from its stored token through apply.
 func (p *Processor) pull(ctx context.Context, zone string, apply func(transport.Batch) error) error {
