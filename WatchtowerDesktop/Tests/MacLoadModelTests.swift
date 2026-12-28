@@ -211,6 +211,42 @@ final class MacLoadModelTests: XCTestCase {
         XCTAssertEqual(daemon.periods, [.day, .day])
     }
 
+    /// The daemon logs each read that fails: after the one quick try they
+    /// come at the charts' own pace. A read that works brings the quick try
+    /// back.
+    func testAHistoryThatStaysUnreadableIsTriedOnceAMinute() async {
+        daemon.historyFails = true
+        model.appear(.tab)
+        await clock.waitForSleepers(2)
+        await pass(2)
+        XCTAssertEqual(daemon.periods.count, 2, "the quick try")
+        for minute in 1...2 {
+            for _ in 0..<29 { await pass(2) }
+            XCTAssertEqual(daemon.periods.count, minute + 1, "nothing for 58 s")
+            await pass(2)
+            XCTAssertEqual(daemon.periods.count, minute + 2, "a minute later")
+        }
+        XCTAssertTrue(model.historyFailed)
+
+        daemon.historyFails = false
+        for _ in 0..<30 { await pass(2) }
+        XCTAssertTrue(shows(.day))
+        daemon.historyFails = true
+        for _ in 0..<30 { await pass(2) }
+        let reads = daemon.periods.count
+        await pass(2)
+        XCTAssertEqual(daemon.periods.count, reads + 1, "the quick try again")
+    }
+
+    /// Moves time and waits until both loops sleep again.
+    private func pass(_ seconds: Int) async {
+        let gets = daemon.gets
+        clock.advance(by: .seconds(seconds))
+        await settle("the next numbers") { daemon.gets == gets + 1 }
+        await clock.waitForSleepers(2)
+        await turns()
+    }
+
     private func tabSays(_ text: String) -> Bool {
         (try? MacLoadView(model: model).inspect().find(text: text)) != nil
     }

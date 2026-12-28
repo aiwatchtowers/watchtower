@@ -49,7 +49,7 @@ System calls only; no helper process. A number that cannot be read is absent, ne
 - Live and minute readings are kept apart, so a viewer never changes a minute's average.
 - **Sleep:** nothing wakes the Mac or keeps it awake. A time without samples is a gap.
 - **A reading that hangs** is given up after 10 s (3 s for a tower command or the hub), and never gets a second one beside it.
-- Reading and history errors are each logged once an hour at most, with file names but no paths.
+- Errors of the measuring itself and of the history files it writes are each logged once an hour at most, with file names but no paths. A history that cannot be read for the Mac's charts is logged once for each read: about once a minute while the tab stays open.
 
 ## History files
 
@@ -88,7 +88,7 @@ Both only read. Types and `omitempty` rules: `internal/tower/api/macload.go`.
 - **Tray line** under the plan cards: `CPU 34%`, `RAM 41 of 64 GB · swap 2 GB`, `212 GB free`. Swap is left out when it is 0. It is there only while the daemon answers. A click closes the popup and opens the tab.
 - **Usage → This Mac:** three tiles, then **CPU**, **Memory** (with swap), **Disk space** and **Disk speed** over **Hour**, **Day**, **Week** or **Year**. With an empty history: `History starts now. The first chart appears in a few minutes.`
 - **No answer:** dashes, `No live numbers: Watchtower's background service is not running.` and no charts; it asks again every 2 s.
-- **The history cannot be read** while the live numbers work: `The history could not be read.` under the period picker, until a read works. Charts of the same period read before stay, under their own times.
+- **The history cannot be read** while the live numbers work: `The history could not be read.` under the period picker, until a read works. It tries once more after 2 s, then every minute. Charts of the same period read before stay, under their own times.
 - Kept charts are shown at the next look until they are read again. Their last axis label is then their own end time instead of `now`.
 
 ## The iPhone

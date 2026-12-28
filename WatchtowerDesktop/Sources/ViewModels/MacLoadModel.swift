@@ -175,6 +175,7 @@ final class MacLoadModel {
     }
 
     private func readCharts() async {
+        var triedAgain = false
         while !Task.isCancelled {
             let next = await chartsNow()
             guard !Task.isCancelled else { return }
@@ -184,8 +185,11 @@ final class MacLoadModel {
             } else {
                 chartsFailed()
             }
-            // A failed read is tried again at the numbers' pace.
-            do { try await clock.sleep(for: next == nil ? Self.liveEvery : Self.chartsEvery) } catch { return }
+            // A failed read is tried again soon, but only once: the daemon
+            // logs each failure.
+            let soon = next == nil && !triedAgain
+            triedAgain = next == nil
+            do { try await clock.sleep(for: soon ? Self.liveEvery : Self.chartsEvery) } catch { return }
         }
     }
 
