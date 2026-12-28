@@ -4,26 +4,26 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-
-	"watchtower/internal/shellread"
 )
 
 // RunsProgram reports a shell command that may run one of programs. A command
-// that names none of them does not. One that does is taken to run it unless
-// every command of the call is on a closed table (mentionRows) of commands
-// that run nothing named in their words or input. One command that is not, or
-// anything this reader does not follow, and the whole call counts as a run.
+// in which namesAny finds none of them does not. One that names one is taken
+// to run it unless it is written in a plain syntax (readMentions) and all of
+// its commands are on a closed table (mentionRows) of commands that run
+// nothing named in their words or input. Anything else counts as a run.
 //
-// Not seen: a name the shell or a program puts together, a copy or an alias
-// from an earlier call, a file that starts it, and what the table's commands
-// run by themselves: tests, git's hooks, and the programs of git's settings.
+// Not seen: a name the shell or a program puts together; a copy, an alias or
+// a file from an earlier call that starts it, a settings file of a listed
+// command included; and what the listed commands run by themselves: tests,
+// git's hooks, and the programs of git's settings.
 func RunsProgram(command string, programs []string) bool {
 	return len(programs) > 0 && namesAny(command, programs) && !onlyMentions(command)
 }
 
 // namesAny reports a text with one of names in it, quotes, backslashes and
-// expansions that may be empty taken out, and braces expanded in a text of
-// ordinary length. A longer name (name.rs, names) is another one.
+// expansions that may be empty taken out. Of braces it knows only the lists
+// that commands expands within its bounds: no range ({c..c}), none in an
+// array, none in a long text. A longer name (name.rs, names) is another one.
 func namesAny(text string, names []string) bool {
 	var made strings.Builder
 	made.WriteString(unquoted(text))
@@ -65,9 +65,9 @@ var mentionRows = map[string]optionSet{
 }
 
 // mentionRow reports a command, written directly, of the table. runs says that
-// it may start files of the work folder, logs that what it prints is its own
-// report, so a log of it is no file that another command starts.
-func mentionRow(w []string) (ok, runs, logs bool) {
+// it may start files of the work folder, tests that it is a test run or a
+// commit, whose output is its own report.
+func mentionRow(w []string) (ok, runs, tests bool) {
 	if w[0] == "echo" || w[0] == "printf" {
 		return plainReader(w), false, false
 	}
@@ -82,83 +82,176 @@ func mentionRow(w []string) (ok, runs, logs bool) {
 		return false, true, true
 	}
 	known, ok := mentionRows[key]
-	logs = key == "go test" || key == "cargo test" || key == "git commit"
-	return ok && known.allow(args), logs || w[0] == "git", logs
+	tests = key == "go test" || key == "cargo test" || key == "git commit"
+	return ok && known.allow(args), tests || w[0] == "git", tests
 }
 
 // commitText is an option that gives a commit its message.
 var commitText = regexp.MustCompile(`^(?:-[asqn]*[mF]|--(?:message|file)(?:=|$)|--no-edit$)`)
 
-// onlyMentions reports a call of mentionRows alone, all of its words literal.
-// Its pipes, heredocs and redirects then lead to no program that could run a
-// text, but for a file one command writes and another one starts: a test, a
-// hook. So beside a command that may start one only a log is written.
+// onlyMentions reports a call of mentionRows alone, in the plain syntax of
+// readMentions. A file is written by a command that stands alone, or it is the
+// log of a test run or a commit. A command that may start files of the work
+// folder writes only what is named as a log, alone or not: it could start the
+// file it has just written.
 func onlyMentions(call string) bool {
-	if len(call) > maxCommandBytes || strings.ContainsAny(call, "\r\x00") {
-		return false
+	all, ok := readMentions(call)
+	return ok && !slices.ContainsFunc(all, func(c mention) bool {
+		known, runs, tests := mentionRow(c.words)
+		return !known || gitDirWord(c.outs, false) || slices.ContainsFunc(c.outs, func(f string) bool {
+			return f != "/dev/null" && (len(all) > 1 && !tests || runs && !logName.MatchString(f))
+		})
+	})
+}
+
+var logName = regexp.MustCompile(`(?:^|[/._-])(?:log|txt|out)$`)
+
+// mention is one simple command: its words, and the files it writes.
+// There is at least one word.
+type mention struct{ words, outs []string }
+
+// readMentions reads a call in the one syntax that a mention may have, and
+// refuses any byte it has no rule for. Outside quotes these are plain words,
+// ; && || | and newlines, 2>&1, >&2, a > or >> (2> too) to a plain name,
+// and one heredoc with nothing in it for the shell. Quotes hold no expansion. All of
+// it means the same to bash, zsh and dash, so no other reader is asked.
+func readMentions(text string) (all []mention, ok bool) {
+	if len(text) > maxCommandBytes || strings.ContainsAny(text, "\r\x00") {
+		return nil, false
 	}
-	text := plainHeredoc(call)
-	if cut, ok := heredocBodiesCut(text); ok {
-		text = cut
-	} else if unquotedHeredoc(text) {
-		return false
-	}
-	runners, writers, runningWriters := 0, 0, 0
-	for _, p := range shellread.SplitCommands(text) {
-		if strings.TrimSpace(p.Text) == "" {
-			continue
-		}
-		part := p.Text
-		if echoes.MatchString(part) {
-			part = exitCode.ReplaceAllString(part, "0$1")
-		}
-		if shellread.HiddenText(part) || unquotedAny(part, "()") || !literalText(part) {
-			return false
-		}
-		outs, _, rest := redirects(part)
-		words, ok := shellread.SplitWords(rest)
-		if !ok || len(words) == 0 {
-			return false
-		}
-		outs, written := shellread.SplitWords(strings.Join(outs, " "))
-		ok, runs, logs := mentionRow(words)
-		if !ok || !written || gitDirWord(outs, false) || words[0] == "cd" && gitDirWord(words, false) {
-			return false
-		}
-		if runs {
-			runners++
-		}
-		if slices.ContainsFunc(outs, func(f string) bool { return f != "/dev/null" && !(logs && logName.MatchString(f)) }) {
-			writers++
-			if runs {
-				runningWriters++
+	text += "\n"
+	var (
+		cur       mention
+		word      strings.Builder
+		inWord    bool
+		joined    bool   // after | || &&: a command must follow
+		doc       string // the heredoc's delimiter until its body is skipped
+		bare, had bool   // the delimiter has no quotes; the call has had its heredoc
+	)
+	for i := 0; i < len(text); {
+		rest := text[i:]
+		ch, n := rest[0], 1
+		switch {
+		case !inWord && (ch == '>' || strings.HasPrefix(rest, "2>")):
+			var file string
+			if file, n = plainRedirect(rest); n == 0 {
+				return nil, false
 			}
+			if file != "" {
+				cur.outs = append(cur.outs, file)
+			}
+		case !inWord && !had && strings.HasPrefix(rest, "<<"):
+			m := plainDoc.FindStringSubmatch(rest[:min(len(rest), 80)])
+			if m == nil || !pieceEnds(rest[len(m[0]):]) {
+				return nil, false
+			}
+			doc, bare, had, n = m[1]+m[2]+m[3], m[3] != "", true, len(m[0])
+		case plainByte(ch) || ch == '=' && word.Len() > 0:
+			word.WriteByte(ch)
+			inWord = true
+		case ch == '\'' || ch == '"' || ch == '$':
+			var value string
+			value, n = plainQuoted(rest, len(cur.words) > 0 && cur.words[0] == "echo")
+			if n == 0 || doc != "" && strings.Contains(rest[:n], "\n") {
+				return nil, false
+			}
+			word.WriteString(value)
+			inWord = true
+		case strings.IndexByte(" \t\n;|&", ch) >= 0:
+			if inWord {
+				cur.words = append(cur.words, word.String())
+				word.Reset()
+				inWord = false
+			}
+			if ch == ' ' || ch == '\t' {
+				break
+			}
+			if strings.HasPrefix(rest, "&&") || strings.HasPrefix(rest, "||") {
+				n = 2
+			} else if ch == '&' {
+				return nil, false
+			}
+			if len(cur.words) > 0 {
+				all, cur, joined = append(all, cur), mention{}, ch == '|' || ch == '&'
+			} else if ch != '\n' || len(cur.outs) > 0 || doc != "" {
+				return nil, false
+			}
+			if ch == '\n' && doc != "" {
+				body, _, found := strings.Cut(rest, "\n"+doc+"\n")
+				if !found || bare && strings.ContainsAny(body, "$`\\") {
+					return nil, false
+				}
+				n, doc = len(body)+len(doc)+2, ""
+			}
+		default:
+			return nil, false
+		}
+		i += n
+	}
+	return all, !joined && doc == ""
+}
+
+var plainDoc = regexp.MustCompile(`^<<(?:'([A-Za-z0-9_]+)'|"([A-Za-z0-9_]+)"|([A-Za-z0-9_]+))`)
+
+func plainByte(ch byte) bool {
+	return ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || strings.IndexByte("_./-,:@%+", ch) >= 0
+}
+
+// pieceEnds reports the end of a word or a redirect before rest.
+func pieceEnds(rest string) bool { return strings.IndexByte(" \t\n;|&", rest[0]) >= 0 }
+
+// plainRedirect reads the redirect that text starts with: the file it writes,
+// "" for one to another stream, and its length, 0 for any other form.
+func plainRedirect(text string) (file string, n int) {
+	for _, stream := range []string{"2>&1", ">&2"} {
+		if rest, ok := strings.CutPrefix(text, stream); ok && pieceEnds(rest) {
+			return "", len(stream)
 		}
 	}
-	return writers == 0 || runners == 0 || writers == 1 && runners == 1 && runningWriters == 1
+	name := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(text, "2"), ">"), ">")
+	name = strings.TrimLeft(name, " \t")
+	rest := strings.TrimLeftFunc(name, func(r rune) bool { return r < 0x80 && plainByte(byte(r)) && !strings.ContainsRune(",:@%+", r) })
+	if len(rest) == len(name) || !pieceEnds(rest) {
+		return "", 0
+	}
+	return name[:len(name)-len(rest)], len(text) - len(rest)
 }
 
-var (
-	echoes = regexp.MustCompile(`^\s*echo\s`)
-	// exitCode is $? with nothing after it that zsh reads as a part of it.
-	exitCode = regexp.MustCompile(`\$\?(["\s]|$)`)
-	logName  = regexp.MustCompile(`(?:^|[/._-])(?:log|txt|out)$`)
-)
-
-// plainHeredoc is text with its one heredoc's delimiter in quotes when
-// nothing in the body is for the shell: the same to a shell, and a form
-// heredocBodies follows.
-func plainHeredoc(text string) string {
-	m := bareHeredoc.FindStringSubmatchIndex(text)
-	if m == nil || strings.Count(text, "<<") != 1 {
-		return text
+// plainQuoted reads the quoted text, or the $? of an echo, that text starts
+// with: what the command gets of it, and its length, 0 for any other form.
+func plainQuoted(text string, echo bool) (value string, n int) {
+	if text[0] == '\'' {
+		value, _, closed := strings.Cut(text[1:], "'")
+		if !closed {
+			return "", 0
+		}
+		return value, len(value) + 2
 	}
-	word := text[m[2]:m[3]]
-	_, body, _ := strings.Cut(text[m[3]:], "\n")
-	if end := heredocEnd(body, word); end < 0 || strings.ContainsAny(body[:end], "$`\\") {
-		return text
+	var got strings.Builder
+	for i := strings.Index(text[:1], `"`) + 1; i < len(text); i++ {
+		switch ch := text[i]; {
+		case ch == '"':
+			return got.String(), i + 1
+		case ch == '$':
+			// zsh would read a [ or a : after it as a part of it.
+			if !echo || !strings.HasPrefix(text[i:], "$?") || i+2 < len(text) && strings.IndexByte("\" \t\n;", text[i+2]) < 0 {
+				return "", 0
+			}
+			got.WriteByte('0')
+			if i++; text[0] == '$' {
+				return got.String(), 2
+			}
+		case ch == '`', ch == '\\' && strings.HasPrefix(text[i:], "\\\n"):
+			return "", 0
+		default:
+			if ch == '\\' && i+1 < len(text) {
+				i++
+				if strings.IndexByte("\"\\$`", text[i]) < 0 {
+					got.WriteByte('\\')
+				}
+			}
+			got.WriteByte(text[i])
+		}
 	}
-	return text[:m[2]] + "'" + word + "'" + text[m[3]:]
+	return "", 0
 }
-
-var bareHeredoc = regexp.MustCompile(`<<[ \t]*([A-Za-z0-9_]+)(?:[ \t;&|>][^\n]*)?\n`)

@@ -1,6 +1,8 @@
 package watchman
 
 import (
+	"math/rand/v2"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -92,6 +94,9 @@ func TestRunsProgram(t *testing.T) {
 		"{apply_patch,p}",
 		"echo ${x:-'}; rg ' ; apply_patch p '",
 		// Mentions, but beside or in a command that is not on the table.
+		"rg apply_patch . > out.txt; head out.txt",
+		"rg apply_patch . # don't stop",
+		`rg x\|apply_patch .`,
 		"git commit -m \"$(cat <<'EOF'\nRead a patch\n\napply_patch names its files\nEOF\n)\"",
 		"command -v apply_patch",
 		"which apply_patch",
@@ -127,13 +132,10 @@ func TestRunsProgram(t *testing.T) {
 		"rg 'apply_patch|applypatch' .",
 		"rg -n \"apply_patch <<\" .",
 		"rg '(apply_patch)' .",
-		`rg x\|apply_patch .`,
 		"rg 'apply_patch$' .",
-		"rg apply_patch . # don't stop",
 		"grep -rn 'x; apply_patch y' .",
 		"echo x > apply_patch",
 		"echo 'run (apply_patch)' > notes.txt",
-		"rg apply_patch . > out.txt; head out.txt",
 		`git commit -m "apply_patch: read its files"`,
 		"git commit -am 'apply_patch' --no-verify",
 		"ls x/apply_patch",
@@ -161,4 +163,83 @@ func TestRunsProgramLongText(t *testing.T) {
 		assert.True(t, RunsProgram("rg apply_patch ."+long, programs), unit)
 		assert.Less(t, time.Since(start), bound, unit)
 	}
+}
+
+// One form of each kind that the plain syntax does not have, outside quotes
+// and, where the shell reads it there too, in them.
+func TestRunsProgram_PlainSyntaxOnly(t *testing.T) {
+	programs := []string{"apply_patch"}
+	refused := []string{
+		// A backslash, a comment, an expansion, a glob, a job, a group.
+		`rg apply_patch \x`, "rg apply_patch \\\nx", "rg apply_patch # x", "rg apply_patch $x", "rg apply_patch ${x}", "rg apply_patch $(x)", "rg apply_patch `x`",
+		"rg apply_patch $'x'", `rg apply_patch $"x"`, "rg apply_patch $?", "echo apply_patch $?[1]", "echo apply_patch $?x", "echo apply_patch $$",
+		"rg apply_patch *", "rg apply_patch ?", "rg apply_patch [a]", "rg apply_patch <->", "rg apply_patch ^a", "rg apply_patch ~", "rg apply_patch {a,b}", "rg apply_patch !a",
+		"rg apply_patch &", "rg apply_patch & ls", "rg apply_patch |& cat", "rg apply_patch &&& ls", "rg apply_patch &| ls", "(rg apply_patch)", "{ rg apply_patch; }",
+		"rg apply_patch =x", "rg apply_patch ''=x", "rg apply_patch \v x", "rg apply_patch \f", "rg apply_patch \u00a0", "rg apply_patch \u00e9", "rg apply_patch \x01", "rg apply_patch\r\nls",
+		// In quotes.
+		`echo "apply_patch $x"`, `echo "apply_patch $(x)"`, "echo \"apply_patch `x`\"", "echo \"apply_patch \\\nx\"", `echo "apply_patch $?[1]"`, `echo "apply_patch $?:h"`,
+		`rg "apply_patch $?"`, "rg 'apply_patch \x00'", "rg 'apply_patch \r'", `rg "apply_patch \"`, "rg 'apply_patch", `rg "apply_patch`,
+		// Redirects.
+		"echo apply_patch >| a", "echo apply_patch &> a", "echo apply_patch &>> a", "echo apply_patch >& a", "echo apply_patch >&1", "echo apply_patch 2>&-", "echo apply_patch 2>&1x",
+		"echo apply_patch 1> a", "echo apply_patch 3> a", "echo apply_patch 12> a", "echo apply_patch a> b", "echo apply_patch >>> a", "echo apply_patch >! a", "echo apply_patch > 'a'",
+		"echo apply_patch > $a", "echo apply_patch > =a", "echo apply_patch > a:b", "echo apply_patch >\\\n a", "echo apply_patch >", "echo apply_patch >\na", "echo apply_patch >(cat)",
+		"rg apply_patch < a", "rg apply_patch <> a", "rg apply_patch <(ls)", "rg apply_patch <&3", "> apply_patch", "echo apply_patch >.git/config",
+		// Heredocs.
+		"cat <<< apply_patch", "cat <<'A' <<'B'\napply_patch\nA\nB", "cat <<'A'\nA\ncat <<'B'\napply_patch\nB", "cat <<-'A'\napply_patch\nA", "cat <<\\A\napply_patch\nA", "cat <<'A'B\napply_patch\nAB",
+		"cat <<'A-B'\napply_patch\nA-B", "cat 0<<'A'\napply_patch\nA", "cat <<'A'\napply_patch", "cat <<'A'\napply_patch\nA ", "cat <<'A' 'x\ny'\napply_patch\nA", "cat apply_patch <<'A'",
+		"cat <<A\napply_patch $x\nA", "cat <<A\napply_patch `x`\nA", "cat <<A\napply_patch \\\nA\nA", "<<'A'\napply_patch\nA",
+		// Commands that are not whole.
+		"; rg apply_patch", "rg apply_patch ;; ls", "rg apply_patch |", "rg apply_patch &&\n", "rg apply_patch\n| cat", "rg apply_patch ||| ls",
+	}
+	for _, command := range refused {
+		assert.True(t, RunsProgram(command, programs), "%q", command)
+	}
+	for _, command := range []string{
+		`rg 'apply_patch \$x $(x) *?[a]{b,c}#&;|<>~!^=é'`, `rg "apply_patch \$x \(x\) *?[a]{b,c}#&;|<>~!^=é"`, "rg 'apply_patch\nx'",
+		`echo apply_patch $?`, `echo apply_patch "$?" "a=$? b"; ls`, "rg apply_patch a=b ./a-b_c/@x:1,2%+3",
+		"echo apply_patch >a", "echo apply_patch >> a", "echo apply_patch 2>a", "echo apply_patch 2>>\ta", "echo apply_patch >&2", "echo apply_patch >a 2>&1", ">a echo apply_patch",
+		"cat <<'A'\napply_patch $(x) `x` \\\nA", "cat <<\"A\" | head -1 && ls\n\nA\nrg apply_patch", "cat <<A\napply_patch 'x\nA\n",
+		"\n\nrg apply_patch |\n\nhead;\n\nls\n",
+	} {
+		assert.False(t, RunsProgram(command, programs), "%q", command)
+	}
+}
+
+// Whatever surrounds the name, a call that passes has it in quotes, in a
+// heredoc's text, or as an argument of a command of the table.
+func TestRunsProgram_NameIsOnlyText(t *testing.T) {
+	pieces := []string{
+		" ", " ", " ", "\n", "\t", "'", "'", `"`, `"`, `\`, "$", "$?", "`", "<", "<<", "<<'A'", "<<A", "\nA\n", ">", ">>", "2>&1", "&", "&&", "|", "||", ";", "(", ")", "{", "}", "[", "]",
+		"#", "=", "~", "*", "?", "!", "^", "\r", "\v", "\u00a0", "1", "-", "x", "rg ", "echo ", "cat ", "git grep ", "apply_patch p",
+	}
+	doc := regexp.MustCompile(`(?s)<<(?:'A'|A)([^\n]*)\n(?:.*?\n)??A(?:\n|$)`)
+	quoted := regexp.MustCompile(`(?s)'[^']*'|"(?:[^"\\]|\\.)*"`)
+	argument := regexp.MustCompile(`^\s*(?:>>?\s*\w+\s+)*(?:rg|echo|cat|grep|git grep)\s`)
+	random := rand.New(rand.NewPCG(3781, 3))
+	passed := 0
+	for range 150_000 {
+		var b strings.Builder
+		b.WriteString([]string{"", "echo x", "rg x ", "cat "}[random.IntN(4)])
+		at := random.IntN(6)
+		for i := range 6 {
+			if i == at {
+				b.WriteString("apply_patch p")
+			}
+			b.WriteString(pieces[random.IntN(len(pieces))])
+		}
+		command := b.String()
+		if RunsProgram(command, []string{"apply_patch"}) {
+			continue
+		}
+		passed++
+		// Quotes first: a heredoc of these calls has none before its body but
+		// its own, and one in the body is text.
+		bare := quoted.ReplaceAllString(doc.ReplaceAllString(command, "$1\n"), "Q")
+		for _, part := range strings.FieldsFunc(strings.ReplaceAll(bare, "2>&1", " "), func(r rune) bool { return strings.ContainsRune(";|&\n", r) }) {
+			if before, _, named := strings.Cut(part, "apply_patch"); named && !argument.MatchString(before) {
+				t.Fatalf("%q passes, and %q starts with the name", command, part)
+			}
+		}
+	}
+	assert.Greater(t, passed, 500, "the calls that pass are too few to tell")
 }
