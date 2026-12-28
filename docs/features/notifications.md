@@ -215,7 +215,8 @@ Detail in [go-hub.md](go-hub.md) ("Notification settings from the phone") and
   newer banner replaces the older one) passes its own emit key per occurrence instead, or the phone would get only the
   first: the automations use `automation.run:<run id>`, `automation.disabled:<automation id>:<run id, else the
   disable's time>` and `<kind>:summary:<poll time>` (`AutomationRunNotifier`); the "N automations were disabled"
-  summary is an `automation.disabled` notice. The holding centers keep key = identifier (deviation 13).
+  summary is an `automation.disabled` notice. "Automation not pushed" (`AutomationPushNotifier`) replaces its Mac banner
+  by `automation.not_pushed:<path hash>:<generation>` and emits under a key that also names the refusal's state. The holding centers keep key = identifier (deviation 13).
   `DigestWatcher`'s 5-per-poll Mac cap does not cap the phone: the tail is emitted too. There is no `linked_phones`
   check: the 7-day prune bounds the outbox. The Mac never evaluates the phone decision.
 - **`account.local_sent`** ("Ticked data is being sent") is posted by `LocalSentWatch`, once per outage of the local

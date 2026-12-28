@@ -33,7 +33,11 @@ struct AutomationPushTarget: Equatable, Sendable {
 @MainActor
 final class AutomationPushNotifier {
     struct Notice: Equatable, Sendable {
+        /// Names the refusal, its reason included: the phone hears each one.
         let key: String
+        /// The Mac banner's place, by recipe and save without the reason: a
+        /// new reason replaces the banner that opens the old one's place.
+        let identifier: String
         let body: String
         let place: AutomationPushPlace
         let path: String
@@ -101,7 +105,8 @@ final class AutomationPushNotifier {
     private func tell(_ statuses: [RecipeGitStatus], key: String) {
         for status in statuses { told[status.path] = Refusal(status) }
         guard let first = statuses.first, let place = Self.place(first.state) else { return }
-        send(Notice(key: key, body: Self.body(statuses), place: place, path: first.path,
+        let identifier = "automation.not_pushed:\(Self.pathHash(first.path)):\(first.generation)"
+        send(Notice(key: key, identifier: identifier, body: Self.body(statuses), place: place, path: first.path,
                     workbenchID: first.workbenchID, automationID: first.automationID))
     }
 

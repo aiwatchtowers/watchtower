@@ -190,6 +190,29 @@ final class AutomationPushNotifierTests: XCTestCase {
         }
     }
 
+    /// The reason changed: the Mac's banner is replaced, as the old one would
+    /// open the wrong place, while the phone hears both.
+    func testANewReasonReplacesTheMacBanner() async throws {
+        let path = "\(folder)/a.md"
+        for reasons in [["refused_hook", "conflict"], ["refused_hook", "refused_remote"],
+                        ["refused_remote", "refused_setup"]] {
+            let emitter = RecordingNoticeEmitter(), center = RecordingNotificationCenter()
+            let service = NotificationService(routes: TestNotificationRoutes().store, center: center, emitter: emitter)
+            let notifier = AutomationPushNotifier(send: service.sendAutomationNotPushed)
+            for reason in reasons {
+                try await notify(notifier, [.refused(path, reason)])
+                await service.emitsSettled()
+            }
+            XCTAssertEqual(center.requests.count, 2, "\(reasons)")
+            XCTAssertEqual(Set(center.requests.map(\.identifier)).count, 1, "\(reasons)")
+            XCTAssertEqual(emitter.emits.count, 2, "\(reasons)")
+            // Another save is another banner.
+            try await notify(notifier, [.refused(path, reasons[1], generation: 2)])
+            await service.emitsSettled()
+            XCTAssertEqual(Set(center.requests.map(\.identifier)).count, 2, "\(reasons)")
+        }
+    }
+
     /// The app dies between the notice and the mark: the next launch's notice
     /// has the same key, so it takes the first one's place.
     func testMarksAfterTheNoticeIsEmitted() async throws {
