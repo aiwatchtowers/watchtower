@@ -127,6 +127,8 @@ final class DemoTourTests: XCTestCase {
             defaults: try makeDefaults()
         )
         liveEnv.relayDeletion = deletion
+        let entitlement: @Sendable () async -> StoreKitSubscription = { .active }
+        liveEnv.relayEntitlement = entitlement
         let live = try AppRoot.demo(liveEnv, defaults: try makeDefaults())
         let tour = managed(DemoTour())
 
@@ -135,6 +137,7 @@ final class DemoTourTests: XCTestCase {
 
         XCTAssertTrue(env.relayAccount === center, "the card and the subscription screen read the live account")
         XCTAssertTrue(env.relayDeletion === deletion, "the card's Delete Relay Account deletes the live account (5.1.1(v))")
+        XCTAssertNotNil(env.relayEntitlement, "the deletion's result reads the live subscription")
         XCTAssertEqual(env.relay.availability, relay.availability)
         let items = env.hubListItems(try XCTUnwrap(tour.root).linking.links, now: Date())
         XCTAssertEqual(items.count, 2)

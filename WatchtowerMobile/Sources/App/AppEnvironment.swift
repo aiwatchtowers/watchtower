@@ -744,8 +744,10 @@ final class AppEnvironment {
         let env = AppEnvironment(backend: .inMemoryDemo, defaults: defaults, relay: subscription?.relay ?? .off, setBadge: setBadge)
         env.relayAccount = subscription?.relayAccount
         // The card's Delete Relay Account acts on the live account too (5.1.1(v)): App Review deletes the account it
-        // bought in the demo. Without it the row shows (the phone holds a key) and its press does nothing.
+        // bought in the demo, and the result reads the live entitlement. Without it the row shows (the phone holds a key) and
+        // its press does nothing.
         env.relayDeletion = subscription?.relayDeletion
+        env.relayEntitlement = subscription?.relayEntitlement
         let files = try sandbox.map { DemoFiles(replicas: $0, recordings: $0.appendingPathComponent("recordings", isDirectory: true)) }
             ?? DemoFiles(
                 replicas: applicationSupportDirectory(),
