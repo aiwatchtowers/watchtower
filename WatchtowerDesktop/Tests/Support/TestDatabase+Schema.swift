@@ -3037,6 +3037,22 @@ CREATE TABLE IF NOT EXISTS ai_local_state (
     reason_at TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (kind, tag, item)
 );
+CREATE TABLE IF NOT EXISTS ai_local_outage (
+    id     INTEGER PRIMARY KEY CHECK (id = 1),
+    since  TEXT NOT NULL,
+    seen   TEXT NOT NULL,
+    server TEXT NOT NULL DEFAULT '',
+    model  TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS ai_local_sent (
+    id       INTEGER PRIMARY KEY,
+    at       TEXT NOT NULL,
+    tag      TEXT NOT NULL,
+    sources  TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    outage   TEXT NOT NULL,
+    reason   TEXT NOT NULL CHECK (reason IN ('server_down', 'model_missing'))
+);
 CREATE TABLE IF NOT EXISTS automation_pushes (
     path            TEXT PRIMARY KEY,
     workbench_id    INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -3655,6 +3671,7 @@ CREATE INDEX IF NOT EXISTS idx_terminal_sessions_parent ON terminal_sessions(par
 CREATE INDEX IF NOT EXISTS coach_proposals_conversation ON coach_proposals(conversation_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_permission_requests_terminal_call
     ON permission_requests(terminal_session_id, terminal_call_id) WHERE terminal_call_id <> '';
+CREATE INDEX IF NOT EXISTS idx_ai_local_sent_at ON ai_local_sent(at);
 CREATE INDEX IF NOT EXISTS idx_handback_log_shipped_seq ON handback_log(shipped_seq);
 CREATE INDEX IF NOT EXISTS idx_handback_log_account ON handback_log(account_source, account_id);
 CREATE INDEX IF NOT EXISTS idx_handback_log_key ON handback_log(tbl, nkey, id);

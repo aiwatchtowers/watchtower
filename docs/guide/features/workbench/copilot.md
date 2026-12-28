@@ -24,6 +24,7 @@ Differences from Claude Code you may notice:
 - **iPhone.** You can write to a Copilot session once a turn has ended. Until then your line waits. A session opened or resumed with no message yet holds your lines until its first turn ends, so type the first message in the terminal on the Mac. You cannot stop a turn from the phone.
 - **Messages from other sessions** never wake a stopped Copilot session. They wait until you resume it, type a message on the Mac and that turn ends.
 - **Idle notices** are not available for Copilot sessions.
+- **Watchman** can take Copilot sessions.
 - **Usage** shows in Copilot's own **AI credits**, not in money.
 
 ## Using it
@@ -34,7 +35,7 @@ text: Pick Copilot from the new-session menu, or make it the **Default Agent** i
 area: development
 level: next
 kind: feature
-since: next
+since: 0.36.0
 action: nav:projects
 -->
 

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,8 +30,9 @@ import (
 var aiLocalSetCmd = &cobra.Command{
 	Use:   "set",
 	Short: "Change what stays on this Mac",
-	Long: "Changes only what its flags name, at once. When a change lets waiting work go to Claude or Codex, " +
-		"nothing is written until --confirm-waiting names how much of it may go.",
+	Long: "Changes only what its flags name, at once. When turning this off or removing a source lets waiting work " +
+		"go to Claude or Codex, nothing is written until --confirm-waiting names how much of it may go. " +
+		"--when-unavailable cloud is saved without that question, and covers work that already waits.",
 	Args: cobra.NoArgs,
 	RunE: runAILocalSet,
 }
@@ -39,6 +41,7 @@ var aiLocalSetFlags struct {
 	enabled, onBattery bool
 	add, remove        []string
 	model, server      string
+	whenUnavailable    string
 	confirm            int
 }
 
@@ -50,6 +53,7 @@ func init() {
 	f.StringVar(&aiLocalSetFlags.model, "model", "", "the local model")
 	f.StringVar(&aiLocalSetFlags.server, "server", "", "the model server's address, shared with the Ollama provider (\"\" = the default)")
 	f.BoolVar(&aiLocalSetFlags.onBattery, "on-battery", false, "let the local model run on battery power")
+	f.StringVar(&aiLocalSetFlags.whenUnavailable, "when-unavailable", "", "what happens to ticked data while the local model is unavailable: wait, or cloud to send it to Claude or Codex after 30 minutes")
 	f.IntVar(&aiLocalSetFlags.confirm, "confirm-waiting", 0, "let up to this many kinds of waiting work and held images go to Claude or Codex; the refused call names the number")
 }
 
@@ -59,22 +63,32 @@ type localOnlyChange struct {
 	enabled, onBattery *bool
 	add, remove        []string
 	model, server      *string
+	whenUnavailable    *string
 }
 
 func (ch localOnlyChange) isEmpty() bool {
-	return ch.enabled == nil && ch.onBattery == nil && len(ch.add)+len(ch.remove) == 0 && ch.model == nil && ch.server == nil
+	return ch.enabled == nil && ch.onBattery == nil && len(ch.add)+len(ch.remove) == 0 && ch.model == nil && ch.server == nil &&
+		ch.whenUnavailable == nil
 }
 
 // isTheMacs reports whether the change names a setting that the always-on host
-// takes from the Mac (config.LocalOnlyCopy): the host's next tick would undo it.
+// takes from the Mac (config.LocalOnlyCopy): the host's next tick would undo
+// it. The choice to send is the Mac's too: that host always waits.
 func (ch localOnlyChange) isTheMacs() bool {
-	return ch.enabled != nil || len(ch.add)+len(ch.remove) > 0 || ch.model != nil
+	return ch.enabled != nil || len(ch.add)+len(ch.remove) > 0 || ch.model != nil || ch.whenUnavailable != nil
+}
+
+// allowsSending reports whether the change lets ticked data go to Claude or
+// Codex while the local model is missing.
+func (ch localOnlyChange) allowsSending() bool {
+	return ch.whenUnavailable != nil && *ch.whenUnavailable == config.LocalOnlyCloud
 }
 
 var errChangeOnTheMac = errors.New("This computer is your always-on host. Change this setting on your Mac.") //nolint:staticcheck // ST1005: the owner's words
 
 // onlyTurnsOff reports whether the change takes protection away and does
-// nothing else: all that a policy forbidding local AI leaves to the owner.
+// nothing else: all that a policy forbidding local AI leaves to the owner. A
+// change that allows sending gets its own refusal (sendingRefused).
 func (ch localOnlyChange) onlyTurnsOff() bool {
 	return (ch.enabled == nil || !*ch.enabled) && (ch.onBattery == nil || !*ch.onBattery) &&
 		len(ch.add) == 0 && ch.model == nil && ch.server == nil
@@ -89,6 +103,9 @@ func (ch localOnlyChange) apply(c config.LocalOnlyConfig) config.LocalOnlyConfig
 	}
 	if ch.model != nil {
 		c.Model = *ch.model
+	}
+	if ch.whenUnavailable != nil {
+		c.WhenUnavailable = *ch.whenUnavailable
 	}
 	before := c.Sources
 	c.Sources = nil
@@ -127,6 +144,12 @@ func changeFromFlags(cmd *cobra.Command) (localOnlyChange, error) {
 		}
 		ch.server = &server
 	}
+	if set("when-unavailable") {
+		if f.whenUnavailable != config.LocalOnlyWait && f.whenUnavailable != config.LocalOnlyCloud {
+			return ch, fmt.Errorf("unknown choice %q: use wait or cloud; nothing was written", f.whenUnavailable)
+		}
+		ch.whenUnavailable = &f.whenUnavailable
+	}
 	if ch.isEmpty() {
 		return ch, errors.New("nothing to change: name at least one setting")
 	}
@@ -141,6 +164,8 @@ type aiLocalSetJSON struct {
 	Saved             bool `json:"saved"`
 	NeedsConfirmation bool `json:"needs_confirmation"`
 	Waiting           int  `json:"waiting"`
+	// note is what the terminal says below "Saved."; "" says nothing.
+	note string
 }
 
 func runAILocalSet(cmd *cobra.Command, _ []string) error {
@@ -164,8 +189,51 @@ func runAILocalSet(cmd *cobra.Command, _ []string) error {
 	if got.NeedsConfirmation {
 		return fmt.Errorf("Waiting work will go to Claude or Codex. Nothing was written; run again with --confirm-waiting %d to allow it", got.Waiting) //nolint:staticcheck // ST1005: the settings screen's words
 	}
-	_, err = fmt.Fprintln(cmd.OutOrStdout(), "Saved.")
+	text := "Saved."
+	if got.note != "" {
+		text += "\n" + got.note
+	}
+	_, err = fmt.Fprintln(cmd.OutOrStdout(), text)
 	return err
+}
+
+// sendingRefused refuses a choice to send that cannot come true
+// (localonly.SendingForbidden).
+func sendingRefused(ai config.AIConfig) error {
+	if localonly.SendingForbidden(ai) {
+		return errors.New("Managed by your organization") //nolint:staticcheck // ST1005: the settings screen's words
+	}
+	return nil
+}
+
+// sendingNote says what a saved choice to send means: the text of the settings
+// screen's orange line, or that one of the main providers gets no ticked data.
+func sendingNote(sources []string, mainProviders ...string) string {
+	for _, id := range mainProviders {
+		if !providers.TakesTicked(id) {
+			return "Sending needs Claude or Codex as your AI provider."
+		}
+	}
+	var names []string
+	for _, id := range sources {
+		names = append(names, localSourceName(id))
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	list, last := strings.Join(names[:len(names)-1], ", "), names[len(names)-1]
+	if list != "" {
+		list += " and "
+	}
+	return fmt.Sprintf("Ticked data can leave this Mac: raw text from %s%s goes to Claude or Codex when the local model has been missing for 30 minutes.", list, last)
+}
+
+// localSourceName is the settings screen's name of a source.
+func localSourceName(id string) string {
+	if id == "" {
+		return ""
+	}
+	return strings.ToUpper(id[:1]) + id[1:]
 }
 
 // errWaitingWork stops a write that would send waiting work to the cloud.
@@ -215,10 +283,33 @@ func setLocalOnly(ctx context.Context, ch localOnlyChange, confirmed int) (aiLoc
 			}
 		}
 	}
+	result := aiLocalSetJSON{}
+	if ch.allowsSending() {
+		if loadErr != nil { // nothing says to which provider
+			return aiLocalSetJSON{}, fmt.Errorf("loading config: %w", loadErr)
+		}
+		inFile, err := config.AIRoutingInFile(next)
+		if err != nil {
+			return aiLocalSetJSON{}, fmt.Errorf("loading config: %w", err)
+		}
+		// Both: the environment may name another provider than the file.
+		if err := cmp.Or(sendingRefused(inFile), sendingRefused(cfg.AI)); err != nil {
+			return aiLocalSetJSON{}, err
+		}
+		result.note = sendingNote(after.Sources, inFile.ConfiguredProviderID(), cfg.AI.ConfiguredProviderID())
+	}
+
+	// Before the save: with an old count left, a choice to send would hold at
+	// once. A save that then fails only makes the count longer.
+	if err := restartOutage(ctx, cfg); err != nil {
+		stderrLogf("ending the count of the local model's outage: %v", err)
+		if ch.allowsSending() {
+			return aiLocalSetJSON{}, errLocalNotSaved
+		}
+	}
 
 	count, done := workLetGo(cfg, held, after)
 	defer done()
-	result := aiLocalSetJSON{}
 	err = config.SaveLocalOnly(path, file.raw, next, func() error {
 		if result.Waiting = count(); result.Waiting > confirmed {
 			return errWaitingWork
@@ -247,7 +338,23 @@ func setLocalOnly(ctx context.Context, ch localOnlyChange, confirmed int) (aiLoc
 	if after.Model != kept.Model || ch.server != nil {
 		forgetFailedLoad(cfg)
 	}
-	return aiLocalSetJSON{Saved: true}, nil
+	return aiLocalSetJSON{Saved: true, note: result.note}, nil
+}
+
+// restartOutage makes the daemon count anew how long the local model has been
+// missing. The daemon looks once a minute, so it would miss a choice that is
+// taken back and made again in between. A database without the table, older than
+// this program, has no count.
+func restartOutage(ctx context.Context, cfg *config.Config) error {
+	database, err := openLocalDB(cfg, db.OpenExistingRW)
+	if err != nil || database == nil {
+		return err
+	}
+	ok, err := database.HasTable("ai_local_outage")
+	if ok {
+		err = database.ClearLocalOutage(ctx)
+	}
+	return errors.Join(err, database.Close())
 }
 
 // errLocalNotSaved is a failed save whose cause is only in stderr.

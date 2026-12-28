@@ -83,7 +83,7 @@ extension NotificationKind {
              .accountPlanLimit, .accountPurge:
             "tab:inbox"
         case .agentAsk, .agentPermission, .agentSessionStopped, .agentSessionFailed, .agentChatAnswer,
-             .targetsExtract, .accountUpdate, .accountPhoneTyping, .accountBoardConfig:
+             .targetsExtract, .accountUpdate, .accountPhoneTyping, .accountBoardConfig, .accountLocalSent:
             "tab:home"
         }
     }

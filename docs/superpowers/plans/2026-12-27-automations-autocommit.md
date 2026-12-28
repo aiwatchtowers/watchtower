@@ -16,7 +16,7 @@
 - Until a push succeeds, nothing in the folder changes: index, work tree, branch, `HEAD`.
 - The daemon never pushes. Only the Desktop starts the verb. The Desktop never runs git and never writes the database.
 - `automations push` and `automations push-resolve` call `refuseUnderAgent`, then `confirmWithOwner` (AGENT-07). The Desktop answers for the commands it started, without a window.
-- Table `automation_pushes`: the columns of §2. Migration number: 00274 (00272 and 00273 are taken on main), or the next free one at start. Journal class `HostLocal`.
+- Table `automation_pushes`: the columns of §2. Migration number: 00275 (00272 to 00274 are taken on main), or the next free one at start. Journal class `HostLocal`.
 - States: `pending`, `waiting_network`, `refused_hook`, `conflict`, `refused_remote`, `refused_setup`, `pushed`, `idle`. Rows are never deleted by the pusher.
 - Commit message: `automations: add|update|delete <slug>`. Retries: 30 s, 2 min, 10 min, then every 30 min. Push limit: 5 minutes. `detail`: at most 2000 characters.
 - No git, network or file call inside a write transaction.
@@ -74,7 +74,7 @@ Tasks 1, 3 and 7 run in parallel, then 2 beside 4, then 5 → 6 → 8, then 9 �
 **Weight:** hard. **Depends on:** none.
 
 **Files:**
-- Create: `internal/db/migrations/00274_automation_pushes.sql`, `internal/db/automation_pushes.go`, `internal/db/automation_pushes_test.go`
+- Create: `internal/db/migrations/00275_automation_pushes.sql`, `internal/db/automation_pushes.go`, `internal/db/automation_pushes_test.go`
 - Modify: `internal/db/schema.sql`, `internal/db/automations.go` (`ConfirmAutomation`), `internal/db/automation_stats.go` (`DeleteIdleAutomation`), `internal/aoh/journal/tables.go`
 - Modify callers: `cmd/automations_edit.go`, `cmd/tracks.go`, `cmd/builtin_upgrade.go`, `internal/automations/authoring/save.go`, `internal/automations/watch/watch.go`, `internal/automations/automationstest/seed.go`, and the tests that call `ConfirmAutomation`
 - Regenerate: the schema snapshot and `WatchtowerDesktop/Tests/Support/TestDatabase+Schema.swift`

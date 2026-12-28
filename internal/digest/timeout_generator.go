@@ -118,8 +118,12 @@ func (g *timeoutGenerator) timedOut(parent, ctx context.Context, err error) bool
 	return err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) && parent.Err() == nil
 }
 
-func (g *timeoutGenerator) deadlineError(err error) error {
-	return providers.WithFailure("", providers.Timeout, WithCause(fmt.Errorf("ai call exceeded %s (%v): %w", g.timeout, err, context.DeadlineExceeded), errors.Join(err, ErrAICall)))
+func (g *timeoutGenerator) deadlineError(err error) error { return LimitError(g.timeout, err) }
+
+// LimitError is the error of a call that our own limit ended; err is what the
+// call itself returned.
+func LimitError(limit time.Duration, err error) error {
+	return providers.WithFailure("", providers.Timeout, WithCause(fmt.Errorf("ai call exceeded %s (%v): %w", limit, err, context.DeadlineExceeded), errors.Join(err, ErrAICall)))
 }
 
 var errCallCap = errors.New("the call ran into its cap")
@@ -133,22 +137,35 @@ func HitCallCap(err error) bool { return errors.Is(err, errCallCap) }
 // WithCapMark is for whoever sets such a cap. The call runs under the returned
 // context; markCap marks the error of one the cap ended for HitCallCap, and
 // leaves it as it is when the prompt was not sent (CheckSend): the cap covers
-// the wait for a free worker too.
+// the wait for a free worker too. A mark set under another one starts a new
+// attempt: what an earlier attempt sent no longer counts for the outer marks.
 func WithCapMark(ctx context.Context) (capped context.Context, markCap func(error) error) {
-	var sent atomic.Bool
+	outer, _ := ctx.Value(capMarkKey{}).(*capMark)
+	for m := outer; m != nil; m = m.outer {
+		m.sent.Store(false)
+	}
+	mark := &capMark{outer: outer}
 	capped = WithSendCheck(ctx, func() error {
 		err := CheckSend(ctx)
 		if err == nil {
-			sent.Store(true)
+			mark.sent.Store(true)
 		}
 		return err
 	})
-	return capped, func(err error) error {
-		if !sent.Load() {
+	return context.WithValue(capped, capMarkKey{}, mark), func(err error) error {
+		if !mark.sent.Load() {
 			return err
 		}
 		return WithCause(err, errCallCap)
 	}
+}
+
+type capMarkKey struct{}
+
+// capMark is whether the attempt that runs now was sent, and the mark around it.
+type capMark struct {
+	sent  atomic.Bool
+	outer *capMark
 }
 
 // ErrAICall marks a failure of an AI call that says nothing about the

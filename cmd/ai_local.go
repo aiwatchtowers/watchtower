@@ -6,16 +6,20 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/config"
+	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/harness/localserver"
 	"watchtower/internal/localonly"
+	"watchtower/internal/localsetup"
 	"watchtower/internal/media"
 	"watchtower/internal/netsec"
 	"watchtower/internal/providers"
@@ -26,7 +30,7 @@ import (
 var aiLocalCmd = &cobra.Command{
 	Use:               "local",
 	Short:             "Process selected data on this Mac only",
-	Long:              "Raw text of the sources chosen here goes only to a model on this Mac. While that model cannot run, the work waits; it never goes to the cloud by itself.",
+	Long:              "Raw text of the sources chosen here goes only to a model on this Mac. While that model cannot run, the work waits, unless you allowed sending it to Claude or Codex.",
 	PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
 }
 
@@ -44,7 +48,11 @@ var aiLocalTestCmd = &cobra.Command{
 	RunE:  runAILocalTest,
 }
 
-var aiLocalFlagJSON bool
+var (
+	aiLocalFlagJSON bool
+	// aiLocalTestModel is `test --model`, "" for the saved model.
+	aiLocalTestModel string
+)
 
 // aiLocalDeps are the checks of the status and the test; tests replace some.
 var aiLocalDeps localonly.Deps
@@ -64,10 +72,11 @@ var (
 
 func init() {
 	aiCmd.AddCommand(aiLocalCmd)
-	aiLocalCmd.AddCommand(aiLocalStatusCmd, aiLocalTestCmd, aiLocalSetCmd)
-	for _, c := range []*cobra.Command{aiLocalStatusCmd, aiLocalTestCmd, aiLocalSetCmd} {
+	for _, c := range []*cobra.Command{aiLocalStatusCmd, aiLocalTestCmd, aiLocalSetCmd, aiLocalModelsCmd, aiLocalPullCmd, aiLocalSentCmd} {
+		aiLocalCmd.AddCommand(c)
 		c.Flags().BoolVar(&aiLocalFlagJSON, "json", false, "output JSON")
 	}
+	aiLocalTestCmd.Flags().StringVar(&aiLocalTestModel, "model", "", "test this model instead of the saved one; nothing is saved")
 }
 
 // The states that are no localonly.Reason.
@@ -75,8 +84,7 @@ const (
 	localOff      = "off"
 	localReady    = "ready"
 	localNoSource = "no_source"
-	localSlow     = "server_slow" // no answer in time; work may still run
-	localManaged  = "managed"     // off, and the organization forbids turning it on
+	localManaged  = "managed" // off, and the organization forbids turning it on
 )
 
 // aiLocalStatusJSON is `ai local status --json`, what the settings screen
@@ -102,6 +110,64 @@ type aiLocalStatusJSON struct {
 	// FileBroken: the switch is off, and Text says that config.yaml has to be
 	// corrected.
 	FileBroken bool `json:"file_broken"`
+	// Download is the model download that runs, stopped or failed; null otherwise.
+	Download *aiLocalDownload `json:"download"`
+	// ModelNames are the tested models' names by tag, installed or not.
+	ModelNames map[string]string `json:"model_names"`
+
+	// WhenUnavailable is the saved choice, wait or cloud, also while it cannot
+	// come true. CloudAllowed: the organization lets ticked data go to the main
+	// provider. CloudCapable: the main provider takes it.
+	WhenUnavailable string `json:"when_unavailable"`
+	CloudAllowed    bool   `json:"cloud_allowed"`
+	CloudCapable    bool   `json:"cloud_capable"`
+	// HostWaits: this is an always-on host, or may be one, so ticked data is
+	// never sent from here, whatever is saved.
+	HostWaits bool `json:"host_waits"`
+	// CloudFrom is when work may go to Claude or Codex, or began to: RFC 3339,
+	// "" while it waits. Sending: a call was sent in this outage.
+	CloudFrom string `json:"cloud_from"`
+	Sending   bool   `json:"sending"`
+	// SentWeek is the calls sent in the last 7 days, null when unreadable.
+	SentWeek *int `json:"sent_week"`
+}
+
+// downloadStopped is a localsetup.PullRunning that no process works on.
+const downloadStopped = "stopped"
+
+// aiLocalDownload is a localsetup.PullState as the settings screen shows it.
+type aiLocalDownload struct {
+	ID        string `json:"id"`
+	Model     string `json:"model"` // the tag
+	Name      string `json:"name"`  // the tag too when the list has no such model
+	State     string `json:"state"` // running, stopped or failed
+	Done      int64  `json:"done"`  // bytes
+	Total     int64  `json:"total"`
+	Error     string `json:"error"`
+	ErrorKind string `json:"error_kind"`
+}
+
+// readDownload is nil when there is nothing to show: no download, one that is
+// done or cancelled, or a damaged file.
+func readDownload(dir string) *aiLocalDownload {
+	pull, live, ok := localsetup.ReadPull(dir)
+	if !ok || pull.State == localsetup.PullDone || pull.State == localsetup.PullCancelled {
+		return nil
+	}
+	d := &aiLocalDownload{
+		ID: pull.ID, Model: pull.Model, Name: pull.Model, State: pull.State,
+		Done: pull.Done, Total: pull.Total, Error: pull.Error, ErrorKind: pull.ErrorKind,
+	}
+	if d.Total > 0 {
+		d.Done = min(d.Done, d.Total)
+	}
+	if m, ok := localsetup.Find(pull.Model); ok {
+		d.Name = m.Name
+	}
+	if pull.State == localsetup.PullRunning && !live {
+		d.State = downloadStopped
+	}
+	return d
 }
 
 func runAILocalStatus(cmd *cobra.Command, _ []string) error {
@@ -128,8 +194,14 @@ func runAILocalStatus(cmd *cobra.Command, _ []string) error {
 
 func readLocalStatus(ctx context.Context) aiLocalStatusJSON {
 	server := localserver.Registered()
-	st := aiLocalStatusJSON{Models: []string{}, Allowed: providers.Allowed(string(server.ID())) == nil}
-	_, refused := localOnlySettings() // the guard's own reading
+	st := aiLocalStatusJSON{
+		Models: []string{}, Allowed: providers.Allowed(string(server.ID())) == nil,
+		Download: readDownload(filepath.Dir(localOnlyPath())), ModelNames: map[string]string{},
+	}
+	for _, m := range localsetup.Models() {
+		st.ModelNames[m.Tag] = m.Name
+	}
+	guarded, refused := localOnlySettings() // the guard's own reading
 	file, err := readLocalOnlyFile(localOnlyPath())
 	unread := refused != nil || err != nil
 	ai := config.AIConfig{}
@@ -143,29 +215,34 @@ func readLocalStatus(ctx context.Context) aiLocalStatusJSON {
 	setting, address := ai.LocalOnly, server.ServerAddress(ai)
 	st.Enabled, st.Model, st.Server, st.OnBattery = setting.Enabled, setting.Model, address, setting.OnBattery
 	st.Sources = append([]string{}, setting.Sources...)
-	since, lastReason, err := st.readWork(file.cfg, setting)
+	st.readChoice(file, ai)
+	work, err := st.readWork(file.cfg, setting)
 	if err != nil {
 		st.WorkError = err.Error()
 	}
+	since := work.since
 	var seen localLook
 	if st.Allowed && address != "" {
 		seen = lookAtServer(ctx, ai)
 		st.Models = append(st.Models, seen.models...)
 	}
+	st.spellModels()
 
-	noModels := ""
-	if len(st.Models) == 0 {
-		noModels = noModelsText(address, seen)
-	}
 	if unread {
+		noModels := ""
+		if len(st.Models) == 0 {
+			noModels = noModelsText(address, seen)
+		}
 		st.State = string(localonly.SettingsUnread)
 		st.Text = file.unreadText(st.Allowed, noModels)
 		return st
 	}
-	st.State, st.Text = localStateOf(ctx, ai, st.Allowed, seen)
-	if st.State == localReady && lastReason == localonly.ModelNotLoaded {
+	var missing bool
+	st.State, st.Text, missing = localStateOf(ctx, ai, st.Allowed, seen)
+	sends := localonly.SendingAllowed(guarded) && !st.HostWaits
+	if st.State == localReady && work.lastReason == localonly.ModelNotLoaded {
 		// The look does not load the model, so only the work can know.
-		st.State, st.Text = string(lastReason), lastReason.Text()
+		st.State, st.Text = string(work.lastReason), work.lastReason.Text()
 	}
 	switch st.State {
 	case localOff:
@@ -173,21 +250,95 @@ func readLocalStatus(ctx context.Context) aiLocalStatusJSON {
 		case file.cfg == nil: // so the model and the server are not known
 			st.Text = localonly.SettingsUnread.Text() + ". " + correctTheFile + "."
 			st.FileBroken = true
-		case setting.Model == "":
-			st.Text = noModels
+		case setting.Model != "":
+		case len(st.Models) == 0:
+			st.Text = "Set up a local model to turn this on"
+		default:
+			st.Text = "Choose a local model to turn this on"
 		}
-	case localManaged, localNoSource, localSlow:
+	case localManaged, localNoSource:
+	case string(localonly.ServerSlow):
+		// The guard waits longer for each answer than this look, so work may
+		// still run. While sending is allowed the owner has to know that this
+		// reason never leads to it.
+		if sends {
+			st.Text += workWaitsText(since)
+		}
 	case localReady:
 		// Work of the running cycle may still be on its way.
 		if !since.IsZero() && aiLocalNow().Sub(since) > daemonCycleLength(file.cfg) {
 			st.WaitingText = "work has been waiting since " + sinceText(since, aiLocalNow())
 		}
 	default:
-		if !since.IsZero() {
-			st.Text += " · work has been waiting since " + sinceText(since, aiLocalNow())
+		switch {
+		case sends && missing && work.outage.GoesOn(aiLocalNow(), localserver.Registered().ServerAddress(guarded), guarded.LocalOnly.Model):
+			st.Text += st.goesToCloud(work, guarded)
+		case sends && missing && work.unread:
+			// The daemon may be sending with the database it holds open.
+		case sends || !since.IsZero():
+			st.Text += workWaitsText(since)
 		}
 	}
 	return st
+}
+
+// spellModels writes each model the way our list has it, else the way the
+// server does. To Ollama upper and lower case are the same; the app compares
+// the names as text.
+func (st *aiLocalStatusJSON) spellModels() {
+	var known []string
+	for _, m := range localsetup.Models() {
+		known = append(known, m.Tag)
+	}
+	spell := func(name string) string {
+		if i := slices.IndexFunc(known, func(k string) bool { return strings.EqualFold(k, name) }); i >= 0 {
+			return known[i]
+		}
+		return name
+	}
+	for i, name := range st.Models {
+		st.Models[i] = spell(name)
+	}
+	known = append(known, st.Models...)
+	st.Model = spell(st.Model)
+}
+
+// readChoice fills in what the owner chose for a missing local model, and
+// whether it can come true. Both the file and the environment have to allow
+// it, as in localonly.SendingAllowed.
+func (st *aiLocalStatusJSON) readChoice(file localOnlyFile, ai config.AIConfig) {
+	st.HostWaits = localHostWaits()
+	st.WhenUnavailable = config.LocalOnlyWait
+	if ai.LocalOnly.SendsWhenUnavailable() {
+		st.WhenUnavailable = config.LocalOnlyCloud
+	}
+	// An error leaves what could be read; the status names damage by itself.
+	inFile, _ := config.AIRoutingInFile(file.raw)
+	st.CloudAllowed = !localonly.SendingForbidden(ai) && !localonly.SendingForbidden(inFile)
+	st.CloudCapable = providers.TakesTicked(ai.ConfiguredProviderID()) && providers.TakesTicked(inFile.ConfiguredProviderID())
+}
+
+// goesToCloud is the end of the status line in an outage that goes on: from
+// when work goes to Claude or Codex, or, once the 30 minutes are over, since
+// when it can. Whether any went is only in Sending: the line says the same
+// before and after the first entry.
+func (st *aiLocalStatusJSON) goesToCloud(work localWork, ai config.AIConfig) string {
+	now, from := aiLocalNow(), work.outage.OpensAt()
+	st.CloudFrom = from.UTC().Format(time.RFC3339)
+	st.Sending = work.sent && work.outage.Open(now, localserver.Registered().ServerAddress(ai), ai.LocalOnly.Model)
+	if now.Before(from) {
+		return " · work goes to Claude or Codex from " + sinceText(from, now)
+	}
+	return " · since " + sinceText(from, now) + " work can go to Claude or Codex"
+}
+
+// workWaitsText is the end of the status line while work waits; since is zero
+// when nothing does yet.
+func workWaitsText(since time.Time) string {
+	if since.IsZero() {
+		return " · work waits"
+	}
+	return " · work has been waiting since " + sinceText(since, aiLocalNow())
 }
 
 // daemonCycleLength is how often the daemon goes through its work.
@@ -198,18 +349,12 @@ func daemonCycleLength(cfg *config.Config) time.Duration {
 	return cfg.Sync.PollInterval
 }
 
-const localSlowText = "Local server is slow to answer"
-
 // localLook is what the server said within aiLocalLookLimit.
 type localLook struct {
 	models []string
 	state  localserver.State
 	err    error
 }
-
-// slow: the time ran out. The guard waits longer for each answer, so this does
-// not say that work cannot run.
-func (l localLook) slow() bool { return errors.Is(l.err, context.DeadlineExceeded) }
 
 func lookAtServer(ctx context.Context, ai config.AIConfig) localLook {
 	ctx, cancel := context.WithTimeout(ctx, aiLocalLookLimit)
@@ -224,40 +369,42 @@ func lookAtServer(ctx context.Context, ai config.AIConfig) localLook {
 	return l
 }
 
-// noModelsText says why there is no model to choose, which leaves the switch
-// impossible to turn on.
+// noModelsText says why there is no model to choose, for settings that only a
+// chosen model repairs.
 func noModelsText(server string, seen localLook) string {
 	u, err := url.Parse(server)
 	switch {
 	case err == nil && !netsec.IsLoopbackHost(u.Hostname()):
 		return localonly.NotThisMac.Text()
-	case seen.slow():
-		return localSlowText
 	case seen.err != nil:
-		return localonly.ServerDown.Text()
+		return localonly.ReasonOf(localserver.AnswerFrom(seen.state, seen.err)).Text()
 	}
 	return localonly.ModelMissing.Text()
 }
 
-// sinceText is the time in now's zone, with the day when it is another one,
-// in the Desktop's short form (TimeFormatting.shortDateTime).
+// localDayAndTime is the Desktop's short form (TimeFormatting.shortDateTime).
+const localDayAndTime = "Jan 2, 15:04"
+
+// sinceText is the time in now's zone, with the day when it is another one.
 func sinceText(since, now time.Time) string {
 	since = since.In(now.Location())
 	if since.Format(time.DateOnly) == now.Format(time.DateOnly) {
 		return since.Format("15:04")
 	}
-	return since.Format("Jan 2, 15:04")
+	return since.Format(localDayAndTime)
 }
 
 // localStateOf is the state and its text for settings that can be read.
-func localStateOf(ctx context.Context, ai config.AIConfig, allowed bool, seen localLook) (state, text string) {
+// missing: the local model is, in the sense that may lead to sending
+// (localonly.Waiting.Missing).
+func localStateOf(ctx context.Context, ai config.AIConfig, allowed bool, seen localLook) (state, text string, missing bool) {
 	switch {
 	case !ai.LocalOnly.Enabled && !allowed:
-		return localManaged, "Managed by your organization"
+		return localManaged, "Managed by your organization", false
 	case !ai.LocalOnly.Enabled:
-		return localOff, ""
+		return localOff, "", false
 	case allowed && len(ai.LocalOnly.Sources) == 0:
-		return localNoSource, "Choose at least one source: nothing is protected yet"
+		return localNoSource, "Choose at least one source: nothing is protected yet", false
 	}
 	deps := aiLocalDeps
 	deps.Logf = func(string, ...any) {} // a look at the state is no waiting call
@@ -268,49 +415,92 @@ func localStateOf(ctx context.Context, ai config.AIConfig, allowed bool, seen lo
 	var wait *localonly.Waiting
 	switch {
 	case err == nil:
-		return localReady, "Ready"
-	case errors.As(err, &wait) && wait.Reason == localonly.ServerDown && seen.slow():
-		return localSlow, localSlowText
+		return localReady, "Ready", false
 	case errors.As(err, &wait):
-		return string(wait.Reason), wait.Reason.Text()
+		return string(wait.Reason), wait.Reason.Text(), wait.Missing
 	}
-	return string(localonly.ServerDown), localonly.ServerDown.Text() // the look was cancelled
+	return string(localonly.ServerDown), localonly.ServerDown.Text(), false // the look was cancelled
 }
 
-// readWork fills in what waits, is held or was skipped, and returns since when
-// work waits (zero: nothing does) and why the last call that waited did not run
-// ("": not known). Work that no source of setting keeps here does not wait: its
-// row is a leftover.
-func (st *aiLocalStatusJSON) readWork(cfg *config.Config, setting config.LocalOnlyConfig) (since time.Time, lastReason localonly.Reason, err error) {
+// localWork is what the database says about work for the local model.
+type localWork struct {
+	since      time.Time        // since when work waits; zero: nothing does
+	lastReason localonly.Reason // why the last call that waited did not run; "": not known
+	outage     localonly.Outage // zero: none, or unread
+	sent       bool             // a call was sent because of outage
+	unread     bool             // the outage or the list can't be read
+}
+
+// readWork fills in what waits, is held, was skipped or was sent. Work that no
+// source of setting keeps here does not wait: its row is a leftover.
+func (st *aiLocalStatusJSON) readWork(cfg *config.Config, setting config.LocalOnlyConfig) (work localWork, err error) {
 	database, err := openLocalWork(cfg)
-	if err != nil || database == nil {
-		return time.Time{}, "", err
+	if err != nil {
+		work.unread = true
+		return work, err
+	}
+	if database == nil {
+		st.SentWeek = new(int)
+		return work, nil
 	}
 	defer database.Close()
+	// Not a WorkError: the waiting work can be read. The app leaves out the
+	// line with the count, and Show with it; only stderr says why.
+	if err := st.readSent(database, &work); err != nil {
+		work.unread = true
+		stderrLogf("%v", err)
+	}
 	waiting, err := database.LocalWaitingByTag()
 	if err != nil {
-		return time.Time{}, "", err
+		return work, err
 	}
 	var last time.Time
 	for tag, w := range waiting {
 		if !tagHeld(tag, coveredBy(setting)) {
 			continue
 		}
-		if since.IsZero() || w.Since.Before(since) {
-			since = w.Since
+		if work.since.IsZero() || w.Since.Before(work.since) {
+			work.since = w.Since
 		}
 		if w.ReasonAt.After(last) {
-			last, lastReason = w.ReasonAt, localonly.Reason(w.Reason)
+			last, work.lastReason = w.ReasonAt, localonly.Reason(w.Reason)
 		}
 	}
-	if !since.IsZero() {
-		st.WaitingSince = since.UTC().Format(time.RFC3339)
+	if !work.since.IsZero() {
+		st.WaitingSince = work.since.UTC().Format(time.RFC3339)
 	}
 	if st.HeldImages, err = database.CountHeldMedia(media.HiddenKinds(coveredBy(setting))); err != nil {
-		return since, lastReason, err
+		return work, err
 	}
 	st.SkippedWeek, err = database.CountLocalSkipped(aiLocalNow().AddDate(0, 0, -7))
-	return since, lastReason, err
+	return work, err
+}
+
+// readSent fills in how much was sent this week, and the outage with whether
+// anything was sent in it. A missing table is no error: the app is newer than
+// the daemon, which makes the tables, and without them nothing is sent.
+func (st *aiLocalStatusJSON) readSent(database *db.DB, work *localWork) error {
+	if ok, err := database.HasTable("ai_local_sent"); err != nil || !ok {
+		return err
+	}
+	week, err := database.CountLocalSent(aiLocalNow().AddDate(0, 0, -7))
+	if err != nil {
+		return err
+	}
+	st.SentWeek = &week
+	if ok, err := database.HasTable("ai_local_outage"); err != nil || !ok {
+		return err
+	}
+	outage, ok, err := database.LocalOutage()
+	if err != nil || !ok {
+		return err
+	}
+	sent, err := database.SentInOutage(outage)
+	if err != nil {
+		return err
+	}
+	work.outage, work.sent = localonly.Outage(outage), sent
+	return nil
 }
 
 func coveredBy(setting config.LocalOnlyConfig) func(digest.RawSource) bool {
@@ -328,10 +518,15 @@ type aiLocalTestJSON struct {
 	OK            bool   `json:"ok"`
 	Text          string `json:"text"`
 	ContextTokens int    `json:"context_tokens"` // 0 when not found out
+	Reason        string `json:"reason"`         // localonly.FailureReason
 }
 
 func runAILocalTest(cmd *cobra.Command, _ []string) error {
-	got := aiLocalTest(cmd.Context())
+	aiLocalTestModel = strings.TrimSpace(aiLocalTestModel)
+	got := aiLocalTestJSON{Text: chooseLocalModel}
+	if aiLocalTestModel != "" || !cmd.Flags().Changed("model") {
+		got = aiLocalTest(cmd.Context())
+	}
 	if aiLocalFlagJSON {
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(got)
 	}
@@ -346,7 +541,11 @@ func runAILocalTest(cmd *cobra.Command, _ []string) error {
 func aiLocalTest(ctx context.Context) aiLocalTestJSON {
 	ai, err := localOnlySettings()
 	if err != nil {
-		return aiLocalTestJSON{Text: localonly.SettingsUnread.Text()}
+		return aiLocalTestJSON{Text: localonly.SettingsUnread.Text(), Reason: string(localonly.SettingsUnread)}
+	}
+	chosen := ai.LocalOnly.Model
+	if aiLocalTestModel != "" {
+		ai.LocalOnly.Model = aiLocalTestModel
 	}
 	if ai.LocalOnly.Model == "" {
 		return aiLocalTestJSON{Text: chooseLocalModel}
@@ -365,12 +564,15 @@ func aiLocalTest(ctx context.Context) aiLocalTestJSON {
 	run, shutdown := notifyShutdownContext(limited, stderrLogf)
 	defer shutdown()
 	tokens, err := localonly.Test(aiconsent.WithOwnerStarted(run), cfg, ai, aiLocalDeps)
-	if err != nil && errors.Is(context.Cause(limited), errTooLong) {
-		err = errTooLong
+	reason := localonly.FailureReason(err)
+	if err != nil && errors.Is(context.Cause(limited), errTooLong) && reason != string(localonly.Busy) {
+		return aiLocalTestJSON{Text: errTooLong.Error(), ContextTokens: tokens, Reason: string(localonly.TimedOut)}
 	}
 	if err != nil {
-		return aiLocalTestJSON{Text: err.Error(), ContextTokens: tokens}
+		return aiLocalTestJSON{Text: err.Error(), ContextTokens: tokens, Reason: reason}
 	}
-	forgetFailedLoad(cfg)
+	if aiLocalTestModel == "" || localserver.Registered().SameModel(aiLocalTestModel, chosen) {
+		forgetFailedLoad(cfg)
+	}
 	return aiLocalTestJSON{OK: true, Text: "Ready", ContextTokens: tokens}
 }

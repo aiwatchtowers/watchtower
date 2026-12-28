@@ -677,7 +677,7 @@ func TestMergeMovesSessionDecisions(t *testing.T) {
 	assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM session_decisions`))
 }
 
-// The push queue (00274) moves whole: a waiting save, a deletion whose
+// The push queue (00275) moves whole: a waiting save, a deletion whose
 // automation is gone, and a settled row, which holds what is known about main.
 func TestMergeMovesTheAutomationPushes(t *testing.T) {
 	ctx := context.Background()

@@ -1424,6 +1424,7 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	}
 	// Subscription limits: independent Claude and Codex readers (no AI).
 	wirePlanUsage(d, database, cfg, logger)
+	wireLocalOutage(d, database, logger)
 	// Refresh the shipped assistant skills in the workspace. Log-only: a skills
 	// directory we cannot write is not a reason to refuse to run the daemon.
 	deployShippedSkills(cfg, logger)
@@ -2008,7 +2009,8 @@ func startGoHub(ctx context.Context, cfg *config.Config, database *db.DB, tw *to
 	o.PlanUsageEnabled = planUsageEnabled
 	// The spend runs inside the publisher's cycle: three report reads over
 	// the ledger (~0.1 s for 30k calls, measured), at most once per the
-	// usage source's gap (30 s), with the context checked between periods.
+	// usage source's gap (5 min; sooner after a failed read), with the
+	// context checked between periods.
 	o.UsageSpend = hubUsageSpend(cfg)
 	ctx, cancel := context.WithCancel(ctx)
 	interval := cfg.Sync.PollInterval

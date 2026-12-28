@@ -360,6 +360,7 @@ extension HomeShotFixtures {
             "PurgeRevokedData": true,
             "AllowAtlassianAPIToken": false,
             "AllowOwnGoogleProject": true,
+            "AllowCloudWhenLocalUnavailable": false,
             "RetentionDays": 90
         ])
         return AnyView(Form {

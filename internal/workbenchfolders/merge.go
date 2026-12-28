@@ -102,7 +102,7 @@ var mergeTables = []mergeTable{
 	{table: "workbench_pr_states", column: "project_id", op: opMove},
 	{table: "review_reviewer_threads", column: "project_id", op: opMove},
 	{table: "automations", column: "project_id", op: opCustom, apply: moveAutomations},
-	// The push queue (00274): the key is the recipe's path, so no clash; what is
+	// The push queue (00275): the key is the recipe's path, so no clash; what is
 	// known about main (pushed_blob) comes along.
 	{table: "automation_pushes", column: "workbench_id", op: opMove},
 	{table: "review_rounds", column: "project_id", op: opMove},

@@ -138,6 +138,48 @@ final class LocalOnlyPromptProofTests: XCTestCase {
         }
     }
 
+    // MARK: - The runs again, with sending allowed
+
+    /// The owner's leave to send while the local model is missing is for calls
+    /// Go's guard makes. What the app puts together still holds no raw text.
+    func testATickedSourceLeavesNoMarkerWithSendingAllowed() async throws {
+        for path in Self.paths {
+            for source in Source.allCases {
+                let sent = try await run(path, Self.on(source.rawValue, whenUnavailable: "cloud"))
+                XCTAssertFalse(sent.isEmpty, path.name)
+                for marker in path.markers {
+                    XCTAssertEqual(sent.contains(marker.text), !marker.sources.contains(source),
+                                   "\(path.name), \(source.name) ticked, cloud saved: \(marker.text)")
+                }
+            }
+        }
+    }
+
+    func testACutConfigFileLeavesNoMarkerWithSendingAllowed() async throws {
+        for path in Self.paths {
+            let sent = try await run(path, Self.on("slack, email, meetings", whenUnavailable: "cloud"), then: "ai:\n")
+            for marker in path.markers {
+                XCTAssertFalse(sent.contains(marker.text), "\(path.name), cloud was saved: \(marker.text)")
+            }
+        }
+    }
+
+    /// The reader takes the file whatever the key says, as Go does, and hides
+    /// just what is ticked.
+    func testNoWordOfTheChoiceUnticksASource() throws {
+        for word in ["cloud", "wait", "Cloud", "later", "clo", "\"\"", "", "true", "[cloud]", "{cloud: true}"] {
+            for source in Source.allCases {
+                try LocalOnlyConfigFile.with(Self.on(source.rawValue, whenUnavailable: word)) { _ in
+                    XCTAssertEqual(LocalOnlySettings.current().ticked, [source], "when_unavailable: \(word)")
+                }
+            }
+        }
+    }
+
+    private static func on(_ sources: String, whenUnavailable word: String) -> String {
+        LocalOnlyConfigFile.on(sources) + "    when_unavailable: \(word)\n"
+    }
+
     // MARK: - Nothing is missing
 
     /// The files that build a chat of the app or start a turn, and what covers
