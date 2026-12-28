@@ -159,9 +159,13 @@ final class RelayChatClient: ChatClient {
     /// The center's snapshot now (empty once the center is gone).
     private var snapshot: ChatsSnapshot { center?.snapshot ?? ChatsSnapshot() }
 
-    private func newChatCreated(_ id: Int64) {
+    /// The new chat was saved as conversation `id` (`ChatSendCoordinator.onNewChatCreated`): every new-chat screen
+    /// alive adopts it, one a fold rebuilt too. There is one New chat at a time (`ChatsTabView.openNewChat`).
+    func newChatCreated(_ id: Int64) {
         newChatScreens = newChatScreens.filter { $0.model != nil }
-        newChatScreens.first { $0.model?.conversationID == nil }?.model?.adopt(id)
+        for screen in newChatScreens where screen.model?.conversationID == nil {
+            screen.model?.adopt(id)
+        }
     }
 
     // MARK: - Reachability
@@ -442,10 +446,15 @@ final class RelayChatClient: ChatClient {
         let takesDraftFiles = request.draft != nil && (mode == .send || mode == .edit)
         // A queued message carries only the files frozen with it, never the pills staged since.
         let frozenKey = request.draft?.frozenFilesKey
+        // The conversation the coordinator sends to: a New chat's resend goes to the chat its first try created,
+        // whose draft took the files (and their upload state) when `chat_new` was applied.
+        let conversation = resolvedConversation(request)
         let files: [ComposerAttachment] = if let frozenKey {
             center?.drafts.frozenFiles(frozenKey) ?? []
         } else if takesDraftFiles {
-            center?.drafts.draft(request.conversationID).attachments ?? []
+            // The tray as it is now, never a copy of an earlier try: a resend carries the ids uploaded since and the
+            // pills the owner added or removed (review round 5).
+            center?.drafts.draft(conversation).attachments ?? []
         } else {
             []
         }
@@ -458,23 +467,39 @@ final class RelayChatClient: ChatClient {
             attachmentIDs: request.attachmentIDs, compose: request.compose, restoresDraft: false,
             queued: request.draft?.queued ?? false
         )
-        let outcome = await sender.sendTurn(send, clientKey: request.clientKey) { [weak self] id in self?.newChatCreated(id) }
+        let outcome = await sender.sendTurn(send, clientKey: request.clientKey)
         switch outcome {
-        case let .applied(conversation, result):
+        case let .applied(sentTo, result):
             if let frozenKey { center?.drafts.forgetFrozenFiles(frozenKey) }
             guard case .turn(let started)? = Self.decode(.turn(request), result) else { return .applied(.none) }
             return .applied(.turn(ChatTurnStarted(
                 userMessageID: started.userMessageID, assistantMessageID: started.assistantMessageID, turnID: started.turnID,
-                conversationID: request.conversationID == 0 ? conversation : nil
+                conversationID: request.conversationID == 0 ? sentTo : nil
             )))
         case .refused(.attachmentMissing, _):
             center?.drafts.dropSent(files, frozenKey: frozenKey)
+            leaveRefusal(TuneChatClient.filesExpiredLine, for: request)
             return .refused(code: "attachment_missing", message: TuneChatClient.filesExpiredLine)
         case let .refused(reason, message):
+            leaveRefusal(message.isEmpty ? ChatSendCoordinator.couldNotSend : message, for: request)
             return Self.refusal(reason, message)
         case .lost:
             throw RelayAnswerLost()
         }
+    }
+
+    /// A New chat's send refused after its screen was left: the reason waits with its draft, where the text and files
+    /// are — draft 0 while `chat_new` itself failed, the created chat's once it was applied. Expired files say so too
+    /// (final review C6).
+    private func leaveRefusal(_ line: String, for request: ChatTurnRequest) {
+        guard request.conversationID == 0, center?.hasLiveComposer(sending: request.clientKey) == false else { return }
+        center?.drafts.setNotice(line, conversation: resolvedConversation(request))
+    }
+
+    /// The conversation a turn goes to: its own, or for a New chat the one its first try created (`created`), else 0.
+    private func resolvedConversation(_ request: ChatTurnRequest) -> Int64 {
+        guard request.conversationID == 0 else { return request.conversationID }
+        return sender.created[request.clientKey] ?? 0
     }
 
     private func request<P: ActionParams>(_ op: ChatOperation, _ params: P) async -> ChatEcho {

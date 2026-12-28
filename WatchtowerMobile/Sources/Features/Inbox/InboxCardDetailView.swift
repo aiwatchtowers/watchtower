@@ -18,11 +18,10 @@ struct InboxCardDetailView: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
     @Environment(AppEnvironment.self) private var env
+    @Environment(\.columnTab) private var columnTab
     @State private var showsMenu = false
-    @State private var replying: InboxRefRowModel?
     @State private var markedRead = false
     /// Run Now's start form (#2683), open while the owner fills it.
-    @State private var runForm: StartFormSheetModel?
     /// Run Now on a form this build cannot read.
     @State private var runNotice: String?
 
@@ -95,14 +94,13 @@ struct InboxCardDetailView: View {
                 bar(model)
             }
         }
-        .sheet(item: $replying) { row in
-            InboxReplySheet(center: center, cardID: model.id, row: row)
-        }
-        .sheet(item: $runForm) { form in
-            StartFormSheet(model: form, host: inputs.host) { filled in
-                Task { await InboxRunNow.send(model, form: filled, center: center) }
-            }
-        }
+    }
+
+    /// The tab this card is on: its Reply and start form open on that tab's host (`TabSheet`), so a fold keeps them.
+    private var sheetTab: AppTab { columnTab ?? env.navigation.tab }
+
+    private func reply(_ row: InboxRefRowModel, on model: InboxCardModel) {
+        env.navigation.present(.reply(ReplyRequest(center: center, cardID: model.id, row: row)), in: sheetTab)
     }
 
     private func scrollContent(_ model: InboxCardModel, header: InboxCardHeader) -> some View {
@@ -227,7 +225,9 @@ struct InboxCardDetailView: View {
     private func runNow(_ model: InboxCardModel) {
         runNotice = nil
         switch InboxRunNow.route(model, inputs: inputs) {
-        case let .form(fields): runForm = StartFormSheetModel(name: model.card.automation?.name ?? model.title, fields: fields)
+        case let .form(fields):
+            let form = StartFormSheetModel(name: model.card.automation?.name ?? model.title, fields: fields)
+            env.navigation.present(.startForm(form, .inboxCard(model, center: center, host: inputs.host)), in: sheetTab)
         case .unreadable: runNotice = StartFormText.unreadable
         case .notAllowed: runNotice = InboxRunNow.notAllowed(inputs)
         case .send, .confirm: cardVerb(.runNow, model)
@@ -276,7 +276,9 @@ struct InboxCardDetailView: View {
     private func bar(_ model: InboxCardModel) -> some View {
         if let state = center.rowState(model.id), case let .refused(_, retry) = state, state.isUndelivered {
             // Not delivered: the card's one action is its named Retry ("Retry Done"), the same action again.
-            PrimaryActionBar(primary: BarAction(title: state.retryTitle) { Task { await center.retry(retry) } })
+            PrimaryActionBar(
+                primary: BarAction(title: state.retryTitle) { Task { await center.retry(retry) } }, capsOnWideScreen: true
+            )
         } else {
             decisionBar(model)
         }
@@ -289,7 +291,8 @@ struct InboxCardDetailView: View {
             },
             secondary: BarAction(title: InboxText.dismiss, isEnabled: !isBusy(model)) {
                 cardVerb(.dismiss, model)
-            }
+            },
+            capsOnWideScreen: true
         )
     }
 
@@ -363,7 +366,8 @@ extension InboxCardDetailView {
     /// The renderer's inputs for `model`.
     func inputs(_ model: InboxCardModel) -> PhoneArtifactInputs {
         let actions = InboxRefRowActions(
-            center: center, card: model, now: inputs.now, revealed: { shot?.revealed[$0] }, onReply: { replying = $0 }, openURL: { openURL($0) }
+            center: center, card: model, now: inputs.now, revealed: { shot?.revealed[$0] },
+            onReply: { reply($0, on: model) }, openURL: { openURL($0) }
         )
         return InboxCardButtons.inputs(model, center: center) { actions($0) }
     }

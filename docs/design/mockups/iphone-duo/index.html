@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>iPhone Duo — two columns on the inner display</title>
+<style>
+  :root { --bg:#F2F2F7; --card:#FFFFFF; --ink:#111114; --mute:#6B6B73; --blue:#0A62D0; --orange:#C25400; --green:#2E9E5B; --red:#D93025; --line:#E3E3E8; --sel:#DCE8FB; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 32px; background: #DADADF; font-family: -apple-system, "SF Pro Text", system-ui, sans-serif; color: var(--ink); }
+  h1 { font-size: 22px; margin: 0 0 6px; }
+  h2 { font-size: 17px; margin: 40px 0 6px; }
+  p.note { margin: 0 0 14px; max-width: 900px; font-size: 14px; line-height: 20px; color: #3A3A40; }
+  .row { display: flex; gap: 32px; align-items: flex-start; flex-wrap: wrap; }
+  .cap { font-size: 12px; color: var(--mute); margin-top: 8px; max-width: 951px; }
+
+  /* device frames, 1 CSS px = 1 pt */
+  .dev { position: relative; background: var(--bg); border: 10px solid #1C1C1E; border-radius: 34px; overflow: hidden; display: flex; }
+  .land { width: 971px; height: 689px; }       /* inner display landscape 951 × 669 pt */
+  .port { width: 689px; height: 971px; }       /* inner display portrait 669 × 951 pt */
+  .outer { width: 486px; height: 698px; }      /* outer display 466 × 678 pt */
+  .fold { position: absolute; background: rgba(0,0,0,.05); pointer-events: none; }
+  .land .fold { left: 50%; top: 0; bottom: 0; width: 1px; }
+
+  /* columns */
+  .side { width: 340px; flex-shrink: 0; border-right: 1px solid var(--line); background: var(--bg); display: flex; flex-direction: column; overflow: hidden; }
+  .detail { flex-grow: 1; display: flex; flex-direction: column; overflow: hidden; background: var(--bg); position: relative; }
+  .full { flex-grow: 1; display: flex; flex-direction: column; overflow: hidden; }
+
+  /* tab rail: the system TabView in the regular width, unchanged */
+  .rail { width: 56px; flex-shrink: 0; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 18px; }
+  .rail span { width: 36px; height: 36px; border-radius: 18px; display: flex; align-items: center; justify-content: center; font-size: 17px; color: #333; }
+  .rail span.on { background: #FFFFFF; color: var(--blue); box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+  .tabbar { height: 58px; flex-shrink: 0; display: flex; justify-content: space-around; align-items: center; border-top: 1px solid var(--line); font-size: 18px; }
+  .tabbar .on { color: var(--blue); }
+
+  /* shared bits drawn after the real views */
+  .top { padding: 14px 14px 6px; display: flex; align-items: center; gap: 8px; min-height: 52px; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 14px; background: var(--card); font-size: 12px; box-shadow: 0 1px 2px rgba(0,0,0,.08); white-space: nowrap; }
+  .dot { width: 7px; height: 7px; border-radius: 4px; background: var(--green); display: inline-block; }
+  .q { font-size: 11px; color: var(--orange); white-space: nowrap; }
+  .title { font-size: 16px; font-weight: 700; }
+  .sec { font-size: 15px; font-weight: 700; padding: 10px 14px 6px; display: flex; gap: 6px; align-items: center; }
+  .badge { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--orange); color: #fff; font-size: 11px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; }
+  .card { margin: 0 12px 8px; background: var(--card); border-radius: 12px; padding: 10px 12px; font-size: 13px; }
+  .card.sel { background: var(--sel); outline: 2px solid var(--blue); }
+  .card .meta { font-size: 11px; color: var(--mute); margin-top: 2px; }
+  .card .t { display: flex; justify-content: space-between; gap: 8px; font-weight: 600; }
+  .card .t i { font-style: normal; font-weight: 400; font-size: 11px; color: var(--mute); }
+  .o { color: var(--orange); } .g { color: var(--green); } .r { color: var(--red); }
+  .btns { display: flex; gap: 8px; margin-top: 8px; }
+  .b { height: 30px; padding: 0 12px; border-radius: 8px; border: 0; font-size: 13px; font-weight: 600; display: inline-flex; align-items: center; background: #EEF0F4; color: var(--blue); }
+  .b.p { background: var(--blue); color: #fff; }
+  .search { margin: 4px 12px 8px; height: 32px; border-radius: 10px; background: #E5E5EA; color: var(--mute); font-size: 13px; display: flex; align-items: center; padding: 0 10px; }
+  .seg { margin: 4px 12px 8px; height: 30px; border-radius: 8px; background: #E5E5EA; display: flex; padding: 2px; font-size: 12px; }
+  .seg span { flex: 1; display: flex; align-items: center; justify-content: center; border-radius: 6px; }
+  .seg .on { background: #fff; font-weight: 600; }
+  .plain { padding: 8px 14px; font-size: 13px; border-bottom: 1px solid var(--line); }
+  .plain.sel { background: var(--sel); }
+  .plain .meta { font-size: 11px; color: var(--mute); }
+
+  /* chat detail */
+  .msgs { flex-grow: 1; padding: 12px 0; display: flex; flex-direction: column; gap: 10px; overflow: hidden; }
+  .col { width: 100%; max-width: 560px; margin: 0 auto; padding: 0 16px; display: flex; flex-direction: column; gap: 10px; }
+  .me { align-self: flex-end; background: #DCEBFF; border-radius: 16px; padding: 8px 12px; font-size: 13px; max-width: 80%; }
+  .ai { font-size: 13px; line-height: 19px; }
+  .ai ul { margin: 4px 0; padding-left: 18px; }
+  .composer { padding: 8px 16px 12px; }
+  .composer .in { max-width: 560px; margin: 0 auto; height: 36px; border-radius: 18px; background: var(--card); display: flex; align-items: center; padding: 0 12px; font-size: 13px; color: var(--mute); justify-content: space-between; box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+  .empty { flex-grow: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--mute); font-size: 13px; gap: 6px; }
+  .empty b { color: var(--ink); font-size: 15px; }
+  .dtop { padding: 14px 16px 8px; display: flex; align-items: center; gap: 10px; min-height: 52px; border-bottom: 1px solid var(--line); }
+  .icon { width: 30px; height: 30px; border-radius: 15px; background: var(--card); display: inline-flex; align-items: center; justify-content: center; font-size: 14px; box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+  .sbtn { position: absolute; left: 12px; top: 14px; }
+  .tag { display: inline-block; font-size: 10px; font-weight: 700; color: #fff; background: var(--blue); border-radius: 4px; padding: 1px 5px; margin-right: 6px; vertical-align: 1px; }
+  .tag.new { background: var(--orange); }
+  .tag.same { background: #8E8E93; }
+</style>
+</head>
+<body>
+
+<h1>iPhone Duo — two columns on the inner display (target #3380, stage B)</h1>
+<p class="note">1 px here = 1 pt on the Duo. Rows, chips and cards are drawn from today's views (the tour shots of the inner display, ask-free fake data). Only the layout changes: a list column on the left, the opened item on the right. <span class="tag new">NEW</span> marks what does not exist today; <span class="tag same">SAME</span> marks a screen that stays as it is.</p>
+
+<!-- ============ 1. Inbox, landscape ============ -->
+<h2>1 · Inbox, inner display, landscape (951 × 669)</h2>
+<div class="dev land">
+  <div class="side">
+    <div class="top"><span class="chip"><span class="dot"></span>Acme Mac · online ⌄</span><span style="flex:1"></span><span style="color:var(--blue);font-size:13px">All ▾</span></div>
+    <div class="sec">Waiting for you <span class="badge">3</span></div>
+    <div class="card sel"><div class="t">Check the archive menu <i>5m</i></div><div class="meta">Acme · Archive closed targets · ask #111</div></div>
+    <div class="card"><div class="t">Which menu wording? <i>15m</i></div><div class="meta">Acme · Archive closed targets · ask #109</div><div class="btns"><span class="b p">Archive Closed Targets Now</span><span class="b">Archive Now</span></div></div>
+    <div class="card"><div class="t">Review the ask guard plan <i>1h</i></div><div class="meta">Acme · Ask guard v2 · ask #110</div></div>
+    <div class="sec">Working 2</div>
+    <div class="card"><div class="t">Session report <i>3:27</i></div><div class="meta g">Acme · Working · running tests</div></div>
+    <div class="card"><div class="t">Landing page</div><div class="meta g">Acme Website · Running</div></div>
+    <div class="sec">Next meeting</div>
+    <div class="card" style="background:#E6F0FF"><div class="t">18:01 · Acme roadmap review <i>in 24 min</i></div></div>
+  </div>
+  <div class="detail">
+    <div class="dtop"><span class="title">Check the archive menu</span><span style="flex:1"></span><span class="icon">⋯</span></div>
+    <div style="padding:16px;max-width:560px">
+      <div style="font-size:11px;color:var(--orange);font-weight:700">CHECK · Acme · ask #111 · 5m</div>
+      <div style="font-size:17px;font-weight:700;margin:6px 0 10px">Check the archive menu</div>
+      <div class="card" style="margin:0 0 8px">☐ Open a closed target's menu<br><span class="meta">"Archive" sits under "Move to"</span></div>
+      <div class="card" style="margin:0 0 8px">☐ Archive two targets at once</div>
+      <div class="btns"><span class="b p">Send result</span><span class="b">Open the session</span></div>
+    </div>
+  </div>
+  <div class="rail"><span class="on">▤</span><span>⚒</span><span>💬</span><span>▦</span></div>
+  <div class="fold"></div>
+</div>
+<div class="cap"><span class="tag new">NEW</span> The list stays on the left, the tapped row opens on the right; no back button, the selected row is highlighted. The tab rail is the system one and does not move. Folders, "Not delivered" and the card menu open in the right column the same way.</div>
+
+<!-- ============ 2. Chats, landscape ============ -->
+<h2>2 · Chats, inner display, landscape</h2>
+<div class="dev land">
+  <div class="side">
+    <div class="top"><span class="chip"><span class="dot"></span>Acme Mac · online ⌄</span><span style="flex:1"></span><span class="icon" style="color:var(--blue)">✎</span></div>
+    <div class="search">⌕ Search chats</div>
+    <div class="sec">Pinned</div>
+    <div class="plain"><span class="o">●</span> Release checklist<div class="meta o">Waiting for your approval</div></div>
+    <div class="sec">Recent</div>
+    <div class="plain sel"><span style="color:var(--blue)">●</span> Q3 roadmap summary<div class="meta">Answering…</div></div>
+    <div class="plain"><span style="color:var(--blue)">●</span> Who owns the billing API?<div class="meta">acme-platform · New answer</div></div>
+    <div class="plain">Draft reply to the vendor<div class="meta">Email draft ready</div></div>
+    <div class="plain">Meeting prep for Thursday<div class="meta">You: and the open risks?</div></div>
+    <div class="plain meta" style="border:0">› 23 older</div>
+  </div>
+  <div class="detail">
+    <div class="dtop"><span class="title">Q3 roadmap summary</span><span style="flex:1"></span><span class="icon">⋯</span></div>
+    <div class="msgs"><div class="col">
+      <div class="me">Summarise the Q3 roadmap threads and what is still open</div>
+      <div class="ai"><b>Q3 roadmap</b><ul><li>Billing v2 is on track for August.</li><li>Search reindex slipped one sprint; owner: colleague A.</li><li>Mobile chat waits on the relay rollout.</li></ul>Two items are still open: the SSO deadline and the <code>export</code> API.</div>
+      <div class="btns"><span class="b">Copy</span><span class="b">Ask about this</span><span class="b">Regenerate</span></div>
+    </div></div>
+    <div class="composer"><div class="in">＋ Ask a follow-up <span style="color:var(--blue)">Send</span></div></div>
+  </div>
+  <div class="rail"><span>▤</span><span>⚒</span><span class="on">💬</span><span>▦</span></div>
+  <div class="fold"></div>
+</div>
+<div class="cap"><span class="tag new">NEW</span> The conversation keeps a readable column (about 560 pt) centred in the right side instead of running 900 pt wide; the composer has the same width. New chat (✎) opens in the right column.</div>
+
+<!-- ============ 3. Workbench, landscape ============ -->
+<h2>3 · Workbench, inner display, landscape</h2>
+<div class="dev land">
+  <div class="side">
+    <div class="top"><span class="icon">‹</span><span class="title">Acme ⌄</span><span style="flex:1"></span><span class="icon">＋</span></div>
+    <div class="seg"><span class="on">Sessions</span><span>Board</span><span>Automations</span></div>
+    <div class="sec" style="font-size:11px;color:var(--orange)">WAITING FOR YOU 3</div>
+    <div class="card sel"><div class="t"><span><span class="o">●</span> Archive closed targets</span><i>2m</i></div><div class="meta o">Waiting for you · ask #109 · 2 asks</div></div>
+    <div class="card"><div class="t"><span><span class="o">●</span> Board lanes</span><i>8m</i></div><div class="meta o">Needs approval</div></div>
+    <div class="card"><div class="t"><span><span class="o">●</span> Ask guard v2</span><i>1h</i></div><div class="meta">Finished · 1 ask open</div></div>
+    <div class="sec" style="font-size:11px;color:var(--mute)">WORKING 1</div>
+    <div class="card"><div class="t"><span><span class="g">●</span> Session report</span><i>3:33</i></div><div class="meta g">Working · running tests</div></div>
+    <div class="sec" style="font-size:11px;color:var(--mute)">ENDED 3</div>
+    <div class="card"><div class="t">Per-lane fold</div><div class="meta">Finished</div></div>
+  </div>
+  <div class="detail">
+    <div class="dtop"><div><div class="title">Archive closed targets</div><div style="font-size:11px" class="o">● Waiting for you · 2m</div></div><span style="flex:1"></span><span class="icon">⋯</span></div>
+    <div class="msgs"><div class="col">
+      <div class="ai">The archive action is in. Before I merge: which wording should the menu use?</div>
+      <div class="card" style="margin:0"><div style="font-size:11px;color:var(--mute)">Ask #109 · question</div><div style="font-weight:600;margin:4px 0 8px">Which menu wording?</div><div class="btns" style="margin:0"><span class="b p">Archive Closed Targets Now</span><span class="b">Archive Now</span></div></div>
+    </div></div>
+    <div class="composer"><div class="in">Message the session… <span>↑</span></div></div>
+  </div>
+  <div class="rail"><span>▤</span><span class="on">⚒</span><span>💬</span><span>▦</span></div>
+  <div class="fold"></div>
+</div>
+<div class="cap"><span class="tag new">NEW</span> The left column is the workbench screen (Sessions / Board / Automations); the session, a target or an ask opens on the right. "‹" goes back to the list of workbenches inside the left column. A target opened from the board replaces the right side the same way.</div>
+
+<!-- ============ 4. Nothing selected ============ -->
+<h2>4 · Nothing selected yet</h2>
+<div class="dev land">
+  <div class="side">
+    <div class="top"><span class="chip"><span class="dot"></span>Acme Mac · online ⌄</span><span style="flex:1"></span><span class="icon" style="color:var(--blue)">✎</span></div>
+    <div class="search">⌕ Search chats</div>
+    <div class="sec">Recent</div>
+    <div class="plain">Q3 roadmap summary<div class="meta">Done</div></div>
+    <div class="plain">Who owns the billing API?<div class="meta">acme-platform</div></div>
+    <div class="plain">Draft reply to the vendor<div class="meta">Email draft ready</div></div>
+  </div>
+  <div class="detail"><div class="empty"><b>Pick a chat</b>or start a new one with ✎</div></div>
+  <div class="rail"><span>▤</span><span>⚒</span><span class="on">💬</span><span>▦</span></div>
+  <div class="fold"></div>
+</div>
+<div class="cap"><span class="tag new">NEW</span> On first open the right side shows a one-line hint (Inbox: "Pick a card", Workbench: "Pick a session"). It never opens the first row by itself.</div>
+
+<!-- ============ 5. Portrait + outer ============ -->
+<h2>5 · Inner display in portrait, and the outer display</h2>
+<div class="row">
+  <div>
+    <div class="dev port">
+      <div class="detail">
+        <div class="dtop" style="padding-left:52px"><span class="title">Q3 roadmap summary</span><span style="flex:1"></span><span class="icon">⋯</span></div>
+        <span class="icon sbtn">▥</span>
+        <div class="msgs"><div class="col">
+          <div class="me">Summarise the Q3 roadmap threads and what is still open</div>
+          <div class="ai"><b>Q3 roadmap</b><ul><li>Billing v2 is on track for August.</li><li>Search reindex slipped one sprint; owner: colleague A.</li><li>Mobile chat waits on the relay rollout.</li></ul>Two items are still open: the SSO deadline and the <code>export</code> API.</div>
+        </div></div>
+        <div class="composer"><div class="in">＋ Ask a follow-up <span style="color:var(--blue)">Send</span></div></div>
+        <div class="tabbar"><span>▤</span><span>⚒</span><span class="on">💬</span><span>▦</span></div>
+      </div>
+    </div>
+    <div class="cap" style="max-width:689px"><span class="tag new">NEW</span> Portrait (669 pt) is too narrow for two columns side by side: the opened item takes the screen and ▥ slides the list in over it, as on an iPad in portrait. Which bar the system draws here (rail or bottom bar) is the system's choice; we do not force either.</div>
+  </div>
+  <div>
+    <div class="dev outer">
+      <div class="full">
+        <div class="top"><span class="chip"><span class="dot"></span>Acme Mac · online ⌄</span><span style="flex:1"></span><span class="icon" style="color:var(--blue)">✎</span></div>
+        <div class="search">⌕ Search chats</div>
+        <div class="sec">Recent</div>
+        <div class="plain">Q3 roadmap summary<div class="meta">Done</div></div>
+        <div class="plain">Who owns the billing API?<div class="meta">acme-platform</div></div>
+        <div class="plain">Draft reply to the vendor<div class="meta">Email draft ready</div></div>
+        <div style="flex:1"></div>
+        <div class="tabbar"><span>▤</span><span>⚒</span><span class="on">💬</span><span>▦</span></div>
+      </div>
+    </div>
+    <div class="cap" style="max-width:486px"><span class="tag same">SAME</span> Outer display (466 pt) and every other iPhone: one column with a back button, exactly as today. Folding keeps what was open: the right column becomes the pushed screen; unfolding puts it back on the right.</div>
+  </div>
+</div>
+
+<h2>Out of scope here</h2>
+<p class="note">Apps (calendar, recordings, settings) stays one column on every screen. Onboarding, sheets and the recorder stay as they are. Stage C (#3386: drag and drop between the halves, two scenes at once) stays in the backlog (ask #2836).</p>
+
+</body>
+</html>

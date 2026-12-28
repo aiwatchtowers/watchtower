@@ -89,7 +89,7 @@ struct SessionReportView: View {
     }
 
     private func targetRow(_ target: SessionDetailModel.TargetChip) -> some View {
-        NavigationLink(value: BoardTargetRoute(id: target.id)) {
+        RouteLink(BoardTargetRoute(id: target.id)) {
             FlatRow(icon: .symbol("scope", tone: .accent), title: target.label, titleLineLimit: 1, insets: Card.padding) {
                 EmptyView()
             } trailing: {
@@ -115,7 +115,7 @@ struct SessionReportView: View {
             }
             ForEach(detail.timeline) { row in
                 if let target = row.targetID {
-                    NavigationLink(value: BoardTargetRoute(id: target)) {
+                    RouteLink(BoardTargetRoute(id: target)) {
                         MilestoneRowView(row: row, opens: true)
                     }
                     .buttonStyle(.plain)

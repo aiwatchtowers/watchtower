@@ -85,11 +85,21 @@ final class InboxCenter {
     /// The phone's feed (spec "Phone feed").
     nonisolated static let feedRequest = FeedRequest(limit: 300, clip: true)
 
-    private(set) var feed: Feed?
+    private(set) var feed: Feed? {
+        // A feed with nothing older left closes the Older fold, drawn or not: the fold never reopens by itself when an
+        // older card comes back (Home switches §8, review round 2).
+        didSet { closeOlderFoldWithNothingOlder() }
+    }
     /// The past brief days the hub keeps for the phone (`inbox_brief_day`), by date: read off the main actor at
     /// start and whenever that kind's version moves, never with the feed.
     private(set) var briefDays: [String: InboxCard] = [:]
     private(set) var hidden = InboxHiddenRows()
+    /// The root list's "All ▾" filter, kept here so a fold, which redraws the list in another column (iPhone Duo
+    /// spec §2), keeps it. A hub switch sets it back to All (`resetList`); nothing persists it.
+    var listFilter: InboxListFilter = .all
+    /// The Older fold under All (Home switches §8), here for the same reason: a card opened from it keeps its row
+    /// on screen after a fold. Closed at launch and on a hub switch, never remembered (C18).
+    var listOlderOpen = false
     /// The approval decisions this phone sent that answered `ok`, by row (`a<id>`): a chat's carried card for one never
     /// shows again, while `hidden` forgets a row as soon as an Inbox feed leaves it out (the carried card is drawn
     /// exactly when the Inbox does not hold it, #2985) and the chat's record may still say pending.
@@ -746,6 +756,24 @@ final class InboxCenter {
     func use(dismiss: @escaping (String) -> Void, retryUndelivered: @escaping (String) async throws -> Void) {
         dismissRow = dismiss
         self.retryUndelivered = retryUndelivered
+    }
+
+    /// The root list back at All with Older closed: a hub switch, which before the iPhone Duo also rebuilt the
+    /// list's own state (review M1).
+    func resetList() {
+        listFilter = .all
+        listOlderOpen = false
+    }
+
+    private func closeOlderFoldWithNothingOlder() {
+        guard listOlderOpen, let feed else { return }
+        let now = Date()
+        // The filter as the screen shows it (`InboxRootScreen`): All once the chosen folder is gone (review round 3).
+        let filter = InboxFilterMenu(feed: feed, hidden: hidden, now: now).shown(listFilter)
+        let list = InboxPhoneList(
+            feed: feed, filter: filter, hidden: hidden, now: now, expanding: [], earlierFolded: true, olderOpen: false
+        )
+        if !list.hasOlderFold { listOlderOpen = false }
     }
 
     // MARK: - The screenshot tour

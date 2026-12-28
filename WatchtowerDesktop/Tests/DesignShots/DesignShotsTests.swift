@@ -131,6 +131,10 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("provider-") })
     }
 
+    func testSessionRowReviewHoverShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("session-row-review-hover") })
+    }
+
     func testSessionCapsShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter {
             ["workchat-hold-caption", "settings-notifications-idle-caption"].contains($0.name)

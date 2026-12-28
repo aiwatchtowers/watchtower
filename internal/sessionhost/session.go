@@ -256,6 +256,7 @@ func (s *session) infoLocked() SessionInfo {
 		Launch:                s.launch,
 		Agent:                 s.agent,
 		Watched:               s.watched,
+		Attached:              s.conn != nil,
 		CodexPermissionPrompt: permissionPrompt,
 	}
 }
