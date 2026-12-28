@@ -1212,9 +1212,11 @@ never shown.
     with `unavailable` (the call, or its one record's outcome) or `hub_quota`, it takes the place of any failing kind
     (`Publisher.alone`): after the urgent kinds and the batch, until it is saved once. So only the first cycle that
     meets the failure stops before the other kinds. Tests: `internal/hub/slices/batch_pause_test.go`.
-  - Known limit: CloudKit cycles and a newly linked phone's first cycle do not reorder. If CloudKit refuses the
+  - Known limit: CloudKit cycles and a newly linked phone's cycles do not reorder. A phone stays newly linked until
+    one cycle completes with no error, so a heartbeat that keeps failing keeps its cycles newly linked; the other
+    kinds then go only in the cycles `Run` runs while the heartbeat waits out its retry. If CloudKit refuses the
     heartbeat's record alone as `unavailable` every time (an error with no class of its own), the write counts as
-    refused whole and the cycle stops before every other kind, the urgent ones included; in the newly linked phone's
+    refused whole and the cycle stops before every other kind, the urgent ones included; in a newly linked phone's
     cycle it stops after the urgent kinds. The log names the record and the code.
   - **End of the cycle.** When the restamp falls due while the later kinds run, the same cycle publishes the heartbeat
     once more at its end (`heartbeatDueAgain`; it reads the clock and the always-on link state, not the main

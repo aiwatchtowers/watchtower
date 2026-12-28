@@ -284,6 +284,9 @@ func (c *cycleRun) saveGroup(ctx cycleCtx, i int) (next int, stop bool) {
 		err = p.sealedUnderLatest(group...)
 	}
 	if err == nil {
+		err = ctx.read.Err() // a pause that came during the epoch lookup: no Save begins after it
+	}
+	if err == nil {
 		var items []transport.SaveItem
 		now := p.clock()
 		for _, pr := range group {
