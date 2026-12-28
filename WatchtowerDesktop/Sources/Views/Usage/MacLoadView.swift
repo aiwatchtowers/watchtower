@@ -33,7 +33,8 @@ struct MacLoadContent: View {
                 .fixedSize(horizontal: false, vertical: true)
                 if let note = live.note(charts: charts) {
                     Text(note).font(.callout).foregroundStyle(.secondary)
-                } else if load != nil {
+                }
+                if showsPeriods {
                     KitSegmentedPicker(title: "Period", selection: $period,
                                        segments: MacLoadPeriod.allCases.map { KitSegment(value: $0, title: $0.title) })
                     if let drawnCharts {
@@ -46,6 +47,9 @@ struct MacLoadContent: View {
             .padding(Spacing.wide)
         }
     }
+
+    /// The picker is there whenever another period may have charts.
+    var showsPeriods: Bool { live.trayState != nil && charts != .empty }
 
     /// The charts of the picked period, never another one's.
     var drawnCharts: MacLoadChartData? {

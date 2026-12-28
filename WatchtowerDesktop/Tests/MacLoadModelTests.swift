@@ -87,7 +87,7 @@ final class MacLoadModelTests: XCTestCase {
         await settle("a second read") { daemon.gets == 2 }
 
         model.disappear(.tab)
-        await clock.waitForSleepers(1)
+        await clock.waitForSleeper(at: .seconds(4))
         clock.advance(by: .seconds(2))
         await settle("the tray still reads") { daemon.gets == 3 }
 
@@ -155,15 +155,16 @@ final class MacLoadModelTests: XCTestCase {
 
     /// Another period's charts never stand under the picked one, and the
     /// picker is there to leave it.
-    func testOnlyThePickedPeriodsChartsAreDrawn() throws {
+    func testOnlyThePickedPeriodsChartsAreDrawn() {
         let load = MacLoadState(enabled: true, at: "2026-12-27T10:00:00Z", cpuPercent: 34)
         let day = MacLoadShotFixtures.charts(.day)
         XCTAssertNotNil(MacLoadContent(live: .answered(load), charts: day, period: .constant(.day)).drawnCharts)
         let week = MacLoadContent(live: .answered(load), charts: day, period: .constant(.week))
         XCTAssertNil(week.drawnCharts)
-        XCTAssertNoThrow(try week.inspect().find(text: "Year"))
+        XCTAssertTrue(week.showsPeriods)
         let failed = MacLoadContent(live: .answered(load), charts: .waiting, period: .constant(.day))
-        XCTAssertNoThrow(try failed.inspect().find(text: "Year"))
+        XCTAssertTrue(failed.showsPeriods)
+        XCTAssertFalse(MacLoadContent(live: .answered(load), charts: .empty, period: .constant(.day)).showsPeriods)
     }
 
     // MARK: - No history
@@ -243,6 +244,7 @@ final class MacLoadModelTests: XCTestCase {
         XCTAssertEqual(daemon.gets, 1)
         daemon.release()
         await settle("the shared answer") { model.live.trayState?.cpuPercent == 34 }
+        await clock.waitForSleeper(at: .seconds(2))
         clock.advance(by: .seconds(2))
         await settle("the next read is a new one") { daemon.gets == 2 }
     }
