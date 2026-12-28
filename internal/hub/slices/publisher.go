@@ -57,6 +57,10 @@ const (
 	// RetryRateLimitedMax caps the relay's retry_after_s after RATE_LIMITED,
 	// which replaces the backoff for that failure (the alert pusher's cap).
 	RetryRateLimitedMax = 60 * time.Second
+
+	// pauseWriteGrace is how long a pause waits for a save or delete in
+	// progress before it cancels it: a cancelled write's outcome is unknown.
+	pauseWriteGrace = 10 * time.Second
 )
 
 // ErrNoKeys is returned while the hub has no epoch keys yet, so nothing is read or published
@@ -182,7 +186,7 @@ type handledKind struct {
 // kinds the spacing rule kept back, with the time they may be written.
 // Failed lists the kinds whose source failed, or kept a record it could not
 // rebuild (Item.Keep). Aborted is true when an epoch
-// rotation stopped the cycle. Unfinished lists the kinds the cycle was given
+// rotation or a pause stopped the cycle. Unfinished lists the kinds the cycle was given
 // and did not finish — a failed source, a kind whose save or state write
 // failed (the kinds after it still go, unless the failure is cycle-wide —
 // the transport or the zone refused — or ctx ended: then they are left too), the kinds left by an abort, or
@@ -190,7 +194,7 @@ type handledKind struct {
 // them. Errors holds each failed kind's error (nil when none failed), so
 // Run backs each kind off by its own failure; Stop is the failure that ended
 // the cycle early (cycle-wide, or ctx), by which Run backs off the kinds the
-// cycle never tried. An epoch abort leaves Stop nil.
+// cycle never tried. An epoch abort and a pause leave Stop nil.
 type CycleReport struct {
 	Saved, Deleted int
 	Skipped        []string
@@ -203,6 +207,9 @@ type CycleReport struct {
 	// Joined is the kinds a PublishNow brought into the cycle after it
 	// began (not among the kinds it was asked for).
 	Joined []Kind
+	// paused: Aborted by a pause, so the unfinished kinds without a failure
+	// of their own wait for Resume's full diff, not for a retry.
+	paused bool
 	// pastRetryStarted is each kind the cycle started (read its source)
 	// with the past-retry mark it held then: Run clears those marks only.
 	pastRetryStarted map[Kind]uint64
@@ -222,6 +229,10 @@ type Publisher struct {
 	// retries); a test replaces them with a fake clock.
 	mono  func() time.Time
 	timer func(d time.Duration) (<-chan time.Time, func())
+	// graceTimer is the wait of a pause for a write in progress
+	// (pauseWriteGrace), apart from timer: PauseFor runs beside Run, so its
+	// timer is not one of Run's sleeps. A test replaces it.
+	graceTimer func(d time.Duration) (<-chan time.Time, func())
 
 	// cycleBlocked, set by tests only, runs when a Cycle finds another one
 	// in progress, before it waits for it.
@@ -243,14 +254,17 @@ type Publisher struct {
 	kindRead      time.Time
 	kindTransport transport.Kind
 
-	mu         sync.Mutex      // guards the dirty set, the pause and lastPublish
-	paused     bool            // a hold: no cycle runs, the dirty set waits
-	holds      map[string]bool // the PauseFor reasons held
-	resumed    bool            // Resume: Run's next step is one full diff
-	dirty      map[Kind]bool   // PublishSoon's kinds, due after the debounce
-	firstDirty time.Time       // monotonic, first PublishSoon of the dirty set
-	lastDirty  time.Time       // monotonic, latest PublishSoon
-	nowDirty   map[Kind]bool   // PublishNow's kinds, due at once
+	mu     sync.Mutex      // guards the dirty set, the pause and lastPublish
+	paused bool            // a hold: no cycle runs, the dirty set waits
+	holds  map[string]bool // the PauseFor reasons held
+	// running is the cycle a pause can end (nil: none runs). Cycle sets and
+	// clears it, PauseFor reads it.
+	running    *runningCycle
+	resumed    bool          // Resume: Run's next step is one full diff
+	dirty      map[Kind]bool // PublishSoon's kinds, due after the debounce
+	firstDirty time.Time     // monotonic, first PublishSoon of the dirty set
+	lastDirty  time.Time     // monotonic, latest PublishSoon
+	nowDirty   map[Kind]bool // PublishNow's kinds, due at once
 	// pastRetry is PublishPastRetry's kinds, each with its mark's sequence
 	// number (pastRetrySeq): Run drops their own retry hold and keeps the
 	// mark until a cycle tried the kind (clearPastRetry).
@@ -304,7 +318,8 @@ func NewPublisher(c Config) *Publisher {
 	}
 	p := &Publisher{
 		c: c, spacing: spacing, clock: c.Clock, wake: make(chan struct{}, 1), mono: time.Now, timer: realTimer,
-		lastWrite: map[Kind]time.Time{}, warned: map[string]string{}, dirty: map[Kind]bool{}, nowDirty: map[Kind]bool{}, resignal: map[string]bool{},
+		graceTimer: realTimer,
+		lastWrite:  map[Kind]time.Time{}, warned: map[string]string{}, dirty: map[Kind]bool{}, nowDirty: map[Kind]bool{}, resignal: map[string]bool{},
 	}
 	// A failing cycle or source repeats every few seconds: its line reaches
 	// the log once per logreason.RepeatEvery (#1873), on Run's clock.
@@ -467,9 +482,9 @@ func (p *Publisher) poke() {
 
 // Pause stops publishing (spec §7.3, a headless hub with no paying phone):
 // no cycle runs until Resume, and the kinds marked meanwhile stay dirty. It
-// returns once a cycle already running has ended, so nothing is saved or
-// deleted after it. Pause and Resume hold and release the admission gate's
-// own reason ("") of PauseFor/ResumeFor.
+// ends a cycle already running and returns once that has ended (PauseFor), so
+// the publisher sends nothing after it. Pause and Resume hold and release the
+// admission gate's own reason ("") of PauseFor/ResumeFor.
 func (p *Publisher) Pause() { p.PauseFor("") }
 
 // Resume ends a Pause: Run's next step is one full diff, which covers what
@@ -478,8 +493,15 @@ func (p *Publisher) Resume() { p.ResumeFor("") }
 
 // PauseFor holds the publisher for reason. Holds are a set: it runs again
 // only once every reason was released, so one pauser (the transport switch)
-// never lifts another's (the admission gate). It returns once a cycle
-// already running has ended.
+// never lifts another's (the admission gate). A cycle already running ends:
+// its reads are cancelled at once, and the one Save or Delete call in progress
+// has pauseWriteGrace to send all its requests (its chunks, the relay's asset
+// uploads; an alert's signals too), answer and be recorded before it is
+// cancelled, unrecorded as a whole even if some chunks landed. PauseFor
+// returns once the cycle has ended; only a source or transport call that
+// ignores its context holds it longer. A cancelled write's outcome is unknown:
+// it may have reached the zone, and the CloudKit bridge, which has no cancel,
+// may still finish it after PauseFor returned.
 func (p *Publisher) PauseFor(reason string) {
 	p.mu.Lock()
 	if p.holds == nil {
@@ -487,7 +509,20 @@ func (p *Publisher) PauseFor(reason string) {
 	}
 	p.holds[reason] = true
 	p.paused = true
+	run := p.running
+	if run != nil {
+		run.cancelReads() // under mu: whoever sees the hold sees the reads cancelled
+	}
 	p.mu.Unlock()
+	if run != nil {
+		fired, stop := p.graceTimer(pauseWriteGrace)
+		select {
+		case <-run.ended:
+		case <-fired:
+			run.cancelWrites()
+		}
+		stop()
+	}
 	p.cycleMu.Lock()
 	p.cycleMu.Unlock() //nolint:staticcheck // SA2001: only waits for the running cycle
 }
@@ -657,6 +692,21 @@ func retryWait(err error, backoff *time.Duration) time.Duration {
 	return *backoff
 }
 
+// retried is the unfinished kinds that wait for a retry: not those a pause cut
+// off, which Resume's full diff covers at once.
+func (rep CycleReport) retried() []Kind {
+	if !rep.paused {
+		return rep.Unfinished
+	}
+	var out []Kind
+	for _, k := range rep.Unfinished {
+		if rep.Errors[k] != nil || slices.Contains(rep.Failed, k) {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
 // retryErr is the failure unfinished kind k backs off by, err being the
 // cycle's error: its own failure; for a kind the cycle never tried, what
 // stopped it (not every kind's joined errors: an earlier kind's
@@ -823,7 +873,7 @@ func (p *Publisher) Run(ctx context.Context) error {
 				// Keyed by the reason alone: the kinds retried vary from
 				// cycle to cycle through one outage (#1873).
 				why := logreason.With(errClass(err), err)
-				p.failLog.Keyed("cycle "+why, fmt.Sprintf("hub slices: publish cycle failed (%s); kinds retried: %s", why, kindList(rep.Unfinished)))
+				p.failLog.Keyed("cycle "+why, fmt.Sprintf("hub slices: publish cycle failed (%s); kinds retried: %s", why, kindList(rep.retried())))
 				if p.c.OnError != nil {
 					p.c.OnError(err)
 				}
@@ -854,14 +904,14 @@ func (p *Publisher) Run(ctx context.Context) error {
 			}
 			p.clearPastRetry(rep.pastRetryStarted)
 			if rep.Aborted {
-				// An epoch abort is no failure of the kinds it never
+				// An abort is no failure of the kinds it never
 				// started: their marks drop the abort's hold again, so they
 				// go at once.
 				for _, k := range rep.Unfinished {
 					delete(applied, k)
 				}
 			}
-			for _, k := range rep.Unfinished {
+			for _, k := range rep.retried() {
 				b := backoff[k]
 				kerr := rep.retryErr(k, err)
 				wait := retryWait(kerr, &b)
@@ -911,8 +961,16 @@ func (p *Publisher) Run(ctx context.Context) error {
 // state write fails is left unfinished and the cycle goes on with the rest
 // (#1761), unless the failure is cycle-wide (the transport or the zone
 // refused) or ctx ended: then it stops there. Every failure comes back in
-// the cycle's (joined) error.
-func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error) {
+// the cycle's (joined) error. A pause (PauseFor) ends the cycle, Aborted, with
+// the kind it interrupted and those after it in Unfinished, and is no failure:
+// a read ends at once, and no Save or Delete call begins after the pause but
+// an alert's signals, which follow their alert. The one call in progress may
+// send all its requests (its chunks, the relay's asset uploads) within
+// pauseWriteGrace and is recorded when it answers by then. One that outlives
+// the grace, be it by its last chunk, is cancelled and unrecorded as a whole,
+// as when the daemon stops in one: its outcome is unknown and the next full
+// diff writes it again.
+func (p *Publisher) Cycle(caller context.Context, kinds []Kind) (CycleReport, error) {
 	if !p.cycleMu.TryLock() {
 		if p.cycleBlocked != nil {
 			p.cycleBlocked()
@@ -923,26 +981,19 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 	var handled []handledKind
 	defer func() { p.stampCycleDone(handled) }()
 	rep := CycleReport{Deferred: map[Kind]time.Time{}}
-	p.mu.Lock()
-	paused, retryHeld := p.paused, p.runRetry // the map is replaced, never written
-	p.mu.Unlock()
+	ctx, end, paused, retryHeld := p.beginCycle(caller)
+	defer end()
 	if paused {
 		// Paused after Run chose to cycle: nothing is read or written.
-		rep.Aborted = true
-		rep.Unfinished = kinds
-		if kinds == nil {
-			rep.Unfinished = p.sourceKinds()
-		}
+		rep.Aborted, rep.paused = true, true
+		rep.Unfinished = p.askedKinds(kinds)
 		return rep, nil
 	}
 	linked := true
 	if p.c.Linked != nil {
 		var err error
 		if linked, err = p.c.Linked(); err != nil {
-			rep.Unfinished = kinds
-			if kinds == nil {
-				rep.Unfinished = p.sourceKinds()
-			}
+			rep.Unfinished = p.askedKinds(kinds)
 			return rep, fmt.Errorf("slices: reading the link state: %w", err)
 		}
 	}
@@ -969,12 +1020,7 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 	if newlyLinked {
 		order = fillOrder
 	}
-	var todo []Kind
-	for _, k := range order {
-		if in(k) && len(p.sourcesOf(k)) > 0 {
-			todo = append(todo, k)
-		}
-	}
+	todo := p.kindsToDo(order, in)
 	// A kind asked for that this cycle cannot publish (no source, no
 	// linked phone) is settled: its past-retry mark goes, or Run would ask
 	// for it again at once.
@@ -992,7 +1038,11 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 		// counts the others (once per fill), then publishes them.
 		beforeCount := newlyLinked && slices.ContainsFunc(todo[i:], func(k Kind) bool { return slices.Contains(firstOfFill, k) })
 		if newlyLinked && !beforeCount {
-			p.countFill(ctx)
+			p.countFill(ctx.read)
+		}
+		if ctx.paused() {
+			p.endPaused(&rep, todo[i:], published)
+			return rep, errors.Join(errs...)
 		}
 		if i > 0 {
 			todo = p.joinNow(todo, i, linked, beforeCount, &rep)
@@ -1005,9 +1055,25 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 			continue
 		}
 		tried++
-		skipped := len(rep.Skipped)
+		skipped, saved := len(rep.Skipped), rep.Saved
 		p.startPastRetry(k, &rep)
 		wrote, err := p.publishKind(ctx, k, srcs, &rep)
+		if ctx.paused() && errors.Is(err, context.Canceled) {
+			// The pause's doing, not k's: k is not failed or retried. Any other
+			// error (a refusal that came with the pause) is k's own. What k's
+			// save did before the pause stopped its delete counts as usual.
+			if wrote {
+				p.lastWrite[k] = now
+			}
+			if rep.Saved > saved {
+				p.stampSaved(k)
+			}
+			if len(rep.Skipped) > skipped {
+				p.noteKindOutcome(k, false, now)
+			}
+			p.endPaused(&rep, todo[i:], published)
+			return rep, errors.Join(errs...)
+		}
 		if err == nil && !slices.Contains(rep.Failed, k) {
 			p.kindPublished(k)
 			published++
@@ -1018,7 +1084,7 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 		if !errors.Is(err, errEpochMoved) {
 			p.noteKindOutcome(k, err == nil && !slices.Contains(rep.Failed, k) && len(rep.Skipped) == skipped, now)
 		}
-		p.noteFill(ctx, k, slices.Contains(rep.Failed, k), err)
+		p.noteFill(caller, k, slices.Contains(rep.Failed, k), err)
 		if wrote {
 			p.lastWrite[k] = now
 			if err == nil {
@@ -1050,8 +1116,8 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 		}
 		rep.Errors[k] = err
 		errs = append(errs, err)
-		if ctx.Err() != nil || cycleWide(err) {
-			if ctx.Err() == nil {
+		if caller.Err() != nil || cycleWide(err) {
+			if caller.Err() == nil {
 				p.voidFailures(todo[i:])
 			}
 			rep.Unfinished = append(rep.Unfinished, todo[i+1:]...)
@@ -1066,6 +1132,80 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 	p.endFill()
 	p.notePublished(tried, published)
 	return rep, errors.Join(errs...)
+}
+
+// runningCycle is what a pause needs of the cycle it ends.
+type runningCycle struct {
+	cancelReads, cancelWrites context.CancelFunc
+	ended                     chan struct{} // closed when the cycle is over
+}
+
+// cycleCtx is a cycle's contexts. read ends with a pause, and every request
+// (a source read, a transport write) is preceded by a look at it; write is
+// what the transport's saves and deletes run under and outlives the pause by
+// up to pauseWriteGrace. Both end with caller, the context Cycle was given.
+type cycleCtx struct {
+	caller, read, write context.Context
+}
+
+// paused: a pause ended the cycle (a Resume since does not undo it). The
+// caller's own end is not a pause.
+func (c cycleCtx) paused() bool { return c.read.Err() != nil && c.caller.Err() == nil }
+
+// beginCycle, under cycleMu, gives a cycle its contexts, which a PauseFor
+// cancels until end is called, and reads the pause and Run's retry holds.
+func (p *Publisher) beginCycle(caller context.Context) (ctx cycleCtx, end func(), paused bool, retryHeld map[Kind]bool) {
+	read, cancelReads := context.WithCancel(caller)
+	write, cancelWrites := context.WithCancel(caller)
+	run := &runningCycle{cancelReads: cancelReads, cancelWrites: cancelWrites, ended: make(chan struct{})}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.paused {
+		p.running = run // set with the pause read: no pause falls between
+	}
+	end = func() {
+		p.mu.Lock()
+		p.running = nil
+		p.mu.Unlock()
+		close(run.ended)
+		cancelReads()
+		cancelWrites()
+	}
+	return cycleCtx{caller, read, write}, end, p.paused, p.runRetry // the map is replaced, never written
+}
+
+// endPaused notes in rep the end of a cycle a pause cut off: left is the
+// kinds it did not finish, published how many it did.
+func (p *Publisher) endPaused(rep *CycleReport, left []Kind, published int) {
+	rep.Aborted, rep.paused = true, true
+	for _, k := range left {
+		if !slices.Contains(rep.Unfinished, k) { // a kept record already left it unfinished
+			rep.Unfinished = append(rep.Unfinished, k)
+		}
+	}
+	if published > 0 {
+		p.notePublished(published, published)
+	}
+}
+
+// askedKinds is the kinds a cycle was given: nil means every one with a
+// source.
+func (p *Publisher) askedKinds(kinds []Kind) []Kind {
+	if kinds == nil {
+		return p.sourceKinds()
+	}
+	return kinds
+}
+
+// kindsToDo is the kinds of order that in takes and that have a source.
+func (p *Publisher) kindsToDo(order []Kind, in func(Kind) bool) []Kind {
+	var todo []Kind
+	for _, k := range order {
+		if in(k) && len(p.sourcesOf(k)) > 0 {
+			todo = append(todo, k)
+		}
+	}
+	return todo
 }
 
 // joinNow puts the kinds of a PublishNow that came in while todo[:i] were
@@ -1146,7 +1286,7 @@ type pushed struct {
 }
 
 // publishKind diffs one kind; wrote is true when it saved or deleted a record.
-func (p *Publisher) publishKind(ctx context.Context, k Kind, srcs []Source, rep *CycleReport) (wrote bool, err error) {
+func (p *Publisher) publishKind(ctx cycleCtx, k Kind, srcs []Source, rep *CycleReport) (wrote bool, err error) {
 	epoch, err := latestEpoch(p.c.Store.Epochs())
 	if err != nil {
 		return false, err
@@ -1158,7 +1298,7 @@ func (p *Publisher) publishKind(ctx context.Context, k Kind, srcs []Source, rep 
 		return false, err
 	}
 	p.kindRead, p.kindTransport = p.clock(), ""
-	items, ok, err := p.readItems(ctx, k, srcs, rep)
+	items, ok, err := p.readItems(ctx.read, k, srcs, rep)
 	if !ok || err != nil {
 		return false, err
 	}
@@ -1170,9 +1310,10 @@ func (p *Publisher) publishKind(ctx context.Context, k Kind, srcs []Source, rep 
 			}
 		}()
 	}
-	// A stop during the reads (the heartbeat's accounts read, which may not
-	// heed ctx) writes nothing, whatever the transport does with an ended ctx.
-	if err := ctx.Err(); err != nil {
+	// A stop or a pause during the reads (the heartbeat's accounts read,
+	// which may not heed ctx) writes nothing, whatever the transport does
+	// with an ended ctx.
+	if err := ctx.read.Err(); err != nil {
 		return false, err
 	}
 
@@ -1197,9 +1338,12 @@ func (p *Publisher) publishKind(ctx context.Context, k Kind, srcs []Source, rep 
 
 // readItems reads every source of k. ok is false, with no error, when a
 // source failed (the kind is skipped this cycle and retried); an error is
-// the cycle's context ending.
+// the cycle's context ending, whatever the source then answered.
 func (p *Publisher) readItems(ctx context.Context, k Kind, srcs []Source, rep *CycleReport) (items []Item, ok bool, err error) {
 	for _, s := range srcs {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
 		got, err := s.Items(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -1278,13 +1422,16 @@ func (p *Publisher) diffItems(k Kind, items []Item, known map[string]state.Slice
 // saveChanged saves k's changed records in one Save, then their signals,
 // and records the hashes of those saved in one transaction (refused while
 // the epoch moved since the cycle read it); wrote is true when any was saved.
-func (p *Publisher) saveChanged(ctx context.Context, k Kind, epoch uint32, saves []transport.SaveItem, pending []pushed, rep *CycleReport) (wrote bool, err error) {
+func (p *Publisher) saveChanged(ctx cycleCtx, k Kind, epoch uint32, saves []transport.SaveItem, pending []pushed, rep *CycleReport) (wrote bool, err error) {
 	// One Save per kind, not chunked here: after a rotation or a new phone
 	// a big kind goes as one Save of up to N sealed records. The transport
 	// splits it: the relay transport into ~1 MiB requests, the CloudKit
 	// bridge into CloudKit-sized ones (#1761).
+	if err := ctx.read.Err(); err != nil {
+		return false, err // a stop or a pause while the records were sealed
+	}
 	p.noteWriteTransport()
-	outs, err := p.c.Transport.Save(ctx, saves)
+	outs, err := p.c.Transport.Save(ctx.write, saves)
 	if err != nil {
 		return false, fmt.Errorf("slices: saving %s: %w", k, err)
 	}
@@ -1309,7 +1456,9 @@ func (p *Publisher) saveChanged(ctx context.Context, k Kind, epoch uint32, saves
 		p.warnOnce(pending[i].name, pending[i].hash, "refused by the transport ("+why+")")
 	}
 	p.countSaved(k, accepted)
-	if done, err = p.saveSignals(ctx, done, rep); err != nil {
+	// Sent after a pause too, within its grace: an alert whose signal is left
+	// out is in the zone unrecorded, and no phone hears of it.
+	if done, err = p.saveSignals(ctx.write, done, rep); err != nil {
 		return true, err
 	}
 	if len(done) == 0 {
@@ -1321,7 +1470,7 @@ func (p *Publisher) saveChanged(ctx context.Context, k Kind, epoch uint32, saves
 	// every later delete (deleteGone, the policy wipe of a stopped hub).
 	// A stop during a write, or between an alert and its signal, still
 	// leaves the outcome unknown and nothing recorded.
-	err = p.c.Store.WithTx(context.WithoutCancel(ctx), func(tx *sql.Tx) error {
+	err = p.c.Store.WithTx(context.WithoutCancel(ctx.write), func(tx *sql.Tx) error {
 		now, err := latestEpoch(state.EpochsTx(tx))
 		if err != nil {
 			return err
@@ -1355,7 +1504,7 @@ func (p *Publisher) saveChanged(ctx context.Context, k Kind, epoch uint32, saves
 // deleteGone deletes from the zone k's records its sources no longer list
 // (an alert with its signal) and forgets those deleted; deleted is true
 // when any was.
-func (p *Publisher) deleteGone(ctx context.Context, k Kind, known map[string]state.SliceRecord, seen map[string]bool, rep *CycleReport) (deleted bool, err error) {
+func (p *Publisher) deleteGone(ctx cycleCtx, k Kind, known map[string]state.SliceRecord, seen map[string]bool, rep *CycleReport) (deleted bool, err error) {
 	var gone []string
 	for name := range known {
 		if !seen[name] {
@@ -1377,8 +1526,11 @@ func (p *Publisher) deleteGone(ctx context.Context, k Kind, known map[string]sta
 		dels = append(dels, transport.DeleteItem{Name: w})
 	}
 	dels = p.withSignalDeletes(k, dels)
+	if err := ctx.read.Err(); err != nil {
+		return false, err // a stop or a pause during the reads or the save
+	}
 	p.noteWriteTransport()
-	outs, err := p.c.Transport.Delete(ctx, p.c.DataZone, dels)
+	outs, err := p.c.Transport.Delete(ctx.write, p.c.DataZone, dels)
 	if err != nil {
 		return false, fmt.Errorf("slices: deleting %s: %w", k, err)
 	}
@@ -1401,7 +1553,7 @@ func (p *Publisher) deleteGone(ctx context.Context, k Kind, known map[string]sta
 	}
 	// Forgotten even when ctx ended after the Delete (as saveChanged
 	// records its saves).
-	if err := p.c.Store.WithTx(context.WithoutCancel(ctx), func(tx *sql.Tx) error {
+	if err := p.c.Store.WithTx(context.WithoutCancel(ctx.write), func(tx *sql.Tx) error {
 		for _, name := range done {
 			if err := state.DeleteSliceState(tx, name); err != nil {
 				return err

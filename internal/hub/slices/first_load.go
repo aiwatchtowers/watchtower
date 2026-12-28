@@ -175,7 +175,7 @@ func (p *Publisher) countFill(ctx context.Context) {
 	p.mu.Lock()
 	done := p.fill.counted != nil
 	p.mu.Unlock()
-	if done {
+	if done || ctx.Err() != nil {
 		return
 	}
 	counts := map[Kind]int{}
@@ -188,6 +188,9 @@ func (p *Publisher) countFill(ctx context.Context) {
 			err error
 		)
 		for _, s := range p.sourcesOf(k) {
+			if ctx.Err() != nil {
+				return
+			}
 			var items []Item
 			if items, err = s.Items(ctx); err != nil {
 				break
