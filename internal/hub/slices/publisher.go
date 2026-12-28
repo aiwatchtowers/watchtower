@@ -52,12 +52,12 @@ const (
 	// RetryPermanentMax caps the backoff of a kind failing with a class a
 	// retry rarely cures (record_too_large, unsupported_version): it
 	// doubles on to 5 min instead of 10 s, so a stuck kind does not retry
-	// and log every few seconds forever (#1761). hub_quota (but
-	// see RetryQuotaMax) and entitlement_inactive are not: the zone frees as records go, the
-	// owner may pay any minute.
+	// and log every few seconds forever (#1761). hub_quota (but see
+	// RetryQuotaMax) and entitlement_inactive are not: the zone frees as
+	// records go, the owner may pay any minute.
 	RetryPermanentMax = 5 * time.Minute
-	// RetryQuotaMax caps the backoff of a kind refused for the hub's quota
-	// in a cycle that batches: that cycle goes on past the refusal, so a full
+	// RetryQuotaMax caps the backoff of a kind (not an urgent one, nor the
+	// heartbeat: RetryMax) refused for the hub's quota in a cycle that batches: that cycle goes on past the refusal, so a full
 	// zone costs one request per pending kind, not one per cycle.
 	RetryQuotaMax = time.Minute
 	// RetryRateLimitedMax caps the relay's retry_after_s after RATE_LIMITED,
@@ -943,7 +943,7 @@ func (p *Publisher) Run(ctx context.Context) error {
 				b := backoff[k]
 				kerr := rep.retryErr(k, err)
 				var wait time.Duration
-				if rep.batched && errors.Is(kerr, transport.ErrHubQuota) {
+				if rep.batched && errors.Is(kerr, transport.ErrHubQuota) && k != KindHeartbeat && !slices.Contains(UrgentKinds, k) {
 					wait = retryWaitUpTo(kerr, &b, RetryQuotaMax)
 				} else {
 					wait = retryWait(kerr, &b)
@@ -1086,7 +1086,7 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 		if i > 0 || len(run.ready) > 0 {
 			run.joinNow(i, linked, beforeCount)
 		}
-		if len(run.group) > 0 && (i == len(run.todo) || slices.Contains(p.alone, run.todo[i]) && !run.solo[run.todo[i]]) {
+		if len(run.group) > 0 && (i == len(run.todo) || run.last(run.todo[i])) {
 			next, stop := run.saveGroup(ctx, i)
 			if stop {
 				return run.end()

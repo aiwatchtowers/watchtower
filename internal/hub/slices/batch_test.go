@@ -40,7 +40,7 @@ func (t *batchTransport) Save(ctx context.Context, items []transport.SaveItem) (
 	}
 	for _, it := range items {
 		for k, e := range t.refuseKind {
-			if it.Record.WireName() == t.r.wireName(string(k)+"-1") {
+			if name, _ := recordName(k, recID(k)); it.Record.WireName() == t.r.wireName(name) {
 				err = e
 			}
 		}
@@ -830,7 +830,7 @@ func TestBatchUnavailableKindDoesNotStarveTheOthers(t *testing.T) {
 						}
 						b.tr.refuseKind = map[Kind]error{bad: transport.ErrUnavailable}
 						if nudged {
-							ru.p.PublishNow(bad)
+							ru.publishNow(bad) // settled: the paused wake arms a timer too
 						}
 					})
 					for range 10 {
@@ -923,5 +923,67 @@ func TestBatchDeletesAfterARotationAreNotThrough(t *testing.T) {
 	rep := b.cycle(p, "target", "digest")
 	if !rep.Aborted || !slices.Contains(rep.Unfinished, "target") || p.fill.through["target"] {
 		t.Fatalf("cycle = %+v, through %v", rep, p.fill.through)
+	}
+}
+
+// Nudging a kind that keeps failing again within each of its backoffs does
+// not put it back ahead of the heartbeat and the healthy kinds.
+func TestBatchFailingKindNudgedAgainHoldsNobodyBack(t *testing.T) {
+	b := newBatchRig(t, transport.KindRelay, append([]Kind{"owner_ask", KindHeartbeat}, batched...)...)
+	ru := b.start(nil)
+	b.resumeAll(ru, func() {
+		b.tr.refuseKind = map[Kind]error{"workbench": transport.ErrUnavailable}
+		ru.publishNow("workbench")
+	})
+	for range 20 {
+		ru.publishNow("workbench")
+		ru.step(500 * time.Millisecond)
+	}
+	for k := range b.src {
+		if got := b.current(k); got != (k != "workbench") {
+			t.Errorf("%s saved = %v", k, got)
+		}
+	}
+}
+
+// Nor does a nudge that comes in while a batch is collected: the kind keeps
+// its mark for the next cycle.
+func TestBatchFailingKindDoesNotJoinAheadOfTheBatch(t *testing.T) {
+	b := newBatchRig(t, transport.KindRelay, batched...)
+	p := b.filled()
+	b.tr.refuseKind = map[Kind]error{"target": transport.ErrUnavailable}
+	_, _ = p.Cycle(context.Background(), []Kind{"target"})
+	b.tr.reset()
+	b.src["digest"].during = func() { p.PublishNow("target") }
+	rep := b.cycle(p, "digest", "workbench")
+	b.wantSaved("digest+workbench")
+	if len(rep.Joined) != 0 || !p.nowDirty["target"] {
+		t.Fatalf("cycle = %+v, marked %v", rep, p.nowDirty)
+	}
+}
+
+// Only the ordinary kinds wait up to RetryQuotaMax for a full zone: an ask
+// and the heartbeat go within RetryMax once there is room.
+func TestBatchQuotaKeepsUrgentKindsAndTheHeartbeatQuick(t *testing.T) {
+	kinds := []Kind{"owner_ask", KindHeartbeat, "target"}
+	b := newBatchRig(t, transport.KindRelay, kinds...)
+	ru := b.start(nil)
+	b.resumeAll(ru, func() {
+		b.tr.refuseKind = map[Kind]error{}
+		for _, k := range kinds {
+			b.tr.refuseKind[k] = transport.ErrHubQuota
+		}
+	})
+	for range 130 {
+		ru.step(time.Second)
+	}
+	b.tr.refuseKind = nil
+	for range int(RetryMax / time.Second) {
+		ru.step(time.Second)
+	}
+	for _, k := range kinds[:2] {
+		if !b.current(k) {
+			t.Errorf("%s not saved within %v of the room", k, RetryMax)
+		}
 	}
 }

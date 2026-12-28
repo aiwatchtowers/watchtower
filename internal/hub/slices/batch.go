@@ -20,8 +20,8 @@ import (
 // on CloudKit: the urgent kinds, PublishNow's and the heartbeat (ahead of the
 // batch, so that no other kind's refusal holds the heartbeat back), a kind
 // with an asset file to upload or with more than a batch holds, a kind that
-// only deletes, a kind of Publisher.alone (after the batch), and a newly linked phone's first cycle (its order and
-// count are what the phone shows).
+// only deletes, a kind of Publisher.alone (after the batch), and a newly
+// linked phone's first cycle (its order and count are what the phone shows).
 const (
 	// batchBytes caps a batch so that it fits one request of the relay
 	// transport (its budget is 960 KiB): a Save split over several requests
@@ -135,16 +135,16 @@ func (p *Publisher) sealedUnderLatest(prs ...*prepared) error {
 
 // batchOrder is the order of a cycle that batches: the urgent kinds, those of
 // solo, the heartbeat, then the rest, each in publishOrder, and last those of
-// alone in its order.
+// alone (nudged or not) in its order.
 func batchOrder(solo map[Kind]bool, alone []Kind) []Kind {
 	rank := func(k Kind) int {
 		switch {
 		case slices.Contains(UrgentKinds, k):
 			return 0
-		case solo[k]:
-			return 1
 		case slices.Contains(alone, k):
 			return 4 + slices.Index(alone, k)
+		case solo[k]:
+			return 1
 		case k == KindHeartbeat:
 			return 2
 		default:
@@ -188,7 +188,7 @@ func (c *cycleRun) waiting(i int) []Kind { return append(kindsOf(c.group), c.tod
 
 // batchable: pr has records to save and may share a Save. It measures pr.
 func (c *cycleRun) batchable(pr *prepared) bool {
-	if len(pr.saves) == 0 || c.solo[pr.kind] || slices.Contains(c.p.alone, pr.kind) || pr.kind == KindHeartbeat || slices.Contains(UrgentKinds, pr.kind) {
+	if len(pr.saves) == 0 || c.solo[pr.kind] || c.last(pr.kind) || pr.kind == KindHeartbeat || slices.Contains(UrgentKinds, pr.kind) {
 		return false
 	}
 	if pr.bytes == 0 {
@@ -202,18 +202,24 @@ func (c *cycleRun) batchable(pr *prepared) bool {
 	return pr.bytes <= batchBytes
 }
 
+// last: k goes after the batch, on its own (Publisher.alone).
+func (c *cycleRun) last(k Kind) bool {
+	return c.rep.batched && slices.Contains(c.p.alone, k) && !slices.Contains(UrgentKinds, k)
+}
+
 // joinNow puts the kinds of a PublishNow that came in while todo[:i] were
 // handled next, ahead of the kinds still waiting and of the batch (an applied
 // action's answer is not held to the end of a full diff); a kind already read
-// this cycle waits for Run. Before the count only firstOfFill kinds join;
-// another keeps its mark and joins right after it.
+// this cycle waits for Run, and so does one that goes last while a batch is
+// unsaved. Before the count only firstOfFill kinds join; another keeps its
+// mark and joins right after it.
 func (c *cycleRun) joinNow(i int, linked, beforeCount bool) {
 	done := slices.Clone(c.todo[:i])
 	for k := range c.ready {
 		done = append(done, k)
 	}
 	extra := c.p.takeNowDuring(done, func(k Kind) bool {
-		return joinable(linked, k) && (!beforeCount || slices.Contains(firstOfFill, k))
+		return joinable(linked, k) && !(len(c.group) > 0 && c.last(k)) && (!beforeCount || slices.Contains(firstOfFill, k))
 	})
 	if len(extra) == 0 {
 		return
