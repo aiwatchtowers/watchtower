@@ -691,13 +691,22 @@ func TestResumePublishesOneFullDiff(t *testing.T) {
 		r.waitState(StateRunning, "")
 		// The resume saves the phone's keybox and the heartbeat before the
 		// other kinds, so only a record that is neither shows that the diff
-		// published the source's item.
-		eventually(t, "the full diff", func() bool {
+		// published the source's item. The wait ends before the periodic
+		// full diff is due, so that one cannot stand in for the resume's.
+		resumed := time.Now()
+		published := func() bool {
 			got := liveRecords(t, r.fake, r.dataZone())
 			return slices.Contains(got, "heartbeat") && slices.ContainsFunc(got, func(name string) bool {
 				return name != "heartbeat" && !strings.HasPrefix(name, "keybox-")
 			})
-		})
+		}
+		for !published() {
+			if time.Since(resumed) >= hubslices.FullDiffEvery/2 {
+				t.Fatalf("the resume published no source record: records %v, source read %d times",
+					liveRecords(t, r.fake, r.dataZone()), src.reads.Load())
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 		if n := src.reads.Load(); n < 1 {
 			t.Fatalf("source read %d times after the resume", n)
 		}
