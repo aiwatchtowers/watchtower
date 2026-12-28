@@ -851,7 +851,7 @@ func TestStep_SignaturePolicyIsARefusal(t *testing.T) {
 
 // Failures that say nothing about the owner's work are tried again.
 func TestStep_FailureIsAnError(t *testing.T) {
-	for _, call := range []string{"rev-parse", "ls-files", "update-index", "merge-base", "symbolic-ref", "merge --ff-only"} {
+	for _, call := range []string{"rev-parse", "ls-files", "update-index", noReplace + " merge-base", "symbolic-ref", "merge --ff-only"} {
 		t.Run(call, func(t *testing.T) {
 			f := newRecipeRepo(t)
 			main := f.save(t, recipeText)
