@@ -28,9 +28,9 @@ struct CreateTargetSheet: View {
     var onCreated: ((Target, TargetCreationLanding.Action) -> Void)?
 
     @State private var text: String = ""
+    /// This sheet's model, made at its first press: it holds the one reason
+    /// shown under the field and makes at most one target.
     @State private var creation: TargetCreationModel?
-    /// Why Split into several… could not start.
-    @State private var errorMessage: String?
     @State private var showExtractSheet = false
     @State private var extractedResult: TargetExtractResult?
     /// True only while THIS sheet instance is the one that started the
@@ -40,6 +40,8 @@ struct CreateTargetSheet: View {
     @State private var awaitingOwnExtraction = false
 
     private var isCreating: Bool { creation?.isCreating ?? false }
+    /// Saving, or saved and closing: a press now would make a second target.
+    private var isLocked: Bool { isCreating || (creation?.isDone ?? false) }
     private var isBlank: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     var body: some View {
@@ -152,7 +154,7 @@ struct CreateTargetSheet: View {
         }
         // Never disabled for an empty field: a phrase still being dictated
         // is not in the binding yet, and a blank text creates nothing anyway.
-        .disabled(isCreating)
+        .disabled(isLocked)
     }
 
     private func keyLabel(_ title: String, key: String) -> some View {
@@ -201,7 +203,7 @@ struct CreateTargetSheet: View {
 
     @ViewBuilder
     private var errorRow: some View {
-        if let message = creation?.errorText ?? errorMessage {
+        if let message = creation?.errorText {
             Text(message)
                 .font(.caption)
                 .foregroundStyle(.red)
@@ -235,11 +237,7 @@ struct CreateTargetSheet: View {
     /// keeps the sheet open with the text and the reason.
     private func submit(_ action: TargetCreationLanding.Action) {
         ComposedText.commit()
-        let model = creation ?? TargetCreationModel(
-            database: { [appState] in appState.databaseManager }, briefCenter: appState.targetBriefCenter
-        )
-        creation = model
-        errorMessage = nil
+        let model = model()
         let (written, prefill) = (text, prefill)
         Task {
             let target: Target?
@@ -256,15 +254,25 @@ struct CreateTargetSheet: View {
         }
     }
 
+    private func model() -> TargetCreationModel {
+        if let creation { return creation }
+        let made = TargetCreationModel(
+            database: { [appState] in appState.databaseManager }, briefCenter: appState.targetBriefCenter
+        )
+        creation = made
+        return made
+    }
+
     /// "Split into several…": the extraction, unchanged but for its name.
     private func runExtract() async {
         ComposedText.commit()
         guard !isBlank else { return }
+        let model = model()
+        model.splitStarts()
         guard let runner = ProcessCLIRunner.makeDefault() else {
-            errorMessage = "watchtower CLI not found in PATH"
+            model.splitCouldNotStart("watchtower CLI not found in PATH")
             return
         }
-        errorMessage = nil
         awaitingOwnExtraction = true
         appState.targetExtractCenter.start(text: text, runner: runner)
     }

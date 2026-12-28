@@ -164,6 +164,11 @@ struct TargetDetailView: View {
         .onDisappear {
             watchesVM?.stop()
         }
+        .onChange(of: target.intent) {
+            // Saved by anyone (the assistant's own edit too): the words a
+            // failed Brainstorm save kept, and its reason, are stale.
+            appState.targetPageBrainstorm.intentSaved(target.id)
+        }
         .onChange(of: target.nextStep) {
             // Pick up suggestions written by the daemon's next-step phase.
             if !isGeneratingNextStep { nextStep = target.decodedNextStep }
@@ -241,6 +246,7 @@ struct TargetDetailView: View {
                     appState.targetAssistantCenter.drop(targetID: deleting.id)
                     // … and forget any brief still waiting for it.
                     appState.targetBriefCenter.drop(targetID: deleting.id)
+                    appState.targetPageBrainstorm.forget(targetID: deleting.id)
                     // The host closes the detail only while it still shows
                     // this target (TargetsListView's onClose).
                     assistant = nil
@@ -286,6 +292,11 @@ struct TargetDetailView: View {
         hasDueDate = !t.dueDate.isEmpty
         if let date = Target.parseDueDate(t.dueDate) {
             dueDate = date
+        }
+        // Words a failed Brainstorm save left unsaved come back, so the next
+        // press does not send the stored Intent in their place.
+        if let unsaved = appState.targetPageBrainstorm.unsavedIntent(for: t.id) {
+            editingIntent = unsaved
         }
     }
 
@@ -1254,17 +1265,21 @@ struct TargetDetailView: View {
     /// Intent to a brainstorm chat and shows Assistant. An Intent that cannot
     /// be saved sends nothing: the page stays on Details with the reason.
     private func startBrainstorm() {
-        ComposedText.commit()
-        let (pressed, typed, viewModel) = (target, editingIntent, viewModel)
-        let (page, center) = (appState.targetPageBrainstorm, appState.targetBriefCenter)
-        Task {
-            let started = await page.start(target: pressed, typedIntent: typed, center: center) { intent in
-                await viewModel.updateIntent(pressed, to: intent)
-                    ? nil : (viewModel.errorMessage ?? "The Intent could not be saved.")
+        // The Intent is SwiftUI's own `TextEditor`: a phrase still being
+        // composed or dictated reaches its binding only on the next turn,
+        // so the text is read inside the closure.
+        ComposedText.commit {
+            let (pressed, typed, viewModel) = (target, editingIntent, viewModel)
+            let (page, center) = (appState.targetPageBrainstorm, appState.targetBriefCenter)
+            Task {
+                let started = await page.start(target: pressed, typedIntent: typed, center: center) { intent in
+                    await viewModel.updateIntent(pressed, to: intent)
+                        ? nil : (viewModel.errorMessage ?? "The Intent could not be saved.")
+                }
+                // A page that shows another target by now is another view (the
+                // host keys it by id): this write then changes nothing on screen.
+                if started { selectedTab = .assistant }
             }
-            // A page that shows another target by now is another view (the
-            // host keys it by id): this write then changes nothing on screen.
-            if started { selectedTab = .assistant }
         }
     }
 
@@ -1825,7 +1840,11 @@ struct TargetDetailView: View {
     private func commitIntent() {
         let trimmed = editingIntent.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed != target.intent else { return }
-        Task { await viewModel.updateIntent(target, to: trimmed) }
+        let (saved, page) = (target, appState.targetPageBrainstorm)
+        Task {
+            // Saved after all: what a failed Brainstorm save kept is stale.
+            if await viewModel.updateIntent(saved, to: trimmed) { page.intentSaved(saved.id) }
+        }
     }
 
     private func commitDueDate() {

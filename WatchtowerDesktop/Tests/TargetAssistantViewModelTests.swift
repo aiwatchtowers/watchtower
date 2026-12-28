@@ -755,6 +755,36 @@ final class TargetAssistantViewModelTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(assistant.errorMessage).hasPrefix("Failed to load chats"))
     }
 
+    /// A read that failed once is not final: the next press reads the chats
+    /// again, and once they can be read the target gets its one chat.
+    func testBrainstormReadsTheChatsAgainAfterAFailedRead() async throws {
+        let (manager, path) = try makeManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let target = try makeTarget(manager)
+        func rename(_ from: String, to name: String) async throws {
+            try await manager.dbPool.writeWithoutTransaction { db in
+                try db.execute(sql: "PRAGMA legacy_alter_table = ON; ALTER TABLE \(from) RENAME TO \(name);"
+                    + " PRAGMA legacy_alter_table = OFF")
+            }
+        }
+        try await rename("chat_conversations", to: "chat_conversations_away")
+        let assistant = await makeContainer(manager, target: target)
+        XCTAssertTrue(try XCTUnwrap(assistant.errorMessage).hasPrefix("Failed to load chats"))
+
+        let unread = await assistant.brainstormChat()
+        XCTAssertNil(unread, "still unreadable: no tab beside chats nobody can see")
+        XCTAssertTrue(try XCTUnwrap(assistant.errorMessage).hasPrefix("Failed to load chats"))
+
+        try await rename("chat_conversations_away", to: "chat_conversations")
+        let chat = await assistant.brainstormChat()
+
+        XCTAssertNotNil(chat)
+        XCTAssertTrue(assistant.activeChat === chat)
+        XCTAssertNil(assistant.errorMessage)
+        XCTAssertEqual(try storedTitles(manager, target: target), ["Brainstorm"], "one chat, no duplicate tab")
+        XCTAssertEqual(assistant.conversations.map(\.title), ["Brainstorm"])
+    }
+
     /// C13: "Brainstorm", then "Brainstorm 2" and so on, past the highest
     /// number the target's tabs carry.
     func testBrainstormTabNames() {

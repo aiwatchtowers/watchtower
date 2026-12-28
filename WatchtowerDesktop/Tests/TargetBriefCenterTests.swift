@@ -769,16 +769,99 @@ final class TargetBriefCenterTests: XCTestCase {
     }
 
     /// A copy of a brief that went back into a chat's box is taken out when a
-    /// later brief of that target is sent, wherever the owner left it among
-    /// their own words; a copy they changed is theirs and stays.
+    /// later brief of that target is sent — only where it stands as a whole
+    /// block, the last one first (it was put at the end). The owner's own
+    /// words are never cut, even when they hold the brief's words.
     func testReturnedCopyIsTakenOutOfTheBox() {
         typealias Center = TargetBriefCenter
         XCTAssertEqual(Center.withoutCopy(of: "brief", in: "brief"), "")
         XCTAssertEqual(Center.withoutCopy(of: "brief", in: "draft\n\nbrief"), "draft")
         XCTAssertEqual(Center.withoutCopy(of: "brief", in: "brief\n\nand more"), "and more")
         XCTAssertEqual(Center.withoutCopy(of: "brief", in: "before\n\nbrief\n\nafter"), "before\n\nafter")
+        XCTAssertEqual(Center.withoutCopy(of: "brief", in: "  brief \n"), "", "white space around the block goes with it")
+        XCTAssertEqual(Center.withoutCopy(of: "line one\nline two", in: "draft\n\nline one\nline two"), "draft")
+
+        // Not a block of its own: the owner's sentence stays whole.
+        XCTAssertEqual(Center.withoutCopy(of: "Call Bob", in: "Call Bob tomorrow about the invoice"),
+                       "Call Bob tomorrow about the invoice")
+        XCTAssertEqual(Center.withoutCopy(of: "Call Bob", in: "Do not Call Bob"), "Do not Call Bob")
         XCTAssertEqual(Center.withoutCopy(of: "brief text", in: "brief, edited"), "brief, edited")
+
+        // The copy was put at the end: that one goes, not the owner's earlier line.
+        XCTAssertEqual(Center.withoutCopy(of: "Call Bob", in: "Call Bob\n\nmy note\n\nCall Bob"), "Call Bob\n\nmy note")
+        XCTAssertEqual(Center.withoutCopy(of: "Call Bob", in: "Call Bob tomorrow\n\nCall Bob"), "Call Bob tomorrow")
+
         XCTAssertEqual(Center.withoutCopy(of: "  ", in: "draft"), "draft")
+    }
+
+    /// A copy the owner sent from the box, or changed, is theirs: its record
+    /// goes at once, and a later draft that happens to hold the same words is
+    /// not cut by the target's next brief.
+    func testACopyTheOwnerSentOrChangedCutsNoLaterDraft() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        for sends in [true, false] {
+            let target = try makeTarget(manager, text: sends ? "sent" : "changed")
+            let mock = MockClaudeService(events: [.sessionID("s1"), .text("ok"), .done])
+            let chatVM = try XCTUnwrap(makeChatVM(manager, target: target, service: mock))
+            let center = makeCenter { _ in chatVM }
+            try await manager.dbPool.write { db in
+                try db.execute(sql: """
+                    CREATE TRIGGER fail_owner_row BEFORE INSERT ON chat_messages
+                    BEGIN SELECT RAISE(ABORT, 'disk full'); END
+                    """)
+            }
+            center.startBrief(target: target, text: "Call Bob")
+            await center.task?.value
+            try await manager.dbPool.write { db in try db.execute(sql: "DROP TRIGGER fail_owner_row") }
+            XCTAssertEqual(chatVM.inputText, "Call Bob")
+
+            if sends {
+                chatVM.send()
+                await chatVM.engine.started()
+                await waitUntil("the owner's own reply") { !chatVM.isStreaming }
+                XCTAssertEqual(mock.prompts.count, 1, "the owner sent the copy themselves")
+            } else {
+                chatVM.inputText = "Call Bobby"
+            }
+            // The center sees the box change on the main actor's next turn.
+            await Task.yield()
+
+            // A new draft with the same words as a block of its own.
+            chatVM.inputText = "Things for Friday\n\nCall Bob"
+            center.startBrief(target: target, text: "Second brief")
+            await center.task?.value
+
+            XCTAssertEqual(chatVM.inputText, "Things for Friday\n\nCall Bob", "the owner's draft is whole")
+            XCTAssertEqual(center.phase(for: target.id), .idle)
+        }
+    }
+
+    /// One copy per target: a brief that goes back into the box takes the
+    /// earlier one's place there instead of standing beside it.
+    func testASecondReturnedBriefReplacesTheFirstCopy() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let target = try makeTarget(manager)
+        let mock = MockClaudeService(events: [.sessionID("s1"), .text("ok"), .done])
+        let chatVM = try XCTUnwrap(makeChatVM(manager, target: target, service: mock))
+        let center = makeCenter { _ in chatVM }
+        try await manager.dbPool.write { db in
+            try db.execute(sql: """
+                CREATE TRIGGER fail_owner_row BEFORE INSERT ON chat_messages
+                BEGIN SELECT RAISE(ABORT, 'disk full'); END
+                """)
+        }
+        chatVM.inputText = "half-typed draft"
+
+        center.startBrief(target: target, text: "first brief")
+        await center.task?.value
+        XCTAssertEqual(chatVM.inputText, "half-typed draft\n\nfirst brief")
+        center.startBrief(target: target, text: "second brief")
+        await center.task?.value
+
+        XCTAssertEqual(chatVM.inputText, "half-typed draft\n\nsecond brief")
+        XCTAssertTrue(mock.prompts.isEmpty)
     }
 }
 

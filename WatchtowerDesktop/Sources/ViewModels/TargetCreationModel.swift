@@ -8,15 +8,19 @@ import WatchtowerCore
 /// only then hands the text to the target's chat through `TargetBriefCenter`
 /// (TGT-BRIEF-02: the row never waits for the assistant).
 ///
-/// The sheet owns this model and cannot be closed while a create is being
-/// saved; what outlives the sheet — the brainstorm's chat run — lives in the
-/// app-wide centre.
+/// One model per sheet: it makes one target. The sheet cannot be closed while
+/// a create is being saved; what outlives the sheet — the brainstorm's chat
+/// run — lives in the app-wide centre.
 @MainActor
 @Observable
 final class TargetCreationModel {
     /// A create is being saved: a second press is ignored meanwhile.
     private(set) var isCreating = false
-    /// Why the last create failed; nil once the next one starts.
+    /// The target was created: this sheet makes no second one, however soon
+    /// the next press comes (the sheet is still on screen while it closes).
+    private(set) var isDone = false
+    /// The one reason under the field: why the last create failed, or why
+    /// Split into several… could not start. Nil once the next try starts.
     private(set) var errorText: String?
 
     @ObservationIgnored private let database: @MainActor () -> DatabaseManager?
@@ -35,23 +39,12 @@ final class TargetCreationModel {
         self.now = now
     }
 
-    /// Saves `text` as a target. Nil when the text is blank or another create
-    /// is being saved (both without a reason), and when the write failed
-    /// (`errorText` says why; the caller still holds the text).
+    /// Saves `text` as a target. Nil when the text is blank, another create
+    /// is being saved or this sheet has made its target (all without a
+    /// reason), and when the write failed (`errorText` says why; the caller
+    /// still holds the text, and may try again).
     func create(_ text: String, prefill: TargetPrefill?) async -> Target? {
-        await insert(text, prefill: prefill)?.target
-    }
-
-    /// Creates the target as `create` does, then starts its brainstorm with
-    /// the text as written. The chat is chosen when the queued job starts.
-    func brainstorm(_ text: String, prefill: TargetPrefill?) async -> Target? {
-        guard let (target, written) = await insert(text, prefill: prefill) else { return nil }
-        briefCenter.startBrief(target: target, text: written)
-        return target
-    }
-
-    private func insert(_ text: String, prefill: TargetPrefill?) async -> (target: Target, text: String)? {
-        guard !isCreating else { return nil }
+        guard !isCreating, !isDone else { return nil }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         errorText = nil
@@ -97,11 +90,30 @@ final class TargetCreationModel {
                 guard let created = try TargetQueries.fetchByID(db, id: id) else { throw TargetNotFoundError(id: id) }
                 return created
             }
-            return (target, trimmed)
+            isDone = true
+            return target
         } catch {
             errorText = error.localizedDescription
             return nil
         }
+    }
+
+    /// Creates the target as `create` does, then starts its brainstorm with
+    /// the text as written. The chat is chosen when the queued job starts.
+    func brainstorm(_ text: String, prefill: TargetPrefill?) async -> Target? {
+        guard let target = await create(text, prefill: prefill) else { return nil }
+        briefCenter.startBrief(target: target, text: text.trimmingCharacters(in: .whitespacesAndNewlines))
+        return target
+    }
+
+    /// Split into several… starts: an older reason is not left standing
+    /// under "Splitting…".
+    func splitStarts() {
+        errorText = nil
+    }
+
+    func splitCouldNotStart(_ reason: String) {
+        errorText = reason
     }
 
     private static func day(_ date: Date) -> String {
@@ -168,7 +180,9 @@ enum TargetCreationLanding {
 
 /// The row the Targets list scrolls to when a target is opened from outside
 /// the list (after Create, from a digest's Open). A row a filter or a search
-/// hides is not scrolled to; the target still opens, and the filter stays.
+/// hides is not scrolled to; the target still opens, and the filter stays. A
+/// target that is gone or cannot be read does not open: the list's banner
+/// says why.
 struct TargetListScroll: Equatable {
     /// The row to bring into view; nil when the list does not show it.
     private(set) var rowID: Int?
@@ -177,12 +191,20 @@ struct TargetListScroll: Equatable {
 
     /// Reads the list again (a target created a moment ago is not in it yet),
     /// then asks for `targetID`'s row if the list shows it.
+    /// - Returns: whether the target can be opened. False leaves
+    ///   `viewModel.errorMessage` saying why.
     @MainActor
-    mutating func open(_ targetID: Int, in viewModel: TargetsViewModel) {
+    @discardableResult
+    mutating func open(_ targetID: Int, in viewModel: TargetsViewModel) -> Bool {
         viewModel.load()
+        request += 1
+        guard viewModel.targetToOpen(targetID) != nil else {
+            rowID = nil
+            return false
+        }
         let shown = (viewModel.todayTargets + viewModel.allTargets).contains { $0.id == targetID }
         rowID = shown ? targetID : nil
-        request += 1
+        return true
     }
 }
 
@@ -200,71 +222,5 @@ struct TargetCreatedLine: Equatable {
     /// The target the line of `sourceID` opens; nil for any other digest.
     func targetID(in sourceID: Int) -> Int? {
         self.sourceID == sourceID ? createdID : nil
-    }
-}
-
-/// The Brainstorm button on a target's page (D10), app-wide so a press
-/// survives leaving the page: it saves the Intent still being typed, then
-/// starts the brainstorm with the current title and Intent.
-@MainActor
-@Observable
-final class TargetPageBrainstorm {
-    /// Targets whose Intent a press is saving right now.
-    private(set) var saving: Set<Int> = []
-    /// Why a target's last press started nothing.
-    private var errors: [Int: String] = [:]
-
-    /// The button is there while the target is open: not done, not dismissed.
-    static func isOffered(for target: Target) -> Bool {
-        !["done", "dismissed"].contains(target.status)
-    }
-
-    /// Disabled while this target's brainstorm waits to start or its first
-    /// reply is being written, and while a press is saving the Intent.
-    func isDisabled(_ targetID: Int, center: TargetBriefCenter) -> Bool {
-        saving.contains(targetID) || center.isWorking(targetID)
-    }
-
-    func error(for targetID: Int) -> String? {
-        errors[targetID]
-    }
-
-    /// Saves `typedIntent` when it differs from the stored one (`saveIntent`
-    /// answers nil, or why it could not), then starts the brainstorm.
-    /// - Returns: true when it started: the page goes to Assistant. False
-    ///   when the press was ignored or the Intent could not be saved; then
-    ///   nothing is sent and `error(for:)` says why.
-    func start(
-        target: Target,
-        typedIntent: String,
-        center: TargetBriefCenter,
-        saveIntent: (String) async -> String?
-    ) async -> Bool {
-        guard !isDisabled(target.id, center: center) else { return false }
-        errors[target.id] = nil
-        let intent = typedIntent.trimmingCharacters(in: .whitespacesAndNewlines)
-        if intent != target.intent {
-            saving.insert(target.id)
-            let failure = await saveIntent(intent)
-            saving.remove(target.id)
-            if let failure {
-                errors[target.id] = failure
-                return false
-            }
-        }
-        center.startBrief(target: target,
-                          text: TargetComposerLogic.brainstormText(title: target.text, intent: intent))
-        return true
-    }
-}
-
-/// The brainstorm's chat could not be handed out: the tab could not be
-/// created, or the target's chats could not be read. Nothing was sent.
-struct TargetBrainstormChatError: LocalizedError {
-    /// The container's own reason, when it gave one.
-    let reason: String?
-
-    var errorDescription: String? {
-        (reason ?? "The brainstorm's chat could not be opened.") + " Press Brainstorm again."
     }
 }

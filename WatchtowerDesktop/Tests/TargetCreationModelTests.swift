@@ -196,6 +196,68 @@ final class TargetCreationModelTests: XCTestCase {
         XCTAssertFalse(model.isCreating)
     }
 
+    /// The sheet is still on screen for a moment after the save: a second
+    /// Enter then, on the same sheet, makes no second target.
+    func testASecondPressAfterTheSaveMakesNoSecondTarget() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+
+        let model = makeModel(manager, center: silentCenter())
+        let first = await model.create(Self.text, prefill: nil)
+        XCTAssertNotNil(first)
+        XCTAssertTrue(model.isDone, "the sheet's buttons stay disabled")
+        let second = await model.create(Self.text, prefill: nil)
+        XCTAssertNil(second)
+        XCTAssertEqual(try targets(manager).count, 1)
+        XCTAssertNil(model.errorText)
+
+        // The same for Brainstorm, by either second button.
+        let mock = MockClaudeService(events: [.sessionID("s1"), .text("ok"), .done])
+        let center = center { try? self.makeChatVM(manager, target: $0, service: mock) }
+        let other = makeModel(manager, center: center)
+        let brainstormed = await other.brainstorm("Call the bank", prefill: nil)
+        let again = await other.brainstorm("Call the bank", prefill: nil)
+        let created = await other.create("Call the bank", prefill: nil)
+        await center.task?.value
+        XCTAssertNotNil(brainstormed)
+        XCTAssertNil(again)
+        XCTAssertNil(created)
+        XCTAssertEqual(try targets(manager).count, 2)
+        XCTAssertEqual(mock.prompts, ["Call the bank"], "one brainstorm")
+
+        // A failed create is not done: the same sheet can try again.
+        let retried = makeModel(manager, center: silentCenter())
+        try failTargetInserts(manager)
+        let failed = await retried.create("Pay the invoice", prefill: nil)
+        XCTAssertNil(failed)
+        XCTAssertFalse(retried.isDone)
+        try drop(trigger: "fail_target_insert", manager)
+        let saved = await retried.create("Pay the invoice", prefill: nil)
+        XCTAssertEqual(saved?.text, "Pay the invoice")
+        XCTAssertTrue(retried.isDone)
+    }
+
+    /// One reason at a time under the field: starting Split into several…
+    /// clears an old Create failure, and its own failure is shown instead.
+    func testSplitStartClearsAnOldCreateError() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let model = makeModel(manager, center: silentCenter())
+        try failTargetInserts(manager)
+        _ = await model.create(Self.text, prefill: nil)
+        XCTAssertTrue(try XCTUnwrap(model.errorText).contains("disk full"))
+
+        model.splitStarts()
+        XCTAssertNil(model.errorText, "nothing stale under Splitting…")
+
+        model.splitCouldNotStart("watchtower CLI not found in PATH")
+        XCTAssertEqual(model.errorText, "watchtower CLI not found in PATH")
+
+        try drop(trigger: "fail_target_insert", manager)
+        _ = await model.create(Self.text, prefill: nil)
+        XCTAssertNil(model.errorText, "and a create clears a Split failure")
+    }
+
     /// Nothing but white space is no target, by either button.
     func testBlankTextCannotBeCreated() async throws {
         let (manager, path) = try TestDatabase.createDatabaseManager()

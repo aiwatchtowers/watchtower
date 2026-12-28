@@ -98,15 +98,19 @@ final class TargetBriefCenter {
     var makeChatVM: ((Target) async throws -> TargetChatViewModel?)?
 
     /// A brief that went back into a chat's box (`returnBrief`): the copy is
-    /// taken out again when a later brief of that target is sent, so the text
-    /// goes out once and never also waits in a box.
+    /// taken out again when the target's next brief is due, so the text goes
+    /// out once and never also waits in a box. The record lasts only while
+    /// the box holds the copy as a block of its own: once the owner sends or
+    /// changes it, the words are theirs and no later draft is cut for them.
     private struct ReturnedCopy {
-        let targetID: Int
+        let id = UUID()
         weak var chat: TargetChatViewModel?
         let text: String
     }
 
-    @ObservationIgnored private var returnedCopies: [ReturnedCopy] = []
+    /// By target: at most one copy waits per target, since the next brief
+    /// takes the earlier one out before anything else.
+    @ObservationIgnored private var returnedCopies: [Int: ReturnedCopy] = [:]
 
     /// Whether the target row still exists — wired by AppState next to
     /// `makeChatVM`. Asked when a queued brief falls due, so a target deleted
@@ -222,6 +226,7 @@ final class TargetBriefCenter {
         // their own turn in it. `send()` would silently no-op on a streaming
         // VM, and the watcher would then mistake the OWNER's run for the
         // brief's — so a busy chat fails the brief visibly instead.
+        takeOutReturnedCopy(of: next.request.target.id)
         guard !chatVM.isStreaming else {
             let returned = returnBrief(next, to: chatVM)
             failToStart(next.id, message: "The chat was busy when this brief was due"
@@ -229,7 +234,6 @@ final class TargetBriefCenter {
             return
         }
         setVM(chatVM, for: next.id)
-        takeOutReturnedCopies(of: next.request.target.id)
         guard await send(next.request.text, on: chatVM) else {
             let returned = returnBrief(next, to: chatVM)
             failToStart(next.id, message: (chatVM.errorMessage ?? "The brief could not be sent")
@@ -287,28 +291,65 @@ final class TargetBriefCenter {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         let draft = chatVM.inputText.trimmingCharacters(in: .whitespacesAndNewlines)
         chatVM.inputText = draft.isEmpty ? text : "\(chatVM.inputText)\n\n\(text)"
-        returnedCopies.append(ReturnedCopy(targetID: job.request.target.id, chat: chatVM, text: text))
+        let copy = ReturnedCopy(chat: chatVM, text: text)
+        returnedCopies[job.request.target.id] = copy
+        watchReturnedCopy(copy.id, of: job.request.target.id)
         return true
     }
 
-    /// Before a brief of `targetID` is sent: every copy an earlier one left in
-    /// a box of that target's chats goes, the owner's own words there stay.
-    private func takeOutReturnedCopies(of targetID: Int) {
-        for copy in returnedCopies where copy.targetID == targetID {
-            guard let chat = copy.chat else { continue }
-            chat.inputText = Self.withoutCopy(of: copy.text, in: chat.inputText)
+    /// Follows the box that holds a returned copy: the record goes as soon
+    /// as the copy no longer stands there as a block of its own.
+    private func watchReturnedCopy(_ id: UUID, of targetID: Int) {
+        guard let copy = returnedCopies[targetID], copy.id == id, let chat = copy.chat else { return }
+        withObservationTracking {
+            _ = chat.inputText
+        } onChange: { [weak self] in
+            // Called before the change lands: look once it has.
+            Task { @MainActor in self?.recheckReturnedCopy(id, of: targetID) }
         }
-        returnedCopies.removeAll { $0.targetID == targetID || $0.chat == nil }
     }
 
-    /// `field` without the first `copy` in it, the words around it joined by
-    /// a blank line. A copy the owner changed is theirs: the field stays.
+    private func recheckReturnedCopy(_ id: UUID, of targetID: Int) {
+        guard let copy = returnedCopies[targetID], copy.id == id else { return }
+        guard let chat = copy.chat, Self.blockRange(of: copy.text, in: chat.inputText) != nil else {
+            returnedCopies[targetID] = nil
+            return
+        }
+        watchReturnedCopy(id, of: targetID)
+    }
+
+    /// Before a brief of `targetID` goes on: the copy an earlier one left in
+    /// a box of that target's chats goes, the owner's own words there stay.
+    private func takeOutReturnedCopy(of targetID: Int) {
+        guard let copy = returnedCopies.removeValue(forKey: targetID), let chat = copy.chat else { return }
+        chat.inputText = Self.withoutCopy(of: copy.text, in: chat.inputText)
+    }
+
+    /// `field` without `copy` where it stands as a block of its own, the
+    /// words around it joined by a blank line. The owner's own sentence that
+    /// merely holds the same words is never cut, and a copy they changed is
+    /// theirs: the field stays.
     static func withoutCopy(of copy: String, in field: String) -> String {
-        guard !copy.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              let range = field.range(of: copy) else { return field }
+        guard let range = blockRange(of: copy, in: field) else { return field }
         let before = field[..<range.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
         let after = field[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
         return [before, after].filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
+
+    /// Where `copy` stands in `field` as a whole block: nothing but white
+    /// space between it and the line breaks (or the field's ends) around it.
+    /// The last such place, since a returned brief is put at the end.
+    static func blockRange(of copy: String, in field: String) -> Range<String.Index>? {
+        let block = copy.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !block.isEmpty else { return nil }
+        var limit = field.endIndex
+        while let found = field.range(of: block, options: .backwards, range: field.startIndex..<limit) {
+            let lineBefore = field[..<found.lowerBound].reversed().prefix { !$0.isNewline }
+            let lineAfter = field[found.upperBound...].prefix { !$0.isNewline }
+            if lineBefore.allSatisfy(\.isWhitespace), lineAfter.allSatisfy(\.isWhitespace) { return found }
+            limit = field.index(before: found.upperBound)
+        }
+        return nil
     }
 
     /// Poll until `isStreaming` clears, which observes the whole run (stream
@@ -382,7 +423,7 @@ final class TargetBriefCenter {
     /// Forget every waiting or failed brief for a target that is being
     /// deleted. A brief already streaming is left to finish on its own.
     func drop(targetID: Int) {
-        returnedCopies.removeAll { $0.targetID == targetID }
+        returnedCopies[targetID] = nil
         briefs.removeAll { $0.targetID == targetID && $0.id != activeBriefID }
     }
 
@@ -404,5 +445,16 @@ final class TargetBriefCenter {
     private func setVM(_ vm: TargetChatViewModel?, for jobID: BriefJob.ID) {
         guard let index = briefs.firstIndex(where: { $0.id == jobID }) else { return }
         briefs[index].vm = vm
+    }
+}
+
+/// The brainstorm's chat could not be handed out: the tab could not be
+/// created, or the target's chats could not be read. Nothing was sent.
+struct TargetBrainstormChatError: LocalizedError {
+    /// The container's own reason, when it gave one.
+    let reason: String?
+
+    var errorDescription: String? {
+        (reason ?? "The brainstorm's chat could not be opened.") + " Press Brainstorm again."
     }
 }

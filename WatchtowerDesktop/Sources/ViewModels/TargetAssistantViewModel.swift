@@ -130,12 +130,19 @@ final class TargetAssistantViewModel {
     /// it has no messages, otherwise a new tab — a brainstorm never enters a
     /// conversation, and the other chats keep their messages and any reply
     /// being written. Either gets the brainstorm's name (C13) unless the owner
-    /// named the empty chat. Nil when the chats could not be read or the tab
-    /// could not be created; `errorMessage` says why, and nothing changed.
+    /// named the empty chat. Nil when the chats cannot be read (they are read
+    /// again on each call) or the tab could not be created; `errorMessage`
+    /// says why, and nothing changed.
     func brainstormChat() async -> TargetChatViewModel? {
         // A first tab or a "+" under way lands first: its tab may be the empty one.
         while let creating { _ = await creating.value }
-        // Unknown chats: a new tab would stand beside ones nobody can see.
+        if listUnread {
+            // A failed read is not final: read again, and let the first tab
+            // of a target that has none land (`load` starts it).
+            load()
+            while let creating { _ = await creating.value }
+        }
+        // Still unknown chats: a new tab would stand beside ones nobody can see.
         guard !listUnread else { return nil }
         errorMessage = nil
         let title = Self.brainstormTitle(among: conversations.map(\.title))

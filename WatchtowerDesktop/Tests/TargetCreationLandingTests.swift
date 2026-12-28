@@ -142,6 +142,35 @@ final class TargetCreationLandingTests: XCTestCase {
         XCTAssertEqual(viewModel.searchText, "invoice")
     }
 
+    /// Open on a target deleted meanwhile, or one that cannot be read: no
+    /// empty pane without a word — the list's banner says why, and nothing is
+    /// selected or scrolled to.
+    func testOpeningAMissingOrUnreadableTargetSaysWhy() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let viewModel = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
+        let kept = try makeTarget(manager, text: "kept")
+        let gone = try makeTarget(manager, text: "gone")
+        try await manager.dbPool.write { db in try TargetQueries.delete(db, id: gone.id) }
+        var scroll = TargetListScroll()
+
+        XCTAssertTrue(scroll.open(kept.id, in: viewModel))
+        XCTAssertNil(viewModel.errorMessage)
+
+        XCTAssertFalse(scroll.open(gone.id, in: viewModel))
+        XCTAssertNil(scroll.rowID)
+        XCTAssertEqual(viewModel.errorMessage, "This target no longer exists")
+
+        try await manager.dbPool.writeWithoutTransaction { db in
+            try db.execute(sql: "PRAGMA legacy_alter_table = ON; ALTER TABLE targets RENAME TO targets_away;"
+                + " PRAGMA legacy_alter_table = OFF")
+        }
+        XCTAssertFalse(scroll.open(kept.id, in: viewModel))
+        XCTAssertNil(scroll.rowID)
+        let reason = try XCTUnwrap(viewModel.errorMessage)
+        XCTAssertTrue(reason.hasPrefix("Couldn't open the target: "), reason)
+    }
+
     // MARK: - The digest's line
 
     /// "Target created" with Open: shown in the digest the target was made
@@ -282,6 +311,64 @@ final class TargetCreationLandingTests: XCTestCase {
         XCTAssertNil(page.error(for: target.id))
         await center.task?.value
         XCTAssertEqual(mock.prompts, ["Prepare the client demo\n\nNew words."])
+    }
+
+    /// The save fails after the owner left the page: the words they typed are
+    /// kept beside the reason and come back into the editor, so the next
+    /// press does not send the old Intent. A later successful save of that
+    /// target's Intent, or its deletion, drops both.
+    func testUnsavedIntentIsKeptBesideTheReason() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let target = try makeTarget(manager, intent: "Old words.")
+        let other = try makeTarget(manager, text: "Another", intent: "Its own.")
+        let viewModel = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
+        let mock = MockClaudeService(events: [.sessionID("s1"), .text("ok"), .done])
+        let center = makeCenter(manager, service: mock)
+        let page = TargetPageBrainstorm()
+        func failSaves(_ on: Bool) async throws {
+            try await manager.dbPool.write { db in
+                try db.execute(sql: on
+                    ? "CREATE TRIGGER fail_intent BEFORE UPDATE ON targets BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+                    : "DROP TRIGGER fail_intent")
+            }
+        }
+        XCTAssertNil(page.unsavedIntent(for: target.id))
+
+        try await failSaves(true)
+        _ = await page.start(target: target, typedIntent: "New words, typed with care.", center: center,
+                             saveIntent: save(with: viewModel, target))
+
+        XCTAssertEqual(page.unsavedIntent(for: target.id), "New words, typed with care.")
+        XCTAssertNil(page.unsavedIntent(for: other.id))
+        XCTAssertNotNil(page.error(for: target.id))
+
+        // The page appears again and shows the kept words; Brainstorm sends them.
+        try await failSaves(false)
+        let restored = try XCTUnwrap(page.unsavedIntent(for: target.id))
+        let started = await page.start(target: target, typedIntent: restored, center: center,
+                                       saveIntent: save(with: viewModel, target))
+        XCTAssertTrue(started)
+        XCTAssertNil(page.unsavedIntent(for: target.id), "saved: nothing left to restore")
+        XCTAssertNil(page.error(for: target.id))
+        await center.task?.value
+        XCTAssertEqual(mock.prompts, ["Prepare the client demo\n\nNew words, typed with care."])
+
+        // Any other successful save of the Intent (the field losing focus) drops them too.
+        try await failSaves(true)
+        _ = await page.start(target: other, typedIntent: "Typed.", center: center, saveIntent: save(with: viewModel, other))
+        XCTAssertEqual(page.unsavedIntent(for: other.id), "Typed.")
+        page.intentSaved(other.id)
+        XCTAssertNil(page.unsavedIntent(for: other.id))
+        XCTAssertNil(page.error(for: other.id))
+
+        // A deleted target leaves nothing behind.
+        _ = await page.start(target: other, typedIntent: "Typed again.", center: center,
+                             saveIntent: save(with: viewModel, other))
+        XCTAssertNotNil(page.unsavedIntent(for: other.id))
+        page.forget(targetID: other.id)
+        XCTAssertNil(page.unsavedIntent(for: other.id))
+        XCTAssertNil(page.error(for: other.id))
     }
 
     /// A second press while the Intent is being saved starts nothing more.

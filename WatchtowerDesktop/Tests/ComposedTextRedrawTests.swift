@@ -126,6 +126,42 @@ final class ComposedTextRedrawTests: XCTestCase {
         XCTAssertEqual(appState.targetBriefCenter.briefs.isEmpty, action == .create)
     }
 
+    /// Brainstorm beside a target's Intent: that field is SwiftUI's own
+    /// `TextEditor`, whose phrase a button's action would drop. The phrase is
+    /// saved with the Intent and sent with it.
+    func testPageBrainstormTakesThePhraseStillComposedInTheIntent() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let appState = AppState.isolated()
+        appState.databaseManager = manager
+        // A stored next step: a page whose target has none asks the
+        // `watchtower` CLI for one when it appears, and a test runs no CLI.
+        let nextStep = #"{"title":"Ask which report","rationale":"","urgency":"normal","urgency_detail":"","actions":[]}"#
+        let stored = try await manager.dbPool.write { db -> Target? in
+            let id = try TargetQueries.create(db, text: "Prepare the client demo", intent: "Note",
+                                              periodStart: "2026-08-03", periodEnd: "2026-08-03")
+            try db.execute(sql: "UPDATE targets SET next_step = ? WHERE id = ?", arguments: [nextStep, id])
+            return try TargetQueries.fetchByID(db, id: id)
+        }
+        let target = try XCTUnwrap(stored)
+        let viewModel = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
+        let (window, _) = host(Box(), height: 1400) { _ in
+            AnyView(TargetDetailView(target: target, viewModel: viewModel).environment(appState))
+        }
+        defer { window.close() }
+        let view = try composing(" milk", in: window) { $0.string == "Note" }
+
+        try press("Brainstorm", in: window)
+        let center = appState.targetBriefCenter
+        await untilObserved { !center.briefs.isEmpty }
+
+        XCTAssertFalse(view.hasMarkedText())
+        XCTAssertEqual(center.briefs.first?.request?.text, "Prepare the client demo\n\nNote milk")
+        let intent = try await manager.dbPool.read { try TargetQueries.fetchByID($0, id: target.id)?.intent }
+        XCTAssertEqual(intent, "Note milk")
+        XCTAssertNil(appState.targetPageBrainstorm.error(for: target.id))
+    }
+
     /// The phrase replaces the answer with a blank: the card was complete only
     /// until the phrase was in it.
     func testAPhraseThatEmptiesAnAnswerIsNotSent() throws {
@@ -205,10 +241,10 @@ final class ComposedTextRedrawTests: XCTestCase {
     }
 
     /// The editor in a window that is never put on screen, and a redraw that brings no new text of its own.
-    private func host(_ box: Box, _ editor: @escaping Editor) -> (NSWindow, () -> Void) {
+    private func host(_ box: Box, height: CGFloat = 400, _ editor: @escaping Editor) -> (NSWindow, () -> Void) {
         let root = { editor(Binding(get: { box.text }, set: { box.text = $0 })) }
         let host = NSHostingView(rootView: root())
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 400), styleMask: [.titled],
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: height), styleMask: [.titled],
                               backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
         window.contentView = host
@@ -216,9 +252,15 @@ final class ComposedTextRedrawTests: XCTestCase {
         return (window, { host.rootView = root(); self.settle(host) })
     }
 
-    private func composing(_ phrase: String, in window: NSWindow) throws -> NSTextView {
+    /// `field` picks the text view on a page that has several.
+    private func composing(
+        _ phrase: String,
+        in window: NSWindow,
+        field: @escaping (NSTextView) -> Bool = { _ in true }
+    ) throws -> NSTextView {
         func find(_ view: NSView) -> NSTextView? {
-            (view as? NSTextView) ?? view.subviews.lazy.compactMap(find).first
+            if let text = view as? NSTextView, field(text) { return text }
+            return view.subviews.lazy.compactMap(find).first
         }
         let view = try XCTUnwrap(window.contentView.flatMap(find))
         XCTAssertTrue(window.makeFirstResponder(view))

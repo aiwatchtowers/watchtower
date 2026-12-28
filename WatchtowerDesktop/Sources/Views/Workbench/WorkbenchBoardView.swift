@@ -69,6 +69,7 @@ struct WorkbenchBoardView: View {
                             // Its chat stops with it, and a brief still waiting for it never runs.
                             appState.targetAssistantCenter.drop(targetID: target.id)
                             appState.targetBriefCenter.drop(targetID: target.id)
+                            appState.targetPageBrainstorm.forget(targetID: target.id)
                         }
                     }
                     Button("Cancel", role: .cancel) { vm.deleteRequest = nil }

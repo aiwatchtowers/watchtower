@@ -673,6 +673,23 @@ final class TargetsViewModel {
         }
     }
 
+    /// The target a jump from outside the list opens (a digest's Open, the
+    /// Inbox). Nil when it was deleted meanwhile or cannot be read;
+    /// `errorMessage` then says which, so the pane is never empty without a
+    /// word.
+    func targetToOpen(_ id: Int) -> Target? {
+        do {
+            guard let target = try dbManager.dbPool.read({ db in try TargetQueries.fetchByID(db, id: id) }) else {
+                errorMessage = "This target no longer exists"
+                return nil
+            }
+            return target
+        } catch {
+            errorMessage = "Couldn't open the target: \(error.localizedDescription)"
+            return nil
+        }
+    }
+
     func itemByID(_ id: Int) -> Target? {
         do {
             return try dbManager.dbPool.read { db in

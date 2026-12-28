@@ -6,8 +6,6 @@ struct TargetsListView: View {
     @State private var viewModel: TargetsViewModel?
     @State private var selectedItemID: Int?
     @State private var showCreateSheet = false
-    /// The row to bring into view after a target was opened from outside
-    /// the list (Create, a digest's Open).
     @State private var listScroll = TargetListScroll()
     @State private var searchText = ""
     @State private var pendingDeleteTarget: Target?
@@ -120,6 +118,7 @@ struct TargetsListView: View {
                     // Its chat stops with it, and a brief still waiting for it never runs.
                     appState.targetAssistantCenter.drop(targetID: target.id)
                     appState.targetBriefCenter.drop(targetID: target.id)
+                    appState.targetPageBrainstorm.forget(targetID: target.id)
                 }
             }
             Button("Cancel", role: .cancel) {
@@ -147,12 +146,14 @@ struct TargetsListView: View {
         .background(Color.orange.opacity(0.12))
     }
 
-    /// Opens a target named from outside the list and scrolls the list to its
-    /// row. A row a filter or a search hides is not scrolled to: the target
-    /// still opens (the detail reads it by id) and the filter stays.
+    /// Opens a target named from outside the list (`TargetListScroll`). One
+    /// that is gone or unreadable leaves the pane as it was: the banner says why.
     private func open(_ id: Int) {
-        selectedItemID = id
-        if let viewModel { listScroll.open(id, in: viewModel) }
+        guard let viewModel else {
+            selectedItemID = id
+            return
+        }
+        if listScroll.open(id, in: viewModel) { selectedItemID = id }
     }
 
     /// Builds the VM once and (re)starts its observation: onDisappear stops it.
@@ -222,8 +223,7 @@ struct TargetsListView: View {
                             allSection(vm.allTargets, allTargets: combined, vm: vm)
                         }
                     }
-                    // The request may be older than this list (a target
-                    // opened from another tab): it is answered on appear too.
+                    // A request older than this list is answered on appear.
                     .onAppear { scrollToRequestedRow(proxy) }
                     .onChange(of: listScroll) { scrollToRequestedRow(proxy) }
                 }
