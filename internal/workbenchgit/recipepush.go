@@ -393,7 +393,7 @@ func ReadRecipeBase(ctx context.Context, o Options, rel, base string, main MainR
 	if err != nil {
 		return b, err
 	}
-	own, shared := "", ""
+	var own, shared string
 	if _, own, err = recipeAt(ctx, r, base, path); err == nil && merge != "" {
 		_, shared, err = recipeAt(ctx, r, merge, path)
 	}
