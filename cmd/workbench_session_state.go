@@ -54,8 +54,9 @@ var workbenchSessionStateCmd = &cobra.Command{
 		"input on stdin and stores working / waiting / approval, records subagent and teammate\n" +
 		"turns, and lowers the Stop's count of background agents, on the Desktop terminal's row\n" +
 		"named by WATCHTOWER_TERMINAL_SESSION_ID, so the Workbench\n" +
-		"shows it. Without that variable it does nothing. It never prints to stdout and always\n" +
-		"exits 0.",
+		"shows it. Without that variable it does nothing. It always exits 0. Its stdout is\n" +
+		"empty, except for an agent that takes the workbench brief from this hook: there it is\n" +
+		"one JSON object with the brief, or an empty one.",
 	// No root schema/config pre-run: a broken config must not fail the hook
 	// (the `workbench check` precedent); the DB is opened by the command.
 	PersistentPreRunE:  func(*cobra.Command, []string) error { return nil },
@@ -341,6 +342,7 @@ func runCodexSessionStateHook(h harness.Harness, stdin io.Reader, stdout, stderr
 	at := hookNow()
 	reported := true
 	briefer, pluginMark := hookBrieferFor(h), lookForPluginMark(h, &reported)
+	defer briefer.close()
 	look := func(database *db.DB, row db.TerminalSession) {
 		if pluginMark != nil {
 			pluginMark(database, row)

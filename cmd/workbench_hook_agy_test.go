@@ -38,6 +38,7 @@ const (
 	agyRoot  = "00000000-0000-4000-8000-000000000041"
 	agyOther = "00000000-0000-4000-8000-000000000042"
 	agySub   = "00000000-0000-4000-8000-000000000043"
+	agyThird = "00000000-0000-4000-8000-000000000044"
 )
 
 func agyTranscript(conversation string) string {
@@ -291,7 +292,7 @@ func TestAgyRunMovesToTheNewConversation(t *testing.T) {
 		agyPayload(t, "Stop", agyRoot, nil))
 	require.Equal(t, agentStateWaiting, codexRow(t, database, row).AgentState.String)
 
-	agyHooks(t, agyPayload(t, "PreInvocation", agyOther, nil)) // /clear, then a prompt
+	agyHooks(t, agyPayload(t, "PreInvocation", agyOther, nil)) // a move in the picker, then a prompt
 	s := codexRow(t, database, row)
 	assert.Equal(t, agyOther, s.AgentSessionID.String)
 	assert.Equal(t, agyTranscript(agyOther), s.TranscriptPath.String)

@@ -394,10 +394,11 @@ func (db *DB) DeleteMarkedChildlessTerminalSession(ctx context.Context, id int64
 const runStartExpr = `CASE WHEN json_valid(agent_turns) THEN json_extract(agent_turns, '$.since') END`
 
 // runMarkJSON is agent_turns with the run mark since (an SQL expression) and
-// nothing else but the row's brief claim, which the same process keeps.
-// json_patch drops a NULL one.
+// nothing else but the row's brief claim, which the same process keeps; NULL
+// when it has neither. json_patch drops what is NULL.
 func runMarkJSON(since string) string {
-	return `json_patch(json_object('since', ` + since + `), json_object('brief', ` + runBriefExpr + `))`
+	return `NULLIF(json_patch('{}', json_object('since', ` + since + `, 'brief', ` + runBriefExpr + `,
+		'brief_owed', json(CASE WHEN json_valid(agent_turns) THEN json_extract(agent_turns, '$.brief_owed') END))), '{}')`
 }
 
 // TerminalRanSQL is a terminal_sessions row's "its conversation had a run":
@@ -464,7 +465,7 @@ func (db *DB) SetTerminalSessionAITitle(id int64, title string) (bool, error) {
 // its chat question (chat_question, chat_question_at) and the old transcript's
 // path (agent_transcript_path; the switch's SessionStart stores the new one).
 // The working directory (agent_cwd, agent_cwd_at) and the run's mark
-// (agent_turns' since, with the brief's claim) stay: the same process
+// (agent_turns' since) with the brief's claim, each when there, stay: the same process
 // switched conversations, it did not move or start a new run (the agent bus
 // reads the mark as "the row ran", agentbus.ReasonNotStarted). The Desktop's Start fresh drops
 // the mark too: its conversation has not run yet. The plugin's mark
@@ -479,7 +480,7 @@ func switchAgentSessionIDOn(db txExecer, id, workbenchID int64, sessionID string
 		agent_turn_end = NULL, agent_tool_run = 0,
 		agent_background = NULL, agent_background_at = NULL, agent_background_shells = NULL,
 		chat_question = NULL, chat_question_at = NULL,
-		agent_turns = CASE WHEN `+runStartExpr+` IS NOT NULL THEN `+runMarkJSON(runStartExpr)+` END
+		agent_turns = `+runMarkJSON(runStartExpr)+`
 		WHERE id = ? AND project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND agent_session_id IS NOT ?`,
 		sessionID, id, workbenchID, sessionID)
 	if err != nil {

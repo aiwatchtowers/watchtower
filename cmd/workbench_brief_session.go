@@ -420,10 +420,12 @@ func applyLaunchSessionStart(database *db.DB, row db.TerminalSession, ev hookEve
 }
 
 // writeLaunchSessionStart is applyLaunchSessionStart's one transaction: the
-// id, the run's mark and the path. moved is false when the id write lost a
+// id, the run's mark, the path and, for an agent that takes its brief from its
+// hook, the brief a conversation begun here is owed. moved is false when the id write lost a
 // race, and nothing was written then.
 func writeLaunchSessionStart(database *db.DB, row db.TerminalSession, ev hookEvent, plan sessionStartPlan, path string, at time.Time) (moved bool, err error) {
 	cwd := hookCwd("SessionStart", "", ev.Cwd) // read before the write lock is taken
+	owedBy := owedBriefRun(row.Kind, ev)
 	err = database.WithAgentStartTx(func(w db.AgentStartTx) error {
 		ok, err := writeCodexSessionID(w, row, ev, plan)
 		if err != nil || !ok {
@@ -440,6 +442,9 @@ func writeLaunchSessionStart(database *db.DB, row db.TerminalSession, ev hookEve
 			if _, err := w.SetTerminalTranscriptPath(row.ID, wb, ev.SessionID, path); err != nil {
 				return fmt.Errorf("storing the transcript path: %w", err)
 			}
+		}
+		if owedBy != "" {
+			return w.OweRunBrief(row.ID, wb, ev.SessionID, owedBy)
 		}
 		return nil
 	})

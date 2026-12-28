@@ -51,10 +51,11 @@ const (
 // Normalize decodes one agy hook input into the generic event.
 //
 // The conversation id and the transcript come with the root conversation's
-// SessionStart and with every PreInvocation of it: after `agy -r` there is no
-// SessionStart, and /clear or a switch shows as the next prompt's id. The
-// first model call of a turn reads as the prompt, a later one as work that
-// goes on. PostInvocation only closes tool calls. A Stop with a subagent
+// SessionStart and with every PreInvocation of it. /clear and /new are one
+// command: the next prompt opens a new conversation with its own
+// SessionStart. After `agy -r` and after a move in agy's conversation picker
+// there is none, so the move shows as the next prompt's id. The first model
+// call of a turn reads as the prompt, a later one as work that goes on. PostInvocation only closes tool calls. A Stop with a subagent
 // still running is work that goes on: agy starts the next call by itself.
 //
 // A subagent's event keeps no Event, id, path or folder, only its tool calls.
