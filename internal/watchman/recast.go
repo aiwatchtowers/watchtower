@@ -526,7 +526,8 @@ func (t *recast) found(c shellCmd) {
 }
 
 // searchesInside reports a find whose folders are all in sight and inside:
-// -execdir runs its program in them. Without one it is the current folder.
+// -execdir runs its program in them. Without one it searches the current
+// folder, where the command is judged anyway.
 func (t *recast) searchesInside(c shellCmd) bool {
 	inside := func(p string) bool {
 		if strings.ContainsAny(p, "$`~{") {
@@ -537,7 +538,6 @@ func (t *recast) searchesInside(c shellCmd) bool {
 		}
 		return t.r.inside(p, false)
 	}
-	named := false
 	for _, w := range c.w[1:] {
 		if findOption.MatchString(w) {
 			continue
@@ -551,7 +551,6 @@ func (t *recast) searchesInside(c shellCmd) bool {
 		if !inside(w) {
 			return false
 		}
-		named = true
 	}
-	return named || inside(".")
+	return true
 }
