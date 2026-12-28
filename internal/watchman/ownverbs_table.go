@@ -38,6 +38,7 @@ var ownCommands = []ownCommand{
 	{path: "inbox folders create"}, {path: "inbox folders delete"}, {path: "inbox folders move"}, {path: "inbox folders route"}, {path: "inbox folders update"},
 	{path: "service install"}, {path: "service uninstall"},
 	{path: "tracks enable"}, {path: "tracks instruction"}, {path: "tracks start"},
+	{path: "workbench folder automations", flags: []string{"--push"}},
 	{path: "workbench methodology", flags: []string{"--ask-guard", "--finish-check"}},
 	{path: "workbench review approve"}, {path: "workbench review lessons accept"}, {path: "workbench review lessons dismiss"},
 	{path: "workbench review lessons propose"}, {path: "workbench review revert-hunk"}, {path: "workbench review send"},
