@@ -438,7 +438,11 @@ func (d *Deliverer) settle(ctx context.Context, m db.SessionMessage, res handler
 		d.done(m.ID)
 		d.settleRow(ctx, m.ID, db.SessionMessageDelivered, db.SessionMessageTypedNotSubmitted, now)
 		if m.Kind == sessionmsg.KindMessage {
-			d.tellSender(ctx, m, sessionmsg.TypedLine(to))
+			line := sessionmsg.TypedLine(to)
+			if res.ReturnHeld { // the host presses it when the tool call ends; not followed
+				line = sessionmsg.TypedHeldLine(to)
+			}
+			d.tellSender(ctx, m, line)
 		}
 	case handlers.DeliverHeld:
 		reason := res.Reason
