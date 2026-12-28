@@ -85,8 +85,9 @@ changing the 35-minute stale limit on the phone; a new status field.
 - `Cycle` reads the pause before each kind. When paused, or when its own
   context was cancelled by a pause, it ends as a paused cycle does today:
   `Aborted`, the kinds not finished in `Unfinished`, **no error**, no backoff,
-  no `OnError`, no failed-kind outcome (`noteKindOutcome` is not called for the
-  interrupted kind). The caller's own context ending keeps today's behaviour
+  no `OnError`, no failed-kind outcome for the cut itself. What the interrupted kind
+  already did is still accounted: a recorded save gets its latency stamp, and
+  a record refused before the cut marks the kind stuck. The caller's own context ending keeps today's behaviour
   (an error).
 - A read in progress returns at once when it heeds its context (`bounded`
   returns on cancel and abandons the function). A save or delete in progress
