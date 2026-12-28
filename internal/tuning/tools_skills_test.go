@@ -899,6 +899,43 @@ func TestGetAgentInstructions_ContextFiles(t *testing.T) {
 	assert.Empty(t, contextRows(f.rows(t, "get_agent_instructions", `{}`)), "the folder is gone")
 }
 
+// A context file near the read limit does not take the whole answer over
+// READ-01's cap, whatever its text encodes to and however long the other rows
+// are: the row has the text's start and says the whole size.
+func TestGetAgentInstructions_LongContextFile(t *testing.T) {
+	f := proposeFixture(t)
+	dir := f.repoWorkbench(t, map[string]string{"AGENTS.md": "Shared.\n"})
+	gemini := filepath.Join(dir, "GEMINI.md")
+	last := func() (map[string]any, int) {
+		rows := f.rows(t, "get_agent_instructions", `{}`)
+		raw, err := json.Marshal(rows)
+		require.NoError(t, err)
+		return rows[len(rows)-1], len(raw)
+	}
+	for name, c := range map[string]struct{ text, claude string }{
+		"plain":           {strings.Repeat("Use tabs. ", 25000), "Short.\n"},
+		"wide":            {"a" + strings.Repeat("\u044f", 120000), "Short.\n"},
+		"escaped":         {strings.Repeat("<", 200000), "Short.\n"},
+		"others are long": {strings.Repeat("Use tabs. ", 25000), strings.Repeat("Say so. ", 31500)},
+	} {
+		put(t, gemini, c.text)
+		put(t, filepath.Join(dir, "CLAUDE.md"), c.claude)
+		row, size := last()
+		text := row["text"].(string)
+		assert.LessOrEqual(t, size, tools.MaxReadResultBytes, name)
+		assert.Equal(t, true, row["context_only"], name)
+		assert.True(t, strings.HasPrefix(c.text, text), name)
+		assert.Less(t, len(text), len(c.text), name)
+		assert.EqualValues(t, len(c.text), row["text_bytes"], name)
+		assert.NotContains(t, row, "error", name)
+	}
+	put(t, filepath.Join(dir, "CLAUDE.md"), "Short.\n")
+	put(t, gemini, strings.Repeat("x", 32<<10))
+	row, _ := last()
+	assert.Len(t, row["text"], 32<<10)
+	assert.NotContains(t, row, "text_bytes", "a whole text says nothing of a size")
+}
+
 // A harness module's skills (copilot: ~/.copilot/skills and .github/skills)
 // and its instruction file come from its Coach facet, and propose to the
 // module's generic destinations.
