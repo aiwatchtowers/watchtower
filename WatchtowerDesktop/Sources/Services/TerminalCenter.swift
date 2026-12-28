@@ -370,7 +370,7 @@ final class TerminalCenter {
     @ObservationIgnored var nextFreshStarts: [Int64: FreshStartClaim] = [:]
     /// `launch_via_cli` launches waiting for their `launch-args`, by row; a close
     /// meanwhile drops the entry, and the launch then starts nothing.
-    @ObservationIgnored private var pendingLaunches: [Int64: Int] = [:]
+    @ObservationIgnored private(set) var pendingLaunches: [Int64: Int] = [:]
     /// Sessions whose last launch found no binary for their agent
     /// (`launch-args` exit 3): the typed cause behind their `.unavailable`
     /// text. Gone with the next launch attempt or the session.
