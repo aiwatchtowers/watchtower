@@ -178,7 +178,7 @@ func (s *session) handle(ctx context.Context, p db.AutomationPush) error {
 			return err
 		}
 	}
-	return s.fail(p, failMoment, "Somebody else keeps pushing to main at the same time.")
+	return s.fail(p, failMoment, "Main or the folder kept changing during the push.")
 }
 
 // finder is locate or place.
@@ -316,13 +316,13 @@ func (s *session) send(ctx context.Context, p db.AutomationPush, rc recipe) (rac
 	if err != nil {
 		return false, s.fetchFailed(ctx, p, err)
 	}
-	approved, v, err := compare(ctx, rc, p, main)
+	c, err := compare(ctx, rc, p, main)
 	if err != nil {
 		return false, s.failed(ctx, p, err)
 	}
-	switch v {
+	switch c.verdict {
 	case verdictAlreadyThere:
-		return false, s.onMain(ctx, p, rc, approved, main)
+		return false, s.onMain(ctx, p, rc, c.approved, main)
 	case verdictIdle:
 		return false, s.setAside(p, "The text is committed on the folder's branch.")
 	case verdictConflict:
@@ -336,22 +336,29 @@ func (s *session) send(ctx context.Context, p db.AutomationPush, rc recipe) (rac
 	return s.push(ctx, p, rc, main)
 }
 
-// compare is what the row needs against main, with the approved text's blob.
-func compare(ctx context.Context, rc recipe, p db.AutomationPush, main workbenchgit.MainRef) (approved string, v verdict, err error) {
+// comparison is what the row needs against main.
+type comparison struct {
+	verdict  verdict
+	approved string // the approved text's blob
+	head     string // the commit HEAD named
+}
+
+func compare(ctx context.Context, rc recipe, p db.AutomationPush, main workbenchgit.MainRef) (c comparison, err error) {
 	versions, err := workbenchgit.ReadRecipeVersions(ctx, rc.o, rc.rel, main)
 	if err != nil {
-		return "", "", err
+		return c, err
 	}
 	if p.Op == db.PushOpWrite {
-		if approved, err = workbenchgit.RecipeBlobID(ctx, rc.o, []byte(p.RecipeText)); err != nil {
-			return "", "", err
+		if c.approved, err = workbenchgit.RecipeBlobID(ctx, rc.o, []byte(p.RecipeText)); err != nil {
+			return c, err
 		}
 	}
 	behind, err := workbenchgit.IsAncestor(ctx, rc.o, p.PushedCommit, versions.MergeBaseCommit)
 	if err != nil {
-		return "", "", err
+		return c, err
 	}
-	return approved, decide(p, versions, approved, behind), nil
+	c.verdict, c.head = decide(p, versions, c.approved, behind), versions.HeadCommit
+	return c, nil
 }
 
 // push makes the commit and pushes it, unless the row or its folder changed
@@ -421,19 +428,27 @@ const (
 )
 
 // lastCheck repeats, directly before git push, what the push was decided on:
-// the owner's choices, saves and commits do not take the lock. git is read
-// first, as it takes the longest; then what needs no git, the row last. A
-// change made while git push itself runs, its pre-push hook included, is not
-// seen: nothing can be asked between the hook and the sending.
+// the owner's choices, saves and commits do not take the lock. The longest
+// reads go first. A commit made during them shows in HEAD, git's last answer;
+// the choices kept without git and the row are read after it. A change made
+// after its own read here, or while git push and its pre-push hook run, is
+// not seen: nothing can be asked between the hook and the sending.
 func (s *session) lastCheck(ctx context.Context, p db.AutomationPush, rc recipe, main workbenchgit.MainRef) (lastResult, error) {
-	if _, ok, err := s.ready(ctx, p, s.locate); !ok || err != nil {
-		return lastCheckStop, err
-	}
-	_, v, err := compare(ctx, rc, p, main)
+	c, err := compare(ctx, rc, p, main)
 	if err != nil {
 		return lastCheckStop, s.failed(ctx, p, err)
 	}
-	if v != verdictPush {
+	if c.verdict != verdictPush {
+		return lastCheckAgain, nil
+	}
+	if _, ok, err := s.ready(ctx, p, s.locate); !ok || err != nil {
+		return lastCheckStop, err
+	}
+	head, err := workbenchgit.HeadCommit(ctx, rc.o)
+	if err != nil {
+		return lastCheckStop, s.failed(ctx, p, err)
+	}
+	if head != c.head {
 		return lastCheckAgain, nil
 	}
 	if _, ok, err := s.ready(ctx, p, s.place); !ok || err != nil {

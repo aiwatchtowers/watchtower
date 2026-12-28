@@ -1,11 +1,9 @@
 package gitpush
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -319,7 +317,7 @@ func TestPush_RacedThreeTimesWaits(t *testing.T) {
 	writeFile(t, r.refLock(), "", 0o644)
 	r.save("digest", v1)
 	r.run(Request{})
-	r.wantState("digest", db.PushPending)
+	assert.Equal(t, "Main or the folder kept changing during the push.", r.wantState("digest", db.PushPending).Detail)
 	log, err := os.ReadFile(tries)
 	require.NoError(t, err)
 	assert.Equal(t, 3, strings.Count(string(log), "try"))
@@ -1068,22 +1066,19 @@ func (r *rig) gitCalls(see func(args []string) error) {
 					return nil, -1, err
 				}
 			}
-			c := exec.CommandContext(ctx, name, args...)
-			c.Dir, c.Stdin = dir, bytes.NewReader(stdin)
-			out, err := c.Output()
-			return out, c.ProcessState.ExitCode(), err
+			return workbenchgit.DefaultRunner()(ctx, dir, stdin, name, args...)
 		}}
 	}
 }
 
-// The last check reads git first: what the owner does meanwhile is seen.
+// What the owner does while the last check reads git is seen.
 func TestPush_FolderChangesDuringTheLastCheck(t *testing.T) {
 	t.Parallel()
 	for name, change := range map[string]func(*rig){
 		"only on this Mac": (*rig).onlyOnThisMac,
 		"off the bench":    (*rig).leaveBench,
 	} {
-		for _, call := range []string{"--diff-filter=D", "hash-object"} { // the folder's state, the last of the comparison
+		for _, call := range []string{"hash-object", "--diff-filter=D"} { // the comparison, the folder's state
 			t.Run(name+", "+call, func(t *testing.T) {
 				t.Parallel()
 				r := newRig(t)
@@ -1103,6 +1098,62 @@ func TestPush_FolderChangesDuringTheLastCheck(t *testing.T) {
 			})
 		}
 	}
+}
+
+// duringLastComparison runs do once, when the last comparison has read HEAD
+// and turns to the index.
+func (r *rig) duringLastComparison(do func()) {
+	done := false
+	r.gitCalls(func(args []string) error {
+		if !done && slices.Contains(args, "ls-files") && slices.Contains(args, "-s") {
+			done = true
+			do()
+		}
+		return nil
+	})
+	r.t.Cleanup(func() { assert.True(r.t, done, "the last comparison was not seen") })
+}
+
+func TestPush_ConfirmedTextCommittedDuringTheLastComparison(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.confirm("digest", v1)
+	before := r.commits()
+	r.duringLastComparison(func() { r.commit("digest", v1) })
+	r.run(Request{})
+	r.wantState("digest", db.PushIdle)
+	assert.Equal(t, before, r.commits(), "main is unchanged")
+}
+
+func TestPush_RecipesIgnoredDuringTheLastComparison(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.save("digest", v1)
+	before := r.commits()
+	r.duringLastComparison(func() { writeFile(t, filepath.Join(r.work, ".gitignore"), ".watchtower/\n", 0o644) })
+	r.run(Request{})
+	r.wantState("digest", db.PushIdle)
+	assert.Equal(t, before, r.commits(), "main is unchanged")
+}
+
+// Every try finds another HEAD than the one it compared with: nobody else
+// pushed to main.
+func TestPush_FolderThatKeepsChangingWaits(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.save("digest", v1)
+	before := r.commits()
+	r.gitCalls(func(args []string) error {
+		if slices.Contains(args, "ls-files") && slices.Contains(args, "-s") {
+			gitIn(t, r.work, "commit", "-q", "--allow-empty", "-m", "work")
+		}
+		return nil
+	})
+	r.run(Request{})
+	p := r.wantState("digest", db.PushPending)
+	assert.Equal(t, 1, p.Attempts)
+	assert.Equal(t, "Main or the folder kept changing during the push.", p.Detail)
+	assert.Equal(t, before, r.commits(), "main is unchanged")
 }
 
 func TestPush_GitThatDidNotStartIsNoSetupFailure(t *testing.T) {

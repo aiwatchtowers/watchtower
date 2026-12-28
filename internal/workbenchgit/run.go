@@ -39,7 +39,7 @@ type Options struct {
 	// the requested path belongs to.
 	Folders []string
 	// Run runs the located git binary (its absolute path is the name
-	// argument). nil = a real process.
+	// argument). nil = DefaultRunner.
 	Run workbenchcheck.Runner
 	// Locate finds git. nil = gitbin.Locate.
 	Locate func() (string, bool)
@@ -99,6 +99,10 @@ func (e *runError) Error() string {
 }
 
 func (e *runError) Unwrap() error { return e.err }
+
+// DefaultRunner runs a real process with everything a call sets up for it.
+// A Run that only watches or stops some calls passes the others on to it.
+func DefaultRunner() workbenchcheck.Runner { return execRunner }
 
 // execRunner runs a real process through gitbin.Exec (non-interactive, no
 // inherited repository variables) and keeps git's stderr apart in a

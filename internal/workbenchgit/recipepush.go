@@ -354,14 +354,9 @@ func readHead(ctx context.Context, r *repo, main MainRef, v *RecipeVersions) err
 		return err
 	}
 	v.OnMain = strings.TrimSpace(string(out)) == heads+main.Branch
-	out, code, err = r.run(ctx, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
-	switch {
-	case code == 1: // unborn
-		return nil
-	case err != nil:
+	if v.HeadCommit, err = headCommit(ctx, r); err != nil || v.HeadCommit == "" {
 		return err
 	}
-	v.HeadCommit = strings.TrimSpace(string(out))
 	out, code, err = r.run(ctx, "merge-base", v.HeadCommit, main.Commit)
 	switch {
 	case code == 1: // no common history
@@ -371,6 +366,23 @@ func readHead(ctx context.Context, r *repo, main MainRef, v *RecipeVersions) err
 	}
 	v.MergeBaseCommit = strings.TrimSpace(string(out))
 	return nil
+}
+
+// HeadCommit is the commit HEAD names, "" while the branch has none.
+func HeadCommit(ctx context.Context, o Options) (string, error) {
+	r, err := openRecipe(o)
+	if err != nil {
+		return "", err
+	}
+	return headCommit(gitbin.WithProcessGroup(ctx), r)
+}
+
+func headCommit(ctx context.Context, r *repo) (string, error) {
+	out, code, err := r.run(ctx, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+	if code == 1 { // unborn
+		return "", nil
+	}
+	return strings.TrimSpace(string(out)), err
 }
 
 // recipeAt is the mode and blob of path in a commit, "" for no file.
