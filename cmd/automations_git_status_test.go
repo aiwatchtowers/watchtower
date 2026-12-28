@@ -179,4 +179,26 @@ func TestLocalOnly_GitStatusOfARecipe(t *testing.T) {
 		require.NoError(t, err)
 		wantAgent(t, kept)
 	})
+
+	// The hint is a command that prints main's text.
+	require.NoError(t, os.Remove(filepath.Join(f.dir, ".git", "objects", blob[:2], blob[2:])))
+	compare := func(t *testing.T) string {
+		t.Helper()
+		code, out, errOut := raw.run(t, "automations", "git-status", "--compare", f.path)
+		require.NotZero(t, code)
+		assert.Empty(t, out)
+		assert.Contains(t, errOut, "main's version of this recipe is not on this Mac")
+		return errOut
+	}
+	t.Run("the app, main's recipe not on this Mac", func(t *testing.T) {
+		assert.Contains(t, compare(t), "git -C '"+f.dir+"' show")
+	})
+	t.Run("agent, main's recipe not on this Mac", func(t *testing.T) {
+		t.Setenv(agentEnvMarkers[0], "1")
+		got := compare(t)
+		assert.NotContains(t, got, "git -C")
+		assert.NotContains(t, got, " show ")
+		raw.tick(t, true)
+		assert.Contains(t, compare(t), "git -C", "nothing ticked")
+	})
 }

@@ -16,6 +16,7 @@ import (
 	"watchtower/internal/automations/gitpush"
 	"watchtower/internal/db"
 	"watchtower/internal/tools"
+	"watchtower/internal/workbenchgit"
 )
 
 func newAutomationsGitStatusCmd() *cobra.Command {
@@ -44,11 +45,16 @@ func runAutomationsGitStatus(cmd *cobra.Command, _ []string) error {
 		if err != nil {
 			return err
 		}
+		kept := rawHiddenFromAgent(cfg)
 		c, err := gitpush.Compare(ctx, runner, path)
+		if len(kept) > 0 && errors.Is(err, workbenchgit.ErrNotOnThisMac) {
+			// err names a command that prints main's text.
+			return fmt.Errorf("comparing with main: main's version of this recipe is %w", workbenchgit.ErrNotOnThisMac)
+		}
 		if err != nil {
 			return fmt.Errorf("comparing with main: %w", err)
 		}
-		if kept := rawHiddenFromAgent(cfg); len(kept) > 0 && hideComparison(database, path, &c, tools.KeptOnThisMac(kept...)) {
+		if len(kept) > 0 && hideComparison(database, path, &c, tools.KeptOnThisMac(kept...)) {
 			noteRawHidden(cmd, 1, kept)
 		}
 		if autoFlags.JSON {
@@ -102,7 +108,8 @@ func hideComparison(database *db.DB, path string, c *gitpush.Comparison, notice 
 
 // hideCheckOutput takes what git and the repository's check printed out of the
 // banners and returns how many had some. The check reads the whole repository,
-// so what it quotes can be of any recipe.
+// so what it quotes can be of any recipe. The app's own fixed advice, which comes
+// in the same field, goes with it on purpose.
 func hideCheckOutput(recipes []gitpush.RecipeStatus) int {
 	n := 0
 	for _, r := range recipes {
