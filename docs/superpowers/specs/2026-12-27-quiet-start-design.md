@@ -289,7 +289,8 @@ The goals start unchosen. Continue works with none chosen and still goes through
 | Failure | Result |
 |---|---|
 | Creating fails | the sheet stays open with the text and the reason |
-| No provider, or the chat is busy | the target exists; the text waits in the chat's box |
+| No provider | the target exists; the text waits in the chat's box, and the chat is already a brainstorm, so sending it from there goes on with it |
+| The owner writes in the empty chat just before the brainstorm starts in it | that chat stays an ordinary one, and the brainstorm opens in a new tab. If that fails too, nothing is sent, the text is not put into a box, and the chat shows the reason with "Press Brainstorm again" |
 | The new chat tab cannot be created | the target and its other chats stay as they were; Assistant shows the reason, and Brainstorm can be pressed again |
 | The brainstorm mark cannot be written at the start | nothing is sent, and the text is not put into the chat's box: from there it would go out as an ordinary message, whose reply may change the target by itself. The target keeps the text, the chat shows the reason with "Press Brainstorm again" |
 | The target is deleted while its brainstorm waits | nothing is sent |
