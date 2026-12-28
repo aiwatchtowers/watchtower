@@ -315,6 +315,18 @@ class ModuleReviewTest(unittest.TestCase):
             self.assertEqual(f.read(), before)
         self.assertEqual(os.listdir(self.run_dir), ["units.json"])
 
+    def test_plan_changed_worktree(self):
+        self.setup_repo(table("Alpha: Go", ("a", "C1")), {"internal/a/a.go": go_file("a", 2)})
+        self.write(os.path.join(self.repo, "internal/a/a.go"), go_file("a", 3))
+        for staged in (False, True):
+            if staged:
+                self.git("add", "-A")
+            self.assertIn("changed files", self.plan("c1", code=1).stderr)
+            self.assertFalse(os.path.exists(self.run_dir))
+        self.git("commit", "-q", "-m", "y")
+        self.write(os.path.join(self.repo, "untracked.txt"), "x\n")
+        self.assertEqual(len(self.plan("c1")["units"]), 1)
+
     def test_modules_wave(self):
         self.setup_repo(table("Alpha: Go", ("a", "C1"), ("b", "C1"), ("chat", "C1"))
                         + table("Mac app: screens", ("chat", "C2")), {
@@ -612,10 +624,13 @@ class ModuleReviewTest(unittest.TestCase):
         })
         # A log made without -cover is refused, not read as "not run".
         log = os.path.join(self.tmp, "cover.log")
-        self.write(log, "ok  \texample/internal/cached\t0.1s\n")
         os.remove(os.path.join(self.run_dir, "coverage.json"))
-        self.assertIn("-cover", self.run_py("coverage", "--run", self.run_dir, log, code=1).stderr)
-        self.assertFalse(os.path.exists(os.path.join(self.run_dir, "coverage.json")))
+        # A failing test may print the word itself.
+        for printed in ("", "coverage: 12.0% of statements\nFAIL\texample/internal/broken\t0.1s\n"):
+            self.write(log, "ok  \texample/internal/cached\t0.1s\n" + printed)
+            self.assertIn("-cover", self.run_py(
+                "coverage", "--run", self.run_dir, log, code=1).stderr)
+            self.assertFalse(os.path.exists(os.path.join(self.run_dir, "coverage.json")))
 
 
 if __name__ == "__main__":

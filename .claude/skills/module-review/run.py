@@ -182,6 +182,11 @@ def git(repo, *args):
     return os.fsdecode(p.stdout)
 
 
+def changed_files(repo):
+    """Changed or staged tracked files, as git status prints them."""
+    return git(repo, "status", "--porcelain", "--untracked-files=no").strip()
+
+
 def tracked_files(repo):
     """Tracked regular files; symlinks and submodules are left out."""
     files = []
@@ -457,6 +462,10 @@ def cmd_plan(args):
     modules = read_map(args.map)
     repo = git(args.repo, "rev-parse", "--show-toplevel").rstrip("\n")
     commit = git(repo, "rev-parse", "HEAD").strip()
+    changed = changed_files(repo)
+    if changed:
+        raise Problem("the worktree %s has changed files; plan a clean checkout:\n%s"
+                      % (repo, changed))
     tracked = tracked_files(repo)
     present = {p for f in tracked for p in parents(f)}
     missing = [m for m in modules if m["path"] not in present]
@@ -506,7 +515,7 @@ class Run:
             raise Problem("the worktree %s is gone; %s" % (self.repo, again))
         try:
             head = git(self.repo, "rev-parse", "HEAD").strip()
-            changed = git(self.repo, "status", "--porcelain", "--untracked-files=no").strip()
+            changed = changed_files(self.repo)
         except Problem as e:
             raise Problem("%s; %s" % (e, again)) from None
         if head != self.commit:
@@ -748,7 +757,8 @@ def cmd_coverage(args):
     run = Run(args.run)
     packages = run.data.get("go_packages", [])
     log = read_text(args.log)
-    if re.search(r"^ok  \t", log, re.M) and "coverage:" not in log:
+    passed = [line for line in log.splitlines() if line.startswith("ok  \t")]
+    if passed and not any("\tcoverage: " in line for line in passed):
         raise Problem("%s: no coverage in it; run go test with -cover" % args.log)
     results = dict(filter(None, map(cover_line, log.splitlines())))
     prefix = go_module_name(run.repo) if packages else ""
