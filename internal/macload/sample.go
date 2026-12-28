@@ -33,6 +33,10 @@ type Reader interface{ Read() (Counters, error) }
 // ErrUnsupported is what Read returns off darwin.
 var ErrUnsupported = errors.New("reading the machine's load is supported only on macOS")
 
+// errNothingRead is a Reader's error when every source failed. Declared for
+// every system: the service's tests use it too.
+var errNothingRead = errors.New("none of the machine's load counters could be read")
+
 // Sample is one point. A nil field is absent.
 type Sample struct {
 	At                              time.Time

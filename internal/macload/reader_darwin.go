@@ -169,7 +169,6 @@ static wt_macload_raw wt_macload_read(mach_port_t host) {
 import "C"
 
 import (
-	"errors"
 	"sync"
 	"time"
 )
@@ -218,8 +217,6 @@ func (r *darwinReader) Read() (Counters, error) {
 	c.DiskWritten = ifRead(raw.has_io, raw.io_written)
 	return orNothingRead(c)
 }
-
-var errNothingRead = errors.New("none of the machine's load counters could be read")
 
 // orNothingRead adds errNothingRead to a reading that holds no number.
 func orNothingRead(c Counters) (Counters, error) {
