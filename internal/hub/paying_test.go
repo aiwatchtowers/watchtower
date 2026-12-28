@@ -689,9 +689,9 @@ func TestResumePublishesOneFullDiff(t *testing.T) {
 		r.fake.SetAccountState(onePaying())
 		r.clock.Advance(NeedsRelayPoll)
 		r.waitState(StateRunning, "")
-		// The zone holds the phone's keybox from the start and the heartbeat
-		// is saved before the other kinds, so only a record that is neither
-		// shows that the diff published the source's item.
+		// The resume saves the phone's keybox and the heartbeat before the
+		// other kinds, so only a record that is neither shows that the diff
+		// published the source's item.
 		eventually(t, "the full diff", func() bool {
 			got := liveRecords(t, r.fake, r.dataZone())
 			return slices.Contains(got, "heartbeat") && slices.ContainsFunc(got, func(name string) bool {
