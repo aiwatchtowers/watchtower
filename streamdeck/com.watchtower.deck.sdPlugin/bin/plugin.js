@@ -112,6 +112,7 @@ async function limits() {
 }
 function rest() { reading = false; limitReads++; clearTimeout(limitTimer); }
 // The Mac's load is read every 8th frame, 2 s, while its keys are drawn and the Mac is known to be unlocked; at once when that begins.
+// Until it is on, and once it is off, a read comes every 30 s: people who do not use it pay next to nothing.
 // It is beside the poll, so a slow daemon holds nothing up.
 let frames = 0, asking = false; // frames until the next read
 const looking = () => reading && screen.bottom && !sleeper.picture() && [27, 28, 29].some((i) => [...cells.values()].includes(i));
@@ -121,7 +122,9 @@ async function load() {
   frames = 7; asking = true;
   const got = await readLoad(net.connect, data.workspace, log);
   asking = false;
-  if (looking()) screen.measured(got); // else the keys went away meanwhile, and the next look reads again
+  if (!looking()) return; // the keys went away meanwhile, and the next look reads again
+  screen.measured(got);
+  if (screen.load === 'off') frames = 119;
 }
 // The Mac falls asleep in a second. No poll starts until it wakes, and one under way is dropped.
 function sleep() {

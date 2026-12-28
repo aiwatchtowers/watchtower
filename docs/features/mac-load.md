@@ -106,7 +106,7 @@ The hub's slice, its records, cadence, restart and switch are in [go-hub.md](go-
 
 **CPU**, **RAM** and **SSD** on keys 27, 28 and 29, on every screen with the bottom row. CPU and SSD are orange from 70% and red from 90%; RAM takes its colour from the memory pressure: green, orange or red, and a neutral grey when the pressure is unknown; the percentage stays. SSD is the used share. A press opens **This Mac** (navigation type `mac_load`; **Plans** while the switch is off).
 
-- `load.js` asks `mac_load.get` over the daemon's socket every 2 s, beside the poll, only while one of these keys is on a drawn bottom row and the Mac is known to be unlocked. A whole read has 1 s. One connection stays open; a failed read closes it, and so does an answer of more than 64 KB without its end.
+- `load.js` asks `mac_load.get` over the daemon's socket every 2 s, beside the poll, only while one of these keys is on a drawn bottom row and the Mac is known to be unlocked. Until the daemon has answered that the switch is on, and again once it answers off, it asks about every 30 s, so the keys can take half a minute to light up after the switch is turned on. The first read is always at once when the keys appear or the Mac is unlocked. A daemon that stops answering after an "on" is still asked every 2 s. A whole read has 1 s. One connection stays open; a failed read closes it, and so does an answer of more than 64 KB without its end.
 - **Dark or dashes:** the keys start dark and stay dark until the daemon has once answered that the switch is on. Only after that does a missing answer show dashes. An answer that it is off, or from a daemon without the command, makes them dark again. So a deck whose owner never turned the switch on shows nothing, whatever fails.
 - **The workspace** comes from the app's preference `streamDeck.workbenchDatabase` (`defaults`), the only process a read can start: for the first read, then at most once a minute, and only after a failed read.
 
@@ -116,8 +116,8 @@ The hub's slice, its records, cadence, restart and switch are in [go-hub.md](go-
 - **The first minute after a sleep** includes up to a minute from before it: the clock that measures the distance of two readings stands still while the Mac sleeps.
 - **Disk images** are left out of disk speed.
 - **A phone clock more than 2 minutes behind the Mac's** makes every request expired on arrival. The hub answers `applied` and publishes nothing, so the phone keeps saying that the Mac is not answering, or waits. A clock ahead does no harm.
-- **A changed workspace** reaches the deck up to a minute after its reads start to fail. While the old workspace's daemon still answers, the deck goes on asking it.
-- **A daemon that is down when the deck plugin starts** leaves the keys dark, not dashed, also with the switch on.
+- **A changed workspace** reaches the deck up to a minute after its reads start to fail, half a minute later still while the keys are dark. While the old workspace's daemon still answers, the deck goes on asking it.
+- **A daemon that is down when the deck plugin starts** leaves the keys dark, not dashed, also with the switch on. Once it is up, they light up within about half a minute.
 - After a restart without a readable `phone.json`, the phone's numbers are the newest collected minute, up to a minute older than they could be.
 - Nothing is collected while the daemon is stopped, and only the Mac it runs on is measured. A Linux host is not.
 

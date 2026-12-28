@@ -51,7 +51,7 @@ Open **Apps → Usage**. **This Mac** is under your plan limits, with the same c
 
 ### On a Stream Deck
 
-**CPU**, **RAM** and **SSD** are in the bottom row of the [Stream Deck](stream-deck.md). CPU and SSD turn orange from 70% and red from 90%. RAM turns orange or red when macOS itself reports that memory is short, because a high percentage alone is normal on a Mac. A grey ring means macOS did not say. Press one to open **This Mac**.
+**CPU**, **RAM** and **SSD** are in the bottom row of the [Stream Deck](stream-deck.md). They can take up to half a minute to light up after you turn the feature on. CPU and SSD turn orange from 70% and red from 90%. RAM turns orange or red when macOS itself reports that memory is short, because a high percentage alone is normal on a Mac. A grey ring means macOS did not say. Press one to open **This Mac**.
 
 ## When it's empty or wrong
 
