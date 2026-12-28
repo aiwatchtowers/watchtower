@@ -153,14 +153,18 @@ func (b *hookBriefer) load(workbenchID int64, stderr io.Writer, source string) s
 	return r.text
 }
 
+// claim opens the database without migrating it: the hard end leaves room for
+// two waits of the lock, not for a migration. The recording before it has
+// migrated what this binary needs.
 func (b *hookBriefer) claim(row db.TerminalSession, sessionID string, begins bool) (bool, error) {
-	database, err := openHookDB()
+	cfg, err := loadCmdConfig()
+	if err != nil {
+		return false, err
+	}
+	database, err := db.OpenExistingRW(cfg.DBPath(), sessionRecordBusyTimeout)
 	if err != nil {
 		return false, err
 	}
 	defer database.Close()
-	if err := database.SetBusyTimeout(sessionRecordBusyTimeout); err != nil {
-		return false, err
-	}
 	return database.ClaimRunBrief(row.ID, row.WorkbenchID.Int64, sessionID, b.run, begins)
 }

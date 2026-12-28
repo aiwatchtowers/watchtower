@@ -202,6 +202,57 @@ func TestAgyBriefClaimRefused(t *testing.T) {
 	}
 }
 
+// The claim neither migrates nor waits beyond its own second: the hook's time
+// has no room for either. A newer binary's database stays as it was, and a
+// writer that holds the lock leaves the brief to the next model call.
+func TestAgyBriefClaimNeverMigratesOrWaitsLong(t *testing.T) {
+	agyClock(t)
+	database, _, _ := agyRowFixture(t)
+	agyRun(t, "run-1")
+	orig := loadHookBrief
+	t.Cleanup(func() { loadHookBrief = orig })
+	meanwhile := func(do func()) {
+		loadHookBrief = func(ctx context.Context, id int64, stderr io.Writer, agent, source string) string {
+			text := orig(ctx, id, stderr, agent, source)
+			do()
+			return text
+		}
+	}
+	var newest int64
+	require.NoError(t, database.QueryRow(`SELECT max(version_id) FROM goose_db_version`).Scan(&newest))
+	meanwhile(func() {
+		_, err := database.Exec(`DELETE FROM goose_db_version WHERE version_id = ?`, newest)
+		require.NoError(t, err)
+	})
+	p := agyPayload(t, "SessionStart", agyRoot, nil)
+	out, errOut := agyHook(t, p)
+	assert.Empty(t, errOut)
+	isWorkbenchBrief(t, agyBrief(t, p, out))
+	var left int64
+	require.NoError(t, database.QueryRow(`SELECT max(version_id) FROM goose_db_version`).Scan(&left))
+	assert.Less(t, left, newest, "the claim ran no migration")
+	_, err := database.Exec(`INSERT INTO goose_db_version (version_id, is_applied) VALUES (?, 1)`, newest)
+	require.NoError(t, err)
+	tick()
+
+	var lock *sql.Tx
+	meanwhile(func() {
+		var err error
+		lock, err = database.Begin()
+		require.NoError(t, err)
+	})
+	p = agyPayload(t, "SessionStart", agyOther, nil)
+	start := time.Now()
+	out, errOut = agyHook(t, p)
+	assert.Less(t, time.Since(start), 5*sessionRecordBusyTimeout)
+	require.NoError(t, lock.Rollback())
+	assert.Empty(t, agyBrief(t, p, out))
+	assert.Contains(t, errOut, "brief not handed over")
+	loadHookBrief = orig
+	tick()
+	isWorkbenchBrief(t, agyBriefOf(t, agyNext(t, agyOther, 0)))
+}
+
 const agyKilledHookEnv = "WT_AGY_KILLED_HOOK" // where the child hook stops: load, print
 
 // stopHere says on the real stdout that the child got here, and waits for its kill.
