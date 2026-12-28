@@ -415,8 +415,11 @@ type guardedCall struct {
 var guardClasses = []watchman.Class{watchman.ClassPass, watchman.ClassReview, watchman.ClassOwner, watchman.ClassRewrite}
 
 // runsUnread reports a command that runs a program whose files the harness
-// module cannot read out of it.
+// module cannot read out of it. Without such programs nothing is read.
 func runsUnread(in hookEvent) bool {
+	if len(in.UnreadRuns) == 0 {
+		return false
+	}
 	command, ok := bashCommand(in.ToolName, in.ToolInput)
 	return ok && watchman.RunsProgram(command, in.UnreadRuns)
 }

@@ -31,9 +31,9 @@ type Event struct {
 	UnreadHint string `json:"-"`
 	// UnreadRuns are the programs (one that starts with -- is an option of the
 	// agent's own program) that change files when a Bash call runs them, in a
-	// form whose files the module cannot read. Only a reader of shell commands
-	// can tell a run from a mention: the guard asks one (watchman.RunsProgram)
-	// and refuses a run as unread, with UnreadHint.
+	// form whose files the module cannot read. The guard
+	// refuses a command that names one as unread, with UnreadHint, unless all of
+	// it is on a closed list of commands that run no text (watchman.RunsProgram).
 	UnreadRuns []string `json:"-"`
 	// OwnTool says of an unread call that it is readable, but calls one of the
 	// agent's own tools that no limit describes: the owner is told so.

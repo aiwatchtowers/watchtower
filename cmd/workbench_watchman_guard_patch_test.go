@@ -25,7 +25,7 @@ const (
 	patchGrant   = "Parked for the owner: standing_grant — continue with other work"
 	patchDeleted = "Parked for the owner: delete_outside — continue with other work"
 	patchUnread  = "Parked for the owner: unreadable — continue with other work (the files of this patch are not clear"
-	patchShell   = "Parked for the owner: unreadable — continue with other work (use the apply_patch tool, not a shell command, to change these files)"
+	patchShell   = "Parked for the owner: unreadable — continue with other work (to change files, use the apply_patch tool; if the call only mentions the name, run it as a plain rg, grep, git or go test command on its own)"
 )
 
 // patchText is a patch Codex accepts, of sections: a file header, and a move
@@ -156,28 +156,29 @@ func TestWatchmanGuard_CodexOrdinaryCallsPass(t *testing.T) {
 	}
 	assert.Empty(t, runCodexGuard(t, deps, codexPatch(t, folder, "*** Update File: a.md\n@@\n *** Add File: /etc/hosts\n+x")))
 	for _, command := range []string{
-		"rg -n apply_patch internal",
+		`go test ./x -run apply_patch > log 2>&1; echo "exit=$?"`,
+		`go test -run apply_patch ./x > /tmp/x.log 2>&1; echo "exit=$?"; tail -5 /tmp/x.log`,
+		"rg 'fn apply_patch()' src",
+		"rg -n apply_patch . | head -20",
+		"rg -n '`apply_patch`' docs || true",
+		"rg -n '$(apply_patch)' docs 2>/dev/null | wc -l",
 		"grep -rn 'apply_patch <<' .",
-		"echo apply_patch",
-		"git commit -m 'apply_patch: read its files'",
-		"git commit -m \"$(cat <<'EOF'\nRead a patch\n\napply_patch names its files\nEOF\n)\"",
-		"cat apply_patch.rs",
-		"go test ./internal/x -run apply_patch",
-		"cat > notes.md <<'EOF'\napply_patch writes files\nEOF",
-		"command -v apply_patch",
+		"git grep -n apply_patch",
+		"git commit -m 'enable apply_patch check'",
+		"git commit -F - <<'EOF'\nRead a patch\n\n`apply_patch` names its files\nEOF",
+		"git commit -F - <<EOF\nRead a patch\n\napply_patch names its files\nEOF",
+		"git add a && git commit -m 'apply_patch: read its files'",
+		"git log -S apply_patch",
 		"git log --oneline --grep=apply_patch | head -5",
-		"cd 'sub' && rg apply_patch .",
-		"rg -n '`apply_patch`' docs",
-		"rg -n '$(apply_patch)' docs",
-		"git commit -m 'use `apply_patch` tool'",
-		"echo 'use `apply_patch` here' >> notes.md",
-		"$GO test ./... -run apply_patch",
-		"$EDITOR apply_patch.rs",
-		`eval "$(mise activate)" && go test -run apply_patch ./x`,
+		"git show HEAD:x/apply_patch.rs; git diff main -- x/apply_patch; git status",
 		"cargo test apply_patch",
-		"cargo test -p x apply_patch -- --nocapture",
-		"which apply_patch",
-		"psql <<'EOF'\nselect 1\napply_patch\nEOF",
+		"cargo test -p x apply_patch -- --nocapture 2>&1 | tail -20",
+		"make test-swift FILTER=apply_patch",
+		"cat apply_patch.rs",
+		"cd 'sub' && rg apply_patch .",
+		"cat > notes.md <<'EOF'\napply_patch writes files\nEOF",
+		"echo 'use `apply_patch` here' >> notes.md",
+		"printf 'apply_patch\\n'; ls x/apply_patch",
 	} {
 		assert.Empty(t, runCodexGuard(t, deps, codexShell(t, folder, command)), command)
 	}
@@ -248,8 +249,9 @@ func TestWatchmanGuard_CodexUnread(t *testing.T) {
 	}
 }
 
-// A command that starts a program in a place the reader does not know is
-// refused for a patch as for a delete: both names go by the same reading.
+// A command that starts a program out of the reader's sight is refused for a
+// patch and for a delete. The two are read apart: a delete by the command rows,
+// a patch by watchman.RunsProgram, which knows no run, only plain mentions.
 func TestWatchmanGuard_CodexPatchProgramAsRm(t *testing.T) {
 	_, folder := guardSession(t, true)
 	var store *countingGuardStore
@@ -287,6 +289,58 @@ func TestWatchmanGuard_CodexPatchProgramAsRm(t *testing.T) {
 	} {
 		got := runCodexGuard(t, deps, codexShell(t, folder, command))
 		assert.Truef(t, strings.HasPrefix(got, patchShell), "%s: %q", command, got)
+	}
+}
+
+// A call that names the program passes only when every command of it is one
+// that runs no text. Each of these runs the program, now or by a file of the
+// same call, and none is known to the reader as a run.
+func TestWatchmanGuard_CodexNamedProgramRefused(t *testing.T) {
+	_, folder := guardSession(t, true)
+	var store *countingGuardStore
+	deps := guardDeps(t, &store)
+	deps.wake = func() {}
+	for _, command := range []string{
+		"rg {--pre,apply_patch} x .", "rg --pr{e=apply_patch,x} .", "X=--pre; rg $X apply_patch .", "export X=--pre; rg $X apply_patch .",
+		"find . {-exec,apply_patch,p} ';'", "X=-exec; find . $X apply_patch p ';'", "go test {-exec,apply_patch} ./x", "X=-exec; go test $X apply_patch ./x",
+		"git grep {-Oapply_patch,x}", "sort --co=apply_patch a", "sort --com=apply_patch a", "echo 'apply_patch p' | sort -o a.sh; sh a.sh",
+		"echo 'apply_patch p' | uniq - a.sh; sh a.sh", "sed -i 's/x/apply_patch p/' a.sh; sh a.sh", "sed -i '' 's/x/apply_patch p/' a.sh && ./a.sh",
+		"sed 's/^.*$/apply_patch p/w d/p' f; sh d/p", "sed '/x/e apply_patch d/p' f", "sed 's/x/apply_patch p/ew d/p' f", "sed -ne'1e apply_patch p' 1p",
+		`awk 'BEGIN{print "apply_patch p" > "a.sh"}'; sh a.sh`, `awk -v c=1 'BEGIN{print | "apply_patch p"}'`,
+		`awk -F : -v c=1 '{print | "apply_patch p"}' f`, `awk -F , '{print $1 | "apply_patch p"}' f`, "echo --pre=apply_patch x . | xargs rg",
+		"echo . -exec apply_patch p ';' | xargs find", "n=$(rg -o apply_patch a); timeout 5 $n p", "n=$(rg -o apply_patch a); nice -n 5 $n p",
+		"n=$(rg -o apply_patch a); setsid $n p", "n=$(rg -o apply_patch a); echo \"$n p\" > a.sh; sh a.sh",
+		"for f in $(rg -o apply_patch a); do timeout 5 $f p; done", "n=$(rg -o apply_patch a); find . -exec $n {} +",
+		"x=$(rg --hostname-bin apply_patch --hyperlink-format default x .)", "x=$(rg --hostname-bin=apply_patch x)",
+		"for f in $(rg --hostname-bin apply_patch x .); do ls; done", `echo "${(e):-\$(apply_patch p)}"`, `echo "$[a[\$(apply_patch p)]]"`,
+		`echo "${a[\$(apply_patch p)]}"`, "echo \"${a[\\`apply_patch p\\`]}\"", "psql <<'EOF'\ncopy t from program 'apply_patch p';\nEOF",
+		"echo 'apply_patch p' |& sh", "echo 'apply_patch p' |\n sh", "env -S 'apply_patch p' rg x", "env -S'apply_patch p' rg", "sudo -u x apply_patch p",
+		"{ echo 'apply_patch p' >&3; } 3>a.sh; sh a.sh", "echo 'apply_patch p' >| a.sh; sh a.sh", "echo 'apply_patch p' &> a.sh; sh a.sh",
+		"bash -c 'echo apply_patch p' | sh", "echo 'apply_patch p' | cat | sh", "echo 'apply_patch p' | sed -n 'w a.sh'; sh a.sh",
+		"cat <<'EOF' | sort -o a.sh\napply_patch p\nEOF\nsh a.sh", "echo 'apply_patch p' | sed 's/x/y/' > a.sh; sh a.sh",
+		"which apply_patch | xargs -I{} {} p", "git log -1 --format='apply_patch p' | sh", "git -c core.pager=apply_patch log",
+		"git fetch --upload-pack apply_patch x", "git diff --output=a.sh; echo apply_patch", "echo 'apply_patch p' | { sh; }",
+		"echo 'apply_patch p' | while read l; do $l; done", "cat <<'EOF' |\napply_patch p\nEOF\nsh", "bash <<< 'apply_patch p'",
+		"rg x . ; { echo 'apply_patch p'; } | sh", "echo 'apply_patch p' | tr a b | bash", "printf 'apply_patch p' | sudo sh",
+		"time { echo 'apply_patch p'; } | sh", "cat <<'EOF' | awk -v c=1 '{print | \"sh\"}'\napply_patch p\nEOF", "pytest --pdbcls=x apply_patch",
+		"cargo test --config 'target.x.runner=\"apply_patch\"'", "echo 'apply_patch p' | sed -n -e 'w a.sh'; sh a.sh",
+		"git commit -m 'apply_patch p' && git log -1 --format=%B | sh", "rg -o 'apply_patch p' notes.md | tail -1 | xargs -I{} sh -c {}",
+		"sed -i '' 's/x/apply_patch p/' a.sh && sh a.sh", "awk -F , '{print $1 | \"apply_patch p\"}' f",
+		"awk 'BEGIN{print \"apply_patch p\" > \"a.sh\"}'; sh a.sh", "X=--pre; rg $X apply_patch x .", "find . {-exec,apply_patch,p.diff} ';'",
+		"cat '<<' < a; bash <<'EOF'\napply_patch p\nEOF", "echo apply_patch p > x_test.go; go test ./x",
+		"echo apply_patch p > .git/hooks/pre-commit; git commit -m x", "cd .git && echo apply_patch p > hooks/pre-commit",
+		"echo '* diff=apply_patch' > .gitattributes; git diff", "go test './x\napply_patch p' > Makefile 2>&1; make test-swift FILTER=x",
+		"git commit -m 'apply_patch p' > a_test.go; go test .", "echo ':!apply_patch p' | git commit", "echo ':!apply_patch p' | git commit --amend",
+		"git commit -a -- -m apply_patch", "echo ':!apply_patch p' | git add -e x", "git -c core.editor=apply_patch commit",
+		"git log --ext-diff -S apply_patch", "git diff --output=apply_patch", "rg --hostname-bi=apply_patch x", "cat <<EOF\n${x:-$(apply_patch p)}\nEOF",
+		"cat <<EOF\n`apply_patch p`\nEOF", "cat <<EOF\napply_patch \\$x\nEOF", `echo "$?[\$(apply_patch p)]"`, "echo $?apply_patch", "rg =apply_patch x",
+		"rg apply_patch ~/x", "rg apply_patch *", "go test -toolexec apply_patch ./x", "cargo +apply_patch test",
+		"CARGO_TARGET_X_RUNNER=apply_patch cargo test", "printf -v x apply_patch", "tail -f a | apply_patch", "rg apply_patch . & ls",
+		"apply_patch p;echo apply_patch" + strings.Repeat("|cat", 6000),
+		"rg apply_patch " + strings.Repeat("x", 64<<10),
+	} {
+		got := runCodexGuard(t, deps, codexShell(t, folder, command))
+		assert.Truef(t, strings.HasPrefix(got, patchShell), "%.200s: %q", command, got)
 	}
 }
 

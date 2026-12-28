@@ -1,7 +1,9 @@
 package watchman
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -89,57 +91,74 @@ func TestRunsProgram(t *testing.T) {
 		"apply_{patch,} p",
 		"{apply_patch,p}",
 		"echo ${x:-'}; rg ' ; apply_patch p '",
+		// Mentions, but beside or in a command that is not on the table.
+		"git commit -m \"$(cat <<'EOF'\nRead a patch\n\napply_patch names its files\nEOF\n)\"",
+		"command -v apply_patch",
+		"which apply_patch",
+		"for f in $(rg -l apply_patch .); do wc -l $f; done",
+		"n=$(grep -c apply_patch a); echo $n",
+		"if grep -q apply_patch a; then ls; fi",
+		"source x/activate && rg apply_patch .",
+		"bash x.sh && rg apply_patch .",
+		"$BIN/lint run; grep apply_patch a",
+		"timeout 60 go test -run apply_patch ./x",
+		"GOFLAGS=-trimpath go test -run apply_patch ./x",
+		"go test ./x -run apply_patch | tee log",
+		"bash -lc 'rg -n apply_patch . | head'",
+		"rg -l apply_patch . | sort | uniq -c",
+		"[ -f apply_patch ] && ls",
+		"awk '/apply_patch/' a",
+		"sed -n '/apply_patch/p' a",
+		"find . -name apply_patch",
+		"git -C x log --grep apply_patch",
+		"git push origin apply_patch",
+		"rm -f x/apply_patch",
+		"cat > notes.md <<'EOF'\nrun `x`; apply_patch\nEOF\ngit add notes.md",
 	} {
 		assert.True(t, RunsProgram(command, programs), command)
 	}
 	for _, command := range []string{
 		"",
 		"ls",
+		"apply_patches p",
+		"rg --run-as-patches .; sh x.rs",
+		"sh apply_patch.sh",
 		"rg apply_patch internal",
 		"rg 'apply_patch|applypatch' .",
 		"rg -n \"apply_patch <<\" .",
-		"grep -rn 'x; apply_patch y' .",
-		"echo apply_patch",
-		"echo x > apply_patch",
-		"echo 'run (apply_patch)' > notes.txt",
-		`git commit -m "apply_patch: read its files"`,
-		"git commit -m \"$(cat <<'EOF'\nRead a patch\n\napply_patch names its files\nEOF\n)\"",
-		"git commit -m \"$(cat <<EOF\nRead a patch\n\napply_patch names its files\nEOF\n)\"",
-		"cat apply_patch.rs",
-		"ls x/apply_patch",
-		"cat apply_patch",
-		"go test ./x -run apply_patch",
-		"cat > notes.md <<'EOF'\napply_patch writes files\nEOF",
-		"cat > notes.md <<EOF\napply_patch writes files\nEOF",
-		"cat > notes.md <<'EOF'\nrun `x`; apply_patch\nEOF\ngit add notes.md",
-		"command -v apply_patch",
-		"which apply_patch",
-		"git log --grep=apply_patch | head -5",
-		"for f in $(rg -l apply_patch .); do wc -l $f; done",
-		"n=$(grep -c apply_patch a); echo $n",
-		"if grep -q apply_patch a; then ls; fi",
-		"rg --run-as-patches .",
-		"apply_patches p",
-		"source x/activate && rg apply_patch .",
-		". x/env; grep apply_patch a",
-		"bash x.sh && rg apply_patch .",
-		"$BIN/lint run; grep apply_patch a",
-		"rg 'x|apply_patch' .",
 		"rg '(apply_patch)' .",
 		`rg x\|apply_patch .`,
-		"timeout 60 go test -run apply_patch ./x",
-		"bash -lc 'rg -n apply_patch . | head'",
-		"rg -l apply_patch . | sort | uniq -c",
-		"rg -l apply_patch . | xargs sed -i 's/a/b/'",
 		"rg 'apply_patch$' .",
-		"[ -f apply_patch ] && ls",
-		"for i in a b; do rg apply_patch $i; done | head",
-		"awk '/apply_patch/' a",
-		"sed -n '/apply_patch/p' a",
-		"find . -name apply_patch",
-		"git -C x log --grep apply_patch",
-		"rm -f x/apply_patch",
+		"rg apply_patch . # don't stop",
+		"grep -rn 'x; apply_patch y' .",
+		"echo x > apply_patch",
+		"echo 'run (apply_patch)' > notes.txt",
+		"rg apply_patch . > out.txt; head out.txt",
+		`git commit -m "apply_patch: read its files"`,
+		"git commit -am 'apply_patch' --no-verify",
+		"ls x/apply_patch",
+		"go test ./x -run apply_patch",
+		"cat > notes.md <<EOF\napply_patch writes files\nEOF",
+		"git log --grep=apply_patch | head -5",
 	} {
 		assert.False(t, RunsProgram(command, programs), command)
+	}
+}
+
+// The guard has a few seconds for a call, and an agent writes its length: a
+// text of any shape is read in one pass. The bound is far above that.
+func TestRunsProgramLongText(t *testing.T) {
+	programs := []string{"apply_patch", "applypatch"}
+	const bound = 2 * time.Second
+	for _, unit := range []string{"|cat", ";ls 'a'", "{a,b}", "{a,", "$(", "echo $?;", "<<A\n", "cat <<'A'\nA\n", "'", "`", "> a ", " apply_patch", "\\\n"} {
+		start := time.Now()
+		RunsProgram("rg apply_patch ."+strings.Repeat(unit, 60_000/len(unit)), programs)
+		assert.Less(t, time.Since(start), bound, unit)
+
+		long := strings.Repeat(unit, 500_000/len(unit))
+		start = time.Now()
+		assert.False(t, RunsProgram("apply_patch p;"+long, nil), unit)
+		assert.True(t, RunsProgram("rg apply_patch ."+long, programs), unit)
+		assert.Less(t, time.Since(start), bound, unit)
 	}
 }

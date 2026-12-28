@@ -24,7 +24,7 @@ var patchPrograms = []string{patchTool, "applypatch", "--codex-run-as-apply-patc
 const (
 	patchHint      = "the files of this patch are not clear: send one apply_patch with *** Begin Patch, one *** Add File, *** Update File or *** Delete File section for each file, and *** End Patch"
 	patchManyHint  = "this patch changes too many files to check: split it into patches of at most 500 files each"
-	patchShellHint = "use the apply_patch tool, not a shell command, to change these files"
+	patchShellHint = "to change files, use the apply_patch tool; if the call only mentions the name, run it as a plain rg, grep, git or go test command on its own"
 )
 
 // maxPatchFiles bounds the files of one patch: each is judged apart, within the
