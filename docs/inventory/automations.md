@@ -865,7 +865,10 @@ that one file under the same rules. A pre-push hook that is missing or cannot
 run in the folder is looked for on main and run from a scratch checkout of it;
 when that cannot be done, or the hook's absence cannot be shown, nothing is
 pushed. Only the owner starts a push or settles a conflict
-(`automations push`, `automations push-resolve`, AGENT-07). Spec
+(`automations push`, `automations push-resolve`, AGENT-07). One exception to
+the approved bytes: a recipe confirmed before this feature, whose approval
+covers only the fields in its hash, goes with the text it has now when the
+owner names it at **Push and Switch** (owner approved in ask #3299). Spec
 `docs/superpowers/specs/2026-12-27-automations-autocommit-design.md`.
 
 **Why locked:** The app writes to a shared branch with the owner's credentials
@@ -885,7 +888,7 @@ colleague's work.
 
 ## Changelog
 
-- 2026-12-28 (automations autocommit, #3778, spec `docs/superpowers/specs/2026-12-27-automations-autocommit-design.md` §10, **owner approved with the spec**): **AUTO-14 added** — the app pushes only what the owner approved. AUTO-06 (strengthening): confirmation also checks the content hash the owner was shown (`db.ConfirmAutomation(id, seen, now)`) and queues the push in the same transaction; no guard relaxed.
+- 2026-12-28 (automations autocommit, #3778, spec `docs/superpowers/specs/2026-12-27-automations-autocommit-design.md` §10, **owner approved with the spec**): **AUTO-14 added** — the app pushes only what the owner approved. AUTO-06 (strengthening): confirmation also checks the content hash the owner was shown (`db.ConfirmAutomation(id, seen, now)`) and queues the push in the same transaction; no guard relaxed. AUTO-14's exception for recipes confirmed before this feature: **owner approved in ask #3299**.
 - 2026-12-27 (automations from the Stream Deck, spec `docs/superpowers/specs/2026-12-27-stream-deck-bench-screens-design.md` §10, **owner approved in ask #3205**): AUTO-09 — a press on the deck goes through the quick run and writes no run itself. No guard relaxed or renamed; new guard `testAuto09_DeckPressOnlyQueues`.
 - 2026-12-26 (On This Mac Only, #1350; **owner approved in ask #1477**): AUTO-06's `approval_hash` names `instruction_origin`, the mark of a watch recipe whose instruction may come from raw text. It counts only when the recipe names it, so every other recipe keeps its hash; no guard relaxed.
 - 2026-12-26 (GitHub Copilot as a provider, #3035; strengthening only, no guard relaxed, no contract weakened): AUTO-08 — the 12-turn cap of `agent()` holds on Copilot too. The client counts Copilot's `usage_update`, one ahead of each model response, and falls back to the stream rule when a version sends none; the response past the cap ends the process group and the call with the `budget` failure. The counter is `acpkit.TurnLimit`, shared with OpenCode, whose rule is unchanged. New tests: `TestCopilotMaxTurns`, `TestTurnLimit_Markers`, `TestOpenCodeMaxTurns_UsageIsNoTurn`.
