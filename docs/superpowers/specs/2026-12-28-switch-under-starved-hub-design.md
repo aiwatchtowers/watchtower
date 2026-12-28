@@ -77,8 +77,12 @@ changing the 35-minute stale limit on the phone; a new status field.
 
 - `Cycle` runs under a context of its own, a child of the caller's, whose
   cancel function is stored under `p.mu` for the length of the cycle.
+- A cycle has two contexts, both children of the caller's: one for reads
+  (sources, counts) and one for writes (the transport's save and delete).
 - `PauseFor` sets the hold (as today), then cancels the running cycle's
-  context, then waits on `cycleMu` (as today).
+  read context, then waits on `cycleMu` (as today). If the cycle has not
+  ended after `pauseWriteGrace` (10 s, on the publisher's clock), it cancels
+  the write context too.
 - `Cycle` reads the pause before each kind. When paused, or when its own
   context was cancelled by a pause, it ends as a paused cycle does today:
   `Aborted`, the kinds not finished in `Unfinished`, **no error**, no backoff,
@@ -87,10 +91,21 @@ changing the 35-minute stale limit on the phone; a new status field.
   (an error).
 - A read in progress returns at once when it heeds its context (`bounded`
   returns on cancel and abandons the function). A save or delete in progress
-  is cancelled. Its outcome is then unknown and nothing is recorded in
-  `slice_state`, exactly as when the daemon stops during a save; the full diff
-  after `Resume` saves the record again (saves are unconditional and record
-  names are fixed by kind and id).
+  runs to its answer and is recorded in `slice_state` as today; the cycle
+  then ends before its next request. Only one that has not answered within
+  the grace is cancelled. Its outcome is then unknown and nothing is recorded
+  in `slice_state`, exactly as when the daemon stops during a save; the full
+  diff after `Resume` saves the record again (saves are unconditional and
+  record names are fixed by kind and id).
+- Known limit of a write cancelled after the grace (the same as a daemon
+  stop during a write, and as rare): a new record whose save landed and whose
+  item then leaves its source stays in the zone; a record whose delete landed
+  and whose item then returns unchanged stays absent until its payload
+  changes; the CloudKit bridge has no cancel, so it may still finish the
+  request after `PauseFor` returned.
+- A real transport error that arrives together with the pause keeps its
+  error and its backoff: only an error caused by the pause's cancellation is
+  swallowed.
 - A relay request cancelled this way leaves the socket open
   (`client/ws.go` returns `ctx.Err()`), and a CloudKit request leaves the
   bridge connection open (`roundTrip`), so the switch's notices still go out.
@@ -103,8 +118,11 @@ Failure cases:
 | Case | Behaviour | Test |
 |---|---|---|
 | Pause during a read | the other kinds are not read; `PauseFor` returns | T1 (the red test) |
-| Pause during a save that never answers | the save's context ends; `PauseFor` returns; nothing recorded | T2 |
-| Pause, then `Resume`, while the cancelled cycle unwinds | the next cycle waits on `cycleMu` and runs with a fresh context; one full diff | T3 |
+| Pause during a save that answers within the grace | the save is recorded; the cycle ends before its next request; `PauseFor` returns | T2a |
+| Pause during a save that never answers | after the grace the save's context ends; `PauseFor` returns; nothing recorded | T2 |
+| Pause during a delete | as for a save: recorded when it answers within the grace, cancelled after it | T2b |
+| A kind really failed before the pause | its error is returned and it is backed off; the kinds the pause cut off are not | T3a |
+| Pause, then `Resume` after the cancelled cycle ended | the next cycle runs with a fresh context; one full diff, no backoff on the cut-off kinds | T3 |
 | Daemon stops during a paused cycle | as today: `Run` returns `ctx.Err()` | existing stop tests |
 | Daemon restarts after a cancelled save | the record is saved again by the first full diff | T4 |
 
@@ -261,9 +279,13 @@ the touched code and what happens to them:
 - Do not reduce the machine load; fix the hub and the phone — ask #3308.
 - Work the whole plan, #3862–#3866, a spec before code — ask #3308.
 - No phone logs; the phone part rests on code and hub data — ask #3308.
-- A pause cancels a save in progress instead of waiting a grace period: the
-  outcome is the daemon-stop case that already exists — proposed here,
-  settled by this review.
+- A pause cancels reads at once and lets a save or delete in progress
+  finish for up to 10 s before it cancels it. This replaces "a pause cancels
+  a save at once" (settled by the spec review, ask #3312): the Task 1 code
+  review showed that every pause would then reach the unknown-outcome window
+  (an orphan record, a missing record, a bridge still writing after the
+  pause returned), which before was reachable only at a daemon stop. The
+  grace is the fallback that decision named — conversation (Task 1 review).
 - A person's switch to a silent CloudKit is refused (`unavailable`), not
   carried out with a warning — proposed here, settled by this review.
 - No new `hub status` field for a silent transport — proposed here, settled
