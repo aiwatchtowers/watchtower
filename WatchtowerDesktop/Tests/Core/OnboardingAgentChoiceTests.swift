@@ -562,6 +562,80 @@ final class OnboardingAgentChoiceTests: XCTestCase {
         XCTAssertEqual(failed.setup?.busy, true)
     }
 
+    // MARK: Antigravity
+
+    func testAgyReadyIsPickedAndSaved() {
+        let only = choice(.notInstalled, .notInstalled, agy: .ready)
+        XCTAssertEqual(only.selected, .agy)
+        XCTAssertTrue(only.canContinue)
+        XCTAssertNil(only.setup)
+        XCTAssertEqual(only.tile(.agy).title, "Antigravity CLI")
+        XCTAssertEqual(only.tile(.agy).status, "Ready · signed in")
+        XCTAssertEqual(only.providerToSave(configured: nil), "agy")
+    }
+
+    func testClaudePreselectedWithAgyReady() {
+        let all = choice(.ready, .ready, agy: .ready)
+        XCTAssertEqual(all.selected, .claude)
+        XCTAssertEqual(all.providerToSave(configured: nil), "claude")
+    }
+
+    func testAgySignedOutNamesItsSignIn() throws {
+        let only = choice(.notInstalled, .notInstalled, agy: .signedOut)
+        XCTAssertEqual(only.tile(.agy).status, "Installed · not signed in")
+        XCTAssertEqual(only.signInToOpen, .agy)
+        XCTAssertEqual(only.terminalCommand, "agy login")
+        XCTAssertFalse(only.canContinue)
+        let panel = try XCTUnwrap(only.setup)
+        XCTAssertEqual(panel.title, "Sign in to Antigravity CLI")
+        XCTAssertTrue(panel.runsSignIn)
+    }
+
+    func testAgyNotInstalledNamesInstallAndSignIn() throws {
+        var missing = choice(.notInstalled, .notInstalled)
+        missing.pick(.agy)
+        let panel = try XCTUnwrap(missing.setup)
+        XCTAssertEqual(panel.title, "Install Antigravity CLI")
+        XCTAssertEqual(panel.steps.map(\.command), ["curl -fsSL https://antigravity.google/cli/install.sh | bash", "agy login"])
+        XCTAssertTrue(panel.showsManualPath)
+        XCTAssertFalse(missing.canContinue)
+    }
+
+    /// A check that could not tell (`AuthStatus` unknown, a timeout) is
+    /// Check failed, never signed out.
+    func testAgyCheckFailed() throws {
+        var failed = choice(.ready, .ready, agy: .failed(Choice.failureMessage(.agy, code: "timeout", error: nil)))
+        failed.pick(.agy)
+        XCTAssertEqual(failed.tile(.agy).status, "Check failed")
+        XCTAssertNil(failed.signInToOpen)
+        XCTAssertFalse(failed.canContinue)
+        XCTAssertEqual(try XCTUnwrap(failed.setup).title, "Couldn’t check Antigravity CLI")
+    }
+
+    /// `error_code: capability` (the private folder, a refused account): a
+    /// neutral line naming the agent, never the CLI's own text; Continue
+    /// waits until a ready agent is picked.
+    func testAgyRefusedCheckBlocksContinue() throws {
+        let line = Choice.failureMessage(.agy, code: "capability", error: "secret /path")
+        XCTAssertEqual(line, "Antigravity CLI can’t run Watchtower’s AI on this Mac or with this account. "
+            + "Pick another agent, or run it in Terminal to see why.")
+        var refused = choice(.ready, .ready, agy: .failed(line))
+        refused.pick(.agy)
+        XCTAssertEqual(refused.tile(.agy).status, "Check failed")
+        XCTAssertEqual(refused.setup?.detail, line)
+        XCTAssertEqual(refused.setup?.runsSignIn, false)
+        XCTAssertNil(refused.signInToOpen)
+        XCTAssertNil(refused.terminalCommand)
+        XCTAssertFalse(refused.canContinue)
+        XCTAssertNil(refused.providerToSave(configured: nil))
+        XCTAssertEqual(refused.continueHint, "Continue unlocks once Antigravity CLI is ready")
+        for agent in [Choice.Agent.claude, .codex] {
+            var other = refused
+            other.pick(agent)
+            XCTAssertTrue(other.canContinue, agent.rawValue)
+        }
+    }
+
     // MARK: Outdated CLI (asks #1161, #1163)
 
     /// `claude auth --help` of Claude Code 2.1.322.

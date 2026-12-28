@@ -240,6 +240,45 @@ final class OnboardingGoalsModelTests: XCTestCase {
         XCTAssertEqual(model.continueError, OnboardingAgentChoice.saveFailure + " permission denied")
     }
 
+    private static func agyOnly(_ status: OnboardingAgentChoice.Status) -> OnboardingAgentCheckResult {
+        OnboardingAgentCheckResult(
+            statuses: [.claude: .notInstalled, .codex: .notInstalled, .opencode: .notInstalled, .agy: status, .copilot: .notInstalled]
+        )
+    }
+
+    /// The write failing with Antigravity picked: today's line, and Continue
+    /// is enabled again.
+    func testContinueSaveFailureWithAgy() async {
+        spy.configured = nil
+        spy.cliResult = Self.agyOnly(.ready)
+        spy.saveError = Failure(errorDescription: "permission denied")
+        let model = await readyModel()
+        XCTAssertEqual(model.agentChoice.selected, .agy)
+        let route = await model.submit(hasSlackAccount: false)
+        XCTAssertNil(route)
+        XCTAssertEqual(spy.calls, ["agent agy"])
+        XCTAssertNil(spy.configured)
+        XCTAssertEqual(model.continueError, OnboardingAgentChoice.saveFailure + " permission denied")
+        XCTAssertTrue(model.canContinue)
+    }
+
+    /// The app quits while `agy login` runs: nothing about the sign-in is
+    /// kept, so the next launch's model checks the agent again.
+    func testAgySignInInterruptedRechecks() async {
+        spy.configured = nil
+        spy.cliResult = Self.agyOnly(.signedOut)
+        let quit = await readyModel()
+        quit.signInStarted()
+        XCTAssertEqual(quit.agentChoice.signIn, .running)
+
+        // Signed in by the time the app opens again.
+        spy.cliResult = Self.agyOnly(.ready)
+        let reopened = await readyModel()
+        XCTAssertEqual(reopened.agentChoice.status(.agy), .ready)
+        XCTAssertEqual(reopened.agentChoice.signIn, .idle)
+        XCTAssertTrue(reopened.canContinue)
+    }
+
     func testSignInExitZeroRechecks() async {
         spy.cliResult = Self.noneInstalled
         let model = await readyModel()
