@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -557,6 +558,27 @@ func TestGitStatus_PartialCloneFetchesNothing(t *testing.T) {
 			assert.Equal(t, theirs, *c.MainText)
 		})
 	}
+}
+
+// A full clone that lost an object says why main is not known. Not parallel:
+// it reads the process's log.
+func TestGitStatus_DamagedCloneIsLogged(t *testing.T) {
+	r := newRig(t)
+	r.save("digest", v1)
+	r.run(Request{})
+	r.dropRow("digest")
+	r.wantLine("digest", "In Git · on main")
+	r.colleague("digest", v2)
+	r.fetch()
+	tree := gitIn(t, r.work, "rev-parse", "origin/main^{tree}")
+	require.NoError(t, os.Remove(filepath.Join(r.work, ".git/objects", tree[:2], tree[2:])))
+
+	var logged strings.Builder
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+	assert.Nil(t, r.status("digest"))
+	assert.Contains(t, logged.String(), workbenchgit.ErrNotOnThisMac.Error())
+	assert.Contains(t, logged.String(), "ls-tree", "git's own words are kept")
 }
 
 // The push that finds the conflict is on the network: it brings main's text

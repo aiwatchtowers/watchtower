@@ -331,8 +331,11 @@ func (s *session) send(ctx context.Context, p db.AutomationPush, rc recipe) (rac
 			s.mains.moved(rc.key)
 			return s.send(ctx, p, rc)
 		}
+		if err := s.settle(p, db.PushConflict, ""); err != nil {
+			return false, err
+		}
 		bringMain(ctx, rc, main)
-		return false, s.settle(p, db.PushConflict, "")
+		return false, nil
 	case verdictPush:
 	}
 	return s.push(ctx, p, rc, main)

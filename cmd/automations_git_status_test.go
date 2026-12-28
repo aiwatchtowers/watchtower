@@ -3,6 +3,7 @@ package cmd
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -60,6 +61,8 @@ func TestAutomationsGitStatus_Text(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, out, recipeSaying("theirs"))
 	assert.Contains(t, out, recipeSaying("mine"))
+	assert.Contains(t, out, "main blob: "+gitAt(t, f.origin, "rev-parse", "main:"+choiceRecipe)+
+		"\ngeneration: "+strconv.FormatInt(pushRow(t, f.d, f.path).Generation, 10)+"\n")
 }
 
 func TestAutomationsGitStatus_CompareOfAnUnknownPath(t *testing.T) {

@@ -82,5 +82,5 @@ func printComparison(w io.Writer, c gitpush.Comparison) {
 	}
 	show("On main", c.MainText)
 	show("On this Mac", c.MineText)
-	fmt.Fprintf(w, "main blob: %s\n", c.MainBlob)
+	fmt.Fprintf(w, "main blob: %s\ngeneration: %d\n", c.MainBlob, c.Generation)
 }
