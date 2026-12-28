@@ -300,6 +300,32 @@ func TestMacLoadTimer_SavesEveryMinuteOfLooking(t *testing.T) {
 	})
 }
 
+// Nothing of the load can be read after a restart: the phone keeps its last
+// numbers, and neither its freshness nor a first load waits for them.
+func TestMacLoad_AnUnreadableFolderHoldsUpNothingElse(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		r := newLoadRig(t, policy.MobileAllowed, transport.KindRelay)
+		r.start()
+		r.ask(macload.PeriodHour, 0)
+		time.Sleep(5 * time.Second)
+		r.stop()
+		before := r.published()
+		require.Len(t, before, 2)
+
+		require.NoError(t, os.RemoveAll(r.dir()))
+		require.NoError(t, os.WriteFile(r.dir(), nil, 0o600)) // a file where the folder belongs
+		r.start()
+		fill, err := r.h.pub.FirstLoad()
+		require.NoError(t, err)
+		assert.True(t, fill.Ready)
+		assert.Empty(t, fill.Missing)
+		time.Sleep(15 * time.Minute)
+		_, stuck := r.h.pub.StuckSince()
+		assert.False(t, stuck)
+		assert.Equal(t, before, r.published())
+	})
+}
+
 // asleep is t after the Mac slept for d: the wall clock moved, the monotonic
 // one stood still. Package time cannot build such a time, so its wall field
 // (seconds above 30 bits of nanoseconds) is moved here.

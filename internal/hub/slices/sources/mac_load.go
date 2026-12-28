@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log"
 	"os"
@@ -191,7 +192,8 @@ func (m *MacLoad) Items(context.Context) ([]hubslices.Item, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := m.load(); err != nil {
-		return nil, err
+		// Not the phone's whole data is late, only this section.
+		return nil, fmt.Errorf("%w: %w", hubslices.ErrKeepPublished, err)
 	}
 	var items []hubslices.Item
 	if m.kept.Now != nil {

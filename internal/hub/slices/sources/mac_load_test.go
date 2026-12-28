@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	hubslices "watchtower/internal/hub/slices"
 	"watchtower/internal/logcanary"
 	"watchtower/internal/macload"
 	"watchtower/internal/tower/api"
@@ -212,7 +213,7 @@ func TestMacLoad_AnUnreadableHistoryIsAnErrorAndIsReadAgain(t *testing.T) {
 		m := e.open()
 		for range 2 {
 			items, err := m.Items(context.Background())
-			require.Error(t, err)
+			require.ErrorIs(t, err, hubslices.ErrKeepPublished)
 			assert.Empty(t, items)
 		}
 		// A measurement does not wait for the history.

@@ -3,8 +3,10 @@ package slices
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -375,5 +377,44 @@ func TestPastRetryMarkBacksOffOnALinkedError(t *testing.T) {
 	ru.settle(n)
 	if n := len(src.readTimes()); n != 2 {
 		t.Fatalf("the mark outlived the cycle that started the kind: %d reads, want 2", n)
+	}
+}
+
+// ErrKeepPublished leaves the kind as published and is no failure: nothing is
+// deleted, the kind is not stuck, no retry runs and the first load does not
+// wait for it. A rotation's republish still does.
+func TestKeepPublishedHoldsUpNothing(t *testing.T) {
+	logs := logcanary.Capture(t)
+	f := newFillRig(t)
+	f.link()
+	f.cycle(f.p)
+	f.rotate()
+	fail := func(err error) {
+		f.digest.mu.Lock()
+		defer f.digest.mu.Unlock()
+		f.digest.err = err
+	}
+	fail(fmt.Errorf("%w: disk", ErrKeepPublished))
+	rep, err := f.step(time.Second)
+	if err != nil || rep.Deleted != 0 || len(rep.Failed) != 0 || len(rep.Unfinished) != 0 || !slices.Equal(rep.Kept, []Kind{"digest"}) {
+		t.Fatalf("report %+v, error %v", rep, err)
+	}
+	if _, ok := f.live()[f.wireName("digest-1")]; !ok {
+		t.Fatal("the published record was deleted")
+	}
+	if at, ok := f.p.StuckSince(); ok {
+		t.Fatalf("stuck since %v", at)
+	}
+	f.wantReady(true)
+	const done = "rotation republish: complete"
+	if strings.Contains(logs.String(), done) {
+		t.Fatal("the republish finished with a record not resealed")
+	}
+	fail(nil)
+	if _, err := f.step(time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs.String(), done) {
+		t.Fatalf("no complete republish once the source could be read: %q", logs.String())
 	}
 }
