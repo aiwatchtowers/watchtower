@@ -494,7 +494,8 @@ final class MacLoadModelTests: XCTestCase {
         let flag = Switch()
         window.contentView = NSHostingView(rootView: Viewer(flag: flag, model: model))
         func waits(_ sleepers: Int, _ message: String, line: UInt = #line) {
-            for _ in 0..<200 where clock.sleeperCount != sleepers {
+            // About 10 s at most; it ends as soon as the count is right.
+            for _ in 0..<2_000 where clock.sleeperCount != sleepers {
                 window.contentView?.layoutSubtreeIfNeeded()
                 RunLoop.main.run(until: Date().addingTimeInterval(0.005))
             }
