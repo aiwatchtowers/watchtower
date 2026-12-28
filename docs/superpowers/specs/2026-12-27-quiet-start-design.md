@@ -38,9 +38,9 @@ Choices made while writing this spec (the builder's part of the design, or a rea
 | C7 | The Inbox watermark is not moved. What was stored at the deletion is remembered row by row where a time cannot tell old from new | Jira, Linear and calendar are scanned by the source's own dates, and mail and calendar sync rewrite `synced_at`. Moving the watermark would lose a ticket updated before the deletion and synced after it |
 | C8 | Channel statistics lose the open targets made from old Inbox items | The count finds the channel through the deleted item. Keeping it needs a new column on `targets` for one number; the targets themselves are not touched |
 | C9 | Tracks may miss an item deleted before their next scan | Tracks read Inbox items on their own schedule, and what they had not read by `T` is gone, so such an event may be absent from its track. The message, ticket or mail itself stays. Running a tracks scan first would put an AI call before the deletion |
-| C10 | Create from a digest stays in the digest and shows "Target created" with **Open** | The owner is reading it. Without the line nothing on that screen says the target was made |
-| C11 | Brainstorm always goes to the new target's chat, also from a digest or Add sub-target | Its first question waits for an answer there. A chat started out of sight looks as if nothing happened |
-| C12 | A brainstorm's tab is named "Brainstorm", the next one of the same target "Brainstorm 2" and so on | The owner sees which chat asks for Approve, and two brainstorms can be told apart |
+| C11 | Create from a digest stays in the digest and shows "Target created" with **Open** | The owner is reading it. Without the line nothing on that screen says the target was made |
+| C12 | Brainstorm always goes to the new target's chat, also from a digest or Add sub-target | Its first question waits for an answer there. A chat started out of sight looks as if nothing happened |
+| C13 | A brainstorm's tab is named "Brainstorm", the next one of the same target "Brainstorm 2" and so on | The owner sees which chat asks for Approve, and two brainstorms can be told apart |
 
 ## Part 1. Inbox
 
@@ -80,7 +80,7 @@ The migration inserts the row with `state = 'new'`. `fresh_start` is `pending` w
 
 **`track_events`** gets `source_permalink` TEXT, default `''` (1.7, Links).
 
-**`chat_conversations`** gets `brainstorm` TEXT, default `''`, one of `''`, `open`, `accepted` (part 3). The Desktop is its only writer; Go reads it before a trusted write tool runs. The plan's Task 16 lists what changes it.
+**`chat_conversations`** gets `brainstorm` TEXT, default `''`, one of `''`, `open`, `accepted` (part 3). Only the Desktop changes it, through the command `chat.set_brainstorm`, because Go alone writes the chat tables; Go also reads it before a trusted write tool runs. The plan's Task 16 lists what changes it.
 
 **`module_state`** (part 2): `module_id` TEXT PRIMARY KEY, `set_up_at`, `removed_at`, both nullable.
 
@@ -280,9 +280,9 @@ The goals start unchosen. Continue works with none chosen and still goes through
 | Add sub-target | the parent stays open and the new target is in its list of sub-targets, as today | goes to the new target, on Assistant |
 | a digest | the digest stays and shows "Target created" with **Open** until it is closed or another target is created from it | goes to Targets, the new target, on Assistant |
 
-**Brainstorm on the target's page** (screen 14). The button stands in Details beside the Intent heading and is there while the target is open (not done or dismissed), whether or not it has chats (D10). It saves an Intent still being typed, then sends the current title and Intent. If that save fails, nothing is sent and the page shows the reason. While this target's brainstorm is waiting to start or its first reply is being written, the button is disabled.
+**Brainstorm on the target's page** (screen 14). The button stands in Details beside the Intent heading and is there while the target is open (not done or dismissed), whether or not it has chats (D10). It saves an Intent still being typed, then sends the current title and Intent. The page switches to Assistant. If that save fails, nothing is sent, and the page stays on Details and shows the reason. While this target's brainstorm is waiting to start or its first reply is being written, the button is disabled.
 
-**Which chat it uses** (D12). If the active chat has no messages, that one. Otherwise a new chat tab, named by C12; the other chats keep their messages, their behaviour and any reply being written. The new chat does not see the old conversations, only the target. An empty chat that is used gets the same name, unless the owner has named it.
+**Which chat it uses** (D12). If the active chat has no messages, that one. Otherwise a new chat tab, named by C13; the other chats keep their messages, their behaviour and any reply being written. The new chat does not see the old conversations, only the target. An empty chat that is used gets the same name, unless the owner has named it.
 
 **Brainstorm instructions** are their own block, placed before the ready-answers block that must end the prompt. They say: ask at most three questions, one at a time, with ready answers where they fit; stop at "Enough, write it down"; then propose the text; never apply it; set a due date only if the owner named one. The app does not rely on the wording: in a brainstorm chat an `execute` action is shown as a proposal until the owner accepts the first one, and until then a write tool the owner had trusted to run without asking waits for Approve too. The mark is kept with the chat (`chat_conversations.brainstorm`, §1.1), so a restart does not lose it. While it is on, the chat says "Brainstorm: every change waits for your Approve" with an **End Brainstorm** button, for the owner who writes the target without accepting anything; it brings the ordinary behaviour back.
 
@@ -294,6 +294,7 @@ The goals start unchosen. Continue works with none chosen and still goes through
 | The brainstorm mark cannot be written at the start | nothing is sent; the target and the text stay, the chat shows the reason, and Brainstorm can be pressed again |
 | The target is deleted while its brainstorm waits | nothing is sent |
 | The app quits during a reply | the target and the partial reply stay; Retry continues |
+| Brainstorm is pressed again after a send that failed | the text goes out once, and no copy of it stays in the chat's box; words the owner added there stay |
 | The app quits before the first message is sent | the target stays with its full text; Brainstorm can be opened from it |
 | A proposal is applied but the end of the brainstorm cannot be saved | the change stays; the chat keeps asking until the next accepted proposal or End Brainstorm |
 | Two quick presses of Enter | one target; the second press is ignored while the first is being saved |
@@ -336,7 +337,7 @@ New contracts, written into `docs/inventory/` with their guards:
 - `INBOX-11`: the fresh start runs once, whole or not at all, and never touches an approval.
 - `MODULE-01`: a module that has produced something is never shown as not set up and cannot be removed.
 
-Unchanged and checked: `APPROVAL-01`, `INBOX-02`, `INBOX-05`, `INBOX-09` (the watermark is not written by the fresh start), `BGAI-01`, `BGAI-02`, `LOCAL-01`, `FEAT-01`, `FEAT-02`, `AUTO-04`, `AOH-01`, `CHAT-04`, `LEARN-01`.
+Unchanged and checked: `APPROVAL-01`, `INBOX-02`, `INBOX-05`, `INBOX-09` (the watermark is not written by the fresh start), `BGAI-01`, `BGAI-02`, `LOCAL-01`, `FEAT-01`, `FEAT-02`, `AUTO-04`, `AOH-01`, `CHAT-01`, `CHAT-04`, `LEARN-01`.
 
 ## Guard tests that read the touched code
 
@@ -370,6 +371,7 @@ Found by search, not by running them. "Fails" means it fails until the named fix
 | `ViewDatabaseWriteCallSiteTests` | no | writes go through a view model |
 | `OnboardingGoalsModelTests`, `OnboardingFeaturePlanTests` | yes | the default is empty (D6) |
 | `ComposedTextRedrawTests`, `TargetBriefCenterTests`, `TargetComposerLogicTests` | yes | Enter creates only (D7) |
+| `ChatTablesWriteGuardTests` | no | the brainstorm mark is written by `chat.set_brainstorm` in Go |
 | `KeyboardShortcutCatalogTests` | only if one of the two lists is left behind | change the catalog and `docs/guide/reference/keyboard-shortcuts.md` together |
 | `TargetChatViewModelTests` (the prompt ends with the questions block) | no | the new block goes before it |
 | `ActionStripActionsViewTests`, `InboxReadingPaneTests`, `NoOwnerEmptyStateViewTests` | yes | the cheat sheet is opened from the shared "?" |
@@ -416,7 +418,7 @@ Each row becomes at least one task check in the plan. Tests use fake clocks and 
 | P31 | The clearing is never silent and keeps what was set up while it waited | 1 | rules saved while `pending`, then the clearing: rules and state equal, the line is shown; a failed one shows its reason |
 | P32 | After Create and Brainstorm the owner lands where part 3's table says | 3 | one case per row and column of the table; the list scrolls to the row; a filter that hides it; the digest's line and its Open |
 | P33 | Brainstorm is on an open target's page, with or without chats, and sends what is there now | 3 | an open, a done and a dismissed target; an Intent still being typed; a save that fails; disabled while one waits or runs |
-| P34 | Brainstorm never enters an existing conversation | 3 | an empty chat is used; beside a conversation a new tab opens, and the old chat's messages, mark and running reply are unchanged; the names of C12; the tab cannot be created |
+| P34 | Brainstorm never enters an existing conversation | 3 | an empty chat is used; beside a conversation a new tab opens, and the old chat's messages, mark and running reply are unchanged; the names of C13; the tab cannot be created |
 
 ## Documents changed with the code
 
