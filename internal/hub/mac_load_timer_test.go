@@ -248,7 +248,7 @@ func TestMacLoadTimer_TwoPhonesTwoPeriods(t *testing.T) {
 		time.Sleep(2 * time.Second)
 		week := r.saved("history-week")
 		require.Len(t, week, 1, "at once, not with the next minute")
-		assert.Less(t, week[0]-asked, time.Second)
+		assert.LessOrEqual(t, week[0]-asked, hubslices.MaxDebounceWait+100*time.Millisecond, "the relay batch's window")
 
 		// Only the second phone stays.
 		for range 5 {

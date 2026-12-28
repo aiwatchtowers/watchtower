@@ -1,0 +1,611 @@
+package slices
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"watchtower/internal/hub/identity"
+	"watchtower/internal/hub/transport"
+	"watchtower/internal/hub/transport/relay"
+)
+
+// The kinds these tests batch, in publish order.
+var batched = []Kind{"target", "digest", "workbench"}
+
+// batchTransport is spyTransport that runs before inside each Save that
+// carries records of several kinds and refuses it with fail when set; the
+// record of a kind in refuseKind refuses the whole request.
+type batchTransport struct {
+	*spyTransport
+	r          *rig
+	before     func(n int)
+	failBatch  error
+	after      func()
+	refuseKind map[Kind]error
+}
+
+func (t *batchTransport) Save(ctx context.Context, items []transport.SaveItem) ([]transport.Outcome, error) {
+	if t.before != nil {
+		t.before(len(items))
+	}
+	var err error
+	if len(items) > 1 {
+		err = t.failBatch
+	}
+	for _, it := range items {
+		for k, e := range t.refuseKind {
+			if it.Record.WireName() == t.r.wireName(string(k)+"-1") {
+				err = e
+			}
+		}
+	}
+	if err != nil {
+		names := make([]string, len(items))
+		for i, it := range items {
+			names[i] = it.Record.WireName()
+		}
+		t.mu.Lock()
+		t.saves = append(t.saves, names)
+		t.mu.Unlock()
+		return nil, err
+	}
+	outs, err := t.spyTransport.Save(ctx, items)
+	if t.after != nil {
+		t.after()
+	}
+	return outs, err
+}
+
+// batchRig is a rig with one source per kind, each with one record "1".
+type batchRig struct {
+	*rig
+	src map[Kind]*fakeSource
+	all []Source
+	tr  *batchTransport
+	v   int
+}
+
+func newBatchRig(t *testing.T, kind transport.Kind, kinds ...Kind) *batchRig {
+	t.Helper()
+	r := newRig(t, kind)
+	b := &batchRig{rig: r, src: map[Kind]*fakeSource{}, tr: &batchTransport{spyTransport: r.spy(), r: r}}
+	for _, k := range kinds {
+		b.src[k] = &fakeSource{kind: k}
+		b.all = append(b.all, b.src[k])
+	}
+	b.change(kinds...)
+	return b
+}
+
+// change gives every kind a new payload.
+func (b *batchRig) change(kinds ...Kind) {
+	b.v++
+	for _, k := range kinds {
+		b.src[k].set(item(recID(k), fmt.Sprintf(`{"v":%d}`, b.v)))
+	}
+}
+
+func recID(k Kind) string {
+	if k == KindHeartbeat {
+		return ""
+	}
+	return "1"
+}
+
+// saved is each Save so far as "kind+kind".
+func (b *batchRig) saved() []string {
+	b.t.Helper()
+	names := map[string]string{}
+	for k := range b.src {
+		name, _ := recordName(k, recID(k))
+		names[b.wireName(name)] = string(k)
+	}
+	var out []string
+	for _, call := range b.tr.calls() {
+		var ks []string
+		for _, w := range call {
+			ks = append(ks, names[w])
+		}
+		out = append(out, strings.Join(ks, "+"))
+	}
+	return out
+}
+
+func (b *batchRig) wantSaved(want ...string) {
+	b.t.Helper()
+	if got := b.saved(); !slices.Equal(got, want) {
+		b.t.Fatalf("saves = %q, want %q", got, want)
+	}
+}
+
+// start runs Run on a fake clock past its first full diff and the spacing,
+// with the saves so far forgotten.
+func (b *batchRig) start(lat SaveLatency) *runner {
+	b.t.Helper()
+	ft := newFakeTime()
+	p := b.publisherWith(Config{Clock: ft.Now, Transport: b.tr, Latency: lat}, b.all...)
+	ft.drive(p)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- p.Run(ctx) }()
+	b.t.Cleanup(func() { cancel(); <-done })
+	ru := &runner{t: b.t, ft: ft, p: p}
+	ru.settle(0)
+	ru.step(5 * time.Second)
+	b.tr.reset()
+	return ru
+}
+
+// filled is a publisher past its first full diff and the spacing, every kind
+// changed since.
+func (b *batchRig) filled() *Publisher {
+	b.t.Helper()
+	p := b.publisherWith(Config{Transport: b.tr}, b.all...)
+	b.cycle(p)
+	b.advance(time.Second)
+	b.tr.reset()
+	for k := range b.src {
+		b.change(k)
+	}
+	return p
+}
+
+func (b *batchRig) hashOf(k Kind) string {
+	b.t.Helper()
+	h, err := b.st.SliceHashes(string(k))
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	name, _ := recordName(k, recID(k))
+	return h[name].Hash
+}
+
+func (b *batchRig) wantNothingRecorded(kinds ...Kind) {
+	b.t.Helper()
+	for _, k := range kinds {
+		if b.hashOf(k) != "" {
+			b.t.Fatalf("%s recorded", k)
+		}
+	}
+}
+
+func TestBatchKindsWithinTheWindowGoInOneSave(t *testing.T) {
+	b := newBatchRig(t, transport.KindRelay, batched...)
+	saves := &kindSaves{}
+	ru := b.start(saves)
+	saves.kinds = nil
+	b.change(batched...)
+	ru.publishSoon("workbench")
+	ru.step(400 * time.Millisecond)
+	ru.publishSoon("target")
+	ru.step(400 * time.Millisecond)
+	ru.publishSoon("digest")
+	ru.step(199 * time.Millisecond)
+	b.wantSaved() // the window is fixed at the first mark, never earlier
+	ru.step(time.Millisecond)
+	b.wantSaved("target+digest+workbench")
+	if got := saves.list(); !slices.Equal(got, batched) {
+		t.Fatalf("latency stamps = %v, want one per kind", got)
+	}
+	ru.step(5 * time.Second)
+	b.wantSaved("target+digest+workbench")
+}
+
+func TestBatchSteadyWritesGiveOneSaveASecond(t *testing.T) {
+	b := newBatchRig(t, transport.KindRelay, batched...)
+	ru := b.start(nil)
+	for range 50 {
+		b.change(batched...)
+		for _, k := range batched {
+			ru.publishSoon(k)
+		}
+		ru.step(100 * time.Millisecond)
+	}
+	want := make([]string, 5)
+	for i := range want {
+		want[i] = "target+digest+workbench"
+	}
+	b.wantSaved(want...)
+}
+
+// An urgent kind marked inside the window goes at its own debounce, alone,
+// and the window keeps its time.
+func TestBatchWindowDoesNotMoveAnUrgentKind(t *testing.T) {
+	b := newBatchRig(t, transport.KindRelay, append([]Kind{"owner_ask"}, batched...)...)
+	ru := b.start(nil)
+	b.change("owner_ask", "target", "digest")
+	ru.publishSoon("target")
+	ru.publishSoon("digest")
+	ru.step(300 * time.Millisecond)
+	ru.publishSoon("owner_ask")
+	ru.step(Debounce - time.Millisecond)
+	b.wantSaved()
+	ru.step(time.Millisecond)
+	b.wantSaved("owner_ask")
+	ru.step(549 * time.Millisecond)
+	b.wantSaved("owner_ask")
+	ru.step(time.Millisecond)
+	b.wantSaved("owner_ask", "target+digest")
+}
+
+func TestBatchWindowDoesNotHoldPublishNow(t *testing.T) {
+	b := newBatchRig(t, transport.KindRelay, batched...)
+	ru := b.start(nil)
+	b.change(batched...)
+	for _, k := range batched {
+		ru.publishSoon(k)
+	}
+	ru.step(300 * time.Millisecond)
+	ru.publishNow("workbench") // it leaves the window's set
+	b.wantSaved("workbench")
+	ru.step(700 * time.Millisecond)
+	b.wantSaved("workbench", "target+digest")
+}
+
+// A nudged kind that waited out its spacing until the batch fell due too is
+// still saved on its own, ahead of the batch.
+func TestBatchPublishNowHeldBySpacingGoesAhead(t *testing.T) {
+	b := newBatchRig(t, transport.KindRelay, batched...)
+	ru := b.start(nil)
+	b.change(batched...)
+	ru.publishSoon("target")
+	ru.publishSoon("digest")
+	ru.step(MaxDebounceWait - RelaySpacing)
+	ru.publishNow("workbench")
+	b.change("workbench")
+	ru.publishNow("workbench") // held: due with the batch
+	b.wantSaved("workbench")
+	ru.step(RelaySpacing)
+	b.wantSaved("workbench", "workbench", "target+digest")
+}
+
+// Urgent kinds go before the batch, one Save each, the heartbeat after it; a
+// PublishNow during the reads or the last of them gets in before the Save.
+func TestBatchCycleOrderAndJoin(t *testing.T) {
+	kinds := append([]Kind{"owner_ask", KindSessionChat, KindHeartbeat, "track"}, batched...)
+	b := newBatchRig(t, transport.KindRelay, kinds...)
+	p := b.filled()
+	nudged := false
+	b.src["workbench"].during = func() { // the last kind read
+		if !nudged {
+			nudged = true
+			p.PublishNow("track")
+		}
+	}
+	rep := b.cycle(p, "owner_ask", KindSessionChat, KindHeartbeat, "target", "digest", "workbench")
+	b.wantSaved("owner_ask", "session_chat", "track", "target+digest+workbench", "heartbeat")
+	if rep.Saved != 7 || !slices.Equal(rep.Joined, []Kind{"track"}) || len(rep.Unfinished) != 0 {
+		t.Fatalf("cycle = %+v", rep)
+	}
+}
+
+// One record the relay refuses the whole request for: every other kind is
+// saved in the same cycle, and only that one is unfinished.
+func TestBatchRefusalFallsBackToASaveEach(t *testing.T) {
+	for name, refusal := range map[string]error{"too large": transport.ErrRecordTooLarge, "relay internal": relay.ErrRelayInternal} {
+		t.Run(name, func(t *testing.T) {
+			b := newBatchRig(t, transport.KindRelay, batched...)
+			b.tr.refuseKind = map[Kind]error{"digest": refusal}
+			p := b.publisherWith(Config{Transport: b.tr}, b.all...)
+			rep, err := p.Cycle(context.Background(), nil)
+			if !errors.Is(err, refusal) {
+				t.Fatalf("Cycle = %v", err)
+			}
+			b.wantSaved("target+digest+workbench", "target", "digest", "workbench")
+			if rep.Saved != 2 || !slices.Equal(rep.Unfinished, []Kind{"digest"}) || !errors.Is(rep.Errors["digest"], refusal) || len(rep.Errors) != 1 || rep.Stop != nil {
+				t.Fatalf("cycle = %+v", rep)
+			}
+			b.wantNothingRecorded("digest")
+			if b.hashOf("target") == "" || b.hashOf("workbench") == "" {
+				t.Fatal("a healthy kind is not recorded")
+			}
+			if n := len(b.src["target"].readTimes()); n != 1 {
+				t.Fatalf("target read %d times, want its sealed records reused", n)
+			}
+		})
+	}
+}
+
+// A PublishNow during the fallback still goes next.
+func TestBatchFallbackLetsPublishNowIn(t *testing.T) {
+	b := newBatchRig(t, transport.KindRelay, append([]Kind{"track"}, batched...)...)
+	b.tr.failBatch = transport.ErrRecordTooLarge
+	p := b.publisherWith(Config{Transport: b.tr}, b.all...)
+	b.tr.before = func(n int) {
+		if n > 1 {
+			p.PublishNow("track")
+		}
+	}
+	rep := b.cycle(p, batched...)
+	b.wantSaved("target+digest+workbench", "track", "target", "digest", "workbench")
+	if rep.Saved != 4 || len(rep.Unfinished) != 0 {
+		t.Fatalf("cycle = %+v", rep)
+	}
+}
+
+// One record of the batch refused is that kind's skip alone.
+func TestBatchOutcomesStayPerRecord(t *testing.T) {
+	b := newBatchRig(t, transport.KindRelay, batched...)
+	b.tr.refuse[b.wireName("digest-1")] = true
+	rep := b.cycle(b.publisherWith(Config{Transport: b.tr}, b.all...))
+	if rep.Saved != 2 || !slices.Equal(rep.Skipped, []string{"digest-1"}) {
+		t.Fatalf("cycle = %+v", rep)
+	}
+	b.wantNothingRecorded("digest")
+	if b.hashOf("target") == "" || b.hashOf("workbench") == "" {
+		t.Fatal("an accepted record is not recorded")
+	}
+}
+
+// A kept record and a failed source stay their own kind's failure.
+func TestBatchKeepsSourceFailuresPerKind(t *testing.T) {
+	b := newBatchRig(t, transport.KindRelay, append([]Kind{"track"}, batched...)...)
+	b.src["digest"].set(item("1", `{"v":1}`), Item{ID: "2", Keep: true})
+	b.src["track"].fail(errors.New("boom"))
+	rep := b.cycle(b.publisherWith(Config{Transport: b.tr}, b.all...))
+	b.wantSaved("target+digest+workbench")
+	slices.Sort(rep.Failed)
+	slices.Sort(rep.Unfinished)
+	if want := []Kind{"digest", "track"}; rep.Saved != 3 || !slices.Equal(rep.Failed, want) || !slices.Equal(rep.Unfinished, want) {
+		t.Fatalf("cycle = %+v", rep)
+	}
+}
+
+// Gone records of a batched kind are deleted after the Save, per kind.
+func TestBatchDeletesAfterTheSave(t *testing.T) {
+	b := newBatchRig(t, transport.KindRelay, batched...)
+	b.src["digest"].set(item("1", `{"v":1}`), item("2", `{"v":1}`))
+	p := b.publisherWith(Config{Transport: b.tr}, b.all...)
+	b.cycle(p)
+	b.tr.reset()
+	b.change(batched...) // digest-2 is gone
+	b.advance(time.Second)
+	rep := b.cycle(p)
+	b.wantSaved("target+digest+workbench")
+	if rep.Saved != 3 || rep.Deleted != 1 || len(b.live()) != 3 || len(rep.Unfinished) != 0 {
+		t.Fatalf("cycle = %+v, %d live records", rep, len(b.live()))
+	}
+	// A failed delete leaves its kind alone unfinished, the saves recorded.
+	b.src["digest"].set(item("2", `{"v":9}`))
+	b.change("target")
+	b.advance(time.Second)
+	b.rig.tr.FailNext("delete", relay.ErrRelayInternal)
+	rep, err := p.Cycle(context.Background(), nil)
+	if !errors.Is(err, relay.ErrRelayInternal) || rep.Saved != 2 || !slices.Equal(rep.Unfinished, []Kind{"digest"}) {
+		t.Fatalf("cycle = %+v %v", rep, err)
+	}
+}
+
+func TestBatchCycleWideFailureStopsTheCycle(t *testing.T) {
+	b := newBatchRig(t, transport.KindRelay, append([]Kind{"owner_ask", KindHeartbeat}, batched...)...)
+	p := b.filled()
+	b.tr.failBatch = transport.ErrUnavailable
+	rep, err := p.Cycle(context.Background(), nil)
+	if !errors.Is(err, transport.ErrUnavailable) || !errors.Is(rep.Stop, transport.ErrUnavailable) {
+		t.Fatalf("Cycle = %+v %v", rep, err)
+	}
+	b.wantSaved("owner_ask", "target+digest+workbench")
+	if want := append(slices.Clone(batched), KindHeartbeat); !slices.Equal(rep.Unfinished, want) {
+		t.Fatalf("Unfinished = %v, want %v", rep.Unfinished, want)
+	}
+	for _, k := range batched {
+		if b.hashOf(k) == itemHash(b.src[k].items[0]) {
+			t.Fatalf("%s recorded", k)
+		}
+	}
+}
+
+// During a restarted hub's first full diff the heartbeat keeps its place, so
+// the phone hears of the hub before everything is saved.
+func TestBatchHeartbeatKeepsItsPlaceInAFill(t *testing.T) {
+	b := newBatchRig(t, transport.KindRelay, append([]Kind{KindHeartbeat, KindSessionChat}, batched...)...)
+	b.cycle(b.publisherWith(Config{Transport: b.tr}, b.all...))
+	got := b.saved()
+	at := slices.Index(got, string(KindHeartbeat))
+	if at < 0 || at == len(got)-1 {
+		t.Fatalf("saves = %q, want the heartbeat ahead of the last batch", got)
+	}
+}
+
+// A nudged kind's cycle-wide failure leaves the kinds already read for the
+// batch unfinished too.
+func TestBatchLeftUnsavedByAnEarlierStopIsUnfinished(t *testing.T) {
+	b := newBatchRig(t, transport.KindRelay, append([]Kind{"track"}, batched...)...)
+	b.tr.refuseKind = map[Kind]error{"track": transport.ErrHubQuota}
+	p := b.publisherWith(Config{Transport: b.tr}, b.all...)
+	b.src["digest"].during = func() { p.PublishNow("track") }
+	rep, _ := p.Cycle(context.Background(), batched)
+	b.wantSaved("track")
+	got := slices.Clone(rep.Unfinished)
+	slices.Sort(got)
+	if want := []Kind{"digest", "target", "track", "workbench"}; !slices.Equal(got, want) {
+		t.Fatalf("Unfinished = %v, want %v", got, want)
+	}
+}
+
+// The relay's retry_after_s holds the whole batch, which then goes as one.
+func TestBatchRateLimitedIsRetriedAsOne(t *testing.T) {
+	b := newBatchRig(t, transport.KindRelay, batched...)
+	ru := b.start(nil)
+	b.change(batched...)
+	b.rig.tr.FailNext("save", rateLimited(7))
+	for _, k := range batched {
+		ru.publishSoon(k)
+	}
+	ru.step(MaxDebounceWait)
+	b.wantSaved("target+digest+workbench")
+	ru.step(6 * time.Second)
+	b.wantSaved("target+digest+workbench")
+	ru.step(time.Second)
+	b.wantSaved("target+digest+workbench", "target+digest+workbench")
+}
+
+// A rotation while the batch is read, or during its Save, records nothing;
+// every kind of it is resealed by the next cycle.
+func TestBatchEpochMoveRecordsNothing(t *testing.T) {
+	for _, at := range []string{"read", "save"} {
+		t.Run(at, func(t *testing.T) {
+			b := newBatchRig(t, transport.KindRelay, batched...)
+			rotated := false
+			rotate := func() {
+				if rotated {
+					return
+				}
+				rotated = true
+				if err := b.kr.Rotate(identity.ReasonManual); err != nil {
+					t.Error(err)
+				}
+			}
+			p := b.publisherWith(Config{Transport: b.tr}, b.all...)
+			if at == "read" {
+				b.src["digest"].during = rotate
+			} else {
+				b.tr.after = rotate
+			}
+			rep := b.cycle(p)
+			if !rep.Aborted || rep.Saved != 0 || !slices.Equal(rep.Unfinished, batched) {
+				t.Fatalf("cycle = %+v", rep)
+			}
+			b.wantNothingRecorded(batched...)
+			b.advance(time.Second)
+			if rep = b.cycle(p); rep.Aborted || rep.Saved != 3 {
+				t.Fatalf("next cycle = %+v", rep)
+			}
+		})
+	}
+}
+
+// A stop while the batch is read writes nothing and leaves it unfinished; a
+// stop during its Save still records every kind the zone now holds.
+func TestBatchStopMidWay(t *testing.T) {
+	t.Run("read", func(t *testing.T) {
+		b := newBatchRig(t, transport.KindRelay, batched...)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		b.src["workbench"].during = cancel
+		rep, err := b.publisherWith(Config{Transport: b.tr}, b.all...).Cycle(ctx, nil)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Cycle = %v", err)
+		}
+		got := slices.Clone(rep.Unfinished)
+		slices.Sort(got)
+		if want := []Kind{"digest", "target", "workbench"}; !slices.Equal(got, want) {
+			t.Fatalf("Unfinished = %v, want %v", got, want)
+		}
+		b.wantSaved()
+		// The next start's full diff covers it.
+		if rep := b.cycle(b.publisherWith(Config{Transport: b.tr}, b.all...)); rep.Saved != 3 {
+			t.Fatalf("next start = %+v", rep)
+		}
+	})
+	t.Run("save", func(t *testing.T) {
+		b := newBatchRig(t, transport.KindRelay, batched...)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		b.tr.after = cancel
+		rep, _ := b.publisherWith(Config{Transport: b.tr}, b.all...).Cycle(ctx, nil)
+		if rep.Saved != 3 {
+			t.Fatalf("cycle = %+v", rep)
+		}
+		for _, k := range batched {
+			if b.hashOf(k) == "" {
+				t.Fatalf("%s is in the zone and not recorded", k)
+			}
+		}
+	})
+}
+
+// A pause during the batch's Save waits for it to be recorded; one inside the
+// window keeps the marks, and Resume's full diff takes them.
+func TestBatchPause(t *testing.T) {
+	b := newBatchRig(t, transport.KindRelay, batched...)
+	ru := b.start(nil)
+	b.change(batched...)
+	ru.publishSoon("target")
+	ru.step(300 * time.Millisecond)
+	ru.p.Pause()
+	ru.step(2 * time.Second)
+	b.wantSaved()
+	n := ru.ft.armedCount()
+	ru.p.Resume()
+	ru.settle(n)
+	b.wantSaved("target+digest+workbench")
+	b.tr.reset()
+
+	b.change(batched...)
+	paused := make(chan struct{})
+	started := false
+	b.tr.before = func(int) {
+		if !started {
+			started = true
+			go func() { ru.p.Pause(); close(paused) }()
+		}
+	}
+	ru.step(5 * time.Second)
+	n = ru.ft.armedCount()
+	for _, k := range batched {
+		ru.p.PublishSoon(k)
+	}
+	ru.settle(n)
+	if ru.ft.advance(MaxDebounceWait) {
+		<-paused
+	}
+	b.wantSaved("target+digest+workbench")
+	for _, k := range batched {
+		if b.hashOf(k) != itemHash(b.src[k].items[0]) {
+			t.Fatalf("%s saved by the paused cycle is not recorded", k)
+		}
+	}
+}
+
+// Without a phone, for a newly linked one, and on CloudKit nothing is batched.
+func TestBatchOnlyOnALinkedRelay(t *testing.T) {
+	t.Run("newly linked", func(t *testing.T) {
+		b := newBatchRig(t, transport.KindRelay, batched...)
+		p := b.publisherWith(Config{Transport: b.tr}, b.all...)
+		b.setLinked(false)
+		b.cycle(p)
+		b.setLinked(true)
+		b.cycle(p)
+		b.wantSaved("target", "digest", "workbench")
+	})
+	t.Run("cloudkit", func(t *testing.T) {
+		b := newBatchRig(t, transport.KindCloudKit, batched...)
+		ru := b.start(nil)
+		b.change(batched...)
+		for _, k := range batched {
+			ru.publishSoon(k)
+		}
+		ru.step(Debounce)
+		b.wantSaved("target", "digest", "workbench")
+		b.change(batched...)
+		for _, k := range batched {
+			ru.publishSoon(k)
+		}
+		ru.step(CloudKitSpacing - time.Millisecond)
+		b.wantSaved("target", "digest", "workbench")
+		ru.step(time.Millisecond)
+		b.wantSaved("target", "digest", "workbench", "target", "digest", "workbench")
+	})
+}
+
+// A batch never outgrows one relay request: the kind that does not fit starts
+// the next one, and a kind too big for any batch goes alone.
+func TestBatchStaysWithinOneRequest(t *testing.T) {
+	b := newBatchRig(t, transport.KindRelay, append([]Kind{"track"}, batched...)...)
+	body := func(n int) string { return `{"v":"` + strings.Repeat("a", n) + `"}` }
+	b.src["target"].set(item("1", body(500<<10)))
+	b.src["track"].set(item("1", body(100<<10)))
+	b.src["digest"].set(item("1", body(500<<10)))
+	b.src["workbench"].set(item("1", body(800<<10)))
+	rep := b.cycle(b.publisherWith(Config{Transport: b.tr}, b.all...))
+	b.wantSaved("target+track", "workbench", "digest")
+	if rep.Saved != 4 {
+		t.Fatalf("cycle = %+v", rep)
+	}
+}
