@@ -265,7 +265,7 @@ func TestWatchmanGuard_CodexPatchProgramAsRm(t *testing.T) {
 		"script -q /dev/null X", "taskpolicy -b X", "sandbox-exec -p a X", "watch X", "watch 'X'", "unbuffer X", "npx X", "uv run X",
 		"direnv exec . X", `find . -exec sh -c 'X' \;`, "fish -c 'X'", "tcsh -c 'X'", "su -c 'X'", "busybox sh -c 'X'", "tmux new -d 'X'",
 		"$RUN X", "rg() { \"$@\"; }; rg X", "rg a --pre 'X' .", "git rebase -x 'X' HEAD~1",
-		"cat <<END-Q\ntext\nEND-Q\nX", "cat <<END.X\ntext\nEND.X\nX", "cat <<'END-Q'\ntext\nEND-Q\nX", "cat <<EOF\n\tEOF\nEOF\nX",
+		"cat <<END-Q\ntext\nEND-Q\nX", "cat <<END.X\ntext\nEND.X\nX", "cat <<'END-Q'\ntext\nEND-Q\nX", "cat <<EOF\n\tEOF\ntext\nEOF\nX",
 		"cat <<-EOF\ntext\n\tEOF\nX", "cat <<\\EOF\ntext\nEOF\nX", "cat <<E'O'F\ntext\nEOF\nX", "cat <<A <<B\na\nA\nb\nB\nX",
 		"cat > a.md <<END-Q\ntext\nEND-Q\nX", "echo 'X' > a.sh; sh a.sh", "psql <<'EOF'\n\\! X\nEOF",
 	} {
