@@ -6,10 +6,12 @@ An agent reads "Every role" and the section of its own role.
 
 **Paths.** The prompt gives the worktree, the run folder, the commit, the unit, the role and the result file. Every path in a unit and in your result is relative to the worktree (`internal/db/db.go`), never absolute.
 
-**The unit** (`units/<unit>.json`): `files` is the code you review, `tests` the tests next to it. For each module, `worst` is the worst mistake it can make, `protected` the documents that guard it (links start in `docs/`), `data` and `effects` its codes:
+**The unit** (`units/<unit>.json`): `files` is the code you review, `tests` the tests next to it. For each module, `worst` is the worst mistake it can make, `protected` the documents that guard it (links are relative to `docs/`; `surface: <id>` is the section `<id>` of `docs/security/surfaces.md`), `data` and `effects` its codes:
 
 - `data`: S secrets, M raw messages, mail and recordings, P people, D derived text, O the owner's own work, C code and files, T technical.
 - `effects`: E acts outside as the owner, A calls an AI, N network or socket, R runs programs, W writes the database, F writes files, X deletes.
+
+**Swift tests.** `tests` never holds Swift tests, so an empty list does not mean that there are none. Before you write an empty `test` for Swift code, Grep its type and function names in `WatchtowerDesktop/Tests`, `WatchtowerKit/Tests`, `WatchtowerMobile/Tests`, `WatchtowerChat/Tests`, `WatchtowerChatText/Tests` and `WatchtowerInterface/Tests`.
 
 **Severity.**
 
@@ -63,13 +65,13 @@ Vulnerabilities and failures of one unit. Read all of `files`, in whole.
 
 Read first: the `protected` documents of the modules, their contracts in `docs/inventory/` (`docs/inventory/README.md` maps modules to files), and `docs/security/surfaces.md`.
 
-**1. Vulnerabilities.** Only where a module has secrets, raw data or people (S, M, P, D, C) or an effect outside its own tables (E, A, N, R, F, X). When a module has no codes, decide from its code. For each code read the file in `.claude/skills/security-audit/engine/` first:
+**1. Vulnerabilities.** Only where a module has secrets, raw data or people (S, M, P, D, C) or an effect outside its own tables (E, A, N, R, F, X). O, T and W alone do not count. When a module has no codes, decide from its code. For each code read the file in `.claude/skills/security-audit/engine/` first:
 
 | Code or place | Engine file |
 |---|---|
 | any | `ATTACK-CLASSES.md`, `VALIDATION-AND-REPORTING.md` |
 | S | `WEB-PROTOCOL-AND-AUTH.md`, `DATA-ISOLATION-AND-LIFECYCLE.md` |
-| M, P, D, O, W, X | `DATA-ISOLATION-AND-LIFECYCLE.md` |
+| M, P, D, X | `DATA-ISOLATION-AND-LIFECYCLE.md` |
 | A, or text that reaches a model | `AI-AND-LLM.md` |
 | N | `PROTOCOLS-RPC-AND-MESSAGING.md`, `WEB-PROTOCOL-AND-AUTH.md`, `RESOURCE-EXHAUSTION-AND-AVAILABILITY.md` |
 | E | `AI-AND-LLM.md` (who can cause the action), `WEB-PROTOCOL-AND-AUTH.md` |
@@ -134,7 +136,7 @@ Not a finding: two copies that give the same result; one side that does not have
 
 ## ui
 
-One screen: is it clear, and does it say what happens? Read all of `files`, and `docs/design/desktop-style-guide.md`.
+One screen: is it clear, and does it say what happens? A unit of shared controls (such as `Common` or `Components`) is no screen: there each control takes the place of a screen, and you judge it in the screens that use it. Read all of `files`, and `docs/design/desktop-style-guide.md`.
 
 Find the pictures of this screen in `shots/mac/` or `shots/iphone/` of the run folder by their names, and open them with Read. Look at each one before you read the code of that state.
 

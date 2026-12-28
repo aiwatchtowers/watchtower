@@ -439,8 +439,9 @@ class ModuleReviewTest(unittest.TestCase):
 
         # No iPhone, no Go: only the writers. The whole code base ends the wave.
         got = self.replan("c2")
-        self.assertEqual([i for i in self.cross(got) if "only-screens" in i],
-                         ["seam-only-screens-writers"])
+        # Home is C2, but its part was done with its C1 module.
+        self.assertEqual(self.cross(got), ["ui-home", "ui-usage", "seam-only-screens-writers",
+                                           "architecture"])
         self.assertEqual([m["path"] for u in got["units"] if "only-screens" in u["id"]
                           for m in u["modules"]],
                          [VIEWS + "Usage", "WatchtowerDesktop/Sources/WatchtowerCore/Chat/Deep",
@@ -457,6 +458,9 @@ class ModuleReviewTest(unittest.TestCase):
         got = self.replan("modules", "--module", "b", "d", "--architecture")
         self.assertEqual(self.cross(got), ["architecture"])
         self.assertEqual([m["name"] for m in got["units"][-1]["modules"]], ["b", "d"])
+        # An empty list would mean the whole code base.
+        self.assertEqual(self.cross(self.replan("modules", "--module", "gone",
+                                                "--architecture")), [])
         shutil.rmtree(self.run_dir)
         self.assertIn("--architecture", self.plan("c1", "--architecture", code=1).stderr)
 
@@ -490,7 +494,8 @@ class ModuleReviewTest(unittest.TestCase):
     def test_parts_unreadable(self):
         text = business(("Daily work", "Mac", "`a`", "Views/Home"))
         for broken in (text.replace("### Daily work", "### Daily job"),
-                       text.replace("- **Go:**", "- Go:")):
+                       text.replace("- **Go:**", "- Go:"),
+                       text[:text.index("### Daily")] + "## Code modules\n\n"):
             shutil.rmtree(self.repo)
             self.setup_repo(broken + table("Alpha: Go", ("a", "C1")),
                             {"internal/a/a.go": go_file("a", 2)})
@@ -514,6 +519,10 @@ class ModuleReviewTest(unittest.TestCase):
                       "WatchtowerDesktop/Sources/WatchtowerCore/Database",
                       "WatchtowerKit/Sources/WatchtowerSync/Replica"):
             self.assertIn("`%s`" % place, briefs["seam"])
+        for part in ("Desktop", "Kit", "Mobile", "Chat", "ChatText", "Interface"):
+            tests = "Watchtower%s/Tests" % part
+            self.assertIn("`%s`" % tests, briefs["Every role"])
+            self.assertTrue(os.path.isdir(os.path.join(SKILL, "..", "..", "..", tests)), tests)
         # The JSON shapes in the briefs are the ones run.py accepts.
         shapes = [json.loads(b) for b in re.findall(r"```json\n(.*?)```", text, re.S)]
         finding = shapes[0]["findings"][0]

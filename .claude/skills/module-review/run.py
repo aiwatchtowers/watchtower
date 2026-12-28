@@ -190,7 +190,8 @@ def read_parts(path, present):
             header = None
         elif header is None:
             header = cells
-        elif part is None and "Where" in header and len(cells) == len(header):
+        elif part is None and "Where" in header and len(cells) == len(header) \
+                and set(cells[0]) - set(":- "):
             where[re.sub(r"\[(.*?)\]\(.*?\)", r"\1", cells[0])] = cells[header.index("Where")]
         if part is None:
             continue
@@ -203,6 +204,9 @@ def read_parts(path, present):
                 prefix = names[0].rpartition("/")[0] if names else ""
                 part["folders"] += names[:1] + [os.path.join(prefix, n) for n in names[1:]]
 
+    alone = set(where) - {part["name"] for _, part in parts}
+    if alone:
+        raise Problem("%s: no section for the business part %r" % (path, min(alone)))
     out = []
     for number, part in parts:
         if part["name"] not in where or part["go"] is None:
@@ -420,14 +424,26 @@ def add_ui_units(units, modules, repo, limit):
                              tests_of(m, files), lines, ["ui"])
 
 
-def add_seam_units(units, parts, modules, wave_modules):
-    """Up to three jobs for every part with a file of the wave. A job names no
-    files: the part is where the agent starts, the whole code is where it looks."""
+def parts_of_wave(parts, modules, wave, full):
+    """The parts whose seams this wave checks. A part has modules of several levels;
+    c1, c2 and c3 take it once, with its most dangerous one."""
+    def touched(some):
+        return {p for m in some for f in m["files"] for p in parents(f)}
+
+    if wave in WAVE_LEVEL:
+        done = touched(m for m in modules if m["level"] < WAVE_LEVEL[wave])
+        parts = [p for p in parts if not done.intersection(p["paths"])]
+    elif wave == "pilot":
+        parts = [p for p in parts if p["name"] in PILOT_PARTS]
+    now = touched(full)
+    return [p for p in parts if now.intersection(p["paths"])]
+
+
+def add_seam_units(units, parts, modules):
+    """Up to three jobs for each part. A job names no files: the part is where the
+    agent starts, the whole code is where it looks."""
     by_path = {m["path"]: m for m in modules}
-    touched = {p for m in wave_modules for f in m["files"] for p in parents(f)}
     for part in parts:
-        if not touched.intersection(part["paths"]):
-            continue
         members = [by_path.get(p) or new_module(p, p, "", "") for p in part["paths"]]
         for job, exists in (("go-swift", part["go"]), ("mac-iphone", part["iphone"]),
                             ("writers", True)):
@@ -578,10 +594,10 @@ def cmd_plan(args):
     full = [m for m in read if m["files"]]
     units = build_units(full, repo, args.limit)
     add_ui_units(units, full, repo, args.limit)
-    add_seam_units(units, [p for p in parts if args.wave != "pilot" or p["name"] in PILOT_PARTS],
-                   modules + unmapped, full)
-    if args.wave == "c2" or args.architecture:
-        # No modules means the whole code base.
+    add_seam_units(units, parts_of_wave(parts, modules + unmapped, args.wave, full),
+                   modules + unmapped)
+    if args.wave == "c2" or (args.architecture and picked):
+        # Only c2 gives no modules: that means the whole code base.
         add_unit(units, "architecture", "", "architecture",
                  picked if args.architecture else [], [], [], 0, ["architecture"])
     for u in units:  # a copy of each unit for its agents
