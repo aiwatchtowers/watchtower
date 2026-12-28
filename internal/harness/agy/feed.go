@@ -306,7 +306,13 @@ func childTranscript(c sessionfeed.Conversation, child string) (string, error) {
 	if err != nil {
 		return "", err //nolint:wrapcheck // never shown
 	}
-	path := filepath.Join(logsIn(brain, child), fullTranscript)
+	return plainTranscript(brain, child)
+}
+
+// plainTranscript is conversation id's transcript in the resolved folder
+// brain, with no link on the way: errRefused.
+func plainTranscript(brain, id string) (string, error) {
+	path := filepath.Join(logsIn(brain, id), fullTranscript)
 	resolved, err := filepath.EvalSymlinks(path)
 	var onDisk *fs.PathError
 	switch {

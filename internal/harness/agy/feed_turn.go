@@ -31,6 +31,8 @@ const (
 	// owner refused. Under another wording the row stays working until the
 	// next prompt, Stop or exit.
 	ownerDeclined = "user denied permission"
+	// hookDenied begins the error of a step a PreToolUse hook refused.
+	hookDenied = "tool call denied by pre-tool hook"
 	// turnWindowBytes is how much of the transcript's end the first read takes.
 	turnWindowBytes = 256 << 10
 	// fullTranscript is a conversation's transcript with nothing cut. The

@@ -4,6 +4,7 @@ package agy
 import (
 	"maps"
 
+	"watchtower/internal/agentlog"
 	"watchtower/internal/devpack"
 	"watchtower/internal/harness"
 	"watchtower/internal/harness/llmclient"
@@ -28,7 +29,8 @@ func New() harness.Harness { return module{} }
 // transport over ACP (llm.go, chat.go, clients.go), a session agent started
 // through `workbench launch-args` (launch.go, with the folder trust of
 // trust.go), and the plan-usage reader the daemon polls (plan_usage.go).
-// The session feed reads its transcripts (feed.go); its analytics import nothing.
+// The session feed (feed.go) and the analytics import (analytics.go) read its
+// transcripts.
 type module struct{}
 
 // ID implements harness.Harness.
@@ -108,19 +110,12 @@ func (module) ReportsToolCalls() bool { return adapter{}.ReportsToolCalls() }
 // TranscriptDir implements harness.Feed.
 func (module) TranscriptDir(e harness.Env) string { return adapter{}.Home(e) }
 
-// AnalyticsRoots implements harness.Analytics: no folder is scanned
-// (Caps().Session.Analytics is off) until the importer reads its transcripts.
-func (module) AnalyticsRoots(harness.Env) []string { return nil }
-
-// AnalyticsReport implements harness.Analytics: nothing is imported, so no
-// event counts in a rate and the report's texts keep their neutral wording.
-func (module) AnalyticsReport() harness.AnalyticsReport { return harness.AnalyticsReport{} }
-
 var (
 	_ harness.LLM               = module{}
 	_ harness.ProviderRow       = module{}
 	_ llmclient.Builder         = module{}
 	_ harness.Analytics         = module{}
+	_ agentlog.SessionLogs      = module{}
 	_ harness.SessionAgent      = module{}
 	_ harness.ToolCallReporter  = module{}
 	_ harness.WorkbenchSetup    = module{}

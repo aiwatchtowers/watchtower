@@ -122,6 +122,8 @@ A Codex sub-agent's rollout is also read when, and only when, a rollout Watchtow
 - `internal/harness/copilot/analytics_test.go::TestCopilotImportSkipsForeignSessions`
 - `internal/harness/copilot/analytics_paths_test.go::TestCopilotSessionLogStrictLocate`
 - `internal/harness/copilot/analytics_paths_test.go::TestCopilotSessionLogRecordedHomeStrict` (the search for the home too)
+- `internal/harness/agy/analytics_test.go::TestAgyAnalyticsLogFile`
+- `internal/harness/agy/analytics_test.go::TestAgyAnalyticsSkipsACPConversations`
 
 **Locked since:** 2026-10-15
 
@@ -138,6 +140,7 @@ A Codex sub-agent's rollout is also read when, and only when, a rollout Watchtow
 **Test guards:**
 - `internal/agentlog/codex_test.go::TestAgentlog05_CodexReadOnly` (codex: plain and compressed rollouts, every file's mode, mtime and hash under `CODEX_HOME` unchanged, nothing added; extended, not relaxed, to cover sub-agent rollouts too: a parent, a child and a grandchild)
 - `internal/harness/copilot/analytics_test.go::TestAgentlog05_CopilotReadOnly` (every entry of the Copilot home unchanged after a first scan and after one of the grown log, nothing added)
+- `internal/harness/agy/analytics_test.go::TestAgentlog05_AgyReadOnly` (the same for agy's home)
 
 **Locked since:** 2026-10-15
 
@@ -249,3 +252,4 @@ A Codex sub-agent's rollout is also read when, and only when, a rollout Watchtow
 - 2026-12-17 (board #3124, final review): the daily rollup rewrites a stored day and agent of the same workbench whose calls all moved to another day (a replay re-stamping them) as a zero row with a zero signature; the row is kept, never dropped, so AGENTLOG-08 holds as worded. Only days from the workbench's oldest day with a call on are reconciled (an older row may be the only record left), and the zero rows are written only after every other day of the pass was written, so the calls are never missing from History while their new day is unstored. Another workbench's rows are not touched. The signature gains `sig_parser` and `sig_results` (migration 00005, unshipped, edited in place). Guards `TestAgentlog08_*` unchanged; new tests `TestRollupDaily_MovedCallsZeroTheirOldDay`, `TestRollupDaily_MovedDayZeroedOnlyAfterItsNewDay`, `TestRollupDaily_KeepsDaysBeforeTheOldestCall`. Nothing relaxed.
 - 2026-12-21 (board #3436, native session delivery Task 8): Claude parser v6 (`CodexParserVersion` stays 5) — a `user` record with a peer origin (a line another session or the session's own subagent sent) is stored as an `owner_turn` with trigger `notification` plus one notifications insert, not as the owner's turn, so the idle gap it closes is no longer model time (AGENTLOG-06); a queued peer attachment stays an insert only. Files read by an older build are reparsed once and the same key now says `notification` (`TestScan_ReparseTurnsAPeerRecordFromOwnerToNotification`, `TestTimeModel_PeerWakeOfAnIdleSessionIsNotModelTime`). `TestAgentlogPeerPromptIsNotTheOwners` (this task's own test) now expects the two peer user records as notification turns. Every inventory guard runs unchanged. Nothing relaxed.
 - 2026-12-25 (board #3399, OpenCode harness Task A1): AGENTLOG-09 added (OpenCode conversations pulled through `session export`). agentlog.db migration 00008 adds `agent_log_cursors` (written as 00007, renumbered when the branch met Copilot's 00007 `reported_nano_aiu`); `TestOpen_SchemaAndPerms` counts eight migrations, and the three `TestMigration00006_*` tests open their file at version 6, where 00006 is the newest, with every assertion unchanged. AGENTLOG-01..08 and their guards are not edited. Review round 1 (same branch, before the first merge): the cursor is per workbench folder and compared by `revision`, long conversations are stored in slices, and AGENTLOG-09 names the ownership exception. Round 2: guards for the order of sub-agents, one named by a conversation that did not start it, and a conversation in two rows. Nothing relaxed.
+- 2026-12-28 (Antigravity, board #3033, Task A1): guards for agy session transcripts added to AGENTLOG-04 (`TestAgyAnalyticsLogFile`, `TestAgyAnalyticsSkipsACPConversations`) and AGENTLOG-05 (`TestAgentlog05_AgyReadOnly`). Lists only: no contract text and no older guard is edited.

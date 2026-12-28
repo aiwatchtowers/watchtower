@@ -117,7 +117,7 @@ func (adapter) Caps() sessionagent.Caps {
 	return sessionagent.Caps{
 		StateEvents:   []string{"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "StopFailure", "Interrupt"},
 		FailureSignal: sessionagent.SignalHook, InterruptSignal: sessionagent.SignalPull,
-		PhoneInput: true, SubagentFeed: true,
+		PhoneInput: true, SubagentFeed: true, Analytics: true,
 		LaunchHooks: true, StartPrompts: true,
 	}
 }
@@ -144,8 +144,7 @@ func (adapter) StoresTranscriptPath() bool { return true }
 
 func (adapter) Binary(e harness.Env) (string, string) { return setup{}.Binary(e) }
 
-// transcript is the row's own, for its owner's text. Analytics imports
-// nothing (Caps.Analytics is off).
+// transcript is the row's own, for its owner's text.
 type transcript struct{ row sessionagent.Row }
 
 // OwnerText is what the owner typed, as the feed tells it apart: not the

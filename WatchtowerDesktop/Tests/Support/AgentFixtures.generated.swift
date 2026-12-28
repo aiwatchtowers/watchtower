@@ -242,7 +242,7 @@ package enum AgentFixtures {
             unguarded: true,
             preparesSession: true,
             reportsToolCalls: true,
-            sessionCaps: ["analytics": false, "analytics_context": false, "app_session_id": false, "background_tasks": false, "claude_session_files": false, "compressed_transcript": false, "elicitation": false, "idle_signal": false, "launch_hooks": true, "midturn_input": false, "permission_wait": false, "phone_input": true, "registry_probe": false, "start_prompts": true, "subagent_feed": true, "wake": false],
+            sessionCaps: ["analytics": true, "analytics_context": false, "app_session_id": false, "background_tasks": false, "claude_session_files": false, "compressed_transcript": false, "elicitation": false, "idle_signal": false, "launch_hooks": true, "midturn_input": false, "permission_wait": false, "phone_input": true, "registry_probe": false, "start_prompts": true, "subagent_feed": true, "wake": false],
             failureSignal: "hook",
             transcriptLookup: "stored_path",
             submit: [0x0D],

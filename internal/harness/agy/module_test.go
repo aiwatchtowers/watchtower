@@ -39,7 +39,7 @@ func TestAgyModuleInfo(t *testing.T) {
 	assert.False(t, c.Session.AppSessionID, "agy makes its own conversation id")
 	assert.False(t, c.Session.PermissionWait)
 	assert.True(t, c.Session.LaunchHooks, "a hook finds its row by the terminal's variable")
-	assert.False(t, c.Session.Analytics)
+	assert.True(t, c.Session.Analytics)
 	assert.NotNil(t, c.Session.StateEvents, "the registry JSON carries a list, never null")
 	assert.Equal(t, harness.PhoneCaps{Input: true}, c.Session.Phone())
 
@@ -53,7 +53,8 @@ func TestAgyModuleInfo(t *testing.T) {
 	a, ok := harness.As[harness.Analytics](h)
 	require.True(t, ok, "every session agent has a row in the report's rules")
 	assert.Empty(t, a.AnalyticsRoots(harness.Env{}))
-	assert.Equal(t, harness.AnalyticsReport{}, a.AnalyticsReport())
+	assert.Equal(t, harness.AnalyticsReport{TextVariant: ".agy", CountsDenials: true, PauseKeepsCache: true}, a.AnalyticsReport(),
+		"it stores no compaction, so none may read as zero")
 	assert.False(t, has[harness.Launcher](h))
 	assert.True(t, has[harness.CLILauncher](h))
 	assert.False(t, has[harness.LaunchPending](h))

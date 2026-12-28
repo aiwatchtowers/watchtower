@@ -1,0 +1,634 @@
+package agy
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/agentlog"
+	"watchtower/internal/agentlogdb"
+	"watchtower/internal/agentreport"
+	"watchtower/internal/db"
+	"watchtower/internal/harness"
+	"watchtower/internal/sessionfeed"
+)
+
+var updateAnalytics = flag.Bool("update", false, "rewrite testdata/analytics/import.golden.json")
+
+// importFixture is a workbench with its two stores and an agy home.
+type importFixture struct {
+	t      *testing.T
+	dir    string
+	home   string
+	d      *db.DB
+	al     *agentlogdb.DB
+	folder string
+	wb     int64
+}
+
+func newImportFixture(t *testing.T) *importFixture {
+	t.Helper()
+	dir := t.TempDir()
+	d, err := db.Open(filepath.Join(dir, "w.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = d.Close() })
+	al, err := agentlogdb.Open(filepath.Join(dir, "agentlog.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = al.Close() })
+	_, err = agentlogdb.MoveFromMain(context.Background(), d, al, filepath.Join(dir, "agentlog.db.move.lock"))
+	require.NoError(t, err)
+	folder, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	wb, err := d.CreateWorkbench("app", folder)
+	require.NoError(t, err)
+	require.NoError(t, d.SetWorkbenchAgentAnalytics(wb, true))
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	return &importFixture{t: t, dir: dir, home: home, d: d, al: al, folder: folder, wb: wb}
+}
+
+// imported is a fixture whose session parentID has the transcript text, read once.
+func imported(t *testing.T, text string) (*importFixture, *agentlog.Result) {
+	t.Helper()
+	f := newImportFixture(t)
+	f.session(f.wb, string(ID), parentID)
+	f.write(parentID, text)
+	return f, f.scan()
+}
+
+func (f *importFixture) session(wb int64, kind, sid string) {
+	f.t.Helper()
+	_, err := f.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, agent_transcript_path)
+		VALUES (?, ?, 't', ?, ?, ?)`, wb, kind, f.folder, sid, f.logPath(sid))
+	require.NoError(f.t, err)
+}
+
+func (f *importFixture) logPath(sid string) string {
+	return filepath.Join(logsIn(filepath.Join(f.home, "brain"), sid), fullTranscript)
+}
+
+// write appends text to sid's transcript.
+func (f *importFixture) write(sid, text string) {
+	f.t.Helper()
+	p := f.logPath(sid)
+	require.NoError(f.t, os.MkdirAll(filepath.Dir(p), 0o700))
+	fh, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	require.NoError(f.t, err)
+	_, err = fh.WriteString(text)
+	require.NoError(f.t, err)
+	require.NoError(f.t, fh.Close())
+}
+
+func (f *importFixture) env() harness.Env {
+	return harness.Env{Overrides: map[harness.ID]harness.Override{ID: {Home: func() string { return f.home }}}}
+}
+
+func (f *importFixture) options() agentlog.Options {
+	return agentlog.Options{ClaudeDir: filepath.Join(f.dir, "claude"), CodexHome: filepath.Join(f.dir, "codex"), Env: f.env()}
+}
+
+func (f *importFixture) scan() *agentlog.Result {
+	f.t.Helper()
+	res, err := agentlog.Scan(context.Background(), f.d, f.al, f.wb, f.options())
+	require.NoError(f.t, err)
+	return res
+}
+
+// importRow is a stored event as the tests compare it.
+type importRow struct {
+	Key, Kind, Name, Target, Trigger, Outcome, ErrorClass string
+	In, Out, CacheRead                                    int64
+	Cost                                                  float64
+	CostEstimated                                         bool
+}
+
+func (f *importFixture) rows() []importRow {
+	f.t.Helper()
+	rs, err := f.al.Query(`SELECT key, kind, name, target, trigger, outcome, error_class, input_tokens, output_tokens,
+		cache_read_tokens, cost_usd, cost_estimated FROM agent_log_events ORDER BY src_offset, key`)
+	require.NoError(f.t, err)
+	defer func() { _ = rs.Close() }()
+	var out []importRow
+	for rs.Next() {
+		var r importRow
+		require.NoError(f.t, rs.Scan(&r.Key, &r.Kind, &r.Name, &r.Target, &r.Trigger, &r.Outcome, &r.ErrorClass, &r.In, &r.Out,
+			&r.CacheRead, &r.Cost, &r.CostEstimated))
+		out = append(out, r)
+	}
+	require.NoError(f.t, rs.Err())
+	return out
+}
+
+// says is the tools' outcomes and the turns' triggers of sid, in the order of its transcript.
+func (f *importFixture) says(sid string) (tools, turns []string) {
+	f.t.Helper()
+	for _, r := range f.rows() {
+		if !strings.Contains(r.Key, sid) {
+			continue
+		}
+		switch r.Kind {
+		case "tool":
+			said := strings.TrimSpace(r.Name + " " + r.Target)
+			said += ": " + r.Outcome
+			if r.ErrorClass != "" {
+				said += ", " + r.ErrorClass
+			}
+			tools = append(tools, said)
+		case "owner_turn":
+			turns = append(turns, r.Trigger)
+		}
+	}
+	return tools, turns
+}
+
+// offset is the stored read offset of sid's transcript, -1 without a file row.
+func (f *importFixture) offset(sid string) int64 {
+	f.t.Helper()
+	file, err := f.al.GetAgentLogFile(f.logPath(sid))
+	require.NoError(f.t, err)
+	if file == nil {
+		return -1
+	}
+	return file.ReadOffset
+}
+
+func (f *importFixture) count(query string) int {
+	f.t.Helper()
+	var n int
+	require.NoError(f.t, f.al.QueryRow(query).Scan(&n))
+	return n
+}
+
+func (f *importFixture) overview() *agentreport.Overview {
+	f.t.Helper()
+	ov, err := agentreport.BuildOverview(f.d, f.al, f.wb, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC), agentreport.English, "")
+	require.NoError(f.t, err)
+	return ov
+}
+
+func capture(t *testing.T, name string) string {
+	t.Helper()
+	return string(readFile(t, "testdata/l0/tui-1.6.4/transcript_"+name+".golden.jsonl"))
+}
+
+func analyticsLog(t *testing.T) string {
+	t.Helper()
+	return string(readFile(t, "testdata/conformance/analytics/events.jsonl"))
+}
+
+// parsed reads text from offset start on, in slices of maxRows rows.
+func parsed(t *testing.T, text string, start, maxRows int) (events []agentlogdb.AgentLogEvent, results []agentlogdb.AgentToolResult, end int) {
+	t.Helper()
+	for range len(text) + 1 {
+		pr, err := module{}.ParseSessionLog(strings.NewReader(text[start:]), int64(start), agentlog.ParseOptions{SessionUUID: parentID, MaxRows: maxRows})
+		require.NoError(t, err)
+		events, results, start = append(events, pr.Events...), append(results, pr.ToolResults...), start+int(pr.Consumed)
+		if !pr.More {
+			return events, results, start
+		}
+	}
+	t.Fatal("the slices do not reach the end")
+	return nil, nil, 0
+}
+
+// exited is a command's result with that exit code.
+func exited(code string) string { return stepLine(stepResult, "x", `,"exit_code":`+code) }
+
+// failedWith is a result with status ERROR.
+func failedWith(text string) string {
+	return strings.Replace(stepLine(stepResult, "x", `,"error":`+quoted(text)), `"DONE"`, `"ERROR"`, 1)
+}
+
+func madeKid(id string) string {
+	at := "2026-12-27T10:00:01Z"
+	return resultLine("Created At: " + at + "\nCompleted At: " + at + "\nCreated the following subagent:\n{\n  \"conversationId\":  \"" + id + "\"\n}\n")
+}
+
+func TestAgyAnalyticsGolden(t *testing.T) {
+	text := analyticsLog(t)
+	f, res := imported(t, text)
+	require.NoError(t, res.FirstFailure)
+	assert.Equal(t, 1, res.Sessions)
+	assert.Equal(t, 1, res.FilesScanned)
+	assert.Equal(t, map[string]int{"X_CONFORMANCE_UNKNOWN": 1}, res.UnknownRecords)
+
+	var s struct {
+		Agent, Model, StartedAt, EndedAt string
+		Project, Terminal                bool
+	}
+	require.NoError(t, f.al.QueryRow(`SELECT agent, model, started_at, ended_at, project_id = ?, terminal_session_id IS NOT NULL
+		FROM agent_log_sessions WHERE session_uuid = ?`, f.wb, parentID).
+		Scan(&s.Agent, &s.Model, &s.StartedAt, &s.EndedAt, &s.Project, &s.Terminal))
+	file, err := f.al.GetAgentLogFile(f.logPath(parentID))
+	require.NoError(t, err)
+	require.NotNil(t, file)
+	assert.Equal(t, int64(len(text)), file.ReadOffset)
+	assert.Equal(t, string(ID), file.Agent)
+	assert.Equal(t, analyticsParserVersion, file.ParserVersion)
+
+	got, err := json.MarshalIndent(struct {
+		Session any
+		Rows    []importRow
+	}{s, f.rows()}, "", "  ")
+	require.NoError(t, err)
+	got = append(got, '\n')
+	path := filepath.Join("testdata", "analytics", "import.golden.json")
+	if *updateAnalytics {
+		require.NoError(t, os.WriteFile(path, got, 0o600))
+	}
+	assert.Equal(t, string(readFile(t, path)), string(got), "go test ./internal/harness/agy -run TestAgyAnalyticsGolden -update")
+
+	again := f.scan()
+	assert.Equal(t, 1, again.FilesSkipped)
+	assert.Zero(t, again.EventsWritten)
+}
+
+// What the captured transcripts say of a call's end. A call whose end is not
+// told stays pending.
+func TestAgyAnalyticsOutcomes(t *testing.T) {
+	const run = "Bash"
+	f := newImportFixture(t)
+	n := 0
+	twoCommands := answerWith("run_command", "run_command")
+	for name, c := range map[string]struct {
+		text         string
+		tools, turns []string
+	}{
+		"captured: run, then an interrupted answer": {capture(t, "tool_run"), []string{"Bash echo: ok"}, []string{"owner", "owner", "owner", "interrupt"}},
+		"captured: declined":                        {capture(t, "declined_tool"), []string{"Bash touch: denied, user-rejected"}, []string{"owner"}},
+		"captured: denied by a hook":                {capture(t, "denied_by_hook"), []string{"Bash echo: denied, permission-rule"}, []string{"owner", "owner", "owner"}},
+		"captured: interrupted call":                {capture(t, "interrupted_tool"), []string{"Bash sleep: interrupted"}, []string{"owner", "interrupt"}},
+		"captured: two, one declined":               {capture(t, "parallel_declined"), []string{"Bash cat: interrupted", "Bash cat: denied, user-rejected"}, []string{"owner"}},
+		"captured: a subagent":                      {capture(t, "subagent_parent"), []string{"Agent research: ok"}, []string{"owner", "notification"}},
+		"exit code":                                 {twoCommands + exited("2") + exited("0"), []string{run + ": error, exit_code", run + ": ok"}, nil},
+		"exit code of another type":                 {twoCommands + exited(`"2"`) + exited("0"), []string{run + ": pending", run + ": ok"}, nil},
+		"another error":                             {answerWith("run_command") + failedWith("example"), []string{run + ": error, other"}, nil},
+		"a status we do not know":                   {answerWith("run_command") + endedAs("PAUSED"), []string{run + ": pending"}, nil},
+		"both canceled is one interrupt":            {twoCommands + endedAs("CANCELED") + endedAs("CANCELED"), []string{run + ": interrupted", run + ": interrupted"}, []string{"interrupt"}},
+		"no result":                                 {answerWith("run_command") + answerWith(), []string{run + ": pending"}, nil},
+		"more results than calls":                   {answerWith("run_command") + exited("0") + exited("1"), []string{run + ": ok"}, nil},
+		"a broken line may have been a result":      {twoCommands + "not json\n" + exited("1"), []string{run + ": pending", run + ": pending"}, nil},
+		"a broken answer has the next results":      {answerWith("run_command") + "not json\n" + exited("1"), []string{run + ": pending"}, nil},
+		"a subagent that came late": {answerWith("A", "run_command", "read_file") + exited("1") + endedAs("DONE") + madeKid(kidID),
+			[]string{"Agent: ok", run + ": error, exit_code", "Read: ok"}, nil},
+		"two subagents, both late": {answerWith("A", "B", "run_command") + exited("1") + madeKid(kidID) + madeKid(rootID),
+			[]string{"Agent: ok", "Agent: ok", run + ": error, exit_code"}, nil},
+	} {
+		n++
+		sid := fmt.Sprintf("00000000-0000-0000-0000-%012d", n)
+		f.session(f.wb, string(ID), sid)
+		f.write(sid, c.text)
+		require.NoError(t, f.scan().FirstFailure, name)
+		t.Run(name, func(t *testing.T) {
+			tools, turns := f.says(sid)
+			assert.Equal(t, c.tools, tools)
+			assert.Equal(t, c.turns, turns)
+		})
+	}
+}
+
+func TestAgyAnalyticsTurns(t *testing.T) {
+	for name, c := range map[string]struct{ line, want string }{
+		"owner":              {userLine("hello"), "owner"},
+		"brief":              {userLine(sessionfeed.BriefPrefix + "1 x"), "hook"},
+		"delivered line":     {userLine("[Message from #2 \"x\"] hello"), "notification"},
+		"beside the draft":   {userLine("draft [Message from #2 \"x\"] hello"), "notification"},
+		"an answer to it":    {messageLine(kidID, "pear"), "notification"},
+		"agy's own":          {messageLine("system", "x"), ""},
+		"no text":            {userLine(" "), ""},
+		"unreadable message": {stepLine(stepSystem, "x", ""), ""},
+	} {
+		events, _, end := parsed(t, c.line, 0, 0)
+		assert.Equal(t, len(c.line), end, name)
+		got := ""
+		if len(events) > 0 {
+			got = events[0].Trigger
+		}
+		assert.Equal(t, c.want, got, name)
+	}
+}
+
+// The ledger holds names and targets, never what was said (AGENTLOG-01).
+func TestAgyAnalyticsStoredNames(t *testing.T) {
+	for name, c := range map[string]struct{ call, name, target string }{
+		"command":       {`{"name":"run_command","args":{"CommandLine":"git commit -m 'private words'"}}`, "Bash", "git commit"},
+		"file":          {`{"name":"read_file","args":{"Path":"/w/a/b.go"}}`, "Read", "a/b.go"},
+		"file outside":  {`{"name":"read_file","args":{"Path":"/private words"}}`, "Read", "<outside>"},
+		"no whole path": {`{"name":"read_file","args":{"Path":"private words"}}`, "Read", ""},
+		"subagent":      {`{"name":"invoke_subagent","args":{"TypeName":"private words","Role":"private"}}`, "Agent", ""},
+		"mcp":           {`{"name":"call_mcp_tool","args":{"ServerName":"s","ToolName":"t","Arguments":{"a":"private"}}}`, "mcp__s__t", ""},
+		"mcp, odd name": {`{"name":"call_mcp_tool","args":{"ServerName":"private words","ToolName":"t"}}`, "other", ""},
+		"own tool":      {`{"name":"search_web","args":{"Query":"private"}}`, "search_web", ""},
+		"odd name":      {`{"name":"private words"}`, "other", ""},
+	} {
+		pr, err := module{}.ParseSessionLog(strings.NewReader(stepLine(stepModel, "private", `,"tool_calls":[`+c.call+`]`)), 0,
+			agentlog.ParseOptions{SessionUUID: parentID, Folder: "/w"})
+		require.NoError(t, err, name)
+		require.Len(t, pr.Events, 2, name)
+		assert.Equal(t, [2]string{c.name, c.target}, [2]string{pr.Events[1].Name, pr.Events[1].Target}, name)
+		assert.NotContains(t, fmt.Sprintf("%+v", pr.Events), "private", name)
+	}
+}
+
+// Tokens are stored in the columns the report adds up; a model with no list
+// price costs nothing and says so.
+func TestAgyAnalyticsTokens(t *testing.T) {
+	f, _ := imported(t, capture(t, "tool_run"))
+	assert.Equal(t, 4, f.count(`SELECT COUNT(*) FROM agent_log_events WHERE kind = 'api_call' AND cost_usd = 0 AND cost_estimated = 1`))
+	assert.Equal(t, 11488+2436+2276+2194, f.count(`SELECT SUM(input_tokens) FROM agent_log_events`))
+	assert.Equal(t, 9278+9665+9892, f.count(`SELECT SUM(cache_read_tokens) FROM agent_log_events`))
+	assert.Equal(t, 191+152+59+386, f.count(`SELECT SUM(output_tokens) FROM agent_log_events`))
+	ov := f.overview()
+	require.Len(t, ov.Sessions, 1)
+	assert.Empty(t, ov.Sessions[0].TokensNote)
+
+	// Numbers that cannot be right are none.
+	for _, usage := range []string{`"input_tokens":"9"`, `"input_tokens":-9`} {
+		pr, err := module{}.ParseSessionLog(strings.NewReader(stepLine(stepModel, "x", ","+usage+`,"output_tokens":4`)), 0, agentlog.ParseOptions{SessionUUID: parentID})
+		require.NoError(t, err)
+		require.Len(t, pr.Events, 1)
+		assert.Zero(t, pr.Events[0].InputTokens+pr.Events[0].OutputTokens)
+		assert.Equal(t, map[string]int{"<agy-usage>": 1}, pr.Unknown)
+	}
+}
+
+// Only a transcript whose answers carry no tokens is reported so.
+func TestAgyAnalyticsNoTokensSaysSo(t *testing.T) {
+	f, res := imported(t, string(readFile(t, "testdata/feed/chat.jsonl")))
+	require.NoError(t, res.FirstFailure)
+	require.Positive(t, f.count(`SELECT COUNT(*) FROM agent_log_events WHERE kind = 'api_call'`))
+	ov := f.overview()
+	require.Len(t, ov.Sessions, 1)
+	assert.Equal(t, "tokens not reported by Antigravity", ov.Sessions[0].TokensNote)
+}
+
+// A crash after some rows of a slice and before its commit leaves neither the
+// rows nor the offset; the next scan, of a new process, reads on from the
+// stored offset and every row is there once.
+func TestAgyAnalyticsImportIdempotent(t *testing.T) {
+	text := analyticsLog(t)
+	lines := strings.SplitAfter(text, "\n")
+	head := strings.Join(lines[:5], "")
+	f, _ := imported(t, head)
+	before := f.rows()
+	require.NotEmpty(t, before)
+	require.Equal(t, int64(len(head)), f.offset(parentID))
+
+	f.write(parentID, text[len(head):])
+	_, err := f.al.Exec(`CREATE TRIGGER test_fail BEFORE INSERT ON agent_log_events WHEN NEW.name = 'Agent'
+		BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END`)
+	require.NoError(t, err)
+	res := f.scan()
+	require.Error(t, res.FirstFailure)
+	assert.Equal(t, 1, res.FailedFiles)
+	assert.NotContains(t, res.FirstFailure.Error(), f.home, "never the transcript's path")
+	assert.Equal(t, before, f.rows(), "no row of the failed slice is stored")
+	assert.Equal(t, int64(len(head)), f.offset(parentID))
+
+	_, err = f.al.Exec(`DROP TRIGGER test_fail`)
+	require.NoError(t, err)
+	require.NoError(t, f.al.Close())
+	f.al, err = agentlogdb.Open(filepath.Join(f.dir, "agentlog.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = f.al.Close() })
+	late := userLine("late")
+	f.write(parentID, late[:20]) // agy is in the middle of a line
+	require.NoError(t, f.scan().FirstFailure)
+	assert.Equal(t, int64(len(text)), f.offset(parentID), "the half line waits")
+	whole, _ := imported(t, text)
+	assert.Equal(t, whole.rows(), f.rows())
+
+	f.write(parentID, late[20:])
+	f.scan()
+	f.scan()
+	assert.Equal(t, int64(len(text)+len(late)), f.offset(parentID))
+	assert.Len(t, f.rows(), len(whole.rows())+1)
+}
+
+// The transcript is read while an answer's calls run: the offset stays before
+// the answer, so the results that come later find their calls.
+func TestAgyAnalyticsHostClosesBetweenCallAndResult(t *testing.T) {
+	start := userLine("go")
+	turn := answerWith("A", "run_command") + exited("1") + madeKid(kidID)
+	lines := strings.SplitAfter(turn, "\n")
+	f, _ := imported(t, start)
+	for i, tools := range [][]string{
+		{"Agent: pending", "Bash: pending"},
+		{"Agent: error, exit_code", "Bash: pending"}, // as the feed: the first call's until more is known
+		{"Agent: ok", "Bash: error, exit_code"},
+	} {
+		f.write(parentID, lines[i])
+		require.NoError(t, f.scan().FirstFailure)
+		got, turns := f.says(parentID)
+		assert.Equal(t, tools, got, "after line %d", i)
+		assert.Equal(t, []string{"owner"}, turns)
+		want := len(start)
+		if i == 2 {
+			want += len(turn)
+		}
+		assert.Equal(t, int64(want), f.offset(parentID), "after line %d", i)
+	}
+	assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM agent_log_events WHERE kind = 'api_call'`), "read three times, stored once")
+}
+
+// Slices of any size give what one read gives, also where a slice is full in
+// the middle of an answer's results.
+func TestAgyAnalyticsSliceCut(t *testing.T) {
+	text := analyticsLog(t) + answerWith("A", "run_command", "run_command") + exited("1") + userLine("x") + exited("0") + madeKid(kidID) +
+		answerWith("run_command") + answerWith("run_command") + exited("0") + answerWith("run_command")
+	events, results, end := parsed(t, text, 0, 0)
+	assert.Equal(t, len(text)-len(answerWith("run_command")), end)
+	for size := 1; size <= len(events)+len(results); size++ {
+		e, r, at := parsed(t, text, 0, size)
+		assert.Equal(t, events, e, size)
+		assert.Equal(t, results, r, size)
+		assert.Equal(t, end, at, size)
+	}
+}
+
+// A transcript that was cut or written anew is read from its start.
+func TestAgyAnalyticsShrunkTranscript(t *testing.T) {
+	f, _ := imported(t, userLine("one")+capture(t, "tool_run"))
+	text := userLine("one") + answerWith("run_command") + exited("0")
+	require.NoError(t, os.WriteFile(f.logPath(parentID), []byte(text), 0o600))
+	require.NoError(t, f.scan().FirstFailure)
+	assert.Equal(t, int64(len(text)), f.offset(parentID))
+	assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM agent_log_events WHERE kind = 'owner_turn' AND src_offset = 0`), "the same line is the same row")
+	assert.Equal(t, 1, f.count(fmt.Sprintf(`SELECT COUNT(*) FROM agent_log_events WHERE kind = 'tool' AND src_offset = %d AND outcome = 'ok'`, len(userLine("one")))))
+}
+
+// Two importers of one transcript: the first commit of a slice wins the
+// compare-and-set of the offset, the other writes nothing.
+func TestAgyAnalyticsConcurrentImporters(t *testing.T) {
+	const calls, primed = 2500, 10 // more than one slice of the scan
+	var body bytes.Buffer
+	for i := range calls {
+		body.WriteString(stepLine(stepModel, "x", fmt.Sprintf(`,"model":"example-model","input_tokens":%d`, i+1)))
+	}
+	text := body.String()
+	head := strings.Join(strings.SplitAfter(text, "\n")[:primed], "")
+	f, first := imported(t, head)
+	require.Equal(t, primed, first.EventsWritten)
+	f.write(parentID, text[len(head):])
+	al2, err := agentlogdb.Open(filepath.Join(f.dir, "agentlog.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = al2.Close() })
+
+	var wg sync.WaitGroup
+	results, errs := make([]*agentlog.Result, 2), make([]error, 2)
+	for i, al := range []*agentlogdb.DB{f.al, al2} {
+		wg.Go(func() { results[i], errs[i] = agentlog.Scan(context.Background(), f.d, al, f.wb, f.options()) })
+	}
+	wg.Wait()
+	written := first.EventsWritten
+	for i := range results {
+		require.NoError(t, errs[i])
+		require.NoError(t, results[i].FirstFailure)
+		written += results[i].EventsWritten
+	}
+	written += f.scan().EventsWritten // what a loser left
+	assert.Equal(t, calls, written, "no slice is stored twice")
+	assert.Equal(t, calls, f.count(`SELECT COUNT(*) FROM agent_log_events`))
+	assert.Equal(t, calls*(calls+1)/2, f.count(`SELECT SUM(input_tokens) FROM agent_log_events`))
+	assert.Equal(t, int64(len(text)), f.offset(parentID))
+}
+
+// A terminal that has not told its conversation yet is not looked up.
+func TestAgyAnalyticsSkipsRowWithoutID(t *testing.T) {
+	f := newImportFixture(t)
+	f.session(f.wb, string(ID), "")
+	f.write(parentID, analyticsLog(t))
+	res := f.scan()
+	require.NoError(t, res.FirstFailure)
+	assert.Zero(t, res.Sessions+res.FilesScanned+res.SessionLogsMissing)
+	assert.Zero(t, f.count(`SELECT COUNT(*) FROM agent_log_events`))
+}
+
+// A chat and a background role talk to agy over ACP and have no terminal row:
+// their conversations, and other workbenches', are not read. Nor is a
+// subagent's: only its parent has a row.
+func TestAgyAnalyticsSkipsACPConversations(t *testing.T) {
+	f := newImportFixture(t)
+	other, err := f.d.CreateWorkbench("other", t.TempDir())
+	require.NoError(t, err)
+	f.write(parentID, capture(t, "subagent_parent"))
+	f.write(kidID, capture(t, "subagent_child"))
+	f.write(rootID, analyticsLog(t))
+	f.session(f.wb, string(ID), parentID)
+	f.session(other, string(ID), rootID)
+	require.NoError(t, f.scan().FirstFailure)
+	assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM agent_log_sessions`))
+	assert.Equal(t, int64(-1), f.offset(kidID))
+	assert.Equal(t, int64(-1), f.offset(rootID))
+	assert.Positive(t, f.offset(parentID))
+}
+
+// Only the plain file of the row's own conversation is read.
+func TestAgyAnalyticsLogFile(t *testing.T) {
+	f := newImportFixture(t)
+	f.write(parentID, "x")
+	f.write(kidID, "x")
+	find := func(id, stored string) (string, bool) {
+		p, ok, err := module{}.SessionLogFile(f.env(), id, stored)
+		require.NoError(t, err)
+		return p, ok
+	}
+	for name, stored := range map[string]string{
+		"its own": f.logPath(parentID), "none": "", "another conversation's": f.logPath(kidID),
+		"the short one": filepath.Join(filepath.Dir(f.logPath(parentID)), "transcript.jsonl"), "outside": "/etc/hosts",
+	} {
+		p, ok := find(parentID, stored)
+		assert.True(t, ok, name)
+		assert.Equal(t, f.logPath(parentID), p, name)
+	}
+	for name, id := range map[string]string{"no file": rootID, "no id": "", "a path": "../" + parentID} {
+		_, ok := find(id, f.logPath(parentID))
+		assert.False(t, ok, name)
+	}
+
+	require.NoError(t, os.MkdirAll(filepath.Dir(f.logPath(rootID)), 0o700))
+	require.NoError(t, os.Symlink(f.logPath(kidID), f.logPath(rootID)))
+	_, ok := find(rootID, f.logPath(rootID))
+	assert.False(t, ok, "a link to another conversation")
+	require.NoError(t, os.Remove(f.logPath(rootID)))
+	require.NoError(t, os.Mkdir(f.logPath(rootID), 0o700))
+	_, ok = find(rootID, "")
+	assert.False(t, ok, "a folder")
+}
+
+// A transcript that cannot be read fails its session only, and is read once it can.
+func TestAgyAnalyticsUnreadableTranscript(t *testing.T) {
+	text := analyticsLog(t)
+	for name, path := range map[string]func(string) string{"file": func(p string) string { return p }, "folder": filepath.Dir} {
+		t.Run(name, func(t *testing.T) {
+			f := newImportFixture(t)
+			for _, id := range []string{parentID, kidID} {
+				f.session(f.wb, string(ID), id)
+				f.write(id, text)
+			}
+			locked := path(f.logPath(parentID))
+			st, err := os.Stat(locked)
+			require.NoError(t, err)
+			denyAccess(t, locked)
+			res := f.scan()
+			require.Error(t, res.FirstFailure)
+			assert.Equal(t, 1, res.FailedFiles)
+			assert.NotContains(t, res.FirstFailure.Error(), f.home)
+			assert.Equal(t, int64(len(text)), f.offset(kidID))
+			require.NoError(t, os.Chmod(locked, st.Mode().Perm()))
+			require.NoError(t, f.scan().FirstFailure)
+			assert.Equal(t, int64(len(text)), f.offset(parentID))
+		})
+	}
+}
+
+// AGENTLOG-05, agy: the import leaves agy's home as it was.
+func TestAgentlog05_AgyReadOnly(t *testing.T) {
+	f := newImportFixture(t)
+	f.session(f.wb, string(ID), parentID)
+	f.write(parentID, analyticsLog(t))
+	read := 0
+	for range 2 {
+		before := homeSnapshot(t, f.home)
+		require.NoError(t, f.scan().FirstFailure)
+		n := f.count(`SELECT COUNT(*) FROM agent_log_events`)
+		require.Greater(t, n, read, "the transcript was read")
+		read = n
+		assert.Equal(t, before, homeSnapshot(t, f.home))
+		f.write(parentID, userLine("more"))
+	}
+}
+
+// homeSnapshot is every entry under root: mode, time and a file's bytes.
+func homeSnapshot(t *testing.T, root string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	require.NoError(t, filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		fi, err := d.Info()
+		if err != nil {
+			return err
+		}
+		out[p] = fi.Mode().String() + " " + fi.ModTime().String()
+		if fi.Mode().IsRegular() {
+			out[p] += " " + string(readFile(t, p))
+		}
+		return nil
+	}))
+	return out
+}

@@ -11,6 +11,13 @@ import (
 // zeroUUID stands for every id in the captures.
 const zeroUUID = "00000000-0000-0000-0000-000000000000"
 
+// The conformance runner writes its own made-up session id into this golden;
+// no capture may hold it.
+const (
+	runnerGolden  = "conformance/analytics/rows.golden.json"
+	runnerSession = "00000000-0000-4000-8000-000000000555"
+)
+
 // redactionRules is what a capture may not hold (the repository is public);
 // a match that allowed accepts is a placeholder.
 var redactionRules = []struct {
@@ -65,8 +72,12 @@ func TestAgyGoldensRedacted(t *testing.T) {
 			return err
 		}
 		seen++
+		text := string(b)
+		if path == runnerGolden {
+			text = strings.ReplaceAll(text, runnerSession, zeroUUID)
+		}
 		// The kind only: a failing run must not print what it found.
-		for _, name := range unredacted(string(b)) {
+		for _, name := range unredacted(text) {
 			t.Errorf("%s: %s", path, name)
 		}
 		return nil
@@ -92,7 +103,7 @@ func TestAgyRedactionRulesCatch(t *testing.T) {
 		"/Users/" + "someone/x", "/home/" + "someone", "a@" + "corp.test",
 		"/private" + "/x", "/var" + "/folders/x", "/tmp" + "/x", ".agy-" + "probe-0", "call_" + "1234567", `"ti` + `er": {`,
 		"vertexai" + "search.example.com", "/grounding-api-" + "redirect/x",
-		"12345678-1234-4234-8234-123456789abc", "ya" + "29.x", "AI" + "zaSy", "ey" + "J0",
+		"12345678-1234-4234-8234-123456789abc", runnerSession, "ya" + "29.x", "AI" + "zaSy", "ey" + "J0",
 		"<email> (" + "Some Plan)", "Antigravity " + "Some Quota",
 	} {
 		if len(unredacted(bad)) == 0 {

@@ -196,33 +196,52 @@ func (cs calls) next() int {
 	return slices.IndexFunc(cs, func(c call) bool { return !c.ended })
 }
 
-// end gives the next call its result.
-func (cs calls) end() {
-	if i := cs.next(); i >= 0 {
+// end gives the next call its result, and says which it is (-1 for none).
+func (cs calls) end() int {
+	i := cs.next()
+	if i >= 0 {
 		cs[i].ended = true
 	}
+	return i
 }
 
-// result ends the call s is the result of. ok: it started the subagent child.
-// Another tool can print the same text, so without an invoke_subagent call
-// that still has no child it is no subagent; with one, as after a failed
-// invocation, nothing tells it from a late result.
-func (cs calls) result(s feedStep) (c call, child string, ok bool) {
+// match ends the call s is the result of and gives its index, -1 for none.
+// child: it started that subagent. Another tool can print the same text, so
+// without an invoke_subagent call that still has no child it is no subagent;
+// with one, as after a failed invocation, nothing tells it from a late result.
+// moved, when not -1: the call had a result by then, which is of a call after
+// it, and so on until call moved.
+func (cs calls) match(s feedStep) (i, moved int, child string) {
 	free := func(c call) bool { return c.name == toolSubagent && !c.made }
-	child, ok = s.createdChild()
-	i := cs.next()
+	child, ok := s.createdChild()
+	i = cs.next()
 	if ok && (i < 0 || !free(cs[i])) {
 		i = slices.IndexFunc(cs, free)
 	}
 	if !ok || i < 0 {
-		cs.end()
-		return call{}, "", false
+		return cs.end(), -1, ""
 	}
-	if cs[i].ended { // the result it was given is of another call
-		cs.end()
+	moved = -1
+	if cs[i].ended {
+		moved = cs.end()
 	}
 	cs[i].ended, cs[i].made = true, true
+	return i, moved, child
+}
+
+// result is match for a reader that asks only whether s started a subagent.
+func (cs calls) result(s feedStep) (c call, child string, ok bool) {
+	i, _, child := cs.match(s)
+	if child == "" {
+		return call{}, "", false
+	}
 	return cs[i], child, true
+}
+
+// open reports that a result for one of the calls may still come: one has
+// none, or an invoke_subagent call named no subagent (see match).
+func (cs calls) open() bool {
+	return slices.ContainsFunc(cs, func(c call) bool { return !c.ended || c.name == toolSubagent && !c.made })
 }
 
 // newRef is the subagent child that an invoke_subagent call started.
@@ -416,16 +435,18 @@ func (m *mapper) end() {
 }
 
 // count notes a record the reader does not know, by its type.
-func (m *mapper) count(typ string) {
-	switch _, seen := m.unknown[typ]; {
+func (m *mapper) count(typ string) { countUnknown(m.unknown, typ) }
+
+func countUnknown(unknown map[string]int, typ string) {
+	switch _, seen := unknown[typ]; {
 	case typ == "":
 		typ = "<none>"
 	case utf8.RuneCountInString(typ) > maxUnknownRunes:
 		typ = "<long>"
-	case !seen && len(m.unknown) >= maxUnknownTypes:
+	case !seen && len(unknown) >= maxUnknownTypes:
 		typ = "<other>"
 	}
-	m.unknown[typ]++
+	unknown[typ]++
 }
 
 // otherFormat says once that a part of the chat is not shown.
