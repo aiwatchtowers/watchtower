@@ -689,9 +689,14 @@ func TestResumePublishesOneFullDiff(t *testing.T) {
 		r.fake.SetAccountState(onePaying())
 		r.clock.Advance(NeedsRelayPoll)
 		r.waitState(StateRunning, "")
+		// The zone holds the phone's keybox from the start and the heartbeat
+		// is saved before the other kinds, so only a record that is neither
+		// shows that the diff published the source's item.
 		eventually(t, "the full diff", func() bool {
 			got := liveRecords(t, r.fake, r.dataZone())
-			return slices.Contains(got, "heartbeat") && len(got) >= 2
+			return slices.Contains(got, "heartbeat") && slices.ContainsFunc(got, func(name string) bool {
+				return name != "heartbeat" && !strings.HasPrefix(name, "keybox-")
+			})
 		})
 		if n := src.reads.Load(); n < 1 {
 			t.Fatalf("source read %d times after the resume", n)
