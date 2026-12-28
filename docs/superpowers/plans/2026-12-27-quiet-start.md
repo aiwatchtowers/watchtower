@@ -10,7 +10,7 @@
 
 **Tech Stack:** Go 1.26, SQLite (goose, SQLCipher), SwiftUI macOS 14+ with GRDB (`WatchtowerDesktop/`), the generated `WatchtowerInterface/` package, `WatchtowerKit/`, SwiftUI iOS 17+ (`WatchtowerMobile/`).
 
-**Spec:** [docs/superpowers/specs/2026-12-27-quiet-start-design.md](../specs/2026-12-27-quiet-start-design.md) (approved, ask #3271). Design and mockups, screens 1–13: [quiet-start](../../design/mockups/quiet-start/design.md). Section numbers (§), P, C and D numbers below are the spec's.
+**Spec:** [docs/superpowers/specs/2026-12-27-quiet-start-design.md](../specs/2026-12-27-quiet-start-design.md) (approved, ask #3271). Design and mockups, screens 1–14: [quiet-start](../../design/mockups/quiet-start/design.md). Section numbers (§), P, C and D numbers below are the spec's.
 
 ## Global Constraints
 
@@ -756,25 +756,30 @@ If `SidebarDestination` cannot be seen from Core, `tab` is its raw value. Words 
 
 ### Task 15: New target: Create, Brainstorm, Split into several
 
-**Depends on:** none. **Weight:** hard. **Covers:** part 3 (sheet), D2, D7, P24, P25 (creation).
+**Depends on:** none. **Weight:** hard. **Covers:** part 3 (sheet, after Create, the page button, which chat), D2, D7, D10–D12, P24, P25 (creation).
 
-**Files:** Modify `Views/Targets/CreateTargetSheet.swift:228,313`, `WatchtowerCore/Services/TargetComposerLogic.swift:15`, `docs/inventory/targets.md` (`TGT-BRIEF-02`), `docs/features/target-brief-chat.md`. Create `ViewModels/TargetCreationModel.swift`, `Tests/TargetCreationModelTests.swift`. Test also `TargetComposerLogicTests`, `ComposedTextRedrawTests`.
+**Files:** Modify `Views/Targets/CreateTargetSheet.swift`, `Views/Targets/TargetsListView.swift` (open and scroll), `Views/Targets/TargetDetailView.swift` (`intentSection`, Add sub-target), `Views/Digests/DigestDetailView.swift` (the "Target created" line), `ViewModels/TargetAssistantViewModel.swift`, `App/AppState.swift:716` (`makeChatVM`), `WatchtowerCore/Services/TargetComposerLogic.swift`, `docs/inventory/targets.md` (`TGT-BRIEF-02`), `docs/features/target-brief-chat.md`, `docs/guide/features/targets.md` (steps 2–3 and the learn cards `targets-new`, `targets-extract`). Create `ViewModels/TargetCreationModel.swift`, `Tests/TargetCreationModelTests.swift`. Test also `TargetComposerLogicTests`, `TargetBriefCenterTests`, the assistant view model's tests, `ComposedTextRedrawTests`.
 
 **Interfaces — Produces:**
 
 ```swift
-package static func split(_ text: String) -> (title: String, intent: String) // TargetComposerLogic; title ≤ 120 characters
+package static func split(_ text: String) -> (title: String, intent: String) // TargetComposerLogic; the title is deriveTitle(from:), unchanged
 @MainActor @Observable final class TargetCreationModel {
     private(set) var isCreating: Bool; private(set) var errorText: String?
     func create(_ text: String, prefill: TargetPrefill?) async -> Target?
     func brainstorm(_ text: String, prefill: TargetPrefill?) async -> Target? // create, then TargetBriefCenter.startBrief(target:text:)
 }
+func brainstormChat() async -> TargetChatViewModel? // TargetAssistantViewModel: the active chat if it has no messages, else a new tab "Brainstorm"
 ```
 
-- [ ] **Step 1: Write the failing tests:** `testSplitKeepsEveryCharacter` (one line → intent `""`; many lines → the rest, unchanged; empty first lines skipped; a 300-character line → its first 120 as the title and the whole line first in the intent; 120 → not cut; 121 emoji of several code points → counted as characters), `testCreateCallsNoAI` (a brief centre that fails the test), `testCreateSetsNoDueDate`, `testCreateFailureKeepsTheTextAndTheReason`, `testTwoQuickEntersMakeOneTarget`, `testBrainstormCreatesFirst` (the row exists when the centre is called), `testBrainstormWithoutAProviderKeepsTheTarget` (the text is in the chat's box), `testPrefillStillLinksItsSource`, `testBlankTextCannotBeCreated`. **Step 2:** `make test-swift FILTER='TargetCreationModelTests|TargetComposerLogicTests'`: FAIL.
-- [ ] **Step 3:** Implement: Create is prominent on Enter, Brainstorm on ⌘Enter, Shift+Enter a new line, "Split into several…" runs `runExtract` unchanged. Text still being composed or dictated is committed first (`ComposedText.commit()`). Rewrite `TGT-BRIEF-02` to the wording of D7 with asks #3264 and #3265. **Step 4:** the same plus `FILTER='ComposedTextRedrawTests|TargetBriefCenterTests'`: PASS. **Step 5:** compare with screen 6, commit `feat(targets): Enter only creates`.
+`makeChatVM` calls `brainstormChat()` instead of `readyChat()`, so the sheet and the page share one path. The chat is chosen when the queued job starts, not when the button is pressed. The page sends the title, a blank line and the Intent; with an empty Intent, the title only. A title that `split` cut is not sent when the Intent already opens with the full line.
 
-**Restart** after creation and before the first message: the target has its full text; its page offers Brainstorm while its chat is empty (`testBrainstormFromTheTargetPage`).
+- [ ] **Step 1: Write the failing tests:** `testSplitKeepsEveryCharacter` (one line → intent `""`; many lines → the rest, inner blank lines kept, blank lines at its start and end dropped; empty first lines skipped; a 300-character line → a title cut at a word with "…" and the whole line first in the intent; an unbroken 200-character word → 120 and "…"; 120 → not cut; 121 emoji of several code points → counted as characters), `testCreateCallsNoAI` (a brief centre that fails the test), `testCreateSetsNoDueDate`, `testCreateFailureKeepsTheTextAndTheReason`, `testTwoQuickEntersMakeOneTarget`, `testBrainstormCreatesFirst` (the row exists when the centre is called), `testBrainstormWithoutAProviderKeepsTheTarget` (the text is in the chat's box), `testPrefillStillLinksItsSource`, `testBlankTextCannotBeCreated`, `testBrainstormFromTheTargetPage` (sends the title and the Intent just typed), `testPageBrainstormStopsWhenTheIntentCannotBeSaved`, `testBrainstormUsesTheEmptyChat`, `testBrainstormOpensANewTabBesideAConversation` (the old chat's rows and its running reply are untouched), `testBrainstormTabFailureShowsTheReason`. The present `deriveTitle` tests stay as they are. **Step 2:** `make test-swift FILTER='TargetCreationModelTests|TargetComposerLogicTests|TargetBriefCenterTests'`: FAIL.
+- [ ] **Step 3:** Implement: Create is prominent on Enter, Brainstorm on ⌘Enter, Shift+Enter a new line, "Split into several…" runs `runExtract` unchanged; tooltips and the field's hint from the spec. Text still being composed or dictated is committed first (`ComposedText.commit()`). What opens after Create and Brainstorm follows the spec's table, through `appState`'s present target navigation. Rewrite `TGT-BRIEF-02` to the wording of D7 with asks #3264, #3265 and #1556. **Step 4:** the same plus `FILTER='ComposedTextRedrawTests|TargetBriefCenterTests'`, `go test ./docs/guide/ ./internal/kb/ ./internal/learn/`: PASS. **Step 5:** compare with screens 6 and 14 (`make desktop-shots`), commit `feat(targets): Enter only creates`.
+
+**Restart** after creation and before the first message: the target has its full text, and Brainstorm on its page starts it again.
+
+**Until Task 16** a brainstorm chat behaves like today's Enter: it may apply changes by itself and does not ask first. That is accepted inside the umbrella only; the umbrella's PR carries both tasks.
 
 ---
 
@@ -786,11 +791,11 @@ package static func split(_ text: String) -> (title: String, intent: String) // 
 
 **Interfaces — Produces:** `enum BrainstormState: String { case none = "", open, accepted }`; `ChatConversationQueries.setBrainstorm(_ db: Database, conversationID: Int64, _ state: BrainstormState) throws`; `startBrief(target:text:brainstorm: Bool)`; `buildSystemPrompt` gains `brainstorm: Bool`.
 
-The mark is written as `open` in the transaction that creates the conversation, before the first message is sent. In `surfaceActions`, while the state is `open`, no action applies by itself and the card is a proposal. Changes of the mark:
+The mark is written as `open` before the first message is sent, on the chat that Task 15's `brainstormChat()` returns; if that write fails, nothing is sent (`testFailedMarkSendsNothing`). A chat that already has messages never becomes a brainstorm (D12). In `surfaceActions`, while the state is `open`, no action applies by itself and the card is a proposal. Changes of the mark:
 
 | From | Event | To |
 |---|---|---|
-| `''`, `accepted` | the owner presses Brainstorm on the target | `open` |
+| `''` (a chat with no messages), or a new chat | the owner presses Brainstorm, in the sheet or on the target | `open` |
 | `open` | the first `watchtower-action` card the owner accepts is applied, by `approve` or `approveAll` | `accepted` |
 | `open` | the owner presses End Brainstorm | `''` |
 | `open` | a card that failed to apply, dismiss, Retry, restart, approving a write tool's card | `open` |
@@ -812,7 +817,7 @@ of the target with an update_intent action in propose mode. Never apply it
 yourself. Set a due date only if the owner named one.
 ```
 
-- [ ] **Step 1: Write the failing tests.** Go: `TestBrainstorm_StandingTrustWaitsForApprove` (trust `execute` on the target surface: pending while `open`, applied after `accepted`, applied in another chat), `TestBrainstorm_MarkUnreadableAsks`, `TestBrainstorm_ApproveStillApplies`. Swift: `testSecondBrainstormOpensItAgain`, `testExecuteBecomesAProposalWhileOpen`, `testAfterTheFirstAcceptExecuteAppliesAsToday`, `testDismissKeepsItOpen`, `testApproveAllEndsIt`, `testApproveAllWithOnlyFailuresKeepsItOpen`, `testFailedAcceptedWriteKeepsAsking` (the change is applied, the next `execute` is still a proposal), `testEndBrainstormRestoresExecute`, `testFailedEndKeepsTheLine`, `testMarkSurvivesARestart` (a new view model on the same database: still a proposal), `testRetryAfterAPartialReplyKeepsTheMark`, `testBrainstormBlockIsBeforeTheQuestionsBlock`, `testOrdinaryChatPromptIsUnchanged` (byte-equal), `testBusyChatPutsTheTextInTheBox`, `testFailedMarkSendsNothing` (the write fails: no message goes out and the reason is shown). **Step 2:** `go test ./internal/tools/ -run Brainstorm` and `make test-swift FILTER=TargetChatViewModelTests`: FAIL.
+- [ ] **Step 1: Write the failing tests.** Go: `TestBrainstorm_StandingTrustWaitsForApprove` (trust `execute` on the target surface: pending while `open`, applied after `accepted`, applied in another chat), `TestBrainstorm_MarkUnreadableAsks`, `TestBrainstorm_ApproveStillApplies`. Swift: `testSecondBrainstormOpensANewChat` (the first chat's mark does not change), `testExecuteBecomesAProposalWhileOpen`, `testAfterTheFirstAcceptExecuteAppliesAsToday`, `testDismissKeepsItOpen`, `testApproveAllEndsIt`, `testApproveAllWithOnlyFailuresKeepsItOpen`, `testFailedAcceptedWriteKeepsAsking` (the change is applied, the next `execute` is still a proposal), `testEndBrainstormRestoresExecute`, `testFailedEndKeepsTheLine`, `testMarkSurvivesARestart` (a new view model on the same database: still a proposal), `testRetryAfterAPartialReplyKeepsTheMark`, `testBrainstormBlockIsBeforeTheQuestionsBlock`, `testOrdinaryChatPromptIsUnchanged` (byte-equal), `testBusyChatPutsTheTextInTheBox`, `testFailedMarkSendsNothing` (the write fails: no message goes out and the reason is shown). **Step 2:** `go test ./internal/tools/ -run Brainstorm` and `make test-swift FILTER=TargetChatViewModelTests`: FAIL.
 - [ ] **Step 3:** Implement. **Step 4:** `go test ./internal/tools/ ./internal/db/` and `FILTER='TargetChatViewModelTests|TargetBriefCenterTests|ChatConversationQueriesTests|TargetActionExecutorTests'`: PASS, `TGT-BRIEF-01` and `-03` guards unchanged. **Step 5:** commit `feat(targets): brainstorm asks first and only proposes`.
 
 ---
@@ -890,7 +895,7 @@ JSON names are snake_case. Attention `source_type` that qualify: `inbox`, `targe
 
 - [ ] **Step 1:** Write the documents after `docs/guide/WRITING.md`; pages stay under 8 KB. `features/inbox-tune.md` says that a channel entry whose older messages are gone is not folded by a rule that names people. The release notes start with: "This version clears your Inbox once, folders included. Targets, chats, automations and synced messages stay." Run `go test ./docs/guide/ ./internal/kb/ ./internal/learn/`. Expected: PASS.
 - [ ] **Step 2: Rehearse on a copy.** The owner names the database. Make the copy with the **installed** app's tools, into a new workspace folder outside the repo; a repo-built binary opens only that copy, with syncing and model calls off. A database encrypted for the installed app may refuse a repo-built binary (`docs/features/db-encryption.md`): then the rehearsal uses a signed test build, never the live file. Check: the counts per table before and after differ only as `TestFreshStart_DeletesExactlyTheList` allows; the open approvals are the same; the step's duration (write it in the PR; if the write lock is held longer than 5 seconds, tell the owner before the PR); a second start deletes nothing; no old item returns after one detector pass. Only counts and durations go into the report, no content. Ask the owner before deleting the copy.
-- [ ] **Step 3:** Walk through screens 1–13 in the built app on a fresh workspace and on the copy, and on the iPhone simulator.
+- [ ] **Step 3:** Walk through screens 1–14 in the built app on a fresh workspace and on the copy, and on the iPhone simulator.
 - [ ] **Step 4:** Merge `origin/main` into the umbrella, renumber the migration if needed, run the full gate, then the final review of the whole branch (`debate-review`, whose panel has codex in it). Fix until it converges.
 - [ ] **Step 5:** `scripts/leak-check.sh origin/main..HEAD`, push, one PR `feature/quiet-start` → `main`. Its body names the rehearsal's result, the Linux jobs CI must run, and that the release clears the Inbox. Merge only when CI is green, read from the jobs' conclusions.
 

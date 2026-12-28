@@ -1,7 +1,7 @@
 # Quiet start — spec
 
 **Design (approved, ask #3265):** [design.md](../../design/mockups/quiet-start/design.md)
-**Mockups:** [index.html](../../design/mockups/quiet-start/index.html), screens 1–13. Screens 9–12 were drawn with this spec and are approved together with it; screen 13 comes from the plan's review and is approved with the plan
+**Mockups:** [index.html](../../design/mockups/quiet-start/index.html), screens 1–14. Screens 9–12 were drawn with this spec and are approved together with it; screen 13 comes from the plan's review and is approved with the plan; screen 14 comes from the brainstorm on part 3 (D10–D12)
 **Umbrella branch:** `feature/quiet-start`. Every task merges there; one PR goes from it to `main`.
 
 A new user should see only what is theirs. The Inbox asks what matters, turns the answer into rules the owner can read, and shows the rest as folded. Modules nobody has set up look the same everywhere. A target is created as written. Help is one press away.
@@ -21,6 +21,9 @@ This file says what to build and how it fails. The plan splits it into tasks. So
 | D7 | `TGT-BRIEF-02` changes: the assistant gets the brief on Brainstorm, not on Enter | ask #3264 |
 | D8 | The lists of what is deleted and kept, open approvals and agent questions kept, and the one-time exception to `FOLDER-01` | ask #3265 |
 | D9 | This session writes documents only. The work is an umbrella built on several computers | ask #3261 |
+| D10 | After Create in Targets the new target opens on the right. Brainstorm stands in its Details, beside the Intent, for as long as the target is open | asks #1547, #1556 |
+| D11 | The sheet has only button names and keys; explanations are tooltips | ask #1561 |
+| D12 | Brainstorm on a target that already has a conversation opens a new chat tab | ask #1563 |
 
 Choices made while writing this spec (the builder's part of the design, or a reading of it):
 
@@ -256,10 +259,25 @@ The goals start unchosen. Continue works with none chosen and still goes through
 
 ## Part 3. New target
 
-- **Create** (Enter) is the prominent button. The first non-empty line is the title; everything after it is the description. If that line is longer than the 120-character limit, the title is cut and the whole line opens the description, so no text is lost. No AI, no due date.
+**The sheet** (screen 6)
+
+- **Create** (Enter) is the prominent button. The first non-empty line is the title; everything after it is the target's Intent. A line longer than 120 characters is cut at a word boundary and ends with "…", as today (one unbroken word is cut at 120). The whole line then opens the Intent, so no text is lost. No AI, no due date.
 - **Brainstorm** (⌘Enter) creates the target the same way, then opens its chat with the brainstorm instructions.
 - **Split into several…** is "Extract with AI" with a new name.
 - Shift+Enter is a new line, as now. The iPhone sheet does not change.
+- The sheet shows only the button names and their keys, no explanation line (D11). The explanations are tooltips: Create "Save the target as written", Brainstorm "Create the target, then answer up to three questions about it", Split into several… "Propose several targets from this text. You choose which to create". The empty field says "What needs to happen? The first line becomes the title." The old line "Enter — brief the assistant · ⌘Enter — just create" goes away.
+
+**After Create** (screen 14)
+
+| The sheet was opened from | Create | Brainstorm |
+|---|---|---|
+| Targets | the new target opens on the right, on Details, and the list scrolls to its row. If a filter or a search hides the row, the target still opens and the filter stays | the new target opens on Assistant |
+| Add sub-target | the parent stays open and the new target is in its list of sub-targets, as today | goes to the new target, on Assistant |
+| a digest | the digest stays and shows "Target created" with **Open** until it is closed or another target is created from it | goes to Targets, the new target, on Assistant |
+
+**Brainstorm on the target's page** (screen 14). The button stands in Details beside the Intent heading and is there while the target is open (not done or dismissed), whether or not it has chats (D10). It saves an Intent still being typed, then sends the current title and Intent. If that save fails, nothing is sent and the page shows the reason. While this target's brainstorm is waiting to start or its first reply is being written, the button is disabled.
+
+**Which chat it uses** (D12). If the active chat has no messages, that one. Otherwise a new chat tab, named "Brainstorm"; the other chats keep their messages, their behaviour and any reply being written. The new chat does not see the old conversations, only the target. An empty chat that is used gets the same name, unless the owner has named it.
 
 **Brainstorm instructions** are their own block, placed before the ready-answers block that must end the prompt. They say: ask at most three questions, one at a time, with ready answers where they fit; stop at "Enough, write it down"; then propose the text; never apply it; set a due date only if the owner named one. The app does not rely on the wording: in a brainstorm chat an `execute` action is shown as a proposal until the owner accepts the first one, and until then a write tool the owner had trusted to run without asking waits for Approve too. The mark is kept with the chat, so a restart does not lose it. While it is on, the chat says "Brainstorm: every change waits for your Approve" with an **End Brainstorm** button, for the owner who writes the target without accepting anything; it brings the ordinary behaviour back.
 
@@ -267,6 +285,8 @@ The goals start unchosen. Continue works with none chosen and still goes through
 |---|---|
 | Creating fails | the sheet stays open with the text and the reason |
 | No provider, or the chat is busy | the target exists; the text waits in the chat's box |
+| The new chat tab cannot be created | the target and its other chats stay as they were; Assistant shows the reason, and Brainstorm can be pressed again |
+| The target is deleted while its brainstorm waits | nothing is sent |
 | The app quits during a reply | the target and the partial reply stay; Retry continues |
 | The app quits before the first message is sent | the target stays with its full text; Brainstorm can be opened from it |
 | A proposal is applied but the end of the brainstorm cannot be saved | the change stays; the chat keeps asking until the next accepted proposal or End Brainstorm |
@@ -299,7 +319,7 @@ Everything else is behind **What else happened**, unchanged. With no line that q
 
 | Contract | Change | Approval |
 |---|---|---|
-| `TGT-BRIEF-02` | brief on Brainstorm, not on Enter | asks #3264, #3265 |
+| `TGT-BRIEF-02` | brief on Brainstorm (in the sheet or on the target's page), not on Enter | asks #3264, #3265, #1556 |
 | `FOLDER-01` | one-time exception in the text; the guard is unchanged | ask #3265 |
 
 New contracts, written into `docs/inventory/` with their guards:
@@ -377,7 +397,7 @@ Each row becomes at least one task check in the plan. Tests use fake clocks and 
 | P21 | No macOS panel without an explanation | 2 | every first-workbench entry point |
 | P22 | Suggestions take at most 15% | 2 | layout test on Home and Inbox at the default size |
 | P23 | Goals start empty, Connect is still shown, a second run keeps what is on | 2 | onboarding model and state machine |
-| P24 | Create keeps every character and calls no AI | 3 | one line, many lines, a 300-character first line; a provider that fails the test if called |
+| P24 | Create keeps every character and calls no AI | 3 | one line, many lines, a 300-character first line cut at a word; a provider that fails the test if called |
 | P25 | Brainstorm creates first and never applies by itself | 3 | an `execute` reply becomes a proposal; a trusted write tool waits for Approve; restart in between; no provider |
 | P26 | The same "?" on every tab with three questions | 4 | a test over all `SidebarDestination` cases |
 | P27 | The cheat sheet opens without AI | 4 | no provider connected |
