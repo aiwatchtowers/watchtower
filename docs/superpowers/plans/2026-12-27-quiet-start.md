@@ -111,7 +111,7 @@ Follow the `add-migration` skill. Only new tables and `ADD COLUMN`, so no table 
 | `memory` | `memory_nodes` with `type != 'entity'` |
 | `statistics` | `messages` |
 | `tracks` | `tracks` |
-| `morning-brief`, `idea-finder`, `track-my-threads` | `automation_outputs` of that built-in; Morning brief also `briefings` or a `day_plan_items` row with `source_type != 'manual'`, Idea finder also `ideas` with `source = 'mined'`, Track my threads also `tracks` with `origin = 'auto'`. A succeeded run alone does not count |
+| `morning-brief`, `idea-finder`, `track-my-threads` | `automation_outputs` of that built-in; Morning brief also `briefings` or a `day_plan_items` row with `source_type NOT IN ('manual', 'calendar')`, Idea finder also `ideas` with `source = 'mined'`, Track my threads also `tracks` with `origin = 'auto'`. A succeeded run alone does not count |
 
 Task 11 reads the same table to set the mark later.
 
@@ -130,7 +130,7 @@ func TestQuietStart_ModulesWithOutputAreSetUp(t *testing.T)
 func TestQuietStart_AttemptsAreNotOutput(t *testing.T)
 // one subtest per row, checked for its own module: a building, a failed and a ready but empty recap (catch-up);
 // an insufficient_data card (people); an owner idea and a chat-born one (idea-finder); a custom track
-// (track-my-threads; the tracks module is set up by it); a day plan with no items and one with a manual item only
+// (track-my-threads; the tracks module is set up by it); a day plan with no items and one with only manual and calendar items
 // (morning-brief); entity nodes only (memory); a digest with no summary and a stream digest with no topics (digests); a succeeded run with no output (each of the three built-ins)
 func TestPurge02_FreshSeenGoesWithItsAccount(t *testing.T)
 // two google accounts, a caldav and an imap account: deleting one removes only its rows
