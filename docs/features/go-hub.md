@@ -1169,8 +1169,29 @@ never shown.
   epoch rotation's abort counts neither way. The heartbeat restamps at once when the value changes. `last_publish_at`
   keeps its meaning (moves when any kind finished). The phone's use of it is in
   [mobile-companion.md](mobile-companion.md) ("The data's age").
-- **Heartbeat copy** (board #2771, first-load hint #3549). The data zone's `heartbeat` is saved last in a long log, so a
-  phone coming back after a night reads it at the tail of its pull. The publisher's `OnSaved` (composed in `runtime.go`,
+- **The heartbeat's stamp does not wait** (#3865). The heartbeat is the first kind of `publishOrder`, ahead of the
+  urgent kinds, so no other kind's slow read or save delays its stamp; it is not one of `UrgentKinds`, and a newly
+  linked phone's cycle still publishes the urgent kinds before it (`fillOrder`). Its accounts read of the main database
+  ends after `heartbeatAccountsTimeout` (5 s). On a timeout, as on a read error, the stamp goes out with the accounts
+  last read (none on a hub that has not read them since its start), logged once per streak, and the next good read
+  restamps with the new ones. A pause or a stop during the read stamps nothing. A kind that turns stuck later in the
+  cycle marks the heartbeat for the next one.
+  - **End of the cycle.** When the restamp falls due while the later kinds run, the same cycle publishes the heartbeat
+    once more at its end (`heartbeatDueAgain`; it reads the clock and the always-on link state, not the main
+    database, so a cycle with no restamp due reads the accounts once). That stamp carries this cycle's
+    `last_publish_at`, which stays moved if a pause or a stop then cuts the end's own try. A cycle that a pause, a
+    stop, a rotation or a refusal of the whole transport ends early does not, nor does one whose first try was
+    deferred, failed or refused (its record alone too): that waits for its own time.
+  - **Writers.** The publisher's cycle is the only one that stamps, and cycles run one at a time, so the later stamp
+    wins: the end's over the start's. A nudge cycle between two full diffs stamps only if it was asked for the
+    heartbeat.
+  - **Cost and limits.** While the main database is starved every full diff spends up to 5 s on the accounts read
+    before the first urgent kind (an ask nudged in that window waits up to 5 s more), and up to 5 s more at its end
+    when it stamps there. The 5 s cover the wait for the connection, not a block inside the preparation of a statement:
+    the driver's prepare does not observe the context. That is a known limit.
+  - Tests: `internal/hub/slices/heartbeat_first_test.go`.
+- **Heartbeat copy** (board #2771, first-load hint #3549). The data zone's `heartbeat` is restamped all night, so in
+  a long log it sits near the end and a phone coming back reads it at the tail of its pull. The publisher's `OnSaved` (composed in `runtime.go`,
   `onSavedWith`; the session chat's callback still runs first) calls `HeartbeatCopier.Notify(stamp)` with
   `HeartbeatSource.Stamped()`, the saved payload's `UpdatedAt`, after each saved restamp. `HeartbeatCopier.Refresh()`
   sends one more copy of that saved stamp when only the hint moved (none before a first saved heartbeat): the count is
@@ -1218,8 +1239,7 @@ never shown.
   - **A held hub.** A fresh hub is held until its first phone vouches for it; `noteLinkWhileHeld` remembers that it saw
     no phone, so the first cycle after the hold is a newly linked one.
   - **Limit.** The count and that memory do not survive a restart. A hub restarted after the link and before `ready`
-    sends no count until `ready`, and its heartbeat does not go ahead of the rest; the full diff still publishes
-    everything and sets `ready`, so the load ends.
+    sends no count until `ready`; the full diff still publishes everything and sets `ready`, so the load ends.
   - Tests: `internal/hub/slices/first_load_test.go`, plus the copy tests above.
 
 ## Live link (2026-11-18, #1992)
