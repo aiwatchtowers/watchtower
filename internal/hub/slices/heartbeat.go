@@ -140,11 +140,28 @@ func (h *heartbeatSource) Stamped() time.Time {
 	return h.stamped
 }
 
+// restampDue says whether the payload built last is old enough for a restamp.
+// It reads the clock only, never the accounts; before the first payload there
+// is nothing to restamp.
+func (h *heartbeatSource) restampDue() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.payload != nil && h.dueLocked(h.f.Clock())
+}
+
+func (h *heartbeatSource) dueLocked(now time.Time) bool {
+	every := HeartbeatInterval
+	if h.f.AOHHost != nil && h.f.AOHHost() {
+		every = AOHHeartbeatInterval
+	}
+	return now.Sub(h.stamped) >= every
+}
+
 func (h *heartbeatSource) Items(ctx context.Context) ([]Item, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	now := h.f.Clock()
 	accounts, err := h.readAccounts(ctx)
+	now := h.f.Clock() // after the read, which may take heartbeatAccountsTimeout
 	if ctx.Err() != nil {
 		// The cycle ended (a stop, a pause), not the read's own limit:
 		// nothing is stamped.
@@ -211,11 +228,7 @@ func (h *heartbeatSource) Items(ctx context.Context) ([]Item, error) {
 		}
 	}
 	changed = changed || caps != h.caps || !stuck.Equal(h.stuck) || bgAI != h.bgAI || aoh != h.aoh || aohLink != h.aohLink
-	every := HeartbeatInterval
-	if h.f.AOHHost != nil && h.f.AOHHost() {
-		every = AOHHeartbeatInterval
-	}
-	if h.payload == nil || changed || now.Sub(h.stamped) >= every {
+	if h.payload == nil || changed || h.dueLocked(now) {
 		hb := h.build(now, accounts, caps, stuck, bgAI)
 		hb.AOHReason = aoh
 		if aohLink != (wire.HeartbeatAOHLink{}) {

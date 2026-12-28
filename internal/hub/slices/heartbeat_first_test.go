@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -87,8 +89,8 @@ func TestHeartbeatStampsWhenTheAccountsReadHangs(t *testing.T) {
 					t.Errorf("the stamp took %v, want %v", took, tc.took)
 				}
 				hb := decodeHeartbeat(t, items[0].Payload)
-				if hb.UpdatedAt.Before(due) || !slices.Equal(hb.Accounts, want) {
-					t.Errorf("heartbeat stamped %v with %v, want a stamp at %v or later with %v", hb.UpdatedAt, hb.Accounts, due, want)
+				if at := due.Add(tc.took); !hb.UpdatedAt.Equal(at) || !slices.Equal(hb.Accounts, want) {
+					t.Errorf("heartbeat stamped %v with %v, want %v, when the read was over, with %v", hb.UpdatedAt, hb.Accounts, at, want)
 				}
 				if !strings.Contains(logs.String(), tc.logged) {
 					t.Errorf("log = %q, want %q", logs.String(), tc.logged)
@@ -171,22 +173,190 @@ func TestABlockedLaterKindDoesNotDelayTheHeartbeat(t *testing.T) {
 					close(blocked)
 					<-release
 				}
-				done := make(chan error, 1)
+				var cycleErr error
+				done := make(chan struct{})
 				go func() {
-					_, err := p.Cycle(context.Background(), nil)
-					done <- err
+					defer close(done)
+					_, cycleErr = p.Cycle(context.Background(), nil)
 				}()
-				<-blocked
+				finish := sync.OnceFunc(func() {
+					close(release)
+					<-done
+				})
+				t.Cleanup(finish) // before the rig closes its store
+				select {
+				case <-blocked:
+				case <-done:
+					t.Fatalf("the cycle ended without reading %s: %v", kind, cycleErr)
+				}
 				hb, ok := r.liveHeartbeat()
-				close(release)
-				if err := <-done; err != nil {
-					t.Fatal(err)
+				finish()
+				if cycleErr != nil {
+					t.Fatal(cycleErr)
 				}
 				if !ok || !hb.UpdatedAt.Equal(r.clock()) {
 					t.Errorf("while %s was read the zone's heartbeat was stamped %v (there: %v), want %v", kind, hb.UpdatedAt, ok, r.clock())
 				}
 			})
 		}
+	}
+}
+
+// endSlotRig is a running hub's publisher, its heartbeat stamped once, whose
+// next stamp is due one second from now. later is a kind published after the
+// heartbeat; reads counts the accounts reads, 1 so far.
+type endSlotRig struct {
+	*rig
+	p       *Publisher
+	src     Source
+	later   *fakeSource
+	reads   int
+	during  func() // run in each accounts read, with the cycle's context after it
+	stamped time.Time
+}
+
+func newEndSlotRig(t *testing.T, every time.Duration) *endSlotRig {
+	t.Helper()
+	e := &endSlotRig{rig: newRig(t, transport.KindRelay), later: &fakeSource{kind: "target"}, during: func() {}}
+	f := heartbeatFacts(e.clock, func(ctx context.Context) ([]wire.HeartbeatAccount, error) {
+		e.reads++
+		e.during()
+		return []wire.HeartbeatAccount{}, ctx.Err()
+	})
+	f.AOHHost = func() bool { return every == AOHHeartbeatInterval }
+	e.src = HeartbeatSource(f)
+	e.later.set(item("1", `{"v":1}`))
+	e.p = e.publisher(e.src, e.later)
+	e.cycle(e.p)
+	e.stamped = e.clock()
+	e.advance(every - time.Second)
+	return e
+}
+
+// wantStamp fails unless the source and the zone both carry the stamp at.
+func (e *endSlotRig) wantStamp(what string, at time.Time) {
+	e.t.Helper()
+	hb, ok := e.liveHeartbeat()
+	if src := e.src.(HeartbeatStamper).Stamped(); !ok || !hb.UpdatedAt.Equal(at) || !src.Equal(at) {
+		e.t.Errorf("%s: heartbeat stamped %v in the zone (there: %v), %v in the source; want %v", what, hb.UpdatedAt, ok, src, at)
+	}
+}
+
+// A stamp that falls due while later kinds hold the cycle goes out at the end
+// of that cycle, not with the next one, whether the later kind then answers or
+// fails (the incident's source timeouts). The next cycle does not repeat it.
+func TestHeartbeatDueDuringTheCycleStampsAtItsEnd(t *testing.T) {
+	for name, every := range map[string]time.Duration{"mac": HeartbeatInterval, "always-on host": AOHHeartbeatInterval} {
+		for _, fails := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, later kind fails %v", name, fails), func(t *testing.T) {
+				e := newEndSlotRig(t, every)
+				e.later.during = func() { e.advance(5 * time.Minute) }
+				if fails {
+					e.later.fail(errors.New("db busy"))
+				}
+				e.cycle(e.p)
+				e.wantStamp("after the long cycle", e.clock())
+
+				e.later.during = nil
+				at, sent := e.clock(), len(e.tr.Frames())
+				e.advance(time.Second)
+				e.cycle(e.p)
+				e.wantStamp("after the next cycle", at)
+				if n := len(e.tr.Frames()); n != sent {
+					t.Errorf("the next cycle sent %d frames, want none", n-sent)
+				}
+			})
+		}
+	}
+}
+
+// A cycle in which no stamp falls due publishes the heartbeat once: no second
+// accounts read.
+func TestHeartbeatNotDueIsPublishedOncePerCycle(t *testing.T) {
+	e := newEndSlotRig(t, HeartbeatInterval)
+	e.later.during = func() { e.advance(time.Second / 2) }
+	sent := len(e.tr.Frames())
+	e.cycle(e.p)
+	if e.reads != 2 {
+		t.Errorf("the cycle read the accounts %d times, want once", e.reads-1)
+	}
+	e.wantStamp("after the cycle", e.stamped)
+	if n := len(e.tr.Frames()); n != sent {
+		t.Errorf("the cycle sent %d frames, want none", n-sent)
+	}
+}
+
+// A cycle that a pause or a stop ends stamps nothing at its end, whether it
+// ends in a later kind or in the end's own accounts read. The cycle after it
+// stamps.
+func TestAnEndedCycleDoesNotStampAtItsEnd(t *testing.T) {
+	for _, by := range []string{"pause", "stop"} {
+		for _, in := range []string{"later kind", "accounts read"} {
+			t.Run(by+" in the "+in, func(t *testing.T) {
+				logs := logcanary.Capture(t)
+				e := newEndSlotRig(t, HeartbeatInterval)
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				end, ended := cancel, make(chan struct{})
+				if by == "pause" {
+					end, ended = pauseOnce(&e.p)
+				} else {
+					close(ended)
+				}
+				e.later.during = func() {
+					e.advance(time.Minute)
+					if in == "later kind" {
+						end()
+					}
+				}
+				e.during = func() {
+					if in == "accounts read" && e.reads == 3 { // the end's: 1 the rig's, 2 the start's
+						end()
+					}
+				}
+				sent := len(e.tr.Frames())
+				rep, err := e.p.Cycle(ctx, nil)
+				if in == "accounts read" && e.reads != 3 {
+					t.Fatalf("the cycle read the accounts %d times, want at its start and its end", e.reads-1)
+				}
+				<-ended
+				if stopped := errors.Is(err, context.Canceled); stopped != (by == "stop") || rep.Aborted != (by == "pause") {
+					t.Errorf("Cycle = %+v, %v after a %s", rep, err, by)
+				}
+				if in == "accounts read" && !slices.Equal(rep.Unfinished, []Kind{KindHeartbeat}) {
+					t.Errorf("Unfinished = %v, want the heartbeat", rep.Unfinished)
+				}
+				e.wantStamp("after the ended cycle", e.stamped)
+				if n := len(e.tr.Frames()); n != sent {
+					t.Errorf("the ended cycle sent %d frames, want none", n-sent)
+				}
+				if strings.Contains(logs.String(), "accounts read failed") {
+					t.Errorf("the %s was logged as a failed read: %q", by, logs.String())
+				}
+
+				e.later.during, e.during = nil, func() {}
+				e.p.ResumeFor("switch")
+				e.cycle(e.p)
+				e.wantStamp("after the next cycle", e.clock())
+			})
+		}
+	}
+}
+
+// A heartbeat whose save failed at the start of the cycle waits for its retry:
+// the end of the same cycle does not send it again.
+func TestHeartbeatRefusedAtTheStartIsNotResentAtTheEnd(t *testing.T) {
+	e := newEndSlotRig(t, HeartbeatInterval)
+	e.advance(time.Second) // due: the start slot sends it
+	e.tr.FailNext("save", transport.ErrRecordTooLarge)
+	e.later.during = func() { e.advance(2 * HeartbeatInterval) }
+	sent := len(e.tr.Frames())
+	rep, err := e.p.Cycle(context.Background(), nil)
+	if !errors.Is(err, transport.ErrRecordTooLarge) || !slices.Equal(rep.Unfinished, []Kind{KindHeartbeat}) {
+		t.Errorf("Cycle = %+v, %v; want the heartbeat left for its retry", rep, err)
+	}
+	if e.reads != 2 || len(e.tr.Frames()) != sent {
+		t.Errorf("the cycle read the accounts %d times and sent %d frames, want one read and none", e.reads-1, len(e.tr.Frames())-sent)
 	}
 }
 

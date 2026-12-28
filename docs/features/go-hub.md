@@ -1175,7 +1175,19 @@ never shown.
   ends after `heartbeatAccountsTimeout` (5 s). On a timeout, as on a read error, the stamp goes out with the accounts
   last read (none on a hub that has not read them since its start), logged once per streak, and the next good read
   restamps with the new ones. A pause or a stop during the read stamps nothing. A kind that turns stuck later in the
-  cycle marks the heartbeat for the next one. Tests: `internal/hub/slices/heartbeat_first_test.go`.
+  cycle marks the heartbeat for the next one.
+  - **End of the cycle.** When the restamp falls due while the later kinds run, the same cycle publishes the heartbeat
+    once more at its end (`heartbeatDueAgain`; it looks at the clock only, so a cycle with no restamp due reads the
+    accounts once). A cycle that a pause, a stop, a rotation or a refusal of the whole transport ends early does not,
+    nor does one whose first try deferred or failed the heartbeat: that waits for its own time.
+  - **Writers.** The publisher's cycle is the only one that stamps, and cycles run one at a time, so the later stamp
+    wins: the end's over the start's. A nudge cycle between two full diffs stamps only if it was asked for the
+    heartbeat.
+  - **Cost and limits.** While the main database is starved every full diff spends up to 5 s on the accounts read
+    before the first urgent kind (an ask nudged in that window waits up to 5 s more), and up to 5 s more at its end
+    when it stamps there. The 5 s cover the wait for the connection, not a block inside the preparation of a statement:
+    the driver's prepare does not observe the context. That is a known limit.
+  - Tests: `internal/hub/slices/heartbeat_first_test.go`.
 - **Heartbeat copy** (board #2771, first-load hint #3549). The data zone's `heartbeat` is restamped all night, so in
   a long log it sits near the end and a phone coming back reads it at the tail of its pull. The publisher's `OnSaved` (composed in `runtime.go`,
   `onSavedWith`; the session chat's callback still runs first) calls `HeartbeatCopier.Notify(stamp)` with

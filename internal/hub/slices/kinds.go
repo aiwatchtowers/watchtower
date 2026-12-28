@@ -87,7 +87,8 @@ var nearLiveKinds = []Kind{KindSessionChat, KindChatFeed, KindTuneFeed}
 
 // publishOrder is the order a cycle diffs kinds in: the heartbeat, so that no
 // other kind's slow read or save delays its stamp (its own read is bounded by
-// heartbeatAccountsTimeout), then the urgent kinds in AllKinds order with the
+// heartbeatAccountsTimeout; a restamp that falls due later in the cycle goes
+// out at its end, Publisher.heartbeatDueAgain), then the urgent kinds in AllKinds order with the
 // near-live chats after the ask kinds, then the rest in AllKinds order. The
 // heartbeat is not urgent: a nudge of the urgent kinds does not diff it.
 var publishOrder = func() []Kind {
