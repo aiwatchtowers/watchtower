@@ -93,6 +93,7 @@ private struct MacLoadCharts: View, Equatable {
     /// A label like "06:00".
     @ScaledMetric(relativeTo: .caption2) private var timeWidth: CGFloat = 30
     @State private var width: CGFloat = 0
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     /// `numbersAt` changes every few seconds; the charts show it only as the label of their end.
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -123,6 +124,12 @@ private struct MacLoadCharts: View, Equatable {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
 
+    /// The title and what is beside it; below it where the text is too large for one line.
+    private var heading: AnyLayout {
+        typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Spacing.tight)) : AnyLayout(HStackLayout(spacing: Spacing.medium))
+    }
+
     /// One chart under its title. Two lines are named beside it. VoiceOver reads the block as one sentence.
     private func block(
         _ title: String,
@@ -133,8 +140,9 @@ private struct MacLoadCharts: View, Equatable {
         spokenUnit: String? = nil,
         showsTimes: Bool = false
     ) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.regular) {
-            HStack(spacing: Spacing.medium) {
+        // The scale's top label stands half above the plot: large text needs the room.
+        VStack(alignment: .leading, spacing: typeSize.isAccessibilitySize ? Spacing.wide : Spacing.regular) {
+            heading {
                 Text(title).font(TypeScale.rowEmphasis)
                 if let note { Text(note).font(TypeScale.meta).foregroundStyle(.secondary) }
                 if lines.count > 1 {
