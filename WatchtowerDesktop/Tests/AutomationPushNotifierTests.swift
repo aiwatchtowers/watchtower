@@ -43,7 +43,7 @@ final class AutomationPushNotifierTests: XCTestCase {
         let notifier = makeNotifier()
         let path = "\(folder)/a.md"
         try await notify(notifier, [.refused(path)])
-        XCTAssertEqual(notices.map(\.key), ["automation.not_pushed:\(hash(path)):1"])
+        XCTAssertEqual(notices.map(\.key), ["automation.not_pushed:\(hash(path)):refused_hook:1"])
         XCTAssertEqual(marked, ["a.md@1"])
 
         // Marked: Go says needs_notice false.
@@ -54,7 +54,7 @@ final class AutomationPushNotifierTests: XCTestCase {
 
         // The owner saved a new version, refused again.
         try await notify(notifier, [.refused(path, generation: 2)])
-        XCTAssertEqual(notices.last?.key, "automation.not_pushed:\(hash(path)):2")
+        XCTAssertEqual(notices.last?.key, "automation.not_pushed:\(hash(path)):refused_hook:2")
         XCTAssertEqual(notices.count, 2)
         XCTAssertEqual(marked, ["a.md@1", "a.md@2"])
     }
@@ -171,6 +171,22 @@ final class AutomationPushNotifierTests: XCTestCase {
             for state in states { try await notify(notifier, [.refused(path, state)]) }
             XCTAssertEqual(notices.count, 3, "\(states)")
             XCTAssertEqual(marked, ["a.md@1", "a.md@1", "a.md@1"])
+        }
+    }
+
+    /// The phone hears each key once, so a new reason for the same save needs
+    /// a key of its own; the same reason told again (a relaunch) needs none.
+    func testThePhoneHearsANewStateOfTheSameSave() async throws {
+        let path = "\(folder)/a.md"
+        for (states, heard) in [(["refused_hook", "conflict"], 2), (["refused_hook", "refused_hook"], 1)] {
+            let emitter = RecordingNoticeEmitter(), center = RecordingNotificationCenter()
+            let service = NotificationService(routes: TestNotificationRoutes().store, center: center, emitter: emitter)
+            for state in states {
+                try await notify(AutomationPushNotifier(send: service.sendAutomationNotPushed), [.refused(path, state)])
+                await service.emitsSettled()
+            }
+            XCTAssertEqual(emitter.emits.count, heard, "\(states)")
+            XCTAssertEqual(center.requests.count, 2, "\(states)")
         }
     }
 

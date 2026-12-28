@@ -72,7 +72,8 @@ final class AutomationPushNotifier {
         let folderWide = waiting.filter { Self.isFolderWide($0.state) }
         for status in waiting where status.needsNotice && !Self.isFolderWide(status.state) {
             if !isTold(status) {
-                tell([status], key: "automation.not_pushed:\(Self.pathHash(status.path)):\(status.generation)")
+                tell([status], key: "automation.not_pushed:\(Self.pathHash(status.path)):"
+                    + "\(status.state.rawValue):\(status.generation)")
             }
             await record([status], mark)
         }
