@@ -174,13 +174,27 @@ writer (the runner).
 
 - While a relay upgrade is at `.requested` or a transport request is pending,
   and the session is active, the session runs `resumeAfterFetch` of both on a
-  30 s timer of its own (the existing 30 s limit inside them stays).
+  30 s timer of its own. A tick is not dropped by the 30 s limit inside them
+  (so the relay is read every 30 s, not every 30–60 s), joins a pass already
+  in flight instead of queueing another, and does no I/O once the session has
+  left the foreground. A registry read error at a tick skips that tick; only
+  a successful read that shows nothing pending stops the timer.
+- The route move does not wait without bound for the old session's fetches.
+  When the row's route already differs from the old session's,
+  `performRouteMove` waits for them up to `routeMoveFetchGrace` (10 s, on the
+  session's injected sleep), then stops the old CloudKit transport
+  (`cancelOperations`), and then still waits for the fetches to end before it
+  unwires the session and closes its databases. It never goes on while an old
+  fetch can still write into the replica.
 - The timer starts when the session becomes active or a request is filed, and
   stops when the session leaves the foreground or nothing is pending.
 - Nothing changes in the background: no new wake-ups, no new network use.
 
 Failure cases: every CloudKit fetch throws → the relay mailbox is still read
-and the route moves (T9); a CloudKit fetch never returns → same (T10); the app
+and the route moves (T9); a CloudKit fetch never returns → the row moves at
+the tick and the live session moves once the grace ends and the old transport
+is stopped (T10); a fetch that ignores the stop → the session still waits for
+it, as before this change (known limit, named in `relay-client.md`); the app
 leaves the foreground → the timer stops, the next foreground starts it (T11);
 the app is killed → launch resumes the upgrade as today.
 
