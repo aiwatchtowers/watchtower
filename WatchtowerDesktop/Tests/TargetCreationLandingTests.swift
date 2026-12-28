@@ -333,23 +333,42 @@ final class TargetCreationLandingTests: XCTestCase {
                     : "DROP TRIGGER fail_intent")
             }
         }
-        XCTAssertNil(page.unsavedIntent(for: target.id))
+        XCTAssertNil(page.unsavedIntent(for: target))
 
         try await failSaves(true)
         _ = await page.start(target: target, typedIntent: "New words, typed with care.", center: center,
                              saveIntent: save(with: viewModel, target))
 
-        XCTAssertEqual(page.unsavedIntent(for: target.id), "New words, typed with care.")
-        XCTAssertNil(page.unsavedIntent(for: other.id))
+        XCTAssertEqual(page.unsavedIntent(for: target), "New words, typed with care.")
+        XCTAssertNil(page.unsavedIntent(for: other))
         XCTAssertNotNil(page.error(for: target.id))
+
+        // Another failed save from the field: the newer words win.
+        page.intentNotSaved(target, typed: "Newer words.")
+        XCTAssertEqual(page.unsavedIntent(for: target), "Newer words.")
+        page.intentNotSaved(target, typed: "New words, typed with care.")
+        page.intentNotSaved(other, typed: "Never pressed.")
+        XCTAssertNil(page.unsavedIntent(for: other))
+        // The Intent was changed elsewhere while the page was closed: the
+        // kept words do not come back over it.
+        try await failSaves(false)
+        try await manager.dbPool.write { db in
+            try db.execute(sql: "UPDATE targets SET intent = 'Changed elsewhere.' WHERE id = ?", arguments: [target.id])
+        }
+        let changed = try await manager.dbPool.read { db in try TargetQueries.fetchByID(db, id: target.id) }
+        XCTAssertNil(page.unsavedIntent(for: try XCTUnwrap(changed)))
+        try await manager.dbPool.write { db in
+            try db.execute(sql: "UPDATE targets SET intent = 'Old words.' WHERE id = ?", arguments: [target.id])
+        }
+        try await failSaves(true)
 
         // The page appears again and shows the kept words; Brainstorm sends them.
         try await failSaves(false)
-        let restored = try XCTUnwrap(page.unsavedIntent(for: target.id))
+        let restored = try XCTUnwrap(page.unsavedIntent(for: target))
         let started = await page.start(target: target, typedIntent: restored, center: center,
                                        saveIntent: save(with: viewModel, target))
         XCTAssertTrue(started)
-        XCTAssertNil(page.unsavedIntent(for: target.id), "saved: nothing left to restore")
+        XCTAssertNil(page.unsavedIntent(for: target), "saved: nothing left to restore")
         XCTAssertNil(page.error(for: target.id))
         await center.task?.value
         XCTAssertEqual(mock.prompts, ["Prepare the client demo\n\nNew words, typed with care."])
@@ -357,17 +376,17 @@ final class TargetCreationLandingTests: XCTestCase {
         // Any other successful save of the Intent (the field losing focus) drops them too.
         try await failSaves(true)
         _ = await page.start(target: other, typedIntent: "Typed.", center: center, saveIntent: save(with: viewModel, other))
-        XCTAssertEqual(page.unsavedIntent(for: other.id), "Typed.")
+        XCTAssertEqual(page.unsavedIntent(for: other), "Typed.")
         page.intentSaved(other.id)
-        XCTAssertNil(page.unsavedIntent(for: other.id))
+        XCTAssertNil(page.unsavedIntent(for: other))
         XCTAssertNil(page.error(for: other.id))
 
         // A deleted target leaves nothing behind.
         _ = await page.start(target: other, typedIntent: "Typed again.", center: center,
                              saveIntent: save(with: viewModel, other))
-        XCTAssertNotNil(page.unsavedIntent(for: other.id))
+        XCTAssertNotNil(page.unsavedIntent(for: other))
         page.forget(targetID: other.id)
-        XCTAssertNil(page.unsavedIntent(for: other.id))
+        XCTAssertNil(page.unsavedIntent(for: other))
         XCTAssertNil(page.error(for: other.id))
     }
 

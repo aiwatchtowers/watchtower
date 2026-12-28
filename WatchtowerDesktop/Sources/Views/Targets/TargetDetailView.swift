@@ -295,7 +295,7 @@ struct TargetDetailView: View {
         }
         // Words a failed Brainstorm save left unsaved come back, so the next
         // press does not send the stored Intent in their place.
-        if let unsaved = appState.targetPageBrainstorm.unsavedIntent(for: t.id) {
+        if let unsaved = appState.targetPageBrainstorm.unsavedIntent(for: t) {
             editingIntent = unsaved
         }
     }
@@ -1839,11 +1839,19 @@ struct TargetDetailView: View {
 
     private func commitIntent() {
         let trimmed = editingIntent.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed != target.intent else { return }
         let (saved, page) = (target, appState.targetPageBrainstorm)
+        guard trimmed != saved.intent else {
+            // The owner went back to the stored words.
+            page.intentSaved(saved.id)
+            return
+        }
         Task {
             // Saved after all: what a failed Brainstorm save kept is stale.
-            if await viewModel.updateIntent(saved, to: trimmed) { page.intentSaved(saved.id) }
+            if await viewModel.updateIntent(saved, to: trimmed) {
+                page.intentSaved(saved.id)
+            } else {
+                page.intentNotSaved(saved, typed: trimmed)
+            }
         }
     }
 

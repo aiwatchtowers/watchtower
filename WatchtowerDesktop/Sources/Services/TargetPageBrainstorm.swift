@@ -13,8 +13,9 @@ final class TargetPageBrainstorm {
     private(set) var saving: Set<Int> = []
     /// Why a target's last press started nothing.
     private var errors: [Int: String] = [:]
-    /// The Intent as typed when its save failed.
-    private var unsaved: [Int: String] = [:]
+    /// The Intent as typed when its save failed, and the stored one it was
+    /// typed over.
+    private var unsaved: [Int: (typed: String, stored: String)] = [:]
 
     /// The button is there while the target is open: not done, not dismissed.
     static func isOffered(for target: Target) -> Bool {
@@ -32,13 +33,24 @@ final class TargetPageBrainstorm {
     }
 
     /// The words a failed save left unsaved: the page puts them back into
-    /// its editor, so the next press does not send the stored Intent.
-    func unsavedIntent(for targetID: Int) -> String? {
-        unsaved[targetID]
+    /// its editor, so the next press does not send the stored Intent. Nil
+    /// once the stored Intent is another one: it was changed meanwhile, and
+    /// older words must not come back over it.
+    func unsavedIntent(for target: Target) -> String? {
+        guard let kept = unsaved[target.id], kept.stored == target.intent else { return nil }
+        return kept.typed
     }
 
-    /// The target's Intent was saved, by this button or anything else: the
-    /// kept words and the reason are no longer true.
+    /// A later save from the field failed too: the newer words replace the
+    /// kept ones. Nothing is kept when no press failed before.
+    func intentNotSaved(_ target: Target, typed: String) {
+        guard unsaved[target.id] != nil else { return }
+        unsaved[target.id] = (typed, target.intent)
+    }
+
+    /// The target's Intent was saved, by this button or anything else, or the
+    /// owner put the stored one back: the kept words and the reason are no
+    /// longer true.
     func intentSaved(_ targetID: Int) {
         unsaved[targetID] = nil
         errors[targetID] = nil
@@ -71,7 +83,7 @@ final class TargetPageBrainstorm {
             saving.remove(target.id)
             if let failure {
                 errors[target.id] = failure
-                unsaved[target.id] = typedIntent
+                unsaved[target.id] = (typedIntent, target.intent)
                 return false
             }
         }
