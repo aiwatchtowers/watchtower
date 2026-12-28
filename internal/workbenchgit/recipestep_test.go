@@ -520,50 +520,72 @@ func TestStep_StagedMeanwhileIsLeft(t *testing.T) {
 	assert.Equal(t, editedText, staged(t, f.dir))
 }
 
-// The post-merge hook runs, as after the owner's own pull; one that hangs is
-// ended by the limit, and the next step finds the folder fast-forwarded.
-func TestStep_KillsHangingPostMergeHook(t *testing.T) {
-	f := newRecipeRepo(t)
-	main := f.save(t, recipeText)
-	fifo := filepath.Join(t.TempDir(), "pids")
-	require.NoError(t, syscall.Mkfifo(fifo, 0o600))
-	require.NoError(t, os.MkdirAll(filepath.Join(f.dir, ".git/hooks"), 0o755))
-	script(t, filepath.Join(f.dir, ".git/hooks/post-merge"), "sleep 1000000 &\necho $$ $! > '"+fifo+"'\nwait")
-
-	ctx, cancel := context.WithCancel(context.Background())
-	o := f.options(nil)
-	o.PushContext = func(context.Context) (context.Context, context.CancelFunc) { return ctx, cancel }
-	done := make(chan struct{})
+// startStep runs a step until a process it started has written pids to fifo.
+// Those processes are gone when the test is.
+func startStep(t *testing.T, ctx context.Context, o Options, main MainRef, fifo string) (pids []int, wait func() (bool, error)) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(ctx)
+	ended := make(chan struct{})
 	var stepped bool
 	var stepErr error
 	go func() {
-		defer close(done)
-		stepped, stepErr = stepIn(f.dir, o, main)
+		defer close(ended)
+		stepped, stepErr = StepFolder(ctx, o, RecipeStep{Rel: recipeRel, Main: main})
 	}()
-	t.Cleanup(func() { cancel(); <-done })
+	t.Cleanup(func() { cancel(); <-ended })
 	opened := make(chan []byte, 1)
 	go func() {
-		raw, _ := os.ReadFile(fifo) // opens once the hook does
+		raw, _ := os.ReadFile(fifo) // opens once the writer does
 		opened <- raw
 	}()
 	var raw []byte
 	select {
 	case raw = <-opened:
-	case <-done:
-		t.Fatalf("the step ended before its hook ran: %v, %v", stepped, stepErr)
+	case <-ended:
+		t.Fatalf("the step ended before %s was written: %v, %v", fifo, stepped, stepErr)
 	}
-	var pids []int
 	for _, s := range strings.Fields(string(raw)) {
 		pid, err := strconv.Atoi(s)
 		require.NoError(t, err)
 		pids = append(pids, pid)
-		t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+		t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL); proctest.WaitProcessExit(t, pid) })
 	}
+	return pids, func() (bool, error) { <-ended; return stepped, stepErr }
+}
+
+func newFifo(t *testing.T) string {
+	t.Helper()
+	fifo := filepath.Join(t.TempDir(), "fifo")
+	require.NoError(t, syscall.Mkfifo(fifo, 0o600))
+	return fifo
+}
+
+// limit is a push limit that ends when the test says so.
+func limit(t *testing.T, o *Options) (end func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	o.PushContext = func(context.Context) (context.Context, context.CancelFunc) { return ctx, func() {} }
+	return cancel
+}
+
+// The post-merge hook runs, as after the owner's own pull; one that hangs is
+// ended by the limit, and the next step finds the folder fast-forwarded.
+func TestStep_KillsHangingPostMergeHook(t *testing.T) {
+	f := newRecipeRepo(t)
+	main := f.save(t, recipeText)
+	fifo := newFifo(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(f.dir, ".git/hooks"), 0o755))
+	script(t, filepath.Join(f.dir, ".git/hooks/post-merge"), "sleep 1000000 &\necho $$ $! > '"+fifo+"'\nwait")
+
+	o := f.options(nil)
+	end := limit(t, &o)
+	pids, wait := startStep(t, context.Background(), o, main, fifo)
 	require.Len(t, pids, 2)
-	cancel() // the limit
-	<-done
-	require.Error(t, stepErr)
-	assert.False(t, stepped)
+	end()
+	done, err := wait()
+	require.Error(t, err)
+	assert.False(t, done)
 	for _, pid := range pids {
 		proctest.WaitProcessExit(t, pid)
 	}
@@ -571,6 +593,259 @@ func TestStep_KillsHangingPostMergeHook(t *testing.T) {
 	assert.Equal(t, main.Commit, head(t, f.dir))
 	assert.Empty(t, gitIn(t, f.dir, "status", "--porcelain", "-uall"))
 	assert.NoFileExists(t, filepath.Join(f.dir, ".git/index.lock"))
+}
+
+// holdCheckout stops the fast-forward half-way: a smudge filter writes its
+// pid to fifo and waits for release.
+func (f *recipeRepo) holdCheckout(t *testing.T) (fifo string, release func()) {
+	t.Helper()
+	f.colleaguePushes(t)
+	fifo = newFifo(t)
+	held := newFifo(t)
+	gate, err := os.OpenFile(held, os.O_RDWR, 0) // for both ways, so that no end waits for the other
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = gate.Close() })
+	smudge := filepath.Join(t.TempDir(), "smudge")
+	script(t, smudge, "echo $$ > '"+fifo+"'\nread -r go < '"+held+"'\ncat")
+	gitIn(t, f.dir, "config", "filter.hold.smudge", smudge)
+	writeFile(t, f.dir, ".git/info/attributes", "theirs.txt filter=hold\n")
+	return fifo, func() {
+		_, err := gate.WriteString("go\n")
+		require.NoError(t, err)
+	}
+}
+
+// The app quits while git writes the files: the fast-forward still ends.
+func TestStep_QuitDuringTheCheckoutFinishesIt(t *testing.T) {
+	f := newRecipeRepo(t)
+	fifo, release := f.holdCheckout(t)
+	main := f.save(t, recipeText)
+	ctx, quit := context.WithCancel(context.Background())
+	defer quit()
+	_, wait := startStep(t, ctx, f.options(nil), main, fifo)
+	quit()
+	release()
+	done, err := wait()
+	require.NoError(t, err)
+	assert.True(t, done)
+	assert.Equal(t, main.Commit, head(t, f.dir))
+	assert.NoFileExists(t, filepath.Join(f.dir, ".git/index.lock"))
+	assert.Empty(t, gitIn(t, f.dir, "status", "--porcelain", "-uall"))
+}
+
+// The limit ends a checkout that hangs, and git takes its lock along: the
+// next step is not busy for ever.
+func TestStep_LimitDuringTheCheckoutLeavesNoLock(t *testing.T) {
+	f := newRecipeRepo(t)
+	before := head(t, f.dir)
+	fifo, _ := f.holdCheckout(t)
+	main := f.save(t, recipeText)
+	o := f.options(nil)
+	end := limit(t, &o)
+	pids, wait := startStep(t, context.Background(), o, main, fifo)
+	end()
+	done, err := wait()
+	require.Error(t, err)
+	assert.False(t, done)
+	for _, pid := range pids {
+		proctest.WaitProcessExit(t, pid)
+	}
+	assert.NoFileExists(t, filepath.Join(f.dir, ".git/index.lock"))
+	assert.Equal(t, before, head(t, f.dir))
+	assert.Equal(t, recipeText, staged(t, f.dir))
+	gitIn(t, f.dir, "config", "--unset", "filter.hold.smudge")
+	f.step(t, main)
+	assert.Equal(t, main.Commit, head(t, f.dir))
+	assert.Empty(t, gitIn(t, f.dir, "status", "--porcelain", "-uall"))
+}
+
+// The owner committed a newer text of their own while the approved one was
+// pushed: their next commit must not bring the older one back.
+func TestStep_OwnersCommitOfTheRecipeIsLeft(t *testing.T) {
+	for _, branch := range []string{"main", "work"} {
+		t.Run(branch, func(t *testing.T) {
+			f := newRecipeRepo(t)
+			main := f.land(t, recipeText)
+			gitIn(t, f.dir, "switch", "-q", "-C", branch)
+			addFile(t, f.dir, recipeRel, editedText, 0o644)
+			before := folderState(t, f.dir)
+			f.step(t, main)
+			assert.Equal(t, before, folderState(t, f.dir))
+			gitIn(t, f.dir, "commit", "-q", "--allow-empty", "-m", "next")
+			assert.Equal(t, strings.TrimSpace(editedText), gitIn(t, f.dir, "show", "HEAD:"+recipeRel))
+		})
+	}
+}
+
+// Over the owner's own commit main's version is staged only when the file on
+// disk is that version already.
+func TestStep_OwnersCommitWithMainsFileOnDisk(t *testing.T) {
+	for _, c := range []struct {
+		name, main, disk string
+		status           string // "M  " staged, "M " only on disk: gitIn trims the blank before it
+		prepare          func(t *testing.T, f *recipeRepo)
+	}{
+		{name: "main's text", main: recipeText, disk: recipeText, status: "M  " + recipeRel},
+		{name: "main's text in the folder's line ends", main: recipeText,
+			disk: strings.ReplaceAll(recipeText, "\n", "\r\n"), status: "M  " + recipeRel,
+			prepare: func(t *testing.T, f *recipeRepo) {
+				writeFile(t, f.dir, ".git/info/attributes", "*.yml text eol=crlf\n")
+			}},
+		{name: "another text", main: recipeText, disk: secondText, status: "M " + recipeRel},
+		{name: "deleted on both", main: "", disk: "", status: "D  " + recipeRel},
+		{name: "deleted on main", main: "", disk: editedText},
+		{name: "deleted on disk", main: recipeText, disk: "", status: "D " + recipeRel},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newRecipeRepo(t)
+			if c.main == "" {
+				addFile(t, f.dir, recipeRel, "name: Old\n", 0o644)
+				gitIn(t, f.dir, "push", "-q", Remote, "main")
+			}
+			main := f.land(t, c.main)
+			addFile(t, f.dir, recipeRel, editedText, 0o644)
+			if c.prepare != nil {
+				c.prepare(t, f)
+			}
+			put(t, f.dir, c.disk)
+			before := head(t, f.dir)
+			f.step(t, main)
+			assert.Equal(t, before, head(t, f.dir))
+			assert.Equal(t, c.status, gitIn(t, f.dir, "status", "--porcelain", "-uall"))
+			want := editedText
+			if c.main == c.disk || c.prepare != nil {
+				want = c.main
+			}
+			assert.Equal(t, want, staged(t, f.dir))
+		})
+	}
+	t.Run("a link on disk", func(t *testing.T) {
+		f := newRecipeRepo(t)
+		main := f.land(t, recipeText)
+		addFile(t, f.dir, recipeRel, editedText, 0o644)
+		put(t, f.dir, "")
+		require.NoError(t, os.Symlink("elsewhere", filepath.Join(f.dir, recipeRel)))
+		f.step(t, main)
+		assert.Equal(t, editedText, staged(t, f.dir))
+	})
+}
+
+// The owner stops tracking a recipe that main has and never deleted.
+func TestStep_UntrackedByTheOwnerStays(t *testing.T) {
+	for _, branch := range []string{"main", "work"} {
+		t.Run(branch, func(t *testing.T) {
+			f := newRecipeRepo(t)
+			addFile(t, f.dir, recipeRel, "name: Old\n", 0o644)
+			gitIn(t, f.dir, "push", "-q", Remote, "main")
+			gitIn(t, f.dir, "switch", "-q", "-C", branch)
+			main := f.save(t, recipeText)
+			gitIn(t, f.dir, "rm", "-q", "--cached", recipeRel)
+			before := folderState(t, f.dir)
+			f.step(t, main)
+			assert.Equal(t, before, folderState(t, f.dir))
+			assert.Equal(t, recipeText, readFile(t, f.dir, recipeRel))
+		})
+	}
+}
+
+// A removal that an earlier step staged is not the owner's.
+func TestStep_DeletedThenCreatedAgain(t *testing.T) {
+	f := newRecipeRepo(t)
+	addFile(t, f.dir, recipeRel, recipeText, 0o644)
+	gitIn(t, f.dir, "push", "-q", Remote, "main")
+	gitIn(t, f.dir, "switch", "-q", "-c", "work")
+	f.step(t, f.save(t, ""))
+	assert.Equal(t, "D  "+recipeRel, gitIn(t, f.dir, "status", "--porcelain", "-uall"))
+	f.step(t, f.save(t, secondText))
+	assert.Equal(t, "M  "+recipeRel, gitIn(t, f.dir, "status", "--porcelain", "-uall"))
+	assert.Equal(t, secondText, staged(t, f.dir))
+}
+
+// The owner starts a merge that stops on a conflict just before the step
+// writes the index.
+func TestStep_MergeStartedDuringTheStep(t *testing.T) {
+	f := newRecipeRepo(t)
+	main := f.land(t, recipeText)
+	gitIn(t, f.dir, "switch", "-q", "-c", "side")
+	commit(t, f.dir, "README.md", "side\n", "side")
+	gitIn(t, f.dir, "switch", "-q", "main")
+	commit(t, f.dir, "README.md", "ours\n", "ours")
+	reads := 0
+	var merging []string
+	o := f.options(&recorder{before: func(args []string) {
+		if args[0] != "ls-files" {
+			return
+		}
+		if reads++; reads == 2 { // the last git call before the write
+			tryGit(t, f.dir, "merge", "side")
+			merging = folderState(t, f.dir)
+		}
+	}})
+	done, err := stepIn(f.dir, o, main)
+	require.NoError(t, err)
+	assert.False(t, done)
+	require.NotEmpty(t, merging)
+	assert.Equal(t, merging, folderState(t, f.dir))
+}
+
+// The owner's git takes only signed commits: that is their answer, and the
+// recipe stays staged.
+func TestStep_SignaturePolicyIsARefusal(t *testing.T) {
+	key := filepath.Join(t.TempDir(), "key")
+	out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "acme@example.com", "-f", key).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	public := readFile(t, filepath.Dir(key), "key.pub")
+	for _, c := range []struct {
+		name, says, allowed string
+		commit              func(t *testing.T, dir string)
+	}{
+		{"none", "does not have a GPG signature", "", func(t *testing.T, dir string) {
+			gitIn(t, dir, "commit", "-q", "-m", "plain")
+		}},
+		{"untrusted", "has an untrusted GPG signature", "", func(t *testing.T, dir string) {
+			gitIn(t, dir, "commit", "-q", "-S", "-m", "signed")
+		}},
+		{"bad", "has a bad GPG signature", "acme@example.com " + public, func(t *testing.T, dir string) {
+			gitIn(t, dir, "commit", "-q", "-S", "-m", "signed")
+			raw := gitIn(t, dir, "cat-file", "commit", "HEAD")
+			writeFile(t, dir, ".git/forged", strings.TrimSuffix(raw, "signed")+"forged\n")
+			gitIn(t, dir, "reset", "-q", "--hard", gitIn(t, dir, "hash-object", "-t", "commit", "-w", ".git/forged"))
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newRecipeRepo(t)
+			before := head(t, f.dir)
+			other := filepath.Join(t.TempDir(), "other")
+			gitIn(t, f.dir, "clone", "-q", f.origin, other)
+			gitIn(t, other, "config", "gpg.format", "ssh")
+			gitIn(t, other, "config", "user.signingKey", key)
+			put(t, other, recipeText)
+			gitIn(t, other, "add", recipeRel)
+			c.commit(t, other)
+			gitIn(t, other, "push", "-q", Remote, "main")
+
+			signers := filepath.Join(t.TempDir(), "signers")
+			require.NoError(t, os.WriteFile(signers, []byte(c.allowed), 0o600))
+			gitIn(t, f.dir, "config", "gpg.ssh.allowedSignersFile", signers)
+			gitIn(t, f.dir, "config", "merge.verifySignatures", "true")
+			put(t, f.dir, recipeText)
+			var said string
+			o := f.options(nil)
+			o.Run = func(ctx context.Context, dir string, stdin []byte, name string, args ...string) ([]byte, int, error) {
+				out, code, err := DefaultRunner()(ctx, dir, stdin, name, args...)
+				if args[0] == "merge" && err != nil {
+					said = err.Error()
+				}
+				return out, code, err
+			}
+			done, err := stepIn(f.dir, o, f.fetch(t))
+			require.NoError(t, err)
+			assert.True(t, done)
+			assert.Contains(t, said, c.says)
+			assert.Equal(t, before, head(t, f.dir))
+			assert.Equal(t, "A  "+recipeRel, gitIn(t, f.dir, "status", "--porcelain", "-uall"))
+		})
+	}
 }
 
 // Failures that say nothing about the owner's work are tried again.

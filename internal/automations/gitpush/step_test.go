@@ -324,3 +324,75 @@ func TestPush_RestoredRowGetsMainsText(t *testing.T) {
 	assert.Equal(t, v2, r.staged())
 	assert.Equal(t, gitIn(t, r.origin, "rev-parse", "main"), r.head())
 }
+
+// main no longer has the pushed commit, or this Mac does not know: the late
+// step must not bring it back.
+func TestPush_LateStepOfAWithdrawnCommitTouchesNothing(t *testing.T) {
+	t.Parallel()
+	for name, withdraw := range map[string]func(r *rig, before string){
+		"origin's main was reset": func(r *rig, before string) {
+			gitIn(r.t, r.origin, "update-ref", "refs/heads/main", before)
+			gitIn(r.t, r.work, "fetch", "-q", "origin")
+		},
+		"origin/main is gone": func(r *rig, _ string) {
+			gitIn(r.t, r.work, "update-ref", "-d", "refs/remotes/origin/main")
+		},
+	} {
+		for _, branch := range []string{"main", "work"} {
+			t.Run(name+", "+branch, func(t *testing.T) {
+				t.Parallel()
+				r := newStepRig(t, branch)
+				before := gitIn(t, r.origin, "rev-parse", "main")
+				r.save("digest", v1)
+				r.crashAt("written")
+				withdraw(r, before)
+				head, status := r.head(), gitIn(t, r.work, "status", "--porcelain", "-uall")
+				r.run(Request{})
+				assert.Empty(t, r.wantSynced(true).Detail)
+				assert.Empty(t, r.staged())
+				assert.Equal(t, head, r.head())
+				assert.Equal(t, status, gitIn(t, r.work, "status", "--porcelain", "-uall"))
+			})
+		}
+	}
+}
+
+// A clone of one branch does not learn from its push where main is now, so
+// main may well have the commit. It cannot be told from one that was taken
+// back, and a late step touches nothing.
+func TestPush_LateStepWithoutARefspecForMainTouchesNothing(t *testing.T) {
+	t.Parallel()
+	r := newStepRig(t, "work")
+	gitIn(t, r.work, "config", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other")
+	before := r.head()
+	r.save("digest", v1)
+	r.crashAt("written")
+	require.NotEqual(t, r.wantSynced(false).PushedCommit, gitIn(t, r.work, "rev-parse", "origin/main"))
+	r.run(Request{})
+	r.wantSynced(true)
+	assert.Empty(t, r.staged())
+	assert.Equal(t, before, r.head())
+
+	r.save("digest", v2) // the step directly after a push does not ask
+	r.run(Request{})
+	assert.Equal(t, v2, r.staged())
+}
+
+// That main could not be read says nothing about the commit.
+func TestPush_LateStepReadErrorIsTriedAgain(t *testing.T) {
+	t.Parallel()
+	r := newStepRig(t, "work")
+	r.save("digest", v1)
+	r.crashAt("written")
+	r.runner.GitOptions = func(string) workbenchgit.Options {
+		return workbenchgit.Options{Run: func(ctx context.Context, dir string, stdin []byte, name string, args ...string) ([]byte, int, error) {
+			if args[0] == "merge-base" {
+				return nil, -1, assert.AnError
+			}
+			return workbenchgit.DefaultRunner()(ctx, dir, stdin, name, args...)
+		}}
+	}
+	r.run(Request{})
+	assert.Contains(t, r.wantSynced(false).Detail, assert.AnError.Error())
+	assert.Empty(t, r.staged())
+}

@@ -60,7 +60,8 @@ type Options struct {
 	// 0 = defaultNetworkBudget.
 	NetworkBudget time.Duration
 	// PushContext bounds PushRecipeCommit's push, the pre-push hook
-	// included, and the checkout it may need first. nil = 5 minutes.
+	// included, the checkout it may need first, and each of StepFolder's
+	// writes, which its ctx does not end. nil = 5 minutes.
 	PushContext func(context.Context) (context.Context, context.CancelFunc)
 	// BeforePush is asked directly before PushRecipeCommit starts git push,
 	// after the hook lookup and the checkout of main, which can take minutes.

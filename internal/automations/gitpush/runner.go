@@ -515,6 +515,9 @@ func (s *session) step(ctx context.Context, p db.AutomationPush, main workbenchg
 		if main, err = s.stepTarget(ctx, p, rc); err != nil {
 			return s.stepFailed(ctx, p, err)
 		}
+		if main.Commit == "" {
+			return s.stepDone(p)
+		}
 	}
 	done, err := s.Step(ctx, rc.o, workbenchgit.RecipeStep{Rel: rc.rel, Main: main})
 	if err != nil || !done {
@@ -525,16 +528,28 @@ func (s *session) step(ctx context.Context, p db.AutomationPush, main workbenchg
 
 // stepTarget is the commit a later try of the step goes to: the pushed one,
 // not what main got since, or the main this Mac knows for a row that Restore
-// left idle.
+// left idle. No commit: as far as this Mac knows, main no longer has the
+// pushed one, and the step must not bring back what was taken back.
 func (s *session) stepTarget(ctx context.Context, p db.AutomationPush, rc recipe) (workbenchgit.MainRef, error) {
 	main, found, err := s.mains.local(ctx, rc.key, rc.o)
-	if err == nil && !found {
-		err = errors.New("the folder has no origin/main yet")
+	if err != nil {
+		return main, err
 	}
-	if p.State == db.PushPushed && p.PushedCommit != "" {
-		main.Commit = p.PushedCommit
+	if p.State != db.PushPushed {
+		if !found {
+			err = errors.New("the folder has no origin/main yet")
+		}
+		return main, err
 	}
-	return main, err
+	// Without a ref main.Commit is "", which has no ancestor. A clone whose
+	// refspec leaves main out does not move origin/main when it pushes, so
+	// main may have the commit all the same; the two look alike from here.
+	has, err := workbenchgit.IsAncestor(ctx, rc.o, p.PushedCommit, main.Commit)
+	if err != nil || !has {
+		return workbenchgit.MainRef{}, err
+	}
+	main.Commit = p.PushedCommit
+	return main, nil
 }
 
 func (s *session) stepDone(p db.AutomationPush) error {

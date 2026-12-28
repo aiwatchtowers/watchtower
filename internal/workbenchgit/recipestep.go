@@ -8,8 +8,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"watchtower/internal/gitbin"
 )
@@ -22,11 +24,22 @@ type RecipeStep struct {
 	Main MainRef
 }
 
+// folderStep is one step at work on the owner's repository.
+type folderStep struct {
+	o      Options
+	r      *repo // at the top level
+	gitDir string
+	path   string // the recipe's, from the top level
+	head   string // "" while the branch has no commit
+	main   MainRef
+}
+
 // StepFolder puts main's version of the recipe into the folder's index and
 // fast-forwards the folder when it is on main (spec 2026-12-27 §4). Nothing
 // else of the folder changes. false: a merge, a rebase or another git has the
 // repository now, and nothing was changed that a later try does not take up
-// again. It may be repeated after a crash at any point.
+// again. It may be repeated after a crash at any point. The end of ctx ends
+// what it reads, not a write that git has begun (writeContext).
 func StepFolder(ctx context.Context, o Options, s RecipeStep) (done bool, err error) {
 	ctx = gitbin.WithProcessGroup(ctx)
 	r, p, err := openTop(ctx, o)
@@ -36,18 +49,33 @@ func StepFolder(ctx context.Context, o Options, s RecipeStep) (done bool, err er
 	if busy, err := isBusy(p.gitDir); busy || err != nil {
 		return false, err
 	}
-	head, err := headCommit(ctx, r)
-	if err != nil {
+	step := folderStep{o: o, r: r, gitDir: p.gitDir, main: s.Main}
+	if step.head, err = headCommit(ctx, r); err != nil {
 		return false, err
 	}
 	// HEAD may be further than main was then: its version is the newer one.
-	if follows, err := IsAncestor(ctx, o, s.Main.Commit, head); follows || err != nil {
+	if follows, err := IsAncestor(ctx, o, s.Main.Commit, step.head); follows || err != nil {
 		return follows, err
 	}
-	if done, err = stageRecipe(ctx, o, r, s, head); !done || err != nil {
+	if step.path, err = recipePath(ctx, o, s.Rel); err != nil {
 		return false, err
 	}
-	return fastForward(ctx, o, r, head, s.Main)
+	if done, err = step.stageRecipe(ctx); !done || err != nil {
+		return false, err
+	}
+	return step.fastForward(ctx)
+}
+
+// stopGrace is what git has to put its lock files away when a write reaches
+// its limit.
+const stopGrace = 5 * time.Second
+
+// writeContext is what a write to the owner's index or files runs under: a
+// push's limit, but not ctx's end. git killed half-way leaves a lock that
+// stops the owner's own git, or a half-written checkout.
+func (s folderStep) writeContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := pushContext(context.WithoutCancel(ctx), s.o)
+	return gitbin.WithGracefulStop(ctx, stopGrace), cancel
 }
 
 // isBusy: an operation is in progress, or another git writes the index. Both
@@ -81,13 +109,19 @@ var refusals = []string{
 	"fatal: Not possible to fast-forward, aborting.",
 }
 
+// unsigned are the refusals of the owner's merge.verifySignatures, after the
+// commit's id; the two that name a signer go on.
+var unsigned = regexp.MustCompile(`^fatal: Commit [0-9a-f]+ (does not have a GPG signature\.$|` +
+	`has a bad GPG signature allegedly by |has an untrusted GPG signature, allegedly by )`)
+
 func refusedMerge(err error) bool {
 	var re *runError
 	if !errors.As(err, &re) {
 		return false
 	}
 	for line := range strings.Lines(re.stderr) {
-		if slices.Contains(refusals, strings.TrimSpace(line)) {
+		line = strings.TrimSpace(line)
+		if slices.Contains(refusals, line) || unsigned.MatchString(line) {
 			return true
 		}
 	}
@@ -98,25 +132,21 @@ func refusedMerge(err error) bool {
 // file.
 type fileEntry struct{ mode, blob string }
 
-// stageRecipe stages main's version of the recipe, unless the owner staged
-// something of their own there. false: try again later.
-func stageRecipe(ctx context.Context, o Options, r *repo, s RecipeStep, head string) (bool, error) {
-	path, err := recipePath(ctx, o, s.Rel)
+// stageRecipe stages main's version of the recipe, unless the index holds
+// work of the owner's there. false: try again later.
+func (s folderStep) stageRecipe(ctx context.Context) (bool, error) {
+	want, err := entryAt(ctx, s.r, s.main.Commit, s.path)
 	if err != nil {
 		return false, err
 	}
-	var want fileEntry
-	if want.mode, want.blob, err = recipeAt(ctx, r, s.Main.Commit, path); err != nil {
-		return false, err
-	}
-	have, err := indexEntry(ctx, r, path)
+	have, err := indexEntry(ctx, s.r, s.path)
 	if err != nil || have.blob == unmergedIndex {
 		return false, err
 	}
 	if have == want {
 		return true, nil
 	}
-	ours, err := replaceable(ctx, r, path, have, head, s.Main)
+	ours, err := s.replaceable(ctx, have, want)
 	if err != nil {
 		return false, err
 	}
@@ -124,18 +154,31 @@ func stageRecipe(ctx context.Context, o Options, r *repo, s RecipeStep, head str
 		return true, nil
 	}
 	// The history of main can take long to read.
-	if now, err := indexEntry(ctx, r, path); now != have || err != nil {
+	if now, err := indexEntry(ctx, s.r, s.path); now != have || err != nil {
 		return false, err
 	}
-	change := []string{"update-index", "--force-remove", "--", path}
-	if want.blob != "" {
-		change = []string{"update-index", "--add", "--cacheinfo", want.mode + "," + want.blob + "," + path}
+	if busy, err := isBusy(s.gitDir); busy || err != nil {
+		return false, err
 	}
-	_, err = r.git(ctx, change...)
+	change := []string{"update-index", "--force-remove", "--", s.path}
+	if want.blob != "" {
+		change = []string{"update-index", "--add", "--cacheinfo", want.mode + "," + want.blob + "," + s.path}
+	}
+	wctx, cancel := s.writeContext(ctx)
+	defer cancel()
+	_, err = s.r.git(wctx, change...)
 	if lockHeld(err) {
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// entryAt is path in a commit; "" is the unborn HEAD, which has no file.
+func entryAt(ctx context.Context, r *repo, commit, path string) (e fileEntry, err error) {
+	if commit != "" {
+		e.mode, e.blob, err = recipeAt(ctx, r, commit, path)
+	}
+	return e, err
 }
 
 // indexEntry is path in the index, whatever kind of file it is; its blob is
@@ -156,58 +199,92 @@ func indexEntry(ctx context.Context, r *repo, path string) (fileEntry, error) {
 	return fileEntry{mode: f[0], blob: f[1]}, nil
 }
 
-// replaceable: the index entry holds no work of the owner's. It is absent,
-// HEAD's, or a version main once had: an earlier step staged that.
-func replaceable(ctx context.Context, r *repo, path string, have fileEntry, head string, main MainRef) (bool, error) {
-	if have == (fileEntry{}) {
+// replaceable: the index entry holds no work of the owner's. It is what main
+// had once, a removal included: an earlier step staged that. It may also be
+// absent where HEAD has no file either, or the owner's own commit, when their
+// file on disk is main's version already.
+func (s folderStep) replaceable(ctx context.Context, have, want fileEntry) (bool, error) {
+	inHead, err := entryAt(ctx, s.r, s.head, s.path)
+	if err != nil {
+		return false, err
+	}
+	if have == (fileEntry{}) && inHead == have {
 		return true, nil
 	}
-	if head != "" {
-		mode, blob, err := recipeAt(ctx, r, head, path)
-		if err != nil || have == (fileEntry{mode, blob}) {
-			return err == nil, err
-		}
+	if had, err := s.mainHad(ctx, have); had || err != nil {
+		return had, err
 	}
+	if have != inHead {
+		return false, nil
+	}
+	return s.onDisk(ctx, want.blob)
+}
+
+// mainHad: main's history held e at the path, or, for no file, deleted the
+// path; that it was not there before it was added does not count.
+func (s folderStep) mainHad(ctx context.Context, e fileEntry) (bool, error) {
 	// Every commit and every parent of a merge; the owner's log settings must
 	// not change what is printed.
-	out, err := r.git(ctx, "--literal-pathspecs", "log", "--format=", "--raw", "--no-abbrev", "--no-renames",
-		"--full-history", "--diff-merges=separate", "--no-follow", "--no-show-signature", main.Commit, "--", path)
+	out, err := s.r.git(ctx, "--literal-pathspecs", "log", "--format=", "--raw", "--no-abbrev", "--no-renames",
+		"--full-history", "--diff-merges=separate", "--no-follow", "--no-show-signature", s.main.Commit, "--", s.path)
 	if err != nil {
 		return false, err
 	}
 	for line := range strings.Lines(string(out)) { // :<old mode> <new mode> <old id> <new id> <status>\t<path>
 		f := strings.Fields(strings.TrimPrefix(line, ":"))
-		if len(f) >= 4 && (have == fileEntry{f[0], f[2]} || have == fileEntry{f[1], f[3]}) {
+		if len(f) < 5 {
+			continue
+		}
+		if e == (fileEntry{}) {
+			if f[4] == "D" {
+				return true, nil
+			}
+		} else if e == (fileEntry{f[0], f[2]}) || e == (fileEntry{f[1], f[3]}) {
 			return true, nil
 		}
 	}
 	return false, nil
 }
 
+// onDisk: the recipe's file is blob, byte for byte or as git would stage it;
+// "" is no file.
+func (s folderStep) onDisk(ctx context.Context, blob string) (bool, error) {
+	file, err := fileBlob(ctx, s.r, filepath.Join(s.r.o.Folder, s.path))
+	if errors.Is(err, ErrNotRegularFile) {
+		return false, nil
+	}
+	if err != nil || file == blob || file == "" || blob == "" {
+		return err == nil && file == blob, err
+	}
+	out, err := s.r.git(ctx, "hash-object", "--", s.path)
+	return err == nil && strings.TrimSpace(string(out)) == blob, err
+}
+
 // fastForward moves the folder to main when it is on main and has no commits
-// of its own. git's refusal, over files that would be overwritten, is no
-// failure: the recipe stays staged. Any other failure is an error, and the
-// next try looks at the folder anew; so is the end of the limit, a push's,
-// that the merge and the owner's post-merge hook have.
-func fastForward(ctx context.Context, o Options, r *repo, head string, main MainRef) (bool, error) {
-	if behind, err := IsAncestor(ctx, o, head, main.Commit); !behind || err != nil {
+// of its own. git's refusal, over files that would be overwritten or a
+// signature the owner's git asks for, is no failure: the recipe stays staged.
+// Any other failure is an error, and the next try looks at the folder anew;
+// so is the end of the limit, a push's, that the merge and the owner's
+// post-merge hook have.
+func (s folderStep) fastForward(ctx context.Context) (bool, error) {
+	if behind, err := IsAncestor(ctx, s.o, s.head, s.main.Commit); !behind || err != nil {
 		return err == nil, err
 	}
 	// Last, as the owner may switch branches at any time. A HEAD that moved
 	// on this branch is --ff-only's to refuse.
-	branch, code, err := r.run(ctx, "symbolic-ref", "--quiet", "HEAD")
+	branch, code, err := s.r.run(ctx, "symbolic-ref", "--quiet", "HEAD")
 	if err != nil && code != 1 { // 1: detached
 		return false, err
 	}
-	if strings.TrimSpace(string(branch)) != heads+main.Branch {
+	if strings.TrimSpace(string(branch)) != heads+s.main.Branch {
 		return true, nil
 	}
-	mctx, cancel := pushContext(ctx, o)
+	wctx, cancel := s.writeContext(ctx)
 	defer cancel()
 	// Whatever the owner's merge settings say: their staged work is not
 	// stashed away, and an ignored file is not overwritten.
-	_, err = r.git(gitbin.WithProcessGroup(mctx), "merge", "--ff-only", "--no-squash", "--no-autostash",
-		"--no-overwrite-ignore", "--quiet", main.Commit)
+	_, err = s.r.git(wctx, "merge", "--ff-only", "--no-squash", "--no-autostash",
+		"--no-overwrite-ignore", "--quiet", s.main.Commit)
 	switch {
 	// ErrWaitDelay: git exited 0, and its hook left a process.
 	case err == nil, errors.Is(err, exec.ErrWaitDelay), refusedMerge(err):
