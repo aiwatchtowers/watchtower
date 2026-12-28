@@ -64,6 +64,11 @@ final class DesignShotsTests: XCTestCase {
         })
     }
 
+    /// In Git's push question and the waiting row alone (#3778).
+    func testPushRecipesShotsRender() throws {
+        try renderShots(PushRecipesShotFixtures.shots)
+    }
+
     /// The Quick Capture window alone (#3483).
     func testQuickCaptureShotsRender() throws {
         try renderShots(QuickCaptureShotFixtures.shots)

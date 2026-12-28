@@ -231,6 +231,13 @@ enum FolderAutomationsMode: String, Equatable, Sendable {
     case git, local
 }
 
+/// A recipe In Git would push to main, as `push_candidates` lists it.
+struct FolderPushCandidate: Decodable, Equatable, Sendable {
+    /// Absolute.
+    let path: String
+    let name: String
+}
+
 /// `workbench folder automations --json` on success.
 struct FolderAutomations: Decodable, Equatable, Sendable {
     let folderID: Int64
@@ -246,8 +253,8 @@ struct FolderAutomations: Decodable, Equatable, Sendable {
     /// A partial read the CLI still answered (e.g. no git binary).
     let warning: String?
     /// Recipes In Git would push to main: the owner is asked first.
-    var pushCandidates: [String] = []
-    /// Recipes that wait for their push.
+    var pushCandidates: [FolderPushCandidate] = []
+    /// Recipes this very call queued (`--push`); a read answers none.
     var queued: [String] = []
 
     enum CodingKeys: String, CodingKey {
@@ -271,7 +278,7 @@ extension FolderAutomations {
             untracked: try c.decode([String].self, forKey: .untracked),
             warning: try c.decodeIfPresent(String.self, forKey: .warning),
             // An older CLI sends neither.
-            pushCandidates: try c.decodeIfPresent([String].self, forKey: .pushCandidates) ?? [],
+            pushCandidates: try c.decodeIfPresent([FolderPushCandidate].self, forKey: .pushCandidates) ?? [],
             queued: try c.decodeIfPresent([String].self, forKey: .queued) ?? []
         )
     }
@@ -291,7 +298,7 @@ extension WorkbenchCLI {
     /// Reads a bench folder's automations state; `set` first writes or drops
     /// Watchtower's exclude line, `untrack` first stages `git rm --cached`
     /// of the tracked recipes. Either way the answer is the state after it.
-    /// `push`: the `pushCandidates` the owner agreed to put on main; Go takes
+    /// `push`: the paths of the `pushCandidates` the owner agreed to put on main; Go takes
     /// them only with `set` `.git`.
     func folderAutomations(
         workbenchID: Int64,

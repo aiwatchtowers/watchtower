@@ -195,11 +195,14 @@ final class FolderAutomationsDecodingTests: XCTestCase {
         XCTAssertEqual(old.pushCandidates, [])
         XCTAssertEqual(old.queued, [])
         let json = #"{"folder_id":5,"state":"git","tracked":[],"staged_removal":[],"untracked":[],"#
-            + #""push_candidates":["/w/a.md","/w/b.md"],"queued":["/w/c.md"]}"#
+            + #""push_candidates":[{"path":"/w/a.md","name":"Triage"},{"path":"/w/b.md","name":"Weekly report"}],"#
+            + #""queued":["/w/c.md"]}"#
         let runner = FakeCLIRunner(stdout: Data(json.utf8))
         let cli = WorkbenchCLI(runner: runner)
         let got = try await cli.folderAutomations(workbenchID: 7, folderID: 5, set: .git, push: ["/w/a.md", "/w/b.md"])
-        XCTAssertEqual(got.pushCandidates, ["/w/a.md", "/w/b.md"])
+        XCTAssertEqual(got.pushCandidates, [
+            FolderPushCandidate(path: "/w/a.md", name: "Triage"), FolderPushCandidate(path: "/w/b.md", name: "Weekly report")
+        ])
         XCTAssertEqual(got.queued, ["/w/c.md"])
         // Go takes --push only with --set git.
         _ = try await cli.folderAutomations(workbenchID: 7, folderID: 5, set: .local, push: ["/w/a.md"])

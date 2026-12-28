@@ -15,6 +15,8 @@ struct AgentSettingsAutomationsSection: View {
     let foldersError: String?
     /// Reads `folders` when nothing has read them yet.
     let loadFolders: () async -> Void
+    /// The push center; nil before the database is open.
+    var pushes: (any FolderPushStatuses)?
     /// The folder whose **Remove from Git…** waits for its confirmation.
     @State private var confirming: Int64?
 
@@ -49,6 +51,17 @@ struct AgentSettingsAutomationsSection: View {
                 return
             }
             await model.load(workbenchID: workbenchID, folders: folders)
+        }
+        .task {
+            model.pushes = pushes
+            await model.refreshPushes()
+        }
+        .sheet(item: Binding(get: { model.pendingPushQuestion }, set: { if $0 == nil { model.cancelPush() } })) { question in
+            PushRecipesSheet(question: question) {
+                model.cancelPush()
+            } push: {
+                Task { await model.confirmPush() }
+            }
         }
         .confirmationDialog(
             Self.dialogTitle,
@@ -128,5 +141,32 @@ struct AgentSettingsAutomationsSection: View {
             .font(.caption)
             .foregroundStyle(color)
             .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// The question In Git asks before it pushes recipes that were only on this
+/// Mac (spec D10, §6).
+struct PushRecipesSheet: View {
+    let question: PushQuestion
+    let cancel: () -> Void
+    let push: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.medium) {
+            Text(verbatim: question.title).font(.headline)
+            Text(verbatim: question.message)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: Spacing.regular) {
+                Spacer()
+                Button("Cancel", role: .cancel, action: cancel)
+                    .buttonStyle(.kitSecondary)
+                    .keyboardShortcut(.cancelAction)
+                Button("Push and Switch", action: push)
+                    .buttonStyle(.kitPrimary)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(Spacing.page)
+        .frame(width: 440)
     }
 }
