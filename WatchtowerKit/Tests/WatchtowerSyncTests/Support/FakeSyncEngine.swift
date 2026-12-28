@@ -43,6 +43,28 @@ final class FakeSyncEngine: SyncEngineDriving, @unchecked Sendable {
         lock.withLock { _onFetch = hook }
     }
 
+    private var cancelled = false
+    private var heldFetch: CheckedContinuation<Void, Never>?
+
+    /// The next `fetchChanges(scope:)` hangs as a server that never answers: only `cancelOperations()` ends it, by
+    /// `CKError.operationCancelled`, or by a plain return when `throwing` is false.
+    func holdNextFetchUntilCancelled(throwing: Bool = true) {
+        onNextFetch { [weak self] in await self?.waitForCancel() }
+        if throwing { lock.withLock { fetchErrors.append(CKError(.operationCancelled)) } }
+    }
+
+    var fetchIsHeld: Bool { lock.withLock { heldFetch != nil } }
+
+    private func waitForCancel() async {
+        await withCheckedContinuation { continuation in
+            let ended = lock.withLock {
+                if !cancelled { heldFetch = continuation }
+                return cancelled
+            }
+            if ended { continuation.resume() }
+        }
+    }
+
     /// Every registered database change is a zone save or delete.
     var databaseChanges: [CKSyncEngine.PendingDatabaseChange] { lock.withLock { _databaseChanges } }
     var recordZoneChanges: [CKSyncEngine.PendingRecordZoneChange] { lock.withLock { _recordZoneChanges } }
@@ -116,7 +138,13 @@ final class FakeSyncEngine: SyncEngineDriving, @unchecked Sendable {
     }
 
     func cancelOperations() async {
-        lock.withLock { _cancelCount += 1 }
+        let held = lock.withLock {
+            _cancelCount += 1
+            cancelled = true
+            defer { heldFetch = nil }
+            return heldFetch
+        }
+        held?.resume()
     }
 
     func existingZoneNames() async throws -> Set<String> {

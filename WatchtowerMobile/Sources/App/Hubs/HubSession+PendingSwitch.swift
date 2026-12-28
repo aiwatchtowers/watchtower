@@ -1,10 +1,15 @@
 import Foundation
+import os
 import WatchtowerSync
+
+private let pendingSwitchLogger = Logger(subsystem: "WatchtowerMobile", category: "PendingSwitch")
 
 /// The wait between two looks for the hub's answer while a switch of transport is pending (`HubSession.pendingSwitch`).
 @MainActor
 final class PendingSwitchTimer {
     private var task: Task<Void, Never>?
+    /// A test's own wait, in place of the session's: the session has other waits as long as this one.
+    var sleep: (@Sendable (Duration) async throws -> Void)?
 
     var isRunning: Bool { task != nil }
 
@@ -12,6 +17,7 @@ final class PendingSwitchTimer {
     /// One already running goes on as it is.
     func start(sleep: @escaping @Sendable (Duration) async throws -> Void, tick: @escaping @MainActor () -> Bool) {
         guard task == nil else { return }
+        let sleep = self.sleep ?? sleep
         task = Task { [weak self] in
             while true {
                 do {
@@ -57,20 +63,57 @@ extension HubSession {
     /// word (an upgrade at `.requested`, an open request toward iCloud). A fetch that fails or never returns starts no
     /// `resumeAfterFetch()`, so without it a phone on a silent iCloud would never read the answer on the relay. Called when
     /// the app becomes active or leaves, when the two are wired, and when a request is filed; an answer ends it at the
-    /// next tick.
+    /// next tick. A row that cannot be read says nothing about the request: the timer goes on and that tick is skipped.
     func pendingSwitchChanged() {
-        guard isActive, !stopped, awaitsSwitchAnswer else { return pendingSwitch.stop() }
+        guard isActive, !stopped, awaitsSwitchAnswer() != false else { return pendingSwitch.stop() }
         pendingSwitch.start(sleep: sleep) { [weak self] in
-            guard let self, awaitsSwitchAnswer else { return false }
-            relayUpgrader?.resumeAfterFetch()
-            transportRequester?.resumeAfterFetch()
+            guard let self, let awaits = awaitsSwitchAnswer() else { return self != nil }
+            guard awaits else { return false }
+            relayUpgrader?.resumeOnTimer()
+            transportRequester?.resumeOnTimer()
             return true
         }
     }
 
-    private var awaitsSwitchAnswer: Bool {
-        guard let link = linkOnRow?() else { return false }
+    /// nil when the registry could not be read.
+    private func awaitsSwitchAnswer() -> Bool? { // swiftlint:disable:this discouraged_optional_boolean
+        let link: LinkRecord?
+        do {
+            link = try readLinkOnRow.map { try $0() } ?? linkOnRow?()
+        } catch {
+            pendingSwitchLogger.error("hub row unreadable at a pending switch: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+        guard let link else { return false }
         if let upgrade = link.relayUpgrade, upgrade.isPending, upgrade.step == .requested { return true }
         return link.transportRequest?.isOpen == true
+    }
+
+    /// `waitForFetches()` for a route move whose row already names another route. A fetch that hangs on iCloud would
+    /// hold the session on the route the hub left, so past `SessionCadence.routeMoveFetchGrace` the old transport is
+    /// stopped, which ends the engine's fetch with an error. Returns only once the fetches ended, whichever way: the
+    /// caller closes the replica they write into. A fetch that ignores the stop still holds the move. A relay's calls
+    /// have their own time limits and are never stopped here. true when the transport was stopped: this session fetches
+    /// nothing more.
+    func endFetchesForRouteMove() async -> Bool {
+        guard case .cloudKit? = route else {
+            await waitForFetches()
+            return false
+        }
+        let grace = Task { [sleep, liveTransport] in
+            do {
+                try await sleep(SessionCadence.routeMoveFetchGrace)
+            } catch {
+                return false
+            }
+            guard !Task.isCancelled else { return false }
+            pendingSwitchLogger.notice("route move: a fetch still runs on iCloud; its transport is stopped")
+            await liveTransport?.stop()
+            return true
+        }
+        await waitForFetches()
+        grace.cancel()
+        // A stop under way ends before the shutdown's own.
+        return await grace.value
     }
 }

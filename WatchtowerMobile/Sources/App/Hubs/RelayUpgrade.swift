@@ -296,8 +296,8 @@ enum RelayKeyboxMerge: Equatable {
 /// wait for the hub's answer (read on iCloud by the session's feed and on the relay here). The answers end it: the
 /// follower's move to the relay or `requestAnswered` (`switched`), a rejection (`rejected(_:)`). Passes run one at a
 /// time; `upgrade()` starts or restarts one, `resume()` goes on with a pending one at launch and on the return to the
-/// foreground, `resumeAfterFetch()` after a fetch and, at `.requested`, on the session's pending-switch timer (at most
-/// every `RelayUpgrade.resumeInterval`, while active).
+/// foreground, `resumeAfterFetch()` after a fetch (at most every `RelayUpgrade.resumeInterval`, while active) and, at
+/// `.requested`, `resumeOnTimer()` on the session's pending-switch timer.
 ///
 /// Every write is a compare-and-set on the row's upgrade record: a pass that finds the record changed meanwhile (a
 /// rejection, a switch) stops without writing. Nothing is written before the first checks pass. A transient answer
@@ -310,6 +310,10 @@ final class RelayUpgrader {
     private let follower: TransportFollower
     private let now: @MainActor () -> Date
     private var last: Task<RelayUpgradeOutcome, Never>?
+    /// Passes registered and not ended.
+    private var passesInFlight = 0
+    /// The running pass is a timer tick's: it reaches the relay only while the app is active.
+    private var whileActive = false
     private var lastResumeAt: Date?
     /// The owner asked for the upgrade and no pass has decided anything yet (no record written, no refusal): the
     /// resumer starts it. In memory only: a kill before the first decision forgets it, and the owner asks again.
@@ -355,6 +359,14 @@ final class RelayUpgrader {
         _ = startPass(start: wanted)
     }
 
+    /// A tick of the session's pending-switch timer: as `resumeAfterFetch()` without its limit, so the relay is read at
+    /// every tick. A pass in flight is this tick's too: a slow one queues none behind it. Once the app left, the pass
+    /// reads and writes nothing on the relay.
+    func resumeOnTimer() {
+        guard passesInFlight == 0, resumes(throttled: false) else { return }
+        _ = startPass(start: wanted, whileActive: true)
+    }
+
     /// Returns once the passes started so far ended.
     func idle() async {
         _ = await last?.value
@@ -373,10 +385,14 @@ final class RelayUpgrader {
     }
 
     /// A pass after the ones started before it, registered at once; its outcome read from the row it left.
-    private func startPass(start: Bool) -> Task<RelayUpgradeOutcome, Never> {
+    private func startPass(start: Bool, whileActive: Bool = false) -> Task<RelayUpgradeOutcome, Never> {
         let previous = last
-        let pass = Task {
+        passesInFlight += 1
+        let pass = Task { () -> RelayUpgradeOutcome in
+            defer { self.passesInFlight -= 1 }
             _ = await previous?.value
+            self.whileActive = whileActive
+            guard self.mayReachRelay else { return RelayUpgradeOutcome.waiting }
             self.freshFrom = nil
             let outcome = self.outcome(await self.pass(start: start))
             if outcome != .waiting { self.wanted = false }
@@ -384,6 +400,10 @@ final class RelayUpgrader {
         }
         last = pass
         return pass
+    }
+
+    private var mayReachRelay: Bool {
+        !whileActive || session?.isActive == true
     }
 
     /// The pass's outcome from the row it left. A fresh start that wrote nothing (the row still holds the record it
@@ -752,7 +772,8 @@ final class RelayUpgrader {
         session: HubSession,
         _ body: (SideTransport, SecureTransport) async -> T
     ) async -> T? {
-        await SideTransport.using({ try host.makeRelaySide(hubID: hubID, mac: mac) }, { side in
+        guard mayReachRelay else { return nil }
+        return await SideTransport.using({ try host.makeRelaySide(hubID: hubID, mac: mac) }, { side in
             await body(side, session.sealing(side.transport))
         })
     }

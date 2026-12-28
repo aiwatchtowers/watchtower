@@ -605,7 +605,7 @@ final class Bed {
         var factory = alertWake.map { Self.liveFactory(paths: paths, cloud: cloud, shared: rootRelay, keys: keys, wake: $0, refusing: refusing) }
             ?? Self.factory(
                 paths: paths, cloud: cloud, shared: rootRelay, keys: keys, defaults: defaults, startsActive: startsActive,
-                sessionClock: sessionClock, switching: (cloudFetch, sides.switchTimer))
+                sessionClock: sessionClock, switching: (cloudFetch, sides))
         factory.makeSide = Self.sideFactory(paths: paths, cloud: cloud, shared: rootRelay, sides: sides)
         let clock = SideClock()
         let relayOps = FakeRelayOps(
@@ -711,7 +711,7 @@ final class Bed {
         defaults: UserDefaults,
         startsActive: Bool,
         sessionClock: MutableClock?,
-        switching: (fetch: RemoteFetchRecorder?, switchTimer: TickSleeper)
+        switching: (fetch: RemoteFetchRecorder?, sides: SideBuilds)
     ) -> HubSessionFactory {
         HubSessionFactory { row, hubID, route, device in
             try paths.prepare(hubID)
@@ -720,8 +720,17 @@ final class Bed {
             var remoteFetch: (@Sendable (RemoteFetchDepth) async throws -> Void)?
             switch route {
             case .cloudKit:
-                transport = cloud
-                if let cloudFetch = switching.fetch { remoteFetch = { try await cloudFetch.fetch($0) } }
+                if let cloudFetch = switching.fetch {
+                    // A transport the session can stop, as `CloudKitTransport`: a stop ends the fetches it holds.
+                    let side = CloudSide(inner: cloud, marker: paths.groupDirectory.appendingPathComponent("no-leftover")) {
+                        await cloudFetch.cut()
+                    }
+                    switching.sides.sessionCloud.append(side)
+                    transport = side
+                    remoteFetch = { try await cloudFetch.fetch($0) }
+                } else {
+                    transport = cloud
+                }
             case .hostedRelay(let macDeviceID):
                 let opened = try TransportStore(path: paths.transportStorePath(hubID, route: route))
                 store = opened
@@ -730,11 +739,11 @@ final class Bed {
                 guard let session = try shared.session() else { throw UnsupportedRouteError(route: route) }
                 transport = try HostedRelayTransport(session: session, store: opened, macDeviceID: macDeviceID, mode: .hub)
             }
-            let (sleeper, switchTimer) = (TickSleeper(), switching.switchTimer)
+            let (sleeper, moveTimer, switchTimer) = (TickSleeper(), switching.sides.moveTimer, switching.sides.switchTimer)
             let sleep: @Sendable (Duration) async throws -> Void = { wait in
-                try await (wait == SessionCadence.pendingSwitchInterval ? switchTimer : sleeper).sleep(wait)
+                try await (wait == SessionCadence.routeMoveFetchGrace ? moveTimer : sleeper).sleep(wait)
             }
-            return try HubSession(
+            let session = try HubSession(
                 transport: transport, replicaPath: paths.replicaPath(hubID), backend: .live, transportStore: store,
                 hubID: hubID, linkedDevice: device, keys: PhoneKeys(store: keys, hubID: hubID), defaults: defaults,
                 recordingsDirectory: paths.recordingsDirectory(hubID), route: route, link: row?.link, startsActive: startsActive,
@@ -748,6 +757,8 @@ final class Bed {
                 remoteFetch: remoteFetch,
                 sleep: sleep
             )
+            session.pendingSwitch.sleep = { try await switchTimer.sleep($0) }
+            return session
         }
     }
 
@@ -807,15 +818,21 @@ final class Bed {
     }
 
     var switchTimer: TickSleeper { sides.switchTimer }
+    /// The grace a route move gives the old session's fetches, stepped by hand.
+    var moveTimer: TickSleeper { sides.moveTimer }
 
     /// One period of `session`'s pending-switch timer, then the passes it started. Fails at once when it does not run.
     func tickPendingSwitch(_ session: HubSession, file: StaticString = #filePath, line: UInt = #line) async {
         guard session.pendingSwitch.isRunning else {
             return XCTFail("the pending-switch timer does not run", file: file, line: line)
         }
-        while switchTimer.waitingCount == 0 { await Task.yield() }
+        guard await awaitBounded(until: { switchTimer.waitingCount > 0 }) else {
+            return XCTFail("the pending-switch timer does not wait", file: file, line: line)
+        }
         switchTimer.tick()
-        while session.pendingSwitch.isRunning, switchTimer.waitingCount == 0 { await Task.yield() }
+        guard await awaitBounded(until: { !session.pendingSwitch.isRunning || switchTimer.waitingCount > 0 }) else {
+            return XCTFail("the pending-switch timer's tick did not end", file: file, line: line)
+        }
         await session.relayUpgrader?.idle()
         await session.transportRequester?.idle()
     }
@@ -1122,6 +1139,10 @@ final class SideBuilds {
     var cloud: [CloudSide] = []
     /// The sessions' pending-switch timer, stepped by hand (`Bed.tickPendingSwitch`).
     let switchTimer = TickSleeper()
+    /// The sessions' `SessionCadence.routeMoveFetchGrace` wait, stepped by hand.
+    let moveTimer = TickSleeper()
+    /// The iCloud transports of the sessions themselves, on a bed with `cloudFetch`.
+    var sessionCloud: [CloudSide] = []
 }
 
 /// A CloudKit side transport: `inner`'s records behind a lifecycle that counts starts, stops and pulls, records
@@ -1144,9 +1165,13 @@ actor CloudSide: LiveTransport, ConditionalTransport {
     /// A `stop()` has returned (its hold, if any, released).
     private(set) var stopEnded = false
 
-    init(inner: RecordingCloud, marker: URL) {
+    /// Runs inside each `stop()`.
+    private let onStop: @Sendable () async -> Void
+
+    init(inner: RecordingCloud, marker: URL, onStop: @escaping @Sendable () async -> Void = {}) {
         self.inner = inner
         self.marker = marker
+        self.onStop = onStop
     }
 
     /// The next relay-zone reads wait for `release()`.
@@ -1232,6 +1257,7 @@ actor CloudSide: LiveTransport, ConditionalTransport {
 
     func stop() async {
         stops += 1
+        await onStop()
         if holdingStop {
             await withCheckedContinuation {
                 heldStop = $0

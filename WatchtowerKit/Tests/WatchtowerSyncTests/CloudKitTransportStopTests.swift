@@ -1,4 +1,5 @@
 import CloudKit
+import os
 import XCTest
 @testable import WatchtowerSync
 
@@ -43,6 +44,56 @@ final class CloudKitTransportStopTests: XCTestCase {
         await transport.start()
         XCTAssertEqual(log.built.count, 2, "start() after stop() builds a new engine")
         XCTAssertFalse(log.built[1].recordZoneChanges.isEmpty, "the waiting save is scheduled on the new engine")
+    }
+
+    /// A phone's route move stops a transport whose fetch hangs (`HubSession.endFetchesForRouteMove`): the pull ends
+    /// with the engine's cancel, polls no zone after it, and the shutdown's second stop has nothing left to cancel.
+    func testStopEndsAPullWhoseEngineFetchHangs() async throws {
+        for throwing in [true, false] {
+            let engine = FakeSyncEngine()
+            let transport = CloudKitTransport(
+                store: try .inMemory(), scope: .private, hubID: HubZones.testHubID, role: .phone, entitlementPresent: { true },
+                zoneAdmin: FakeZoneAdmin(),
+                engineFactory: { _, _ in engine }, now: { Date() }, sleep: { _ in }
+            )
+            await transport.start()
+            engine.holdNextFetchUntilCancelled(throwing: throwing)
+            let ended = OSAllocatedUnfairLock(initialState: false)
+            let pull = Task {
+                defer { ended.withLock { $0 = true } }
+                return try await transport.pullReporting()
+            }
+            try await reached("no fetch began") { engine.fetchIsHeld }
+
+            await transport.stop()
+
+            try await reached("the stop did not end the pull") { ended.withLock { $0 } }
+            switch await pull.result {
+            case .success(let reach):
+                XCTAssertFalse(throwing)
+                XCTAssertEqual(reach, .held, "a stopped pull read nothing to its end")
+            case .failure(let error):
+                XCTAssertTrue(throwing)
+                XCTAssertEqual((error as? CKError)?.code, .operationCancelled)
+            }
+            XCTAssertTrue(engine.zoneFetches.isEmpty, "no zone is polled after the stop")
+
+            await transport.stop()
+            XCTAssertEqual(engine.cancelCount, 1, "a second stop has no engine left")
+            let later = try await transport.pullReporting()
+            XCTAssertEqual(later, .held)
+            XCTAssertEqual(engine.fetchCount, 1, "a pull after the stop does not hang again")
+        }
+    }
+
+    /// Yields until `condition`, bounded: one that never holds fails the test instead of hanging it.
+    private func reached(_ message: String, _ condition: () -> Bool) async throws {
+        for _ in 0..<100_000 where !condition() { await Task.yield() }
+        for _ in 0..<500 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
+        guard condition() else {
+            XCTFail(message)
+            throw CancellationError()
+        }
     }
 
     func testAQueuedResetRelaunchNeverRevivesAStoppedTransport() async throws {

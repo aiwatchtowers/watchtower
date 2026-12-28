@@ -350,7 +350,7 @@ final class HubSession {
     /// The demo Mac's chat engine (#3353): answers the Chats tab with no Mac (nil off the demo).
     @ObservationIgnored let demoChats: DemoChatHub?
     /// `transport` when it has a lifecycle and live events (nil for an in-memory stand-in).
-    @ObservationIgnored private let liveTransport: (any LiveTransport)?
+    @ObservationIgnored let liveTransport: (any LiveTransport)?
     /// A background boot on the relay left `liveTransport.start()` to the first activation.
     @ObservationIgnored private var relayStartOwed = false
     /// That activation's start: `shutDown` waits for it before stopping the transport.

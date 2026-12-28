@@ -157,6 +157,8 @@ final class TransportRequester {
     private let follower: TransportFollower
     private let now: @MainActor () -> Date
     private var last: Task<Void, Never>?
+    /// Work registered and not ended.
+    private var workInFlight = 0
     private var lastResumeAt: Date?
     private var stopped = false
     /// A test seam: runs between the queue step and the iCloud copy.
@@ -234,17 +236,23 @@ final class TransportRequester {
         _ = await run { await self.pass(); return .underWay }
     }
 
-    /// After a fetch and on the session's pending-switch timer: as `resume()`, at most every
-    /// `TransportRequest.resumeInterval`, not awaited (`idle()` waits).
+    /// After a fetch: as `resume()`, at most every `TransportRequest.resumeInterval`, not awaited (`idle()` waits).
     func resumeAfterFetch() {
         guard !stopped, hasOpenRequest else { return }
         if let lastResumeAt, now().timeIntervalSince(lastResumeAt) < TransportRequest.resumeInterval { return }
+        startPass()
+    }
+
+    /// A tick of the session's pending-switch timer: as `resumeAfterFetch()` without its limit. A pass in flight is this
+    /// tick's too: a slow one queues none behind it. Once the app left, the pass writes nothing more.
+    func resumeOnTimer() {
+        guard !stopped, workInFlight == 0, hasOpenRequest else { return }
+        startPass(whileActive: true)
+    }
+
+    private func startPass(whileActive: Bool = false) {
         lastResumeAt = now()
-        let previous = last
-        last = Task {
-            await previous?.value
-            await self.pass()
-        }
+        _ = chain { await self.pass(whileActive: whileActive) }
     }
 
     /// Returns once the passes started so far ended.
@@ -269,15 +277,22 @@ final class TransportRequester {
 
     /// `work` after the ones started before it.
     private func run(_ work: @escaping @MainActor () async -> TransportRequestOutcome) async -> TransportRequestOutcome {
-        let previous = last
         let box = OutcomeBox()
+        await chain { box.outcome = await work() }.value
+        return box.outcome
+    }
+
+    /// Registers `work` at once, after the work registered before it.
+    private func chain(_ work: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        let previous = last
+        workInFlight += 1
         let task = Task {
+            defer { self.workInFlight -= 1 }
             await previous?.value
-            box.outcome = await work()
+            await work()
         }
         last = task
-        await task.value
-        return box.outcome
+        return task
     }
 
     // MARK: - The hub's rejection
@@ -368,8 +383,9 @@ final class TransportRequester {
 
     // MARK: - One pass
 
-    private func pass() async {
-        guard !stopped, let host, let session, let link = host.followerLink(hubID: hubID),
+    /// `whileActive`: a timer tick's pass, which starts and copies only while the app is active.
+    private func pass(whileActive: Bool = false) async {
+        guard !stopped, let host, let session, !whileActive || session.isActive, let link = host.followerLink(hubID: hubID),
               var request = link.transportRequest, request.isOpen else { return }
         guard link.transport == .relay else {
             // The route moved meanwhile: nothing is left to ask.
@@ -406,7 +422,7 @@ final class TransportRequester {
         // An unlink or a move during the queue step wins: nothing more is written, no store opened.
         guard !stopped, host.followerLink(hubID: hubID)?.transportRequest == request else { return }
         var written = request.iCloudWritten
-        if !written, let other = link.otherRoute {
+        if !written, !whileActive || session.isActive, let other = link.otherRoute {
             written = await writeCopy(request, to: other, host: host, session: session)
         }
         guard queued != request.outboxQueued || written != request.iCloudWritten else { return }

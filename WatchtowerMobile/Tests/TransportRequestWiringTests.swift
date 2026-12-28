@@ -756,16 +756,22 @@ final class TransportRequestWiringTests: XCTestCase {
 
         session.setActive(false)
         XCTAssertFalse(session.pendingSwitch.isRunning)
-        while bed.switchTimer.waitingCount > 0 { await Task.yield() }
+        try await pollBounded({ bed.switchTimer.waitingCount == 0 }, "the timer's wait goes on")
         bed.clock.advance(31)
         bed.switchTimer.tick()
         await session.transportRequester?.idle()
         let away = await bed.cloud.conditionalSaves.count
         XCTAssertEqual(away, filed, "no pass in the background")
 
-        await bed.cloud.refuse(nil)
+        // The return's own read tries the copy too, and is refused; the clock then stands still, so only a tick can go on.
+        let copies = StepLog()
+        session.transportRequester?.beforeCopy = { copies.append("copy") }
         session.setActive(true)
-        bed.clock.advance(31)
+        try await pollBounded({ copies.all.count == 1 }, "the return started no pass")
+        await session.waitForFetches()
+        await session.transportRequester?.idle()
+        XCTAssertEqual(try bed.row()?.link.transportRequest?.iCloudWritten, false, "still refused")
+        await bed.cloud.refuse(nil)
         await bed.tickPendingSwitch(session)
         XCTAssertEqual(try bed.row()?.link.transportRequest?.iCloudWritten, true, "the copy went out")
 
@@ -777,6 +783,50 @@ final class TransportRequestWiringTests: XCTestCase {
         await bed.tickPendingSwitch(session)
         XCTAssertFalse(session.pendingSwitch.isRunning)
         XCTAssertEqual(bed.switchTimer.waitingCount, 0)
+    }
+
+    /// A launch with an open request on the row starts the timer.
+    func testALaunchWithAnOpenRequestStartsThePendingSwitchTimer() async throws {
+        let (bed, session) = try await relayBed()
+        await bed.cloud.refuse(.transient(code: "offline"))
+        _ = await session.requestTransport(reason: nil)
+
+        try await bed.relaunch(self)
+
+        XCTAssertTrue(try bed.session().pendingSwitch.isRunning)
+        _ = try await booted(bed)
+    }
+
+    func testATickJoinsARequestPassInFlightAndStartsNoneOnceTheAppLeft() async throws {
+        let (bed, session) = try await relayBed()
+        await bed.cloud.refuse(.transient(code: "offline"))
+        _ = await session.requestTransport(reason: nil)
+        let requester = try XCTUnwrap(session.transportRequester)
+        let gate = StepLog()
+        requester.beforeCopy = { if gate.append("copy") == 1 { await gate.park() } }
+        requester.resumeOnTimer()
+        try await pollBounded({ gate.parked }, "no pass started")
+
+        for _ in 0..<3 {
+            bed.clock.advance(31)
+            requester.resumeOnTimer()
+        }
+        // The app leaves while the first pass is between its queue step and its copy.
+        let before = await bed.cloud.conditionalSaves.count
+        session.setActive(false)
+        gate.unpark()
+        await requester.idle()
+        XCTAssertEqual(gate.all.count, 1, "the ticks behind a slow pass queued none")
+        let after = await bed.cloud.conditionalSaves.count
+        XCTAssertEqual(after, before, "no copy goes out once the app left")
+
+        bed.clock.advance(31)
+        session.setActive(true)
+        requester.resumeOnTimer()
+        session.setActive(false)
+        await requester.idle()
+        let left = await bed.cloud.conditionalSaves.count
+        XCTAssertEqual(left, before, "a pass not begun when the app left starts nothing")
     }
 
     // MARK: - Helpers
