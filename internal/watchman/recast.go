@@ -2,6 +2,7 @@ package watchman
 
 import (
 	"maps"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -17,13 +18,15 @@ import (
 // as a command, and read again as a call of its own, for one shape in another;
 // it is no reading of the shell.
 type recast struct {
-	r      PermissionAsk
-	out    strings.Builder // what is searched
-	next   []recastText    // what is read again
-	seen   map[string]bool
-	left   int  // bytes still taken in
-	unseen bool // the program of a part cannot be seen
-	over   bool // there is more of it than is looked at
+	r         PermissionAsk
+	out       strings.Builder // what is searched
+	next      []recastText    // what is read again
+	seen      map[string]bool
+	left      int  // bytes still taken in
+	unseen    bool // the program of a part cannot be seen
+	gitUnseen bool // so for a setting or a variable that only git reads
+	runsGit   bool // the call runs git
+	over      bool // there is more of it than is looked at
 
 	setters []shellCmd // the commands whose variables count
 	vars    *callVars
@@ -75,10 +78,13 @@ var (
 		`|interactive\.difffilter|diff\.external|diff\..+\.(?:command|textconv)|(?:difftool|mergetool|guitool|browser|man)\..+\.(?:cmd|path)` +
 		`|merge\..+\.driver|filter\..+\.(?:clean|smudge|process)|credential\.(?:.+\.)?helper|gpg\.(?:.+\.)?program|gpg\.ssh\.defaultkeycommand` +
 		`|remote\..+\.(?:uploadpack|receivepack)|uploadpack\.packobjectshook|submodule\..+\.update|tar\..+\.command|trailer\..+\.(?:cmd|command)` +
-		`|sendemail\.(?:.+\.)?(?:sendmailcmd|smtpserver|tocmd|cccmd|headercmd))$`)
+		`|sendemail\.(?:.+\.)?(?:sendmailcmd|smtpserver|tocmd|cccmd|headercmd)` +
+		`|gc\.recentobjectshook|hook\..+\.command|imap\.tunnel|instaweb\.httpd)$`)
 	// gitProgramVars are the variables git takes a program from.
-	gitProgramVars = []string{"GIT_EXTERNAL_DIFF", "GIT_SSH", "GIT_SSH_COMMAND", "GIT_PAGER", "PAGER", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR",
-		"EDITOR", "VISUAL", "GIT_ASKPASS", "GIT_PROXY_COMMAND"}
+	gitProgramVars = []string{"GIT_EXTERNAL_DIFF", "GIT_SSH", "GIT_SSH_COMMAND", "GIT_PAGER", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR",
+		"GIT_ASKPASS", "GIT_PROXY_COMMAND"}
+	// commonProgramVars are those that other programs read too.
+	commonProgramVars = []string{"PAGER", "EDITOR", "VISUAL"}
 )
 
 // gitRuns reports a git setting whose value is a program, or whose key hides
@@ -121,7 +127,7 @@ func recastActions(r PermissionAsk, call callActions, extra []db.WatchmanExtraLi
 		t.over = t.over || depth == maxRecasts && len(t.next) > 0
 	}
 	found, onlyRm = r.signsIn(t.out.String(), extra)
-	if verb || (t.unseen || t.over) && lenientLimitHit(r.Summary) {
+	if verb || (t.unseen || t.gitUnseen && t.runsGit || t.over) && lenientLimitHit(r.Summary) {
 		found.add(LimitUnreadable)
 	}
 	return found, onlyRm
@@ -136,10 +142,19 @@ func (t *recast) level(cmds, bare []shellCmd) {
 	for _, c := range cmds {
 		t.define(c)
 		if c.w[0] == "git" {
+			t.runsGit = true
 			t.gitSettings(c)
 		}
 	}
+	unseen := t.unseen
 	t.gitVariables()
+	t.unseen, t.gitUnseen = unseen, t.gitUnseen || t.unseen
+	for _, name := range commonProgramVars {
+		for _, v := range t.vars.values[name] {
+			t.set(shellCmd{}, "core.pager", v)
+		}
+	}
+	t.unseen = unseen // a value out of sight is an everyday one here
 	last := ""
 	for _, c := range cmds {
 		if c.split != "" {
@@ -148,7 +163,9 @@ func (t *recast) level(cmds, bare []shellCmd) {
 		if len(t.shell) > 0 && c.raw != last && !definesAlias(c) {
 			last = c.raw // a mark and its command share one text
 			if text := t.expand(c.raw, nil); text != c.raw {
-				t.add(c, text, "")
+				if !onlyMentions(strings.TrimLeft(text, "; ")) {
+					t.add(c, text, "")
+				}
 				t.moved = t.moved || leavesFolder.MatchString(text)
 			} else if t.moved && namesDelete(c.raw) {
 				c.cwd = cwdUnknown
@@ -162,6 +179,7 @@ func (t *recast) level(cmds, bare []shellCmd) {
 			t.found(c)
 		}
 	}
+	unseen = t.unseen
 	for _, name := range slices.Sorted(maps.Keys(t.git)) {
 		for i := range t.git[name] {
 			if s := &t.git[name][i]; !s.used {
@@ -170,6 +188,7 @@ func (t *recast) level(cmds, bare []shellCmd) {
 			}
 		}
 	}
+	t.unseen, t.gitUnseen = unseen, t.gitUnseen || t.unseen
 }
 
 // compoundOpened is cmds with a command behind then, do and the like read
@@ -186,11 +205,11 @@ func compoundOpened(cmds []shellCmd) []shellCmd {
 		}
 		text := strings.TrimSpace(c.raw)
 		for {
-			word, rest, _ := strings.Cut(text, " ")
-			if !slices.Contains(compoundWords, word) {
+			i := strings.IndexAny(text+" ", " \t\n")
+			if !slices.Contains(compoundWords, text[:i]) {
 				break
 			}
-			text = strings.TrimSpace(rest)
+			text = strings.TrimSpace(text[i:])
 		}
 		for _, inner := range readCall(text, "").cmds {
 			inner.cwd = c.cwd
@@ -204,19 +223,24 @@ func compoundOpened(cmds []shellCmd) []shellCmd {
 // Behind a cd or an option that leads out of the folder its relative paths
 // cannot be placed, and xargs adds paths.
 func (t *recast) add(c shellCmd, program, args string) {
-	program = strings.TrimLeft(program, "! ") + " " + args
+	program = strings.TrimLeft(program, "!") + " " + args
 	if c.xargs {
 		program += " $"
 	}
-	moved := c.elsewhere || c.cwd == cwdUnknown || c.cwd != "" && !t.r.inside(c.cwd, false)
+	t.unseen = t.unseen || strings.Contains(program, overBudget) || hidesProgram.MatchString(folderOfProgram.ReplaceAllString(program, ".$1"))
+	moved := t.away(c)
 	if !t.again(program, moved) {
 		return
 	}
-	t.unseen = t.unseen || strings.Contains(program, overBudget) || hidesProgram.MatchString(folderOfProgram.ReplaceAllString(program, ".$1"))
 	if moved {
 		t.out.WriteString("cd $ ; ")
 	}
 	t.out.WriteString(program + "\n")
+}
+
+// away reports a command whose folder is not known to be the session's.
+func (t *recast) away(c shellCmd) bool {
+	return c.elsewhere || c.cwd == cwdUnknown || c.cwd != "" && !t.r.inside(c.cwd, false)
 }
 
 // again marks a text to read once more; false for one already taken in, or
@@ -334,12 +358,37 @@ func (t *recast) gitSettings(c shellCmd) {
 		}
 	}
 	if rest, ok := c.sub("git", "config"); ok {
-		for i := 0; i+1 < len(rest); i++ {
-			for _, key := range t.values(rest[i]) {
-				t.set(c, key, rest[i+1])
+		words := writtenConfig(rest)
+		for i := 0; i+1 < len(words); i++ {
+			for _, key := range t.values(words[i]) {
+				t.set(c, key, words[i+1])
 			}
 		}
 	}
+}
+
+// configValued are the options of git config with a value behind them.
+var configValued = []string{"-f", "--file", "--blob", "--type", "--default", "--comment", "--value", "--url"}
+
+// writtenConfig are the words of a git config that writes, without its options:
+// the key and the value stand side by side. A read has none.
+func writtenConfig(args []string) (words []string) {
+	if len(args) > 0 && slices.Contains([]string{"get", "unset"}, args[0]) {
+		return nil
+	}
+	for i := 0; i < len(args); i++ {
+		switch w := args[i]; {
+		case w == "--":
+			return append(words, args[i+1:]...)
+		case slices.Contains(configValued, w):
+			i++
+		case strings.HasPrefix(w, "--get"), strings.HasPrefix(w, "--unset"):
+			return nil
+		case !strings.HasPrefix(w, "-"):
+			words = append(words, w)
+		}
+	}
+	return words
 }
 
 // gitVariables takes in the settings and programs git finds in the call's
@@ -417,9 +466,6 @@ func (t *recast) useGitAlias(c shellCmd) {
 	names := []string{strings.ToLower(c.w[sub]), "$"}
 	for _, name := range names {
 		for i := range t.git[name] {
-			if t.over {
-				return
-			}
 			s := &t.git[name][i]
 			s.used = true
 			if first, _, _ := strings.Cut(s.value, " "); strings.HasPrefix(s.value, "!") {
@@ -437,11 +483,34 @@ func (t *recast) found(c shellCmd) {
 		if !slices.Contains([]string{"-exec", "-execdir", "-ok", "-okdir"}, c.w[i]) {
 			continue
 		}
+		moved := t.away(c) || strings.HasSuffix(c.w[i], "dir") && !t.searchesInside(c)
 		words := c.w[i+1:]
 		if end := slices.IndexFunc(words, func(w string) bool { return w == ";" || w == "+" }); end >= 0 {
 			words = words[:end]
 		}
 		i += len(words)
-		t.again(quoted(words), c.elsewhere || c.cwd == cwdUnknown)
+		if text := quoted(words); t.again(text, moved) && moved {
+			t.out.WriteString("cd $ ; " + text + "\n")
+		}
 	}
+}
+
+// searchesInside reports a find whose folders are all in sight and inside:
+// -execdir runs its program in them.
+func (t *recast) searchesInside(c shellCmd) bool {
+	i := 1
+	for i < len(c.w) && findOption.MatchString(c.w[i]) {
+		i++
+	}
+	first := i
+	for ; i < len(c.w) && !strings.HasPrefix(c.w[i], "-"); i++ {
+		p := c.w[i]
+		if !path.IsAbs(p) {
+			p = path.Join(c.cwdOr(t.r.Cwd), p)
+		}
+		if strings.ContainsAny(c.w[i], "$`~{") || !t.r.inside(p, false) {
+			return false
+		}
+	}
+	return i > first
 }

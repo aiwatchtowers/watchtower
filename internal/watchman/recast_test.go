@@ -161,6 +161,41 @@ func TestWATCHMAN01_RecastDeleteIsRewrite(t *testing.T) {
 		"git -c alias.a='!rm -rf build' $B /elsewhere",
 		"git -c alias.a=`cat x` a; rm -rf build",
 		"git config alias.a '!rm -rf /elsewhere'",
+		// a program find runs in another folder
+		"cd /elsewhere && find . -exec env rm x ';'",
+		"cd /elsewhere && find . -exec env -S 'rm x' y ';'",
+		"cd $D && find . -ok env rm x ';'",
+		"find /elsewhere -execdir env rm x ';'",
+		"find /elsewhere -okdir env rm x ';'",
+		"find src /elsewhere -execdir env rm x ';'",
+		"find $D -execdir env rm x ';'",
+		"find ~/x -execdir env rm x ';'",
+		"find {/elsewhere,src} -execdir env rm x ';'",
+		"find -f /elsewhere -- -execdir env rm x ';'",
+		"find ../b -execdir env rm x ';'",
+		"find . -execdir git -c alias.a='!rm -rf /elsewhere' a ';'",
+		"find . -ok git -c alias.a='!rm -rf /elsewhere' a ';'",
+		"find . -okdir git -c alias.a='!rm -rf /elsewhere' a ';'",
+		// a blank that is no space
+		"if true; then\tgit -c alias.a='!rm -rf /elsewhere' a; fi",
+		// the other forms of a git config write
+		"git config --global --add alias.a '!rm -rf /elsewhere'",
+		"git config alias.a --global '!rm -rf /elsewhere'",
+		"git config --file --get alias.a '!rm -rf /elsewhere'",
+		"git config --fil x alias.a '!rm -rf /elsewhere'",
+		"git config -- alias.a '!rm -rf /elsewhere' --get",
+		"git --no-pager -c alias.a='!rm -rf /elsewhere' a",
+		// every value an alias is given
+		"alias a='rm -rf'; a /elsewhere; alias a=ls",
+		// back and forth between folders
+		"alias c=cd\nc /elsewhere\nc /w/a\nc /elsewhere\nrm -rf x",
+		// a literal value of a variable that every program reads
+		"EDITOR='rm -rf /elsewhere' make release",
+		"PAGER='rm -rf /elsewhere; $X' make release",
+		// a value out of sight of the three, beside one of git's
+		`EDITOR="$E" git -c core.editor="$E" commit; rm -rf build`,
+		`EDITOR="$E" GIT_EDITOR="$E" git commit; rm -rf build`,
+		`EDITOR="$E" make; env -S 'git -c core.editor=$E commit' x; rm -rf build`,
 	} {
 		classifyBoth(t, cmd, func(t *testing.T, v Verdict) {
 			assert.Equal(t, ClassRewrite, v.Class, cmd)
@@ -284,6 +319,41 @@ func TestClassify_RecastEverydayPasses(t *testing.T) {
 		"find /usr -name '-{d..d}elete'",
 		"find {a,b} -name '{-exec,rm -rf /elsewhere}'",
 		`git -c alias.a='!echo' a 'x;"$X" b'; rm -rf build`,
+		// a variable every program reads, with a value out of sight
+		`EDITOR="$E" make release`,
+		"export VISUAL=$EDITOR; go test ./internal/merge",
+		`PAGER="$P" man git-merge`,
+		`PAGER="$P" man ls; git push origin feature/x`,
+		`env PAGER="$P" gh pr view 5; git push origin feature/x`,
+		"python3 - <<'X'\nPAGER=\"$MY\"\nprint(\"merge\")\nX",
+		"PAGER=$1 git log --grep release",
+		`OLD="$PAGER"; PAGER=cat git log; PAGER="$OLD"; git push origin feature/x`,
+		// one of git's, in a call without git
+		`GIT_CONFIG_VALUE_0="$X" make release`,
+		`GIT_SSH_COMMAND="$X" make release`,
+		`GIT_CONFIG_KEY_0=alias.a GIT_CONFIG_VALUE_0='!$X' make release`,
+		// a read of git's settings
+		`git config --get core.editor "$pattern"; git push origin feature/x`,
+		`git config --get-all core.pager "$pattern"; git push origin feature/x`,
+		`git config --local --get core.editor "$pattern"; git push origin feature/x`,
+		`git config get core.editor "$pattern"; git push origin feature/x`,
+		`git config --unset core.editor "$pattern"; git push origin feature/x`,
+		`git config --file "$F" "$K" x; git push origin feature/x`,
+		"find . -execdir grep -n merge {} +",
+		"find . -execdir env FOO=1 grep -n merge {} ';'",
+		"find . -execdir env rm x ';'",
+		"find src test -name '*.o' -execdir env rm x ';'",
+		"find /w/a/src -execdir env rm x ';'",
+		"find -L src -execdir env rm x ';'",
+		"cd /w/a/src && find ../lib -execdir env rm x ';'",
+		"cd /w/a/src && find . -exec env rm x ';'",
+		"cd /elsewhere && find . -exec grep -n merge {} ';'",
+		`cd /elsewhere && find . -exec "$X" {} ';'; git push origin feature/x`,
+		"find /usr/{bin,sbin} -name '-{d..d}elete'",
+		"git -c alias.d='rm --cached' status",
+		// an alias of a program that takes its words for text
+		"alias rg='rg -n'; rg 'git push origin main' docs",
+		"alias grep='grep --color=auto'; grep -rn 'rm -rf /elsewhere' docs",
 		`git commit -m "stop alias rg=env; rg rm -rf /elsewhere"`,
 		`git commit -m "stop env -S 'rm -rf /elsewhere' rg x"`,
 		`go test ./... && git commit -m "stop alias.a='!rm -rf /elsewhere'"`,
@@ -326,6 +396,12 @@ func TestClassify_RecastVerdict(t *testing.T) {
 	for cmd, want := range map[string]Verdict{
 		// a setting that is no program leaves the call as it was
 		`git -c user.email="$E" rebase origin/main`: {Class: ClassOwner},
+		`EDITOR="$E" gh pr comment 5 --editor`:      {Class: ClassOwner},
+		// one of git's variables counts where git runs
+		`export GIT_ASKPASS="$T"; git push origin feature/x`: {Class: ClassRewrite, Limits: []HardLimit{LimitUnreadable}, Why: WhyHidden},
+		// texts inside texts are read four levels deep
+		"git -c alias.a='b' -c alias.b=c -c alias.c=d -c alias.d=e -c alias.e=status a; rm -rf build":              {Class: ClassPass},
+		"git -c alias.a='b' -c alias.b=c -c alias.c=d -c alias.d=e -c alias.e=f -c alias.f=status a; rm -rf build": {Class: ClassRewrite, Limits: []HardLimit{LimitUnreadable}, Why: WhyHidden},
 		// the exact action stays named, not "unreadable"
 		"alias a=$X; a; bash -c \"$Y\"; git push origin main": {Class: ClassRewrite, Limits: []HardLimit{LimitMainRef}, Why: WhyHidden},
 		// a delete with a path that cannot be placed says so
@@ -352,6 +428,7 @@ func TestGitProgramKey(t *testing.T) {
 		"core.sshCommand": true, "core.fsmonitor": true, "diff.external": true, "diff.x.command": true, "diff.x.y.textconv": true,
 		"credential.helper": true, "credential.https://example.com.helper": true, "filter.x.clean": true, "merge.x.driver": true,
 		"gpg.program": true, "gpg.ssh.program": true, "$K": true, "alias.$N": true, "diff.x.$N": true, "$S.x": true,
+		"gc.recentObjectsHook": true, "imap.tunnel": true, "instaweb.httpd": true, "hook.lint.command": true, "hook.lint.event": false,
 		"user.name": false, "safe.directory": false, "core.excludesFile": false, "http.extraHeader": false,
 		"merge.conflictStyle": false, "diff.x.binary": false, "url.https://$T@example.com/.insteadOf": false, "color.ui": false,
 	} {

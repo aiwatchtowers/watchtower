@@ -775,7 +775,7 @@ func openRanges(text string, spans []shellread.Span) string {
 	at := 0
 	for _, s := range spans {
 		word := text[s.Start:s.End]
-		if !letterRange.MatchString(word) {
+		if !letterRange.MatchString(word) || !unquotedAny(word, "{") {
 			continue
 		}
 		out.WriteString(text[at:s.Start] + letterRange.ReplaceAllStringFunc(word, func(m string) string {
