@@ -799,3 +799,129 @@ func TestBatchEpochMovedWhileRecording(t *testing.T) {
 		t.Fatalf("next cycle = %+v", rep)
 	}
 }
+
+// resumeAll changes every kind while paused and resumes: one full diff.
+func (b *batchRig) resumeAll(ru *runner, change func()) {
+	b.t.Helper()
+	ru.p.Pause()
+	for k := range b.src {
+		b.change(k)
+	}
+	change()
+	n := ru.ft.armedCount()
+	ru.p.Resume()
+	ru.settle(n)
+}
+
+// One kind whose content alone brings ErrUnavailable (a big upload on a poor
+// link, or a small record in the batch), nudged or not, first or last in the
+// order, holds the others back for a few retries, not for ever; once it is
+// saved it shares the batch again.
+func TestBatchUnavailableKindDoesNotStarveTheOthers(t *testing.T) {
+	for _, bad := range []Kind{"target", "workbench"} {
+		for _, big := range []bool{false, true} {
+			for _, nudged := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/big=%v/nudged=%v", bad, big, nudged), func(t *testing.T) {
+					b := newBatchRig(t, transport.KindRelay, append([]Kind{"owner_ask", KindHeartbeat}, batched...)...)
+					ru := b.start(nil)
+					b.resumeAll(ru, func() {
+						if big {
+							b.src[bad].set(item("1", `{"v":"`+strings.Repeat("a", batchBytes)+`"}`))
+						}
+						b.tr.refuseKind = map[Kind]error{bad: transport.ErrUnavailable}
+						if nudged {
+							ru.p.PublishNow(bad)
+						}
+					})
+					for range 10 {
+						ru.step(time.Second)
+					}
+					for k := range b.src {
+						if got := b.current(k); got != (k != bad) {
+							t.Errorf("%s saved = %v", k, got)
+						}
+					}
+					b.tr.refuseKind = nil
+					ru.step(RetryMax)
+					if !b.current(bad) {
+						t.Fatalf("%s not retried", bad)
+					}
+					ru.step(time.Second)
+					b.tr.reset()
+					b.change(batched...)
+					for _, k := range batched {
+						ru.publishSoon(k)
+					}
+					ru.step(MaxDebounceWait)
+					b.wantSaved("target+digest+workbench")
+				})
+			}
+		}
+	}
+}
+
+// A kind whose last own Save failed goes after the batch, on its own.
+func TestBatchFailedKindGoesLast(t *testing.T) {
+	b := newBatchRig(t, transport.KindRelay, append([]Kind{KindHeartbeat}, batched...)...)
+	p := b.filled()
+	b.tr.refuseKind = map[Kind]error{"target": transport.ErrUnavailable}
+	_, _ = p.Cycle(context.Background(), []Kind{"target"})
+	b.tr.refuseKind = nil
+	b.tr.reset()
+	b.cycle(p)
+	b.wantSaved("heartbeat", "digest+workbench", "target")
+}
+
+// The kinds a full zone refuses back off to RetryQuotaMax on the relay, each
+// tried on its own; a change made meanwhile goes no later than that.
+func TestBatchQuotaBacksOffFurther(t *testing.T) {
+	b := newBatchRig(t, transport.KindRelay, batched...)
+	ru := b.start(nil)
+	b.tr.refuseKind = map[Kind]error{}
+	for _, k := range batched {
+		b.tr.refuseKind[k] = transport.ErrHubQuota
+	}
+	b.resumeAll(ru, func() {})
+	for range 120 {
+		ru.step(time.Second)
+	}
+	b.tr.reset()
+	for range 120 {
+		ru.step(time.Second)
+	}
+	if n := len(b.saved()); n < 3 || n > 2*len(batched) {
+		t.Fatalf("%d requests in 2 min, want one per kind and minute", n)
+	}
+	b.tr.refuseKind = nil
+	b.change(batched...)
+	for _, k := range batched {
+		ru.publishSoon(k)
+	}
+	for range int(time.Minute / time.Second) {
+		ru.step(time.Second)
+	}
+	for _, k := range batched {
+		if !b.current(k) {
+			t.Errorf("%s not saved within a minute of its change", k)
+		}
+	}
+}
+
+// A kind waiting only for its deletes when the epoch rotates is not through
+// in the new epoch's fill: its records are resealed next cycle.
+func TestBatchDeletesAfterARotationAreNotThrough(t *testing.T) {
+	b := newBatchRig(t, transport.KindRelay, "track", "target", "digest")
+	b.src["target"].set(item("1", `{"v":1}`), item("2", `{"v":1}`))
+	p := b.filled() // target-2 is gone since
+	rotate := b.rotateOnce()
+	p.c.OnSaved = func(k Kind, _ string, _ time.Time, _ bool) {
+		if k == "digest" {
+			rotate()
+			p.PublishNow("track") // read under the new epoch, ahead of target's deletes
+		}
+	}
+	rep := b.cycle(p, "target", "digest")
+	if !rep.Aborted || !slices.Contains(rep.Unfinished, "target") || p.fill.through["target"] {
+		t.Fatalf("cycle = %+v, through %v", rep, p.fill.through)
+	}
+}

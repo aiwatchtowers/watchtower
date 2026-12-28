@@ -52,10 +52,14 @@ const (
 	// RetryPermanentMax caps the backoff of a kind failing with a class a
 	// retry rarely cures (record_too_large, unsupported_version): it
 	// doubles on to 5 min instead of 10 s, so a stuck kind does not retry
-	// and log every few seconds forever (#1761). hub_quota and
-	// entitlement_inactive are not: the zone frees as records go, the
+	// and log every few seconds forever (#1761). hub_quota (but
+	// see RetryQuotaMax) and entitlement_inactive are not: the zone frees as records go, the
 	// owner may pay any minute.
 	RetryPermanentMax = 5 * time.Minute
+	// RetryQuotaMax caps the backoff of a kind refused for the hub's quota
+	// in a cycle that batches: that cycle goes on past the refusal, so a full
+	// zone costs one request per pending kind, not one per cycle.
+	RetryQuotaMax = time.Minute
 	// RetryRateLimitedMax caps the relay's retry_after_s after RATE_LIMITED,
 	// which replaces the backoff for that failure (the alert pusher's cap).
 	RetryRateLimitedMax = 60 * time.Second
@@ -212,6 +216,7 @@ type CycleReport struct {
 	Errors         map[Kind]error
 	Stop           error
 	stopped        []Kind // the kinds Stop left unsaved
+	batched        bool   // the cycle's changed records may share a Save
 	// Joined is the kinds a PublishNow brought into the cycle after it
 	// began (not among the kinds it was asked for).
 	Joined []Kind
@@ -245,6 +250,11 @@ type Publisher struct {
 	cycleMu sync.Mutex // one cycle at a time; guards the fields below
 	// lastWrite is when each kind last saved or deleted a record.
 	lastWrite map[Kind]time.Time
+	// alone is the kinds whose last Save (their own, or a batch with them)
+	// failed with ErrUnavailable or the hub's quota, the longest ago first.
+	// Until saved each goes on its own after the batch, in this order, so
+	// that one whose content always fails holds no other back for ever.
+	alone []Kind
 	// warned is record name → payload hash of the last skip logged, so a
 	// stuck record logs once per payload.
 	warned map[string]string
@@ -693,16 +703,21 @@ func (p *Publisher) fullKinds(now time.Time, held map[Kind]time.Time) []Kind {
 // RetryRateLimitedMax), else the kind's backoff, doubled from RetryFirst to
 // RetryMax (RetryPermanentMax for a permanent class).
 func retryWait(err error, backoff *time.Duration) time.Duration {
+	limit := RetryMax
+	if permanentFailure(err) {
+		limit = RetryPermanentMax
+	}
+	return retryWaitUpTo(err, backoff, limit)
+}
+
+// retryWaitUpTo is retryWait with the backoff's cap given.
+func retryWaitUpTo(err error, backoff *time.Duration, limit time.Duration) time.Duration {
 	if errors.Is(err, transport.ErrRateLimited) {
 		d := relay.RetryAfter(err)
 		if d <= 0 {
 			d = RetryFirst
 		}
 		return min(d, RetryRateLimitedMax)
-	}
-	limit := RetryMax
-	if permanentFailure(err) {
-		limit = RetryPermanentMax
 	}
 	*backoff = min(max(*backoff*2, RetryFirst), limit)
 	return *backoff
@@ -769,7 +784,7 @@ func (p *Publisher) Run(ctx context.Context) error {
 	retrying := map[Kind]bool{}         // kinds whose held time is a retry, not their spacing
 	rateLimited := map[Kind]bool{}      // of retrying, those the relay's RATE_LIMITED holds
 	applied := map[Kind]uint64{}        // the past-retry mark each kind's holds were dropped for
-	solo := map[Kind]bool{}             // PublishNow's kinds until a cycle finished them: never held behind the batch
+	solo := map[Kind]bool{}             // PublishNow's kinds until a cycle tried to save them: never held behind the batch
 	var retryOn transport.Kind          // the transport the retries above failed on
 	nextFull := p.mono()
 	for {
@@ -927,7 +942,15 @@ func (p *Publisher) Run(ctx context.Context) error {
 			for _, k := range rep.Unfinished {
 				b := backoff[k]
 				kerr := rep.retryErr(k, err)
-				wait := retryWait(kerr, &b)
+				var wait time.Duration
+				if rep.batched && errors.Is(kerr, transport.ErrHubQuota) {
+					wait = retryWaitUpTo(kerr, &b, RetryQuotaMax)
+				} else {
+					wait = retryWait(kerr, &b)
+				}
+				if rep.Errors[k] != nil {
+					delete(solo, k) // it had its turn ahead of the batch
+				}
 				backoff[k] = b
 				if at, ok := held[k]; !ok || at.Before(after.Add(wait)) {
 					held[k] = after.Add(wait)
@@ -1031,12 +1054,12 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 		}
 	}
 	order := publishOrder
-	run.batches = linked && !newlyLinked && p.transportKind() == transport.KindRelay
+	rep.batched = linked && !newlyLinked && p.transportKind() == transport.KindRelay
 	switch {
 	case newlyLinked:
 		order = fillOrder
-	case run.batches:
-		order = batchOrder(run.solo)
+	case rep.batched:
+		order = batchOrder(run.solo, p.alone)
 	}
 	var todo []Kind
 	for _, k := range order {
@@ -1063,7 +1086,7 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 		if i > 0 || len(run.ready) > 0 {
 			run.joinNow(i, linked, beforeCount)
 		}
-		if i == len(run.todo) && len(run.group) > 0 {
+		if len(run.group) > 0 && (i == len(run.todo) || slices.Contains(p.alone, run.todo[i]) && !run.solo[run.todo[i]]) {
 			next, stop := run.saveGroup(ctx, i)
 			if stop {
 				return run.end()
@@ -1094,7 +1117,7 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 				continue
 			}
 		}
-		if run.batches && run.batchable(pr) {
+		if rep.batched && run.batchable(pr) {
 			if run.groupBytes+pr.bytes > batchBytes {
 				run.ready[k] = pr
 				next, stop := run.saveGroup(ctx, i)
