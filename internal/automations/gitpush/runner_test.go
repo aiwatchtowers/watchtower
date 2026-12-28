@@ -575,7 +575,7 @@ func TestPush_DueRows(t *testing.T) {
 		r := newRig(t)
 		var steps int
 		ready := false
-		r.runner.Step = func(context.Context, db.WorkbenchFolder, db.AutomationPush, workbenchgit.MainRef) (bool, error) {
+		r.runner.Step = func(context.Context, workbenchgit.Options, workbenchgit.RecipeStep) (bool, error) {
 			steps++
 			return ready, nil
 		}
@@ -610,11 +610,11 @@ func TestPush_DueRows(t *testing.T) {
 func TestPush_StepSeesWhatWasPushed(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
-	r.runner.Step = func(_ context.Context, folder db.WorkbenchFolder, p db.AutomationPush, main workbenchgit.MainRef) (bool, error) {
-		assert.Equal(t, r.work, folder.FolderPath)
-		assert.Equal(t, r.blob(v1), p.PushedBlob)
-		assert.Equal(t, db.PushPushed, p.State)
-		assert.Equal(t, workbenchgit.MainRef{Branch: "main", Commit: gitIn(t, r.origin, "rev-parse", "main")}, main)
+	r.runner.Step = func(_ context.Context, o workbenchgit.Options, s workbenchgit.RecipeStep) (bool, error) {
+		assert.Equal(t, r.work, o.Folder)
+		assert.Equal(t, r.blob(v1), r.row("digest").PushedBlob)
+		assert.Equal(t, workbenchgit.RecipeStep{Rel: ".watchtower/automations/digest.md",
+			Main: workbenchgit.MainRef{Branch: "main", Commit: gitIn(t, r.origin, "rev-parse", "main")}}, s)
 		return false, assert.AnError
 	}
 	r.save("digest", v1)
@@ -643,7 +643,7 @@ func TestPush_IdleRowIsSynced(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := newRig(t)
-			r.runner.Step = func(context.Context, db.WorkbenchFolder, db.AutomationPush, workbenchgit.MainRef) (bool, error) {
+			r.runner.Step = func(context.Context, workbenchgit.Options, workbenchgit.RecipeStep) (bool, error) {
 				t.Error("a row set aside has nothing to step")
 				return false, nil
 			}
@@ -664,9 +664,8 @@ func TestPush_RestoredRowTakesTheFolderStep(t *testing.T) {
 	_, err := r.d.Exec(`UPDATE automation_pushes SET state = 'idle', saved_here = 0`)
 	require.NoError(t, err)
 	steps, ready := 0, false
-	r.runner.Step = func(_ context.Context, _ db.WorkbenchFolder, p db.AutomationPush, _ workbenchgit.MainRef) (bool, error) {
+	r.runner.Step = func(context.Context, workbenchgit.Options, workbenchgit.RecipeStep) (bool, error) {
 		steps++
-		assert.Equal(t, db.PushIdle, p.State)
 		return ready, nil
 	}
 	gitIn(t, r.work, "fetch", "-q", "origin")
@@ -1053,10 +1052,13 @@ func TestPush_ConfirmedTextCommittedDuringTheRun(t *testing.T) {
 
 // gitCalls lets see look at every git call of the run after "built"; its
 // error is returned in place of the call.
-func (r *rig) gitCalls(see func(args []string) error) {
+func (r *rig) gitCalls(see func(args []string) error) { r.gitCallsFrom("built", see) }
+
+// gitCallsFrom is gitCalls after point, up to the next one.
+func (r *rig) gitCallsFrom(point string, see func(args []string) error) {
 	armed := false
 	r.runner.after = func(p string) error {
-		armed = p == "built"
+		armed = p == point
 		return nil
 	}
 	r.runner.GitOptions = func(string) workbenchgit.Options {

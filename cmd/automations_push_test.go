@@ -89,6 +89,35 @@ func TestAutomationsPush_ReportsEachRow(t *testing.T) {
 	assert.Contains(t, out, "Nothing to push")
 }
 
+// The command also brings the folder into step with what it pushed.
+func TestAutomationsPush_FolderFollows(t *testing.T) {
+	c := newAutoCLI(t)
+	path := queuedRecipe(t, c.d)
+	folder := filepath.Dir(filepath.Dir(filepath.Dir(path)))
+	origin := filepath.Join(t.TempDir(), "origin.git")
+	git := func(args ...string) string {
+		cmd := exec.Command("git", append([]string{"-C", folder}, args...)...)
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "git %v: %s", args, out)
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "-q", "-b", "main")
+	git("config", "user.name", "Acme")
+	git("config", "user.email", "acme@example.com")
+	git("commit", "-q", "--allow-empty", "-m", "one")
+	git("init", "-q", "--bare", "-b", "main", origin)
+	git("remote", "add", "origin", origin)
+	git("push", "-q", "origin", "main")
+
+	_, err := runAutomations(t, "push")
+	require.NoError(t, err)
+	row := pushRow(t, c.d, path)
+	assert.Equal(t, db.PushPushed, row.State, row.Detail)
+	assert.True(t, row.Synced)
+	assert.Equal(t, row.PushedCommit, git("rev-parse", "HEAD"))
+	assert.Equal(t, "text", git("show", "HEAD:.watchtower/automations/digest.md"))
+}
+
 func TestAutomationsPush_BusyJSON(t *testing.T) {
 	c := newAutoCLI(t)
 	path := queuedRecipe(t, c.d)

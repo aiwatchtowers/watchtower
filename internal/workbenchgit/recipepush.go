@@ -405,21 +405,11 @@ func recipeAt(ctx context.Context, r *repo, commit, path string) (mode, blob str
 func regularMode(mode string) bool { return mode == "100644" || mode == "100755" }
 
 func indexBlob(ctx context.Context, r *repo, path string) (string, error) {
-	out, err := r.git(ctx, "ls-files", "-s", "-z", "--", ":(literal)"+path)
-	if err != nil || len(out) == 0 {
-		return "", err
+	e, err := indexEntry(ctx, r, path)
+	if err == nil && e.mode != "" && !regularMode(e.mode) {
+		return "", fmt.Errorf("%w: %s has mode %s in the index", ErrNotRegularFile, path, e.mode)
 	}
-	entry, _, _ := strings.Cut(string(out), "\t") // <mode> <id> <stage>\t<path>
-	f := strings.Fields(entry)
-	switch {
-	case len(f) != 3:
-		return "", fmt.Errorf("git ls-files: unexpected output %q", out)
-	case f[2] != "0":
-		return unmergedIndex, nil
-	case !regularMode(f[0]):
-		return "", fmt.Errorf("%w: %s has mode %s in the index", ErrNotRegularFile, path, f[0])
-	}
-	return f[1], nil
+	return e.blob, err
 }
 
 func fileBlob(ctx context.Context, r *repo, file string) (string, error) {

@@ -37,6 +37,7 @@ type rig struct {
 	wb                 int64
 	clock              *automationstest.FakeClock
 	runner             *Runner
+	stepper            func(context.Context, workbenchgit.Options, workbenchgit.RecipeStep) (bool, error) // every newRunner's Step
 }
 
 func gitIn(t *testing.T, dir string, args ...string) string {
@@ -94,7 +95,7 @@ func (r *rig) bench(name, folder string) int64 {
 // newRunner is a runner of its own over the same workspace, as another
 // process has.
 func (r *rig) newRunner() *Runner {
-	return &Runner{DB: r.d, WorkspaceDir: r.root, Clock: r.clock}
+	return &Runner{DB: r.d, WorkspaceDir: r.root, Clock: r.clock, Step: r.stepper}
 }
 
 func recipeIn(folder, slug string) string {

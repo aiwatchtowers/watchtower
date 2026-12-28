@@ -264,7 +264,8 @@ func pinnedArgs(args []string) (gitDir, workTree string, sub []string, ok bool) 
 
 // ownerWrite: the call is part of a branch switch or create the owner
 // confirmed (PROJ-10) — `switch`, `stash push`, `stash apply` — or the
-// owner's Remove from Git of the automation recipes (`rm --cached`, #2596).
+// owner's Remove from Git of the automation recipes (`rm --cached`, #2596),
+// or the fast-forward to a recipe's push (`merge --ff-only`, StepFolder).
 func ownerWrite(args []string) bool {
 	switch {
 	case len(args) == 0:
@@ -273,6 +274,8 @@ func ownerWrite(args []string) bool {
 		return true
 	case args[0] == "rm":
 		return len(args) > 1 && args[1] == "--cached"
+	case args[0] == "merge":
+		return len(args) > 1 && args[1] == "--ff-only"
 	case args[0] == "stash" && len(args) > 1:
 		return args[1] == "push" || args[1] == "apply"
 	}
