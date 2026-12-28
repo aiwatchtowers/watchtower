@@ -492,10 +492,11 @@ decisions asks #843, #851, #956; the plan's Global Constraints are the contract)
   `record_too_large`, for that item alone (#1745: a 4 MiB frame in one request failed every publish cycle). A
   request that fails otherwise after earlier ones went through keeps their results and refuses the rest with its
   class; a failure before anything went through still fails the whole call. An error with no class of its own (a
-  `CKError` code the mapping does not list, or no `CKError` at all) is answered `unavailable`, except the codes that
-  refuse the record itself (`serverRejectedRequest`, `assetFileNotFound`, `assetFileModified`, `assetNotAvailable`,
-  `incompatibleVersion`): those are `bad_request`, as is a save whose reply is no record of the hub's, because a write
-  refused `unavailable` whole stops the publisher's cycle and one bad record would starve every later kind. For both
+  `CKError` code the mapping does not list, or no `CKError` at all) is answered `unavailable`. One
+  record's own result has one more rule (`recordFailureClass`): the codes about that record's asset
+  (`assetFileNotFound`, `assetFileModified`, `assetNotAvailable`) are `bad_request`, as is a save whose reply is no
+  record of the hub's, because a write refused `unavailable` whole stops the publisher's cycle and one bad record
+  would starve every later kind. A failed call or change page keeps `unavailable` for these codes. For both
   the bridge logs the domain and numeric code, nothing else: one line per call for the records refused that way, with
   a count of each domain and code (#3866).
 - **Adoption** (`hub adopt`). Desktop's `HubAdoptionDriver` reads the state only through `hub adopt --status --json`,

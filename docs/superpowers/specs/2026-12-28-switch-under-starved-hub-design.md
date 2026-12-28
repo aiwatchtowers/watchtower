@@ -219,10 +219,14 @@ has one cause fewer.
 - A save, a delete or a save of alert signals in which every record is refused
   with `unavailable` is a cycle-wide failure: the cycle stops and backs off
   instead of trying every kind. Its log line names the first record refused.
-- So the bridge answers `unavailable` only when CloudKit does not answer. A
-  CloudKit code that refuses the record itself (`serverRejectedRequest`, the
-  asset codes, `incompatibleVersion`) and a save reply that is no record of the
-  hub's are `bad_request`: that record is skipped and the later kinds go.
+- So one record refused for good must not read as a silent CloudKit. In one
+  record's own result the asset codes (`assetFileNotFound`,
+  `assetFileModified`, `assetNotAvailable`) and a save reply that is no record
+  of the hub's are `bad_request`: that record is skipped and the later kinds
+  go. A whole call (and a change page) that fails with such a code stays
+  `unavailable`. `serverRejectedRequest` (often a server failure of the whole
+  request) and `incompatibleVersion` (true of every record) are `unavailable`
+  everywhere.
 - The bridge logs the CloudKit error code it maps to `unavailable`, and the
   codes of the records it refuses with `bad_request` this way.
 

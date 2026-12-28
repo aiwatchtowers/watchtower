@@ -977,6 +977,26 @@ func TestRefusedWholeIsLoggedWithItsRecord(t *testing.T) {
 	}
 }
 
+// A write refused whole is logged beside an earlier failed call of the same
+// class: the record it names is not held back as a repeat of that line.
+func TestRefusedWholeIsLoggedAfterAFailedCallOfItsClass(t *testing.T) {
+	logs := logcanary.Capture(t)
+	r := newRig(t, transport.KindRelay)
+	src := &fakeSource{kind: "target"}
+	src.set(item("1", `{"id":1}`))
+	r.tr.FailNext("save", transport.ErrUnavailable)
+	ru := r.runFake(src)
+	const failed, first = "publish cycle failed (unavailable: untyped)", "; first refused: record target-1"
+	if got := logs.String(); strings.Count(got, failed) != 1 || strings.Contains(got, first) {
+		t.Fatalf("after the failed call:\n%s", got)
+	}
+	r.tr.RefuseWrites(testZone, transport.ErrUnavailable)
+	ru.step(RetryFirst)
+	if got := logs.String(); strings.Count(got, failed+first) != 1 {
+		t.Errorf("no %q in the hub log:\n%s", failed+first, got)
+	}
+}
+
 // A save with any record saved, or refused for another reason, keeps the
 // per-record path: the refused records are skipped and the cycle goes on.
 func TestASaveNotWhollyUnavailableGoesOn(t *testing.T) {

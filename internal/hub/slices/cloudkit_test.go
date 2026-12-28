@@ -131,10 +131,11 @@ func TestSignalRecordCarriesOnlyTheWireName(t *testing.T) {
 	}
 }
 
-// #3866: a record CloudKit refuses for good comes back from the bridge as
-// bad_request, never as unavailable: the only record of its kind, it is
-// skipped and the later kinds still go.
-func TestARecordTheBridgeRefusesDoesNotStopTheCycle(t *testing.T) {
+// #3866: the CloudKit client's error for the bridge's bad_request is not
+// unavailable, and a record refused with it, though the only one of its save,
+// is skipped: the later kinds still go. Which CloudKit errors the bridge
+// answers so is its own test's (CloudKitBridgeCloudTests).
+func TestABadRequestRefusalIsNotUnavailableAndSkipsItsRecord(t *testing.T) {
 	const relayID = "acmehub"
 	r := newRig(t, transport.KindCloudKit)
 	dir := bridgefake.Dir(t)

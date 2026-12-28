@@ -202,22 +202,43 @@ final class CloudKitBridgeCloudTests: XCTestCase {
     /// `unavailable` class.
     func testUnlistedCKErrorCodesStayUnavailable() {
         for code in [
-            CKError.Code.internalError, .partialFailure, .networkUnavailable, .networkFailure, .serviceUnavailable,
-            .serverResponseLost, .accountTemporarilyUnavailable, .operationCancelled
+            CKError.Code.internalError, .serverRejectedRequest, .partialFailure, .networkUnavailable, .networkFailure,
+            .serviceUnavailable, .serverResponseLost, .accountTemporarilyUnavailable, .operationCancelled,
+            .incompatibleVersion
         ] {
             XCTAssertEqual(bridgeFailureClass(CKError(code)), "unavailable", "\(code.rawValue)")
         }
     }
 
-    /// #3866: a code that refuses the record is never `unavailable` (the hub stops its publish cycle at a save
-    /// refused so), and the log still names it.
-    func testCodesThatRefuseARecordAreBadRequest() {
-        for code in [
-            CKError.Code.serverRejectedRequest, .assetFileNotFound, .assetFileModified, .assetNotAvailable,
-            .incompatibleVersion
-        ] {
-            XCTAssertEqual(bridgeFailureClass(CKError(code)), "bad_request", "\(code.rawValue)")
+    /// #3866: a code about one record's asset, as that record's own result, refuses it alone (the hub stops its
+    /// publish cycle at a write refused `unavailable` whole), and the log still names the code.
+    func testCodesThatRefuseARecordAreBadRequest() async throws {
+        for code in [CKError.Code.assetFileNotFound, .assetFileModified, .assetNotAvailable] {
+            db.saveAnswers = ["k1": .failed(CKError(code))]
+            db.deleteFailures = ["k1": CKError(code)]
+            let saved = try await cloud.save(zone: data, [CloudWrite(name: "k1", envelope: env)])
+            let deleted = try await cloud.delete(zone: data, [CloudDeletion(name: "k1")])
+            XCTAssertEqual(saved, [.refused("bad_request")], "\(code.rawValue)")
+            XCTAssertEqual(deleted, [.refused("bad_request")], "\(code.rawValue)")
             XCTAssertEqual(UnlistedErrors.key(CKError(code)), "\(CKError.errorDomain)/\(code.rawValue)")
+        }
+    }
+
+    /// The same code as the failure of the request says nothing about a record: `unavailable`, which stops the
+    /// hub's cycle, for the whole call and for the items left when an earlier request went through.
+    func testAWholeCallFailureKeepsUnavailableWhateverItsCode() async throws {
+        for code in [CKError.Code.assetFileNotFound, .assetFileModified, .assetNotAvailable] {
+            db.saveFailure = CKError(code)
+            do {
+                _ = try await cloud.save(zone: data, [CloudWrite(name: "k1", envelope: env)])
+                XCTFail("a failed request was answered")
+            } catch {
+                XCTAssertEqual(bridgeFailureClass(error), "unavailable", "\(code.rawValue)")
+            }
+            XCTAssertEqual(
+                CloudKitBridgeCloud.partial([.done(nil), nil], after: CKError(code)), [.done(nil), .refused("unavailable")],
+                "\(code.rawValue)"
+            )
         }
     }
 
@@ -225,13 +246,16 @@ final class CloudKitBridgeCloudTests: XCTestCase {
     func testARecordRefusedAloneIsBadRequestAndAMissingAnswerIsUnavailable() async throws {
         let stray = CKRecord(recordType: "Other", recordID: CKRecord.ID(recordName: "stray", zoneID: zoneID(data)))
         db.saveAnswers = [
-            "refused": .failed(CKError(.serverRejectedRequest)),
+            "refused": .failed(CKError(.assetNotAvailable)),
+            "rejected": .failed(CKError(.serverRejectedRequest)),
             "stray": .saved(DatabaseRecord(record: stray, changeTag: "t-1")),
             "silent": DatabaseSaveResult?.none
         ]
-        let results = try await cloud.save(zone: data, ["refused", "stray", "silent", "good"].map { CloudWrite(name: $0, envelope: env) })
-        XCTAssertEqual(Array(results.prefix(3)), [.refused("bad_request"), .refused("bad_request"), .refused("unavailable")])
-        guard case .done = results[3] else { return XCTFail("\(results)") }
+        let results = try await cloud.save(zone: data, ["refused", "stray", "rejected", "silent", "good"].map { CloudWrite(name: $0, envelope: env) })
+        XCTAssertEqual(Array(results.prefix(4)), [
+            .refused("bad_request"), .refused("bad_request"), .refused("unavailable"), .refused("unavailable")
+        ])
+        guard case .done = results[4] else { return XCTFail("\(results)") }
     }
 
     func testUnlistedErrorsAreCountedByDomainAndCode() {
@@ -315,6 +339,7 @@ final class FakeDatabase: BridgeDatabase, @unchecked Sendable {
     private var _saveSizes: [Int] = []
     private var _saveAnswers: [String: DatabaseSaveResult?] = [:]
     private var _deleteSizes: [Int] = []
+    private var _deleteFailures: [String: CKError] = [:]
 
     var policies: [CKModifyRecordsOperation.RecordSavePolicy] { lock.withLock { _policies } }
     var fetches: [[CKRecord.ID]] { lock.withLock { _fetches } }
@@ -353,6 +378,11 @@ final class FakeDatabase: BridgeDatabase, @unchecked Sendable {
     var saveAnswers: [String: DatabaseSaveResult?] {
         get { lock.withLock { _saveAnswers } }
         set { lock.withLock { _saveAnswers = newValue } }
+    }
+    /// Names whose deletion fails alone, with its error.
+    var deleteFailures: [String: CKError] {
+        get { lock.withLock { _deleteFailures } }
+        set { lock.withLock { _deleteFailures = newValue } }
     }
     /// Records per save / delete request, in call order (refused requests included).
     var saveSizes: [Int] { lock.withLock { _saveSizes } }
@@ -436,6 +466,10 @@ final class FakeDatabase: BridgeDatabase, @unchecked Sendable {
             try limitGate(ids)
             var out: [CKRecord.ID: Result<Void, any Error>] = [:]
             for id in ids {
+                if let failure = _deleteFailures[id.recordName] {
+                    out[id] = .failure(failure)
+                    continue
+                }
                 store[id] = nil
                 out[id] = .success(())
             }

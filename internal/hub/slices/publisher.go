@@ -884,9 +884,15 @@ func (p *Publisher) Run(ctx context.Context) error {
 			}
 			if err != nil {
 				// Keyed by the reason alone: the kinds retried vary from
-				// cycle to cycle through one outage (#1873).
+				// cycle to cycle through one outage (#1873). A write
+				// refused whole has a key of its own, so that a failed
+				// call's line does not hold back the record it names.
 				why := logreason.With(errClass(err), err)
-				p.failLog.Keyed("cycle "+why, fmt.Sprintf("hub slices: publish cycle failed (%s)%s; kinds retried: %s", why, rep.firstRefused(), kindList(rep.retried())))
+				key := "cycle " + why
+				if rep.FirstRefused != "" {
+					key += " refused whole"
+				}
+				p.failLog.Keyed(key, fmt.Sprintf("hub slices: publish cycle failed (%s)%s; kinds retried: %s", why, rep.firstRefused(), kindList(rep.retried())))
 				if p.c.OnError != nil {
 					p.c.OnError(err)
 				}
@@ -1577,7 +1583,7 @@ func refusedWhole(doing, first string, outs []transport.Outcome, rep *CycleRepor
 		return nil
 	}
 	rep.FirstRefused = first
-	return fmt.Errorf("slices: %s: every record refused, record %s first (%s): %w", doing, first, outs[0].Refused.Error(), transport.ErrUnavailable)
+	return fmt.Errorf("slices: %s: every record refused, record %s first (%s): %w", doing, first, errClass(outs[0].Refused), transport.ErrUnavailable)
 }
 
 // deleteGone deletes from the zone k's records its sources no longer list
