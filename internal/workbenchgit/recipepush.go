@@ -594,6 +594,7 @@ const (
 	PushRemoteRefused PushVerdict = "remote_refused" // a protected branch, a server hook
 	PushHookRefused   PushVerdict = "hook_refused"   // the folder's pre-push hook
 	PushTimedOut      PushVerdict = "timed_out"
+	PushUnreachable   PushVerdict = "unreachable" // no connection to origin
 	PushFailed        PushVerdict = "failed"
 )
 
@@ -606,9 +607,15 @@ type PushOutcome struct {
 
 // PushRecipeCommit pushes commit to main.Branch of origin, never forced, as
 // the owner's own push from the folder would run: its pre-push hook, its
-// credentials, no prompt. A hook main has and the folder's branch does not
-// runs from a scratch checkout of main; when that cannot be made, or it
-// cannot be told whether main has one, nothing is pushed. An error means no push was tried, or ctx ended during it.
+// credentials, no prompt. commit must be one commit on top of main, and git
+// is told to push only while origin's branch still is main.Commit: with both,
+// every accepted push is a fast-forward by one commit, and one onto a main
+// that was reset meanwhile is refused (PushRaced).
+//
+// A hook main has and the folder's branch does not runs from a scratch
+// checkout of main; when that cannot be made, or it cannot be told whether
+// main has one, nothing is pushed. An error means no push was tried, or ctx
+// ended during it.
 func PushRecipeCommit(ctx context.Context, o Options, commit string, main MainRef) (PushOutcome, error) {
 	if !shaPattern.MatchString(commit) || !shaPattern.MatchString(main.Commit) || main.Branch == "" {
 		return PushOutcome{}, errors.New("a push needs a commit and main")
@@ -616,6 +623,9 @@ func PushRecipeCommit(ctx context.Context, o Options, commit string, main MainRe
 	ctx = gitbin.WithProcessGroup(ctx)
 	r, p, err := openTop(ctx, o)
 	if err != nil {
+		return PushOutcome{}, err
+	}
+	if err := builtOnMainAlone(ctx, r, commit, main); err != nil {
 		return PushOutcome{}, err
 	}
 	if err := makeScratch(o.Scratch); err != nil {
@@ -630,7 +640,7 @@ func PushRecipeCommit(ctx context.Context, o Options, commit string, main MainRe
 		return PushOutcome{}, fmt.Errorf("looking for the pre-push hook: %w", err)
 	}
 	if hook == "" {
-		return pushCommit(ctx, o, r, nil, commit, main.Branch)
+		return pushCommit(ctx, o, r, nil, commit, main)
 	}
 	defer removeScratch(ctx, o, r, p, scratch)
 	if err := checkOutMain(ctx, o, r, p, scratch, main); err != nil {
@@ -642,7 +652,27 @@ func PushRecipeCommit(ctx context.Context, o Options, commit string, main MainRe
 	if err != nil {
 		return PushOutcome{}, err
 	}
-	return pushCommit(ctx, o, s, config, commit, main.Branch)
+	return pushCommit(ctx, o, s, config, commit, main)
+}
+
+// builtOnMainAlone refuses a commit whose parents are not exactly
+// main.Commit. It reads the commit as it is sent, without replace refs.
+func builtOnMainAlone(ctx context.Context, r *repo, commit string, main MainRef) error {
+	raw, err := r.git(ctx, "--no-replace-objects", "cat-file", "commit", commit)
+	if err != nil {
+		return err
+	}
+	header, _, _ := strings.Cut(string(raw), "\n\n")
+	var parents []string
+	for line := range strings.Lines(header) {
+		if id, ok := strings.CutPrefix(line, "parent "); ok {
+			parents = append(parents, strings.TrimSpace(id))
+		}
+	}
+	if len(parents) != 1 || parents[0] != main.Commit {
+		return fmt.Errorf("%s is not one commit on top of %s", commit, main.Commit)
+	}
+	return nil
 }
 
 // pushContext is ctx with the push limit.
@@ -669,11 +699,18 @@ func checkOutMain(ctx context.Context, o Options, r *repo, p paths, dir string, 
 	return err
 }
 
-func pushCommit(ctx context.Context, o Options, r *repo, config []string, commit, branch string) (PushOutcome, error) {
+func pushCommit(ctx context.Context, o Options, r *repo, config []string, commit string, main MainRef) (PushOutcome, error) {
+	if o.BeforePush != nil {
+		if err := o.BeforePush(ctx); err != nil {
+			return PushOutcome{}, err
+		}
+	}
 	pctx, cancel := pushContext(ctx, o)
 	defer cancel()
-	refspec := commit + ":" + heads + branch
-	args := append(config, "push", "--porcelain", "--no-follow-tags", "--no-recurse-submodules", Remote, refspec)
+	ref := heads + main.Branch
+	refspec := commit + ":" + ref
+	args := append(config, "push", "--porcelain", "--no-follow-tags", "--no-recurse-submodules",
+		"--force-with-lease="+ref+":"+main.Commit, Remote, refspec)
 	out, code, err := r.run(withOwnerPush(gitbin.WithProcessGroup(pctx)), args...)
 	switch {
 	case err == nil, errors.Is(err, exec.ErrWaitDelay):
@@ -700,6 +737,9 @@ func refusedPush(out string, code int, err error, refspec string) PushOutcome {
 	} else if code == 1 && !endsInTransport(res.Detail) {
 		res.Verdict, fallback = PushHookRefused, out // the hook's own stdout
 	}
+	if res.Verdict == PushFailed && re != nil && containsAny(withoutRemoteLines(re.stderr), networkFailures) {
+		res.Verdict = PushUnreachable
+	}
 	if res.Detail == "" {
 		res.Detail = withoutUserinfo(withoutGitLines(fallback))
 	}
@@ -707,6 +747,18 @@ func refusedPush(out string, code int, err error, refspec string) PushOutcome {
 		res.Detail = string(d[len(d)-pushDetailLimit:])
 	}
 	return res
+}
+
+// withoutRemoteLines drops what the server said: its own trouble with
+// another host is not ours with it.
+func withoutRemoteLines(text string) string {
+	var own strings.Builder
+	for line := range strings.Lines(text) {
+		if !strings.HasPrefix(line, "remote:") {
+			own.WriteString(line)
+		}
+	}
+	return own.String()
 }
 
 // endsInTransport: the last line git printed says that the connection broke

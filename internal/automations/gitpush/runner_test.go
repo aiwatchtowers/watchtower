@@ -2,6 +2,7 @@ package gitpush
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,6 +27,7 @@ func (r *rig) onBothSides(slug, text string) {
 }
 
 func TestPush_SendsApprovedTextNotLaterEdit(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	r.save("digest", v1)
 	writeFile(t, r.path("digest"), v2, 0o644)
@@ -44,6 +46,7 @@ func TestPush_SendsApprovedTextNotLaterEdit(t *testing.T) {
 }
 
 func TestPush_BackToHeadTextAfterOwnPush(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	r.onBothSides("digest", v1)
 	r.save("digest", v2)
@@ -57,6 +60,7 @@ func TestPush_BackToHeadTextAfterOwnPush(t *testing.T) {
 }
 
 func TestPush_BackToAbsentAfterOwnPush(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	r.save("digest", v1)
 	r.run(Request{})
@@ -71,6 +75,7 @@ func TestPush_BackToAbsentAfterOwnPush(t *testing.T) {
 }
 
 func TestPush_BackToTextCommittedOnBranch(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	r.save("digest", v2)
 	r.run(Request{})
@@ -86,6 +91,7 @@ func TestPush_BackToTextCommittedOnBranch(t *testing.T) {
 }
 
 func TestPush_ConfirmedBranchTextIsNotSent(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		before func(r *rig)
 		main   string
@@ -104,6 +110,7 @@ func TestPush_ConfirmedBranchTextIsNotSent(t *testing.T) {
 		}, v1},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			r := newRig(t)
 			tc.before(r)
 			r.commit("digest", v2)
@@ -116,6 +123,7 @@ func TestPush_ConfirmedBranchTextIsNotSent(t *testing.T) {
 }
 
 func TestPush_SavedBranchTextIsSent(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	r.commit("digest", v1)
 	r.save("digest", v1)
@@ -125,6 +133,7 @@ func TestPush_SavedBranchTextIsSent(t *testing.T) {
 }
 
 func TestPush_SaveBringsBackPushedDeletion(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	r.onBothSides("digest", v1)
 	r.save("digest", v1)
@@ -140,6 +149,7 @@ func TestPush_SaveBringsBackPushedDeletion(t *testing.T) {
 }
 
 func TestPush_IdleKeepsPushedBlob(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	r.save("digest", v1)
 	r.run(Request{})
@@ -154,6 +164,7 @@ func TestPush_IdleKeepsPushedBlob(t *testing.T) {
 }
 
 func TestPush_SomebodyRevertedOursIsConflict(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	r.onBothSides("digest", v1)
 	r.save("digest", v2)
@@ -170,6 +181,7 @@ func TestPush_SomebodyRevertedOursIsConflict(t *testing.T) {
 }
 
 func TestPush_DeleteConflict(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	r.onBothSides("digest", v1)
 	r.save("digest", v1)
@@ -201,6 +213,7 @@ func (r *rig) wantSetAside(slug string) {
 }
 
 func TestPush_FolderLeftTheBench(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	r.save("digest", v1)
 	r.leaveBench()
@@ -208,6 +221,7 @@ func TestPush_FolderLeftTheBench(t *testing.T) {
 }
 
 func TestPush_FolderIsLocalOnly(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	r.save("digest", v1)
 	r.onlyOnThisMac()
@@ -215,6 +229,7 @@ func TestPush_FolderIsLocalOnly(t *testing.T) {
 }
 
 func TestPush_NoOriginRemote(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	r.save("digest", v1)
 	gitIn(t, r.work, "remote", "remove", "origin")
@@ -222,6 +237,7 @@ func TestPush_NoOriginRemote(t *testing.T) {
 }
 
 func TestPush_DeletedFileStillPresent(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	r.onBothSides("digest", v1)
 	r.save("digest", v1)
@@ -244,6 +260,7 @@ func TestPush_DeletedFileStillPresent(t *testing.T) {
 // Results.
 
 func TestPush_ResultTable(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		prepare  func(r *rig)
 		runs     int
@@ -267,6 +284,7 @@ func TestPush_ResultTable(t *testing.T) {
 			"The repository's pre-push hook did not finish in 5 minutes."},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			r := newRig(t)
 			r.save("digest", v1)
 			tc.prepare(r)
@@ -290,6 +308,7 @@ func TestPush_ResultTable(t *testing.T) {
 }
 
 func TestPush_RacedThreeTimesWaits(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	tries := filepath.Join(r.root, "tries")
 	r.script(filepath.Join(r.work, ".git/hooks/pre-push"), "echo try >> '"+tries+"'")
@@ -309,6 +328,7 @@ func TestPush_RacedThreeTimesWaits(t *testing.T) {
 }
 
 func TestPush_NetworkWaitDoesNotCountAsFailures(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	r.save("digest", v1)
 	next := func(state string, attempts int) {
@@ -332,6 +352,7 @@ func TestPush_NetworkWaitDoesNotCountAsFailures(t *testing.T) {
 }
 
 func TestPush_RefusedAgainKeepsNotifiedAt(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	r.serverRefuses()
 	r.save("digest", v1)
@@ -356,6 +377,7 @@ func TestPush_RefusedAgainKeepsNotifiedAt(t *testing.T) {
 }
 
 func TestPush_EmptyOriginIsRefusedSetup(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	r.save("digest", v1)
 	gitIn(t, r.root, "init", "-q", "--bare", "empty.git")
@@ -365,6 +387,7 @@ func TestPush_EmptyOriginIsRefusedSetup(t *testing.T) {
 }
 
 func TestPush_ForkPushURLIsRefusedSetup(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	r.save("digest", v1)
 	gitIn(t, r.root, "init", "-q", "--bare", "fork.git")
@@ -388,6 +411,7 @@ func TestPush_ForkPushURLIsRefusedSetup(t *testing.T) {
 // main has a husky hook, and this checkout never ran husky's install: nobody
 // can tell that the hook would run, so nothing goes out and the owner is told.
 func TestPush_HookPlaceNotProvenIsRefusedSetup(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	dir := r.colleagueClone()
 	r.script(filepath.Join(dir, ".husky/pre-push"), "exit 0")
@@ -406,6 +430,7 @@ func TestPush_HookPlaceNotProvenIsRefusedSetup(t *testing.T) {
 
 // A lock another git left is trouble of this moment, not of the setup.
 func TestPush_LocalTroubleNeverRefusesSetup(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	r.save("digest", v1)
 	r.colleague("other", v1)
@@ -425,6 +450,7 @@ func TestPush_LocalTroubleNeverRefusesSetup(t *testing.T) {
 // Due rows.
 
 func TestPush_DueRows(t *testing.T) {
+	t.Parallel()
 	due := func(r *rig, req Request) []string {
 		r.t.Helper()
 		var slugs []string
@@ -434,6 +460,7 @@ func TestPush_DueRows(t *testing.T) {
 		return slugs
 	}
 	t.Run("the retry steps", func(t *testing.T) {
+		t.Parallel()
 		r := newRig(t)
 		r.offline()
 		r.save("digest", v1)
@@ -446,6 +473,7 @@ func TestPush_DueRows(t *testing.T) {
 		}
 	})
 	t.Run("retry now", func(t *testing.T) {
+		t.Parallel()
 		r := newRig(t)
 		r.offline()
 		r.save("digest", v1)
@@ -468,6 +496,7 @@ func TestPush_DueRows(t *testing.T) {
 		assert.Empty(t, due(r, Request{RetryNow: true}), "only a new save clears a hook's refusal")
 	})
 	t.Run("one path", func(t *testing.T) {
+		t.Parallel()
 		r := newRig(t)
 		r.onBothSides("digest", v1)
 		r.save("digest", v1)
@@ -488,6 +517,7 @@ func TestPush_DueRows(t *testing.T) {
 		assert.ErrorIs(t, err, db.ErrAutomationPushNotFound)
 	})
 	t.Run("one path that waits for a decision", func(t *testing.T) {
+		t.Parallel()
 		r := newRig(t)
 		r.hookRefuses()
 		r.save("hooked", v1)
@@ -505,6 +535,7 @@ func TestPush_DueRows(t *testing.T) {
 		}
 	})
 	t.Run("a refused deletion can be tried again", func(t *testing.T) {
+		t.Parallel()
 		r := newRig(t)
 		r.onBothSides("digest", v1)
 		r.save("digest", v1)
@@ -518,6 +549,7 @@ func TestPush_DueRows(t *testing.T) {
 		assert.Empty(t, r.onMain("digest"))
 	})
 	t.Run("a new save takes the folder's refused rows", func(t *testing.T) {
+		t.Parallel()
 		r := newRig(t)
 		r.serverRefuses()
 		r.save("remote", v1)
@@ -537,6 +569,7 @@ func TestPush_DueRows(t *testing.T) {
 		assert.ElementsMatch(t, []string{"remote", "setup", "fresh"}, due(r, Request{}))
 	})
 	t.Run("the folder step", func(t *testing.T) {
+		t.Parallel()
 		r := newRig(t)
 		var steps int
 		ready := false
@@ -573,6 +606,7 @@ func TestPush_DueRows(t *testing.T) {
 }
 
 func TestPush_StepSeesWhatWasPushed(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	r.runner.Step = func(_ context.Context, folder db.WorkbenchFolder, p db.AutomationPush, main workbenchgit.MainRef) (bool, error) {
 		assert.Equal(t, r.work, folder.FolderPath)
@@ -592,6 +626,7 @@ func TestPush_StepSeesWhatWasPushed(t *testing.T) {
 }
 
 func TestPush_IdleRowIsSynced(t *testing.T) {
+	t.Parallel()
 	for name, prepare := range map[string]func(r *rig){
 		"left the bench": func(r *rig) { r.save("digest", v1); r.leaveBench() },
 		"local only":     func(r *rig) { r.save("digest", v1); r.onlyOnThisMac() },
@@ -602,17 +637,12 @@ func TestPush_IdleRowIsSynced(t *testing.T) {
 			r.queueDelete("digest", true)
 			r.clock.Advance(time.Minute)
 		},
-		"idle and not synced": func(r *rig) {
-			r.commit("digest", v1)
-			r.confirm("digest", v1)
-			_, err := r.d.Exec(`UPDATE automation_pushes SET state = 'idle'`)
-			require.NoError(r.t, err)
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			r := newRig(t)
 			r.runner.Step = func(context.Context, db.WorkbenchFolder, db.AutomationPush, workbenchgit.MainRef) (bool, error) {
-				t.Error("an idle row has nothing to step")
+				t.Error("a row set aside has nothing to step")
 				return false, nil
 			}
 			prepare(r)
@@ -622,6 +652,37 @@ func TestPush_IdleRowIsSynced(t *testing.T) {
 			assert.Empty(t, r.run(Request{RetryNow: true}).Results)
 		})
 	}
+}
+
+// Restore leaves its row idle with the folder step still to do.
+func TestPush_RestoredRowTakesTheFolderStep(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.save("digest", v1)
+	_, err := r.d.Exec(`UPDATE automation_pushes SET state = 'idle', saved_here = 0`)
+	require.NoError(t, err)
+	steps, ready := 0, false
+	r.runner.Step = func(_ context.Context, _ db.WorkbenchFolder, p db.AutomationPush, _ workbenchgit.MainRef) (bool, error) {
+		steps++
+		assert.Equal(t, db.PushIdle, p.State)
+		return ready, nil
+	}
+	gitIn(t, r.work, "fetch", "-q", "origin")
+	for i, wait := range []time.Duration{30 * time.Second, 2 * time.Minute} {
+		r.run(Request{})
+		p := r.wantState("digest", db.PushIdle)
+		require.Equal(t, i+1, steps)
+		assert.False(t, p.Synced)
+		require.NotNil(t, p.NextAttemptAt)
+		assert.Equal(t, r.clock.Now().Add(wait), *p.NextAttemptAt)
+		r.clock.Advance(wait)
+	}
+	ready = true
+	r.run(Request{})
+	assert.True(t, r.wantState("digest", db.PushIdle).Synced)
+	assert.Equal(t, 3, steps)
+	assert.Empty(t, r.run(Request{RetryNow: true}).Results)
+	assert.Empty(t, r.onMain("digest"))
 }
 
 // main's name.
@@ -634,6 +695,7 @@ func (r *rig) localMain() string {
 }
 
 func TestPush_RetryNowLearnsMain(t *testing.T) {
+	t.Parallel()
 	r := newRigOn(t, "trunk")
 	r.save("digest", v1)
 	_, err := r.d.Exec(`DELETE FROM automation_pushes`)
@@ -668,6 +730,7 @@ func TestPush_RetryNowLearnsMain(t *testing.T) {
 }
 
 func TestMainBranches_BrokenFileIsEmpty(t *testing.T) {
+	t.Parallel()
 	r := newRigOn(t, "trunk")
 	file := filepath.Join(r.root, "automation-push", "main-branches.json")
 	assert.Empty(t, readMainBranches(file), "missing")
@@ -682,6 +745,7 @@ func TestMainBranches_BrokenFileIsEmpty(t *testing.T) {
 }
 
 func TestMainBranches_WriteFailureDoesNotStopThePush(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	writeFile(t, filepath.Join(r.root, "automation-push", "main-branches.json", "in-the-way"), "", 0o600)
 	r.save("digest", v1)
@@ -692,6 +756,7 @@ func TestMainBranches_WriteFailureDoesNotStopThePush(t *testing.T) {
 // Races and crashes.
 
 func TestPush_ManyRecipesInOneRun(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	r.onBothSides("gone", v1)
 	r.save("gone", v1)
@@ -710,6 +775,7 @@ func TestPush_ManyRecipesInOneRun(t *testing.T) {
 }
 
 func TestPush_SaveDuringPushStaysPending(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	r.save("digest", v1)
 	r.at("pushed", func() { r.save("digest", v2) })
@@ -725,7 +791,9 @@ func TestPush_SaveDuringPushStaysPending(t *testing.T) {
 }
 
 func TestPush_ResumesAfterCrash(t *testing.T) {
+	t.Parallel()
 	t.Run("built", func(t *testing.T) {
+		t.Parallel()
 		r := newRig(t)
 		r.save("digest", v1)
 		status := gitIn(t, r.work, "status", "--porcelain")
@@ -738,6 +806,7 @@ func TestPush_ResumesAfterCrash(t *testing.T) {
 		assert.Equal(t, v1, r.onMain("digest"))
 	})
 	t.Run("pushed", func(t *testing.T) {
+		t.Parallel()
 		r := newRig(t)
 		r.save("digest", v1)
 		r.crashAt("pushed")
@@ -750,6 +819,7 @@ func TestPush_ResumesAfterCrash(t *testing.T) {
 		assert.Equal(t, commits, r.commits())
 	})
 	t.Run("written", func(t *testing.T) {
+		t.Parallel()
 		r := newRig(t)
 		r.save("digest", v1)
 		r.crashAt("written")
@@ -760,6 +830,7 @@ func TestPush_ResumesAfterCrash(t *testing.T) {
 }
 
 func TestPush_ChecksTheGenerationRightBeforePushing(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	r.save("digest", v1)
 	r.at("built", func() { r.save("digest", v2) })
@@ -771,6 +842,7 @@ func TestPush_ChecksTheGenerationRightBeforePushing(t *testing.T) {
 }
 
 func TestPush_WorkbenchMergeDuringPushKeepsTheBlob(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	merged := r.bench("merged", filepath.Join(r.root, "merged"))
 	r.save("digest", v1)
@@ -793,6 +865,7 @@ func TestPush_WorkbenchMergeDuringPushKeepsTheBlob(t *testing.T) {
 }
 
 func TestPush_RowGoneDuringPush(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	r.save("digest", v1)
 	r.at("pushed", func() {
@@ -804,6 +877,7 @@ func TestPush_RowGoneDuringPush(t *testing.T) {
 }
 
 func TestPush_TwoClonesPushTheSameRepository(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	clone := r.folder("clone", "main")
 	gitIn(t, clone, "pull", "-q", "origin", "main")
@@ -826,6 +900,7 @@ func TestPush_TwoClonesPushTheSameRepository(t *testing.T) {
 }
 
 func TestPush_SecondProcessIsBusy(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	r.save("digest", v1)
 	var rep Report
@@ -838,6 +913,7 @@ func TestPush_SecondProcessIsBusy(t *testing.T) {
 }
 
 func TestPush_StoppedRunLeavesTheRow(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	r.save("digest", v1)
 	before := r.row("digest")
@@ -847,4 +923,196 @@ func TestPush_StoppedRunLeavesTheRow(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Equal(t, before, r.row("digest"))
 	assert.Empty(t, r.onMain("digest"))
+}
+
+// Section 1 is checked again directly before git push.
+func TestPush_FolderChangesDuringTheRun(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(*rig){
+		"only on this Mac": (*rig).onlyOnThisMac,
+		"off the bench":    (*rig).leaveBench,
+	} {
+		for _, raced := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, raced %v", name, raced), func(t *testing.T) {
+				t.Parallel()
+				r := newRig(t)
+				r.save("digest", v1)
+				r.at("built", func() {
+					if raced {
+						r.colleague("other", v3)
+					}
+					change(r)
+				})
+				r.run(Request{})
+				r.wantState("digest", db.PushIdle)
+				assert.Empty(t, r.onMain("digest"))
+			})
+		}
+	}
+}
+
+func TestPush_DeletedFileComesBackDuringTheRun(t *testing.T) {
+	t.Parallel()
+	for _, raced := range []bool{false, true} {
+		t.Run(fmt.Sprintf("raced %v", raced), func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			r.onBothSides("digest", v1)
+			r.save("digest", v1)
+			r.queueDelete("digest", false)
+			r.at("built", func() {
+				if raced {
+					r.colleague("other", v3)
+				}
+				writeFile(t, r.path("digest"), v1, 0o644)
+			})
+			r.run(Request{})
+			assert.Equal(t, v1, r.onMain("digest"))
+			p := r.wantState("digest", db.PushPending)
+			require.NotNil(t, p.NextAttemptAt)
+			assert.Equal(t, rigNow.Add(time.Minute), *p.NextAttemptAt)
+		})
+	}
+}
+
+// A race that ends without another push: main holds the text by now, and the
+// folder is local.
+func TestPush_ChecksTheFolderOnEveryTry(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.save("digest", v1)
+	r.runner.after = func(p string) error {
+		switch p {
+		case "built":
+			r.colleague("digest", v1)
+		case "pushed":
+			r.onlyOnThisMac()
+		}
+		return nil
+	}
+	r.run(Request{})
+	r.wantState("digest", db.PushIdle)
+}
+
+// The checkout of main for its hook can take minutes.
+func TestPush_ChangeDuringTheCheckoutOfMainIsSeen(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	dir := r.colleagueClone()
+	r.script(filepath.Join(dir, "scripts/hooks/pre-push"), "exit 0")
+	gitIn(t, dir, "add", "-A")
+	gitIn(t, dir, "commit", "-q", "-m", "hook")
+	gitIn(t, dir, "push", "-q", "origin", "HEAD")
+	gitIn(t, r.work, "config", "core.hooksPath", "scripts/hooks")
+	r.save("digest", v1)
+	limits := 0 // the checkout takes the first, the push the second
+	r.runner.GitOptions = func(folder string) workbenchgit.Options {
+		return workbenchgit.Options{Folder: folder, PushContext: func(ctx context.Context) (context.Context, context.CancelFunc) {
+			if limits++; limits == 1 {
+				r.onlyOnThisMac()
+			}
+			return context.WithCancel(ctx)
+		}}
+	}
+	r.run(Request{})
+	assert.Equal(t, 1, limits)
+	r.wantState("digest", db.PushIdle)
+	assert.Empty(t, r.onMain("digest"))
+}
+
+func TestPush_MainResetDuringTheRunStaysReset(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.colleague("leaked", v3)
+	r.save("digest", v1)
+	r.at("built", func() { gitIn(t, r.origin, "update-ref", "refs/heads/main", "main~1") })
+	r.run(Request{})
+	r.wantState("digest", db.PushPushed)
+	assert.Equal(t, v1, r.onMain("digest"))
+	assert.Empty(t, r.onMain("leaked"), "the removed commit is not brought back")
+}
+
+func TestPush_NetworkFailureOfThePushWaits(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.save("digest", v1)
+	for i := range 3 {
+		r.online()
+		r.at("built", r.offline)
+		r.run(Request{RetryNow: true})
+		assert.Equal(t, i+1, r.wantState("digest", db.PushWaitingNetwork).Attempts)
+	}
+	r.online()
+	r.run(Request{RetryNow: true})
+	r.wantState("digest", db.PushPushed)
+}
+
+// What the other side says about its own disk is no trouble of this Mac.
+func TestPush_ServersWordsAreNoLocalTrouble(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.save("digest", v1)
+	for range 3 {
+		r.online()
+		r.at("built", func() { r.setURL(filepath.Join(r.root, "disk quota exceeded.git")) })
+		r.run(Request{RetryNow: true})
+		assert.Contains(t, r.row("digest").Detail, "disk quota exceeded")
+	}
+	r.wantState("digest", db.PushRefusedSetup)
+}
+
+// The run fetched main for an earlier row; a colleague pushed since.
+func TestPush_ConflictIsReadFromAFreshMain(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.colleague("zeta", v1)
+	r.save("alpha", v1)
+	r.clock.Advance(time.Second)
+	r.save("zeta", v2)
+	r.hookRefuses() // alpha's push leaves the fetched main in place
+	r.at("built", func() { r.colleague("zeta", v2) })
+	r.run(Request{})
+	r.wantState("alpha", db.PushRefusedHook)
+	r.wantState("zeta", db.PushPushed)
+}
+
+func TestPush_FolderIsNoLongerAtItsPath(t *testing.T) {
+	t.Parallel()
+	for name, move := range map[string]func(t *testing.T, root string){
+		"missing": func(t *testing.T, root string) {
+			require.NoError(t, os.Rename(filepath.Join(root, "nest/work"), filepath.Join(root, "moved")))
+		},
+		"a file": func(t *testing.T, root string) {
+			require.NoError(t, os.Rename(filepath.Join(root, "nest/work"), filepath.Join(root, "moved")))
+			writeFile(t, filepath.Join(root, "nest/work"), "", 0o644)
+		},
+		"a link": func(t *testing.T, root string) {
+			require.NoError(t, os.Rename(filepath.Join(root, "nest/work"), filepath.Join(root, "moved")))
+			require.NoError(t, os.Symlink(filepath.Join(root, "far/work"), filepath.Join(root, "nest/work")))
+		},
+		"a link above it": func(t *testing.T, root string) {
+			require.NoError(t, os.Rename(filepath.Join(root, "nest"), filepath.Join(root, "moved")))
+			require.NoError(t, os.Symlink(filepath.Join(root, "far"), filepath.Join(root, "nest")))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			nested := r.folder("nest/work", "main")
+			gitIn(t, nested, "pull", "-q", "origin", "main")
+			r.approveIn(r.bench("second", nested), nested, "digest", v1, true)
+			other := filepath.Join(r.root, "other.git")
+			gitIn(t, r.root, "clone", "-q", "--bare", r.origin, other)
+			gitIn(t, r.root, "clone", "-q", other, "far/work")
+			before := gitIn(t, other, "rev-parse", "main")
+
+			move(t, r.root)
+			r.run(Request{})
+			p, err := r.d.GetAutomationPush(recipeIn(nested, "digest"))
+			require.NoError(t, err)
+			assert.Equal(t, db.PushIdle, p.State, p.Detail)
+			assert.Equal(t, before, gitIn(t, other, "rev-parse", "main"), "another repository was pushed to")
+			assert.Empty(t, r.onMain("digest"))
+		})
+	}
 }

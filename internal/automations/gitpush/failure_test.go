@@ -12,6 +12,7 @@ import (
 )
 
 func TestIsLocalTrouble(t *testing.T) {
+	t.Parallel()
 	for _, err := range []error{
 		&os.PathError{Op: "write", Path: "index", Err: syscall.ENOSPC},
 		fmt.Errorf("building: %w", syscall.EDQUOT),
@@ -30,6 +31,7 @@ func TestIsLocalTrouble(t *testing.T) {
 }
 
 func TestCutDetail(t *testing.T) {
+	t.Parallel()
 	assert.Equal(t, "short", cutDetail("  short\n"))
 	assert.Equal(t, strings.Repeat("я", 2000), cutDetail(strings.Repeat("ж", 10)+strings.Repeat("я", 2000)), "the last lines, whole characters")
 }

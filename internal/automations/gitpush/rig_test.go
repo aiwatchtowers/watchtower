@@ -63,13 +63,6 @@ func newRig(t *testing.T) *rig { return newRigOn(t, "main") }
 // newRigOn is newRig with another name for the origin's default branch.
 func newRigOn(t *testing.T, branch string) *rig {
 	t.Helper()
-	for k, v := range map[string]string{
-		"GIT_CONFIG_GLOBAL": os.DevNull, "GIT_CONFIG_NOSYSTEM": "1",
-		"GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.com",
-		"GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.com",
-	} {
-		t.Setenv(k, v)
-	}
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	r := &rig{t: t, root: root, origin: filepath.Join(root, "origin.git"), d: db.OpenTestDB(t),

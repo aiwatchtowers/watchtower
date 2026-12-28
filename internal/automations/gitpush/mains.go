@@ -90,6 +90,12 @@ func (m *mains) fetch(ctx context.Context, key string, o workbenchgit.Options) (
 	return main, err
 }
 
+// has reports whether fetch would answer without the network.
+func (m *mains) has(key string) bool {
+	_, ok := m.fetched[key]
+	return ok
+}
+
 // moved drops what the last fetch said.
 func (m *mains) moved(key string) { delete(m.fetched, key) }
 

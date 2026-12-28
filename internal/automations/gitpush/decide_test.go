@@ -19,6 +19,7 @@ func savedRow(blob, commit string) db.AutomationPush {
 }
 
 func TestDecide_Rules(t *testing.T) {
+	t.Parallel()
 	confirmed := db.AutomationPush{}
 	for name, tc := range map[string]struct {
 		p        db.AutomationPush
@@ -43,6 +44,7 @@ func TestDecide_Rules(t *testing.T) {
 		"a deletion of the known text":                    {savedRow("", ""), versions("v1", "v1", "v1"), "", false, verdictPush},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			assert.Equal(t, tc.want, decide(tc.p, tc.v, tc.approved, tc.behind))
 		})
 	}
@@ -50,20 +52,24 @@ func TestDecide_Rules(t *testing.T) {
 
 // The app pushed v2; the owner saves v1, the text HEAD still holds.
 func TestDecide_BackToHeadTextAfterOwnPush(t *testing.T) {
+	t.Parallel()
 	assert.Equal(t, verdictPush, decide(savedRow("v2", "c"), versions("v2", "v1", "v1"), "v1", false))
 }
 
 // The app pushed a new recipe; the owner deletes it, and HEAD never had it.
 func TestDecide_BackToAbsentAfterOwnPush(t *testing.T) {
+	t.Parallel()
 	assert.Equal(t, verdictPush, decide(savedRow("v1", "c"), versions("v1", "", ""), "", false))
 }
 
 // main went back to the text the folder is built on, after the app's push.
 func TestDecide_SomebodyRevertedOursIsConflict(t *testing.T) {
+	t.Parallel()
 	assert.Equal(t, verdictConflict, decide(savedRow("v2", "c"), versions("v1", "v1", "v1"), "v3", false))
 }
 
 func TestDecide_ConfirmedBranchTextIsIdle(t *testing.T) {
+	t.Parallel()
 	assert.Equal(t, verdictIdle, decide(db.AutomationPush{}, versions("v1", "v2", "v1"), "v2", false))
 	pushed := db.AutomationPush{PushedBlob: "v1", PushedCommit: "c"}
 	assert.Equal(t, verdictIdle, decide(pushed, versions("v1", "v2", "v1"), "v2", true), "also when the app has pushed it")
@@ -71,10 +77,12 @@ func TestDecide_ConfirmedBranchTextIsIdle(t *testing.T) {
 }
 
 func TestDecide_SavedBranchTextIsPushed(t *testing.T) {
+	t.Parallel()
 	assert.Equal(t, verdictPush, decide(savedRow("", ""), versions("v1", "v2", "v1"), "v2", false))
 }
 
 func TestDecide_AbsentEqualsEmptyBlobOnlyWithAPushedCommit(t *testing.T) {
+	t.Parallel()
 	gone := versions("", "v1", "v1")
 	assert.Equal(t, verdictPush, decide(savedRow("", "c"), gone, "v2", false), "the app deleted it on main itself")
 	assert.Equal(t, verdictConflict, decide(savedRow("", ""), gone, "v2", false), "somebody else did")

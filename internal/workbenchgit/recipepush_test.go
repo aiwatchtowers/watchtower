@@ -1499,3 +1499,79 @@ func TestFetchMain_LeavesTheOwnersMappingsAlone(t *testing.T) {
 	assert.Equal(t, theirs, f.fetch(t).Commit)
 	assert.Equal(t, old.Commit, gitIn(t, f.dir, "rev-parse", "refs/heads/mirror"), "mirror was moved")
 }
+
+// --- what makes every accepted push a fast-forward by one commit ---
+
+// The lease lets git push to anything; the parent makes it a fast-forward.
+func TestPush_RefusesACommitNotBuiltOnMainAlone(t *testing.T) {
+	f := newRecipeRepo(t)
+	c, main := f.build(t)
+	next := gitIn(t, f.dir, "commit-tree", c+"^{tree}", "-p", c, "-m", "two commits ahead")
+	merge := gitIn(t, f.dir, "commit-tree", c+"^{tree}", "-p", main.Commit, "-p", c, "-m", "a merge")
+	root := gitIn(t, f.dir, "commit-tree", c+"^{tree}", "-m", "no parent")
+	for name, commit := range map[string]string{"ahead": next, "merge": merge, "root": root, "main itself": main.Commit} {
+		t.Run(name, func(t *testing.T) {
+			rec := &recorder{}
+			_, err := PushRecipeCommit(context.Background(), f.options(rec), commit, main)
+			assert.ErrorContains(t, err, "is not one commit on top of")
+			assert.False(t, rec.ran("push"))
+			assert.Equal(t, main.Commit, f.originMain(t))
+		})
+	}
+}
+
+// Somebody took the newest commits off main, a leaked file for one.
+func TestPush_MainResetIsARace(t *testing.T) {
+	f := newRecipeRepo(t)
+	before := f.originMain(t)
+	f.colleaguePushes(t)
+	c, main := f.build(t)
+	require.NotEqual(t, before, main.Commit)
+	gitIn(t, f.origin, "update-ref", "refs/heads/main", before)
+	res, err := PushRecipeCommit(context.Background(), f.options(nil), c, main)
+	require.NoError(t, err)
+	assert.Equal(t, PushRaced, res.Verdict, res.Detail)
+	assert.Equal(t, before, f.originMain(t))
+}
+
+func TestPush_AsksBeforeGitPushStarts(t *testing.T) {
+	for _, needsCheckout := range []bool{true, false} {
+		t.Run(fmt.Sprintf("needs checkout %v", needsCheckout), func(t *testing.T) {
+			f := newRecipeRepo(t)
+			if needsCheckout {
+				f.hookOnlyOnMain(t, "scripts/hooks", 0)
+			}
+			id, main := f.build(t)
+			rec := &recorder{}
+			o := f.options(rec)
+			refused := errors.New("not in git any more")
+			asked := 0
+			o.BeforePush = func(context.Context) error {
+				asked++
+				_, err := os.Stat(recipeScratch(f.scratch, "recipe-main", filepath.Join(f.dir, ".git")))
+				assert.Equal(t, needsCheckout, err == nil, "after the checkout")
+				return refused
+			}
+			_, err := PushRecipeCommit(context.Background(), o, id, main)
+			require.ErrorIs(t, err, refused)
+			assert.Equal(t, 1, asked)
+			for _, argv := range rec.argv() {
+				assert.NotContains(t, argv, "push")
+			}
+			assert.Equal(t, main.Commit, f.originMain(t))
+			f.assertScratchEmpty(t)
+		})
+	}
+}
+
+func TestRefusedPush_Unreachable(t *testing.T) {
+	for stderr, want := range map[string]PushVerdict{
+		"fatal: unable to access 'https://example.com/acme.git/': Could not resolve host: example.com":                                       PushUnreachable,
+		"ssh: connect to host example.com port 22: Connection refused\nfatal: Could not read from remote repository.":                        PushUnreachable,
+		"remote: mirror: connection refused\nfatal: unable to access 'https://example.com/acme.git/': The requested URL returned error: 403": PushFailed,
+		"fatal: Authentication failed for 'https://example.com/acme.git/'":                                                                   PushFailed,
+	} {
+		err := &runError{args: []string{"push"}, err: errors.New("exit status 128"), stderr: stderr}
+		assert.Equal(t, want, refusedPush("", 128, err, "abc:refs/heads/main").Verdict, stderr)
+	}
+}

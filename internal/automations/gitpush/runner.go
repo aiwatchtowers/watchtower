@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"watchtower/internal/automations"
@@ -166,29 +167,39 @@ func (s *session) handle(ctx context.Context, p db.AutomationPush) error {
 	if stepOnly {
 		return s.resumeStep(ctx, p)
 	}
-	rc, reason, err := s.locate(ctx, p)
-	if err != nil {
-		return s.failed(ctx, p, err)
-	}
-	if reason != "" {
-		return s.setAside(p, reason)
-	}
-	if p.Op == db.PushOpDelete {
-		present, err := filePresent(p.Path)
-		if err != nil {
-			return s.failed(ctx, p, err)
-		}
-		if present {
-			return s.awaitRemoval(p)
-		}
-	}
 	for range maxRaces {
+		rc, ready, err := s.ready(ctx, p)
+		if err != nil || !ready {
+			return err
+		}
 		raced, err := s.send(ctx, p, rc)
 		if !raced || err != nil {
 			return err
 		}
 	}
 	return s.fail(p, failMoment, "Somebody else keeps pushing to main at the same time.")
+}
+
+// ready checks that p may be sent from its folder now (spec §1). When it may
+// not, the row holds the reason already.
+func (s *session) ready(ctx context.Context, p db.AutomationPush) (rc recipe, ok bool, err error) {
+	rc, reason, err := s.locate(ctx, p)
+	if err != nil {
+		return rc, false, s.failed(ctx, p, err)
+	}
+	if reason != "" {
+		return rc, false, s.setAside(p, reason)
+	}
+	if p.Op == db.PushOpDelete {
+		present, err := filePresent(p.Path)
+		if err != nil {
+			return rc, false, s.failed(ctx, p, err)
+		}
+		if present {
+			return rc, false, s.awaitRemoval(p)
+		}
+	}
+	return rc, true, nil
 }
 
 // recipe is where a row's recipe lives.
@@ -219,6 +230,13 @@ func (s *session) locate(ctx context.Context, p db.AutomationPush) (rc recipe, r
 	if err != nil {
 		return rc, "", err
 	}
+	moved, err := folderMoved(folder.FolderPath)
+	if err != nil {
+		return rc, "", err
+	}
+	if moved {
+		return rc, "The folder is no longer at its path.", nil
+	}
 	rc = recipe{folder: *folder, o: s.options(folder.FolderPath), slug: slug}
 	fa, err := workbenchgit.ReadFolderAutomations(ctx, rc.o)
 	if err != nil {
@@ -232,6 +250,20 @@ func (s *session) locate(ctx context.Context, p db.AutomationPush) (rc recipe, r
 	}
 	rc.key, err = repositoryKey(folder.FolderPath)
 	return rc, "", err
+}
+
+// folderMoved: stored paths are resolved when a folder is added, so a link at
+// dir or above it leads to another place.
+func folderMoved(dir string) (bool, error) {
+	info, err := os.Lstat(dir)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || err == nil && !info.IsDir() {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	resolved, err := filepath.EvalSymlinks(dir)
+	return resolved != dir, err
 }
 
 func filePresent(path string) (bool, error) {
@@ -255,6 +287,7 @@ func (s *session) awaitRemoval(p db.AutomationPush) error {
 // send compares the row's text with a fresh main and pushes it when it has
 // to. raced: main moved meanwhile, and nothing was written.
 func (s *session) send(ctx context.Context, p db.AutomationPush, rc recipe) (raced bool, err error) {
+	reused := s.mains.has(rc.key)
 	main, err := s.mains.fetch(ctx, rc.key, rc.o)
 	if noOrigin(err) {
 		return false, s.setAside(p, "The repository has no origin.")
@@ -272,6 +305,10 @@ func (s *session) send(ctx context.Context, p db.AutomationPush, rc recipe) (rac
 	case verdictIdle:
 		return false, s.setAside(p, "The text is committed on the folder's branch.")
 	case verdictConflict:
+		if reused { // main may have moved since; nothing tries a conflict again
+			s.mains.moved(rc.key)
+			return s.send(ctx, p, rc)
+		}
 		return false, s.settle(p, db.PushConflict, "")
 	case verdictPush:
 	}
@@ -296,7 +333,8 @@ func compare(ctx context.Context, rc recipe, p db.AutomationPush, main workbench
 	return approved, decide(p, versions, approved, behind), nil
 }
 
-// push makes the commit and pushes it, unless the row changed meanwhile.
+// push makes the commit and pushes it, unless the row or its folder changed
+// meanwhile.
 func (s *session) push(ctx context.Context, p db.AutomationPush, rc recipe, main workbenchgit.MainRef) (raced bool, err error) {
 	commit, blob, err := workbenchgit.BuildRecipeCommit(ctx, rc.o, workbenchgit.RecipeCommit{
 		Rel: rc.rel, Slug: rc.slug, Delete: p.Op == db.PushOpDelete, Text: []byte(p.RecipeText), Main: main,
@@ -307,13 +345,19 @@ func (s *session) push(ctx context.Context, p db.AutomationPush, rc recipe, main
 	if err := s.reached("built"); err != nil {
 		return false, err
 	}
-	// The owner's choices and saves do not take the lock: the row may ask for
-	// something else by now.
-	now, err := s.current(p.Path)
-	if err != nil || now == nil || now.Generation != p.Generation || now.WorkbenchID != p.WorkbenchID {
-		return false, err
+	stopped, stopErr := false, error(nil)
+	rc.o.BeforePush = func(ctx context.Context) error {
+		ok, err := s.stillWanted(ctx, p)
+		if ok && err == nil {
+			return nil
+		}
+		stopped, stopErr = true, err
+		return errStopped
 	}
 	outcome, err := workbenchgit.PushRecipeCommit(ctx, rc.o, commit, main)
+	if stopped {
+		return false, stopErr
+	}
 	if err != nil {
 		return false, s.failed(ctx, p, err)
 	}
@@ -333,9 +377,30 @@ func (s *session) push(ctx context.Context, p db.AutomationPush, rc recipe, main
 		return false, s.settle(p, db.PushRefusedHook, outcome.Detail)
 	case workbenchgit.PushTimedOut:
 		return false, s.fail(p, failPushTime, "The repository's pre-push hook did not finish in 5 minutes.")
+	case workbenchgit.PushUnreachable:
+		return false, s.fail(p, failNetwork, outcome.Detail)
 	default:
-		return false, s.fail(p, failureOf(errors.New(outcome.Detail)), outcome.Detail)
+		// The words are the server's or the hook's: they say nothing about
+		// this Mac (isLocalTrouble).
+		return false, s.fail(p, failSetup, outcome.Detail)
 	}
+}
+
+var errStopped = errors.New("the recipe is not to be pushed any more")
+
+// stillWanted is asked directly before git push: the folder may be local or
+// off the bench by now, and saves and the owner's choices do not take the
+// lock. A change made while git push itself runs, its pre-push hook included,
+// is not seen: nothing can be asked between the hook and the sending.
+func (s *session) stillWanted(ctx context.Context, p db.AutomationPush) (bool, error) {
+	if _, ok, err := s.ready(ctx, p); !ok || err != nil {
+		return false, err
+	}
+	now, err := s.current(p.Path)
+	if err != nil || now == nil {
+		return false, err
+	}
+	return now.Generation == p.Generation && now.WorkbenchID == p.WorkbenchID, nil
 }
 
 // onMain records that main holds the row's text as blob, seen in main.Commit,
@@ -371,10 +436,11 @@ func (s *session) recordPushed(p db.AutomationPush, blob, commit string) error {
 	return s.DB.RecordPushedBlob(*now, blob, commit)
 }
 
-// resumeStep tries the folder step of a row again. A row set aside, or in a
-// folder that is no longer pushed from, has nothing to bring into step.
+// resumeStep tries the folder step of a row again: one that was pushed, or
+// one Restore left idle with its file still to be put in step. A folder that
+// is no longer pushed from has nothing to bring into step.
 func (s *session) resumeStep(ctx context.Context, p db.AutomationPush) error {
-	if p.State == db.PushIdle || s.Step == nil {
+	if s.Step == nil {
 		return s.stepDone(p)
 	}
 	rc, reason, err := s.locate(ctx, p)
