@@ -138,6 +138,27 @@ final class AutomationPushNotifierTests: XCTestCase {
         XCTAssertEqual(marked, ["b.md@1"])
     }
 
+    /// One of the folder's marks failed and the row that named its notice is
+    /// gone since: the owner knows about the other one, which is only marked.
+    func testAMarkThatFailedForOneOfAFolderIsNoSecondNotice() async throws {
+        for state in ["refused_remote", "refused_setup"] {
+            (notices, marked) = ([], [])
+            let notifier = makeNotifier()
+            let first = PushStatusFixture.refused("\(folder)/a.md", state), other = PushStatusFixture.refused("\(folder)/b.md", state)
+            markFails = true
+            try await notify(notifier, [first, other])
+            XCTAssertEqual(notices.count, 1)
+            markFails = false
+            try await notify(notifier, [PushStatusFixture(path: first.path, state: "pushed"), other])
+            XCTAssertEqual(notices.count, 1, state)
+            XCTAssertEqual(marked, ["b.md@1"])
+
+            // Saved again and refused again: that is news.
+            try await notify(notifier, [.refused(other.path, state, generation: 2)])
+            XCTAssertEqual(notices.count, 2, state)
+        }
+    }
+
     /// The app dies between the notice and the mark: the next launch's notice
     /// has the same key, so it takes the first one's place.
     func testMarksAfterTheNoticeIsEmitted() async throws {

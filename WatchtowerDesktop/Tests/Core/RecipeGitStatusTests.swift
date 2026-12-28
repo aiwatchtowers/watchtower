@@ -130,4 +130,19 @@ final class RecipeGitStatusTests: XCTestCase {
         XCTAssertEqual(got.rows.first?.generation, 3)
         XCTAssertEqual(got.contentHashes, [recipe: "c1"], "personal and removed recipes are not in a repository")
     }
+
+    /// A database Go has not brought up to date yet has nothing queued: the
+    /// poll must not show that as an error every 3 s.
+    func testNoQueueTableIsAnEmptyQueue() async throws {
+        let (pool, path) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: path) }
+        let got = try await pool.write { db in
+            let workbench = try TestDatabase.insertWorkbench(db)
+            try TestDatabase.insertAutomation(db, workbenchID: workbench)
+            try db.execute(sql: "DROP TABLE automation_pushes")
+            return try AutomationPushQueries.fetchSnapshot(db)
+        }
+        XCTAssertEqual(got.rows, [])
+        XCTAssertEqual(got.contentHashes.count, 1)
+    }
 }

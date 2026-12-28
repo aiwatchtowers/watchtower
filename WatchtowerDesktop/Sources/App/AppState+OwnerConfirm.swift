@@ -24,6 +24,7 @@ extension AppState {
     /// all before the workbenches: their reattach waits for the session host.
     func startHostServices(dbPool: DatabasePool) {
         startOwnerConfirm(databasePath: dbPool.path)
+        ownerConfirmIsUp()
         startAgentBrowser(dbPool: dbPool)
         startSessionHost()
     }

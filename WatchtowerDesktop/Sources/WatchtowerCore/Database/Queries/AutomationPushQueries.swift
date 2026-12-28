@@ -56,8 +56,9 @@ package enum AutomationPushQueries {
         }
     }
 
+    /// A database the installed Go has not migrated yet has no queue: empty.
     package static func fetchSnapshot(_ db: Database) throws -> Snapshot {
-        let rows = try AutomationPushRow.fetchAll(db, sql: """
+        let rows = try !db.tableExists("automation_pushes") ? [] : AutomationPushRow.fetchAll(db, sql: """
             SELECT path, op, state, generation, synced, detail, next_attempt_at, queued_at
             FROM automation_pushes ORDER BY queued_at, path
             """)

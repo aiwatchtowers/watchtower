@@ -16,9 +16,9 @@ private let log = Logger(subsystem: Constants.bundleID, category: "automation-pu
 /// launch works from the rows alone: its first run retries everything that
 /// can be retried.
 ///
-/// One lane: a run and an owner's press never go at the same time, nor do two
-/// status reads. Another process (a terminal) may hold the queue all the
-/// same; Go then answers `busy`, which is no error.
+/// One lane: no two pushes go at the same time, nor do two status reads. Only
+/// a choice is recorded beside a push. Another process (a terminal) may hold
+/// the queue all the same; Go then answers `busy`, which is no error.
 @MainActor
 @Observable
 final class AutomationPushCenter {
@@ -29,6 +29,8 @@ final class AutomationPushCenter {
     /// What the next automatic run waits after one that failed, found the
     /// queue busy, or left a due row due; the last step repeats.
     static let brakeSteps: [TimeInterval] = [30, 120, 600, 1800]
+    static let choiceNotSaved = "Watchtower is stopping or starting, so your choice may not be saved. Check the recipe, then try again."
+    static let stillAtWork = "Watchtower is still working on this recipe. Try again when it is done."
 
     /// The last statuses read, by recipe path.
     private(set) var statuses: [String: RecipeGitStatus] = [:]
@@ -42,12 +44,15 @@ final class AutomationPushCenter {
     private var runError: String?
     private var queueError: String?
     private var readError: String?
-    /// The lane: an automatic run or a press.
+    /// The lane: an automatic run or a press's push.
     private var lane: Task<Void, Never>?
     private var reading: Task<Void, Never>?
 
     var isPushing: Bool { lane != nil }
     var isReading: Bool { reading != nil }
+    var isStarted: Bool { active }
+    /// The visible page's own reads are on.
+    var readsForThePage: Bool { pageVisible && onScreen }
 
     private enum Run: Equatable {
         case due, retryNow
@@ -77,6 +82,8 @@ final class AutomationPushCenter {
 
     @ObservationIgnored private var queue: AutomationPushQueries.Snapshot?
     @ObservationIgnored private var wantsRetryNow = false
+    /// Choices being recorded, by path; outside the lane.
+    @ObservationIgnored private var choices: [String: Task<String?, Never>] = [:]
     @ObservationIgnored private var postponed: [String] = []
     @ObservationIgnored private var skipsBrake = false
     @ObservationIgnored private var brakeUntil: Date?
@@ -86,6 +93,9 @@ final class AutomationPushCenter {
     @ObservationIgnored private var launchRunEnded = false
     @ObservationIgnored private var wasOffline = false
     @ObservationIgnored private var pageVisible = false
+    /// A window of the app is on screen: a page behind a hidden or minimised
+    /// one stays mounted.
+    @ObservationIgnored private var onScreen = true
     @ObservationIgnored private var readAgain = false
 
     init(
@@ -136,8 +146,10 @@ final class AutomationPushCenter {
         active = false
         ready = false
         epoch += 1
-        let left = [lane, reading].compactMap { $0 }
+        let left = [lane, reading].compactMap { $0 }, choosing = Array(choices.values)
         ([loop, networkWatch, pageLoop].compactMap { $0 } + left).forEach { $0.cancel() }
+        choosing.forEach { $0.cancel() }
+        choices = [:]
         (loop, networkWatch, pageLoop, lane, reading) = (nil, nil, nil, nil, nil)
         readAgain = false
         acting = []
@@ -146,6 +158,7 @@ final class AutomationPushCenter {
         ending = Task {
             await earlier?.value
             for task in left { await task.value }
+            for task in choosing { _ = await task.value }
         }
     }
 
@@ -309,15 +322,22 @@ final class AutomationPushCenter {
 
     // MARK: - Statuses
 
-    /// The Automations page is on screen: its statuses are read now and every
-    /// 15 seconds. A hidden page reads nothing of its own.
+    /// The Automations page is up: while its window is on screen too, its
+    /// statuses are read now and every 15 seconds. Otherwise nothing is read
+    /// for it.
     func setPageVisible(_ visible: Bool) {
         pageVisible = visible
         syncPageLoop()
     }
 
+    /// Told by `applyUIVisibility`.
+    func setOnScreen(_ onScreen: Bool) {
+        self.onScreen = onScreen
+        syncPageLoop()
+    }
+
     private func syncPageLoop() {
-        guard pageVisible, ready else {
+        guard readsForThePage, ready else {
             pageLoop?.cancel()
             pageLoop = nil
             return
@@ -388,21 +408,23 @@ final class AutomationPushCenter {
     // MARK: - Notices
 
     /// Tells the owner about what only he can settle. A row saved again since
-    /// the read is read once more; one that still moves waits for the next read.
+    /// the read is read once more; one that still moves waits for the next
+    /// read. That goes for a row he was told about as well: it would keep its
+    /// folder quiet for a refusal that is over.
     private func announce(_ read: [RecipeGitStatus], _ epoch: Int) async throws {
         var all = read
         guard all.contains(where: \.needsNotice) else { return }
         var rows = try await queueRows()
         guard epoch == self.epoch else { return }
         let isCurrent = { (status: RecipeGitStatus) in rows[status.path]?.generation == status.generation }
-        if !all.filter(\.needsNotice).allSatisfy(isCurrent) {
+        if !all.filter(AutomationPushNotifier.concerns).allSatisfy(isCurrent) {
             all = try await cli.gitStatus()
             guard epoch == self.epoch else { return }
             show(all)
             rows = try await queueRows()
             guard epoch == self.epoch else { return }
         }
-        await notifier.notify(all.filter { !$0.needsNotice || isCurrent($0) }, queuedAt: rows.mapValues(\.queuedAt)) {
+        await notifier.notify(all.filter(isCurrent), queuedAt: rows.mapValues(\.queuedAt)) {
             try await self.cli.markNotified(path: $0, generation: $1)
         }
     }
@@ -416,28 +438,51 @@ final class AutomationPushCenter {
 
     /// **Try Again**: sends this recipe now, whatever the brake says.
     func tryAgain(_ path: String) async {
-        await press(path) { epoch in await self.pushPressed(path, epoch) }
+        guard ready, !acting.contains(path) else { return }
+        let epoch = epoch
+        beginPress(path)
+        await pushInLane(path, epoch)
+        await endPress(path, epoch)
     }
 
-    /// Records the owner's choice; true when Go took it. After **Keep Mine**
-    /// the recipe is sent at once; a push that fails leaves it queued, and the
-    /// choice stays made. A refusal's sentence is in `lastError`.
+    /// Records the owner's choice; true when Go took it. It never waits for a
+    /// run: Go records it beside one, and the row's new generation ends a push
+    /// of the old one. After **Keep Mine** the recipe is sent as soon as the
+    /// lane is free; a push that fails leaves it queued, and the choice stays
+    /// made. false: `lastError` says why.
     @discardableResult
     func resolve(_ path: String, _ choice: PushChoice) async -> Bool {
-        var settled = false
-        await press(path) { epoch in
-            do {
-                try await self.cli.resolve(path: path, choice)
-                settled = true
-            } catch {
-                guard epoch == self.epoch else { return }
-                self.pressError = Self.message(error)
-                return
-            }
-            guard epoch == self.epoch, case .keepMine = choice else { return }
-            await self.pushPressed(path, epoch)
+        guard ready else {
+            pressError = Self.choiceNotSaved
+            return false
         }
-        return settled
+        guard !acting.contains(path) else {
+            pressError = Self.stillAtWork
+            return false
+        }
+        let epoch = epoch, cli = cli
+        beginPress(path)
+        let recording = Task { () -> String? in
+            do {
+                try await cli.resolve(path: path, choice)
+                return nil
+            } catch {
+                return Task.isCancelled ? Self.choiceNotSaved : Self.message(error)
+            }
+        }
+        choices[path] = recording
+        let failure = await recording.value
+        // Said also after a stop: the choice must not look accepted.
+        if let failure { pressError = failure }
+        guard epoch == self.epoch else { return failure == nil }
+        choices[path] = nil
+        if failure == nil, case .keepMine = choice {
+            await pushInLane(path, epoch)
+        } else {
+            _ = await readQueue(epoch)
+        }
+        await endPress(path, epoch)
+        return failure == nil
     }
 
     private func pushPressed(_ path: String, _ epoch: Int) async {
@@ -445,6 +490,8 @@ final class AutomationPushCenter {
             let report = try await cli.push(path: path)
             guard epoch == self.epoch, report.busy else { return }
             postponed.append(path)
+            // The owner waits: the automatic runs' steps are not his.
+            brakeLevel = 0
             brake()
         } catch {
             guard epoch == self.epoch else { return }
@@ -452,25 +499,29 @@ final class AutomationPushCenter {
         }
     }
 
-    /// Takes the lane after the run under way, and reads the statuses again
-    /// afterwards, whatever came of it.
-    private func press(_ path: String, _ body: @escaping @MainActor (Int) async -> Void) async {
-        guard ready, !acting.contains(path) else { return }
-        let epoch = epoch
-        acting.insert(path)
-        pressError = nil
-        postponed.removeAll { $0 == path }
+    /// Sends one recipe after the run under way.
+    private func pushInLane(_ path: String, _ epoch: Int) async {
         while let lane {
             await lane.value
             guard epoch == self.epoch else { return }
         }
         let mine = Task {
-            await body(epoch)
+            await pushPressed(path, epoch)
             _ = await readQueue(epoch)
             if epoch == self.epoch { lane = nil }
         }
         lane = mine
         await mine.value
+    }
+
+    private func beginPress(_ path: String) {
+        acting.insert(path)
+        pressError = nil
+        postponed.removeAll { $0 == path }
+    }
+
+    /// The statuses are read again, whatever came of the press.
+    private func endPress(_ path: String, _ epoch: Int) async {
         guard epoch == self.epoch else { return }
         await refresh()
         guard epoch == self.epoch else { return }

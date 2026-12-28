@@ -315,6 +315,24 @@ final class AutomationProposalDraftTests: XCTestCase {
                          "--json"]])
     }
 
+    /// The file and the draft moved on to one other text during the press's
+    /// flush: the approval on screen is not of it.
+    func testConfirmOfAProposalReloadedDuringTheFlushIsCheckedAgain() async throws {
+        let editor = makeEditor()
+        let plan = try await openEdit(editor, link: sameTextLink, startText: AutomationEditFixtures.recipe)
+        let form = try XCTUnwrap(editor.drafts[7])
+        form.buffer.flushPending = {
+            form.buffer.flushPending = nil
+            form.buffer.reset(text: AutomationEditFixtures.recipe + "Pulled.\n", contentHash: "c-proposed")
+        }
+
+        await editor.confirmShown(7, plan: plan, switching: .enable)
+
+        XCTAssertEqual(runner.calls("confirm"), [])
+        XCTAssertEqual(runner.calls("settle-draft"), [])
+        XCTAssertNil(editor.confirmations[7])
+    }
+
     /// The same confirm over a file changed since the proposal: refused, no
     /// confirm, nothing settled.
     func testConfirmOfAStaleProposalIsRefused() async throws {

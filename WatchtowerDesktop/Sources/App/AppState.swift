@@ -380,6 +380,9 @@ final class AppState {
     private(set) var automationSessionCenter: AutomationSessionCenter?
     /// Sends approved recipes to main and reads each one's git status.
     private(set) var automationPushCenter: AutomationPushCenter?
+    @ObservationIgnored var ownerConfirmServed = false
+    /// A "not pushed" click waiting for the model it opens.
+    var pendingAutomationPush: AutomationPushTarget?
     /// The "Run Automation…" palette (⌃⌘R) is up.
     var isRunAutomationPaletteShown = false
     private(set) var automationKeys: LeaderHotKeyController? // the leader + key sequences (spec §3.2); nil without hotkeys
@@ -1399,7 +1402,10 @@ final class AppState {
         wireInboxRoute(vm)
         automationEditorCenter = editorCenter
         automationTemplatePanels = makeTemplatePanels(vm: vm, cli: cli)
-        automationPushCenter = makeAutomationPushCenter(dbPool: dbPool); syncAutomationPushCenter()
+        automationPushCenter = makeAutomationPushCenter(dbPool: dbPool)
+        automationPushCenter?.setOnScreen(uiVisibility.isOnScreen)
+        syncAutomationPushCenter()
+        deliverAutomationPush()
     }
 
     /// The onboarding on screen was started from Settings: it can be
@@ -1905,6 +1911,7 @@ final class AppState {
             automationSessionCenter = makeAutomationSessionCenter(dbPool: dbPool, cliRunner: cliRunner)
         }
         syncAutomationSessionCenter()
+        deliverAutomationPush()
     }
 
     /// The spec review author loop and Discuss threads (#1121, #1036): the

@@ -174,21 +174,44 @@ extension AppState {
         return AutomationPushCenter(dbPool: dbPool, cli: cli, notifier: AutomationPushNotifier())
     }
 
-    /// Runs while the Automations feature is on, as the session center does.
-    func syncAutomationPushCenter() {
-        if automationsReady { automationPushCenter?.start() } else { automationPushCenter?.stop() }
+    /// The owner-confirm socket is served from here on: without it Go refuses
+    /// a push as nobody's, so the center starts no earlier.
+    func ownerConfirmIsUp() {
+        ownerConfirmServed = true
+        syncAutomationPushCenter()
     }
 
-    /// A click on an "Automation not pushed" notice.
+    /// Runs while the Automations feature is on, as the session center does.
+    /// Not once the app stops for good: a launch that goes on during a quit
+    /// would start a child that nobody waits for.
+    func syncAutomationPushCenter() {
+        if automationsReady, ownerConfirmServed, !stoppingForGood { automationPushCenter?.start() } else { automationPushCenter?.stop() }
+    }
+
+    /// A click on an "Automation not pushed" notice. One that comes while the
+    /// app still launches waits for the model it needs; the newest wins.
     func openAutomationPush(_ target: AutomationPushTarget) {
         switch target.place {
+        case .card, .compare: navigateToAutomations()
+        case .projectSetup: selectedDestination = .workbench
+        }
+        pendingAutomationPush = target
+        deliverAutomationPush()
+    }
+
+    /// Hands a click over once, when its model is there.
+    func deliverAutomationPush() {
+        guard let target = pendingAutomationPush else { return }
+        switch target.place {
         case .card, .compare:
-            automationsViewModel?.pendingPushRequest = AutomationPushRequest(
+            guard let vm = automationsViewModel else { return }
+            pendingAutomationPush = nil
+            vm.pendingPushRequest = AutomationPushRequest(
                 path: target.path, automationID: target.automationID, place: target.place == .compare ? .compare : .card)
-            navigateToAutomations()
         case .projectSetup:
-            selectedDestination = .workbench
-            guard let vm = workbenchesViewModel, target.workbenchID > 0 else { return }
+            guard let vm = workbenchesViewModel else { return }
+            pendingAutomationPush = nil
+            guard target.workbenchID > 0 else { return }
             vm.selectedWorkbenchID = target.workbenchID
             vm.beginSwitch(projectID: target.workbenchID)
             vm.openProjectSetup(projectID: target.workbenchID)

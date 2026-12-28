@@ -20,6 +20,7 @@ private final class PushGo: CLIRunnerProtocol, @unchecked Sendable {
     private var push: Push = { _ in PushGo.done }
     private var statusHook: @Sendable () async throws -> Void = {}
     private var resolveError: Error?
+    private var resolveHook: @Sendable () async throws -> Void = {}
     private var markError: Error?
     private var running = ["push": 0, "git-status": 0]
     private var most = ["push": 0, "git-status": 0]
@@ -41,6 +42,7 @@ private final class PushGo: CLIRunnerProtocol, @unchecked Sendable {
     func onStatus(_ hook: @escaping @Sendable () async throws -> Void) { lock.withLock { statusHook = hook } }
     func setRecipes(_ all: [PushStatusFixture]) { lock.withLock { recipes = all } }
     func failResolve(_ error: Error?) { lock.withLock { resolveError = error } }
+    func onResolve(_ hook: @escaping @Sendable () async throws -> Void) { lock.withLock { resolveHook = hook } }
     func failMarks(_ error: Error?) { lock.withLock { markError = error } }
 
     func run(args: [String]) async throws -> Data {
@@ -59,6 +61,7 @@ private final class PushGo: CLIRunnerProtocol, @unchecked Sendable {
             }
         case "push-resolve":
             if let error = lock.withLock({ resolveError }) { throw error }
+            try await lock.withLock { resolveHook }()
             return Data()
         default:
             return Data("{}".utf8)
@@ -398,9 +401,11 @@ final class AutomationPushCenterTests: XCTestCase {
         }
         let center = makeCenter()
         center.start()
-        await ended.untilCalled(1)
+        let runs = await metWithinTurns { ended.callCount == 1 }
+        XCTAssertTrue(runs, "the launch run started")
         center.stop()
-        await ended.untilCancelled()
+        XCTAssertEqual(ended.cancelCount, 1, "the child was asked to stop")
+        ended.open() // a lost cancel ends the child all the same
         await center.stopForQuit()
         XCTAssertFalse(center.isPushing)
         XCTAssertNil(center.lastError, "the owner's own quit is no failure")
@@ -428,6 +433,7 @@ final class AutomationPushCenterTests: XCTestCase {
         await center.tryAgain(recipe)
         let settledChoice = await center.resolve(recipe, .restore)
         XCTAssertFalse(settledChoice)
+        XCTAssertEqual(center.lastError, AutomationPushCenter.choiceNotSaved)
         center.start()
         XCTAssertFalse(quit, "the child still works")
         XCTAssertEqual(go.pushes.count, 1)
@@ -503,21 +509,32 @@ final class AutomationPushCenterTests: XCTestCase {
     func testALaunchAfterADeathBetweenTheChoiceAndItsPushSends() async throws {
         try await put(PushRowFixture(path: recipe, state: "conflict"))
         go.setRecipes([.refused(recipe, "conflict")])
-        go.onPush { args in
-            if args.contains("--path") { throw CancellationError() }
-            return PushGo.done
+        let pool: DatabasePool = pool, recipe = recipe, recorded = HandOpenedSleeps()
+        go.onResolve { // what push-resolve leaves
+            try await pool.write { try PushRowFixture(path: recipe, generation: 2).write($0) }
+            recorded.open()
         }
+        go.onPush { _ in await parkUntilCancelled(); throw CancellationError() }
         let died = makeCenter()
-        await started(died)
-        try await put(PushRowFixture(path: recipe, generation: 2)) // what push-resolve leaves
+        died.start()
+        await untilObserved { died.isPushing }
+        let press = Task { await died.resolve(recipe, .keepMine(mainBlob: "b1", generation: 1)) }
+        let begun = await metWithinTurns { self.go.resolves.count == 1 }
+        XCTAssertTrue(begun)
+        guard begun else { return await died.stopForQuit() }
+        await recorded.sleep() // the row is written: Go took the choice
+        // The run under way still has the lane: the choice's push has not started.
         await died.stopForQuit()
+        let accepted = await press.value
+        XCTAssertTrue(accepted, "Go took the choice")
+        XCTAssertEqual(go.pushes, [["--retry-now"]])
 
         go.onPush(setState(recipe, "pushed", synced: true))
         let next = makeCenter()
         await started(next)
         let left = try await pool.read { db in try AutomationPushQueries.fetchSnapshot(db).rows.map(\.state) }
         XCTAssertEqual(left, [.pushed])
-        XCTAssertEqual(go.pushes.last, ["--retry-now"])
+        XCTAssertEqual(go.pushes, [["--retry-now"], ["--retry-now"]])
     }
 
     // MARK: - Statuses
@@ -589,6 +606,32 @@ final class AutomationPushCenterTests: XCTestCase {
         await pages.untilCancelled()
         await pollAndSettle(center)
         XCTAssertEqual(go.reads, shown, "a hidden page reads nothing")
+    }
+
+    /// A window hidden or minimised keeps its page mounted: nothing is read
+    /// for it, and once on the way back.
+    func testAPageInAHiddenWindowReadsNothing() async throws {
+        let center = makeCenter()
+        await started(center)
+        center.setPageVisible(true)
+        await pages.untilCalled(1)
+        let shown = go.reads
+        center.setOnScreen(false)
+        XCTAssertEqual(pages.cancelCount, 1)
+        await pollAndSettle(center)
+        XCTAssertEqual(go.reads, shown)
+
+        center.setOnScreen(true)
+        let resumed = await metWithinTurns { self.pages.callCount == 2 }
+        XCTAssertTrue(resumed)
+        XCTAssertEqual(go.reads, shown + 1)
+
+        // Left while hidden: the window's return reads nothing for it.
+        center.setOnScreen(false)
+        center.setPageVisible(false)
+        center.setOnScreen(true)
+        await pollAndSettle(center)
+        XCTAssertEqual(go.reads, shown + 1)
     }
 
     /// The page was up before the features loaded: it reads once running.
@@ -672,7 +715,29 @@ final class AutomationPushCenterTests: XCTestCase {
         XCTAssertEqual(go.pushes.count, 3)
     }
 
-    /// A press waits for the run under way and then goes first.
+    /// The steps of the automatic runs are not the press's: its first repeat
+    /// comes after 30 s, however long they already wait.
+    func testABusyPressStartsTheBackOffAtItsFirstStep() async throws {
+        try await put(PushRowFixture(path: recipe))
+        go.onPush { _ in throw PushGo.failure }
+        let center = makeCenter()
+        await started(center)
+        for step in [30, 120] as [TimeInterval] {
+            clock += step
+            await pollAndSettle(center)
+        }
+        XCTAssertEqual(go.pushes.count, 3, "the next automatic run waits ten minutes")
+
+        go.onPush { _ in PushGo.busy }
+        await center.tryAgain(recipe)
+        XCTAssertEqual(go.pushes.count, 4)
+        clock += 30
+        await pollAndSettle(center)
+        XCTAssertEqual(go.pushes.count, 5)
+        XCTAssertEqual(go.pushes.last, ["--path", recipe])
+    }
+
+    /// Try Again waits for the run under way and then goes first.
     func testAPressWaitsForTheRun() async throws {
         let gate = AsyncGate()
         go.onPush { _ in
@@ -682,14 +747,91 @@ final class AutomationPushCenterTests: XCTestCase {
         let center = makeCenter()
         center.start()
         await untilObserved { center.isPushing }
-        let press = Task { await center.resolve(recipe, .keepMine(mainBlob: "b1", generation: 3)) }
+        let press = Task { await center.tryAgain(recipe) }
         await untilObserved { center.acting == [self.recipe] }
-        XCTAssertEqual(go.resolves, [])
+        gate.release()
+        await press.value
+        XCTAssertEqual(go.pushes, [["--retry-now"], ["--path", recipe]])
+        XCTAssertEqual(go.most("push"), 1)
+    }
+
+    /// Recorded while the run is still under way: the new generation is what
+    /// stops a push of the old one. Only Keep Mine's own push waits.
+    func testAChoiceIsRecordedDuringARunAndItsPushWaits() async throws {
+        let gate = AsyncGate()
+        go.onPush { _ in
+            await gate.wait()
+            return PushGo.done
+        }
+        let center = makeCenter()
+        center.start()
+        await untilObserved { center.isPushing }
+        let press = Task { await center.resolve(recipe, .keepMine(mainBlob: "b1", generation: 3)) }
+        let recorded = await metWithinTurns { self.go.resolves.count == 1 }
+        XCTAssertTrue(recorded, "the choice does not wait for the run")
+        XCTAssertEqual(go.pushes, [["--retry-now"]])
+        XCTAssertEqual(center.acting, [recipe], "its push is still owed")
         gate.release()
         let done = await press.value
         XCTAssertTrue(done)
         XCTAssertEqual(go.pushes, [["--retry-now"], ["--path", recipe]])
         XCTAssertEqual(go.most("push"), 1)
+        XCTAssertEqual(center.acting, [])
+    }
+
+    /// Restore has nothing to push, so nothing of it waits.
+    func testRestoreDuringARunOfAnotherRecipeEndsBeforeIt() async throws {
+        let gate = AsyncGate()
+        go.onPush { _ in
+            await gate.wait()
+            return PushGo.done
+        }
+        let center = makeCenter()
+        center.start()
+        await untilObserved { center.isPushing }
+        var restored = false
+        let press = Task { restored = await center.resolve(second, .restore) }
+        let ended = await metWithinTurns { restored && center.acting.isEmpty }
+        XCTAssertTrue(ended)
+        XCTAssertTrue(center.isPushing, "the run goes on")
+        XCTAssertEqual(go.resolves, [[second, "--restore"]])
+        gate.release()
+        await press.value
+        await settled(center)
+        XCTAssertEqual(go.pushes, [["--retry-now"]])
+    }
+
+    /// The quit asks a choice being recorded to stop and waits for it, as for
+    /// a push. Whether Go took it is not known then: never shown as accepted.
+    func testStopWaitsForAChoiceUnderWay() async throws {
+        let asked = HandOpenedSleeps(), gate = AsyncGate()
+        go.onResolve {
+            await asked.sleep()
+            await gate.wait()
+            try Task.checkCancellation()
+        }
+        let center = makeCenter()
+        await started(center)
+        let press = Task { await center.resolve(recipe, .keepMine(mainBlob: "b1", generation: 3)) }
+        let recording = await metWithinTurns { asked.callCount == 1 }
+        XCTAssertTrue(recording)
+        center.stop()
+        XCTAssertEqual(asked.cancelCount, 1, "asked to stop")
+        asked.open()
+        var quit = false
+        let stopping = Task {
+            await center.stopForQuit()
+            quit = true
+        }
+        for _ in 0..<1000 { await Task.yield() }
+        XCTAssertFalse(quit, "the child still works")
+        gate.release()
+        await stopping.value
+        let done = await press.value
+        XCTAssertFalse(done)
+        XCTAssertEqual(center.lastError, AutomationPushCenter.choiceNotSaved)
+        XCTAssertEqual(go.pushes, [["--retry-now"]])
+        XCTAssertEqual(center.acting, [])
     }
 
     func testKeepMineIsPushedAtOnce() async throws {
@@ -784,5 +926,29 @@ final class AutomationPushCenterTests: XCTestCase {
         XCTAssertEqual(go.reads, reads + 1)
         XCTAssertEqual(notices.count, 1)
         XCTAssertEqual(go.marks, ["\(recipe)@2"])
+    }
+
+    /// A recipe the owner was told about is saved again between the status
+    /// read and the queue read: it speaks for its folder no longer, so the
+    /// other one is announced, and its own next refusal is not.
+    func testAToldRecipeSavedAgainMeanwhileLeavesOneNotice() async throws {
+        var told = PushStatusFixture.refused(recipe, "refused_remote")
+        told.needsNotice = false
+        try await put(PushRowFixture(path: recipe, generation: 2),
+                      PushRowFixture(path: second, state: "refused_remote"))
+        go.onPush { _ in PushGo.done }
+        go.setRecipes([told, .refused(second, "refused_remote")])
+        let center = makeCenter()
+        await started(center)
+        XCTAssertEqual(notices.map(\.path), [second])
+        XCTAssertEqual(go.marks, ["\(second)@1"])
+
+        var announced = PushStatusFixture.refused(second, "refused_remote")
+        announced.needsNotice = false
+        go.setRecipes([.refused(recipe, "refused_remote", generation: 2), announced])
+        try await put(PushRowFixture(path: recipe, state: "refused_remote", generation: 2))
+        await center.refresh()
+        XCTAssertEqual(notices.count, 1, "one notice for the folder")
+        XCTAssertEqual(go.marks, ["\(second)@1", "\(recipe)@2"])
     }
 }

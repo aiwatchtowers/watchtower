@@ -684,7 +684,11 @@ package final class AutomationEditorCenter {
         let link = proposals[id]
         if let form = drafts[id] {
             await form.buffer.flush()
-            guard !form.buffer.isDirty else {
+            // Only the text the approval on screen is of: the draft may have
+            // taken in an edit, or another text of the file, while this waited.
+            guard !form.buffer.isDirty, case let .review(checked) = saving[id],
+                  checked.validated.approvalHash == plan.validated.approvalHash,
+                  validatedTexts[id] == form.renderedText() else {
                 await check(id)
                 return
             }

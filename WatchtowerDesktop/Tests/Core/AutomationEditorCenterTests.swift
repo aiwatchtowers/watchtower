@@ -1035,6 +1035,32 @@ final class AutomationEditorCenterTests: XCTestCase {
         XCTAssertEqual(center.confirmations[7], .done)
     }
 
+    /// The draft was loaded again (another text, nothing unsaved) while the
+    /// press took in the page's last edit: the approval on screen is of the
+    /// old text, so the new one is checked, not confirmed.
+    func testConfirmShownOfADraftReloadedDuringTheFlushIsCheckedAgain() async throws {
+        runner.on("validate") { _ in try Fixtures.validateJSON(approval: "h1") }
+        let center = makeCenter()
+        await center.beginEdit(7, chatNewestText: nil)
+        let plan = try await checkedPlan(center, 7)
+        let form = try XCTUnwrap(center.drafts[7])
+        form.buffer.flushPending = {
+            form.buffer.flushPending = nil
+            form.buffer.reset(text: Fixtures.recipe + "// pulled\n", contentHash: "c-pulled")
+        }
+        let checks = subcommands.filter { $0 == "validate" }.count
+        await center.confirmShown(7, plan: plan, switching: .enable)
+        XCTAssertFalse(subcommands.contains("confirm"))
+        XCTAssertFalse(subcommands.contains("enable"))
+        XCTAssertGreaterThan(subcommands.filter { $0 == "validate" }.count, checks, "checked again")
+        XCTAssertNil(center.confirmations[7])
+
+        // What the new check showed is confirmed with its own text's hash.
+        guard case let .review(fresh) = center.saving[7] else { return XCTFail("checked") }
+        await center.confirmShown(7, plan: fresh, switching: .keep)
+        XCTAssertEqual(runner.invocations.last, ["automations", "confirm", "7", "--hash", "h1", "--content-hash", "c-pulled"])
+    }
+
     /// A check whose flush is still under way when a save starts leaves the
     /// save's state alone: `.saving` is never turned back into `.validating`.
     func testACheckOvertakenByASaveDuringItsFlushLeavesTheSave() async throws {

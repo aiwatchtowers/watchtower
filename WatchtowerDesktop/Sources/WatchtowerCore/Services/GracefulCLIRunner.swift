@@ -12,10 +12,15 @@ package struct GracefulCLIRunner: CLIRunnerProtocol {
     }
 
     /// What Go needs to stop by itself after a SIGTERM: a cancelled git read
-    /// or push ends within 1 s (`gitbin`'s `WaitDelay`), a folder write that
-    /// has begun gets 5 s to finish (`workbenchgit`'s `stopGrace`), and the row
-    /// it then writes may wait for the database's write lock. A git child has a process group
-    /// of its own, so a hook that outlives the bound still ends by itself.
+    /// or push ends within 1 s (`gitbin`'s `WaitDelay`), and the row Go then
+    /// writes may wait for the database's write lock.
+    ///
+    /// Not a bound for a folder write that has begun: it does not stop for the
+    /// SIGTERM and may run up to the push's own 5-minute limit, for instance in
+    /// the owner's `post-merge` hook. After the bound only `watchtower` is
+    /// killed. That git has a process group of its own and writes its output to
+    /// files, so it goes on without `watchtower`, and without its limit, and
+    /// still ends by itself; the next launch's run sees what it left.
     package static let stopBound: Duration = .seconds(10)
 
     package static func makeDefault() -> Self? {

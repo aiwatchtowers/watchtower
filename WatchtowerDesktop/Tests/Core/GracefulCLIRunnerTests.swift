@@ -52,18 +52,24 @@ final class GracefulCLIRunnerTests: XCTestCase {
         let mark = dir.appendingPathComponent("mark"), up = dir.appendingPathComponent("up"), go = dir.appendingPathComponent("go")
         for pipe in [up, go] { XCTAssertEqual(mkfifo(pipe.path, 0o600), 0) }
         let runner = runner("/usr/bin/perl")
+        // Open for both ends, so nothing here waits for a child that never
+        // comes: a run that ends without one writes an empty line instead.
+        let started = try FileHandle(forUpdating: up)
         let ended = Flag()
         let run = Task {
-            defer { ended.set() }
+            defer {
+                ended.set()
+                try? started.write(contentsOf: Data("\n".utf8))
+            }
             return try await runner.run(args: ["-e", PoliteChild.untilToldToGoOn, mark.path, up.path, go.path])
         }
         // A test that fails half-way: the child is stopped, its bound is over.
         defer { run.cancel(); bounds.open() }
-        // Opening the pipe waits for the child to open its end.
-        let line = try await Task.detached { try FileHandle(forReadingFrom: up).readToEnd() }.value
-        group = try XCTUnwrap(line.flatMap { pid_t(String(bytes: $0, encoding: .utf8)?.trimmingCharacters(in: .newlines) ?? "") })
+        let line = await Task.detached { started.availableData }.value
+        group = try XCTUnwrap(pid_t(String(bytes: line, encoding: .utf8)?.trimmingCharacters(in: .newlines) ?? ""), "the child started")
         run.cancel()
-        await bounds.untilCalled(1)
+        let asked = await metWithinTurns { [bounds] in bounds.callCount == 1 }
+        guard asked else { return XCTFail("the child was not asked to stop") }
         XCTAssertFalse(ended.isSet, "the child is still at work")
         let gate = try FileHandle(forWritingTo: go)
         try gate.write(contentsOf: Data("go\n".utf8))

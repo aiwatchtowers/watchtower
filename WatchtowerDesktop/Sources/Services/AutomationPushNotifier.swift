@@ -47,6 +47,13 @@ final class AutomationPushNotifier {
 
     private let send: (Notice) -> Void
     private var sent: Set<String> = []
+    /// The saves a notice of this app named, marked or not.
+    private var told: Set<Save> = []
+
+    private struct Save: Hashable {
+        let path: String
+        let generation: Int64
+    }
 
     init(send: @escaping (Notice) -> Void = NotificationService.shared.sendAutomationNotPushed) {
         self.send = send
@@ -55,7 +62,7 @@ final class AutomationPushNotifier {
     /// `queuedAt`: the queue rows' times by path; the oldest names its
     /// folder's notice.
     func notify(_ statuses: [RecipeGitStatus], queuedAt: [String: String], mark: Mark) async {
-        let waiting = statuses.filter { $0.banner != nil && Self.place($0.state) != nil }
+        let waiting = statuses.filter(Self.concerns)
         let folderWide = waiting.filter { Self.isFolderWide($0.state) }
         for status in waiting where status.needsNotice && !Self.isFolderWide(status.state) {
             tell([status], key: "automation.not_pushed:\(Self.pathHash(status.path)):\(status.generation)")
@@ -70,8 +77,9 @@ final class AutomationPushNotifier {
             let untold = all.filter(\.needsNotice)
                 .sorted { (queuedAt[$0.path] ?? "", $0.path) < (queuedAt[$1.path] ?? "", $1.path) }
             guard let oldest = untold.first else { continue }
-            // The owner already knows about this folder: its new row is only marked.
-            if untold.count == all.count {
+            // The owner already knows about this folder: its new row is only
+            // marked. He does too when a mark of its notice failed.
+            if all.allSatisfy({ $0.needsNotice && !told.contains(Save(path: $0.path, generation: $0.generation)) }) {
                 tell(untold, key: "automation.not_pushed:folder:\(group.folderID):\(group.state.rawValue):"
                     + "\(Self.pathHash(oldest.path)):\(oldest.generation)")
             }
@@ -80,6 +88,7 @@ final class AutomationPushNotifier {
     }
 
     private func tell(_ statuses: [RecipeGitStatus], key: String) {
+        told.formUnion(statuses.map { Save(path: $0.path, generation: $0.generation) })
         guard let first = statuses.first, let place = Self.place(first.state), sent.insert(key).inserted else { return }
         send(Notice(key: key, body: Self.body(statuses), place: place, path: first.path,
                     workbenchID: first.workbenchID, automationID: first.automationID))
@@ -94,6 +103,11 @@ final class AutomationPushNotifier {
                 log.error("marking a push notice: \(AutomationsViewModel.message(for: error), privacy: .public)")
             }
         }
+    }
+
+    /// The recipe waits for the owner alone, told or not.
+    nonisolated static func concerns(_ status: RecipeGitStatus) -> Bool {
+        status.banner != nil && place(status.state) != nil
     }
 
     /// Where the owner settles `state`; nil for one that waits for nobody.

@@ -193,11 +193,12 @@ extension AppState {
         await chatClient?.holdForStop(true)
     }
 
-    /// A wipe whose daemon did not stop: the app goes on, so its chat and
-    /// daemon starts come back.
+    /// A wipe whose daemon did not stop: the app goes on, so its chat,
+    /// its daemon starts and its recipe pushes come back.
     func releaseStopForGood() async {
         stoppingForGood = false
         await chatClient?.holdForStop(false)
+        syncAutomationPushCenter()
     }
 
     static func daemonRestartFailureText(_ error: any Error) -> String {
