@@ -121,22 +121,30 @@ struct AutomationsView: View {
         }
         .onChange(of: vm.items.map(\.id)) { _, _ in autoSelect() }
         .onChange(of: openableDeleted) { _, _ in autoSelect() }
+        .onChange(of: vm.lastError) { _, _ in
+            // The list could not be read when a deleted recipe was gone.
+            if case .deletedRecipe = vm.panel { autoSelect() }
+        }
         .onChange(of: pushCenter?.pageError) { _, _ in closedPushError = nil }
         .onChange(of: vm.pendingConfirmID, initial: true) { _, _ in
             vm.consumePendingConfirm()
         }
         .onChange(of: vm.pendingPushRequest, initial: true) { _, _ in
-            vm.consumePendingPushRequest()
+            vm.consumePendingPushRequest(first: firstRow, deleted: openableDeleted)
         }
     }
 
-    /// The first listed automation, while the panel shows nothing else; an
+    /// The first listed automation; an
     /// automation whose row is not listed (its workbench not loaded yet) is
     /// never picked. A row in an open group comes first, so a folded group
     /// opens only when every group with an automation is folded.
-    private func autoSelect() {
+    private var firstRow: Int64? {
         let open = sections.lazy.filter { vm.isExpanded($0, query: searchText) }.flatMap(\.items).first
-        vm.autoSelect(first: (open ?? sections.lazy.flatMap(\.items).first)?.id, deleted: openableDeleted)
+        return (open ?? sections.lazy.flatMap(\.items).first)?.id
+    }
+
+    private func autoSelect() {
+        vm.autoSelect(first: firstRow, deleted: openableDeleted)
     }
 
     // MARK: - List
@@ -209,7 +217,7 @@ struct AutomationsView: View {
                                 now: now,
                                 policyBlocked: policyBlocked(item.automation),
                                 backgroundAI: backgroundAI,
-                                gitStatus: pushCenter?.statuses[item.automation.path]
+                                gitStatus: pushCenter?.shown(item.automation.path)
                             ) { vm.select(item.id) }
                         }
                         ForEach(section.deleted) { status in
@@ -337,8 +345,7 @@ struct AutomationsView: View {
             DeletedRecipeCard(status: status, workbenchName: workbenchName(status.workbenchID),
                               isActing: git.isActing, error: git.error, onPress: git.onPress)
                 .id(path)
-        } else if pushCenter?.pageError == nil {
-            // Not read yet, or on its way with the press under way.
+        } else if pushCenter?.awaitsRecipe(path) == true {
             ProgressView()
                 .controlSize(.small)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -349,7 +356,7 @@ struct AutomationsView: View {
 
     private func gitState(_ path: String) -> RecipeGitCardState {
         guard let pushCenter else { return RecipeGitCardState() }
-        let status = pushCenter.statuses[path]
+        let status = pushCenter.shown(path)
         return RecipeGitCardState(
             status: status, isActing: pushCenter.acting.contains(path), error: pushCenter.pressError(for: path)
         ) { button in
@@ -366,7 +373,7 @@ struct AutomationsView: View {
     private func confirmPushes(_ target: AutomationEditorTarget) -> Bool {
         guard case let .existing(id, _) = target,
               let path = vm.items.first(where: { $0.id == id })?.automation.path else { return false }
-        return RecipeGitPresentation.confirmQueuesText(pushCenter?.statuses[path])
+        return RecipeGitPresentation.confirmQueuesText(pushCenter?.shown(path))
     }
 
     /// A built-in's card, kept by the view model; it reads the newest row.

@@ -190,27 +190,53 @@ final class AutomationPushNotifierTests: XCTestCase {
         }
     }
 
+    /// The Mac banner's place for each step of `steps`, one notice a step.
+    private func banners(_ steps: [[PushStatusFixture]]) async throws -> [String] {
+        let emitter = RecordingNoticeEmitter(), center = RecordingNotificationCenter()
+        let service = NotificationService(routes: TestNotificationRoutes().store, center: center, emitter: emitter)
+        let notifier = AutomationPushNotifier(send: service.sendAutomationNotPushed)
+        for step in steps {
+            try await notify(notifier, step)
+            await service.emitsSettled()
+        }
+        XCTAssertEqual(emitter.emits.count, steps.count, "the phone hears each")
+        XCTAssertEqual(center.requests.count, steps.count)
+        return center.requests.map(\.identifier)
+    }
+
     /// The reason changed: the Mac's banner is replaced, as the old one would
     /// open the wrong place, while the phone hears both.
     func testANewReasonReplacesTheMacBanner() async throws {
         let path = "\(folder)/a.md"
-        for reasons in [["refused_hook", "conflict"], ["refused_hook", "refused_remote"],
-                        ["refused_remote", "refused_setup"]] {
-            let emitter = RecordingNoticeEmitter(), center = RecordingNotificationCenter()
-            let service = NotificationService(routes: TestNotificationRoutes().store, center: center, emitter: emitter)
-            let notifier = AutomationPushNotifier(send: service.sendAutomationNotPushed)
-            for reason in reasons {
-                try await notify(notifier, [.refused(path, reason)])
-                await service.emitsSettled()
-            }
-            XCTAssertEqual(center.requests.count, 2, "\(reasons)")
-            XCTAssertEqual(Set(center.requests.map(\.identifier)).count, 1, "\(reasons)")
-            XCTAssertEqual(emitter.emits.count, 2, "\(reasons)")
-            // Another save is another banner.
-            try await notify(notifier, [.refused(path, reasons[1], generation: 2)])
-            await service.emitsSettled()
-            XCTAssertEqual(Set(center.requests.map(\.identifier)).count, 2, "\(reasons)")
-        }
+        let own = try await banners([[.refused(path)], [.refused(path, "conflict")],
+                                     [.refused(path, "conflict", generation: 2)]])
+        XCTAssertEqual(own[0], own[1])
+        XCTAssertNotEqual(own[1], own[2], "another save is another banner")
+        // A folder has one banner, whatever the reason and the save.
+        let wide = try await banners([[.refused(path, "refused_remote")], [.refused(path, "refused_setup")],
+                                      [.refused(path, "refused_setup", generation: 2)]])
+        XCTAssertEqual(Set(wide).count, 1)
+        XCTAssertNotEqual(own[0], wide[0])
+    }
+
+    /// The folder's banner speaks for every recipe in it, so one recipe's own
+    /// notice does not take its place; the folder's next one does.
+    func testARecipesNoticeKeepsTheFoldersBanner() async throws {
+        let a = "\(folder)/a.md", b = "\(folder)/b.md"
+        var other = PushStatusFixture.refused("/w/other/.watchtower/automations/a.md", "refused_remote")
+        other.folderID = 2
+        let places = try await banners([
+            [.refused(a, "refused_remote"), .refused(b, "refused_remote")],
+            [.refused(a, "conflict")],
+            [.refused(b, "refused_remote", generation: 2)],
+            [other]
+        ])
+        XCTAssertNotEqual(places[0], places[1])
+        XCTAssertEqual(places[0], places[2])
+        XCTAssertNotEqual(places[0], places[3], "another folder")
+        // Twelve hex digits name a recipe there, so no recipe's banner can be a folder's.
+        XCTAssertEqual(places[0], "automation.not_pushed:folder:1")
+        XCTAssertEqual(places[1], "automation.not_pushed:\(hash(a)):1")
     }
 
     /// The app dies between the notice and the mark: the next launch's notice

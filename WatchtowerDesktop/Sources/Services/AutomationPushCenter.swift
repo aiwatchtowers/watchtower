@@ -37,6 +37,8 @@ final class AutomationPushCenter {
     private(set) var statuses: [String: RecipeGitStatus] = [:]
     /// The statuses were read once, so a path without one has none.
     private(set) var hasRead = false
+    /// The last read of the statuses failed, so what they say may be over.
+    private(set) var statusReadFailed = false
     /// Paths with a press under way.
     private(set) var acting: Set<String> = []
     /// The refusal or failure of the owner's last press first: a later read
@@ -414,7 +416,7 @@ final class AutomationPushCenter {
     private func readStatuses(_ epoch: Int) async {
         let announces = launchRunEnded
         do {
-            let all = try await cli.gitStatus()
+            let all = try await fetchStatuses(epoch)
             guard epoch == self.epoch else { return }
             show(all)
             if announces { try await announce(all, epoch) }
@@ -425,7 +427,28 @@ final class AutomationPushCenter {
         }
     }
 
+    private func fetchStatuses(_ epoch: Int) async throws -> [RecipeGitStatus] {
+        do {
+            return try await cli.gitStatus()
+        } catch {
+            if epoch == self.epoch { statusReadFailed = true }
+            throw error
+        }
+    }
+
+    /// What the page says about a live recipe.
+    func shown(_ path: String) -> RecipeGitStatus? {
+        RecipeGitPresentation.shown(statuses[path], readFailed: statusReadFailed)
+    }
+
+    /// Something about this recipe is still to come: the first read, or the
+    /// end of a press on it.
+    func awaitsRecipe(_ path: String) -> Bool {
+        acting.contains(path) || (!hasRead && pageError == nil)
+    }
+
     private func show(_ all: [RecipeGitStatus]) {
+        statusReadFailed = false
         statuses = Dictionary(all.map { ($0.path, $0) }) { _, last in last }
         readError = nil
         hasRead = true
@@ -445,7 +468,7 @@ final class AutomationPushCenter {
         guard epoch == self.epoch else { return }
         let isCurrent = { (status: RecipeGitStatus) in rows[status.path]?.generation == status.generation }
         if !all.filter(AutomationPushNotifier.concerns).allSatisfy(isCurrent) {
-            all = try await cli.gitStatus()
+            all = try await fetchStatuses(epoch)
             guard epoch == self.epoch else { return }
             show(all)
             rows = try await queueRows()

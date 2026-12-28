@@ -29,6 +29,18 @@ package enum RecipeGitPresentation {
     package static let confirmationTitle = "Needs your confirmation"
     package static let deletedLine = "Deleted on this Mac. It no longer runs here."
 
+    /// The part of a status that is still said when the last read failed
+    /// (`readFailed`): a refusal or a conflict that waits for the owner, as
+    /// its buttons are his only way out, and a deleted recipe. Any other may
+    /// be over, so the card and the row are today's.
+    package static func shown(_ status: RecipeGitStatus?, readFailed: Bool) -> RecipeGitStatus? {
+        guard let status, readFailed, !status.deleted else { return status }
+        switch status.state {
+        case .refusedHook, .refusedSetup, .refusedRemote, .conflict: return status.banner == nil ? nil : status
+        default: return nil
+        }
+    }
+
     /// At most two, in screen order: "Needs your confirmation" first, then a
     /// queue banner. A stopped recipe that is not on main yet has one: its
     /// confirmation is what sends it.

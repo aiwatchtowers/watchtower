@@ -658,6 +658,57 @@ final class AutomationPushCenterTests: XCTestCase {
         XCTAssertNil(center.lastError)
     }
 
+    /// The center keeps the statuses of a failed read; the page says only
+    /// those that wait for the owner, until a read works again.
+    func testAFailedStatusReadIsNoOnMain() async throws {
+        go.setRecipes([PushStatusFixture(path: recipe, state: "pushed", line: "In Git · on main"), .refused(second)])
+        let center = makeCenter()
+        await started(center)
+        XCTAssertEqual(RecipeGitPresentation.cardLine(center.shown(recipe)), "In Git · on main")
+        go.onStatus { throw PushGo.failure }
+        await center.refresh()
+        XCTAssertNil(center.shown(recipe))
+        XCTAssertNotNil(center.shown(second)?.banner)
+        go.onStatus {}
+        await center.refresh()
+        XCTAssertEqual(RecipeGitPresentation.cardLine(center.shown(recipe)), "In Git · on main")
+    }
+
+    /// The notices need the queue too: when only that fails, the statuses
+    /// just read are still the truth.
+    func testAFailedQueueReadHidesNoStatus() async throws {
+        go.setRecipes([PushStatusFixture(path: recipe, state: "pushed", line: "In Git · on main"), .refused(second)])
+        try await put(PushRowFixture(path: second, state: "refused_hook"))
+        let center = makeCenter()
+        await started(center)
+        try await pool.write { try $0.execute(sql: "ALTER TABLE automation_pushes RENAME COLUMN queued_at TO away") }
+        await center.refresh()
+        XCTAssertNotNil(center.lastError)
+        XCTAssertNotNil(center.shown(recipe))
+    }
+
+    /// The deleted recipe's card spins only before the first read and during
+    /// a press on it.
+    func testTheDeletedCardSpinsOnlyWhileSomethingComes() async throws {
+        let center = makeCenter()
+        XCTAssertTrue(center.awaitsRecipe(recipe), "nothing was read yet")
+        go.onStatus { throw PushGo.failure }
+        await started(center)
+        XCTAssertFalse(center.awaitsRecipe(recipe), "the error above the list says why")
+        go.onStatus {}
+        await center.refresh()
+        XCTAssertFalse(center.awaitsRecipe(recipe), "read, and it is not there")
+        let gate = AsyncGate()
+        go.onResolve { await gate.wait() }
+        let press = Task { await center.resolve(recipe, .restore) }
+        await untilObserved { center.acting == [self.recipe] }
+        XCTAssertTrue(center.awaitsRecipe(recipe))
+        XCTAssertFalse(center.awaitsRecipe(second))
+        gate.release()
+        _ = await press.value
+        XCTAssertFalse(center.awaitsRecipe(recipe))
+    }
+
     // MARK: - Presses
 
     func testTryAgainSendsThePathAndReadsAgain() async throws {

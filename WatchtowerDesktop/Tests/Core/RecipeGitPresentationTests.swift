@@ -129,6 +129,27 @@ final class RecipeGitPresentationTests: XCTestCase {
         XCTAssertFalse(RecipeGitPresentation.confirmQueuesText(gone))
     }
 
+    /// After a failed read only what the owner must settle is still said:
+    /// its buttons are his only way out. The rest may be over.
+    func testAFailedReadKeepsOnlyWhatWaitsForTheOwner() throws {
+        let quiet = [try Git.status(), try Git.notOnMain(), try Git.status(state: "conflict"),
+                     try Git.status(line: "In Git · committed here, not on main yet")]
+            + (try ["", "idle", "pending", "waiting_network", "parked"].map {
+                try Git.status(state: $0, banner: Git.banner("Any", "text", ["review"]))
+            })
+        for status in quiet {
+            XCTAssertNil(RecipeGitPresentation.shown(status, readFailed: true), "\(status.state) \(status.line)")
+            XCTAssertEqual(RecipeGitPresentation.shown(status, readFailed: false), status)
+        }
+        let waiting = try ["refused_hook", "refused_remote", "refused_setup", "conflict"].map {
+            try Git.status(state: $0, banner: Git.banner("Not pushed to main", "text", ["edit"]))
+        } + [try Git.deleted()]
+        for status in waiting {
+            XCTAssertEqual(RecipeGitPresentation.shown(status, readFailed: true), status, "\(status.state)")
+        }
+        XCTAssertNil(RecipeGitPresentation.shown(nil, readFailed: false))
+    }
+
     /// Confirming an unchanged recipe is a press worth making only where it
     /// sends a text main does not have.
     func testConfirmQueuesText() throws {
