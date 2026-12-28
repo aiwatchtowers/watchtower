@@ -33,8 +33,9 @@ const (
 	// The transport_switch_rejected reasons: within the anti-flap window
 	// (with retry_after_s); toward the relay from a phone the relay account
 	// does not list as paying (owner decision pending, ask #941); the hub
-	// could not record the request (with retry_after_s: ask again); a hub
-	// that cannot switch (no second transport).
+	// could not record the request (with retry_after_s: ask again), or toward
+	// CloudKit its last polls failed (the same answer); a hub that cannot
+	// switch (no second transport).
 	SwitchTooSoon      = "too_soon"
 	SwitchNotPaying    = "not_paying"
 	SwitchUnavailable  = "unavailable"

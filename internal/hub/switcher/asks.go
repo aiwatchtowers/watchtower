@@ -176,7 +176,9 @@ func (s *Switcher) asksWaiting() bool {
 
 // requestToCloudKit is a person's request toward CloudKit: accepted at once, or
 // behind the asks waiting so the order the passes read holds. accepted false
-// with no ask recorded means the hub is on (or heading to) CloudKit.
+// with no ask recorded means the hub is on (or heading to) CloudKit. A silent
+// CloudKit the hub is not heading to, asked for elsewhere (k), is an *actions.SwitchRejected (nothing is
+// recorded, and the asks waiting stand).
 func (s *Switcher) requestToCloudKit(k transport.Kind, from string) (accepted, behind bool, err error) {
 	dev, linked, err := s.c.Store.Device(from)
 	if err != nil {
@@ -191,6 +193,15 @@ func (s *Switcher) requestToCloudKit(k transport.Kind, from string) (accepted, b
 	defer s.mu.Unlock()
 	err = s.c.Store.WithTx(context.Background(), func(tx *sql.Tx) error {
 		accepted, behind = false, false
+		if k != transport.KindCloudKit && s.silent(transport.KindCloudKit) { // read there, it answers
+			r, has, err := recordTx(tx)
+			if err != nil {
+				return err
+			}
+			if s.headingOf(r, has) != transport.KindCloudKit {
+				return &actions.SwitchRejected{Reason: wire.SwitchUnavailable, RetryAfter: actions.SwitchRetryAfter}
+			}
+		}
 		asks, err := asksTx(tx)
 		if err != nil {
 			return err

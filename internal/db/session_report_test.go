@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"path/filepath"
@@ -516,7 +517,7 @@ func TestSessionLeafOwners_LatestStatusWinsTieHigherID(t *testing.T) {
 	s4 := newAgentStateRow(t, d, pid, "codex", nextSessionUUID())
 	setStatusAt(t, d, s3, leafB, "2026-10-01T12:00:00Z")
 	setStatusAt(t, d, s4, leafB, "2026-10-01T12:00:00Z")
-	got, err := d.SessionLeafOwners(pid)
+	got, err := d.SessionLeafOwners(context.Background(), pid)
 	require.NoError(t, err)
 	assert.Equal(t, map[int64]LeafStamp{
 		leafA: {SessionID: s2, At: "2026-10-01T11:00:00Z"},
@@ -532,7 +533,7 @@ func TestSessionLeafOwners_NullStatusAtGivesNothing(t *testing.T) {
 	leaf := insertWorkbenchTargetRow(t, d, pid, "a")
 	s := newAgentStateRow(t, d, pid, "claude", nextSessionUUID())
 	require.NoError(t, d.LinkSessionTarget(s, leaf))
-	got, err := d.SessionLeafOwners(pid)
+	got, err := d.SessionLeafOwners(context.Background(), pid)
 	require.NoError(t, err)
 	assert.NotContains(t, got, leaf)
 }
@@ -548,7 +549,7 @@ func TestSessionLeafOwners_IgnoresShellAndOtherWorkbench(t *testing.T) {
 	foreign := newAgentStateRow(t, d, other, "claude", nextSessionUUID())
 	setStatusAt(t, d, shell, leaf, "2026-10-01T10:00:00Z")
 	setStatusAt(t, d, foreign, leaf, "2026-10-01T11:00:00Z")
-	got, err := d.SessionLeafOwners(pid)
+	got, err := d.SessionLeafOwners(context.Background(), pid)
 	require.NoError(t, err)
 	assert.Empty(t, got)
 }
@@ -666,7 +667,7 @@ func TestSessionBindings_StampIsBoundAtElseCreatedAt(t *testing.T) {
 	require.NoError(t, err)
 	_, err = d.Exec(`UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, f, foreign)
 	require.NoError(t, err)
-	got, err := d.SessionBindings(pid)
+	got, err := d.SessionBindings(context.Background(), pid)
 	require.NoError(t, err)
 	assert.Equal(t, []SessionBinding{
 		{SessionID: launched, TargetID: a, At: "2026-10-01T08:00:00Z"},

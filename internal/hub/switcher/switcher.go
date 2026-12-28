@@ -13,11 +13,11 @@
 // owner's Link of a phone that paired over Relay, once a fresh account read
 // lists it as paying (relaylink.go, by = that phone); a transport failure
 // never does. Toward the relay a switch is accepted at
-// least AntiFlap after the previous one; toward CloudKit always (rules 9–10),
-// a lapse's only once a fresh account read says nobody else pays (rule 16). The
-// last accepted request wins. A pass reads nothing from the relay: what needs
-// the account is recorded there and decided by the Step (asks.go,
-// entitlement.go).
+// least AntiFlap after the previous one; toward CloudKit always (rules 9–10)
+// unless its last silentAfter polls failed (silent), a lapse's only once a fresh
+// account read says nobody else pays (rule 16), silent or not. The last accepted
+// request wins. A pass reads nothing from the relay: what needs the account is
+// recorded there and decided by the Step (asks.go, entitlement.go).
 //
 // An accepted switch (rule 11; Step) runs in this order, each step durable
 // in hub_meta so a restart finishes the same switch and never rotates twice:
@@ -78,6 +78,11 @@ const (
 	// does not run on, so an unreachable (or hanging) one never holds a
 	// switch up.
 	OldSideTimeout = 10 * time.Second
+	// silentAfter is how many polls of the inactive transport in a row must
+	// fail before a person's switch to CloudKit is refused. Run polls on every
+	// turn of its loop, so a kicked or backing-off Run can reach it in seconds;
+	// left alone it takes about a minute.
+	silentAfter = 3
 	// The backoff of a failed Step.
 	backoffFirst = time.Second
 	backoffMax   = time.Minute
@@ -168,8 +173,11 @@ type Switcher struct {
 	// askAt is the index of the ask this Step is deciding (asks.go).
 	askAt int
 
-	mu     sync.Mutex // guards active, pending, paying and every read-modify-write of the switch record
+	mu     sync.Mutex // guards active, failed, pending, paying and every read-modify-write of the switch record
 	active transport.Kind
+	// failed counts each inactive transport's failed polls in a row (notePoll);
+	// in memory only, so a restart accepts the first request again.
+	failed map[transport.Kind]int
 	// pending is the lapses waiting for a Step, paying the last account
 	// read that answered (entitlement.go). Device ids in uuidString form.
 	pending map[string]*lapseRequest
@@ -213,6 +221,7 @@ func New(c Config) (*Switcher, error) {
 	s := &Switcher{
 		c: c, sealer: c.Actions.Sealer, data: transport.DataZone(c.Actions.HubRelayID),
 		procs: map[transport.Kind]*actions.Processor{}, kick: make(chan struct{}, 1),
+		failed: map[transport.Kind]int{},
 	}
 	for _, t := range []transport.Transport{c.CloudKit, c.Relay} {
 		if t == nil {
@@ -478,15 +487,20 @@ func (s *Switcher) Run(ctx context.Context) error {
 // the old-side timeout): the phones' controls there are read, a phone that
 // wrote there gets its answer, and that transport's queue is written (the
 // switch notices among it); then the owed markers. An unreachable side is
-// logged and left for the next poll. A pending switch kicks Run unless a
-// failed Step is backing off.
+// logged, counted (notePoll) and left for the next poll. A pending switch kicks
+// Run unless a failed Step is backing off.
 func (s *Switcher) PollOther(ctx context.Context) {
 	if k := s.other(); k != "" {
 		octx, cancel := context.WithTimeout(ctx, s.oldSide())
-		if _, err := s.procs[k].Pass(octx); err != nil && ctx.Err() == nil {
-			log.Printf("hub: polling the %s mailboxes: %s", k, errClass(err))
-		}
+		rep, err := s.procs[k].Pass(octx)
+		late := octx.Err() != nil // a pass can use the time up and only log it
 		cancel()
+		if ctx.Err() == nil { // the host closing says nothing about the transport
+			s.notePoll(k, rep.Reach, late)
+			if err != nil {
+				log.Printf("hub: polling the %s mailboxes: %s", k, errClass(err))
+			}
+		}
 	}
 	s.writeOwedMarkers(ctx, "")
 	// G2 reads first on its tick: on an unvouched hub the reader answers a
@@ -500,6 +514,29 @@ func (s *Switcher) PollOther(ctx context.Context) {
 		s.Kick()
 	}
 }
+
+// notePoll counts the end of a poll of k by what it says about k: a transport
+// that could not be read (actions.ReachFailed) or a poll that ran out of the
+// old-side timeout (late) is one more failure in a row, and any other poll k
+// answered starts the count over, one that ends with an error too (one phone's
+// record, a held-back hello): else a record that never goes through would keep k
+// silent. A poll that read nothing says nothing and leaves the count (held for a
+// CloudKit reset, the hub's own store failing first), and so does one that ends
+// after the hub moved to k.
+func (s *Switcher) notePoll(k transport.Kind, reach actions.Reach, late bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case s.active == k:
+	case reach == actions.ReachFailed || late:
+		s.failed[k]++
+	case reach == actions.ReachAnswered:
+		delete(s.failed, k)
+	}
+}
+
+// silent reports, under s.mu, whether k's last silentAfter polls failed.
+func (s *Switcher) silent(k transport.Kind) bool { return s.failed[k] >= silentAfter }
 
 func (s *Switcher) now() time.Time { return s.c.Clock() }
 

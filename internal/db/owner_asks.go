@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -100,13 +101,13 @@ const (
 // not yet migrated past it: `workbench asks` and the ask guard open the
 // database without migrating. A write path (the database is migrated) uses
 // the constants.
-func (db *DB) askCols(withSnapshot bool) (string, error) {
+func (db *DB) askCols(ctx context.Context, withSnapshot bool) (string, error) {
 	snapshot := `''`
 	if withSnapshot {
 		snapshot = `a.doc_snapshot`
 	}
 	folder := `a.doc_folder_id`
-	ok, err := db.hasColumnsCached("owner_asks", "doc_folder_id")
+	ok, err := db.hasColumnsCached(ctx, "owner_asks", "doc_folder_id")
 	if err != nil {
 		return "", err
 	}
@@ -287,11 +288,11 @@ const askNowSQL = `strftime('%Y-%m-%dT%H:%M:%SZ','now')`
 // withdrawn before migration 00107 has no withdrawn_at and never matches.
 // DocSnapshot is left empty.
 func (db *DB) LastWithdrawnByTitle(workbenchID int64, kind, normTitle string, since time.Time) (*OwnerAsk, error) {
-	cols, err := db.askCols(false)
+	cols, err := db.askCols(context.Background(), false)
 	if err != nil {
 		return nil, err
 	}
-	list, err := db.queryOwnerAsks(`SELECT `+cols+` FROM owner_asks a
+	list, err := db.queryOwnerAsks(context.Background(), `SELECT `+cols+` FROM owner_asks a
 		WHERE a.project_id = ? AND a.kind = ? AND a.status = 'withdrawn' AND a.withdrawn_reason = ? AND a.withdrawn_at >= ?
 		AND `+notAutomationAsk+`
 		ORDER BY a.withdrawn_at DESC, a.id DESC`, workbenchID, kind, WithdrawnByAgent, since.UTC().Format(askCreatedAtLayout))
@@ -313,11 +314,11 @@ func (db *DB) LastWithdrawnByTitle(workbenchID int64, kind, normTitle string, si
 // it before filing the new ask, which would otherwise find itself.
 // DocSnapshot is left empty.
 func (db *DB) RecentOpenQuestionAsk(sessionID int64, since time.Time, excludeID int64) (*OwnerAsk, error) {
-	cols, err := db.askCols(false)
+	cols, err := db.askCols(context.Background(), false)
 	if err != nil {
 		return nil, err
 	}
-	list, err := db.queryOwnerAsks(`SELECT `+cols+` FROM owner_asks a
+	list, err := db.queryOwnerAsks(context.Background(), `SELECT `+cols+` FROM owner_asks a
 		WHERE a.session_id = ? AND a.status = 'open' AND a.kind = 'question' AND a.created_at >= ? AND a.id != ?
 		AND `+notAutomationAsk+`
 		ORDER BY a.id DESC LIMIT 1`, sessionID, since.UTC().Format(askCreatedAtLayout), excludeID)
@@ -330,7 +331,7 @@ func (db *DB) RecentOpenQuestionAsk(sessionID int64, since time.Time, excludeID 
 // GetOwnerAsk returns ask id of workbench workbenchID, snapshot included;
 // another workbench's ask is ErrAskNotFound.
 func (db *DB) GetOwnerAsk(workbenchID, id int64) (*OwnerAsk, error) {
-	cols, err := db.askCols(true)
+	cols, err := db.askCols(context.Background(), true)
 	if err != nil {
 		return nil, err
 	}
@@ -365,7 +366,7 @@ func (db *DB) GetOwnerAskMetaByID(id int64) (*OwnerAsk, error) {
 }
 
 func (db *DB) getOwnerAskByID(id int64, withSnapshot bool) (*OwnerAsk, error) {
-	cols, err := db.askCols(withSnapshot)
+	cols, err := db.askCols(context.Background(), withSnapshot)
 	if err != nil {
 		return nil, err
 	}
@@ -423,11 +424,16 @@ func SpecLoopRoundSQL(sessionCol string) string {
 // ListOwnerAsks returns workbench workbenchID's asks matching f, answered first,
 // then open, then the rest, newest first within each; DocSnapshot is left empty.
 func (db *DB) ListOwnerAsks(workbenchID int64, f OwnerAskFilter) ([]OwnerAsk, error) {
+	return db.ListOwnerAsksContext(context.Background(), workbenchID, f)
+}
+
+// ListOwnerAsksContext is ListOwnerAsks under ctx.
+func (db *DB) ListOwnerAsksContext(ctx context.Context, workbenchID int64, f OwnerAskFilter) ([]OwnerAsk, error) {
 	statuses := f.Statuses
 	if len(statuses) == 0 {
 		statuses = []string{"answered", "open"}
 	}
-	cols, err := db.askCols(false)
+	cols, err := db.askCols(ctx, false)
 	if err != nil {
 		return nil, err
 	}
@@ -452,11 +458,11 @@ func (db *DB) ListOwnerAsks(workbenchID int64, f OwnerAskFilter) ([]OwnerAsk, er
 		q += ` LIMIT ?`
 		args = append(args, f.Limit)
 	}
-	return db.queryOwnerAsks(q, args...)
+	return db.queryOwnerAsks(ctx, q, args...)
 }
 
-func (db *DB) queryOwnerAsks(q string, args ...any) ([]OwnerAsk, error) {
-	rows, err := db.Query(q, args...)
+func (db *DB) queryOwnerAsks(ctx context.Context, q string, args ...any) ([]OwnerAsk, error) {
+	rows, err := db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("listing asks: %w", err)
 	}
@@ -480,7 +486,7 @@ func (db *DB) WithdrawOwnerAsk(workbenchID, id int64, reason string) error {
 	if reason != WithdrawnByAgent && reason != WithdrawnSuperseded {
 		return fmt.Errorf("invalid withdrawn reason %q", reason)
 	}
-	cols, err := db.askCols(false) // before the transaction: the pool holds one connection
+	cols, err := db.askCols(context.Background(), false) // before the transaction: the pool holds one connection
 	if err != nil {
 		return err
 	}
@@ -540,11 +546,11 @@ func (db *DB) MarkAskLineUnknown(id int64) error {
 func (db *DB) AnsweredAsksForBrief(workbenchID, sessionID int64) (list []OwnerAsk, others int, err error) {
 	const from = ` FROM owner_asks a LEFT JOIN terminal_sessions s ON s.id = a.session_id
 		WHERE a.project_id = ? AND a.status = 'answered' AND ` + notAutomationAsk + ` AND `
-	cols, err := db.askCols(false)
+	cols, err := db.askCols(context.Background(), false)
 	if err != nil {
 		return nil, 0, err
 	}
-	list, err = db.queryOwnerAsks(`SELECT `+cols+from+answeredForSessionPredicate+
+	list, err = db.queryOwnerAsks(context.Background(), `SELECT `+cols+from+answeredForSessionPredicate+
 		` ORDER BY a.answered_at, a.id`, workbenchID, sessionID)
 	if err != nil {
 		return nil, 0, err

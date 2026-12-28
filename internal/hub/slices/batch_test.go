@@ -265,7 +265,7 @@ func TestBatchPublishNowHeldBySpacingGoesAhead(t *testing.T) {
 	b.wantSaved("workbench", "workbench", "target+digest")
 }
 
-// Urgent kinds and the heartbeat go before the batch, one Save each; a
+// The heartbeat and the urgent kinds go before the batch, one Save each; a
 // PublishNow during the reads or the last of them gets in before the Save.
 func TestBatchCycleOrderAndJoin(t *testing.T) {
 	kinds := append([]Kind{"owner_ask", KindSessionChat, KindHeartbeat, "track"}, batched...)
@@ -279,7 +279,7 @@ func TestBatchCycleOrderAndJoin(t *testing.T) {
 		}
 	}
 	rep := b.cycle(p, "owner_ask", KindSessionChat, KindHeartbeat, "target", "digest", "workbench")
-	b.wantSaved("owner_ask", "session_chat", "heartbeat", "track", "target+digest+workbench")
+	b.wantSaved("heartbeat", "owner_ask", "session_chat", "track", "target+digest+workbench")
 	if rep.Saved != 7 || !slices.Equal(rep.Joined, []Kind{"track"}) || len(rep.Unfinished) != 0 {
 		t.Fatalf("cycle = %+v", rep)
 	}
@@ -390,7 +390,7 @@ func TestBatchCycleWideFailureStopsTheCycle(t *testing.T) {
 	if !errors.Is(err, transport.ErrUnavailable) || !errors.Is(rep.Stop, transport.ErrUnavailable) {
 		t.Fatalf("Cycle = %+v %v", rep, err)
 	}
-	b.wantSaved("owner_ask", "heartbeat", "target+digest+workbench")
+	b.wantSaved("heartbeat", "owner_ask", "target+digest+workbench")
 	if !slices.Equal(rep.Unfinished, batched) {
 		t.Fatalf("Unfinished = %v, want %v", rep.Unfinished, batched)
 	}
@@ -695,7 +695,7 @@ func TestBatchHeartbeatIsEarlyAfterARotation(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.cycle(p)
-	b.wantSaved("owner_ask", "heartbeat", "target+digest+workbench")
+	b.wantSaved("heartbeat", "owner_ask", "target+digest+workbench")
 }
 
 func (b *batchRig) rotateOnce() func() {

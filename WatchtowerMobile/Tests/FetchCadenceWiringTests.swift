@@ -920,7 +920,11 @@ final class RemoteFetchRecorder {
     var holding = false
     /// While true, each fetch throws.
     var failing = false
-    private var held: [CheckedContinuation<Void, Never>] = []
+    private var held: [CheckedContinuation<Void, any Error>] = []
+    /// The real transport the fetches run on when set (`Bed`'s stop reaches it too).
+    var transport: CloudKitTransport?
+    /// How many held fetches the transport's stop ended.
+    private(set) var cutCount = 0
 
     var heldCount: Int { held.count }
     var pushCount: Int { depths.filter { if case .push = $0 { true } else { false } }.count }
@@ -928,8 +932,9 @@ final class RemoteFetchRecorder {
 
     func fetch(_ depth: RemoteFetchDepth) async throws {
         depths.append(depth)
+        if let transport { try await transport.pull() }
         if holding {
-            await withCheckedContinuation { held.append($0) }
+            try await withCheckedThrowingContinuation { held.append($0) }
         }
         if failing { throw Failure() }
     }
@@ -941,6 +946,15 @@ final class RemoteFetchRecorder {
     func reaching(_ depth: RemoteFetchDepth) async throws -> PullReach {
         try await fetch(depth)
         return reach
+    }
+
+    /// The transport was stopped (`cancelOperations`): every held fetch throws, and later ones are not held.
+    func cut() {
+        holding = false
+        let all = held
+        held = []
+        cutCount += all.count
+        all.forEach { $0.resume(throwing: Failure()) }
     }
 
     /// Stops holding and lets every held fetch go on.
