@@ -45,12 +45,28 @@ func TestFeed_BrowserCardWatch(t *testing.T) {
 	assert.Equal(t, &cardWait{after: held}, read(askingStep(chatstore.StepRunning)), "this chat's cards only")
 }
 
-// watchingCards is a subscribed chat whose last read asked for the watch.
+// cardWatcher is a subscription of conv whose last read asked for the watch
+// with after as the newest card it held. It has no reader of its own, so
+// only the test moves its watch (a real one reads again after each wake).
+func cardWatcher(t *testing.T, g *editRig, conv, after int64) *Subscription {
+	t.Helper()
+	sub := &Subscription{e: g.r, t: Target{Conversation: conv}, kick: make(chan struct{}, 1), cardWait: &cardWait{after: after}}
+	g.r.subMu.Lock()
+	g.r.subs[sub] = struct{}{}
+	g.r.subMu.Unlock()
+	t.Cleanup(func() {
+		g.r.subMu.Lock()
+		delete(g.r.subs, sub)
+		g.r.subMu.Unlock()
+	})
+	return sub
+}
+
+// watchingCards is a chat with one such subscription that held no card.
 func watchingCards(t *testing.T, g *editRig) (conv int64) {
 	t.Helper()
 	conv, _ = editAnswer(t, g.d, "partial")
-	sub := g.subscribed(t, conv)
-	g.r.watchRows(sub, nil, nil, &cardWait{})
+	cardWatcher(t, g, conv, 0)
 	return conv
 }
 
@@ -80,6 +96,22 @@ func TestEngine_BrowserCardFromAnotherProcess(t *testing.T) {
 		addEditRow(t, g.other, conv, card, "pending", editNow, time.Time{})
 		require.NoError(t, g.r.checkCardWaits())
 		assert.Equal(t, 2, g.woken(conv))
+	})
+	t.Run("two readers of one chat: the older read decides, one wake", func(t *testing.T) {
+		g := newEditRig(t)
+		conv, _ := editAnswer(t, g.d, "partial")
+		held := addEditRow(t, g.other, conv, card, "pending", editNow, time.Time{})
+		older, newer := cardWatcher(t, g, conv, 0), cardWatcher(t, g, conv, held)
+		require.NoError(t, g.r.checkCardWaits())
+		require.NoError(t, g.r.checkCardWaits())
+		assert.Equal(t, 1, g.woken(conv), "the reader that has not seen the card is told")
+		next := addEditRow(t, g.other, conv, card, "pending", editNow, time.Time{})
+		require.NoError(t, g.r.checkCardWaits())
+		require.NoError(t, g.r.checkCardWaits())
+		assert.Equal(t, 2, g.woken(conv))
+		g.r.subMu.Lock()
+		defer g.r.subMu.Unlock()
+		assert.Equal(t, []int64{next, next}, []int64{older.cardWait.after, newer.cardWait.after})
 	})
 	t.Run("a settled card and another tool's do not wake", func(t *testing.T) {
 		g := newEditRig(t)
