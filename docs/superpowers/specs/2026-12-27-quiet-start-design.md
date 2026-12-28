@@ -1,7 +1,7 @@
 # Quiet start — spec
 
 **Design (approved, ask #3265):** [design.md](../../design/mockups/quiet-start/design.md)
-**Mockups:** [index.html](../../design/mockups/quiet-start/index.html), screens 1–14. Screens 9–12 were drawn with this spec and are approved together with it; screen 13 comes from the plan's review and is approved with the plan; screen 14 comes from the brainstorm on part 3 (D10–D12)
+**Mockups:** [index.html](../../design/mockups/quiet-start/index.html), screens 1–14. Screens 9–12 were drawn with this spec and are approved together with it; screen 13 comes from the plan's review and is approved with the plan; screen 14 comes from the brainstorm on part 3 (D10–D12) and is approved with this spec's revision (ask #1570)
 **Umbrella branch:** `feature/quiet-start`. Every task merges there; one PR goes from it to `main`.
 
 A new user should see only what is theirs. The Inbox asks what matters, turns the answer into rules the owner can read, and shows the rest as folded. Modules nobody has set up look the same everywhere. A target is created as written. Help is one press away.
@@ -326,8 +326,8 @@ Everything else is behind **What else happened**, unchanged. With no line that q
 | Contract | Change | Approval |
 |---|---|---|
 | `TGT-BRIEF-02` | brief on Brainstorm (in the sheet or on the target's page), not on Enter | asks #3264, #3265, #1556 |
-| `TGT-BRIEF-01` | one clause added to axis 3: the owner's trust setting does not apply while the chat's brainstorm is open. The guards are unchanged | this spec |
-| `TGT-BRIEF-03` | strengthened: while a chat's brainstorm is open, an `execute` block is a pending card too, and a trusted write tool waits for Approve. Everything else in it and its guards stay | this spec |
+| `TGT-BRIEF-01` | one clause added to axis 3: the owner's trust setting does not apply while the chat's brainstorm is open. The guards are unchanged | ask #1570 |
+| `TGT-BRIEF-03` | strengthened: while a chat's brainstorm is open, an `execute` block is a pending card too, and a trusted write tool waits for Approve. Everything else in it and its guards stay | ask #1570 |
 | `FOLDER-01` | one-time exception in the text; the guard is unchanged | ask #3265 |
 
 New contracts, written into `docs/inventory/` with their guards:
