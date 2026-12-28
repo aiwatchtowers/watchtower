@@ -189,6 +189,39 @@ final class FolderAutomationsDecodingTests: XCTestCase {
                                                untracked: ["c.md"], warning: "careful"))
     }
 
+    func testTheMainBranchsName() throws {
+        func name(_ field: String) throws -> String {
+            try decode(#"{"folder_id":5,"state":"git","tracked":[],"staged_removal":[],"untracked":[]\#(field)}"#).mainBranch
+        }
+        XCTAssertEqual(try name(#","main_branch":"trunk""#), "trunk")
+        XCTAssertEqual(try name(#","main_branch":"""#), "main")
+        XCTAssertEqual(try name(""), "main", "an older CLI does not say")
+    }
+
+    /// Go's push questions (spec §5): absent from an older CLI's answer.
+    func testPushCandidatesAndTheirAnswer() async throws {
+        let old = try decode(#"{"folder_id":5,"state":"git","tracked":[],"staged_removal":[],"untracked":[]}"#)
+        XCTAssertEqual(old.pushCandidates, [])
+        XCTAssertEqual(old.queued, [])
+        let json = #"{"folder_id":5,"state":"git","tracked":[],"staged_removal":[],"untracked":[],"#
+            + #""push_candidates":[{"path":"/w/a.md","name":"Triage"},{"path":"/w/b.md","name":"Weekly report"}],"#
+            + #""queued":["/w/c.md"]}"#
+        let runner = FakeCLIRunner(stdout: Data(json.utf8))
+        let cli = WorkbenchCLI(runner: runner)
+        let got = try await cli.folderAutomations(workbenchID: 7, folderID: 5, set: .git, push: ["/w/a.md", "/w/b.md"])
+        XCTAssertEqual(got.pushCandidates, [
+            FolderPushCandidate(path: "/w/a.md", name: "Triage"), FolderPushCandidate(path: "/w/b.md", name: "Weekly report")
+        ])
+        XCTAssertEqual(got.queued, ["/w/c.md"])
+        // Go takes --push only with --set git.
+        _ = try await cli.folderAutomations(workbenchID: 7, folderID: 5, set: .local, push: ["/w/a.md"])
+        XCTAssertEqual(runner.invocations, [
+            ["workbench", "folder", "automations", "--workbench", "7", "--folder", "5", "--set", "git",
+             "--push", "/w/a.md", "--push", "/w/b.md", "--json"],
+            ["workbench", "folder", "automations", "--workbench", "7", "--folder", "5", "--set", "local", "--json"]
+        ])
+    }
+
     func testArgvAndARefusal() async throws {
         let ok = #"{"folder_id":5,"state":"local","tracked":[],"staged_removal":[],"untracked":[]}"#
         let runner = FakeCLIRunner(stdout: Data(ok.utf8))

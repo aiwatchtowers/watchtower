@@ -798,6 +798,7 @@ enum DesignShotCatalog {
         ] + ProviderFallbackShotFixtures.shots
         + SoftwareUpdateShotFixtures.shots // The Software Update window, required update included (#2096).
         + QuickCaptureShotFixtures.shots // A plain text window over macOS dictation (#3483).
+        + PushRecipesShotFixtures.shots // In Git asks before it pushes (#3778).
         + OnboardingAgentShotFixtures.shots
         + OnboardingStepLiveShotFixtures.shots
         + MobileSettingsShotFixtures.Frame.allCases.map { frame in
@@ -881,6 +882,7 @@ enum DesignShotCatalog {
             + SignInWaitShotFixtures.shots // Cancel for a waiting browser sign-in (#2132), design only.
             + SignInWaitBuiltShots.shots // the same, as built (#2132 T8).
             + CompanyInviteShots.shots // Invite colleagues on a stored company (#2184).
+            + AutomationShotFixtures.gitShots // Where an automation's recipe is (#3778).
             + KeyLauncherShotFixtures.shots // The automation key launcher, Keys row and leader row (#2683 T6).
             + StartFormShotFixtures.shots // The automation start form panel (#2683 T5), against its mockup.
             + WelcomeTourShotFixtures.shots // The welcome tour screen: toolbar, Explore, fallback (spec 2026-12-10).

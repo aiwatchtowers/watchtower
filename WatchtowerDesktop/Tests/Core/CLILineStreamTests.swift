@@ -110,6 +110,79 @@ final class CLILineStreamTests: XCTestCase {
         forgetIfGone(leader, members: [leader])
     }
 
+    // MARK: Graceful stop
+
+    private func polite(_ bounds: HandOpenedSleeps, _ binary: String = "/bin/sh") -> ProcessCLILineStream {
+        ProcessCLILineStream(binaryPath: binary, stopGrace: CLIStopGrace(bound: .seconds(10)) { _ in await bounds.sleep() }) {
+            ["PATH": "/usr/bin:/bin"]
+        }
+    }
+
+    private func leader(of session: any CLILineSession) async throws -> pid_t {
+        var iterator = session.lines.makeAsyncIterator()
+        let line = try await iterator.next()
+        let pid = try XCTUnwrap(line.flatMap { pid_t($0) })
+        groups.append(pid)
+        return pid
+    }
+
+    /// The child is asked, finishes its work and is not killed; its bound
+    /// timer goes with it. The child also ends on its stdin's EOF, sent after
+    /// the stop: a stop that never arrived reads "missed" instead of waiting
+    /// for ever.
+    func testAGracefulStopLetsTheChildFinish() async throws {
+        let mark = FileManager.default.temporaryDirectory.appendingPathComponent("graceful-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: mark) }
+        let bounds = HandOpenedSleeps()
+        let session = polite(bounds, "/usr/bin/perl").session(args: ["-e", PoliteChild.untilEOF, mark.path])
+        let pid = try await leader(of: session)
+        session.terminate()
+        session.terminate() // a second SIGTERM would kill a Go verb outright
+        session.closeInput()
+        await session.waitForExit()
+        XCTAssertEqual(try? String(contentsOf: mark, encoding: .utf8), "finished\n")
+        await bounds.untilCancelled(bounds.callCount)
+        XCTAssertLessThanOrEqual(bounds.callCount, 1, "one stop, one bound")
+        forgetIfGone(pid, members: [pid])
+    }
+
+    /// The spawn runs on a dispatch worker, whose own mask blocks SIGTERM: a
+    /// child that inherited it would never hear the stop, nor would its git.
+    func testAPolitelyStoppedChildStartsWithNoSignalBlocked() async {
+        let result = await collect(polite(HandOpenedSleeps(), "/usr/bin/perl").lines(args: ["-e", PoliteChild.blockedSignals], stdin: nil))
+        XCTAssertEqual(result.lines, ["blocked:"])
+        XCTAssertNil(result.error)
+    }
+
+    func testAChildThatIgnoresTheStopIsKilledAfterTheBound() async throws {
+        let bounds = HandOpenedSleeps()
+        let session = polite(bounds).session(args: ["-c", "trap '' TERM; echo $$; while :; do sleep 1000; done"])
+        let pid = try await leader(of: session)
+        session.terminate()
+        await bounds.untilCalled(1)
+        XCTAssertTrue(Self.isRunning(pid), "it is given its time")
+        bounds.open()
+        await session.waitForExit()
+        XCTAssertFalse(Self.isRunning(pid))
+        forgetIfGone(pid, members: [pid])
+    }
+
+    /// Stopped before the child exists: it is never started.
+    func testAGracefulStopBeforeTheStartStartsNothing() async {
+        let mark = FileManager.default.temporaryDirectory.appendingPathComponent("graceful-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: mark) }
+        let environment = HandOpenedSleeps()
+        let stream = ProcessCLILineStream(binaryPath: "/bin/sh", stopGrace: CLIStopGrace(bound: .seconds(10)) { _ in }) {
+            await environment.sleep()
+            return ["PATH": "/usr/bin:/bin"]
+        }
+        let session = stream.session(args: ["-c", "echo ran > \"$1\"", "sh", mark.path])
+        session.terminate()
+        environment.open()
+        await session.waitForExit()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: mark.path))
+    }
+
     func testFailedPipeClosesEarlierPipes() throws {
         var made: [Int32] = []
         var calls = 0

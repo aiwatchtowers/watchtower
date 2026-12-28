@@ -260,8 +260,9 @@ final class WorkbenchSessionReportLineTests: XCTestCase {
             )
         }
         // What the List's margins (17) and the panel tab's padding (12) leave.
-        let panels = [PanelResizeHandle.defaultWidth, PanelResizeHandle.widthRange.lowerBound]
-        let widths = panels.flatMap { [$0 - 29, $0 - 29 - SessionsPanelSessionRow.nestIndent] }
+        let panels: [CGFloat] = [PanelResizeHandle.defaultWidth, PanelResizeHandle.widthRange.lowerBound]
+        // The types are spelled out: Xcode 26.4 (CI) reads the bare closure as one that returns [[Double]].
+        let widths = panels.flatMap { panel -> [CGFloat] in [panel - 29, panel - 29 - SessionsPanelSessionRow.nestIndent] }
         for width in widths {
             for hovered in [false, true] {
                 var drawn: CGFloat = 0

@@ -84,7 +84,7 @@ func TestRescan_WorkbenchRecipeNeedsConfirmation(t *testing.T) {
 	}
 	confirmEnable := func(a db.Automation) {
 		t.Helper()
-		if err := d.ConfirmAutomation(a.ID, a.ApprovalHash, exStart); err != nil {
+		if err := d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, db.NoPushBase, exStart); err != nil {
 			t.Fatal(err)
 		}
 		if err := d.SetAutomationEnabled(a.ID, true, exStart); err != nil {
@@ -244,6 +244,18 @@ func TestDuplicateRecipeNameGetsTheFolderPrefix(t *testing.T) {
 		t.Fatalf("a name no other folder holds stays plain: %s", a.Path)
 	}
 
+	// A write finds the row of the file it wrote, whatever its slug.
+	hubDir := automations.WorkbenchDir(hub)
+	wrote, err := f.ix.WriteRecipe(context.Background(), automations.Scope{Kind: automations.ScopeWorkbench, WorkbenchID: wb},
+		hubDir, filepath.Join(hubDir, "release.md"), []byte(text))
+	if err != nil || wrote.ID != hubRow.ID {
+		t.Fatalf("WriteRecipe of the second folder's recipe = %+v, %v; want automation %d", wrote, err, hubRow.ID)
+	}
+	if _, err := f.ix.IndexedRecipeAt(context.Background(), automations.Scope{Kind: automations.ScopeWorkbench, WorkbenchID: wb},
+		hubDir, filepath.Join(hubDir, "none.md")); !errors.Is(err, db.ErrAutomationNotFound) {
+		t.Fatalf("a file that is not there: %v", err)
+	}
+
 	// Each folder's rescan leaves the other's rows alone; names are stable.
 	for _, folder := range []string{home, hub, home} {
 		if rep := rescanWorkbench(t, f.ix, wb, folder); rep.Removed != 0 || rep.Indexed != 0 {
@@ -395,7 +407,7 @@ func TestWorkbenchDelete_MidRunExecutorDropsRun(t *testing.T) {
 	writeWorkbenchRecipe(t, folder, "release", exRecipeText(`llm("x"); return 1`, ""))
 	rescanWorkbench(t, f.ix, wb, folder)
 	a := workbenchRow(t, f.d, wb, "release")
-	if err := f.d.ConfirmAutomation(a.ID, a.ApprovalHash, exStart); err != nil {
+	if err := f.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, db.NoPushBase, exStart); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.d.SetAutomationEnabled(a.ID, true, exStart); err != nil {

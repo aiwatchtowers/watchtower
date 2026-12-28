@@ -8,6 +8,7 @@ import (
 	"watchtower/internal/aiconsent/aiconsenttest"
 	"watchtower/internal/auditlog"
 	"watchtower/internal/db"
+	"watchtower/internal/gittest"
 )
 
 // TestMain installs the db schema template cache before running tests, for
@@ -16,6 +17,7 @@ import (
 // the full goose migration suite — ~12–25 s per test under -race, which
 // pushed this package past main's 25-minute race timeout (#684).
 func TestMain(m *testing.M) {
+	gittest.DisableBackgroundGit()
 	// Read tests' audit lines stay out of the machine's unified log.
 	auditlog.SetSinkForTest(func(string) {})
 	// Background AI reads allowed unless a test injects a consent reader.

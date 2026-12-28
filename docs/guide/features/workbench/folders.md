@@ -90,11 +90,11 @@ since: 0.30.0
 action: nav:projects
 -->
 
-Recipes in a folder's `.watchtower/automations/` go to git by default. To keep them on this Mac, open **Project Setup…** from the workbench header: the **Automations** section of **Workflow** has one row per folder with **In Git** and **Only on This Mac**. New recipes from the app are saved in the main folder, the row that says **New automations are saved here.**
+Recipes in a folder's `.watchtower/automations/` go to git by default; [saving in the app pushes them](../automations-in-git.md). To keep them on this Mac, open **Project Setup…** from the workbench header: the **Automations** section of **Workflow** has one row per folder with **In Git** and **Only on This Mac**. New recipes from the app are saved in the main folder, the row that says **New automations are saved here.**
 
-**Only on This Mac** writes one line into `.git/info/exclude`; nothing is written into the repository. Every checkout of the repository on this Mac shares that file, so the choice applies to all of them. A session worktree checks out the recipes its starting commit still tracks; once that commit no longer tracks them, a new session worktree has none. To change one by hand, edit the bench folder's file.
+**Only on This Mac** writes one line into `.git/info/exclude`; nothing is written into the repository. All checkouts of the repository on this Mac share that file and choice. A session worktree checks out the recipes its starting commit still tracks; once that commit no longer tracks them, a new session worktree has none. To change one by hand, edit the bench folder's file.
 
-Recipes already committed stay in git, listed under **These recipes are still in git:**. **Remove from Git…** stages their removal and keeps the files; you commit it yourself. Another checkout that pulls that commit loses its copies, so copy them somewhere outside that checkout first. The line stays when the folder leaves the bench: put it back and choose **In Git**, or delete the line by hand.
+Recipes already committed stay in git, listed under **These recipes are still in git:**. **Remove from Git…** stages their removal and keeps the files; you commit it yourself. Another checkout that pulls that commit loses its copies, so first copy them outside it. The line stays when the folder leaves the bench: put it back and choose **In Git**, or delete the line by hand.
 
 ## When it's empty or wrong
 

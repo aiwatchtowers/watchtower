@@ -202,7 +202,8 @@ func Start(ctx context.Context, d *db.DB, ix *automations.Indexer, workspaceDir 
 		return nil, fmt.Errorf("starting the watch of track %d: %w", t.ID, err)
 	}
 	if opts.Confirm {
-		if err := d.ConfirmAutomation(a.ID, a.ApprovalHash, now); err != nil {
+		seen := db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: automations.ContentHash(data)}
+		if err := d.ConfirmAutomation(a.ID, seen, db.NoPushBase, now); err != nil {
 			return nil, fmt.Errorf("starting the watch of track %d: %w", t.ID, err)
 		}
 	}
@@ -231,7 +232,7 @@ func confirmBound(d *db.DB, id int64, confirm, match bool, want string, now time
 	if got, _ := Instruction([]byte(a.RecipeText)); match && got != want {
 		return nil, fmt.Errorf("confirming watch recipe %d: %w", id, ErrEditedSinceRendered)
 	}
-	if err := d.ConfirmAutomation(id, a.ApprovalHash, now); err != nil {
+	if err := d.ConfirmAutomation(id, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, db.NoPushBase, now); err != nil {
 		return nil, fmt.Errorf("confirming watch recipe %d: %w", id, err)
 	}
 	return d.GetAutomation(id)

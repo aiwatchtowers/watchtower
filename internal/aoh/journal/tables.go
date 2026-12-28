@@ -1137,6 +1137,7 @@ var Tables = map[string]TableSpec{
 	"learn_seen":                {Class: HostLocal}, // Desktop marks
 	"user_checkpoints":          {Class: HostLocal}, // the Desktop's last catch-up mark
 	"automation_draft_cache":    {Class: HostLocal}, // Desktop draft cache
+	"automation_pushes":         {Class: HostLocal}, // the push queue of this Mac's checkouts
 	"external_connections":      {Class: HostLocal}, // each host signs its own Quick Connections in (spec §3 mcp(), Task 24)
 	"external_connection_tools": {Class: HostLocal}, // each host lists its own Quick Connection tools
 	"media_state":               {Class: HostLocal}, // the media phase runs per host

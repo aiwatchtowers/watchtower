@@ -79,6 +79,8 @@ final class DuoLinkGuardTests: XCTestCase {
         "Features/Now/NowModel.swift",
         "Features/Now/NowStackRoute.swift",
         "Features/Now/RelayBannerModel.swift",
+        "Features/Usage/MacLoadSection.swift",
+        "Features/Usage/MacLoadWatch.swift",
         "Features/Usage/UsageReplicaModel.swift",
         "Features/Usage/UsageScreen.swift",
         "Features/Workbench/BoardFolds.swift",

@@ -231,6 +231,13 @@ enum FolderAutomationsMode: String, Equatable, Sendable {
     case git, local
 }
 
+/// A recipe In Git would push to main, as `push_candidates` lists it.
+struct FolderPushCandidate: Decodable, Equatable, Sendable {
+    /// Absolute.
+    let path: String
+    let name: String
+}
+
 /// `workbench folder automations --json` on success.
 struct FolderAutomations: Decodable, Equatable, Sendable {
     let folderID: Int64
@@ -245,12 +252,40 @@ struct FolderAutomations: Decodable, Equatable, Sendable {
     let untracked: [String]
     /// A partial read the CLI still answered (e.g. no git binary).
     let warning: String?
+    /// Recipes In Git would push to main: the owner is asked first.
+    var pushCandidates: [FolderPushCandidate] = []
+    /// Recipes this very call queued (`--push`); a read answers none.
+    var queued: [String] = []
+    /// The default branch's name; "main" when the CLI does not say.
+    var mainBranch = "main"
 
     enum CodingKeys: String, CodingKey {
-        case state, tracked, untracked, warning
+        case state, tracked, untracked, warning, queued
         case folderID = "folder_id"
         case ignoredBy = "ignored_by"
         case stagedRemoval = "staged_removal"
+        case pushCandidates = "push_candidates"
+        case mainBranch = "main_branch"
+    }
+}
+
+extension FolderAutomations {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let branch = try c.decodeIfPresent(String.self, forKey: .mainBranch) ?? ""
+        self.init(
+            folderID: try c.decode(Int64.self, forKey: .folderID),
+            state: try c.decode(FolderAutomationsState.self, forKey: .state),
+            ignoredBy: try c.decodeIfPresent(String.self, forKey: .ignoredBy),
+            tracked: try c.decode([String].self, forKey: .tracked),
+            stagedRemoval: try c.decode([String].self, forKey: .stagedRemoval),
+            untracked: try c.decode([String].self, forKey: .untracked),
+            warning: try c.decodeIfPresent(String.self, forKey: .warning),
+            // An older CLI sends none of these.
+            pushCandidates: try c.decodeIfPresent([FolderPushCandidate].self, forKey: .pushCandidates) ?? [],
+            queued: try c.decodeIfPresent([String].self, forKey: .queued) ?? [],
+            mainBranch: branch.isEmpty ? "main" : branch
+        )
     }
 }
 
@@ -268,12 +303,19 @@ extension WorkbenchCLI {
     /// Reads a bench folder's automations state; `set` first writes or drops
     /// Watchtower's exclude line, `untrack` first stages `git rm --cached`
     /// of the tracked recipes. Either way the answer is the state after it.
+    /// `push`: the paths of the `pushCandidates` the owner agreed to put on main; Go takes
+    /// them only with `set` `.git`.
     func folderAutomations(
-        workbenchID: Int64, folderID: Int64, set: FolderAutomationsMode? = nil, untrack: Bool = false
+        workbenchID: Int64,
+        folderID: Int64,
+        set: FolderAutomationsMode? = nil,
+        untrack: Bool = false,
+        push: [String] = []
     ) async throws -> FolderAutomations {
         var args = ["workbench", "folder", "automations", "--workbench", String(workbenchID), "--folder", String(folderID)]
         if let set { args += ["--set", set.rawValue] }
         if untrack { args.append("--untrack") }
+        if set == .git { args += push.flatMap { ["--push", $0] } }
         let data = try await runner.run(args: args + ["--json"])
         /// A success carries no `ok`; a refusal carries `ok: false`.
         struct Envelope: Decodable {

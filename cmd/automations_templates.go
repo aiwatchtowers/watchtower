@@ -329,12 +329,12 @@ func rollBackTemplateInstall(database *db.DB, scope automations.Scope, written [
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			fmt.Fprintf(warn, "warning: could not remove %s after the failed install: %v\n", path, err)
 		}
-		a, err := database.GetAutomationBySlug(string(scope.Kind), scope.WorkbenchID, recipeSlugOf(path))
+		a, err := database.GetAutomationByPath(path)
 		switch {
 		case errors.Is(err, db.ErrAutomationNotFound):
 		case err != nil:
 			fmt.Fprintf(warn, "warning: could not check the index row of %s after the failed install: %v\n", path, err)
-		case a.Path == path:
+		case automations.ScopeOf(*a) == scope:
 			if err := database.DeleteAutomation(a.ID); err != nil {
 				fmt.Fprintf(warn, "warning: could not delete automation #%d (%s) after the failed install: %v\n", a.ID, path, err)
 			}

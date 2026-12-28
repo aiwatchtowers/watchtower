@@ -386,6 +386,19 @@ final class AutomationListSectionsTests: XCTestCase {
         XCTAssertNil(AutomationDraftRows.workbenchID(fromContextID: "d-wbx"))
     }
 
+    /// A deletion that waits for the owner is a row of its workbench, below
+    /// the automations, and never one of Personal or Built in.
+    func testDeletedRecipesAreListedLast() throws {
+        let gone = try RecipeGitFixtures.deleted()
+        let sections = AutomationListSections.make(
+            items: [item(id: 1, name: "Mail digest"), item(id: 2, name: "Release notes", workbenchID: 3)],
+            drafts: [draft(5, name: "Draft", workbenchID: 3)], deleted: [gone, try RecipeGitFixtures.deleted(workbenchID: 0)],
+            workbenches: [(id: 3, name: "acme")], query: "")
+        XCTAssertEqual(sections.map(\.count), [1, 3])
+        XCTAssertEqual(sections.map(\.deleted), [[], [gone]])
+        XCTAssertFalse(AutomationListSection(id: "workbench-3", title: "acme", drafts: [], items: [], deleted: [gone]).isEmpty)
+    }
+
     func testBuiltinItemsListedInBuiltIn() {
         let brief = Automation(id: 9, slug: "morning-brief", name: "Morning brief", origin: .builtin,
                                builtinID: "morning-brief")
