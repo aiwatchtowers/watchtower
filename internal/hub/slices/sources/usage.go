@@ -35,8 +35,10 @@ const (
 // (6 min) of the write.
 const usageMinGap = 5 * hubslices.FullDiffEvery
 
-// usageRetryGap replaces the gap after a build with a failed read, so one
-// busy database does not leave an error on the phone for usageMinGap.
+// usageRetryGap is the gap after a build with a failed read, so one busy
+// database does not leave an error on the phone for usageMinGap. It doubles
+// with each such build in a row, up to the full gap: a read that stays broken
+// must not keep the record on the short gap.
 const usageRetryGap = hubslices.FullDiffEvery / 2
 
 // UsageSpend is the tower's AI spend the usage record carries: the LLM
@@ -85,10 +87,11 @@ type UsageOptions struct {
 // and 30 days. Every commit marks the kind dirty and the spend reads the
 // whole ledger, so the payload is rebuilt at most once per MinGap (sooner
 // after a failed read, usageRetryGap); in between Items serves the last one
-// (a change shows within one full-diff period plus the gap). A rebuild whose only change is the clock keeps the
-// cached bytes, so an idle tower is not republished. A failed plan read is that provider's
-// `error`/`storage`, a failed spend `spend: null` with a spend_error class:
-// no error text reaches the phone. Wire shape: the Kit's UsageSnapshot.
+// (a change shows within one full-diff period plus the gap). A rebuild whose
+// only change is the clock keeps the cached bytes, so an idle tower is not
+// republished. A failed plan read is that provider's `error`/`storage`, a
+// failed spend `spend: null` with a spend_error class: no error text reaches
+// the phone. Wire shape: the Kit's UsageSnapshot.
 func Usage(o UsageOptions) hubslices.Source {
 	if o.Now == nil {
 		o.Now = time.Now
@@ -110,6 +113,9 @@ type usageSource struct {
 	// failing remembers which reads failed on the last build, so a lasting
 	// failure is logged once when it starts, not on every rebuild.
 	failing map[string]bool
+	// gap is set by a finished build only: a cancelled one keeps the old item
+	// and its gap. retry is the last gap after a failed read (nextGap).
+	gap, retry time.Duration
 }
 
 // logChange logs msg when the read named key starts failing; a success
@@ -175,7 +181,7 @@ func (s *usageSource) Items(ctx context.Context) ([]hubslices.Item, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.o.Now()
-	if s.item != nil && !now.Before(s.built) && now.Sub(s.built) < s.gap() {
+	if s.item != nil && !now.Before(s.built) && now.Sub(s.built) < s.gap {
 		return []hubslices.Item{*s.item}, nil
 	}
 	p, err := s.build(ctx, now)
@@ -187,6 +193,7 @@ func (s *usageSource) Items(ctx context.Context) ([]hubslices.Item, error) {
 		return nil, err
 	}
 	s.built = now
+	s.gap = s.nextGap()
 	if s.item != nil && bytes.Equal(content, s.content) {
 		return []hubslices.Item{*s.item}, nil
 	}
@@ -199,12 +206,14 @@ func (s *usageSource) Items(ctx context.Context) ([]hubslices.Item, error) {
 	return []hubslices.Item{item}, nil
 }
 
-// gap is the least time between the last build and the next one.
-func (s *usageSource) gap() time.Duration {
-	if len(s.failing) > 0 {
-		return min(s.o.MinGap, usageRetryGap)
+// nextGap is the least time from the build just finished to the next one.
+func (s *usageSource) nextGap() time.Duration {
+	if len(s.failing) == 0 {
+		s.retry = 0
+		return s.o.MinGap
 	}
-	return s.o.MinGap
+	s.retry = min(max(2*s.retry, usageRetryGap), s.o.MinGap)
+	return s.retry
 }
 
 // usageContent is the payload without what moves with the clock alone:

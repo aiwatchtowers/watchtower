@@ -390,9 +390,9 @@ func TestUsageCapKeepsPrimaryWindows(t *testing.T) {
 	}
 }
 
-// The default gap is five full-diff periods: the full diffs before it serve
-// the cache, the one that reaches it rebuilds.
-func TestUsageGapRebuildsOnEveryFifthFullDiff(t *testing.T) {
+// The default gap is five full-diff periods: a full diff before it serves the
+// cache, the first one that reaches it rebuilds.
+func TestUsageGapServesTheCacheForFiveFullDiffs(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		d := openUsageDB(t)
 		calls := 0
@@ -542,7 +542,7 @@ func TestUsageSourceThrottlesRebuilds(t *testing.T) {
 
 // A build whose context is cancelled half-way (the hub stopping) returns an
 // error, so the publisher keeps the old record, and caches nothing: the
-// next Items builds anew instead of serving a "failed" spend for a minute.
+// next Items builds anew instead of serving a "failed" spend.
 func TestUsageSourceCancelledBuildIsNotCached(t *testing.T) {
 	d := openUsageDB(t)
 	calls := 0
@@ -564,34 +564,96 @@ func TestUsageSourceCancelledBuildIsNotCached(t *testing.T) {
 	}
 }
 
-// A failed read is not kept for the whole gap: the next pass 30 s later reads
-// again, and a build that worked goes back to the full gap.
+// A failed read, of the spend or of the plans, is not kept for the whole gap:
+// the next pass 30 s later reads again, and a build that worked goes back to
+// the full gap.
 func TestUsageFailedReadIsRetriedBeforeTheGap(t *testing.T) {
+	for _, broken := range []string{"spend", "plans"} {
+		t.Run(broken, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				calls := 0
+				fail := func(read string) error {
+					if read == broken && calls == 1 {
+						return errors.New("database is locked")
+					}
+					return nil
+				}
+				src := Usage(UsageOptions{
+					DB: openUsageDB(t), Now: time.Now,
+					PlansEnabled: func() (bool, error) {
+						calls++ // the first read of every build
+						return true, fail("plans")
+					},
+					Spend: func(ctx context.Context, now time.Time) (UsageSpend, error) {
+						if err := fail("spend"); err != nil {
+							return UsageSpend{}, err
+						}
+						return fakeUsageSpend(ctx, now)
+					},
+				})
+				start := time.Now()
+				for _, step := range []struct {
+					at   time.Duration
+					want int
+				}{
+					{0, 1},
+					{29 * time.Second, 1},
+					{30 * time.Second, 2},
+					{time.Minute, 2},
+					{30*time.Second + usageMinGap, 3},
+				} {
+					time.Sleep(time.Until(start.Add(step.at)))
+					if usageItem(t, src); calls != step.want {
+						t.Fatalf("at %v: %d builds, want %d", step.at, calls, step.want)
+					}
+				}
+			})
+		})
+	}
+}
+
+// A read that stays broken backs off to the full gap, and the first failure
+// after a recovery is retried soon again.
+func TestUsageLastingFailureBacksOffToTheGap(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		d := openUsageDB(t)
-		calls := 0
-		spend := func(ctx context.Context, now time.Time) (UsageSpend, error) {
-			calls++
-			if calls == 1 {
-				return UsageSpend{}, errors.New("database is locked")
-			}
-			return fakeUsageSpend(ctx, now)
-		}
-		src := Usage(UsageOptions{DB: d, Spend: spend, Now: time.Now})
-		start := time.Now()
-		step := func(at time.Duration, want int, failed bool) {
+		calls, broken := 0, true
+		src := Usage(UsageOptions{
+			DB: openUsageDB(t), Now: time.Now,
+			Spend: func(ctx context.Context, now time.Time) (UsageSpend, error) {
+				calls++
+				if broken {
+					return UsageSpend{}, errors.New("disk I/O error")
+				}
+				return fakeUsageSpend(ctx, now)
+			},
+		})
+		// next returns how long after the last build the next one runs.
+		next := func() time.Duration {
 			t.Helper()
-			time.Sleep(time.Until(start.Add(at)))
-			p := decodeUsage(t, usageItem(t, src))
-			if calls != want || (p.Spend == nil) != failed {
-				t.Fatalf("at %v: %d builds, spend %+v; want %d, failed %v", at, calls, p.Spend, want, failed)
+			start, before := time.Now(), calls
+			for calls == before {
+				time.Sleep(10 * time.Second)
+				usageItem(t, src)
+				if time.Since(start) > time.Hour {
+					t.Fatal("no build within an hour")
+				}
+			}
+			return time.Since(start)
+		}
+		check := func(want ...time.Duration) {
+			t.Helper()
+			for i, w := range want {
+				if got := next(); got != w {
+					t.Fatalf("gap %d = %v, want %v", i, got, w)
+				}
 			}
 		}
-		step(0, 1, true)
-		step(29*time.Second, 1, true)
-		step(30*time.Second, 2, false)
-		step(time.Minute, 2, false)
-		step(30*time.Second+usageMinGap, 3, false)
+		usageItem(t, src)
+		check(30*time.Second, time.Minute, 2*time.Minute, 4*time.Minute, usageMinGap)
+		broken = false
+		check(usageMinGap) // this build recovers
+		broken = true
+		check(usageMinGap, 30*time.Second)
 	})
 }
 
