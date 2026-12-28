@@ -186,9 +186,21 @@ func kindsOf(prs []*prepared) []Kind {
 // waiting is the kinds not saved yet when the cycle is before todo[i].
 func (c *cycleRun) waiting(i int) []Kind { return append(kindsOf(c.group), c.todo[i:]...) }
 
+// order is the order the cycle takes the kinds in.
+func (c *cycleRun) order(newlyLinked bool) []Kind {
+	switch {
+	case newlyLinked:
+		return fillOrder
+	case c.rep.batched:
+		return batchOrder(c.solo, c.p.alone)
+	default:
+		return publishOrder
+	}
+}
+
 // batchable: pr has records to save and may share a Save. It measures pr.
 func (c *cycleRun) batchable(pr *prepared) bool {
-	if len(pr.saves) == 0 || c.solo[pr.kind] || c.last(pr.kind) || pr.kind == KindHeartbeat || slices.Contains(UrgentKinds, pr.kind) {
+	if !c.rep.batched || len(pr.saves) == 0 || c.solo[pr.kind] || c.last(pr.kind) || pr.kind == KindHeartbeat || slices.Contains(UrgentKinds, pr.kind) {
 		return false
 	}
 	if pr.bytes == 0 {

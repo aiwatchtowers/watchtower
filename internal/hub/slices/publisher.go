@@ -57,8 +57,9 @@ const (
 	// records go, the owner may pay any minute.
 	RetryPermanentMax = 5 * time.Minute
 	// RetryQuotaMax caps the backoff of a kind (not an urgent one, nor the
-	// heartbeat: RetryMax) refused for the hub's quota in a cycle that batches: that cycle goes on past the refusal, so a full
-	// zone costs one request per pending kind, not one per cycle.
+	// heartbeat: RetryMax) refused for the hub's quota in a cycle that
+	// batches: that cycle goes on past the refusal, so a full zone costs one
+	// request per pending kind, not one per cycle.
 	RetryQuotaMax = time.Minute
 	// RetryRateLimitedMax caps the relay's retry_after_s after RATE_LIMITED,
 	// which replaces the backoff for that failure (the alert pusher's cap).
@@ -723,6 +724,25 @@ func retryWaitUpTo(err error, backoff *time.Duration, limit time.Duration) time.
 	return *backoff
 }
 
+// retryWaitOf is retryWait for kind k of the cycle, with RetryQuotaMax where
+// it applies.
+func (rep CycleReport) retryWaitOf(k Kind, err error, backoff *time.Duration) time.Duration {
+	if rep.batched && errors.Is(err, transport.ErrHubQuota) && k != KindHeartbeat && !slices.Contains(UrgentKinds, k) {
+		return retryWaitUpTo(err, backoff, RetryQuotaMax)
+	}
+	return retryWait(err, backoff)
+}
+
+// earliest is the first of t and the times of held.
+func earliest(t time.Time, held map[Kind]time.Time) time.Time {
+	for _, at := range held {
+		if at.Before(t) {
+			t = at
+		}
+	}
+	return t
+}
+
 // retryErr is the failure unfinished kind k backs off by, err being the
 // cycle's error: its own failure; for a kind the cycle never tried or
 // read and did not save, what stopped it (not every kind's joined errors: an earlier kind's
@@ -942,12 +962,7 @@ func (p *Publisher) Run(ctx context.Context) error {
 			for _, k := range rep.Unfinished {
 				b := backoff[k]
 				kerr := rep.retryErr(k, err)
-				var wait time.Duration
-				if rep.batched && errors.Is(kerr, transport.ErrHubQuota) && k != KindHeartbeat && !slices.Contains(UrgentKinds, k) {
-					wait = retryWaitUpTo(kerr, &b, RetryQuotaMax)
-				} else {
-					wait = retryWait(kerr, &b)
-				}
+				wait := rep.retryWaitOf(k, kerr, &b)
 				if rep.Errors[k] != nil {
 					delete(solo, k) // it had its turn ahead of the batch
 				}
@@ -964,12 +979,7 @@ func (p *Publisher) Run(ctx context.Context) error {
 		if due, ok := p.dirtyDue(now); ok && due.Before(deadline) {
 			deadline = due
 		}
-		for _, at := range held {
-			if at.Before(deadline) {
-				deadline = at
-			}
-		}
-		fired, stop := p.timer(deadline.Sub(now))
+		fired, stop := p.timer(earliest(deadline, held).Sub(now))
 		select {
 		case <-ctx.Done():
 			stop()
@@ -1053,16 +1063,9 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 			return slices.Contains(kinds, k)
 		}
 	}
-	order := publishOrder
 	rep.batched = linked && !newlyLinked && p.transportKind() == transport.KindRelay
-	switch {
-	case newlyLinked:
-		order = fillOrder
-	case rep.batched:
-		order = batchOrder(run.solo, p.alone)
-	}
 	var todo []Kind
-	for _, k := range order {
+	for _, k := range run.order(newlyLinked) {
 		if in(k) && len(p.sourcesOf(k)) > 0 {
 			todo = append(todo, k)
 		}
@@ -1117,7 +1120,7 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 				continue
 			}
 		}
-		if rep.batched && run.batchable(pr) {
+		if run.batchable(pr) {
 			if run.groupBytes+pr.bytes > batchBytes {
 				run.ready[k] = pr
 				next, stop := run.saveGroup(ctx, i)
