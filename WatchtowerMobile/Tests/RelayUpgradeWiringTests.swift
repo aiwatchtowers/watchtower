@@ -1021,6 +1021,32 @@ final class RelayUpgradeWiringTests: XCTestCase {
         await bed.root.routeMoves[hubID]?.value
     }
 
+    /// A rejection found there waits as an answer does: not handled and not deleted once the app left.
+    func testARejectionReadAsTheAppLeavesWaitsForTheReturn() async throws {
+        let (bed, session) = try await requestedBed(cloudFetch: RemoteFetchRecorder())
+        let rejection = try await bed.writeRejection(RelayUpgrade.notSupported, on: .relay)
+        let upgrader = try XCTUnwrap(session.relayUpgrader)
+        let reads = StepLog()
+        upgrader.afterMailboxRead = {
+            if reads.append("read") == 1 { session.setActive(false) }
+        }
+        bed.clock.advance(31)
+
+        await bed.tickPendingSwitch(session)
+
+        XCTAssertEqual(reads.all.count, 1)
+        XCTAssertNil(try bed.row()?.link.relayUpgrade?.refusal)
+        XCTAssertFalse(try Bed.handled(session, rejection.id))
+        let kept = try await bed.relayMailbox()
+        let wire = try TestPhone.transport().wireName(plain: rejection.recordName, zone: .relay)
+        XCTAssertTrue(kept.contains { $0.name == wire }, "left for the next pass")
+
+        session.setActive(true)
+        await bed.root.resumeRelayUpgrades()
+        XCTAssertEqual(try bed.row()?.link.relayUpgrade?.refusal, .notSupported)
+        XCTAssertTrue(try Bed.handled(session, rejection.id))
+    }
+
     /// An unreadable registry says nothing about the request: that tick is skipped and the timer goes on.
     func testAnUnreadableRowSkipsATickAndKeepsThePendingSwitchTimer() async throws {
         let cloudFetch = RemoteFetchRecorder()

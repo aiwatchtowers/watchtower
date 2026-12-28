@@ -663,12 +663,10 @@ final class RelayUpgrader {
             do {
                 try await side.pullMailbox()
                 await self.afterMailboxRead?()
-                // The app may have left during the read: what is there stays for the next pass, which reads it all again.
-                guard self.mayReachRelay else { return }
-                _ = try await session.readOtherControls(over: secure) { control in
-                    guard await self.mayReachRelay else { return false }
-                    return await follower.handle(control: control, on: .relay)
-                }
+                // The app may have left during the read: what is not handled stays for the next pass, which reads it again.
+                _ = try await session.readOtherControls(over: secure, mayRead: { await self.mayReachRelay }, handler: { control in
+                    await follower.handle(control: control, on: .relay)
+                })
             } catch {
                 Self.logger.notice("relay upgrade: the relay mailbox was not read: \(String(describing: type(of: error)), privacy: .public)")
             }

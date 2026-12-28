@@ -209,6 +209,43 @@ final class CloudKitTransportStopTests: XCTestCase {
         XCTAssertTrue(database.calls.isEmpty, "a delete after the stop reaches no database")
     }
 
+    /// A stop between the registration of a direct call and its start: the caller hears "stopped", so nothing goes out.
+    /// The transport is an actor, which runs its jobs in order: the end is queued before the call's own task is.
+    func testACallEndedBeforeItStartedIsNeverMade() async throws {
+        let transport = CloudKitTransport.conditionalTesting(store: try .inMemory(), database: FakeConditionalDatabase())
+        let called = OSAllocatedUnfairLock(initialState: false)
+
+        let ended = await transport.endingACallBeforeItStarts { called.withLock { $0 = true } }
+
+        XCTAssertTrue(ended)
+        XCTAssertFalse(called.withLock { $0 })
+    }
+
+    /// The caller's own cancel reaches the call, as it did when the caller awaited it directly.
+    func testACancelledCallerEndsItsDirectCall() async throws {
+        let transport = CloudKitTransport.conditionalTesting(store: try .inMemory(), database: FakeConditionalDatabase())
+        let (never, held) = AsyncStream.makeStream(of: Void.self)
+        addTeardownBlock { held.finish() }
+        let (began, ended) = (OSAllocatedUnfairLock(initialState: false), OSAllocatedUnfairLock(initialState: false))
+        let caller = Task {
+            defer { ended.withLock { $0 = true } }
+            try await transport.untilStopped {
+                began.withLock { $0 = true }
+                for await _ in never {}
+                try Task.checkCancellation()
+            }
+        }
+        try await reached("the call did not begin") { began.withLock { $0 } }
+
+        caller.cancel()
+
+        try await reached("the caller's cancel did not reach the call") { ended.withLock { $0 } }
+        let result = await caller.result
+        XCTAssertThrowsError(try result.get()) { XCTAssertTrue($0 is CancellationError) }
+        let waiting = await transport.directCalls.count
+        XCTAssertEqual(waiting, 0)
+    }
+
     /// Yields until `condition`, bounded: one that never holds fails the test instead of hanging it.
     private func reached(_ message: String, _ condition: () -> Bool) async throws {
         for _ in 0..<100_000 where !condition() { await Task.yield() }
@@ -311,5 +348,19 @@ final class CloudKitTransportSendNowTests: XCTestCase {
         await transport.sendNow()
 
         XCTAssertEqual(engine.sendCount, 0, "a stopped transport sends nothing")
+    }
+}
+
+private extension CloudKitTransport {
+    /// Registers `call`, then ends every wait before the call's task gets the actor. true when the wait ended as stopped
+    /// and the actor ran the call's task after it.
+    func endingACallBeforeItStarts(_ call: @escaping @Sendable () -> Void) async -> Bool {
+        let wait = Task { try await self.untilStopped { call() } }
+        let end = Task { self.endDirectCalls() }
+        await end.value
+        var stopped = false
+        do { try await wait.value } catch { stopped = error is StoppedDirectCall }
+        for _ in 0..<100 { await Task.yield() }
+        return stopped
     }
 }

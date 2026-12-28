@@ -1879,9 +1879,16 @@ final class HubSession {
         SecureTransport(inner: inner, keys: sealKeys, rollback: store)
     }
 
+    /// This session's own transport, sealed: the mailbox of its route.
+    var ownTransport: SecureTransport { secure }
+
     /// Rule 12: the controls in the other transport's mailbox `side`, through this session's feed (`RelayFeed`).
-    func readOtherControls(over side: SecureTransport, handler: @escaping RelayFeed.SideHandler) async throws -> Int {
-        try await feed.readControls(over: side, handler: handler)
+    func readOtherControls(
+        over side: SecureTransport,
+        mayRead: @escaping @Sendable () async -> Bool = { true },
+        handler: @escaping RelayFeed.SideHandler
+    ) async throws -> Int {
+        try await feed.readControls(over: side, mayRead: mayRead, handler: handler)
     }
 
     /// Rule 15: drains the mailbox `side` this phone left, through this session's feed.

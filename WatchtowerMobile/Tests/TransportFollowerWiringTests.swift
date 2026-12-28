@@ -689,6 +689,7 @@ final class Bed {
     ) -> @MainActor (String, HubRoute) throws -> SideTransport {
         { hubID, route in
             sides.routes.append(route)
+            sides.onBuild?()
             let store = try TransportStore(path: paths.transportStorePath(hubID, route: route))
             guard case .hostedRelay = route else {
                 let marker = try XCTUnwrap(store.stashDirectory).appendingPathComponent("leftover")
@@ -1136,6 +1137,8 @@ final class SideClock {
 @MainActor
 final class SideBuilds {
     var routes: [HubRoute] = []
+    /// Runs as a side transport is built.
+    var onBuild: (() -> Void)?
     var cloud: [CloudSide] = []
     /// The sessions' pending-switch timer, stepped by hand (`Bed.tickPendingSwitch`).
     let switchTimer = TickSleeper()
