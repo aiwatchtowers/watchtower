@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** approved by the owner (ask #3274), screen 13 with it.
+**Status:** approved by the owner (ask #3274), screen 13 with it. **Task 17 was rewritten after that**, for the new §4.1 (approved, ask #1585): its own approval is the ask chain that starts at #1592, and no code of Task 17 is written before it.
 
 **Goal:** A new user sees only what is theirs: the Inbox is set up from their own words, unused modules look the same everywhere, a target is created as written, and help is one press away.
 
@@ -10,7 +10,7 @@
 
 **Tech Stack:** Go 1.26, SQLite (goose, SQLCipher), SwiftUI macOS 14+ with GRDB (`WatchtowerDesktop/`), the generated `WatchtowerInterface/` package, `WatchtowerKit/`, SwiftUI iOS 17+ (`WatchtowerMobile/`).
 
-**Spec:** [docs/superpowers/specs/2026-12-27-quiet-start-design.md](../specs/2026-12-27-quiet-start-design.md) (approved, ask #3271). Design and mockups, screens 1–13: [quiet-start](../../design/mockups/quiet-start/design.md). Section numbers (§), P, C and D numbers below are the spec's.
+**Spec:** [docs/superpowers/specs/2026-12-27-quiet-start-design.md](../specs/2026-12-27-quiet-start-design.md) (approved, ask #3271; §4.1 as rewritten for Task 17, ask #1585). Design and mockups, screens 1–13: [quiet-start](../../design/mockups/quiet-start/design.md). Section numbers (§), P, C and D numbers below are the spec's.
 
 ## Global Constraints
 
@@ -38,6 +38,8 @@
 8. **In a chat whose brainstorm is `open`, a standing trust does not apply.** `Registry.resolveTrust` answers `ask` for such a conversation, so a write tool waits for Approve like a `watchtower-action` block does. The stored trust is not changed and works again after the first accepted proposal.
 9. **The folded card sends 200 rows and more on request** (`FeedRequest.FoldedLimit`), so every folded item can be opened.
 10. **The clearing is announced in every state** (spec §1.5): before it, that it will come and why it failed; after it, that it was done, until the owner closes the line.
+11. **A source or an artifact pressed in the help panel opens in Chats.** They are drawn in the right panel of the Chats tab, which shows the work model only. So the press does what **Open in Chats** does, unsent text and queue included, and then opens that source or artifact there. The ⌘/ panel is not changed.
+12. **What opens the ⌘/ chat today still opens the ⌘/ chat**: Ask AI in the recordings search and a Learn card's prompt put their text into the work chat's box. When the help panel is up, the ⌘/ panel takes its place, also when Ask AI has no text to put.
 
 ## Review Focus
 
@@ -821,7 +823,7 @@ yourself. Set a due date only if the owner named one.
 
 **Depends on:** none. **Weight:** hard. **Covers:** §4.1, P26, P27, P32, P33, P34.
 
-**Files:** Create `DesignKit/ScreenHelpButton.swift`, `WatchtowerCore/Services/ScreenHelpTable.swift`, `WatchtowerCore/Services/HelpChatChoice.swift`, `Views/Chat/ScreenHelpCard.swift`, `Tests/ScreenHelpTests.swift`. Modify `App/Navigation.swift` (`sidebarToggleRow`), `App/AppState.swift`, `App/AppState+Chat.swift`, `App/AppState+HelpChat.swift`, `ViewModels/ChatViewModel.swift`, `Views/Chat/HelpChatPanel.swift`, `Views/Inbox/ActionStripView.swift`, `Views/Inbox/List/{InboxListPanel,InboxListSwitcher}.swift`, `docs/features/in-app-help.md`, `docs/guide/features/{ai-chat,menu,inbox}.md`. No tab's header is touched.
+**Files:** Create `DesignKit/ScreenHelpButton.swift`, `WatchtowerCore/Services/ScreenHelpTable.swift`, `WatchtowerCore/Services/HelpChatChoice.swift`, `Views/Chat/ScreenHelpCard.swift`, `Tests/ScreenHelpTests.swift`. Modify `App/Navigation.swift` (`sidebarToggleRow`), `App/AppState.swift`, `App/AppState+Chat.swift`, `App/AppState+HelpChat.swift`, `ViewModels/ChatViewModel.swift`, `Views/Chat/HelpChatPanel.swift`, `Views/Chat/ChatThreadView.swift`, `Views/Calendar/RecordingSearchView.swift`, `Views/Inbox/ActionStripView.swift`, `Views/Inbox/List/{InboxListPanel,InboxListSwitcher}.swift`, `docs/features/in-app-help.md`, `docs/guide/features/{ai-chat,menu,inbox}.md`. No tab's header is touched.
 
 **Interfaces — Produces:**
 
@@ -832,25 +834,31 @@ struct ScreenQuestion: Equatable { let text: String; let guide: GuideSection; le
 struct ScreenHelp { let title: String; let questions: [ScreenQuestion] } // one to three
 enum ScreenHelpTable { static func help(for: SidebarDestination) -> ScreenHelp } // a switch without default
 enum HelpChatChoice { static func decide(last: ChatLandingPolicy.LastConversation?, now: Date) -> ChatLandingPolicy.Decision }
+enum ChatPanelKind { case ask, help }
 extension AppState {
     var helpViewModel: ChatViewModel? // beside chatViewModel: the same client, its own saved keys
+    var chatPanel: ChatPanelKind? // the one panel on screen; isHelpChatShown stays, as "chatPanel is .ask"
     func askHelp(_ text: String, guide: GuideSection?) async
 }
 ```
 
-`helpViewModel` is a second `ChatViewModel` over the one `ChatClient`, with its own `UserDefaults` keys (the new-chat draft and the chats to discard), so the two never discard each other's drafts. Code that means the chat on screen (`AppState.chatViewModel` in the browser card, `AppState+Chat.swift:73`) is checked for a card shown in the help panel.
+`helpViewModel` is a second `ChatViewModel` over the one `ChatClient`, with its own `UserDefaults` keys for all three things a model saves: the new-chat draft, the chats to discard, and "the right panel is open". So the two never discard each other's drafts, and help never opens the right panel of a work chat, now or after a restart. The help model never opens a right panel at all: not on a press (decision 11), and not by itself when an answer writes an artifact. Code that means the chat on screen (`AppState.chatViewModel` in the browser card, `AppState+Chat.swift:73`) is checked for a card shown in the help panel.
+
+Whatever closes the ⌘/ panel today (a `watchtower-nav://` link, the welcome tour) closes either panel. Going to Chats closes the ⌘/ panel as today, and the help panel only when Chats shows the help chat itself.
 
 The questions and their sections are the table of §4.1, word for word. If `ScreenHelpTable` cannot see `SidebarDestination` from `WatchtowerCore`, it lives beside it in `App/`.
 
 - [ ] **Step 1: Write the failing tests.**
   - Table: `testEveryDestinationHasOneToThreeQuestions` (over `allCases`: different, none empty), `testEveryQuestionNamesAnExistingGuideSection` (reads `docs/guide/`, the anchors made as `guide.go` makes them).
   - Button: `testTheButtonIsInTheMenuRowOpenAndFolded`, `testInboxHasOneQuestionMark`, `testTheTourKeepsTheCardClosed`, `testCardClosesOnEscTabChangeAndCommandSlash`.
-  - Help chat: `testAQuestionGoesToAFreshHelpChatElseToANewOne` (just under and exactly 2 hours, deleted, archived, still answering), `testTheWorkChatItsReplyQueueAndDraftAreUntouched` (a saved chat with queued messages, which then go out by themselves; the new-chat screen), `testStartingHelpNeverDiscardsTheWorkChatsNewChat` (and the other way round; first use in a launch, after a restart), `testChatsAndCommandSlashStillOpenTheWorkChat`, `testAQuestionWaitsBehindARunningHelpReply`, `testUnreachableChatKeepsTheQuestionInTheHelpBox` (a fresh help chat, none, an old one; nothing is sent on reconnect), `testOnePanelAtATime` (each with its own title), `testNewStartsAnotherHelpChat`, `testOpenInChatsTakesTheBoxAndTheQueueAlong` (also when the chat is picked in the list; off with no help chat yet), `testDeletingTheHelpChatClosesThePanelAndKeepsTheText` (deleted, archived, undone), `testTheHelpChatOpenInChatsTakesTheQuestionThere`.
+  - Card: `testTheFieldSendsTheTypedWordsWithTheScreen` (closes the card; an empty or blank field sends nothing), `testReadTheGuideOpensTheGuide` (with and without a tool), `testNoToolReplacesTheFieldWithSetUpAI` (the line, the arrows, no field; **Set Up AI** opens Settings → AI).
+  - Help chat: `testAQuestionGoesToAFreshHelpChatElseToANewOne` (just under and exactly 2 hours, deleted, archived, still answering), `testTheWorkChatItsReplyQueueAndDraftAreUntouched` (a saved chat with queued messages, which then go out by themselves; the new-chat screen), `testStartingHelpNeverDiscardsTheWorkChatsNewChat` (and the other way round; first use in a launch, after a restart), `testChatsAndCommandSlashStillOpenTheWorkChat`, `testAQuestionWaitsBehindARunningHelpReply`, `testUnreachableChatKeepsTheQuestionInTheHelpBox` (a fresh help chat, none, an old one; nothing is sent on reconnect), `testOnePanelAtATime` (each with its own title), `testAskAIAndLearnCardsShowTheWorkChatOverHelp` (Ask AI with text and without; the text is in the work box, the help box is unchanged), `testNavLinkAndTourCloseTheHelpPanel`, `testASourceOrArtifactInHelpOpensInChats` (the right panel shows it), `testHelpNeverSavesTheRightPanelOpen` (an answer that writes an artifact; a new work model afterwards), `testNewStartsAnotherHelpChat`, `testOpenInChatsTakesTheBoxAndTheQueueAlong` (also when the chat is picked in the list; off with no help chat yet), `testDeletingTheHelpChatClosesThePanelAndKeepsTheText` (deleted, archived, undone), `testTheHelpChatOpenInChatsTakesTheQuestionThere`.
   - No AI: `testNoToolOpensTheGuideAndMakesNoChatCall`, `testAPendingOrFailedCheckCountsAsAvailable`, `testAProviderWithoutAToolCountsAsAvailable`, `testNotSignedInShowsReadInTheGuide` (and not for a typed question or another error), `testCheatSheetOpensWithoutAProvider` (P27: no chat call).
 - [ ] **Step 2:** `make test-swift FILTER=ScreenHelpTests`: FAIL.
 - [ ] **Step 3:** Implement. The question never passes through the work chat's model.
-- [ ] **Step 4:** `FILTER='ScreenHelpTests|HelpChatPolicyTests|ActionStripActionsViewTests|InboxReadingPaneTests|NoOwnerEmptyStateViewTests'`: PASS; `go test ./docs/guide/` for the changed pages.
-- [ ] **Step 5:** Shots: the card on Targets, Inbox and Usage; the menu folded; no AI; the help panel with the link under the error. Commit `feat(help): the same question mark on every tab`.
+- [ ] **Step 4:** `FILTER='ScreenHelpTests|HelpChatPolicyTests|ActionStripActionsViewTests|InboxReadingPaneTests|NoOwnerEmptyStateViewTests|PopoverSurfaceTests|RecordingSearchViewTests|InboxRouteTests|WelcomeTourAppStateTests|ChatReadingPlaceMacTests|MainChatLiveLineTests'`: PASS; `go test ./docs/guide/` for the changed pages.
+- [ ] **Step 5:** Read every guide section of the table and check that it answers its question; the test sees only that it exists. A section that does not answer gets the missing sentences in its page, by `docs/guide/WRITING.md`. A question or a section is not swapped for another without the owner: the table is approved. The report lists all the questions with "answers" or what was added.
+- [ ] **Step 6:** Shots: the card on Targets, Inbox and Usage; the menu folded; no AI; the help panel with the link under the error. Commit `feat(help): the same question mark on every tab`.
 
 **Failure and restart:** the panel's present errors and Retry apply. A question not yet sent when the app quits is not sent later. The id of the help chat survives a restart; the link under an error does not.
 
