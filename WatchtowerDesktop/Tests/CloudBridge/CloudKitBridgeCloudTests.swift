@@ -1,4 +1,4 @@
-import CloudBridgeCore
+@testable import CloudBridgeCore
 import CloudKit
 import XCTest
 
@@ -198,6 +198,82 @@ final class CloudKitBridgeCloudTests: XCTestCase {
         XCTAssertEqual(bridgeFailureClass(CKError(.networkFailure)), "unavailable")
     }
 
+    /// The codes that say CloudKit does not answer (and the ones the mapping does not list) keep the
+    /// `unavailable` class.
+    func testUnlistedCKErrorCodesStayUnavailable() {
+        for code in [
+            CKError.Code.internalError, .serverRejectedRequest, .partialFailure, .networkUnavailable, .networkFailure,
+            .serviceUnavailable, .serverResponseLost, .accountTemporarilyUnavailable, .operationCancelled,
+            .incompatibleVersion
+        ] {
+            XCTAssertEqual(bridgeFailureClass(CKError(code)), "unavailable", "\(code.rawValue)")
+        }
+    }
+
+    /// #3866: a code about one record's asset, as that record's own result, refuses it alone (the hub stops its
+    /// publish cycle at a write refused `unavailable` whole), and the log still names the code.
+    func testCodesThatRefuseARecordAreBadRequest() async throws {
+        for code in [CKError.Code.assetFileNotFound, .assetFileModified, .assetNotAvailable] {
+            db.saveAnswers = ["k1": .failed(CKError(code))]
+            db.deleteFailures = ["k1": CKError(code)]
+            let saved = try await cloud.save(zone: data, [CloudWrite(name: "k1", envelope: env)])
+            let deleted = try await cloud.delete(zone: data, [CloudDeletion(name: "k1")])
+            XCTAssertEqual(saved, [.refused("bad_request")], "\(code.rawValue)")
+            XCTAssertEqual(deleted, [.refused("bad_request")], "\(code.rawValue)")
+            XCTAssertEqual(UnlistedErrors.key(CKError(code)), "\(CKError.errorDomain)/\(code.rawValue)")
+        }
+    }
+
+    /// The same code as the failure of the request says nothing about a record: `unavailable`, which stops the
+    /// hub's cycle, for the whole call and for the items left when an earlier request went through.
+    func testAWholeCallFailureKeepsUnavailableWhateverItsCode() async throws {
+        for code in [CKError.Code.assetFileNotFound, .assetFileModified, .assetNotAvailable] {
+            db.saveFailure = CKError(code)
+            do {
+                _ = try await cloud.save(zone: data, [CloudWrite(name: "k1", envelope: env)])
+                XCTFail("a failed request was answered")
+            } catch {
+                XCTAssertEqual(bridgeFailureClass(error), "unavailable", "\(code.rawValue)")
+            }
+            XCTAssertEqual(
+                CloudKitBridgeCloud.partial([.done(nil), nil], after: CKError(code)), [.done(nil), .refused("unavailable")],
+                "\(code.rawValue)"
+            )
+        }
+    }
+
+    /// The save's answers about one record: a refusal of it, a reply that is no record of the hub's, no answer.
+    func testARecordRefusedAloneIsBadRequestAndAMissingAnswerIsUnavailable() async throws {
+        let stray = CKRecord(recordType: "Other", recordID: CKRecord.ID(recordName: "stray", zoneID: zoneID(data)))
+        db.saveAnswers = [
+            "refused": .failed(CKError(.assetNotAvailable)),
+            "rejected": .failed(CKError(.serverRejectedRequest)),
+            "stray": .saved(DatabaseRecord(record: stray, changeTag: "t-1")),
+            "silent": DatabaseSaveResult?.none
+        ]
+        let results = try await cloud.save(zone: data, ["refused", "stray", "rejected", "silent", "good"].map { CloudWrite(name: $0, envelope: env) })
+        XCTAssertEqual(Array(results.prefix(4)), [
+            .refused("bad_request"), .refused("bad_request"), .refused("unavailable"), .refused("unavailable")
+        ])
+        guard case .done = results[4] else { return XCTFail("\(results)") }
+    }
+
+    func testUnlistedErrorsAreCountedByDomainAndCode() {
+        var unlisted = UnlistedErrors()
+        for _ in 0..<3 { unlisted.add(CKError(.serverRejectedRequest)) }
+        unlisted.add(CKError(.internalError))
+        unlisted.add(CKError(.quotaExceeded))
+        unlisted.add(BridgeCloudFailure.unavailable)
+        XCTAssertEqual(unlisted.counts, [
+            "\(CKError.errorDomain)/\(CKError.Code.serverRejectedRequest.rawValue)": 3,
+            "\(CKError.errorDomain)/\(CKError.Code.internalError.rawValue)": 1
+        ])
+
+        var other = UnlistedErrors()
+        other.add(NSError(domain: "com.example.acme", code: 7))
+        XCTAssertEqual(other.counts, ["com.example.acme/7": 1])
+    }
+
     /// #1750: retiring another spelling deletes exactly the zones and the subscription named with it — zone
     /// names are case-sensitive, so the records of the hub's own (lowercase) zones stay — and never the hub's own.
     func testRetireZonesDeletesExactlyTheOtherSpelling() async throws {
@@ -261,7 +337,9 @@ final class FakeDatabase: BridgeDatabase, @unchecked Sendable {
     private var _saveFailureAfter = 0
     private var _passedSaves = 0
     private var _saveSizes: [Int] = []
+    private var _saveAnswers: [String: DatabaseSaveResult?] = [:]
     private var _deleteSizes: [Int] = []
+    private var _deleteFailures: [String: CKError] = [:]
 
     var policies: [CKModifyRecordsOperation.RecordSavePolicy] { lock.withLock { _policies } }
     var fetches: [[CKRecord.ID]] { lock.withLock { _fetches } }
@@ -295,6 +373,16 @@ final class FakeDatabase: BridgeDatabase, @unchecked Sendable {
     var saveFailureAfter: Int {
         get { lock.withLock { _saveFailureAfter } }
         set { lock.withLock { _saveFailureAfter = newValue } }
+    }
+    /// Answers a save gives for these names instead of storing them; nil leaves the name out of the answer.
+    var saveAnswers: [String: DatabaseSaveResult?] {
+        get { lock.withLock { _saveAnswers } }
+        set { lock.withLock { _saveAnswers = newValue } }
+    }
+    /// Names whose deletion fails alone, with its error.
+    var deleteFailures: [String: CKError] {
+        get { lock.withLock { _deleteFailures } }
+        set { lock.withLock { _deleteFailures = newValue } }
     }
     /// Records per save / delete request, in call order (refused requests included).
     var saveSizes: [Int] { lock.withLock { _saveSizes } }
@@ -353,6 +441,10 @@ final class FakeDatabase: BridgeDatabase, @unchecked Sendable {
             var out: [CKRecord.ID: DatabaseSaveResult] = [:]
             for save in saves {
                 let id = save.record.recordID
+                if let answer = _saveAnswers[id.recordName] {
+                    out[id] = answer
+                    continue
+                }
                 let current = store[id]
                 if policy == .ifServerRecordUnchanged, save.baseTag != current?.changeTag {
                     out[id] = .changed(current)
@@ -374,6 +466,10 @@ final class FakeDatabase: BridgeDatabase, @unchecked Sendable {
             try limitGate(ids)
             var out: [CKRecord.ID: Result<Void, any Error>] = [:]
             for id in ids {
+                if let failure = _deleteFailures[id.recordName] {
+                    out[id] = .failure(failure)
+                    continue
+                }
                 store[id] = nil
                 out[id] = .success(())
             }

@@ -50,18 +50,21 @@ type fillState struct {
 // the link's answer must not wait, and the count travels with the heartbeat.
 var firstOfFill = append(slices.Clone(UrgentKinds), KindHeartbeat)
 
-// fillOrder is a newly linked cycle's publishOrder: firstOfFill, then the rest.
+// fillOrder is a newly linked cycle's publishOrder: firstOfFill, then the
+// rest. The heartbeat, first in publishOrder, comes after the urgent kinds
+// here: the link's answer goes before it.
 var fillOrder = func() []Kind {
-	var first, rest []Kind
+	var urgent, rest []Kind
 	for _, k := range publishOrder {
-		if slices.Contains(firstOfFill, k) {
-			first = append(first, k)
-		} else {
+		switch {
+		case k == KindHeartbeat:
+		case slices.Contains(firstOfFill, k):
+			urgent = append(urgent, k)
+		default:
 			rest = append(rest, k)
 		}
 	}
-	// The heartbeat is not urgent, so publishOrder already has it last here.
-	return append(first, rest...)
+	return slices.Concat(urgent, []Kind{KindHeartbeat}, rest)
 }()
 
 // FirstLoad reads the fill's state. Safe from any goroutine, OnFirstLoad
@@ -175,7 +178,7 @@ func (p *Publisher) countFill(ctx context.Context) {
 	p.mu.Lock()
 	done := p.fill.counted != nil
 	p.mu.Unlock()
-	if done {
+	if done || ctx.Err() != nil {
 		return
 	}
 	counts := map[Kind]int{}
@@ -188,6 +191,9 @@ func (p *Publisher) countFill(ctx context.Context) {
 			err error
 		)
 		for _, s := range p.sourcesOf(k) {
+			if ctx.Err() != nil {
+				return
+			}
 			var items []Item
 			if items, err = s.Items(ctx); err != nil {
 				break

@@ -41,8 +41,8 @@ type board struct {
 	walks int
 }
 
-func loadBoard(d *db.DB, workbenchID int64) (*board, error) {
-	nodes, err := d.GetWorkbenchBoard(workbenchID)
+func loadBoard(ctx context.Context, d *db.DB, workbenchID int64) (*board, error) {
+	nodes, err := d.GetWorkbenchBoardContext(ctx, workbenchID)
 	if err != nil {
 		return nil, fmt.Errorf("reading workbench %d board: %w", workbenchID, err)
 	}
@@ -204,12 +204,12 @@ func leafOwners(b *board, links map[int64]db.LeafStamp, binds []db.SessionBindin
 
 // loadOwners reads the stamps of workbench workbenchID and resolves the leaf
 // owners on board b.
-func loadOwners(d *db.DB, b *board, workbenchID int64) (map[int64]int64, error) {
-	links, err := d.SessionLeafOwners(workbenchID)
+func loadOwners(ctx context.Context, d *db.DB, b *board, workbenchID int64) (map[int64]int64, error) {
+	links, err := d.SessionLeafOwners(ctx, workbenchID)
 	if err != nil {
 		return nil, err
 	}
-	binds, err := d.SessionBindings(workbenchID)
+	binds, err := d.SessionBindings(ctx, workbenchID)
 	if err != nil {
 		return nil, err
 	}
@@ -396,15 +396,15 @@ func loadScope(ctx context.Context, d *db.DB, workbenchID, sessionID int64) (Ses
 	if err != nil {
 		return Session{}, scope{}, err
 	}
-	b, err := loadBoard(d, workbenchID)
+	b, err := loadBoard(ctx, d, workbenchID)
 	if err != nil {
 		return Session{}, scope{}, err
 	}
-	linked, err := d.SessionLinkedTargets(sessionID)
+	linked, err := d.SessionLinkedTargetsContext(ctx, sessionID)
 	if err != nil {
 		return Session{}, scope{}, err
 	}
-	owners, err := loadOwners(d, b, workbenchID)
+	owners, err := loadOwners(ctx, d, b, workbenchID)
 	if err != nil {
 		return Session{}, scope{}, err
 	}

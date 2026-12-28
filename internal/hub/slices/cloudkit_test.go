@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -126,5 +128,32 @@ func TestSignalRecordCarriesOnlyTheWireName(t *testing.T) {
 	}
 	if bytes.Contains(b, alert.GetEnvelope()[:16]) || bytes.Contains(b, []byte(marker)) {
 		t.Fatal("the signal record carries the alert's bytes")
+	}
+}
+
+// #3866: the CloudKit client's error for the bridge's bad_request is not
+// unavailable, and a record refused with it, though the only one of its save,
+// is skipped: the later kinds still go. Which CloudKit errors the bridge
+// answers so is its own test's (CloudKitBridgeCloudTests).
+func TestABadRequestRefusalIsNotUnavailableAndSkipsItsRecord(t *testing.T) {
+	const relayID = "acmehub"
+	r := newRig(t, transport.KindCloudKit)
+	dir := bridgefake.Dir(t)
+	bridge := bridgefake.Serve(t, dir)
+	client := cloudkit.New(cloudkit.Config{Dir: dir, HubID: r.kr.HubID().String(), RelayID: relayID})
+	t.Cleanup(func() { _ = client.Close() })
+	bridge.FailNext("delete", "bad_request")
+	_, bad := client.Delete(context.Background(), transport.DataZone(relayID), []transport.DeleteItem{{Name: "x"}})
+	if bad == nil || !strings.Contains(bad.Error(), "bad_request") || errors.Is(bad, transport.ErrUnavailable) {
+		t.Fatalf("the client's bad_request = %v", bad)
+	}
+
+	ask, target := &fakeSource{kind: "owner_ask"}, &fakeSource{kind: "target"}
+	ask.set(item("1", `{"id":1}`))
+	target.set(item("1", `{"id":1}`))
+	tr := &outcomeTransport{Fake: r.tr, refuse: map[string]error{r.wireName("owner_ask-1"): bad}}
+	rep := r.cycle(r.publisherWith(Config{Transport: tr}, ask, target))
+	if rep.Saved != 1 || !slices.Equal(rep.Skipped, []string{"owner_ask-1"}) || len(rep.Unfinished) != 0 {
+		t.Fatalf("Cycle = %+v, want the refused record skipped and the target saved", rep)
 	}
 }

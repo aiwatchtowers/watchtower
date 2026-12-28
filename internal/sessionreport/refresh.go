@@ -119,7 +119,7 @@ func refresh(ctx context.Context, d *db.DB, workbenchID int64, folder benchFolde
 	if folder.id == 0 {
 		return RefreshResult{Note: "PR states not refreshed: the workbench has no folder row"}, nil, nil
 	}
-	cache, err := d.PRStates(workbenchID, folder.id)
+	cache, err := d.PRStatesContext(ctx, workbenchID, folder.id)
 	if err != nil {
 		return RefreshResult{Note: "PR states not refreshed: " + err.Error()}, nil, nil
 	}

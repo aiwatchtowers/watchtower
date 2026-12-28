@@ -83,7 +83,7 @@ type TerminalSession struct {
 // guard) read them as NULL rather than failing the row. The column check is
 // cached per handle once found (the hooks' hot path).
 func (db *DB) terminalFolderLinkCols() (string, error) {
-	ok, err := db.hasColumnsCached("terminal_sessions", "workbench_folder_id", "parent_session_id")
+	ok, err := db.hasColumnsCached(context.Background(), "terminal_sessions", "workbench_folder_id", "parent_session_id")
 	if err != nil {
 		return "", err
 	}

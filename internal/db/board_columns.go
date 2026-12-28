@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -125,7 +126,7 @@ func (db *DB) GetBoardColumns(projectID int64) (BoardColumns, error) {
 
 func getBoardColumnsOn(q interface {
 	QueryRow(string, ...any) *sql.Row
-	Query(string, ...any) (*sql.Rows, error)
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, projectID int64) (BoardColumns, error) {
 	var hiddenJSON sql.NullString
 	err := q.QueryRow(`SELECT board_hidden_statuses FROM projects WHERE id = ?`, projectID).Scan(&hiddenJSON)
@@ -143,7 +144,7 @@ func getBoardColumnsOn(q interface {
 		}
 		out.Hidden = normalizeHidden(stored)
 	}
-	cols, err := readBoardColumnRows(q, projectID)
+	cols, err := readBoardColumnRows(context.Background(), q, projectID)
 	if err != nil {
 		return BoardColumns{}, err
 	}
@@ -153,10 +154,10 @@ func getBoardColumnsOn(q interface {
 
 // readBoardColumnRows reads workbench projectID's column rows in board order,
 // without touching its hidden-status setting.
-func readBoardColumnRows(q interface {
-	Query(string, ...any) (*sql.Rows, error)
+func readBoardColumnRows(ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, projectID int64) ([]BoardColumn, error) {
-	rows, err := q.Query(`SELECT id, status, title, description, position FROM workbench_board_columns
+	rows, err := q.QueryContext(ctx, `SELECT id, status, title, description, position FROM workbench_board_columns
 		WHERE project_id = ? ORDER BY `+boardStatusOrderSQL+`, position, id`, projectID)
 	if err != nil {
 		return nil, fmt.Errorf("reading workbench %d board columns: %w", projectID, err)
@@ -521,8 +522,8 @@ func setTargetColumnTx(tx *sql.Tx, targetID int64, status string, columnID *int6
 // boardLeafColumns maps each leaf target of workbench workbenchID to its
 // effective column title, or returns nil when the workbench defines no
 // columns. A parent's stored column is ignored (spec §3).
-func (db *DB) boardLeafColumns(workbenchID int64, targets []Target) (map[int64]string, error) {
-	cols, err := readBoardColumnRows(db, workbenchID)
+func (db *DB) boardLeafColumns(ctx context.Context, workbenchID int64, targets []Target) (map[int64]string, error) {
+	cols, err := readBoardColumnRows(ctx, db, workbenchID)
 	if err != nil {
 		return nil, err
 	}
@@ -530,7 +531,7 @@ func (db *DB) boardLeafColumns(workbenchID int64, targets []Target) (map[int64]s
 	if len(def.Columns) == 0 {
 		return nil, nil
 	}
-	rows, err := db.Query(`SELECT t.id, c.title FROM targets t JOIN workbench_board_columns c ON c.id = t.board_column_id
+	rows, err := db.QueryContext(ctx, `SELECT t.id, c.title FROM targets t JOIN workbench_board_columns c ON c.id = t.board_column_id
 		WHERE t.project_id = ?`, workbenchID)
 	if err != nil {
 		return nil, fmt.Errorf("reading board target columns: %w", err)
