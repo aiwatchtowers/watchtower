@@ -41,7 +41,7 @@ func Summaries(ctx context.Context, d *db.DB, workbenchID int64) ([]Summary, err
 	}
 	states := map[int64]map[string]db.PRState{}
 	for _, f := range sessionFolders(sessions) {
-		if states[f.id], err = folderPRStates(d, workbenchID, f.id); err != nil {
+		if states[f.id], err = folderPRStates(ctx, d, workbenchID, f.id); err != nil {
 			return nil, err
 		}
 	}
@@ -114,7 +114,7 @@ func RefreshedSummaries(ctx context.Context, d *db.DB, workbenchID int64, opts R
 			notes = append(notes, res.Note)
 		}
 		if cache == nil {
-			if cache, err = folderPRStates(d, workbenchID, f.id); err != nil {
+			if cache, err = folderPRStates(ctx, d, workbenchID, f.id); err != nil {
 				return nil, RefreshResult{Note: strings.Join(notes, "; ")}, err
 			}
 			// Nothing was checked.
@@ -158,7 +158,7 @@ type agentSession struct {
 // agentSessions is every agent session of workbench workbenchID with its
 // scope, in session id order.
 func agentSessions(ctx context.Context, d *db.DB, workbenchID int64) ([]agentSession, error) {
-	b, err := loadBoard(d, workbenchID)
+	b, err := loadBoard(ctx, d, workbenchID)
 	if err != nil {
 		return nil, err
 	}
@@ -166,7 +166,7 @@ func agentSessions(ctx context.Context, d *db.DB, workbenchID int64) ([]agentSes
 	if err != nil {
 		return nil, err
 	}
-	owners, err := loadOwners(d, b, workbenchID)
+	owners, err := loadOwners(ctx, d, b, workbenchID)
 	if err != nil {
 		return nil, err
 	}
