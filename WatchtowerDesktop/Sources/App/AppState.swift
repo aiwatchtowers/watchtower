@@ -559,7 +559,7 @@ final class AppState {
     /// children or ask macOS for permissions; nil runs the real thing
     /// (`daemonManager`, `wireAppDatabase`'s body).
     @ObservationIgnored var daemonControlOverride: (any DaemonControl)?
-    /// The Desktop's one tower client (`AppState+Tower`); tests set their own.
+    /// The tower client the screens share (`AppState+Tower`); tests set their own. Only the Mac's load has another (`AppState+MacLoad`).
     @ObservationIgnored lazy var towerClient: TowerClient = makeTowerClient()
     @ObservationIgnored lazy var macLoad = makeMacLoadModel() // AppState+MacLoad: Usage → This Mac and the tray line
     @ObservationIgnored lazy var notificationsViewModel = makeNotificationsViewModel() // AppState+Tower

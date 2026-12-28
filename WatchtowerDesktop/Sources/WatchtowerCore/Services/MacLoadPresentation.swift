@@ -164,6 +164,20 @@ package struct MacLoadChartData: Equatable, Sendable {
         Self.roundTop((read + written).map(\.value).max() ?? 0)
     }
 
+    /// The two-line charts for VoiceOver: each line's name and last value.
+    package var spokenMemory: String { Self.spoken([("used", memory), ("swap", swap)], unit: "GB") }
+    package var spokenSpeed: String { Self.spoken([("read", read), ("write", written)], unit: "MB/s") }
+
+    private static func spoken(_ lines: [(name: String, points: [MacLoadChartPoint])], unit: String) -> String {
+        let values = lines.compactMap { line in line.points.last.map { "\(line.name) \(number($0.value)) \(unit)" } }
+        return values.isEmpty ? "no data" : "last " + values.joined(separator: ", ")
+    }
+
+    /// A value or a scale mark: at most one decimal.
+    package static func number(_ value: Double) -> String {
+        value.formatted(.number.precision(.fractionLength(0...1)).grouping(.never).locale(Locale(identifier: "en_US_POSIX")))
+    }
+
     /// Five times across the axis; the last is now.
     package func ticks(timeZone: TimeZone = .current) -> [(date: Date, label: String)] {
         let format = DateFormatter()

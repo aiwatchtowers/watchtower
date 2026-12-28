@@ -9,7 +9,7 @@ struct MacLoadView: View {
     @Bindable var model: MacLoadModel
 
     var body: some View {
-        MacLoadContent(live: model.live, charts: model.charts, period: $model.period)
+        MacLoadContent(live: model.live, charts: model.charts, installedMemory: model.installedMemory, period: $model.period)
             .macLoadViewer(.tab, of: model)
     }
 }
@@ -18,6 +18,7 @@ struct MacLoadView: View {
 struct MacLoadContent: View {
     let live: MacLoadLive
     let charts: MacLoadCharts
+    var installedMemory: Int64?
     @Binding var period: MacLoadPeriod
 
     var body: some View {
@@ -32,16 +33,23 @@ struct MacLoadContent: View {
                 .fixedSize(horizontal: false, vertical: true)
                 if let note = live.note(charts: charts) {
                     Text(note).font(.callout).foregroundStyle(.secondary)
-                } else if case .data(let data) = charts {
+                } else if load != nil {
                     KitSegmentedPicker(title: "Period", selection: $period,
                                        segments: MacLoadPeriod.allCases.map { KitSegment(value: $0, title: $0.title) })
-                    MacLoadChartList(data: data, installedMemory: load?.memTotal,
-                                     diskUsed: MacLoadPresentation.diskUsedPercent(load))
-                        .equatable()
+                    if let drawnCharts {
+                        MacLoadChartList(data: drawnCharts, installedMemory: installedMemory,
+                                         diskUsed: MacLoadPresentation.diskUsedPercent(load))
+                            .equatable()
+                    }
                 }
             }
             .padding(Spacing.wide)
         }
+    }
+
+    /// The charts of the picked period, never another one's.
+    var drawnCharts: MacLoadChartData? {
+        if case .data(let data) = charts, data.period == period { data } else { nil }
     }
 
     private func tile(_ title: String, _ value: String) -> some View {
@@ -78,22 +86,23 @@ struct MacLoadChartList: View, Equatable {
                   lines: [Line(name: "CPU", points: data.cpu, color: Tone.status("blue"))], top: 100, unit: "%")
             chart("Memory", lines: [Line(name: "used", points: data.memory, color: Tone.status("purple")),
                                     Line(name: "swap", points: data.swap, color: Tone.warning)],
-                  top: data.memoryTop(installed: installedMemory), unit: " GB")
+                  top: data.memoryTop(installed: installedMemory), unit: " GB", spoken: data.spokenMemory)
             chart("Disk space", note: diskUsed.map { "used, " + $0 } ?? "used",
                   lines: [Line(name: "used", points: data.diskUsed, color: Tone.status("green"))], top: 100, unit: "%")
             chart("Disk speed", lines: [Line(name: "read", points: data.read, color: Tone.status("blue")),
                                         Line(name: "write, MB/s", points: data.written, color: Tone.status("green"))],
-                  top: data.speedTop, unit: "", showsTimes: true)
+                  top: data.speedTop, unit: "", spoken: data.spokenSpeed, showsTimes: true)
         }
     }
 
-    /// One chart under its title. Without a `note` the lines are named beside it.
+    /// One chart under its title. Two lines are named beside it; one has its
+    /// `note` there. VoiceOver reads `spoken`, else the note.
     private func chart(
-        _ title: String, note: String? = nil, lines: [Line], top: Double, unit: String, showsTimes: Bool = false
+        _ title: String, note: String? = nil, lines: [Line], top: Double, unit: String, spoken: String? = nil, showsTimes: Bool = false
     ) -> some View {
         VStack(alignment: .leading, spacing: Spacing.regular) {
             HStack(spacing: Spacing.medium) {
-                Text(title).font(.callout.weight(.semibold))
+                Text(title).font(.callout.weight(.semibold)).accessibilityAddTraits(.isHeader)
                 if lines.count == 1 {
                     if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
                 } else {
@@ -107,7 +116,8 @@ struct MacLoadChartList: View, Equatable {
             }
             plot(lines, top: top, unit: unit, showsTimes: showsTimes)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel([title, note, "over the last \(data.period.rawValue)"].compactMap { $0 }.joined(separator: ", "))
+                .accessibilityLabel("\(title) over the last \(data.period.rawValue)")
+                .accessibilityValue(spoken ?? note ?? "no data")
         }
     }
 
@@ -135,7 +145,7 @@ struct MacLoadChartList: View, Equatable {
                 AxisGridLine()
                 AxisValueLabel {
                     // One width, so that the four time axes line up.
-                    Text((value.as(Double.self) ?? 0).formatted(.number.precision(.fractionLength(0...1)).grouping(.never)) + unit)
+                    Text(MacLoadChartData.number(value.as(Double.self) ?? 0) + unit)
                         .frame(width: Self.scaleWidth, alignment: .leading)
                 }
             }

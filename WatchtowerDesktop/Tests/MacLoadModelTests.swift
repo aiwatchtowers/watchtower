@@ -18,6 +18,8 @@ final class MacLoadModelTests: XCTestCase {
         var state: MacLoadState? = MacLoadState(enabled: true, at: "2026-12-27T10:00:00Z", cpuPercent: 34)
         var points: [MacLoadPeriod: [MacLoadPoint]] = [:]
         var holds = false
+        var holdsHistory = false
+        var historyFails = false
         private(set) var gets = 0
         private(set) var periods: [MacLoadPeriod] = []
         private var held: [CheckedContinuation<Void, Never>] = []
@@ -30,7 +32,8 @@ final class MacLoadModelTests: XCTestCase {
 
         func history(_ period: MacLoadPeriod) async -> MacLoadHistory? {
             periods.append(period)
-            guard let state else { return nil }
+            if holdsHistory { await withCheckedContinuation { held.append($0) } }
+            guard let state, !historyFails else { return nil }
             guard state.enabled else { return MacLoadHistory(enabled: false) }
             return MacLoadHistory(
                 enabled: true, start: "2026-12-26T10:00:00Z", end: "2026-12-27T10:00:00Z", stepSeconds: 480,
@@ -39,6 +42,7 @@ final class MacLoadModelTests: XCTestCase {
 
         func release() {
             holds = false
+            holdsHistory = false
             held.forEach { $0.resume() }
             held = []
         }
@@ -94,6 +98,7 @@ final class MacLoadModelTests: XCTestCase {
         XCTAssertEqual(daemon.gets, 3)
         XCTAssertEqual(daemon.periods, [.day])
         XCTAssertEqual(model.live, .waiting, "old numbers are not shown to the next viewer")
+        XCTAssertEqual(model.charts, .waiting, "nor old charts")
     }
 
     func testTheTrayAloneReadsNoHistory() async {
@@ -114,6 +119,51 @@ final class MacLoadModelTests: XCTestCase {
         await settle("the week shown") {
             if case .data(let data) = model.charts { data.period == .week } else { false }
         }
+    }
+
+    private func shows(_ period: MacLoadPeriod) -> Bool {
+        if case .data(let data) = model.charts { data.period == period } else { false }
+    }
+
+    /// The day's answer comes after the owner picked the week.
+    func testALateAnswerForAnOldPeriodIsDropped() async {
+        daemon.holdsHistory = true
+        model.appear(.tab)
+        await settle("the day is asked") { daemon.periods == [.day] }
+        daemon.holdsHistory = false
+        model.period = .week
+        await settle("the week shown") { shows(.week) }
+        daemon.release()
+        await turns()
+        XCTAssertTrue(shows(.week))
+    }
+
+    /// A failed history read is tried again with the numbers' own pace.
+    func testAFailedHistoryReadIsTriedAgainAfterTwoSeconds() async {
+        daemon.historyFails = true
+        model.appear(.tab)
+        await settle("the first try") { daemon.periods == [.day] }
+        await clock.waitForSleepers(2)
+        clock.advance(by: .milliseconds(1_900))
+        await turns()
+        XCTAssertEqual(daemon.periods, [.day], "no sooner than the poll")
+        daemon.historyFails = false
+        clock.advance(by: .milliseconds(100))
+        await settle("the charts") { shows(.day) }
+        XCTAssertEqual(daemon.periods, [.day, .day])
+    }
+
+    /// Another period's charts never stand under the picked one, and the
+    /// picker is there to leave it.
+    func testOnlyThePickedPeriodsChartsAreDrawn() throws {
+        let load = MacLoadState(enabled: true, at: "2026-12-27T10:00:00Z", cpuPercent: 34)
+        let day = MacLoadShotFixtures.charts(.day)
+        XCTAssertNotNil(MacLoadContent(live: .answered(load), charts: day, period: .constant(.day)).drawnCharts)
+        let week = MacLoadContent(live: .answered(load), charts: day, period: .constant(.week))
+        XCTAssertNil(week.drawnCharts)
+        XCTAssertNoThrow(try week.inspect().find(text: "Year"))
+        let failed = MacLoadContent(live: .answered(load), charts: .waiting, period: .constant(.day))
+        XCTAssertNoThrow(try failed.inspect().find(text: "Year"))
     }
 
     // MARK: - No history
@@ -176,6 +226,51 @@ final class MacLoadModelTests: XCTestCase {
         await turns()
         XCTAssertEqual(model.live, .waiting)
         XCTAssertEqual(clock.sleeperCount, 0)
+    }
+
+    /// A popup opened and closed again and again over a daemon that does not
+    /// answer: one read waits, and the viewer who stays gets its answer.
+    func testViewingsShareTheOutstandingRead() async {
+        daemon.holds = true
+        for _ in 0..<3 {
+            model.appear(.tray)
+            await clock.waitForSleepers(1)
+            model.disappear(.tray)
+            await clock.waitForSleepers(0)
+        }
+        model.appear(.tray)
+        await clock.waitForSleepers(1)
+        XCTAssertEqual(daemon.gets, 1)
+        daemon.release()
+        await settle("the shared answer") { model.live.trayState?.cpuPercent == 34 }
+        clock.advance(by: .seconds(2))
+        await settle("the next read is a new one") { daemon.gets == 2 }
+    }
+
+    func testHistoryReadsAreSharedAcrossViewingsToo() async {
+        daemon.holdsHistory = true
+        for _ in 0..<3 {
+            model.appear(.tab)
+            await clock.waitForSleeper(at: .seconds(2))
+            model.disappear(.tab)
+            await clock.waitForSleepers(0)
+        }
+        XCTAssertEqual(daemon.periods, [.day])
+        model.appear(.tab)
+        daemon.release()
+        await settle("the shared answer") { shows(.day) }
+    }
+
+    /// The memory chart's scale does not jump when a reading fails.
+    func testTheInstalledMemoryIsRemembered() async {
+        daemon.state?.memTotal = 64 << 30
+        model.appear(.tab)
+        await settle("the numbers") { model.installedMemory == 64 << 30 }
+        await clock.waitForSleepers(2)
+        daemon.state = MacLoadState(enabled: true)
+        clock.advance(by: .seconds(2))
+        await settle("a failed reading") { model.live == .answered(MacLoadState(enabled: true)) }
+        XCTAssertEqual(model.installedMemory, 64 << 30)
     }
 
     /// The daemon has not noticed the switch yet: dashes, not the sentence.

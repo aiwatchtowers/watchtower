@@ -37,7 +37,7 @@ enum MacLoadShotFixtures {
     static func tab(_ live: MacLoadLive, _ charts: MacLoadCharts, period: MacLoadPeriod = .day) -> AnyView {
         AnyView(VStack(spacing: 0) {
             UsageTabs(selection: .constant(.thisMac), tabs: UsageView.Tab.listed(macLoad: true))
-            MacLoadContent(live: live, charts: charts, period: .constant(period))
+            MacLoadContent(live: live, charts: charts, installedMemory: load.memTotal, period: .constant(period))
         }.detailBackground())
     }
 
@@ -64,6 +64,7 @@ enum MacLoadShotFixtures {
             DesignShot(name: "mac-load-tab-new", size: NSSize(width: 560, height: 200)) { tab(.answered(load), .empty) },
             DesignShot(name: "mac-load-tab-no-service", size: NSSize(width: 560, height: 200)) { tab(.noAnswer, .waiting) },
             DesignShot(name: "mac-load-tab-waiting", size: NSSize(width: 560, height: 200)) { tab(.waiting, .waiting) },
+            DesignShot(name: "mac-load-tab-no-charts", size: NSSize(width: 560, height: 220)) { tab(.answered(load), .waiting) },
             DesignShot(name: "mac-load-tray", size: NSSize(width: 390, height: 680)) { tray(.answered(load)) },
             DesignShot(name: "mac-load-tray-no-service", size: NSSize(width: 390, height: 680)) { tray(.noAnswer) },
             DesignShot(name: "mac-load-settings", size: NSSize(width: 620, height: 460)) { settings() }

@@ -152,6 +152,22 @@ final class MacLoadPresentationTests: XCTestCase {
         XCTAssertEqual(data.memoryTop(installed: nil), 20)
     }
 
+    /// VoiceOver hears the lines' names and last values.
+    func testChartsAreSpokenWithTheirLastValues() throws {
+        let points = [
+            MacLoadPoint(at: "2026-12-27T10:00:00Z", memUsed: 38 * gib, readPerSecond: 1_000_000, writtenPerSecond: 2_000_000),
+            MacLoadPoint(at: "2026-12-27T10:01:00Z", memUsed: 41 * gib, swapUsed: 2 * gib, readPerSecond: 34_000_000,
+                         writtenPerSecond: 1_500_000)
+        ]
+        let data = try XCTUnwrap(MacLoadChartData(
+            history(start: "2026-12-27T10:00:00Z", end: "2026-12-27T11:00:00Z", step: 60, points: points), period: .hour))
+        XCTAssertEqual(data.spokenMemory, "last used 41 GB, swap 2 GB")
+        XCTAssertEqual(data.spokenSpeed, "last read 34 MB/s, write 1.5 MB/s")
+        let empty = try XCTUnwrap(MacLoadChartData(
+            history(start: "2026-12-27T10:00:00Z", end: "2026-12-27T11:00:00Z", step: 60, points: []), period: .hour))
+        XCTAssertEqual(empty.spokenMemory, "no data")
+    }
+
     func testAnAnswerWithoutPointsIsNoChart() {
         XCTAssertNil(MacLoadChartData(MacLoadHistory(enabled: false), period: .day))
         let empty = MacLoadChartData(

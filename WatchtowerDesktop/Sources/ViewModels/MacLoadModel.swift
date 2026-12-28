@@ -20,6 +20,8 @@ final class MacLoadModel {
 
     private(set) var live: MacLoadLive
     private(set) var charts: MacLoadCharts
+    /// As last read: the memory chart keeps its scale through a failed reading.
+    private(set) var installedMemory: Int64?
     var period = MacLoadPeriod.day {
         didSet {
             guard period != oldValue else { return }
@@ -31,6 +33,10 @@ final class MacLoadModel {
     @ObservationIgnored private var viewers: [Viewer: Int] = [:]
     @ObservationIgnored private var liveTask: Task<Void, Never>?
     @ObservationIgnored private var chartsTask: Task<Void, Never>?
+    /// The reads on their way. The tower client does not cancel one, so the
+    /// next viewer waits for it instead of adding another.
+    @ObservationIgnored private var pendingGet: Task<MacLoadState?, Never>?
+    @ObservationIgnored private var pendingHistory: [MacLoadPeriod: Task<MacLoadHistory?, Never>] = [:]
     @ObservationIgnored private let clock: any Clock<Duration>
     @ObservationIgnored private let get: @MainActor () async -> MacLoadState?
     @ObservationIgnored private let history: @MainActor (MacLoadPeriod) async -> MacLoadHistory?
@@ -76,13 +82,14 @@ final class MacLoadModel {
             let answer = await answerOrLate()
             guard !Task.isCancelled else { return }
             live = answer.map(MacLoadLive.answered) ?? .noAnswer
+            if let installed = answer?.memTotal { installedMemory = installed }
             updateCharts()
             do { try await clock.sleep(for: Self.liveEvery) } catch { return }
         }
     }
 
     /// The daemon's answer. One that takes longer than `answerLimit` shows as
-    /// none meanwhile; it is still waited for, so reads never pile up.
+    /// none meanwhile; it is still waited for.
     private func answerOrLate() async -> MacLoadState? {
         let late = Task {
             do { try await clock.sleep(for: Self.answerLimit) } catch { return }
@@ -91,7 +98,7 @@ final class MacLoadModel {
             updateCharts()
         }
         return await withTaskCancellationHandler {
-            let answer = await get()
+            let answer = await sharedGet()
             late.cancel()
             return answer
         } onCancel: {
@@ -99,13 +106,36 @@ final class MacLoadModel {
         }
     }
 
+    private func sharedGet() async -> MacLoadState? {
+        if let pendingGet { return await pendingGet.value }
+        let read = Task {
+            let answer = await get()
+            pendingGet = nil
+            return answer
+        }
+        pendingGet = read
+        return await read.value
+    }
+
+    private func sharedHistory(_ period: MacLoadPeriod) async -> MacLoadHistory? {
+        if let pending = pendingHistory[period] { return await pending.value }
+        let read = Task {
+            let answer = await history(period)
+            pendingHistory[period] = nil
+            return answer
+        }
+        pendingHistory[period] = read
+        return await read.value
+    }
+
     // MARK: - Charts
 
     /// The charts are read while the tab is on screen and the daemon
-    /// measures. When it is back after a silence they are read anew.
+    /// measures. After that they are dropped: their axis ends in "now".
     private func updateCharts() {
         guard viewers[.tab, default: 0] > 0, live.trayState != nil else {
             stopCharts()
+            if charts != .waiting { charts = .waiting }
             return
         }
         if chartsTask == nil {
@@ -120,9 +150,11 @@ final class MacLoadModel {
 
     private func readCharts() async {
         while !Task.isCancelled {
-            // Without an answer the last charts stay.
-            if let next = await chartsNow(), !Task.isCancelled { charts = next }
-            do { try await clock.sleep(for: Self.chartsEvery) } catch { return }
+            let next = await chartsNow()
+            guard !Task.isCancelled else { return }
+            if let next { charts = next }
+            // A failed read is tried again at the numbers' pace.
+            do { try await clock.sleep(for: next == nil ? Self.liveEvery : Self.chartsEvery) } catch { return }
         }
     }
 
@@ -130,10 +162,10 @@ final class MacLoadModel {
     /// a year covers every sample kept.
     private func chartsNow() async -> MacLoadCharts? {
         let period = period
-        guard let answer = await history(period), let data = MacLoadChartData(answer, period: period) else { return nil }
+        guard let answer = await sharedHistory(period), let data = MacLoadChartData(answer, period: period) else { return nil }
         guard data.isEmpty else { return .data(data) }
         if period == .year { return .empty }
-        guard let answer = await history(.year), let year = MacLoadChartData(answer, period: .year) else { return nil }
+        guard let answer = await sharedHistory(.year), let year = MacLoadChartData(answer, period: .year) else { return nil }
         return year.isEmpty ? .empty : .data(data)
     }
 }
