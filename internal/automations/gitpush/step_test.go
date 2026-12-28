@@ -311,18 +311,41 @@ func TestPush_SaveDuringTheStepStaysPending(t *testing.T) {
 }
 
 // Restore leaves the row idle: the folder goes back to what main holds, which
-// is the restored text.
+// is the last pushed text when main refused the one that was deleted.
 func TestPush_RestoredRowGetsMainsText(t *testing.T) {
 	t.Parallel()
 	r := newStepRig(t, "main")
-	r.colleague("digest", v1)
-	r.save("digest", v1)
-	_, err := r.d.Exec(`UPDATE automation_pushes SET state = 'idle', saved_here = 0`)
-	require.NoError(t, err)
-	gitIn(t, r.work, "fetch", "-q", "origin")
+	r.own(mine)
 	r.run(Request{})
-	assert.True(t, r.wantState("digest", db.PushIdle).Synced)
-	assert.Equal(t, v1, r.staged())
+	pushed := r.wantSynced(true)
+	r.hookRefuses()
+	r.own(newest)
+	r.run(Request{})
+	r.wantState("digest", db.PushRefusedHook)
+	r.queueDelete("digest", false)
+	r.run(Request{})
+	r.wantState("digest", db.PushRefusedHook)
+	r.colleague("notes", v1) // main moved, the recipe did not
+
+	r.runner.after = func(point string) error { // the first step comes in a later run
+		if point == "written" {
+			return assert.AnError
+		}
+		return nil
+	}
+	require.ErrorIs(t, r.restore(), assert.AnError)
+	assert.False(t, r.wantState("digest", db.PushIdle).Synced)
+	assert.Equal(t, pushed.PushedCommit, r.head())
+	r.runner = r.newRunner()
+	r.run(Request{})
+
+	p := r.wantState("digest", db.PushIdle)
+	assert.True(t, p.Synced)
+	assert.Equal(t, newest, p.RecipeText)
+	assert.Equal(t, newest, r.onDisk())
+	assert.Equal(t, mine, r.staged(), "main's text, not the row's")
+	assert.Equal(t, r.blob(mine), p.PushedBlob)
+	assert.Equal(t, pushed.PushedCommit, p.PushedCommit)
 	assert.Equal(t, gitIn(t, r.origin, "rev-parse", "main"), r.head())
 }
 

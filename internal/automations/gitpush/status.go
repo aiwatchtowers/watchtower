@@ -42,7 +42,9 @@ type RecipeStatus struct {
 type Comparison struct {
 	MainText *string `json:"main_text"`
 	MineText *string `json:"mine_text"`
-	MainBlob string  `json:"main_blob"` // what KeepMine takes, "" for no file
+	MainBlob string  `json:"main_blob"` // "" for no file
+	// Generation is the row's; KeepMine and TakeMain take it and MainBlob.
+	Generation int64 `json:"generation"`
 }
 
 // fallbackMain names main for a folder whose server was never asked.
@@ -56,6 +58,7 @@ func Status(ctx context.Context, r *Runner) ([]RecipeStatus, error) {
 	if err != nil {
 		return nil, err
 	}
+	ctx = workbenchgit.WithoutLazyFetch(ctx)
 	s := newSession(r, Request{})
 	out := []RecipeStatus{}
 	for _, entries := range folders {
@@ -149,11 +152,11 @@ func (s *session) view(ctx context.Context, entries []entry) (*folderView, error
 		return v, err
 	}
 	v.branch = main.Branch
-	names, err := regularFiles(entries)
-	if err != nil {
-		return v, err
+	v.recipes, err = workbenchgit.ReadFolderRecipes(ctx, rc.o, readableFiles(entries), main)
+	if errors.Is(err, workbenchgit.ErrNotOnThisMac) {
+		return v, nil // a partial clone: main is not known here
 	}
-	if v.recipes, err = workbenchgit.ReadFolderRecipes(ctx, rc.o, names, main); err != nil {
+	if err != nil {
 		return v, err
 	}
 	v.known = true
@@ -167,22 +170,22 @@ func (e entry) workbench() int64 {
 	return e.row.WorkbenchID
 }
 
-// regularFiles are the names of the recipes that are there to compare.
-func regularFiles(entries []entry) ([]string, error) {
+// readableFiles are the names of the recipes that are there to compare. git
+// reads them in one call, which one unreadable file would fail for all.
+func readableFiles(entries []entry) []string {
 	var names []string
 	for _, e := range entries {
-		info, err := os.Lstat(e.path)
-		if errors.Is(err, os.ErrNotExist) {
+		if info, err := os.Lstat(e.path); err != nil || !info.Mode().IsRegular() {
 			continue
 		}
+		f, err := os.Open(e.path)
 		if err != nil {
-			return nil, err
+			continue
 		}
-		if info.Mode().IsRegular() {
-			names = append(names, filepath.Base(e.path))
-		}
+		_ = f.Close()
+		names = append(names, filepath.Base(e.path))
 	}
-	return names, nil
+	return names
 }
 
 // status is what is shown for e, nil for nothing.
@@ -283,7 +286,7 @@ func Compare(ctx context.Context, r *Runner, path string) (Comparison, error) {
 	if err != nil {
 		return c, err
 	}
-	c.MainText, c.MainBlob = seen.text, seen.blob
+	c.MainText, c.MainBlob, c.Generation = seen.text, seen.blob, p.Generation
 	if p.Op == db.PushOpWrite {
 		c.MineText = &p.RecipeText
 	}

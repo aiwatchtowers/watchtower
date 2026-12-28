@@ -1,0 +1,6 @@
+{
+  "main_text": "---\nname: conflict\ntrigger:\n  schedule: \"0 9 * * *\"\npermissions:\n  - llm:light\noutputs: [inbox]\n---\nSample\n\n```js\none\n```\n",
+  "mine_text": "---\nname: conflict\ntrigger:\n  schedule: \"0 9 * * *\"\npermissions:\n  - llm:light\noutputs: [inbox]\n---\nSample\n\n```js\ntwo\n```\n",
+  "main_blob": "86932a8b66ffeb387958ac12ca8064227499a76a",
+  "generation": 2
+}

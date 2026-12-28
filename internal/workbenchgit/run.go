@@ -119,7 +119,8 @@ func DefaultRunner() workbenchcheck.Runner { return execRunner }
 // standard driver, with the folder's own network helpers replaced by the
 // owner's, network protocols only, and it is refused in a repository whose
 // own config includes another file (gitbin.UnattendedCheckoutArgsIn,
-// gitbin.ExecUnattendedCheckout). A recipe push's calls (withOwnerPush) all
+// gitbin.ExecUnattendedCheckout). A read under WithoutLazyFetch fetches
+// nothing in a partial clone. A recipe push's calls (withOwnerPush) all
 // run as the owner's own push would, without a prompt
 // (gitbin.ExecOwnerPush).
 func execRunner(ctx context.Context, dir string, stdin []byte, name string, args ...string) ([]byte, int, error) {
@@ -170,7 +171,7 @@ func execRunner(ctx context.Context, dir string, stdin []byte, name string, args
 		if unattended { // network protocols only, its own process group
 			stdout, stderr, err = gitbin.ExecUnattendedCheckout(ctx, dir, name, argv...)
 		} else {
-			stdout, stderr, err = gitbin.ExecEnv(ctx, dir, indexEnv(ctx), stdin, name, argv...)
+			stdout, stderr, err = gitbin.ExecEnv(ctx, dir, readEnv(ctx), stdin, name, argv...)
 		}
 	}
 	var exitErr *exec.ExitError

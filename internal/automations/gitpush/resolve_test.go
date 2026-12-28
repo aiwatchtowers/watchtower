@@ -109,11 +109,18 @@ func (r *rig) compared() Comparison {
 	return c
 }
 
+// keepMine chooses against blob, with the row as it is now.
 func (r *rig) keepMine(blob string) error {
-	return r.runner.KeepMine(context.Background(), r.path("digest"), blob)
+	return r.runner.KeepMine(context.Background(), r.path("digest"), Shown{MainBlob: blob, Generation: r.row("digest").Generation})
 }
-func (r *rig) takeMain() error { return r.runner.TakeMain(context.Background(), r.path("digest")) }
-func (r *rig) restore() error  { return r.runner.Restore(context.Background(), r.path("digest")) }
+
+// takeMain chooses main's text as Compare shows it now.
+func (r *rig) takeMain() error {
+	r.t.Helper()
+	c := r.compared()
+	return r.runner.TakeMain(context.Background(), r.path("digest"), Shown{MainBlob: c.MainBlob, Generation: c.Generation})
+}
+func (r *rig) restore() error { return r.runner.Restore(context.Background(), r.path("digest")) }
 
 // pull is the owner's own pull.
 func (r *rig) pull() { r.t.Helper(); gitIn(r.t, r.work, "pull", "-q", "--no-rebase", "origin", "main") }
@@ -139,11 +146,11 @@ func TestGitStatus_CompareShowsBothTexts(t *testing.T) {
 	r.edit("digest", newest) // an edit after the approval is not what would be pushed
 	r.offline()
 	c := r.compared()
-	assert.Equal(t, Comparison{MainText: &theirs, MineText: &mine, MainBlob: r.blob(theirs)}, c)
+	assert.Equal(t, Comparison{MainText: &theirs, MineText: &mine, MainBlob: r.blob(theirs), Generation: r.row("digest").Generation}, c)
 	r.online()
 	r.colleague("digest", "")
 	r.fetch()
-	assert.Equal(t, Comparison{MineText: &mine}, r.compared(), "main has no such file")
+	assert.Equal(t, Comparison{MineText: &mine, Generation: r.row("digest").Generation}, r.compared(), "main has no such file")
 
 	_, err := Compare(context.Background(), r.runner, r.path("other"))
 	require.ErrorIs(t, err, db.ErrAutomationPushNotFound)
@@ -201,6 +208,205 @@ func TestResolve_KeepMineAfterMainMovedConflictsAgain(t *testing.T) {
 		require.ErrorContains(t, r.keepMine(seen), "main changed again")
 		assert.Equal(t, before, r.row("digest"))
 		require.NoError(t, r.keepMine(r.blob(newest)), "the owner compared once more")
+	})
+}
+
+// The queue pushes over the version the owner compared, and over no other
+// that git would allow for an ordinary save.
+func TestResolve_KeepMineReplacesOnlyWhatWasCompared(t *testing.T) {
+	t.Parallel()
+	// main got newest, and the folder pulled it, while the choice waited.
+	pulled := func(t *testing.T) *rig {
+		r := newConflict(t, "main")
+		c := r.compared()
+		r.offline()
+		require.NoError(t, r.keepMine(c.MainBlob))
+		assert.True(t, r.row("digest").MainExact)
+		r.run(Request{})
+		assert.True(t, r.wantState("digest", db.PushWaitingNetwork).MainExact, "a wait keeps it")
+		r.online()
+		r.colleague("digest", newest)
+		require.NoError(t, os.Remove(r.path("digest")))
+		r.pull()
+		return r
+	}
+	t.Run("the kept text", func(t *testing.T) {
+		t.Parallel()
+		r := pulled(t)
+		r.run(Request{RetryNow: true})
+		r.wantState("digest", db.PushConflict)
+		assert.Equal(t, newest, r.onMain("digest"))
+	})
+	t.Run("a save after it", func(t *testing.T) {
+		t.Parallel()
+		r := pulled(t)
+		r.own(theirs)
+		assert.False(t, r.row("digest").MainExact)
+		r.run(Request{RetryNow: true})
+		r.wantState("digest", db.PushPushed)
+		assert.Equal(t, theirs, r.onMain("digest"))
+	})
+	t.Run("nothing moved", func(t *testing.T) {
+		t.Parallel()
+		r := newConflict(t, "main")
+		require.NoError(t, r.keepMine(r.compared().MainBlob))
+		r.run(Request{})
+		assert.False(t, r.wantState("digest", db.PushPushed).MainExact)
+		assert.Equal(t, mine, r.onMain("digest"))
+	})
+}
+
+// A choice is about the two texts the panel showed.
+func TestResolve_AnOlderPanelRefuses(t *testing.T) {
+	t.Parallel()
+	for name, choose := range map[string]func(*Runner, context.Context, string, Shown) error{
+		"keep mine": (*Runner).KeepMine, "take main's": (*Runner).TakeMain,
+	} {
+		for change, make := range map[string]func(*rig){
+			"main got another text": func(r *rig) { r.colleague("digest", newest); r.fetch() },
+			"main lost the file":    func(r *rig) { r.colleague("digest", ""); r.fetch() },
+			"a newer save":          func(r *rig) { r.own(newest); r.run(Request{}) },
+		} {
+			t.Run(name+", "+change, func(t *testing.T) {
+				t.Parallel()
+				r := newConflict(t, "work")
+				c := r.compared()
+				make(r)
+				before, text := r.wantState("digest", db.PushConflict), r.onDisk()
+				err := choose(r.runner, context.Background(), r.path("digest"), Shown{MainBlob: c.MainBlob, Generation: c.Generation})
+				require.ErrorContains(t, err, "compare once more")
+				assert.Equal(t, before, r.row("digest"))
+				assert.Equal(t, text, r.onDisk())
+			})
+		}
+	}
+}
+
+const notApproved = "changes that are not approved in the app yet"
+
+// Take Main's replaces only a text the app knows: anything else in the file
+// was never shown to the owner.
+func TestResolve_TakeMainKeepsAnEditMadeOutsideTheApp(t *testing.T) {
+	t.Parallel()
+	deletedHere := func(t *testing.T) *rig {
+		r := newDeleted(t, "work", db.PushRefusedHook)
+		r.colleague("digest", theirs)
+		r.run(Request{Path: r.path("digest")})
+		r.wantState("digest", db.PushConflict)
+		return r
+	}
+	goneOnMain := func(t *testing.T) *rig {
+		r := newConflict(t, "work")
+		r.colleague("digest", "")
+		r.fetch()
+		return r
+	}
+	for name, arrange := range map[string]func(*testing.T) *rig{
+		"an edit":                    func(t *testing.T) *rig { return newConflict(t, "work") },
+		"an edit, main has no file":  goneOnMain,
+		"made again after a removal": deletedHere,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := arrange(t)
+			r.edit("digest", newest)
+			before, index := r.row("digest"), r.indexed()
+			require.ErrorContains(t, r.takeMain(), notApproved)
+			assert.Equal(t, newest, r.onDisk())
+			assert.Equal(t, before, r.row("digest"))
+			assert.Equal(t, index, r.indexed())
+
+			// After the review the text asks for, main without the file takes
+			// the new text; main's other text leads back to the comparison.
+			r.own(newest)
+			r.run(Request{})
+			if r.onMain("digest") == newest {
+				require.Equal(t, "an edit, main has no file", name)
+				r.wantState("digest", db.PushPushed)
+				return
+			}
+			r.wantState("digest", db.PushConflict)
+			c := r.compared()
+			require.NotNil(t, c.MineText)
+			assert.Equal(t, newest, *c.MineText)
+			require.NoError(t, r.takeMain())
+			r.wantSynced(true)
+		})
+	}
+	for name, put := range map[string]func(t *testing.T, path string){
+		"a link": func(t *testing.T, path string) {
+			writeFile(t, path+".kept", mine, 0o644)
+			require.NoError(t, os.Symlink(path+".kept", path))
+		},
+		"a folder": func(t *testing.T, path string) { writeFile(t, filepath.Join(path, "kept"), mine, 0o644) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newConflict(t, "work")
+			before := r.row("digest")
+			require.NoError(t, os.Remove(r.path("digest")))
+			put(t, r.path("digest"))
+			was, err := os.Lstat(r.path("digest"))
+			require.NoError(t, err)
+			require.ErrorContains(t, r.takeMain(), notApproved)
+			now, err := os.Lstat(r.path("digest"))
+			require.NoError(t, err)
+			assert.Equal(t, was.Mode(), now.Mode())
+			assert.Equal(t, before, r.row("digest"))
+		})
+	}
+	t.Run("the file is gone", func(t *testing.T) {
+		t.Parallel()
+		r := newConflict(t, "work")
+		require.NoError(t, os.Remove(r.path("digest")))
+		require.NoError(t, r.takeMain())
+		assert.Equal(t, theirs, r.onDisk())
+	})
+}
+
+// Both folders of the bench have a digest.md; the second one's is stored
+// under another slug.
+func TestResolve_SameFileNameInTwoFolders(t *testing.T) {
+	t.Parallel()
+	second := func(t *testing.T) *rig {
+		r := newStepRig(t, "main")
+		home := r.work
+		r.work = r.folder("other", "main")
+		r.fetch()
+		gitIn(t, r.work, "reset", "-q", "--hard", "origin/main")
+		_, err := r.d.Exec(`INSERT INTO workbench_folders (workbench_id, folder_path, position, added_by, name)
+			VALUES (?, ?, 1, 'owner', 'other')`, r.wb, r.work)
+		require.NoError(t, err)
+		r.approveIn(r.wb, home, "digest", v1, false)
+		_, err = r.d.Exec(`DELETE FROM automation_pushes`)
+		require.NoError(t, err)
+		r.own(mine)
+		require.Equal(t, "other/digest", r.indexed().Slug)
+		return r
+	}
+	t.Run("take main's", func(t *testing.T) {
+		t.Parallel()
+		r := second(t)
+		r.colleague("digest", theirs)
+		r.run(Request{})
+		r.wantState("digest", db.PushConflict)
+		require.NoError(t, r.takeMain())
+		assert.Equal(t, theirs, r.onDisk())
+		r.wantSynced(true)
+	})
+	t.Run("restore", func(t *testing.T) {
+		t.Parallel()
+		r := second(t)
+		r.run(Request{})
+		r.wantSynced(true)
+		r.queueDelete("digest", false)
+		r.hookRefuses()
+		r.run(Request{})
+		r.wantState("digest", db.PushRefusedHook)
+		require.NoError(t, r.restore())
+		assert.Equal(t, mine, r.onDisk())
+		assert.True(t, r.wantState("digest", db.PushIdle).Synced)
+		r.wantOff()
 	})
 }
 
@@ -319,8 +525,8 @@ func TestResolve_DeletedRecipe(t *testing.T) {
 		require.Error(t, r.restore())
 		assert.NoFileExists(t, r.path("digest"))
 		r = newDeleted(t, "work", db.PushIdle)
-		require.Error(t, r.takeMain())
-		require.Error(t, r.keepMine(r.blob(mine)))
+		require.ErrorIs(t, r.takeMain(), db.ErrAutomationPushChanged)
+		require.ErrorIs(t, r.keepMine(r.blob(mine)), db.ErrAutomationPushChanged)
 		assert.NoFileExists(t, r.path("digest"))
 	})
 }

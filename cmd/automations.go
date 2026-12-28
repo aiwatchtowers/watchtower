@@ -54,7 +54,7 @@ type automationsFlags struct {
 	Builtin           string   // preview --builtin
 	RetryNow          bool     // push --retry-now
 	Notified          string   // push --notified
-	Generation        int64    // push --generation
+	Generation        int64    // push and push-resolve --generation
 	Compare           string   // git-status --compare
 	Keep              string   // push-resolve --keep
 	MainBlob          string   // push-resolve --main-blob

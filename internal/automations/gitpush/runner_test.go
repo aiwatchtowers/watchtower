@@ -670,6 +670,7 @@ func TestPush_RestoredRowTakesTheFolderStep(t *testing.T) {
 		return ready, nil
 	}
 	gitIn(t, r.work, "fetch", "-q", "origin")
+	main := gitIn(t, r.origin, "rev-parse", "main")
 	for i, wait := range []time.Duration{30 * time.Second, 2 * time.Minute} {
 		r.run(Request{})
 		p := r.wantState("digest", db.PushIdle)
@@ -684,7 +685,7 @@ func TestPush_RestoredRowTakesTheFolderStep(t *testing.T) {
 	assert.True(t, r.wantState("digest", db.PushIdle).Synced)
 	assert.Equal(t, 3, steps)
 	assert.Empty(t, r.run(Request{RetryNow: true}).Results)
-	assert.Equal(t, v1, r.onMain("digest"))
+	assert.Equal(t, main, gitIn(t, r.origin, "rev-parse", "main"), "nothing was pushed")
 }
 
 // main's name.

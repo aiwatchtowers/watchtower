@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"watchtower/internal/automations"
@@ -18,41 +20,41 @@ import (
 // stops it, unless it was sent already. The order is file, row, folder step,
 // so that a press after a crash finishes what the first one began.
 
+// Shown is what Compare gave the owner to choose between.
+type Shown struct {
+	MainBlob   string
+	Generation int64
+}
+
 // KeepMine sends the text the queue holds over the version of main the owner
-// compared it with, mainBlob ("" for no file).
-func (r *Runner) KeepMine(ctx context.Context, path, mainBlob string) error {
-	p, err := r.choiceRow(path, db.PushConflict)
+// was shown.
+func (r *Runner) KeepMine(ctx context.Context, path string, shown Shown) error {
+	p, seen, err := newSession(r, Request{}).stillShown(ctx, path, shown)
 	if err != nil {
 		return err
-	}
-	seen, err := newSession(r, Request{}).look(ctx, *p)
-	if err != nil {
-		return err
-	}
-	if seen.blob != mainBlob {
-		return fmt.Errorf("%s changed again: compare once more", seen.main.Branch)
 	}
 	next := unsettled(*p)
 	next.State, next.QueuedAt = db.PushPending, r.Clock.Now()
 	next.PushedBlob, next.PushedCommit = seen.blob, seen.main.Commit
-	// The owner chose this text for main, committed on a branch or not.
-	next.SavedHere = true
+	// The owner chose this text for main, committed on a branch or not, and
+	// over this version of main alone.
+	next.SavedHere, next.MainExact = true, true
 	return r.DB.ResolveAutomationPush(*p, next, r.Clock.Now())
 }
 
 // TakeMain puts main's version into the folder in place of the owner's, or
-// removes the file when main has none.
-func (r *Runner) TakeMain(ctx context.Context, path string) error {
-	p, err := r.choiceRow(path, db.PushConflict)
-	if err != nil {
-		return err
-	}
+// removes the file when main has none. A file with a text that the comparison
+// did not show is left alone.
+func (r *Runner) TakeMain(ctx context.Context, path string, shown Shown) error {
 	s := newSession(r, Request{})
-	seen, err := s.look(ctx, *p)
+	p, seen, err := s.stillShown(ctx, path, shown)
 	if err != nil {
 		return err
 	}
 	if err := r.unchanged(*p); err != nil {
+		return err
+	}
+	if err := onlyShownText(*p, seen.text); err != nil {
 		return err
 	}
 	if err := r.putRecipe(ctx, *p, seen.text); err != nil {
@@ -72,6 +74,26 @@ func (r *Runner) TakeMain(ctx context.Context, path string) error {
 		return err
 	}
 	return s.step(ctx, next, seen.main)
+}
+
+// stillShown is the conflict at path and main's version of it, both as Compare
+// gave them.
+func (s *session) stillShown(ctx context.Context, path string, shown Shown) (*db.AutomationPush, onMainNow, error) {
+	p, err := s.choiceRow(path, db.PushConflict)
+	if err != nil {
+		return nil, onMainNow{}, err
+	}
+	if p.Generation != shown.Generation {
+		return nil, onMainNow{}, fmt.Errorf("%s: %w: compare once more", path, db.ErrAutomationPushChanged)
+	}
+	seen, err := s.look(ctx, *p)
+	if err != nil {
+		return nil, onMainNow{}, err
+	}
+	if seen.blob != shown.MainBlob {
+		return nil, onMainNow{}, fmt.Errorf("%s changed again: compare once more", seen.main.Branch)
+	}
+	return p, seen, nil
 }
 
 // Restore brings a deleted recipe back, turned off and unconfirmed. When main
@@ -105,6 +127,7 @@ func (r *Runner) Restore(ctx context.Context, path string) error {
 	if !known {
 		now := r.Clock.Now()
 		next.State, next.NotifiedAt = db.PushConflict, &now // the owner is looking at it
+		bringMain(ctx, rc, main)
 	}
 	if err := r.resolve(p, &next); err != nil || !known {
 		return err
@@ -162,23 +185,39 @@ func (r *Runner) restorable(path string) (*db.AutomationPush, error) {
 
 // noOtherFile refuses when a file with another text is at the recipe's path.
 func noOtherFile(p db.AutomationPush) error {
-	info, err := os.Lstat(p.Path)
+	ok, err := freeOrHolds(p.Path, p.RecipeText)
+	if err == nil && !ok {
+		err = fmt.Errorf("another file is already at %s", p.Path)
+	}
+	return err
+}
+
+// onlyShownText refuses when the recipe's file has a text that is neither of
+// the two compared. Main's own is what a choice that died halfway left.
+func onlyShownText(p db.AutomationPush, main *string) error {
+	texts := []string{p.RecipeText}
+	if main != nil {
+		texts = append(texts, *main)
+	}
+	ok, err := freeOrHolds(p.Path, texts...)
+	if err == nil && !ok {
+		err = fmt.Errorf("%s has changes that are not approved in the app yet. Review them there first, then compare again", p.Path)
+	}
+	return err
+}
+
+// freeOrHolds reports whether nothing is at path, or a plain file with one of
+// texts.
+func freeOrHolds(path string, texts ...string) (bool, error) {
+	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return true, nil
 	}
-	if err != nil {
-		return err
+	if err != nil || !info.Mode().IsRegular() {
+		return false, err
 	}
-	if info.Mode().IsRegular() {
-		text, err := os.ReadFile(p.Path)
-		if err != nil {
-			return err
-		}
-		if string(text) == p.RecipeText {
-			return nil
-		}
-	}
-	return fmt.Errorf("another file is already at %s", p.Path)
+	text, err := os.ReadFile(path)
+	return err == nil && slices.Contains(texts, string(text)), err
 }
 
 // ownerKnows reports whether mainBlob, the recipe on main, is the row's text
@@ -222,7 +261,7 @@ func (r *Runner) unchanged(read db.AutomationPush) error {
 
 // unsettled is p with nothing left of its last attempt.
 func unsettled(p db.AutomationPush) db.AutomationPush {
-	p.Synced, p.Detail, p.Attempts, p.NextAttemptAt, p.NotifiedAt = false, "", 0, nil, nil
+	p.Synced, p.MainExact, p.Detail, p.Attempts, p.NextAttemptAt, p.NotifiedAt = false, false, "", 0, nil, nil
 	return p
 }
 
@@ -262,8 +301,10 @@ type onMainNow struct {
 	text *string // nil: main has no such file
 }
 
-// look reads the recipe on main without the network.
+// look reads the recipe on main without the network, a partial clone's own
+// fetches included.
 func (s *session) look(ctx context.Context, p db.AutomationPush) (seen onMainNow, err error) {
+	ctx = workbenchgit.WithoutLazyFetch(ctx)
 	rc, err := s.inGit(ctx, p)
 	if err != nil {
 		return seen, err
@@ -276,17 +317,28 @@ func (s *session) look(ctx context.Context, p db.AutomationPush) (seen onMainNow
 		return seen, errNoLocalMain
 	}
 	seen.main = main
-	versions, err := workbenchgit.ReadRecipeVersions(ctx, rc.o, rc.rel, main)
-	if err != nil || versions.Main == "" {
+	blob, text, err := workbenchgit.RecipeOnMain(ctx, rc.o, rc.rel, main)
+	if errors.Is(err, workbenchgit.ErrNotOnThisMac) {
+		log.Printf("automations: %s: %v", p.Path, err)
+		return seen, fmt.Errorf("%s's version of this recipe is %w. To get it, run: git -C %s show %s", main.Branch,
+			workbenchgit.ErrNotOnThisMac, shellQuote(rc.o.Folder), shellQuote("origin/"+main.Branch+":./"+rc.rel))
+	}
+	if err != nil || blob == "" {
 		return seen, err
 	}
-	text, err := workbenchgit.RecipeText(ctx, rc.o, versions.Main)
-	if err != nil {
-		return seen, err
-	}
-	seen.blob, seen.text = versions.Main, new(string)
+	seen.blob, seen.text = blob, new(string)
 	*seen.text = string(text)
 	return seen, nil
+}
+
+func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+// bringMain gets main's text while the network is there, for the comparison
+// that follows. Without it the comparison says what to run.
+func bringMain(ctx context.Context, rc recipe, main workbenchgit.MainRef) {
+	if err := workbenchgit.BringRecipe(ctx, rc.o, rc.rel, main); err != nil {
+		log.Printf("automations: reading %s's %s: %v", main.Branch, rc.rel, err)
+	}
 }
 
 // inGit is locate for a choice: a folder that is not pushed from has none.

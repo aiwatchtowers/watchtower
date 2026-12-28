@@ -30,7 +30,7 @@ func decide(p db.AutomationPush, v workbenchgit.RecipeVersions, approved string,
 	if p.PushedCommit != "" && v.Main == p.PushedBlob {
 		return verdictPush
 	}
-	if (p.PushedCommit == "" || pushedIsBehindBase) && (v.Main == v.MergeBase || v.Main == v.Head) {
+	if !p.MainExact && (p.PushedCommit == "" || pushedIsBehindBase) && (v.Main == v.MergeBase || v.Main == v.Head) {
 		return verdictPush
 	}
 	return verdictConflict

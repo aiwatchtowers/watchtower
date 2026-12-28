@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -497,6 +498,101 @@ func TestGitStatus_NoNetworkCall(t *testing.T) {
 	assert.Len(t, calls, one)
 }
 
+// newPartial is newStepRig whose folder is a clone that leaves what filter
+// names on origin; main got theirs since, the folder holds mine.
+func newPartial(t *testing.T, filter string) *rig {
+	t.Helper()
+	r := newStepRig(t, "main")
+	r.colleague("digest", mine)
+	gitIn(t, r.origin, "config", "uploadpack.allowFilter", "true")
+	gitIn(t, r.origin, "config", "uploadpack.allowAnySHA1InWant", "true")
+	r.work = filepath.Join(r.root, "partial")
+	gitIn(t, r.root, "clone", "-q", "--filter="+filter, "file://"+r.origin, r.work)
+	r.wb = r.bench("partial", r.work)
+	r.colleague("digest", theirs)
+	return r
+}
+
+// A partial clone fetches what it lacks when a command asks for it: looking
+// must not.
+func TestGitStatus_PartialCloneFetchesNothing(t *testing.T) {
+	t.Parallel()
+	for filter, line := range map[string]string{"blob:none": "In Git · main has a newer version", "tree:0": ""} {
+		t.Run(filter, func(t *testing.T) {
+			t.Parallel()
+			r := newPartial(t, filter)
+			r.own(newest)
+			r.fetch()
+			r.setState("digest", db.PushConflict, "")
+			objects := filepath.Join(r.work, ".git/objects")
+			before, row := snapshot(t, objects), r.row("digest")
+
+			r.wantLine("digest", "In Git · differs from main")
+			_, err := Compare(context.Background(), r.runner, r.path("digest"))
+			require.ErrorIs(t, err, workbenchgit.ErrNotOnThisMac)
+			require.ErrorContains(t, err, "main's version of this recipe is not on this Mac")
+			shown := Shown{MainBlob: r.blob(theirs), Generation: row.Generation}
+			require.ErrorIs(t, r.runner.KeepMine(context.Background(), r.path("digest"), shown), workbenchgit.ErrNotOnThisMac)
+			require.ErrorIs(t, r.runner.TakeMain(context.Background(), r.path("digest"), shown), workbenchgit.ErrNotOnThisMac)
+			assert.Equal(t, newest, r.onDisk())
+			assert.Equal(t, row, r.row("digest"))
+
+			r.dropRow("digest")
+			r.edit("digest", mine)
+			if line == "" {
+				assert.Nil(t, r.status("digest"), "main is not known here")
+			} else {
+				r.wantLine("digest", line)
+			}
+			assert.Equal(t, before, snapshot(t, objects))
+
+			// The command the text names brings it.
+			r.edit("digest", newest)
+			r.save("digest", newest)
+			r.setState("digest", db.PushConflict, "")
+			command := err.Error()[strings.Index(err.Error(), "git -C "):]
+			require.NoError(t, exec.Command("/bin/sh", "-c", command).Run(), command)
+			c := r.compared()
+			require.NotNil(t, c.MainText)
+			assert.Equal(t, theirs, *c.MainText)
+		})
+	}
+}
+
+// The push that finds the conflict is on the network: it brings main's text
+// for the comparison.
+func TestPush_ConflictInAPartialCloneCanBeCompared(t *testing.T) {
+	t.Parallel()
+	for _, filter := range []string{"blob:none", "tree:0"} {
+		t.Run(filter, func(t *testing.T) {
+			t.Parallel()
+			r := newPartial(t, filter)
+			r.own(newest)
+			r.run(Request{})
+			r.wantState("digest", db.PushConflict)
+			r.offline()
+			c := r.compared()
+			require.NotNil(t, c.MainText)
+			assert.Equal(t, theirs, *c.MainText)
+			require.NoError(t, r.takeMain())
+			assert.Equal(t, theirs, r.onDisk())
+		})
+	}
+}
+
+// One recipe that cannot be read says nothing about the others.
+func TestGitStatus_UnreadableRecipeHidesOnlyItself(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	for _, slug := range []string{"digest", "locked", "mail"} {
+		r.save(slug, v1)
+	}
+	r.run(Request{})
+	require.NoError(t, os.Chmod(r.path("locked"), 0))
+	r.wantLine("digest", "In Git · on main")
+	r.wantLine("mail", "In Git · on main")
+}
+
 // Without main known here the queue still has something to say, by the usual
 // name.
 func TestGitStatus_MainIsNotKnownYet(t *testing.T) {
@@ -509,7 +605,7 @@ func TestGitStatus_MainIsNotKnownYet(t *testing.T) {
 	assert.Nil(t, r.status("digest"))
 }
 
-// The Desktop's tests decode this file: -update writes it.
+// The Desktop's tests decode these files: -update writes them.
 func TestGitStatus_Sample(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -524,12 +620,23 @@ func TestGitStatus_Sample(t *testing.T) {
 	r.setState("refused", db.PushRefusedHook, "refused.md:3: email address")
 	r.setState("conflict", db.PushConflict, "")
 	r.save("mail", realRecipe("mail", "two"))
+	r.sample("git-status.json", map[string]any{"recipes": r.statuses()})
 
-	data, err := json.MarshalIndent(map[string]any{"recipes": r.statuses()}, "", "  ")
+	r.save("conflict", realRecipe("conflict", "two"))
+	r.setState("conflict", db.PushConflict, "")
+	c, err := Compare(context.Background(), r.runner, r.path("conflict"))
+	require.NoError(t, err)
+	r.sample("compare.json", c)
+}
+
+func (r *rig) sample(name string, v any) {
+	t := r.t
+	t.Helper()
+	data, err := json.MarshalIndent(v, "", "  ")
 	require.NoError(t, err)
 	got := strings.ReplaceAll(string(data), r.work, "/work/acme-app") + "\n"
 	got = strings.ReplaceAll(got, `"folder_name": "work"`, `"folder_name": "acme-app"`)
-	file := filepath.Join("testdata", "git-status.json")
+	file := filepath.Join("testdata", name)
 	if *updateSample {
 		writeFile(t, file, got, 0o644)
 	}

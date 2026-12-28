@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -146,6 +147,26 @@ func (f *choiceFolder) compared(t *testing.T) map[string]any {
 	return runAutomationsJSON(t, "git-status", "--compare", f.path)
 }
 
+// keep makes the choice about the versions c shows.
+func (f *choiceFolder) keep(t *testing.T, which string, c map[string]any) error {
+	t.Helper()
+	_, err := runAutomations(t, "push-resolve", f.path, "--keep", which, "--main-blob", c["main_blob"].(string),
+		"--generation", strconv.FormatFloat(c["generation"].(float64), 'f', 0, 64))
+	return err
+}
+
+func (f *choiceFolder) wantOlderPanelRefused(t *testing.T, which string, c map[string]any) {
+	t.Helper()
+	before := pushRow(t, f.d, f.path)
+	blob, generation := maps.Clone(c), maps.Clone(c)
+	blob["main_blob"] = ""
+	require.ErrorContains(t, f.keep(t, which, blob), "main changed again: compare once more")
+	generation["generation"] = c["generation"].(float64) - 1
+	require.ErrorContains(t, f.keep(t, which, generation), "compare once more")
+	assert.Equal(t, before, pushRow(t, f.d, f.path))
+	assert.Equal(t, recipeSaying("mine"), f.text(t))
+}
+
 func TestAgent07_PushResolveRefusedUnderAgent(t *testing.T) {
 	for _, marker := range agentEnvMarkers {
 		t.Run(marker, func(t *testing.T) {
@@ -155,7 +176,8 @@ func TestAgent07_PushResolveRefusedUnderAgent(t *testing.T) {
 			before := pushRow(t, c.d, path)
 			t.Setenv(marker, "1")
 			for _, args := range [][]string{
-				{"push-resolve", path, "--keep", "mine", "--main-blob", ""}, {"push-resolve", path, "--keep", "main"},
+				{"push-resolve", path, "--keep", "mine", "--main-blob", "", "--generation", "1"},
+				{"push-resolve", path, "--keep", "main", "--main-blob", "", "--generation", "1"},
 				{"push-resolve", path, "--restore"},
 			} {
 				_, err := runAutomations(t, args...)
@@ -188,16 +210,21 @@ func TestAutomationsPushResolve_Flags(t *testing.T) {
 	}{
 		{nil, "keep"},
 		{[]string{"--keep", "both"}, "keep"},
-		{[]string{"--keep", "mine"}, "main-blob"},
-		{[]string{"--keep", "main", "--main-blob", "abc"}, "main-blob"},
-		{[]string{"--restore", "--main-blob", "abc"}, "main-blob"},
+		{[]string{"--keep", "mine"}, "--main-blob"},
+		{[]string{"--keep", "mine", "--main-blob", "abc"}, "--generation"},
+		{[]string{"--keep", "mine", "--generation", "1"}, "--main-blob"},
+		{[]string{"--keep", "main"}, "--main-blob"},
+		{[]string{"--keep", "main", "--main-blob", ""}, "--generation"},
+		{[]string{"--keep", "main", "--generation", "1"}, "--main-blob"},
+		{[]string{"--restore", "--main-blob", ""}, "--main-blob"},
+		{[]string{"--restore", "--generation", "1"}, "--generation"},
 		{[]string{"--keep", "main", "--restore"}, "restore"},
 	} {
 		_, err := runAutomations(t, append([]string{"push-resolve", path}, tc.args...)...)
 		require.ErrorContains(t, err, tc.want, "%v", tc.args)
 	}
 	assert.Empty(t, *asked, "a wrong command asks the owner nothing")
-	_, err := runAutomations(t, "push-resolve", path, "--keep", "main")
+	_, err := runAutomations(t, "push-resolve", path, "--keep", "main", "--main-blob", "", "--generation", "1")
 	require.ErrorIs(t, err, db.ErrAutomationPushChanged, "nothing to choose for a row that is not a conflict")
 }
 
@@ -207,12 +234,10 @@ func TestAutomationsPushResolve_KeepMine(t *testing.T) {
 	c := f.compared(t)
 	assert.Equal(t, recipeSaying("theirs"), c["main_text"])
 	assert.Equal(t, recipeSaying("mine"), c["mine_text"])
-	_, err := runAutomations(t, "push-resolve", f.path, "--keep", "mine", "--main-blob", "0123")
-	require.ErrorContains(t, err, "main changed again")
-	_, err = runAutomations(t, "push-resolve", f.path, "--keep", "mine", "--main-blob", c["main_blob"].(string))
-	require.NoError(t, err)
+	f.wantOlderPanelRefused(t, "mine", c)
+	require.NoError(t, f.keep(t, "mine", c))
 	assert.Equal(t, recipeSaying("theirs"), f.onMain(t), "the choice only queues it")
-	_, err = runAutomations(t, "push")
+	_, err := runAutomations(t, "push")
 	require.NoError(t, err)
 	assert.Equal(t, recipeSaying("mine"), f.onMain(t))
 }
@@ -220,8 +245,9 @@ func TestAutomationsPushResolve_KeepMine(t *testing.T) {
 func TestAutomationsPushResolve_TakeMain(t *testing.T) {
 	f := newChoiceFolder(t)
 	f.conflict(t)
-	_, err := runAutomations(t, "push-resolve", f.path, "--keep", "main")
-	require.NoError(t, err)
+	c := f.compared(t)
+	f.wantOlderPanelRefused(t, "main", c)
+	require.NoError(t, f.keep(t, "main", c))
 	assert.Equal(t, recipeSaying("theirs"), f.text(t))
 	assert.False(t, f.automation(t).Confirmed())
 	assert.True(t, pushRow(t, f.d, f.path).Synced)

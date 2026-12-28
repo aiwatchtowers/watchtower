@@ -387,7 +387,7 @@ func headCommit(ctx context.Context, r *repo) (string, error) {
 
 // recipeAt is the mode and blob of path in a commit, "" for no file.
 func recipeAt(ctx context.Context, r *repo, commit, path string) (mode, blob string, err error) {
-	out, err := r.git(ctx, "--literal-pathspecs", "ls-tree", "--full-tree", "-z", commit, "--", path)
+	out, err := r.readObject(ctx, "--literal-pathspecs", "ls-tree", "--full-tree", "-z", commit, "--", path)
 	if err != nil || len(out) == 0 {
 		return "", "", err
 	}
@@ -447,16 +447,70 @@ func RecipeBlobID(ctx context.Context, o Options, text []byte) (string, error) {
 	return hashBlob(gitbin.WithProcessGroup(ctx), r, text)
 }
 
-// RecipeText is a blob's bytes.
-func RecipeText(ctx context.Context, o Options, blob string) ([]byte, error) {
-	if !shaPattern.MatchString(blob) {
-		return nil, fmt.Errorf("%q is not a blob id", blob)
+// ErrNotOnThisMac is a read under WithoutLazyFetch of an object that a
+// partial clone left on origin.
+var ErrNotOnThisMac = errors.New("not on this Mac")
+
+// localReadsKey marks a context whose reads must stay on this Mac.
+type localReadsKey struct{}
+
+// WithoutLazyFetch keeps ctx's reads off the network: in a partial clone git
+// would else fetch the objects a read asks for.
+func WithoutLazyFetch(ctx context.Context) context.Context {
+	return context.WithValue(ctx, localReadsKey{}, true)
+}
+
+func isWithoutLazyFetch(ctx context.Context) bool {
+	v, _ := ctx.Value(localReadsKey{}).(bool)
+	return v
+}
+
+// readEnv is what a read of ctx adds to git's environment.
+func readEnv(ctx context.Context) []string {
+	env := indexEnv(ctx)
+	if isWithoutLazyFetch(ctx) {
+		// An older git knows only the second one.
+		env = append(env, "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=")
 	}
-	r, err := openRecipe(o)
+	return env
+}
+
+// readObject is a git call that reads objects of a commit. git says a missing
+// one in several ways, all of them as a failure.
+func (r *repo) readObject(ctx context.Context, args ...string) ([]byte, error) {
+	out, code, err := r.run(ctx, args...)
+	if code > 0 && isWithoutLazyFetch(ctx) {
+		err = fmt.Errorf("%w: %w", ErrNotOnThisMac, err)
+	}
+	return out, err
+}
+
+// RecipeOnMain is rel's blob and bytes in main's commit, "" and nil for no
+// file.
+func RecipeOnMain(ctx context.Context, o Options, rel string, main MainRef) (blob string, text []byte, err error) {
+	ctx = gitbin.WithProcessGroup(ctx)
+	r, _, err := openTop(ctx, o)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
-	return r.git(gitbin.WithProcessGroup(ctx), "cat-file", "blob", blob)
+	path, err := recipePath(ctx, o, rel)
+	if err != nil {
+		return "", nil, err
+	}
+	if _, blob, err = recipeAt(ctx, r, main.Commit, path); err != nil || blob == "" {
+		return "", nil, err
+	}
+	text, err = r.readObject(ctx, "cat-file", "blob", blob)
+	return blob, text, err
+}
+
+// BringRecipe makes sure that main's text of rel is on this Mac: a partial
+// clone's fetch leaves it on origin. It asks origin as the owner's push does.
+func BringRecipe(ctx context.Context, o Options, rel string, main MainRef) error {
+	ctx, cancel := context.WithTimeout(withOwnerPush(ctx), budget(o))
+	defer cancel()
+	_, _, err := RecipeOnMain(ctx, o, rel, main)
+	return err
 }
 
 // IsAncestor reports whether commit is of or one of its ancestors. A commit

@@ -284,6 +284,20 @@ func (db *DB) GetAutomationBySlug(scope string, projectID int64, slug string) (*
 	return a, nil
 }
 
+// GetAutomationByPath returns the owner automation of the recipe file at path,
+// a removed row included. ErrAutomationNotFound when there is none.
+func (db *DB) GetAutomationByPath(path string) (*Automation, error) {
+	a, err := scanAutomation(db.QueryRow(`SELECT `+automationCols+` FROM automations
+		WHERE path = ? AND origin = 'owner'`, path))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("automation at %s: %w", path, ErrAutomationNotFound)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading the automation at %s: %w", path, err)
+	}
+	return a, nil
+}
+
 // AutomationFilter narrows ListAutomations; a zero field does not filter.
 // Removed rows are left out unless IncludeRemoved (RunnableOnly never lists one).
 type AutomationFilter struct {

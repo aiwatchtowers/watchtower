@@ -54,7 +54,7 @@ func ReadFolderRecipes(ctx context.Context, o Options, names []string, main Main
 
 // recipesAt are the entries of dir in a commit, by name.
 func recipesAt(ctx context.Context, r *repo, commit, dir string) (map[string]string, error) {
-	out, err := r.git(ctx, "--literal-pathspecs", "ls-tree", "--full-tree", "-z", commit, "--", dir+"/")
+	out, err := r.readObject(ctx, "--literal-pathspecs", "ls-tree", "--full-tree", "-z", commit, "--", dir+"/")
 	if err != nil {
 		return nil, err
 	}

@@ -113,8 +113,11 @@ func TestConfirm_SameTextKeepsSavedHere(t *testing.T) {
 	confirmPush(t, d, a, false, runTestNow)
 	assert.False(t, mustGetPush(t, d, a.Path).SavedHere, "a bare confirm of another text")
 
+	_, err := d.Exec(`UPDATE automation_pushes SET main_exact = 1`)
+	require.NoError(t, err)
 	require.NoError(t, d.DeleteIdleAutomation(a.ID, runTestNow))
 	require.True(t, mustGetPush(t, d, a.Path).SavedHere)
+	assert.False(t, mustGetPush(t, d, a.Path).MainExact, "a deletion is a new decision")
 	a = pushRecipe(t, d, wb, "digest", "two", "h2", "c2")
 	confirmPush(t, d, a, false, runTestNow)
 	p = mustGetPush(t, d, a.Path)
@@ -165,6 +168,8 @@ func TestEnqueue_WinsOverARunningPush(t *testing.T) {
 	require.Equal(t, &next, read.NextAttemptAt)
 	require.Equal(t, 3, read.Attempts)
 	require.True(t, read.Synced)
+	_, err = d.Exec(`UPDATE automation_pushes SET main_exact = 1`)
+	require.NoError(t, err)
 
 	later := runTestNow.Add(time.Hour)
 	mustEnqueuePushes(t, d, []int64{a.ID}, later)
@@ -234,7 +239,6 @@ func TestAutomationPush_FinishWritesEveryField(t *testing.T) {
 	a := pushRecipe(t, d, newTestWorkbench(t, d), "digest", "one", "h1", "c1")
 	confirmPush(t, d, a, true, runTestNow)
 	read := *mustGetPush(t, d, a.Path)
-	require.NoError(t, d.MarkAutomationPushNotified(read, runTestNow))
 
 	finish := func(r AutomationPushResult) *AutomationPush {
 		t.Helper()
@@ -243,8 +247,15 @@ func TestAutomationPush_FinishWritesEveryField(t *testing.T) {
 		require.True(t, ok)
 		return mustGetPush(t, d, a.Path)
 	}
+	_, err := d.Exec(`UPDATE automation_pushes SET main_exact = 1`)
+	require.NoError(t, err)
+	for _, state := range []string{PushPending, PushRefusedRemote, PushConflict} {
+		assert.True(t, finish(AutomationPushResult{State: state}).MainExact, "%s keeps the owner's choice", state)
+	}
+	require.NoError(t, d.MarkAutomationPushNotified(read, runTestNow))
 	p := finish(AutomationPushResult{State: PushRefusedSetup, Detail: "x", Attempts: 1, NextAttemptAt: &runTestNow, KeepNotified: true})
 	assert.NotNil(t, p.NotifiedAt)
+	assert.True(t, p.MainExact)
 	p = finish(AutomationPushResult{State: PushPushed, PushedBlob: "b", PushedCommit: "c"})
 	assert.Equal(t, AutomationPush{
 		Path: a.Path, WorkbenchID: p.WorkbenchID, Op: PushOpWrite, RecipeText: "one", State: PushPushed, SavedHere: true,
@@ -265,7 +276,7 @@ func TestAutomationPush_ResolveWritesTheOwnersChoice(t *testing.T) {
 	p := read
 	later := runTestNow.Add(time.Hour)
 	p.Op, p.RecipeText, p.State, p.SavedHere, p.Synced = PushOpWrite, "main's", PushConflict, false, true
-	p.PushedBlob, p.PushedCommit, p.Detail, p.Attempts = "b", "c", "d", 2
+	p.PushedBlob, p.PushedCommit, p.MainExact, p.Detail, p.Attempts = "b", "c", true, "d", 2
 	p.NextAttemptAt, p.NotifiedAt = &later, &later
 	require.NoError(t, d.ResolveAutomationPush(read, p, later))
 	p.Generation, p.UpdatedAt = 2, later
