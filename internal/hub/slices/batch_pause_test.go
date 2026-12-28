@@ -115,6 +115,12 @@ func TestPauseWhileABatchIsCollectedSendsNothing(t *testing.T) {
 	}
 	b.wantSaved()
 	b.wantNothingRecorded(batched...)
+	if len(rep.retried()) != 0 || len(p.alone) != 0 {
+		t.Errorf("retried = %v, alone = %v; want no kind counted as failed", rep.retried(), p.alone)
+	}
+	if at, ok := p.StuckSince(); ok {
+		t.Errorf("a kind counts as stuck since %v", at)
+	}
 }
 
 // #3866 for a batch: every record refused unavailable, whichever its kind, is
@@ -180,20 +186,83 @@ func TestBatchKindRefusedInItsOutcomesStarvesNoOther(t *testing.T) {
 	}
 }
 
-// The heartbeat keeps the first place after its own save failed, as the urgent
-// kinds keep theirs.
-func TestBatchFailedHeartbeatStaysFirst(t *testing.T) {
-	b := newBatchRig(t, transport.KindRelay, append([]Kind{KindHeartbeat, "owner_ask"}, batched...)...)
+// A heartbeat whose own save fails goes last until it is saved, like any other
+// failing kind: the rest, the urgent kinds too, are saved in that cycle. One
+// save puts it first again.
+func TestBatchFailedHeartbeatGoesLastUntilSaved(t *testing.T) {
+	kinds := append([]Kind{KindHeartbeat, "owner_ask"}, batched...)
+	b := newBatchRig(t, transport.KindRelay, kinds...)
 	p := b.filled()
-	b.tr.refuseKind = map[Kind]error{KindHeartbeat: transport.ErrUnavailable}
-	_, _ = p.Cycle(context.Background(), []Kind{KindHeartbeat})
-	if !slices.Equal(p.alone, []Kind{KindHeartbeat}) {
-		t.Fatalf("alone = %v, want the heartbeat", p.alone)
+	next := func() (CycleReport, error) {
+		b.tr.reset()
+		b.change(kinds...)
+		b.advance(time.Second)
+		return p.Cycle(context.Background(), nil)
 	}
+	b.tr.refuseKind = map[Kind]error{KindHeartbeat: transport.ErrUnavailable}
+	if _, err := next(); !errors.Is(err, transport.ErrUnavailable) {
+		t.Fatalf("the first failure = %v, want unavailable", err)
+	}
+	b.wantSaved("heartbeat") // healthy until now, so it went first
+
+	for range 2 {
+		rep, err := next()
+		if !errors.Is(err, transport.ErrUnavailable) || rep.Saved != 4 || !slices.Equal(rep.Unfinished, []Kind{KindHeartbeat}) {
+			t.Fatalf("cycle = %+v, %v; want the others saved and the heartbeat alone unfinished", rep, err)
+		}
+		b.wantSaved("owner_ask", "target+digest+workbench", "heartbeat")
+	}
+
 	b.tr.refuseKind = nil
-	b.tr.reset()
-	b.cycle(p)
+	if _, err := next(); err != nil {
+		t.Fatal(err)
+	}
+	b.wantSaved("owner_ask", "target+digest+workbench", "heartbeat")
+	if _, err := next(); err != nil {
+		t.Fatal(err)
+	}
 	b.wantSaved("heartbeat", "owner_ask", "target+digest+workbench")
+}
+
+// The same for a heartbeat refused in its record's outcome: its save is its one
+// record, so that is a write refused whole (#3866).
+func TestBatchHeartbeatRefusedInItsOutcomeGoesLast(t *testing.T) {
+	kinds := append([]Kind{KindHeartbeat, "owner_ask"}, batched...)
+	b := newBatchRig(t, transport.KindRelay, kinds...)
+	tr := &outcomeTransport{Fake: b.rig.tr, refuse: map[string]error{b.wireName("heartbeat"): transport.ErrUnavailable}}
+	p := b.publisherWith(Config{Transport: tr}, b.all...)
+	if rep, err := p.Cycle(context.Background(), nil); !errors.Is(err, transport.ErrUnavailable) || rep.Saved != 0 {
+		t.Fatalf("the first failure = %+v, %v; want a stop at the heartbeat", rep, err)
+	}
+	b.advance(time.Second)
+	rep, err := p.Cycle(context.Background(), nil)
+	if !errors.Is(err, transport.ErrUnavailable) || rep.Saved != 4 || rep.FirstRefused != "heartbeat" || !slices.Equal(rep.Unfinished, []Kind{KindHeartbeat}) {
+		t.Fatalf("cycle = %+v, %v; want the others saved and the heartbeat alone unfinished", rep, err)
+	}
+}
+
+// The heartbeat's second place is after every kind: a refusal of the whole
+// transport there leaves the own failure of a kind tried before it, so the
+// first load can still end without that kind.
+func TestHeartbeatRefusedAtTheEndKeepsEarlierFailures(t *testing.T) {
+	b := newBatchRig(t, transport.KindRelay, batched...)
+	p := b.publisherWith(Config{Transport: b.tr}, append(b.all, HeartbeatSource(heartbeatFacts(b.clock, nil)))...)
+	b.cycle(p)
+	b.src["target"].fail(errors.New("boom"))
+	b.advance(HeartbeatInterval - time.Second)
+	b.src["workbench"].during = func() {
+		b.advance(time.Minute)
+		b.tr.refuseKind = map[Kind]error{KindHeartbeat: transport.ErrUnavailable}
+	}
+	rep, err := p.Cycle(context.Background(), nil)
+	if !errors.Is(err, transport.ErrUnavailable) || !slices.Equal(rep.Unfinished, []Kind{"target", KindHeartbeat}) || !slices.Equal(rep.Failed, []Kind{"target"}) {
+		t.Fatalf("cycle = %+v, %v; want target failed on its own and the second heartbeat refused", rep, err)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.fill.failed["target"] {
+		t.Errorf("own failures = %v, want target's kept", p.fill.failed)
+	}
 }
 
 // A stamp that falls due while the batch is read goes out at the end of the

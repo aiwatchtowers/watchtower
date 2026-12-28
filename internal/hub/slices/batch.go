@@ -16,8 +16,8 @@ import (
 // notification, so a cycle on the relay sends the changed records of the
 // kinds that are not urgent in one Save. Each kind is still read, sealed,
 // recorded and settled on its own. These go on their own, as every kind does
-// on CloudKit: the heartbeat (first of all, so that no other kind's refusal
-// holds it back), the urgent kinds and PublishNow's (ahead of the batch), a kind
+// on CloudKit: the heartbeat (first while it is healthy, so that no other
+// kind's refusal holds it back), the urgent kinds and PublishNow's (ahead of the batch), a kind
 // with an asset file to upload or with more than a batch holds, a kind that
 // only deletes, a kind of Publisher.alone (after the batch), and a newly
 // linked phone's first cycle (its order and count are what the phone shows).
@@ -136,17 +136,18 @@ func (p *Publisher) sealedUnderLatest(prs ...*prepared) error {
 
 // batchOrder is the order of a cycle that batches: the heartbeat, the urgent
 // kinds, those of solo, then the rest, each in publishOrder, and last those of
-// alone (nudged or not) in its order. The heartbeat and the urgent kinds keep
-// their place in alone too.
+// alone (nudged or not) in its order. A heartbeat in alone goes there too: one
+// that keeps failing holds no other kind back. The urgent kinds keep their
+// place.
 func batchOrder(solo map[Kind]bool, alone []Kind) []Kind {
 	rank := func(k Kind) int {
 		switch {
-		case k == KindHeartbeat:
-			return 0
 		case slices.Contains(UrgentKinds, k):
 			return 1
 		case slices.Contains(alone, k):
 			return 4 + slices.Index(alone, k)
+		case k == KindHeartbeat:
+			return 0
 		case solo[k]:
 			return 2
 		default:
@@ -218,7 +219,7 @@ func (c *cycleRun) batchable(pr *prepared) bool {
 
 // last: k goes after the batch, on its own (Publisher.alone).
 func (c *cycleRun) last(k Kind) bool {
-	return c.rep.batched && slices.Contains(c.p.alone, k) && k != KindHeartbeat && !slices.Contains(UrgentKinds, k)
+	return c.rep.batched && slices.Contains(c.p.alone, k) && !slices.Contains(UrgentKinds, k)
 }
 
 // joinNow puts the kinds of a PublishNow that came in while todo[:i] were
@@ -278,9 +279,9 @@ func (c *cycleRun) saveGroup(ctx cycleCtx, i int) (next int, stop bool) {
 	}
 	rest := append(kindsOf(group[1:]), c.todo[i:]...)
 	var outs []transport.Outcome
-	err := p.sealedUnderLatest(group...)
+	err := ctx.read.Err() // a stop or a pause: the batch does not begin
 	if err == nil {
-		err = ctx.read.Err() // a stop or a pause: the batch does not begin
+		err = p.sealedUnderLatest(group...)
 	}
 	if err == nil {
 		var items []transport.SaveItem

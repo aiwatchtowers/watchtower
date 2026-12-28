@@ -1082,7 +1082,8 @@ func (p *Publisher) Run(ctx context.Context) error {
 // cycle; the count does not wait for a heartbeat left out this way. A
 // kind written less than the spacing ago is not read and comes back in
 // Deferred. On the relay the changed records of the kinds that are not urgent
-// go in one Save (batch.go). A record that cannot be sealed or is refused is
+// go in one Save, and a kind whose own save keeps failing, the heartbeat too,
+// goes last (batch.go). A record that cannot be sealed or is refused is
 // skipped (logged once per payload), unless the write refused every record as
 // unavailable: that is a failure of the write, and cycle-wide (refusedWhole).
 // A source error skips its kind. A kind whose save or state write fails is

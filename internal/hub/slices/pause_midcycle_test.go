@@ -218,9 +218,6 @@ func stuckKinds(t *testing.T, op string) (r *rig, p *Publisher, tr *stuckWrite, 
 	t.Helper()
 	r = newRig(t, transport.KindRelay)
 	src, later = &fakeSource{kind: "owner_ask"}, &fakeSource{kind: "workbench"}
-	if slices.Index(publishOrder, "owner_ask") > slices.Index(publishOrder, "workbench") {
-		src, later = later, src
-	}
 	src.set(item("1", `{"v":1}`))
 	later.set(item("1", `{"v":1}`))
 	tr = newStuckWrite(r.tr, op)
