@@ -19,6 +19,8 @@ enum PhoneTone: Equatable, Sendable {
 
     /// The tone of every waiting-for-you and ask element.
     static let waitingForYou = Self.orange
+    /// The swap line of a Mac's memory chart (mac load mockup): a data series, no state.
+    static let swapLine = Self.orange
     /// The tab bar's open-ask badge.
     static let waitingBadgeColor = UIColor.systemOrange
 

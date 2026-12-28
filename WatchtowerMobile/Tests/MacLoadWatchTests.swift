@@ -1,0 +1,454 @@
+import SwiftUI
+import WatchtowerKit
+@testable import WatchtowerSync
+import XCTest
+@testable import WatchtowerMobile
+
+/// "This Mac" on the Usage screen (mac load spec §5): when the phone asks, what the section says when nothing comes, and
+/// that a request which does not go out leaves nothing behind.
+@MainActor
+final class MacLoadWatchTests: XCTestCase {
+    private let clock = ManualTestClock()
+    private var asked: [MacLoadPeriod] = []
+    private let screen = UUID()
+
+    override func setUp() {
+        super.setUp()
+        HostedStack.setAccessibilityAutomation(true)
+    }
+
+    override func tearDown() {
+        HostedStack.setAccessibilityAutomation(false)
+        super.tearDown()
+    }
+
+    private func watch(patience: Duration = .seconds(30)) -> MacLoadWatch {
+        MacLoadWatch(patience: patience, foreground: true, clock: clock) { [weak self] in self?.asked.append($0) }
+    }
+
+    /// Lets every task that is ready run: nothing here waits on a real clock.
+    private func settle() async {
+        for _ in 0..<50 { await Task.yield() }
+    }
+
+    private func advance(_ seconds: Int) async {
+        clock.advance(by: .seconds(seconds))
+        await settle()
+    }
+
+    private func numbers(at seconds: TimeInterval) -> MacLoadSnapshot {
+        DemoSeed.macLoadSnapshot(now: Date(timeIntervalSince1970: 1_798_365_600 + seconds))
+    }
+
+    // MARK: - Requests
+
+    func testAsksAtOnceAndEveryMinuteWhileOnScreen() async {
+        let watch = watch()
+        await settle()
+        XCTAssertEqual(asked, [], "nobody looks")
+        watch.appear(screen)
+        await settle()
+        XCTAssertEqual(asked, [.day])
+        for minute in 1...3 {
+            await advance(59)
+            XCTAssertEqual(asked.count, minute)
+            await advance(1)
+            XCTAssertEqual(asked.count, minute + 1)
+        }
+        watch.disappear(screen)
+        await settle()
+        await advance(300)
+        XCTAssertEqual(asked.count, 4, "left")
+    }
+
+    func testAsksNothingInTheBackgroundAndAtOnceOnTheReturn() async {
+        let watch = watch()
+        watch.appear(screen)
+        await settle()
+        watch.setForeground(false)
+        await settle()
+        await advance(300)
+        XCTAssertEqual(asked.count, 1)
+        watch.setForeground(true)
+        await settle()
+        XCTAssertEqual(asked.count, 2)
+
+        watch.setForeground(false)
+        watch.disappear(screen)
+        watch.appear(screen)
+        await settle()
+        XCTAssertEqual(asked.count, 2, "on screen, but the app is not in front")
+    }
+
+    func testAnotherPeriodIsAskedAtOnce() async {
+        let watch = watch()
+        watch.period = .week
+        await settle()
+        XCTAssertEqual(asked, [])
+        watch.appear(screen)
+        await settle()
+        await advance(20)
+        watch.period = .year
+        await settle()
+        XCTAssertEqual(asked, [.week, .year])
+        await advance(59)
+        XCTAssertEqual(asked.count, 2)
+        await advance(1)
+        XCTAssertEqual(asked, [.week, .year, .year])
+    }
+
+    /// SwiftUI may show the next screen before it takes the last one away.
+    func testOneOfTwoScreensLeavingKeepsAsking() async {
+        let watch = watch()
+        watch.appear(screen)
+        watch.appear(UUID())
+        await settle()
+        XCTAssertEqual(asked.count, 1)
+        watch.disappear(screen)
+        await settle()
+        await advance(60)
+        XCTAssertEqual(asked.count, 2)
+    }
+
+    /// A send that hangs is not joined by more of the same.
+    func testAHungRequestIsNotRepeated() async {
+        var held: [CheckedContinuation<Void, Never>] = []
+        let watch = MacLoadWatch(patience: .seconds(30), foreground: true, clock: clock) { [weak self] period in
+            self?.asked.append(period)
+            await withCheckedContinuation { held.append($0) }
+        }
+        watch.appear(screen)
+        await settle()
+        await advance(60)
+        XCTAssertEqual(asked, [.day])
+        held.forEach { $0.resume() }
+        held = []
+        await settle()
+        await advance(60)
+        XCTAssertEqual(asked, [.day, .day])
+        held.forEach { $0.resume() }
+    }
+
+    /// Scrolled to the spend and back: the same look goes on, with its minute and its silence.
+    func testAShortAbsenceIsTheSameLook() async {
+        let watch = watch()
+        watch.appear(screen)
+        await settle()
+        await advance(20)
+        watch.disappear(screen)
+        await settle()
+        await advance(4)
+        watch.appear(screen)
+        await settle()
+        XCTAssertEqual(asked.count, 1, "asked 24 s ago")
+        await advance(5)
+        XCTAssertFalse(watch.notAnswering)
+        await advance(1)
+        XCTAssertTrue(watch.notAnswering, "30 s from the first request")
+
+        watch.disappear(screen)
+        await settle()
+        await advance(4)
+        watch.appear(screen)
+        XCTAssertTrue(watch.notAnswering, "still silent, at once")
+        await settle()
+        await advance(25)
+        XCTAssertEqual(asked.count, 1)
+        await advance(1)
+        XCTAssertEqual(asked.count, 2, "60 s after the first")
+    }
+
+    /// The minute came while the section was away: nothing then, one request on the return.
+    func testARequestDueInAShortAbsenceGoesOutOnTheReturn() async {
+        let watch = watch()
+        watch.appear(screen)
+        await settle()
+        await advance(58)
+        watch.disappear(screen)
+        await settle()
+        await advance(4)
+        XCTAssertEqual(asked.count, 1)
+        watch.appear(screen)
+        await settle()
+        XCTAssertEqual(asked.count, 2)
+    }
+
+    func testALongerAbsenceIsANewLook() async {
+        let watch = watch()
+        watch.appear(screen)
+        await settle()
+        await advance(30)
+        watch.disappear(screen)
+        await settle()
+        await advance(10)
+        watch.appear(screen)
+        await settle()
+        XCTAssertEqual(asked.count, 2)
+        XCTAssertFalse(watch.notAnswering)
+    }
+
+    // MARK: - Not answering
+
+    func testNotAnsweringOnlyAfterTheRoutesPatience() async throws {
+        XCTAssertEqual(MacLoadWatch.patience(route: .hostedRelay(macDeviceID: "mac")), .seconds(30))
+        XCTAssertEqual(MacLoadWatch.patience(route: .cloudKit(.private)), .seconds(90))
+        for seconds in [30, 90] {
+            let watch = watch(patience: .seconds(seconds))
+            watch.receive(numbers(at: 0)) // what the phone kept
+            watch.appear(screen)
+            await settle()
+            await advance(seconds - 1)
+            XCTAssertFalse(watch.notAnswering)
+            await advance(1)
+            XCTAssertTrue(watch.notAnswering)
+            watch.disappear(screen)
+        }
+    }
+
+    func testAnAnswerClearsItAndTheSilenceCountsAgainFromIt() async throws {
+        let watch = watch()
+        watch.receive(numbers(at: 0))
+        watch.appear(screen)
+        await settle()
+        await advance(20)
+        watch.receive(numbers(at: 860))
+        await settle()
+        await advance(29)
+        XCTAssertFalse(watch.notAnswering, "29 s after the answer")
+        await advance(1)
+        XCTAssertTrue(watch.notAnswering)
+        // A number rebuilt after a restart of the daemon may carry an earlier time: still an answer.
+        watch.receive(numbers(at: 840))
+        XCTAssertFalse(watch.notAnswering)
+    }
+
+    func testThePeriodDoesNotStartTheSilenceAnew() async {
+        let watch = watch()
+        watch.appear(screen)
+        await settle()
+        await advance(20)
+        watch.period = .hour
+        await settle()
+        await advance(10)
+        XCTAssertTrue(watch.notAnswering, "30 s from the first request of this look")
+    }
+
+    func testEachLookStartsPatientAgain() async {
+        let watch = watch()
+        watch.appear(screen)
+        await settle()
+        await advance(30)
+        XCTAssertTrue(watch.notAnswering)
+        watch.disappear(screen)
+        XCTAssertFalse(watch.notAnswering)
+        await settle()
+        await advance(300)
+        XCTAssertFalse(watch.notAnswering, "nobody asks")
+        watch.appear(screen)
+        await settle()
+        await advance(29)
+        XCTAssertFalse(watch.notAnswering)
+    }
+
+    func testRecordsThatGoAreNoAnswer() async throws {
+        let watch = watch()
+        watch.receive(numbers(at: 0))
+        watch.appear(screen)
+        await settle()
+        await advance(30)
+        watch.receive(MacLoadSnapshot())
+        XCTAssertTrue(watch.notAnswering)
+    }
+
+    // MARK: - The session and the screen
+
+    @MainActor
+    private struct Demo {
+        let root: AppRoot
+        let transports: [String: InMemoryCloudTransport]
+        let defaults: UserDefaults
+        var env: AppEnvironment { root.env }
+    }
+
+    /// Both demo Macs over their own transports, the first on screen, hydrated. Only the first measures its load.
+    private func demo() async throws -> Demo {
+        let defaults = try makeDefaults()
+        let env = AppEnvironment(backend: .inMemoryDemo, defaults: defaults)
+        var transports: [String: InMemoryCloudTransport] = [:]
+        for hub in DemoSeed.hubs {
+            let transport = InMemoryCloudTransport()
+            transports[hub.hubID] = transport
+            let session = try HubSession(
+                transport: transport, replicaPath: try makeReplicaPath(), backend: .inMemoryDemo, hubID: hub.hubID,
+                defaults: defaults, recordingsDirectory: try makeRecordingsDirectory()
+            )
+            addTeardownBlock { @MainActor in session.stop() }
+            env.add(session)
+        }
+        env.activate(DemoSeed.primary.hubID)
+        let root = try AppRoot.demo(env, defaults: defaults)
+        for hub in DemoSeed.hubs {
+            let session = try XCTUnwrap(env.session(hub.hubID))
+            try await pollBounded({
+                session.isBootstrapped && session.workbenchReplica.snapshot.heartbeat != nil
+            }, "\(hub.macName) hydrated")
+        }
+        let watch = env.activeSession.macLoad
+        try await pollBounded({ watch.snapshot.now != nil }, "the first Mac's load")
+        return Demo(root: root, transports: transports, defaults: defaults)
+    }
+
+    private func publish(_ records: [CloudRecord], to hub: DemoSeed.Hub, _ demo: Demo) async throws {
+        let transport = try XCTUnwrap(demo.transports[hub.hubID])
+        let seq = DemoSeed.hubSeq(defaults: demo.defaults, now: Date(), hubID: hub.hubID)
+        try await DemoSeed.hubTransport(inner: transport, seq: seq).save(records)
+        _ = await demo.env.session(hub.hubID)?.refresh(.pull)
+    }
+
+    /// The load requests in a Mac's mailbox, opened as the phone opens its own records.
+    private func requests(_ hub: DemoSeed.Hub, _ demo: Demo) async throws -> [ActionRequestPayload] {
+        let transport = try XCTUnwrap(demo.transports[hub.hubID])
+        let session = try XCTUnwrap(demo.env.session(hub.hubID))
+        let mailbox = try await session.sealing(transport).changes(in: .relay, since: nil).changed
+        return try mailbox
+            .filter { $0.kind == RelayRecordKind.action.rawValue }
+            .map { try RelayCoder.makeDecoder().decode(ActionRequestPayload.self, from: $0.payload) }
+            .filter { $0.kind == .macLoadRequest }
+    }
+
+    func testTheSessionSendsTheRequestAndQueuesNothing() async throws {
+        let demo = try await demo()
+        let session = demo.env.activeSession
+        let before = try session.store.pendingActions().count
+        await MacLoadWatch.request(.week, through: session.outbox)
+        let sent = try await requests(DemoSeed.primary, demo)
+        XCTAssertEqual(sent.map(\.params), [["period": .string("week")]])
+        XCTAssertEqual(try session.store.pendingActions().count, before)
+    }
+
+    /// No connection: the request is gone, not queued and not under Not delivered.
+    func testARequestThatDoesNotGoOutIsGone() async throws {
+        let demo = try await demo()
+        let session = demo.env.activeSession
+        try await session.outbox.enableOrderedActions()
+        let before = try session.store.pendingActions()
+        await demo.transports[DemoSeed.primary.hubID]?.refuseNext(.unreachable, count: 1)
+        await MacLoadWatch.request(.day, through: session.outbox)
+        _ = try await session.outbox.flush()
+        let sent = try await requests(DemoSeed.primary, demo)
+        XCTAssertEqual(sent.count, 0)
+        XCTAssertEqual(try session.store.pendingActions().map(\.id), before.map(\.id))
+        XCTAssertTrue(OutboxItem.rows(try session.store.pendingActions(), .undelivered).isEmpty)
+        XCTAssertTrue(OutboxItem.rows(try session.store.pendingActions(), .queued).isEmpty)
+    }
+
+    private func host(_ demo: Demo, clock: UsageScreenClock = UsageScreenClock()) -> HostedStack {
+        let host = HostedStack(NavigationStack { UsageScreen(clock: clock) }, env: demo.env, linking: demo.root.linking)
+        // A List builds its rows as they come near the screen: tall enough for all of them.
+        host.window.frame.size.height = 3_000
+        return host
+    }
+
+    private func labels(_ host: HostedStack) -> [String] { HostedStack.accessibilityLabels(in: host.window) }
+
+    func testTheSectionShowsTheKeptNumbersWithTheirAgeAndAsks() async throws {
+        let demo = try await demo()
+        let watch = demo.env.activeSession.macLoad
+        let taken = try XCTUnwrap(watch.snapshot.takenAt)
+        let host = host(demo, clock: UsageScreenClock { taken.addingTimeInterval(14 * 60) })
+        defer { host.close() }
+        try await host.settle { self.labels(host).contains("Updated 14 min ago") }
+        let shown = labels(host)
+        for text in ["CPU, 34%", "Memory, 41/64 GB", "Disk, 212 GB"] {
+            XCTAssertTrue(shown.contains(text), "\(text) in \(shown)")
+        }
+        XCTAssertTrue(watch.isLooking)
+
+        demo.env.setActive(false)
+        XCTAssertFalse(watch.isLooking, "the app is not in front")
+        demo.env.setActive(true)
+        XCTAssertTrue(watch.isLooking)
+        host.close()
+        try await pollBounded({ !watch.isLooking }, "the screen went")
+    }
+
+    func testNoCapabilityNoSectionAndNoRequests() async throws {
+        let demo = try await demo()
+        demo.env.activate(DemoSeed.secondary.hubID)
+        try await publish(DemoSeed.macLoadRecords(now: Date()), to: DemoSeed.secondary, demo)
+        let host = host(demo)
+        defer { host.close() }
+        try await host.settle { self.labels(host).contains("Not on this Mac yet") }
+        XCTAssertFalse(labels(host).contains(MacLoadPresentation.title))
+        XCTAssertFalse(demo.env.activeSession.macLoad.isLooking)
+        let sent = try await requests(DemoSeed.secondary, demo)
+        XCTAssertTrue(sent.isEmpty)
+    }
+
+    /// The second Mac has no plan limits yet, and then a policy that hides them: the section is there under today's text.
+    func testTheSectionIsThereWithoutPlanLimitsAndUnderThePolicy() async throws {
+        let demo = try await demo()
+        demo.env.activate(DemoSeed.secondary.hubID)
+        for (inbox, text) in [("on", "Not on this Mac yet"), (InboxCapability.policyOff, "Off by your organization's policy")] {
+            try await publish([heartbeat(inbox: inbox)], to: DemoSeed.secondary, demo)
+            try await pollBounded({
+                demo.env.workbenchReplica.snapshot.heartbeat?.capabilities?.inbox == inbox
+            }, "the heartbeat")
+            let host = host(demo)
+            defer { host.close() }
+            try await host.settle { self.labels(host).contains(text) && self.labels(host).contains(MacLoadPresentation.waiting) }
+            XCTAssertTrue(labels(host).contains("CPU, –"), "\(labels(host))")
+        }
+    }
+
+    /// The switch goes off on the Mac while the section is looked at.
+    func testTheSectionGoesWithTheCapability() async throws {
+        let demo = try await demo()
+        demo.env.activate(DemoSeed.secondary.hubID)
+        let session = demo.env.activeSession
+        try await publish([heartbeat(inbox: "on")], to: DemoSeed.secondary, demo)
+        try await pollBounded({ session.offersMacLoad }, "the switch is on")
+        let host = host(demo)
+        defer { host.close() }
+        try await host.settle { session.macLoad.isLooking }
+        XCTAssertTrue(labels(host).contains(MacLoadPresentation.title))
+
+        try await publish([heartbeat(inbox: "on", macLoad: nil)], to: DemoSeed.secondary, demo)
+        try await pollBounded({ !session.offersMacLoad }, "the switch is off")
+        try await host.settle { !session.macLoad.isLooking && !self.labels(host).contains(MacLoadPresentation.title) }
+    }
+
+    /// Another Mac on screen: never the first one's numbers, and it is asked at once.
+    func testAnotherMacShowsItsOwnNumbersAndIsAskedAtOnce() async throws {
+        let demo = try await demo()
+        try await publish([heartbeat(inbox: "on")], to: DemoSeed.secondary, demo)
+        let second = try XCTUnwrap(demo.env.session(DemoSeed.secondary.hubID))
+        try await pollBounded({ second.offersMacLoad }, "the second Mac measures its load")
+        let host = host(demo)
+        defer { host.close() }
+        try await host.settle { self.labels(host).contains("CPU, 34%") }
+        let first = demo.env.activeSession.macLoad
+
+        demo.env.activate(DemoSeed.secondary.hubID)
+        try await host.settle { self.labels(host).contains(MacLoadPresentation.waiting) && !first.isLooking }
+        XCTAssertFalse(labels(host).contains("CPU, 34%"))
+        XCTAssertTrue(second.macLoad.isLooking)
+        var sent: [ActionRequestPayload] = []
+        for _ in 0..<1_000 where sent.isEmpty {
+            await Task.yield()
+            sent = try await requests(DemoSeed.secondary, demo)
+        }
+        XCTAssertEqual(sent.map(\.params), [["period": .string("day")]])
+    }
+
+    private func heartbeat(inbox: String, macLoad: String? = "on") throws -> CloudRecord {
+        let (hub, now) = (DemoSeed.secondary, Date())
+        let beat = HeartbeatPayload(
+            updatedAt: now, appVersion: "demo", hubID: hub.hubID, macName: hub.macName, flavor: hub.flavor,
+            lastPublishAt: now, lastRelayAt: now, relayBacklog: 0, accounts: [], enabledAt: now.addingTimeInterval(-86_400),
+            ownerUser: "", sharing: .none, hubKind: hub.kind,
+            capabilities: HeartbeatCapabilities(inbox: inbox, inboxReason: "policy", macLoad: macLoad)
+        )
+        return try CloudRecordFactory.record(for: beat, modifiedAt: now)
+    }
+}
