@@ -8,7 +8,7 @@ You step away while a session waits on a question. The phone shows an orange car
 
 ## How it works
 
-The Mac is the **hub**. With **Mobile sync** on, it puts asks, Workbench boards and sessions, calendar and recaps into your iCloud. The phone reads them and sends requests back; the Mac applies them when awake. Hubs with ordered delivery apply changes in order; see [not delivered](iphone-not-delivered.md).
+The Mac is the **hub**. With **Mobile sync** on, it puts asks, Workbench boards and sessions, calendar and recaps into your iCloud. The phone reads them and sends requests back; the Mac applies them when awake, in order on newer hubs; see [not delivered](iphone-not-delivered.md).
 
 Everything is sealed with keys exchanged at linking; iCloud holds only ciphertext. The phone never gets terminal output or a raw transcript; a session's chat is the exception (below).
 
@@ -90,7 +90,7 @@ changed: Now moved into Inbox; Calendar and Settings moved into Apps.
 - **Inbox** starts with your sessions: **Waiting for you**, **Working**, **Next meeting**, **Ended** ([Now and sessions](iphone-workbench.md#now-and-sessions)). Then the Mac's Inbox: **Waiting for you** (on **All**, a week-old row folds under **Older than 7 days**), **Today**, **Earlier**. **All ▾** picks a filter or folder; **Tune** asks your Mac to change what lands there. The badge counts waiting sessions and new Inbox rows. Swipe a row to act; an approval only opens. See [Inbox](inbox.md), [Tune](inbox-tune.md).
 - **Workbench** lists your workbenches as cards. Open one for **Sessions** (split like Inbox) or **Board**. A group's done sub-targets hide behind **Show done (N)** (remembered).
 - **Chats** holds your AI chats; without Relay it says why it can't chat ([iPhone: AI chat](iphone-chat.md)).
-- **Apps** (a round button by the tab bar on iOS 26, a fourth tab before) shows your next meeting with **Record** and tiles **Calendar**, **Recordings**, **Towers**, **Settings** and **Usage**. **Calendar** lists events, prep and **Record**, kept 30 minutes past an unrecorded event's end. **Recordings** has **Record a voice note**.
+- **Apps** (a round button by the tab bar on iOS 26, a fourth tab before) shows your next meeting with **Record** and tiles **Calendar**, **Recordings**, **Towers**, **Settings** and **Usage** (limits, spend, [Mac load](mac-load.md)). **Calendar** lists events, prep and **Record**, kept 30 minutes past an unrecorded event's end. **Recordings** has **Record a voice note**.
 
 Asks are questions, reviews (hold a paragraph to comment; **Request changes** needs a comment or note; with questions, no spec/plan, **Send answer** replaces **Approve**) and checks (**Works**, **Doesn't work**, **Didn't check** per step). Sent asks close; failed ones say why.
 

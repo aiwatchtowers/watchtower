@@ -53,7 +53,7 @@ Everything is read through system calls. No helper process is started.
 **Mac, tray popup.** One line, refreshed every 2 s while the popup is open:
 
 ```
-CPU 34%    RAM 41 of 64 GB · swap 2 GB    Disk 212 GB free
+CPU 34%    RAM 41 of 64 GB · swap 2 GB    212 GB free
 ```
 
 It sits below the plan cards. A click opens the charts. Without an answer from the daemon the line is not shown. The menu bar label itself does not change.
@@ -72,7 +72,7 @@ It sits below the plan cards. A click opens the charts. Without an answer from t
 - They refresh with the plugin's 2 s poll, and only while those keys are drawn and the Mac is unlocked. The plugin asks the daemon's socket and starts no process for it.
 - They look like the Claude and Codex keys beside them: a ring, a percentage, a name. CPU and SSD use the same colours as those (orange from 70%, red from 90%). RAM follows the system's own memory pressure (normal, warning, critical), because a high percentage alone is normal on macOS.
 - A press opens the **This Mac** tab. It is navigation only, like a press on the Claude key.
-- Without an answer within 1 s the keys show a dash. The question is asked beside the poll, so a slow daemon never delays the rest of the deck.
+- Without an answer within 1 s the keys show a dash, once the daemon has answered that the switch is on. Before that they are dark. The question is asked beside the poll, so a slow daemon never delays the rest of the deck.
 
 **The switch.** Settings → General, **Show this Mac's load**, off by default: other users of the app pay nothing for it. Off means no samples, no tab, no tray line, no phone section and dark deck keys. History already collected stays until it ages out.
 
@@ -80,7 +80,7 @@ It sits below the plan cards. A click opens the charts. Without an answer from t
 
 | What fails | What happens | Test |
 |---|---|---|
-| The daemon is stopped or hangs | Mac: dashes and a line of text; tray: no line; deck: dashes; phone: the last numbers with their age. Each asks again by itself | Each surface against a socket that is absent and one that never answers |
+| The daemon is stopped or hangs | Mac: dashes and a line of text; tray: no line; deck: dashes once the daemon has answered that the switch is on, dark keys before that; phone: the last numbers with their age. Each asks again by itself | Each surface against a socket that is absent and one that never answers |
 | One number cannot be read | That number is absent, the others are shown | A reader that fails for one number |
 | A history file is damaged or cut short | Readable samples are kept, bad lines are skipped, the chart has a gap | A file with a half-written last line and one with garbage |
 | The disk is full or the write fails | The sample is lost and logged once an hour at most; live numbers go on | A writer that fails |
