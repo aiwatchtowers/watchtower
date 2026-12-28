@@ -62,7 +62,7 @@ func section(enabled bool, sources ...string) string {
 	return fmt.Sprintf("  local_only:\n    enabled: %v\n    model: qwen\n    sources: [%s]\n", enabled, strings.Join(sources, ", "))
 }
 
-var aiLocalCmds = []*cobra.Command{aiLocalStatusCmd, aiLocalTestCmd, aiLocalSetCmd}
+var aiLocalCmds = []*cobra.Command{aiLocalStatusCmd, aiLocalTestCmd, aiLocalSetCmd, aiLocalModelsCmd, aiLocalPullCmd, aiLocalSentCmd}
 
 func runAILocal(t *testing.T, args ...string) (string, error) {
 	t.Helper()
@@ -186,8 +186,30 @@ func TestAILocalStatus_WithNothingWaitingHasNoTime(t *testing.T) {
 	aiLocalFixture(t, section(true, "slack"))
 	emptyOllama(t)
 	st := aiLocalStatus(t)
-	assert.Equal(t, "Local server isn't running", st.Text)
+	assert.Equal(t, "Local server gives no valid answer", st.Text)
 	assert.Empty(t, st.WaitingSince)
+}
+
+func TestAILocalStatus_TellsAStoppedServerFromABrokenOne(t *testing.T) {
+	now := time.Date(2030, 3, 10, 15, 20, 0, 0, time.UTC)
+	const since = " · work has been waiting since 14:20"
+	for name, tc := range map[string]struct {
+		server      func(*testing.T)
+		state, text string
+	}{
+		"stopped":         {func(t *testing.T) { t.Setenv("WATCHTOWER_AI_OLLAMA_URL", "http://127.0.0.1:1") }, "server_down", "Local server isn't running" + since},
+		"no valid answer": {func(t *testing.T) { emptyOllama(t) }, "server_invalid", "Local server gives no valid answer" + since},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, _ := aiLocalFixture(t, section(true, "slack"))
+			tc.server(t)
+			aiLocalNow = func() time.Time { return now }
+			require.NoError(t, d.MarkLocalWaiting("digest.channel", "", now.Add(-time.Hour)))
+			st := aiLocalStatus(t)
+			assert.Equal(t, tc.state, st.State)
+			assert.Equal(t, tc.text, st.Text)
+		})
+	}
 }
 
 func TestAILocalStatus_Wire(t *testing.T) {
@@ -217,6 +239,43 @@ func TestAILocalStatus_Wire(t *testing.T) {
 	assert.Equal(t, 1, st.HeldImages)
 	assert.Equal(t, 1, st.SkippedWeek)
 	assert.Equal(t, "Ready", st.Text, "a held image does not wait for the model")
+}
+
+// The app finds the chosen model among the installed ones, and its name, by the
+// very text.
+func TestAILocalStatus_OneSpellingOfAModel(t *testing.T) {
+	const respelled = "Muse-Glimmer-1.5:30B"
+	for name, tc := range map[string]struct {
+		saved, listed string
+		model         string
+		models        []string
+		state         string
+	}{
+		"a tested one, the setting differs":     {respelled, museTag, museTag, []string{museTag}, "ready"},
+		"a tested one, the server's differs":    {museTag, respelled, museTag, []string{museTag}, "ready"},
+		"a tested one that is not installed":    {respelled, "acme:1b", museTag, []string{"acme:1b"}, "model_missing"},
+		"another one, as the server writes it":  {"ACME:1b", "Acme:1B", "Acme:1B", []string{"Acme:1B"}, "ready"},
+		"another one, not installed, as it was": {"Other:1B", "acme:1b", "Other:1B", []string{"acme:1b"}, "model_missing"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			aiLocalFixture(t, strings.Replace(section(true, "slack"), "model: qwen", "model: "+tc.saved, 1))
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/show" && tc.state == "model_missing" {
+					noSuchModel(w)
+					return
+				}
+				answers := map[string]string{"/api/tags": `{"models":[{"name":"` + tc.listed + `"}]}`, "/api/show": `{"model_info":{"a":1}}`, "/api/ps": `{"models":[]}`}
+				_, _ = w.Write([]byte(answers[r.URL.Path]))
+			}))
+			t.Cleanup(srv.Close)
+			t.Setenv("WATCHTOWER_AI_OLLAMA_URL", srv.URL)
+			st := aiLocalStatus(t)
+			assert.Equal(t, tc.model, st.Model)
+			assert.Equal(t, tc.models, st.Models)
+			assert.Equal(t, tc.state, st.State)
+			assert.Equal(t, tc.saved, savedLocalOnly(t).Model, "the file is not touched")
+		})
+	}
 }
 
 func TestAILocalStatus_DoesNotLoadTheModel(t *testing.T) {
@@ -355,6 +414,56 @@ func TestAILocalSet_AsksAgainWhenMoreWaitsThanWasConfirmed(t *testing.T) {
 	assert.True(t, aiLocalSet(t, "--enabled=false", "--confirm-waiting", "2").Saved)
 }
 
+// A choice to send whose 30 minutes can't be started anew would send at once by
+// an old count, so it is not saved. Any other change is.
+func TestAILocalSet_CountThatCannotBeRestarted(t *testing.T) {
+	setup := func(t *testing.T) *db.DB {
+		d, _ := aiLocalFixture(t, section(true, "slack"))
+		now := time.Now()
+		saveOutage(t, d, now.Add(-time.Hour), now)
+		return d
+	}
+	t.Run("the database is busy", func(t *testing.T) {
+		d := setup(t)
+		tx, err := d.Begin() // takes the write lock
+		require.NoError(t, err)
+		defer tx.Rollback()
+		before := configText(t)
+		_, err = runAILocal(t, "set", "--when-unavailable", "cloud")
+		require.EqualError(t, err, "Couldn't save this setting.")
+		assert.Equal(t, before, configText(t))
+		assert.True(t, aiLocalSet(t, "--when-unavailable", "wait").Saved)
+		assert.True(t, aiLocalSet(t, "--on-battery").Saved)
+	})
+	// Text of a source that is not ticked goes to the cloud anyway, so a tick
+	// only protects and must not be refused.
+	t.Run("busy, and a tick is saved", func(t *testing.T) {
+		d, _ := aiLocalFixture(t, stoppedOllama(t)+section(false, "slack")+"    when_unavailable: cloud\n")
+		now := time.Now()
+		saveOutage(t, d, now.Add(-time.Hour), now)
+		tx, err := d.Begin()
+		require.NoError(t, err)
+		defer tx.Rollback()
+		assert.True(t, aiLocalSet(t, "--enabled=true").Saved)
+		assert.True(t, aiLocalSet(t, "--add-source", "email").Saved)
+		assert.Equal(t, []string{"slack", "email"}, savedLocalOnly(t).Sources)
+	})
+	t.Run("free", func(t *testing.T) {
+		d := setup(t)
+		require.True(t, aiLocalSet(t, "--when-unavailable", "cloud").Saved)
+		_, ok, err := d.LocalOutage()
+		require.NoError(t, err)
+		assert.False(t, ok)
+	})
+	t.Run("a database without the table has no count", func(t *testing.T) {
+		d := setup(t)
+		_, err := d.Exec(`DROP TABLE ai_local_outage`)
+		require.NoError(t, err)
+		require.True(t, aiLocalSet(t, "--when-unavailable", "cloud").Saved)
+		assert.True(t, savedLocalOnly(t).SendsWhenUnavailable())
+	})
+}
+
 func TestAILocalSet_Refusals(t *testing.T) {
 	const remote = "http://192.0.2.1:11434"
 	for name, tc := range map[string]struct {
@@ -417,13 +526,253 @@ func TestAILocalSet_ForbiddingPolicyAllowsOnlyOff(t *testing.T) {
 	assert.Equal(t, []string{"slack"}, savedLocalOnly(t).Sources)
 }
 
+const (
+	sendingNeedsClaudeOrCodex = "Sending needs Claude or Codex as your AI provider.\n"
+	managedByOrganization     = "Managed by your organization"
+)
+
+func canLeave(sources string) string {
+	return "Ticked data can leave this Mac: raw text from " + sources +
+		" goes to Claude or Codex when the local model has been missing for 30 minutes.\n"
+}
+
+func TestAILocalSet_WhenUnavailable(t *testing.T) {
+	for name, tc := range map[string]struct {
+		sources []string
+		want    string
+	}{
+		"nothing ticked": {nil, "Saved.\n"},
+		"one":            {[]string{"email"}, "Saved.\n" + canLeave("Email")},
+		"two":            {[]string{"slack", "email"}, "Saved.\n" + canLeave("Slack and Email")},
+		"three":          {[]string{"slack", "email", "meetings"}, "Saved.\n" + canLeave("Slack, Email and Meetings")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			aiLocalFixture(t, section(true, tc.sources...))
+			out, err := runAILocal(t, "set", "--when-unavailable", "cloud")
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, out)
+			assert.True(t, savedLocalOnly(t).SendsWhenUnavailable())
+
+			out, err = runAILocal(t, "set", "--when-unavailable", "wait")
+			require.NoError(t, err)
+			assert.Equal(t, "Saved.\n", out)
+			assert.Equal(t, config.LocalOnlyWait, savedLocalOnly(t).WhenUnavailable)
+		})
+	}
+
+	t.Run("the names are those after the change", func(t *testing.T) {
+		aiLocalFixture(t, section(true, "slack"))
+		out, err := runAILocal(t, "set", "--when-unavailable", "cloud", "--add-source", "meetings", "--remove-source", "slack")
+		require.NoError(t, err)
+		assert.Equal(t, "Saved.\n"+canLeave("Meetings"), out)
+	})
+	t.Run("another change keeps the choice and says nothing of it", func(t *testing.T) {
+		aiLocalFixture(t, section(true, "slack")+"    when_unavailable: cloud\n")
+		out, err := runAILocal(t, "set", "--on-battery=true")
+		require.NoError(t, err)
+		assert.Equal(t, "Saved.\n", out)
+		assert.True(t, savedLocalOnly(t).SendsWhenUnavailable())
+	})
+	t.Run("without the choice the file does not name it", func(t *testing.T) {
+		aiLocalFixture(t, section(true, "slack"))
+		require.True(t, aiLocalSet(t, "--on-battery=true").Saved)
+		assert.NotContains(t, configText(t), "when_unavailable")
+	})
+	t.Run("JSON has no text", func(t *testing.T) {
+		aiLocalFixture(t, section(true, "slack"))
+		out, err := runAILocal(t, "set", "--json", "--when-unavailable", "cloud")
+		require.NoError(t, err)
+		assert.Equal(t, `{"saved":true,"needs_confirmation":false,"waiting":0}`+"\n", out)
+	})
+	t.Run("another word", func(t *testing.T) {
+		for _, word := range []string{"Cloud", "yes", ""} {
+			aiLocalFixture(t, section(true, "slack"))
+			before := configText(t)
+			_, err := runAILocal(t, "set", "--when-unavailable", word)
+			require.ErrorContains(t, err, "use wait or cloud")
+			assert.Equal(t, before, configText(t))
+		}
+	})
+	t.Run("settings of which nobody knows where they send", func(t *testing.T) {
+		aiLocalFixture(t, "  provider: nobody\n"+section(false, "slack"))
+		before := configText(t)
+		_, err := runAILocal(t, "set", "--when-unavailable", "cloud")
+		require.ErrorContains(t, err, "nobody")
+		assert.Equal(t, before, configText(t))
+	})
+}
+
+func TestAILocalSet_WhenUnavailableUnderPolicy(t *testing.T) {
+	allow := func(ids ...any) map[string]any { return map[string]any{policy.KeyAllowedAIProviders: ids} }
+	const reserve = "  fallback: {provider: codex, enabled: true}\n"
+	for name, tc := range map[string]struct {
+		ai      string
+		policy  map[string]any
+		allowed bool
+	}{
+		"the key forbids":                              {"", map[string]any{policy.KeyAllowCloudWhenLocalUnavailable: false}, false},
+		"the key has a wrong type":                     {"", map[string]any{policy.KeyAllowCloudWhenLocalUnavailable: 1}, false},
+		"the key allows":                               {"", map[string]any{policy.KeyAllowCloudWhenLocalUnavailable: true}, true},
+		"local AI forbidden":                           {"", allow("claude", "codex"), false},
+		"Claude and Codex forbidden":                   {reserve, allow("ollama"), false},
+		"the only provider forbidden":                  {"", allow("ollama", "codex"), false},
+		"the reserve allowed, but off":                 {"  fallback: {provider: codex, enabled: false}\n", allow("ollama", "codex"), false},
+		"the main provider forbidden, not the reserve": {reserve, allow("ollama", "codex"), false},
+		"the reserve forbidden, not the main provider": {reserve, allow("ollama", "claude"), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			aiLocalFixture(t, tc.ai+section(true, "slack"))
+			policytest.Set(t, tc.policy)
+			before := configText(t)
+			out, err := runAILocal(t, "set", "--when-unavailable", "cloud")
+			if tc.allowed {
+				require.NoError(t, err)
+				assert.Equal(t, "Saved.\n"+canLeave("Slack"), out)
+				return
+			}
+			require.EqualError(t, err, managedByOrganization)
+			assert.Equal(t, before, configText(t))
+
+			require.True(t, aiLocalSet(t, "--when-unavailable", "wait").Saved)
+			assert.False(t, savedLocalOnly(t).SendsWhenUnavailable())
+		})
+	}
+}
+
+// Only the main provider decides: a reserve that is on is the other one of
+// Claude and Codex.
+func TestAILocalSet_CloudWithAnotherProvider(t *testing.T) {
+	for name, tc := range map[string]struct {
+		ai   string
+		want string
+	}{
+		"Ollama":                    {"  provider: ollama\n" + section(true, "slack"), "Saved.\n" + sendingNeedsClaudeOrCodex},
+		"Ollama, nothing ticked":    {"  provider: ollama\n" + section(true), "Saved.\n" + sendingNeedsClaudeOrCodex},
+		"Claude":                    {"  provider: claude\n" + section(true, "slack"), "Saved.\n" + canLeave("Slack")},
+		"Codex":                     {"  provider: codex\n" + section(true, "slack"), "Saved.\n" + canLeave("Slack")},
+		"Claude, reserve Codex":     {"  provider: claude\n  fallback: {provider: codex, enabled: true}\n" + section(true, "slack"), "Saved.\n" + canLeave("Slack")},
+		"Codex, reserve Claude":     {"  provider: codex\n  fallback: {provider: claude, enabled: true}\n" + section(true, "slack"), "Saved.\n" + canLeave("Slack")},
+		"Claude, reserve Codex off": {"  provider: claude\n  fallback: {provider: codex, enabled: false}\n" + section(true, "slack"), "Saved.\n" + canLeave("Slack")},
+		"Codex, reserve Claude off": {"  provider: codex\n  fallback: {provider: claude, enabled: false}\n" + section(true, "slack"), "Saved.\n" + canLeave("Slack")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			aiLocalFixture(t, tc.ai)
+			out, err := runAILocal(t, "set", "--when-unavailable", "cloud")
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, out)
+			assert.True(t, savedLocalOnly(t).SendsWhenUnavailable())
+
+			out, err = runAILocal(t, "set", "--when-unavailable", "wait")
+			require.NoError(t, err)
+			assert.Equal(t, "Saved.\n", out)
+		})
+	}
+}
+
+// The daemon may run without the terminal's environment, and the other way
+// round: sending is promised only if it holds for both.
+func TestAILocalSet_CloudJudgesTheFileAndTheEnvironment(t *testing.T) {
+	const line = "Saved.\n" + sendingNeedsClaudeOrCodex
+	for name, tc := range map[string]struct {
+		file, env string
+		allowed   []any
+		want      string // "" is the organization's refusal
+	}{
+		"file ollama, env claude":              {"ollama", "claude", nil, line},
+		"file claude, env ollama":              {"claude", "ollama", nil, line},
+		"file claude, env codex":               {"claude", "codex", nil, "Saved.\n" + canLeave("Slack")},
+		"file forbidden, env allowed":          {"claude", "codex", []any{"ollama", "codex"}, ""},
+		"file allowed, env forbidden":          {"codex", "claude", []any{"ollama", "codex"}, ""},
+		"both forbidden":                       {"claude", "codex", []any{"ollama"}, ""},
+		"file ollama, env claude is forbidden": {"ollama", "claude", []any{"ollama"}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			aiLocalFixture(t, "  provider: "+tc.file+"\n"+section(true, "slack"))
+			t.Setenv("WATCHTOWER_AI_PROVIDER", tc.env)
+			if tc.allowed != nil {
+				policytest.Set(t, map[string]any{policy.KeyAllowedAIProviders: tc.allowed})
+			}
+			before := configText(t)
+			out, err := runAILocal(t, "set", "--when-unavailable", "cloud")
+			if tc.want == "" {
+				require.EqualError(t, err, managedByOrganization)
+				assert.Equal(t, before, configText(t))
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, out)
+		})
+	}
+	t.Run("the file names nobody", func(t *testing.T) {
+		aiLocalFixture(t, "  provider: nobody\n"+section(true, "slack"))
+		t.Setenv("WATCHTOWER_AI_PROVIDER", "claude")
+		before := configText(t)
+		_, err := runAILocal(t, "set", "--when-unavailable", "cloud")
+		require.ErrorContains(t, err, "nobody")
+		assert.Equal(t, before, configText(t))
+	})
+}
+
+// While the file was damaged nothing was sent, so a repair does not start it.
+func TestAILocalSet_ARepairDoesNotSwitchSendingOn(t *testing.T) {
+	const on = "  local_only:\n    enabled: true\n    model: qwen\n"
+	const ticked = on + "    sources: [slack]\n"
+	const all = "Slack, Email and Meetings"
+	for name, tc := range map[string]struct {
+		ai, root string // YAML under "ai:" and after it
+		repair   string
+		sources  string // the ticked ones after the repair
+	}{
+		"the list of sources is lost": {on + "    when_unavailable: cloud\n", "", "--on-battery=true", all},
+		"a dotted choice":             {ticked, "ai.local_only.when_unavailable: cloud\n", "--enabled=true", "Slack"},
+		"a dotted switch":             {ticked + "    when_unavailable: cloud\n", "ai.local_only.enabled: true\n", "--enabled=true", "Slack"},
+		"the choice twice":            {ticked + "    when_unavailable: cloud\n    When_Unavailable: cloud\n", "", "--enabled=true", "Slack"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			damage := func(t *testing.T) {
+				_, path := aiLocalFixture(t, tc.ai)
+				localOllama(t, "OK")
+				require.NoError(t, os.WriteFile(path, []byte(configText(t)+tc.root), 0o600))
+			}
+			damage(t)
+			out, err := runAILocal(t, "set", tc.repair)
+			require.NoError(t, err)
+			assert.Equal(t, "Saved.\n", out)
+			assert.True(t, savedLocalOnly(t).Covers("slack"))
+			assert.False(t, savedLocalOnly(t).SendsWhenUnavailable())
+
+			damage(t)
+			out, err = runAILocal(t, "set", tc.repair, "--when-unavailable", "cloud")
+			require.NoError(t, err)
+			assert.Equal(t, "Saved.\n"+canLeave(tc.sources), out)
+			assert.True(t, savedLocalOnly(t).SendsWhenUnavailable())
+		})
+	}
+}
+
+// The file changes after it was read, while the server is asked.
+func TestAILocalSet_TheChoiceIsNotSavedOverAnotherWrite(t *testing.T) {
+	aiLocalFixture(t, section(false, "slack"))
+	other := ""
+	aiLocalDeps.CheckOnThisMac = func(context.Context, string, string) (localserver.State, error) {
+		other = strings.Replace(configText(t), "[slack]", "[email]", 1)
+		require.NoError(t, os.WriteFile(flagConfig, []byte(other), 0o600))
+		return localserver.State{Installed: true, OnThisMac: true}, nil
+	}
+	_, err := runAILocal(t, "set", "--when-unavailable", "cloud", "--enabled=true")
+	require.ErrorIs(t, err, config.ErrConfigChanged)
+	require.NotEmpty(t, other)
+	assert.Equal(t, other, configText(t))
+}
+
 func TestAILocalSet_RefusedUnderAnAgent(t *testing.T) {
 	aiLocalFixture(t, section(true, "slack"))
 	before := configText(t)
 	for _, marker := range aiconsent.AgentEnvMarkers {
 		t.Run(marker, func(t *testing.T) {
 			t.Setenv(marker, "1")
-			for _, args := range [][]string{{"--enabled=false"}, {"--remove-source", "slack"}, {"--server", "http://localhost:1"}} {
+			for _, args := range [][]string{{"--enabled=false"}, {"--remove-source", "slack"}, {"--server", "http://localhost:1"},
+				{"--when-unavailable", "cloud"}, {"--when-unavailable", "wait"}} {
 				_, err := runAILocal(t, append([]string{"set"}, args...)...)
 				require.ErrorContains(t, err, marker)
 			}
@@ -448,12 +797,12 @@ func TestAILocalTest(t *testing.T) {
 	})
 	t.Run("server without the model", func(t *testing.T) {
 		aiLocalFixture(t, section(true, "slack"))
-		emptyOllama(t)
-		assert.Equal(t, aiLocalTestJSON{Text: "Local server isn't running"}, run(t))
+		pullOllama(t, "", "")
+		assert.Equal(t, aiLocalTestJSON{Text: "Model isn't installed", Reason: "model_missing"}, run(t))
 	})
 	t.Run("a server elsewhere gets nothing", func(t *testing.T) {
 		aiLocalFixture(t, section(true, "slack")+"  ollama_url: http://192.0.2.1:11434\n")
-		assert.Equal(t, aiLocalTestJSON{Text: "Server or model isn't on this Mac"}, run(t))
+		assert.Equal(t, aiLocalTestJSON{Text: "Server or model isn't on this Mac", Reason: "not_this_mac"}, run(t))
 	})
 	t.Run("no model", func(t *testing.T) {
 		aiLocalFixture(t, "")

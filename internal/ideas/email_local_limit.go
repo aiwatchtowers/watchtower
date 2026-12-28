@@ -21,10 +21,10 @@ func localMailItem(mb mailbox, th emailThread) string {
 }
 
 // passedMail returns the ref tags of the threads the local model gave up on.
-// The cloud has none: it gets every thread.
-func (p *Pipeline) passedMail(ctx context.Context, mb mailbox, threads []emailThread) map[string]bool {
+// A pass planned for the cloud has none: it gets every thread.
+func (p *Pipeline) passedMail(local bool, mb mailbox, threads []emailThread) map[string]bool {
 	passed := map[string]bool{}
-	if !p.staysLocal(ctx, prompts.IdeasDigestEmail) {
+	if !local {
 		return passed
 	}
 	for _, th := range threads {
@@ -39,11 +39,13 @@ func (p *Pipeline) passedMail(ctx context.Context, mb mailbox, threads []emailTh
 // the local model one more for each thread it failed at before. After a pass
 // that was cut short once it was halved, a call holds no more threads than its
 // halves did: a local call goes on past the caller's deadline, so starting with
-// all of them again could use up every run.
-func (p *Pipeline) mailBatches(ctx context.Context, mb mailbox, threads []emailThread, failing map[string]bool) [][]emailThread {
-	if !p.staysLocal(ctx, prompts.IdeasDigestEmail) {
+// all of them again could use up every run. That number serves one local pass; a
+// pass planned for the cloud leaves it, as it may end up waiting for this one.
+func (p *Pipeline) mailBatches(local bool, mb mailbox, threads []emailThread, failing map[string]bool) [][]emailThread {
+	if !local {
 		return [][]emailThread{threads}
 	}
+	defer delete(p.mailBatch, mb)
 	var batches [][]emailThread
 	open := false // the last batch takes more
 	for _, th := range threads {
@@ -61,15 +63,14 @@ func (p *Pipeline) mailBatches(ctx context.Context, mb mailbox, threads []emailT
 // mineMail asks for the topics of the shown threads, in one call or, when the
 // local model fails at it, in smaller ones. done holds the ref tags of the
 // threads the floor may pass: passed and those mined or given up on now. With an
-// error some are missing.
-func (p *Pipeline) mineMail(ctx context.Context, mb mailbox, shown []emailThread, passed map[string]bool) (topics []streamTopic, done map[string]bool, err error) {
+// error some are missing. ctx and local are the pass's plan (planFor).
+func (p *Pipeline) mineMail(ctx context.Context, local bool, mb mailbox, shown []emailThread, passed map[string]bool) (topics []streamTopic, done map[string]bool, err error) {
 	done = maps.Clone(passed)
 	if len(shown) == 0 {
 		return nil, done, nil // every thread is passed over
 	}
 	failing := p.localFailing(prompts.IdeasDigestEmail)
-	batches := p.mailBatches(ctx, mb, shown, failing)
-	delete(p.mailBatch, mb)
+	batches := p.mailBatches(local, mb, shown, failing)
 
 	var failed error
 	largest := 0 // the largest call that worked, or may still

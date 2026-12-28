@@ -269,7 +269,8 @@ func (p *Pipeline) runGmailExtractAccount(ctx context.Context, runID int64, step
 		}
 	}
 	failing := p.localMailFailing()
-	done, alone := p.planLocalMail(ctx, accountID, threads, failing)
+	ctx, local := p.planMail(ctx)
+	done, alone := p.planLocalMail(local, accountID, threads, failing)
 	current := p.advanceGmailWatermark(accountID, windows, done, wm)
 
 	batches := batchWindowsWithSolo(windows, alone,

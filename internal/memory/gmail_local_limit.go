@@ -48,10 +48,10 @@ func (p *Pipeline) localMailFailing() map[string]bool {
 
 // planLocalMail applies to threads bound for the local model what earlier runs
 // found out: which are passed over, and which get a batch of their own, those
-// and the ones the model failed at. A cloud call has neither.
-func (p *Pipeline) planLocalMail(ctx context.Context, accountID int64, threads []gmailThread, failing map[string]bool) (skipped, alone []bool) {
+// and the ones the model failed at. A run planned for the cloud has neither.
+func (p *Pipeline) planLocalMail(local bool, accountID int64, threads []gmailThread, failing map[string]bool) (skipped, alone []bool) {
 	skipped, alone = make([]bool, len(threads)), make([]bool, len(threads))
-	if !p.mailStaysLocal(ctx) {
+	if !local {
 		return skipped, alone
 	}
 	for i, t := range threads {
@@ -63,6 +63,12 @@ func (p *Pipeline) planLocalMail(ctx context.Context, accountID int64, threads [
 		alone[i] = skipped[i] || failing[item]
 	}
 	return skipped, alone
+}
+
+// planMail decides once where mail calls are to run (digest.PlanFor): their
+// input is made for local, and they get the context returned.
+func (p *Pipeline) planMail(ctx context.Context) (planned context.Context, local bool) {
+	return digest.PlanFor(ctx, p.generator, prompts.MemoryExtractEmailEpisodes)
 }
 
 // mailStaysLocal reports whether a mail call would run on the local model now.
@@ -98,8 +104,8 @@ func (p *Pipeline) smallerMail(ctx context.Context, threads []gmailThread, idxs 
 	return [][]int{idxs}
 }
 
-// readyMail makes the batch ready for its call. A shortened thread gets its
-// messages back when the call would go to the cloud. Otherwise the context
+// readyMail makes the batch ready for its call. A shortened thread is planned
+// anew: it gets its messages back for the cloud. Otherwise the context
 // returned says that it is shortened, so the guard keeps it from the cloud
 // should the setting change before the call; the next run reads it whole.
 func (p *Pipeline) readyMail(ctx context.Context, threads []gmailThread, idxs []int) context.Context {
@@ -107,7 +113,8 @@ func (p *Pipeline) readyMail(ctx context.Context, threads []gmailThread, idxs []
 	if t.whole == nil {
 		return ctx
 	}
-	if p.mailStaysLocal(ctx) {
+	ctx, local := p.planMail(ctx)
+	if local {
 		return localonly.WithShortened(ctx)
 	}
 	*t = *t.whole
