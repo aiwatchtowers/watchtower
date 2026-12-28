@@ -39,7 +39,7 @@ func TestAOH_FreshSeenAndRulesAreRemapped(t *testing.T) {
 		{"imap mail", seen("imap", 2, "mail", "7:INBOX:41"), "102", "7:INBOX:41"},
 		{"jira issue", seen("jira", 3, "issue", "DEMO-1"), "103", "DEMO-1"},
 		{"linear comment", seen("linear", 6, "comment", "c1"), "106", "c1"},
-		{"event of a calendar with no account", seen("calendar", 0, "event", "ev2"), "0", "ev2"},
+		{"event of a calendar with no account", seen("google", 0, "event", "ev2"), "0", "ev2"},
 		{"only an event's ref is a calendar id", seen("imap", 2, "mail", "ics:4:ev"), "102", "ics:4:ev"},
 	}
 	for _, c := range rows {

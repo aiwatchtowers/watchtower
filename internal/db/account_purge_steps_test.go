@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -749,7 +750,8 @@ func freshSeenRows(t *testing.T, d *DB) []string {
 // of an account goes with that account and with no other, on every path
 // that removes an account's data: the purge of a Google, Jira or Linear
 // account, and the delete of a Google, CalDAV, ICS or IMAP account. The row
-// of a calendar that names no account (account 0) stays.
+// of a calendar that names no account, ('google', 0), belongs to no Google
+// account: purging or deleting one leaves it.
 func TestPurge02_FreshSeenGoesWithItsAccount(t *testing.T) {
 	seed := func(t *testing.T) (d *DB, google, caldav, ics, imap [2]int64) {
 		t.Helper()
@@ -790,7 +792,7 @@ func TestPurge02_FreshSeenGoesWithItsAccount(t *testing.T) {
 			ins("linear", int64(i+1), "issue", "DEMO-2")
 			ins("linear", int64(i+1), "comment", "c1")
 		}
-		ins("calendar", 0, "event", "ev-of-no-account")
+		ins("google", 0, "event", "ev-of-no-account")
 		return d, google, caldav, ics, imap
 	}
 	const total = 2*9 + 1
@@ -858,6 +860,9 @@ func TestPurge02_FreshSeenGoesWithItsAccount(t *testing.T) {
 				t.Fatalf("no seeded row of %s", prefix)
 			}
 			got := freshSeenRows(t, d)
+			if !slices.Contains(got, "google/0/event/ev-of-no-account") {
+				t.Errorf("removing %s account %d took the row of the calendar that names no account", source, account)
+			}
 			if strings.Join(got, "\n") != strings.Join(want, "\n") {
 				t.Errorf("after removing %s account %d:\n got %v\nwant %v", source, account, got, want)
 			}

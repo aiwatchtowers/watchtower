@@ -137,7 +137,9 @@ type AccountRef struct {
 	IDColumn string
 	// ZeroIsNone says that 0 in IDColumn names no account, where the
 	// column is NOT NULL and part of the key (inbox_fresh_seen: an event of
-	// a calendar that names no account). Such a row is logged with no
+	// a calendar that names no account, always under source 'google', since
+	// only a "caldav:"/"ics:" calendar id gives 'calendar' and that one
+	// carries its account). Such a row is logged with no
 	// account and ships under the no-account tag; without it the journal
 	// would look account 0 up, find no such account and drop the row as one
 	// of an account gone here. Apply never maps a zero id (mapIDValue).
@@ -654,8 +656,9 @@ var Tables = map[string]TableSpec{
 	},
 	// what the fresh start remembered as already stored (quiet start §1.1):
 	// the detectors on either host ask it what is old. The account is named
-	// by source (0 = a calendar that names none); a CalDAV or ICS event id in
-	// ref embeds the calendar account
+	// by source; ('google', 0) is an event of a calendar that names none,
+	// and no other source has an account 0. A CalDAV or ICS event id in ref
+	// embeds the calendar account
 	"inbox_fresh_seen": {
 		Class:      Journal,
 		NaturalKey: []string{"source", "account_id", "kind", "ref"},

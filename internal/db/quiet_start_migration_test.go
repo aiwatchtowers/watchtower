@@ -447,7 +447,7 @@ func TestQuietStart_Schema(t *testing.T) {
 		`UPDATE chat_conversations SET brainstorm = 'open'`,
 		`UPDATE chat_conversations SET brainstorm = 'accepted'`,
 		`INSERT INTO module_state (module_id) VALUES ('workbench')`,
-		`INSERT INTO inbox_fresh_seen (source, account_id, kind, ref) VALUES ('calendar', 0, 'event', 'ics:9:ev')`,
+		`INSERT INTO inbox_fresh_seen (source, account_id, kind, ref) VALUES ('google', 0, 'event', 'ev-of-no-account')`,
 	}
 	for _, q := range accepted {
 		_, err := raw.Exec(q)
@@ -463,7 +463,7 @@ func TestQuietStart_Schema(t *testing.T) {
 		`UPDATE inbox_setup SET fresh_start = 'failed'`,
 		`UPDATE chat_conversations SET brainstorm = 'closed'`,
 		`INSERT INTO module_state (module_id) VALUES ('workbench')`,
-		`INSERT INTO inbox_fresh_seen (source, account_id, kind, ref) VALUES ('calendar', 0, 'event', 'ics:9:ev')`,
+		`INSERT INTO inbox_fresh_seen (source, account_id, kind, ref) VALUES ('google', 0, 'event', 'ev-of-no-account')`,
 	}
 	for _, q := range refused {
 		_, err := raw.Exec(q)
