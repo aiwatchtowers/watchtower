@@ -601,8 +601,8 @@ final class OnboardingAgentChoiceTests: XCTestCase {
         XCTAssertFalse(missing.canContinue)
     }
 
-    /// A check that could not tell (`AuthStatus` unknown, a timeout) is
-    /// Check failed, never signed out.
+    /// A failed check offers no sign-in and holds Continue. Which code means
+    /// failed is `OnboardingAgentCheckTests`'.
     func testAgyCheckFailed() throws {
         var failed = choice(.ready, .ready, agy: .failed(Choice.failureMessage(.agy, code: "timeout", error: nil)))
         failed.pick(.agy)
@@ -618,7 +618,7 @@ final class OnboardingAgentChoiceTests: XCTestCase {
     func testAgyRefusedCheckBlocksContinue() throws {
         let line = Choice.failureMessage(.agy, code: "capability", error: "secret /path")
         XCTAssertEqual(line, "Antigravity CLI can’t run Watchtower’s AI on this Mac or with this account. "
-            + "Pick another agent, or run it in Terminal to see why.")
+            + "Pick another agent, or run it once in Terminal, then check again.")
         var refused = choice(.ready, .ready, agy: .failed(line))
         refused.pick(.agy)
         XCTAssertEqual(refused.tile(.agy).status, "Check failed")

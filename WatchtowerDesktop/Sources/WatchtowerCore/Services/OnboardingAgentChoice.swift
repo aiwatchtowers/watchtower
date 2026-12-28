@@ -552,7 +552,7 @@ package struct OnboardingAgentChoice: Equatable, Sendable {
             // Go's text is dropped on purpose (it may name paths), and the
             // code covers more than one refusal.
             return "\(agent.productName) can’t run Watchtower’s AI on this Mac or with this account. "
-                + "Pick another agent, or run it in Terminal to see why."
+                + "Pick another agent, or run it once in Terminal, then check again."
         default:
             let tail = error.flatMap { $0.isEmpty ? nil : " (\($0))" } ?? ""
             return "\(agent.productName) didn’t answer\(tail). Run it once in Terminal to see what it says, then check again."
