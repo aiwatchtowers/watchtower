@@ -293,7 +293,7 @@ final class AutomationPushNotifierTests: XCTestCase {
     }
 
     /// The Automations page takes the request when it opens: the recipe's
-    /// card, or the card of a recipe deleted here.
+    /// card, the comparison, or the card of a recipe deleted here.
     func testThePageTakesTheRequest() async throws {
         let (pool, dbPath) = try TestDatabase.createPool()
         defer { TestDatabase.cleanup(path: dbPath) }
@@ -306,7 +306,7 @@ final class AutomationPushNotifierTests: XCTestCase {
 
         vm.pendingPushRequest = AutomationPushRequest(path: "/w/b.md", automationID: 7, workbenchID: 1, place: .compare)
         vm.consumePendingPushRequest()
-        XCTAssertEqual(vm.panel, .card(7), "until the compare panel exists")
+        XCTAssertEqual(vm.panel, .compare(path: "/w/b.md", workbenchID: 1))
 
         vm.pendingPushRequest = AutomationPushRequest(path: "/w/c.md", automationID: 0, workbenchID: 1, place: .card)
         vm.consumePendingPushRequest()
