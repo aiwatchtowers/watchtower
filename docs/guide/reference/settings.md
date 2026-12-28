@@ -16,6 +16,7 @@ since: 0.24.0
 - **Assistant language** — the language of Catch Up, briefings, tracks and digests. A new install starts from your Mac's first preferred language, else English. In chat the assistant answers in the language you write; the connect assistant starts in this one. See [AI providers and cost](../concepts/ai-providers-and-cost.md).
 - **Automation leader key** (in **Automations**) — opens the automation launcher from any app, **⌥Space** by default; **Record** sets another, **Turn off** disables it. See [Automations: start form and key launcher](../features/automations-start-form.md#the-leader-key-and-key-sequences).
 - **Stream Deck** — shows once the [Stream Deck](../features/stream-deck.md) plugin is installed, or while the switch is on. **Answer asks, approve reviews, allow agents' requests and run automations from the Stream Deck** (off by default) lets a press on the deck answer a Quick ask, approve a finished review, allow or deny one request of an agent, or run a confirmed automation; turning it off and on makes a new key.
+- **Show this Mac's load** (in **This Mac**, off by default) — measures CPU, memory and disk once a minute and shows them in Usage, the menu bar popup, on the iPhone and on the Stream Deck. See [This Mac's load](../features/mac-load.md).
 
 ## Connections
 
