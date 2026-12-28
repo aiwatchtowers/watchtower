@@ -1,4 +1,4 @@
-import CloudBridgeCore
+@testable import CloudBridgeCore
 import CloudKit
 import XCTest
 
@@ -198,11 +198,27 @@ final class CloudKitBridgeCloudTests: XCTestCase {
         XCTAssertEqual(bridgeFailureClass(CKError(.networkFailure)), "unavailable")
     }
 
-    /// Codes the mapping does not list (the branch that logs the code) keep the `unavailable` class.
+    /// Codes the mapping does not list (the ones the log names) keep the `unavailable` class.
     func testUnlistedCKErrorCodesStayUnavailable() {
         for code in [CKError.Code.internalError, .serverRejectedRequest, .partialFailure] {
             XCTAssertEqual(bridgeFailureClass(CKError(code)), "unavailable", "\(code.rawValue)")
         }
+    }
+
+    func testUnlistedErrorsAreCountedByDomainAndCode() {
+        var unlisted = UnlistedErrors()
+        for _ in 0..<3 { unlisted.add(CKError(.serverRejectedRequest)) }
+        unlisted.add(CKError(.internalError))
+        unlisted.add(CKError(.quotaExceeded))
+        unlisted.add(BridgeCloudFailure.unavailable)
+        XCTAssertEqual(unlisted.counts, [
+            "\(CKError.errorDomain)/\(CKError.Code.serverRejectedRequest.rawValue)": 3,
+            "\(CKError.errorDomain)/\(CKError.Code.internalError.rawValue)": 1
+        ])
+
+        var other = UnlistedErrors()
+        other.add(NSError(domain: "com.example.acme", code: 7))
+        XCTAssertEqual(other.counts, ["com.example.acme/7": 1])
     }
 
     /// #1750: retiring another spelling deletes exactly the zones and the subscription named with it — zone
