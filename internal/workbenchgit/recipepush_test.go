@@ -1383,19 +1383,22 @@ func TestPush_DroppedConnectionIsNoHookRefusal(t *testing.T) {
 	gitIn(t, f.origin, "config", "http.receivepack", "true")
 	backend := &cgi.Handler{Path: filepath.Join(gitIn(t, f.dir, "--exec-path"), "git-http-backend"),
 		Env: []string{"GIT_PROJECT_ROOT=" + filepath.Dir(f.origin), "GIT_HTTP_EXPORT_ALL=1"}}
-	for name, breakOff := range map[string]func(http.ResponseWriter){
-		"dropped": func(w http.ResponseWriter) {
+	for name, tc := range map[string]struct {
+		breakOff func(http.ResponseWriter)
+		want     PushVerdict
+	}{
+		"dropped": {func(w http.ResponseWriter) {
 			if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
 				_ = conn.Close()
 			}
-		},
-		"503": func(w http.ResponseWriter) { w.WriteHeader(http.StatusServiceUnavailable) },
+		}, PushUnreachable},
+		"503": {func(w http.ResponseWriter) { w.WriteHeader(http.StatusServiceUnavailable) }, PushFailed},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "git-receive-pack") {
 					_, _ = io.Copy(io.Discard, r.Body)
-					breakOff(w)
+					tc.breakOff(w)
 					return
 				}
 				backend.ServeHTTP(w, r)
@@ -1404,7 +1407,7 @@ func TestPush_DroppedConnectionIsNoHookRefusal(t *testing.T) {
 			gitIn(t, f.dir, "remote", "set-url", Remote, s.URL+"/origin.git")
 			res, err := PushRecipeCommit(context.Background(), f.options(nil), c, main)
 			require.NoError(t, err)
-			assert.Equal(t, PushFailed, res.Verdict, res.Detail)
+			assert.Equal(t, tc.want, res.Verdict, res.Detail)
 			assert.Contains(t, res.Detail, "RPC failed")
 		})
 	}
@@ -1498,4 +1501,116 @@ func TestFetchMain_LeavesTheOwnersMappingsAlone(t *testing.T) {
 	theirs := f.colleaguePushes(t)
 	assert.Equal(t, theirs, f.fetch(t).Commit)
 	assert.Equal(t, old.Commit, gitIn(t, f.dir, "rev-parse", "refs/heads/mirror"), "mirror was moved")
+}
+
+// --- what makes every accepted push a fast-forward by one commit ---
+
+// The lease lets git push to anything; the parent makes it a fast-forward.
+func TestPush_RefusesACommitNotBuiltOnMainAlone(t *testing.T) {
+	f := newRecipeRepo(t)
+	c, main := f.build(t)
+	next := gitIn(t, f.dir, "commit-tree", c+"^{tree}", "-p", c, "-m", "two commits ahead")
+	merge := gitIn(t, f.dir, "commit-tree", c+"^{tree}", "-p", main.Commit, "-p", c, "-m", "a merge")
+	root := gitIn(t, f.dir, "commit-tree", c+"^{tree}", "-m", "no parent")
+	for name, commit := range map[string]string{"ahead": next, "merge": merge, "root": root, "main itself": main.Commit} {
+		t.Run(name, func(t *testing.T) {
+			rec := &recorder{}
+			_, err := PushRecipeCommit(context.Background(), f.options(rec), commit, main)
+			assert.ErrorContains(t, err, "is not one commit on top of")
+			assert.False(t, rec.ran("push"))
+			assert.Equal(t, main.Commit, f.originMain(t))
+		})
+	}
+}
+
+// Somebody took the newest commits off main, a leaked file for one.
+func TestPush_MainResetIsARace(t *testing.T) {
+	f := newRecipeRepo(t)
+	before := f.originMain(t)
+	f.colleaguePushes(t)
+	c, main := f.build(t)
+	require.NotEqual(t, before, main.Commit)
+	gitIn(t, f.origin, "update-ref", "refs/heads/main", before)
+	res, err := PushRecipeCommit(context.Background(), f.options(nil), c, main)
+	require.NoError(t, err)
+	assert.Equal(t, PushRaced, res.Verdict, res.Detail)
+	assert.Equal(t, before, f.originMain(t))
+}
+
+func TestPush_AsksBeforeGitPushStarts(t *testing.T) {
+	for _, needsCheckout := range []bool{true, false} {
+		t.Run(fmt.Sprintf("needs checkout %v", needsCheckout), func(t *testing.T) {
+			f := newRecipeRepo(t)
+			if needsCheckout {
+				f.hookOnlyOnMain(t, "scripts/hooks", 0)
+			}
+			id, main := f.build(t)
+			rec := &recorder{}
+			o := f.options(rec)
+			refused := errors.New("not in git any more")
+			asked := 0
+			o.BeforePush = func(context.Context) error {
+				asked++
+				_, err := os.Stat(recipeScratch(f.scratch, "recipe-main", filepath.Join(f.dir, ".git")))
+				assert.Equal(t, needsCheckout, err == nil, "after the checkout")
+				return refused
+			}
+			_, err := PushRecipeCommit(context.Background(), o, id, main)
+			require.ErrorIs(t, err, refused)
+			assert.Equal(t, 1, asked)
+			for _, argv := range rec.argv() {
+				assert.NotContains(t, argv, "push")
+			}
+			assert.Equal(t, main.Commit, f.originMain(t))
+			f.assertScratchEmpty(t)
+		})
+	}
+}
+
+func TestRefusedPush_Unreachable(t *testing.T) {
+	for stderr, want := range map[string]PushVerdict{
+		"fatal: unable to access 'https://example.com/acme.git/': Could not resolve host: example.com":                                       PushUnreachable,
+		"ssh: connect to host example.com port 22: Connection refused\nfatal: Could not read from remote repository.":                        PushUnreachable,
+		"remote: mirror: connection refused\nfatal: unable to access 'https://example.com/acme.git/': The requested URL returned error: 403": PushFailed,
+		"fatal: Authentication failed for 'https://example.com/acme.git/'":                                                                   PushFailed,
+	} {
+		err := &runError{args: []string{"push"}, err: errors.New("exit status 128"), stderr: stderr}
+		assert.Equal(t, want, refusedPush("", 128, err, "abc:refs/heads/main").Verdict, stderr)
+	}
+}
+
+// A connection that broke is no answer of the server; an HTTP status is one.
+func TestRefusedPush_BrokenConnection(t *testing.T) {
+	const disconnect = "send-pack: unexpected disconnect while reading sideband packet\n"
+	const hungUp = "fatal: the remote end hung up unexpectedly"
+	for _, tc := range []struct {
+		code   int
+		stderr string
+		want   PushVerdict
+	}{
+		{1, disconnect + hungUp, PushUnreachable},
+		{128, hungUp, PushUnreachable},
+		{1, "client_loop: send disconnect: Broken pipe\n" + disconnect + hungUp, PushUnreachable},
+		{1, "error: RPC failed; curl 52 Empty reply from server\n" + disconnect + hungUp, PushUnreachable},
+		{1, "error: RPC failed; HTTP 403 curl 22 The requested URL returned error: 403\n" + disconnect + hungUp, PushFailed},
+		{1, "error: RPC failed; HTTP 504 curl 22 Operation timed out\n" + disconnect + hungUp, PushFailed},
+	} {
+		err := &runError{args: []string{"push"}, err: errors.New("exit status"), stderr: tc.stderr}
+		assert.Equal(t, tc.want, refusedPush("", tc.code, err, "abc:refs/heads/main").Verdict, tc.stderr)
+	}
+}
+
+func TestPush_GitThatDidNotStartIsAnError(t *testing.T) {
+	f := newRecipeRepo(t)
+	c, main := f.build(t)
+	o := f.options(nil)
+	o.Run = func(ctx context.Context, dir string, stdin []byte, name string, args ...string) ([]byte, int, error) {
+		if args[0] == "push" {
+			return nil, -1, &os.PathError{Op: "fork/exec", Path: name, Err: syscall.EAGAIN}
+		}
+		return execRunner(ctx, dir, stdin, name, args...)
+	}
+	res, err := PushRecipeCommit(context.Background(), o, c, main)
+	require.ErrorIs(t, err, syscall.EAGAIN)
+	assert.Empty(t, res)
 }

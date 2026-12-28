@@ -62,6 +62,11 @@ type Options struct {
 	// PushContext bounds PushRecipeCommit's push, the pre-push hook
 	// included, and the checkout it may need first. nil = 5 minutes.
 	PushContext func(context.Context) (context.Context, context.CancelFunc)
+	// BeforePush is asked directly before PushRecipeCommit starts git push,
+	// after the hook lookup and the checkout of main, which can take minutes.
+	// Its error is returned and nothing is pushed. Once git runs, so does the
+	// pre-push hook, and nothing can be asked any more. nil = nothing to ask.
+	BeforePush func(context.Context) error
 }
 
 // runError carries git's stderr apart from the rest of the failure, so an
