@@ -78,6 +78,8 @@ package struct RecipeGitStatus: Decodable, Equatable, Sendable, Identifiable {
     package let needsNotice: Bool
 
     package var id: String { path }
+    /// The file's name without `.md`.
+    package var fileStem: String { ((path as NSString).lastPathComponent as NSString).deletingPathExtension }
 
     enum CodingKeys: String, CodingKey {
         case path, name, op, state, generation, line, banner, deleted
@@ -159,11 +161,13 @@ package struct AutomationPushRequest: Equatable, Sendable {
     package let path: String
     /// 0: the recipe is deleted.
     package let automationID: Int64
+    package let workbenchID: Int64
     package let place: Place
 
-    package init(path: String, automationID: Int64, place: Place) {
+    package init(path: String, automationID: Int64, workbenchID: Int64, place: Place) {
         self.path = path
         self.automationID = automationID
+        self.workbenchID = workbenchID
         self.place = place
     }
 }

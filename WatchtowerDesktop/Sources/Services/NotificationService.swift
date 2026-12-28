@@ -577,15 +577,16 @@ final class NotificationService: @unchecked Sendable {
             emitKey: AutomationRunNotifier.summaryEmitKey(kind: kind, at: now()))
     }
 
-    /// A recipe waits for the owner before it can go to main. The same key
-    /// again (the app died before it was marked) replaces the banner.
+    /// A recipe waits for the owner before it can go to main. A second notice
+    /// of the same save (a new reason, or the app died before the first was
+    /// marked) replaces the banner.
     func sendAutomationNotPushed(_ notice: AutomationPushNotifier.Notice) {
         let content = UNMutableNotificationContent()
         content.title = AutomationPushNotifier.title
         content.body = String(notice.body.prefix(200))
         content.sound = .default
         content.userInfo = AutomationPushNotifier.userInfo(notice)
-        post(UNNotificationRequest(identifier: notice.key, content: content, trigger: nil),
+        post(UNNotificationRequest(identifier: notice.identifier, content: content, trigger: nil),
              kind: .automationNotPushed, emitKey: notice.key)
     }
 

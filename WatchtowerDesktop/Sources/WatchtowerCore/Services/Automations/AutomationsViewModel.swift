@@ -192,9 +192,7 @@ package final class AutomationsViewModel {
     /// the tab appears.
     package var pendingConfirmID: Int64?
     /// A click on an "Automation not pushed" notice: taken by the page when
-    /// it opens (`consumePendingPushRequest()`), held until then. A request
-    /// for a deleted recipe (`automationID` 0) stays, since the list has no
-    /// card to open for it.
+    /// it opens (`consumePendingPushRequest()`), held until then.
     package var pendingPushRequest: AutomationPushRequest?
     /// Quick run's finish watch (`QuickRunCenter` registers itself): each
     /// poll tick checks it, and the poll stays fast while it watches a run.
@@ -513,6 +511,24 @@ package final class AutomationsViewModel {
         select(id)
     }
 
+    /// Shows the card of a recipe deleted here, in its workbench's group; the
+    /// automation's own card when the recipe lives again.
+    package func showDeletedRecipe(path: String, workbenchID: Int64) {
+        refresh()
+        if openLiveRecipe(path) { return }
+        select(nil)
+        panel = .deletedRecipe(path)
+        reveal(AutomationListSections.workbenchID(workbenchID))
+    }
+
+    /// Opens the card of the listed automation whose recipe is at `path`;
+    /// false when the list has none.
+    private func openLiveRecipe(_ path: String) -> Bool {
+        guard let item = items.first(where: { $0.automation.path == path }) else { return false }
+        showCard(item.id)
+        return true
+    }
+
     /// Opens the New automation flow; no row stays selected meanwhile.
     package func showNew(_ flow: AutomationNewFlow) {
         if selectedID != nil { expandedRuns = [] }
@@ -607,17 +623,34 @@ package final class AutomationsViewModel {
     }
 
     /// The list's first row (`first`) is shown while the panel is empty, or
-    /// in place of a card whose automation is gone; New, a template and the
-    /// editor are never replaced by a list change.
-    package func autoSelect(first: Int64?) {
+    /// in place of a card whose automation, or whose deletion, is gone; New, a
+    /// template and the editor are never replaced by a list change. `deleted`:
+    /// the deleted recipes that wait for the owner, by path; nil until the
+    /// statuses are read. A deleted recipe that is back (Restore) opens its
+    /// automation's card.
+    package func autoSelect(first: Int64?, deleted: [String]? = nil) {
         switch panel {
         case .empty:
             if let first { select(first) }
         case let .card(id) where !items.map(\.id).contains(id):
             select(first)
+        case let .deletedRecipe(path):
+            replaceDeleted(path, first: first, isGone: deleted?.contains(path) == false)
         case .card, .new, .template, .editor:
             break
         }
+    }
+
+    /// `isGone`: the statuses no longer have the deletion. The list on screen
+    /// may be older than they are, so it is read again before the first row
+    /// is taken; a read that fails proves nothing, and the panel waits for
+    /// the next one.
+    private func replaceDeleted(_ path: String, first: Int64?, isGone: Bool) {
+        if openLiveRecipe(path) { return }
+        guard isGone else { return }
+        refresh()
+        if openLiveRecipe(path) || lastErrorIsRead { return }
+        select(first)
     }
 
     /// `pendingConfirmID` opens that automation's card and is cleared.
@@ -627,13 +660,20 @@ package final class AutomationsViewModel {
         showCard(id)
     }
 
-    /// Opens the recipe's card for `pendingPushRequest` and clears it; the
-    /// compare panel (`place` `.compare`) is not built yet, so that one opens
-    /// the card too. A deleted recipe has no card here: its request stays.
-    package func consumePendingPushRequest() {
-        guard let request = pendingPushRequest, request.automationID > 0 else { return }
+    /// Opens the recipe's card for `pendingPushRequest`, a deleted one's too,
+    /// and clears it; the compare panel (`place` `.compare`) is not built yet,
+    /// so that one opens the card as well. `first` and `deleted` as for
+    /// `autoSelect(first:deleted:)`: with the statuses already read, nothing
+    /// changes later that would settle a recipe that is gone.
+    package func consumePendingPushRequest(first: Int64? = nil, deleted: [String]? = nil) {
+        guard let request = pendingPushRequest else { return }
         pendingPushRequest = nil
-        showCard(request.automationID)
+        if request.automationID > 0 {
+            showCard(request.automationID)
+        } else {
+            showDeletedRecipe(path: request.path, workbenchID: request.workbenchID)
+            autoSelect(first: first, deleted: deleted)
+        }
     }
 
     /// **Discard Draft** of a new draft: its cached drafts go (so it is no

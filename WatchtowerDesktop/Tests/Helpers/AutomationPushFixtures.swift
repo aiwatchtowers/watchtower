@@ -16,7 +16,11 @@ struct PushStatusFixture: Sendable {
     var line = "In Git"
     var hasBanner = false
     var needsNotice = false
+    var bannerTitle = "Not on main yet"
     var bannerText = "The repository's check said:\nsecret hook output"
+    var buttons = ["edit"]
+    var rowLine = ""
+    var confirmPushes = false
 
     /// A state only the owner can settle, not announced yet.
     static func refused(_ path: String, _ state: String = "refused_hook", generation: Int64 = 1) -> Self {
@@ -27,10 +31,10 @@ struct PushStatusFixture: Sendable {
         [
             "path": path, "workbench_id": workbenchID, "folder_id": folderID, "folder_name": "acme-app",
             "automation_id": automationID, "name": name, "op": op, "state": state, "generation": generation,
-            "main_branch": "main", "line": line, "row_line": "", "confirm_pushes": false,
+            "main_branch": "main", "line": line, "row_line": rowLine, "confirm_pushes": confirmPushes,
             "deleted": op == "delete", "needs_notice": needsNotice,
             "banner": hasBanner
-                ? ["title": "Not on main yet", "text": bannerText, "tooltip": "", "buttons": ["edit"]] as [String: Any]
+                ? ["title": bannerTitle, "text": bannerText, "tooltip": "", "buttons": buttons] as [String: Any]
                 : NSNull()
         ]
     }

@@ -201,7 +201,7 @@ final class AppStateAutomationPushTests: XCTestCase {
             appState.initAutomations(dbPool: pool)
             let vm = try XCTUnwrap(appState.automationsViewModel)
             defer { vm.stop() }
-            XCTAssertEqual(vm.pendingPushRequest, AutomationPushRequest(path: "/w/acme/6.md", automationID: 6, place: wanted))
+            XCTAssertEqual(vm.pendingPushRequest, AutomationPushRequest(path: "/w/acme/6.md", automationID: 6, workbenchID: 1, place: wanted))
         }
     }
 

@@ -190,6 +190,55 @@ final class AutomationPushNotifierTests: XCTestCase {
         }
     }
 
+    /// The Mac banner's place for each step of `steps`, one notice a step.
+    private func banners(_ steps: [[PushStatusFixture]]) async throws -> [String] {
+        let emitter = RecordingNoticeEmitter(), center = RecordingNotificationCenter()
+        let service = NotificationService(routes: TestNotificationRoutes().store, center: center, emitter: emitter)
+        let notifier = AutomationPushNotifier(send: service.sendAutomationNotPushed)
+        for step in steps {
+            try await notify(notifier, step)
+            await service.emitsSettled()
+        }
+        XCTAssertEqual(emitter.emits.count, steps.count, "the phone hears each")
+        XCTAssertEqual(center.requests.count, steps.count)
+        return center.requests.map(\.identifier)
+    }
+
+    /// The reason changed: the Mac's banner is replaced, as the old one would
+    /// open the wrong place, while the phone hears both.
+    func testANewReasonReplacesTheMacBanner() async throws {
+        let path = "\(folder)/a.md"
+        let own = try await banners([[.refused(path)], [.refused(path, "conflict")],
+                                     [.refused(path, "conflict", generation: 2)]])
+        XCTAssertEqual(own[0], own[1])
+        XCTAssertNotEqual(own[1], own[2], "another save is another banner")
+        // A folder has one banner, whatever the reason and the save.
+        let wide = try await banners([[.refused(path, "refused_remote")], [.refused(path, "refused_setup")],
+                                      [.refused(path, "refused_setup", generation: 2)]])
+        XCTAssertEqual(Set(wide).count, 1)
+        XCTAssertNotEqual(own[0], wide[0])
+    }
+
+    /// The folder's banner speaks for every recipe in it, so one recipe's own
+    /// notice does not take its place; the folder's next one does.
+    func testARecipesNoticeKeepsTheFoldersBanner() async throws {
+        let a = "\(folder)/a.md", b = "\(folder)/b.md"
+        var other = PushStatusFixture.refused("/w/other/.watchtower/automations/a.md", "refused_remote")
+        other.folderID = 2
+        let places = try await banners([
+            [.refused(a, "refused_remote"), .refused(b, "refused_remote")],
+            [.refused(a, "conflict")],
+            [.refused(b, "refused_remote", generation: 2)],
+            [other]
+        ])
+        XCTAssertNotEqual(places[0], places[1])
+        XCTAssertEqual(places[0], places[2])
+        XCTAssertNotEqual(places[0], places[3], "another folder")
+        // Twelve hex digits name a recipe there, so no recipe's banner can be a folder's.
+        XCTAssertEqual(places[0], "automation.not_pushed:folder:1")
+        XCTAssertEqual(places[1], "automation.not_pushed:\(hash(a)):1")
+    }
+
     /// The app dies between the notice and the mark: the next launch's notice
     /// has the same key, so it takes the first one's place.
     func testMarksAfterTheNoticeIsEmitted() async throws {
@@ -244,26 +293,46 @@ final class AutomationPushNotifierTests: XCTestCase {
     }
 
     /// The Automations page takes the request when it opens: the recipe's
-    /// card; the request stays readable for the compare panel (Task 10) and
-    /// for a deleted recipe, which has no card of the list's own.
+    /// card, or the card of a recipe deleted here.
     func testThePageTakesTheRequest() async throws {
         let (pool, dbPath) = try TestDatabase.createPool()
         defer { TestDatabase.cleanup(path: dbPath) }
         let vm = AutomationsViewModel(dbPool: pool, cli: AutomationsCLI(runner: UnresolvedCLIRunner()))
         defer { vm.stop() }
-        vm.pendingPushRequest = AutomationPushRequest(path: "/w/a.md", automationID: 6, place: .card)
+        vm.pendingPushRequest = AutomationPushRequest(path: "/w/a.md", automationID: 6, workbenchID: 1, place: .card)
         vm.consumePendingPushRequest()
         XCTAssertNil(vm.pendingPushRequest)
         XCTAssertEqual(vm.panel, .card(6))
 
-        vm.pendingPushRequest = AutomationPushRequest(path: "/w/b.md", automationID: 7, place: .compare)
+        vm.pendingPushRequest = AutomationPushRequest(path: "/w/b.md", automationID: 7, workbenchID: 1, place: .compare)
         vm.consumePendingPushRequest()
         XCTAssertEqual(vm.panel, .card(7), "until the compare panel exists")
 
-        let deleted = AutomationPushRequest(path: "/w/c.md", automationID: 0, place: .card)
-        vm.pendingPushRequest = deleted
+        vm.pendingPushRequest = AutomationPushRequest(path: "/w/c.md", automationID: 0, workbenchID: 1, place: .card)
         vm.consumePendingPushRequest()
-        XCTAssertEqual(vm.pendingPushRequest, deleted, "kept for the deleted recipe's card")
-        XCTAssertEqual(vm.panel, .card(7))
+        XCTAssertNil(vm.pendingPushRequest)
+        XCTAssertEqual(vm.panel, .deletedRecipe("/w/c.md"))
+        XCTAssertNil(vm.selectedID)
+    }
+
+    /// A deleted recipe's card stays until its statuses were read and it is
+    /// not among those that wait; then the list's first row takes its place.
+    func testADeletedRecipesCardGoesWithItsRow() async throws {
+        let (pool, dbPath) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: dbPath) }
+        let vm = AutomationsViewModel(dbPool: pool, cli: AutomationsCLI(runner: UnresolvedCLIRunner()))
+        defer { vm.stop() }
+        vm.toggleSection(AutomationListSections.workbenchID(1))
+        defer { if vm.collapse.collapsed.contains(AutomationListSections.workbenchID(1)) {
+            vm.toggleSection(AutomationListSections.workbenchID(1))
+        } }
+        vm.showDeletedRecipe(path: "/w/c.md", workbenchID: 1)
+        XCTAssertFalse(vm.collapse.collapsed.contains(AutomationListSections.workbenchID(1)), "its group opens")
+        vm.autoSelect(first: 6)
+        XCTAssertEqual(vm.panel, .deletedRecipe("/w/c.md"), "nothing was read yet")
+        vm.autoSelect(first: 6, deleted: ["/w/c.md"])
+        XCTAssertEqual(vm.panel, .deletedRecipe("/w/c.md"))
+        vm.autoSelect(first: 6, deleted: [])
+        XCTAssertEqual(vm.panel, .card(6))
     }
 }

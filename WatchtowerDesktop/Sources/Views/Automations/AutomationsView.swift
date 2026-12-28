@@ -9,6 +9,8 @@ struct AutomationsTabActions {
     var onOpenSession: ((_ projectID: Int64, _ sessionID: Int64) -> Void)?
     /// A workbench run's step ask → that ask's drawer on its workbench page.
     var onOpenAsk: ((_ projectID: Int64, _ askID: Int64) -> Void)?
+    /// A recipe whose folder refuses the push → its workbench's Project Setup.
+    var onOpenProjectSetup: ((RecipeGitStatus) -> Void)?
     /// A built-in's on/off and When fields (the feature keys and config).
     var builtin = BuiltinCardActions()
 }
@@ -60,6 +62,8 @@ struct AutomationsView: View {
     var policyBlocked: (Automation) -> Bool = { _ in false }
 
     @State private var searchText = ""
+    /// The push error the owner closed; another one shows again.
+    @State private var closedPushError: String?
 
     /// **Watch for something**: the editor chat starts on a watch recipe.
     static let watchPrefill = "Watch for "
@@ -75,11 +79,23 @@ struct AutomationsView: View {
     }
 
     private var sections: [AutomationListSection] {
-        AutomationListSections.make(items: vm.items, drafts: vm.draftRows, workbenches: workbenches, query: searchText)
+        AutomationListSections.make(items: vm.items, drafts: vm.draftRows, deleted: deletedRecipes,
+                                    workbenches: workbenches, query: searchText)
     }
 
-    /// No automation and no draft at all.
-    private var isEmpty: Bool { vm.items.isEmpty && vm.draftRows.isEmpty }
+    private var deletedRecipes: [RecipeGitStatus] {
+        RecipeGitPresentation.deletedRows(pushCenter.map { Array($0.statuses.values) } ?? [])
+    }
+
+    /// The deleted recipes whose card may stay open; nil until the statuses
+    /// are read. One pressed on stays while its press lasts.
+    private var openableDeleted: [String]? {
+        guard let pushCenter, pushCenter.hasRead else { return nil }
+        return deletedRecipes.map(\.path) + pushCenter.acting.sorted()
+    }
+
+    /// No automation, no draft and no deleted recipe at all.
+    private var isEmpty: Bool { vm.items.isEmpty && vm.draftRows.isEmpty && deletedRecipes.isEmpty }
 
     var body: some View {
         PanelSplit(
@@ -104,21 +120,31 @@ struct AutomationsView: View {
             pushCenter?.setPageVisible(false)
         }
         .onChange(of: vm.items.map(\.id)) { _, _ in autoSelect() }
+        .onChange(of: openableDeleted) { _, _ in autoSelect() }
+        .onChange(of: vm.lastError) { _, _ in
+            // The list could not be read when a deleted recipe was gone.
+            if case .deletedRecipe = vm.panel { autoSelect() }
+        }
+        .onChange(of: pushCenter?.pageError) { _, _ in closedPushError = nil }
         .onChange(of: vm.pendingConfirmID, initial: true) { _, _ in
             vm.consumePendingConfirm()
         }
         .onChange(of: vm.pendingPushRequest, initial: true) { _, _ in
-            vm.consumePendingPushRequest()
+            vm.consumePendingPushRequest(first: firstRow, deleted: openableDeleted)
         }
     }
 
-    /// The first listed automation, while the panel shows nothing else; an
+    /// The first listed automation; an
     /// automation whose row is not listed (its workbench not loaded yet) is
     /// never picked. A row in an open group comes first, so a folded group
     /// opens only when every group with an automation is folded.
-    private func autoSelect() {
+    private var firstRow: Int64? {
         let open = sections.lazy.filter { vm.isExpanded($0, query: searchText) }.flatMap(\.items).first
-        vm.autoSelect(first: (open ?? sections.lazy.flatMap(\.items).first)?.id)
+        return (open ?? sections.lazy.flatMap(\.items).first)?.id
+    }
+
+    private func autoSelect() {
+        vm.autoSelect(first: firstRow, deleted: openableDeleted)
     }
 
     // MARK: - List
@@ -157,6 +183,10 @@ struct AutomationsView: View {
                 WriteErrorBanner(message: message) { vm.lastError = nil }
                     .padding(.bottom, Spacing.regular)
             }
+            if let message = pushCenter?.pageError, message != closedPushError {
+                WriteErrorBanner(message: message) { closedPushError = message }
+                    .padding(.bottom, Spacing.regular)
+            }
 
             if let notice = AutomationsBackgroundAINotice.make(
                 state: backgroundAI, items: vm.items, isPolicyBlocked: policyBlocked
@@ -186,8 +216,14 @@ struct AutomationsView: View {
                                 isSelected: vm.selectedID == item.id,
                                 now: now,
                                 policyBlocked: policyBlocked(item.automation),
-                                backgroundAI: backgroundAI
+                                backgroundAI: backgroundAI,
+                                gitStatus: pushCenter?.shown(item.automation.path)
                             ) { vm.select(item.id) }
+                        }
+                        ForEach(section.deleted) { status in
+                            DeletedRecipeListRow(status: status, isSelected: vm.panel == .deletedRecipe(status.path)) {
+                                vm.showDeletedRecipe(path: status.path, workbenchID: status.workbenchID)
+                            }
                         }
                     }
                 }
@@ -248,13 +284,16 @@ struct AutomationsView: View {
                         item: item,
                         actions: actions,
                         workbenchName: item.automation.projectID.flatMap(workbenchName),
-                        now: Date()
+                        now: Date(),
+                        git: gitState(item.automation.path)
                     ) { vm.showEditor(.existing(id)) }
                     .id(id)
                 } else {
                     emptyPanel
                 }
             }
+        case let .deletedRecipe(path):
+            deletedCard(path)
         case let .new(flow):
             AutomationNewPanel(flow: flow, scopes: hooks.scopes, templates: vm.templates,
                                templatesLoading: vm.templatesLoading) { scope, start in
@@ -287,6 +326,7 @@ struct AutomationsView: View {
                     composerPrefill: vm.composerPrefill,
                     turnOnBuiltin: turnOnBuiltin(target),
                     workbenchName: workbenchName,
+                    confirmPushes: confirmPushes(target),
                     onSaved: { vm.showCard($0) },
                     onDiscardDraft: discardHandler(target)
                 )
@@ -295,6 +335,45 @@ struct AutomationsView: View {
                 placeholder("The editor is not available yet.")
             }
         }
+    }
+
+    // MARK: - The recipe in git
+
+    @ViewBuilder private func deletedCard(_ path: String) -> some View {
+        if let status = deletedRecipes.first(where: { $0.path == path }) {
+            let git = gitState(path)
+            DeletedRecipeCard(status: status, workbenchName: workbenchName(status.workbenchID),
+                              isActing: git.isActing, error: git.error, onPress: git.onPress)
+                .id(path)
+        } else if pushCenter?.awaitsRecipe(path) == true {
+            ProgressView()
+                .controlSize(.small)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            emptyPanel
+        }
+    }
+
+    private func gitState(_ path: String) -> RecipeGitCardState {
+        guard let pushCenter else { return RecipeGitCardState() }
+        let status = pushCenter.shown(path)
+        return RecipeGitCardState(
+            status: status, isActing: pushCenter.acting.contains(path), error: pushCenter.pressError(for: path)
+        ) { button in
+            switch button {
+            case .tryAgain: Task { await pushCenter.tryAgain(path) }
+            case .restore: Task { await pushCenter.resolve(path, .restore) }
+            case .projectSetup: if let status { actions.onOpenProjectSetup?(status) }
+            // The card's own (the editor); Compare… is not shown yet.
+            case .edit, .review, .compare: break
+            }
+        }
+    }
+
+    private func confirmPushes(_ target: AutomationEditorTarget) -> Bool {
+        guard case let .existing(id, _) = target,
+              let path = vm.items.first(where: { $0.id == id })?.automation.path else { return false }
+        return RecipeGitPresentation.confirmQueuesText(pushCenter?.shown(path))
     }
 
     /// A built-in's card, kept by the view model; it reads the newest row.

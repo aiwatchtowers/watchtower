@@ -33,7 +33,12 @@ struct AutomationPushTarget: Equatable, Sendable {
 @MainActor
 final class AutomationPushNotifier {
     struct Notice: Equatable, Sendable {
+        /// Names the refusal, its reason included: the phone hears each one.
         let key: String
+        /// The Mac banner's place, without the reason: a new reason replaces
+        /// the banner that opens the old one's place. One per recipe and
+        /// save, and one per folder for what the whole folder is refused.
+        let identifier: String
         let body: String
         let place: AutomationPushPlace
         let path: String
@@ -72,8 +77,9 @@ final class AutomationPushNotifier {
         let folderWide = waiting.filter { Self.isFolderWide($0.state) }
         for status in waiting where status.needsNotice && !Self.isFolderWide(status.state) {
             if !isTold(status) {
-                tell([status], key: "automation.not_pushed:\(Self.pathHash(status.path)):"
-                    + "\(status.state.rawValue):\(status.generation)")
+                let hash = Self.pathHash(status.path)
+                tell([status], key: "automation.not_pushed:\(hash):\(status.state.rawValue):\(status.generation)",
+                     identifier: "automation.not_pushed:\(hash):\(status.generation)")
             }
             await record([status], mark)
         }
@@ -90,7 +96,8 @@ final class AutomationPushNotifier {
             // marked. He does too when a mark of its notice failed.
             if all.allSatisfy({ $0.needsNotice && !isTold($0) }) {
                 tell(untold, key: "automation.not_pushed:folder:\(group.folderID):\(group.state.rawValue):"
-                    + "\(Self.pathHash(oldest.path)):\(oldest.generation)")
+                    + "\(Self.pathHash(oldest.path)):\(oldest.generation)",
+                     identifier: "automation.not_pushed:folder:\(group.folderID)")
             }
             await record(untold, mark)
         }
@@ -98,10 +105,10 @@ final class AutomationPushNotifier {
 
     private func isTold(_ status: RecipeGitStatus) -> Bool { told[status.path] == Refusal(status) }
 
-    private func tell(_ statuses: [RecipeGitStatus], key: String) {
+    private func tell(_ statuses: [RecipeGitStatus], key: String, identifier: String) {
         for status in statuses { told[status.path] = Refusal(status) }
         guard let first = statuses.first, let place = Self.place(first.state) else { return }
-        send(Notice(key: key, body: Self.body(statuses), place: place, path: first.path,
+        send(Notice(key: key, identifier: identifier, body: Self.body(statuses), place: place, path: first.path,
                     workbenchID: first.workbenchID, automationID: first.automationID))
     }
 

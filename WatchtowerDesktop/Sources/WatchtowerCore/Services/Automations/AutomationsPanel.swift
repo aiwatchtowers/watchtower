@@ -142,4 +142,6 @@ package enum AutomationsPanel: Equatable, Sendable {
     case new(AutomationNewFlow)
     case template(name: String, scope: AutomationScopeChoice)
     case editor(AutomationEditorTarget)
+    /// A recipe deleted here whose deletion waits for the owner, by path.
+    case deletedRecipe(String)
 }

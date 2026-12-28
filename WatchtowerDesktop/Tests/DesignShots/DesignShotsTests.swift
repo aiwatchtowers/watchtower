@@ -520,6 +520,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(CompanySetupShotFixtures.shots.filter { hints.contains($0.name) })
     }
 
+    /// Where an automation's recipe is: the card, the deleted card and the list (#3778).
+    func testAutomationGitShotsRender() throws {
+        try renderShots(AutomationShotFixtures.gitShots)
+    }
+
     /// The automation key launcher's shots alone (#2683 T6).
     func testKeyLauncherShotsRender() throws {
         try renderShots(KeyLauncherShotFixtures.shots)

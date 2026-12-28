@@ -371,7 +371,7 @@ enum AutomationShotFixtures {
     }
 
     /// A shot recipe with a `summary:` key or a description body.
-    private static func setRecipe(_ db: Database, id: Int64, summary: String? = nil, body: String = "") throws {
+    nonisolated private static func setRecipe(_ db: Database, id: Int64, summary: String? = nil, body: String = "") throws {
         let key = summary.map { "summary: \"\($0)\"\n" } ?? ""
         try db.execute(sql: "UPDATE automations SET recipe_text = ? WHERE id = ?",
                        arguments: ["---\nname: \"x\"\n\(key)---\n\(body)\n", id])
@@ -465,6 +465,165 @@ enum AutomationShotFixtures {
     private static func failure(_ error: Error) -> AnyView {
         XCTFail("automation shot fixture failed: \(error)")
         return AnyView(Text("fixture failed: \(String(describing: error))").foregroundStyle(.red))
+    }
+}
+
+// MARK: - Where the recipe is (#3778)
+
+extension AutomationShotFixtures {
+    /// One shot per place a recipe can be in, its deleted card, and the list
+    /// with a quiet row, a refused one and a deleted one.
+    static var gitShots: [DesignShot] {
+        let refused = "In Git · not on main"
+        let hook = "The repository's check said:\ntriage.md:12: email address"
+        let cards: [(String, GitShot)] = [
+            ("on-main", GitShot(line: "In Git · on main")),
+            ("pushing", GitShot(line: "In Git · pushing to main…")),
+            ("waiting-network", GitShot(line: "In Git · will be pushed when the network is back")),
+            ("hook-refused", GitShot(line: refused, title: "Not pushed to main", text: hook, buttons: ["edit"])),
+            ("main-refuses", GitShot(line: refused, title: "acme-app does not accept pushes to main",
+                                     text: "The recipe stays on this Mac.", buttons: ["project_setup"])),
+            ("sign-in", GitShot(line: refused, title: "Could not push to main",
+                                text: "git: Permission denied (publickey). The recipe stays on this Mac.",
+                                buttons: ["try_again"],
+                                error: "Watchtower is still working on this recipe. Try again when it is done.")),
+            ("not-on-main-yet", GitShot(line: refused, title: "Not on main yet",
+                                        text: "This version is not on main. Confirm it to push it.",
+                                        buttons: ["review"], confirmPushes: true)),
+            ("stopped", GitShot(line: refused, title: "Not on main yet",
+                                text: "This version is not on main. Confirm it to push it.",
+                                buttons: ["review"], confirmPushes: true, stopped: true)),
+            ("committed-here", GitShot(line: "In Git · committed here, not on main yet")),
+            ("main-newer", GitShot(line: "In Git · main has a newer version"))
+        ]
+        return cards.map { name, shot in
+            DesignShot(name: "automation-git-\(name)", size: NSSize(width: 860, height: 360)) {
+                AnyView(gitCard(shot).detailBackground())
+            }
+        } + [
+            DesignShot(name: "automation-git-hook-refused-narrow", size: NSSize(width: 460, height: 360)) {
+                AnyView(gitCard(cards[3].1).detailBackground())
+            },
+            DesignShot(name: "automation-git-deleted", size: NSSize(width: 860, height: 220)) {
+                AnyView(deletedCard().detailBackground())
+            },
+            DesignShot(name: "automation-git-list", prepare: { try await gitList() },
+                       size: NSSize(width: 1280, height: 620)),
+            DesignShot(name: "automation-git-list-deleted", prepare: { try await gitList(opensDeleted: true) },
+                       size: NSSize(width: 1280, height: 620))
+        ]
+    }
+
+    private struct GitShot {
+        var line: String
+        var title: String?
+        var text = ""
+        var buttons: [String] = []
+        var error: String?
+        var confirmPushes = false
+        var stopped = false
+
+        func status() throws -> RecipeGitStatus? {
+            try PushStatusFixture.decoded([PushStatusFixture(
+                path: "/w/triage.md", name: "Triage", line: line, hasBanner: title != nil, bannerTitle: title ?? "",
+                bannerText: text, buttons: buttons, confirmPushes: confirmPushes
+            )]).first
+        }
+    }
+
+    nonisolated private static func triage(_ db: Database, workbenchID: Int64, stopped: Bool = false) throws -> Int64 {
+        let id = try TestDatabase.insertAutomation(
+            db, slug: "triage", name: "Triage", triggerKind: "schedule",
+            triggerSpec: #"{"schedule":"0 9 * * 1-5"}"#, approvalHash: stopped ? "h2" : "h1",
+            permissionsJSON: #"["jira:read","llm:light"]"#, outputsJSON: #"["inbox"]"#, workbenchID: workbenchID)
+        try setRecipe(db, id: id, summary: "Sorts new issues every morning")
+        return id
+    }
+
+    private static func gitCard(_ shot: GitShot) -> AnyView {
+        do {
+            let pool = try makePool()
+            let id = try pool.write { db in
+                try triage(db, workbenchID: TestDatabase.insertWorkbench(db, name: "acme-app", folder: "/work/acme"),
+                           stopped: shot.stopped)
+            }
+            let vm = AutomationsViewModel(dbPool: pool, cli: AutomationsCLI(runner: RoutedCLIRunner(routes: [
+                "show": try showJSON(name: "Triage")
+            ])))
+            vm.refresh()
+            vm.select(id)
+            return AnyView(AutomationCardView(
+                vm: vm, item: try XCTUnwrap(vm.items.first), actions: AutomationsTabActions(),
+                workbenchName: "acme-app", now: Date(),
+                git: RecipeGitCardState(status: try shot.status(), error: shot.error)
+            ) {})
+        } catch {
+            return failure(error)
+        }
+    }
+
+    private static func deletedRecipe(_ path: String = "/w/release-notes.md", workbenchID: Int64 = 1) -> PushStatusFixture {
+        PushStatusFixture(
+            path: path, name: "Release notes", state: "refused_hook", workbenchID: workbenchID, automationID: 0,
+            op: "delete", hasBanner: true, bannerTitle: "Deletion not pushed to main",
+            bannerText: "The repository's check refused it.", buttons: ["restore", "try_again"],
+            rowLine: "Deleted here, still on main")
+    }
+
+    private static func deletedCard() -> AnyView {
+        do {
+            let status = try XCTUnwrap(PushStatusFixture.decoded([deletedRecipe()]).first)
+            return AnyView(DeletedRecipeCard(status: status, workbenchName: "acme-app") { _ in })
+        } catch {
+            return failure(error)
+        }
+    }
+
+    /// The page with its push center's one read done and the center stopped.
+    private static func gitList(opensDeleted: Bool = false) async throws -> AnyView {
+        let pool = try makePool()
+        let acme = try await pool.write { db -> Int64 in
+            let acme = try TestDatabase.insertWorkbench(db, name: "acme-app", folder: "/work/acme")
+            _ = try triage(db, workbenchID: acme)
+            let digest = try TestDatabase.insertAutomation(
+                db, slug: "digest", name: "Weekly digest", triggerKind: "schedule",
+                triggerSpec: #"{"schedule":"0 16 * * 5"}"#, workbenchID: acme)
+            try setRecipe(db, id: digest, summary: "Writes the Friday status")
+            return acme
+        }
+        let folder = "/tmp/acme/.watchtower/automations/\(acme)-"
+        let statuses = PushStatusFixture.json([
+            PushStatusFixture(path: folder + "digest.md", state: "pushed", workbenchID: acme, line: "In Git · on main"),
+            PushStatusFixture(path: folder + "triage.md", state: "refused_hook", workbenchID: acme,
+                              line: "In Git · not on main", hasBanner: true, bannerTitle: "Not pushed to main",
+                              bannerText: "The repository's check said:\ntriage.md:12: email address",
+                              rowLine: "Not on main: the repository's check refused it"),
+            deletedRecipe(folder + "release-notes.md", workbenchID: acme)
+        ])
+        let cli = AutomationsCLI(runner: RoutedCLIRunner(routes: [
+            "show": try showJSON(name: "Triage"), "git-status": statuses, "push": Data(#"{"busy":false,"results":[]}"#.utf8)
+        ]))
+        let center = AutomationPushCenter(dbPool: pool, cli: cli, notifier: AutomationPushNotifier { _ in }) {
+            AsyncStream { $0.finish() }
+        }
+        center.start()
+        await untilObserved { center.hasRead }
+        await center.stopForQuit()
+        let suite = "automation-shots-git"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        let vm = AutomationsViewModel(dbPool: pool, cli: cli, defaults: defaults)
+        vm.refresh()
+        if opensDeleted {
+            vm.showDeletedRecipe(path: folder + "release-notes.md", workbenchID: acme)
+        } else {
+            vm.select(vm.items.first { $0.automation.slug == "triage" }?.id)
+        }
+        let scope = AutomationScopeChoice.workbench(id: acme, name: "acme-app", folder: "/work/acme")
+        return AnyView(AutomationsView(
+            vm: vm, pushCenter: center, hooks: hooks(acmeID: nil, extra: [scope]), backgroundAI: .allowedByOwner,
+            onAllowBackgroundAI: {}, policyBlocked: { _ in false }
+        ))
     }
 }
 

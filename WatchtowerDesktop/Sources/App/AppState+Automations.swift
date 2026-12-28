@@ -210,7 +210,8 @@ extension AppState {
             guard let vm = automationsViewModel else { return }
             pendingAutomationPush = nil
             vm.pendingPushRequest = AutomationPushRequest(
-                path: target.path, automationID: target.automationID, place: target.place == .compare ? .compare : .card)
+                path: target.path, automationID: target.automationID, workbenchID: target.workbenchID,
+                place: target.place == .compare ? .compare : .card)
         case .projectSetup:
             guard let vm = workbenchesViewModel else { return }
             pendingAutomationPush = nil
