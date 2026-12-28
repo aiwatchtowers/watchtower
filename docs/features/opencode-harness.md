@@ -152,8 +152,8 @@ refuses. The plugin turns the denial into the tool's error. The name is enough,
 whatever the input holds. When the hook cannot read its row or the database, the
 tool runs, as for Codex. In an armed session the owner counts as away, so strict
 and soft both refuse; with the mode off, or an unreadable database, the question
-opens there and waits for the owner, and nothing reports it (the row reads
-`working`). `TestOpenCodeAskGuard`, `TestOpenCodeQuestionOfAnArmedSession`.
+opens there and waits for the owner, and the row reads **Needs approval** (see
+"Forms"). `TestOpenCodeAskGuard`, `TestOpenCodeQuestionOfAnArmedSession`.
 
 **Permissions.** OpenCode allows what no rule matches. With no `permissions`,
 `permission` or `tools` key in any owner file, Watchtower adds `ask` for
@@ -171,6 +171,23 @@ The run marks itself (`workbench run-started`, else exit 119) and state writes
 order by time; see [adding-a-harness.md](adding-a-harness.md), "plugin of
 ours". A background subagent keeps the session working while it runs
 (`TestOpenCodeIdleWithRunningChildStaysWorking`).
+
+**Forms.** OpenCode's own dialog is a form: the `question` tool, a tool that asks
+for a key or a search provider, an MCP server's elicitation, a plugin. Whatever
+its kind, it waits for the owner in this terminal, so the plugin counts an open
+one like an open permission request, and the row reads **Needs approval**, as
+for a dialog of Claude Code (`elicitation_dialog`): lines, Return and Esc of
+Watchtower's are held, there is no card, and Watchman neither answers it nor
+counts the session as stalled. `form.replied` and `form.cancelled` close it; the
+row leaves the state after the last open form or permission. A subagent's form
+counts for its parent. An MCP form names the session `global`: it counts as this
+session's own. A hook gets the form's and the session's ids, never its texts or
+the answer. If the reply goes by while the event stream is down, the wait ends
+with the asker's turn or its next one; a form opened in that gap is not seen,
+and the row stays `working`. An MCP form still open when the session's own turn
+ends is no longer counted. `Elicitation` stays off, as no capture proves that
+every form reaches the plugin (`plugin_test.ts`,
+`TestOpenCodeRelaunchDropsAnOpenForm`).
 
 **What the guard reads.** `Normalize` gives a call the name and the fields the
 hard limits know. The payloads are the captures in `testdata/l1live/`.
@@ -298,6 +315,8 @@ a session's.
 | Two launches of one row | the host refuses the second; `prepare.lock` orders the file writes; the plugin file holds no session id |
 | Plugin loses the event stream or cannot report it | **Working · not watched**, lines held; the report is retried until stored |
 | Covered session, plugin silent for 20 s or its guard lost | the session host stops the agent, then stores `agent_watch_issue = missing` and a journal item (`TestPluginWatch_StopsSilentArmed`, `TestPluginWatch_GuardLost`) |
+| A form's reply is lost with the event stream | **Needs approval** until the asker's turn ends or its next one starts |
+| Host closes with a form open | the next run starts without the wait |
 | Host or app closes with the first prompt held | it stays on the row and the next start sends it (`TestLaunch_HeldPromptAfterRestart`) |
 | The Desktop starts a covered session and the host is older, the prompt cannot be stored, or another run began | nothing starts; a stored prompt stays on the row, a Start fresh is undone, and a row that already runs is attached (Swift `SessionHostHeldPromptTests`) |
 | A turn fails and the stop hook records nothing, or its re-prompt fails | the plugin's own `idle` carries the failure (`TestOpenCodeLateFailureLoses`) |

@@ -247,11 +247,18 @@ export default {
       }
     }
 
-    // ---- permission requests ----
+    // ---- permission requests and forms ----
 
-    // The open ones, by request, with the session that asked. While there is
+    // The open ones, by id, with the session that asked. While there is
     // one the row shows it: no other state is sent, settle sends the next.
     const waits = new Map<string, string>()
+    function openWait(request: string, asker: string, type: string, data: Obj) {
+      if (waits.has(request)) return
+      waits.set(request, asker)
+      dropGuard() // no re-prompt in front of an open request
+      setState(type, data, "approval")
+      if (ended) ended.guarded = false // the row leaves waiting: guard again after this
+    }
     function closeWaits(sessionID: string): boolean {
       let closed = false
       for (const [request, asker] of [...waits]) if (asker === sessionID) closed = waits.delete(request)
@@ -271,7 +278,7 @@ export default {
       watchSilence(id)
     }
     // watchSilence restarts the child's silence limit. A child in a tool call
-    // or in front of a permission prompt is not silent.
+    // or in front of a permission prompt or a form is not silent.
     function watchSilence(id: string) {
       const child = children.get(id)
       if (!child) return
@@ -293,6 +300,7 @@ export default {
     function openTool(sessionID: string, id: string, tool: string) {
       const open = openTools.get(sessionID) ?? new Map()
       openTools.set(sessionID, open.set(id, tool))
+      if (sessionID === SESSION_ID) turnSeen = true
       watchSilence(sessionID)
     }
     function closeTool(sessionID: string, id: string) {
@@ -306,6 +314,7 @@ export default {
     // The turn that ended; undefined while one runs. guarded: its stop guard
     // was queued, or it needs none any more.
     let ended: { type: string; data: Obj; guarded: boolean } | undefined
+    let turnSeen = false // a sign of a turn since this plugin was set up
     let guard: AbortController | undefined
     // Our last re-prompt, until a stop guard has passed or the
     // owner writes: the turns in between are its continuation, also the one a
@@ -319,6 +328,7 @@ export default {
       jobs = jobs.filter((j) => j.kind !== "stop")
     }
     function turnStarted(type: string, data: Obj) {
+      turnSeen = true
       ended = undefined
       lastText = ""
       dropGuard()
@@ -355,7 +365,7 @@ export default {
       })
     }
     // Not awaited: the turn it starts sends its own state through the queue.
-    // cancel: a new turn or a permission request has come since.
+    // cancel: a new turn, a permission request or a form has come since.
     function reprompt(reason: string, turn: NonNullable<typeof ended>, cancel: AbortSignal) {
       const own = (reprompted = { text: reason })
       const failed = (e: unknown) => {
@@ -425,11 +435,29 @@ export default {
     const seen = new Map<string, number>()
     const words = (v: unknown) => (text(v) ? v.trim().split(/\s+/).join(" ") : undefined)
 
+    // A form is OpenCode's own dialog: its question tool, a tool that wants a
+    // key or a search provider, an MCP server's elicitation, another plugin.
+    // Whatever its kind, it waits for the owner in this terminal, so each
+    // counts like a permission request. A hook gets its ids only: the texts and
+    // the answer can hold a secret. created and replied are in l1live C.
+    // cancelled is in no capture: read from the 2.5.1 event schema
+    // (packages/schema/src/form.ts, {id, sessionID}); the core publishes it
+    // when the asking call is interrupted or its session deleted.
+    function formData(type: string, data: any): any {
+      if (!type.startsWith("form.")) return data
+      const form = type === "form.created" ? data?.form : data
+      // An MCP server's form names no session but "global" (2.5.1
+      // packages/core/src/mcp/index.ts). One process serves one terminal, so it
+      // is on this session's screen and ends with its turn.
+      return { id: form?.id, sessionID: form?.sessionID === "global" ? SESSION_ID : form?.sessionID }
+    }
+
     function onEvent(ev: any) {
       const type = ev?.type
-      const data = ev?.data
+      if (!text(type)) return
+      const data = formData(type, ev.data)
       const id = data?.sessionID
-      if (!text(type) || !text(id)) return
+      if (!text(id)) return
       const seq = ev.durable?.seq
       if (id === SESSION_ID && seq !== undefined) appendEvent(ev)
       if (ours(id) && seq !== undefined) {
@@ -472,14 +500,21 @@ export default {
           if (text(data.id)) closeTool(id, data.id)
           break
         case "permission.asked":
-          if (!ours(id) || !text(data.id) || waits.has(data.id)) break
-          waits.set(data.id, id)
-          dropGuard() // no re-prompt in front of an open request
-          setState(type, data, "approval")
-          if (ended) ended.guarded = false // the row leaves waiting: guard again after this
+          if (ours(id) && text(data.id)) openWait(data.id, id, type, data)
           break
         case "permission.replied":
           if (waits.delete(data.requestID)) settle(type, data)
+          break
+        case "form.created":
+          if (!ours(id) || !text(data.id)) break
+          // A form may come before the first turn: idle after it, no "working"
+          // that nothing would end.
+          if (id === SESSION_ID && !turnSeen) ended ??= { type, data, guarded: false }
+          openWait(data.id, id, type, data)
+          break
+        case "form.replied":
+        case "form.cancelled":
+          if (waits.delete(data.id)) settle(type, data)
           break
         // interrupted has {reason} (l1live B11). deleted is in no capture: read
         // from the 2.5.1 event schema ({}).

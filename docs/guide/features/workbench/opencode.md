@@ -21,6 +21,7 @@ Differences from Claude Code you may notice:
 - **Your session instructions and the board summary** are read each time a session is started or resumed. The summary leaves out recent Slack, Jira and Confluence activity; the agent can search for it.
 - **Session titles** are written by AI from your own first messages. A name you give a session yourself stays.
 - **Lines and answers** wait while OpenCode works, and go in when its turn ends.
+- **Questions in the terminal.** When OpenCode itself opens a question or a form, the session shows **Needs approval**. Answer it in the terminal; the session goes back to working after that.
 - **iPhone.** You can write to a session; you cannot answer its permission or stop its turn.
 - **A failed turn** shows a red **Error: …** state with the kind of error when OpenCode names it. The full text is in the terminal. The next turn clears it.
 - **Messages from other sessions** never wake a stopped OpenCode session.
