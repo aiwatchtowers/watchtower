@@ -88,13 +88,19 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
     /// Whether the page may be about to leave. Nothing follows one the page gave up.
     var mayLeave: Bool { loads.unclear.map { $0.since.duration(to: now()) < .seconds(1) } ?? false }
 
+    /// How long a page let through may take to start before it counts as dropped. A page of
+    /// another site starts in a process of its own, which on a busy Mac took over a second;
+    /// all that while WebKit shows the page before as loaded. As long as a command waits for
+    /// a page to rest at all.
+    private static let startLimit = BrowserSettle.cap
+
     /// Whether a page let through is about to start. One that WebKit drops unsaid is
     /// given up after a while.
-    var isStarting: Bool { loads.starting.map { $0.since.duration(to: now()) < .seconds(1) } ?? false }
+    var isStarting: Bool { loads.starting.map { $0.since.duration(to: now()) < Self.startLimit } ?? false }
 
     /// What WebKit says of `url`: the page let through has started, come or failed. Not
     /// what it says of another, an earlier one say.
-    /// Known limits, which the 1 s bound of `isStarting` covers: a start is matched by the
+    /// Known limits, which the bound of `isStarting` covers: a start is matched by the
     /// view's address (WebKit gives no navigation for a page's own before it starts), and
     /// a failure or commit of an earlier try at the same address ends the mark as well.
     private func isDone(_ url: URL?) {
