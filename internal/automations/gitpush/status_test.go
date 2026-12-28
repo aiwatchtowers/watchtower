@@ -152,7 +152,7 @@ func TestGitStatus_Table(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, RecipeStatus{
 				Path: r.path("digest"), WorkbenchID: r.wb, FolderID: folder.ID, FolderName: "work",
-				AutomationID: all[0].ID, Name: "digest", Op: "write", State: tc.state, Generation: p.Generation,
+				AutomationID: all[0].ID, Name: "digest", Op: "write", State: tc.state, Generation: p.Generation, Synced: p.Synced,
 				MainBranch: "main", Line: tc.line, RowLine: tc.rowLine, Banner: tc.banner,
 				ConfirmPushes: tc.confirmPushes, NeedsNotice: tc.notice,
 			}, got)
@@ -160,6 +160,47 @@ func TestGitStatus_Table(t *testing.T) {
 			assert.False(t, r.wantLine("digest", tc.line).NeedsNotice, "told once")
 		})
 	}
+}
+
+func TestGitStatus_SaysWhetherTheFolderFollowed(t *testing.T) {
+	t.Parallel()
+	r := newStepRig(t, "work")
+	r.save("digest", v1)
+	r.crashAt("written")
+	r.wantSynced(false)
+	s := r.status("digest")
+	require.NotNil(t, s)
+	assert.Equal(t, db.PushPushed, s.State)
+	assert.False(t, s.Synced, "pushed, its step still to come")
+
+	r.run(Request{})
+	r.wantSynced(true)
+	s = r.status("digest")
+	require.NotNil(t, s)
+	assert.Equal(t, db.PushPushed, s.State)
+	assert.True(t, s.Synced)
+}
+
+func TestMainName(t *testing.T) {
+	t.Parallel()
+	r := newRigOn(t, "trunk")
+	name := func(folder string) string {
+		return MainName(context.Background(), r.root, workbenchgit.Options{Folder: folder})
+	}
+	fresh := r.folder("fresh", "trunk")
+	assert.Equal(t, "main", name(fresh), "never fetched")
+
+	gitIn(t, r.root, "clone", "-q", r.origin, "clone")
+	assert.Equal(t, "trunk", name(filepath.Join(r.root, "clone")), "what the clone says")
+
+	r.save("digest", v1)
+	r.run(Request{})
+	r.wantState("digest", db.PushPushed)
+	assert.Equal(t, "trunk", name(r.work), "what the server named last")
+	gitIn(t, r.work, "update-ref", "-d", "refs/remotes/origin/trunk")
+	assert.Equal(t, "trunk", name(r.work), "nothing to compare with, but the server named it")
+
+	assert.Equal(t, "main", name(filepath.Join(r.root, "nowhere")), "a name that cannot be read")
 }
 
 func TestGitStatus_TextsNameTheRealBranch(t *testing.T) {
