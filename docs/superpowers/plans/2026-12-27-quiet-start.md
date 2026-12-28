@@ -15,7 +15,8 @@
 ## Global Constraints
 
 - UI words are copied verbatim from the spec and the mockup. Repo text and UI strings are in English.
-- One migration, Task 1. No other task adds one. If its number is taken at merge time, renumber it.
+- One migration file, Task 1. No other task adds one. If its number is taken, renumber it: checked before Task 1 merges into the umbrella and again before the umbrella's PR (open PR #1359 already uses 00274).
+- A column found missing later goes into that same file, with `schema.sql`, the snapshots and the AOH declarations, in the task that needs it, and only until the umbrella is in `main`. A test database that already ran the file is made again; goose does not replay it.
 - At most 20 rules: "Up to 20 rules. Remove 2 to go on" (the number is how many are too many). Nothing is dropped silently.
 - Only triggers in `db.InboxFeedTriggers` are matched. No rule ever touches an approval, a reminder or an agent question.
 - `inbox_last_processed_ts` is never written by the fresh start.
@@ -104,13 +105,13 @@ Follow the `add-migration` skill. Only new tables and `ADD COLUMN`, so no table 
 | `workbench` | `projects` |
 | `watchman` | `watchman_arming` or `watchman_workbenches` |
 | `meetings` | `calendar_events` or `meeting_transcripts` |
-| `catch-up` | `catchup_recaps` |
+| `catch-up` | `catchup_recaps` with `status = 'ready'` |
 | `digests` | `digests` or `stream_digests` |
-| `people` | `people_cards` |
+| `people` | `people_cards` with `status = 'active'` |
 | `memory` | `memory_nodes` |
 | `statistics` | `messages` |
 | `tracks` | `tracks` |
-| `morning-brief`, `idea-finder`, `track-my-threads` | `automation_outputs` or a succeeded `automation_runs` row of that built-in; Morning brief also `briefings`, Idea finder also `ideas` |
+| `morning-brief`, `idea-finder`, `track-my-threads` | `automation_outputs` or a succeeded `automation_runs` row of that built-in; Morning brief also `briefings`, Idea finder also `ideas` with `source = 'mined'` |
 
 Task 11 reads the same table to set the mark later.
 
@@ -125,6 +126,8 @@ func TestQuietStart_UsedDatabase(t *testing.T)
 // An automation_outputs row of kind report alone gives "none"
 func TestQuietStart_ModulesWithOutputAreSetUp(t *testing.T)
 // one subtest per module id: output present → set_up_at not NULL; the other eleven stay unset
+func TestQuietStart_AttemptsAreNotOutput(t *testing.T)
+// a building and a failed recap, an insufficient_data people card, an owner idea and a chat-born one: no module is set up
 func TestPurge02_FreshSeenGoesWithItsAccount(t *testing.T)
 // two google accounts, a caldav and an imap account: deleting one removes only its rows
 func TestAOH_FreshSeenAndRulesAreRemapped(t *testing.T)
@@ -698,7 +701,7 @@ struct ModuleNotSetUpView: View { enum Size { case compact, full } }
 
 If `SidebarDestination` cannot be seen from Core, `tab` is its raw value. Words for Workbench, Watchman and Idea finder come from screens 4, 5 and 12; the other sentences reuse `EmptyStateCopyTable`. Every not-set-up case of `TabEmptyState` draws `ModuleNotSetUpView(.full)`; its "getting ready" and "used but empty" cases stay.
 
-- [ ] **Step 1: Write the failing tests:** `testEveryModuleHasARow` (12 rows; name, sentence and need not empty), `testUnknownReadinessDrawsNothing`, `testOnWithSourceAndNoOutputIsGettingReady`, `testSetUpNeverGoesBack` (output gone, switch off), `testSetUpThenRemove` and `testRemoveThenSetUp` (P20: both end set up, not removed), `testRemoveTurnsTheSwitchOffFirst`, `testRemoveWithAFailedSwitchMarksNothing`, `testQuitBetweenTheTwoWrites` (a new store: off, visible, Try), `testBringBackLeavesItOffAndTryTurnsItOn`, `testRemoveOffersNothingWhenSetUp`, `testFailedWriteShowsTheReason`, `testOutputTableMatchesTheMigration` (one row per output table: `withOutput` names that module and no other).
+- [ ] **Step 1: Write the failing tests:** `testEveryModuleHasARow` (12 rows; name, sentence and need not empty), `testUnknownReadinessDrawsNothing`, `testOnWithSourceAndNoOutputIsGettingReady`, `testSetUpNeverGoesBack` (output gone, switch off), `testSetUpThenRemove` and `testRemoveThenSetUp` (P20: both end set up, not removed), `testRemoveTurnsTheSwitchOffFirst`, `testRemoveWithAFailedSwitchMarksNothing`, `testQuitBetweenTheTwoWrites` (a new store: off, visible, Try), `testBringBackLeavesItOffAndTryTurnsItOn`, `testRemoveOffersNothingWhenSetUp`, `testFailedWriteShowsTheReason`, `testOutputTableMatchesTheMigration` (one row per output table: `withOutput` names that module and no other), `testAttemptsAreNotOutput` (the rows of T1's `TestQuietStart_AttemptsAreNotOutput`: `withOutput` is empty).
 - [ ] **Step 2:** Run `make test-swift FILTER='ModuleTableTests|ModuleStateQueriesTests|ModuleStateStoreTests'`. Expected: FAIL.
 - [ ] **Step 3:** Implement. **Step 4:** the same, plus `FILTER='EmptyState|InboxDayPaneTests|FeatureReadinessTests|GettingReadyTests|WatchmanJournalCopyTests|ViewDatabaseWriteCallSiteTests'`. Expected: PASS; each present case is kept for the new component.
 - [ ] **Step 5:** Commit `feat(desktop): one look for a module that is not set up`.

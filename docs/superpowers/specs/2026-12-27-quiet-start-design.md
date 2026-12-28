@@ -220,6 +220,7 @@ Modules: Workbench, Watchman, Meetings, Catch Up, Digests, People, Memory, Stati
 Not set up = `set_up_at` is NULL **and** (its switch is off, or it needs a source, a folder or a confirmation).
 
 - The migration sets `set_up_at` for every module that already has output, with one `INSERT … SELECT` per module. It runs before the fresh start deletes briefs and cards, so clearing the Inbox cannot make a used module look new.
+- Output is a real result, not a trace of an attempt: a recap counts when it is `ready`, a people card when it is `active` (not the `insufficient_data` placeholder), an idea when the module found it (`source = 'mined'`), not when the owner saved it from a chat. Synced messages count for Statistics and calendar events for Meetings, opened or not: while the source is connected, neither is "not set up" anyway.
 - After that the Desktop sets it the first time readiness finds output. For Workbench that is the first folder, for Watchman the first workbench handed to it.
 - Once set it never goes back. An empty but used module shows its ordinary empty state.
 - Until readiness is known, nothing is drawn. No flash of Try on a used module.
@@ -396,7 +397,7 @@ Each row becomes at least one task check in the plan. Tests use fake clocks and 
 
 Four parts, as in the design. Parts 2, 3 and 4 can start at once on different computers. Shared edges:
 
-- The migration is one task, first, for parts 1 and 2 together. No other task adds a migration.
+- The migration is one task, first, for parts 1 and 2 together. No other task adds a migration file. If a later task finds a column missing, it is added to this same file, with the snapshots, before the umbrella is merged to `main`; never after.
 - The Inbox's "Not set up" line needs parts 1 and 2.
 - The fresh start is the last task of part 1.
 - Both the "?" and part 1 touch the Inbox header. The "?" task goes first.
