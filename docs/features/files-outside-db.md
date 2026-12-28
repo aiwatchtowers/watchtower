@@ -112,6 +112,14 @@ Three files beside config.yaml, all 0600. They name a listed model and byte coun
 
 The model itself is in Ollama's own folder.
 
+## The push of automation recipes (2026-12-28, #3778)
+
+All beside config.yaml, in the workspace folder. Writer of everything here: `watchtower automations push` (and the choices of `push-resolve`). See [automations.md](automations.md#committing-and-pushing-recipes).
+
+- **`<workspace>/automation-push.lock`**: a flock held by the one push that runs.
+- **`<workspace>/automation-push/main-branches.json`** (0600): the name of each repository's main branch at the last fetch, keyed by the repository's git common folder. Written by `automations push` only, under its lock, by atomic replace; a missing or broken file counts as empty.
+- **Scratch in `<workspace>/automation-push/`** (0700): a private git index per repository, and, when a hook exists only on main, a full checkout of main that is removed after the push. A leftover of a killed run is removed by the next run that needs the place.
+
 ## Not in Stage A
 
 Stage B (spec §4; needs #603 Stage 2, the key, whose source now exists: Go `dbkey.Store.Existing(dir)` and Swift `DatabaseKeyStore.key(forDatabaseAt:)` return the workspace's raw key for FILES-02's derivation, see [db-encryption.md](db-encryption.md)): the sealed-file primitive and FILES-02, new recordings (S1, S2) and chat attachments (S8) sealed, `hubstate.db` keyed (S11), the memory vault in the database for new installs (G1, S10). Account sign-ins left this list: they live sealed in `account_secrets` since #994 ([db-encryption.md](db-encryption.md#sign-ins-in-the-database-994)); AI provider keys (`<provider>.key`) and the chat connectors file stay files. Stage C (needs #603 Stage 3): the one-time step (spec §3) for existing installs, which also deletes the pre-redaction `watchtower.log*`/`daemon.log*` copies.
