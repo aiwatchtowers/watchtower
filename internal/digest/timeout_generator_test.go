@@ -215,6 +215,28 @@ func TestHitCallCap_OnlyForAPromptThatWasSent(t *testing.T) {
 	}
 }
 
+// A cap around a call that tries one provider after the other, each under a
+// mark of its own: a prompt the first one got says nothing about the second.
+func TestCapMark_BelongsToTheAttempt(t *testing.T) {
+	for _, sent := range []bool{true, false} {
+		guard, markGuard := WithCapMark(context.Background())
+		route, markRoute := WithCapMark(guard)
+
+		first, _ := WithCapMark(route)
+		require.NoError(t, CheckSend(first))
+		require.True(t, HitCallCap(markGuard(context.DeadlineExceeded)))
+		require.True(t, HitCallCap(markRoute(context.DeadlineExceeded)))
+
+		second, markSecond := WithCapMark(route)
+		if sent {
+			require.NoError(t, CheckSend(second))
+		}
+		for name, mark := range map[string]func(error) error{"guard": markGuard, "route": markRoute, "second": markSecond} {
+			assert.Equal(t, sent, HitCallCap(mark(context.DeadlineExceeded)), "%s, second sent=%v", name, sent)
+		}
+	}
+}
+
 type genFunc func(ctx context.Context) error
 
 func (f genFunc) Generate(ctx context.Context, _, _, _ string) (string, *Usage, string, error) {

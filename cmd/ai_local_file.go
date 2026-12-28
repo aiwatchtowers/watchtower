@@ -67,6 +67,9 @@ func readLocalOnlyFile(path string) (localOnlyFile, error) {
 	if f.lost && len(f.kept.Sources) == 0 {
 		f.kept.Sources = everythingHeld().Sources
 	}
+	if f.refused || f.lost {
+		f.kept.WhenUnavailable = "" // it sent nothing, and a repair must not start that
+	}
 	return f, nil
 }
 
@@ -125,9 +128,12 @@ const localWorkBusy = 2 * time.Second
 // openLocalWork opens the workspace's database to count the waiting work; nil
 // when the workspace has none yet. It never migrates: the daemon may be at
 // work, and a database too old for the question only fails it.
-func openLocalWork(cfg *config.Config) (*db.DB, error) { return openWorkWith(cfg, db.OpenExisting) }
+func openLocalWork(cfg *config.Config) (*db.DB, error) {
+	return openLocalDB(cfg, db.OpenExisting)
+}
 
-func openWorkWith(cfg *config.Config, open func(path string, busy time.Duration) (*db.DB, error)) (*db.DB, error) {
+// openLocalDB is openLocalWork with the opener given.
+func openLocalDB(cfg *config.Config, open func(path string, busy time.Duration) (*db.DB, error)) (*db.DB, error) {
 	if cfg == nil {
 		return nil, errors.New("the workspace is not known: config.yaml can't be read")
 	}
@@ -153,7 +159,7 @@ func openWorkWith(cfg *config.Config, open func(path string, busy time.Duration)
 // load: another model or server is set now, or this one has just answered. The
 // line is all that hangs on it, so a failure is only logged.
 func forgetFailedLoad(cfg *config.Config) {
-	database, err := openWorkWith(cfg, db.OpenExistingRW)
+	database, err := openLocalDB(cfg, db.OpenExistingRW)
 	if err == nil && database != nil {
 		defer database.Close()
 		err = database.ForgetLocalReason(string(localonly.ModelNotLoaded), time.Now())

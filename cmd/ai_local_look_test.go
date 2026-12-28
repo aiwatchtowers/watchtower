@@ -61,12 +61,12 @@ func TestAILocalStatus_ReadsTheModelListOnce(t *testing.T) {
 func TestAILocalStatus_ASlowServerIsNotAStoppedOne(t *testing.T) {
 	const slow = "Local server is slow to answer"
 	for name, tc := range map[string]struct {
-		ai, silent, state string
-		models            int
+		ai, silent, state, text string
+		models                  int
 	}{
-		"while the model is described": {section(true, "slack"), "/api/show", "server_slow", 1},
-		"at the first question":        {section(true, "slack"), "/api/tags", "server_slow", 0},
-		"off, no model":                {"", "/api/tags", "off", 0},
+		"while the model is described": {section(true, "slack"), "/api/show", "server_slow", slow, 1},
+		"at the first question":        {section(true, "slack"), "/api/tags", "server_slow", slow, 0},
+		"off, no model":                {"", "/api/tags", "off", "Set up a local model to turn this on", 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			d, _ := aiLocalFixture(t, tc.ai)
@@ -77,7 +77,7 @@ func TestAILocalStatus_ASlowServerIsNotAStoppedOne(t *testing.T) {
 			}
 			st := aiLocalStatus(t)
 			assert.Equal(t, tc.state, st.State)
-			assert.Equal(t, slow, st.Text, "no claim that work waits for the server")
+			assert.Equal(t, tc.text, st.Text, "no claim that work waits for the server")
 			assert.Len(t, st.Models, tc.models)
 		})
 	}

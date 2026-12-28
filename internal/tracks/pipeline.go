@@ -268,10 +268,12 @@ func (p *Pipeline) HasMaterial() (bool, error) {
 }
 
 // RunWith is Run with run options. A run whose calls stay local does not start
-// beside another such run: a cancelled one may still be at work.
+// beside another such run: a cancelled one may still be at work. Where they go
+// is decided once, here (digest.PlanFor).
 func (p *Pipeline) RunWith(ctx context.Context, opts RunOptions) (int, int, error) {
+	ctx, local := digest.PlanFor(ctx, p.generator, prompts.TracksExtractBatch)
 	var cut *cutRuns
-	if p.staysLocal(ctx) {
+	if local {
 		if !p.running.TryLock() {
 			return 0, 0, ErrStillRunning
 		}
@@ -342,7 +344,7 @@ func (p *Pipeline) RunWith(ctx context.Context, opts RunOptions) (int, int, erro
 		time.Unix(int64(to), 0).Format("2006-01-02 15:04"),
 		currentUserID)
 
-	stored, err := p.runWindow(ctx, cut, owner, from, to, digestsSinceISO)
+	stored, err := p.runWindow(ctx, local, cut, owner, from, to, digestsSinceISO)
 	return stored, 0, err
 }
 
@@ -369,12 +371,14 @@ func (p *Pipeline) RunForWindow(ctx context.Context, owner db.Owner, from, to fl
 	if len(digestsSinceISO) > 0 {
 		sinceISO = digestsSinceISO[0]
 	}
-	return p.runWindow(ctx, nil, owner, from, to, sinceISO)
+	ctx, local := digest.PlanFor(ctx, p.generator, prompts.TracksExtractBatch)
+	return p.runWindow(ctx, local, nil, owner, from, to, sinceISO)
 }
 
-// runWindow is RunForWindow with what earlier runs cut off left, nil for a run
-// that neither uses nor keeps it (the cloud).
-func (p *Pipeline) runWindow(ctx context.Context, cut *cutRuns, owner db.Owner, from, to float64, sinceISO string) (int, error) {
+// runWindow is RunForWindow under the run's plan (ctx and local), with what
+// earlier runs cut off left, nil for a run that neither uses nor keeps it (the
+// cloud).
+func (p *Pipeline) runWindow(ctx context.Context, local bool, cut *cutRuns, owner db.Owner, from, to float64, sinceISO string) (int, error) {
 	p.loadCaches()
 
 	digests, err := p.fetchDigestsForWindow(sinceISO, from, to)
@@ -382,7 +386,9 @@ func (p *Pipeline) runWindow(ctx context.Context, cut *cutRuns, owner db.Owner, 
 		return 0, err
 	}
 	fresh, retry, retryIDs := p.splitRetryDigests(digests)
-	fresh, retry = cut.withoutRead(p.withoutSkipped(ctx, fresh)), p.withoutSkipped(ctx, retry)
+	if local {
+		fresh, retry = cut.withoutRead(p.withoutSkipped(fresh)), p.withoutSkipped(retry)
+	}
 
 	stored, res, err := p.extractFromDigests(ctx, cut, owner, fresh, retry, from, to)
 	if err == nil || res.aborted != nil || res.failed > 0 {

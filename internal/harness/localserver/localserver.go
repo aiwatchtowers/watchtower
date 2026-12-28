@@ -22,7 +22,7 @@ const DefaultBaseURL = "http://localhost:11434"
 // could not be confirmed stays false or 0.
 type State struct {
 	Reachable bool // a server listed its models at the address
-	Installed bool // the server lists the model
+	Installed bool // the server lists the model, or describes it under this name
 	// OnThisMac is true only when the address is loopback and the server
 	// described the model with no sign of it running elsewhere.
 	OnThisMac bool
@@ -51,6 +51,17 @@ type Server interface {
 	// Look is CheckLoaded that also lists the installed models that run on
 	// this Mac. With no model it only lists.
 	Look(ctx context.Context, baseURL, model string) (names []string, st State, err error)
+	// Version is the server's version. An address that is not loopback gets no
+	// request; AnswerOf reads its error as AnswerElsewhere.
+	Version(ctx context.Context, baseURL string) (string, error)
+	// OtherProgram reports whether another kind of program answers at baseURL.
+	// It is for an address whose answer was AnswerInvalid.
+	OtherProgram(ctx context.Context, baseURL string) bool
+	// Pull has the server download model and calls progress for each line of
+	// its answer. It has no time limit; what the server has stays there.
+	Pull(ctx context.Context, baseURL, model string, progress func(PullProgress)) error
+	// SameModel reports whether two names are one model for the server.
+	SameModel(a, b string) bool
 	// HasCloudName reports the server's naming of models that run elsewhere.
 	HasCloudName(model string) bool
 	// NewServerGenerator is a generator that uses model for both tiers.
