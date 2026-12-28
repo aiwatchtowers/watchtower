@@ -79,7 +79,8 @@ func NewGitRefresher(d *db.DB, o GitRefresherOptions) *GitRefresher {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	g := &GitRefresher{d: d, o: o, c: newCadence[GitSnapshot](o.Timing.Every, o.Timing.MinSpacing), runs: newInflight("git status for workbench"), wake: newRunnerWake(o.MinimumGap)}
+	wake := newRunnerWake(o.MinimumGap)
+	g := &GitRefresher{d: d, o: o, c: newCadence[GitSnapshot](o.Timing.Every, o.Timing.MinSpacing), runs: newInflight("git status for workbench", wake.signalNow), wake: wake}
 	if g.o.Fetch == nil {
 		g.o.Fetch = g.readStatus
 	}
@@ -130,7 +131,7 @@ func (g *GitRefresher) RefreshDue(ctx context.Context) []int64 {
 	var attempted []int64
 	var skipped []cadenceTaken
 	for len(due) > 0 && ctx.Err() == nil {
-		if g.runs.busy(ctx, due[0].id, g.o.Timing.Timeout) {
+		if g.runs.busy(due[0].id) {
 			skipped, due = append(skipped, due[0]), due[1:]
 			continue
 		}

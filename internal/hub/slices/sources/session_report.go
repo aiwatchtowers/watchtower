@@ -193,10 +193,11 @@ func SessionReport(d *db.DB, o SessionReportOptions) (*SessionReportRunner, erro
 			return sessionreport.Summaries(ctx, d, workbenchID)
 		}
 	}
+	wake := newRunnerWake(o.MinimumGap)
 	return &SessionReportRunner{
-		d: d, o: o, wake: newRunnerWake(o.MinimumGap),
+		d: d, o: o, wake: wake,
 		summaries:  newCadence[map[int64]ReportSummary](o.Timing.SummaryEvery, o.Timing.SummarySpacing),
-		reportRuns: newInflight("session report for session"), summaryRuns: newInflight("session report summary for workbench"),
+		reportRuns: newInflight("session report for session", wake.signalNow), summaryRuns: newInflight("session report summary for workbench", wake.signalNow),
 		entries: map[int64]*reportEntry{}, lastText: map[int64]string{},
 	}, nil
 }
@@ -406,7 +407,7 @@ func (r *SessionReportRunner) RunDue(ctx context.Context) []int64 {
 	var attempted []int64
 	var skipped []reportTaken
 	for len(due) > 0 && ctx.Err() == nil {
-		if r.reportRuns.busy(ctx, due[0].sessionID, r.o.Timing.Timeout) {
+		if r.reportRuns.busy(due[0].sessionID) {
 			skipped, due = append(skipped, due[0]), due[1:]
 			continue
 		}
@@ -624,7 +625,7 @@ func (r *SessionReportRunner) runSummaries(ctx context.Context, listed []windowe
 	var skipped []cadenceTaken
 	for len(due) > 0 && ctx.Err() == nil {
 		id := due[0].id
-		if r.summaryRuns.busy(ctx, id, r.o.Timing.SummaryTimeout) {
+		if r.summaryRuns.busy(id) {
 			skipped, due = append(skipped, due[0]), due[1:]
 			continue
 		}

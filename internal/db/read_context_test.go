@@ -3,9 +3,13 @@ package db
 import (
 	"context"
 	"errors"
+	"path/filepath"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"watchtower/internal/dbtest"
 )
 
 // The ctx-taking reads behind the session report and the git refresher leave
@@ -71,6 +75,78 @@ func TestContextReadsLeaveTheConnectionQueue(t *testing.T) {
 					t.Fatal(err)
 				}
 			})
+		})
+	}
+}
+
+// Every statement of the reads that run more than one goes to the driver
+// under the caller's ctx: with one behind a call that takes none, a run cut
+// between two statements would queue for the connection again.
+func TestContextReadsRunEveryStatementUnderTheirContext(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "watchtower.db")
+	seed, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wb, err := seed.CreateWorkbench("acme", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The stored columns are read only on a board that defines some.
+	if _, err := seed.ReplaceBoardColumns(wb, BoardColumns{Columns: []BoardColumn{{Status: "todo", Title: "Next"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := seed.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reads := map[string]struct {
+		read func(ctx context.Context, d *DB) error
+		want []string // a part of each statement, in order
+	}{
+		"GetWorkbenchBoardContext": {
+			func(ctx context.Context, d *DB) error { _, err := d.GetWorkbenchBoardContext(ctx, wb); return err },
+			[]string{"FROM targets", "FROM project_comments", "FROM target_status_history", "FROM workbench_target_archive",
+				"FROM workbench_board_columns", "JOIN workbench_board_columns"},
+		},
+		"ListOwnerAsksContext": {
+			func(ctx context.Context, d *DB) error {
+				_, err := d.ListOwnerAsksContext(ctx, wb, OwnerAskFilter{})
+				return err
+			},
+			[]string{"pragma_table_info", "FROM owner_asks"},
+		},
+		"SessionFolderPath": {
+			func(ctx context.Context, d *DB) error {
+				if _, _, err := d.SessionFolderPath(ctx, 1); !errors.Is(err, ErrTerminalSessionNotFound) {
+					return err
+				}
+				return nil
+			},
+			[]string{"pragma_table_info", "FROM terminal_sessions"},
+		},
+	}
+	type callerKey struct{}
+	for name, c := range reads {
+		t.Run(name, func(t *testing.T) {
+			var got []string
+			d := &DB{DB: dbtest.OpenWatched(t, path, func(ctx context.Context, query string) {
+				got = append(got, query)
+				if ctx.Value(callerKey{}) == nil {
+					t.Errorf("a statement ran without the caller's ctx: %s", query)
+				}
+			})}
+			if err := c.read(context.WithValue(context.Background(), callerKey{}, true), d); err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != len(c.want) {
+				t.Fatalf("%d statements, want %d:\n%s", len(got), len(c.want), strings.Join(got, "\n"))
+			}
+			for i, part := range c.want {
+				if !strings.Contains(got[i], part) {
+					t.Errorf("statement %d is %q, want one with %q", i, got[i], part)
+				}
+			}
 		})
 	}
 }

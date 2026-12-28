@@ -28,8 +28,9 @@ var errRunTimedOut = errors.New("the run timed out")
 // next wait, so none is lost. A deferred run is not a signal: the runner
 // shortens the wait's d to when it is due. A signalled
 // wait still lasts minimumGap from its start, so a burst of signals costs one
-// pass per gap. signalNow is a phone request's (runners on request, #1996):
-// it ends the wait, or the gap a signal started, at once. Either kind sent
+// pass per gap. signalNow is a phone request's (runners on request, #1996)
+// and an abandoned run's return (inflight): it ends the wait, or the gap a
+// signal started, at once. Either kind sent
 // during a pass costs exactly one follow-up pass: the wait that ends takes
 // every pending signal of both kinds. With no signal a wait lasts its full
 // duration. A cancelled ctx ends the wait; one entered with ctx already
@@ -149,6 +150,9 @@ func bounded[T any](ctx context.Context, timeout time.Duration, fn func(context.
 // queue behind it, so the runner starts none until it returns.
 type inflight struct {
 	what string // the runs' name in the log
+	// returned is called when a run returns that a pass skipped another one
+	// for: the runner's wake, so the skipped one does not wait for Idle.
+	returned func()
 
 	mu   sync.Mutex
 	runs map[int64]*abandonedRun
@@ -156,67 +160,58 @@ type inflight struct {
 
 // abandonedRun is a run bounded returned without.
 type abandonedRun struct {
-	done chan struct{} // closed when the run returned
-	// stopped: a stop cut it, not its timeout, so it is likely on its way
-	// out and the next pass first waits for it.
-	stopped bool
-	logged  bool
+	done    chan struct{} // closed, under inflight.mu, when the run returned
+	skipped bool          // a pass skipped a run for it (and logged that)
 }
 
-func newInflight(what string) *inflight {
-	return &inflight{what: what, runs: map[int64]*abandonedRun{}}
+func newInflight(what string, returned func()) *inflight {
+	return &inflight{what: what, returned: returned, runs: map[int64]*abandonedRun{}}
 }
 
-// boundedFor is bounded for key's run, noted in f when it is given up on.
+// boundedFor is bounded for key's run, noted in f from when it is given up
+// on until it returns.
 func boundedFor[T any](ctx context.Context, f *inflight, key int64, timeout time.Duration, fn func(context.Context) (T, error)) (T, error) {
-	done := make(chan struct{})
+	run := &abandonedRun{done: make(chan struct{})}
 	v, err := bounded(ctx, timeout, func(ctx context.Context) (T, error) {
-		defer close(done)
+		defer f.end(key, run)
 		return fn(ctx)
 	})
-	if !closed(done) {
-		f.mu.Lock()
-		f.runs[key] = &abandonedRun{done: done, stopped: ctx.Err() != nil}
-		f.mu.Unlock()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !closed(run.done) {
+		f.runs[key] = run
 	}
 	return v, err
 }
 
-// busy reports whether key's abandoned run still lives, so no new one may
-// start; it logs that once per abandoned run. A run cut by a stop is first
-// waited for, up to timeout.
-func (f *inflight) busy(ctx context.Context, key int64, timeout time.Duration) bool {
+// end notes that key's run returned, given up on or not.
+func (f *inflight) end(key int64, run *abandonedRun) {
 	f.mu.Lock()
-	for id, r := range f.runs {
-		if closed(r.done) {
-			delete(f.runs, id)
-		}
+	close(run.done)
+	if f.runs[key] == run {
+		delete(f.runs, key)
 	}
-	r, ok := f.runs[key]
-	wait := ok && r.stopped
+	skipped := run.skipped
 	f.mu.Unlock()
-	if !ok {
-		return false
+	if skipped {
+		f.returned()
 	}
-	if wait {
-		t := time.NewTimer(timeout)
-		defer t.Stop()
-		select {
-		case <-r.done:
-			return false
-		case <-ctx.Done():
-			return true
-		case <-t.C:
-		}
-	}
+}
+
+// busy reports whether key's abandoned run still lives, so the pass skips
+// the new one; it logs that once per abandoned run.
+func (f *inflight) busy(key int64) bool {
 	f.mu.Lock()
-	first := !r.logged
-	r.stopped, r.logged = false, true
+	run, ok := f.runs[key]
+	first := ok && !run.skipped
+	if ok {
+		run.skipped = true
+	}
 	f.mu.Unlock()
 	if first {
-		log.Printf("hub slices: %s %d was given up on and is still running; keeping the last value, no new run until it returns", f.what, key)
+		log.Printf("hub slices: %s %d was given up on and is still running; keeping the last value, the next run starts when it returns", f.what, key)
 	}
-	return true
+	return ok
 }
 
 // closed reports whether ch is closed, without blocking.

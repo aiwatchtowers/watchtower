@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"errors"
 	"log"
+	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -14,6 +16,7 @@ import (
 	"time"
 
 	"watchtower/internal/db"
+	"watchtower/internal/dbtest"
 	"watchtower/internal/sessionreport"
 	"watchtower/internal/workbenchgit"
 )
@@ -34,7 +37,20 @@ func holdConn(t *testing.T, d *db.DB) *sql.Conn {
 }
 
 func TestTimedOutReportReadLeavesNoWaiter(t *testing.T) {
+	const session = 1 // no read gets as far as finding none
 	runs := map[string]func(ctx context.Context, d *db.DB, workbench int64) error{
+		"session report: refs": func(ctx context.Context, d *db.DB, wb int64) error {
+			_, err := buildReport(ctx, d, wb, session, false)
+			return err
+		},
+		"session report: refresh": func(ctx context.Context, d *db.DB, wb int64) error {
+			sessionreport.Refresh(ctx, d, wb, []string{"branch:acme"}, sessionreport.RefreshOptions{SessionID: session})
+			return ctx.Err() // it reports a failed read in its note
+		},
+		"session report: build": func(ctx context.Context, d *db.DB, wb int64) error {
+			_, err := sessionreport.Build(ctx, d, wb, session, sessionreport.Options{})
+			return err
+		},
 		"session summaries": func(ctx context.Context, d *db.DB, wb int64) error {
 			_, err := sessionreport.Summaries(ctx, d, wb)
 			return err
@@ -78,6 +94,59 @@ func TestTimedOutReportReadLeavesNoWaiter(t *testing.T) {
 	}
 }
 
+// Past its first read too, each run's statements go to the driver under the
+// run's ctx, down to the last one.
+func TestReportReadsRunEveryStatementUnderTheRunsContext(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "watchtower.db")
+	seed, err := db.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wb := insertWorkbench(t, seed, "acme", t.TempDir())
+	target := insertTarget(t, seed, wb, targetSeed{status: "in_progress"})
+	session := insertSession(t, seed, wb, sessionSeed{})
+	exec(t, seed, `INSERT INTO terminal_session_targets (session_id, target_id, first_at, last_at)
+		VALUES (?, ?, '2026-09-29T10:00:00Z', '2026-09-29T10:00:00Z')`, session, target)
+	if err := seed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	runs := map[string]struct {
+		read func(ctx context.Context, d *db.DB) error
+		last string // a part of the run's last statement
+	}{
+		"session report": {func(ctx context.Context, d *db.DB) error {
+			_, err := buildReport(ctx, d, wb, session, false)
+			return err
+		}, "FROM owner_asks"},
+		"session summaries": {func(ctx context.Context, d *db.DB) error {
+			_, err := sessionreport.Summaries(ctx, d, wb)
+			return err
+		}, "FROM workbench_pr_states"},
+		"git status": {func(ctx context.Context, d *db.DB) error {
+			_, err := NewGitRefresher(d, GitRefresherOptions{}).readStatus(ctx, wb)
+			return err
+		}, "FROM projects"},
+	}
+	type runKey struct{}
+	for name, c := range runs {
+		t.Run(name, func(t *testing.T) {
+			var last string
+			d := &db.DB{DB: dbtest.OpenWatched(t, path, func(ctx context.Context, query string) {
+				last = query
+				if ctx.Value(runKey{}) == nil {
+					t.Errorf("a statement ran without the run's ctx: %s", query)
+				}
+			})}
+			if err := c.read(context.WithValue(context.Background(), runKey{}, true), d); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(last, c.last) {
+				t.Errorf("the last statement is %q, want one with %q", last, c.last)
+			}
+		})
+	}
+}
+
 // captureLog collects the log of the test; the returned func reads it.
 func captureLog(t *testing.T) func() string {
 	t.Helper()
@@ -91,6 +160,17 @@ func captureLog(t *testing.T) func() string {
 		mu.Lock()
 		defer mu.Unlock()
 		return buf.String()
+	}
+}
+
+// awaitAbandoned waits until every run f gave up on has returned: a cut run
+// whose fake ends with its ctx may still be unwinding when the pass is over.
+func awaitAbandoned(f *inflight) {
+	f.mu.Lock()
+	runs := slices.Collect(maps.Values(f.runs))
+	f.mu.Unlock()
+	for _, r := range runs {
+		<-r.done
 	}
 }
 
@@ -246,36 +326,93 @@ func TestARunSkippedForAnAbandonedOneStaysDue(t *testing.T) {
 	})
 }
 
-// A run cut by a stop is on its way out: the next pass (a restarted loop)
-// waits for it instead of skipping, and gives it up at the run's timeout.
-func TestARunCutByAStopIsWaitedForThenGivenUp(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		r := newGitRig(t)
-		wb := insertWorkbench(t, r.d, "acme", "/tmp/acme")
-		block := make(chan struct{})
-		release := sync.OnceFunc(func() { close(block) })
-		defer release()
-		r.fetch = func(int64) (workbenchgit.Status, error) {
-			<-block
-			return okStatus("main", false, 0), nil
-		}
-		g := r.refresher(GitTiming{})
-		ctx, stop := context.WithTimeout(context.Background(), time.Second)
-		defer stop()
-		g.RefreshDue(ctx)
-
-		start := time.Now()
-		if got := g.RefreshDue(context.Background()); len(got) != 0 || time.Since(start) != StandardGitTiming.Timeout {
-			t.Fatalf("started %v after %v, want nothing after the %v timeout", got, time.Since(start), StandardGitTiming.Timeout)
-		}
-		start = time.Now()
-		if got := g.RefreshDue(context.Background()); len(got) != 0 || time.Since(start) != 0 {
-			t.Fatalf("a given-up run: started %v after %v, want a skip at once", got, time.Since(start))
-		}
-		release()
-		synctest.Wait()
-		if got := g.RefreshDue(context.Background()); !slices.Equal(got, []int64{wb}) {
-			t.Fatalf("started %v once it returned, want %d", got, wb)
-		}
-	})
+// The return of a run given up on wakes the loop when a run was skipped for
+// its key: that one starts at once, not after Idle. All times are bubble time.
+func TestTheSkippedRunStartsWhenTheAbandonedOneReturns(t *testing.T) {
+	// Each case builds one runner whose fake run calls fetch; ask is what
+	// makes a second run due while the first is still out.
+	type rig struct {
+		run func(context.Context) error
+		ask func()
+	}
+	cases := map[string]struct {
+		build func(t *testing.T, fetch func()) rig
+		// askAt is when ask is called (the first run was given up on at its
+		// timeout before), returnAt when that run returns: between the pass
+		// that skips the second run and the next idle one.
+		askAt, returnAt time.Duration
+	}{
+		"git status": {
+			build: func(t *testing.T, fetch func()) rig {
+				d := db.OpenTestDB(t)
+				wb := insertWorkbench(t, d, "acme", "/tmp/acme")
+				g := NewGitRefresher(d, GitRefresherOptions{Fetch: func(context.Context, int64) (workbenchgit.Status, error) {
+					fetch()
+					return okStatus("main", false, 0), nil
+				}})
+				return rig{run: g.Run, ask: func() { g.SessionStateChanged(wb) }}
+			},
+			askAt: 21 * time.Second, returnAt: 37 * time.Second, // skipped at 30 s, its spacing
+		},
+		"session report": {
+			build: func(t *testing.T, fetch func()) rig {
+				r := newReportRig(t)
+				_, session := r.seed()
+				r.setLive(session, true)
+				run := r.runner(ReportTiming{}, func(context.Context, int64, int64, bool) (sessionreport.Report, error) {
+					fetch()
+					return cliReport(t, session), nil
+				})
+				return rig{run: run.Run, ask: func() { run.RequestReport(session) }}
+			},
+			askAt: 31 * time.Second, returnAt: 33 * time.Second, // skipped at once
+		},
+		"session summaries": {
+			build: func(t *testing.T, fetch func()) rig {
+				r := newReportRig(t)
+				wb, session := r.seed()
+				r.setLive(session, true)
+				run := r.runner(ReportTiming{}, nil)
+				run.o.Now = time.Now
+				run.o.Summaries = func(context.Context, int64) ([]sessionreport.Summary, error) {
+					fetch()
+					return nil, nil
+				}
+				return rig{run: run.Run, ask: func() { run.SessionStateChanged(wb) }}
+			},
+			askAt: 21 * time.Second, returnAt: 28 * time.Second, // skipped at 25 s, the signal's gap
+		},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			logs := captureLog(t)
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				var mu sync.Mutex
+				var starts []time.Duration
+				r := c.build(t, func() {
+					mu.Lock()
+					starts = append(starts, time.Since(start))
+					first := len(starts) == 1
+					mu.Unlock()
+					if first { // ignores its ctx
+						time.Sleep(c.returnAt - time.Since(start))
+					}
+				})
+				ctx, stop := context.WithTimeout(context.Background(), c.returnAt+time.Second)
+				defer stop()
+				time.AfterFunc(c.askAt, r.ask)
+				_ = r.run(ctx)
+				synctest.Wait()
+				mu.Lock()
+				defer mu.Unlock()
+				if !slices.Equal(starts, []time.Duration{0, c.returnAt}) {
+					t.Errorf("runs started at %v, want 0 s and %v, when the first returned", starts, c.returnAt)
+				}
+				if got := strings.Count(logs(), "still running"); got != 1 {
+					t.Errorf("%d \"still running\" lines, want 1:\n%s", got, logs())
+				}
+			})
+		})
+	}
 }
