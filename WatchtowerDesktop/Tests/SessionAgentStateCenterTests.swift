@@ -1351,13 +1351,29 @@ final class SessionAgentStateCenterTests: XCTestCase {
                                             title: session.title, state: state, at: "t")
             let row = SessionSwitcherPresentation.rows([session], liveIDs: [id], statuses: [id: status], now: Date())[0]
             let view = TerminalSessionRow(row: row, actions: actions, showsDelete: true)
-            return try view.inspect().findAll(ViewType.Button.self).compactMap { try? $0.labelView().text().string() }
+            return try view.inspect().findAll(ViewType.Button.self).compactMap { try? $0.accessibilityLabel().string() }
         }
         let ready = try hoverLabels(.live(.readyToCheck, openAsks: 1, openQuestionAsks: 0, openReviewAsks: 1))
         let stopped = try hoverLabels(.live(.stopped))
         XCTAssertFalse(ready.contains("Review"), "\(ready)")
         XCTAssertEqual(ready.filter { $0 == "Review Branch" }.count,
                        stopped.filter { $0 == "Review Branch" }.count + 1, "ready: \(ready), stopped: \(stopped)")
+    }
+
+    func testTheHoverReviewButtonOpensThatSessionsReview() async throws {
+        let session = try await session()
+        var reviewed: [Int64] = []
+        let status = SessionAgentStatus(sessionID: session.id, workbenchID: session.projectID, workbenchName: "acme",
+                                        title: session.title, state: .live(.readyToCheck, openAsks: 1), at: "t")
+        let row = SessionSwitcherPresentation.rows([session], liveIDs: [session.id], statuses: [session.id: status],
+                                                   now: Date())[0]
+        let actions = SessionRowActions(open: { _ in }, rename: { _ in }, delete: { _ in },
+                                        reviewChanges: { reviewed.append($0.id) })
+        let button = try TerminalSessionRow(row: row, actions: actions, showsDelete: true).inspect()
+            .find(ViewType.Button.self) { (try? $0.accessibilityLabel().string()) == "Review Branch" }
+        XCTAssertEqual(try button.help().string(), "Review Branch")
+        try button.tap()
+        XCTAssertEqual(reviewed, [session.id])
     }
 
     func testTheDotColourAndLabelPerState() throws {
