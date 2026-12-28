@@ -557,8 +557,13 @@ decisions asks #843, #851, #956; the plan's Global Constraints are the contract)
     copy of a request already refused over the relay is dropped as a repeat of the same control: the phone has its
     answer, and asks again with a new request.
   - A restart starts at zero, so the first request is accepted however CloudKit is doing.
+  - "In a row" means with no answered poll between: a pass that changes nothing (a read refused `forbidden` or
+    rate-limited, for one) neither adds to the count nor clears it. A CloudKit that answers only such errors never
+    reads as silent, so a request toward it is accepted.
   - Known limit: the bridge refuses a whole change page as `unavailable` when one record fails with an unlisted
-    CKError, so such a page counts as a failed poll.
+    CKError, so such a page counts as a failed poll. The page does not go away, so every poll of that mailbox fails
+    and requests toward CloudKit read on the relay are refused for every phone, until that record is gone or the
+    daemon restarts (the count starts at zero).
 - **The code `hub pair` issues follows the active transport** (#1127). On a host whose active transport is CloudKit
   (`hubRuntime.cloudKitCodes`: the switch on CloudKit and the bridge's `transport.Shares`) `OpPair` issues a CloudKit
   code (`link.Center.IssueCloudKitFor`: v4, `transport: cloudkit`, `transports: ["cloudkit"]` plus `relay` only when
@@ -1201,6 +1206,9 @@ never shown.
   last read (none on a hub that has not read them since its start), logged once per streak, and the next good read
   restamps with the new ones. A pause or a stop during the read stamps nothing. A kind that turns stuck later in the
   cycle marks the heartbeat for the next one.
+  - Known limit: the heartbeat is one record, saved first. If the transport refuses that record alone as
+    `unavailable` every time (on CloudKit, an error with no class of its own), the write counts as refused whole and
+    the cycle stops before every other kind, the urgent ones included; the log names the record and the code.
   - **End of the cycle.** When the restamp falls due while the later kinds run, the same cycle publishes the heartbeat
     once more at its end (`heartbeatDueAgain`; it reads the clock and the always-on link state, not the main
     database, so a cycle with no restamp due reads the accounts once). That stamp carries this cycle's

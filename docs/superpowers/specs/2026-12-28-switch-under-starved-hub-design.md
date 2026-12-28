@@ -210,7 +210,8 @@ has one cause fewer.
 ### 5. A switch to a silent CloudKit is refused (G5, #3866)
 
 - The switcher counts consecutive failed `PollOther` passes per transport, in
-  memory. Three in a row make the transport *silent* (within seconds when the
+  memory. Three in a row (with no answered pass between; a pass that changes
+  nothing is skipped) make the transport *silent* (within seconds when the
   switcher's loop is kicked or backing off, about a minute otherwise); one good
   pass clears it.
 - Only what speaks about the transport counts as a failure: a mailbox read

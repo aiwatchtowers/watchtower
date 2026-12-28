@@ -188,7 +188,7 @@ struct UnlistedErrors {
     func log() {
         guard !counts.isEmpty else { return }
         let summary = counts.sorted { $0.key < $1.key }.map { "\($0.key) x\($0.value)" }.joined(separator: ", ")
-        bridgeLogger.error("errors with no listed class:\(summary, privacy: .public)")
+        bridgeLogger.error("errors with no listed class: \(summary, privacy: .public)")
     }
 }
 

@@ -766,6 +766,22 @@ func permanentFailure(err error) bool {
 	return false
 }
 
+// noteCycleFailure logs a failed cycle and reports it to OnError. The log
+// line is keyed by the reason alone: the kinds retried vary from cycle to
+// cycle through one outage (#1873). A write refused whole has a key of its
+// own, so that a failed call's line does not hold back the record it names.
+func (p *Publisher) noteCycleFailure(rep CycleReport, err error) {
+	why := logreason.With(errClass(err), err)
+	key := "cycle " + why
+	if rep.FirstRefused != "" {
+		key += " refused whole"
+	}
+	p.failLog.Keyed(key, fmt.Sprintf("hub slices: publish cycle failed (%s)%s; kinds retried: %s", why, rep.firstRefused(), kindList(rep.retried())))
+	if p.c.OnError != nil {
+		p.c.OnError(err)
+	}
+}
+
 // Run publishes until ctx ends (it returns ctx.Err()): a full cycle at once
 // and every FullDiffEvery, the dirty kinds after their debounce, the kinds
 // the spacing rule deferred once it allows them, and the kinds a cycle did
@@ -876,6 +892,10 @@ func (p *Publisher) Run(ctx context.Context) error {
 		if (full && kinds == nil) || len(kinds) > 0 {
 			p.setHolds(held)
 			p.setRetryHolds(held, retrying)
+			// Read before the cycle: a pause that ends it lets the switcher
+			// swap the transport before Run is back here, and the retries
+			// below belong to the transport the cycle ran on.
+			ranOn := p.transportKind()
 			rep, err := p.Cycle(ctx, kinds)
 			p.setHolds(nil)
 			p.setRetryHolds(nil, nil)
@@ -883,23 +903,11 @@ func (p *Publisher) Run(ctx context.Context) error {
 				return ctx.Err()
 			}
 			if err != nil {
-				// Keyed by the reason alone: the kinds retried vary from
-				// cycle to cycle through one outage (#1873). A write
-				// refused whole has a key of its own, so that a failed
-				// call's line does not hold back the record it names.
-				why := logreason.With(errClass(err), err)
-				key := "cycle " + why
-				if rep.FirstRefused != "" {
-					key += " refused whole"
-				}
-				p.failLog.Keyed(key, fmt.Sprintf("hub slices: publish cycle failed (%s)%s; kinds retried: %s", why, rep.firstRefused(), kindList(rep.retried())))
-				if p.c.OnError != nil {
-					p.c.OnError(err)
-				}
+				p.noteCycleFailure(rep, err)
 			}
 			after := p.mono()
 			clockNow := p.clock()
-			retryOn = p.transportKind()
+			retryOn = ranOn
 			// A kind a PublishNow brought in mid-cycle is settled like the
 			// kinds asked for: its expired hold and retry are spent (before
 			// a spacing deferral installs its new hold).
