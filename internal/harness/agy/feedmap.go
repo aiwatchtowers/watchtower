@@ -41,8 +41,10 @@ var (
 	// afterRequestRe is what agy adds behind the owner's text.
 	afterRequestRe = regexp.MustCompile(`(?s)^(\s*(<ADDITIONAL_METADATA>.*?</ADDITIONAL_METADATA>|<USER_SETTINGS_CHANGE>.*?</USER_SETTINGS_CHANGE>))*\s*$`)
 	messageRe      = regexp.MustCompile(`(?s)\n<SYSTEM_MESSAGE>\n\[Message\] timestamp=\S* sender=(\S+) priority=\S* content=(.*)\n</SYSTEM_MESSAGE>\s*$`)
-	createdRe      = regexp.MustCompile(`(?s)^Created At: [^\n]*\nCompleted At: [^\n]*\nCreated the following subagent:\n(\{.*?\n\})`)
-	completedRe    = regexp.MustCompile(`^Created At: [^\n]*\nCompleted At: ([^\n]*)`)
+	// injectedRe begins at the envelope's own opening tag: a message may quote one.
+	injectedRe  = regexp.MustCompile(`(?s)\A[^\n]*\n+<SYSTEM_MESSAGE>\nThe following system message was injected by an? \w+ hook:\n(.*)\n</SYSTEM_MESSAGE>\s*\z`)
+	createdRe   = regexp.MustCompile(`(?s)^Created At: [^\n]*\nCompleted At: [^\n]*\nCreated the following subagent:\n(\{.*?\n\})`)
+	completedRe = regexp.MustCompile(`^Created At: [^\n]*\nCompleted At: ([^\n]*)`)
 )
 
 // feedStep is a transcript line as the feed reads it.
@@ -129,8 +131,22 @@ func (s step) ownerText() string {
 	return strings.TrimPrefix(("\n" + body)[:i], "\n")
 }
 
-// message is who sent a SYSTEM_MESSAGE and what it says.
+// injected is what a hook handed the model in a SYSTEM_MESSAGE: Watchtower's
+// brief (injectBrief), or the text of a hook of someone else's.
+func (s step) injected() (text string, ok bool) {
+	g := injectedRe.FindStringSubmatch(s.Content)
+	if g == nil {
+		return "", false
+	}
+	return strings.TrimSpace(g[1]), true
+}
+
+// message is who sent a SYSTEM_MESSAGE and what it says; not ok for an
+// injected one, which no one sent.
 func (s step) message() (sender, text string, ok bool) {
+	if _, ok := s.injected(); ok {
+		return "", "", false
+	}
 	g := messageRe.FindStringSubmatch(s.Content)
 	if g == nil {
 		return "", "", false
@@ -602,8 +618,15 @@ func (m *mapper) missed(typ string) {
 }
 
 // system is a message no one typed: a subagent's to its parent, the parent's
-// to a subagent, or agy's own, which is not shown (FEED-02).
+// to a subagent, or agy's own, which is not shown (FEED-02). Of what hooks
+// injected only the brief is.
 func (m *mapper) system(id string, s feedStep, firstStep bool) {
+	if text, ok := s.injected(); ok {
+		if strings.HasPrefix(text, sessionfeed.BriefPrefix) {
+			m.put(sessionfeed.Entry{ID: id, Kind: sessionfeed.KindBrief, At: s.at(), Text: text})
+		}
+		return
+	}
 	sender, text, ok := s.message()
 	if !ok { // perhaps a subagent's answer
 		m.count(s.Type)

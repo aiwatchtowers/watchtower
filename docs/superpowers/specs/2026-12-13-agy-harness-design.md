@@ -78,7 +78,7 @@ Facts from the research (agy 1.5.30); **unverified** cells are settled by Task L
 |---|---|---|
 | install / update / not-found | `Setup` + not-found reason `agent_not_found{kind:"agy"}` | same |
 | sign-in status | `login --status` | same |
-| launch with brief | `-i <text>`; agy holds it until its own start prompts are answered | same |
+| launch with brief | launch prompt: `-i <text>`, held by agy until its own start prompts are answered. Workbench brief: injected by the `SessionStart` hook, on a resume by the run's first `PreInvocation` (S8, `TestAgyBriefAtSessionStart`, `TestAgyBriefOnResumeOnce`) | same |
 | folder trust | agy asks once per exact path, so for every new worktree; Watchtower copies the main folder's trust (D10) | same outcome: no question in a new worktree of a trusted repository |
 | app-chosen id + resume | agy's id from the first `SessionStart` or `PreInvocation` (P3); `-r <id>` | same as Codex |
 | live status | hooks → working / idle / failed; interrupted (Esc, a declined command) from the transcript, by the session host's turn-end watch | same as Codex and Copilot |
@@ -94,7 +94,7 @@ Facts from the research (agy 1.5.30); **unverified** cells are settled by Task L
 | session model at launch | agy's own setting; `--model`, `--effort` exist and are not passed (D11) | same: no agent gets one from Watchtower |
 | approval mode | `--mode accept-edits` (P5) | Claude/Codex use their own config |
 | coach, skills | P8; `.agents/skills` | same |
-| multi-folder / sub-sessions | cwd + the brief's folder list | same |
+| multi-folder / sub-sessions | cwd + the folder list of the workbench brief (S8) | same |
 
 **v1 limits.** No permission-wait state and no phone permission answers (P2); an interrupted turn shows a moment later than with a hook, when the host reads the transcript; hooks per folder, so a folder integrated before agy was installed needs integrate again; no ACP in sessions (D5); a session in a folder that is no worktree of a trusted folder waits behind agy's trust question, and the first agy start on a Mac waits in agy's first-run setup: the Mac's row then says "May be waiting in the terminal" but not which one it is (P10), and the phone shows its usual text; a session resumed without a prompt takes no ask answer, phone line or message until the owner submits a prompt in it on the Mac (P11); **no Watchman at all on agy**: it neither takes nor starts an agy session, so agy work left overnight waits for the owner (P9); trust taken back from a main folder reaches its worktrees at the next agy launch or cleanup, not at once.
 
@@ -204,6 +204,8 @@ Read from the real views (`OnboardingAgentSection.swift`, `OnboardingAgentChoice
   - L0-2, subagents: a subagent sends its own `SessionStart`, `PreInvocation` and tool events with its own `conversationId` and the parent's `rootConversationId`. The parent's `Stop` comes with `fullyIdle: false` while the subagent runs, and agy then goes on by itself with a new `PreInvocation`.
   - L0-2, failed command: `PostToolUse` comes as for a success, with `error` empty; the exit code is only in the transcript.
   - L0-2, order: a plain turn is `SessionStart` (first prompt of a new conversation only) → `PreInvocation` → `PostInvocation` → `Stop`; the invocation pair repeats for each model call. After `-r` there is no `SessionStart`.
+  - Injected text (S8): `SessionStart` and `PreInvocation` take `{"injectSteps":[{"systemMessage":{"systemMessage":"<text>"}}]}` on stdout, and the model sees the text; 12.8 KB arrived whole. The schema is strict: an unknown top-level key makes the whole output invalid and nothing is injected. `{}` injects nothing. `PreInvocation` comes before every model call (`invocationNum` 0, 1, 2 …), after `-r` first with 0.
+  - Injected text in the transcript (S8): a step of `type` `SYSTEM_MESSAGE`, `source` `SYSTEM_SDK`, `status` `DONE`, after the `USER_INPUT`. Its `content` is a sentence, then `<SYSTEM_MESSAGE>`, the line "The following system message was injected by a SessionStart hook:" (or "a PreInvocation hook"), the text, an empty line and `</SYSTEM_MESSAGE>`. Golden `testdata/feed/brief.jsonl`.
   - L0-2, decisions: `PreToolUse` `deny` blocks the call and no `PostToolUse` follows; a hook that exits 2 fails open.
   - L0-2, interrupts: after Esc (in an answer or in a tool) and after "No, cancel" on agy's permission prompt no hook came in the 10 s or more we watched. The transcript records it: a `CANCELED` step, or an `ERROR` step with "user denied permission". `created_at` is the start of the step, in whole seconds.
   - L0-5: `Stop` `{"decision":"continue","reason":…}` starts another model call in the same turn; the next `Stop` has `continuationActive: true`.
@@ -246,6 +248,13 @@ A capture that kills a promise (L0-2 says no deny, L0-5 says no continue, L0-8 s
 | Launch | Watchtower closed mid-session | the TUI keeps running in its session host; hooks write through the CLI (no app needed); on reopen the row reattaches | conformance "reattach" cell for `agy` |
 | Launch | restart (resume) | `-r {resume_id}` (filled from the stored `agent_session_id`); the feed resumes from the stored offset; no id stored yet (no prompt sent) → a fresh start, the row says so | `TestAgyResumeArgv`, `TestAgyResumeWithoutIDStartsFresh`, `TestAgyFeedCursorResume`, `TestLaunchRecipe_EmptyOptionalPairDropped` |
 | Hook command | the owner runs `agy` in a bench folder outside Watchtower (the folder's `.agents/hooks.json` fires for every run) | the hook is a no-op — exit 0, no output, no write — unless `WATCHTOWER_TERMINAL_SESSION_ID` is set in its env | `TestAgyHookNoopOutsideWatchtower` |
+| Workbench brief | it cannot be loaded | the same one-line "unavailable" text the other agents get, as valid JSON; not tried again in that run | `TestAgyBriefUnavailableIsValidJSON` |
+| Workbench brief | the text has quotes, newlines, `</SYSTEM_MESSAGE>` or invalid UTF-8 | stdout is one valid JSON object | `TestAgyBriefWithOddTextIsValidJSON` |
+| Workbench brief | the hook dies or times out half-way | nothing is injected and the session goes on; before the claim the run's next `PreInvocation` brings the brief, after it the run has none | `TestAgyBriefHookDiedHalfWay` |
+| Workbench brief | the claim cannot be written | `{}`; the recorded state stays | `TestAgyBriefClaimRefused` |
+| Workbench brief | the host crashed, Watchtower restarts the session | a new run token, so a new run: the brief comes again | `TestAgyBriefAfterHostRestart` |
+| Workbench brief | two hooks of one run at once | one UPDATE of `agent_turns` decides; the loser prints `{}` | `TestAgyBriefRaceHasOneWinner` |
+| Workbench brief | a subagent's hook, or no run token | no brief for a subagent; without a token only `SessionStart` brings it | `TestAgyBriefNotForSubagent`, `TestAgyBriefWithoutRunToken` |
 | Hook command | `watchtower` binary missing or fails | agy's hook fails; with L0-2's exit codes the turn is never blocked (non-blocking exit used); status goes stale, the existing stale-state rule applies | `TestAgyHookExitNeverBlocks` (golden of the installed command), `TestHookUnknownAgent` |
 | Launch | the stored conversation is gone: agy opens an empty new one for an unknown `-r` id, without an error | the stored transcript is checked before the launch; missing → no `-r`, a fresh start, the row says so; removed between the check and the start → the first `PreInvocation` brings the new id and the row moves to it | `TestAgyResumeMissingTranscriptStartsFresh`, `TestAgyRunMovesToTheNewConversation` |
 | Launch | agy shows its first-run setup or its trust question: no hook yet | the brief is agy's argument and waits; no ask answer, phone line or `send_to_session` line is submitted before the run's first hook (the shared gate: the Go paths hold the whole line, the Mac's own path at most pastes it and withholds the Return); the row says "May be waiting in the terminal" (P10); the first hook replaces the text and frees the held lines | `TestAgyNothingSubmittedBeforeFirstHook`, Swift `testNoReturnBeforeFirstHook`, `testStartPromptsCaption` |

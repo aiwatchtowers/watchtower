@@ -81,7 +81,7 @@ func TestHookWithoutItsRowReadsStdinForReportedToolsOnly(t *testing.T) {
 		h := moduleOf(t, harness.ID(kind))
 		var in readCounter
 		var errOut bytes.Buffer
-		runCodexSessionStateHook(h, &in, &errOut)
+		runCodexSessionStateHook(h, &in, io.Discard, &errOut)
 		runCodexStopHook(t.Context(), h, &in, io.Discard, &errOut, false)
 		assert.Equal(t, kind == "agy", in.reads > 0, "%s: %d reads", kind, in.reads)
 	}

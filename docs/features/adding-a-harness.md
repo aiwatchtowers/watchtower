@@ -771,9 +771,10 @@ A harness with its own plan usage needs no host change (`agy` is the example):
   writes nothing. For analytics the host (`agentlog.Scan`) stores each
   returned batch in its own short transaction, which compares that cursor's
   revision (`ApplyPulledBatch`).
-- **A session without SessionStart** gets the board brief and the owner's session
-  instructions only through its `SessionPreparer`: write `PrepareInput.Brief` to
-  a file its own config names, as OpenCode does.
+- **A session without hooks that can add text** gets the board brief and the
+  owner's session instructions only through its `SessionPreparer`: write
+  `PrepareInput.Brief` to a file its own config names, as OpenCode does. When a
+  hook can add text, implement `harness.BriefInjector`, as Antigravity does.
 
 See [opencode-harness.md](opencode-harness.md).
 
@@ -786,6 +787,9 @@ See [agy-harness.md](agy-harness.md).
   does with an unknown id: agy silently opens an empty conversation, so look
   for the stored transcript first and start fresh when it is gone. A resumed
   run may send no start hook at all.
+- **Check each parity row with a test that names it.** The rows "launch with
+  brief" and "the brief's folder list" were marked "same" while no hook gave the
+  brief to agy: `-i` carries the launch prompt, which is another text.
 - **No permission event means an open-tool-call hold.** A prompt no hook
   reports can be on screen while any tool call is open, so keep the Return of a
   typed line until none is (`terminal_sessions.agent_open_tools`), a

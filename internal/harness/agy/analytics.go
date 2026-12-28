@@ -174,7 +174,10 @@ func (p *importer) line(in place, line []byte, s feedStep, kind lineKind) {
 	case stepCompact:
 		p.compaction(in, line, s)
 	case stepSystem:
-		// Who sent it: agy itself, or a subagent that answers.
+		// Who sent it: agy itself, a hook (the brief), or a subagent that answers.
+		if _, ok := s.injected(); ok {
+			break
+		}
 		if sender, _, ok := s.message(); !ok {
 			p.unknown(s.Type)
 		} else if sender != "system" {

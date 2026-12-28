@@ -17,6 +17,16 @@ type StopContinuer interface {
 	StopContinuation(reason string) []byte
 }
 
+// BriefInjector is a session agent that takes the workbench's brief from the
+// stdout of its session-state hook, at the events that name the terminal's
+// conversation (Event.MovesRow): it has no brief hook of its own, and no
+// SessionStart after a resume. The hook gives each run the brief once.
+type BriefInjector interface {
+	// InjectBrief is the hook's whole stdout handing the model brief; for ""
+	// it hands over nothing.
+	InjectBrief(brief string) []byte
+}
+
 // StopMessageReader is a session agent whose Stop event does not carry the
 // turn's last message: the Stop hook reads it from the transcript, for the
 // ask guard.

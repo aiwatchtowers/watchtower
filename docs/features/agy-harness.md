@@ -55,10 +55,18 @@ Calls speak ACP (`agy acp`), one process per call. A chat keeps its process betw
 
 | agy hook | Runs |
 |---|---|
-| `SessionStart`, `PreInvocation`, `PreToolUse`, `PostToolUse`, `PostInvocation` | `workbench hook --agent agy` session state, 5 s limit; none decides on a tool call |
+| `SessionStart`, `PreInvocation` | `workbench hook --agent agy` session state, then the workbench brief when this run has none yet; 10 s limit |
+| `PreToolUse`, `PostToolUse`, `PostInvocation` | `workbench hook --agent agy` session state, 5 s limit; none decides on a tool call |
 | `Stop` | the ask guard and session state, 30 s limit |
 
 **The conversation id** is agy's own. It and the transcript path come from the root `SessionStart` and from every `PreInvocation`. `-r <id>` runs no `SessionStart`: the first hook of a resumed run is `PreInvocation`. An unknown id silently opens an empty conversation.
+
+**The workbench brief** (`cmd/workbench_hook_brief.go`) is the text Claude Code gets from its SessionStart hook: the board, new comments, the folder list, the owner's session instructions. It is not the launch prompt (`-i`). The hook records the session state first, then prints `{"injectSteps":[{"systemMessage":{"systemMessage":"<text>"}}]}` (`harness.BriefInjector`, the module's `InjectBrief`); `{}` injects nothing. agy drops the whole output when it holds a key it does not know.
+
+- **Once per run.** It comes at `SessionStart` of a new conversation, also one the owner starts inside the run, and at the first `PreInvocation` of a resumed run. A subagent's hook gets none, nor does an agy that is no row of Watchtower's.
+- **The claim.** `PreInvocation` fires before every model call, so the row keeps which run and conversation have the brief (`agent_turns` `$.brief`, `internal/db/run_brief.go`). The run is a hash of `WATCHTOWER_RUN_TOKEN`, new for each process the host starts. The run mark `since` cannot tell: `-r` of the same conversation does not renew it. The brief is loaded first, then claimed in one UPDATE, then printed. Of two hooks at once one wins the UPDATE; the other prints `{}`.
+- **Failures.** A brief that cannot be loaded is the "unavailable" line the other agents get. A hook that dies before the claim leaves the brief to the run's next `PreInvocation`; one that dies between the claim and the print loses it for that run. A restart, also after a crash of the host, is a new run and gets a brief. Without a run token only `SessionStart` brings it.
+- **In the chat** it is the brief entry, not a line of the owner's; what another hook injects is not shown (`feedmap.go`). Analytics counts neither as an owner turn.
 
 **State.** `PreInvocation` with `invocationNum` 0 is the owner's prompt. `Stop` is idle, or failed when it names an error; with `fullyIdle` false the session stays working. Only the failure's type is kept, not its text. A subagent's events (`conversationId` not equal to `rootConversationId`) change only its tool calls. When `Stop` fires the transcript already holds the whole final answer; a turn ending in an error was not probed. `/compact` appends a `CHECKPOINT` step and `Stop` fires after it.
 
@@ -106,7 +114,8 @@ Tests: `TestAgySubagentToolHoldsReturn`, `TestAgyParallelToolCalls`, `TestAgyToo
 
 ## Limits
 
-- **No start brief.** agy has no `HookBrief` entry and `PrepareSession` does not use `PrepareInput.Brief`, so a session gets neither the workbench board brief nor the owner's session instructions at start (the MCP tools and the skill are there).
+- **No new brief after `/compact`** or after a move to another old conversation inside one run. `PrepareInput.Brief` is not used: the hook brings the brief.
+- A folder set up before the brief existed has the old 5 s limit on two hooks until it is set up again; `integrate status` does not report that.
 - **No Watchman.** A hook that crashes or times out fails open in agy, so Watchman neither takes nor starts an agy session (`TestWatchmanTakesNoAgySession`, `TestWatchmanStartsNoAgySession`).
 - **No permission state** and no permission answer from the phone. No wake.
 - A nested `agy -p` in the session's folder can move the row to its conversation (accepted in v1).

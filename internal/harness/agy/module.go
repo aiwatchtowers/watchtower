@@ -102,6 +102,7 @@ func (module) NotFoundReason() string                      { return adapter{}.No
 func (module) NotFoundMessage() string                     { return adapter{}.NotFoundMessage() }
 func (module) StoresTranscriptPath() bool                  { return adapter{}.StoresTranscriptPath() }
 func (module) StopContinuation(reason string) []byte       { return stopContinuation(reason) }
+func (module) InjectBrief(brief string) []byte             { return injectBrief(brief) }
 func (module) StopMessage(path string) (string, error)     { return lastMessage(path) }
 func (module) LegacyHookCommands() []harness.LegacyHook    { return nil }
 
@@ -123,6 +124,7 @@ var (
 	_ devpack.FolderInstaller   = module{}
 	_ harness.StopContinuer     = module{}
 	_ harness.StopMessageReader = module{}
+	_ harness.BriefInjector     = module{}
 	_ harness.PlanUsage         = module{}
 	_ harness.Presenter         = module{}
 	_ harness.Feed              = module{}

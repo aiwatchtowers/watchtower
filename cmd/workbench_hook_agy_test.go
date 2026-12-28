@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -113,10 +114,45 @@ func agyHooks(t *testing.T, payloads ...string) {
 	t.Helper()
 	for _, p := range payloads {
 		out, errOut := agyHook(t, p)
-		require.Empty(t, out, p)
+		agyBrief(t, p, out)
 		require.Empty(t, errOut, p)
 		tick()
 	}
+}
+
+// agyBrief is the brief the hook of payload hands the model with stdout, ""
+// for none. The two events that may carry one always print one JSON object
+// of the shape agy takes; any other hook, a subagent's too, prints nothing.
+func agyBrief(t *testing.T, payload, stdout string) string {
+	t.Helper()
+	var p struct {
+		Event string `json:"hookEventName"`
+		ID    string `json:"conversationId"`
+		Root  string `json:"rootConversationId"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(payload), &p))
+	if p.ID != p.Root || p.Event != "SessionStart" && p.Event != "PreInvocation" {
+		require.Empty(t, stdout, payload)
+		return ""
+	}
+	var out struct {
+		InjectSteps []struct {
+			SystemMessage struct {
+				SystemMessage string `json:"systemMessage"`
+			} `json:"systemMessage"`
+		} `json:"injectSteps"`
+	}
+	require.True(t, json.Valid([]byte(stdout)), "one JSON object: %q", stdout)
+	dec := json.NewDecoder(strings.NewReader(stdout))
+	dec.DisallowUnknownFields() // agy drops the whole output over one unknown key
+	require.NoError(t, dec.Decode(&out), stdout)
+	if len(out.InjectSteps) == 0 {
+		require.Equal(t, "{}\n", stdout)
+		return ""
+	}
+	require.Len(t, out.InjectSteps, 1)
+	require.NotEmpty(t, out.InjectSteps[0].SystemMessage.SystemMessage)
+	return out.InjectSteps[0].SystemMessage.SystemMessage
 }
 
 // tick moves the hooks' clock on: stamps are milliseconds, and an event of
@@ -185,7 +221,7 @@ func TestAgyHookExitNeverBlocks(t *testing.T) {
 	require.NoError(t, err)
 	for _, p := range []string{agyPayload(t, "PreInvocation", agyRoot, nil), agyTool(t, "PreToolUse", agyRoot, 2), agyPayload(t, "Stop", agyRoot, nil)} {
 		out, _ := agyHook(t, p)
-		assert.Empty(t, out, p)
+		assert.Empty(t, agyBrief(t, p, out), p)
 	}
 	_, errOut := agyHook(t, agyTool(t, "PreToolUse", agyRoot, 2))
 	assert.Contains(t, errOut, "open tool call not recorded")
@@ -408,7 +444,7 @@ func TestAgyOpenToolsConcurrentWriters(t *testing.T) {
 				defer wg.Done()
 				<-start
 				var errOut strings.Builder
-				runCodexSessionStateHook(h, strings.NewReader(p), &errOut)
+				runCodexSessionStateHook(h, strings.NewReader(p), io.Discard, &errOut)
 				assert.Empty(t, errOut.String())
 			}()
 		}

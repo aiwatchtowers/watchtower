@@ -393,6 +393,13 @@ func (db *DB) DeleteMarkedChildlessTerminalSession(ctx context.Context, id int64
 // agent_turns is NULL or not JSON (json_extract would fail on it).
 const runStartExpr = `CASE WHEN json_valid(agent_turns) THEN json_extract(agent_turns, '$.since') END`
 
+// runMarkJSON is agent_turns with the run mark since (an SQL expression) and
+// nothing else but the row's brief claim, which the same process keeps.
+// json_patch drops a NULL one.
+func runMarkJSON(since string) string {
+	return `json_patch(json_object('since', ` + since + `), json_object('brief', ` + runBriefExpr + `))`
+}
+
 // TerminalRanSQL is a terminal_sessions row's "its conversation had a run":
 // the run's mark (agent_turns' since; its writers are listed at
 // agentbus.ReasonNotStarted) or a transcript path. The one definition: a
@@ -457,9 +464,9 @@ func (db *DB) SetTerminalSessionAITitle(id int64, title string) (bool, error) {
 // its chat question (chat_question, chat_question_at) and the old transcript's
 // path (agent_transcript_path; the switch's SessionStart stores the new one).
 // The working directory (agent_cwd, agent_cwd_at) and the run's mark
-// (agent_turns' since) stay: the same process switched conversations, it
-// did not move or start a new run (the agent bus reads the mark as "the
-// row ran", agentbus.ReasonNotStarted). The Desktop's Start fresh drops
+// (agent_turns' since, with the brief's claim) stay: the same process
+// switched conversations, it did not move or start a new run (the agent bus
+// reads the mark as "the row ran", agentbus.ReasonNotStarted). The Desktop's Start fresh drops
 // the mark too: its conversation has not run yet. The plugin's mark
 // (hook_plugin_at) stays here for the same reason, and goes there.
 func (db *DB) SwitchTerminalAgentSessionID(id, workbenchID int64, sessionID string) (bool, error) {
@@ -472,7 +479,7 @@ func switchAgentSessionIDOn(db txExecer, id, workbenchID int64, sessionID string
 		agent_turn_end = NULL, agent_tool_run = 0,
 		agent_background = NULL, agent_background_at = NULL, agent_background_shells = NULL,
 		chat_question = NULL, chat_question_at = NULL,
-		agent_turns = CASE WHEN `+runStartExpr+` IS NOT NULL THEN json_object('since', `+runStartExpr+`) END
+		agent_turns = CASE WHEN `+runStartExpr+` IS NOT NULL THEN `+runMarkJSON(runStartExpr)+` END
 		WHERE id = ? AND project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND agent_session_id IS NOT ?`,
 		sessionID, id, workbenchID, sessionID)
 	if err != nil {
@@ -554,7 +561,8 @@ func setTranscriptPathOn(db txExecer, id, workbenchID int64, sessionID, path str
 // state hooks: the previous run's state, error, turn order, background
 // agent count (agent_background, agent_background_at), agent turns
 // (agent_turns: its teammates and subagents died with the process; only the
-// run's mark stays, so a late hook of the old run writes no turn back) and chat
+// run's mark stays, so a late hook of the old run writes no turn back, and the
+// brief's claim, which names its own run) and chat
 // question (chat_question, chat_question_at) go, and
 // agent_state_at becomes at even when nothing was stored. That stamp with no
 // state is the run's mark: the hooks run, and the agent has not started a
@@ -581,7 +589,7 @@ func markAgentRunOn(db txExecer, id, workbenchID int64, sessionID string, at tim
 		agent_failed_at = NULL, agent_error = '', agent_turn_end = NULL, agent_tool_run = 0,
 		agent_background = NULL, agent_background_at = NULL, agent_background_shells = NULL,
 		chat_question = NULL, chat_question_at = NULL,
-		agent_turns = json_object('since', ?), agent_cwd = ?, agent_cwd_at = ?
+		agent_turns = `+runMarkJSON("?")+`, agent_cwd = ?, agent_cwd_at = ?
 		WHERE id = ? AND project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND agent_session_id = ?
 		  AND (agent_state_at IS NULL OR agent_state_at < ? OR agent_state_at NOT GLOB '`+agentStateAtGlob+`')`,
 		stamp, stamp, cwdValue, cwdAt, id, workbenchID, sessionID, stamp)

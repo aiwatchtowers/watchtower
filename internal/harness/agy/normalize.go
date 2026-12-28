@@ -146,3 +146,23 @@ func stopContinuation(reason string) []byte {
 	}{"continue", reason}) // two strings always encode
 	return append(b, '\n')
 }
+
+// injectBrief is a SessionStart or PreInvocation hook's answer that shows the
+// model text as a system message; {} shows nothing. agy drops the whole answer
+// over one key it does not know.
+func injectBrief(text string) []byte {
+	type message struct {
+		Text string `json:"systemMessage"`
+	}
+	type step struct {
+		Message message `json:"systemMessage"`
+	}
+	var out struct {
+		Steps []step `json:"injectSteps,omitempty"`
+	}
+	if text != "" {
+		out.Steps = []step{{message{text}}}
+	}
+	b, _ := json.Marshal(out) // a string always encodes: invalid UTF-8 is replaced
+	return append(b, '\n')
+}

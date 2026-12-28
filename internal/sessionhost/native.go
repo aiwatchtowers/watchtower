@@ -3,6 +3,7 @@ package sessionhost
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
@@ -32,6 +33,17 @@ const RunHostSocketEnv = "WATCHTOWER_RUN_HOST_SOCKET"
 // before it strips only the two variables above, so one it passed on from
 // another run would not match the token it made for this run.
 const RunWatchedEnv = "WATCHTOWER_RUN_WATCHED"
+
+// RunID names the run with this environment, "" for one no host started. It is
+// no secret, unlike the token it is made from: it may be stored.
+func RunID(getenv func(string) string) string {
+	token := getenv(RunTokenEnv)
+	if token == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:8])
+}
 
 // RunWatched reports whether the run with this environment is one its host
 // watches: it stops the run if nothing checks its calls any more.

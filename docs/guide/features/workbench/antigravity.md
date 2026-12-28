@@ -16,7 +16,7 @@ Watchtower keeps its hooks and board connection in two files of the workbench fo
 
 Differences from Claude Code you may notice:
 
-- **No start brief.** Watchtower does not give the session the board summary or your [session instructions](instructions.md) when it starts.
+- **Start brief.** The board summary and your [session instructions](instructions.md) reach the session with its first message, and again with the first message after a resume.
 - **Start.** A session starts in `accept-edits` mode. Before its first signal the row says **May be waiting in the terminal**: Antigravity may be asking whether to trust the folder, or showing its first-run setup. Look at the terminal.
 - **Permissions.** Antigravity reports no permission question, so the session never shows **Needs approval**. Answer in the terminal.
 - **While a tool call is open**, Watchtower types a line or an answer but does not press Return, so it cannot answer a permission question by accident. It goes by itself when the tool ends.

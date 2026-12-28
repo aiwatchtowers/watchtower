@@ -330,8 +330,9 @@ func launchStateEvent(h harness.Harness, event string) bool {
 // runCodexSessionStateHook is the session-state hook of a launch-hook
 // module h (`workbench session-state --agent codex`): the Claude Code
 // hook's contract (nothing on stdout, exit 0, a real failure is one stderr
-// line) on h's row the hook runs in.
-func runCodexSessionStateHook(h harness.Harness, stdin io.Reader, stderr io.Writer) {
+// line) on h's row the hook runs in. Only an agent that takes its brief from
+// this hook has a stdout (hookBriefer), written last.
+func runCodexSessionStateHook(h harness.Harness, stdin io.Reader, stdout, stderr io.Writer) {
 	defer func() {
 		if r := recover(); r != nil {
 			fmt.Fprintf(stderr, "watchtower: session state not recorded: panic: %v\n", r)
@@ -339,8 +340,15 @@ func runCodexSessionStateHook(h harness.Harness, stdin io.Reader, stderr io.Writ
 	}()
 	at := hookNow()
 	reported := true
+	briefer, pluginMark := hookBrieferFor(h), lookForPluginMark(h, &reported)
+	look := func(database *db.DB, row db.TerminalSession) {
+		if pluginMark != nil {
+			pluginMark(database, row)
+		}
+		briefer.look(database, row)
+	}
 	row, in, ok := readLaunchHookLook(h, stdin, stderr, "session state not recorded", sessionStateInputWait,
-		sessionStateStdinLimit, openHookDB, lookForPluginMark(h, &reported), keepHookToolChange(h, stderr, at))
+		sessionStateStdinLimit, openHookDB, look, keepHookToolChange(h, stderr, at))
 	if !ok {
 		return
 	}
@@ -359,6 +367,7 @@ func runCodexSessionStateHook(h harness.Harness, stdin io.Reader, stderr io.Writ
 	}
 	err = errors.Join(err, recordSentPrompt(row, in, at))
 	reportStateHookError(stderr, err)
+	briefer.print(stdout, stderr, row, in)
 }
 
 // recordHookPluginLost records that the plugin of the row's own session no

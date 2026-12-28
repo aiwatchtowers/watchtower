@@ -373,6 +373,17 @@ Merge order into the umbrella: the track merges as one branch `wt/harness-agy` a
 
 ---
 
+### Task S8: The workbench brief, and Setup for every installed agent
+
+**Depends on:** S2, S3, S4, U2. Found after U2: two parity rows were marked "same" but not met.
+
+- [x] **A (Go).** `harness.BriefInjector`, `cmd/workbench_hook_brief.go`, `db.ClaimRunBrief`: the workbench brief reaches an agy session once per run, at `SessionStart` or at a resumed run's first `PreInvocation`; the feed shows it as the brief entry. Tests `TestAgyBrief*`, `TestClaimRunBrief`. Commit `feat(agy): the workbench brief reaches an agy session (#3033)`.
+- [x] **B (Swift).** The create flow runs the `repair_argv` of every installed agent whose part is not set up, and the setup session takes the default agent only when its part is ready. Tests `testSetup*` in `WorkbenchesViewModelTests`. Commit `feat(desktop): a new workbench sets up every installed agent (#3033)`.
+
+**Failure tests:** the spec's "Workbench brief" rows; for B a failed step, a part still broken, an unread status. **Writers of `agent_turns`:** the hooks, the hosts' turn records and the Desktop's start-fresh; SQLite's write lock orders them and the claim is one guarded UPDATE.
+
+---
+
 ## Track gate and merge
 
 - [ ] Full gate on `wt/harness-agy`: `make test`, `make test-swift`, `make lint-all`, every job of `.github/workflows/*.yml` by its local command (Leak Check: `scripts/leak-check.sh`); a job that cannot run locally is named in the report.

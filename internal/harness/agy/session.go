@@ -34,8 +34,15 @@ func (adapter) HookSpecs() []sessionagent.HookSpec {
 	state := func(event string) sessionagent.HookSpec {
 		return sessionagent.HookSpec{Event: event, Subcommand: hookCommand(harness.HookSessionState), TimeoutSec: 5}
 	}
+	// These two may load the workbench's brief (InjectBrief), as the other
+	// agents' brief hook does in the same time.
+	brief := func(event string) sessionagent.HookSpec {
+		s := state(event)
+		s.TimeoutSec = 10
+		return s
+	}
 	return []sessionagent.HookSpec{
-		state(hookSessionStart), state(hookPreInvocation), state(hookPreToolUse), state(hookPostToolUse), state(hookPostInvocation),
+		brief(hookSessionStart), brief(hookPreInvocation), state(hookPreToolUse), state(hookPostToolUse), state(hookPostInvocation),
 		{Event: hookStop, Subcommand: hookCommand(harness.HookAskGuardStop), TimeoutSec: 30},
 	}
 }
