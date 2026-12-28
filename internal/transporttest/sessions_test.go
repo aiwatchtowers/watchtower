@@ -102,6 +102,12 @@ type sessionAgent struct {
 	transcript func(t *testing.T, path, kind string)
 	// agentHome is the agent's home for its adapter's Transcript.
 	agentHome func(e *sessionEnv) string
+	// noPermissionHook: no hook of the agent reports its permission prompt.
+	// Without it the prompt must show as "approval".
+	noPermissionHook bool
+	// toolWindow: the row keeps the agent's open tool calls
+	// (db.OpenTools), read after each hook of stepTool.
+	toolWindow bool
 	// conversationID is the row's agent session id; "" = sessionID.
 	conversationID string
 	// config is what the agent adds to the cell's config.yaml; nil = none.
@@ -118,6 +124,7 @@ func (ag *sessionAgent) conversation() string {
 type hookCall struct {
 	event   string
 	payload string // cmd/testdata/<payload>; "" = minimal
+	line    int    // the line of a payload file with one event a line, from 1
 	set     map[string]any
 }
 
@@ -160,6 +167,9 @@ type sessionResult struct {
 	SessionIDs []string
 	// OpenTurns is the number of open subagent turns after each step.
 	OpenTurns []int
+	// ToolOpen says whether a tool call was open after each hook of
+	// stepTool (sessionAgent.toolWindow only).
+	ToolOpen []bool
 	// PullErr is the pull signal's error for a step only it reports.
 	PullErr error
 	// WatchIssue is the row's agent_watch_issue after the steps (§3.5);
@@ -404,16 +414,22 @@ func writeOpenCodeLog(t *testing.T, path, kind string) {
 	raw = bytes.ReplaceAll(raw, []byte(`"conformance"`), []byte(`"`+opencodeSessionID+`"`))
 	raw = bytes.ReplaceAll(raw, []byte(`"Check the acme build."`), []byte(`"please add a flag"`)) // the suite's prompt
 	if kind == "zstd" {
-		enc, err := zstd.NewWriter(nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		raw = enc.EncodeAll(raw, nil)
-		if err := enc.Close(); err != nil {
-			t.Fatal(err)
-		}
+		raw = zstdOf(t, raw)
 	}
 	writeFile(t, path, string(raw))
+}
+
+func zstdOf(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	enc, err := zstd.NewWriter(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := enc.EncodeAll(raw, nil)
+	if err := enc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 // claudeSettingsHooks reads the command hooks of a Claude Code settings file.
@@ -502,12 +518,26 @@ func (e *sessionEnv) payload(c hookCall) []byte {
 		if err != nil {
 			e.t.Fatal(err)
 		}
+		if c.line > 0 {
+			lines := bytes.Split(raw, []byte("\n"))
+			if c.line > len(lines) {
+				e.t.Fatalf("%s has no line %d", c.payload, c.line)
+			}
+			raw = lines[c.line-1]
+		}
 		if err := json.Unmarshal(raw, &m); err != nil {
 			e.t.Fatal(err)
 		}
 	}
 	m["cwd"] = e.folder
-	if _, camel := m["sessionId"]; camel {
+	if _, conversation := m["conversationId"]; conversation {
+		// Antigravity's own names. The captured line is the event itself.
+		if m["hookEventName"] != c.event {
+			e.t.Fatalf("%s line %d is %v, not %s", c.payload, c.line, m["hookEventName"], c.event)
+		}
+		m["conversationId"], m["rootConversationId"] = e.sessionID, e.sessionID
+		m["transcriptPath"] = strings.ReplaceAll(e.transcript, sessionID, e.sessionID)
+	} else if _, camel := m["sessionId"]; camel {
 		// Copilot's own names; the payload's shape says which event it is.
 		m["sessionId"] = e.sessionID
 		if _, ok := m["transcriptPath"]; ok {
@@ -739,6 +769,13 @@ func (ag *sessionAgent) play(e *sessionEnv, step sessionStep, res *sessionResult
 	}
 	for _, c := range calls {
 		e.fire(c)
+		if step == stepTool && ag.toolWindow {
+			open, err := e.db.OpenTools(e.row, e.runStarted)
+			if err != nil {
+				e.t.Fatal(err)
+			}
+			res.ToolOpen = append(res.ToolOpen, open)
+		}
 	}
 }
 
@@ -777,9 +814,10 @@ func (e *sessionEnv) feed() (entries, subagents int, liveOK bool, err error) {
 	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
 		return 0, 0, false, fmt.Errorf("session-feed output: %w", err)
 	}
-	// A reader's own "couldn't read the transcript" card is no entry of it.
+	// A reader's own card ("couldn't read the transcript", "not in a format we
+	// know") is no entry of it.
 	for _, m := range out.Entries {
-		if !strings.HasSuffix(m.ID, ":feed-error") {
+		if !strings.HasSuffix(m.ID, ":feed-error") && !strings.HasSuffix(m.ID, ":feed-format") {
 			entries++
 		}
 	}
@@ -830,6 +868,8 @@ func (e *sessionEnv) importAnalytics(ag *sessionAgent) (string, error) {
 			b.Write(append(raw, '\n'))
 		}
 		writeFile(t, e.transcript, b.String())
+	case "agy":
+		writeAgyTranscript(t, e.transcript, "plain")
 	default:
 		file := "session_rollout_ok.jsonl"
 		if ag.kind == "copilot" {
@@ -1034,6 +1074,9 @@ var sessionScenarios = []*Scenario{
 	sessionScenario("session-prompt", nil, "", []sessionStep{stepPrompt}, wantStates("working")),
 	sessionScenario("session-tool", []Cap{CapToolState}, "", []sessionStep{stepPrompt, stepTool},
 		func(c *Cell, r *sessionResult) error {
+			if c.A.Session.toolWindow && !slices.Equal(r.ToolOpen, []bool{true, false}) {
+				return fmt.Errorf("open tool call after each hook: %v, want open, then closed", r.ToolOpen)
+			}
 			if c.Supported {
 				return wantStates("working", "working")(c, r)
 			}
@@ -1045,6 +1088,15 @@ var sessionScenarios = []*Scenario{
 		}),
 	sessionScenario("session-permission", []Cap{CapPermissionWait}, "", []sessionStep{stepPrompt, stepPermission},
 		func(c *Cell, r *sessionResult) error {
+			if !c.Supported && c.A.Session.noPermissionHook {
+				// The prompt is seen by nobody: the row stays working, and
+				// there is no request to answer.
+				if r.PullErr == nil || !slices.Equal(r.States, []string{"working", "working"}) || r.PendingPermissions != 0 {
+					return fmt.Errorf("without a permission hook the row went %v with %d pending requests (%v)",
+						r.States, r.PendingPermissions, r.PullErr)
+				}
+				return nil
+			}
 			if err := wantStates("working", "approval")(c, r); err != nil {
 				return err
 			}

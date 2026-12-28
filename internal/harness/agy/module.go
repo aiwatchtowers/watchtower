@@ -28,7 +28,8 @@ func New() harness.Harness { return module{} }
 // module is the Antigravity harness: Setup, the provider row and the LLM
 // transport over ACP (llm.go, chat.go, clients.go), a session agent started
 // through `workbench launch-args` (launch.go, with the folder trust of
-// trust.go), and the plan-usage reader the daemon polls (plan_usage.go).
+// trust.go), the plan-usage reader the daemon polls (plan_usage.go), and the
+// agent coach's files (coach.go).
 // The session feed (feed.go) and the analytics import (analytics.go) read its
 // transcripts.
 type module struct{}

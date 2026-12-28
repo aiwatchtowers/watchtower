@@ -251,6 +251,7 @@ final class CoachPresentationTests: XCTestCase {
         XCTAssertEqual(try decoded("skill_user:opencode", skill: "lint").destinationLabel, "OpenCode skill · lint")
         XCTAssertEqual(try decoded("instructions_user:opencode", skill: nil).destinationLabel, "OpenCode AGENTS.md")
         XCTAssertEqual(try decoded("skill_user:copilot", skill: "lint").destinationLabel, "Copilot skill · lint")
+        XCTAssertEqual(try decoded("instructions_user:agy", skill: nil).destinationLabel, "Antigravity GEMINI.md")
         XCTAssertNil(try decoded("session", skill: nil).skill)
     }
 
@@ -265,6 +266,8 @@ final class CoachPresentationTests: XCTestCase {
              ".opencode/skills/review-pr/SKILL.md"),
             ("instructions_repo:copilot", nil, "Workbench copilot-instructions.md", ".github/copilot-instructions.md"),
             ("skill_repo:copilot", "review-pr", "Workbench Copilot skill · review-pr", ".github/skills/review-pr/SKILL.md"),
+            ("instructions_repo:agy", nil, "Workbench AGENTS.md", "AGENTS.md"),
+            ("skill_repo:agy", "review-pr", "Workbench Antigravity skill · review-pr", ".agents/skills/review-pr/SKILL.md"),
             ("repo_workflow", nil, "Workbench workflow.md", ".watchtower/workflow.md"),
             ("repo_claude_skill", nil, "Workbench Claude skill", nil)
         ]
@@ -321,6 +324,10 @@ final class CoachPresentationTests: XCTestCase {
         let now = Date()
         let waiting = proposal(destination: "repo_claude_md", status: "accepted", decided: "2026-11-01T09:00:00Z")
         XCTAssertEqual(waiting.verdictLine(hasCut: false, now: now), TuningChatTexts.awaitingCommit)
+        for (dest, skill) in [("instructions_repo:agy", ""), ("skill_repo:agy", "review-pr")] {
+            let row = proposal(destination: dest, status: "accepted", decided: "2026-11-01T09:00:00Z", extra: ["skill": skill])
+            XCTAssertEqual(row.verdictLine(hasCut: false, now: now), TuningChatTexts.awaitingCommit, "\(dest), no written path")
+        }
         let lapsed = proposal(destination: "repo_claude_md", status: "accepted", decided: "2026-10-01T09:00:00Z",
                               verdict: "too_little_data")
         XCTAssertEqual(lapsed.verdictLine(hasCut: false, now: now), TuningChatTexts.notCommitted)

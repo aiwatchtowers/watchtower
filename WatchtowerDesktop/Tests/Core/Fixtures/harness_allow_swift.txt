@@ -53,7 +53,6 @@ WatchtowerDesktop/Sources/Services/WorkbenchCLI.swift | ident codexSetupNotice |
 WatchtowerDesktop/Sources/Services/WorkbenchCLI.swift | ident installCodex | 1
 WatchtowerDesktop/Sources/Services/WorkbenchCLI.swift | literal "claude-code" | 1
 WatchtowerDesktop/Sources/Services/WorkbenchCLI.swift | literal "codex" | 3
-WatchtowerDesktop/Sources/ViewModels/WorkbenchesViewModel+Sessions.swift | ident CodexHomeUnresolved | 2
 WatchtowerDesktop/Sources/ViewModels/WorkbenchesViewModel.swift | ident claudeNeedsRepair | 1
 WatchtowerDesktop/Sources/ViewModels/WorkbenchesViewModel.swift | ident codex | 7
 WatchtowerDesktop/Sources/ViewModels/WorkbenchesViewModel.swift | ident codexID | 7

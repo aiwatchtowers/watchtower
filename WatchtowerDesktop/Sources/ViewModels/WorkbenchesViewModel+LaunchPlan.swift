@@ -25,7 +25,7 @@ enum RowPreparation {
 }
 
 /// The login shell did not answer, so its CODEX_HOME is unknown.
-struct CodexHomeUnresolved: LocalizedError {
+struct AgentHomeUnresolved: LocalizedError {
     var errorDescription: String? {
         "your login shell did not answer (it timed out or failed), so Codex's CODEX_HOME is unknown and "
             + "the saved session was kept; try again, or use Start fresh"
@@ -180,7 +180,7 @@ extension WorkbenchesViewModel {
         do {
             if try center.resumesStoredID(row, home: nil) { return .launch(LaunchPlan(row: row, resume: true)) }
             if !storedPathAlone {
-                guard let home = await resolveAgentHome(agent) else { throw CodexHomeUnresolved() }
+                guard let home = await resolveAgentHome(agent) else { throw AgentHomeUnresolved() }
                 agentHome = home
                 if try center.resumesStoredID(row, home: home) { return .launch(LaunchPlan(row: row, resume: true)) }
             }

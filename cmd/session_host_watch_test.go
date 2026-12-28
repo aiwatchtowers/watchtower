@@ -234,6 +234,40 @@ func TestSessionProbe_CodexBridgeGivesUpOnMissingAndUnreadable(t *testing.T) {
 	})
 }
 
+// The same for a working agy row, whose session() wait the mark ends as
+// not_watched (the automations package reads the row's mark for any agent).
+func TestSessionProbe_AgyLostTranscriptIsNotWatched(t *testing.T) {
+	for name, want := range map[string]string{"missing": db.WatchIssueMissing, "unreadable": db.WatchIssueUnreadable, "readable": ""} {
+		t.Run(name, func(t *testing.T) {
+			database, pid, row := agyRowFixture(t)
+			path := filepath.Join(t.TempDir(), agyRoot, "transcript_full.jsonl")
+			agyHooks(t, agyPayload(t, "PreInvocation", agyRoot, map[string]any{"transcriptPath": path}))
+			old := time.Now().Add(-time.Minute)
+			if name != "missing" {
+				text := `{"type":"PLANNER_RESPONSE","status":"DONE"}` + "\n"
+				if name == "unreadable" {
+					text += "{not json\n"
+				}
+				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+				require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
+				require.NoError(t, os.Chtimes(path, old, old))
+			}
+			_, err := database.Exec(`UPDATE terminal_sessions SET agent_state_at = ? WHERE id = ?`, db.AgentStateStamp(old), row)
+			require.NoError(t, err)
+
+			outcome := probeNotWatched
+			if want == "" {
+				outcome = probeNotStale
+			}
+			assert.Equal(t, outcome, runSessionProbe(t, pid, row)["outcome"])
+			seen, err := database.GetCodexWatchRow(row)
+			require.NoError(t, err)
+			assert.Equal(t, want, seen.WatchIssue)
+			assert.Equal(t, agentStateWorking, seen.State)
+		})
+	}
+}
+
 // S6: a codex row's stale background count is judged from its rollout's
 // subagent lifecycle: busy while one still runs (the count stays), idle
 // once every one finished (it ends).

@@ -24,8 +24,8 @@ The eleven tools sit on the workbench surface (`Surfaces: [tools.WorkbenchSurfac
 | `list_agent_sessions` / `get_agent_session` | the report's sessions, newest first; one session's report with its lanes folded into totals (an unknown session is `tuning.ErrNotFound`) |
 | `get_llm_usage` | `usage llm --since today\|7d\|30d --json` |
 | `list_prompts` / `get_prompt` | prompt ids with purposes, 30-day spend, version and additions; one prompt's resolved template, additions and history |
-| `list_skills` / `get_skill` | global Claude skills, global Codex skills, the pack skills with their overlays, the workbench folder's `.claude/skills` and `.agents/skills`; OpenCode's skills in its config folder and `.opencode/skills`; one skill's text |
-| `get_agent_instructions` | `~/.claude/CLAUDE.md`, the Codex `AGENTS.md`, the Claude allow list, the Codex rules, OpenCode's `AGENTS.md` when its config folder exists (when the login shell did not answer the folder is a guess: a file it lacks is a row with the reason and no `exists`, and `list_skills` has a note row), and the workbench folder's `CLAUDE.md`, `AGENTS.md`, `.watchtower/workflow.md` with their git state and budget. The `AGENTS.md` row (`repo_agents_md`) names the same file's destinations for other agents in `other_destinations` (`instructions_repo:opencode`, measured on OpenCode sessions) |
+| `list_skills` / `get_skill` | global Claude skills, global Codex skills, the pack skills with their overlays, the workbench folder's `.claude/skills` and `.agents/skills`; OpenCode's skills in its config folder and `.opencode/skills`; for Antigravity a second row for each skill in `.agents/skills`, with its own destination; one skill's text |
+| `get_agent_instructions` | `~/.claude/CLAUDE.md`, the Codex `AGENTS.md`, the Claude allow list, the Codex rules, OpenCode's `AGENTS.md` when its config folder exists (when the login shell did not answer the folder is a guess: a file it lacks is a row with the reason and no `exists`, and `list_skills` has a note row), Antigravity's `~/.gemini/GEMINI.md` when `~/.gemini` exists, and the workbench folder's `CLAUDE.md`, `AGENTS.md`, `.watchtower/workflow.md` with their git state and budget. The `AGENTS.md` row (`repo_agents_md`) names the same file's destinations for other agents in `other_destinations` (`instructions_repo:opencode`, `instructions_repo:agy`, each measured on that agent's sessions). A workbench file an agent reads and no destination edits (Antigravity's `GEMINI.md`) is a last row when it exists: `context_only: true`, no destination, budget 0; it is there to check an edit against and cannot be edited (`TestGetAgentInstructions_ContextFiles`) |
 | `list_coach_proposals` | open, accepted and declined proposals, so the session never repeats a declined one; newest first without texts (`destination`/`skill` narrow it, `limit` 50 by default, at most 100), one proposal's before and after texts by `id` — a listing of skill-sized texts would pass the 256 KB read cap; every row carries the 14-day measure (`metric`, `baseline`, `verdict`, `verdict_value`, `verdict_at`, `decided_at`, `measure_from`, `reverts_id`), and the description states the Accepted edits dot colours (`CoachAcceptedLogView.tone`: green `works`, grey `no_effect`/rolled back, yellow otherwise) |
 | `propose_tuning_edit` | `{destination, workbench_id?, prompt_id?, skill?, kind, find?, replace?, after?, title, why, metric}` → `coach.ValidateChatProposal` → `db.InsertChatCoachProposal` |
 
@@ -49,6 +49,7 @@ The coach's v1 destinations stay. New global ones (consts in `internal/coach/sig
 | `codex_rules_allow` | `<codexHome>/rules/default.rules` | grow only, safe table lines |
 | `instructions_user:opencode` | `<config>/AGENTS.md`, `<config>` being the owner's OpenCode folder (created when absent) | current + 400, never past 4000 |
 | `skill_user:opencode` | `<config>/skills/<name>/SKILL.md` | current + 2000 runes, never past 20 000 |
+| `instructions_user:agy` | `~/.gemini/GEMINI.md`, which Gemini CLI reads too (created when absent) | current + 400, never past 4000 |
 
 - **File rules** are `writeClaudeMD`'s: a regular UTF-8 file of at most 256 KB, an atomic write with a re-read just before the rename, Accept against `before_text`, Rollback restoring it or `ErrChangedSince` with the diff. No symlink below the home folder; the home folders themselves (`~/.claude`, `~/.agents`, the Codex home) may be symlinks (dotfiles, D71). A skill must already exist: the chat never creates one (D14); only the Codex `AGENTS.md` may be created, and its rollback leaves an empty file.
 - **Codex skills.** A name in both `~/.agents/skills` and the Codex home's `skills` is refused at propose, Accept and Rollback with "Codex sees this skill in two folders … — remove one copy first." (`CodexSkillPath` returns `ok = false`); `list_skills` shows both copies with that note (ask #1202).
@@ -57,7 +58,7 @@ The coach's v1 destinations stay. New global ones (consts in `internal/coach/sig
 
 ## Workbench repository files (§4.3a, D66/D67/D68/D72)
 
-Seven chat-only destinations inside the workbench's own folder (`projects.folder_path`, never a session worktree); the path is derived from the destination, folder and skill (`coach.RepoRelPath`), so no row or model names another file:
+Nine chat-only destinations inside the workbench's own folder (`projects.folder_path`, never a session worktree); the path is derived from the destination, folder and skill (`coach.RepoRelPath`), so no row or model names another file:
 
 | Destination | File | Missing file | Measured on |
 |---|---|---|---|
@@ -66,8 +67,10 @@ Seven chat-only destinations inside the workbench's own folder (`projects.folder
 | `repo_claude_skill` | `.claude/skills/<name>/SKILL.md` | refused | Claude |
 | `repo_codex_skill` | `.agents/skills/<name>/SKILL.md` | refused | Codex |
 | `repo_workflow` | `.watchtower/workflow.md` | refused | both |
-| `instructions_repo:opencode` | `AGENTS.md`, the same file as `repo_agents_md`: one open proposal for both | created | OpenCode |
+| `instructions_repo:opencode` | `AGENTS.md`, the same file as `repo_agents_md`: one open proposal for all its names | created | OpenCode |
 | `skill_repo:opencode` | `.opencode/skills/<name>/SKILL.md` | refused | OpenCode |
+| `instructions_repo:agy` | `AGENTS.md`, the same file as `repo_agents_md` | created | Antigravity |
+| `skill_repo:agy` | `.agents/skills/<name>/SKILL.md`, the same file as `repo_codex_skill` | refused | Antigravity |
 
 - The weekly proposer never proposes one (they are not in `textDestinations`), and the judge's cut is never filed for one (D67). A pack copy is refused ("propose a pack_overlay"). Budget: the skill rule for all of them.
 - **Git is read only**, through `workbenchgit.PathStatus` (`git status --porcelain=v1 -z -- <rel>`), `workbenchgit.ReadStatus` (the branch) and `workbenchgit.FileAtHead` (`git show HEAD:./<rel>`), called from `cmd` (`coachRepoState`, `coachRepoBranch`), the daemon and `internal/tuning`. `internal/coach` gets git state only through the seams `Applier.RepoState`, `Applier.RepoBranch` and `Env.RepoState`, which have no default there.
