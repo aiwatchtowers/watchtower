@@ -108,12 +108,14 @@ func ReadFeed(ctx context.Context, d *db.DB, conv, before int64, now time.Time, 
 		if err != nil {
 			return err
 		}
+		asking := false
 		if live != nil {
 			if t, ok := live.LiveTurn(conv); ok {
 				if meta.Lease != nil && meta.Lease.TurnID == t.TurnID {
 					meta.Lease.WaitingSlot = t.WaitingSlot
 				}
 				applyLiveText(msgs, t.TurnID, t.Text, t.Steps)
+				asking = asksBrowser(t.Steps)
 			}
 			if r, ok := live.LiveRouting(conv); ok {
 				applyLiveRouting(&meta, r)
@@ -134,8 +136,12 @@ func ReadFeed(ctx context.Context, d *db.DB, conv, before int64, now time.Time, 
 		if err != nil {
 			return err
 		}
+		cards, err := cardWaitTx(ctx, tx, conv, asking)
+		if err != nil {
+			return err
+		}
 		fillParts(msgs, meta, actions)
-		out = Feed{Conversation: meta, Messages: msgs, HasMore: len(window) < len(path.nodes), Artifacts: artifacts, Actions: actions, openEdits: openEdits, helperWaits: helperWaits}
+		out = Feed{Conversation: meta, Messages: msgs, HasMore: len(window) < len(path.nodes), Artifacts: artifacts, Actions: actions, openEdits: openEdits, helperWaits: helperWaits, cardWait: cards}
 		return nil
 	})
 	return out, err
@@ -391,6 +397,9 @@ type Feed struct {
 	// helperWaits are the helper steps shown that another process may still
 	// mark as waiting, watched the same way (helper_waits.go).
 	helperWaits map[int64]struct{}
+	// cardWait is the watch for the browser card another process files while
+	// the live turn's browser_request is open (card_waits.go); nil with none.
+	cardWait *cardWait
 }
 
 // chatFeedConversationTx is the feed's conversation meta and its leaf; ok

@@ -13,7 +13,8 @@ import (
 )
 
 // editRowsEvery is how often the open artifact_edit rows of the subscribed
-// conversations are read, and the helper steps of helper_waits.go.
+// conversations are read, the helper steps of helper_waits.go and the
+// browser cards of card_waits.go.
 const editRowsEvery = time.Second
 
 // An approved artifact_edit is applied by another process (the Mac app's
@@ -87,14 +88,14 @@ func scanEditRows(rows *sql.Rows, err error) (map[int64]editRow, error) {
 
 // watchRows replaces the rows s watches with those of its latest read and
 // starts the ticker for the first one.
-func (e *Engine) watchRows(s *Subscription, edits map[int64]editRow, waits map[int64]struct{}) {
+func (e *Engine) watchRows(s *Subscription, edits map[int64]editRow, waits map[int64]struct{}, cards *cardWait) {
 	e.subMu.Lock()
 	if _, ok := e.subs[s]; !ok { // closed while it read
 		e.subMu.Unlock()
 		return
 	}
-	s.editRows, s.helperWaits = edits, waits
-	start := len(edits)+len(waits) > 0 && !e.editRowsTicking
+	s.editRows, s.helperWaits, s.cardWait = edits, waits, cards
+	start := (len(edits)+len(waits) > 0 || cards != nil) && !e.editRowsTicking
 	if start {
 		e.editRowsTicking = true
 	}
@@ -111,7 +112,7 @@ func (e *Engine) watchRows(s *Subscription, edits map[int64]editRow, waits map[i
 	go e.tickEditRows()
 }
 
-// tickEditRows calls checkEditRows and checkHelperWaits once a second until
+// tickEditRows calls checkEditRows, checkHelperWaits and checkCardWaits once a second until
 // no subscription watches a row or the engine stops.
 func (e *Engine) tickEditRows() {
 	defer e.wg.Done()
@@ -127,13 +128,13 @@ func (e *Engine) tickEditRows() {
 			return
 		case <-t.C:
 		}
-		err := errors.Join(e.checkEditRows(e.c.Clock()), e.checkHelperWaits())
+		err := errors.Join(e.checkEditRows(e.c.Clock()), e.checkHelperWaits(), e.checkCardWaits())
 		if err != nil && !failing && e.stopCtx.Err() == nil {
 			log.Printf("chatengine: reading the rows other processes write failed (%s)", errClass(err))
 		}
 		failing = err != nil
 		e.subMu.Lock()
-		if len(e.watchedEditRowsLocked()) == 0 && len(e.watchedHelperWaitsLocked()) == 0 {
+		if len(e.watchedEditRowsLocked()) == 0 && len(e.watchedHelperWaitsLocked()) == 0 && len(e.watchedCardWaitsLocked()) == 0 {
 			e.editRowsTicking = false
 			e.subMu.Unlock()
 			return
