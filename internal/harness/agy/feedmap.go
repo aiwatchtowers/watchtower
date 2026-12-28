@@ -19,6 +19,9 @@ const (
 	stepUser   = "USER_INPUT"
 	stepResult = "GENERIC"
 	stepSystem = "SYSTEM_MESSAGE"
+	// stepCompact is a compaction: its content is the summary the model goes on
+	// from, which no one said.
+	stepCompact = "CHECKPOINT"
 
 	toolSubagent = "invoke_subagent"
 	toolMessage  = "send_message"
@@ -78,7 +81,7 @@ func decodeStep(line []byte) (feedStep, lineKind) {
 }
 
 func knownType(typ string) bool {
-	return slices.Contains([]string{stepUser, stepModel, stepResult, stepSystem}, typ)
+	return slices.Contains([]string{stepUser, stepModel, stepResult, stepSystem, stepCompact}, typ)
 }
 
 func (s feedStep) at() time.Time {
@@ -181,67 +184,105 @@ func (c call) text(arg string) string {
 // taken for the first call without one. A result that names a new subagent is
 // of an invoke_subagent call whatever its place, as results before it may be
 // missing, unreadable or late.
-type calls []call
+type calls struct {
+	all []call
+	// unsure: a line that could not be read may have been a result, so the
+	// plain results after it are of no known call.
+	unsure bool
+}
 
 func callsOf(s feedStep) calls {
 	var cs calls
 	for _, raw := range s.ToolCalls {
-		cs = append(cs, newCall(raw))
+		cs.all = append(cs.all, newCall(raw))
 	}
 	return cs
 }
 
-// next is the index of the first call without a result, -1 for none.
-func (cs calls) next() int {
-	return slices.IndexFunc(cs, func(c call) bool { return !c.ended })
+// next is the index of the first call without a result, -1 for none known.
+func (cs *calls) next() int {
+	if cs.unsure {
+		return -1
+	}
+	return cs.first()
+}
+
+func (cs *calls) first() int {
+	return slices.IndexFunc(cs.all, func(c call) bool { return !c.ended })
 }
 
 // end gives the next call its result, and says which it is (-1 for none).
-func (cs calls) end() int {
+func (cs *calls) end() int {
 	i := cs.next()
 	if i >= 0 {
-		cs[i].ended = true
+		cs.all[i].ended = true
 	}
 	return i
+}
+
+// missed is the one rule for a line that is no step we can read, by the type it
+// gives ("" when that cannot be read either): a result still ends its call,
+// after an answer no result is of the calls before it, a line without a type
+// may have been a result, and a step of any other type is none.
+func (cs *calls) missed(typ string) {
+	switch typ {
+	case stepResult:
+		cs.end()
+	case stepModel:
+		*cs = calls{}
+	case "":
+		cs.unsure = true
+	}
 }
 
 // match ends the call s is the result of and gives its index, -1 for none.
 // child: it started that subagent. Another tool can print the same text, so
 // without an invoke_subagent call that still has no child it is no subagent;
 // with one, as after a failed invocation, nothing tells it from a late result.
+// A child with index -1 is of one of several such calls, not known which.
 // moved, when not -1: the call had a result by then, which is of a call after
 // it, and so on until call moved.
-func (cs calls) match(s feedStep) (i, moved int, child string) {
-	free := func(c call) bool { return c.name == toolSubagent && !c.made }
-	child, ok := s.createdChild()
-	i = cs.next()
-	if ok && (i < 0 || !free(cs[i])) {
-		i = slices.IndexFunc(cs, free)
+func (cs *calls) match(s feedStep) (i, moved int, child string) {
+	var free []int
+	for i, c := range cs.all {
+		if c.name == toolSubagent && !c.made {
+			free = append(free, i)
+		}
 	}
-	if !ok || i < 0 {
+	child, ok := s.createdChild()
+	if !ok || len(free) == 0 {
 		return cs.end(), -1, ""
 	}
-	moved = -1
-	if cs[i].ended {
-		moved = cs.end()
+	i, moved = cs.next(), -1
+	if !slices.Contains(free, i) {
+		if cs.unsure && len(free) > 1 {
+			return -1, -1, child
+		}
+		i = free[0]
 	}
-	cs[i].ended, cs[i].made = true, true
+	if cs.all[i].ended {
+		if moved = cs.first(); moved >= 0 {
+			cs.all[moved].ended = true
+		}
+	}
+	cs.all[i].ended, cs.all[i].made = true, true
 	return i, moved, child
 }
 
-// result is match for a reader that asks only whether s started a subagent.
-func (cs calls) result(s feedStep) (c call, child string, ok bool) {
+// result is match for a reader that asks only whether s started a subagent. c
+// is empty when its call is not known.
+func (cs *calls) result(s feedStep) (c call, child string, ok bool) {
 	i, _, child := cs.match(s)
-	if child == "" {
-		return call{}, "", false
+	if i >= 0 {
+		c = cs.all[i]
 	}
-	return cs[i], child, true
+	return c, child, child != ""
 }
 
 // open reports that a result for one of the calls may still come: one has
 // none, or an invoke_subagent call named no subagent (see match).
-func (cs calls) open() bool {
-	return slices.ContainsFunc(cs, func(c call) bool { return !c.ended || c.name == toolSubagent && !c.made })
+func (cs *calls) open() bool {
+	return slices.ContainsFunc(cs.all, func(c call) bool { return !c.ended || c.name == toolSubagent && !c.made })
 }
 
 // newRef is the subagent child that an invoke_subagent call started.
@@ -365,10 +406,12 @@ func (m *mapper) recall() {
 		return
 	}
 	if !m.planned {
+		unsure := m.calls.unsure
 		m.calls, m.planned = e.calls, e.planned
 		for range m.results {
 			m.calls.end()
 		}
+		m.calls.unsure = m.calls.unsure || unsure
 	}
 	for id, ref := range e.kids {
 		if _, ok := m.kids[id]; !ok {
@@ -383,12 +426,16 @@ func (m *mapper) line(off int64, line []byte) {
 	if line == nil { // perhaps the owner's text
 		m.skipped++
 		m.notShown(m.at, tooLongTitle)
+		m.missed("")
 		return
 	}
 	if len(bytes.TrimSpace(line)) == 0 {
 		return
 	}
 	s, kind := decodeStep(line)
+	if kind != lineStep {
+		m.missed(s.Type)
+	}
 	switch kind {
 	// One broken line or record of a new kind between agy's steps costs only itself.
 	case lineBad:
@@ -405,9 +452,6 @@ func (m *mapper) line(off int64, line []byte) {
 	case lineOther:
 		m.count(s.Type)
 		m.otherFormat(s.at())
-		if s.Type == stepResult {
-			m.endCall()
-		}
 		return
 	case lineStep:
 	}
@@ -423,6 +467,7 @@ func (m *mapper) line(off int64, line []byte) {
 		m.toolResult(s)
 	case stepSystem:
 		m.system(id, s, firstStep)
+	case stepCompact: // not shown, as in the other agents' chats
 	}
 }
 
@@ -496,7 +541,7 @@ func (m *mapper) answer(id string, s feedStep) {
 	if text := strings.TrimSpace(s.Content); text != "" {
 		m.put(sessionfeed.Entry{ID: id, Kind: sessionfeed.KindAgent, At: s.at(), Text: text})
 	}
-	for i, c := range m.calls {
+	for i, c := range m.calls.all {
 		if c.name != toolMessage {
 			continue
 		}
@@ -525,7 +570,7 @@ func (m *mapper) toolResult(s feedStep) {
 		}
 		return
 	}
-	m.results++
+	m.missed(stepResult)
 	if !ok {
 		return
 	}
@@ -536,13 +581,13 @@ func (m *mapper) toolResult(s feedStep) {
 	}
 }
 
-// endCall is a result that cannot be read.
-func (m *mapper) endCall() {
-	if !m.planned {
+// missed is calls.missed, also before this read's first answer.
+func (m *mapper) missed(typ string) {
+	m.planned = m.planned || typ == stepModel
+	if !m.planned && typ == stepResult && !m.calls.unsure {
 		m.results++
-		return
 	}
-	m.calls.end()
+	m.calls.missed(typ)
 }
 
 // system is a message no one typed: a subagent's to its parent, the parent's

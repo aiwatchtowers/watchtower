@@ -212,6 +212,11 @@ func failedWith(text string) string {
 	return strings.Replace(stepLine(stepResult, "x", `,"error":`+quoted(text)), `"DONE"`, `"ERROR"`, 1)
 }
 
+// checkpointLine is a compaction whose summary is text.
+func checkpointLine(text string) string {
+	return stepLine("CHECKPOINT", text, `,"input_tokens":30,"cache_read_tokens":12,"output_tokens":6`)
+}
+
 func madeKid(id string) string {
 	at := "2026-12-27T10:00:01Z"
 	return resultLine("Created At: " + at + "\nCompleted At: " + at + "\nCreated the following subagent:\n{\n  \"conversationId\":  \"" + id + "\"\n}\n")
@@ -282,6 +287,8 @@ func TestAgyAnalyticsOutcomes(t *testing.T) {
 		"more results than calls":                   {answerWith("run_command") + exited("0") + exited("1"), []string{run + ": ok"}, nil},
 		"a broken line may have been a result":      {twoCommands + "not json\n" + exited("1"), []string{run + ": pending", run + ": pending"}, nil},
 		"a broken answer has the next results":      {answerWith("run_command") + "not json\n" + exited("1"), []string{run + ": pending"}, nil},
+		"captured: compacted":                       {capture(t, "compacted"), []string{"Bash echo: ok"}, []string{"owner", "owner", "owner", "owner"}},
+		"a compaction in between":                   {twoCommands + exited("1") + checkpointLine("x") + exited("0"), []string{run + ": error, exit_code", run + ": ok"}, nil},
 		"a subagent that came late": {answerWith("A", "run_command", "read_file") + exited("1") + endedAs("DONE") + madeKid(kidID),
 			[]string{"Agent: ok", run + ": error, exit_code", "Read: ok"}, nil},
 		"two subagents, both late": {answerWith("A", "B", "run_command") + exited("1") + madeKid(kidID) + madeKid(rootID),
@@ -298,6 +305,224 @@ func TestAgyAnalyticsOutcomes(t *testing.T) {
 			assert.Equal(t, c.turns, turns)
 		})
 	}
+}
+
+// A line that may have been a result leaves the plain results after it to no
+// call; after any other line they go on.
+func TestAgyAnalyticsLostLineBeforeResults(t *testing.T) {
+	f := newImportFixture(t)
+	n := 0
+	tools := func(text string) []string {
+		n++
+		sid := fmt.Sprintf("00000000-0000-0000-0000-%012d", n)
+		f.session(f.wb, string(ID), sid)
+		f.write(sid, text)
+		require.NoError(t, f.scan().FirstFailure)
+		got, _ := f.says(sid)
+		return got
+	}
+	for name, c := range lostLines {
+		want := []string{"Bash: error, exit_code", "Read: ok"}
+		if c.lost {
+			want = []string{"Bash: pending", "Read: pending"}
+		}
+		assert.Equal(t, want, tools(answerWith("run_command", "read_file")+c.line+exited("1")+exited("0")), name)
+
+		// A subagent's start is told by its result: only its one call can have it.
+		assert.Equal(t, "Agent: ok", tools(answerWith("run_command", "A") + c.line + madeKid(kidID))[1], name)
+		want = []string{"Agent: ok", "Agent: pending"}
+		if c.lost {
+			want[0] = "Agent: pending"
+		}
+		assert.Equal(t, want, tools(answerWith("A", "B")+c.line+madeKid(kidID)), name)
+	}
+}
+
+// A compaction is the model's call that wrote the summary, and a compaction of
+// the context that call was given.
+func TestAgyAnalyticsCompaction(t *testing.T) {
+	f, res := imported(t, capture(t, "compacted"))
+	require.NoError(t, res.FirstFailure)
+	assert.Empty(t, res.UnknownRecords)
+	assert.Equal(t, 5, f.count(`SELECT COUNT(*) FROM agent_log_events WHERE kind = 'api_call'`))
+	assert.Equal(t, 12184+2429+2145+3129+12887, f.count(`SELECT SUM(input_tokens) FROM agent_log_events`))
+	assert.Equal(t, 24+62+38+670+21, f.count(`SELECT SUM(output_tokens) FROM agent_log_events`))
+	assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM agent_log_events WHERE kind = 'compaction'
+		AND pre_tokens = 3129 + 10465 AND post_tokens IS NULL AND trigger = ''`))
+	assert.Equal(t, 1, f.count(`SELECT COUNT(*) FROM agent_log_sessions WHERE model = 'gemini-helium-high'`))
+
+	signals := f.overview().Signals // the coach's "compactions per session"
+	assert.Equal(t, 1, signals.CompactionSessions)
+	assert.Equal(t, 1, signals.Compactions)
+
+	for name, c := range map[string]struct {
+		line        string
+		compactions int
+		unknown     map[string]int
+	}{
+		"no tokens": {stepLine("CHECKPOINT", "x", ""), 1, map[string]int{}},
+		"canceled":  {strings.Replace(checkpointLine("x"), `"DONE"`, `"CANCELED"`, 1), 0, map[string]int{"<agy-status>": 1}},
+	} {
+		pr, err := module{}.ParseSessionLog(strings.NewReader(c.line), 0, agentlog.ParseOptions{SessionUUID: parentID})
+		require.NoError(t, err, name)
+		require.Len(t, pr.Events, 1+c.compactions, name)
+		assert.Equal(t, "api_call", pr.Events[0].Kind, name)
+		assert.Nil(t, pr.Events[len(pr.Events)-1].PreTokens, name)
+		assert.Equal(t, c.unknown, pr.Unknown, name)
+	}
+}
+
+// stored is every column of sid's rows, with the session's and the file's name
+// taken out and without the rows' own numbers.
+func (f *importFixture) stored(sid string) []string {
+	f.t.Helper()
+	var out []string
+	for _, query := range []string{
+		`SELECT * FROM agent_log_events WHERE session_uuid = ? ORDER BY src_offset, key`,
+		`SELECT * FROM agent_log_sessions WHERE session_uuid = ?`,
+	} {
+		rs, err := f.al.Query(query, sid)
+		require.NoError(f.t, err)
+		names, err := rs.Columns()
+		require.NoError(f.t, err)
+		for rs.Next() {
+			values, into := make([]any, len(names)), make([]any, len(names))
+			for i := range values {
+				into[i] = &values[i]
+			}
+			require.NoError(f.t, rs.Scan(into...))
+			var row strings.Builder
+			for i, name := range names {
+				if name != "id" && name != "terminal_session_id" && name != "updated_at" {
+					fmt.Fprintf(&row, "%s=%v ", name, values[i])
+				}
+			}
+			out = append(out, strings.ReplaceAll(row.String(), sid, "<sid>"))
+		}
+		require.NoError(f.t, rs.Err())
+		require.NoError(f.t, rs.Close())
+	}
+	return out
+}
+
+// However many reads a transcript is taken in, and wherever the first of them
+// ends, the ledger holds what one read of it gives.
+func TestAgyAnalyticsEveryCutGivesTheSameRows(t *testing.T) {
+	odd := endedAs("PAUSED") // its outcome is not known
+	unread := `{"step_index":1,"type":"GENERIC","status":"DONE","content":[{"text":"x"}]}` + "\n"
+	texts := map[string]string{
+		"conformance":                         analyticsLog(t),
+		"chat":                                string(readFile(t, "testdata/feed/chat.jsonl")),
+		"made: canceled, declined":            answerWith("run_command", "run_command") + endedAs("CANCELED") + failedWith(ownerDeclined),
+		"made: canceled, ok, canceled":        answerWith("run_command", "run_command", "run_command") + endedAs("CANCELED") + exited("0") + endedAs("CANCELED") + userLine("x"),
+		"made: canceled answer":               strings.Replace(answerWith("run_command", "run_command"), `"DONE"`, `"CANCELED"`, 1) + failedWith(ownerDeclined),
+		"made: canceled subagent, new answer": answerWith("A") + endedAs("CANCELED") + answerWith(),
+		"made: late subagent, not known, ok":  answerWith("A", "run_command", "run_command") + odd + exited("0") + madeKid(kidID),
+		"made: late subagent, ok, not known":  answerWith("A", "run_command", "run_command") + exited("2") + odd + madeKid(kidID),
+		"made: late subagent, unread, ok":     answerWith("A", "run_command", "run_command") + unread + exited("0") + madeKid(kidID),
+		"made: late subagent, ok, unread":     answerWith("A", "run_command", "run_command") + exited("0") + unread + madeKid(kidID),
+		"made: two late subagents":            answerWith("A", "B", "run_command", "run_command") + exited("0") + odd + madeKid(kidID) + madeKid(rootID),
+		"made: lost line":                     answerWith("A", "run_command") + exited("1") + "not json\n" + madeKid(kidID) + exited("0") + answerWith("run_command") + exited("0"),
+		"made: compacted between":             answerWith("run_command", "run_command") + exited("0") + checkpointLine("x") + exited("1"),
+	}
+	files, err := filepath.Glob("testdata/l0/tui-1.6.4/transcript_*.golden.jsonl")
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(files), 9, "the captures")
+	for _, file := range files {
+		texts["captured: "+strings.TrimSuffix(filepath.Base(file), ".golden.jsonl")] = string(readFile(t, file))
+	}
+
+	type reading struct {
+		text, sid string
+		parts     []string // one for each read
+	}
+	var all []reading
+	whole := map[string]string{} // text -> its session read at once
+	f := newImportFixture(t)
+	add := func(name string, parts ...string) string {
+		sid := fmt.Sprintf("00000000-0000-0000-0000-%012d", 1000+len(all))
+		f.session(f.wb, string(ID), sid)
+		all = append(all, reading{name, sid, parts})
+		return sid
+	}
+	reads := 0
+	for name, text := range texts {
+		lines := strings.SplitAfter(strings.TrimSuffix(text, "\n"), "\n")
+		lines[len(lines)-1] += "\n"
+		reads = max(reads, len(lines))
+		whole[name] = add(name, text)
+		add(name, lines...)
+		for n := 1; n < len(lines); n++ {
+			add(name, strings.Join(lines[:n], ""), strings.Join(lines[n:], ""))
+		}
+	}
+	for n := range reads {
+		for _, r := range all {
+			if n < len(r.parts) {
+				f.write(r.sid, r.parts[n])
+			}
+		}
+		require.NoError(t, f.scan().FirstFailure)
+	}
+	for _, r := range all {
+		want := f.stored(whole[r.text])
+		require.NotEmpty(t, want, r.text)
+		assert.Equal(t, want, f.stored(r.sid), "%s, first read of %d lines, %d reads", r.text, strings.Count(r.parts[0], "\n"), len(r.parts))
+	}
+}
+
+// AGENTLOG-01, agy: nothing the owner, the model or a command said is in any
+// table of the ledger.
+func TestAgentlog01_AgyStoresNoText(t *testing.T) {
+	const secret = "zqprivatezq"
+	f, res := imported(t, userLine(secret)+
+		stepLine(stepModel, secret, `,"thinking":"`+secret+`","model":"example-model","tool_calls":[{"name":"run_command","args":{"CommandLine":"git commit -m '`+secret+`'","toolSummary":"`+secret+`"}},{"name":"read_file","args":{"Path":"/`+secret+`/x"}},{"name":"invoke_subagent","args":{"Role":"`+secret+`","Prompt":"`+secret+`"}},{"name":"call_mcp_tool","args":{"ServerName":"s","ToolName":"t","Arguments":{"a":"`+secret+`"}}}]`)+
+		resultLine(secret)+failedWith(secret)+madeKid(kidID)+failedWith(hookDenied+" "+secret)+
+		checkpointLine(secret)+messageLine(kidID, secret)+messageLine("system", secret)+
+		stepLine("NEW_STEP", secret, "")+secret+"\n")
+	require.NoError(t, res.FirstFailure)
+	kinds := f.count(`SELECT COUNT(DISTINCT kind) FROM agent_log_events`)
+	require.Equal(t, 4, kinds, "turn, call, tool and compaction are stored")
+	assert.NotContains(t, fmt.Sprintf("%v", res.UnknownRecords), secret)
+
+	rs, err := f.al.Query(`SELECT name FROM sqlite_master WHERE type = 'table'`)
+	require.NoError(t, err)
+	var tables []string
+	for rs.Next() {
+		var name string
+		require.NoError(t, rs.Scan(&name))
+		tables = append(tables, name)
+	}
+	require.NoError(t, rs.Err())
+	require.NoError(t, rs.Close())
+	require.Contains(t, tables, "agent_log_events")
+	for _, table := range tables {
+		rs, err := f.al.Query(`SELECT * FROM "` + table + `"`)
+		require.NoError(t, err)
+		names, err := rs.Columns()
+		require.NoError(t, err)
+		for rs.Next() {
+			values, into := make([]string, len(names)), make([]any, len(names))
+			for i := range values {
+				into[i] = &textOf{&values[i]}
+			}
+			require.NoError(t, rs.Scan(into...))
+			assert.NotContains(t, strings.Join(values, " "), secret, table)
+		}
+		require.NoError(t, rs.Err())
+		require.NoError(t, rs.Close())
+	}
+}
+
+// textOf scans any column as text.
+type textOf struct{ s *string }
+
+func (v textOf) Scan(src any) error {
+	if b, ok := src.([]byte); ok {
+		src = string(b)
+	}
+	*v.s = fmt.Sprint(src)
+	return nil
 }
 
 func TestAgyAnalyticsTurns(t *testing.T) {
@@ -504,6 +729,60 @@ func TestAgyAnalyticsConcurrentImporters(t *testing.T) {
 	assert.Equal(t, calls, f.count(`SELECT COUNT(*) FROM agent_log_events`))
 	assert.Equal(t, calls*(calls+1)/2, f.count(`SELECT SUM(input_tokens) FROM agent_log_events`))
 	assert.Equal(t, int64(len(text)), f.offset(parentID))
+}
+
+// While an answer waits for results the offset stays before it, so two scans
+// can both store it: its rows are there once, with the outcomes of the whole.
+func TestAgyAnalyticsConcurrentImportersOfAnOpenAnswer(t *testing.T) {
+	open := answerWith("A", "run_command", "run_command") + exited("1") + exited("0")
+	want, _ := imported(t, open)
+	f, _ := imported(t, answerWith("A", "run_command", "run_command"))
+	f.write(parentID, strings.SplitAfterN(open, "\n", 2)[1])
+	al2, err := agentlogdb.Open(filepath.Join(f.dir, "agentlog.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = al2.Close() })
+	var wg sync.WaitGroup
+	results, errs := make([]*agentlog.Result, 2), make([]error, 2)
+	for i, al := range []*agentlogdb.DB{f.al, al2} {
+		wg.Go(func() { results[i], errs[i] = agentlog.Scan(context.Background(), f.d, al, f.wb, f.options()) })
+	}
+	wg.Wait()
+	for i := range results {
+		require.NoError(t, errs[i])
+		require.NoError(t, results[i].FirstFailure)
+	}
+	assert.Equal(t, want.rows(), f.rows())
+	assert.Zero(t, f.offset(parentID))
+}
+
+// A reader that read less of an open answer and stores it last puts its older
+// outcomes back; the next scan stores the newer ones again.
+func TestAgyAnalyticsOlderReaderIsCorrected(t *testing.T) {
+	calls := answerWith("A", "run_command", "run_command", "B")
+	older := calls + endedAs("PAUSED") + exited("0")
+	f, _ := imported(t, older)
+	f.write(parentID, madeKid(kidID))
+	require.NoError(t, f.scan().FirstFailure)
+	newer := []string{"Agent: ok", "Bash: pending", "Bash: ok", "Agent: pending"}
+	tools, _ := f.says(parentID)
+	require.Equal(t, newer, tools)
+	require.Zero(t, f.offset(parentID))
+
+	file, err := f.al.GetAgentLogFile(f.logPath(parentID))
+	require.NoError(t, err)
+	pr, err := module{}.ParseSessionLog(strings.NewReader(older), 0, agentlog.ParseOptions{SessionUUID: parentID, Path: file.Path})
+	require.NoError(t, err)
+	file.Size = int64(len(older))
+	applied, err := f.al.ApplyAgentLogBatch(agentlogdb.AgentLogBatch{File: *file, ExpectOffset: file.ReadOffset, Events: pr.Events, ToolResults: pr.ToolResults})
+	require.NoError(t, err)
+	require.True(t, applied, "the offset did not move, so the older reader passes")
+	tools, _ = f.says(parentID)
+	require.Equal(t, []string{"Agent: pending", "Bash: ok", "Bash: ok", "Agent: pending"}, tools)
+
+	require.NoError(t, f.scan().FirstFailure)
+	tools, _ = f.says(parentID)
+	assert.Equal(t, newer, tools)
+	assert.Len(t, f.rows(), 5)
 }
 
 // A terminal that has not told its conversation yet is not looked up.

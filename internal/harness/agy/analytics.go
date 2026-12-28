@@ -29,10 +29,10 @@ const analyticsParserVersion = 3
 func (module) AnalyticsRoots(harness.Env) []string { return nil }
 
 // AnalyticsReport implements harness.Analytics. The transcript tells a refused
-// call from a failed one; no capture shows a compaction. Gemini's prompt cache
+// call from a failed one and has a step for a compaction. Gemini's prompt cache
 // lives by the vendor's own rules.
 func (module) AnalyticsReport() harness.AnalyticsReport {
-	return harness.AnalyticsReport{TextVariant: "." + string(ID), CountsDenials: true, PauseKeepsCache: true}
+	return harness.AnalyticsReport{TextVariant: "." + string(ID), CountsCompactions: true, CountsDenials: true, PauseKeepsCache: true}
 }
 
 // SessionLogParserVersion implements agentlog.SessionLogs.
@@ -65,7 +65,8 @@ func (module) SessionLogFile(e harness.Env, sessionID, _ string) (string, bool, 
 //   - owner_turn for each prompt, told apart as the feed does, for a subagent's
 //     answer (the agent waited for it), and for an interrupt;
 //   - api_call for each answer, with tokens 0 where agy wrote none;
-//   - tool for each call of an answer, with its result.
+//   - tool for each call of an answer, with its result;
+//   - api_call and compaction for a compaction: its step names no model.
 //
 // A row's key is the session and its line's offset, so the same line read again
 // is the same row. No text, argument or output is stored (AGENTLOG-01).
@@ -88,12 +89,12 @@ func (module) ParseSessionLog(r io.Reader, startOffset int64, o agentlog.ParseOp
 			if err != nil && !errors.Is(err, io.EOF) {
 				return nil, fmt.Errorf("reading an agy transcript: %w", err)
 			}
-			p.flush() // of an answer that is still open
+			p.flush(false) // of an answer that is still open
 			return p.res, nil
 		}
 		s, kind := decodeStep(line)
 		if line != nil && kind == lineStep && s.Type == stepModel {
-			p.flush() // no result of the answer before comes any more
+			p.flush(true) // no result of the answer before comes any more
 			p.res.Consumed = off - startOffset
 			if full() {
 				p.res.More = true
@@ -105,7 +106,7 @@ func (module) ParseSessionLog(r io.Reader, startOffset int64, o agentlog.ParseOp
 		if p.unit.calls.open() {
 			continue
 		}
-		p.flush()
+		p.flush(true)
 		p.res.Consumed = off - startOffset
 		if full() {
 			p.res.More = true
@@ -126,12 +127,9 @@ type importer struct {
 type unit struct {
 	off     int64
 	calls   calls
-	results []*agentlogdb.AgentToolResult // of the call at the same index; nil: none, or not known
-	// unsure: a line that could not be read may have been a result, so the ones
-	// after it are of no known call.
-	unsure  bool
-	stopped time.Time // the owner interrupted the answer or a call of it
-	refused bool      // a call was denied: a canceled one beside it is no interrupt
+	results []*agentlogdb.AgentToolResult // of the call at the same index; nil: none
+	stopped time.Time                     // the owner interrupted the answer or a call of it
+	refused bool                          // a call was denied: a canceled one beside it is no interrupt
 }
 
 // line maps the line at offset off (nil: over the limit), decoded as s.
@@ -139,21 +137,17 @@ func (p *importer) line(off int64, line []byte, s feedStep, kind lineKind) {
 	switch {
 	case line == nil:
 		p.res.LongLines++
-		p.unit.unsure = true
+		p.unit.calls.missed("")
 		return
 	case len(strings.TrimSpace(string(line))) == 0:
 		return
-	case kind == lineBad:
-		p.unknown("<invalid>")
-		p.unit.unsure = true
-		return
 	case kind != lineStep:
-		p.unknown(s.Type)
-		if kind == lineOther && s.Type == stepResult {
-			p.unit.calls.end()
-		} else {
-			p.unit.unsure = true
+		typ := s.Type
+		if kind == lineBad {
+			typ = "<invalid>"
 		}
+		p.unknown(typ)
+		p.unit.calls.missed(s.Type)
 		return
 	}
 	at := s.at()
@@ -169,6 +163,8 @@ func (p *importer) line(off int64, line []byte, s feedStep, kind lineKind) {
 		p.answer(off, line, s)
 	case stepResult:
 		p.toolResult(line, s)
+	case stepCompact:
+		p.compaction(off, line, s)
 	case stepSystem:
 		// Who sent it: agy itself, or a subagent that answers.
 		if sender, _, ok := s.message(); !ok {
@@ -199,7 +195,7 @@ func promptTrigger(text string) string {
 // answer stores the model's call and the tool calls it asks for.
 func (p *importer) answer(off int64, line []byte, s feedStep) {
 	p.unit = unit{off: off, calls: callsOf(s)}
-	p.unit.results = make([]*agentlogdb.AgentToolResult, len(p.unit.calls))
+	p.unit.results = make([]*agentlogdb.AgentToolResult, len(p.unit.calls.all))
 	at := s.at()
 	if s.Status == stepCanceled {
 		p.unit.stopped = at
@@ -207,6 +203,30 @@ func (p *importer) answer(off int64, line []byte, s feedStep) {
 	if s.Model != "" {
 		p.session(at).Model = s.Model
 	}
+	p.apiCall(off, line, s)
+	for i, c := range p.unit.calls.all {
+		name, target := c.stored(p.o.Folder)
+		p.add(off, "tool", at, agentlogdb.AgentLogEvent{Key: "tool:" + p.toolUseID(off, i), Name: name, Target: target, Outcome: "pending"})
+	}
+}
+
+// compaction stores the model's call that wrote the summary, and the
+// compaction. The size after it is not told.
+func (p *importer) compaction(off int64, line []byte, s feedStep) {
+	before := p.apiCall(off, line, s)
+	if s.Status != stepDone {
+		p.unknown("<agy-status>")
+		return
+	}
+	e := agentlogdb.AgentLogEvent{}
+	if before > 0 {
+		e.PreTokens = &before
+	}
+	p.add(off, "compaction", s.at(), e)
+}
+
+// apiCall stores the model's call of step s and returns its context's size.
+func (p *importer) apiCall(off int64, line []byte, s feedStep) int64 {
 	var u struct {
 		Input  int64 `json:"input_tokens"` // without the cached ones
 		Cached int64 `json:"cache_read_tokens"`
@@ -217,13 +237,10 @@ func (p *importer) answer(off int64, line []byte, s feedStep) {
 		u.Input, u.Cached, u.Output = 0, 0, 0
 	}
 	usd, known := agentlog.CostFor(string(ID), s.Model, "", u.Input, u.Output, u.Cached, 0, 0)
-	p.add(off, "api_call", at, agentlogdb.AgentLogEvent{Name: s.Model,
+	p.add(off, "api_call", s.at(), agentlogdb.AgentLogEvent{Name: s.Model,
 		InputTokens: u.Input, OutputTokens: u.Output, CacheReadTokens: u.Cached,
 		CostUSD: usd, CostEstimated: !known, PriceVersion: agentlog.PriceVersion})
-	for i, c := range p.unit.calls {
-		name, target := c.stored(p.o.Folder)
-		p.add(off, "tool", at, agentlogdb.AgentLogEvent{Key: "tool:" + p.toolUseID(off, i), Name: name, Target: target, Outcome: "pending"})
-	}
+	return u.Input + u.Cached
 }
 
 // toolResult gives the result s to its call (calls.match).
@@ -233,28 +250,33 @@ func (p *importer) toolResult(line []byte, s feedStep) {
 		p.unknown("<agy-result-no-call>")
 		return
 	}
-	if u.unsure {
-		return
-	}
 	r := p.outcome(line, s)
-	if r != nil && r.Outcome == "denied" {
-		u.refused = true
-	}
+	u.refused = u.refused || r.Outcome == "denied"
 	i, moved, _ := u.calls.match(s)
-	if i < 0 { // only a subagent's start was awaited
+	switch {
+	case i < 0 && u.calls.unsure:
+		return
+	case i < 0: // only a subagent's start was awaited
 		p.unknown("<agy-result-no-call>")
 		return
 	}
 	// The result that call i had is of the next one, and so on.
 	for j, late := i+1, u.results[i]; j <= moved; j++ {
-		if !u.calls[j].made {
+		if !u.calls.all[j].made {
+			if late == nil {
+				late = notTold()
+			}
 			late, u.results[j] = u.results[j], late
 		}
 	}
 	u.results[i] = r
 }
 
-// outcome is the result s without its call, nil when it says none we know.
+// notTold is the result of a call whose end is not known. It is stored, as an
+// earlier read may have given the call another one's.
+func notTold() *agentlogdb.AgentToolResult { return &agentlogdb.AgentToolResult{Outcome: "pending"} }
+
+// outcome is the result s without its call.
 func (p *importer) outcome(line []byte, s feedStep) *agentlogdb.AgentToolResult {
 	var exit struct {
 		Code int `json:"exit_code"`
@@ -264,7 +286,7 @@ func (p *importer) outcome(line []byte, s feedStep) *agentlogdb.AgentToolResult 
 	switch {
 	case s.Status == stepDone && json.Unmarshal(line, &exit) != nil:
 		p.unknown("<agy-exit-code>")
-		return nil
+		return notTold()
 	case s.Status == stepDone && exit.Code != 0:
 		r.Outcome, r.ErrorClass = "error", agentlog.ClassExitCode
 	case s.Status == stepDone:
@@ -279,15 +301,17 @@ func (p *importer) outcome(line []byte, s feedStep) *agentlogdb.AgentToolResult 
 		r.Outcome, r.ErrorClass = "error", agentlog.ErrorClass(s.Error)
 	default:
 		p.unknown("<agy-status>")
-		return nil
+		return notTold()
 	}
 	p.session(s.ended())
 	return r
 }
 
 // flush adds what is known of the open answer's calls and leaves it. At most
-// one interrupt is stored for an answer, under the answer's offset.
-func (p *importer) flush() {
+// one interrupt is stored for an answer, under the answer's offset. Not final:
+// more results may come, and one of them can say that a canceled call was no
+// interrupt. A stored row is never taken back, so none is stored on that ground.
+func (p *importer) flush(final bool) {
 	u := p.unit
 	p.unit = unit{}
 	for i, r := range u.results {
@@ -296,7 +320,7 @@ func (p *importer) flush() {
 		}
 		r.ToolUseID = p.toolUseID(u.off, i)
 		p.res.ToolResults = append(p.res.ToolResults, *r)
-		if r.Outcome == "interrupted" && !u.refused && u.stopped.IsZero() {
+		if final && r.Outcome == "interrupted" && !u.refused && u.stopped.IsZero() {
 			u.stopped, _ = time.Parse(time.RFC3339Nano, r.TS)
 		}
 	}

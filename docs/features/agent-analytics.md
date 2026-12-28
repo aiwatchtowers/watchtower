@@ -163,7 +163,7 @@ Every hint has an id, a finding, an action (what to change, one sentence), an op
 | Codex | `prefix_rule` lines in `rules/default.rules` under `$CODEX_HOME` (`~/.codex` by default) | no | no |
 | OpenCode | the permission rules of `opencode.json` | no | no |
 | Copilot | no file (the captures confirm the launch options `--allow-tool` and `--deny-tool`; whether a settings file takes such rules was not checked) | no | yes |
-| Antigravity | no file (it has no wording of its own yet, so it gets the neutral `.any` one) | no | yes |
+| Antigravity | no file (it has no wording of its own yet, so it gets the neutral `.any` one) | yes | yes |
 | not registered | no file | no | no |
 
 **Rates over the agents that measure (board #3605).** `compactions` and `denied` are rates over the sessions of the agents whose import stores the event (`AnalyticsReport.CountsCompactions`, `CountsDenials`; `SignalCounts.CompactionSessions`, `DenialSessions`), both the count and the divisor. With no such session in the window `Per` is 0: the hint carries no `signal` and no `value`, and the coach reads "not known", never 0. The other rates are over every session as before.
@@ -304,17 +304,21 @@ Limits: only conversations of a Watchtower terminal row are read; the Context an
 
 agy keeps one JSONL transcript per conversation, so its module implements `agentlog.SessionLogs`, like Copilot's; the importer is `internal/harness/agy/analytics.go`. Only a conversation that an `agy` row of the workbench has or had is read: the chats of Watchtower's own AI calls (ACP) have no such row and never count here, as the usage ledger already counts them. The file is that conversation's `transcript_full.jsonl` in agy's home, found by its id and never through a symlink. A path stored in the row is not followed: one that passed the checks would be the same file.
 
-- **Rows.** `owner_turn` for each prompt (told apart as the session feed does: owner, `hook` for the start brief, `notification` for what others typed), for a subagent's answer, and for an interrupt; `api_call` for each answer, with its model and tokens; `tool` for each call. A key is the conversation and the line's offset, so a line read again is the same row.
-- **Calls and results.** agy's results name no call; the importer pairs them with the feed's own rule (`calls.match`). An answer and its results are read as one unit: the offset stays before the answer until every result is there or the next answer comes, and a slice is not cut inside it. What is known meanwhile is stored, and the next read starts at the answer and updates the same rows.
-- **Outcomes** are only the ones captured from agy: ok, error (a command's exit code is `exit_code`), denied by the owner, denied by a hook, interrupted. A result that cannot be read, or one after a line that cannot be read, leaves its call `pending`.
+- **Rows.** `owner_turn` for each prompt (told apart as the session feed does: owner, `hook` for the start brief, `notification` for what others typed), for a subagent's answer, and for an interrupt; `api_call` for each answer, with its model and tokens; `tool` for each call; for a compaction (a `CHECKPOINT` step) an `api_call` with the tokens of writing the summary and no model, and, when the step is DONE, a `compaction` with the context's size before it. The size after it and who asked are not in the step. A key is the conversation and the line's offset, so a line read again is the same row.
+- **Calls and results.** agy's results name no call; the importer pairs them with the feed's own rule (`calls.match`). An answer and its results are read as one unit: the offset stays before the answer until every result is there or the next answer comes, and a slice is not cut inside it. What is known meanwhile is stored, and the next read starts at the answer and updates the same rows, a result whose outcome is not known included. Rows are never taken back, so one thing waits: the interrupt that a canceled call means, as a later result may say that the owner declined a call beside it. However a transcript is cut into reads, the rows are the same in the end (`TestAgyAnalyticsEveryCutGivesTheSameRows`).
+- **Outcomes** are only the ones captured from agy: ok, error (a command's exit code is `exit_code`), denied by the owner, denied by a hook, interrupted. A result that cannot be read ends its call, which stays `pending`. A line without a readable type may have been a result: the plain results after it are given to no call, and a subagent's start only to the one call that can have it. A step of another type is no result, and changes nothing. The feed has the same rule (`calls.missed`).
 - **Tokens and cost.** Tokens are agy's own figures; `input_tokens` is without the cached ones. When a session has none, the report says "tokens not reported by Antigravity". The price tables have no Gemini model, so its cost is 0 with `cost_estimated`.
-- **When something stops.** Rows and offset are one transaction (`ApplyAgentLogBatch`), so a crash leaves both or neither. After the host or the app closes, the next scan goes on from the offset. A transcript that got shorter is read again from the start; stored rows stay (AGENTLOG-03).
-- **Writers.** Only this importer, in the daemon and in `agents scan`. Both may read one slice; the first commit moves the offset (compare-and-set), the other writes nothing and reads again on its next pass.
+- **When something stops.** Rows and offset are one transaction (`ApplyAgentLogBatch`), so a crash leaves both or neither. After the host or the app closes, the next scan goes on from the offset. `/compact` only adds lines (same file, old bytes kept).
+- **Writers.** Only this importer, in the daemon and in `agents scan`. Both may read one slice; the first commit moves the offset (compare-and-set), the other writes nothing and reads again on its next pass. While an answer waits for results the offset does not move, so both can store it: the rows are not doubled, but the scan's `EventsWritten` counts them twice, and the one that read less and stores last puts older outcomes back until the next scan.
 
 Limits:
 
 - A subagent has a conversation of its own, and `SessionLogs` cannot name a second file, so only the parent's calls count: the subagents' tokens and tools are missing from the totals.
-- Context and Skills do not measure agy sessions, and no capture shows a compaction, so none is counted.
+- Context and Skills do not measure agy sessions.
+- Only `/compact` was captured. An automatic compaction is assumed to write the same step.
+- Compactions count in the coach's rate per session. The long-session hint (H6) ranks by cost, so it never shows for agy.
+- A canceled `invoke_subagent` call names no subagent, so its answer stays open: its interrupt is stored when the next answer comes.
+- A transcript that got shorter is read from the start, and rows are keyed by offset: the tokens and calls of a rewritten file count twice. No known path of agy 1.6.4 shortens the file.
 - agy stamps a step when it starts, so a long answer counts partly as waiting.
 - A transcript replaced by a different one that is not shorter is not noticed: the offset is kept (the same for every file importer).
 - After a crash the lines of an open unit may be counted twice in the log's unknown-line counts; rows are not doubled.

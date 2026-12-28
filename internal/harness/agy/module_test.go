@@ -53,8 +53,7 @@ func TestAgyModuleInfo(t *testing.T) {
 	a, ok := harness.As[harness.Analytics](h)
 	require.True(t, ok, "every session agent has a row in the report's rules")
 	assert.Empty(t, a.AnalyticsRoots(harness.Env{}))
-	assert.Equal(t, harness.AnalyticsReport{TextVariant: ".agy", CountsDenials: true, PauseKeepsCache: true}, a.AnalyticsReport(),
-		"it stores no compaction, so none may read as zero")
+	assert.Equal(t, harness.AnalyticsReport{TextVariant: ".agy", CountsCompactions: true, CountsDenials: true, PauseKeepsCache: true}, a.AnalyticsReport())
 	assert.False(t, has[harness.Launcher](h))
 	assert.True(t, has[harness.CLILauncher](h))
 	assert.False(t, has[harness.LaunchPending](h))

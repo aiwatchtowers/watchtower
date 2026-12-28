@@ -283,8 +283,52 @@ func TestAgyFeedLateSubagentResults(t *testing.T) {
 			live[a.Ref.AgentID] = a.Ref.Description
 		}
 		assert.Equal(t, c.want, chat, name)
-		if name != "first one's body unknown" { // the live line passes over such a result: there B has A's role
-			assert.Equal(t, c.want, live, name)
+		assert.Equal(t, c.want, live, name)
+	}
+}
+
+// lostLines are lines between an answer's calls and their results that are no
+// step we can read. One without a type may have been a result.
+var lostLines = map[string]struct {
+	line string
+	lost bool
+}{
+	"no JSON":        {"not json\n", true},
+	"no type":        {`{"step_index":1}` + "\n", true},
+	"too long":       {resultLine(strings.Repeat("x", sessionfeed.MaxLineBytes)), true},
+	"a type to come": {stepLine("NEW_STEP", "x", ""), false},
+	"a compaction":   {checkpointLine("x"), false},
+	"an odd prompt":  {`{"type":"USER_INPUT","status":"DONE","content":[1]}` + "\n", false},
+	"an empty line":  {"\n", false},
+}
+
+// After a line that may have been a result the chat does not say which of two
+// calls started a subagent. After any other line it does.
+func TestAgyFeedLostLineBeforeResults(t *testing.T) {
+	for name, c := range lostLines {
+		for _, two := range []bool{false, true} {
+			head := answerWith("A") + c.line
+			want := "A"
+			if two {
+				head = answerWith("A", "B") + c.line
+				if c.lost {
+					want = ""
+				}
+			}
+			text := head + resultLine(createdKid)
+			marker := shown{"subagent", "", kidID + "  " + want + " running"}
+			path := transcriptWith(t, text)
+			assert.Contains(t, shownIn(readFeed(t, convAt(path), nil).Entries), marker, "%s, two: %v", name, two)
+			if name == "too long" {
+				continue // fills the look-back, and the live window
+			}
+			if live := lastLive(t, text); assert.Len(t, live, 1, name) {
+				assert.Equal(t, want, live[0].Ref.Description, "live: %s, two: %v", name, two)
+			}
+			require.NoError(t, os.WriteFile(path, []byte(head), 0o600))
+			first := readFeed(t, convAt(path), nil)
+			require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
+			assert.Contains(t, shownIn(upsert(first, readFeed(t, convAt(path), cursorOf(t, first)))), marker, "%s, two: %v, in two reads", name, two)
 		}
 	}
 }

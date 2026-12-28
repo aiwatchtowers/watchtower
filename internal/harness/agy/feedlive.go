@@ -1,6 +1,7 @@
 package agy
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -19,8 +20,10 @@ type liveState struct {
 	// results of its calls do not start it again.
 	ended bool
 	calls calls
-	open  string // the action that runs
-	kids  map[string]sessionfeed.SubagentRef
+	// compacting: the owner typed /compact, whose turn has no answer.
+	compacting bool
+	open       string // the action that runs
+	kids       map[string]sessionfeed.SubagentRef
 }
 
 // LiveLines implements sessionfeed.PulledFeed. A step is written when it ends,
@@ -31,6 +34,9 @@ func (module) LiveLines(sessionfeed.Conversation) func([]byte) (sessionfeed.Live
 	return func(line []byte) (sessionfeed.LiveEvent, error) {
 		s, kind := decodeStep(line)
 		if kind != lineStep {
+			if len(bytes.TrimSpace(line)) > 0 {
+				st.calls.missed(s.Type)
+			}
 			return sessionfeed.LiveEvent{}, nil
 		}
 		return st.step(s), nil
@@ -43,17 +49,19 @@ func (st *liveState) step(s feedStep) sessionfeed.LiveEvent {
 	switch s.Type {
 	case stepUser:
 		e.TurnStart = true
-		st.calls, st.open = nil, ""
+		st.calls, st.open = calls{}, ""
+		cmd, _, _ := strings.Cut(strings.TrimSpace(s.ownerText()), " ")
+		st.compacting = cmd == "/compact"
 	case stepModel:
 		e.Done, st.open = st.open, ""
-		st.calls = callsOf(s)
-		if s.declined() || len(st.calls) == 0 {
+		st.calls, st.compacting = callsOf(s), false
+		if s.declined() || len(st.calls.all) == 0 {
 			e.TurnEnd = true
 			break
 		}
 		e.Working = true
 		e.Start = st.next(s)
-		for _, c := range st.calls {
+		for _, c := range st.calls.all {
 			if ref, ok := st.kids[c.text("Recipient")]; ok && c.name == toolMessage {
 				e.Agents = append(e.Agents, st.agent(ref, sessionfeed.StatusRunning))
 			}
@@ -70,6 +78,8 @@ func (st *liveState) step(s feedStep) sessionfeed.LiveEvent {
 		}
 		e.Working = true
 		e.Start = st.next(s)
+	case stepCompact:
+		e.TurnEnd, st.compacting = st.compacting, false
 	case stepSystem:
 		sender, text, ok := s.message()
 		switch {
@@ -105,7 +115,7 @@ func (st *liveState) next(s feedStep) *sessionfeed.LiveAction {
 		return nil
 	}
 	st.open = strconv.Itoa(st.n)
-	tool, summary := st.calls[i].shown()
+	tool, summary := st.calls.all[i].shown()
 	return &sessionfeed.LiveAction{ID: st.open, Tool: tool, Summary: summary, StartedAt: s.at()}
 }
 

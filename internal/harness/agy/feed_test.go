@@ -143,8 +143,17 @@ func TestAgyFeedEntries(t *testing.T) {
 			{agent, "", "Started a subagent to reply with `pear`; waiting for its response."},
 			{event, `Agent "Single Word Responder" answered`, "pear"},
 		},
+		"compacted": { // the summary is no one's message
+			{owner, "", "Reply with one word: alpha"}, {agent, "", "alpha"},
+			{owner, "", "Run the shell command: echo beta"}, {Kind: agent},
+			{owner, "", "/compact"},
+			{owner, "", "Reply with one word: gamma"}, {agent, "", "gamma"},
+		},
 	} {
-		got := shownIn(readFeed(t, convAt(transcriptOf(t, name, 0)), nil).Entries)
+		res := readFeed(t, convAt(transcriptOf(t, name, 0)), nil)
+		assert.Empty(t, res.Unknown, name)
+		assert.False(t, res.Partial, name)
+		got := shownIn(res.Entries)
 		require.Len(t, got, len(want), name)
 		for i, w := range want {
 			if w.Text == "" {
@@ -560,14 +569,17 @@ func TestAgyFeedLive(t *testing.T) {
 		path string
 		want now
 	}{
-		"prompt":             {transcriptOf(t, "tool_run", 1), now{active: true}},
-		"command runs":       {transcriptOf(t, "tool_run", 2), now{active: true, current: "Write made.txt and read notes.md", tool: "Bash"}},
-		"command ended":      {transcriptOf(t, "tool_run", 3), now{active: true, latest: "Write made.txt and read notes.md"}},
-		"answered":           {transcriptOf(t, "tool_run", 4), now{}},
-		"interrupted":        {transcriptOf(t, "interrupted_tool", 0), now{}},
-		"answer canceled":    {transcriptOf(t, "interrupted_answer", 2), now{}},
-		"declined":           {transcriptOf(t, "declined_tool", 3), now{}},
-		"denied by a hook":   {transcriptOf(t, "denied_by_hook", 5), now{active: true, latest: "Run echo DENYME command"}},
+		"prompt":           {transcriptOf(t, "tool_run", 1), now{active: true}},
+		"command runs":     {transcriptOf(t, "tool_run", 2), now{active: true, current: "Write made.txt and read notes.md", tool: "Bash"}},
+		"command ended":    {transcriptOf(t, "tool_run", 3), now{active: true, latest: "Write made.txt and read notes.md"}},
+		"answered":         {transcriptOf(t, "tool_run", 4), now{}},
+		"interrupted":      {transcriptOf(t, "interrupted_tool", 0), now{}},
+		"answer canceled":  {transcriptOf(t, "interrupted_answer", 2), now{}},
+		"declined":         {transcriptOf(t, "declined_tool", 3), now{}},
+		"denied by a hook": {transcriptOf(t, "denied_by_hook", 5), now{active: true, latest: "Run echo DENYME command"}},
+		"compacted":        {transcriptOf(t, "compacted", 10), now{}},
+		"compacted midway": {transcriptWith(t, answerWith("run_command", "read_file")+exited("0")+checkpointLine("x")),
+			now{active: true, current: "Read", tool: "Read", latest: "Bash"}},
 		"child answered":     {transcriptOf(t, "subagent_parent", 5), now{active: true}},
 		"MCP tool":           {transcriptWith(t, stepLine(stepModel, "", `,"tool_calls":[{"name":"call_mcp_tool","args":{"ServerName":"wt","ToolName":"ping"}}]`)), now{active: true, current: "ping · wt", tool: "mcp__wt__ping"}},
 		"first of two":       {transcriptOf(t, "parallel_declined", 2), now{active: true, current: "Read par1.txt", tool: "Bash"}},
