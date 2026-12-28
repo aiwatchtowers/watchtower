@@ -23,7 +23,7 @@ var ownCommands = []ownCommand{
 	{path: "ai local pull"}, {path: "ai local set"}, {path: "ai query", flags: []string{"--compose=watchman_goal"}},
 	{path: "aoh accept"}, {path: "aoh link"}, {path: "aoh unlink"},
 	{path: "automations auto", unless: "off"}, {path: "automations confirm"}, {path: "automations delete"}, {path: "automations enable"},
-	{path: "automations preview"}, {path: "automations reply"}, {path: "automations reset"},
+	{path: "automations preview"}, {path: "automations push"}, {path: "automations push-resolve"}, {path: "automations reply"}, {path: "automations reset"},
 	{path: "automations save", flags: []string{"--confirm-hash", "--path=builtin:"}},
 	{path: "automations session-ended"}, {path: "automations session-launched"}, {path: "automations upgrade-builtins"},
 	{path: "browser disable"}, {path: "browser enable"},
