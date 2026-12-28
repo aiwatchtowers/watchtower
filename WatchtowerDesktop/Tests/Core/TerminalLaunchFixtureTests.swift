@@ -149,6 +149,7 @@ final class TerminalLaunchFixtureTests: XCTestCase {
         input("config file needs codex launch args", mode: codex(), configFile: configFile),
         input("opencode new, no prompt", mode: flagged(), codex: flagArgs),
         input("opencode new, prompt starting with a dash", mode: flagged("-s 'x'"), codex: flagArgs, setup: setup),
+        input("opencode new, prompt ending in an @word", mode: flagged("say hello @notes.txt"), codex: flagArgs),
         input("opencode resume", mode: flagged(resume: true), codex: flagArgs),
         input("opencode new without launch args", mode: flagged("go")),
         input("config file on an opencode start with setup", mode: flagged("go"), codex: flagArgs, setup: setup, configFile: configFile),

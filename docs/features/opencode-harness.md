@@ -121,7 +121,9 @@ a provider key (`TestOpenCodeAgentClient_Environment`).
 `workbench launch-args` gives the binary, `--standalone` and the names of the
 session and prompt flags; `sessionstart` or the app makes of them a login shell
 command that execs `opencode --standalone -s <id>`, with `-p <prompt>` on a new
-session only. In a session Watchman covers the prompt is no argument: the
+session only. The command adds one space after the prompt: a short prompt that is
+only a `/word` or ends in an `@word` opens a list, and the list takes the Return
+(`TestOpenCodeLaunchRecipe`). In a session Watchman covers the prompt is no argument: the
 session host types it once the plugin has marked itself
 ([adding-a-harness.md](adding-a-harness.md), "The session host watches such a
 run"). The

@@ -114,7 +114,7 @@ func TestLaunchRecipe_EmptyOptionalPairDropped(t *testing.T) {
 		start Start
 		want  string
 	}{
-		"new, no id":    {Start{Prompt: &prompt}, `'/opt/a' '--mode' 'x' '-i' "$WATCHTOWER_FIRST_PROMPT"`},
+		"new, no id":    {Start{Prompt: &prompt}, `'/opt/a' '--mode' 'x' '-i' "${WATCHTOWER_FIRST_PROMPT:+$WATCHTOWER_FIRST_PROMPT }"`},
 		"resume, no id": {Start{Resume: true}, `'/opt/a' '--mode' 'x'`},
 		"an id":         {Start{SessionID: launchTestID, Resume: true}, `'/opt/a' '--mode' 'x' '-r' '` + launchTestID + `'`},
 	} {

@@ -55,7 +55,8 @@ func binaryEnv(bin string) harness.Env {
 // agy's row in `agents --json` as a launch reads it: the CLI answers the
 // launch (no recipe in the row), the folder's trust is prepared first, and the
 // agent can stop at a prompt of its own. Then the argv: the edit mode always,
-// the first prompt behind -i, no model of ours.
+// the first prompt behind -i with the shared launch's space after it, no model
+// of ours.
 func TestAgyLaunchRecipe(t *testing.T) {
 	rows := agentsjson.Static().Harnesses
 	i := slices.IndexFunc(rows, func(r agentsjson.Row) bool { return r.ID == string(ID) })
@@ -81,7 +82,7 @@ func TestAgyLaunchRecipe(t *testing.T) {
 		"leading dash":       {"--help me", " --help me"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, "[--mode][accept-edits][-i]["+tc.want+"]"+tail, run(sessionagent.Start{Prompt: &tc.brief}))
+			assert.Equal(t, "[--mode][accept-edits][-i]["+tc.want+" ]"+tail, run(sessionagent.Start{Prompt: &tc.brief}))
 		})
 	}
 	assert.Equal(t, "[--mode][accept-edits]"+tail, run(sessionagent.Start{}), "no brief, no -i")

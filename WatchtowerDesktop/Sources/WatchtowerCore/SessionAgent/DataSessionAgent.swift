@@ -130,7 +130,7 @@ package struct DataSessionAgent: SessionAgent {
     }
 
     /// `script` for launch arguments with a session flag: `<binary>
-    /// <launch-args…> <session flag> '<id>' [<prompt flag> "$PROMPT"]`, a new
+    /// <launch-args…> <session flag> '<id>' [<prompt flag> "$PROMPT "]`, a new
     /// session and a resume alike, the flag left out without an id (an agent
     /// that mints its own), after the prepared files' notice line, if
     /// any (`TerminalLaunch.launchNoticeEnv`), and their exports, evaluated
@@ -143,7 +143,13 @@ package struct DataSessionAgent: SessionAgent {
                      "-u", TerminalLaunch.launchNoticeEnv, "-u", TerminalLaunch.launchExportsEnv,
                      quote(launch.binary)] + launch.args.map(quote)
         if let id = start.sessionID, !id.isEmpty { words += [quote(launch.sessionFlag), quote(id)] }
-        if start.newPrompt != nil { words += [quote(launch.promptFlag), "\"$\(TerminalLaunch.firstPromptEnv)\""] }
+        if start.newPrompt != nil {
+            // The space closes a list a short "/word" or a last "@word" opens,
+            // which would take the Return; an empty prompt stays empty. As Go's
+            // `FlagLaunchCommand` (internal/sessionagent/launch.go).
+            let env = TerminalLaunch.firstPromptEnv
+            words += [quote(launch.promptFlag), "\"${\(env):+$\(env) }\""]
+        }
         return "[ -z \(notice) ] || printf '%s\\n' \(notice); eval \"$\(TerminalLaunch.launchExportsEnv)\"; "
             + pathPrefix(launch) + words.joined(separator: " ")
     }

@@ -44,7 +44,7 @@ Calls speak ACP (`agy acp`), one process per call. A chat keeps its process betw
 
 ## A session
 
-`agy --mode accept-edits`, plus `-i <launch prompt>` on a start that has one and `-r <id>` on a resume. Every launch passes `--mode accept-edits`, because the default agent mode of 1.6.4 is `auto`. No `--model` and no `--effort` are passed (#3775).
+`agy --mode accept-edits`, plus `-i <launch prompt>` on a start that has one and `-r <id>` on a resume. Every launch passes `--mode accept-edits`, because the default agent mode of 1.6.4 is `auto`. No `--model` and no `--effort` are passed (#3775). The launch command is the one OpenCode uses (`sessionagent.FlagLaunchCommand`), which adds one space after the prompt; agy 1.6.4 submits a prompt with and without it, one that ends in `@file` or is a lone `/word` included.
 
 **Two files in the bench folder** (`workbench_install.go`): `.agents/hooks.json` and `.agents/mcp_config.json`. agy takes no per-run flag for hooks or MCP servers, and nothing user-level is installed.
 

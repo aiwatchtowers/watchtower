@@ -110,16 +110,20 @@ func launchRunner(t *testing.T) (run func(s sessionagent.Start, env ...string) s
 // A new session's argv is exactly `--standalone -s <id> -p <brief>`, with no
 // model: the owner's OpenCode picks it (spec P10). The brief is one element
 // whatever is in it; one that begins with "-" gets a space in front, else it
-// reads as a flag.
+// reads as a flag. A space ends it: a list that a short "/word" or a last
+// "@word" opens would take the Return, and nothing would be sent (l1live).
 func TestOpenCodeLaunchRecipe(t *testing.T) {
 	run, dir := launchRunner(t)
 	tail := "\nunset|unset|unset|" + dir + "\nunset|unset|unset\n"
 	for name, tc := range map[string]struct{ brief, want string }{
-		"quotes and dollars": {`fix "$HOME" it's $(id)`, `fix "$HOME" it's $(id)`},
-		"newlines":           {"line 1\n\nline 3\n", "line 1\n\nline 3\n"},
-		"backticks":          {"run `id`; \\ ${PATH} * ~", "run `id`; \\ ${PATH} * ~"},
-		"leading dash":       {"--help me", " --help me"},
-		"model flag":         {"-m acme/m1", " -m acme/m1"},
+		"quotes and dollars": {`fix "$HOME" it's $(id)`, `fix "$HOME" it's $(id) `},
+		"newlines":           {"line 1\n\nline 3\n", "line 1\n\nline 3\n "},
+		"backticks":          {"run `id`; \\ ${PATH} * ~", "run `id`; \\ ${PATH} * ~ "},
+		"leading dash":       {"--help me", " --help me "},
+		"at word at the end": {"say hello @notes.txt", "say hello @notes.txt "},
+		"only a slash word":  {"/help", "/help "},
+		"empty":              {"", ""},
+		"model flag":         {"-m acme/m1", " -m acme/m1 "},
 	} {
 		t.Run(name, func(t *testing.T) {
 			assert.Equal(t, "[--standalone][-s]["+testSession+"][-p]["+tc.want+"]"+tail, run(sessionagent.Start{Prompt: &tc.brief}))

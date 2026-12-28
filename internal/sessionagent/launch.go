@@ -66,7 +66,7 @@ const flagLoginCommand = `exec /bin/sh -c 'eval "$` + LaunchScriptEnv + `"'`
 
 // FlagLaunchCommand runs an agent as `workbench launch-args` resolved it
 // (s.Binary) when that answer has a session flag: `<binary> <args…>
-// [<session flag> <id>] [<prompt flag> "$PROMPT"]`, a new session and a resume
+// [<session flag> <id>] [<prompt flag> "$PROMPT "]`, a new session and a resume
 // alike. Without an id the session flag goes too: behind it the agent would
 // read an empty id or the next flag. A resume has no prompt.
 // PrepareSession's notice line is printed first and unset; its exports are
@@ -99,7 +99,10 @@ func FlagLaunchCommand(s Start) LaunchCommand {
 		words = append(words, ShellQuote(s.Binary.SessionFlag), ShellQuote(s.SessionID))
 	}
 	if prompt != nil {
-		words = append(words, ShellQuote(s.Binary.PromptFlag), `"$`+FirstPromptEnv+`"`)
+		// The space closes a list a short "/word" or a last "@word" opens,
+		// which would take the Return (seen in OpenCode); an empty prompt
+		// stays empty.
+		words = append(words, ShellQuote(s.Binary.PromptFlag), `"${`+FirstPromptEnv+`:+$`+FirstPromptEnv+` }"`)
 	}
 	return LaunchCommand{
 		Command: flagLoginCommand,
