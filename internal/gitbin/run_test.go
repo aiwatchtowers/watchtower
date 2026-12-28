@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"watchtower/internal/proctest"
 )
@@ -327,6 +328,53 @@ func TestExec_WithProcessGroupReapsChildrenOnTimeout(t *testing.T) {
 	}
 	// A child that outlived its group's kill sleeps on, and this hangs until
 	// go test -timeout.
+	proctest.WaitProcessExit(t, pid)
+}
+
+// WithGracefulStop asks the group to end before it kills it; nobody else's
+// process gets the chance. The loop keeps the shell there for its signal when
+// the sleep goes first.
+func TestExec_WithGracefulStopAsksTheGroupFirst(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		ctx  context.Context
+		want bool
+	}{
+		{"graceful", WithGracefulStop(context.Background(), time.Minute), true},
+		{"process group", WithProcessGroup(context.Background()), false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			pid, cancel, result := startedChild(t, c.ctx, func(ctx context.Context, script, fifo string) error {
+				// Not before the sleep is forked, which would catch the signal
+				// with the shell's trap until it is a sleep.
+				script = strings.Replace(script, "&", "& trap 'echo > asked; exit 1' TERM;", 1) + "; while :; do :; done"
+				_, _, err := Exec(ctx, dir, nil, "/bin/sh", "-c", script, "sh", fifo)
+				return err
+			})
+			cancel()
+			if err := <-result; err == nil {
+				t.Fatal("a cut-off run reported success")
+			}
+			proctest.WaitProcessExit(t, pid)
+			if _, err := os.Stat(filepath.Join(dir, "asked")); (err == nil) != c.want {
+				t.Fatalf("asked to end = %v, want %v", err == nil, c.want)
+			}
+		})
+	}
+}
+
+// A group that does not end when asked is killed after the grace.
+func TestExec_WithGracefulStopKillsAGroupThatStays(t *testing.T) {
+	dir := t.TempDir()
+	pid, cancel, result := startedChild(t, WithGracefulStop(context.Background(), time.Millisecond), func(ctx context.Context, script, fifo string) error {
+		_, _, err := Exec(ctx, dir, nil, "/bin/sh", "-c", "trap '' TERM; "+script, "sh", fifo)
+		return err
+	})
+	cancel()
+	if err := <-result; err == nil {
+		t.Fatal("a cut-off run reported success")
+	}
 	proctest.WaitProcessExit(t, pid)
 }
 

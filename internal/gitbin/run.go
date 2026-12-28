@@ -741,11 +741,28 @@ func WithProcessGroup(ctx context.Context) context.Context {
 	return context.WithValue(ctx, groupKey{}, true)
 }
 
+// gracefulKey carries the grace of WithGracefulStop.
+type gracefulKey struct{}
+
+// WithGracefulStop is WithProcessGroup, but when ctx ends the group is asked
+// first (SIGTERM: git then removes its lock files) and what is left of it is
+// killed once the process has ended, after grace at the latest. For a git that
+// writes where a lock left behind would stop the owner's own git. grace is
+// also how long a process that a finished git left behind may hold its output
+// (exec.ErrWaitDelay).
+func WithGracefulStop(ctx context.Context, grace time.Duration) context.Context {
+	return context.WithValue(ctx, gracefulKey{}, grace)
+}
+
 // run is ExecEnv; group (or a WithProcessGroup ctx) puts the process in its
-// own process group, killed whole when ctx ends.
+// own process group, killed whole when ctx ends; so does WithGracefulStop,
+// with its warning first.
 func run(ctx context.Context, dir string, extraEnv []string, stdin []byte, group bool, name string, args ...string) (stdout, stderr []byte, err error) {
 	c := exec.CommandContext(ctx, name, args...)
-	if group || ctx.Value(groupKey{}) != nil {
+	c.WaitDelay = time.Second
+	if grace, ok := ctx.Value(gracefulKey{}).(time.Duration); ok {
+		defer stopGracefully(c, grace)()
+	} else if group || ctx.Value(groupKey{}) != nil {
 		c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		c.Cancel = func() error { return syscall.Kill(-c.Process.Pid, syscall.SIGKILL) }
 	}
@@ -756,7 +773,6 @@ func run(ctx context.Context, dir string, extraEnv []string, stdin []byte, group
 	})
 	env = append(env, "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true", "GH_PROMPT_DISABLED=1", "LC_ALL=C")
 	c.Env = append(env, extraEnv...)
-	c.WaitDelay = time.Second
 	if stdin != nil {
 		c.Stdin = bytes.NewReader(stdin)
 	}
@@ -764,4 +780,22 @@ func run(ctx context.Context, dir string, extraEnv []string, stdin []byte, group
 	c.Stdout, c.Stderr = &out, &errOut
 	err = c.Run()
 	return out.Bytes(), bytes.TrimSpace(errOut.Bytes()), err
+}
+
+// stopGracefully sets c up for WithGracefulStop. sweep, called once c has
+// run, kills what a cut-off run left of the group; the end of WaitDelay killed
+// only c itself.
+func stopGracefully(c *exec.Cmd, grace time.Duration) (sweep func()) {
+	stopped := false // written before Run returns
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	c.WaitDelay = grace
+	c.Cancel = func() error {
+		stopped = true
+		return syscall.Kill(-c.Process.Pid, syscall.SIGTERM)
+	}
+	return func() {
+		if stopped {
+			_ = syscall.Kill(-c.Process.Pid, syscall.SIGKILL)
+		}
+	}
 }
