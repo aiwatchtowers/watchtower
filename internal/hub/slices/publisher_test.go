@@ -10,7 +10,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -750,5 +752,195 @@ func TestNoKeysPublishesNothing(t *testing.T) {
 	}
 	if len(r.tr.Frames()) != 0 {
 		t.Fatal("published without keys")
+	}
+}
+
+// outcomeTransport is the fake refusing single records in their outcomes (as
+// the CloudKit bridge does): each wire name of refuse with its error, the
+// rest saved by the fake. before runs at the start of each Save.
+type outcomeTransport struct {
+	*memfake.Fake
+	refuse map[string]error
+	before func()
+}
+
+func (t *outcomeTransport) Save(ctx context.Context, items []transport.SaveItem) ([]transport.Outcome, error) {
+	if t.before != nil {
+		t.before()
+	}
+	outs := make([]transport.Outcome, len(items))
+	var (
+		rest []transport.SaveItem
+		at   []int
+	)
+	for i, it := range items {
+		if err, ok := t.refuse[it.Record.WireName()]; ok {
+			outs[i] = transport.Outcome{Refused: err}
+			continue
+		}
+		rest, at = append(rest, it), append(at, i)
+	}
+	if len(rest) == 0 {
+		return outs, nil
+	}
+	saved, err := t.Fake.Save(ctx, rest)
+	if err != nil {
+		return nil, err
+	}
+	for j, o := range saved {
+		outs[at[j]] = o
+	}
+	return outs, nil
+}
+
+// #3866: a save that refuses every record `unavailable` is the transport not
+// answering: the cycle stops at that kind, the later ones are not read, and
+// all of them wait for the backed-off retry.
+func TestEveryRecordRefusedUnavailableStopsTheCycle(t *testing.T) {
+	// The heartbeat's save is its one record, so its refusal stops the cycle
+	// at the first kind.
+	for _, first := range []Kind{"owner_ask", KindHeartbeat} {
+		t.Run(string(first), func(t *testing.T) {
+			r := newRig(t, transport.KindRelay)
+			a, later := &fakeSource{kind: first}, &fakeSource{kind: "target"}
+			if first == KindHeartbeat {
+				a.set(item("", `{"v":1}`))
+			} else {
+				a.set(item("1", `{"id":1}`), item("2", `{"id":2}`))
+			}
+			later.set(item("1", `{"id":1}`))
+			r.tr.RefuseWrites(testZone, transport.ErrUnavailable)
+			rep, err := r.publisher(later, a).Cycle(context.Background(), nil)
+			if !errors.Is(err, transport.ErrUnavailable) || !errors.Is(rep.Stop, transport.ErrUnavailable) {
+				t.Fatalf("Cycle = %+v, %v; want a cycle-wide unavailable stop", rep, err)
+			}
+			if !slices.Equal(rep.Unfinished, []Kind{first, "target"}) || len(rep.Skipped) != 0 || rep.Saved != 0 {
+				t.Errorf("Cycle = %+v", rep)
+			}
+			if n := len(later.readTimes()); n != 0 {
+				t.Errorf("the later kind was read %d times", n)
+			}
+		})
+	}
+
+	t.Run("Run backs off", func(t *testing.T) {
+		r := newRig(t, transport.KindRelay)
+		ask, target := &fakeSource{kind: "owner_ask"}, &fakeSource{kind: "target"}
+		ask.set(item("1", `{"id":1}`))
+		target.set(item("1", `{"id":1}`))
+		r.tr.RefuseWrites(testZone, transport.ErrUnavailable)
+		ru := r.runFake(ask, target)
+		wantReads := func(what string, asks, targets int) {
+			t.Helper()
+			if a, g := len(ask.readTimes()), len(target.readTimes()); a != asks || g != targets {
+				t.Fatalf("%s: owner_ask read %d times, target %d; want %d and %d", what, a, g, asks, targets)
+			}
+		}
+		wantReads("first cycle", 1, 0)
+		ru.step(RetryFirst)
+		wantReads("first retry", 2, 0)
+		ru.step(RetryFirst)
+		wantReads("within the doubled wait", 2, 0)
+		ru.step(RetryFirst)
+		wantReads("second retry", 3, 0)
+		r.tr.RefuseWrites(testZone, nil)
+		ru.step(4 * RetryFirst)
+		wantReads("once the transport answers", 4, 1)
+		if len(r.live()) != 2 {
+			t.Fatalf("%d records live, want both", len(r.live()))
+		}
+	})
+}
+
+// A save with any record saved, or refused for another reason, keeps the
+// per-record path: the refused records are skipped and the cycle goes on.
+func TestASaveNotWhollyUnavailableGoesOn(t *testing.T) {
+	for name, refuse := range map[string][2]error{
+		"one unavailable, one saved":          {transport.ErrUnavailable, nil},
+		"every record another reason":         {transport.ErrForbidden, transport.ErrForbidden},
+		"one unavailable, one another reason": {transport.ErrUnavailable, transport.ErrRecordTooLarge},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, transport.KindRelay)
+			tr := &outcomeTransport{Fake: r.tr, refuse: map[string]error{}}
+			want := []string{}
+			for i, err := range refuse {
+				if plain := fmt.Sprintf("owner_ask-%d", i+1); err != nil {
+					tr.refuse[r.wireName(plain)] = err
+					want = append(want, plain)
+				}
+			}
+			ask, target := &fakeSource{kind: "owner_ask"}, &fakeSource{kind: "target"}
+			ask.set(item("1", `{"id":1}`), item("2", `{"id":2}`))
+			target.set(item("1", `{"id":1}`))
+			rep := r.cycle(r.publisherWith(Config{Transport: tr}, ask, target))
+			if !slices.Equal(rep.Skipped, want) || len(rep.Unfinished) != 0 || rep.Stop != nil {
+				t.Errorf("Cycle = %+v, want %v skipped", rep, want)
+			}
+			if _, ok := r.live()[r.wireName("target-1")]; !ok {
+				t.Error("the later kind was not saved")
+			}
+		})
+	}
+}
+
+// A kind the transport refused whole is not counted as republished after a
+// rotation: the republish waits and counts it when it goes.
+func TestRepublishWaitsForAKindRefusedUnavailable(t *testing.T) {
+	logs := logcanary.Capture(t)
+	r := newRig(t, transport.KindRelay)
+	src := &fakeSource{kind: "target"}
+	src.set(item("1", `{"id":1}`))
+	p := r.publisher(src)
+	r.cycle(p)
+	if err := r.kr.Rotate(identity.ReasonManual); err != nil {
+		t.Fatal(err)
+	}
+	r.tr.RefuseWrites(testZone, transport.ErrUnavailable)
+	r.advance(time.Second)
+	if _, err := p.Cycle(context.Background(), nil); !errors.Is(err, transport.ErrUnavailable) {
+		t.Fatalf("Cycle = %v", err)
+	}
+	line := regexp.MustCompile(`hub: rotation republish: .*`)
+	if got := line.FindAllString(logs.String(), -1); len(got) != 0 {
+		t.Fatalf("republish lines %q while the kind was refused", got)
+	}
+	r.tr.RefuseWrites(testZone, nil)
+	r.advance(time.Second)
+	r.cycle(p)
+	got := line.FindAllString(logs.String(), -1)
+	if len(got) != 1 || !strings.HasPrefix(got[0], "hub: rotation republish: complete, 1 records,") {
+		t.Fatalf("republish lines %q, want one complete line with 1 record", got)
+	}
+}
+
+// A pause that lands during a save refused whole: PauseFor returns, the
+// refusal keeps its error (as a whole-call one does), nothing is recorded and
+// the resume's diff saves every kind.
+func TestPauseDuringASaveRefusedUnavailable(t *testing.T) {
+	r := newRig(t, transport.KindRelay)
+	ask, target := &fakeSource{kind: "owner_ask"}, &fakeSource{kind: "target"}
+	ask.set(item("1", `{"id":1}`))
+	target.set(item("1", `{"id":1}`))
+	tr := &outcomeTransport{Fake: r.tr, refuse: map[string]error{r.wireName("owner_ask-1"): transport.ErrUnavailable}}
+	var p *Publisher
+	during, paused := pauseOnce(&p)
+	tr.before = during
+	p = r.publisherWith(Config{Transport: tr}, ask, target)
+	rep, err := p.Cycle(context.Background(), nil)
+	<-paused
+	if !errors.Is(err, transport.ErrUnavailable) || !slices.Equal(rep.Unfinished, []Kind{"owner_ask", "target"}) {
+		t.Fatalf("Cycle = %+v, %v", rep, err)
+	}
+	if n := len(target.readTimes()); n != 0 {
+		t.Errorf("the later kind was read %d times", n)
+	}
+	if hashes, err := r.st.SliceHashes("owner_ask"); err != nil || len(hashes) != 0 {
+		t.Errorf("slice state = %+v, %v; want nothing recorded", hashes, err)
+	}
+	delete(tr.refuse, r.wireName("owner_ask-1"))
+	p.ResumeFor("switch")
+	if rep := r.cycle(p); rep.Saved != 2 {
+		t.Fatalf("after the resume = %+v", rep)
 	}
 }

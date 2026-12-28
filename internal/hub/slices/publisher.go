@@ -1465,6 +1465,8 @@ func (p *Publisher) diffItems(k Kind, items []Item, known map[string]state.Slice
 // saveChanged saves k's changed records in one Save, then their signals,
 // and records the hashes of those saved in one transaction (refused while
 // the epoch moved since the cycle read it); wrote is true when any was saved.
+// A save that refused every record `unavailable` is an error, as a failed
+// call is: cycle-wide, it stops the cycle (#3866).
 func (p *Publisher) saveChanged(ctx cycleCtx, k Kind, epoch uint32, saves []transport.SaveItem, pending []pushed, rep *CycleReport) (wrote bool, err error) {
 	// One Save per kind, not chunked here: after a rotation or a new phone
 	// a big kind goes as one Save of up to N sealed records. The transport
@@ -1480,6 +1482,9 @@ func (p *Publisher) saveChanged(ctx cycleCtx, k Kind, epoch uint32, saves []tran
 	}
 	if len(outs) != len(saves) {
 		return false, fmt.Errorf("slices: saving %s: %d outcomes for %d records", k, len(outs), len(saves))
+	}
+	if everyUnavailable(outs) {
+		return false, fmt.Errorf("slices: saving %s: every record refused: %w", k, outs[0].Refused)
 	}
 	var (
 		done     []pushed
@@ -1542,6 +1547,17 @@ func (p *Publisher) saveChanged(ctx cycleCtx, k Kind, epoch uint32, saves []tran
 		}
 	}
 	return true, nil
+}
+
+// everyUnavailable: there are outcomes and each is a refusal as unavailable,
+// which says the transport does not answer and nothing about a record.
+func everyUnavailable(outs []transport.Outcome) bool {
+	for _, o := range outs {
+		if o.Saved || !errors.Is(o.Refused, transport.ErrUnavailable) {
+			return false
+		}
+	}
+	return len(outs) > 0
 }
 
 // deleteGone deletes from the zone k's records its sources no longer list
