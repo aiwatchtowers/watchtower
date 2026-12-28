@@ -70,11 +70,12 @@ func TestAuto14_SaveReachesMainAndNothingElseMoves(t *testing.T) {
 		return all
 	}
 	// onlyMainMoved: since before, origin has no new or gone ref and only
-	// main points elsewhere.
+	// main moved, by one commit on top of where it was.
 	onlyMainMoved := func(before map[string]string) {
 		t.Helper()
 		after := refs()
 		assert.NotEqual(t, before["refs/heads/main"], after["refs/heads/main"])
+		assert.Equal(t, before["refs/heads/main"], gitAt(t, origin, "log", "-1", "--format=%P", "main"), "the only parent")
 		before["refs/heads/main"] = after["refs/heads/main"]
 		assert.Equal(t, before, after)
 	}
@@ -83,6 +84,7 @@ func TestAuto14_SaveReachesMainAndNothingElseMoves(t *testing.T) {
 		assert.Equal(t, choiceRecipe, gitAt(t, origin, "diff-tree", "--no-commit-id", "--name-only", "-r", "main"))
 	}
 
+	start := refs()
 	approved := recipeSaying("approved")
 	source := filepath.Join(t.TempDir(), "digest.md")
 	require.NoError(t, os.WriteFile(source, []byte(approved), 0o644))
@@ -105,7 +107,9 @@ func TestAuto14_SaveReachesMainAndNothingElseMoves(t *testing.T) {
 	require.Equal(t, later, listed[0].RecipeText)
 	require.True(t, listed[0].Confirmed())
 
-	before, start := mainCommits(), refs()
+	assert.Equal(t, start, refs(), "saving and rescanning send nothing")
+
+	before := mainCommits()
 	_, err = runAutomations(t, "push")
 	require.NoError(t, err)
 	row := pushRow(t, c.d, path)

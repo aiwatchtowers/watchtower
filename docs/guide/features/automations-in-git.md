@@ -47,14 +47,15 @@ Here **main** stands for the name of your repository's main branch.
 The banners and their buttons:
 
 - **Not on main yet**: the file was changed outside the app, or it is an older recipe that was never put in git. **Review…** opens it; confirming it pushes it.
-- **Not pushed to main**: the repository's check refused it. **Edit** the recipe and save. You also see this when the check ran longer than 5 minutes on the third failed try in a row; then changing the recipe does not help: fix the check, then save the recipe again.
-- **Also changed on main**: **Compare…** shows **On main** and **On this Mac** side by side. Choose **Keep Mine** or **Take Main's**; a choice made on an old view is refused, and **Load Again** shows the new one. If main changed on the server and this Mac has not fetched it yet, **Keep Mine** stops at the push and asks again.
+- **Not pushed to main**: the repository's check refused it, or the push, check included, keeps running past 5 minutes. To change the recipe, press **Edit** and save it. If the check was at fault, fix it, then press **Edit** and **Confirm**.
+- **Also changed on main**: **Compare…** shows **On main** and **On this Mac** side by side. Choose **Keep Mine** or **Take Main's**; a choice made on an old view is refused, and **Load Again** shows the new one. **Keep Mine** stops at the push and asks again only if this recipe changed on main once more; other new commits there do not stop it.
 - **acme does not accept pushes to main** (your folder's name): open **Project Setup…** and choose **Only on This Mac**, or allow the push on the server.
 - **Could not push to main**: fix what git's line says, then **Try Again**.
 
 A deleted automation whose removal cannot reach main without you stays in the list as **Deleted here, still on main**. What you can do depends on the banner:
 
-- The check refused it, or the folder was **Only on This Mac** when you deleted it: **Restore** brings it back turned off, **Try Again** sends the removal.
+- The check refused it: **Restore** brings it back turned off, **Try Again** sends the removal.
+- You deleted it while the folder was **Only on This Mac**: it shows up here only once the folder is **In Git** again and main still holds the recipe, with the same two buttons.
 - **Also changed on main**: **Compare…**.
 - The server does not accept pushes: **Project Setup…**.
 - **Could not push to main**: **Try Again**.
