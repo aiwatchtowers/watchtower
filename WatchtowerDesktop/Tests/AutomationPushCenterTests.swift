@@ -836,6 +836,99 @@ final class AutomationPushCenterTests: XCTestCase {
         XCTAssertNil(center.lastError)
     }
 
+    // MARK: - Where an error is said
+
+    /// A press's failure is said under its own recipe's banner; without a
+    /// banner there, above the list. Never both, never another recipe's.
+    func testAPressFailureIsSaidAtItsRecipe() async throws {
+        go.setRecipes([.refused(recipe), PushStatusFixture(path: second)])
+        let center = makeCenter()
+        await started(center)
+        go.onPush { _ in throw PushGo.failure }
+        await center.tryAgain(recipe)
+        XCTAssertEqual(center.pressError(for: recipe), "pushing recipes: database is locked")
+        XCTAssertNil(center.pressError(for: second))
+        XCTAssertNil(center.pageError)
+
+        await center.tryAgain(second)
+        XCTAssertNil(center.pressError(for: recipe))
+        XCTAssertEqual(center.pageError, "pushing recipes: database is locked", "no banner to say it under")
+    }
+
+    /// The failure goes once its recipe was saved again or reached main.
+    func testAPressFailureGoesWhenItsRecipeMovesOn() async throws {
+        for moved in [PushStatusFixture.refused(recipe, generation: 2), PushStatusFixture(path: recipe, state: "pushed")] {
+            go.setRecipes([.refused(recipe)])
+            go.onPush { _ in PushGo.done }
+            let center = makeCenter()
+            await started(center)
+            go.onPush { _ in throw PushGo.failure }
+            await center.tryAgain(recipe)
+            await center.refresh()
+            XCTAssertNotNil(center.pressError(for: recipe))
+            go.setRecipes([moved])
+            await center.refresh()
+            XCTAssertNil(center.pressError(for: recipe))
+            XCTAssertNil(center.pageError)
+            await center.stopForQuit()
+        }
+    }
+
+    /// What belongs to no recipe is never under one's banner.
+    func testRunReadAndStartErrorsAreThePages() async throws {
+        go.setRecipes([.refused(recipe)])
+        let center = makeCenter()
+        XCTAssertFalse(center.hasRead)
+        await started(center)
+        XCTAssertTrue(center.hasRead)
+        go.onStatus { throw CLIRunnerError.nonZeroExit(code: 1, stderr: "git-status: no such table") }
+        await center.refresh()
+        XCTAssertEqual(center.pageError, "git-status: no such table")
+        center.cannotStart = AutomationPushCenter.confirmNotServed
+        XCTAssertEqual(center.pageError, AutomationPushCenter.confirmNotServed)
+        XCTAssertNil(center.pressError(for: recipe))
+    }
+
+    /// A press while nothing can run says so instead of doing nothing.
+    func testAPressBeforeTheStartSaysWhy() async throws {
+        let center = makeCenter()
+        await center.tryAgain(recipe)
+        XCTAssertEqual(center.pressError(for: recipe), AutomationPushCenter.choiceNotSaved)
+        center.cannotStart = AutomationPushCenter.confirmNotServed
+        await center.tryAgain(recipe)
+        XCTAssertEqual(center.pressError(for: recipe), AutomationPushCenter.confirmNotServed)
+        XCTAssertEqual(go.pushes, [])
+    }
+
+    /// The app quit with a press under way: the next launch shows what the
+    /// row says, and the press itself is nobody's error.
+    func testALaunchAfterAQuitInAPressShowsTheRow() async throws {
+        let gate = AsyncGate()
+        go.setRecipes([.refused(recipe)])
+        let center = makeCenter()
+        await started(center)
+        go.onPush { _ in
+            await gate.wait()
+            throw CancellationError()
+        }
+        let press = Task { await center.tryAgain(recipe) }
+        await untilObserved { center.acting == [self.recipe] }
+        center.stop()
+        XCTAssertEqual(center.acting, [])
+        gate.release()
+        await press.value
+        XCTAssertNil(center.pressError(for: recipe))
+
+        go.onPush { _ in PushGo.done }
+        let next = makeCenter()
+        await started(next)
+        XCTAssertEqual(next.statuses[recipe]?.banner?.buttons, [.edit])
+        XCTAssertEqual(next.acting, [])
+        XCTAssertNil(next.pressError(for: recipe))
+        XCTAssertNil(next.pageError)
+        await next.stopForQuit()
+    }
+
     /// The quit asks a choice being recorded to stop and waits for it, as for
     /// a push. Whether Go took it is not known then: never shown as accepted.
     func testStopWaitsForAChoiceUnderWay() async throws {

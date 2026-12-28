@@ -35,15 +35,23 @@ final class AutomationPushCenter {
 
     /// The last statuses read, by recipe path.
     private(set) var statuses: [String: RecipeGitStatus] = [:]
+    /// The statuses were read once, so a path without one has none.
+    private(set) var hasRead = false
     /// Paths with a press under way.
     private(set) var acting: Set<String> = []
     /// The refusal or failure of the owner's last press first: a later read
     /// that works must not hide it before he saw it.
-    var lastError: String? { cannotStart ?? pressedAgainError ?? pressError ?? runError ?? queueError ?? readError }
+    var lastError: String? { cannotStart ?? pressedAgainError ?? pressFailure?.message ?? runError ?? queueError ?? readError }
+    /// What to say above the list: what belongs to no recipe, and a press
+    /// whose recipe has no banner to say it under.
+    var pageError: String? {
+        let homeless = pressFailure.flatMap { statuses[$0.path]?.banner == nil ? $0.message : nil }
+        return cannotStart ?? homeless ?? runError ?? queueError ?? readError
+    }
 
     /// Why the app does not start the center, for the owner; nil when it may.
     var cannotStart: String?
-    private var pressError: String?
+    private var pressFailure: PressFailure?
     /// The recipe pressed again during its own press; it is said only while
     /// that press lasts.
     private var pressedAgain: String?
@@ -60,6 +68,13 @@ final class AutomationPushCenter {
     var isStarted: Bool { active }
     /// The visible page's own reads are on.
     var readsForThePage: Bool { pageVisible && onScreen }
+
+    /// A press that failed, until its recipe moves on: saved again or pushed.
+    private struct PressFailure {
+        let path: String
+        let message: String
+        var generation: Int64?
+    }
 
     private enum Run: Equatable {
         case due, retryNow
@@ -281,7 +296,7 @@ final class AutomationPushCenter {
             log.error("pushing recipes: \(message, privacy: .public)")
             if case let .path(path) = run {
                 postponed.removeAll { $0 == path }
-                pressError = message
+                failPress(path, message)
             } else {
                 runError = message
             }
@@ -413,6 +428,8 @@ final class AutomationPushCenter {
     private func show(_ all: [RecipeGitStatus]) {
         statuses = Dictionary(all.map { ($0.path, $0) }) { _, last in last }
         readError = nil
+        hasRead = true
+        settlePressFailure()
     }
 
     // MARK: - Notices
@@ -448,7 +465,7 @@ final class AutomationPushCenter {
 
     /// **Try Again**: sends this recipe now, whatever the brake says.
     func tryAgain(_ path: String) async {
-        guard ready, !acting.contains(path) else { return }
+        guard canPress(path) else { return }
         let epoch = epoch
         beginPress(path)
         await pushInLane(path, epoch)
@@ -462,14 +479,7 @@ final class AutomationPushCenter {
     /// made. false: `lastError` says why.
     @discardableResult
     func resolve(_ path: String, _ choice: PushChoice) async -> Bool {
-        guard ready else {
-            pressError = Self.choiceNotSaved
-            return false
-        }
-        guard !acting.contains(path) else {
-            pressedAgain = path
-            return false
-        }
+        guard canPress(path) else { return false }
         let epoch = epoch, cli = cli
         beginPress(path)
         let recording = Task { () -> String? in
@@ -483,7 +493,7 @@ final class AutomationPushCenter {
         choices[path] = recording
         let failure = await recording.value
         // Said also after a stop: the choice must not look accepted.
-        if let failure { pressError = failure }
+        if let failure { failPress(path, failure) }
         guard epoch == self.epoch else { return failure == nil }
         choices[path] = nil
         if failure == nil, case .keepMine = choice {
@@ -493,6 +503,29 @@ final class AutomationPushCenter {
         }
         await endPress(path, epoch)
         return failure == nil
+    }
+
+    /// Why the owner's last press on this recipe came to nothing, for the
+    /// line under its banner; never a run's or a read's error.
+    func pressError(for path: String) -> String? {
+        if pressedAgain == path, let pressedAgainError { return pressedAgainError }
+        return pressFailure.flatMap { $0.path == path ? $0.message : nil }
+    }
+
+    private func canPress(_ path: String) -> Bool {
+        guard ready else {
+            failPress(path, cannotStart ?? Self.choiceNotSaved)
+            return false
+        }
+        guard !acting.contains(path) else {
+            pressedAgain = path
+            return false
+        }
+        return true
+    }
+
+    private func failPress(_ path: String, _ message: String) {
+        pressFailure = PressFailure(path: path, message: message, generation: statuses[path]?.generation)
     }
 
     private func pushPressed(_ path: String, _ epoch: Int) async {
@@ -505,7 +538,7 @@ final class AutomationPushCenter {
             brake()
         } catch {
             guard epoch == self.epoch else { return }
-            pressError = Self.message(error)
+            failPress(path, Self.message(error))
         }
     }
 
@@ -526,7 +559,7 @@ final class AutomationPushCenter {
 
     private func beginPress(_ path: String) {
         acting.insert(path)
-        pressError = nil
+        pressFailure = nil
         pressedAgain = nil
         postponed.removeAll { $0 == path }
     }
@@ -537,7 +570,16 @@ final class AutomationPushCenter {
         await refresh()
         guard epoch == self.epoch else { return }
         acting.remove(path)
+        // The press itself may have given the row a new generation.
+        if pressFailure?.path == path { pressFailure?.generation = statuses[path]?.generation }
+        settlePressFailure()
         pump()
+    }
+
+    private func settlePressFailure() {
+        guard let failure = pressFailure, !acting.contains(failure.path) else { return }
+        let status = statuses[failure.path]
+        if status?.state == .pushed || status?.generation != failure.generation { pressFailure = nil }
     }
 
     private static func message(_ error: Error) -> String {

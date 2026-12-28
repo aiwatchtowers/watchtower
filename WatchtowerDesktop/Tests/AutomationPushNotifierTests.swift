@@ -267,26 +267,46 @@ final class AutomationPushNotifierTests: XCTestCase {
     }
 
     /// The Automations page takes the request when it opens: the recipe's
-    /// card; the request stays readable for the compare panel (Task 10) and
-    /// for a deleted recipe, which has no card of the list's own.
+    /// card, or the card of a recipe deleted here.
     func testThePageTakesTheRequest() async throws {
         let (pool, dbPath) = try TestDatabase.createPool()
         defer { TestDatabase.cleanup(path: dbPath) }
         let vm = AutomationsViewModel(dbPool: pool, cli: AutomationsCLI(runner: UnresolvedCLIRunner()))
         defer { vm.stop() }
-        vm.pendingPushRequest = AutomationPushRequest(path: "/w/a.md", automationID: 6, place: .card)
+        vm.pendingPushRequest = AutomationPushRequest(path: "/w/a.md", automationID: 6, workbenchID: 1, place: .card)
         vm.consumePendingPushRequest()
         XCTAssertNil(vm.pendingPushRequest)
         XCTAssertEqual(vm.panel, .card(6))
 
-        vm.pendingPushRequest = AutomationPushRequest(path: "/w/b.md", automationID: 7, place: .compare)
+        vm.pendingPushRequest = AutomationPushRequest(path: "/w/b.md", automationID: 7, workbenchID: 1, place: .compare)
         vm.consumePendingPushRequest()
         XCTAssertEqual(vm.panel, .card(7), "until the compare panel exists")
 
-        let deleted = AutomationPushRequest(path: "/w/c.md", automationID: 0, place: .card)
-        vm.pendingPushRequest = deleted
+        vm.pendingPushRequest = AutomationPushRequest(path: "/w/c.md", automationID: 0, workbenchID: 1, place: .card)
         vm.consumePendingPushRequest()
-        XCTAssertEqual(vm.pendingPushRequest, deleted, "kept for the deleted recipe's card")
-        XCTAssertEqual(vm.panel, .card(7))
+        XCTAssertNil(vm.pendingPushRequest)
+        XCTAssertEqual(vm.panel, .deletedRecipe("/w/c.md"))
+        XCTAssertNil(vm.selectedID)
+    }
+
+    /// A deleted recipe's card stays until its statuses were read and it is
+    /// not among those that wait; then the list's first row takes its place.
+    func testADeletedRecipesCardGoesWithItsRow() async throws {
+        let (pool, dbPath) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: dbPath) }
+        let vm = AutomationsViewModel(dbPool: pool, cli: AutomationsCLI(runner: UnresolvedCLIRunner()))
+        defer { vm.stop() }
+        vm.toggleSection(AutomationListSections.workbenchID(1))
+        defer { if vm.collapse.collapsed.contains(AutomationListSections.workbenchID(1)) {
+            vm.toggleSection(AutomationListSections.workbenchID(1))
+        } }
+        vm.showDeletedRecipe(path: "/w/c.md", workbenchID: 1)
+        XCTAssertFalse(vm.collapse.collapsed.contains(AutomationListSections.workbenchID(1)), "its group opens")
+        vm.autoSelect(first: 6)
+        XCTAssertEqual(vm.panel, .deletedRecipe("/w/c.md"), "nothing was read yet")
+        vm.autoSelect(first: 6, deleted: ["/w/c.md"])
+        XCTAssertEqual(vm.panel, .deletedRecipe("/w/c.md"))
+        vm.autoSelect(first: 6, deleted: [])
+        XCTAssertEqual(vm.panel, .card(6))
     }
 }

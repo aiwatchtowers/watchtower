@@ -2,9 +2,18 @@ import SwiftUI
 import WatchtowerCore
 import ChatUI
 
+/// Where the card's recipe is, and the press on it.
+struct RecipeGitCardState {
+    var status: RecipeGitStatus?
+    var isActing = false
+    var error: String?
+    /// Every button but **Edit** and **Review…**.
+    var onPress: (RecipeGitStatus.Button) -> Void = { _ in }
+}
+
 /// The automation card (spec A5): the name with its scope and On/Off chips,
 /// **Run Now**, **Edit** and **⋯** (Turn Off / Turn On, Dry Run, Delete…),
-/// the "Needs your confirmation" banner whose **Review…** opens the editor,
+/// where its recipe is, the banners that wait for the owner (`RecipeGitBanner`),
 /// the dry-run result, the description, **It may**, **Limits per run**, the
 /// latest reports and **History**. The recipe itself is reached from **Edit**.
 struct AutomationCardView: View {
@@ -13,6 +22,7 @@ struct AutomationCardView: View {
     let actions: AutomationsTabActions
     let workbenchName: String?
     let now: Date
+    var git = RecipeGitCardState()
     /// **Edit** and the banner's **Review…**: the editor on this automation.
     let onEdit: () -> Void
 
@@ -41,7 +51,7 @@ struct AutomationCardView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 header
-                confirmationBanner
+                banners
                 dryRunResult
                 if let error = vm.detailErrors[automation.id] {
                     Label(error, systemImage: "exclamationmark.triangle")
@@ -126,6 +136,11 @@ struct AutomationCardView: View {
                 Text(AutomationTriggerText.sentence(kind: automation.triggerKind, specJSON: automation.triggerSpecJSON))
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                if let line = RecipeGitPresentation.cardLine(git.status) {
+                    Text(line)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
             Spacer(minLength: Spacing.medium)
             buttonRow
@@ -181,25 +196,21 @@ struct AutomationCardView: View {
 
     // MARK: - Confirmation
 
-    /// "Needs your confirmation" with **Review…** → the editor on the
-    /// unchanged bytes, whose column shows every hashed field (AUTO-06).
-    @ViewBuilder private var confirmationBanner: some View {
-        if automation.needsConfirmation, automation.parseError.isEmpty, automation.removedAt == nil {
-            HStack(spacing: Spacing.cozy) {
-                Image(systemName: "checkmark.shield")
-                    .foregroundStyle(Tone.warning)
-                Text("Needs your confirmation")
-                    .font(.callout.weight(.semibold))
-                Text("It won't run until you confirm it.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button("Review…") { onEdit() }
-                    .buttonStyle(.kitSecondary)
-                    .controlSize(.small)
-            }
-            .padding(Spacing.cozy)
-            .card()
+    /// "Needs your confirmation", whose **Review…** opens the editor on the
+    /// unchanged bytes and their hashed fields (AUTO-06), then what became of
+    /// the recipe's push, with the last press's failure under it.
+    @ViewBuilder private var banners: some View {
+        let banners = RecipeGitPresentation.banners(automation, git.status)
+        ForEach(banners, id: \.title) { banner in
+            RecipeGitBanner(banner: banner, isActing: git.isActing && !banner.isConfirmation,
+                            error: banner == banners.last ? git.error : nil, onPress: press)
+        }
+    }
+
+    private func press(_ button: RecipeGitStatus.Button) {
+        switch button {
+        case .edit, .review: onEdit()
+        case .compare, .restore, .projectSetup, .tryAgain: git.onPress(button)
         }
     }
 
