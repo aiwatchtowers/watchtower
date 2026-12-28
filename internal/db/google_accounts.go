@@ -127,8 +127,10 @@ func (db *DB) SetGoogleAccountClient(id int64, clientID, companySlug string) err
 // meeting_transcripts or meeting_recaps row is spared, and so is the calendar
 // row holding it, detached from the account (see
 // purgeGoogleAccountCalendarsTx) — deleting it would SET NULL the recording's
-// event link for good (owner decision 14). Deleting a missing account is a
-// no-op, mirroring DeleteEmailAccount/DeleteCalendarAccount.
+// event link for good (owner decision 14). What the fresh start remembered
+// of the account's mail and events (inbox_fresh_seen) goes in the same
+// transaction. Deleting a missing account is a no-op, mirroring
+// DeleteEmailAccount/DeleteCalendarAccount.
 func (db *DB) DeleteGoogleAccount(id int64) error {
 	tx, err := db.Begin()
 	if err != nil {
@@ -137,6 +139,9 @@ func (db *DB) DeleteGoogleAccount(id int64) error {
 	defer tx.Rollback()
 	if _, err := purgeGoogleAccountCalendarsTx(tx, id); err != nil {
 		return fmt.Errorf("deleting google account %d: %w", id, err)
+	}
+	if err := deleteFreshSeenTx(tx, "google", id); err != nil {
+		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM google_accounts WHERE id = ?`, id); err != nil {
 		return fmt.Errorf("deleting google account %d: %w", id, err)

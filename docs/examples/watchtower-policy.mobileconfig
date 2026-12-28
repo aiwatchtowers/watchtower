@@ -77,6 +77,9 @@
                                 <!-- Background AI (digests, tracks, automations without you at the screen): true = your organization consents, false = never runs. -->
                                 <key>AllowBackgroundAI</key>
                                 <true/>
+                                <!-- Data a person keeps on their Mac: false = it waits while the local model is unavailable, true (also when not set) = the person may choose to send it to Claude or Codex. -->
+                                <key>AllowCloudWhenLocalUnavailable</key>
+                                <false/>
                                 <!-- Slack apps your organization provisions: one entry per workspace (placeholders below). -->
                                 <key>SlackApps</key>
                                 <array>

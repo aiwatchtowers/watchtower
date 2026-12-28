@@ -37,7 +37,7 @@ text: When a task under Watchman needs you, press **Allow** or **Don't allow…*
 area: development
 level: power
 kind: feature
-since: next
+since: 0.36.0
 -->
 
 Open the session's [Watchman view](watchman-view.md) or **Inbox → Watchman**. The task asks in plain words, for example "Send this work to the main branch?" When Watchtower can't say what the command does, it asks "Run this command?" and shows the command.
@@ -55,7 +55,7 @@ text: A blocked task in the Watchman view says what it waits for and shows the b
 area: development
 level: power
 kind: feature
-since: next
+since: 0.36.0
 -->
 
 The question and its buttons are in the task's detail in the [Watchman view](watchman-view.md). They are on the board too: click the card, and they stand under the title in the panel on the right. The board shows them for every blocked task, handed to Watchman or not.

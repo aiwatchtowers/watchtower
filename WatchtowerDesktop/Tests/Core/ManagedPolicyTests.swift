@@ -34,7 +34,8 @@ struct ManagedPolicyTests {
             "SlackApps": opt(p.slackApps.map { $0.map { ["team_id": $0.teamID, "client_id": $0.clientID] } }),
             "CompanyBundle": opt(p.companyBundle),
             "AllowAtlassianAPIToken": opt(p.allowAtlassianAPIToken),
-            "AllowOwnGoogleProject": opt(p.allowOwnGoogleProject)
+            "AllowOwnGoogleProject": opt(p.allowOwnGoogleProject),
+            "AllowCloudWhenLocalUnavailable": opt(p.allowCloudWhenLocalUnavailable)
         ]
         return [
             "managed": p.managed, "domain": Constants.bundleID, "keys": keys,
@@ -104,6 +105,18 @@ struct ManagedPolicyTests {
         #expect(personal.companyBundle == nil)
         #expect(personal.problems == [ManagedPolicy.Problem(key: "CompanyBundle", problem: "invalid_entry")])
         #expect(!personal.isLocked(.companyBundle))
+    }
+
+    @Test("sending while the local model is missing: allowed when absent, closed by false and by a wrong type")
+    func cloudWhenLocalUnavailable() {
+        let key = "AllowCloudWhenLocalUnavailable"
+        #expect(ManagedPolicy.none.allowCloudWhenLocalUnavailable == nil)
+        #expect(ManagedPolicy.normalize([key: true]).allowCloudWhenLocalUnavailable == true)
+        for closed: Any in [false, NSNumber(value: 1), "true", NSNull()] {
+            let p = ManagedPolicy.normalize([key: closed])
+            #expect(p.allowCloudWhenLocalUnavailable == false, "\(closed)")
+            #expect(p.isLocked(.allowCloudWhenLocalUnavailable))
+        }
     }
 
     @Test("the keys are Go's keys")

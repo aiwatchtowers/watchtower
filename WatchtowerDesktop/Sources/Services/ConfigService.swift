@@ -119,6 +119,9 @@ final class ConfigService {
     /// agent Settings → System → AI → Background AI names. An unreadable file keeps
     /// the last one.
     private(set) var savedAIProvider: String?
+    /// How many times this instance has saved the file: what a CLI read out of
+    /// it before is old then.
+    private(set) var saveCount = 0
     let routingApplication: ProviderRoutingApplication
 
     private let configPath: String
@@ -1002,6 +1005,7 @@ final class ConfigService {
         let yaml = try writeLocked { yaml in
             purgeChanged = try applySettings(to: &yaml)
         }
+        saveCount += 1
         // An unedited default agent shows what the file holds now (another
         // writer's value since the load included).
         if keepDefaultAgent { workbenchDefaultAgent = Self.agent(fromYAML: yaml) }
@@ -1124,7 +1128,7 @@ final class ConfigService {
     /// Bookkeeping, not settings: left out of the edit check.
     private static let nonEditableFields: Set<String> = [
         "configPath", "fileAccess", "routingApplication", "_rawYAML", "_parseError", "_lastSaveChangedPurge",
-        "_backgroundRuns", "_backgroundRunsUnreadable", "_savedAIProvider", "_aiOllamaURL",
+        "_backgroundRuns", "_backgroundRunsUnreadable", "_savedAIProvider", "_saveCount", "_aiOllamaURL",
         "_diskCalendarEnabled", "_diskGmailEnabled", "_diskPurgeRevokedData", "loadedFields", "loadedAgentPaths", "_agentPathErrors",
         "_providerBuckets", "_editedProviderBuckets", "editedModelTiers",
         "_providerConnection", "_providerHealth", "providerConnection", "providerHealth", "loadedFallbackEnabled", "loadedFallbackProvider",

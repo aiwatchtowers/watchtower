@@ -1,0 +1,317 @@
+{
+  "about": "When a module has output (spec 2026-12-27-quiet-start-design.md, section 2.2). The quiet start migration and the Desktop's readiness check each write these conditions once; both are tested on this file. Each case runs on an empty database: 'sql' holds the rows to insert, in order, and 'set_up' is the full list of modules that count as set up afterwards. A case with 'source' proves one source of output. A case with 'attempt_of' holds a trace of an attempt that must not set those modules up. The statements name every column they need, so they run on the migrated schema too.",
+  "modules": [
+    "workbench", "watchman", "meetings", "catch-up", "digests", "people", "memory", "statistics",
+    "tracks", "morning-brief", "idea-finder", "track-my-threads"
+  ],
+  "cases": [
+    {
+      "name": "a workbench folder",
+      "source": "projects",
+      "sql": ["INSERT INTO projects (id, name, folder_path) VALUES (1, 'Acme', '/acme')"],
+      "set_up": ["workbench"]
+    },
+    {
+      "name": "a session handed to Watchman",
+      "source": "watchman_arming",
+      "sql": ["INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by) VALUES ('session', 1, '2026-01-05T10:00:00Z', 'desktop')"],
+      "set_up": ["watchman"]
+    },
+    {
+      "name": "a workbench handed to Watchman, which needs its folder",
+      "source": "watchman_workbenches",
+      "sql": [
+        "INSERT INTO projects (id, name, folder_path) VALUES (1, 'Acme', '/acme')",
+        "INSERT INTO watchman_workbenches (workbench_id, enabled_at) VALUES (1, '2026-01-05T10:00:00Z')"
+      ],
+      "set_up": ["watchman", "workbench"]
+    },
+    {
+      "name": "a calendar event",
+      "source": "calendar_events",
+      "sql": [
+        "INSERT INTO calendar_calendars (id, name) VALUES ('team@example.com', 'Team')",
+        "INSERT INTO calendar_events (id, calendar_id, start_time, end_time) VALUES ('ev1', 'team@example.com', '2026-01-05T10:00:00Z', '2026-01-05T11:00:00Z')"
+      ],
+      "set_up": ["meetings"]
+    },
+    {
+      "name": "a meeting recording",
+      "source": "meeting_transcripts",
+      "sql": ["INSERT INTO meeting_transcripts (title, transcript_text) VALUES ('Weekly sync', 'Hello')"],
+      "set_up": ["meetings"]
+    },
+    {
+      "name": "a ready recap with a topic",
+      "source": "catchup_recaps.topics",
+      "sql": ["INSERT INTO catchup_recaps (period_from, period_to, status, body_json) VALUES (1, 2, 'ready', '{\"topics\":[{\"title\":\"Launch\"}]}')"],
+      "set_up": ["catch-up"]
+    },
+    {
+      "name": "a ready recap with a decision",
+      "source": "catchup_recaps.decisions",
+      "sql": ["INSERT INTO catchup_recaps (period_from, period_to, status, body_json) VALUES (1, 2, 'ready', '{\"topics\":[],\"decisions\":[{\"text\":\"Ship on Monday\"}]}')"],
+      "set_up": ["catch-up"]
+    },
+    {
+      "name": "a ready recap with a meeting",
+      "source": "catchup_recaps.meetings",
+      "sql": ["INSERT INTO catchup_recaps (period_from, period_to, status, body_json) VALUES (1, 2, 'ready', '{\"meetings\":[{\"title\":\"Weekly sync\"}]}')"],
+      "set_up": ["catch-up"]
+    },
+    {
+      "name": "a ready recap with a needs-you line",
+      "source": "catchup_recaps.needs_you",
+      "sql": ["INSERT INTO catchup_recaps (period_from, period_to, status, body_json) VALUES (1, 2, 'ready', '{\"needs_you\":[{\"text\":\"Answer Colleague A\"}]}')"],
+      "set_up": ["catch-up"]
+    },
+    {
+      "name": "a channel digest with a summary",
+      "source": "digests",
+      "sql": ["INSERT INTO digests (channel_id, period_from, period_to, type, summary) VALUES ('1:C1', 1, 2, 'channel', 'The launch moved to Monday.')"],
+      "set_up": ["digests"]
+    },
+    {
+      "name": "a mail digest with a topic",
+      "source": "stream_digests",
+      "sql": ["INSERT INTO stream_digests (source, account_id, period_from, period_to, topics_json) VALUES ('gmail', 1, '2026-01-05T00:00:00Z', '2026-01-06T00:00:00Z', '[{\"title\":\"Invoices\"}]')"],
+      "set_up": ["digests"]
+    },
+    {
+      "name": "an active people card",
+      "source": "people_cards",
+      "sql": ["INSERT INTO people_cards (user_id, period_from, period_to, status) VALUES ('1:U1', 1, 2, 'active')"],
+      "set_up": ["people"]
+    },
+    {
+      "name": "a memory episode",
+      "source": "memory_nodes",
+      "sql": ["INSERT INTO memory_nodes (id, type, tier, path, content_hash, indexed_at) VALUES ('ep1', 'episode', 'short', 'episodes/ep1.md', 'h1', '2026-01-05T10:00:00Z')"],
+      "set_up": ["memory"]
+    },
+    {
+      "name": "a synced message",
+      "source": "messages",
+      "sql": ["INSERT INTO messages (channel_id, ts, user_id, text) VALUES ('1:C1', '1767607200.000100', '1:U1', 'Hello')"],
+      "set_up": ["statistics"]
+    },
+    {
+      "name": "the owner's own track sets up Tracks, not Track my threads",
+      "source": "tracks",
+      "attempt_of": ["track-my-threads"],
+      "sql": ["INSERT INTO tracks (text, origin) VALUES ('Follow the launch', 'custom')"],
+      "set_up": ["tracks"]
+    },
+    {
+      "name": "a track that Track my threads started",
+      "source": "tracks.auto",
+      "sql": ["INSERT INTO tracks (text, origin) VALUES ('Colleague A waits for the numbers', 'auto')"],
+      "set_up": ["tracks", "track-my-threads"]
+    },
+    {
+      "name": "a card Morning brief wrote",
+      "source": "automation_outputs.morning-brief",
+      "sql": [
+        "INSERT INTO automations (id, slug, scope, path, origin, builtin_id) VALUES (1, 'morning-brief', 'personal', 'builtin/morning-brief.md', 'builtin', 'morning-brief')",
+        "INSERT INTO automation_runs (id, automation_id, trigger, status) VALUES (1, 1, 'schedule', 'succeeded')",
+        "INSERT INTO automation_outputs (automation_id, run_id, kind, title, body) VALUES (1, 1, 'briefing', 'Today', 'Three things wait.')"
+      ],
+      "set_up": ["morning-brief"]
+    },
+    {
+      "name": "a card Idea finder wrote",
+      "source": "automation_outputs.idea-finder",
+      "sql": [
+        "INSERT INTO automations (id, slug, scope, path, origin, builtin_id) VALUES (1, 'idea-finder', 'personal', 'builtin/idea-finder.md', 'builtin', 'idea-finder')",
+        "INSERT INTO automation_runs (id, automation_id, trigger, status) VALUES (1, 1, 'schedule', 'succeeded')",
+        "INSERT INTO automation_outputs (automation_id, run_id, kind, title, body) VALUES (1, 1, 'inbox', 'Two new ideas', 'Review them.')"
+      ],
+      "set_up": ["idea-finder"]
+    },
+    {
+      "name": "a card Track my threads wrote",
+      "source": "automation_outputs.track-my-threads",
+      "sql": [
+        "INSERT INTO automations (id, slug, scope, path, origin, builtin_id) VALUES (1, 'track-my-threads', 'personal', 'builtin/track-my-threads.md', 'builtin', 'track-my-threads')",
+        "INSERT INTO automation_runs (id, automation_id, trigger, status) VALUES (1, 1, 'schedule', 'succeeded')",
+        "INSERT INTO automation_outputs (automation_id, run_id, kind, title, body) VALUES (1, 1, 'report', 'Threads', 'One thread moved.')"
+      ],
+      "set_up": ["track-my-threads"]
+    },
+    {
+      "name": "a brief",
+      "source": "briefings",
+      "sql": ["INSERT INTO briefings (user_id, date) VALUES ('1:U1', '2026-01-05')"],
+      "set_up": ["morning-brief"]
+    },
+    {
+      "name": "a day plan with an item the plan proposed",
+      "source": "day_plan_items",
+      "sql": [
+        "INSERT INTO day_plans (id, user_id, plan_date, generated_at) VALUES (1, '1:U1', '2026-01-05', '2026-01-05T07:00:00Z')",
+        "INSERT INTO day_plan_items (day_plan_id, kind, source_type, title) VALUES (1, 'backlog', 'task', 'Send the numbers')"
+      ],
+      "set_up": ["morning-brief"]
+    },
+    {
+      "name": "an idea that Idea finder found",
+      "source": "ideas",
+      "sql": ["INSERT INTO ideas (kind, title, source) VALUES ('idea', 'One checklist for launches', 'mined')"],
+      "set_up": ["idea-finder"]
+    },
+
+    {
+      "name": "a recap that is still building",
+      "attempt_of": ["catch-up"],
+      "sql": ["INSERT INTO catchup_recaps (period_from, period_to, status, body_json) VALUES (1, 2, 'building', '{\"topics\":[{\"title\":\"Launch\"}]}')"],
+      "set_up": []
+    },
+    {
+      "name": "a recap that failed",
+      "attempt_of": ["catch-up"],
+      "sql": ["INSERT INTO catchup_recaps (period_from, period_to, status, body_json, error) VALUES (1, 2, 'failed', '{\"topics\":[{\"title\":\"Launch\"}]}', 'the model did not answer')"],
+      "set_up": []
+    },
+    {
+      "name": "a ready recap of a period with nothing in it",
+      "attempt_of": ["catch-up"],
+      "sql": [
+        "INSERT INTO catchup_recaps (period_from, period_to, status, body_json) VALUES (1, 2, 'ready', '{}')",
+        "INSERT INTO catchup_recaps (period_from, period_to, status, body_json) VALUES (2, 3, 'ready', '{\"topics\":[],\"decisions\":[],\"meetings\":[],\"needs_you\":[]}')",
+        "INSERT INTO catchup_recaps (period_from, period_to, status, body_json) VALUES (3, 4, 'ready', '{\"topics\":\"none\"}')",
+        "INSERT INTO catchup_recaps (period_from, period_to, status, body_json) VALUES (4, 5, 'ready', '[]')",
+        "INSERT INTO catchup_recaps (period_from, period_to, status, body_json) VALUES (5, 6, 'ready', '')"
+      ],
+      "set_up": []
+    },
+    {
+      "name": "a people card without enough data",
+      "attempt_of": ["people"],
+      "sql": ["INSERT INTO people_cards (user_id, period_from, period_to, status) VALUES ('1:U1', 1, 2, 'insufficient_data')"],
+      "set_up": []
+    },
+    {
+      "name": "an idea the owner wrote",
+      "attempt_of": ["idea-finder"],
+      "sql": ["INSERT INTO ideas (kind, title, source) VALUES ('idea', 'One checklist for launches', 'owner')"],
+      "set_up": []
+    },
+    {
+      "name": "an idea the owner saved from a chat",
+      "attempt_of": ["idea-finder"],
+      "sql": ["INSERT INTO ideas (kind, title, status, source, chat_born) VALUES ('idea', 'One checklist for launches', 'active', 'owner', 1)"],
+      "set_up": []
+    },
+    {
+      "name": "a day plan with no items",
+      "attempt_of": ["morning-brief"],
+      "sql": ["INSERT INTO day_plans (id, user_id, plan_date, generated_at) VALUES (1, '1:U1', '2026-01-05', '2026-01-05T07:00:00Z')"],
+      "set_up": []
+    },
+    {
+      "name": "a day plan with only the owner's items and copied meetings",
+      "attempt_of": ["morning-brief"],
+      "sql": [
+        "INSERT INTO day_plans (id, user_id, plan_date, generated_at) VALUES (1, '1:U1', '2026-01-05', '2026-01-05T07:00:00Z')",
+        "INSERT INTO day_plan_items (day_plan_id, kind, source_type, title) VALUES (1, 'backlog', 'manual', 'Call the bank')",
+        "INSERT INTO day_plan_items (day_plan_id, kind, source_type, source_id, title) VALUES (1, 'timeblock', 'calendar', 'ev1', 'Weekly sync')"
+      ],
+      "set_up": []
+    },
+    {
+      "name": "a memory with entity pages only",
+      "attempt_of": ["memory"],
+      "sql": [
+        "INSERT INTO memory_nodes (id, type, tier, path, content_hash, indexed_at) VALUES ('person-a', 'entity', 'long', 'entities/person-a.md', 'h1', '2026-01-05T10:00:00Z')",
+        "INSERT INTO memory_nodes (id, type, tier, path, content_hash, indexed_at) VALUES ('channel-a', 'entity', 'long', 'entities/channel-a.md', 'h2', '2026-01-05T10:00:00Z')"
+      ],
+      "set_up": []
+    },
+    {
+      "name": "a digest with no summary",
+      "attempt_of": ["digests"],
+      "sql": ["INSERT INTO digests (channel_id, period_from, period_to, type, summary, topics) VALUES ('1:C1', 1, 2, 'channel', '', '[]')"],
+      "set_up": []
+    },
+    {
+      "name": "a mail digest with no topics",
+      "attempt_of": ["digests"],
+      "sql": [
+        "INSERT INTO stream_digests (source, account_id, period_from, period_to, topics_json) VALUES ('gmail', 1, '2026-01-05T00:00:00Z', '2026-01-06T00:00:00Z', '[]')",
+        "INSERT INTO stream_digests (source, account_id, period_from, period_to, topics_json) VALUES ('jira', 1, '2026-01-05T00:00:00Z', '2026-01-06T00:00:00Z', '{\"topics\":[1]}')",
+        "INSERT INTO stream_digests (source, account_id, period_from, period_to, topics_json) VALUES ('linear', 1, '2026-01-05T00:00:00Z', '2026-01-06T00:00:00Z', '')"
+      ],
+      "set_up": []
+    },
+    {
+      "name": "a Morning brief run that succeeded and made nothing",
+      "attempt_of": ["morning-brief"],
+      "sql": [
+        "INSERT INTO automations (id, slug, scope, path, origin, builtin_id) VALUES (1, 'morning-brief', 'personal', 'builtin/morning-brief.md', 'builtin', 'morning-brief')",
+        "INSERT INTO automation_runs (id, automation_id, trigger, status) VALUES (1, 1, 'schedule', 'succeeded')"
+      ],
+      "set_up": []
+    },
+    {
+      "name": "an Idea finder run that succeeded and made nothing",
+      "attempt_of": ["idea-finder"],
+      "sql": [
+        "INSERT INTO automations (id, slug, scope, path, origin, builtin_id) VALUES (1, 'idea-finder', 'personal', 'builtin/idea-finder.md', 'builtin', 'idea-finder')",
+        "INSERT INTO automation_runs (id, automation_id, trigger, status) VALUES (1, 1, 'schedule', 'succeeded')"
+      ],
+      "set_up": []
+    },
+    {
+      "name": "a Track my threads run that succeeded and made nothing",
+      "attempt_of": ["track-my-threads"],
+      "sql": [
+        "INSERT INTO automations (id, slug, scope, path, origin, builtin_id) VALUES (1, 'track-my-threads', 'personal', 'builtin/track-my-threads.md', 'builtin', 'track-my-threads')",
+        "INSERT INTO automation_runs (id, automation_id, trigger, status) VALUES (1, 1, 'schedule', 'succeeded')"
+      ],
+      "set_up": []
+    },
+    {
+      "name": "a card of the owner's own recipe and of another built-in",
+      "attempt_of": ["morning-brief", "idea-finder", "track-my-threads"],
+      "sql": [
+        "INSERT INTO automations (id, slug, scope, path) VALUES (1, 'morning-brief', 'personal', 'automations/morning-brief.md')",
+        "INSERT INTO automations (id, slug, scope, path, origin, builtin_id) VALUES (2, 'waiting-for-me', 'personal', 'builtin/waiting-for-me.md', 'builtin', 'waiting-for-me')",
+        "INSERT INTO automation_runs (id, automation_id, trigger, status) VALUES (1, 1, 'schedule', 'succeeded')",
+        "INSERT INTO automation_runs (id, automation_id, trigger, status) VALUES (2, 2, 'schedule', 'succeeded')",
+        "INSERT INTO automation_outputs (automation_id, run_id, kind, title, body) VALUES (1, 1, 'inbox', 'Mine', 'A card.')",
+        "INSERT INTO automation_outputs (automation_id, run_id, kind, title, body) VALUES (2, 2, 'inbox', 'Waiting for me', 'A card.')"
+      ],
+      "set_up": []
+    },
+    {
+      "name": "a recap whose body is not JSON",
+      "attempt_of": ["catch-up"],
+      "sql": ["INSERT INTO catchup_recaps (period_from, period_to, status, body_json) VALUES (1, 2, 'ready', '{\"topics\":[{\"title\":')"],
+      "set_up": []
+    },
+    {
+      "name": "a mail digest whose topics are not JSON",
+      "attempt_of": ["digests"],
+      "sql": ["INSERT INTO stream_digests (source, account_id, period_from, period_to, topics_json) VALUES ('gmail', 1, '2026-01-05T00:00:00Z', '2026-01-06T00:00:00Z', '[{\"title\":')"],
+      "set_up": []
+    },
+    {
+      "name": "a good recap beside one whose body is not JSON",
+      "sql": [
+        "INSERT INTO catchup_recaps (period_from, period_to, status, body_json) VALUES (1, 2, 'ready', 'not json')",
+        "INSERT INTO catchup_recaps (period_from, period_to, status, body_json) VALUES (2, 3, 'ready', '{\"decisions\":[{\"text\":\"Ship on Monday\"}]}')",
+        "INSERT INTO catchup_recaps (period_from, period_to, status, body_json) VALUES (3, 4, 'ready', '{\"topics\":')"
+      ],
+      "set_up": ["catch-up"]
+    },
+    {
+      "name": "a good mail digest beside one whose topics are not JSON",
+      "sql": [
+        "INSERT INTO stream_digests (source, account_id, period_from, period_to, topics_json) VALUES ('gmail', 1, '2026-01-05T00:00:00Z', '2026-01-06T00:00:00Z', 'not json')",
+        "INSERT INTO stream_digests (source, account_id, period_from, period_to, topics_json) VALUES ('gmail', 1, '2026-01-06T00:00:00Z', '2026-01-07T00:00:00Z', '[{\"title\":\"Invoices\"}]')",
+        "INSERT INTO stream_digests (source, account_id, period_from, period_to, topics_json) VALUES ('gmail', 1, '2026-01-07T00:00:00Z', '2026-01-08T00:00:00Z', '[{')"
+      ],
+      "set_up": ["digests"]
+    }
+  ]
+}

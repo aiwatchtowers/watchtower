@@ -6,6 +6,8 @@ agent_log_events	Never
 agent_log_files	Never
 agent_log_sessions	Never
 agent_session_tombstones	Never
+ai_local_outage	HostLocal
+ai_local_sent	HostLocal
 ai_local_state	HostLocal
 aoh_goose_db_version	HostLocal
 automation_draft_cache	HostLocal
@@ -103,8 +105,11 @@ imap_messages	Journal
 inbox_folder_routes	Config
 inbox_folder_state	Config
 inbox_folders	Config
+inbox_fresh_seen	Journal
 inbox_items	JournalOwner
 inbox_learned_rules	Journal
+inbox_rules	Config
+inbox_setup	Config
 instruction_chat_lines	Never
 instruction_chat_outcomes	Never
 instruction_suggestions	Never
@@ -164,6 +169,7 @@ memory_retrieve_shadow	Never
 memory_step_state	Never
 messages	Journal
 messages_fts	HostLocal
+module_state	HostLocal
 notification_events	HostLocal
 notification_routes	Config
 notification_settings	Config

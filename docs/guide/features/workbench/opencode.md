@@ -36,7 +36,7 @@ text: Pick OpenCode from the new-session menu, or make it the **Default Agent** 
 area: development
 level: next
 kind: feature
-since: next
+since: 0.36.0
 action: nav:projects
 -->
 
@@ -52,7 +52,7 @@ text: Press **Watchman** on the session's strip: it answers the agent's asks and
 area: development
 level: power
 kind: feature
-since: next
+since: 0.36.0
 action: nav:projects
 -->
 

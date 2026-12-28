@@ -135,7 +135,7 @@ var localCalls = map[string]LocalCall{
 	"review.overview":          {Why: "a code diff, agent notes and targets"},
 	"review.chapters":          {Why: "a code diff and agent notes"},
 	"review.summary":           {Why: "chapter descriptions of a code diff and targets"},
-	"watchman.decide":          {Why: "a session's question, the owner's past decisions and instructions"},
+	"watchman.decide":          {Why: "a session's question or a call it was stopped at, the owner's past decisions and instructions; what a session writes may quote raw content it read earlier, an exception the design states openly"},
 	"watchman.judge":           {Why: "a session's question with its answers, or a goal with its commits, test runs and reviews; earlier session text may quote raw content, an exception the design states openly"},
 	"watchman.label":           {Why: "the owner's past decisions in sessions"},
 	"watchman.profile":         {Why: "the owner's past decisions in sessions"},
