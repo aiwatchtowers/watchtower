@@ -64,11 +64,11 @@ var ownersCommandLines = map[string][]string{
 
 // openToAgents call an owner's check and still serve an agent: why.
 var openToAgents = map[string]string{
-	"runAutomationsDryRun": "a confirmed recipe is the agent's to dry-run; one that is not waits for the owner's Confirm in the app",
-	"runTracksCreate":      "an agent's track waits unconfirmed; without the agent's markers the app asks the owner",
-	"loadWorkbenchBrief":   "the session's brief; under an agent the one-time carry-over does nothing",
-	"runSyncDaemon":        "the daemon; the carry-over runs in the owner's process",
-	"aoh_link.go":          "a step of aoh link, which asks first",
+	"runAutomationsDryRun":     "a confirmed recipe is the agent's to dry-run; one that is not waits for the owner's Confirm in the app",
+	"runTracksCreate":          "an agent's track waits unconfirmed; without the agent's markers the app asks the owner",
+	"loadWorkbenchBriefWithin": "the session's brief; under an agent the one-time carry-over does nothing",
+	"runSyncDaemon":            "the daemon; the carry-over runs in the owner's process",
+	"aoh_link.go":              "a step of aoh link, which asks first",
 }
 
 // Every command that refuses to run under an agent goes back to it too, plain
