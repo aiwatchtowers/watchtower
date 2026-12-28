@@ -199,6 +199,10 @@ type SessionInfo struct {
 	// opened, spec 2026-11-05 §3.5), so the app's bridge poll leaves it
 	// alone. False from an older host and for every run it does not watch.
 	Watched bool `json:"watched,omitempty"`
+	// Attached: a client's connection shows this run now. Always sent: the
+	// app adopts runs it did not start only when none does, and reads a
+	// missing field as an older host's "unknown".
+	Attached bool `json:"attached"`
 	// CodexPermissionPrompt is the hosted Codex TUI's last OSC 7501 report:
 	// true for a permission dialog, false for working, nil for all other
 	// states and for a TUI without status reports.

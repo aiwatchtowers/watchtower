@@ -48,6 +48,9 @@ struct ChatConversationView: View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             screen(inputs: ChatsGateInputs.current(env, shot: shot, center: center, now: context.date))
         }
+        // A readable column on a wide detail (iPhone Duo spec §6); the whole width on a phone.
+        .frame(maxWidth: PhoneMetrics.readableColumn)
+        .frame(maxWidth: .infinity)
         .pushedTitle(title)
         .sheet(item: $artifact) { artifact in
             NavigationStack {
@@ -68,8 +71,13 @@ struct ChatConversationView: View {
         .chatCoverScope()
         .onChange(of: composer.draft) { keepDraft() }
         .onChange(of: composer.quotes) { keepDraft() }
-        // A new chat saved by its first turn: its late returns now come under the conversation's id.
-        .onChange(of: conversation.conversationID) { _, id in if let id { center.register(composer, for: id) } }
+        // A new chat saved by its first turn: its late returns now come under the conversation's id. Its route is
+        // changed by the Chats tab from the send itself (`ChatsCenter.onNewChatCreated`), not from here: a fold
+        // rebuilds this screen with models that may never see the id (review round 2).
+        .onChange(of: conversation.conversationID) { _, id in
+            guard let id else { return }
+            center.register(composer, for: id)
+        }
         .onChange(of: alertScreen) { old, new in
             if let old { env.navigation.screenDisappeared(old) }
             if let new { env.navigation.screenAppeared(new) }
@@ -114,7 +122,7 @@ struct ChatConversationView: View {
     @ViewBuilder
     private func screen(inputs: ChatsGateInputs) -> some View {
         let gate = ChatsGateModel(inputs)
-        let hold = center.hold(conversation.conversationID, composerSending: composer.isSending, host: inputs.host)
+        let hold = center.hold(route, conversation.conversationID, composerSending: composer.isSending, host: inputs.host)
         ChatScreenSight { isInSight in
             ChatUI.ChatConversationView(
                 conversation: conversation, composer: composer, partActions: partActions(inputs),

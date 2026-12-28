@@ -90,8 +90,9 @@ struct InboxBriefHistorySection: View {
                             CardRowDivider()
                         }
                         if day.opens {
-                            NavigationLink(value: InboxRoute.briefDay(day.date)) { row(day) }
+                            RouteLink(InboxRoute.briefDay(day.date)) { row(day) }
                                 .buttonStyle(.plain)
+                                .openedRow(InboxRoute.briefDay(day.date), in: .inbox)
                         } else {
                             row(day)
                         }

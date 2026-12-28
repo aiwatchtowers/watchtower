@@ -1061,6 +1061,7 @@ extension WorkbenchesViewModel {
     func stop() {
         isStopped = true
         stopTitleRefresh()
+        outsideRunsLoop?.cancel()
         asks.stop()
         for id in gitWatching { stopGitWatching(projectID: id) }
         codeFiles.stopWatchingFolders()

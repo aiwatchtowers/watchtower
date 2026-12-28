@@ -108,6 +108,9 @@ package struct SessionHostSessionInfo: Codable, Equatable, Sendable {
     /// The host's per-row launch counter (v2); 0 from a v1 host. A delivery
     /// and a stop name it, so neither reaches a newer run.
     package let launch: UInt64
+    /// A client shows this run now (Go `SessionInfo.Attached`); nil from a
+    /// host older than the field.
+    package let attached: Bool? // swiftlint:disable:this discouraged_optional_boolean
 
     package init(
         row: Int64,
@@ -119,7 +122,8 @@ package struct SessionHostSessionInfo: Codable, Equatable, Sendable {
         scope: String = "",
         watched: Bool = false,
         launch: UInt64 = 0,
-        codexPermissionPrompt: Bool? = nil // swiftlint:disable:this discouraged_optional_boolean
+        codexPermissionPrompt: Bool? = nil, // swiftlint:disable:this discouraged_optional_boolean
+        attached: Bool? = nil // swiftlint:disable:this discouraged_optional_boolean
     ) {
         self.row = row
         self.run = run
@@ -131,10 +135,12 @@ package struct SessionHostSessionInfo: Codable, Equatable, Sendable {
         self.codexPermissionPrompt = codexPermissionPrompt
         self.watched = watched
         self.launch = launch
+        self.attached = attached
     }
 
     package init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        attached = try container.decodeIfPresent(Bool.self, forKey: .attached)
         row = try container.decode(Int64.self, forKey: .row)
         run = try container.decode(String.self, forKey: .run)
         pid = try container.decode(Int.self, forKey: .pid)
@@ -148,7 +154,7 @@ package struct SessionHostSessionInfo: Codable, Equatable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case row, run, pid, exited, code, scope, watched, launch
+        case row, run, pid, exited, code, scope, watched, launch, attached
         case startedAtMs = "started_at_ms"
         case codexPermissionPrompt = "codex_permission_prompt"
     }

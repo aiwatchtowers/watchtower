@@ -535,6 +535,11 @@ final class WorkbenchesViewModel {
     /// waits for it, so a row whose run the host still holds is adopted,
     /// not relaunched beside it.
     @ObservationIgnored var hostReattach: Task<Void, Never>?
+    /// The loop that adopts runs started outside the app
+    /// (`followOutsideRuns`).
+    @ObservationIgnored var outsideRunsLoop: Task<Void, Never>?
+    /// The last look for them failed: logged once per streak.
+    @ObservationIgnored var outsideRunsFailing = false
     /// The v1-host restart's list (`HostRestartList`, go hub spec §8 p. 4b),
     /// read by the reattach and the attachment sweep; nil (tests, unless
     /// they set one) = no list.
@@ -946,18 +951,6 @@ final class WorkbenchesViewModel {
         } catch {
             NSLog("WorkbenchesViewModel: session %lld: the start notice was not recorded: %@", row, error.localizedDescription)
         }
-    }
-
-    /// What the terminals ask of the polled agent states.
-    private static func followStates(_ agentStates: SessionAgentStateCenter?, in terminalCenter: TerminalCenter?) {
-        // Keys typed into a permission dialog leave no draft in the prompt; a
-        // dialog may be up unseen once the agent's events are lost.
-        terminalCenter?.inputAnswersDialog = { [weak agentStates] id in
-            agentStates?.statuses[id]?.mayShowDialog == true
-        }
-        terminalCenter?.terminalDialogMayBeUp = { [weak agentStates] id in agentStates?.statuses[id]?.terminalDialog == true }
-        terminalCenter?.toolCallOpen = { [weak agentStates] id in agentStates?.statuses[id]?.toolCallOpen == true }
-        terminalCenter?.eventsLost = { [weak agentStates] id in agentStates?.statuses[id]?.eventsLost == true }
     }
 
     init(

@@ -282,10 +282,12 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate {
             closeTerminals: {
                 // Not reported stopped: the next launch reconciles them.
                 app.automationSessionCenter?.stop()
+                app.workbenchesViewModel?.outsideRunsLoop?.cancel() // nothing is adopted into a quit
                 await app.terminalCenter.closeAll()
             },
             detachTerminals: {
                 app.automationSessionCenter?.stop()
+                app.workbenchesViewModel?.outsideRunsLoop?.cancel() // nothing is adopted into a quit
                 await app.terminalCenter.detachAll()
             },
             stopDaemon: { await Self.stopDaemonForQuit(app) },

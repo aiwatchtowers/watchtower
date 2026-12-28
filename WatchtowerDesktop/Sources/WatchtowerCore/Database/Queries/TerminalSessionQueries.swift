@@ -125,6 +125,14 @@ package enum TerminalSessionQueries {
         try TerminalSession.fetchOne(db, sql: "SELECT \(sessionColumns()) FROM terminal_sessions WHERE id = ?", arguments: [id])
     }
 
+    /// The rows of `ids` that exist and are not being deleted.
+    package static func fetchNotDeleting(_ db: Database, ids: Set<Int64>) throws -> [TerminalSession] {
+        try TerminalSession.fetchAll(db, sql: """
+            SELECT \(sessionColumns()) FROM terminal_sessions
+            WHERE id IN (\(databaseQuestionMarks(count: ids.count))) AND delete_requested_at IS NULL ORDER BY id
+            """, arguments: StatementArguments(ids.sorted()))
+    }
+
     /// Whether the row's agent reported a state in this run: a relaunch
     /// clears `agent_state`. False for a row being deleted. Not part of `TerminalSession`: only the title
     /// poll reads it with the row.
