@@ -79,7 +79,7 @@ A chat opens where you left it: [Where a chat opens](where-a-chat-opens.md).
 
 **Memory.** When the Memory feature's **Chat surface** switch is on, the assistant starts each chat with a short map of what it remembers and can look things up. See [Memory](memory.md).
 
-**Other assistant chats.** The same chat appears in a target's **Assistant** tab, a track, idea, decision, recording or automation, and the Settings setup assistant, without attachments, @-mentions or branches. All but the setup assistant act through proposals; except on Claude, one that reads a folder only reads. At most three replies across all of them run at once; a fourth shows **Queued**.
+**Other assistant chats.** The same chat appears in a target's **Assistant** tab, a track, idea, decision, recording or automation, and the Settings setup assistant, without attachments, @-mentions or branches. All but that one act through proposals; on Codex, OpenCode, Antigravity and GitHub Copilot, one that reads a folder only reads. At most three replies across all of them run at once; a fourth shows **Queued**.
 
 **Questions about Watchtower itself.** The assistant searches this guide and links the section it used. An answer can link a sidebar screen such as **Inbox**; the link opens that tab.
 

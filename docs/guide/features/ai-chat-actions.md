@@ -40,11 +40,11 @@ since: 0.24.0
 
 **A proposal, not an action.** A write tool never acts by itself. Calling it records a proposal and shows a card saying what it wants to do and why. **Approve** runs it once; **Reject** discards it.
 
-A failed card offers **Retry** or **Reject**; a done one links to what it made. An ended reply folds answered cards into **Worked**. A card closed by a workbench merge has no **Retry**: ask the chat again. Proposals of an interrupted reply gather at the bottom; those from reactions, automations or a terminal wait in the Inbox.
+A failed card offers **Retry** or **Reject**; a done one links its result. An ended reply folds answered cards into **Worked**. A card closed by a workbench merge has no **Retry**: ask the chat again. Proposals of an interrupted reply gather at the bottom; those from reactions, automations or a terminal wait in the Inbox.
 
 **What needs a click.** Anything that writes outside your Mac always waits for Approve, whatever the settings: every Jira tool, Slack send, Confluence edits. Three tools, `create_idea`, `remind_me` and (main chat only) `artifact_edit`, run at once by default and show what they did. **Settings → Profile → Assistant tools** lists every write tool with **Run without approval in:** checkboxes per place it is offered. External tools stay locked.
 
-**Where each tool works.** The main chat, a target's chat, the automation editor and Inbox Tune all offer the main chat's tools. Inbox Tune adds its own Inbox tools (recipe edits and folder moves). A target's chat still edits its own target through its task cards. Slack send also works from a workbench terminal and automations. The meeting, track, idea, **Not clear?**, spec review and reviewer chats offer them as proposals too, approved on a card or in **Needs approval**. In a chat that reads a folder only Claude has them: the others answer without them, and the composer says commands and file edits need Claude.
+**Where each tool works.** The main chat, a target's chat, the automation editor and Inbox Tune all offer the main chat's tools. Inbox Tune adds Inbox tools (recipe edits and folder moves). A target's chat still edits its own target through its task cards. Slack send also works from a workbench terminal and automations. The meeting, track, idea, **Not clear?**, spec review and reviewer chats offer them as proposals too, approved on a card or in **Needs approval**. In a chat that reads a folder only Claude has them: Codex, OpenCode, Antigravity and GitHub Copilot answer without them, and the composer says commands and file edits need Claude.
 
 ## Using it
 

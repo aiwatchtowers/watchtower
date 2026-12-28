@@ -136,7 +136,7 @@ replaces: [watchman-tab-feedback]
 changed: The buttons are back in the Inbox's **Watchman** entry.
 -->
 
-**OK** keeps a decision and teaches it to Watchman. **Correct…** asks what you would have decided and types it into the session; an ended one gets a new session on its target (not handed over). A failure reads "Not sent — …" with **Retry**. Unconfirmed, it may be sent: check the terminal (no Retry). On the iPhone both are on a session's Watchman chat decision lines; see [Watchman view](watchman-view.md) for how a phone's correction travels.
+**OK** keeps a decision and teaches it to Watchman. **Correct…** asks what you would have decided and types it into the session; an ended one gets a new session on its target (not handed over). A failure reads "Not sent — …" with **Retry**. Unconfirmed, it may have been sent: check the terminal (no Retry). On the iPhone both are on a session's Watchman chat decision lines; see [Watchman view](watchman-view.md) for a phone's corrections.
 
 ## When it's empty or wrong
 

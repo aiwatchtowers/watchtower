@@ -21,7 +21,7 @@ No terminal output reaches the phone. The Mac sends the dialog while the screen 
 
 The phone keeps up to 20 chats from the last 7 days, encrypted. A kept chat shows at once with **as of 12 min ago** under it until the fresh one arrives. A long chat can show its newest 40 messages first, under **Loading earlier messages…**. A chat opens where you left it: [Where a chat opens](where-a-chat-opens.md).
 
-A Claude Code session takes your line at its next step, even while working. Others take it once idle; the Mac holds it. A refusal shows the reason. Writing needs **Type into sessions from this phone**, and typing allowed on the Mac; see [Let the phone do more](iphone.md#let-the-phone-do-more).
+Claude Code takes your line at its next step, even while working. Codex, OpenCode, Antigravity and Copilot take it once idle; the Mac holds it. A refusal shows why. Writing needs **Type into sessions from this phone**, and typing allowed on the Mac; see [Let the phone do more](iphone.md#let-the-phone-do-more).
 
 ## Using it
 

@@ -805,5 +805,6 @@ See [agy-harness.md](agy-harness.md).
 - **On This Mac Only.** Keep the harness out of `config.DefaultFallbackPeers`,
   so ticked data never goes to it (`providers.TakesTicked`). Each Watchtower
   server the module starts must judge by the same config file: pass `--config`
-  and `--workspace` on (`acpkit.ConfigScope`), or let the server inherit
+  and `--workspace` on (`acpkit.ConfigScope`; a file-only server runs with
+  `--folder-only` and needs neither), or let the server inherit
   `WATCHTOWER_CONFIG_PATH` from the session.
