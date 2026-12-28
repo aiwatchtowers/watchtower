@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -112,18 +113,53 @@ func (st appliedState) ranOnce() bool {
 }
 
 // appliesFingerprint names what this build applies from a record: every
-// Config table with its natural key and its columns, in sorted table order.
-// A record's hash says nothing about the build that applied it: a build
-// that did not know a table, or a column, skipped it and stored the hash
-// all the same, and after its update the hash would hide that part until a
-// setting changed on the primary. So the state keeps this beside the hash.
+// Config table with its natural key, its columns and how their values are
+// mapped to this host (the account declaration, Remap and RemapIf), in
+// sorted table order. A record's hash says nothing about the build that
+// applied it: a build that did not know a table or a column skipped it, and
+// one that did not know a mapping wrote the primary's ids as they came,
+// and each stored the hash all the same; after its update the hash would
+// hide that part until a setting changed on the primary. So the state
+// keeps this beside the hash.
 func appliesFingerprint() string {
-	h := sha256.New()
+	specs := map[string]journal.TableSpec{}
 	for _, table := range configTables() {
-		spec := journal.Tables[table]
-		fmt.Fprintf(h, "%s\x00%s\x00%s\n", table, strings.Join(spec.NaturalKey, ","), strings.Join(spec.Columns, ","))
+		specs[table] = journal.Tables[table]
 	}
-	return hex.EncodeToString(h.Sum(nil))
+	return fingerprintOf(specs)
+}
+
+// fingerprintOf is the fingerprint of specs: the same specs always give the
+// same one (tables and every map in sorted key order, lists in their own
+// order), and a table, column, key, account declaration or remap that
+// differs gives another.
+func fingerprintOf(specs map[string]journal.TableSpec) string {
+	type remapIf struct {
+		Column, When, Is string
+	}
+	type shape struct {
+		Table      string
+		NaturalKey []string
+		Columns    []string
+		Account    *journal.AccountRef
+		Remap      map[string]string
+		RemapIf    []remapIf
+	}
+	shapes := make([]shape, 0, len(specs))
+	for _, table := range slices.Sorted(maps.Keys(specs)) {
+		spec := specs[table]
+		s := shape{Table: table, NaturalKey: spec.NaturalKey, Columns: spec.Columns, Account: spec.Account, Remap: spec.Remap}
+		for _, c := range slices.Sorted(maps.Keys(spec.RemapIf)) {
+			s.RemapIf = append(s.RemapIf, remapIf{Column: c, When: spec.RemapIf[c][0], Is: spec.RemapIf[c][1]})
+		}
+		shapes = append(shapes, s)
+	}
+	// encoding/json writes a map's keys sorted and a struct's fields in
+	// their order, so the text depends on the specs alone. These types
+	// always encode.
+	raw, _ := json.Marshal(shapes)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }
 
 // Applied says whether the AOH has applied a config record to its end at

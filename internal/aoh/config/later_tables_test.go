@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/aoh/accounts"
+	"watchtower/internal/aoh/journal"
 	"watchtower/internal/prompts"
 )
 
@@ -220,4 +221,82 @@ func TestAOHConfigDeletedRuleGoesWhilePartial(t *testing.T) {
 		one[string](t, a.d, `SELECT group_concat(r, '|') FROM (SELECT rule_key || ' ' || senders || ' ' || label AS r FROM inbox_rules ORDER BY rule_key)`))
 	require.Equal(t, "1:UD,5:UQ", one[string](t, a.d, `SELECT group_concat(user_id) FROM (SELECT user_id FROM people_card_exclusions ORDER BY user_id)`),
 		"once nothing waits, the table keyed by the account is mirrored whole")
+}
+
+// The fingerprint depends on the specs alone, and on every part of them the
+// apply reads: a table, a column, the key, the account declaration (a rule,
+// a namespaced column, the source, ZeroIsNone) and the remaps.
+func TestAOHConfigFingerprintCoversTheMapping(t *testing.T) {
+	base := func() map[string]journal.TableSpec {
+		return map[string]journal.TableSpec{
+			"inbox_rules": {
+				Class: journal.Config, NaturalKey: []string{"rule_key"},
+				Account: &journal.AccountRef{Rules: map[string]string{"senders": "@inbox_rule_ids", "channels": "@inbox_rule_ids"}},
+				Columns: []string{"rule_key", "senders", "channels"},
+			},
+			"inbox_folder_routes": {
+				Class: journal.Config, NaturalKey: []string{"automation_id"},
+				Columns: []string{"automation_id", "folder_id"},
+				Remap:   map[string]string{"automation_id": "automations", "folder_id": "inbox_folders"},
+				RemapIf: map[string][2]string{"folder_id": {"kind", "owner"}, "automation_id": {"scope", "personal"}},
+			},
+		}
+	}
+	want := fingerprintOf(base())
+	for range 50 {
+		require.Equal(t, want, fingerprintOf(base()), "the same specs always give the same fingerprint")
+	}
+	require.Equal(t, appliesFingerprint(), appliesFingerprint())
+
+	changes := map[string]func(m map[string]journal.TableSpec){
+		"a rule of another name": func(m map[string]journal.TableSpec) {
+			m["inbox_rules"].Account.Rules["senders"] = "@inbox_source_key"
+		},
+		"a rule added":   func(m map[string]journal.TableSpec) { m["inbox_rules"].Account.Rules["rule_key"] = "@inbox_rule_ids" },
+		"a rule dropped": func(m map[string]journal.TableSpec) { delete(m["inbox_rules"].Account.Rules, "channels") },
+		"no account declaration": func(m map[string]journal.TableSpec) {
+			s := m["inbox_rules"]
+			s.Account = nil
+			m["inbox_rules"] = s
+		},
+		"a namespaced column": func(m map[string]journal.TableSpec) {
+			m["inbox_rules"].Account.NamespacedColumns = []string{"senders"}
+		},
+		"an embedded column": func(m map[string]journal.TableSpec) {
+			m["inbox_rules"].Account.NamespacedEmbedded = []string{"senders"}
+		},
+		"an id column with its source": func(m map[string]journal.TableSpec) {
+			m["inbox_rules"].Account.Source, m["inbox_rules"].Account.IDColumn = "slack", "rule_key"
+		},
+		"zero is none":    func(m map[string]journal.TableSpec) { m["inbox_rules"].Account.ZeroIsNone = true },
+		"a remap changed": func(m map[string]journal.TableSpec) { m["inbox_folder_routes"].Remap["folder_id"] = "targets" },
+		"a remap dropped": func(m map[string]journal.TableSpec) { delete(m["inbox_folder_routes"].Remap, "folder_id") },
+		"a remap condition": func(m map[string]journal.TableSpec) {
+			m["inbox_folder_routes"].RemapIf["folder_id"] = [2]string{"kind", "root"}
+		},
+		"a remap condition dropped": func(m map[string]journal.TableSpec) {
+			delete(m["inbox_folder_routes"].RemapIf, "folder_id")
+		},
+		"a column added": func(m map[string]journal.TableSpec) {
+			s := m["inbox_rules"]
+			s.Columns = append(s.Columns, "label")
+			m["inbox_rules"] = s
+		},
+		"another key": func(m map[string]journal.TableSpec) {
+			s := m["inbox_rules"]
+			s.NaturalKey = []string{"senders"}
+			m["inbox_rules"] = s
+		},
+		"a table added":   func(m map[string]journal.TableSpec) { m["inbox_setup"] = journal.TableSpec{Columns: []string{"id"}} },
+		"a table dropped": func(m map[string]journal.TableSpec) { delete(m, "inbox_folder_routes") },
+	}
+	seen := map[string]string{want: "the base"}
+	for name, change := range changes {
+		m := base()
+		change(m)
+		got := fingerprintOf(m)
+		require.NotEqual(t, want, got, name)
+		require.Emptyf(t, seen[got], "%s gives the fingerprint of %s", name, seen[got])
+		seen[got] = name
+	}
 }
