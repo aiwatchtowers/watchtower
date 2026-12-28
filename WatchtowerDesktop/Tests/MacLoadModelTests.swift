@@ -1,3 +1,4 @@
+import DesignKit
 import SwiftUI
 import UserNotifications
 import ViewInspector
@@ -208,6 +209,53 @@ final class MacLoadModelTests: XCTestCase {
         clock.advance(by: .milliseconds(100))
         await settle("the charts") { shows(.day) }
         XCTAssertEqual(daemon.periods, [.day, .day])
+    }
+
+    private func tabSays(_ text: String) -> Bool {
+        (try? MacLoadView(model: model).inspect().find(text: text)) != nil
+    }
+
+    /// The live numbers work, the history does not: the tab says so under
+    /// the picker, until a read works.
+    func testAHistoryThatCannotBeReadIsSaid() async throws {
+        daemon.historyFails = true
+        model.appear(.tab)
+        await settle("the sentence") { tabSays(MacLoadPresentation.historyFailed) }
+        XCTAssertTrue(tabSays("34%"), "the live numbers stay")
+        XCTAssertNoThrow(try MacLoadView(model: model).inspect().find(KitSegmentedPicker<MacLoadPeriod>.self))
+        await clock.waitForSleepers(2)
+        daemon.historyFails = false
+        clock.advance(by: .seconds(2))
+        await settle("the charts") { shows(.day) }
+        XCTAssertFalse(tabSays(MacLoadPresentation.historyFailed))
+    }
+
+    /// The failure belongs to one period and to one look.
+    func testTheFailureIsForgottenWithItsPeriodAndItsLook() async {
+        daemon.historyFails = true
+        for (cause, leave) in [
+            ("another period", { self.model.period = .week }), ("the tab is left", { self.model.disappear(.tab) }),
+            ("the switch", { self.model.drop() })
+        ] as [(String, () -> Void)] {
+            model.appear(.tab)
+            await settle("the failure before \(cause)") { model.historyFailed }
+            leave()
+            XCTAssertFalse(model.historyFailed, cause)
+            model.disappear(.tab)
+            await clock.waitForSleepers(0)
+        }
+    }
+
+    /// "History starts now" is not said of a history that cannot be read.
+    func testAFailureReplacesTheFindingOfNoHistory() async {
+        daemon.points = [.day: [], .year: []]
+        model.appear(.tab)
+        await settle("no history") { model.charts == .empty }
+        await clock.waitForSleepers(2)
+        daemon.historyFails = true
+        clock.advance(by: .seconds(60))
+        await settle("the sentence") { tabSays(MacLoadPresentation.historyFailed) }
+        XCTAssertFalse(tabSays(MacLoadPresentation.historyStarts))
     }
 
     /// Another period's charts never stand under the picked one, and the

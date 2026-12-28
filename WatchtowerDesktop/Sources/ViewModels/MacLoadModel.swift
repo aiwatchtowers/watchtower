@@ -22,6 +22,8 @@ final class MacLoadModel {
     /// The last ones stay for the next viewer, under their own times until
     /// they are read again; so does the finding that there is no history.
     private(set) var charts: MacLoadCharts
+    /// The last read of the picked period's charts failed.
+    private(set) var historyFailed = false
     /// As last read: the memory chart keeps its scale through a failed reading.
     private(set) var installedMemory: Int64?
     var period = MacLoadPeriod.day {
@@ -155,6 +157,14 @@ final class MacLoadModel {
     private func stopCharts() {
         chartsTask?.cancel()
         chartsTask = nil
+        if historyFailed { historyFailed = false }
+        endChartsAtTheirOwnTime()
+    }
+
+    private func chartsFailed() {
+        historyFailed = true
+        // What an earlier read found is not known any more.
+        if charts == .empty { charts = .waiting }
         endChartsAtTheirOwnTime()
     }
 
@@ -168,7 +178,12 @@ final class MacLoadModel {
         while !Task.isCancelled {
             let next = await chartsNow()
             guard !Task.isCancelled else { return }
-            if let next { charts = next } else { endChartsAtTheirOwnTime() }
+            if let next {
+                charts = next
+                historyFailed = false
+            } else {
+                chartsFailed()
+            }
             // A failed read is tried again at the numbers' pace.
             do { try await clock.sleep(for: next == nil ? Self.liveEvery : Self.chartsEvery) } catch { return }
         }

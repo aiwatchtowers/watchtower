@@ -9,7 +9,8 @@ struct MacLoadView: View {
     @Bindable var model: MacLoadModel
 
     var body: some View {
-        MacLoadContent(live: model.live, charts: model.charts, installedMemory: model.installedMemory, period: $model.period)
+        MacLoadContent(live: model.live, charts: model.charts, historyFailed: model.historyFailed,
+                       installedMemory: model.installedMemory, period: $model.period)
             .macLoadViewer(.tab, of: model)
     }
 }
@@ -18,6 +19,7 @@ struct MacLoadView: View {
 struct MacLoadContent: View {
     let live: MacLoadLive
     let charts: MacLoadCharts
+    var historyFailed = false
     var installedMemory: Int64?
     @Binding var period: MacLoadPeriod
 
@@ -37,6 +39,9 @@ struct MacLoadContent: View {
                 if showsPeriods {
                     KitSegmentedPicker(title: "Period", selection: $period,
                                        segments: MacLoadPeriod.allCases.map { KitSegment(value: $0, title: $0.title) })
+                    if historyFailed {
+                        Text(MacLoadPresentation.historyFailed).font(.callout).foregroundStyle(.secondary)
+                    }
                     if let drawnCharts {
                         MacLoadChartList(data: drawnCharts, installedMemory: installedMemory,
                                          diskUsed: MacLoadPresentation.diskUsedPercent(load))

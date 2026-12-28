@@ -88,6 +88,7 @@ Both only read. Types and `omitempty` rules: `internal/tower/api/macload.go`.
 - **Tray line** under the plan cards: `CPU 34%`, `RAM 41 of 64 GB · swap 2 GB`, `212 GB free`. Swap is left out when it is 0. It is there only while the daemon answers. A click closes the popup and opens the tab.
 - **Usage → This Mac:** three tiles, then **CPU**, **Memory** (with swap), **Disk space** and **Disk speed** over **Hour**, **Day**, **Week** or **Year**. With an empty history: `History starts now. The first chart appears in a few minutes.`
 - **No answer:** dashes, `No live numbers: Watchtower's background service is not running.` and no charts; it asks again every 2 s.
+- **The history cannot be read** while the live numbers work: `The history could not be read.` under the period picker, until a read works. Charts of the same period read before stay, under their own times.
 - Kept charts are shown at the next look until they are read again. Their last axis label is then their own end time instead of `now`.
 
 ## The iPhone

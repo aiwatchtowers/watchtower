@@ -43,6 +43,7 @@ package enum MacLoadCharts: Equatable, Sendable {
 package enum MacLoadPresentation {
     package static let tabTitle = "This Mac"
     package static let historyStarts = "History starts now. The first chart appears in a few minutes."
+    package static let historyFailed = "The history could not be read."
     package static let noService = "No live numbers: Watchtower's background service is not running."
     package static let absent = "–"
 
