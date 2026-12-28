@@ -67,7 +67,7 @@ since: 0.28.0
 action: nav:projects
 -->
 
-Open asks wait, oldest first, in **Waiting for you (N)** at the top of the sessions panel. Each row shows the kind, title, number (`#145`), next step (**Review doc**, **Answer 2 questions**, **Run 3 checks**), session and age. Each session row shows its open count; **▸ N closed** (**▸ N** in a narrow panel) lists its past asks by day with status and your answer, searchable from 10; one opens read-only, Esc goes back. Asks from your own terminal app are grouped as **Outside the app**.
+Open asks wait, oldest first, in **Waiting for you (N)** at the top of the sessions panel. Each row shows the kind, title, number (`#145`), next step (**Review doc**, **Answer 2 questions**, **Run 3 checks**), session and age. Each session row shows its open count; **▸ N closed** (**▸ N** if narrow) lists its past asks by day with status and answer, searchable from 10; one opens read-only, Esc goes back. Asks from your own terminal app are grouped as **Outside the app**.
 
 `ask #145` in the terminal is a link: hover it for a card, click it for the drawer.
 
