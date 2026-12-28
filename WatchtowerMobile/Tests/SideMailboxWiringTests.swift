@@ -32,11 +32,12 @@ final class SideMailboxWiringTests: XCTestCase {
 
         bed.clock.advance(1)
         await reader.tick()
-        XCTAssertTrue(try Bed.handled(first, bed.switchID), "read on CloudKit and decided by the follower")
+        // The move closes the first session's files; its replica goes on under the next session.
+        await bed.root.routeMoves[hubID]?.value
+        XCTAssertTrue(try Bed.handled(try bed.session(), bed.switchID), "read on CloudKit and decided by the follower")
         let read = try await bed.cloudMailboxNames()
         XCTAssertFalse(read.contains(try bed.switchWire), "deleted where it was read")
         XCTAssertEqual(try bed.row()?.link.transport, .cloudKit)
-        await bed.root.routeMoves[hubID]?.value
     }
 
     /// `TestSwitchToCloudKitDuringRelayOutage`'s second phone: another phone switched the hub to CloudKit while the

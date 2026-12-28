@@ -159,6 +159,8 @@ public actor CloudKitTransport: CloudSyncTransport, CompactingTransport, Sweepin
     /// a second fetch, so the flag and parked events below belong to it. Its value says whether every zone was read
     /// (board #3119), so a joined pull reports the same verdict.
     var pullTask: Task<PullReach, Error>?
+    /// The direct database calls a pull awaits, each as what ends its wait (`untilStopped`).
+    var directCalls: [UUID: () -> Void] = [:]
     /// Pulls that joined a running one (observable in tests).
     var pullJoins = 0
     /// The running pull's `fetchChanges(scope:)` is awaiting the engine (cleared

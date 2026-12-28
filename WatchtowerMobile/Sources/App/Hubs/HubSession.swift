@@ -350,7 +350,7 @@ final class HubSession {
     /// The demo Mac's chat engine (#3353): answers the Chats tab with no Mac (nil off the demo).
     @ObservationIgnored let demoChats: DemoChatHub?
     /// `transport` when it has a lifecycle and live events (nil for an in-memory stand-in).
-    @ObservationIgnored private let liveTransport: (any LiveTransport)?
+    @ObservationIgnored let liveTransport: (any LiveTransport)?
     /// A background boot on the relay left `liveTransport.start()` to the first activation.
     @ObservationIgnored private var relayStartOwed = false
     /// That activation's start: `shutDown` waits for it before stopping the transport.
@@ -374,6 +374,10 @@ final class HubSession {
     /// The hub's request to go back to iCloud and the lapse's (relay client Phase 4 Task 5), set by `AppRoot.wire`; nil
     /// for the demo.
     @ObservationIgnored private(set) var transportRequester: TransportRequester?
+    /// Reads for the hub's answer while a switch is pending, whatever the fetches do (`pendingSwitchChanged`).
+    @ObservationIgnored let pendingSwitch = PendingSwitchTimer()
+    /// A test's own wait for `endFetchesForRouteMove`'s grace, in place of the session's.
+    @ObservationIgnored var routeMoveSleep: (@Sendable (Duration) async throws -> Void)?
     /// On route `.relay`: since when this session's fetches find the relay unanswered (nil while it answers), on the
     /// session's clock: the start of an outage for the side reader's 60 s rule (sim rule 12) and Now's banner.
     private(set) var relayUnansweredSince: Date?
@@ -1354,6 +1358,7 @@ final class HubSession {
         isActive = active
         // The other transport's mailbox: looked at on the return, its CloudKit engine stopped on leaving.
         sideReader?.activeChanged(active)
+        pendingSwitchChanged()
         // A capture keeps going in the background, but its timer slows.
         recorder.setForeground(active)
         // The chats' prefetch runs in the foreground only.
@@ -1756,29 +1761,13 @@ final class HubSession {
     /// The upgrade from iCloud to the relay (relay client Phase 3b Task 19), set once by `AppRoot.wire`.
     func attach(_ upgrader: RelayUpgrader) {
         relayUpgrader = upgrader
-    }
-
-    /// Upgrades this iCloud link to the relay (steps 0–5 of Task 19): resumable, each step persisted on the hub's
-    /// `LinkRecord` before the next. A definite refusal ends it and is kept there for Phase 4's screen. A session with
-    /// no upgrade wired (the demo) cannot upgrade.
-    func upgradeToRelay() async -> RelayUpgradeOutcome {
-        guard let relayUpgrader else { return .refused(.relayOff) }
-        return await relayUpgrader.upgrade()
+        pendingSwitchChanged()
     }
 
     /// The request that the hub move to iCloud (relay client Phase 4 Task 5).
     func attach(_ requester: TransportRequester) {
         transportRequester = requester
-    }
-
-    /// Asks the Mac to move this phone to iCloud: from route `.relay` only (toward the relay the owner goes through
-    /// `upgradeToRelay()`; on an iCloud route the Mac is already there and nothing is written). The record is written
-    /// first, then the same control id goes through the outbox and, sealed, into the iCloud mailbox; a pass retries
-    /// what is missing. `reason` is the hub's own word for a move that spares its other phones; a **Try Again** passes
-    /// the record's. A session with no request wired (the demo) cannot ask.
-    func requestTransport(reason: String?) async -> TransportRequestOutcome {
-        guard let transportRequester else { return .refused(.unavailable) }
-        return await transportRequester.request(reason: reason)
+        pendingSwitchChanged()
     }
 
     /// The relay refused this phone because its subscription ended (a `ENTITLEMENT_INACTIVE` answer, a move learned
@@ -1890,9 +1879,16 @@ final class HubSession {
         SecureTransport(inner: inner, keys: sealKeys, rollback: store)
     }
 
+    /// This session's own transport, sealed: the mailbox of its route.
+    var ownTransport: SecureTransport { secure }
+
     /// Rule 12: the controls in the other transport's mailbox `side`, through this session's feed (`RelayFeed`).
-    func readOtherControls(over side: SecureTransport, handler: @escaping RelayFeed.SideHandler) async throws -> Int {
-        try await feed.readControls(over: side, handler: handler)
+    func readOtherControls(
+        over side: SecureTransport,
+        mayRead: @escaping @Sendable () async -> Bool = { true },
+        handler: @escaping RelayFeed.SideHandler
+    ) async throws -> Int {
+        try await feed.readControls(over: side, mayRead: mayRead, handler: handler)
     }
 
     /// Rule 15: drains the mailbox `side` this phone left, through this session's feed.
@@ -1965,6 +1961,7 @@ final class HubSession {
     /// Stops the loop for good (tests' teardown; the app never stops).
     func stop() {
         stopped = true
+        pendingSwitch.stop()
         stopFirstLoadWatch()
         chats.closeFiles()
         inbox.stop()
