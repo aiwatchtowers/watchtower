@@ -324,8 +324,9 @@ export default {
     // ---- the session's own turn ----
 
     // The turn that ended; undefined while one runs. guarded: its stop guard
-    // was queued, or it needs none any more. judged: that guard ran to its end,
-    // so a form after it brings the row back to idle and does not ask again.
+    // was queued, or it needs none any more. judged: that guard answered, crashed
+    // or timed out, so a form after it brings the row back to idle: no second
+    // guard, whose re-prompt would wake an idle session about an old turn.
     let ended: { type: string; data: Obj; guarded: boolean; judged?: boolean } | undefined
     let turnSeen = false // a sign of a turn since this plugin was set up
     let guard: AbortController | undefined
@@ -341,7 +342,9 @@ export default {
       jobs = jobs.filter((j) => j.kind !== "stop")
     }
     // sawTurn: a turn runs, though its start may have been missed. What a form
-    // before the first turn took for an ended one is then wrong.
+    // before the first turn took for an ended one is then wrong. A turn that
+    // did end stays ended: a script of an execute call may outlive it, and its
+    // tools fire the hook. Only a step proves a new turn (session.step.started).
     function sawTurn() {
       turnSeen = true
       if (ended?.type !== "form.created") return
@@ -511,7 +514,11 @@ export default {
         case "session.step.started":
         case "session.text.ended":
           if (id !== SESSION_ID) break
-          sawTurn()
+          // 2.5.1 publishes a step only while a turn runs, before the turn's end
+          // (packages/core/src/session/execution.ts, runner/step.ts). One after
+          // the end is of a new turn, whose start the stream lost.
+          if (type === "session.step.started" && ended) turnStarted(type, data)
+          else sawTurn()
           if (data.assistantMessageID !== lastMessage) lastText = ""
           lastMessage = data.assistantMessageID
           if (type === "session.text.ended" && text(data.text)) lastText = (lastText ? `${lastText}\n\n${data.text}` : data.text).slice(-TEXT_CAP)
@@ -546,10 +553,13 @@ export default {
         case "session.execution.interrupted":
         case "session.deleted": {
           openTools.delete(id)
-          if (id === SESSION_ID && type === "session.deleted") doubtGlobal() // its screen is gone
+          if (id === SESSION_ID && type === "session.deleted") {
+            doubtGlobal() // its screen is gone
+            dropGuard() // and nobody is left to re-prompt
+          }
           const waited = closeWaits(id)
           if (id === SESSION_ID) {
-            if (type !== "session.deleted" || !ended) ended = { type, data, guarded: false }
+            ended = { type, data, guarded: false }
             settle(type, data)
           } else if (child) {
             endChild(id)

@@ -1600,6 +1600,103 @@ test("the turn's start was missed: any sign of the turn makes a form's end worki
   assert.equal((await lastState())![1], "working")
 })
 
+test("the turn's start was lost with the stream: its first step is the new turn, not the old turn's end", async () => {
+  await w.start()
+  await w.emit("session.execution.started", { sessionID: OWN }, 1)
+  await w.emit("session.execution.succeeded", { sessionID: OWN }, 2)
+  await w.bell.nth("ask-guard-stop")
+  await w.clock.drained()
+  await reconnect() // started, seq 3, goes by
+  await w.emit("session.step.started", { sessionID: OWN, assistantMessageID: "msg_2" }, 4)
+  assert.deepEqual(await lastState(), ["session.step.started", "working"])
+  await w.before()
+  await w.emit("form.created", form("frm_1"))
+  await w.emit("form.replied", { id: "frm_1", sessionID: OWN, answer: {} })
+  assert.deepEqual(await lastState(), ["form.replied", "working"])
+  await w.emit("session.execution.succeeded", { sessionID: OWN }, 5)
+  await w.bell.nth("ask-guard-stop", 2) // the new turn is judged
+})
+
+// A script of an execute call may outlive the turn, and its tools fire the hook.
+test("a tool or a text after a real turn end: the row stays, the stop guard and its re-prompt too", async () => {
+  await w.start()
+  await w.emit("session.execution.started", { sessionID: OWN }, 1)
+  w.set("hold", "ask-guard-stop")
+  w.set("out", "ask-guard-stop", block("file the ask"))
+  await w.emit("session.execution.succeeded", { sessionID: OWN }, 2)
+  await w.bell.nth("ask-guard-stop")
+  await w.before()
+  await w.text("msg_1", 0, "late")
+  w.release("ask-guard-stop")
+  await w.clock.drained()
+  assert.deepEqual(w.prompts.map((p: any) => p.text), ["file the ask"])
+  await w.before()
+  await w.text("msg_1", 1, "later")
+  await w.clock.drained()
+  assert.equal(w.states().at(-1)![1], "working")
+  assert.equal(w.states().filter((s) => s[1] === "working").length, 1) // the turn's own
+})
+
+test("the session is deleted before its stop guard is through: idle, no re-prompt", async () => {
+  // Deferred by a form.
+  w.set("out", "ask-guard-stop", block("file the ask"))
+  await w.start()
+  await w.emit("session.execution.started", { sessionID: OWN }, 1)
+  await w.emit("form.created", mcpForm("frm_1"))
+  await w.emit("session.execution.succeeded", { sessionID: OWN }, 2)
+  await w.emit("session.deleted", { sessionID: OWN }, 3)
+  assert.deepEqual(await lastState(), ["session.deleted", "idle"])
+  assert.equal(w.bell.of("ask-guard-stop").length, 0)
+  assert.deepEqual(w.prompts, [])
+
+  // Running.
+  w.close()
+  w = new World()
+  await w.start()
+  w.hold("ask-guard-stop")
+  w.set("out", "ask-guard-stop", block("file the ask"))
+  await w.emit("session.execution.succeeded", { sessionID: OWN }, 1)
+  await w.bell.nth("ask-guard-stop")
+  const gone = w.gone()
+  await w.emit("session.deleted", { sessionID: OWN }, 2)
+  await gone
+  assert.deepEqual(await lastState(), ["session.deleted", "idle"])
+  assert.deepEqual(w.prompts, [])
+})
+
+test("a form after a stop guard that crashed: idle, the old turn is not judged again", async () => {
+  w.set("code", "ask-guard-stop", "1")
+  await w.start()
+  await w.emit("session.execution.succeeded", { sessionID: OWN }, 1)
+  assert.deepEqual(await lastState(), ["session.execution.succeeded", "idle"])
+  w.unset("code", "ask-guard-stop")
+  w.set("out", "ask-guard-stop", block("file the ask"))
+  await w.emit("form.created", mcpForm("frm_1"))
+  await w.emit("form.cancelled", { id: "frm_1", sessionID: "global" })
+  assert.deepEqual(await lastState(), ["session.execution.succeeded", "idle"])
+  assert.equal(w.bell.of("ask-guard-stop").length, 1)
+  assert.deepEqual(w.prompts, [])
+})
+
+test("a permission asked twice counts once", async () => {
+  await w.start()
+  await w.emit("session.execution.started", { sessionID: OWN }, 1)
+  for (let i = 0; i < 2; i++) {
+    await w.emit("permission.asked", { id: "per_1", sessionID: OWN })
+    assert.deepEqual(await lastState(), ["permission.asked", "approval"])
+  }
+  assert.equal(w.states().filter((s) => s[1] === "approval").length, 1)
+})
+
+test("a subagent's form is the first event seen: its end is not the end of the parent's turn", async () => {
+  await w.start()
+  await w.child()
+  await w.emit("form.created", form("frm_1", CHILD))
+  await w.emit("form.replied", { id: "frm_1", sessionID: CHILD, answer: {} })
+  await w.emit("session.execution.succeeded", { sessionID: CHILD }, 1)
+  assert.deepEqual(await lastState(), ["form.replied", "working"])
+})
+
 test("the event stream ends or fails once: the plugin subscribes again", async () => {
   await w.start()
   await w.bell.nth("session-state")

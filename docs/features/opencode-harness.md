@@ -183,12 +183,15 @@ row leaves the state after the last open form or permission. A subagent's form
 counts for its parent. An MCP form names the session `global`, so its asker, this
 session or a subagent, is not known: the end of no turn closes it, only its own
 reply or cancel, or the end of the session. A form after a passed stop guard
-brings the row back to waiting; the old turn is not judged again. A hook gets the form's and the session's ids, never its texts or
-the answer. If the reply goes by while the event stream is down, the wait ends
+brings the row back to waiting; the old turn is not judged again. A hook gets
+the form's and the session's ids, never its texts or the answer. If the reply goes by while the event stream is down, the wait ends
 with the asker's turn or its next one. For an MCP form open at such a break it is
 the session's own turn, as the plugin API of 2.5.1 cannot list `global` forms: a
 subagent's form that is in truth still open is then no longer counted. A form
-opened in the gap is not seen, and the row does not change. A new run starts
+opened in the gap is not seen, and the row does not change. If the turn had
+already ended when the reply was lost, that turn's stop guard never runs. A form
+with the session's own id opened outside a turn is dropped when a turn starts
+(not shown to happen in 2.5.1). A new run starts
 without the wait (`TestOpenCodeRelaunchDropsAnOpenForm`). The other cases are in
 `plugin_test.ts`. `Elicitation` stays off: no capture proves that every form
 reaches the plugin.
