@@ -18,7 +18,7 @@ func TestCustomTracksUpgrade_InstructionOfADeletedRecipe(t *testing.T) {
 	c := newC3CLI(t)
 	legacy := c.customTrack(t, db.Track{Text: "Hiring", Instruction: "watch the hiring"})
 	watched, a := c.watchedTrack(t, "watch the refund")
-	require.NoError(t, c.d.DeleteIdleAutomation(a.ID, time.Now()))
+	require.NoError(t, c.d.DeleteIdleAutomation(a.ID, db.NoPushBase, time.Now()))
 
 	require.True(t, c.upgradeAll(t)[customTracksID])
 	assert.True(t, automations.InstructionOriginUnknown(c.d, c.recipeOf(t, watched)))

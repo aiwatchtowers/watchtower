@@ -693,14 +693,14 @@ func TestMergeMovesTheAutomationPushes(t *testing.T) {
 			Name: slug, TriggerKind: "manual", RecipeText: slug, ContentHash: "c", ApprovalHash: "h",
 		})
 		require.NoError(t, err)
-		require.NoError(t, d.ConfirmAutomation(id, db.AutomationSeen{ApprovalHash: "h", ContentHash: "c", SavedHere: true}, now))
+		require.NoError(t, d.ConfirmAutomation(id, db.AutomationSeen{ApprovalHash: "h", ContentHash: "c", SavedHere: true}, db.NoPushBase, now))
 		got, err := d.GetAutomation(id)
 		require.NoError(t, err)
 		return got
 	}
 	recipe("waiting")
 	deleted, settled := recipe("deleted"), recipe("settled")
-	require.NoError(t, d.DeleteIdleAutomation(deleted.ID, now))
+	require.NoError(t, d.DeleteIdleAutomation(deleted.ID, db.NoPushBase, now))
 	read, err := d.GetAutomationPush(settled.Path)
 	require.NoError(t, err)
 	ok, err := d.FinishAutomationPush(*read, db.AutomationPushResult{

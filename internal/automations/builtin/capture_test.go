@@ -30,7 +30,7 @@ func TestCapturePrompts_ShippedAndOwnerCopy(t *testing.T) {
 	f.writeCopy(t, editedCopy(t, e, "the owner's brief"))
 	f.sync(t)
 	row := f.row(t)
-	if err := f.d.ConfirmAutomation(row.ID, db.AutomationSeen{ApprovalHash: row.ApprovalHash, ContentHash: row.ContentHash}, f.clock.Now()); err != nil {
+	if err := f.d.ConfirmAutomation(row.ID, db.AutomationSeen{ApprovalHash: row.ApprovalHash, ContentHash: row.ContentHash}, db.NoPushBase, f.clock.Now()); err != nil {
 		t.Fatal(err)
 	}
 	got, err = CapturePrompts(context.Background(), f.captureBackends(), f.row(t))

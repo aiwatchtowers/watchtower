@@ -15,16 +15,16 @@ var ErrAutomationActive = errors.New("automation has an active run")
 // cascade, its runs, steps, state and outputs, in one transaction that holds
 // only while no run of it is running or waiting — a run claimed between a
 // check and the delete cannot lose its rows. The same transaction queues the
-// push of a workbench recipe's deletion. An active run →
+// push of a workbench recipe's deletion from base. An active run →
 // ErrAutomationActive naming it; a missing row → ErrAutomationNotFound.
-func (db *DB) DeleteIdleAutomation(id int64, now time.Time) error {
+func (db *DB) DeleteIdleAutomation(id int64, base PushBase, now time.Time) error {
 	const idle = `NOT EXISTS (SELECT 1 FROM automation_runs WHERE automation_id = ? AND status IN ('running','waiting'))`
 	var n int64
 	err := db.WithTx(func(tx *sql.Tx) error {
 		if _, err := tx.Exec(deleteRunAsksSQL+` AND `+idle, id, id); err != nil {
 			return fmt.Errorf("deleting the asks of automation %d: %w", id, err)
 		}
-		if _, err := enqueueAutomationPush(tx, id, PushOpDelete, true, now, idle, id); err != nil {
+		if _, err := enqueueAutomationPush(tx, id, PushOpDelete, true, base, now, idle, id); err != nil {
 			return err
 		}
 		res, err := tx.Exec(`DELETE FROM automations WHERE id = ? AND `+idle, id, id)

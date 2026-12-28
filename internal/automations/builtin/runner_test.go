@@ -195,7 +195,7 @@ func TestRenderOwnerCopy_LiteralPromptParsesAndFlows(t *testing.T) {
 	f.writeCopy(t, copyText)
 	f.sync(t)
 	a := f.row(t)
-	if err := f.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, f.clock.Now()); err != nil {
+	if err := f.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, db.NoPushBase, f.clock.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if o := f.slotOnce(t); o.Status != db.RunSucceeded {
@@ -271,7 +271,7 @@ func TestRenderOwnerCopy_UngivenPromptKeepsTheDefault(t *testing.T) {
 	f.writeCopy(t, copyText)
 	f.sync(t)
 	a := f.row(t)
-	if err := f.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, f.clock.Now()); err != nil {
+	if err := f.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, db.NoPushBase, f.clock.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if o := f.slotOnce(t); o.Status != db.RunSucceeded {

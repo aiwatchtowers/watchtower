@@ -74,7 +74,7 @@ func (f *choiceFolder) confirm(t *testing.T) {
 	require.NoError(t, err)
 	a := f.automation(t)
 	require.NoError(t, f.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash,
-		ContentHash: a.ContentHash, SavedHere: true}, time.Now()))
+		ContentHash: a.ContentHash, SavedHere: true}, db.NoPushBase, time.Now()))
 }
 
 func (f *choiceFolder) automation(t *testing.T) db.Automation {
@@ -117,7 +117,7 @@ func (f *choiceFolder) conflict(t *testing.T) {
 func (f *choiceFolder) deletedLocally(t *testing.T) {
 	t.Helper()
 	require.NoError(t, os.Remove(f.path))
-	require.NoError(t, f.d.DeleteIdleAutomation(f.automation(t).ID, time.Now()))
+	require.NoError(t, f.d.DeleteIdleAutomation(f.automation(t).ID, db.NoPushBase, time.Now()))
 	_, err := f.d.Exec(`UPDATE automation_pushes SET state = 'idle' WHERE path = ?`, f.path)
 	require.NoError(t, err)
 }

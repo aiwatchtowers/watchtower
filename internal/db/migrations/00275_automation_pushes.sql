@@ -6,6 +6,8 @@
 -- is what goes out, never the file. generation rises on every enqueue, so a
 -- push that ends late cannot settle a newer save. pushed and idle rows are
 -- kept: pushed_blob and pushed_commit are what the app knows about main.
+-- base_commit is the folder's HEAD when the text was approved: what main may
+-- hold without being a change nobody was shown.
 -- main_exact is 1 after Keep Mine: only pushed_blob may be replaced on main.
 CREATE TABLE automation_pushes (
     path            TEXT PRIMARY KEY,
@@ -17,6 +19,7 @@ CREATE TABLE automation_pushes (
     generation      INTEGER NOT NULL DEFAULT 1,
     pushed_blob     TEXT NOT NULL DEFAULT '',
     pushed_commit   TEXT NOT NULL DEFAULT '',
+    base_commit     TEXT NOT NULL DEFAULT '',
     main_exact      INTEGER NOT NULL DEFAULT 0 CHECK (main_exact IN (0,1)),
     detail          TEXT NOT NULL DEFAULT '',
     attempts        INTEGER NOT NULL DEFAULT 0,

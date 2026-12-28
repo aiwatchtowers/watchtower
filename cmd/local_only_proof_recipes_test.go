@@ -205,7 +205,7 @@ func ownCopy(t *testing.T, e *proofEnv, id, trigger, permissions, script string)
 	a := e.builtinRow(t, id)
 	require.True(t, a.Overridden)
 	require.Empty(t, a.ParseError)
-	require.NoError(t, e.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, time.Now()))
+	require.NoError(t, e.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, db.NoPushBase, time.Now()))
 	e.moved(t, id)
 }
 
@@ -305,7 +305,7 @@ func scanMine(t *testing.T, e *proofEnv, script string, args ...string) int {
 	require.NotEqual(t, string(text), mine)
 	a = e.handEdit(t, a, []byte(mine))
 	require.Empty(t, a.ParseError)
-	require.NoError(t, e.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, time.Now()))
+	require.NoError(t, e.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, db.NoPushBase, time.Now()))
 	e.cli(t, append([]string{"tracks", "scan", fmt.Sprint(id)}, args...)...)
 	return id
 }
@@ -356,7 +356,7 @@ func TestLocalOnlyProof_WatchInstructionAfterThePermissionIsGone(t *testing.T) {
 	require.Contains(t, string(text), readsAllPermissions)
 	a = e.handEdit(t, a, []byte(strings.Replace(string(text), readsAllPermissions, "", 1)))
 	require.Empty(t, a.ParseError)
-	require.NoError(t, e.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, time.Now()))
+	require.NoError(t, e.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, db.NoPushBase, time.Now()))
 	e.cli(t, "tracks", "scan", fmt.Sprint(id))
 	tr, err = e.d.GetTrackByID(id)
 	require.NoError(t, err)
@@ -380,7 +380,7 @@ func TestLocalOnlyProof_WatchInstructionAfterTheRecipeIsGone(t *testing.T) {
 			require.NoError(t, err)
 		},
 		"deleted": func(t *testing.T, e *proofEnv, a *db.Automation) {
-			require.NoError(t, e.d.DeleteIdleAutomation(a.ID, time.Now()))
+			require.NoError(t, e.d.DeleteIdleAutomation(a.ID, db.NoPushBase, time.Now()))
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

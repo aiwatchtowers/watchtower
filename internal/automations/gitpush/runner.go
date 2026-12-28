@@ -368,11 +368,15 @@ func compare(ctx context.Context, rc recipe, p db.AutomationPush, main workbench
 			return c, err
 		}
 	}
-	behind, err := workbenchgit.IsAncestor(ctx, rc.o, p.PushedCommit, versions.MergeBaseCommit)
+	base, err := workbenchgit.ReadRecipeBase(ctx, rc.o, rc.rel, string(p.BaseCommit), main)
 	if err != nil {
 		return c, err
 	}
-	c.verdict, c.head = decide(p, versions, c.approved, behind), versions.HeadCommit
+	behind, err := workbenchgit.IsAncestor(ctx, rc.o, p.PushedCommit, base.MergeCommit)
+	if err != nil {
+		return c, err
+	}
+	c.verdict, c.head = decide(p, versions, base, c.approved, behind), versions.HeadCommit
 	return c, nil
 }
 

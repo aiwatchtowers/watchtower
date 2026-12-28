@@ -37,10 +37,16 @@ func ReadFolderRecipes(ctx context.Context, o Options, names []string, main Main
 	if err := readHead(ctx, r, main, &v); err != nil {
 		return f, err
 	}
+	shared := ""
+	if v.HeadCommit != "" {
+		if shared, err = mergeBase(ctx, r, v.HeadCommit, main.Commit); err != nil {
+			return f, err
+		}
+	}
 	for _, at := range []struct {
 		commit string
 		blobs  *map[string]string
-	}{{main.Commit, &f.Main}, {v.HeadCommit, &f.Head}, {v.MergeBaseCommit, &f.MergeBase}} {
+	}{{main.Commit, &f.Main}, {v.HeadCommit, &f.Head}, {shared, &f.MergeBase}} {
 		if at.commit == "" {
 			continue
 		}

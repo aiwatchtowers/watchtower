@@ -191,7 +191,7 @@ func (f *exFixture) seedText(t *testing.T, slug, text string, unconfirmed bool) 
 	if a.ParseError != "" {
 		t.Fatalf("%s does not parse: %s", slug, a.ParseError)
 	}
-	if err := f.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, exStart); err != nil {
+	if err := f.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, db.NoPushBase, exStart); err != nil {
 		t.Fatalf("confirm %s: %v", slug, err)
 	}
 	if err := f.d.SetAutomationEnabled(a.ID, true, exStart); err != nil {

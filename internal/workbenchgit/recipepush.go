@@ -298,10 +298,9 @@ func LocalMain(ctx context.Context, o Options, remembered string) (MainRef, bool
 // RecipeVersions are the blob ids of one recipe file, "" where there is no
 // file. An index entry in conflict has an id no blob has.
 type RecipeVersions struct {
-	Main, Head, MergeBase, Index, File string
-	// MergeBaseCommit is "" with an unborn HEAD or no common history,
-	// HeadCommit with an unborn HEAD.
-	MergeBaseCommit, HeadCommit string
+	Main, Head, Index, File string
+	// HeadCommit is "" with an unborn HEAD.
+	HeadCommit string
 	// OnMain: HEAD is the branch main.Branch.
 	OnMain bool
 }
@@ -332,7 +331,7 @@ func readRecipeVersions(ctx context.Context, o Options, rel string, main MainRef
 	for _, at := range []struct {
 		commit string
 		blob   *string
-	}{{main.Commit, &v.Main}, {v.HeadCommit, &v.Head}, {v.MergeBaseCommit, &v.MergeBase}} {
+	}{{main.Commit, &v.Main}, {v.HeadCommit, &v.Head}} {
 		if at.commit == "" {
 			continue
 		}
@@ -354,18 +353,65 @@ func readHead(ctx context.Context, r *repo, main MainRef, v *RecipeVersions) err
 		return err
 	}
 	v.OnMain = strings.TrimSpace(string(out)) == heads+main.Branch
-	if v.HeadCommit, err = headCommit(ctx, r); err != nil || v.HeadCommit == "" {
-		return err
+	v.HeadCommit, err = headCommit(ctx, r)
+	return err
+}
+
+// mergeBase is the last commit two commits share, "" for no common history.
+func mergeBase(ctx context.Context, r *repo, a, b string) (string, error) {
+	out, code, err := r.run(ctx, "merge-base", a, b)
+	if code == 1 {
+		return "", nil
 	}
-	out, code, err = r.run(ctx, "merge-base", v.HeadCommit, main.Commit)
-	switch {
-	case code == 1: // no common history
-		return nil
-	case err != nil:
-		return err
+	return strings.TrimSpace(string(out)), err
+}
+
+// RecipeBase is what the folder was built on at one of its commits: the
+// recipe's blob there and in that commit's merge base with main, "" where
+// there is no file.
+type RecipeBase struct {
+	Own, Merge  string
+	MergeCommit string // "" with no common history
+}
+
+// ReadRecipeBase reads the file rel at base. A base the repository does not
+// have, or "", is the zero RecipeBase, not an error: nothing is known of it.
+func ReadRecipeBase(ctx context.Context, o Options, rel, base string, main MainRef) (b RecipeBase, err error) {
+	ctx = gitbin.WithProcessGroup(ctx)
+	r, _, err := openTop(ctx, o)
+	if err != nil {
+		return b, err
 	}
-	v.MergeBaseCommit = strings.TrimSpace(string(out))
-	return nil
+	if ok, err := haveCommits(ctx, r, base); !ok || err != nil {
+		return b, err
+	}
+	path, err := recipePath(ctx, o, rel)
+	if err != nil {
+		return b, err
+	}
+	merge, err := mergeBase(ctx, r, base, main.Commit)
+	if err != nil {
+		return b, err
+	}
+	own, shared := "", ""
+	if _, own, err = recipeAt(ctx, r, base, path); err == nil && merge != "" {
+		_, shared, err = recipeAt(ctx, r, merge, path)
+	}
+	if err != nil {
+		return b, err
+	}
+	return RecipeBase{Own: own, Merge: shared, MergeCommit: merge}, nil
+}
+
+// haveCommits reports whether the repository has each of ids, a full commit id.
+func haveCommits(ctx context.Context, r *repo, ids ...string) (bool, error) {
+	for _, id := range ids {
+		if !shaPattern.MatchString(id) {
+			return false, nil
+		}
+	}
+	out, _, err := r.o.Run(ctx, r.o.Folder, []byte(strings.Join(ids, "\n")+"\n"), r.bin, "cat-file", "--batch-check=%(objecttype)")
+	return err == nil && string(out) == strings.Repeat("commit\n", len(ids)), err
 }
 
 // HeadCommit is the commit HEAD names, "" while the branch has none.
@@ -516,20 +562,13 @@ func BringRecipe(ctx context.Context, o Options, rel string, main MainRef) error
 // IsAncestor reports whether commit is of or one of its ancestors. A commit
 // the repository does not have is false, not an error.
 func IsAncestor(ctx context.Context, o Options, commit, of string) (bool, error) {
-	if !shaPattern.MatchString(commit) || !shaPattern.MatchString(of) {
-		return false, nil
-	}
 	ctx = gitbin.WithProcessGroup(ctx)
 	r, err := openRecipe(o)
 	if err != nil {
 		return false, err
 	}
-	out, _, err := r.o.Run(ctx, r.o.Folder, []byte(commit+"\n"+of+"\n"), r.bin, "cat-file", "--batch-check=%(objecttype)")
-	if err != nil {
+	if ok, err := haveCommits(ctx, r, commit, of); !ok || err != nil {
 		return false, err
-	}
-	if string(out) != "commit\ncommit\n" {
-		return false, nil
 	}
 	_, code, err := r.run(ctx, "merge-base", "--is-ancestor", commit, of)
 	if code == 1 {

@@ -3063,6 +3063,7 @@ CREATE TABLE IF NOT EXISTS automation_pushes (
     generation      INTEGER NOT NULL DEFAULT 1,
     pushed_blob     TEXT NOT NULL DEFAULT '',
     pushed_commit   TEXT NOT NULL DEFAULT '',
+    base_commit     TEXT NOT NULL DEFAULT '',
     main_exact      INTEGER NOT NULL DEFAULT 0 CHECK (main_exact IN (0,1)),
     detail          TEXT NOT NULL DEFAULT '',
     attempts        INTEGER NOT NULL DEFAULT 0,

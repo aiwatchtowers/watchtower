@@ -35,6 +35,14 @@ var (
 	ErrAutomationPushChanged = errors.New("the automation push changed since it was read")
 )
 
+// PushBase is the commit a workbench folder's HEAD named when the owner
+// approved a recipe's text: the push replaces main's recipe only while main
+// holds what the folder was built on then (spec 2026-12-27 D17).
+type PushBase string
+
+// NoPushBase is an unknown base, and the one of a recipe outside a workbench.
+const NoPushBase PushBase = ""
+
 // AutomationPush is one recipe's row in the push queue.
 type AutomationPush struct {
 	Path                     string // absolute recipe path
@@ -46,7 +54,8 @@ type AutomationPush struct {
 	Synced                   bool   // the folder was brought into step
 	Generation               int64  // +1 on every enqueue and owner's choice
 	PushedBlob, PushedCommit string // the recipe on main as last seen; an empty blob with a commit = no such file
-	MainExact                bool   // Keep Mine: the push may replace only PushedBlob
+	BaseCommit               PushBase
+	MainExact                bool // Keep Mine: the push may replace only PushedBlob
 	Detail                   string
 	Attempts                 int
 	NextAttemptAt            *time.Time
@@ -66,30 +75,30 @@ type AutomationPushResult struct {
 }
 
 const automationPushCols = `path, workbench_id, op, recipe_text, state, saved_here, synced, generation,
-	pushed_blob, pushed_commit, main_exact, detail, attempts, next_attempt_at, notified_at, queued_at, updated_at`
+	pushed_blob, pushed_commit, base_commit, main_exact, detail, attempts, next_attempt_at, notified_at, queued_at, updated_at`
 
 // enqueueAutomationPush queues op for automation id inside tx, when it is a
 // workbench recipe and matches cond (constant SQL over automations, "" = no
 // more conditions). An enqueue always wins: it raises the generation and clears
 // the last attempt, but keeps what is known about main. saved_here stays 1 when
 // the row already holds the same op and text, so a bare confirm of a saved text
-// does not turn it into a text nobody saved. False = the recipe did not match
+// does not turn it into a text nobody saved. base replaces the last one. False = the recipe did not match
 // and nothing was written.
-func enqueueAutomationPush(tx *sql.Tx, id int64, op string, savedHere bool, now time.Time, cond string, condArgs ...any) (bool, error) {
+func enqueueAutomationPush(tx *sql.Tx, id int64, op string, savedHere bool, base PushBase, now time.Time, cond string, condArgs ...any) (bool, error) {
 	if cond != "" {
 		cond = ` AND ` + cond
 	}
 	stamp := formatAutomationTime(now)
-	args := append([]any{op, PushPending, savedHere, stamp, stamp, id}, condArgs...)
+	args := append([]any{op, PushPending, savedHere, base, stamp, stamp, id}, condArgs...)
 	//nolint:gosec // G202: cond is a constant of the callers in this package; every value is bound
-	res, err := tx.Exec(`INSERT INTO automation_pushes (path, workbench_id, op, recipe_text, state, saved_here, queued_at, updated_at)
-		SELECT path, project_id, ?, recipe_text, ?, ?, ?, ? FROM automations
+	res, err := tx.Exec(`INSERT INTO automation_pushes (path, workbench_id, op, recipe_text, state, saved_here, base_commit, queued_at, updated_at)
+		SELECT path, project_id, ?, recipe_text, ?, ?, ?, ?, ? FROM automations
 		WHERE id = ? AND scope = 'workbench'`+cond+`
 		ON CONFLICT(path) DO UPDATE SET
 			saved_here = excluded.saved_here OR (automation_pushes.saved_here
 				AND automation_pushes.op = excluded.op AND automation_pushes.recipe_text = excluded.recipe_text),
 			workbench_id = excluded.workbench_id, op = excluded.op, recipe_text = excluded.recipe_text,
-			state = excluded.state, generation = automation_pushes.generation + 1,
+			state = excluded.state, base_commit = excluded.base_commit, generation = automation_pushes.generation + 1,
 			detail = '', attempts = 0, next_attempt_at = NULL, notified_at = NULL, synced = 0, main_exact = 0,
 			queued_at = excluded.queued_at, updated_at = excluded.updated_at`, args...)
 	if err != nil {
@@ -108,15 +117,16 @@ func enqueueAutomationPush(tx *sql.Tx, id int64, op string, savedHere bool, now 
 // personal or gone queues nothing. Neither does one whose row holds another
 // text to write: every approval in the app puts its text there, and an edit of
 // a field the approval hash leaves out keeps the recipe confirmed. It returns
-// the ids it queued; with no ids it starts no transaction.
-func (db *DB) EnqueueAutomationPushes(ids []int64, now time.Time) ([]int64, error) {
+// the ids it queued; with no ids it starts no transaction. base is the one of
+// every id: the recipes of one folder.
+func (db *DB) EnqueueAutomationPushes(ids []int64, base PushBase, now time.Time) ([]int64, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
 	var queued []int64
 	err := db.WithTx(func(tx *sql.Tx) error {
 		for _, id := range ids {
-			ok, err := enqueueAutomationPush(tx, id, PushOpWrite, true, now,
+			ok, err := enqueueAutomationPush(tx, id, PushOpWrite, true, base, now,
 				`parse_error = '' AND removed_at IS NULL AND confirmed_hash != '' AND confirmed_hash = approval_hash
 				AND NOT EXISTS (SELECT 1 FROM automation_pushes p
 					WHERE p.path = automations.path AND p.op = ? AND p.recipe_text != automations.recipe_text)`, PushOpWrite)
@@ -264,7 +274,7 @@ func scanAutomationPush(row interface{ Scan(...any) error }) (*AutomationPush, e
 	var p AutomationPush
 	var next, notified, queued, updated sql.NullString
 	err := row.Scan(&p.Path, &p.WorkbenchID, &p.Op, &p.RecipeText, &p.State, &p.SavedHere, &p.Synced, &p.Generation,
-		&p.PushedBlob, &p.PushedCommit, &p.MainExact, &p.Detail, &p.Attempts, &next, &notified, &queued, &updated)
+		&p.PushedBlob, &p.PushedCommit, &p.BaseCommit, &p.MainExact, &p.Detail, &p.Attempts, &next, &notified, &queued, &updated)
 	if err != nil {
 		return nil, err
 	}

@@ -220,7 +220,7 @@ func TestScheduler_NonAIRecipeRunsWhilePaused(t *testing.T) {
 	if a.ParseError != "" {
 		t.Fatalf("recipe does not parse: %s", a.ParseError)
 	}
-	if err := f.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, f.clock.Now()); err != nil {
+	if err := f.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, db.NoPushBase, f.clock.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.d.SetAutomationEnabled(a.ID, true, f.clock.Now()); err != nil {
@@ -432,7 +432,7 @@ func TestExecutor_AdmittedRunFinishesAfterPause(t *testing.T) {
 	writeWorkbenchRecipe(t, folder, "build", text)
 	rescanWorkbench(t, f.ix, wb, folder)
 	a := workbenchRow(t, f.d, wb, "build")
-	if err := f.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, exStart); err != nil {
+	if err := f.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, db.NoPushBase, exStart); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.d.SetAutomationEnabled(a.ID, true, exStart); err != nil {

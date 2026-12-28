@@ -30,12 +30,12 @@ func confirmPush(t *testing.T, d *DB, a *Automation, savedHere bool, now time.Ti
 	t.Helper()
 	require.NoError(t, d.ConfirmAutomation(a.ID, AutomationSeen{
 		ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash, SavedHere: savedHere,
-	}, now))
+	}, NoPushBase, now))
 }
 
 func mustEnqueuePushes(t *testing.T, d *DB, ids []int64, now time.Time) []int64 {
 	t.Helper()
-	queued, err := d.EnqueueAutomationPushes(ids, now)
+	queued, err := d.EnqueueAutomationPushes(ids, NoPushBase, now)
 	require.NoError(t, err)
 	return queued
 }
@@ -63,7 +63,7 @@ func TestConfirm_EnqueuesPushInOneTransaction(t *testing.T) {
 		BEGIN SELECT RAISE(ABORT, 'no room'); END`)
 	require.NoError(t, err)
 	b := pushRecipe(t, d, wb, "other", "x", "h2", "c2")
-	err = d.ConfirmAutomation(b.ID, AutomationSeen{ApprovalHash: "h2", ContentHash: "c2"}, runTestNow)
+	err = d.ConfirmAutomation(b.ID, AutomationSeen{ApprovalHash: "h2", ContentHash: "c2"}, NoPushBase, runTestNow)
 	require.ErrorContains(t, err, "no room")
 	got := mustGetAutomation(t, d, b.ID)
 	assert.Empty(t, got.ConfirmedHash, "the confirmation goes with its push, or not at all")
@@ -77,7 +77,7 @@ func TestConfirm_RefusesAnotherContentHash(t *testing.T) {
 	a := pushRecipe(t, d, wb, "digest", "description: new", "h1", "c2")
 
 	for _, content := range []string{"c1", ""} {
-		err := d.ConfirmAutomation(a.ID, AutomationSeen{ApprovalHash: "h1", ContentHash: content, SavedHere: true}, runTestNow)
+		err := d.ConfirmAutomation(a.ID, AutomationSeen{ApprovalHash: "h1", ContentHash: content, SavedHere: true}, NoPushBase, runTestNow)
 		require.ErrorIs(t, err, ErrHashMismatch, "content hash %q", content)
 		assert.Empty(t, mustGetAutomation(t, d, a.ID).ConfirmedHash)
 		_, err = d.GetAutomationPush(a.Path)
@@ -88,12 +88,12 @@ func TestConfirm_RefusesAnotherContentHash(t *testing.T) {
 func TestConfirm_PersonalEnqueuesNothing(t *testing.T) {
 	d := openTestDB(t)
 	id := seedAutomationRow(t, d, "digest", "/acme/automations/digest.md", "h1")
-	require.NoError(t, d.ConfirmAutomation(id, AutomationSeen{ApprovalHash: "h1", ContentHash: "c-h1", SavedHere: true}, runTestNow))
+	require.NoError(t, d.ConfirmAutomation(id, AutomationSeen{ApprovalHash: "h1", ContentHash: "c-h1", SavedHere: true}, NoPushBase, runTestNow))
 
 	builtin := seedAutomationRow(t, d, "tracks", "/acme/automations/.builtin/tracks.md", "h2")
 	_, err := d.Exec(`UPDATE automations SET origin = 'builtin', builtin_id = 'tracks', overridden = 1 WHERE id = ?`, builtin)
 	require.NoError(t, err)
-	require.NoError(t, d.ConfirmAutomation(builtin, AutomationSeen{ApprovalHash: "h2", ContentHash: "c-h2", SavedHere: true}, runTestNow))
+	require.NoError(t, d.ConfirmAutomation(builtin, AutomationSeen{ApprovalHash: "h2", ContentHash: "c-h2", SavedHere: true}, NoPushBase, runTestNow))
 
 	mustEnqueuePushes(t, d, []int64{id, builtin}, runTestNow)
 	assert.Equal(t, 0, countAutomationTableRows(t, d, "automation_pushes"))
@@ -115,7 +115,7 @@ func TestConfirm_SameTextKeepsSavedHere(t *testing.T) {
 
 	_, err := d.Exec(`UPDATE automation_pushes SET main_exact = 1`)
 	require.NoError(t, err)
-	require.NoError(t, d.DeleteIdleAutomation(a.ID, runTestNow))
+	require.NoError(t, d.DeleteIdleAutomation(a.ID, NoPushBase, runTestNow))
 	require.True(t, mustGetPush(t, d, a.Path).SavedHere)
 	assert.False(t, mustGetPush(t, d, a.Path).MainExact, "a deletion is a new decision")
 	a = pushRecipe(t, d, wb, "digest", "two", "h2", "c2")
@@ -132,12 +132,12 @@ func TestDeleteIdle_EnqueuesDelete(t *testing.T) {
 	run, _ := mustEnqueueAutomationRun(t, d, EnqueueRequest{AutomationID: a.ID, Trigger: TriggerManual})
 	mustClaimAutomationRun(t, d, run)
 
-	require.ErrorIs(t, d.DeleteIdleAutomation(a.ID, runTestNow), ErrAutomationActive)
+	require.ErrorIs(t, d.DeleteIdleAutomation(a.ID, NoPushBase, runTestNow), ErrAutomationActive)
 	assert.Equal(t, 0, countAutomationTableRows(t, d, "automation_pushes"), "a refused delete enqueues nothing")
 
 	mustFinishAutomationRun(t, d, run, RunFinish{Status: RunFailed, ErrorKind: ErrKindInterrupted}, nil)
 	later := runTestNow.Add(time.Minute)
-	require.NoError(t, d.DeleteIdleAutomation(a.ID, later))
+	require.NoError(t, d.DeleteIdleAutomation(a.ID, NoPushBase, later))
 	p := mustGetPush(t, d, a.Path)
 	assert.Equal(t, AutomationPush{
 		Path: a.Path, WorkbenchID: wb, Op: PushOpDelete, RecipeText: pushTestText, State: PushPending,
@@ -145,7 +145,7 @@ func TestDeleteIdle_EnqueuesDelete(t *testing.T) {
 	}, *p)
 
 	personal := seedAutomationRow(t, d, "mine", "/acme/automations/mine.md", "h2")
-	require.NoError(t, d.DeleteIdleAutomation(personal, later))
+	require.NoError(t, d.DeleteIdleAutomation(personal, NoPushBase, later))
 	assert.Equal(t, 1, countAutomationTableRows(t, d, "automation_pushes"), "a personal delete enqueues nothing")
 }
 
@@ -214,7 +214,7 @@ func TestEnqueue_SkipsATextTheAppDidNotApprove(t *testing.T) {
 	before := *mustGetPush(t, d, edited.Path)
 
 	deleted := pushRecipe(t, d, wb, "deleted", "old", "h2", "c3")
-	require.NoError(t, d.DeleteIdleAutomation(deleted.ID, runTestNow))
+	require.NoError(t, d.DeleteIdleAutomation(deleted.ID, NoPushBase, runTestNow))
 	deleted = pushRecipe(t, d, wb, "deleted", "new", "h2", "c4")
 	_, err := d.Exec(`UPDATE automations SET confirmed_hash = approval_hash WHERE id = ?`, deleted.ID)
 	require.NoError(t, err)
@@ -229,7 +229,7 @@ func TestEnqueue_SkipsATextTheAppDidNotApprove(t *testing.T) {
 func TestEnqueue_NothingNamedStartsNoTransaction(t *testing.T) {
 	d := openTestDB(t)
 	require.NoError(t, d.SetReadOnly())
-	queued, err := d.EnqueueAutomationPushes(nil, runTestNow)
+	queued, err := d.EnqueueAutomationPushes(nil, NoPushBase, runTestNow)
 	require.NoError(t, err)
 	assert.Empty(t, queued)
 }
@@ -271,7 +271,7 @@ func TestAutomationPush_FinishWritesEveryField(t *testing.T) {
 func TestAutomationPush_ResolveWritesTheOwnersChoice(t *testing.T) {
 	d := openTestDB(t)
 	a := pushRecipe(t, d, newTestWorkbench(t, d), "digest", "one", "h1", "c1")
-	require.NoError(t, d.DeleteIdleAutomation(a.ID, runTestNow))
+	require.NoError(t, d.DeleteIdleAutomation(a.ID, NoPushBase, runTestNow))
 	read := *mustGetPush(t, d, a.Path)
 	p := read
 	later := runTestNow.Add(time.Hour)
@@ -387,8 +387,27 @@ func TestAutomationPush_WorkbenchDeleteCascades(t *testing.T) {
 	d := openTestDB(t)
 	wb := newTestWorkbench(t, d)
 	a := pushRecipe(t, d, wb, "digest", "one", "h1", "c1")
-	require.NoError(t, d.DeleteIdleAutomation(a.ID, runTestNow))
+	require.NoError(t, d.DeleteIdleAutomation(a.ID, NoPushBase, runTestNow))
 	require.Equal(t, 1, countAutomationTableRows(t, d, "automation_pushes"))
 	require.NoError(t, d.DeleteWorkbench(wb))
 	assert.Equal(t, 0, countAutomationTableRows(t, d, "automation_pushes"))
+}
+
+// Every approval carries the commit it was made on, in place of the last one.
+func TestEnqueue_StoresTheBase(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	a := pushRecipe(t, d, wb, "digest", "one", "h1", "c1")
+	base := func() PushBase { t.Helper(); return mustGetPush(t, d, a.Path).BaseCommit }
+
+	require.NoError(t, d.ConfirmAutomation(a.ID, AutomationSeen{ApprovalHash: "h1", ContentHash: "c1"}, "confirmed on", runTestNow))
+	assert.Equal(t, PushBase("confirmed on"), base())
+	_, err := d.EnqueueAutomationPushes([]int64{a.ID}, "queued on", runTestNow)
+	require.NoError(t, err)
+	assert.Equal(t, PushBase("queued on"), base())
+	read := *mustGetPush(t, d, a.Path)
+	require.NoError(t, d.ResolveAutomationPush(read, read, runTestNow))
+	assert.Equal(t, PushBase("queued on"), base(), "a choice in a conflict approves no new text")
+	require.NoError(t, d.DeleteIdleAutomation(a.ID, NoPushBase, runTestNow))
+	assert.Equal(t, NoPushBase, base(), "an unknown base replaces a known one")
 }
