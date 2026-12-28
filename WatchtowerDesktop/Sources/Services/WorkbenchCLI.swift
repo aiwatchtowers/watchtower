@@ -204,6 +204,18 @@ struct WorkbenchResynced: Decodable, Equatable {
     /// The folder list could not be read, so no other folder was set up.
     let foldersError: String
 
+    /// The other agents whose files the home folder gets (`folder_agents`),
+    /// each with its own step; a failure lives only in its entry. A CLI older
+    /// than them sends none.
+    let folderAgents: [FolderAgent]
+
+    /// `workbench resync --json`'s `folder_agents` entry.
+    struct FolderAgent: Decodable, Equatable {
+        let id: String
+        let ok: Bool
+        let error: String
+    }
+
     /// `workbench resync --json`'s `folders` entry.
     struct Folder: Decodable, Equatable {
         let id: Int64
@@ -252,6 +264,7 @@ struct WorkbenchResynced: Decodable, Equatable {
         case oldBrowserError = "old_browser_error"
         case folders
         case foldersError = "folders_error"
+        case folderAgents = "folder_agents"
     }
 
     init(from decoder: Decoder) throws {
@@ -278,12 +291,13 @@ struct WorkbenchResynced: Decodable, Equatable {
         codex = try c.decodeIfPresent(Codex.self, forKey: .codex)
         folders = try c.decodeIfPresent([Folder].self, forKey: .folders) ?? []
         foldersError = try c.decodeIfPresent(String.self, forKey: .foldersError) ?? ""
+        folderAgents = try c.decodeIfPresent([FolderAgent].self, forKey: .folderAgents) ?? []
     }
 
     /// What the workbench page shows: what was added, what failed, then the
     /// suggestions. Never empty.
     var summaryLines: [Line] {
-        var lines = indexLines + integrationLines + codexLines + folderLines
+        var lines = indexLines + integrationLines + codexLines + folderAgentLines + folderLines
         if lines.isEmpty { lines.append(Line(text: "Everything was already up to date.", problem: false)) }
         lines += suggestions.map { Line(text: "Next: \($0)", problem: false) }
         if !suggestionsError.isEmpty {
@@ -325,6 +339,13 @@ struct WorkbenchResynced: Decodable, Equatable {
             lines.append(Line(text: "Installing into the folder failed: \(integrationError)", problem: true))
         }
         return lines + legacyLines
+    }
+
+    /// The other agents' failures in the home folder, one line each.
+    private var folderAgentLines: [Line] {
+        folderAgents.filter { !$0.ok }.map {
+            Line(text: "Setting up \(AgentKind(registryID: $0.id).displayName) failed: \($0.error)", problem: true)
+        }
     }
 
     /// The other folders' failures (#2003), one line each; a folder set up

@@ -148,6 +148,24 @@ final class WorkbenchCLIFolderTests: XCTestCase {
         let unread = try resynced(#","folders":[],"folders_error":"database is locked""#)
         XCTAssertEqual(unread.summaryLines, [.init(text: "The other folders were not set up: database is locked", problem: true)])
     }
+
+    /// `folder_agents`: each agent whose files the home folder got. Only a
+    /// failed one is told, and none ever makes the primary install fail.
+    func testResyncShowsAnotherAgentsFailedSetup() throws {
+        let older = try resynced("")
+        XCTAssertEqual(older.folderAgents, [], "an older CLI sends no such key")
+
+        let fine = try resynced(#","folder_agents":[{"id":"sample-agent","ok":true,"error":""}]"#)
+        XCTAssertEqual(fine.folderAgents, [.init(id: "sample-agent", ok: true, error: "")])
+        XCTAssertEqual(fine.summaryLines.map(\.text), ["Everything was already up to date."])
+
+        let failed = try resynced(#","folder_agents":[{"id":"sample-agent","ok":false,"error":"hooks.json is no JSON object"},"#
+            + #"{"id":"other-agent","ok":true,"error":""}]"#)
+        XCTAssertEqual(failed.summaryLines, [.init(
+            text: "Setting up \(AgentKind(registryID: "sample-agent").displayName) failed: hooks.json is no JSON object", problem: true
+        )])
+        XCTAssertTrue(failed.integrationOK)
+    }
 }
 
 /// `workbench folder automations --json` (#2596): the five states, a state a
