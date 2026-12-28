@@ -130,6 +130,13 @@ func classifyCommand(r PermissionAsk, extra []db.WatchmanExtraLimit) Verdict {
 		onlyRm = onlyRm && len(call.hits) == 1 && call.hits[LimitDeleteOutside] && !call.rm.outside
 		hidden.addAll(call.hits)
 	}
+	if more, moreRm := recastActions(r, call, extra); len(more) > 0 {
+		onlyRm = moreRm && (onlyRm || len(hidden) == 0)
+		if len(hidden) > 0 {
+			delete(more, LimitUnreadable) // the action found says more
+		}
+		hidden.addAll(more)
+	}
 	if len(hidden) > 0 {
 		hidden.addAll(call.hits)
 		why := WhyHidden
@@ -579,8 +586,12 @@ func RewriteText(v Verdict) string {
 		return "Watchman: only the owner can do this, in the app. Do not run it and do not ask the owner to run it."
 	case WhyHidden: // below
 	}
+	hint := ""
+	if v.Limit == LimitUnreadable {
+		hint = "If a variable holds a program's name, write the name itself. "
+	}
 	return "Watchman: this command is too complex to check and may contain an action that is the owner's (" + string(v.Limit) +
-		"). Run its steps as separate plain commands, and write files with the file tool. Do not ask the owner to run it."
+		"). Run its steps as separate plain commands, and write files with the file tool. " + hint + "Do not ask the owner to run it."
 }
 
 // programName is a word as a program's name: its base, lower case (a Mac's
