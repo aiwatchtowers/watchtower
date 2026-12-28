@@ -126,13 +126,16 @@ func classifyCommand(r PermissionAsk, extra []db.WatchmanExtraLimit) Verdict {
 		return call.hits.with(LimitMainRef).verdict(ClassRewrite, WhyHooksOff)
 	}
 	hidden, onlyRm := hiddenActions(r, call, extra)
-	if more, moreRm := recastActions(r, call, extra); len(more) > 0 {
-		onlyRm = moreRm && (onlyRm || len(hidden) == 0)
-		hidden.addAll(more)
-	}
 	if call.opaque && len(call.hits) > 0 {
 		onlyRm = onlyRm && len(call.hits) == 1 && call.hits[LimitDeleteOutside] && !call.rm.outside
 		hidden.addAll(call.hits)
+	}
+	if more, moreRm := recastActions(r, call, extra); len(more) > 0 {
+		onlyRm = moreRm && (onlyRm || len(hidden) == 0)
+		if len(hidden) > 0 {
+			delete(more, LimitUnreadable) // the action found says more
+		}
+		hidden.addAll(more)
 	}
 	if len(hidden) > 0 {
 		hidden.addAll(call.hits)

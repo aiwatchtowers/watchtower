@@ -189,7 +189,11 @@ func TestClassify_RecastEverydayPasses(t *testing.T) {
 // TestClassify_RecastIsBounded: an alias that grows without end is not read,
 // and the longest call stays far inside the hook's time.
 func TestClassify_RecastIsBounded(t *testing.T) {
-	grow := "alias a='b b b b b b b b' b='c c c c c c c c' c='d d d d d d d d' d='e e e e e e e e' e='f f f f f f f f' f='g g g g g g g g'; a"
+	grow := "alias"
+	for _, step := range []string{"ab", "bc", "cd", "de", "ef", "fg"} {
+		grow += " " + step[:1] + "='" + strings.Repeat(step[1:]+" ", 8) + "'"
+	}
+	grow += "; a"
 	assert.Equal(t, ClassRewrite, Classify(hookAsk(grow+"; rm -rf build"), nil).Class, "past the bound and a limit word beside it")
 	assert.Equal(t, ClassPass, Classify(hookAsk("alias ls='ls -G'; ls; rm -rf build"), nil).Class, "an alias of its own name is no loop")
 
