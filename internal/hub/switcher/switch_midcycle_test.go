@@ -250,8 +250,15 @@ func (m *midCycle) wantRepublished(want ...string) {
 	m.t.Helper()
 	logs := m.logs.String()
 	var got []string
-	for _, l := range regexp.MustCompile(`hub: rotation republish: (\w+, \d+ records),`).FindAllStringSubmatch(logs, -1) {
-		got = append(got, l[1])
+	// Every republish line counts: one that does not parse is kept whole, so
+	// it fails the comparison.
+	outcome := regexp.MustCompile(`^\w+, \d+ records`)
+	for _, l := range regexp.MustCompile(`hub: rotation republish: (.*)`).FindAllStringSubmatch(logs, -1) {
+		if o := outcome.FindString(l[1]); o != "" {
+			got = append(got, o)
+		} else {
+			got = append(got, l[1])
+		}
 	}
 	if !slices.Equal(got, want) {
 		m.t.Errorf("republish lines %q, want %q", got, want)
@@ -306,6 +313,7 @@ func TestASwitchDoesNotWaitForTheRunningPublishCycle(t *testing.T) {
 		m.save.release = make(chan struct{})
 		m.bench.set(`{"v":2}`)
 		m.stick(m.save)
+		before := m.w.epoch()
 		m.request(transport.KindRelay)
 		asked := time.Now()
 		stepped := make(chan error, 1)
@@ -315,6 +323,11 @@ func TestASwitchDoesNotWaitForTheRunningPublishCycle(t *testing.T) {
 		case err := <-stepped:
 			t.Fatalf("the switch did not wait for the save in progress: %v", err)
 		default:
+		}
+		// The wait is the pause, ahead of the rotation: a save that answers
+		// lands in the epoch it was sealed in.
+		if now := m.w.epoch(); now != before {
+			t.Fatalf("the epoch moved from %d to %d while the save was in progress", before, now)
 		}
 		close(m.save.release)
 		if err := <-stepped; err != nil {
