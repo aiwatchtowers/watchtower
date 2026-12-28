@@ -14,7 +14,7 @@ struct OwnerAskClosedButton: View {
     let count: Int
     /// Before the button ("Outside the app"); empty on a session row.
     var title = ""
-    /// Drops "closed" from the text ("▸ N"); VoiceOver still reads it.
+    /// Drops "closed" from the text ("▸ N").
     var isShort = false
 
     /// The same button for a row with no room for the whole label.
@@ -29,7 +29,6 @@ struct OwnerAskClosedButton: View {
             Task { await vm.showClosedList(projectID: projectID, sessionID: sessionID, automations: automations) }
         }
         .help(ClosedAskListCopy.buttonHelp)
-        .accessibilityLabel(ClosedAskListCopy.entryLabel(count))
     }
 }
 

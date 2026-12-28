@@ -106,7 +106,7 @@ struct TerminalSessionRow: View {
             // it the room before the details text, which truncates.
             ViewThatFits(in: .horizontal) {
                 closedAsks
-                closedAsks.short
+                closedAsks.short.accessibilityLabel(ClosedAskListCopy.entryLabel(closedAsks.count))
                 Color.clear.frame(width: 0, height: 0)
             }
             .layoutPriority(1)
