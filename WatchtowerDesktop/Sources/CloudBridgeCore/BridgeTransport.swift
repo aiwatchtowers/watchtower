@@ -177,7 +177,7 @@ struct UnlistedErrors {
     func log() {
         guard !counts.isEmpty else { return }
         let summary = counts.sorted { $0.key < $1.key }.map { "\($0.key) x\($0.value)" }.joined(separator: ", ")
-        bridgeLogger.error("CloudKit errors mapped to unavailable: \(summary, privacy: .public)")
+        bridgeLogger.error("errors mapped to unavailable:\(summary, privacy: .public)")
     }
 }
 
