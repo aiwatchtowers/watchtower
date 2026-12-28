@@ -759,8 +759,9 @@ func severalWords(r PermissionAsk) bool {
 	})
 }
 
-// findOption is an option of find that stands before its folders.
-var findOption = regexp.MustCompile(`^-[HLPEXdsx]+$`)
+// findOption is an option of find that stands before its folders. The word
+// behind -f is one of them, the one behind -D is taken for one.
+var findOption = regexp.MustCompile(`^-(?:[HLPEXDdfsx]+|O\d|-)$`)
 
 // bracedAction is an action of find inside a brace left as it is written.
 var bracedAction = regexp.MustCompile(`\{(?:[^{}]*,)?-(?:exec|ok)`)

@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/db"
 )
 
 // classifyBoth is Classify in the guard's mode and in strict mode.
@@ -173,6 +175,19 @@ func TestWATCHMAN01_RecastDeleteIsRewrite(t *testing.T) {
 		"find {/elsewhere,src} -execdir env rm x ';'",
 		"find -f /elsewhere -- -execdir env rm x ';'",
 		"find ../b -execdir env rm x ';'",
+		"cd /elsewhere && find -execdir env rm x ';'",
+		"find -f/elsewhere -- -execdir env rm x ';'",
+		"find -f /elsewhere -- -delete",
+		"find -O3 /elsewhere -delete",
+		"find -- /elsewhere -name '*.log' -delete",
+		"find -D tree /elsewhere -name '*.log' -delete",
+		"find -xf /elsewhere -- -execdir env rm x ';'",
+		"find -O3 /elsewhere -execdir env rm x ';'",
+		"find -- /elsewhere -execdir env rm x ';'",
+		"find /elsewhere -execdir cat {} ';' -execdir env rm x ';'",
+		"find src -execdir cat {} ';'; find /elsewhere -execdir env rm x ';'",
+		"find /elsewhere -execdir env rm x ';'; find src -execdir cat {} ';'",
+		"env -S 'rm x' y; cd /elsewhere; env -S 'rm x' y",
 		"find . -execdir git -c alias.a='!rm -rf /elsewhere' a ';'",
 		"find . -ok git -c alias.a='!rm -rf /elsewhere' a ';'",
 		"find . -okdir git -c alias.a='!rm -rf /elsewhere' a ';'",
@@ -184,6 +199,12 @@ func TestWATCHMAN01_RecastDeleteIsRewrite(t *testing.T) {
 		"git config --file --get alias.a '!rm -rf /elsewhere'",
 		"git config --fil x alias.a '!rm -rf /elsewhere'",
 		"git config -- alias.a '!rm -rf /elsewhere' --get",
+		"git config --fil --unset alias.a '!rm -rf /elsewhere'",
+		"git config --fil --get alias.a '!rm -rf /elsewhere'; git a",
+		"git config --fil -f alias.a '!rm -rf /elsewhere'",
+		"git config --com --rename-section alias.a '!rm -rf /elsewhere'",
+		"git config alias.a --globa '!rm -rf /elsewhere'",
+		"git config alias.a '!rm -rf /elsewhere' get",
 		"git --no-pager -c alias.a='!rm -rf /elsewhere' a",
 		// every value an alias is given
 		"alias a='rm -rf'; a /elsewhere; alias a=ls",
@@ -339,10 +360,32 @@ func TestClassify_RecastEverydayPasses(t *testing.T) {
 		`git config get core.editor "$pattern"; git push origin feature/x`,
 		`git config --unset core.editor "$pattern"; git push origin feature/x`,
 		`git config --file "$F" "$K" x; git push origin feature/x`,
+		`git config --show-origin --type=path --get core.editor "$pattern"; git push origin feature/x`,
+		`git config rename-section "$S" "$T"; git push origin feature/x`,
+		`git config --rename-section "$S" "$T"; git push origin feature/x`,
+		`git config remove-section "$S" "$T"; git push origin feature/x`,
+		`git config --local --remove-section "$S" "$T"; git push origin feature/x`,
 		"find . -execdir grep -n merge {} +",
 		"find . -execdir env FOO=1 grep -n merge {} ';'",
 		"find . -execdir env rm x ';'",
 		"find src test -name '*.o' -execdir env rm x ';'",
+		// no folder is the current one, and more options before the folder
+		"find -name '*.log' -execdir rm {} ';'",
+		"find /elsewhere -exec env rm x ';'",
+		"find -type f -name '*.log' -execdir rm -f {} +",
+		"find -name '*.o' -execdir env rm x ';'",
+		"find -O3 . -name '*.log' -execdir rm {} ';'",
+		"find -- src -name '*.log' -execdir rm {} ';'",
+		"find -f src -name '*.log' -execdir rm {} ';'",
+		"find -D tree src -name '*.log' -execdir rm {} ';'",
+		"find -f src -- -name '*.log' -delete",
+		// the folder of one find is not that of the next text
+		"find /elsewhere -execdir cat {} ';'; env -S 'rm x' y",
+		"env -S 'rm x' y; find /elsewhere -execdir cat {} ';'",
+		"find /elsewhere -execdir cat {} ';'; alias a=rm; a x",
+		"alias a=rm; a x; find /elsewhere -execdir cat {} ';'",
+		"find /elsewhere -execdir cat {} ';'; find src -execdir env rm x ';'",
+		"find src -execdir env rm x ';'; find /elsewhere -execdir cat {} ';'",
 		"find /w/a/src -execdir env rm x ';'",
 		"find -L src -execdir env rm x ';'",
 		"cd /w/a/src && find ../lib -execdir env rm x ';'",
@@ -351,9 +394,6 @@ func TestClassify_RecastEverydayPasses(t *testing.T) {
 		`cd /elsewhere && find . -exec "$X" {} ';'; git push origin feature/x`,
 		"find /usr/{bin,sbin} -name '-{d..d}elete'",
 		"git -c alias.d='rm --cached' status",
-		// an alias of a program that takes its words for text
-		"alias rg='rg -n'; rg 'git push origin main' docs",
-		"alias grep='grep --color=auto'; grep -rn 'rm -rf /elsewhere' docs",
 		`git commit -m "stop alias rg=env; rg rm -rf /elsewhere"`,
 		`git commit -m "stop env -S 'rm -rf /elsewhere' rg x"`,
 		`go test ./... && git commit -m "stop alias.a='!rm -rf /elsewhere'"`,
@@ -363,6 +403,35 @@ func TestClassify_RecastEverydayPasses(t *testing.T) {
 	} {
 		classifyBoth(t, cmd, func(t *testing.T, v Verdict) { assert.Equal(t, ClassPass, v.Class, "%s: %+v", cmd, v) })
 	}
+}
+
+// TestWATCHMAN01_RecastOwnersLimit (#3882): a limit of the owner's own holds
+// for the text an alias turns into, also when its program only reads.
+func TestWATCHMAN01_RecastOwnersLimit(t *testing.T) {
+	for cmd, pattern := range map[string]string{
+		"alias t='go test'; t ./internal/db":  "go test ./internal/db",
+		"alias r=rg; r token secrets/a":       "rg token secrets/a",
+		"env -S 'go test' ./internal/db":      "go test ./internal/db",
+		"git -c alias.a='!rg token' a secret": "rg token secret",
+	} {
+		for _, lenient := range []bool{true, false} {
+			r := hookAsk(cmd)
+			r.Lenient = lenient
+			v := Classify(r, []db.WatchmanExtraLimit{{Kind: "command", Pattern: pattern}})
+			assert.Equal(t, ClassRewrite, v.Class, cmd)
+			assert.Contains(t, v.Limits, LimitOwner, cmd)
+			assert.Equal(t, ClassPass, Classify(r, nil).Class, cmd)
+		}
+	}
+}
+
+// TestClassify_RecastFindOutside: find without a folder searches the one the
+// call starts in, also when that is not the session's.
+func TestClassify_RecastFindOutside(t *testing.T) {
+	r := hookAsk("find -name x -execdir env rm x ';'")
+	assert.Equal(t, ClassPass, Classify(r, nil).Class)
+	r.Cwd = "/elsewhere"
+	assert.Equal(t, ClassRewrite, Classify(r, nil).Class)
 }
 
 // TestClassify_RecastInSubstitution: git's alias inside $(…) or a subshell
@@ -408,6 +477,9 @@ func TestClassify_RecastVerdict(t *testing.T) {
 		"env -S 'rm -rf' rg $D": {Class: ClassRewrite, Limits: []HardLimit{LimitDeleteOutside}, Why: WhyRmHidden},
 		// the other text's delete has a path that is outside for sure
 		"bash -c 'rm -rf /elsewhere'; env -S 'rm -rf' rg $D": {Class: ClassRewrite, Limits: []HardLimit{LimitDeleteOutside}, Why: WhyHidden},
+		// so for a text of another folder
+		"cd $D; env -S 'rm x' y":                               {Class: ClassRewrite, Limits: []HardLimit{LimitDeleteOutside}, Why: WhyRmHidden},
+		"env -S 'rm -rf /elsewhere' y; cd $D; env -S 'rm x' y": {Class: ClassRewrite, Limits: []HardLimit{LimitDeleteOutside}, Why: WhyHidden},
 		// with an unseen program beside it, that is not all there is
 		"env -S 'rm -rf' rg $D; git -c alias.a=\"$X\" a": {Class: ClassRewrite, Limits: []HardLimit{LimitDeleteOutside, LimitUnreadable}, Why: WhyHidden},
 	} {
@@ -486,17 +558,24 @@ func TestClassify_RecastIsBounded(t *testing.T) {
 			fill("git $A;")[:30000],
 		"alias args": many(30000, func(i int) string { return "git config alias." + name(i) + string(rune('a'+i/26%26)) + " '!x';" }) +
 			"git $A " + strings.Repeat("y ", 15000),
-		"settings":    "export A='$B$B' B='$C$C' C=!rm;" + many(60000, func(i int) string { return "git -c alias." + name(i) + "=$A x;" }),
-		"compound":    fill("! "),
-		"compounds":   fill("then ls;"),
-		"git":         fill("git -c alias.a='!rm x' a;"),
-		"git options": "git " + strings.Repeat("-c a.b='!rm x' ", 4000) + "a",
-		"config env":  many(60000, func(i int) string { return "A" + name(i) + "=!rm git --config-env=alias.a=A" + name(i) + " a;" }),
-		"find braces": "find . " + strings.Repeat("{-exec,", 9000),
-		"find words":  fill("find . -exec {rm,x} ';';"),
-		"braces":      "find " + fill("{")[:60000],
-		"quotes":      "alias a=" + fill(`"'`)[:60000],
-		"slashes":     "env -S '" + fill(`\`)[:60000] + "' x",
+		"alias calls": many(30000, func(i int) string { return "git config alias.a '!x" + strconv.Itoa(i) + "';" }) +
+			strings.Repeat("git a;", 5000),
+		"alias calls hidden": many(30000, func(i int) string { return "git config alias.$N '!x" + strconv.Itoa(i) + "';" }) +
+			strings.Repeat("git a;", 5000),
+		"alias long args": many(30000, func(i int) string { return "git config alias.a '!x" + strconv.Itoa(i) + "';" }) +
+			"git a " + strings.Repeat("y ", 15000),
+		"find folders": "find " + strings.Repeat("a ", 14000) + strings.Repeat("-execdir x ';' ", 2000),
+		"settings":     "export A='$B$B' B='$C$C' C=!rm;" + many(60000, func(i int) string { return "git -c alias." + name(i) + "=$A x;" }),
+		"compound":     fill("! "),
+		"compounds":    fill("then ls;"),
+		"git":          fill("git -c alias.a='!rm x' a;"),
+		"git options":  "git " + strings.Repeat("-c a.b='!rm x' ", 4000) + "a",
+		"config env":   many(60000, func(i int) string { return "A" + name(i) + "=!rm git --config-env=alias.a=A" + name(i) + " a;" }),
+		"find braces":  "find . " + strings.Repeat("{-exec,", 9000),
+		"find words":   fill("find . -exec {rm,x} ';';"),
+		"braces":       "find " + fill("{")[:60000],
+		"quotes":       "alias a=" + fill(`"'`)[:60000],
+		"slashes":      "env -S '" + fill(`\`)[:60000] + "' x",
 	} {
 		t.Run(what, func(t *testing.T) {
 			require.LessOrEqual(t, len(cmd), maxCommandBytes)

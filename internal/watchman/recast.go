@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"watchtower/internal/db"
 	"watchtower/internal/shellread"
@@ -20,13 +21,15 @@ import (
 type recast struct {
 	r         PermissionAsk
 	out       strings.Builder // what is searched
+	outAway   strings.Builder // what is searched and runs in an unknown folder
 	next      []recastText    // what is read again
 	seen      map[string]bool
-	left      int  // bytes still taken in
-	unseen    bool // the program of a part cannot be seen
-	gitUnseen bool // so for a setting or a variable that only git reads
-	runsGit   bool // the call runs git
-	over      bool // there is more of it than is looked at
+	hides     map[string]bool // whether a text hides its program
+	left      int             // bytes still taken in
+	unseen    bool            // the program of a part cannot be seen
+	gitUnseen bool            // so for a setting or a variable that only git reads
+	runsGit   bool            // the call runs git
+	over      bool            // there is more of it than is looked at
 
 	setters []shellCmd // the commands whose variables count
 	vars    *callVars
@@ -98,7 +101,7 @@ func gitRuns(key string) bool {
 // of. A text that cannot be seen into goes back when a hard-limit word is in
 // the call.
 func recastActions(r PermissionAsk, call callActions, extra []db.WatchmanExtraLimit) (found limitSet, onlyRm bool) {
-	t := recast{r: r, seen: map[string]bool{}, left: maxCommandBytes, git: map[string][]gitSetting{}}
+	t := recast{r: r, seen: map[string]bool{}, hides: map[string]bool{}, left: maxCommandBytes, git: map[string][]gitSetting{}}
 	cmds, bare := r.read.cmds, r.read.bare
 	if call.plain { // a line of a message git or gh reads is text
 		body := func(c shellCmd) bool { return c.body }
@@ -127,6 +130,10 @@ func recastActions(r PermissionAsk, call callActions, extra []db.WatchmanExtraLi
 		t.over = t.over || depth == maxRecasts && len(t.next) > 0
 	}
 	found, onlyRm = r.signsIn(t.out.String(), extra)
+	if away, awayRm := r.signsIn(t.outAway.String(), extra); len(away) > 0 {
+		onlyRm = awayRm && (onlyRm || len(found) == 0)
+		found.addAll(away)
+	}
 	if verb || (t.unseen || t.gitUnseen && t.runsGit || t.over) && lenientLimitHit(r.Summary) {
 		found.add(LimitUnreadable)
 	}
@@ -163,9 +170,7 @@ func (t *recast) level(cmds, bare []shellCmd) {
 		if len(t.shell) > 0 && c.raw != last && !definesAlias(c) {
 			last = c.raw // a mark and its command share one text
 			if text := t.expand(c.raw, nil); text != c.raw {
-				if !onlyMentions(strings.TrimLeft(text, "; ")) {
-					t.add(c, text, "")
-				}
+				t.add(c, text, "")
 				t.moved = t.moved || leavesFolder.MatchString(text)
 			} else if t.moved && namesDelete(c.raw) {
 				c.cwd = cwdUnknown
@@ -227,15 +232,24 @@ func (t *recast) add(c shellCmd, program, args string) {
 	if c.xargs {
 		program += " $"
 	}
-	t.unseen = t.unseen || strings.Contains(program, overBudget) || hidesProgram.MatchString(folderOfProgram.ReplaceAllString(program, ".$1"))
-	moved := t.away(c)
-	if !t.again(program, moved) {
-		return
+	hides, known := t.hides[program]
+	if !known {
+		hides = strings.Contains(program, overBudget) || hidesProgram.MatchString(folderOfProgram.ReplaceAllString(program, ".$1"))
+		t.hides[program] = hides
 	}
+	t.unseen = t.unseen || hides
+	if moved := t.away(c); t.again(program, moved) {
+		t.search(program, moved)
+	}
+}
+
+// search takes in a text to look for signs in; moved holds for it alone.
+func (t *recast) search(text string, moved bool) {
 	if moved {
-		t.out.WriteString("cd $ ; ")
+		t.outAway.WriteString("cd $ ; " + text + "\n")
+	} else {
+		t.out.WriteString(text + "\n")
 	}
-	t.out.WriteString(program + "\n")
 }
 
 // away reports a command whose folder is not known to be the session's.
@@ -367,25 +381,36 @@ func (t *recast) gitSettings(c shellCmd) {
 	}
 }
 
-// configValued are the options of git config with a value behind them.
-var configValued = []string{"-f", "--file", "--blob", "--type", "--default", "--comment", "--value", "--url"}
+var (
+	// configNoWrite are the words that make a git config no write of a value.
+	configNoWrite = []string{"get", "unset", "rename-section", "remove-section", "--get", "--get-all", "--get-regexp", "--get-urlmatch",
+		"--get-color", "--get-colorbool", "--unset", "--unset-all", "--rename-section", "--remove-section"}
+	// configValued are its options with a value behind them, configFlags those
+	// without one that may stand before a read.
+	configValued = []string{"-f", "--file", "--blob", "--type", "--default", "--comment", "--value", "--url"}
+	configFlags  = []string{"--global", "--local", "--system", "--worktree", "-z", "--null", "--show-origin", "--show-scope",
+		"--name-only", "--includes", "--no-includes", "--bool", "--int", "--path", "--all"}
+)
 
 // writtenConfig are the words of a git config that writes, without its options:
-// the key and the value stand side by side. A read has none.
+// the key and the value stand side by side. A read has none. Git takes an
+// option cut short, so one not known here may have a value behind it: then
+// every other word counts, and nothing makes the call a read.
 func writtenConfig(args []string) (words []string) {
-	if len(args) > 0 && slices.Contains([]string{"get", "unset"}, args[0]) {
-		return nil
-	}
 	for i := 0; i < len(args); i++ {
-		switch w := args[i]; {
+		w := args[i]
+		option := strings.HasPrefix(w, "-")
+		switch {
 		case w == "--":
 			return append(words, args[i+1:]...)
+		case (i == 0 || option) && slices.Contains(configNoWrite, w):
+			return nil
 		case slices.Contains(configValued, w):
 			i++
-		case strings.HasPrefix(w, "--get"), strings.HasPrefix(w, "--unset"):
-			return nil
-		case !strings.HasPrefix(w, "-"):
+		case !option:
 			words = append(words, w)
+		case !strings.Contains(w, "=") && !slices.Contains(configFlags, w):
+			return slices.DeleteFunc(slices.Clone(args), func(w string) bool { return strings.HasPrefix(w, "-") })
 		}
 	}
 	return words
@@ -466,6 +491,9 @@ func (t *recast) useGitAlias(c shellCmd) {
 	names := []string{strings.ToLower(c.w[sub]), "$"}
 	for _, name := range names {
 		for i := range t.git[name] {
+			if t.over {
+				return
+			}
 			s := &t.git[name][i]
 			s.used = true
 			if first, _, _ := strings.Cut(s.value, " "); strings.HasPrefix(s.value, "!") {
@@ -479,38 +507,51 @@ func (t *recast) useGitAlias(c shellCmd) {
 
 // found marks the commands find runs to read again.
 func (t *recast) found(c shellCmd) {
+	away := t.away(c)
+	inside := sync.OnceValue(func() bool { return t.searchesInside(c) })
 	for i := 1; i < len(c.w); i++ {
 		if !slices.Contains([]string{"-exec", "-execdir", "-ok", "-okdir"}, c.w[i]) {
 			continue
 		}
-		moved := t.away(c) || strings.HasSuffix(c.w[i], "dir") && !t.searchesInside(c)
+		moved := away || strings.HasSuffix(c.w[i], "dir") && !inside()
 		words := c.w[i+1:]
 		if end := slices.IndexFunc(words, func(w string) bool { return w == ";" || w == "+" }); end >= 0 {
 			words = words[:end]
 		}
 		i += len(words)
 		if text := quoted(words); t.again(text, moved) && moved {
-			t.out.WriteString("cd $ ; " + text + "\n")
+			t.search(text, true)
 		}
 	}
 }
 
 // searchesInside reports a find whose folders are all in sight and inside:
-// -execdir runs its program in them.
+// -execdir runs its program in them. Without one it is the current folder.
 func (t *recast) searchesInside(c shellCmd) bool {
-	i := 1
-	for i < len(c.w) && findOption.MatchString(c.w[i]) {
-		i++
-	}
-	first := i
-	for ; i < len(c.w) && !strings.HasPrefix(c.w[i], "-"); i++ {
-		p := c.w[i]
+	inside := func(p string) bool {
+		if strings.ContainsAny(p, "$`~{") {
+			return false
+		}
 		if !path.IsAbs(p) {
 			p = path.Join(c.cwdOr(t.r.Cwd), p)
 		}
-		if strings.ContainsAny(c.w[i], "$`~{") || !t.r.inside(p, false) {
+		return t.r.inside(p, false)
+	}
+	named := false
+	for _, w := range c.w[1:] {
+		if findOption.MatchString(w) {
+			continue
+		}
+		if strings.HasPrefix(w, "-") {
+			if strings.ContainsAny(w, "/.$~`{") { // -f with its folder in one word
+				return false
+			}
+			break
+		}
+		if !inside(w) {
 			return false
 		}
+		named = true
 	}
-	return i > first
+	return named || inside(".")
 }
