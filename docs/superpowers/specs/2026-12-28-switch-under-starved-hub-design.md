@@ -75,13 +75,12 @@ changing the 35-minute stale limit on the phone; a new status field.
 
 ### 1. Publisher pause ends the running cycle (G1, #3863)
 
-- `Cycle` runs under a context of its own, a child of the caller's, whose
-  cancel function is stored under `p.mu` for the length of the cycle.
 - A cycle has two contexts, both children of the caller's: one for reads
   (sources, counts) and one for writes (the transport's save and delete).
+  Their cancel functions are stored under `p.mu` for the length of the cycle.
 - `PauseFor` sets the hold (as today), then cancels the running cycle's
   read context, then waits on `cycleMu` (as today). If the cycle has not
-  ended after `pauseWriteGrace` (10 s, on the publisher's clock), it cancels
+  ended after `pauseWriteGrace` (10 s, on an injectable timer of its own), it cancels
   the write context too.
 - `Cycle` reads the pause before each kind. When paused, or when its own
   context was cancelled by a pause, it ends as a paused cycle does today:
