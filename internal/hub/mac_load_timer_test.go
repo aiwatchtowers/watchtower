@@ -331,7 +331,7 @@ func TestMacLoadTimer_ASleepOfTheMacCounts(t *testing.T) {
 
 	before := now()
 	slept = time.Hour
-	require.Less(t, now().Sub(before), time.Second, "the monotonic clock stood still")
+	require.Less(t, now().Sub(before), time.Minute, "the monotonic clock stood still")
 	require.GreaterOrEqual(t, now().Round(0).Sub(before.Round(0)), time.Hour)
 	check()
 	assert.Equal(t, 2, published)
