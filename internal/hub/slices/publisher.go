@@ -1035,7 +1035,7 @@ func (p *Publisher) Cycle(caller context.Context, kinds []Kind) (CycleReport, er
 		errs             []error
 		tried, published int
 	)
-	for i := 0; p.moreToDo(ctx, &todo, i, rep); i++ {
+	for i := 0; p.moreToDo(ctx, &todo, i, rep, tried, published); i++ {
 		// A newly linked cycle first tries its kinds of firstOfFill, then
 		// counts the others (once per fill), then publishes them.
 		beforeCount := newlyLinked && slices.ContainsFunc(todo[i:], func(k Kind) bool { return slices.Contains(firstOfFill, k) })
@@ -1212,24 +1212,28 @@ func (p *Publisher) kindsToDo(order []Kind, in func(Kind) bool) []Kind {
 
 // moreToDo says whether a cycle has a kind at todo[i]. At the end of todo it
 // adds the heartbeat's second place, at most once, when a restamp is due
-// (heartbeatDueAgain) and neither a pause nor the caller ended the cycle.
-func (p *Publisher) moreToDo(ctx cycleCtx, todo *[]Kind, i int, rep CycleReport) bool {
+// (heartbeatDueAgain) and neither a pause nor the caller ended the cycle. What
+// the cycle published (tried, published) is noted first: the stamp starts the
+// heartbeat's interval anew, so it carries this cycle's last_publish_at. That
+// time stays if the second place is then cut off.
+func (p *Publisher) moreToDo(ctx cycleCtx, todo *[]Kind, i int, rep CycleReport, tried, published int) bool {
 	if i < len(*todo) {
 		return true
 	}
 	if ctx.read.Err() != nil || !p.heartbeatDueAgain(*todo, rep) {
 		return false
 	}
+	p.notePublished(tried, published)
 	*todo = append(*todo, KindHeartbeat)
 	return true
 }
 
 // heartbeatDueAgain says whether a cycle that has come to the end of todo
 // publishes the heartbeat once more: its first place found no restamp due, or
-// made one, and the later kinds then took so long that one is due now. It asks
-// the source's clock only, so a cycle without a due restamp reads no accounts
-// again. A heartbeat the cycle did not diff, deferred or left unfinished has a
-// time of its own in Run.
+// made one, and the later kinds then took so long that one is due now. The
+// question reads no accounts. A heartbeat the cycle did not diff, deferred or
+// left unfinished has a time of its own in Run; one whose record was skipped
+// (refused, unsealable) goes with the next cycle that diffs it.
 func (p *Publisher) heartbeatDueAgain(todo []Kind, rep CycleReport) bool {
 	places := 0
 	for _, k := range todo {
@@ -1237,7 +1241,8 @@ func (p *Publisher) heartbeatDueAgain(todo []Kind, rep CycleReport) bool {
 			places++
 		}
 	}
-	if _, deferred := rep.Deferred[KindHeartbeat]; places != 1 || deferred || slices.Contains(rep.Unfinished, KindHeartbeat) {
+	if _, deferred := rep.Deferred[KindHeartbeat]; places != 1 || deferred ||
+		slices.Contains(rep.Unfinished, KindHeartbeat) || slices.Contains(rep.Skipped, string(KindHeartbeat)) {
 		return false
 	}
 	return slices.ContainsFunc(p.sourcesOf(KindHeartbeat), func(s Source) bool {

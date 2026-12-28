@@ -1177,9 +1177,11 @@ never shown.
   restamps with the new ones. A pause or a stop during the read stamps nothing. A kind that turns stuck later in the
   cycle marks the heartbeat for the next one.
   - **End of the cycle.** When the restamp falls due while the later kinds run, the same cycle publishes the heartbeat
-    once more at its end (`heartbeatDueAgain`; it looks at the clock only, so a cycle with no restamp due reads the
-    accounts once). A cycle that a pause, a stop, a rotation or a refusal of the whole transport ends early does not,
-    nor does one whose first try deferred or failed the heartbeat: that waits for its own time.
+    once more at its end (`heartbeatDueAgain`; it reads the clock and the always-on link state, not the main
+    database, so a cycle with no restamp due reads the accounts once). That stamp carries this cycle's
+    `last_publish_at`, which stays moved if a pause or a stop then cuts the end's own try. A cycle that a pause, a
+    stop, a rotation or a refusal of the whole transport ends early does not, nor does one whose first try was
+    deferred, failed or refused (its record alone too): that waits for its own time.
   - **Writers.** The publisher's cycle is the only one that stamps, and cycles run one at a time, so the later stamp
     wins: the end's over the start's. A nudge cycle between two full diffs stamps only if it was asked for the
     heartbeat.

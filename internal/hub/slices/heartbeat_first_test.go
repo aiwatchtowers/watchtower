@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"watchtower/internal/db"
+	"watchtower/internal/hub/identity"
 	"watchtower/internal/hub/transport"
 	"watchtower/internal/hub/wire"
 	"watchtower/internal/logcanary"
@@ -212,21 +213,27 @@ type endSlotRig struct {
 	later   *fakeSource
 	reads   int
 	during  func() // run in each accounts read, with the cycle's context after it
+	saved   func() // run once later's record is saved, the last thing its publish does
 	stamped time.Time
 }
 
 func newEndSlotRig(t *testing.T, every time.Duration) *endSlotRig {
 	t.Helper()
-	e := &endSlotRig{rig: newRig(t, transport.KindRelay), later: &fakeSource{kind: "target"}, during: func() {}}
+	e := &endSlotRig{rig: newRig(t, transport.KindRelay), later: &fakeSource{kind: "target"}, during: func() {}, saved: func() {}}
 	f := heartbeatFacts(e.clock, func(ctx context.Context) ([]wire.HeartbeatAccount, error) {
 		e.reads++
 		e.during()
 		return []wire.HeartbeatAccount{}, ctx.Err()
 	})
 	f.AOHHost = func() bool { return every == AOHHeartbeatInterval }
+	f.LastPublishAt = func() (time.Time, bool) { return e.p.LastPublishAt() }
 	e.src = HeartbeatSource(f)
 	e.later.set(item("1", `{"v":1}`))
-	e.p = e.publisher(e.src, e.later)
+	e.p = e.publisherWith(Config{OnSaved: func(k Kind, _ string, _ time.Time, _ bool) {
+		if k == e.later.kind {
+			e.saved()
+		}
+	}}, e.src, e.later)
 	e.cycle(e.p)
 	e.stamped = e.clock()
 	e.advance(every - time.Second)
@@ -267,6 +274,19 @@ func TestHeartbeatDueDuringTheCycleStampsAtItsEnd(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// The end's stamp carries its own cycle's publish time: the stamp starts the
+// interval anew, so an older time would stand on the phone for all of it.
+func TestHeartbeatAtTheEndCarriesItsCyclesPublishTime(t *testing.T) {
+	e := newEndSlotRig(t, HeartbeatInterval)
+	e.later.during = func() { e.advance(time.Minute) }
+	e.cycle(e.p)
+	e.wantStamp("after the cycle", e.clock())
+	hb, _ := e.liveHeartbeat()
+	if hb.LastPublishAt == nil || !hb.LastPublishAt.Equal(e.clock()) {
+		t.Errorf("last_publish_at = %v, want this cycle's %v", hb.LastPublishAt, e.clock())
 	}
 }
 
@@ -323,8 +343,14 @@ func TestAnEndedCycleDoesNotStampAtItsEnd(t *testing.T) {
 				if stopped := errors.Is(err, context.Canceled); stopped != (by == "stop") || rep.Aborted != (by == "pause") {
 					t.Errorf("Cycle = %+v, %v after a %s", rep, err, by)
 				}
-				if in == "accounts read" && !slices.Equal(rep.Unfinished, []Kind{KindHeartbeat}) {
-					t.Errorf("Unfinished = %v, want the heartbeat", rep.Unfinished)
+				if in == "accounts read" {
+					if !slices.Equal(rep.Unfinished, []Kind{KindHeartbeat}) {
+						t.Errorf("Unfinished = %v, want the heartbeat", rep.Unfinished)
+					}
+					// The other kinds were published all the same.
+					if at, ok := e.p.LastPublishAt(); !ok || !at.Equal(e.clock()) {
+						t.Errorf("LastPublishAt = %v (%v), want %v", at, ok, e.clock())
+					}
 				}
 				e.wantStamp("after the ended cycle", e.stamped)
 				if n := len(e.tr.Frames()); n != sent {
@@ -343,20 +369,139 @@ func TestAnEndedCycleDoesNotStampAtItsEnd(t *testing.T) {
 	}
 }
 
-// A heartbeat whose save failed at the start of the cycle waits for its retry:
-// the end of the same cycle does not send it again.
+// A heartbeat whose save failed at the start of the cycle, the call as a whole
+// or its record alone, waits for its own time: the end of the same cycle does
+// not send it again.
 func TestHeartbeatRefusedAtTheStartIsNotResentAtTheEnd(t *testing.T) {
-	e := newEndSlotRig(t, HeartbeatInterval)
-	e.advance(time.Second) // due: the start slot sends it
-	e.tr.FailNext("save", transport.ErrRecordTooLarge)
-	e.later.during = func() { e.advance(2 * HeartbeatInterval) }
-	sent := len(e.tr.Frames())
-	rep, err := e.p.Cycle(context.Background(), nil)
-	if !errors.Is(err, transport.ErrRecordTooLarge) || !slices.Equal(rep.Unfinished, []Kind{KindHeartbeat}) {
-		t.Errorf("Cycle = %+v, %v; want the heartbeat left for its retry", rep, err)
+	due := func(t *testing.T) *endSlotRig {
+		e := newEndSlotRig(t, HeartbeatInterval)
+		e.advance(time.Second) // the start's place sends it
+		e.later.during = func() { e.advance(2 * HeartbeatInterval) }
+		return e
 	}
-	if e.reads != 2 || len(e.tr.Frames()) != sent {
-		t.Errorf("the cycle read the accounts %d times and sent %d frames, want one read and none", e.reads-1, len(e.tr.Frames())-sent)
+	t.Run("whole call", func(t *testing.T) {
+		e := due(t)
+		e.tr.FailNext("save", transport.ErrRecordTooLarge)
+		sent := len(e.tr.Frames())
+		rep, err := e.p.Cycle(context.Background(), nil)
+		if !errors.Is(err, transport.ErrRecordTooLarge) || !slices.Equal(rep.Unfinished, []Kind{KindHeartbeat}) {
+			t.Errorf("Cycle = %+v, %v; want the heartbeat left for its retry", rep, err)
+		}
+		if e.reads != 2 || len(e.tr.Frames()) != sent {
+			t.Errorf("the cycle read the accounts %d times and sent %d frames, want one read and none", e.reads-1, len(e.tr.Frames())-sent)
+		}
+	})
+	t.Run("its record", func(t *testing.T) {
+		e := due(t)
+		e.tr.RefuseWrites(testZone, transport.ErrRecordTooLarge)
+		sent := len(e.tr.Frames())
+		rep := e.cycle(e.p)
+		if !slices.Equal(rep.Skipped, []string{"heartbeat"}) {
+			t.Errorf("Skipped = %v, want the heartbeat once", rep.Skipped)
+		}
+		// The refused record is a frame too.
+		if e.reads != 2 || len(e.tr.Frames()) != sent+1 {
+			t.Errorf("the cycle read the accounts %d times and sent %d frames, want one of each", e.reads-1, len(e.tr.Frames())-sent)
+		}
+		e.tr.RefuseWrites(testZone, nil)
+		e.later.during = nil
+		e.cycle(e.p)
+		e.wantStamp("after the next cycle", e.clock())
+	})
+}
+
+// A pause or a stop that lands once the last kind is done leaves nothing
+// unfinished: the cycle ends as a whole one, without a stamp at its end.
+func TestACycleEndedAfterItsLastKindIsWhole(t *testing.T) {
+	for _, by := range []string{"pause", "stop"} {
+		t.Run(by, func(t *testing.T) {
+			e := newEndSlotRig(t, HeartbeatInterval)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			end, ended := cancel, make(chan struct{})
+			if by == "pause" {
+				end, ended = pauseOnce(&e.p)
+			} else {
+				close(ended)
+			}
+			reached := false
+			e.later.set(item("1", `{"v":2}`))
+			e.later.during = func() { e.advance(time.Minute) }
+			e.saved = func() {
+				reached = true
+				end()
+			}
+			rep, err := e.p.Cycle(ctx, nil)
+			if !reached {
+				t.Fatal("the later kind was not saved")
+			}
+			<-ended
+			if err != nil || rep.Aborted || len(rep.Unfinished) != 0 {
+				t.Errorf("Cycle = %+v, %v; want a whole cycle", rep, err)
+			}
+			if e.reads != 2 {
+				t.Errorf("the cycle read the accounts %d times, want once", e.reads-1)
+			}
+			e.wantStamp("after the ended cycle", e.stamped)
+
+			e.later.during, e.saved = nil, func() {}
+			e.p.ResumeFor("switch")
+			e.cycle(e.p)
+			e.wantStamp("after the next cycle", e.clock())
+		})
+	}
+}
+
+// A heartbeat the spacing deferred at the start has its own time in Run: the
+// end of the cycle does not publish it, however due it is by then.
+func TestHeartbeatDeferredAtTheStartIsNotPublishedAtTheEnd(t *testing.T) {
+	e := newEndSlotRig(t, HeartbeatInterval)
+	e.advance(time.Second)
+	e.cycle(e.p)
+	stamped := e.clock()
+	e.wantStamp("before the cycle", stamped)
+	e.advance(RelaySpacing / 2)
+	e.later.during = func() { e.advance(HeartbeatInterval) }
+	rep := e.cycle(e.p)
+	if at, ok := rep.Deferred[KindHeartbeat]; !ok || !at.Equal(stamped.Add(RelaySpacing)) {
+		t.Errorf("Deferred = %v, want the heartbeat at %v", rep.Deferred, stamped.Add(RelaySpacing))
+	}
+	if e.reads != 2 {
+		t.Errorf("the cycle read the accounts %d times, want none", e.reads-2)
+	}
+	e.wantStamp("after the cycle", stamped)
+}
+
+// An epoch rotation or a refusal of the whole transport ends the cycle at the
+// kind it hit, with no stamp at the end.
+func TestACutCycleDoesNotStampAtItsEnd(t *testing.T) {
+	for name, cut := range map[string]func(*endSlotRig) error{
+		"rotation": func(e *endSlotRig) error { return e.kr.Rotate(identity.ReasonManual) },
+		"transport refused": func(e *endSlotRig) error {
+			e.tr.FailNext("save", transport.ErrUnavailable)
+			return nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEndSlotRig(t, HeartbeatInterval)
+			e.later.set(item("1", `{"v":2}`))
+			e.later.during = func() {
+				e.advance(time.Minute)
+				if err := cut(e); err != nil {
+					t.Error(err)
+				}
+			}
+			rep, _ := e.p.Cycle(context.Background(), nil)
+			if !slices.Equal(rep.Unfinished, []Kind{"target"}) {
+				t.Errorf("Unfinished = %v, want the cut kind", rep.Unfinished)
+			}
+			if e.reads != 2 {
+				t.Errorf("the cycle read the accounts %d times, want once", e.reads-1)
+			}
+			if at := e.src.(HeartbeatStamper).Stamped(); !at.Equal(e.stamped) {
+				t.Errorf("the cut cycle stamped the heartbeat at %v", at)
+			}
+		})
 	}
 }
 

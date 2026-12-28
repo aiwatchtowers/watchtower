@@ -141,8 +141,8 @@ func (h *heartbeatSource) Stamped() time.Time {
 }
 
 // restampDue says whether the payload built last is old enough for a restamp.
-// It reads the clock only, never the accounts; before the first payload there
-// is nothing to restamp.
+// It never reads the accounts, only the clock and AOHHost (the link state's
+// file); before the first payload there is nothing to restamp.
 func (h *heartbeatSource) restampDue() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
