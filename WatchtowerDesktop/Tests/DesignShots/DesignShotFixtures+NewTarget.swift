@@ -10,6 +10,10 @@ import WatchtowerTestSupport
 @MainActor
 enum NewTargetShotFixtures {
     private static var paths: [String] = []
+    private static let nextStep = """
+        {"title":"Ask the client which report they want to see","rationale":"The call is on Friday.",\
+        "urgency":"normal","urgency_detail":"","actions":[]}
+        """
 
     static var shots: [DesignShot] {
         [
@@ -47,6 +51,9 @@ enum NewTargetShotFixtures {
                 db, text: "Prepare the client demo", intent: "Show the new report.\nThe call is on Friday.",
                 periodStart: "2026-08-03", periodEnd: "2026-08-03", status: status
             )
+            // A stored next step: a page whose target has none asks the
+            // `watchtower` CLI for one when it appears, and a shot runs no CLI.
+            try db.execute(sql: "UPDATE targets SET next_step = ? WHERE id = ?", arguments: [nextStep, id])
             return try TargetQueries.fetchByID(db, id: id)
         }
         guard let target else { throw TargetNotFoundError(id: 0) }

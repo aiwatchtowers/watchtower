@@ -180,7 +180,7 @@ final class TargetBriefCenterTests: XCTestCase {
         XCTAssertEqual(persisted.filter { $0.role == "user" }.map(\.text), ["brief text"])
     }
 
-    /// THE queue guard (owner decision 16): a second Enter-create queues
+    /// THE queue guard (owner decision 16): a second Brainstorm queues
     /// behind the first instead of superseding it. Two targets and two
     /// DISTINCT mocks — a shared mock's accumulated `prompts` could not tell
     /// "A then B" from "B twice". A streams a complete execute-mode directive
