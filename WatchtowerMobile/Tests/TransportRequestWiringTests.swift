@@ -829,7 +829,75 @@ final class TransportRequestWiringTests: XCTestCase {
         XCTAssertEqual(left, before, "a pass not begun when the app left starts nothing")
     }
 
+    /// The app leaves while a tick takes an expired request back: its iCloud copy stays until the return, which withdraws
+    /// it, though the request itself has ended.
+    func testAWithdrawalCutShortByTheAppLeavingEndsOnTheReturn() async throws {
+        let (bed, session) = try await expiredAsTheAppLeft()
+
+        session.setActive(true)
+        await bed.root.resumeRelayUpgrades()
+
+        let gone = try await bed.cloudControls(.transportSwitch)
+        XCTAssertTrue(gone.isEmpty, "the copy is withdrawn on the return")
+        let ended = try XCTUnwrap(try bed.row()?.link.transportRequest)
+        XCTAssertEqual(ended.refusal, .macNoAnswer)
+        XCTAssertFalse(ended.withdrawalOwed)
+        let deletes = await bed.cloud.conditionalDeletes.count
+        await bed.root.resumeRelayUpgrades()
+        let after = await bed.cloud.conditionalDeletes.count
+        XCTAssertEqual(after, deletes, "withdrawn once")
+    }
+
+    /// Killed before the return: the row still says what is owed.
+    func testARelaunchEndsAWithdrawalCutShort() async throws {
+        let (bed, _) = try await expiredAsTheAppLeft()
+
+        try await bed.relaunch(self)
+        _ = try await booted(bed)
+        await bed.root.resumeRelayUpgrades()
+
+        let gone = try await bed.cloudControls(.transportSwitch)
+        XCTAssertTrue(gone.isEmpty)
+        XCTAssertEqual(try bed.row()?.link.transportRequest?.withdrawalOwed, false)
+    }
+
+    /// A record an earlier build wrote reads as owing no withdrawal; one of this build keeps the mark through a kill.
+    func testARequestRecordWithoutTheWithdrawalMarkOwesNone() throws {
+        let record = TransportRequestRecord(
+            target: .cloudKit, controlID: "c", reason: nil, at: Date(timeIntervalSince1970: 1), withdrawalOwed: true)
+        let data = try JSONEncoder().encode(record)
+        XCTAssertEqual(try JSONDecoder().decode(TransportRequestRecord.self, from: data), record)
+        var json = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        json["withdrawalOwed"] = nil
+        let earlier = try JSONSerialization.data(withJSONObject: json)
+        XCTAssertFalse(try JSONDecoder().decode(TransportRequestRecord.self, from: earlier).withdrawalOwed)
+    }
+
     // MARK: - Helpers
+
+    /// An owner's request past its day whose tick found the app gone between the queued row's withdrawal and the iCloud
+    /// copy's.
+    private func expiredAsTheAppLeft() async throws -> (Bed, HubSession) {
+        let (bed, session) = try await relayBed()
+        await session.outbox.holdFlushes()
+        _ = await session.requestTransport(reason: nil)
+        let copy = try await bed.cloudControls(.transportSwitch)
+        XCTAssertEqual(copy.count, 1)
+        let requester = try XCTUnwrap(session.transportRequester)
+        requester.beforeCopyWithdrawal = { session.setActive(false) }
+        let deletes = await bed.cloud.conditionalDeletes.count
+
+        bed.clock.advance(25 * 3600)
+        await bed.tickPendingSwitch(session)
+        requester.beforeCopyWithdrawal = nil
+
+        XCTAssertEqual(try bed.row()?.link.transportRequest?.refusal, .macNoAnswer)
+        let after = await bed.cloud.conditionalDeletes.count
+        XCTAssertEqual(after, deletes, "no iCloud call once the app left")
+        let kept = try await bed.cloudControls(.transportSwitch)
+        XCTAssertEqual(kept.map(\.id), copy.map(\.id))
+        return (bed, session)
+    }
 
     /// A hub on the relay that reads controls in order, its session booted.
     private func relayBed(hubTransports: [String] = ["cloudkit", "relay"]) async throws -> (Bed, HubSession) {

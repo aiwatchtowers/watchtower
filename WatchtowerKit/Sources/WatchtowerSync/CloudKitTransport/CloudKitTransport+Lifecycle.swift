@@ -67,7 +67,8 @@ extension CloudKitTransport {
     }
 
     /// Stops syncing until the next `start()` (the Mac owner turned the hub
-    /// off): cancels the engine's operations and drops it, so nothing is
+    /// off, a phone's route moved away): ends the direct calls a pull awaits,
+    /// cancels the engine's operations and drops it, so nothing is
     /// fetched or sent on pushes any more. Saves made meanwhile wait in the
     /// store; the engine state stays in the store for the next start.
     public func stop() async {
@@ -84,6 +85,7 @@ extension CloudKitTransport {
         // Actor re-entrancy: an engine built while cancelOperations() was
         // awaited is dropped too, unless a start() meanwhile un-stopped us.
         releaseEngineRunWaiters()
+        endDirectCalls()
         while isStopped, let live = engine {
             engine = nil
             delegateBox = nil
@@ -133,9 +135,11 @@ extension CloudKitTransport {
 
     /// `poll`: the forced zone poll after the engine fetch (`pull()`);
     /// false for a push's light fetch. `.read` when the poll read every zone (always for no poll, which reads none of
-    /// its own); a link that ended meanwhile is `.held`.
+    /// its own); a link that ended meanwhile is `.held`, as is a pull whose engine a `stop()` or a reset dropped
+    /// before its body ran: a cancelled engine is asked for nothing.
     @discardableResult
     func performPull(engine: any SyncEngineDriving, poll: Bool) async throws -> PullReach {
+        guard self.engine === engine, !isStopped else { return .held }
         manualFetchInFlight = true
         parkedEventErrors = []
         do {
@@ -209,7 +213,10 @@ extension CloudKitTransport {
                 let page: PolledZoneChanges
                 energy?.record(zone == .data ? .dataZonePoll : .relayZonePoll)
                 do {
-                    page = try await engine.fetchZoneChanges(zoneID, since: try store.pollToken(zone: zone))
+                    let token = try store.pollToken(zone: zone)
+                    page = try await untilStopped { try await engine.fetchZoneChanges(zoneID, since: token) }
+                } catch is StoppedDirectCall {
+                    return .held
                 } catch let error as CKError {
                     allZonesUpToDate = false
                     try await handlePollError(error, zone: zone, zoneID: zoneID, engine: engine)

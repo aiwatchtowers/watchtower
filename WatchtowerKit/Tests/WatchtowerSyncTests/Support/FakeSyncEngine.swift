@@ -65,6 +65,44 @@ final class FakeSyncEngine: SyncEngineDriving, @unchecked Sendable {
         }
     }
 
+    /// The next direct database call (`fetchZoneChanges` or `existingZoneNames`) hangs. `cancelOperations()` never
+    /// ends it, as on the live engine; its task's cancel does (by `CKError.operationCancelled`) unless `ignoringCancel`,
+    /// and then only `releaseDirectCall()` does: it goes on to its answer.
+    func holdNextDirectCall(ignoringCancel: Bool = false) {
+        lock.withLock { directHold = ignoringCancel ? .untilReleased : .untilCancelled }
+    }
+
+    var directCallIsHeld: Bool { lock.withLock { heldDirectCall != nil } }
+
+    func releaseDirectCall() {
+        let held = lock.withLock {
+            defer { heldDirectCall = nil }
+            return heldDirectCall
+        }
+        held?.resume()
+    }
+
+    private enum DirectHold { case untilCancelled, untilReleased }
+    private var directHold: DirectHold?
+    private var heldDirectCall: CheckedContinuation<Void, Never>?
+
+    private func waitIfDirectCallHeld() async throws {
+        let hold = lock.withLock {
+            defer { directHold = nil }
+            return directHold
+        }
+        guard let hold else { return }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                lock.withLock { heldDirectCall = continuation }
+                if hold == .untilCancelled, Task.isCancelled { releaseDirectCall() }
+            }
+        } onCancel: {
+            if hold == .untilCancelled { releaseDirectCall() }
+        }
+        if hold == .untilCancelled { throw CKError(.operationCancelled) }
+    }
+
     /// Every registered database change is a zone save or delete.
     var databaseChanges: [CKSyncEngine.PendingDatabaseChange] { lock.withLock { _databaseChanges } }
     var recordZoneChanges: [CKSyncEngine.PendingRecordZoneChange] { lock.withLock { _recordZoneChanges } }
@@ -127,6 +165,7 @@ final class FakeSyncEngine: SyncEngineDriving, @unchecked Sendable {
                 changeToken: Data("\(zoneID.zoneName)-\(call)".utf8), moreComing: false
             ))
         }
+        try await waitIfDirectCallHeld()
         return try next.get()
     }
 
@@ -152,6 +191,7 @@ final class FakeSyncEngine: SyncEngineDriving, @unchecked Sendable {
             _zoneQueryCount += 1
             return zoneQueryErrors.isEmpty ? nil : zoneQueryErrors.removeFirst()
         }
+        try await waitIfDirectCallHeld()
         if let error { throw error }
         return zones
     }

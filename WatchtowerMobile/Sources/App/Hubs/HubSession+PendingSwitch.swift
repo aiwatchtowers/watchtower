@@ -100,7 +100,7 @@ extension HubSession {
             await waitForFetches()
             return false
         }
-        let grace = Task { [sleep, liveTransport] in
+        let grace = Task { [sleep = routeMoveSleep ?? sleep, liveTransport] in
             do {
                 try await sleep(SessionCadence.routeMoveFetchGrace)
             } catch {

@@ -724,6 +724,7 @@ final class Bed {
                     // A transport the session can stop, as `CloudKitTransport`: a stop ends the fetches it holds.
                     let side = CloudSide(inner: cloud, marker: paths.groupDirectory.appendingPathComponent("no-leftover")) {
                         await cloudFetch.cut()
+                        await cloudFetch.transport?.stop()
                     }
                     switching.sides.sessionCloud.append(side)
                     transport = side
@@ -740,9 +741,7 @@ final class Bed {
                 transport = try HostedRelayTransport(session: session, store: opened, macDeviceID: macDeviceID, mode: .hub)
             }
             let (sleeper, moveTimer, switchTimer) = (TickSleeper(), switching.sides.moveTimer, switching.sides.switchTimer)
-            let sleep: @Sendable (Duration) async throws -> Void = { wait in
-                try await (wait == SessionCadence.routeMoveFetchGrace ? moveTimer : sleeper).sleep(wait)
-            }
+            let sleep: @Sendable (Duration) async throws -> Void = { try await sleeper.sleep($0) }
             let session = try HubSession(
                 transport: transport, replicaPath: paths.replicaPath(hubID), backend: .live, transportStore: store,
                 hubID: hubID, linkedDevice: device, keys: PhoneKeys(store: keys, hubID: hubID), defaults: defaults,
@@ -758,6 +757,7 @@ final class Bed {
                 sleep: sleep
             )
             session.pendingSwitch.sleep = { try await switchTimer.sleep($0) }
+            session.routeMoveSleep = { try await moveTimer.sleep($0) }
             return session
         }
     }

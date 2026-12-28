@@ -187,10 +187,14 @@ extension CloudKitTransport {
             do {
                 energy?.record(.zoneCheck)
                 exists = try await ownersZonesExist(engine: engine)
+            } catch is StoppedDirectCall {
+                return
             } catch let error as CKError {
                 if applyThrottle(from: Self.flatten(error, zoneID: nil).map(\.error)) { return }
                 throw error
             }
+            // A stop may land between the answer and this line: its engine is cancelled, so it is asked for nothing.
+            guard self.engine === engine, !isStopped else { return }
             guard exists else {
                 emitUnlinked(reason: "change token expired on a missing zone")
                 return
@@ -210,7 +214,7 @@ extension CloudKitTransport {
     }
 
     private func ownersZonesExist(engine: any SyncEngineDriving) async throws -> Bool {
-        let existing = try await engine.existingZoneNames()
+        let existing = try await untilStopped { try await engine.existingZoneNames() }
         return CloudZoneID.allCases.allSatisfy { existing.contains($0.rawValue) }
     }
 

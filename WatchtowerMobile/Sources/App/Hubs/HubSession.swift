@@ -376,6 +376,8 @@ final class HubSession {
     @ObservationIgnored private(set) var transportRequester: TransportRequester?
     /// Reads for the hub's answer while a switch is pending, whatever the fetches do (`pendingSwitchChanged`).
     @ObservationIgnored let pendingSwitch = PendingSwitchTimer()
+    /// A test's own wait for `endFetchesForRouteMove`'s grace, in place of the session's.
+    @ObservationIgnored var routeMoveSleep: (@Sendable (Duration) async throws -> Void)?
     /// On route `.relay`: since when this session's fetches find the relay unanswered (nil while it answers), on the
     /// session's clock: the start of an outage for the side reader's 60 s rule (sim rule 12) and Now's banner.
     private(set) var relayUnansweredSince: Date?

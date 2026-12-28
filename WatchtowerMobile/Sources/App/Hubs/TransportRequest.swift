@@ -64,6 +64,8 @@ struct TransportRequestRecord: Codable, Equatable, Sendable {
     var retryAt: Date?
     /// The one automatic new request after `unavailable` was sent.
     var askedAgain: Bool
+    /// The request ended unanswered and is still to be taken back (its queued row, its iCloud copy).
+    var withdrawalOwed: Bool
 
     init(
         target: TransportKind,
@@ -74,7 +76,8 @@ struct TransportRequestRecord: Codable, Equatable, Sendable {
         refusal: TransportRequestRefusal? = nil,
         outboxQueued: Bool = false,
         retryAt: Date? = nil,
-        askedAgain: Bool = false
+        askedAgain: Bool = false,
+        withdrawalOwed: Bool = false
     ) {
         self.target = target
         self.controlID = controlID
@@ -85,6 +88,7 @@ struct TransportRequestRecord: Codable, Equatable, Sendable {
         self.outboxQueued = outboxQueued
         self.retryAt = retryAt
         self.askedAgain = askedAgain
+        self.withdrawalOwed = withdrawalOwed
     }
 
     init(from decoder: any Decoder) throws {
@@ -98,10 +102,11 @@ struct TransportRequestRecord: Codable, Equatable, Sendable {
         outboxQueued = try container.decodeIfPresent(Bool.self, forKey: .outboxQueued) ?? false
         retryAt = try container.decodeIfPresent(Date.self, forKey: .retryAt)
         askedAgain = try container.decodeIfPresent(Bool.self, forKey: .askedAgain) ?? false
+        withdrawalOwed = try container.decodeIfPresent(Bool.self, forKey: .withdrawalOwed) ?? false
     }
 
     private enum CodingKeys: String, CodingKey {
-        case target, controlID, reason, at, iCloudWritten, refusal, outboxQueued, retryAt, askedAgain
+        case target, controlID, reason, at, iCloudWritten, refusal, outboxQueued, retryAt, askedAgain, withdrawalOwed
     }
 
     /// The request still waits for an answer.
@@ -163,6 +168,8 @@ final class TransportRequester {
     private var stopped = false
     /// A test seam: runs between the queue step and the iCloud copy.
     var beforeCopy: (@MainActor () async -> Void)?
+    /// A test seam: runs between the queued row's withdrawal and the iCloud copy's.
+    var beforeCopyWithdrawal: (@MainActor () async -> Void)?
     nonisolated private static let logger = Logger(subsystem: "WatchtowerMobile", category: "TransportRequest")
 
     init(session: HubSession, follower: TransportFollower, host: any TransportRequestHost, now: @escaping @MainActor () -> Date) {
@@ -228,10 +235,10 @@ final class TransportRequester {
         _ = await run { await self.begin(reason: reason, lapse: true) }
     }
 
-    /// Goes on with an open request (a kill, a failed copy, the 24 h limit): at launch and on the return to the
-    /// foreground. None: nothing, no iCloud call.
+    /// Goes on with an open request (a kill, a failed copy, the 24 h limit), or with the withdrawal an ended one still
+    /// owes: at launch and on the return to the foreground. None: nothing, no iCloud call.
     func resume() async {
-        guard !stopped, hasOpenRequest else { return }
+        guard !stopped, hasOpenRequest || record?.withdrawalOwed == true else { return }
         lastResumeAt = now()
         _ = await run { await self.pass(); return .underWay }
     }
@@ -386,14 +393,15 @@ final class TransportRequester {
     /// `whileActive`: a timer tick's pass, which starts and copies only while the app is active.
     private func pass(whileActive: Bool = false) async {
         guard !stopped, let host, let session, !whileActive || session.isActive, let link = host.followerLink(hubID: hubID),
-              var request = link.transportRequest, request.isOpen else { return }
+              var request = link.transportRequest, request.isOpen || request.withdrawalOwed else { return }
         guard link.transport == .relay else {
             // The route moved meanwhile: nothing is left to ask.
             _ = update(request) { $0.transportRequest = nil }
             return
         }
+        guard request.isOpen else { return await takeBack(request, link: link, whileActive: whileActive) }
         if now().timeIntervalSince(request.at) >= TransportRequest.answerLimit {
-            await expire(request, link: link, host: host, session: session)
+            await expire(request, link: link, whileActive: whileActive)
             return
         }
         if let retryAt = request.retryAt {
@@ -423,7 +431,7 @@ final class TransportRequester {
         guard !stopped, host.followerLink(hubID: hubID)?.transportRequest == request else { return }
         var written = request.iCloudWritten
         if !written, !whileActive || session.isActive, let other = link.otherRoute {
-            written = await writeCopy(request, to: other, host: host, session: session)
+            written = await writeCopy(request, to: other, host: host, session: session, whileActive: whileActive)
         }
         guard queued != request.outboxQueued || written != request.iCloudWritten else { return }
         _ = update(request) {
@@ -453,7 +461,11 @@ final class TransportRequester {
     /// The sealed copy in the iCloud mailbox (`expect: .absent`, the same control id): the way past a relay that
     /// refuses writes. true once it is there (a copy already there counts).
     private func writeCopy(
-        _ request: TransportRequestRecord, to route: HubRoute, host: any TransportRequestHost, session: HubSession
+        _ request: TransportRequestRecord,
+        to route: HubRoute,
+        host: any TransportRequestHost,
+        session: HubSession,
+        whileActive: Bool
     ) async -> Bool {
         let at = now()
         let written = await withSide(route, host: host, session: session) { secure in
@@ -461,6 +473,7 @@ final class TransportRequester {
                 let control = try await session.outbox.switchRequest(
                     target: request.target, id: request.controlID, reason: request.reason)
                 let sealed = try await secure.seal(try CloudRecordFactory.record(for: control, modifiedAt: at))
+                guard !whileActive || session.isActive else { return false }
                 let outcomes = try await secure.saveSealed([ConditionalSave(record: sealed, expect: .absent)])
                 switch outcomes.first {
                 case .saved?, .conflict?: return true
@@ -478,24 +491,32 @@ final class TransportRequester {
 
     // MARK: - The day
 
-    /// No answer within the limit: the record keeps the refusal. An owner's request is withdrawn (best effort: if the
-    /// hub read it first it still answers and the follower follows); a lapse's copy stays, because the phone cannot use
-    /// the relay either way.
-    private func expire(
-        _ request: TransportRequestRecord, link: LinkRecord, host: any TransportRequestHost, session: HubSession
-    ) async {
+    /// No answer within the limit: the record keeps the refusal. An owner's request is withdrawn (if the hub read it
+    /// first it still answers and the follower follows), the withdrawal owed on the record until it is done; a lapse's
+    /// copy stays, because the phone cannot use the relay either way.
+    private func expire(_ request: TransportRequestRecord, link: LinkRecord, whileActive: Bool) async {
         let lapse = request.reason == TransportFollowerPolicy.lapseReason
-        guard update(request, { $0.transportRequest?.refusal = lapse ? .lapseNoAnswer : .macNoAnswer }) != nil else { return }
+        var ended = request
+        ended.refusal = lapse ? .lapseNoAnswer : .macNoAnswer
+        ended.withdrawalOwed = !lapse
+        guard replace(request, with: ended) != nil else { return }
         Self.logger.notice("a request toward iCloud had no answer for a day")
         guard !lapse else { return }
-        await withdraw(request, link: link)
+        await takeBack(ended, link: link, whileActive: whileActive)
+    }
+
+    /// Withdraws an ended owner's request and clears what it owes once all of it is gone; a part that failed, or that a
+    /// tick's pass left because the app went away, is tried again at the next activation or launch.
+    private func takeBack(_ request: TransportRequestRecord, link: LinkRecord, whileActive: Bool) async {
+        guard await withdraw(request, link: link, whileActive: whileActive) else { return }
+        _ = update(request) { $0.transportRequest?.withdrawalOwed = false }
     }
 
     /// Takes an owner's request back, best effort: the queued row and the iCloud copy (whether or not its write was
     /// saved: a copy a lost commit left would move the Mac later). true once both are gone (a link with no other route
-    /// has no copy).
+    /// has no copy). `whileActive`: a tick's pass, which starts no iCloud delete once the app left.
     @discardableResult
-    private func withdraw(_ request: TransportRequestRecord, link: LinkRecord) async -> Bool {
+    private func withdraw(_ request: TransportRequestRecord, link: LinkRecord, whileActive: Bool = false) async -> Bool {
         guard !stopped, let host, let session else { return false }
         var withdrawn = true
         do {
@@ -505,7 +526,8 @@ final class TransportRequester {
             withdrawn = false
         }
         guard let other = link.otherRoute else { return withdrawn }
-        guard !stopped, host.followerLink(hubID: hubID) != nil else { return false }
+        await beforeCopyWithdrawal?()
+        guard !stopped, !whileActive || session.isActive, host.followerLink(hubID: hubID) != nil else { return false }
         let copyGone = await withSide(other, host: host, session: session) { secure in
             do {
                 let wire = try secure.wireName(plain: "c-\(request.controlID)", zone: .relay)
