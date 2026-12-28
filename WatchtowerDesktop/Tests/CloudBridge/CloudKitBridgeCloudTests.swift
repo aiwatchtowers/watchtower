@@ -198,6 +198,13 @@ final class CloudKitBridgeCloudTests: XCTestCase {
         XCTAssertEqual(bridgeFailureClass(CKError(.networkFailure)), "unavailable")
     }
 
+    /// Codes the mapping does not list (the branch that logs the code) keep the `unavailable` class.
+    func testUnlistedCKErrorCodesStayUnavailable() {
+        for code in [CKError.Code.internalError, .serverRejectedRequest, .partialFailure] {
+            XCTAssertEqual(bridgeFailureClass(CKError(code)), "unavailable", "\(code.rawValue)")
+        }
+    }
+
     /// #1750: retiring another spelling deletes exactly the zones and the subscription named with it — zone
     /// names are case-sensitive, so the records of the hub's own (lowercase) zones stay — and never the hub's own.
     func testRetireZonesDeletesExactlyTheOtherSpelling() async throws {

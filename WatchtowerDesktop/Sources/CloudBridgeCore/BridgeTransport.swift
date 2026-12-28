@@ -148,7 +148,12 @@ public func bridgeFailureClass(_ error: any Error) -> String {
     case .quotaExceeded: return "quota"
     case .permissionFailure, .notAuthenticated, .managedAccountRestricted, .missingEntitlement: return "forbidden"
     case .invalidArguments, .badContainer, .badDatabase, .constraintViolation: return "bad_request"
-    default: return "unavailable"
+    default:
+        // Numbers only: an error's description and userInfo can name records, zones and the account.
+        bridgeLogger.error(
+            "CloudKit error mapped to unavailable: domain=\(CKError.errorDomain, privacy: .public) code=\(ck.errorCode, privacy: .public)"
+        )
+        return "unavailable"
     }
 }
 
