@@ -496,7 +496,7 @@ func (s *Switcher) PollOther(ctx context.Context) {
 		late := octx.Err() != nil // a pass can use the time up and only log it
 		cancel()
 		if ctx.Err() == nil { // the host closing says nothing about the transport
-			s.notePoll(k, rep.Reach, late, err)
+			s.notePoll(k, rep.Reach, late)
 			if err != nil {
 				log.Printf("hub: polling the %s mailboxes: %s", k, errClass(err))
 			}
@@ -517,19 +517,20 @@ func (s *Switcher) PollOther(ctx context.Context) {
 
 // notePoll counts the end of a poll of k by what it says about k: a transport
 // that could not be read (actions.ReachFailed) or a poll that ran out of the
-// old-side timeout (late) is one more failure in a row, and a poll k answered
-// with no error starts the count over. Everything else says nothing and leaves
-// the count: a poll that read nothing (held for a CloudKit reset, say), the hub's
-// own store failing, one phone's record. So does a poll that ends after the hub
-// moved to k.
-func (s *Switcher) notePoll(k transport.Kind, reach actions.Reach, late bool, err error) {
+// old-side timeout (late) is one more failure in a row, and any other poll k
+// answered starts the count over, one that ends with an error too (one phone's
+// record, a held-back hello): else a record that never goes through would keep k
+// silent. A poll that read nothing says nothing and leaves the count (held for a
+// CloudKit reset, the hub's own store failing first), and so does one that ends
+// after the hub moved to k.
+func (s *Switcher) notePoll(k transport.Kind, reach actions.Reach, late bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch {
 	case s.active == k:
 	case reach == actions.ReachFailed || late:
 		s.failed[k]++
-	case err == nil && reach == actions.ReachAnswered:
+	case reach == actions.ReachAnswered:
 		delete(s.failed, k)
 	}
 }

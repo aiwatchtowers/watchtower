@@ -246,8 +246,8 @@ func (w *world) exec(q string) {
 	}
 }
 
-// The hub's own store failing says nothing about CloudKit: such a poll neither
-// counts nor clears.
+// The hub's own store failing before a mailbox is read says nothing about
+// CloudKit: such a poll neither counts nor clears.
 func TestAStoreErrorIsNotCloudKitsFailure(t *testing.T) {
 	eachFlavour(t, func(t *testing.T, w *world) {
 		ph := w.onRelayWith()
@@ -268,7 +268,8 @@ func TestAStoreErrorIsNotCloudKitsFailure(t *testing.T) {
 }
 
 // A held-back hello is one record's failure, even one that met an unavailable
-// service of its own: the mailbox was read, so it does not count.
+// service of its own: the mailbox was read, so it does not count (it clears,
+// TestAnAnsweredPollWithARecordErrorClears).
 func TestAHeldBackHelloIsNotCloudKitsFailure(t *testing.T) {
 	eachFlavour(t, func(t *testing.T, w *world) {
 		seen := 0
@@ -288,6 +289,35 @@ func TestAHeldBackHelloIsNotCloudKitsFailure(t *testing.T) {
 		if seen != 3 {
 			t.Fatalf("the hello was tried %d times in 3 polls", seen)
 		}
+		w.wantAccepted(ph)
+	})
+}
+
+// CloudKit answering ends its silence even while one phone's record fails every
+// poll: a record that never goes through does not keep the switch refused.
+func TestAnAnsweredPollWithARecordErrorClears(t *testing.T) {
+	eachFlavour(t, func(t *testing.T, w *world) {
+		seen := 0
+		w.rebuild(func(c *switcher.Config) {
+			c.Actions.Hello = func(context.Context, transport.Stored) error {
+				seen++
+				return errors.New("this phone's record does not go through")
+			}
+		})
+		ph := w.onRelayWith()
+		w.onCloudKit(ph)
+		if err := ph.Hello(transport.SharedMailboxZone(hubRelayID)); err != nil {
+			t.Fatal(err)
+		}
+		w.ckFake.SetAvailable(false)
+		w.polls(3)
+		w.wantRefused(ph)
+		w.ckFake.SetAvailable(true)
+		seen = 0
+		if _, err := w.ckProc().Pass(w.ctx); err == nil || seen != 1 {
+			t.Fatalf("the pass read %d hellos and returned %v, want 1 and its error", seen, err)
+		}
+		w.polls(1)
 		w.wantAccepted(ph)
 	})
 }

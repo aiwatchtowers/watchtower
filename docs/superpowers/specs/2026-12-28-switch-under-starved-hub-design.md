@@ -215,9 +215,11 @@ has one cause fewer.
   pass clears it.
 - Only what speaks about the transport counts as a failure: a mailbox read
   that failed as unavailable, a pass that used up the old-side timeout, and a
-  pass held because the Mac's iCloud account cannot be used. The hub's own
-  store failing, one phone's record, a held-back hello, a pass held for a
-  CloudKit reset and a pass cut off by the host closing neither count nor clear.
+  pass held because the Mac's iCloud account cannot be used. Any other
+  pass whose mailbox read was answered clears the count, even if it ended with
+  an error of its own (one phone's record, a held-back hello). A pass that read
+  nothing (the hub's own store failing first, a hold for a CloudKit reset) and
+  a pass cut off by the host closing neither count nor clear.
 - A request read on CloudKit itself is not refused: CloudKit answered.
 - A person's request toward a silent CloudKit is answered
   `transport_switch_rejected` with reason `unavailable` (an existing wire

@@ -544,14 +544,17 @@ decisions asks #843, #851, #956; the plan's Global Constraints are the contract)
   - Counts as a failure only what speaks about the transport (`PassReport.Reach`): a mailbox read that failed with
     `transport.ErrUnavailable` (a later page included), a poll that used up the old-side timeout even if it returned
     no error, and a pass held because the Mac's iCloud account cannot be used (`actions.PauseNoICloud`).
-    Starts the count over: a pass that read a mailbox and ended with no error (an empty mailbox and records refused
-    one by one too), and the hub moving to that transport. Changes nothing: the hub's own store failing, a held-back
-    hello, one phone's record, any other transport error, a pass held for another reason (a CloudKit reset), one cut
-    off by the host closing, and one that ended after the hub moved to the transport it polled.
+    Starts the count over: any other pass whose mailbox read was answered, even one that ended with an error of its
+    own (one phone's record, a held-back hello), and the hub moving to that transport. Changes nothing: a pass that
+    read nothing (the hub's own store failing first, a read refused with another transport error, a hold for another
+    reason such as a CloudKit reset), one cut off by the host closing, and one that ended after the hub moved to the
+    transport it polled.
   - A request read on iCloud proves iCloud answers, so it is never refused as silent (`requestToCloudKit`). The iCloud
     copy of a request already refused over the relay is dropped as a repeat of the same control: the phone has its
     answer, and asks again with a new request.
   - A restart starts at zero, so the first request is accepted however CloudKit is doing.
+  - Known limit: the bridge refuses a whole change page as `unavailable` when one record fails with an unlisted
+    CKError, so such a page counts as a failed poll.
 - **The code `hub pair` issues follows the active transport** (#1127). On a host whose active transport is CloudKit
   (`hubRuntime.cloudKitCodes`: the switch on CloudKit and the bridge's `transport.Shares`) `OpPair` issues a CloudKit
   code (`link.Center.IssueCloudKitFor`: v4, `transport: cloudkit`, `transports: ["cloudkit"]` plus `relay` only when
