@@ -55,7 +55,7 @@ The banners and their buttons:
 A deleted automation whose removal cannot reach main without you stays in the list as **Deleted here, still on main**. What you can do depends on the banner:
 
 - The check refused it: **Restore** brings it back turned off, **Try Again** sends the removal.
-- You deleted it while the folder was **Only on This Mac**: it shows up here only once the folder is **In Git** again and main still holds the recipe, with the same two buttons.
+- The removal was not sent, for example because the folder was **Only on This Mac**: it shows up here once the folder is **In Git**, if the file is still gone and main, as this Mac last saw it, holds the recipe. It has the same two buttons.
 - **Also changed on main**: **Compare…**.
 - The server does not accept pushes: **Project Setup…**.
 - **Could not push to main**: **Try Again**.
@@ -66,7 +66,7 @@ While the removal only waits its turn or the network, the deleted automation is 
 
 - **No line on the card.** The automation is personal, or the folder is **Only on This Mac** or is not a git repository. It can also be that the repository has no remote named `origin` (then nothing is pushed), or that this Mac does not know yet what is on main.
 - **The push waits.** Keep Watchtower open and check the network.
-- **"This folder was Only on This Mac when you deleted it."** Press **Try Again** to remove it from main, or **Restore**.
+- **"This folder was Only on This Mac when you deleted it."** or **"The deletion was not sent."** Press **Try Again** to remove it from main, or **Restore**.
 
 ## Related
 

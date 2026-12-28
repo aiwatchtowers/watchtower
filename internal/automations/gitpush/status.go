@@ -237,6 +237,10 @@ func (v *folderView) byFile(st *RecipeStatus, e entry) bool {
 		st.Line = "In Git · on " + v.branch
 	case pushed || file == v.recipes.MergeBase[name]:
 		st.Line = "In Git · " + v.branch + " has a newer version"
+		// Restore came too late to stop the deletion: main has no version.
+		if e.row != nil && e.row.State == db.PushIdle && v.recipes.Main[name] == "" {
+			st.Line = v.notOnMain()
+		}
 	case file == v.recipes.Head[name]:
 		st.Line = "In Git · committed here, not on " + v.branch + " yet"
 	default:
@@ -258,7 +262,11 @@ func (v *folderView) deleted(st *RecipeStatus, e entry) *RecipeStatus {
 		if !v.known || v.recipes.Main[filepath.Base(p.Path)] == "" {
 			return nil
 		}
-		st.Line, st.Banner = v.notOnMain(), v.deletionKept("This folder was Only on This Mac when you deleted it.", "")
+		why := "The deletion was not sent."
+		if p.Detail == notInGit {
+			why = "This folder was Only on This Mac when you deleted it."
+		}
+		st.Line, st.Banner = v.notOnMain(), v.deletionKept(why, "")
 	case !v.queued(st, p) || st.Banner == nil:
 		return nil // simply gone
 	}
