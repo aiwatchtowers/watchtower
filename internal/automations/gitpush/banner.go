@@ -9,7 +9,8 @@ import (
 	"watchtower/internal/db"
 )
 
-// Banner is the card's banner.
+// Banner is the card's banner. Tooltip is what git or the repository's check
+// printed, "" for nothing; Text quotes it only when there is some.
 type Banner struct {
 	Title   string   `json:"title"`
 	Text    string   `json:"text"`
