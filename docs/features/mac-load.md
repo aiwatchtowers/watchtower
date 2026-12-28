@@ -118,7 +118,7 @@ The hub's slice, its records, cadence, restart and switch are in [go-hub.md](go-
 - **A phone clock more than 2 minutes behind the Mac's** makes every request expired on arrival. The hub answers `applied` and publishes nothing, so the phone keeps saying that the Mac is not answering, or waits. A clock ahead does no harm.
 - **A changed workspace** reaches the deck up to a minute after its reads start to fail, half a minute later still while the keys are dark. While the old workspace's daemon still answers, the deck goes on asking it.
 - **A daemon that is down when the deck plugin starts** leaves the keys dark, not dashed, also with the switch on. Once it is up, they light up within about half a minute.
-- After a restart without a readable `phone.json`, the phone's numbers are the newest collected minute, up to a minute older than they could be.
+- A `phone.json` that is damaged or cannot be read is logged once, by failure class, and counts as missing: the phone's charts go until its next request. After a restart without a readable one, the phone's numbers are the newest collected minute, up to a minute older than they could be.
 - Nothing is collected while the daemon is stopped, and only the Mac it runs on is measured. A Linux host is not.
 
 ## Tests
