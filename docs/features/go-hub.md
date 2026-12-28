@@ -336,11 +336,17 @@ rulings asks #827, #881, #883). The hub leaves the test workspace for real data 
   no handler run, sessions untouched; re-read every 5 min (`NeedsRelayPoll`) and at once on `ENTITLEMENT_EXPIRED`,
   `SLOT_REMOVED` or `ENTITLEMENT_INACTIVE`; pairing is never paused. Resume publishes one full diff.
   Any publisher pause (`PauseFor`: this one, a transport switch, no iCloud, a CloudKit reset, staged assets) ends a
-  cycle already running at once: it cancels the cycle's context, a source read, a save or a delete in progress
-  included, reads no further kind, and returns once the cycle has ended (only a call that ignores its context holds
-  it longer). Such a cycle is no failure: no error, no retry backoff, no `stuck_since` for the kind it cut off. A
-  save or delete cut short has an unknown outcome and records nothing in `slice_state`, as when the daemon stops in
-  one; the full diff after Resume (or after a restart) writes it again. Tests: `slices/pause_midcycle_test.go`.
+  cycle already running. Its reads are cancelled at once and no further kind is read. A save or delete in progress
+  gets up to `pauseWriteGrace` (10 s) to answer and is then recorded in `slice_state` as usual; the cycle ends before
+  its next request (an alert's signal record still follows its alert). Only a write that has not answered by then is
+  cancelled. `PauseFor` returns once the cycle has ended (a call that ignores its context holds it longer). Such a
+  cycle is no failure: no error, no retry backoff, no `stuck_since` for the kinds it cut off, which the full diff
+  after Resume covers; a kind that failed before the pause, or a refusal that arrives with it, keeps its error and its
+  backoff. Known limit: a write cancelled after the grace has an unknown outcome and records nothing, as when the
+  daemon stops in one, and the next full diff saves the record again. So a new record whose save landed and whose item
+  then leaves its source stays in the zone; a record whose delete landed and whose item then returns unchanged stays
+  absent until its payload changes; the CloudKit bridge has no cancel, so it may still finish the request after
+  `PauseFor` returned. Tests: `slices/pause_midcycle_test.go`.
 - **A closed pairing slot is dropped** (#1127): the hub answers in a `pair/<slot>` zone for `pairSlotLifetime` (600 s)
   after it heard of it, rewriting the slot's keyboxes on every link upkeep. Once the relay refuses the slot
   `FORBIDDEN` (the phone promoted it, or it expired there), the first refused read or write marks the slot closed
@@ -1141,7 +1147,8 @@ never shown.
 - **The log names the reason.** A failed publish cycle, a kind's source read, a phone's mailbox read and the relay readers sync log a
   content-free reason after their class (`internal/hub/logreason`): the relay's error code when the chain carries one
   (`other: relay code CONFLICT`), else the deepest typed Go error (`unavailable: *net.OpError`), else `untyped` —
-  never the error's text. The cycle line lists the kinds it retries (`kinds retried: owner_ask, target`). Each of the
+  never the error's text. The cycle line lists the kinds it retries (`kinds retried: owner_ask, target`), not those a
+  pause cut off. Each of the
   lines goes through a `logreason.Limiter` (one per publisher, processor and hub runtime): the first copy is logged,
   then at most one per `logreason.RepeatEvery` (10 min) with "(repeated N more times over 10m0s)"; a different line
   logs at once. The cycle line is keyed by its reason alone (the kinds retried vary through one outage), the mailbox

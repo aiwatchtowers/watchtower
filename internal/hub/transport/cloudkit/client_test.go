@@ -651,6 +651,56 @@ func TestLargeSavesSplitIntoFramesUnderTheCap(t *testing.T) {
 	}
 }
 
+// endedCtx is a context whose Err turns to Canceled once ended says so, and
+// whose Done never closes: only a caller that checks Err between its requests
+// notices it, whatever the select in one request picks.
+type endedCtx struct {
+	context.Context
+	ended func() bool
+}
+
+func (c endedCtx) Done() <-chan struct{} { return nil }
+
+func (c endedCtx) Err() error {
+	if c.ended() {
+		return context.Canceled
+	}
+	return nil
+}
+
+// TestAnEndedContextStopsBeforeTheNextChunk: a Save or Delete split into
+// several bridge requests sends none after its ctx ended.
+func TestAnEndedContextStopsBeforeTheNextChunk(t *testing.T) {
+	r := newRig(t)
+	var (
+		saves []transport.SaveItem
+		dels  []transport.DeleteItem
+	)
+	for i := range 6 {
+		saves = append(saves, transport.SaveItem{Record: r.data("session_chat-"+string(rune('a'+i)), bytes.Repeat([]byte{'x'}, 800_000))})
+		dels = append(dels, transport.DeleteItem{Name: strings.Repeat(string(rune('a'+i)), 800_000)})
+	}
+	sent := func(isOp func(*pb.Request) bool) int {
+		n := 0
+		for _, q := range r.requests() {
+			if isOp(q) {
+				n++
+			}
+		}
+		return n
+	}
+	isSave := func(q *pb.Request) bool { return q.GetSave() != nil }
+	isDelete := func(q *pb.Request) bool { return q.GetDelete() != nil }
+	_, err := r.c.Save(endedCtx{r.ctx, func() bool { return sent(isSave) > 0 }}, saves)
+	if n := sent(isSave); !errors.Is(err, context.Canceled) || n != 1 {
+		t.Errorf("Save = %v after %d requests, want it cancelled after 1", err, n)
+	}
+	_, err = r.c.Delete(endedCtx{r.ctx, func() bool { return sent(isDelete) > 0 }}, dataZone, dels)
+	if n := sent(isDelete); !errors.Is(err, context.Canceled) || n != 1 {
+		t.Errorf("Delete = %v after %d requests, want it cancelled after 1", err, n)
+	}
+}
+
 // TestAHeldCallReturnsWhenItsContextEnds: a request the bridge holds (a slow
 // CloudKit call) ends with its ctx: the client gives up on the socket read,
 // which is what bounds the switcher's old side on CloudKit. No clock: the

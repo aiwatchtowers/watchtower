@@ -193,6 +193,9 @@ func (c *Client) Save(ctx context.Context, items []transport.SaveItem) ([]transp
 	}
 	names := func(i int) string { return wire[i].GetName() }
 	for _, chunk := range chunks(sendable, func(i int) int { return marshal.Size(wire[i]) }) {
+		if err := ctx.Err(); err != nil { // a pause or a stop during the chunk before
+			return nil, fmt.Errorf("cloudkit: save: %w", err)
+		}
 		req := &bridgepb.Save{}
 		mailbox := true
 		for _, i := range chunk {
@@ -246,6 +249,9 @@ func (c *Client) Delete(ctx context.Context, zoneName string, items []transport.
 	}
 	names := func(i int) string { return items[i].Name }
 	for _, chunk := range chunks(sendable, func(i int) int { return marshal.Size(wire[i]) }) {
+		if err := ctx.Err(); err != nil { // a pause or a stop during the chunk before
+			return nil, fmt.Errorf("cloudkit: delete: %w", err)
+		}
 		req := &bridgepb.Delete{Zone: z.ck}
 		for _, i := range chunk {
 			req.Items = append(req.Items, wire[i])

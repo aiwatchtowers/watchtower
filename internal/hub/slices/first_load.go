@@ -188,6 +188,9 @@ func (p *Publisher) countFill(ctx context.Context) {
 			err error
 		)
 		for _, s := range p.sourcesOf(k) {
+			if ctx.Err() != nil {
+				return
+			}
 			var items []Item
 			if items, err = s.Items(ctx); err != nil {
 				break

@@ -3,46 +3,29 @@ package slices
 import (
 	"context"
 	"errors"
+	"maps"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"watchtower/internal/hub/transport"
 	"watchtower/internal/hub/transport/memfake"
+	"watchtower/internal/logcanary"
 )
 
 // A pause asked for while a cycle is reading one kind ends the cycle at once;
 // the interrupted kind and the kinds still waiting are unfinished. Those
 // waiting are not read (each source read may run to its own timeout), so
 // PauseFor returns after one read, not after all.
-func TestPauseForEndsTheRunningCycleAfterItsCurrentKind(t *testing.T) {
+func TestPauseForEndsTheRunningCycleDuringItsCurrentKind(t *testing.T) {
 	r := newRig(t, transport.KindRelay)
-	var (
-		once sync.Once
-		done = make(chan struct{})
-	)
-	var p *Publisher
 	// The first source read asks for the pause and stays in its read until
 	// the pause is set, as a slow read does while the switcher asks.
-	during := func() {
-		once.Do(func() {
-			go func() {
-				p.PauseFor("switch")
-				close(done)
-			}()
-			for {
-				p.mu.Lock()
-				paused := p.paused
-				p.mu.Unlock()
-				if paused {
-					return
-				}
-				runtime.Gosched()
-			}
-		})
-	}
+	var p *Publisher
+	during, paused := pauseOnce(&p)
 	srcs := []*fakeSource{{kind: "target"}, {kind: "workbench"}, {kind: "owner_ask"}}
 	for _, s := range srcs {
 		s.set(item("1", `{"v":1}`))
@@ -54,7 +37,7 @@ func TestPauseForEndsTheRunningCycleAfterItsCurrentKind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	<-done
+	<-paused
 	reads := 0
 	for _, s := range srcs {
 		reads += len(s.readTimes())
@@ -92,85 +75,246 @@ func pauseOnce(p **Publisher) (during func(), paused chan struct{}) {
 	}, paused
 }
 
-// stuckSave is a transport whose first Save answers nothing until its context
-// ends, as a socket or a bridge that went quiet; the later ones work. landed
-// makes that first Save reach the zone, its answer lost.
-type stuckSave struct {
+// stuckWrite is a transport whose first op ("save" or "delete") does not
+// answer until answer is closed or its context ends, as a socket or a bridge
+// that went quiet; every other call works. refuse is what an answered op
+// fails with; landed makes the op reach the zone before it hangs, its answer
+// lost if the context ends.
+type stuckWrite struct {
 	*memfake.Fake
+	op     string
 	landed bool
+	refuse error
 
-	once   sync.Once
-	saving chan struct{} // closed once the first Save is in progress
+	once    sync.Once
+	writing chan struct{}   // closed once the op is in progress
+	answer  chan struct{}   // closed by the test
+	ctx     context.Context // the op's; read after writing
 }
 
-func newStuckSave(f *memfake.Fake, landed bool) *stuckSave {
-	return &stuckSave{Fake: f, landed: landed, saving: make(chan struct{})}
+func newStuckWrite(f *memfake.Fake, op string) *stuckWrite {
+	return &stuckWrite{Fake: f, op: op, writing: make(chan struct{}), answer: make(chan struct{})}
 }
 
-func (s *stuckSave) Save(ctx context.Context, items []transport.SaveItem) ([]transport.Outcome, error) {
+func (s *stuckWrite) do(ctx context.Context, op string, write func() ([]transport.Outcome, error)) ([]transport.Outcome, error) {
 	first := false
-	s.once.Do(func() { first = true })
+	if op == s.op {
+		s.once.Do(func() { first = true })
+	}
 	if !first {
-		return s.Fake.Save(ctx, items)
+		return write()
 	}
-	defer func() { <-ctx.Done() }()
-	defer close(s.saving)
+	s.ctx = ctx
+	var (
+		outs []transport.Outcome
+		err  error
+	)
 	if s.landed {
-		if _, err := s.Fake.Save(ctx, items); err != nil {
-			return nil, err
-		}
+		outs, err = write()
 	}
-	return nil, context.Canceled
+	close(s.writing)
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-s.answer:
+	}
+	if s.refuse != nil {
+		return nil, s.refuse
+	}
+	if !s.landed {
+		outs, err = write()
+	}
+	return outs, err
 }
 
-// pauseDuringSave runs a cycle of p that hangs in tr's first Save, pauses p
-// there and returns the cycle's result once PauseFor and Cycle have returned
-// (a hang is bounded by go test -timeout).
-func pauseDuringSave(p *Publisher, tr *stuckSave) (CycleReport, error) {
-	paused := make(chan struct{})
+func (s *stuckWrite) Save(ctx context.Context, items []transport.SaveItem) ([]transport.Outcome, error) {
+	return s.do(ctx, "save", func() ([]transport.Outcome, error) { return s.Fake.Save(ctx, items) })
+}
+
+func (s *stuckWrite) Delete(ctx context.Context, zone string, items []transport.DeleteItem) ([]transport.Outcome, error) {
+	return s.do(ctx, "delete", func() ([]transport.Outcome, error) { return s.Fake.Delete(ctx, zone, items) })
+}
+
+// pauseDuringWrite runs a cycle of p that hangs in tr's write and pauses p
+// there. Once PauseFor waits for the write (its grace timer armed, the write
+// not cancelled), the write answers or, with answer false, the grace runs
+// out. It returns the cycle's result once PauseFor and Cycle have returned (a
+// hang is bounded by go test -timeout) and checks no grace timer is left.
+func pauseDuringWrite(t *testing.T, p *Publisher, tr *stuckWrite, answer bool) (CycleReport, error) {
+	t.Helper()
+	grace := newFakeTime()
+	p.graceTimer = grace.Timer
+	type result struct {
+		rep CycleReport
+		err error
+	}
+	cycled, paused, armed := make(chan result, 1), make(chan struct{}), make(chan struct{})
 	go func() {
-		<-tr.saving
+		rep, err := p.Cycle(context.Background(), nil)
+		cycled <- result{rep, err}
+	}()
+	<-tr.writing
+	go func() {
 		p.PauseFor("switch")
 		close(paused)
 	}()
-	rep, err := p.Cycle(context.Background(), nil)
+	grace.mu.Lock()
+	armedCh := grace.armedCh
+	if grace.armed > 0 {
+		close(armed)
+		armedCh = armed
+	}
+	grace.mu.Unlock()
+	select {
+	case <-armedCh:
+	case <-paused:
+		t.Fatal("PauseFor did not give the write in progress its grace")
+	}
+	if grace.advance(pauseWriteGrace - 1); tr.ctx.Err() != nil {
+		t.Fatal("the write was cancelled within its grace")
+	}
+	if answer {
+		close(tr.answer)
+	} else if !grace.advance(1) {
+		t.Fatal("the grace did not run out after pauseWriteGrace")
+	}
 	<-paused
-	return rep, err
+	got := <-cycled
+	grace.mu.Lock()
+	defer grace.mu.Unlock()
+	if len(grace.timers) != 0 {
+		t.Errorf("%d grace timers left after PauseFor", len(grace.timers))
+	}
+	return got.rep, got.err
 }
 
-// A pause asked for while a save never answers ends that save's context:
-// PauseFor returns, nothing of the save is recorded, and the cycle is a
-// paused one, not a failed one.
-func TestPauseForCancelsASaveThatNeverAnswers(t *testing.T) {
-	r := newRig(t, transport.KindRelay)
-	src, later := &fakeSource{kind: "target"}, &fakeSource{kind: "workbench"}
-	src.set(item("1", `{"v":1}`))
-	later.set(item("1", `{"v":1}`))
+// writeOps are the two writes a pause can fall into.
+var writeOps = []string{"save", "delete"}
+
+// stuckKinds is a publisher of two kinds whose next cycle hangs in op of the
+// first one, src; later is published after it.
+func stuckKinds(t *testing.T, op string) (r *rig, p *Publisher, tr *stuckWrite, src, later *fakeSource) {
+	t.Helper()
+	r = newRig(t, transport.KindRelay)
+	src, later = &fakeSource{kind: "target"}, &fakeSource{kind: "workbench"}
 	if slices.Index(publishOrder, "target") > slices.Index(publishOrder, "workbench") {
 		src, later = later, src
 	}
-	tr := newStuckSave(r.tr, false)
-	p := r.publisherWith(Config{Transport: tr}, src, later)
+	src.set(item("1", `{"v":1}`))
+	later.set(item("1", `{"v":1}`))
+	tr = newStuckWrite(r.tr, op)
+	p = r.publisherWith(Config{Transport: tr}, src, later)
+	if op == "delete" {
+		r.cycle(p)
+		src.set()
+		later.set(item("1", `{"v":2}`))
+		r.advance(time.Second)
+	}
+	return r, p, tr, src, later
+}
 
-	rep, err := pauseDuringSave(p, tr)
-	if err != nil {
-		t.Fatalf("a cycle ended by a pause = %v, want no error", err)
+// A pause asked for while a write is in progress lets it finish: a write
+// that answers within the grace is recorded, and the cycle ends before its
+// next read or write, a paused one with no error.
+func TestPauseForLetsAWriteThatAnswersFinish(t *testing.T) {
+	for _, op := range writeOps {
+		t.Run(op, func(t *testing.T) {
+			r, p, tr, src, later := stuckKinds(t, op)
+			before := len(later.readTimes())
+			rep, err := pauseDuringWrite(t, p, tr, true)
+			if err != nil {
+				t.Fatalf("a cycle ended by a pause = %v, want no error", err)
+			}
+			if !rep.Aborted || !slices.Equal(rep.Unfinished, []Kind{later.kind}) || rep.Saved+rep.Deleted != 1 {
+				t.Errorf("cycle paused during a %s that answered = %+v; want it done, aborted before the later kind", op, rep)
+			}
+			if n := len(later.readTimes()); n != before {
+				t.Errorf("the later kind was read %d times after the pause", n-before)
+			}
+			hashes, err := r.st.SliceHashes(string(src.kind))
+			if err != nil {
+				t.Fatal(err)
+			}
+			name := string(src.kind) + "-1"
+			_, recorded := hashes[name]
+			_, live := r.live()[r.wireName(name)]
+			if want := op == "save"; recorded != want || live != want {
+				t.Errorf("after an answered %s: recorded %v, in the zone %v; want both %v", op, recorded, live, want)
+			}
+		})
 	}
-	if !rep.Aborted || len(rep.Unfinished) != 2 || rep.Stop != nil || len(rep.Errors) != 0 || len(rep.Failed) != 0 || rep.Saved != 0 {
-		t.Errorf("cycle paused during a save = %+v; want aborted, both kinds unfinished, no failure", rep)
+}
+
+// A write that never answers is cancelled once the grace is over: PauseFor
+// returns, nothing of the write is recorded, and the cycle is a paused one,
+// not a failed one.
+func TestPauseForCancelsAWriteThatNeverAnswers(t *testing.T) {
+	for _, op := range writeOps {
+		t.Run(op, func(t *testing.T) {
+			r, p, tr, src, later := stuckKinds(t, op)
+			before := len(later.readTimes())
+			at, _ := p.LastPublishAt()
+			known, err := r.st.SliceHashes(string(src.kind))
+			if err != nil {
+				t.Fatal(err)
+			}
+			rep, err := pauseDuringWrite(t, p, tr, false)
+			if err != nil {
+				t.Fatalf("a cycle ended by a pause = %v, want no error", err)
+			}
+			if !rep.Aborted || len(rep.Unfinished) != 2 || rep.Stop != nil || len(rep.Errors) != 0 || len(rep.Failed) != 0 || rep.Saved+rep.Deleted != 0 {
+				t.Errorf("cycle paused during a %s = %+v; want aborted, both kinds unfinished, no failure", op, rep)
+			}
+			if n := len(later.readTimes()); n != before {
+				t.Errorf("the kind after the interrupted one was read %d times", n-before)
+			}
+			hashes, err := r.st.SliceHashes(string(src.kind))
+			if err != nil || !maps.Equal(hashes, known) {
+				t.Errorf("slice state after a cancelled %s = %v %v, want it as before: %v", op, hashes, err, known)
+			}
+			if at, ok := p.StuckSince(); ok {
+				t.Errorf("the interrupted kind counts as stuck since %v", at)
+			}
+			if got, _ := p.LastPublishAt(); !got.Equal(at) {
+				t.Errorf("last publish moved from %v to %v in a cycle that published nothing", at, got)
+			}
+		})
 	}
-	if n := len(later.readTimes()); n != 0 {
-		t.Errorf("the kind after the interrupted one was read %d times", n)
+}
+
+// A kind with a record to save and one to delete, paused during its save:
+// the save is recorded, the delete is not sent, the kind is unfinished.
+func TestPauseForEndsAKindBetweenItsSaveAndItsDelete(t *testing.T) {
+	r := newRig(t, transport.KindRelay)
+	src := &fakeSource{kind: "target"}
+	src.set(item("1", `{"v":1}`))
+	r.cycle(r.publisher(src))
+	src.set(item("2", `{"v":1}`))
+	tr := newStuckWrite(r.tr, "save")
+
+	rep, err := pauseDuringWrite(t, r.publisherWith(Config{Transport: tr}, src), tr, true)
+	if err != nil || !rep.Aborted || !slices.Equal(rep.Unfinished, []Kind{"target"}) || rep.Saved != 1 || rep.Deleted != 0 {
+		t.Errorf("cycle paused before its delete = %+v %v; want target unfinished with its save done", rep, err)
 	}
-	hashes, err := r.st.SliceHashes(string(src.kind))
-	if err != nil || len(hashes) != 0 {
-		t.Errorf("slice state after a cancelled save = %v %v, want no row", hashes, err)
+	hashes, err := r.st.SliceHashes("target")
+	if err != nil || len(hashes) != 2 || len(r.live()) != 2 {
+		t.Errorf("slice state = %v %v, %d live records; want both records in both", hashes, err, len(r.live()))
 	}
-	if at, ok := p.StuckSince(); ok {
-		t.Errorf("the interrupted kind counts as stuck since %v", at)
+}
+
+// An alert and its signal are one write to a pause: a pause between them
+// would leave an alert in the zone that nothing records and no phone hears.
+func TestPauseForLetsAnAlertsSignalFollowIt(t *testing.T) {
+	r := newRig(t, transport.KindCloudKit)
+	src := &fakeSource{kind: KindAskAlert}
+	src.set(alertItem(t, "ask-7", "x"))
+	tr := newStuckWrite(r.tr, "save")
+	if _, err := pauseDuringWrite(t, r.publisherWith(Config{Transport: tr}, src), tr, true); err != nil {
+		t.Fatal(err)
 	}
-	if at, ok := p.LastPublishAt(); ok {
-		t.Errorf("last publish = %v after a cycle that published nothing", at)
+	hashes, err := r.st.SliceHashes(string(KindAskAlert))
+	if err != nil || len(hashes) != 1 || r.signalCount() != 1 {
+		t.Errorf("slice state = %v %v, %d signals; want the alert recorded with its signal", hashes, err, r.signalCount())
 	}
 }
 
@@ -183,8 +327,9 @@ func TestRecordOfACancelledSaveIsSavedByTheNextFullDiff(t *testing.T) {
 			r := newRig(t, transport.KindRelay)
 			src := &fakeSource{kind: "target"}
 			src.set(item("1", `{"v":1}`))
-			tr := newStuckSave(r.tr, landed)
-			if _, err := pauseDuringSave(r.publisherWith(Config{Transport: tr}, src), tr); err != nil {
+			tr := newStuckWrite(r.tr, "save")
+			tr.landed = landed
+			if _, err := pauseDuringWrite(t, r.publisherWith(Config{Transport: tr}, src), tr, false); err != nil {
 				t.Fatal(err)
 			}
 
@@ -204,6 +349,181 @@ func TestRecordOfACancelledSaveIsSavedByTheNextFullDiff(t *testing.T) {
 	}
 }
 
+// startFake runs p on ft until the test ends; it does not wait for the first
+// cycle.
+func startFake(t *testing.T, p *Publisher, ft *fakeTime) *runner {
+	t.Helper()
+	ft.drive(p)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- p.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Errorf("Run = %v", err)
+		}
+	})
+	return &runner{t: t, ft: ft, p: p}
+}
+
+// wantFailure is the one error OnError got.
+func wantFailure(t *testing.T, failed <-chan error, want error) {
+	t.Helper()
+	select {
+	case err := <-failed:
+		if !errors.Is(err, want) {
+			t.Errorf("OnError got %v, want %v", err, want)
+		}
+	default:
+		t.Errorf("OnError was not called, want %v", want)
+	}
+	if len(failed) != 0 {
+		t.Errorf("%d more errors", len(failed))
+	}
+}
+
+// A kind that failed before the pause keeps its error and its backoff; the
+// kinds the pause cut off have neither and go with Resume's full diff.
+func TestPauseKeepsTheFailureOfAKindBeforeIt(t *testing.T) {
+	logs := logcanary.Capture(t)
+	r := newRig(t, transport.KindRelay)
+	r.tr.FailNext("save", transport.ErrRecordTooLarge)
+	var p *Publisher
+	during, paused := pauseOnce(&p)
+	// owner_ask is urgent: a cycle reads it first.
+	ask := &fakeSource{kind: "owner_ask"}
+	cut := []*fakeSource{{kind: "target", during: during}, {kind: "workbench", during: during}}
+	for _, s := range append([]*fakeSource{ask}, cut...) {
+		s.set(item("1", `{"v":1}`))
+	}
+	reads := func() [2]int { return [2]int{len(ask.readTimes()), len(cut[0].readTimes()) + len(cut[1].readTimes())} }
+	failed := make(chan error, 16)
+	ft := newFakeTime()
+	p = r.publisherWith(Config{Clock: ft.Now, OnError: func(err error) { failed <- err }}, ask, cut[0], cut[1])
+	ru := startFake(t, p, ft)
+	<-paused
+	ru.settle(0)
+	if got, want := reads(), [2]int{1, 1}; got != want {
+		t.Fatalf("reads [ask, the others] at the pause = %v, want %v", got, want)
+	}
+	wantFailure(t, failed, transport.ErrRecordTooLarge)
+	if !strings.Contains(logs.String(), "kinds retried: owner_ask\n") {
+		t.Errorf("the log does not name owner_ask alone as retried: %q", logs.String())
+	}
+
+	n := ft.armedCount()
+	p.ResumeFor("switch")
+	ru.settle(n)
+	if got, want := reads(), [2]int{1, 3}; got != want {
+		t.Errorf("reads after Resume = %v, want %v: the cut-off kinds at once, owner_ask on its backoff", got, want)
+	}
+	ru.step(RetryFirst)
+	if got, want := reads(), [2]int{2, 3}; got != want {
+		t.Errorf("reads after the backoff = %v, want %v", got, want)
+	}
+}
+
+// A refusal that arrives with the pause is the transport's, not the pause's:
+// it is reported, and the relay's retry_after_s holds after Resume.
+func TestPauseKeepsARefusalThatArrivesWithIt(t *testing.T) {
+	r := newRig(t, transport.KindRelay)
+	ask, target := &fakeSource{kind: "owner_ask"}, &fakeSource{kind: "target"}
+	ask.set(item("1", `{"v":1}`))
+	target.set(item("1", `{"v":1}`))
+	reads := func() [2]int { return [2]int{len(ask.readTimes()), len(target.readTimes())} }
+	tr := newStuckWrite(r.tr, "save")
+	tr.refuse = rateLimited(3)
+	failed := make(chan error, 16)
+	ft := newFakeTime()
+	p := r.publisherWith(Config{Transport: tr, Clock: ft.Now, OnError: func(err error) { failed <- err }}, ask, target)
+	p.graceTimer = newFakeTime().Timer // never runs out
+	ru := startFake(t, p, ft)
+	<-tr.writing
+	paused := make(chan struct{})
+	go func() {
+		p.PauseFor("switch")
+		close(paused)
+	}()
+	for !p.pausedForTest() {
+		runtime.Gosched()
+	}
+	close(tr.answer)
+	<-paused
+	ru.settle(0)
+	wantFailure(t, failed, transport.ErrRateLimited)
+
+	n := ft.armedCount()
+	p.ResumeFor("switch")
+	ru.settle(n)
+	if got, want := reads(), [2]int{1, 0}; got != want {
+		t.Errorf("reads after Resume = %v, want %v: the relay's 3 s hold", got, want)
+	}
+	ru.step(3 * time.Second)
+	if got, want := reads(), [2]int{2, 1}; got != want {
+		t.Errorf("reads after the relay's 3 s = %v, want %v", got, want)
+	}
+}
+
+// A pause during one source of a kind ends the cycle before the kind's next
+// source, though the read itself went well: in the publish and in the first
+// load's count.
+func TestPauseForEndsAKindBetweenItsSources(t *testing.T) {
+	for name, counting := range map[string]bool{"publish": false, "count": true} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, transport.KindRelay)
+			var p *Publisher
+			during, paused := pauseOnce(&p)
+			a, b := &fakeSource{kind: "target", during: during}, &fakeSource{kind: "target", during: during}
+			p = r.publisher(a, b)
+			if counting {
+				r.setLinked(false)
+				r.cycle(p)
+				r.setLinked(true)
+				r.advance(time.Second)
+			}
+			rep := r.cycle(p)
+			<-paused
+			if n := len(a.readTimes()) + len(b.readTimes()); n != 1 {
+				t.Errorf("%d reads in a cycle paused during its first, want 1", n)
+			}
+			if !rep.Aborted || !slices.Equal(rep.Unfinished, []Kind{"target"}) {
+				t.Errorf("cycle = %+v, want aborted with target left", rep)
+			}
+		})
+	}
+}
+
+// A kind the pause cut off during the first load has neither gone through
+// nor failed: the fill goes on after Resume and ends with nothing missing.
+func TestPauseLeavesTheFirstLoadOfACutOffKindOpen(t *testing.T) {
+	f := newFillRig(t)
+	f.link()
+	during, paused := pauseOnce(&f.p)
+	// The first read of target is the count's, the second the publish's.
+	f.target.during = func() {
+		if len(f.target.readTimes()) == 2 {
+			during()
+		}
+	}
+	rep, err := f.step(time.Second)
+	if err != nil || !rep.Aborted || !slices.Contains(rep.Unfinished, "target") {
+		t.Fatalf("Cycle = %+v %v, want target cut off by the pause", rep, err)
+	}
+	<-paused
+	f.wantReady(false)
+	f.p.mu.Lock()
+	through, bad := f.p.fill.through["target"], f.p.fill.failed["target"]
+	f.p.mu.Unlock()
+	if through || bad {
+		t.Errorf("the cut-off kind counts as through %v, failed %v; want neither", through, bad)
+	}
+	f.p.ResumeFor("switch")
+	if _, err := f.step(time.Second); err != nil {
+		t.Fatal(err)
+	}
+	f.wantReady(true)
+}
+
 // A pause during a read, then a resume on the same transport: one full diff
 // reads every kind at once. The interrupted cycle left no retry backoff (a
 // held kind would miss that diff) and reported no error.
@@ -220,17 +540,7 @@ func TestResumeAfterACancelledCycleRunsOneFullDiff(t *testing.T) {
 	failed := make(chan error, 16)
 	ft := newFakeTime()
 	p := r.publisherWith(Config{Clock: ft.Now, OnError: func(err error) { failed <- err }}, ask, target, bench)
-	ft.drive(p)
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- p.Run(ctx) }()
-	t.Cleanup(func() {
-		cancel()
-		if err := <-done; !errors.Is(err, context.Canceled) {
-			t.Errorf("Run = %v", err)
-		}
-	})
-	ru := &runner{t: t, ft: ft, p: p}
+	ru := startFake(t, p, ft)
 	ru.settle(0) // the full cycle at start
 
 	during, paused := pauseOnce(&p)
