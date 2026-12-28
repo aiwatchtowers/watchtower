@@ -237,8 +237,8 @@ under `s.mu`.
 | T2 | pause during a hung save returns | same file | #3863 |
 | T3 | resume after a cancelled cycle runs one full diff | same file | #3863 |
 | T4 | a record whose save was cancelled is saved by the next full diff | same file | #3863 |
-| T5 | hung accounts read still stamps | `internal/hub/slices/heartbeat_test.go` | #3865 |
-| T6 | a blocked later kind does not delay the heartbeat | `internal/hub/slices/publisher_test.go` | #3865 |
+| T5 | hung accounts read still stamps | `internal/hub/slices/heartbeat_first_test.go` | #3865 |
+| T6 | a blocked later kind does not delay the heartbeat | `internal/hub/slices/heartbeat_first_test.go` | #3865 |
 | T7 | a timed-out report read leaves no waiter | `internal/hub/slices/sources/abandoned_run_test.go` | #3865 |
 | T8 | no second run while an abandoned one lives | `internal/hub/slices/sources/abandoned_run_test.go` | #3865 |
 | T9 | failing CloudKit fetch, relay notice still followed | `WatchtowerMobile/Tests/RelayUpgradeWiringTests.swift` | #3864 |

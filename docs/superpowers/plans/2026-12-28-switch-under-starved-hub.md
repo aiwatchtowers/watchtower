@@ -68,7 +68,7 @@ Target: #3863. Weight: mechanical. Depends on: Task 1.
 
 Target: #3865. Weight: hard. Depends on: Task 1 (same file).
 
-**Files:** `internal/hub/slices/kinds.go` (`publishOrder`), `internal/hub/slices/heartbeat.go`, `heartbeat_test.go`, `publisher_test.go`.
+**Files:** `internal/hub/slices/kinds.go` (`publishOrder`), `internal/hub/slices/heartbeat.go`, `first_load.go` (`fillOrder` keeps its order), `heartbeat_first_test.go`.
 
 - [ ] T5 `TestHeartbeatStampsWhenTheAccountsReadHangs` (red first): `Accounts` blocks until its context ends; the item is stamped with the last accounts once the 5 s deadline of the fake clock passes.
 - [ ] T6 `TestABlockedLaterKindDoesNotDelayTheHeartbeat` (red first): the `target` source blocks; the heartbeat record is already saved.
