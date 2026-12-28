@@ -1,0 +1,11 @@
+{
+  "enabled": true,
+  "at": "2026-12-27T10:15:42Z",
+  "cpu_percent": 34.2,
+  "mem_used": 44023414784,
+  "mem_total": 68719476736,
+  "swap_used": 0,
+  "mem_pressure": "normal",
+  "disk_free": 212000000000,
+  "disk_total": 994662584320
+}

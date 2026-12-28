@@ -1149,9 +1149,9 @@ never shown.
 - **Heartbeat `stuck_since`** (optional Unix seconds): when the oldest kind whose last attempt did not go through
   whole first failed — a failed save or source read, or a record the cycle skipped (oversized, unsealable, refused by
   the transport). `Publisher.StuckSince` keeps it per kind (`slices/stuck.go`) until an attempt goes through whole; an
-  epoch rotation's abort counts neither way. The heartbeat restamps at once when the value changes. `last_publish_at`
-  keeps its meaning (moves when any kind finished). The phone's use of it is in
-  [mobile-companion.md](mobile-companion.md) ("The data's age").
+  epoch rotation's abort counts neither way, and a source's `ErrKeepPublished` is no failure. The heartbeat restamps at
+  once when the value changes. `last_publish_at` keeps its meaning (moves when any kind finished). The phone's use of
+  it is in [mobile-companion.md](mobile-companion.md) ("The data's age").
 - **Heartbeat copy** (board #2771, first-load hint #3549). The data zone's `heartbeat` is saved last in a long log, so a
   phone coming back after a night reads it at the tail of its pull. The publisher's `OnSaved` (composed in `runtime.go`,
   `onSavedWith`; the session chat's callback still runs first) calls `HeartbeatCopier.Notify(stamp)` with
@@ -1194,6 +1194,7 @@ never shown.
     |---|---|
     | Published (single records skipped or refused for good do not matter) | no |
     | Source read, record build or save failed for this kind only | up to 2 min from the start of the fill (`firstLoadHold`), then the kind is named in `missing` |
+    | The source answers `ErrKeepPublished` (only `mac_load`) | no |
     | The whole transport refuses, a pause or rotation cut the cycle | until a cycle gets through |
 
     A kind leaves `missing` when it goes through later. A refusal of the whole transport also drops the own failures
@@ -1529,3 +1530,11 @@ sentences for an older hub (pinned by `TestFallbackMessagesMatchThePhone`), and 
 
 - **Slice.** Each `workbenchAutomation` in the `workbench` slice carries `inputs`, the recipe's `automations.inputs_json` array as is (`[]` for none, a built-in or a watch recipe). A runnable automation whose forms would pass 256 KiB of wire bytes in one workbench record publishes no form and reads state `form_on_mac` (an older phone shows its unknown state as "Open on the tower").
 - **`automation_run` param `input`** (JSON object, omitted when absent). `applyAutomationRun` validates it with `automations.ValidateInput` and enqueues with it; a recipe with a form never returns the already-active run (a run with input is never coalesced, AUTO-09) and queues a new one. No `input` where a required field has no default: refused `conflict`, "This automation now needs its start form — refresh and try again, or update Watchtower on the iPhone"; values the form no longer takes: `invalid_params` with the validator's message. An offline action is validated when the hub applies it. Guard: `TestAutomationRunWithInputQueuesWhileOneIsActive`. Details: [automations.md](automations.md) "Start form".
+
+## The Mac's load on the phone: `mac_load` and `mac_load_request` (2026-12-28)
+
+- **Slice `mac_load`** (`sources/mac_load.go`), under both MobileSync modes: `mac_load-now` is the `mac_load.get` result, `mac_load-history-<period>` (`hour`, `day`, `week`, `year`) the `mac_load.history` result plus `period`, at most 120 points. `Items` never measures; it returns the last payloads.
+- **Action `mac_load_request`** `{period}`: read-only, no grant. It counts for 2 minutes from the action's `created_at`, so one that arrives later is applied and starts nothing. An unknown period is `invalid_params`; with the switch off, `not_supported`.
+- **Timer** (`mac_load_timer.go`), only while a request counts: `now` every 5 s on the relay and every 30 s over iCloud, each asked chart at once and then every minute. When the last request runs out it stops, and the last records stay with their `at` and `end`.
+- **Restart.** The published payloads are kept in `<workspace>/macload/phone.json` (0600; written once a minute while a phone looks, when it stops looking and when the hub stops), so the first cycle finds the same bytes and sends nothing. Without a readable file `now` is the newest collected minute, with that minute's time, and there are no charts. When the history cannot be read either, the source returns `slices.ErrKeepPublished`: the phone keeps its last records, and the kind counts neither for `stuck_since` nor for the first load. It is read again at the next full diff.
+- **Switch.** Heartbeat capability `mac_load: "on"` while `mac_load.enabled` is on and the machine can be read; absent otherwise. The supervisor's 5 s `reconcile` compares it (`followMacLoad`) and republishes the heartbeat and the slice on a change: off deletes the records and the file.

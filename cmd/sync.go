@@ -59,6 +59,7 @@ import (
 	"watchtower/internal/linear"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/logredact"
+	"watchtower/internal/macload"
 	"watchtower/internal/media"
 	"watchtower/internal/meeting"
 	"watchtower/internal/notify"
@@ -1442,17 +1443,21 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	// it runs (the linked phones, the MobileSync scope); until then they
 	// read 0 and false.
 	phones := notifyPhones{Counter: &notify.PhoneCounter{}, Scope: &notify.PhoneScope{}}
+	// This Mac's load: one sample a minute while mac_load.enabled is on.
+	macLoad := newMacLoad(cfg, logger)
+	defer startMacLoad(ctx, macLoad)()
 	tw := newDaemonTower(ws, database, reads, noSync, commands.Deps{
 		DisabledFeatures:     towerDisabledFeatures(cfg, logger),
 		Act:                  act,
 		LinkedPhones:         phones.Counter.Count,
 		PhoneLimitedToAgents: phones.Scope.LimitedToAgents,
+		MacLoad:              macLoad,
 	}, d.LeaseHolder(), d.TowerCall(), logger)
 	// The chat engine before the Go hub, stopped after it (unified chat §7):
 	// chat.sock is served whatever the hub does. The hub gets the tower too
 	// (the phone Inbox). Stop order: the tower socket, the prune loop, the
 	// hub, the engine, then the background runs and the reads above.
-	return aohRestartExit(ctx, withChatAndHub(ctx, cfg, database, tw, phones, d.LeaseHolder(), logger, func() error {
+	return aohRestartExit(ctx, withChatAndHub(ctx, cfg, database, tw, phones, macLoad, d.LeaseHolder(), logger, func() error {
 		// The tower request ledger: pruned at start and hourly, hub or no
 		// hub; the loop has returned before the database closes.
 		defer tower.StartPrune(ctx, database, time.Now)()
@@ -1516,14 +1521,15 @@ var (
 )
 
 // withChatAndHub starts the chat engine, then the Go hub with it, the
-// tower tw and the phone facts it sets (phones), runs run, then stops the hub and after it the engine (unified
-// chat spec §7). writer is the always-on hub's side-effect-free lease
-// probe (Daemon.LeaseHolder; nil: no workspace link), asked inside the
-// chat's knowledge-prefix write.
-func withChatAndHub(ctx context.Context, cfg *config.Config, database *db.DB, tw *tower.Tower, phones notifyPhones, writer func() bool, logger *log.Logger, run func() error) error {
+// tower tw, the phone facts it sets (phones) and the Mac load service, runs
+// run, then stops the hub and after it the engine (unified chat spec §7).
+// writer is the always-on hub's side-effect-free lease probe
+// (Daemon.LeaseHolder; nil: no workspace link), asked inside the chat's
+// knowledge-prefix write.
+func withChatAndHub(ctx context.Context, cfg *config.Config, database *db.DB, tw *tower.Tower, phones notifyPhones, macLoad *macload.Service, writer func() bool, logger *log.Logger, run func() error) error {
 	eng, stopChat := startChatEngineFn(ctx, cfg, writer, logger)
 	defer stopChat()
-	defer startGoHubFn(ctx, cfg, database, tw, phones, eng, logger)()
+	defer startGoHubFn(ctx, cfg, database, tw, phones, macLoad, eng, logger)()
 	return run()
 }
 
@@ -1962,9 +1968,9 @@ func phoneWatchmanDeps(cfg *config.Config, database *db.DB, logger *log.Logger) 
 // and logs whether it did; the returned func stops it and waits. Its cycle
 // tick is the daemon's poll interval; tw is the daemon's tower (the phone
 // Inbox), phones the late-bound phone facts tw's notifications.get reports
-// (the hub sets them while it runs), eng the daemon's chat engine (nil =
-// chat off on the phone).
-func startGoHub(ctx context.Context, cfg *config.Config, database *db.DB, tw *tower.Tower, phones notifyPhones, eng *chatengine.Engine, logger *log.Logger) (stop func()) {
+// (the hub sets them while it runs), macLoad this Mac's load, eng the
+// daemon's chat engine (nil = chat off on the phone).
+func startGoHub(ctx context.Context, cfg *config.Config, database *db.DB, tw *tower.Tower, phones notifyPhones, macLoad *macload.Service, eng *chatengine.Engine, logger *log.Logger) (stop func()) {
 	o, err := hub.Resolve(cfg, database, hostProbe())
 	if err != nil {
 		logger.Printf("hub: off (%s)", hub.Refusal(err))
@@ -1976,6 +1982,7 @@ func startGoHub(ctx context.Context, cfg *config.Config, database *db.DB, tw *to
 	// The linked phones and the MobileSync scope notifications.get reports,
 	// set while this hub runs.
 	o.PhoneCounter, o.PhoneScope = phones.Counter, phones.Scope
+	o.MacLoad = macLoad
 	// The always-on hub's host runner borrows its relay (aoh_runner.go).
 	o.AOHRelay = aohRelay
 	// The session port's seams; the socket stays Resolve's (test mode: the

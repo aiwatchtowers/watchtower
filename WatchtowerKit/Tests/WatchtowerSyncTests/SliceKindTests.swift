@@ -24,7 +24,7 @@ final class SliceKindTests: XCTestCase {
                 "session_chat", "chat_list", "chat_feed", "chat_page", "chat_search",
                 "inbox_folder", "inbox_card", "inbox_brief_day", "tune_feed",
                 "watchman_session", "orchestrator_feed", "orchestrator_setup", "usage",
-                "notification_settings"
+                "notification_settings", "mac_load"
             ]
         )
     }
@@ -40,6 +40,7 @@ final class SliceKindTests: XCTestCase {
     func testRecordNames() {
         XCTAssertEqual(SliceKind.deviceGrant.recordName(id: "D1"), "device_grant-D1")
         XCTAssertEqual(SliceKind.heartbeat.rawValue, HeartbeatPayload.recordName)
+        XCTAssertEqual(SliceKind.macLoad.recordName(id: "history-day"), "mac_load-history-day")
         XCTAssertEqual(SliceKind.inboxBriefDay.recordName(id: "2026-11-15"), "inbox_brief_day-2026-11-15")
     }
 

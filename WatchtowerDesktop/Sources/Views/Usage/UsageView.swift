@@ -14,14 +14,23 @@ struct UsageView: View {
         case watchtower = "Watchtower"
         case progress = "Progress"
         case usage = "Usage"
+        case thisMac = "This Mac"
         var title: String { self == .plan ? PlansPresentation.title : rawValue }
+
+        /// The tabs in order; This Mac only while its switch is on.
+        static func listed(macLoad: Bool) -> [Self] { allCases.filter { macLoad || $0 != .thisMac } }
+
+        /// The tab to show for a stored selection.
+        func shown(macLoad: Bool) -> Self { Self.listed(macLoad: macLoad).contains(self) ? self : .plan }
     }
 
     var body: some View {
+        let macLoad = appState.sharedConfig.savedMacLoadEnabled
+        let shownTab = selectedTab.shown(macLoad: macLoad)
         VStack(spacing: 0) {
-            UsageTabs(selection: $selectedTab)
+            UsageTabs(selection: Binding(get: { shownTab }, set: { selectedTab = $0 }), tabs: Tab.listed(macLoad: macLoad))
 
-            switch selectedTab {
+            switch shownTab {
             case .plan:
                 ClaudePlanView()
             case .watchtower:
@@ -34,6 +43,8 @@ struct UsageView: View {
                 }
             case .usage:
                 UsageRunLogContent(viewModel: viewModel) { selectedTab = .watchtower }
+            case .thisMac:
+                MacLoadView(model: appState.macLoad)
             }
         }
         .onAppear {

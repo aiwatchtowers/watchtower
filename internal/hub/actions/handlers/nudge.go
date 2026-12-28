@@ -61,6 +61,8 @@ var NudgeTable = map[string][]slices.Kind{
 		slices.KindOrchestratorFeed, slices.KindOrchestratorSetup},
 	// A settings write moves the one notification_settings record.
 	"notifications_act": {slices.KindNotificationSettings},
+	// The hub's timer publishes what the phone asked for.
+	macLoadRequestKind: {slices.KindMacLoad},
 	// The composer's pickers answer in the echo: nothing to republish
 	// (EchoOnlyKinds).
 	"chat_entity_search": {},
