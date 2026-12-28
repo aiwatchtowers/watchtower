@@ -15,7 +15,8 @@ import (
 // script's stdout and stderr open, and then becomes bin with the script's
 // arguments. So each command leaves its output open when it ends, as a parallel
 // fork of a busy test process does for a moment. The test's cleanup ends the
-// processes and waits for them.
+// processes and waits for them. Not for a run that is cut off: killed before it
+// has written the process's pid, the script leaves one the cleanup cannot end.
 func LeavesOutputOpen(t testing.TB, bin string) (script string) {
 	t.Helper()
 	dir := t.TempDir()

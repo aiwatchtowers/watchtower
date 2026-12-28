@@ -745,8 +745,9 @@ func WithProcessGroup(ctx context.Context) context.Context {
 type gracefulKey struct{}
 
 // WithGracefulStop is WithProcessGroup, but when ctx ends the group is asked
-// first (SIGTERM: git then removes its lock files) and what is left of it is
-// killed once the process has ended, after grace at the latest. For a git that
+// first (SIGTERM: git then removes its lock files), and what is left of it
+// after grace is killed. The call returns when the whole group is gone, also
+// if the process itself ended first: a hook's own git has locks too. For a git that
 // writes where a lock left behind would stop the owner's own git. grace is
 // also how long a process that a finished git left behind may hold its output
 // (exec.ErrWaitDelay).
@@ -803,6 +804,9 @@ func run(ctx context.Context, dir string, extraEnv []string, stdin []byte, group
 func runWithFiles(c *exec.Cmd, stdin []byte) (stdout, stderr []byte, err error) {
 	var files [3]*os.File // stdin, stdout, stderr
 	for i := range files {
+		if i == 0 && stdin == nil {
+			continue
+		}
 		if files[i], err = unnamedFile(); err != nil {
 			return nil, nil, err
 		}
@@ -848,20 +852,33 @@ func writtenTo(f *os.File) ([]byte, error) {
 	return io.ReadAll(io.NewSectionReader(f, 0, info.Size()))
 }
 
+// groupPoll is how often a stopped group is looked at: no event tells that a
+// process group is gone.
+const groupPoll = 10 * time.Millisecond
+
 // stopGracefully sets c up for WithGracefulStop. sweep, called once c has
-// run, kills what a cut-off run left of the group; the end of WaitDelay killed
-// only c itself.
+// run, gives a cut-off run's group what is left of grace to end, and kills
+// what is there then; the end of WaitDelay killed only c itself.
 func stopGracefully(c *exec.Cmd, grace time.Duration) (sweep func()) {
-	stopped := false // written before Run returns
+	var asked time.Time // written before Run returns; zero: not cut off
 	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	c.WaitDelay = grace
 	c.Cancel = func() error {
-		stopped = true
+		asked = time.Now()
 		return syscall.Kill(-c.Process.Pid, syscall.SIGTERM)
 	}
 	return func() {
-		if stopped {
-			_ = syscall.Kill(-c.Process.Pid, syscall.SIGKILL)
+		if asked.IsZero() {
+			return
+		}
+		group := -c.Process.Pid
+		for syscall.Kill(group, 0) == nil { // an error: nothing there to signal
+			left := grace - time.Since(asked)
+			if left <= 0 {
+				_ = syscall.Kill(group, syscall.SIGKILL)
+				return
+			}
+			time.Sleep(min(left, groupPoll))
 		}
 	}
 }

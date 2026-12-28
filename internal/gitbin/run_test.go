@@ -379,6 +379,73 @@ func TestExec_WithGracefulStopKillsAGroupThatStays(t *testing.T) {
 	proctest.WaitProcessExit(t, pid)
 }
 
+// orphanedChild runs a shell under ctx whose child ignores the request to end
+// and does then once the shell has died of it. It cuts the run off when the
+// child is there, and returns when the run has.
+func orphanedChild(t *testing.T, ctx context.Context, dir, then string) (pid int) {
+	t.Helper()
+	for _, name := range []string{"ready", "parent"} {
+		if err := syscall.Mkfifo(filepath.Join(dir, name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		// The shell alone holds parent open for writing: it reads as ended when
+		// the shell has.
+		_, _, err := Exec(ctx, dir, nil, "/bin/sh", "-c",
+			`exec 3<>parent; /bin/sh -c 'trap "" TERM; exec 4<parent 3>&-; echo $$ >ready; read x <&4; '"$1" & wait`, "sh", then)
+		result <- err
+	}()
+	raw, err := os.ReadFile(filepath.Join(dir, "ready"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pid, err = strconv.Atoi(strings.TrimSpace(string(raw))); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+		proctest.WaitProcessExit(t, pid)
+	})
+	cancel()
+	if err := <-result; err == nil {
+		t.Fatal("a cut-off run reported success")
+	}
+	return pid
+}
+
+// The grace is the whole group's: a git that a hook runs removes its lock file
+// also when the command that started the hook has ended before it. The run waits
+// for that and no longer.
+func TestExec_WithGracefulStopWaitsForTheGroup(t *testing.T) {
+	const grace = time.Hour
+	for name, ctx := range map[string]context.Context{
+		"pipes": context.Background(),
+		"files": WithOutputFiles(context.Background()),
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			lock := filepath.Join(dir, "index.lock")
+			mustNoErr(t, os.WriteFile(lock, nil, 0o600))
+			orphanedChild(t, WithGracefulStop(ctx, grace), dir, "rm index.lock")
+			if _, err := os.Stat(lock); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("the lock file is still there: %v", err)
+			}
+		})
+	}
+}
+
+// What is left of the group after the grace is killed.
+func TestExec_WithGracefulStopKillsAnOrphanThatStays(t *testing.T) {
+	ctx := WithGracefulStop(WithOutputFiles(context.Background()), 20*time.Millisecond)
+	pid := orphanedChild(t, ctx, t.TempDir(), "exec sleep 1000000")
+	// A child that was not killed sleeps on, and this hangs until go test -timeout.
+	proctest.WaitProcessExit(t, pid)
+}
+
 // A process that still has the output open when the command ends turns a good
 // run into exec.ErrWaitDelay, with an output that may be cut short. Under
 // WithOutputFiles nothing has to be waited for: the output is whole.
@@ -402,7 +469,8 @@ func TestExec_WithOutputFilesNeedsNoEndOfOutput(t *testing.T) {
 	}
 }
 
-// The files change nothing in how a cut-off run ends.
+// WithProcessGroup kills the whole group under WithOutputFiles too. The run no
+// longer waits for a child's end of output, so the child may still be ending.
 func TestExec_WithOutputFilesKillsTheProcessGroup(t *testing.T) {
 	dir := t.TempDir()
 	pid, cancel, result := startedChild(t, WithOutputFiles(WithProcessGroup(context.Background())), func(ctx context.Context, script, fifo string) error {
