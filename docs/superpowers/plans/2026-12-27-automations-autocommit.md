@@ -180,7 +180,7 @@ type RecipeVersions struct { // blob ids; "" = no file
 }
 func ReadRecipeVersions(ctx context.Context, o Options, rel string, main MainRef) (RecipeVersions, error)
 func RecipeBlobID(ctx context.Context, o Options, text []byte) (string, error)
-func RecipeText(ctx context.Context, o Options, blob string) ([]byte, error)
+func RecipeOnMain(ctx context.Context, o Options, rel string, main MainRef) (blob string, text []byte, err error)
 func IsAncestor(ctx context.Context, o Options, commit, of string) (bool, error) // an unknown commit is false
 type RecipeCommit struct { Rel, Slug string; Delete bool; Text []byte; Main MainRef }
 func BuildRecipeCommit(ctx context.Context, o Options, c RecipeCommit) (commit, blob string, err error)
