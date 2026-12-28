@@ -804,6 +804,16 @@ struct WorkbenchInstallStatus: Decodable, Equatable {
         /// command a status names, never one that removes the install.
         var canRunRepair: Bool { Self.isRepairArgv(repairArgv) }
 
+        /// Setup's first session may run on the agent. A part with an MCP
+        /// check has files of its own in the folder, and they must be whole
+        /// (`ready`): the skill folder may be shared, so a skill there can be
+        /// another agent's. An agent without the check gets the rest when it
+        /// starts, so its CLI and the skill are enough.
+        var canRunSetup: Bool {
+            guard found, skill else { return false }
+            return mcp == nil || state == .ready
+        }
+
         static func isRepairArgv(_ argv: [String]) -> Bool {
             argv.first == "integrate" && !argv.contains { $0 == "remove" || $0.hasPrefix("--remove") }
         }

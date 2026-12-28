@@ -668,6 +668,148 @@ final class WorkbenchesViewModelTests: XCTestCase {
         XCTAssertEqual(rows.first?.agentSessionID, nil, "Codex mints its own id")
     }
 
+    // MARK: - Setup of the other installed agents (#3033)
+
+    /// `integrate status --json` with `agents[]`: the primary agent ready, then `rows`.
+    private func agentsStatus(_ id: Int64, _ rows: String...) -> Data {
+        let primary = agentRow("claude", id, state: "ready", mcp: "true")
+        return Data(#"{"skill":"unchanged","hook":true,"mcp":true,"agents":["#.utf8)
+            + Data(([primary] + rows).joined(separator: ",").utf8) + Data("]}".utf8)
+    }
+
+    /// One `agents[]` row. `skill` is true by default: the shared skill
+    /// folder may be written by another agent's step.
+    private func agentRow(
+        _ agent: String, _ id: Int64, state: String, found: Bool = true, skill: Bool = true, mcp: String = "false"
+    ) -> String {
+        #"{"id":"\#(agent)","found":\#(found),"skill":\#(skill),"mcp":\#(mcp),"group_prompt":true,"state":"\#(state)","#
+            + #""repair_argv":["integrate","\#(agent)","--workbench","\#(id)"]}"#
+    }
+
+    /// Creates a workbench with a sample agent registered and the default,
+    /// and returns the calls, the setup session's agents and the view model.
+    private func createWithSampleDefault(
+        _ id: Int64, afterInstall results: [Result<Data, Error>]
+    ) async throws -> (calls: [[String]], sessions: [String], vm: WorkbenchesViewModel) {
+        let saved = AgentRegistry.shared.snapshot
+        AgentRegistry.shared.replace(.bundled(adding: "sample-agent", displayName: "Sample"))
+        defer { AgentRegistry.shared.replace(saved) }
+        let runner = ScriptedCLIRunner(results: [.success(createdJSON(id)), .success(Data())] + results)
+        let vm = makeVM(runner)
+        vm.readDefaultAgent = { AgentKind(registryID: "sample-agent") }
+        await vm.createWorkbench(folder: URL(fileURLWithPath: "/tmp/acme"))
+        let rows = try await pool.read { try TerminalSessionQueries.fetchForWorkbench($0, projectID: id) }
+        let calls = runner.invocations.filter { $0.first == "integrate" }.dropFirst().map { Array($0.prefix(2)) }
+        return (Array(calls), rows.map(\.kind.rawValue), vm)
+    }
+
+    /// An installed agent with files of its own is set up by Setup, after
+    /// Codex's step, and runs the setup session when it is the default.
+    func testSetupSetsUpEveryInstalledAgentAndStartsTheDefaultOne() async throws {
+        let id = try await pool.write { try TestDatabase.insertWorkbench($0) }
+        let codexReadyRow = agentRow("codex", id, state: "ready", mcp: "null")
+        let run = try await createWithSampleDefault(id, afterInstall: [
+            .success(agentsStatus(id, agentRow("codex", id, state: "not_set_up", skill: false, mcp: "null"),
+                                  agentRow("sample-agent", id, state: "not_set_up", skill: false))),
+            .success(Data()),
+            .success(agentsStatus(id, codexReadyRow, agentRow("sample-agent", id, state: "not_set_up"))),
+            .success(Data()),
+            .success(agentsStatus(id, codexReadyRow, agentRow("sample-agent", id, state: "ready", mcp: "true")))
+        ])
+        XCTAssertEqual(run.calls, [
+            ["integrate", "status"], ["integrate", "codex"], ["integrate", "status"],
+            ["integrate", "sample-agent"], ["integrate", "status"]
+        ], "Codex once, then the other agent, though the shared skill is already there")
+        XCTAssertEqual(run.sessions, ["sample-agent"])
+        XCTAssertNil(run.vm.installErrors[id])
+    }
+
+    /// The default agent's own step fails while the shared skill is in the
+    /// folder: its failure is kept under its id, the next agent is still set
+    /// up, and the setup session runs the primary agent.
+    func testSetupKeepsAnAgentsFailureAndStartsThePrimaryAgent() async throws {
+        let id = try await pool.write { try TestDatabase.insertWorkbench($0) }
+        let sample = agentRow("sample-agent", id, state: "not_set_up")
+        let run = try await createWithSampleDefault(id, afterInstall: [
+            .success(agentsStatus(id, sample, agentRow("next-agent", id, state: "not_set_up"))),
+            .failure(CLIRunnerError.nonZeroExit(code: 1, stderr: "hooks.json is not valid JSON")),
+            .success(Data()),
+            .success(agentsStatus(id, sample, agentRow("next-agent", id, state: "ready", mcp: "true")))
+        ])
+        XCTAssertEqual(run.calls, [
+            ["integrate", "status"], ["integrate", "sample-agent"], ["integrate", "next-agent"], ["integrate", "status"]
+        ])
+        XCTAssertEqual(run.sessions, [AgentKind.primary.rawValue], "found and the shared skill are not enough")
+        let error = try XCTUnwrap(run.vm.setupError(projectID: id, agent: "sample-agent"))
+        XCTAssertTrue(error.hasPrefix("Setting up Sample failed — use Re-run Setup."), error)
+        XCTAssertTrue(error.contains("hooks.json is not valid JSON"), error)
+        XCTAssertNil(run.vm.setupError(projectID: id, agent: "next-agent"))
+    }
+
+    /// The default agent's step fails although the part then reads as whole:
+    /// a failed step is enough to run the primary agent.
+    func testSetupStartsThePrimaryAgentWhenTheStepFailedOnAReadyPart() async throws {
+        let id = try await pool.write { try TestDatabase.insertWorkbench($0) }
+        let run = try await createWithSampleDefault(id, afterInstall: [
+            .success(agentsStatus(id, agentRow("sample-agent", id, state: "not_set_up"))),
+            .failure(CLIRunnerError.nonZeroExit(code: 1, stderr: "stopped")),
+            .success(agentsStatus(id, agentRow("sample-agent", id, state: "ready", mcp: "true")))
+        ])
+        XCTAssertEqual(run.sessions, [AgentKind.primary.rawValue])
+        XCTAssertNil(run.vm.setupError(projectID: id, agent: "sample-agent"), "a whole part has no setup error to show")
+    }
+
+    /// The step ran, and the part is still broken: the primary agent runs.
+    func testSetupStartsThePrimaryAgentWhenTheDefaultOnesPartIsBroken() async throws {
+        let id = try await pool.write { try TestDatabase.insertWorkbench($0) }
+        let broken = agentsStatus(id, agentRow("sample-agent", id, state: "broken", mcp: "true"))
+        let run = try await createWithSampleDefault(id, afterInstall: [.success(broken), .success(Data()), .success(broken)])
+        XCTAssertEqual(run.calls, [["integrate", "status"], ["integrate", "sample-agent"], ["integrate", "status"]])
+        XCTAssertEqual(run.sessions, [AgentKind.primary.rawValue])
+    }
+
+    /// The status after the step cannot be read (the app's CLI died): what
+    /// is known is the state before it, so the primary agent runs.
+    func testSetupStartsThePrimaryAgentWhenTheStatusAfterTheStepIsUnread() async throws {
+        let id = try await pool.write { try TestDatabase.insertWorkbench($0) }
+        let run = try await createWithSampleDefault(id, afterInstall: [
+            .success(agentsStatus(id, agentRow("sample-agent", id, state: "not_set_up"))),
+            .success(Data()),
+            .failure(CLIRunnerError.nonZeroExit(code: 1, stderr: "killed"))
+        ])
+        XCTAssertEqual(run.sessions, [AgentKind.primary.rawValue])
+    }
+
+    /// An agent whose CLI is not on the Mac, one already set up and one with
+    /// no argv Repair may run get no step.
+    func testSetupRunsNothingForAnAgentThatNeedsNoStep() async throws {
+        let id = try await pool.write { try TestDatabase.insertWorkbench($0) }
+        let noArgv = #"{"id":"no-argv","found":true,"skill":true,"state":"not_set_up","repair_argv":[]}"#
+        let run = try await createWithSampleDefault(id, afterInstall: [
+            .success(agentsStatus(id, agentRow("sample-agent", id, state: "absent", found: false),
+                                  agentRow("whole", id, state: "ready", mcp: "true"), noArgv))
+        ])
+        XCTAssertEqual(run.calls, [["integrate", "status"]])
+        XCTAssertEqual(run.sessions, [AgentKind.primary.rawValue])
+    }
+
+    /// Codex's step failed with an older skill copy in the folder: it stays
+    /// the setup agent, as before, and its step is not run a second time.
+    func testSetupRunsCodexOnceWhenItsStepFails() async throws {
+        let id = try await pool.write { try TestDatabase.insertWorkbench($0) }
+        let status = agentsStatus(id, agentRow("codex", id, state: "broken", mcp: "null"))
+        let runner = ScriptedCLIRunner(results: [
+            .success(createdJSON(id)), .success(Data()), .success(status),
+            .failure(CLIRunnerError.nonZeroExit(code: 1, stderr: "codex app-server timed out")), .success(status)
+        ])
+        let vm = makeVM(runner)
+        vm.readDefaultAgent = { .codex }
+        await vm.createWorkbench(folder: URL(fileURLWithPath: "/tmp/acme"))
+        XCTAssertEqual(runner.invocations.filter { $0.starts(with: ["integrate", "codex"]) }.count, 1)
+        let rows = try await pool.read { try TerminalSessionQueries.fetchForWorkbench($0, projectID: id) }
+        XCTAssertEqual(rows.map(\.kind), [.codex])
+    }
+
     /// Repair runs each agent's part only when it needs it; a Codex failure
     /// is its own note.
     func testRepairRunsOnlyThePartsThatNeedIt() async throws {

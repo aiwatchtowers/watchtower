@@ -51,6 +51,7 @@ Calls speak ACP (`agy acp`), one process per call. A chat keeps its process betw
 - Our entry is merged in under the name `watchtower-workbench`; the owner's entries stay. A malformed file is left alone and nothing is written. A symlink that leaves the folder is refused. Skills go to `.agents/skills`, and the files the install created are listed in `.git/info/exclude`.
 - Each hook command starts with `[ -z "$WATCHTOWER_TERMINAL_SESSION_ID" ] ||` and ends with `|| true`: an `agy` started outside Watchtower does nothing with them.
 - The MCP entry carries **no `--config`**. Hooks and server read `WATCHTOWER_CONFIG_PATH`, which the session's environment gives to the agent and all it starts (`Spec.WithConfigFile` in `internal/sessionstart/launch.go`; golden `mcp_stdio_child`), as Claude Code's do.
+- **A new workbench** gets the files too: Desktop's create flow runs the `repair_argv` of every installed agent whose part is not set up (`setUpOtherPartsAfterCreate`), after the primary agent's install and Codex's step. A failure is kept under the agent's id and does not stop the others. The setup session takes the default agent only when its step did not fail and its part is `ready` (`AgentPart.canRunSetup`): `.agents/skills` is shared with Codex, so a skill there says nothing about agy.
 - Removal takes only our entries, and leaves a folder whose MCP entry names another workbench.
 
 | agy hook | Runs |

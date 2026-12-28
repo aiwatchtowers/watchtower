@@ -1497,6 +1497,7 @@ final class WorkbenchesViewModel {
            await setUpCodexPartAfterCreate(status, projectID: created.id) {
             await refreshInstallStatus(projectID: created.id)
         }
+        let failed = await setUpOtherPartsAfterCreate(projectID: created.id)
         guard let project = selectedWorkbench else { return }
         onWorkbenchCreated?(project, installed)
         // After a failed install the setup would run without the skill, hook
@@ -1504,22 +1505,61 @@ final class WorkbenchesViewModel {
         if installed {
             await startNewSession(project: project, title: TerminalSessionNaming.setupTitle,
                                   prompt: TerminalLaunch.firstRunPrompt,
-                                  agent: setupAgent(projectID: project.id), folder: .home)
+                                  agent: setupAgent(projectID: project.id, failed: failed), folder: .home)
         }
     }
 
     /// The first-run session's agent: the default one, unless its part is
-    /// not in the folder (its CLI missing, or its setup failed: Codex's
-    /// `integrate codex`) — then the primary agent (Claude Code), whose
+    /// not in the folder (`AgentPart.canRunSetup`: its CLI missing, or its
+    /// setup failed) — then the primary agent (Claude Code), whose
     /// install (`integrate`) just succeeded; never the failed default again.
     /// An id no row has, or an agent that cannot start yet, is returned as is:
     /// the start refuses it by name (spec P1), it is never swapped for the
     /// primary agent.
-    private func setupAgent(projectID: Int64) -> AgentKind {
+    /// `failed` are the agents whose own step just failed: none of them runs,
+    /// whatever the status read after it says.
+    private func setupAgent(projectID: Int64, failed: Set<String>) -> AgentKind {
         let agent = currentDefaultAgent()
         guard agent.isKnown, agent.launchRefusal == nil else { return agent }
-        let part = installStatus[projectID]?.agentParts[agent]
-        return part?.found == true && part?.skill == true ? agent : .primary
+        guard let part = installStatus[projectID]?.agentParts[agent], part.canRunSetup,
+              !failed.contains(part.id) else { return .primary }
+        return agent
+    }
+
+    /// Setup's step of every installed agent with files of its own in the
+    /// folder, after the primary agent's install and Codex's step: the row's
+    /// `repair_argv` when its state says never set up or broken (a folder can
+    /// hold files of an earlier workbench). One failing is kept under its id
+    /// and does not stop the next. Without `agents[]` there is none. The
+    /// status is read again after a step. Returns the ids whose step failed.
+    private func setUpOtherPartsAfterCreate(projectID: Int64) async -> Set<String> {
+        guard let status = installStatus[projectID], status.hasAgentRows else { return [] }
+        let done = [AgentKind.primary.rawValue, WorkbenchInstallStatus.codexID]
+        let parts = (status.repairParts + status.setupParts).filter { !done.contains($0.id) }
+        guard !parts.isEmpty else { return [] }
+        var failed: Set<String> = []
+        for part in parts {
+            let name = AgentKind(registryID: part.id).displayName
+            let failure = "Setting up \(name) failed — use Re-run Setup."
+            if await !runSetupStep(part, projectID: projectID, failure: failure) { failed.insert(part.id) }
+        }
+        await refreshInstallStatus(projectID: projectID)
+        return failed
+    }
+
+    /// Runs the part's own `repair_argv`; a failure is kept as its setup
+    /// error. Returns whether it succeeded.
+    @discardableResult
+    private func runSetupStep(_ part: WorkbenchInstallStatus.AgentPart, projectID: Int64, failure: String) async -> Bool {
+        guard let cli else { return false }
+        do {
+            try await cli.runRepair(argv: part.repairArgv)
+            setSetupError(nil, projectID: projectID, agent: part.id)
+            return true
+        } catch {
+            setSetupError("\(failure) \(error.localizedDescription)", projectID: projectID, agent: part.id)
+            return false
+        }
     }
 
     /// Setup's Codex step (`setUpCodexPart`). A failure points at the
@@ -1538,22 +1578,16 @@ final class WorkbenchesViewModel {
     /// error (`codexNoStepError`). The hard-coded `integrate codex` is for a
     /// status from a CLI without `agents[]`. Returns whether a step ran.
     private func setUpCodexPart(_ status: WorkbenchInstallStatus, projectID: Int64, failure: String) async -> Bool {
-        guard let cli else { return false }
+        guard cli != nil else { return false }
         guard status.hasAgentRows else {
             await installCodexPart(projectID: projectID, failure: failure)
             return true
         }
-        let codexID = WorkbenchInstallStatus.codexID
         guard let part = status.codexRowStep else {
-            setSetupError(status.codexNoStepError, projectID: projectID, agent: codexID)
+            setSetupError(status.codexNoStepError, projectID: projectID, agent: WorkbenchInstallStatus.codexID)
             return false
         }
-        do {
-            try await cli.runRepair(argv: part.repairArgv)
-            setSetupError(nil, projectID: projectID, agent: codexID)
-        } catch {
-            setSetupError("\(failure) \(error.localizedDescription)", projectID: projectID, agent: codexID)
-        }
+        await runSetupStep(part, projectID: projectID, failure: failure)
         return true
     }
 

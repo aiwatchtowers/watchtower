@@ -12,7 +12,7 @@ Antigravity can also be the provider for Watchtower's own AI features. That is a
 
 **Settings → System → Workbench → Default Agent** picks the agent for a plain new session and **Work on It**. The new-session menus can start any installed agent. Antigravity sessions carry an **Antigravity** tag.
 
-Watchtower keeps its hooks and board connection in two files of the workbench folder, `.agents/hooks.json` and `.agents/mcp_config.json`, and its skill in `.agents/skills`. Your own entries stay, and new files are kept out of git. A new worktree or added folder gets them when Antigravity is installed. A new workbench does not: choose **Re-run Setup** in the **…** menu next to its name. Until then the first setup session runs Claude Code.
+Watchtower keeps its hooks and board connection in two files of the workbench folder, `.agents/hooks.json` and `.agents/mcp_config.json`, and its skill in `.agents/skills`. Your own entries stay, and new files are kept out of git. A new workbench, worktree or added folder gets them when Antigravity is installed. If that step fails, the workbench shows why, and its first setup session runs Claude Code even when Antigravity is the default: choose **Re-run Setup** in the **…** menu next to the workbench's name.
 
 Differences from Claude Code you may notice:
 
