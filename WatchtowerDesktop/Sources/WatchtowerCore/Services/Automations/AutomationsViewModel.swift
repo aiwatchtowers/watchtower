@@ -1158,11 +1158,12 @@ package final class AutomationsViewModel {
         await perform(.enabling, on: id) { cli in try await cli.setEnabled(id, on) }
     }
 
-    /// Deletes the recipe; the card's state, and an open editor's draft of
+    /// Deletes the recipe the owner was shown (`contentHash` is its text's as
+    /// the confirmation opened); the card's state, and an open editor's draft of
     /// it, go only once the CLI succeeded (from the tab or the Inbox alike).
     @discardableResult
-    package func delete(_ id: Int64) async -> AutomationCallResult {
-        let result = await perform(.deleting, on: id) { cli in try await cli.delete(id) }
+    package func delete(_ id: Int64, contentHash: String) async -> AutomationCallResult {
+        let result = await perform(.deleting, on: id) { cli in try await cli.delete(id, contentHash: contentHash) }
         guard result == .done else { return result }
         if selectedID == id { select(nil) }
         discardEditorDraft(id)

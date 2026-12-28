@@ -1051,7 +1051,7 @@ final class AutomationsViewModelTests: XCTestCase {
         let vm = makeViewModel()
         vm.select(id)
 
-        await vm.delete(id)
+        await vm.delete(id, contentHash: "c1")
 
         XCTAssertEqual(vm.items.map(\.id), [id], "a failed delete keeps the row")
         XCTAssertEqual(vm.selectedID, id)
@@ -1062,9 +1062,9 @@ final class AutomationsViewModelTests: XCTestCase {
             try pool.write { db in try db.execute(sql: "DELETE FROM automations WHERE id = ?", arguments: [id]) }
             return Data()
         }
-        await vm.delete(id)
+        await vm.delete(id, contentHash: "c1")
 
-        XCTAssertEqual(runner.invocations.last, ["automations", "delete", String(id)])
+        XCTAssertEqual(runner.invocations.last, ["automations", "delete", String(id), "--content-hash", "c1"])
         XCTAssertEqual(vm.items, [])
         XCTAssertNil(vm.selectedID)
         XCTAssertNil(vm.runs[id])
@@ -1437,9 +1437,9 @@ extension AutomationsViewModelTests {
         let id = try await pool.write { db in try TestDatabase.insertAutomation(db) }
         runner.hold("delete")
         let vm = makeViewModel()
-        let first = Task { await vm.delete(id) }
+        let first = Task { await vm.delete(id, contentHash: "c1") }
         await runner.untilHolding()
-        let second = await vm.delete(id)
+        let second = await vm.delete(id, contentHash: "c1")
         XCTAssertEqual(second, .busy)
         runner.release()
         _ = await first.value
@@ -1454,12 +1454,12 @@ extension AutomationsViewModelTests {
         vm.showEditor(.existing(id))
 
         runner.on("delete") { _ in throw Self.failure }
-        await vm.delete(id)
+        await vm.delete(id, contentHash: "c1")
         XCTAssertEqual(discarded, [], "a failed delete keeps the draft")
         XCTAssertEqual(vm.panel, .editor(.existing(id)))
 
         runner.on("delete") { _ in Data() }
-        await vm.delete(id)
+        await vm.delete(id, contentHash: "c1")
         XCTAssertEqual(discarded, [id])
         XCTAssertEqual(vm.panel, .empty)
     }
@@ -1472,7 +1472,7 @@ extension AutomationsViewModelTests {
         let vm = makeViewModel()
         let run = await vm.runNow(id)
         let disable = await vm.setEnabled(id, false)
-        let delete = await vm.delete(id)
+        let delete = await vm.delete(id, contentHash: "c1")
         for result in [run, disable, delete] {
             XCTAssertEqual(result, .failed("automation 7 is not runnable: disabled"))
             XCTAssertEqual(result, vm.lastError.map(AutomationCallResult.failed), "the same text as the tab's line")

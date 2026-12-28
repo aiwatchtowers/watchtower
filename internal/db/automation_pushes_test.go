@@ -411,3 +411,18 @@ func TestEnqueue_StoresTheBase(t *testing.T) {
 	require.NoError(t, d.DeleteIdleAutomation(a.ID, NoPushBase, runTestNow))
 	assert.Equal(t, NoPushBase, base(), "an unknown base replaces a known one")
 }
+
+// A pull and a rescan while the owner looks at the delete dialog.
+func TestDeleteShown_RefusesAnotherText(t *testing.T) {
+	d := openTestDB(t)
+	a := pushRecipe(t, d, newTestWorkbench(t, d), "digest", "theirs", "h2", "c2")
+	require.ErrorIs(t, d.DeleteShownAutomation(a.ID, "c1", NoPushBase, runTestNow), ErrHashMismatch)
+	assert.Equal(t, 0, countAutomationTableRows(t, d, "automation_pushes"))
+	assert.Equal(t, 1, countAutomationTableRows(t, d, "automations"))
+
+	require.NoError(t, d.DeleteShownAutomation(a.ID, "c2", NoPushBase, runTestNow))
+	assert.Equal(t, PushOpDelete, mustGetPush(t, d, a.Path).Op)
+
+	personal := seedAutomationRow(t, d, "mine", "/acme/automations/mine.md", "h2")
+	require.NoError(t, d.DeleteShownAutomation(personal, "another", NoPushBase, runTestNow), "nobody else writes a personal recipe")
+}

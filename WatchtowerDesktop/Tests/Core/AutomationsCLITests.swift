@@ -268,6 +268,8 @@ final class AutomationsCLITests: XCTestCase {
         XCTAssertEqual(AutomationsCLI.args(.setEnabled(7, true)), ["automations", "enable", "7"])
         XCTAssertEqual(AutomationsCLI.args(.setEnabled(7, false)), ["automations", "disable", "7"])
         XCTAssertEqual(AutomationsCLI.args(.delete(7)), ["automations", "delete", "7"])
+        XCTAssertEqual(AutomationsCLI.args(.delete(7, contentHash: "abc")),
+                       ["automations", "delete", "7", "--content-hash", "abc"])
         XCTAssertEqual(AutomationsCLI.args(.cancel(runID: 9)), ["automations", "cancel", "9"])
         XCTAssertEqual(AutomationsCLI.args(.wake), ["automations", "wake"])
         XCTAssertEqual(AutomationsCLI.args(.templates), ["automations", "templates", "--json"])

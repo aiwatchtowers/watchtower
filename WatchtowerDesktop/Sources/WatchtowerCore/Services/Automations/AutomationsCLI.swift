@@ -22,7 +22,9 @@ package struct AutomationsCLI {
         case confirm(Int64, hash: String, contentHash: String)
         case setEnabled(Int64, Bool)
         case auto(Int64, tool: String, on: Bool, hash: String?)
-        case delete(Int64)
+        /// `contentHash`: the hash of the text the owner was shown; Go refuses
+        /// to delete a workbench recipe that is another text by now.
+        case delete(Int64, contentHash: String? = nil)
         case cancel(runID: Int64)
         case wake
         case templates
@@ -109,8 +111,8 @@ package struct AutomationsCLI {
             var out = ["automations", "auto", String(id), tool, on ? "on" : "off"]
             if on, let hash { out += ["--hash", hash] }
             return out + ["--json"]
-        case let .delete(id):
-            return ["automations", "delete", String(id)]
+        case let .delete(id, contentHash):
+            return ["automations", "delete", String(id)] + (contentHash.map { ["--content-hash", $0] } ?? [])
         case let .cancel(runID):
             return ["automations", "cancel", String(runID)]
         case .wake:
@@ -246,8 +248,8 @@ package struct AutomationsCLI {
         _ = try await runner.run(args: Self.args(.auto(id, tool: tool, on: on, hash: hash)))
     }
 
-    package func delete(_ id: Int64) async throws {
-        _ = try await runner.run(args: Self.args(.delete(id)))
+    package func delete(_ id: Int64, contentHash: String? = nil) async throws {
+        _ = try await runner.run(args: Self.args(.delete(id, contentHash: contentHash)))
     }
 
     package func cancel(runID: Int64) async throws {

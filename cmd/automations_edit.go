@@ -433,8 +433,8 @@ func setAutomationsEnabled(cmd *cobra.Command, database *db.DB, arg string, on b
 	return nil
 }
 
-// contentHashFlag is confirm's --content-hash: the content hash of the text
-// the caller reviewed.
+// contentHashFlag is confirm's and delete's --content-hash: the content hash of
+// the text the caller reviewed.
 const contentHashFlag = "content-hash"
 
 // runAutomationsConfirm records the owner's confirmation of the recipe at
@@ -761,7 +761,15 @@ func runAutomationsDelete(cmd *cobra.Command, args []string) error {
 			return err
 		}
 	}
-	if err := database.DeleteIdleAutomation(id, base, time.Now()); err != nil {
+	if cmd.Flags().Changed(contentHashFlag) {
+		err = database.DeleteShownAutomation(id, autoFlags.ContentHash, base, time.Now())
+	} else {
+		err = database.DeleteIdleAutomation(id, base, time.Now())
+	}
+	if err != nil {
+		if errors.Is(err, db.ErrHashMismatch) {
+			return recipeChangedSinceReview(id, err)
+		}
 		if errors.Is(err, db.ErrAutomationActive) {
 			return fmt.Errorf("%w — cancel it first (`watchtower automations cancel <run-id>`)", err)
 		}
