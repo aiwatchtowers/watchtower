@@ -484,7 +484,10 @@ decisions asks #843, #851, #956; the plan's Global Constraints are the contract)
   (`limitExceeded`) is halved and each half sent again, and only a record refused alone is answered
   `record_too_large`, for that item alone (#1745: a 4 MiB frame in one request failed every publish cycle). A
   request that fails otherwise after earlier ones went through keeps their results and refuses the rest with its
-  class; a failure before anything went through still fails the whole call.
+  class; a failure before anything went through still fails the whole call. An error with no class of its own (a
+  `CKError` code the mapping does not list, or no `CKError` at all) is answered `unavailable`, and the bridge logs its
+  domain and numeric code, nothing else: one line per call for the records refused that way, with a count of each
+  domain and code (#3866).
 - **Adoption** (`hub adopt`). Desktop's `HubAdoptionDriver` reads the state only through `hub adopt --status --json`,
   hands the settings over on stdin (`--settings-stdin`), then the keys on stdin (`--keys-stdin`, a separate call),
   deletes its Keychain items, and confirms (`--confirm-deleted`). Go derives the Swift directory itself and leaves
