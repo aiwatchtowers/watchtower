@@ -475,6 +475,16 @@ final class InboxIdeaPaneTests: XCTestCase {
         XCTAssertEqual(InboxIdeaBackfillRange.initial(ideas), InboxIdeaBackfillRange(from: from, to: to))
     }
 
+    /// Pressed when the local model is just back: the reason alone, without
+    /// the log line before it.
+    func testBackfillRowSaysThatTheLocalModelIsBack() async throws {
+        cli.shouldThrow = CLIRunnerError.nonZeroExit(code: 1, stderr: "cycle=1\nThe local model is back. Try again.\n")
+        await ideas.startBackfill(from: Date(), to: Date())
+        let row = InboxIdeaBackfillRow(ideas: ideas, range: .constant(.initial(ideas))) {}
+        XCTAssertNoThrow(try row.inspect().find(text: "The local model is back. Try again."))
+        XCTAssertFalse(try row.inspect().find(button: "Find Ideas").isDisabled())
+    }
+
     /// The Idea finder list's header offers New Idea; Find Ideas in Past
     /// Messages… lives in the Idea finder entry's ⋯ (InboxLegacyEntryMenuTests).
     func testTheIdeaFinderHeaderOffersNewIdea() throws {

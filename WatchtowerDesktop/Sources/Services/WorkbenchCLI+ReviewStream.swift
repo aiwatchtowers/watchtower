@@ -107,7 +107,7 @@ struct ReviewStreamEnded: Error, Equatable, CustomDebugStringConvertible {
 
 /// Fires the stop of a run that may not have started yet: a stop asked for
 /// first is applied as soon as the run is there.
-private final class StreamStopBox: @unchecked Sendable {
+final class StreamStopBox: @unchecked Sendable {
     private let lock = NSLock()
     private var stopRun: (@Sendable () -> Void)?
     private var stopped = false

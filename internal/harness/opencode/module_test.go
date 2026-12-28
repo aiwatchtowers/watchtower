@@ -156,7 +156,11 @@ func TestOpenCodeLaunchCommand(t *testing.T) {
 // start command; the session's own values, passed under Watchtower's name,
 // are exported after it, so the profile's never reach OpenCode.
 func TestOpenCodeLaunchAfterALoginProfile(t *testing.T) {
-	zsh, err := exec.LookPath("zsh")
+	// The system's own first: another zsh on the PATH may not run on this Mac.
+	zsh, err := exec.LookPath("/bin/zsh")
+	if err != nil {
+		zsh, err = exec.LookPath("zsh")
+	}
 	if err != nil {
 		t.Skip("no zsh to read a login profile")
 	}
