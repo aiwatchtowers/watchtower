@@ -1393,11 +1393,6 @@ test("every kind of form waits for the owner, an MCP server's too, which names n
     await w.emit("form.replied", { id: `frm_${n - 1}`, sessionID: session, answer: {} })
     assert.equal((await w.bell.nth("session-state", ++n)).input.state, "working", kind)
   }
-  // Nobody sees the end of this one: the session's own turn closes it.
-  await w.emit("form.created", form("frm_x", "global", "mcp-elicitation"))
-  await w.bell.nth("session-state", ++n)
-  await w.emit("session.execution.interrupted", { sessionID: OWN, reason: "user" }, 2)
-  assert.equal((await w.bell.nth("session-state", ++n)).input.state, "idle")
   await w.clock.drained()
   assert.doesNotMatch(JSON.stringify(w.bell.calls), /secret/)
 })
@@ -1464,14 +1459,145 @@ test("a form is counted once; unknown, foreign and garbage form events change no
   await w.clock.drained()
   assert.equal(w.clock.hooks, 2)
   await w.emit("form.created", form("frm_1"))
-  await w.emit("form.created", form("frm_1"))
   await w.bell.nth("session-state", 3)
-  await w.emit("form.replied", { id: "frm_1", sessionID: OWN, answer: {} })
+  await w.emit("form.created", form("frm_1"))
+  await w.clock.drained()
+  assert.equal(w.clock.hooks, 3)
   await w.emit("form.replied", { id: "frm_1", sessionID: OWN, answer: {} })
   await w.bell.nth("session-state", 4)
+  await w.emit("form.replied", { id: "frm_1", sessionID: OWN, answer: {} })
   await w.clock.drained()
   assert.deepEqual(w.states().map((s) => s[1]), [undefined, "working", "approval", "working"])
   assert.deepEqual(w.lines("plugin.log"), [])
+})
+
+// lastState is the row's state once every hook has run.
+const lastState = async () => (await w.clock.drained(), w.states().at(-1))
+const mcpForm = (id: string) => form(id, "global", "mcp-elicitation")
+const reconnect = async () => {
+  await w.endStream()
+  await w.clock.armed(1_000)
+  await w.clock.drained()
+  w.clock.advance(1_000)
+}
+
+test("a subagent's MCP form outlives the end of the parent's turn", async () => {
+  await w.start()
+  await w.emit("session.execution.started", { sessionID: OWN }, 1)
+  await w.child()
+  await w.before(CHILD, "call_9", "srv_tool")
+  await w.emit("form.created", mcpForm("frm_1"))
+  await w.emit("session.execution.succeeded", { sessionID: OWN }, 2)
+  w.clock.advance(24 * 60 * MINUTE)
+  assert.deepEqual(await lastState(), ["form.created", "approval"])
+  await w.emit("form.replied", { id: "frm_1", sessionID: "global", answer: {} })
+  assert.deepEqual(await lastState(), ["form.replied", "working"]) // the child goes on
+  assert.equal(w.bell.of("ask-guard-stop").length, 0)
+  await w.emit("session.execution.succeeded", { sessionID: CHILD }, 1)
+  await w.bell.nth("ask-guard-stop")
+})
+
+test("a subagent's MCP form outlives the turn another child's result starts", async () => {
+  await w.start()
+  await w.child()
+  await w.emit("session.execution.succeeded", { sessionID: OWN }, 1)
+  await w.before(CHILD, "call_9", "srv_tool")
+  await w.emit("form.created", mcpForm("frm_1"))
+  await w.emit("session.execution.started", { sessionID: OWN }, 2)
+  assert.deepEqual(await lastState(), ["form.created", "approval"])
+  await w.emit("form.cancelled", { id: "frm_1", sessionID: "global" })
+  assert.deepEqual(await lastState(), ["form.cancelled", "working"])
+})
+
+test("an MCP form and no known child: the turn's end waits for the form, then the stop guard", async () => {
+  await w.start()
+  await w.emit("session.execution.started", { sessionID: OWN }, 1)
+  await w.emit("form.created", mcpForm("frm_1"))
+  await w.emit("session.execution.succeeded", { sessionID: OWN }, 2)
+  assert.deepEqual(await lastState(), ["form.created", "approval"])
+  assert.equal(w.bell.of("ask-guard-stop").length, 0)
+  await w.emit("form.replied", { id: "frm_1", sessionID: "global", answer: {} })
+  await w.bell.nth("ask-guard-stop")
+})
+
+test("an MCP form's reply lost with the stream: the own turn's next end or start closes it, a later form it does not", async () => {
+  await w.start()
+  await w.emit("session.execution.started", { sessionID: OWN }, 1)
+  await w.emit("form.created", mcpForm("frm_1"))
+  await reconnect()
+  assert.deepEqual(await lastState(), ["form.created", "approval"])
+  await w.emit("session.execution.interrupted", { sessionID: OWN, reason: "user" }, 2)
+  assert.deepEqual(await lastState(), ["session.execution.interrupted", "idle"])
+
+  await w.emit("form.created", mcpForm("frm_2"))
+  await reconnect()
+  await w.emit("session.execution.started", { sessionID: OWN }, 3)
+  assert.deepEqual(await lastState(), ["session.execution.started", "working"])
+  await w.emit("form.created", mcpForm("frm_3"))
+  await w.emit("session.execution.started", { sessionID: OWN }, 4)
+  assert.deepEqual(await lastState(), ["form.created", "approval"])
+})
+
+test("the session is deleted with an MCP form open: idle", async () => {
+  await w.start()
+  await w.emit("session.execution.started", { sessionID: OWN }, 1)
+  await w.emit("form.created", mcpForm("frm_1"))
+  await w.emit("session.deleted", { sessionID: OWN }, 2)
+  assert.deepEqual(await lastState(), ["session.deleted", "idle"])
+})
+
+test("a form after a passed stop guard: idle again, the old turn is not judged twice", async () => {
+  await w.start()
+  await w.emit("session.execution.started", { sessionID: OWN }, 1)
+  await w.emit("session.execution.succeeded", { sessionID: OWN }, 2)
+  await w.bell.nth("ask-guard-stop")
+  await w.clock.drained()
+  w.set("out", "ask-guard-stop", block("file the ask"))
+  await w.emit("form.created", mcpForm("frm_1"))
+  assert.deepEqual(await lastState(), ["form.created", "approval"])
+  await w.emit("form.cancelled", { id: "frm_1", sessionID: "global" })
+  assert.deepEqual(await lastState(), ["session.execution.succeeded", "idle"])
+  assert.equal(w.bell.of("ask-guard-stop").length, 1)
+  assert.deepEqual(w.prompts, [])
+})
+
+test("a form that stops the running stop guard: the guard runs again after it", async () => {
+  await w.start()
+  await w.bell.nth("session-state")
+  w.hold("ask-guard-stop")
+  await w.emit("session.execution.succeeded", { sessionID: OWN }, 1)
+  await w.bell.nth("ask-guard-stop")
+  const gone = w.gone()
+  await w.emit("form.created", mcpForm("frm_1"))
+  await gone
+  for (const kind of ["hold", "alive"] as const) w.unset(kind, "ask-guard-stop")
+  assert.deepEqual(await lastState(), ["form.created", "approval"])
+  await w.emit("form.cancelled", { id: "frm_1", sessionID: "global" })
+  await w.bell.nth("ask-guard-stop", 2)
+})
+
+test("the turn's start was missed: any sign of the turn makes a form's end working", async () => {
+  const signs = [() => w.step("msg_1"), () => w.text("msg_1", 0, "hi"), () => w.before()]
+  for (const [i, sign] of signs.entries()) {
+    if (i > 0) {
+      w.close()
+      w = new World()
+    }
+    await w.start()
+    await w.emit("form.created", mcpForm("frm_1"))
+    await sign()
+    await w.emit("form.replied", { id: "frm_1", sessionID: "global", answer: {} })
+    assert.deepEqual(await lastState(), ["form.replied", "working"], String(i))
+  }
+  // The sign comes after the form is closed.
+  w.close()
+  w = new World()
+  await w.start()
+  await w.emit("form.created", mcpForm("frm_1"))
+  await w.emit("form.replied", { id: "frm_1", sessionID: "global", answer: {} })
+  assert.equal((await lastState())![1], "idle")
+  await w.step("msg_1")
+  assert.equal((await lastState())![1], "working")
 })
 
 test("the event stream ends or fails once: the plugin subscribes again", async () => {

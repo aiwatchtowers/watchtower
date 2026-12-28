@@ -253,7 +253,6 @@ export default {
     // one the row shows it: no other state is sent, settle sends the next.
     const waits = new Map<string, string>()
     function openWait(request: string, asker: string, type: string, data: Obj) {
-      if (waits.has(request)) return
       waits.set(request, asker)
       dropGuard() // no re-prompt in front of an open request
       setState(type, data, "approval")
@@ -263,6 +262,19 @@ export default {
       let closed = false
       for (const [request, asker] of [...waits]) if (asker === sessionID) closed = waits.delete(request)
       return closed
+    }
+
+    // An MCP server's form names no session but "global" (2.5.1
+    // packages/core/src/mcp/index.ts): this session or any subagent may wait on
+    // it, so the end of no turn closes it, only its own reply or cancel. One
+    // process serves one terminal: the form is on this session's screen.
+    const GLOBAL = "global"
+    // doubtGlobal is for a reply that may have gone by unseen, and for the
+    // session's own end. The plugin API lists forms by a real session only, so
+    // nothing can tell whether the form is still open. From here on it counts as
+    // the session's own, which the start or the end of its turn closes.
+    function doubtGlobal() {
+      for (const [request, asker] of waits) if (asker === GLOBAL) waits.set(request, SESSION_ID)
     }
 
     // ---- background children ----
@@ -300,7 +312,7 @@ export default {
     function openTool(sessionID: string, id: string, tool: string) {
       const open = openTools.get(sessionID) ?? new Map()
       openTools.set(sessionID, open.set(id, tool))
-      if (sessionID === SESSION_ID) turnSeen = true
+      if (sessionID === SESSION_ID) sawTurn()
       watchSilence(sessionID)
     }
     function closeTool(sessionID: string, id: string) {
@@ -312,8 +324,9 @@ export default {
     // ---- the session's own turn ----
 
     // The turn that ended; undefined while one runs. guarded: its stop guard
-    // was queued, or it needs none any more.
-    let ended: { type: string; data: Obj; guarded: boolean } | undefined
+    // was queued, or it needs none any more. judged: that guard ran to its end,
+    // so a form after it brings the row back to idle and does not ask again.
+    let ended: { type: string; data: Obj; guarded: boolean; judged?: boolean } | undefined
     let turnSeen = false // a sign of a turn since this plugin was set up
     let guard: AbortController | undefined
     // Our last re-prompt, until a stop guard has passed or the
@@ -326,6 +339,15 @@ export default {
     function dropGuard() {
       guard?.abort()
       jobs = jobs.filter((j) => j.kind !== "stop")
+    }
+    // sawTurn: a turn runs, though its start may have been missed. What a form
+    // before the first turn took for an ended one is then wrong.
+    function sawTurn() {
+      turnSeen = true
+      if (ended?.type !== "form.created") return
+      const { type, data } = ended
+      ended = undefined
+      settle(type, data)
     }
     function turnStarted(type: string, data: Obj) {
       turnSeen = true
@@ -346,8 +368,8 @@ export default {
     function finishTurn(turn: NonNullable<typeof ended>) {
       const { type, data } = turn
       turn.guarded = true
-      if (type !== "session.execution.succeeded" && type !== "session.execution.failed") {
-        return setState(type, data, "idle") // the owner stopped it: nothing to continue
+      if (turn.judged || (type !== "session.execution.succeeded" && type !== "session.execution.failed")) {
+        return setState(type, data, "idle") // judged, or the owner stopped it: nothing to continue
       }
       guard?.abort() // one at a time
       const cancel = (guard = new AbortController()).signal
@@ -357,6 +379,7 @@ export default {
         run: async () => {
           const a = await answer("ask-guard-stop", input, STOP_HOOK_MS, cancel)
           if (cancel.aborted || stop.signal.aborted) return
+          turn.judged = true
           if (!a) return sendState(type, data, { state: "idle" })
           const reason = a.refused ?? (a.decision === "block" ? a.reason : undefined)
           if (text(reason)) return reprompt(reason, turn, cancel)
@@ -446,10 +469,7 @@ export default {
     function formData(type: string, data: any): any {
       if (!type.startsWith("form.")) return data
       const form = type === "form.created" ? data?.form : data
-      // An MCP server's form names no session but "global" (2.5.1
-      // packages/core/src/mcp/index.ts). One process serves one terminal, so it
-      // is on this session's screen and ends with its turn.
-      return { id: form?.id, sessionID: form?.sessionID === "global" ? SESSION_ID : form?.sessionID }
+      return { id: form?.id, sessionID: form?.sessionID }
     }
 
     function onEvent(ev: any) {
@@ -491,6 +511,7 @@ export default {
         case "session.step.started":
         case "session.text.ended":
           if (id !== SESSION_ID) break
+          sawTurn()
           if (data.assistantMessageID !== lastMessage) lastText = ""
           lastMessage = data.assistantMessageID
           if (type === "session.text.ended" && text(data.text)) lastText = (lastText ? `${lastText}\n\n${data.text}` : data.text).slice(-TEXT_CAP)
@@ -500,16 +521,18 @@ export default {
           if (text(data.id)) closeTool(id, data.id)
           break
         case "permission.asked":
-          if (ours(id) && text(data.id)) openWait(data.id, id, type, data)
+          if (!ours(id) || !text(data.id) || waits.has(data.id)) break
+          openWait(data.id, id, type, data)
+          if (ended) ended.judged = false // the asker went on after the guard passed: judge the end again
           break
         case "permission.replied":
           if (waits.delete(data.requestID)) settle(type, data)
           break
         case "form.created":
-          if (!ours(id) || !text(data.id)) break
+          if (!(ours(id) || id === GLOBAL) || !text(data.id) || waits.has(data.id)) break
           // A form may come before the first turn: idle after it, no "working"
           // that nothing would end.
-          if (id === SESSION_ID && !turnSeen) ended ??= { type, data, guarded: false }
+          if (!children.has(id) && !turnSeen) ended ??= { type, data, guarded: false }
           openWait(data.id, id, type, data)
           break
         case "form.replied":
@@ -523,6 +546,7 @@ export default {
         case "session.execution.interrupted":
         case "session.deleted": {
           openTools.delete(id)
+          if (id === SESSION_ID && type === "session.deleted") doubtGlobal() // its screen is gone
           const waited = closeWaits(id)
           if (id === SESSION_ID) {
             if (type !== "session.deleted" || !ended) ended = { type, data, guarded: false }
@@ -553,6 +577,7 @@ export default {
           why = errorText(e)
         }
         if (stop.signal.aborted) return
+        doubtGlobal()
       }
       streamLost(why)
     })()

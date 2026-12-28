@@ -180,14 +180,18 @@ for a dialog of Claude Code (`elicitation_dialog`): lines, Return and Esc of
 Watchtower's are held, there is no card, and Watchman neither answers it nor
 counts the session as stalled. `form.replied` and `form.cancelled` close it; the
 row leaves the state after the last open form or permission. A subagent's form
-counts for its parent. An MCP form names the session `global`: it counts as this
-session's own. A hook gets the form's and the session's ids, never its texts or
+counts for its parent. An MCP form names the session `global`, so its asker, this
+session or a subagent, is not known: the end of no turn closes it, only its own
+reply or cancel, or the end of the session. A form after a passed stop guard
+brings the row back to waiting; the old turn is not judged again. A hook gets the form's and the session's ids, never its texts or
 the answer. If the reply goes by while the event stream is down, the wait ends
-with the asker's turn or its next one; a form opened in that gap is not seen,
-and the row stays `working`. An MCP form still open when the session's own turn
-ends is no longer counted. `Elicitation` stays off, as no capture proves that
-every form reaches the plugin (`plugin_test.ts`,
-`TestOpenCodeRelaunchDropsAnOpenForm`).
+with the asker's turn or its next one. For an MCP form open at such a break it is
+the session's own turn, as the plugin API of 2.5.1 cannot list `global` forms: a
+subagent's form that is in truth still open is then no longer counted. A form
+opened in the gap is not seen, and the row does not change. A new run starts
+without the wait (`TestOpenCodeRelaunchDropsAnOpenForm`). The other cases are in
+`plugin_test.ts`. `Elicitation` stays off: no capture proves that every form
+reaches the plugin.
 
 **What the guard reads.** `Normalize` gives a call the name and the fields the
 hard limits know. The payloads are the captures in `testdata/l1live/`.
@@ -315,7 +319,7 @@ a session's.
 | Two launches of one row | the host refuses the second; `prepare.lock` orders the file writes; the plugin file holds no session id |
 | Plugin loses the event stream or cannot report it | **Working · not watched**, lines held; the report is retried until stored |
 | Covered session, plugin silent for 20 s or its guard lost | the session host stops the agent, then stores `agent_watch_issue = missing` and a journal item (`TestPluginWatch_StopsSilentArmed`, `TestPluginWatch_GuardLost`) |
-| A form's reply is lost with the event stream | **Needs approval** until the asker's turn ends or its next one starts |
+| A form's reply is lost with the event stream | **Needs approval** until the asker's turn (for an MCP form, the session's own) ends or its next one starts |
 | Host closes with a form open | the next run starts without the wait |
 | Host or app closes with the first prompt held | it stays on the row and the next start sends it (`TestLaunch_HeldPromptAfterRestart`) |
 | The Desktop starts a covered session and the host is older, the prompt cannot be stored, or another run began | nothing starts; a stored prompt stays on the row, a Start fresh is undone, and a row that already runs is attached (Swift `SessionHostHeldPromptTests`) |
