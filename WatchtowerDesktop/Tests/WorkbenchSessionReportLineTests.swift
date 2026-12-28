@@ -252,20 +252,27 @@ final class WorkbenchSessionReportLineTests: XCTestCase {
                                         title: row.title, state: state, at: "t")
         let presented = SessionSwitcherPresentation.rows([row], liveIDs: [row.id], statuses: [row.id: status], now: Date())[0]
         let actions = SessionRowActions(open: { _ in }, rename: { _ in }, delete: { _ in }, reviewChanges: { _ in })
-        // The default panel less the list's margins and one nesting step.
-        let width = PanelResizeHandle.defaultWidth - 24 - SessionsPanelSessionRow.nestIndent
-        for hovered in [false, true] {
-            var drawn: CGFloat = 0
-            let view = TerminalSessionRow(
+        func full(hovered: Bool) -> TerminalSessionRow {
+            TerminalSessionRow(
                 row: presented, actions: actions, openAsks: 1, reportLine: "#314 · 14/15 · PR #147 open", reportProgress: 0.9,
                 closedAsks: OwnerAskClosedButton(vm: vm, projectID: projectID, sessionID: row.id, count: 12),
                 quickDelete: {}, showsDelete: hovered, opensIn: .terminal
             )
-            .onGeometryChange(for: CGFloat.self, of: \.size.width) { drawn = $0 }
-            _ = try ViewRenderProbe(size: NSSize(width: width, height: 120))
-                .render(view, XCTUnwrap(NSAppearance(named: .darkAqua)))
-            XCTAssertGreaterThan(drawn, 0, "precondition: the row was laid out")
-            XCTAssertLessThanOrEqual(drawn, width, "hovered: \(hovered)")
+        }
+        // What the List's margins (17) and the panel tab's padding (12) leave.
+        let panels = [PanelResizeHandle.defaultWidth, PanelResizeHandle.widthRange.lowerBound]
+        let widths = panels.flatMap { [$0 - 29, $0 - 29 - SessionsPanelSessionRow.nestIndent] }
+        for width in widths {
+            for hovered in [false, true] {
+                var drawn: CGFloat = 0
+                let view = full(hovered: hovered).onGeometryChange(for: CGFloat.self, of: \.size.width) { drawn = $0 }
+                _ = try ViewRenderProbe(size: NSSize(width: width, height: 120))
+                    .render(view, XCTUnwrap(NSAppearance(named: .darkAqua)))
+                XCTAssertGreaterThan(drawn, 0, "precondition: the row was laid out")
+                XCTAssertLessThanOrEqual(drawn, width, "hovered: \(hovered)")
+            }
+            XCTAssertEqual(ViewRenderProbe.fittingHeight(full(hovered: true), width: width),
+                           ViewRenderProbe.fittingHeight(full(hovered: false), width: width), "height at \(width)")
         }
     }
 

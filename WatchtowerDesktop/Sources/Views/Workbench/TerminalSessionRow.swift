@@ -43,6 +43,11 @@ struct TerminalSessionRow: View {
     /// (§6.6): the state line says so in the warning tone.
     var messageInPrompt = false
 
+    /// The report line at its narrowest: its bar and an ellipsis. Text alone
+    /// claims it can shrink to nothing, and the closed-asks button would
+    /// take that room.
+    private static let detailTextMinWidth: CGFloat = 42
+
     private var session: TerminalSession { row.session }
 
     /// The details line has text to show. A running standalone terminal has
@@ -94,7 +99,18 @@ struct TerminalSessionRow: View {
                 .help("\(openAsks) open ask\(openAsks == 1 ? "" : "s")")
                 .accessibilityLabel("\(openAsks) open ask\(openAsks == 1 ? "" : "s")")
         }
-        closedAsks
+        if let closedAsks {
+            // The one wide control here, and it does not shrink: a narrow
+            // panel gets "▸ N", the narrowest none while the icons show, so
+            // the row never runs past the panel's edge. The priority offers
+            // it the room before the details text, which truncates.
+            ViewThatFits(in: .horizontal) {
+                closedAsks
+                closedAsks.short
+                Color.clear.frame(width: 0, height: 0)
+            }
+            .layoutPriority(1)
+        }
         if showsDelete {
             hoverButtons
         } else {
@@ -171,6 +187,7 @@ struct TerminalSessionRow: View {
                 }
                 if let tag = row.agentTag { OutlineTag(text: tag) }
             }
+            .frame(minWidth: Self.detailTextMinWidth, alignment: .leading)
             Spacer(minLength: 0)
             if let opensIn {
                 Image(systemName: opensIn.icon)

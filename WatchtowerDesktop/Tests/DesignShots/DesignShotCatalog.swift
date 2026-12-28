@@ -87,9 +87,12 @@ enum DesignShotCatalog {
                 DesignShotFixtures.sessionRowsTitle(width: 190)
             },
             // Board #1475: a hovered Ready-to-check row stays inside the panel.
-            DesignShot(name: "session-row-review-hover", size: NSSize(width: 244, height: 0)) {
-                DesignShotFixtures.sessionRowReviewHover(width: 220)
-            },
+            DesignShot(name: "session-row-review-hover", prepare: {
+                try DesignShotFixtures.sessionRowReviewHover(width: 220)
+            }, size: NSSize(width: 244, height: 0)),
+            DesignShot(name: "session-row-review-hover-narrow", prepare: {
+                try DesignShotFixtures.sessionRowReviewHover(width: 183)
+            }, size: NSSize(width: 207, height: 0)),
             // #2850 Task 10 (spec P1): a kind no registry row has, as "unknown agent gemini".
             DesignShot(name: "session-row-unknown-agent", size: NSSize(width: 300, height: 0)) {
                 UnknownAgentShotFixtures.sessionRows(width: 276)
@@ -902,6 +905,7 @@ private extension View {
 @MainActor
 enum DesignShotFixtures {
     private static var poolPath: String?
+    private static var hoverRowPoolPaths: [String] = []
     private static var newTaskPoolPath: String?
     /// Every fixture's defaults suite, removed by `cleanUp`.
     static let defaultsSuite = "DesignShotsTests"
@@ -911,6 +915,8 @@ enum DesignShotFixtures {
     static func cleanUp() {
         if let poolPath { TestDatabase.cleanup(path: poolPath) }
         poolPath = nil
+        hoverRowPoolPaths.forEach(TestDatabase.cleanup(path:))
+        hoverRowPoolPaths = []
         ReviewShotFixtures.cleanUp()
         FilesSectionShotFixtures.cleanUp()
         ReviewerShotFixtures.cleanUp()
@@ -1157,7 +1163,13 @@ enum DesignShotFixtures {
 
     /// A Ready-to-check row at rest, then hovered: Review Branch and the ✕
     /// join its details line.
-    static func sessionRowReviewHover(width: CGFloat) -> AnyView {
+    static func sessionRowReviewHover(width: CGFloat) throws -> AnyView {
+        // Only the closed-asks button holds it, for its click.
+        let (pool, path) = try TestDatabase.createPool()
+        hoverRowPoolPaths.append(path)
+        let vm = WorkbenchesViewModel(dbPool: pool, cli: nil,
+                                      defaults: try XCTUnwrap(UserDefaults(suiteName: defaultsSuite)))
+        let closed = OwnerAskClosedButton(vm: vm, projectID: 1, sessionID: 42, count: 12)
         let session = TerminalSession(
             id: 42, projectID: 1, kind: .codex, title: "acme billing export and invoice reconciliation",
             titleSource: .user, folderPath: "/tmp/acme",
@@ -1171,7 +1183,8 @@ enum DesignShotFixtures {
         return AnyView(VStack(alignment: .leading, spacing: Spacing.medium) {
             ForEach([false, true], id: \.self) { hovered in
                 TerminalSessionRow(row: row, actions: actions, openAsks: 1, reportLine: "#42 · 3/5",
-                                   reportProgress: 0.6, quickDelete: {}, showsDelete: hovered, opensIn: .terminal)
+                                   reportProgress: 0.6, closedAsks: closed, quickDelete: {}, showsDelete: hovered,
+                                   opensIn: .terminal)
                     .panelTab(isSelected: hovered)
             }
         }
