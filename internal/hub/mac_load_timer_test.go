@@ -520,7 +520,7 @@ func TestMacLoad_WithoutTheService(t *testing.T) {
 		synctest.Wait()
 		assert.Nil(t, h.heartbeat(h.st, "Mac").MacLoad)
 		h.followMacLoad()
-		_, err := os.Stat(filepath.Join(h.sup.o.Dir, "macload"))
-		assert.ErrorIs(t, err, os.ErrNotExist)
+		assert.Nil(t, w.macLoad)
+		assert.Nil(t, w.macLoadTimer)
 	})
 }
