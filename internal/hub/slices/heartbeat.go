@@ -32,10 +32,14 @@ const (
 	// the phone calls such a host Away after 5 min without a heartbeat
 	// (AOH UI spec D8), so it restamps well inside that.
 	AOHHeartbeatInterval = 2 * time.Minute
+	// heartbeatAccountsTimeout bounds the heartbeat's accounts read: the main
+	// database has one connection, and a stamp must not wait for its queue.
+	heartbeatAccountsTimeout = 5 * time.Second
 )
 
 // HeartbeatFacts is what the heartbeat carries besides its stamp. Accounts
-// reads the account rows (DBAccounts); LastPublishAt, LastRelayAt and
+// reads the account rows (DBAccounts) and must heed its context, which ends
+// after heartbeatAccountsTimeout; LastPublishAt, LastRelayAt and
 // RelayBacklog may be nil (absent, absent, 0). Recordings reads the recording
 // switch (protocol §9); nil carries no capabilities. Clock defaults to
 // time.Now.
@@ -90,8 +94,9 @@ type HeartbeatFacts struct {
 // HeartbeatSource is the hub's liveness record, record "heartbeat". It is
 // restamped (updated_at and the counters read anew) when its accounts or the
 // recording switch change and at least every HeartbeatInterval; between
-// those it returns the same payload, so the 60 s full diff saves nothing. A failed accounts read keeps
-// the accounts last carried (none before the first). owner_user is "" and
+// those it returns the same payload, so the 60 s full diff saves nothing. A failed accounts read, or
+// one longer than heartbeatAccountsTimeout, keeps the accounts last carried
+// (none before the first) and does not hold the stamp. owner_user is "" and
 // sharing "none": a relay-only hub has no iCloud user and no share (gap 6).
 //
 // Phase-1 isolation: the accounts come from the database the hub is given;
@@ -140,6 +145,11 @@ func (h *heartbeatSource) Items(ctx context.Context) ([]Item, error) {
 	defer h.mu.Unlock()
 	now := h.f.Clock()
 	accounts, err := h.readAccounts(ctx)
+	if ctx.Err() != nil {
+		// The cycle ended (a stop, a pause), not the read's own limit:
+		// nothing is stamped.
+		return nil, ctx.Err()
+	}
 	changed := false
 	if err != nil {
 		if !h.failing {
@@ -225,6 +235,8 @@ func (h *heartbeatSource) readAccounts(ctx context.Context) ([]wire.HeartbeatAcc
 	if h.f.Accounts == nil {
 		return []wire.HeartbeatAccount{}, nil
 	}
+	ctx, cancel := context.WithTimeout(ctx, heartbeatAccountsTimeout)
+	defer cancel()
 	got, err := h.f.Accounts(ctx)
 	if err != nil {
 		return nil, err

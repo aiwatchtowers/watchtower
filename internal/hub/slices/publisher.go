@@ -945,7 +945,8 @@ func (p *Publisher) Run(ctx context.Context) error {
 	}
 }
 
-// Cycle diffs kinds (nil: every kind with a source), urgent kinds first:
+// Cycle diffs kinds (nil: every kind with a source) in publishOrder, the
+// heartbeat and then the urgent kinds first:
 // each changed record is sealed and saved, its payload hash recorded with
 // its wire name, and each record gone from its source deleted. Without a
 // linked phone only UnlinkedKinds are diffed; the first cycle that sees a

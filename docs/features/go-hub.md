@@ -1169,8 +1169,15 @@ never shown.
   epoch rotation's abort counts neither way. The heartbeat restamps at once when the value changes. `last_publish_at`
   keeps its meaning (moves when any kind finished). The phone's use of it is in
   [mobile-companion.md](mobile-companion.md) ("The data's age").
-- **Heartbeat copy** (board #2771, first-load hint #3549). The data zone's `heartbeat` is saved last in a long log, so a
-  phone coming back after a night reads it at the tail of its pull. The publisher's `OnSaved` (composed in `runtime.go`,
+- **The heartbeat's stamp does not wait** (#3865). The heartbeat is the first kind of `publishOrder`, ahead of the
+  urgent kinds, so no other kind's slow read or save delays its stamp; it is not one of `UrgentKinds`, and a newly
+  linked phone's cycle still publishes the urgent kinds before it (`fillOrder`). Its accounts read of the main database
+  ends after `heartbeatAccountsTimeout` (5 s). On a timeout, as on a read error, the stamp goes out with the accounts
+  last read (none on a hub that has not read them since its start), logged once per streak, and the next good read
+  restamps with the new ones. A pause or a stop during the read stamps nothing. A kind that turns stuck later in the
+  cycle marks the heartbeat for the next one. Tests: `internal/hub/slices/heartbeat_first_test.go`.
+- **Heartbeat copy** (board #2771, first-load hint #3549). The data zone's `heartbeat` is restamped all night, so in
+  a long log it sits near the end and a phone coming back reads it at the tail of its pull. The publisher's `OnSaved` (composed in `runtime.go`,
   `onSavedWith`; the session chat's callback still runs first) calls `HeartbeatCopier.Notify(stamp)` with
   `HeartbeatSource.Stamped()`, the saved payload's `UpdatedAt`, after each saved restamp. `HeartbeatCopier.Refresh()`
   sends one more copy of that saved stamp when only the hint moved (none before a first saved heartbeat): the count is
@@ -1218,8 +1225,7 @@ never shown.
   - **A held hub.** A fresh hub is held until its first phone vouches for it; `noteLinkWhileHeld` remembers that it saw
     no phone, so the first cycle after the hold is a newly linked one.
   - **Limit.** The count and that memory do not survive a restart. A hub restarted after the link and before `ready`
-    sends no count until `ready`, and its heartbeat does not go ahead of the rest; the full diff still publishes
-    everything and sets `ready`, so the load ends.
+    sends no count until `ready`; the full diff still publishes everything and sets `ready`, so the load ends.
   - Tests: `internal/hub/slices/first_load_test.go`, plus the copy tests above.
 
 ## Live link (2026-11-18, #1992)
