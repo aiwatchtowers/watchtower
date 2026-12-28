@@ -1,7 +1,7 @@
 # Quiet start — spec
 
 **Design (approved, ask #3265):** [design.md](../../design/mockups/quiet-start/design.md)
-**Mockups:** [index.html](../../design/mockups/quiet-start/index.html), screens 1–13. Screens 9–12 were drawn with this spec and are approved together with it; screen 13 comes from the plan's review and is approved with the plan
+**Mockups:** [index.html](../../design/mockups/quiet-start/index.html), screens 1–13. On every one the "?" is where §4.1 puts it: in the menu, never in a tab's or a list's header. Screens 9–12 were drawn with this spec and are approved together with it; screen 13 comes from the plan's review and is approved with the plan
 **Umbrella branch:** `feature/quiet-start`. Every task merges there; one PR goes from it to `main`.
 
 A new user should see only what is theirs. The Inbox asks what matters, turns the answer into rules the owner can read, and shows the rest as folded. Modules nobody has set up look the same everywhere. A target is created as written. Help is one press away.
@@ -40,6 +40,9 @@ Choices made while writing this spec (the builder's part of the design, or a rea
 | C8 | Channel statistics lose the open targets made from old Inbox items | The count finds the channel through the deleted item. Keeping it needs a new column on `targets` for one number; the targets themselves are not touched |
 | C9 | Tracks may miss an item deleted before their next scan | Tracks read Inbox items on their own schedule, and what they had not read by `T` is gone, so such an event may be absent from its track. The message, ticket or mail itself stays. Running a tracks scan first would put an AI call before the deletion |
 | C10 | Help questions share one ordinary chat while it is fresh (2 hours, the window Chats already uses), then a new one starts | The owner left this open (ask #1576). A chat per question would fill Chats in the first hour; a hidden kind of chat needs a migration and rules on both devices |
+| C11 | Help has its own chat model beside the one Chats and ⌘/ share | Showing another chat in the shared one sends the messages queued in the work chat back to its box, so "?" would silently stop queued work. With its own model the work chat is not left at all, and stays the last chat |
+| C12 | With no AI tool the field for the owner's own question is replaced by **Set Up AI** | Nothing could answer it. The ready questions and **Read the guide** stay |
+| C13 | A question that could not be sent stays in the box and is not sent later by itself | The chat behaves so today. An answer that arrives by itself an hour later is about a screen the owner has left |
 
 ## Part 1. Inbox
 
@@ -290,10 +293,11 @@ The Desktop is the only writer at creation. Afterwards the owner's edit and an a
 **A question with AI.** Pressing a ready question, or sending the field, closes the card and sends the words at once with the current screen, as ⌘/ does.
 
 - They go to the **help chat**: an ordinary chat in Chats, outside any project. The last help chat is used while its last activity is less than 2 hours old or it is still answering; otherwise, or when it was deleted or archived, a new one starts. The app remembers its id for each database; there is no migration.
-- The answer is shown in the ⌘/ panel; on the Chats tab, in the tab itself.
-- The help chat then is the last chat, so Chats and ⌘/ open it first. The work chat stays in the list. Its running reply, and any unsent text, quotes or files, on the new-chat screen too, are not changed.
-- When the help chat is still answering, the question waits in the queue it already has.
-- When the chat cannot be reached, nothing is lost: the question is put into the help chat's box, after any text already there, under the line the chat shows today. It is not sent later by itself.
+- The answer is shown in the panel ⌘/ uses, over any tab, Chats too. Help has its own chat model (C11), so the chat open in Chats is not left: its running reply, its queued messages, its unsent text, quotes and files stay as they are, on the new-chat screen too, and Chats and ⌘/ still open it.
+- One panel at a time: ⌘/ over the help panel shows the work chat instead, and a help question over the ⌘/ panel shows the help chat. **Open in Chats** opens the help chat in the tab and closes the panel.
+- One view of a chat at a time: when Chats is on screen with the help chat itself open, the question is sent there and no panel opens. The text in its box stays.
+- When the help chat is still answering, the question waits in the queue a chat already has.
+- When the chat cannot be reached, the panel opens with the line the chat shows today, and the question stays in the help panel's own box, after any text already there. This is so also when there is no help chat yet, or the old one is no longer fresh: the box is then the help model's new chat, never the work one. It is not sent later by itself. Closing the panel keeps the box; quitting the app before the first send loses it.
 
 **A question without AI.** When the card opens, the app checks that the preferred provider's tool is installed. While the check runs, or if it fails, AI counts as available; so does a provider that needs no tool, such as Ollama.
 
@@ -451,8 +455,9 @@ Each row becomes at least one task check in the plan. Tests use fake clocks and 
 | P29 | A record that left the database and came back still counts as old | 1 | delete and store again a mail, a Google event, a Google event whose time was moved before `T`, and an ICS event without LAST-MODIFIED whose DTSTAMP changes on each export; removing one account deletes only its own rows; a CalDAV row maps to the host's account id |
 | P30 | More than 20 rules cannot be saved, and the owner sees why | 1 | draft of 22; the save command refuses 21 |
 | P31 | The clearing is never silent and keeps what was set up while it waited | 1 | rules saved while `pending`, then the clearing: rules and state equal, the line is shown; a failed one shows its reason |
-| P32 | A help question never enters a work chat and never changes a draft | 4 | a work chat open, answering, with a draft; the new-chat screen with a draft; the help chat fresh, 2 hours old, deleted |
+| P32 | A help question never enters a work chat and never changes a draft | 4 | a work chat open, answering, with messages queued and a draft: the queue goes on by itself; the new-chat screen with a draft; the help chat fresh, 2 hours old, deleted, open in Chats; Chats and ⌘/ open the work chat afterwards |
 | P33 | A ready question gives something with no AI | 4 | no tool: the guide opens and no chat call is made; not signed in: the link under the error; the check fails or is still running; Ollama |
+| P34 | A question that cannot be sent is not lost | 4 | the chat unreachable with a fresh help chat, with none, with an old one: the question is in the help box, the work draft is unchanged, nothing is sent on reconnect |
 
 ## Documents changed with the code
 

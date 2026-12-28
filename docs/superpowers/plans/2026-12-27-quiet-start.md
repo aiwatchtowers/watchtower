@@ -819,9 +819,9 @@ yourself. Set a due date only if the owner named one.
 
 ### Task 17: The same "?" on every tab
 
-**Depends on:** none. **Weight:** hard. **Covers:** §4.1, P26, P27, P32, P33.
+**Depends on:** none. **Weight:** hard. **Covers:** §4.1, P26, P27, P32, P33, P34.
 
-**Files:** Create `DesignKit/ScreenHelpButton.swift`, `WatchtowerCore/Services/ScreenHelpTable.swift`, `WatchtowerCore/Services/HelpChatChoice.swift`, `Views/Chat/ScreenHelpCard.swift`, `Tests/ScreenHelpTests.swift`. Modify `App/Navigation.swift` (`sidebarToggleRow`), `App/AppState+HelpChat.swift`, `ViewModels/ChatViewModel.swift`, `Views/Chat/HelpChatPanel.swift`, `Views/Chat/ChatView.swift`, `Views/Inbox/ActionStripView.swift`, `Views/Inbox/List/{InboxListPanel,InboxListSwitcher}.swift`, `docs/features/in-app-help.md`, `docs/guide/features/{ai-chat,menu,inbox}.md`. No tab's header is touched.
+**Files:** Create `DesignKit/ScreenHelpButton.swift`, `WatchtowerCore/Services/ScreenHelpTable.swift`, `WatchtowerCore/Services/HelpChatChoice.swift`, `Views/Chat/ScreenHelpCard.swift`, `Tests/ScreenHelpTests.swift`. Modify `App/Navigation.swift` (`sidebarToggleRow`), `App/AppState.swift`, `App/AppState+Chat.swift`, `App/AppState+HelpChat.swift`, `ViewModels/ChatViewModel.swift`, `Views/Chat/HelpChatPanel.swift`, `Views/Inbox/ActionStripView.swift`, `Views/Inbox/List/{InboxListPanel,InboxListSwitcher}.swift`, `docs/features/in-app-help.md`, `docs/guide/features/{ai-chat,menu,inbox}.md`. No tab's header is touched.
 
 **Interfaces — Produces:**
 
@@ -832,18 +832,23 @@ struct ScreenQuestion: Equatable { let text: String; let guide: GuideSection; le
 struct ScreenHelp { let title: String; let questions: [ScreenQuestion] } // one to three
 enum ScreenHelpTable { static func help(for: SidebarDestination) -> ScreenHelp } // a switch without default
 enum HelpChatChoice { static func decide(last: ChatLandingPolicy.LastConversation?, now: Date) -> ChatLandingPolicy.Decision }
-extension AppState { func askHelp(_ text: String, guide: GuideSection?) async }
+extension AppState {
+    var helpViewModel: ChatViewModel? // beside chatViewModel: the same client, its own saved keys
+    func askHelp(_ text: String, guide: GuideSection?) async
+}
 ```
+
+`helpViewModel` is a second `ChatViewModel` over the one `ChatClient`, with its own `UserDefaults` keys (the new-chat draft and the chats to discard), so the two never discard each other's drafts. Code that means the chat on screen (`AppState.chatViewModel` in the browser card, `AppState+Chat.swift:73`) is checked for a card shown in the help panel.
 
 The questions and their sections are the table of §4.1, word for word. If `ScreenHelpTable` cannot see `SidebarDestination` from `WatchtowerCore`, it lives beside it in `App/`.
 
 - [ ] **Step 1: Write the failing tests.**
   - Table: `testEveryDestinationHasOneToThreeQuestions` (over `allCases`: different, none empty), `testEveryQuestionNamesAnExistingGuideSection` (reads `docs/guide/`, the anchors made as `guide.go` makes them).
   - Button: `testTheButtonIsInTheMenuRowOpenAndFolded`, `testInboxHasOneQuestionMark`, `testTheTourKeepsTheCardClosed`, `testCardClosesOnEscTabChangeAndCommandSlash`.
-  - Help chat: `testAQuestionGoesToAFreshHelpChatElseToANewOne` (just under and exactly 2 hours, deleted, archived, still answering), `testTheWorkChatItsReplyAndItsDraftAreUntouched` (a saved chat and the new-chat screen), `testAQuestionWaitsBehindARunningHelpReply`, `testUnreachableChatKeepsTheQuestionInTheBox`, `testOnChatsTheAnswerIsInTheTab`.
+  - Help chat: `testAQuestionGoesToAFreshHelpChatElseToANewOne` (just under and exactly 2 hours, deleted, archived, still answering), `testTheWorkChatItsReplyQueueAndDraftAreUntouched` (a saved chat with queued messages, which then go out by themselves; the new-chat screen), `testChatsAndCommandSlashStillOpenTheWorkChat`, `testAQuestionWaitsBehindARunningHelpReply`, `testUnreachableChatKeepsTheQuestionInTheHelpBox` (a fresh help chat, none, an old one; nothing is sent on reconnect), `testOnePanelAtATime`, `testTheHelpChatOpenInChatsTakesTheQuestionThere`.
   - No AI: `testNoToolOpensTheGuideAndMakesNoChatCall`, `testAPendingOrFailedCheckCountsAsAvailable`, `testAProviderWithoutAToolCountsAsAvailable`, `testNotSignedInShowsReadInTheGuide` (and not for a typed question or another error), `testCheatSheetOpensWithoutAProvider` (P27: no chat call).
 - [ ] **Step 2:** `make test-swift FILTER=ScreenHelpTests`: FAIL.
-- [ ] **Step 3:** Implement. The question is sent without passing through the open chat's draft.
+- [ ] **Step 3:** Implement. The question never passes through the work chat's model.
 - [ ] **Step 4:** `FILTER='ScreenHelpTests|HelpChatPolicyTests|ActionStripActionsViewTests|InboxReadingPaneTests|NoOwnerEmptyStateViewTests'`: PASS; `go test ./docs/guide/` for the changed pages.
 - [ ] **Step 5:** Shots: the card on Targets, Inbox and Usage; the menu folded; no AI; the link under the error. Commit `feat(help): the same question mark on every tab`.
 
@@ -923,3 +928,4 @@ JSON names are snake_case. Attention `source_type` that qualify: `inbox`, `targe
 | P9 | 8 | P19 | 11, 12, 19 | P29 | 1, 9 |
 | P10 | 10 | P20 | 11 | P30 | 4, 5, 7 |
 | P31 | 3, 6, 7, 10 | P32 | 17 | P33 | 17 |
+| P34 | 17 | | | | |

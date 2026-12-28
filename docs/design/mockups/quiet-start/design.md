@@ -83,7 +83,7 @@ The first workbench gets the full size: what a workbench is, then **Choose Folde
 
 ### 7. Help on every screen
 
-The same "?" in the top row of the menu on the left, on every tab. It opens a small card: "About <tab>", one to three ready questions, a field to ask about the screen, and a link to the guide. A question opens in a chat for help, never in a work chat. With no AI tool installed the questions open the guide instead, and the card offers to set AI up. In the Inbox today's "?" for reaction commands goes away; its cheat sheet is one of the Inbox's questions.
+The same "?" in the top row of the menu on the left, on every tab. It opens a small card: "About <tab>", one to three ready questions, a field to ask about the screen, and a link to the guide. A question opens in a chat for help; the work chat is not touched. All screens show the "?" in this place. With no AI tool installed the questions open the guide instead, and the card offers to set AI up. In the Inbox today's "?" for reaction commands goes away; its cheat sheet is one of the Inbox's questions.
 
 ### 8. After the update, and on the iPhone
 
