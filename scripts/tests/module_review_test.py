@@ -1,6 +1,8 @@
 """Tests for .claude/skills/module-review/run.py; run by test-module-review.sh."""
+import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -8,7 +10,9 @@ import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-RUN_PY = os.path.join(HERE, "..", "..", ".claude", "skills", "module-review", "run.py")
+SKILL = os.path.join(HERE, "..", "..", ".claude", "skills", "module-review")
+RUN_PY = os.path.join(SKILL, "run.py")
+VIEWS = "WatchtowerDesktop/Sources/Views/"
 
 HEADER = (
     "| Module | Level | Data | Effects | What it does | Worst mistake | Protected by |\n"
@@ -30,6 +34,17 @@ def table(heading, *rows):
         "| `%s` (2) | %s | S | WX | Does it | Loses it | - |\n" % row for row in rows
     )
     return "#### %s\n\n%s%s\n" % (heading, HEADER, lines)
+
+
+def business(*parts):
+    """The "Business parts" of a map; each part is (name, where, Go line, Swift line)."""
+    rows = "".join("| [%s](#x) | C1 | Why | %s |\n" % p[:2] for p in parts)
+    sections = "".join(
+        "### %s\n\n| Submodule | Level |\n|---|---|\n| x | C1 |\n\n"
+        "- **Go:** %s\n- **Swift and others:** %s\n\n" % (name, go, swift)
+        for name, _, go, swift in parts)
+    return ("## Business parts\n\n| Part | Level | Why it exists | Where |\n|---|---|---|---|\n"
+            + rows + "\n" + sections + "## Code modules\n\n")
 
 
 def go_file(package, lines):
@@ -141,8 +156,9 @@ class ModuleReviewTest(unittest.TestCase):
             ("c1", "a", ["danger", "truth"]), ("c2", "b", ["full"]), ("c3", "c", ["light"]),
         ):
             got = self.replan(wave)
-            self.assertEqual(len(got["units"]), 1)
             unit = got["units"][0]
+            self.assertEqual([u["id"] for u in got["units"]],
+                             ["%s-%s" % (wave, name)] + ["architecture"] * (wave == "c2"))
             self.assertEqual(unit["roles"], roles)
             self.assertEqual(unit["level"], wave.upper())
             self.assertEqual(unit["group"], "Alpha: Go")
@@ -168,13 +184,13 @@ class ModuleReviewTest(unittest.TestCase):
 
     def test_pack_small(self):
         files = {"internal/%s/x.go" % m: go_file(m, 3) for m in "abc"}
-        self.setup_repo(table("Alpha: Go", ("b", "C2"), ("a", "C2"))
-                        + table("Beta: Go", ("c", "C2")), files)
-        units = self.plan("c2")["units"]
+        self.setup_repo(table("Alpha: Go", ("b", "C3"), ("a", "C3"))
+                        + table("Beta: Go", ("c", "C3")), files)
+        units = self.plan("c3")["units"]
         self.assertEqual([[m["name"] for m in u["modules"]] for u in units], [["b", "a"], ["c"]])
         self.assertEqual(units[0]["files"], ["internal/b/x.go", "internal/a/x.go"])
         self.assertEqual([u["lines"] for u in units], [6, 3])
-        self.assertEqual(len(self.replan("c2", "--limit", "5")["units"]), 3)
+        self.assertEqual(len(self.replan("c3", "--limit", "5")["units"]), 3)
 
     def test_longest_prefix(self):
         self.setup_repo(table("Alpha: Go", ("a", "C1"), ("a/b", "C2")), {
@@ -200,7 +216,7 @@ class ModuleReviewTest(unittest.TestCase):
         self.assertEqual([u["files"] for u in self.plan("c1")["units"]],
                          [[core + "x.swift"], [app + "x.swift"]])
         got = self.replan("c2")
-        self.assertEqual([u["files"] for u in got["units"]], [
+        self.assertEqual([u["files"] for u in got["units"][:-1]], [
             [core + "Chat/y.swift"], [app + "Connect/y.swift"],
             [app + "New/w.swift", core + "New/deep/w.swift"]])
         self.assertEqual(got["unmapped"], [app + "New", core + "New"])
@@ -254,7 +270,7 @@ class ModuleReviewTest(unittest.TestCase):
         self.assertEqual(got["unmapped"], ["guard"])
         self.assertEqual(got["empty"], [{"path": "internal/guard", "level": "C2"}])
         self.assertEqual(got["go_packages"], ["internal/guard"])
-        self.assertEqual(got["units"], [])
+        self.assertEqual([u["id"] for u in got["units"]], ["architecture"])
 
     def test_empty_module(self):
         self.setup_repo(table("Alpha: Go", ("a", "C1"), ("a/b", "C2"), ("d", "C4")), {
@@ -313,7 +329,7 @@ class ModuleReviewTest(unittest.TestCase):
         self.assertIn("already exists", self.plan("c2", code=1).stderr)
         with open(path, "rb") as f:
             self.assertEqual(f.read(), before)
-        self.assertEqual(os.listdir(self.run_dir), ["units.json"])
+        self.assertEqual(sorted(os.listdir(self.run_dir)), ["units", "units.json"])
 
     def test_plan_changed_worktree(self):
         self.setup_repo(table("Alpha: Go", ("a", "C1")), {"internal/a/a.go": go_file("a", 2)})
@@ -378,6 +394,141 @@ class ModuleReviewTest(unittest.TestCase):
         self.assertEqual(got["unread"], [{"name": "d", "path": "internal/d", "importers": 0}])
         self.assertEqual(self.status(), ["done 0 of 0"])
 
+    def cross(self, got):
+        """The ids of the units that are not a module's own."""
+        return [u["id"] for u in got["units"] if not re.match(r"c[123]-", u["id"])]
+
+    def test_cross_units(self):
+        self.setup_repo(
+            business(
+                ("Daily work", "Mac; Inbox also on iPhone", "`a`, `gone`",
+                 "Views/Home, Inbox (cards), Lost; WatchtowerMobile"),
+                ("Only screens", "Mac", "none of its own.", "Views/Usage; Chat/Deep; tool"),
+                ("Low", "Mac", "`d`", "Views/Bare"))
+            + table("Alpha: Go", ("a", "C1"), ("b", "C1"), ("d", "C4"), ("gone", "C1"))
+            + table("Mac app: screens", ("Home", "C2"), ("Inbox", "C1"), ("Usage", "C2"),
+                    ("Bare", "C4"))
+            + table("iPhone app", ("Features/Inbox", "C1")),
+            {
+                "go.mod": "module example\n",
+                "internal/a/a.go": go_file("a", 2), "internal/b/b.go": go_file("b", 2),
+                "internal/d/d.go": go_file("d", 2),
+                VIEWS + "Home/h.swift": "\n", VIEWS + "Inbox/i.swift": "\n",
+                VIEWS + "Usage/u.swift": "\n", VIEWS + "Bare/b.swift": "\n",
+                "WatchtowerDesktop/Sources/WatchtowerCore/Chat/Deep/c.swift": "\n",
+                "WatchtowerMobile/Sources/Features/Inbox/i.swift": "\n", "tool/t.sh": "\n",
+            })
+        got = self.plan("c1")
+        jobs = ["go-swift", "mac-iphone", "writers"]
+        self.assertEqual(self.cross(got), ["ui-inbox", "ui-iphone-inbox"]
+                         + ["seam-daily-work-" + j for j in jobs])
+        seams = [u for u in got["units"] if u["roles"] == ["seam"]]
+        self.assertEqual([u["group"] for u in seams], jobs)
+        for u in seams:
+            self.assertEqual([m["path"] for m in u["modules"]],
+                             ["internal/a", VIEWS + "Home", VIEWS + "Inbox", "WatchtowerMobile"])
+            self.assertEqual((u["files"], u["tests"], u["lines"]), ([], [], 0))
+            self.assertEqual(u["modules"][0]["worst"], "Loses it")
+        # The module table names `gone` already; the part's line adds only the screen.
+        self.assertEqual(got["missing"], ["gone", "Views/Lost"])
+        ui = got["units"][[u["id"] for u in got["units"]].index("ui-inbox")]
+        self.assertEqual((ui["roles"], ui["level"], ui["files"]),
+                         (["ui"], "C1", [VIEWS + "Inbox/i.swift"]))
+        with open(os.path.join(self.run_dir, "units", "ui-inbox.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f), dict(ui, commit=got["commit"]))
+
+        # No iPhone, no Go: only the writers. The whole code base ends the wave.
+        got = self.replan("c2")
+        self.assertEqual([i for i in self.cross(got) if "only-screens" in i],
+                         ["seam-only-screens-writers"])
+        self.assertEqual([m["path"] for u in got["units"] if "only-screens" in u["id"]
+                          for m in u["modules"]],
+                         [VIEWS + "Usage", "WatchtowerDesktop/Sources/WatchtowerCore/Chat/Deep",
+                          "tool"])
+        self.assertEqual((got["units"][-1]["id"], got["units"][-1]["modules"]),
+                         ("architecture", []))
+        self.assertEqual(got["units"][-1]["roles"], ["architecture"])
+        self.assertEqual(self.cross(self.replan("c3")), [])
+
+        # Named modules; a C4 module brings neither a screen nor a seam.
+        self.assertEqual(self.cross(self.replan("modules", "--module", "b", "d", "Bare")), [])
+        self.assertEqual(self.cross(self.replan("modules", "--module", "Usage")),
+                         ["ui-usage", "seam-only-screens-writers"])
+        got = self.replan("modules", "--module", "b", "d", "--architecture")
+        self.assertEqual(self.cross(got), ["architecture"])
+        self.assertEqual([m["name"] for m in got["units"][-1]["modules"]], ["b", "d"])
+        shutil.rmtree(self.run_dir)
+        self.assertIn("--architecture", self.plan("c1", "--architecture", code=1).stderr)
+
+    def test_cross_units_pilot(self):
+        go = ["dbkey", "secretstore", "purge", "ownerconfirm", "workbenchgit"]
+        self.setup_repo(
+            business(("Sources and connections", "Mac; CLI", "`slack`", "Views/Connections"),
+                     ("Privacy, security and control", "Mac; CLI", "`dbkey`, `purge`", "Views/X"),
+                     ("AI chat and agent actions", "Mac, iPhone", "`ownerconfirm`", "Views/X"))
+            + table("Alpha: Go", ("slack", "C1"), *((n, "C1") for n in go))
+            + table("Mac app: screens", ("Connections", "C2"), ("X", "C1")),
+            dict({"internal/%s/x.go" % n: go_file(n, 2) for n in go + ["slack"]},
+                 **{VIEWS + "Connections/c.swift": "\n", VIEWS + "X/x.swift": "\n"}))
+        self.assertEqual(self.cross(self.plan("pilot")), [
+            "ui-connections",
+            "seam-sources-and-connections-go-swift", "seam-sources-and-connections-writers",
+            "seam-privacy-security-and-control-go-swift",
+            "seam-privacy-security-and-control-writers"])
+
+    def test_ui_units_split(self):
+        self.setup_repo(table("Mac app: screens", ("Inbox", "C1")),
+                        {VIEWS + "Inbox/%s.swift" % n: "a\n" * 6 for n in "ab"})
+        out = self.run_py("plan", "--map", self.map, "--repo", self.repo, "--run", self.run_dir,
+                          "--wave", "c1", "--limit", "10").stdout.splitlines()
+        ui = [u for u in self.units()["units"] if u["roles"] == ["ui"]]
+        self.assertEqual([(u["id"], u["lines"]) for u in ui], [("ui-inbox", 6), ("ui-inbox-2", 6)])
+        self.assertIn("role danger: 2 results, 12 lines", out)
+        self.assertIn("role ui: 2 results, 12 lines", out)
+        self.assertIn("no business parts in the map: no seam units", out)
+
+    def test_parts_unreadable(self):
+        text = business(("Daily work", "Mac", "`a`", "Views/Home"))
+        for broken in (text.replace("### Daily work", "### Daily job"),
+                       text.replace("- **Go:**", "- Go:")):
+            shutil.rmtree(self.repo)
+            self.setup_repo(broken + table("Alpha: Go", ("a", "C1")),
+                            {"internal/a/a.go": go_file("a", 2)})
+            self.assertIn("Daily", self.plan("c1", code=1).stderr)
+
+    def test_briefs_cover_roles(self):
+        """Every role that a plan can hold, and the refuter, has its brief."""
+        spec = importlib.util.spec_from_file_location("module_review_run", RUN_PY)
+        run = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(run)
+        with open(os.path.join(SKILL, "briefs.md"), encoding="utf-8") as f:
+            text = f.read()
+        briefs = dict(re.findall(r"^## (.+)\n((?:(?!## ).*\n)*)", text, re.M))
+        roles = {r for some in run.LEVEL_ROLES.values() for r in some} | set(run.CROSS_ROLES)
+        self.assertEqual(roles, {"danger", "truth", "full", "light", "seam", "ui", "architecture"})
+        for role in sorted(roles) + ["refuter"]:
+            self.assertGreater(len(briefs.get(role, "")), 100, role)
+        for place in ("cmd", "internal", "WatchtowerDesktop", "WatchtowerKit", "WatchtowerMobile",
+                      "WatchtowerChat", "WatchtowerChatText", "WatchtowerInterface",
+                      "internal/db", "internal/hub",
+                      "WatchtowerDesktop/Sources/WatchtowerCore/Database",
+                      "WatchtowerKit/Sources/WatchtowerSync/Replica"):
+            self.assertIn("`%s`" % place, briefs["seam"])
+        # The JSON shapes in the briefs are the ones run.py accepts.
+        shapes = [json.loads(b) for b in re.findall(r"```json\n(.*?)```", text, re.S)]
+        finding = shapes[0]["findings"][0]
+        self.assertEqual(set(finding), set(run.FINDING_FIELDS) | {"known"})
+        self.assertEqual(set(shapes[0]), {"commit", "unit", "role", "findings", "not_reviewed",
+                                          "tests_seen"})
+        unit = self.one_module()
+        at = {"commit": self.units()["commit"], "unit": unit}
+        here = {"location": "internal/a/a.go:1"}
+        self.check(self.raw(unit, "danger", **dict(
+            shapes[0], **at, findings=[dict(finding, **here)])))
+        self.write(os.path.join(self.run_dir, "verdicts", unit + ".json"), json.dumps(dict(
+            shapes[1], **at, verdicts=[dict(shapes[1]["verdicts"][0], **here)])))
+        self.check(os.path.join(self.run_dir, "verdicts", unit + ".json"))
+
     # status
 
     def test_status_truncated(self):
@@ -422,15 +573,15 @@ class ModuleReviewTest(unittest.TestCase):
             self.run_py("fail", "--run", self.run_dir, *args, code=1)
 
     def test_failed_verdicts(self):
-        unit = self.one_module("C2")
-        self.raw(unit, "full", [self.finding("full-1")])
+        unit = self.one_module("C3")
+        self.raw(unit, "light", [self.finding("light-1")])
         self.run_py("fail", "--run", self.run_dir, unit, "verdicts", "--reason", "gave up")
         self.assertEqual(self.status(), ["done 1 of 1", "failed %s verdicts gave up" % unit])
 
     def test_stale_verdicts(self):
-        unit = self.one_module("C2")
-        raw = self.raw(unit, "full", [self.finding("full-1")])
-        path = self.verdicts(unit, "full-1")
+        unit = self.one_module("C3")
+        raw = self.raw(unit, "light", [self.finding("light-1")])
+        path = self.verdicts(unit, "light-1")
         at = os.stat(raw).st_mtime_ns
         os.utime(path, ns=(at, at))
         self.check(path)

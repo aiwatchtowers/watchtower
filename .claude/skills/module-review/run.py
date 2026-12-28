@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Work list, status and validation of a module review run.
 
-  plan      turn the private module map into review units (units.json)
+  plan      turn the private module map into review units (units.json, units/)
   status    list the results that are missing or invalid
   check     validate one result file
   fail      give up one role of a unit
@@ -18,11 +18,13 @@ import subprocess
 import sys
 
 LEVEL_ROLES = {"C1": ["danger", "truth"], "C2": ["full"], "C3": ["light"], "C4": []}
+CROSS_ROLES = ("ui", "seam", "architecture")
 WAVE_LEVEL = {"c1": "C1", "c2": "C2", "c3": "C3"}
 PILOT = {
     "internal/dbkey", "internal/secretstore", "internal/purge", "internal/ownerconfirm",
     "internal/workbenchgit", "WatchtowerDesktop/Sources/Views/Connections",
 }
+PILOT_PARTS = {"Sources and connections", "Privacy, security and control"}
 SEVERITIES = ("Critical", "High", "Medium", "Low")
 VERDICTS = ("confirmed", "rejected", "unproven")
 KNOWN_RE = re.compile(r"(open|accepted|rejected|fixed):\S.*")
@@ -43,6 +45,13 @@ BASES = {
 }
 # The empty base (the repository root) comes last and catches everything else.
 KNOWN_BASES = sorted([GO_BASE] + list(BASES.values()), key=len, reverse=True)
+# Where a folder of a part's "Swift and others" line can start, in this order.
+PART_BASES = ("WatchtowerDesktop/Sources/", "WatchtowerDesktop/Sources/WatchtowerCore/", "")
+# Folder with one module per screen -> the prefix of the names of its ui units.
+SCREENS = {
+    "WatchtowerDesktop/Sources/Views/": "ui-", "WatchtowerMobile/Sources/Features/": "ui-iphone-",
+    "WatchtowerChat/Sources/ChatUI": "ui-chatui",
+}
 SKIPPED_FOLDERS = {"docs", ".claude", ".agents", ".watchtower", "assets", "spikes"}
 CODE_SUFFIXES = (".go", ".swift", ".js", ".mjs", ".ts", ".sh", ".py", ".yml", ".rb", ".sql")
 
@@ -159,6 +168,56 @@ def read_map(path):
             raise Problem("%s: %s is listed twice" % (path, m["path"]))
         seen.add(m["path"])
     return modules
+
+
+def read_parts(path, present):
+    """Returns ([{"name", "iphone", "go", "paths"}], [names found nowhere]) of the map's
+    "Business parts"; present holds every tracked file and folder."""
+    parts, where, lost = [], {}, []
+    inside, part, header = False, None, None
+    for number, line in enumerate(read_text(path).splitlines(), 1):
+        title = re.match(r"(#+)\s+(.*)", line)
+        if title and len(title.group(1)) <= 2:
+            inside, part = title.group(2).strip() == "Business parts", None
+        elif title and inside:
+            part = {"name": title.group(2).strip(), "go": None, "folders": []}
+            parts.append((number, part))
+        if not inside or title:
+            header = None
+            continue
+        cells = cells_of(line)
+        if cells is None:
+            header = None
+        elif header is None:
+            header = cells
+        elif part is None and "Where" in header and len(cells) == len(header):
+            where[re.sub(r"\[(.*?)\]\(.*?\)", r"\1", cells[0])] = cells[header.index("Where")]
+        if part is None:
+            continue
+        if line.startswith("- **Go:**"):
+            part["go"] = [n.strip("/") for n in re.findall(r"`([^`]+)`", line)]
+        elif line.startswith("- **Swift and others:**"):
+            text = re.sub(r"\([^)]*\)|`", "", line.split(":**", 1)[1])
+            for group in text.split(";"):
+                names = [n.strip().strip("/") for n in group.split(",") if n.strip()]
+                prefix = names[0].rpartition("/")[0] if names else ""
+                part["folders"] += names[:1] + [os.path.join(prefix, n) for n in names[1:]]
+
+    out = []
+    for number, part in parts:
+        if part["name"] not in where or part["go"] is None:
+            raise Problem("%s:%d: the part %r has no row in the table of parts, or no Go line"
+                          % (path, number, part["name"]))
+        go = [n for n in part["go"] if GO_BASE + n in present]
+        lost += [n for n in part["go"] if n not in go]
+        paths = [GO_BASE + n for n in go]
+        for folder in part["folders"]:
+            found = [b + folder for b in PART_BASES if b + folder in present][:1]
+            paths += [p for p in found if p not in paths]
+            lost += [] if found else [folder]
+        out.append({"name": part["name"], "iphone": "iPhone" in where[part["name"]],
+                    "go": bool(go), "paths": paths})
+    return out, lost
 
 
 def new_module(name, path, level, group, data="", effects="", worst="", protected="",
@@ -298,27 +357,31 @@ def tests_of(module, files):
             or os.path.dirname(t) in here]
 
 
+def slug(text):
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+
+
+def add_unit(units, name, level, group, modules, files, tests, lines, roles):
+    uid, n, used = name, 1, {u["id"] for u in units}
+    while uid in used:
+        n += 1
+        uid = "%s-%d" % (name, n)
+    units.append({
+        "id": uid, "level": level, "group": group,
+        "modules": [{k: m[k] for k in ("name", "path", "data", "effects", "worst", "protected")}
+                    for m in modules],
+        "files": files, "tests": tests, "lines": lines, "roles": roles,
+    })
+
+
 def build_units(modules, repo, limit):
-    units, used = [], set()
-    groups = {}
+    units, groups = [], {}
     for m in modules:
         groups.setdefault((m["group"], m["level"]), []).append(m)
 
     def add(level, group, name, members, files, tests, lines):
-        slug = "%s-%s" % (level, re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-"))
-        slug = slug.lower()
-        uid, n = slug, 1
-        while uid in used:
-            n += 1
-            uid = "%s-%d" % (slug, n)
-        used.add(uid)
-        units.append({
-            "id": uid, "level": level, "group": group,
-            "modules": [{k: m[k] for k in
-                         ("name", "path", "data", "effects", "worst", "protected")}
-                        for m in members],
-            "files": files, "tests": tests, "lines": lines, "roles": LEVEL_ROLES[level],
-        })
+        add_unit(units, slug("%s-%s" % (level, name)), level, group, members, files, tests,
+                 lines, LEVEL_ROLES[level])
 
     for (group, level), members in groups.items():
         pack = None  # the open unit of small modules: [modules, files, tests, lines]
@@ -344,6 +407,33 @@ def build_units(modules, repo, limit):
             pack = [pack[0] + [m], pack[1] + files, pack[2] + m["tests"], pack[3] + lines]
         close()
     return units
+
+
+def add_ui_units(units, modules, repo, limit):
+    """One unit per screen module; a large one is cut like any other module."""
+    for m in modules:
+        for base, prefix in SCREENS.items():
+            if m["path"] == base or (base.endswith("/") and m["path"].startswith(base)):
+                name = prefix + slug(m["path"][len(base):])
+                for files, lines in slices(m, repo, limit):
+                    add_unit(units, name, m["level"], m["group"], [m], files,
+                             tests_of(m, files), lines, ["ui"])
+
+
+def add_seam_units(units, parts, modules, wave_modules):
+    """Up to three jobs for every part with a file of the wave. A job names no
+    files: the part is where the agent starts, the whole code is where it looks."""
+    by_path = {m["path"]: m for m in modules}
+    touched = {p for m in wave_modules for f in m["files"] for p in parents(f)}
+    for part in parts:
+        if not touched.intersection(part["paths"]):
+            continue
+        members = [by_path.get(p) or new_module(p, p, "", "") for p in part["paths"]]
+        for job, exists in (("go-swift", part["go"]), ("mac-iphone", part["iphone"]),
+                            ("writers", True)):
+            if exists:
+                add_unit(units, "seam-%s-%s" % (slug(part["name"]), job), "", job, members,
+                         [], [], 0, ["seam"])
 
 
 # Who uses a C4 module
@@ -450,9 +540,15 @@ def go_packages(modules):
                    if f.endswith(".go")})
 
 
+def role_lines(units, role):
+    return sum(u["lines"] for u in units if role in u["roles"])
+
+
 def cmd_plan(args):
     if (args.wave == "modules") != bool(args.module):
         raise Problem("--module goes with --wave modules, and only with it")
+    if args.architecture and args.wave != "modules":
+        raise Problem("--architecture goes with --wave modules; c2 has this unit anyway")
     if args.limit < 1:
         raise Problem("--limit must be at least 1")
     units_path = os.path.join(args.run, "units.json")
@@ -470,6 +566,8 @@ def cmd_plan(args):
     present = {p for f in tracked for p in parents(f)}
     missing = [m for m in modules if m["path"] not in present]
     unmapped = assign_files(modules, tracked)
+    parts, lost = read_parts(args.map, present)
+    lost = [n for n in dict.fromkeys(lost) if n not in {m["name"] for m in missing}]
 
     picked = [m for m in pick_modules(modules + unmapped, args.wave, args.module)
               if m["path"] in present]
@@ -477,16 +575,33 @@ def cmd_plan(args):
     empty = [m for m in read if not m["files"]]
     rest = not_taken(modules + unmapped, tracked)
     unread = [m for m in picked if m["level"] == "C4"]
-    units = build_units([m for m in read if m["files"]], repo, args.limit)
+    full = [m for m in read if m["files"]]
+    units = build_units(full, repo, args.limit)
+    add_ui_units(units, full, repo, args.limit)
+    add_seam_units(units, [p for p in parts if args.wave != "pilot" or p["name"] in PILOT_PARTS],
+                   modules + unmapped, full)
+    if args.wave == "c2" or args.architecture:
+        # No modules means the whole code base.
+        add_unit(units, "architecture", "", "architecture",
+                 picked if args.architecture else [], [], [], 0, ["architecture"])
+    for u in units:  # a copy of each unit for its agents
+        write_json(os.path.join(args.run, "units", u["id"] + ".json"), dict(u, commit=commit))
     write_json(units_path, {
         "commit": commit, "wave": args.wave, "repo": repo, "units": units,
-        "unmapped": [m["name"] for m in unmapped], "missing": [m["name"] for m in missing],
+        "unmapped": [m["name"] for m in unmapped], "missing": [m["name"] for m in missing] + lost,
         "unread": count_importers(unread, repo, tracked),
         "empty": [{"path": m["path"], "level": m["level"]} for m in empty],
         "go_packages": go_packages(picked), "not_taken": rest,
     })
     print("%d units, %d lines, %d modules not read (C4)"
-          % (len(units), sum(u["lines"] for u in units), len(unread)))
+          % (len(units), sum(u["lines"] for u in units if u["roles"] != ["ui"]), len(unread)))
+    for role in dict.fromkeys(r for u in units for r in u["roles"]):
+        print("role %s: %d results, %d lines"
+              % (role, sum(role in u["roles"] for u in units), role_lines(units, role)))
+    if not parts:
+        print("no business parts in the map: no seam units")
+    if lost:
+        print("in a business part, not in the code: %s" % ", ".join(lost))
     for title, some in (("not in the map", unmapped), ("in the map, not in the code", missing),
                         ("no code files of its own", empty)):
         if some:
@@ -787,6 +902,8 @@ def main():
     p.add_argument("--wave", required=True, choices=["pilot", "c1", "c2", "c3", "modules"])
     p.add_argument("--module", nargs="+", action="extend", default=[], metavar="NAME",
                    help="a module name, or its path when the name is not unique")
+    p.add_argument("--architecture", action="store_true",
+                   help="also an architecture unit over the named modules")
     p.add_argument("--limit", type=int, default=6000, help="lines of code in a unit")
     command("status", cmd_status, "list missing and invalid results")
     p = command("check", cmd_check, "validate one result file")
