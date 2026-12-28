@@ -21,8 +21,9 @@ final class AgentLauncherTests: XCTestCase {
         for id in [nil, ""] as [String?] {
             XCTAssertTrue(try script(id).hasSuffix(" '/opt/example/agy' '--mode' 'accept-edits'"))
             let prompted = try script(id, prompt: "-fix it")
+            let env = TerminalLaunch.firstPromptEnv
             XCTAssertTrue(
-                prompted.hasSuffix(" '/opt/example/agy' '--mode' 'accept-edits' '-i' \"$\(TerminalLaunch.firstPromptEnv)\""), prompted
+                prompted.hasSuffix(" '/opt/example/agy' '--mode' 'accept-edits' '-i' \"${\(env):+$\(env) }\""), prompted
             )
         }
         XCTAssertTrue(try script(id, resume: true).hasSuffix(" 'accept-edits' '-r' '\(id)'"))
