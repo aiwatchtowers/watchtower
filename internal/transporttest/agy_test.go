@@ -211,6 +211,9 @@ func installAgyHooks(t *testing.T, dir string, wb int64) map[string][]string {
 // watch over a lost transcript: sessionhost's TestAgyWatch_MarksALostTranscript
 // covers the mark that leaves.
 func agyPull(t *testing.T, e *sessionEnv, step sessionStep, _ *sessionResult) error {
+	if step == stepWatchGiveUp {
+		return errors.New("agy: the session host marks a lost transcript, and this suite does not run its watch")
+	}
 	if step != stepInterrupt {
 		return fmt.Errorf("agy: no hook reports %q and no pull signal reads it", step)
 	}

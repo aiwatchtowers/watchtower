@@ -1367,9 +1367,11 @@ var sessionScenarios = []*Scenario{
 		}),
 }
 
-// hooksOnly is the unsupported branch of the transcript-watch rows: an
-// agent with no transcript watch has its row driven by its hooks, and no
-// watch marks it. A hook may still report a watch issue of its own:
+// hooksOnly is the branch of an agent without the row's capability: its hooks
+// drive the row, and nothing in this suite marks it. That does not say the
+// session host has no watch for it: Antigravity's transcript is watched there
+// (sessionhost's TestAgyWatch_MarksALostTranscript), which this suite does not
+// run. A hook may also report a watch issue of its own:
 // OpenCode's plugin does when its event stream is lost
 // (TestOpenCodeLostStreamHoldsEveryLine).
 func hooksOnly(r *sessionResult) error {
