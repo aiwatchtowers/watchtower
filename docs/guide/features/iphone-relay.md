@@ -46,7 +46,15 @@ A Mac can go to Relay only 5 minutes after its last switch: "Switching to Relay 
 A hub with no iCloud path (a Linux box) says "This hub works over Relay only".
 
 ### Remove a tower you no longer use
-<!-- learn: none -->
+<!-- learn
+id: iphone-relay-remove-tower
+title: Free a Relay slot from your iPhone
+text: On the Relay card, tap **Towers on this subscription** and press **Remove** next to the old tower.
+area: iphone
+level: power
+kind: feature
+since: 0.36.0
+-->
 
 On the Relay card (welcome screen too), tap **Towers on this subscription**, then **Remove**. "A tower not on this iPhone" isn't linked here, like an old computer. One linked here is unlinked too.
 

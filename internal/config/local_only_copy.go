@@ -22,7 +22,8 @@ const (
 
 // LocalOnlyCopy is On This Mac Only as the primary gives it to the always-on
 // host. on_battery is not in it: that is about the power of the machine it
-// stands on, so each host keeps its own.
+// stands on, so each host keeps its own. Nor is when_unavailable: the always-on
+// host always waits.
 type LocalOnlyCopy struct {
 	State   string   `json:"state"`
 	Sources []string `json:"sources,omitempty"`
