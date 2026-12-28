@@ -564,13 +564,67 @@ func TestUsageSourceCancelledBuildIsNotCached(t *testing.T) {
 	}
 }
 
-// A failed read, of the spend or of the plans, is not kept for the whole gap:
-// the next pass 30 s later reads again, and a build that worked goes back to
-// the full gap.
+// A retry cancelled after its failed read recovered must not leave the cached
+// error waiting for the full gap: the next Items builds again.
+func TestUsageCancelledRetryKeepsTheShortGap(t *testing.T) {
+	calls, now := 0, usageNow
+	ctx, cancel := context.WithCancel(context.Background())
+	src := newUsageTestSource(openUsageDB(t), UsageOptions{
+		Now: func() time.Time { return now },
+		PlansEnabled: func() (bool, error) {
+			calls++
+			if calls == 1 {
+				return false, errors.New("database is locked")
+			}
+			return true, nil
+		},
+		Spend: func(c context.Context, at time.Time) (UsageSpend, error) {
+			if calls == 2 {
+				cancel()
+				return UsageSpend{}, c.Err()
+			}
+			return fakeUsageSpend(c, at)
+		},
+	})
+	usageItem(t, src)
+	now = now.Add(usageRetryGap)
+	if _, err := src.Items(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled retry = %v", err)
+	}
+	if usageItem(t, src); calls != 3 {
+		t.Fatalf("after the cancelled retry: %d builds, want 3", calls)
+	}
+}
+
+// A clock set back rebuilds at once instead of serving the cache until it
+// catches up.
+func TestUsageClockSetBackRebuilds(t *testing.T) {
+	calls, now := 0, usageNow
+	src := newUsageTestSource(openUsageDB(t), UsageOptions{
+		Now: func() time.Time { return now },
+		Spend: func(c context.Context, at time.Time) (UsageSpend, error) {
+			calls++
+			return fakeUsageSpend(c, at)
+		},
+	})
+	usageItem(t, src)
+	now = now.Add(-time.Hour)
+	if usageItem(t, src); calls != 2 {
+		t.Fatalf("%d builds after the clock went back, want 2", calls)
+	}
+}
+
+// A failed read (the spend, the plans setting or one provider's plan) is not
+// kept for the whole gap: the next pass 30 s later reads again, and a build
+// that worked goes back to the full gap.
 func TestUsageFailedReadIsRetriedBeforeTheGap(t *testing.T) {
-	for _, broken := range []string{"spend", "plans"} {
+	for _, broken := range []string{"spend", "setting", "plan"} {
 		t.Run(broken, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
+				d := openUsageDB(t)
+				if broken == "plan" {
+					exec(t, d, `INSERT INTO plan_usage_status (provider, state, updated_at) VALUES ('codex', 'ok', 'not a time')`)
+				}
 				calls := 0
 				fail := func(read string) error {
 					if read == broken && calls == 1 {
@@ -579,10 +633,13 @@ func TestUsageFailedReadIsRetriedBeforeTheGap(t *testing.T) {
 					return nil
 				}
 				src := Usage(UsageOptions{
-					DB: openUsageDB(t), Now: time.Now,
+					DB: d, Now: time.Now,
 					PlansEnabled: func() (bool, error) {
 						calls++ // the first read of every build
-						return true, fail("plans")
+						if calls == 2 {
+							exec(t, d, `DELETE FROM plan_usage_status`)
+						}
+						return true, fail("setting")
 					},
 					Spend: func(ctx context.Context, now time.Time) (UsageSpend, error) {
 						if err := fail("spend"); err != nil {
