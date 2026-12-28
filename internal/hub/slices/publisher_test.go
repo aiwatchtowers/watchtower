@@ -825,6 +825,23 @@ func TestEveryRecordRefusedUnavailableStopsTheCycle(t *testing.T) {
 		})
 	}
 
+	// The error reaches OnError and callers: it carries the refusal's class,
+	// never the transport's own text.
+	t.Run("the error has no transport text", func(t *testing.T) {
+		r := newRig(t, transport.KindRelay)
+		ask := &fakeSource{kind: "owner_ask"}
+		ask.set(item("1", `{"id":1}`))
+		const canary = "transport-text-canary"
+		r.tr.RefuseWrites(testZone, fmt.Errorf("%s: %w", canary, transport.ErrUnavailable))
+		_, err := r.publisher(ask).Cycle(context.Background(), nil)
+		if !errors.Is(err, transport.ErrUnavailable) {
+			t.Fatalf("Cycle = %v, want unavailable", err)
+		}
+		if strings.Contains(err.Error(), canary) {
+			t.Errorf("the error carries the transport's text: %v", err)
+		}
+	})
+
 	t.Run("Run backs off", func(t *testing.T) {
 		r := newRig(t, transport.KindRelay)
 		ask, target := &fakeSource{kind: "owner_ask"}, &fakeSource{kind: "target"}
