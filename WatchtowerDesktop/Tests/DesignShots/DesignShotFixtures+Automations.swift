@@ -494,7 +494,9 @@ extension AutomationShotFixtures {
                                 text: "This version is not on main. Confirm it to push it.",
                                 buttons: ["review"], confirmPushes: true, stopped: true)),
             ("committed-here", GitShot(line: "In Git · committed here, not on main yet")),
-            ("main-newer", GitShot(line: "In Git · main has a newer version"))
+            ("main-newer", GitShot(line: "In Git · main has a newer version")),
+            ("conflict", GitShot(line: "In Git · differs from main", title: "Also changed on main",
+                                 text: "Your version runs on this Mac.", buttons: ["compare"]))
         ]
         return cards.map { name, shot in
             DesignShot(name: "automation-git-\(name)", size: NSSize(width: 860, height: 360)) {
@@ -507,6 +509,15 @@ extension AutomationShotFixtures {
             DesignShot(name: "automation-git-deleted", size: NSSize(width: 860, height: 220)) {
                 AnyView(deletedCard().detailBackground())
             },
+            DesignShot(name: "automation-git-conflict-deleted", size: NSSize(width: 860, height: 220)) {
+                AnyView(deletedCard(deletedInConflict()).detailBackground())
+            },
+            DesignShot(name: "automation-git-compare", prepare: {
+                try await comparePanel(main: recipeText(at: "08:00"), mine: recipeText(at: "09:00"))
+            }, size: NSSize(width: 760, height: 420)),
+            DesignShot(name: "automation-git-compare-deleted", prepare: {
+                try await comparePanel(main: recipeText(at: "08:00"), mine: nil)
+            }, size: NSSize(width: 760, height: 420)),
             DesignShot(name: "automation-git-list", prepare: { try await gitList() },
                        size: NSSize(width: 1280, height: 620)),
             DesignShot(name: "automation-git-list-deleted", prepare: { try await gitList(opensDeleted: true) },
@@ -570,9 +581,38 @@ extension AutomationShotFixtures {
             rowLine: "Deleted here, still on main")
     }
 
-    private static func deletedCard() -> AnyView {
+    private static func deletedInConflict() -> PushStatusFixture {
+        PushStatusFixture(
+            path: "/w/triage.md", name: "Triage", state: "conflict", automationID: 0, op: "delete",
+            hasBanner: true, bannerTitle: "Also changed on main", bannerText: "You deleted it here.",
+            buttons: ["compare"], rowLine: "Deleted here, still on main")
+    }
+
+    private static func recipeText(at time: String) -> String {
+        """
+        name: Triage
+        summary: Sorts new issues every morning
+        trigger:
+          schedule: weekdays \(time)
+        permissions: [jira:read, llm:light]
+        """
+    }
+
+    /// The panel with its texts read.
+    private static func comparePanel(main: String?, mine: String?) async throws -> AnyView {
+        var object: [String: Any] = ["main_blob": "abc123", "generation": 1]
+        object["main_text"] = main
+        object["mine_text"] = mine
+        let comparison = try JSONDecoder().decode(
+            RecipeComparison.self, from: JSONSerialization.data(withJSONObject: object))
+        let model = RecipeCompareModel(read: { comparison }, resolve: { _ in nil })
+        await model.loadIfNeeded()
+        return AnyView(RecipeComparePanel(model: model, name: "Triage", mainBranch: "main") {}.detailBackground())
+    }
+
+    private static func deletedCard(_ fixture: PushStatusFixture? = nil) -> AnyView {
         do {
-            let status = try XCTUnwrap(PushStatusFixture.decoded([deletedRecipe()]).first)
+            let status = try XCTUnwrap(PushStatusFixture.decoded([fixture ?? deletedRecipe()]).first)
             return AnyView(DeletedRecipeCard(status: status, workbenchName: "acme-app") { _ in })
         } catch {
             return failure(error)

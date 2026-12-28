@@ -144,4 +144,6 @@ package enum AutomationsPanel: Equatable, Sendable {
     case editor(AutomationEditorTarget)
     /// A recipe deleted here whose deletion waits for the owner, by path.
     case deletedRecipe(String)
+    /// **Compare…**: main's text of a recipe beside this Mac's.
+    case compare(path: String, workbenchID: Int64)
 }

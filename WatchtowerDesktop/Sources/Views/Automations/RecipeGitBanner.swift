@@ -11,9 +11,6 @@ struct RecipeGitBanner: View {
     var error: String?
     let onPress: (RecipeGitStatus.Button) -> Void
 
-    /// **Compare…** has no panel to open yet.
-    private var buttons: [RecipeGitStatus.Button] { banner.buttons.filter { $0 != .compare } }
-
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
             ViewThatFits(in: .horizontal) {
@@ -65,7 +62,7 @@ struct RecipeGitBanner: View {
     private var buttonRow: some View {
         HStack(spacing: Spacing.regular) {
             if isActing { ProgressView().controlSize(.small) }
-            ForEach(buttons, id: \.self) { button in
+            ForEach(banner.buttons, id: \.self) { button in
                 Button(button.title) { onPress(button) }
                     .buttonStyle(.kitSecondary)
                     .disabled(isActing)

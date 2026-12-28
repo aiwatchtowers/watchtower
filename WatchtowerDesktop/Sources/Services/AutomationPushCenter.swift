@@ -495,6 +495,12 @@ final class AutomationPushCenter {
         await endPress(path, epoch)
     }
 
+    /// Both versions of a recipe in conflict, for **Compare…**; a read, so it
+    /// takes no press and no lane.
+    func comparison(_ path: String) async throws -> RecipeComparison {
+        try await cli.comparison(path: path)
+    }
+
     /// Records the owner's choice; true when Go took it. It never waits for a
     /// run: Go records it beside one, and the row's new generation ends a push
     /// of the old one. After **Keep Mine** the recipe is sent as soon as the
