@@ -359,13 +359,7 @@ func (s *Switcher) heading() transport.Kind {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r, ok, err := s.record()
-	switch {
-	case err != nil || !ok || r.Done:
-		return s.active
-	case r.Epoch != 0 && r.Next != nil:
-		return r.Next.Target
-	}
-	return r.Target
+	return s.headingOf(r, ok && err == nil)
 }
 
 // readPaying reads who pays for the relay (bounded by the old-side timeout)

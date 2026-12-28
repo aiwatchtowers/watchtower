@@ -756,6 +756,7 @@ func TestSessionReportARequestCutByStopStaysDue(t *testing.T) {
 	if !bytes.Equal(r.stored()[session].Payload, before.Payload) {
 		t.Fatal("a cut run stored a report")
 	}
+	awaitAbandoned(cut.reportRuns)
 	cut.o.Fetch = func(_ context.Context, wb, id int64, network bool) (sessionreport.Report, error) {
 		r.mu.Lock()
 		r.calls = append(r.calls, reportCall{wb, id, network})

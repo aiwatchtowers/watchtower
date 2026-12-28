@@ -1,8 +1,9 @@
+import CloudKit
 import CryptoKit
 import Foundation
 import WatchtowerE2ETesting
 import WatchtowerHostedRelay
-import WatchtowerSync
+@testable import WatchtowerSync
 import XCTest
 @testable import WatchtowerMobile
 
@@ -748,6 +749,362 @@ final class RelayUpgradeWiringTests: XCTestCase {
         XCTAssertFalse(onRelay.contains(wire), "deleted unread")
     }
 
+    // MARK: - A pending switch while iCloud is silent
+
+    func testAPendingSwitchReadsTheRelayWhileEveryCloudKitFetchFails() async throws {
+        let cloudFetch = RemoteFetchRecorder()
+        let (bed, session) = try await requestedBed(cloudFetch: cloudFetch)
+        cloudFetch.failing = true
+        try await bed.writeSwitch(target: .relay, epoch: 2, on: .relay)
+        bed.clock.advance(31)
+        try await fetch(bed, session)
+        XCTAssertEqual(try bed.row()?.link.transport, .cloudKit, "a failed fetch resumes nothing")
+
+        await bed.tickPendingSwitch(session)
+        await bed.root.routeMoves[hubID]?.value
+
+        XCTAssertEqual(try bed.row()?.link.transport, .relay)
+        XCTAssertEqual(try bed.row()?.link.relayUpgrade?.step, .switched)
+        XCTAssertEqual(try bed.session().route, .hostedRelay(macDeviceID: bed.mac.deviceID))
+        XCTAssertFalse(session.pendingSwitch.isRunning, "the old session's timer went with it")
+        XCTAssertFalse(try bed.session().pendingSwitch.isRunning, "nothing is pending")
+    }
+
+    /// The held fetch ends only by the transport's stop: the move reaches the relay while iCloud never answers.
+    func testAPendingSwitchReadsTheRelayWhileACloudKitFetchNeverReturns() async throws {
+        let (bed, session, cloudFetch, hung) = try await hungBed()
+
+        await bed.tickPendingSwitch(session)
+
+        XCTAssertEqual(cloudFetch.heldCount, 1, "the fetch still waits on CloudKit")
+        XCTAssertEqual(try bed.row()?.link.transport, .relay)
+        XCTAssertEqual(try bed.row()?.link.relayUpgrade?.step, .switched)
+        try await pollBounded({ bed.moveTimer.waitingCount == 1 }, "the move does not time its wait")
+        XCTAssertTrue(try bed.session() === session, "within the grace the old session stays")
+        XCTAssertEqual(cloudFetch.cutCount, 0)
+
+        bed.moveTimer.tick()
+        try await pollBounded(
+            { bed.root.env.session(hubID).map { $0 !== session } == true }, "no relay session opened while the fetch hung")
+        XCTAssertEqual(try bed.session().route, .hostedRelay(macDeviceID: bed.mac.deviceID))
+        XCTAssertEqual(cloudFetch.cutCount, 1, "the stop ended the fetch; the test never released it")
+        let fetched = await hung.value
+        XCTAssertFalse(fetched, "the cut fetch failed")
+        let stops = await bed.sides.sessionCloud.last?.stops
+        XCTAssertEqual(stops, 2, "the grace's stop, then the shutdown's")
+        await bed.root.routeMoves[hubID]?.value
+    }
+
+    /// The hung call is the zone poll, a direct database call the engine's cancel does not reach: the real transport's
+    /// own stop ends it, so the move still completes.
+    func testARouteMoveEndsAFetchWhoseZonePollHangs() async throws {
+        let cloudFetch = RemoteFetchRecorder()
+        let (bed, session) = try await requestedBed(cloudFetch: cloudFetch)
+        let engine = HungZonePollEngine()
+        addTeardownBlock { engine.release() }
+        let transport = CloudKitTransport(
+            store: try .inMemory(), scope: .private, hubID: hubID, role: .phone, entitlementPresent: { true },
+            zoneAdmin: NoZoneAdmin(), engineFactory: { _, _ in engine }, now: { Date() }, sleep: { _ in })
+        await transport.start()
+        cloudFetch.transport = transport
+        let hung = Task { await session.refresh(.pull) }
+        try await pollBounded({ engine.isPolling }, "no zone poll began")
+        try await bed.writeSwitch(target: .relay, epoch: 2, on: .relay)
+        bed.clock.advance(31)
+
+        await bed.tickPendingSwitch(session)
+        try await pollBounded({ bed.moveTimer.waitingCount == 1 }, "the move does not time its wait")
+        XCTAssertTrue(try bed.session() === session, "within the grace the old session stays")
+        bed.moveTimer.tick()
+
+        try await pollBounded(
+            { bed.root.env.session(hubID).map { $0 !== session } == true }, "no relay session opened while the zone poll hung")
+        XCTAssertEqual(try bed.session().route, .hostedRelay(macDeviceID: bed.mac.deviceID))
+        XCTAssertTrue(engine.isPolling, "the call itself never returned")
+        _ = await hung.value
+        await bed.root.routeMoves[hubID]?.value
+    }
+
+    /// A row that cannot be read may name another route: the wait for a hung fetch is bounded all the same, or this move
+    /// and every later one behind it would wait for good.
+    func testARouteMoveWithAnUnreadableRowDoesNotWaitForAHungFetchForGood() async throws {
+        let (bed, _, cloudFetch, hung) = try await hungBed()
+        try bed.registry.close()
+
+        bed.root.moveSession(hubID: hubID)
+        try await pollBounded({ bed.moveTimer.waitingCount == 1 }, "the move does not time its wait")
+        bed.moveTimer.tick()
+        await bed.root.routeMoves[hubID]?.value
+
+        _ = await hung.value
+        XCTAssertEqual(cloudFetch.cutCount, 1)
+        XCTAssertNil(bed.root.env.session(hubID), "a session whose transport was stopped does not stay; the hub reads as unopened")
+    }
+
+    /// The row went back to iCloud during the grace: the stopped session would never fetch again, so it is rebuilt.
+    func testACutOffSessionIsRebuiltWhenTheRowWentBack() async throws {
+        let (bed, session, cloudFetch, hung) = try await hungBed()
+        let before = try XCTUnwrap(try bed.row()?.link)
+        await bed.tickPendingSwitch(session)
+        try await pollBounded({ bed.moveTimer.waitingCount == 1 }, "the move does not time its wait")
+
+        XCTAssertTrue(try bed.registry.updateLink(before))
+        cloudFetch.holding = false
+        bed.moveTimer.tick()
+        await bed.root.routeMoves[hubID]?.value
+
+        _ = await hung.value
+        XCTAssertEqual(cloudFetch.cutCount, 1)
+        XCTAssertFalse(try bed.session() === session, "a session with a stopped transport stayed")
+        XCTAssertEqual(try bed.session().route, before.route)
+    }
+
+    func testARouteMoveDoesNotCutAFetchThatEndsWithinTheGrace() async throws {
+        let (bed, session, cloudFetch, slow) = try await hungBed()
+        await bed.tickPendingSwitch(session)
+        try await pollBounded({ bed.moveTimer.waitingCount == 1 }, "the move does not time its wait")
+
+        cloudFetch.release()
+        await bed.root.routeMoves[hubID]?.value
+
+        let fetched = await slow.value
+        XCTAssertTrue(fetched, "the fetch ran to its end")
+        XCTAssertEqual(cloudFetch.cutCount, 0)
+        XCTAssertEqual(bed.moveTimer.waitingCount, 0, "the grace ended with the fetch")
+        let stops = await bed.sides.sessionCloud.last?.stops
+        XCTAssertEqual(stops, 1, "only the shutdown stopped the transport")
+        XCTAssertEqual(try bed.session().route, .hostedRelay(macDeviceID: bed.mac.deviceID))
+    }
+
+    /// A tick finds the relay whatever ran just before it: `resumeAfterFetch`'s limit is not the timer's.
+    func testATickReadsTheRelayRightAfterAnotherResume() async throws {
+        let cloudFetch = RemoteFetchRecorder()
+        let (bed, session) = try await requestedBed(cloudFetch: cloudFetch)
+        bed.clock.advance(15)
+        await bed.root.resumeRelayUpgrades()
+        try await bed.writeSwitch(target: .relay, epoch: 2, on: .relay)
+        bed.clock.advance(15)
+
+        await bed.tickPendingSwitch(session)
+
+        XCTAssertEqual(try bed.row()?.link.transport, .relay, "one interval of the timer, half of one since the resume")
+        await bed.root.routeMoves[hubID]?.value
+    }
+
+    func testATickJoinsAnUpgradePassInFlight() async throws {
+        let (bed, session) = try await requestedBed()
+        let upgrader = try XCTUnwrap(session.relayUpgrader)
+        var link = try XCTUnwrap(try bed.row()?.link)
+        link.relayUpgrade?.askQueued = false
+        XCTAssertTrue(try bed.registry.updateLink(link))
+        let gate = StepLog()
+        upgrader.queue = { _, _ in
+            if gate.append("queue") == 1 { await gate.park() }
+            throw QueueFault()
+        }
+        bed.clock.advance(31)
+        upgrader.resumeOnTimer()
+        try await pollBounded({ gate.parked }, "no pass started")
+
+        for _ in 0..<3 {
+            bed.clock.advance(31)
+            upgrader.resumeOnTimer()
+        }
+        gate.unpark()
+        await upgrader.idle()
+        XCTAssertEqual(gate.all.count, 1, "the ticks behind a slow pass queued none")
+
+        bed.clock.advance(31)
+        upgrader.resumeOnTimer()
+        await upgrader.idle()
+        XCTAssertEqual(gate.all.count, 2, "the next tick starts one again")
+    }
+
+    /// A tick's pass that has not begun when the app leaves reads nothing.
+    func testATicksPassReadsNothingOnceTheAppLeft() async throws {
+        let cloudFetch = RemoteFetchRecorder()
+        let (bed, session) = try await requestedBed(cloudFetch: cloudFetch)
+        try await bed.writeSwitch(target: .relay, epoch: 2, on: .relay)
+        bed.clock.advance(31)
+
+        session.relayUpgrader?.resumeOnTimer()
+        session.setActive(false)
+        await session.relayUpgrader?.idle()
+
+        XCTAssertEqual(try bed.row()?.link.transport, .cloudKit, "no relay read in the background")
+    }
+
+    /// The app leaves during a tick's queue step: the request's relay copy waits for the return and goes out then, once,
+    /// under the same control id.
+    func testTheRelayCopyATickLeftUnwrittenGoesOutOnTheReturn() async throws {
+        let (bed, session, id) = try await owedCopyBed()
+
+        session.setActive(true)
+        await bed.root.resumeRelayUpgrades()
+        let sent = try await bed.relayControls(.transportSwitch)
+        XCTAssertEqual(sent.map(\.id), [id])
+        XCTAssertEqual(try bed.row()?.link.relayUpgrade?.relayCopyOwed, false)
+
+        let saves = bed.relaySaves
+        bed.clock.advance(31)
+        await bed.root.resumeRelayUpgrades()
+        XCTAssertEqual(bed.relaySaves, saves, "written once")
+        let onCloud = try await switchRequests(bed, session)
+        XCTAssertEqual(onCloud.map(\.id), [id], "one request, on both transports")
+    }
+
+    /// Killed with the copy unwritten: the mark is on the row, so the relaunch sends it under the same id.
+    func testARelaunchSendsTheRelayCopyATickLeftUnwritten() async throws {
+        let (bed, _, id) = try await owedCopyBed()
+
+        try await bed.relaunch(self)
+        _ = try await booted(bed)
+        await bed.root.resumeRelayUpgrades()
+
+        let sent = try await bed.relayControls(.transportSwitch)
+        XCTAssertEqual(sent.map(\.id), [id])
+        XCTAssertEqual(try bed.row()?.link.relayUpgrade?.relayCopyOwed, false)
+    }
+
+    /// The hub answered on iCloud before the return: the request ended, and its relay copy never goes out.
+    func testTheRelayCopyOfAnEndedRequestIsNeverSent() async throws {
+        let (bed, session, _) = try await owedCopyBed()
+        try await bed.writeRejection(RelayUpgrade.notPaying, on: .cloudKit)
+        try await fetch(bed, session)
+        XCTAssertEqual(try bed.row()?.link.relayUpgrade?.refusal, .notPaying)
+
+        session.setActive(true)
+        await bed.root.resumeRelayUpgrades()
+
+        let sent = try await bed.relayControls(.transportSwitch)
+        XCTAssertTrue(sent.isEmpty)
+        XCTAssertEqual(try bed.row()?.link.relayUpgrade?.relayCopyOwed, false)
+    }
+
+    /// A record an earlier build wrote reads as owing no copy.
+    func testAnUpgradeRecordWithoutTheRelayCopyMarkOwesNone() throws {
+        let record = RelayUpgradeRecord(step: .requested, requestID: "r", askQueued: true, relayCopyOwed: true)
+        let data = try JSONEncoder().encode(record)
+        XCTAssertEqual(try JSONDecoder().decode(RelayUpgradeRecord.self, from: data), record, "a kill keeps the mark")
+        var json = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        json["relayCopyOwed"] = nil
+        let earlier = try JSONSerialization.data(withJSONObject: json)
+        XCTAssertFalse(try JSONDecoder().decode(RelayUpgradeRecord.self, from: earlier).relayCopyOwed)
+    }
+
+    /// The app leaves while a tick reads the relay mailbox: the answer read there is handled by the next foreground
+    /// pass, with no relay call in between.
+    func testAnAnswerReadAsTheAppLeavesWaitsForTheReturn() async throws {
+        let (bed, session) = try await requestedBed(cloudFetch: RemoteFetchRecorder())
+        let answer = try await bed.writeSwitch(target: .relay, epoch: 2, on: .relay)
+        let upgrader = try XCTUnwrap(session.relayUpgrader)
+        let reads = StepLog()
+        upgrader.afterMailboxRead = {
+            if reads.append("read") == 1 { session.setActive(false) }
+        }
+        let asked = bed.relayOps.count("accountState")
+        bed.clock.advance(31)
+
+        await bed.tickPendingSwitch(session)
+
+        XCTAssertEqual(reads.all.count, 1)
+        XCTAssertEqual(try bed.row()?.link.transport, .cloudKit)
+        XCTAssertFalse(try Bed.handled(session, answer.id))
+        XCTAssertEqual(bed.relayOps.count("accountState"), asked, "no relay call once the app left")
+        let kept = try await bed.relayMailbox()
+        let wire = try TestPhone.transport().wireName(plain: answer.recordName, zone: .relay)
+        XCTAssertTrue(kept.contains { $0.name == wire }, "left for the next pass")
+
+        session.setActive(true)
+        await bed.root.resumeRelayUpgrades()
+        XCTAssertEqual(try bed.row()?.link.transport, .relay)
+        await bed.root.routeMoves[hubID]?.value
+    }
+
+    /// A rejection found there waits as an answer does: not handled and not deleted once the app left.
+    func testARejectionReadAsTheAppLeavesWaitsForTheReturn() async throws {
+        let (bed, session) = try await requestedBed(cloudFetch: RemoteFetchRecorder())
+        let rejection = try await bed.writeRejection(RelayUpgrade.notSupported, on: .relay)
+        let upgrader = try XCTUnwrap(session.relayUpgrader)
+        let reads = StepLog()
+        upgrader.afterMailboxRead = {
+            if reads.append("read") == 1 { session.setActive(false) }
+        }
+        bed.clock.advance(31)
+
+        await bed.tickPendingSwitch(session)
+
+        XCTAssertEqual(reads.all.count, 1)
+        XCTAssertNil(try bed.row()?.link.relayUpgrade?.refusal)
+        XCTAssertFalse(try Bed.handled(session, rejection.id))
+        let kept = try await bed.relayMailbox()
+        let wire = try TestPhone.transport().wireName(plain: rejection.recordName, zone: .relay)
+        XCTAssertTrue(kept.contains { $0.name == wire }, "left for the next pass")
+
+        session.setActive(true)
+        await bed.root.resumeRelayUpgrades()
+        XCTAssertEqual(try bed.row()?.link.relayUpgrade?.refusal, .notSupported)
+        XCTAssertTrue(try Bed.handled(session, rejection.id))
+    }
+
+    /// An unreadable registry says nothing about the request: that tick is skipped and the timer goes on.
+    func testAnUnreadableRowSkipsATickAndKeepsThePendingSwitchTimer() async throws {
+        let cloudFetch = RemoteFetchRecorder()
+        let (bed, session) = try await requestedBed(cloudFetch: cloudFetch)
+        try await bed.writeSwitch(target: .relay, epoch: 2, on: .relay)
+        bed.clock.advance(31)
+        let (read, readOnRow) = (session.readLinkOnRow, session.linkOnRow)
+        session.readLinkOnRow = { throw QueueFault() }
+        session.linkOnRow = { nil }
+
+        await bed.tickPendingSwitch(session)
+        XCTAssertTrue(session.pendingSwitch.isRunning, "a failed read is not \"nothing pending\"")
+        XCTAssertEqual(try bed.row()?.link.transport, .cloudKit, "the tick was skipped")
+
+        (session.readLinkOnRow, session.linkOnRow) = (read, readOnRow)
+        await bed.tickPendingSwitch(session)
+        XCTAssertEqual(try bed.row()?.link.transport, .relay)
+        await bed.root.routeMoves[hubID]?.value
+    }
+
+    /// Away from the foreground nothing reads the relay; the return starts the timer again.
+    func testThePendingSwitchTimerRunsInTheForegroundOnly() async throws {
+        let (cloudFetch, sessionClock) = (RemoteFetchRecorder(), MutableClock())
+        let (bed, session) = try await requestedBed(cloudFetch: cloudFetch, sessionClock: sessionClock)
+        cloudFetch.failing = true
+        XCTAssertTrue(session.pendingSwitch.isRunning, "the filed request started it")
+
+        session.setActive(false)
+        XCTAssertFalse(session.pendingSwitch.isRunning)
+        try await pollBounded({ bed.switchTimer.waitingCount == 0 }, "the timer's wait goes on")
+        try await bed.writeSwitch(target: .relay, epoch: 2, on: .relay)
+        bed.clock.advance(31)
+        bed.switchTimer.tick()
+        await session.relayUpgrader?.idle()
+        XCTAssertEqual(try bed.row()?.link.transport, .cloudKit, "no relay read in the background")
+
+        // Past the peek rule, so the return fetches (and fails) instead of applying what is buffered.
+        sessionClock.advance(60)
+        session.setActive(true)
+        await session.waitForFetches()
+        XCTAssertEqual(try bed.row()?.link.transport, .cloudKit)
+        await bed.tickPendingSwitch(session)
+        await bed.root.routeMoves[hubID]?.value
+        XCTAssertEqual(try bed.row()?.link.transport, .relay)
+    }
+
+    /// A launch with the request already on the row starts the timer; a session with nothing pending has none.
+    func testALaunchAtRequestedStartsThePendingSwitchTimer() async throws {
+        let (bed, session) = try await upgradeBed()
+        XCTAssertFalse(session.pendingSwitch.isRunning, "nothing is pending")
+        try seed(bed, .requested, mac: bed.mac.deviceID)
+
+        try await bed.relaunch(self)
+
+        XCTAssertTrue(try bed.session().pendingSwitch.isRunning)
+        _ = try await booted(bed)
+    }
+
     // MARK: - Unlink
 
     func testUnlinkingAnUpgradingICloudLinkFreesItsSlot() async throws {
@@ -804,9 +1161,19 @@ final class RelayUpgradeWiringTests: XCTestCase {
     /// The bed: an iCloud link naming no relay id for its Mac, its booted session on the ordered path (or not), the
     /// grant naming the Mac's relay identity (or not), the phone no reader of the Mac's data zone yet.
     private func upgradeBed(
-        ordered: Bool = true, macRelay: Bool = true, relayOff: Bool = false
+        ordered: Bool = true,
+        macRelay: Bool = true,
+        relayOff: Bool = false,
+        cloudFetch: RemoteFetchRecorder? = nil,
+        sessionClock: MutableClock? = nil
     ) async throws -> (Bed, HubSession) {
-        let bed = try await Bed.make(self, on: .cloudKit, macRelayID: false, relayOff: relayOff)
+        let bed = try await Bed.make(
+            self,
+            on: .cloudKit,
+            macRelayID: false,
+            relayOff: relayOff,
+            sessionClock: sessionClock,
+            cloudFetch: cloudFetch)
         try await bed.fake.pair(mac: bed.mac.deviceID, phones: [])
         let session = try bed.session()
         await session.waitForBoot()
@@ -820,14 +1187,53 @@ final class RelayUpgradeWiringTests: XCTestCase {
     }
 
     /// An upgrade that asked for the switch (the phone a reader).
-    private func requestedBed() async throws -> (Bed, HubSession) {
-        let (bed, session) = try await upgradeBed()
+    private func requestedBed(
+        cloudFetch: RemoteFetchRecorder? = nil, sessionClock: MutableClock? = nil
+    ) async throws -> (Bed, HubSession) {
+        let (bed, session) = try await upgradeBed(cloudFetch: cloudFetch, sessionClock: sessionClock)
         try await allowReader(bed)
         let outcome19 = await session.upgradeToRelay()
         XCTAssertNil(outcome19.refusal)
         await session.outbox.drain()
         XCTAssertEqual(try bed.row()?.link.relayUpgrade?.step, .requested)
         return (bed, session)
+    }
+
+    /// A requested upgrade whose session's fetch hangs on iCloud, the hub's answer on the relay.
+    private func hungBed() async throws -> (Bed, HubSession, RemoteFetchRecorder, Task<Bool, Never>) {
+        let cloudFetch = RemoteFetchRecorder()
+        let (bed, session) = try await requestedBed(cloudFetch: cloudFetch)
+        addTeardownBlock { @MainActor in cloudFetch.release() }
+        cloudFetch.holding = true
+        let hung = Task { await session.refresh(.pull) }
+        try await pollBounded({ cloudFetch.heldCount == 1 }, "no fetch began")
+        try await bed.writeSwitch(target: .relay, epoch: 2, on: .relay)
+        bed.clock.advance(31)
+        return (bed, session, cloudFetch, hung)
+    }
+
+    /// A requested upgrade whose tick queued the request and then found the app gone, its relay copy unwritten; the
+    /// request's id.
+    private func owedCopyBed() async throws -> (Bed, HubSession, String) {
+        let (bed, session) = try await upgradeBed(cloudFetch: RemoteFetchRecorder())
+        try await allowReader(bed)
+        let upgrader = try XCTUnwrap(session.relayUpgrader)
+        let queue = upgrader.queue
+        // The first queue step fails: the row names the request, which is in no queue and in no mailbox.
+        upgrader.queue = { _, _ in throw QueueFault() }
+        _ = await session.upgradeToRelay()
+        let id = try XCTUnwrap(try bed.row()?.link.relayUpgrade?.requestID)
+        upgrader.queue = { session, id in
+            try await queue(session, id)
+            session.setActive(false)
+        }
+        bed.clock.advance(31)
+        await bed.tickPendingSwitch(session)
+        upgrader.queue = queue
+        let sent = try await bed.relayControls(.transportSwitch)
+        XCTAssertTrue(sent.isEmpty, "nothing reaches the relay once the app left")
+        XCTAssertEqual(try bed.row()?.link.relayUpgrade?.askQueued, true)
+        return (bed, session, id)
     }
 
     /// A bed whose row holds an upgrade at `step` (as a kill there leaves it), relaunched.
@@ -924,8 +1330,45 @@ final class RelayUpgradeWiringTests: XCTestCase {
 /// The queue step's failure in a test.
 private struct QueueFault: Error {}
 
+/// An engine whose zone poll never returns, whatever cancels it, until `release()`; everything else answers at once.
+private final class HungZonePollEngine: SyncEngineDriving, @unchecked Sendable {
+    private let lock = NSLock()
+    private var polling: CheckedContinuation<Void, Never>?
+
+    var isPolling: Bool { lock.withLock { polling != nil } }
+
+    func release() {
+        let held = lock.withLock {
+            defer { polling = nil }
+            return polling
+        }
+        held?.resume()
+    }
+
+    func fetchZoneChanges(_ zoneID: CKRecordZone.ID, since token: Data?) async throws -> PolledZoneChanges {
+        await withCheckedContinuation { call in lock.withLock { polling = call } }
+        return PolledZoneChanges(modifications: [], deletions: [], changeToken: Data("t".utf8), moreComing: false)
+    }
+
+    func add(pendingDatabaseChanges changes: [CKSyncEngine.PendingDatabaseChange]) {}
+    func add(pendingRecordZoneChanges changes: [CKSyncEngine.PendingRecordZoneChange]) {}
+    func fetchChanges(scope zoneIDs: [CKRecordZone.ID]) async throws {}
+    func sendChanges(scope zoneIDs: [CKRecordZone.ID]) async throws {}
+    func existingZoneNames() async throws -> Set<String> { Set(CloudZoneID.allCases.map(\.rawValue)) }
+    func cancelOperations() async {}
+}
+
+private struct NoZoneAdmin: CloudZoneAdministering {
+    func zoneIDs() async throws -> [CKRecordZone.ID] { [] }
+    func record(_ id: CKRecord.ID) async throws -> CKRecord? { nil }
+    func deleteZones(_ ids: [CKRecordZone.ID]) async throws {}
+}
+
 @MainActor
 extension Bed {
+    /// The save calls the relay got.
+    var relaySaves: Int { fake.log.filter { if case .save = $0 { true } else { false } }.count }
+
     /// The hub's `transport_switch_rejected{reason, retry_after_s}` for this phone on `route`.
     @discardableResult
     func writeRejection(_ reason: String, retryAfter: UInt32? = nil, on route: TransportKind) async throws -> ControlPayload {

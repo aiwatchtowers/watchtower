@@ -31,6 +31,14 @@ enum SessionCadence {
     /// drain of a mailbox the phone left (rule 15).
     static let otherMailboxInterval: Duration = .seconds(TransportFollowerPolicy.otherMailboxEvery)
 
+    /// How often a pending switch of transport looks for the hub's answer while the app is active: as
+    /// often as `resumeAfterFetch()` allows itself, which does not hold a tick back (`resumeOnTimer()`).
+    static let pendingSwitchInterval: Duration = .seconds(RelayUpgrade.resumeInterval)
+
+    /// How long a route move lets the old session's fetches run on iCloud before it stops that transport
+    /// (`HubSession.endFetchesForRouteMove`).
+    static let routeMoveFetchGrace: Duration = .seconds(10)
+
     /// The return to the foreground fetches at once unless the last
     /// successful fetch is younger than this: a Control Center peek for
     /// the session on screen, five minutes for the others.

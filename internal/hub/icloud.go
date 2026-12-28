@@ -20,7 +20,7 @@ import (
 // The publisher and processor holds of this file (reason sets: they never
 // lift the admission gate's or the transport switch's).
 const (
-	pauseNoICloud      = "no_icloud"
+	pauseNoICloud      = actions.PauseNoICloud
 	pauseCloudKitReset = "cloudkit_reset"
 )
 

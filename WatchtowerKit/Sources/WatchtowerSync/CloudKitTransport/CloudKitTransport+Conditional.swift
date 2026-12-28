@@ -91,7 +91,7 @@ extension CloudKitTransport: ConditionalTransport {
                 case .send(let id): outgoing.append((index, id))
                 }
             }
-            let results = await modify(outgoing.map { .delete($0.id) })
+            let results = await modify(outgoing.map { .delete($0.id) }, endsOnStop: true)
             for entry in outgoing {
                 outcomes[entry.index] = try settleDelete(items[entry.index], result: results[entry.id])
             }
@@ -144,7 +144,8 @@ extension CloudKitTransport: ConditionalTransport {
     private func serverCopy(_ recordName: String, recordSeq: UInt64) async -> SaveOutcome {
         let id = CKRecord.ID(recordName: recordName, zoneID: zones.zoneID(for: .relay))
         do {
-            guard let server = try await conditionalDatabase().fetchRecord(id) else {
+            let database = conditionalDatabase()
+            guard let server = try await untilStopped({ try await database.fetchRecord(id) }) else {
                 return .refused(.permanent(code: Self.goneCode))
             }
             guard let current = Self.cloudRecord(from: server, zone: .relay) else {
@@ -154,8 +155,14 @@ extension CloudKitTransport: ConditionalTransport {
         } catch let error as CKError {
             return .refused(Self.refusal(for: error))
         } catch {
-            return .refused(.transient(code: error is CancellationError ? "cancelled" : "notCloudKit"))
+            return .refused(Self.refusal(forOther: error))
         }
+    }
+
+    /// The refusal of an error that is not CloudKit's own.
+    private static func refusal(forOther error: any Error) -> TransportRefusal {
+        if error is StoppedDirectCall { return .transient(code: "stopped") }
+        return .transient(code: error is CancellationError ? "cancelled" : "notCloudKit")
     }
 
     private static let goneCode = "gone"
@@ -256,7 +263,9 @@ extension CloudKitTransport: ConditionalTransport {
 
     /// One modify call for `operations`; a request-level `limitExceeded` splits them in halves and retries each
     /// (as `shrinkBatch` does for the engine), down to a single record, which is then too large on its own.
-    private func modify(_ operations: [Operation]) async -> [CKRecord.ID: OperationResult] {
+    /// `endsOnStop`: `stop()` ends the wait (`untilStopped`), for the deletes: a fetch waits on those of the records it
+    /// settled, and a phone's route move on the fetch. A save is not cut off: no fetch waits on one.
+    private func modify(_ operations: [Operation], endsOnStop: Bool = false) async -> [CKRecord.ID: OperationResult] {
         guard !operations.isEmpty else { return [:] }
         var saving: [CKRecord] = []
         var deleting: [CKRecord.ID] = []
@@ -268,7 +277,10 @@ extension CloudKitTransport: ConditionalTransport {
         }
         energy?.record(.sendBatch)
         do {
-            let (saves, deletes) = try await conditionalDatabase().modify(saving: saving, deleting: deleting)
+            let database = conditionalDatabase()
+            let (saves, deletes) = endsOnStop
+                ? try await untilStopped { [saving, deleting] in try await database.modify(saving: saving, deleting: deleting) }
+                : try await database.modify(saving: saving, deleting: deleting)
             var results: [CKRecord.ID: OperationResult] = [:]
             for record in saving {
                 results[record.recordID] = Self.operationResult(saves[record.recordID].map { $0.map(OperationResult.saved) })
@@ -279,8 +291,8 @@ extension CloudKitTransport: ConditionalTransport {
             return results
         } catch let error as CKError where error.code == .limitExceeded && operations.count > 1 {
             let half = operations.count / 2
-            var results = await modify(Array(operations[..<half]))
-            results.merge(await modify(Array(operations[half...]))) { _, new in new }
+            var results = await modify(Array(operations[..<half]), endsOnStop: endsOnStop)
+            results.merge(await modify(Array(operations[half...]), endsOnStop: endsOnStop)) { _, new in new }
             return results
         } catch let error as CKError where error.code == .partialFailure {
             let perItem = error.partialErrorsByItemID ?? [:]
@@ -298,7 +310,7 @@ extension CloudKitTransport: ConditionalTransport {
             if let error = error as? CKError {
                 refusal = Self.refusal(for: error)
             } else {
-                refusal = .transient(code: error is CancellationError ? "cancelled" : "notCloudKit")
+                refusal = Self.refusal(forOther: error)
             }
             return Dictionary(operations.map { ($0.recordID, OperationResult.refused(refusal)) }) { _, new in new }
         }
