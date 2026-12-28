@@ -46,6 +46,7 @@ type AutomationPush struct {
 	Synced                   bool   // the folder was brought into step
 	Generation               int64  // +1 on every enqueue and owner's choice
 	PushedBlob, PushedCommit string // the recipe on main as last seen; an empty blob with a commit = no such file
+	MainExact                bool   // Keep Mine: the push may replace only PushedBlob
 	Detail                   string
 	Attempts                 int
 	NextAttemptAt            *time.Time
@@ -65,7 +66,7 @@ type AutomationPushResult struct {
 }
 
 const automationPushCols = `path, workbench_id, op, recipe_text, state, saved_here, synced, generation,
-	pushed_blob, pushed_commit, detail, attempts, next_attempt_at, notified_at, queued_at, updated_at`
+	pushed_blob, pushed_commit, main_exact, detail, attempts, next_attempt_at, notified_at, queued_at, updated_at`
 
 // enqueueAutomationPush queues op for automation id inside tx, when it is a
 // workbench recipe and matches cond (constant SQL over automations, "" = no
@@ -89,7 +90,7 @@ func enqueueAutomationPush(tx *sql.Tx, id int64, op string, savedHere bool, now 
 				AND automation_pushes.op = excluded.op AND automation_pushes.recipe_text = excluded.recipe_text),
 			workbench_id = excluded.workbench_id, op = excluded.op, recipe_text = excluded.recipe_text,
 			state = excluded.state, generation = automation_pushes.generation + 1,
-			detail = '', attempts = 0, next_attempt_at = NULL, notified_at = NULL, synced = 0,
+			detail = '', attempts = 0, next_attempt_at = NULL, notified_at = NULL, synced = 0, main_exact = 0,
 			queued_at = excluded.queued_at, updated_at = excluded.updated_at`, args...)
 	if err != nil {
 		return false, fmt.Errorf("queueing the push of automation %d: %w", id, err)
@@ -176,10 +177,11 @@ func (db *DB) ListAutomationPushes() ([]AutomationPush, error) {
 func (db *DB) FinishAutomationPush(read AutomationPush, r AutomationPushResult, now time.Time) (bool, error) {
 	res, err := db.Exec(`UPDATE automation_pushes SET
 		state = ?, detail = ?, attempts = ?, next_attempt_at = ?, pushed_blob = ?, pushed_commit = ?, synced = ?,
-		notified_at = CASE WHEN ? THEN notified_at END, updated_at = ?
+		notified_at = CASE WHEN ? THEN notified_at END, updated_at = ?,
+		main_exact = CASE WHEN ? THEN 0 ELSE main_exact END
 		WHERE path = ? AND workbench_id = ? AND generation = ?`,
 		r.State, r.Detail, r.Attempts, nullAutomationTime(r.NextAttemptAt), r.PushedBlob, r.PushedCommit, r.Synced,
-		r.KeepNotified, formatAutomationTime(now), read.Path, read.WorkbenchID, read.Generation)
+		r.KeepNotified, formatAutomationTime(now), r.State == PushPushed, read.Path, read.WorkbenchID, read.Generation)
 	if err != nil {
 		return false, fmt.Errorf("finishing the push of %s: %w", read.Path, err)
 	}
@@ -224,11 +226,11 @@ func (db *DB) MarkAutomationPushNotified(read AutomationPush, now time.Time) err
 func (db *DB) ResolveAutomationPush(read, p AutomationPush, now time.Time) error {
 	res, err := db.Exec(`UPDATE automation_pushes SET
 		op = ?, recipe_text = ?, state = ?, saved_here = ?, synced = ?, generation = generation + 1,
-		pushed_blob = ?, pushed_commit = ?, detail = ?, attempts = ?, next_attempt_at = ?, notified_at = ?,
+		pushed_blob = ?, pushed_commit = ?, main_exact = ?, detail = ?, attempts = ?, next_attempt_at = ?, notified_at = ?,
 		queued_at = ?, updated_at = ?
 		WHERE path = ? AND workbench_id = ? AND generation = ? AND state = ? AND pushed_blob = ? AND pushed_commit = ?`,
 		p.Op, p.RecipeText, p.State, p.SavedHere, p.Synced,
-		p.PushedBlob, p.PushedCommit, p.Detail, p.Attempts, nullAutomationTime(p.NextAttemptAt), nullAutomationTime(p.NotifiedAt),
+		p.PushedBlob, p.PushedCommit, p.MainExact, p.Detail, p.Attempts, nullAutomationTime(p.NextAttemptAt), nullAutomationTime(p.NotifiedAt),
 		formatAutomationTime(p.QueuedAt), formatAutomationTime(now),
 		read.Path, read.WorkbenchID, read.Generation, read.State, read.PushedBlob, read.PushedCommit)
 	if err != nil {
@@ -262,7 +264,7 @@ func scanAutomationPush(row interface{ Scan(...any) error }) (*AutomationPush, e
 	var p AutomationPush
 	var next, notified, queued, updated sql.NullString
 	err := row.Scan(&p.Path, &p.WorkbenchID, &p.Op, &p.RecipeText, &p.State, &p.SavedHere, &p.Synced, &p.Generation,
-		&p.PushedBlob, &p.PushedCommit, &p.Detail, &p.Attempts, &next, &notified, &queued, &updated)
+		&p.PushedBlob, &p.PushedCommit, &p.MainExact, &p.Detail, &p.Attempts, &next, &notified, &queued, &updated)
 	if err != nil {
 		return nil, err
 	}

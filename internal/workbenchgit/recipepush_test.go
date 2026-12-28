@@ -277,11 +277,10 @@ func TestReadVersions(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, RecipeVersions{MergeBaseCommit: base, HeadCommit: head}, got)
 
-	text, err := RecipeText(ctx, f.options(nil), want.Main)
+	onMain, text, err := RecipeOnMain(ctx, sub, "automations/acme.yml", main)
 	require.NoError(t, err)
+	assert.Equal(t, want.Main, onMain)
 	assert.Equal(t, "main\n", string(text))
-	_, err = RecipeText(ctx, f.options(nil), "")
-	assert.Error(t, err)
 }
 
 // An index entry in conflict equals no version, so nobody takes it for
@@ -385,8 +384,9 @@ func TestBuildRecipeCommit_KeepsBytesUnderAutocrlf(t *testing.T) {
 		RecipeCommit{Rel: recipeRel, Slug: "acme", Text: []byte(text), Main: f.fetch(t)})
 	require.NoError(t, err)
 	assert.Equal(t, blob, gitIn(t, f.dir, "rev-parse", c+":"+recipeRel))
-	got, err := RecipeText(context.Background(), f.options(nil), blob)
+	onMain, got, err := RecipeOnMain(context.Background(), f.options(nil), recipeRel, MainRef{Commit: c})
 	require.NoError(t, err)
+	assert.Equal(t, blob, onMain)
 	assert.Equal(t, text, string(got))
 	id, err := RecipeBlobID(context.Background(), f.options(nil), []byte(text))
 	require.NoError(t, err)

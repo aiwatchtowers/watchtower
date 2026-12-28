@@ -660,6 +660,7 @@ func TestPush_IdleRowIsSynced(t *testing.T) {
 func TestPush_RestoredRowTakesTheFolderStep(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
+	r.colleague("digest", v1)
 	r.save("digest", v1)
 	_, err := r.d.Exec(`UPDATE automation_pushes SET state = 'idle', saved_here = 0`)
 	require.NoError(t, err)
@@ -669,6 +670,7 @@ func TestPush_RestoredRowTakesTheFolderStep(t *testing.T) {
 		return ready, nil
 	}
 	gitIn(t, r.work, "fetch", "-q", "origin")
+	main := gitIn(t, r.origin, "rev-parse", "main")
 	for i, wait := range []time.Duration{30 * time.Second, 2 * time.Minute} {
 		r.run(Request{})
 		p := r.wantState("digest", db.PushIdle)
@@ -683,7 +685,7 @@ func TestPush_RestoredRowTakesTheFolderStep(t *testing.T) {
 	assert.True(t, r.wantState("digest", db.PushIdle).Synced)
 	assert.Equal(t, 3, steps)
 	assert.Empty(t, r.run(Request{RetryNow: true}).Results)
-	assert.Empty(t, r.onMain("digest"))
+	assert.Equal(t, main, gitIn(t, r.origin, "rev-parse", "main"), "nothing was pushed")
 }
 
 // main's name.

@@ -54,7 +54,11 @@ type automationsFlags struct {
 	Builtin           string   // preview --builtin
 	RetryNow          bool     // push --retry-now
 	Notified          string   // push --notified
-	Generation        int64    // push --generation
+	Generation        int64    // push and push-resolve --generation
+	Compare           string   // git-status --compare
+	Keep              string   // push-resolve --keep
+	MainBlob          string   // push-resolve --main-blob
+	Restore           bool     // push-resolve --restore
 }
 
 var autoFlags automationsFlags
@@ -156,7 +160,8 @@ func init() {
 		"the content hash of the card as drawn: the press is refused when the card changed since")
 	push := newAutomationsPushCmd()
 	automationsCmd.AddCommand(list, show, validate, rescan, run, dryRun, cancel, runs, steps, enable, disable,
-		confirm, save, del, outputs, wake, auto, reply, reset, upgrade, preview, push)
+		confirm, save, del, outputs, wake, auto, reply, reset, upgrade, preview, push,
+		newAutomationsGitStatusCmd(), newAutomationsPushResolveCmd())
 }
 
 // openAutomationsCmd loads the config and opens the database with the

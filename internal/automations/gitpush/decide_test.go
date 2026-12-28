@@ -21,6 +21,8 @@ func savedRow(blob, commit string) db.AutomationPush {
 func TestDecide_Rules(t *testing.T) {
 	t.Parallel()
 	confirmed := db.AutomationPush{}
+	kept := savedRow("v2", "c")
+	kept.MainExact = true
 	for name, tc := range map[string]struct {
 		p        db.AutomationPush
 		v        workbenchgit.RecipeVersions
@@ -41,6 +43,10 @@ func TestDecide_Rules(t *testing.T) {
 		"HEAD's text, pushed after the merge base":        {savedRow("v2", "c"), versions("v1", "v1", "v0"), "v4", false, verdictConflict},
 		"somebody else's text":                            {savedRow("", ""), versions("other", "v1", "v1"), "v2", false, verdictConflict},
 		"a deletion of somebody else's text":              {savedRow("", ""), versions("other", "v1", "v1"), "", false, verdictConflict},
+		"after Keep Mine, the text the owner compared":    {kept, versions("v2", "v1", "v1"), "v3", false, verdictPush},
+		"after Keep Mine, the merge base's text":          {kept, versions("v1", "v0", "v1"), "v3", true, verdictConflict},
+		"after Keep Mine, HEAD's text":                    {kept, versions("v1", "v1", "v0"), "v3", true, verdictConflict},
+		"after Keep Mine, main has the approved text":     {kept, versions("v3", "v3", "v3"), "v3", true, verdictAlreadyThere},
 		"a deletion of the known text":                    {savedRow("", ""), versions("v1", "v1", "v1"), "", false, verdictPush},
 	} {
 		t.Run(name, func(t *testing.T) {

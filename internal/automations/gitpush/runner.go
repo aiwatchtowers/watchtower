@@ -48,8 +48,8 @@ type Runner struct {
 	// means there is nothing to do.
 	Step func(ctx context.Context, o workbenchgit.Options, step workbenchgit.RecipeStep) (bool, error)
 
-	// after is a seam for tests: "built", "pushed" or "written". An error ends
-	// the run there, as a crash would.
+	// after is a seam for tests: "built", "pushed", "file" (an owner's choice
+	// wrote it) or "written". An error ends the run there, as a crash would.
 	after func(point string) error
 }
 
@@ -331,6 +331,7 @@ func (s *session) send(ctx context.Context, p db.AutomationPush, rc recipe) (rac
 			s.mains.moved(rc.key)
 			return s.send(ctx, p, rc)
 		}
+		bringMain(ctx, rc, main)
 		return false, s.settle(p, db.PushConflict, "")
 	case verdictPush:
 	}
@@ -526,10 +527,13 @@ func (s *session) step(ctx context.Context, p db.AutomationPush, main workbenchg
 	return s.stepDone(p)
 }
 
+var errNoLocalMain = errors.New("the folder has no origin/main yet")
+
 // stepTarget is the commit a later try of the step goes to: the pushed one,
 // not what main got since, or the main this Mac knows for a row that Restore
 // left idle. No commit: as far as this Mac knows, main no longer has the
-// pushed one, and the step must not bring back what was taken back.
+// pushed one, or it got a text the owner has not seen since Restore, and the
+// step must not bring either into the folder.
 func (s *session) stepTarget(ctx context.Context, p db.AutomationPush, rc recipe) (workbenchgit.MainRef, error) {
 	main, found, err := s.mains.local(ctx, rc.key, rc.o)
 	if err != nil {
@@ -537,9 +541,9 @@ func (s *session) stepTarget(ctx context.Context, p db.AutomationPush, rc recipe
 	}
 	if p.State != db.PushPushed {
 		if !found {
-			err = errors.New("the folder has no origin/main yet")
+			return main, errNoLocalMain
 		}
-		return main, err
+		return s.restoredTarget(ctx, p, rc, main)
 	}
 	// Without a ref main.Commit is "", which has no ancestor. A clone whose
 	// refspec leaves main out does not move origin/main when it pushes, so
@@ -549,6 +553,19 @@ func (s *session) stepTarget(ctx context.Context, p db.AutomationPush, rc recipe
 		return workbenchgit.MainRef{}, err
 	}
 	main.Commit = p.PushedCommit
+	return main, nil
+}
+
+// restoredTarget is main while it holds what Restore found there.
+func (s *session) restoredTarget(ctx context.Context, p db.AutomationPush, rc recipe, main workbenchgit.MainRef) (workbenchgit.MainRef, error) {
+	versions, err := workbenchgit.ReadRecipeVersions(ctx, rc.o, rc.rel, main)
+	if err != nil {
+		return main, err
+	}
+	known, err := ownerKnows(ctx, rc, p, versions.Main)
+	if err != nil || !known {
+		return workbenchgit.MainRef{}, err
+	}
 	return main, nil
 }
 
