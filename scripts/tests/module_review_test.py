@@ -189,15 +189,21 @@ class ModuleReviewTest(unittest.TestCase):
         rows = (HEADER + "| `Services` (loose files) | C1 | S | W | x | y | - |\n"
                 "| `%s` | C2 | S | W | x | y | - |\n\n")
         self.setup_repo(
-            "#### Mac app: WatchtowerCore\n\n" + rows % "Services/Chat"
+            # The row of the whole target must not take the new folder either.
+            table("Mac app: targets", ("WatchtowerCore", "C3"))
+            + "#### Mac app: WatchtowerCore\n\n" + rows % "Services/Chat"
             + "#### Mac app: services\n\n" + rows % "Connect",
             {core + "x.swift": "\n", core + "Chat/y.swift": "\n",
-             app + "x.swift": "\n", app + "Connect/y.swift": "\n"},
+             app + "x.swift": "\n", app + "Connect/y.swift": "\n",
+             core + "New/deep/w.swift": "\n", app + "New/w.swift": "\n"},
         )
         self.assertEqual([u["files"] for u in self.plan("c1")["units"]],
                          [[core + "x.swift"], [app + "x.swift"]])
-        self.assertEqual([u["files"] for u in self.replan("c2")["units"]],
-                         [[core + "Chat/y.swift"], [app + "Connect/y.swift"]])
+        got = self.replan("c2")
+        self.assertEqual([u["files"] for u in got["units"]], [
+            [core + "Chat/y.swift"], [app + "Connect/y.swift"],
+            [app + "New/w.swift", core + "New/deep/w.swift"]])
+        self.assertEqual(got["unmapped"], [app + "New", core + "New"])
 
     def test_tests_not_counted(self):
         self.setup_repo(
@@ -231,13 +237,61 @@ class ModuleReviewTest(unittest.TestCase):
             "WatchtowerDesktop/Sources/Views/NewScreen/v.swift": "\n",
         })
         got = self.plan("c2")
-        self.assertEqual(got["unmapped"], ["WatchtowerDesktop", "Views", "NewScreen", "newpkg"])
+        views = "WatchtowerDesktop/Sources/Views"
+        self.assertEqual(got["unmapped"],
+                         ["WatchtowerDesktop", views, views + "/NewScreen", "newpkg"])
         got = self.replan("modules", "--module", "newpkg")
         self.assertEqual(len(got["units"]), 1)
         self.assertEqual(got["units"][0]["roles"], ["full"])
         self.assertEqual(got["units"][0]["files"],
                          ["internal/newpkg/sub/y.go", "internal/newpkg/x.go"])
         self.assertEqual(got["units"][0]["tests"], ["internal/newpkg/a_test.go"])
+
+    def test_unmapped_tests_only(self):
+        self.setup_repo(table("Alpha: Go", ("a", "C1")), {
+            "internal/a/a.go": go_file("a", 2), "internal/guard/g_test.go": go_file("guard", 2)})
+        got = self.plan("c2")
+        self.assertEqual(got["unmapped"], ["guard"])
+        self.assertEqual(got["empty"], [{"path": "internal/guard", "level": "C2"}])
+        self.assertEqual(got["go_packages"], ["internal/guard"])
+        self.assertEqual(got["units"], [])
+
+    def test_empty_module(self):
+        self.setup_repo(table("Alpha: Go", ("a", "C1"), ("a/b", "C2"), ("d", "C4")), {
+            "go.mod": "module example\n",
+            "internal/a/b/b.go": go_file("b", 2), "internal/d/README.md": "x\n"})
+        got = self.plan("c1")
+        self.assertEqual(got["empty"], [{"path": "internal/a", "level": "C1"}])
+        self.assertEqual((got["units"], got["missing"]), ([], []))
+        self.assertEqual(self.replan("c3")["empty"], [])
+
+    def test_sql_and_not_taken(self):
+        self.setup_repo(table("Alpha: Go", ("a", "C1")), {
+            "internal/a/a.go": go_file("a", 2), "internal/a/migrations/1.sql": "a\nb\nc\n",
+            "internal/a/testdata/old.sql": "a\n", "internal/a/testdata/gen.go": "package x\n",
+            "internal/a/p.tmpl": "x", "internal/a/q.tmpl": "x", "Makefile": "x",
+            "docs/x.md": "x", "WatchtowerDesktop/Tests/T.swift": "x",
+            "WatchtowerDesktop/Tests/U.swift": "x",
+        })
+        out = self.run_py("plan", "--map", self.map, "--repo", self.repo,
+                          "--run", self.run_dir, "--wave", "c1").stdout.splitlines()
+        got = self.units()
+        self.assertEqual([(u["files"], u["lines"]) for u in got["units"]],
+                         [(["internal/a/a.go", "internal/a/migrations/1.sql"], 5)])
+        self.assertEqual(got["not_taken"], {".tmpl": 2, "Swift tests": 2, "Makefile": 1})
+        for line in ("not taken: 2 .tmpl", "not taken: 2 Swift tests", "not taken: 1 Makefile"):
+            self.assertIn(line, out)
+
+    def test_phone_extensions(self):
+        phone = "WatchtowerMobile/"
+        self.setup_repo(
+            table("iPhone app", ("App", "C1")) + table("iPhone app extensions", ("NotifyService", "C1")),
+            {phone + "Sources/App/a.swift": "\n", phone + "NotifyService/n.swift": "\n",
+             phone + "Widget/w.swift": "\n", phone + "project.yml": "\n"})
+        got = self.plan("c1")
+        self.assertEqual([u["files"] for u in got["units"]],
+                         [[phone + "Sources/App/a.swift"], [phone + "NotifyService/n.swift"]])
+        self.assertEqual(got["unmapped"], ["WatchtowerMobile/Widget", "WatchtowerMobile"])
 
     def test_missing_folder(self):
         self.setup_repo(table("Alpha: Go", ("a", "C1"), ("gone", "C1")),
@@ -349,6 +403,7 @@ class ModuleReviewTest(unittest.TestCase):
         self.assertEqual(self.status(), ["done 2 of 2", failed])
         # A valid result wins over the failed file.
         self.raw(unit, "danger")
+        self.verdicts(unit, "truth-1")
         self.assertEqual(self.status(), ["done 3 of 3"])
         for args in (("nope", "danger", "--reason", "x"), (unit, "full", "--reason", "x"),
                      (unit, "truth", "--reason", " ")):
@@ -359,6 +414,37 @@ class ModuleReviewTest(unittest.TestCase):
         self.raw(unit, "full", [self.finding("full-1")])
         self.run_py("fail", "--run", self.run_dir, unit, "verdicts", "--reason", "gave up")
         self.assertEqual(self.status(), ["done 1 of 1", "failed %s verdicts gave up" % unit])
+
+    def test_stale_verdicts(self):
+        unit = self.one_module("C2")
+        raw = self.raw(unit, "full", [self.finding("full-1")])
+        path = self.verdicts(unit, "full-1")
+        at = os.stat(raw).st_mtime_ns
+        os.utime(path, ns=(at, at))
+        self.check(path)
+        os.utime(path, ns=(at - 1000000, at - 1000000))
+        self.assertIn("older than the findings", self.check(path, code=1))
+        self.assertEqual(self.status(), ["todo %s verdicts" % unit, "done 1 of 2"])
+
+    def test_pinned_worktree(self):
+        unit = self.one_module()
+        path = self.raw(unit, "danger")
+        source = os.path.join(self.repo, "internal/a/a.go")
+
+        def refused(want):
+            for args in (("status",), ("check", path)):
+                err = self.run_py(args[0], "--run", self.run_dir, *args[1:], code=1).stderr
+                self.assertIn(want, err)
+                self.assertIn(self.units()["commit"], err)
+
+        self.write(os.path.join(self.repo, "untracked.txt"), "x\n")
+        self.check(path)
+        self.write(source, "package a\n")
+        refused("changed")
+        self.git("commit", "-q", "-a", "-m", "y")
+        refused("create it again")
+        shutil.rmtree(self.repo)
+        refused("create it again")
 
     # check
 
@@ -385,6 +471,12 @@ class ModuleReviewTest(unittest.TestCase):
         self.assert_bad_locations(unit, [
             "internal/a/a.go:9999", "internal/a/a.go:4", "internal/a/a.go:0", "internal/a/a.go",
             "internal/a/nope.go:1", "internal/a:1", "a\0b:1"])
+
+    def test_location_surrogate(self):
+        unit = self.one_module()
+        out = self.check(self.raw(
+            unit, "danger", [self.finding("danger-1", location="a\ud800.go:1")]), code=1)
+        self.assertIn("not a path inside the repository", out)
 
     def test_other_commit(self):
         unit = self.one_module()
@@ -518,6 +610,12 @@ class ModuleReviewTest(unittest.TestCase):
             "internal/none": {"percent": None, "reason": "no test files"},
             "internal/broken": {"percent": None, "reason": "failed"},
         })
+        # A log made without -cover is refused, not read as "not run".
+        log = os.path.join(self.tmp, "cover.log")
+        self.write(log, "ok  \texample/internal/cached\t0.1s\n")
+        os.remove(os.path.join(self.run_dir, "coverage.json"))
+        self.assertIn("-cover", self.run_py("coverage", "--run", self.run_dir, log, code=1).stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.run_dir, "coverage.json")))
 
 
 if __name__ == "__main__":

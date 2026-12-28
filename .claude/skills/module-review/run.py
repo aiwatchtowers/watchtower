@@ -39,11 +39,12 @@ BASES = {
     "Shared package: WatchtowerKit": "WatchtowerKit/Sources/",
     "Shared packages: chat and interface": "",
     "iPhone app": "WatchtowerMobile/Sources/",
+    "iPhone app extensions": "WatchtowerMobile/",
 }
 # The empty base (the repository root) comes last and catches everything else.
 KNOWN_BASES = sorted([GO_BASE] + list(BASES.values()), key=len, reverse=True)
 SKIPPED_FOLDERS = {"docs", ".claude", ".agents", ".watchtower", "assets", "spikes"}
-CODE_SUFFIXES = (".go", ".swift", ".js", ".mjs", ".ts", ".sh", ".py", ".yml", ".rb")
+CODE_SUFFIXES = (".go", ".swift", ".js", ".mjs", ".ts", ".sh", ".py", ".yml", ".rb", ".sql")
 
 MODULE_HEADER = ["Module", "Level", "Data", "Effects"]
 FOLDER_HEADER = ["Folder", "Level"]
@@ -133,11 +134,13 @@ def read_map(path):
         row = {k: "" if v == "-" else v for k, v in zip(header, cells)}
         name = names[0].strip("/")
         module_path = base + name
-        if "(loose files)" in cells[0] and base.endswith("/" + name + "/"):
+        loose = "(loose files)" in cells[0]
+        if loose and base.endswith("/" + name + "/"):
             module_path = base.rstrip("/")
         modules.append(new_module(
             name, module_path, cells[1], heading, data=row["Data"], effects=row["Effects"],
-            worst=row.get("Worst mistake", ""), protected=row.get("Protected by", "")))
+            worst=row.get("Worst mistake", ""), protected=row.get("Protected by", ""),
+            loose=loose))
     if not modules:
         raise Problem("%s: no module table found" % path)
     for names, level in top:
@@ -158,10 +161,12 @@ def read_map(path):
     return modules
 
 
-def new_module(name, path, level, group, data="", effects="", worst="", protected=""):
+def new_module(name, path, level, group, data="", effects="", worst="", protected="",
+               loose=False):
     return {
         "name": name, "path": path, "level": level, "group": group, "data": data,
         "effects": effects, "worst": worst, "protected": protected,
+        "loose": loose,  # takes only the files that lie directly in its folder
         "also": [], "files": [], "tests": [],
     }
 
@@ -169,7 +174,7 @@ def new_module(name, path, level, group, data="", effects="", worst="", protecte
 # The repository
 
 def git(repo, *args):
-    p = subprocess.run(["git", "-C", repo] + list(args),
+    p = subprocess.run(["git", "--no-optional-locks", "-C", repo] + list(args),
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if p.returncode != 0:
         raise Problem("git %s in %s: %s"
@@ -201,37 +206,68 @@ def parents(path):
         path = os.path.dirname(path)
 
 
+def left_out(path):
+    parts = path.split("/")
+    return parts[0] in SKIPPED_FOLDERS or "testdata" in parts
+
+
+def find_owner(path, owners):
+    """(module, None), or (None, the folder a module for the path has to be added in)."""
+    for p in parents(path):
+        module = owners.get(p)
+        if module and module["loose"] and os.path.dirname(path) != p:
+            return None, p + "/"
+        if module:
+            return module, None
+    return None, next(b for b in KNOWN_BASES if path.startswith(b))
+
+
 def assign_files(modules, tracked):
     """Puts every code file into its module; returns the modules it had to add."""
     owners = {p: m for m in modules for p in [m["path"]] + m["also"]}
     # Apart from owners: an added folder must not take in the files of another
     # base below it, or a new module there would never be named.
     unmapped = {}
-    tests = []
-    for path in tracked:
-        if not path.endswith(CODE_SUFFIXES) or path.split("/")[0] in SKIPPED_FOLDERS:
-            continue
-        if is_test(path):
-            tests.append(path)
-            continue
-        module = next((owners[p] for p in parents(path) if p in owners), None)
-        if module is None:
-            base = next(b for b in KNOWN_BASES if path.startswith(b))
-            first, below, _ = path[len(base):].partition("/")
-            # A file that lies in the base itself: the module is the base folder.
-            folder = base + first if below or not base else base.rstrip("/")
-            if folder not in unmapped:
-                unmapped[folder] = new_module(
-                    os.path.basename(folder), folder, "C2", "Not in the map")
-            module = unmapped[folder]
-        module["files"].append(path)
+
+    def added(path, base):
+        first, below, _ = path[len(base):].partition("/")
+        # A file that lies in the base itself: the module is the base folder.
+        folder = base + first if below or not base else base.rstrip("/")
+        if folder not in unmapped:
+            name = folder[len(GO_BASE):] if folder.startswith(GO_BASE) else folder
+            unmapped[folder] = new_module(name, folder, "C2", "Not in the map")
+        return unmapped[folder]
+
+    code = [f for f in tracked if f.endswith(CODE_SUFFIXES) and not left_out(f)]
+    for path in code:
+        if not is_test(path):
+            module, base = find_owner(path, owners)
+            (module or added(path, base))["files"].append(path)
     owners.update(unmapped)
-    for path in tests:
-        module = next((owners[p] for p in parents(path) if p in owners), None)
-        # The reviewer searches for Swift tests; a test alone makes no module.
-        if module and not path.endswith(".swift"):
-            module["tests"].append(path)
+    for path in code:
+        # Swift tests have no module; the reviewer searches for them.
+        if is_test(path) and not path.endswith(".swift"):
+            module, base = find_owner(path, owners)
+            if module is None and path.endswith("_test.go"):
+                module = added(path, base)
+            if module:
+                module["tests"].append(path)
     return list(unmapped.values())
+
+
+def not_taken(modules, tracked):
+    """How many tracked files no module holds, by kind."""
+    held = {f for m in modules for f in m["files"] + m["tests"]}
+    counts = {}
+    for path in tracked:
+        if path in held or left_out(path):
+            continue
+        if path.endswith(".swift") and is_test(path):
+            kind = "Swift tests"
+        else:
+            kind = os.path.splitext(path)[1] or os.path.basename(path)
+        counts[kind] = counts.get(kind, 0) + 1
+    return dict(sorted(counts.items(), key=lambda c: (-c[1], c[0])))
 
 
 # Units
@@ -245,7 +281,7 @@ def slices(module, repo, limit):
             out[-1] = (out[-1][0] + [path], out[-1][1] + lines)
         else:
             out.append(([path], lines))
-    return out or [([], 0)]
+    return out
 
 
 def tests_of(module, files):
@@ -342,7 +378,7 @@ def swift_types(text):
 
 def count_importers(modules, repo, tracked):
     """[{"name", "path", "importers"}] of the given C4 modules."""
-    code = [f for f in tracked if not is_test(f) and "testdata" not in f.split("/")]
+    code = [f for f in tracked if not is_test(f) and not left_out(f)]
     go_files = {m["path"]: [f for f in m["files"] if f.endswith(".go")] for m in modules}
     swift_files = {m["path"]: [f for f in m["files"] if f.endswith(".swift")] for m in modules}
 
@@ -406,7 +442,7 @@ def pick_modules(modules, wave, names):
 
 def go_packages(modules):
     return sorted({os.path.dirname(f) or "." for m in modules for f in m["files"] + m["tests"]
-                   if f.endswith(".go") and "testdata" not in f.split("/")})
+                   if f.endswith(".go")})
 
 
 def cmd_plan(args):
@@ -429,14 +465,16 @@ def cmd_plan(args):
     picked = [m for m in pick_modules(modules + unmapped, args.wave, args.module)
               if m["path"] in present]
     read = [m for m in picked if m["level"] != "C4"]
-    empty = [m for m in read if not m["files"] and not m["tests"]]
+    empty = [m for m in read if not m["files"]]
+    rest = not_taken(modules + unmapped, tracked)
     unread = [m for m in picked if m["level"] == "C4"]
-    units = build_units([m for m in read if m not in empty], repo, args.limit)
+    units = build_units([m for m in read if m["files"]], repo, args.limit)
     write_json(units_path, {
         "commit": commit, "wave": args.wave, "repo": repo, "units": units,
         "unmapped": [m["name"] for m in unmapped], "missing": [m["name"] for m in missing],
         "unread": count_importers(unread, repo, tracked),
-        "go_packages": go_packages(picked),
+        "empty": [{"path": m["path"], "level": m["level"]} for m in empty],
+        "go_packages": go_packages(picked), "not_taken": rest,
     })
     print("%d units, %d lines, %d modules not read (C4)"
           % (len(units), sum(u["lines"] for u in units), len(unread)))
@@ -444,6 +482,8 @@ def cmd_plan(args):
                         ("no code files of its own", empty)):
         if some:
             print("%s: %s" % (title, ", ".join(m["path"] for m in some)))
+    for kind, count in rest.items():
+        print("not taken: %d %s" % (count, kind))
 
 
 class Run:
@@ -460,10 +500,20 @@ class Run:
             raise Problem("%s cannot be read: %r" % (path, e)) from None
 
     def need_repo(self):
-        """Without the worktree every location would look wrong."""
+        """Locations hold only in a clean worktree at the commit of the run."""
+        again = "create it again at %s" % self.commit
         if not os.path.isdir(self.repo):
-            raise Problem("the worktree %s is gone; create it again at %s"
-                          % (self.repo, self.commit))
+            raise Problem("the worktree %s is gone; %s" % (self.repo, again))
+        try:
+            head = git(self.repo, "rev-parse", "HEAD").strip()
+            changed = git(self.repo, "status", "--porcelain", "--untracked-files=no").strip()
+        except Problem as e:
+            raise Problem("%s; %s" % (e, again)) from None
+        if head != self.commit:
+            raise Problem("the worktree %s is at %s; %s" % (self.repo, head, again))
+        if changed:
+            raise Problem("the worktree %s has changed files; %s:\n%s"
+                          % (self.repo, again, changed))
 
     def raw_path(self, unit, role):
         return os.path.join(self.folder, "raw", "%s.%s.json" % (unit, role))
@@ -480,7 +530,11 @@ class Run:
             return "not path:line"
         if os.path.isabs(path) or "\0" in path:
             return "not a path inside the repository"
-        full = os.path.realpath(os.path.join(self.repo, path))
+        try:
+            os.fsencode(path)  # a lone surrogate names no file
+            full = os.path.realpath(os.path.join(self.repo, path))
+        except ValueError:
+            return "not a path inside the repository"
         if not full.startswith(os.path.realpath(self.repo) + os.sep):
             return "outside the repository"
         if not os.path.isfile(full):
@@ -563,21 +617,24 @@ class Run:
                 errors.append("%s: test is not a text" % where)
         return errors, findings
 
-    def finding_ids(self, unit):
-        """Ids of the findings in the unit's valid raw files."""
-        ids = []
+    def valid_findings(self, unit):
+        """Finding ids of the unit's valid raw files, and the newest mtime of these files."""
+        ids, newest = [], 0
         for role in self.units[unit]["roles"]:
             errors, findings = self.check_raw(unit, role)
             if not errors:
                 ids += [f["id"] for f in findings]
-        return ids
+                newest = max(newest, os.stat(self.raw_path(unit, role)).st_mtime_ns)
+        return ids, newest
 
     def check_verdicts(self, unit):
         errors, seen = [], []
         data = self.load(self.verdicts_path(unit), unit, None, errors)
         if data is None:
             return errors
-        wanted = self.finding_ids(unit)
+        wanted, newest = self.valid_findings(unit)
+        if os.stat(self.verdicts_path(unit)).st_mtime_ns < newest:
+            errors.append("older than the findings")
         for i, v in enumerate(self.items(data, "verdicts", errors), 1):
             where = "verdict %d" % i
             if not self.check_item(v, where, ("id", "verdict", "reason", "location"), errors):
@@ -690,7 +747,10 @@ def cover_line(line):
 def cmd_coverage(args):
     run = Run(args.run)
     packages = run.data.get("go_packages", [])
-    results = dict(filter(None, map(cover_line, read_text(args.log).splitlines())))
+    log = read_text(args.log)
+    if re.search(r"^ok  \t", log, re.M) and "coverage:" not in log:
+        raise Problem("%s: no coverage in it; run go test with -cover" % args.log)
+    results = dict(filter(None, map(cover_line, log.splitlines())))
     prefix = go_module_name(run.repo) if packages else ""
     out = {}
     for package in packages:
