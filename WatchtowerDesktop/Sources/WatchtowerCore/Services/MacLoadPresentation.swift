@@ -81,6 +81,9 @@ package enum MacLoadPresentation {
         return percent(100 * Double(total - free) / Double(total))
     }
 
+    /// The disk space chart for VoiceOver, by `diskUsedPercent`.
+    package static func spokenDisk(_ usedPercent: String?) -> String { usedPercent.map { "used, " + $0 } ?? absent }
+
     package static func percent(_ value: Double) -> String { "\(whole(value))%" }
 
     private static func swapSize(_ bytes: Double) -> String {
@@ -112,6 +115,8 @@ package struct MacLoadChartData: Equatable, Sendable {
     package let read: [MacLoadChartPoint]
     package let written: [MacLoadChartPoint]
     package let isEmpty: Bool
+    /// False once the charts wait for a new read: their end is a time by then.
+    package var endsNow = true
 
     /// Nil for an answer without a chart: the daemon does not measure yet.
     package init?(_ history: MacLoadHistory, period: MacLoadPeriod) {
@@ -178,7 +183,7 @@ package struct MacLoadChartData: Equatable, Sendable {
         value.formatted(.number.precision(.fractionLength(0...1)).grouping(.never).locale(Locale(identifier: "en_US_POSIX")))
     }
 
-    /// Five times across the axis; the last is now.
+    /// Five times across the axis; the last is now while the charts are current.
     package func ticks(timeZone: TimeZone = .current) -> [(date: Date, label: String)] {
         let format = DateFormatter()
         format.locale = Locale(identifier: "en_US_POSIX")
@@ -192,7 +197,7 @@ package struct MacLoadChartData: Equatable, Sendable {
         return (0..<4).map { index in
             let date = start.addingTimeInterval(quarter * Double(index))
             return (date, format.string(from: date))
-        } + [(end, "now")]
+        } + [(end, endsNow ? "now" : format.string(from: end))]
     }
 
     /// The first of 1, 2, 5, 10, 20, 50, … that is not below `value`.

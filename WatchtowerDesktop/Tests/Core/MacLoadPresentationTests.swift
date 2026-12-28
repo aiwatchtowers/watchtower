@@ -133,6 +133,19 @@ final class MacLoadPresentationTests: XCTestCase {
         XCTAssertEqual(try labels("2026-12-20T12:00:00Z", .week), ["Sun", "Tue", "Thu", "Fri", "now"])
     }
 
+    /// Charts that wait for a new read end at their own time, not in "now".
+    func testOldChartsEndAtTheirOwnTime() throws {
+        var data = try XCTUnwrap(MacLoadChartData(
+            history(start: "2026-12-27T11:00:00Z", end: "2026-12-27T12:00:00Z", step: 60, points: []), period: .hour))
+        data.endsNow = false
+        XCTAssertEqual(data.ticks(timeZone: .gmt).map(\.label), ["11:00", "11:15", "11:30", "11:45", "12:00"])
+    }
+
+    func testAnUnknownDiskShareIsSpokenAsADash() {
+        XCTAssertEqual(Text.spokenDisk("78%"), "used, 78%")
+        XCTAssertEqual(Text.spokenDisk(nil), "–")
+    }
+
     func testDiskSpeedIsInMegabytesOnARoundScale() throws {
         let points = [MacLoadPoint(at: "2026-12-27T10:00:00Z", readPerSecond: 34_000_000, writtenPerSecond: 1_500_000)]
         let data = try XCTUnwrap(MacLoadChartData(

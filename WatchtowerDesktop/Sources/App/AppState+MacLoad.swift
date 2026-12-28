@@ -17,10 +17,26 @@ extension AppState {
             transport: SocketTransport { Constants.activeWorkspaceDir() },
             clock: ContinuousClock(), restartDaemon: nil, startDaemon: nil
         )
-        return MacLoadModel(
+        let model = MacLoadModel(
             get: { await client.readAside(.macLoadGet, params: MacLoadGetRequest()) },
             history: { await client.readAside(.macLoadHistory, params: MacLoadHistoryRequest(period: $0.rawValue)) }
         )
+        dropMacLoadWhenSwitchedOff(model)
+        return model
+    }
+
+    /// Forgets the kept charts when the switch is saved as off, whether or
+    /// not a view shows them then.
+    func dropMacLoadWhenSwitchedOff(_ model: MacLoadModel) {
+        withObservationTracking {
+            _ = sharedConfig.savedMacLoadEnabled
+        } onChange: {
+            Task { @MainActor [weak self, weak model] in
+                guard let self, let model else { return }
+                if !self.sharedConfig.savedMacLoadEnabled { model.drop() }
+                self.dropMacLoadWhenSwitchedOff(model)
+            }
+        }
     }
 
     /// Usage → This Mac, or Plans while the switch is off.

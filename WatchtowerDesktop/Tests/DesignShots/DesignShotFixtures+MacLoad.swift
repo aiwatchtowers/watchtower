@@ -34,6 +34,13 @@ enum MacLoadShotFixtures {
         return .data(data)
     }
 
+    /// Kept from the last time, while the new read runs.
+    static func keptCharts() -> MacLoadCharts {
+        guard case .data(var data) = charts() else { return .waiting }
+        data.endsNow = false
+        return .data(data)
+    }
+
     static func tab(_ live: MacLoadLive, _ charts: MacLoadCharts, period: MacLoadPeriod = .day) -> AnyView {
         AnyView(VStack(spacing: 0) {
             UsageTabs(selection: .constant(.thisMac), tabs: UsageView.Tab.listed(macLoad: true))
@@ -61,6 +68,7 @@ enum MacLoadShotFixtures {
             DesignShot(name: "mac-load-tab-year", size: NSSize(width: 1120, height: 760)) {
                 tab(.answered(load), charts(.year), period: .year)
             },
+            DesignShot(name: "mac-load-tab-return", size: NSSize(width: 1120, height: 760)) { tab(.waiting, keptCharts()) },
             DesignShot(name: "mac-load-tab-new", size: NSSize(width: 560, height: 200)) { tab(.answered(load), .empty) },
             DesignShot(name: "mac-load-tab-no-service", size: NSSize(width: 560, height: 200)) { tab(.noAnswer, .waiting) },
             DesignShot(name: "mac-load-tab-waiting", size: NSSize(width: 560, height: 200)) { tab(.waiting, .waiting) },

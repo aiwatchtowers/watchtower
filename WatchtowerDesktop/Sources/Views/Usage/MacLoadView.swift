@@ -48,8 +48,15 @@ struct MacLoadContent: View {
         }
     }
 
-    /// The picker is there whenever another period may have charts.
-    var showsPeriods: Bool { live.trayState != nil && charts != .empty }
+    /// The picker is there whenever another period may have charts. Before
+    /// the first answer it is there only with charts kept from the last time.
+    var showsPeriods: Bool {
+        switch live {
+        case .waiting: if case .data = charts { true } else { false }
+        case .answered(let state): state.enabled && charts != .empty
+        case .noAnswer: false
+        }
+    }
 
     /// The charts of the picked period, never another one's.
     var drawnCharts: MacLoadChartData? {
@@ -92,7 +99,8 @@ struct MacLoadChartList: View, Equatable {
                                     Line(name: "swap", points: data.swap, color: Tone.warning)],
                   top: data.memoryTop(installed: installedMemory), unit: " GB", spoken: data.spokenMemory)
             chart("Disk space", note: diskUsed.map { "used, " + $0 } ?? "used",
-                  lines: [Line(name: "used", points: data.diskUsed, color: Tone.status("green"))], top: 100, unit: "%")
+                  lines: [Line(name: "used", points: data.diskUsed, color: Tone.status("green"))], top: 100, unit: "%",
+                  spoken: MacLoadPresentation.spokenDisk(diskUsed))
             chart("Disk speed", lines: [Line(name: "read", points: data.read, color: Tone.status("blue")),
                                         Line(name: "write, MB/s", points: data.written, color: Tone.status("green"))],
                   top: data.speedTop, unit: "", spoken: data.spokenSpeed, showsTimes: true)

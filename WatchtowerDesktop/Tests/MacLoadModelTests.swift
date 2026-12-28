@@ -98,7 +98,8 @@ final class MacLoadModelTests: XCTestCase {
         XCTAssertEqual(daemon.gets, 3)
         XCTAssertEqual(daemon.periods, [.day])
         XCTAssertEqual(model.live, .waiting, "old numbers are not shown to the next viewer")
-        XCTAssertEqual(model.charts, .waiting, "nor old charts")
+        XCTAssertTrue(shows(.day), "the last charts stay for the return")
+        XCTAssertFalse(chartsEndNow, "but not under \"now\"")
     }
 
     func testTheTrayAloneReadsNoHistory() async {
@@ -123,6 +124,62 @@ final class MacLoadModelTests: XCTestCase {
 
     private func shows(_ period: MacLoadPeriod) -> Bool {
         if case .data(let data) = model.charts { data.period == period } else { false }
+    }
+
+    private var chartsEndNow: Bool {
+        if case .data(let data) = model.charts { data.endsNow } else { false }
+    }
+
+    /// Back from behind another window: the charts are there at once, with
+    /// their own times until the new read is in.
+    func testTheLastChartsAreShownAtOnceOnReturn() async {
+        model.appear(.tab)
+        await settle("the charts") { chartsEndNow }
+        model.disappear(.tab)
+        daemon.holds = true
+        model.appear(.tab)
+        XCTAssertEqual(model.live, .waiting)
+        let tab = MacLoadContent(live: model.live, charts: model.charts, period: .constant(.day))
+        XCTAssertTrue(tab.showsPeriods)
+        XCTAssertEqual(tab.drawnCharts?.endsNow, false)
+        daemon.release()
+        await settle("the new read") { chartsEndNow }
+        XCTAssertEqual(daemon.periods, [.day, .day])
+    }
+
+    /// Lines that could not be read again do not stay under "now" either.
+    func testAFailedReadLeavesTheChartsWithTheirOwnTimes() async {
+        model.appear(.tab)
+        await settle("the charts") { chartsEndNow }
+        await clock.waitForSleepers(2)
+        daemon.historyFails = true
+        clock.advance(by: .seconds(60))
+        await settle("the failure") { shows(.day) && !chartsEndNow }
+    }
+
+    func testChartsAreHiddenWithoutAnAnswer() {
+        let tab = MacLoadContent(live: .noAnswer, charts: MacLoadShotFixtures.charts(), period: .constant(.day))
+        XCTAssertFalse(tab.showsPeriods)
+    }
+
+    /// Off, by the daemon's word or by the app's switch: nothing is kept.
+    func testSwitchingOffDropsTheCharts() async throws {
+        model.appear(.tab)
+        await settle("the charts") { chartsEndNow }
+        await clock.waitForSleepers(2)
+        daemon.state = MacLoadState(enabled: false)
+        clock.advance(by: .seconds(2))
+        await settle("the daemon is off") { model.charts == .waiting }
+
+        let appState = appState(switchOn: true)
+        let kept = MacLoadModel(charts: MacLoadShotFixtures.charts(), get: { nil }, history: { _ in nil })
+        appState.dropMacLoadWhenSwitchedOff(kept)
+        try appState.sharedConfig.save()
+        await turns()
+        XCTAssertNotEqual(kept.charts, .waiting, "an unrelated save keeps them")
+        appState.sharedConfig.macLoadEnabled = false
+        try appState.sharedConfig.save()
+        await settle("the switch is off") { kept.charts == .waiting }
     }
 
     /// The day's answer comes after the owner picked the week.
@@ -174,6 +231,41 @@ final class MacLoadModelTests: XCTestCase {
         model.appear(.tab)
         await settle("no history") { model.charts == .empty }
         XCTAssertEqual(model.live.note(charts: model.charts), MacLoadPresentation.historyStarts)
+    }
+
+    /// No picker flashes on a return: it is known that there is nothing.
+    func testNoHistoryIsRememberedUntilPointsArrive() async {
+        daemon.points = [.day: [], .year: []]
+        model.appear(.tab)
+        await settle("no history") { model.charts == .empty }
+        model.disappear(.tab)
+        model.appear(.tab)
+        for _ in 0..<200 {
+            XCTAssertFalse(MacLoadContent(live: model.live, charts: model.charts, period: .constant(.day)).showsPeriods)
+            await Task.yield()
+        }
+        await clock.waitForSleepers(2)
+        daemon.points = [:]
+        clock.advance(by: .seconds(60))
+        await settle("the first points") { shows(.day) }
+    }
+
+    /// Nobody waits for the year any more, so it is not asked for.
+    func testTheExtraYearReadIsNotSentForNobody() async {
+        for leaves in [true, false] {
+            let daemon = FakeDaemon()
+            daemon.points = [.day: []]
+            daemon.holdsHistory = true
+            let model = MacLoadModel(clock: clock, get: daemon.get, history: daemon.history)
+            model.appear(.tab)
+            await settle("the day is asked") { daemon.periods == [.day] }
+            if leaves { model.disappear(.tab) } else { model.period = .week }
+            await turns()
+            daemon.release()
+            await turns()
+            XCTAssertEqual(daemon.periods, leaves ? [.day] : [.day, .week])
+            if !leaves { model.disappear(.tab) }
+        }
     }
 
     /// The Mac slept through the period: the other periods stay in reach.
@@ -259,8 +351,12 @@ final class MacLoadModelTests: XCTestCase {
         }
         XCTAssertEqual(daemon.periods, [.day])
         model.appear(.tab)
+        await clock.waitForSleeper(at: .seconds(2)) // the charts' read is started before it
+        await turns()
+        XCTAssertEqual(model.charts, .waiting)
         daemon.release()
         await settle("the shared answer") { shows(.day) }
+        XCTAssertEqual(daemon.periods, [.day], "no read of its own")
     }
 
     /// The memory chart's scale does not jump when a reading fails.
