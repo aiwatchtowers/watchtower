@@ -1,0 +1,121 @@
+# Antigravity CLI as a harness (2026-12-27)
+
+Antigravity CLI (`agy`) is a harness module, `internal/harness/agy`: an LLM provider (`ai.provider: agy`) and a Workbench session agent (kind `agy`). Design: [2026-12-13-agy-harness-design.md](../superpowers/specs/2026-12-13-agy-harness-design.md); plan: [2026-12-14-agy-harness.md](../superpowers/plans/2026-12-14-agy-harness.md). The captured facts it relies on are the spec's "Live capture" section and `internal/harness/agy/testdata/l0/` (agy 1.6.4). How to add another harness: [adding-a-harness.md](adding-a-harness.md).
+
+## What works
+
+| Area | With Antigravity CLI |
+|---|---|
+| Background AI (digests, briefing, tracks, …) | yes, `NewGenerator`; no default models, agy uses its own |
+| Image descriptions for Knowledge search | yes (`caps.images`) |
+| The chat, `ai query`, Inbox Tune | yes, with Watchtower's tools and images, and a folder through Watchtower's folder tools; no PDFs, web search, commands or file edits, claude.ai tools or Quick Connections |
+| An automation's `agent()` | yes, `NewAgentClient`, always a background role |
+| Workbench session | yes: start, resume, state, ask guard, Workchat feed, analytics |
+| Onboarding and Settings | yes: an **AI agent** tile, install and sign-in, path field, **Default Agent** |
+| Agent coach and tuning | yes: `AGENTS.md`, `~/.gemini/GEMINI.md`, `.agents/skills` |
+| Plan limits | yes (`quota`), from `agy usage --json` |
+| Reserve provider | not a default peer (`reserve_peer` empty); only when the owner lists `agy` in `ai.fallback` by hand |
+| **Connect with an agent**, Live Slack | no (`connect` none) |
+| Watchman | no: `Unguarded`, see Limits |
+| Phone | the session, its state and its chat show; a line and **Finish** go in once a turn has ended (`phone_input`), never while agy works (`midturn_input` false); no permission answer, no interrupt |
+| Agent bus | a message is typed into the terminal (`native_route` empty); a stopped session is never woken (`wake` false) |
+
+What the module does not support is named, with the reason, in its `Caps().Unsupported` (`conformance.go`).
+
+## Key files
+
+- `module.go`: `Info`, `Caps`, the provider row. `presentation.go`, `setup.go`, `authstatus.go`, `models.go`: texts, install recipes, the binary lookup, the sign-in probe, the model list.
+- LLM side: `clients.go`, `llm.go`, `chat.go`, `private_root.go`, `isolation.go`, `tool_guard.go`, `child.go`, `failure.go`, `usage.go`, over `internal/harness/acpkit`.
+- Session side: `session.go` (the adapter), `launch.go` (`harness.CLILauncher`), `trust.go`, `workbench_install.go`, `normalize.go`, `toolwindow.go`, `feed*.go`, `analytics.go`, `coach.go`, `plan_usage.go`.
+- Host side, neutral: `internal/db/terminal_open_tools.go` (migration 00275), `internal/sessionhost/toolgate.go`, `internal/sessionstart/fresh.go`.
+
+The binary is `agents.agy.path` when that names a file, else the first `agy` in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, then `PATH`; no login shell is asked. The sign-in probe is `agy login --status` with a 5 s limit: exit 0 signed in, 1 signed out, anything else unknown. Its output is thrown away. The model list is `agy models` (20 s limit), which sends no prompt.
+
+## An LLM call
+
+Calls speak ACP (`agy acp`), one process per call. A chat keeps its process between turns, except for a chat that reads a folder. No `authenticate` request is sent.
+
+- **A private root.** Every call (chat, background, the onboarding check) runs on a root of its own, `~/.local/share/watchtower/.agy-home/<random>` (0700, held by a flock, removed at the end). The flags are `--gemini-dir`, `--app-data-dir` and `--agent watchtower-text`. So the owner's history, MCP servers and settings stay out, and no prompt stays on disk. After a killed Watchtower the root stays until the next agy call sweeps it. When the root cannot be made, the call fails as `capability`. It is never run on the owner's root, and no other provider takes its place. See [files-outside-db.md](files-outside-db.md).
+- **Tools.** The root's settings deny writes, commands and URL reads, and the agent file removes web search. `tool_guard.go` then allows only Watchtower's own MCP tools, the resource list of our server, and reads of our tools' descriptions and long results. Any other tool call kills the process group and the turn fails. An agy that ignores the agent file has its `search_web` seen only once it runs. There is no `ChatGate`: agy lists resources without asking.
+- **Modes.** A batch call runs in `plan`, a chat in `accept-edits`, never in `auto`. The model and `thought_level` are session options. The system prompt goes in front of the request. Images are the only attachment; anything else fails as `capability`.
+- **A folder** (`read_folder: folder_tools`). `SetReadFolder` gives the call the folder tools of the `watchtower` server; agy runs in its own empty folder. The server gets `--config` and `--workspace` (`acpkit.ConfigScope`). At the end of the turn it must still live (`acpkit.ToolServerAlive`), else the turn fails. Tests: `TestAgyFolder_Profile`, `TestAgyFolder_ToolsMustLiveToTheEnd`, `TestAgyFolder_GuardPassesOnlyOurTools`.
+- **Turn cap** (`turn_cap: counted`, AUTO-08): an `agent()` call over its cap fails as `budget` ("stopped after %d model turns"), counted from agy's `usage_update` messages. Tests: `TestAgyMaxTurns` and its `_KeptSession`, `_RefusalIsNoBudget`, `_CancelIsNoBudget`.
+- **An empty answer is an error** (`invalid_output`).
+
+## A session
+
+`agy --mode accept-edits`, plus `-i <brief>` on a start and `-r <id>` on a resume. Every launch passes `--mode accept-edits`, because the default agent mode of 1.6.4 is `auto`. No `--model` and no `--effort` are passed (#3775).
+
+**Two files in the bench folder** (`workbench_install.go`): `.agents/hooks.json` and `.agents/mcp_config.json`. agy takes no per-run flag for hooks or MCP servers, and nothing user-level is installed.
+
+- Our entry is merged in under the name `watchtower-workbench`; the owner's entries stay. A malformed file is left alone and nothing is written. A symlink that leaves the folder is refused. Skills go to `.agents/skills`, and the files the install created are listed in `.git/info/exclude`.
+- Each hook command starts with `[ -z "$WATCHTOWER_TERMINAL_SESSION_ID" ] ||` and ends with `|| true`: an `agy` started outside Watchtower does nothing with them.
+- The MCP entry carries **no `--config`**. Hooks and server read `WATCHTOWER_CONFIG_PATH`, which the session's environment gives to the agent and all it starts (`Spec.WithConfigFile` in `internal/sessionstart/launch.go`; golden `mcp_stdio_child`), as Claude Code's do.
+- Removal takes only our entries, and leaves a folder whose MCP entry names another workbench.
+
+| agy hook | Runs |
+|---|---|
+| `SessionStart`, `PreInvocation`, `PreToolUse`, `PostToolUse`, `PostInvocation` | `workbench hook --agent agy` session state, 5 s limit; none decides on a tool call |
+| `Stop` | the ask guard and session state, 30 s limit |
+
+**The conversation id** is agy's own. It and the transcript path come from the root `SessionStart` and from every `PreInvocation`. `-r <id>` runs no `SessionStart`: the first hook of a resumed run is `PreInvocation`. An unknown id silently opens an empty conversation.
+
+**State.** `PreInvocation` with `invocationNum` 0 is the owner's prompt. `Stop` is idle, or failed when it names an error; with `fullyIdle` false the session stays working. Only the failure's type is kept, not its text. A subagent's events (`conversationId` not equal to `rootConversationId`) change only its tool calls. When `Stop` fires the transcript already holds the whole final answer; a turn ending in an error was not probed. `/compact` appends a `CHECKPOINT` step and `Stop` fires after it.
+
+**Folder trust** (`trust.go`). agy asks once per exact path, so before a start the main folder's trust is copied to its worktree in `~/.gemini/antigravity-cli/settings.json` (`trustedWorkspaces`), with our own record in `agy-trust.json`. It never stops a start, and `CleanupFiles` takes copied entries back when the worktree or the main folder's trust is gone.
+
+## The home and the recorded home
+
+The home is `~/.gemini/antigravity-cli`. The transcript is the path the hooks stored, else the one the module locates there. The feed and analytics only read it.
+
+## Start or resume
+
+A resume first looks at the stored transcript (`internal/sessionstart/fresh.go`). When there is no stored conversation or its file is gone, the session starts fresh and says so, since `-r` with an unknown id would open an empty conversation without a word. Tests: `TestAgyResumeMissingTranscriptStartsFresh`, `TestAgyResumeWithoutIDStartsFresh`, `TestAgyRunMovesToTheNewConversation`.
+
+**Before the first hook** of a run nothing is submitted, and the row says "May be waiting in the terminal". agy can be waiting at its folder trust question or its first-run wizard, and reports neither. A resumed session holds lines the same way until the owner submits a prompt in it on the Mac. Tests: `TestAgyNothingSubmittedBeforeFirstHook`, `TestAgyResumedHoldsUntilFirstPrompt`, `TestAgyResumedHeldLineExpires`, `TestAgyResumedHoldSurvivesRestart`.
+
+## A line from the phone or another session
+
+agy reports no permission prompt. So an open tool call (`PreToolUse` with no `PostToolUse` yet, a subagent's too) **holds the Return**: the line is pasted and goes when no call is open. The open calls are in `terminal_sessions.agent_open_tools`.
+
+- No `PostToolUse` comes for a denied, declined or interrupted call. The next event of that conversation closes it; a subagent's call closes only with the parent's `fullyIdle` `Stop` or the end of the program.
+- Approving one of two parallel calls leaves the other's prompt open; declining one ends the turn.
+- An interrupted or declined turn sends no hook. The session host reads it from the transcript.
+
+Tests: `TestAgySubagentToolHoldsReturn`, `TestAgyParallelToolCalls`, `TestAgyToolWindowClosedByStop` with `ByInterrupt`, `ByExit`, `ByTheNextPrompt`, `TestProj12_AgyAnswerHeldWhileToolOpen`. The composer: CR submits, `0x0A` is a new line, backspace removes exactly (`TestAgyComposerProfile`).
+
+## Usage
+
+- **LLM ledger:** one `llm_calls` row per sent turn, also a failed or cancelled one, with agy's token counts; a turn without them is estimated. agy reports no cost.
+- **Plan limits:** `agy usage --json` on the owner's root, 10 s limit. See [claude-plan-limits.md](claude-plan-limits.md).
+- **Session analytics:** from the transcript of the session's own row. Its limits are in [agent-analytics.md](agent-analytics.md).
+- **Workchat feed:** limits in [session-chat-feed.md](session-chat-feed.md). A chat already open keeps its old text when a line far back is rewritten in place, until it is reopened (the cursor checks only the last 4 KB).
+
+## When something fails
+
+| What | Result |
+|---|---|
+| No `agy` | "Antigravity CLI was not found — install it or set agents.agy.path in Watchtower's config, then try again." |
+| A call while signed out | "Sign in to Antigravity CLI: run agy login in a terminal" |
+| An account with no plan | "This Google account has no Antigravity plan. Sign in with an account that has one, or pick another agent" |
+| No private root | `capability` (`isolation_unavailable`); nothing runs |
+| agy crashes | `transport_crashed` |
+| A quota refusal | `quota`, with no reset time. Its sentences are not verified against a real exhausted account |
+| A plan-limits read | a code only (`failed`, `format`, `timeout`, `cancelled`, `cli_missing`); signed out reads as `failed` |
+| A transcript the reader does not know | a notice in the chat ("This Antigravity writes a chat format Watchtower does not know") |
+
+## Limits
+
+- **No start brief.** agy has no `HookBrief` entry and `PrepareSession` does not use `PrepareInput.Brief`, so a session gets neither the workbench board brief nor the owner's session instructions at start (the MCP tools and the skill are there).
+- **No Watchman.** A hook that crashes or times out fails open in agy, so Watchman neither takes nor starts an agy session (`TestWatchmanTakesNoAgySession`, `TestWatchmanStartsNoAgySession`).
+- **No permission state** and no permission answer from the phone. No wake.
+- A nested `agy -p` in the session's folder can move the row to its conversation (accepted in v1).
+- **On This Mac Only:** agy never gets ticked data (`providers.TakesTicked`).
+- Gemini CLI reads the same `~/.gemini/GEMINI.md`: a coach edit of it reaches both. `~/.gemini/config/skills` is read, not written, in v1. A repository's `GEMINI.md` is read, never written.
+- Hooks are per folder: a folder set up before agy was installed needs integrating again.
+
+## Checked live, and not
+
+Captured on 1.6.4 (the spec's "Live capture" and `testdata/l0/`): the ACP handshake and a turn with MCP tools, a stdio MCP server as a child, the signed-in and signed-out answers, the hook payloads, the `Stop` continuation, the transcript form, `/compact`.
+
+**Not captured:** a hook answering `ask`, a model error in `Stop`, a subagent's permission prompt, the end of a subagent, an exhausted quota, automatic compaction.

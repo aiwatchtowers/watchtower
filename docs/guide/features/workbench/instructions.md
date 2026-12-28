@@ -1,6 +1,6 @@
 # Your instructions
 
-Your instructions are standing directions you write once ("answer me in English", "test only what you touched") and every agent in a workbench, and the AI chat, follows. They work the same for Claude Code, Codex, OpenCode and GitHub Copilot.
+Your instructions are standing directions you write once ("answer me in English", "test only what you touched") and every agent in a workbench, and the AI chat, follows. They work the same for Claude Code, Codex, OpenCode and GitHub Copilot. An [Antigravity](antigravity.md) session does not get them at its start.
 
 ## Why use it
 

@@ -30,7 +30,7 @@ GitHub Copilot runs every background feature, Watchtower's tools and images. It 
 
 Antigravity does the same as GitHub Copilot here, and reads a project folder with the same limits. Unlike GitHub Copilot, it shows its [plan limits](../features/plans.md).
 
-Setup checks the Claude, Codex, OpenCode or Copilot tool and keeps **Continue** off until it finds one ([Set up Watchtower](../start/setup.md)). When no provider is picked and only Codex is installed, setup picks Codex for you. If Watchtower cannot find the tool, set its path under **Settings → System → AI** (the field shows "Auto-detect"), then press **Test connection**. The main chat also has a provider and model pill for switching per chat. If your company's profile limits providers, the provider picker in **Settings → System → AI** lists only those; a configured provider it forbids shows "(not allowed)" there, and every AI call fails until you pick another.
+Setup checks the Claude, Codex, OpenCode, Antigravity or Copilot tool and keeps **Continue** off until it finds one ([Set up Watchtower](../start/setup.md)). When no provider is picked and only Codex is installed, setup picks Codex for you. If Watchtower cannot find the tool, set its path under **Settings → System → AI** (the field shows "Auto-detect"), then press **Test connection**. The main chat also has a provider and model pill for switching per chat. If your company's profile limits providers, the provider picker in **Settings → System → AI** lists only those; a configured provider it forbids shows "(not allowed)" there, and every AI call fails until you pick another.
 
 ### What OpenCode and GitHub Copilot read in a folder
 <!-- learn
@@ -108,6 +108,7 @@ Defaults:
 - **Codex:** `gpt-5.6-luna` (light) and `gpt-5.6-sol` (strong), the models the Codex tool offers on a ChatGPT sign-in. A newer model such as `gpt-6-astra` needs an up-to-date Codex: run `codex update`, then type it into **Strong model**.
 - **Ollama / Local:** none, so pick a model; one model then serves both tiers.
 - **OpenCode:** none. While a tier is empty, OpenCode picks a model of a provider you signed in to or defined; Watchtower does not read the default in your own `opencode.json`. To choose one, type it as `provider/model`. OpenCode's own free models work only when you type one.
+- **Antigravity:** none. `agy` picks the model; to choose one, type its name.
 - **GitHub Copilot:** `auto` for both tiers, so Copilot picks the model. To choose one, type its name.
 
 Override either tier in **Light model** and **Strong model**, or press **Provider default** to clear it.
@@ -285,7 +286,7 @@ changed: Usage now shows every AI call by job, with cost, on the Watchtower tab.
 
 Reading the numbers:
 
-- Cost is what the provider reports, which for Claude is the price at API rates even on a subscription, so it is not your bill. A figure with **≈** is an estimate from a price table, and **≥** means some calls have no price (Codex, GitHub Copilot and local models), so the real total is higher; those calls still count in the token columns.
+- Cost is what the provider reports, which for Claude is the price at API rates even on a subscription, so it is not your bill. A figure with **≈** is an estimate from a price table, and **≥** means some calls have no price (Codex, Antigravity, GitHub Copilot and local models), so the real total is higher; those calls still count in the token columns.
 - A grey line under the totals names every gap in them: calls where the provider gave no usage (counted by length), calls with no price, and **Untagged** calls, which a Watchtower job lists with the command that made it.
 - The tab starts counting from the first AI call after the update ("Recording starts with the next AI call"), keeps 90 days and refreshes every minute. Home shows today's total as **AI spend** (Watchtower, your automations and chats, without workbenches).
 - A call that could not be written anywhere is missing from the tab; the cause (usually a full disk) leaves a line in `watchtower.log`.

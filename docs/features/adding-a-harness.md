@@ -776,3 +776,30 @@ A harness with its own plan usage needs no host change (`agy` is the example):
   a file its own config names, as OpenCode does.
 
 See [opencode-harness.md](opencode-harness.md).
+
+## Lessons from Antigravity
+
+See [agy-harness.md](agy-harness.md).
+
+- **The harness may pick the conversation id.** Take it, with the transcript
+  path, from the hooks, and move the row when it changes. Check what resume
+  does with an unknown id: agy silently opens an empty conversation, so look
+  for the stored transcript first and start fresh when it is gone. A resumed
+  run may send no start hook at all.
+- **No permission event means an open-tool-call hold.** A prompt no hook
+  reports can be on screen while any tool call is open, so keep the Return of a
+  typed line until none is (`terminal_sessions.agent_open_tools`), a
+  subagent's calls too. Then decide what closes a call that sends no end event
+  (denied, declined, interrupted, the process gone).
+- **Hooks in a project file** fire for every run of the CLI in that folder. Each
+  command does nothing without `WATCHTOWER_TERMINAL_SESSION_ID` and never fails
+  the agent. Merge our entry beside the owner's, leave a malformed file alone,
+  and remove only what we wrote.
+- **Model calls may need a private root,** also when the CLI has no
+  switch per call for MCP servers and history. When it cannot be made, refuse
+  the call (`capability`): never use the owner's root or another provider.
+- **On This Mac Only.** Keep the harness out of `config.DefaultFallbackPeers`,
+  so ticked data never goes to it (`providers.TakesTicked`). Each Watchtower
+  server the module starts must judge by the same config file: pass `--config`
+  and `--workspace` on (`acpkit.ConfigScope`), or let the server inherit
+  `WATCHTOWER_CONFIG_PATH` from the session.

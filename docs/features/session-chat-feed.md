@@ -320,7 +320,7 @@ Spec `docs/superpowers/specs/2026-12-13-phone-live-feedback-design.md`; owner ap
 
 ## Antigravity: its own transcript, read as it is (2026-12-27, #3033)
 
-`internal/harness/agy/feed*.go` implements `sessionfeed.PulledFeed` over the file agy writes, `<agy home>/brain/<conversation>/.system_generated/logs/transcript_full.jsonl`: one JSON line for each step that ended. The file is only read.
+`internal/harness/agy/feed*.go` implements `sessionfeed.PulledFeed` over the file agy writes, `<agy home>/brain/<conversation>/.system_generated/logs/transcript_full.jsonl`: one JSON line for each step that ended. The file is only read. The whole harness: [agy-harness.md](agy-harness.md).
 
 - **Shown.** The owner's text without the tags agy puts around it (`<USER_REQUEST>`, metadata), the model's text, one marker per subagent and a line when a subagent answers. Not shown: thinking, tool calls and results, agy's own system messages, the summary of a compaction (a `CHECKPOINT` step). A wrapper the reader does not know shows the whole text.
 - **Cursor.** The offset, and as its mark a hash of the bytes before it plus which notices were given. An offset past the end or another hash means another file: it is read from the start and named in `replaced`. Only whole lines are taken. An entry's id is its line's offset, so reading the same bytes again adds nothing. The hash covers the last 4 KB before the offset, taken from the bytes that were read: a change further back in a file that did not get shorter is not noticed.
