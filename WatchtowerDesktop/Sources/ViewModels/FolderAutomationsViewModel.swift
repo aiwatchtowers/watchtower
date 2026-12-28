@@ -331,6 +331,7 @@ final class FolderAutomationsViewModel {
         onTheirWay = onTheirWay.filter { kept.contains($0.key) }
         arrived = arrived.filter { kept.contains($0.key) }
         owed.formIntersection(kept)
+        noteArrivals() // rows read before this folder was on the screen
         if let asked = pendingPushQuestion, !holds(folderID: asked.folderID, at: asked.folderPath) {
             pendingPushQuestion = nil
         }
