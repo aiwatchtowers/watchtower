@@ -218,7 +218,9 @@ func TestNudgeAfterApplyPublishesTheMappedKinds(t *testing.T) {
 	}
 }
 
-func TestContinuousWritesStillPublishWithinOneSecond(t *testing.T) {
+// Writes that never pause do not hold publishing off: the batch's window ends
+// MaxDebounceWait after the poll that found the first of them.
+func TestContinuousWritesStillPublishWithinAPollAndTheWindow(t *testing.T) {
 	r := newChangeRig(t)
 	r.run()
 	last := r.pubFT.Now()

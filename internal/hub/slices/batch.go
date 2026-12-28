@@ -17,11 +17,10 @@ import (
 // notification, so a cycle on the relay sends the changed records of the
 // kinds that are not urgent in one Save. Each kind is still read, sealed,
 // recorded and settled on its own. These go on their own, as every kind does
-// on CloudKit: the urgent kinds and PublishNow's (ahead of the batch), the
-// heartbeat (after it, so its stuck_since carries the batch's outcomes, see
-// batchOrder), a
-// kind with an asset file to upload or with more than a batch holds, a kind
-// that only deletes, and a newly linked phone's first cycle (its order and
+// on CloudKit: the urgent kinds, PublishNow's and the heartbeat (ahead of the
+// batch, so that no other kind's refusal holds the heartbeat back), a kind
+// with an asset file to upload or with more than a batch holds, a kind that
+// only deletes, and a newly linked phone's first cycle (its order and
 // count are what the phone shows).
 const (
 	// batchBytes caps a batch so that it fits one request of the relay
@@ -46,17 +45,10 @@ type prepared struct {
 	resignal  map[string]bool
 	saves     []transport.SaveItem
 	pending   []pushed
+	bytes     int  // what saves take of a batch, measured when it may join one
+	queued    bool // sealed earlier in the cycle, its own Save still to come
 	skipped   bool // a record of it was skipped
 	wrote     bool // a record of it was saved or deleted
-}
-
-// size is what pr's records take of a batch.
-func (pr *prepared) size() int {
-	n := 0
-	for _, it := range pr.saves {
-		n += len(it.Record.Envelope()) + batchRecordSlack
-	}
-	return n
 }
 
 // prepareKind reads and diffs pr's kind and seals what changed; nothing is
@@ -103,6 +95,14 @@ func (p *Publisher) finishKind(ctx context.Context, pr *prepared, rep *CycleRepo
 	if err := ctx.Err(); err != nil {
 		return err // it may have waited behind other kinds since it was read
 	}
+	if pr.queued {
+		pr.now = p.clock()
+		if len(pr.saves) > 0 {
+			if err := p.sealedUnderLatest(pr); err != nil {
+				return err
+			}
+		}
+	}
 	skipped := len(rep.Skipped)
 	defer func() { pr.skipped = pr.skipped || len(rep.Skipped) > skipped }()
 	if len(pr.saves) > 0 {
@@ -120,29 +120,32 @@ func (p *Publisher) finishKind(ctx context.Context, pr *prepared, rep *CycleRepo
 	return err
 }
 
-// filling is true until every kind went through once since the hub started,
-// or since a new epoch or transport.
-func (p *Publisher) filling() bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.fill.started && !p.fill.ready
+// sealedUnderLatest is errEpochMoved when any of prs was sealed under an
+// epoch retired since: such records must not go out.
+func (p *Publisher) sealedUnderLatest(prs ...*prepared) error {
+	epoch, err := latestEpoch(p.c.Store.Epochs())
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(prs, func(pr *prepared) bool { return pr.epoch != epoch }) {
+		return errEpochMoved
+	}
+	return nil
 }
 
-// batchOrder is the order of a cycle that batches: publishOrder with the
-// kinds of solo right after the urgent ones and the heartbeat last. During a
-// fill the heartbeat keeps its place, a batch before it and one after: the
-// phone hears of a restarted hub from its save, not once all is saved.
-func batchOrder(solo map[Kind]bool, filling bool) []Kind {
+// batchOrder is the order of a cycle that batches: the urgent kinds, those of
+// solo, the heartbeat, then the rest, each in publishOrder.
+func batchOrder(solo map[Kind]bool) []Kind {
 	rank := func(k Kind) int {
 		switch {
 		case slices.Contains(UrgentKinds, k):
 			return 0
 		case solo[k]:
 			return 1
-		case k == KindHeartbeat && !filling:
-			return 3
-		default:
+		case k == KindHeartbeat:
 			return 2
+		default:
+			return 3
 		}
 	}
 	order := slices.Clone(publishOrder)
@@ -155,6 +158,8 @@ type cycleRun struct {
 	p    *Publisher
 	rep  *CycleReport
 	todo []Kind // the cycle's kinds in order; Cycle walks it
+	// batches: the cycle's changed records may share a Save.
+	batches bool
 	// solo is the kinds never batched: PublishNow's, and those of a batch
 	// that failed.
 	solo map[Kind]bool
@@ -162,10 +167,11 @@ type cycleRun struct {
 	// ready is the kinds of todo still to come that are sealed already.
 	ready map[Kind]*prepared
 	// group is the batch being collected: kinds of todo Cycle is past.
-	group     []*prepared
-	handled   []handledKind
-	errs      []error
-	published int
+	group      []*prepared
+	groupBytes int
+	handled    []handledKind
+	errs       []error
+	published  int
 }
 
 func kindsOf(prs []*prepared) []Kind {
@@ -179,20 +185,20 @@ func kindsOf(prs []*prepared) []Kind {
 // waiting is the kinds not saved yet when the cycle is before todo[i].
 func (c *cycleRun) waiting(i int) []Kind { return append(kindsOf(c.group), c.todo[i:]...) }
 
-// batchable: pr has records to save and may share a Save.
+// batchable: pr has records to save and may share a Save. It measures pr.
 func (c *cycleRun) batchable(pr *prepared) bool {
-	return len(pr.saves) > 0 && !c.solo[pr.kind] && pr.kind != KindHeartbeat && !slices.Contains(UrgentKinds, pr.kind) &&
-		!slices.ContainsFunc(pr.saves, func(it transport.SaveItem) bool { return it.Record.AssetPath() != "" }) &&
-		pr.size() <= batchBytes
-}
-
-// fits: the group has room for pr.
-func (c *cycleRun) fits(pr *prepared) bool {
-	n := pr.size()
-	for _, g := range c.group {
-		n += g.size()
+	if len(pr.saves) == 0 || c.solo[pr.kind] || pr.kind == KindHeartbeat || slices.Contains(UrgentKinds, pr.kind) {
+		return false
 	}
-	return n <= batchBytes
+	if pr.bytes == 0 {
+		for _, it := range pr.saves {
+			if it.Record.AssetPath() != "" {
+				return false
+			}
+			pr.bytes += len(it.Record.Envelope()) + batchRecordSlack
+		}
+	}
+	return pr.bytes <= batchBytes
 }
 
 // joinNow puts the kinds of a PublishNow that came in while todo[:i] were
@@ -226,6 +232,7 @@ func (c *cycleRun) requeue(prs []*prepared, i int) (next int) {
 	for j, k := range kinds {
 		c.solo[k] = true
 		c.ready[k] = prs[j]
+		prs[j].queued = true
 	}
 	before := slices.DeleteFunc(slices.Clone(c.todo[:i]), func(k Kind) bool { return slices.Contains(kinds, k) })
 	next = len(before)
@@ -235,27 +242,27 @@ func (c *cycleRun) requeue(prs []*prepared, i int) (next int) {
 
 // saveGroup saves the batch in one Save and settles its kinds; one that also
 // has records to delete is requeued for that. next is where Cycle goes on in
-// todo, stop is true when the cycle ends here. A failure that is not of the
-// whole transport (one record the relay refuses the whole request for)
+// todo, stop is true when the cycle ends here. A failure that depends on what
+// was sent (a record the relay refuses the whole request for, the quota)
 // requeues every kind, so that each gets its own Save and outcome (#1761).
 func (c *cycleRun) saveGroup(ctx context.Context, i int) (next int, stop bool) {
 	p, group := c.p, c.group
-	c.group = nil
+	c.group, c.groupBytes = nil, 0
 	if len(group) < 2 || p.transportKind() != transport.KindRelay {
 		return c.requeue(group, i), false
 	}
 	rest := append(kindsOf(group[1:]), c.todo[i:]...)
-	var items []transport.SaveItem
-	err := ctx.Err()
-	for _, pr := range group {
-		items = append(items, pr.saves...)
-		if err == nil && pr.epoch != group[0].epoch {
-			err = errEpochMoved // the first ones could not be recorded
-		}
-	}
 	var outs []transport.Outcome
+	err := ctx.Err()
 	if err == nil {
+		err = p.sealedUnderLatest(group...)
+	}
+	if err == nil {
+		var items []transport.SaveItem
+		now := p.clock()
 		for _, pr := range group {
+			items = append(items, pr.saves...)
+			pr.now = now // the spacing counts from the send
 			p.noteWriteTransport(pr)
 		}
 		if outs, err = p.c.Transport.Save(ctx, items); err != nil {
@@ -266,7 +273,7 @@ func (c *cycleRun) saveGroup(ctx context.Context, i int) (next int, stop bool) {
 	}
 	switch {
 	case err == nil:
-	case ctx.Err() != nil || cycleWide(err) || errors.Is(err, errEpochMoved):
+	case errors.Is(err, errEpochMoved) || c.stops(ctx, err):
 		// The first kind stands for them all: the rest back off by Stop.
 		return i, c.settle(ctx, group[0], err, rest)
 	default:
@@ -281,14 +288,26 @@ func (c *cycleRun) saveGroup(ctx context.Context, i int) (next int, stop bool) {
 		n, skipped := len(pr.saves), len(c.rep.Skipped)
 		pr.wrote, errs[j] = p.recordSaved(ctx, pr, outs[:n], c.rep)
 		pr.skipped = pr.skipped || len(c.rep.Skipped) > skipped
+		if pr.wrote {
+			p.lastWrite[pr.kind] = pr.now
+		}
 		pr.saves, outs = nil, outs[n:]
 	}
 	if slices.ContainsFunc(errs, func(err error) bool { return errors.Is(err, errEpochMoved) }) {
-		// The rotation wiped the hashes of the kinds recorded before it.
-		for _, pr := range group {
-			p.lastWrite[pr.kind] = pr.now
+		// The rotation wiped the hashes of the kinds recorded before it: they
+		// are all resealed. A kind's own failure is reported as ever.
+		var moved *prepared
+		for j, pr := range group {
+			switch {
+			case errors.Is(errs[j], errEpochMoved):
+				if moved == nil {
+					moved = pr
+				}
+			case errs[j] != nil:
+				c.settle(ctx, pr, errs[j], rest)
+			}
 		}
-		return i, c.settle(ctx, group[0], errEpochMoved, rest)
+		return i, c.settle(ctx, moved, errEpochMoved, append(kindsOf(group), rest...))
 	}
 	var deletes []*prepared
 	for j, pr := range group {
@@ -306,6 +325,13 @@ func (c *cycleRun) saveGroup(ctx context.Context, i int) (next int, stop bool) {
 		return i, true
 	}
 	return c.requeue(deletes, i), false
+}
+
+// stops: err ends the cycle. In a cycle that batches the hub's quota does not:
+// it depends on what a Save adds, and a kind it refuses must not keep those
+// behind it from being tried.
+func (c *cycleRun) stops(ctx context.Context, err error) bool {
+	return ctx.Err() != nil || cycleWide(err) && !(c.batches && errors.Is(err, transport.ErrHubQuota))
 }
 
 // settle notes how kind pr went; stop is true when its failure ends the
@@ -344,7 +370,7 @@ func (c *cycleRun) settle(ctx context.Context, pr *prepared, err error, rest []K
 	// a state write) does not hold the others back (#1761): the rest
 	// still go and only this kind is retried. A stop (ctx) or a failure
 	// of the whole transport or zone (cycleWide: the relay closed
-	// mid-way, the bridge gone, the zone's quota, rate limiting) ends
+	// mid-way, the bridge gone, rate limiting; see stops for the quota) ends
 	// the cycle: every later kind would fail the same way, so they wait
 	// for the retry.
 	if rep.Errors == nil {
@@ -352,16 +378,16 @@ func (c *cycleRun) settle(ctx context.Context, pr *prepared, err error, rest []K
 	}
 	rep.Errors[k] = err
 	c.errs = append(c.errs, err)
-	if ctx.Err() == nil && !cycleWide(err) {
-		return false
-	}
-	if ctx.Err() == nil {
+	if ctx.Err() == nil && cycleWide(err) {
 		// A kind read after k is after it, whenever k's Save went out.
 		after := c.read[max(slices.Index(c.read, k), 0):]
 		p.voidFailures(slices.Concat([]Kind{k}, after, rest))
 	}
+	if !c.stops(ctx, err) {
+		return false
+	}
 	c.unfinished(rest...)
-	rep.Stop = err
+	rep.Stop, rep.stopped = err, rest
 	return true
 }
 

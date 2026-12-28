@@ -204,7 +204,7 @@ func TestRateLimitedSaveWaitsTheRelaysRetryAfter(t *testing.T) {
 }
 
 // PublishNow makes only its own kinds due: a kind PublishSoon marked keeps
-// its debounce.
+// its window (the relay batch's).
 func TestPublishNowLeavesPublishSoonKindsInTheirWindow(t *testing.T) {
 	r := newRig(t, transport.KindRelay)
 	soon, now := &fakeSource{kind: "workbench"}, &fakeSource{kind: "target"}

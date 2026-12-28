@@ -211,6 +211,7 @@ type CycleReport struct {
 	Unfinished     []Kind
 	Errors         map[Kind]error
 	Stop           error
+	stopped        []Kind // the kinds Stop left unsaved
 	// Joined is the kinds a PublishNow brought into the cycle after it
 	// began (not among the kinds it was asked for).
 	Joined []Kind
@@ -708,14 +709,16 @@ func retryWait(err error, backoff *time.Duration) time.Duration {
 }
 
 // retryErr is the failure unfinished kind k backs off by, err being the
-// cycle's error: its own failure; for a kind the cycle never tried, what
-// stopped it (not every kind's joined errors: an earlier kind's
+// cycle's error: its own failure; for a kind the cycle never tried or
+// read and did not save, what stopped it (not every kind's joined errors: an earlier kind's
 // record_too_large is not its class); nil (the plain backoff) for a failed
 // source or an epoch abort.
 func (rep CycleReport) retryErr(k Kind, err error) error {
 	switch e, ok := rep.Errors[k]; {
 	case ok:
 		return e
+	case slices.Contains(rep.stopped, k):
+		return rep.Stop
 	case slices.Contains(rep.Failed, k):
 		return nil
 	case rep.Stop != nil:
@@ -971,8 +974,8 @@ func (p *Publisher) Run(ctx context.Context) error {
 // skipped (logged once per payload); a source error skips its kind. A kind
 // whose save or state write fails is left unfinished and the cycle goes on with the rest
 // (#1761), unless the failure is cycle-wide (the transport or the zone
-// refused) or ctx ended: then it stops there. Every failure comes back in
-// the cycle's (joined) error.
+// refused; a cycle that batches goes on past the quota) or ctx ended: then it
+// stops there. Every failure comes back in the cycle's (joined) error.
 func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error) {
 	if !p.cycleMu.TryLock() {
 		if p.cycleBlocked != nil {
@@ -1028,12 +1031,12 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 		}
 	}
 	order := publishOrder
-	batches := linked && !newlyLinked && p.transportKind() == transport.KindRelay
+	run.batches = linked && !newlyLinked && p.transportKind() == transport.KindRelay
 	switch {
 	case newlyLinked:
 		order = fillOrder
-	case batches:
-		order = batchOrder(run.solo, p.filling())
+	case run.batches:
+		order = batchOrder(run.solo)
 	}
 	var todo []Kind
 	for _, k := range order {
@@ -1060,7 +1063,7 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 		if i > 0 || len(run.ready) > 0 {
 			run.joinNow(i, linked, beforeCount)
 		}
-		if len(run.group) > 0 && (i == len(run.todo) || run.todo[i] == KindHeartbeat && !run.solo[KindHeartbeat]) {
+		if i == len(run.todo) && len(run.group) > 0 {
 			next, stop := run.saveGroup(ctx, i)
 			if stop {
 				return run.end()
@@ -1091,8 +1094,8 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 				continue
 			}
 		}
-		if batches && run.batchable(pr) {
-			if !run.fits(pr) {
+		if run.batches && run.batchable(pr) {
+			if run.groupBytes+pr.bytes > batchBytes {
 				run.ready[k] = pr
 				next, stop := run.saveGroup(ctx, i)
 				if stop {
@@ -1102,6 +1105,7 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 				continue
 			}
 			run.group = append(run.group, pr)
+			run.groupBytes += pr.bytes
 			continue
 		}
 		if run.settle(ctx, pr, p.finishKind(ctx, pr, &rep), run.waiting(i+1)) {

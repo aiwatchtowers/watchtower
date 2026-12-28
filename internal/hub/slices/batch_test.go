@@ -2,6 +2,7 @@ package slices
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
@@ -264,7 +265,7 @@ func TestBatchPublishNowHeldBySpacingGoesAhead(t *testing.T) {
 	b.wantSaved("workbench", "workbench", "target+digest")
 }
 
-// Urgent kinds go before the batch, one Save each, the heartbeat after it; a
+// Urgent kinds and the heartbeat go before the batch, one Save each; a
 // PublishNow during the reads or the last of them gets in before the Save.
 func TestBatchCycleOrderAndJoin(t *testing.T) {
 	kinds := append([]Kind{"owner_ask", KindSessionChat, KindHeartbeat, "track"}, batched...)
@@ -278,7 +279,7 @@ func TestBatchCycleOrderAndJoin(t *testing.T) {
 		}
 	}
 	rep := b.cycle(p, "owner_ask", KindSessionChat, KindHeartbeat, "target", "digest", "workbench")
-	b.wantSaved("owner_ask", "session_chat", "track", "target+digest+workbench", "heartbeat")
+	b.wantSaved("owner_ask", "session_chat", "heartbeat", "track", "target+digest+workbench")
 	if rep.Saved != 7 || !slices.Equal(rep.Joined, []Kind{"track"}) || len(rep.Unfinished) != 0 {
 		t.Fatalf("cycle = %+v", rep)
 	}
@@ -389,9 +390,9 @@ func TestBatchCycleWideFailureStopsTheCycle(t *testing.T) {
 	if !errors.Is(err, transport.ErrUnavailable) || !errors.Is(rep.Stop, transport.ErrUnavailable) {
 		t.Fatalf("Cycle = %+v %v", rep, err)
 	}
-	b.wantSaved("owner_ask", "target+digest+workbench")
-	if want := append(slices.Clone(batched), KindHeartbeat); !slices.Equal(rep.Unfinished, want) {
-		t.Fatalf("Unfinished = %v, want %v", rep.Unfinished, want)
+	b.wantSaved("owner_ask", "heartbeat", "target+digest+workbench")
+	if !slices.Equal(rep.Unfinished, batched) {
+		t.Fatalf("Unfinished = %v, want %v", rep.Unfinished, batched)
 	}
 	for _, k := range batched {
 		if b.hashOf(k) == itemHash(b.src[k].items[0]) {
@@ -400,23 +401,11 @@ func TestBatchCycleWideFailureStopsTheCycle(t *testing.T) {
 	}
 }
 
-// During a restarted hub's first full diff the heartbeat keeps its place, so
-// the phone hears of the hub before everything is saved.
-func TestBatchHeartbeatKeepsItsPlaceInAFill(t *testing.T) {
-	b := newBatchRig(t, transport.KindRelay, append([]Kind{KindHeartbeat, KindSessionChat}, batched...)...)
-	b.cycle(b.publisherWith(Config{Transport: b.tr}, b.all...))
-	got := b.saved()
-	at := slices.Index(got, string(KindHeartbeat))
-	if at < 0 || at == len(got)-1 {
-		t.Fatalf("saves = %q, want the heartbeat ahead of the last batch", got)
-	}
-}
-
 // A nudged kind's cycle-wide failure leaves the kinds already read for the
 // batch unfinished too.
 func TestBatchLeftUnsavedByAnEarlierStopIsUnfinished(t *testing.T) {
 	b := newBatchRig(t, transport.KindRelay, append([]Kind{"track"}, batched...)...)
-	b.tr.refuseKind = map[Kind]error{"track": transport.ErrHubQuota}
+	b.tr.refuseKind = map[Kind]error{"track": transport.ErrUnavailable}
 	p := b.publisherWith(Config{Transport: b.tr}, b.all...)
 	b.src["digest"].during = func() { p.PublishNow("track") }
 	rep, _ := p.Cycle(context.Background(), batched)
@@ -607,5 +596,206 @@ func TestBatchStaysWithinOneRequest(t *testing.T) {
 	b.wantSaved("target+track", "workbench", "digest")
 	if rep.Saved != 4 {
 		t.Fatalf("cycle = %+v", rep)
+	}
+}
+
+// current: k's latest payload is recorded as saved.
+func (b *batchRig) current(k Kind) bool { return b.hashOf(k) == itemHash(b.src[k].items[0]) }
+
+// A kind the hub's quota refuses, alone or in a batch, holds back neither the
+// heartbeat nor a healthy kind before or behind it.
+func TestBatchQuotaRefusalHoldsNobodyBack(t *testing.T) {
+	for _, full := range batched {
+		t.Run(string(full), func(t *testing.T) {
+			b := newBatchRig(t, transport.KindRelay, append([]Kind{KindHeartbeat}, batched...)...)
+			ru := b.start(nil)
+			b.tr.refuseKind = map[Kind]error{full: transport.ErrHubQuota}
+			for k := range b.src {
+				b.change(k)
+				ru.publishSoon(k)
+			}
+			ru.step(MaxDebounceWait)
+			for k := range b.src {
+				if got := b.current(k); got != (k != full) {
+					t.Errorf("%s saved = %v", k, got)
+				}
+			}
+			b.tr.refuseKind = nil
+			ru.step(RetryMax)
+			if !b.current(full) {
+				t.Errorf("%s not retried once the quota has room", full)
+			}
+		})
+	}
+}
+
+// With the zone full, a kind whose own Save fits still deletes what is gone,
+// which is what frees the quota for the others.
+func TestBatchQuotaStillLetsAKindDelete(t *testing.T) {
+	b := newBatchRig(t, transport.KindRelay, batched...)
+	b.src["workbench"].set(item("1", `{"v":1}`), item("2", `{"v":1}`))
+	p := b.filled() // workbench-2 is gone since
+	b.tr.refuseKind = map[Kind]error{"digest": transport.ErrHubQuota}
+	rep, err := p.Cycle(context.Background(), nil)
+	if !errors.Is(err, transport.ErrHubQuota) || rep.Saved != 2 || rep.Deleted != 1 {
+		t.Fatalf("cycle = %+v %v", rep, err)
+	}
+}
+
+// A kind left unsaved by a stop backs off by what stopped it, also when a
+// kept record had it down as failed already.
+func TestBatchStopSetsTheRetryOfAKindWithAKeptRecord(t *testing.T) {
+	keep := func(b *batchRig) {
+		b.src["digest"].set(item("1", `{"v":99}`), Item{ID: "2", Keep: true})
+	}
+	for _, stop := range []error{rateLimited(30), transport.ErrUnsupportedVersion} {
+		for _, by := range []string{"batch", "solo"} {
+			t.Run(errClass(stop)+"/"+by, func(t *testing.T) {
+				b := newBatchRig(t, transport.KindRelay, append([]Kind{"track"}, batched...)...)
+				p := b.filled()
+				keep(b)
+				if by == "batch" {
+					b.tr.failBatch = stop
+				} else {
+					b.tr.refuseKind = map[Kind]error{"track": stop}
+					b.src["workbench"].during = func() { p.PublishNow("track") }
+				}
+				rep, err := p.Cycle(context.Background(), batched)
+				if got := rep.retryErr("digest", err); !errors.Is(got, stop) {
+					t.Fatalf("digest backs off by %v, want %v", got, stop)
+				}
+				if len(rep.Errors) != 1 {
+					t.Fatalf("Errors = %v, want the stop once", rep.Errors)
+				}
+			})
+		}
+	}
+	t.Run("run", func(t *testing.T) {
+		b := newBatchRig(t, transport.KindRelay, batched...)
+		ru := b.start(nil)
+		b.change(batched...)
+		keep(b)
+		b.rig.tr.FailNext("save", rateLimited(30))
+		for _, k := range batched {
+			ru.publishSoon(k)
+		}
+		ru.step(MaxDebounceWait)
+		ru.step(29 * time.Second)
+		b.wantSaved("target+digest+workbench")
+		ru.step(time.Second)
+		b.wantSaved("target+digest+workbench", "target+digest+workbench")
+	})
+}
+
+// A rotation starts the fill again: the heartbeat still goes ahead of it.
+func TestBatchHeartbeatIsEarlyAfterARotation(t *testing.T) {
+	b := newBatchRig(t, transport.KindRelay, append([]Kind{KindHeartbeat, "owner_ask"}, batched...)...)
+	p := b.filled()
+	if err := b.kr.Rotate(identity.ReasonManual); err != nil {
+		t.Fatal(err)
+	}
+	b.cycle(p)
+	b.wantSaved("owner_ask", "heartbeat", "target+digest+workbench")
+}
+
+func (b *batchRig) rotateOnce() func() {
+	done := false
+	return func() {
+		if done {
+			return
+		}
+		done = true
+		if err := b.kr.Rotate(identity.ReasonManual); err != nil {
+			b.t.Error(err)
+		}
+	}
+}
+
+// Records sealed under a retired epoch are never sent: neither a batch, when
+// a kind read after it that adds nothing saw the rotation, nor a kind waiting
+// for its own Save after a refused batch.
+func TestBatchSealedUnderARetiredEpochIsNotSent(t *testing.T) {
+	t.Run("batch", func(t *testing.T) {
+		b := newBatchRig(t, transport.KindRelay, batched...)
+		p := b.filled()
+		b.src["workbench"].set(item("1", `{"v":3}`))
+		b.cycle(p, "workbench")
+		b.advance(time.Second)
+		b.tr.reset()
+		b.src["workbench"].during = b.rotateOnce()
+		rep := b.cycle(p)
+		b.wantSaved()
+		if !rep.Aborted || !slices.Contains(rep.Unfinished, "target") || !slices.Contains(rep.Unfinished, "digest") {
+			t.Fatalf("cycle = %+v", rep)
+		}
+		if rep = b.cycle(p); rep.Saved != 3 {
+			t.Fatalf("next cycle = %+v", rep)
+		}
+	})
+	t.Run("fallback", func(t *testing.T) {
+		b := newBatchRig(t, transport.KindRelay, batched...)
+		p := b.filled()
+		rotate := b.rotateOnce()
+		b.tr.failBatch = transport.ErrRecordTooLarge
+		b.tr.before = func(int) { rotate() }
+		rep := b.cycle(p)
+		b.wantSaved("target+digest+workbench")
+		if !rep.Aborted || !slices.Equal(rep.Unfinished, batched) {
+			t.Fatalf("cycle = %+v", rep)
+		}
+	})
+}
+
+// The spacing of a batched kind counts from the Save, not from its read.
+func TestBatchSpacingCountsFromTheSend(t *testing.T) {
+	for name, set := range map[string]func(b *batchRig){
+		"saved":       func(*batchRig) {},
+		"epoch moved": func(b *batchRig) { b.tr.after = b.rotateOnce() },
+		"fallback":    func(b *batchRig) { b.tr.refuseKind = map[Kind]error{"digest": transport.ErrRecordTooLarge} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBatchRig(t, transport.KindRelay, batched...)
+			p := b.filled()
+			set(b)
+			b.src["workbench"].during = func() { b.advance(2 * RelaySpacing) } // a slow read
+			_, _ = p.Cycle(context.Background(), nil)
+			rep, _ := p.Cycle(context.Background(), []Kind{"target"})
+			if _, held := rep.Deferred["target"]; !held {
+				t.Fatalf("target went again at once: %+v", rep)
+			}
+		})
+	}
+}
+
+// A rotation between two kinds' records wipes what the first one recorded:
+// the whole batch is resealed. Another kind's own failure is still reported.
+func TestBatchEpochMovedWhileRecording(t *testing.T) {
+	b := newBatchRig(t, transport.KindRelay, append([]Kind{"track"}, batched...)...)
+	if err := b.st.WithTx(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.Exec(`CREATE TRIGGER t BEFORE INSERT ON slice_state WHEN NEW.record_name = 'target-1' BEGIN SELECT RAISE(ABORT, 'no room'); END`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rotate := b.rotateOnce()
+	var first Kind
+	p := b.publisherWith(Config{Transport: b.tr, OnSaved: func(k Kind, _ string, _ time.Time, _ bool) {
+		if first == "" {
+			first = k
+		}
+		rotate()
+	}}, b.all...)
+	rep, err := p.Cycle(context.Background(), nil)
+	b.wantSaved("target+track+digest+workbench")
+	if first != "track" || !rep.Aborted || len(rep.Unfinished) != 4 {
+		t.Fatalf("first recorded %s, cycle = %+v", first, rep)
+	}
+	b.wantNothingRecorded("track", "digest", "workbench")
+	if rep.Errors["target"] == nil || err == nil || !strings.Contains(err.Error(), "no room") {
+		t.Fatalf("target's failed state write is not reported: %v %v", rep.Errors, err)
+	}
+	b.advance(time.Second)
+	if rep, _ = p.Cycle(context.Background(), rep.Unfinished); rep.Saved != 3 {
+		t.Fatalf("next cycle = %+v", rep)
 	}
 }
