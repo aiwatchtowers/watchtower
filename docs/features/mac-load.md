@@ -104,7 +104,7 @@ The hub's slice, its records, cadence, restart and switch are in [go-hub.md](go-
 
 **CPU**, **RAM** and **SSD** on keys 27, 28 and 29, on every screen with the bottom row. CPU and SSD are orange from 70% and red from 90%; RAM takes its colour from the memory pressure. SSD is the used share. A press opens **This Mac** (navigation type `mac_load`; **Plans** while the switch is off).
 
-- `load.js` asks `mac_load.get` over the daemon's socket every 2 s, beside the poll, only while one of these keys is on a drawn bottom row and the Mac is known to be unlocked. A whole read has 1 s. One connection stays open; a failed read closes it.
+- `load.js` asks `mac_load.get` over the daemon's socket every 2 s, beside the poll, only while one of these keys is on a drawn bottom row and the Mac is known to be unlocked. A whole read has 1 s. One connection stays open; a failed read closes it, and so does an answer of more than 64 KB without its end.
 - **Dark or dashes:** the keys start dark and stay dark until the daemon has once answered that the switch is on. Only after that does a missing answer show dashes. An answer that it is off, or from a daemon without the command, makes them dark again. So a deck whose owner never turned the switch on shows nothing, whatever fails.
 - **The workspace** comes from the app's preference `streamDeck.workbenchDatabase` (`defaults`), the only process a read can start: for the first read, then at most once a minute, and only after a failed read.
 

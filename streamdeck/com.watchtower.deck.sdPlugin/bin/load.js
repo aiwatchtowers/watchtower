@@ -4,6 +4,7 @@
 const fs = require('node:fs/promises'), path = require('node:path');
 const { Reason, because } = require('./data.js');
 const LIMIT = 1000; // for a whole read
+const LONGEST = 65536; // characters of an answer without its end
 const AGAIN = 60e3; // from one lookup of the folder to the next
 // By `connect`, what stays from one read to the next. `folder`: the workspace, null until it is found.
 // `looked`: when it was last looked up. `lookup`: the one under way. `missing`: why it failed. `line`: the open connection. `reason`: the last one logged.
@@ -68,6 +69,7 @@ function open(c, gone) {
       if (!answer) return end(new Reason('not readable'));
       if (wait && answer.id === wait.id) { wait.ok(answer); wait = null; }
     }
+    if (text.length > LONGEST) end(new Reason('answer too long'));
   });
   return {
     ask: (request) => new Promise((ok, no) => { wait = { ok, no, id: request.id }; c.write(JSON.stringify(request) + '\n'); }),

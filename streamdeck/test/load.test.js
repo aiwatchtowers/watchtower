@@ -173,6 +173,24 @@ test('a lookup that hangs stays the only one, and a known folder is used meanwhi
   assert.equal(d.folders, 2);
 });
 
+test('an answer that never ends: closed past 64 KB, during a read and between two', async () => {
+  const d = daemon(() => 'x'.repeat(65536)), more = () => d.connections.at(-1).emit('data', 'x');
+  const read = d.read();
+  while (!d.connections[0]?.asked.length) await settle();
+  await settle();
+  assert.equal(d.connections[0].destroyed, false, '64 KB are allowed');
+  more();
+  assert.equal(await read, null);
+  assert.equal(d.connections[0].destroyed, true);
+  assert.deepEqual(d.logs, ['load not read: answer too long']);
+  d.answer = ok(STATE);
+  assert.equal((await d.read()).cpu, 34);
+  d.connections[1].emit('data', 'x'.repeat(65536)); more();
+  assert.equal(d.connections[1].destroyed, true);
+  assert.equal((await d.read()).cpu, 34);
+  assert.deepEqual([d.connections.length, d.logs.length], [3, 1]);
+});
+
 test('nothing of an answer or an error is logged', async () => {
   for (const answer of [() => 'acme secret\n', ok('acme secret'), ok(null), ok({ enabled: 'acme secret' }), refused('acme secret'), () => 'null\n']) {
     const d = daemon(answer);
