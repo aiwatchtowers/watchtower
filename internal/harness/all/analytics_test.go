@@ -18,6 +18,7 @@ func TestAnalyticsReport_MeasuredEvents(t *testing.T) {
 	want := map[harness.ID]counts{
 		"claude":   {compactions: true, denials: true},
 		"codex":    {},
+		"agy":      {compactions: true, denials: true},
 		"copilot":  {denials: true},
 		"opencode": {},
 	}

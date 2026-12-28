@@ -161,7 +161,10 @@ package enum PlansPresentation {
     }
 
     /// Approved variant A: all buckets participate; tie breaks are stable.
+    /// Nil on a stale reading, also where the card keeps its saved limits:
+    /// the menu bar would show old numbers as current ones.
     package static func mostRestrictive(_ status: PlanUsageStatus, now: Date) throws -> PlanUsageLimit? {
+        guard !isStale(status, now: now) else { return nil }
         let limits = visibleLimits(status, now: now)
         var forecasts: [String: PlanUsageForecast] = [:]
         for limit in limits { forecasts[limit.key] = try status.forecast(for: limit, now: now) }
@@ -211,7 +214,7 @@ package enum PlansPresentation {
 
     package static func tray(_ status: PlanUsageStatus, now: Date) throws -> [String] {
         let limits = visibleLimits(status, now: now)
-        let selected = status.provider.subscription.retainsSavedLimits ?
+        let selected = status.provider.subscription.layout == .compact ?
             ["session", "weekly_all"].compactMap { key in limits.first { $0.key == key } } : limits
         return try selected.map {
             let item = try limit($0, status: status, now: now)

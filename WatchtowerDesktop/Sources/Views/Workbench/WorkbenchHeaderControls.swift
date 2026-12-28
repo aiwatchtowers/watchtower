@@ -196,7 +196,7 @@ struct WorkbenchHeaderControls: View {
     /// ⚡ menu's.
     private var moreMenu: some View {
         let status = vm.installStatus[project.id]
-        let installing = vm.isInstalling(projectID: project.id)
+        let installing = vm.refusesInstall(projectID: project.id)
         return Menu {
             Button {
                 NSWorkspace.shared.activateFileViewerSelecting([project.folderURL])

@@ -81,8 +81,8 @@ type UsageOptions struct {
 	MinGap time.Duration // 0 = usageMinGap (5 min)
 }
 
-// Usage is the `usage` slice (#2819), one record `usage-tower`: the Claude
-// and Codex plan limits as planusage.ReadStatus publishes them (never
+// Usage is the `usage` slice (#2819), one record `usage-tower`: every
+// source's plan limits as planusage.ReadStatus publishes them (never
 // fetched here, never written) and the tower's AI spend for today, 7 days
 // and 30 days. Every commit marks the kind dirty and the spend reads the
 // whole ledger, so the payload is rebuilt at most once per MinGap (sooner
@@ -249,7 +249,9 @@ func (s *usageSource) build(ctx context.Context, now time.Time) (usagePayload, e
 		}
 	}
 	for _, provider := range planusage.Sources() {
-		p.Plans = append(p.Plans, s.plan(provider, p.PlansEnabled, now))
+		if plan, ok := s.plan(provider, p.PlansEnabled, now); ok {
+			p.Plans = append(p.Plans, plan)
+		}
 	}
 	if s.o.Spend == nil {
 		p.SpendError = "unavailable"
@@ -277,18 +279,21 @@ func (s *usageSource) build(ctx context.Context, now time.Time) (usagePayload, e
 }
 
 // plan is one provider's entry: PublicStatus' state, reason, plan, fetch
-// time and limits, never its LastError or Breakdown.
-func (s *usageSource) plan(provider string, enabled bool, now time.Time) usagePlan {
+// time and limits, never its LastError or Breakdown. ok is false for an
+// optional source that was never read: the phone shows no card for it.
+func (s *usageSource) plan(provider string, enabled bool, now time.Time) (plan usagePlan, ok bool) {
 	out := usagePlan{Provider: provider, Title: planusage.SourceTitle(provider), Tool: planusage.SourceTool(provider), Limits: []usageLimit{}}
 	st, err := planusage.ReadStatus(s.o.DB, provider, enabled, now)
 	s.logChange("plan:"+provider, err, "hub slices: usage: reading the %s plan limits: %v", provider)
 	switch {
 	case err != nil:
 		out.State, out.Reason = "error", "storage"
-		return out
+		return out, true
+	case planusage.NeverRead(provider, st):
+		return usagePlan{}, false
 	case st == nil:
 		out.State, out.Reason = "unavailable", "not_fetched"
-		return out
+		return out, true
 	}
 	out.State = usageState(st.State)
 	out.Reason = st.Reason
@@ -308,7 +313,7 @@ func (s *usageSource) plan(provider string, enabled bool, now time.Time) usagePl
 		}
 		out.Limits = append(out.Limits, ul)
 	}
-	return out
+	return out, true
 }
 
 // usagePercent is a limit's percent on the wire, rounded, except that a

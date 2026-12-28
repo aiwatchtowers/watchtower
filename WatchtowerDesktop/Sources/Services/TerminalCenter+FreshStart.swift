@@ -67,8 +67,10 @@ extension TerminalCenter {
     }
 
     /// Begins a Start fresh of row `id` (`takesFreshStart`): it has the row at
-    /// once, or as soon as the last one is settled (`waitForFreshStart`).
+    /// once, or as soon as the last one is settled (`waitForFreshStart`). An
+    /// open under way loses the row to it (`holdsOpen`).
     func beginFreshStart(_ id: Int64) -> FreshStartClaim {
+        dropOpen(id)
         let claim = FreshStartClaim()
         if unsettledFreshStarts[id] == nil {
             unsettledFreshStarts[id] = claim

@@ -125,7 +125,8 @@ var installPreset = func(id int64, folder string) string {
 
 // removeWorkbenchInstall is `workbench delete`'s folder cleanup (PROJ-02),
 // assigned to workbenchRemoveInstall in integrate.go's init: the Claude Code
-// install, then the codex part (the hook trust in ~/.codex is shared by
+// install, then the parts of the agents with files of their own in the folder,
+// then the codex part with the skills they share (the hook trust in ~/.codex is shared by
 // every folder and stays), then what the agent browser's first engine left.
 func removeWorkbenchInstall(ctx context.Context, _ *config.Config, p *db.Workbench) error {
 	o, err := workbenchInstallOptions(p)
@@ -136,9 +137,10 @@ func removeWorkbenchInstall(ctx context.Context, _ *config.Config, p *db.Workben
 	if !isExistingDir(p.FolderPath) { // the Claude removal already said so
 		return err
 	}
+	agentsErr := removeFolderAgents(ctx, o)
 	_, codexErr := codex.RemoveCodex(ctx, o)
 	_, browserErr := removeOldBrowserEntry(ctx, p)
-	return errors.Join(err, codexErr, browserErr)
+	return errors.Join(err, agentsErr, codexErr, browserErr)
 }
 
 // unregisterOldBrowser is devpack.UnregisterBrowserMCP; a var so a test can
@@ -270,6 +272,9 @@ func runCodexRemove(ctx context.Context, w io.Writer, p *db.Workbench) error {
 	fmt.Fprintf(w, "Workbench %d (%s): codex removal ran.\n", p.ID, p.FolderPath)
 	if sk.State == devpack.StateDrifted || sk.State == devpack.StateForeign {
 		fmt.Fprintf(w, "  kept: skill %s %s%s (%s)\n", sk.Name, sk.State, skillStateNote(sk.State), sk.Path)
+	}
+	if sk.State == "" && rmErr == nil {
+		fmt.Fprintln(w, "  kept: the skills in .agents/skills — another agent of this folder uses them")
 	}
 	fmt.Fprintln(w, "  The hook trust in ~/.codex/config.toml is shared by every workbench and was left in place.")
 	if rmErr != nil {
@@ -593,6 +598,8 @@ func integrateRepairArgv(id harness.ID, wb int64) []string {
 // one of folder (the agents set up in the folder, by id), or for an agent
 // each start sets up itself a row that is ready as soon as its CLI is there,
 // with nothing to repair. Such an agent reads the folder's .claude/skills.
+// One whose launch is not built yet is never ready: with its CLI there it is
+// not set up, with the reason as its summary and no argv to set it up with.
 func statusParts(ctx context.Context, st devpack.WorkbenchStatus, folder ...harness.WorkbenchPart) []harness.WorkbenchPart {
 	cfg, err := config.Load(flagConfig)
 	if err != nil {
@@ -606,17 +613,28 @@ func statusParts(ctx context.Context, st devpack.WorkbenchStatus, folder ...harn
 	for _, a := range sessionagent.All() {
 		id := string(a.Kind())
 		if i := slices.IndexFunc(folder, func(p harness.WorkbenchPart) bool { return p.ID == id }); i >= 0 {
-			parts = append(parts, folder[i])
-			continue
+			if a.Kind().LaunchError() == nil {
+				parts = append(parts, folder[i])
+				continue
+			}
 		}
 		p := harness.WorkbenchPart{ID: id, State: harness.PartAbsent,
 			Skill: st.Skill.State != devpack.StateMissing, GroupPrompt: st.GroupPrompt,
 			RepairArgv: []string{}}
 		if h, err := harness.Lookup(harness.ID(id)); err == nil {
-			p.Summary = h.Info().DisplayName + ": set up at each session start"
-			if bin, _ := h.Setup().Binary(e); bin != "" {
-				p.Found, p.State = true, harness.PartReady
-				p.Notice = foreignHooksNotice(ctx, h, e)
+			bin, _ := h.Setup().Binary(e)
+			p.Found = bin != ""
+			if launchErr := a.Kind().LaunchError(); launchErr != nil {
+				p.Summary = launchErr.Error()
+				if p.Found {
+					p.State = harness.PartNotSetUp
+				}
+			} else {
+				p.Summary = h.Info().DisplayName + ": set up at each session start"
+				if p.Found {
+					p.State = harness.PartReady
+					p.Notice = foreignHooksNotice(ctx, h, e)
+				}
 			}
 		}
 		parts = append(parts, p)
@@ -691,7 +709,15 @@ func runWorkbenchStatus(ctx context.Context, w io.Writer, p *db.Workbench, asJSO
 	if err != nil {
 		return err
 	}
-	parts := []harness.WorkbenchPart{st.Part(legacyNotice(st.Legacy, p.ID)), cs.Part()}
+	cfg, err := config.Load(flagConfig)
+	if err != nil {
+		cfg = nil // the agents' own lookup, without a configured path
+	}
+	folderParts, err := folderAgentParts(statusCtx, o, cfg)
+	if err != nil {
+		return err
+	}
+	parts := append([]harness.WorkbenchPart{st.Part(legacyNotice(st.Legacy, p.ID)), cs.Part()}, folderParts...)
 	for i := range parts {
 		parts[i].RepairArgv = integrateRepairArgv(harness.ID(parts[i].ID), p.ID)
 	}
@@ -747,6 +773,9 @@ func runWorkbenchStatus(ctx context.Context, w io.Writer, p *db.Workbench, asJSO
 		fmt.Fprintf(w, "  old skill %s %s%s (%s)\n", devpack.LegacySkillName, s, skillStateNote(st.LegacySkill.State), st.LegacySkill.Path)
 	}
 	fmt.Fprintf(w, "  codex    %s\n", codexStatusLine(cs))
+	for _, part := range folderParts {
+		fmt.Fprintf(w, "  %-8s %s\n", part.ID, strings.ReplaceAll(part.Summary, "\n", "\n           "))
+	}
 	return nil
 }
 

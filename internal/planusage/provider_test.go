@@ -214,6 +214,10 @@ func TestProviderRun_QuietStatesLogOncePerChange(t *testing.T) {
 			[]string{"cli_missing", "no_credentials", "no_credentials", "network", "network"}},
 		{"busy between", []error{op("no_credentials"), op("busy"), op("no_credentials"), op("feature_disabled"), op("no_credentials")},
 			[]string{"no_credentials"}},
+		// A signed-out CLI answers failed at every poll, one that changed its
+		// output format.
+		{"failed and format", []error{op("failed"), op("failed"), op("failed"), op("format"), op("format"), nil, op("failed")},
+			[]string{"failed", "format", "failed"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

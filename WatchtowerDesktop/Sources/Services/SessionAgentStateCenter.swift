@@ -129,10 +129,30 @@ final class SessionAgentStateCenter {
         self.clock = clock
         self.read = read ?? { ids in
             let now = clock()
-            return try await dbPool.read { try TerminalSessionQueries.fetchAgentStates($0, liveIDs: ids, now: now) }
+            return try await Self.rowsWithKeptChanges(unrecorded: {
+                await KeptToolChanges.unrecorded(databasePath: dbPool.path, sessionIDs: ids)
+            }, rows: {
+                try await dbPool.read { try TerminalSessionQueries.fetchAgentStates($0, liveIDs: ids, now: now) }
+            })
         }
         prober = probeRunner.map { SessionBackgroundProber(runner: $0) }
         prober?.onSettled = { [weak self] in self?.refresh() }
+    }
+
+    /// `rows` with the newest tool change each session's own agent kept (another agent's says nothing of it). Looked for before the read
+    /// (a kept change's file goes only after its commit) and after it (a hook
+    /// may have kept one meanwhile): the newer counts, as Go's `sessionstate.Load`.
+    static func rowsWithKeptChanges(
+        unrecorded: () async -> [Int64: [String: Date]], rows read: () async throws -> [SessionAgentStateRow]
+    ) async rethrows -> [SessionAgentStateRow] {
+        let before = await unrecorded()
+        var rows = try await read()
+        let after = await unrecorded()
+        for index in rows.indices {
+            guard let kind = rows[index].kind else { continue }
+            rows[index].toolsUnrecordedAt = [before, after].compactMap { $0[rows[index].id]?[kind] }.max()
+        }
+        return rows
     }
 
     /// Whether the 1 s loop is running (a test seam).

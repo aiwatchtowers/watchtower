@@ -356,6 +356,7 @@ var cliNoContentCommands = map[string]bool{
 	"instructions suggestion add":     true,
 	"instructions suggestion dismiss": true,
 	"integrate claude-code":           true,
+	"integrate agy":                   true,
 	"integrate codex":                 true,
 	"integrate remove":                true,
 	"integrate status":                true,

@@ -572,6 +572,35 @@ by hand.
 
 Since 2026-11-18 (Watchman phase 2, spec `docs/superpowers/specs/2026-11-16-watchman-design.md` §5 item 3, **owner approved in ask #1373**): the install adds one more `PreToolUse` command entry of ours, `<bin> workbench watchman-guard --workbench N` (`timeout: 5`, synchronous), alone in its own group with matcher `"*"` — `PreToolUse` then holds four groups: the owner's, the ask tool block's `AskUserQuestion` group, the state hook's `"*"` group and the guard's. It is recognised, moved back to its own group, updated from another binary and taken out by `integrate remove` under the same rules as the other entries (WATCHMAN-05); Codex gets it as a launch-flag hook, never written in the folder. Arming never edits the settings file.
 
+Since 2026-12-27 (board #3033, Antigravity CLI, owner approved with the spec
+`docs/superpowers/specs/2026-12-13-agy-harness-design.md`): `watchtower
+integrate agy --workbench N` merges one hook group and one MCP entry of ours
+into the folder's `.agents/hooks.json` and `.agents/mcp_config.json`, both
+files of the owner's repository. Every other byte stays, our hooks are
+recognised by their command as above and our MCP entry by its name
+`watchtower-workbench`, as Claude Code's registration is, and a file that is
+not the expected JSON, or a link that leaves the folder, is left alone and
+reported. Each file
+is written whole through a temp file and a rename; one that changed since it
+was read, or whose link now leads elsewhere, is read and merged once more and
+then left as it is. A tracked file is never hidden from git: its diff is
+shown. An exclude line is added only for an untracked file the install made
+that holds nothing but ours, and is dropped at the next install or at the
+removal once it holds an entry of the owner's: the owner's own entries are
+always visible to git, also when another worktree still has a copy with
+nothing but ours. What the installs made, each skill by its name, is kept in
+`.agents/.watchtower-install.json` (`devpack.FolderRecord`, untracked and
+hidden); a file there that is not such a record, or is a link, is not ours
+and stays, and an install that would have written it says so. `--remove` deletes a file only when the record says so, git does not
+track it, it is no link and nothing of the owner's is in it; any other one
+keeps the owner's entries, or `{}`. A lost record therefore keeps the file.
+Any other exclude line, those of the shared skills included, stays while
+another worktree of the repository still has its file; that look and the write
+are one step under the exclude file's lock, for Codex as well. The skills in
+`.agents/skills` belong to every agent of the folder that reads them: a removal leaves them while another registered agent
+(`devpack.FolderInstaller`) or Codex is still set up there, and the last one
+takes them. Without such an agent Codex's removal is as before.
+
 **Why locked:** The workbench folder is the owner's repository. An installer
 that dropped one of the owner's settings keys or hooks, or clobbered an edited
 skill, would make every later `integrate` a risk to the owner's own setup.
@@ -598,6 +627,7 @@ skill, would make every later `integrate` a risk to the owner's own setup.
 - Session cleanup (2026-10-14, board #535) — in `internal/devpack/workbench_cleanup_permission_test.go`: `TestProj04_CleanupPermissionKeepsOwnerPermissions` (the owner's allow and deny entries, their order and other keys stay next to exactly one rule of ours), `TestProj04_MalformedPermissionsRefusedByEveryWorkbenchStep`, `TestProj04_CleanupPermissionRefusesASymlinkOutsideTheFolder`; supporting: `TestCleanupAllowRuleAndCommandQuoteTheBinaryTheSameWay`, `TestCleanupPermission_IdempotentAndReplacesStaleBin`, `TestCleanupPermission_MalformedSettingsIsAnErrorNotAnOverwrite`, `TestCleanupPermission_WriteKeepsAnEntryAddedMeanwhile`, `TestCleanupPermission_OwnerBareOrRelativeRuleIsNeverOurs`, `TestCleanupPermission_SymlinkInsideTheFolderIsFollowed`, `TestCleanupPermission_DirectoryLinkOutsideWithNoFile`
 - supporting: `internal/devpack/workbench_ask_guard_test.go::TestAskToolBlock_InAnotherMatcherGroupIsRepaired` (our entry under `""`, `"*"`, no matcher or `Bash` counts as missing and moves back to its own group, the owner's hooks there kept), `TestRemoveAskGuardHooksKeepsTheOwnerEntries`, `TestStatusWorkbench_AskGuardFlagsEachMissingHook` (a marker prompt alone is not installed, Repair replaces it)
 - `internal/devpack/workbench_methodology_test.go::TestProj04_PresetNoneRemovesOnlyOurFlow` (2026-10-15: ours removed, an edited copy and a foreign file byte-identical)
+- Antigravity CLI (2026-12-27, board #3033) — `internal/harness/agy/workbench_install_test.go::TestProj04_AgyInstallKeepsOwnerHooks`, `internal/harness/agy/workbench_remove_test.go::TestProj04_AgyRemovalKeepsOwnerFiles`; supporting, in the same files: `TestInstallAgy_ForeignEntryUnhidesTheFile`, `TestRemoveAgy_ForeignEntryUnhidesTheFile`, `TestRemoveAgy_KeepsAForeignRecord`, `TestRemoveAgy_KeepsLinesOfOtherWorktrees`, `TestRemoveAgy_Skills`, `TestInstallAgy_RepointedLink`, `TestInstallAgy_Atomic`; `internal/devpack/exclude_worktrees_test.go`, `internal/devpack/folder_record_test.go::TestFolderRecord_WriteKeepsWhatIsNotARecord`; `cmd/integrate_folder_agent_test.go::TestIntegrateRemove_SharedSkillsStayForTheLastAgent`
 - `internal/devpack/workbench_methodology_test.go::TestProj04_DriftedV8KeepsSingleFileNoFlow` (Claude Code and Codex copies)
 - Multi-folder workbench (2026-11-18, board #2003, spec §6.7, owner approved with the spec): one more entry of ours under `PostToolUse` — the synchronous `workbench outside-touch --workbench N` (`timeout: 5`) in its own group with matcher `Read|Edit|Write|MultiEdit|NotebookEdit|Glob|Grep`, beside (never inside) the state entry's group and the owner's groups; installed and removed with the state hooks but not one of them (`state_hooks` does not count it; `integrate status` reports it as `outside_touch`) — `internal/devpack/workbench_outside_touch_test.go::TestProj04_OutsideTouchHookKeepsOwnerHooks` (the owner's `Read` group and no-matcher entry kept exactly, ours once in its own group, a stale binary's entry updated in place with the owner's key on it kept); `TestInstallWorkbenchInstallsTheStateHooks`, `TestInstallStateHooksAddsSubagentStopAndStart` and the legacy migration tests now expect that second `PostToolUse` group (assertions added, none relaxed)
 - Multi-folder workbench (2026-11-18, board #2003, ask #1545) — supporting, the install runs in every folder under the same rules: `cmd/workbench_folder_test.go` (`TestFolderAddInstallsWithTheBenchID`, `TestFolderAddInstallFailureKeepsTheFolder`, `TestFolderLocateReinstallsAtTheNewPath`, `TestResyncInstallsEveryFolder`), `cmd/workbench_merge_test.go` (`TestWorkbenchMergeMovesAndReinstalls`, `TestWorkbenchSessionEnsureInstallReinstallsAMergedFolder`), `internal/workbenchfolders/merge_test.go::TestMergeReinstallsWorktreesOfMovedSessions`
@@ -1622,6 +1652,18 @@ the host's watch does not see an interrupt in the first turn until the next
 hook, because it knows the transcript path only from the first `agentStop`;
 `session-probe` finds the log by the session id.
 
+**Antigravity CLI's interrupt (2026-12-27, board #3033, owner approved with the agy
+spec).** An interrupted turn, and one whose tool call the owner declined, sends
+no hook. The session host's watch reads the end of the transcript and stores
+`waiting` with the file's time, over `working` only and only when newer than
+the row's state, so a later hook wins. The open tool calls of that
+conversation up to that time are closed first (PROJ-12); when that write fails
+the state is not written either, and the next tick does both again. Guards:
+`cmd/workbench_hook_agy_test.go::TestAgyToolWindowClosedByInterrupt`,
+`cmd/session_host_toolgate_test.go` (`TestToolWindow_FailedCloseIsRetried`,
+`TestToolWindow_AbortOnAFileWithoutTheColumn`: Codex and Copilot aborts are
+unchanged, also on a file without the column).
+
 **Why locked:** Owner decisions of board #312 (2026-10-03), and the states
 brainstorm of the session report (1a, 2a, 3a, 4: all). A status hook that
 injected text into the agent, blocked a prompt, or showed a state for a dead
@@ -1785,6 +1827,115 @@ hook (PROJ-11). The Workbench launch passes `-c
 check_for_update_on_startup=false`, so codex's update notice (where Return
 means "Update now") cannot take a delivered Return.
 
+Since 2026-12-27 (board #3033, Antigravity CLI, owner approved with the spec
+`docs/superpowers/specs/2026-12-13-agy-harness-design.md`, P2): the same gates
+hold for an `agy` session, with one more. agy reports no permission prompt, so
+every tool call its hooks opened and have not closed
+(`terminal_sessions.agent_open_tools`, the main conversation's and a
+subagent's alike) counts as a possible one. A line is then pasted, but its
+Return is held until no call of the run is open: the session host presses it
+if the caller's other gates pass and nothing else reached the prompt. Text or
+a Return of the owner's own meanwhile cancels it, and the line stays typed
+with its bar. The state shown stays `working`. A call is over at its
+`PostToolUse`, at the conversation's `Stop` or next prompt, or at an interrupt
+read from the transcript; a stored value that cannot be read counts as open; a
+call an earlier run left behind does not count. With a v1-only host, which
+cannot hold a Return, the line stays typed for the owner. No other agent
+writes the column, so nothing changes for them.
+
+The held Return in detail (same day, after the task review):
+
+- While the host holds it (`return_held` on its `delivered` reply), no surface
+  asks the owner for a Return, which would answer agy's prompt: the bar, the
+  ask, the Workchat, the review, the Watchman journal and the phone's echo
+  (`result.return_held`) say it goes by itself when the tool ends. "Press
+  Return" shows only when the host gives it up (`left_typed` with the line's
+  id: the owner's input, a second line, a failed hold), and goes away when it
+  is sent. An older host never says `return_held`, so its line asks for a
+  Return as before. The phone's caption is the reply's and is not updated.
+- The hold looks at the calls once more right before the write, inside the
+  terminal's write lock and for 250 ms at most; a look that fails keeps
+  holding. What remains: a call that opens after that read, or whose
+  `PreToolUse` hook has not written yet.
+- The first Return, a moment after the paste, looks the same way right before
+  its write: a call that opened during the pause, or a look that fails, turns
+  it into a held one. An agent that reports its permission prompts gets no
+  such look; its Return goes as before.
+- A given-up Return is asked for as "press Return" only while no call is open.
+  While one is, or may be, the bar, the ask, the Workchat, the review toolbar
+  and its approved banner, the spec review thread, the Watchman journal and
+  the notice of a line left in the prompt say to look at the terminal first.
+  Nothing is asked for when what gave it up was the owner's own Return: agy
+  reports no permission prompt and a hold lasts only while a call is open, so
+  that Return sent the line or answered the call's prompt, and nobody knows
+  which. That end is unknown, as below: never shown as sent, never offered as
+  unsent. An owner's Return in the pause, with no call open, still sent the
+  line.
+- A run that ends with the Return held sent nothing, when the pane was
+  connected to its host the whole time and saw the end (the host tells of a
+  Return it wrote before it tells of the exit): the line's sender hears that the
+  session is gone, never "typed, press Return", and the Workchat puts the
+  text, its files and its pastes back into the field. When the pane had lost
+  the host during the hold, or lets go of a run it did not see end (Keep
+  Sessions and Quit, an update, the owner's close), the host may press the
+  Return unseen: the end is unknown, the surfaces say that the line may have
+  been sent, and it is never offered as unsent nor sent again. A Return of the
+  owner's own during the hold makes the end unknown in every case: when the run
+  ended under the pane's eyes, when it ended before the delivery's reply, and
+  when the Return was typed while the pane had no link to the host (the call
+  was open when the link dropped). Only the host's word that it pressed the
+  Return makes the line sent. A pane that only
+  loses its connection and adopts the same live run again keeps the hold; text
+  the Workchat had put back leaves the field when that line goes after all,
+  unless the owner changed it. A
+  give-up the pane missed while it was away is not told to it afterwards: its
+  bar goes on saying that the line goes by itself.
+- An agent's message (PROJ-23) whose Return is held settles as any typed one
+  (`delivered`, `typed_not_submitted`, never pasted again), and its sender hears
+  that it goes by itself when the call ends and is not to be sent again. The end
+  is not followed: `prompt_cleared_at` is set when the prompt reads empty.
+- Every sender hears that end, the spec review's round and thread question and
+  the Watchman courier included. A round whose Return is held is marked for a
+  relaunch as one that may have gone, until its end is known; one surely not
+  sent is tried again. A Watchman correction whose Return is held, whose paste
+  was cut off, or whose end nobody saw is stored as unconfirmed
+  (`correction_problem` = `db.WatchmanCorrectionUnconfirmed`), never as sent:
+  the Mac's journal and the phone say it may have been sent and to look at the
+  terminal, after a relaunch too, with no Retry.
+- A tool change a hook could not write to the database (a lock held past the
+  hook's wait) is kept as a file under
+  `<workspace>/sessions/<row>/tools-<agent>/`, 0600, with the operation,
+  conversation and step and nothing of the payload. `<agent>` is the agent
+  whose hook wrote it, not the row's: an agent started inside another agent's
+  terminal inherits that row's id. Every reader and the catch-up look only at
+  the folder of the row's own agent, so a change of another agent, or one with
+  no agent named, never holds a Return there and is never applied. An agent
+  that reports no tool calls never writes one, so nothing holds on its row.
+  A session folder that does not exist holds nothing; one that is there and
+  cannot be listed reads as a call open for an agent that reports its tool
+  calls, and for no other.
+  While one of this run is there, the host and the Desktop read the calls as
+  open. The next tool or turn write of the row, or the hold itself, applies
+  and deletes them; process exit and a new run clear them, and the row's
+  deletion too, except where the configured database path is a link (known
+  limit: the folder beside the real file stays).
+  A crash between the write and the delete applies them again, which at worst
+  holds until the turn or the process ends. The folder lies beside the real
+  database file when the configured path is a link. Readers look for the files
+  before and after they read the row. A file that cannot be read holds until a
+  close of all calls newer than it is applied, from a hook or another file.
+- A hook that cannot open the database, or find its row, keeps the change the
+  same way, under the row id its terminal was started with, in its own agent's
+  folder. Only an agent that reports its tool calls does this. When the file
+  cannot be written either, the call goes unseen: the hook never denies a tool
+  call and never waits for one, so nothing holds the Return then.
+- A goal line is never held this way (it stays typed): its session may have
+  left the goal by the time the tool ends. Its request says so (`never_hold`,
+  sent only for a goal line), so the last look before the write leaves it
+  typed as well when it finds a call, fails or times out. A host from before
+  the field accepts the request and ignores it: that last look may still turn
+  a goal line into a held one there.
+
 The diff reviewer (board #328, 2026-10-16) uses the same delivery for its
 rounds: the second fixed line `Review round #<id> sent (<n> comment[s]) — read
 it with get_review <id> using the watchtower-workbench skill.` (Swift
@@ -1820,6 +1971,8 @@ would send the agent to read an answer that is not there — the
 - `WatchtowerDesktop/Tests/CodeNav/CodeHandoffCenterTests.swift` (`testAFailedStateReadAfterTheAnswersPauseLeavesTheLineTyped`, `testProj12_WithoutTheStateHooksAnAnswerIsOnlyPasted` — no state row, an earlier run's state or mark, an unknown value: only pasted, the bar asks for Return; `testProj12_AFreshOrResumedRunWithTheStateHooksGetsTheReturn` — the run's mark gets the Return and no bar, a relaunch's leftover state does not; `testProj12_ACompactWhileIdleKeepsTheReturn` — a mark, then a turn's `waiting`, each across a compaction's id move, read through the real stored-row query; all the wiring through a real `SessionAgentStateCenter`)
 - `cmd/workbench_brief_session_test.go::TestProj12_ANewRunWithTheStateHooksIsMarked` (startup and resume with the state hooks mark the run; without them, or for a nested `claude -p`, nothing is stamped), `cmd/workbench_brief_session_test.go::TestProj12_CompactWhileIdleKeepsTheRunsState` (a `compact` SessionStart onto the same or a new id keeps a turn's `waiting` or the run's mark and its stamp)
 - Codex (2026-10-12, board #399): `WatchtowerDesktop/Tests/TerminalCenterSubmitTests.swift` (`testProj12_CodexAnswerHeldWhileApproval`, `testProj12_CodexAnswerNotSubmittedBeforeHooksReported`, `testProj12_CodexShiftTabKeepsTheDraftState` (#1748)); supporting: `TerminalCenterSubmitTests` (`testCodexSubmitIsBracketedPasteThenCR`, `testCodexMultilineAnswerOnePrompt`, `testCodexDraftTrackingUsesCodexNewline`), `WatchtowerDesktop/Tests/Core/AgentInputProfileTests.swift` (`testClaudeProfileBytesUnchanged`, `testCodexProfileIsCRSubmitWithCtrlJNewline`); every existing PROJ-12 guard unchanged
+- Antigravity before its first hook (board #3033): `internal/sessionline/agy_gate_test.go::TestAgyNothingSubmittedBeforeFirstHook`
+- An open tool call (2026-12-27, board #3033): `internal/sessionhost/toolgate_test.go` (`TestProj12_AgyAnswerHeldWhileToolOpen`, `TestProj12_ToolOpenWithoutAGateLeavesTheLineTyped`, `TestProj12_HeldReturnLooksAgainBeforeTheWrite`, `TestProj12_LastLookIsBounded`, `TestProj12_FirstReturnLooksAgainBeforeTheWrite`, `TestProj12_FirstReturnAfterItsLook`, `TestProj12_FirstReturnsLookIsBounded`, `TestProj12_NoLookForAnAgentWithoutReportedTools`, `TestProj12_HeldReturnWhenTheDatabaseDoesNotOpen`, `TestProj12_HeldReturnIsToldAndGivenUp`, `TestProj12_ToolOpenWithoutAGatePromisesNoReturn`, `TestProj12_ExitNeverOvertakesTheSubmittedEvent`), `internal/askanswer/toolopen_test.go::TestProj12_AnswerCheckSaysToolOpen`, `internal/sessionmsg/delivery/midturn_test.go::TestProj23_AHeldReturnTellsTheSenderItGoesByItself`, `WatchtowerDesktop/Tests/TerminalCenterSubmitTests.swift` (`testAnswerHeldWhileToolOpen`, `testAnswerHeldWhileASubagentsToolOpen`, `testAV1HostLeavesTheLineTypedWhileAToolIsOpen`, `testProj12_HeldReturnAsksForNothingUntilGivenUp`, `testProj12_AReturnGivenUpWithACallOpenSaysToLookFirst`), `WatchtowerDesktop/Tests/SessionAgentStateCenterTests.swift` (`testProj12_KeptToolChangeReadsAsAnOpenCall`, `testProj12_ToolChangesKeptDuringTheRowReadCount`), `WatchtowerDesktop/Tests/Core/OpenToolsFixtureTests.swift::testProj12_KeptToolChangeHoldsTheReturn`, `WatchtowerMobile/Tests/SessionInputWiringTests.swift::testProj12_ATypedDeliveryWhoseReturnIsHeldAsksForNothing`, `WatchtowerMobile/Tests/AskFormTests.swift::testProj12_ATypedAnswerWhoseReturnIsHeldAsksForNothing`; supporting: `internal/sessionstate/status_test.go::TestToolOpen_LateSetAfterExitIgnored`, `cmd/workbench_hook_agy_test.go` (`TestAgyToolWindowClosedByStop`, `TestAgyToolWindowClosedByTheNextPrompt`, `TestAgyToolWindowNotInheritedByNextRun`, `TestAgyToolWindowClosedByInterrupt`, `TestAgyToolHookWithoutItsRowHolds`, `TestAgyToolHookNothingKeptNeverDenies`), `cmd/workbench_hook_agy_foreign_test.go::TestProj12_AgyInsideAnotherAgentsTerminalHoldsNothing`, `internal/db/kept_tool_changes_test.go`, `internal/sessionstate/kept_tools_test.go`, `WatchtowerDesktop/Tests/TerminalCenterReattachTests.swift::testAdoptingTheSameRunKeepsItsHeldReturn`, `WatchtowerDesktop/Tests/Core/TerminalSessionQueriesTests.swift::testOpenToolsRead`; the ends of a held Return (fix round 4): `internal/db/kept_tool_changes_test.go::TestProj12_UnreadableSessionFolderHoldsItsOwnAgent`, `internal/harness/all/tool_reporters_test.go`, `WatchtowerDesktop/Tests/Core/OpenToolsFixtureTests.swift::testKeptToolChangesUnrecorded`, `TerminalCenterSubmitTests` (`testARunEndedAfterTheOwnersReturnBeforeItsReply`, `testARunEndedAfterTheOwnersReturnInTheHold`, `testAReturnTypedWithTheHostAwayIsNotTheOwnersSend`, `testAReturnTypedWithTheHostAwayThenGivenUpIsUnsure`, `testProj12_AReturnGivenUpAfterTheOwnersReturnIsUnsure`), `WorkchatHeldReturnTests.testProj12_ALineTheOwnerReturnedHimselfIsUnconfirmed`, `SpecReviewLoopCenterTests` (`testAHeldRoundWithAnUnknownEndIsShownAndNeverSentAgain`, `testARoundHeldAtTheQuitIsNotSentAgain`, `testAHeldRoundThatNeverWentIsTriedAgain`), `SpecReviewThreadCenterTests.testAHeldQuestionsReturnEndIsToldInTheThread`, `WatchmanCorrectTests` (`testAHeldReturnIsStoredAsUnconfirmedUntilItsEnd`, `testACourierLineWhoseHeldReturnEnded`, `testACutOffCourierLineIsNotStampedSent`, `testAnUnconfirmedCorrectionAfterARelaunchHasNoRetry`), `internal/db/watchman_guard_test.go::TestWatchmanCorrectionUnconfirmed_SameOnTheDesktop`
 - `WatchtowerDesktop/Tests/Core/OwnerAskQueriesTests.swift` (`testAnsweringAnAskWithdrawnMeanwhileThrowsNotOpenAndWritesNothing`)
 - `cmd/workbench_brief_test.go::TestProj12_AnsweredAskSurvivesAFullBoard`
 - Events lost (OpenCode, #3394): `internal/askanswer/lost_test.go` (`TestLostEventsHoldEveryLine`, `TestLostEventsAfterThePasteGetNoReturn`, `TestLostEventsReadFromTheMark`), `internal/sessionline/gate_test.go::TestGate_LostEventsHoldEveryState`, `cmd/workbench_opencode_hooks_test.go::TestOpenCodeLostStreamHoldsEveryLine`, `cmd/session_host_watch_test.go::TestLostMarkBelongsToHookPluginsAlone`, `internal/hub/actions/handlers/session_input_test.go::TestOpenCodeLostStreamHoldsThePhoneLine`, `internal/hub/actions/handlers/permission_test.go::TestInterruptWithLostEventsSendsNoEsc`, `internal/sessionmsg/delivery/deliver_test.go::TestProj23_LostEventsHoldTheLine`; Desktop: `SessionLineDeliveryTests` (`testLostEventsHoldEveryLine`, `testLostEventsAfterThePasteGetNoReturn`, `testAnApprovalThenLostStillHoldsUntilANewRun`), `OwnerAsksViewModelTests::testProj12_AnAnswerIsHeldOnceTheEventsAreLost`, `CodeHandoffCenterTests` (`testASessionWithLostEventsGetsNoPasteAndNoReturn`; the read at Send: `testEventsLostSinceTheLastPollGetNoPaste`, `testAnApprovalSinceTheLastPollGetsNoPaste`, `testAFailedStateReadBeforeThePasteGetsNoPaste`, `testARelaunchDuringTheStateReadGetsNoPaste`), `WorkchatModelTests::testLostEventsHoldTheMessageAndTheStop`, `SessionControlTests` (`testLostEventsHoldBothLineChecksAndTheEsc`; the read at Stop: `testInterruptReadsTheStateFresh`, `testInterruptSendsNothingAfterAFailedStateRead`, `testInterruptSendsNothingIntoARunStartedDuringTheRead`), `TerminalCenterSubmitTests::testATypedAnswersBarWithLostEventsSaysToLookAndEndsOnTheReturn`; the mark is no submit: `internal/sessionmsg/delivery/deliver_test.go::TestPromptFlagKeptWhenTheEventsAreLost`
@@ -2065,7 +2218,7 @@ Watchtower is broken" with v4 (business D1, ask #148).
 - `cmd/workbench_askguard_modes_test.go::TestProj13_UnreadableModeIsStrict` (a schema without the columns: strict despite `ask_guard: off` in the file; no database: `strictModes`)
 - `cmd/workbench_askguard_modes_test.go::TestProj13_UnreadableSessionVariableIsStrict` (a malformed terminal-session variable: strict + on in the Stop and PreToolUse hooks; since board #558 the weaker modes it must not reach are the owner's personal off, as the folder file no longer sets them)
 - `cmd/workbench_askguard_modes_test.go::TestProj13_PreToolUseFollowsMode` (Claude Code and Codex; an unreadable mode denies)
-- supporting: `TestProj13_CodexStopFollowsTheMode`, `internal/workbenchmethod/resolve_test.go::TestResolve_UnreadableDatabaseIsStrict`, `cmd/workbench_escalate_test.go::TestEscalateZeroOptionsFromAFullRequestIsFull`
+- supporting: `TestProj13_CodexStopFollowsTheMode`, `cmd/workbench_askguard_modes_test.go::TestProj13_AgyStopFollowsTheMode`, `internal/workbenchmethod/resolve_test.go::TestResolve_UnreadableDatabaseIsStrict`, `cmd/workbench_escalate_test.go::TestEscalateZeroOptionsFromAFullRequestIsFull`
 
 **Locked since:** 2026-10-03
 
@@ -2425,7 +2578,7 @@ line for its next step, so working alone no longer holds it (2026-10-25).
 
 *2026-11-18 note (multi-folder workbench, spec `docs/superpowers/specs/2026-11-18-multi-folder-workbench-design.md` §6.6, §8; **owner approved in ask #1545**): unchanged in behaviour.* The line gate moved out of `internal/hub/actions/handlers` into `internal/sessionline`, which the hub and the daemon's agent-message deliverer (PROJ-23) both call; the phone's own parts (sealed action records, device, echo) stay in the hub. Strengthening: under `hold_if_prompt_text` the host's `Deliver` now holds with `held_dialog` when a permission dialog is up at paste time, writing nothing, so a line can never answer a dialog that opened after the caller's state read. v1: the gate's just-submitted memory is per process (the hub's and the daemon's are separate).
 
-*2026-12-12 note (Watchman mode, board #2732, fix round 3): extended, nothing weakened.* A correction the owner stores on the phone for a Watchman decision is a phone line under this contract when the Mac's courier types it (`WatchmanJournalViewModel.deliverUnsent`): it goes only into a session live on this Mac, only while the sending device holds the typing grant — read again right before each line, so a grant revoked between two lines stops the second —, through PROJ-12's delivery with `holdIfPromptText` (a v1-only host now holds it over text in the prompt too, `TerminalCenter.deliver`), never onto the clipboard and never into a new session; a line held in one run is never typed into another run of the same session (it is Not sent, as a held line here fails `session_not_running`). Condition (2) applies to it as to every phone line (fix round 4): its delivery's gate is `SessionControl.phoneLineGate` — `workchatLineCheck` for an agent whose row `takesLineWhileWorking`, else `lineCheck` — so a busy agent, or one the app just submitted a line to, holds it and nothing is typed (the courier tries it again on its next sweep). Guards: `SessionControlTests` (`testTheCourierHoldsItsLineForABusyAgent`, `testTheCourierHoldsItsLineJustAfterASubmit`), `WatchmanCorrectTests` (`testAGrantRevokedBetweenTwoLinesStopsTheSecond`, `testAHeldLineIsNotTypedIntoANewRun`, `testWithoutTheTypingGrantItIsNotTyped`, `testNoLiveSessionIsNotSentAndStartsNothing`), `SessionLineDeliveryTests` (`testAV1HostHoldsALineOverTheOwnersDraft`, `testNoPasteWithoutTheClipboardOnBothHosts`). *Fix round (#2811), extended, nothing weakened:* the grant is read once more inside the delivery, after its last await (the session's state read) and right before the paste (`deliverLine`'s `freshCheck`), so a grant revoked during that read types nothing (`phone may not type`, or `grants unread` when it cannot be read); and a correction whose reason is already stored is not the courier's after a relaunch (only the owner's Retry sends it). Added guards: `SessionControlTests.testTheCourierLineIsNotTypedWhenTheGrantIsRevokedDuringTheStateRead`, `WatchmanCorrectTests` (`testAGrantRevokedDuringTheDeliveryTypesNothing`, `testUnreadGrantsDuringTheDeliveryTypeNothing`, `testAStoredProblemIsNotSentAgainAfterARelaunch`).
+*2026-12-12 note (Watchman mode, board #2732, fix round 3): extended, nothing weakened.* A correction the owner stores on the phone for a Watchman decision is a phone line under this contract when the Mac's courier types it (`WatchmanJournalViewModel.deliverUnsent`): it goes only into a session live on this Mac, only while the sending device holds the typing grant — read again right before each line, so a grant revoked between two lines stops the second —, through PROJ-12's delivery with `holdIfPromptText` (a v1-only host now holds it over text in the prompt too, `TerminalCenter.deliver`), never onto the clipboard and never into a new session; a line held in one run is never typed into another run of the same session (it is Not sent, as a held line here fails `session_not_running`). Condition (2) applies to it as to every phone line (fix round 4): its delivery's gate is `SessionControl.phoneLineGate` — `workchatLineCheck` for an agent whose row `takesLineWhileWorking`, else `lineCheck` — so a busy agent, or one the app just submitted a line to, holds it and nothing is typed (the courier tries it again on its next sweep). Guards: `SessionControlTests` (`testTheCourierHoldsItsLineForABusyAgent`, `testTheCourierHoldsItsLineJustAfterASubmit`), `WatchmanCorrectTests` (`testAGrantRevokedBetweenTwoLinesStopsTheSecond`, `testAHeldLineIsNotTypedIntoANewRun`, `testWithoutTheTypingGrantItIsNotTyped`, `testNoLiveSessionIsNotSentAndStartsNothing`), `SessionLineDeliveryTests` (`testAV1HostHoldsALineOverTheOwnersDraft`, `testNoPasteWithoutTheClipboardOnBothHosts`). *Fix round (#2811), extended, nothing weakened:* the grant is read once more inside the delivery, after its last await (the session's state read) and right before the paste (`deliverLine`'s `freshCheck`), so a grant revoked during that read types nothing (`phone may not type`, or `grants unread` when it cannot be read); and a correction whose reason is already stored is not the courier's after a relaunch (only the owner's Retry sends it). Added guards: `SessionControlTests.testTheCourierLineIsNotTypedWhenTheGrantIsRevokedDuringTheStateRead`, `WatchmanCorrectTests` (`testAGrantRevokedDuringTheDeliveryTypesNothing`, `testUnreadGrantsDuringTheDeliveryTypeNothing`, `testAStoredProblemIsNotSentAgainAfterARelaunch`). *2026-12-27 note (board #3033), extended, nothing weakened:* a courier line whose end nobody saw (a cut-off paste, or a held Return whose run ended with its host lost), or whose Return the host still holds, is stored as unconfirmed, shown on the Mac and the phone as one that may have been sent, with no Retry, after a relaunch too; it is still never stamped sent and never sent again. The hold's end settles it (PROJ-12). Guards: `SessionControlTests` (`testTheCourierHearsHowItsHeldReturnEnded`, `testACutOffCorrectionLineIsUnknown`), `WatchmanCorrectTests` (`testAHeldReturnIsStoredAsUnconfirmedUntilItsEnd`, `testACourierLineWhoseHeldReturnEnded`, `testAnUnconfirmedCorrectionAfterARelaunchHasNoRetry`).
 
 **Amended 2026-12-22 (native session delivery, target #3436, spec `docs/superpowers/specs/2026-12-21-native-session-delivery-design.md`, Contracts; **owner approved in ask #2876**):** a phone line never uses the native channel. The phone's typed line, its wrap-up line and a held line retried by the lane all paste and never set `allow_native`, under the same gates as above (a draft still holds them). Guard, added beside the existing ones: `internal/hub/actions/handlers/native_test.go::TestPhoneLinesNeverGoNative`. `TestProj16_ADraftHoldsTheLineAndNothingIsPasted` (`internal/sessionstart`) and the `session_input_test.go` guards are unchanged.
 
@@ -2925,6 +3078,7 @@ owner never saw.
 - `internal/tools/workbench_targets_procedure_test.go::TestProj22_OtherStatusNoProcedure`
 - `internal/tools/workbench_targets_procedure_test.go::TestProj22_ColumnIntoInProgressReturnsProcedure`
 - `internal/tools/workbench_targets_procedure_test.go::TestProj22_NoTextsNoKey`
+- supporting (Antigravity gets the same brief from its hooks): `cmd/workbench_hook_agy_brief_test.go::TestAgyBriefAtSessionStart`, `cmd/workbench_hook_agy_brief_test.go::TestAgyBriefOnResumeOnce`, `cmd/workbench_hook_agy_brief_test.go::TestAgyBriefNotForSubagent`
 - supporting: `internal/instructions/instructions_test.go`, `internal/instructions/suggest_test.go`; the existing `TestProj12_AnsweredAskSurvivesAFullBoard` and brief budget tests stay unchanged
 
 **Limits (accepted):** an edit reaches a running or resumed session only through `procedure` (its brief keeps the text it started with); a status change made on the Desktop or phone delivers no procedure by itself; suggestions need three sessions in 14 days; the texts are not synced to the phone. An OpenCode session gets edited instructions when it is started or resumed again, where a Claude Code or Codex session keeps the text it started with. Captured live (#3621): subagents and other conversations opened in the same OpenCode TUI see this session's brief too.
@@ -3415,6 +3569,13 @@ owner never saw.
 
 ## Changelog
 
+- 2026-12-28 (Antigravity CLI, board #3033, final review): **PROJ-04** — the Antigravity paragraph says what the install does: our MCP entry is known by its name, as Claude Code's registration is, and an install record is never written over a file that is not one, or through a link. New guard: `TestFolderRecord_WriteKeepsWhatIsNotARecord`.
+- 2026-12-28 (Antigravity CLI, board #3033, final review): **PROJ-12** — an owner's Return pressed while a line's Return is held leaves that line's end unknown in every case, a give-up included: it is never shown as sent, never offered as unsent and never sent again. This replaces fix round 4's "the owner's own Return wins", text of the branch that no release had; no released guard relaxed or renamed.
+- 2026-12-28 (Antigravity CLI, board #3033, the workbench brief): guard names only, no contract text changed — an Antigravity session now gets the same session brief, the owner's instructions (**PROJ-22**) and the channel hint line (**PROJ-26**) included, from its `SessionStart` hook, or from the first `PreInvocation` of a resumed run, which has no `SessionStart`. **PROJ-22** lists three supporting tests.
+- 2026-12-28 (Antigravity CLI, board #3033): guard names only, no contract text changed — **PROJ-12** lists `TestAgyNothingSubmittedBeforeFirstHook` and `TestProj12_AgyInsideAnotherAgentsTerminalHoldsNothing`, **PROJ-13** lists `TestProj13_AgyStopFollowsTheMode`.
+- 2026-12-27 (Antigravity CLI, board #3033, **owner approved with the agy spec, P2**): **PROJ-12 amended** — an open tool call of an agent that reports no permission prompt holds a pasted line's Return until the call ends, a call that opens during the pause after the paste included; while one is open no text asks for a bare Return. **PROJ-04** covers the agent's two folder files (`.agents/hooks.json`, `.agents/mcp_config.json`) under its existing rules, guards `TestProj04_AgyInstallKeepsOwnerHooks` and `TestProj04_AgyRemovalKeepsOwnerFiles`. **PROJ-11** — its interrupt is read from the transcript. **PROJ-17**: `internal/db/deleting_rows_guard_test.go` allows one more read of a deleting row, `readOpenTools` (one row's calls by id, for the check before a Return and for the write of a hook or the session host): a deleting row's terminal may still show a prompt, and an Undo keeps the row. No guard relaxed or renamed.
+- 2026-12-27 (Antigravity CLI, board #3033, fix round 4): **PROJ-12** states three failure paths of that hold: a session folder that cannot be listed counts as a call open for an agent that reports its tool calls; the owner's own Return wins over the run's end; the spec review and the Watchman courier hear the hold's end, and a correction nobody confirmed is stored as such, with no Retry. **PROJ-16** notes the same for the courier. The branch's own unreleased test `TestProj12_UnreadableSessionFolderHoldsNothing` pinned the wrong result for the first and is now `TestProj12_UnreadableSessionFolderHoldsItsOwnAgent`; no released guard relaxed or renamed.
+- 2026-12-27 (Antigravity CLI, board #3033, fix round 5): **PROJ-12** — only a pane that saw its run end says that a held Return was not sent; one that lets the run go (Keep Sessions and Quit, an update) leaves the end unknown, and the host tells of a Return before it tells of the exit. New guard `TestProj12_ExitNeverOvertakesTheSubmittedEvent`; no guard relaxed or renamed.
 - 2026-12-28 (sub-sessions stayed Not started until clicked, board #1473, owner confirmed the bug and the fix in ask #1549): additive, no guard relaxed or renamed. **PROJ-20** — the open app adopts live runs it did not start, and the host's `List` says whether a client shows a run (`attached`).
 - 2026-12-27 (computer-use dialogs drawn in the terminal, board #3700, **owner approved in ask #3202**): **PROJ-11, PROJ-12 and PROJ-21 amended** — a `request_access` or `request_full_control` call shows as Needs approval 3 s after its start and until its own end, holds lines from its start, and is answered only in the terminal, never from the phone, the Mac card, the Stream Deck or by Watchman. PROJ-16 and PROJ-23 hold their lines through the same gate; their entries are unchanged. An agent stopped by an error while its subagent's dialog is open shows Needs approval, not Error (**owner approved in ask #3213**). No guard relaxed or renamed; new guards are listed in the three entries.
 - 2026-12-26 (OpenCode under Watchman, board #3542): additive, no guard relaxed or renamed. **PROJ-12**'s rule for a session whose plugin lost its events covers one more path, the session host's typing of a held first prompt (`TestPluginWatch_LostEvents`).

@@ -188,10 +188,12 @@ final class WatchmanArmingQueriesTests: XCTestCase {
         }
     }
 
-    /// Every agent as shipped is held by its own row and by its target's.
+    /// Every agent as shipped but Antigravity, whose failed hook lets the tool
+    /// call run, is held by its own row and by its target's.
     func testEveryShippedAgentsSessionIsHeld() throws {
-        for kind in AgentKind.allCases.map(TerminalSession.Kind.init) {
-            XCTAssertTrue(kind.canBeHandedToWatchman, kind.rawValue)
+        let kinds = AgentKind.allCases.map(TerminalSession.Kind.init)
+        XCTAssertEqual(kinds.filter { !$0.canBeHandedToWatchman }.map(\.rawValue), ["agy"])
+        for kind in kinds where kind.canBeHandedToWatchman {
             try pool.write { db in
                 let target = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
                 try TestDatabase.armWatchman(db, "target", target, at: Self.early)

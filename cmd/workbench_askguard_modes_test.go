@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -224,6 +225,40 @@ func TestProj13_CodexStopFollowsTheMode(t *testing.T) {
 	out, _ := runCodexAskStop(t, codexPayload(t, "stop", map[string]any{"last_assistant_message": e1Message}))
 
 	assert.Empty(t, out, "soft: an away question is not sent back")
+	q := storedChatQuestion(t, database, row)
+	require.NotNil(t, q)
+	assert.Equal(t, "Use snake_case or camelCase for the new keys?", q.Question)
+}
+
+// The agy Stop guard reads the final message from the transcript, sends the
+// turn back in agy's own words, and follows the modes. A turn already sent
+// back once is not sent back again.
+func TestProj13_AgyStopFollowsTheMode(t *testing.T) {
+	database, pid, row := agyRowFixture(t)
+	path := filepath.Join(t.TempDir(), "transcript_full.jsonl")
+	last := func(text string) {
+		line, err := json.Marshal(map[string]any{"type": "PLANNER_RESPONSE", "status": "DONE", "content": text})
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(path, append(line, '\n'), 0o600))
+	}
+	stop := func(active bool) string {
+		out, _ := agyHook(t, agyPayload(t, "Stop", agyRoot, map[string]any{"transcriptPath": path, "continuationActive": active}))
+		return out
+	}
+	agyHooks(t, agyPayload(t, "PreInvocation", agyRoot, map[string]any{"transcriptPath": path}))
+
+	last("Review the spec, please.")
+	useAskGuardGen(t, &stubAskGuardGen{reply: verdictJSON("full")})
+	want, err := json.Marshal(map[string]string{"decision": "continue", "reason": askGuardReasonFull})
+	require.NoError(t, err)
+	assert.JSONEq(t, string(want), stop(false), "strict: a full request is sent back")
+	assert.Equal(t, "working", codexRow(t, database, row).AgentState.String, "the turn goes on")
+	assert.Empty(t, stop(true))
+
+	require.NoError(t, database.SetWorkbenchMethodology(pid, db.WorkbenchMethodology{AskGuard: workbenchmethod.AskGuardSoft}))
+	last(e1Message)
+	useAskGuardGen(t, &stubAskGuardGen{reply: e1Verdict})
+	assert.Empty(t, stop(false), "soft: an away question is not sent back")
 	q := storedChatQuestion(t, database, row)
 	require.NotNil(t, q)
 	assert.Equal(t, "Use snake_case or camelCase for the new keys?", q.Question)

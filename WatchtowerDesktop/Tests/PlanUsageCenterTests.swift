@@ -65,7 +65,8 @@ final class PlanUsageCenterTests: XCTestCase {
         XCTAssertEqual(center.trayLines.count, 2)
         XCTAssertEqual(seen?.plan, "max")
         await center.refresh()
-        XCTAssertEqual(runner.calls.count, 2)
+        XCTAssertEqual(runner.calls.count, 3)
+        XCTAssertTrue(runner.calls.contains(["usage", "plans", "--json", "--now", "--provider", "agy"]))
         XCTAssertTrue(runner.calls.contains(["usage", "plans", "--json", "--now", "--provider", "claude"]))
         XCTAssertTrue(runner.calls.contains(["usage", "plans", "--json", "--now", "--provider", "codex"]))
     }

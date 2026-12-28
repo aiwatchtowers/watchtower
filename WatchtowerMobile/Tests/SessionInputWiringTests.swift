@@ -199,6 +199,20 @@ final class SessionInputWiringTests: XCTestCase {
         XCTAssertEqual(input.notice, "Typed into the session — press Return on the tower")
     }
 
+    /// PROJ-12: the tower waits with the Return while a tool of the agent runs, so the phone asks for none.
+    func testProj12_ATypedDeliveryWhoseReturnIsHeldAsksForNothing() async throws {
+        let fixture = try await makeFixture()
+        try await fixture.inputs.send(sessionID: 11, text: "Go on")
+
+        try await echo(fixture, .applied, result: ["delivery": .string("typed"), "return_held": .bool(true)])
+        try await waitFor { fixture.inputs.delivered[11] != nil }
+
+        let delivered = try XCTUnwrap(fixture.inputs.delivered[11])
+        XCTAssertEqual(model(try session(), try snapshot(fixture.store), delivered: delivered).notice,
+                       "Typed into the session — it goes by itself when the tool ends")
+        XCTAssertEqual(delivered.caption(for: try session()), "Typed into the session — it goes by itself when the tool ends")
+    }
+
     func testARefusedLineShowsTheMacsMessage() async throws {
         let fixture = try await makeFixture()
         try await fixture.inputs.send(sessionID: 11, text: "Hello")

@@ -104,6 +104,16 @@ type Options struct {
 	// rollout watch (spec 2026-11-05 §3.5); nil = the host watches nothing.
 	// Its error is logged, so it must carry no path (FILES-01).
 	CodexWatch func(dbPath string) (CodexWatchStore, error)
+	// ToolGate reads and ends the tool calls open in a watched launch; nil =
+	// no Return is held for one.
+	ToolGate ToolGate
+	// holdEvery replaces HoldEvery (tests only).
+	holdEvery time.Duration
+	// lastLook replaces LastLook (tests only).
+	lastLook time.Duration
+	// holdEnded runs once a held Return's wait is over, with the event kind it
+	// ended in, "" for a run that ended (tests only).
+	holdEnded func(why string)
 	// PluginWatch opens the database of a launch whose hooks a plugin of ours
 	// runs, for its plugin watch (pluginwatch.go); nil = the host has no such
 	// watch and does not offer FeaturePluginWatch. Its error is logged, so it
@@ -157,6 +167,12 @@ func NewServer(opts Options) *Server {
 	}
 	if opts.codexWatchEvery <= 0 {
 		opts.codexWatchEvery = CodexWatchEvery
+	}
+	if opts.holdEvery <= 0 {
+		opts.holdEvery = HoldEvery
+	}
+	if opts.lastLook <= 0 {
+		opts.lastLook = LastLook
 	}
 	if opts.pluginWatchEvery <= 0 {
 		opts.pluginWatchEvery = PluginWatchEvery
@@ -474,6 +490,9 @@ func (s *Server) launch(c *conn, bound *session, p []byte) *session {
 		return nil
 	}
 	sess.watched = store != nil
+	if req.Watch != nil {
+		sess.database = req.Watch.Database
+	}
 	if plugin != nil {
 		plugin.bind(sess)
 	}
@@ -694,7 +713,9 @@ func (s *Server) stop(c *conn, p []byte) {
 // that did read it forgets the run.
 func (s *Server) watch(sess *session) {
 	code := sess.wait()
+	endedAt := s.opts.Now()
 	sess.stopWatch()
+	s.settleWrites(sess)
 	sess.mu.Lock()
 	sess.exited = true
 	sess.code = code
@@ -705,9 +726,30 @@ func (s *Server) watch(sess *session) {
 		sess.conn.send(Exit, encode(ExitMsg{Code: code, Requested: sess.requested}))
 	}
 	sess.mu.Unlock()
+	s.toolsEnded(sess, endedAt)
 	s.notify()
 	if s.opts.exitRecorded != nil {
 		s.opts.exitRecorded()
+	}
+}
+
+// settleWrites waits until a write that holds wmu is over, with the event that
+// tells of it, for at most exitWriteGrace: the Exit sent next is then the last
+// word on the run. The child is reaped by now, so no Return starts after it.
+func (s *Server) settleWrites(sess *session) {
+	if sess.wmu.TryLock() {
+		sess.wmu.Unlock()
+		return
+	}
+	settled := make(chan struct{})
+	go func() {
+		defer close(settled)
+		sess.wmu.Lock()
+		defer sess.wmu.Unlock()
+	}()
+	select {
+	case <-settled:
+	case <-s.opts.after(exitWriteGrace):
 	}
 }
 

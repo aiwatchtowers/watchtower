@@ -154,6 +154,7 @@ func TestUsageSourcePayloadMatchesFixture(t *testing.T) {
 	if p.Schema != 1 || !p.PlansEnabled || p.SpendError != "" || p.Spend == nil || len(p.Spend.Periods) != 3 {
 		t.Fatalf("payload %s", got)
 	}
+	// agy was never read here, so it has no entry (TestUsageOptionalPlan…).
 	if len(p.Plans) != 2 || p.Plans[0].Provider != "claude" || p.Plans[1].Provider != "codex" {
 		t.Fatalf("plans %+v", p.Plans)
 	}
@@ -230,6 +231,45 @@ func TestUsagePlanReadFailureIsPerProvider(t *testing.T) {
 	}
 	if p.Spend == nil || p.SpendError != "" {
 		t.Fatalf("spend %+v %q", p.Spend, p.SpendError)
+	}
+}
+
+// An optional plan that was never read is left out, whatever stops it: most
+// owners do not have it. Once read it stays through a later failure, and a
+// row that cannot be read is an error, not a missing plan.
+func TestUsageOptionalPlanOnlyOnceRead(t *testing.T) {
+	const fetched = "2026-12-12T13:00:00Z"
+	for _, tc := range []struct {
+		name, state, reason string
+		fetchedAt           any
+		updatedAt           string
+		want                string // the entry's state; "" for no entry
+	}{
+		{"no cli", "unavailable", "cli_missing", nil, fetched, ""},
+		{"signed out", "error", "failed", nil, fetched, ""},
+		{"switched off", "disabled", "", nil, fetched, ""},
+		{"read", "ok", "", fetched, fetched, "ok"},
+		{"failed after a reading", "error", "failed", fetched, fetched, "error"},
+		{"unreadable row", "ok", "", nil, "not a time", "error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := openUsageDB(t)
+			exec(t, d, `INSERT INTO plan_usage_status (provider, state, reason, fetched_at, updated_at) VALUES ('agy', ?, ?, ?, ?)`,
+				tc.state, tc.reason, tc.fetchedAt, tc.updatedAt)
+			p := decodeUsage(t, usageItem(t, newUsageTestSource(d, UsageOptions{Spend: fakeUsageSpend})))
+			if tc.want == "" {
+				if len(p.Plans) != 2 {
+					t.Fatalf("plans %+v, want Claude and Codex", p.Plans)
+				}
+				return
+			}
+			if len(p.Plans) != 3 || p.Plans[2].Provider != "agy" {
+				t.Fatalf("plans %+v, want agy last", p.Plans)
+			}
+			if a := p.Plans[2]; a.State != tc.want || a.Title != "Antigravity" || a.Tool == "" {
+				t.Fatalf("agy %+v", a)
+			}
+		})
 	}
 }
 

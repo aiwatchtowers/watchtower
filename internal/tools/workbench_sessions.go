@@ -76,10 +76,10 @@ type startSessionArgs struct {
 }
 
 // startSessionSchema is startSessionArgs' schema with the agent argument
-// naming the registered agents, which a struct tag cannot.
+// naming the agents a start may pick, which a struct tag cannot.
 func startSessionSchema() *jsonschema.Schema {
 	schema := mustSchema[startSessionArgs]("start_session")
-	schema.Properties["agent"].Description = agentkind.Choices("or") + " (default: this session's agent)"
+	schema.Properties["agent"].Description = agentkind.LaunchChoices("or") + " (default: this session's agent)"
 	return schema
 }
 

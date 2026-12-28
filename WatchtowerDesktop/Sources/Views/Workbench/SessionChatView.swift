@@ -653,6 +653,7 @@ struct SessionChatView: View {
                     holdsUntilIdle: workchat.holdsUntilIdle,
                     holdPreview: workchat.holdPreview(for: line.id),
                     eventsLost: workchat.eventsLost,
+                    toolOpen: workchat.toolOpen,
                     onSendTogether: { Task { await workchat.sendTogether(line.id) } },
                     onCancel: { workchat.cancel(line.id) },
                     onShowTerminal: showInTerminal

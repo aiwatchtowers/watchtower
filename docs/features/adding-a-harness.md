@@ -1,7 +1,7 @@
 # Adding a harness
 
 A harness is either an **LLM transport** (a provider Watchtower calls for
-text, tools and chat: today claude, codex, ollama, opencode, copilot) or a **Workbench session
+text, tools and chat: today claude, codex, ollama, opencode, agy, copilot) or a **Workbench session
 agent** (a coding agent a terminal session runs: today Claude Code,
 Codex CLI, OpenCode and GitHub Copilot CLI). Each starts from one registry entry. The checklist below is
 short on purpose: its executable form is the completeness tests, which
@@ -141,7 +141,9 @@ change beyond its capability row.
    Watchman's limits then do not take them for system files), and its command name
    (`Setup.LoginArgv` or the launch recipe) keeps cleanup from ending its
    processes. Until the launch is built the
-   module implements `harness.LaunchPending` and every start refuses it.
+   module implements `harness.LaunchPending` and every start refuses it;
+   its row of `integrate status` is then never `ready` (`not_set_up` with its
+   CLI there, the reason as the summary, no `repair_argv`).
    `internal/harness/copilot/cli_launch.go` is the example.
    `harness.PerSessionLaunch` is false for a `SessionPreparer`: such an
    agent's flags are the same for every session (Go and the Desktop ask for
@@ -348,7 +350,8 @@ change beyond its capability row.
    `workbench <verb>`; hooks ask `Active`), `GatedChild` (the PATH of a chat
    child the permission gate answers for; required with `Caps.LLM.ChatGate`), `UserMCP` (its CLI registers MCP
    servers for the user), `CoachFolders` (a `Coach` whose files are plain
-   `AGENTS.md` and `skills/<name>/SKILL.md` in its own folders: name them, and
+   `AGENTS.md` and `skills/<name>/SKILL.md` in its own folders: name them (and,
+   with `CoachUserFile`, an owner's file that is not `AGENTS.md`), and
    the coach's and the tuning session's destinations need no code of their
    own; the Desktop's labels and the pinned set of
    `TestCOACH01_HarnessDestinationsArePinned` do), and `Analytics.AnalyticsReport` (`TextVariant`,
@@ -364,10 +367,11 @@ change beyond its capability row.
    Resources: `TerminalSessionState.Agent.knownValues` reads its
    `wire_agent` values from there. An agent with `launch_via_cli` needs no
    Swift launch code: the Desktop calls `workbench launch-args` before each
-   start and resume (`AgentRow.perSessionLaunch`), and its two sentences in
+   start and resume (`AgentRow.perSessionLaunch`), and its three sentences in
    `start_notice` (its hooks did not go in; an earlier conversation could not
-   be checked for) are a Go/Swift pair (`withHookNotice`, `HookNotice.swift`).
-   Every launch removes all copies of both, then adds its own; a sentence's
+   be checked for; the session started fresh, having none to resume) are a
+   Go/Swift pair (`withHookNotice`, `HookNotice.swift`).
+   Every launch removes all copies of them, then adds its own; a sentence's
    head without its ending is kept as someone else's text. Both sides run one
    table, `internal/sessionstart/testdata/start_notice.json`.
    `AgentKindRegistryTests` (Desktop) and
@@ -385,7 +389,29 @@ change beyond its capability row.
    Desktop has for the agent's conversations; `"none"` means "not known",
    never "no conversation": after a session host restart such a row is
    relaunched with its valid stored id (`TerminalCenter.hasConversation`,
-   `testAnAgentWithoutATranscriptLookupIsRelaunched`). The AI title of such
+   `testAnAgentWithoutATranscriptLookupIsRelaunched`).
+   `"stored_path"` (`harness.LookupStoredPath`) is for an agent that mints
+   its own id and whose transcript path comes from a hook: the row's stored
+   path is all there is to look at, on both sides. With no path, or nothing
+   at it, a relaunch or a wake forgets the id and starts fresh with the third
+   sentence above (`conversationToResume`, `rowToLaunch`), said only once the
+   run is up and only while the row is still at that launch's `launch_gen`.
+   When another launch or a hook changed the row meanwhile, nothing is
+   forgotten or said: another conversation on the row (or the same one with
+   its transcript at another path) is resumed, and otherwise this launch
+   starts nothing and leaves the row to the newer one (`ErrRelaunched`,
+   `openedElsewhere`), whose own start may still fail. The conversation found
+   gone is never resumed. On the Desktop an open of a row whose open or launch
+   is already under way there only focuses it, with no new `launch_gen`
+   (`TerminalCenter.takeOpen`). An open
+   that only adopts the run also moves `launch_gen`; if it comes before the
+   sentence is written, the sentence is lost. A path that
+   could not be looked at counts as there. With no id the launch leaves the session
+   flag out (`sessionagent.FlagLaunchCommand`, `DataSessionAgent.flagScript`).
+   An agent that may ask in its terminal before its first hook (sign-in,
+   folder trust) sets `SessionCaps.StartPrompts`: the Desktop says "May be
+   waiting in the terminal" instead of "Running" until the run's first hook;
+   lines are held until then for every agent anyway. The AI title of such
    a row is asked for once its hooks reported a turn
    (`TerminalCenter.mayHaveOwnerText`); the module's `Transcript(row).OwnerText`
    gives the owner's words, from `Row.Dir` (`harness.SessionDir`) when the
@@ -422,8 +448,8 @@ older than the mechanism below.)
    (`transport.constructors`) and cmd's wiring (`wirings`, through
    `moduleWiring`) take every registered builder. Two transports for one id
    panic at start; a module without a builder stays `ErrUnwired`.
-   `internal/harness/copilot/clients.go` and
-   `internal/harness/opencode/clients.go` are the examples. An LLM call must
+   `internal/harness/copilot/clients.go`, `internal/harness/opencode/clients.go`
+   and `internal/harness/agy/clients.go` are the examples. An LLM call must
    not take in the owner's own MCP servers, hooks or saved approvals of that
    CLI, nor leave its prompt on disk: Copilot gives every call a home of
    its own and removes it (`private_home.go`). A permission request gets a
@@ -466,7 +492,7 @@ spec review and its Discuss threads need a provider that reads a folder.
 |---|---|---|
 | `tools` | Claude | the CLI's own Read, Grep, Glob, LS, cwd = the folder |
 | `shell_sandbox` | Codex | its shell under a read-only sandbox |
-| `folder_tools` | OpenCode, GitHub Copilot | Watchtower's own `folder_list`, `folder_search`, `folder_read`; the CLI's file and shell tools closed |
+| `folder_tools` | OpenCode, Antigravity, GitHub Copilot | Watchtower's own `folder_list`, `folder_search`, `folder_read`; the CLI's file and shell tools closed |
 | `none` | Ollama | reads no folder |
 
 A new CLI harness takes `folder_tools`, so that what may be read is decided by
@@ -485,10 +511,10 @@ name (`checkMCPFolderFlags`, `cmd/mcp_folder.go`); the global flags (`--config`,
 
 **To switch it on:**
 
-1. `NewQuerier` and `NewAgentClient` honour `Options.ReadFolder`, `NoMCP` and
-   `MaxTurns`. Both modules pass the folder on with their client's
-   `SetReadFolder`. A folder call then has exactly one MCP server entry, one of
-   the two above; it leaves the caller's extra server flags (`SetMCPArgs`) out,
+1. `NewQuerier` and `NewAgentClient` honour `Options.ReadFolder` and `NoMCP`;
+   `MaxTurns` is `NewAgentClient`'s alone. The modules pass the
+   folder on with their client's `SetReadFolder`. A folder call then has exactly
+   one MCP server entry, one of the two above (`acpkit.ToolServerArgs`); it leaves the caller's extra server flags (`SetMCPArgs`) out,
    uses no gate and no kept session, and does not start the CLI in the folder,
    so the folder's own config and instructions are not loaded.
 2. The CLI's own file, shell and web tools stay closed, as in every call.
@@ -497,7 +523,7 @@ name (`checkMCPFolderFlags`, `cmd/mcp_folder.go`); the global flags (`--config`,
    the agent is closed (closing it ends the server too), call
    `acpkit.ToolServerAlive(readyFile)`. `ErrToolsNotStarted`, `ErrToolsStopped`
    and a check that failed each make the turn a `transport` failure, never an
-   answer. The first failure of the turn stays its reason. The check sees that
+   answer; `acpkit.ToolsLost(err, "<product name>")` is its text for the owner. The first failure of the turn stays its reason. The check sees that
    moment only: a server that died and was started again passes.
 4. Set `ReadFolder: caps.ReadFolderFolderTools` and run `make gen-agents`, then
    regenerate `ai_models_capabilities.json` (item 7 above). The Desktop, the
@@ -505,18 +531,19 @@ name (`checkMCPFolderFlags`, `cmd/mcp_folder.go`); the global flags (`--config`,
    change.
 5. The suite's cell `llm/stream/read-folder` must pass; a harness without the
    capability lists it in its conformance row as unsupported, with the reason.
-6. Write the module's `folder_test.go` after `internal/harness/opencode/` and
-   `internal/harness/copilot/`: the one server entry with and without a
+6. Write the module's `folder_test.go` after those of `internal/harness/opencode/`,
+   `internal/harness/copilot/` and `internal/harness/agy/`: the one server entry with and without a
    database, tools that never started or died on the way
    (`TestOpencodeFolder_ToolsMustLiveToTheEnd`,
-   `TestCopilotFolder_ToolsMustLiveToTheEnd`), the first failure, the call's
+   `TestCopilotFolder_ToolsMustLiveToTheEnd`,
+   `TestAgyFolder_ToolsMustLiveToTheEnd`), the first failure, the call's
    profile. `TestSpecReviewModuleClient` checks the spec reviewer's options.
 7. **The live tests.** Add `folderlive_test.go` with two tests. Both start the
    real CLI and are skipped unless the variable names the harness:
    `WATCHTOWER_LIVE_FOLDER=<id> go test ./internal/harness/<id> -run TestFolderLive -v -count=1 -timeout 45m`.
    - `TestFolderLive_ServerLifetime` over `acpkittest.NewFolderLive`: does the
      CLI keep an MCP server until its process ends? Step 3 rests on that.
-     Copilot's runs on the owner's account, OpenCode's signed out against a local
+     Copilot's and agy's run on the owner's account, OpenCode's signed out against a local
      stub model.
    - `TestFolderLive_Turn` over `acpkittest.FolderTurns`, whole turns through
      the module's client on a throw-away repository, on the owner's account. A
@@ -542,7 +569,7 @@ name (`checkMCPFolderFlags`, `cmd/mcp_folder.go`); the global flags (`--config`,
 tools and no Quick Connections (`ChatSurfaceSpec.turnToolMode` on the Desktop,
 `folderDropsChatTools` in `cmd/generator.go` for a routed turn). "Not clear?",
 the Branch reviewer and the spec review's Discuss lose their proposals this way
-on OpenCode and Copilot, as on Codex; the read-only Watchtower tools stay.
+on OpenCode, Antigravity and Copilot, as on Codex; the read-only Watchtower tools stay.
 
 **What the tools show** (`internal/foldertools` over `codewalk.StrictFiles`):
 text files of at most 5 MB. In a repository the names are git's: tracked, or
@@ -716,14 +743,19 @@ ordinary row. `ai session`'s gate stores the tool of the one module whose caps c
 `claude_ai_tools` also carry the neutral `assistant_connectors` with the same value
 (`caps.Capabilities`, `chatengine.RoutingProvider`); the old key stays for older readers.
 
-A harness with its own plan usage (a third plan-usage module) also touches two places
-phase 0 leaves fixed:
+A harness with its own plan usage needs no host change (`agy` is the example):
 
-- `watchtower usage plans --provider` (`cmd/usage_plans.go`): its help names Claude and
-  Codex only; the new id goes into the help and its tests.
-- The compact layout reads the window keys `session`/`weekly_all` (`internal/planusage/menubar.go`,
-  the Desktop's compact panel); a module with other windows brings namespaced keys and
-  their readers.
+- The module implements `harness.PlanUsage`, sets `Caps.Quota` (and `Caps.LLM.Quota`) and
+  fills `plan_usage` in its presentation: title, messages, layout `grouped`, storage
+  `legacy`, `optional` when most owners do not have its CLI.
+  `planusage.ModuleSources` then gives it a poller, a `usage plans` source and a lock file;
+  the `--provider` help comes from the same list.
+- Buckets carry namespaced keys (`agy:5h`) and the window's length (`UsageBucket.Window`).
+  The compact layout reads the keys `session`/`weekly_all`, so it stays Claude's.
+- A failure is an `OperationError` with a code from `internal/planusage/codes.go`. A new code
+  goes there and into `PlansOperationError.codes` in Swift
+  (`TestPlanUsageCodes_SwiftPublicSetMatches`).
+- `plan_usage.notify` stays off: only one row may notify (PLANUSAGE-03).
 
 ## Lessons from OpenCode
 
@@ -741,8 +773,40 @@ phase 0 leaves fixed:
   writes nothing. For analytics the host (`agentlog.Scan`) stores each
   returned batch in its own short transaction, which compares that cursor's
   revision (`ApplyPulledBatch`).
-- **A session without SessionStart** gets the board brief and the owner's session
-  instructions only through its `SessionPreparer`: write `PrepareInput.Brief` to
-  a file its own config names, as OpenCode does.
+- **A session without hooks that can add text** gets the board brief and the
+  owner's session instructions only through its `SessionPreparer`: write
+  `PrepareInput.Brief` to a file its own config names, as OpenCode does. When a
+  hook can add text, implement `harness.BriefInjector`, as Antigravity does.
 
 See [opencode-harness.md](opencode-harness.md).
+
+## Lessons from Antigravity
+
+See [agy-harness.md](agy-harness.md).
+
+- **The harness may pick the conversation id.** Take it, with the transcript
+  path, from the hooks, and move the row when it changes. Check what resume
+  does with an unknown id: agy silently opens an empty conversation, so look
+  for the stored transcript first and start fresh when it is gone. A resumed
+  run may send no start hook at all.
+- **Check each parity row with a test that names it.** The rows "launch with
+  brief" and "the brief's folder list" were marked "same" while no hook gave the
+  brief to agy: `-i` carries the launch prompt, which is another text.
+- **No permission event means an open-tool-call hold.** A prompt no hook
+  reports can be on screen while any tool call is open, so keep the Return of a
+  typed line until none is (`terminal_sessions.agent_open_tools`), a
+  subagent's calls too. Then decide what closes a call that sends no end event
+  (denied, declined, interrupted, the process gone).
+- **Hooks in a project file** fire for every run of the CLI in that folder. Each
+  command does nothing without `WATCHTOWER_TERMINAL_SESSION_ID` and never fails
+  the agent. Merge our entry beside the owner's, leave a malformed file alone,
+  and remove only what we wrote.
+- **Model calls may need a private root,** also when the CLI has no
+  switch per call for MCP servers and history. When it cannot be made, refuse
+  the call (`capability`): never use the owner's root or another provider.
+- **On This Mac Only.** Keep the harness out of `config.DefaultFallbackPeers`,
+  so ticked data never goes to it (`providers.TakesTicked`). Each Watchtower
+  server the module starts must judge by the same config file: pass `--config`
+  and `--workspace` on (`acpkit.ConfigScope`; a file-only server runs with
+  `--folder-only` and needs neither), or let the server inherit
+  `WATCHTOWER_CONFIG_PATH` from the session.

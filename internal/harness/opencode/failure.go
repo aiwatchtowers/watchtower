@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -235,15 +234,10 @@ func failure(category providers.ErrorCategory, cause error) error {
 // read. err is ToolServerAlive's; one that is neither of the two is a check
 // that could not be made, and then nobody knows.
 func toolsFailure(err error) error {
-	switch {
-	case err == nil:
+	if err == nil {
 		return nil
-	case errors.Is(err, acpkit.ErrToolsNotStarted):
-		return failure(providers.Transport, fmt.Errorf("Watchtower's tools did not start in OpenCode (%w). Try again", acpkit.ErrToolsNotStarted)) //nolint:staticcheck // ST1005: sentences for the owner
-	case errors.Is(err, acpkit.ErrToolsStopped):
-		return failure(providers.Transport, fmt.Errorf("Watchtower's tools stopped during the answer (%w). Try again", acpkit.ErrToolsStopped)) //nolint:staticcheck // ST1005: sentences for the owner
 	}
-	return failure(providers.Transport, logredact.Errorf("Watchtower could not check that its tools were there to the end of the answer. Try again. The check said: %s", logredact.Text(errClean(err).Error())))
+	return failure(providers.Transport, acpkit.ToolsLost(err, "OpenCode"))
 }
 
 // described is a failure in OpenCode's own words behind what the owner can do

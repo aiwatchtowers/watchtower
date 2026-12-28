@@ -149,6 +149,22 @@ final class OutsideRunsTests: XCTestCase {
         XCTAssertEqual(center.states[fresh.id], .running, "free again once Start fresh is settled")
     }
 
+    /// An open of the row is under way and has not launched yet: the run is
+    /// that open's to find, and a look adopts it only once the open is over.
+    func testARowAnOpenHoldsIsLeftAlone() async throws {
+        let row = try await session()
+        transports[0].listed = [run(row, attached: false)]
+        let turn = center.takeOpen(row.id, ticket: nil)
+
+        await vm.adoptOutsideRuns()
+        XCTAssertNil(center.states[row.id])
+        XCTAssertEqual(transports.count, 1)
+
+        center.endOpen(row.id, turn)
+        await vm.adoptOutsideRuns()
+        XCTAssertEqual(center.states[row.id], .running, "free again once the open is over")
+    }
+
     /// Of two live runs the newest is shown and the other kept for the owner;
     /// a row another window shows any run of is not touched.
     func testARowWithTwoRuns() async throws {

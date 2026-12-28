@@ -8,7 +8,22 @@ import (
 	"time"
 )
 
-// PlanUsageSample is one poll's percent of one Claude plan limit
+// PlanUsageRows is one provider's plan-usage rows without an account scope:
+// Claude's, and those of every harness module whose limits the generic poller
+// stores. Codex keeps scoped rows of its own (codex_plan_usage.go).
+type PlanUsageRows struct {
+	db       *DB
+	provider string // "" is Claude (planProviderSQL)
+}
+
+// PlanUsageOf is provider's unscoped plan-usage rows.
+func (db *DB) PlanUsageOf(provider string) PlanUsageRows { return PlanUsageRows{db, provider} }
+
+// planProviderSQL is the bound provider; the empty one is Claude's, whose
+// rows the *DB methods without a provider read and write.
+const planProviderSQL = `COALESCE(NULLIF(?, ''), 'claude')`
+
+// PlanUsageSample is one poll's percent of one plan limit
 // (spec 2026-10-15 "Storage"). A zero ResetsAt means the window has not started.
 type PlanUsageSample struct {
 	LimitKey string
@@ -17,7 +32,7 @@ type PlanUsageSample struct {
 	ResetsAt time.Time
 }
 
-// PlanUsageStatus is Claude's plan_usage_status row (provider claude) the daemon writes and
+// PlanUsageStatus is a provider's plan_usage_status row the daemon writes and
 // the Desktop and `usage plan` read; LimitsJSON already carries the projection.
 type PlanUsageStatus struct {
 	State, Reason, Plan       string
@@ -60,14 +75,19 @@ func (db *DB) InsertPlanUsageSamples(samples []PlanUsageSample) error {
 }
 
 func (db *DB) InsertPlanUsageSamplesContext(ctx context.Context, samples []PlanUsageSample) error {
-	tx, err := db.BeginTx(ctx, nil)
+	return db.PlanUsageOf("").InsertPlanUsageSamplesContext(ctx, samples)
+}
+
+// InsertPlanUsageSamplesContext is the same for the rows' provider.
+func (r PlanUsageRows) InsertPlanUsageSamplesContext(ctx context.Context, samples []PlanUsageSample) error {
+	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("plan usage samples: begin: %w", err)
 	}
 	defer tx.Rollback() // no-op after Commit
 	for _, s := range samples {
-		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO plan_usage_samples (provider, scope, taken_at, limit_key, percent, resets_at) VALUES ('claude', '', ?, ?, ?, ?)`,
-			planTime(s.TakenAt), s.LimitKey, s.Percent, planTime(s.ResetsAt)); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO plan_usage_samples (provider, scope, taken_at, limit_key, percent, resets_at) VALUES (`+planProviderSQL+`, '', ?, ?, ?, ?)`,
+			r.provider, planTime(s.TakenAt), s.LimitKey, s.Percent, planTime(s.ResetsAt)); err != nil {
 			return fmt.Errorf("plan usage samples: insert %s: %w", s.LimitKey, err)
 		}
 	}
@@ -87,8 +107,13 @@ func (db *DB) PlanUsageSamplesSince(limitKey string, since time.Time) ([]PlanUsa
 }
 
 func (db *DB) PlanUsageSamplesSinceContext(ctx context.Context, limitKey string, since time.Time) ([]PlanUsageSample, error) {
-	rows, err := db.QueryContext(ctx, `SELECT taken_at, percent, resets_at FROM plan_usage_samples
-		WHERE provider = 'claude' AND scope = '' AND limit_key = ? AND taken_at >= ? ORDER BY taken_at`, limitKey, planTime(since))
+	return db.PlanUsageOf("").PlanUsageSamplesSinceContext(ctx, limitKey, since)
+}
+
+// PlanUsageSamplesSinceContext is the same for the rows' provider.
+func (r PlanUsageRows) PlanUsageSamplesSinceContext(ctx context.Context, limitKey string, since time.Time) ([]PlanUsageSample, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT taken_at, percent, resets_at FROM plan_usage_samples
+		WHERE provider = `+planProviderSQL+` AND scope = '' AND limit_key = ? AND taken_at >= ? ORDER BY taken_at`, r.provider, limitKey, planTime(since))
 	if err != nil {
 		return nil, fmt.Errorf("plan usage samples: query %s: %w", limitKey, err)
 	}
@@ -117,7 +142,12 @@ func (db *DB) PrunePlanUsageSamples(before time.Time) (int64, error) {
 }
 
 func (db *DB) PrunePlanUsageSamplesContext(ctx context.Context, before time.Time) (int64, error) {
-	res, err := db.ExecContext(ctx, `DELETE FROM plan_usage_samples WHERE provider = 'claude' AND taken_at < ?`, planTime(before))
+	return db.PlanUsageOf("").PrunePlanUsageSamplesContext(ctx, before)
+}
+
+// PrunePlanUsageSamplesContext is the same for the rows' provider.
+func (r PlanUsageRows) PrunePlanUsageSamplesContext(ctx context.Context, before time.Time) (int64, error) {
+	res, err := r.db.ExecContext(ctx, `DELETE FROM plan_usage_samples WHERE provider = `+planProviderSQL+` AND taken_at < ?`, r.provider, planTime(before))
 	if err != nil {
 		return 0, fmt.Errorf("plan usage samples: prune: %w", err)
 	}
@@ -130,7 +160,12 @@ func (db *DB) UpsertPlanUsageStatus(s PlanUsageStatus) error {
 }
 
 func (db *DB) UpsertPlanUsageStatusContext(ctx context.Context, s PlanUsageStatus) error {
-	tx, err := db.BeginTx(ctx, nil)
+	return db.PlanUsageOf("").UpsertPlanUsageStatusContext(ctx, s)
+}
+
+// UpsertPlanUsageStatusContext is the same for the rows' provider.
+func (r PlanUsageRows) UpsertPlanUsageStatusContext(ctx context.Context, s PlanUsageStatus) error {
+	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("plan usage status: begin publication: %w", err)
 	}
@@ -140,11 +175,11 @@ func (db *DB) UpsertPlanUsageStatusContext(ctx context.Context, s PlanUsageStatu
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO plan_usage_status
 		(provider, state, reason, plan, fetched_at, last_error, last_error_at, limits_json, breakdown_json, updated_at, plot_json, publication_proof)
-		VALUES ('claude', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (`+planProviderSQL+`, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(provider) DO UPDATE SET state=excluded.state, reason=excluded.reason, plan=excluded.plan,
 		fetched_at=excluded.fetched_at, last_error=excluded.last_error, last_error_at=excluded.last_error_at,
 		limits_json=excluded.limits_json, breakdown_json=excluded.breakdown_json, updated_at=excluded.updated_at, plot_json=excluded.plot_json, publication_proof=excluded.publication_proof`,
-		s.State, s.Reason, s.Plan, planNullTime(s.FetchedAt), s.LastError, planNullTime(s.LastErrorAt),
+		r.provider, s.State, s.Reason, s.Plan, planNullTime(s.FetchedAt), s.LastError, planNullTime(s.LastErrorAt),
 		s.LimitsJSON, s.BreakdownJSON, planTime(s.UpdatedAt), s.PlotJSON, s.PublicationProof)
 	if err != nil {
 		return fmt.Errorf("plan usage status: upsert: %w", err)
@@ -164,11 +199,16 @@ func (db *DB) GetPlanUsageStatus() (*PlanUsageStatus, error) {
 }
 
 func (db *DB) GetPlanUsageStatusContext(ctx context.Context) (*PlanUsageStatus, error) {
+	return db.PlanUsageOf("").GetPlanUsageStatusContext(ctx)
+}
+
+// GetPlanUsageStatusContext is the same for the rows' provider.
+func (r PlanUsageRows) GetPlanUsageStatusContext(ctx context.Context) (*PlanUsageStatus, error) {
 	var s PlanUsageStatus
 	var fetched, lastErrAt sql.NullString
 	var updated string
-	err := db.QueryRowContext(ctx, `SELECT state, reason, plan, fetched_at, last_error, last_error_at, limits_json, breakdown_json, updated_at, plot_json, publication_proof
-		FROM plan_usage_status WHERE provider = 'claude'`).Scan(&s.State, &s.Reason, &s.Plan, &fetched, &s.LastError, &lastErrAt, &s.LimitsJSON, &s.BreakdownJSON, &updated, &s.PlotJSON, &s.PublicationProof)
+	err := r.db.QueryRowContext(ctx, `SELECT state, reason, plan, fetched_at, last_error, last_error_at, limits_json, breakdown_json, updated_at, plot_json, publication_proof
+		FROM plan_usage_status WHERE provider = `+planProviderSQL, r.provider).Scan(&s.State, &s.Reason, &s.Plan, &fetched, &s.LastError, &lastErrAt, &s.LimitsJSON, &s.BreakdownJSON, &updated, &s.PlotJSON, &s.PublicationProof)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

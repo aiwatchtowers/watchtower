@@ -121,6 +121,9 @@ type Decision struct {
 	// CorrectionProblem is why the Mac's courier did not send it
 	// (watchman_items.correction_problem); "" once sent or never tried.
 	CorrectionProblem string `json:"correction_problem,omitempty"`
+	// CorrectionUnconfirmed: it may have been sent, with nothing to confirm
+	// it (db.WatchmanCorrectionMayHaveGone); CorrectionProblem is "" then.
+	CorrectionUnconfirmed bool `json:"correction_unconfirmed,omitempty"`
 }
 
 // DecisionsTx reads the newest limit decision lines of target's Watchman
@@ -152,6 +155,8 @@ func DecisionsTx(ctx context.Context, tx *sql.Tx, target int64, limit int) ([]De
 		if t, err := time.Parse(time.RFC3339Nano, sent); err == nil {
 			d.CorrectionSentAt = &t
 			d.CorrectionProblem = ""
+		} else if db.WatchmanCorrectionMayHaveGone(d.CorrectionProblem) {
+			d.CorrectionUnconfirmed, d.CorrectionProblem = true, ""
 		}
 		out = append(out, d)
 	}

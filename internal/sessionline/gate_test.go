@@ -49,7 +49,7 @@ func TestGate_LostEventsHoldEveryState(t *testing.T) {
 			t.Errorf("%q: GateWith = (%q, %v), want held", state, hold, busy)
 		}
 		s := sessionstate.Resolve(r, gateNow)
-		if fresh, submit, dialog := Vouch(r, s, true); !fresh || submit || !dialog {
+		if fresh, submit, dialog, _ := Vouch(r, s, true); !fresh || submit || !dialog {
 			t.Errorf("%q: Vouch = (%v, %v, %v), want no submit into a possible dialog", state, fresh, submit, dialog)
 		}
 	}
@@ -232,7 +232,7 @@ func TestVouch_HooksVouchForTheRun(t *testing.T) {
 	}
 	for _, c := range cases {
 		s := sessionstate.Resolve(c.row, gateNow)
-		fresh, can, dlg := Vouch(c.row, s, c.fresh)
+		fresh, can, dlg, _ := Vouch(c.row, s, c.fresh)
 		if fresh != c.fresh || can != c.canSubmit || dlg != c.dialog {
 			t.Errorf("%s: Vouch = (%v, %v, %v), want (%v, %v, %v)", c.name, fresh, can, dlg, c.fresh, c.canSubmit, c.dialog)
 		}
@@ -283,14 +283,44 @@ func TestProj12_TerminalDialogHoldsLinesWhileWorking(t *testing.T) {
 	if hold, _ := Gate(r, gateNow); hold != HoldNeedsApproval {
 		t.Fatalf("hold = %q", hold)
 	}
-	if _, submit, dialog := Vouch(r, sessionstate.StateWorking, true); submit || !dialog {
+	if _, submit, dialog, _ := Vouch(r, sessionstate.StateWorking, true); submit || !dialog {
 		t.Fatalf("Vouch = submit %v, dialog %v", submit, dialog)
 	}
 	r.TerminalDialog = false
 	if hold, busy := Gate(r, gateNow); hold != "" || !busy {
 		t.Fatalf("released: hold = %q, busy %v", hold, busy)
 	}
-	if _, submit, _ := Vouch(r, sessionstate.StateWorking, true); !submit {
+	if _, submit, _, _ := Vouch(r, sessionstate.StateWorking, true); !submit {
 		t.Fatal("released: no Return")
+	}
+}
+
+// An open tool call may be waiting at a permission prompt the agent does not
+// report: no Return while it is open, and toolOpen says it is the only
+// reason. At a dialog, without hooks or on a stale read it is not.
+func TestProj12_OpenToolCallHoldsTheReturn(t *testing.T) {
+	at := runStart.Add(time.Minute)
+	open := `{"c-1":{"3":"` + db.AgentStateStamp(at) + `"}}`
+	for _, c := range []struct {
+		name                string
+		row                 sessionstate.Row
+		fresh               bool
+		canSubmit, toolOpen bool
+	}{
+		{"working", row("agy", "working", at), true, false, true},
+		{"idle, a subagent's call", row("agy", "waiting", at), true, false, true},
+		{"stale read", row("agy", "working", at), false, false, false},
+		{"no hooks this run", row("agy", "waiting", runStart.Add(-time.Minute)), true, false, false},
+		{"dialog", row("claude", "approval", at), true, false, false},
+	} {
+		c.row.AgentOpenTools = &open
+		s := sessionstate.Resolve(c.row, gateNow)
+		if _, can, _, tool := Vouch(c.row, s, c.fresh); can != c.canSubmit || tool != c.toolOpen {
+			t.Errorf("%s: Vouch = submit %v, tool open %v; want %v, %v", c.name, can, tool, c.canSubmit, c.toolOpen)
+		}
+	}
+	r := row("agy", "working", at)
+	if _, can, _, tool := Vouch(r, sessionstate.StateWorking, true); !can || tool {
+		t.Errorf("no call open: Vouch = submit %v, tool open %v", can, tool)
 	}
 }

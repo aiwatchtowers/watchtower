@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"syscall"
 
 	"watchtower/internal/fsutil"
 	"watchtower/internal/harness/claude"
@@ -178,6 +179,25 @@ func CheckImageFile(path string) error {
 	return nil
 }
 
+// ReadImageFile is the bytes of the image at path, with CheckImageFile's rules
+// checked on the file that is read: it is opened once, without a wait for the
+// writer of a pipe, and no more than the cap is read, also when it grows.
+func ReadImageFile(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, fmt.Errorf("opening the image: %w", err)
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("reading the image: %w", err)
+	}
+	if !st.Mode().IsRegular() {
+		return nil, errors.New("the image is not a regular file")
+	}
+	return readCapped(f)
+}
+
 // readImage reads the image file, refusing one over maxImageInput.
 func readImage(path string) ([]byte, error) {
 	f, err := os.Open(path)
@@ -185,6 +205,10 @@ func readImage(path string) ([]byte, error) {
 		return nil, fmt.Errorf("opening the image: %w", err)
 	}
 	defer f.Close()
+	return readCapped(f)
+}
+
+func readCapped(f *os.File) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(f, maxImageInput+1))
 	if err != nil {
 		return nil, fmt.Errorf("reading the image: %w", err)

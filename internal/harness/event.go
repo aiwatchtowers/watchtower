@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+
+	"watchtower/internal/db"
 )
 
 // Event is a workbench hook's input, Claude Code's or Codex's, in one shape
@@ -56,6 +58,14 @@ type Event struct {
 	// registered in this run. Only such a hook is the plugin's heartbeat
 	// (db.RecordHookPluginHeartbeat); false for every other agent.
 	ToolGuard bool `json:"-"`
+	// MovesRow: the agent tells its conversation id only in its hooks, and this
+	// one names the conversation its terminal is on now, so the row takes
+	// SessionID and TranscriptPath from it. Only a module of such an agent sets it.
+	MovesRow bool `json:"-"`
+	// Tools is what the event says of the tool calls open in the session; nil
+	// says nothing. It counts for an ignored event too (no Event), such as a
+	// subagent's, whose calls hold the row's Return like its own.
+	Tools *db.ToolChange `json:"-"`
 	// StateLost: a HookPlugin agent's plugin lost its events for good, so no
 	// state of this run can be known any more (db.MarkHookPluginLost). Such a
 	// hook names no Event.

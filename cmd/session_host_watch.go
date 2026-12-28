@@ -70,9 +70,18 @@ func openWatchDB(dbPath string, columns ...string) (*db.DB, error) {
 // Both replace working and take the rollout line's time. Only the host's
 // corroborated failure of the pending approval turn may replace approval.
 // A concurrent new turn wins; the bridge still writes only over working.
+// No hook closes the tool calls of an aborted turn either, so that is done
+// here, whatever the state write decides, and before it: a close that failed
+// leaves the row `working`, so the next tick reads the turn again and tries
+// both; done twice it closes nothing more.
 func recordCodexPull(database *db.DB, row db.CodexWatchRow, turn sessionfeed.Turn) error {
 	if turn.At.IsZero() {
 		return nil
+	}
+	if turn.Aborted {
+		if err := closeAbortedTools(database, row.ID, row.SessionID, turn.At); err != nil {
+			return err
+		}
 	}
 	puller, ok := sessionagent.PullerOf(row.Kind)
 	if !ok {
@@ -99,4 +108,14 @@ func recordCodexPull(database *db.DB, row db.CodexWatchRow, turn sessionfeed.Tur
 		write.onlyFrom, write.turn.failedApproval = agentStateApproval, &row
 	}
 	return recordAgentEvent(database, row.ID, row.WorkbenchID, ev, write)
+}
+
+// closeAbortedTools closes the calls row id's conversation opened before
+// at; a file without the column has none.
+func closeAbortedTools(database *db.DB, id int64, conversation string, at time.Time) error {
+	ok, err := database.HasColumns("terminal_sessions", "agent_open_tools")
+	if err != nil || !ok {
+		return err
+	}
+	return database.ApplyToolChange(id, db.ToolChange{Op: db.ToolCloseConversation, Conversation: conversation}, at)
 }

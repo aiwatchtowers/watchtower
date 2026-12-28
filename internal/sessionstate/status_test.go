@@ -350,3 +350,29 @@ func TestMayShowDialog_TerminalDialog(t *testing.T) {
 		t.Error("nothing may be up without it")
 	}
 }
+
+// ToolOpen counts only a call opened by the process that runs now: one stored
+// before it started, or a hook that landed after the process exited, holds
+// nothing. A value nobody can read holds.
+func TestToolOpen_LateSetAfterExitIgnored(t *testing.T) {
+	run := "2026-10-03T12:00:00.000Z"
+	open := func(at string) *string { s := `{"c-1":{"3":"` + at + `"}}`; return &s }
+	bad := "{"
+	for _, c := range []struct {
+		name  string
+		tools *string
+		run   string
+		want  bool
+	}{
+		{"none", nil, run, false},
+		{"opened in this run", open("2026-10-03T12:00:01.000Z"), run, true},
+		{"set after the exit, no process", open("2026-10-03T12:00:01.000Z"), "", false},
+		{"set after the exit, the next run", open("2026-10-03T11:59:59.000Z"), run, false},
+		{"unreadable", &bad, run, true},
+		{"unreadable, no process", &bad, "", false},
+	} {
+		if got := ToolOpen(Row{AgentOpenTools: c.tools, RunStartedAt: c.run}); got != c.want {
+			t.Errorf("%s: ToolOpen = %v, want %v", c.name, got, c.want)
+		}
+	}
+}

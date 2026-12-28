@@ -1,6 +1,8 @@
 // Package planusage reads the owner's Claude plan limits (5-hour, weekly,
 // per-model weekly) from the installed Claude Code's get_usage answer, stores
 // samples and projects when each limit is hit (spec 2026-10-15, 2026-11-17).
+// It does the same for the buckets of a harness module that has a plan-usage
+// reader (ModuleSources).
 package planusage
 
 import (
@@ -9,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"watchtower/internal/harness"
 	"watchtower/internal/harness/claude"
 )
 
@@ -75,5 +78,34 @@ func usageFromSnapshot(s claude.UsageSnapshot) (Usage, error) {
 	}
 	return u, nil
 }
+
+// usageFromBuckets turns a harness module's buckets into limits, in the
+// module's order. The group is the window's length, which the 5-hour and the
+// weekly window of every source share: the projection's look-back and the
+// Desktop read the length from it. One bucket that cannot be read fails the
+// whole answer: leaving it out could hide the limit that is nearly used up.
+func usageFromBuckets(buckets []harness.UsageBucket) (Usage, error) {
+	var u Usage
+	seen := map[string]bool{}
+	for _, b := range buckets {
+		if b.ID == "" || seen[b.ID] || !finite(b.Used) || !finite(b.Limit) || b.Limit <= 0 {
+			return Usage{}, errors.New("planusage: unusable bucket")
+		}
+		seen[b.ID] = true
+		l := Limit{Key: b.ID, Label: b.Label, Group: windowGroups[b.Window], Percent: clampPercent(100 * b.Used / b.Limit)}
+		if !b.ResetsAt.IsZero() {
+			l.ResetsAt = &b.ResetsAt
+		}
+		u.Limits = append(u.Limits, l)
+	}
+	if len(u.Limits) == 0 {
+		return Usage{}, errNoLimits
+	}
+	return u, nil
+}
+
+// windowGroups are the limit groups by window length; a window of any other
+// length is in none, so it is shown without a duration and a forecast.
+var windowGroups = map[time.Duration]string{5 * time.Hour: "session", 7 * 24 * time.Hour: "weekly"}
 
 func clampPercent(p float64) float64 { return math.Max(0, math.Min(100, p)) }

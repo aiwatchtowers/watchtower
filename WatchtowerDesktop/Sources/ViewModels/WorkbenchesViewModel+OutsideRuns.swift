@@ -67,12 +67,12 @@ extension WorkbenchesViewModel {
         for projectID in changed where terminalSessions[projectID] != nil { await loadSessions(projectID: projectID) }
     }
 
-    /// Nothing of this app holds or changes the row: no run shown, launch,
-    /// start, Start fresh or delete under way, and no other live run kept
+    /// Nothing of this app holds or changes the row: no run shown, open,
+    /// launch, start, Start fresh or delete under way, and no other live run kept
     /// (or being stopped) for the owner (`extraHostRuns`, #1086).
     private func isFreeForOutsideRun(_ id: Int64) -> Bool {
         guard let center = terminalCenter else { return false }
-        return center.states[id] != .running && center.pendingLaunches[id] == nil
+        return center.states[id] != .running && !center.isLaunching(id)
             && center.unsettledFreshStarts[id] == nil && center.extraHostRuns[id] == nil
             && startingRows[id] == nil && !deletingSessionIDs.contains(id) && !closingDeletes.contains(id)
     }

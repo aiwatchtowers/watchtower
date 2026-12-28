@@ -117,13 +117,13 @@ Other backup tools may ignore Time Machine's flag: exclude the two folders there
 Most of what Watchtower knows lives in the database; a few things are files beside it.
 
 - **Logs** name channels, people and meetings by id and record counts and errors, never message text, titles or AI answers. Log files from an earlier version may hold text until they rotate out.
-- **AI calls leave no session files.** Watchtower's own Claude, Codex and Copilot calls write nothing to the agent's history folder; a chat picks up again from its saved messages. OpenCode saves every conversation in its own database; Watchtower asks it to delete ours when the call or the chat ends. The text can still stay in OpenCode's database files until OpenCode writes over it, and a call is not deleted when OpenCode or Watchtower stops before it ends. Workbench sessions are the agent's own and keep their history.
+- **AI calls leave no session files.** Watchtower's own Claude, Codex, Copilot and Antigravity calls write nothing to the agent's history folder; a chat picks up again from its saved messages. Antigravity works in a temporary folder of Watchtower's, which holds the prompts and answers while it exists: until the call ends, or for a chat until Watchtower lets its process go. If that process dies by itself, the folder stays until your next message there or until the chat closes. One left after Watchtower stops or a removal fails goes at the next Antigravity call. OpenCode saves every conversation in its own database; Watchtower asks it to delete ours when the call or the chat ends. The text can still stay in OpenCode's database files until OpenCode writes over it, and a call is not deleted when OpenCode or Watchtower stops before it ends. Workbench sessions are the agent's own and keep their history.
 - **Still files:** meeting recordings, chat attachments, target images, Memory's notes, AI provider keys and chat connectors, readable only by your user. FileVault protects them at rest; when it is off, Settings → Privacy and Connections → Slack say so and open its settings.
 - **What you paste into a session's Workchat** is deleted when that session ends.
 
 ## What goes to your AI provider
 
-Every AI feature sends the relevant text to the provider you chose in [AI providers, models and cost](ai-providers-and-cost.md), and it arrives under the terms of your own Claude, Codex, GitHub Copilot or other account. With OpenCode it goes to the provider you signed in to in OpenCode, or to one you [defined in your `opencode.json`](ai-providers-and-cost.md#use-a-provider-from-your-opencodejson); Watchtower copies such a definition without its key. Watchtower does not control that provider's retention.
+Every AI feature sends the relevant text to the provider you chose in [AI providers, models and cost](ai-providers-and-cost.md), and it arrives under the terms of your own Claude, Codex, GitHub Copilot, Google (Antigravity) or other account. With OpenCode it goes to the provider you signed in to in OpenCode, or to one you [defined in your `opencode.json`](ai-providers-and-cost.md#use-a-provider-from-your-opencodejson); Watchtower copies such a definition without its key. Watchtower does not control that provider's retention.
 
 - **Digests, tracks, people and rollups:** message text of the channels that are not muted for AI.
 - **Mail and Jira digests:** the text of new mail and changed issues and comments.
@@ -135,7 +135,7 @@ Every AI feature sends the relevant text to the provider you chose in [AI provid
 - **Knowledge search:** new images (strong model). Links are never opened, so no page behind a link is sent. See [Images](../features/search-and-knowledge.md#images).
 - **Agent coach:** the numbers from a workbench's **Analytics**, your Watchtower prompts, skills, instruction files and allow rules, your spec and code review findings and comments, and the lines you sent to agents and chats.
 - **Tuning session:** a workbench session, so the **Workbench sessions** entry below covers it.
-- **Workbench sessions:** run by Claude Code, Codex, OpenCode or GitHub Copilot in your folder, so they go to that agent's provider. Anything that agent reads or writes is its provider's concern.
+- **Workbench sessions:** run by Claude Code, Codex, OpenCode, Antigravity or GitHub Copilot in your folder, so they go to that agent's provider. Anything that agent reads or writes is its provider's concern.
 
 To keep the raw text of Slack, mail or meetings away from Claude and Codex, tick them in **On This Mac Only** ([below](#keep-raw-text-on-this-mac)).
 

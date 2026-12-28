@@ -2,6 +2,7 @@ package tuning
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/agentreport"
@@ -110,11 +112,13 @@ func skillTools(deps Deps) []*tools.Tool {
 			}),
 		readTool[listSkillsArgs]("get_agent_instructions",
 			"Read the owner's agent instructions with each one's budget: ~/.claude/CLAUDE.md, the Codex AGENTS.md, "+
-				"the AGENTS.md of OpenCode's config folder (when it has one), "+
+				"each other agent's own instruction file in its config folder (when it has one), "+
 				"the Claude Code allow list, the Codex rules file, and the workbench folder's CLAUDE.md, AGENTS.md, "+
 				".watchtower/workflow.md and each other agent's instruction file (Copilot: .github/copilot-instructions.md) "+
 				"with their git state (clean, changed or not_git). other_destinations: the same file under another agent's "+
-				"destination; an edit with that name is measured on that agent's sessions.",
+				"destination; an edit with that name is measured on that agent's sessions. "+
+				"context_only: a workbench file an agent also reads, with no destination: check an edit against it, it cannot be edited. "+
+				"text_bytes on such a row: its text is only the start of the file, which has that many bytes.",
 			func(_ context.Context, d *db.DB, b tools.Binding, a listSkillsArgs) (any, error) {
 				return agentInstructions(d, deps, b, a.WorkbenchID)
 			}),
@@ -443,7 +447,11 @@ func packSkill(d *db.DB, name string) (*skillText, error) {
 }
 
 type instructionRow struct {
-	Destination string `json:"destination"`
+	// Destination is empty for a context-only row.
+	Destination string `json:"destination,omitempty"`
+	// ContextOnly marks a workbench file an agent reads and nothing here
+	// edits: it has no destination, budget or git state.
+	ContextOnly bool `json:"context_only,omitempty"`
 	// OtherDestinations are other agents' names of the same file
 	// (coach.SameText): an edit is measured on the sessions of its
 	// destination's agent.
@@ -453,9 +461,12 @@ type instructionRow struct {
 	Path string `json:"path"`
 	// Exists is left out when nobody knows: the file is not in a folder that
 	// is only a guess (Error says so).
-	Exists      *bool  `json:"exists,omitempty"`
-	Text        string `json:"text"`
-	BudgetRunes int    `json:"budget_runes"`
+	Exists *bool  `json:"exists,omitempty"`
+	Text   string `json:"text"`
+	// TextBytes is the whole file's size when Text is only its start (a
+	// long context-only file); 0 otherwise.
+	TextBytes   int `json:"text_bytes,omitempty"`
+	BudgetRunes int `json:"budget_runes"`
 	// Git is the workbench file's git state: clean, changed or not_git;
 	// empty for the home files.
 	Git string `json:"git,omitempty"`
@@ -471,9 +482,9 @@ const (
 )
 
 // agentInstructions is get_agent_instructions: the four home texts, the
-// AGENTS.md of each harness file agent whose config folder exists (or is only
-// a guess), then the
-// workbench folder's three (when the chat has a workbench).
+// owner's instruction file of each harness file agent whose config folder
+// exists (or is only a guess), then the workbench folder's three, the other
+// agents' own and the context-only ones (when the chat has a workbench).
 func agentInstructions(d *db.DB, deps Deps, b tools.Binding, wbArg int64) ([]instructionRow, error) {
 	env, err := deps.coachEnv()
 	if err != nil {
@@ -491,7 +502,7 @@ func agentInstructions(d *db.DB, deps Deps, b tools.Binding, wbArg int64) ([]ins
 		if _, err := os.Stat(f.User); errors.Is(err, fs.ErrNotExist) && f.Guess == nil {
 			continue // the agent is not in use here
 		}
-		home = append(home, struct{ dest, path string }{f.InstructionsUser, filepath.Join(f.User, "AGENTS.md")})
+		home = append(home, struct{ dest, path string }{f.InstructionsUser, filepath.Join(f.User, f.InstructionsFile)})
 	}
 	for _, h := range home {
 		row := instructionRow{Destination: h.dest, Path: homePath(env.Home, h.path)}
@@ -543,7 +554,54 @@ func agentInstructions(d *db.DB, deps Deps, b tools.Binding, wbArg int64) ([]ins
 		}
 		out = append(out, row)
 	}
-	return out, nil
+	if gone {
+		return out, nil
+	}
+	for _, c := range coach.ContextFiles(folder) {
+		exists := true
+		row := instructionRow{ContextOnly: true, Path: c.Path, Exists: &exists, Text: c.Text}
+		if c.Err != nil {
+			row.Error = c.Err.Error()
+		}
+		out = append(out, row)
+	}
+	return out, shortenContext(out)
+}
+
+// maxContextText is the most of a context-only file's text a row carries.
+const maxContextText = 32 << 10
+
+// shortenContext cuts the texts of the context-only rows to maxContextText,
+// and further while the whole answer is over READ-01's cap: they are there to
+// check an edit against, and must not cost the answer its other rows.
+func shortenContext(rows []instructionRow) error {
+	for limit := maxContextText; ; limit /= 2 {
+		cut := false
+		for i := range rows {
+			r := &rows[i]
+			if !r.ContextOnly || len(r.Text) <= limit {
+				continue
+			}
+			if r.TextBytes == 0 {
+				r.TextBytes = len(r.Text)
+			}
+			end := limit
+			for end > 0 && !utf8.RuneStart(r.Text[end]) {
+				end--
+			}
+			r.Text, cut = r.Text[:end], true
+		}
+		if !cut && limit < maxContextText && limit > 0 {
+			continue // the texts are shorter than this limit already
+		}
+		raw, err := json.Marshal(rows)
+		if err != nil {
+			return fmt.Errorf("measuring the instructions: %w", err)
+		}
+		if len(raw) <= tools.MaxReadResultBytes || limit == 0 {
+			return nil
+		}
+	}
 }
 
 // readInto fills row from the file at path: a file the coach's reader calls

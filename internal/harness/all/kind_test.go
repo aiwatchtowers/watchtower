@@ -87,3 +87,13 @@ func TestCopilotKindAccepted(t *testing.T) {
 		t.Fatal(`validKind(copilot, "") = nil, want a refusal`)
 	}
 }
+
+// TestAgyKindAccepted: agy makes its own conversation id, so a row is valid
+// before that id is known.
+func TestAgyKindAccepted(t *testing.T) {
+	for _, id := range []string{"", "s-1"} {
+		if err := validKind("agy", id); err != nil {
+			t.Errorf("validKind(agy, %q) = %v, want nil", id, err)
+		}
+	}
+}

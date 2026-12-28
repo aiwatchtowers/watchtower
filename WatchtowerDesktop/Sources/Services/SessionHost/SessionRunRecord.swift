@@ -2,7 +2,7 @@ import Foundation
 import WatchtowerCore
 
 /// What a row says of a hosted run whose agent marks each run before it
-/// starts (`caps.prepares_session`; Go's `workbench run-started`). Only the
+/// starts (`caps.hook_plugin`; Go's `workbench run-started`). Only the
 /// mark says that the agent started, never the run's exit code.
 enum SessionRunRecord: Equatable {
     /// The run is over and it marked itself: its end is the agent's own.

@@ -321,10 +321,13 @@ final class SessionControlTests: XCTestCase {
 
     /// The courier's line, with the agent read from the terminal center's row alone (no workbench cache).
     private func courierLine(
-        _ session: Int64, control: SessionControl, mayType: @escaping @MainActor () async -> Bool = { true }
+        _ session: Int64,
+        control: SessionControl,
+        mayType: @escaping @MainActor () async -> Bool = { true },
+        onHeld: @escaping (SessionLineDelivery.HeldEvent) -> Void = { _ in }
     ) async -> WatchmanJournalViewModel.CourierOutcome {
         await AppState.courierLine("Watchman decided: global", itemID: 1826, sessionID: session, delivery: delivery,
-                                   control: control, center: center, mayType: mayType)
+                                   control: control, center: center, mayType: mayType, onHeld: onHeld)
     }
 
     /// #2732 fix round R1: a permission prompt shown during the grant read (a CLI call of up to 15 s) is seen — the
@@ -364,6 +367,35 @@ final class SessionControlTests: XCTestCase {
         processes[0].host.forced = nil
         let next = await courierLine(session, control: try makeControl())
         XCTAssertNotEqual(next, .cutOff, "the mark is the last try's only")
+    }
+
+    /// PROJ-12 (#3033): the courier hears how the Return the host held for its line ended.
+    func testTheCourierHearsHowItsHeldReturnEnded() async throws {
+        let session = try await liveSession()
+        setState(session, .working)
+        delivery.hasHookState = { _ in true }
+        center.toolCallOpen = { _ in true }
+        var events: [SessionLineDelivery.HeldEvent] = []
+        let heard: (SessionLineDelivery.HeldEvent) -> Void = { events.append($0) }
+
+        let sent = await courierLine(session, control: try makeControl(), onHeld: heard)
+
+        XCTAssertEqual(sent, .delivered(.returnHeld))
+        XCTAssertEqual(events, [])
+        processes[0].onExit?(0)
+        XCTAssertEqual(events, [.tried(.noSession)])
+    }
+
+    /// The journal's own line (Correct…, Retry) cut off mid-way counts as unconfirmed, as the courier's.
+    func testACutOffCorrectionLineIsUnknown() async throws {
+        let session = try await liveSession()
+        setState(session, .working)
+        processes[0].host.forced = .interrupted
+
+        let sent = await AppState.correctionLine("Watchman decided: global", itemID: 1826, sessionID: session,
+                                                 delivery: delivery) { _ in }
+
+        XCTAssertEqual(sent, .unknown)
     }
 
     /// #2811 (P1): the phone's grant is revoked while the delivery awaits the session's state: the grant is read

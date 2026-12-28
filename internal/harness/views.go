@@ -36,9 +36,10 @@ func (r *registry) sessionKinds() []agentkind.Descriptor {
 	var out []agentkind.Descriptor
 	for _, e := range r.entries() {
 		if _, ok := As[SessionAgent](e.h); ok {
+			tools, reports := As[ToolCallReporter](e.h)
 			out = append(out, agentkind.Descriptor{
 				Kind: agentkind.Kind(e.h.ID()), Label: e.info.Label, DisplayName: e.info.DisplayName, Unguarded: e.caps.Unguarded,
-				HookPlugin: e.caps.HookPlugin, NotLaunchable: notLaunchable(e.h),
+				HookPlugin: e.caps.HookPlugin, ReportsToolCalls: reports && tools.ReportsToolCalls(), NotLaunchable: notLaunchable(e.h),
 			})
 		}
 	}
@@ -59,6 +60,14 @@ func (r *registry) llmCaps(id string) (caps.Capabilities, bool) {
 		}
 	}
 	return caps.Capabilities{}, false
+}
+
+// ToolCallReporter is the facet of a session agent whose hooks report each
+// tool call's start and end, because none reports a permission prompt: a
+// Return of ours waits while a call is open, or while a change of the calls
+// may be missing (db.ToolsUnrecorded).
+type ToolCallReporter interface {
+	ReportsToolCalls() bool
 }
 
 // LaunchPending is the facet of a session agent whose launch is not built

@@ -11,7 +11,13 @@ package struct PlansScreenProvider: Identifiable, Sendable {
     package let status: PlanUsageStatus?
     package let summaryNeeded: Bool
     package let hasError: Bool
+    /// An optional provider that was never read, whatever stops it: its card
+    /// says so, the screen neither warns nor counts it. Go twin:
+    /// `planusage.NeverRead`.
+    package let isAbsent: Bool
     package var id: PlanUsageProvider { presentation.provider }
+    package var needsAttention: Bool { hasError || (status != nil && presentation.isStale && !isAbsent) }
+    package var isUnread: Bool { status == nil && !hasError && !isAbsent }
     package var planLabel: String { id.subscription.scopedIdentity && presentation.limits.isEmpty ? "" : presentation.plan }
     package var primary: PlansLimitPresentation? {
         presentation.limits.first { duration($0) == 10080 } ?? presentation.limits.first
@@ -60,11 +66,12 @@ package struct PlansScreenPresentation: Sendable {
             return "\(warning.presentation.title) may run out before reset"
         }
         if let only = soleAvailableProvider { return "Showing \(only.presentation.title) only" }
-        if providers.contains(where: { $0.presentation.isStale }) { return "Some providers need attention" }
-        let reasons = providers.compactMap { $0.primary?.unavailableReason }
+        let counted = providers.filter { !$0.isAbsent }
+        if counted.contains(where: { $0.presentation.isStale }) { return "Some providers need attention" }
+        let reasons = counted.compactMap { $0.primary?.unavailableReason }
         if reasons.contains("prediction_expired") { return "Forecast needs an update" }
-        if reasons.count == providers.count, reasons.allSatisfy({ $0 == "collecting" }) { return "Collecting forecast data…" }
-        if reasons.count == providers.count, reasons.allSatisfy({ $0 == "idle" }) { return "Waiting for a usage window" }
+        if reasons.count == counted.count, reasons.allSatisfy({ $0 == "collecting" }) { return "Collecting forecast data…" }
+        if reasons.count == counted.count, reasons.allSatisfy({ $0 == "idle" }) { return "Waiting for a usage window" }
         if !reasons.isEmpty { return "Some forecasts are unavailable" }
         return "Your plan limits are up to date"
     }
@@ -85,20 +92,20 @@ package struct PlansScreenPresentation: Sendable {
             return "Sign in to \(names), then refresh to load your subscription limits."
         }
         if let only = soleAvailableProvider {
-            let missing = providers.first { $0.id != only.id }?.id ?? only.id
+            let missing = providers.first { $0.isUnread }?.id ?? only.id
             return "\(missing.title) limits aren't available yet. Refresh \(missing.title) to add them."
         }
         return "Subscription percentages are tracked separately. Each forecast ends at its own reset."
     }
     package var warning: Bool {
-        providers.contains { $0.hasError || ($0.status != nil && $0.presentation.isStale) ||
+        providers.contains { $0.needsAttention ||
             $0.presentation.limits.contains { $0.tone == .warning || $0.tone == .critical }
         }
     }
 
     private var soleAvailableProvider: PlansScreenProvider? {
         let available = providers.filter { !$0.presentation.limits.isEmpty }
-        guard available.count == 1, providers.contains(where: { $0.status == nil && !$0.hasError }) else { return nil }
+        guard available.count == 1, providers.contains(where: \.isUnread) else { return nil }
         return available.first
     }
 
@@ -127,17 +134,21 @@ package struct PlansScreenPresentation: Sendable {
             do {
                 let card = try PlansPresentation.card(provider: provider, status: status, error: errors[provider],
                                                       refreshing: isRefreshing, now: now, enabled: enabled)
-                let hasError = errors[provider] != nil || ["error", "unavailable"].contains(status?.state ?? "")
-                let showsSummary = hasError || card.isStale || status?.ordinaryUsageAllowed == false ||
+                let failed = errors[provider] != nil || ["error", "unavailable"].contains(status?.state ?? "")
+                // No status with a storage error is a saved row that could not be read.
+                let unreadable = status == nil && errors[provider]?.code == "storage"
+                let isAbsent = provider.subscription.isOptional && status?.fetchedAt == nil && !unreadable
+                let showsSummary = failed || card.isStale || status?.ordinaryUsageAllowed == false ||
                     (provider.subscription.scopedIdentity && status?.identityKnown != true)
-                return PlansScreenProvider(presentation: card, status: status, summaryNeeded: showsSummary, hasError: hasError)
+                return PlansScreenProvider(presentation: card, status: status, summaryNeeded: showsSummary,
+                                           hasError: failed && !isAbsent, isAbsent: isAbsent)
             } catch {
                 // One invalid snapshot must not suppress the other subscription.
                 let card = PlansProviderPresentation(provider: provider, title: provider.title, plan: "",
                                                      summary: PlansPresentation.errorText("storage", provider: provider),
                                                      freshness: "Not updated yet",
                                                      action: "Retry", isRefreshing: isRefreshing, isStale: true, limits: [])
-                return PlansScreenProvider(presentation: card, status: nil, summaryNeeded: true, hasError: true)
+                return PlansScreenProvider(presentation: card, status: nil, summaryNeeded: true, hasError: true, isAbsent: false)
             }
         }
     }

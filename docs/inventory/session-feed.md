@@ -24,6 +24,7 @@
 - `internal/sessionfeed/feed_test.go::TestFeed01_ReaderLeavesTranscriptUntouched`
 - `internal/harness/codex/feed_rollout_test.go::TestFeed01_CodexReaderLeavesTranscriptUntouched`
 - `internal/sessionfeed/compressed_test.go::TestFeed01_CompressedRolloutReadLeavesFileUntouched`
+- `internal/harness/agy/feed_test.go::TestFeed01_AgyReaderLeavesTranscriptUntouched`
 - `internal/db/terminal_session_agent_sessions_test.go::TestTerminalAgentSessions_RecordsEachID`
 - `internal/db/terminal_session_agent_sessions_test.go::TestMigration00127_Backfill`
 
@@ -142,3 +143,4 @@
 - 2026-11-24 (#2201 Task 4, fix round 4): FEED-03 additive top-level `transcript_dirs` on main reads (omitempty; absent on `--subagent` and Codex reads); no key renamed or removed, no guard weakened. `TestSessionFeedJSON_PinnedKeys` now pins `transcript_dirs` in the main read's key set and its value; `TestSessionFeed_SubagentDrillIn`'s key set is unchanged; `TestSessionFeed_CodexSessionReturnsEntries` asserts its absence. Owner approved in ask #1830.
 - 2026-11-25 (#2393, owner in conversation): FEED-03 semantics narrowed for Claude main sessions only — `agents_state` stays `known` when the transcript is longer than the live window or more than 128 finished agents exist, since the sidecar metadata lists every launched agent; Codex and sidechain cuts stay `unknown`. `TestLiveUnavailableInputsNeverReportZeroAgents` unchanged. Tests added: `internal/sessionfeed/live_agents_count_test.go`.
 - 2026-12-24 (#3395, OpenCode feed; owner approved in ask #3030): FEED-03 additive top-level `replaced` (omitempty; set only on an `--after` read of a rebuilt conversation, so Claude Code, Codex and Ollama output is unchanged); no key renamed or removed, no guard changed. Tests: `internal/sessionfeed::TestPulledFeedNamesAReplacedConversation`, `SessionFeedStoreTests` (`testReplacedConversation…`).
+- 2026-12-27 (#3033, Antigravity feed): FEED-01 guard `internal/harness/agy/feed_test.go::TestFeed01_AgyReaderLeavesTranscriptUntouched` added. No contract changed; the JSON keys of FEED-03 are the same (`cmd/workbench_session_feed_test.go::TestSessionFeed_AgySessionReturnsEntries`).
