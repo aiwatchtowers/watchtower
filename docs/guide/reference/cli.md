@@ -132,7 +132,7 @@ This keeps an agent that was talked into running such a command from going ahead
 | `watchtower code index\|search` | Symbol index and text search for a workbench folder |
 | `watchtower browser enable\|disable --workbench <id>` or `--chats` | The [agent browser](../features/workbench/agent-browser.md) switch of one workbench, or of the main chat. Yours alone: a coding agent's shell is refused |
 | `watchtower browser status [--workbench <id>] [--json]` | The switches, whether Watchtower runs, and the live grants |
-| `watchtower browser log --session <id>` or `--chat <id>` | The browser calls of one terminal session or chat: time, site, bytes, result. Never page text |
+| `watchtower browser log --session <id>`, `--chat <id>` or `--connect` | The browser calls of one terminal session or chat, or the newest 1000 of the connect assistant: time, site, bytes, result. Never page text |
 | `watchtower browser open <url>`, `read`, `act <ref> click\|type\|press\|select [text]`, `eval <js>`, `screenshot`, `login <host>` | The agent's own steps, run inside a workbench session or the main chat on the sites you allowed; each takes `--json`. `read` takes `--mode outline\|aria\|text\|tables\|links`, `--find`, `--offset` and `--max-chars`. Exit codes: 1 error, 2 the agent can fix it (for example ask for the site), 3 Watchtower is not running |
 
 ## Headless host
@@ -188,7 +188,7 @@ Commands for an [always-on host](../start/always-on-host.md). Add `--json` to `s
 | `watchtower ai local pull <model>`, `pull --cancel` | Download one of those models into Ollama and show the progress, or cancel the download. A stopped download goes on where it was. Refused in a coding agent's shell |
 | `watchtower ai local sent [--json]` | What went to Claude or Codex in the last 30 days because the local model was missing: time, kind of work, sources and provider, never the text |
 | `watchtower ai which --provider claude\|codex --json` | The claude or codex executable Watchtower would run (`provider`, `path`, `found`); the Desktop app asks it, and offers **Connect with Claude** or **Codex** only for one it finds |
-| `watchtower ai query --tools connect --connect-service <service> --connect-mode browser\|words\|probe` | One turn of the [connect assistant](../features/connect-with-an-agent.md), run by the app: only that service's connect tools (and Claude in Chrome in `browser` mode, limited to the playbook's sites); refused for a provider that can't guide a connection or that your organization blocks |
+| `watchtower ai query --tools connect --connect-service <service> --connect-mode browser\|words` | One turn of the [connect assistant](../features/connect-with-an-agent.md), run by the app: only that service's connect tools (and Watchtower's browser in `browser` mode, limited to the playbook's sites); refused for a provider that can't guide a connection or that your organization blocks |
 | `watchtower usage plan` | Claude plan limits (5-hour, weekly) |
 | `watchtower usage plans --json [--now] [--provider all\|claude\|codex\|agy]` | Separate subscription snapshots; `--now` refreshes selected sources, with partial results on failure |
 | `watchtower usage llm [--since today\|week\|7d\|30d] [--json]` | AI calls, tokens and cost: Watchtower, your automations, chats, workbenches ([AI providers, models and cost](../concepts/ai-providers-and-cost.md)) |
