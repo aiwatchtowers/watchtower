@@ -51,6 +51,43 @@ func TestLatestTargetSession_SkipsDeletingRow(t *testing.T) {
 	assert.False(t, found, "only deleting rows: none")
 }
 
+// A helper that inherited the target never opens for it while another session
+// has it, however recent the helper is; alone on the target it does.
+func TestLatestTargetSession_PrefersItsOwnOverAHelper(t *testing.T) {
+	w := newWorld(t)
+	tid := w.target("Ship it")
+	own, helper := w.existingSession(tid), w.existingSession(tid)
+	_, err := w.db.Exec(`UPDATE terminal_sessions SET last_active_at = '2026-11-10T11:00:00Z', target_inherited = 2 WHERE id = ?`, own)
+	require.NoError(t, err)
+	_, err = w.db.Exec(`UPDATE terminal_sessions SET last_active_at = '2026-11-10T12:00:00Z', target_inherited = 1 WHERE id = ?`, helper)
+	require.NoError(t, err)
+
+	got, _, err := latestTargetSession(context.Background(), w.db, tid, w.wb, "", nil)
+	require.NoError(t, err)
+	assert.Equal(t, own, got.id)
+
+	w.markDeleting(own)
+	got, _, err = latestTargetSession(context.Background(), w.db, tid, w.wb, "", nil)
+	require.NoError(t, err)
+	assert.Equal(t, helper, got.id)
+}
+
+// A start records whether its target was the parent's or given to it.
+func TestStartRecordsAnInheritedTarget(t *testing.T) {
+	w := newWorld(t)
+	w.installHome()
+	tid := w.target("Ship it")
+	parent := w.begin(handlers.StartRequest{Workbench: w.wb})
+	for _, inherited := range []bool{true, false} {
+		id := w.begin(handlers.StartRequest{Workbench: w.wb, Target: &tid, ParentSessionID: parent, TargetInherited: inherited})
+		var target int64
+		var got bool
+		require.NoError(t, w.db.QueryRow(`SELECT target_id, target_inherited FROM terminal_sessions WHERE id = ?`, id).Scan(&target, &got))
+		assert.Equal(t, tid, target)
+		assert.Equal(t, inherited, got)
+	}
+}
+
 // Starting a deleting row by id is refused as for a missing row.
 func TestStart_DeletingRowIsNotFound(t *testing.T) {
 	w := newWorld(t)

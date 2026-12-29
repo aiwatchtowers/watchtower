@@ -198,17 +198,23 @@ func (db *DB) ListWatchmanArming() ([]WatchmanArming, error) {
 func armedSessionsFrom() string { return armedSessionsOn(watchmanArmingTable) }
 
 func armedSessionsOn(arming string) string {
-	return `
-	WITH RECURSIVE sub(id) AS (
-		SELECT ref_id FROM ` + arming + ` WHERE scope = 'target'
-		UNION
-		SELECT t.id FROM targets t JOIN sub ON t.parent_id = sub.id
-	)
+	return armedTargetsCTE(arming) + `
 	SELECT ts.id, ts.project_id, ts.folder_path, p.folder_path, COALESCE(ts.target_id, 0) AS target_id, ts.kind
 	FROM terminal_sessions ts JOIN projects p ON p.id = ts.project_id
 	WHERE ts.finished_at IS NULL AND ts.` + NotDeletingSQL + ` AND ts.kind <> 'shell'` + agentkind.SQLGuarded("ts.kind") + `
 	  AND (EXISTS (SELECT 1 FROM ` + arming + ` a WHERE a.scope = 'session' AND a.ref_id = ts.id)
 	       OR ts.target_id IN (SELECT id FROM sub))`
+}
+
+// armedTargetsCTE opens a statement with sub(id): the armed targets of
+// arming and every target below them.
+func armedTargetsCTE(arming string) string {
+	return `
+	WITH RECURSIVE sub(id) AS (
+		SELECT ref_id FROM ` + arming + ` WHERE scope = 'target'
+		UNION
+		SELECT t.id FROM targets t JOIN sub ON t.parent_id = sub.id
+	)`
 }
 
 // WatchmanLiveSessions lists the live workbench agent sessions — the ones

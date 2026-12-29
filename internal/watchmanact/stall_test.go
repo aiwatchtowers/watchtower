@@ -698,7 +698,7 @@ func TestStall_LiveSubSessionNotPinged(t *testing.T) {
 }
 
 // Watchman manager D16: a helper session its parent started without a target
-// is bound by the twin's pass, and the stall watch then sees it.
+// is bound by the daemon's twin pass, and the stall watch then sees it.
 func TestChildOfArmed_IsCovered(t *testing.T) {
 	e := newStallEnv(t)
 	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: e.target, ArmedAt: stallT0.Add(-2 * time.Hour), ArmedBy: "cli"}))
@@ -714,8 +714,8 @@ func TestChildOfArmed_IsCovered(t *testing.T) {
 	}
 
 	for range 2 { // the pass is repeatable
-		e.twin.RunOnce(context.Background())
-		e.twin.Wait()
+		_, err = e.db.BindArmedChildren(context.Background())
+		e.must(err)
 	}
 	ticket, err := e.db.SessionTicket(child)
 	e.must(err)

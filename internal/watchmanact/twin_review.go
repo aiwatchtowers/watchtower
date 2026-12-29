@@ -650,7 +650,9 @@ func reviewSituation(summary, notMet string, place ReviewPlace) string {
 // checked again (placeStill): a tree that moved is reviewed again, never
 // parked on what it no longer is. The Approve queues the round's merge item
 // in its own transaction (spec 2026-12-01-watchman-autofinish §1): a crash
-// leaves both or neither.
+// leaves both or neither. A helper working on its parent's branch queues none
+// while that parent works (sharesParentBranch): the branch is the parent's to
+// merge, with what it has not finished yet.
 func (j *job) approveRound(ctx context.Context, round *db.ReviewRound, place ReviewPlace) {
 	park, why := protectedPlace(place)
 	if park == "" {
@@ -683,9 +685,14 @@ func (j *job) approveRound(ctx context.Context, round *db.ReviewRound, place Rev
 	if !j.placeStill(ctx, round, place) {
 		return
 	}
+	parent, err := j.sharesParentBranch(ctx, place)
+	if err != nil {
+		j.fail(ctx, err)
+		return
+	}
 	o := j.outcome(OutcomeApproved)
 	o.RoundID = round.ID
-	err := j.t.d.DB.WithTx(func(tx *sql.Tx) error {
+	err = j.t.d.DB.WithTx(func(tx *sql.Tx) error {
 		if err := j.checkRoundTx(tx, round); err != nil {
 			return err
 		}
@@ -696,6 +703,17 @@ func (j *job) approveRound(ctx context.Context, round *db.ReviewRound, place Rev
 		if !ok {
 			return errRoundClosed
 		}
+		if parent != 0 {
+			// Read again: with the parent finished meanwhile nobody else merges
+			// the branch, so the helper's merge is queued.
+			now, err := db.HelperLiveParent(ctx, tx, j.it.SessionID)
+			if err != nil {
+				return err
+			}
+			if now == parent {
+				return j.finishTx(tx, o)
+			}
+		}
 		if _, _, err := db.QueueWatchmanMergeTx(tx, db.WatchmanItem{WorkbenchID: j.it.WorkbenchID, SessionID: j.it.SessionID,
 			TargetID: j.it.TargetID, RefKind: "round", RefID: round.ID, ApprovedHead: round.HeadSHA,
 			Question: place.Branch, CreatedAt: j.now()}); err != nil {
@@ -704,6 +722,27 @@ func (j *job) approveRound(ctx context.Context, round *db.ReviewRound, place Rev
 		return j.finishTx(tx, o)
 	})
 	j.roundWritten(ctx, err, round.ID, reviewdiff.ApprovedLine(round.ID))
+}
+
+// sharesParentBranch is the working parent of a helper (a session that
+// inherited its target, db.HelperLiveParent) whose review place is on the
+// branch place is on: the same folder, or the same tip of it read from
+// another one. 0 for a helper on a branch of its own and for any other
+// session. A branch name alone does not tell: two repositories may have it.
+func (j *job) sharesParentBranch(ctx context.Context, place ReviewPlace) (int64, error) {
+	parent, err := db.HelperLiveParent(ctx, j.t.d.DB, j.it.SessionID)
+	if err != nil || parent == 0 {
+		return 0, err
+	}
+	above, err := j.t.d.ReviewPlace(ctx, j.it.WorkbenchID, parent)
+	if err != nil {
+		return 0, fmt.Errorf("reading the place of parent session %d: %w", parent, err)
+	}
+	if above.Empty || above.Branch != place.Branch ||
+		(above.Round.FolderRoot != place.Round.FolderRoot && above.Round.HeadSHA != place.Round.HeadSHA) {
+		return 0, nil
+	}
+	return parent, nil
 }
 
 // headIsTree reports whether round's head commit has exactly the tree the

@@ -232,9 +232,8 @@ func NewTwin(d TwinDeps) *Twin {
 var twinKinds = map[string]string{"ask": "ask", "check": "ask", "handover": "ask", "review_doc": "ask", "review_code": "", "permission": "permission", "merge": "", "guard": "guard"}
 
 // RunOnce first starts the next sessions of handovers answered "Continue"
-// whose start is still owed (a crash between the answer and the start), binds
-// the sub-sessions without a target of armed sessions to their parent's
-// (BindArmedChildren), then leases items while fewer than MaxDeciding are deciding — only items of a
+// whose start is still owed (a crash between the answer and the start), then
+// leases items while fewer than MaxDeciding are deciding — only items of a
 // session that is armed now (Mode Sleep, D47; an arming read that fails
 // leases nothing, and the lease re-checks the arming, WATCHMAN-04) and, on a
 // workbench Watchman is still learning, only permission prompts, checks of a
@@ -252,11 +251,6 @@ func (t *Twin) RunOnce(ctx context.Context) int {
 	}
 	t.retryStarts(ctx)
 	if err := t.d.DB.CloseEndedWatchmanFixCards(ctx); err != nil {
-		log.Printf("watchman twin: %v", err)
-	}
-	// Before the arming is read, so a sub-session bound here is covered in this
-	// very pass; a failure is made up for by the next one.
-	if _, err := t.d.DB.BindArmedChildren(ctx); err != nil {
 		log.Printf("watchman twin: %v", err)
 	}
 	now := t.d.Clock()

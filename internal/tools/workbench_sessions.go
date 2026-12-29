@@ -160,17 +160,27 @@ func NewStartSession(sessionEnv func() string, deps SessionDeps) *Tool {
 			if err := checkSubSessionLimits(ctx, d, deps, parent.ID); err != nil {
 				return nil, err
 			}
+			// Started without a target, a sub-session gets its parent's while
+			// that target covers it (spec 2026-12-29 §4.3, D16). An arming that
+			// cannot be read fails the start: a helper must not run uncovered
+			// without anybody knowing.
+			inherited := false
 			if a.TargetID == 0 {
-				if a.TargetID, err = armedParentTarget(d, call.Binding.WorkbenchID, parent.ID); err != nil {
-					return nil, err
+				if a.TargetID, err = d.InheritableTarget(ctx, parent.ID); err != nil {
+					return nil, fmt.Errorf("reading whether Watchman covers this session: %w", err)
 				}
+				inherited = a.TargetID != 0
 			}
 			parentFolder, err := sessionmsg.FolderName(ctx, d, parent)
 			if err != nil {
 				return nil, err //nolint:wrapcheck // FolderName names the session
 			}
 			brief := sessionmsg.SubSessionHeader(parent.ID, parent.Title, parentFolder) + "\n\n" + strings.TrimSpace(a.Brief)
-			out, err := deps.StartSession(ctx, startArgs(call.Binding.WorkbenchID, parent, folder, a), brief)
+			args := startArgs(call.Binding.WorkbenchID, parent, folder, a)
+			if inherited {
+				args = append(args, "--target-inherited")
+			}
+			out, err := deps.StartSession(ctx, args, brief)
 			return startAnswer(out, err)
 		},
 	}
@@ -202,30 +212,6 @@ func startPlan(ctx context.Context, d *db.DB, b Binding, sessionEnv func() strin
 		}
 	}
 	return parent, folder, nil
-}
-
-// armedParentTarget is the target a sub-session started without one gets: its
-// parent's while Watchman holds the parent, so that he covers the sub-session
-// too (spec 2026-12-29 §4.3, D16), else 0. A parent's target that is no longer
-// on this workbench gives 0. An arming that cannot be read fails the start: a
-// helper must not run uncovered without anybody knowing.
-func armedParentTarget(d *db.DB, workbenchID, parent int64) (int64, error) {
-	// The arming and the target in one read, so they belong together.
-	held, armed, err := d.WatchmanArmedSession(parent)
-	if err != nil {
-		return 0, fmt.Errorf("reading whether this session is armed: %w", err)
-	}
-	if !armed || held.TargetID == 0 {
-		return 0, nil
-	}
-	_, err = targetInWorkbench(d, workbenchID, held.TargetID)
-	if errors.Is(err, db.ErrNotInWorkbench) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, err
-	}
-	return held.TargetID, nil
 }
 
 // startArgs is the `workbench session start` command line of a sub-session:

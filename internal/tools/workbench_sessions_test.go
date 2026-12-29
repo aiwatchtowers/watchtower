@@ -313,7 +313,24 @@ func TestStartSession_ArmedParentBindsChild(t *testing.T) {
 	mustApply(t, reg, fx.a, "start_session", plainStart)
 	require.Len(t, w.args, 1)
 	assert.Equal(t, strconv.FormatInt(fx.aTarget, 10), flag(w.args[0], "--target"))
+	assert.Contains(t, w.args[0], "--target-inherited")
 	assert.Equal(t, before, countWorkbenchTargets(t, fx.d, fx.a), "no new target")
+}
+
+// A parent handed over by itself, its target under no armed one, would leave
+// the helper on the target and still uncovered: it starts without one.
+func TestStartSession_ParentArmedAloneBindsNothing(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	caller, w, reg := armedCaller(t, fx, false)
+	require.NoError(t, fx.d.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: caller, ArmedAt: time.Now(), ArmedBy: "cli"}))
+	armed, err := fx.d.WatchmanSessionArmed(caller)
+	require.NoError(t, err)
+	require.True(t, armed)
+
+	mustApply(t, reg, fx.a, "start_session", plainStart)
+	require.Len(t, w.args, 1)
+	assert.NotContains(t, w.args[0], "--target")
+	assert.NotContains(t, w.args[0], "--target-inherited")
 }
 
 func TestStartSession_UnarmedParentDoesNot(t *testing.T) {
@@ -333,6 +350,11 @@ func TestStartSession_ExplicitTargetWins(t *testing.T) {
 	mustApply(t, reg, fx.a, "start_session", fmt.Sprintf(`{"folder":"hub","brief":"b","target_id":%d,"reason":"r"}`, own))
 	require.Len(t, w.args, 1)
 	assert.Equal(t, strconv.FormatInt(own, 10), flag(w.args[0], "--target"))
+	assert.NotContains(t, w.args[0], "--target-inherited")
+
+	mustApply(t, reg, fx.a, "start_session", fmt.Sprintf(`{"folder":"hub","brief":"b","target_id":%d,"reason":"r"}`, fx.aTarget))
+	require.Len(t, w.args, 2)
+	assert.NotContains(t, w.args[1], "--target-inherited", "the parent's target by name is the sub-session's own")
 }
 
 // An armed session with no target, or one whose target sits on another

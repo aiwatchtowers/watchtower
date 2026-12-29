@@ -167,12 +167,14 @@ func (db *DB) SetSessionTarget(sessionID int64, targetID sql.NullInt64) error {
 	return db.WithTx(func(tx *sql.Tx) error { return SetSessionTargetTx(tx, sessionID, targetID) })
 }
 
-// SetSessionTargetTx is SetSessionTarget inside the caller's transaction.
+// SetSessionTargetTx is SetSessionTarget inside the caller's transaction. It
+// marks the target, or its absence, as set on purpose (target_inherited), so
+// BindArmedChildren leaves the session alone from here on.
 func SetSessionTargetTx(tx *sql.Tx, sessionID int64, targetID sql.NullInt64) error {
 	now := time.Now().UTC().Format(time.RFC3339)
 	boundAt := sql.NullString{String: now, Valid: targetID.Valid}
-	if _, err := tx.Exec(`UPDATE terminal_sessions SET target_id = ?, target_bound_at = ? WHERE id = ?`,
-		targetID, boundAt, sessionID); err != nil {
+	if _, err := tx.Exec(`UPDATE terminal_sessions SET target_id = ?, target_bound_at = ?, target_inherited = ? WHERE id = ?`,
+		targetID, boundAt, targetOnPurpose, sessionID); err != nil {
 		return fmt.Errorf("binding terminal session %d: %w", sessionID, err)
 	}
 	if !targetID.Valid {

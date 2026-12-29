@@ -356,6 +356,33 @@ func TestProgress_TaskSessionIsTheLastActive(t *testing.T) {
 	assert.Equal(t, 5, p.Running)
 }
 
+// A helper that inherited the target stands for the task, and for the goal,
+// only when no other session is on it.
+func TestProgress_AHelperIsNotTheTasksSession(t *testing.T) {
+	d, wb := board(t)
+	root := newTarget(t, d, wb, 0)
+	task, alone := moves(t, d, wb, root, "task"), moves(t, d, wb, root, "alone")
+	at := func(target int64, active string, inherited int) int64 {
+		s := newSession(t, d, wb, "claude", target)
+		exec(t, d, `UPDATE terminal_sessions SET last_active_at = ?, target_inherited = ? WHERE id = ?`, active, inherited, s)
+		return s
+	}
+	const older, newer = "2026-12-10T08:00:00Z", "2026-12-10T08:50:00Z"
+	rootOwn := at(root, older, 0)
+	at(root, newer, 1)
+	own := at(task, older, 2)
+	at(task, newer, 1)
+	helper := at(alone, newer, 1)
+
+	p, err := LoadProgress(context.Background(), d, wb, rootOwn, testNow,
+		func(context.Context, int64) Activity { return Activity{} })
+	require.NoError(t, err)
+	require.Len(t, p.Items, 2)
+	assert.Equal(t, own, p.Items[0].SessionID)
+	assert.Equal(t, helper, p.Items[1].SessionID)
+	assert.Equal(t, rootOwn, p.RootSessionID)
+}
+
 // An item that names a target belongs to that target, whichever session it
 // came from; only one without a target follows its session.
 func TestProgress_ItemsFollowTheirTarget(t *testing.T) {

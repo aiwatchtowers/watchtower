@@ -538,9 +538,10 @@ func TestProj14_SubSessionGatedOnlyOnItsOwnTarget(t *testing.T) {
 	mustApply(t, reg, fx.a, "finish_session", `{"summary":"Done.","reason":"r"}`)
 }
 
-// A helper session on its parent's own target (Watchman manager D16) has no
-// ticket of its own to finish: the parent's open leaves are the parent's. The
-// parent, and a session whose parent has moved to another target, stay gated.
+// A helper session that inherited its parent's target (Watchman manager D16)
+// has no ticket of its own to finish: the parent's open leaves are the
+// parent's, also once the parent has moved on. The parent, and a sub-session
+// given the very same target (a start for it, set_session_target), are gated.
 func TestFinish_HelperOnParentsTargetSkipsGate1(t *testing.T) {
 	fx := newWorkbenchFixture(t)
 	parent := seedTerminalSession(t, fx.d, fx.a)
@@ -552,16 +553,20 @@ func TestFinish_HelperOnParentsTargetSkipsGate1(t *testing.T) {
 	launchedFor(t, fx.d, child, group)
 	const finish = `{"summary":"Done.","reason":"r"}`
 
-	_, err = proposeIn(t, askRegistry(t, fx.d, strconv.FormatInt(parent, 10)), fx.a, "finish_session", finish)
-	assert.Contains(t, refusal(t, err), fmt.Sprintf("ticket #%d still has 2 open leaves", group))
+	gated := func(session int64) {
+		t.Helper()
+		_, err := proposeIn(t, askRegistry(t, fx.d, strconv.FormatInt(session, 10)), fx.a, "finish_session", finish)
+		assert.Contains(t, refusal(t, err), fmt.Sprintf("ticket #%d still has 2 open leaves", group))
+	}
+	gated(parent)
+	gated(child) // started for the target
+	require.NoError(t, fx.d.SetSessionTarget(child, sql.NullInt64{Int64: group, Valid: true}))
+	gated(child)
 
+	_, err = fx.d.Exec(`UPDATE terminal_sessions SET target_inherited = 1 WHERE id = ?`, child)
+	require.NoError(t, err)
 	launchedFor(t, fx.d, parent, fx.aTarget)
-	reg := askRegistry(t, fx.d, strconv.FormatInt(child, 10))
-	_, err = proposeIn(t, reg, fx.a, "finish_session", finish)
-	assert.Contains(t, refusal(t, err), fmt.Sprintf("ticket #%d still has 2 open leaves", group))
-
-	launchedFor(t, fx.d, parent, group)
-	mustApply(t, reg, fx.a, "finish_session", finish)
+	mustApply(t, askRegistry(t, fx.d, strconv.FormatInt(child, 10)), fx.a, "finish_session", finish)
 }
 
 // TestProj14_SubSessionWithoutTargetSkipsGate1 (spec D24): a sub-session

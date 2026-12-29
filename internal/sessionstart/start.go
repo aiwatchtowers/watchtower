@@ -783,7 +783,7 @@ func begin(ctx context.Context, d Deps, r handlers.StartRequest) (st *newStart, 
 		}
 	}
 	st = &newStart{d: d, wb: wb, target: target, agent: agent, choice: choice, title: strings.TrimSpace(r.Title),
-		automationRun: r.AutomationRunID, parent: r.ParentSessionID, dir: r.Dir}
+		automationRun: r.AutomationRunID, parent: r.ParentSessionID, targetInherited: r.TargetInherited, dir: r.Dir}
 	if st.launch, err = planLaunch(ctx, d, agent, wb.id); err != nil {
 		release()
 		return nil, nil, res, err
@@ -900,6 +900,8 @@ type newStart struct {
 	title         string
 	automationRun int64
 	parent        int64
+	// targetInherited: target is the parent's (StartRequest.TargetInherited).
+	targetInherited bool
 	// dir, when set, is where the session starts as it is (StartRequest.Dir).
 	dir string
 }
@@ -933,7 +935,7 @@ func (s *newStart) insert(ctx context.Context) error {
 	n := db.NewTerminalSession{WorkbenchID: s.wb.id, Kind: string(s.agent), FolderPath: s.wb.folder,
 		Title: ProvisionalTitle(s.d.now()), WorkbenchFolderID: s.wb.bench.ID, ParentSessionID: s.parent}
 	if s.target != nil {
-		n.TargetID = s.target.id
+		n.TargetID, n.TargetInherited = s.target.id, s.targetInherited
 		n.Title = strings.TrimSpace(s.target.text)
 		if n.Title == "" {
 			n.Title = "Target #" + strconv.FormatInt(s.target.id, 10)
@@ -1841,7 +1843,8 @@ type existingRow struct {
 // latestTargetSession is the target's most recently active session on the
 // workbench (TerminalSessionPolicy.sessionForTarget), of agent when one is
 // named, never one of hidden (the Desktop's Undo batch, PROJ-17) nor one
-// being deleted (delete_requested_at, #1716). With no
+// being deleted (delete_requested_at, #1716). A helper that inherited the
+// target (target_inherited 1) is picked only when nothing else is on it. With no
 // agent named, a row of a kind this version does not know (a newer
 // version's) counts too, so reopen refuses it rather than a new session
 // starting beside it (A7b).
@@ -1849,7 +1852,7 @@ func latestTargetSession(ctx context.Context, q *db.DB, target, wb int64, agent 
 	rows, err := q.QueryContext(ctx, `SELECT id, kind, folder_path, COALESCE(agent_session_id, '')
 		FROM terminal_sessions WHERE target_id = ? AND project_id = ? AND kind <> 'shell'
 		  AND (? = '' OR kind = ?) AND `+db.NotDeletingSQL+`
-		ORDER BY last_active_at DESC, id DESC`, target, wb, agent, agent)
+		ORDER BY target_inherited = 1, last_active_at DESC, id DESC`, target, wb, agent, agent)
 	if err != nil {
 		return existingRow{}, false, fmt.Errorf("reading target %d's sessions: %w", target, err)
 	}

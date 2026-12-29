@@ -48,6 +48,9 @@ type StartRequest struct {
 	PlanFirst, OpenExisting bool
 	FolderID                int64
 	ParentSessionID         int64
+	// TargetInherited: Target is the parent session's, taken because the
+	// sub-session was started without one (terminal_sessions.target_inherited).
+	TargetInherited bool
 	// Dir, when set, is an existing directory the session starts in as it
 	// is — no worktree is made (a stall restart keeps the stalled session's).
 	Dir string

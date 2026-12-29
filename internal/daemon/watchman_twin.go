@@ -271,7 +271,9 @@ func (d *Daemon) nudgeWatchmanTwin() {
 	}
 }
 
-// phaseWatchmanTwin is one pass of the twin worker: queue the wait points of
+// phaseWatchmanTwin is one pass of the twin worker: bind the helpers of
+// covered sessions to their parents' targets (BindArmedChildren; first, so
+// that the scan sees them as covered), queue the wait points of
 // armed sessions no writer queued (spec §7), retry the twin's held lines,
 // lease what may decide now, then drive the armed targets. Each pass binds the current routing (as a
 // cycle does), so a routing reload reaches the next decisions. Logs carry
@@ -282,6 +284,10 @@ func (d *Daemon) phaseWatchmanTwin(ctx context.Context) {
 	}
 	if d.routingJob != nil {
 		ctx, _ = d.routingJob(ctx, ctx)
+	}
+	// A failure is made up for by the next pass.
+	if _, err := d.db.BindArmedChildren(ctx); err != nil {
+		d.logger.Printf("watchman twin: %v", err)
 	}
 	if n, err := d.db.ScanWatchmanWaitPoints(time.Now(), watchman.ItemQuestion); err != nil {
 		d.logger.Printf("watchman twin: scanning wait points: %v", err)
