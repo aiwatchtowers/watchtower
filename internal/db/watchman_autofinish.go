@@ -309,6 +309,10 @@ type WatchmanStart struct {
 	// bound the start, so a nested arming gives no second limit. The daily cap
 	// stays RootID's.
 	DriveRoot int64
+	// AskHold makes a start that is not a next task's (a check-in's restart)
+	// honour the holds too: the drive's on DriveRoot, and a plan's on TargetID
+	// (WatchmanStartHeld).
+	AskHold bool
 }
 
 // ClaimWatchmanStart records a start before it is made, so a crash between
@@ -330,9 +334,9 @@ const (
 	WatchmanClaimCapped                        // the daily cap is reached
 	WatchmanClaimDisarmed                      // the target (and its ancestors) is no longer armed
 	WatchmanClaimMoved                         // the target's nearest armed ancestor changed since the caller read it, or it left the DriveRoot
-	WatchmanClaimHeld                          // a next task's start, and the drive is held (WatchmanDriveHeld)
+	WatchmanClaimHeld                          // a next task's start or one with AskHold, and a hold stands (WatchmanDriveHeld, WatchmanStartHeld)
 	WatchmanClaimAtLimit                       // the goal has parallel_sessions live sessions, or (Alone) its target has one
-	WatchmanClaimTaken                         // a next task's start, and its leaf is no longer free (watchmanNextTaskFreeOn) or has another Intent
+	WatchmanClaimTaken                         // a next task's start, and its leaf is no longer free (watchmanNextTaskFreeOn) or has another Intent; or a restart of a session restarted within WatchmanRestartAgainAfter
 )
 
 // ClaimWatchmanStartArmed is ClaimWatchmanStart with the target's nearest
@@ -345,7 +349,10 @@ const (
 // is WatchmanClaimTaken, so two passes never start one leaf twice. Unless
 // s.Replacing, the claim also counts, in the same transaction, the goal's live sessions and the starts in
 // flight against the project's parallel_sessions (watchmanStartRoom):
-// WatchmanClaimAtLimit, so two processes never both take the last place.
+// WatchmanClaimAtLimit, so two processes never both take the last place. A
+// restart asks no room, but one session is restarted once within
+// WatchmanRestartAgainAfter: when the stall watch and a check-in both decide to
+// restart it, the later claim is WatchmanClaimTaken.
 func (db *DB) ClaimWatchmanStartArmed(ctx context.Context, s WatchmanStart, limit int, since time.Time) (int64, WatchmanClaim, error) {
 	return db.claimWatchmanStart(ctx, s, limit, since, true)
 }
@@ -388,7 +395,16 @@ func (db *DB) claimWatchmanStart(ctx context.Context, s WatchmanStart, limit int
 		}
 	}
 	goal := root // whose parallel_sessions the start takes a place of
-	if s.NextTask {
+	if requireArmed && s.Replacing != 0 {
+		again, err := watchmanRestartedSinceOn(ctx, tx, s.Replacing, s.StartedAt.Add(-WatchmanRestartAgainAfter))
+		if err != nil {
+			return 0, WatchmanClaimCapped, err
+		}
+		if again {
+			return 0, WatchmanClaimTaken, nil
+		}
+	}
+	if s.NextTask || s.AskHold {
 		if s.DriveRoot != 0 {
 			goal = s.DriveRoot
 		}
@@ -402,12 +418,17 @@ func (db *DB) claimWatchmanStart(ctx context.Context, s WatchmanStart, limit int
 			}
 		}
 		held, err := watchmanDriveHeldOn(ctx, tx, goal)
+		if err == nil && !held && s.AskHold {
+			held, err = planHeldOn(ctx, tx, s.TargetID)
+		}
 		if err != nil {
 			return 0, WatchmanClaimCapped, err
 		}
 		if held {
 			return 0, WatchmanClaimHeld, nil
 		}
+	}
+	if s.NextTask {
 		free, err := watchmanNextTaskFreeOn(ctx, tx, goal, s.TargetID, s.StartedAt)
 		if err != nil {
 			return 0, WatchmanClaimCapped, err
@@ -455,6 +476,43 @@ func (db *DB) claimWatchmanStart(ctx context.Context, s WatchmanStart, limit int
 // place of parallel_sessions: its launch may still be under way, or the
 // process that made it died.
 const WatchmanStartInFlight = 10 * time.Minute
+
+// WatchmanRestartAgainAfter is how long after a restart of a session was
+// claimed, made or not, the same session is not restarted again.
+const WatchmanRestartAgainAfter = 10 * time.Minute
+
+// WatchmanRestartedSince reports whether a restart of session id was claimed
+// after since, whatever came of it.
+func (db *DB) WatchmanRestartedSince(ctx context.Context, id int64, since time.Time) (bool, error) {
+	return watchmanRestartedSinceOn(ctx, db, id, since)
+}
+
+func watchmanRestartedSinceOn(ctx context.Context, q Querier, id int64, since time.Time) (again bool, err error) {
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM watchman_starts WHERE cause = ? AND replaces_session_id = ? AND started_at > ?)`,
+		WatchmanStartRestart, id, wmTime(since)).Scan(&again); err != nil {
+		return false, fmt.Errorf("reading the restarts of session %d: %w", id, err)
+	}
+	return again, nil
+}
+
+// WatchmanStartHeld reports whether a start on targetID under the drive of
+// goal is held: the drive is (WatchmanDriveHeld), or a plan holds targetID.
+// The claim of a start with AskHold asks the same.
+func (db *DB) WatchmanStartHeld(ctx context.Context, goal, targetID int64) (bool, error) {
+	if held, err := watchmanDriveHeldOn(ctx, db, goal); err != nil || held {
+		return held, err
+	}
+	return planHeldOn(ctx, db, targetID)
+}
+
+// planHeldOn reports whether targetID is blocked by its plan's "Depends on".
+func planHeldOn(ctx context.Context, q Querier, targetID int64) (held bool, err error) {
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM targets t WHERE t.id = ? AND t.status = 'blocked' AND t.blocked_by_plan = 1)`,
+		targetID).Scan(&held); err != nil {
+		return false, fmt.Errorf("reading the plan hold of target %d: %w", targetID, err)
+	}
+	return held, nil
+}
 
 // WatchmanStallRestarting is a stall row's last_delivery while a restart of its
 // session is owed: written before the old run is stopped, cleared when the

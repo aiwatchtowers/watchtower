@@ -120,6 +120,29 @@ func effectiveWatchmanValue(key, stored string) string {
 // workbench with no row (0, a target with no project, included) has the
 // default; a stored value not listed reads as the strictest, 1.
 func (db *DB) WatchmanParallelSessions(ctx context.Context, q Querier, workbenchID int64) (int, error) {
+	return watchmanParallelSessionsIn(ctx, q, workbenchID)
+}
+
+// WatchmanGoalSessionsIn is what a wake is counted by, read through q: the root
+// sessions bound to goal or anywhere in its subtree, finished ones included (a
+// finished one the owner opened again runs), and the parallel_sessions of
+// goal's workbench.
+func WatchmanGoalSessionsIn(ctx context.Context, q Querier, goal int64) (ids []int64, limit int, err error) {
+	workbench, err := targetWorkbenchOn(ctx, q, goal)
+	if err != nil {
+		return nil, 0, err
+	}
+	if limit, err = watchmanParallelSessionsIn(ctx, q, workbench); err != nil {
+		return nil, 0, err
+	}
+	ids, err = readSessionIDs(ctx, q, watchmanTreeCTE+` SELECT ts.id FROM terminal_sessions ts
+		WHERE ts.target_id IN (SELECT id FROM down) AND ts.`+NotDeletingSQL+` AND ts.kind <> 'shell'
+			AND ts.parent_session_id IS NULL
+		ORDER BY ts.id`, goal)
+	return ids, limit, err
+}
+
+func watchmanParallelSessionsIn(ctx context.Context, q Querier, workbenchID int64) (int, error) {
 	stored := watchmanProjectSettingDefault["parallel_sessions"]
 	err := q.QueryRowContext(ctx, `SELECT value FROM watchman_project_settings WHERE workbench_id = ? AND key = 'parallel_sessions'`,
 		workbenchID).Scan(&stored)

@@ -65,6 +65,13 @@ func (fx *checkinFx) checkin() tools.Binding {
 	return b
 }
 
+// ageStarts puts every start Watchman made outside the 10 minutes in which a
+// session or a failed target is not started again.
+func (fx *checkinFx) ageStarts() {
+	fx.t.Helper()
+	exec(fx.t, fx.d, `UPDATE watchman_starts SET started_at = ?`, stamp(time.Now().Add(-time.Hour)))
+}
+
 func (fx *checkinFx) propose(ctx context.Context, tool string, args map[string]any) (tools.Receipt, error) {
 	args["reason"] = "the check-in found it"
 	raw, err := json.Marshal(args)
@@ -858,6 +865,12 @@ func TestCheckin_RestartHandOverFails(t *testing.T) {
 
 			exec(t, fx.d, `DROP TRIGGER keep_arming`)
 			rc, err = fx.propose(context.Background(), "restart_session", args())
+			require.NoError(t, err)
+			assert.Equal(t, "failed", rc.Status, "one restart of a session in 10 minutes")
+			require.Len(t, fx.fake.startIns, 1)
+
+			fx.ageStarts()
+			rc, err = fx.propose(context.Background(), "restart_session", args())
 			appliedOn(t, rc, err, "the failed replacement does not run")
 			assert.Equal(t, []int64{resultOf(t, rc).SessionID}, fx.fake.launched)
 		})
@@ -926,6 +939,7 @@ func TestCheckin_RestartLaunchFailsAfterTheHandOver(t *testing.T) {
 			assertFailureLogged(t, logs, fmt.Sprintf("orchestrator: restart_session: #%d: ", fx.in), path)
 
 			fx.fake.launchErr = nil
+			fx.ageStarts()
 			rc, err = fx.propose(context.Background(), "restart_session", map[string]any{"session_id": res.SessionID})
 			appliedOn(t, rc, err, "a later check-in restarts it")
 			assert.Equal(t, []int64{resultOf(t, rc).SessionID}, fx.fake.launched)
@@ -964,6 +978,15 @@ func TestCheckin_RestartRefusedBesideItsReplacement(t *testing.T) {
 	require.Contains(t, resultOf(t, rc).Line, "stays handed to Watchman too")
 	fx.running(id, 1)
 
+	rc, err = fx.propose(context.Background(), "restart_session", args())
+	require.NoError(t, err)
+	assert.Equal(t, "failed", rc.Status)
+	assert.Contains(t, rc.Error, fmt.Sprintf("#%d runs in its worktree already; nothing was started", id))
+	assert.Len(t, fx.fake.startIns, 1)
+
+	// Finished on the board, its agent still runs: what the host says decides.
+	exec(t, fx.d, `UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`, stamp(time.Now()), id)
+	fx.ageStarts()
 	rc, err = fx.propose(context.Background(), "restart_session", args())
 	require.NoError(t, err)
 	assert.Equal(t, "failed", rc.Status)

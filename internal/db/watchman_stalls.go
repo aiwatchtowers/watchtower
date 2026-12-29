@@ -162,6 +162,32 @@ func (db *DB) WatchmanRestartClaimFor(oldSession int64, since time.Time) (*Watch
 	return &c, nil
 }
 
+// WatchmanReplacementsOf lists the sessions Watchman's restarts put in the
+// place of sessionID, and in the place of those, by the start claims: finished
+// ones and failed launches included, rows being deleted left out.
+func (db *DB) WatchmanReplacementsOf(ctx context.Context, sessionID int64) ([]int64, error) {
+	rows, err := db.QueryContext(ctx, `WITH RECURSIVE r(id) AS (
+			SELECT session_id FROM watchman_starts WHERE replaces_session_id = ?1 AND session_id <> 0
+			UNION SELECT s.session_id FROM watchman_starts s JOIN r ON s.replaces_session_id = r.id WHERE s.session_id <> 0)
+		SELECT id FROM terminal_sessions WHERE id IN (SELECT id FROM r) AND id <> ?1 AND `+NotDeletingSQL+` ORDER BY id`, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("reading what replaced session %d: %w", sessionID, err)
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("reading what replaced session %d: %w", sessionID, err)
+		}
+		out = append(out, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading what replaced session %d: %w", sessionID, err)
+	}
+	return out, nil
+}
+
 // WatchmanSessionExists reports whether session id still has a row that is
 // not being deleted.
 func (db *DB) WatchmanSessionExists(id int64) (bool, error) {
@@ -298,8 +324,9 @@ var ErrWatchmanTakenBack = errors.New("the session is no longer handed to Watchm
 // HandOverCheckinRestart is HandOverSessionWorktree for a restart Watchman
 // made. A take-back committed before it wins: Watchman no longer acts for
 // oldID, so nothing is written (ErrWatchmanTakenBack) and its asks stay where
-// the owner took them back; a later one is of newID. In the same transaction
-// newID also gets what a hand-over is made of:
+// the owner took them back; a later one is of newID. The answer is the same
+// when Watchman would not act for newID (its target left the armed one that
+// covered oldID). In the same transaction newID also gets what a hand-over is made of:
 //   - oldID's held handovers, as at a stall restart (moveHeldHandoversTx);
 //   - oldID's own arming, as it was made, when it is handed over by itself and
 //     not by a target. An arming newID has already is kept;
@@ -325,6 +352,13 @@ func (db *DB) HandOverCheckinRestart(oldID, newID int64) (kept bool, err error) 
 		kept, err = moveSessionArmingTx(tx, oldID, newID)
 		if err != nil {
 			return err
+		}
+		covered, err := WatchmanItemArmedTx(tx, newID, 0)
+		if err != nil {
+			return err
+		}
+		if !covered {
+			return ErrWatchmanTakenBack
 		}
 		return copySessionInstructionTx(tx, oldID, newID)
 	})

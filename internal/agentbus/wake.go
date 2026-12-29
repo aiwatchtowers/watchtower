@@ -113,9 +113,9 @@ type receiverRow struct {
 // receiver may resume it now (spec §4.4): the workbench's switch is on; the
 // receiver is a Claude session (see notWakeableKind); its folder is on
 // disk (agent_cwd and the launch folder, else FolderGone); a finished one
-// only for its parent; not being deleted; its target not closed; no other
-// session of its armed Watchman subtree in live; within the limits and the
-// cooldown after a failed wake; it has run before (ReasonNotStarted). live
+// only for its parent; not being deleted; its target not closed; fewer live
+// sessions under its armed Watchman target than parallel_sessions; within the
+// limits and the cooldown after a failed wake; it has run before (ReasonNotStarted). live
 // is the sessions with a run.
 func Wakeable(ctx context.Context, q db.Querier, receiver, sender int64, live map[int64]bool, now time.Time) (WakeDecision, error) {
 	r, ok, err := loadReceiver(ctx, q, receiver)
@@ -203,8 +203,10 @@ func missingFolder(r receiverRow) string {
 }
 
 // targetRule: the receiver's target is not closed, and when it sits under
-// an armed Watchman target no other session of that armed subtree runs
-// (Watchman's one-live-session rule).
+// an armed Watchman target fewer than parallel_sessions other sessions of that
+// subtree run: a resumed session takes a place as a started one does
+// (db.WatchmanStartRoom). Finished sessions that run count too. A sub-session
+// takes no place, so it is not counted and is woken at the limit as well.
 func targetRule(ctx context.Context, q db.Querier, r receiverRow, receiver int64, live map[int64]bool) (WakeDecision, error) {
 	if !r.target.Valid {
 		return WakeDecision{OK: true}, nil
@@ -221,15 +223,25 @@ func targetRule(ctx context.Context, q db.Querier, r receiverRow, receiver int64
 	if err != nil || root == 0 {
 		return WakeDecision{OK: err == nil}, err
 	}
-	// Finished sessions count too: a resumed finished child runs again.
-	ids, err := db.WatchmanSubtreeSessionsIn(ctx, q, root)
+	if r.parent.Valid {
+		return WakeDecision{OK: true}, nil
+	}
+	ids, limit, err := db.WatchmanGoalSessionsIn(ctx, q, root)
 	if err != nil {
 		return WakeDecision{}, err
 	}
+	n := 0
 	for _, id := range ids {
 		if id != receiver && live[id] {
-			return wait("another session of its Watchman target runs (#" + strconv.FormatInt(id, 10) + ")"), nil
+			n++
 		}
+	}
+	if n >= limit {
+		noun := " sessions"
+		if n == 1 {
+			noun = " session"
+		}
+		return wait("its Watchman target already runs " + strconv.Itoa(n) + noun), nil
 	}
 	return WakeDecision{OK: true}, nil
 }
