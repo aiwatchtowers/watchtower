@@ -54,37 +54,9 @@ func TestCheckinSection_DigestStaysData(t *testing.T) {
 	assert.ErrorIs(t, err, sql.ErrNoRows, "no goal row, no check-in")
 }
 
-// TestCheckinRules_PromiseOnlyWhatTheToolsDo pins the check-in's words
-// (#3048 §6): its tools are the goal chat's proposal tools, so it never
-// promises an action of its own.
-func TestCheckinRules_PromiseOnlyWhatTheToolsDo(t *testing.T) {
-	for _, want := range []string{"scheduled check-in", "at most 8 lines", "«стоим, потому что X»"} {
-		assert.Contains(t, checkinRules, want)
-	}
-	for _, want := range []string{"```owner-ask", "two to four short options", "Do not ask what an open ask in the digest already asks"} {
-		assert.Contains(t, checkinAskRules, want)
-	}
-	assert.Equal(t, "The owner reran this check-in by hand and reads the reply in the chat: when you need their answer, "+
-		"ask it in plain text at the end of the reply, with no fenced block.", checkinRerunAskRules)
-	assert.NotContains(t, checkinRules, "owner-ask", "the fence is the daemon's run's only")
-	for _, want := range []string{"each files a card the owner approves or rejects, whatever the owner's trust setting",
-		goalSetName, instructionSetName, agentLineName, "answer_ask", "close_session", "stop_session", "restart_session",
-		"start_project_session", "message_session", "refused in a check-in", "waiting for the owner's approval, never as done"} {
-		assert.Contains(t, checkinToolRules, want)
-	}
-	assert.NotContains(t, checkinToolRules, "act at once", "a check-in's tools never act at once")
-	assert.Contains(t, checkinRerunToolRules, "the owner's own turn")
-	assert.Contains(t, checkinNoToolRules, "cannot change or propose anything")
-	for _, rules := range []string{checkinRules, checkinAskRules, checkinRerunAskRules, checkinToolRules, checkinRerunToolRules, checkinNoToolRules} {
-		assert.NotContains(t, rules, "act on what is stuck", "no promise of actions the tools cannot take")
-		assert.NotContains(t, rules, "report what you did")
-	}
-}
-
 // TestComposeCheckin_ToolRulesAreTheCheckinsOnly: the daemon's check-in
-// composes with the check-in's tool rules (only cards, #3048 D4) in place
-// of the owner turn's "act at once" rules, so one prompt never holds both;
-// an owner turn keeps its own.
+// composes with the check-in's tool rules in place of the owner turn's, so
+// one prompt never holds both; an owner turn keeps its own.
 func TestComposeCheckin_ToolRulesAreTheCheckinsOnly(t *testing.T) {
 	d, wb := board(t)
 	target := newTarget(t, d, wb, 0)

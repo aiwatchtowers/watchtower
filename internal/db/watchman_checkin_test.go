@@ -400,12 +400,49 @@ func TestClaimWatchmanCheckins_NewSessionArmKeepsDue(t *testing.T) {
 	s1 := driveSession(t, d, wb, goal)
 	require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: s1, ArmedAt: checkinT0, ArmedBy: "desktop"}))
 	due := scheduled(t, d, goal)
-	assert.Equal(t, sql.NullString{String: watchmanCheckinSessionsKey, Valid: true}, readCheckin(t, d, goal).ArmedAt)
+	stamp := sql.NullString{String: watchmanCheckinSessionsKey + ":" + wmArmTime(checkinT0), Valid: true}
+	assert.Equal(t, stamp, readCheckin(t, d, goal).ArmedAt)
 
 	s2 := driveSession(t, d, wb, goal)
 	require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: s2, ArmedAt: checkinT0.Add(time.Minute), ArmedBy: "desktop"}))
 	assert.Empty(t, claimCheckins(t, d, checkinT0.Add(time.Minute)))
 	assert.Equal(t, nullTime(due), readCheckin(t, d, goal).Due)
+
+	// The first session closes: the hand-over keeps its time, and a claim holds.
+	_, err := d.DeleteWatchmanArming("session", s1)
+	require.NoError(t, err)
+	got := claimCheckins(t, d, due)
+	require.Len(t, got, 1)
+	assert.Equal(t, stamp, readCheckin(t, d, goal).ArmedAt)
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error { return CheckWatchmanCheckinHoldTx(context.Background(), tx, got[0]) }))
+	at, err := WatchmanCheckinHandover(context.Background(), d, goal)
+	require.NoError(t, err)
+	assert.Equal(t, checkinT0, at)
+}
+
+// A row written before the sessions key had a time gets one at the next pass
+// and goes on: no new hand-over, the due time and the digest kept.
+func TestClaimWatchmanCheckins_SessionsKeyWithoutATimeIsStamped(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	goal := childTarget(t, d, wb, 0)
+	plantGoal(t, d, goal)
+	s := driveSession(t, d, wb, goal)
+	require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: s, ArmedAt: checkinT0, ArmedBy: "desktop"}))
+	due := scheduled(t, d, goal)
+	// A report older than the arming that is left: the hand-over was no later.
+	reported := checkinT0.Add(-time.Hour)
+	_, err := d.Exec(`UPDATE watchman_goals SET checkin_armed_at = ?, checkin_at = ?, checkin_digest = 'x' WHERE target_id = ?`,
+		watchmanCheckinSessionsKey, wmTime(reported), goal)
+	require.NoError(t, err)
+
+	assert.Empty(t, claimCheckins(t, d, checkinT0.Add(time.Minute)))
+	after := readCheckin(t, d, goal)
+	assert.Equal(t, sql.NullString{String: watchmanCheckinSessionsKey + ":" + wmArmTime(reported), Valid: true}, after.ArmedAt)
+	assert.Equal(t, nullTime(due), after.Due)
+	digest, err := d.WatchmanCheckinDigest(context.Background(), goal)
+	require.NoError(t, err)
+	assert.Equal(t, "x", digest)
 }
 
 func TestClaimWatchmanCheckins_EarliestSessionClosedKeepsDue(t *testing.T) {
@@ -848,6 +885,12 @@ func TestWatchmanCheckin_ThirdFailureSkipsSlot(t *testing.T) {
 	due := scheduled(t, d, goal)
 	ctx := context.Background()
 	now := due
+	storedDigest := func() (digest string) {
+		require.NoError(t, d.QueryRow(`SELECT checkin_digest FROM watchman_goals WHERE target_id = ?`, goal).Scan(&digest))
+		return digest
+	}
+	_, err := d.Exec(`UPDATE watchman_goals SET checkin_digest = 'last-report' WHERE target_id = ?`, goal)
+	require.NoError(t, err)
 	var slot time.Time
 	for i := range 2 {
 		got := claimCheckins(t, d, now)
@@ -858,10 +901,11 @@ func TestWatchmanCheckin_ThirdFailureSkipsSlot(t *testing.T) {
 		require.NoError(t, err)
 		assert.False(t, skipped)
 		assert.Equal(t, nullTime(now.Add(WatchmanCheckinLease)), readCheckin(t, d, goal).Due, "the lease stays")
+		assert.Equal(t, "last-report", storedDigest(), "the slot is still to run")
 		now = now.Add(WatchmanCheckinLease)
 	}
 	require.NoError(t, d.Close())
-	d, err := Open(path)
+	d, err = Open(path)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = d.Close() })
 
@@ -876,6 +920,7 @@ func TestWatchmanCheckin_ThirdFailureSkipsSlot(t *testing.T) {
 	assert.Equal(t, 0, s.Failures)
 	assert.Equal(t, nullTime(now.Add(30*time.Minute)), s.Due)
 	assert.Equal(t, slot, got[0].Slot)
+	assert.Empty(t, storedDigest(), "a skipped slot reported nothing: the next one is never quiet")
 }
 
 func TestDropWatchmanCheckin_ReachedInFlight(t *testing.T) {
@@ -1084,6 +1129,39 @@ func TestCheckinTriggerKey(t *testing.T) {
 	slot := time.Date(2026, 12, 14, 12, 0, 0, 0, time.FixedZone("x", 2*3600))
 	assert.Equal(t, "watchman:checkin:31:2026-12-14T10:00:00Z", CheckinTriggerKey(31, slot))
 	assert.True(t, strings.HasPrefix(CheckinTriggerKey(31, slot), WatchmanChatKeyPrefix), "a keyed note: out of the replay")
+}
+
+// TestWatchmanCheckinHandover: the armed time, else the armed ancestor's, else
+// (a goal armed through its sessions) the earliest arming below; zero without.
+func TestWatchmanCheckinHandover(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+	wb, goal := checkinGoal(t, d) // armed through watchman_arming at checkinT0
+	handover := func() time.Time {
+		t.Helper()
+		got, err := WatchmanCheckinHandover(ctx, d, goal)
+		require.NoError(t, err)
+		return got
+	}
+	assert.Equal(t, checkinT0, handover(), "not stamped yet: the arming")
+	_, err := d.Exec(`UPDATE watchman_goals SET checkin_armed_at = ? WHERE target_id = ?`, wmTime(checkinT0.Add(time.Hour)), goal)
+	require.NoError(t, err)
+	assert.Equal(t, checkinT0.Add(time.Hour), handover())
+
+	_, err = d.Exec(`UPDATE watchman_goals SET checkin_armed_at = ? WHERE target_id = ?`, watchmanCheckinSessionsKey, goal)
+	require.NoError(t, err)
+	_, err = d.DeleteWatchmanArming("target", goal)
+	require.NoError(t, err)
+	assert.True(t, handover().IsZero(), "nothing arms it")
+	for _, after := range []time.Duration{2 * time.Minute, time.Minute} {
+		s := driveSession(t, d, wb, goal)
+		require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: s, ArmedAt: checkinT0.Add(after), ArmedBy: "desktop"}))
+	}
+	assert.Equal(t, checkinT0.Add(time.Minute), handover(), "the earliest session's arming")
+
+	_, err = d.Exec(`DELETE FROM watchman_goals`)
+	require.NoError(t, err)
+	assert.Equal(t, checkinT0.Add(time.Minute), handover(), "a target with no goal row is no error")
 }
 
 // TestWatchmanCheckinSince: the digest of a slot reads since the last report;
