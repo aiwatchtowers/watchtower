@@ -312,7 +312,7 @@ The goals start unchosen. Continue works with none chosen and still goes through
 | The app quits during a reply | the target and the partial reply stay; Retry continues |
 | Brainstorm is pressed again after a send that failed | the text goes out once, and no copy of it stays in the chat's box; words the owner added there stay |
 | The app quits before the first message is sent | the target stays with its full text; Brainstorm can be opened from it |
-| A proposal is applied but the end of the brainstorm cannot be saved | the change stays; the chat keeps asking until the next accepted text or End Brainstorm |
+| A proposal is applied but the end of the brainstorm cannot be saved | the change stays; the chat keeps asking until the next accepted text or End Brainstorm; the assistant is told to wait, not that the brainstorm is over |
 | The app cannot read the mark | the chat behaves as a brainstorm: it asks |
 | The app quits while a proposal waits for Approve | the card is gone, the proposed text stays in the conversation, and the chat is still a brainstorm |
 | The Intent was edited while a proposed text waited, then Approve is pressed | the edited Intent stays; the card fails with the reason |
