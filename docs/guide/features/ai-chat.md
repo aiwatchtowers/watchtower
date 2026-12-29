@@ -141,7 +141,7 @@ since: 0.30.1
 action: nav:chat
 -->
 
-1. Open **Chats**. A start page offers a composer, starter prompts and recent chats beside [the Chats panel](#the-chats-panel). A chat you left less than two hours ago reopens instead. A chat with a reply running, or an unsent draft or file, always reopens.
+1. Open **Chats**. A start page offers a composer, starter prompts and recent chats beside [the Chats panel](#the-chats-panel). A chat left less than two hours ago reopens instead; one with a reply running or an unsent draft or file always does.
 2. Press Enter to send (Shift+Enter adds a line). **Stop** (Esc) keeps what was written and offers **Continue**. **Edit** your message or **Regenerate** a reply on hover; every version is kept. Sent mid-answer, a message queues above the field until the answer ends; **Stop**, a failure or leaving the chat returns it.
 3. Type `@` to point at a person, Slack channel, Jira issue, target or track. Type `/` at the start to load one of your enabled skills.
 4. Attach files with the paperclip, drag and drop, or ⌘V: images (PNG, JPEG, GIF, WebP) up to 5 MB, PDFs up to 32 MB, text-like files up to 256 KB, 30 MB per message. Files are deleted with their chat.
