@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"os/exec"
@@ -1682,6 +1683,45 @@ func TestStall_RestartedSubSessionKeepsItsParent(t *testing.T) {
 	counted, err := e.db.WatchmanTargetSessions(e.target)
 	e.must(err)
 	require.NotContains(t, counted, e.newSessions[0])
+}
+
+// The replacement of a helper is a helper too: it inherited the target, or it
+// would have to finish its parent's leaves and could close them. One given its
+// target by name stays its owner.
+func TestStall_RestartedHelperStaysOne(t *testing.T) {
+	for _, mark := range []int{1, 2} {
+		e := newRestartEnv(t)
+		e.makeSub()
+		_, err := e.db.Exec(`UPDATE terminal_sessions SET target_inherited = ? WHERE id = ?`, mark, e.session)
+		e.must(err)
+		e.decide(e.stalledAfterThreePings())
+		require.Len(t, e.placed(), 1)
+		require.Equal(t, mark == 1, e.placed()[0].TargetInherited)
+		require.True(t, e.placed()[0].Restart)
+	}
+}
+
+// The parent moved to another target between the claim and the row: the claim
+// goes, no try is counted and the restart stays owed; the next tick, or the
+// next daemon's, claims again and starts.
+func TestStall_RestartedHelperOfAMovedParentClaimsAgain(t *testing.T) {
+	e := newRestartEnv(t)
+	e.makeSub()
+	_, err := e.db.Exec(`UPDATE terminal_sessions SET target_inherited = 1 WHERE id = ?`, e.session)
+	e.must(err)
+	e.startErr = fmt.Errorf("starting: %w", ErrTargetMoved)
+	at := e.decide(e.stalledAfterThreePings())
+	require.Len(t, e.placed(), 1)
+	var claims int
+	e.must(e.db.QueryRow(`SELECT COUNT(*) FROM watchman_starts`).Scan(&claims))
+	require.Zero(t, claims)
+
+	e.startErr = nil
+	e.twin = e.newTwin()
+	e.wire()
+	e.check(at.Add(time.Second))
+	require.Len(t, e.placed(), 2)
+	require.Len(t, e.newSessions, 1)
 }
 
 // A parent being removed would refuse the start after the stop: nothing is

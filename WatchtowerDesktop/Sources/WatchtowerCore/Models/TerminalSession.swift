@@ -119,6 +119,10 @@ package struct TerminalSession: Codable, FetchableRecord, Identifiable, Equatabl
     /// The session this one is a sub-session of (00209); nil = a top-level
     /// session, or its parent was deleted since.
     package var parentSessionID: Int64?
+    /// Where `targetID` comes from (00286, Go writes it): 1 = inherited from
+    /// the parent session, a helper Watchman covers; 0 and 2 = its own. Nil
+    /// before that migration.
+    package var targetInherited: Int?
     /// That run's trigger (`automation_runs.trigger`, joined by
     /// `TerminalSessionQueries`); nil without a run, or from a read that did
     /// not join it.
@@ -145,6 +149,7 @@ package struct TerminalSession: Codable, FetchableRecord, Identifiable, Equatabl
         case automationRunID = "automation_run_id"
         case workbenchFolderID = "workbench_folder_id"
         case parentSessionID = "parent_session_id"
+        case targetInherited = "target_inherited"
         case automationRunTrigger = "automation_run_trigger"
         case automationRunClaimed = "automation_run_claimed"
     }

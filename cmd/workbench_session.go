@@ -59,6 +59,8 @@ var (
 	// §6.4–6.5).
 	sessionFlagFolder string
 	sessionFlagParent int64
+	// --target is the parent session's, not one the start was given.
+	sessionFlagTargetInherited bool
 )
 
 // maxBriefBytes bounds a brief read from stdin.
@@ -183,6 +185,8 @@ func init() {
 	start.Flags().Int64Var(&sessionFlagAutomationRun, "automation-run", 0, "the automation run whose session() step starts it")
 	start.Flags().StringVar(&sessionFlagFolder, "folder", "", "the workbench folder to start in: id, name or path (default: the home folder)")
 	start.Flags().Int64Var(&sessionFlagParent, "parent", 0, "the session this one is a sub-session of (same workbench)")
+	start.Flags().BoolVar(&sessionFlagTargetInherited, "target-inherited", false,
+		"--target is the parent session's, taken because none was named (needs --target and --parent)")
 	finish := &cobra.Command{Use: "finish", Short: "Place and launch a row start wrote (run by start, detached)",
 		Hidden: true, Args: cobra.NoArgs, RunE: runWorkbenchSessionFinish}
 	finish.Flags().Int64Var(&sessionFlagSession, "session", 0, "terminal session id")
@@ -238,6 +242,9 @@ func runWorkbenchSessionStart(cmd *cobra.Command, _ []string) error {
 	if sessionFlagWorkbench <= 0 {
 		return usageError("--%s: a positive workbench id is required", workbenchFlag)
 	}
+	if sessionFlagTargetInherited && (sessionFlagTarget <= 0 || sessionFlagParent <= 0) {
+		return usageError("--target-inherited needs --target and --parent")
+	}
 	cfg, database, err := openJiraCmdDB()
 	if err != nil {
 		return err
@@ -256,7 +263,7 @@ func runWorkbenchSessionStart(cmd *cobra.Command, _ []string) error {
 	if sessionFlagTarget > 0 {
 		r.Target = &sessionFlagTarget
 	}
-	r.ParentSessionID = sessionFlagParent
+	r.ParentSessionID, r.TargetInherited = sessionFlagParent, sessionFlagTargetInherited
 	if sessionFlagFolder != "" {
 		f, err := workbenchfolders.Resolve(ctx, database, sessionFlagWorkbench, sessionFlagFolder)
 		if err != nil {

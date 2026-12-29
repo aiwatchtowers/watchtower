@@ -116,6 +116,70 @@ func TestWatchmanTwinPhase_WakeRunsWithoutWaitingForCycle(t *testing.T) {
 	})
 }
 
+// helperWithAsk is a covered session's live helper with no target and an open
+// ask no writer queued; it answers the helper and the ask.
+func helperWithAsk(t *testing.T, database *db.DB) (helper, askID int64) {
+	t.Helper()
+	wb, err := database.CreateWorkbench("acme", t.TempDir())
+	require.NoError(t, err)
+	insert := func(query string, args ...any) int64 {
+		res, err := database.Exec(query, args...)
+		require.NoError(t, err)
+		id, err := res.LastInsertId()
+		require.NoError(t, err)
+		return id
+	}
+	target := db.SeedTestWorkbenchTarget(t, database, wb, sql.NullInt64{}, "Export")
+	require.NoError(t, database.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: target, ArmedAt: time.Now(), ArmedBy: "cli"}))
+	parent := insert(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id)
+		VALUES (?, 'claude', 'Parent', '/tmp/acme', 'uuid-parent', ?)`, wb, target)
+	helper = insert(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, parent_session_id)
+		VALUES (?, 'claude', 'Helper', '/tmp/acme', 'uuid-helper', ?)`, wb, parent)
+	require.NoError(t, database.WithTx(func(tx *sql.Tx) error {
+		askID, _, err = database.InsertOwnerAsk(tx, db.OwnerAsk{WorkbenchID: wb, SessionID: sql.NullInt64{Int64: helper, Valid: true},
+			Kind: asks.KindQuestion, Title: "Which store?", Payload: `{"questions":[]}`})
+		return err
+	}))
+	return helper, askID
+}
+
+// A helper bound in a pass is covered in it: its open ask is queued by the
+// same pass's scan (Watchman manager D16).
+func TestWatchmanTwinPhase_BindsHelpersBeforeTheScan(t *testing.T) {
+	d, database, _ := newBackfillDaemon(t)
+	d.watchmanTwin = &fakeTwin{}
+	_, askID := helperWithAsk(t, database)
+	d.phaseWatchmanTwin(context.Background())
+	it, err := database.WatchmanItemByRef("ask", askID, "ask")
+	require.NoError(t, err)
+	require.NotNil(t, it, "the ask waits for the next pass")
+}
+
+// A binding that fails stops nothing else of the pass; the next one makes up
+// for it.
+func TestWatchmanTwinPhase_BindFailureStopsNothing(t *testing.T) {
+	d, database, _ := newBackfillDaemon(t)
+	twin := &fakeTwin{}
+	d.watchmanTwin = twin
+	helper, _ := helperWithAsk(t, database)
+	_, err := database.Exec(`CREATE TRIGGER no_bind BEFORE UPDATE OF target_id ON terminal_sessions BEGIN SELECT RAISE(ABORT, 'no'); END`)
+	require.NoError(t, err)
+	d.phaseWatchmanTwin(context.Background())
+	require.Equal(t, int32(1), twin.held.Load())
+	require.Equal(t, int32(1), twin.runs.Load())
+	require.Equal(t, int32(1), twin.drives.Load())
+	ticket, err := database.SessionTicket(helper)
+	require.NoError(t, err)
+	require.Zero(t, ticket)
+
+	_, err = database.Exec(`DROP TRIGGER no_bind`)
+	require.NoError(t, err)
+	d.phaseWatchmanTwin(context.Background())
+	ticket, err = database.SessionTicket(helper)
+	require.NoError(t, err)
+	require.NotZero(t, ticket)
+}
+
 func TestWatchmanTwinPhase_NotWiredIsOff(t *testing.T) {
 	d, _, _ := newBackfillDaemon(t)
 	stop := d.startWatchmanTwin(context.Background())

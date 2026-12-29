@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -19,12 +20,16 @@ import (
 
 type fakeWatchmanPort struct {
 	req      handlers.StartRequest
+	startErr error
 	stopErr  error
 	watchman bool
 }
 
 func (f *fakeWatchmanPort) Start(ctx context.Context, r handlers.StartRequest) (handlers.StartResult, error) {
 	f.req, f.watchman = r, sessionstart.IsWatchmanStart(ctx)
+	if f.startErr != nil {
+		return handlers.StartResult{}, f.startErr
+	}
 	return handlers.StartResult{SessionID: 42}, nil
 }
 
@@ -59,9 +64,13 @@ func TestWatchmanStarts_StartPassesTargetAndBrief(t *testing.T) {
 func TestWatchmanStarts_StartInPassesPlace(t *testing.T) {
 	port := &fakeWatchmanPort{}
 	_, _, startIn := watchmanStarts(port)
-	id, err := startIn(context.Background(), watchmanact.StartPlace{WorkbenchID: 7, TargetID: 9, Brief: "fix", Dir: "/tmp/acme", Agent: "codex", FolderID: 3})
+	id, err := startIn(context.Background(), watchmanact.StartPlace{WorkbenchID: 7, TargetID: 9, Brief: "fix", Dir: "/tmp/acme", Agent: "codex", FolderID: 3,
+		ParentSessionID: 5, TargetInherited: true, Restart: true})
 	require.NoError(t, err)
 	assert.EqualValues(t, 42, id)
+	assert.EqualValues(t, 5, port.req.ParentSessionID)
+	assert.True(t, port.req.TargetInherited)
+	assert.True(t, port.req.Restart)
 	assert.EqualValues(t, 7, port.req.Workbench)
 	require.NotNil(t, port.req.Target)
 	assert.EqualValues(t, 9, *port.req.Target)
@@ -70,6 +79,20 @@ func TestWatchmanStarts_StartInPassesPlace(t *testing.T) {
 	assert.Equal(t, "codex", port.req.Agent)
 	assert.EqualValues(t, 3, port.req.FolderID)
 	assert.True(t, port.watchman, "an Unguarded agent is refused to Watchman's start")
+}
+
+// The parent's move is told to the twin in its own words, so the claim goes and
+// no try is counted; another failure passes as it is.
+func TestWatchmanStarts_StartInMapsTargetMoved(t *testing.T) {
+	port := &fakeWatchmanPort{startErr: fmt.Errorf("starting: %w", sessionstart.ErrInheritedTargetMoved)}
+	_, _, startIn := watchmanStarts(port)
+	_, err := startIn(context.Background(), watchmanact.StartPlace{WorkbenchID: 7, TargetID: 9})
+	require.ErrorIs(t, err, watchmanact.ErrTargetMoved)
+
+	other := errors.New("host down")
+	port.startErr = other
+	_, err = startIn(context.Background(), watchmanact.StartPlace{WorkbenchID: 7, TargetID: 9})
+	assert.Equal(t, other, err)
 }
 
 // Watchman's starts follow a default agent set while the daemon runs; an

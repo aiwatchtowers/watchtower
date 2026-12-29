@@ -103,6 +103,27 @@ func setBriefSessionTarget(t *testing.T, database *db.DB, row, target int64) {
 	require.NoError(t, err)
 }
 
+// A helper session has the line once it is on its covered parent's target, and
+// not through the parent alone.
+func TestBriefWatchmanLine_ChildOfArmed(t *testing.T) {
+	database, pid, row := claudeRowFixture(t)
+	target := branchTarget(t, database, pid, 0, "")
+	parent := insertHookRow(t, database, pid, "claude")
+	setBriefSessionTarget(t, database, parent, target)
+	require.NoError(t, database.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: target, ArmedAt: time.Now(), ArmedBy: "cli"}))
+	_, err := database.Exec(`UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?`, parent, row)
+	require.NoError(t, err)
+
+	out, _ := runBriefHook(t, pid, "")
+	require.NotContains(t, out, watchmanBriefLine)
+
+	n, err := database.BindArmedChildren(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	out, _ = runBriefHook(t, pid, "")
+	require.Contains(t, out, watchmanBriefLine)
+}
+
 func mergeClaimLine(branch string) string {
 	return "Before you merge into the umbrella branch, claim `merge:" + branch + "`; release it after the push."
 }

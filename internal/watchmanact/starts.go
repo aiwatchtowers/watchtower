@@ -67,6 +67,9 @@ type StartReq struct {
 	// ParentSessionID is the parent of a restarted sub-session, which the
 	// replacement keeps (0 = none).
 	ParentSessionID int64
+	// TargetInherited: that sub-session had TargetID from its parent
+	// (StartPlace.TargetInherited).
+	TargetInherited bool
 	// NextTask marks the drive's start on an open leaf (TargetID): the claim
 	// refuses it while the drive is held (db.WatchmanDriveHeld) and once the
 	// leaf is no longer free.
@@ -653,13 +656,21 @@ func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, si
 	startCtx := db.WithWatchmanStartClaim(workbenchgit.WithUnattendedCheckout(ctx), id)
 	if r.placed() {
 		sid, err = t.d.StartSessionIn(startCtx, StartPlace{WorkbenchID: r.WorkbenchID, TargetID: r.TargetID, Brief: r.Brief, Dir: r.Dir, Agent: r.Agent,
-			FolderID: r.FolderID, ParentSessionID: r.ParentSessionID})
+			FolderID: r.FolderID, ParentSessionID: r.ParentSessionID, TargetInherited: r.TargetInherited, Restart: r.Replacing != 0})
 	} else {
 		sid, err = t.d.StartSession(startCtx, r.WorkbenchID, r.TargetID, r.Brief)
 	}
 	// The outcome is written now, in one statement each way. A crash before it
 	// leaves a claim with neither ok nor failed, linked to its session or not:
 	// read as "may have started", never as a success.
+	if errors.Is(err, ErrTargetMoved) {
+		// No row was written, and the claim counts for a target the session does
+		// not work on: it goes, and the next pass claims for the present one. A
+		// daemon that dies before the drop leaves a claim that holds one place
+		// for db.WatchmanStartInFlight.
+		return false, 0, errors.Join(fmt.Errorf("%w: target %d: %w", errStartStale, r.TargetID, err),
+			t.dropClaim(context.WithoutCancel(ctx), id))
+	}
 	if err != nil {
 		// The agent changed since canStart asked (or nothing asks there): the
 		// start's own refusal is the last word, and its claim goes with it.

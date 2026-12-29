@@ -374,7 +374,7 @@ type targetRow struct {
 
 // loadTarget reads a target on workbench wb's board; handlers.ErrStartNotOnBoard
 // when it is gone or on another board (or none).
-func loadTarget(ctx context.Context, q *db.DB, id, wb int64) (targetRow, error) {
+func loadTarget(ctx context.Context, q db.Querier, id, wb int64) (targetRow, error) {
 	t := targetRow{id: id}
 	var project sql.NullInt64
 	err := q.QueryRowContext(ctx, `SELECT text, project_id FROM targets WHERE id = ?`, id).Scan(&t.text, &project)
@@ -783,7 +783,7 @@ func begin(ctx context.Context, d Deps, r handlers.StartRequest) (st *newStart, 
 		}
 	}
 	st = &newStart{d: d, wb: wb, target: target, agent: agent, choice: choice, title: strings.TrimSpace(r.Title),
-		automationRun: r.AutomationRunID, parent: r.ParentSessionID, dir: r.Dir}
+		automationRun: r.AutomationRunID, parent: r.ParentSessionID, targetInherited: r.TargetInherited, restart: r.Restart, dir: r.Dir}
 	if st.launch, err = planLaunch(ctx, d, agent, wb.id); err != nil {
 		release()
 		return nil, nil, res, err
@@ -900,6 +900,9 @@ type newStart struct {
 	title         string
 	automationRun int64
 	parent        int64
+	// targetInherited: target is the parent's (StartRequest.TargetInherited).
+	targetInherited bool
+	restart         bool // StartRequest.Restart
 	// dir, when set, is where the session starts as it is (StartRequest.Dir).
 	dir string
 }
@@ -932,16 +935,6 @@ var beforeInsert func()
 func (s *newStart) insert(ctx context.Context) error {
 	n := db.NewTerminalSession{WorkbenchID: s.wb.id, Kind: string(s.agent), FolderPath: s.wb.folder,
 		Title: ProvisionalTitle(s.d.now()), WorkbenchFolderID: s.wb.bench.ID, ParentSessionID: s.parent}
-	if s.target != nil {
-		n.TargetID = s.target.id
-		n.Title = strings.TrimSpace(s.target.text)
-		if n.Title == "" {
-			n.Title = "Target #" + strconv.FormatInt(s.target.id, 10)
-		}
-	}
-	if s.title != "" {
-		n.Title = s.title
-	}
 	n.AutomationRunID = s.automationRun
 	if a, ok := sessionagent.For(s.agent); ok && a.Caps().AppSessionID {
 		id := NewSessionID()
@@ -961,6 +954,19 @@ func (s *newStart) insert(ctx context.Context) error {
 	if err := s.recheck(ctx, tx); err != nil {
 		return err
 	}
+	if err := s.recheckInherited(ctx, tx); err != nil {
+		return err
+	}
+	if s.target != nil {
+		n.TargetID, n.TargetInherited = s.target.id, s.targetInherited
+		n.Title = strings.TrimSpace(s.target.text)
+		if n.Title == "" {
+			n.Title = "Target #" + strconv.FormatInt(s.target.id, 10)
+		}
+	}
+	if s.title != "" {
+		n.Title = s.title
+	}
 	id, err := db.CreateTerminalSessionTx(ctx, tx, n)
 	if err != nil {
 		return err //nolint:wrapcheck // CreateTerminalSession wraps
@@ -974,6 +980,50 @@ func (s *newStart) insert(ctx context.Context) error {
 	}
 	s.id = id
 	setStarting(id, &startingRow{workbench: s.wb.id, benchFolder: s.wb.bench.ID, folder: s.wb.folder})
+	return nil
+}
+
+// ErrInheritedTargetMoved refuses a start Watchman claimed for the parent's
+// target when the parent works on another one by the time the row is written:
+// the claim, its daily cap and its armed check are the old target's.
+var ErrInheritedTargetMoved = errors.New("the parent session moved to another target since the start was claimed")
+
+// recheckInherited settles, in insert's transaction, a target the caller says
+// is the parent's: the row takes the one the parent has now. When the parent
+// has none to pass on, the session starts without a target, as it would have
+// had the caller read it later (BindArmedChildren gives it one if the parent
+// gets one again) — but a restart (StartRequest.Restart) goes on with the task
+// of the session it replaces: it keeps the task as its own, for its parent
+// left it. IsWatchmanStart says nothing of this: it also marks the first start
+// of a helper by an armed parent.
+//
+// A parent on another target is followed, except by a start Watchman claimed
+// (ErrInheritedTargetMoved).
+func (s *newStart) recheckInherited(ctx context.Context, tx *sql.Tx) error {
+	if !s.targetInherited || s.target == nil || s.parent == 0 {
+		s.targetInherited = false
+		return nil
+	}
+	now, err := db.InheritedTargetAtStart(ctx, tx, s.parent, s.target.id)
+	switch {
+	case err != nil:
+		return err //nolint:wrapcheck // names the session
+	case now == s.target.id:
+		return nil
+	case now == 0:
+		s.targetInherited = false
+		if !s.restart {
+			s.target = nil
+		}
+		return nil
+	case db.WatchmanStartClaim(ctx) != 0:
+		return ErrInheritedTargetMoved
+	}
+	t, err := loadTarget(ctx, tx, now, s.wb.id)
+	if err != nil {
+		return err
+	}
+	s.target = &t // a new row: begin's release still holds the one it took
 	return nil
 }
 
@@ -1841,7 +1891,8 @@ type existingRow struct {
 // latestTargetSession is the target's most recently active session on the
 // workbench (TerminalSessionPolicy.sessionForTarget), of agent when one is
 // named, never one of hidden (the Desktop's Undo batch, PROJ-17) nor one
-// being deleted (delete_requested_at, #1716). With no
+// being deleted (delete_requested_at, #1716). A helper that inherited the
+// target (target_inherited 1) is picked only when nothing else is on it. With no
 // agent named, a row of a kind this version does not know (a newer
 // version's) counts too, so reopen refuses it rather than a new session
 // starting beside it (A7b).
@@ -1849,7 +1900,7 @@ func latestTargetSession(ctx context.Context, q *db.DB, target, wb int64, agent 
 	rows, err := q.QueryContext(ctx, `SELECT id, kind, folder_path, COALESCE(agent_session_id, '')
 		FROM terminal_sessions WHERE target_id = ? AND project_id = ? AND kind <> 'shell'
 		  AND (? = '' OR kind = ?) AND `+db.NotDeletingSQL+`
-		ORDER BY last_active_at DESC, id DESC`, target, wb, agent, agent)
+		ORDER BY target_inherited = 1, last_active_at DESC, id DESC`, target, wb, agent, agent)
 	if err != nil {
 		return existingRow{}, false, fmt.Errorf("reading target %d's sessions: %w", target, err)
 	}

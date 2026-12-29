@@ -74,7 +74,13 @@ type fakeGH struct {
 	// makeErr fails the making.
 	made    []string
 	makeErr error
+	// repos answers a folder's repository (its common git directory); "" =
+	// one repository for every folder.
+	repos map[string]string
 }
+
+// repoDirCmd reads a folder's repository (sameRepo).
+const repoDirCmd = "git rev-parse --path-format=absolute --git-common-dir"
 
 // branchWorktree is TwinDeps.BranchWorktree: the worktree made for branch
 // is /tmp/acme/.claude/worktrees/br-<branch>.
@@ -141,7 +147,7 @@ func (f *fakeGH) fetch(ctx context.Context, dir, branch string) error {
 	return err
 }
 
-func (f *fakeGH) run(_ context.Context, _, name string, args ...string) ([]byte, error) {
+func (f *fakeGH) run(_ context.Context, dir, name string, args ...string) ([]byte, error) {
 	// A PR body travels in a file (`--body-file <path>`); the call is recorded
 	// with the file's text as `--body=<text>`, so a test reads what was sent.
 	for i, a := range args {
@@ -168,6 +174,11 @@ func (f *fakeGH) run(_ context.Context, _, name string, args ...string) ([]byte,
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch {
+	case cmd == repoDirCmd:
+		if r := f.repos[dir]; r != "" {
+			return []byte(r + "\n"), nil
+		}
+		return []byte("/tmp/acme/.git\n"), nil
 	case strings.HasPrefix(cmd, "gh api repos/{owner}/{repo}/git/ref/heads/"):
 		switch {
 		case f.refErr != nil:

@@ -402,12 +402,13 @@ func (s snapshot) blocks(ctx context.Context, p *Progress) error {
 }
 
 // sessions counts the live agent sessions, notes the working ones and gives
-// each task the one that was active last (the last row of a target), as
-// sessionstart's latestTargetSession does.
+// each task the one that was active last (the last row of a target), a helper
+// that inherited the target only when no other works on it, as sessionstart's
+// latestTargetSession does.
 func (s snapshot) sessions(ctx context.Context, p *Progress) error {
 	rows, err := s.tx.QueryContext(ctx, subtree+`SELECT COALESCE(target_id, 0), id, COALESCE(agent_state, '') FROM terminal_sessions
 		WHERE project_id = ?2 AND (id = ?3 OR target_id IN (SELECT id FROM sub))
-		  AND finished_at IS NULL AND `+db.NotDeletingSQL+` AND kind IN `+agentkind.SQLKinds()+` ORDER BY last_active_at, id`,
+		  AND finished_at IS NULL AND `+db.NotDeletingSQL+` AND kind IN `+agentkind.SQLKinds()+` ORDER BY target_inherited = 1 DESC, last_active_at, id`,
 		s.root, s.workbench, s.session)
 	if err != nil {
 		return err

@@ -1254,6 +1254,9 @@ type NewTerminalSession struct {
 	// (00209); ParentSessionID the session starting it as a sub-session.
 	WorkbenchFolderID int64
 	ParentSessionID   int64
+	// TargetInherited: TargetID is the parent session's, not one the start
+	// was given (target_inherited, 00286).
+	TargetInherited bool
 }
 
 // CreateTerminalSession inserts a new session row with the same columns as
@@ -1321,13 +1324,17 @@ func createTerminalSession(ctx context.Context, q contextExecer, n NewTerminalSe
 	if err := ValidateKind(n.Kind, n.AgentSessionID); err != nil {
 		return 0, fmt.Errorf("creating terminal session: %w", err)
 	}
+	inherited := 0
+	if n.TargetInherited {
+		inherited = targetInherited
+	}
 	res, err := q.ExecContext(ctx, `INSERT INTO terminal_sessions
 		(project_id, kind, title, target_id, folder_path, agent_session_id,
-		 worktree_branch, worktree_base, automation_run_id, workbench_folder_id, parent_session_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 worktree_branch, worktree_base, automation_run_id, workbench_folder_id, parent_session_id, target_inherited)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		sessionNullID(n.WorkbenchID), n.Kind, n.Title, sessionNullID(n.TargetID), n.FolderPath, sessionNullText(n.AgentSessionID),
 		sessionNullText(n.WorktreeBranch), sessionNullText(n.WorktreeBase), sessionNullID(n.AutomationRunID),
-		sessionNullID(n.WorkbenchFolderID), sessionNullID(n.ParentSessionID))
+		sessionNullID(n.WorkbenchFolderID), sessionNullID(n.ParentSessionID), inherited)
 	if err != nil {
 		return 0, fmt.Errorf("creating terminal session: %w", err)
 	}

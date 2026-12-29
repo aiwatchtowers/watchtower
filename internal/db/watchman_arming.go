@@ -122,7 +122,10 @@ func (db *DB) ClearWatchmanArming() (n int64, err error) {
 // there, not being deleted) and its handover is still the twin's (queued,
 // deciding, or answered "Continue" with its next session still owed) or its
 // merge item is still open (queued, deciding or waiting_fix: the merge step
-// runs after the session ended). It binds two positional ?:
+// runs after the session ended) or its approved work still waits for the
+// parent session's merge (HelperMergeWaits; the mark goes in the transaction
+// that queues the merge item, so no moment is without either). It binds two
+// positional ?:
 // WatchmanStartPending, WatchmanStartClaimed. PruneWatchmanArming deletes
 // these rows.
 const WatchmanSessionArmingPrunedSQL = wmArmingPrunedHead + wmArmingPrunedTail
@@ -146,7 +149,8 @@ const wmArmingPrunedHead = `NOT EXISTS (SELECT 1 FROM terminal_sessions ts
 				  AND ((wi.kind = 'handover'`
 
 const wmArmingPrunedTail = ` AND (wi.state IN ('queued', 'deciding') OR (wi.state = 'done' AND wi.error IN (?, ?))))
-				    OR (wi.kind = 'merge' AND wi.state IN ('queued', 'deciding', 'waiting_fix')))))`
+				    OR (wi.kind = 'merge' AND wi.state IN ('queued', 'deciding', 'waiting_fix'))
+				    OR (wi.kind = 'review_code' AND wi.state = 'done' AND wi.outcome = 'approved' AND wi.error LIKE '` + helperMergeWaits + `%'))))`
 
 // PruneWatchmanArming removes arming rows nothing can be decided for any
 // more: a session row upkeep may drop (WatchmanSessionArmingPrunedSQL) and
@@ -198,17 +202,23 @@ func (db *DB) ListWatchmanArming() ([]WatchmanArming, error) {
 func armedSessionsFrom() string { return armedSessionsOn(watchmanArmingTable) }
 
 func armedSessionsOn(arming string) string {
-	return `
-	WITH RECURSIVE sub(id) AS (
-		SELECT ref_id FROM ` + arming + ` WHERE scope = 'target'
-		UNION
-		SELECT t.id FROM targets t JOIN sub ON t.parent_id = sub.id
-	)
+	return armedTargetsCTE(arming) + `
 	SELECT ts.id, ts.project_id, ts.folder_path, p.folder_path, COALESCE(ts.target_id, 0) AS target_id, ts.kind
 	FROM terminal_sessions ts JOIN projects p ON p.id = ts.project_id
 	WHERE ts.finished_at IS NULL AND ts.` + NotDeletingSQL + ` AND ts.kind <> 'shell'` + agentkind.SQLGuarded("ts.kind") + `
 	  AND (EXISTS (SELECT 1 FROM ` + arming + ` a WHERE a.scope = 'session' AND a.ref_id = ts.id)
 	       OR ts.target_id IN (SELECT id FROM sub))`
+}
+
+// armedTargetsCTE opens a statement with sub(id): the armed targets of
+// arming and every target below them.
+func armedTargetsCTE(arming string) string {
+	return `
+	WITH RECURSIVE sub(id) AS (
+		SELECT ref_id FROM ` + arming + ` WHERE scope = 'target'
+		UNION
+		SELECT t.id FROM targets t JOIN sub ON t.parent_id = sub.id
+	)`
 }
 
 // WatchmanLiveSessions lists the live workbench agent sessions — the ones

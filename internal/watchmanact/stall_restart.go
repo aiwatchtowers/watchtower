@@ -361,8 +361,12 @@ func (t *Twin) restartReq(ctx context.Context, s db.ArmedSession,
 			return StartReq{}, fmt.Errorf("its parent session #%d is being removed", parent)
 		}
 	}
+	inherited, err := db.SessionTargetInherited(ctx, t.d.DB, s.SessionID)
+	if err != nil {
+		return StartReq{}, err //nolint:wrapcheck // SessionTargetInherited names the session
+	}
 	return StartReq{WorkbenchID: s.WorkbenchID, TargetID: s.TargetID, Cause: db.WatchmanStartRestart,
-		Replacing: s.SessionID, Dir: dir, Agent: s.Kind, FolderID: folderID, ParentSessionID: parent,
+		Replacing: s.SessionID, Dir: dir, Agent: s.Kind, FolderID: folderID, ParentSessionID: parent, TargetInherited: inherited,
 		CapCause: "stalled session #" + strconv.FormatInt(s.SessionID, 10)}, nil
 }
 

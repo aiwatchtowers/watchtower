@@ -398,6 +398,10 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, cal
 			return nil, fmt.Errorf("#%d's parent session #%d is being removed; nothing was stopped", a.SessionID, parent)
 		}
 	}
+	inherited, err := db.SessionTargetInherited(ctx, d, a.SessionID)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // SessionTargetInherited names the session
+	}
 	// Where the agent works (the stall restart's rule): read before the stop,
 	// so a place that cannot be read stops nothing.
 	dir, folder, err := watchmanact.RestartPlace(ctx, d, db.ArmedSession{SessionID: a.SessionID, WorkbenchID: wb,
@@ -437,7 +441,7 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, cal
 	brief := fmt.Sprintf("Target #%d.\nWorktree: %s\n%s restarted session #%d from %s; pick up from the branch's state.",
 		target, dir, actor, a.SessionID, chatName(call.Binding))
 	id, err := deps.StartIn(ctx, watchmanact.StartPlace{WorkbenchID: wb, TargetID: target, Brief: brief,
-		Dir: dir, Agent: old.Kind, FolderID: folder, ParentSessionID: parent})
+		Dir: dir, Agent: old.Kind, FolderID: folder, ParentSessionID: parent, TargetInherited: inherited, Restart: true})
 	if err != nil {
 		if running {
 			return nil, fmt.Errorf("#%d stopped, not started again: %w", a.SessionID, err)

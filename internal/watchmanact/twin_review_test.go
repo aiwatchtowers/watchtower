@@ -65,11 +65,17 @@ func newReviewEnv(t *testing.T) *reviewEnv {
 	}
 	// The head's tree is the reviewed tree; anything else (an Approve's merge
 	// item's gh and git) never runs for real here.
-	e.twin.d.Run = func(_ context.Context, _, name string, args ...string) ([]byte, error) {
+	e.twin.d.Run = func(_ context.Context, dir, name string, args ...string) ([]byte, error) {
 		if name == "git" && len(args) > 0 && args[0] == "rev-parse" && strings.HasSuffix(args[len(args)-1], "^{tree}") {
 			e.baseMu.Lock()
 			defer e.baseMu.Unlock()
 			return []byte(e.place.Round.TreeSHA + "\n"), nil
+		}
+		if strings.Join(append([]string{name}, args...), " ") == repoDirCmd {
+			if dir == "/tmp/clone" {
+				return []byte("/tmp/clone/.git\n"), nil
+			}
+			return []byte("/tmp/acme/.git\n"), nil
 		}
 		return nil, fmt.Errorf("no %s %v in review tests", name, args)
 	}
@@ -188,6 +194,114 @@ func TestTwin_ReviewCodeApproveOnFeatureBase(t *testing.T) {
 		!strings.Contains(got.Situation, "The export is done.") {
 		t.Fatalf("Decide item = %+v", got)
 	}
+}
+
+// A helper that inherited its parent's target and works on the parent's
+// branch queues no merge while the parent works: the branch lands with the
+// parent's. On a branch of its own, with the parent finished (before the
+// review or while it is written) or with the target given on purpose, its
+// Approve queues the merge as any other.
+func TestReviewApprove_HelperOnParentsBranchQueuesNoMerge(t *testing.T) {
+	finish := func(e *reviewEnv, parent int64) {
+		_, err := e.db.Exec(`UPDATE terminal_sessions SET finished_at = '2026-12-01T00:00:00Z' WHERE id = ?`, parent)
+		e.must(err)
+	}
+	for name, c := range map[string]struct {
+		above  func(p *ReviewPlace) // the parent's place, from the helper's
+		change func(e *reviewEnv, parent int64)
+		onRead func(e *reviewEnv, parent int64) // while the parent's place is read
+		merges int
+	}{
+		"the parent's folder": {},
+		"another worktree of the repository, on another tip": {above: func(p *ReviewPlace) {
+			p.Round.FolderRoot, p.Round.HeadSHA = "/tmp/other", "h9"
+		}},
+		"a branch of its own": {above: func(p *ReviewPlace) { p.Branch, p.Round.FolderRoot = "task/parent", "/tmp/other" }, merges: 1},
+		"the same branch and tip in another repository": {above: func(p *ReviewPlace) {
+			p.Round.FolderRoot = "/tmp/clone"
+		}, merges: 1},
+		"the parent is not under Watchman": {change: func(e *reviewEnv, _ int64) {
+			_, err := e.db.DeleteWatchmanArming("target", e.target)
+			e.must(err)
+		}, merges: 1},
+		"the parent has nothing to review":     {above: func(p *ReviewPlace) { *p = ReviewPlace{Empty: true} }, merges: 1},
+		"the parent finished":                  {change: finish, merges: 1},
+		"the parent finished during the write": {onRead: finish, merges: 1},
+		"the parent's target was given on purpose": {change: func(e *reviewEnv, _ int64) {
+			e.must(e.db.SetSessionTarget(e.session, sql.NullInt64{Int64: e.target, Valid: true}))
+		}, merges: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newReviewEnv(t)
+			parent := e.helperOfNewParent()
+			if c.change != nil {
+				c.change(e, parent)
+			}
+			e.twin.d.ReviewPlace = func(_ context.Context, _, session int64) (ReviewPlace, error) {
+				place := e.place
+				if session == parent {
+					if c.above != nil {
+						c.above(&place)
+					}
+					if c.onRead != nil {
+						c.onRead(e, parent)
+					}
+				}
+				return place, nil
+			}
+			itemID := e.queueReview()
+			e.run()
+			wantOutcome(t, e.item(itemID), OutcomeApproved)
+			if rounds := e.rounds(); len(rounds) != 1 || rounds[0].Outcome != db.ReviewOutcomeApproved {
+				t.Fatalf("rounds = %+v, want one approved", rounds)
+			}
+			if n := e.mergeItems(); n != c.merges {
+				t.Fatalf("merge items = %d, want %d", n, c.merges)
+			}
+		})
+	}
+}
+
+// The parent's place cannot be read: nothing is written, the item is tried
+// again.
+func TestReviewApprove_HelperParentUnreadable(t *testing.T) {
+	e := newReviewEnv(t)
+	parent := e.helperOfNewParent()
+	e.twin.d.ReviewPlace = func(_ context.Context, _, session int64) (ReviewPlace, error) {
+		if session == parent {
+			return ReviewPlace{}, errors.New("git: no such folder")
+		}
+		return e.place, nil
+	}
+	itemID := e.queueReview()
+	e.run()
+	if it := e.item(itemID); it.Outcome != "" || !strings.Contains(it.Error, "no such folder") {
+		t.Fatalf("item = %+v, want it undecided with the error", it)
+	}
+	if rounds := e.rounds(); len(rounds) != 1 || rounds[0].Status != "open" || e.mergeItems() != 0 {
+		t.Fatalf("rounds = %+v, merge items = %d, want an open round and none", rounds, e.mergeItems())
+	}
+}
+
+// helperOfNewParent makes the env's session a helper that inherited its
+// target, armed, from a new live session, whose id it answers.
+func (e *reviewEnv) helperOfNewParent() int64 {
+	e.t.Helper()
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: e.target, ArmedAt: time.Now(), ArmedBy: "cli"}))
+	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id)
+		VALUES (?, 'claude', 'Parent', '/tmp/acme', 'uuid-parent', ?)`, e.wb, e.target)
+	e.must(err)
+	parent, err := res.LastInsertId()
+	e.must(err)
+	_, err = e.db.Exec(`UPDATE terminal_sessions SET parent_session_id = ?, target_inherited = 1 WHERE id = ?`, parent, e.session)
+	e.must(err)
+	return parent
+}
+
+func (e *reviewEnv) mergeItems() (n int) {
+	e.t.Helper()
+	e.must(e.db.QueryRow(`SELECT COUNT(*) FROM watchman_items WHERE kind = 'merge'`).Scan(&n))
+	return n
 }
 
 // An ordinary test edited in the diff is not a guard test: the round is

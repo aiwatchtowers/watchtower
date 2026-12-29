@@ -1772,7 +1772,8 @@ type watchmanPort interface {
 // starts are Watchman's (sessionstart.WithWatchmanStart): start (a
 // session for a target with a brief), stop (one launch of a session; a run
 // that changed maps to watchmanact.ErrRunChanged) and startIn (a start at a
-// place: directory, agent, workbench folder and parent session).
+// place: directory, agent, workbench folder and parent session; a parent that
+// moved maps to watchmanact.ErrTargetMoved).
 func watchmanStarts(port watchmanPort) (start func(context.Context, int64, int64, string) (int64, error),
 	stop func(context.Context, int64, uint64) error,
 	startIn func(context.Context, watchmanact.StartPlace) (int64, error)) {
@@ -1789,7 +1790,10 @@ func watchmanStarts(port watchmanPort) (start func(context.Context, int64, int64
 	}
 	startIn = func(ctx context.Context, p watchmanact.StartPlace) (int64, error) {
 		res, err := port.Start(sessionstart.WithWatchmanStart(ctx), handlers.StartRequest{Workbench: p.WorkbenchID, Target: &p.TargetID, Brief: p.Brief, Dir: p.Dir, Agent: p.Agent, FolderID: p.FolderID,
-			ParentSessionID: p.ParentSessionID})
+			ParentSessionID: p.ParentSessionID, TargetInherited: p.TargetInherited, Restart: p.Restart})
+		if errors.Is(err, sessionstart.ErrInheritedTargetMoved) {
+			return 0, watchmanact.ErrTargetMoved
+		}
 		return res.SessionID, err
 	}
 	return start, stop, startIn
