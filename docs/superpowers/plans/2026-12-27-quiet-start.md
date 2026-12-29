@@ -60,7 +60,7 @@ Numbers 26–69 are not used; Task 9 was given 70 and up.
 
 70. **`Snapshot` asks the database, it does not hold the table.** `Load` reads `T` only; `Seen` is one primary-key read. The table has a row for every stored mail, event, issue and comment, and a pass has few candidates. `Load` runs after the detector's own read, so a fresh start committed in between is noticed.
 71. **`freshstart` owns the refs.** Task 10 writes rows with the same helpers and SQL expressions the detectors look them up with: mail `<id>` (Gmail) and `<uidvalidity>:<folder>:<uid>` (IMAP); event `calendar_events.id`; issue the Jira key and the Linear issue id; comment the comment id.
-72. **The Slack stamp** (spec C71) is one more condition in `Orchestrator.stampSyncedAt`: the watermark is read once at the start of a run; 0 (never set, or reset by a wipe) changes nothing, and a backfill still stamps the post time.
+72. **The Slack stamp** (spec C71) is one more condition in `Orchestrator.stampSyncedAt`: the watermark is read once at the start of a run; 0 (never set, or reset by a wipe) changes nothing, and a backfill still stamps the post time. `BackfillMentions` therefore skips a row only when its storing time is known (not equal to the post time) and before `T`, or is 0.
 73. **A kept event's row moves to account 0** by an `INSERT OR IGNORE … SELECT` before the account's rows are deleted: a chunked step in the Google purge, one statement in `DeleteGoogleAccount`.
 
 ## Review Focus
@@ -658,7 +658,7 @@ type Snapshot struct{ T int64 /* … */ }
 func Load(ctx context.Context, q Queryer) (*Snapshot, error)
 func (s *Snapshot) Seen(ctx context.Context, r Record) (bool, error) // a Google event: any Google account or 0
 func (s *Snapshot) MessageSeen(storedAt float64) bool // Slack: T > 0 && storedAt < T; an unstamped row gives its post time
-func (s *Snapshot) MovedSince(timeChangedAt string) bool // T > 0 && the event's time changed after T
+func (s *Snapshot) MovedSince(timeChangedAt string) bool // T > 0 && the event's time changed at or after T
 type Event struct{ Start, End, Status string; AllDay bool; Attendees []string }
 func EventVersion(e Event, ownerEmails []string) string
 func EventAccount(calendarID string, accountID *int64) (source string, account int64)
@@ -680,7 +680,7 @@ func EventAccount(calendarID string, accountID *int64) (source string, account i
 | Slack message: row deleted and stored again after `T`, dated after the watermark | item (spec §1.7: accepted) |
 | Jira, Linear issue changed after `T` | item |
 | comment stored before `T`, edited after it | none |
-| event moved, cancelled, or the owner added after `T` | item |
+| event moved, its stored status changed, or the owner added after `T` | item |
 | event moved after `T`, then moved back | item |
 | new occurrence of a series known at `T` | item |
 | new Slack reply in an old thread; reaction added after `T` | item |
@@ -690,7 +690,7 @@ func EventAccount(calendarID string, accountID *int64) (source string, account i
 | ICS event without LAST-MODIFIED whose DTSTAMP changes on each export | none |
 | owner's email unknown at `T`, known later | none |
 
-Also `TestEventVersion_SameMomentOtherZone`, `TestEventVersion_AllDayIgnoresZone`, `TestSlack_TheSecondOfTStillArrives`, `TestBackfill_SkipsAndSaysHowMany`, `TestSnapshot_NoFreshStart` (nothing is ever seen), `TestEventAccount` (`caldav:7`, `ics:9`, a Google calendar, a calendar with no account → 0), `TestSeen_UsesThePrimaryKey` (query plan), `TestSeen_ReadErrorKeepsTheWatermark` (each detector), `TestBackfill_AccountConnectedAfterT`, `TestStampSyncedAt_PostedAfterTheWatermark` (a new test; the present ones stay as they are) and `TestPurge02_KeptEventStaysSeen`.
+Also `TestEventVersion_SameMomentOtherZone`, `TestEventVersion_AllDayIgnoresZone`, `TestSlack_TheSecondOfTStillArrives`, `TestBackfill_SkipsAndSaysHowMany`, `TestSnapshot_NoFreshStart` (nothing is ever seen), `TestEventAccount` (`caldav:7`, `ics:9`, a Google calendar, a calendar with no account → 0), `TestSeen_UsesThePrimaryKey` (query plan), `TestSeen_ReadErrorKeepsTheWatermark` (each detector), `TestBackfill_LoadedHistoryIsNotSkipped`, `TestStampSyncedAt_PostedAfterTheWatermark` (a new test; the present ones stay as they are) and `TestPurge02_KeptEventStaysSeen`.
 
 - [ ] **Step 2:** Run `go test ./internal/freshstart/ ./internal/inbox/ -run 'FreshStart|EventVersion|Snapshot|EventAccount|Backfill|TheSecond'`. Expected: FAIL.
 - [ ] **Step 3:** Implement. Until T10 the tests write the snapshot rows by hand.
