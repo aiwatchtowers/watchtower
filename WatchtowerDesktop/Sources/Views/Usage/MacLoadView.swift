@@ -9,48 +9,60 @@ struct MacLoadView: View {
     @Bindable var model: MacLoadModel
 
     var body: some View {
-        MacLoadContent(live: model.live, charts: model.charts, historyFailed: model.historyFailed,
-                       installedMemory: model.installedMemory, period: $model.period)
+        MacLoadContent(live: model.live, charts: model.charts, lastHour: model.lastHour, historyFailed: model.historyFailed,
+                       installedMemory: model.installedMemory, diskTotal: model.diskTotal, period: $model.period)
             .macLoadViewer(.tab, of: model)
     }
 }
 
-/// The tab as drawn.
+/// The tab as drawn: in a narrow window the tiles and the chart cards stand
+/// one under another.
 struct MacLoadContent: View {
     let live: MacLoadLive
     let charts: MacLoadCharts
+    /// For the lines in the tiles; nil draws none.
+    var lastHour: MacLoadChartData?
     var historyFailed = false
     var installedMemory: Int64?
+    var diskTotal: Int64?
+    /// A design shot's pointer, over every chart.
+    var pointedAt: Date?
     @Binding var period: MacLoadPeriod
 
     var body: some View {
         let load = live.trayState
-        ScrollView {
-            VStack(alignment: .leading, spacing: Spacing.large) {
-                HStack(alignment: .top, spacing: Spacing.medium) {
-                    tile("CPU", MacLoadPresentation.cpu(load))
-                    tile("Memory", MacLoadPresentation.memory(load))
-                    tile("Disk", MacLoadPresentation.disk(load))
-                }
-                .fixedSize(horizontal: false, vertical: true)
-                if let note = live.note(charts: charts) {
-                    Text(note).font(.callout).foregroundStyle(.secondary)
-                }
-                if showsPeriods {
-                    KitSegmentedPicker(title: "Period", selection: $period,
-                                       segments: MacLoadPeriod.allCases.map { KitSegment(value: $0, title: $0.title) })
-                    if historyFailed {
-                        Text(MacLoadPresentation.historyFailed).font(.callout).foregroundStyle(.secondary)
+        GeometryReader { geometry in
+            let isNarrow = geometry.size.width < PlansLayout.twoColumnWidth
+            ScrollView {
+                VStack(alignment: .leading, spacing: Spacing.large) {
+                    tiles(load, isNarrow: isNarrow)
+                    if let note = live.note(charts: charts) {
+                        Text(note).font(.callout).foregroundStyle(.secondary)
                     }
-                    if let drawnCharts {
-                        MacLoadChartList(data: drawnCharts, installedMemory: installedMemory,
-                                         diskUsed: MacLoadPresentation.diskUsedPercent(load))
-                            .equatable()
+                    if showsPeriods {
+                        KitSegmentedPicker(title: "Period", selection: $period,
+                                           segments: MacLoadPeriod.allCases.map { KitSegment(value: $0, title: $0.title) })
+                        if historyFailed {
+                            Text(MacLoadPresentation.historyFailed).font(.callout).foregroundStyle(.secondary)
+                        }
+                        if let drawnCharts {
+                            MacLoadChartList(data: drawnCharts, installedMemory: installedMemory, diskTotal: diskTotal,
+                                             diskFree: load?.diskFree == nil ? nil : MacLoadPresentation.diskFreeHeader(load),
+                                             diskUsed: MacLoadPresentation.diskUsedPercent(load),
+                                             isNarrow: isNarrow, pointedAt: pointedAt)
+                                .equatable()
+                        }
                     }
                 }
+                .padding(Spacing.wide)
             }
-            .padding(Spacing.wide)
         }
+    }
+
+    /// The CPU tile's second line, about the picked period: absent without
+    /// its charts and after a failed read of them.
+    var cpuNote: String? {
+        showsPeriods && !historyFailed ? drawnCharts?.cpuSummary : nil
     }
 
     /// The picker is there whenever another period may have charts. Before
@@ -68,10 +80,47 @@ struct MacLoadContent: View {
         if case .data(let data) = charts, data.period == period { data } else { nil }
     }
 
-    private func tile(_ title: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.tight) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
-            Text(value).font(.title3.weight(.semibold)).monospacedDigit()
+    private func tiles(_ load: MacLoadState?, isNarrow: Bool) -> some View {
+        let row = isNarrow ? AnyLayout(VStackLayout(spacing: Spacing.medium)) : AnyLayout(HStackLayout(spacing: Spacing.medium))
+        return row {
+            tile("CPU", MacLoadPresentation.cpu(load), note: cpuNote, meter: MacLoadPresentation.cpuMeter(load),
+                 line: lastHour?.cpuSparkline, color: Tone.status("blue"))
+            tile("Memory", MacLoadPresentation.memoryUsed(load), note: MacLoadPresentation.memoryNote(load),
+                 meter: MacLoadPresentation.memoryMeter(load),
+                 line: lastHour?.memorySparkline(installed: installedMemory), color: Tone.status("purple"))
+            tile("Disk", MacLoadPresentation.diskFree(load), note: MacLoadPresentation.diskNote(load),
+                 meter: MacLoadPresentation.diskMeter(load),
+                 line: lastHour?.diskSparkline(diskTotal: diskTotal), color: Tone.status("green"))
+        }
+        // As tall as the tallest one, so that the meters line up.
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func tile(
+        _ title: String, _ value: String, note: String?, meter: MacLoadMeter, line: MacLoadSparkline?, color: Color
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: Spacing.medium) {
+                VStack(alignment: .leading, spacing: Spacing.tight) {
+                    Text(title).font(.caption).foregroundStyle(.secondary)
+                    Text(value).font(.title.weight(.semibold))
+                    if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
+                }
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                // Only a narrow tile shrinks the text, never a low one.
+                .fixedSize(horizontal: false, vertical: true)
+                .layoutPriority(1)
+                Spacer(minLength: 0)
+                if let line, let lastHour {
+                    MacLoadSparklineView(line: line, start: lastHour.start, end: lastHour.end, color: color)
+                        .equatable()
+                }
+            }
+            Spacer(minLength: Spacing.medium)
+            PlansUsageBar(percent: 100 * meter.fill, color: meter.level.color)
+                .accessibilityHidden(true)
         }
         .padding(Spacing.medium)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -80,109 +129,268 @@ struct MacLoadContent: View {
     }
 }
 
-/// The four charts on one time axis. Equatable, so the numbers above can
-/// change every 2 s without the charts being drawn again.
+/// The four chart cards. Equatable, so the numbers above can change every
+/// 2 s without the charts being drawn again.
 struct MacLoadChartList: View, Equatable {
     let data: MacLoadChartData
     let installedMemory: Int64?
+    let diskTotal: Int64?
+    /// The live numbers in the disk space card's header, as texts: nil when
+    /// they are not known.
+    let diskFree: String?
     let diskUsed: String?
-
-    private static let chartHeight: CGFloat = 84
-    private static let scaleWidth: CGFloat = 44
-
-    private struct Line {
-        let name: String
-        let points: [MacLoadChartPoint]
-        let color: Color
-    }
+    let isNarrow: Bool
+    let pointedAt: Date?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.large) {
-            chart("CPU", note: data.cpuAverage.map { "average " + MacLoadPresentation.percent($0) },
-                  lines: [Line(name: "CPU", points: data.cpu, color: Tone.status("blue"))], top: 100, unit: "%")
-            chart("Memory", lines: [Line(name: "used", points: data.memory, color: Tone.status("purple")),
-                                    Line(name: "swap", points: data.swap, color: Tone.warning)],
-                  top: data.memoryTop(installed: installedMemory), unit: " GB", spoken: data.spokenMemory)
-            chart("Disk space", note: diskUsed.map { "used, " + $0 } ?? "used",
-                  lines: [Line(name: "used", points: data.diskUsed, color: Tone.status("green"))], top: 100, unit: "%",
-                  spoken: MacLoadPresentation.spokenDisk(diskUsed))
-            chart("Disk speed", lines: [Line(name: "read", points: data.read, color: Tone.status("blue")),
-                                        Line(name: "write, MB/s", points: data.written, color: Tone.status("green"))],
-                  top: data.speedTop, unit: "", spoken: data.spokenSpeed, showsTimes: true)
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Spacing.medium, alignment: .top), count: isNarrow ? 1 : 2),
+                  spacing: Spacing.medium) {
+            cpu
+            memory
+            diskSpace
+            diskSpeed
         }
     }
 
-    /// One chart under its title. Two lines are named beside it; one has its
-    /// `note` there. VoiceOver reads `spoken`, else the note.
-    private func chart(
-        _ title: String, note: String? = nil, lines: [Line], top: Double, unit: String, spoken: String? = nil, showsTimes: Bool = false
-    ) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.regular) {
-            HStack(spacing: Spacing.medium) {
-                Text(title).font(.callout.weight(.semibold)).accessibilityAddTraits(.isHeader)
+    private var cpu: some View {
+        let average = data.cpuAverageText
+        let peak = data.cpuPeakText()
+        let spoken = [average, peak].compactMap { $0 }.joined(separator: ", ")
+        return MacLoadChartCard(
+            title: "CPU", card: .cpu, data: data, diskTotal: diskTotal,
+            lines: [MacLoadChartLine(name: "CPU", points: data.cpu, color: Tone.status("blue"))],
+            scale: 0...100, unit: "%", note: average, trailing: peak, spoken: spoken.isEmpty ? "no data" : spoken, pointedAt: pointedAt)
+    }
+
+    private var memory: some View {
+        MacLoadChartCard(
+            title: "Memory", card: .memory, data: data, diskTotal: diskTotal,
+            lines: [MacLoadChartLine(name: "used", points: data.memory, color: Tone.status("purple")),
+                    MacLoadChartLine(name: "swap", points: data.swap, color: Tone.warning)],
+            scale: 0...data.memoryTop(installed: installedMemory), unit: " GB",
+            trailing: MacLoadPresentation.memoryInstalled(installedMemory), spoken: data.spokenMemory, pointedAt: pointedAt)
+    }
+
+    /// Free space on a scale that fits it; the used share while the disk's
+    /// size was never read.
+    @ViewBuilder private var diskSpace: some View {
+        if let free = data.freeSpace(diskTotal: diskTotal) {
+            let change = free.change.map { "\($0) over the last \(data.period.rawValue)" }
+            let spoken = [diskFree, change].compactMap { $0 }.joined(separator: ", ")
+            MacLoadChartCard(
+                title: "Disk space", card: .disk, data: data, diskTotal: diskTotal,
+                lines: [MacLoadChartLine(name: "free", points: free.points, color: Tone.status("green"))],
+                scale: free.scale, unit: " GB", note: diskFree ?? MacLoadPresentation.diskFreeHeader(nil), trailing: change,
+                spoken: spoken.isEmpty ? MacLoadPresentation.absent : spoken, pointedAt: pointedAt)
+        } else {
+            MacLoadChartCard(
+                title: "Disk space", card: .disk, data: data, diskTotal: diskTotal,
+                lines: [MacLoadChartLine(name: "used", points: data.diskUsed, color: Tone.status("green"))],
+                scale: 0...100, unit: "%", note: diskUsed.map { "used, " + $0 } ?? "used",
+                spoken: MacLoadPresentation.spokenDisk(diskUsed), pointedAt: pointedAt)
+        }
+    }
+
+    private var diskSpeed: some View {
+        let speed = data.speed
+        return MacLoadChartCard(
+            title: "Disk speed", card: .speed, data: data, diskTotal: diskTotal,
+            lines: [MacLoadChartLine(name: "read", points: speed.read, color: Tone.status("blue")),
+                    MacLoadChartLine(name: "write", points: speed.written, color: Tone.status("green"))],
+            scale: 0...speed.top, unit: "", trailing: speed.unit, spoken: data.spokenSpeed, pointedAt: pointedAt)
+    }
+}
+
+private struct MacLoadChartLine {
+    let name: String
+    let points: [MacLoadChartPoint]
+    let color: Color
+}
+
+/// One chart under its header. Two lines are named beside the title; one has
+/// its `note` there. The first line is filled down to the scale's low end.
+private struct MacLoadChartCard: View {
+    private static let plotHeight: CGFloat = 168
+    private static let scaleWidth: CGFloat = 44
+
+    let title: String
+    let card: MacLoadCard
+    let data: MacLoadChartData
+    let diskTotal: Int64?
+    let lines: [MacLoadChartLine]
+    let scale: ClosedRange<Double>
+    let unit: String
+    var note: String?
+    var trailing: String?
+    /// For VoiceOver, instead of the drawing.
+    let spoken: String
+    let pointedAt: Date?
+    /// The time under the pointer; nil without one.
+    @State private var hovered: Date?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.medium) {
+            header
+            plot
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(title) over the last \(data.period.rawValue)")
+                .accessibilityValue(spoken)
+        }
+        .padding(Spacing.medium)
+        .card()
+    }
+
+    private var header: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.medium) {
+            Text(title).font(.callout.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            Group {
                 if lines.count == 1 {
-                    if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
+                    if let note { Text(note) }
                 } else {
                     ForEach(lines, id: \.name) { line in
                         HStack(spacing: Spacing.small) {
                             Circle().fill(line.color).frame(width: IconSize.stateDot, height: IconSize.stateDot)
-                            Text(line.name).font(.caption).foregroundStyle(.secondary)
+                            Text(line.name)
                         }
                     }
                 }
+                Spacer(minLength: 0)
+                if let trailing { Text(trailing) }
             }
-            plot(lines, top: top, unit: unit, showsTimes: showsTimes)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(title) over the last \(data.period.rawValue)")
-                .accessibilityValue(spoken ?? note ?? "no data")
+            .font(.caption)
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
         }
+        .lineLimit(1)
     }
 
-    private func plot(_ lines: [Line], top: Double, unit: String, showsTimes: Bool) -> some View {
+    private var plot: some View {
         Chart {
-            ForEach(lines, id: \.name) { line in
-                ForEach(line.points, id: \.at) { point in
-                    LineMark(x: .value("Time", point.at), y: .value(line.name, point.value),
-                             series: .value("Line", "\(line.name) \(point.segment)"))
-                        .foregroundStyle(line.color)
-                        .lineStyle(StrokeStyle(lineWidth: Stroke.selection, lineJoin: .round))
-                }
-                // A line needs two points: one alone is a dot.
-                ForEach(Self.alone(line.points), id: \.at) { point in
-                    PointMark(x: .value("Time", point.at), y: .value(line.name, point.value))
-                        .foregroundStyle(line.color)
-                        .symbolSize(12)
-                }
+            ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+                MacLoadLineMarks(line: line, floor: index == 0 ? scale.lowerBound : nil)
+            }
+            if let value = (hovered ?? pointedAt).flatMap({ data.pointerValue(card, at: $0, diskTotal: diskTotal) }) {
+                pointer(value)
             }
         }
+        .chartXSelection(value: $hovered)
         .chartXScale(domain: data.start...data.end)
-        .chartYScale(domain: 0...top)
+        .chartYScale(domain: scale)
         .chartYAxis {
-            AxisMarks(position: .trailing, values: [0, top / 2, top]) { value in
+            AxisMarks(position: .trailing, values: [scale.lowerBound, (scale.lowerBound + scale.upperBound) / 2, scale.upperBound]) { value in
                 AxisGridLine()
                 AxisValueLabel {
-                    // One width, so that the four time axes line up.
+                    // One width, so that the time axes line up.
                     Text(MacLoadChartData.number(value.as(Double.self) ?? 0) + unit)
                         .frame(width: Self.scaleWidth, alignment: .leading)
                 }
             }
         }
         .chartXAxis {
-            if showsTimes {
-                let ticks = data.ticks()
-                AxisMarks(values: ticks.map(\.date)) { value in
-                    AxisValueLabel(anchor: value.index == 0 ? .topLeading : value.index == ticks.count - 1 ? .topTrailing : .top) {
-                        Text(ticks[value.index].label)
-                    }
+            let ticks = data.ticks()
+            AxisMarks(values: ticks.map(\.date)) { value in
+                AxisValueLabel(anchor: value.index == 0 ? .topLeading : value.index == ticks.count - 1 ? .topTrailing : .top) {
+                    Text(ticks[value.index].label)
                 }
             }
         }
         // The times are below the plot, not part of its height.
-        .chartPlotStyle { $0.frame(height: Self.chartHeight) }
+        .chartPlotStyle { $0.frame(height: Self.plotHeight) }
+    }
+
+    /// The rule at the point nearest to the pointer, its value on the side
+    /// with more room.
+    @ChartContentBuilder
+    private func pointer(_ value: MacLoadPointerValue) -> some ChartContent {
+        let isLate = value.at.timeIntervalSince(data.start) > data.end.timeIntervalSince(value.at)
+        RuleMark(x: .value("Time", value.at))
+            // The plain style is a shade of the chart's own blue.
+            .foregroundStyle(Color.secondary)
+            .lineStyle(StrokeStyle(lineWidth: Stroke.hairline, dash: [3, 3]))
+            .annotation(position: isLate ? .leading : .trailing, alignment: .top, spacing: Spacing.regular,
+                        overflowResolution: .init(x: .fit(to: .plot), y: .fit(to: .plot))) {
+                Text(value.label)
+                    .font(.caption)
+                    .monospacedDigit()
+                    .padding(.horizontal, Spacing.regular)
+                    .padding(.vertical, Spacing.small)
+                    .background(Surface.window, in: RoundedRectangle(cornerRadius: Radius.control))
+                    .overlay(RoundedRectangle(cornerRadius: Radius.control)
+                        .strokeBorder(Stroke.hairlineColor, lineWidth: Stroke.hairline))
+            }
+        ForEach(lines, id: \.name) { line in
+            ForEach(line.points.filter { $0.at == value.at }, id: \.at) { point in
+                PointMark(x: .value("Time", point.at), y: .value(line.name, point.value))
+                    .foregroundStyle(line.color)
+                    .symbolSize(40)
+            }
+        }
+    }
+}
+
+/// A tile's line over the last hour, without axes.
+private struct MacLoadSparklineView: View, Equatable {
+    private static let size = CGSize(width: 150, height: 44)
+
+    let line: MacLoadSparkline
+    /// The whole hour, also when only its last minutes have points.
+    let start: Date
+    let end: Date
+    let color: Color
+
+    var body: some View {
+        Chart {
+            MacLoadLineMarks(line: MacLoadChartLine(name: "last hour", points: line.points, color: color), floor: line.scale.lowerBound)
+        }
+        .chartXScale(domain: start...end)
+        .chartYScale(domain: line.scale)
+        .chartXAxis(.hidden)
+        .chartYAxis(.hidden)
+        .frame(maxWidth: Self.size.width)
+        .frame(height: Self.size.height)
+        .accessibilityHidden(true)
+    }
+}
+
+/// One line with its gaps, filled down to `floor` when there is one.
+private struct MacLoadLineMarks: ChartContent {
+    let line: MacLoadChartLine
+    let floor: Double?
+
+    var body: some ChartContent {
+        if let floor {
+            ForEach(line.points, id: \.at) { point in
+                AreaMark(x: .value("Time", point.at), yStart: .value("Floor", floor), yEnd: .value(line.name, point.value),
+                         series: .value("Line", "\(line.name) \(point.segment)"))
+                    .foregroundStyle(line.color.opacity(ChipTint.fillOpacity))
+            }
+        }
+        ForEach(line.points, id: \.at) { point in
+            LineMark(x: .value("Time", point.at), y: .value(line.name, point.value),
+                     series: .value("Line", "\(line.name) \(point.segment)"))
+                .foregroundStyle(line.color)
+                .lineStyle(StrokeStyle(lineWidth: Stroke.selection, lineJoin: .round))
+        }
+        // A line needs two points: one alone is a dot.
+        ForEach(Self.alone(line.points), id: \.at) { point in
+            PointMark(x: .value("Time", point.at), y: .value(line.name, point.value))
+                .foregroundStyle(line.color)
+                .symbolSize(12)
+        }
     }
 
     private static func alone(_ points: [MacLoadChartPoint]) -> [MacLoadChartPoint] {
         Dictionary(grouping: points, by: \.segment).values.filter { $0.count == 1 }.flatMap { $0 }
+    }
+}
+
+private extension MacLoadLevel {
+    var color: Color {
+        switch self {
+        case .normal: Tone.success
+        case .warning: Tone.warning
+        case .critical: Tone.error
+        }
     }
 }
 
