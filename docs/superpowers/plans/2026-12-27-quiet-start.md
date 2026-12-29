@@ -60,7 +60,7 @@ Numbers 26–69 are not used; Task 9 was given 70 and up.
 
 70. **`Snapshot` asks the database, it does not hold the table.** `Load` reads `T` only; `Seen` is one primary-key read. The table has a row for every stored mail, event, issue and comment, and a pass has few candidates. `Load` runs after the detector's own read, so a fresh start committed in between is noticed.
 71. **`freshstart` owns the refs.** Task 10 writes rows with the same helpers and SQL expressions the detectors look them up with: mail `<id>` (Gmail) and `<uidvalidity>:<folder>:<uid>` (IMAP); event `calendar_events.id`; issue the Jira key and the Linear issue id; comment the comment id.
-72. **The Slack stamp** (spec C71) is one more condition in `Orchestrator.stampSyncedAt`: the post time is at or after the local start of the day two days before `search_last_date`, read once at the start of a run. It does not apply with no valid date or in a backfill. `BackfillMentions` skips a row only when its storing time is known (not equal to the post time) and before `T`, or is 0.
+72. **The Slack rule is one function** (spec C71), `Snapshot.MessageSeen(syncedAt, tsUnix)`, for the detectors and `BackfillMentions`. Candidates carry the raw `synced_at`. `internal/sync` is not changed.
 73. **A kept event's row moves to account 0** by an `INSERT OR IGNORE … SELECT` before the account's rows are deleted: a chunked step in the Google purge, one statement in `DeleteGoogleAccount`.
 
 ## Review Focus
@@ -639,7 +639,7 @@ It is drawn above the field while the state is `new` and at the top of the list 
 
 **Files:**
 - Create: `internal/freshstart/{seen,version}.go`, `internal/freshstart/seen_test.go`, `internal/inbox/fresh_start_detect_test.go`
-- Modify: `internal/inbox/{gmail,imap,calendar,jira,linear}_detector.go`, the Slack candidates in `pipeline.go`, `backfill.go`, `cmd/inbox.go` (the report); `internal/db/{inbox,models,tracker,linear}.go` (candidates carry the stored time, the account and the record's id); `internal/sync/orchestrator.go`; `internal/db/{account_purge_steps,google_accounts}.go`; `docs/inventory/{inbox-pulse,account-purge}.md`, `docs/features/{attention-detection,revoke-purge}.md`
+- Modify: `internal/inbox/{gmail,imap,calendar,jira,linear}_detector.go`, the Slack candidates in `pipeline.go`, `backfill.go`, `cmd/inbox.go` (the report); `internal/db/{inbox,models,tracker,linear}.go` (candidates carry `synced_at`, the account and the record's id); `internal/db/{account_purge_steps,google_accounts}.go`; `docs/inventory/account-purge.md`, `docs/features/{attention-detection,revoke-purge}.md`
 
 **Interfaces — Produces:**
 
@@ -657,7 +657,7 @@ type Record struct {
 type Snapshot struct{ T int64 /* … */ }
 func Load(ctx context.Context, q Queryer) (*Snapshot, error)
 func (s *Snapshot) Seen(ctx context.Context, r Record) (bool, error) // a Google event: any Google account or 0
-func (s *Snapshot) MessageSeen(storedAt float64) bool // Slack: T > 0 && storedAt < T; an unstamped row gives its post time
+func (s *Snapshot) MessageSeen(syncedAt, tsUnix float64) bool // Slack: T > 0 && syncedAt != tsUnix && syncedAt < T; 0 counts as before T
 func (s *Snapshot) MovedSince(timeChangedAt string) bool // T > 0 && the event's time changed at or after T
 type Event struct{ Start, End, Status string; AllDay bool; Attendees []string }
 func EventVersion(e Event, ownerEmails []string) string
@@ -690,7 +690,7 @@ func EventAccount(calendarID string, accountID *int64) (source string, account i
 | ICS event without LAST-MODIFIED whose DTSTAMP changes on each export | none |
 | owner's email unknown at `T`, known later | none |
 
-Also `TestEventVersion_SameMomentOtherZone`, `TestEventVersion_AllDayIgnoresZone`, `TestSlack_TheSecondOfTStillArrives`, `TestBackfill_SkipsAndSaysHowMany`, `TestSnapshot_NoFreshStart` (nothing is ever seen), `TestEventAccount` (`caldav:7`, `ics:9`, a Google calendar, a calendar with no account → 0), `TestSeen_UsesThePrimaryKey` (query plan), `TestSeen_ReadErrorKeepsTheWatermark` (each detector), `TestBackfill_LoadedHistoryIsNotSkipped`, `TestStampSyncedAt_SinceTheLastCompleteDownload`, `TestInbox_LimitOnTheFirstPageLosesNothing` (new tests; the present ones stay as they are) and `TestPurge02_KeptEventStaysSeen`.
+Also `TestEventVersion_SameMomentOtherZone`, `TestEventVersion_AllDayIgnoresZone`, `TestSlack_TheSecondOfTStillArrives`, `TestBackfill_SkipsAndSaysHowMany`, `TestSnapshot_NoFreshStart` (nothing is ever seen), `TestEventAccount` (`caldav:7`, `ics:9`, a Google calendar, a calendar with no account → 0), `TestSeen_UsesThePrimaryKey` (query plan), `TestSeen_ReadErrorKeepsTheWatermark` (each detector), `TestBackfill_LoadedHistoryIsNotSkipped`, `TestInbox_LongSleepThenFreshStart` (`internal/sync`: a real search run and a real full download, posted 3 days before `T`) and `TestPurge02_KeptEventStaysSeen`.
 
 - [ ] **Step 2:** Run `go test ./internal/freshstart/ ./internal/inbox/ -run 'FreshStart|EventVersion|Snapshot|EventAccount|Backfill|TheSecond'`. Expected: FAIL.
 - [ ] **Step 3:** Implement. Until T10 the tests write the snapshot rows by hand.
