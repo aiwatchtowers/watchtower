@@ -5,12 +5,14 @@
 -- the step writes 0. blocked_plan_line is the line it came from: the plan, the
 -- task and what that one depends on. With blocked_by_plan 0 it is the owner's
 -- release: a line = the task is free of that one, and the same line never holds
--- it again; '*' = he took away a block that was not the plan's, so the next look
--- at the plan puts the line it has then in its place (db.PlanReleased).
+-- it again; '* ' and the task's intent = he took away a block that was not the
+-- plan's, so the next look at the plan puts the line that the plan task of that
+-- intent has then in its place (db.PlanReleased).
 -- A status change empties the step, so targets_clear_block (00259) is made
 -- again with both columns. The owner (no status_actor is the owner too) who
 -- moves the card out of a block leaves a release; somebody else's end of a
--- plan's hold leaves none; an earlier release stays through any other move.
+-- plan's hold leaves none; an earlier release stays through any other move. A
+-- snooze only puts the task off, so it is no release either.
 ALTER TABLE targets ADD COLUMN blocked_by_plan INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE targets ADD COLUMN blocked_plan_line TEXT NOT NULL DEFAULT '';
 
@@ -24,9 +26,9 @@ BEGIN
         needs_owner_at = NULL, needs_owner_text = '', blocked_by_plan = 0,
         blocked_plan_line = CASE
             WHEN OLD.blocked_by_plan = 1 THEN
-                CASE WHEN COALESCE(NEW.status_actor, 'owner') = 'owner' AND NEW.status != 'blocked' THEN blocked_plan_line ELSE '' END
-            WHEN COALESCE(NEW.status_actor, 'owner') = 'owner' AND NEW.status != 'blocked'
-                AND (OLD.status = 'blocked' OR OLD.blocked_who != '') THEN '*'
+                CASE WHEN COALESCE(NEW.status_actor, 'owner') = 'owner' AND NEW.status NOT IN ('blocked', 'snoozed') THEN blocked_plan_line ELSE '' END
+            WHEN COALESCE(NEW.status_actor, 'owner') = 'owner' AND NEW.status NOT IN ('blocked', 'snoozed')
+                AND (OLD.status = 'blocked' OR OLD.blocked_who != '') THEN '* ' || NEW.intent
             ELSE blocked_plan_line END
     WHERE id = NEW.id
       AND (blocked_who != '' OR blocked_on IS NOT NULL OR blocked_step != '' OR blocked_why != ''

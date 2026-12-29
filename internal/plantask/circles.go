@@ -1,56 +1,84 @@
 package plantask
 
-import "slices"
+// Node is a task as Circles reads it: it waits for the tasks On and Before. A
+// task that depends on all the ones before it has them in Before, a part of one
+// list, from its start, that such tasks share: the list is looked at once.
+type Node struct {
+	ID         int64
+	On, Before []int64
+}
 
-// Circles finds the tasks that wait for each other: two tasks of one circle
-// have the same number above 0 there, a task of no circle has none. So a
-// dependency closes a circle when both its ends have the same number.
-func Circles(tasks []Task) map[int]int {
-	of, _ := circles(tasks)
+// Circles finds the tasks that wait for each other, by ID: two tasks of one
+// circle have the same number above 0 there, a task of no circle has none. So a
+// dependency closes a circle when both its ends have the same number. An ID
+// that no node has waits for nothing.
+func Circles(nodes []Node) map[int64]int {
+	of, _ := circles(nodes)
 	return of
 }
 
 // circles is Tarjan's search for strongly connected components, with no
-// recursion. A task that depends on all the tasks before it has one edge, to a
-// node that stands for them, so the work grows with the length of the plan and
-// not with its square. steps counts the nodes and edges looked at.
-func circles(tasks []Task) (of map[int]int, steps int) {
-	sorted := slices.Clone(tasks)
-	slices.SortFunc(sorted, func(a, b Task) int { return a.N - b.N })
-	m := len(sorted)
-	at := make(map[int]int, m) // a task's place in sorted, which is its node
-	for i, t := range sorted {
-		at[t.N] = i
+// recursion. A list of Before has a vertex for each start of it, so a task that
+// waits for one has one edge, and the work grows with the length of the plan
+// and not with its square. steps counts the vertices and edges looked at.
+func circles(nodes []Node) (of map[int64]int, steps int) {
+	m := len(nodes)
+	at := make(map[int64]int, m) // a node's vertex
+	longest := map[*int64][]int64{}
+	for i, n := range nodes {
+		at[n.ID] = i
+		if len(n.Before) > 0 && len(n.Before) > len(longest[&n.Before[0]]) {
+			longest[&n.Before[0]] = n.Before
+		}
 	}
-	// Node m+i is the tasks 0..i together: it leads to task i and to node m+i-1.
+	// Vertex m+i is link i of the lists laid end to end: it leads to the task
+	// there and, unless it is the first of its list, to the link before it.
+	type link struct {
+		id    int64
+		first bool
+	}
+	var links []link
+	base := make(map[*int64]int, len(longest)) // the vertex of a list's first link
+	for list, ids := range longest {
+		base[list] = m + len(links)
+		for i, id := range ids {
+			links = append(links, link{id, i == 0})
+		}
+	}
 	const none = -1
+	vertex := func(id int64) int {
+		if v, ok := at[id]; ok {
+			return v
+		}
+		return none
+	}
 	edge := func(v, i int) (to int, more bool) {
-		switch {
-		case v >= m && i == 0:
-			return v - m, true
-		case v > m && i == 1:
-			return v - 1, true
-		case v >= m:
-			return none, false
-		case sorted[v].All:
-			if i > 0 || v == 0 {
-				return none, false
+		if v >= m {
+			l := links[v-m]
+			switch {
+			case i == 0:
+				return vertex(l.id), true
+			case i == 1 && !l.first:
+				return v - 1, true
 			}
-			return m + v - 1, true
-		case i >= len(sorted[v].DependsOn):
 			return none, false
 		}
-		if to, ok := at[sorted[v].DependsOn[i]]; ok {
-			return to, true
+		n := nodes[v]
+		switch {
+		case i < len(n.On):
+			return vertex(n.On[i]), true
+		case i == len(n.On) && len(n.Before) > 0:
+			return base[&n.Before[0]] + len(n.Before) - 1, true
 		}
-		return none, true // names a task the plan does not have
+		return none, false
 	}
 
-	of = map[int]int{}
-	order := make([]int, 2*m) // 0: not seen yet
-	low := make([]int, 2*m)
-	next := make([]int, 2*m) // the edge to look at next
-	open := make([]bool, 2*m)
+	of = map[int64]int{}
+	all := m + len(links)
+	order := make([]int, all) // 0: not seen yet
+	low := make([]int, all)
+	next := make([]int, all) // the edge to look at next
+	open := make([]bool, all)
 	var walk, stack []int
 	seen, found := 0, 0
 	enter := func(v int) {
@@ -86,13 +114,13 @@ func circles(tasks []Task) (of map[int]int, steps int) {
 			if low[v] != order[v] {
 				continue
 			}
-			var members []int
+			var members []int64
 			for open[v] { // down to v
 				n := stack[len(stack)-1]
 				stack, open[n] = stack[:len(stack)-1], false
 				steps++
 				if n < m {
-					members = append(members, sorted[n].N)
+					members = append(members, nodes[n].ID)
 				}
 			}
 			if len(members) > 1 {

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log"
 	"maps"
-	"path"
 	"slices"
 	"strings"
 	"time"
@@ -64,8 +63,8 @@ func SetPlanHolds(ctx context.Context, d *db.DB, rootID int64) (set int, err err
 // the intent of each task it judged and whose holds are stored: the drive
 // starts no other task of a plan (Drive), so neither a failure here, which is
 // logged, nor a change since lets one start before the tasks it waits for. A
-// task that got no hold only because somebody has it is not among them: it may
-// be free again when the drive looks.
+// task that has no hold only because somebody has it, or because it is not
+// under Watchman, is not among them: either may be over when the drive looks.
 func (t *Twin) HoldPlanTasks(ctx context.Context) (checked map[int64]string) {
 	checked, _, err := t.holdPlanTasks(ctx)
 	if err != nil && ctx.Err() == nil {
@@ -139,7 +138,7 @@ func (t *Twin) holdPlanTasksUnder(ctx context.Context, targetID int64, done map[
 // has no line yet.
 func planJudges(t db.PlanTarget) bool {
 	_, ok := planOf(t.Intent)
-	return t.Leaf && (t.ByPlan || !t.Held && t.Status == "todo" && (ok || t.Released == db.PlanReleased))
+	return t.Leaf && (t.ByPlan || !t.Held && t.Status == "todo" && (ok || t.ReleasePending))
 }
 
 // SetPlanHoldsOver is SetPlanHolds for the goals the targets just created are
@@ -199,8 +198,8 @@ type planTask struct {
 
 // planOf reads the plan task an intent names.
 func planOf(intent string) (planTask, bool) {
-	file, n, ok := plantask.Ref(intent)
-	return planTask{plan: path.Clean(file), n: n}, ok
+	file, n, ok := db.PlanRef(intent)
+	return planTask{plan: file, n: n}, ok
 }
 
 func readPlanWaits(ctx context.Context, d *db.DB, rootID int64) (planWaits, error) {
@@ -226,7 +225,7 @@ func readPlanWaits(ctx context.Context, d *db.DB, rootID int64) (planWaits, erro
 	if err != nil {
 		return waits, err
 	}
-	copies := newPlanCopies(rootID, targets, folders, of)
+	counts, circles := newPlanCopies(rootID, targets, folders, of).choose(targets, leaves)
 	unread := map[string][]string{} // the leaves of each plan that no folder has
 	for _, t := range leaves {
 		named, ok := planOf(t.Intent)
@@ -236,7 +235,7 @@ func readPlanWaits(ctx context.Context, d *db.DB, rootID int64) (planWaits, erro
 			continue
 		}
 		waits.judged[t.ID] = t.Intent
-		plan := copies.of(t, named)
+		plan := counts[t.ID]
 		if plan == nil {
 			unread[named.plan] = append(unread[named.plan], fmt.Sprintf("#%d", t.ID))
 			continue
@@ -251,8 +250,8 @@ func readPlanWaits(ctx context.Context, d *db.DB, rootID int64) (planWaits, erro
 				named.n, t.ID, named.plan, textutil.Truncate(task.Unread, planTextMax, "…")))
 		}
 		waits.order = append(waits.order, t.ID)
-		waits.by[t.ID] = db.PlanTask{ID: t.ID, Plan: named.plan, Task: named.n, Circle: plan.circles[named.n],
-			Line: plan.line(named), Waits: plan.waits(named.plan, task, of)}
+		waits.by[t.ID] = db.PlanTask{ID: t.ID, Plan: named.plan, Task: named.n,
+			Line: plan.line(named), Waits: plan.waits(named.plan, task, of), Circles: circles}
 	}
 	for _, plan := range slices.Sorted(maps.Keys(unread)) {
 		waits.gaps = append(waits.gaps, fmt.Sprintf("watchman: the plan %q of %s cannot be read: the holds of these tasks stay as they are", plan, strings.Join(unread[plan], ", ")))
@@ -263,8 +262,8 @@ func readPlanWaits(ctx context.Context, d *db.DB, rootID int64) (planWaits, erro
 // planFile is a plan as the holds read it.
 type planFile struct {
 	tasks   map[int]plantask.Task
-	circles map[int]int    // plantask.Circles
 	targets []db.PlanWait  // those of its tasks, by task number
+	ids     []int64        // of targets
 	before  map[int]string // a hash of the numbers below each task's that depends on all of them
 }
 
@@ -276,13 +275,14 @@ func readPlanFile(folder, file string, of map[planTask][]int64) *planFile {
 		return nil
 	}
 	tasks := plantask.Tasks(text)
-	p := &planFile{tasks: make(map[int]plantask.Task, len(tasks)), circles: plantask.Circles(tasks), before: map[int]string{}}
+	p := &planFile{tasks: make(map[int]plantask.Task, len(tasks)), before: map[int]string{}}
 	for _, t := range tasks {
 		p.tasks[t.N] = t
 	}
 	before := sha256.New()
 	for _, n := range slices.Sorted(maps.Keys(p.tasks)) {
-		p.targets = p.appendTargets(p.targets, n, of[planTask{file, n}])
+		p.targets = appendWaits(p.targets, n, of[planTask{file, n}])
+		p.ids = append(p.ids, of[planTask{file, n}]...)
 		if p.tasks[n].All {
 			p.before[n] = fmt.Sprintf("%x", before.Sum(nil))
 		}
@@ -323,10 +323,43 @@ func (c *planCopies) up(id int64) (out []int64) {
 	return out
 }
 
+// choose finds the copy that counts for each target that names a task of the
+// plans of leaves, and the circles these targets are in (db.PlanTask.Circles).
+// Each of them waits by the line of its own copy, one that nothing is judged
+// about now, such as one a session works on, too. A plan task with no target
+// closes no circle.
+func (c *planCopies) choose(targets, leaves []db.PlanTarget) (counts map[int64]*planFile, circles map[int64]int) {
+	plans := map[string]bool{}
+	for _, t := range leaves {
+		if named, ok := planOf(t.Intent); ok {
+			plans[named.plan] = true
+		}
+	}
+	counts = map[int64]*planFile{}
+	var nodes []plantask.Node
+	for _, t := range targets {
+		named, ok := planOf(t.Intent)
+		if !ok || !plans[named.plan] {
+			continue
+		}
+		plan := c.of(t, named)
+		if plan == nil {
+			continue
+		}
+		counts[t.ID] = plan
+		if task, ok := plan.tasks[named.n]; ok {
+			nodes = append(nodes, plan.node(t.ID, named.plan, task, c.targets))
+		}
+	}
+	return counts, plantask.Circles(nodes)
+}
+
 // of is the copy of the plan of named that counts for t, nil when no folder has
-// one. While t is released from a line (db.PlanTarget.Released), a copy as near
-// as that one that still has the line counts before it: a lane that starts or
-// ends does not take the owner's release back.
+// one. While t is released from a line (db.PlanTarget.Released), the nearest
+// copy that still has the line counts before any other, however far it is: a
+// session that starts or ends does not take the owner's release back. So a
+// stale copy can keep a release alive after the lane's own plan changed, which
+// errs towards the owner.
 func (c *planCopies) of(t db.PlanTarget, named planTask) *planFile {
 	type ranked struct {
 		path string
@@ -355,11 +388,7 @@ func (c *planCopies) of(t db.PlanTarget, named planTask) *planFile {
 	slices.SortStableFunc(folders, func(a, b ranked) int { return cmp.Compare(a.rank, b.rank) })
 
 	var nearest *planFile
-	var rank int
 	for _, f := range folders {
-		if nearest != nil && f.rank != rank {
-			break
-		}
 		key := [2]string{f.path, named.plan}
 		plan, read := c.read[key]
 		if !read {
@@ -369,35 +398,50 @@ func (c *planCopies) of(t db.PlanTarget, named planTask) *planFile {
 		if plan == nil {
 			continue
 		}
-		if nearest == nil {
-			nearest, rank = plan, f.rank
-		}
-		if t.Released == "" || t.Released == db.PlanReleased {
-			break
-		}
-		if plan.line(named) == t.Released {
+		if t.Released == "" || plan.line(named) == t.Released {
 			return plan
+		}
+		if nearest == nil {
+			nearest = plan
 		}
 	}
 	return nearest
 }
 
-func (p *planFile) appendTargets(to []db.PlanWait, task int, ids []int64) []db.PlanWait {
+func appendWaits(to []db.PlanWait, task int, ids []int64) []db.PlanWait {
 	for _, id := range ids {
-		to = append(to, db.PlanWait{Target: id, Task: task, Circle: p.circles[task]})
+		to = append(to, db.PlanWait{Target: id, Task: task})
 	}
 	return to
+}
+
+// below is how many of p.targets are of a task with a lower number than n.
+func (p *planFile) below(n int) int {
+	i, _ := slices.BinarySearchFunc(p.targets, n, func(w db.PlanWait, task int) int { return cmp.Compare(w.Task, task) })
+	return i
+}
+
+// node is target id, one of task t of the plan file, for plantask.Circles.
+func (p *planFile) node(id int64, file string, t plantask.Task, of map[planTask][]int64) plantask.Node {
+	if t.All {
+		return plantask.Node{ID: id, Before: p.ids[:p.below(t.N)]}
+	}
+	node := plantask.Node{ID: id}
+	for _, n := range t.DependsOn {
+		node.On = append(node.On, of[planTask{file, n}]...)
+	}
+	return node
 }
 
 // waits are the targets t of the plan file waits for. The tasks that depend on
 // all before them share one list.
 func (p *planFile) waits(file string, t plantask.Task, of map[planTask][]int64) (on []db.PlanWait) {
 	if t.All {
-		n, _ := slices.BinarySearchFunc(p.targets, t.N, func(w db.PlanWait, task int) int { return cmp.Compare(w.Task, task) })
+		n := p.below(t.N)
 		return p.targets[:n:n]
 	}
 	for _, n := range t.DependsOn {
-		on = p.appendTargets(on, n, of[planTask{file, n}])
+		on = appendWaits(on, n, of[planTask{file, n}])
 	}
 	return on
 }

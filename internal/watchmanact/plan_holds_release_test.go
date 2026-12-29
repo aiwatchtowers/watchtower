@@ -206,6 +206,74 @@ func TestPlanHolds_AReleaseBeforeAnyPlan(t *testing.T) {
 	assert.Equal(t, heldOn(first), e.hold(late))
 }
 
+// TestPlanHolds_AReleaseIsOfThePlanTaskItHadThen: the intent changes before any
+// pass looks at the release.
+func TestPlanHolds_AReleaseIsOfThePlanTaskItHadThen(t *testing.T) {
+	setIntent := func(e *planEnv, id int64, intent string) {
+		e.exec(`UPDATE targets SET intent = ? WHERE id = ?`, intent, id)
+	}
+	for _, hidden := range []bool{false, true} {
+		for name, c := range map[string]struct {
+			then, now string
+			held      bool
+		}{
+			"no plan task, then one": {"", planIntent(2), true},
+			"another plan task":      {planIntent(3), planIntent(2), true},
+			"the same in new words":  {planIntent(2), planIntent(2) + ", the parser", false},
+		} {
+			t.Run(fmt.Sprintf("%s/hidden %v", name, hidden), func(t *testing.T) {
+				e := newPlanEnv(t)
+				if hidden {
+					e.hideBlocked()
+				}
+				writePlan(t, e.benchFolder(), planText("none", "Task 1", "Task 1"))
+				first, late := e.tasks(1)[0], e.leaf("Late", "todo")
+				setIntent(e, late, c.then)
+				e.agentBlocks(late, first, "Merge the parser", "It needs it")
+				e.press(BlockUnblock, late)
+				require.Equal(t, notHeld, e.hold(late))
+				setIntent(e, late, c.now)
+				if !c.held {
+					assert.Zero(t, e.pass())
+					assert.Equal(t, notHeld, e.hold(late))
+					return
+				}
+				assert.Equal(t, 1, e.pass())
+				assert.True(t, e.hold(late).ByPlan)
+				assert.Equal(t, first, e.hold(late).On)
+			})
+		}
+	}
+
+	t.Run("the pass read the old intent", func(t *testing.T) {
+		e := newPlanEnv(t)
+		writePlan(t, e.benchFolder(), planText("none", "Task 1", "Task 1"))
+		first, late := e.tasks(1)[0], e.leaf("Late", "todo")
+		setIntent(e, late, planIntent(2))
+		e.setStatus(first, "in_progress")
+		waits := e.readWaits()
+		setIntent(e, late, planIntent(3))
+		e.agentBlocks(late, first, "Merge the parser", "It needs it")
+		e.press(BlockUnblock, late)
+		assert.Zero(t, e.write(waits, late), "the release is not of the line it read")
+		assert.Zero(t, e.pass())
+		assert.Equal(t, notHeld, e.hold(late))
+	})
+
+	t.Run("it waits for nothing", func(t *testing.T) {
+		e := newPlanEnv(t)
+		writePlan(t, e.benchFolder(), planText("none", "none"))
+		late := e.leaf("Late", "todo")
+		e.setStatus(late, "blocked")
+		e.setStatus(late, "todo")
+		setIntent(e, late, planIntent(2))
+		assert.Zero(t, e.pass())
+		var line string
+		e.must(e.db.QueryRow(`SELECT blocked_plan_line FROM targets WHERE id = ?`, late).Scan(&line))
+		assert.Empty(t, line, "the release is spent")
+	})
+}
+
 // TestPlanHolds_AReleaseFromAll: the line names every task before, so another
 // task among them is another line, as many as they are.
 func TestPlanHolds_AReleaseFromAll(t *testing.T) {
@@ -244,7 +312,43 @@ func TestPlanHolds_OnlyTheOwnersReleaseStands(t *testing.T) {
 	assert.Equal(t, heldOn(first), e.hold(second))
 }
 
-// TestPlanHolds_AReleaseOutlivesTheWork: what an agent does with the released
+// snoozeAndWake is the owner's snooze of a card and the daemon's end of it.
+func (e *planEnv) snoozeAndWake(id int64) {
+	e.t.Helper()
+	e.must(e.db.WithTx(func(tx *sql.Tx) error {
+		_, err := db.SnoozeTargetOwnerTx(tx, id, "2026-01-01")
+		return err
+	}))
+	n, err := e.db.UnsnoozeExpiredTargets()
+	e.must(err)
+	require.Equal(e.t, 1, n)
+}
+
+// TestPlanHolds_ASnoozeIsNoRelease: the owner only put the task off, so the
+// plan holds it again when it is back; what he released before stays released.
+func TestPlanHolds_ASnoozeIsNoRelease(t *testing.T) {
+	for _, hidden := range []bool{false, true} {
+		t.Run(fmt.Sprintf("hidden %v", hidden), func(t *testing.T) {
+			e, first, second := heldPair(t, hidden)
+			held := e.hold(second)
+			e.snoozeAndWake(second)
+			require.Equal(t, notHeld, e.hold(second))
+			assert.Equal(t, 1, e.pass())
+			assert.Equal(t, held, e.hold(second))
+
+			e.agentBlocks(second, first, "Merge the parser", "It needs it")
+			e.snoozeAndWake(second)
+			assert.Equal(t, 1, e.pass(), "after an agent's block too")
+			assert.Equal(t, held, e.hold(second))
+
+			e.press(BlockUnblock, second)
+			e.snoozeAndWake(second)
+			e.staysFreeUntilTheLineChanges(second)
+		})
+	}
+}
+
+// TestPlanHolds_AReleaseOutlivesTheWork:what an agent does with the released
 // task afterwards does not bring the hold back.
 func TestPlanHolds_AReleaseOutlivesTheWork(t *testing.T) {
 	e, _, second := heldPair(t, false)

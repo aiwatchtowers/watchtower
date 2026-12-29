@@ -105,6 +105,21 @@ func TestMigration281_TheLineStaysOnlyAfterTheOwnersRelease(t *testing.T) {
 		assert.Empty(t, lineOf(t, id), "another took the hold over")
 		move(t, id, "todo", owner)
 		assert.Equal(t, PlanReleased, lineOf(t, id), "actor %v", owner)
+
+		id = held(t)
+		move(t, id, "snoozed", owner)
+		assert.Empty(t, lineOf(t, id), "a snooze is no release, actor %v", owner)
+		move(t, id, "blocked", "agent")
+		move(t, id, "snoozed", owner)
+		assert.Empty(t, lineOf(t, id), "of another's block neither, actor %v", owner)
+
+		tcExec(t, d.DB, `UPDATE targets SET intent = 'plan.md — Task 5' WHERE id = ?`, id)
+		move(t, id, "blocked", "agent")
+		move(t, id, "todo", owner)
+		assert.Equal(t, PlanReleased+"plan.md — Task 5", lineOf(t, id), "actor %v", owner)
+		move(t, id, "blocked", "agent")
+		move(t, id, "snoozed", owner)
+		assert.Equal(t, PlanReleased+"plan.md — Task 5", lineOf(t, id), "an earlier release stays, actor %v", owner)
 	}
 	for _, actor := range []string{"system", "agent"} {
 		id := held(t)

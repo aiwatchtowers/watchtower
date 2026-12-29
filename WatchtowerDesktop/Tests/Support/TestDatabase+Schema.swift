@@ -4176,9 +4176,9 @@ BEGIN
         needs_owner_at = NULL, needs_owner_text = '', blocked_by_plan = 0,
         blocked_plan_line = CASE
             WHEN OLD.blocked_by_plan = 1 THEN
-                CASE WHEN COALESCE(NEW.status_actor, 'owner') = 'owner' AND NEW.status != 'blocked' THEN blocked_plan_line ELSE '' END
-            WHEN COALESCE(NEW.status_actor, 'owner') = 'owner' AND NEW.status != 'blocked'
-                AND (OLD.status = 'blocked' OR OLD.blocked_who != '') THEN '*'
+                CASE WHEN COALESCE(NEW.status_actor, 'owner') = 'owner' AND NEW.status NOT IN ('blocked', 'snoozed') THEN blocked_plan_line ELSE '' END
+            WHEN COALESCE(NEW.status_actor, 'owner') = 'owner' AND NEW.status NOT IN ('blocked', 'snoozed')
+                AND (OLD.status = 'blocked' OR OLD.blocked_who != '') THEN '* ' || NEW.intent
             ELSE blocked_plan_line END
     WHERE id = NEW.id
       AND (blocked_who != '' OR blocked_on IS NOT NULL OR blocked_step != '' OR blocked_why != ''

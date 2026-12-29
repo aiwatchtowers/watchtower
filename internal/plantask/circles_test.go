@@ -3,6 +3,7 @@ package plantask
 import (
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 
@@ -16,6 +17,35 @@ func planOfDeps(deps ...string) string {
 		fmt.Fprintf(&b, "### Task %d: Part %d\n\nDepends on: %s\n\n", i+1, i+1, d)
 	}
 	return b.String()
+}
+
+// circleNodes are the tasks of a plan as Circles reads them.
+func circleNodes(tasks []Task) (nodes []Node) {
+	var numbers []int64
+	for _, t := range tasks {
+		numbers = append(numbers, int64(t.N))
+	}
+	slices.Sort(numbers)
+	for _, t := range tasks {
+		n := Node{ID: int64(t.N)}
+		if t.All {
+			n.Before = numbers[:len(t.DependsOn)]
+		} else {
+			for _, on := range t.DependsOn {
+				n.On = append(n.On, int64(on))
+			}
+		}
+		nodes = append(nodes, n)
+	}
+	return nodes
+}
+
+func circlesOf(tasks []Task) map[int]int {
+	of := map[int]int{}
+	for id, circle := range Circles(circleNodes(tasks)) {
+		of[int(id)] = circle
+	}
+	return of
 }
 
 func TestCircles(t *testing.T) {
@@ -32,7 +62,7 @@ func TestCircles(t *testing.T) {
 		{"a task the plan lacks", []string{"Task 9", "Task 1"}, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			of := Circles(Tasks(planOfDeps(c.deps...)))
+			of := circlesOf(Tasks(planOfDeps(c.deps...)))
 			n := 0
 			for _, circle := range c.want {
 				for _, task := range circle {
@@ -83,7 +113,7 @@ func TestCircles_AsAPlainWalk(t *testing.T) {
 			}
 			return false
 		}
-		of := Circles(tasks)
+		of := circlesOf(tasks)
 		for _, task := range tasks {
 			for _, n := range task.DependsOn {
 				require.Equal(t, leads(n, task.N, map[int]bool{}), of[n] != 0 && of[n] == of[task.N], "%d on %d in %q", task.N, n, deps)
@@ -103,7 +133,7 @@ func TestTasks_AllGrowsWithThePlan(t *testing.T) {
 		text := planOfDeps(deps...)
 		tasks := Tasks(text)
 		require.Len(t, tasks[n-1].DependsOn, n-1)
-		_, steps = circles(tasks)
+		_, steps = circles(circleNodes(tasks))
 		return steps, sharedInts(tasks)
 	}
 	steps, numbers := cost(1000)

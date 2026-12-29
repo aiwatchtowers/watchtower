@@ -2,6 +2,7 @@ package watchmanact
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -99,7 +100,117 @@ func TestPlanHolds_AReleaseStandsWhileACopyHasItsLine(t *testing.T) {
 	assert.Equal(t, heldOn(ids[2]), e.hold(ids[1]))
 }
 
-// TestHoldPlanTasks_ATakenTaskIsNotChecked: the pass set no hold because a
+// TestPlanHolds_AReleaseStandsAgainstANearerCopy: the copy that has the released
+// line is farther from the task than the one of a session that came later.
+func TestPlanHolds_AReleaseStandsAgainstANearerCopy(t *testing.T) {
+	const line, other = "Task 1", "Tasks 1 and 3"
+	t.Run("the workbench's, then a neighbour's", func(t *testing.T) {
+		e := newPlanEnv(t)
+		writePlan(t, e.benchFolder(), planText("none", line, "none"))
+		x := e.leaf("Lane X", "todo")
+		first, second, third := e.taskUnder(x, 1), e.taskUnder(x, 2), e.taskUnder(x, 3)
+		require.Equal(t, 1, e.pass())
+		require.Equal(t, heldOn(first), e.hold(second))
+		e.press(BlockUnblock, second)
+
+		e.sessionWithPlan(third, "none", other, "none")
+		assert.Zero(t, e.pass())
+		assert.Zero(t, e.holds(), "the arm's own call")
+		assert.Equal(t, notHeld, e.hold(second))
+
+		writePlan(t, e.benchFolder(), planText("none", "Task 3", "none"))
+		assert.Equal(t, 1, e.pass(), "no copy has the line any more")
+		assert.Equal(t, heldOn(first), e.hold(second), "by the nearest copy")
+	})
+	t.Run("a neighbour's, then the group's", func(t *testing.T) {
+		e := newPlanEnv(t)
+		x := e.leaf("Lane X", "todo")
+		first, second, third := e.taskUnder(x, 1), e.taskUnder(x, 2), e.taskUnder(x, 3)
+		e.disarmTarget()
+		e.armTarget(x) // a session on the goal itself takes none of its tasks
+		beside := e.sessionWithPlan(third, "none", line, "none")
+		require.Equal(t, 1, e.pass())
+		require.Equal(t, heldOn(first), e.hold(second))
+		e.press(BlockUnblock, second)
+
+		e.sessionWithPlan(x, "none", other, "none")
+		assert.Zero(t, e.pass())
+		assert.Equal(t, notHeld, e.hold(second))
+
+		e.finishSession(beside)
+		assert.Equal(t, 1, e.pass(), "no copy has the line any more")
+		assert.Equal(t, heldOn(first), e.hold(second))
+	})
+}
+
+// TestPlanHolds_ACircleIsOfTheCopiesThatCount: each task of a circle is read in
+// the copy that counts for it, one that a session works on too.
+func TestPlanHolds_ACircleIsOfTheCopiesThatCount(t *testing.T) {
+	for name, c := range map[string]struct {
+		x, y []string // the lanes' copies: Task 1 is in X, Task 2 in Y
+		held bool     // Task 1 waits for Task 2
+	}{
+		"only in a copy that does not count": {[]string{"Task 2", "Task 1"}, []string{"Task 2", "none"}, true},
+		"the same by all":                    {[]string{"Task 2", "all"}, []string{"Task 2", "none"}, true},
+		"of two copies":                      {[]string{"Task 2", "none"}, []string{"none", "Task 1"}, false},
+		"of two copies by all":               {[]string{"Task 2", "none"}, []string{"none", "all"}, false},
+	} {
+		for _, working := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/working %v", name, working), func(t *testing.T) {
+				e := newPlanEnv(t)
+				x, xs := e.lane("Lane X", c.x...)
+				e.besideTheTasks(x, xs)
+				y, ys := e.lane("Lane Y", c.y...)
+				e.besideTheTasks(y, ys)
+				first, second := e.taskUnder(x, 1), e.taskUnder(y, 2)
+				if working {
+					e.setStatus(second, "in_progress")
+				}
+				e.pass()
+				want := notHeld
+				if c.held {
+					want = heldOn(second)
+				}
+				assert.Equal(t, want, e.hold(first))
+				assert.False(t, e.hold(second).ByPlan)
+				assert.Zero(t, e.pass(), "it stays so")
+			})
+		}
+	}
+}
+
+// TestHoldPlanTasks_ATaskNotUnderControlIsNotChecked: it got no hold only
+// because it was not Watchman's; it is handed over before the drive looks.
+func TestHoldPlanTasks_ATaskNotUnderControlIsNotChecked(t *testing.T) {
+	t.Run("nothing to write", func(t *testing.T) {
+		e := newPlanEnv(t)
+		writePlan(t, e.benchFolder(), planText("none", "Task 1"))
+		e.disarmTarget()
+		ids := e.tasks(2)
+		e.armTarget(ids[0])
+		checked := e.twin.HoldPlanTasks(context.Background())
+		require.Equal(t, notHeld, e.hold(ids[1]))
+		e.armTarget(ids[1])
+		e.twin.Drive(context.Background(), checked)
+		e.wantLeafStarts(ids[0])
+	})
+	t.Run("its hold ended", func(t *testing.T) {
+		e := newPlanEnv(t)
+		writePlan(t, e.benchFolder(), planText("none", "none", "Tasks 1 and 2"))
+		ids := e.tasks(3)
+		require.Equal(t, 1, e.pass())
+		e.disarmTarget()
+		e.setStatus(ids[0], "done")
+		e.armTarget(ids[1])
+		checked := e.twin.HoldPlanTasks(context.Background())
+		require.Equal(t, notHeld, e.hold(ids[2]))
+		e.armTarget(ids[2])
+		e.twin.Drive(context.Background(), checked)
+		e.wantLeafStarts(ids[1])
+	})
+}
+
+// TestHoldPlanTasks_ATakenTaskIsNotChecked:the pass set no hold because a
 // session had the task; it ends before the drive looks.
 func TestHoldPlanTasks_ATakenTaskIsNotChecked(t *testing.T) {
 	for name, others := range map[string]int{"no other hold to write": 0, "another hold written": 1} {
