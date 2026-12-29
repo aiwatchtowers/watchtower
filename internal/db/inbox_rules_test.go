@@ -1218,3 +1218,45 @@ func TestRules_DeletedMessageThatFallsOffIsForgotten(t *testing.T) {
 	require.True(t, grew)
 	assert.Equal(t, "fold:quiet-a", ruleResult(t, d, id))
 }
+
+// TestRules_SaveKeepsAnUnreadableRule (spec C25): a save that sends a stored
+// rule that cannot be read back by its key, with no list, leaves its row as
+// it is and only moves it. The exception covers no other rule.
+func TestRules_SaveKeepsAnUnreadableRule(t *testing.T) {
+	d := openTestDB(t)
+	ctx := context.Background()
+	_, err := d.Exec(`INSERT INTO inbox_rules (rule_key, action, senders, kinds, label, origin, position, created_at)
+		VALUES ('broken', 'fold', '["1:UA"', '["mention"]', 'Broken', 'words', 0, '2026-01-01T00:00:00Z')`)
+	require.NoError(t, err)
+	row := func() (r string) {
+		require.NoError(t, d.QueryRow(`SELECT action || senders || kinds || label || origin || created_at || '#' || position
+			FROM inbox_rules WHERE rule_key = 'broken'`).Scan(&r))
+		return r
+	}
+	require.Contains(t, row(), "#0")
+	id := channelItem(t, d, ruleChan, mentionBy("100.0", ruleA))
+	kept := inboxrules.Rule{Key: "broken", Action: "top", Label: "Other words"}
+
+	_, err = d.SaveInboxSetup(ctx, "rules", "", 0, []inboxrules.Rule{foldRule("quiet-a", bySenders(ruleA)), kept})
+	require.NoError(t, err)
+	assert.Equal(t, `fold["1:UA"["mention"]Brokenwords2026-01-01T00:00:00Z#1`, row())
+	assert.Equal(t, "fold:quiet-a", ruleResult(t, d, id))
+
+	before := snapshotRules(t, d)
+	_, err = d.SaveInboxSetup(ctx, "rules", "", 1, []inboxrules.Rule{kept, kept})
+	require.Error(t, err, "the same key twice")
+	_, err = d.SaveInboxSetup(ctx, "rules", "", 1, []inboxrules.Rule{kept, {Key: "quiet-a", Action: "fold", Origin: "words"}})
+	require.ErrorIs(t, err, inboxrules.ErrEmptyRule, "a readable rule sent with no list")
+	many := []inboxrules.Rule{kept}
+	for i := range inboxrules.MaxRules {
+		many = append(many, foldRule(fmt.Sprintf("r%d", i), bySenders(ruleA)))
+	}
+	_, err = d.SaveInboxSetup(ctx, "rules", "", 1, many)
+	require.ErrorIs(t, err, inboxrules.ErrTooManyRules, "it counts like any other")
+	assert.Equal(t, before, snapshotRules(t, d))
+
+	// Given lists, it is a rule like any other again.
+	_, err = d.SaveInboxSetup(ctx, "rules", "", 1, []inboxrules.Rule{foldRule("broken", bySenders(ruleB))})
+	require.NoError(t, err)
+	assert.Contains(t, row(), `["1:UB"]`)
+}

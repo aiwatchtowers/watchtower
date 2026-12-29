@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** approved by the owner (ask #3274, screen 13 with it; the changes of 2026-12-28 to the migration rules and Tasks 1, 11 and 20, ask #1575; the changes of 2026-12-29 to Task 2 follow asks #1600 and #1588 and the spec approved in ask #1604; its §1.1 and §1.2 say how unknown messages are kept since this plan's review; Task 17 as rewritten for the new §4.1, ask #1594; Task 3 and decisions 18–21 follow asks #1624 and #1631 and the spec approved in ask #1638).
+**Status:** approved by the owner (ask #3274, screen 13 with it; the changes of 2026-12-28 to the migration rules and Tasks 1, 11 and 20, ask #1575; the changes of 2026-12-29 to Task 2 follow asks #1600 and #1588 and the spec approved in ask #1604; its §1.1 and §1.2 say how unknown messages are kept since this plan's review; Task 17 as rewritten for the new §4.1, ask #1594; Task 3 and decisions 18–20 and 25 follow asks #1624 and #1631 and the spec approved in ask #1638).
 
 **Goal:** A new user sees only what is theirs: the Inbox is set up from their own words, unused modules look the same everywhere, a target is created as written, and help is one press away.
 
@@ -10,7 +10,7 @@
 
 **Tech Stack:** Go 1.26, SQLite (goose, SQLCipher), SwiftUI macOS 14+ with GRDB (`WatchtowerDesktop/`), the generated `WatchtowerInterface/` package, `WatchtowerKit/`, SwiftUI iOS 17+ (`WatchtowerMobile/`).
 
-**Spec:** [docs/superpowers/specs/2026-12-27-quiet-start-design.md](../specs/2026-12-27-quiet-start-design.md) (approved, ask #3271; the changes after Task 1's brainstorm, ask #1565; part 3 revised, ask #1570; §4.1 as rewritten for Task 17, ask #1585; §1.4 and §1.8 with D23, D24, C19–C25, ask #1638). Design and mockups, screens 1–14: [quiet-start](../../design/mockups/quiet-start/design.md). Section numbers (§), P, C and D numbers below are the spec's.
+**Spec:** [docs/superpowers/specs/2026-12-27-quiet-start-design.md](../specs/2026-12-27-quiet-start-design.md) (approved, ask #3271; the changes after Task 1's brainstorm, ask #1565; part 3 revised, ask #1570; §4.1 as rewritten for Task 17, ask #1585; §1.4 and §1.8 with D23, D24, C19–C23, C28, C29, ask #1638). Design and mockups, screens 1–14: [quiet-start](../../design/mockups/quiet-start/design.md). Section numbers (§), P, C and D numbers below are the spec's.
 
 ## Global Constraints
 
@@ -50,7 +50,11 @@
 18. **An unfolded item is shown by building the card's document in Go** (spec C19): when the shipped "Waiting for me" document has no row for an item of `OpenInboxItemsTx` (limit 200), its list is built anew from those items for this feed, by one Go function over the same budgeted fields `attention.waiting` returns (`waitingItems`), pinned against the shipped recipe's output by a test. The output is read even when done or dismissed; nothing missing keeps it closed. A card built this way, stored open or closed, has no `done` and `dismiss` actions. It reads everything, the senders' names too, through the feed's own transaction: the database has one connection, so `DB.InboxMentionSenderNames` as it is would wait for the feed for ever. It gets a variant that takes the transaction, and `waitingItems` takes its reader as a parameter. An overridden copy is not rebuilt; its folded rows still leave it (C21). The stored card is not changed, so its content hash and the run's fingerprint stay as they are.
 19. **Two clauses instead of one.** `openInboxClause` is what waits (no folded items). A second one without the rule says what is open; `reffacts.go` reads `Open` from it and `Waits` from the first (spec C20).
 20. **`Feed.Setup` and `Feed.Folded` reach the phone on the root `inbox_folder` record**, as optional fields. The hub publishes folders and cards only, and the phone builds its feed from the fields `HubTransport.assemble` names, so Task 3 changes both ends; Task 6 only draws.
-21. **`RefFacts.Top`** (optional, `omitempty`, `swift:"zero"`) tells the apps that a row is raised. `InboxListEntry` carries it, and Home's New list reorders only the places held by messages (spec C25). The present `HomeWaitingModelTests` stay as they are.
+21. **`inbox.setup.save` runs only for the signed Mac app** (spec C24), checked with `Origin.Desktop` before the write transaction, as `notifications.set_route` does. The hub gets `CodeUnsupported` (decision 5), another socket caller `CodeNotPermitted`.
+22. **A stale save answers `CodeChanged`.** T7 tells it from every other refusal by that code, reads `inbox.setup.get` again and keeps the words.
+23. **The save is one transaction with the request ledger.** `db.SaveInboxSetupTx` does the work inside the command's `Ctx.Write`; `SaveInboxSetup` calls it in a transaction of its own. Otherwise a retry after a lost answer would be refused as stale although it was saved.
+24. **An unreadable rule is kept by its key** (spec C25). `SaveInboxSetupTx` reads the stored rules in its transaction; a rule sent with the key of an unreadable one and no lists keeps its row, only `position` may change. Any other rule with no lists is `ErrEmptyRule`, as before.
+25. **`RefFacts.Top`** (optional, `omitempty`, `swift:"zero"`) tells the apps that a row is raised. `InboxListEntry` carries it, and Home's New list reorders only the places held by messages (spec C29). The present `HomeWaitingModelTests` stay as they are.
 
 ## Review Focus
 
@@ -304,7 +308,7 @@ Call it also in the held branch of `leaseAllows` and in `AutomationsWriter`, ser
 
 ### Task 3: Readers: feed, Waiting for me, counts
 
-**Depends on:** T2. **Weight:** hard. **Covers:** §1.4, D23, D24, C19–C25, P4, P4a–P4f, P5. P4g is checked in Task 6 (`testOldClientDrawsFoldedCardAsMessages`).
+**Depends on:** T2. **Weight:** hard. **Covers:** §1.4, D23, D24, C19–C23, C28, C29, P4, P4a–P4f, P5. P4g is checked in Task 6 (`testOldClientDrawsFoldedCardAsMessages`).
 
 **Files:**
 - Modify: `internal/db/inbox_open.go`, `internal/tower/api/inbox.go`, `internal/inboxfeed/{build,cards,counts,legacy,reffacts,groups,limit,changetables}.go`, `internal/automations/builtin/waiting.go:82-108`, `internal/tools/automation_reads.go` (`list_inbox`), `internal/hub/slices/sources/inbox.go`, `WatchtowerMobile/Sources/Features/Inbox/HubTransport.swift` (`assemble`), `WatchtowerDesktop/Sources/WatchtowerCore/Database/Queries/InboxQueries.swift` (`unreadOpenMessageCount`), `internal/db/inbox_mentions.go`, `internal/db/inbox.go` (`GetInboxItemsForBriefing`), `cmd/inbox.go` (the `folded` mark), `WatchtowerDesktop/Sources/WatchtowerCore/Database/Queries/HomeFeedQueries.swift:84,106`, `WatchtowerDesktop/Sources/Views/Home/HomeWaitingZoneView.swift`, `WatchtowerInterface/Sources/WatchtowerInterface/Inbox/{InboxListEntry,InboxListModel}.swift` (carry `top`), the Mac's reading pane, which reads the stored row and not the feed (`InboxRecords.shown`, `AutomationOutputCard.showing`, `ActionStripViewModel.readFeed`; found while coding), the places that draw a card's Done and Dismiss (`InboxReadingPane`, `InboxRowContextMenu`, the phone's `InboxCardDetailView.hasDone`), `docs/inventory/inbox-pulse.md` (`INBOX-10`), `docs/features/inbox-core.md`
@@ -356,7 +360,7 @@ func TestFeed_ClosedWaitingCard(t *testing.T) // done and dismissed: an unfolded
 func TestWaitingRow_SameAsTheShippedRecipe(t *testing.T) // Go's row equals the recipe's for every trigger type, count > 1, past 24 hours, no link
 func TestFeed_TopRowsFirstInAnOldCard(t *testing.T) // and in the Messages entry
 func TestFeed_FoldedRowsAreOpenAndDoNotWait(t *testing.T)
-func TestGetInboxItemsForBriefing_RulesApply(t *testing.T) // D23, C24: 20 folded high items and one older top: only the top one
+func TestGetInboxItemsForBriefing_RulesApply(t *testing.T) // D23, C28: 20 folded high items and one older top: only the top one
 func TestFeed_FoldedTextLeavesBodyAndPreview(t *testing.T)
 func TestFeed_OwnersAutomationKeepsItsRows(t *testing.T) // C21
 func TestFeed_NoFoldedCardWhenWaitingForMeIsOff(t *testing.T) // C22, P4e
@@ -385,7 +389,7 @@ Phone `testAssembleKeepsSetupAndFolded` and `testAssembleWithoutTheNewFields` in
 **Depends on:** T2. **Weight:** hard. **Covers:** §1.5 (guesses, save), P3, P6 (save), P30.
 
 **Files:**
-- Create: `internal/inboxsetup/{candidates,guesses,register}.go` and tests, `internal/tower/api/inbox_setup.go`
+- Create: `internal/inboxsetup/{activity,guesses,names,register}.go` and tests, `internal/tower/api/inbox_setup.go`
 - Modify: `internal/tower/commands/commands.go` (`RegisterAll`), generated Swift
 
 **Interfaces — Produces:**
@@ -395,6 +399,7 @@ Phone `testAssembleKeepsSetupAndFolded` and `testAssembleWithoutTheNewFields` in
 type InboxRule struct {
 	Key, Action, Label, Origin         string
 	Senders, Channels, Projects, Kinds []string
+	Unreadable                         bool // C25: its lists are empty; sent back by its key it is kept as stored
 }
 type InboxGuess struct {
 	Kind  string // person, channel, project
@@ -421,24 +426,30 @@ type InboxSetupSaveResponse struct{ Revision int64 }
 
 // inboxsetup
 type Candidate struct{ Kind, ID, Name string; Count int; LastAt time.Time }
-func Guesses(ctx context.Context, q Queryer, now time.Time) ([]api.InboxGuess, error)
-func Candidates(ctx context.Context, q Queryer, now time.Time) ([]Candidate, error) // ≤50 people, ≤50 channels, ≤30 projects, most active first
-func Register(r *tower.Registry, d *db.DB, now func() time.Time)
+func Guesses(ctx context.Context, d *db.DB, now time.Time) ([]api.InboxGuess, error)
+func Candidates(ctx context.Context, d *db.DB, now time.Time) ([]Candidate, error) // ≤50 people, ≤15 mail addresses, ≤50 channels, ≤30 projects, most active first
+func Register(r *tower.Registry) // the database and the clock come with each call
 ```
 
-JSON tags are snake_case, as in the rest of `api`. "Answered" = the owner wrote later in the same DM or thread within 14 days. Labels of guess rules: "Messages to you from <name>", "Messages to you in #<name>", "Tickets assigned to you in <key>"; all `top`. A save with `skipped` leaves the rules as they are. New rules get a random `rule_key`; a rule sent with a key it already had keeps it and its `created_at`. The request ledger makes a repeated save with one request id one save.
+JSON tags are snake_case, as in the rest of `api`. Guesses are counted as the spec's §1.5 says (D25): `InboxGuess.Count` is answers, mentions or tickets. Counting runs on the read handle, outside any write transaction. Labels of guess rules: "Messages to you from <name>", "Messages to you in #<name>", "Tickets assigned to you in <key>"; all `top`. A save with `skipped` leaves the rules as they are. New rules get a random `rule_key`; a rule sent with a key it already had keeps it and its `created_at`. The request ledger makes a repeated save with one request id one save.
 
 - [ ] **Step 1: Write the failing tests**
 
 ```go
-func TestGuesses_Thresholds(t *testing.T) // person 4 → none, 5 → shown; channel 2/3; project 1/2; 15 days old does not count
+func TestGuesses_Thresholds(t *testing.T) // person 4 → none, 5 on 2 days → shown; channel 2/3; project 1/2; 15 days old does not count
+func TestGuesses_WeakDataGivesNone(t *testing.T) // a burst with one answer; one thread of five people; 6 answers in one hour; 3 mentions in one hour
+func TestGuesses_SteadyBeatsLoud(t *testing.T) // 6 answers over 6 days win over 12 lines answered once
+func TestGuesses_CoveredByARule(t *testing.T) // a saved rule, top or fold, naming the person, channel or project → no guess
+func TestCandidates_NamesPeopleNotAnswered(t *testing.T) // 100 mail senders and 50 people → all 50 and 15 addresses; no-reply left out; mail only → 15 addresses
 func TestGuesses_TieGoesToTheMostRecent(t *testing.T)
 func TestGuesses_NoBotNoOwner(t *testing.T) // the owner in each of two Slack accounts
 func TestCandidates_LimitsAndOrder(t *testing.T) // 60/60/40 → 50/50/30
 func TestSetupGet_NoData(t *testing.T) // HasData false, no guesses, no error
-func TestSetupSave_RefusesHub(t *testing.T) // Origin.Transport "hub" → CodeUnsupported, nothing written; "socket" → saved
+func TestSetupSave_OnlyTheMacApp(t *testing.T) // hub → CodeUnsupported; socket without the app → CodeNotPermitted; nothing written; the app → saved
+func TestSetupSave_RetryIsOneSave(t *testing.T) // the same request id after a lost answer: the first revision, not a refusal
+func TestSetup_UnreadableRule(t *testing.T) // get marks it; a save holding it keeps its lists byte for byte and saves the rest; two of them are removed one by one
 func TestSetupSave_Refuses21(t *testing.T) // P30, message "Up to 20 rules. Remove 1 to go on"
-func TestSetupSave_StaleRevision(t *testing.T) // refused as stale; the stored list unchanged
+func TestSetupSave_StaleRevision(t *testing.T) // CodeChanged; the stored list and words unchanged
 func TestSetupSave_NoRulesUnfoldsAndStaysSetUp(t *testing.T) // state "rules", every rule_action ""
 func TestSetupSave_SkippedTouchesNoRules(t *testing.T)
 ```

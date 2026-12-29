@@ -36,6 +36,7 @@ This file says what to build and how it fails. The plan splits it into tasks. So
 | D22 | A brainstorm ends when the owner accepts the target's proposed text, or presses End Brainstorm. Another accepted card, such as a due date, does not end it | ask #1612 |
 | D23 | The Morning brief does not take folded items | ask #1624 |
 | D24 | `top` messages come first on Home too, newest first among themselves | ask #1631 |
+| D25 | A guess about a person counts the owner's answers, not the other person's messages; a person or a channel is shown only with 2 different days behind it | ask #1630 |
 
 Choices made while writing this spec (the builder's part of the design, or a reading of it):
 
@@ -64,8 +65,12 @@ Choices made while writing this spec (the builder's part of the design, or a rea
 | C21 | Folded rows leave only the card of "Waiting for me", its edited copy too. In a card of any other automation the row stays and does not count, so the card's number can be smaller than its rows | The owner asked that automation for exactly those rows; a rule about the Inbox does not rewrite its answer |
 | C22 | With "Waiting for me" or attention detection turned off, the folded group is not shown either. `list_inbox` and `watchtower inbox` still return its items, and the group is back when the part is turned on | Turned off, the Inbox lists no messages at all, folded or not: the owner's switch hides them, not a rule |
 | C23 | Meeting preparation still sees folded items, and `watchtower inbox` lists them marked `folded` | Preparation is about one person, and what they wrote matters there whatever the rule says. The command shows what is stored |
-| C24 | D23 is about the brief's list of Inbox items. The brief also reads digests and tracks, which see every message, so what a folded message is about may still be told there. The list takes `top` items first. A brief already written is not rewritten when the rules change: a message folded at noon stays in today's brief | Digests and tracks sum up whole channels, not messages addressed to the owner. The list holds at most 20 items, so a raised one could be left out. Writing the brief again is a model call |
-| C25 | On Home `top` messages take the first places messages hold. Approvals and reminders keep the places their time gives them, and Older stays as it is, `top` or not (told in ask #1631) | Home shows only as many rows as fit. Raised messages put above everything could push an approval off it, and rules never hide an approval (P5) |
+| C24 | Only the signed Watchtower app on the Mac saves the setup. The iPhone and any other local program, an agent's included, are refused. Reading is open to every local caller of this user, as the Inbox feed already is | An agent that could write rules could fold away people's messages without the owner seeing it. Notification settings refuse local programs the same way; they do let in a phone with permission, but the setup is done on the Mac only (design, Non-goals) |
+| C25 | A saved rule that cannot be read is sent to the screen marked `unreadable` and shown with **Remove**. A save that still holds it keeps it exactly as stored, so it stops nothing else | It matches nothing (1.2). Refusing the save would block every other change, and with two such rules neither could be removed in Learned Rules |
+| C26 | A guess is left out when any saved rule, `top` or `fold`, already names that person, channel or project | The owner has answered it before. Important on somebody folded would lift them again without a word, because `top` beats `fold` |
+| C27 | The names given to the model are everyone who wrote to the owner, not only those answered; up to 50 people from Slack and, beside them, at most 15 mail addresses, automatic senders left out. So these names and addresses reach the AI provider at Set Up Inbox. Guesses about people come from Slack only | A person who is not on the list cannot become a rule, and the owner may well name somebody they have not answered yet. Newsletters write more often than colleagues and would push them out. Mail holds no reliable sign that the owner answered, so with mail alone there is no guess about a person |
+| C28 | D23 is about the brief's list of Inbox items. The brief also reads digests and tracks, which see every message, so what a folded message is about may still be told there. The list takes `top` items first. A brief already written is not rewritten when the rules change: a message folded at noon stays in today's brief | Digests and tracks sum up whole channels, not messages addressed to the owner. The list holds at most 20 items, so a raised one could be left out. Writing the brief again is a model call |
+| C29 | On Home `top` messages take the first places messages hold. Approvals and reminders keep the places their time gives them, and Older stays as it is, `top` or not (told in ask #1631) | Home shows only as many rows as fit. Raised messages put above everything could push an approval off it, and rules never hide an approval (P5) |
 
 ## Part 1. Inbox
 
@@ -162,10 +167,10 @@ Two windows saving at once: the save carries the `revision` it was shown. The se
 ### 1.4 What reads the result
 
 - **Feed.** `inboxfeed.Build` gives folded items a new group `folded`, after Today and Earlier. Each row carries the rule's label. The feed gains optional fields: `setup {state, fresh_start, fresh_start_at, fresh_start_error, waiting}` and `folded` (the count). It carries the newest 200 folded rows; the Mac's **Show 200 More** asks for more, so every one can be opened. The phone shows 200 and says how many more are on the Mac.
-- **Order.** In the Inbox's Waiting for you: approvals, reminders, `top` items, the rest. On Home, New stays newest first, with `top` messages first among the messages (D24, C25).
+- **Order.** In the Inbox's Waiting for you: approvals, reminders, `top` items, the rest. On Home, New stays newest first, with `top` messages first among the messages (D24, C29).
 - **"Waiting for me".** `OpenInboxItems` leaves out folded items in SQL, before its limit of 200, and puts `top` first. `WaitingFingerprint` reads through the same function, so a new folded item starts no run and therefore no notification. A card written before a rule changed hides its folded rows when the feed is built, in its rows, its text and its preview, and puts its `top` rows first. An item the rules no longer fold is a row of the card again at once, in its place in the order, waiting and counted, read or not (C19). In the Messages entry, which stands in while the automation has not run or failed, `top` comes first as well, and counting stays as today.
 - **Counts.** The folder counts, the Mac badge (Go's count) and Home's Waiting for you leave folded items out. Home's Swift query and its Go twin get the same clause, pinned by `open_items.json`.
-- **Morning brief.** Its list of Inbox items leaves out folded ones and puts `top` first, before its limit of 20 (D23, C24). Go collects the list, so an edited copy of the automation gets the same one.
+- **Morning brief.** Its list of Inbox items leaves out folded ones and puts `top` first, before its limit of 20 (D23, C28). Go collects the list, so an edited copy of the automation gets the same one.
 - **iPhone.** The hub sends `setup` and `folded` with the root folder's record. The folded card is never cut by the phone's limit of 300 cards.
 - **Unchanged readers.** Catch-Up, tracks, channel statistics, meeting preparation, the check of the owner's Slack reactions and the closing of answered items still see every item. `list_inbox` and `watchtower inbox` return folded items too, marked `folded` (C23).
 
@@ -181,19 +186,21 @@ While `state = 'new'` the Inbox shows, top to bottom: open approvals (`APPROVAL-
 
 | Guess | Counted | Shown from |
 |---|---|---|
-| Person | messages of theirs the owner answered | 5 |
-| Channel | mentions of the owner | 3 |
-| Project | open tickets assigned to the owner | 2 |
+| Person | the owner's answers to them | 5, on at least 2 different days |
+| Channel | mentions of the owner | 3, on at least 2 different days |
+| Project | open tickets assigned to the owner and updated in these 14 days | 2 |
 
-One per type, the largest; a tie goes to the most recent. People with a bot account and the owner are left out. **Not really** drops the guess from this setup only.
+An answer is the owner's first message in a direct message or a thread after messages of that person. Several messages answered at once are one answer, and in a thread it counts once for each person who wrote since the owner's message before it. So one burst, one long thread or one incident gives no guess (D25). A day is a calendar day on this Mac. With weak data there is simply no guess. The first sync of Slack loads 2 days, so guesses about people and channels may come only as older history arrives.
 
-**The model call.** A CLI command, `watchtower inbox setup draft --json`, like `watchman goal draft`: the cheap tier, one call, 90 seconds, prints JSON, writes nothing. The words come on standard input, never in the arguments (`CHAT-04`). The prompt gets the words, the guesses marked Important, and a numbered list of names: up to 50 people, 50 channels and 30 projects, the most active first. The model answers with numbers from that list, so it cannot invent an id. An answer with an unknown number, a wrong action or a broken shape loses that line, and the line is shown as "can't be a rule".
+One per type, the largest; a tie goes to the most recent. People with a bot account, deactivated people, the owner in every connected account, and accounts that are removed or turned off are left out. A guess that any saved rule, `top` or `fold`, already names is not shown (C26). The screen says "You answered them 14 times", "You were mentioned 9 times", "6 open tickets are assigned to you". **Not really** drops the guess from this setup only.
+
+**The model call.** A CLI command, `watchtower inbox setup draft --json`, like `watchman goal draft`: the cheap tier, one call, 90 seconds, prints JSON, writes nothing. The words come on standard input, never in the arguments (`CHAT-04`). The prompt gets the words, the guesses marked Important, and a numbered list of names: up to 50 people from Slack, 15 mail addresses, 50 channels and 30 projects, the most active first in each. People are those who wrote to the owner in these 14 days: in a direct message, a mention, a thread the owner wrote in, or a mail (C27). "Most active" is by the number of different days they wrote, then by the number of messages. The mail addresses have their own 15 places, never more, also when only mail is connected; so mail never takes a place from a person in Slack. An address whose name says it is a machine (`no-reply`, `noreply`, `do-not-reply`, `donotreply`, `mailer-daemon`, `postmaster`, `notifications`, `newsletter`) and Slack bots are left out. The model answers with numbers from that list, so it cannot invent an id. An answer with an unknown number, a wrong action or a broken shape loses that line, and the line is shown as "can't be a rule".
 
 The answer is a list of rules (`action`, numbers, `kinds`, `label`) and a list of wishes that cannot be a rule, each in the owner's words.
 
 The command is the owner's gesture: it runs without background consent (`BGAI-02`) and is refused under an agent. It is classified for On This Mac Only (`LOCAL-02`): when a source whose names are in the list is ticked, it goes to the local model or stops with that reason.
 
-**Screen 2** shows each rule with **Remove**, the impossible wishes, **Looks Right** and **Edit My Words**. Looks Right calls the tower command `inbox.setup.save` (Mac only) with the rules and the revision. With no rules left it still saves, as `rules`.
+**Screen 2** shows each rule with **Remove**, the impossible wishes, **Looks Right** and **Edit My Words**. Looks Right calls the tower command `inbox.setup.save` (the Mac app only, C24) with the rules and the revision. With no rules left it still saves, as `rules`. A rule marked `unreadable` shows its label, "This rule can't be read and does nothing", and **Remove**. Looks Right works with it there and leaves it as it is (C25, screen 2). Learned Rules shows it the same way (screen 11).
 
 **Just show what waits for me** saves `skipped` and touches no rules.
 
@@ -206,6 +213,8 @@ The command is the owner's gesture: it runs without background consent (`BGAI-02
 | No provider, no network, timeout, unreadable answer | screen 9: the words stay, the reason under the field, **Try Again**, **Save My Guesses** when at least one is Important | nothing written |
 | The app quits during the call | screen 1 again; the words are kept as a draft on this Mac | nothing written; the CLI process ends with the app |
 | The save fails | screen 2 stays with the reason and Try Again | rolled back |
+| The rules changed since the screen was opened | "The rules changed meanwhile. Look again." The current list is loaded and the owner's words are kept behind **Edit My Words** (screen 2). In the first setup, with no saved rules, screen 1 opens with that line under the field and the words in it (screen 1). A list not saved yet is made again with Set Up Inbox | nothing written |
+| The same in Learned Rules: the trash button is pressed on an old list | "The rules changed meanwhile. Look again." above the current list (screen 11) | nothing written |
 | No synced data yet | only the field | — |
 
 ### 1.6 From any chat
@@ -519,6 +528,11 @@ Each row becomes at least one task check in the plan. Tests use fake clocks and 
 | P1 | Matching follows 1.2 in full | 1 | `internal/inboxrules`: table test with the mixed-sender channel item, the mixed-sender thread item and both direct-message cases |
 | P2 | An item always follows the current rules, whoever commits last | 1 | both orders of save and detector write; daemon start repairs a stale result; items written by the host under older rules are re-matched when the handback ends; the host re-matches when new rules reach it |
 | P3 | A stale save writes nothing | 1 | two saves with one revision |
+| P3b | Weak data gives no guess | 1 | one burst, one thread of five people, one incident hour, 15 days old: none; steady answers on 2 days: shown |
+| P3c | A rule that can't be read can be seen and removed, and stops nothing | 1 | `inbox.setup.get` marks it; a save that holds it keeps its lists byte for byte; with two of them each can be removed |
+| P3d | Only the Mac app saves the setup | 1 | the hub, a socket caller that is not the app: refused, every table the same; the app: saved |
+| P3e | A guess never repeats or contradicts a saved rule | 1 | a `top` and a `fold` rule naming the person, the channel, the project: no guess |
+| P3f | Everyone who wrote to the owner can be named in a rule, within the limits | 1 | a person not answered is in the list; 100 mail senders and 50 people in Slack: all 50 people and 15 addresses are there; with mail alone, 15 addresses; `no-reply` addresses are not |
 | P2a | Nobody's message is folded because of a neighbour's | 1 | a thread by two people, in one cycle and in two; two items of one thread merged; a channel item of more than 20 messages; an item from before the update that gets a new reply; a rule with an unreadable list |
 | P2b | Matching again makes nothing new, unread or younger | 1 | `read_at`, `updated_at` and the archiving after a rule change |
 | P3a | The people and channels of a wiped account leave the Inbox rules, and no rule grows wider by it | 1 | accounts 1 and 11; a rule of one account, of two, and one with no names; an address seen in one mailbox and in two; rules with an id and an address saved while the wipe runs, and after half of the messages are gone; not valid JSON; a save from a screen opened before the wipe, with and without saved rules; a second run |

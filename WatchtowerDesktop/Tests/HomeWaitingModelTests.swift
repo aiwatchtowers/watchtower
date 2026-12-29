@@ -185,7 +185,7 @@ final class HomeWaitingModelTests: XCTestCase {
         XCTAssertEqual(HomeWaitingModel.newApprovalIDs(feed, now: now), [1])
     }
 
-    // MARK: - Messages the owner's Inbox rules raise (quiet start D24, C25)
+    // MARK: - Messages the owner's Inbox rules raise (quiet start D24, C29)
 
     /// Messages by id, `top` raised, each `minutes` old at the list's moment.
     private func threads(_ messages: [(id: Int64, minutes: Double, top: Bool)]) throws -> Card {

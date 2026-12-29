@@ -894,7 +894,7 @@ func TestDeduplicateThreadInboxItems_MergesSameTriggerType(t *testing.T) {
 }
 
 // The Morning brief's list takes no folded item and starts with the raised
-// ones, before its limit of 20 (quiet start D23, C24).
+// ones, before its limit of 20 (quiet start D23, C28).
 func TestGetInboxItemsForBriefing_RulesApply(t *testing.T) {
 	db := openTestDB(t)
 	insert := func(ts, priority, created, action string) {

@@ -101,7 +101,7 @@ struct HomeWaitingModel: Equatable {
         return ordered.map(\.element)
     }
 
-    /// The raised messages first among the messages (quiet start D24, C25):
+    /// The raised messages first among the messages (quiet start D24, C29):
     /// they take the first places messages hold, so no approval, reminder or
     /// other row moves.
     private static func topMessagesFirst(_ entries: [InboxListEntry]) -> [InboxListEntry] {

@@ -42,6 +42,8 @@ public enum TowerCommand: String, CaseIterable, Sendable {
     case ideasUndoChat = "ideas.undo_chat"
     case inboxAct = "inbox.act"
     case inboxFeed = "inbox.feed"
+    case inboxSetupGet = "inbox.setup.get"
+    case inboxSetupSave = "inbox.setup.save"
     case inboxWatch = "inbox.watch"
     case inboxItemsRead = "inbox_items.read"
     case macLoadGet = "mac_load.get"
@@ -125,6 +127,8 @@ public enum TowerCommand: String, CaseIterable, Sendable {
         case .ideasUndoChat: false
         case .inboxAct: false
         case .inboxFeed: true
+        case .inboxSetupGet: true
+        case .inboxSetupSave: false
         case .inboxWatch: false
         case .inboxItemsRead: false
         case .macLoadGet: true

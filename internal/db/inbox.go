@@ -342,7 +342,7 @@ func (db *DB) GetInboxCounts() (int, int, error) {
 }
 
 // GetInboxItemsForBriefing returns pending inbox items for the daily
-// briefing: none a rule folds, the raised ones first (quiet start D23, C24).
+// briefing: none a rule folds, the raised ones first (quiet start D23, C28).
 func (db *DB) GetInboxItemsForBriefing() ([]InboxItem, error) {
 	rows, err := db.Query(`SELECT ` + inboxSelectCols + ` FROM inbox_items
 		WHERE status = 'pending' AND archived_at IS NULL AND rule_action != 'fold'
