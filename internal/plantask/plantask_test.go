@@ -59,6 +59,49 @@ func TestTasks_DependsForms(t *testing.T) {
 	}
 }
 
+// "all" is every task with a lower number, wherever it is in the file, so it
+// closes no circle; "all" in other prose names nothing.
+func TestTasks_DependsOnAll(t *testing.T) {
+	for line, want := range map[string][]int{
+		"**Depends on:** all":                       {1, 2, 4},
+		"**Depends on: all**":                       {1, 2, 4},
+		"**Depends on:** All tasks.":                {1, 2, 4},
+		"**Depends on:** ALL TASKS":                 {1, 2, 4},
+		"**Depends on:** all above":                 {1, 2, 4},
+		"**Depends on:** all tasks above.":          {1, 2, 4},
+		"**Depends on:** all previous tasks":        {1, 2, 4},
+		"**Depends on:** all previous.":             {1, 2, 4},
+		"**Depends on:** all; run it last.":         {1, 2, 4},
+		"**Depends on:** all. **Weight:** hard.":    {1, 2, 4},
+		"**Depends on:** all tasks except Task 2.":  nil,
+		"**Depends on:** all tasks, except Task 2.": nil,
+		"**Depends on:** all the owner's answers":   nil,
+		"**Depends on:** allowed hosts":             nil,
+	} {
+		got := Tasks("### Task 9: Later\n\n### Task 4: D\n\n### Task 1: A\n\n### Task 5: Closing\n\n" + line + "\n\n### Task 2: B\n\nDepends on: Task 1\n")
+		require.Len(t, got, 5, line)
+		assert.Equal(t, 5, got[3].N, line)
+		assert.Equal(t, want, got[3].DependsOn, line)
+		assert.Equal(t, []int{1}, got[4].DependsOn, line)
+	}
+}
+
+// A range with a hyphen, an en dash or an em dash is each task in it.
+func TestTasks_DependsRanges(t *testing.T) {
+	for line, want := range map[string][]int{
+		"Tasks 25–28":           {25, 26, 27, 28},
+		"Tasks 25-28.":          {25, 26, 27, 28},
+		"Tasks 25 — 28":         {25, 26, 27, 28},
+		"Task 25 – Task 27":     {25, 26, 27},
+		"Tasks 1-3, 5 and 7–8.": {1, 2, 3, 5, 7, 8},
+		"Tasks 38-41":           {38, 39, 41}, // 40 is the task itself
+	} {
+		got := Tasks("### Task 40: T\n\n**Depends on:** " + line + "\n")
+		require.Len(t, got, 1, line)
+		assert.Equal(t, want, got[0].DependsOn, line)
+	}
+}
+
 // A number as large as an int holds ends the list instead of looping on it
 // (a loop up to math.MaxInt never ends).
 func TestTasks_HugeTaskNumber(t *testing.T) {

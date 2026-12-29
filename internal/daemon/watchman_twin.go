@@ -28,10 +28,15 @@ type WatchmanTwin interface {
 	// the leaf starts, the owed sweeps (spec 2026-12-01-watchman-autofinish
 	// §3), bounded per pass; one pass at a time.
 	RelevancePass(ctx context.Context)
+	// HoldPlanTasks sets the missing holds from the plans' "Depends on:"
+	// lines (spec 2026-12-29-watchman-manager §4.4) and returns the intent of
+	// each task it judged; Drive follows it and starts no other task of a
+	// plan, so one that waits for another is not started.
+	HoldPlanTasks(ctx context.Context) (checked map[int64]string)
 	// Drive is the drive step (spec 2026-12-01-watchman-autofinish §4):
 	// the next session of an armed target, its umbrella's final merge and
 	// "Target #N finished".
-	Drive(ctx context.Context)
+	Drive(ctx context.Context, checked map[int64]string)
 	// ReadGuardPRs reads the pull requests of the owner's stopped merges
 	// that are due, in the background (Wait waits for it).
 	ReadGuardPRs(ctx context.Context)
@@ -275,9 +280,10 @@ func (d *Daemon) nudgeWatchmanTwin() {
 // covered sessions to their parents' targets (BindArmedChildren; first, so
 // that the scan sees them as covered), queue the wait points of
 // armed sessions no writer queued (spec §7), retry the twin's held lines,
-// lease what may decide now, then drive the armed targets. Each pass binds the current routing (as a
-// cycle does), so a routing reload reaches the next decisions. Logs carry
-// counts, never text.
+// lease what may decide now, then hold the tasks that wait by their plan and
+// drive the armed targets. Each pass binds the current routing (as a cycle
+// does), so a routing reload reaches the next decisions. Logs carry counts,
+// never text.
 func (d *Daemon) phaseWatchmanTwin(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
@@ -314,6 +320,8 @@ func (d *Daemon) phaseWatchmanTwin(ctx context.Context) {
 	if n := d.watchmanTwin.RunOnce(admitted); n > 0 {
 		d.logger.Printf("watchman twin: deciding %d items", n)
 	}
-	// Starting a session is background AI too: only on an allowed pass.
-	d.watchmanTwin.Drive(admitted)
+	// Starting a session is background AI too: only on an allowed pass. The
+	// holds come right before it, in this one loop.
+	checked := d.watchmanTwin.HoldPlanTasks(admitted)
+	d.watchmanTwin.Drive(admitted, checked)
 }

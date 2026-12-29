@@ -71,9 +71,11 @@ type driveMemo struct {
 	def        string    // the repository's default branch as last read ("" = not read yet)
 }
 
-// Drive runs the drive step over every armed target. Failures are logged per
+// Drive runs the drive step over every armed target. checked is what
+// HoldPlanTasks of this pass returned: a leaf that names a plan task and is not
+// in it with the same intent waits for the next pass. Failures are logged per
 // target; the next pass tries again.
-func (t *Twin) Drive(ctx context.Context) {
+func (t *Twin) Drive(ctx context.Context, checked map[int64]string) {
 	targets, err := t.d.DB.WatchmanArmedTargets()
 	if err != nil {
 		log.Printf("watchman twin: drive: reading the armed targets: %v", err)
@@ -83,7 +85,7 @@ func (t *Twin) Drive(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if err := t.driveTarget(ctx, a); err != nil {
+		if err := t.driveTarget(ctx, a, checked); err != nil {
 			log.Printf("watchman twin: drive: target %d: %v", a.TargetID, err)
 		}
 	}
@@ -93,7 +95,7 @@ func (t *Twin) Drive(ctx context.Context) {
 // flight; one session on the first leaf free for it, unless its starts are
 // held (db.WatchmanDriveHeld, asked again by the claim); once no leaf is left
 // and no merge or hand-over waits, finish.
-func (t *Twin) driveTarget(ctx context.Context, a db.WatchmanArmedTarget) error {
+func (t *Twin) driveTarget(ctx context.Context, a db.WatchmanArmedTarget, checked map[int64]string) error {
 	if landing, err := t.d.DB.WatchmanTargetBusy(a.TargetID); err != nil || landing {
 		return err
 	}
@@ -102,7 +104,7 @@ func (t *Twin) driveTarget(ctx context.Context, a db.WatchmanArmedTarget) error 
 		return err
 	}
 	if len(leaves) > 0 {
-		return t.driveLeaves(ctx, a, leaves)
+		return t.driveLeaves(ctx, a, leaves, checked)
 	}
 	// A leaf somebody works on, in review, blocked, snoozed or waiting on an
 	// ask is the agent's or the owner's: the target is not done yet.
@@ -125,21 +127,28 @@ func (t *Twin) driveTarget(ctx context.Context, a db.WatchmanArmedTarget) error 
 // at most one start a pass. A leaf passed over, or
 // one whose start fails, holds only itself: its claim keeps it off the next
 // pass's list, which then takes the next leaf. A leaf whose own armed target,
-// nested under a, is at its daily cap is passed over too (errNestedCap). The
-// start path refuses the rest at a's parallel_sessions and daily cap.
-func (t *Twin) driveLeaves(ctx context.Context, a db.WatchmanArmedTarget, leaves []db.Target) error {
+// nested under a, is at its daily cap is passed over too (errNestedCap), and so
+// is a task of a plan that checked does not have with the intent it has now;
+// the claim compares that intent again. The start path refuses the rest at a's
+// parallel_sessions and daily cap.
+func (t *Twin) driveLeaves(ctx context.Context, a db.WatchmanArmedTarget, leaves []db.Target, checked map[int64]string) error {
 	if held, err := t.d.DB.WatchmanDriveHeld(ctx, a.TargetID); err != nil || held {
 		return err
 	}
 	for _, l := range leaves {
 		leaf := int64(l.ID)
+		if intent, ok := checked[leaf]; !ok || intent != l.Intent {
+			if _, planned := planOf(l.Intent); planned {
+				continue
+			}
+		}
 		if held, err := t.leafHeld(ctx, a.TargetID, leaf); err != nil {
 			return err
 		} else if held {
 			continue
 		}
 		r := StartReq{WorkbenchID: a.WorkbenchID, TargetID: leaf, Cause: db.WatchmanStartDrive, Brief: fmt.Sprintf("Work on target #%d", leaf),
-			CapCause: fmt.Sprintf("next task #%d", leaf), FolderID: l.WorkbenchFolderID.Int64, NextTask: true, DriveRoot: a.TargetID}
+			CapCause: fmt.Sprintf("next task #%d", leaf), FolderID: l.WorkbenchFolderID.Int64, NextTask: true, Intent: &l.Intent, DriveRoot: a.TargetID}
 		now := t.d.Clock()
 		failed, _, lastID, err := t.d.DB.WatchmanFailedStarts(leaf, r.Cause, 0, now.Add(-startWindow))
 		if err != nil {

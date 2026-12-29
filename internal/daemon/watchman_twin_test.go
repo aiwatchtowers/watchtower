@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"database/sql"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -21,6 +22,8 @@ import (
 type fakeTwin struct {
 	runs, held, stalls, starts, drives atomic.Int32
 	prs, lines, blocks                 atomic.Int32
+	planHolds                          atomic.Int32
+	heldFirst                          atomic.Int32 // the drives given what the holds' pass right before checked
 	waited                             atomic.Bool
 	gen                                atomic.Value // the routing generation the last pass saw
 }
@@ -40,7 +43,14 @@ func (f *fakeTwin) CheckStalls(context.Context) { f.stalls.Add(1) }
 func (f *fakeTwin) RelevancePass(context.Context) {
 	f.starts.Add(1)
 }
-func (f *fakeTwin) Drive(context.Context)        { f.drives.Add(1) }
+func (f *fakeTwin) HoldPlanTasks(context.Context) map[int64]string {
+	return map[int64]string{1: strconv.Itoa(int(f.planHolds.Add(1)))}
+}
+func (f *fakeTwin) Drive(_ context.Context, checked map[int64]string) {
+	if checked[1] == strconv.Itoa(int(f.drives.Add(1))) {
+		f.heldFirst.Add(1)
+	}
+}
 func (f *fakeTwin) ReadGuardPRs(context.Context) { f.prs.Add(1) }
 func (f *fakeTwin) DeliverLines(context.Context) { f.lines.Add(1) }
 func (f *fakeTwin) CheckBlocks(context.Context)  { f.blocks.Add(1) }
@@ -71,6 +81,21 @@ func TestWatchmanTwinPhase_ReadsStoppedMergesWhilePaused(t *testing.T) {
 	require.GreaterOrEqual(t, twin.prs.Load(), int32(2))
 	require.GreaterOrEqual(t, twin.lines.Load(), int32(2))
 	require.GreaterOrEqual(t, twin.blocks.Load(), int32(2))
+}
+
+// The holds from the plans are set before each drive, so it never starts a task
+// whose hold was missing; with background AI paused neither runs.
+func TestWatchmanTwinPhase_HoldsPlanTasksBeforeTheDrive(t *testing.T) {
+	d, _, _ := newBackfillDaemon(t)
+	twin := &fakeTwin{}
+	d.watchmanTwin = twin
+	d.phaseWatchmanTwin(context.Background())
+	d.phaseWatchmanTwin(context.Background())
+	require.Equal(t, int32(2), twin.drives.Load())
+	require.Equal(t, int32(2), twin.heldFirst.Load())
+	d.SetConsent(newFakeConsent(consentPausedByOwner).read)
+	d.phaseWatchmanTwin(context.Background())
+	require.Equal(t, int32(2), twin.planHolds.Load())
 }
 
 // A wait point's wake runs a pass at once — the scan queues what no writer

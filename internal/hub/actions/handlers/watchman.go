@@ -200,6 +200,7 @@ func (h *Handlers) watchmanDeps(r actions.Request) watchmangoal.Deps {
 	deps := watchmangoal.Deps{
 		DB:         h.d.DB,
 		ArmedRoots: func(ctx context.Context) (map[string]bool, error) { return watchmanact.ArmedRoots(ctx, h.d.DB) },
+		PlanHolds:  func(ctx context.Context, root int64) (int, error) { return watchmanact.SetPlanHolds(ctx, h.d.DB, root) },
 		Sync: func(ctx context.Context, before map[string]bool) watchmangoal.SyncResult {
 			return watchmanact.SyncArming(ctx, w.Workspace, h.d.DB, before, w.Nudge)
 		},

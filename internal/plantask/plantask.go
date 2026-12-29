@@ -30,11 +30,16 @@ const (
 var ErrNotRegular = errors.New("the plan is not a regular file")
 
 // Task is one "### Task N: Title" of a plan. DependsOn is what its
-// "Depends on:" line names, nil when it names no task or is missing.
+// "Depends on:" line names, nil when it names no task or is missing; All, that
+// the line says "all", and then the tasks share one list, so do not write to
+// it. Unread is the text of a line that says something, but not "none", and
+// from which no task was read.
 type Task struct {
 	N         int
 	Title     string
 	DependsOn []int
+	All       bool
+	Unread    string
 }
 
 var (
@@ -47,8 +52,16 @@ var (
 	// words quoted in backticks are a sample.
 	dependsRe = regexp.MustCompile("(?:^(?:- )?\\**|[^`]\\*\\*)Depends on:\\**\\s*(.*)$")
 
-	depTaskRe  = regexp.MustCompile(`^(Tasks?)\s+(\d+)\b(?:\s*[–—-]\s*(?:Task\s+)?(\d+)\b)?`)
-	depMoreRe  = regexp.MustCompile(`^(\d+)\b(?:\s*[–—-]\s*(\d+)\b)?`)
+	depTaskRe = regexp.MustCompile(`^(Tasks?)\s+(\d+)\b(?:\s*[–—-]\s*(?:Task\s+)?(\d+)\b)?`)
+	depMoreRe = regexp.MustCompile(`^(\d+)\b(?:\s*[–—-]\s*(\d+)\b)?`)
+	// depAllRe matches a line that opens with "all", "all tasks", "all above"
+	// or "all previous tasks" and names nothing more.
+	depAllRe = regexp.MustCompile(`(?i)^all(?:\s+(?:previous|above))?(?:\s+tasks)?(?:\s+above)?\s*(?:[.;*]|$)`)
+	// depNoneRe matches a line that says there is no such task and ends there or
+	// goes on after a mark ("none. Task 19 waits for it", "none (first)"), or
+	// says nothing. "No deploy until Task 3 is done" is no such line.
+	depNoneRe = regexp.MustCompile(`(?i)^(?:none|nothing(?:\s+new)?|n/a|no(?:\s+(?:other|further|earlier|previous))?(?:\s+(?:tasks?|dependenc(?:y|ies)))?)` +
+		`\s*(?:[.,;:(*·—–|]|-\s|$)|^[^\pL\pN]*$`)
 	depSplitRe = regexp.MustCompile(`^\s*(?:\([^)]*\)\s*)?(?:,\s*and\b|,|and\b)\s*`)
 )
 
@@ -91,7 +104,7 @@ func endsBlock(line string) bool {
 
 // Tasks is every task of planText in file order; of two with one number the
 // first counts, as in Block. A task depends on what the first "Depends on:"
-// line of its block names.
+// line of its block names; "all" is every task of the plan with a lower number.
 func Tasks(planText string) []Task {
 	var out []Task
 	seen := map[int]bool{}
@@ -117,8 +130,26 @@ func Tasks(planText string) []Task {
 		}
 		if m := dependsRe.FindStringSubmatch(l); m != nil {
 			t := &out[len(out)-1]
-			t.DependsOn = dependsOn(m[1], t.N)
+			var read bool
+			t.DependsOn, read = dependsOn(m[1], t.N)
+			t.All = depAllRe.MatchString(m[1])
+			if !read && !t.All && !depNoneRe.MatchString(m[1]) {
+				t.Unread = m[1]
+			}
 			inTask = false
+		}
+	}
+	numbers := make([]int, 0, len(out))
+	for _, t := range out {
+		numbers = append(numbers, t.N)
+	}
+	slices.Sort(numbers)
+	for i := range out {
+		if !out[i].All {
+			continue
+		}
+		if lower, _ := slices.BinarySearch(numbers, out[i].N); lower > 0 {
+			out[i].DependsOn = numbers[:lower:lower]
 		}
 	}
 	return out
@@ -126,9 +157,10 @@ func Tasks(planText string) []Task {
 
 // dependsOn reads the list s opens with: "Task 3, Task 5", "Tasks 1, 2 and
 // 4", "Tasks 1–3", a remark in parentheses after a task skipped. It stops at
-// the first other text, so "none" and prose name nothing. self is left out.
-func dependsOn(s string, self int) []int {
-	var out []int
+// the first other text, so "none" and prose name nothing. self is left out;
+// read says that a task was named at all.
+func dependsOn(s string, self int) (out []int, read bool) {
+	seen := map[int]bool{self: true}
 	plural := false // after "Tasks", a bare number is a task too
 	for {
 		var from, to string
@@ -137,26 +169,28 @@ func dependsOn(s string, self int) []int {
 		} else if m := depMoreRe.FindStringSubmatch(s); plural && m != nil {
 			from, to, s = m[1], m[2], s[len(m[0]):]
 		} else {
-			return out
+			return out, read
 		}
 		lo, err := strconv.Atoi(from)
 		if err != nil || lo > maxTaskNumber {
-			return out
+			return out, read
 		}
 		hi := lo
 		if to != "" {
 			if hi, err = strconv.Atoi(to); err != nil || hi > maxTaskNumber || hi-lo > maxDependsRange {
-				return out
+				return out, read
 			}
 		}
 		for n := lo; n <= hi; n++ {
-			if n > 0 && n != self && !slices.Contains(out, n) {
+			read = read || n > 0
+			if n > 0 && !seen[n] {
+				seen[n] = true
 				out = append(out, n)
 			}
 		}
 		sep := depSplitRe.FindString(s)
 		if sep == "" {
-			return out
+			return out, read
 		}
 		s = s[len(sep):]
 	}

@@ -198,10 +198,15 @@ type Twin struct {
 	// noPaste holds, by session, the run that could not take a pasted line:
 	// DeliverLines leaves it alone for a while (guarded by typingLines).
 	noPaste map[int64]noPasteRun
-	// blocksAfter, stopsAfter and remindAfter are the task, the unused pass and
-	// the pass to remind of that CheckBlocks stopped at: the next pass goes on
-	// behind them. Only the daemon's one twin loop calls that.
-	blocksAfter, stopsAfter, remindAfter int64
+	// blocksAfter, stopsAfter, remindAfter and planHoldsAfter are the task, the
+	// unused pass, the pass to remind of and the task a plan held that
+	// CheckBlocks stopped at: the next pass goes on behind them. Only the
+	// daemon's one twin loop calls that.
+	blocksAfter, stopsAfter, remindAfter, planHoldsAfter int64
+	// planGaps is, by root, what the last HoldPlanTasks could not read in its
+	// plans (planWaits.gaps), so each is logged once and not every pass. Only
+	// the daemon's one twin loop calls that.
+	planGaps map[int64][]string
 	// helperWaits holds, by review item, what was seen of the parent a
 	// helper's merge waits for (releaseHelperMerges). Only the twin loop uses it.
 	helperWaits map[int64]helperWait
