@@ -161,7 +161,7 @@ It is a preference of this app's window, not of the daemon, so it is not in `con
 | `internal/hub/...` mac load tests | No: they inject the service | Run the touched packages once |
 | `MacLoadPresentationTests` | **Yes** where tray text helpers change | Update with the new helpers; add level, bar and stats cases |
 | `MacLoadModelTests.testTheSwitchSurvivesASaveAndAReloadAndLeavesOtherKeys` | **Yes**: three assertions (`macLoadEnabled` is false "off by default", `savedMacLoadEnabled` is false after the flip, `hasUnsavedEdits`) | Rewritten as `testTheSwitchIsOnByDefaultAndOffSurvivesASave`: on with no key, flip to off, the saved value stays on until Save, then `enabled: false` on disk and after a reload; the other keys are kept as before |
-| `MacLoadModelTests.testAnUntouchedSwitchIsNotWritten` | No: it never reads the default | None |
+| `MacLoadModelTests.testAnUntouchedSwitchIsNotWritten` | No, but it stops proving its second half: the other writer wrote `enabled: true`, which is now the default | The other writer writes `enabled: false`; the test asserts `false` on disk after an unrelated save and in both properties |
 | The other cases of `MacLoadModelTests`, `MacLoadConnectionTests` | No | Add `.bar`, cadence and hour cases |
 | `NotificationRouteTests` | No: it only lists `mac_load` among the push types that route somewhere | None |
 | `DesignShotsTests` / `DesignShotFixtures+MacLoad.swift` | Compile break if view inits change | Update fixtures; add `mac-load-bar`, `mac-load-bar-busy`, `mac-load-bar-no-service` |
