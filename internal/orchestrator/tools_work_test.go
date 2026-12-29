@@ -243,7 +243,8 @@ func TestSessionWork_NewerMainTakenIn(t *testing.T) {
 // once main holds all of it, everything since the worktree was cut. Known
 // limits (see base): "merged, then continued" and "local main forwarded, more"
 // no longer list the commits main took, "squash-merged" still does, and the
-// last five list what the branch took from main, so they are not marked.
+// last seven list what came in with a topic or from main, so they are not
+// marked.
 func TestSessionWork_BaseByHistory(t *testing.T) {
 	const (
 		mine, more, taken = "feat: mine", "feat: more", "take in main"
@@ -255,6 +256,7 @@ func TestSessionWork_BaseByHistory(t *testing.T) {
 		since   string   // the subject of the commit counted from
 		marked  bool
 	}{
+		"no work yet":                  {nil, nil, "start", true},
 		"main has gone nowhere":        {[]string{"work"}, []string{mine}, "start", true},
 		"main went on, not taken in":   {[]string{"work", "main"}, []string{mine}, "start", true},
 		"merged and stopped":           {[]string{"work", "merge"}, []string{mine}, "start", false},
@@ -270,8 +272,11 @@ func TestSessionWork_BaseByHistory(t *testing.T) {
 		"newer still not on origin":    {[]string{"work", "main", "origin", "main again", "take"}, []string{taken, mine}, theirs2, false},
 		"local main behind origin":     {[]string{"work", "main", "main again", "take", "origin", "main back"}, []string{taken, mine}, theirs2, false},
 		"another session's main too":   {[]string{"main", "work", "take", "other session"}, []string{taken, mine}, theirs, false},
-		"a topic main holds as well":   {[]string{"work", "topic", "take topic"}, []string{taken, mine}, theirs, false},
+		"a topic main holds as well":   {[]string{"work", "topic", "main takes topic", "take topic"}, []string{taken, mine}, theirs, false},
 		"rebased on a newer main":      {[]string{"work", "main", "rebase"}, []string{mine}, theirs, false},
+		"merged crosswise":             {[]string{"work", "later", "main", "merge", "take main^"}, []string{taken, mine}, theirs, false},
+		"cut from a feature, a topic":  {[]string{"other", "cut", "work", "topic", "main takes topic", "take topic"}, []string{taken, mine, theirs}, "cut", false},
+		"a topic older than the cut":   {[]string{"topic", "later", "main other", "take", "cut", "work", "main takes topic", "take topic"}, []string{taken, mine, theirs}, "cut", false},
 		"merged in, then merged":       {[]string{"work", "main", "take", "merge"}, []string{taken, mine, theirs}, "start", false},
 		"rebased, then merged":         {[]string{"work", "main", "rebase", "merge"}, []string{mine, theirs}, "start", false},
 		"rebased, main forwarded":      {[]string{"work", "main", "rebase", "forward"}, []string{mine, theirs}, "start", false},
@@ -286,6 +291,10 @@ func TestSessionWork_BaseByHistory(t *testing.T) {
 				gitRun(t, fx.dir, "checkout", "-q", "main")
 				do()
 				gitRun(t, fx.dir, "checkout", "-q", "wt/billing")
+			}
+			other := func() {
+				fx.write("c.txt", "from before the cut\n")
+				fx.commit("feat: from before the cut")
 			}
 			for _, step := range c.steps {
 				switch step {
@@ -323,9 +332,20 @@ func TestSessionWork_BaseByHistory(t *testing.T) {
 					fx.write("b.txt", "another's\n")
 					fx.commit(theirs)
 					at[theirs] = fx.head()
+					gitRun(t, fx.dir, "checkout", "-q", "wt/billing")
+				case "main takes topic":
 					onMain(func() { gitRun(t, fx.dir, "merge", "-q", "--no-ff", "-m", "merge topic", "topic") })
 				case "take topic":
 					gitRun(t, fx.dir, "merge", "-q", "-m", taken, "topic")
+				case "other":
+					other()
+				case "main other":
+					onMain(other)
+				case "cut": // the worktree is cut only here
+					at["cut"] = fx.head()
+					exec(t, fx.d, `UPDATE terminal_sessions SET worktree_base = ? WHERE id = ?`, at["cut"], fx.in)
+				case "later": // git names the newer of two merge-bases first
+					t.Setenv("GIT_COMMITTER_DATE", "2099-01-01T00:00:00Z")
 				case "squash":
 					onMain(func() {
 						gitRun(t, fx.dir, "merge", "-q", "--squash", "wt/billing")
@@ -333,6 +353,8 @@ func TestSessionWork_BaseByHistory(t *testing.T) {
 					})
 				case "take":
 					gitRun(t, fx.dir, "merge", "-q", "-m", taken, "main")
+				case "take main^":
+					gitRun(t, fx.dir, "merge", "-q", "-m", taken, "main^")
 				case "rebase":
 					gitRun(t, fx.dir, "rebase", "-q", "main")
 				case "merge":
@@ -389,6 +411,29 @@ exit $code`)
 	assert.Equal(t, start, w.BaseCommit)
 	assert.True(t, w.FromWorktreeStart)
 	assert.ElementsMatch(t, []string{"take in topic", "feat: mine", "feat: another's"}, w.Commits)
+}
+
+// TestSessionWork_HeadReadOnce: a commit made while the tool reads is in
+// neither the commits nor the files.
+func TestSessionWork_HeadReadOnce(t *testing.T) {
+	fx := newWorkFx(t)
+	exec(t, fx.d, `UPDATE terminal_sessions SET worktree_base = ? WHERE id = ?`, fx.head(), fx.in)
+	fx.write("a.txt", "one\nTWO\n")
+	fx.commit("feat: mine")
+	gitRun(t, fx.dir, "checkout", "-q", "-b", "next")
+	fx.write("c.txt", "more\n")
+	fx.commit("feat: next")
+	next := fx.head()
+	gitRun(t, fx.dir, "checkout", "-q", "wt/billing")
+	git, ok := gitbin.Locate()
+	require.True(t, ok)
+	fx.deps.git = gitStub(t, `'`+git+`' "$@"; code=$?
+case "$*" in *'HEAD^{commit}'*) '`+git+`' -C '`+fx.dir+`' update-ref refs/heads/wt/billing next;; esac
+exit $code`)
+	w := fx.work()
+	assert.Equal(t, next, fx.head()) // it did move
+	assert.Equal(t, []string{"feat: mine"}, w.Commits)
+	assert.Equal(t, []workedFile{{Path: "a.txt", Added: 1, Removed: 1}}, w.Files)
 }
 
 // TestSessionReads_GitNeverFetches: a session's folder can be a partial

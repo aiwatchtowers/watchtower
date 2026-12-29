@@ -137,7 +137,7 @@ func sessionWorkTool(deps ToolDeps) *tools.Tool {
 			"and its pull request with checks, review decision and newest comments. "+
 			"from_worktree_start: they are counted from the cut, and the base branch took none of them and gave none (a squash merge does not show). "+
 			"Without it, work that is merged already can be missing, or other people's counted. "+
-			"Commits of another branch merged into the session's are counted either way. "+
+			"Commits of another branch merged into the session's, and not in the base branch, are counted either way. "+
 			"pr.stale: only the stored number and state are known. pr.line_comments_error: comments on lines of code could not be read or counted. "+
 			"folder_gone: the session's folder is removed.",
 		func(a *sessionWorkArgs) (int64, error) { return a.SessionID, nil },
@@ -655,7 +655,7 @@ func (g gitIn) readWork(ctx context.Context, worktreeBase string, w *sessionWork
 	if base == "" {
 		return nil
 	}
-	log, err := g.run(ctx, "log", "--format=%s", "--max-count="+strconv.Itoa(workCommits+1), base+"..HEAD")
+	log, err := g.run(ctx, "log", "--format=%s", "--max-count="+strconv.Itoa(workCommits+1), base+".."+from.head)
 	if err != nil {
 		return err
 	}
@@ -665,7 +665,7 @@ func (g gitIn) readWork(ctx context.Context, worktreeBase string, w *sessionWork
 		}
 		w.Commits = append(w.Commits, textutil.Truncate(strings.TrimSuffix(subject, "\n"), workSubjectRunes, "…"))
 	}
-	stat, err := g.run(ctx, "diff", "--numstat", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", "--relative", base, "HEAD")
+	stat, err := g.run(ctx, "diff", "--numstat", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", "--relative", base, from.head)
 	if err != nil {
 		return err
 	}
@@ -689,36 +689,40 @@ func (g gitIn) readWork(ctx context.Context, worktreeBase string, w *sessionWork
 // workBase is what a session's work is measured from: a commit, "" = no
 // commit yet or nothing to measure against. branch is the default branch's
 // name; worktree says commit is where the worktree was cut, on whatever
-// branch that was.
+// branch that was. head is HEAD as it was when the base was found.
 type workBase struct {
-	branch, commit string
-	worktree       bool
+	branch, commit, head string
+	worktree             bool
 }
 
 // base finds the default branch (origin/HEAD's, else main, else master;
 // origin's branch before the local one) and the base, so that the work is what
 // the default branch does not hold yet. While HEAD holds worktreeBase, where
-// the worktree was cut, each ref of that branch says, by its merge-base with
-// HEAD:
+// the worktree was cut, that goes by every merge-base of HEAD with every ref
+// of that branch:
 //   - worktreeBase or older: nothing came in or went out since the cut.
-//   - HEAD: it holds all of the work. The base is worktreeBase, unmarked.
-//   - else the merge-base is the base, unmarked; of two, the later one.
+//   - HEAD: the branch holds all of the work. The base is worktreeBase.
+//   - later than worktreeBase: it is the base; of several, the latest, or the
+//     first where none is.
+//   - neither older nor later (a topic from before the cut, merged into both):
+//     something came in, but what is before worktreeBase is not the session's,
+//     so that stays the base.
 //
-// worktreeBase is marked when every ref says the first. Without a worktreeBase
-// that HEAD holds, the base is the plain merge-base, unmarked.
+// worktreeBase is marked when all of them are the first. Without a
+// worktreeBase that HEAD holds, the base is the plain merge-base, unmarked.
 //
 // Limits: commits the default branch took already, a local one forwarded to
 // them included, are not counted while the session has later work. After a
 // squash merge they still are. Once the default branch holds everything, the
 // work runs from the cut, with what the branch took in or was rebased onto,
 // hence no mark. Another feature branch merged only into the session's counts
-// as its work.
+// as its work, and so does what came in with a topic from before the cut.
 func (g gitIn) base(ctx context.Context, worktreeBase string) (workBase, error) {
 	head, ok, err := g.commit(ctx, "HEAD")
 	if err != nil || !ok {
 		return workBase{}, err
 	}
-	b, shared, err := g.mergeBase(ctx, head)
+	b, shared, err := g.mergeBases(ctx, head)
 	if err != nil || worktreeBase == "" || strings.Trim(worktreeBase, "0123456789abcdef") != "" {
 		return b, err
 	}
@@ -729,6 +733,7 @@ func (g gitIn) base(ctx context.Context, worktreeBase string) (workBase, error) 
 	if ok, err := g.holds(ctx, head, cut); err != nil || !ok {
 		return b, err // the branch was rewritten since
 	}
+	b.commit, b.worktree = cut, true
 	later := ""
 	for _, mb := range shared {
 		if old, err := g.holds(ctx, cut, mb); err != nil {
@@ -736,22 +741,24 @@ func (g gitIn) base(ctx context.Context, worktreeBase string) (workBase, error) 
 		} else if old {
 			continue
 		}
+		b.worktree = false
 		if mb == head {
-			return workBase{branch: b.branch, commit: cut}, nil
+			return b, nil
 		}
+		than := cut
 		if later != "" {
-			if newer, err := g.holds(ctx, mb, later); err != nil {
-				return workBase{}, err
-			} else if !newer {
-				continue
-			}
+			than = later // which is later than cut
 		}
-		later = mb
+		if newer, err := g.holds(ctx, mb, than); err != nil {
+			return workBase{}, err
+		} else if newer {
+			later = mb
+		}
 	}
 	if later != "" {
-		return workBase{branch: b.branch, commit: later}, nil
+		b.commit = later
 	}
-	return workBase{branch: b.branch, commit: cut, worktree: true}, nil
+	return b, nil
 }
 
 // holds reports whether commit is rev or one before it.
@@ -760,11 +767,10 @@ func (g gitIn) holds(ctx context.Context, rev, commit string) (bool, error) {
 	return ok, err
 }
 
-// mergeBase is the default branch with head's merge-base with it, and the
-// merge-base of each ref that branch has here. A ref is resolved once: a fetch
-// can move it meanwhile. Of several merge-bases (histories merged crosswise)
-// it takes the first that git names.
-func (g gitIn) mergeBase(ctx context.Context, head string) (b workBase, shared []string, err error) {
+// mergeBases is the default branch with head's merge-base with it, and all
+// merge-bases of each ref that branch has here: histories merged crosswise
+// have several. A ref is resolved once: a fetch can move it meanwhile.
+func (g gitIn) mergeBases(ctx context.Context, head string) (b workBase, shared []string, err error) {
 	names := []string{"main", "master"}
 	remote, ok, err := g.ask(ctx, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
 	if err != nil {
@@ -777,17 +783,17 @@ func (g gitIn) mergeBase(ctx context.Context, head string) (b workBase, shared [
 		for _, ref := range []string{"refs/remotes/origin/" + n, "refs/heads/" + n} {
 			sha, ok, err := g.commit(ctx, ref)
 			if err == nil && ok {
-				sha, ok, err = g.ask(ctx, "merge-base", head, sha)
+				sha, ok, err = g.ask(ctx, "merge-base", "--all", head, sha)
 			}
 			if err != nil {
 				return workBase{}, nil, err
 			}
 			if ok {
-				shared = append(shared, sha)
+				shared = append(shared, strings.Fields(sha)...)
 			}
 		}
 		if len(shared) > 0 {
-			return workBase{branch: n, commit: shared[0]}, shared, nil
+			return workBase{branch: n, commit: shared[0], head: head}, shared, nil
 		}
 	}
 	return workBase{}, nil, nil
