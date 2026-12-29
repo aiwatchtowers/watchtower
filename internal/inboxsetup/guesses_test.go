@@ -253,6 +253,13 @@ func TestGuesses_WeakDataGivesNone(t *testing.T) {
 			w.say(dmA, alice, day(9), "question", "")
 			times(8, func(i int) { w.say(dmA, me, day(8-i), "more", "") })
 		},
+		"three questions answered twice each": func(w *world) {
+			times(3, func(i int) {
+				root := w.say(dmA, alice, day(i+1), "question", "")
+				w.say(dmA, me, day(i+1).Add(time.Minute), "in the thread", root)
+				w.say(dmA, me, day(i+1).Add(2*time.Minute), "and here", "")
+			})
+		},
 		"nobody was answered": func(w *world) { times(9, func(i int) { w.say(dmA, alice, day(i+1), "hello?", "") }) },
 		"nothing at all":      func(*world) {},
 	}
@@ -318,16 +325,19 @@ func TestGuesses_TieGoesToTheMostRecent(t *testing.T) {
 // and the owner, also under the id of a second account, are never a guess.
 func TestGuesses_NoBotNoOwner(t *testing.T) {
 	for name, c := range map[string]struct{ id, set string }{
-		"a bot":               {alice, `UPDATE users SET is_bot = 1 WHERE id = '1:UA'`},
-		"marked as a bot":     {alice, `UPDATE users SET is_bot_override = 1 WHERE id = '1:UA'`},
-		"a closed account":    {alice, `UPDATE users SET is_deleted = 1 WHERE id = '1:UA'`},
-		"no user row":         {alice, `DELETE FROM users WHERE id = '1:UA'`},
-		"Slackbot":            {"1:USLACKBOT", `INSERT INTO users (id, name) VALUES ('1:USLACKBOT', 'slackbot')`},
-		"the owner elsewhere": {"1:UME2", `INSERT INTO users (id, name) VALUES ('1:UME2', 'owner')`},
+		"a bot":                              {alice, `UPDATE users SET is_bot = 1 WHERE id = '1:UA'`},
+		"marked as a bot":                    {alice, `UPDATE users SET is_bot_override = 1 WHERE id = '1:UA'`},
+		"a closed account":                   {alice, `UPDATE users SET is_deleted = 1 WHERE id = '1:UA'`},
+		"no user row":                        {alice, `DELETE FROM users WHERE id = '1:UA'`},
+		"Slackbot":                           {"1:USLACKBOT", `INSERT INTO users (id, name) VALUES ('1:USLACKBOT', 'slackbot')`},
+		"the owner elsewhere":                {"1:UME2", `INSERT INTO users (id, name) VALUES ('1:UME2', 'owner')`},
+		"the owner in an account turned off": {"1:UME3", `INSERT INTO users (id, name) VALUES ('1:UME3', 'owner')`},
+		"a profile not synced yet":           {alice, `UPDATE users SET is_stub = 1, name = 'UA', display_name = '' WHERE id = '1:UA'`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t)
 			w.exec(`INSERT INTO slack_accounts (id, team_id, current_user_id) VALUES (2, 'T2', '2:UME2')`)
+			w.exec(`INSERT INTO slack_accounts (id, team_id, current_user_id, enabled) VALUES (3, 'T3', '3:UME3', 0)`)
 			w.exec(c.set)
 			times(6, func(i int) { w.exchange(dmA, c.id, day(i+1)) })
 			assert.Empty(t, w.shown())
@@ -420,6 +430,84 @@ func TestGuesses_RuleOfAGuess(t *testing.T) {
 	}
 }
 
+// A day is a day on the Mac: midnight splits it there, not in UTC.
+func TestGuesses_DaysAreLocal(t *testing.T) {
+	late := time.Date(2026, 3, 5, 23, 30, 0, 0, now.Location()) // 21:30 UTC
+	for name, c := range map[string]struct {
+		next time.Time
+		want []string
+	}{
+		"two days here, one in UTC": {late.Add(time.Hour), []string{"channel 1:C1 3"}},
+		"one day here, two in UTC":  {late.Add(-22 * time.Hour), []string{}}, // 01:30, 23:30 UTC of the day before
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.mention(release, late)
+			w.mention(release, late)
+			w.mention(release, c.next)
+			assert.Equal(t, c.want, w.shown())
+		})
+	}
+}
+
+// Activity of every live account counts, each person under the id there.
+func TestGuesses_SecondAccount(t *testing.T) {
+	w := newWorld(t)
+	w.exec(`INSERT INTO slack_accounts (id, team_id, current_user_id) VALUES (2, 'T2', '2:UME2')`)
+	w.user("2:UA", "Colleague A")
+	w.channel("2:DA", "dm")
+	times(6, func(i int) {
+		w.say("2:DA", "2:UA", day(i+1), "question", "")
+		w.say("2:DA", "2:UME2", day(i+1).Add(time.Minute), "answer", "")
+	})
+	times(5, func(i int) { w.exchange(dmA, alice, day(i+1)) })
+	assert.Equal(t, []string{"person 2:UA 6"}, w.shown())
+	assert.Len(t, candidates(t, w)[KindPerson], 2)
+}
+
+// Both forms of a mention count.
+func TestGuesses_NamedMention(t *testing.T) {
+	w := newWorld(t)
+	times(3, func(i int) { w.say(release, bob, day(i+1), "hey <@UME|owner>", "") })
+	times(3, func(i int) { w.say("1:C9", bob, day(i+1), "hey <@UMEOW>", "") })
+	assert.Equal(t, []string{"channel 1:C1 3"}, w.shown())
+}
+
+// TestGuesses_OwnTickets: whose ticket it is follows the Inbox detectors.
+func TestGuesses_OwnTickets(t *testing.T) {
+	for name, c := range map[string]struct {
+		seed func(*world)
+		want []string
+	}{
+		"Jira by the Slack id": {func(w *world) {
+			times(2, func(i int) { w.jira(fmt.Sprintf("DEMO-%d", i), me, "todo", day(1)) })
+			w.exec(`UPDATE jira_accounts SET owner_account_id = ''`)
+		}, []string{"project jira:DEMO 2"}},
+		"Linear by the Slack id": {func(w *world) {
+			times(2, func(i int) { w.linear(fmt.Sprintf("ENG-%d", i), "someone", "todo", day(1)) })
+			w.exec(`UPDATE linear_accounts SET owner_user_id = ''`)
+			w.exec(`UPDATE linear_issues SET assignee_slack_id = ?`, me)
+		}, []string{"project linear:ENG 2"}},
+		"Linear by a mapped id": {func(w *world) {
+			times(2, func(i int) { w.linear(fmt.Sprintf("ENG-%d", i), "mapped", "todo", day(1)) })
+			w.exec(`INSERT INTO linear_user_map (linear_user_id, slack_user_id) VALUES ('mapped', ?)`, me)
+		}, []string{"project linear:ENG 2"}},
+		"Linear in a second workspace": {func(w *world) {
+			times(2, func(i int) { w.linear(fmt.Sprintf("ENG-%d", i), "me-second", "todo", day(1)) })
+			w.exec(`INSERT INTO linear_accounts (id, owner_user_id) VALUES (2, 'me-second')`)
+		}, []string{"project linear:ENG 2"}},
+		"dated in the future": {func(w *world) {
+			times(2, func(i int) { w.jira(fmt.Sprintf("DEMO-%d", i), "me-jira", "todo", day(-1)) })
+		}, []string{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			c.seed(w)
+			assert.Equal(t, c.want, w.shown())
+		})
+	}
+}
+
 func candidates(t *testing.T, w *world) map[string][]Candidate {
 	t.Helper()
 	all, err := Candidates(context.Background(), w.d, now)
@@ -509,6 +597,76 @@ func TestCandidates_NamesPeopleNotAnswered(t *testing.T) {
 	assert.Len(t, got["address"], 15, "also with mail alone")
 }
 
+// TestCandidates_EveryWayToWrite (P3f): a direct message, a mention, a
+// thread the owner wrote in, also when that was long ago, and a mail in either
+// kind of mailbox. A thread the owner never wrote in is not one.
+func TestCandidates_EveryWayToWrite(t *testing.T) {
+	w := newWorld(t)
+	for _, id := range []string{"1:UT", "1:UOLD", "1:UX", "1:UM"} {
+		w.user(id, id)
+	}
+	w.say(dmA, alice, day(1), "hi", "")
+	// One message that is both a mention and a thread reply counts once.
+	root := w.say(release, me, day(2), "mine", "")
+	w.say(release, "1:UT", day(1), "yes <@UME>", root)
+	old := w.say(release, me, day(20), "an old thread", "")
+	w.say(release, me, day(19), "a word more", old)
+	w.say(release, "1:UOLD", day(1), "still here", old)
+	w.say(release, "1:UM", day(1), "hey <@UME>", "")
+	other := w.say(release, bob, day(2), "not yours", "")
+	w.say(release, "1:UX", day(1), "not to the owner", other)
+	w.mail("google@example.com", "", day(1))
+	w.exec(`INSERT INTO email_accounts (id, provider, email_address) VALUES (1, 'imap', 'me@example.com')`)
+	for uid, at := range map[int]time.Time{1: day(1), 2: day(15), 3: day(-1)} {
+		w.exec(`INSERT INTO imap_messages (account_id, uid, from_email, to_json, internal_date) VALUES (1, ?, ?, '["me@example.com"]', ?)`,
+			uid, fmt.Sprintf("imap%d@example.com", uid), at.UTC().Format(time.RFC3339))
+	}
+	got := candidates(t, w)
+	counts := func(kind string) map[string]int {
+		out := map[string]int{}
+		for _, c := range got[kind] {
+			out[c.ID] = c.Count
+		}
+		return out
+	}
+	assert.Equal(t, map[string]int{alice: 1, "1:UT": 1, "1:UOLD": 1, "1:UM": 1}, counts(KindPerson))
+	assert.Equal(t, map[string]int{"google@example.com": 1, "imap1@example.com": 1}, counts("address"), "15 days old and tomorrow's do not count")
+
+	w.exec(`UPDATE google_accounts SET gmail_enabled = 0`)
+	got = candidates(t, w)
+	assert.Equal(t, map[string]int{"imap1@example.com": 1}, counts("address"), "mail turned off")
+}
+
+// A channel the owner is not in is a name only when it mentions them, and
+// one of an account turned off never is.
+func TestCandidates_Channels(t *testing.T) {
+	w := newWorld(t)
+	w.channel("1:C2", "public")
+	w.channel("1:C3", "public")
+	w.channel("2:C1", "public")
+	w.exec(`INSERT INTO slack_accounts (id, team_id, current_user_id, enabled) VALUES (2, 'T2', '2:UME2', 0)`)
+	for _, c := range []string{release, "1:C2", "2:C1"} {
+		w.say(c, bob, day(1), "news", "")
+	}
+	w.mention("1:C3", day(1))
+	w.exec(`UPDATE channels SET is_member = 0 WHERE id IN ('1:C2', '1:C3')`)
+	var ids []string
+	for _, c := range candidates(t, w)[KindChannel] {
+		ids = append(ids, c.ID)
+	}
+	assert.Equal(t, []string{"1:C3", release}, ids)
+}
+
+// A message dated after now (a clock that was off) counts nowhere.
+func TestGuesses_NothingFromTheFuture(t *testing.T) {
+	w := newWorld(t)
+	times(6, func(i int) {
+		w.exchange(dmA, alice, day(-i-1))
+		w.mention(release, day(-i-1))
+	})
+	assert.Empty(t, w.shown())
+}
+
 // A mail the owner only got a copy of is not "wrote to the owner".
 func TestCandidates_CopiesAreLeftOut(t *testing.T) {
 	w := newWorld(t)
@@ -535,7 +693,7 @@ func TestActivity_ReadsARangeNotTheTable(t *testing.T) {
 		args []any
 	}{
 		"direct":   {directSQL, []any{"1:%", 0, 1}},
-		"threads":  {threadsSQL, []any{0, 1, me}},
+		"threads":  {threadsSQL, []any{0, 1, "1:%", me}},
 		"mentions": {mentionsSQL, []any{0, 1, "1:%", me, "a", "b"}},
 	} {
 		plan := queryPlan(t, w.d, q.sql, q.args...)

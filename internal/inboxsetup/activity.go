@@ -106,7 +106,7 @@ func readSlack(ctx context.Context, d *db.DB, owners []slackOwner, now time.Time
 }
 
 // The three reads of one account's window. Each is bounded by an index on
-// the window or on a thread the owner wrote in, never the whole table; the
+// the window or on one thread, never the whole table; the
 // unary + keeps the planner off the indexes that would walk it
 // (TestActivity_ReadsARangeNotTheTable).
 const (
@@ -114,24 +114,25 @@ const (
 	directSQL = `SELECT m.channel_id, m.ts, m.user_id, COALESCE(m.thread_ts, '')
 		FROM channels c CROSS JOIN messages m INDEXED BY idx_messages_channel_ts_unix ON m.channel_id = c.id
 		WHERE c.type = 'dm' AND c.id LIKE ? AND m.ts_unix >= ? AND m.ts_unix <= ? AND m.is_deleted = 0`
-	// threadsSQL: the messages of the threads the owner wrote in, outside
-	// direct messages, the first message of each included.
-	threadsSQL = `WITH own AS MATERIALIZED (
-			SELECT DISTINCT channel_id, COALESCE(NULLIF(thread_ts, ''), ts) AS root
-			FROM messages INDEXED BY idx_messages_ts_unix
-			WHERE ts_unix >= ?1 AND ts_unix <= ?2 AND +user_id = ?3 AND is_deleted = 0)
-		SELECT m.channel_id, m.ts, m.user_id, o.root
-			FROM own o CROSS JOIN messages m INDEXED BY idx_messages_thread
-				ON m.channel_id = o.channel_id AND m.thread_ts = o.root
-			WHERE m.ts != o.root AND m.ts_unix >= ?1 AND m.ts_unix <= ?2 AND m.is_deleted = 0
-				AND NOT EXISTS (SELECT 1 FROM channels c WHERE c.id = o.channel_id AND c.type = 'dm')
+	// threadsSQL: the messages of the threads that got a reply in the window
+	// and that the owner ever wrote in, as the Inbox's thread detector has
+	// it, outside direct messages; the first message of each included.
+	threadsSQL = `WITH joined AS MATERIALIZED (
+			SELECT t.channel_id, t.root FROM (
+				SELECT DISTINCT channel_id, thread_ts AS root FROM messages INDEXED BY idx_messages_ts_unix
+				WHERE ts_unix >= ?1 AND ts_unix <= ?2 AND +channel_id LIKE ?3 AND thread_ts != '' AND thread_ts != ts AND is_deleted = 0) t
+			WHERE NOT EXISTS (SELECT 1 FROM channels c WHERE c.id = t.channel_id AND c.type = 'dm')
+				AND (EXISTS (SELECT 1 FROM messages r INDEXED BY idx_messages_thread
+						WHERE r.channel_id = t.channel_id AND r.thread_ts = t.root AND +r.user_id = ?4 AND r.is_deleted = 0)
+					OR EXISTS (SELECT 1 FROM messages r WHERE r.channel_id = t.channel_id AND r.ts = t.root AND +r.user_id = ?4 AND r.is_deleted = 0)))
+		SELECT m.channel_id, m.ts, m.user_id, j.root
+			FROM joined j CROSS JOIN messages m INDEXED BY idx_messages_thread
+				ON m.channel_id = j.channel_id AND m.thread_ts = j.root
+			WHERE m.ts != j.root AND m.ts_unix >= ?1 AND m.ts_unix <= ?2 AND m.is_deleted = 0
 		UNION ALL
-		SELECT m.channel_id, m.ts, m.user_id, o.root
-			FROM own o CROSS JOIN messages m ON m.channel_id = o.channel_id AND m.ts = o.root
-			WHERE m.ts_unix >= ?1 AND m.ts_unix <= ?2 AND m.is_deleted = 0
-				AND EXISTS (SELECT 1 FROM messages r INDEXED BY idx_messages_thread
-					WHERE r.channel_id = o.channel_id AND r.thread_ts = o.root AND r.ts != o.root)
-				AND NOT EXISTS (SELECT 1 FROM channels c WHERE c.id = o.channel_id AND c.type = 'dm')`
+		SELECT m.channel_id, m.ts, m.user_id, j.root
+			FROM joined j CROSS JOIN messages m ON m.channel_id = j.channel_id AND m.ts = j.root
+			WHERE m.ts_unix >= ?1 AND m.ts_unix <= ?2 AND m.is_deleted = 0`
 	// mentionsSQL: the messages that name the owner.
 	mentionsSQL = `SELECT m.channel_id, m.ts, m.user_id, COALESCE(m.thread_ts, '')
 		FROM messages m INDEXED BY idx_messages_ts_unix
@@ -147,7 +148,7 @@ func (a slackActivity) addAccount(ctx context.Context, d *db.DB, o slackOwner, n
 	if err != nil {
 		return err
 	}
-	threads, err := slackMessages(ctx, d, now.Location(), threadsSQL, from, to, o.user)
+	threads, err := slackMessages(ctx, d, now.Location(), threadsSQL, from, to, prefix, o.user)
 	if err != nil {
 		return err
 	}
@@ -170,7 +171,7 @@ func (a slackActivity) addAccount(ctx context.Context, d *db.DB, o slackOwner, n
 	for _, m := range mentions {
 		a.mentions.add(m.channel, m.at)
 	}
-	for _, talk := range append(directTalks(direct), threadTalks(threads)...) {
+	for _, talk := range append(directTalks(direct, o.user), threadTalks(threads)...) {
 		a.addAnswers(talk, o.user)
 	}
 	return nil
@@ -200,25 +201,25 @@ func slackMessages(ctx context.Context, d *db.DB, loc *time.Location, query stri
 }
 
 // directTalks splits direct messages into conversations: the channel's main
-// line, and each thread with its first message.
-func directTalks(msgs []slackMessage) [][]slackMessage {
-	roots := map[[2]string]bool{}
+// line, and each thread. A thread's first message belongs to the thread when
+// the owner answered there, else to the main line, never to both: one
+// question must not count as two answers.
+func directTalks(msgs []slackMessage, owner string) [][]slackMessage {
+	answered := map[[2]string]bool{}
 	for _, m := range msgs {
-		if m.isReply() {
-			roots[[2]string{m.channel, m.thread}] = true
+		if m.isReply() && m.user == owner {
+			answered[[2]string{m.channel, m.thread}] = true
 		}
 	}
 	talks := map[[2]string][]slackMessage{}
 	for _, m := range msgs {
+		key := [2]string{m.channel, ""}
 		if m.isReply() {
-			key := [2]string{m.channel, m.thread}
-			talks[key] = append(talks[key], m)
-			continue
+			key[1] = m.thread
+		} else if answered[[2]string{m.channel, m.ts}] {
+			key[1] = m.ts
 		}
-		talks[[2]string{m.channel, ""}] = append(talks[[2]string{m.channel, ""}], m)
-		if key := [2]string{m.channel, m.ts}; roots[key] {
-			talks[key] = append(talks[key], m)
-		}
+		talks[key] = append(talks[key], m)
 	}
 	return values(talks)
 }
@@ -374,8 +375,12 @@ func readProjects(ctx context.Context, d *db.DB, owner db.Owner, now time.Time) 
 	if err != nil {
 		return nil, err
 	}
+	linearIDs, err := d.OwnerLinearIDs(owner)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := d.QueryContext(ctx, `SELECT tracker, account_id, key, assignee_id, assignee_slack_id, status_category, updated_at
-		FROM tracker_issues WHERE is_deleted = 0 AND updated_at >= ?`, now.Add(-window).UTC().Format("2006-01-02T15:04:05"))
+		FROM tracker_issues WHERE is_deleted = 0 AND updated_at >= ?`, db.FormatJiraTime(now.Add(-window)))
 	if err != nil {
 		return nil, fmt.Errorf("counting the tickets: %w", err)
 	}
@@ -388,11 +393,11 @@ func readProjects(ctx context.Context, d *db.DB, owner db.Owner, now time.Time) 
 			return nil, fmt.Errorf("counting the tickets: %w", err)
 		}
 		i := strings.LastIndex(key, "-")
-		at, ok := parseIssueTime(updated)
+		sec, ok := db.ParseJiraTime(updated)
+		at := time.Unix(sec, 0).In(now.Location())
 		if i <= 0 || !ok || at.After(now) || !live[trackerAccount{tracker, account}] {
 			continue
 		}
-		at = at.In(now.Location())
 		id := tracker + ":" + key[:i]
 		p := out[id]
 		if p == nil {
@@ -400,7 +405,7 @@ func readProjects(ctx context.Context, d *db.DB, owner db.Owner, now time.Time) 
 			out[id] = p
 		}
 		p.all.add(at)
-		if category != "done" && isOwnTicket(owner, tracker, assignee, assigneeSlack) {
+		if category != "done" && isOwnTicket(owner, linearIDs, tracker, assignee, assigneeSlack) {
 			p.assigned.add(at)
 		}
 	}
@@ -431,29 +436,16 @@ func liveTrackers(d *db.DB) (map[trackerAccount]bool, error) {
 	return live, nil
 }
 
-// isOwnTicket follows the Inbox detectors: the owner's id in the tracker, or
+// isOwnTicket follows the Inbox detectors: the owner's ids in the tracker, or
 // the owner's Slack id when the tracker's own is not known.
-func isOwnTicket(owner db.Owner, tracker, assignee, assigneeSlack string) bool {
-	slackID := owner.SlackUserID
-	if tracker == db.TrackerLinear {
-		if len(owner.LinearUserIDs) > 0 {
-			return slices.Contains(owner.LinearUserIDs, assignee)
-		}
-		return slackID != "" && assigneeSlack == slackID
-	}
-	if owner.JiraAccountID != "" {
+func isOwnTicket(owner db.Owner, linearIDs []string, tracker, assignee, assigneeSlack string) bool {
+	switch {
+	case tracker == db.TrackerLinear && len(linearIDs) > 0:
+		return slices.Contains(linearIDs, assignee)
+	case tracker == db.TrackerLinear:
+		return owner.SlackUserID != "" && assigneeSlack == owner.SlackUserID
+	case owner.JiraAccountID != "":
 		return assignee == owner.JiraAccountID
 	}
-	return slackID != "" && assignee == slackID
-}
-
-// parseIssueTime reads a tracker's updated_at: RFC 3339, or Jira's
-// "2026-01-02T15:04:05.000+0000".
-func parseIssueTime(s string) (time.Time, bool) {
-	for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05.999-0700"} {
-		if t, err := time.Parse(layout, s); err == nil {
-			return t, true
-		}
-	}
-	return time.Time{}, false
+	return owner.SlackUserID != "" && assignee == owner.SlackUserID
 }

@@ -49,7 +49,7 @@ func guesses(ctx context.Context, d *db.DB, rules []inboxrules.Rule, now time.Ti
 	if err != nil {
 		return nil, err
 	}
-	people, err := readPeople(ctx, d, owners)
+	people, err := readPeople(ctx, d)
 	if err != nil {
 		return nil, err
 	}
@@ -173,7 +173,7 @@ func Candidates(ctx context.Context, d *db.DB, now time.Time) ([]Candidate, erro
 	if err != nil {
 		return nil, err
 	}
-	people, err := readPeople(ctx, d, owners)
+	people, err := readPeople(ctx, d)
 	if err != nil {
 		return nil, err
 	}

@@ -24,6 +24,7 @@ const (
 	sentenceNotDesktop  = "Couldn't save the Inbox setup: the owner changes it in Watchtower Desktop."
 	sentenceState       = "Couldn't save the Inbox setup: Watchtower doesn't know this state."
 	sentenceEmptyRule   = "Couldn't save the Inbox setup: a rule names no person, channel, project or kind."
+	sentenceBadRule     = "Couldn't save the Inbox setup: a rule holds something Watchtower doesn't know."
 	sentenceStale       = "The rules changed meanwhile. Look again."
 	sentenceTooManyRule = "Up to 20 rules. Remove %d to go on"
 )
@@ -31,6 +32,10 @@ const (
 // Register registers inbox.setup.get and inbox.setup.save. The save is the
 // owner's own change (spec C24): it runs only for the signed Watchtower
 // Desktop on the socket, so an agent cannot fold people's messages away.
+//
+// The get declares the setup's own tables only: how many items wait and the
+// guesses move with every sync, and a screen that needs a live count has the
+// feed.
 func Register(r *tower.Registry) {
 	tower.Register(r, "inbox.setup.get", get, tower.Spec{Read: true, ChangeTables: setupTables})
 	tower.Register(r, "inbox.setup.save", save, tower.Spec{Idempotent: true, ChangeTables: append(slices.Clone(setupTables), "inbox_items")})
@@ -114,6 +119,9 @@ func save(ctx context.Context, c *tower.Ctx, req api.InboxSetupSaveRequest) (api
 			Senders: r.Senders, Channels: r.Channels, Projects: r.Projects, Kinds: r.Kinds,
 		})
 	}
+	if req.State == "rules" && !wellFormed(rules) {
+		return api.InboxSetupSaveResponse{}, tower.Refuse(api.CodeUnsupported, sentenceBadRule)
+	}
 	res, err := c.Write(ctx, func(tx *sql.Tx) (any, error) {
 		var next int64
 		var err error
@@ -128,6 +136,28 @@ func save(ctx context.Context, c *tower.Ctx, req api.InboxSetupSaveRequest) (api
 		return api.InboxSetupSaveResponse{}, refusal(err, len(rules))
 	}
 	return res.(api.InboxSetupSaveResponse), nil
+}
+
+// wellFormed refuses what would be saved and never work: an unknown kind, an
+// empty value, an unknown action or origin, one key twice. A rule with no
+// list is left to the save, which knows what is stored.
+func wellFormed(rules []inboxrules.Rule) bool {
+	keys := map[string]bool{}
+	for _, r := range rules {
+		if r.Key != "" && keys[r.Key] {
+			return false
+		}
+		keys[r.Key] = true
+		if r.NamesNothing() {
+			continue
+		}
+		if r.Action != inboxrules.ActionTop && r.Action != inboxrules.ActionFold || r.Origin != "words" && r.Origin != "guess" ||
+			slices.Contains(slices.Concat(r.Senders, r.Channels, r.Projects), "") ||
+			slices.ContainsFunc(r.Kinds, func(k string) bool { return !inboxrules.IsKind(k) }) {
+			return false
+		}
+	}
+	return true
 }
 
 func ownerOnly(ctx context.Context, o tower.Origin) error {

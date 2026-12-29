@@ -87,6 +87,16 @@ const kindDM = "dm"
 // KindOf is the kind of a trigger, "" when rules do not match that trigger.
 func KindOf(trigger string) string { return triggerKinds[trigger] }
 
+// IsKind says whether kind is one a rule can name.
+func IsKind(kind string) bool {
+	for _, k := range triggerKinds {
+		if k == kind {
+			return true
+		}
+	}
+	return false
+}
+
 // Triggers lists the triggers rules match, sorted.
 func Triggers() []string {
 	out := make([]string, 0, len(triggerKinds))

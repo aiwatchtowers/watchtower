@@ -201,6 +201,20 @@ func TestSetupSave_RefusesWhatIsNotASetup(t *testing.T) {
 	w := newWorld(t)
 	w.refused(theApp, saveRequest("a", "new", 0), api.CodeUnsupported, sentenceState)
 	w.refused(theApp, saveRequest("b", "rules", 0, fold("empty")), api.CodeUnsupported, sentenceEmptyRule)
+	bad := func(change func(*api.InboxRule)) api.InboxRule {
+		r := fold("x", alice)
+		change(&r)
+		return r
+	}
+	for name, rules := range map[string][]api.InboxRule{
+		"kind":   {bad(func(r *api.InboxRule) { r.Kinds = []string{"phone"} })},
+		"value":  {bad(func(r *api.InboxRule) { r.Senders = []string{""} })},
+		"action": {bad(func(r *api.InboxRule) { r.Action = "hide" })},
+		"origin": {bad(func(r *api.InboxRule) { r.Origin = "model" })},
+		"twice":  {fold("x", alice), fold("x", bob)},
+	} {
+		w.refused(theApp, saveRequest(name, "rules", 0, rules...), api.CodeUnsupported, sentenceBadRule)
+	}
 }
 
 // TestSetupSave_NoRulesUnfoldsAndStaysSetUp: the last rule is removed.

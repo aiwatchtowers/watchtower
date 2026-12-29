@@ -13,15 +13,22 @@ import (
 const slackbot = "USLACKBOT"
 
 // readPeople is the name of every Slack person a rule may name: bots,
-// deactivated people and the owner, under the id of any connected account,
-// are left out.
-func readPeople(ctx context.Context, d *db.DB, owners []slackOwner) (map[string]string, error) {
+// deactivated people and the owner, under the id of any account ever
+// connected, are left out, and so is a person whose profile is not synced
+// yet: the name is then only an id, and nothing says it is not a bot.
+func readPeople(ctx context.Context, d *db.DB) (map[string]string, error) {
+	accounts, err := d.ListSlackAccounts()
+	if err != nil {
+		return nil, err
+	}
 	self := map[string]bool{slackbot: true}
-	for _, o := range owners {
-		self[rawID(o.user)] = true
+	for _, a := range accounts {
+		if a.CurrentUserID != "" {
+			self[watchtowerslack.RawID(a.CurrentUserID)] = true
+		}
 	}
 	rows, err := d.QueryContext(ctx, `SELECT id, COALESCE(NULLIF(display_name, ''), NULLIF(real_name, ''), name)
-		FROM users WHERE COALESCE(is_bot_override, is_bot) = 0 AND is_deleted = 0`)
+		FROM users WHERE COALESCE(is_bot_override, is_bot) = 0 AND is_deleted = 0 AND is_stub = 0`)
 	if err != nil {
 		return nil, fmt.Errorf("reading the names of people: %w", err)
 	}
@@ -32,7 +39,7 @@ func readPeople(ctx context.Context, d *db.DB, owners []slackOwner) (map[string]
 		if err := rows.Scan(&id, &name); err != nil {
 			return nil, fmt.Errorf("reading the names of people: %w", err)
 		}
-		if !self[rawID(id)] {
+		if !self[watchtowerslack.RawID(id)] {
 			names[id] = name
 		}
 	}
@@ -69,11 +76,6 @@ func readChannels(ctx context.Context, d *db.DB) (map[string]channel, error) {
 func projectName(id string) string {
 	_, key, _ := strings.Cut(id, ":")
 	return key
-}
-
-func rawID(id string) string {
-	_, raw, _ := watchtowerslack.SplitAccountID(id)
-	return raw
 }
 
 func accountOf(id string) int64 {
