@@ -67,15 +67,61 @@ struct InboxPhoneList: Equatable {
         }
     }
 
+    /// "Folded by your rules" (quiet start spec §1.4, `InboxFoldedGroup`): the last thing under All, closed until
+    /// opened on this screen (never remembered). Its rows wait for nothing and are in no count but its own.
+    struct FoldedGroup: Equatable {
+        /// Every folded item, the ones the hub did not send included.
+        let count: Int
+        let isOpen: Bool
+        /// "▸ Folded by your rules · 11"; ▾ while open.
+        let label: String
+        /// The rows the hub sent, each with its rule's label as the second line; empty while closed.
+        let rows: [InboxPhoneRow]
+        /// "250 more on your Mac", the open group's last line; nil while closed or when every row is here.
+        let moreLine: String?
+
+        init(_ group: InboxFoldedGroup, isOpen: Bool) {
+            count = group.count
+            self.isOpen = isOpen
+            label = InboxPhoneText.foldedFold(group.label, isOpen: isOpen)
+            rows = isOpen ? group.entries.map(InboxPhoneRow.init) : []
+            moreLine = isOpen && group.more > 0 ? InboxPhoneText.moreOnYourMac(group.more) : nil
+        }
+    }
+
+    /// What the list draws, top to bottom (`parts`).
+    enum Part: Equatable, Identifiable {
+        case section(Section)
+        /// "Set up the Inbox on your Mac" (quiet start spec §1.8).
+        case setupLine
+        /// The hub's waiting cut line when no Waiting for you group is there to carry it.
+        case waitingMore(String)
+        case folded(FoldedGroup)
+
+        var id: String {
+            switch self {
+            case let .section(section): "section-\(section.id)"
+            case .setupLine: "setup-line"
+            case .waitingMore: "waiting-more"
+            case .folded: "folded"
+            }
+        }
+    }
+
     let filter: InboxListFilter
     /// The filter's name: "All", "Needs approval", a folder's title.
     let title: String
     let sections: [Section]
     /// "4 more waiting — open on the Mac": waiting cards the hub's limit cut (`FolderMore.waiting`).
     let waitingMoreLine: String?
+    /// Under All, once the Inbox is set up and while its rules fold anything.
+    let folded: FoldedGroup?
+    /// Under All while the Inbox is not set up (`FeedSetup.isNew`); never from a Mac that sends no `setup`.
+    let showsSetupLine: Bool
 
     /// `expanding`: the cards whose thread fold is open; `earlierFolded`: the remembered Earlier fold; `olderOpen`:
-    /// the Older fold opened on this screen (All only; any other filter has none).
+    /// the Older fold opened on this screen (All only; any other filter has none); `foldedOpen`: the folded group
+    /// opened on this screen (All only).
     init(
         feed: Feed,
         filter: InboxListFilter,
@@ -84,7 +130,8 @@ struct InboxPhoneList: Equatable {
         timeZone: TimeZone = .current,
         expanding: Set<String>,
         earlierFolded: Bool,
-        olderOpen: Bool
+        olderOpen: Bool,
+        foldedOpen: Bool = false
     ) {
         let model = InboxListModel(
             feed: feed, filter: filter, platform: .phone, hidden: hidden, now: now, timeZone: timeZone, expanding: expanding,
@@ -93,6 +140,8 @@ struct InboxPhoneList: Equatable {
         self.filter = filter
         title = model.title
         waitingMoreLine = model.waitingMoreLine
+        folded = model.folded.map { FoldedGroup($0, isOpen: foldedOpen) }
+        showsSetupLine = filter == .all && feed.setup?.isNew == true
         sections = model.groups.map { group in
             // Earlier alone (a folder of old cards) stays open: a fold over everything would show an empty screen.
             let foldable = group.group == .earlier && model.groups.count > 1
@@ -131,6 +180,23 @@ struct InboxPhoneList: Equatable {
         return items
     }
 
+    /// The sections in order, with the setup line below what waits (after Waiting for you; first when nothing
+    /// waits) and the folded group last.
+    var parts: [Part] {
+        var parts = sections.map(Part.section)
+        let waiting = sections.firstIndex { $0.group == .waiting }
+        if showsSetupLine {
+            parts.insert(.setupLine, at: waiting.map { $0 + 1 } ?? 0)
+        }
+        if waiting == nil, let waitingMoreLine {
+            parts.append(.waitingMore(waitingMoreLine))
+        }
+        if let folded {
+            parts.append(.folded(folded))
+        }
+        return parts
+    }
+
     /// The list holds an Older fold (under All, while anything older waits).
     var hasOlderFold: Bool {
         sections.contains { $0.items.contains { if case .olderFold = $0 { true } else { false } } }
@@ -143,7 +209,7 @@ struct InboxPhoneList: Equatable {
                     guard case let .row(row) = item else { return [] }
                     return row.toneUses
                 }
-        }
+        } + (folded?.rows.flatMap(\.toneUses) ?? [])
     }
 }
 
