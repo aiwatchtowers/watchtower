@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Watchman chat on the iPhone: its own screen</title>
+<style>
+:root{color-scheme:light dark;--page:light-dark(#e9e9ec,#0c0c0d);--ink:light-dark(#1d1d1f,#ececee);--pdim:light-dark(#62626a,#9a9aa2);--rule:light-dark(#cfcfd6,#343438);--mark:light-dark(#c2410c,#ff9f5a);--markink:light-dark(#fff,#0c0c0d)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--page);color:var(--ink);font:14px/1.45 -apple-system,"SF Pro Text",Inter,system-ui,sans-serif;padding:28px 20px 60px}
+h1{font-size:26px;line-height:1.15;margin:0 0 6px}h2{font-size:19px;margin:0 0 4px}
+.sub{color:var(--pdim);margin:0 0 14px;max-width:76ch}
+section{border-top:1px solid var(--rule);margin-top:34px;padding-top:20px}
+.legend{margin:0;padding:0;list-style:none;max-width:86ch}.legend li{display:flex;gap:9px;padding:4px 0}
+.n{flex:none;display:inline-grid;place-items:center;width:20px;height:20px;border-radius:99px;background:var(--mark);color:var(--markink);font:700 12px/1 -apple-system,system-ui,sans-serif}
+.row{display:flex;flex-wrap:wrap;gap:28px 26px;align-items:flex-start}
+figure{margin:0}figcaption{font-size:13px;color:var(--pdim);padding-top:9px}figcaption b{color:var(--ink)}
+.tag{font-size:12px;font-weight:700;margin:0 0 7px;display:flex;gap:7px}.tag.after{color:var(--mark)}
+/* The phone: real points, scaled as a whole. */
+.ph{--z:.7;--bg:light-dark(#fff,#000);--fg:light-dark(#000,#fff);--dim:light-dark(#6c6c70,#98989f);--sep:light-dark(#d1d1d6,#38383a);--fill:light-dark(#f2f2f7,#1c1c1e);--blue:light-dark(#007aff,#0a84ff);--purple:light-dark(#af52de,#bf5af2);--ptext:light-dark(#8944ab,#da8fff);--green:light-dark(#34c759,#30d158);--orange:light-dark(#ff9500,#ff9f0a);--rest:light-dark(#d8d8de,#48484a);
+ zoom:var(--z);position:relative;display:flex;flex-direction:column;overflow:hidden;background:var(--bg);color:var(--fg);border-radius:44px;outline:9px solid light-dark(#1d1d1f,#3a3a3d);margin:9px;font:17px/22px -apple-system,"SF Pro Text",system-ui,sans-serif}
+.ph.se{width:375px;height:667px;border-radius:12px}.ph.reg{width:393px;height:852px}
+.ph.cut{height:560px}
+.sb{flex:none;display:flex;justify-content:space-between;align-items:flex-end;padding:0 26px;font-size:15px;font-weight:600}
+.se .sb{height:20px;font-size:12px;line-height:18px;padding:0 8px}.reg .sb{height:59px;padding-bottom:12px}
+.nav{flex:none;height:44px;display:flex;align-items:center;justify-content:space-between;padding:0 12px;border-bottom:.5px solid var(--sep);position:relative}
+.nav .b{color:var(--blue);width:34px;font-size:30px;line-height:30px}.nav svg{display:block}
+.ttl{display:flex;align-items:center;gap:8px}.ttl strong{display:block;font-size:17px;line-height:20px;font-weight:600}.ttl small{display:block;font-size:12px;line-height:14px;color:var(--dim)}
+.sh{flex:none;border-radius:99px;background:var(--purple);display:grid;place-items:center}
+.card{flex:none;margin:8px 16px;border:1px solid color-mix(in srgb,var(--purple) 30%,transparent);background:color-mix(in srgb,var(--purple) 10%,transparent);border-radius:10px;padding:10px 12px;font-size:12px;line-height:16px;display:flex;flex-direction:column;gap:6px;position:relative}
+.card .g{font-size:16px;line-height:21px;font-weight:600}.sp{display:flex;justify-content:space-between;align-items:center}.sp b{font-weight:600}
+.chip{background:var(--purple);color:light-dark(#fff,#000);border-radius:99px;padding:2px 8px;font-weight:600;font-size:12px}
+.bar{display:flex;gap:2px;height:6px;border-radius:9px;overflow:hidden}.bar i{flex:1;background:var(--rest)}.bar .gr{background:var(--green)}.bar .bl{background:var(--blue)}.bar .pu{background:var(--purple)}
+.lg i{display:inline-block;width:6px;height:6px;border-radius:9px;margin:0 4px 1px 0}.lg span{margin-right:8px;color:var(--dim)}
+.goal{flex:none;height:44px;display:flex;align-items:center;gap:7px;padding:0 16px;font-size:13px;border-bottom:.5px solid var(--sep);background:color-mix(in srgb,var(--purple) 10%,transparent);position:relative}
+.goal b{color:var(--ptext);font-weight:600}.goal span{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.goal em{font-style:normal;color:var(--dim)}
+.feed{flex:1;overflow:hidden;position:relative;display:flex;flex-direction:column;justify-content:flex-end;padding:0 16px 8px}
+.feed::after{content:"";margin-bottom:auto}.pair{display:flex;flex-wrap:wrap;gap:26px}
+.feed>*{flex:none}
+.w{display:flex;gap:8px;margin-top:12px}.w .h{font-size:12px;line-height:16px;color:var(--dim);margin-bottom:2px}.w .h b{color:var(--ptext);font-weight:600}
+.o{align-self:flex-end;margin:12px 0 0 40px;background:var(--blue);color:#fff;border-radius:16px;padding:8px 12px;position:relative}.o.p{opacity:.6}
+.st{align-self:flex-end;font-size:12px;line-height:16px;color:var(--dim);margin-top:3px;position:relative}
+.busy{align-self:stretch;margin-top:8px;font-size:13px;line-height:18px;color:var(--dim);display:flex;gap:8px;align-items:center;position:relative}
+.spin{flex:none;width:14px;height:14px;border-radius:99px;border:2px solid var(--rest);border-top-color:var(--dim)}
+.jump{position:absolute;left:50%;transform:translateX(-50%);bottom:10px;background:var(--blue);color:#fff;font-size:12px;line-height:16px;font-weight:500;border-radius:99px;padding:2px 8px;box-shadow:0 1px 4px #0005;white-space:nowrap}
+.strip{flex:none;height:44px;display:flex;justify-content:flex-end;align-items:center;padding-right:12px;position:relative}
+.jr{width:36px;height:36px;border-radius:99px;background:var(--fill);border:.5px solid var(--sep);display:grid;place-items:center;color:var(--blue);font-size:19px;box-shadow:0 1px 3px #0003;position:relative}
+.cmp{flex:none;padding:12px;display:flex;flex-direction:column;gap:4px;border-top:.5px solid var(--sep)}
+.cr{display:flex;align-items:flex-end;gap:8px}.plus{flex:none;width:34px;height:34px;margin-bottom:5px;border-radius:99px;background:var(--fill);display:grid;place-items:center;font-size:23px;color:var(--dim)}
+.fld{flex:1;background:var(--fill);border-radius:22px;min-height:44px;padding:11px 14px;position:relative}.fld.e{color:var(--dim)}
+.send{flex:none;width:44px;height:44px;border-radius:99px;display:grid;place-items:center;font-size:22px;font-weight:700;background:var(--fill);color:var(--dim)}.send.on{background:var(--purple);color:light-dark(#fff,#000)}
+.send s{width:14px;height:14px;border-radius:3px;background:currentColor}
+.er{font-size:12px;line-height:16px;color:var(--dim)}
+.q{font-size:12px;line-height:16px;color:var(--dim)}.qr{display:flex;gap:10px;align-items:center;font-size:13px;background:var(--fill);border-radius:8px;padding:6px 10px;margin-top:3px;color:var(--fg)}.qr span{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.qr a{color:var(--blue)}
+.home{flex:none;height:0}.reg .home{height:34px;display:grid;place-items:end center;padding-bottom:8px}.reg .home i{width:134px;height:5px;border-radius:9px;background:var(--fg)}
+.kb{flex:none;background:light-dark(#d1d3d9,#2b2b2d);height:260px;padding:0 3px;display:flex;flex-direction:column}.reg .kb{height:336px}
+.sg{height:44px;display:flex;align-items:center;justify-content:space-around;font-size:16px}.kr{display:flex;justify-content:center;gap:6px;height:54px;padding:5px 3px}.reg .kr{height:56px}
+.kr i{font-style:normal;flex:0 1 32px;display:grid;place-items:center;border-radius:5px;background:light-dark(#fff,#6a6a6c);font-size:21px;box-shadow:0 1px 0 #0004}.kr .d{background:light-dark(#abb0ba,#464648);flex:0 0 42px;font-size:15px}.kr .s{flex:1;font-size:15px}.kr .r{flex:0 0 88px}
+.lrow{flex:none;margin:4px 16px;background:var(--fill);border-radius:10px;min-height:44px;display:flex;align-items:center;gap:10px;padding:8px 12px;position:relative}.lrow>span:not(.sh):not(.n){flex:1}.lrow em{font-style:normal;color:var(--dim)}
+.jc{flex:none;margin:4px 16px;background:var(--fill);border-radius:10px;padding:10px 12px;font-size:13px;line-height:18px;position:relative}.jc small{display:block;font-size:12px;color:var(--dim)}
+.mk{position:absolute;z-index:3;width:26px;height:26px;font-size:16px}
+.cnt{position:absolute;z-index:2;left:3px;top:4px;bottom:4px;width:7px;border:2px solid var(--mark);border-right:0}
+</style></head><body>
+<h1>Watchman chat on the iPhone: its own screen</h1>
+<p class="sub">Sample data. Phones are drawn in real points and scaled down. "Today" is drawn from the app's code; sizes come from the code and from usual system heights, not from a phone screenshot. The page follows your light or dark setting; the last section shows both.</p>
+<h2>What changes</h2>
+<ol class="legend" id="lg"></ol>
+<main id="m"></main>
+<script>{
+const N=(n,s='')=>`<span class="n mk" style="${s}">${n}</span>`;
+const sh=z=>`<span class="sh" style="width:${z}px;height:${z}px"><svg width="${z*.56}" height="${z*.6}" viewBox="0 0 16 18"><path d="M8 1 15 3.5V9c0 4-3 6.6-7 8-4-1.400-7-4-7-8V3.500z" fill="none" stroke="#fff" stroke-width="1.600"/><path d="M8 1v16C4 15.600 1 13 1 9V3.500z" fill="#fff"/></svg></span>`;
+const GOAL='Export the weekly report to PDF and share it with the team';
+const nav=`<div class="nav"><span class="b">‹</span><span class="ttl">${sh(30)}<span><strong>Watchman</strong><small>#10 Weekly report · 6 h 25 m</small></span></span><svg width="34" height="24" viewBox="0 0 34 24" style="color:var(--blue)"><g fill="none" stroke="currentColor" stroke-width="1.700"><circle cx="20" cy="12" r="10"/></g><g fill="currentColor"><circle cx="15.500" cy="12" r="1.500"/><circle cx="20" cy="12" r="1.500"/><circle cx="24.500" cy="12" r="1.500"/></g></svg></div>`;
+const card=`<div class="card"><div class="g">${GOAL}</div><div class="sp"><b>1 of 3 criteria</b><span class="chip">Working</span></div><div class="bar"><i class="gr"></i><i></i><i></i></div><div class="sp"><b>1 of 4 tasks</b><span style="color:var(--dim)">25%</span></div><div class="bar"><i class="gr"></i><i class="bl"></i><i class="pu"></i><i></i></div><div class="sp lg"><div><span><i style="background:var(--green)"></i>1 merged</span><span><i style="background:var(--blue)"></i>1 review</span><span><i style="background:var(--purple)"></i>1 coding</span></div><b style="color:var(--ptext)">Progress ›</b></div></div>`;
+const goal=(m='')=>`<div class="goal"><b>Goal</b><span>${GOAL}</span><em>›</em>${m}</div>`;
+const w=(t,time='14:10')=>`<div class="w">${sh(26)}<div><div class="h"><b>Watchman</b> · ${time}</div>${t}</div></div>`;
+const o=(t,c='',m='')=>`<div class="o ${c}">${t}${m}</div>`;
+const st=(t,m='')=>`<div class="st">${t}${m}</div>`;
+const think=w('<span style="color:var(--dim);display:flex;gap:6px;align-items:center"><i class="spin"></i>Thinking…</span>','14:12');
+const busy=(t,m='')=>`<div class="busy"><i class="spin"></i><span>${t}</span>${m}</div>`;
+const LONG='The export task is in review. Two of its checks passed and one waits: the page numbers are off when the report is longer than ten pages. I asked the agent to fix that first, then to run the export on last week’s report.';
+const talk=w('The first criterion is met: the report opens as a PDF. I told the agent to go on with the sharing step.','14:02')+o('How far is the export?')+w(LONG);
+const ASK='Also add the totals table to the last page';
+const feed=(h,m='')=>`<div class="feed">${h}${m}</div>`;
+const cmp=({text='',btn='↑',on=false,line='',q='',m=''}={})=>`<div class="cmp">${q}<div class="cr"><span class="plus">+</span><div class="fld ${text?'':'e'}">${text||'Message Watchman…'}${m}</div><span class="send ${on?'on':''}">${btn}</span></div>${line?`<div class="er">${line}</div>`:''}</div>`;
+const keys=(s,a='',b='')=>`<div class="kr">${a}${[...s].map(k=>`<i>${k}</i>`).join('')}${b}</div>`;
+const kb=`<div class="kb"><div class="sg"><span>I</span><span>The</span><span>I’m</span></div>${keys('qwertyuiop')}${keys('asdfghjkl')}${keys('zxcvbnm','<i class="d">⇧</i>','<i class="d">⌫</i>')}<div class="kr"><i class="d">123</i><i class="s">space</i><i class="d r">return</i></div></div>`;
+const home='<div class="home"><i></i></div>',stop='<s></s>';
+const ph=(k,body,scheme='')=>`<div class="ph ${k}" ${scheme?`style="color-scheme:${scheme}"`:''}><div class="sb"><span>9:41</span><span>100%</span></div>${body}</div>`;
+const fig=(kind,label,phone,cap,wd)=>`<figure style="width:${wd}px"><div class="tag ${kind}">${kind=='after'?'After':'Today'}<span>· ${label}</span></div>${phone}<figcaption>${cap}</figcaption></figure>`;
+const T=(l,p,c,wd=294)=>fig('today',l,p,c,wd),A=(l,p,c,wd=294)=>fig('after',l,p,c,wd);
+const sec=(t,s,f)=>`<section><h2>${t}</h2><p class="sub">${s}</p><div class="row">${f.join('')}</div></section>`;
+const cnt='<span class="cnt"></span>';
+const L='<b class="lines"></b>';
+const jump='<span class="jump">↓ Jump to latest</span>';
+const strip=(m='')=>`<div class="strip"><span class="jr">↓</span>${m}</div>`;
+const sess=nav+card+`<div class="lrow">${sh(26)}<span>Chat with Watchman</span><em>›</em>${N(1,'right:-9px;top:-11px')}</div><div class="jc"><small>Latest in the journal</small>Told the agent to go on with the sharing step.${N(1,'right:-9px;top:-11px')}</div><div style="flex:1"></div>`+home;
+const chat=(m=1)=>nav+goal(m?N(2,'right:4px;top:31px'):'')+feed(talk)+cmp()+home;
+const up=w('The first criterion is met: the report opens as a PDF. I told the agent to go on with the sharing step.','14:02')+o('How far is the export?')+w(LONG+' After that I will check the shared file myself.');
+const S=(body,c)=>ph('reg cut',nav+body[0]+body[1]+body[2],c);
+const seen=w('Export is done. I am checking the file.','14:10');
+const kept=N(5,'right:8px;top:-15px');
+
+document.getElementById('lg').innerHTML=[
+'<b>Chat with Watchman</b> is a row on the session screen, under the goal card. It opens the chat as its own screen. The “Latest in the journal” card moves from the empty chat to this screen.',
+'On the chat screen the goal is <b>one line</b>. A tap opens the goal sheet the app has today. The full card stays on the session screen.',
+'<b>Jump to latest</b> is a small round button at the right. It gets its own strip while it shows, so it covers no text.',
+'The message shows <b>once</b>: the bubble is in the chat and the field looks empty at once.',
+'If the send fails, the text is <b>back in the field</b> with the error line, as today. Nothing is lost.',
+'The bubble says <b>Received</b> as soon as the Mac has the message. Today it says “Sending…” until the Mac has prepared the answer.',
+'When Watchman is busy with its own check, a line under the bubble <b>says so</b>.'
+].map((t,i)=>`<li><span class="n">${i+1}</span><span>${t}</span></li>`).join('');
+
+document.getElementById('m').innerHTML=[
+sec('A. The chat gets its own screen','Today the goal card and the chat share one screen. After, the session screen keeps the card, and the chat is one tap away with room for any topic.',[
+ T('session screen',ph('reg',nav+card+feed(talk)+cmp()+home),'The goal card is always above the chat.'),
+ A('session screen',ph('reg',sess),'Same card, then the new row. “Latest in the journal” is the card an empty chat shows today; it moves here.'),
+ A('chat screen',ph('reg',chat()),'Title, one goal line, the chat, the field.')]),
+sec('B. Keyboard open','The bracket marks the chat area. The line counts are measured on these drawings (22 pt a line).',[
+ T('small phone, 667 pt high',ph('se',nav+card+feed(talk,cnt)+cmp()+kb),`Room for ${L} of chat.`,281),
+ A('small phone, 667 pt high',ph('se',nav+goal(N(2,'right:4px;top:31px'))+feed(talk,cnt)+cmp()+kb),`Room for ${L}.`,281),
+ T('regular phone, 852 pt high',ph('reg',nav+card+feed(talk,cnt)+cmp()+kb),`Room for ${L}.`),
+ A('regular phone, 852 pt high',ph('reg',nav+goal(N(2,'right:4px;top:31px'))+feed(talk,cnt)+cmp()+kb),`Room for ${L}.`)]),
+sec('C. Jump to latest','Shown only after you scroll up, as today.',[
+ T('scrolled up',ph('se',nav+card+feed(up,jump)+cmp()+kb),'The button lies on the text.',281),
+ A('scrolled up',ph('se',nav+goal()+feed(up,cnt)+strip(N(3,'right:46px;top:9px'))+cmp()+kb),`The strip under the text holds the button: ${L} stay visible. At the newest message the strip is gone.`,281)]),
+sec('D. After a send','Keyboard closed; the phone is drawn shorter than it is. The three moments of one send.',[
+ '<div class="pair">'+T('just sent',S([card,feed(seen+o(ASK,'p')+st('Sending…')),cmp({text:ASK})]),'<b>The same text twice</b>: in the bubble and in the field. It stays so until the Mac confirms.')+
+  A('just sent',S([goal(),feed(seen+o(ASK,'p')+st('Sending…')),cmp({m:N(4,'right:8px;top:-15px')})]),'The field looks empty. The app still keeps the text until the Mac confirms.')+'</div>',
+ '<div class="pair">'+T('confirmed',S([card,feed(seen+o(ASK)+think),cmp({btn:stop,on:true})]),'Only now the field is empty.')+
+  A('confirmed',S([goal(),feed(seen+o(ASK)+think),cmp({btn:stop,on:true})]),'Same place, full colour. The kept copy is dropped.')+'</div>',
+ '<div class="pair">'+T('failed',S([card,feed(seen),cmp({text:ASK,on:true,line:'Couldn’t send that. Try again.'})]),'The bubble is gone, the text is in the field.')+
+  A('failed',S([goal(),feed(seen),cmp({text:ASK,on:true,line:'Couldn’t send that. Try again.',m:kept})]),'The text is back, ready to send again.')+'</div>']),
+sec('E. A slow send','This makes the wait clear. It does not make the answer faster; see the README for the speed-up.',[
+ T('waiting for the Mac',S([card,feed(seen+o(ASK,'p')+st('Sending…')),cmp({text:ASK})]),'“Sending…” all the time, also when the Mac already has it.'),
+ A('1. on its way',S([goal(),feed(seen+o(ASK,'p')+st('Sending…')),cmp()]),'The phone has sent it.'),
+ A('2. the Mac has it',S([goal(),feed(seen+o(ASK,'p')+st('Received',N(6,'right:62px;top:-4px'))),cmp()]),'The Mac prepares the answer.'),
+ A('3. Watchman answers',S([goal(),feed(seen+o(ASK)+think),cmp({btn:stop,on:true})]),'“Thinking…” is the row the app has today.'),
+ T('during Watchman’s own check',S([card,feed(seen+think),cmp({btn:stop,on:true,q:`<div class="q">Queued · sends when the answer ends<div class="qr"><span>${ASK}</span><a>Edit</a><a>⊗</a></div></div>`})]),'The message waits on the phone. If you leave the chat, it goes back to the field, not sent.'),
+ A('during a check, recommended',S([goal(),feed(seen+o(ASK,'p')+st('Received')+busy('Watchman is finishing a check. It answers you next.',N(7,'right:-6px;top:22px'))),cmp({btn:stop,on:true})]),'The Mac takes the message at once and answers it after the check. You can close the app.'),
+ A('during a check, smaller build',S([goal(),feed(seen+think+busy('Watchman is finishing a check. Your message goes after it.',N(7,'right:-6px;top:22px'))),cmp({btn:stop,on:true,q:`<div class="q">Queued · sends when the answer ends<div class="qr"><span>${ASK}</span><a>Edit</a><a>⊗</a></div></div>`})]),'The message still waits on the phone, as today. Only the plain line is new. Keep the chat open.')]),
+sec('Light and dark','The new chat screen in both looks.',[
+ ...['light','dark'].map(c=>'<div class="pair">'+[
+ A(c,ph('reg',chat(0),c),'Chat screen.'),
+ A(c,ph('se',nav+goal()+feed(up)+strip()+cmp()+kb,c),'Keyboard open, scrolled up, small phone.',281),
+ A(c,S([goal(),feed(seen+o(ASK,'p')+st('Received')+busy('Watchman is finishing a check. It answers you next.')),cmp({btn:stop,on:true})],c),'Received, during a check.')].join('')+'</div>')])
+].join('');
+document.querySelectorAll('figure').forEach(f=>{const l=f.querySelector('.lines'),d=f.querySelector('.feed');if(l)l.textContent=Math.floor(d.offsetHeight/22)+' lines'});
+}</script>
+</body></html>
