@@ -16,6 +16,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"watchtower/internal/askanswer"
 	"watchtower/internal/asks"
 	"watchtower/internal/db"
@@ -1725,6 +1727,89 @@ func TestTwin_HandoverQueuedAtFinishIsDecided(t *testing.T) {
 	}
 }
 
+// eachArming runs a test under the two ways a hand-over's next session may be
+// allowed: its session's own arming, or an armed target.
+func eachArming(t *testing.T, run func(t *testing.T, e *twinEnv, itemID int64)) {
+	for _, scope := range []string{"session", "target"} {
+		t.Run(scope+" armed", func(t *testing.T) {
+			e, itemID := continueEnv(t, func() error { return nil })
+			if scope == "target" {
+				e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: e.target, ArmedAt: e.twin.d.Clock(), ArmedBy: "cli"}))
+				_, err := e.db.DeleteWatchmanArming("session", e.session)
+				e.must(err)
+			}
+			run(t, e, itemID)
+		})
+	}
+}
+
+// A hand-over's next session is one of the goal's parallel_sessions: at the
+// limit it stays owed with no try spent, no card and no claim, and starts once
+// a session ends.
+func TestStartNext_RefusedAtTheLimit(t *testing.T) {
+	eachArming(t, func(t *testing.T, e *twinEnv, itemID int64) {
+		live := []int64{901, 902, 903}
+		e.twin.d.LiveForTarget = func(context.Context, int64, int64) ([]int64, error) { return live, nil }
+		for range MaxAttempts + 1 {
+			e.run()
+		}
+		assert.Zero(t, e.startCount())
+		assert.Equal(t, pendingStart, e.item(itemID).Error, "still owed")
+		var claims, cards int
+		e.must(e.db.QueryRow(`SELECT (SELECT COUNT(*) FROM watchman_starts), (SELECT COUNT(*) FROM watchman_items WHERE kind = 'drive')`).Scan(&claims, &cards))
+		assert.Zero(t, claims)
+		assert.Zero(t, cards)
+
+		live = live[:2]
+		e.run()
+		e.run()
+		assert.Equal(t, 1, e.startCount())
+		assert.Empty(t, e.item(itemID).Error)
+	})
+}
+
+// The next session is one of the day's automatic starts: made, it is counted;
+// at the cap it stays owed beside one cap card and starts the next day.
+func TestStartNext_CountsInTheDailyCap(t *testing.T) {
+	eachArming(t, func(t *testing.T, e *twinEnv, itemID int64) {
+		now := e.twin.d.Clock()
+		e.twin.d.Clock = func() time.Time { return now }
+		for range MaxStartsPerDay {
+			_, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartRestart,
+				StartedAt: now.Add(-time.Hour)}, MaxStartsPerDay, now.Add(-startWindow))
+			e.must(err)
+			require.True(t, ok)
+		}
+		e.run()
+		e.run()
+		assert.Zero(t, e.startCount())
+		assert.Equal(t, pendingStart, e.item(itemID).Error, "still owed")
+		var reason string
+		e.must(e.db.QueryRow(`SELECT GROUP_CONCAT(park_reason) FROM watchman_items WHERE category = ?`, db.WatchmanCardCap).Scan(&reason))
+		assert.Equal(t, "the target keeps restarting — last cause: the next session after a hand-over", reason, "one card")
+
+		now = now.Add(startWindow)
+		e.run()
+		assert.Equal(t, 1, e.startCount())
+		assert.Empty(t, e.item(itemID).Error)
+		n, err := e.db.CountWatchmanStarts(e.target, now.Add(-time.Minute))
+		e.must(err)
+		assert.Equal(t, 1, n, "it is counted")
+	})
+}
+
+// A start whose step is taken back after its claim leaves no claim behind.
+func TestStartNext_UnclaimedStepDropsTheStart(t *testing.T) {
+	e, itemID := continueEnv(t, func() error { return nil })
+	e.exec(`CREATE TRIGGER taken_back AFTER INSERT ON watchman_starts BEGIN DELETE FROM watchman_arming; END`)
+	e.run()
+	assert.Zero(t, e.startCount())
+	assert.Equal(t, startTakenBack, e.item(itemID).Error)
+	n, err := e.db.CountWatchmanStarts(e.target, e.twin.d.Clock().Add(-startWindow))
+	e.must(err)
+	assert.Zero(t, n)
+}
+
 // A Take back between the arming check and the claim: the claim's own
 // arming check refuses it, nothing starts.
 func TestTwin_HandoverStartDisarmBeforeClaim(t *testing.T) {
@@ -2421,4 +2506,42 @@ func TestTwin_Session374HeldHandoverPingedNeverMerges(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The daemon died between the start claim and the step claim: the step is
+// still owed and the claim holds the goal's one place for
+// db.WatchmanStartInFlight, then the next session starts.
+func TestStartNext_CrashBetweenTheClaimsHoldsThePlaceTenMinutes(t *testing.T) {
+	eachArming(t, func(t *testing.T, e *twinEnv, itemID int64) {
+		now := time.Now().UTC().Truncate(time.Second)
+		e.twin.d.Clock = func() time.Time { return now }
+		_, err := db.SetWatchmanProjectSetting(e.db, e.wb, "parallel_sessions", "1", now)
+		e.must(err)
+		// The hand-over's own session is older than a launch: it holds no place.
+		_, err = e.db.Exec(`UPDATE terminal_sessions SET created_at = ? WHERE id = ?`, now.Add(-time.Hour).Format(time.RFC3339), e.session)
+		e.must(err)
+		claimed := false
+		beforeStartClaim = func() { // the claim of the process that dies
+			if claimed {
+				return
+			}
+			claimed = true
+			_, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartDrive,
+				ItemID: itemID, StartedAt: now}, MaxStartsPerDay, now.Add(-startWindow))
+			e.must(err)
+			require.True(t, ok)
+		}
+		t.Cleanup(func() { beforeStartClaim = func() {} })
+		e.run()
+		require.True(t, claimed)
+		now = now.Add(db.WatchmanStartInFlight - time.Second)
+		e.run()
+		assert.Zero(t, e.startCount(), "the claim still holds the place")
+		assert.Equal(t, pendingStart, e.item(itemID).Error, "owed, no try spent")
+
+		now = now.Add(time.Second)
+		e.run()
+		assert.Equal(t, 1, e.startCount())
+		assert.Empty(t, e.item(itemID).Error)
+	})
 }

@@ -53,6 +53,39 @@ func TestWatchmanStall_RoundTrip(t *testing.T) {
 	require.NoError(t, d.DeleteWatchmanStall(s), "deleting no row is fine")
 }
 
+// Clearing the owed marker writes only the marker, only in the row that was
+// read: none once the row is gone (the session armed again), and nothing in a
+// later stop's row or in one that owes no restart.
+func TestClearWatchmanStallRestarting(t *testing.T) {
+	d := openTestDB(t)
+	s := newTestSession(t, d, newTestWorkbench(t, d))
+	stopped := time.Date(2026, 11, 21, 10, 0, 0, 123456789, time.UTC)
+	ping := stopped.Add(-time.Minute)
+	read := WatchmanStallRow{SessionID: s, StoppedAt: stopped, Pings: 3, LastPingAt: &ping, Head: "abc123", AsksSeen: 2,
+		LastDelivery: WatchmanStallRestarting, RestartedFrom: 7}
+	later, typed, moved := read, read, read
+	later.StoppedAt = stopped.Add(time.Nanosecond)
+	typed.LastDelivery = "typed"
+	moved.Pings, moved.Head, moved.AsksSeen = 1, "def456", 4 // written since the read
+	cleared := moved
+	cleared.LastDelivery = ""
+	for _, c := range []struct {
+		name         string
+		stored, want *WatchmanStallRow
+	}{{"gone", nil, nil}, {"another stop", &later, &later}, {"no restart owed", &typed, &typed}, {"owed", &moved, &cleared}} {
+		t.Run(c.name, func(t *testing.T) {
+			require.NoError(t, d.DeleteWatchmanStall(s))
+			if c.stored != nil {
+				require.NoError(t, d.UpsertWatchmanStall(*c.stored))
+			}
+			require.NoError(t, d.ClearWatchmanStallRestarting(read))
+			got, err := d.WatchmanStall(s)
+			require.NoError(t, err)
+			assert.Equal(t, c.want, got)
+		})
+	}
+}
+
 // The stall counts go with the arming: a session taken back, finished or
 // being deleted loses its row; one armed directly or under an armed target
 // keeps it. A deleted session's row cascades.

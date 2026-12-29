@@ -239,7 +239,7 @@ func TestWatchmanTwinPhase_StallTickEveryMinute(t *testing.T) {
 	})
 }
 
-// liveOnTarget names a live session of the target or its subtree, armed or
+// liveOnTarget names the live sessions of the target or its subtree, armed or
 // not, other than the one a restart replaces, and never one whose run exited
 // or that finished, nor one of another target.
 func TestLiveOnTarget(t *testing.T) {
@@ -262,37 +262,40 @@ func TestLiveOnTarget(t *testing.T) {
 		return r, ok, nil
 	}
 	ctx := context.Background()
-	isLive := func(except int64) (int64, bool) {
+	liveIDs := func(except int64) []int64 {
 		t.Helper()
-		id, ok, err := liveOnTarget(ctx, database, live, target, except)
+		ids, err := liveOnTarget(ctx, database, live, target, except)
 		require.NoError(t, err)
-		return id, ok
+		return ids
 	}
 
 	elsewhere := session(other)
 	runs[elsewhere] = askanswer.LiveRun{SessionID: elsewhere}
-	_, ok := isLive(0)
-	require.False(t, ok, "another target's session does not count")
+	require.Empty(t, liveIDs(0), "another target's session does not count")
 
 	onRoot := session(target) // not armed: counts all the same
 	runs[onRoot] = askanswer.LiveRun{SessionID: onRoot}
 	onLeaf := session(leaf) // the owner's session on a leaf of the subtree
 	runs[onLeaf] = askanswer.LiveRun{SessionID: onLeaf}
-	id, ok := isLive(onRoot)
-	require.True(t, ok, "one replaced: the session on the leaf still blocks")
-	require.Equal(t, onLeaf, id)
+	require.Equal(t, []int64{onRoot, onLeaf}, liveIDs(0))
+	require.Equal(t, []int64{onLeaf}, liveIDs(onRoot), "one replaced: the session on the leaf still counts")
 
-	_, ok, err = liveOnTarget(ctx, database, nil, target, 0)
+	child := session(leaf) // a sub-session never takes a place
+	runs[child] = askanswer.LiveRun{SessionID: child}
+	_, err = database.Exec(`UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?`, onLeaf, child)
 	require.NoError(t, err)
-	require.False(t, ok, "no session host: nothing is live")
+	require.Equal(t, []int64{onRoot, onLeaf}, liveIDs(0))
+
+	ids, err := liveOnTarget(ctx, database, nil, target, 0)
+	require.NoError(t, err)
+	require.Empty(t, ids, "no session host: nothing is live")
 
 	_, err = database.Exec(`UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`, db.AgentStateStamp(time.Now()), onLeaf)
 	require.NoError(t, err)
 	r := runs[onRoot]
 	r.Exited = true
 	runs[onRoot] = r
-	_, ok = isLive(0)
-	require.False(t, ok, "an exited run and a finished session are not live")
+	require.Empty(t, liveIDs(0), "an exited run and a finished session are not live")
 }
 
 // The relevance pass runs on its own goroutine, off the twin's dispatch

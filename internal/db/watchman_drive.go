@@ -164,14 +164,22 @@ func watchmanDriveHeldOn(ctx context.Context, q Querier, targetID int64) (bool, 
 	return held, nil
 }
 
+// watchmanRootSessionSQL is a terminal_sessions row ts that takes a place of
+// parallel_sessions: an unfinished agent session bound to a target of the
+// subtree down. Each query adds NotDeletingSQL itself, where the guard on
+// deleting rows sees it. A sub-session never takes one: its own
+// limits bound it (tools.SubSessionLimits).
+const watchmanRootSessionSQL = `ts.target_id IN (SELECT id FROM down) AND ts.finished_at IS NULL
+		AND ts.kind <> 'shell' AND ts.parent_session_id IS NULL`
+
 // WatchmanTargetSessions are the unfinished agent sessions bound to
 // targetID or anywhere in its subtree (watchmanTreeCTE: nested armed
-// targets' included), by id, armed or not (whether their run is live is the
-// session host's to say): the start path keeps one live session per nearest
-// armed target and its subtree (D3).
+// targets' included), sub-sessions left out, by id, armed or not (whether
+// their run is live is the session host's to say): the start path keeps at
+// most parallel_sessions of them live per nearest armed target (D3).
 func (db *DB) WatchmanTargetSessions(targetID int64) ([]int64, error) {
 	return readSessionIDs(context.Background(), db, watchmanTreeCTE+` SELECT ts.id FROM terminal_sessions ts
-		WHERE ts.target_id IN (SELECT id FROM down) AND ts.finished_at IS NULL AND ts.`+NotDeletingSQL+` AND ts.kind <> 'shell'
+		WHERE `+watchmanRootSessionSQL+` AND ts.`+NotDeletingSQL+`
 		ORDER BY ts.id`, targetID)
 }
 

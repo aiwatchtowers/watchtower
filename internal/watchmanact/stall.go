@@ -49,9 +49,12 @@ func GitHead(run func(ctx context.Context, dir, name string, args ...string) ([]
 // stallMemo is what the stall watch remembers of a session between ticks,
 // in memory only (a restart forgets it, which at worst pings sooner or logs
 // once more): a host read failing (logged once per streak), the sub-session
-// timing, and when a parked session's HEAD was last read.
+// timing, when a parked session's HEAD was last read, and since when its
+// replacement could not be prepared.
 type stallMemo struct {
-	hostFailing bool
+	// hostDownAt is the first of the ticks in a row that could not read the
+	// session's run from the host (zero = the last one could).
+	hostDownAt time.Time
 	// heldFailing: the read of the held handover's open asks failed on the
 	// last tick that read it (logged once per streak).
 	heldFailing bool
@@ -60,6 +63,10 @@ type stallMemo struct {
 	childLive  bool
 	childrenAt time.Time
 	headAt     time.Time
+	// restartFailing is the first of the ticks in a row that could not
+	// prepare the owed replacement of the stopped session (deferReplacement),
+	// moved on by the time the host could not be read, when nothing was tried.
+	restartFailing time.Time
 }
 
 func (t *Twin) memo(id int64) *stallMemo {
@@ -155,16 +162,24 @@ func (t *Twin) liveChildren(ctx context.Context, id int64) (int, error) {
 func (t *Twin) checkStall(ctx context.Context, s db.ArmedSession) {
 	id := s.SessionID
 	memo := t.memo(id)
+	now := t.d.Clock()
+	if !t.aiAllowed() { // no restart is tried, whether or not the host answers
+		memo.restartFailing = time.Time{}
+	}
 	live, ok, err := t.d.Live(ctx, id)
 	if err != nil {
-		if !memo.hostFailing {
+		if memo.hostDownAt.IsZero() {
 			log.Printf("watchman stall: session %d not read from the host", id)
+			memo.hostDownAt = now
 		}
-		memo.hostFailing = true
 		return
 	}
-	memo.hostFailing = false
-	now := t.d.Clock()
+	if !memo.hostDownAt.IsZero() {
+		if !memo.restartFailing.IsZero() {
+			memo.restartFailing = memo.restartFailing.Add(now.Sub(memo.hostDownAt))
+		}
+		memo.hostDownAt = time.Time{}
+	}
 	if t.reconcileRestart(ctx, s, live, ok, now) { // a restart the daemon left half done
 		return
 	}

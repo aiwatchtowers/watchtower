@@ -99,6 +99,9 @@ type watchmanSessionPayload struct {
 	// CheckinEvery is the project's check-in interval: off, 6h, 4h, 3h, 2h
 	// or 1h (2h until it saves its own).
 	CheckinEvery string `json:"checkin_every"`
+	// ParallelSessions is how many sessions of one goal may run when Watchman
+	// starts another: 1 to 6 (3 until the project saves its own).
+	ParallelSessions string `json:"parallel_sessions"`
 	// Reviews is who approves by document type (design, spec, plan), and
 	// ReviewsHint where the pre-fill of the unset ones comes from ("" = none
 	// is unset).
@@ -247,6 +250,7 @@ func (s *watchmanSessionSource) Items(ctx context.Context) ([]hubslices.Item, er
 			v := set.Values["auto_merge"]
 			out.Merging = watchmanMerging{Value: v.Value, Source: v.Source}
 			out.CheckinEvery = set.Values["checkin_every"].Value
+			out.ParallelSessions = set.Values["parallel_sessions"].Value
 			out.Reviews, out.ReviewsHint = watchmanReviews(set), set.ReviewPreFillHint
 			records = append(records, out)
 		}

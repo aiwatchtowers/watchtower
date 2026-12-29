@@ -425,6 +425,27 @@ func TestWatchmanSessionSlice_CheckinEvery(t *testing.T) {
 	}
 }
 
+// The record carries how many sessions run at once per goal: the default 3
+// until the project saves its own.
+func TestWatchmanSessionSlice_ParallelSessions(t *testing.T) {
+	r := newWatchmanRig(t)
+	if got := r.record().ParallelSessions; got != "3" {
+		t.Errorf("default parallel sessions %q", got)
+	}
+	r.changed("watchman_project_settings", func() {
+		if _, err := db.SetWatchmanProjectSetting(r.d, r.bench, "parallel_sessions", "5", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	})
+	items, err := r.src.Items(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(items[0].Payload), `"parallel_sessions":"5"`) {
+		t.Errorf("%s lacks parallel_sessions", items[0].Payload)
+	}
+}
+
 // The hand-over sheet's rows: each document's choice, where it is from and
 // what an unset one is shown with.
 func TestWatchmanSessionSlice_Reviews(t *testing.T) {
