@@ -56,6 +56,11 @@ type WorkbenchDeps struct {
 	// CacheFolders is the worktree cleanup's cache folder rules for
 	// set_cache_folder; incomplete = every call refused.
 	CacheFolders CacheFolderRules
+	// PlanHolds holds the targets a create_targets call made, and the others
+	// of their goal, on the tasks their plan names
+	// (watchmanact.SetPlanHoldsOver). It runs after the commit and its error
+	// is only logged; nil = none.
+	PlanHolds func(ctx context.Context, d *db.DB, created []int64) error
 }
 
 // WorkbenchTools returns every workbench tool (surface "project"), in the order
@@ -71,7 +76,7 @@ func workbenchTools(deps WorkbenchDeps, sessionEnv func() string) []*Tool {
 	ts := []*Tool{
 		NewWorkbenchInfo(), NewWorkbenchBoard(), NewUpdateWorkbench(),
 		NewAddWorkbenchSource(), NewRemoveWorkbenchSource(),
-		NewCreateTargets(files, sessionEnv), NewUpdateTarget(files, sessionEnv),
+		NewCreateTargets(files, sessionEnv, deps.PlanHolds), NewUpdateTarget(files, sessionEnv),
 		NewListComments(), NewAddComment(sessionEnv), NewResolveComment(sessionEnv),
 		NewAskOwner(sessionEnv, deps.LaunchSpecReview, wake), NewGetAsk(), NewGetReview(), NewGetSpecReview(),
 		NewAnnotateChanges(sessionEnv), NewReplyReviewComment(), NewAnswerReviewQuestion(sessionEnv),

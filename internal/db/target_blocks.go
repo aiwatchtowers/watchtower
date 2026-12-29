@@ -19,10 +19,22 @@ type TargetBlock struct {
 }
 
 // SetTargetBlockTx stores b as targetID's block, replacing the one it had
-// whole (needs_owner_text included); nil empties all nine columns, whatever
-// the status. A status change empties them too (trigger targets_clear_block),
-// so a caller that writes both writes the status first.
+// whole (needs_owner_text included); nil empties all ten columns, whatever
+// the status. Whoever writes it owns it from then on: a hold that came from a
+// plan is that no more (blocked_by_plan). A status change empties them too
+// (trigger targets_clear_block), so a caller that writes both writes the
+// status first.
 func (db *DB) SetTargetBlockTx(tx *sql.Tx, targetID int64, b *TargetBlock) error {
+	return storeTargetBlockTx(tx, targetID, b, false)
+}
+
+// SetTargetPlanHoldTx is SetTargetBlockTx for a hold that comes from a plan's
+// "Depends on:" line: the only write that sets blocked_by_plan.
+func (db *DB) SetTargetPlanHoldTx(tx *sql.Tx, targetID int64, b *TargetBlock) error {
+	return storeTargetBlockTx(tx, targetID, b, true)
+}
+
+func storeTargetBlockTx(tx *sql.Tx, targetID int64, b *TargetBlock, byPlan bool) error {
 	if b == nil {
 		b = &TargetBlock{}
 	}
@@ -33,8 +45,8 @@ func (db *DB) SetTargetBlockTx(tx *sql.Tx, targetID int64, b *TargetBlock) error
 		return sql.NullString{String: wmTime(*t), Valid: true}
 	}
 	res, err := tx.Exec(`UPDATE targets SET blocked_who = ?, blocked_on = ?, blocked_step = ?, blocked_why = ?, blocked_until = ?,
-			blocked_at = ?, blocked_asked_at = ?, needs_owner_at = ?, needs_owner_text = '' WHERE id = ?`,
-		b.Who, sql.NullInt64{Int64: b.On, Valid: b.On != 0}, b.Step, b.Why, at(b.Until), at(b.At), at(b.AskedAt), at(b.NeedsOwnerAt), targetID)
+			blocked_at = ?, blocked_asked_at = ?, needs_owner_at = ?, needs_owner_text = '', blocked_by_plan = ? WHERE id = ?`,
+		b.Who, sql.NullInt64{Int64: b.On, Valid: b.On != 0}, b.Step, b.Why, at(b.Until), at(b.At), at(b.AskedAt), at(b.NeedsOwnerAt), byPlan, targetID)
 	if err != nil {
 		return fmt.Errorf("storing the block of target %d: %w", targetID, err)
 	}
@@ -77,9 +89,10 @@ func TargetBlockTx(q interface {
 }
 
 // SetTargetBlockWhyTx gives targetID's stored block another reason; the rest of
-// it, with the times Watchman asked and told the owner, stays.
+// it, with the times Watchman asked and told the owner, stays. A hold that came
+// from a plan is its writer's from then on, as in SetTargetBlockTx.
 func (db *DB) SetTargetBlockWhyTx(tx *sql.Tx, targetID int64, why string) error {
-	if _, err := tx.Exec(`UPDATE targets SET blocked_why = ? WHERE id = ?`, why, targetID); err != nil {
+	if _, err := tx.Exec(`UPDATE targets SET blocked_why = ?, blocked_by_plan = 0 WHERE id = ?`, why, targetID); err != nil {
 		return fmt.Errorf("storing the block of target %d: %w", targetID, err)
 	}
 	return nil

@@ -18,9 +18,10 @@ import (
 const guardReminded = "reminded"
 
 // HeldLeavesAfter lists at most limit workbench tasks behind the id after that
-// something holds and that have no live sub-target, by id.
+// something holds and that have no live sub-target, by id. A hold that came
+// from a plan is left out: it asks nobody, and EndedPlanHolds finds its end.
 func (db *DB) HeldLeavesAfter(ctx context.Context, after int64, limit int) ([]int64, error) {
-	return db.idList(ctx, "the held tasks", `SELECT t.id FROM targets t WHERE t.id > ? AND t.project_id IS NOT NULL AND `+TargetHeldSQL("t")+`
+	return db.idList(ctx, "the held tasks", `SELECT t.id FROM targets t WHERE t.id > ? AND t.project_id IS NOT NULL AND t.blocked_by_plan = 0 AND `+TargetHeldSQL("t")+`
 		AND NOT EXISTS (SELECT 1 FROM targets c WHERE c.parent_id = t.id AND c.status != 'dismissed') ORDER BY t.id LIMIT ?`, after, limit)
 }
 

@@ -443,7 +443,7 @@ CREATE TABLE IF NOT EXISTS targets (
     workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL, -- workbench targets: the folder the work is in; NULL = the home folder; a removed folder is told apart by its row's removed_at (00209)
     host                TEXT NOT NULL DEFAULT '',  -- AOH: writer host id, '' = this host's own row (aoh 00004)
     origin_id           INTEGER,                   -- AOH: the row's id on its writer host; NULL = local (aoh 00004)
-    -- workbench targets: what holds the task (00259, times UTC ISO-8601); trigger targets_clear_block empties all nine on a status change
+    -- workbench targets: what holds the task (00259, times UTC ISO-8601); trigger targets_clear_block empties all ten on a status change
     blocked_who         TEXT NOT NULL DEFAULT '' CHECK (blocked_who IN ('','owner','task','outside')),  -- who can unblock it; '' = no stored block
     blocked_on          INTEGER,                   -- 'task': the targets id it waits for, no FK
     blocked_step        TEXT NOT NULL DEFAULT '',  -- the step that unblocks it
@@ -453,6 +453,7 @@ CREATE TABLE IF NOT EXISTS targets (
     blocked_asked_at    TEXT,                      -- when Watchman asked the agent about it
     needs_owner_at      TEXT,                      -- since when the task needs the owner
     needs_owner_text    TEXT NOT NULL DEFAULT '',  -- the text the owner's notification shows
+    blocked_by_plan     INTEGER NOT NULL DEFAULT 0,  -- 1 = the hold came from a "Depends on:" line of the task's plan (00281)
     CHECK(status != 'in_review' OR project_id IS NOT NULL)  -- in_review exists only on a project board (00086)
 );
 CREATE INDEX IF NOT EXISTS idx_targets_level       ON targets(level);
@@ -486,7 +487,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_targets_action_source ON targets(source_id
 -- target's workbench and current status aborts with 'board column does not
 -- match the target'; a status or project_id change that leaves the column's
 -- category sets board_column_id = NULL (no status history row).
--- Trigger targets_clear_block (00259): a status change empties the nine
+-- Trigger targets_clear_block (00259, 00281): a status change empties the ten
 -- blocked_* / needs_owner_* columns (no status history row), so a writer of
 -- both sets the status first, the block in a later statement.
 

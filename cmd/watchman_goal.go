@@ -215,6 +215,9 @@ func watchmanGoalDeps(cmd *cobra.Command, cfg *config.Config, database *db.DB) w
 		DB:         database,
 		Git:        watchmanGit,
 		ArmedRoots: func(ctx context.Context) (map[string]bool, error) { return watchmanact.ArmedRoots(ctx, database) },
+		PlanHolds: func(ctx context.Context, root int64) (int, error) {
+			return watchmanact.SetPlanHolds(ctx, database, root)
+		},
 		Sync: func(ctx context.Context, before map[string]bool) watchmangoal.SyncResult {
 			return watchmanact.SyncArming(ctx, cfg.WorkspaceDir(), database, before, func() { watchmanArmingNudge(cmd, cfg) })
 		},

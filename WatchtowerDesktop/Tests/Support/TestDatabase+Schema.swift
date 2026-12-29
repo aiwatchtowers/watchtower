@@ -1851,7 +1851,7 @@ CREATE TABLE IF NOT EXISTS "targets" (
     next_step_attempted_at TEXT NOT NULL DEFAULT '',
     project_id          INTEGER REFERENCES projects(id) ON DELETE CASCADE,
     status_actor        TEXT DEFAULT NULL
-                        CHECK(status_actor IS NULL OR status_actor IN ('agent','owner','system')), branch TEXT NOT NULL DEFAULT '', pr TEXT NOT NULL DEFAULT '', board_column_id INTEGER NULL REFERENCES workbench_board_columns(id) ON DELETE SET NULL, workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL, blocked_who TEXT NOT NULL DEFAULT '' CHECK (blocked_who IN ('','owner','task','outside')), blocked_on INTEGER, blocked_step TEXT NOT NULL DEFAULT '', blocked_why TEXT NOT NULL DEFAULT '', blocked_until TEXT, blocked_at TEXT, blocked_asked_at TEXT, needs_owner_at TEXT, needs_owner_text TEXT NOT NULL DEFAULT '', host TEXT NOT NULL DEFAULT '', origin_id INTEGER,
+                        CHECK(status_actor IS NULL OR status_actor IN ('agent','owner','system')), branch TEXT NOT NULL DEFAULT '', pr TEXT NOT NULL DEFAULT '', board_column_id INTEGER NULL REFERENCES workbench_board_columns(id) ON DELETE SET NULL, workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL, blocked_who TEXT NOT NULL DEFAULT '' CHECK (blocked_who IN ('','owner','task','outside')), blocked_on INTEGER, blocked_step TEXT NOT NULL DEFAULT '', blocked_why TEXT NOT NULL DEFAULT '', blocked_until TEXT, blocked_at TEXT, blocked_asked_at TEXT, needs_owner_at TEXT, needs_owner_text TEXT NOT NULL DEFAULT '', blocked_by_plan INTEGER NOT NULL DEFAULT 0, host TEXT NOT NULL DEFAULT '', origin_id INTEGER,
     CHECK(status != 'in_review' OR project_id IS NOT NULL)
 );
 CREATE TABLE IF NOT EXISTS "day_plan_items" (
@@ -4128,17 +4128,6 @@ BEGIN
     DELETE FROM automation_run_replay WHERE run_id = NEW.id;
     UPDATE automation_runs SET resume_pending = 0 WHERE id = NEW.id AND resume_pending = 1;
 END;
-CREATE TRIGGER IF NOT EXISTS targets_clear_block AFTER UPDATE OF status ON targets
-WHEN OLD.status IS NOT NEW.status
-BEGIN
-    UPDATE targets SET blocked_who = '', blocked_on = NULL, blocked_step = '', blocked_why = '',
-        blocked_until = NULL, blocked_at = NULL, blocked_asked_at = NULL,
-        needs_owner_at = NULL, needs_owner_text = ''
-    WHERE id = NEW.id
-      AND (blocked_who != '' OR blocked_on IS NOT NULL OR blocked_step != '' OR blocked_why != ''
-           OR blocked_until IS NOT NULL OR blocked_at IS NOT NULL OR blocked_asked_at IS NOT NULL
-           OR needs_owner_at IS NOT NULL OR needs_owner_text != '');
-END;
 CREATE TRIGGER IF NOT EXISTS terminal_session_agent_sessions_ai AFTER INSERT ON terminal_sessions
 WHEN NEW.agent_session_id IS NOT NULL
 BEGIN
@@ -4178,6 +4167,17 @@ BEGIN
     INSERT INTO transcripts_prefix_fts(rowid, text)
     SELECT NEW.id, replace(replace(NEW.transcript_text, 'ё', 'е'), 'Ё', 'Е')
     WHERE NEW.transcript_text != '';
+END;
+CREATE TRIGGER IF NOT EXISTS targets_clear_block AFTER UPDATE OF status ON targets
+WHEN OLD.status IS NOT NEW.status
+BEGIN
+    UPDATE targets SET blocked_who = '', blocked_on = NULL, blocked_step = '', blocked_why = '',
+        blocked_until = NULL, blocked_at = NULL, blocked_asked_at = NULL,
+        needs_owner_at = NULL, needs_owner_text = '', blocked_by_plan = 0
+    WHERE id = NEW.id
+      AND (blocked_who != '' OR blocked_on IS NOT NULL OR blocked_step != '' OR blocked_why != ''
+           OR blocked_until IS NOT NULL OR blocked_at IS NOT NULL OR blocked_asked_at IS NOT NULL
+           OR needs_owner_at IS NOT NULL OR needs_owner_text != '' OR blocked_by_plan != 0);
 END;
 """#
 }

@@ -20,6 +20,7 @@ import (
 	watchtowerslack "watchtower/internal/slack"
 	"watchtower/internal/tools"
 	"watchtower/internal/tuning"
+	"watchtower/internal/watchmanact"
 	"watchtower/internal/watchmangoal"
 	"watchtower/internal/workbenchfiles"
 )
@@ -299,6 +300,7 @@ func buildToolRegistryFor(cfg *config.Config, database *db.DB, bigChat bool) *to
 		Files: workbenchfiles.New(cfg.WorkspaceDir()), LaunchSpecReview: specReviewLauncher(cfg),
 		WakeWatchman: watchmanWaitPointWake(cfg), Sessions: workbenchSessionDeps(cfg),
 		OwnerTurns: sessionOwnerTurns(database), CacheFolders: cacheFolderRules(sessioncleanup.SystemGit{}),
+		PlanHolds: watchmanact.SetPlanHoldsOver,
 	})...)
 	regTools = append(regTools, tools.NewListWorkbenches())
 	// The agent browser (docs/features/agent-browser.md): the request, and

@@ -32,6 +32,10 @@ type Deps struct {
 	// transaction after InWrite and before any write: an error writes
 	// nothing, runs no effect and is returned as it is.
 	Check func(tx *sql.Tx) error
+	// PlanHolds holds the tasks under root on those their plan names
+	// (watchmanact.SetPlanHolds). It runs after the commit of every hand-over
+	// and its error is only logged; nil = none.
+	PlanHolds func(ctx context.Context, root int64) (int, error)
 	// Git is the first hand-over's learning estimate (nil = watchman.ExecGit).
 	Git watchman.GitRunner
 	// Now is the clock of the arming writes, read inside the transaction
@@ -370,6 +374,13 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 	})
 	if err != nil {
 		return HandOverResult{}, err
+	}
+	if deps.PlanHolds != nil {
+		// On every hand-over, not a new one alone: the next one makes up for a
+		// process that died here.
+		if _, err := deps.PlanHolds(context.WithoutCancel(ctx), res.TargetID); err != nil {
+			log.Printf("watchman: holding the tasks under goal #%d on their plan: %v", res.TargetID, err)
+		}
 	}
 	if res.New {
 		// As the effects: a caller that went away does not lose these.

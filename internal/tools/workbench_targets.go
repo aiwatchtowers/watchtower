@@ -48,8 +48,9 @@ type createdTarget struct {
 // into store before the transaction. All or nothing. Every created target is
 // linked to the terminal session sessionEnv names (linkSession); when that
 // session is handed to Watchman with a goal, an item with no parent goes under
-// the session's target (nestUnderGoal) and the result says so.
-func NewCreateTargets(store workbenchfiles.Store, sessionEnv func() string) *Tool {
+// the session's target (nestUnderGoal) and the result says so. planHolds is
+// WorkbenchDeps.PlanHolds.
+func NewCreateTargets(store workbenchfiles.Store, sessionEnv func() string, planHolds func(ctx context.Context, d *db.DB, created []int64) error) *Tool {
 	return &Tool{
 		Name: "create_targets",
 		Description: "Create targets on this workbench's board in one all-or-nothing call — e.g. a feature " +
@@ -99,6 +100,13 @@ func NewCreateTargets(store workbenchfiles.Store, sessionEnv func() string) *Too
 				ids = append(ids, c.TargetID)
 			}
 			linkSession(d, call.Binding, callSessionEnv(call.Binding, sessionEnv), out, true, ids...)
+			if planHolds != nil {
+				// The targets stand whatever this says, and a caller that went
+				// away does not lose the holds.
+				if err := planHolds(context.WithoutCancel(ctx), d, ids); err != nil {
+					log.Printf("create_targets: holding the new targets on their plan: %v", err)
+				}
+			}
 			return out, nil
 		},
 	}
