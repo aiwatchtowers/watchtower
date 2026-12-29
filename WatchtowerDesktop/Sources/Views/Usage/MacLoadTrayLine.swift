@@ -107,7 +107,7 @@ private struct MacLoadBarItem: View {
             }
             .monospacedDigit()
         }
-        .foregroundStyle(item.meter.level == .normal ? AnyShapeStyle(.secondary) : AnyShapeStyle(item.meter.color))
+        .foregroundStyle(item.meter.level == .normal ? AnyShapeStyle(.secondary) : AnyShapeStyle(item.meter.level.color))
     }
 }
 
@@ -122,18 +122,8 @@ private struct MacLoadSmallMeter: View {
         GeometryReader { proxy in
             ZStack(alignment: .leading) {
                 Capsule().fill(Fill.hover)
-                Capsule().fill(meter.color).frame(width: proxy.size.width * meter.fill)
+                Capsule().fill(meter.level.color).frame(width: proxy.size.width * meter.fill)
             }
-        }
-    }
-}
-
-private extension MacLoadMeter {
-    var color: Color {
-        switch level {
-        case .critical: Tone.error
-        case .warning: Tone.warning
-        case .normal: Tone.success
         }
     }
 }
