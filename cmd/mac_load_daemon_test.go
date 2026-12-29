@@ -131,15 +131,17 @@ func TestStartMacLoad_StopWaitsForTheLoop(t *testing.T) {
 	})
 }
 
-// The tower the daemon builds has the service: without one the command is
-// refused. The switch is turned off, so nothing is measured here.
-func TestSyncDaemon_TowerAnswersMacLoad(t *testing.T) {
+// runDaemonUpToTheHub runs the sync daemon of a new workspace, its config with
+// extraConfig appended, on a cancelled context; onHub gets what the hub gets.
+func runDaemonUpToTheHub(t *testing.T, extraConfig string, onHub func(*tower.Tower, *macload.Service)) {
+	t.Helper()
 	_, configPath := workspaceInitHome(t)
 	_, err := initWorkspace(configPath, "", "default", false)
 	require.NoError(t, err)
 	written, err := os.ReadFile(configPath)
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(configPath, append(written, "\nmac_load:\n  enabled: false\n"...), 0o600))
+	require.NotContains(t, string(written), "mac_load")
+	require.NoError(t, os.WriteFile(configPath, append(written, extraConfig...), 0o600))
 	cfg, err := config.Load(configPath)
 	require.NoError(t, err)
 	database, err := db.Open(cfg.DBPath())
@@ -151,19 +153,35 @@ func TestSyncDaemon_TowerAnswersMacLoad(t *testing.T) {
 	startChatEngineFn = func(context.Context, *config.Config, func() bool, *log.Logger) (*chatengine.Engine, func()) {
 		return nil, func() {}
 	}
-	var resp api.Response
-	var hubs *macload.Service
 	startGoHubFn = func(_ context.Context, _ *config.Config, _ *db.DB, tw *tower.Tower, _ notifyPhones, s *macload.Service, _ *chatengine.Engine, _ *log.Logger) func() {
-		hubs = s
-		resp = tw.Call(context.Background(), api.Request{V: api.EnvelopeVersion, ID: "c", Command: "mac_load.get",
-			Params: json.RawMessage(`{}`)}, tower.Origin{Transport: "socket"})
+		onHub(tw, s)
 		return func() {}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	require.NoError(t, runSyncDaemon(ctx, cfg, database, quietTestLogger(), nil))
+}
+
+// The tower the daemon builds has the service: without one the command is
+// refused. The switch is turned off, so nothing is measured here.
+func TestSyncDaemon_TowerAnswersMacLoad(t *testing.T) {
+	var resp api.Response
+	var hubs *macload.Service
+	runDaemonUpToTheHub(t, "\nmac_load:\n  enabled: false\n", func(tw *tower.Tower, s *macload.Service) {
+		hubs = s
+		resp = tw.Call(context.Background(), api.Request{V: api.EnvelopeVersion, ID: "c", Command: "mac_load.get",
+			Params: json.RawMessage(`{}`)}, tower.Origin{Transport: "socket"})
+	})
 	require.Equal(t, api.StatusOK, resp.Status, "%+v", resp.Refusal)
 	assert.JSONEq(t, `{"enabled": false}`, string(resp.Result))
 	require.NotNil(t, hubs, "the hub gets the service too")
 	assert.False(t, hubs.Enabled())
+}
+
+// No mac_load.get here: with the switch on it takes a real reading and waits.
+func TestSyncDaemon_MacLoadIsOnWithoutTheKey(t *testing.T) {
+	var hubs *macload.Service
+	runDaemonUpToTheHub(t, "", func(_ *tower.Tower, s *macload.Service) { hubs = s })
+	require.NotNil(t, hubs)
+	assert.True(t, hubs.Enabled())
 }

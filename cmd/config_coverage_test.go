@@ -260,6 +260,7 @@ func TestKnownConfigKeys(t *testing.T) {
 		"memory.surfaces.reflection",
 		"memory.focus.enabled",
 		"claude_path",
+		"mac_load.enabled",
 	}
 
 	for _, key := range expectedKeys {

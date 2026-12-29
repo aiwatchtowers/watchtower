@@ -107,8 +107,10 @@ final class ConfigService {
     /// config only at startup, so Settings restarts it after such a Save.
     private(set) var lastSaveChangedPurge = false
     /// `mac_load.enabled`: the daemon measures this Mac's load and the app,
-    /// the iPhone and the Stream Deck show it. On unless the file says `false`,
-    /// as the daemon reads it (also when the file is missing or does not parse).
+    /// the iPhone and the Stream Deck show it. On unless the file turns it off
+    /// by the daemon's weak Bool rules. A service built over a missing or
+    /// unparseable file reads on; a reload of a file that stopped parsing keeps
+    /// the last value, as the daemon's switch does.
     var macLoadEnabled = true
     /// `mac_load.enabled` as last read from or written to disk. The Usage tab
     /// and the tray line follow it, not an unsaved edit, and `save()` writes
@@ -309,7 +311,8 @@ final class ConfigService {
     }
 
     private func adoptMacLoad(from yaml: [String: Any]) {
-        savedMacLoadEnabled = ((yaml["mac_load"] as? [String: Any])?["enabled"] as? Bool) ?? true
+        let raw = (yaml["mac_load"] as? [String: Any])?["enabled"]
+        savedMacLoadEnabled = raw.flatMap { try? AssistantConnectorSwitches.weakBool($0, key: "mac_load.enabled") } ?? true
         macLoadEnabled = savedMacLoadEnabled
     }
 

@@ -639,16 +639,44 @@ final class MacLoadModelTests: XCTestCase {
         }
     }
 
+    /// The daemon decodes weakly, so a hand-written value reads as it does
+    /// there. One that Go's rules cannot read either stays on, like no key.
+    func testAValueThatIsNotABoolReadsByTheDaemonsRules() {
+        let cases: [(yaml: String, on: Bool)] = [
+            ("enabled: 0", false), (#"enabled: "false""#, false), (#"enabled: "0""#, false),
+            ("enabled: f", false), ("enabled: False", false),
+            ("enabled: 1", true), (#"enabled: "true""#, true),
+            ("other: 1", true), ("enabled: null", true), ("enabled: banana", true)
+        ]
+        for (yaml, on) in cases {
+            let config = ConfigService(configPath: tempConfig("mac_load: {\(yaml)}"))
+            XCTAssertEqual(config.savedMacLoadEnabled, on, yaml)
+            XCTAssertEqual(config.macLoadEnabled, on, yaml)
+        }
+    }
+
+    /// As the daemon's switch does.
+    func testAReloadOfAFileThatStoppedParsingKeepsTheLastValue() throws {
+        let path = tempConfig("mac_load: {enabled: false}")
+        let config = ConfigService(configPath: path)
+        try "mac_load: {enabled: true".write(toFile: path, atomically: true, encoding: .utf8)
+        config.reload()
+        XCTAssertNotNil(config.parseError)
+        XCTAssertFalse(config.savedMacLoadEnabled)
+        XCTAssertFalse(config.macLoadEnabled)
+    }
+
     /// An unrelated Save neither creates the key nor undoes another writer.
     func testAnUntouchedSwitchIsNotWritten() throws {
         let path = tempConfig("sync: {workers: 2}")
         let config = ConfigService(configPath: path)
         try config.save()
         XCTAssertNil(try onDisk(path)["mac_load"])
-        try "mac_load: {enabled: true}".write(toFile: path, atomically: true, encoding: .utf8)
+        // Not the default, so a Save that overwrote it would show.
+        try "mac_load: {enabled: false}".write(toFile: path, atomically: true, encoding: .utf8)
         try config.save()
-        XCTAssertEqual((try onDisk(path)["mac_load"] as? [String: Any])?["enabled"] as? Bool, true)
-        XCTAssertTrue(config.savedMacLoadEnabled)
-        XCTAssertTrue(config.macLoadEnabled)
+        XCTAssertEqual((try onDisk(path)["mac_load"] as? [String: Any])?["enabled"] as? Bool, false)
+        XCTAssertFalse(config.savedMacLoadEnabled)
+        XCTAssertFalse(config.macLoadEnabled)
     }
 }
