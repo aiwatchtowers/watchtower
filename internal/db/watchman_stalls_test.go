@@ -1047,6 +1047,28 @@ func TestHandOverCheckinRestart(t *testing.T) {
 	})
 }
 
+// The replacement is on a target no longer under the armed one that covered the
+// old session: Watchman would not act for it, so nothing is handed over.
+func TestHandOverCheckinRestart_ReplacementNotCovered(t *testing.T) {
+	d := openTestDB(t)
+	old, newID, ask, item := heldRestart(t, d)
+	target := func() int64 {
+		tid, err := d.CreateTarget(Target{Text: "Ship billing", PeriodStart: "2026-12-01", PeriodEnd: "2026-12-31", Level: "day", Status: "todo", Priority: "medium", Ownership: "mine", SourceType: "manual"})
+		require.NoError(t, err)
+		return tid
+	}
+	armed, other := target(), target()
+	for id, tid := range map[int64]int64{old: armed, newID: other} {
+		_, err := d.Exec(`UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, tid, id)
+		require.NoError(t, err)
+	}
+	require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "target", RefID: armed, ArmedAt: time.Now(), ArmedBy: "phone"}))
+	_, err := d.HandOverCheckinRestart(old, newID)
+	require.ErrorIs(t, err, ErrWatchmanTakenBack)
+	a, i, _, _, _ := heldItem(t, d, ask, item)
+	assert.Equal(t, [2]int64{old, old}, [2]int64{a, i}, "nothing moved")
+}
+
 // A held handover of the session a check-in restarts goes to the replacement,
 // as at a stall restart: only its finish can release it.
 func TestHandOverCheckinRestart_CarriesHeldHandovers(t *testing.T) {

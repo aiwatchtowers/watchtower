@@ -647,7 +647,7 @@ func TestCheckin_BoundsReachTheBinding(t *testing.T) {
 
 	for range orchestrator.CheckinBudget {
 		_, err := fx.d.InsertAgentAction(db.AgentAction{Tool: "message_session", Surface: tools.SurfaceWatchman,
-			TurnID: "c1", ArgsJSON: `{}`, Status: "applied"})
+			ConversationID: checkin.ConversationID, TurnID: "c1", ArgsJSON: `{}`, Status: "applied"})
 		require.NoError(t, err)
 	}
 	_, err := fx.reg.Propose(context.Background(), "message_session", line, checkin)
@@ -659,6 +659,33 @@ func TestCheckin_BoundsReachTheBinding(t *testing.T) {
 	assert.Nil(t, owner.ReadGate)
 	assert.False(t, owner.Unattended)
 	assert.Nil(t, owner.AdmitTx)
+}
+
+// TestCheckin_RerunActsOncePerSubject: a second MCP child of one check-in slot
+// repeats a write in other words: refused, the session gets one line. The
+// owner's turn repeats it freely.
+func TestCheckin_RerunActsOncePerSubject(t *testing.T) {
+	fx := newCheckinCmdFx(t)
+	armed, _ := fx.session(t, true)
+	send := func(b tools.Binding, text string) (tools.Receipt, error) {
+		raw, err := json.Marshal(map[string]any{"session_id": armed, "text": text, "reason": "unblocks"})
+		require.NoError(t, err)
+		return fx.reg.Propose(context.Background(), "message_session", raw, b)
+	}
+	rc, err := send(fx.turn(t, "checkin-5-1700000000", orchestrator.OriginWatchman), "run the billing tests")
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	_, err = send(fx.watchmanBinding(t, fx.target, "checkin-5-1700000000"), "please check billing again")
+	require.ErrorContains(t, err, "already done in this check-in")
+	assert.Equal(t, 1, queuedLines(t, fx, armed, 0))
+
+	owner := fx.turn(t, "t2", orchestrator.OriginMac)
+	for range 2 {
+		rc, err = send(owner, "run the billing tests")
+		require.NoError(t, err)
+		require.Equal(t, "applied", rc.Status, rc.Error)
+	}
+	assert.Equal(t, 3, queuedLines(t, fx, armed, 0))
 }
 
 // TestCheckin_EndedTurnWritesNothing: an MCP child that outlives its check-in

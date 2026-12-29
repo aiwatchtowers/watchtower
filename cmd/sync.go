@@ -1773,7 +1773,8 @@ type watchmanPort interface {
 // session for a target with a brief), stop (one launch of a session; a run
 // that changed maps to watchmanact.ErrRunChanged) and startIn (a start at a
 // place: directory, agent, workbench folder and parent session; a parent that
-// moved maps to watchmanact.ErrTargetMoved).
+// moved maps to watchmanact.ErrTargetMoved, a row another client launched
+// first to watchmanact.ErrAlreadyRuns beside its id).
 func watchmanStarts(port watchmanPort) (start func(context.Context, int64, int64, string) (int64, error),
 	stop func(context.Context, int64, uint64) error,
 	startIn func(context.Context, watchmanact.StartPlace) (int64, error)) {
@@ -1793,10 +1794,16 @@ func watchmanStarts(port watchmanPort) (start func(context.Context, int64, int64
 		if p.HandOver != nil {
 			ctx = sessionstart.WithHandOver(ctx, p.HandOver)
 		}
+		if p.BeforeLaunch != nil {
+			ctx = sessionstart.WithLaunchCheck(ctx, p.BeforeLaunch)
+		}
 		res, err := port.Start(ctx, handlers.StartRequest{Workbench: p.WorkbenchID, Target: &p.TargetID, Brief: p.Brief, Dir: p.Dir, Agent: p.Agent, FolderID: p.FolderID,
 			ParentSessionID: p.ParentSessionID, TargetInherited: p.TargetInherited, Restart: p.Restart})
 		if errors.Is(err, sessionstart.ErrInheritedTargetMoved) {
 			return 0, watchmanact.ErrTargetMoved
+		}
+		if errors.Is(err, sessionstart.ErrAlreadyLaunched) {
+			return res.SessionID, watchmanact.ErrAlreadyRuns
 		}
 		return res.SessionID, err
 	}

@@ -870,6 +870,22 @@ func HandOverOf(ctx context.Context) func(ctx context.Context, sessionID int64) 
 	return fn
 }
 
+type launchCheckKey struct{}
+
+// WithLaunchCheck gives the start under ctx a last look at its new session: fn
+// is asked with the session's id right before the host launches its agent, after
+// WithHandOver's fn and everything slow. fn's error starts no agent: the row is
+// left failed and holds no prompt.
+func WithLaunchCheck(ctx context.Context, fn func(ctx context.Context, sessionID int64) error) context.Context {
+	return context.WithValue(ctx, launchCheckKey{}, fn)
+}
+
+// LaunchCheckOf is ctx's WithLaunchCheck; nil without one.
+func LaunchCheckOf(ctx context.Context) func(ctx context.Context, sessionID int64) error {
+	fn, _ := ctx.Value(launchCheckKey{}).(func(ctx context.Context, sessionID int64) error)
+	return fn
+}
+
 // checkGuarded refuses Watchman's start of an Unguarded agent, the agent
 // named; it never picks another one. The owner's starts are not checked.
 func checkGuarded(ctx context.Context, agent agentkind.Kind) error {
@@ -1758,6 +1774,15 @@ func launch(ctx context.Context, d Deps, c *sessionhost.Client, wb, row, gen int
 		d.beforeHost(row)
 	}
 	spec = spec.WithConfigFile(d.ConfigPath)
+	if check := LaunchCheckOf(ctx); check != nil {
+		if err := check(ctx, row); err != nil {
+			if run.held {
+				run.held = d.keepsPrompt(ctx, row, *text, before)
+			}
+			failed(LaunchCheckFailedReason)
+			return run, fmt.Errorf("session %d did not launch: %w", row, err)
+		}
+	}
 	_, err = c.Launch(ctx, sessionhost.LaunchReq{
 		Row: row, Run: run.id, Executable: spec.Executable, Args: spec.Args,
 		Env: slices.Concat(baseEnv(spec.Executable), d.Env, spec.Env), Cwd: spec.Dir, Cols: launchCols, Rows: launchRows,

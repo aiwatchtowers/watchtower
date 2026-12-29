@@ -313,17 +313,6 @@ func (db *DB) WatchmanTargetSessions(targetID int64) ([]int64, error) {
 		ORDER BY ts.id`, targetID)
 }
 
-// WatchmanSubtreeSessionsIn is every agent session bound to targetID or
-// anywhere in its subtree, finished ones included (a finished session runs
-// again when its parent wakes it or the owner opens it: whether a run is
-// live is the session host's to say), read through q. A row being deleted
-// (#1716) is left out.
-func WatchmanSubtreeSessionsIn(ctx context.Context, q Querier, targetID int64) ([]int64, error) {
-	return readSessionIDs(ctx, q, watchmanTreeCTE+` SELECT ts.id FROM terminal_sessions ts
-		WHERE ts.target_id IN (SELECT id FROM down) AND ts.`+NotDeletingSQL+` AND ts.kind <> 'shell'
-		ORDER BY ts.id`, targetID)
-}
-
 // readSessionIDs runs query with targetID as ?1 and args after it.
 func readSessionIDs(ctx context.Context, q Querier, query string, targetID int64, args ...any) ([]int64, error) {
 	rows, err := q.QueryContext(ctx, query, append([]any{targetID}, args...)...)

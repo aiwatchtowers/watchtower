@@ -30,10 +30,13 @@ func finish(t *testing.T, d *db.DB, id int64) {
 	exec(t, d, `UPDATE terminal_sessions SET finished_at = '2026-12-10T08:30:00Z' WHERE id = ?`, id)
 }
 
-// restarted is session old replaced by a check-in's restart; the new session.
+// restarted is session old replaced by a check-in's restart, on old's target
+// as the restart starts it; the new session.
 func restarted(t *testing.T, d *db.DB, wb, old int64) int64 {
 	t.Helper()
-	id := newSession(t, d, wb, "claude", 0)
+	var target int64
+	require.NoError(t, d.QueryRow(`SELECT COALESCE(target_id, 0) FROM terminal_sessions WHERE id = ?`, old).Scan(&target))
+	id := newSession(t, d, wb, "claude", target)
 	_, err := d.HandOverCheckinRestart(old, id)
 	require.NoError(t, err)
 	finish(t, d, old)

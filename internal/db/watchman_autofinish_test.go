@@ -1244,8 +1244,11 @@ func TestClaim_ReplacingIgnoresTheLimit(t *testing.T) {
 	var replaces int64
 	require.NoError(t, a.d.QueryRow(`SELECT replaces_session_id FROM watchman_starts`).Scan(&replaces))
 	assert.Equal(t, old, replaces)
+	// Another session's restart: old's own is refused by WatchmanRestartAgainAfter
+	// before the cap is asked.
+	sibling := driveSession(t, a.d, a.wb, a.l1)
 	_, res, err := a.d.ClaimWatchmanStartArmed(context.Background(),
-		WatchmanStart{TargetID: a.l1, RootID: a.r, Cause: WatchmanStartRestart, Replacing: old, StartedAt: a.now}, 1, a.since)
+		WatchmanStart{TargetID: a.l1, RootID: a.r, Cause: WatchmanStartRestart, Replacing: sibling, StartedAt: a.now}, 1, a.since)
 	require.NoError(t, err)
 	assert.Equal(t, WatchmanClaimCapped, res)
 }

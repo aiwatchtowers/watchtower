@@ -67,6 +67,10 @@ type stallMemo struct {
 	// prepare the owed replacement of the stopped session (deferReplacement),
 	// moved on by the time the host could not be read, when nothing was tried.
 	restartFailing time.Time
+	// restartUnclaimed: this process owes the stopped session a replacement and
+	// has claimed no start for it, so a restart claim that is there is another
+	// writer's, a check-in's (reconcileRestart).
+	restartUnclaimed bool
 }
 
 func (t *Twin) memo(id int64) *stallMemo {

@@ -171,7 +171,12 @@ func (db *DB) PruneWatchmanArming() (n int64, err error) {
 
 // ListWatchmanArming returns every arming row, oldest first.
 func (db *DB) ListWatchmanArming() ([]WatchmanArming, error) {
-	rows, err := db.Query(`SELECT scope, ref_id, armed_at, armed_by, replaced_by_session_id FROM watchman_arming ORDER BY armed_at, id`)
+	return db.ListWatchmanArmingContext(context.Background())
+}
+
+// ListWatchmanArmingContext is ListWatchmanArming under ctx.
+func (db *DB) ListWatchmanArmingContext(ctx context.Context) ([]WatchmanArming, error) {
+	rows, err := db.QueryContext(ctx, `SELECT scope, ref_id, armed_at, armed_by, replaced_by_session_id FROM watchman_arming ORDER BY armed_at, id`)
 	if err != nil {
 		return nil, fmt.Errorf("listing watchman arming: %w", err)
 	}
@@ -355,7 +360,12 @@ func watchmanSessionOwnArmed(ctx context.Context, q Querier, sessionID int64) (b
 
 // WatchmanArmedSessions lists the live sessions the twin may decide for.
 func (db *DB) WatchmanArmedSessions() ([]ArmedSession, error) {
-	rows, err := db.Query(armedSessionsFrom() + ` ORDER BY ts.id`)
+	return db.WatchmanArmedSessionsContext(context.Background())
+}
+
+// WatchmanArmedSessionsContext is WatchmanArmedSessions under ctx.
+func (db *DB) WatchmanArmedSessionsContext(ctx context.Context) ([]ArmedSession, error) {
+	rows, err := db.QueryContext(ctx, armedSessionsFrom()+` ORDER BY ts.id`)
 	if err != nil {
 		return nil, fmt.Errorf("listing watchman armed sessions: %w", err)
 	}

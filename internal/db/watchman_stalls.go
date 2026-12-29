@@ -135,10 +135,18 @@ func (db *DB) WatchmanStartedByRestart(sessionID int64) (bool, error) {
 // WatchmanRestartClaim is the newest 'restart' claim that replaces a stalled
 // session: SessionID the session its launch created (0 = none recorded: the
 // launch may or may not have happened), OK whether the start was confirmed,
-// Failed whether its launch is known to have failed.
+// Failed whether its launch is known to have failed, StartedAt when it was
+// claimed (to the second). All of one read.
 type WatchmanRestartClaim struct {
 	ID, SessionID int64
 	OK, Failed    bool
+	StartedAt     time.Time
+}
+
+// InFlight reports whether the claim has no outcome and is younger than
+// WatchmanStartInFlight at now: its start may be under way.
+func (c WatchmanRestartClaim) InFlight(now time.Time) bool {
+	return !c.OK && !c.Failed && now.Sub(c.StartedAt) < WatchmanStartInFlight
 }
 
 // WatchmanRestartClaimFor is the newest restart claim replacing oldSession
@@ -149,17 +157,90 @@ type WatchmanRestartClaim struct {
 func (db *DB) WatchmanRestartClaimFor(oldSession int64, since time.Time) (*WatchmanRestartClaim, error) {
 	var c WatchmanRestartClaim
 	var ok, failed int
-	err := db.QueryRow(`SELECT id, session_id, ok, failed FROM watchman_starts
+	var at string
+	err := db.QueryRow(`SELECT id, session_id, ok, failed, started_at FROM watchman_starts
 		WHERE cause = 'restart' AND replaces_session_id = ? AND started_at >= ?
-		ORDER BY id DESC LIMIT 1`, oldSession, wmTime(since.Truncate(time.Second))).Scan(&c.ID, &c.SessionID, &ok, &failed)
+		ORDER BY id DESC LIMIT 1`, oldSession, wmTime(since.Truncate(time.Second))).Scan(&c.ID, &c.SessionID, &ok, &failed, &at)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
+	}
+	if err == nil {
+		c.StartedAt, err = time.Parse(time.RFC3339, at)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("reading the restart claim replacing session %d: %w", oldSession, err)
 	}
 	c.OK, c.Failed = ok != 0, failed != 0
 	return &c, nil
+}
+
+// WatchmanRestartChainIn lists the other sessions of sessionID's chain of
+// Watchman's restarts, by the start claims: what it replaced, what replaced it
+// and every other replacement of those. They share one piece of work. Finished
+// ones and failed launches included, rows being deleted left out.
+func WatchmanRestartChainIn(ctx context.Context, q Querier, sessionID int64) ([]int64, error) {
+	return restartSessions(ctx, q, watchmanChainSQL, sessionID)
+}
+
+// watchmanChainSQL is the CTE r(id) of session ?1's chain of restarts, itself
+// included.
+const watchmanChainSQL = `WITH RECURSIVE r(id) AS (
+			SELECT ?1
+			UNION SELECT CASE WHEN s.session_id = r.id THEN s.replaces_session_id ELSE s.session_id END
+				FROM watchman_starts s JOIN r ON s.session_id = r.id OR s.replaces_session_id = r.id
+				WHERE s.session_id <> 0 AND s.replaces_session_id <> 0)`
+
+// WatchmanChainStartingIn reports whether a start of any session of sessionID's
+// chain of restarts (WatchmanRestartChainIn), or a restart that replaces one,
+// sessionID's own included, was claimed within WatchmanStartInFlight before now
+// and has no outcome yet: its agent may be about to run, whether or not the
+// claim names a session. An older claim is one whose process died. The claims
+// that start sessionID itself or session except (0 = none) are left out.
+// replaced is the session the start replaces, sessionID before others.
+func WatchmanChainStartingIn(ctx context.Context, q Querier, sessionID, except int64, now time.Time) (replaced int64, starting bool, err error) {
+	err = q.QueryRowContext(ctx, watchmanChainSQL+` SELECT replaces_session_id FROM watchman_starts
+			WHERE ok = 0 AND failed = 0 AND started_at > ?2 AND session_id <> ?1 AND (?3 = 0 OR session_id <> ?3)
+				AND (replaces_session_id IN (SELECT id FROM r) OR session_id IN (SELECT id FROM r))
+			ORDER BY replaces_session_id = ?1 DESC LIMIT 1`,
+		sessionID, wmTime(now.Add(-WatchmanStartInFlight)), except).Scan(&replaced)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("reading the restarts of session %d: %w", sessionID, err)
+	}
+	return replaced, true, nil
+}
+
+// WatchmanReplacementsIn lists the sessions Watchman's restarts put in the
+// place of sessionID, and in the place of those: the part of its chain
+// (WatchmanRestartChainIn) that came after it.
+func WatchmanReplacementsIn(ctx context.Context, q Querier, sessionID int64) ([]int64, error) {
+	return restartSessions(ctx, q, `WITH RECURSIVE r(id) AS (
+			SELECT session_id FROM watchman_starts WHERE replaces_session_id = ?1 AND session_id <> 0
+			UNION SELECT s.session_id FROM watchman_starts s JOIN r ON s.replaces_session_id = r.id WHERE s.session_id <> 0)`, sessionID)
+}
+
+// restartSessions lists the sessions but sessionID (?1) of cte, a CTE r(id).
+func restartSessions(ctx context.Context, q Querier, cte string, sessionID int64) ([]int64, error) {
+	rows, err := q.QueryContext(ctx, cte+`
+		SELECT id FROM terminal_sessions WHERE id IN (SELECT id FROM r) AND id <> ?1 AND `+NotDeletingSQL+` ORDER BY id`, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("reading the restarts of session %d: %w", sessionID, err)
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("reading the restarts of session %d: %w", sessionID, err)
+		}
+		out = append(out, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading the restarts of session %d: %w", sessionID, err)
+	}
+	return out, nil
 }
 
 // WatchmanSessionExists reports whether session id still has a row that is
@@ -298,8 +379,9 @@ var ErrWatchmanTakenBack = errors.New("the session is no longer handed to Watchm
 // HandOverCheckinRestart is HandOverSessionWorktree for a restart Watchman
 // made. A take-back committed before it wins: Watchman no longer acts for
 // oldID, so nothing is written (ErrWatchmanTakenBack) and its asks stay where
-// the owner took them back; a later one is of newID. In the same transaction
-// newID also gets what a hand-over is made of:
+// the owner took them back; a later one is of newID. The answer is the same
+// when Watchman would not act for newID (its target left the armed one that
+// covered oldID). In the same transaction newID also gets what a hand-over is made of:
 //   - oldID's held handovers, as at a stall restart (moveHeldHandoversTx);
 //   - oldID's own arming, as it was made, when it is handed over by itself and
 //     not by a target. An arming newID has already is kept;
@@ -329,6 +411,13 @@ func (db *DB) HandOverCheckinRestart(oldID, newID int64) (kept bool, err error) 
 		kept, err = moveSessionArmingTx(tx, oldID, newID)
 		if err != nil {
 			return err
+		}
+		covered, err := WatchmanItemArmedTx(tx, newID, 0)
+		if err != nil {
+			return err
+		}
+		if !covered {
+			return ErrWatchmanTakenBack
 		}
 		return copySessionInstructionTx(tx, oldID, newID)
 	})

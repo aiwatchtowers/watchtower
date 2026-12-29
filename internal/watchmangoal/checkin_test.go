@@ -2,6 +2,7 @@ package watchmangoal
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"testing"
 	"time"
@@ -166,6 +167,263 @@ func TestReadCheckinDigest_PRsFromTheCache(t *testing.T) {
 	assert.Equal(t, merged, c.PRs[0].TargetID)
 	assert.Equal(t, "merged", c.PRs[0].State)
 	assert.Contains(t, c.Render(), "merged")
+}
+
+// The PR cache may see a merge only after the report that followed it. The
+// slot's hash moves then, so the turn must read that merge, though it is older
+// than the last report: the digest names every merge CheckinDigestData counts
+// since the hand-over, each earlier one with its time.
+func TestReadCheckinDigest_NamesAMergeSeenLate(t *testing.T) {
+	d, wb := board(t)
+	goal := newTarget(t, d, wb, 0)
+	handOver(t, d, goal, digestSince.Add(-time.Hour))
+	late, fresh := newTarget(t, d, wb, goal), newTarget(t, d, wb, goal)
+	forgetCreation(t, d)
+	exec(t, d, `UPDATE targets SET pr = '#41' WHERE id = ?`, late)
+	exec(t, d, `UPDATE targets SET pr = '#42' WHERE id = ?`, fresh)
+	prState(t, d, wb, "pr:41", "open", time.Time{})
+	require.Equal(t, NothingChanged, readDigest(t, d, goal, 10).Render())
+
+	exec(t, d, `UPDATE workbench_pr_states SET state = 'merged', merged_at = ?`, at8601(digestSince.Add(-time.Minute)))
+	c := readDigest(t, d, goal, 10)
+	assert.Empty(t, c.PRs)
+	require.Len(t, c.EarlierPRs, 1)
+	assert.Equal(t, late, c.EarlierPRs[0].TargetID)
+	line := fmt.Sprintf("PRs merged earlier: #41 (target #%d, merged 2026-12-10T07:59:00Z)", late)
+	assert.Equal(t, line, c.Render(), "never «nothing changed»: this may be the news")
+
+	prState(t, d, wb, "pr:42", "merged", digestSince.Add(time.Hour))
+	c = readDigest(t, d, goal, 10)
+	require.Len(t, c.PRs, 1)
+	assert.Equal(t, fresh, c.PRs[0].TargetID)
+	assert.Contains(t, c.Render(), "#42 merged")
+	assert.Contains(t, c.Render(), line)
+
+	tx, err := d.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	hashed, err := goalMergedPRs(context.Background(), tx, goal)
+	require.NoError(t, err)
+	assert.Len(t, hashed, len(c.PRs)+len(c.EarlierPRs), "every merge the hash counts since the hand-over")
+}
+
+// handOver writes goal's row with the hand-over the claim stamped.
+func handOver(t *testing.T, d *db.DB, goal int64, at time.Time) {
+	t.Helper()
+	exec(t, d, `INSERT INTO watchman_goals (target_id, goal, updated_at, updated_by, checkin_armed_at) VALUES (?, 'ship it', ?, 'owner_ui', ?)`,
+		goal, at8601(at), at.UTC().Format(time.RFC3339Nano))
+}
+
+// A merge from before the goal was handed over is no news of Watchman's: it is
+// neither named nor counted. One in the hand-over's own second stays (the
+// merge stamps are whole seconds).
+func TestReadCheckinDigest_EarlierMergesStartAtTheHandover(t *testing.T) {
+	d, wb := board(t)
+	goal := newTarget(t, d, wb, 0)
+	armed := digestSince.Add(-time.Hour)
+	for i, at := range []time.Time{armed.Add(-time.Second), armed, armed.Add(time.Minute)} {
+		task := newTarget(t, d, wb, goal)
+		exec(t, d, `UPDATE targets SET pr = ? WHERE id = ?`, fmt.Sprint(41+i), task)
+		prState(t, d, wb, fmt.Sprintf("pr:%d", 41+i), "merged", at)
+	}
+	forgetCreation(t, d)
+	named := func() (prs []string) {
+		t.Helper()
+		c := readDigest(t, d, goal, 10)
+		assert.Zero(t, c.MoreEarlierPRs)
+		for _, p := range c.EarlierPRs {
+			prs = append(prs, p.PR)
+		}
+		return prs
+	}
+
+	assert.Empty(t, named(), "no hand-over known: no old merge is offered as news")
+	assert.Equal(t, NothingChanged, readDigest(t, d, goal, 10).Render())
+	handOver(t, d, goal, armed.Add(500*time.Millisecond))
+	assert.Equal(t, []string{"43", "42"}, named())
+
+	// Armed only through a session: its arming is the floor.
+	exec(t, d, `UPDATE watchman_goals SET checkin_armed_at = 'sessions' WHERE target_id = ?`, goal)
+	s := newSession(t, d, wb, "claude", goal)
+	require.NoError(t, d.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: s, ArmedAt: armed.Add(30 * time.Second), ArmedBy: "desktop"}))
+	assert.Equal(t, []string{"43"}, named())
+}
+
+// The first slot of a goal armed only through its sessions starts an interval
+// back (db.WatchmanCheckinSince), which may be before the hand-over: a merge
+// between the two is not named under PRs either.
+func TestReadCheckinDigest_FirstSlotStartsAtTheSessionsHandover(t *testing.T) {
+	d, wb := board(t)
+	goal := newTarget(t, d, wb, 0)
+	exec(t, d, `UPDATE targets SET created_at = ? WHERE id = ?`, at8601(digestSince.Add(-24*time.Hour)), goal)
+	armed := digestSince.Add(25 * time.Minute)
+	handOver(t, d, goal, armed)
+	exec(t, d, `UPDATE watchman_goals SET checkin_armed_at = 'sessions' WHERE target_id = ?`, goal)
+	s := newSession(t, d, wb, "claude", goal)
+	require.NoError(t, d.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: s, ArmedAt: armed, ArmedBy: "desktop"}))
+	for i, at := range []time.Time{armed.Add(-time.Minute), armed.Add(time.Minute)} {
+		task := newTarget(t, d, wb, goal)
+		exec(t, d, `UPDATE targets SET pr = ? WHERE id = ?`, fmt.Sprint(41+i), task)
+		prState(t, d, wb, fmt.Sprintf("pr:%d", 41+i), "merged", at)
+	}
+	forgetCreation(t, d)
+	since, err := db.WatchmanCheckinSince(context.Background(), d, goal, digestSince.Add(30*time.Minute))
+	require.NoError(t, err)
+	require.Equal(t, digestSince, since, "the default interval back, before the hand-over")
+
+	c := readDigest(t, d, goal, 10)
+	require.Len(t, c.PRs, 1)
+	assert.Equal(t, "42", c.PRs[0].PR)
+	assert.Zero(t, c.MorePRs)
+	assert.Empty(t, c.EarlierPRs)
+
+	// After a report a merge since it is news, though the session that made it
+	// closed and a later one's arming is all that is left.
+	exec(t, d, `UPDATE watchman_goals SET checkin_at = ? WHERE target_id = ?`, at8601(digestSince), goal)
+	c = readDigest(t, d, goal, 10)
+	require.Len(t, c.PRs, 2)
+	assert.Equal(t, "41", c.PRs[1].PR)
+	assert.Empty(t, c.EarlierPRs)
+}
+
+// sessionsGoal is a goal armed only through its sessions, checked in on by the
+// real claim pass; every time is a minute after digestSince.
+type sessionsGoal struct {
+	t        *testing.T
+	d        *db.DB
+	wb, goal int64
+	prs      int
+}
+
+func newSessionsGoal(t *testing.T) *sessionsGoal {
+	t.Helper()
+	d, wb := board(t)
+	goal := newTarget(t, d, wb, 0)
+	exec(t, d, `UPDATE targets SET created_at = ? WHERE id = ?`, at8601(digestSince.Add(-24*time.Hour)), goal)
+	exec(t, d, `INSERT INTO watchman_goals (target_id, goal, updated_at, updated_by) VALUES (?, 'ship it', ?, 'owner_ui')`, goal, at8601(digestSince))
+	return &sessionsGoal{t: t, d: d, wb: wb, goal: goal, prs: 40}
+}
+
+func (g *sessionsGoal) at(minute int) time.Time {
+	return digestSince.Add(time.Duration(minute) * time.Minute)
+}
+
+func (g *sessionsGoal) arm(minute int) (session int64) {
+	g.t.Helper()
+	session = newSession(g.t, g.d, g.wb, "claude", g.goal)
+	require.NoError(g.t, g.d.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: session, ArmedAt: g.at(minute), ArmedBy: "desktop"}))
+	return session
+}
+
+func (g *sessionsGoal) disarm(session int64) {
+	g.t.Helper()
+	n, err := g.d.DeleteWatchmanArming("session", session)
+	require.NoError(g.t, err)
+	require.True(g.t, n)
+}
+
+func (g *sessionsGoal) merge(minute int) (pr string) {
+	g.t.Helper()
+	g.prs++
+	pr = fmt.Sprint(g.prs)
+	task := newTarget(g.t, g.d, g.wb, g.goal)
+	exec(g.t, g.d, `UPDATE targets SET pr = ? WHERE id = ?`, pr, task)
+	prState(g.t, g.d, g.wb, "pr:"+pr, "merged", g.at(minute))
+	return pr
+}
+
+// pass runs one claim pass; the slot it claimed is due at the minute of the
+// pass, none when claimed is false.
+func (g *sessionsGoal) pass(minute int, claimed bool) (c db.WatchmanCheckinClaim) {
+	g.t.Helper()
+	got, err := g.d.ClaimWatchmanCheckins(context.Background(), g.at(minute))
+	require.NoError(g.t, err)
+	if !claimed {
+		require.Empty(g.t, got)
+		return c
+	}
+	require.Len(g.t, got, 1)
+	require.Equal(g.t, g.at(minute), got[0].Slot)
+	return got[0]
+}
+
+func (g *sessionsGoal) finish(c db.WatchmanCheckinClaim) {
+	g.t.Helper()
+	require.NoError(g.t, g.d.FinishWatchmanCheckin(context.Background(), c, c.Slot, c.Slot, 1))
+}
+
+// named is every merge the turn of c's slot can name, on either list.
+func (g *sessionsGoal) named(c db.WatchmanCheckinClaim) (prs []string) {
+	g.t.Helper()
+	ctx := context.Background()
+	since, err := db.WatchmanCheckinSince(ctx, g.d, g.goal, c.Slot)
+	require.NoError(g.t, err)
+	digest, err := ReadCheckinDigest(ctx, g.d, g.goal, since, 10)
+	require.NoError(g.t, err)
+	for _, p := range append(digest.PRs, digest.EarlierPRs...) {
+		prs = append(prs, p.PR)
+	}
+	return prs
+}
+
+// An owner's rerun of a report names the merges the report could name, though
+// the session armed first has closed in between: the hand-over does not move
+// with the armings that are left.
+func TestReadCheckinDigest_RerunKeepsTheMergesOfAClosedSession(t *testing.T) {
+	g := newSessionsGoal(t)
+	first := g.arm(0)
+	g.pass(0, false)
+	early := g.merge(2)
+	g.finish(g.pass(5, true))
+	late := g.merge(15)
+	g.arm(25)
+	slot := g.pass(35, true)
+	ran := g.named(slot)
+	assert.Equal(t, []string{late, early}, ran)
+	g.finish(slot)
+
+	g.disarm(first)
+	g.pass(40, false)
+	assert.Equal(t, ran, g.named(slot), "the owner's rerun of the slot")
+}
+
+// A goal reported on, taken back and handed over again through a session
+// alone: a merge from the gap is not Watchman's, though it is newer than the
+// last report.
+func TestReadCheckinDigest_SessionsHandedOverAgainStartAnew(t *testing.T) {
+	g := newSessionsGoal(t)
+	first := g.arm(0)
+	g.pass(0, false)
+	g.finish(g.pass(5, true))
+	g.disarm(first)
+	g.pass(10, false)
+	g.merge(15)
+
+	g.arm(25)
+	g.pass(26, false)
+	ours := g.merge(28)
+	slot := g.pass(31, true)
+	assert.Equal(t, []string{ours}, g.named(slot))
+	g.finish(slot)
+	assert.Equal(t, []string{ours}, g.named(slot), "the owner's rerun of the slot")
+}
+
+// Earlier merges have a limit of their own, newest first; the rest are counted.
+func TestReadCheckinDigest_EarlierMergesAreCapped(t *testing.T) {
+	d, wb := board(t)
+	goal := newTarget(t, d, wb, 0)
+	handOver(t, d, goal, digestSince.Add(-24*time.Hour))
+	for i := range earlierMergesLimit + 2 {
+		task := newTarget(t, d, wb, goal)
+		exec(t, d, `UPDATE targets SET pr = ? WHERE id = ?`, fmt.Sprint(100+i), task)
+		prState(t, d, wb, fmt.Sprintf("pr:%d", 100+i), "merged", digestSince.Add(time.Duration(i-1000)*time.Minute))
+	}
+	forgetCreation(t, d)
+	c := readDigest(t, d, goal, 1)
+	require.Len(t, c.EarlierPRs, earlierMergesLimit)
+	assert.Equal(t, fmt.Sprint(100+earlierMergesLimit+1), c.EarlierPRs[0].PR)
+	assert.Equal(t, 2, c.MoreEarlierPRs)
+	assert.Contains(t, c.Render(), "… and 2 more")
 }
 
 func TestReadCheckinDigest_BoundarySecondCounts(t *testing.T) {
