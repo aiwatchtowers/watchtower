@@ -66,7 +66,7 @@ func underControlKey(leaves []db.Target) string {
 
 // WriteUnderControl puts the unfinished tasks under targetID into its goal
 // chat, by id; a goal with none under it (the target itself does not count)
-// gets no line.
+// gets no line, nor one reached or taken back by the time of the write.
 //
 // Writers of this line: HandOver after its commit, and the start turn. The
 // client_key names the set of tasks and is unique per chat, so the two, or a
@@ -80,16 +80,22 @@ func WriteUnderControl(ctx context.Context, d *db.DB, targetID int64) error {
 	if len(open) == 0 {
 		return nil
 	}
+	text, key := UnderControlText(open), underControlKey(open) // not under the write lock
 	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("listing the tasks under target %d: %w", targetID, err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	// As the minute pass's lines; the command cursor does not matter here.
+	armed, _, err := db.WatchmanFeedStillValidTx(ctx, tx, targetID, 0)
+	if err != nil || !armed {
+		return err
+	}
 	conv, err := ConversationFor(tx, targetID)
 	if err != nil {
 		return err
 	}
-	if _, err := db.InsertWatchmanChatNoteTx(tx, conv, UnderControlText(open), underControlKey(open)); err != nil {
+	if _, err := db.InsertWatchmanChatNoteTx(tx, conv, text, key); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {

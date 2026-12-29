@@ -269,12 +269,13 @@ func (r HandOverRequest) reviewsByKey() (map[string]string, error) {
 // its missing review choices and the arming row in one transaction, then
 // runs the arming effects. A session no arming covered before also gets a
 // line in the goal chat, in the same transaction, and after the commit the
-// list of the goal's tasks there (WriteUnderControl) and a message. An armed session keeps its arming row and gets
-// the goal; the review choices are neither asked for nor stored then. The first hand-over
-// of a workbench turns Watchman and Agent analytics on there in the same
-// transaction. The preparation may take long: a session that was armed when
-// it began and was taken back since is ErrTakenBack, whoever did it;
-// OnlyArmed also refuses one taken back before.
+// list of the goal's tasks there (WriteUnderControl) and a message. An armed
+// session keeps its arming row and gets the goal; the review choices are
+// neither asked for nor stored then. The first hand-over of a workbench turns
+// Watchman and Agent analytics on there in the same transaction. The
+// preparation may take long: a session that was armed when it began and was
+// taken back since is ErrTakenBack, whoever did it; OnlyArmed also refuses one
+// taken back before.
 func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult, error) {
 	if err := r.Validate(); err != nil {
 		return HandOverResult{}, err
@@ -372,7 +373,9 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 	}
 	if res.New {
 		// As the effects: a caller that went away does not lose these.
-		// The hand-over stands without the list of tasks.
+		// The hand-over stands without the list of tasks. A process death here
+		// loses the line: the start turn writes it again, and a goal whose start
+		// is done gets none until its set of tasks changes.
 		if err := WriteUnderControl(context.WithoutCancel(ctx), deps.DB, res.TargetID); err != nil {
 			log.Printf("watchman: listing the tasks under goal #%d: %v", res.TargetID, err)
 		}

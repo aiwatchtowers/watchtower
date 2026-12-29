@@ -44,6 +44,17 @@ func goalWithLeaves(t *testing.T, n int) (d *db.DB, wb, goal int64) {
 	return d, wb, goal
 }
 
+// armedGoal is goalWithLeaves with a goal set on the target and the target
+// armed, as the line needs.
+func armedGoal(t *testing.T, n int) (d *db.DB, wb, goal int64) {
+	t.Helper()
+	d, wb, goal = goalWithLeaves(t, n)
+	mustSet(t, d, goal, 0, "a")
+	_, err := d.ArmWatchman(db.WatchmanArming{Scope: "target", RefID: goal, ArmedAt: testNow, ArmedBy: "desktop"})
+	require.NoError(t, err)
+	return d, wb, goal
+}
+
 func writeUnderControl(t *testing.T, d *db.DB, goal int64) []string {
 	t.Helper()
 	require.NoError(t, WriteUnderControl(context.Background(), d, goal))
@@ -55,7 +66,7 @@ func rowsOf(text string) int {
 }
 
 func TestUnderControl_TwelveLeaves(t *testing.T) {
-	d, wb, goal := goalWithLeaves(t, 0)
+	d, wb, goal := armedGoal(t, 0)
 	statuses := map[string]int{"todo": 6, "in_progress": 3, "in_review": 2, "blocked": 1, "done": 1, "dismissed": 1}
 	for status, n := range statuses {
 		for i := 0; i < n; i++ {
@@ -79,7 +90,7 @@ func TestUnderControl_TwelveLeaves(t *testing.T) {
 }
 
 func TestUnderControl_EightyLeaves(t *testing.T) {
-	d, _, goal := goalWithLeaves(t, 80)
+	d, _, goal := armedGoal(t, 80)
 	lines := writeUnderControl(t, d, goal)
 	require.Len(t, lines, 1)
 	assert.True(t, strings.HasPrefix(lines[0], "**Under control** · 80 tasks\n"), lines[0])
@@ -90,16 +101,14 @@ func TestUnderControl_EightyLeaves(t *testing.T) {
 
 func TestUnderControl_NoLeavesNoLine(t *testing.T) {
 	// The goal target alone is not a task under it.
-	d, _, goal := goalWithLeaves(t, 0)
+	d, _, goal := armedGoal(t, 0)
 	assert.Empty(t, writeUnderControl(t, d, goal))
 	assert.Zero(t, count(t, d, `SELECT COUNT(*) FROM chat_conversations`), "no chat is made for nothing")
 }
 
 func TestUnderControl_OncePerChange(t *testing.T) {
-	d, wb, goal := goalWithLeaves(t, 2)
+	d, wb, goal := armedGoal(t, 2)
 	require.Len(t, writeUnderControl(t, d, goal), 1)
-	// The same set in another order is still the same set.
-	exec(t, d, `UPDATE targets SET priority = 'high' WHERE id = (SELECT MAX(id) FROM targets)`)
 	require.Len(t, writeUnderControl(t, d, goal), 1)
 	newTarget(t, d, wb, goal)
 	lines := writeUnderControl(t, d, goal)
@@ -108,7 +117,7 @@ func TestUnderControl_OncePerChange(t *testing.T) {
 }
 
 func TestUnderControl_OneLeaf(t *testing.T) {
-	d, _, goal := goalWithLeaves(t, 1)
+	d, _, goal := armedGoal(t, 1)
 	lines := writeUnderControl(t, d, goal)
 	require.Len(t, lines, 1)
 	assert.Equal(t, "**Under control** · 1 task\n\n- board item — todo", lines[0])
@@ -129,6 +138,44 @@ func TestUnderControl_TitleIsCutAndEscaped(t *testing.T) {
 		got := UnderControlText([]db.Target{{Text: title, Status: "todo"}})
 		assert.Equal(t, "**Under control** · 1 task\n\n- "+want+" — todo", got, "title %q", title)
 	}
+}
+
+func TestUnderControl_KeyIgnoresOrder(t *testing.T) {
+	leaves := []db.Target{{ID: 3}, {ID: 1}, {ID: 2}}
+	reversed := []db.Target{{ID: 2}, {ID: 1}, {ID: 3}}
+	assert.Equal(t, underControlKey(leaves), underControlKey(reversed))
+	assert.NotEqual(t, underControlKey(leaves), underControlKey(leaves[:2]))
+}
+
+func TestUnderControl_TakenBackNoLine(t *testing.T) {
+	d, wb, goal := goalWithLeaves(t, 0)
+	session := newSession(t, d, wb, "claude", goal)
+	deps, _ := fakeDeps(d)
+	r := request(session)
+	r.TargetID = goal
+	_, err := HandOver(context.Background(), deps, r)
+	require.NoError(t, err)
+	_, err = TakeBack(context.Background(), deps, session, "owner_ui")
+	require.NoError(t, err)
+	newTarget(t, d, wb, goal)
+	assert.Empty(t, writeUnderControl(t, d, goal))
+}
+
+func TestHandOver_ArmedSessionWritesNoSecondList(t *testing.T) {
+	d, wb, goal := goalWithLeaves(t, 2)
+	session := newSession(t, d, wb, "claude", goal)
+	deps, _ := fakeDeps(d)
+	r := request(session)
+	r.TargetID = goal
+	first, err := HandOver(context.Background(), deps, r)
+	require.NoError(t, err)
+	require.Len(t, underControlLines(t, d, goal), 1)
+	newTarget(t, d, wb, goal)
+	r.Revision = first.Goal.Revision
+	second, err := HandOver(context.Background(), deps, r)
+	require.NoError(t, err)
+	require.False(t, second.New)
+	assert.Len(t, underControlLines(t, d, goal), 1)
 }
 
 func TestHandOver_WritesTheUnderControlLine(t *testing.T) {
