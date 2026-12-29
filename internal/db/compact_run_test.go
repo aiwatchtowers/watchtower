@@ -203,6 +203,35 @@ func TestSchemaCurrentErr_ReadErrorIsAnError(t *testing.T) {
 	}
 }
 
+func TestSchemaAhead(t *testing.T) {
+	d, err := Open(filepath.Join(t.TempDir(), "w.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ahead, err := d.SchemaAhead(); err != nil || ahead {
+		t.Fatalf("a file this binary migrated: got (%v, %v), want (false, nil)", ahead, err)
+	}
+	// A migration rolled back is recorded with is_applied = 0.
+	if _, err := d.Exec(`INSERT INTO goose_db_version (version_id, is_applied) VALUES (999999, 0)`); err != nil {
+		t.Fatal(err)
+	}
+	if ahead, err := d.SchemaAhead(); err != nil || ahead {
+		t.Fatalf("a newer migration rolled back: got (%v, %v), want (false, nil)", ahead, err)
+	}
+	if _, err := d.Exec(`INSERT INTO goose_db_version (version_id, is_applied) VALUES (999999, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if ahead, err := d.SchemaAhead(); err != nil || !ahead {
+		t.Fatalf("a newer migration applied: got (%v, %v), want (true, nil)", ahead, err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.SchemaAhead(); err == nil {
+		t.Fatal("a closed handle must be an error, not a schema this binary knows")
+	}
+}
+
 func TestSchemaCurrentErr_NoVersionTableIsPendingNotError(t *testing.T) {
 	path := compactFixture(t)
 	compactExec(t, path, `DROP TABLE goose_db_version`)

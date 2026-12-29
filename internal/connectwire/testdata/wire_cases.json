@@ -11,6 +11,8 @@
     {"name": "request_secret", "kind": "request", "tool": "request_secret", "line": "{\"id\":4,\"tool\":\"request_secret\",\"args\":{\"kind\":\"slack_config_token\",\"label\":\"Configuration access token\"}}"},
     {"name": "request_set_fields", "kind": "request", "tool": "set_fields", "line": "{\"id\":5,\"tool\":\"set_fields\",\"args\":{\"host\":\"imap.example.com\",\"port\":\"993\"}}"},
     {"name": "request_choose", "kind": "request", "tool": "choose", "line": "{\"id\":6,\"tool\":\"choose\",\"args\":{\"what\":\"jira_boards\",\"select\":[\"10\"]}}"},
+    {"name": "request_browser_give_up", "kind": "request", "tool": "browser_give_up", "line": "{\"id\":12,\"tool\":\"browser_give_up\",\"args\":{\"host\":\"accounts.example.com\",\"reason\":\"This browser may not be secure\"}}"},
+    {"name": "request_browser_unavailable", "kind": "request", "tool": "browser_unavailable", "line": "{\"id\":13,\"tool\":\"browser_unavailable\",\"args\":{}}"},
 
     {"name": "status_connected", "kind": "response", "tool": "connect_status", "shape": "status", "line": "{\"id\":1,\"result\":{\"service\":\"slack\",\"accounts\":[{\"name\":\"acme\",\"status\":\"connected\"}],\"policy_locked\":false,\"flow\":null,\"setup\":null}}"},
     {"name": "status_flow_and_setup", "kind": "response", "tool": "connect_status", "shape": "status", "line": "{\"id\":1,\"result\":{\"service\":\"slack\",\"accounts\":[],\"policy_locked\":false,\"flow\":{\"id\":\"flow-1\",\"state\":\"waiting_callback\"},\"setup\":{\"stage\":\"pending_create\"}}}"},
@@ -49,6 +51,8 @@
     {"name": "company_draft", "kind": "response", "tool": "company_draft", "shape": "company_draft", "line": "{\"id\":10,\"result\":{\"company\":\"Acme\",\"services\":[\"slack\",\"google\",\"atlassian\",\"linear\",\"microsoft\"],\"vendors\":{\"atlassian\":{\"client_id\":\"acme-client\",\"site\":\"acme.atlassian.net\",\"client_secret_set\":false,\"checked\":false,\"skipped\":false},\"google\":{\"client_id\":\"acme.apps.googleusercontent.com\",\"client_secret_set\":true,\"checked\":true,\"skipped\":false},\"linear\":{\"client_secret_set\":false,\"checked\":false,\"skipped\":true},\"microsoft\":{\"client_id\":\"acme-ms-client\",\"tenant_id\":\"acme-tenant\",\"client_secret_set\":false,\"checked\":false,\"skipped\":false},\"slack\":{\"client_id\":\"1111.2222\",\"client_secret_set\":false,\"checked\":false,\"skipped\":false,\"ready\":true,\"app\":\"existing\",\"app_id\":\"A0ACME\"}}}}"},
     {"name": "set_fields_done", "kind": "response", "tool": "set_fields", "shape": "done", "line": "{\"id\":5,\"result\":{}}"},
     {"name": "cancel_done", "kind": "response", "tool": "connect_cancel", "shape": "done", "line": "{\"id\":11,\"result\":{}}"},
+    {"name": "browser_give_up_done", "kind": "response", "tool": "browser_give_up", "shape": "done", "line": "{\"id\":12,\"result\":{}}"},
+    {"name": "browser_unavailable_done", "kind": "response", "tool": "browser_unavailable", "shape": "done", "line": "{\"id\":13,\"result\":{}}"},
 
     {"name": "error_busy", "kind": "response", "tool": "connect_start", "line": "{\"id\":2,\"error\":{\"code\":\"busy\",\"message\":\"a Slack sign-in is already running\"}}"},
     {"name": "error_policy", "kind": "response", "tool": "connect_start", "line": "{\"id\":2,\"error\":{\"code\":\"policy\",\"message\":\"your organization blocks Slack\"}}"},

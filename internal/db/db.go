@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -693,6 +694,20 @@ var embeddedMigrationVersions = sync.OnceValues(func() ([]int64, error) {
 	}
 	return out, nil
 })
+
+// SchemaAhead reports whether a newer Watchtower migrated the file past
+// this binary's migrations. Open does not refuse such a file.
+func (db *DB) SchemaAhead() (bool, error) {
+	known, err := embeddedMigrationVersions()
+	if err != nil {
+		return false, err
+	}
+	var applied int64
+	if err := db.QueryRow(`SELECT COALESCE(MAX(version_id), 0) FROM goose_db_version WHERE is_applied = 1`).Scan(&applied); err != nil {
+		return false, fmt.Errorf("reading goose_db_version: %w", err)
+	}
+	return applied > slices.Max(known), nil
+}
 
 // schemaCurrent reports, by reads only and without the migration lock,
 // whether the file is already in WAL mode and records every embedded

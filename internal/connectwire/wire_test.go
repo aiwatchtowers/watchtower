@@ -146,9 +146,30 @@ func TestWire_CasesCoverTheContract(t *testing.T) {
 			assert.True(t, states[tool][s], "no %s case for %s", s, tool)
 		}
 	}
-	for _, n := range []string{"hello", "hello_ok", "hello_busy", "choose_items", "company_draft", "start_started"} {
+	for _, n := range []string{"hello", "hello_ok", "hello_busy", "choose_items", "company_draft", "start_started",
+		"request_browser_give_up", "browser_give_up_done", "request_browser_unavailable", "browser_unavailable_done"} {
 		assert.True(t, names[n], "no case %s", n)
 	}
+}
+
+// The two browser calls' names and arguments are the fixture's: the Swift
+// side reads the same lines.
+func TestWire_BrowserCallsAreTheFixtures(t *testing.T) {
+	giveUp, err := json.Marshal(GiveUp{Host: "accounts.example.com", Reason: "This browser may not be secure"})
+	require.NoError(t, err)
+	want := map[string]string{ToolBrowserGiveUp: string(giveUp), ToolBrowserUnavailable: `{}`}
+	seen := 0
+	for _, c := range loadCases(t) {
+		if c.Kind != "request" || want[c.Tool] == "" {
+			continue
+		}
+		seen++
+		var r Request
+		require.NoError(t, json.Unmarshal([]byte(c.Line), &r))
+		assert.Equal(t, c.Tool, r.Tool)
+		assert.Equal(t, want[c.Tool], string(r.Args))
+	}
+	assert.Equal(t, len(want), seen)
 }
 
 // fakeRun is a Desktop run socket: it admits a peer whose hello carries
@@ -524,7 +545,7 @@ func TestCall_NotSentTimeoutKeepsTheConnection(t *testing.T) {
 // After a transport timeout only a re-attach tool is told to call again;
 // a tool that may have started something is told to check connect_status.
 func TestCall_TimeoutMessagePerToolKind(t *testing.T) {
-	for _, tool := range []string{"connect_status", "connect_wait", "request_secret", "slack_live_probe"} {
+	for _, tool := range []string{"connect_status", "connect_wait", "request_secret", "slack_live_probe", ToolBrowserGiveUp} {
 		assert.True(t, strings.HasSuffix(noAnswer(tool), "call it again"), tool)
 	}
 	for _, tool := range []string{"connect_start", "company_publish", "company_check", "set_fields", "connect_cancel", "choose", "company_draft"} {

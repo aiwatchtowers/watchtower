@@ -79,6 +79,23 @@ func refuseConnectGrantUnderAgent() error {
 	return nil
 }
 
+// connectDBPath is the database a connect run's browser works on: a
+// --db-path, else the workspace's.
+func connectDBPath(flag string) (string, error) {
+	if flag == "" {
+		cfg, err := workspaceConfigFromFlags()
+		if err != nil {
+			return "", err
+		}
+		return cfg.DBPath(), nil
+	}
+	if _, err := os.Stat(flag); err != nil {
+		// Opening would make a new database there, which no Watchtower reads.
+		return "", fmt.Errorf("--db-path: %w", err)
+	}
+	return flag, nil
+}
+
 // runBrowserConnectGrant is the owner's Start of a connect panel: it grants
 // the run's browser the playbooks' sites and installs the grant.
 func runBrowserConnectGrant(cmd *cobra.Command, _ []string) error {
@@ -101,16 +118,9 @@ func runBrowserConnectGrant(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return fmt.Errorf("reading the working folder: %w", err)
 	}
-	path := flagConnectDBPath
-	if path == "" {
-		cfg, err := workspaceConfigFromFlags()
-		if err != nil {
-			return err
-		}
-		path = cfg.DBPath()
-	} else if _, err := os.Stat(path); err != nil {
-		// Opening would make a new database there, which no Watchtower reads.
-		return fmt.Errorf("--db-path: %w", err)
+	path, err := connectDBPath(flagConnectDBPath)
+	if err != nil {
+		return err
 	}
 	database, err := db.Open(path)
 	if err != nil {

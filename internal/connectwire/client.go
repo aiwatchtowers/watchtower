@@ -187,6 +187,8 @@ var reattachTools = map[string]bool{
 	"connect_status": true, "connect_wait": true, "request_secret": true,
 	// The Desktop holds a running Live probe as a step: a repeat re-attaches to it.
 	"slack_live_probe": true,
+	// Giving up twice is giving up once.
+	ToolBrowserGiveUp: true,
 }
 
 // noAnswer is a timed-out call's message. The outcome is unknown: only a
