@@ -47,6 +47,8 @@ requires: feature:next-step
 
 **Creation never needs the AI.** **Create** saves the target exactly as written: the first line is the title, the rest is the **Intent**, and no due date is set. A first line longer than 120 characters is cut at a word for the title and kept whole at the top of the Intent. **Brainstorm** saves the target the same way first, then sends your text to its chat; if the AI is down, the target still exists and your text stays in the chat with the reason and **Retry**. **Retry**, or **Brainstorm** pressed again with the same text, sends it again in the same chat.
 
+**A target splits into sub-targets.** Open it and tell its **Assistant** "break this down": the steps appear under it at once. To add a step yourself, press **Add sub-target** under **Dependencies** on the target's **Details** tab.
+
 **The assistant works only on your instruction.** In a discussion it proposes changes as cards you **Approve** or **Reject**. On a direct instruction ("break this down", "set the deadline to Friday") it applies edits to this target and its new sub-targets at once.
 
 A change to any other target on its line (sub-targets at any depth, parents) always waits for your **Approve**. It never touches siblings or unrelated targets, and never acts between your messages.

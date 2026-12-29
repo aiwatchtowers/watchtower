@@ -92,7 +92,7 @@ extension AppState {
     /// Help → Welcome to Watchtower: whatever the Don't show again flag.
     func openWelcomeTour() {
         guard canOpenWelcomeTour else { return }
-        isHelpChatShown = false
+        chatPanel = nil
         bringMainWindowForward()
         setWelcomeTourShown(true)
     }
@@ -156,6 +156,7 @@ extension AppState {
 
     /// What's New holds while the tour is up (it comes up once it closes).
     private func setWelcomeTourShown(_ shown: Bool) {
+        if shown { closeScreenHelp() }
         welcomeTour.isShown = shown
         updateService.holdsWhatsNew = shown
     }

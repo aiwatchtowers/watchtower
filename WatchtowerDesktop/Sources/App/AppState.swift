@@ -6,6 +6,7 @@ import WatchtowerCore
 import WatchtowerInterface
 import WatchtowerSync
 import ChatUI
+import ChatWire
 
 @MainActor
 @Observable
@@ -17,8 +18,12 @@ final class AppState {
     /// `WatchtowerApp` describes cannot arise. Tests still construct their own
     /// `AppState()` instances.
     static let shared = AppState()
-    var selectedDestination: SidebarDestination = .home
-    var isHelpChatShown = false // the ⌘/ chat popup over the current tab (in-app help)
+    var selectedDestination: SidebarDestination = .home {
+        didSet { if selectedDestination != oldValue { closeScreenHelp() } }
+    }
+    var chatPanel: ChatPanelKind? // the chat panel over the current tab: the ⌘/ chat or help (`AppState+HelpChat`)
+    let helpChat = HelpChatState() // the help chat's model and what goes with it
+    let screenHelp = ScreenHelpState() // the "?" card over the tab (`AppState+ScreenHelp`)
     var welcomeTour = WelcomeTourState() // the welcome tour over the main screen (`AppState+WelcomeTour.swift`)
 
     /// Which feature ids are currently disabled — drives sidebar visibility,
@@ -266,6 +271,7 @@ final class AppState {
     /// The one connection to the engine (`chat.sock`), shared by the chat
     /// window, the ⌘/ panel and the quit's `chat_shutdown`.
     private(set) var chatClient: SocketChatClient?
+    @ObservationIgnored var chatEnvironment = ChatEnvironment() // tests: the chats' client, clock and saved keys
     /// Re-reads the Inbox strip when a chat's state changes (`followChatForActionStrip`).
     @ObservationIgnored var chatActionStripWatch: Task<Void, Never>?
     /// Every main chat's running turn, from the engine's list (`followChatForActionStrip`): the Inbox strip's
@@ -668,21 +674,25 @@ final class AppState {
         }
     }
 
-    /// Ensures the chat's client and view models exist (lazy, from the Chat
-    /// tab, the ⌘/ panel or a link into a chat).
+    /// Ensures the chat's client and view models exist, help's too (lazy, from
+    /// the Chat tab, the ⌘/ panel, a help question or a link into a chat).
     func ensureChatViewModels() {
         guard let db = databaseManager, chatViewModel == nil else { return }
-        let client = ensureChatClient(db)
+        let client: any ChatClient = chatEnvironment.client ?? ensureChatClient(db)
         let cvm = makeMainChatViewModel(db, client: client)
         let panel = ChatPanelModel(list: cvm.list, workspace: db.dbPool.path)
         Self.wireChat(cvm, panel: panel)
         cvm.onStartDaemon = { [weak self] in self?.startChatDaemon() }
-        onboardingGoals.onProviderSwitched = { [weak cvm] provider in
-            cvm?.routing.selectProvider(AIProvider.fromConfig(provider).rawValue)
+        let help = makeHelpChatViewModel(db, client: client, beside: cvm)
+        onboardingGoals.onProviderSwitched = { [weak cvm, weak help] provider in
+            let id = AIProvider.fromConfig(provider).rawValue
+            cvm?.routing.selectProvider(id)
+            help?.routing.selectProvider(id)
         }
-        cvm.start()
         chatViewModel = cvm
         chatPanelModel = panel
+        cvm.start()
+        help.start()
     }
 
     /// The engine's client for this workspace: `<workspace>/chat.sock` (or its
