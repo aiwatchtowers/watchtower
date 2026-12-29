@@ -22,7 +22,7 @@ import (
 // fakeTwin counts the worker's passes.
 type fakeTwin struct {
 	runs, held, stalls, starts, drives atomic.Int32
-	prs, lines, blocks                 atomic.Int32
+	prs, lines, blocks, settles        atomic.Int32
 	planHolds                          atomic.Int32
 	closes, closedAfterDrive           atomic.Int32
 	closeErr                           error
@@ -57,6 +57,7 @@ func (f *fakeTwin) Drive(_ context.Context, checked map[int64]string) {
 func (f *fakeTwin) ReadGuardPRs(context.Context) { f.prs.Add(1) }
 func (f *fakeTwin) DeliverLines(context.Context) { f.lines.Add(1) }
 func (f *fakeTwin) CheckBlocks(context.Context)  { f.blocks.Add(1) }
+func (f *fakeTwin) SettleCloses(context.Context) { f.settles.Add(1) }
 func (f *fakeTwin) CloseMerged(context.Context) (int, error) {
 	if f.closes.Add(1) == f.drives.Load() {
 		f.closedAfterDrive.Add(1)
@@ -94,6 +95,7 @@ func TestWatchmanTwinPhase_ReadsStoppedMergesWhilePaused(t *testing.T) {
 	require.Equal(t, int32(1), twin.prs.Load())
 	require.Equal(t, int32(1), twin.lines.Load())
 	require.Equal(t, int32(1), twin.blocks.Load())
+	require.Equal(t, int32(1), twin.settles.Load(), "a session a dead close left hidden is shown")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	tick, done := make(chan time.Time), make(chan struct{})

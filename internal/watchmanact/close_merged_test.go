@@ -4,22 +4,27 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/db"
 )
 
 // closeEnv is a driveEnv with a goal on the armed target, a done leaf and a
 // live session on it whose merge the merge step recorded. CloseSession stands
 // for orchestrator.CloseUnattended: refuse is its checks' answer, between runs
-// after the stop, and the delete writes With in its transaction.
+// after the stop, marked after the mark, and the delete writes With in its
+// transaction.
 type closeEnv struct {
 	*driveEnv
 	leafID, worker int64
 	refuse         func(id int64) error
 	between        func(id int64) error
+	marked         func(id int64)
 	stops, calls   []int64
 }
 
@@ -41,26 +46,61 @@ func (e *closeEnv) closeSession(ctx context.Context, r CloseRequest) error {
 			return err
 		}
 	}
-	if err := r.Still(ctx); err != nil {
+	still := func(tx *sql.Tx) error { return r.Still(ctx, tx) }
+	if err := e.db.WithTx(still); err != nil {
 		return err
 	}
+	stopped := false
 	if _, live, _ := e.port.Live(ctx, r.SessionID); live {
 		e.port.mu.Lock()
 		delete(e.port.live, r.SessionID)
 		e.port.mu.Unlock()
 		e.stops = append(e.stops, r.SessionID)
+		stopped = true
 	}
 	if e.between != nil {
 		if err := e.between(r.SessionID); err != nil {
 			return err
 		}
 	}
-	return e.db.WithTx(func(tx *sql.Tx) error {
-		if _, err := tx.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, r.SessionID); err != nil {
+	stamp := fmt.Sprintf("2026-12-01T09:00:%02dZ", len(e.calls))
+	if _, err := e.db.MarkTerminalClosing(ctx, r.SessionID, stamp, func(tx *sql.Tx) error {
+		if err := still(tx); err != nil {
 			return err
 		}
-		return r.With(tx)
-	})
+		return r.Marked(tx, stamp, stopped)
+	}); err != nil {
+		return err
+	}
+	if e.marked != nil {
+		e.marked(r.SessionID)
+	}
+	_, err := e.db.DeleteMarkedChildlessTerminalSession(ctx, r.SessionID, stamp, still, r.With)
+	if err != nil {
+		e.must(e.db.ClearTerminalDeleteRequested(ctx, r.SessionID, stamp))
+	}
+	return err
+}
+
+// dies runs a pass whose process dies right after the close's mark, once what
+// (nil = nothing) has happened, and gives the twin of the next process.
+func (e *closeEnv) dies(what func(id int64)) *Twin {
+	e.t.Helper()
+	e.marked = func(id int64) {
+		if what != nil {
+			what(id)
+		}
+		panic("the process died")
+	}
+	assert.Panics(e.t, func() { e.pass() })
+	e.marked = nil
+	return NewTwin(e.twin.d)
+}
+
+// appDeletes is the app's launch finishing the delete of a marked row.
+func (e *closeEnv) appDeletes(id int64) {
+	_, err := e.db.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, id)
+	e.must(err)
 }
 
 func (e *closeEnv) pass() int {
@@ -210,6 +250,115 @@ func TestCloseMerged_StopThenCrashClosesNextPass(t *testing.T) {
 	assert.Equal(t, 1, n)
 	assert.Len(t, e.stops, 1)
 	assert.Equal(t, []string{"**Closed** · session #2 after its merge"}, e.lines())
+}
+
+// A finished session armed by its own row alone waits out a refused close: the
+// cycle's prune keeps it, and the pass after the owner cleaned up closes it.
+func TestCloseMerged_RefusedCloseOutlivesThePrune(t *testing.T) {
+	e := newCloseEnv(t)
+	e.disarmTarget()
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: e.worker, ArmedAt: e.now(), ArmedBy: "cli"}))
+	e.finishSession(e.worker)
+	e.refuse = func(int64) error { return &CloseRefusal{Why: "worktree wt: uncommitted changes"} }
+	assert.Zero(t, e.pass())
+	assert.Len(t, e.calls, 1)
+	_, err := e.db.PruneWatchmanArming()
+	e.must(err)
+
+	e.refuse = nil
+	e.advance(closeRetryAfter)
+	assert.Equal(t, 1, e.pass())
+	assert.False(t, e.exists(e.worker))
+}
+
+// The process dies between the mark and the delete: the next one shows the
+// session again, background AI paused or not, and closes it with one line.
+func TestCloseMerged_MarkThenCrashClosesNextPass(t *testing.T) {
+	e := newCloseEnv(t)
+	again := e.dies(nil)
+	mark, err := e.db.TerminalDeleteRequestedAt(context.Background(), e.worker)
+	e.must(err)
+	assert.NotEmpty(t, mark, "hidden from every list")
+
+	again.SettleCloses(context.Background())
+	mark, err = e.db.TerminalDeleteRequestedAt(context.Background(), e.worker)
+	e.must(err)
+	assert.Empty(t, mark)
+	assert.Empty(t, e.lines())
+
+	n, err := again.CloseMerged(context.Background())
+	e.must(err)
+	assert.Equal(t, 1, n)
+	assert.Len(t, e.stops, 1)
+	assert.Equal(t, []string{"**Closed** · session #2 after its merge"}, e.lines())
+}
+
+// The cleanup may refuse what the next process finds; the line still says the
+// agent was stopped, though not by this process.
+func TestCloseMerged_MarkThenCrashThenKept(t *testing.T) {
+	e := newCloseEnv(t)
+	again := e.dies(nil)
+	e.refuse = func(int64) error { return &CloseRefusal{Why: "worktree wt: uncommitted changes"} }
+	n, err := again.CloseMerged(context.Background())
+	e.must(err)
+	assert.Zero(t, n)
+	assert.True(t, e.exists(e.worker))
+	assert.Equal(t, []string{"**Kept** · session #2 after its merge, its agent stopped: worktree wt: uncommitted changes"}, e.lines())
+}
+
+// The app's launch deletes the row the twin marked, after the twin's process
+// died or while its close still runs: the line is written once either way.
+func TestCloseMerged_AppDeletesTheMarkedRowFirst(t *testing.T) {
+	closed := []string{"**Closed** · session #2 after its merge"}
+	t.Run("after a crash", func(t *testing.T) {
+		e := newCloseEnv(t)
+		again := e.dies(e.appDeletes)
+		assert.Empty(t, e.lines())
+		for range 2 {
+			n, err := again.CloseMerged(context.Background())
+			e.must(err)
+			assert.Zero(t, n)
+			assert.Equal(t, closed, e.lines())
+		}
+	})
+	t.Run("during the close", func(t *testing.T) {
+		e := newCloseEnv(t)
+		e.marked = e.appDeletes
+		for range 2 {
+			e.pass()
+			assert.Equal(t, closed, e.lines())
+		}
+	})
+}
+
+// Each reason is said once, with the stop of the agent when there was one.
+func TestCloseMerged_OneLineForEachReason(t *testing.T) {
+	e := newCloseEnv(t)
+	twin := e.twin
+	kept := func(r *CloseRefusal) []string {
+		e.refuse = func(int64) error { return r }
+		e.advance(closeRetryAfter)
+		n, err := twin.CloseMerged(context.Background())
+		e.must(err)
+		assert.Zero(t, n)
+		return e.lines()
+	}
+	const dirty, unmerged = "worktree wt: uncommitted changes", "branch task/a: its commits are not merged"
+	want := []string{"**Kept** · session #2 after its merge: " + dirty}
+	assert.Equal(t, want, kept(&CloseRefusal{Why: dirty}))
+	assert.Equal(t, want, kept(&CloseRefusal{Why: dirty}), "said already")
+
+	want = append(want, "**Kept** · session #2 after its merge, its agent stopped: "+unmerged)
+	assert.Equal(t, want, kept(&CloseRefusal{Why: unmerged, Stopped: true}))
+	delete(e.port.live, e.worker)
+	assert.Equal(t, want, kept(&CloseRefusal{Why: unmerged}), "the next try finds it stopped")
+	twin = NewTwin(e.twin.d)
+	assert.Equal(t, want, kept(&CloseRefusal{Why: unmerged}), "a new process does not know who stopped it")
+	assert.Equal(t, want, kept(&CloseRefusal{Why: dirty}))
+
+	const shared = "worktree wt: another session works in it"
+	want = append(want, "**Kept** · session #2 after its merge: "+shared)
+	assert.Equal(t, want, kept(&CloseRefusal{Why: shared}), "a new reason is said, stopped or not")
 }
 
 // The line goes with the delete: one that cannot be written keeps the row.

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -46,6 +47,9 @@ func TestCheckin_ClosesAFinishedSession(t *testing.T) {
 	fx.finished(fx.idle)
 	fx.refused(t, "close_session", args(fx.idle), "may not be closed by Watchman now")
 	fx.refused(t, "stop_session", args(fx.in), "not handed to Watchman")
+	fx.refused(t, "close_session", args(fx.in), "may not be closed by Watchman now")
+	exec(t, fx.d, `INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, state, outcome, created_at)
+		VALUES (?, ?, ?, 'merge', 'round', 1, 'done', 'merged', ?)`, fx.wb, fx.in, leaf, stamp(time.Now()))
 
 	rc, err := fx.propose(context.Background(), "close_session", args(fx.in))
 	require.NoError(t, err)
@@ -57,7 +61,7 @@ func TestCheckin_ClosesAFinishedSession(t *testing.T) {
 
 // unattended closes fx.in as the twin's pass does; noted counts the writes
 // made with the delete.
-func (fx *goalFx) unattended(noted *int, still func(context.Context) error) error {
+func (fx *goalFx) unattended(noted *int, still func(context.Context, *sql.Tx) error) error {
 	fx.t.Helper()
 	fx.fake.stopExits = true
 	return CloseUnattended(context.Background(), fx.d, fx.fake.deps(), watchmanact.CloseRequest{
@@ -66,7 +70,19 @@ func (fx *goalFx) unattended(noted *int, still func(context.Context) error) erro
 	})
 }
 
-func handed(context.Context) error { return nil }
+func handed(context.Context, *sql.Tx) error { return nil }
+
+// takeable is a coverage check whose answer turns to "taken back" once back is
+// called.
+func takeable() (still func(context.Context, *sql.Tx) error, back func()) {
+	taken := false
+	return func(context.Context, *sql.Tx) error {
+		if taken {
+			return watchmanact.ErrNotClosable
+		}
+		return nil
+	}, func() { taken = true }
+}
 
 func TestCloseUnattended_StopsCleansAndNotesOnce(t *testing.T) {
 	fx := newGoalFx(t)
@@ -97,7 +113,7 @@ func TestCloseUnattended_RefusedBeforeTheStop(t *testing.T) {
 
 	fx.fake.closeReadyErr = nil
 	back := errors.New("the owner took it back")
-	err = fx.unattended(&noted, func(context.Context) error { return back })
+	err = fx.unattended(&noted, func(context.Context, *sql.Tx) error { return back })
 	require.ErrorIs(t, err, back)
 	assert.NotErrorAs(t, err, &refused)
 	assert.Empty(t, fx.fake.stops)
@@ -121,6 +137,84 @@ func TestCloseUnattended_HostLostAfterTheStop(t *testing.T) {
 	require.NoError(t, fx.unattended(&noted, handed))
 	assert.Len(t, fx.fake.stops, 1, "it was stopped already")
 	assert.Equal(t, 1, noted)
+}
+
+// A commit the agent made while it was being stopped is found by the second
+// look: nothing is cleaned, and the refusal says the agent is stopped.
+func TestCloseUnattended_CommitDuringTheStop(t *testing.T) {
+	fx := newGoalFx(t)
+	noted := 0
+	fx.fake.probe = func(at string) {
+		if at == "stop" {
+			fx.fake.closeReadyErr = &watchmanact.CloseRefusal{Why: "branch task/a: its commits are not merged"}
+		}
+	}
+	err := fx.unattended(&noted, handed)
+	var refused *watchmanact.CloseRefusal
+	require.ErrorAs(t, err, &refused)
+	assert.Equal(t, watchmanact.CloseRefusal{Why: "branch task/a: its commits are not merged", Stopped: true}, *refused)
+	assert.Len(t, fx.fake.stops, 1)
+	fx.untouched(fx.in)
+	assert.Zero(t, noted)
+}
+
+// Take back wins at every point it can still win: the row stays and is not
+// marked, and what the cleanup had removed before it is said.
+func TestCloseUnattended_TakenBack(t *testing.T) {
+	refusal := func(t *testing.T, fx *goalFx, err error, noted int) string {
+		t.Helper()
+		var refused *watchmanact.CloseRefusal
+		require.ErrorAs(t, err, &refused)
+		assert.True(t, refused.Stopped)
+		mark, gone := fx.mark(fx.in)
+		assert.False(t, gone, "the row stays")
+		assert.Empty(t, mark, "and is shown")
+		assert.Zero(t, noted)
+		return refused.Why
+	}
+	t.Run("between the look and the mark", func(t *testing.T) {
+		fx := newGoalFx(t)
+		noted, asked := 0, 0
+		// Asked before the stop, at the second look, and by the mark.
+		err := fx.unattended(&noted, func(context.Context, *sql.Tx) error {
+			if asked++; asked > 2 {
+				return watchmanact.ErrNotClosable
+			}
+			return nil
+		})
+		assert.Contains(t, refusal(t, fx, err, noted), "it was taken back or is no longer to be closed")
+		assert.Equal(t, 3, asked)
+		fx.untouched(fx.in)
+	})
+	t.Run("before the cleanup removed anything", func(t *testing.T) {
+		fx := newGoalFx(t)
+		noted, removed := 0, false
+		still, back := takeable()
+		fx.fake.closeFn = func(ctx context.Context, _, _ int64) (CloseOutcome, error) {
+			require.NoError(t, CloseGuard(ctx))
+			back()
+			out := CloseOutcome{Kept: []string{"worktree wt"}}
+			if removed = CloseGuard(ctx) == nil; removed {
+				out.Kept = nil
+			}
+			return out, nil
+		}
+		err := fx.unattended(&noted, still)
+		assert.Contains(t, refusal(t, fx, err, noted), "it was taken back or is no longer to be closed")
+		assert.False(t, removed)
+	})
+	t.Run("after the cleanup removed the worktree", func(t *testing.T) {
+		fx := newGoalFx(t)
+		noted := 0
+		still, back := takeable()
+		fx.fake.closeFn = func(context.Context, int64, int64) (CloseOutcome, error) {
+			back()
+			return CloseOutcome{Summary: "removed worktree wt"}, nil
+		}
+		why := refusal(t, fx, fx.unattended(&noted, still), noted)
+		assert.Contains(t, why, "it was taken back or is no longer to be closed")
+		assert.Contains(t, why, "the cleanup had already done: removed worktree wt")
+	})
 }
 
 // A cleanup that kept something keeps the row, visible, and says what.

@@ -143,6 +143,49 @@ func TestClose_KeepsWorktreeSharedWithLiveSession(t *testing.T) {
 	assert.NoDirExists(t, root)
 }
 
+// TestClose_TakenBackAfterTheMark: the owner takes the session back while
+// Watchman's close is under way: the real cleanup removes nothing more and the
+// row is shown again.
+func TestClose_TakenBackAfterTheMark(t *testing.T) {
+	for _, takeBack := range []bool{false, true} {
+		t.Run(fmt.Sprintf("taken back=%v", takeBack), func(t *testing.T) { closeAfterMark(t, takeBack) })
+	}
+}
+
+func closeAfterMark(t *testing.T, takeBack bool) {
+	f := newCleanupFixture(t)
+	root := f.pushedWorktree("wt", "feat/x")
+	taken, deleted := false, false
+	err := orchestrator.CloseUnattended(context.Background(), f.database, orchestrator.ToolDeps{
+		Run:          func(context.Context, int64) (askanswer.LiveRun, bool, error) { return askanswer.LiveRun{}, false, nil },
+		Stop:         func(context.Context, int64, uint64) error { return nil },
+		CloseReady:   func(context.Context, int64, int64) error { return nil },
+		Close:        orchestratorClose(f.database, log.New(io.Discard, "", 0), closeCleanupLock(f.dbPath(), cleanupLockWait), noRuns),
+		NotifyClosed: func(context.Context, int64, int64) error { return nil },
+	}, watchmanact.CloseRequest{
+		WorkbenchID: f.wb, SessionID: f.session,
+		Still: func(context.Context, *sql.Tx) error {
+			if taken {
+				return watchmanact.ErrNotClosable
+			}
+			return nil
+		},
+		Marked: func(*sql.Tx, string, bool) error { taken = takeBack; return nil },
+		With:   func(*sql.Tx) error { deleted = true; return nil },
+	})
+	assert.Equal(t, !takeBack, deleted)
+	if !takeBack {
+		require.NoError(t, err)
+		assert.NoDirExists(t, root, "the same close, not taken back, removes it")
+		return
+	}
+	require.ErrorContains(t, err, "taken back")
+	assert.DirExists(t, root)
+	mark, err := f.database.TerminalDeleteRequestedAt(context.Background(), f.session)
+	require.NoError(t, err, "the row stays")
+	assert.Empty(t, mark)
+}
+
 // TestClose_UnattendedRunsNoHook (inventory PROJ-18): a check-in's cleanup
 // (its ctx marked by close_session) runs no hook of the repository's; the
 // owner's close does.
@@ -273,7 +316,7 @@ func TestClose_AfterMergeOverARealRepository(t *testing.T) {
 	closeIt := func() error {
 		return orchestrator.CloseUnattended(context.Background(), f.database, deps, watchmanact.CloseRequest{
 			WorkbenchID: f.wb, SessionID: f.session,
-			Still: func(context.Context) error { return nil },
+			Still: func(context.Context, *sql.Tx) error { return nil },
 			With:  func(*sql.Tx) error { noted++; return nil },
 		})
 	}

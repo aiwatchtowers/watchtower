@@ -48,6 +48,9 @@ type WatchmanTwin interface {
 	// CloseMerged closes the armed sessions whose work is done and merged
 	// (spec 2026-12-29-watchman-manager §4.6) and returns how many.
 	CloseMerged(ctx context.Context) (closed int, err error)
+	// SettleCloses ends the closes a dead process left half-way: their
+	// sessions are shown again, or said closed.
+	SettleCloses(ctx context.Context)
 }
 
 // sessionCloser is watchmanact.TwinDeps.CloseSession.
@@ -318,6 +321,7 @@ func (d *Daemon) phaseWatchmanTwin(ctx context.Context) {
 	d.watchmanTwin.DeliverLines(ctx)
 	d.watchmanTwin.CheckBlocks(ctx)
 	d.watchmanTwin.ReadGuardPRs(ctx)
+	d.watchmanTwin.SettleCloses(ctx)
 	// Deciding is background AI (BGAI-01): while it is paused the items stay
 	// queued, as in Off or Away, and the next allowed pass takes them. The
 	// reader is called directly (not consentNow, whose log state belongs to

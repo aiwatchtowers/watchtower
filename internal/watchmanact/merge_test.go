@@ -990,6 +990,19 @@ func TestMerge_UmbrellaOfAnotherRepository(t *testing.T) {
 		e.run()
 		require.Equal(t, "task/export into feature/top", e.item(e.itemID).Choice)
 	})
+	// The agent worked in a checkout of another repository than the workbench
+	// folder the merge was queued for, which is the umbrella's.
+	t.Run("the round is of another repository", func(t *testing.T) {
+		e := newMergeEnv(t)
+		e.umbrella()
+		_, err := e.db.Exec(`UPDATE review_rounds SET folder_root = '/tmp/other'`)
+		e.must(err)
+		e.gh.repos = map[string]string{"/tmp/other": "/tmp/other/.git"}
+		e.gh.inUmb = true
+		e.run()
+		require.NotContains(t, e.item(e.itemID).Choice, "feature/x")
+		require.Len(t, e.gh.mergeCalls(), 1)
+	})
 	t.Run("its folder cannot be read", func(t *testing.T) {
 		e, _ := setup(t)
 		e.gh.repoErr = errors.New("not a git repository")

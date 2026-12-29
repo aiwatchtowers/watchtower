@@ -9,6 +9,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"watchtower/internal/askanswer"
@@ -54,19 +55,51 @@ func closeSessionTool(deps ToolDeps) *tools.Tool {
 // closed from (0 = none, the twin after a merge); unattended, that nobody
 // asked for this close, so it takes only what is merged and clean; still, asked
 // right before each effect of an unattended one, why the session is not its to
-// close any more; with, written in the transaction that deletes the row (nil =
+// close any more; covered, the same of the session alone, asked in the
+// transactions that mark and delete the row and before each removal of the
+// cleanup; onMark, written with the mark (its stamp, whether the agent was
+// stopped); with, written in the transaction that deletes the row (nil =
 // nothing).
 type closeBy struct {
 	wb, goal   int64
 	unattended bool
 	still      func(context.Context) error
+	covered    func(context.Context, *sql.Tx) error
+	onMark     func(tx *sql.Tx, stamp string, stopped bool) error
 	with       func(*sql.Tx) error
+}
+
+// uncovered is err, a coverage check's answer, in a line's words.
+func uncovered(err error) error {
+	var refused *tools.ValidationError
+	switch {
+	case err == nil || errors.As(err, &refused):
+		return err
+	case errors.Is(err, watchmanact.ErrNotClosable):
+		return inWords("it was taken back or is no longer to be closed", err)
+	case errors.Is(err, db.ErrCloseMarkLost):
+		return inWords("it was reopened or is being closed elsewhere", err)
+	}
+	return inWords("whether it is still handed to Watchman could not be read", err)
+}
+
+type closeGuardKey struct{}
+
+// CloseGuard says why the cleanup running under ctx may remove nothing more,
+// nil = it may go on: an unattended close reads again whether the session is
+// still Watchman's to close. deps.Close asks it before each removal.
+func CloseGuard(ctx context.Context) error {
+	if guard, ok := ctx.Value(closeGuardKey{}).(func(context.Context) error); ok {
+		return guard(ctx)
+	}
+	return nil
 }
 
 func runClose(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, call tools.Call) (any, error) {
 	b := call.Binding
 	by := closeBy{wb: b.WorkbenchID, goal: b.GoalTargetID, unattended: b.Unattended,
-		still: func(ctx context.Context) error { return stillCloses(ctx, d, b, a.SessionID) }}
+		still:   func(ctx context.Context) error { return stillCloses(ctx, d, b, a.SessionID) },
+		covered: func(ctx context.Context, tx *sql.Tx) error { return closeScope(ctx)(tx, b, a.SessionID) }}
 	res, stopped, err := closeSession(ctx, d, deps, by, a.SessionID)
 	switch {
 	case err == nil:
@@ -170,15 +203,31 @@ func finishClose(ctx context.Context, d *db.DB, deps ToolDeps, by closeBy, id in
 		return cleanUnmarked(ctx, deps, wb, id, children, stopped, was)
 	}
 	// 3. Mark. The stamp is this close's own: the clear and the delete act
-	// only on it.
+	// only on it. An unattended close is refused in the mark's transaction once
+	// the session was taken back: whichever commits first wins.
 	stamp := time.Now().UTC().Format(time.RFC3339Nano)
-	marked, err := d.MarkTerminalDeleteRequested(ctx, id, stamp)
+	c := closing{wb: wb, id: id, stamp: stamp, stopped: stopped, with: by.with}
+	var refused error
+	var onMark func(*sql.Tx) error
+	if by.unattended {
+		c.covered = by.covered
+		onMark = func(tx *sql.Tx) error {
+			if refused = uncovered(by.covered(ctx, tx)); refused != nil || by.onMark == nil {
+				return refused
+			}
+			return by.onMark(tx, stamp, stopped)
+		}
+	}
+	marked, err := d.MarkTerminalClosing(ctx, id, stamp, onMark)
+	if refused != nil {
+		return sessionResult{}, wordedf("#%d %s not closed: %w", id, was, refused)
+	}
 	if err != nil {
 		return sessionResult{}, wordedf("#%d %s not closed: %w", id, was, inWords("its close could not be recorded", err))
 	}
 	res, err := sessionResult{}, wordedf("#%d is already being closed", id)
 	if marked {
-		res, err = closeMarked(ctx, d, deps, closing{wb: wb, id: id, stamp: stamp, stopped: stopped, with: by.with})
+		res, err = closeMarked(ctx, d, deps, c)
 	} else if gone, _ := closeRowMark(ctx, d, id); gone {
 		return alreadyClosed(id, stopped), nil
 	}
@@ -197,12 +246,51 @@ func finishClose(ctx context.Context, d *db.DB, deps ToolDeps, by closeBy, id in
 }
 
 // closing is one marked close of session id: stamp, its own mark; stopped,
-// whether it stopped the agent (else it was not running); with, closeBy's.
+// whether it stopped the agent (else it was not running); covered (nil = the
+// owner's own close, not asked) and with, closeBy's.
 type closing struct {
 	wb, id  int64
 	stamp   string
 	stopped bool
+	covered func(context.Context, *sql.Tx) error
 	with    func(*sql.Tx) error
+}
+
+// guarded is ctx whose CloseGuard asks c.covered as if the row were not marked;
+// refused is what it answered first, nil = nothing against. The cleanup may ask
+// from several goroutines.
+func (c closing) guarded(ctx context.Context, d *db.DB) (_ context.Context, refused func() error) {
+	var first atomic.Pointer[error]
+	refused = func() error {
+		if err := first.Load(); err != nil {
+			return *err
+		}
+		return nil
+	}
+	if c.covered == nil {
+		return ctx, refused
+	}
+	return context.WithValue(ctx, closeGuardKey{}, func(ctx context.Context) error {
+		if err := refused(); err != nil {
+			return err
+		}
+		err := uncovered(d.CheckMarkedSession(ctx, c.id, c.stamp, func(tx *sql.Tx) error { return c.covered(ctx, tx) }))
+		if err != nil {
+			first.CompareAndSwap(nil, &err)
+		}
+		return err
+	}), refused
+}
+
+// takenBack is the line of a marked close whose session is not Watchman's to
+// close any more (why): the row stays, and what the cleanup had removed by then
+// (summary) is said, since nothing brings it back.
+func takenBack(why error, summary string) string {
+	what := "kept the row: " + lineWords(why)
+	if summary = strings.TrimSpace(summary); summary != "" {
+		what += "; the cleanup had already done: " + summary
+	}
+	return what
 }
 
 // keptResult is a close that kept something: what follows how the agent was
@@ -347,9 +435,16 @@ func settleMarked(ctx context.Context, d *db.DB, deps ToolDeps, c closing) (res 
 		}
 	}()
 	// 4. Clean up.
-	out, err := cleanUp(ctx, deps, c.wb, id)
+	gctx, refused := c.guarded(ctx, d)
+	out, err := cleanUp(gctx, deps, c.wb, id)
 	if errors.Is(err, errClosePanicked) {
 		return sessionResult{}, "", false, err
+	}
+	if why := refused(); why != nil {
+		if g, _ := closeRowMark(ctx, d, id); g {
+			return sessionResult{}, out.Summary, true, nil
+		}
+		return kept(ctx, d, c, takenBack(why, out.Summary)), "", false, nil
 	}
 	if err != nil {
 		// The Desktop's launch recovery of marked rows may have run the same
@@ -378,8 +473,20 @@ func settleMarked(ctx context.Context, d *db.DB, deps ToolDeps, c closing) (res 
 		return kept(ctx, d, c, "kept the row: its agent is running again"), "", false, nil
 	}
 	// The delete re-checks the children in its own statement: a sub-session
-	// launched since the check above keeps the row.
-	deleted, err := d.DeleteMarkedChildlessTerminalSession(ctx, id, stamp, c.with)
+	// launched since the check above keeps the row. So does a Take back that
+	// committed first.
+	var why error
+	var check func(*sql.Tx) error
+	if c.covered != nil {
+		check = func(tx *sql.Tx) error {
+			why = uncovered(c.covered(ctx, tx))
+			return why
+		}
+	}
+	deleted, err := d.DeleteMarkedChildlessTerminalSession(ctx, id, stamp, check, c.with)
+	if why != nil {
+		return kept(ctx, d, c, takenBack(why, out.Summary)), "", false, nil
+	}
 	if err != nil {
 		log.Printf("orchestrator: close_session: deleting #%d failed (%T)", id, err)
 		return kept(ctx, d, c, "kept the row: deleting it failed"), "", false, nil

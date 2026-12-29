@@ -124,8 +124,11 @@ func (db *DB) ClearWatchmanArming() (n int64, err error) {
 // merge item is still open (queued, deciding or waiting_fix: the merge step
 // runs after the session ended) or its approved work still waits for the
 // parent session's merge (HelperMergeWaits; the mark goes in the transaction
-// that queues the merge item, so no moment is without either). It binds two
-// positional ?:
+// that queues the merge item, so no moment is without either). A session whose
+// close after its merge is due (watchmanCloseDueSQL, the condition of
+// WatchmanClosableSessions) keeps its row until it is deleted, marked by a
+// close under way or not: the close re-reads the row at each step, and a row
+// gone means the owner took the session back. It binds two positional ?:
 // WatchmanStartPending, WatchmanStartClaimed. PruneWatchmanArming deletes
 // these rows.
 const WatchmanSessionArmingPrunedSQL = wmArmingPrunedHead + wmArmingPrunedTail
@@ -150,7 +153,9 @@ const wmArmingPrunedHead = `NOT EXISTS (SELECT 1 FROM terminal_sessions ts
 
 const wmArmingPrunedTail = ` AND (wi.state IN ('queued', 'deciding') OR (wi.state = 'done' AND wi.error IN (?, ?))))
 				    OR (wi.kind = 'merge' AND wi.state IN ('queued', 'deciding', 'waiting_fix'))
-				    OR (wi.kind = 'review_code' AND wi.state = 'done' AND wi.outcome = 'approved' AND wi.error LIKE '` + helperMergeWaits + `%'))))`
+				    OR (wi.kind = 'review_code' AND wi.state = 'done' AND wi.outcome = 'approved' AND wi.error LIKE '` + helperMergeWaits + `%'))))
+		 AND NOT EXISTS (SELECT 1 FROM terminal_sessions ts JOIN targets ON targets.id = ts.target_id
+				WHERE ts.id = watchman_arming.ref_id AND ` + watchmanCloseDueSQL + `)`
 
 // PruneWatchmanArming removes arming rows nothing can be decided for any
 // more: a session row upkeep may drop (WatchmanSessionArmingPrunedSQL) and

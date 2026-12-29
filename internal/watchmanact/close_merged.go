@@ -2,6 +2,7 @@ package watchmanact
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -14,23 +15,31 @@ import (
 )
 
 // CloseRefusal is why a close leaves a session where it is: Why, in the
-// owner's words, what would be lost or what holds it.
-type CloseRefusal struct{ Why string }
+// owner's words, what would be lost or what holds it; Stopped, that this close
+// had stopped the session's agent by then.
+type CloseRefusal struct {
+	Why     string
+	Stopped bool
+}
 
 func (r *CloseRefusal) Error() string { return r.Why }
 
-// CloseRequest is one close after a merge. Still, asked right before the stop
-// and before the cleanup, says why the session is not the twin's to close any
-// more; With is written in the transaction that deletes the row.
+// CloseRequest is one close after a merge. Still says why the session is not
+// the twin's to close any more; it is asked right before the stop and the
+// cleanup, in the transaction that marks the row, before each removal and in
+// the transaction that deletes the row (there with the close's own mark
+// lifted). Marked is written with the mark (its stamp; whether this close
+// stopped the agent), With with the delete.
 type CloseRequest struct {
 	WorkbenchID, SessionID int64
-	Still                  func(context.Context) error
+	Still                  func(ctx context.Context, tx *sql.Tx) error
+	Marked                 func(tx *sql.Tx, stamp string, stopped bool) error
 	With                   func(*sql.Tx) error
 }
 
-// errNotClosable is Still's answer for a session that left the list: taken
+// ErrNotClosable is Still's answer for a session that left the list: taken
 // back, its leaf reopened, a sub-session or an ask appeared.
-var errNotClosable = errors.New("the session is not to be closed any more")
+var ErrNotClosable = errors.New("the session is not to be closed any more")
 
 // closeRetryAfter is how long a session whose close did not go through is left
 // alone: each try runs git, and what held it seldom goes within a tick.
@@ -40,13 +49,15 @@ const closeRetryAfter = 5 * time.Minute
 // 2026-12-29-watchman-manager §4.6): the leaf is done, the merge step verified
 // its branch, nothing hangs on the session (db.WatchmanClosableSessions), and
 // the close's own checks find nothing it would lose. It writes one chat line
-// for each one closed, with the delete, and one for each one kept. A host or a
-// read that fails, or a process that stops half-way, leaves the session on the
-// list for a later pass. Only the daemon's one twin loop calls it.
+// for each one closed, with the delete, and one for each reason one was kept.
+// A host or a read that fails, or a process that stops half-way, leaves the
+// session on the list for a later pass. Only the daemon's one twin loop calls
+// it.
 func (t *Twin) CloseMerged(ctx context.Context) (closed int, err error) {
 	if t.d.CloseSession == nil {
 		return 0, nil
 	}
+	t.SettleCloses(ctx)
 	tried := map[int64]bool{}
 	for again := true; again; {
 		again = false
@@ -72,7 +83,38 @@ func (t *Twin) CloseMerged(ctx context.Context) (closed int, err error) {
 	return closed, nil
 }
 
-// forgetCloses drops the waits of sessions that left the list.
+// SettleCloses ends the closes that began and neither deleted their session
+// nor took their mark back (the process died in between): a session still
+// marked by one is shown again, for CloseMerged to close anew, and one the
+// app's launch requeue deleted first gets its "Closed" line, once
+// (db.SettleWatchmanClose says who wins). It calls no model, so it runs while
+// background AI is paused too: a session never waits hidden for that. Only the
+// twin loop calls it, so no close of this process is under way.
+func (t *Twin) SettleCloses(ctx context.Context) {
+	intents, err := t.d.DB.WatchmanCloseIntents(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("watchman twin: reading the closes to settle failed (%T)", err)
+		}
+		return
+	}
+	for _, i := range intents {
+		_, err := t.d.DB.SettleWatchmanClose(ctx, i, func(tx *sql.Tx) error {
+			return closedNote(ctx, tx, i.TargetID, i.SessionID)
+		})
+		if err != nil {
+			if ctx.Err() == nil {
+				log.Printf("watchman twin: settling the close of session #%d failed (%T); it is tried again later", i.SessionID, err)
+			}
+			continue
+		}
+		if i.Stopped {
+			t.closeStopped[i.SessionID] = true
+		}
+	}
+}
+
+// forgetCloses drops what is kept of sessions that left the list.
 func (t *Twin) forgetCloses(list []db.ArmedSession) {
 	listed := map[int64]bool{}
 	for _, s := range list {
@@ -83,53 +125,93 @@ func (t *Twin) forgetCloses(list []db.ArmedSession) {
 			delete(t.closeAfter, id)
 		}
 	}
+	for id := range t.closeStopped {
+		if !listed[id] {
+			delete(t.closeStopped, id)
+		}
+	}
 }
 
-// closeMerged closes session s, or says once why it stays.
+// closeMerged closes session s, or says why it stays, once for each reason.
 func (t *Twin) closeMerged(ctx context.Context, s db.ArmedSession) bool {
 	id := s.SessionID
 	if _, err := MergedHeads(ctx, t.d.DB, id); err != nil {
 		return false // not merged by the merge step: the owner's to close
 	}
+	if t.closeStopped[id] && t.d.Live != nil {
+		if _, live, err := t.d.Live(ctx, id); err == nil && live {
+			delete(t.closeStopped, id) // somebody started it again
+		}
+	}
 	err := t.d.CloseSession(ctx, CloseRequest{WorkbenchID: s.WorkbenchID, SessionID: id,
-		Still: func(ctx context.Context) error { return t.stillClosable(ctx, id) },
+		Still: func(ctx context.Context, tx *sql.Tx) error { return stillClosable(ctx, tx, id) },
+		Marked: func(tx *sql.Tx, stamp string, stopped bool) error {
+			return t.d.DB.SetWatchmanCloseIntent(tx, db.WatchmanCloseIntent{WorkbenchID: s.WorkbenchID, SessionID: id,
+				TargetID: s.TargetID, Stamp: stamp, Stopped: stopped || t.closeStopped[id]})
+		},
 		With: func(tx *sql.Tx) error {
-			return closeNote(ctx, tx, s.TargetID, fmt.Sprintf("closed-%d", id), fmt.Sprintf("**Closed** · session #%d after its merge", id))
+			if _, err := db.DropWatchmanCloseIntent(ctx, tx, id); err != nil {
+				return err //nolint:wrapcheck // names the write
+			}
+			return closedNote(ctx, tx, s.TargetID, id)
 		}})
+	// A mark that could not be taken back, or a row the app deleted first.
+	t.SettleCloses(ctx)
 	if err == nil {
 		return true
 	}
 	t.closeAfter[id] = t.d.Clock().Add(closeRetryAfter)
 	var kept *CloseRefusal
 	switch {
+	case ctx.Err() != nil: // the daemon is stopping
 	case errors.As(err, &kept):
-		text := fmt.Sprintf("**Kept** · session #%d after its merge: %s", id, watchman.OneLine(kept.Why, decisionLineMax))
+		if kept.Stopped {
+			t.closeStopped[id] = true
+		}
 		if err := t.d.DB.WithTx(func(tx *sql.Tx) error {
-			return closeNote(ctx, tx, s.TargetID, fmt.Sprintf("closekept-%d", id), text)
+			return keptNote(ctx, tx, s.TargetID, id, watchman.OneLine(kept.Why, decisionLineMax), t.closeStopped[id])
 		}); err != nil {
 			log.Printf("watchman twin: the line of kept session #%d was not written (%T)", id, err)
 		}
-	case !errors.Is(err, errNotClosable) && ctx.Err() == nil:
+	case !errors.Is(err, ErrNotClosable):
 		log.Printf("watchman twin: closing session #%d after its merge failed (%T); it is tried again later", id, err)
 	}
 	return false
 }
 
 // stillClosable reads again whether session id may be closed.
-func (t *Twin) stillClosable(ctx context.Context, id int64) error {
-	now, err := t.d.DB.WatchmanClosableSessions(ctx, id)
+func stillClosable(ctx context.Context, tx *sql.Tx, id int64) error {
+	now, err := db.WatchmanClosableSessionsOn(ctx, tx, id)
 	if err != nil {
 		return err //nolint:wrapcheck // names the read
 	}
 	if len(now) == 0 {
-		return errNotClosable
+		return ErrNotClosable
 	}
 	return nil
 }
 
-// closeNote adds text once (key) to the chat of the goal over target; with no
-// goal there is no line.
-func closeNote(ctx context.Context, tx *sql.Tx, target int64, key, text string) error {
+// closedNote says once that session id was closed.
+func closedNote(ctx context.Context, tx *sql.Tx, target, id int64) error {
+	return closeNote(ctx, tx, target, fmt.Sprintf("closed-%d", id), "", fmt.Sprintf("**Closed** · session #%d after its merge", id))
+}
+
+// keptNote says once for each reason why session id stays, and, when its close
+// stopped the agent, that it did. A reason said with the stop is not said again
+// without it: after a restart the twin no longer knows who stopped the agent.
+func keptNote(ctx context.Context, tx *sql.Tx, target, id int64, why string, stopped bool) error {
+	hash := sha256.Sum256([]byte(why))
+	key := fmt.Sprintf("closekept-%d-%x", id, hash[:8])
+	withStop := key + "-stopped"
+	if stopped {
+		return closeNote(ctx, tx, target, withStop, "", fmt.Sprintf("**Kept** · session #%d after its merge, its agent stopped: %s", id, why))
+	}
+	return closeNote(ctx, tx, target, key, withStop, fmt.Sprintf("**Kept** · session #%d after its merge: %s", id, why))
+}
+
+// closeNote adds text once (key) to the chat of the goal over target, unless
+// that chat has the note unless ("" = none); with no goal there is no line.
+func closeNote(ctx context.Context, tx *sql.Tx, target int64, key, unless, text string) error {
 	goal, err := db.WatchmanGoalFor(ctx, tx, target)
 	if err != nil || goal == 0 {
 		return err //nolint:wrapcheck // names the read
@@ -137,6 +219,16 @@ func closeNote(ctx context.Context, tx *sql.Tx, target int64, key, text string) 
 	conv, err := watchmangoal.ConversationFor(tx, goal)
 	if err != nil {
 		return err //nolint:wrapcheck // names the target
+	}
+	if unless != "" {
+		var said bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM chat_messages WHERE conversation_id = ? AND client_key = ?)`,
+			conv, db.WatchmanChatKeyPrefix+unless).Scan(&said); err != nil {
+			return fmt.Errorf("reading what was said in the goal's chat: %w", err)
+		}
+		if said {
+			return nil
+		}
 	}
 	_, err = db.InsertWatchmanChatNoteTx(tx, conv, text, db.WatchmanChatKeyPrefix+key)
 	return err //nolint:wrapcheck // names the note

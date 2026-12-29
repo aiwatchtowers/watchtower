@@ -191,7 +191,7 @@ func TestHeldPrompt_GivesBackOwnerLines(t *testing.T) {
 	for name, del := range map[string]func(db *DB, id int64, stamp string) (bool, error){
 		"deleted": func(db *DB, id int64, s string) (bool, error) { return db.DeleteMarkedTerminalSession(ctx, id, s) },
 		"deleted childless": func(db *DB, id int64, s string) (bool, error) {
-			return db.DeleteMarkedChildlessTerminalSession(ctx, id, s, nil)
+			return db.DeleteMarkedChildlessTerminalSession(ctx, id, s, nil, nil)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
