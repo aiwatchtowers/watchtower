@@ -15,19 +15,19 @@ import (
 	"watchtower/internal/tools"
 	"watchtower/internal/tuning"
 	"watchtower/internal/watchmangoal"
+	"watchtower/internal/workbenchfiles"
 )
 
-// goalChatRegistry is chatRegistry plus the goal chat's reads that need
-// dependencies (list_sessions over a host with no runs, get_agent_session over
-// one stored report, the workbench board and asks), as buildToolRegistry
-// mounts them.
+// goalChatRegistry is chatRegistry plus every workbench tool (list_sessions
+// over a host with no runs) and get_agent_session over one stored report, as
+// buildToolRegistry registers them.
 func goalChatRegistry(t *testing.T, database *db.DB) *tools.Registry {
 	t.Helper()
 	reg := chatRegistry(t, database)
-	extra := []*tools.Tool{
-		tools.NewListSessions(func() string { return "" }, tools.SessionDeps{Runs: func(context.Context) (map[int64]bool, error) { return map[int64]bool{}, nil }}),
-		tools.NewWorkbenchBoard(), tools.NewListAsks(func() string { return "" }), tools.NewGetAsk(),
-	}
+	extra := tools.WorkbenchTools(tools.WorkbenchDeps{
+		Files:    workbenchfiles.New(t.TempDir()),
+		Sessions: tools.SessionDeps{Runs: func(context.Context) (map[int64]bool, error) { return map[int64]bool{}, nil }},
+	})
 	for _, tl := range tuning.ReadTools(tuning.Deps{AgentSession: func(_ context.Context, _ *db.DB, _ int64, uuid string) (any, error) {
 		return map[string]any{"session": map[string]any{"uuid": uuid}}, nil
 	}}) {

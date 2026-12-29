@@ -20,11 +20,16 @@ func TestNarrowSurfaces_Pinned(t *testing.T) {
 	assert.Equal(t, []string{SurfaceWatchman}, slices.Sorted(maps.Keys(narrowSurfaces)))
 	// The goal chat: its three cards, then its session control over the
 	// goal's session tree (spec 2026-12-13-watchman-chat-session-control
-	// §3.1, ask #2543).
+	// §3.1, ask #2543), then the workbench reads, the new reads and the new
+	// writes (spec 2026-12-29-watchman-manager §1.1).
 	assert.Equal(t, []string{
 		"watchman_goal_set", "watchman_instruction_set", "watchman_agent_line",
 		"get_agent_session", "message_session", "stop_session", "restart_session", "start_project_session",
 		"answer_ask", "close_session",
+		"workbench_info", "workbench_board", "list_targets", "get_target", "list_comments", "list_asks", "get_ask",
+		"get_review", "get_spec_review", "list_sessions", "search_knowledge", "get_knowledge_document",
+		"session_work", "session_file", "read_goal_channel",
+		"watchman_channel_post", "create_targets", "update_target",
 	}, NarrowSurfaceTools(SurfaceWatchman))
 	assert.Equal(t, "watchman", SurfaceWatchman)
 	assert.False(t, NarrowSurface("main"))
