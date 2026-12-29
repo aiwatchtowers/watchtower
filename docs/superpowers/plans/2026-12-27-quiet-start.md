@@ -57,7 +57,7 @@
 25. **`RefFacts.Top`** (optional, `omitempty`, `swift:"zero"`) tells the apps that a row is raised. `InboxListEntry` carries it, and Home's New list reorders only the places held by messages (spec C29). The present `HomeWaitingModelTests` stay as they are.
 
 50. **`Draft.Wishes` holds finished lines, not only the owner's words** (spec C51). T7's `wishes: [String]` stays as it is.
-51. **One label function.** `InboxRuleLabel` serves the draft and the wipe. Its wording follows screen 2, so Task 2's `TestInboxRuleLabel` and the label line of `internal/purge/run_test.go` get the new texts; neither is a contract's guard.
+51. **One label builder, two wordings.** `InboxRuleLabel` and the wipe's `inboxRuleLabel` share their code. The draft says "Messages to you …" and "Tickets assigned to you", as screen 2 does; the wipe's texts and their guard (`TestPurge02_RunCleansTheInboxRulesTwice`) do not change.
 
 ## Review Focus
 
@@ -473,7 +473,7 @@ func TestSetupSave_SkippedTouchesNoRules(t *testing.T)
 **Files:**
 - Create: `cmd/inbox_setup_draft.go`, `cmd/inbox_setup_draft_test.go`, `internal/inboxsetup/draft.go`, `internal/inboxsetup/draft_test.go`
 - Create: `internal/inboxsetup/resolve.go` and its test (names to ids)
-- Modify: `internal/prompts/{store,defaults}.go` (prompt `inbox.setup`), `internal/digest/{models,local_calls}.go`, `internal/db/inbox_rules_purge.go` (the label function is exported), `WatchtowerDesktop/Sources/WatchtowerCore/Services/LLMPurposeNames.swift`, `cmd/local_wait_test.go:75`, `cmd/audit_cli_test.go:492`, `cmd/local_schemas*`, `WatchtowerDesktop/Sources/WatchtowerCore/Services/ModelCommands.swift:58`
+- Modify: `internal/prompts/{store,defaults}.go` (prompt `inbox.setup`), `internal/digest/{models,local_calls}.go`, `internal/db/inbox_rules_purge.go` (`InboxRuleLabel` beside the wipe's own), `WatchtowerDesktop/Sources/WatchtowerCore/Services/LLMPurposeNames.swift`, `cmd/local_wait_test.go:75`, `cmd/audit_cli_test.go:492`, `cmd/local_schemas*`, `WatchtowerDesktop/Sources/WatchtowerCore/Services/ModelCommands.swift:58`
 
 **Interfaces — Consumes:** `Candidates`, `inboxrules.Validate`. **Produces:**
 
@@ -490,7 +490,7 @@ func MakeDraft(ctx context.Context, d *db.DB, gen digest.Generator, store *promp
 func ParseDraft(reply string, dir Directory) (Draft, error) // error only when nothing can be read
 // Directory: the numbered Candidates, and behind them all Slack people and channels, read before the call
 // db
-func InboxRuleLabel(ctx context.Context, q Querier, r inboxrules.Rule) (string, error) // was inboxRuleLabel; "Messages to you …", "Tickets assigned to you"
+func InboxRuleLabel(ctx context.Context, q Querier, r inboxrules.Rule) (string, error) // the draft's wording: "Messages to you …", "Tickets assigned to you"
 ```
 
 Follow the `add-ai-prompt` skill and the shape of `cmd/watchman_goal_draft.go` (its 90 s const, `workspaceConfigFromFlags`, `writeJSON`, the factory variable). Works on both the Claude and the Codex provider. The database is opened read-only. The names are data in the prompt, numbered from 1; the prompt says "at most 20 rules" and that wishes keep the owner's words. T7 draws `wishes` as they come and adds no text. A draft of more than 20 rules is printed whole; the screen makes the owner remove some.

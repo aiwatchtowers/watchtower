@@ -212,7 +212,7 @@ The model's answer is a list of rules (`action`, people, channels, project numbe
 - **Channels** work the same way, by the exact name in the synced channels (C54). Projects come from the list only.
 - A rule that names several people keeps those that were found, and the others get a line each. When none was found there is no rule at all: it is never left with an empty list, which would mean "any".
 
-`label` is made by Go (C50), in the wording of screen 2: "Messages to you from Colleague A and Colleague B", "Tickets assigned to you", "Thread replies and reactions in #release". The same function writes the label after an account's wipe (1.1).
+`label` is made by Go (C50), in the wording of screen 2: "Messages to you from Colleague A and Colleague B", "Tickets assigned to you", "Thread replies and reactions in #release". The label after an account's wipe (1.1) is made by the same code and keeps its present wording ("Messages from Colleague A").
 
 What did not become a rule comes as finished lines in English, with the owner's own words in quotes, at most one per name or wish:
 
