@@ -10,7 +10,7 @@ extension AppState {
             sourcesRead: { [featureVisibility] in featureVisibility.sourcesRead },
             inputs: { [weak self] in self?.moduleInputs },
             policy: { [managedPolicy] in managedPolicy.policy },
-            turnOn: { [weak self] in await self?.turnOnModule($0) },
+            turnOn: { [weak self] in await self?.setBuiltinEnabled($0, on: true) },
             restart: { [weak self] in try await self?.restartAfterRemove() },
             open: { [weak self] in self?.openModuleStep($0, of: $1) },
             onRemoved: { [weak self] row in
@@ -29,10 +29,12 @@ extension AppState {
 
     /// The switches and the sources as they are now, not as the center saw
     /// them: it follows a change a moment later, and until then the store
-    /// would judge by the values from before the first read.
+    /// would judge by the values from before the first read. The switches are
+    /// the saved ones: a change staged in Settings and not saved is not in
+    /// force, so it neither sets a module up nor turns it off.
     private var moduleInputs: ReadinessInputs? {
         guard var inputs = readinessCenter.inputs else { return nil }
-        inputs.disabledFeatureIDs = featureVisibility.disabledFeatureIDs
+        inputs.disabledFeatureIDs = featureManager.savedDisabledFeatureIDs
         inputs.connected = featureVisibility.connectedSources
         return inputs
     }
@@ -45,14 +47,6 @@ extension AppState {
         if !featureVisibility.isLoaded, featureManager.loadError != nil, !featureManager.isApplying {
             await featureManager.load()
         }
-    }
-
-    /// Try's Turn on. A switch that is on but staged off in Settings reads as
-    /// off, and nothing would happen: the reason says so.
-    private func turnOnModule(_ ids: [String]) async -> String? {
-        if let error = await setBuiltinEnabled(ids, on: true) { return error }
-        guard ids.contains(where: featureManager.disabledFeatureIDs.contains) else { return nil }
-        return ids.contains { featureManager.pending[$0] == false } ? Self.featureStagedInSettings : Self.featureChangesBusy
     }
 
     /// Remove's restart. The module leaves the screen at once, so a failure

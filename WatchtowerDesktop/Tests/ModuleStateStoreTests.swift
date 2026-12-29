@@ -102,18 +102,15 @@ final class ModuleStateStoreTests: XCTestCase {
         var left: [ModuleID] = []
         let cli: FeaturesCLI
         let manager: FeatureManagerService
-        var disabled: Set<String> = []
-
         init(_ cli: FeaturesCLI) {
             self.cli = cli
             manager = FeatureManagerService(runner: cli)
-            manager.onDisabledChanged = { [weak self] in self?.disabled = $0 }
         }
 
         var inputs: ReadinessInputs? {
             guard readinessRead else { return nil }
             return ReadinessInputs(
-                now: Date(timeIntervalSince1970: 0), disabledFeatureIDs: disabled, connected: connected,
+                now: Date(timeIntervalSince1970: 0), disabledFeatureIDs: manager.savedDisabledFeatureIDs, connected: connected,
                 daemonRunning: true, daemonNotRunningSince: nil, syncProgress: nil, lastSyncTime: nil, latestRuns: [:],
                 contentPresent: [], stamps: ReadinessStamps(), briefingHour: 8, pollIntervalMinutes: 15,
                 runningBackfillStarts: [], memoryHasRun: false, backfillOff: false, jiraBoardsSelected: boards,
@@ -305,7 +302,8 @@ final class ModuleStateStoreTests: XCTestCase {
     func testSetUpNeverGoesBack() async throws {
         let (store, world, _) = try await ready(found: [.memory])
         await store.outputsChanged([])
-        world.disabled = ["memory"]
+        await world.manager.disableNow(["memory"]) {}
+        XCTAssertFalse(world.cli.isOn("memory"))
         XCTAssertEqual(store.presence(.memory), .setUp)
     }
 
@@ -720,15 +718,25 @@ final class ModuleStateStoreTests: XCTestCase {
         XCTAssertTrue(app.featureVisibility.isLoaded)
     }
 
-    /// On, but staged off in Settings: it reads as off, and Try says why it cannot help.
-    func testTryOfASwitchStagedOffSaysSo() async throws {
-        let (app, _) = try await app(FeaturesCLI())
+    /// A change staged in Settings and not saved is not in force: the module
+    /// stays as the saved switch has it, and Remove still works.
+    func testAStagedChangeDoesNotMoveAModule() async throws {
+        let cli = FeaturesCLI(off: ["memory"])
+        let (app, _) = try await app(cli)
         defer { app.readinessCenter.stop() }
-        app.featureManager.setPending("memory", enabled: false)
+        app.featureVisibility.connectedSources = .init(slack: true)
+        XCTAssertEqual(app.modules.presence(.memory), .notSetUp)
+        XCTAssertEqual(app.modules.presence(.digests), .gettingReady)
+
+        app.featureManager.setPending("memory", enabled: true)
+        app.featureManager.setPending("slack-digests", enabled: false)
         await app.featureManager.load()
-        XCTAssertEqual(app.modules.tryModule(.memory), .turnOn(["memory"]))
-        await app.modules.runTry(.memory)
-        XCTAssertEqual(app.modules.errors[.memory], AppState.featureStagedInSettings)
+        XCTAssertEqual(app.modules.presence(.memory), .notSetUp)
+        XCTAssertEqual(app.modules.presence(.digests), .gettingReady)
+
+        let result = await pressRemove(app.modules, .memory, withDependents: false)
+        XCTAssertEqual(result, .removed)
+        XCTAssertEqual(app.featureManager.pending, ["slack-digests": false], "a later Save does not turn it on")
     }
 
     func testTryTurnsTheSwitchOnThroughTheApp() async throws {
