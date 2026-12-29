@@ -53,7 +53,8 @@ func InsertDecisionLine(ctx context.Context, d *db.DB, itemID int64) error {
 		if err != nil {
 			return err
 		}
-		return InsertChatNote(tx, conv, text, db.WatchmanItemChatKey(itemID))
+		_, err = db.InsertWatchmanChatNoteTx(tx, conv, text, db.WatchmanItemChatKey(itemID))
+		return err
 	}); err != nil {
 		return fmt.Errorf("the decision line of watchman item %d: %w", itemID, err)
 	}
@@ -123,11 +124,11 @@ func decisionLine(it db.WatchmanItem) string {
 		return ""
 	}
 	line := "**" + did + "**"
-	if q := oneLine(it.Question, decisionLineMax); q != "" {
+	if q := watchman.OneLine(it.Question, decisionLineMax); q != "" {
 		line += " · " + q
 	}
 	if choice != "" {
-		line += " → " + oneLine(choice, decisionLineMax)
+		line += " → " + watchman.OneLine(choice, decisionLineMax)
 	}
 	if why := strings.TrimSpace(watchman.Redact(it.Rationale)); why != "" {
 		line += "\n\n" + watchman.Clip(why, decisionLineMax)

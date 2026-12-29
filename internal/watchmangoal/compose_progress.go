@@ -104,6 +104,9 @@ func (data *goalData) addNow(ctx context.Context, activity ActivityFunc, onTarge
 // the agent's: never Text, and redacted before it is cut, because half a
 // secret may not match.
 func (a Activity) forPrompt() string {
+	if a.Last {
+		return "last: " + line(watchman.Redact(a.Tool))
+	}
 	return cmp.Or(line(watchman.Redact(a.Detail)), line(watchman.Redact(a.Tool)))
 }
 
