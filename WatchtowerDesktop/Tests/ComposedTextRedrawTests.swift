@@ -254,6 +254,36 @@ final class ComposedTextRedrawTests: XCTestCase {
         XCTAssertEqual(center?.briefs.first?.request.text, "Prepare the client demo\n\nNewer")
     }
 
+    /// Another process changed the row, and the open page has not heard.
+    func testBrainstormReadsAnIntentThePageHasNotHeardOf() async throws {
+        let page = try await intentPage()
+        defer { page.close() }
+        try await page.manager.dbPool.write { [id = page.target.id] in
+            try $0.execute(sql: "UPDATE targets SET intent = 'Newer' WHERE id = ?", arguments: [id])
+        }
+        let sent = try await textSentByBrainstorm(on: page)
+        XCTAssertEqual(sent, "Prepare the client demo\n\nNewer")
+        let intent = try await page.storedIntent()
+        XCTAssertEqual(intent, "Newer")
+    }
+
+    /// The words kept from a failed save are the owner's: a page opened
+    /// again shows them, and Brainstorm sends and saves them.
+    func testBrainstormSendsTheWordsAFailedSaveKept() async throws {
+        let page = try await intentPage(kept: "Kept words")
+        defer { page.close() }
+        let sent = try await textSentByBrainstorm(on: page)
+        XCTAssertEqual(sent, "Prepare the client demo\n\nKept words")
+        let intent = try await page.storedIntent()
+        XCTAssertEqual(intent, "Kept words")
+    }
+
+    private func textSentByBrainstorm(on page: IntentPage) async throws -> String? {
+        try press("Brainstorm", in: page.window)
+        await untilObserved { !page.appState.targetBriefCenter.briefs.isEmpty }
+        return page.appState.targetBriefCenter.briefs.first?.request.text
+    }
+
     private func checkANewerIntentStays(_ leave: (IntentPage, NSHostingView<AnyView>) async throws -> Void) async throws {
         let page = try await intentPage()
         defer { page.close() }
@@ -443,7 +473,8 @@ final class ComposedTextRedrawTests: XCTestCase {
         }
     }
 
-    private func intentPage(runner: FakeCLIRunner = FakeCLIRunner()) async throws -> IntentPage {
+    /// `kept`: the words an earlier Brainstorm press on it could not save.
+    private func intentPage(runner: FakeCLIRunner = FakeCLIRunner(), kept: String? = nil) async throws -> IntentPage {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         let appState = AppState.isolated()
         appState.databaseManager = manager
@@ -457,6 +488,12 @@ final class ComposedTextRedrawTests: XCTestCase {
             return try TargetQueries.fetchByID(db, id: id)
         }
         let target = try XCTUnwrap(stored)
+        if let kept {
+            let started = await appState.targetPageBrainstorm.start(
+                target: target, typedIntent: kept, center: appState.targetBriefCenter
+            ) { _ in "database is locked" }
+            XCTAssertFalse(started)
+        }
         let viewModel = TargetsViewModel(dbManager: manager, cliRunner: runner, tower: manager.fakeTower)
         let theme = Theme()
         let draw: @MainActor (Target) -> AnyView = { target in
