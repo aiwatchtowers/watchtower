@@ -140,6 +140,18 @@ final class TuneWireTests: XCTestCase {
         XCTAssertFalse(TuneText.proposalLine(bare).contains("Was:"))
     }
 
+    /// A line to an agent shows what became of it in place of "Done", which only said it was queued; one from an older
+    /// tower, or whose message row is gone, keeps the status.
+    func testAgentLineShowsItsState() throws {
+        func line(_ state: String) throws -> TuneFeed.Proposal {
+            try JSONDecoder().decode(TuneFeed.Proposal.self, from: Data(
+                #"{"actionId":5,"tool":"watchman_agent_line","status":"applied","messageId":2\#(state)}"#.utf8))
+        }
+        let title = TuneText.tool("watchman_agent_line")
+        XCTAssertEqual(TuneText.proposalLine(try line(#","stateText":"delivery not confirmed""#)), "\(title) · delivery not confirmed")
+        XCTAssertEqual(TuneText.proposalLine(try line("")), "\(title) · Done")
+    }
+
     /// A record with nothing running: the optional keys are absent and `proposals` may be null (a Go nil slice).
     func testIdleFeedWithoutOptionalKeysDecodes() throws {
         let json = #"""
@@ -211,7 +223,7 @@ final class TuneWireTests: XCTestCase {
         XCTAssertTrue(tune.branches)
         XCTAssertEqual(tune.runningMessageID, 3)
         XCTAssertTrue(tune.running)
-        XCTAssertEqual(tune.proposals, [])
+        XCTAssertEqual(tune.proposals.map(\.stateText), ["waiting: the agent is busy"])
         let reply = try XCTUnwrap(tune.feed.messages.first { $0.id == 2 })
         XCTAssertEqual(reply.siblings.count, 2)
         XCTAssertEqual(reply.siblings.ids, [2, 3])

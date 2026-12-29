@@ -66,12 +66,16 @@ final class ChatAgentActionTests: XCTestCase {
         }
         let decoder = ChatWireCoder.makeDecoder()
         let row = ChatAgentAction(id: 4, tool: "watchman_agent_line", argsJSON: "{}", status: "applied")
-        for (state, want) in [(#", "state_text": "delivered 12:31""#, "delivered 12:31"), ("", nil)] as [(String, String?)] {
+        let line = #", "state_text": "delivered 12:31", "state_kind": "done""#
+        for (state, want) in [(line, "delivered 12:31"), ("", nil)] as [(String, String?)] {
+            let kind: ChatAgentAction.LineKind? = want == nil ? nil : .done
             let payload = try decoder.decode(ChatApprovalPayload.self, from: json(state))
             let feed = ChatApprovalPayload(action: try decoder.decode(ChatFeed.Action.self, from: json(state)))
             for payload in [payload, feed] {
                 XCTAssertEqual(ChatAgentAction(payload: payload).lineState, want)
                 XCTAssertEqual(row.withServerFlags(of: payload).lineState, want)
+                XCTAssertEqual(ChatAgentAction(payload: payload).lineKind, kind)
+                XCTAssertEqual(row.withServerFlags(of: payload).lineKind, kind)
             }
         }
     }

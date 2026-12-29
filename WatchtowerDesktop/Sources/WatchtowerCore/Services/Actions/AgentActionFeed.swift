@@ -52,6 +52,10 @@ package final class AgentActionFeed {
     /// turn-boundary refresh is what makes proposals feel immediate, this only
     /// has to catch a turn that never reaches its end. Injectable for tests.
     private let pollInterval: Duration
+    /// The cadence while a shown line to an agent waits: the daemon delivers it, and nothing of this app's ends when it
+    /// does (the engine's chats have a ticker for it, `chatengine.checkLineWaits`).
+    private let linePollInterval: Duration
+    private var lineWaits = false
     /// The poll's wait between two refreshes. A seam: tests pass a sleep they
     /// let go of by hand, so nothing in them waits on a clock.
     private let pollSleep: (Duration) async -> Void
@@ -67,9 +71,35 @@ package final class AgentActionFeed {
     /// which its card names by the workbench's name (#2595 carryover 6).
     package private(set) var workbenchNames: [Int64: String] = [:]
 
-    nonisolated private static func read(_ db: Database, conversationID: Int64) throws -> ([AgentAction], [Int64: String]) {
+    /// One read of what the cards draw.
+    private struct Snapshot: Sendable {
+        var rows: [AgentAction]
+        let workbenchNames: [Int64: String]
+        var lineWaits = false
+    }
+
+    nonisolated private static func read(_ db: Database, conversationID: Int64) throws -> Snapshot {
         let rows = try AgentActionQueries.fetchByConversation(db, conversationID: conversationID)
-        return (rows, try WorkbenchQueries.names(db, ids: workbenchIDs(rows)))
+        var read = Snapshot(rows: rows, workbenchNames: try WorkbenchQueries.names(db, ids: workbenchIDs(rows)))
+        // An applied line to an agent was only queued: its card says what became of it.
+        let messages = rows.map(AgentLineState.messageID(of:))
+        let lines = try SessionMessageQueries.lineStates(db, ids: Set(messages.compactMap { $0 }))
+        for (index, message) in messages.enumerated() {
+            guard let line = message.flatMap({ lines[$0] }) else { continue }
+            read.rows[index] = rows[index].withLine(text: line.text(), kind: line.kind)
+            read.lineWaits = read.lineWaits || line.waits
+        }
+        return read
+    }
+
+    private func show(_ read: Snapshot) {
+        rows = read.rows
+        workbenchNames = read.workbenchNames
+        guard read.lineWaits != lineWaits else { return }
+        lineWaits = read.lineWaits
+        guard pollTask != nil else { return }
+        stopPolling() // its next wait is of the other length
+        startPolling()
     }
 
     /// The workbenches the rows' proposals pin (`workbench_id` in their args): the only names a card asks for.
@@ -113,6 +143,7 @@ package final class AgentActionFeed {
         cliRunner: CLIRunnerProtocol? = nil,
         automationsWake: (() async throws -> Void)? = nil,
         pollInterval: Duration = .seconds(30),
+        linePollInterval: Duration = .seconds(5),
         pollsOnlyWhileShown: Bool = false,
         pollSleep: @escaping (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     ) {
@@ -121,6 +152,7 @@ package final class AgentActionFeed {
         self.cliRunner = cliRunner
         self.automationsWake = automationsWake
         self.pollInterval = pollInterval
+        self.linePollInterval = linePollInterval
         self.pollSleep = pollSleep
     }
 
@@ -133,10 +165,9 @@ package final class AgentActionFeed {
                 try Self.read(db, conversationID: conversationID)
             }
             do {
-                for try await (rows, names) in observation.values(in: pool) {
+                for try await read in observation.values(in: pool) {
                     guard !Task.isCancelled, let self else { break }
-                    self.rows = rows
-                    self.workbenchNames = names
+                    self.show(read)
                     if !self.hasObserved { self.hasObserved = true }
                 }
             } catch {
@@ -148,7 +179,7 @@ package final class AgentActionFeed {
 
     private func startPolling() {
         guard pollTask == nil, conversationID != nil else { return }
-        let interval = pollInterval
+        let interval = lineWaits ? min(linePollInterval, pollInterval) : pollInterval
         let pollSleep = pollSleep
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -171,6 +202,10 @@ package final class AgentActionFeed {
     package func viewerDisappeared() {
         viewers = max(0, viewers - 1)
         guard pollsOnlyWhileShown, viewers == 0 else { return }
+        stopPolling()
+    }
+
+    private func stopPolling() {
         pollTask?.cancel()
         pollTask = nil
     }
@@ -178,10 +213,10 @@ package final class AgentActionFeed {
     package func stop() {
         observationTask?.cancel()
         observationTask = nil
-        pollTask?.cancel()
-        pollTask = nil
+        stopPolling()
         conversationID = nil
         hasObserved = false
+        lineWaits = false
         rows = []
         rowErrors = [:]
     }
@@ -196,7 +231,7 @@ package final class AgentActionFeed {
     package func refresh() {
         guard let conversationID else { return }
         do {
-            (rows, workbenchNames) = try dbPool.read { db in try Self.read(db, conversationID: conversationID) }
+            show(try dbPool.read { db in try Self.read(db, conversationID: conversationID) })
         } catch {
             lastError = error.localizedDescription
         }

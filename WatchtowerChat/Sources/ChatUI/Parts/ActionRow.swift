@@ -26,7 +26,7 @@ struct ActionRow: View {
         VStack(alignment: .leading, spacing: Spacing.small) {
             Button(action: toggle) {
                 HStack(alignment: .firstTextBaseline, spacing: Spacing.compact) {
-                    Image(systemName: Self.icon(kind)).foregroundStyle(tone).font(.caption)
+                    Image(systemName: AgentActionCard.lineIcon(for: action) ?? Self.icon(kind)).foregroundStyle(tone).font(.caption)
                     Text(headline)
                         .font(.caption)
                         .foregroundStyle(Color.primary)
@@ -95,7 +95,7 @@ struct ActionRow: View {
             // A failure that matters is red; one that never ran, or that the owner dismissed, is neither.
             return ActionHeadline.isFailure(action, proposal: proposal) ? .failed : .neutral
         }
-        if action.status == "applied" { return .done }
+        if action.status == "applied" { return AgentActionCard.headerKind(for: action) }
         guard action.tool == BuiltinCallProposal.tool else { return .neutral }
         return AgentActionCard.builtinHeaderKind(BuiltinCallProposal.state(of: action, proposal: proposal))
     }

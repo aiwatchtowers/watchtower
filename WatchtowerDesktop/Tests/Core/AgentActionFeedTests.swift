@@ -366,6 +366,64 @@ final class AgentActionFeedTests: XCTestCase {
         XCTAssertEqual(sleeper.calls, 2, "no poll interval after stop()")
     }
 
+    /// Seeds goal chat 1 with a line queued as message 1, held while the agent is busy.
+    private func seedLine(_ pool: DatabasePool) async throws {
+        try await pool.write { db in
+            let project = try TestDatabase.insertWorkbench(db)
+            try db.execute(sql: """
+                INSERT INTO session_messages (id, workbench_id, kind, text, created_at, state, hold_reason)
+                VALUES (1, ?, 'message', 'run the tests', '2026-05-04T12:00:00Z', 'queued', 'agent_busy')
+                """, arguments: [project])
+            try TestDatabase.insertAgentAction(
+                db, tool: "watchman_agent_line", surface: "watchman", conversationID: 1, contextType: "watchman_goal",
+                status: "applied", resultJSON: #"{"message_id":1,"line":"Line to #12"}"#
+            )
+        }
+    }
+
+    /// The goal chat's card of a line to an agent says what became of the line. The daemon writes the message row, so
+    /// only the poll sees it: it runs faster while a line waits, and slows down once none does (#3950).
+    func testLineToAnAgentFollowsItsMessageRow() async throws {
+        let (pool, path) = try makePool()
+        defer { TestDatabase.cleanup(path: path) }
+        try await seedLine(pool)
+        let sleeper = PollSleeper()
+        let feed = AgentActionFeed(dbPool: pool, cliRunner: FakeCLIRunner(), pollInterval: .seconds(30),
+                                   linePollInterval: .seconds(5)) { await sleeper.sleep($0) }
+        feed.start(conversationID: 1)
+        await waitForRows(feed, count: 1)
+        XCTAssertEqual(feed.rows.first?.lineState, "waiting: the agent is busy")
+        XCTAssertEqual(feed.rows.first?.lineKind, .waiting)
+        await untilObserved { sleeper.intervals.last == .seconds(5) }
+
+        let daemon = try DatabasePool(path: path)
+        try await daemon.write { db in
+            try db.execute(sql: "UPDATE session_messages SET state = 'failed', reason = 'unknown_after_restart', hold_reason = ''")
+        }
+        sleeper.wake()
+        await untilObserved { sleeper.intervals.last == .seconds(30) }
+        XCTAssertEqual(feed.rows.first?.lineKind, .failed)
+        XCTAssertEqual(feed.rows.first?.lineState, "delivery not confirmed")
+        feed.stop()
+    }
+
+    /// The message row is gone (its workbench was cleaned up): the card keeps its status word, and nothing waits.
+    func testLineWhoseRowIsGoneKeepsTheStatusWord() async throws {
+        let (pool, path) = try makePool()
+        defer { TestDatabase.cleanup(path: path) }
+        try await seedLine(pool)
+        try await pool.write { db in try db.execute(sql: "DELETE FROM session_messages") }
+        let sleeper = PollSleeper()
+        let feed = AgentActionFeed(dbPool: pool, cliRunner: FakeCLIRunner()) { await sleeper.sleep($0) }
+        feed.start(conversationID: 1)
+        await waitForRows(feed, count: 1)
+        XCTAssertNil(feed.rows.first?.lineState)
+        await untilObserved { sleeper.calls >= 1 }
+        XCTAssertEqual(sleeper.intervals, [.seconds(30)])
+        XCTAssertNil(feed.lastError)
+        feed.stop()
+    }
+
     /// Minor 22: a per-row failure inside `approveAllPending` must survive the
     /// next row's run — the batch clears the error once, up front.
     func testApproveAllPendingKeepsTheFirstFailuresError() async throws {

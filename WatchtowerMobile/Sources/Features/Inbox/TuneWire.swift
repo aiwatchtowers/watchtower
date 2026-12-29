@@ -140,6 +140,9 @@ struct TuneFeed: SliceMirror {
         /// What an applied goal chat goal or instruction write replaced, as the Mac card's "Was:" row (Go clips it to
         /// 512 bytes, "…" when cut); "" for any other row, when nothing was replaced and from a tower one version behind.
         let previous: String
+        /// What became of the line an applied `watchman_agent_line` queued ("delivered 12:31"), in Go's words; "" for
+        /// any other row, for a line whose row is gone and from a tower one version behind.
+        let stateText: String
         /// A pending proposal's Needs approval card as the Inbox draws it (Go `inbox.Card` JSON in the record's
         /// `card` string, `folder_id` 0), so the strip can approve it before the phone's Inbox holds that card
         /// (#2985); nil once decided, past the newest ten, dropped for the record's budget, or undecodable.
@@ -152,6 +155,7 @@ struct TuneFeed: SliceMirror {
             messageID: Int64,
             line: String = "",
             previous: String = "",
+            stateText: String = "",
             card: String? = nil
         ) {
             self.actionID = actionID
@@ -160,6 +164,7 @@ struct TuneFeed: SliceMirror {
             self.messageID = messageID
             self.line = line
             self.previous = previous
+            self.stateText = stateText
             carriedCard = Self.decodeCard(card, actionID: actionID)
         }
 
@@ -172,6 +177,7 @@ struct TuneFeed: SliceMirror {
                 messageID: c.decode(Int64.self, forKey: .messageID),
                 line: c.decodeIfPresent(String.self, forKey: .line) ?? "",
                 previous: c.decodeIfPresent(String.self, forKey: .previous) ?? "",
+                stateText: c.decodeIfPresent(String.self, forKey: .stateText) ?? "",
                 card: c.decodeIfPresent(String.self, forKey: .card)
             )
         }
@@ -190,7 +196,7 @@ struct TuneFeed: SliceMirror {
 
         enum CodingKeys: String, CodingKey {
             case actionID = "actionId"
-            case tool, status, line, previous
+            case tool, status, line, previous, stateText
             case messageID = "messageId"
             case card
         }

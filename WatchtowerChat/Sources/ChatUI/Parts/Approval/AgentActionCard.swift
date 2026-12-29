@@ -239,7 +239,25 @@ public struct AgentActionCard: View {
 
     /// A browser card that closed unanswered (the time ran out, the agent stopped asking) is no failure of anything.
     static func headerKind(for action: ChatAgentAction) -> ChatApprovalHeader.Kind {
-        action.isBrowserCard && action.status == "failed" ? .neutral : headerKind(action.status)
+        if let line = action.lineKind {
+            return switch line {
+            // Not `.waiting`: that is the owner's turn, and this line waits for the agent.
+            case .waiting: .neutral
+            case .done: .done
+            case .failed: .failed
+            }
+        }
+        return action.isBrowserCard && action.status == "failed" ? .neutral : headerKind(action.status)
+    }
+
+    /// The icon of a line to an agent, by what became of it; nil for every other card.
+    static func lineIcon(for action: ChatAgentAction) -> String? {
+        switch action.lineKind {
+        case .waiting: "arrow.right"
+        case .done: ActionRow.icon(.done)
+        case .failed: ActionRow.icon(.failed)
+        case nil: nil
+        }
     }
 
     static func headerKind(_ status: String) -> ChatApprovalHeader.Kind {
@@ -282,7 +300,8 @@ public struct AgentActionCard: View {
                 style.approvalHeader(ChatApprovalHeader(
                     title: titles.title,
                     status: Self.statusLabel(for: action, sessionHolds: sessionHolds),
-                    external: action.external, kind: Self.headerKind(for: action), label: titles.label
+                    external: action.external, kind: Self.headerKind(for: action), icon: Self.lineIcon(for: action),
+                    label: titles.label
                 ))
                 .chatPressTarget(titles.title, id: "approval:\(action.id)")
             }
