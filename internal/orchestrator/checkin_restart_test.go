@@ -259,6 +259,50 @@ func TestCheckin_RestartOfAReplacementWaits(t *testing.T) {
 	assert.Equal(t, []int64{next, resultOf(t, rc).SessionID}, fx.fake.launched)
 }
 
+// TestCheckin_RestartOfAReplacementBesideTheReplaced: the replaced session runs
+// again while its replacement does not: a check-in starts no second agent for
+// their work, in the workbench's folder too.
+func TestCheckin_RestartOfAReplacementBesideTheReplaced(t *testing.T) {
+	fx := newCheckinFx(t)
+	fx.fake.stopExits = true
+	exec(t, fx.d, `UPDATE projects SET folder_path = '/repo/acme-web' WHERE id = ?`, fx.wb)
+	delete(fx.fake.runs, fx.idle)
+	rc := fx.restartIn()
+	appliedOn(t, rc, nil, "restarted")
+	next := resultOf(t, rc).SessionID
+	fx.ageStarts()
+	delete(fx.fake.runs, next)
+	fx.running(fx.in, 2)
+
+	rc, err := fx.propose(context.Background(), "restart_session", map[string]any{"session_id": next})
+	require.NoError(t, err)
+	assert.Equal(t, "failed", rc.Status)
+	assert.Contains(t, rc.Error, fmt.Sprintf("#%d was not running and #%d runs in its worktree already; nothing was started", next, fx.in))
+	assert.Equal(t, []int64{next}, fx.fake.launched)
+
+	delete(fx.fake.runs, fx.in)
+	rc, err = fx.propose(context.Background(), "restart_session", map[string]any{"session_id": next})
+	appliedOn(t, rc, err, "neither runs")
+}
+
+// TestCheckin_RestartOldRunsAgainBeforeTheLaunch: the owner opened the stopped
+// session again while its replacement was placed: no agent starts beside it.
+func TestCheckin_RestartOldRunsAgainBeforeTheLaunch(t *testing.T) {
+	fx := newCheckinFx(t)
+	fx.fake.stopExits = true
+	fx.fake.probe = func(at string) {
+		if at == "launch" {
+			fx.running(fx.in, 2)
+		}
+	}
+	rc := fx.restartIn()
+	appliedOn(t, rc, nil, "handed over")
+	assert.Empty(t, fx.fake.launched)
+	next := fx.count(`SELECT MAX(id) FROM terminal_sessions`)
+	assert.Equal(t, fmt.Sprintf("#%d stopped; its work was handed over to #%d, which did not start: #%d runs again", fx.in, next, fx.in),
+		resultOf(t, rc).Line)
+}
+
 // TestCheckin_RestartBesideTheOwnersRestart: the owner's restart takes no start
 // claim, so in the workbench's folder its new session shows only as a newer
 // live one of the same target: a check-in starts no second agent beside it.

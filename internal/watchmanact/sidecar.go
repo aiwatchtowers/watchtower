@@ -103,7 +103,7 @@ var sidecarAfterRead func()
 // overwrites a newer one. It returns the arming rows it was written from.
 // The arming read failing writes nothing (the old file stays); the owner's
 // limits failing still writes the arming with the limits-unavailable
-// marker, and returns that error.
+// marker, and returns that error. ctx covers the lock and the reads.
 func RefreshSidecar(ctx context.Context, workspace string, d *db.DB) ([]db.WatchmanArming, error) {
 	path := SidecarPath(workspace)
 	unlock, err := fsutil.LockFile(ctx, path+".lock")
@@ -111,15 +111,15 @@ func RefreshSidecar(ctx context.Context, workspace string, d *db.DB) ([]db.Watch
 		return nil, fmt.Errorf("locking the watchman sidecar: %w", err)
 	}
 	defer unlock()
-	arming, err := d.ListWatchmanArming()
+	arming, err := d.ListWatchmanArmingContext(ctx)
 	if err != nil {
 		return nil, err
 	}
-	sessions, err := d.WatchmanArmedSessions()
+	sessions, err := d.WatchmanArmedSessionsContext(ctx)
 	if err != nil {
 		return arming, err
 	}
-	limits, limitsErr := d.WatchmanExtraLimits()
+	limits, limitsErr := d.WatchmanExtraLimitsContext(ctx)
 	if sidecarAfterRead != nil {
 		sidecarAfterRead()
 	}

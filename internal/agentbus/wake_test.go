@@ -237,9 +237,9 @@ func (b *wakeBench) restarted(target, old, next int64, ago time.Duration, ok, fa
 	require.NoError(b.t, err)
 }
 
-// A session Watchman replaced is not woken while a session of its replacement
-// chain runs: two agents would work one worktree. Once none runs, the old rule
-// applies again.
+// No session of a chain of Watchman's restarts is woken while another of it
+// runs, whichever came first: two agents would work one worktree. Once none
+// runs, the old rule applies again.
 func TestWake_ReplacedSessionWaitsForItsReplacement(t *testing.T) {
 	b := newWakeBench(t)
 	leaf := b.target("in_progress", 0)
@@ -250,7 +250,10 @@ func TestWake_ReplacedSessionWaitsForItsReplacement(t *testing.T) {
 	got := b.decide(first, 0, map[int64]bool{second: true})
 	assert.False(t, got.OK)
 	assert.Equal(t, fmt.Sprintf("session #%d replaced it and runs", second), got.Reason)
-	assert.True(t, b.decide(second, 0, map[int64]bool{first: true}).OK, "the replacement itself is not held")
+	got = b.decide(second, 0, map[int64]bool{first: true})
+	assert.False(t, got.OK, "the replaced one runs again")
+	assert.Equal(t, fmt.Sprintf("session #%d of the same chain of restarts runs", first), got.Reason)
+	assert.True(t, b.decide(second, 0, nil).OK, "the replacement itself is not held")
 	_, err := b.d.Exec(`UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`, stamp(b.now), second)
 	require.NoError(t, err)
 	assert.False(t, b.decide(first, 0, map[int64]bool{second: true}).OK, "finished on the board, it still runs")
@@ -260,6 +263,11 @@ func TestWake_ReplacedSessionWaitsForItsReplacement(t *testing.T) {
 	assert.False(t, got.OK)
 	assert.Equal(t, fmt.Sprintf("session #%d replaced it and runs", third), got.Reason)
 	assert.True(t, b.decide(first, 0, nil).OK, "none of the chain runs")
+	assert.False(t, b.decide(third, 0, map[int64]bool{first: true}).OK, "two restarts back")
+	beside := b.session("claude", 0, leaf)
+	b.restarted(leaf, first, beside, time.Hour, 0, 1)
+	assert.False(t, b.decide(beside, 0, map[int64]bool{third: true}).OK, "another replacement of the same session runs")
+	assert.True(t, b.decide(third, 0, map[int64]bool{b.session("claude", 0, leaf): true}).OK, "one outside the chain")
 
 	// Not under Watchman any more: the two still share the worktree.
 	_, err = b.d.Exec(`DELETE FROM watchman_arming`)

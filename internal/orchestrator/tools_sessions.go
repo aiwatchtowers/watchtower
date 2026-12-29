@@ -587,14 +587,22 @@ func startReplacement(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Bind
 		return nil
 	}
 	// The owner may take the new session back between its hand-over and its
-	// launch. A Take back after this look is one of a running session.
-	place.BeforeLaunch = func(_ context.Context, newID int64) error {
+	// launch (a Take back after this look is one of a running session), or open
+	// the stopped one again.
+	place.BeforeLaunch = func(ctx context.Context, newID int64) error {
 		armed, err := d.WatchmanSessionArmed(newID)
-		switch {
-		case err != nil:
+		if err != nil {
 			refused = inWords("whether it is still handed to Watchman could not be read", err)
-		case !armed:
+			return refused
+		}
+		if !armed {
 			refused = inWords("it is not handed to Watchman any more", db.ErrWatchmanTakenBack)
+			return refused
+		}
+		if _, live, err := runOf(ctx, deps, old); err != nil {
+			refused = inWords(fmt.Sprintf("whether #%d runs again could not be read", old), err)
+		} else if live {
+			refused = inWords(fmt.Sprintf("#%d runs again", old), errors.New("the replaced session runs again"))
 		}
 		return refused
 	}
@@ -653,15 +661,16 @@ func handOverCheckin(d *db.DB, oldID, newID int64) (kept bool, err error) {
 
 // noneRunsAt refuses a check-in's restart of session id, which does not run,
 // at place p while what would share its work runs, by the session host and not
-// by the row (a finished session may still run): a session that replaced id
-// already, when an earlier restart left id handed over for its open work, or
-// another session of the target in p's folder. The workbench's own folder,
+// by the row (a finished session may still run): another session of id's chain
+// of Watchman's restarts (one that replaced id already, when an earlier restart
+// left id handed over for its open work, or one that id replaced), or another
+// session of the target in p's folder. The workbench's own folder,
 // home or p's, is every session's: there only an unfinished one newer than id
 // blocks. It may be the owner's own restart of id, which takes no start claim,
 // so nothing else tells of it. The start itself does not look; one that starts
 // after this look is not seen.
 func noneRunsAt(ctx context.Context, d *db.DB, deps ToolDeps, p watchmanact.StartPlace, id int64, home string) error {
-	others, err := d.WatchmanReplacementsOf(ctx, id)
+	others, err := db.WatchmanRestartChainIn(ctx, d, id)
 	if err != nil {
 		return err //nolint:wrapcheck // names the session
 	}

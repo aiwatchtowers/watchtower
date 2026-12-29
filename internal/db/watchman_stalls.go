@@ -162,11 +162,16 @@ func (db *DB) WatchmanRestartClaimFor(oldSession int64, since time.Time) (*Watch
 	return &c, nil
 }
 
-// WatchmanReplacementsOf lists the sessions Watchman's restarts put in the
-// place of sessionID, and in the place of those, by the start claims: finished
+// WatchmanRestartChainIn lists the other sessions of sessionID's chain of
+// Watchman's restarts, by the start claims: what it replaced, what replaced it
+// and every other replacement of those. They share one piece of work. Finished
 // ones and failed launches included, rows being deleted left out.
-func (db *DB) WatchmanReplacementsOf(ctx context.Context, sessionID int64) ([]int64, error) {
-	return WatchmanReplacementsIn(ctx, db, sessionID)
+func WatchmanRestartChainIn(ctx context.Context, q Querier, sessionID int64) ([]int64, error) {
+	return restartSessions(ctx, q, `WITH RECURSIVE r(id) AS (
+			SELECT ?1
+			UNION SELECT CASE WHEN s.session_id = r.id THEN s.replaces_session_id ELSE s.session_id END
+				FROM watchman_starts s JOIN r ON s.session_id = r.id OR s.replaces_session_id = r.id
+				WHERE s.session_id <> 0 AND s.replaces_session_id <> 0)`, sessionID)
 }
 
 // watchmanReplacedBySQL is the CTE r(id) of what replaced session ?1.
@@ -187,24 +192,31 @@ func WatchmanReplacementStartingIn(ctx context.Context, q Querier, sessionID int
 	return starting, nil
 }
 
-// WatchmanReplacementsIn is WatchmanReplacementsOf over q.
+// WatchmanReplacementsIn lists the sessions Watchman's restarts put in the
+// place of sessionID, and in the place of those: the part of its chain
+// (WatchmanRestartChainIn) that came after it.
 func WatchmanReplacementsIn(ctx context.Context, q Querier, sessionID int64) ([]int64, error) {
-	rows, err := q.QueryContext(ctx, watchmanReplacedBySQL+`
+	return restartSessions(ctx, q, watchmanReplacedBySQL, sessionID)
+}
+
+// restartSessions lists the sessions but sessionID (?1) of cte, a CTE r(id).
+func restartSessions(ctx context.Context, q Querier, cte string, sessionID int64) ([]int64, error) {
+	rows, err := q.QueryContext(ctx, cte+`
 		SELECT id FROM terminal_sessions WHERE id IN (SELECT id FROM r) AND id <> ?1 AND `+NotDeletingSQL+` ORDER BY id`, sessionID)
 	if err != nil {
-		return nil, fmt.Errorf("reading what replaced session %d: %w", sessionID, err)
+		return nil, fmt.Errorf("reading the restarts of session %d: %w", sessionID, err)
 	}
 	defer rows.Close()
 	var out []int64
 	for rows.Next() {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("reading what replaced session %d: %w", sessionID, err)
+			return nil, fmt.Errorf("reading the restarts of session %d: %w", sessionID, err)
 		}
 		out = append(out, id)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("reading what replaced session %d: %w", sessionID, err)
+		return nil, fmt.Errorf("reading the restarts of session %d: %w", sessionID, err)
 	}
 	return out, nil
 }

@@ -104,6 +104,56 @@ func TestRestart_StallWatchAndCheckinOneStart(t *testing.T) {
 	})
 }
 
+// The stall watch stopped the session and a check-in claimed its restart first:
+// while that claim has no outcome the stall waits, and then goes by it.
+func TestRestart_StallWaitsForTheCheckinsClaim(t *testing.T) {
+	const failed = "The agent stalled and the restart failed: "
+	for name, tc := range map[string]struct {
+		settle func(e *restartEnv, claim int64)
+		after  time.Duration
+		parked string
+	}{
+		"it started": {after: 2 * time.Minute, settle: func(e *restartEnv, claim int64) {
+			id := e.addSession()
+			e.setLive(id, true)
+			e.must(e.db.MarkWatchmanStartMade(context.Background(), claim, id, ""))
+		}},
+		"it failed": {after: 2 * time.Minute, parked: failed + "the replacement did not launch",
+			settle: func(e *restartEnv, claim int64) { e.must(e.db.FailWatchmanStart(claim, 0)) }},
+		"nobody settled it": {after: db.WatchmanStartInFlight + time.Minute, parked: failed + unconfirmedStart,
+			settle: func(*restartEnv, int64) {}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newRestartEnv(t)
+			at := e.stalledAfterThreePings()
+			var claim int64
+			e.afterStop = func() {
+				id, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartRestart,
+					StartedAt: at.Add(StallAfter), Replacing: e.session}, MaxStartsPerDay, at.Add(-startWindow))
+				e.must(err)
+				require.True(t, ok)
+				claim = id
+			}
+			at = e.decide(at)
+			require.Len(t, e.stopped(), 1)
+			e.check(at.Add(time.Minute))
+			require.Zero(t, e.stallItemCount(), "the check-in's start is under way")
+			require.Equal(t, stallRestarting, e.rowOf(e.session).LastDelivery)
+
+			tc.settle(e, claim)
+			e.check(at.Add(tc.after))
+			require.Empty(t, e.placed(), "the stall watch starts no second one")
+			if tc.parked != "" {
+				require.Equal(t, tc.parked, e.parkedReason())
+				return
+			}
+			require.Zero(t, e.stallItemCount())
+			require.NotEqual(t, stallRestarting, e.rowOf(e.session).LastDelivery)
+			require.True(t, e.finished(e.session))
+		})
+	}
+}
+
 // A failed restart is retried after 10 minutes, not at once.
 func TestRestart_CheckinFailedStartWaits(t *testing.T) {
 	e := newRestartEnv(t)

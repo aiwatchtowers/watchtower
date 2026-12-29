@@ -121,7 +121,7 @@ func TestClaim_AskHold(t *testing.T) {
 
 // The chain of replacements: finished ones stay in it, a row being deleted and
 // a claim with no session do not.
-func TestWatchmanReplacementsOf(t *testing.T) {
+func TestWatchmanRestartChain(t *testing.T) {
 	a := newArmedTree(t)
 	ids := make([]int64, 5)
 	for i := range ids {
@@ -137,10 +137,29 @@ func TestWatchmanReplacementsOf(t *testing.T) {
 	require.NoError(t, err)
 	_, err = a.d.Exec(`UPDATE terminal_sessions SET delete_requested_at = ? WHERE id = ?`, wmTime(a.now), deleting)
 	require.NoError(t, err)
-	got, err := a.d.WatchmanReplacementsOf(context.Background(), first)
+	got, err := WatchmanReplacementsIn(context.Background(), a.d, first)
 	require.NoError(t, err)
 	assert.Equal(t, []int64{second, third}, got)
-	got, err = a.d.WatchmanReplacementsOf(context.Background(), third)
+	got, err = WatchmanReplacementsIn(context.Background(), a.d, third)
 	require.NoError(t, err)
 	assert.Empty(t, got)
+	got, err = WatchmanRestartChainIn(context.Background(), a.d, third)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{first, second, other}, got, "the whole chain, from its end")
+	got, err = WatchmanRestartChainIn(context.Background(), a.d, driveSession(t, a.d, a.wb, a.l1))
+	require.NoError(t, err)
+	assert.Empty(t, got, "never restarted")
+}
+
+// The reads behind the guard's list stop with their caller's context.
+func TestWatchmanSidecarReadsUnderAContext(t *testing.T) {
+	d := OpenTestDB(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := d.ListWatchmanArmingContext(ctx)
+	assert.ErrorIs(t, err, context.Canceled)
+	_, err = d.WatchmanArmedSessionsContext(ctx)
+	assert.ErrorIs(t, err, context.Canceled)
+	_, err = d.WatchmanExtraLimitsContext(ctx)
+	assert.ErrorIs(t, err, context.Canceled)
 }
