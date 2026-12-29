@@ -358,11 +358,11 @@ var (
 	errLiveSlackDecision = &tools.ValidationError{Msg: "this chat holds Live Slack answers, which are not kept, " +
 		"so no decision is recorded from it"}
 	errUnclearQuote = &tools.ValidationError{Msg: "owner_quote stands in more than one sentence of the owner's message: " +
-		"give a longer quote that is in only one of them"}
-	errQuestionQuote = &tools.ValidationError{Msg: "owner_quote is a question of the owner's, not a decision: " +
-		"quote where the owner decides it, or answer the question"}
-	errLongSentence = &tools.ValidationError{Msg: "the owner's sentence around owner_quote is too long to keep whole, " +
-		"and a cut one could say the opposite: ask the owner to say the decision in a short sentence"}
+		"give a longer quote that is in only one of them, or ask the owner to confirm it in one message"}
+	errQuestionQuote = &tools.ValidationError{Msg: "the owner's text around owner_quote holds a question, so it may be no decision: " +
+		"quote where the owner decides it, or ask the owner to restate the decision alone in one message"}
+	errLongSentence = &tools.ValidationError{Msg: "the owner's text around owner_quote is too long to keep whole, " +
+		"and a cut one could say the opposite: ask the owner to restate the decision alone in one message"}
 )
 
 // checkOwnerSaid refuses a quote that is not in the owner's own words of the
