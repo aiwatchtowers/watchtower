@@ -77,7 +77,7 @@ extension ActionStripViewModel {
         for filter in [InboxListFilter.all, .needsApproval, .waitingForMe] + folders where filter != listFilter {
             let model = InboxListModel(feed: towerFeed, filter: filter, platform: .mac, hidden: InboxHiddenRows(),
                                        now: now, expanding: expandedThreadFolds)
-            if let entry = model.groups.lazy.flatMap(\.listedEntries).first(where: { $0.id == id }) {
+            if let entry = model.listedEntries.first(where: { $0.id == id }) {
                 answer = ListingAnswer(filter: filter, entry: entry)
                 break
             }

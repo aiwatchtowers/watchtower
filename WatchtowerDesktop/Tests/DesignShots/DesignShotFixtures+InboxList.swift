@@ -40,6 +40,14 @@ enum InboxListShotFixtures {
         case olderFolded = "inbox-list-older-folded"
         /// The fold open on its selected row (`state-inbox-older-open.png`).
         case olderOpen = "inbox-list-older-open"
+        /// "Folded by your rules · 47", closed at the end of All (quiet
+        /// start, screen 3).
+        case rulesFolded = "inbox-list-folded"
+        /// The same group open with more than the feed carries, one of its
+        /// messages in the card pane.
+        case rulesFoldedOpen = "inbox-list-folded-open"
+
+        var showsFoldedByRules: Bool { self == .rulesFolded || self == .rulesFoldedOpen }
     }
 
     static var shots: [DesignShot] {
@@ -109,6 +117,24 @@ enum InboxListShotFixtures {
             .map { id, text in try InboxListFeeds.olderApproval(id, title: "Create target “\(text)”") }
     }
 
+    /// Clear of the waiting thread rows' own item ids.
+    private static let foldedIDBase = 100
+
+    /// `feed` cut to a few cards, so the list's end is on screen, with three
+    /// messages the rules fold of `total`.
+    private static func foldedByRules(_ feed: Feed, total: Int) throws -> Feed {
+        var feed = feed
+        var card = try InboxListFeeds.folded(3)
+        for index in 0..<3 {
+            card.legacy?.items[index].id += Int64(foldedIDBase)
+            card.refFacts[index].id += Int64(foldedIDBase)
+        }
+        feed.cards = feed.cards.filter { ["a1", "o7", "brief-2025-11-16", "o101"].contains($0.id) } + [card]
+        feed.folded = total
+        feed.setup = FeedSetup(state: "rules", freshStart: "none", freshStartAt: 0, freshStartError: "", waiting: 2)
+        return feed
+    }
+
     private static func view(_ frame: Frame) async throws -> AnyView {
         let (pool, path) = try TestDatabase.createPool()
         paths.append(path)
@@ -116,6 +142,13 @@ enum InboxListShotFixtures {
         defaults.removePersistentDomain(forName: defaultsSuite)
         var feed = frame == .empty ? InboxListFeeds.feed(cards: []) : try feed()
         if frame == .olderFolded || frame == .olderOpen { feed.cards += try olderCards() }
+        if frame.showsFoldedByRules {
+            feed = try foldedByRules(feed, total: frame == .rulesFolded ? 47 : 450)
+            try await pool.write { db in
+                try TestDatabase.insertInboxItem(db, snippet: "Build 412 is green, nothing to do.")
+                try db.execute(sql: "UPDATE inbox_items SET id = \(foldedIDBase + 1) WHERE id = (SELECT MAX(id) FROM inbox_items)")
+            }
+        }
         // The create-target approval's record (card a1), so its card body
         // and the row's own buttons draw.
         if frame != .empty {
@@ -149,7 +182,10 @@ enum InboxListShotFixtures {
         // swiftlint:enable trailing_closure
         await vm.followWriting(tower)
         switch frame {
-        case .waitingSelected, .switcherMenu, .tune, .olderFolded:
+        case .rulesFoldedOpen:
+            vm.toggleFolded()
+            await vm.selectListEntry("legacy:folded#inbox_item:\(foldedIDBase + 1)", byOwner: false)
+        case .waitingSelected, .switcherMenu, .tune, .olderFolded, .rulesFolded:
             await vm.selectListEntry("a1", byOwner: false)
         case .olderOpen:
             // A selected older row opens the fold on itself.

@@ -331,7 +331,7 @@ package final class ActionStripViewModel {
     /// client, `InboxListModel`), the day a route opened, and the owner's
     /// zone, which Go's groups and brief count read (`FeedRequest.TZ`).
     package func feedRequest() -> FeedRequest {
-        FeedRequest(day: openDay, tz: TimeZone.current.identifier, historyBefore: historyBefore)
+        FeedRequest(day: openDay, tz: TimeZone.current.identifier, historyBefore: historyBefore, foldedLimit: foldedLimit)
     }
 
     /// Takes a feed: the lists switch to it at once over the records already
@@ -340,6 +340,7 @@ package final class ActionStripViewModel {
         openOlderFoldOnSelection { takeTowerFeed(feed) }
         // A feed with no older row: the fold and its open state go.
         if olderOpen, listFilter == .all, waitingGroup?.olderFold == nil { olderOpen = false }
+        if foldedOpen, listFilter == .all, listModel?.folded == nil { foldedOpen = false }
         Task { await refresh() }
     }
 
@@ -591,6 +592,9 @@ package final class ActionStripViewModel {
             // Its agent-action card; a brief has no read mark to write.
             selection = .proposal(action.id)
             return nil
+        case let .message(row):
+            selection = .message(row.item.id)
+            return .message(row.item.id)
         case .legacyTracks, .legacyIdeas, .legacyMessages, .watchman, .approval, .builtinNotice:
             selection = nil
             return nil
@@ -661,6 +665,10 @@ package final class ActionStripViewModel {
     /// The "Older than 7 days · M" fold is open (All only, Home switches §8):
     /// view state, never saved; a selected older row opens it, a feed without one closes it.
     package internal(set) var olderOpen = false
+    /// "Folded by your rules · N" is open (All only): view state, never saved.
+    package internal(set) var foldedOpen = false
+    /// The folded rows every feed read asks for (**Show 200 More**); nil: Go's own 200.
+    package internal(set) var foldedLimit: Int?
     /// Bumped when the fold opened for the selected row: the panel scrolls to it (never on the owner's own open).
     package internal(set) var olderScrollRequests = 0
 
@@ -777,21 +785,13 @@ package final class ActionStripViewModel {
         return model
     }
 
-    /// Every listed row, in the list's order (folded Earlier rows and the
-    /// Older fold's rows included, open or not).
-    package var listEntries: [InboxListEntry] {
-        listModel?.groups.flatMap(\.listedEntries) ?? []
-    }
-
-    package var selectedListEntry: InboxListEntry? {
-        guard let selectedEntryID else { return nil }
-        return listEntries.first { $0.id == selectedEntryID }
-    }
-
     /// The selected row's card as the pane draws it (its record from the last
     /// GRDB read); nil while nothing is selected or the record is not read yet.
     package var selectedCardEntry: InboxFolderEntry? {
         guard let entry = paneEntry, let towerFeed, hasRead else { return nil }
+        if feedCard(entry.cardID)?.group == .folded {
+            return InboxTowerEntries.foldedMessage(refKey: entry.refKey, records: feed)
+        }
         return InboxTowerEntries.entry(cardID: entry.cardID, feed: towerFeed, records: feed, now: clock())
     }
 

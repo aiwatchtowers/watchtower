@@ -583,6 +583,7 @@ struct ActionStripActionsView: View {
         case let .brief(action)?: pane(.proposal(action))
         case let .approval(item)?: pane(Self.listItem(item))
         case let .builtinNotice(notice)?: pane(.builtinNotice(notice))
+        case let .message(row)?: pane(.message(row))
         case .watchman?:
             if let watchmanJournal {
                 WatchmanJournalView(model: watchmanJournal, readStatus: onReadWatchmanStatus,
@@ -702,18 +703,29 @@ struct ActionStripActionsView: View {
             switch id {
             case .output(let output): await vm.markOutputDone(output)
             case .reminder(let reminder): await vm.markReminderDone(reminder)
-            case .proposal, .day, .track, .idea, .message, .builtinNotice: break
+            case .message(let message): await vm.messageDone(message)
+            case .proposal, .day, .track, .idea, .builtinNotice: break
             }
         }
     }
 
+    /// An output's Dismiss, a folded message's Hide.
     private func dismiss(_ id: InboxSelection) {
-        guard case .output(let output) = id else { return }
-        Task { await vm.dismissOutput(output) }
+        Task {
+            switch id {
+            case .output(let output): await vm.dismissOutput(output)
+            case .message(let message): await vm.hideMessage(message)
+            case .proposal, .reminder, .day, .track, .idea, .builtinNotice: break
+            }
+        }
     }
 
-    /// A reminder's Snooze 1h, the only snooze these cards offer.
+    /// A reminder's Snooze 1h; a folded message for its chosen duration.
     private func snooze(_ id: InboxSelection, _ duration: String) {
+        if case .message(let message) = id {
+            Task { await vm.snoozeMessage(message, duration: duration) }
+            return
+        }
         guard case .reminder(let reminder) = id, duration == "1h" else { return }
         let until = ISO8601DateFormatter().string(from: Date().addingTimeInterval(3600))
         Task { await vm.snoozeReminder(reminder, until: until) }
@@ -743,7 +755,7 @@ struct ActionStripActionsView: View {
             filled(Self.listItem(item))
         case let .builtinNotice(notice):
             filled(.builtinNotice(notice))
-        case .artifact, .brief, .legacyDay, .legacyTracks, .legacyIdeas, .legacyMessages, .watchman:
+        case .artifact, .brief, .legacyDay, .legacyTracks, .legacyIdeas, .legacyMessages, .watchman, .message:
             EmptyView()
         }
     }

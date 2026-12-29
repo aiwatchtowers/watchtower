@@ -198,6 +198,37 @@ enum InboxListFeeds {
         return card
     }
 
+    /// "Folded by your rules" with rows 1...n of the owner's `inbox_items`,
+    /// as Go builds the card (`foldedCard`).
+    static func folded(_ n: Int) throws -> Card {
+        var card = try legacy("legacy:folded", kind: .messages, title: "Folded by your rules", group: .folded)
+        card.unread = false
+        card.waiting = 0
+        card.waitingOlder = 0
+        card.legacy?.items = (1...n).map { index in
+            LegacyItem(refKind: .inboxItem, id: Int64(index), title: "Colleague \(index) in #release", subtitle: "Slack",
+                       preview: "", stamp: "2025-11-16T09:00:00Z", end: "", unread: false, high: false, stopped: false,
+                       done: false, date: "", rule: "Thread replies in #release")
+        }
+        card.refFacts = (1...n).map { index in
+            ref(.inboxItem, Int64(index), waits: false, reply: true) { $0.title = "Colleague \(index) in #release" }
+        }
+        return card
+    }
+
+    /// One waiting thread, today's brief, an earlier digest, then `rows`
+    /// folded rows of `total`, in an Inbox that is set up.
+    static func withFolded(rows: Int, total: Int, state: String = "rules") throws -> Feed {
+        var feed = feed(cards: [
+            try threads(n: 1), try brief(history: 3), try artifact("o101", title: "Digest 1"), try folded(rows)
+        ])
+        // The waiting thread is another item than the folded ones.
+        feed.cards[0].refFacts[0].id = 900
+        feed.folded = total
+        feed.setup = FeedSetup(state: state, freshStart: "none", freshStartAt: 0, freshStartError: "", waiting: 1)
+        return feed
+    }
+
     static func ref(
         _ kind: RefKind,
         _ id: Int64,
