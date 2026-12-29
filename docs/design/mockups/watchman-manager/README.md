@@ -14,5 +14,7 @@ The side panel keeps its sections, rows and links (`WatchmanSidePanel.swift`), m
 | 4 | A line Watchman sent to the agent | shown as applied while it is only queued | the task row's second line says that it waits and why, or that it failed |
 | 5 | A decision the owner made in the Watchman chat | not in Decisions | a row "You: …" in Decisions and in the journal |
 | 6 | The owner's rule "only I merge into main" against the project setting "everything" | the panel shows the project setting; only the instruction text holds Watchman back | the goal carries the narrower rule, the merge step obeys it, the panel shows it |
+| 7 | The session's Watchman button (`WatchmanArmingCopy.stripGoal`) | "Watchman · 0/3 · 10 h": the criteria count | "Watchman · 7/10 tasks · 10 h": merged tasks of the plan; no tasks yet shows only the time; a reached goal says so |
+| 8 | The counters line of Progress and the iPhone's Watchman screen | the criteria count comes first | tasks come first; the criteria count stays only beside "Done when" |
 
 The second line of a task row is the note line that a blocked task has today (`WatchmanPanelPlan.Row.note`). A blocked task keeps its own note; the new notes appear only on rows that are not blocked. The iPhone panel gets the same texts in its existing rows.

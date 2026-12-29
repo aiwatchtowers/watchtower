@@ -72,6 +72,11 @@ const S=[
 ['The line failed',hd('In work · 1','Report')+row('●','code','7 · Start the export from the menu',chip('code','coding'))+why('Watchman’s line was not delivered: the session is closed')],
 ['5. Your decision from the chat',hd('Decisions · 4 · 2 new','Journal ›')+row('✓','merged','You: do all tasks, keep task 8',meta('12:31 ›'))+row('●','review','Design: export settings',meta('02:29 ›'))],
 ['6. Merging: your rule is narrower',hd('Merging','Project ›')+row('→','plan','Watchman merges tasks, I merge into main')+why('Your rule for this goal. The project allows more.')],
+['7. The session’s Watchman button, now',`<div class="row"><span class="chip" style="--c:var(--code);font-size:13px;padding:5px 12px">◈ Watchman · 0/3 · 10 h ⌄</span></div>`+why('0/3 is the criteria count')],
+['The button, after',`<div class="row"><span class="chip" style="--c:var(--code);font-size:13px;padding:5px 12px">◈ Watchman · 7/10 tasks · 10 h ⌄</span></div>`],
+['The button, no tasks yet',`<div class="row"><span class="chip" style="--c:var(--code);font-size:13px;padding:5px 12px">◈ Watchman · 10 h ⌄</span></div>`],
+['The button, goal reached',`<div class="row"><span class="chip" style="--c:var(--merged);font-size:13px;padding:5px 12px">◈ Watchman · goal reached ⌄</span></div>`],
+['Progress, the counters line',`<div class="txt" style="font-size:12px;color:var(--dim)">7/10 tasks merged · 2 running · 3 rounds today · 4 decisions</div><div class="txt" style="font-size:12px;color:var(--dim)">Done when: 1 of 3</div>`],
 ['Merging: no rule for the goal (today)',hd('Merging','Project ›')+row('→','plan','Watchman merges everything, main included')]];
 st.innerHTML=S.map(x=>`<section><h2 style="margin-bottom:8px">${x[0]}</h2><div class="panel">${x[1]}</div></section>`).join('');
 }</script></body></html>
