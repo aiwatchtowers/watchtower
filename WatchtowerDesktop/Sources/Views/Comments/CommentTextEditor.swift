@@ -163,6 +163,13 @@ private struct CommentNSTextEditor: NSViewRepresentable {
 
     static func dismantleNSView(_ field: CommentFieldView, coordinator: Coordinator) {
         NotificationCenter.default.removeObserver(coordinator)
+        // An owner that saves when editing ends does it in its `onDisappear` too, which comes next: a phrase still
+        // being composed goes to the binding first, and AppKit reports no change this late. Not for other fields: a
+        // draft its Cancel has just cleared would come back, and the binding still reads as before in here.
+        guard coordinator.parent.onEndEditing != nil, let textView = field.scroll.documentView as? NSTextView,
+              textView.hasMarkedText() else { return }
+        textView.endComposition()
+        coordinator.parent.text = textView.string
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {

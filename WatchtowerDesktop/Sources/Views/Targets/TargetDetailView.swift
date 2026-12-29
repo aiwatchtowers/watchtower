@@ -1768,8 +1768,10 @@ struct TargetDetailView: View {
             settledIntent = typed
             return
         }
+        let settled = settledIntent
         Task {
-            if await viewModel.updateIntent(target, to: trimmed) { settledIntent = typed }
+            // Text loaded while the save ran is settled already.
+            if await viewModel.updateIntent(target, to: trimmed), settledIntent == settled { settledIntent = typed }
         }
     }
 

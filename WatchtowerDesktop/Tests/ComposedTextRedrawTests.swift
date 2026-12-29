@@ -55,6 +55,24 @@ final class ComposedTextRedrawTests: XCTestCase {
         XCTAssertEqual(drafts.texts, ["a": "", "b": ""])
     }
 
+    /// Cancel clears the draft and closes the field in one update: the
+    /// phrase, and the draft with it, do not come back.
+    func testAFieldClosedWithItsDraftClearedDoesNotBringItBack() throws {
+        let box = Box()
+        box.text = "Note"
+        var isOpen = true
+        let (window, draw) = host(box) { text in
+            isOpen ? AnyView(CommentTextEditor(text: text)) : AnyView(Text("Closed"))
+        }
+        defer { window.close() }
+        let view = try composing(" milk", in: window) { $0.string == "Note" }
+        box.text = ""
+        isOpen = false
+        draw()
+        XCTAssertNil(view.window)
+        XCTAssertEqual(box.text, "")
+    }
+
     /// The field measures itself on the turn after it is made, which must not
     /// end a phrase begun by then without the binding hearing of it.
     /// `async` matters: only then is the measuring still to come when the phrase begins.
@@ -137,10 +155,9 @@ final class ComposedTextRedrawTests: XCTestCase {
         view.insertText(" milk", replacementRange: NSRange(location: NSNotFound, length: 0))
         settle(try XCTUnwrap(page.window.contentView))
         XCTAssertTrue(page.window.makeFirstResponder(nil))
-        for try await intent in page.storedIntents() where intent != "Note" {
-            XCTAssertEqual(intent, "Note milk")
-            break
-        }
+        await writesRun(page)
+        let intent = try await page.storedIntent()
+        XCTAssertEqual(intent, "Note milk")
     }
 
     /// The page goes while its Intent has the keyboard: the words typed are
@@ -215,12 +232,54 @@ final class ComposedTextRedrawTests: XCTestCase {
         XCTAssertNil(page.viewModel.errorMessage)
     }
 
+    /// The words still being dictated as the page goes are saved with the rest.
+    func testAPageClosedWhileComposingSavesThePhrase() async throws {
+        let page = try await intentPage()
+        defer { page.close() }
+        try await typeAndLeave(page, composing: true) { $0.rootView = AnyView(Text("Another page")) }
+        let intent = try await page.storedIntent()
+        XCTAssertEqual(intent, "Note milk")
+    }
+
+    func testSwitchingTheTabWhileComposingSavesThePhrase() async throws {
+        let page = try await intentPage()
+        defer { page.close() }
+        try await typeAndLeave(page, composing: true) { _ in try self.press("Links", in: page.window) }
+        let intent = try await page.storedIntent()
+        XCTAssertEqual(intent, "Note milk")
+    }
+
+    /// The page can go while its delete still runs: the save then waits behind it.
+    func testAPageLeftWhileItsTargetIsBeingDeletedReportsNothing() async throws {
+        let runner = FakeCLIRunner()
+        let page = try await intentPage(runner: runner)
+        defer { page.close() }
+        let left = AsyncStream<Void>.makeStream()
+        runner.onRun = { [pool = page.manager.dbPool, id = page.target.id] _ in
+            for await _ in left.stream { break }
+            _ = try? await pool.write { try $0.execute(sql: "DELETE FROM targets WHERE id = ?", arguments: [id]) }
+        }
+        let delete = Task { await page.viewModel.deleteTarget(page.target) }
+        await runner.untilInvocations(1)
+        try await typeAndLeave(page) { content in
+            content.rootView = AnyView(Text("Another page"))
+            self.settle(content)
+            left.continuation.yield()
+        }
+        let deleted = await delete.value
+        XCTAssertTrue(deleted)
+        await writesRun(page)
+        XCTAssertNil(page.viewModel.errorMessage)
+    }
+
     /// Types " milk" into the Intent and runs `leave`, which takes the field
     /// off the window. Returns once the writes this started have run.
-    private func typeAndLeave(_ page: IntentPage, _ leave: (NSHostingView<AnyView>) async throws -> Void) async throws {
+    private func typeAndLeave(
+        _ page: IntentPage, composing isComposing: Bool = false, _ leave: (NSHostingView<AnyView>) async throws -> Void
+    ) async throws {
         let content = try XCTUnwrap(page.window.contentView as? NSHostingView<AnyView>)
         let view = try composing(" milk", in: page.window) { $0.string == "Note" }
-        view.insertText(" milk", replacementRange: NSRange(location: NSNotFound, length: 0))
+        if !isComposing { view.insertText(" milk", replacementRange: NSRange(location: NSNotFound, length: 0)) }
         settle(content)
         try await leave(content)
         XCTAssertTrue(turn(content) { view.window == nil })
@@ -257,11 +316,6 @@ final class ComposedTextRedrawTests: XCTestCase {
         func storedIntent() async throws -> String? {
             try await manager.dbPool.read { [id = target.id] in try TargetQueries.fetchByID($0, id: id)?.intent }
         }
-
-        func storedIntents() -> AsyncValueObservation<String?> {
-            ValueObservation.tracking { [id = target.id] in try TargetQueries.fetchByID($0, id: id)?.intent }
-                .values(in: manager.dbPool)
-        }
     }
 
     /// The colour scheme the page was last drawn with.
@@ -278,7 +332,7 @@ final class ComposedTextRedrawTests: XCTestCase {
         }
     }
 
-    private func intentPage() async throws -> IntentPage {
+    private func intentPage(runner: FakeCLIRunner = FakeCLIRunner()) async throws -> IntentPage {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         let appState = AppState.isolated()
         appState.databaseManager = manager
@@ -292,7 +346,7 @@ final class ComposedTextRedrawTests: XCTestCase {
             return try TargetQueries.fetchByID(db, id: id)
         }
         let target = try XCTUnwrap(stored)
-        let viewModel = TargetsViewModel(dbManager: manager, cliRunner: FakeCLIRunner(), tower: manager.fakeTower)
+        let viewModel = TargetsViewModel(dbManager: manager, cliRunner: runner, tower: manager.fakeTower)
         let theme = Theme()
         let draw: @MainActor (Target) -> AnyView = { target in
             AnyView(TargetDetailView(target: target, viewModel: viewModel).environment(appState)

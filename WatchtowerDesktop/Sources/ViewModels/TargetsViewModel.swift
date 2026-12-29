@@ -140,6 +140,8 @@ final class TargetsViewModel {
         if error is TargetNotFoundError || error is TargetSubItemsChangedError || error is TargetNotesChangedError {
             load()
         }
+        // A save queued behind the owner's own delete has nothing left to save.
+        if let gone = error as? TargetNotFoundError, deletedIDs.contains(gone.id) { return }
         errorMessage = "Failed to \(what): \(error.localizedDescription)"
     }
 
@@ -638,7 +640,10 @@ final class TargetsViewModel {
             var filesFailure: String?
             do {
                 let result = try await writes.runThrowing {
-                    try await WorkbenchCLI(runner: runner).deleteTarget(id: id)
+                    let result = try await WorkbenchCLI(runner: runner).deleteTarget(id: id)
+                    // Before the next queued write starts.
+                    self.deletedIDs.insert(target.id)
+                    return result
                 }
                 if !result.filesOK { filesFailure = result.filesError.isEmpty ? "unknown error" : result.filesError }
             } catch is DecodingError {
