@@ -2860,6 +2860,40 @@
     ],
     "type": "object"
   },
+  "session_file": {
+    "additionalProperties": false,
+    "properties": {
+      "mode": {
+        "type": "string"
+      },
+      "offset": {
+        "type": "integer"
+      },
+      "path": {
+        "type": "string"
+      },
+      "session_id": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "session_id",
+      "path"
+    ],
+    "type": "object"
+  },
+  "session_work": {
+    "additionalProperties": false,
+    "properties": {
+      "session_id": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "session_id"
+    ],
+    "type": "object"
+  },
   "set_cache_folder": {
     "additionalProperties": false,
     "properties": {
