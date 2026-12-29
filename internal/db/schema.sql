@@ -4695,7 +4695,8 @@ CREATE TABLE IF NOT EXISTS channel_posts (
     from_session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL,
     text            TEXT NOT NULL,
     created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
-    from_watchman   INTEGER NOT NULL DEFAULT 0 -- 1 = a goal's Watchman wrote it (from_session_id NULL)
+    from_watchman   INTEGER NOT NULL DEFAULT 0, -- 1 = a goal's Watchman wrote it (from_session_id NULL)
+    watchman_goal_id INTEGER REFERENCES targets(id) ON DELETE SET NULL -- that goal; only its own reads skip the post
 );
 CREATE INDEX IF NOT EXISTS idx_channel_posts_channel ON channel_posts(workbench_id, channel, id);
 
@@ -4708,10 +4709,12 @@ CREATE TABLE IF NOT EXISTS channel_cursors (
 
 -- Where a goal's Watchman chat has read each channel (00277): its own cursor,
 -- never a session's. Written by the goal's Watchman turn
--- (agentbus.ReadForGoal); a workbench merge rewinds it.
+-- (agentbus.ReadForGoal); a workbench merge rewinds and moves it. It counts
+-- only while the goal is on workbench_id.
 CREATE TABLE IF NOT EXISTS watchman_channel_cursors (
     goal_target_id INTEGER NOT NULL REFERENCES targets(id) ON DELETE CASCADE,
     channel        TEXT NOT NULL,
+    workbench_id   INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     last_id        INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (goal_target_id, channel)
 );

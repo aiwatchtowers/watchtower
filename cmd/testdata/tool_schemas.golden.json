@@ -2594,6 +2594,12 @@
     "properties": {
       "channel": {
         "type": "string"
+      },
+      "since_id": {
+        "type": [
+          "null",
+          "integer"
+        ]
       }
     },
     "type": "object"

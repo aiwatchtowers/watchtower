@@ -133,6 +133,34 @@ func TestWatchmanTurn_NoOriginReadsOnly(t *testing.T) {
 	})
 }
 
+// TestWatchmanTurn_ChannelReadMarksOnlyInRunningTurn: read_goal_channel moves
+// the goal's cursor only while its own turn runs. A child whose turn check
+// failed, and one whose turn ended after the mount, read and move nothing.
+func TestWatchmanTurn_ChannelReadMarksOnlyInRunningTurn(t *testing.T) {
+	fx, target := newWatchmanTurnFx(t)
+	_, err := fx.d.Exec(`INSERT INTO channel_posts (workbench_id, channel, text) VALUES (?, 'bench', 'note')`, fx.wb)
+	require.NoError(t, err)
+	reg := buildToolRegistry(&config.Config{ActiveWorkspace: "test-ws"}, fx.d)
+	read := func(b tools.Binding) (cursors int) {
+		res, err := reg.CallRead(context.Background(), "read_goal_channel", json.RawMessage(`{}`), b)
+		require.NoError(t, err)
+		require.Len(t, res.(map[string]any)["posts"], 1)
+		require.NoError(t, fx.d.QueryRow(`SELECT COUNT(*) FROM watchman_channel_cursors`).Scan(&cursors))
+		return cursors
+	}
+	assert.Zero(t, read(fx.watchmanBinding(t, target, "t1")), "no turn row")
+
+	fx.turnWith(t, "t1", "user", db.OrchestratorTurnAccess{Origin: orchestrator.OriginMac})
+	t.Setenv(orchestrator.TurnEnv, "t1")
+	assert.Zero(t, read(fx.watchmanBinding(t, target, "t1")), "no turn lock: the turn is not running")
+	unlock := fx.holdLock(t, fx.conv)
+	b := fx.watchmanBinding(t, target, "t1")
+	unlock()
+	assert.Zero(t, read(b), "the turn ended after the mount")
+	fx.holdLock(t, fx.conv)
+	assert.Equal(t, 1, read(b), "the running turn marks the post read")
+}
+
 // TestWatchmanTurn_PhoneNeedsGrants: a phone turn writes a session tool only
 // with the grants that tool needs; without them it is refused.
 func TestWatchmanTurn_PhoneNeedsGrants(t *testing.T) {

@@ -91,6 +91,10 @@ type ReadResult struct {
 	Posts  []ChannelPost `json:"posts"`
 	Groups []GroupCount  `json:"groups,omitempty"`
 	More   bool          `json:"more"`
+	// StartedFrom is set only by a goal's read: every returned post has an id
+	// after it, so a re-read since it gives them all again. With nothing
+	// returned it is the newest post already read (0 = none).
+	StartedFrom *int64 `json:"started_from,omitempty"`
 }
 
 func unknownChannel(format string, args ...any) error {

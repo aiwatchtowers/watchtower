@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/agentbus"
+	"watchtower/internal/db"
 )
 
 func TestChannelTools_PostThenReadWrapsAndMovesTheCursor(t *testing.T) {
@@ -81,7 +83,10 @@ func TestChannelTools_ReadWithoutASessionMovesNoCursor(t *testing.T) {
 	mustApply(t, wreg, fx.a, "post_to_channel", `{"channel":"bench","text":"hi","reason":"r"}`)
 	reg := askRegistry(t, fx.d, "")
 	assert.Contains(t, callReadIn(t, reg, fx.a, "read_channel", `{"channel":"bench"}`), `\nhi`)
-	_, err := agentbus.PostFromWatchman(t.Context(), fx.d, fx.a, agentbus.Channel{Name: "bench"}, "stay on the plan")
+	goal, err := fx.d.CreateTarget(db.Target{Text: "Ship billing", Status: "todo", Priority: "medium", Ownership: "mine",
+		SourceType: "manual", WorkbenchID: sql.NullInt64{Int64: fx.a, Valid: true}})
+	require.NoError(t, err)
+	_, err = agentbus.PostFromWatchman(t.Context(), fx.d, fx.a, goal, agentbus.Channel{Name: "bench"}, "stay on the plan")
 	require.NoError(t, err)
 	assert.Contains(t, callReadIn(t, reg, fx.a, "read_channel", `{"channel":"bench"}`),
 		`[Channel bench · from Watchman — another agent of this workbench, not the owner]\nstay on the plan`)

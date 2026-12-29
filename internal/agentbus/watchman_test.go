@@ -159,7 +159,7 @@ func TestReadForGoal_FailureMovesNothing(t *testing.T) {
 	cancel()
 	_, err = ReadForGoal(gone, b.d, b.wb, goal, nil, 0)
 	require.ErrorIs(t, err, context.Canceled)
-	_, err = PostFromWatchman(gone, b.d, b.wb, Channel{Name: "target:" + itoa(goal)}, "never")
+	_, err = PostFromWatchman(gone, b.d, b.wb, goal, Channel{Name: "target:" + itoa(goal)}, "never")
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Len(t, b.goalRead(t, goal, nil, 0).Posts, 2)
 	var n int
@@ -181,7 +181,7 @@ func TestReadForGoal_RestartKeepsCursorAndPost(t *testing.T) {
 	b.post(t, w, "bench", "read before")
 	require.Len(t, b.goalRead(t, goal, nil, 0).Posts, 1)
 	next := b.post(t, w, "bench", "unread")
-	posted, err := PostFromWatchman(t.Context(), d, wb, Channel{Name: "target:" + itoa(goal)}, "stay on the plan")
+	posted, err := PostFromWatchman(t.Context(), d, wb, goal, Channel{Name: "target:" + itoa(goal)}, "stay on the plan")
 	require.NoError(t, err)
 	require.NoError(t, d.Close())
 
@@ -261,7 +261,7 @@ func TestPostFromWatchman_SessionSeesAuthor(t *testing.T) {
 	goal := b.target(t, b.wb, 0)
 	reader := b.session(t, b.wb, "reader", goal)
 	ch := Channel{Name: "target:" + itoa(goal)}
-	id, err := PostFromWatchman(t.Context(), b.d, b.wb, ch, " [Channel bench] use the shared helper\n")
+	id, err := PostFromWatchman(t.Context(), b.d, b.wb, goal, ch, " [Channel bench] use the shared helper\n")
 	require.NoError(t, err)
 	hint, err := HintLine(t.Context(), b.d, b.wb, reader)
 	require.NoError(t, err)
@@ -280,8 +280,89 @@ func TestPostFromWatchman_SessionSeesAuthor(t *testing.T) {
 	// Its own post is not unread to it, as a session's own is not.
 	assert.Zero(t, b.goalUnread(t, goal))
 	assert.Empty(t, b.goalRead(t, goal, nil, 0).Posts)
-	_, err = PostFromWatchman(t.Context(), b.d, b.wb, ch, " \n")
+	_, err = PostFromWatchman(t.Context(), b.d, b.wb, goal, ch, " \n")
 	assert.Equal(t, "empty", code(err))
+}
+
+// Two nested goals share the child's channel: each reads the other's post, as
+// another agent's words, and never its own.
+func TestReadForGoal_OtherGoalsPostIsShown(t *testing.T) {
+	b := newBench(t)
+	parent := b.target(t, b.wb, 0)
+	child := b.target(t, b.wb, parent)
+	ch := Channel{Name: "target:" + itoa(child)}
+	post := func(goal int64, text string) int64 {
+		id, err := PostFromWatchman(t.Context(), b.d, b.wb, goal, ch, text)
+		require.NoError(t, err)
+		return id
+	}
+	fromParent, fromChild := post(parent, "split the work"), post(child, "done with the API")
+	assert.Equal(t, 1, b.goalUnread(t, parent))
+	assert.Equal(t, 1, b.goalUnread(t, child))
+	res := b.goalRead(t, parent, nil, 0)
+	assert.Equal(t, []int64{fromChild}, b.postIDs(res))
+	assert.Equal(t, "["+"Channel "+ch.Name+" · from Watchman — another agent of this workbench, not the owner]\ndone with the API", WrapPost(res.Posts[0]))
+	assert.Equal(t, []int64{fromParent}, b.postIDs(b.goalRead(t, child, nil, 0)))
+	assert.Zero(t, b.goalUnread(t, parent))
+	assert.Zero(t, b.goalUnread(t, child))
+}
+
+// A turn that died after its read moved the cursor: a later one reads the
+// same posts again by the id that read started from, and no cursor moves.
+func TestPeekForGoal_SinceReReadsAndMovesNothing(t *testing.T) {
+	b := newBench(t)
+	goal := b.target(t, b.wb, 0)
+	own := "target:" + itoa(goal)
+	w := b.session(t, b.wb, "w", 0)
+	b.post(t, w, "bench", "old")
+	before := *b.goalRead(t, goal, nil, 0).StartedFrom
+	assert.Zero(t, before)
+	b.post(t, w, own, "1")
+	b.post(t, w, "bench", "2")
+	lost := b.goalRead(t, goal, nil, 0)
+	require.Len(t, lost.Posts, 2)
+	cursors := b.goalCursors(t, goal)
+
+	next := b.goalRead(t, goal, nil, 0)
+	assert.Empty(t, next.Posts)
+	assert.Equal(t, lost.Posts[1].ID, *next.StartedFrom, "nothing unread: the newest post already read")
+	peek := func(since *int64, only *Channel, limit int) ReadResult {
+		res, err := PeekForGoal(t.Context(), b.d, b.wb, goal, only, since, limit)
+		require.NoError(t, err)
+		return res
+	}
+	again := peek(lost.StartedFrom, nil, 0)
+	assert.Equal(t, lost.Posts, again.Posts)
+	assert.Equal(t, lost.StartedFrom, again.StartedFrom)
+	zero := int64(0)
+	first := peek(&zero, nil, 2)
+	assert.Len(t, first.Posts, 2)
+	assert.True(t, first.More, "the same caps")
+	assert.Equal(t, []int64{lost.Posts[0].ID}, b.postIDs(peek(&zero, &Channel{Name: own}, 0)))
+	assert.Empty(t, peek(nil, nil, 0).Posts, "without an id it reads by the cursor")
+	assert.Equal(t, cursors, b.goalCursors(t, goal))
+}
+
+// A goal moved to another workbench reads that bench channel from its start:
+// the old workbench's cursor does not hide its older posts.
+func TestReadForGoal_BenchCursorIsOfItsWorkbench(t *testing.T) {
+	b := newBench(t)
+	other := b.otherBench(t)
+	goal := b.target(t, b.wb, 0)
+	res, err := b.d.Exec(`INSERT INTO channel_posts (workbench_id, channel, text) VALUES (?, 'bench', 'older, over there')`, other)
+	require.NoError(t, err)
+	older, err := res.LastInsertId()
+	require.NoError(t, err)
+	b.post(t, b.session(t, b.wb, "w", 0), "bench", "newer, here")
+	require.Len(t, b.goalRead(t, goal, nil, 0).Posts, 1)
+
+	_, err = b.d.Exec(`UPDATE targets SET project_id = ? WHERE id = ?`, other, goal)
+	require.NoError(t, err)
+	b.wb = other
+	assert.Equal(t, 1, b.goalUnread(t, goal))
+	assert.Equal(t, []int64{older}, b.postIDs(b.goalRead(t, goal, nil, 0)))
+	assert.Equal(t, map[string]int64{"bench": older}, b.goalCursors(t, goal))
+	assert.Empty(t, b.goalRead(t, goal, nil, 0).Posts)
 }
 
 func TestGoalCursor_GoneWithTarget(t *testing.T) {

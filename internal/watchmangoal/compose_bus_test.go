@@ -11,6 +11,17 @@ import (
 	"watchtower/internal/agentbus"
 )
 
+// Only a turn with tools is told which tool reads the unread posts.
+func TestCompose_ChannelToolNamedOnlyWithTools(t *testing.T) {
+	d, wb := board(t)
+	conv := goalChat(t, d, newTarget(t, d, wb, 0))
+	with, _, _ := composed(t, d, conv, "t1", "Hi", true)
+	assert.Contains(t, with, "read_goal_channel")
+	without, _, _ := composed(t, d, conv, "t1", "Hi", false)
+	assert.NotContains(t, without, "read_goal_channel")
+	assert.Contains(t, without, "channel_unread counts")
+}
+
 // The data block counts the goal's unread posts without reading them, and
 // names at most maxChatClaims claims of its own workbench.
 func TestGoalData_ChannelUnreadAndClaims(t *testing.T) {

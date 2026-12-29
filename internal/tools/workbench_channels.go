@@ -219,5 +219,8 @@ func WrapChannelRead(res agentbus.ReadResult) map[string]any {
 	if res.Groups != nil {
 		out["groups"] = res.Groups
 	}
+	if res.StartedFrom != nil {
+		out["started_from"] = *res.StartedFrom
+	}
 	return out
 }

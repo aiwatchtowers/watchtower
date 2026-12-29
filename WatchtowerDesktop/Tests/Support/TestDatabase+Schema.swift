@@ -2728,7 +2728,7 @@ CREATE TABLE IF NOT EXISTS channel_posts (
     from_session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL,
     text            TEXT NOT NULL,
     created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
-, from_watchman INTEGER NOT NULL DEFAULT 0);
+, from_watchman INTEGER NOT NULL DEFAULT 0, watchman_goal_id INTEGER REFERENCES targets(id) ON DELETE SET NULL);
 CREATE TABLE IF NOT EXISTS channel_cursors (
     session_id INTEGER NOT NULL REFERENCES terminal_sessions(id) ON DELETE CASCADE,
     channel    TEXT NOT NULL,
@@ -3076,6 +3076,7 @@ CREATE TABLE IF NOT EXISTS automation_pushes (
 CREATE TABLE IF NOT EXISTS watchman_channel_cursors (
     goal_target_id INTEGER NOT NULL REFERENCES targets(id) ON DELETE CASCADE,
     channel        TEXT NOT NULL,
+    workbench_id   INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     last_id        INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (goal_target_id, channel)
 );

@@ -9,7 +9,7 @@ import (
 
 // Watchman on the agent bus (#3950): the post tool is seeded execute, an
 // owner's earlier ask survives both ways, an old post is not Watchman's, and
-// Down leaves the posts in place without the column and the table.
+// Down leaves the posts in place without the columns and the table.
 func TestMigration00277_WatchmanChannels(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ earlier, up, down string }{{"", "execute", ""}, {"ask", "ask", "ask"}} {
@@ -28,16 +28,16 @@ func TestMigration00277_WatchmanChannels(t *testing.T) {
 		shape := func() [2]int {
 			var got [2]int
 			require.NoError(t, raw.QueryRow(`SELECT (SELECT COUNT(*) FROM sqlite_master WHERE name = 'watchman_channel_cursors'),
-				(SELECT COUNT(*) FROM pragma_table_info('channel_posts') WHERE name = 'from_watchman')`).Scan(&got[0], &got[1]))
+				(SELECT COUNT(*) FROM pragma_table_info('channel_posts') WHERE name IN ('from_watchman', 'watchman_goal_id'))`).Scan(&got[0], &got[1]))
 			return got
 		}
 
 		applyNextMigration(t, raw)
 		assert.Equal(t, tc.up, trust())
-		assert.Equal(t, [2]int{1, 1}, shape())
-		var from int
-		require.NoError(t, raw.QueryRow(`SELECT from_watchman FROM channel_posts`).Scan(&from))
-		assert.Zero(t, from)
+		assert.Equal(t, [2]int{1, 2}, shape())
+		var old bool
+		require.NoError(t, raw.QueryRow(`SELECT from_watchman = 0 AND watchman_goal_id IS NULL FROM channel_posts`).Scan(&old))
+		assert.True(t, old)
 
 		require.NoError(t, gooseDown(raw, "migrations"))
 		assert.Equal(t, tc.down, trust())

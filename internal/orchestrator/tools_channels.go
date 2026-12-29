@@ -21,11 +21,14 @@ const readGoalChannelName = "read_goal_channel"
 
 type readGoalChannelArgs struct {
 	Channel string `json:"channel,omitempty" jsonschema:"bench or target:<id>; empty = every channel of this goal"`
+	SinceID *int64 `json:"since_id,omitempty" jsonschema:"re-read every post after this id (0 = from the start of the retention); marks nothing as read"`
 }
 
 // readGoalChannelTool reads the unread posts of the goal's channels by the
 // goal's own cursors (spec 2026-12-29-watchman-manager §1.4), which is its
-// only write.
+// only write. The cursors move only inside the goal's own running turn
+// (Binding.TurnRunning): any other call still reads, as every read tool does,
+// and marks nothing.
 func readGoalChannelTool() *tools.Tool {
 	schema, err := jsonschema.For[readGoalChannelArgs](nil)
 	if err != nil {
@@ -34,8 +37,10 @@ func readGoalChannelTool() *tools.Tool {
 	return &tools.Tool{
 		Name: readGoalChannelName,
 		Description: "Read the unread posts of this goal's channels, oldest first: bench, this goal's target and every target under it. " +
-			"Each post is marked as another agent's words. Reading marks the returned posts as read for this chat only. " +
-			"`more: true` says unread posts remain.",
+			"Each post is marked as another agent's words; your own posts are left out. Reading marks the returned posts as read for this chat only " +
+			"(`marked_read: false`: nothing was marked). `more: true` says posts remain. " +
+			"`started_from` is the id the read started after. If an earlier turn broke off after reading, its posts are no longer unread: " +
+			"give since_id, that id or an earlier one (0 = everything retained), to read the posts after it again; this marks nothing.",
 		InputSchema: schema, Access: tools.AccessRead, Surfaces: []string{tools.SurfaceWatchman},
 		Execute: func(ctx context.Context, d *db.DB, call tools.Call) (any, error) {
 			var a readGoalChannelArgs
@@ -57,11 +62,23 @@ func readGoalChannelTool() *tools.Tool {
 					return nil, &tools.ValidationError{Msg: fmt.Sprintf("%q is not a channel of this goal: use bench or target:<id> of a target under it", name)}
 				}
 			}
-			res, err := agentbus.ReadForGoal(ctx, d, b.WorkbenchID, b.GoalTargetID, only, 0)
+			if a.SinceID != nil && *a.SinceID < 0 {
+				return nil, &tools.ValidationError{Msg: "since_id must be 0 or more"}
+			}
+			marks := a.SinceID == nil && b.TurnRunning != nil && b.TurnRunning() == nil
+			var res agentbus.ReadResult
+			var err error
+			if marks {
+				res, err = agentbus.ReadForGoal(ctx, d, b.WorkbenchID, b.GoalTargetID, only, 0)
+			} else {
+				res, err = agentbus.PeekForGoal(ctx, d, b.WorkbenchID, b.GoalTargetID, only, a.SinceID, 0)
+			}
 			if err != nil {
 				return nil, err
 			}
-			return tools.WrapChannelRead(res), nil
+			out := tools.WrapChannelRead(res)
+			out["marked_read"] = marks
+			return out, nil
 		},
 	}
 }
@@ -116,7 +133,7 @@ func channelPostTool(deps ToolDeps) *tools.Tool {
 			if err != nil {
 				return nil, err
 			}
-			id, err := agentbus.PostFromWatchman(ctx, d, call.Binding.WorkbenchID, ch, a.Text)
+			id, err := agentbus.PostFromWatchman(ctx, d, call.Binding.WorkbenchID, call.Binding.GoalTargetID, ch, a.Text)
 			if err != nil {
 				return nil, err
 			}

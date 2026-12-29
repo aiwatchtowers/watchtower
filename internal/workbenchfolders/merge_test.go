@@ -1221,8 +1221,10 @@ func TestMerge_ChannelCursorsRewindToMovedPosts(t *testing.T) {
 	}
 	ga, gb := goal(a), goal(b)
 	own := fmt.Sprintf("target:%d", ga)
-	_, err = d.Exec(`INSERT INTO watchman_channel_cursors (goal_target_id, channel, last_id)
-		VALUES (?1, 'bench', ?2), (?3, 'bench', ?4), (?1, ?5, 9)`, ga, aNew, gb, bLater, own)
+	_, err = d.Exec(`INSERT INTO watchman_channel_cursors (goal_target_id, workbench_id, channel, last_id)
+		VALUES (?1, ?6, 'bench', ?2), (?3, ?7, 'bench', ?4), (?1, ?6, ?5, 9)`, ga, aNew, gb, bLater, own, a, b)
+	require.NoError(t, err)
+	_, err = d.Exec(`UPDATE channel_posts SET from_watchman = 1, watchman_goal_id = ? WHERE id = ?`, gb, bLater)
 	require.NoError(t, err)
 
 	_, err = Merge(context.Background(), d, b, a, nil)
@@ -1248,6 +1250,9 @@ func TestMerge_ChannelCursorsRewindToMovedPosts(t *testing.T) {
 	assert.Equal(t, bOld-1, goalCursor(ga, "bench"))
 	assert.Equal(t, aNew-1, goalCursor(gb, "bench"))
 	assert.Equal(t, int64(9), goalCursor(ga, own))
+	assert.Equal(t, 3, countRows(t, d, `SELECT COUNT(*) FROM watchman_channel_cursors WHERE workbench_id = ?`, a))
+	// A Watchman post keeps the goal that wrote it.
+	assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM channel_posts WHERE id = ? AND from_watchman = 1 AND watchman_goal_id = ?`, bLater, gb))
 	assert.Equal(t, 4, countRows(t, d, `SELECT COUNT(*) FROM channel_posts WHERE workbench_id = ?`, a))
 }
 

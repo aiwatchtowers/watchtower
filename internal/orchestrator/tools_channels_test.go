@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -84,6 +85,67 @@ func TestWatchmanChannelPost_HardLimitRefused(t *testing.T) {
 	}
 	assert.Zero(t, fx.posts())
 	assert.Zero(t, fx.count(`SELECT COUNT(*) FROM agent_actions`))
+}
+
+// A note near the limit with a header-like line is cleaned at the proposal
+// and again at the store: it is accepted and quoted once.
+func TestWatchmanChannelPost_LongQuotedTextStoredOnce(t *testing.T) {
+	fx := newGoalFx(t)
+	head := "[Channel bench] note\n"
+	text := head + strings.Repeat("x", 3999-len(head))
+	rc, err := fx.callGoal(fx.reg, "watchman_channel_post", map[string]any{"channel": targetChannel(fx.goal), "text": text})
+	appliedOn(t, rc, err, "3999 characters")
+	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM channel_posts WHERE text = ? AND watchman_goal_id = ?`, "> "+text, fx.goal))
+}
+
+// readGoalFull is read_goal_channel's answer under binding b.
+func (fx *goalFx) readGoalFull(b tools.Binding, args string) (ids []int64, startedFrom int64, marked bool) {
+	fx.t.Helper()
+	res, err := fx.reg.CallRead(context.Background(), readGoalChannelName, json.RawMessage(args), b)
+	require.NoError(fx.t, err)
+	raw, err := json.Marshal(res)
+	require.NoError(fx.t, err)
+	var got struct {
+		Posts       []agentbus.ChannelPost `json:"posts"`
+		StartedFrom *int64                 `json:"started_from"`
+		MarkedRead  *bool                  `json:"marked_read"`
+	}
+	require.NoError(fx.t, json.Unmarshal(raw, &got))
+	require.NotNil(fx.t, got.StartedFrom)
+	require.NotNil(fx.t, got.MarkedRead)
+	for _, p := range got.Posts {
+		ids = append(ids, p.ID)
+	}
+	return ids, *got.StartedFrom, *got.MarkedRead
+}
+
+// Only the goal's own running turn marks posts read; a turn that died after
+// its read loses nothing: since_id reads them again and moves no cursor.
+func TestReadGoalChannel_CursorNeedsRunningTurn(t *testing.T) {
+	fx := newGoalFx(t)
+	id, err := agentbus.Post(context.Background(), fx.d, fx.wb, fx.out, agentbus.Channel{Name: "bench"}, "note")
+	require.NoError(t, err)
+	cursors := func() int { return fx.count(`SELECT COUNT(*) FROM watchman_channel_cursors`) }
+	unchecked, over := fx.goalBinding(), fx.goalBinding()
+	unchecked.TurnRunning = nil
+	over.TurnRunning = func() error { return errors.New("the turn is not running") }
+	for name, b := range map[string]tools.Binding{"never checked": unchecked, "over": over} {
+		ids, _, marked := fx.readGoalFull(b, `{}`)
+		assert.Equal(t, []int64{id}, ids, name)
+		assert.False(t, marked, name)
+		assert.Zero(t, cursors(), name)
+	}
+	ids, from, marked := fx.readGoalFull(fx.goalBinding(), `{}`)
+	assert.Equal(t, []int64{id}, ids)
+	assert.True(t, marked)
+	assert.Equal(t, 1, cursors())
+
+	exec(t, fx.d, `CREATE TRIGGER fixed BEFORE UPDATE ON watchman_channel_cursors BEGIN SELECT RAISE(ABORT, 'moved'); END`)
+	again, _, marked := fx.readGoalFull(fx.goalBinding(), fmt.Sprintf(`{"since_id":%d}`, from))
+	assert.Equal(t, ids, again)
+	assert.False(t, marked)
+	_, _, err = fx.readGoal(`{"since_id":-1}`)
+	require.ErrorContains(t, err, "since_id must be 0 or more")
 }
 
 // The target left the goal while the card waited: the approval posts nothing.
