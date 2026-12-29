@@ -454,6 +454,7 @@ CREATE TABLE IF NOT EXISTS targets (
     needs_owner_at      TEXT,                      -- since when the task needs the owner
     needs_owner_text    TEXT NOT NULL DEFAULT '',  -- the text the owner's notification shows
     blocked_by_plan     INTEGER NOT NULL DEFAULT 0,  -- 1 = the hold came from a "Depends on:" line of the task's plan (00281)
+    blocked_plan_line   TEXT NOT NULL DEFAULT '',  -- that line: plan, task, what it depends on; kept with blocked_by_plan 0 = the owner released the task from it (00281)
     CHECK(status != 'in_review' OR project_id IS NOT NULL)  -- in_review exists only on a project board (00086)
 );
 CREATE INDEX IF NOT EXISTS idx_targets_level       ON targets(level);
@@ -489,7 +490,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_targets_action_source ON targets(source_id
 -- category sets board_column_id = NULL (no status history row).
 -- Trigger targets_clear_block (00259, 00281): a status change empties the ten
 -- blocked_* / needs_owner_* columns (no status history row), so a writer of
--- both sets the status first, the block in a later statement.
+-- both sets the status first, the block in a later statement. blocked_plan_line
+-- stays when the owner moves the card anywhere but to blocked.
 
 -- Status history of project targets (00086, PROJ-06): one row per status
 -- transition and one at creation (from_status NULL), written by the triggers

@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"database/sql"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -22,7 +23,7 @@ type fakeTwin struct {
 	runs, held, stalls, starts, drives atomic.Int32
 	prs, lines, blocks                 atomic.Int32
 	planHolds                          atomic.Int32
-	heldFirst                          atomic.Int32 // the drives with the plan's holds set right before
+	heldFirst                          atomic.Int32 // the drives given what the holds' pass right before checked
 	waited                             atomic.Bool
 	gen                                atomic.Value // the routing generation the last pass saw
 }
@@ -42,10 +43,11 @@ func (f *fakeTwin) CheckStalls(context.Context) { f.stalls.Add(1) }
 func (f *fakeTwin) RelevancePass(context.Context) {
 	f.starts.Add(1)
 }
-func (f *fakeTwin) HoldPlanTasks(context.Context) { f.planHolds.Add(1) }
-func (f *fakeTwin) Drive(context.Context) {
-	f.drives.Add(1)
-	if f.planHolds.Load() == f.drives.Load() {
+func (f *fakeTwin) HoldPlanTasks(context.Context) map[int64]string {
+	return map[int64]string{1: strconv.Itoa(int(f.planHolds.Add(1)))}
+}
+func (f *fakeTwin) Drive(_ context.Context, checked map[int64]string) {
+	if checked[1] == strconv.Itoa(int(f.drives.Add(1))) {
 		f.heldFirst.Add(1)
 	}
 }

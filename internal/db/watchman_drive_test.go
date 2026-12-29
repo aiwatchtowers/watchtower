@@ -308,6 +308,21 @@ func TestClaim_NextTaskLeafTakenSinceTheLook(t *testing.T) {
 	}
 }
 
+// A leaf whose intent changed since the drive judged it may wait for another
+// task of its plan now: the claim refuses it and writes no row.
+func TestClaim_NextTaskIntentChangedSinceTheLook(t *testing.T) {
+	a := newArmedTree(t)
+	var seen string
+	require.NoError(t, a.d.QueryRow(`SELECT intent FROM targets WHERE id = ?`, a.l1).Scan(&seen))
+	next := WatchmanStart{TargetID: a.l1, NextTask: true, DriveRoot: a.r, Intent: &seen}
+	_, err := a.d.Exec(`UPDATE targets SET intent = 'docs/plan.md — Task 2' WHERE id = ?`, a.l1)
+	require.NoError(t, err)
+	assert.Equal(t, WatchmanClaimTaken, a.limitClaim(t, a.d, next))
+	assert.Zero(t, a.rows(t, a.l1), "nothing is written")
+	seen = "docs/plan.md — Task 2"
+	assert.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, next))
+}
+
 // A session on a group between the goal and the leaf works the group's leaves:
 // one that came since the drive's look refuses them, not the leaves outside.
 // A finished one, and one on the goal itself, holds none.

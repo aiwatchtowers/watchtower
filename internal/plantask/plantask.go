@@ -30,11 +30,16 @@ const (
 var ErrNotRegular = errors.New("the plan is not a regular file")
 
 // Task is one "### Task N: Title" of a plan. DependsOn is what its
-// "Depends on:" line names, nil when it names no task or is missing.
+// "Depends on:" line names, nil when it names no task or is missing; All, that
+// the line says "all", and then the tasks share one list, so do not write to
+// it. Unread is the text of a line that says something, but not "none", and
+// from which no task was read.
 type Task struct {
 	N         int
 	Title     string
 	DependsOn []int
+	All       bool
+	Unread    string
 }
 
 var (
@@ -51,7 +56,9 @@ var (
 	depMoreRe = regexp.MustCompile(`^(\d+)\b(?:\s*[–—-]\s*(\d+)\b)?`)
 	// depAllRe matches a line that opens with "all", "all tasks", "all above"
 	// or "all previous tasks" and names nothing more.
-	depAllRe   = regexp.MustCompile(`(?i)^all(?:\s+(?:previous|above))?(?:\s+tasks)?(?:\s+above)?\s*(?:[.;*]|$)`)
+	depAllRe = regexp.MustCompile(`(?i)^all(?:\s+(?:previous|above))?(?:\s+tasks)?(?:\s+above)?\s*(?:[.;*]|$)`)
+	// depNoneRe matches a line that says there is no such task, or says nothing.
+	depNoneRe  = regexp.MustCompile(`(?i)^(?:none|nothing|no|n/a)\b|^[^\pL\pN]*$`)
 	depSplitRe = regexp.MustCompile(`^\s*(?:\([^)]*\)\s*)?(?:,\s*and\b|,|and\b)\s*`)
 )
 
@@ -97,7 +104,6 @@ func endsBlock(line string) bool {
 // line of its block names; "all" is every task of the plan with a lower number.
 func Tasks(planText string) []Task {
 	var out []Task
-	var all []int // the places in out of the tasks that depend on all
 	seen := map[int]bool{}
 	inTask := false // in a task's block, its "Depends on:" not read yet
 	for _, raw := range strings.Split(planText, "\n") {
@@ -121,29 +127,37 @@ func Tasks(planText string) []Task {
 		}
 		if m := dependsRe.FindStringSubmatch(l); m != nil {
 			t := &out[len(out)-1]
-			t.DependsOn = dependsOn(m[1], t.N)
-			if depAllRe.MatchString(m[1]) {
-				all = append(all, len(out)-1)
+			var read bool
+			t.DependsOn, read = dependsOn(m[1], t.N)
+			t.All = depAllRe.MatchString(m[1])
+			if !read && !t.All && !depNoneRe.MatchString(m[1]) {
+				t.Unread = m[1]
 			}
 			inTask = false
 		}
 	}
-	for _, i := range all {
-		for _, t := range out {
-			if t.N < out[i].N {
-				out[i].DependsOn = append(out[i].DependsOn, t.N)
-			}
+	numbers := make([]int, 0, len(out))
+	for _, t := range out {
+		numbers = append(numbers, t.N)
+	}
+	slices.Sort(numbers)
+	for i := range out {
+		if !out[i].All {
+			continue
 		}
-		slices.Sort(out[i].DependsOn)
+		if lower, _ := slices.BinarySearch(numbers, out[i].N); lower > 0 {
+			out[i].DependsOn = numbers[:lower:lower]
+		}
 	}
 	return out
 }
 
 // dependsOn reads the list s opens with: "Task 3, Task 5", "Tasks 1, 2 and
 // 4", "Tasks 1–3", a remark in parentheses after a task skipped. It stops at
-// the first other text, so "none" and prose name nothing. self is left out.
-func dependsOn(s string, self int) []int {
-	var out []int
+// the first other text, so "none" and prose name nothing. self is left out;
+// read says that a task was named at all.
+func dependsOn(s string, self int) (out []int, read bool) {
+	seen := map[int]bool{self: true}
 	plural := false // after "Tasks", a bare number is a task too
 	for {
 		var from, to string
@@ -152,26 +166,28 @@ func dependsOn(s string, self int) []int {
 		} else if m := depMoreRe.FindStringSubmatch(s); plural && m != nil {
 			from, to, s = m[1], m[2], s[len(m[0]):]
 		} else {
-			return out
+			return out, read
 		}
 		lo, err := strconv.Atoi(from)
 		if err != nil || lo > maxTaskNumber {
-			return out
+			return out, read
 		}
 		hi := lo
 		if to != "" {
 			if hi, err = strconv.Atoi(to); err != nil || hi > maxTaskNumber || hi-lo > maxDependsRange {
-				return out
+				return out, read
 			}
 		}
 		for n := lo; n <= hi; n++ {
-			if n > 0 && n != self && !slices.Contains(out, n) {
+			read = read || n > 0
+			if n > 0 && !seen[n] {
+				seen[n] = true
 				out = append(out, n)
 			}
 		}
 		sep := depSplitRe.FindString(s)
 		if sep == "" {
-			return out
+			return out, read
 		}
 		s = s[len(sep):]
 	}

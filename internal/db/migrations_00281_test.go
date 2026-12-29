@@ -52,10 +52,55 @@ func TestMigration281_OldRowsKeepAndDownRestoresTheTrigger(t *testing.T) {
 
 	require.NoError(t, gooseDownTo(raw, "migrations", 277))
 	assert.False(t, columnNames(t, raw, "targets")["blocked_by_plan"])
+	assert.False(t, columnNames(t, raw, "targets")["blocked_plan_line"])
 	assert.Equal(t, []string{"blocked_who", "blocked_step"}, setBlockColumns(t, raw, 1))
 	tcExec(t, raw, `UPDATE targets SET status = 'todo' WHERE id = 1`)
 	assert.Empty(t, setBlockColumns(t, raw, 1), "the trigger of 00259 is back")
 	require.NoError(t, gooseUpTo(raw, "migrations", 281))
+}
+
+// The line of a plan's hold outlives it only when the owner ended the hold: it
+// is the mark that he released the task from that line, until he blocks the
+// task himself.
+func TestMigration281_TheLineStaysOnlyAfterTheOwnersRelease(t *testing.T) {
+	const line = "plan.md#5: 2"
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	now := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+	held := func(t *testing.T) int64 {
+		t.Helper()
+		id := SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "importer")
+		setTargetStatusRaw(t, d, id, "blocked")
+		require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+			return d.SetTargetPlanHoldTx(tx, id, line, &TargetBlock{Who: "task", On: 7, Step: "Finish Task 2", At: &now})
+		}))
+		return id
+	}
+	move := func(t *testing.T, id int64, status string, actor any) {
+		t.Helper()
+		tcExec(t, d.DB, `UPDATE targets SET status = ?, status_actor = ? WHERE id = ?`, status, actor, id)
+	}
+	lineOf := func(t *testing.T, id int64) (l string) {
+		t.Helper()
+		require.NoError(t, d.QueryRow(`SELECT blocked_plan_line FROM targets WHERE id = ?`, id).Scan(&l))
+		return l
+	}
+	for _, owner := range []any{"owner", nil} {
+		id := held(t)
+		move(t, id, "todo", owner)
+		assert.Equal(t, line, lineOf(t, id), "the owner's move, actor %v", owner)
+		assert.False(t, planFlag(t, d, id))
+		move(t, id, "blocked", "agent")
+		move(t, id, "todo", "agent")
+		assert.Equal(t, line, lineOf(t, id), "an agent's own block changes nothing about the release")
+		move(t, id, "blocked", owner)
+		assert.Empty(t, lineOf(t, id), "the owner blocked it again, actor %v", owner)
+	}
+	for _, actor := range []string{"system", "agent"} {
+		id := held(t)
+		move(t, id, "todo", actor)
+		assert.Empty(t, lineOf(t, id), "%s ended the hold", actor)
+	}
 }
 
 // TestTargetBlock_OnlyThePlanHoldSetsTheFlag: every other write of the block
@@ -67,7 +112,7 @@ func TestTargetBlock_OnlyThePlanHoldSetsTheFlag(t *testing.T) {
 	step := &TargetBlock{Who: "task", On: 7, Step: "Finish Task 2", Why: "The plan says so", At: &now}
 	hold := func() {
 		t.Helper()
-		require.NoError(t, d.WithTx(func(tx *sql.Tx) error { return d.SetTargetPlanHoldTx(tx, id, step) }))
+		require.NoError(t, d.WithTx(func(tx *sql.Tx) error { return d.SetTargetPlanHoldTx(tx, id, "plan.md#5: 2", step) }))
 		require.True(t, planFlag(t, d, id))
 	}
 	for name, write := range map[string]func(tx *sql.Tx) error{
@@ -88,7 +133,7 @@ func TestTargetBlock_HeldLeavesLeaveOutPlanHolds(t *testing.T) {
 	wb := newTestWorkbench(t, d)
 	plan, agent := SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "plan"), SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "agent")
 	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
-		if err := d.SetTargetPlanHoldTx(tx, plan, &TargetBlock{Who: "task", On: agent, Step: "s", Why: "w"}); err != nil {
+		if err := d.SetTargetPlanHoldTx(tx, plan, "plan.md#5: 2", &TargetBlock{Who: "task", On: agent, Step: "s", Why: "w"}); err != nil {
 			return err
 		}
 		return d.SetTargetBlockTx(tx, agent, &TargetBlock{Who: "outside", Step: "s", Why: "w"})

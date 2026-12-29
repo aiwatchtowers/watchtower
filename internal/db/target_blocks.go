@@ -22,20 +22,32 @@ type TargetBlock struct {
 // SetTargetBlockTx stores b as targetID's block, replacing the one it had
 // whole (needs_owner_text included); nil empties all ten columns, whatever
 // the status. Whoever writes it owns it from then on: a hold that came from a
-// plan is that no more (blocked_by_plan). A status change empties them too
-// (trigger targets_clear_block), so a caller that writes both writes the
-// status first.
+// plan is that no more (blocked_by_plan), and its line goes with it; the line
+// the owner released the task from stays (blocked_plan_line). A status change
+// empties them too (trigger targets_clear_block), so a caller that writes both
+// writes the status first.
 func (db *DB) SetTargetBlockTx(tx *sql.Tx, targetID int64, b *TargetBlock) error {
-	return storeTargetBlockTx(tx, targetID, b, false)
+	return storeTargetBlockTx(tx, targetID, b, "")
 }
 
-// SetTargetPlanHoldTx is SetTargetBlockTx for a hold that comes from a plan's
-// "Depends on:" line: the only write that sets blocked_by_plan.
-func (db *DB) SetTargetPlanHoldTx(tx *sql.Tx, targetID int64, b *TargetBlock) error {
-	return storeTargetBlockTx(tx, targetID, b, true)
+// SetTargetPlanHoldTx is SetTargetBlockTx for a hold that comes from line, a
+// plan's "Depends on:" line (PlanTask.Line, never ""): the only write that sets
+// blocked_by_plan.
+func (db *DB) SetTargetPlanHoldTx(tx *sql.Tx, targetID int64, line string, b *TargetBlock) error {
+	return storeTargetBlockTx(tx, targetID, b, line)
 }
 
-func storeTargetBlockTx(tx *sql.Tx, targetID int64, b *TargetBlock, byPlan bool) error {
+// releasePlanHoldTx notes that the owner takes targetID out of the hold its
+// plan set: the hold is no plan's any more and its line stays, so that line
+// never holds the task again (blocked_plan_line).
+func releasePlanHoldTx(tx *sql.Tx, targetID int64) error {
+	if _, err := tx.Exec(`UPDATE targets SET blocked_by_plan = 0 WHERE id = ? AND blocked_by_plan = 1`, targetID); err != nil {
+		return fmt.Errorf("releasing target %d from its plan: %w", targetID, err)
+	}
+	return nil
+}
+
+func storeTargetBlockTx(tx *sql.Tx, targetID int64, b *TargetBlock, planLine string) error {
 	if b == nil {
 		b = &TargetBlock{}
 	}
@@ -46,8 +58,9 @@ func storeTargetBlockTx(tx *sql.Tx, targetID int64, b *TargetBlock, byPlan bool)
 		return sql.NullString{String: wmTime(*t), Valid: true}
 	}
 	res, err := tx.Exec(`UPDATE targets SET blocked_who = ?, blocked_on = ?, blocked_step = ?, blocked_why = ?, blocked_until = ?,
-			blocked_at = ?, blocked_asked_at = ?, needs_owner_at = ?, needs_owner_text = '', blocked_by_plan = ? WHERE id = ?`,
-		b.Who, sql.NullInt64{Int64: b.On, Valid: b.On != 0}, b.Step, b.Why, at(b.Until), at(b.At), at(b.AskedAt), at(b.NeedsOwnerAt), byPlan, targetID)
+			blocked_at = ?, blocked_asked_at = ?, needs_owner_at = ?, needs_owner_text = '', blocked_by_plan = ?9 != '',
+			blocked_plan_line = CASE WHEN ?9 != '' OR blocked_by_plan = 1 THEN ?9 ELSE blocked_plan_line END WHERE id = ?10`,
+		b.Who, sql.NullInt64{Int64: b.On, Valid: b.On != 0}, b.Step, b.Why, at(b.Until), at(b.At), at(b.AskedAt), at(b.NeedsOwnerAt), planLine, targetID)
 	if err != nil {
 		return fmt.Errorf("storing the block of target %d: %w", targetID, err)
 	}
@@ -93,7 +106,8 @@ func TargetBlockTx(q interface {
 // it, with the times Watchman asked and told the owner, stays. A hold that came
 // from a plan is its writer's from then on, as in SetTargetBlockTx.
 func (db *DB) SetTargetBlockWhyTx(tx *sql.Tx, targetID int64, why string) error {
-	if _, err := tx.Exec(`UPDATE targets SET blocked_why = ?, blocked_by_plan = 0 WHERE id = ?`, why, targetID); err != nil {
+	if _, err := tx.Exec(`UPDATE targets SET blocked_why = ?, blocked_by_plan = 0,
+			blocked_plan_line = CASE blocked_by_plan WHEN 1 THEN '' ELSE blocked_plan_line END WHERE id = ?`, why, targetID); err != nil {
 		return fmt.Errorf("storing the block of target %d: %w", targetID, err)
 	}
 	return nil

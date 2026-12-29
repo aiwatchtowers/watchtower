@@ -29,13 +29,14 @@ type WatchmanTwin interface {
 	// §3), bounded per pass; one pass at a time.
 	RelevancePass(ctx context.Context)
 	// HoldPlanTasks sets the missing holds from the plans' "Depends on:"
-	// lines (spec 2026-12-29-watchman-manager §4.4); Drive follows it, so a
-	// task that waits for another is not started.
-	HoldPlanTasks(ctx context.Context)
+	// lines (spec 2026-12-29-watchman-manager §4.4) and returns the intent of
+	// each task it judged; Drive follows it and starts no other task of a
+	// plan, so one that waits for another is not started.
+	HoldPlanTasks(ctx context.Context) (checked map[int64]string)
 	// Drive is the drive step (spec 2026-12-01-watchman-autofinish §4):
 	// the next session of an armed target, its umbrella's final merge and
 	// "Target #N finished".
-	Drive(ctx context.Context)
+	Drive(ctx context.Context, checked map[int64]string)
 	// ReadGuardPRs reads the pull requests of the owner's stopped merges
 	// that are due, in the background (Wait waits for it).
 	ReadGuardPRs(ctx context.Context)
@@ -315,6 +316,6 @@ func (d *Daemon) phaseWatchmanTwin(ctx context.Context) {
 	}
 	// Starting a session is background AI too: only on an allowed pass. The
 	// holds come right before it, in this one loop.
-	d.watchmanTwin.HoldPlanTasks(admitted)
-	d.watchmanTwin.Drive(admitted)
+	checked := d.watchmanTwin.HoldPlanTasks(admitted)
+	d.watchmanTwin.Drive(admitted, checked)
 }

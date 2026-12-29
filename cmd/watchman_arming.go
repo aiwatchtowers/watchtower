@@ -657,7 +657,8 @@ func watchmanArm(cmd *cobra.Command, out *watchmanArmJSON) error {
 		nudge = func() { watchmanArmingNudge(cmd, cfg) }
 	}
 	// As a hand-over card does; before the sync wakes the daemon. The arm stands
-	// without the holds: the daemon's pass sets them before its next drive.
+	// without the holds: the daemon's pass sets them, for a target that is a
+	// task itself too, and its drive starts no task that pass did not check.
 	for _, r := range rows {
 		if r.Scope != "target" {
 			continue

@@ -133,7 +133,7 @@ func (e *driveEnv) starts() []startCall {
 	return append([]startCall(nil), e.started...)
 }
 
-func (e *driveEnv) drive() { e.twin.Drive(context.Background()) }
+func (e *driveEnv) drive() { e.twin.Drive(context.Background(), nil) }
 
 // leafUnder makes a leaf under parent with status.
 func (e *driveEnv) leafUnder(parent int64, title, status string) int64 {
@@ -448,14 +448,14 @@ func TestDrive_TwoPassesAtOnceOneStartPerLeaf(t *testing.T) {
 	twins := []*Twin{twinOn(first), twinOn(second)}
 	var passes sync.WaitGroup
 	for _, tw := range twins {
-		passes.Go(func() { tw.Drive(context.Background()) })
+		passes.Go(func() { tw.Drive(context.Background(), nil) })
 	}
 	passes.Wait()
 	e.wantLeafStarts(a)
 	assert.Empty(t, e.startCards())
 
-	twins[1].Drive(context.Background())
-	twins[0].Drive(context.Background())
+	twins[1].Drive(context.Background(), nil)
+	twins[0].Drive(context.Background(), nil)
 	e.wantLeafStarts(a, b)
 }
 
@@ -1376,11 +1376,11 @@ func TestDrive_RestartSafe(t *testing.T) {
 	leaf := e.leaf("second", "todo")
 	e.mergeDone(done, OutcomeMerged, "PR #7 into main") // merged, then the daemon died
 	restarted := NewTwin(e.twin.d)
-	restarted.Drive(context.Background())
-	restarted.Drive(context.Background())
+	restarted.Drive(context.Background(), nil)
+	restarted.Drive(context.Background(), nil)
 	e.wantLeafStarts(leaf)
 	again := NewTwin(e.twin.d) // restarted once more
-	again.Drive(context.Background())
+	again.Drive(context.Background(), nil)
 	e.wantLeafStarts(leaf)
 }
 

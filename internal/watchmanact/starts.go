@@ -71,6 +71,9 @@ type StartReq struct {
 	// refuses it while the drive is held (db.WatchmanDriveHeld) and once the
 	// leaf is no longer free.
 	NextTask bool
+	// Intent is the intent of that leaf as the drive judged it: the claim
+	// refuses the start when it reads otherwise (db.WatchmanStart.Intent).
+	Intent *string
 	// DriveRoot is the armed target a NextTask's drive runs on, the outermost
 	// one: the start takes a place of its parallel_sessions, whatever is armed
 	// between it and the leaf (0 = root).
@@ -111,7 +114,7 @@ func (r StartReq) sessionID() int64 {
 // claim is the start r asks for under root, as the claim takes it.
 func (r StartReq) claim(root int64, now time.Time) db.WatchmanStart {
 	return db.WatchmanStart{TargetID: r.TargetID, RootID: root, Cause: r.Cause, ItemID: r.ItemID, StartedAt: now, Replacing: r.Replacing,
-		Gone: r.gone, Alone: r.Alone, SessionID: r.sessionID(), NextTask: r.NextTask, DriveRoot: r.DriveRoot}
+		Gone: r.gone, Alone: r.Alone, SessionID: r.sessionID(), NextTask: r.NextTask, Intent: r.Intent, DriveRoot: r.DriveRoot}
 }
 
 // goal is the armed target whose parallel_sessions r takes a place of.

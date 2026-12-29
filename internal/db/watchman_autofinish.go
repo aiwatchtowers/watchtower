@@ -300,6 +300,10 @@ type WatchmanStart struct {
 	// while the drive is held (WatchmanDriveHeld), and once the leaf is no
 	// longer free (WatchmanEligibleLeaves, WatchmanLeafBusy).
 	NextTask bool
+	// Intent is the intent of the next task's leaf as the caller judged it (nil
+	// = not compared): one that reads otherwise by the claim may wait for other
+	// tasks of its plan, so it is refused as taken.
+	Intent *string
 	// DriveRoot is the armed target a next task's drive runs on, the outermost
 	// one (0 = RootID): its hold, its final merge and its parallel_sessions
 	// bound the start, so a nested arming gives no second limit. The daily cap
@@ -328,7 +332,7 @@ const (
 	WatchmanClaimMoved                         // the target's nearest armed ancestor changed since the caller read it, or it left the DriveRoot
 	WatchmanClaimHeld                          // a next task's start, and the drive is held (WatchmanDriveHeld)
 	WatchmanClaimAtLimit                       // the goal has parallel_sessions live sessions, or (Alone) its target has one
-	WatchmanClaimTaken                         // a next task's start, and its leaf is no longer free (watchmanNextTaskFreeOn)
+	WatchmanClaimTaken                         // a next task's start, and its leaf is no longer free (watchmanNextTaskFreeOn) or has another Intent
 )
 
 // ClaimWatchmanStartArmed is ClaimWatchmanStart with the target's nearest
@@ -407,6 +411,11 @@ func (db *DB) claimWatchmanStart(ctx context.Context, s WatchmanStart, limit int
 		free, err := watchmanNextTaskFreeOn(ctx, tx, goal, s.TargetID, s.StartedAt)
 		if err != nil {
 			return 0, WatchmanClaimCapped, err
+		}
+		if free && s.Intent != nil {
+			if err := tx.QueryRowContext(ctx, `SELECT intent = ? FROM targets WHERE id = ?`, *s.Intent, s.TargetID).Scan(&free); err != nil {
+				return 0, WatchmanClaimCapped, fmt.Errorf("reading the intent of target %d: %w", s.TargetID, err)
+			}
 		}
 		if !free {
 			return 0, WatchmanClaimTaken, nil
