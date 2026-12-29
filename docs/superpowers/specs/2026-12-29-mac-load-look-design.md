@@ -21,13 +21,22 @@ The first version shows the Mac's load as plain text and four thin lines, and it
 
 ## 2. Cost, measured
 
-- One read of all counters: 70 µs (`BenchmarkRead`, `internal/macload`, Apple M3 Max). The daemon reads once a minute; a viewer asks every 2 s.
+- One read of all counters in the daemon: 70 µs (`BenchmarkRead`, `internal/macload`, Apple M3 Max). The daemon reads once a minute; a viewer asks every 2 s.
+- **Not measured yet:** the app's side of the bar, which is new: a request to the daemon and a redraw while the main window is on screen. Before this change a request was made only while the tab or the popup was open. The session could not measure it on the owner's running daemon. Task 1 measures it and is a gate (§2.1).
 - History on disk: a minute line is about 155 bytes, 1440 a day, kept 7 days (under 2 MB); an hour line is about 170 bytes, 8760 a year (about 1.5 MB a year, at most two yearly files). The ceiling is about 5 MB. The Year period stays.
+
+### 2.1 The cost gate for the bar
+
+The bar is built so that it costs little, and task 1 proves it before the rest is built:
+
+- The bar alone asks every **5 s**. With the tab or the popup on screen the model asks every 2 s, as today, and the bar takes those numbers.
+- The bar draws from one `Equatable` value of whole percents and levels (`MacLoadBarLine`). A read that gives the same whole numbers changes nothing on screen.
+- **Measured in task 1:** `BenchmarkGetOverSocket` in `internal/macload` (a tower socket, the real reader, one connection, as the app asks). **Pass:** under 1 ms of CPU per call, daemon and caller together, which is under 0.02% of one core at one call in 5 s. **If it fails:** the bar's cadence goes to 30 s and the owner is told in the report, before tasks 4–6.
 
 ## 3. On by default
 
 - Go: `DefaultMacLoadEnabled = true` (`internal/config/defaults.go`).
-- Swift: `ConfigService.adoptMacLoad` reads an absent `mac_load.enabled` as `true`.
+- Swift: `ConfigService.adoptMacLoad` reads an absent `mac_load.enabled` as `true`, and the two properties start as `true`, so a `config.yaml` that is missing or does not parse (where `adoptMacLoad` is never reached) also reads as on, as Go's default does.
 - The two defaults must agree: the daemon and the app read the same file and neither writes the default into it.
 
 Who gets what:
@@ -40,7 +49,7 @@ Who gets what:
 
 The app writes the key only on **Save** and only when the switch differs from the saved value, so an absent key means the owner never changed it. Turning it off writes `false`, as today.
 
-Consequences the owner sees without touching anything: the This Mac tab, the tray popup's load line, the bottom bar's indicator, the iPhone's section and the Stream Deck's three keys all show numbers after the update.
+Consequences the owner sees without touching anything, after the update: the This Mac tab, the tray popup's load line and the bottom bar's indicator. The iPhone's section shows too, on a phone app that has it. The Stream Deck's three keys show only with plugin 0.5.0.0 or newer, and the plugin is installed by hand (`docs/features/stream-deck.md`): an older plugin has no such keys, whatever the switch says. The guide page says so (task 7).
 
 A host that is not a Mac (`reader_other.go`) answers `ErrUnsupported` on every read, as today when the switch is on there; this change adds no new path for it.
 
@@ -92,19 +101,22 @@ CPU ▮ 34%   RAM ▮ 64%   SSD ▮ 78%
 
 - Three labels, each with a small meter and a percent: CPU busy, memory used of installed, disk used. Colours by `MacLoadPresentation.level` (§4.1); a warning or critical item also takes the colour for its text.
 - A click opens Usage → This Mac (`AppState.openMacLoad`). VoiceOver reads it as one button: "This Mac's load: CPU 34%, memory 64%, disk 78% used".
-- **Shown when** the saved switch is on **and** the bar switch (§7) is on **and** the daemon's answer says `enabled`.
-- The bar is a third viewer of `MacLoadModel` (`.bar`), counted through the existing `macLoadViewer` modifier, so it asks only while its window is on screen. It reads live numbers every 2 s; it never starts the charts.
+- **Shown when** the saved switch is on **and** the bar switch (§7) is on, **unless** the daemon's last answer says `enabled: false`. One rule, one function: `MacLoadPresentation.barLine(saved:bar:live:)` answers nil for hidden.
+- **Before the first answer and while the daemon does not answer** the group is shown with `–` for each number, empty meters and no colour. So the group does not blink at launch, and the bar's other items do not jump when the daemon stops and starts. The mockup shows this state.
+- The bar is a third viewer of `MacLoadModel` (`.bar`), counted through the existing `macLoadViewer` modifier, so it asks only while its window is on screen. Cadence: §2.1. It never starts the charts.
 
 ## 6. The tray popup
 
-`MacLoadTrayLine`: the text line becomes three columns, each a caption, the number and a meter: `CPU 34%`, `RAM 41 of 64 GB`, `SSD 212 GB free`. Swap is said in the memory column's help text and VoiceOver label, not in the line. The click and the no-service text stay.
+`MacLoadTrayLine`: the text line becomes three columns, each a caption, the number and a meter: `CPU 34%`, `RAM 41 of 64 GB`, `SSD 212 GB free`. Swap stays in sight as today: when there is swap, the RAM column has a second small line, `swap 2 GB`. The click and the no-service text stay.
 
 ## 7. Settings
 
 `MacLoadSection`:
 
 - `Show this Mac's load`: as today (config, applied on **Save**), now on by default.
-- New: `Show it in the bottom bar`, caption `CPU, RAM and SSD at the bottom of the window.` Stored in the app's preferences (`UserDefaults`, key `macLoad.showInStatusBar`, default on), applied at once, with no **Save**. Disabled while the first switch is off.
+- New: `Show it in the bottom bar`, caption `CPU, RAM and SSD at the bottom of the window.` Stored in the app's preferences (`UserDefaults`, key `macLoad.showInStatusBar`, default on), applied at once, with no **Save**. It is disabled while the **saved** value of the first switch is off: an unsaved flip of the first switch changes nothing yet, here as on every screen.
+
+The two switches differ on purpose: the first one changes what the daemon does and goes through the config file and **Save** like the rest of the page; the second one only hides a view.
 
 It is a preference of this app's window, not of the daemon, so it is not in `config.yaml`.
 
@@ -112,17 +124,20 @@ It is a preference of this app's window, not of the daemon, so it is not in `con
 
 | Path | What happens | What the owner sees | Test |
 |---|---|---|---|
-| The daemon is stopped or does not answer in 4 s (bar) | `live` is `.noAnswer` | The group stays, each number is `–`, meters empty, no colour | `MacLoadPresentationTests` (bar texts for no answer); `MacLoadModelTests` (a `.bar` viewer gets `.noAnswer`) |
-| The daemon starts again | The next 2 s read answers | Numbers return; nothing to restart | `MacLoadModelTests` (no answer, then an answer) |
+| The app has just started, no answer yet (bar) | `live` is `.waiting` | The group is there with `–`, then numbers; no blink | `MacLoadPresentationTests` (`barLine` for `.waiting`) |
+| The daemon is stopped or does not answer in 4 s (bar) | `live` is `.noAnswer` | The group stays, each number is `–`, meters empty, no colour | `MacLoadPresentationTests` (`barLine` for `.noAnswer`); `MacLoadModelTests` (a `.bar` viewer gets `.noAnswer`) |
+| The daemon starts again | The next read answers (within 5 s for the bar alone, 2 s with the tab or the popup) | Numbers return; nothing to restart | `MacLoadModelTests` (no answer, then an answer) |
 | The switch is turned off while the bar shows | Saved value changes; the model is dropped as today | The group leaves the bar at once | `MacLoadModelTests` (drop keeps nothing); bar visibility rule in `MacLoadPresentationTests` |
-| The app's switch is on, the daemon says `enabled: false` (old daemon binary still running, or the config did not load there) | Answer without numbers | The group is hidden; the tab shows what it shows today for this answer | `MacLoadPresentationTests` (visibility with `enabled == false`) |
+| The app's switch is on, the daemon says `enabled: false` (old daemon binary still running, or the config did not load there) | Answer without numbers | The group is hidden; the tab shows what it shows today for this answer | `MacLoadPresentationTests` (`barLine` is nil for `enabled == false`) |
 | One number could not be read | That field is absent | That item shows `–` with an empty meter; the others show | `MacLoadPresentationTests` |
 | The hour read fails, the picked period's read succeeds | Sparklines have no data | No sparklines; the charts show | `MacLoadModelTests` |
 | The picked period's read fails | As today (`historyFailed`) | As today; the CPU tile has no second line | `MacLoadModelTests` (existing) |
 | The window goes off screen or closes | The viewer count drops | Nothing is asked for a hidden window | `MacLoadModelTests` (viewer counting with `.bar`) |
 | The app quits mid-read | Nothing is written by a read | Nothing to recover | none needed: reads only |
-| `config.yaml` has no `mac_load` block | Both sides read `true` | The feature is on | `TestConfig_MacLoadDefaults` (Go); a `ConfigService` test (Swift) |
+| `config.yaml` has no `mac_load` block | Both sides read `true` | The feature is on | `TestConfig_MacLoadDefaults` (Go); `MacLoadModelTests.testTheSwitchIsOnByDefaultAndOffSurvivesASave` (Swift) |
 | `config.yaml` says `false` | Both sides read `false` | Off, as the owner left it | the same two tests |
+| `config.yaml` is missing or does not parse (app side) | `adoptMacLoad` is not reached; the properties keep their start value `true` | On, as on the Go side's default | `MacLoadModelTests.testAnUnreadableConfigReadsAsOn` (new) |
+| Only the bar is on screen | The model asks every 5 s; with the tab or the popup, every 2 s | Numbers at most 5 s old | `MacLoadModelTests` (cadence by viewers, on the test clock) |
 
 ## 9. Writers
 
@@ -141,7 +156,9 @@ It is a preference of this app's window, not of the daemon, so it is not in `con
 | `cmd/mac_load_daemon_test.go` | No: every case writes the value | Run `go test ./cmd -run MacLoad` once |
 | `internal/hub/...` mac load tests | No: they inject the service | Run the touched packages once |
 | `MacLoadPresentationTests` | **Yes** where tray text helpers change | Update with the new helpers; add level, bar and stats cases |
-| `MacLoadModelTests`, `MacLoadConnectionTests` | No for existing cases | Add `.bar` and hour cases |
+| `MacLoadModelTests.testTheSwitchSurvivesASaveAndAReloadAndLeavesOtherKeys` | **Yes**: three assertions (`macLoadEnabled` is false "off by default", `savedMacLoadEnabled` is false after the flip, `hasUnsavedEdits`) | Rewritten as `testTheSwitchIsOnByDefaultAndOffSurvivesASave`: on with no key, flip to off, the saved value stays on until Save, then `enabled: false` on disk and after a reload; the other keys are kept as before |
+| `MacLoadModelTests.testAnUntouchedSwitchIsNotWritten` | No: it never reads the default | None |
+| The other cases of `MacLoadModelTests`, `MacLoadConnectionTests` | No | Add `.bar`, cadence and hour cases |
 | `NotificationRouteTests` | No: it only lists `mac_load` among the push types that route somewhere | None |
 | `DesignShotsTests` / `DesignShotFixtures+MacLoad.swift` | Compile break if view inits change | Update fixtures; add `mac-load-bar`, `mac-load-bar-busy`, `mac-load-bar-no-service` |
 | `TrayMenuViewTests` | No: no load cases | None |
@@ -155,14 +172,15 @@ It is a preference of this app's window, not of the daemon, so it is not in `con
 
 | # | Task | Weight | Depends on | Covers |
 |---|---|---|---|---|
-| 1 | Default on: Go default, Swift default, both tests | mechanical | none | §3 |
-| 2 | Presentation: `level`, period stats (average, peak, change), free-space series, bar and tray texts; Core tests | hard | none | §4.1, §4.2, §5, §6, §8 |
-| 3 | Model: `.bar` viewer, hour read for sparklines, kept disk size; model tests | hard | 2 | §4.3, §5, §8 |
-| 4 | This Mac tab: tiles, chart cards, pointer value; design shots | hard | 2, 3 | §4 |
-| 5 | Bottom bar group, tray line, Settings toggle; design shots | hard | 2, 3 | §5, §6, §7 |
-| 6 | Docs: feature note, its README summary, guide page (`mac-load.md`, mentions in `stream-deck.md`, `menu-bar-and-updates.md`, `iphone.md`) | mechanical | 1, 5 | §3, §5, §7 |
+| 1 | Cost gate: `BenchmarkGetOverSocket`, its number in the report and in the feature note; the fallback cadence if it fails | mechanical | none | §1 (the failure criterion), §2, §2.1 |
+| 2 | Default on: Go default, Swift default and start values, the Go test, the rewritten and the new Swift test | mechanical | none | §3, §8 |
+| 3 | Presentation: `level`, period stats (average, peak, change), free-space series, `barLine` and tray texts; Core tests | hard | none | §4.1, §4.2, §5, §6, §8 |
+| 4 | Model: `.bar` viewer and its cadence, hour read for sparklines, kept disk size; model tests | hard | 1, 3 | §2.1, §4.3, §5, §8 |
+| 5 | This Mac tab: tiles, chart cards, pointer value; design shots | hard | 3, 4 | §4 |
+| 6 | Bottom bar group, tray line, Settings toggle; design shots | hard | 3, 4 | §5, §6, §7 |
+| 7 | Docs: feature note (its line 3 "Off by default…", the switch section, the app section, the measured cost), its README summary, guide page `mac-load.md` (on by default, the bar, the hand-installed deck plugin), mentions in `stream-deck.md`, `menu-bar-and-updates.md`, `iphone.md` | mechanical | 2, 6 | §3, §5, §7 |
 
-Tasks 1 and 2 may run in parallel; 4 and 5 may run in parallel after 3.
+Tasks 1, 2 and 3 may run in parallel; 5 and 6 may run in parallel after 4.
 
 ## Decisions
 
@@ -170,6 +188,8 @@ Tasks 1 and 2 may run in parallel; 4 and 5 may run in parallel after 3.
 - On by default if it costs nothing — conversation; the cost is in §2.
 - Numbers in "the bottom tray", and it can be turned off — conversation; read as the bottom bar of the main window, shown in the approved mockup.
 - The mockup as a whole (tiles, 2×2 charts, bar group, tray columns, two switches) — conversation, "норм, Делаем так".
-- The Year period stays — session's choice, shown in the mockup's README (about 1.5 MB a year).
-- The bar switch lives in the app's preferences, not in `config.yaml` — session's choice: only this app's window reads it.
-- The bar asks every 2 s, as the tab and the Stream Deck do — session's choice: one cadence, one read is 70 µs.
+- The Year period stays — conversation: the owner asked how much a year of data takes, the answer was about 1.5 MB, and the mockup he then approved has the Year button. **Open to the owner in this review:** say so if Year should go.
+- The bar switch lives in the app's preferences and applies at once; the first switch stays under **Save** — session's choice: only this app's window reads the bar switch. **Open to the owner.**
+- The bar alone asks every 5 s, and its cost is measured before the views are built (§2.1) — session's choice. **Open to the owner.**
+- With no answer from the daemon the bar group stays with `–` instead of leaving — session's choice, so the bar does not jump; shown in the mockup. **Open to the owner.**
+- Swap stays visible in the tray popup, as a second line of the RAM column — keeps today's behaviour.

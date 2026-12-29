@@ -29,13 +29,13 @@ The Year period stays: it costs about 1.5 MB.
 
 ### 3. The bottom bar of the window
 
-A new group `CPU ▮ 34%  RAM ▮ 64%  SSD ▮ 78%` with small meters, left of the plan limits line. The colours follow the Stream Deck keys: green, orange from 70%, red from 90%; RAM takes its colour from the memory pressure, not from the share. A click opens Usage → This Mac. The group is absent when the load switch is off or the new bar switch is off.
+A new group `CPU ▮ 34%  RAM ▮ 64%  SSD ▮ 78%` with small meters, left of the plan limits line. The colours follow the Stream Deck keys: green, orange from 70%, red from 90%; RAM takes its colour from the memory pressure, not from the share. A click opens Usage → This Mac. The group is absent when the load switch is off or the new bar switch is off. Before the first answer, and while the background service does not answer, the group stays with `–` for each number, so the bar does not jump (the third bar in the picture).
 
 "The bottom tray" in the request is read as this bar.
 
 ### 4. The menu bar popup
 
-The text line under the plan cards becomes three numbers with meters: CPU, RAM, SSD. A click opens This Mac, as today.
+The text line under the plan cards becomes three numbers with meters: CPU, RAM, SSD. Swap stays as a small second line under RAM. A click opens This Mac, as today.
 
 ### 5. Settings → General → This Mac
 
