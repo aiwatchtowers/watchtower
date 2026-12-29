@@ -414,6 +414,33 @@ final class MacLoadModelTests: XCTestCase {
         XCTAssertEqual(clock.sleeperCount, 0)
     }
 
+    /// The answer limit passes and the last viewer leaves before the limit's
+    /// own task has run: that task was cancelled, so it writes nothing.
+    func testTheAnswerLimitThatPassesAsTheLastViewerLeavesWritesNothing() async {
+        daemon.holds = true
+        model.appear(.tab)
+        await clock.waitForSleepers(1)
+        clock.advance(by: MacLoadModel.answerLimit)
+        model.disappear(.tab)
+        await turns()
+        XCTAssertEqual(model.live, .waiting)
+        XCTAssertEqual(clock.sleeperCount, 0)
+        daemon.release()
+    }
+
+    /// The same when the switch goes off instead.
+    func testTheAnswerLimitThatPassesAsTheSwitchGoesOffWritesNothing() async {
+        daemon.holds = true
+        model.appear(.tab)
+        await clock.waitForSleepers(1)
+        clock.advance(by: MacLoadModel.answerLimit)
+        model.setSaved(on: false)
+        await turns()
+        XCTAssertEqual(model.live, .waiting)
+        XCTAssertEqual(clock.sleeperCount, 0)
+        daemon.release()
+    }
+
     /// A popup opened and closed again and again over a daemon that does not
     /// answer: one read waits, and the viewer who stays gets its answer.
     func testViewingsShareTheOutstandingRead() async {

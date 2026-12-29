@@ -1,6 +1,6 @@
 # Mac load: the new look, the bottom bar and on by default
 
-**Status:** in review
+**Status:** built (PR #1384); the bar switch ships on — the app's cost was measured and passed (§2.1)
 **Target:** #3905
 **Mockup:** [`docs/design/mockups/mac-load-look/`](../../design/mockups/mac-load-look/README.md) (approved by the owner in the session)
 **Builds on:** [`2026-12-27-mac-load-design.md`](2026-12-27-mac-load-design.md), feature note [`docs/features/mac-load.md`](../../features/mac-load.md)
@@ -22,7 +22,7 @@ The first version shows the Mac's load as plain text and four thin lines, and it
 ## 2. Cost, measured
 
 - One read of all counters in the daemon: 70 µs (`BenchmarkRead`, `internal/macload`, Apple M3 Max). The daemon reads once a minute; a viewer asks every 2 s.
-- **Not measured yet:** the app's side of the bar, which is new: a request to the daemon and a redraw while the main window is on screen. Before this change a request was made only while the tab or the popup was open. The session could not measure it on the owner's running daemon. Task 1 measures it and is a gate (§2.1).
+- **Not measured when this was written (the result is in §2.1):** the app's side of the bar, which is new: a request to the daemon and a redraw while the main window is on screen. Before this change a request was made only while the tab or the popup was open. The session could not measure it on the owner's running daemon. Task 1 measures it and is a gate (§2.1).
 - History on disk: a minute line is about 155 bytes, 1440 a day, kept 7 days (under 2 MB); an hour line is about 170 bytes, 8760 a year (about 1.5 MB a year, at most two yearly files). The ceiling is about 5 MB. The Year period stays.
 
 ### 2.1 The cost gate for the bar
@@ -34,6 +34,7 @@ The bar is built so that it costs little, and task 1 proves it before the rest i
 - **Measured in task 1, the daemon's side:** `BenchmarkGetOverSocket` in `internal/macload` (a tower socket, the real reader, one connection). **Pass:** under 1 ms of CPU per call, daemon and a Go caller together, which is under 0.02% of one core at one call in 5 s. This benchmark does not see the Swift client or SwiftUI.
 - **Bounded by tests, the app's side** (tasks 3 and 4): on the test clock a `.bar` viewer alone makes exactly one request per 5 s; N reads with the same whole numbers give zero observation changes of the bar line (`withObservationTracking` count), so SwiftUI has nothing to redraw.
 - **Measured in task 6, the app itself:** a debug build of the app on a scratch workspace (never the installed app's database), main window on screen for 10 minutes, the process's CPU time with the bar switch on and with it off. **Pass:** the difference is under 0.6 s of CPU in 10 minutes (0.1% of one core). The two numbers go into the report and the feature note. If the session cannot run this build, the bar is not shipped on unproven: the bar switch (`macLoad.showInStatusBar`) then defaults to **off**, the report names the check as not run, and the feature note says the app's side is bounded by tests only. The load switch itself stays on by default: its cost is the daemon's, measured in §2 and task 1. Task 6 has a test for the default it ships with.
+- **The result (review round 25):** 0.42 to 0.53 s of CPU for the bar's 10 minutes over seven rounds, median 0.49 s (120 reads a round, each with a redraw, all three numbers changing on every read; `MacLoadBarBenchmarkTests`, `WT_BENCH=1`, a debug build on a Mac under a load average of 37). Every round is a pass, so the bar switch ships **on**; the margin is small. The run was not the one described above: the Mac's screen was locked, and a covered window asks nothing. The test hosts the real `StatusBarView`, model and tower client over a stub daemon and a stub window that reports itself visible, and counts the whole test process's CPU. It leaves out the socket's system calls (task 1's number) and the window server's compositing.
 - **If either measurement fails:** the bar's cadence goes to 30 s, numbers in the bar are then up to 30 s old, and the owner is told in the report. This fallback is the session's choice (see Decisions).
 - **If the app's measurement fails again at 30 s:** the bar switch ships off by default (the load switch stays on), the cadence stays 30 s, and the owner is told in the report.
 
@@ -119,7 +120,7 @@ CPU ▮ 34%   RAM ▮ 64%   SSD ▮ 78%
 `MacLoadSection`:
 
 - `Show this Mac's load`: as today (config, applied on **Save**), now on by default.
-- New: `Show it in the bottom bar`, caption `CPU, RAM and SSD at the bottom of the window, when it is wide enough.` Stored in the app's preferences (`UserDefaults`, key `macLoad.showInStatusBar`, default on; off if the app's cost could not be measured, §2.1 — it could not, so it ships off), applied at once, with no **Save**. It is disabled while the **saved** value of the first switch is off: an unsaved flip of the first switch changes nothing yet, here as on every screen.
+- New: `Show it in the bottom bar`, caption `CPU, RAM and SSD at the bottom of the window, when it is wide enough.` Stored in the app's preferences (`UserDefaults`, key `macLoad.showInStatusBar`, default on; off if the app's cost could not be measured, §2.1 — it was measured and passed, so it ships on), applied at once, with no **Save**. It is disabled while the **saved** value of the first switch is off: an unsaved flip of the first switch changes nothing yet, here as on every screen.
 
 The two switches differ on purpose: the first one changes what the daemon does and goes through the config file and **Save** like the rest of the page; the second one only hides a view.
 

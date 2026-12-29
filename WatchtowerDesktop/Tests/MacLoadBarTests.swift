@@ -135,7 +135,7 @@ final class MacLoadBarTests: XCTestCase {
         return defaults
     }
 
-    /// The same with the bar's switch turned on: it ships off.
+    /// The same with the bar's switch written as on, whatever it ships as.
     private func barOnDefaults() throws -> UserDefaults {
         let defaults = try emptyDefaults()
         defaults.set(true, forKey: "macLoad.showInStatusBar")
@@ -181,19 +181,17 @@ final class MacLoadBarTests: XCTestCase {
 
     // MARK: - The bar's switch
 
-    /// The default the app ships with: no group, nobody asks, off in Settings.
-    func testTheBarSwitchIsOffByDefault() async throws {
+    /// The default the app ships with: the group with its numbers, on in
+    /// Settings, and nothing written for it.
+    func testTheBarSwitchIsOnByDefault() async throws {
         let defaults = try emptyDefaults()
-        XCTAssertNil(defaults.object(forKey: "macLoad.showInStatusBar"))
         let app = try app()
         let bar = host(StatusBarView().environment(app), defaults)
-        await until("the bar", bar) { bar.shows("Daemon") }
-        await turns(bar)
-        XCTAssertNil(bar.group)
-        XCTAssertEqual(daemon.gets, 0)
-        XCTAssertEqual(clock.sleeperCount, 0)
+        await until("the group", bar) { bar.group == Self.spoken(cpu: 34) }
+        XCTAssertEqual(daemon.gets, 1)
         let settings = host(VStack { MacLoadSection(config: app.sharedConfig) }, defaults)
-        await until("off in Settings", settings) { self.isOn(MacLoadSection.barTitle, settings) == .no }
+        await until("on in Settings", settings) { self.isOn(MacLoadSection.barTitle, settings) == .yes }
+        XCTAssertNil(defaults.object(forKey: "macLoad.showInStatusBar"))
     }
 
     func testTheGroupGoesAndComesBackWithTheSwitchWithoutARead() async throws {

@@ -16,15 +16,38 @@ final class MacLoadConnectionTests: XCTestCase {
         }
 
         private let kind: Kind
-        private let seen = OSAllocatedUnfairLock<[Request]>(initialState: [])
+        private struct Seen {
+            var requests: [Request] = []
+            var waiters: [(count: Int, wake: CheckedContinuation<Void, Never>)] = []
+        }
+
+        private let seen = OSAllocatedUnfairLock(uncheckedState: Seen())
 
         init(_ kind: Kind) { self.kind = kind }
 
-        var requests: [Request] { seen.withLock { $0 } }
+        var requests: [Request] { seen.withLock { $0.requests } }
         var commands: [String] { requests.map(\.command) }
 
+        /// Returns once the daemon was asked `count` times.
+        func asked(_ count: Int) async {
+            await withCheckedContinuation { wake in
+                let isThere = seen.withLockUnchecked { seen in
+                    if seen.requests.count >= count { return true }
+                    seen.waiters.append((count, wake))
+                    return false
+                }
+                if isThere { wake.resume() }
+            }
+        }
+
         func call(_ request: Request) async throws -> Response {
-            seen.withLock { $0.append(request) }
+            let woken = seen.withLockUnchecked { seen in
+                seen.requests.append(request)
+                let woken = seen.waiters.filter { $0.count <= seen.requests.count }
+                seen.waiters.removeAll { $0.count <= seen.requests.count }
+                return woken
+            }
+            woken.forEach { $0.wake.resume() }
             if kind == .silent { try await Task.sleep(for: .seconds(3_600)) } // until it is cancelled
             switch request.command {
             case "tower.hello":
@@ -57,8 +80,10 @@ final class MacLoadConnectionTests: XCTestCase {
     /// so no number of turns here bounds them: this waits for the change
     /// itself, however loaded the machine is. A test therefore waits for any
     /// end of a read and asserts which one it was, so a wrong answer fails.
-    /// There is no other bound: a read that never ends, or an hour that
-    /// fails (the model has no sign for that), would keep the test waiting.
+    /// It is used only for a state every end of a read reaches (an answer,
+    /// a refusal, or the model's answer limit on the test clock), never for
+    /// one a failed read leaves as it was. There is no timer on it: tests
+    /// here do not wait on real time.
     private func changes(until condition: () -> Bool) async {
         while !condition() {
             await withCheckedContinuation { continuation in
@@ -87,7 +112,7 @@ final class MacLoadConnectionTests: XCTestCase {
         } else {
             XCTFail("no charts of the week")
         }
-        await changes { model.lastHour != nil } // for the tiles
+        await tower.asked(4) // the hour, for the tiles: asked for, whatever comes of it
         XCTAssertEqual(tower.commands, ["tower.hello", "mac_load.get", "mac_load.history", "mac_load.history"])
         // The two are on their way together, in either order.
         let asked = tower.requests.suffix(2).map(\.params)

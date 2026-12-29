@@ -97,7 +97,7 @@ Both only read. Types and `omitempty` rules: `internal/tower/api/macload.go`.
 - **Shown when** the saved `mac_load.enabled` and the bar's own switch are on, unless the daemon's last answer says `enabled: false` (`MacLoadPresentation.barLine`).
 - **A narrow window:** when the group does not fit beside the bar's other items, it is left out whole and stops asking (`ViewThatFits`). It returns, with an immediate read, when the window is wide enough.
 - **No answer yet, or none:** the group stays, with `–` and empty meters.
-- **The bar's switch:** **Settings → General → Show it in the bottom bar**, `macLoad.showInStatusBar` in `UserDefaults`, **off by default**. It applies at once, with no **Save**, and is disabled while the saved first switch is off.
+- **The bar's switch:** **Settings → General → Show it in the bottom bar**, `macLoad.showInStatusBar` in `UserDefaults`, **on by default**. It applies at once, with no **Save**, and is disabled while the saved first switch is off.
 - The group is redrawn only when a whole percent or a level changes (`MacLoadBarLine` is `Equatable`).
 
 ### The tray popup
@@ -108,7 +108,7 @@ Three columns under the plan cards, each with a meter: `CPU 34%`, `RAM 41 of 64 
 
 - One read of all counters in the daemon: 70 µs (`BenchmarkRead`, Apple M3 Max).
 - One `mac_load.get` over the tower socket, the daemon's side and a Go caller together: 107 to 193 µs of CPU over several runs (`BenchmarkGetOverSocket`, Apple M3 Max; the pass mark is under 1 ms). The benchmark calls back to back, so the reader's caches are warm, and it leaves out the daemon's own switch check; a call every 5 s on an idle Mac can cost more. At 193 µs a call, one in 5 s is under 0.01% of one core.
-- **The app's side of the bar (the request from Swift and the redraw) has not been measured.** It is bounded by tests only: one request per 5 s with the bar alone, and no observation change for reads with the same whole numbers. That is why the bar's switch ships off.
+- The app's side of the bar, 10 minutes of it (120 reads through the real tower client and model, each followed by a redraw of `StatusBarView`, with all three numbers changing on every read): 0.42 to 0.53 s of CPU over seven rounds, median 0.49 s, 4.1 ms a read (`MacLoadBarBenchmarkTests`, `WT_BENCH=1`, debug build, Apple M3 Max under a load average of 37; the pass mark is under 0.6 s, which is 0.1% of one core). That is why the bar's switch ships on. The margin is small, and one round on a busy Mac can cross the mark: read the spread, not one round. The number is the whole test process's CPU with a stub daemon in the same process and the bar drawn into a bitmap: it leaves out the socket's system calls (in the line above) and the window server's compositing. It was not taken from a running app. Tests also bound it: one request per 5 s with the bar alone, and no observation change for reads with the same whole numbers.
 
 ### Usage → This Mac
 

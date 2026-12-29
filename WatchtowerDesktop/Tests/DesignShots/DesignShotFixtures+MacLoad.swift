@@ -119,8 +119,8 @@ enum MacLoadShotFixtures {
 
     private static let suite = "MacLoadShots-\(UUID().uuidString)"
 
-    /// This run's own defaults, never this Mac's, with the bar's switch on:
-    /// it ships off. Without them the shot fails.
+    /// This run's own defaults, never this Mac's, with the bar's switch
+    /// written as on: a shot does not follow what this Mac's owner set.
     static func barOnDefaults() throws -> UserDefaults {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defaults.set(true, forKey: MacLoadBarSwitch.key)

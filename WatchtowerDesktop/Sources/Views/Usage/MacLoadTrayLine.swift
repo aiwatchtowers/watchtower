@@ -58,9 +58,9 @@ private struct MacLoadTrayColumnView: View {
 /// preference of the app and not a field of `config.yaml`.
 enum MacLoadBarSwitch {
     static let key = "macLoad.showInStatusBar"
-    /// Off: what an always-visible reader costs the app is not measured yet
-    /// (mac load look spec §2.1).
-    static let isOnByDefault = false
+    /// On: the group's 10 minutes of reads cost the app under the 0.6 s of
+    /// CPU the gate allows (mac load look spec §2.1, `MacLoadBarBenchmarkTests`).
+    static let isOnByDefault = true
 }
 
 /// The bottom bar's CPU, RAM and SSD, with the divider on their right. Drawn

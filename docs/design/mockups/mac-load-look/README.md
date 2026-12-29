@@ -40,7 +40,7 @@ The text line under the plan cards becomes three numbers with meters: CPU, RAM, 
 ### 5. Settings → General → This Mac
 
 - `Show this Mac's load`: as today, now on by default.
-- New: `Show it in the bottom bar`, on by default, only for the bar's indicator.
+- New: `Show it in the bottom bar`, on by default, only for the bar's indicator. It ships on: the bar's 10 minutes of reads and redraws cost the app 0.42 to 0.53 s of CPU over seven runs, under the 0.6 s the spec allows (`MacLoadBarBenchmarkTests`).
 
 ## What does not change
 

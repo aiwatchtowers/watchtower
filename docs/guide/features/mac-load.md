@@ -1,6 +1,6 @@
 # This Mac's load
 
-See how busy your Mac is, now and over the last hour, day, week or year: CPU, memory and disk. The same numbers show in Watchtower, in its bottom bar if you want, in the menu bar popup, on your iPhone and on a Stream Deck. It is for anyone who runs several agent sessions on one Mac.
+See how busy your Mac is, now and over the last hour, day, week or year: CPU, memory and disk. The same numbers show in Watchtower, in its bottom bar, in the menu bar popup, on your iPhone and on a Stream Deck. It is for anyone who runs several agent sessions on one Mac.
 
 ## Why use it
 <!-- learn
@@ -13,7 +13,7 @@ kind: feature
 since: next
 action: nav:usage
 replaces: [mac-load-turn-on]
-changed: It is on from the start, with a new look and an optional line in the bottom bar.
+changed: It is on from the start, with a new look and a line in the bottom bar that you can hide.
 -->
 
 Five sessions are working and everything feels slow. Open **Usage → This Mac**: memory is full and swap has been growing since noon, so you close two sessions instead of guessing.
@@ -48,7 +48,7 @@ Turning it off stops the sampling and removes the numbers everywhere. What was c
 
 - **Usage → This Mac** has a tile each for CPU, memory and disk, with a line of the last hour, and four charts: CPU, memory, free disk space and disk speed. Pick **Hour**, **Day**, **Week** or **Year**, and point at a chart for the value at that time.
 - The menu bar popup shows **CPU**, **RAM** and free **SSD** space under your plan limits. Click them to open the tab.
-- The main window's bottom bar can show **CPU**, **RAM** and used **SSD**. Turn on **Show it in the bottom bar**, also under **This Mac**; it is off at first and applies at once. A click opens the tab, and a window too narrow for the numbers leaves them out.
+- The main window's bottom bar shows **CPU**, **RAM** and used **SSD**. To hide them, turn off **Show it in the bottom bar**, also under **This Mac**; it applies at once. A click opens the tab, and a window too narrow for the numbers leaves them out.
 
 ### On your iPhone
 
