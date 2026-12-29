@@ -52,6 +52,38 @@ func (f *Folder) read(ctx context.Context, a readArgs) (readResult, error) {
 	})
 }
 
+// ReadLines is up to limit lines of the file rel after its first offset, and
+// whether more follow: folder_read's sandbox and line cut, without its line
+// numbers. An offset past the end gives no lines.
+func (f *Folder) ReadLines(ctx context.Context, rel string, offset, limit int) (lines []string, more bool, err error) {
+	lines, err = inPlace(f, func() ([]string, error) {
+		if rel == "" {
+			return nil, argError("path is empty")
+		}
+		if offset < 0 || limit < 1 {
+			return nil, argError("offset must be 0 or more and limit 1 or more")
+		}
+		_, data, err := f.readFile(ctx, rel)
+		if err != nil || len(data) == 0 {
+			return nil, err
+		}
+		var page []string
+		n := 0
+		for line := range strings.SplitSeq(strings.TrimSuffix(string(data), "\n"), "\n") {
+			if n++; n <= offset {
+				continue
+			}
+			if len(page) == limit {
+				more = true
+				break
+			}
+			page = append(page, cutLine(strings.TrimSuffix(line, "\r")))
+		}
+		return page, nil
+	})
+	return lines, more && err == nil, err
+}
+
 // readFile is the file that asked names, by its real path. It is judged
 // before the open and again after it, since another process can swap a file
 // or a folder for a link in between.

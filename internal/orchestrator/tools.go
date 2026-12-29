@@ -92,6 +92,17 @@ type ToolDeps struct {
 	// to the next Watchman turn's orphan sweep. Filled in cmd, since this
 	// package cannot import chatstore (#3014 F1).
 	ChatsGone func(ids []int64)
+	// RunGh runs gh for session_work's pull request (cmd:
+	// watchmanact.GroupRun, killed with its children); nil = only the PR
+	// stored on the session's target.
+	RunGh watchmanact.RunFunc
+	// GitLimit is how long one git command of session_work or session_file
+	// may run; 0 = 10 s.
+	GitLimit time.Duration
+	// limit and git are, in tests, in place of context.WithTimeout and of
+	// the git binary.
+	limit func(context.Context, time.Duration) (context.Context, context.CancelFunc)
+	git   string
 }
 
 // liveFunc is Run as sessionmsg reads it: running = listed and not exited.
@@ -196,11 +207,13 @@ func lockApply(ctx context.Context, d *db.DB, conv int64) (func(), error) {
 	return unlock, nil
 }
 
-// GoalTools are the Watchman goal chat's own write tools (spec
-// 2026-12-13-watchman-chat-session-control §3.1): the watchman surface only,
-// their phone grants in GoalToolGrants. Its session tools are WriteTools.
+// GoalTools are the Watchman goal chat's own tools, on the watchman surface
+// only: close_session (spec 2026-12-13-watchman-chat-session-control §3.1;
+// its phone grants in GoalToolGrants) and the two reads of a session's work
+// (spec 2026-12-29-watchman-manager §1.3). Its other session tools are
+// WriteTools.
 func GoalTools(deps ToolDeps) []*tools.Tool {
-	return []*tools.Tool{closeSessionTool(deps)}
+	return []*tools.Tool{closeSessionTool(deps), sessionWorkTool(deps), sessionFileTool(deps)}
 }
 
 // goalScope is a session tool's scope on a Watchman goal chat (spec

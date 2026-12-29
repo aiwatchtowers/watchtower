@@ -87,6 +87,7 @@ func orchestratorToolDeps(cfg *config.Config, database *db.DB) orchestrator.Tool
 		},
 		WakeMessages:    func() { wakeSessionMessages(cfg) },
 		WakeAutomations: func() { _, _ = wakeAutomations(cfg) },
+		RunGh:           watchmanact.GroupRun,
 		Now:             time.Now,
 	}
 }

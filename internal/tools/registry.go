@@ -347,7 +347,7 @@ type Tool struct {
 	// same parameters, worded for a chat (chatSchemaOf). Calls are still
 	// validated against InputSchema.
 	chatSchema *jsonschema.Schema
-	// needsWorkbench marks a workbench tool (WorkbenchTools): it works only
+	// needsWorkbench marks a workbench tool (WorkbenchTools, NeedsWorkbench): it works only
 	// in a workbench, so a binding with none is offered it only when it takes
 	// workbench_id (ListFor).
 	needsWorkbench bool

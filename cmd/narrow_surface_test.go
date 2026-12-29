@@ -67,7 +67,7 @@ func insertWorkbenchGoalTarget(t *testing.T, d *db.DB) (workbench, target int64)
 // watchmanRowNotRegistered are the names of the Watchman row that have no
 // tool yet (spec 2026-12-29-watchman-manager §1.3, §1.4). The task that
 // registers one takes it out of here.
-var watchmanRowNotRegistered = []string{"session_work", "session_file", "read_goal_channel", "watchman_channel_post"}
+var watchmanRowNotRegistered = []string{"read_goal_channel", "watchman_channel_post"}
 
 // TestAgent04_WatchmanChatMountsExactlyTheSpecSet: the real registry behind
 // the real server (with the server's own tools, get_action and the dependent

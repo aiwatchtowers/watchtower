@@ -55,6 +55,8 @@ type TerminalSession struct {
 	AgentSessionID sql.NullString // the agent's own session id (Claude Code or Codex); NULL on a codex row until its first SessionStart
 	TranscriptPath sql.NullString // agent_transcript_path; GetTerminalSession leaves it unread (sessionagent.LoadSession, TerminalTranscriptPath)
 	WorktreeBranch sql.NullString // worktree_branch: the wt/<slug> branch of the worktree Watchtower created for this row; NULL = none
+	WorktreeBase   string         // worktree_base: the commit WorktreeBranch was cut from; "" with no worktree
+	TargetID       int64          // target_id: the target the session works on; 0 = none
 	AgentState     sql.NullString
 	AgentStateAt   time.Time     // zero when never reported
 	AgentFailure   *AgentFailure // nil when the stored state is no StopFailure
@@ -131,11 +133,12 @@ func (db *DB) GetTerminalSession(id int64) (*TerminalSession, error) {
 		agent_state, agent_state_at, agent_failed_at, agent_error, finished_at IS NOT NULL,
 		agent_turn_end, agent_tool_run, agent_background, agent_background_at, worktree_branch,
 		CASE WHEN chat_question IS NULL THEN '' ELSE COALESCE(chat_question_at, '') END,
-		automation_run_id, `+links+`
+		automation_run_id, COALESCE(worktree_base, ''), COALESCE(target_id, 0), `+links+`
 		FROM terminal_sessions WHERE id = ?`, id).
 		Scan(&s.ID, &s.WorkbenchID, &s.Kind, &s.Title, &s.TitleSource, &s.FolderPath, &s.AgentSessionID,
 			&s.AgentState, &stateAt, &failedAt, &agentError, &s.Finished, &s.TurnEnd, &s.ToolRun,
 			&s.Background, &backgroundAt, &s.WorktreeBranch, &s.ChatQuestionAt, &s.AutomationRunID,
+			&s.WorktreeBase, &s.TargetID,
 			&s.WorkbenchFolderID, &s.ParentSessionID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrTerminalSessionNotFound

@@ -396,6 +396,8 @@ func TestLocalOnlyProof_NoOtherToolReturnsRawText(t *testing.T) {
 var toolsNotSwept = map[string]string{
 	"browser_request":     "opens the app's browser, reads nothing",
 	"get_confluence_page": "reads the page from Confluence over the network; no source that can be ticked is asked",
+	"session_work":        "reads git and the pull request of a session's folder; no source that can be ticked is asked",
+	"session_file":        "reads a file of a session's folder; no source that can be ticked is asked",
 }
 
 // quietCall is a call of a tool that returns no raw text; its answer holds

@@ -90,6 +90,14 @@ func workbenchTools(deps WorkbenchDeps, sessionEnv func() string) []*Tool {
 	return ts
 }
 
+// NeedsWorkbench marks a tool another package builds as working only in the
+// binding's workbench, and returns it: a chat with none is not offered it
+// (ListFor).
+func NeedsWorkbench(t *Tool) *Tool {
+	t.needsWorkbench = true
+	return t
+}
+
 // workbenchIDArg is the optional argument naming the workbench a chat's
 // workbench tool call acts in (AcceptsWorkbenchArg).
 const workbenchIDArg = "workbench_id"
