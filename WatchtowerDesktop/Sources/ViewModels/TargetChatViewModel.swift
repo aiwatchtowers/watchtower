@@ -358,6 +358,38 @@ final class TargetChatViewModel {
         engine.sendDraft(pressed: pressed)
     }
 
+    /// D14: this chat holds only the brainstorm `text` — one owner message,
+    /// the same text — and not a word or a step of a reply, and that message
+    /// can be retried (its run failed; after a restart the stored reply says
+    /// so). Not a conversation yet: Brainstorm pressed again retries here.
+    /// False while a turn is busy, for any other content, and for a failure
+    /// that cannot be retried.
+    func awaitsBrainstormReply(to text: String) -> Bool {
+        guard !engine.isBusy else { return false }
+        engine.refresh()
+        let rows = engine.messages
+        let owners = rows.filter(\.message.isUser)
+        guard owners.count == 1, let owner = owners.first?.message,
+              TargetComposerLogic.isSameBrainstorm(owner.text, text) else { return false }
+        let silent = rows.allSatisfy { row in
+            row.message.isUser || (row.message.isAssistant && row.steps.isEmpty
+                && row.message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        guard silent else { return false }
+        engine.offerRetryOfStoredReply(hiddenPrompt: owner.text)
+        return engine.canRetry
+    }
+
+    /// Retries the failed latest turn, as the chat's Retry does: the owner's
+    /// message is not written again. True once the run has started.
+    func retryBrainstorm() async -> Bool {
+        errorMessage = nil
+        engine.retry()
+        guard isStreaming else { return false }
+        await engine.started()
+        return isStreaming
+    }
+
     /// Stops the running turn or withdraws a queued one; a turn whose rows
     /// are still being written (board #670) ends as stopped once they
     /// landed, and is never sent.

@@ -57,6 +57,19 @@ package enum TargetComposerLogic {
         return (title, lines.joined(separator: "\n"))
     }
 
+    /// Whether two brainstorm texts are the same brainstorm (D14). The sheet
+    /// sends the text as written and the page the title, a blank line and
+    /// the Intent, so the blank lines between the two do not count; every
+    /// other character does. Blank texts are no brainstorm.
+    package static func isSameBrainstorm(_ one: String, _ other: String) -> Bool {
+        func asThePageSendsIt(_ text: String) -> String {
+            let parts = split(text.trimmingCharacters(in: .whitespacesAndNewlines))
+            return brainstormText(title: parts.title, intent: parts.intent)
+        }
+        let first = asThePageSendsIt(one)
+        return !first.isEmpty && first == asThePageSendsIt(other)
+    }
+
     /// What Brainstorm on a target's page sends: the title, a blank line and
     /// the Intent; the title alone when there is no Intent. A title `split`
     /// cut is left out when the Intent still opens with the whole line.

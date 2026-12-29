@@ -45,7 +45,7 @@ requires: feature:next-step
 
 **Every target starts from something you did.** That is the **New Target** composer, **Make a Task** on a track, an idea or a briefing item, **Create task** on a digest, **Target** on a recording's action item, a request to the chat, `watchtower remind`, or a ✅ reaction on a Slack message (Reaction Commands, on by default; depending on trust it may arrive as a proposal to approve). Each keeps a link back to its source.
 
-**Creation never needs the AI.** **Create** saves the target exactly as written: the first line is the title, the rest is the **Intent**, and no due date is set. A first line longer than 120 characters is cut at a word for the title and kept whole at the top of the Intent. **Brainstorm** saves the target the same way first, then sends your text to its chat; if the AI is down, the target still exists and the chat shows the error.
+**Creation never needs the AI.** **Create** saves the target exactly as written: the first line is the title, the rest is the **Intent**, and no due date is set. A first line longer than 120 characters is cut at a word for the title and kept whole at the top of the Intent. **Brainstorm** saves the target the same way first, then sends your text to its chat; if the AI is down, the target still exists and your text stays in the chat with the reason and **Retry**. **Retry**, or **Brainstorm** pressed again with the same text, sends it again in the same chat.
 
 **The assistant works only on your instruction.** In a discussion it proposes changes as cards you **Approve** or **Reject**. On a direct instruction ("break this down", "set the deadline to Friday") it applies edits to this target and its new sub-targets at once.
 

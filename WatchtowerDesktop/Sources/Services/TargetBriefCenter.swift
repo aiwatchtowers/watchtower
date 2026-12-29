@@ -97,6 +97,32 @@ final class TargetBriefCenter {
     /// (the tab could not be created).
     var makeChatVM: ((Target) async throws -> TargetChatViewModel?)?
 
+    /// D14: the chat in which this same brainstorm text got no word of a
+    /// reply, when the target's active chat is that one; nil otherwise.
+    /// Asked first when a job starts: Brainstorm pressed again retries
+    /// there, with no new tab and no second copy of the message. Not wired
+    /// (tests of the queue alone): every brief is sent through `makeChatVM`.
+    var retryChat: ((Target, String) async -> TargetChatViewModel?)?
+
+    /// Wires the chat choice to the target's chat container (`AppState`
+    /// hands it out through `TargetAssistantCenter`, so the page later
+    /// resolves the SAME container and tab VM — never two VMs on one
+    /// conversation). `container` answers nil while there is no database.
+    func wire(container: @escaping @MainActor (Target) -> TargetAssistantViewModel?) {
+        makeChatVM = { target in
+            guard let container = container(target) else { return nil }
+            // The brainstorm's chat, chosen now that the job starts (D12):
+            // the empty active chat, or a new tab beside a conversation.
+            guard let chat = await container.brainstormChat() else {
+                throw TargetBrainstormChatError(reason: container.errorMessage)
+            }
+            return chat
+        }
+        retryChat = { target, text in
+            await container(target)?.brainstormRetryChat(for: text)
+        }
+    }
+
     /// A brief that went back into a chat's box (`returnBrief`): the copy is
     /// taken out again when the target's next brief is due, so the text goes
     /// out once and never also waits in a box. The record lasts only while
@@ -204,8 +230,13 @@ final class TargetBriefCenter {
             failToStart(next.id, message: "Database not available")
             return
         }
+        let retryChat = retryChat
         task = Task { [weak self] in
             do {
+                if let unanswered = await retryChat?(next.request.target, next.request.text) {
+                    await self?.rerun(next, on: unanswered)
+                    return
+                }
                 let chatVM = try await makeChatVM(next.request.target)
                 await self?.run(next, chatVM: chatVM)
             } catch {
@@ -238,6 +269,20 @@ final class TargetBriefCenter {
             let returned = returnBrief(next, to: chatVM)
             failToStart(next.id, message: (chatVM.errorMessage ?? "The brief could not be sent")
                 + (returned ? Self.backInTheBox : " — re-ask here."))
+            return
+        }
+        await watch(next.id, chatVM: chatVM)
+    }
+
+    /// D14: the job's text is already the one message of `chatVM` and got no
+    /// reply. Its Retry runs instead of a send, and the run is followed like
+    /// a sent one. A retry that does not start fails visibly; nothing goes
+    /// into the box, since the message is in the chat.
+    private func rerun(_ next: (id: BriefJob.ID, request: BriefJob.Request), on chatVM: TargetChatViewModel) async {
+        takeOutReturnedCopy(of: next.request.target.id)
+        setVM(chatVM, for: next.id)
+        guard await chatVM.retryBrainstorm() else {
+            failToStart(next.id, message: "The brainstorm could not be retried. Press Brainstorm again.")
             return
         }
         await watch(next.id, chatVM: chatVM)

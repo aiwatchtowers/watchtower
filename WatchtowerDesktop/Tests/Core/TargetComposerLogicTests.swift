@@ -134,4 +134,30 @@ final class TargetComposerLogicTests: XCTestCase {
         XCTAssertEqual(TargetComposerLogic.brainstormText(title: "Wait…", intent: "Waiting is fine."),
                        "Wait…\n\nWaiting is fine.", "only a cut at the title's length counts")
     }
+
+    /// D14: the sheet sends the text as written, the page sends the title, a
+    /// blank line and the Intent. Both are the same brainstorm when only the
+    /// blank lines between the two differ; a changed word is another one.
+    func testSameBrainstormIgnoresOnlyTheBlankLinesAfterTheTitle() {
+        let written = "Prepare the client demo\nShow the new report.\n\nThe call is on Friday."
+        let parts = TargetComposerLogic.split(written)
+        let fromPage = TargetComposerLogic.brainstormText(title: parts.title, intent: parts.intent)
+        XCTAssertNotEqual(written, fromPage)
+        XCTAssertTrue(TargetComposerLogic.isSameBrainstorm(written, fromPage))
+        XCTAssertTrue(TargetComposerLogic.isSameBrainstorm("  " + written + "\n", written))
+        XCTAssertTrue(TargetComposerLogic.isSameBrainstorm("Call the bank", "Call the bank"))
+
+        // A cut title: the page sends the Intent alone, which is the text.
+        let long = String(repeating: "word ", count: 60).trimmingCharacters(in: .whitespaces) + "\nThe rest."
+        let cut = TargetComposerLogic.split(long)
+        XCTAssertTrue(TargetComposerLogic.isSameBrainstorm(
+            long, TargetComposerLogic.brainstormText(title: cut.title, intent: cut.intent)))
+
+        XCTAssertFalse(TargetComposerLogic.isSameBrainstorm(written, written + " At noon."))
+        XCTAssertFalse(TargetComposerLogic.isSameBrainstorm(written, "Prepare the client demo"))
+        XCTAssertFalse(TargetComposerLogic.isSameBrainstorm(
+            written, "Prepare the client demo\nShow the new report.\nThe call is on Friday."),
+            "a blank line inside the Intent is the owner's text")
+        XCTAssertFalse(TargetComposerLogic.isSameBrainstorm("", ""))
+    }
 }

@@ -716,22 +716,13 @@ final class AppState {
     /// its own TargetsViewModel — the ad-hoc-VM precedent from
     /// CreateTargetSheet's promote path.
     private func wireTargetBriefCenter() {
-        targetBriefCenter.makeChatVM = { [weak self] target in
+        targetBriefCenter.wire { [weak self] target in
             guard let self, let manager = self.databaseManager else { return nil }
-            // Route through the assistant center so the detail screen
-            // later resolves the SAME container (and tab VM) — never
-            // two VMs on one conversation.
-            let container = self.targetAssistantCenter.container(
+            return self.targetAssistantCenter.container(
                 for: target,
                 viewModel: TargetsViewModel(dbManager: manager, tower: screenTower),
                 dbManager: manager
             )
-            // The brainstorm's chat, chosen now that the job starts (D12):
-            // the empty active chat, or a new tab beside a conversation.
-            guard let chat = await container.brainstormChat() else {
-                throw TargetBrainstormChatError(reason: container.errorMessage)
-            }
-            return chat
         }
         targetBriefCenter.targetExists = { [weak self] id in
             guard let manager = self?.databaseManager else { return true }

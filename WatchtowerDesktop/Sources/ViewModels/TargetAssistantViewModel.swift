@@ -154,6 +154,16 @@ final class TargetAssistantViewModel {
         return activeChat
     }
 
+    /// D14: the active chat, when it holds only this same brainstorm text
+    /// and no word of a reply (`TargetChatViewModel.awaitsBrainstormReply`):
+    /// Brainstorm pressed again retries there instead of opening a tab.
+    /// Nil for every other chat; `brainstormChat()` then chooses as ever.
+    func brainstormRetryChat(for text: String) async -> TargetChatViewModel? {
+        while let creating { _ = await creating.value }
+        guard let chat = activeChat, chat.awaitsBrainstormReply(to: text) else { return nil }
+        return chat
+    }
+
     /// No message, sent or being sent: a failed read counts as "has messages".
     private func isUnused(_ chat: TargetChatViewModel, conversationID: Int64) -> Bool {
         guard !chat.hasPendingWork, !chat.isStreaming else { return false }

@@ -379,6 +379,170 @@ final class TargetCreationModelTests: XCTestCase {
         XCTAssertEqual(chat?.inputText, "", "one copy: the message, not a second one in the box")
     }
 
+    // MARK: - Brainstorm again (D14)
+
+    /// The app's own wiring (`TargetBriefCenter.wire`) over a target's chat
+    /// container whose chats talk to `service()` as it is at that moment.
+    /// A second call on the same centre is the app after a restart: new
+    /// containers and chat view models over the same database.
+    private func wire(
+        _ center: TargetBriefCenter,
+        _ manager: DatabaseManager,
+        service: @escaping () -> any AIServiceProtocol
+    ) -> TargetAssistantCenter {
+        let assistants = TargetAssistantCenter { target, targets, manager in
+            TargetAssistantViewModel(target: target, viewModel: targets, dbManager: manager) { conversationID in
+                TargetChatViewModel(target: target, viewModel: targets, dbManager: manager,
+                                    conversationID: conversationID, aiService: service())
+            }
+        }
+        center.watchPause = { await Task.yield() }
+        center.wire { target in
+            assistants.container(for: target,
+                                 viewModel: TargetsViewModel(dbManager: manager, tower: manager.fakeTower),
+                                 dbManager: manager)
+        }
+        return assistants
+    }
+
+    private func chatTitles(_ manager: DatabaseManager, targetID: Int) throws -> [String] {
+        try manager.dbPool.read { db in
+            try ChatConversationQueries.fetchAllByContext(db, type: "target", id: String(targetID)).map(\.title)
+        }
+    }
+
+    private func replies(_ manager: DatabaseManager, targetID: Int) throws -> [String] {
+        try manager.dbPool.read { db in
+            try String.fetchAll(db, sql: """
+                SELECT m.text FROM chat_messages m JOIN chat_conversations c ON c.id = m.conversation_id
+                WHERE c.context_type = 'target' AND c.context_id = ? AND m.role = 'assistant' AND m.text <> ''
+                ORDER BY m.id
+                """, arguments: [String(targetID)])
+        }
+    }
+
+    /// D14: a brainstorm whose text got no word of a reply is not a
+    /// conversation yet. Brainstorm pressed again, from the page, does what
+    /// Retry does there: the same tab, the one message, and the reply
+    /// arrives. The same after a restart, on new view models.
+    func testBrainstormAgainAfterNoReplyRetriesInTheSameTab() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        for restarts in [false, true] {
+            let center = TargetBriefCenter()
+            let failing = MockClaudeService(error: NoProvider())
+            let answering = MockClaudeService(events: [.sessionID("s1"), .text("What must the client see?"), .done])
+            let service = SwitchedService(failing)
+            var assistants = wire(center, manager) { service }
+            let model = makeModel(manager, center: center)
+
+            let created = await model.brainstorm(Self.text, prefill: nil)
+            await center.task?.value
+            let target = try XCTUnwrap(created)
+            XCTAssertEqual(center.phase(for: target.id),
+                           .failed(targetID: target.id, message: "No AI provider is connected"))
+            XCTAssertEqual(try chatTitles(manager, targetID: target.id), ["Brainstorm"])
+
+            // The provider is back. The chat's view model is the same one,
+            // unless the app was restarted in between.
+            service.current = answering
+            if restarts { assistants = wire(center, manager) { service } }
+            // The page's button: the title, a blank line and the Intent.
+            center.startBrief(target: target,
+                              text: TargetComposerLogic.brainstormText(title: target.text, intent: target.intent))
+            await center.task?.value
+
+            XCTAssertEqual(try chatTitles(manager, targetID: target.id), ["Brainstorm"], "no new tab")
+            XCTAssertEqual(try ownerMessages(manager, targetID: target.id), [Self.text], "no second copy")
+            XCTAssertEqual(try replies(manager, targetID: target.id), ["What must the client see?"])
+            XCTAssertEqual(answering.prompts.count, 1)
+            XCTAssertEqual(center.phase(for: target.id), .idle, "the old reason goes with the reply")
+            let container = assistants.container(
+                for: target, viewModel: TargetsViewModel(dbManager: manager, tower: manager.fakeTower),
+                dbManager: manager)
+            XCTAssertEqual(container.activeChat?.inputText, "", "nothing is put into the box")
+        }
+    }
+
+    /// A retried brainstorm that fails again is a failure like the first,
+    /// still one tab and one message, and can be retried once more.
+    func testARetriedBrainstormThatFailsAgainStaysRetryable() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let center = TargetBriefCenter()
+        let answering = MockClaudeService(events: [.sessionID("s1"), .text("What must the client see?"), .done])
+        let service = SwitchedService(MockClaudeService(error: NoProvider()))
+        _ = wire(center, manager) { service }
+        let model = makeModel(manager, center: center)
+        let created = await model.brainstorm(Self.text, prefill: nil)
+        await center.task?.value
+        let target = try XCTUnwrap(created)
+
+        center.startBrief(target: target, text: Self.text)
+        await center.task?.value
+        XCTAssertEqual(center.phase(for: target.id),
+                       .failed(targetID: target.id, message: "No AI provider is connected"))
+        XCTAssertEqual(try ownerMessages(manager, targetID: target.id), [Self.text])
+
+        service.current = answering
+        center.startBrief(target: target, text: Self.text)
+        await center.task?.value
+        XCTAssertEqual(try chatTitles(manager, targetID: target.id), ["Brainstorm"])
+        XCTAssertEqual(try ownerMessages(manager, targetID: target.id), [Self.text])
+        XCTAssertEqual(try replies(manager, targetID: target.id), ["What must the client see?"])
+        XCTAssertEqual(center.phase(for: target.id), .idle)
+    }
+
+    /// The text has changed since: the old message would send the old words,
+    /// so the new ones go to a new tab and the old chat stays as it was.
+    func testBrainstormAgainWithChangedTextOpensANewTab() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let center = TargetBriefCenter()
+        let answering = MockClaudeService(events: [.sessionID("s1"), .text("What must the client see?"), .done])
+        let service = SwitchedService(MockClaudeService(error: NoProvider()))
+        _ = wire(center, manager) { service }
+        let model = makeModel(manager, center: center)
+        let created = await model.brainstorm(Self.text, prefill: nil)
+        await center.task?.value
+        let target = try XCTUnwrap(created)
+
+        service.current = answering
+        let changed = "Prepare the client demo\n\nShow the old report instead."
+        center.startBrief(target: target, text: changed)
+        await center.task?.value
+
+        XCTAssertEqual(try chatTitles(manager, targetID: target.id), ["Brainstorm", "Brainstorm 2"])
+        XCTAssertEqual(try ownerMessages(manager, targetID: target.id), [Self.text, changed])
+        XCTAssertEqual(answering.prompts, [changed])
+        XCTAssertEqual(center.phase(for: target.id), .idle)
+    }
+
+    /// A reply that broke off after its first words is a conversation: the
+    /// same text pressed again goes to a new tab, as beside any chat.
+    func testBrainstormAgainAfterAPartialReplyOpensANewTab() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let center = TargetBriefCenter()
+        let answering = MockClaudeService(events: [.sessionID("s2"), .text("What must the client see?"), .done])
+        let service = SwitchedService(MockClaudeService(
+            events: [.sessionID("s1"), .text("What must")], thenError: NoProvider()))
+        _ = wire(center, manager) { service }
+        let model = makeModel(manager, center: center)
+        let created = await model.brainstorm(Self.text, prefill: nil)
+        await center.task?.value
+        let target = try XCTUnwrap(created)
+        XCTAssertEqual(try replies(manager, targetID: target.id), ["What must"])
+
+        service.current = answering
+        center.startBrief(target: target, text: Self.text)
+        await center.task?.value
+
+        XCTAssertEqual(try chatTitles(manager, targetID: target.id), ["Brainstorm", "Brainstorm 2"])
+        XCTAssertEqual(try ownerMessages(manager, targetID: target.id), [Self.text, Self.text])
+        XCTAssertEqual(try replies(manager, targetID: target.id), ["What must", "What must the client see?"])
+    }
+
     /// A send that never started gives the text back to the chat's box.
     /// Brainstorm pressed again sends it once and takes that copy out; words
     /// the owner added there stay.
@@ -417,5 +581,59 @@ final class TargetCreationModelTests: XCTestCase {
             XCTAssertEqual(chat.inputText, added, "no copy of the sent text stays in the box")
             XCTAssertEqual(center.phase(for: target.id), .idle)
         }
+    }
+}
+
+/// One service for a chat's whole life whose answers the test changes: the
+/// provider that was away comes back under the same chat view model.
+private final class SwitchedService: AIServiceProtocol, @unchecked Sendable {
+    private let lock = NSLock()
+    private var service: MockClaudeService
+
+    var current: MockClaudeService {
+        get { lock.withLock { service } }
+        set { lock.withLock { service = newValue } }
+    }
+
+    init(_ service: MockClaudeService) {
+        self.service = service
+    }
+
+    func withPrompt(elsewhere _: String) -> any AIServiceProtocol { self }
+
+    func stream(
+        prompt: String,
+        systemPrompt: String?,
+        sessionID: String?,
+        dbPath: String?,
+        model: String?,
+        provider: String?,
+        toolMode: ChatToolMode?
+    ) -> AsyncThrowingStream<StreamEvent, Error> {
+        current.stream(prompt: prompt, systemPrompt: systemPrompt, sessionID: sessionID, dbPath: dbPath,
+                       model: model, provider: provider, toolMode: toolMode)
+    }
+
+    /// A database chat's turn (`ai query --persist`): the scripted events
+    /// with the run's writes (`FakeEmbeddedPersist.wrap`).
+    func stream( // swiftlint:disable:this function_parameter_count
+        prompt: String,
+        systemPrompt: String?,
+        dbPath: String?,
+        model: String?,
+        provider: String?,
+        toolMode: ChatToolMode?,
+        readFolder: String?,
+        ownerInstructions: Bool,
+        purpose: String?,
+        readFolderAskID: Int64?,
+        readFolderRoundID: Int64?,
+        persist: ChatQueryPersist
+    ) -> AsyncThrowingStream<StreamEvent, Error> {
+        FakeEmbeddedPersist.wrap({ [self] in
+            stream(prompt: prompt, systemPrompt: systemPrompt, sessionID: nil, dbPath: dbPath, model: model,
+                   provider: provider, toolMode: toolMode, readFolder: readFolder, ownerInstructions: ownerInstructions,
+                   purpose: purpose, readFolderAskID: readFolderAskID, readFolderRoundID: readFolderRoundID)
+        }, dbPath: dbPath, persist: persist, provider: provider)
     }
 }
