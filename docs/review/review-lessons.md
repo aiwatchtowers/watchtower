@@ -4096,3 +4096,14 @@ Entry format:
 - rule-gap (candidate, dim 7): *a unit test of a ticker pass (`check…` called by hand) sets its state on a subscription with no reader of its own; a live subscription re-reads after each wake and replaces the state under test.*
 - rule-gap (candidate, dim 7): *a value folded over several subscribers (lowest or highest mark) gets a test with two subscribers that differ, so the other fold fails.*
 - outcome: TBD
+
+## 2026-12-29 — fix/watchman-delivery-status (#1483: the goal's chat hears what became of its queued lines; panel: prosecutor + codex + silent-failure-hunter + pr-test-analyzer + code-reviewer; judged after two fix rounds, by reading plus one query plan on a copy of the tables, no test runs) — verdict: approve (minors fixed on the branch)
+
+- contested: `ReturnLost` stored as not_running. Mapping left alone, since changing it would alter how finish lines are requeued; the wording stopped promising that nothing was typed. [6]
+- contested: a scan of `session_messages` on each 2 s tick. Accepted for a small table. [4]
+- false-positive: none refuted; the 8-day window and the repeated logging are real but accepted limits. [6/9]
+- miss: the prosecutor flagged the tick's query, but no lane saw that a bound `context_type` cannot use the partial index, so each goal line scans all conversations. [4]
+- weak-dimension: 4. The query was judged by its text, not by its plan.
+- rule-gap (candidate, dim 4): *a query on a tick that relies on a partial index writes the index's WHERE value as a constant, never a bound parameter, and its EXPLAIN QUERY PLAN is read once.*
+- rule-gap (candidate, dim 6): *a message that says "nothing happened" is checked against every path that stores its reason code.*
+- outcome: TBD

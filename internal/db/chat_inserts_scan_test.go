@@ -106,7 +106,7 @@ func TestChatMessageInserts_AllLink(t *testing.T) {
 	for _, writer := range []string{
 		"chatstore/embedded.go:beginEmbedded",
 		"chatstore/commands.go:chatMessageAppend",
-		"watchmanact/goal_reached.go:insertChatNote",
+		"watchmanact/goal_reached.go:InsertChatNote",
 		"chatstore/store.go:insertMessageTx",
 	} {
 		assert.True(t, slices.Contains(inserting, writer), "the scan no longer sees %s", writer)
