@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"watchtower/internal/agentkind"
@@ -37,12 +39,36 @@ func inheritableTargetsSQL() string {
 // without one gets, so that Watchman covers it (inheritableTargetsSQL); 0 =
 // none.
 func (db *DB) InheritableTarget(ctx context.Context, parent int64) (int64, error) {
+	return inheritableTarget(ctx, db, parent)
+}
+
+func inheritableTarget(ctx context.Context, q Querier, parent int64) (int64, error) {
 	var target int64
-	err := db.QueryRowContext(ctx, `SELECT target_id FROM (`+inheritableTargetsSQL()+`) WHERE id = ?`, parent).Scan(&target)
+	err := q.QueryRowContext(ctx, `SELECT target_id FROM (`+inheritableTargetsSQL()+`) WHERE id = ?`, parent).Scan(&target)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, fmt.Errorf("reading the armed target of session %d: %w", parent, err)
 	}
 	return target, nil
+}
+
+// InheritedTargetAtStart is the target a sub-session of session parent takes
+// from it now, for a start that read target as the parent's a moment ago; 0 =
+// none. Read in the transaction that writes the row, so a parent whose target
+// changed or was taken back in between passes on what it has, never the old
+// one. A finished parent passes on only target itself, while that is still its
+// target and armed: the start is then a restart of a sub-session it had.
+func InheritedTargetAtStart(ctx context.Context, q Querier, parent, target int64) (int64, error) {
+	now, err := inheritableTarget(ctx, q, parent)
+	if err != nil || now != 0 {
+		return now, err
+	}
+	err = q.QueryRowContext(ctx, armedTargetsCTE(watchmanArmingTable)+`
+		SELECT target_id FROM terminal_sessions WHERE id = ? AND target_id = ? AND finished_at IS NOT NULL AND `+NotDeletingSQL+`
+		  AND target_id IN (SELECT id FROM sub)`, parent, target).Scan(&now)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("reading the target of session %d: %w", parent, err)
+	}
+	return now, nil
 }
 
 // BindArmedChildren gives live sub-sessions their parent's target when that
@@ -111,20 +137,178 @@ func SessionTargetInherited(ctx context.Context, q Querier, sessionID int64) (bo
 	return true, nil
 }
 
-// HelperLiveParent is the nearest session above sessionID that still works
-// (not finished, not being deleted), going up while the target is inherited;
-// 0 for a session whose target is its own or with nobody left above. Work the
-// two do on one branch lands with that session's.
+// HelperLiveParent is the nearest session above sessionID that still works and
+// that Watchman covers (live and armed, armedSessionsFrom), going up while the
+// target is inherited; a parent Watchman restarted counts as the session that
+// replaced it. 0 for a session whose target is its own or with nobody such
+// above: only a covered session's work is reviewed and merged by Watchman, so
+// only then does the work the two do on one branch land with that session's.
 func HelperLiveParent(ctx context.Context, q Querier, sessionID int64) (int64, error) {
 	var id int64
-	err := q.QueryRowContext(ctx, `WITH RECURSIVE up(id, parent, inherited, live, depth) AS (
+	err := q.QueryRowContext(ctx, `WITH RECURSIVE up(id, parent, inherited, depth, hops) AS (
 			SELECT id, parent_session_id, target_inherited, 0, 0 FROM terminal_sessions WHERE id = ? AND `+NotDeletingSQL+`
-			UNION ALL
-			SELECT p.id, p.parent_session_id, p.target_inherited, p.finished_at IS NULL AND p.`+NotDeletingSQL+`, up.depth + 1
-			FROM up JOIN terminal_sessions p ON p.id = up.parent WHERE up.inherited = ? AND up.depth < 16
-		) SELECT id FROM up WHERE live ORDER BY depth LIMIT 1`, sessionID, targetInherited).Scan(&id)
+			UNION
+			SELECT p.id, p.parent_session_id, p.target_inherited, up.depth + 1, up.hops + 1
+			FROM up JOIN terminal_sessions p ON p.id = up.parent WHERE up.inherited = ? AND up.hops < 16
+			UNION
+			SELECT r.id, r.parent_session_id, r.target_inherited, up.depth, up.hops + 1
+			FROM up JOIN watchman_starts s ON s.replaces_session_id = up.id AND s.session_id <> 0
+			JOIN terminal_sessions r ON r.id = s.session_id WHERE up.depth > 0 AND up.hops < 16
+		) SELECT id FROM up WHERE depth > 0 AND id IN (SELECT id FROM (`+armedSessionsFrom()+`))
+		ORDER BY depth, id DESC LIMIT 1`, sessionID, targetInherited).Scan(&id)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, fmt.Errorf("reading the session above session %d: %w", sessionID, err)
 	}
 	return id, nil
+}
+
+// WatchmanWorkingSession is sessionID, or the session Watchman restarted it
+// as, when that one is live and covered by Watchman; 0 = neither is. A session
+// already purged is still followed to its replacement.
+func WatchmanWorkingSession(ctx context.Context, q Querier, sessionID int64) (int64, error) {
+	var id int64
+	err := q.QueryRowContext(ctx, `WITH RECURSIVE me(id, hops) AS (
+			SELECT ?, 0
+			UNION
+			SELECT s.session_id, me.hops + 1 FROM me JOIN watchman_starts s ON s.replaces_session_id = me.id AND s.session_id <> 0
+			WHERE me.hops < 16
+		) SELECT id FROM me WHERE id IN (SELECT id FROM (`+armedSessionsFrom()+`)) ORDER BY hops DESC LIMIT 1`, sessionID).Scan(&id)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("reading whether session %d still works: %w", sessionID, err)
+	}
+	return id, nil
+}
+
+// HelperTarget is the target sessionID has now when it inherited it, else was,
+// the one an item of the session was queued with: BindArmedChildren may give
+// the session a target, or another one, while the item waits.
+func HelperTarget(ctx context.Context, q Querier, sessionID, was int64) (int64, error) {
+	var target int64
+	err := q.QueryRowContext(ctx, `SELECT target_id FROM terminal_sessions
+		WHERE id = ? AND target_inherited = ? AND target_id IS NOT NULL AND `+NotDeletingSQL, sessionID, targetInherited).Scan(&target)
+	if errors.Is(err, sql.ErrNoRows) {
+		return was, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("reading the target of session %d: %w", sessionID, err)
+	}
+	return target, nil
+}
+
+// RetargetWatchmanItem moves a deciding item to target while the caller holds
+// its lease; false when the lease is stale.
+func (db *DB) RetargetWatchmanItem(id int64, lease time.Time, target int64) (bool, error) {
+	res, err := db.Exec(`UPDATE watchman_items SET target_id = ? WHERE id = ? AND state = 'deciding' AND lease_until = ?`,
+		wmNullID(target), id, wmTime(lease))
+	if err != nil {
+		return false, fmt.Errorf("moving watchman item %d to target %d: %w", id, target, err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// The merge a helper's approved review still owes, kept in the error of its
+// done review_code item. While a covered parent works on the helper's branch
+// the merge waits for that parent (HelperMergeWaits); when the parent goes
+// without landing the work the merge is queued and the mark says so
+// (HelperMergeLeft). The mark carries the parent and the branch, so it reads
+// the same after a restart and after either session is purged.
+//
+// Writers: the Approve writes the first with the outcome, in one transaction;
+// QueueLeftHelperMerge swaps it for the second, and a parent's approval that
+// holds the work clears it (SetWatchmanItemError). Both are compare-and-sets
+// on the first, so one of them wins and the other writes nothing.
+const (
+	helperMergeWaits  = "the merge waits for session #"
+	helperMergeLeft   = "the merge was left by session #"
+	helperMergeBranch = " on branch "
+)
+
+// HelperMergeWaits is the mark of a merge that waits for session parent, which
+// works on branch.
+func HelperMergeWaits(parent int64, branch string) string {
+	return helperMergeWaits + strconv.FormatInt(parent, 10) + helperMergeBranch + branch
+}
+
+// ParseHelperMergeWaits reads HelperMergeWaits back; ok false for another text.
+func ParseHelperMergeWaits(mark string) (parent int64, branch string, ok bool) {
+	rest, ok := strings.CutPrefix(mark, helperMergeWaits)
+	if !ok {
+		return 0, "", false
+	}
+	id, branch, ok := strings.Cut(rest, helperMergeBranch)
+	if !ok {
+		return 0, "", false
+	}
+	parent, err := strconv.ParseInt(id, 10, 64)
+	return parent, branch, err == nil
+}
+
+// WaitingHelperMerges lists the approved reviews whose merge waits for the
+// helper's parent (HelperMergeWaits), oldest first.
+func (db *DB) WaitingHelperMerges(ctx context.Context) ([]WatchmanItem, error) {
+	return db.watchmanItemsWhere(ctx, `kind = 'review_code' AND state = 'done' AND outcome = 'approved'
+		AND substr(error, 1, ?) = ? ORDER BY id`, len(helperMergeWaits), helperMergeWaits)
+}
+
+// QueueLeftHelperMerge queues merge, the merge item of review's round, and
+// turns review's waiting mark into the left one, in one transaction. queued is
+// false, with nothing written, when the mark is no longer there or the item
+// was taken back meanwhile (WATCHMAN-04).
+func (db *DB) QueueLeftHelperMerge(review, merge WatchmanItem) (queued bool, err error) {
+	left := helperMergeLeft + strings.TrimPrefix(review.Error, helperMergeWaits)
+	err = db.WithTx(func(tx *sql.Tx) error {
+		armed, err := WatchmanItemArmedTx(tx, merge.SessionID, merge.TargetID)
+		if err != nil || !armed {
+			return err
+		}
+		res, err := tx.Exec(`UPDATE watchman_items SET error = ? WHERE id = ? AND state = 'done' AND error = ?`, left, review.ID, review.Error)
+		if err != nil {
+			return fmt.Errorf("releasing the merge of watchman item %d: %w", review.ID, err)
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return err
+		}
+		queued = true
+		_, _, err = QueueWatchmanMergeTx(tx, merge)
+		return err
+	})
+	return queued && err == nil, err
+}
+
+// HelperMergeWasLeft reports whether round is a helper's whose merge its
+// parent left behind (QueueLeftHelperMerge).
+func HelperMergeWasLeft(ctx context.Context, q Querier, round int64) (bool, error) {
+	var n int
+	err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM watchman_items WHERE kind = 'review_code' AND state = 'done'
+		AND round_id = ? AND substr(error, 1, ?) = ?`, round, len(helperMergeLeft), helperMergeLeft).Scan(&n)
+	if err != nil {
+		return false, fmt.Errorf("reading who left the merge of round %d: %w", round, err)
+	}
+	return n > 0, nil
+}
+
+// OtherRoundMerges lists the merge items of approved rounds that other
+// sessions of the workbench did on branch, newest first, without the
+// superseded ones.
+func (db *DB) OtherRoundMerges(ctx context.Context, workbenchID, sessionID int64, branch string) ([]WatchmanItem, error) {
+	return db.watchmanItemsWhere(ctx, `kind = 'merge' AND ref_kind = 'round' AND workbench_id = ? AND COALESCE(session_id, 0) <> ?
+		AND question = ? AND outcome <> 'superseded' ORDER BY id DESC`, workbenchID, sessionID, branch)
+}
+
+func (db *DB) watchmanItemsWhere(ctx context.Context, where string, args ...any) ([]WatchmanItem, error) {
+	rows, err := db.QueryContext(ctx, `SELECT `+watchmanItemCols+` FROM watchman_items WHERE `+where, args...)
+	if err != nil {
+		return nil, fmt.Errorf("listing watchman items: %w", err)
+	}
+	defer rows.Close()
+	var out []WatchmanItem
+	for rows.Next() {
+		it, err := scanWatchmanItem(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *it)
+	}
+	return out, rows.Err()
 }

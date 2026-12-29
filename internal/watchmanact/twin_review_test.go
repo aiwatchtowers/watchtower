@@ -65,11 +65,17 @@ func newReviewEnv(t *testing.T) *reviewEnv {
 	}
 	// The head's tree is the reviewed tree; anything else (an Approve's merge
 	// item's gh and git) never runs for real here.
-	e.twin.d.Run = func(_ context.Context, _, name string, args ...string) ([]byte, error) {
+	e.twin.d.Run = func(_ context.Context, dir, name string, args ...string) ([]byte, error) {
 		if name == "git" && len(args) > 0 && args[0] == "rev-parse" && strings.HasSuffix(args[len(args)-1], "^{tree}") {
 			e.baseMu.Lock()
 			defer e.baseMu.Unlock()
 			return []byte(e.place.Round.TreeSHA + "\n"), nil
+		}
+		if strings.Join(append([]string{name}, args...), " ") == repoDirCmd {
+			if dir == "/tmp/clone" {
+				return []byte("/tmp/clone/.git\n"), nil
+			}
+			return []byte("/tmp/acme/.git\n"), nil
 		}
 		return nil, fmt.Errorf("no %s %v in review tests", name, args)
 	}
@@ -206,11 +212,17 @@ func TestReviewApprove_HelperOnParentsBranchQueuesNoMerge(t *testing.T) {
 		onRead func(e *reviewEnv, parent int64) // while the parent's place is read
 		merges int
 	}{
-		"the parent's folder":                   {},
-		"the same tip read from another folder": {above: func(p *ReviewPlace) { p.Round.FolderRoot = "/tmp/other" }},
-		"a branch of its own":                   {above: func(p *ReviewPlace) { p.Branch, p.Round.FolderRoot = "task/parent", "/tmp/other" }, merges: 1},
-		"the same branch name in another repository": {above: func(p *ReviewPlace) {
+		"the parent's folder": {},
+		"another worktree of the repository, on another tip": {above: func(p *ReviewPlace) {
 			p.Round.FolderRoot, p.Round.HeadSHA = "/tmp/other", "h9"
+		}},
+		"a branch of its own": {above: func(p *ReviewPlace) { p.Branch, p.Round.FolderRoot = "task/parent", "/tmp/other" }, merges: 1},
+		"the same branch and tip in another repository": {above: func(p *ReviewPlace) {
+			p.Round.FolderRoot = "/tmp/clone"
+		}, merges: 1},
+		"the parent is not under Watchman": {change: func(e *reviewEnv, _ int64) {
+			_, err := e.db.DeleteWatchmanArming("target", e.target)
+			e.must(err)
 		}, merges: 1},
 		"the parent has nothing to review":     {above: func(p *ReviewPlace) { *p = ReviewPlace{Empty: true} }, merges: 1},
 		"the parent finished":                  {change: finish, merges: 1},
@@ -272,9 +284,10 @@ func TestReviewApprove_HelperParentUnreadable(t *testing.T) {
 }
 
 // helperOfNewParent makes the env's session a helper that inherited its
-// target from a new live session, whose id it answers.
+// target, armed, from a new live session, whose id it answers.
 func (e *reviewEnv) helperOfNewParent() int64 {
 	e.t.Helper()
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: e.target, ArmedAt: time.Now(), ArmedBy: "cli"}))
 	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id)
 		VALUES (?, 'claude', 'Parent', '/tmp/acme', 'uuid-parent', ?)`, e.wb, e.target)
 	e.must(err)

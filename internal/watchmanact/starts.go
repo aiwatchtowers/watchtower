@@ -66,6 +66,9 @@ type StartReq struct {
 	// ParentSessionID is the parent of a restarted sub-session, which the
 	// replacement keeps (0 = none).
 	ParentSessionID int64
+	// TargetInherited: that sub-session had TargetID from its parent
+	// (StartPlace.TargetInherited).
+	TargetInherited bool
 	// NextTask marks the drive's start for open leaves: the claim refuses it
 	// while the drive is held (db.WatchmanDriveHeld).
 	NextTask bool
@@ -619,7 +622,7 @@ func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, si
 	startCtx := db.WithWatchmanStartClaim(workbenchgit.WithUnattendedCheckout(ctx), id)
 	if r.placed() {
 		sid, err = t.d.StartSessionIn(startCtx, StartPlace{WorkbenchID: r.WorkbenchID, TargetID: r.TargetID, Brief: r.Brief, Dir: r.Dir, Agent: r.Agent,
-			FolderID: r.FolderID, ParentSessionID: r.ParentSessionID})
+			FolderID: r.FolderID, ParentSessionID: r.ParentSessionID, TargetInherited: r.TargetInherited})
 	} else {
 		sid, err = t.d.StartSession(startCtx, r.WorkbenchID, r.TargetID, r.Brief)
 	}

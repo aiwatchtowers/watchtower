@@ -1684,6 +1684,21 @@ func TestStall_RestartedSubSessionKeepsItsParent(t *testing.T) {
 	require.NotContains(t, counted, e.newSessions[0])
 }
 
+// The replacement of a helper is a helper too: it inherited the target, or it
+// would have to finish its parent's leaves and could close them. One given its
+// target by name stays its owner.
+func TestStall_RestartedHelperStaysOne(t *testing.T) {
+	for _, mark := range []int{1, 2} {
+		e := newRestartEnv(t)
+		e.makeSub()
+		_, err := e.db.Exec(`UPDATE terminal_sessions SET target_inherited = ? WHERE id = ?`, mark, e.session)
+		e.must(err)
+		e.decide(e.stalledAfterThreePings())
+		require.Len(t, e.placed(), 1)
+		require.Equal(t, mark == 1, e.placed()[0].TargetInherited)
+	}
+}
+
 // A parent being removed would refuse the start after the stop: nothing is
 // stopped, and the restart comes once the parent is gone.
 func TestStall_ParentBeingRemovedStopsNothing(t *testing.T) {

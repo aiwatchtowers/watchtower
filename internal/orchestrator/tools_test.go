@@ -387,6 +387,26 @@ func TestOrchestratorTools_ExecuteAndJournal(t *testing.T) {
 	assert.Equal(t, [][2]int64{{other, 4}, {s, 3}}, fx.fake.stops)
 }
 
+// TestOrchestratorRestart_HelperStaysOne: a sub-session that inherited its
+// parent's target is replaced by one that did too; one given its target by
+// name stays its owner.
+func TestOrchestratorRestart_HelperStaysOne(t *testing.T) {
+	for _, mark := range []int{1, 2} {
+		fx := newToolFx(t)
+		target := fx.target("feature/billing", "in_progress")
+		parent := newSession(t, fx.d, fx.wb, "billing", target)
+		helper := newSession(t, fx.d, fx.wb, "helper", target)
+		_, err := fx.d.Exec(`UPDATE terminal_sessions SET parent_session_id = ?, target_inherited = ? WHERE id = ?`, parent, mark, helper)
+		require.NoError(t, err)
+		rc, err := fx.call("restart_session", map[string]any{"session_id": helper})
+		require.NoError(t, err)
+		require.Equal(t, "applied", rc.Status, rc.Error)
+		require.Len(t, fx.fake.startIns, 1)
+		assert.Equal(t, parent, fx.fake.startIns[0].ParentSessionID)
+		assert.Equal(t, mark == 1, fx.fake.startIns[0].TargetInherited)
+	}
+}
+
 // TestOrchestratorStart_CrashBeforeSpawnIsFailed: a start that dies after
 // its session row leaves the row failed (sessionstart's recovery), the
 // action failed and naming it, and nothing starts again.

@@ -413,6 +413,10 @@ func (t *Twin) handleReviewCode(parent context.Context, it db.WatchmanItem) {
 		j.park(ctx, failedReason(it.Error))
 		return
 	}
+	if !j.retarget(ctx) {
+		return
+	}
+	it = j.it
 	current, err := j.reviewRefCurrent()
 	if err != nil {
 		j.fail(ctx, err)
@@ -692,6 +696,7 @@ func (j *job) approveRound(ctx context.Context, round *db.ReviewRound, place Rev
 	}
 	o := j.outcome(OutcomeApproved)
 	o.RoundID = round.ID
+	waits := false
 	err = j.t.d.DB.WithTx(func(tx *sql.Tx) error {
 		if err := j.checkRoundTx(tx, round); err != nil {
 			return err
@@ -705,30 +710,42 @@ func (j *job) approveRound(ctx context.Context, round *db.ReviewRound, place Rev
 		}
 		if parent != 0 {
 			// Read again: with the parent finished meanwhile nobody else merges
-			// the branch, so the helper's merge is queued.
+			// the branch, so the helper's merge is queued. Otherwise the mark
+			// keeps it owed until the parent lands it or goes
+			// (releaseHelperMerges).
 			now, err := db.HelperLiveParent(ctx, tx, j.it.SessionID)
 			if err != nil {
 				return err
 			}
-			if now == parent {
+			if waits = now == parent; waits {
+				o.Error = db.HelperMergeWaits(parent, place.Branch)
 				return j.finishTx(tx, o)
 			}
 		}
+		// The target the session has now: it may have moved while the twin
+		// decided (retarget).
+		target, err := db.HelperTarget(ctx, tx, j.it.SessionID, j.it.TargetID)
+		if err != nil {
+			return err
+		}
 		if _, _, err := db.QueueWatchmanMergeTx(tx, db.WatchmanItem{WorkbenchID: j.it.WorkbenchID, SessionID: j.it.SessionID,
-			TargetID: j.it.TargetID, RefKind: "round", RefID: round.ID, ApprovedHead: round.HeadSHA,
+			TargetID: target, RefKind: "round", RefID: round.ID, ApprovedHead: round.HeadSHA,
 			Question: place.Branch, CreatedAt: j.now()}); err != nil {
 			return err
 		}
 		return j.finishTx(tx, o)
 	})
+	if err == nil && waits {
+		log.Printf("watchman twin: item %d: approved; no merge queued, parent session %d works on branch %s", j.it.ID, parent, place.Branch)
+	}
 	j.roundWritten(ctx, err, round.ID, reviewdiff.ApprovedLine(round.ID))
 }
 
-// sharesParentBranch is the working parent of a helper (a session that
-// inherited its target, db.HelperLiveParent) whose review place is on the
-// branch place is on: the same folder, or the same tip of it read from
-// another one. 0 for a helper on a branch of its own and for any other
-// session. A branch name alone does not tell: two repositories may have it.
+// sharesParentBranch is the working, covered parent of a helper (a session
+// that inherited its target, db.HelperLiveParent) whose review place is on the
+// branch place is on, in the same repository, whatever tip each has. 0 for a
+// helper on a branch of its own and for any other session. A branch name and
+// tip alone do not tell: two clones may have both.
 func (j *job) sharesParentBranch(ctx context.Context, place ReviewPlace) (int64, error) {
 	parent, err := db.HelperLiveParent(ctx, j.t.d.DB, j.it.SessionID)
 	if err != nil || parent == 0 {
@@ -738,9 +755,9 @@ func (j *job) sharesParentBranch(ctx context.Context, place ReviewPlace) (int64,
 	if err != nil {
 		return 0, fmt.Errorf("reading the place of parent session %d: %w", parent, err)
 	}
-	if above.Empty || above.Branch != place.Branch ||
-		(above.Round.FolderRoot != place.Round.FolderRoot && above.Round.HeadSHA != place.Round.HeadSHA) {
-		return 0, nil
+	same, err := j.t.sameBranch(ctx, above, place.Branch, place.Round.FolderRoot)
+	if err != nil || !same {
+		return 0, err
 	}
 	return parent, nil
 }

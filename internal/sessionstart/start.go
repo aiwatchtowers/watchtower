@@ -374,7 +374,7 @@ type targetRow struct {
 
 // loadTarget reads a target on workbench wb's board; handlers.ErrStartNotOnBoard
 // when it is gone or on another board (or none).
-func loadTarget(ctx context.Context, q *db.DB, id, wb int64) (targetRow, error) {
+func loadTarget(ctx context.Context, q db.Querier, id, wb int64) (targetRow, error) {
 	t := targetRow{id: id}
 	var project sql.NullInt64
 	err := q.QueryRowContext(ctx, `SELECT text, project_id FROM targets WHERE id = ?`, id).Scan(&t.text, &project)
@@ -934,16 +934,6 @@ var beforeInsert func()
 func (s *newStart) insert(ctx context.Context) error {
 	n := db.NewTerminalSession{WorkbenchID: s.wb.id, Kind: string(s.agent), FolderPath: s.wb.folder,
 		Title: ProvisionalTitle(s.d.now()), WorkbenchFolderID: s.wb.bench.ID, ParentSessionID: s.parent}
-	if s.target != nil {
-		n.TargetID, n.TargetInherited = s.target.id, s.targetInherited
-		n.Title = strings.TrimSpace(s.target.text)
-		if n.Title == "" {
-			n.Title = "Target #" + strconv.FormatInt(s.target.id, 10)
-		}
-	}
-	if s.title != "" {
-		n.Title = s.title
-	}
 	n.AutomationRunID = s.automationRun
 	if a, ok := sessionagent.For(s.agent); ok && a.Caps().AppSessionID {
 		id := NewSessionID()
@@ -963,6 +953,19 @@ func (s *newStart) insert(ctx context.Context) error {
 	if err := s.recheck(ctx, tx); err != nil {
 		return err
 	}
+	if err := s.recheckInherited(ctx, tx); err != nil {
+		return err
+	}
+	if s.target != nil {
+		n.TargetID, n.TargetInherited = s.target.id, s.targetInherited
+		n.Title = strings.TrimSpace(s.target.text)
+		if n.Title == "" {
+			n.Title = "Target #" + strconv.FormatInt(s.target.id, 10)
+		}
+	}
+	if s.title != "" {
+		n.Title = s.title
+	}
 	id, err := db.CreateTerminalSessionTx(ctx, tx, n)
 	if err != nil {
 		return err //nolint:wrapcheck // CreateTerminalSession wraps
@@ -976,6 +979,38 @@ func (s *newStart) insert(ctx context.Context) error {
 	}
 	s.id = id
 	setStarting(id, &startingRow{workbench: s.wb.id, benchFolder: s.wb.bench.ID, folder: s.wb.folder})
+	return nil
+}
+
+// recheckInherited settles, in insert's transaction, a target the caller says
+// is the parent's: the row takes the one the parent has now. When the parent
+// has none to pass on, the session starts without a target, as it would have
+// had the caller read it later (BindArmedChildren gives it one if the parent
+// gets one again) — but Watchman's own start is a restart of a helper on a
+// task he covers: it keeps the task as its own, for its parent left it.
+func (s *newStart) recheckInherited(ctx context.Context, tx *sql.Tx) error {
+	if !s.targetInherited || s.target == nil || s.parent == 0 {
+		s.targetInherited = false
+		return nil
+	}
+	now, err := db.InheritedTargetAtStart(ctx, tx, s.parent, s.target.id)
+	switch {
+	case err != nil:
+		return err //nolint:wrapcheck // names the session
+	case now == s.target.id:
+		return nil
+	case now == 0:
+		s.targetInherited = false
+		if !IsWatchmanStart(ctx) {
+			s.target = nil
+		}
+		return nil
+	}
+	t, err := loadTarget(ctx, tx, now, s.wb.id)
+	if err != nil {
+		return err
+	}
+	s.target = &t // a new row: begin's release still holds the one it took
 	return nil
 }
 

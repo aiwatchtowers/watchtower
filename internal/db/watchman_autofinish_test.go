@@ -1446,6 +1446,87 @@ func TestHelperLiveParent(t *testing.T) {
 	assert.Zero(t, above(grandchild), "the target of the finished one was its own")
 }
 
+// Only a parent Watchman covers counts, and one it restarted counts as the
+// session that replaced it.
+func TestHelperLiveParent_CoveredOrRestarted(t *testing.T) {
+	ctx := context.Background()
+	a := newArmedTree(t)
+	parent := driveSession(t, a.d, a.wb, a.l1)
+	child := helperOf(t, a.d, a.wb, parent)
+	require.Equal(t, 1, bindChildren(t, a.d))
+	check := func(above, works int64) {
+		t.Helper()
+		got, err := HelperLiveParent(ctx, a.d, child)
+		require.NoError(t, err)
+		assert.Equal(t, above, got)
+		got, err = WatchmanWorkingSession(ctx, a.d, parent)
+		require.NoError(t, err)
+		assert.Equal(t, works, got)
+	}
+	check(parent, parent)
+	require.NoError(t, a.d.SetSessionTarget(parent, nullID(a.other)))
+	check(0, 0)
+
+	again := driveSession(t, a.d, a.wb, a.l1)
+	_, err := a.d.Exec(`INSERT INTO watchman_starts (target_id, cause, session_id, started_at, ok, replaces_session_id)
+		VALUES (?, 'restart', ?, '2026-12-01T00:00:00Z', 1, ?)`, a.l1, again, parent)
+	require.NoError(t, err)
+	check(again, again)
+	_, err = a.d.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, parent)
+	require.NoError(t, err)
+	check(0, again)
+}
+
+// A helper's waiting merge is queued once, never without its mark or after a
+// take-back; a retarget holds only under the item's lease.
+func TestQueueLeftHelperMerge_CompareAndSet(t *testing.T) {
+	ctx := context.Background()
+	a := newArmedTree(t)
+	session := driveSession(t, a.d, a.wb, a.l1)
+	res, err := a.d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, state, outcome, error, round_id, created_at)
+		VALUES (?, ?, ?, 'review_code', 'session', ?, 'done', 'approved', ?, 7, '2026-12-01T00:00:00Z')`,
+		a.wb, session, a.l1, session, HelperMergeWaits(12, "wt/on branch x"))
+	require.NoError(t, err)
+	id, err := res.LastInsertId()
+	require.NoError(t, err)
+	waiting, err := a.d.WaitingHelperMerges(ctx)
+	require.NoError(t, err)
+	require.Len(t, waiting, 1)
+	parent, branch, ok := ParseHelperMergeWaits(waiting[0].Error)
+	assert.True(t, ok)
+	assert.Equal(t, int64(12), parent)
+	assert.Equal(t, "wt/on branch x", branch)
+
+	merge := WatchmanItem{WorkbenchID: a.wb, SessionID: session, TargetID: a.l1, RefKind: "round", RefID: 7, ApprovedHead: "h1", Question: branch}
+	queue := func() bool {
+		queued, err := a.d.QueueLeftHelperMerge(waiting[0], merge)
+		require.NoError(t, err)
+		return queued
+	}
+	_, err = a.d.DeleteWatchmanArming("target", a.r)
+	require.NoError(t, err)
+	assert.False(t, queue(), "taken back")
+	a.arm(t, a.r)
+	left, err := HelperMergeWasLeft(ctx, a.d, 7)
+	require.NoError(t, err)
+	assert.False(t, left)
+	assert.True(t, queue())
+	assert.False(t, queue(), "the mark is gone")
+	left, err = HelperMergeWasLeft(ctx, a.d, 7)
+	require.NoError(t, err)
+	assert.True(t, left)
+	others, err := a.d.OtherRoundMerges(ctx, a.wb, session+1, branch)
+	require.NoError(t, err)
+	assert.Len(t, others, 1)
+	waiting2, err := a.d.WaitingHelperMerges(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, waiting2)
+
+	moved, err := a.d.RetargetWatchmanItem(id, a.now, a.l2)
+	require.NoError(t, err)
+	assert.False(t, moved, "no lease on a done item")
+}
+
 // A helper's helper follows one pass later.
 func TestBindArmedChildren_GrandchildNextPass(t *testing.T) {
 	a := newArmedTree(t)

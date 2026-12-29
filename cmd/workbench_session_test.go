@@ -348,6 +348,7 @@ func TestWorkbenchSessionStartWithAnInheritedTarget(t *testing.T) {
 	_, err = devpack.InstallStateHooks(folder.FolderPath, "/usr/local/bin/watchtower", wb)
 	require.NoError(t, err)
 	target := db.SeedTestWorkbenchTarget(t, database, wb, sql.NullInt64{}, "Export")
+	require.NoError(t, database.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: target, ArmedAt: time.Now(), ArmedBy: "cli"}))
 	parent, err := database.CreateTerminalSession(context.Background(), db.NewTerminalSession{WorkbenchID: wb, Kind: "codex", Title: "p", FolderPath: "/x", TargetID: target})
 	require.NoError(t, err)
 	sessionHostForTest(t)

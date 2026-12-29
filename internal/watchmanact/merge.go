@@ -80,6 +80,9 @@ const (
 	mergeRefusedPrefix = "GitHub refused the merge: "
 	// reasonMergeStuck: GitHub took the merge call but the PR stayed open.
 	reasonMergeStuck = mergeRefusedPrefix + "the PR is still open a day after the merge call"
+	// reasonParentLeftCommits parks the approved work of a helper on its
+	// parent's branch: the parent stopped and left later commits there.
+	reasonParentLeftCommits = "the parent session stopped and left commits nobody reviewed on the branch, on top of this approved work"
 )
 
 // wrongBaseReason parks an open PR whose base is not the one it should
@@ -240,6 +243,10 @@ func (t *Twin) handleMerge(parent context.Context, it db.WatchmanItem) {
 		j.park(ctx, failedReason(it.Error))
 		return
 	}
+	if !j.retarget(ctx) {
+		return
+	}
+	it = j.it
 	owed, park, err := j.mergeOwed(ctx)
 	switch {
 	case err != nil:
@@ -609,7 +616,7 @@ func (j *job) mergeIntoUmbrella(ctx context.Context, p mergePlace) {
 	if here && head != p.head {
 		// Commits after the Approve: they go through a new review first,
 		// never into the umbrella on this item's say-so.
-		j.finishMerge(ctx, p, j.outcome(OutcomeSuperseded), "")
+		j.branchMoved(ctx, p)
 		return
 	}
 	if here && j.now().Sub(j.it.CreatedAt) < mergeGrace {
@@ -716,7 +723,7 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 	if moved {
 		// Merged or closed on another head after the Approve: not this
 		// item's to merge or reopen.
-		j.finishMerge(ctx, p, j.outcome(OutcomeSuperseded), "")
+		j.branchMoved(ctx, p)
 		return
 	}
 	age := j.now().Sub(j.it.CreatedAt)
@@ -734,7 +741,7 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 	}
 	if pr.HeadOID != p.head {
 		// New commits after the Approve go through a new review.
-		j.finishMerge(ctx, p, j.outcome(OutcomeSuperseded), "")
+		j.branchMoved(ctx, p)
 		return
 	}
 	if pr.BaseRef != p.def {
@@ -823,6 +830,15 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 		j.finishMerge(ctx, p, j.supersede(), "")
 		return
 	}
+	// The session's target too: bound to another meanwhile, the work may go
+	// into another branch. The next pass reads the place anew.
+	if now, err := db.HelperTarget(ctx, j.t.d.DB, j.it.SessionID, j.it.TargetID); err != nil {
+		j.fail(ctx, err)
+		return
+	} else if now != j.it.TargetID {
+		j.release()
+		return
+	}
 	// And the owner's word on the task, right before the merge too.
 	if park, err := j.t.ownerWord(ctx, j.it, p); err != nil {
 		j.fail(ctx, err)
@@ -904,6 +920,14 @@ func (j *job) openApprovedPR(ctx context.Context, p mergePlace, age time.Duratio
 		j.deferFor(mergeDefer)
 		return
 	}
+	// A helper's work may have landed with its parent's, the branch gone.
+	if _, over, err := j.leftByParent(ctx, p); err != nil {
+		j.fail(ctx, err)
+		return
+	} else if over {
+		j.finishMerge(ctx, p, j.outcome(OutcomeSuperseded), "")
+		return
+	}
 	// Open only the approved head: never a tip the review did not see,
 	// on origin (what gh opens) nor locally (when the branch is here).
 	same, err := j.tipIsApproved(ctx, p)
@@ -912,7 +936,7 @@ func (j *job) openApprovedPR(ctx context.Context, p mergePlace, age time.Duratio
 		return
 	}
 	if !same {
-		j.finishMerge(ctx, p, j.outcome(OutcomeSuperseded), "")
+		j.branchMoved(ctx, p)
 		return
 	}
 	msg, err := CommitMessage(ctx, run, p.dir, p.head)

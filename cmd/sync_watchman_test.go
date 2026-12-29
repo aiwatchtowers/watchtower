@@ -59,9 +59,12 @@ func TestWatchmanStarts_StartPassesTargetAndBrief(t *testing.T) {
 func TestWatchmanStarts_StartInPassesPlace(t *testing.T) {
 	port := &fakeWatchmanPort{}
 	_, _, startIn := watchmanStarts(port)
-	id, err := startIn(context.Background(), watchmanact.StartPlace{WorkbenchID: 7, TargetID: 9, Brief: "fix", Dir: "/tmp/acme", Agent: "codex", FolderID: 3})
+	id, err := startIn(context.Background(), watchmanact.StartPlace{WorkbenchID: 7, TargetID: 9, Brief: "fix", Dir: "/tmp/acme", Agent: "codex", FolderID: 3,
+		ParentSessionID: 5, TargetInherited: true})
 	require.NoError(t, err)
 	assert.EqualValues(t, 42, id)
+	assert.EqualValues(t, 5, port.req.ParentSessionID)
+	assert.True(t, port.req.TargetInherited)
 	assert.EqualValues(t, 7, port.req.Workbench)
 	require.NotNil(t, port.req.Target)
 	assert.EqualValues(t, 9, *port.req.Target)

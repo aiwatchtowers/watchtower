@@ -135,6 +135,9 @@ type StartPlace struct {
 	// ParentSessionID makes the new session that session's sub-session (0 =
 	// none): a restart keeps the stopped session's parent.
 	ParentSessionID int64
+	// TargetInherited: the stopped session had its target from that parent
+	// (db.SessionTargetInherited), so the new one has it the same way.
+	TargetInherited bool
 }
 
 // Twin answers the queued items of armed sessions in the owner's place: the
@@ -192,6 +195,9 @@ type Twin struct {
 	// the pass to remind of that CheckBlocks stopped at: the next pass goes on
 	// behind them. Only the daemon's one twin loop calls that.
 	blocksAfter, stopsAfter, remindAfter int64
+	// helperWaits holds, by review item, what was seen of the parent a
+	// helper's merge waits for (releaseHelperMerges). Only the twin loop uses it.
+	helperWaits map[int64]helperWait
 	// rel is the relevance pass's queue and backoff (relevance.go).
 	rel relevanceState
 }
@@ -221,7 +227,7 @@ func NewTwin(d TwinDeps) *Twin {
 	if d.After == nil {
 		d.After = func(d time.Duration, f func()) { time.AfterFunc(d, f) }
 	}
-	return &Twin{d: d, starting: map[int64]bool{}, settingsUnread: map[int64]bool{}, unknownSince: map[int64]time.Time{}, stopOwed: map[int64]int64{}}
+	return &Twin{d: d, starting: map[int64]bool{}, settingsUnread: map[int64]bool{}, unknownSince: map[int64]time.Time{}, stopOwed: map[int64]int64{}, helperWaits: map[int64]helperWait{}}
 }
 
 // twinKinds are the item kinds this worker leases, each with the ref kind
@@ -233,6 +239,7 @@ var twinKinds = map[string]string{"ask": "ask", "check": "ask", "handover": "ask
 
 // RunOnce first starts the next sessions of handovers answered "Continue"
 // whose start is still owed (a crash between the answer and the start), then
+// queues the merges of helpers whose parent is gone (releaseHelperMerges), then
 // leases items while fewer than MaxDeciding are deciding — only items of a
 // session that is armed now (Mode Sleep, D47; an arming read that fails
 // leases nothing, and the lease re-checks the arming, WATCHMAN-04) and, on a
@@ -250,6 +257,7 @@ func (t *Twin) RunOnce(ctx context.Context) int {
 		return 0
 	}
 	t.retryStarts(ctx)
+	t.releaseHelperMerges(ctx)
 	if err := t.d.DB.CloseEndedWatchmanFixCards(ctx); err != nil {
 		log.Printf("watchman twin: %v", err)
 	}
