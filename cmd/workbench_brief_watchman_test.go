@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/db"
+	"watchtower/internal/watchmangoal"
 )
 
 const watchmanBriefLine = "The owner handed this session to Watchman; asks are answered by his twin; do not wait, keep working."
@@ -112,7 +114,8 @@ func TestProj12_BriefCarriesWatchmanLineNamingTheGoal(t *testing.T) {
 	out, _ := runBriefHook(t, pid, "")
 
 	require.Contains(t, out, fmt.Sprintf("The owner handed this session to Watchman with goal #%d; asks are answered by his twin; "+
-		"do not wait, keep working. Create this goal's tasks under #%d.", goal, goal))
+		"do not wait, keep working. Create this goal's tasks under #%d. "+
+		"Break the goal into tasks under #%d (create_targets) and set their statuses as you work.", goal, goal, goal))
 	require.NotContains(t, out, watchmanBriefLine)
 }
 
@@ -151,4 +154,23 @@ func TestBriefWatchmanLine_ReachedGoalGetsTheGenericLine(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Equal(t, watchmanBriefLine, briefWatchmanLine(database, pid, row, "claude", io.Discard))
+}
+
+// The hand-over's message and the brief of the session's next run say the
+// same: a session with no live run gets only the brief.
+func TestBriefWatchmanLine_SaysWhatTheHandOverMessageSays(t *testing.T) {
+	database, pid, row := claudeRowFixture(t)
+	merge := "all"
+	res, err := watchmangoal.HandOver(context.Background(), watchmangoal.Deps{
+		DB:         database,
+		ArmedRoots: func(context.Context) (map[string]bool, error) { return nil, nil },
+		Sync:       func(context.Context, map[string]bool) watchmangoal.SyncResult { return watchmangoal.SyncResult{} },
+	}, watchmangoal.HandOverRequest{SessionID: row, Goal: "Ship it", Criteria: []string{"a"}, Origin: "owner_ui",
+		AutoMerge: &merge, Reviews: map[string]string{"design": "me", "spec": "me", "plan": "me"}})
+	require.NoError(t, err)
+	require.True(t, res.Told)
+
+	var message string
+	require.NoError(t, database.QueryRow(`SELECT text FROM session_messages WHERE to_session_id = ?`, row).Scan(&message))
+	require.Equal(t, message, "Watchman: "+briefWatchmanLine(database, pid, row, "claude", io.Discard))
 }
