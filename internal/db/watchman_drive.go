@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -88,8 +89,28 @@ func targetWorkbenchOn(ctx context.Context, q Querier, id int64) (int64, error) 
 	return project.Int64, nil
 }
 
-// WatchmanTargetBusy reports whether work on targetID's subtree is still in
-// flight, or stopped for the owner, so the drive step waits: a merge item
+// WatchmanTargetBusy reports whether the final merge of targetID itself (the
+// armed target's branch into main) is queued, being decided or waiting for a
+// fix: nothing more is started under a target that is landing. A leaf's own
+// work in flight blocks that leaf only (WatchmanLeafBusy).
+func (db *DB) WatchmanTargetBusy(targetID int64) (bool, error) {
+	return watchmanTargetBusyOn(context.Background(), db, targetID)
+}
+
+// watchmanTargetBusyOn is WatchmanTargetBusy read through q.
+func watchmanTargetBusyOn(ctx context.Context, q Querier, targetID int64) (bool, error) {
+	var busy bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM watchman_items
+		WHERE kind = 'merge' AND ref_kind = 'target' AND ref_id = ? AND state IN ('queued', 'deciding', 'waiting_fix'))`,
+		targetID).Scan(&busy); err != nil {
+		return false, fmt.Errorf("reading the final merge of target %d: %w", targetID, err)
+	}
+	return busy, nil
+}
+
+// WatchmanLeafBusy reports whether work on leafID (with its subtree, when it
+// has one) is still in flight, or stopped for the owner, so the drive starts
+// nothing on it, and finishes no target it is under: a merge item
 // queued, deciding or waiting for a fix; a handover not yet decided, or
 // whose next session is still owed (its own start path starts it); a
 // handover parked for the owner (whoever answered its ask since: the journal
@@ -99,13 +120,18 @@ func targetWorkbenchOn(ctx context.Context, q Querier, id int64) (int64, error) 
 // in the subtree after it — a failed launch's leftover row is no evidence. A
 // session stopped because nothing checked its calls holds only the drive's
 // next start (WatchmanDriveHeld).
-func (db *DB) WatchmanTargetBusy(targetID int64) (bool, error) {
-	project, err := db.targetWorkbench(targetID)
+func (db *DB) WatchmanLeafBusy(ctx context.Context, leafID int64) (bool, error) {
+	return watchmanLeafBusyOn(ctx, db, leafID)
+}
+
+// watchmanLeafBusyOn is WatchmanLeafBusy read through q.
+func watchmanLeafBusyOn(ctx context.Context, q Querier, leafID int64) (bool, error) {
+	project, err := targetWorkbenchOn(ctx, q, leafID)
 	if err != nil {
 		return false, err
 	}
 	var n int
-	err = db.QueryRow(ticketSubtreeCTE+` SELECT COUNT(*) FROM watchman_items wi WHERE `+watchmanTargetItemsSQL+`
+	err = q.QueryRowContext(ctx, ticketSubtreeCTE+` SELECT COUNT(*) FROM watchman_items wi WHERE `+watchmanTargetItemsSQL+`
 		AND ((wi.kind = 'merge' AND wi.state IN ('queued', 'deciding', 'waiting_fix'))
 		  OR (wi.kind = 'handover' AND (wi.state IN ('queued', 'deciding')
 		      OR (wi.state = 'done' AND wi.error IN (?3, ?4))
@@ -115,12 +141,45 @@ func (db *DB) WatchmanTargetBusy(targetID int64) (bool, error) {
 		              AND ts.`+NotDeletingSQL+` AND ts.created_at > COALESCE(wi.decided_at, wi.created_at)
 		              AND (ts.agent_state_at IS NOT NULL
 		                   OR EXISTS (SELECT 1 FROM watchman_starts st WHERE st.ok = 1 AND st.session_id = ts.id)))))))`,
-		targetID, project, WatchmanStartPending, WatchmanStartClaimed,
+		leafID, project, WatchmanStartPending, WatchmanStartClaimed,
 		WatchmanHandoverStartFailedPrefix, WatchmanHandoverMayHaveStarted).Scan(&n)
 	if err != nil {
-		return false, fmt.Errorf("reading the work in flight on target %d: %w", targetID, err)
+		return false, fmt.Errorf("reading the work in flight on target %d: %w", leafID, err)
 	}
 	return n > 0, nil
+}
+
+// WatchmanEligibleLeaves are the leaves under rootID the drive may start a
+// session on at now, in board order: the open ones (WatchmanOpenLeaves) that
+// nobody has — no unfinished agent session bound to them (the row a failed
+// launch left, with no run behind it, is none), and no start of any
+// cause claimed for them within WatchmanStartInFlight, made or failed. So a
+// leaf leaves the list at the claim, not when its agent sets it in progress.
+func (db *DB) WatchmanEligibleLeaves(ctx context.Context, rootID int64, now time.Time) ([]Target, error) {
+	return watchmanEligibleLeavesOn(ctx, db, rootID, now)
+}
+
+// watchmanEligibleLeavesOn is WatchmanEligibleLeaves read through q.
+func watchmanEligibleLeavesOn(ctx context.Context, q Querier, rootID int64, now time.Time) ([]Target, error) {
+	return watchmanOpenLeavesOn(ctx, q, rootID, `
+		AND NOT EXISTS (SELECT 1 FROM terminal_sessions ts WHERE ts.target_id = targets.id AND ts.finished_at IS NULL
+			AND ts.kind <> 'shell' AND ts.`+NotDeletingSQL+` AND NOT (`+watchmanLaunchFailedSQL+`))
+		AND NOT EXISTS (SELECT 1 FROM watchman_starts st WHERE st.target_id = targets.id AND st.started_at > ?3)`,
+		wmTime(now.Add(-WatchmanStartInFlight)))
+}
+
+// watchmanNextTaskFreeOn reports whether the drive of root may still start a
+// session on leafID at now: the caller's look, read again through the claim's
+// transaction.
+func watchmanNextTaskFreeOn(ctx context.Context, q Querier, root, leafID int64, now time.Time) (bool, error) {
+	if landing, err := watchmanTargetBusyOn(ctx, q, root); err != nil || landing {
+		return false, err
+	}
+	if busy, err := watchmanLeafBusyOn(ctx, q, leafID); err != nil || busy {
+		return false, err
+	}
+	leaves, err := watchmanEligibleLeavesOn(ctx, q, leafID, now)
+	return slices.ContainsFunc(leaves, func(l Target) bool { return int64(l.ID) == leafID }), err
 }
 
 // WatchmanDriveHeld reports whether the drive starts no next task on targetID: a

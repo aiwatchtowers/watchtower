@@ -47,7 +47,53 @@ func TestWatchmanArmedTargets_OnlyTargets(t *testing.T) {
 	assert.False(t, got[0].ArmedAt.IsZero())
 }
 
+// Only the armed target's own final merge blocks every start; a leaf's merge,
+// fix or hand-over blocks its leaf (TestWatchmanLeafBusy).
 func TestWatchmanTargetBusy(t *testing.T) {
+	type itemFor func(wb, root, leaf, session int64) WatchmanItem
+	final := func(wb, root, _, _ int64) WatchmanItem {
+		return WatchmanItem{WorkbenchID: wb, TargetID: root, Kind: "merge", RefKind: "target", RefID: root}
+	}
+	onLeaf := func(kind, ref string) itemFor {
+		return func(wb, _, leaf, s int64) WatchmanItem {
+			return WatchmanItem{WorkbenchID: wb, TargetID: leaf, SessionID: s, Kind: kind, RefKind: ref, RefID: 1}
+		}
+	}
+	for name, c := range map[string]struct {
+		item itemFor
+		set  string
+		busy bool
+	}{
+		"the final merge, queued":           {final, "queued", true},
+		"the final merge, deciding":         {final, "deciding", true},
+		"the final merge, waiting fix":      {final, "waiting_fix", true},
+		"the final merge, done":             {final, "done", false},
+		"merge of a leaf's session, queued": {onLeaf("merge", "round"), "queued", false},
+		"merge of a leaf's session, fix":    {onLeaf("merge", "round"), "waiting_fix", false},
+		"hand-over of a leaf's session":     {onLeaf("handover", "ask"), "queued", false},
+		"an ask is not drive work":          {onLeaf("ask", "ask"), "queued", false},
+		"the final merge of a target under it": {func(wb, _, leaf, _ int64) WatchmanItem {
+			return WatchmanItem{WorkbenchID: wb, TargetID: leaf, Kind: "merge", RefKind: "target", RefID: leaf}
+		}, "queued", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, wb, root, leaf := driveFixture(t)
+			s := driveSession(t, d, wb, leaf)
+			id, _, err := d.queueWatchmanItemOnce(c.item(wb, root, leaf, s))
+			require.NoError(t, err)
+			_, err = d.Exec(`UPDATE watchman_items SET state = ? WHERE id = ?`, c.set, id)
+			require.NoError(t, err)
+			busy, err := d.WatchmanTargetBusy(root)
+			require.NoError(t, err)
+			assert.Equal(t, c.busy, busy)
+		})
+	}
+}
+
+// Work in flight on a leaf keeps the drive off it, and off it only; asked of
+// the goal, it is the work in flight anywhere under it.
+func TestWatchmanLeafBusy(t *testing.T) {
+	ctx := context.Background()
 	for name, c := range map[string]struct {
 		item func(d *DB, wb, root, leaf, session int64) WatchmanItem
 		set  string
@@ -59,8 +105,8 @@ func TestWatchmanTargetBusy(t *testing.T) {
 		"merge on a leaf target, waiting fix": {func(_ *DB, wb, _, leaf, _ int64) WatchmanItem {
 			return WatchmanItem{WorkbenchID: wb, TargetID: leaf, Kind: "merge", RefKind: "round", RefID: 1}
 		}, "waiting_fix", true},
-		"the final merge, deciding": {func(_ *DB, wb, root, _, _ int64) WatchmanItem {
-			return WatchmanItem{WorkbenchID: wb, Kind: "merge", RefKind: "target", RefID: root}
+		"its own final merge, deciding": {func(_ *DB, wb, _, leaf, _ int64) WatchmanItem {
+			return WatchmanItem{WorkbenchID: wb, TargetID: leaf, Kind: "merge", RefKind: "target", RefID: leaf}
 		}, "deciding", true},
 		"merge done": {func(_ *DB, wb, _, _, s int64) WatchmanItem {
 			return WatchmanItem{WorkbenchID: wb, SessionID: s, Kind: "merge", RefKind: "round", RefID: 1}
@@ -79,24 +125,31 @@ func TestWatchmanTargetBusy(t *testing.T) {
 			require.NoError(t, err)
 			_, err = d.Exec(`UPDATE watchman_items SET state = ? WHERE id = ?`, c.set, id)
 			require.NoError(t, err)
-			busy, err := d.WatchmanTargetBusy(root)
+			busy, err := d.WatchmanLeafBusy(ctx, leaf)
 			require.NoError(t, err)
 			assert.Equal(t, c.busy, busy)
+			busy, err = d.WatchmanLeafBusy(ctx, root)
+			require.NoError(t, err)
+			assert.Equal(t, c.busy, busy, "the goal")
+			sibling := SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{Int64: root, Valid: true}, "sibling")
+			busy, err = d.WatchmanLeafBusy(ctx, sibling)
+			require.NoError(t, err)
+			assert.False(t, busy, "a sibling")
 		})
 	}
 	t.Run("owed handover start", func(t *testing.T) {
-		d, wb, root, leaf := driveFixture(t)
+		d, wb, _, leaf := driveFixture(t)
 		s := driveSession(t, d, wb, leaf)
 		id, _, err := d.queueWatchmanItemOnce(WatchmanItem{WorkbenchID: wb, SessionID: s, Kind: "handover", RefKind: "ask", RefID: 1})
 		require.NoError(t, err)
 		_, err = d.Exec(`UPDATE watchman_items SET state = 'done', outcome = 'answered', error = ? WHERE id = ?`, WatchmanStartClaimed, id)
 		require.NoError(t, err)
-		busy, err := d.WatchmanTargetBusy(root)
+		busy, err := d.WatchmanLeafBusy(ctx, leaf)
 		require.NoError(t, err)
 		assert.True(t, busy)
 	})
 	t.Run("failed handover start: a session being deleted is no replacement", func(t *testing.T) {
-		d, wb, root, leaf := driveFixture(t)
+		d, wb, _, leaf := driveFixture(t)
 		s := driveSession(t, d, wb, leaf)
 		id, _, err := d.queueWatchmanItemOnce(WatchmanItem{WorkbenchID: wb, SessionID: s, Kind: "handover", RefKind: "ask", RefID: 1})
 		require.NoError(t, err)
@@ -107,12 +160,12 @@ func TestWatchmanTargetBusy(t *testing.T) {
 		_, err = d.Exec(`UPDATE terminal_sessions SET agent_state_at = ?, delete_requested_at = ? WHERE id = ?`,
 			AgentStateStamp(time.Now()), AgentStateStamp(time.Now()), next)
 		require.NoError(t, err)
-		busy, err := d.WatchmanTargetBusy(root)
+		busy, err := d.WatchmanLeafBusy(ctx, leaf)
 		require.NoError(t, err)
 		assert.True(t, busy, "deleting")
 		_, err = d.Exec(`UPDATE terminal_sessions SET delete_requested_at = NULL WHERE id = ?`, next)
 		require.NoError(t, err)
-		busy, err = d.WatchmanTargetBusy(root)
+		busy, err = d.WatchmanLeafBusy(ctx, leaf)
 		require.NoError(t, err)
 		assert.False(t, busy, "the same session, kept")
 	})
@@ -121,10 +174,152 @@ func TestWatchmanTargetBusy(t *testing.T) {
 		other := SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "other")
 		_, _, err := d.queueWatchmanItemOnce(WatchmanItem{WorkbenchID: wb, TargetID: other, Kind: "merge", RefKind: "round", RefID: 1})
 		require.NoError(t, err)
-		busy, err := d.WatchmanTargetBusy(root)
+		busy, err := d.WatchmanLeafBusy(ctx, root)
 		require.NoError(t, err)
 		assert.False(t, busy)
 	})
+}
+
+// eligible are the ids WatchmanEligibleLeaves gives at now.
+func eligible(t *testing.T, d *DB, root int64, now time.Time) []int64 {
+	t.Helper()
+	got, err := d.WatchmanEligibleLeaves(context.Background(), root, now)
+	require.NoError(t, err)
+	ids := []int64{}
+	for _, l := range got {
+		ids = append(ids, int64(l.ID))
+	}
+	return ids
+}
+
+// A leaf is the drive's while nobody has it: todo, not held, not asked about,
+// no unfinished session on it, not claimed in the last 10 min.
+func TestWatchmanEligibleLeaves(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	exec := func(t *testing.T, d *DB, q string, args ...any) {
+		t.Helper()
+		_, err := d.Exec(q, args...)
+		require.NoError(t, err)
+	}
+	type take func(t *testing.T, d *DB, wb, leaf int64)
+	status := func(set string) take {
+		return func(t *testing.T, d *DB, _, leaf int64) { exec(t, d, `UPDATE targets SET `+set+` WHERE id = ?`, leaf) }
+	}
+	session := func(set string) take {
+		return func(t *testing.T, d *DB, wb, leaf int64) {
+			exec(t, d, `UPDATE terminal_sessions SET `+set+` WHERE id = ?`, driveSession(t, d, wb, leaf))
+		}
+	}
+	start := func(ago time.Duration, ok, failed int) take {
+		return func(t *testing.T, d *DB, _, leaf int64) {
+			exec(t, d, `INSERT INTO watchman_starts (target_id, cause, started_at, ok, failed) VALUES (?, 'drive', ?, ?, ?)`,
+				leaf, wmTime(now.Add(-ago)), ok, failed)
+		}
+	}
+	for name, c := range map[string]struct {
+		with take
+		free bool
+	}{
+		"nobody has it":  {func(*testing.T, *DB, int64, int64) {}, true},
+		"in progress":    {status(`status = 'in_progress'`), false},
+		"blocked":        {status(`status = 'blocked'`), false},
+		"held by a step": {status(`blocked_who = 'outside'`), false},
+		"asked about": {func(t *testing.T, d *DB, wb, leaf int64) {
+			exec(t, d, `INSERT INTO owner_asks (project_id, target_id, kind, title) VALUES (?, ?, 'question', 'q?')`, wb, leaf)
+		}, false},
+		"a session on it":               {session(`title = 'open'`), false},
+		"a finished session on it":      {session(`finished_at = '2026-12-01T11:00:00Z'`), true},
+		"a terminal on it":              {session(`kind = 'shell'`), true},
+		"a session being deleted":       {session(`delete_requested_at = '2026-12-01T11:00:00Z'`), true},
+		"a session whose launch failed": {session(`agent_state = 'waiting', agent_state_at = '2026-12-01T11:00:00Z', agent_failed_at = '2026-12-01T11:00:00Z'`), true},
+		"a session whose turn failed": {session(`agent_state = 'waiting', agent_state_at = '2026-12-01T11:00:00Z',
+			agent_failed_at = '2026-12-01T11:00:00Z', agent_cwd = '/tmp/acme'`), false},
+		"a claim in flight":             {start(10*time.Minute-time.Second, 0, 0), false},
+		"a claim 10 min old":            {start(10*time.Minute, 0, 0), true},
+		"a launch that failed just now": {start(time.Minute, 0, 1), false},
+		"a start whose session ended":   {start(time.Minute, 1, 0), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, wb, root, leaf := driveFixture(t)
+			c.with(t, d, wb, leaf)
+			want := []int64{}
+			if c.free {
+				want = append(want, leaf)
+			}
+			assert.Equal(t, want, eligible(t, d, root, now))
+		})
+	}
+	t.Run("board order, each leaf on its own", func(t *testing.T) {
+		d, wb, root, first := driveFixture(t)
+		second := SeedTestWorkbenchTarget(t, d, wb, nullID(root), "second")
+		urgent := SeedTestWorkbenchTarget(t, d, wb, nullID(root), "urgent")
+		exec(t, d, `UPDATE targets SET priority = 'high' WHERE id = ?`, urgent)
+		assert.Equal(t, []int64{urgent, first, second}, eligible(t, d, root, now))
+		driveSession(t, d, wb, urgent)
+		driveSession(t, d, wb, root)
+		assert.Equal(t, []int64{first, second}, eligible(t, d, root, now), "a session on the goal takes no leaf")
+	})
+	t.Run("a goal with no children is its own leaf", func(t *testing.T) {
+		d, _, _, leaf := driveFixture(t)
+		assert.Equal(t, []int64{leaf}, eligible(t, d, leaf, now))
+	})
+}
+
+// The claim of a next task reads its leaf again: a start, a session, a status
+// or a merge that came since the drive's look refuses it, and no row is
+// written.
+func TestClaim_NextTaskLeafTakenSinceTheLook(t *testing.T) {
+	next := func(a *armedTree, leaf int64) WatchmanStart {
+		return WatchmanStart{TargetID: leaf, NextTask: true, DriveRoot: a.r}
+	}
+	for name, take := range map[string]func(t *testing.T, a *armedTree){
+		"claimed": func(t *testing.T, a *armedTree) {
+			require.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, next(a, a.l1)))
+		},
+		"a session": func(t *testing.T, a *armedTree) { driveSession(t, a.d, a.wb, a.l1) },
+		"begun":     func(t *testing.T, a *armedTree) { setTargetStatusRaw(t, a.d, a.l1, "in_progress") },
+		"a merge": func(t *testing.T, a *armedTree) {
+			_, _, err := a.d.queueWatchmanItemOnce(WatchmanItem{WorkbenchID: a.wb, TargetID: a.l1, Kind: "merge", RefKind: "round", RefID: 1})
+			require.NoError(t, err)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newArmedTree(t)
+			take(t, a)
+			before := a.rows(t, a.l1)
+			assert.Equal(t, WatchmanClaimTaken, a.limitClaim(t, a.d, next(a, a.l1)))
+			assert.Equal(t, before, a.rows(t, a.l1), "nothing is written")
+			assert.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, next(a, a.l2)), "the next leaf is free")
+		})
+	}
+}
+
+// The final merge of the goal queued since the drive's look refuses the next
+// task: nothing starts under a goal that is landing.
+func TestClaim_NextTaskFinalMergeSinceTheLook(t *testing.T) {
+	a := newArmedTree(t)
+	_, _, err := a.d.queueWatchmanItemOnce(WatchmanItem{WorkbenchID: a.wb, TargetID: a.r, Kind: "merge", RefKind: "target", RefID: a.r})
+	require.NoError(t, err)
+	assert.Equal(t, WatchmanClaimTaken, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l1, NextTask: true, DriveRoot: a.r}))
+}
+
+// A next task under a nested armed target takes a place of the goal the drive
+// runs on, and is held with it: the nested arming gives no second limit.
+func TestClaim_NextTaskIsJudgedOnTheDriveRoot(t *testing.T) {
+	a := newArmedTree(t)
+	a.parallel(t, "1")
+	a.arm(t, a.l1)
+	driveSession(t, a.d, a.wb, a.l2)
+	assert.Equal(t, WatchmanClaimAtLimit, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l1, RootID: a.l1, NextTask: true, DriveRoot: a.r}))
+	assert.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l1, RootID: a.l1}), "a start of the nested goal's own")
+
+	s := newDriveStop(t, PluginSilentStop) // on s.leaf
+	free := SeedTestWorkbenchTarget(t, s.d, s.wb, nullID(s.root), "free")
+	require.NoError(t, s.d.UpsertWatchmanArming(WatchmanArming{Scope: "target", RefID: free, ArmedAt: s.at, ArmedBy: "cli"}))
+	_, res, err := s.d.ClaimWatchmanStartArmed(context.Background(), WatchmanStart{TargetID: free, RootID: free, Cause: WatchmanStartDrive,
+		NextTask: true, DriveRoot: s.root, StartedAt: s.at.Add(time.Minute)}, 10, s.at)
+	require.NoError(t, err)
+	assert.Equal(t, WatchmanClaimHeld, res)
 }
 
 func TestWatchmanTargetSessions_SubtreeUnfinished(t *testing.T) {

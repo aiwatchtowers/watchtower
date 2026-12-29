@@ -52,7 +52,8 @@ type StartReq struct {
 	Replacing int64
 	// Alone refuses the start while a session is live on TargetID itself (or
 	// another start of it is in flight), below parallel_sessions too: the
-	// drive's own starts, whose brief would be the same again.
+	// umbrella session, bound to the armed target itself, of which every look
+	// would start another.
 	Alone bool
 	// The placement; any of it set goes through TwinDeps.StartSessionIn.
 	// Dir, when set, is the existing directory the session starts in as it
@@ -66,9 +67,14 @@ type StartReq struct {
 	// ParentSessionID is the parent of a restarted sub-session, which the
 	// replacement keeps (0 = none).
 	ParentSessionID int64
-	// NextTask marks the drive's start for open leaves: the claim refuses it
-	// while the drive is held (db.WatchmanDriveHeld).
+	// NextTask marks the drive's start on an open leaf (TargetID): the claim
+	// refuses it while the drive is held (db.WatchmanDriveHeld) and once the
+	// leaf is no longer free.
 	NextTask bool
+	// DriveRoot is the armed target a NextTask's drive runs on, the outermost
+	// one: the start takes a place of its parallel_sessions, whatever is armed
+	// between it and the leaf (0 = root).
+	DriveRoot int64
 	// Wanted, when set, is asked last before the start is claimed; false
 	// starts nothing (errStartUnwanted), the request settled by Wanted itself.
 	Wanted func() bool
@@ -105,7 +111,15 @@ func (r StartReq) sessionID() int64 {
 // claim is the start r asks for under root, as the claim takes it.
 func (r StartReq) claim(root int64, now time.Time) db.WatchmanStart {
 	return db.WatchmanStart{TargetID: r.TargetID, RootID: root, Cause: r.Cause, ItemID: r.ItemID, StartedAt: now, Replacing: r.Replacing,
-		Gone: r.gone, Alone: r.Alone, SessionID: r.sessionID(), NextTask: r.NextTask}
+		Gone: r.gone, Alone: r.Alone, SessionID: r.sessionID(), NextTask: r.NextTask, DriveRoot: r.DriveRoot}
+}
+
+// goal is the armed target whose parallel_sessions r takes a place of.
+func (r StartReq) goal() int64 {
+	if r.DriveRoot != 0 {
+		return r.DriveRoot
+	}
+	return r.root
 }
 
 // placed reports whether r asks for a placed start (StartSessionIn).
@@ -160,12 +174,12 @@ func placeCard(branch string, err error) string {
 	return watchman.Clip(placeCardPrefix+branch+": "+detail, errorTextLimit)
 }
 
-// checkoutBusyError refuses a fix start for now: it waits for Session
-// (fixPlaceTaken). Nothing was claimed and no try is spent.
+// checkoutBusyError refuses a start in a named checkout for now: it waits for
+// Session (fixPlaceTaken). Nothing was claimed and no try is spent.
 type checkoutBusyError struct{ Session int64 }
 
 func (e checkoutBusyError) Error() string {
-	return "the fix waits for session " + strconv.FormatInt(e.Session, 10)
+	return "the start waits for session " + strconv.FormatInt(e.Session, 10)
 }
 
 // busyCardPrefix leads the text of a checkoutBusyError (fixWaitText).
@@ -362,6 +376,10 @@ func (t *Twin) canStartUnder(ctx context.Context, r *StartReq, root int64) (ok, 
 		if room, err := t.d.DB.WatchmanStartRoom(ctx, r.claim(root, now)); err != nil || !room {
 			return false, false, err //nolint:wrapcheck // WatchmanStartRoom wraps
 		}
+	}
+	// A restart takes its own session's checkout; an umbrella session's is
+	// known on the second look, once it is made.
+	if r.Cause == db.WatchmanStartFix || r.Dir != "" && r.Replacing == 0 {
 		if err := t.fixPlaceTaken(ctx, *r, now); err != nil {
 			return false, false, err
 		}
@@ -369,8 +387,8 @@ func (t *Twin) canStartUnder(ctx context.Context, r *StartReq, root int64) (ok, 
 	return true, false, nil
 }
 
-// fixPlaceTaken refuses (checkoutBusyError) a fix start that must wait for
-// another session, so that two never work in one checkout: one that works in
+// fixPlaceTaken refuses (checkoutBusyError) a fix or umbrella start that must
+// wait for another session, so that two never work in one checkout: one that works in
 // r.Dir (its folder or its agent's directory is in that checkout), whatever
 // its target, or one an earlier start of the same item launched before the
 // daemon died with the claim unmarked (db.WatchmanFixSession.OwnStart). Such
@@ -393,7 +411,8 @@ func (t *Twin) fixPlaceTaken(ctx context.Context, r StartReq, now time.Time) err
 		want = checkoutRoot(r.Dir)
 	}
 	for _, s := range sessions {
-		there := want != "" && (checkoutRoot(s.Folder) == want || s.AgentCwd != "" && checkoutRoot(s.AgentCwd) == want)
+		there := want != "" && (workbenchgit.SamePath(checkoutRoot(s.Folder), want) ||
+			s.AgentCwd != "" && workbenchgit.SamePath(checkoutRoot(s.AgentCwd), want))
 		if !there && !s.OwnStart {
 			continue
 		}
@@ -414,7 +433,7 @@ func (t *Twin) fixPlaceTaken(ctx context.Context, r StartReq, now time.Time) err
 }
 
 // restartsIn reports whether the restart owed to session id starts in the
-// checkout want: the place RestartPlace picks, not every directory the session
+// checkout want: the place knownRestartPlace reads, not every directory the session
 // worked in. A place that cannot be read or resolved now counts as want: the
 // restart, a tick later, may resolve it there.
 func (t *Twin) restartsIn(ctx context.Context, id int64, want string) bool {
@@ -430,7 +449,7 @@ func (t *Twin) restartsIn(ctx context.Context, id int64, want string) bool {
 		log.Printf("watchman start: the place of session %d's restart: %v", id, err)
 		return true
 	}
-	return checkoutRoot(dir) == want
+	return workbenchgit.SamePath(checkoutRoot(dir), want)
 }
 
 // checkoutRoot is the root of the checkout dir is in, links resolved; dir
@@ -447,7 +466,7 @@ func checkoutRoot(dir string) string {
 }
 
 // hasRoom is the start path's look at parallel_sessions ahead of the claim,
-// which counts again in its transaction: fewer live sessions under r.root
+// which counts again in its transaction: fewer live sessions under r.goal()
 // than the project's setting, and, with r.Alone, the claim's own count: the
 // places it counts beside them (a launch, an owed restart, a claim in flight)
 // included, and none on r's own target. canStartUnder makes that count for a
@@ -457,15 +476,15 @@ func checkoutRoot(dir string) string {
 // read before the runs are: one that appears later is counted by the claim.
 func (t *Twin) hasRoom(ctx context.Context, r *StartReq) (bool, error) {
 	fail := func(err error) (bool, error) {
-		return false, fmt.Errorf("watchman start on target %d: reading the live sessions of target %d: %w", r.TargetID, r.root, err)
+		return false, fmt.Errorf("watchman start on target %d: reading the live sessions of target %d: %w", r.TargetID, r.goal(), err)
 	}
-	bound, err := t.d.DB.WatchmanTargetSessions(r.root)
+	bound, err := t.d.DB.WatchmanTargetSessions(r.goal())
 	if err != nil {
 		return fail(err)
 	}
 	var live []int64
 	if t.d.LiveForTarget != nil {
-		if live, err = t.d.LiveForTarget(ctx, r.root, r.Replacing); err != nil {
+		if live, err = t.d.LiveForTarget(ctx, r.goal(), r.Replacing); err != nil {
 			return fail(err)
 		}
 	}
@@ -558,11 +577,15 @@ func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, si
 		return false, 0, err
 	}
 	// One start at a time per armed target (its live count and its cap; the
-	// claim's transaction decides between processes) and per leaf (a leaf
-	// moved under another armed target during a launch still waits for it).
-	// Both are held through the launch; a held one refuses at once, so the
-	// order cannot deadlock.
-	release, free := t.lockStarts(r.TargetID, root)
+	// claim's transaction decides between processes), per leaf (a leaf
+	// moved under another armed target during a launch still waits for it) and
+	// per goal the drive runs on (its places). All are held through the
+	// launch; a held one refuses at once, so the order cannot deadlock.
+	keys := []int64{r.TargetID, root}
+	if r.DriveRoot != 0 {
+		keys = append(keys, r.DriveRoot)
+	}
+	release, free := t.lockStarts(keys...)
 	if !free {
 		// A start for this leaf or under this armed target is under way in this
 		// process. The session a restart replaces is stopped already, so its
@@ -598,6 +621,8 @@ func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, si
 	case db.WatchmanClaimHeld: // a session was stopped as unchecked since the drive's look: its item waits for the owner
 		return false, 0, nil
 	case db.WatchmanClaimAtLimit: // another writer took the last place since canStart: the next pass counts again
+		return false, 0, nil
+	case db.WatchmanClaimTaken: // the leaf is no longer free since the drive's look: the next pass takes the next one
 		return false, 0, nil
 	case db.WatchmanClaimMoved: // its armed target changed since the resolve: the next pass resolves again
 		return false, 0, fmt.Errorf("%w: target %d: its armed target %d changed before the claim", errStartStale, r.TargetID, root)

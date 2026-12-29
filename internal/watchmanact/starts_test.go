@@ -224,8 +224,8 @@ func TestStart_SettingOneIsTodaysBehaviour(t *testing.T) {
 			e := newDriveEnv(t)
 			_, err := db.SetWatchmanProjectSetting(e.db, e.wb, "parallel_sessions", "1", e.now())
 			e.must(err)
-			on := e.target
-			if leaf := e.leaf("next", "todo"); onLeaf {
+			on, leaf := e.target, e.leaf("next", "todo")
+			if onLeaf {
 				on = leaf
 			}
 			live := e.newSession(on)
@@ -234,7 +234,7 @@ func TestStart_SettingOneIsTodaysBehaviour(t *testing.T) {
 			e.finishSession(live)
 			e.drive()
 			e.drive()
-			e.wantStarts(e.group())
+			e.wantLeafStarts(leaf)
 		}
 	})
 	t.Run("a fix session", func(t *testing.T) {

@@ -106,7 +106,13 @@ type twinEnv struct {
 
 func newTwinEnv(t *testing.T) *twinEnv {
 	t.Helper()
-	e := &twinEnv{t: t, db: db.OpenTestDB(t), port: &twinSessions{live: map[int64]bool{}}}
+	return newTwinEnvOn(t, db.OpenTestDB(t))
+}
+
+// newTwinEnvOn is newTwinEnv over d.
+func newTwinEnvOn(t *testing.T, d *db.DB) *twinEnv {
+	t.Helper()
+	e := &twinEnv{t: t, db: d, port: &twinSessions{live: map[int64]bool{}}}
 	wb, err := e.db.CreateWorkbench("acme", t.TempDir())
 	e.must(err)
 	e.wb = wb

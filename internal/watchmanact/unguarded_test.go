@@ -250,7 +250,7 @@ func owedStart(t *testing.T) (e *twinEnv, itemID int64, def *string) {
 
 func (e *twinEnv) busy() bool {
 	e.t.Helper()
-	busy, err := e.db.WatchmanTargetBusy(e.target)
+	busy, err := e.db.WatchmanLeafBusy(context.Background(), e.target)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false // the target is gone
 	}

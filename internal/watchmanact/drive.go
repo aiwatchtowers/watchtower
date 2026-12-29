@@ -18,21 +18,23 @@ import (
 
 // The drive step (spec 2026-12-01-watchman-autofinish §4, D8): after a merge
 // or a session that finished without one, Watchman looks at each armed
-// target (the outermost of nested ones). While it has open leaves, no live
-// session on the target itself and fewer than parallel_sessions live in its
-// subtree, it starts the next one (through the start path: that count, the
-// daily cap, the retry rule; claims against the armed target). When every leaf
-// is done, an umbrella target goes into the default branch: through its final merge item when the twin approved the
-// umbrella at the head origin has, else through an umbrella session whose
-// own finish, review and Approve produce that approval. Once the umbrella —
-// or, with no umbrella, the last leaf's merge — landed in the default
-// branch, the target is journalled "Target #N finished: <PRs>", once.
+// target (the outermost of nested ones). While leaves are open and fewer than
+// parallel_sessions sessions live in its subtree, it starts one session a
+// pass, bound to the first leaf nobody has (through the start path: that
+// count, the daily cap, the retry rule). When every leaf is done, an umbrella
+// target goes into the default branch: through its final merge item when the
+// twin approved the umbrella at the head origin has, else through an umbrella
+// session whose own finish, review and Approve produce that approval. Once the
+// umbrella — or, with no umbrella, the last leaf's merge — landed in the
+// default branch, the target is journalled "Target #N finished: <PRs>", once.
 //
 // Writers and races: the owner (board, arming, PRs), agents (leaf statuses,
 // pushes), the merge step and this step. Every write here re-reads the
 // target's arming in its own transaction (the start's claim, the final
 // merge's queue, the finished entry, the park card), so a Take back between
-// the reads and the write leaves nothing written (WATCHMAN-04). Nothing the
+// the reads and the write leaves nothing written (WATCHMAN-04). The claim
+// also reads the leaf again there, so two daemons never start one leaf twice
+// and the second takes the next leaf on its next pass. Nothing the
 // owner parked is overridden: a parked handover, a parked final merge whose
 // cause no push remedies. A daemon restart loses only the look throttle.
 
@@ -87,37 +89,28 @@ func (t *Twin) Drive(ctx context.Context) {
 	}
 }
 
-// driveTarget is one target's drive: wait while its merge or handover work
-// is in flight or parked for the owner; start the next session while open
-// leaves are left, unless its starts are held (db.WatchmanDriveHeld, asked
-// again by the claim); finish once nothing is left.
+// driveTarget is one target's drive: nothing while its final merge is in
+// flight; one session on the first leaf free for it, unless its starts are
+// held (db.WatchmanDriveHeld, asked again by the claim); once no leaf is left
+// and no merge or hand-over waits, finish.
 func (t *Twin) driveTarget(ctx context.Context, a db.WatchmanArmedTarget) error {
-	busy, err := t.d.DB.WatchmanTargetBusy(a.TargetID)
-	if err != nil || busy {
+	if landing, err := t.d.DB.WatchmanTargetBusy(a.TargetID); err != nil || landing {
 		return err
 	}
-	open, err := t.d.DB.WatchmanOpenLeaves(a.TargetID)
+	leaves, err := t.d.DB.WatchmanEligibleLeaves(ctx, a.TargetID, t.d.Clock())
 	if err != nil {
 		return err
 	}
-	if len(open) > 0 {
-		if held, err := t.d.DB.WatchmanDriveHeld(ctx, a.TargetID); err != nil || held {
-			return err
-		}
-		// The start path refuses while a session is live on the target itself, or
-		// parallel_sessions of them are in its subtree.
-		folderID, err := t.targetFolderID(a.TargetID)
-		if err != nil {
-			return err
-		}
-		_, _, err = t.startForTarget(ctx, StartReq{WorkbenchID: a.WorkbenchID, TargetID: a.TargetID, Cause: db.WatchmanStartDrive,
-			Brief: fmt.Sprintf("Work on group #%d", a.TargetID), CapCause: fmt.Sprintf("next task #%d", open[0].ID), FolderID: folderID, NextTask: true, Alone: true})
-		return noStaleErr(err)
+	if len(leaves) > 0 {
+		return t.driveLeaves(ctx, a, leaves)
 	}
-	// A leaf in progress, in review, blocked, snoozed or waiting on an ask is
-	// the agent's or the owner's: the target is not done yet.
+	// A leaf somebody works on, in review, blocked, snoozed or waiting on an
+	// ask is the agent's or the owner's: the target is not done yet.
 	unfinished, err := t.d.DB.WatchmanUnfinishedLeaves(a.TargetID)
 	if err != nil || len(unfinished) > 0 {
+		return err
+	}
+	if busy, err := t.d.DB.WatchmanLeafBusy(ctx, a.TargetID); err != nil || busy {
 		return err
 	}
 	finished, err := t.d.DB.WatchmanItemByRef("target", a.TargetID, "drive")
@@ -125,6 +118,49 @@ func (t *Twin) driveTarget(ctx context.Context, a db.WatchmanArmedTarget) error 
 		return err
 	}
 	return t.finishTarget(ctx, a)
+}
+
+// driveLeaves starts a session on the first of leaves (the eligible ones of a,
+// in board order) that a merge or a hand-over in flight does not hold and
+// whose tries are not spent; at most one start a pass. A leaf passed over, or
+// one whose start fails, holds only itself: its claim keeps it off the next
+// pass's list, which then takes the next leaf. The start path refuses at
+// parallel_sessions and at the daily cap.
+func (t *Twin) driveLeaves(ctx context.Context, a db.WatchmanArmedTarget, leaves []db.Target) error {
+	if held, err := t.d.DB.WatchmanDriveHeld(ctx, a.TargetID); err != nil || held {
+		return err
+	}
+	for _, l := range leaves {
+		leaf := int64(l.ID)
+		if busy, err := t.d.DB.WatchmanLeafBusy(ctx, leaf); err != nil {
+			return err
+		} else if busy {
+			continue
+		}
+		r := StartReq{WorkbenchID: a.WorkbenchID, TargetID: leaf, Cause: db.WatchmanStartDrive, Brief: fmt.Sprintf("Work on target #%d", leaf),
+			CapCause: fmt.Sprintf("next task #%d", leaf), FolderID: l.WorkbenchFolderID.Int64, NextTask: true, DriveRoot: a.TargetID}
+		now := t.d.Clock()
+		failed, _, lastID, err := t.d.DB.WatchmanFailedStarts(leaf, r.Cause, 0, now.Add(-startWindow))
+		if err != nil {
+			return err
+		}
+		if failed >= MaxAttempts {
+			// Its card may be missing: the daemon died between the last failed
+			// claim and the card. Written once.
+			if _, err := t.giveUp(ctx, r, lastID, unconfirmedStart, now); err != nil {
+				return err
+			}
+			continue
+		}
+		if r.FolderID == 0 { // the leaf names no folder: the armed target's
+			if r.FolderID, err = t.targetFolderID(a.TargetID); err != nil {
+				return err
+			}
+		}
+		_, _, err = t.startForTarget(ctx, r)
+		return noStaleErr(err)
+	}
+	return nil
 }
 
 // TargetLive is the start path's live check (TwinDeps.LiveForTarget in the
@@ -387,8 +423,10 @@ func (t *Twin) finishLanded(ctx context.Context, a db.WatchmanArmedTarget, it db
 // umbrella's. A place that cannot be made defers the start to the next
 // look, and the driveMaxFailures-th such failure in a row parks the drive
 // for the owner (placeFailed); one the start path would refuse anyway is
-// not made. The hold after a plugin stop is not asked: this session finishes
-// done work, it takes no next task.
+// not made. While another session works in that checkout the start waits
+// (checkoutBusyError, logged) and is tried again at the next look. The hold
+// after a plugin stop is not asked: this session finishes done work, it takes
+// no next task.
 func (t *Twin) startUmbrellaSession(ctx context.Context, a db.WatchmanArmedTarget, dir, umbrella, def string) error {
 	folderID, err := t.targetFolderID(a.TargetID)
 	if err != nil {
