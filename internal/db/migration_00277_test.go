@@ -13,9 +13,10 @@ const browserTablesSchema = `SELECT type, name, sql FROM sqlite_master
 	WHERE tbl_name IN ('browser_grants','browser_audit') ORDER BY type, name`
 
 // TestMigration00277_ConnectRows: the rebuild keeps every grant and audit row
-// and the id high-water mark, accepts a connect run's row (neither ask nor
-// card) and still refuses a session's without one; Down drops the connect
-// rows only and gives back the schema it found.
+// and the id high-water mark, accepts a connect run's granted row (neither
+// ask nor card), refuses an undecided one and still refuses a session's
+// without an ask; Down drops the connect rows and their index only and gives
+// back the schema it found.
 func TestMigration00277_ConnectRows(t *testing.T) {
 	t.Parallel()
 	raw := openRawDBAtVersion(t, 276)
@@ -48,11 +49,14 @@ func TestMigration00277_ConnectRows(t *testing.T) {
 	assert.Equal(t, 1, mfCount(t, raw, `PRAGMA foreign_keys`), "foreign keys are back on")
 	tcExec(t, raw, `PRAGMA foreign_keys = OFF`) // only the CHECKs may refuse below
 
-	insert := func(key string, ask, action any) error {
-		_, err := raw.Exec(`INSERT INTO browser_grants (ask_id, action_id, instance_key, instance_id, domains, created_at)
-			VALUES (?, ?, ?, 'inst-d', '["example.com"]', '2026-12-29T10:00:00.000000000Z')`, ask, action, key)
+	const stamp = "2026-12-29T10:00:00.000000000Z"
+	insertAt := func(key string, ask, action any, grantedAt string) error {
+		_, err := raw.Exec(`INSERT INTO browser_grants (ask_id, action_id, instance_key, instance_id, domains, created_at, granted_at)
+			VALUES (?, ?, ?, 'inst-d', '["example.com"]', ?, ?)`, ask, action, key, stamp, grantedAt)
 		return err
 	}
+	insert := func(key string, ask, action any) error { return insertAt(key, ask, action, stamp) }
+	require.ErrorContains(t, insertAt("connect:7", nil, nil, ""), "CHECK constraint failed", "an undecided connect row")
 	require.NoError(t, insert("connect:7", nil, nil))
 	assert.Equal(t, 10, mfCount(t, raw, `SELECT id FROM browser_grants WHERE instance_key = 'connect:7'`), "the id sequence goes on")
 	for _, c := range []struct {
@@ -72,7 +76,11 @@ func TestMigration00277_ConnectRows(t *testing.T) {
 	tcExec(t, raw, `INSERT INTO browser_audit (session_id, tool, created_at, connect_run)
 		VALUES (0, 'open', '2026-12-29T10:00:00.000000000Z', 7)`)
 
+	const connectIndex = `SELECT COUNT(*) FROM sqlite_master WHERE name = 'idx_browser_audit_connect'`
+	assert.Equal(t, 1, mfCount(t, raw, connectIndex))
+
 	require.NoError(t, gooseDownTo(raw, "migrations", 276))
+	assert.Zero(t, mfCount(t, raw, connectIndex))
 	assert.Equal(t, grantsBefore, mfDump(t, raw, grants), "Down drops the connect grant only")
 	assert.Equal(t, auditBefore, mfDump(t, raw, audit), "Down drops the connect call only")
 	assert.Equal(t, schemaBefore, mfDump(t, raw, browserTablesSchema), "Down gives back the tables and indexes")

@@ -3072,7 +3072,7 @@ CREATE TABLE IF NOT EXISTS "browser_grants" (
     created_at      TEXT NOT NULL,
     granted_at      TEXT NOT NULL DEFAULT '',
     ended_at        TEXT,
-    CHECK ((instance_key GLOB 'connect:[0-9]*' AND ask_id IS NULL AND action_id IS NULL)
+    CHECK ((instance_key GLOB 'connect:[0-9]*' AND ask_id IS NULL AND action_id IS NULL AND granted_at <> '')
         OR (instance_key NOT GLOB 'connect:[0-9]*' AND (ask_id IS NULL) <> (action_id IS NULL)))
 );
 CREATE TABLE IF NOT EXISTS handback_log (
@@ -3675,6 +3675,7 @@ CREATE INDEX IF NOT EXISTS idx_ai_local_sent_at ON ai_local_sent(at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_browser_grants_ask ON browser_grants(ask_id) WHERE ask_id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_browser_grants_action ON browser_grants(action_id) WHERE action_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_browser_grants_instance ON browser_grants(instance_key, ended_at);
+CREATE INDEX IF NOT EXISTS idx_browser_audit_connect ON browser_audit(connect_run) WHERE connect_run IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_handback_log_shipped_seq ON handback_log(shipped_seq);
 CREATE INDEX IF NOT EXISTS idx_handback_log_account ON handback_log(account_source, account_id);
 CREATE INDEX IF NOT EXISTS idx_handback_log_key ON handback_log(tbl, nkey, id);

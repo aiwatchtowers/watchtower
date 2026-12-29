@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -250,9 +251,10 @@ func browserDomainList(what string, ds []string) (string, error) {
 // InsertBrowserGrantTx records g inside tx, the transaction that inserts its
 // ask or card, so neither is ever visible without its grant row (the
 // Watchman refusals key off that row), and returns the grant's id. Its
-// domains are stored as browserDomain; an invalid one refuses the grant. A
-// grant with both or neither of AskID and ActionID is refused by the
-// table's CHECK.
+// domains are stored as browserDomain; an invalid one refuses the grant. The
+// row is undecided. The table's CHECK refuses a session's or a chat's grant
+// with both or neither of AskID and ActionID, and every connect run's: that
+// one has no ask or card and is never undecided (InsertConnectBrowserGrant).
 func (db *DB) InsertBrowserGrantTx(tx *sql.Tx, g BrowserGrant) (int64, error) {
 	domains, err := browserDomainList("grant domains", g.Domains)
 	if err != nil {
@@ -272,15 +274,41 @@ func (db *DB) InsertBrowserGrantTx(tx *sql.Tx, g BrowserGrant) (int64, error) {
 	return id, nil
 }
 
+// maxConnectRun is the largest run number a connect key may carry: 2^53-1,
+// the largest integer a JSON number holds exactly.
+const maxConnectRun = 1<<53 - 1
+
+// checkConnectKey refuses a key that is not "connect:N", N a decimal number
+// from 1 to maxConnectRun with no sign and no leading zero. The table's GLOB
+// checks the first digit only.
+func checkConnectKey(key string) error {
+	num, ok := strings.CutPrefix(key, "connect:")
+	if !ok {
+		return errors.New("not a connect run's key")
+	}
+	n, err := strconv.ParseInt(num, 10, 64)
+	if err != nil {
+		return fmt.Errorf("connect run number: %w", err)
+	}
+	if n < 1 || n > maxConnectRun || strconv.FormatInt(n, 10) != num {
+		return fmt.Errorf("connect run number %q is not a plain number from 1 to %d", num, int64(maxConnectRun))
+	}
+	return nil
+}
+
 // InsertConnectBrowserGrant records a connect run's grant inside tx and
 // returns its id: key is "connect:N", instanceID the run's browser. The
 // owner's Start is the answer, so the row has no ask and no card and is
 // granted from the start: domains (the playbook's, at least one, stored as
 // browserDomain) are both asked for and allowed, cookieSource is one of
-// BrowserCookieSources, now is when. Any other key is refused by the table's
-// CHECK. The caller looks for the instance's open row first, in the same tx
-// (OpenBrowserGrantOfInstance): one browser has one open grant.
+// BrowserCookieSources, now is when. Any other key is refused before the
+// insert (checkConnectKey). The caller looks for the instance's open row
+// first, in the same tx (OpenBrowserGrantOfInstance): one browser has one
+// open grant.
 func (db *DB) InsertConnectBrowserGrant(ctx context.Context, tx *sql.Tx, key string, instanceID string, domains []string, cookieSource string, now time.Time) (int64, error) {
+	if err := checkConnectKey(key); err != nil {
+		return 0, fmt.Errorf("inserting browser grant for %q: %w", key, err)
+	}
 	if !slices.Contains(BrowserCookieSources, cookieSource) {
 		return 0, fmt.Errorf("inserting browser grant for %s: cookie source %q", key, cookieSource)
 	}
@@ -857,7 +885,8 @@ func (db *DB) AskAnsweredByWatchman(ctx context.Context, askID int64) (bool, err
 // BrowserAuditRow is one agent browser call: ids and sizes only, never page
 // text or a URL's query string. AskID is 0 for a call outside a grant;
 // ConversationID is set for a chat's call and ConnectRun (the N of
-// "connect:N") for a connect run's, both with SessionID 0; 0 = NULL. OK is nil while the call runs: a CLI killed mid-call leaves it nil
+// "connect:N") for a connect run's, both with SessionID 0; 0 = NULL. OK is
+// nil while the call runs: a CLI killed mid-call leaves it nil
 // ("unfinished").
 type BrowserAuditRow struct {
 	ID             int64
@@ -927,9 +956,11 @@ func (db *DB) FinishBrowserAudit(ctx context.Context, id int64, ok bool, bytesOu
 	return nil
 }
 
-// BrowserAudit returns the session's audit rows, oldest first.
+// BrowserAudit returns the audit rows of session sessionID, oldest first.
+// Session 0 is no session: it reads every chat's rows (BrowserChatAudit reads
+// one chat's), never a connect run's (ListBrowserAuditForConnect).
 func (db *DB) BrowserAudit(ctx context.Context, sessionID int64) ([]BrowserAuditRow, error) {
-	return db.browserAuditRows(ctx, `session_id = ? ORDER BY id`, sessionID)
+	return db.browserAuditRows(ctx, `session_id = ? AND connect_run IS NULL ORDER BY id`, sessionID)
 }
 
 // BrowserChatAudit returns the audit rows of chat conversationID, oldest
@@ -939,10 +970,19 @@ func (db *DB) BrowserChatAudit(ctx context.Context, conversationID int64) ([]Bro
 }
 
 // ListBrowserAuditForConnect returns the audit rows of connect runs, every
-// run's, newest first, at most limit.
+// run's, newest first, at most limit; a limit of 0 or less returns nothing
+// and reads nothing.
 func (db *DB) ListBrowserAuditForConnect(ctx context.Context, limit int) ([]BrowserAuditRow, error) {
-	return db.browserAuditRows(ctx, `connect_run IS NOT NULL ORDER BY id DESC LIMIT ?`, limit)
+	if limit <= 0 {
+		return nil, nil
+	}
+	return db.browserAuditRows(ctx, connectAuditRows, limit)
 }
+
+// connectAuditRows picks the connect runs' rows. The + keeps SQLite from
+// walking the whole log by id for the order: it reads the few connect rows
+// through idx_browser_audit_connect and sorts those.
+const connectAuditRows = `connect_run IS NOT NULL ORDER BY +id DESC LIMIT ?`
 
 // browserAuditRows are the audit rows of where: a condition and an order,
 // with args for its placeholders.

@@ -81,6 +81,9 @@ WHERE origin = 'owner'
 index	idx_briefings_user_date
 CREATE INDEX idx_briefings_user_date ON briefings(user_id, date DESC)
 
+index	idx_browser_audit_connect
+CREATE INDEX idx_browser_audit_connect ON browser_audit(connect_run) WHERE connect_run IS NOT NULL
+
 index	idx_browser_audit_conversation
 CREATE INDEX idx_browser_audit_conversation ON browser_audit(conversation_id) WHERE conversation_id IS NOT NULL
 
@@ -1198,7 +1201,7 @@ cookie_source TEXT NOT NULL DEFAULT '' CHECK (cookie_source IN ('','logins','chr
 created_at TEXT NOT NULL,
 granted_at TEXT NOT NULL DEFAULT '',
 ended_at TEXT,
-CHECK ((instance_key GLOB 'connect:[0-9]*' AND ask_id IS NULL AND action_id IS NULL)
+CHECK ((instance_key GLOB 'connect:[0-9]*' AND ask_id IS NULL AND action_id IS NULL AND granted_at <> '')
 OR (instance_key NOT GLOB 'connect:[0-9]*' AND (ask_id IS NULL) <> (action_id IS NULL)))
 )
 

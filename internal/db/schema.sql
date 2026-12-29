@@ -4620,7 +4620,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_conversations_orchestrator
 -- or 'chat:N', instance_id the instance's UUID. Only the owner's answer
 -- grants it (the Watchman chat and twin refuse such an ask). A connect run's
 -- grant ('connect:N') has neither ask nor card: the owner's Start in the
--- connect panel is the answer, so it is inserted granted. domains is the JSON
+-- connect panel is the answer, so it is inserted granted (an undecided one is
+-- refused). domains is the JSON
 -- array asked for; granted_domains (JSON, '' = not decided), cookie_source
 -- and granted_at are written once by the first reader of the answer, while
 -- granted_at = '' and ended_at IS NULL; signin_domains is written by
@@ -4641,7 +4642,7 @@ CREATE TABLE IF NOT EXISTS browser_grants (
     created_at      TEXT NOT NULL,
     granted_at      TEXT NOT NULL DEFAULT '',
     ended_at        TEXT,
-    CHECK ((instance_key GLOB 'connect:[0-9]*' AND ask_id IS NULL AND action_id IS NULL)
+    CHECK ((instance_key GLOB 'connect:[0-9]*' AND ask_id IS NULL AND action_id IS NULL AND granted_at <> '')
         OR (instance_key NOT GLOB 'connect:[0-9]*' AND (ask_id IS NULL) <> (action_id IS NULL)))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_browser_grants_ask ON browser_grants(ask_id) WHERE ask_id IS NOT NULL;
@@ -4683,6 +4684,7 @@ CREATE TABLE IF NOT EXISTS browser_audit (
 );
 CREATE INDEX IF NOT EXISTS idx_browser_audit_session ON browser_audit(session_id);
 CREATE INDEX IF NOT EXISTS idx_browser_audit_conversation ON browser_audit(conversation_id) WHERE conversation_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_browser_audit_connect ON browser_audit(connect_run) WHERE connect_run IS NOT NULL;
 
 -- Agent browser in chats (00247): the workspace switch for chats bound to no
 -- workbench (a bound chat follows projects.agent_browser). At most one row;
