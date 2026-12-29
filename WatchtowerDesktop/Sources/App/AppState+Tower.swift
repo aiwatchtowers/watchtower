@@ -143,12 +143,7 @@ extension AppState {
         let daemon = daemonControl
         return enqueueDaemonStart { [weak self] in
             guard let self, !daemonStartBlocked(caller), !daemon.daemonIsRunning() else { return }
-            if await daemon.startDetached(noSync: daemonRunsWithoutSync) {
-                await waitForStartedDaemon(daemon)
-                daemonStartQueue.succeeded()
-            } else {
-                startRefused(daemon)
-            }
+            await startInItem(daemon)
         }
     }
 

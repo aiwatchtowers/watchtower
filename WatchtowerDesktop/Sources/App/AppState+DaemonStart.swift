@@ -105,6 +105,17 @@ extension AppState {
         }
     }
 
+    /// One start inside a queue item, no daemon running: done once the daemon
+    /// is up, or by `startRefused`.
+    func startInItem(_ daemon: any DaemonControl) async {
+        if await daemon.startDetached(noSync: daemonRunsWithoutSync) {
+            await waitForStartedDaemon(daemon)
+            daemonStartQueue.succeeded()
+        } else {
+            startRefused(daemon)
+        }
+    }
+
     /// A start made because no daemon ran, refused by the CLI. When one runs
     /// now, another process started it in between ("daemon already running"):
     /// what was asked for is there, so nothing is shown. Else the banner says why.

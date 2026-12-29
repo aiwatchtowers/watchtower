@@ -167,7 +167,8 @@ final class DaemonBannerTests: XCTestCase {
     /// what was asked for, so the banner stays quiet.
     func testStartThatLosesToAnotherDaemonIsNoFailure() async {
         let starts: [(AppState) -> Void] = [
-            { $0.startDaemonFromBanner() }, { $0.startDaemonIfDown(caller: "test") }, { $0.ensureDaemonRunning() }
+            { $0.startDaemonFromBanner() }, { $0.startDaemonIfDown(caller: "test") }, { $0.ensureDaemonRunning() },
+            { app in app.enqueueDaemonStart { await app.startInItem(app.daemonControl) } } // Slack disconnect's start
         ]
         for start in starts {
             let daemon = FakeDaemon()

@@ -385,7 +385,7 @@ package final class DaemonManager {
         let result = try await launchDetachedDaemon(path: path, noSync: noSync)
         if result.status != 0 {
             // The old daemon is gone (above), so one running now was started
-            // by another process after it: the restart's goal is met.
+            // by another process around this stop: the restart's goal is met.
             if daemonPID() != nil { return }
             throw DaemonRestartError.startFailed(status: result.status, stderr: result.stderr)
         }

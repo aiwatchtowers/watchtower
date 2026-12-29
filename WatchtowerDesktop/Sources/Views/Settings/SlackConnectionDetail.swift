@@ -299,7 +299,7 @@ struct SlackConnectionDetail: View {
             let disconnected = await appState.disconnectSlackOnQueue(
                 stop: { await daemon.stopDaemon() },
                 disconnect: { await slackAuth.disconnect() },
-                start: { await daemon.startDaemon() }
+                start: { await appState.startInItem(daemon) }
             )
             // Either way the config and the Workspaces list are re-read, so
             // a failed or partial disconnect never leaves them stale.
