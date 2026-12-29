@@ -25,8 +25,8 @@ package enum WatchmanCheckinEvery: String, CaseIterable, Hashable, Sendable {
     /// The value of a project that set none.
     package static let unset: Self = .m30
 
-    /// A stored value: an unlisted one (a newer CLI's) reads as the default.
-    package init(stored: String) { self = Self(rawValue: stored) ?? Self.unset }
+    /// A stored value: an unlisted one is off, as in Go.
+    package init(stored: String) { self = Self(rawValue: stored) ?? .off }
 }
 
 /// How many sessions of one goal may run when Watchman starts another
@@ -41,7 +41,8 @@ package enum WatchmanParallelSessions: String, CaseIterable, Hashable, Sendable 
 
     package static let unset: Self = .three
 
-    package init(stored: String) { self = Self(rawValue: stored) ?? Self.unset }
+    /// A stored value: an unlisted one is 1, the strictest, as in Go.
+    package init(stored: String) { self = Self(rawValue: stored) ?? .one }
 }
 
 /// Who approves a document of a project's sessions (`review_<doc>`).

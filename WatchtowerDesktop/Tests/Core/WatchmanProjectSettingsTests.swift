@@ -20,7 +20,6 @@ final class WatchmanProjectSettingsTests: XCTestCase {
     /// A project without its own value reports every 30 min, the CLI's default; the project's own value wins.
     func testCheckinEvery_DefaultIs30m() async throws {
         XCTAssertEqual(WatchmanCheckinEvery.unset, .m30)
-        XCTAssertEqual(WatchmanCheckinEvery(stored: ""), .m30)
         let settings = try JSONDecoder().decode(WatchmanProjectSettings.self, from: Data(Fixtures.settings().utf8))
         XCTAssertEqual(settings.checkinEvery, "30m")
         XCTAssertEqual(settings.sources.checkinEvery, "default")
@@ -30,10 +29,19 @@ final class WatchmanProjectSettingsTests: XCTestCase {
         XCTAssertEqual(own.checkinEvery, .every6h)
     }
 
-    /// A value from a newer tower reads as the default; an older CLI that prints none leaves it unknown.
-    func testCheckinEvery_UnknownValueFallsBack() async throws {
+    /// An unlisted stored value reads as the strictest, as in Go: never more than what is in force.
+    func testCheckinEvery_UnknownValueFallsBack() async {
+        for stored in ["", "7h", "45m", "many"] {
+            XCTAssertEqual(WatchmanCheckinEvery(stored: stored), .off, stored)
+        }
+        let model = await Fixtures.model(rows: Fixtures.rows(checkinEvery: "7h"), settings: Fixtures.settings())
+        XCTAssertEqual(model.checkinEvery, .off)
+    }
+
+    /// A value this version does not know stands for off, as in Go; an older CLI that prints none leaves it unknown.
+    func testCheckinEveryUnknownAndMissing() async throws {
         let unknown = await Fixtures.model(rows: Fixtures.rows(checkinEvery: "12h"), settings: Fixtures.settings())
-        XCTAssertEqual(unknown.checkinEvery, .m30)
+        XCTAssertEqual(unknown.checkinEvery, .off)
         let older = #"{"auto_merge": "all", "sources": {"auto_merge": "default"}, "pre_fill": {"auto_merge": "all", "hint": ""}}"#
         let decoded = try JSONDecoder().decode(WatchmanProjectSettings.self, from: Data(older.utf8))
         XCTAssertNil(decoded.checkinEvery)
@@ -64,12 +72,15 @@ final class WatchmanProjectSettingsTests: XCTestCase {
         XCTAssertEqual(WatchmanSetupCopy.sessionsAtOnce, "Sessions at once")
     }
 
-    func testParallelSessions_UnknownReadsAsThree() async {
+    /// An unlisted stored value reads as 1, the cap Go then holds; an absent row is the default 3.
+    func testParallelSessions_UnknownReadsAsOne() async {
         for stored in ["", "0", "7", "many"] {
-            XCTAssertEqual(WatchmanParallelSessions(stored: stored), .three, stored)
+            XCTAssertEqual(WatchmanParallelSessions(stored: stored), .one, stored)
         }
         let model = await Fixtures.model(rows: Fixtures.rows(parallelSessions: "9"), settings: Fixtures.settings())
-        XCTAssertEqual(model.parallelSessions, .three)
+        XCTAssertEqual(model.parallelSessions, .one)
+        let absent = await Fixtures.model(rows: Fixtures.rows(), settings: Fixtures.settings())
+        XCTAssertEqual(absent.parallelSessions, .three)
     }
 
     /// The row's value comes from the project's own `parallel_sessions` row.
@@ -89,17 +100,18 @@ final class WatchmanProjectSettingsTests: XCTestCase {
     /// A pick writes that key alone, also the default's own value; a failure keeps the stored value under its line.
     func testSetCheckinEveryWritesOnlyTheKey() async {
         let runner = ScriptedSetupRunner(settings: Fixtures.settings())
-        let model = await Fixtures.model(rows: Fixtures.rows(), settings: Fixtures.settings(), runner: runner)
+        let model = await Fixtures.model(
+            rows: Fixtures.rows(checkinEvery: "3h"), settings: Fixtures.settings(), runner: runner)
         let saved = await model.setCheckinEvery(.every2h)
         XCTAssertTrue(saved)
         XCTAssertEqual(runner.calls("set"), [setTwoHours])
         XCTAssertNil(model.checkinError)
 
-        // The stand-in database still holds no row, so the reload shows the default again.
+        // The stand-in database keeps its row: the reload shows it, not the refused pick.
         runner.fail("set", stderr: "database is locked")
         let failed = await model.setCheckinEvery(.off)
         XCTAssertFalse(failed)
-        XCTAssertEqual(model.checkinEvery, .m30)
+        XCTAssertEqual(model.checkinEvery, .every3h)
         XCTAssertEqual(model.checkinError, "Couldn't save: database is locked")
         XCTAssertNil(model.mergeError, "each row has its own line")
     }
@@ -107,7 +119,8 @@ final class WatchmanProjectSettingsTests: XCTestCase {
     /// A pick writes that key alone; a refused write and a call cut half-way keep the stored value.
     func testSetParallelSessionsWritesOnlyTheKey() async {
         let runner = ScriptedSetupRunner(settings: Fixtures.settings())
-        let model = await Fixtures.model(rows: Fixtures.rows(), settings: Fixtures.settings(), runner: runner)
+        let model = await Fixtures.model(
+            rows: Fixtures.rows(parallelSessions: "2"), settings: Fixtures.settings(), runner: runner)
         let saved = await model.setParallelSessions(.five)
         XCTAssertTrue(saved)
         XCTAssertEqual(runner.calls("set"), [setFiveSessions])
@@ -116,14 +129,14 @@ final class WatchmanProjectSettingsTests: XCTestCase {
         runner.fail("set", stderr: "database is locked")
         let refused = await model.setParallelSessions(.one)
         XCTAssertFalse(refused)
-        XCTAssertEqual(model.parallelSessions, .three)
+        XCTAssertEqual(model.parallelSessions, .two)
         XCTAssertEqual(model.sessionsError, "Couldn't save: database is locked")
         XCTAssertNil(model.checkinError, "each row has its own line")
 
         runner.fail("set", CancellationError())
         let cut = await model.setParallelSessions(.six)
         XCTAssertFalse(cut)
-        XCTAssertEqual(model.parallelSessions, .three)
+        XCTAssertEqual(model.parallelSessions, .two)
         XCTAssertNotNil(model.sessionsError)
         XCTAssertFalse(model.isSaving)
     }

@@ -82,7 +82,7 @@ package final class WatchmanProjectSetupModel {
 
     /// The Progress report row's value in force: the project's own, else
     /// the CLI's default; unknown while neither is read. An unknown stored
-    /// one reads as the default.
+    /// one is off, as in Go.
     package var checkinEvery: WatchmanCheckinEvery? {
         (rows?.checkinEvery ?? settings?.checkinEvery).map(WatchmanCheckinEvery.init(stored:))
     }

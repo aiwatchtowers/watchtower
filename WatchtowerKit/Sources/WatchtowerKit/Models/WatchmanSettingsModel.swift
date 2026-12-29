@@ -195,7 +195,8 @@ public final class WatchmanSettingsModel {
 
     // MARK: Sessions at once
 
-    /// The row's value in force, or a save on its way. Nil before the first record.
+    /// The row's value in force, or a save on its way. Nil before the first record and from a tower that sends
+    /// none (an older one): then the row is not shown.
     public var parallelSessions: WatchmanParallelSessions? {
         guard let inForce = record?.parallelSessions else { return nil }
         return savedSessions ?? inForce
@@ -258,7 +259,9 @@ public final class WatchmanSettingsModel {
 
     /// The Sessions at once row, saved the same way.
     public func setParallelSessions(_ value: WatchmanParallelSessions) {
-        guard canEdit, let record, value != savedSessions ?? record.ownSessions else { return }
+        guard canEdit, let record, record.parallelSessions != nil, value != savedSessions ?? record.ownSessions else {
+            return
+        }
         submit(autoMerge: nil, sessions: value)
     }
 

@@ -30,9 +30,9 @@ public enum WatchmanCheckinEvery: String, CaseIterable, Codable, Hashable, Senda
     /// The value of a project that set none.
     public static let unset: Self = .m30
 
-    /// A value this build does not know (a newer tower's) reads as the default.
+    /// A value this build does not know (a newer tower's) reads as off, the strictest, as in Go.
     init(wire: String) {
-        self = Self(rawValue: wire) ?? Self.unset
+        self = Self(rawValue: wire) ?? .off
     }
 
     /// The short name: "30 min", "2 h", or "Off".
@@ -56,8 +56,9 @@ public enum WatchmanParallelSessions: String, CaseIterable, Codable, Hashable, S
 
     public static let unset: Self = .three
 
+    /// A value this build does not know reads as 1, the strictest, as in Go.
     init(wire: String) {
-        self = Self(rawValue: wire) ?? Self.unset
+        self = Self(rawValue: wire) ?? .one
     }
 }
 
@@ -94,8 +95,9 @@ public struct WatchmanSetup: Equatable, Sendable {
     public var checkinEvery: WatchmanCheckinEvery?
     /// The project saved its own report interval.
     public var isProjectCheckin: Bool
-    /// The sessions-at-once value in force; 3 from a tower whose record does not carry it.
-    public var parallelSessions: WatchmanParallelSessions
+    /// The sessions-at-once value in force; nil from a tower whose record does not carry it (an older one, which
+    /// neither holds nor saves the number).
+    public var parallelSessions: WatchmanParallelSessions?
     /// The project saved its own sessions-at-once value.
     public var isProjectSessions: Bool
 
@@ -111,7 +113,7 @@ public struct WatchmanSetup: Equatable, Sendable {
         reviews: WatchmanReviews? = nil,
         checkinEvery: WatchmanCheckinEvery? = nil,
         isProjectCheckin: Bool = false,
-        parallelSessions: WatchmanParallelSessions = .unset,
+        parallelSessions: WatchmanParallelSessions? = nil,
         isProjectSessions: Bool = false
     ) {
         self.goal = goal
@@ -155,8 +157,7 @@ public struct WatchmanSetup: Equatable, Sendable {
             reviews: wire.reviews,
             checkinEvery: wire.watchman.settings.checkinEvery.map { WatchmanCheckinEvery(wire: $0.value) },
             isProjectCheckin: wire.watchman.settings.checkinEvery?.source == "project",
-            parallelSessions: wire.watchman.settings.parallelSessions
-                .map { WatchmanParallelSessions(wire: $0.value) } ?? .unset,
+            parallelSessions: wire.watchman.settings.parallelSessions.map { WatchmanParallelSessions(wire: $0.value) },
             isProjectSessions: wire.watchman.settings.parallelSessions?.source == "project"
         )
     }

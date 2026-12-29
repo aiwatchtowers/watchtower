@@ -446,12 +446,24 @@ final class WatchmanSettingsModelTests: XCTestCase {
         XCTAssertEqual(fresh.sent.count, 1)
     }
 
-    /// A record without it (an older tower): no row and nothing sent.
+    /// A record without it (an older tower): no row and nothing sent; a value this build does not know reads off.
     func testRecordWithoutCheckinShowsAndSavesNone() async throws {
         let phone = Phone(value: "off", source: "project")
         XCTAssertNil(phone.model.checkinEvery)
         phone.model.setCheckinEvery(.every1h)
         XCTAssertNil(phone.model.sending)
+        XCTAssertEqual(try WatchmanSetup.decode(payload: Phone.payload(checkin: "12h", checkinSource: "project")).checkinEvery,
+                       .off)
+    }
+
+    /// The same for sessions at once: an older tower neither holds nor saves the number, so none is shown.
+    func testRecordWithoutSessionsShowsAndSavesNone() async throws {
+        let phone = Phone(value: "off", source: "project")
+        XCTAssertNil(try WatchmanSetup.decode(payload: Phone.payload()).parallelSessions)
+        XCTAssertNil(phone.model.parallelSessions)
+        phone.model.setParallelSessions(.two)
+        XCTAssertNil(phone.model.sending)
+        XCTAssertTrue(phone.sent.isEmpty)
     }
 
     func testCheckinEvery_HasMinuteValues() {
@@ -461,7 +473,6 @@ final class WatchmanSettingsModelTests: XCTestCase {
 
     func testCheckinEvery_DefaultIs30m() throws {
         XCTAssertEqual(WatchmanCheckinEvery.unset, .m30)
-        XCTAssertEqual(WatchmanCheckinEvery(wire: ""), .m30)
         XCTAssertEqual(try WatchmanSetup.decode(payload: Phone.payload(checkin: "30m")).checkinEvery, .m30)
     }
 
@@ -473,9 +484,11 @@ final class WatchmanSettingsModelTests: XCTestCase {
         XCTAssertEqual(WatchmanCheckinEvery.off.pill, "Off")
     }
 
-    func testCheckinEvery_UnknownValueFallsBack() throws {
-        let record = try WatchmanSetup.decode(payload: Phone.payload(checkin: "12h", checkinSource: "project"))
-        XCTAssertEqual(record.checkinEvery, .m30)
+    /// A newer tower's value reads as the strictest, as in Go: never more than what is in force.
+    func testCheckinEvery_UnknownValueFallsBack() {
+        for wire in ["", "7h", "45m", "many"] {
+            XCTAssertEqual(WatchmanCheckinEvery(wire: wire), .off, wire)
+        }
     }
 
     // MARK: Sessions at once
@@ -487,13 +500,12 @@ final class WatchmanSettingsModelTests: XCTestCase {
         XCTAssertNil(Phone(publishes: false).model.parallelSessions, "nothing before the first record")
     }
 
-    /// An unlisted value and a tower that sends none both read as 3.
-    func testParallelSessions_UnknownReadsAsThree() throws {
+    /// An unlisted value reads as 1, the cap the tower then holds.
+    func testParallelSessions_UnknownReadsAsOne() throws {
         for stored in ["", "0", "7", "many"] {
-            XCTAssertEqual(WatchmanParallelSessions(wire: stored), .three, stored)
+            XCTAssertEqual(WatchmanParallelSessions(wire: stored), .one, stored)
         }
-        XCTAssertEqual(try WatchmanSetup.decode(payload: Phone.payload(sessions: "9")).parallelSessions, .three)
-        XCTAssertEqual(try WatchmanSetup.decode(payload: Phone.payload()).parallelSessions, .three)
+        XCTAssertEqual(try WatchmanSetup.decode(payload: Phone.payload(sessions: "9")).parallelSessions, .one)
     }
 
     /// The row saves `parallel_sessions` alone, at once; the record's value shows until then.
