@@ -1110,7 +1110,7 @@ func WatchmanCoveringSessionTx(ctx context.Context, tx *sql.Tx, sessionID int64)
 	var via int64
 	err := tx.QueryRowContext(ctx, armedTargetsCTE(watchmanArmingTable)+`, `+coveredCTE(watchmanArmingTable)+`
 		SELECT covered.via FROM covered JOIN terminal_sessions ts ON ts.id = covered.id
-		WHERE covered.id = ? AND covered.via <> covered.id AND ts.finished_at IS NULL`, sessionID).Scan(&via)
+		WHERE covered.id = ? AND covered.via <> covered.id AND ts.finished_at IS NULL AND ts.`+NotDeletingSQL, sessionID).Scan(&via)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, fmt.Errorf("reading the session that covers session %d: %w", sessionID, err)
 	}

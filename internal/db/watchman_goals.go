@@ -124,7 +124,7 @@ func WatchmanGoalSessionsTx(tx *sql.Tx, targetID int64) ([]WatchmanGoalSession, 
 		)
 		SELECT ts.id, ts.project_id, ts.title, CASE WHEN covered.via = covered.id THEN 0 ELSE covered.via END
 		FROM goal JOIN covered ON covered.id = goal.id JOIN terminal_sessions ts ON ts.id = goal.id
-		WHERE ts.finished_at IS NULL
+		WHERE ts.finished_at IS NULL AND ts.`+NotDeletingSQL+`
 		ORDER BY ts.id`, targetID)
 	if err != nil {
 		return nil, fmt.Errorf("listing the armed sessions of target %d: %w", targetID, err)

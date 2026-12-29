@@ -216,7 +216,7 @@ func armedSessionsOn(arming string) string {
 	return armedTargetsCTE(arming) + `, ` + coveredCTE(arming) + `
 	SELECT ts.id, ts.project_id, ts.folder_path, p.folder_path, COALESCE(ts.target_id, 0) AS target_id, ts.kind
 	FROM terminal_sessions ts JOIN projects p ON p.id = ts.project_id
-	WHERE ts.finished_at IS NULL AND ts.id IN (SELECT id FROM covered)`
+	WHERE ts.finished_at IS NULL AND ts.` + NotDeletingSQL + ` AND ts.id IN (SELECT id FROM covered)`
 }
 
 // ownArmedSessionsFrom is armedSessionsFrom of the sessions covered in their
@@ -227,7 +227,7 @@ func ownArmedSessionsOn(arming string) string {
 	return armedTargetsCTE(arming) + `
 	SELECT ts.id, ts.project_id, ts.folder_path, p.folder_path, COALESCE(ts.target_id, 0) AS target_id, ts.kind
 	FROM terminal_sessions ts JOIN projects p ON p.id = ts.project_id
-	WHERE ts.finished_at IS NULL AND ` + ownArmedSQL("ts", arming)
+	WHERE ts.finished_at IS NULL AND ts.` + NotDeletingSQL + ` AND ` + ownArmedSQL("ts", arming)
 }
 
 // ownArmedSQL is true for the terminal_sessions row ts, finished or not, that
@@ -251,16 +251,17 @@ func coverableSQL(ts string) string {
 // is the covering session, the nearest one at or above id that is covered in
 // its own right (id itself then). It goes down from own by parent_session_id
 // and stops at another workbench and at what coverableSQL refuses. UNION ends
-// a loop of parents.
+// a loop of parents. The reads here and below also write NotDeletingSQL out,
+// where TestProj17_DeletingRowsLeaveEveryList looks for it.
 func coveredCTE(arming string) string {
 	return `own(id, project_id) AS (
-		SELECT o.id, o.project_id FROM terminal_sessions o WHERE ` + ownArmedSQL("o", arming) + `
+		SELECT o.id, o.project_id FROM terminal_sessions o WHERE o.` + NotDeletingSQL + ` AND ` + ownArmedSQL("o", arming) + `
 	), covered(id, project_id, via) AS (
 		SELECT id, project_id, id FROM own
 		UNION
 		SELECT c.id, c.project_id, covered.via
 		FROM covered JOIN terminal_sessions c ON c.parent_session_id = covered.id AND c.project_id = covered.project_id
-		WHERE c.id NOT IN (SELECT id FROM own) AND ` + coverableSQL("c") + `
+		WHERE c.id NOT IN (SELECT id FROM own) AND c.` + NotDeletingSQL + ` AND ` + coverableSQL("c") + `
 	)`
 }
 
@@ -269,7 +270,7 @@ func coveredCTE(arming string) string {
 func coversLiveSubSessionSQL() string {
 	return armedTargetsCTE(watchmanArmingTable) + `, ` + coveredCTE(watchmanArmingTable) + `
 	SELECT covered.via FROM covered JOIN terminal_sessions ts ON ts.id = covered.id
-	WHERE covered.via <> covered.id AND ts.finished_at IS NULL`
+	WHERE covered.via <> covered.id AND ts.finished_at IS NULL AND ts.` + NotDeletingSQL
 }
 
 // coversWorkSQL is coversLiveSubSessionSQL plus the finished sub-sessions
@@ -278,7 +279,7 @@ func coversLiveSubSessionSQL() string {
 func coversWorkSQL() string {
 	return armedTargetsCTE(watchmanArmingTable) + `, ` + coveredCTE(watchmanArmingTable) + `
 	SELECT covered.via FROM covered JOIN terminal_sessions ts ON ts.id = covered.id
-	WHERE covered.via <> covered.id AND (ts.finished_at IS NULL
+	WHERE covered.via <> covered.id AND ts.` + NotDeletingSQL + ` AND (ts.finished_at IS NULL
 	  OR EXISTS (SELECT 1 FROM watchman_items wi WHERE wi.session_id = ts.id AND ` + helperMergeOwedSQL + `))`
 }
 
@@ -474,7 +475,7 @@ func WatchmanSessionArmings(ctx context.Context, q Querier) (map[int64]WatchmanS
 		)
 		SELECT covered.id, CASE WHEN covered.via = covered.id THEN 0 ELSE covered.via END, armed.target, armed.at, armed.by
 		FROM covered JOIN armed ON armed.session = covered.via JOIN terminal_sessions ts ON ts.id = covered.id
-		WHERE ts.finished_at IS NULL
+		WHERE ts.finished_at IS NULL AND ts.`+NotDeletingSQL+`
 		ORDER BY covered.id, armed.target <> 0, armed.at, armed.target`)
 	if err != nil {
 		return nil, fmt.Errorf("listing why sessions are armed: %w", err)
