@@ -1181,14 +1181,15 @@ host TEXT NOT NULL DEFAULT '',
 bytes_out INTEGER NOT NULL DEFAULT 0,
 ok INTEGER CHECK (ok IN (0,1)),
 created_at TEXT NOT NULL
-)
+, connect_run INTEGER)
 
 table	browser_grants
 CREATE TABLE "browser_grants" (
 id INTEGER PRIMARY KEY AUTOINCREMENT,
 ask_id INTEGER REFERENCES owner_asks(id) ON DELETE CASCADE,
 action_id INTEGER REFERENCES agent_actions(id) ON DELETE CASCADE,
-instance_key TEXT NOT NULL CHECK (instance_key GLOB 'session:[0-9]*' OR instance_key GLOB 'chat:[0-9]*'),
+instance_key TEXT NOT NULL CHECK (instance_key GLOB 'session:[0-9]*' OR instance_key GLOB 'chat:[0-9]*'
+OR instance_key GLOB 'connect:[0-9]*'),
 instance_id TEXT NOT NULL,
 domains TEXT NOT NULL,
 granted_domains TEXT NOT NULL DEFAULT '',
@@ -1197,7 +1198,8 @@ cookie_source TEXT NOT NULL DEFAULT '' CHECK (cookie_source IN ('','logins','chr
 created_at TEXT NOT NULL,
 granted_at TEXT NOT NULL DEFAULT '',
 ended_at TEXT,
-CHECK ((ask_id IS NULL) <> (action_id IS NULL))
+CHECK ((instance_key GLOB 'connect:[0-9]*' AND ask_id IS NULL AND action_id IS NULL)
+OR (instance_key NOT GLOB 'connect:[0-9]*' AND (ask_id IS NULL) <> (action_id IS NULL)))
 )
 
 table	browser_logins
@@ -5832,6 +5834,7 @@ GROUP BY up.ancestor
 6	bytes_out	INTEGER	notnull=1	dflt=0	pk=0
 7	ok	INTEGER	notnull=0	dflt=NULL	pk=0
 8	created_at	TEXT	notnull=1	dflt=NULL	pk=0
+9	connect_run	INTEGER	notnull=0	dflt=NULL	pk=0
 
 ## browser_grants
 0	id	INTEGER	notnull=0	dflt=NULL	pk=1

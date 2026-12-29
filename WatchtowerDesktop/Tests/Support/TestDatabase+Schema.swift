@@ -2762,21 +2762,6 @@ CREATE TABLE IF NOT EXISTS llm_daily (
   input_tokens INTEGER NOT NULL, cache_read_tokens INTEGER NOT NULL, cache_write_tokens INTEGER NOT NULL,
   output_tokens INTEGER NOT NULL, cost_usd REAL NOT NULL, written_at TEXT NOT NULL,
   PRIMARY KEY (day, surface, purpose));
-CREATE TABLE IF NOT EXISTS "browser_grants" (
-    id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    ask_id          INTEGER REFERENCES owner_asks(id) ON DELETE CASCADE,
-    action_id       INTEGER REFERENCES agent_actions(id) ON DELETE CASCADE,
-    instance_key    TEXT NOT NULL CHECK (instance_key GLOB 'session:[0-9]*' OR instance_key GLOB 'chat:[0-9]*'),
-    instance_id     TEXT NOT NULL,
-    domains         TEXT NOT NULL,
-    granted_domains TEXT NOT NULL DEFAULT '',
-    signin_domains  TEXT NOT NULL DEFAULT '',
-    cookie_source   TEXT NOT NULL DEFAULT '' CHECK (cookie_source IN ('','logins','chrome','firefox','none')),
-    created_at      TEXT NOT NULL,
-    granted_at      TEXT NOT NULL DEFAULT '',
-    ended_at        TEXT,
-    CHECK ((ask_id IS NULL) <> (action_id IS NULL))
-);
 CREATE TABLE IF NOT EXISTS "browser_audit" (
     id              INTEGER PRIMARY KEY,
     session_id      INTEGER NOT NULL,
@@ -2787,7 +2772,7 @@ CREATE TABLE IF NOT EXISTS "browser_audit" (
     bytes_out       INTEGER NOT NULL DEFAULT 0,
     ok              INTEGER CHECK (ok IN (0,1)),
     created_at      TEXT NOT NULL
-);
+, connect_run INTEGER);
 CREATE TABLE IF NOT EXISTS agent_browser_settings (
     id    INTEGER PRIMARY KEY CHECK (id = 1),
     chats INTEGER NOT NULL DEFAULT 1 CHECK (chats IN (0,1))
@@ -3072,6 +3057,23 @@ CREATE TABLE IF NOT EXISTS automation_pushes (
     notified_at     TEXT,
     queued_at       TEXT NOT NULL,
     updated_at      TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS "browser_grants" (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    ask_id          INTEGER REFERENCES owner_asks(id) ON DELETE CASCADE,
+    action_id       INTEGER REFERENCES agent_actions(id) ON DELETE CASCADE,
+    instance_key    TEXT NOT NULL CHECK (instance_key GLOB 'session:[0-9]*' OR instance_key GLOB 'chat:[0-9]*'
+                                         OR instance_key GLOB 'connect:[0-9]*'),
+    instance_id     TEXT NOT NULL,
+    domains         TEXT NOT NULL,
+    granted_domains TEXT NOT NULL DEFAULT '',
+    signin_domains  TEXT NOT NULL DEFAULT '',
+    cookie_source   TEXT NOT NULL DEFAULT '' CHECK (cookie_source IN ('','logins','chrome','firefox','none')),
+    created_at      TEXT NOT NULL,
+    granted_at      TEXT NOT NULL DEFAULT '',
+    ended_at        TEXT,
+    CHECK ((instance_key GLOB 'connect:[0-9]*' AND ask_id IS NULL AND action_id IS NULL)
+        OR (instance_key NOT GLOB 'connect:[0-9]*' AND (ask_id IS NULL) <> (action_id IS NULL)))
 );
 CREATE TABLE IF NOT EXISTS handback_log (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -3649,9 +3651,6 @@ CREATE INDEX IF NOT EXISTS idx_channel_posts_channel ON channel_posts(workbench_
 CREATE UNIQUE INDEX IF NOT EXISTS idx_session_wakes_one_waking ON session_wakes(session_id) WHERE state = 'waking';
 CREATE INDEX IF NOT EXISTS idx_session_wakes_day ON session_wakes(workbench_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_messages_channel_user_live ON messages(channel_id, user_id, ts) WHERE is_deleted = 0;
-CREATE UNIQUE INDEX IF NOT EXISTS idx_browser_grants_ask ON browser_grants(ask_id) WHERE ask_id IS NOT NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS idx_browser_grants_action ON browser_grants(action_id) WHERE action_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_browser_grants_instance ON browser_grants(instance_key, ended_at);
 CREATE INDEX IF NOT EXISTS idx_browser_audit_session ON browser_audit(session_id);
 CREATE INDEX IF NOT EXISTS idx_browser_audit_conversation ON browser_audit(conversation_id) WHERE conversation_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_automation_runs_automation_status ON automation_runs(automation_id, status);
@@ -3673,6 +3672,9 @@ CREATE INDEX IF NOT EXISTS coach_proposals_conversation ON coach_proposals(conve
 CREATE UNIQUE INDEX IF NOT EXISTS idx_permission_requests_terminal_call
     ON permission_requests(terminal_session_id, terminal_call_id) WHERE terminal_call_id <> '';
 CREATE INDEX IF NOT EXISTS idx_ai_local_sent_at ON ai_local_sent(at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_browser_grants_ask ON browser_grants(ask_id) WHERE ask_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_browser_grants_action ON browser_grants(action_id) WHERE action_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_browser_grants_instance ON browser_grants(instance_key, ended_at);
 CREATE INDEX IF NOT EXISTS idx_handback_log_shipped_seq ON handback_log(shipped_seq);
 CREATE INDEX IF NOT EXISTS idx_handback_log_account ON handback_log(account_source, account_id);
 CREATE INDEX IF NOT EXISTS idx_handback_log_key ON handback_log(tbl, nkey, id);

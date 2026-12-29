@@ -213,7 +213,9 @@ func BrowserStamp(t time.Time) string { return browserStamp(t) }
 // decision, set once by its first reader (SetBrowserGrantDecision);
 // SigninDomains are the hosts the owner allowed from the panel. Stamps are
 // BrowserStamp text; GrantedAt is "" until decided. EndedAt is NULL while
-// the grant lives.
+// the grant lives. A connect run's grant (InstanceKey "connect:N", migration
+// 00277) has neither ask nor card and is inserted granted
+// (InsertConnectBrowserGrant).
 type BrowserGrant struct {
 	ID, AskID, ActionID                    int64
 	InstanceKey, InstanceID                string
@@ -268,6 +270,53 @@ func (db *DB) InsertBrowserGrantTx(tx *sql.Tx, g BrowserGrant) (int64, error) {
 		return 0, fmt.Errorf("inserting browser grant for %s: %w", g.InstanceKey, err)
 	}
 	return id, nil
+}
+
+// InsertConnectBrowserGrant records a connect run's grant inside tx and
+// returns its id: key is "connect:N", instanceID the run's browser. The
+// owner's Start is the answer, so the row has no ask and no card and is
+// granted from the start: domains (the playbook's, at least one, stored as
+// browserDomain) are both asked for and allowed, cookieSource is one of
+// BrowserCookieSources, now is when. Any other key is refused by the table's
+// CHECK. The caller looks for the instance's open row first, in the same tx
+// (OpenBrowserGrantOfInstance): one browser has one open grant.
+func (db *DB) InsertConnectBrowserGrant(ctx context.Context, tx *sql.Tx, key string, instanceID string, domains []string, cookieSource string, now time.Time) (int64, error) {
+	if !slices.Contains(BrowserCookieSources, cookieSource) {
+		return 0, fmt.Errorf("inserting browser grant for %s: cookie source %q", key, cookieSource)
+	}
+	if len(domains) == 0 {
+		return 0, fmt.Errorf("inserting browser grant for %s: no domains", key)
+	}
+	list, err := browserDomainList("grant domains", domains)
+	if err != nil {
+		return 0, fmt.Errorf("inserting browser grant for %s: %w", key, err)
+	}
+	at := browserStamp(now)
+	res, err := tx.ExecContext(ctx, `INSERT INTO browser_grants
+		(instance_key, instance_id, domains, granted_domains, cookie_source, created_at, granted_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`, key, instanceID, list, list, cookieSource, at, at)
+	if err != nil {
+		return 0, fmt.Errorf("inserting browser grant for %s: %w", key, err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, fmt.Errorf("inserting browser grant for %s: %w", key, err)
+	}
+	return id, nil
+}
+
+// OpenBrowserGrantOfInstance is the newest grant of browser instanceID that
+// has not ended, read inside tx; ok is false when there is none.
+func (db *DB) OpenBrowserGrantOfInstance(ctx context.Context, tx *sql.Tx, instanceID string) (g BrowserGrant, ok bool, err error) {
+	g, err = scanBrowserGrant(tx.QueryRowContext(ctx, `SELECT `+browserGrantColumns+` FROM browser_grants
+		WHERE instance_id = ? AND ended_at IS NULL ORDER BY id DESC LIMIT 1`, instanceID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return BrowserGrant{}, false, nil
+	}
+	if err != nil {
+		return BrowserGrant{}, false, fmt.Errorf("reading the open browser grant: %w", err)
+	}
+	return g, true, nil
 }
 
 const browserGrantColumns = `id, ask_id, action_id, instance_key, instance_id, domains, granted_domains,
@@ -807,13 +856,14 @@ func (db *DB) AskAnsweredByWatchman(ctx context.Context, askID int64) (bool, err
 
 // BrowserAuditRow is one agent browser call: ids and sizes only, never page
 // text or a URL's query string. AskID is 0 for a call outside a grant;
-// ConversationID is a chat's call (0 = NULL, a workbench session's). OK is
-// nil while the call runs: a CLI killed mid-call leaves it nil
+// ConversationID is set for a chat's call and ConnectRun (the N of
+// "connect:N") for a connect run's, both with SessionID 0; 0 = NULL. OK is nil while the call runs: a CLI killed mid-call leaves it nil
 // ("unfinished").
 type BrowserAuditRow struct {
 	ID             int64
 	SessionID      int64
 	ConversationID int64
+	ConnectRun     int64
 	AskID          int64
 	Tool           string
 	Host           string
@@ -834,6 +884,7 @@ func (db *DB) InsertBrowserAudit(ctx context.Context, r BrowserAuditRow) error {
 func (db *DB) StartBrowserAudit(ctx context.Context, r BrowserAuditRow) (int64, error) {
 	ask := sql.NullInt64{Int64: r.AskID, Valid: r.AskID != 0}
 	conv := sql.NullInt64{Int64: r.ConversationID, Valid: r.ConversationID != 0}
+	run := sql.NullInt64{Int64: r.ConnectRun, Valid: r.ConnectRun != 0}
 	var ok sql.NullBool
 	if r.OK != nil {
 		ok = sql.NullBool{Bool: *r.OK, Valid: true}
@@ -842,8 +893,11 @@ func (db *DB) StartBrowserAudit(ctx context.Context, r BrowserAuditRow) (int64, 
 	if r.ConversationID != 0 {
 		of = fmt.Sprintf("chat %d", r.ConversationID)
 	}
-	res, err := db.ExecContext(ctx, `INSERT INTO browser_audit (session_id, conversation_id, ask_id, tool, host, bytes_out, ok, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, r.SessionID, conv, ask, r.Tool, r.Host, r.BytesOut, ok, browserStamp(r.CreatedAt))
+	if r.ConnectRun != 0 {
+		of = fmt.Sprintf("connect run %d", r.ConnectRun)
+	}
+	res, err := db.ExecContext(ctx, `INSERT INTO browser_audit (session_id, conversation_id, connect_run, ask_id, tool, host, bytes_out, ok, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, r.SessionID, conv, run, ask, r.Tool, r.Host, r.BytesOut, ok, browserStamp(r.CreatedAt))
 	if err != nil {
 		return 0, fmt.Errorf("writing browser audit for %s: %w", of, err)
 	}
@@ -875,19 +929,26 @@ func (db *DB) FinishBrowserAudit(ctx context.Context, id int64, ok bool, bytesOu
 
 // BrowserAudit returns the session's audit rows, oldest first.
 func (db *DB) BrowserAudit(ctx context.Context, sessionID int64) ([]BrowserAuditRow, error) {
-	return db.browserAuditRows(ctx, `session_id = ?`, sessionID)
+	return db.browserAuditRows(ctx, `session_id = ? ORDER BY id`, sessionID)
 }
 
 // BrowserChatAudit returns the audit rows of chat conversationID, oldest
 // first.
 func (db *DB) BrowserChatAudit(ctx context.Context, conversationID int64) ([]BrowserAuditRow, error) {
-	return db.browserAuditRows(ctx, `conversation_id = ?`, conversationID)
+	return db.browserAuditRows(ctx, `conversation_id = ? ORDER BY id`, conversationID)
 }
 
-// browserAuditRows are the audit rows where (one condition over id) matches.
-func (db *DB) browserAuditRows(ctx context.Context, where string, id int64) ([]BrowserAuditRow, error) {
-	rows, err := db.QueryContext(ctx, `SELECT id, session_id, conversation_id, ask_id, tool, host, bytes_out, ok, created_at
-		FROM browser_audit WHERE `+where+` ORDER BY id`, id)
+// ListBrowserAuditForConnect returns the audit rows of connect runs, every
+// run's, newest first, at most limit.
+func (db *DB) ListBrowserAuditForConnect(ctx context.Context, limit int) ([]BrowserAuditRow, error) {
+	return db.browserAuditRows(ctx, `connect_run IS NOT NULL ORDER BY id DESC LIMIT ?`, limit)
+}
+
+// browserAuditRows are the audit rows of where: a condition and an order,
+// with args for its placeholders.
+func (db *DB) browserAuditRows(ctx context.Context, where string, args ...any) ([]BrowserAuditRow, error) {
+	rows, err := db.QueryContext(ctx, `SELECT id, session_id, conversation_id, connect_run, ask_id, tool, host, bytes_out, ok, created_at
+		FROM browser_audit WHERE `+where, args...)
 	if err != nil {
 		return nil, fmt.Errorf("reading browser audit: %w", err)
 	}
@@ -895,13 +956,13 @@ func (db *DB) browserAuditRows(ctx context.Context, where string, id int64) ([]B
 	var out []BrowserAuditRow
 	for rows.Next() {
 		var r BrowserAuditRow
-		var ask, conv sql.NullInt64
+		var ask, conv, run sql.NullInt64
 		var ok sql.NullBool
 		var at string
-		if err := rows.Scan(&r.ID, &r.SessionID, &conv, &ask, &r.Tool, &r.Host, &r.BytesOut, &ok, &at); err != nil {
+		if err := rows.Scan(&r.ID, &r.SessionID, &conv, &run, &ask, &r.Tool, &r.Host, &r.BytesOut, &ok, &at); err != nil {
 			return nil, fmt.Errorf("scanning browser audit: %w", err)
 		}
-		r.AskID, r.ConversationID = ask.Int64, conv.Int64
+		r.AskID, r.ConversationID, r.ConnectRun = ask.Int64, conv.Int64, run.Int64
 		if ok.Valid {
 			r.OK = new(ok.Bool)
 		}
