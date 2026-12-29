@@ -41,7 +41,7 @@ Watchman is one **observer and coordinator** of the sessions under a goal. It wr
 | D6 | It uses the agent bus | conversation ("Вочмен должен ее эффективно юзать") |
 | D7 | AGENT-04's "exactly ten tools and nothing else" is replaced by the list in "Part 1" and "Part 2". Reads are added by name; no built-in, folder mount, Quick Connection or connector is added | this spec, from D3 — the owner approves the new contract text here |
 | D8 | A check-in acts by itself with seven tools; `watchman_goal_set` and `watchman_instruction_set` stay cards in a check-in, because they change the owner's own words | this spec — the owner sees it here |
-| D9 | A check-in acts only on armed sessions (WATCHMAN-04 unchanged). The owner's own turn keeps its wider reach (the goal's session tree) | this spec — the owner sees it here |
+| D9 | A check-in acts only on armed sessions. (WATCHMAN-04 is not changed by this decision; D34 changes one sentence of it, and 4.3a says what a check-in may do in a sub-session covered through its parent.) The owner's own turn keeps its wider reach (the goal's session tree) | this spec — the owner sees it here |
 | D10 | The owner's trust setting for a tool on the Watchman surface also governs a check-in: `ask` gives a card, `execute` (seeded by 00234) acts | this spec — the owner sees it here |
 | D11 | `checkin_every` gains `15m` and `30m`; the default becomes `30m`. A workbench that stored a value keeps it | ask #3392 |
 | D12 | A check-in whose data did not change since the last one makes no model call and writes nothing: no chat line, no push. The owner sees no trace of a quiet slot | this spec — the owner sees it here |
@@ -66,7 +66,7 @@ Watchman is one **observer and coordinator** of the sessions under a goal. It wr
 | D31 | A decision the owner states in the Watchman chat is recorded with his words and counted in Decisions | ask #3402 (mockup state 5) |
 | D32 | A goal carries a merge rule narrower than the project's, set by the owner in the panel's Merging row; the merge step and the guard hook obey it, not the instruction's text. Watchman may narrow it in the owner's turn; only the owner widens it | the owner's comments on ask #3403 ("Merge в main блокирует сама настройка, а не текст инструкции"), ask #3406 (the menu), the session's decision #886 |
 | D33 | The links from a criterion to its tasks are written by Watchman (start turn and later), not by the owner; the panel has no control for them | this spec, from D24 and "prefer simple designs" — the owner sees it here |
-| D34 | A sub-session is handed over with its parent, at any depth, inside one workbench. The twin answers its asks and decides its permission requests as in the main session. It gets no right to merge, start or close anything through its parent. The rule is 4.3a; it replaces the last sentence of D16. (Task 37 of the plan calls this decision "D18"; that number was taken.) | conversation (the owner's report: sub-sessions are not answered); 4.3a is this spec's — **waits for the owner's approval, no code before it** |
+| D34 | A sub-session is handed over with its parent, at any depth, inside one workbench. The twin answers its asks and decides its permission requests as in the main session. A test proves that an ask and a permission request of a sub-session reach Watchman and are decided by the main session's rules. It gets no right to merge, start or close anything through its parent (Owner's choice A). The rule is 4.3a; it replaces the last sentence of D16 | conversation (the owner's report that sub-sessions are not answered, and the test); how it works, 4.3a, is this spec's, with four owner's choices A–D — **waits for the owner's approval, no code before it** |
 
 ## Part 1 — it reads everything (#3951)
 
@@ -141,7 +141,7 @@ A refusal is the tool's error text; the model reports it. WATCHMAN-01 ("the twin
 
 `Binding.AskOnly` (one flag for the whole binding) becomes `Access.CardOnly(tool)`. The mechanism "a card despite execute trust" stays for the two card tools.
 
-**Scope (D9):** in a check-in a session tool refuses a session that is not armed (`WatchmanSessionArmed`) with "not handed to Watchman; report it". The owner's own turn keeps the goal's session tree. WATCHMAN-04 keeps its text.
+**Scope (D9):** in a check-in a session tool refuses a session that is not armed (`WatchmanSessionArmed`) with "not handed to Watchman; report it". The owner's own turn keeps the goal's session tree. A sub-session covered only through its parent (4.3a) can get a message and an answer to its ask from a check-in; a stop, a close and a restart of it are refused with "session N is handed over through its parent only; report it". WATCHMAN-04 changes only as 4.3a says.
 
 **Trust (D10):** `resolveTrust` runs as in the owner's turn. The seed of 00234 is `execute`; an owner who set a tool to `ask` gets a card from the check-in too. `create_targets`, `update_target` and `watchman_channel_post` get a seed row for the surface in one new migration.
 
@@ -177,7 +177,7 @@ Each of these four races has a test (tasks 7, 8, 19, 23).
 A check-in reads text that other people and agents wrote (comments, channel posts, files, PR comments) and then acts with no owner present. The fence and the prompt rule are not a guarantee. The bounds below are in Go and hold whatever the model was told:
 
 - No knowledge base in a check-in (D22): `search_knowledge` and `get_knowledge_document` are refused for origin `watchman`. Mail and Slack text never enters a turn that acts alone.
-- Session tools act only on armed sessions of this goal (2.2).
+- Session tools act only on armed sessions of this goal (2.2). A sub-session covered through one of them counts for a message and an answer only (4.3a).
 - `start_project_session` in a check-in takes a `target_id` under the goal and nothing else: no `prompt`, no folder, no agent. Go builds the brief, as the drive does.
 - `answer_ask` in a check-in runs the twin's whole decision path of `twin_ask.go` after the limit check: the light label (parked fails closed), a review left to the owner, a criterion set to "owner". What the twin would park, the check-in cannot answer.
 - Every text Watchman sends (`message_session`, `watchman_agent_line`, a post, a target's text) passes `HardLimit`. This is a filter over text (patterns), not a guarantee: an order worded another way passes it.
@@ -279,16 +279,35 @@ Failure — the start fails after the binding was chosen: no session row exists,
 
 Point 2 repeats at any depth. The sub-session itself must be live, not being deleted, not a shell, and of an agent kind that has a guard, as today.
 
-**Who decides.** One row covers a session. The order is: its own row; else the armed target over its own target (the oldest `armed_at`, as today); else the row that covers its parent, by the same order. `armed_at`, `armed_by` and the instructions come from that row. The sub-session's own instruction, if it has one, is added after them. Settings of the workbench (reviews, limits, merge mode) are the same for both sessions, because the workbench is the same.
+**Who decides.** One row covers a session. The order is: its own row; else the armed target over its own target (the oldest `armed_at`, as today); else the row that covers its parent, by the same order. `armed_at`, `armed_by` and the instructions come from that row. The sub-session's own instruction, if it has one, is added after them. Settings of the workbench (reviews, limits, merge mode) are the same for both sessions, because the workbench is the same. Tests: `TestSubSession_OwnTargetBeforeParent` (the order), `TestSubSession_InstructionsOfTheCoveringRow`.
 
-**Two kinds of authority.** The code asks "is it armed?" for two purposes. Only the first follows the parent.
+The **covering session** of a sub-session is the nearest session above it that is covered in its own right. It is the one the texts name, because Take back works there. Test: `TestSubSession_ArmingNamesTheCoveringSession` (depth 1 and 2; own row and target).
 
-| Purpose | Follows the parent | Readers |
-|---|---|---|
-| Watchman decides or speaks **for the session** | yes | ask, review and permission items; the twin's lease; the permission opinion; the guard hook and `pre-push`; the Stop guard; the brief line; the third finish gate; the instructions; stall pings; delivery of lines; the plugin watch and the held prompt of OpenCode; keep-awake; the sidecar; what the Mac and the iPhone show |
-| Watchman acts **on a branch, a target or a new session** | no: covered in its own right only | merge items and the merge of a helper left behind; automatic starts, restarts and the next session of a hand-over; relevance and closing of leaves; the binding of 4.3; the room of `parallel_sessions`; the list of a goal's sessions |
+**What changes for the owner**
 
-So `WatchmanItemArmed`, which serves both today, is split: the walking read, and a second read for merges with today's rule. The walk is written once in `armedSessionsOn`. No caller has its own copy.
+- Asks and permission requests of sub-sessions are answered by Watchman, not left for the owner.
+- A move of a sub-session to a target outside the handed-over work does not release it any more. Today it does. (Owner's choice B.)
+- A helper under a session handed over by the button meets Watchman's checks from now on: the third finish gate, the Stop guard, the hard limits, and no start of an agent without a guard. (Owner's choice D.)
+- A check-in can write to such a sub-session and answer its ask. It cannot stop, close or restart it.
+
+**Two kinds of authority (Owner's choice A).** The code asks "is it armed?" for two purposes. Only the first follows the parent.
+
+| Purpose | Follows the parent | Readers | Test |
+|---|---|---|---|
+| Watchman decides or speaks **for the session** | yes | ask, review and permission items; the twin's lease; the permission opinion; the guard hook and `pre-push`; the plugin watch and the held prompt of OpenCode | `TestSubSession_AskReachesWatchman`, `TestSubSession_PermissionDecidedAsInMain` |
+| | yes | the Stop guard; the third finish gate | `TestSubSession_MeetsFinishGateAndStopGuard` |
+| | yes | the brief line; the instructions | `TestBriefWatchmanLine_ChildOfArmed`, `TestSubSession_InstructionsOfTheCoveringRow` |
+| | yes | stall pings; delivery of lines; keep-awake | `TestStall_SubSessionThroughParentPinged`, `TestSubSession_TakesLinesAndKeepsAwake` |
+| | yes | the sidecar; what the Mac and the iPhone show | `TestSubSession_StartRefreshesSidecar`, the screen tests below |
+| | yes | the check-in's `message_session`, `watchman_agent_line`, `answer_ask` | `TestCheckin_MessageReachesSubSessionThroughParent` (all three tools) |
+| Watchman acts **on a branch, a target or a session's life** | no: covered in its own right only | merge items and the merge of a helper left behind | `TestSubSession_ApprovedThroughParentQueuesNoMerge` |
+| | no | automatic starts, restarts and the next session of a hand-over; relevance and closing of leaves; close after the merge (4.6) | `TestSubSession_NoStartOrCloseThroughParent`, `TestSubSession_HandoverIsParkedForTheOwner` |
+| | no | the check-in's `restart_session`, `stop_session`, `close_session` | `TestCheckin_RestartOfSubSessionThroughParentRefused` (all three tools) |
+| | no | the binding of 4.3; the room of `parallel_sessions`; the tasks and branches counted for a goal | `TestBindArmedChildren_LeavesOthersAlone`, `TestClaim_SubSessionNotCounted` |
+
+So `WatchmanItemArmed`, which serves both today, is split: the walking read, and an own-right read with today's rule. The walk is written once in `armedSessionsOn`. No caller has its own copy. The check-in reads its scope in `goalScope` (`internal/orchestrator`) and in the chat's scope (`internal/watchmangoal`); each gets the two reads, and the read right before an effect (`stillActs`) uses the one of its tool.
+
+The check-in must know these sub-sessions to write to them. Its data lists each one under its covering session with the mark "through its parent: message and answer only". Such a line counts in no total. Test: `TestCheckin_ListsSubSessionThroughParent`.
 
 **The walk.** It goes down from the sessions covered in their own right to their sub-sessions, with `UNION`, inside the one SQL statement of today.
 
@@ -296,57 +315,96 @@ So `WatchmanItemArmed`, which serves both today, is split: the walking read, and
 - It stops at a session of another workbench, a shell, an agent kind without a guard, and a session being deleted. Nothing below them is covered through them.
 - A loop in `parent_session_id` ends, because `UNION` drops a repeated row. A loop with no session covered in its own right is never reached, so it is not covered.
 
-Failure — the read fails: as today for each reader. The twin leaves items queued, the permission opinion is "none" and the owner is asked, the guard hook uses the sidecar.
+Tests of the walk: `TestSubSession_ParentFinishedStaysCovered`, `TestSubSession_OtherWorkbenchNotCovered`, `TestSubSession_UnguardedKindNotCovered`, `TestSubSession_DeletedParentReleasesIt` (a row being deleted and a row deleted), `TestSubSession_CycleInParentsIsNotCovered`.
+
+Failure — the read fails: as today for each reader. The twin leaves items queued, the permission opinion is "none" and the owner is asked, the guard hook uses the sidecar. Test: `TestSubSession_ArmingReadFails`.
+
+**The layouts.** `TestSubSession_AskReachesWatchman` and `TestSubSession_PermissionDecidedAsInMain` each run one table with these cases. Each case makes the same call in the main session and in the sub-session, and asserts the same outcome.
+
+| Case | The parent | The sub-session |
+|---|---|---|
+| a | on a target under an armed one | no target of its own, bound to the parent's (4.3) |
+| b | on a target under an armed one | own target under the armed one |
+| c | on a target under an armed one | own target outside the armed subtree |
+| d1 | its own row, no armed target | no target |
+| d2 | its own row, no armed target | with a target |
+| e | covered as in a, c and d1 | a sub-session of a sub-session (depth 2) |
 
 **Questions and answers**
 
 | Question | Answer | Failure path | Test |
 |---|---|---|---|
-| Does an ask of a sub-session reach the twin? | Yes, as in the main session. An ask filed by an automation run stays outside, as today | The host closes, or the process dies, between the ask and its item: the next twin pass finds the open ask and queues it once | `TestSubSession_AskReachesWatchman`, `TestSubSession_MissedAskQueuedNextPass` |
-| Is a permission request decided as in the main session? | The same rules and limits. The folders that count are the sub-session's own, not its parent's, so an answer can differ when the two work in different worktrees. This rule gives it no right to the parent's worktree | The twin or the database does not answer in time: held or refused, exactly as in the main session | `TestSubSession_PermissionDecidedAsInMain` (Claude and OpenCode; allowed, refused, held) |
+| Does an ask of a sub-session reach the twin? | Yes, as in the main session. An ask filed by an automation run stays outside, as today | The host closes, or the process dies, between the ask and its item: the next twin pass finds the open ask and queues it once | `TestSubSession_AskReachesWatchman` (the layouts above), `TestSubSession_MissedAskQueuedNextPass` |
+| Is a permission request decided as in the main session? | The same rules and limits. The folders that count are the sub-session's own, not its parent's, so an answer can differ when the two work in different worktrees. This rule gives it no right to the parent's worktree | The twin or the database does not answer in time: held or refused, exactly as in the main session | `TestSubSession_PermissionDecidedAsInMain` (the layouts above; Claude and OpenCode; allowed, refused, held) |
 | Covered by its own target and through its parent: who wins? | Its own row, then its own target, then the parent. It keeps the merge right that its own target gives | One of the two rows is removed: the next read uses the other. No state is stored | `TestSubSession_OwnTargetBeforeParent` |
 | The owner takes the parent back | Every sub-session covered only through it is released at the next read, at once, at every depth. One covered in its own right stays, and the result names it | The process dies before the commit: nothing changed. After the commit: the twin and the guard hook release all, because they read the database. The `pre-push` hook reads only the sidecar, so it may still refuse a push to main until the sidecar is written again (the Take back does it; if that fails, the next upkeep pass). An item already being decided finishes, as today | `TestSubSession_TakenBackParentReleasesIt`, `TestSubSession_TakeBackNamesWhatStays` |
-| The owner takes back a sub-session covered only through its parent | Refused, with the name of the session that covers it ("take back session N"). The same as a session covered through a target today | Nothing is written | `TestSubSession_TakeBackAloneNamesTheParent` |
+| The owner takes back a sub-session covered only through its parent (Owner's choice B) | Refused, with the name of the covering session ("take session N back"). The same as a session covered through a target today | Nothing is written | `TestSubSession_TakeBackAloneNamesTheParent` |
 | The sub-session has its own row too | Its row is removed. The result says it is still covered through its parent | As for any Take back | `TestSubSession_TakeBackOwnRowStaysCovered` |
-| The parent finishes or dies while a sub-session works | The sub-session stays covered until it finishes. The prune keeps the parent's own row while a live sub-session is covered through it, at any depth | The Mac restarts: the rows are in the database, the next read gives the same answer. The parent's row is deleted from the list: its row goes, `parent_session_id` becomes NULL, the sub-session is released | `TestSubSession_ParentFinishedStaysCovered`, `TestPruneWatchmanArming_KeepsTheParentOfALiveSubSession`, `TestSubSession_DeletedParentReleasesIt` |
-| The goal is reached | The goal's row goes in that commit; what was covered through its sessions is released with it | As for Take back | `TestSubSession_ReachedGoalReleasesIt` |
-| `set_session_target` moves the sub-session | To a target under an armed one: it is then covered in its own right. Outside: it stays covered through its parent, without the merge right. **Today such a move ends the cover** (open point 2) | The move is one transaction. A reader sees the state before or after it | `TestSubSession_RepointedOutsideStaysCovered` |
+| The parent finishes or dies while a sub-session works | The sub-session stays covered until it finishes. The prune keeps the parent's own row while a live sub-session is covered through it, at any depth. The owner finds the finished parent in the workbench's session list; its strip on the Mac still shows the Watchman button with Take back in its menu, as today for a finished session with its own row. The iPhone does not get finished sessions, so this Take back is done on the Mac or with `watchman disarm --session N`. A finished session cannot be undone after it, as today. A finished parent covered by a target is released on that target's panel | The Mac restarts: the rows are in the database, the next read gives the same answer. The parent's row is deleted from the list: its row goes, `parent_session_id` becomes NULL, the sub-session is released | `TestSubSession_ParentFinishedStaysCovered`, `TestSubSession_TakeBackOfFinishedParent`, `TestPruneWatchmanArming_KeepsTheParentOfALiveSubSession`, `TestSubSession_DeletedParentReleasesIt` |
+| Watchman restarted the parent after a stall | The sub-session stays under the old row. This restart copies no arming row: the new session is covered by its target, or handed over again by the owner. So the Take back of a session also removes the own rows of the sessions it replaced, and the Take back of a target removes the own rows of the sessions replaced by the sessions under it. The chain is read from `watchman_starts.replaces_session_id`, as `HelperLiveParent` reads it. The sub-sessions of the old session are released with it | It is one transaction: a death before the commit changes nothing. The new session was started but not yet written into its claim: the chain does not reach the old session, which is then taken back by itself, as a finished parent. An Undo puts back only the row of the session itself; the sub-sessions of the replaced one stay with the owner | `TestSubSession_TakeBackOfRestartedParentReleasesIt` (Take back of the session and of the target; a chain of two), `TestSubSession_UndoLeavesReplacedReleased` |
+| A check-in restarted the parent (`HandOverCheckinRestart`, Task 7) | This restart moves the parent's own row to the new session. The old session keeps a copy while it has open work. New: a live sub-session covered through the old session is open work too, so the copy stays and the sub-session stays covered. The result of the restart already says that the old session stays handed over, and it names this reason too. The restart writes no row in `watchman_starts`, so the Take back of the new session does not reach the old one: the owner takes the old one back by itself, as a finished parent. A parent covered by a target has no own row to move, and nothing changes for its sub-sessions | The move is one transaction. A death before the commit: the old row is where it was, the sub-session is covered, and the new session is not handed over. The sub-session finishes later: the prune removes the copy | `TestSubSession_CheckinRestartOfParentKeepsCover` (own row and target; the prune after it) |
+| A sub-session starts under a covered parent | The start refreshes the sidecar and installs Watchman's git hooks in the sub-session's folder. It does so after the folder is chosen and before the agent is launched, so before the first turn. It is one place, the finish step of `internal/sessionstart`, which every start with a parent uses | The refresh or the install fails: the start goes on, the log names it, and the next upkeep pass repairs it. The guard hook works from the first call, because it reads the database. The process dies before the launch: the row is a failed start, as today | `TestSubSession_StartRefreshesSidecar` (order, and a failing install) |
+| A covered sub-session starts an agent that has no guard (Owner's choice D) | Refused, as in the main session today | No row is written | `TestSubSession_CannotStartUnguardedAgent` |
+| The goal has a `merge_cap` (5.8) | The guard hook finds the goal through the covering session, so a sub-session never gets a wider merge rule than its parent. The field comes with Task 34; the later of Tasks 34 and 37 makes this reader and its test | The goal cannot be read: it counts as `off`, as 5.8 says | `TestSubSession_GuardUsesTheParentsMergeCap` |
+| A check-in acts on it | A message, an agent line and an answer reach it. Stop, close and restart are refused with the reason. The refusal comes before the budget and before the record of 2.5, so nothing is spent | A Take back of the parent between the model's choice and the call: the arming is read again in the call, and a message is refused too. The process dies after the refusal: nothing was written | `TestCheckin_MessageReachesSubSessionThroughParent`, `TestCheckin_RestartOfSubSessionThroughParentRefused` |
+| The goal is reached | The goal's row goes in that commit; what was covered through its sessions is released with it. The own rows of the sessions they replaced go in the same commit, as for Take back | As for Take back | `TestSubSession_ReachedGoalReleasesIt` (also with a restarted session) |
+| `set_session_target` moves the sub-session | To a target under an armed one: it is then covered in its own right. Outside: it stays covered through its parent, without the merge right. **Today such a move ends the cover** (Owner's choice B) | The move is one transaction. A reader sees the state before or after it | `TestSubSession_RepointedOutsideStaysCovered` |
 | A sub-session in another workbench | Not covered through the parent | A folder moved to another workbench releases it at the next read | `TestSubSession_OtherWorkbenchNotCovered` |
-| A shell, or an agent without a guard | Not covered, and nothing below it through it | — | `TestSubSession_UnguardedKindNotCovered` |
-| A parent that is not armed; a loop of parents | Not covered | — | `TestSubSession_OfUnarmedParentNotCovered`, `TestSubSession_CycleInParentsIsNotCovered` |
-| The daily start cap and `parallel_sessions` | Not counted, as today: both count root sessions and Watchman's own starts | — | `TestClaim_SubSessionNotCounted` (kept) |
+| A shell, or an agent without a guard | Not covered, and nothing below it through it | No state is stored; the next read decides again | `TestSubSession_UnguardedKindNotCovered` |
+| A parent that is not armed; a loop of parents | Not covered | No state is stored; the next read decides again | `TestSubSession_OfUnarmedParentNotCovered`, `TestSubSession_CycleInParentsIsNotCovered` |
+| The daily start cap and `parallel_sessions` | Not counted, as today: both count root sessions and Watchman's own starts | Nothing new is written; the claim fails and restarts as today | `TestClaim_SubSessionNotCounted` (kept) |
 | The merge step | With its own target under an armed one, it owns its leaves, as today. Covered only through its parent, it merges nothing: an Approve closes the review round and queues no merge. The parent takes the branch; the summary to the parent names it | The parent is gone before it took the branch: one card to the owner, no merge | `TestSubSession_ApprovedThroughParentQueuesNoMerge`, `TestSubSession_ApprovedBranchWithoutParentIsACard` |
 | It finishes with a hand-over ask | "Continue" is a start, and the parent gives no right to start. So the hand-over of a session covered only through its parent is parked for the owner, before any model call. One covered in its own right: as today | The process dies before the park: the item is still queued and is parked at the next pass. The parent is taken back first: nothing is decided, and the ask stays open for the owner | `TestSubSession_HandoverIsParkedForTheOwner` |
-| It stalls | Watchman pings it. It does not restart it: a restart is a start. After the pings the item is parked with a card | A Take back between the choice and the ping: the arming is read again right before the ping, so none is sent | `TestStall_SubSessionThroughParentParksInsteadOfRestart` |
-| Is the unarmed read still cheap? | One statement, as today | — | `TestWatchmanGuard_UnarmedReadsOneRow` (kept) |
+| It stalls | Watchman pings it. It does not restart it: a restart is a start. After the pings the item is parked with a card | A Take back between the choice and the ping: the arming is read again right before the ping, so none is sent | `TestStall_SubSessionThroughParentPinged`, `TestStall_SubSessionThroughParentParksInsteadOfRestart` |
+| Is the unarmed read still cheap? | One statement, as today | The read fails: the sidecar decides, as today | `TestWatchmanGuard_UnarmedReadsOneRow` (kept) |
 
 **Writers and races**
 
 `watchman_arming` — this section adds no writer:
 
 - Hand-over (`HandOver`), Undo of a Take back, an instruction that arms, and `watchman arm`: insert only, an existing row stays.
-- Take back, `watchman disarm` and `disarm --all`: delete.
-- A reached goal: deletes its row if `armed_at` is the one it read.
+- Take back, `watchman disarm` and `disarm --all`: delete. New: the first two also delete the own rows of the replaced sessions, in the same transaction.
+- A reached goal: deletes its row if `armed_at` is the one it read, and with it the own rows of the replaced sessions.
 - The prune in the daemon's upkeep: deletes rows that can decide nothing more.
+- A check-in's restart (`HandOverCheckinRestart`, Task 7): moves the row to the new session. New: it leaves the copy also for a live sub-session.
 
-SQLite orders the write transactions, and the last commit wins. Three cases matter here:
+SQLite orders the write transactions, and the last commit wins. Five cases matter here:
 
-- **A new sub-session against Take back.** Cover is computed at each read. After the Take back commits, the sub-session is not covered, whenever it was started.
-- **An ask against Take back.** The arming read and the insert of the item are two statements, as today, so an item can be queued after the Take back. The lease checks the arming in its own statement, so such an item is not taken up.
+- **A new sub-session against Take back.** Cover is computed at each read. After the Take back commits, the sub-session is not covered, whenever it was started. Test: `TestSubSession_StartedDuringTakeBackNotCovered`.
+- **An ask against Take back.** The arming read and the insert of the item are two statements, as today, so an item can be queued after the Take back. The lease checks the arming in its own statement, so such an item is not taken up. Test: `TestSubSession_ItemQueuedAfterTakeBackNotDecided`.
+- **A hand-over of a replaced session against Take back of the new one.** The later commit wins. If the hand-over is later, its row stays, and the owner takes that session back by itself. Test: a case of `TestSubSession_TakeBackOfRestartedParentReleasesIt`.
+- **A check-in's restart against Take back of the old session.** If the Take back is first, there is no row to move, and nobody is covered. If the restart is first, the Take back removes only the copy, if there is one; the new session keeps its row, and the owner takes it back by itself. Test: a case of `TestSubSession_CheckinRestartOfParentKeepsCover`.
 - **The prune against a starting sub-session.** The prune is one statement. If the sub-session's row is there first, the parent's row stays. If a finished parent's row is pruned first, the sub-session is not covered: the safe side. Test: `TestPruneWatchmanArming_ChildInsertedAfterIsNotCovered`.
 
-The sidecar `watchman.armed` has one writer, `RefreshSidecar`. The CLI, the hub and the daemon's upkeep call it. It holds a file lock from the read to the rename, so the later reader is the later writer. The guard hook reads the sidecar only when the database cannot be read; the `pre-push` hook reads nothing else. Watchman's git hooks are put into a covered worktree by the same calls. Failure — the process dies before the rename: the old file stays until the next upkeep pass.
+The sidecar `watchman.armed` has one writer, `RefreshSidecar`. The CLI, the hub and the daemon's upkeep call it; the start of a covered sub-session is a new caller. It holds a file lock from the read to the rename, so the later reader is the later writer. The guard hook reads the sidecar only when the database cannot be read; the `pre-push` hook reads nothing else. Watchman's git hooks are put into a covered worktree by the same calls. Failure — the process dies before the rename: the old file stays until the next upkeep pass.
 
 `terminal_sessions`:
 
-- `parent_session_id`: written once, when the row is inserted (Go `CreateTerminalSessionTx`; the Mac's `TerminalSessionQueries`). After that only the foreign key changes it, to NULL, when the parent's row is deleted.
-- `target_id` and `target_inherited`: the same two inserts; the binding of 4.3 (`BindArmedChildren`, only while the target is empty and nobody set or cleared it); `SetSessionTargetTx` (marks it as set on purpose, and always wins over the binding); the foreign key, to NULL, when the target is deleted.
+- `parent_session_id`: written once, when the row is inserted, by Go's `CreateTerminalSessionTx`. The Mac's own insert (`TerminalSessionQueries`) sets no parent. After that only the foreign key changes it, to NULL, when the parent's row is deleted.
+- `target_id`: both inserts; `target_inherited`: Go's insert. Then, for both: the binding of 4.3 (`BindArmedChildren`, only while the target is empty and nobody set or cleared it); `SetSessionTargetTx` (marks it as set on purpose, and always wins over the binding); the foreign key, to NULL, when the target is deleted.
 
 A change of any of these is seen at the next read, because the cover is not stored.
 
-**Data and screens.** The answer "who covers this session" gains the covering session, beside the covering target. The code that asks "is this row still there?" reads the row of that session. The Mac's own SQL (`WatchmanArmingQueries`, `WatchmanGoalQueries`, `WatchmanJournalQueries`) and the hub's session source get the same rule in the same task. Without them the Mac says "not handed over" while the twin decides. The text is "handed over with session N". Tests: `TestSubSession_ArmingNamesTheCoveringSession` and a case for each rule row in the Swift query tests. No new control is added.
+**Data and screens.** The answer "who covers this session" gains the covering session, beside the covering target. The code that asks "is this row still there?" reads the row of that session. The Mac's own SQL (`WatchmanArmingQueries`, `WatchmanGoalQueries`, `WatchmanJournalQueries`) and the hub's session source get the same rule in the same task. Without them the Mac says "not handed over" while the twin decides. Tests: `TestSubSession_ArmingNamesTheCoveringSession` and a case for each rule row in the Swift query tests (`WatchmanArmingTests`).
 
-**Guard tests.** The verdicts are from reading the tests; none was run for this text. No `Test<Module>NN_…` guard fails.
+No screen element is added. A sub-session covered through its parent shows what a session covered through a target shows today, with the session named instead of the target. There is no link on the name.
+
+| Mac view | Today, through a target | Through the parent |
+|---|---|---|
+| `WatchmanArmControl`: the tooltip of the Watchman button; `WatchmanLegacyPane`: the line under the title | "Handed over through #4 — take #4 back on its panel" | "Handed over through session 12 — take it back there"; if session 12 is itself covered by a target: "Handed over through session 12, under #4 — take #4 back on its panel" |
+| the same, with an own row too | "Handed over through #4 and directly — Take back here removes the direct hand-over; take #4 back on its panel" | "Handed over through session 12 and directly — Take back here removes the direct hand-over; take session 12 back there" |
+| `WatchmanArmControl`: the line in the menu, over Take back (own row only) | "Also handed over through #4: take it back on its panel too" | "Also handed over through session 12: take it back there too" |
+| `WatchmanSidePanel` (under a goal): "Handed over through" | one row per target | one row that names the session |
+
+The strings are in `WatchmanArmingCopy` and `WatchmanSessionCopy`. The Take back item is in the menu only when the session has its own row, as today. Tests: `WatchmanArmingCopyTests`.
+
+**Take back that is refused.** `watchman disarm --session` and the hub use the refusal of a session covered through a target (`CoveredError`). It gains a session form: "session 14 was not handed to Watchman on its own: session 12 covers it". The hub keeps the code `through_target`; its message is "This session was handed to Watchman with session 12 — take that session back". Test: `TestSubSession_TakeBackAloneNamesTheParent` (CLI and hub).
+
+**The iPhone** has no standing line "handed over through" today, for a target either, and gets none. The sub-session shows the same Watchman button and menu as a session covered through a target: no Take back in it. The target is named today in three texts only: on the progress screen of a start (`WatchmanPhoneText.throughTarget`), in the notice after a Take back (`WatchmanText.stillHandedOver`) and in the hub's refusal. Each gets the session form.
+
+The phone reads "has its own arming" as "armed, and the covering target is 0". A sub-session of a session with its own row would match that by mistake and show Take back. So the hub's session record gains the covering session, and `hasOwnArming` reads it. Failure — an older phone app does not know the field: it shows Take back, the hub refuses it, nothing is written. Tests: `TestSubSession_HubRecordNamesTheCoveringSession`; in the Kit, `WatchmanSessionViewModelTests.testThroughSessionHasNoTakeBack`.
+
+**Guard tests.** The verdicts under the new rule are from reading the tests. Four were run on today's code and are green: `TestBindArmedChildren_Repeatable`, `TestChildOfArmed_IsCovered`, `TestBriefWatchmanLine_ChildOfArmed`, `TestStall_LiveSubSessionNotPinged`. Before any code, Task 37 runs every test of this table once on the umbrella and records the result. No `Test<Module>NN_…` guard is expected to fail. If one would fail under the new rule, the task stops and the owner decides.
 
 | Test | Verdict | Change |
 |---|---|---|
@@ -363,7 +421,9 @@ A change of any of these is seen at the next read, because the cover is not stor
 | `TestBindArmedChildren_LeavesOthersAlone` | green: the binding reads armed targets only | none |
 | `TestChildOfArmed_NoNewTarget`, `TestSessionLeaves_ParentAndChildOneMergeItem` | green | none |
 | `TestReviewApprove_HelperOnParentsBranchQueuesNoMerge`, `TestHelperMerge_*`, `TestMerge_MovedHelperGoesThroughItsUmbrella`, `TestHelperLiveParent*` | green only because merges keep today's rule | none; if one fails, the split is wrong |
-| `TestStall_LiveSubSessionNotPinged` | expected green: the child has no fresh agent state | run it first; if it fails, stop and report |
+| `TestWATCHMAN10_CheckinActsOnlyOnArmed` (written by Task 7) | green: it uses sessions nobody handed over | gains rows: message through the parent acts, restart through it is refused |
+| `TestCheckin_ArmedOnly`, `TestCheckin_TakenBackBeforeApply`, `TestCheckin_RestartKeepsTheHandOver`, `TestCheckin_RestartKeepsOpenWork`, `TestHandOverCheckinRestart` (written by Task 7) | expected green: their sessions have no sub-session | none; the sub-session cases are in the new tests |
+| `TestStall_LiveSubSessionNotPinged` | green. It pins that a **parent** at rest is not pinged while its sub-session runs, and is pinged three minutes after the sub-session ends. The sub-session in it has no agent state, so it is never pinged itself | renamed `TestStall_ParentOfLiveSubSessionNotPinged`, because the old name now says something untrue; the assertions stay. New beside it: `TestStall_SubSessionThroughParentPinged` |
 | `TestWatchmanTwinPhase_BindsHelpersBeforeTheScan` | green, but no longer proves the order: the ask is queued without the binding | gains an assertion on the bound target |
 | `TestPruneWatchmanArming_*`, `TestWatchmanArmedSession_ReadsOneSession`, `TestWatchmanSessionsUnderArmedTargets`, `TestWatchmanItemArmed_SessionsTargetCovers`, `TestWatchmanCoveringTarget_BoundedBySession`, `TestTwin_HandoverStartNeedsTheDestinationArmed`, `TestStartFromGoal_SubSessionLimits` | expected green | none |
 
@@ -371,20 +431,16 @@ A change of any of these is seen at the next read, because the cover is not stor
 
 - **WATCHMAN-04**, today: "the twin decides only for a session that is armed itself or lies under an armed target". After: "the twin decides only for a session that is armed itself, lies under an armed target, or is a sub-session, at any depth and in the same workbench, of a session so covered; through its parent it gets no merge, start or closing". The title, the list of writers and "Why locked" stay.
 - **PROJ-13**, today: "the session is not handed to Watchman (armed directly or via a target". After: "(armed directly, via a target or through its parent session".
+- **WATCHMAN-10** is not in the inventory yet; Task 24 writes it. Its planned sentence is "a check-in acts only on armed sessions". After: "a check-in acts only on armed sessions; to a sub-session covered only through its parent it may send a message or an answer, never a stop, a close or a restart".
 
 These keep their text, but now reach more sessions: WATCHMAN-04 ("The guard hook and the `pre-push` check are pass-through for a session or worktree that is not armed"), WATCHMAN-01 (the limits hold in every covered session), the brief line of an armed session, the queued `permission` item, and PROJ-14 ("in a session handed to Watchman (armed), a third gate follows the two above"). PROJ-14's sentence on a sub-session's own target stays true: "A sub-session with its own target is gated (gate 1) on that target's subtree only, never its parent's". PROJ-12 is not touched.
 
-**Open points** (the owner decides with this section)
+**Owner's choices** (the owner decides them with this section)
 
-1. **Merging needs its own rule.** With the walk in every reader, as the plan's Step 4 says, an approved sub-session would queue its own merge, also for a target outside what the owner handed over. The split above prevents it. The alternative, one rule for all, lets Watchman merge work the owner did not hand over; not recommended.
-2. **One sub-session cannot be released alone.** Take back works only on its parent. Today the owner can move the sub-session to a target outside; after this change that does not release it. The alternative is a mark "not with its parent" on one session: a new column and a new control. The recommendation is to go without it now.
-3. **A finished parent still holds the hand-over.** The owner must be able to see and take back a finished session while a sub-session works under it. Take back works on it, but an Undo does not. The sub-session's screen therefore names the parent with its Take back.
-4. **A restarted parent.** The new session is another row. The sub-session stays under the old one, so taking back the new session does not release it. The recommendation: Take back of a session also removes the own rows of the sessions it replaced (`replaces_session_id`), in the same transaction. Test: `TestSubSession_TakeBackOfRestartedParentReleasesIt`. The alternative: a replaced session's row covers nobody; then a restart of the parent drops its sub-sessions to the owner.
-5. **`ask_only` is not on an arming row.** It belongs to a check-in's chat turn. So "with `ask_only` on the parent's row it files a card" cannot be built or tested as the plan says. The recommendation: drop that half of `TestSubSession_AskReachesWatchman`.
-6. **The sidecar can miss a new sub-session** until the next upkeep pass. Until then its worktree has no `pre-push` check, and the guard hook does not stop a hard limit in it if the database cannot be read. The guard hook with the database works from the first call. The recommendation: the start of a sub-session under a covered parent refreshes the sidecar and installs the git hooks; if that fails, the start goes on and the upkeep repairs it. Test: `TestSubSession_StartRefreshesSidecar`.
-7. **More is held, not only answered.** A covered sub-session also gets the hard limits, the review gate at its finish, the Stop guard and stall pings. An OpenCode sub-session waits for its plugin. A covered sub-session cannot start an agent that has no guard. This follows from "as in the main session".
-8. **Files.** The plan's list for this task lacks the Swift queries, the hub's session source, Take back, the merge and stall code. They are added to the task before its code starts.
-9. **`merge_cap` (5.8) is not in the code yet.** Merging does not use the walk, so the order of the two tasks is free. But 5.8's reader in the guard hook must find the goal through the covering session, or a sub-session gets a wider merge rule than its parent. The later of the two tasks adds `TestSubSession_GuardUsesTheParentsMergeCap`.
+- **A. What the parent does not give.** Proposed: through its parent a sub-session gets answers, permission decisions and checks, but no merge, start, restart, stop or close. The alternative is one rule for everything: then Watchman could merge a sub-session's work on a target the owner did not hand over. Recommended: as proposed.
+- **B. One sub-session is not released alone.** Proposed: the owner takes back the parent, and a move of the sub-session to a target outside does not release it any more. The alternative is a mark "not with its parent" on one session: a new column and a new control. Recommended: as proposed, without the mark now.
+- **C. No `ask_only` case.** The plan asked for a test "with `ask_only` on the parent's row it files a card". `ask_only` belongs to a check-in's chat turn; an arming row has no such field. So the test cannot be written. The alternative is a new field on the arming row, "ask me about everything". Recommended: drop that half of the test, and add no field.
+- **D. A helper meets the same checks as its main session.** Proposed: a sub-session under a session handed over by the button gets, from now on, the hard limits, the third finish gate, the Stop guard and stall pings. An OpenCode sub-session waits for its plugin before the first prompt. It cannot start an agent without a guard. The alternative is answers without checks: then a helper could do what its main session may not. Recommended: as proposed.
 
 ### 4.4 Holds from the plan (D15)
 
@@ -563,11 +619,11 @@ Tests: guard `TestWATCHMAN01_GoalCapNarrowsTheMerge` (project `all`, cap `umbrel
 
 **Stay green, checked in the plan's last task:** `TestAskOnly_FilesCardDespiteExecuteTrust`, `TestWATCHMAN01_*`, `TestWATCHMAN04_*`, `TestWATCHMAN06_NoActingImports`, `TestWATCHMAN07_*`, `TestWATCHMAN08_*`, `TestWATCHMAN09_*`, `TestMCP_NoWatchmanSettingsWrite`, `TestResultsFenced_Watchman*`, `TestProj12_*`, `TestBGAI01_*`, `TestLIVE01_*`, `TestChatMessageInserts_AllLink` (the new chat lines go through the linked insert), `TestStartFromGoal_SubSessionLimits`.
 
-**4.3a:** its own table "Guard tests" and its inventory sentences (WATCHMAN-04, PROJ-13) are in that section. `TestWATCHMAN04_*` stay green there too and gain rows.
+**4.3a:** its own table "Guard tests" and its inventory sentences (WATCHMAN-04, PROJ-13, WATCHMAN-10) are in that section. `TestWATCHMAN04_*` stay green there too and gain rows.
 
 **Inventory, Part 5:** AGENT-04's list gains the three tool names of Part 5. WATCHMAN-07 gains "and its `uncheckable` mark". WATCHMAN-01 gains "a goal's `merge_cap` narrows what Watchman merges; only the owner widens it". The `TestWATCHMAN01_*` merge tests stay green with an empty cap.
 
-**Inventory:** AGENT-04's paragraph "The Watchman chat's narrow set" gets the new list and keeps "no built-in, no folder mount, no Quick Connection, no connector, no `get_action`; a new name needs the owner's approval". WATCHMAN-01 gains "the chat's session tools use the same limit list". A new entry WATCHMAN-10: "a check-in acts only on armed sessions, inside the hard limits and the bounds of 2.6, at most ten times a turn; after the start turn the goal and the instructions change only by a card". Each has a guard test named `Test<Module>NN_…`.
+**Inventory:** AGENT-04's paragraph "The Watchman chat's narrow set" gets the new list and keeps "no built-in, no folder mount, no Quick Connection, no connector, no `get_action`; a new name needs the owner's approval". WATCHMAN-01 gains "the chat's session tools use the same limit list". A new entry WATCHMAN-10: "a check-in acts only on armed sessions, inside the hard limits and the bounds of 2.6, at most ten times a turn; after the start turn the goal and the instructions change only by a card" (with the addition of 4.3a for a sub-session covered through its parent). Each has a guard test named `Test<Module>NN_…`.
 
 **Docs:** `docs/features/watchman.md` (chat tool set, check-in, start path, drive, v1 limits), `docs/features/agent-bus.md` (the Watchman reader, the `merge:` claim rule, the wake rule), `docs/features/README.md`, `docs/guide/features/watchman.md` (it is at its 8 KB cap: sentences are replaced, not added).
 
@@ -612,8 +668,17 @@ Each task runs in its own worktree from the umbrella branch and names its packag
 | 33 | `watchman_decision_record` (with its seed row); Decisions count; the panel row | 5.7, D31 | the tests of 5.7 | 7 |
 | 34 | Migration `watchman_goals.merge_cap`; the CLI verb and the panel's menu; `watchman_instruction_set` param; the effective mode in the five readers (the guard hook in `cmd/workbench_watchman_guard.go` included); the Merging line | 5.8, D32 | the tests of 5.8, the new WATCHMAN-01 guards; `make desktop-shots` of the menu compared with the mockup | 7 |
 | 35 | Docs, guide page, inventory text of Part 5, the "stay green" list run once more | Contracts | the guard tests named above | 25–34 |
-| 37 | A sub-session is handed over with its parent: the walk, the split of merge authority, the prune, Take back, the stall watch, the Mac and hub reads, docs and inventory. No code before the owner approves 4.3a | 4.3a, D34 | the `TestSubSession_*` tests and the others named in 4.3a; its "Guard tests" table | 7, 20 |
+| 37 | A sub-session is handed over with its parent: the walk, the split of merge authority, the prune, Take back, the check-in tools, the stall watch, the start of a sub-session, the Mac reads and texts, the hub record and the iPhone texts, docs and inventory. No code before the owner approves 4.3a | 4.3a, D34 | the `TestSubSession_*` tests, the `TestCheckin_*`, `TestStall_*` and `TestPruneWatchmanArming_*` tests and the Swift tests named in 4.3a; its "Guard tests" table, run once before any code | 7, 20 |
 
 ## Questions for the owner
 
-Open: section 4.3a (D34) with its open points 1–9, and the new sentences of WATCHMAN-04 and PROJ-13. Everything else is closed. The design of Part 5 is approved (ask #3402; the Merging menu and the iPhone, ask #3406). Ask #3392 answered: check-in every 30 min (D11), the live limit is a project setting (D13), the goal in the start turn is written by Watchman once (D20).
+Open: section 4.3a (D34), with four choices:
+
+- **A.** Through its parent a sub-session gets no merge, start, restart, stop or close. Recommended: yes.
+- **B.** One sub-session is not released alone, and a move to a target outside does not release it any more. Recommended: yes.
+- **C.** The `ask_only` half of the test is dropped, because an arming row has no such field. Recommended: yes.
+- **D.** A helper under a session handed over by the button meets the same checks as that session. Recommended: yes.
+
+The approval also covers the new sentences of WATCHMAN-04, PROJ-13 and WATCHMAN-10 in 4.3a.
+
+Everything else is closed. The design of Part 5 is approved (ask #3402; the Merging menu and the iPhone, ask #3406). Ask #3392 answered: check-in every 30 min (D11), the live limit is a project setting (D13), the goal in the start turn is written by Watchman once (D20).
