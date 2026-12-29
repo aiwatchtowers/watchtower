@@ -394,6 +394,20 @@ func restartSessionTool(deps ToolDeps) *tools.Tool {
 		runRestart))
 }
 
+// stopChecked stops the launch a restart replaces, after asking again what the
+// steps since the first checks may have changed: whether a check-in's session
+// works now, and whether the call of the card's yes still runs. A failed stop
+// starts nothing: two sessions would work one worktree.
+func stopChecked(ctx context.Context, d *db.DB, deps ToolDeps, a restartArgs, b tools.Binding, run askanswer.LiveRun) error {
+	if err := notWorking(ctx, d, deps, b, a.SessionID); err != nil {
+		return err
+	}
+	if err := longCallRuns(ctx, d, deps, a, run, true); err != nil {
+		return err
+	}
+	return stopLaunch(ctx, deps, a.SessionID, run)
+}
+
 func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a restartArgs, call tools.Call) (any, error) {
 	if deps.StartIn == nil {
 		return nil, errors.New("no session starter in this process")
@@ -490,16 +504,7 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a restartArgs, cal
 		}
 	}
 	if running {
-		// The scope asked already; the steps since took a while.
-		if err := notWorking(ctx, d, deps, call.Binding, a.SessionID); err != nil {
-			return nil, err
-		}
-		// The call of the card's yes may have ended since its check above.
-		if err := longCallRuns(ctx, d, deps, a, run, running); err != nil {
-			return nil, err
-		}
-		// A failed stop starts nothing: two sessions would work one worktree.
-		if err := stopLaunch(ctx, deps, a.SessionID, run); err != nil {
+		if err := stopChecked(ctx, d, deps, a, call.Binding, run); err != nil {
 			return nil, err
 		}
 	}
