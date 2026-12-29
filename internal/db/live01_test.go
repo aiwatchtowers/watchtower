@@ -346,6 +346,8 @@ var displayOnlyReadersAt = map[string]string{
 	"chatengine/projects.go:dropSessionsTx":             "clears the session id of a project's chats",
 	"chatstore/attachments.go:SaveProjectAttachment":    "inserts a project file row and clears the project chats' session ids, no text read",
 	"watchmangoal/conversation.go:ConversationFor":      "finds or inserts a goal's conversation row and returns its id, no chat text read",
+	"db/watchman_feed.go:watchmanGuardCursor":           "the highest client_key of a goal chat's command lines, the minute pass's cursor; no chat text",
+	"db/watchman_feed.go:watchmanStatusLines":           "asks which status changes already have their line, by client_key; no chat text",
 	"db/watchman_chat_note.go:InsertWatchmanChatNoteTx": "inserts a decision line, a goal's report or the hand-over line into the goal's chat under its leaf, no chat text read",
 	"watchmangoal/compose.go:ContextID":                 "reads a Watchman chat's context_type and context_id (its target); no text",
 	"watchmangoal/detail.go:DecisionsTx":                "reads the ids and client_key of a goal's Watchman decision lines to join their items; no chat text",
