@@ -664,6 +664,31 @@ func TestFeed_NewStopAfterResumeGivesANewLine(t *testing.T) {
 	assert.Equal(t, []WatchmanFeedLine{e.sessionLine("waiting", second, "**Session is waiting** · s")}, e.lines())
 }
 
+// Background work that ends leaves the state's stamp at the old stop, and the
+// agent goes on a moment later: the wait counts from the end of that work.
+func TestFeed_SessionWaitingAfterBackgroundWork(t *testing.T) {
+	stopped := feedNow.Add(-10 * time.Minute)
+	for name, c := range map[string]struct {
+		ended   time.Time
+		waiting bool
+	}{
+		"1 minute ago":             {feedNow.Add(-time.Minute), false},
+		"2 minutes 59 seconds ago": {feedNow.Add(-3*time.Minute + time.Second), false},
+		"3 minutes ago":            {feedNow.Add(-3 * time.Minute), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newFeedEnv(t)
+			e.waiting(stopped)
+			e.setSession(`agent_background = 0, agent_background_shells = 0, agent_background_at = ?`, c.ended)
+			if !c.waiting {
+				assert.Empty(t, e.feed())
+				return
+			}
+			assert.Equal(t, []WatchmanFeedLine{e.sessionLine("waiting", stopped, "**Session is waiting** · s")}, e.lines())
+		})
+	}
+}
+
 // A status line tells of a task, whatever happens to its session.
 func TestFeed_DeletingSessionIsSkipped(t *testing.T) {
 	e := newFeedEnv(t)

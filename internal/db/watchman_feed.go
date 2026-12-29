@@ -351,17 +351,21 @@ var feedSessionTitles = map[string]string{
 // goal's tasks show now and that have no line. A session that finished and
 // then failed has both. A failed turn is stored as waiting too, with one
 // stamp for both (SetTerminalAgentState), so it is not told again as a wait;
-// neither is a finished session, nor one with agents or shells in flight.
+// neither is a finished session, nor one with agents or shells in flight or
+// just ended: their end moves only agent_background_at, and the agent goes on
+// by itself a moment later (sessionstate's backgroundGrace).
 func watchmanSessionLines(ctx context.Context, tx *sql.Tx, goal int64, since, waitingBy time.Time, clip func(string) string) ([]feedLine, error) {
 	rows, err := tx.QueryContext(ctx, watchmanGoalOwnCTE+`,
 		sess AS (SELECT * FROM terminal_sessions WHERE target_id IN (SELECT id FROM own) AND `+NotDeletingSQL+`),
 		stops(id, title, what, detail, at) AS (
 			SELECT id, title, 'finished', finish_summary, finished_at FROM sess
 			UNION ALL SELECT id, title, 'failed', agent_error, agent_failed_at FROM sess
+			-- a failed turn is stored as waiting with the same stamp: one stop, one line
 			UNION ALL SELECT id, title, 'waiting', '', agent_state_at FROM sess
 				WHERE agent_state = 'waiting' AND finished_at IS NULL AND agent_failed_at IS NOT agent_state_at
 				  AND COALESCE(agent_background, 0) = 0 AND COALESCE(agent_background_shells, 0) = 0
-				  AND julianday(agent_state_at) <= julianday(?3))
+				  AND julianday(agent_state_at) <= julianday(?3)
+				  AND (agent_background_at IS NULL OR julianday(agent_background_at) <= julianday(?3)))
 		SELECT s.id, s.title, s.what, s.detail, s.at FROM stops s
 		WHERE julianday(s.at) >= julianday(?2)
 		  AND NOT EXISTS (SELECT 1 FROM chat_conversations c JOIN chat_messages m ON m.conversation_id = c.id
