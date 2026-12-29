@@ -30,7 +30,7 @@ func dueCheckinGoal(t *testing.T, database *db.DB, now time.Time) int64 {
 	_, err = watchmangoal.Set(ctx, database, watchmangoal.SetRequest{TargetID: target, Goal: "ship it", Criteria: []string{"tests pass"}, By: "owner_ui"})
 	require.NoError(t, err)
 	require.NoError(t, database.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: target, ArmedAt: now, ArmedBy: "cli"}))
-	claims, err := database.ClaimWatchmanCheckins(ctx, now.Add(-2*time.Hour)) // schedules now
+	claims, err := database.ClaimWatchmanCheckins(ctx, now.Add(-5*time.Minute)) // schedules now
 	require.NoError(t, err)
 	require.Empty(t, claims)
 	return target
