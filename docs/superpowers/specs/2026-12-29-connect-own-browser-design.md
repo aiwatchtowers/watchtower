@@ -37,12 +37,16 @@ The connect assistant (onboarding Connect step, Connections tab, company setup w
 | D2 | On **Start** the owner's Chrome cookies for the playbook's sites are imported (one macOS prompt for `Chrome Safe Storage`); with no Chrome the owner signs in in the browser. | ask #3347 |
 | D3 | The panel's **Start** is the grant for the playbook's domains; BROWSER-04 gets this owner entry point. | ask #3347 |
 | D4 | Layout, strings and states as in the mockup: the browser takes the place of the Connections list or the onboarding step's rows, the panel stays 380 pt, the onboarding window is 1100 pt wide while the browser shows; no browser **Stop**; ✕ on the address bar hides the browser and keeps the run, **Show the browser** brings it back; `browserMissing` and **Check again** are gone; Codex gets the browser. | ask #3348, decision #844 |
-| D5 | The assistant drives the browser through MCP tools of the connect server, not through Bash verbs. | decision #843 |
+| D5 | The assistant drives the browser through MCP tools of the connect server, not through Bash verbs. | my call, decision #843 |
 | D6 | The same Go client (`agentbrowser.Run`) and the same `browser_grants` / `browser_audit` rows serve a connect run, under a third key kind `connect:N`. | my call (Approaches), decision #845 |
 | D7 | At `done` the browser is ended and the list returns. | my call, decision #846 |
 | D8 | A browser that cannot start makes the run start in words with "Couldn't open the browser. I'll tell you each step instead." | my call (a string the mockup does not have), decision #846 |
-| D9 | The grant is a list of named hosts per playbook, never a vendor's whole domain (`google.com`, `microsoft.com`, `apple.com`, `atlassian.com`, `slack.com`): Start imports Chrome cookies for the grant, and a whole domain would let the assistant open the owner's mail or files signed in. | my call, decision #848 |
-| D10 | A `company` run is granted the hosts of all five company playbooks, as its prompt already carries all five. | my call, decision #848 |
+| D9 | The grant is a list of named hosts per playbook, never a vendor's whole domain (`google.com`, `microsoft.com`, `apple.com`, `atlassian.com`, `slack.com`). The assistant can open and read only documents on granted hosts (BROWSER-02), so with named hosts it cannot open the owner's mail or files. See "What the imported cookies reach" in Risks. | my call, decision #848 |
+| D10 | A `company` run is granted the hosts of all five company playbooks (six hosts), and the line under **Start** names them. The list of ticked vendors is empty until the wizard's Services step is confirmed and the assistant itself can change it during the run, while a grant is fixed at the owner's press; a narrower grant would need a second grant mid-run. | my call, decision #848 |
+| D11 | After a fall back to words the run does not return to the browser; **Retry** starts a new run in the browser. | my call |
+| D12 | The line under **Start** drops the mockup's last word "once": macOS asks on every run until the owner chooses **Always Allow**. | my call (one word off the approved mockup) |
+| D13 | While a secret card is open **Give back** is drawn as in the mockup but disabled: giving the browser back would show the secret's page to the assistant. | my call |
+| D14 | An open sign-in is cancelled after 900 s with no input from the owner in the browser, not 900 s after it opened. | my call |
 
 ## Approaches
 
@@ -69,7 +73,8 @@ turn ── claude/codex ── MCP ─▶ watchtower mcp --connect <svc>       
 - Go: `agentbrowser.parseKey` takes `connect:N`; `call` gets `connectRun`. The switch check (`switchOn`) passes for a connect key: there is no switch, Start is the consent. `ResolveKey` never returns a connect key, so no `watchtower browser <verb>` from a shell can name one.
 - Go: `switchState`'s non-chat branch looks a terminal session up; a connect key must not reach it. Every `conversationID > 0` / else pair in `internal/agentbrowser` is read for the third kind (T2 lists them in its brief).
 - Swift: `BrowserKey.connect(Int64)`. `BrowserHost` keeps the connect runs in a registry (`registerConnectRun`, `endConnectRun`); `BrowserIdentity` answers `.live` only for a registered, not ended run and skips the folder check for it. The identity checks run off the main actor, so the registry is a locked value, not main-actor state. Nothing on `browser.sock` or any other socket registers a run.
-- **One browser per run.** A session's key gets a new blank browser after its old one ended (`BrowserHost.ensure`); a connect run does not. `endConnectRun(N)` marks the run ended first, then closes the instance and ends its grant; a browser that ended by itself (two crashes) marks the run ended the same way. From then on a hello as `connect:N` answers `unknown_key`.
+- **The number is not the secret.** `N` is written into `browser_grants` and `browser_audit` and printed by `browser log --connect`, and a connect key has no folder check, so `N` alone must open nothing. A hello as `connect:N` also carries the run's connect token (the 256-bit value `ConnectRunServer` already makes per run and puts into the child's environment as `WATCHTOWER_CONNECT_TOKEN`; the Desktop gives the same environment to `connect-grant`). `Hello` gains an optional `token` field (absent for sessions and chats; both decoders ignore an unknown field, the wire stays version 2). The Desktop compares it in constant time with the registered run's token and answers `unknown_key` on a mismatch or an absent token. The token is never written to the database, a log or the audit. A process that only reads the database (a session's agent) therefore cannot say hello as a connect run.
+- **One browser per run.** A session's key gets a new blank browser after its old one ended (`BrowserHost.ensure`); a connect run does not. `endConnectRun(N)` marks the run ended first, then closes the instance and ends its grant; a browser that ended by itself (two crashes) marks the run ended the same way. From then on a hello as `connect:N` answers `unknown_key`. A give-up (section 6) does the first step alone (`retireConnectRun(N)`: ended for the assistant, the instance stays with the owner's wheel); the close and the grant's end follow when the owner closes the browser or the run ends.
 - **Onboarding.** Today the browser host starts in `startHostServices`, which is put off until onboarding completes, so the Connect step would have no browser. `startAgentBrowser` (once per process already) is also called when the onboarding's database is ready; the owner-confirm and session hosts stay where they are.
 - `ConnectAssistantSession` and `ConnectRunController` live in WatchtowerCore, the browser in the app target: the session gets a small protocol (register, end, seal, unseal, "the browser ended") that `makeConnectSession` fills in.
 - The wire stays version 2: the key is a string, and an app or CLI one version apart is refused at hello as today.
@@ -106,7 +111,7 @@ Migration `00277_connect_browser.sql` (the number is the next free one at merge)
 - Go files nothing; the ref is the key itself, `connect:N`. `login_open` takes that ref only from the instance of that run. `signinOutcome` already returns the panel's state for a ref that is neither an ask nor a card.
 - The browser's own **Done** / **Cancel** decide; **Done** saves the login into `browser_logins` as today.
 - The wait is inside the verb: with `Deps.LoginWait` set (45 s, `connectwire.WaitBudget`; the clock is `Deps.Now` and a test's fake), one `Run` asks the state until it is decided or the wait is over, and writes one audit row. Undecided, the tool answers `{"state":"waiting"}` and the next call re-attaches.
-- The Desktop cancels a connect sign-in that is open for 900 s (the step limit), the way **Cancel** does; the next call answers "cancelled". No counter lives in the MCP server: each turn is a new process.
+- The Desktop cancels a connect sign-in after 900 s with no input from the owner in the browser (the wheel already keeps the time of the owner's last input), the way **Cancel** does; the next call answers "cancelled". An owner who is still typing a second factor is never cut off. No counter lives in the MCP server: each turn is a new process.
 - The texts for the assistant ("ask #N", "End your turn", "the card …") get connect variants: "the owner is signing in in the browser; call browser_login again".
 
 The refusals that tell an agent to "call browser_request" or to use `--offset` also get connect variants (the tool's own argument names; "the owner allowed only this connection's sites").
@@ -127,7 +132,8 @@ Seal is synchronous, a flag on the instance set on the main actor before the car
 
 - the owner has the wheel; the 2-minute timer, **Give back**, a sign-in's **Done** / **Cancel** and a grant install do not return it while the flag is set (the check is in the wheel's give-back itself);
 - every command that starts answers `owner_wheel` ("the owner is doing a step only they can do"), `read` included; a command that was running when the seal was set has its result dropped and answers `owner_wheel` too;
-- the status row reads "You are using the browser · hidden from <harness>" with **Give back to <harness>** disabled.
+- the status row reads "You are using the browser · hidden from <harness>" with **Give back to <harness>** drawn as in the mockup but disabled (D13);
+- a browser the owner hid with ✕ is shown again when the card opens: the secret is on its page.
 
 Unseal ends the page's process first (the view shows "This page was closed after your step."), then clears the flag and returns the wheel; the assistant opens its page again. Cookies stay. A sign-in that is open at unseal is cancelled with the page, nothing saved; one the owner finished with **Done** while sealed is saved as usual.
 
@@ -137,18 +143,18 @@ With no browser (words mode, an ended browser) seal and unseal do nothing and th
 
 The session watches its browser. The run goes on in words mode, with a hidden follow-up turn as the lost-extension path did, when:
 
-- the assistant called `browser_give_up`: the session ends the browser (`endConnectRun`); the panel says "<site> didn't let Watchtower's browser sign in. I'll tell you each step instead: do them in your own browser." (`<site>` is the tool's host, shown only when the grant covers it);
+- the assistant called `browser_give_up`: the session marks the run ended for the assistant (a later hello answers `unknown_key`) and gives the owner the wheel, but the browser stays on screen with the refusing page, as in the mockup's state 6 ("You are using the browser · the agent waits"). The owner closes it with ✕; **Give back** there closes it too, since nothing is left to give it back to; the run's end closes it in any case. The grant ends when the browser closes. The panel says "<site> didn't let Watchtower's browser sign in. I'll tell you each step instead: do them in your own browser." (`<site>` is the tool's host, shown only when the grant covers it);
 - the browser ended under the run (the page crashed twice in a minute): "The browser stopped. I'll tell you each step instead.";
 - the browser never started (D8).
 
-A turn still running at that moment keeps its browser tools; they answer `unknown_key` and the prompt tells it to go on in words. Later turns run with `--connect-mode words` and no browser tools. Nothing switches back in the same run; **Retry** starts a new one in the browser.
+A turn still running at that moment keeps its browser tools; they answer `unknown_key` and the prompt tells it to go on in words. Later turns run with `--connect-mode words` and no browser tools. Nothing switches back in the same run (D11): the steps left are told in words, also those on other hosts; **Retry** starts a new run in the browser. In words mode links open in the owner's default browser, as today.
 
 ### 7. Panel and layout (mockup)
 
 - `ConnectAssistantHost` shows `BrowserPanelView` for `connect:N` in place of the Connections list (`ConnectionsTabView`) or the step's rows (`OnboardingV2View`) from the first `browser_open` of a run, once (BROWSER-05's rule). ✕ on the address bar hides it and keeps the run; **Show the browser** in the panel brings it back.
 - `BrowserPanelView` takes the agent's name (the harness's; `statusLines` and `grantLine` say "the agent" today) and hides **Stop** for a connect key; `BrowserPanelCenter` drops a connect key's model when its run ends; the panel's **Cancel** and ✕ end the run and with it the browser.
 - The onboarding window is at least 1100 pt wide while the browser shows and returns to its size after.
-- `ConnectAssistantPresentation`: the mode line is "Using the browser in Watchtower"; one line under **Start**: "Start lets <harness> open <sites> here and use your Chrome logins for them. macOS may ask for your password once."; while a sign-in is open the panel says "Waiting for you to sign in". Removed: `browserMissing`, the extension guide, **Check again**, **Continue without the browser**, `extensionPage`, `ConnectBrowserProbe`.
+- `ConnectAssistantPresentation`: the mode line is "Using the browser in Watchtower"; one line under **Start**, the mockup's text less its last word (D12): "Start lets <harness> work on <hosts> in Watchtower's browser, signed in with your Chrome logins. macOS may ask for your password." (`<hosts>` are the grant's hosts, all six for a `company` run; with no Chrome profile the line ends after "browser."); while a sign-in is open the panel says "Waiting for you to sign in". Removed: `browserMissing`, the extension guide, **Check again**, **Continue without the browser**, `extensionPage`, `ConnectBrowserProbe`.
 
 ### 8. What is removed
 
@@ -163,7 +169,7 @@ All are additions approved by D3 and D4; no existing guard is relaxed. If a task
 - **BROWSER-04:** a connect run's grant has no ask. The owner's press of **Start** in the connect panel is the answer; the domains come from the playbook in the binary; the row's only writer is `browser connect-grant`, refused under an agent and refused by the Desktop for a run that press did not register. No CLI verb, socket command, card, Watchman or phone path registers a run.
 - **BROWSER-05:** a connect run's browser shows itself once, in place of the list.
 - **BROWSER-06:** a connect run's browser has no **Stop** of its own and no switch; the panel's **Cancel** and ✕ end it.
-- **AGENT-01** (`docs/inventory/agent-actions.md`, connect mode paragraph) and **DEV-01**'s note say `mcp --connect` "opens no database" and "runs only alone". Both get: in browser mode (`--connect-browser`) it opens the database for the browser grant and audit only, still mounts no registry tool and writes no `agent_actions` row. This text was approved in ask #1721; its change is part of this spec's approval. No guard changes.
+- **AGENT-01** (`docs/inventory/agent-actions.md`, connect mode paragraph) and **DEV-01**'s note say `mcp --connect` "opens no database" and "runs only alone". Both get: in browser mode (`--connect-browser`) it opens the database for the browser grant and audit only, still mounts no registry tool and writes no `agent_actions` row. This text was approved in ask #1721; ask #3347 did not decide it, so its change rests on the approval of this spec, and both changelog lines cite this spec's review ask. No guard changes.
 - `agent-connect.md`'s "Not enforceable in the browser" limit is replaced by BROWSER-02.
 
 ## Writers and who wins
@@ -185,7 +191,8 @@ All are additions approved by D3 and D4; no existing guard is relaxed. If a task
 |---|---|---|---|
 | Start | `connect-grant` exits non-zero (database busy or locked key, bad service, hello refused) or passes 120 s | browser ended, run starts in words with D8's line | `ConnectAssistantSessionTests.testBrowserThatCannotStartFallsBackToWords` |
 | Start | no Chrome profile | `cookie_source = logins`, no macOS prompt, no line | `TestConnectGrant_NoChromeUsesSavedLogins` |
-| Start | Keychain prompt denied, or the Chrome read fails or passes 90 s | granted with saved logins, `chrome_failed`, the one line | `TestConnectGrant_ChromeFailureStillGrants`, `testChromeFailureShowsOneLine` |
+| Start | a hello as `connect:N` with no token or a wrong one (a process that read `N` from the database) | `unknown_key`, no browser, no row | `BrowserIdentityTests.testConnectHelloNeedsTheRunsToken`, `TestBROWSER04_ConnectKeyWithoutTokenRefused` |
+| Start | Keychain prompt denied, or the Chrome read fails or passes 60 s | granted with saved logins, `chrome_failed`, the one line | `TestConnectGrant_ChromeFailureStillGrants`, `testChromeFailureShowsOneLine` |
 | Start | run under an agent, or for a run the Desktop did not register | refused, no row | `TestBROWSER04_ConnectGrantRefusedUnderAnAgent`, `TestBROWSER04_ConnectGrantNeedsALiveRun`, `BrowserIdentityTests.testUnregisteredConnectRunIsRefused` |
 | Start | the verb is killed between the insert and the install | the row stays granted with no browser content; the run's end or the next start's sweep ends it | `BrowserHostSweepTests.testSweepEndsAConnectRunsRow` |
 | a browser tool | Watchtower quits or the run ends under the call | `closed`; the row stays unfinished; the next start ends the grant | `TestConnectBrowser_ClosedUnderTheCall`, `testRestartEndsTheGrantsOfTheLastRun` (existing, plus a connect row) |
@@ -196,12 +203,14 @@ All are additions approved by D3 and D4; no existing guard is relaxed. If a task
 | a browser tool | the database cannot be opened by the MCP server (a Codex sandbox, a locked key, a schema this binary does not know) | the server mounts no browser tools and says so in its first tool list; the turn runs as words | `TestMCPConnect_NoDatabaseMountsNoBrowserTools` |
 | `browser_read` | a result over the inline limit | file removed, refused "too large, read less" | `TestConnectBrowser_ReadIsAlwaysInline` |
 | `browser_login` | undecided after 45 s | `waiting`, one audit row, the next call re-attaches | `TestConnectBrowser_LoginWaitsInsideOneCall` (fake clock) |
-| `browser_login` | open for 900 s; or the run ends meanwhile | the Desktop cancels it, nothing saved; the call answers "cancelled" or `closed` | `BrowserSigninTests.testConnectSigninExpires` (test clock) |
+| `browser_login` | no input from the owner for 900 s; or the run ends meanwhile | the Desktop cancels it, nothing saved; the call answers "cancelled" or `closed` | `BrowserSigninTests.testConnectSigninExpires` (test clock) |
 | `browser_login` | a ref `connect:N` from another instance, or an empty ref | `bad_args` | `BrowserSigninTests.testConnectRefOnlyFromItsRun` |
 | secret card | a command arrives while it is open, or was running when it opened | `owner_wheel`, `read` too; the running one's result is dropped | `BrowserSealTests.testSealedBrowserAnswersNoCommand`, `testResultOfARunningCommandIsDropped` |
 | secret card | the step times out, the destination or the publish changed, the card turns into its confirm | unsealed on each | `ConnectRunControllerTests.testEveryWayOutOfASecretCardUnseals` (one case per path) |
 | secret card | a sign-in is open; the owner presses **Done**, **Cancel** or **Give back** | the wheel stays with the owner; at unseal an open sign-in is cancelled | `BrowserSealTests.testSealHoldsTheWheelThroughASignin` |
 | secret card | the browser is gone | the card shows as today | `ConnectRunControllerTests.testSecretCardWithoutABrowser` |
+| secret card | the owner hid the browser with ✕ | the browser shows again with the card | `ConnectEntryPointsTests.testSecretCardShowsAHiddenBrowser` |
+| `browser_give_up` | the owner closes the kept browser, or presses **Give back** | the browser closes, the grant ends, the run goes on in words | `ConnectAssistantSessionTests.testRefusedBrowserStaysUntilTheOwnerClosesIt` |
 | secret card | the run ends, or the card is cancelled | the page is closed before the wheel returns | `BrowserSealTests.testUnsealClosesThePageFirst`, `ConnectRunControllerTests.testSecretCardSealsTheBrowser` |
 | `browser_give_up` | called for a host outside the grant | the run still falls back; the line names no site | `ConnectAssistantSessionTests.testGiveUpSwitchesToWords` |
 | migration | fails part-way | one transaction: the tables stay as they were | `TestMigration00277_ConnectRows` (old rows kept, a connect row accepted, a connect row with an ask refused) |
@@ -227,7 +236,7 @@ All are additions approved by D3 and D4; no existing guard is relaxed. If a task
 | `ConnectRunControllerTests`, `ConnectWireTests` (+ `internal/connectwire/testdata/wire_cases.json`), `BrowserWireGoldenTests` | pass until `browser_give_up` and the `connect:N` key are added to the shared fixtures | fixtures get the new cases on both sides |
 | `AgentRegistryBundled.generated.swift` (from `internal/harness/agentsjson`) | stale after the `codex` cap change | regenerated, never hand-edited |
 | AGENT-01's connect-mode paragraph (`docs/inventory/agent-actions.md`) | untrue in browser mode | amended as in Contracts, with a changelog line |
-| DEV-01's note on `mcp --connect` ("opens no database") in `docs/inventory/dev-surface.md` | the note becomes untrue in browser mode | the note is amended: in browser mode it opens the database for the grant and the audit only, still no data tools; changelog line citing ask #3347 |
+| DEV-01's note on `mcp --connect` ("opens no database") in `docs/inventory/dev-surface.md` | the note becomes untrue in browser mode | the note is amended: in browser mode it opens the database for the grant and the audit only, still no data tools; changelog line citing this spec's review ask |
 
 ## Promises, tasks, tests
 
@@ -236,9 +245,11 @@ All are additions approved by D3 and D4; no existing guard is relaxed. If a task
 | Start is the only way to a connect grant | T2, T3, T6 | `TestBROWSER04_ConnectGrant*`, `testUnregisteredConnectRunIsRefused`, `testNoSocketCommandRegistersAConnectRun` |
 | The domains are the playbook's | T3 | `TestConnectGrant_DomainsAreThePlaybooks` |
 | Chrome logins on Start, one line on failure | T3, T7 | `TestConnectGrant_ChromeFailureStillGrants`, `testChromeFailureShowsOneLine` |
-| The grant dies with the run | T6, T7 | `testRunEndEndsTheConnectGrant`, `testSweepEndsAConnectRunsRow` |
+| The grant dies with the run | T6, T7 | `testRunEndEndsTheConnectGrant`, `testHarnessSwitchEndsTheConnectGrant`, `testDoneEndsTheBrowser` (D7), `testSweepEndsAConnectRunsRow` |
+| The number alone opens nothing | T2, T6 | `testConnectHelloNeedsTheRunsToken`, `TestBROWSER04_ConnectKeyWithoutTokenRefused`, `TestConnectToken_NeverInDatabaseOrLog` |
+| The onboarding window is 1100 pt wide while the browser shows, and returns | T8 | `ConnectEntryPointsTests.testOnboardingWindowGrowsWhileTheBrowserShows` |
 | One audit row per browser tool call | T2, T4 | `TestBROWSER03_ConnectCallWritesOneRow`, `TestBrowserLog_Connect` |
-| Codex has the browser | T5 | `TestConnectRunMode_CodexBrowser`, caps tests |
+| Codex has the browser (after T4's real run proves it; else the work stops for the owner's decision, see Risks) | T4, T5 | `TestConnectRunMode_CodexBrowser`, caps tests |
 | The extension path is gone | T5, T7 | `TestAIQueryConnect_NoChromeFlags`, a grep test for `claude-in-chrome` in `cmd` and `internal` |
 | Hidden during a secret step, page closed after | T6, T7 | `BrowserSealTests`, `testSecretCardSealsTheBrowser` |
 | A refusing site or a dead browser means words | T4, T7 | `testGiveUpSwitchesToWords`, `testBrowserEndedMidRunSwitchesToWords` |
@@ -259,11 +270,12 @@ Tasks: **T1** migration and `internal/db` (rows, audit readers). **T2** `interna
 
 - **The playbooks' `domains` become a hard boundary.** They were written for a `navigate` hook; a console that moves between hosts of one vendor while signed in (a sign-in host, a workspace subdomain) is now blocked for the assistant. T10 reads each of the 14 playbooks and adds the named hosts its console needs (D9): never a vendor's whole domain. A test (`TestConnectPlaybooks_NoWholeVendorDomain`) refuses a `domains` entry that is a bare registrable domain, with an allow list for single-product ones (`linear.app`, `modelcontextprotocol.io`). A grant covers a host's subdomains, as everywhere in the agent browser. The live matrix, which was never run, is still the proof; it cannot run unattended.
 - **Google and some captcha pages refuse an embedded browser.** `company-google` and `own-google-project` may end in words every time; imported Chrome cookies are the only way in, and nothing disguises the browser.
-- **Codex and the database.** That an MCP server of `codex exec` can read the database key is known for the workbench server, not for this run; T4 checks it with a real run. If it cannot, Codex keeps `words` and the cap is not changed.
+- **Codex and the database.** That an MCP server of `codex exec` can read the database key is known for the workbench server, not for this run; T4 checks it with a real run before T5 changes the cap. If it cannot, the work on Codex stops and the owner is asked (an ask): the browser for Codex is an agreed goal (D4), and it is not dropped silently.
+- **What the imported cookies reach.** A site's session usually lives in cookies of its parent domain, and the Chrome import takes them too (for `console.cloud.google.com`, those of `.google.com`); without them the owner would not be signed in. So the account's cookies are in the run's browser. What keeps the assistant out of the rest of the account is BROWSER-02, not the cookie set: with the assistant's wheel a main-frame document loads only on a granted host, a frame of another site is never read or clicked, and the assistant has no `eval`. A granted page's own scripts may still request other hosts with those cookies, as they do in the owner's Chrome (BROWSER-02 lets sub-resources of public sites load); the assistant cannot read those answers. The cookies live in this run's browser only and go with it.
 - A `company` run's grant covers all five vendors' consoles, also those the owner did not pick (D10); the line under **Start** names them.
 - Passkeys, HTTP authentication and non-default ports do not work, as in every agent browser.
 - A sign-in page of another site may show under the owner's wheel; the assistant never reads it (BROWSER-02).
-- The owner sees the Keychain prompt on each run until they choose **Always Allow**.
+- The owner sees the Keychain prompt on each run until they choose **Always Allow**; the line under **Start** therefore does not say "once" (D12).
 
 ## Left to the builder
 
