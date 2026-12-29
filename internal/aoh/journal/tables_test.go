@@ -559,6 +559,7 @@ var namespacedEmbedded = []string{
 	"tracks.channel_ids", "tracks.participants", "track_states.participants",
 	"user_profile.reports", "user_profile.peers", "user_profile.starred_channels", "user_profile.starred_people",
 	"inbox_items.waiting_user_ids", "user_interactions.shared_channel_ids", "inbox_learned_rules.scope_key",
+	"inbox_items.mentions", "inbox_items.unlisted_messages",
 	"reminders.message_ref", "briefings.team_pulse", "briefings.coaching", "briefings.attention",
 }
 
