@@ -21,7 +21,7 @@ Both agents were working, and Watchman had already answered an ask and approved 
 
 1. A handed-over session has one tree: the goal's target, and the agent's targets under it.
 2. The chat has a line at the hand-over, and a report a few minutes later.
-3. Watchman writes a line into the chat when something happens: a decision on a command, a task that changed its status.
+3. Watchman writes a line into the chat when something happens: decisions on commands, a task that changed its status, a session that stopped.
 4. A working agent always has a "now" line.
 
 **Not in scope:** new chat controls, a new setting, the text of a command in the chat, a change to the check-in's timer, prompt or push.
@@ -36,9 +36,11 @@ Both agents were working, and Watchman had already answered an ask and approved 
 | D2 | Watchman writes to the owner what happens, without being asked | conversation ("мне бы хотелось интерактива. Чтоб он мне писал что происходит") |
 | D3 | For a session with no target, the hand-over still makes the goal's target and the agent's targets go **under** it. The diagnosis proposed to put the goal on the agent's target; that leaves the panel with "No tasks" (tasks are the targets under the goal) and loses the owner's goal text as the title | this spec — the owner sees it here |
 | D4 | "What happens" is plain lines written by Go from rows that exist (no model turn, no push); the AI report keeps its timer, and only its first run moves to 5 min after the hand-over | this spec — the owner sees it here |
-| D5 | A line about a command names the verdict, the tool and the rule, never the command | this spec (keeps the rule "the chat never shows a command") |
+| D5 | Decisions on commands come as one line a minute with counts by verdict; a refused or left-for-you command names its tool and rule; never the command | this spec (keeps the rule "the chat never shows a command"; the owner sees it here) |
 | D6 | A handed-over session may still bind itself to a target outside its goal; the tool's result warns. No refusal | this spec — the owner sees it here |
 | D7 | After Take back or a reached goal the adopted targets stay where they are | this spec — the owner sees it here |
+| D8 | At the hand-over Watchman sends the session one message: the goal's number and "break the goal into tasks under it". It is an instruction to the agent that the owner did not type | this spec — the owner sees it here |
+| D9 | A session that finished, failed or waits for 3 min gets a line; a status the owner set himself gets none | this spec — the owner sees it here |
 
 ## Part 1 — one tree
 
@@ -92,7 +94,7 @@ The brief is printed at a session's start, so a session handed over while it run
 
 It is queued, never a wake: a stopped session reads it at its next run. Not sent on Undo of a Take back, nor for a session under a target Watchman already has.
 
-- **Failure:** the message is written after the commit, outside the transaction (the hand-over must not fail or roll back for it). A crash between the two loses the message; 1.2's result line and 1.4's brief still hold. A failed insert is logged.
+- **Failure:** the message is written after the commit, outside the transaction (the hand-over must not fail or roll back for it). A crash between the two, or a failed insert (logged), loses the message. What still holds then: 1.2 nests the agent's new targets and says so in the tool's result, 1.4's brief names the goal at the session's next start, and 2.3c tells the owner when the session stops. The message is not retried: a retry needs a stored "told" flag, and the loss costs one hint.
 - **Writers of `session_messages`:** agents' `send_to_session`, the finish and failure reports, and now the hand-over; rows are independent inserts, delivered in id order.
 - **Tests** (`internal/watchmangoal/handover_test.go`): one queued message with G in its text; none on Undo; none for a second hand-over under the same goal; a failing insert leaves the hand-over done.
 
@@ -120,34 +122,36 @@ It promises no time for the first report (a busy chat or a failure can delay it)
 
 - **Tests** (`internal/db/watchman_checkin_test.go`): first due at 5 min for 2 h; the second due at completion + 2 h; `off` schedules nothing.
 
-### 2.3 A line for a decision on a command
+### 2.3 Lines from the minute pass
 
-`decisionLine` (`internal/watchmanact/decision_line.go`) returns "" for a `guard` item today. It now returns a line for a guard item the twin finished:
+The check-in loop's pass (every 60 s, `internal/daemon`) gains one step for each armed, not reached goal. It reads three kinds of rows that have no line yet and inserts the lines. No model turn, no push, no change to `checkin_*` columns. Watchman's own notes and reports are none of these rows, so nothing here can trigger itself.
 
-`**<verdict>** · <tool> · <rule>` — for example `**Command allowed once** · Read · outside_folder`, `**Command sent back to rewrite** · Bash · unreadable`, `**Command refused** · Bash · system_files`, `**Command left for you** · Bash · key_files`.
+**a. Decisions on commands — one line per pass (D5).** Finished `guard` items of the sessions under the goal, decided by the twin, with an id above the last one a line covered. All of them go into one line with counts by verdict, in the words `watchman progress` prints (one shared function):
 
-The verdict words are the ones `watchman progress` prints for the same item (one function, shared). The line never carries the command, a path or an argument (D5). Its `client_key` is `watchman:guard:<item id>`, not `watchman:item:<id>`: the apps then draw it as a plain note with no OK / Correct (a correction of a guard decision stays in the panel's journal, where it is today). A prompt sent back that is not a guard item stays without a line, as today.
+`**Commands** · 3 allowed once · 1 sent back to rewrite · 1 refused (Bash · system_files) · 1 left for you (Bash · key_files)`
 
-It is written where every decision line is (`InsertDecisionLine`, after the item is finished, in its own short transaction), so with Part 1 it lands in the chat of the goal over the session's target.
+A refused or left-for-you command names its tool and rule (at most three of each, then `+N more`), because the owner may have to act; allowed and sent-back ones are counts only. The line never carries a command, a path or an argument. `client_key` = `watchman:guard:<highest item id in the line>`; "the last one covered" is the highest such key in the goal's chat, so the key is both the cursor and the idempotency guard. So an active agent gives at most one such line a minute, and `decisionLine` is not changed (a guard item still has no line of its own).
 
-- **Limits:** one line per guard item. Ten guard items in a minute give ten lines; they are short and silent (no push, no AI turn).
-- **Failure:** as a decision line today — the item is finished already; a line that cannot be written is logged and lost.
-- **Tests** (`internal/watchmanact/decision_line_test.go`): each of the four verdicts gives its line; the line holds no substring of the item's command or input; the key is `watchman:guard:<id>`; no goal over the item writes nothing; an unfinished guard item writes nothing; a second call adds nothing.
+**b. Task status changes.** Rows of `target_status_history` for a target **under** the goal's target (not the goal's target itself) that has no sub-targets (a parent's derived status would repeat its child's), with `changed_at` at or after the hand-over, with `actor` other than `owner` (the owner knows what he moved), and no note with `client_key = 'watchman:status:<history id>'` in the goal's chat. One line each: `**In progress** · #N <title>`, `**In review** · …`, `**Done** · …`, `**Blocked** · …`, `**Dismissed** · …`, `**Back to to-do** · …`, and `**New task** · #N <title>` for a row with no `from_status`. A status written by the system (Watchman's auto-close) ends with ` · by Watchman`. The chat is a log: a change that is undone later gets its own later line (`**In progress** · …`), the old line stays. At most 20 per goal per pass, oldest first; the rest come with the next pass.
 
-### 2.4 A line for a task that changed its status
+**c. A session that stopped (the owner's "is it working at all").** For each session under the goal, from its current row in `terminal_sessions`:
 
-The check-in loop's pass (every 60 s, `internal/daemon`) gains one step for each armed, not reached goal: read the status changes that have no line yet, and insert one note per change.
+- `finished_at` set → `**Session finished** · <title> · <first line of finish_summary>`, key `watchman:session:<id>:finished:<finished_at>`;
+- `agent_failed_at` set → `**Session stopped with an error** · <title> · <agent_error>`, key `…:failed:<agent_failed_at>`;
+- `agent_state = 'waiting'` for 3 minutes or more (`agent_state_at`), not finished, no background agents or shells in flight → `**Session is waiting** · <title>`, key `…:waiting:<agent_state_at>`. The 3 minutes keep out the stop between two turns and the wait for the twin's answer; the number is this spec's.
 
-- **Which changes:** rows of `target_status_history` for a target **under** the goal's target (not the goal's target itself) that has no sub-targets (a parent's derived status would repeat its child's), with `changed_at` at or after the hand-over, and no `chat_messages` row with `client_key = 'watchman:status:<history id>'` in the goal's chat.
-- **The line:** `**In progress** · #N <title>`, `**In review** · …`, `**Done** · …`, `**Blocked** · …`, `**Dismissed** · …`, `**Back to to-do** · …`, and `**New task** · #N <title>` for a row with no `from_status`.
-- **Limits:** at most 20 lines per goal per pass, oldest first; the rest come with the next pass. No model turn, no push, no change to `checkin_*` columns. Watchman's own notes and reports are not status rows, so nothing here can trigger itself.
-- **Delay:** up to 60 s after the change.
+Only states at or after the hand-over count. The row holds the current state only: a stop that ended before the pass saw it gets no line.
 
-The read is a read-only transaction; the insert is one short write transaction per goal with `ON CONFLICT DO NOTHING` on the key, entered only when the read found something.
+The read is a read-only transaction; the insert is one short write transaction per goal with `ON CONFLICT DO NOTHING` on each key, entered only when the read found something.
 
-- **Failure:** the daemon dies between the read and the write: nothing is written, the next pass reads the same rows. Dies after the write: the keys exist, nothing repeats. Two daemons: the second insert conflicts and does nothing. A Take back or a reached goal between the read and the write: the write re-reads the arming in its transaction and writes nothing.
+- **Delay:** up to 60 s (3 min + 60 s for "waiting").
+- **Failure:** the daemon dies between the read and the write: nothing is written, the next pass reads the same rows. Dies after the write: the keys exist, nothing repeats. Two daemons: the second insert conflicts and does nothing (for a: both compute the same highest id, or the later one covers a superset from the same cursor — its line then repeats counts of the first; the write re-reads the cursor in its transaction and skips when the cursor moved). A Take back or a reached goal between the read and the write: the write re-reads the arming in its transaction and writes nothing.
 - **Writers of the goal's chat:** this pass is a new row in the writers table; plain inserts, they interleave with a running turn like decision lines.
-- **Tests** (`internal/db/watchman_feed_test.go`, `internal/daemon/watchman_checkin_test.go`; a test clock, no real time): each status gives its line; a new target gives "New task"; a change before the hand-over, on the goal's own target, on a parent, on a target outside the goal or under another goal gives nothing; a second pass adds nothing; 25 changes give 20 then 5; a goal that is not armed or is reached gets nothing; a Take back between read and write writes nothing.
+- **Tests** (`internal/db/watchman_feed_test.go`, `internal/daemon/watchman_checkin_test.go`; a test clock, no real time):
+  a — counts per verdict; refused and left-for-you name tool and rule, capped at three; the line holds no substring of any item's command or input; a second pass adds nothing; new items after a line give a line with only the new ones; a cursor moved between read and write skips; items of a session outside the goal are not counted.
+  b — each status gives its line; a new target gives "New task"; a system write ends with "by Watchman"; an owner's write, a change before the hand-over, on the goal's own target, on a parent, on a target outside the goal or under another goal gives nothing; a second pass adds nothing; 25 changes give 20 then 5; an undone change gives a second line.
+  c — finished, failed and waiting each give one line; waiting under 3 min, with a background agent in flight, or of a finished session gives none; the same state on the next pass adds nothing; a new stop after a resume gives a new line; a state from before the hand-over gives none.
+  all — a goal that is not armed or is reached gets nothing; a Take back between read and write writes nothing.
 
 ## Part 3 — the "now" line
 
@@ -162,19 +166,19 @@ Guard tests that read the touched files and functions, and what happens to each:
 
 | Test | Result |
 |---|---|
-| `TestWATCHMAN04_NothingActsOnUnarmedSession`, `TestWATCHMAN04_GoalReachedHandsBack` | pass unchanged: every new step runs only for an armed session; a case is **added** for 2.4 (no status line for a goal that is not armed or is reached) |
-| `TestWATCHMAN01_*` (the guard's classes and passes) | pass unchanged: 2.3 reads a finished item, it decides nothing |
+| `TestWATCHMAN04_NothingActsOnUnarmedSession`, `TestWATCHMAN04_GoalReachedHandsBack` | pass unchanged: every new step runs only for an armed session; a case is **added** for 2.3 (no line for a goal that is not armed or is reached) |
+| `TestWATCHMAN01_*` (the guard's classes and passes) | pass unchanged: 2.3a reads finished items, it decides nothing |
 | `TestWATCHMAN07_*` (verdicts only by the judge) | pass unchanged: nothing here writes a verdict |
 | `TestWATCHMAN08_GoalReachedDisarmsOnly` | passes unchanged |
-| `TestChatMessageInserts_AllLink` (`internal/db/chat_inserts_scan_test.go`) | **fails** until the moved note writer's new path and 2.4's insert are in its allow-list (or link through `LinkChatRowTx` as the writer does today); entries are renamed or added, the assertion is not relaxed |
-| `internal/db/live01_test.go` (LIVE-01 list of chat reads) | 2.4's read of `chat_messages` by `client_key` is a new call site: it **fails** until the list has a row for it with its reason; added, nothing relaxed |
-| `internal/watchmanact/decision_line_test.go` | the case "a guard item writes no line" is **replaced** by 2.3's cases; this is the behaviour D1 changes, not a WATCHMAN guard |
+| `TestChatMessageInserts_AllLink` (`internal/db/chat_inserts_scan_test.go`) | **fails** until the moved note writer's new path and 2.3's insert are in its allow-list (or link through `LinkChatRowTx` as the writer does today); entries are renamed or added, the assertion is not relaxed |
+| `internal/db/live01_test.go` (LIVE-01 list of chat reads) | 2.3's reads of `chat_messages` by `client_key` are new call sites: it **fails** until the list has a row for it with its reason; added, nothing relaxed |
+| `internal/watchmanact/decision_line_test.go` | passes unchanged: `decisionLine` is not touched, a guard item still has no line of its own |
 | `internal/watchmanact/chat_note_tree_test.go` | passes; follows the note writer's move (import only) |
 | `internal/db/watchman_checkin_test.go`, `internal/daemon/watchman_checkin_test.go`, `cmd/watchman_checkin_test.go` | the tests that assert "first due = now + interval" are **updated** to 5 min (2.2); the rest pass |
 | `cmd/workbench_brief_launch_test.go` | the armed-with-goal case is **updated** to the new line (1.4) |
 | `TestMCP_NoWatchmanSettingsWrite` | passes: no tool writes a Watchman setting |
 
-Inventory changelog (`docs/inventory/watchman.md`), additive, no guard relaxed or renamed: **WATCHMAN-04** gains the status-line pass as something that never runs for a goal that is not armed. No inventory entry says a guard decision has no chat line (grep of the inventory: the rule lives only in `decisionLine`'s comment); "the chat never shows a command" stays true and gets a test (2.3).
+Inventory changelog (`docs/inventory/watchman.md`), additive, no guard relaxed or renamed: **WATCHMAN-04** gains the minute pass's lines as something that never runs for a goal that is not armed. No inventory entry says a guard decision has no chat line (grep of the inventory: the rule lives only in `decisionLine`'s comment); "the chat never shows a command" stays true and gets a test (2.3a).
 
 Docs in the same change: `docs/features/watchman.md` (hand-over, check-in, writers tables, decision lines, "now"), `docs/features/README.md` summary if a summarised contract moves, `docs/guide/features/watchman.md` (what the owner sees after a hand-over; adopted targets stay after Take back).
 
@@ -187,8 +191,8 @@ Docs in the same change: `docs/features/watchman.md` (hand-over, check-in, write
 | 3 | 1.4 the brief line | mechanical | none |
 | 4 | Part 2's note rows: a test on the Mac feed and on the phone feed that an unknown `watchman:` key is a plain system row; the note writer moved; 2.1 the hand-over line; 1.5 the message to the session | hard | 1 (same function) |
 | 5 | 2.2 first report at 5 min | mechanical | none |
-| 6 | 2.3 guard lines | hard | 4 |
-| 7 | 2.4 status lines | hard | 4 |
+| 6 | 2.3 the minute pass: its loop step, a. command lines, b. status lines | hard | 4 |
+| 7 | 2.3c session lines | hard | 6 |
 | 8 | Part 3 the "now" line | mechanical | none |
 | 9 | Docs, guide, inventory changelog | mechanical | 1–8 |
 
@@ -198,5 +202,6 @@ Docs in the same change: `docs/features/watchman.md` (hand-over, check-in, write
 - Adopted targets are not moved back by Take back or a reached goal (D7).
 - A session may bind itself outside its goal (D6); Watchman's view then stops showing that work until the target is moved under the goal.
 - Decisions made before this change are not written into the chat afterwards.
-- No line for a session that stopped or finished, for a commit or a push: a long coding stretch with no board change shows in the "now" line and in the timed report only.
-- A status line comes up to 60 s after the change.
+- No line for a commit or a push: a long coding stretch with no board change shows in the "now" line and in the timed report only.
+- Lines come up to 60 s after the event; a session's stop that ended before the pass saw it gets no line.
+- The message of 1.5 can be lost (a crash right after the hand-over); it is not retried.
