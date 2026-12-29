@@ -40,18 +40,18 @@ Watchman is one **observer and coordinator** of the sessions under a goal. It wr
 | D8 | A check-in acts by itself with seven tools; `watchman_goal_set` and `watchman_instruction_set` stay cards in a check-in, because they change the owner's own words | this spec — the owner sees it here |
 | D9 | A check-in acts only on armed sessions (WATCHMAN-04 unchanged). The owner's own turn keeps its wider reach (the goal's session tree) | this spec — the owner sees it here |
 | D10 | The owner's trust setting for a tool on the Watchman surface also governs a check-in: `ask` gives a card, `execute` (seeded by 00234) acts | this spec — the owner sees it here |
-| D11 | `checkin_every` gains `15m` and `30m`; the default becomes `30m`. A workbench that stored a value keeps it | proposed; ask #3392 question 1 decides, and the spec follows its answer |
+| D11 | `checkin_every` gains `15m` and `30m`; the default becomes `30m`. A workbench that stored a value keeps it | ask #3392 |
 | D12 | A check-in whose data did not change since the last one makes no model call and writes nothing: no chat line, no push. The owner sees no trace of a quiet slot | this spec — the owner sees it here |
-| D13 | Watchman's own starts keep at most 3 live sessions per armed target, a constant, no setting; its daily start cap grows from 10 to 30. The owner's own start from the chat keeps today's limits (6 live sub-sessions, no daily cap) | proposed; ask #3392 question 2 decides |
+| D13 | The number of live sessions Watchman itself keeps per armed target is a project setting, `parallel_sessions`: `1`–`6`, default `3`. Its daily start cap grows from 10 to 30 (a constant). The owner's own start from the chat keeps today's limits (6 live sub-sessions, no daily cap). A restart replaces one session with one and is never refused by this limit | ask #3392 ("Настройка проекта"); the values, the cap and the restart rule are this spec's — the owner sees them here |
 | D14 | One parallel session works one leaf. Watchman picks the leaf, not the agent | this spec — the owner sees it here |
 | D15 | Two leaves run in parallel only when neither is held by the other; holds come from the plan's `Depends on:` lines. Watchman never guesses independence from file names | this spec — the owner sees it here |
-| D16 | A sub-session started by an armed session without a target is bound to its parent's target, so it is covered. No new leaf is made for it, and it does not count in the limit of 3. Arming still does not pass from parent to child | this spec (the tail #3907 left: decision #873) — the owner sees it here |
+| D16 | A sub-session started by an armed session without a target is bound to its parent's target, so it is covered. No new leaf is made for it, and it does not count in `parallel_sessions`: with helpers the live sessions under a goal can be more than the setting, bounded by the sub-session limits (depth 3, 6 live per parent). Arming still does not pass from parent to child | this spec (the tail #3907 left: decision #873) — the owner sees it here |
 | D17 | Watchman closes a session after its leaf is merged and its worktree is clean | this spec — the owner sees it here |
 | D18 | Watchman may create and update targets under its goal only | this spec — the owner sees it here |
 | D19 | No change to the hand-over sheet. The draft reads more; the task list is shown in the chat | this spec — the owner sees it here |
-| D20 | The interview happens after the hand-over, not in the sheet. In the start turn Watchman rewrites the goal and the criteria by itself, once; the chat shows the old and the new text. Every later change of the goal is a card | proposed; ask #3392 question 3 decides |
+| D20 | The interview happens after the hand-over, not in the sheet. In the start turn Watchman rewrites the goal text and the criteria by itself, once; the chat shows the old and the new text, and the owner's "restore the goal" in the chat puts the old one back. Every later change of the goal is a card. Goals handed over before this change never get a start turn | ask #3392 ("Сам, один раз"); the last sentence is this spec's |
 | D21 | A check-in turn makes at most 10 acting calls, and at most one per tool and subject (a session, an ask, a channel) | this spec — the owner sees it here |
-| D22 | A check-in does not read the knowledge base (mail, Slack, documents) and starts a session only from a target, with a brief built by Go | this spec, from the owner's rule that prompt injection covers poisoned stores — the owner sees it here |
+| D22 | A check-in does not read the knowledge base (mail, Slack, documents): the one place where the timer's turn has fewer reads than the owner's turn. It starts a session only from a target, with a brief built by Go | this spec, a safety bound of 2.6 — the owner sees it here |
 | D23 | `session_work` asks GitHub for the PR's state, checks and review comments; when that fails it returns the stored rows and says they are old | this spec, from D3 — the owner sees it here |
 
 ## Part 1 — it reads everything (#3951)
@@ -139,7 +139,7 @@ A refusal is the tool's error text; the model reports it. WATCHMAN-01 ("the twin
 
 - `checkin_every`: `off | 15m | 30m | 1h | 2h | 3h | 4h | 6h`; default `30m` (D11). The migration moves `checkin_due_at` of goals in workbenches with **no stored value** to `min(due, now + 30m)`. A stored value and its due time are not touched.
 - The first check-in after a hand-over stays at 5 min (#3907).
-- **No change, no model call (D12).** Before the spawn, Go builds the turn's data block without `current_time`, hashes it and compares with `watchman_goals.checkin_digest` (new column). Equal → no spawn, no chat line, no push; the next slot is scheduled (D12: a quiet slot leaves no trace). Different → the turn runs and the digest is stored **after** the turn's reply is persisted.
+- **No change, no model call (D12).** Before the spawn, Go builds the turn's data block without `current_time`, hashes it and compares with `watchman_goals.checkin_digest` (new column). The hash also covers what the data block does not carry: for every armed session of the goal the head commit of its branch and, when it has a PR, the PR's state, the checks' summary, the review decision and the number of review comments. Go reads them through the same reader as `session_work` (one `gh` call per PR, 15 s). So a failed CI run or a new review comment wakes Watchman. When `gh` fails, the last stored PR values go into the hash, and the slot is not treated as changed for that reason alone. Equal → no spawn, no chat line, no push; the next slot is scheduled (D12: a quiet slot leaves no trace). Different → the turn runs and the digest is stored **after** the turn's reply is persisted.
 - The Mac and iPhone pickers gain the two values (`WatchmanCheckinEvery`, `WatchmanSetup.swift`, their copy).
 
 Failure — the process dies between the reply and the digest write: the next slot sees a different digest and runs one extra turn. It finds its earlier actions as `applied` in `proposals` and repeats nothing. Accepted.
@@ -166,11 +166,17 @@ A check-in reads text that other people and agents wrote (comments, channel post
 - Session tools act only on armed sessions of this goal (2.2).
 - `start_project_session` in a check-in takes a `target_id` under the goal and nothing else: no `prompt`, no folder, no agent. Go builds the brief, as the drive does.
 - `answer_ask` in a check-in runs the twin's whole decision path of `twin_ask.go` after the limit check: the light label (parked fails closed), a review left to the owner, a criterion set to "owner". What the twin would park, the check-in cannot answer.
-- Every text Watchman sends (`message_session`, `watchman_agent_line`, a post, a target's text) passes `HardLimit`; it cannot tell a session to push to main, force push, tag, release or send anything outward.
-- Board writes stay under the goal and cannot finish a task (3.4). The goal and the instructions change only by a card.
+- Every text Watchman sends (`message_session`, `watchman_agent_line`, a post, a target's text) passes `HardLimit`. This is a filter over text (patterns), not a guarantee: an order worded another way passes it.
+- The guarantee is on the receiving side and exists today. A message from a check-in arrives marked as Watchman's, never as the owner's. What the session then tries to run goes through the permission path of an armed session: `watchman.CheckLimits` on the command itself (main-ref push, merge and rebase, tag, release, TestFlight, force push, an outward send, a delete outside the folder are parked for the owner). A Codex session's prompts stay the owner's, as today. This spec changes neither.
+- Board writes stay under the goal and cannot finish a task (3.4). The instructions change only by a card. The goal changes only by a card, with one exception: the start turn (3.2, D20) writes the goal text and the criteria once. There it cannot touch the project settings (who merges, who approves), cannot remove a criterion marked "owner", and the text passes `HardLimit`.
 - At most 10 acting calls a turn, one per tool and subject (D21).
 
-**What is left:** injected text can make a check-in send a wrong but harmless message to its own armed session, restart or stop it, or add a wrong task under the goal. Each is a row the owner sees in the chat, and none leaves the Mac or merges anything. The owner accepts this by approving the spec.
+**What is left:**
+
+- Injected text can make a check-in send a wrong message to its own armed session, restart or stop it, or add a wrong task under the goal. The session has a shell, so a wrong message can make it do wrong work **inside its own folder and branch**: bad edits, bad commits, a push of its own branch. What it cannot pass is the permission path above: nothing reaches main, a tag, a release or the outside without the owner.
+- Injected text in the session's reply or in the plan can make the start turn write a wrong goal. The chat shows the old and the new goal; the old one is restored by the owner's word.
+
+Each is a row the owner sees in the chat. The owner accepts both by approving the spec.
 
 Task 7 tests each bound with a turn whose tool call asks for exactly the forbidden thing.
 
@@ -189,6 +195,8 @@ Failure — the plan file is missing or unreadable: the draft runs without it. T
 The **start turn** is the first check-in (5 min after the hand-over, or at once when the session next stops, whichever is first). Its prompt has one more block of rules: compare the board under the goal with the plan and with the session's reply (`get_agent_session`); create the missing tasks (`create_targets`, D18); set holds from the plan (4.4); if the session's "done" differs from the goal, write the new goal and criteria with `watchman_goal_set`. In the start turn, and only there, this tool acts instead of filing a card (D20): `Access.CardOnly` is false for it while `watchman_goals.start_done_at` is empty. Its result carries the goal it replaced, and the chat shows both.
 
 - **The session does not reply or makes no tasks.** The start turn still runs on the plan and the board. If the goal then has no leaves, Watchman sends the session one reminder (`message_session`). If the second check-in still finds none, Go writes one line "**No tasks under the goal** · the session named none" and the report says so; nothing else is repeated.
+- **The column.** `watchman_goals.start_done_at TEXT NOT NULL DEFAULT ''` is new: one SQL migration (`ADD COLUMN`), mirrored in `schema.sql`, the schema snapshot and the Swift test schema. The same migration sets it to the migration's time on **every existing row**, so a goal handed over before this change never gets a start turn and its goal changes only by a card. Writers: the hand-over (`''` on a new goal row; a re-arm of a goal that has a value keeps it) and the check-in runner (the time, in the transaction that persists the start turn's reply). No race: the runner holds the slot's lease.
+- **Restore.** The applied action row of the start turn's `watchman_goal_set` keeps the replaced goal and criteria. "Restore the goal" in the chat is an owner turn: `watchman_goal_set` with the stored text, as today. No new control.
 - **The start turn dies.** `start_done_at` is set when its reply is persisted. A retry of the slot is still the start turn; the subject rule of 2.5 keeps it from acting twice.
 
 ### 3.3 The chat lists every task
@@ -212,11 +220,12 @@ Failure — the turn dies after `create_targets` and before the reply: the targe
 
 ### 4.1 A count instead of yes/no
 
-- `LiveForTarget` returns the live sessions of the armed root (ids), not a bool. A start is refused when `live − replaced ≥ MaxLivePerGoal` (3, D13).
+- `LiveForTarget` returns the live sessions of the armed root (ids), not a bool. A **new** start is refused when `live ≥ parallel_sessions` (D13). The setting is a row of `watchman_project_settings` like `checkin_every` (values `1`–`6`, unset reads `3`; `watchman settings set`, and one more picker row of the existing kind in the Mac's Watchman section and the iPhone's Watchman settings). It is read inside the claim's transaction; a change applies to the next start and stops no live session. `1` is today's behaviour.
+- A start with `Replacing` (a stall restart, a restart from a check-in) puts one session in the place of one and is **not** checked against the limit, whatever the count: three of the owner's own sessions never park a restart. The retry rule (10 min) and the daily cap still apply.
 - `ClaimWatchmanStartArmed` counts, in its own `BEGIN IMMEDIATE` transaction, the unfinished sessions of the subtree plus the claims of the last 10 min that are not marked made, and refuses at the limit. So two processes cannot both pass.
 - `MaxStartsPerDay` 10 → 30.
-- The same count governs: the drive, a fix session, a stall restart (`Replacing` is not counted, so a restart no longer parks while siblings live), `startNext` after a hand-over's "Continue" (today it has no check and no cap), and `start_project_session` in a **check-in** (cause `checkin`, with `WithUnattendedCheckout`, so it never shares a folder).
-- The owner's own `start_project_session` from the chat is not changed: no claim, no daily cap, the sub-session limit of 6. The sessions it starts are counted as live, so Watchman starts fewer while they run.
+- The same count governs: the drive, a fix session, a stall restart (never refused by the limit, see above), `startNext` after a hand-over's "Continue" (today it has no check and no cap), and `start_project_session` in a **check-in** (cause `checkin`, with `WithUnattendedCheckout`, so it never shares a folder).
+- The owner's own `start_project_session` from the chat is not changed: no claim, no daily cap, the sub-session limit of 6. The sessions it starts are counted as live, so Watchman starts fewer **new** ones while they run; restarts are not affected.
 - A sub-session (a row with `parent_session_id`) is never counted; the sub-session limits (depth 3, 6 live) bound it, as today.
 - The bus rule "a stopped session is not woken while another session of its Watchman target runs" becomes "while the live count is at the limit".
 
@@ -292,19 +301,19 @@ Each task runs in its own worktree from the umbrella branch and names its packag
 | 4 | Migration (`watchman_channel_cursors`, `channel_posts.from_watchman`); `read_goal_channel`, `watchman_channel_post`; `channel_unread` and `claims` in the data | 1.4 | own cursor does not move a session's; a session reads Watchman's post with its author; a post outside the subtree refused; schema tests | 1 |
 | 5 | `chatRules` rewrite | 1.5 | prompt test pins the new rule and the absence of the old one | 1 |
 | 6 | One `HardLimit`; `answer_ask` checks question and answer; start prompt checked; restart brief names the actor | 2.1 | one table of limit texts run against the twin and each chat tool; a guard `TestWATCHMAN01_ChatToolsUseTheTwinsLimits` | none |
-| 7 | `Allows` list, `CardOnly`, armed-only scope, budget, seed migration, the bounds of 2.6 | 2.2, 2.6, D8–D10, D21, D22 | the rewritten access and turn tests; `TestWATCHMAN10_CheckinActsOnlyOnArmed`; eleventh call refused; trust `ask` gives a card; no deadlock on the apply lock; each bound of 2.6 (knowledge refused, start with a prompt refused, `answer_ask` parked where the twin parks); the twin and a check-in on one ask: one answer, the other "already answered" | 6 |
+| 7 | `Allows` list, `CardOnly`, armed-only scope, budget, seed migration, the bounds of 2.6 | 2.2, 2.6, D8–D10, D21, D22 | the rewritten access and turn tests; `TestWATCHMAN10_CheckinActsOnlyOnArmed`; eleventh call refused; trust `ask` gives a card; no deadlock on the apply lock; each bound of 2.6 (a message from a check-in is marked Watchman's and the session's main push is still parked; knowledge refused, start with a prompt refused, `answer_ask` parked where the twin parks); the twin and a check-in on one ask: one answer, the other "already answered" | 6 |
 | 8 | One acting call per slot, tool and subject | 2.5, D21 | kill after the first call, rerun **with other argument text**: one message, one start, one post; a second subject passes | 7 |
-| 9 | `15m`/`30m`, default, due-time migration | 2.3, D11 | settings tests; migration moves only goals of workbenches with no stored value | none |
+| 9 | `15m`/`30m`, default, due-time migration; the digest with branch heads and PR state | 2.3, D11, D12 | settings tests; migration moves only goals of workbenches with no stored value; a changed check summary or comment count from a `gh` stub makes the slot run; a failing stub does not | none |
 | 10 | No change, no model call | 2.3, D12 | equal digest → no spawn, no line; changed → spawn; death before the digest write → one extra turn | 9 |
 | 11 | Check-in prompt | 2.4 | the rewritten prompt test | 7 |
 | 12 | Mac and iPhone pickers, copy, guide page | 2.3 | the model tests of both pickers | 9 |
 | 13 | Draft reads targets, plan, prompts, report | 3.1 | source test with each input present and missing | none |
-| 14 | Hand-over message text; start-turn rules; the goal tool acts once; the first check-in also fires on the session's stop; the silent session | 3.2, D20 | message text; start rules only in the first turn; `watchman_goal_set` acts while `start_done_at` is empty and files a card after; stop before 5 min pulls the due time; no reply → one reminder, then one "No tasks" line | 7 |
+| 14 | Hand-over message text; start-turn rules; the goal tool acts once; the first check-in also fires on the session's stop; the silent session | 3.2, D20 | message text; start rules only in the first turn; migration `watchman_goals.start_done_at` with every existing row filled (schema tests); `watchman_goal_set` acts while it is empty and files a card after; a goal that existed before the migration gets a card; the start turn cannot change a setting or drop an "owner" criterion; restore from the action row; stop before 5 min pulls the due time; no reply → one reminder, then one "No tasks" line | 7 |
 | 15 | "Under control" line | 3.3, D4 | 12 leaves → 12 listed; 80 → 50 and "30 more"; no leaves → no line; written once per change | none |
 | 16 | Board writes scoped to the goal | 3.4, D18 | outside the subtree refused; `done` refused; rerun creates once | 7 |
-| 17 | Live count in the check and the claim; cap 30; all start paths | 4.1, D13 | the rewritten one-live tests; two processes at the limit give one start (two connections on one file); `startNext` and a check-in's start refused at the limit; the owner's chat start not refused; a sub-session not counted | none |
+| 17 | Setting `parallel_sessions` (Go, CLI, the Mac and iPhone picker rows); live count in the check and the claim; cap 30; all start paths | 4.1, D13 | settings tests (values, default, `1` behaves as today); the rewritten one-live tests; two processes at the limit give one start (two connections on one file); `startNext` and a check-in's start refused at the limit; the owner's chat start not refused; a sub-session not counted | none |
 | 18 | The drive binds a leaf; `WatchmanTargetBusy` narrowed | 4.2, D14 | three leaves → three sessions on three leaves over three passes; a `waiting_fix` leaf blocks only itself; the final merge blocks all | 17 |
-| 19 | Stall restart and fix session under the count; the wake rule | 4.1 | restart with two live siblings starts; at the limit parks; wake allowed under the limit; the stall watch and a check-in restart one session: one start | 17 |
+| 19 | Stall restart and fix session under the count; the wake rule | 4.1 | restart with two live siblings starts; a restart at and above the limit starts (three owner sessions live); a new start at the limit parks; wake allowed under the limit; the stall watch and a check-in restart one session: one start | 17 |
 | 20 | A sub-session without a target is bound to its parent's target; the one-time pass | 4.3, D16 | child is covered (brief line, stall watch, chat line); no new target; the parent's leaves give one merge item, not two; the pass is repeatable | 17 |
 | 21 | Migration `targets.blocked_by_plan`; holds from `Depends on:` | 4.4, D15 | chain of three; never overwrites an agent's or the owner's hold; a hold cleared by another writer clears the flag; missing plan sets nothing; schema tests | 18 |
 | 22 | The `merge:` claim line in the brief and the 10 min release | 4.5 | brief text; sweep releases after 10 min without a run and not before | none |
@@ -313,8 +322,4 @@ Each task runs in its own worktree from the umbrella branch and names its packag
 
 ## Questions for the owner
 
-Filed as ask #3392; this spec holds the recommended answer of each, and follows the owner's answer.
-
-1. The default check-in interval (D11): 30 min, 15 min or 1 h.
-2. Live sessions per goal (D13): 3 as a constant, or a project setting.
-3. The goal in the start turn (D20): Watchman rewrites it once by itself, or files a card.
+None open. Ask #3392 answered: check-in every 30 min (D11), the live limit is a project setting (D13), the goal in the start turn is written by Watchman once (D20).
