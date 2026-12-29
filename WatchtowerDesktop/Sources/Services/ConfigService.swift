@@ -107,12 +107,13 @@ final class ConfigService {
     /// config only at startup, so Settings restarts it after such a Save.
     private(set) var lastSaveChangedPurge = false
     /// `mac_load.enabled`: the daemon measures this Mac's load and the app,
-    /// the iPhone and the Stream Deck show it.
-    var macLoadEnabled = false
+    /// the iPhone and the Stream Deck show it. On unless the file says `false`,
+    /// as the daemon reads it (also when the file is missing or does not parse).
+    var macLoadEnabled = true
     /// `mac_load.enabled` as last read from or written to disk. The Usage tab
     /// and the tray line follow it, not an unsaved edit, and `save()` writes
     /// the switch only when it was changed here.
-    private(set) var savedMacLoadEnabled = false
+    private(set) var savedMacLoadEnabled = true
     var parseError: String?
     /// `ai.background_runs`, the owner's background AI answer, raw as read
     /// (nil when absent). Read only: its one writer is
@@ -308,7 +309,7 @@ final class ConfigService {
     }
 
     private func adoptMacLoad(from yaml: [String: Any]) {
-        savedMacLoadEnabled = ((yaml["mac_load"] as? [String: Any])?["enabled"] as? Bool) ?? false
+        savedMacLoadEnabled = ((yaml["mac_load"] as? [String: Any])?["enabled"] as? Bool) ?? true
         macLoadEnabled = savedMacLoadEnabled
     }
 

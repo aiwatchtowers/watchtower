@@ -605,26 +605,38 @@ final class MacLoadModelTests: XCTestCase {
         try XCTUnwrap(try Yams.load(yaml: String(contentsOfFile: path, encoding: .utf8)) as? [String: Any])
     }
 
-    func testTheSwitchSurvivesASaveAndAReloadAndLeavesOtherKeys() throws {
+    func testTheSwitchIsOnByDefaultAndOffSurvivesASave() throws {
         let path = tempConfig("mac_load: {other: kept}\ncustom: {a: 1}\nsync: {workers: 2}")
         let config = ConfigService(configPath: path)
-        XCTAssertFalse(config.macLoadEnabled, "off by default")
-        config.macLoadEnabled = true
-        XCTAssertFalse(config.savedMacLoadEnabled, "the screens follow the saved value")
+        XCTAssertTrue(config.macLoadEnabled, "on by default")
+        XCTAssertTrue(config.savedMacLoadEnabled, "on by default")
+        config.macLoadEnabled = false
+        XCTAssertTrue(config.savedMacLoadEnabled, "the screens follow the saved value")
         XCTAssertTrue(config.hasUnsavedEdits)
         try config.save()
-        XCTAssertTrue(config.savedMacLoadEnabled)
+        XCTAssertFalse(config.savedMacLoadEnabled)
 
         let yaml = try onDisk(path)
         let section = yaml["mac_load"] as? [String: Any]
-        XCTAssertEqual(section?["enabled"] as? Bool, true)
+        XCTAssertEqual(section?["enabled"] as? Bool, false)
         XCTAssertEqual(section?["other"] as? String, "kept")
         XCTAssertEqual((yaml["custom"] as? [String: Any])?["a"] as? Int, 1)
         XCTAssertEqual((yaml["sync"] as? [String: Any])?["workers"] as? Int, 2)
 
         config.reload()
-        XCTAssertTrue(config.macLoadEnabled)
-        XCTAssertTrue(ConfigService(configPath: path).savedMacLoadEnabled)
+        XCTAssertFalse(config.macLoadEnabled)
+        XCTAssertFalse(ConfigService(configPath: path).savedMacLoadEnabled)
+    }
+
+    /// No file, or one that is not YAML: on, as the daemon's default is.
+    func testAnUnreadableConfigReadsAsOn() {
+        let missing = tempConfig("") + ".missing"
+        let broken = tempConfig("mac_load: {enabled: false")
+        for path in [missing, broken] {
+            let config = ConfigService(configPath: path)
+            XCTAssertTrue(config.macLoadEnabled, path)
+            XCTAssertTrue(config.savedMacLoadEnabled, path)
+        }
     }
 
     /// An unrelated Save neither creates the key nor undoes another writer.

@@ -208,7 +208,10 @@ func TestConfig_PlanUsageDefaults(t *testing.T) {
 func TestConfig_MacLoadDefaults(t *testing.T) {
 	cfg, err := Load(writeTestConfig(t, ""))
 	require.NoError(t, err)
-	assert.False(t, cfg.MacLoad.Enabled, "absent block = off")
+	assert.True(t, cfg.MacLoad.Enabled, "absent block = on")
+	off, err := Load(writeTestConfig(t, "mac_load:\n  enabled: false\n"))
+	require.NoError(t, err)
+	assert.False(t, off.MacLoad.Enabled)
 	on, err := Load(writeTestConfig(t, "mac_load:\n  enabled: true\n"))
 	require.NoError(t, err)
 	assert.True(t, on.MacLoad.Enabled)

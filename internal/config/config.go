@@ -267,7 +267,7 @@ type PlanUsageConfig struct {
 // MacLoadConfig controls Mac load — the daemon samples this Mac's CPU, memory
 // and disk once a minute (spec 2026-12-27). No AI, no cost.
 type MacLoadConfig struct {
-	Enabled bool `mapstructure:"enabled"` // measure and show this Mac's load (default: false)
+	Enabled bool `mapstructure:"enabled"` // measure and show this Mac's load (default: true)
 }
 
 // CatchupConfig controls the on-demand absence recap.
