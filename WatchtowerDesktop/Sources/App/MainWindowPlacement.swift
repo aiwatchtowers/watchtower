@@ -45,16 +45,18 @@ final class MainWindowPlacement: NSObject {
     /// Closed, never shown yet, or the app is terminating: nothing is written.
     private var away = false
     private var inFullScreenTransition = false
+    /// The windowed frame a full-screen entry started from.
+    private var frameBeforeFullScreen: String?
 
     init(
         window: NSWindow,
         defaults: UserDefaults = .standard,
         center: NotificationCenter = .default,
         isShown: @escaping @MainActor (NSWindow) -> Bool = {
-            $0.isVisible && NSApp?.activationPolicy() == .regular
+            MainWindowPlacement.isOnScreen(visible: $0.isVisible, policy: NSApp?.activationPolicy())
         },
         hasSibling: @escaping @MainActor (NSWindow) -> Bool = { window in
-            NSApp?.windows.contains { $0 !== window && $0.isVisible && TrayAppDelegate.isMainWindow($0) } ?? false
+            MainWindowPlacement.hasSibling(window, among: NSApp?.windows ?? [])
         },
         enterFullScreen: @escaping @MainActor (NSWindow) -> Void = { $0.toggleFullScreen(nil) }
     ) {
@@ -66,18 +68,31 @@ final class MainWindowPlacement: NSObject {
         self.enterFullScreen = enterFullScreen
     }
 
-    /// Restores the saved placement, then starts saving. Restore comes first
-    /// so the frame SwiftUI gave the new window is never written over the
-    /// owner's.
+    /// On screen for the owner: visible, in an app that is not tray-only.
+    nonisolated static func isOnScreen(visible: Bool, policy: NSApplication.ActivationPolicy?) -> Bool {
+        visible && policy == .regular
+    }
+
+    /// Another main window the owner has open, minimised ones included.
+    static func hasSibling(_ window: NSWindow, among windows: [NSWindow]) -> Bool {
+        windows.contains {
+            $0 !== window && ($0.isVisible || $0.isMiniaturized) && TrayAppDelegate.isMainWindow($0)
+        }
+    }
+
+    /// Restores the saved placement, then starts saving. The observers are
+    /// in place before the restore, so a full-screen entry it starts is seen
+    /// from its first notification; `away` keeps the frame SwiftUI gave the
+    /// new window, and the restore's own move, from being written.
     func start() {
         guard !started, let window else { return }
         started = true
-        restore(window)
+        away = true
 
         let windowEvents: [(NSNotification.Name, Selector)] = [
             (NSWindow.didMoveNotification, #selector(frameChanged)),
             (NSWindow.didResizeNotification, #selector(frameChanged)),
-            (NSWindow.willEnterFullScreenNotification, #selector(fullScreenWillChange)),
+            (NSWindow.willEnterFullScreenNotification, #selector(fullScreenWillEnter)),
             (NSWindow.willExitFullScreenNotification, #selector(fullScreenWillChange)),
             (NSWindow.didEnterFullScreenNotification, #selector(didEnterFullScreen)),
             (NSWindow.didExitFullScreenNotification, #selector(didExitFullScreen)),
@@ -90,6 +105,7 @@ final class MainWindowPlacement: NSObject {
         center.addObserver(
             self, selector: #selector(wentAway), name: NSApplication.willTerminateNotification, object: nil
         )
+        restore(window)
     }
 
     /// A window that is not on screen yet (a login launch closes it at once)
@@ -120,9 +136,19 @@ final class MainWindowPlacement: NSObject {
         inFullScreenTransition = true
     }
 
+    @objc private func fullScreenWillEnter() {
+        inFullScreenTransition = true
+        frameBeforeFullScreen = window?.frameDescriptor
+    }
+
+    /// Writes this window's own windowed frame with the flag, so the flag
+    /// never pairs with another window's frame.
     @objc private func didEnterFullScreen() {
         inFullScreenTransition = false
         guard !away else { return }
+        if let frame = frameBeforeFullScreen {
+            defaults.set(frame, forKey: Self.frameKey)
+        }
         defaults.set(true, forKey: Self.fullScreenKey)
     }
 

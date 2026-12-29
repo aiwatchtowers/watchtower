@@ -69,7 +69,7 @@ action: nav:automations
 - **Run automation** lists your recipes with their last result; clicking one runs it without opening the window. **Open Automations…** opens the tab.
 - **New Voice Idea** opens Quick Capture, and starts macOS dictation when it is on. The shortcut is **⌃⌥D** from anywhere.
 - **Voices to label (N)** shows while the queue is not empty. **Review voices** and **Train voices** open the Voices window.
-- **Open Watchtower** brings back the window and the Dock icon. **Settings…** opens Settings without the main window.
+- **Open Watchtower** brings back the window and the Dock icon. The window keeps its place, size and full screen across launches. **Settings…** opens Settings without the main window.
 - **Quit Watchtower** is the one full exit.
 
 ### Close, quit, launch
