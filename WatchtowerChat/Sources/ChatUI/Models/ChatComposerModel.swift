@@ -220,8 +220,8 @@ public final class ChatComposerModel {
     /// A Send applied after the shell left the chat (the field, and so the kept draft, still held it): what it sent,
     /// with its key, so the shell takes exactly that out of the kept draft.
     @ObservationIgnored public var onLateApplied: ((ChatComposerDraft) -> Void)?
-    /// A turn of this composer started, its Send's, a queued message's, a card answer's or the comments': the client key it went under. The shell knows
-    /// by it which message in the feed is the question it asked (`ask`).
+    /// A turn of this composer started, its Send's, a queued message's, a card answer's or the comments': the client key
+    /// it went under. The shell knows by it which message in the feed is the question it asked (`ask`).
     @ObservationIgnored public var onTurnStarted: ((String, ChatTurnStarted) -> Void)?
 
     /// A reply the queue waits on: by id when known (the running reply, a queued turn's echo), else the newest reply

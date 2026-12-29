@@ -176,6 +176,7 @@ final class ChatViewModel {
             } else {
                 defaults.removeObject(forKey: landingDraftKey)
             }
+            noteDraft(was: oldValue)
         }
     }
     @ObservationIgnored private var makingLandingDraft = false
@@ -193,6 +194,15 @@ final class ChatViewModel {
             } else {
                 defaults.set(newValue.sorted().map(Int.init), forKey: draftsToDiscardKey)
             }
+        }
+    }
+    /// Help's draft chats and when each was noted. A saved id alone may name another chat after Start fresh, which puts a
+    /// new database at the same path: its chat of that id was made later than the note.
+    private var draftNotes: [String: Double] {
+        get { defaults.dictionary(forKey: Self.savedKey("landingDraftNotes", role: role, dbPool)) as? [String: Double] ?? [:] }
+        set {
+            let key = Self.savedKey("landingDraftNotes", role: role, dbPool)
+            if newValue.isEmpty { defaults.removeObject(forKey: key) } else { defaults.set(newValue, forKey: key) }
         }
     }
     private var draftsToDiscardKey: String { Self.savedKey("landingDraftsToDiscard.engine", role: role, dbPool) }
@@ -407,15 +417,41 @@ final class ChatViewModel {
         await pass.value
     }
 
+    /// A draft that was sent needs no note; one waiting for its discard keeps it.
+    private func noteDraft(was old: Int64?) {
+        guard role == .help else { return }
+        if let old, old != landingDraftID, !draftsToDiscard.contains(old) { draftNotes[String(old)] = nil }
+        if let landingDraftID, landingDraftID != old { draftNotes[String(landingDraftID)] = Date().timeIntervalSince1970 }
+    }
+
+    /// Whether draft `id` is still the chat help noted; throws when the database cannot tell now.
+    private func isNotedDraft(_ id: Int64) async throws -> Bool {
+        guard let notedAt = draftNotes[String(id)] else { return false }
+        let chat = try await dbPool.read { try ChatConversationQueries.fetchByID($0, id: id) }
+        return chat.map { $0.createdAt <= notedAt } ?? false
+    }
+
     private func sendDiscards() async {
         for id in draftsToDiscard.sorted() {
+            if role == .help {
+                guard let isNoted = try? await isNotedDraft(id) else { continue }
+                guard isNoted else {
+                    forgetDiscard(id)
+                    continue
+                }
+            }
             switch try? await client.send(.manage(conversationID: id, op: .discard, title: nil, projectID: nil)) {
             case .applied?, .refused("not_found", _)?:
-                draftsToDiscard.remove(id)
+                forgetDiscard(id)
             case .refused?, nil:
                 continue
             }
         }
+    }
+
+    private func forgetDiscard(_ id: Int64) {
+        draftsToDiscard.remove(id)
+        if role == .help { draftNotes[String(id)] = nil }
     }
 
     /// An engine operation nobody waits for (a warm-up, a draft's discard); a failure changes nothing on screen.
@@ -583,6 +619,8 @@ final class ChatViewModel {
         // Its answer is in the feed.
         closeHelper()
         if role == .help { sourcesPanel = nil }
+        // An expanded right panel covers the chat in Chats: neither the answer nor an unsent question would be seen.
+        wantsExpandedInspector = false
         let key = UUID().uuidString
         if let guide { guides?.expect(guide, key: key) }
         let wasLanding = isOnLanding

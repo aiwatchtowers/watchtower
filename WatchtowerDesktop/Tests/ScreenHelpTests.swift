@@ -163,8 +163,12 @@ final class ScreenHelpTests: XCTestCase {
                 try buttons.first?.find(ViewType.Button.self).tap()
                 XCTAssertTrue(app.isScreenHelpShown)
                 XCTAssertEqual(app.screenHelp.destination, destination)
+                let shown = try topRow(folded: folded).find(ScreenHelpButton.self).find(ViewType.Button.self)
+                XCTAssertTrue(try shown.accessibilityTraits().contains(.isSelected), "VoiceOver hears that the card is open")
                 try topRow(folded: folded).find(ScreenHelpButton.self).find(ViewType.Button.self).tap()
                 XCTAssertFalse(app.isScreenHelpShown, "\"?\" again closes it")
+                let closed = try topRow(folded: folded).find(ScreenHelpButton.self).find(ViewType.Button.self)
+                XCTAssertFalse((try? closed.accessibilityTraits().contains(.isSelected)) ?? false)
             }
         }
     }
@@ -379,9 +383,9 @@ final class ScreenHelpTests: XCTestCase {
         await until("the chat is made") { self.app.helpViewModel != nil }
     }
 
-    /// Pressed before the check answers, the question makes the models itself: it goes, or with the chat out of reach it
-    /// waits in the box, as when they were there before.
-    func testAPressAheadOfTheCheckKnowsWhetherTheChatIsReachable() async throws {
+    /// Pressed before the check answers, the question makes the models itself. With the chat out of reach its chat cannot
+    /// be made, so it stays in the box and is not sent later.
+    func testAPressAheadOfTheCheckKeepsAnUnsentQuestionInTheBox() async throws {
         tool.hold()
         engine.report(.unavailable)
         try open()

@@ -1,7 +1,6 @@
 import AppKit
 import ChatUI
 import ChatWire
-import GRDB
 import Observation
 import WatchtowerChatText
 import WatchtowerCore
@@ -25,6 +24,10 @@ struct ChatEnvironment {
 @Observable
 final class HelpChatState {
     fileprivate(set) var model: ChatViewModel?
+    /// The help chat asked last; its note survives a restart (`AppState.rememberHelpChat`).
+    @ObservationIgnored fileprivate var lastID: Int64?
+    /// This launch knows the last help chat: it read the note, or made or left one itself.
+    @ObservationIgnored fileprivate var knowsLast = false
     /// The help chat the engine's list has shown: once it is off the list, it was deleted or archived.
     @ObservationIgnored fileprivate var listedID: Int64?
     /// The last question's choice of a chat: the next one chooses after it.
@@ -66,7 +69,7 @@ extension AppState {
     /// The help chat's own model, beside `chatViewModel`: the same client and list, its own saved keys.
     var helpViewModel: ChatViewModel? { helpChat.model }
 
-    /// Where the app keeps the last help chat's id, for each database.
+    /// Where the app keeps the note of the last help chat, for each database path.
     static func lastHelpChatKey(_ db: DatabaseManager) -> String { "chat.help.lastConversationID.\(db.dbPool.path)" }
 
     func makeHelpChatViewModel(_ db: DatabaseManager, client: any ChatClient, beside work: ChatViewModel) -> ChatViewModel {
@@ -74,7 +77,7 @@ extension AppState {
         (work.guides, help.guides) = (helpChat.guides, helpChat.guides)
         help.onStartDaemon = { [weak self] in self?.startChatDaemon() }
         help.onConversationCreated = { [weak self] id in
-            self?.lastHelpChatID = id
+            self?.rememberHelpChat(id)
             self?.helpChatListChanged()
         }
         help.onOpenInChats = { [weak self] what in
@@ -88,22 +91,41 @@ extension AppState {
         work.onSelected = { [weak self] _ in self?.helpChatCameUpInChats() }
         work.list.onChange = { [weak self] in self?.helpChatListChanged() }
         helpChat.model = help
+        (helpChat.lastID, helpChat.knowsLast) = (nil, false)
         return help
     }
 
-    /// The help chat asked last; it survives a restart.
-    private var lastHelpChatID: Int64? {
-        get {
-            databaseManager.flatMap { chatEnvironment.defaults.object(forKey: Self.lastHelpChatKey($0)) as? Int }.map(Int64.init)
+    /// `id` is the last help chat from now on (nil: there is none). It is noted with when it was created: Start fresh puts
+    /// a new database at the same path, where the id would soon name a work chat.
+    private func rememberHelpChat(_ id: Int64?) {
+        (helpChat.lastID, helpChat.knowsLast) = (id, true)
+        guard let databaseManager else { return }
+        let (key, defaults) = (Self.lastHelpChatKey(databaseManager), chatEnvironment.defaults)
+        defaults.removeObject(forKey: key)
+        guard let id else { return }
+        Task {
+            let chat = try? await databaseManager.dbPool.read { try ChatConversationQueries.fetchByID($0, id: id) }
+            guard let chat, helpChat.lastID == id else { return }
+            defaults.set(["id": Int(id), "createdAt": chat.createdAt] as [String: Any], forKey: key)
         }
-        set {
-            guard let databaseManager else { return }
-            let key = Self.lastHelpChatKey(databaseManager)
-            if let newValue {
-                chatEnvironment.defaults.set(Int(newValue), forKey: key)
-            } else {
-                chatEnvironment.defaults.removeObject(forKey: key)
-            }
+    }
+
+    /// The first question of a launch: the noted chat, while the database still has it under its id.
+    private func readHelpChatNote() async {
+        guard !helpChat.knowsLast, let databaseManager else { return }
+        let key = Self.lastHelpChatKey(databaseManager)
+        let note = chatEnvironment.defaults.dictionary(forKey: key)
+        guard let id = (note?["id"] as? Int).map(Int64.init), let notedAt = note?["createdAt"] as? Double else {
+            helpChat.knowsLast = true
+            return
+        }
+        do {
+            let chat = try await databaseManager.dbPool.read { try ChatConversationQueries.fetchByID($0, id: id) }
+            guard !helpChat.knowsLast else { return }
+            helpChat.knowsLast = true
+            if chat?.createdAt == notedAt { helpChat.lastID = id } else { chatEnvironment.defaults.removeObject(forKey: key) }
+        } catch {
+            // Nobody knows: this question starts a new chat.
         }
     }
 
@@ -123,7 +145,7 @@ extension AppState {
         helpChat.asking = asking
         var asked = await asking.value
         // Chats shows another chat by now: chosen again, never sent there.
-        while let work = asked, work.role == .work, work.conversationID != lastHelpChatID || !work.isChatOnScreen {
+        while let work = asked, work.role == .work, work.conversationID != helpChat.lastID || !work.isChatOnScreen {
             asked = await chatForHelp(panelAtPress: panel)
         }
         // Behind a send on its way it queues there: two presses never make two chats.
@@ -153,7 +175,8 @@ extension AppState {
     /// The last help chat as it is now; nil when there is none, or it was deleted. The engine's list first; the database
     /// when the list is not read yet, or does not have a chat just made.
     private func lastHelpChat() async -> ChatLandingPolicy.LastConversation? {
-        guard let id = lastHelpChatID, let help = helpViewModel, let databaseManager, help.list.pendingDelete != id else { return nil }
+        await readHelpChatNote()
+        guard let id = helpChat.lastID, let help = helpViewModel, let databaseManager, help.list.pendingDelete != id else { return nil }
         // The list may be half a second behind the turn just started: no title yet, not answering.
         let shown = [help, chatViewModel].compactMap { $0?.activity(in: id) }
         let isAnswering = shown.contains(where: \.isAnswering)
@@ -164,14 +187,10 @@ extension AppState {
                          isStreaming: isAnswering || row.leaseOwner != nil || row.state == .answering)
         }
         do {
-            let row = try await databaseManager.dbPool.read { db in
-                try Row.fetchOne(db, sql: "SELECT title, updated_at, archived_at FROM chat_conversations WHERE id = ?", arguments: [id])
-            }
-            return row.map {
-                let title: String = $0["title"]
-                let archivedAt: Double? = $0["archived_at"]
-                return .init(id: id, updatedAt: Date(timeIntervalSince1970: $0["updated_at"]), isArchived: archivedAt != nil,
-                             hasMessages: !title.isEmpty, isStreaming: isAnswering)
+            let chat = try await databaseManager.dbPool.read { try ChatConversationQueries.fetchByID($0, id: id) }
+            return chat.map {
+                .init(id: id, updatedAt: Date(timeIntervalSince1970: $0.updatedAt), isArchived: $0.archivedAt != nil,
+                      hasMessages: !$0.title.isEmpty, isStreaming: isAnswering)
             }
         } catch {
             // Nobody knows: the chat help shows goes on, else a new one.
@@ -182,7 +201,7 @@ extension AppState {
 
     /// **New** in the help panel: the next question starts another help chat, which then is the last one.
     func newHelpChat() {
-        lastHelpChatID = nil
+        rememberHelpChat(nil)
         helpViewModel?.moveBox(to: nil, filesTo: chatViewModel)
     }
 

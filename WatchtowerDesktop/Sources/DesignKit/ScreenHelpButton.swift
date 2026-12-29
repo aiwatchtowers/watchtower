@@ -18,5 +18,6 @@ public struct ScreenHelpButton: View {
         .buttonStyle(.borderless)
         .help("Help with this screen")
         .accessibilityLabel("Help with this screen")
+        .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 }

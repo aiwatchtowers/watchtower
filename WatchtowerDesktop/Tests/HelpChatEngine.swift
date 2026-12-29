@@ -1,6 +1,7 @@
 import ChatUI
 import ChatWire
 import Foundation
+import GRDB
 
 /// The chat engine as the app's two chat models meet it: chats with messages, one running turn in each, one list and a
 /// feed for each chat, told to everyone who follows them. The test ends the turns; no socket, no clock.
@@ -12,6 +13,11 @@ final class HelpChatEngine: ChatClient, @unchecked Sendable {
         var updatedAt: Date
         var messages: [ChatFeed.Message] = []
         var turnID: String?
+        var createdAt: Date
+
+        init(title: String = "", at now: Date, messages: [ChatFeed.Message] = []) {
+            (self.title, updatedAt, self.messages, createdAt) = (title, now, messages, now)
+        }
     }
 
     struct Dropped: ChatConnectionError {}
@@ -35,6 +41,8 @@ final class HelpChatEngine: ChatClient, @unchecked Sendable {
     /// The first snapshot of a chat opened now waits too.
     var holdsSnapshots = false
     var holdsList = false
+    /// The app's database, which the real engine writes: the chats' rows, before anyone is told.
+    var pool: DatabasePool?
 
     @MainActor var provisionalDrawDelay: Duration { .zero }
 
@@ -71,13 +79,19 @@ final class HelpChatEngine: ChatClient, @unchecked Sendable {
         let id = id ?? newID()
         let (question, answer) = (newID(), newID())
         lock.withLock {
-            chats[id] = Chat(title: title, updatedAt: now, messages: [
+            chats[id] = Chat(title: title, at: now, messages: [
                 ChatFeed.Message(id: question, role: "user", text: title, createdAt: now),
                 ChatFeed.Message(id: answer, role: "assistant", text: "Yes.", createdAt: now)
             ])
         }
         tell(id)
         return id
+    }
+
+    /// An empty chat: one the owner has begun and not sent.
+    func addDraft(id: Int64) {
+        lock.withLock { chats[id] = Chat(at: now) }
+        tell(id)
     }
 
     /// A turn another way than through `send`: an answer runs in `chat`.
@@ -122,7 +136,7 @@ final class HelpChatEngine: ChatClient, @unchecked Sendable {
         switch op {
         case .new:
             let id = newID()
-            lock.withLock { chats[id] = Chat(updatedAt: now) }
+            lock.withLock { chats[id] = Chat(at: now) }
             tell(id)
             return .applied(.conversation(id: id))
         case .turn(let request):
@@ -213,7 +227,20 @@ final class HelpChatEngine: ChatClient, @unchecked Sendable {
         }
     }
 
+    private func writeRow(_ chat: Int64) {
+        guard let pool else { return }
+        let row = lock.withLock { chats[chat] }
+        try? pool.write { db in
+            guard let row else { return try db.execute(sql: "DELETE FROM chat_conversations WHERE id = ?", arguments: [chat]) }
+            try db.execute(sql: """
+                INSERT INTO chat_conversations (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET title = excluded.title, updated_at = excluded.updated_at
+                """, arguments: [chat, row.title, row.createdAt.timeIntervalSince1970, row.updatedAt.timeIntervalSince1970])
+        }
+    }
+
     private func tell(_ chat: Int64) {
+        writeRow(chat)
         guard lock.withLock({ state == .connected }) else { return }
         let feed = update(of: chat)
         if !holdsFeeds { lock.withLock { feeds.filter { $0.chat == chat }.map(\.feed) }.forEach { $0.yield(feed) } }

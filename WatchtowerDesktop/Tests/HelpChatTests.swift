@@ -48,6 +48,7 @@ final class HelpChatTests: XCTestCase {
         let app = AppState.isolated()
         app.databaseManager = manager
         let engine = try XCTUnwrap(engine)
+        engine.pool = manager.dbPool
         app.chatEnvironment = ChatEnvironment(client: engine, clock: NoSleep(), defaults: defaults) { engine.now }
         app.selectedDestination = .targets
         apps.append(app)
@@ -55,6 +56,25 @@ final class HelpChatTests: XCTestCase {
         let help = try XCTUnwrap(app.helpViewModel)
         if engine.state == .connected { await until("the list is read") { help.list.store.list != nil } }
         return app
+    }
+
+    /// Quits and starts again, the last help chat's note written.
+    private func relaunch() async throws {
+        await quit()
+        app = try await launch()
+    }
+
+    private func quit() async {
+        await until("the help chat is noted") { self.defaults.object(forKey: AppState.lastHelpChatKey(self.manager)) != nil }
+        stop(app)
+    }
+
+    /// The app's own note of the last help chat, as an earlier launch left it.
+    private func note(_ id: Int64) async throws {
+        let createdAt = try await manager.dbPool.read {
+            try Double.fetchOne($0, sql: "SELECT created_at FROM chat_conversations WHERE id = ?", arguments: [id])
+        }
+        defaults.set(["id": Int(id), "createdAt": try XCTUnwrap(createdAt)] as [String: Any], forKey: AppState.lastHelpChatKey(manager))
     }
 
     private func stop(_ app: AppState) {
@@ -80,7 +100,10 @@ final class HelpChatTests: XCTestCase {
     /// Asks and ends the answer; the help chat it went to.
     @discardableResult
     private func askAndFinish(_ text: String = question) async throws -> Int64 {
+        let sent = engine.turns.count
         await ask(text)
+        // After a relaunch it waits for the chat's feed first.
+        await until("it is sent") { self.engine.turns.count > sent }
         let chat = try XCTUnwrap(engine.turns.last?.conversationID)
         engine.finish(chat)
         await until("the answer is read") { self.help.activity(in: chat)?.isAnswering != true }
@@ -144,8 +167,7 @@ final class HelpChatTests: XCTestCase {
 
     func testTheHelpChatIsRememberedForItsDatabase() async throws {
         let first = try await askAndFinish()
-        stop(app)
-        app = try await launch()
+        try await relaunch()
         XCTAssertNil(help.conversationID)
         let again = try await askAndFinish()
         XCTAssertEqual(again, first)
@@ -161,6 +183,42 @@ final class HelpChatTests: XCTestCase {
         XCTAssertNotEqual(elsewhere, first)
     }
 
+    /// Start fresh puts a new database at the same path, and its chats have the old ids again: the note names a help chat
+    /// only while it is the same chat.
+    func testAHelpChatOfAnEarlierDatabaseIsNeverUsed() async throws {
+        let id = try await askAndFinish("One")
+        await quit()
+        _ = engine.remove(id)
+        engine.now += 60
+        engine.addChat("Quarter plan", id: id)
+        app = try await launch()
+        let next = try await askAndFinish("Two")
+        XCTAssertNotEqual(next, id)
+        XCTAssertEqual(engine.asked(in: id), ["Quarter plan"], "a work chat")
+        try await relaunch()
+        let last = try await askAndFinish("Three")
+        XCTAssertEqual(last, next, "the new one is remembered")
+    }
+
+    /// The same for help's unsent new chat: a new database's empty chat under its id is not discarded.
+    func testAnUnsentHelpChatOfAnEarlierDatabaseDiscardsNothing() async throws {
+        help.composer.draft = "How"
+        await help.draftStarted()
+        let id = try XCTUnwrap(help.landingDraftID)
+        stop(app)
+        _ = engine.remove(id)
+        engine.now = Date().addingTimeInterval(60)
+        engine.addDraft(id: id)
+        app = try await launch()
+        await help.flushDiscards()
+        await help.engineCallsSettled()
+        XCTAssertFalse(engine.discarded.contains(id))
+        XCTAssertTrue(engine.chatIDs.contains(id))
+        app = try await launch()
+        await help.flushDiscards()
+        XCTAssertFalse(engine.discarded.contains(id), "nor at a later start")
+    }
+
     /// The list is not read yet (the app has just started): the database tells the same.
     func testTheDatabaseTellsBeforeTheList() async throws {
         let now = engine.now.timeIntervalSince1970
@@ -169,14 +227,14 @@ final class HelpChatTests: XCTestCase {
         }
         engine.report(.unavailable)
         for (id, isFresh) in zip(ids, [true, false]) {
-            defaults.set(Int(id), forKey: AppState.lastHelpChatKey(manager))
+            try await note(id)
             app = try await launch()
             await until("out of reach") { self.help.conversation.reachability == .unavailable }
             await ask()
             XCTAssertEqual(help.conversationID, isFresh ? id : nil)
         }
         try await manager.dbPool.write { try $0.execute(sql: "UPDATE chat_conversations SET archived_at = 1") }
-        defaults.set(Int(ids[0]), forKey: AppState.lastHelpChatKey(manager))
+        try await note(ids[0])
         app = try await launch()
         await ask()
         XCTAssertNil(help.conversationID, "archived")
@@ -347,12 +405,15 @@ final class HelpChatTests: XCTestCase {
         XCTAssertTrue(try isDisabled("Open in Chats"))
         engine.catchUp()
         await until("it goes") { self.engine.asked(in: chat) == ["One"] }
-        await until("the answer runs") { self.help.conversation.isTurnRunning }
-        XCTAssertTrue(help.isShowing(conversationID: chat))
+        // The feed may tell of the turn before its echo is here.
+        await until("it is the chat on screen") { self.help.isShowing(conversationID: chat) }
         XCTAssertNil(help.landingDraftID)
         XCTAssertFalse(try isDisabled("Open in Chats"))
         XCTAssertEqual(help.composer.draft, "typed")
-        XCTAssertEqual(defaults.integer(forKey: AppState.lastHelpChatKey(manager)), Int(chat), "remembered")
+        engine.finish(chat)
+        try await relaunch()
+        try await askAndFinish("Two")
+        XCTAssertEqual(engine.asked(in: chat), ["One", "Two"], "remembered")
     }
 
     /// While a Send is on its way the question is in the panel already, and goes after its answer.
@@ -380,7 +441,7 @@ final class HelpChatTests: XCTestCase {
     func testAQuestionToAnAnsweringChatWaitsForItsFeed() async throws {
         await ask("One")
         let chat = try XCTUnwrap(help.conversationID)
-        stop(app)
+        await quit()
         engine.holdsSnapshots = true
         app = try await launch()
         await ask("Two")
@@ -398,7 +459,7 @@ final class HelpChatTests: XCTestCase {
         enum Last: CaseIterable { case fresh, none, old }
         for last in Last.allCases {
             engine = HelpChatEngine()
-            defaults.removePersistentDomain(forName: suite)
+            defaults.removeObject(forKey: AppState.lastHelpChatKey(manager))
             app = try await launch()
             var chat: Int64?
             if last != .none { chat = try await askAndFinish("Earlier") }
@@ -423,7 +484,7 @@ final class HelpChatTests: XCTestCase {
             await rest()
             XCTAssertEqual(engine.turns.count, sent, "\(last): never sent by itself")
             XCTAssertEqual(help.composer.draft, "typed\n\n\(Self.question)", "closing keeps the box")
-            stop(app)
+            if last == .none { stop(app) } else { await quit() }
         }
     }
 
@@ -584,7 +645,7 @@ final class HelpChatTests: XCTestCase {
         guard case let .chat(id) = browser.key else { return XCTFail("no chat") }
         manager = DatabaseManager(pool: browser.space.pool)
         engine.addChat("Sign in", id: id)
-        defaults.set(Int(id), forKey: AppState.lastHelpChatKey(manager))
+        try await note(id)
         app = try await launch()
         let panels = BrowserPanelCenter(host: browser.host)
         (work.browserPanels, help.browserPanels) = (panels, panels)
@@ -763,8 +824,7 @@ final class HelpChatTests: XCTestCase {
         for isResumed in [false, true] {
             if isResumed {
                 try await askAndFinish("Earlier")
-                stop(app)
-                app = try await launch()
+                try await relaunch()
             }
             engine.beforeTurn = { engine.holdsList = true }
             await ask("One")
@@ -900,6 +960,20 @@ final class HelpChatTests: XCTestCase {
         XCTAssertEqual(engine.asked(in: id), ["One"])
     }
 
+    /// An expanded right panel covers the chat in Chats: a question sent there brings the chat back.
+    func testAQuestionToTheHelpChatInChatsClosesTheExpandedPanel() async throws {
+        let id = try await askAndFinish("One")
+        help.openArtifact(key: "plan")
+        XCTAssertTrue(work.isShowing(conversationID: id))
+        work.toggleInspectorExpanded()
+        XCTAssertTrue(work.isInspectorExpanded)
+        await ask("Two")
+        XCTAssertEqual(engine.asked(in: id), ["One", "Two"])
+        XCTAssertNil(app.chatPanel)
+        XCTAssertFalse(work.isInspectorExpanded)
+        XCTAssertEqual(work.inspectorMode, .artifacts, "the panel is beside the chat")
+    }
+
     // MARK: - Read in the guide
 
     func testNotSignedInShowsReadInTheGuide() async throws {
@@ -941,8 +1015,7 @@ final class HelpChatTests: XCTestCase {
         await until("Chats has it") { self.work.messages.last?.id == reply.id }
         XCTAssertNotNil(ChatThreadView(chatVM: work, ownerName: "Alex").messageAccessory(reply))
 
-        stop(app)
-        app = try await launch()
+        try await relaunch()
         await ask("Three", guide: nil)
         await until("the chat is read") { self.help.messages.contains { $0.id == reply.id } }
         XCTAssertNil(try link(under: reply), "gone after a restart")
