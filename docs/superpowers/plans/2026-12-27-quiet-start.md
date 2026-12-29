@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** approved by the owner (ask #3274, screen 13 with it; the changes of 2026-12-28 to the migration rules and Tasks 1, 11 and 20, ask #1575; the changes of 2026-12-29 to Task 2 follow asks #1600 and #1588 and the spec approved in ask #1604).
+**Status:** approved by the owner (ask #3274, screen 13 with it; the changes of 2026-12-28 to the migration rules and Tasks 1, 11 and 20, ask #1575; the changes of 2026-12-29 to Task 2 follow asks #1600 and #1588 and the spec approved in ask #1604; its §1.1 and §1.2 say how unknown messages are kept since this plan's review).
 
 **Goal:** A new user sees only what is theirs: the Inbox is set up from their own words, unused modules look the same everywhere, a target is created as written, and help is one press away.
 
@@ -180,9 +180,8 @@ type Rule struct {
 type Item struct {
 	Trigger, Channel, Project string // Project "" when not a ticket
 	Messages []Message               // one per message the item holds; at least one
-	Unlisted bool                    // some messages are not known
 }
-type Message struct{ Sender, Kind string } // Sender "" for Jira and Linear
+type Message struct{ Sender, Kind string } // Sender "" for Jira and Linear; both "" = not known
 
 const MaxRules = 20
 var ErrTooManyRules, ErrEmptyRule error
@@ -207,11 +206,15 @@ func (db *DB) PurgeInboxRules(ctx context.Context, source string, accountID int6
 
 `kinds` from triggers: `mention`, `dm`, `thread_reply`, `reaction` as they are; `jira_assigned`, `linear_assigned` → `assigned`; `jira_comment_mention`, `linear_comment_mention` → `comment`; `email_received` → `email`. `Item.Messages` is the entries of `mentions` plus the pairs of `unlisted_messages`; when both are empty, `sender_user_id` and the trigger. An entry of `mentions` with an empty text is a deleted message (the detectors never store an empty one) and is left out, unless all are empty.
 
-`CreateInboxItem` fills `unlisted_messages` from the item's sender and trigger when a Slack thread item comes without it (`backfill-mentions`). `UpdateInboxItemSnippet` takes the messages of the new group as one more argument and adds their pairs. The pairs come from every message of the group, not only the last one. `AppendInboxMentions` and the creation of a channel item add the pairs of the messages that `PackInboxMentions` drops, so it returns them too. A stored `''` or `null` is never replaced by pairs. `DeduplicateThreadInboxItems` becomes one transaction that adds the closed items' pairs to the one that stays, or marks it `null` (below).
+`CreateInboxItem` fills `unlisted_messages` from the item's sender and trigger when a Slack thread item comes without it (`backfill-mentions`). `UpdateInboxItemSnippet` takes the messages of the new group as one more argument and adds their pairs. The pairs come from every message of the group, not only the last one. `AppendInboxMentions` and the creation of a channel item add the pairs of the messages that `PackInboxMentions` drops, so it returns them too. `DeduplicateThreadInboxItems` becomes one transaction that adds the messages of the closed items to the one that stays.
 
-`Unlisted` is true when `unlisted_messages` is `null` or not valid JSON, when it is `''` and the item is a Slack thread or has `mentions_earlier > 0`, and when `mentions` is not valid JSON. Such an item is never folded by a rule that names senders or kinds: they are not known for all its messages. With a corrupt `mentions` the messages are the pairs of `unlisted_messages` and the item's own sender and trigger, so `top` still works.
+**A message nobody knows** is the empty pair, `Message{}`: a rule that names senders or kinds does not match it, one that names only channels does. So `fold` needs no special case, and `top` works by the known messages beside it. One function, `itemMessages`, gives an item its messages, and it adds the empty pair in these cases:
 
-The JSON value `null` in `unlisted_messages` says that messages were lost, for good. Two writers set it: `AppendInboxMentions` when it rebuilds a corrupt `mentions` list, and the merge of duplicates when a closed item is `Unlisted` itself. So "not known" goes over to the item that stays.
+- `unlisted_messages` is `''`, and the item is a Slack thread or has `mentions_earlier > 0`;
+- `unlisted_messages` is not valid JSON;
+- `mentions` is not valid JSON.
+
+In the first and the third case, and for a thread in the second, the item's own sender and trigger are added too. A writer that adds a message to an item, or merges two, starts from what `itemMessages` gives and stores in `unlisted_messages` all of it that `mentions` does not list, so the empty pair and every known sender stay. That is the only way `''` or a broken value is replaced.
 
 Every writer in the Modify list reads the rules and writes `rule_action` and `rule_key` in the transaction of its own write, through one helper `applyInboxRules(tx, itemID)`. `CreateInboxItem` keeps its signature and becomes one `WithTx`. A match writes only when the result differs and never touches `updated_at` or `read_at`: `updated_at` is the clock of the 14-day archiving.
 
@@ -231,7 +234,7 @@ func TestMatch(t *testing.T) // table; name → want action
 // dm: fold kinds [dm] → ""; fold senders [A] → fold; top kinds [dm] → top
 // top position 5 beats fold position 1; two tops → lower position's key
 // target_due with a rule that would match everything → ""
-// Unlisted with fold senders [A] → ""; with fold kinds [mention] → ""; with fold channels [C] → fold
+// an unknown message beside A's: fold senders [A] → ""; fold kinds [mention] → ""; fold channels [C] → fold; top senders [A] → top
 // thread by A and B: top B → top; fold A → ""; fold A,B → fold; fold kinds [thread_reply] with a mention in it → ""
 func TestMatch_EmailCaseAndSecondAccount(t *testing.T)
 func TestValidate(t *testing.T) // 20 ok; 21 → ErrTooManyRules; four empty arrays → ErrEmptyRule
@@ -241,8 +244,10 @@ func TestRules_DetectorThenSave(t *testing.T)     // P2: stored item is re-match
 func TestRules_MergeChangesResult(t *testing.T)   // fold A; B writes in the same channel item → ""
 func TestRules_DeletedMessageRematches(t *testing.T) // B's message is deleted → folded again
 func TestRules_ThreadKeepsEarlierSenders(t *testing.T) // B mentions, folded A replies, in one cycle and in two → ""; top B stays top
-func TestRules_ThreadDuplicatesKeepTheirSenders(t *testing.T) // two pending items of one thread, by B then by folded A → the one left is ""; the same when B's item is from before the update ('') and comes back from a snooze
-func TestRules_CorruptMentions(t *testing.T) // top by the item's sender → top; fold by sender → ""; still "" after the next message rebuilds the list
+func TestRules_ThreadDuplicatesKeepTheirSenders(t *testing.T) // two pending items of one thread, by B then by folded A → the one left is ""; the same when B's item is from before the update ('') and comes back from a snooze;
+// with top B the one left is top in both cases
+func TestRules_BrokenLists(t *testing.T)
+// mentions, then unlisted_messages, not valid JSON: top by a known sender → top; fold by sender → ""; both the same after the next message and after a merge
 func TestRules_OldThreadItemIsNotFolded(t *testing.T) // unlisted_messages '', and still after a new reply by folded A
 func TestRules_BusyChannelIsFolded(t *testing.T) // 25 messages by A → fold; one by B among those that fell off → ""
 func TestRules_UnreadableRuleMatchesNothing(t *testing.T)
@@ -255,7 +260,7 @@ func TestPurge02_InboxRulesLoseTheAccount(t *testing.T)
 // a rule with the address saved between the two passes, and with the messages already deleted, goes too
 func TestInboxWriters_AreAllDecided(t *testing.T)
 // reads the Go sources and WatchtowerDesktop/Sources, WatchtowerKit/Sources: every INSERT or UPDATE of inbox_items is in a list that says "matches" or why it need not; a new writer fails it
-func TestAOH_InboxMessageSendersAreRemapped(t *testing.T) // mentions and unlisted_messages; '' and null pass as they are
+func TestAOH_InboxMessageSendersAreRemapped(t *testing.T) // mentions and unlisted_messages; '', the empty pair and a broken value pass as they are
 func TestRules_StaleSaveWritesNothing(t *testing.T) // P3: ErrInboxRevisionConflict; rules, state, items as before
 func TestRules_FaultRollsBack(t *testing.T) // fault("…") as in wipe_llm.go, at each statement of the save
 func TestRematch_RepairsAndIsQuiet(t *testing.T) // a stale row is fixed, its updated_at and read_at stay; a second call changes 0 rows
