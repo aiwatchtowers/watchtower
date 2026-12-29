@@ -509,7 +509,7 @@ type messageParts struct {
 
 // messageParts reads the row's mentions and unlisted_messages.
 //
-// The empty pair is added when unlisted_messages is ” (written before the
+// The empty pair is added when unlisted_messages is empty (written before the
 // column existed) and the item is a Slack thread or has dropped messages
 // (mentions_earlier > 0), when unlisted_messages is not valid JSON, and when
 // mentions is not valid JSON. The row's own message is added in the first
