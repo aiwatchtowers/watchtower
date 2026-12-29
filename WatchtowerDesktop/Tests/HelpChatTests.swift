@@ -335,6 +335,26 @@ final class HelpChatTests: XCTestCase {
         XCTAssertEqual(engine.asked(in: chat), ["One", "Two"])
     }
 
+    /// Typed text has just made the new chat and its feed is not read: the question that waited for it makes this the help
+    /// chat, as a Send does.
+    func testAQuestionQueuedOnTheNewChatsDraftMakesItTheHelpChat() async throws {
+        engine.holdsSnapshots = true
+        help.composer.draft = "typed"
+        await help.draftStarted()
+        let chat = try XCTUnwrap(help.landingDraftID)
+        await ask("One")
+        XCTAssertEqual(help.composer.queued.map(\.preview), ["One"])
+        XCTAssertTrue(try isDisabled("Open in Chats"))
+        engine.catchUp()
+        await until("it goes") { self.engine.asked(in: chat) == ["One"] }
+        await until("the answer runs") { self.help.conversation.isTurnRunning }
+        XCTAssertTrue(help.isShowing(conversationID: chat))
+        XCTAssertNil(help.landingDraftID)
+        XCTAssertFalse(try isDisabled("Open in Chats"))
+        XCTAssertEqual(help.composer.draft, "typed")
+        XCTAssertEqual(defaults.integer(forKey: AppState.lastHelpChatKey(manager)), Int(chat), "remembered")
+    }
+
     /// While a Send is on its way the question is in the panel already, and goes after its answer.
     func testAQuestionBehindASendShowsInThePanelAtOnce() async throws {
         let chat = try await askAndFinish("One")

@@ -1278,11 +1278,6 @@ final class ChatViewModel {
         if let old, !box.attachments.isEmpty, old != landingDraftID {
             let draft = ChatComposerDraft(attachments: box.attachments)
             if let chats { chats.receive(draft, for: old) } else { files[old] = draft }
-            // A Send on its way takes its files along.
-            left.onLateApplied = { [weak self, weak chats] sent in
-                self?.dropApplied(sent, for: old)
-                chats?.dropApplied(sent, for: old)
-            }
         }
         if let id { select(conversationID: id) } else { showLanding() }
         if let id { files[id] = nil }
@@ -1316,9 +1311,15 @@ final class ChatViewModel {
         }
     }
 
-    /// The ready questions' turns are told to `guides`.
+    /// The ready questions' turns are told to `guides`. A queued message that goes on the landing (it waited for the feed
+    /// of the landing's draft chat) makes that chat the one on screen, as a Send does.
     private func followStartedTurns(_ composer: ChatComposerModel) {
-        composer.onTurnStarted = { [weak self] key, turn in self?.guides?.started(key, messageID: turn.userMessageID) }
+        composer.onTurnStarted = { [weak self, weak composer] key, turn in
+            guard let self else { return }
+            guides?.started(key, messageID: turn.userMessageID)
+            guard isOnLanding, let composer, composer === self.composer, composer.queued.first?.isSending == true else { return }
+            sendApplied(wasLanding: true, before: conversation)
+        }
     }
 
     /// Puts `id` (nil: the landing) on screen with its own models; the left chat's draft is kept for it.

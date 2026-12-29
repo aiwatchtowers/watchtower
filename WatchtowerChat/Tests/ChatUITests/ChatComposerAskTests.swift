@@ -211,6 +211,37 @@ final class ChatComposerAskTests: XCTestCase {
         }
     }
 
+    /// A card's answer or the artifact comments are on their way, after an earlier turn of this composer: the question
+    /// waits for their reply, not the earlier one. Refused, it joins the field.
+    func testAQuestionBehindACardAnswerOrCommentsWaitsForTheirReply() async {
+        composer.quotes = []
+        composer.skill = nil
+        client.respond { _ in Self.applied(4) }
+        await composer.ask("Earlier")
+        end(4)
+        for (isCard, isTaken) in [(true, true), (true, false), (false, true), (false, false)] {
+            composer.draft = "Half a thought"
+            let before = turns.count
+            let gate = Gate()
+            client.respond { _ in
+                await gate.wait()
+                return isTaken ? Self.applied(6) : .refused(code: "invalid", message: "No.")
+            }
+            let first = Task {
+                if isCard { await self.composer.sendFixed("Yes") } else { _ = await self.composer.sendArtifactComments([1]) }
+            }
+            for _ in 0..<1_000 where turns.count == before { await Task.yield() }
+            await composer.ask("Two")
+            await gate.release()
+            await first.value
+            for _ in 0..<200 { await Task.yield() }
+            XCTAssertEqual(turns.count, before + 1, "card \(isCard), taken \(isTaken): not sent into the turn just started")
+            XCTAssertEqual(composer.queued.map(\.preview), isTaken ? ["Two"] : [])
+            XCTAssertEqual(composer.draft, isTaken ? "Half a thought" : "Half a thought\n\nTwo")
+            composer.returnQueueToField()
+        }
+    }
+
     /// A chat just opened may be answering: a question waits until its feed says so, and out of reach it joins the field.
     func testAQuestionWaitsForAFeedNotReadYet() async {
         for goesAway in [false, true] {

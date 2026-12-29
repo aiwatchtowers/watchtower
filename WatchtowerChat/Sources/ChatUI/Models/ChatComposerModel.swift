@@ -220,7 +220,7 @@ public final class ChatComposerModel {
     /// A Send applied after the shell left the chat (the field, and so the kept draft, still held it): what it sent,
     /// with its key, so the shell takes exactly that out of the kept draft.
     @ObservationIgnored public var onLateApplied: ((ChatComposerDraft) -> Void)?
-    /// A turn of this composer started, its Send's or a queued message's: the client key it went under. The shell knows
+    /// A turn of this composer started, its Send's, a queued message's, a card answer's or the comments': the client key it went under. The shell knows
     /// by it which message in the feed is the question it asked (`ask`).
     @ObservationIgnored public var onTurnStarted: ((String, ChatTurnStarted) -> Void)?
 
@@ -927,15 +927,16 @@ public final class ChatComposerModel {
               let conversationID = conversation.conversationID else { return }
         isSending = true
         // A queued head held back by this send looks again when it ends.
-        defer {
-            isSending = false
-            checkQueue()
-        }
+        var isApplied = false
+        defer { endSend(isApplied: isApplied) }
         let request = ChatTurnRequest(conversationID: conversationID, mode: .send, text: text, routing: routing,
                                       clientKey: UUID().uuidString)
         conversation.countOwnSend()
-        switch await conversation.sendTurn(request) {
+        let echo = await conversation.sendTurn(request)
+        followStart(echo, clientKey: request.clientKey)
+        switch echo {
         case .applied?:
+            isApplied = true
             notice = nil
         case let .refused(code, message)?:
             notice = ChatConversationModel.refusalLine(code: code, message: message)
@@ -953,15 +954,16 @@ public final class ChatComposerModel {
               !conversation.isTurnRunning, let conversationID = conversation.conversationID else { return false }
         isSending = true
         // A queued head held back by this send looks again when it ends.
-        defer {
-            isSending = false
-            checkQueue()
-        }
+        var isApplied = false
+        defer { endSend(isApplied: isApplied) }
         let request = ChatTurnRequest(conversationID: conversationID, mode: .send, text: "", routing: routing,
                                       artifactCommentIDs: ids, clientKey: UUID().uuidString)
         conversation.countOwnSend()
-        switch await conversation.sendTurn(request) {
+        let echo = await conversation.sendTurn(request)
+        followStart(echo, clientKey: request.clientKey)
+        switch echo {
         case .applied?:
+            isApplied = true
             notice = nil
             return true
         case let .refused(code, message)?:
