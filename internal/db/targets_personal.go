@@ -192,7 +192,7 @@ func (db *DB) DeleteTargetTx(tx *sql.Tx, id int64) (chats []int64, err error) {
 	if err := tx.QueryRow(`SELECT parent_id FROM targets WHERE id = ?`, id).Scan(&parentID); err != nil {
 		return nil, fmt.Errorf("deleting target %d: %w", id, err)
 	}
-	chats, err = deleteTargetOn(tx, id)
+	chats, err = deleteTargetOn(tx, id, parentID)
 	if err != nil {
 		return nil, err
 	}
@@ -204,9 +204,11 @@ func (db *DB) DeleteTargetTx(tx *sql.Tx, id int64) (chats []int64, err error) {
 	return chats, nil
 }
 
-// deleteTargetOn reads target id's Watchman chats and deletes the target in
-// tx; the parent's rollup is the caller's.
-func deleteTargetOn(tx *sql.Tx, id int64) (chats []int64, err error) {
+// deleteTargetOn reads target id's Watchman chats, deletes the target in tx
+// and makes the judge due for the goals over parent, its parent: the target
+// and, by ON DELETE SET NULL, its sub-targets left them. The parent's rollup
+// is the caller's.
+func deleteTargetOn(tx *sql.Tx, id int64, parent sql.NullInt64) (chats []int64, err error) {
 	rows, err := tx.Query(`SELECT id FROM chat_conversations WHERE context_type = ? AND context_id = CAST(? AS TEXT)`,
 		WatchmanGoalContextType, id)
 	if err != nil {
@@ -227,6 +229,9 @@ func deleteTargetOn(tx *sql.Tx, id int64) (chats []int64, err error) {
 		return nil, fmt.Errorf("deleting target %d: reading its chats: %w", id, err)
 	}
 	if _, err := tx.Exec(`DELETE FROM targets WHERE id = ?`, id); err != nil {
+		return nil, fmt.Errorf("deleting target %d: %w", id, err)
+	}
+	if err := markGoalsDueOnParents(tx, parent); err != nil {
 		return nil, fmt.Errorf("deleting target %d: %w", id, err)
 	}
 	return chats, nil

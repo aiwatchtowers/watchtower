@@ -38,12 +38,31 @@ const watchmanUpCTE = `WITH RECURSIVE up(id, depth) AS (
 
 // markGoalsDueOn makes the judge due, WatchmanJudgeDelay after now, for the
 // goal of targetID and of every target above it. A due time that is earlier
-// stays; a reached goal is left alone.
+// stays; a reached goal is left alone. The Desktop's own moves make the same
+// write: TargetQueries.markWatchmanGoalsDue (Swift), change them together.
 func markGoalsDueOn(q sqlExecer, targetID int64, now time.Time) error {
 	if _, err := q.Exec(watchmanUpCTE+` UPDATE watchman_goals SET judge_due_at = ?2
 		WHERE target_id IN (SELECT id FROM up) AND reached_at IS NULL AND (judge_due_at IS NULL OR judge_due_at > ?2)`,
 		targetID, wmTime(now.Add(WatchmanJudgeDelay))); err != nil {
 		return fmt.Errorf("making the judge due over target %d: %w", targetID, err)
+	}
+	return nil
+}
+
+// markGoalsDueOnParents is the task list's trigger (spec 5.5): a task was
+// created under parents, moved from one to another, or deleted from under one.
+// It makes the judge due for the goals over each of them; a top-level place
+// (not Valid) has none.
+// The caller's transaction is the one that writes the task.
+func markGoalsDueOnParents(q sqlExecer, parents ...sql.NullInt64) error {
+	now := time.Now()
+	for _, p := range parents {
+		if !p.Valid {
+			continue
+		}
+		if err := markGoalsDueOn(q, p.Int64, now); err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -2,6 +2,7 @@ package watchmanact
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"strconv"
@@ -181,6 +182,57 @@ func TestGoalReached_TaskReopenedMidRunHolds(t *testing.T) {
 	assert.Nil(t, g.ReachedAt)
 	assert.NotNil(t, g.JudgeDueAt)
 	assert.Equal(t, 1, e.armedRows())
+}
+
+// The verdicts answer for the task list the run read: another one is judged
+// again before the goal can end, whichever writer changed it.
+func TestGoalReached_TaskListChangedMidRunHolds(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(e *judgeEnv, done, extra int64)
+		tasks  int // the goal's tasks after it
+	}{
+		// The list differs and the trigger fired.
+		"moved out": {tasks: 1, change: func(e *judgeEnv, _, extra int64) {
+			e.must(e.db.WithTx(func(tx *sql.Tx) error { return e.db.MoveWorkbenchTargetTx(tx, e.wb, extra, sql.NullInt64{}) }))
+		}},
+		"deleted": {tasks: 1, change: func(e *judgeEnv, _, extra int64) {
+			e.must(e.db.DeleteTarget(int(extra)))
+		}},
+		// A write past the triggers: only the list tells.
+		"list only": {tasks: 1, change: func(e *judgeEnv, _, extra int64) {
+			e.exec(`UPDATE targets SET parent_id = NULL WHERE id = ?`, extra)
+		}},
+		// The list reads the same again: only the trigger tells.
+		"trigger only": {tasks: 2, change: func(e *judgeEnv, done, _ int64) {
+			e.must(e.db.UpdateTargetStatus(int(done), "in_progress"))
+			e.must(e.db.UpdateTargetStatus(int(done), "done"))
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newJudgeEnv(t)
+			// The triggers stamp the real time, as in TestJudge_TriggerMidRunStaysDue.
+			e.clock = time.Now()
+			e.setDue(e.clock)
+			done, extra := e.task("done"), e.task("done")
+			raw := e.allMet()
+			e.reply = func(context.Context) (string, error) { tc.change(e, done, extra); return raw, nil }
+			require.NoError(t, e.pass())
+
+			tasks, err := db.WatchmanGoalTasks(context.Background(), e.db, e.target)
+			require.NoError(t, err)
+			require.Len(t, tasks, tc.tasks)
+			g := e.goal()
+			assert.Equal(t, []string{"met", "met"}, verdicts(g))
+			assert.Nil(t, g.ReachedAt)
+			require.NotNil(t, g.JudgeDueAt, "judged again on the new list")
+			assert.Empty(t, e.reports())
+			assert.Equal(t, 1, e.armedRows())
+
+			// The next run reads the new list and ends the goal.
+			e.reply = nil
+			assert.True(t, e.reached())
+		})
+	}
 }
 
 func (e *judgeEnv) armedRows() int { return e.count(`SELECT count(*) FROM watchman_arming`) }
