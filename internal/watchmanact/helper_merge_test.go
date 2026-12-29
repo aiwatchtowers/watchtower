@@ -407,7 +407,7 @@ func TestHelperMerge_PendingUntilTheCoveringMergeSettles(t *testing.T) {
 		e := queued(t)
 		cover, _ := e.openCover()
 		_, err := e.db.Exec(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, round_id, state, outcome, error, created_at)
-			SELECT workbench_id, session_id, 'review_code', 'round', ref_id, ref_id, 'done', 'approved',
+			SELECT workbench_id, session_id, 'review_code', 'round', ref_id, ref_id AS round_id, 'done', 'approved',
 				'the merge was left by session #1 on branch task/export', '2026-12-01T00:00:00Z' FROM watchman_items WHERE id = ?`, cover)
 		e.must(err)
 		e.passAfter(time.Hour)
