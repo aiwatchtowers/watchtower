@@ -249,6 +249,10 @@ func TestGuesses_WeakDataGivesNone(t *testing.T) {
 		"an incident of one hour": func(w *world) {
 			times(9, func(i int) { w.mention(release, day(3).Add(time.Duration(i)*5*time.Minute)) })
 		},
+		"one question and many own lines": func(w *world) {
+			w.say(dmA, alice, day(9), "question", "")
+			times(8, func(i int) { w.say(dmA, me, day(8-i), "more", "") })
+		},
 		"nobody was answered": func(w *world) { times(9, func(i int) { w.say(dmA, alice, day(i+1), "hello?", "") }) },
 		"nothing at all":      func(*world) {},
 	}
