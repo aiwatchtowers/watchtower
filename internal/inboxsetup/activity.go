@@ -206,7 +206,8 @@ func slackMessages(ctx context.Context, d *db.DB, loc *time.Location, query stri
 }
 
 // directTalks splits direct messages into conversations: the channel's main
-// line, and each thread. A thread's first message belongs where the owner
+// line, and each thread. The owner's own lines stay in the one they were
+// written in. Another person's first message of a thread belongs where the owner
 // answered it first, the main line when the owner did not, and never to
 // both: one question must not count as two answers.
 func directTalks(msgs []slackMessage, owner string) [][]slackMessage {
@@ -242,7 +243,7 @@ func directTalks(msgs []slackMessage, owner string) [][]slackMessage {
 		key := [2]string{m.channel, ""}
 		if m.isReply() {
 			key[1] = m.thread
-		} else if threadFirst(m) {
+		} else if m.user != owner && threadFirst(m) {
 			key[1] = m.ts
 		}
 		talks[key] = append(talks[key], m)

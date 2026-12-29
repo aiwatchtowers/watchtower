@@ -315,6 +315,17 @@ func TestGuesses_ALaterWordInTheThreadMovesNothing(t *testing.T) {
 	assert.Equal(t, []string{"person 1:UA 5"}, w.shown())
 }
 
+// The owner's answer in the main line stays one when its own thread goes on.
+func TestGuesses_AThreadUnderTheOwnersAnswer(t *testing.T) {
+	w := newWorld(t)
+	times(5, func(i int) {
+		w.say(dmA, alice, day(i+1), "question", "")
+		answer := w.say(dmA, me, day(i+1).Add(time.Minute), "answer", "")
+		w.say(dmA, me, day(i+1).Add(2*time.Minute), "one more thing", answer)
+	})
+	assert.Equal(t, []string{"person 1:UA 5"}, w.shown())
+}
+
 // The window is of the answers: a recent answer to a question from before it
 // counts, and an old answer does not.
 func TestGuesses_AnswerInTheWindowToAnOlderQuestion(t *testing.T) {
