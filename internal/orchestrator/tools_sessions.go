@@ -372,7 +372,13 @@ func restartSessionTool(deps ToolDeps) *tools.Tool {
 		"Restart a session of this project: stop it, then start a new one on the same target in the same worktree.",
 		deps, checkSessionArgs,
 		func(ctx context.Context, d *db.DB, a sessionArgs, wb int64) error {
-			if _, err := sessionIn(ctx, d, wb, a.SessionID); err != nil {
+			_, err := sessionIn(ctx, d, wb, a.SessionID)
+			return err
+		},
+		func(ctx context.Context, d *db.DB, a sessionArgs, b tools.Binding) error {
+			// The goal's scope first: a check-in that may not restart it at all
+			// is told so, not to start a new one.
+			if err := goalSession(ctx, d, a, b); err != nil {
 				return err
 			}
 			target, err := d.SessionTicket(a.SessionID)
@@ -384,7 +390,6 @@ func restartSessionTool(deps ToolDeps) *tools.Tool {
 			}
 			return nil
 		},
-		goalSession,
 		runRestart)
 }
 
@@ -513,7 +518,13 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, cal
 	}
 	stays := ""
 	if kept {
-		stays = fmt.Sprintf("; #%d stays handed to Watchman too, for its open work (a review, merge or handover)", a.SessionID)
+		why := "its open work (a review, merge or handover)"
+		if covers, err := d.WatchmanCoversLiveSubSession(ctx, a.SessionID); err != nil {
+			log.Printf("orchestrator: restart_session: %v", err) // the line names the other reason only
+		} else if covers {
+			why = "its live sub-session or " + why
+		}
+		stays = fmt.Sprintf("; #%d stays handed to Watchman too, for %s", a.SessionID, why)
 	}
 	if err != nil {
 		if handedTo != 0 {
@@ -662,7 +673,7 @@ func messageSessionTool(deps ToolDeps) *tools.Tool {
 			return err
 		},
 		func(ctx context.Context, d *db.DB, a messageArgs, b tools.Binding) error {
-			return goalSessionIn(ctx, d, b, a.SessionID)
+			return speakSessionIn(ctx, d, b, a.SessionID)
 		},
 		func(ctx context.Context, d *db.DB, deps ToolDeps, a messageArgs, call tools.Call) (any, error) {
 			id, err := queueLine(ctx, d, deps, call.Binding, a.SessionID, a.Text, call.Binding.UnattendedTurnRuns)
@@ -884,7 +895,7 @@ func goalAskTx(tx *sql.Tx, b tools.Binding, askID int64) error {
 	if err != nil {
 		return err
 	}
-	return armedScope(tx, b, session.Int64)
+	return speakScope(tx, b, session.Int64)
 }
 
 func answerAskTool(deps ToolDeps) *tools.Tool {

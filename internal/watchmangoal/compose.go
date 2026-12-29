@@ -142,7 +142,35 @@ type sessionData struct {
 	Instruction string `json:"instruction,omitempty"`
 	Working     bool   `json:"working,omitempty"`
 	Now         string `json:"now,omitempty"`
-	target      int64
+	// Through is the session this one is covered through, Covered what that
+	// allows (throughParentMark); neither for one covered in its own right.
+	Through int64  `json:"through_session_id,omitempty"`
+	Covered string `json:"covered,omitempty"`
+	target  int64
+}
+
+// throughParentMark says what Watchman may do with a session it has only
+// through its parent (spec 2026-12-29-watchman-manager §4.3a).
+const throughParentMark = "through its parent: message and answer only"
+
+// underCovering puts each session covered through another right after that
+// one, by id; one whose covering session is not in the list goes last.
+func underCovering(sessions []db.WatchmanGoalSession) []db.WatchmanGoalSession {
+	below, listed := map[int64][]db.WatchmanGoalSession{}, map[int64]bool{}
+	for _, s := range sessions {
+		listed[s.ID] = true
+		below[s.Through] = append(below[s.Through], s)
+	}
+	out := make([]db.WatchmanGoalSession, 0, len(sessions))
+	for _, s := range below[0] {
+		out = append(append(out, s), below[s.ID]...)
+	}
+	for _, s := range sessions {
+		if s.Through != 0 && !listed[s.Through] {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 type itemData struct {
@@ -382,8 +410,11 @@ func loadData(ctx context.Context, tx *sql.Tx, target int64, now time.Time) (goa
 		return goalData{}, err
 	}
 	ids := []int64{}
-	for _, s := range sessions {
-		row := sessionData{ID: s.ID, Title: s.Title}
+	for _, s := range underCovering(sessions) {
+		row := sessionData{ID: s.ID, Title: s.Title, Through: s.Through}
+		if s.Through != 0 {
+			row.Covered = throughParentMark
+		}
 		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(target_id, 0), COALESCE(agent_state, '') = 'working',
 			COALESCE((SELECT text FROM watchman_instructions WHERE scope = 'session' AND ref_id = terminal_sessions.id), '')
 			FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL, s.ID).Scan(&row.target, &row.Working, &row.Instruction); err != nil {

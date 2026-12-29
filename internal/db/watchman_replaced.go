@@ -77,7 +77,7 @@ func ReleaseReplacedSessionsTx(tx *sql.Tx, sessions []int64) ([]WatchmanReplaced
 
 // ReplacedSessionIDs lists the sessions of rows.
 func ReplacedSessionIDs(rows []WatchmanReplaced) []int64 {
-	out := make([]int64, 0, len(rows))
+	var out []int64 // nil for no rows, so a result without them has no list
 	for _, r := range rows {
 		out = append(out, r.SessionID)
 	}

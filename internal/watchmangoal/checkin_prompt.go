@@ -49,6 +49,8 @@ const checkinToolRules = "This turn is the schedule's, not the owner's: two of t
 	agentLineName + " (one line to a session's agent, marked as Watchman's), " +
 	"answer_ask, close_session, stop_session, restart_session, start_project_session and message_session work only on what is handed to Watchman: " +
 	"anything else is refused in a check-in; get_agent_session only reads.\n" +
+	"A session marked \"" + throughParentMark + "\" is with Watchman through the session in its through_session_id: " +
+	"send it a message or answer its ask, never stop, close or restart it.\n" +
 	"The owner asked for nothing, so change only what unblocks the goal, one change at a time, and only for sessions in session_tree. " +
 	"Report each card as waiting for the owner's approval, never as done. " +
 	"Do not propose again what is pending, approved or executing, nor what was rejected or applied."

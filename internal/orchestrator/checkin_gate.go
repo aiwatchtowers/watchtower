@@ -108,26 +108,47 @@ func CheckinReadGate(a Access) func(tool string) error {
 	}
 }
 
-// armedScope refuses a session a check-in may not act on: one of the goal's
-// tree that is not handed to Watchman now. Another turn's binding passes.
+// armedScope refuses a session a check-in may not stop, close or restart: one
+// of the goal's tree that Watchman does not have now in its own right.
+// Another turn's binding passes.
 func armedScope(tx *sql.Tx, b tools.Binding, sessionID int64) error {
+	s, err := checkinSession(tx, b, sessionID)
+	if err != nil || s.Through == 0 {
+		return err
+	}
+	return &tools.ValidationError{Msg: fmt.Sprintf("session #%d is with Watchman only through session #%d: message it or answer its ask, "+
+		"but do not stop, close or restart it", sessionID, s.Through)}
+}
+
+// speakScope refuses a session a check-in may not message or answer: one
+// Watchman does not have now, in its own right or through its parent. Another
+// turn's binding passes.
+func speakScope(tx *sql.Tx, b tools.Binding, sessionID int64) error {
+	_, err := checkinSession(tx, b, sessionID)
+	return err
+}
+
+// checkinSession is session sessionID as Watchman has it under the check-in's
+// goal, a refusal when it does not. Zero for another turn's binding.
+func checkinSession(tx *sql.Tx, b tools.Binding, sessionID int64) (db.WatchmanGoalSession, error) {
 	if !b.Unattended {
-		return nil
+		return db.WatchmanGoalSession{}, nil
 	}
 	armed, err := db.WatchmanGoalSessionsTx(tx, b.GoalTargetID)
 	if err != nil {
-		return err //nolint:wrapcheck // WatchmanGoalSessionsTx names the goal
+		return db.WatchmanGoalSession{}, err //nolint:wrapcheck // WatchmanGoalSessionsTx names the goal
 	}
 	for _, s := range armed {
 		if s.ID == sessionID {
-			return nil
+			return s, nil
 		}
 	}
-	return &tools.ValidationError{Msg: fmt.Sprintf("session #%d is not handed to Watchman; report it", sessionID)}
+	return db.WatchmanGoalSession{}, &tools.ValidationError{Msg: fmt.Sprintf("session #%d is not handed to Watchman; report it", sessionID)}
 }
 
-// stillActs is asked right before each effect of a check-in on the session: its
-// turn still runs, and goalScope read again, since the turn may have ended or
+// stillActs is asked right before each effect of a check-in's stop, close or
+// restart of the session: its turn still runs, and goalScope read again (own
+// right only, as those tools need), since the turn may have ended or
 // the owner taken the session back during the tool's slow steps. Another
 // turn's binding passes.
 func stillActs(ctx context.Context, d *db.DB, b tools.Binding, sessionID int64) error {

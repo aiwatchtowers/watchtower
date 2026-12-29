@@ -271,6 +271,16 @@ func coversLiveSubSessionSQL() string {
 	WHERE covered.via <> covered.id AND ts.finished_at IS NULL`
 }
 
+// WatchmanCoversLiveSubSession reports whether a live sub-session, at any
+// depth, is covered through sessionID.
+func (db *DB) WatchmanCoversLiveSubSession(ctx context.Context, sessionID int64) (covers bool, err error) {
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM (`+coversLiveSubSessionSQL()+` AND covered.via = ?))`,
+		sessionID).Scan(&covers); err != nil {
+		return false, fmt.Errorf("reading the sub-sessions of session %d: %w", sessionID, err)
+	}
+	return covers, nil
+}
+
 // armedTargetsCTE opens a statement with sub(id): the armed targets of
 // arming and every target below them.
 func armedTargetsCTE(arming string) string {

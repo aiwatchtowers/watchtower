@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -93,13 +95,16 @@ const (
 	watchmanInstructionTimeoutMsg = "Your tower is slow to answer — check there whether the instruction was saved"
 	watchmanThroughTargetMsg      = "This session was handed to Watchman with its target — take the target back on your tower"
 	watchmanStillCoveredMsg       = "Watchman still decides here: this session's target was handed over too — take the target back on your tower"
-	watchmanArmedAgainMsg         = "This session was handed to Watchman again right after — take it back again if you mean to"
-	watchmanDraftFailedMsg        = "Couldn't draft — write them yourself"
-	watchmanDraftTimeoutMsg       = "Your tower is slow to draft — write them yourself or try again"
-	watchmanTargetGoneMsg         = "This target no longer exists on your tower"
-	watchmanSidecarWarning        = "Your tower could not update Watchman's list of sessions yet — it tries again at its next sync"
-	watchmanHooksWarning          = "Your tower could not set up Watchman's git guard for this folder yet — it tries again at its next sync"
-	watchmanNoGuardWarning        = "Watchman's git guard can't be installed in this repository"
+	// The session forms: %d is the session it is covered through.
+	watchmanThroughSessionMsg      = "This session was handed to Watchman with session %d — take that session back"
+	watchmanStillCoveredSessionMsg = "Watchman still decides here: session %d was handed over too — take that session back"
+	watchmanArmedAgainMsg          = "This session was handed to Watchman again right after — take it back again if you mean to"
+	watchmanDraftFailedMsg         = "Couldn't draft — write them yourself"
+	watchmanDraftTimeoutMsg        = "Your tower is slow to draft — write them yourself or try again"
+	watchmanTargetGoneMsg          = "This target no longer exists on your tower"
+	watchmanSidecarWarning         = "Your tower could not update Watchman's list of sessions yet — it tries again at its next sync"
+	watchmanHooksWarning           = "Your tower could not set up Watchman's git guard for this folder yet — it tries again at its next sync"
+	watchmanNoGuardWarning         = "Watchman's git guard can't be installed in this repository"
 )
 
 // watchmanKindGrants is the device grant of every watchman_* action: what gives
@@ -363,8 +368,9 @@ func (h *Handlers) watchmanInstructionEdit(_ context.Context, r actions.Request,
 
 // watchmanTakeBack is `watchman_take_back` (entity: the session). It reads no
 // revision: taking back is never refused as stale. A session that is not with
-// Watchman any more is applied; one armed only through its target is refused,
-// as the phone cannot take the target back. Result {taken_at?, warning?}:
+// Watchman any more is applied; one armed only through its target or its
+// parent session is refused, as this Take back would not release it. The
+// warning names the sessions released with it. Result {taken_at?, warning?}:
 // taken_at names this Take back in its undo, and is missing when there was
 // nothing to take back.
 func (h *Handlers) watchmanTakeBack(ctx context.Context, r actions.Request, deps watchmangoal.Deps) actions.Outcome {
@@ -385,21 +391,32 @@ func (h *Handlers) watchmanTakeBack(ctx context.Context, r actions.Request, deps
 		log.Printf("hub handlers: %s", failureClass("watchman_take_back: reading what still covers the session", err))
 	}
 	a, covered := armings[sessionID]
+	throughSession := a.SessionID != 0
 	var result map[string]any
 	if !notArmed {
 		result = map[string]any{"taken_at": res.TakenAt.UTC().Format(time.RFC3339Nano)}
 	}
+	var warning string
 	switch {
-	case covered && a.TargetID == 0: // handed over again since the write
-		return applied(withWarning(result, watchmanArmedAgainMsg))
+	case covered && a.OwnRow(): // handed over again since the write
+		warning = watchmanArmedAgainMsg
+	case covered && notArmed && throughSession:
+		return conflict("through_target", fmt.Sprintf(watchmanThroughSessionMsg, a.SessionID))
 	case covered && notArmed:
 		return conflict("through_target", watchmanThroughTargetMsg)
+	case covered && throughSession:
+		warning = fmt.Sprintf(watchmanStillCoveredSessionMsg, a.SessionID)
 	case covered:
-		return applied(withWarning(result, watchmanStillCoveredMsg))
+		warning = watchmanStillCoveredMsg
 	case res.Sync.SidecarError != "":
-		return applied(withWarning(result, watchmanSidecarWarning))
+		warning = watchmanSidecarWarning
 	}
-	return applied(result)
+	return applied(withWarning(result, joinLines(warning, watchmangoal.ReleasedLine(res.Released))))
+}
+
+// joinLines is the non-empty lines, one under the other.
+func joinLines(lines ...string) string {
+	return strings.Join(slices.DeleteFunc(lines, func(s string) bool { return s == "" }), "\n")
 }
 
 // watchmanUndoTakeBack is `watchman_undo_take_back` (entity: the session;
@@ -418,14 +435,14 @@ func (h *Handlers) watchmanUndoTakeBack(ctx context.Context, r actions.Request, 
 		if rerr != nil {
 			return writeFailed("watchman_undo_take_back: reading the arming", rerr, sessionUnreadableMessage)
 		}
-		if a, armed := armings[sessionID]; armed && a.TargetID == 0 {
+		if a, armed := armings[sessionID]; armed && a.OwnRow() {
 			return applied(nil)
 		}
 	}
 	if err != nil {
 		return watchmanFailure("watchman_undo_take_back", err, sessionGoneMessage, "Your tower could not undo the Take back — try again")
 	}
-	return applied(withWarning(nil, armedWarning(res, sessionID)))
+	return applied(withWarning(nil, joinLines(armedWarning(res.SyncResult, sessionID), watchmangoal.RestoredLine(res.Restored))))
 }
 
 // watchmanGoalSet is `watchman_goal_set` (entity: the target; params {goal,

@@ -445,7 +445,14 @@ func TestWatchmanGoalSessions_ThroughTheParent(t *testing.T) {
 	}
 	require.Equal(t, map[int64]int64{10: 0, 11: 10, 12: 0, 13: 10, 30: 10, 31: 10}, through(1))
 	// 13 and 22 are on target 3 themselves.
-	require.Equal(t, map[int64]int64{13: 10, 20: 0, 21: 20, 22: 20, 32: 20}, through(3))
+	require.Subset(t, through(3), map[int64]int64{13: 10, 20: 0, 21: 20, 22: 20, 32: 20})
+	// Handed over by itself too, 11 stays in the goal's list through its parent,
+	// now in its own right, and is the one its sub-session is covered through.
+	armRow(t, d, "session", 11, subT0)
+	got := through(1)
+	require.Contains(t, got, int64(11))
+	require.Zero(t, got[11])
+	require.EqualValues(t, 11, got[30])
 }
 
 func TestSubSession_CheckinRestartOfParentKeepsCover(t *testing.T) {

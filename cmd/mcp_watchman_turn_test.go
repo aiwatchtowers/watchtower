@@ -551,13 +551,15 @@ func TestWATCHMAN10_CheckinActsOnlyOnArmed(t *testing.T) {
 		done func(t *testing.T, fx *checkinCmdFx, session, ask int64) int
 		// armedOnly: refused in the owner's turn too.
 		armedOnly bool
+		// speaks: it reaches a sub-session covered through its parent.
+		speaks bool
 	}{
-		{tool: "message_session", args: lineArgs, done: queuedLines},
-		{tool: "watchman_agent_line", args: lineArgs, done: queuedLines, armedOnly: true},
+		{tool: "message_session", args: lineArgs, done: queuedLines, speaks: true},
+		{tool: "watchman_agent_line", args: lineArgs, done: queuedLines, armedOnly: true, speaks: true},
 		{tool: "restart_session", args: sessionArgs, done: func(_ *testing.T, fx *checkinCmdFx, _, _ int64) int { return len(fx.starts) }},
 		{tool: "stop_session", args: sessionArgs, done: func(_ *testing.T, fx *checkinCmdFx, _, _ int64) int { return len(fx.stops) }},
 		{tool: "close_session", args: sessionArgs, done: func(_ *testing.T, fx *checkinCmdFx, _, _ int64) int { return len(fx.closes) }},
-		{tool: "answer_ask", args: func(_, ask int64) map[string]any {
+		{tool: "answer_ask", speaks: true, args: func(_, ask int64) map[string]any {
 			return map[string]any{"ask_id": ask, "answer": map[string]any{"note": "yes"}}
 		}, done: func(t *testing.T, fx *checkinCmdFx, _, ask int64) int {
 			return fx.count(t, `SELECT COUNT(*) FROM owner_asks WHERE id = ? AND status = 'answered'`, ask)
@@ -588,6 +590,23 @@ func TestWATCHMAN10_CheckinActsOnlyOnArmed(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, "applied", rc.Status, rc.Error)
 			assert.Equal(t, 1, c.done(t, fx, armed, armedAsk))
+
+			// A sub-session covered only through its parent: it is written to
+			// and its ask answered; its life is not the check-in's.
+			parent, _ := fx.session(t, true)
+			child, childAsk := fx.session(t, false)
+			_, err = fx.d.Exec(`UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?`, parent, child)
+			require.NoError(t, err)
+			childBefore := c.done(t, fx, child, childAsk)
+			rc, err = propose(checkin, child, childAsk)
+			if c.speaks {
+				require.NoError(t, err)
+				require.Equal(t, "applied", rc.Status, rc.Error)
+				assert.Equal(t, childBefore+1, c.done(t, fx, child, childAsk))
+			} else {
+				require.ErrorContains(t, err, "with Watchman only through session #"+strconv.FormatInt(parent, 10))
+				assert.Equal(t, childBefore, c.done(t, fx, child, childAsk))
+			}
 
 			before := c.done(t, fx, idle, idleAsk)
 			rc, err = propose(fx.turn(t, "t2", orchestrator.OriginMac), idle, idleAsk)

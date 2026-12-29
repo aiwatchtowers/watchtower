@@ -1117,6 +1117,19 @@ func WatchmanCoveringSessionTx(ctx context.Context, tx *sql.Tx, sessionID int64)
 	return via, nil
 }
 
+// WatchmanSessionRowCovers reports whether sessionID, live or finished, has an
+// arming row of its own or is covered through its parents: the part of the
+// cover its own target does not show.
+func WatchmanSessionRowCovers(ctx context.Context, q Querier, sessionID int64) (covers bool, err error) {
+	err = q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM watchman_arming WHERE scope = 'session' AND ref_id = ?1)
+		OR ?1 IN (`+armedTargetsCTE(watchmanArmingTable)+`, `+coveredCTE(watchmanArmingTable)+` SELECT id FROM covered WHERE via <> id)`,
+		sessionID).Scan(&covers)
+	if err != nil {
+		return false, fmt.Errorf("reading the arming of session %d: %w", sessionID, err)
+	}
+	return covers, nil
+}
+
 // WatchmanItemCovered reports whether the twin may still decide or speak for
 // an item of session and target: WatchmanItemArmed, or the session covered
 // through its parent (the session itself may have ended).

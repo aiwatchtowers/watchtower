@@ -124,6 +124,9 @@ type watchmanArmJSON struct {
 	// Goal is the goal of the session's target or of the target; null when
 	// it has none, and with --all-running.
 	Goal *watchmangoal.Goal `json:"goal"`
+	// Restored are the sessions the --undo-take-back's session had replaced
+	// that are with Watchman again too; absent when there is none.
+	Restored []int64 `json:"restored,omitempty"`
 	// ArmedUnknown: the arming rows could not be read back (armed is null).
 	ArmedUnknown bool `json:"-"`
 }
@@ -146,9 +149,14 @@ type watchmanDisarmJSON struct {
 	SidecarError string                `json:"sidecar_error"` // as on arm
 	// TakenAt names the Take back of --session for `arm --undo-take-back --taken-at`.
 	TakenAt string `json:"taken_at,omitempty"`
+	// Released are the sessions this one (or the target's sessions) had
+	// replaced, taken back with it; absent when there is none.
+	Released []int64 `json:"released,omitempty"`
 	// For the text form only: as on arm.
 	ArmedUnknown bool   `json:"-"`
 	HooksWarning string `json:"-"`
+	// StillWith is the session that still covers the one taken back (0 = none).
+	StillWith int64 `json:"-"`
 }
 
 // synced adds what the arming effects reported.
@@ -425,6 +433,9 @@ func runWatchmanArm(cmd *cobra.Command, _ []string) error {
 		fmt.Fprintln(w, "Handed to Watchman. The list of what it has could not be read.")
 	} else {
 		fmt.Fprintf(w, "Handed to Watchman: %s.\n", armedText(out.Armed))
+	}
+	if line := watchmangoal.RestoredLine(out.Restored); line != "" {
+		fmt.Fprintln(w, line)
 	}
 	if out.LearningStarted {
 		fmt.Fprintln(w, "Watchman is learning this workbench; the daemon learns it in one go.")
@@ -932,6 +943,12 @@ func runWatchmanDisarm(cmd *cobra.Command, _ []string) error {
 	default:
 		fmt.Fprintf(w, "Taken back. Watchman still has: %s.\n", armedText(out.Armed))
 	}
+	if line := watchmangoal.ReleasedLine(out.Released); line != "" {
+		fmt.Fprintln(w, line)
+	}
+	if out.StillWith != 0 {
+		fmt.Fprintf(w, "Watchman still decides in session %d: session %d covers it.\n", watchmanDisarmFlagSession, out.StillWith)
+	}
 	if out.HooksWarning != "" {
 		fmt.Fprintln(w, out.HooksWarning)
 	}
@@ -963,6 +980,7 @@ func watchmanDisarm(cmd *cobra.Command, out *watchmanDisarmJSON) error {
 			return err
 		}
 		out.TakenAt = res.TakenAt.UTC().Format(time.RFC3339Nano)
+		out.Released, out.StillWith = res.Released, res.CoveredBySession
 		out.synced(res.Sync)
 		return nil
 	}
@@ -980,10 +998,11 @@ func watchmanDisarm(cmd *cobra.Command, out *watchmanDisarmJSON) error {
 			nudge = nil
 		}
 	} else {
-		ok, err := database.DeleteWatchmanArming("target", watchmanDisarmFlagTarget)
+		ok, released, err := database.DisarmWatchmanTarget(watchmanDisarmFlagTarget)
 		if err != nil {
 			return err
 		}
+		out.Released = released
 		if !ok {
 			return fmt.Errorf("target %d was not handed to Watchman", watchmanDisarmFlagTarget)
 		}

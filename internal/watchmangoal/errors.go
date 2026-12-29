@@ -93,11 +93,15 @@ func TargetEnforced(ctx context.Context, q db.Querier, target int64) error {
 // was written.
 var ErrNoArmingSync = errors.New("watchman: arming effects not wired")
 
-// CoveredError is ErrNotArmed for a session an armed target still covers:
-// Target is the oldest-armed one, which a session's Take back leaves alone.
-type CoveredError struct{ Session, Target int64 }
+// CoveredError is ErrNotArmed for a session something else still covers, which
+// a session's Take back leaves alone: Target is the oldest-armed target, 0
+// when By, the session it is covered through, does.
+type CoveredError struct{ Session, Target, By int64 }
 
 func (e *CoveredError) Error() string {
+	if e.Target == 0 {
+		return fmt.Sprintf("session %d %s on its own: session %d covers it", e.Session, ErrNotArmed, e.By)
+	}
 	return fmt.Sprintf("session %d %s on its own: armed target %d covers it", e.Session, ErrNotArmed, e.Target)
 }
 

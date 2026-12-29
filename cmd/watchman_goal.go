@@ -248,7 +248,8 @@ func watchmanUndoTakeBack(cmd *cobra.Command, out *watchmanArmJSON) error {
 		return err
 	}
 	out.Sessions = append(out.Sessions, watchmanArmFlagSession)
-	out.synced(res)
+	out.synced(res.SyncResult)
+	out.Restored = res.Restored
 	// The session is armed again whatever this read says.
 	var target sql.NullInt64
 	err = database.QueryRow(`SELECT target_id FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL, watchmanArmFlagSession).Scan(&target)

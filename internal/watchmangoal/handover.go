@@ -134,6 +134,11 @@ type TakeBackResult struct {
 	// CoveredBy is the armed target that still covers the session after the
 	// delete, 0 = none: Watchman keeps working on it.
 	CoveredBy int64
+	// CoveredBySession is the session that covers it through its parents
+	// then, 0 = none; read only without CoveredBy.
+	CoveredBySession int64
+	// Released are the sessions it had replaced whose rows went with it.
+	Released []int64
 	// Undoable: UndoTakeBack would take the session as it is now (it
 	// refuses a finished one).
 	Undoable bool
@@ -476,6 +481,8 @@ func stillArmed(tx *sql.Tx, sessionID int64, a db.WatchmanSessionArming) error {
 	scope, ref := "session", sessionID
 	if a.TargetID != 0 {
 		scope, ref = "target", a.TargetID
+	} else if a.SessionID != 0 { // the row of the session that covers it
+		ref = a.SessionID
 	}
 	var at string
 	err := tx.QueryRow(`SELECT armed_at FROM watchman_arming WHERE scope = ? AND ref_id = ?`, scope, ref).Scan(&at)
@@ -652,9 +659,28 @@ func mergeChosen(q db.Querier, workbench int64, given *string) error {
 	return nil
 }
 
-// TakeBack removes sessionID's arming row and keeps a copy for UndoTakeBack
-// in the same transaction, then runs the arming effects. The goal, the
-// criteria and the instruction stay.
+// ReleasedLine names the sessions a Take back released with the one the owner
+// named, RestoredLine the ones its Undo gave back; "" = none.
+func ReleasedLine(ids []int64) string { return sessionsLine("Released with it: ", ids) }
+
+func RestoredLine(ids []int64) string { return sessionsLine("Back with Watchman too: ", ids) }
+
+func sessionsLine(lead string, ids []int64) string {
+	if len(ids) == 0 {
+		return ""
+	}
+	names := make([]string, len(ids))
+	for i, id := range ids {
+		names[i] = fmt.Sprintf("session %d", id)
+	}
+	return lead + strings.Join(names, ", ")
+}
+
+// TakeBack removes sessionID's arming row, with the rows of the sessions it
+// replaced, and keeps a copy for UndoTakeBack in the same transaction, then
+// runs the arming effects. A session without a row of its own that replaced
+// one with a row is not refused. The goal, the criteria and the instruction
+// stay.
 func TakeBack(ctx context.Context, deps Deps, sessionID int64, origin string) (TakeBackResult, error) {
 	if _, ok := origins[origin]; !ok {
 		return TakeBackResult{}, fmt.Errorf("unknown take back origin %q", origin)
@@ -665,26 +691,33 @@ func TakeBack(ctx context.Context, deps Deps, sessionID int64, origin string) (T
 		if err != nil {
 			return err
 		}
-		if a == nil {
-			target, err := coveringTarget(ctx, tx, sessionID)
-			if err != nil {
-				return err
-			}
-			if target != 0 {
-				return &CoveredError{Session: sessionID, Target: target}
-			}
-			return fmt.Errorf("session %d %w", sessionID, ErrNotArmed)
-		}
-		res = TakeBackResult{Scope: a.Scope, RefID: a.RefID, ArmedBy: a.ArmedBy, TakenAt: deps.now()}
-		if res.CoveredBy, err = coveringTarget(ctx, tx, sessionID); err != nil {
+		replaced, err := db.ReleaseReplacedSessionsTx(tx, []int64{sessionID})
+		if err != nil {
 			return err
 		}
+		target, by, err := coveredBy(ctx, tx, sessionID)
+		if err != nil {
+			return err
+		}
+		if a == nil {
+			switch {
+			case len(replaced) > 0:
+				a = &db.WatchmanArming{Scope: "session", RefID: sessionID}
+			case target != 0 || by != 0:
+				return &CoveredError{Session: sessionID, Target: target, By: by}
+			default:
+				return fmt.Errorf("session %d %w", sessionID, ErrNotArmed)
+			}
+		}
+		res = TakeBackResult{Scope: a.Scope, RefID: a.RefID, ArmedBy: a.ArmedBy, TakenAt: deps.now(),
+			CoveredBy: target, CoveredBySession: by, Released: db.ReplacedSessionIDs(replaced)}
 		if _, err := readSession(tx, sessionID); err == nil {
 			res.Undoable = true
 		} else if !errors.Is(err, ErrSessionFinished) && !errors.Is(err, ErrSessionNotAgent) && !errors.Is(err, ErrUnguarded) && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		return db.SaveWatchmanTakebackTx(tx, sessionID, db.WatchmanTakeback{Scope: a.Scope, RefID: a.RefID, ArmedBy: a.ArmedBy, TakenAt: res.TakenAt})
+		return db.SaveWatchmanTakebackTx(tx, sessionID, db.WatchmanTakeback{Scope: a.Scope, RefID: a.RefID, ArmedBy: a.ArmedBy,
+			TakenAt: res.TakenAt, Replaced: replaced})
 	})
 	if err != nil {
 		return TakeBackResult{}, err
@@ -693,21 +726,36 @@ func TakeBack(ctx context.Context, deps Deps, sessionID int64, origin string) (T
 	return res, nil
 }
 
-// coveringTarget is the oldest-armed target that still lets Watchman act for
-// sessionID, 0 = none: db.WatchmanCoveringTargetTx, which runs the twin's
-// own lease, live-session and start rules over each armed target alone.
-// Read after the session's own row is deleted.
-func coveringTarget(ctx context.Context, tx *sql.Tx, sessionID int64) (int64, error) {
-	return db.WatchmanCoveringTargetTx(ctx, tx, sessionID) //nolint:wrapcheck // wrapped in db
+// coveredBy is what still lets Watchman act for sessionID, read after the
+// session's own row is deleted: the oldest-armed target
+// (db.WatchmanCoveringTargetTx, which runs the twin's own lease, live-session
+// and start rules over each armed target alone), else the session that covers
+// it through its parents. 0, 0 = nothing.
+func coveredBy(ctx context.Context, tx *sql.Tx, sessionID int64) (target, session int64, err error) {
+	if target, err = db.WatchmanCoveringTargetTx(ctx, tx, sessionID); err != nil || target != 0 {
+		return target, 0, err //nolint:wrapcheck // wrapped in db
+	}
+	session, err = db.WatchmanCoveringSessionTx(ctx, tx, sessionID)
+	return 0, session, err //nolint:wrapcheck // wrapped in db
+}
+
+// UndoResult is what an Undo of a Take back put back.
+type UndoResult struct {
+	SyncResult
+	// Restored are the replaced sessions Watchman has again with it.
+	Restored []int64
 }
 
 // UndoTakeBack puts the arming row of the session's last Take back back,
-// with a new armed_at and its own armed_by, then runs the arming effects. It
-// is a restore, not a hand-over: a session armed without a goal before goals
-// existed comes back as it was. takenAt is the Take back the caller means
-// (TakeBackResult.TakenAt): a newer one is ErrStale; zero = the last one.
-func UndoTakeBack(ctx context.Context, deps Deps, sessionID int64, takenAt time.Time) (SyncResult, error) {
-	return deps.write(ctx, func(tx *sql.Tx) error {
+// with a new armed_at and its own armed_by, and with it the rows of the
+// replaced sessions whose reason still holds (db.RestoreReplacedSessionsTx),
+// then runs the arming effects. It is a restore, not a hand-over: a session
+// armed without a goal before goals existed comes back as it was. takenAt is
+// the Take back the caller means (TakeBackResult.TakenAt): a newer one is
+// ErrStale; zero = the last one.
+func UndoTakeBack(ctx context.Context, deps Deps, sessionID int64, takenAt time.Time) (UndoResult, error) {
+	var res UndoResult
+	sync, err := deps.write(ctx, func(tx *sql.Tx) error {
 		if _, err := readSession(tx, sessionID); err != nil {
 			return err
 		}
@@ -725,13 +773,26 @@ func UndoTakeBack(ctx context.Context, deps Deps, sessionID int64, takenAt time.
 		if b == nil || now.Sub(b.TakenAt) > db.WatchmanTakebackKeep {
 			return ErrTooLateToUndo
 		}
-		inserted, err := db.ArmWatchmanSetTx(tx, []db.WatchmanArming{{Scope: b.Scope, RefID: b.RefID, ArmedAt: now, ArmedBy: b.ArmedBy}}, nil)
-		if err != nil {
-			return err
+		if b.ArmedBy != "" { // "" = it had no row of its own
+			inserted, err := db.ArmWatchmanSetTx(tx, []db.WatchmanArming{{Scope: b.Scope, RefID: b.RefID, ArmedAt: now, ArmedBy: b.ArmedBy}}, nil)
+			if err != nil {
+				return err
+			}
+			if !inserted {
+				return ErrAlreadyArmed
+			}
 		}
-		if !inserted {
-			return ErrAlreadyArmed
+		if res.Restored, err = db.RestoreReplacedSessionsTx(tx, b.Replaced, now); err != nil {
+			return err //nolint:wrapcheck // wrapped in db
+		}
+		if b.ArmedBy == "" && len(res.Restored) == 0 {
+			return ErrTooLateToUndo // no row came back: nothing to call armed again
 		}
 		return nil
 	})
+	if err != nil {
+		return UndoResult{}, err
+	}
+	res.SyncResult = sync
+	return res, nil
 }

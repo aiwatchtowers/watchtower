@@ -108,19 +108,23 @@ type WatchmanGoalSession struct {
 }
 
 // WatchmanGoalSessionsTx lists the live sessions Watchman covers for the goal
-// of targetID, by id: those on targetID or a target under it, and those
-// covered through such a session, whatever their own target.
+// of targetID, by id: those on targetID or a target under it, and the covered
+// sub-sessions of those at any depth, whatever their own target.
 func WatchmanGoalSessionsTx(tx *sql.Tx, targetID int64) ([]WatchmanGoalSession, error) {
 	rows, err := tx.Query(armedTargetsCTE(watchmanArmingTable)+`, `+coveredCTE(watchmanArmingTable)+`, tree(id) AS (
 			SELECT ?
 			UNION
 			SELECT t.id FROM targets t JOIN tree ON t.parent_id = tree.id
+		), goal(id, project_id) AS (
+			SELECT covered.id, covered.project_id FROM covered JOIN terminal_sessions g ON g.id = covered.id
+			WHERE g.target_id IN (SELECT id FROM tree)
+			UNION
+			SELECT c.id, c.project_id FROM goal JOIN terminal_sessions c ON c.parent_session_id = goal.id AND c.project_id = goal.project_id
+			WHERE c.id IN (SELECT id FROM covered)
 		)
 		SELECT ts.id, ts.project_id, ts.title, CASE WHEN covered.via = covered.id THEN 0 ELSE covered.via END
-		FROM covered JOIN terminal_sessions ts ON ts.id = covered.id
-		JOIN terminal_sessions p ON p.id = covered.via
+		FROM goal JOIN covered ON covered.id = goal.id JOIN terminal_sessions ts ON ts.id = goal.id
 		WHERE ts.finished_at IS NULL
-		  AND (ts.target_id IN (SELECT id FROM tree) OR p.target_id IN (SELECT id FROM tree))
 		ORDER BY ts.id`, targetID)
 	if err != nil {
 		return nil, fmt.Errorf("listing the armed sessions of target %d: %w", targetID, err)

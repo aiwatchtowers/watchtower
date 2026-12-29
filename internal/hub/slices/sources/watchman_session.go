@@ -92,6 +92,10 @@ type watchmanSessionPayload struct {
 	// ArmedTargetID is the armed target a session with no arming row of its
 	// own is armed through: Take back does not apply to it.
 	ArmedTargetID int64 `json:"armed_target_id,omitempty"`
+	// ArmedSessionID is the session above it that a sub-session is armed
+	// through (ArmedTargetID is then that session's target, if any): Take back
+	// does not apply to it either.
+	ArmedSessionID int64 `json:"armed_session_id,omitempty"`
 	// Instruction is the session's own, which the phone edits whole.
 	Instruction string          `json:"instruction,omitempty"`
 	Goal        *watchmanGoal   `json:"goal,omitempty"`
@@ -226,6 +230,7 @@ func (s *watchmanSessionSource) Items(ctx context.Context) ([]hubslices.Item, er
 			}
 			if a, ok := armings[p.id]; ok {
 				out.Armed, out.Since, out.ArmedBy, out.ArmedTargetID = true, &wire.Time{Time: a.ArmedAt}, a.ArmedBy, a.TargetID
+				out.ArmedSessionID = a.SessionID
 			}
 			if p.targetID != nil {
 				out.TargetID = *p.targetID

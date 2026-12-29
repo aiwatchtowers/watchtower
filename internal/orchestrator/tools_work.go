@@ -199,7 +199,7 @@ func goalReadTool[T any](name, description string, check func(*T) (sessionID int
 			if call.Binding.WorkbenchID == 0 {
 				return nil, &tools.ValidationError{Msg: "this goal's target is in no workbench"}
 			}
-			if err := goalSessionIn(ctx, d, call.Binding, id); err != nil {
+			if err := speakSessionIn(ctx, d, call.Binding, id); err != nil {
 				return nil, err
 			}
 			s, err := d.GetTerminalSession(id)
