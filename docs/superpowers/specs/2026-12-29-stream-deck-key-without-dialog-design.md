@@ -86,10 +86,12 @@ parent `com.elgato.StreamDeck`, team `Y93VXCB8Q5`; 12 arguments, the script foun
 - `key.js` no longer starts `security`. On each press that needs the key it connects to the socket, reads the
   one line within 1 s, signs the message and posts it. It keeps no key between presses, so a restart of the app
   or of the plugin needs no handling.
-- No socket or no connection (the app does not run): the key shows **Not sent**, as today.
-- The app answered the connection but gave no key (a refusal, a cut line, a line that is not a 32-byte key):
-  nothing is posted, the key shows **See Mac** for 2 s, and the app comes forward, the way a press with the
-  switch off does today. The log has one fixed reason.
+- No socket, no connection, a cut line or a line that is not a 32-byte key (the app does not run, or closed
+  in the middle): nothing is posted and the key shows **Not sent**, as today. The app is not brought forward,
+  because that would start it.
+- The connection was accepted and closed with no byte at all, which is how the app refuses: nothing is posted,
+  the key shows **See Mac** for 2 s, and the app comes forward, the way a press with the switch off does
+  today. The log has one fixed reason.
 - **Allow on Mac** is removed from the keys, the states and the guide.
 
 ## 7. What the owner sees
@@ -102,9 +104,9 @@ parent `com.elgato.StreamDeck`, team `Y93VXCB8Q5`; 12 arguments, the script foun
   - the listener did not start: "Could not start. Turn this off and on.";
   - the last request for the key was refused: "Watchtower did not give the key to a program at <time>: it is
     not the Stream Deck plugin Watchtower knows. If the deck does not work, update Watchtower and the plugin."
-    It stays until the plugin next gets the key, or the app restarts. This line is what replaces the macOS
-    dialog as the sign that some program asked for the key, and it is what the owner reads when an Elgato
-    update breaks a check.
+    It shows the time of the latest refusal and stays until the app restarts; a later press that works does
+    not remove it. This line is what replaces the macOS dialog as the sign that some program asked for the
+    key, and it is what the owner reads when an Elgato update breaks a check.
 - The deck: **Allow on Mac** is gone; a press the app refused shows **See Mac** and brings the app forward.
 - After the update the switch stays on. No dialog appears, also not for the old key.
 
@@ -114,17 +116,19 @@ parent `com.elgato.StreamDeck`, team `Y93VXCB8Q5`; 12 arguments, the script foun
 |---|---|---|
 | Watchtower does not run, or the switch is off | Connect fails; **Not sent** (or **Turn on in Settings**, as today) | `key.test.js`: no socket is no key |
 | The app closes between the answer and the press's check | The new launch has a new key; the message is refused as `badMAC`; **Not sent**; the next press works | `StreamDeckKeyStoreTests`: a new store has another key |
-| The app closes in the middle of the answer line | A short line is not a key; **Not sent** | `key.test.js`: a cut line is refused |
+| The app closes in the middle of the answer line | A short line is not a key; **Not sent**, the app is not started | `key.test.js`: a cut line is **Not sent** and nothing is opened |
 | The plugin stops in the middle of a read | The connection closes; nothing was posted | `key.test.js`: stop ends the read |
 | The peer sends nothing and keeps the connection | Closed after 1 s; the cap of 4 keeps the app's queue free | `StreamDeckKeySocketTests`: an idle peer is closed |
 | A stale socket file after a crash | Removed before `bind` | `StreamDeckKeySocketTests`: a stale file does not stop the listener |
 | The listener cannot start | The switch shows as on, every press is **Not sent**, the log says why; Settings shows "Could not start. Turn this off and on." | `StreamDeckSectionTests` |
-| Elgato ships another Node or another plugin path | Check 1 or 3 fails; the key shows **See Mac**, the app comes forward, Settings shows the refusal line (§7), the log names the reason; fixed in an app update | `StreamDeckPeerCheckTests`: each check alone refuses; `StreamDeckSectionTests`: the refusal line; `key.test.js`: a closed connection with no line is **See Mac** |
+| Elgato ships another Node or another plugin path | Check 1 or 3 fails; the key shows **See Mac**, the app comes forward, Settings shows the refusal line (§7), the log names the reason; fixed in an app update | `StreamDeckPeerCheckTests`: each check alone refuses; `StreamDeckSectionTests`: the refusal line; `StreamDeckKeyStoreTests`: a refusal is kept with its time, a later one replaces it, and a key given afterwards does not remove it; `key.test.js`: a connection closed with no byte is **See Mac**; `plugin.test.js`: **See Mac** brings the app forward |
 | The old Keychain item is there at launch | Deleted; the switch stays on | `StreamDeckKeyStoreTests`: the old item is deleted at launch and the id is kept |
 | The old item cannot be deleted | Logged once, ignored; the switch stays on and presses work | `StreamDeckKeyStoreTests`: a failed delete keeps the switch on and gives a key |
 
 **Writers.** The key and the key id are written only by `StreamDeckKeyStore` on the main actor. The listener
-reads a copy handed to it at start and at each change. The socket file is written only by the listener; two
+reads a copy handed to it at start and at each change. The last refusal is also written only by the store: the
+listener's queue hands each refusal to the main actor, and Settings reads it there; two refusals arrive in the
+order they were handed over, and the later one wins. The socket file is written only by the listener; two
 running copies of the app: the second one's `bind` replaces the file, so the plugin talks to the newer one and
 the older one's presses are refused as `badMAC`.
 
@@ -142,7 +146,8 @@ read by pid, so a parent that ends and whose pid is reused between the two reads
 
 **Lost and replaced:** the dialog was a visible signal when another program asked for the key. Its place is
 taken by the refusal line in Settings (§7): a program that asks and fails the checks leaves a line the owner
-can read. A program that passes the checks by the steps above leaves none, as a program that today reads the
+can read. It is a weaker sign than the dialog: it is in Settings only, and the app comes forward only when the
+refused program is the plugin itself. A program that passes the checks by the steps above leaves none, as a program that today reads the
 plugin's memory leaves none.
 
 **Proposed amendment to AGENT-07** (`docs/inventory/agent-actions.md`), approved with this spec: in "The Stream
