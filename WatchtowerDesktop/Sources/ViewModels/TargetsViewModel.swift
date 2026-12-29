@@ -137,11 +137,12 @@ final class TargetsViewModel {
     /// and fail the same way on every retry. The message is set after the
     /// reload, which clears `errorMessage` on success.
     private func reportWriteFailure(_ what: String, _ error: Error) {
+        // A save queued behind the owner's own delete has nothing left to save. Before
+        // `load`, which would clear what the delete said.
+        if let gone = error as? TargetNotFoundError, deletedIDs.contains(gone.id) { return }
         if error is TargetNotFoundError || error is TargetSubItemsChangedError || error is TargetNotesChangedError {
             load()
         }
-        // A save queued behind the owner's own delete has nothing left to save.
-        if let gone = error as? TargetNotFoundError, deletedIDs.contains(gone.id) { return }
         errorMessage = "Failed to \(what): \(error.localizedDescription)"
     }
 

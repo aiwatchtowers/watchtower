@@ -251,7 +251,19 @@ final class ComposedTextRedrawTests: XCTestCase {
 
     /// The page can go while its delete still runs: the save then waits behind it.
     func testAPageLeftWhileItsTargetIsBeingDeletedReportsNothing() async throws {
-        let runner = FakeCLIRunner()
+        let message = try await messageAfterLeavingDuringADelete(filesOK: true)
+        XCTAssertNil(message)
+    }
+
+    /// The save dropped behind the delete does not take the delete's own warning with it.
+    func testTheSaveBehindADeleteKeepsItsFilesWarning() async throws {
+        let message = try await messageAfterLeavingDuringADelete(filesOK: false)
+        XCTAssertEqual(message, "Deleted the target, but could not remove its stored files: disk busy")
+    }
+
+    private func messageAfterLeavingDuringADelete(filesOK: Bool) async throws -> String? {
+        let reply = #"{"id":1,"files_ok":\#(filesOK),"files_error":"\#(filesOK ? "" : "disk busy")"}"#
+        let runner = FakeCLIRunner(stdout: Data(reply.utf8))
         let page = try await intentPage(runner: runner)
         defer { page.close() }
         let left = AsyncStream<Void>.makeStream()
@@ -269,7 +281,42 @@ final class ComposedTextRedrawTests: XCTestCase {
         let deleted = await delete.value
         XCTAssertTrue(deleted)
         await writesRun(page)
-        XCTAssertNil(page.viewModel.errorMessage)
+        return page.viewModel.errorMessage
+    }
+
+    /// Two saves wait for the database at once. Both land, so what the
+    /// field holds is saved: an Intent changed after that is a newer one.
+    func testTwoSavesInARowLeaveNothingUnsaved() async throws {
+        let page = try await intentPage()
+        defer { page.close() }
+        let content = try XCTUnwrap(page.window.contentView as? NSHostingView<AnyView>)
+        let view = try composing(" milk", in: page.window) { $0.string == "Note" }
+        let release = DispatchSemaphore(value: 0)
+        let pool = page.manager.dbPool
+        let busy = Task.detached { try pool.writeWithoutTransaction { _ in release.wait() } }
+        for words in [" milk", " and eggs"] {
+            XCTAssertTrue(page.window.makeFirstResponder(view))
+            view.insertText(words, replacementRange: NSRange(location: NSNotFound, length: 0))
+            settle(content)
+            XCTAssertTrue(page.window.makeFirstResponder(nil))
+            await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        }
+        release.signal()
+        try await busy.value
+        await writesRun(page)
+        let saved = try await page.storedIntent()
+        XCTAssertEqual(saved, "Note milk and eggs")
+        let changed = try await pool.write { [id = page.target.id] db -> Target? in
+            try db.execute(sql: "UPDATE targets SET intent = 'Newer' WHERE id = ?", arguments: [id])
+            return try TargetQueries.fetchByID(db, id: id)
+        }
+        content.rootView = page.draw(try XCTUnwrap(changed))
+        settle(content)
+        content.rootView = AnyView(Text("Another page"))
+        settle(content)
+        await writesRun(page)
+        let intent = try await page.storedIntent()
+        XCTAssertEqual(intent, "Newer")
     }
 
     /// Types " milk" into the Intent and runs `leave`, which takes the field

@@ -12,6 +12,8 @@ struct TargetDetailView: View {
     @State private var editingIntent: String = ""
     /// `editingIntent` as last loaded or saved: any other text is the owner's typing.
     @State private var settledIntent: String = ""
+    /// Counts the loads of `editingIntent`: a save that began before the last one settles nothing.
+    @State private var intentLoads = 0
     @State private var editingBlocking: String = ""
     @State private var editingBallOn: String = ""
     @State private var hasDueDate: Bool = false
@@ -272,6 +274,7 @@ struct TargetDetailView: View {
         let t = source ?? target
         editingIntent = t.intent
         settledIntent = t.intent
+        intentLoads += 1
         editingBlocking = t.blocking
         editingBallOn = t.ballOn
         hasDueDate = !t.dueDate.isEmpty
@@ -1768,10 +1771,9 @@ struct TargetDetailView: View {
             settledIntent = typed
             return
         }
-        let settled = settledIntent
+        let loads = intentLoads
         Task {
-            // Text loaded while the save ran is settled already.
-            if await viewModel.updateIntent(target, to: trimmed), settledIntent == settled { settledIntent = typed }
+            if await viewModel.updateIntent(target, to: trimmed), intentLoads == loads { settledIntent = typed }
         }
     }
 
