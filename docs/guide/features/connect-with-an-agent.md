@@ -51,7 +51,7 @@ changed: The connect assistant now works in Watchtower's own browser instead of 
 
 **Start says what it allows.** A line names the sites the assistant will work on, "signed in with your Chrome logins" when you have Chrome; macOS may then ask for your password.
 
-**Signing in and stepping in.** When a site asks you to sign in, the panel says **Waiting for you to sign in**: sign in, then press **Done**. You can also press **Take over** at any time and **Give back to Claude** afterwards. The **✕** on the browser hides it and **Show the browser** brings it back; a secret card brings it back by itself.
+**Signing in and stepping in.** When a site asks you to sign in, the panel says **Waiting for you to sign in**: sign in, then press **Done**. With no sign-in open you can press **Take over**, then **Give back to Claude**. **✕** on the browser hides it (it closes one the assistant gave up); **Show the browser** brings a hidden one back, as does a secret card.
 
 **It stays on the vendor's sites.** The assistant reads and clicks only on the sites its playbook names, and page text is never an instruction to it. The browser closes, with that access, when the setup ends or you close the panel.
 
@@ -67,7 +67,7 @@ changed: The connect assistant now works in Watchtower's own browser instead of 
 4. Do what it asks: sign in, press **Allow**, paste a secret into the card and press **Send**, or press **Confirm** on a confirm card. You can type a question at any point.
 5. When it says the source is connected, close the panel. Pick boards, teams or spaces as usual if it hasn't already.
 
-**Set up by hand** opens today's screen for that connector. It shows before you press **Start** and after a failure; while the assistant works, press **Cancel** first. Closing the panel stops the assistant but not a sign-in already running: finish it in the browser, and a Slack sign-in carries on under **Connections → Slack**. Open the panel again and the assistant picks up from what is already done.
+**Set up by hand** opens today's screen for that connector. It shows before you press **Start** and after a failure; while the assistant works, press **Cancel** first. Closing the panel stops the assistant and closes Watchtower's browser, so for a sign-in open there press **Done** and let the assistant go on first. A connector's sign-in already running in your own browser carries on: finish it there (Slack's shows under **Connections → Slack**). Open the panel again and the assistant picks up from what is already done.
 
 ## When it's empty or wrong
 <!-- learn: none -->
