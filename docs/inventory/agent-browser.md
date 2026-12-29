@@ -11,7 +11,7 @@
 > refusals in `internal/orchestrator` and `internal/watchmanact`, read this file first. Any proposed change that would
 > break a guard test or remove a contract must be raised as a question before touching code.
 
-**Module:** `WatchtowerDesktop/Sources/Services/AgentBrowser/` (the browser: a WebKit view in the Desktop, its grants' end and its boundary) + `internal/agentbrowser/` (the verbs, the grant reader, the audit) + `internal/browserwire/` (the socket between them) + `internal/db/browser.go` + `internal/db/migrations/00230_agent_browser.sql` + `internal/db/migrations/00231_browser_sign_ins.sql` + `internal/db/migrations/00246_browser_grants_v2.sql` + `internal/db/migrations/00247_projects_agent_browser.sql` + `cmd/browser.go` + `cmd/browser_verbs.go` + `internal/tools/browser_request.go` + `internal/devpack/browser.go` + the grant refusals in `internal/orchestrator/` (`answer_ask`) and `internal/watchmanact/` (`handle`)
+**Module:** `cmd/browser_connect.go` + `internal/agentbrowser/connect.go` + `internal/db/migrations/00277_connect_browser.sql` (the connect run's browser) + `WatchtowerDesktop/Sources/Services/AgentBrowser/` (the browser: a WebKit view in the Desktop, its grants' end and its boundary) + `internal/agentbrowser/` (the verbs, the grant reader, the audit) + `internal/browserwire/` (the socket between them) + `internal/db/browser.go` + `internal/db/migrations/00230_agent_browser.sql` + `internal/db/migrations/00231_browser_sign_ins.sql` + `internal/db/migrations/00246_browser_grants_v2.sql` + `internal/db/migrations/00247_projects_agent_browser.sql` + `cmd/browser.go` + `cmd/browser_verbs.go` + `internal/tools/browser_request.go` + `internal/devpack/browser.go` + the grant refusals in `internal/orchestrator/` (`answer_ask`) and `internal/watchmanact/` (`handle`)
 **Last full audit:** 2026-12-13 (BROWSER-02, 03, 04 and 07 revised 2026-12-22; BROWSER-02 guard added 2026-12-23)
 
 Feature note: [docs/features/agent-browser.md](../features/agent-browser.md). Spec: `docs/superpowers/specs/2026-12-18-webkit-agent-browser-design.md` (the engine, the grants' end, the verbs), on top of `docs/superpowers/specs/2026-12-12-agent-browser-design.md`; open pages and the script question: `docs/superpowers/specs/2026-12-21-agent-browser-open-page-boundary-design.md`.
@@ -20,7 +20,7 @@ Feature note: [docs/features/agent-browser.md](../features/agent-browser.md). Sp
 
 **Status:** Enforced
 
-**Observable:** The Desktop keeps one browser per session or chat (`session:N`, `chat:N`), and every browser it opens has a random id of its own. A `watchtower browser` verb honours only the `browser_grants` row whose `instance_id` is the id of the caller's current browser. The Desktop ends the row and closes the browser when the owner presses Stop, the session ends, the chat is deleted, the agent browser is switched off, or the page crashes twice within a minute; a newer grant put in force ends the older rows of the same browser. Watchtower closing stops every browser, and the next start ends every row left open, since no browser of theirs lives. The browser closes first: an end the database refused is tried again, and a closed browser loads nothing meanwhile. Ending a row withdraws a grant ask the owner has not answered yet (in a chat: closes its card) in the same transaction (a failure leaves both as they were), and leaves an answered one (status and answer) as it is. The open question of the browser's sign-in goes the same way, in the same transaction, unless a newer live browser of the same session or chat asked it. An end is final: an answer written after it grants nothing. The CLI ends only a row that was never granted. A new browser needs a new ask; an old answer never starts a browser.
+**Observable:** The Desktop keeps one browser per session or chat (`session:N`, `chat:N`), and every browser it opens has a random id of its own. A `watchtower browser` verb honours only the `browser_grants` row whose `instance_id` is the id of the caller's current browser. The Desktop ends the row and closes the browser when the owner presses Stop, the session ends, the chat is deleted, the agent browser is switched off, or the page crashes twice within a minute; a newer grant put in force ends the older rows of the same browser. Watchtower closing stops every browser, and the next start ends every row left open, since no browser of theirs lives. The browser closes first: an end the database refused is tried again, and a closed browser loads nothing meanwhile. Ending a row withdraws a grant ask the owner has not answered yet (in a chat: closes its card) in the same transaction (a failure leaves both as they were), and leaves an answered one (status and answer) as it is. The open question of the browser's sign-in goes the same way, in the same transaction, unless a newer live browser of the same session or chat asked it. An end is final: an answer written after it grants nothing. The CLI ends only a row that was never granted. A new browser needs a new ask; an old answer never starts a browser. The keys gain `connect:N` (a connect run's browser): its browser and grant end when the run ends (**Cancel**, ✕ of the panel, **Retry**, a harness switch, `done`, a fall back to words because the browser ended or never started), at quit, and at the next start's sweep. After a give-up the assistant loses the browser at once (`unknown_key`), while the browser and its grant live until the owner closes it or the run ends.
 
 **Why locked:** The owner grants access for one run (D5). A grant that outlives its browser would let a later, unrelated run use it.
 
@@ -43,6 +43,20 @@ Feature note: [docs/features/agent-browser.md](../features/agent-browser.md). Sp
 - `WatchtowerDesktop/Tests/AgentBrowser/BrowserInstanceLifecycleTests.swift::testCrashTwiceEnds`
 - `WatchtowerDesktop/Tests/AgentBrowser/BrowserHostReplaceTests.swift::testReplacementEndsTheOldGrant`
 - `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundaryGrantTests.swift::testNothingLoadsAfterTheEnd`
+- `internal/agentbrowser/connect_test.go::TestBROWSER01_ConnectGrantNotHonouredForAnotherRun`
+- `internal/agentbrowser/connect_test.go::TestConnectBrowser_UnknownKeyAfterTheEnd`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserHostTests.swift::testEndedConnectRunGetsNoNewBrowser`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserHostTests.swift::testRunEndEndsTheConnectGrant`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserHostTests.swift::testRefusedEndOfAConnectGrantIsMadeUpFor`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserHostTests.swift::testTwoConnectRunsAreIndependent`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserHostTests.swift::testQuitEndsEveryConnectRun`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserHostSweepTests.swift::testSweepEndsAConnectRunsRow`
+- `WatchtowerDesktop/Tests/Core/ConnectAssistantSessionTests+Browser.swift::testBrowserThatCannotStartFallsBackToWords`
+- `WatchtowerDesktop/Tests/Core/ConnectAssistantSessionTests+Browser.swift::testDoneEndsTheBrowser`
+- `WatchtowerDesktop/Tests/Core/ConnectAssistantSessionTests+Browser.swift::testDoneAfterAGiveUpEndsTheBrowserToo`
+- `WatchtowerDesktop/Tests/Core/ConnectAssistantSessionTests+Browser.swift::testCancelAndCloseEndTheBrowser`
+- `WatchtowerDesktop/Tests/Core/ConnectAssistantSessionTests+Browser.swift::testAppQuitEndsTheBrowser`
+- `WatchtowerDesktop/Tests/Core/ConnectAssistantSessionTests+Browser.swift::testHarnessSwitchEndsTheConnectGrant`
 
 **Locked since:** 2026-12-13
 
@@ -124,7 +138,7 @@ The Desktop takes the domains from the grant's row in the database, never from t
 
 **Status:** Enforced
 
-**Observable:** Every `watchtower browser` verb call (`open`, `read`, `act`, `eval`, `screenshot`, `login`) of a session or chat that has the browser writes one `browser_audit` row (`session_id` or `conversation_id`, `ask_id`, `tool`, `host`, `bytes_out`, `ok`, `created_at`). `ask_id` is the ask of a session's grant, once the call found one; a chat's row has none, since its grant points to its card (`browser_grants.action_id`). A refused call has its row too, bad arguments included (`ok=0`). These leave no row, and no command of theirs reaches the page:
+**Observable:** Every `watchtower browser` verb call (`open`, `read`, `act`, `eval`, `screenshot`, `login`) of a session or chat that has the browser writes one `browser_audit` row (`session_id` or `conversation_id`, `ask_id`, `tool`, `host`, `bytes_out`, `ok`, `created_at`). `ask_id` is the ask of a session's grant, once the call found one; a chat's row has none, since its grant points to its card (`browser_grants.action_id`). A refused call has its row too, bad arguments included (`ok=0`). A connect call writes its row with `connect_run` (and `session_id = 0`). For a connect run there is also no row before an accepted hello and none for a call refused by the tool's argument schema, and `ok` stays NULL for a login command that was cut. `watchtower browser log --connect` prints the newest 1000 connect rows. These leave no row, and no command of theirs reaches the page:
 
 - a command line that cannot be parsed: an unknown verb or flag, a flag value of the wrong type (`read --offset abc`), a wrong number of arguments;
 - a caller that is no session or chat with the browser;
@@ -149,6 +163,9 @@ A timeout or a closed browser leaves the row open (`ok=NULL`) unless the answer 
 - `internal/agentbrowser/client_test.go::TestBrowserVerbs_BadArgs` (one row per call of a known verb; the exception)
 - `internal/agentbrowser/client_test.go::TestRefusedEvalWritesOneFailedRow`
 - `internal/agentbrowser/client_test.go::TestEvalClosedRefusalEndsTheRow`
+- `internal/agentbrowser/connect_test.go::TestBROWSER03_ConnectCallWritesOneRow`
+- `internal/agentbrowser/connect_test.go::TestBROWSER03_ConnectRowNeedsAnAcceptedHello`
+- `cmd/browser_connect_test.go::TestBrowserLog_Connect`
 
 **Locked since:** 2026-12-13
 
@@ -159,6 +176,8 @@ A timeout or a closed browser leaves the row open (`ok=NULL`) unless the answer 
 **Observable:** A grant ask (an ask with a `browser_grants` row) and a sign-in window's ask (`watchtower browser login`: a `browser_sign_ins` row in a session, a `browser_signin` card in the main chat) — both matched by `db.IsBrowserGrantAsk` — are never answered by Watchman. The goal's Watchman chat (`answer_ask`) refuses it with nothing written; the twin on an armed session parks it before any model call ("a browser grant is the owner's alone"). Both fail closed on a database error. The browser layer checks once more: an answer `orchestrator_answers` or the twin's journal attributes to Watchman is refused, the row ended, and the agent told to ask again. A chat's grant or sign-in card (`agent_actions` tools `browser_grant`, `browser_signin`) takes an answer only with the owner's mark, which the owner's entry points add (`actions approve`, the Inbox's approve and the linked phone's `chat_action_answer`, `Registry.OwnerPatch`; the phone's answer is rebuilt from known fields, and one that carries a mark is refused; a mark already there, in any case of its key, is never overwritten, and two marks are refused): a patch without the mark or with another's is refused and the card stays pending, and a stored answer without it is refused by the browser layer the same way. No surface lists these card tools and no chat can propose one.
 
 The same holds for the question "Let the agent run this script on <host>?" of an `eval`: only the Desktop panel answers it (`instance.question`); no socket command, card, Watchman or phone path can.
+
+A connect run's grant has no ask. The owner's press of **Start** in the connect panel is the answer; the domains come from the playbook in the binary; the row's only writer is `browser connect-grant`, refused under an agent and refused by the Desktop for a run that press did not register. No CLI verb, socket command, card, Watchman or phone path registers a run. A hello as `connect:N` needs the run's token.
 
 **Why locked:** Access to the owner's sites and cookies is the owner's decision alone (D4, D5); the grant's only writer is the owner's answer.
 
@@ -182,6 +201,12 @@ The same holds for the question "Let the agent run this script on <host>?" of an
 - `internal/db/browser_test.go::TestIsBrowserGrantAsk`
 
 - `WatchtowerDesktop/Tests/AgentBrowser/BrowserQuestionTests.swift::testNoSocketCommandAnswersTheScriptQuestion` (the eval question is answered only in the panel)
+- `cmd/browser_connect_test.go::TestBROWSER04_ConnectGrantRefusedUnderAnAgent`
+- `cmd/browser_connect_test.go::TestBROWSER04_ConnectGrantNeedsALiveRun`
+- `internal/agentbrowser/connect_test.go::TestBROWSER04_ConnectKeyWithoutTokenRefused`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserIdentityTests.swift::testUnregisteredConnectRunIsRefused`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserIdentityTests.swift::testConnectHelloNeedsTheRunsToken`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserHostTests.swift::testNoSocketCommandRegistersAConnectRun`
 
 **Locked since:** 2026-12-13
 
@@ -189,7 +214,7 @@ The same holds for the question "Let the agent run this script on <host>?" of an
 
 **Status:** Enforced
 
-**Observable:** The browser panel opens by itself once per browser, on the first page the agent opens. In a session only where there is room beside the terminal (the rule of a new ask): a narrow pane, a session seen late or one that is off screen gets the chip alone. With two panes on screen the drawer takes the other pane's place, so the room is the page's, and the browser stays with its chip while the owner is typing in the pane it would cover (a text field, an editor or a terminal there has the keyboard; SwiftUI's own focus on a list or a card is not typing) or another session's drawer is there. In a chat it opens in front of the conversation, but behind an artifact edit the owner has open there: the panel stays on the editor and gets the **Browser** tab. After the owner closes it, it stays closed, and the next browser (after a Stop) opens it again. A new ask does not take the page away from the owner, and the browser does not cover an open ask. `login` does not open the panel.
+**Observable:** The browser panel opens by itself once per browser, on the first page the agent opens. In a session only where there is room beside the terminal (the rule of a new ask): a narrow pane, a session seen late or one that is off screen gets the chip alone. With two panes on screen the drawer takes the other pane's place, so the room is the page's, and the browser stays with its chip while the owner is typing in the pane it would cover (a text field, an editor or a terminal there has the keyboard; SwiftUI's own focus on a list or a card is not typing) or another session's drawer is there. In a chat it opens in front of the conversation, but behind an artifact edit the owner has open there: the panel stays on the editor and gets the **Browser** tab. After the owner closes it, it stays closed, and the next browser (after a Stop) opens it again. A new ask does not take the page away from the owner, and the browser does not cover an open ask. `login` does not open the panel. A connect run's browser shows itself once, in place of the list (on the Connections tab the list, in onboarding the step). After the owner hides it, it stays hidden until **Show the browser**, or until a secret card opens, which shows it again. ✕ hides a live browser only; on one the assistant gave up (kept for the owner) ✕ closes it, also while a secret card is open. **Show the browser** is offered for any browser the run still holds, one that never opened a page included.
 
 **Why locked:** The owner decides what is on the screen. A panel that returned after a close, or covered a question the agent is waiting on, would take the owner's place or hide what blocks the agent.
 
@@ -204,6 +229,9 @@ The same holds for the question "Let the agent run this script on <host>?" of an
 - `WatchtowerDesktop/Tests/AgentBrowser/BrowserSessionPanelTests.swift::testFirstPageStaysBehindAnOpenAsk`
 - `WatchtowerDesktop/Tests/AgentBrowser/BrowserSessionPanelTests.swift::testDoesNotOpenOverThePaneWithTheKeyboard`
 - `WatchtowerDesktop/Tests/AgentBrowser/ChatInspectorBrowserTests.swift::testTheFirstPageOpensBehindAnOpenEdit`
+- `WatchtowerDesktop/Tests/Connect/ConnectEntryPointsTests+Browser.swift::testBrowserTakesTheListsPlaceOnFirstOpen`
+- `WatchtowerDesktop/Tests/Connect/ConnectEntryPointsTests+Browser.swift::testBothWindowsShowTheBrowser`
+- `WatchtowerDesktop/Tests/Connect/ConnectEntryPointsTests+Browser.swift::testSecretCardShowsAHiddenBrowser`
 
 **Locked since:** 2026-12-19
 
@@ -211,7 +239,7 @@ The same holds for the question "Let the agent run this script on <host>?" of an
 
 **Status:** Enforced
 
-**Observable:** **Stop** in the panel closes the page, ends the grant (`ended_at`, written by the Desktop, and the unanswered ask or card of that grant is withdrawn with it) and shows the start page. Turning the switch off (the workbench's or **Agent browser in chats**) closes the browsers it covers, and the verbs answer that the agent browser is off. While a sign-in is open the panel offers neither **Stop** nor **Take over**; the owner ends the sign-in with **Cancel** or **Done** (see below).
+**Observable:** **Stop** in the panel closes the page, ends the grant (`ended_at`, written by the Desktop, and the unanswered ask or card of that grant is withdrawn with it) and shows the start page. Turning the switch off (the workbench's or **Agent browser in chats**) closes the browsers it covers, and the verbs answer that the agent browser is off. While a sign-in is open the panel offers neither **Stop** nor **Take over**; the owner ends the sign-in with **Cancel** or **Done** (see below). A connect run's browser has no **Stop** of its own and no switch; the panel's **Cancel** and ✕ end it.
 
 **Why locked:** The owner must be able to take the access back at once (D5, D11); an end that left the grant alive would let the agent's next verb reach the page again.
 
@@ -219,6 +247,8 @@ The same holds for the question "Let the agent run this script on <host>?" of an
 - `WatchtowerDesktop/Tests/AgentBrowser/BrowserPanelModelTests.swift::testStopEndsGrantAndShowsStart`
 - `WatchtowerDesktop/Tests/AgentBrowser/BrowserInstanceLifecycleTests.swift::testSwitchOffClosesInstances`
 - `WatchtowerDesktop/Tests/AgentBrowser/BrowserPanelModelTests.swift::testSwitchOffClosesInstances`
+- `WatchtowerDesktop/Tests/Connect/ConnectEntryPointsTests+Browser.swift::testConnectBrowserHasNoStop`
+- `WatchtowerDesktop/Tests/Core/ConnectAssistantSessionTests+Browser.swift::testCancelAndCloseEndTheBrowser`
 
 **Locked since:** 2026-12-19
 
@@ -281,3 +311,4 @@ The same holds for the question "Let the agent run this script on <host>?" of an
 - 2026-12-22 (open pages, closed agent, board #3418, spec `docs/superpowers/specs/2026-12-21-agent-browser-open-page-boundary-design.md` §11, owner-approved through asks #2858 and #2867): BROWSER-02 and BROWSER-07 rewritten and BROWSER-03 and BROWSER-04 widened. The page loads from any public site; the agent stays inside the grant; the owner may go anywhere public; Allow for sign-in is gone. Renamed: `testAllowRefusesIPLiteral` → `testOwnerCannotOpenAnIPLiteral`, `testAgentOpenOfSigninHostRefused` → `testAgentOpenOfAForeignHostRefusedDuringSignin`, `testSigninHostClosedWhenWheelReturns` → `testForeignPageClosedWhenWheelReturns` (same promise, the host is now any foreign one). Removed with the Allow they tested: BROWSER-03 `testAllowIsKeptAndAudited`, `testFailedAuditKeepsNothing` (and the `owner_allow` rows); BROWSER-07 `testAllowDoesNotTakeTheOwnerBackFromALink`, `testAllowDoesNotTakeTheOwnerBack`, `testAllowDoesNotTakeTheOwnerBackFromAPartOfThePage`, `testSigninSentToANewHostIsOffered`, `testAllowGoesOnAfterThePageStartsAnew`, `testStopDuringAllowAllowsNothing`, `testAllowOnAnEndedGrantTellsWhy`, `testLoginSentToAnotherHostIsBlockedAndOffered`, `testPageOfALoginOffersNothing`. Replaced: `testAllowLoadsNothingOnceTheAgentHasTheWheel` → `testLateForeignCommitIsRefused`; `testAllowLoadsNothingAfterDone` and `testAllowLoadsNothingAfterDoneAndTakeOver` → `testNothingForeignLoadsAfterDone`; `testTakeOverAfterASigninOpensNothingOfItsOffer` → `testTakeOverAfterASigninShowsNoForeignPage`; `testTypedAddressOutsideTheGrantIsOffered` → `testTypedForeignAddressOpensForTheOwner`; `testTypedAddressThatCannotBeAllowedIsBlocked` → `testTypedClosedAddressIsBlocked`. Added: the address, frame, screenshot, popup and question guards listed in BROWSER-02 and BROWSER-07, and `testNoSocketCommandAnswersTheScriptQuestion` (BROWSER-04).
 - 2026-12-22 (same change): BROWSER-03 exception: an eval the owner refused ends its row `ok=0` though no input reached the page (decision #416); guards added `TestRefusedEvalWritesOneFailedRow`, `TestEvalClosedRefusalEndsTheRow`. BROWSER-04 widened to the eval question (`instance.question`).
 - 2026-12-27 (board #1435, spec `docs/superpowers/specs/2026-12-27-ask-replaces-side-pane-design.md`, owner-approved): BROWSER-05 widened to a split: the drawer takes the other pane's place, and the browser never opens by itself over the pane the owner is typing in. Guard added `testDoesNotOpenOverThePaneWithTheKeyboard`; no guard changed.
+- 2026-12-29 (connect assistant on the own browser, #3904, spec `docs/superpowers/specs/2026-12-29-connect-own-browser-design.md`, approved in asks #3347 and #3348): BROWSER-01 gains the `connect:N` keys and their end; BROWSER-03 rows carry `connect_run`; BROWSER-04 gains the connect grant, which has no ask (the owner's **Start** is the answer; only `browser connect-grant` writes the row); BROWSER-05 and BROWSER-06 say how a connect run's browser shows and ends. Guards added as listed above; none changed or removed.
