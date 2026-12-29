@@ -1,17 +1,21 @@
 // plugin.js itself, run with a fake socket, fake timers and fake data: which action a press takes,
-// how often it polls, and that it ends the Keychain read when it stops.
+// how often it polls, and that it ends a read of the key when it stops.
 'use strict';
 const test = require('node:test'), assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path');
-const { BIN, FIXTURE, fakeSpawn, settle, ask, review, request, snapshot, auto } = require('./support.js');
+const { BIN, fakeConnect, keyLine, settle, ask, review, request, snapshot, auto } = require('./support.js');
 
 const bare = (image) => image.replace('data:image/svg+xml;charset=utf8,', '');
 async function start(first, load = 'off') {
-  const { spawn, children } = fakeSpawn(), clock = { ms: 1700000000000 };
-  const p = { children, clock, sent: [], shown: [], posted: [], watches: [], requests: [], timers: [], exits: [], limitReads: 0, helper: null, data: first, postError: null, showError: null, launchError: null, launched: 0, replies: [], load, loadReads: 0, limits: { claude: 22, codex: 11 }, lock: false, lockReads: 0 };
+  const { connect, sockets } = fakeConnect(), clock = { ms: 1700000000000 };
+  const p = { sockets, trusted: false, clock, sent: [], shown: [], posted: [], watches: [], requests: [], timers: [], exits: [], limitReads: 0, helper: null, data: first, postError: null, showError: null, launchError: null, launched: 0, replies: [], load, loadReads: 0, limits: { claude: 22, codex: 11 }, lock: false, lockReads: 0 };
   const { KeyReader } = require(path.join(BIN, 'key.js')), { Answerer } = require(path.join(BIN, 'answer.js')), { Screen } = require(path.join(BIN, 'screen.js')), { Sleeper } = require(path.join(BIN, 'sleep.js'));
   const fakes = {
     './screen.js': { Screen: class extends Screen { constructor(a) { super(a, { now: () => clock.ms }); p.screen = this; } } },
-    './key.js': { KeyReader: class extends KeyReader { constructor(o) { super({ ...o, spawn }); } } },
+    './key.js': { KeyReader: class extends KeyReader { constructor(o) { super({ ...o, path: '/fake/deck.sock', connect: (where) => {
+      const s = connect(where);
+      if (p.trusted) queueMicrotask(() => s.say(keyLine()));
+      return s;
+    } }); } } },
     './answer.js': { Answerer: class extends Answerer { constructor(o) { super({ ...o, now: () => clock.ms }); p.answers = this; } } },
     './sleep.js': {
       Sleeper: class extends Sleeper { constructor() { super({ now: () => clock.ms }); } },
@@ -60,6 +64,10 @@ async function start(first, load = 'off') {
       for (const t of p.timers.filter((x) => x.at <= clock.ms)) { clearTimeout(t); t.f(); await settle(); }
     }
   };
+  // The app's answer to the last read of the key: the whole line, nothing at all, or a part of the line.
+  p.give = async () => { sockets.at(-1).say(keyLine()); await settle(); };
+  p.refuse = async () => { sockets.at(-1).emit('end'); await settle(); };
+  p.cut = async () => { sockets.at(-1).say(keyLine().slice(0, 60)); sockets.at(-1).emit('end'); await settle(); };
   p.image = (key) => decodeURIComponent(p.sent.findLast((m) => m.event === 'setImage' && m.context === 'c' + key).payload.image);
   p.logs = () => p.sent.filter((m) => m.event === 'logMessage').map((m) => m.payload.message);
   p.alerts = () => p.sent.filter((m) => m.event === 'showAlert').map((m) => m.context);
@@ -71,11 +79,11 @@ async function start(first, load = 'off') {
   return p;
 }
 const TWO = [ask(1, { title: 'First' }), ask(2, { title: 'Second', session: 2 })];
-// The ask is open on the deck and the key is in memory.
+// The ask is open on the deck, and the app gives its key at each press.
 async function ready() {
   const p = await start(snapshot());
-  await p.press(0); await p.press(8);
-  p.children[0].exit(0, FIXTURE.key + '\n'); await settle();
+  p.trusted = true;
+  await p.press(0);
   p.frame();
   return p;
 }
@@ -111,13 +119,16 @@ test('two asks with the same picture: the press acts on the one drawn last', asy
   assert.equal(p.shown[0].askId, '2');
 });
 
-test('after the dialog closes, no option answers before it is drawn live', async () => {
+test('after See Mac, no option answers before it is drawn live', async () => {
   const p = await start(snapshot());
   await p.press(0); await p.press(8);
-  p.children[0].exit(0, FIXTURE.key + '\n'); await settle();
-  assert.match(p.image(8), />Allow</);
+  await p.refuse(); p.frame();
+  assert.match(p.image(8), />See Mac</);
+  p.trusted = true;
+  p.clock.ms += 2000;
+  p.answers.tick(); // the next frame has not come yet
   await p.press(8); await p.press(16);
-  assert.deepEqual(p.posted, []);
+  assert.deepEqual([p.posted, p.sockets.length], [[], 1]);
   p.frame();
   await p.press(16);
   assert.deepEqual(p.posted.map((m) => m.option), [1]);
@@ -151,7 +162,7 @@ test('a press between the lock and the next frame does nothing', async () => {
   cold.data = { locked: true };
   await cold.poll();
   await cold.press(8);
-  assert.equal(cold.children.length, 0, 'no dialog on a locked Mac');
+  assert.equal(cold.sockets.length, 0, 'no read of the key on a locked Mac');
 });
 
 test('a key with no picture yet does nothing', async () => {
@@ -186,10 +197,8 @@ test('sending polls every 500 ms at once, and watches the ask', async () => {
 test('a write that lands during Not sent is shown, by the polls of the plugin itself', async () => {
   for (const [item, word] of [[ask(), 'Sent'], [review(), 'Approved']]) {
     const p = await start(snapshot({ wait: [item] }));
+    p.trusted = true;
     await p.press(0); await p.press(8);
-    p.children[0].exit(0, FIXTURE.key + '\n'); await settle();
-    p.frame();
-    await p.press(8);
     await p.pass(8000);
     assert.match(p.image(8), />Not</);
     await p.pass(1000);
@@ -233,15 +242,55 @@ test('a message that could not be posted is logged with the reason and the ask i
   assert.deepEqual(p.logs(), ['ask 1 not sent: Watchtower is not running']);
 });
 
-test('the plugin stops during a key read: security is ended', async () => {
+test('the plugin stops during a key read: its socket is closed', async () => {
   for (const how of ['close', 'signal']) {
     const p = await start(snapshot());
     await p.press(0); await p.press(8);
-    assert.equal(p.children.length, 1);
-    assert.equal(p.children[0].killed, false);
+    assert.equal(p.sockets.length, 1);
+    assert.equal(p.sockets[0].destroyed, false);
     p[how]();
-    assert.equal(p.children[0].killed, true, how);
+    assert.equal(p.sockets[0].destroyed, true, how);
     assert.deepEqual(p.exits, [0]);
+  }
+});
+
+// What a press on an option, Approve, Allow and an automation does when the app does not give the key.
+const KEYLESS = [['an option', () => snapshot(), 0, 8], ['Approve', () => snapshot({ wait: [review()] }), 0, 8], ['Allow', () => pending(), 0, 24], ['an automation', () => snapshot({ automations: [auto(7, 1, 'Nightly check')] }), null, 16]];
+async function keyless([, data, item, key]) {
+  const p = await start(data());
+  if (item !== null) await p.press(item);
+  p.shown.length = 0;
+  await p.press(key);
+  assert.equal(p.sockets.length, 1);
+  return p;
+}
+
+test('the app refuses the key: See Mac, and the app comes forward without being started', async () => {
+  for (const row of KEYLESS) {
+    const p = await keyless(row), key = row[3];
+    await p.refuse(); p.frame();
+    assert.match(p.image(key), />See Mac</, row[0]);
+    assert.deepEqual([p.shown, p.launched, p.posted, p.logs()], [[{}], 0, [], ['key refused']], row[0]);
+    await p.pass(2000);
+    assert.doesNotMatch(p.image(key), />See Mac</, row[0]);
+    assert.equal(p.shown.length, 1, row[0]);
+  }
+});
+
+test('the app refuses the key and quits: it is not started', async () => {
+  const p = await keyless(KEYLESS[0]);
+  p.showError = CLOSED;
+  await p.refuse();
+  assert.deepEqual([p.shown, p.launched, p.alerts()], [[{}], 0, []]);
+  assert.deepEqual(p.logs(), ['key refused', 'show failed: Watchtower is not running']);
+});
+
+test('a cut line of the key: Not sent, and nothing is started or brought forward', async () => {
+  for (const row of KEYLESS) {
+    const p = await keyless(row), key = row[3];
+    await p.cut(); p.frame();
+    assert.match(p.image(key), />Not</, row[0]);
+    assert.deepEqual([p.shown, p.launched, p.posted, p.logs()], [[], 0, [], ['key not read: cut off']], row[0]);
   }
 });
 
@@ -250,12 +299,11 @@ test('Approve from the press to Approved', async () => {
   await p.press(0);
   assert.equal(p.shown[0].askId, '1');
   await p.press(8);
-  assert.match(p.image(8), />Allow</);
-  p.children[0].exit(0, FIXTURE.key + '\n'); await settle();
+  assert.match(p.image(8), />Sending</);
+  assert.deepEqual(p.posted, [], 'not before the key came');
   await p.press(8);
-  assert.deepEqual(p.posted, [], 'not before it is drawn live');
-  p.frame();
-  await p.press(8);
+  assert.equal(p.sockets.length, 1, 'a second press meanwhile does nothing');
+  await p.give();
   assert.deepEqual(p.posted.map((m) => [m.v, m.ask, m.verdict]), [[2, 1, 'approved']]);
   assert.match(p.image(8), />Sending</);
   assert.equal(p.pollTimer().ms, 500);
@@ -272,11 +320,9 @@ test('Approve from the press to Approved', async () => {
 
 test('an approval that could not be posted is logged without the title', async () => {
   const p = await start(snapshot({ wait: [review()] }));
-  await p.press(0); await p.press(8);
-  p.children[0].exit(0, FIXTURE.key + '\n'); await settle();
-  p.frame();
+  p.trusted = true;
   p.postError = new Error('Watchtower is not running');
-  await p.press(8);
+  await p.press(0); await p.press(8);
   p.frame();
   assert.match(p.image(8), />Not</);
   assert.deepEqual(p.logs(), ['ask 1 not sent: Watchtower is not running']);
@@ -292,13 +338,11 @@ test('Allow from the press to Allowed', async () => {
   await p.poll();
   assert.deepEqual([p.watches.at(-1), p.requests.at(-1)], [[], [5]], 'the request on the screen is read');
   await p.press(24);
-  assert.match(p.image(24), />Allow</);
-  p.children[0].exit(0, FIXTURE.key + '\n'); await settle();
+  assert.match(p.image(24), />Sending</);
+  assert.deepEqual(p.posted, [], 'not before the key came');
   await p.press(24);
-  assert.deepEqual(p.posted, [], 'not before it is drawn live');
-  p.frame();
-  assert.equal(p.pollTimer().ms, 2000);
-  await p.press(24);
+  assert.equal(p.sockets.length, 1, 'a second press meanwhile does nothing');
+  await p.give();
   assert.deepEqual(p.posted.map((m) => [m.v, m.request, m.session, m.behavior]), [[3, 5, 1, 'allow']]);
   assert.match(p.image(24), />Sending</);
   assert.equal(p.pollTimer().ms, 500);
@@ -338,11 +382,9 @@ test('a failed read of the requests is logged once until it changes, and the res
 
 test('a decision that could not be posted is logged with the number of the request only', async () => {
   const p = await start(pending());
-  await p.press(0); await p.press(26);
-  p.children[0].exit(0, FIXTURE.key + '\n'); await settle();
-  p.frame();
+  p.trusted = true;
   p.postError = new Error('Watchtower is not running');
-  await p.press(26);
+  await p.press(0); await p.press(26);
   p.frame();
   assert.match(p.image(26), />Not</);
   p.data = pending(5, { wait: [], requests: null, requestError: 'database is locked' });
@@ -538,9 +580,10 @@ test('a card that a read closes is redrawn at once, and its keys are dead', asyn
   assert.deepEqual(p.posted, []);
   // An agent that no longer waits, with its request still stored as pending.
   const q = await start(pending());
-  await q.press(0); await q.press(24);
-  q.children[0].exit(0, FIXTURE.key + '\n'); await settle();
+  q.trusted = true;
+  await q.press(0);
   q.frame();
+  assert.match(q.image(24), />Allow</);
   q.data = pending(5, { wait: [] });
   await q.poll();
   assert.doesNotMatch(q.image(24), />Allow</);
@@ -597,7 +640,7 @@ test('locked from the first poll: the animation from frame 0, no text, no press,
   const count = p.count();
   for (let i = 0; i < 32; i++) await p.press(i);
   await p.pass(5000);
-  assert.deepEqual([p.shown, p.posted, p.children, p.launched, p.limitReads], [[], [], [], 0, 0]);
+  assert.deepEqual([p.shown, p.posted, p.sockets, p.launched, p.limitReads], [[], [], [], 0, 0]);
   assert.ok(p.count() > count, 'the animation goes on');
   for (const image of sentImages(p)) assert.ok(!image.includes('<text'));
   assert.deepEqual([...new Set(commands)], [IOREG]);
@@ -1114,12 +1157,11 @@ test('a sleep or a newer poll drops the read of the lock', async () => {
 
 test('an automation from the press to See Mac', async () => {
   const automations = [auto(7, 1, 'Nightly check')], p = await start(snapshot({ automations }));
-  await p.press(16);
-  assert.match(p.image(16), />Allow</);
-  p.children[0].exit(0, FIXTURE.key + '\n'); await settle();
-  p.frame();
   assert.equal(p.pollTimer().ms, 2000);
   await p.press(16);
+  assert.match(p.image(16), />Sending</);
+  assert.deepEqual(p.posted, [], 'not before the key came');
+  await p.give();
   assert.deepEqual(p.posted.map((m) => [m.v, m.automation, m.confirmed]), [[4, 7, 0]]);
   assert.match(p.image(16), />Sending</);
   assert.equal(p.pollTimer().ms, 500);
@@ -1137,9 +1179,7 @@ test('an automation from the press to See Mac', async () => {
 
 test('an automation pressed just before a lock: nothing is drawn, and nothing is sent again', async () => {
   const automations = [auto(7, 1, 'Nightly check')], p = await start(snapshot({ automations }));
-  await p.press(16);
-  p.children[0].exit(0, FIXTURE.key + '\n'); await settle();
-  p.frame();
+  p.trusted = true;
   await p.press(16);
   assert.equal(p.posted.length, 1);
   p.data = LOCKED;

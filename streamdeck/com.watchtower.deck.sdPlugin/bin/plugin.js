@@ -9,7 +9,8 @@ const log = (message) => send({ event: 'logMessage', payload: { message } });
 const keys = new KeyReader({ log });
 const called = (id) => (typeof id === 'number' ? 'ask ' + id : (id[0] === 'm' ? 'automation ' : 'request ') + id.slice(1));
 const answers = new Answerer({
-  keys, post: (json, id) => data.post(json).catch((e) => { log(`${called(id)} not sent: ${e.message}`); throw e; })
+  keys, post: (json, id) => data.post(json).catch((e) => { log(`${called(id)} not sent: ${e.message}`); throw e; }),
+  onRefused: () => show({}, {}) // the app comes forward if it runs; its Settings say why it gave no key
 });
 const screen = new Screen(answers), sleeper = new Sleeper();
 screen.locked = true; // until the lock is read once: no count, name or limit
@@ -151,7 +152,7 @@ function show(...press) {
   const mine = away, here = () => mine === away;
   return (shows = shows.then(() => (here() ? open(here, ...press) : undefined)));
 }
-// Shows a payload on the Mac; the logo's key starts the app when it does not run.
+// Shows a payload on the Mac; the logo's key starts the app when it does not run. `context`: the key that a failure is marked on, if one asked for this.
 async function open(here, go, k, context) {
   let what = 'show';
   try {
@@ -160,12 +161,12 @@ async function open(here, go, k, context) {
       what = 'launch';
       return data.launch();
     });
-  } catch (e) { if (here()) send({ event: 'showAlert', context }); log(`${what} failed: ${e.message}`); }
+  } catch (e) { if (here() && context) send({ event: 'showAlert', context }); log(`${what} failed: ${e.message}`); }
 }
 ws.onopen = () => { send({ event: arg('-registerEvent'), uuid: arg('-pluginUUID') }); poll(); setInterval(() => { frame(); load(); }, 250); helper = watch({ onLine: heard, log }); };
 ws.onclose = () => process.exit(0);
 process.on('SIGTERM', () => process.exit(0));
-process.on('exit', () => { keys.stop(); helper?.stop(); }); // every way out: neither macOS's dialog nor the helper outlives the plugin
+process.on('exit', () => { keys.stop(); helper?.stop(); }); // every way out: neither a key read nor the helper outlives the plugin
 ws.onmessage = async ({ data: raw }) => {
   const m = JSON.parse(raw);
   if (m.event === 'willAppear') { const c = m.payload.coordinates; if (c && c.row < 4 && c.column < 8) { cells.set(m.context, c.row * 8 + c.column); sent.delete(m.context); } }
