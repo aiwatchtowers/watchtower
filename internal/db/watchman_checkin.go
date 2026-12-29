@@ -92,7 +92,9 @@ func watchmanCheckinEvery(stored string) time.Duration {
 // when checkin_every changes from the stored value `from` to `to` (#3048 codex 6):
 // due = due − old interval + new one, inside the setting's own transaction.
 // Only a waiting due time moves: a slot in flight (its lease, a busy or a
-// failure back-off; all keep checkin_slot) is left alone. off on either side
+// failure back-off; all keep checkin_slot) is left alone, and so is the first
+// report of a hand-over, which does not come from the interval
+// (watchmanCheckinReported). off on either side
 // changes nothing: while off the due time stays and the claim skips it, and
 // switched back on it fires (from before off, it is already past).
 func retimeWatchmanCheckins(ctx context.Context, q Querier, workbenchID int64, from, to string) error {
@@ -105,6 +107,13 @@ func retimeWatchmanCheckins(ctx context.Context, q Querier, workbenchID int64, f
 		return fmt.Errorf("reading the check-ins of workbench %d: %w", workbenchID, err)
 	}
 	for _, p := range all {
+		reported, err := watchmanCheckinReported(ctx, q, p)
+		if err != nil {
+			return err
+		}
+		if !reported {
+			continue
+		}
 		at, err := time.Parse(time.RFC3339, p.due)
 		if err != nil {
 			return fmt.Errorf("reading the check-in due time %q of goal %d: %w", p.due, p.goal, err)
@@ -118,14 +127,43 @@ func retimeWatchmanCheckins(ctx context.Context, q Querier, workbenchID int64, f
 }
 
 type pendingWatchmanCheckin struct {
-	goal int64
-	due  string
+	goal            int64
+	due             string
+	reportAt, armed sql.NullString
+}
+
+// watchmanCheckinReported reports whether a report of p's goal has finished
+// since its hand-over: checkin_at is later than the arming time, taken from
+// checkin_armed_at or, for a goal armed only through rows below its target,
+// from the earliest of those rows.
+func watchmanCheckinReported(ctx context.Context, q Querier, p pendingWatchmanCheckin) (bool, error) {
+	if !p.reportAt.Valid {
+		return false, nil
+	}
+	at, err := time.Parse(time.RFC3339, p.reportAt.String)
+	if err != nil {
+		return false, fmt.Errorf("reading the last check-in %q of goal %d: %w", p.reportAt.String, p.goal, err)
+	}
+	if since, err := time.Parse(time.RFC3339Nano, p.armed.String); err == nil {
+		return at.After(since), nil
+	}
+	rows, err := WatchmanGoalArming(ctx, q, p.goal)
+	if err != nil {
+		return false, err
+	}
+	for _, r := range rows {
+		if at.After(r.ArmedAt) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // pendingWatchmanCheckins reads the waiting due times retimeWatchmanCheckins
 // moves; all rows are read before any update runs on the same transaction.
 func pendingWatchmanCheckins(ctx context.Context, q Querier, workbenchID int64) ([]pendingWatchmanCheckin, error) {
-	rows, err := q.QueryContext(ctx, `SELECT g.target_id, g.checkin_due_at FROM watchman_goals g JOIN targets t ON t.id = g.target_id
+	rows, err := q.QueryContext(ctx, `SELECT g.target_id, g.checkin_due_at, g.checkin_at, g.checkin_armed_at
+		FROM watchman_goals g JOIN targets t ON t.id = g.target_id
 		WHERE t.project_id = ? AND g.checkin_due_at IS NOT NULL AND g.checkin_slot IS NULL AND g.checkin_failures = 0`, workbenchID)
 	if err != nil {
 		return nil, err
@@ -134,7 +172,7 @@ func pendingWatchmanCheckins(ctx context.Context, q Querier, workbenchID int64) 
 	var all []pendingWatchmanCheckin
 	for rows.Next() {
 		var p pendingWatchmanCheckin
-		if err := rows.Scan(&p.goal, &p.due); err != nil {
+		if err := rows.Scan(&p.goal, &p.due, &p.reportAt, &p.armed); err != nil {
 			return nil, err
 		}
 		all = append(all, p)
