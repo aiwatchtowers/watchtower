@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -212,4 +214,25 @@ func TestWriteFeed_RedactsRowText(t *testing.T) {
 	assert.NotContains(t, got[0].text, "ghp_")
 	assert.NotContains(t, got[0].text, "\n")
 	assert.Contains(t, got[0].text, fmt.Sprintf("**In review** · #%d use ", task))
+}
+
+func TestWriteFeed_RedactsAgentError(t *testing.T) {
+	d, goal, _, session := feedBoard(t)
+	reason := "bad gateway\nghp_abcdefghijklmnopqrstuvwxyz0123 " // leak-check:allow
+	reason += strings.Repeat("x", 2000-len(reason))
+	at := db.AgentStateStamp(testNow.Add(time.Minute))
+	exec(t, d, `UPDATE terminal_sessions SET agent_state = 'waiting', agent_state_at = ?1, agent_failed_at = ?1, agent_error = ?2 WHERE id = ?3`,
+		at, reason, session)
+	n, err := WriteFeed(context.Background(), d, feedAt)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	got := goalNotes(t, d, goal)
+	require.Len(t, got, 1)
+	assert.Equal(t, fmt.Sprintf("watchman:session:%d:failed:%s", session, at), got[0].key)
+	assert.NotContains(t, got[0].text, "ghp_")
+	assert.NotContains(t, got[0].text, "\n")
+	shown, ok := strings.CutPrefix(got[0].text, "**Session stopped with an error** · New session · ")
+	require.True(t, ok, got[0].text)
+	assert.Contains(t, shown, "bad gateway ")
+	assert.LessOrEqual(t, utf8.RuneCountInString(shown), 600)
 }

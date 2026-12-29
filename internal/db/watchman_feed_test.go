@@ -509,3 +509,218 @@ func TestFeed_UnarmedOrReachedGoalGivesNothing(t *testing.T) {
 		})
 	}
 }
+
+// setSession sets columns of the env's session; a time is written as the
+// workbench hooks write it.
+func (e *feedEnv) setSession(assignments string, args ...any) {
+	e.t.Helper()
+	for i, a := range args {
+		if at, ok := a.(time.Time); ok {
+			args[i] = AgentStateStamp(at)
+		}
+	}
+	e.exec(`UPDATE terminal_sessions SET `+assignments+` WHERE id = ?`, append(args, e.session)...)
+}
+
+func (e *feedEnv) finished(at time.Time, summary string) {
+	e.t.Helper()
+	e.setSession(`agent_state = 'waiting', agent_state_at = ?, finished_at = ?, finish_summary = ?`, at, at, summary)
+}
+
+func (e *feedEnv) failed(at time.Time, reason string) {
+	e.t.Helper()
+	e.setSession(`agent_state = 'waiting', agent_state_at = ?, agent_failed_at = ?, agent_error = ?`, at, at, reason)
+}
+
+func (e *feedEnv) waiting(at time.Time) {
+	e.t.Helper()
+	e.setSession(`agent_state = 'waiting', agent_state_at = ?`, at)
+}
+
+func (e *feedEnv) sessionLine(what string, at time.Time, text string) WatchmanFeedLine {
+	return WatchmanFeedLine{Key: fmt.Sprintf("watchman:session:%d:%s:%s", e.session, what, AgentStateStamp(at)), Text: text}
+}
+
+func TestFeed_SessionFinished(t *testing.T) {
+	e := newFeedEnv(t)
+	at := checkinT0.Add(time.Minute + 250*time.Millisecond)
+	e.finished(at, "\nThe ledger is ready.\nDetails: two files.")
+	assert.Equal(t, []WatchmanFeedLine{e.sessionLine("finished", at, "**Session finished** · s · The ledger is ready.")}, e.lines())
+}
+
+// A failed turn is stored as waiting too: one stop, one line.
+func TestFeed_SessionFailed(t *testing.T) {
+	e := newFeedEnv(t)
+	at := checkinT0.Add(time.Minute)
+	e.failed(at, "rate_limit")
+	assert.Equal(t, []WatchmanFeedLine{e.sessionLine("failed", at, "**Session stopped with an error** · s · rate_limit")}, e.lines())
+}
+
+// A finished session whose turn then ended on an error did both.
+func TestFeed_SessionFinishedAndFailed(t *testing.T) {
+	e := newFeedEnv(t)
+	done, failed := checkinT0.Add(time.Minute), checkinT0.Add(2*time.Minute)
+	e.finished(done, "Ready.")
+	e.failed(failed, "rate_limit")
+	assert.Equal(t, []WatchmanFeedLine{
+		e.sessionLine("finished", done, "**Session finished** · s · Ready."),
+		e.sessionLine("failed", failed, "**Session stopped with an error** · s · rate_limit"),
+	}, e.lines())
+}
+
+func TestFeed_SessionTextIsOneClippedLine(t *testing.T) {
+	at := checkinT0.Add(time.Minute)
+	for name, c := range map[string]struct {
+		set  func(e *feedEnv)
+		want string
+	}{
+		"finished":         {func(e *feedEnv) { e.finished(at, "Ready.\r\nMore.") }, "**Session finished** · ‹s› · ‹Ready.›"},
+		"no summary":       {func(e *feedEnv) { e.finished(at, " \n") }, "**Session finished** · ‹s›"},
+		"failed":           {func(e *feedEnv) { e.failed(at, "bad\ngateway") }, "**Session stopped with an error** · ‹s› · ‹bad\ngateway›"},
+		"no error":         {func(e *feedEnv) { e.failed(at, "") }, "**Session stopped with an error** · ‹s›"},
+		"waiting, a title": {func(e *feedEnv) { e.waiting(at) }, "**Session is waiting** · ‹s›"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newFeedEnv(t)
+			c.set(e)
+			got, err := e.d.WatchmanFeed(context.Background(), feedNow, func(s string) string { return "‹" + s + "›" })
+			require.NoError(t, err)
+			require.Len(t, got, 1)
+			require.Len(t, got[0].Lines, 1)
+			assert.Equal(t, c.want, got[0].Lines[0].Text)
+		})
+	}
+}
+
+func TestFeed_SessionWaiting(t *testing.T) {
+	long := feedNow.Add(-3 * time.Minute)
+	for name, c := range map[string]struct {
+		at    time.Time
+		set   string
+		lines []string
+	}{
+		"3 minutes":              {long, "", []string{"**Session is waiting** · s"}},
+		"2 minutes 59 seconds":   {long.Add(time.Second), "", nil},
+		"nothing in flight":      {long, "agent_background = 0, agent_background_shells = 0", []string{"**Session is waiting** · s"}},
+		"agents in flight":       {long, "agent_background = 1", nil},
+		"shells in flight":       {long, "agent_background = 0, agent_background_shells = 1", nil},
+		"waits for a permission": {long, "agent_state = 'approval'", nil},
+		"works":                  {long, "agent_state = 'working'", nil},
+		"finished":               {long, "finished_at = agent_state_at", []string{"**Session finished** · s"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newFeedEnv(t)
+			e.waiting(c.at)
+			if c.set != "" {
+				e.setSession(c.set)
+			}
+			assert.Equal(t, c.lines, e.texts())
+		})
+	}
+	e := newFeedEnv(t)
+	e.waiting(long)
+	assert.Equal(t, []WatchmanFeedLine{e.sessionLine("waiting", long, "**Session is waiting** · s")}, e.lines())
+}
+
+func TestFeed_SessionStateBeforeTheHandOverGivesNothing(t *testing.T) {
+	for name, set := range map[string]func(e *feedEnv, at time.Time){
+		"finished": func(e *feedEnv, at time.Time) { e.finished(at, "Ready.") },
+		"failed":   func(e *feedEnv, at time.Time) { e.failed(at, "rate_limit") },
+		"waiting":  func(e *feedEnv, at time.Time) { e.waiting(at) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newFeedEnv(t)
+			set(e, checkinT0.Add(-time.Second))
+			assert.Empty(t, e.feed())
+			set(e, checkinT0)
+			assert.Len(t, e.lines(), 1)
+		})
+	}
+}
+
+func TestFeed_SameStateAddsNothing(t *testing.T) {
+	e := newFeedEnv(t)
+	for _, set := range []func(){
+		func() { e.waiting(checkinT0.Add(time.Minute)) },
+		func() { e.failed(checkinT0.Add(2*time.Minute), "rate_limit") },
+		func() { e.finished(checkinT0.Add(3*time.Minute), "Ready.") },
+	} {
+		set()
+		got := e.lines()
+		require.Len(t, got, 1)
+		e.note(got[0].Key)
+		assert.Empty(t, e.feed())
+	}
+}
+
+func TestFeed_NewStopAfterResumeGivesANewLine(t *testing.T) {
+	e := newFeedEnv(t)
+	first, second := checkinT0.Add(time.Minute), checkinT0.Add(5*time.Minute)
+	e.waiting(first)
+	e.note(e.sessionLine("waiting", first, "").Key)
+	e.setSession(`agent_state = 'working', agent_state_at = ?`, checkinT0.Add(2*time.Minute))
+	assert.Empty(t, e.feed())
+	e.waiting(second)
+	assert.Equal(t, []WatchmanFeedLine{e.sessionLine("waiting", second, "**Session is waiting** · s")}, e.lines())
+}
+
+// Background work that ends leaves the state's stamp at the old stop, and the
+// agent goes on a moment later: the wait counts from the end of that work.
+func TestFeed_SessionWaitingAfterBackgroundWork(t *testing.T) {
+	stopped := feedNow.Add(-10 * time.Minute)
+	for name, c := range map[string]struct {
+		ended   time.Time
+		waiting bool
+	}{
+		"1 minute ago":             {feedNow.Add(-time.Minute), false},
+		"2 minutes 59 seconds ago": {feedNow.Add(-3*time.Minute + time.Second), false},
+		"3 minutes ago":            {feedNow.Add(-3 * time.Minute), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newFeedEnv(t)
+			e.waiting(stopped)
+			e.setSession(`agent_background = 0, agent_background_shells = 0, agent_background_at = ?`, c.ended)
+			if !c.waiting {
+				assert.Empty(t, e.feed())
+				return
+			}
+			assert.Equal(t, []WatchmanFeedLine{e.sessionLine("waiting", stopped, "**Session is waiting** · s")}, e.lines())
+		})
+	}
+}
+
+// A status line tells of a task, whatever happens to its session.
+func TestFeed_DeletingSessionIsSkipped(t *testing.T) {
+	e := newFeedEnv(t)
+	at := checkinT0.Add(time.Minute)
+	e.finished(at, "Ready.")
+	e.command("answered", "allow", "", "tag")
+	e.item(e.session, 0, "guard", "done", "answered", "allow", "", "tag", at)
+	e.change(e.task, "todo", "done", "agent", at)
+	require.Len(t, e.lines(), 3)
+	e.setSession(`delete_requested_at = ?`, feedNow)
+	status := fmt.Sprintf("**Done** · #%d task", e.task)
+	assert.Equal(t, []string{status}, e.texts())
+
+	// Its open check holds nothing back.
+	e.item(e.session, e.task, "guard", "queued", "", "", "", "tag", at)
+	e.item(e.newSession(e.task), e.task, "guard", "done", "answered", "deny", "", "tag", at)
+	assert.ElementsMatch(t, []string{status, "**Commands** · 1 refused (Bash · tag)"}, e.texts())
+}
+
+func TestFeed_SessionOutsideTheGoalGivesNothing(t *testing.T) {
+	e := newFeedEnv(t)
+	at := checkinT0.Add(time.Minute)
+	nested := e.child(e.goal)
+	plantGoal(t, e.d, nested)
+	e.exec(`UPDATE watchman_goals SET reached_at = ? WHERE target_id = ?`, wmTime(at), nested)
+	for _, target := range []int64{e.child(0), nested, e.child(nested)} {
+		e.setSession(`target_id = ?`, target)
+		e.finished(at, "Ready.")
+		assert.Empty(t, e.feed())
+	}
+	e.setSession(`target_id = NULL`)
+	assert.Empty(t, e.feed())
+	e.setSession(`target_id = ?`, e.goal)
+	assert.Len(t, e.lines(), 1)
+}
