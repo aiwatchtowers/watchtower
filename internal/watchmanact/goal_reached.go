@@ -315,7 +315,8 @@ func (r *judgeRun) reach(tx *sql.Tx, end *goalEnd) (bool, error) {
 		since = end.plan.armedAbove.Unix()
 	}
 	key := fmt.Sprintf("%sreached:%d:%d:%d", db.WatchmanChatKeyPrefix, r.goal.Revision, r.started.UnixNano(), since)
-	return true, InsertChatNote(tx, conv, end.report+"\n\n"+last, key)
+	_, err = db.InsertWatchmanChatNoteTx(tx, conv, end.report+"\n\n"+last, key)
+	return true, err
 }
 
 // handedSince is when the goal was handed over, in Unix seconds: the earliest
@@ -331,31 +332,6 @@ func handedSince(arming []db.WatchmanArming) int64 {
 		return 0
 	}
 	return first.Unix()
-}
-
-// InsertChatNote adds one finished assistant message that belongs to no turn
-// to conversation conv; key (under db.WatchmanChatKeyPrefix) marks it as
-// Watchman's own note and keeps a second one with the same key out. A note
-// written hangs under the chat's leaf and becomes it (#3014 D1b); a skipped
-// one moves nothing (its LastInsertId would name a stale row).
-func InsertChatNote(tx *sql.Tx, conv int64, text, key string) error {
-	res, err := tx.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id, client_key)
-		VALUES (?, 'assistant', ?, ?, '', ?) ON CONFLICT DO NOTHING`,
-		conv, text, float64(time.Now().UnixNano())/1e9, key)
-	if err != nil {
-		return fmt.Errorf("writing to the Watchman chat: %w", err)
-	}
-	if n, err := res.RowsAffected(); err != nil || n == 0 {
-		return err
-	}
-	id, err := res.LastInsertId()
-	if err != nil {
-		return err
-	}
-	if err := db.LinkChatRowTx(tx, conv, id, nil); err != nil {
-		return fmt.Errorf("linking the Watchman chat's note: %w", err)
-	}
-	return nil
 }
 
 // afterReached runs once the goal's end is committed: the hooks and the

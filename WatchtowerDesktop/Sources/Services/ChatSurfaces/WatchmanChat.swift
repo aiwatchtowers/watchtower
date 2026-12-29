@@ -146,6 +146,15 @@ final class WatchmanChat {
         Set(engine.messages.filter { WatchmanChatMark.isCheckinTrigger($0.message) }.map(\.id))
     }
 
+    /// The marks as the feed draws them: a plain note is known from its row's own key, like a check-in's trigger, so
+    /// it is Watchman's row while the notes are read and when that read fails.
+    var rowMarks: [Int64: WatchmanChatMark] {
+        engine.messages.reduce(into: marks) { marks, item in
+            guard let key = item.message.clientKey, WatchmanChatMark(clientKey: key) == .note else { return }
+            marks[item.id] = .note
+        }
+    }
+
     /// The newest goal-reached report: only that one draws as the report card.
     var reachedMessage: Int64? {
         marks.filter { if case .goalReached = $0.value { true } else { false } }.keys.max()
@@ -199,7 +208,7 @@ final class WatchmanChat {
             if marks != self.marks { self.marks = marks }
             if byID != self.items { self.items = byID }
         } catch {
-            // The notes then show as plain messages; the next look reads again.
+            // A decision or a report then shows as a plain message (a plain note is known from its row); the next look reads again.
             NSLog("WatchmanChat: reading the notes of %lld: %@", conversationID, error.localizedDescription)
         }
     }

@@ -538,7 +538,7 @@ func goalsWithSession(ctx context.Context, tx *sql.Tx, names map[int64]string, s
 		if !ok || !c.session.Valid || !c.target.Valid || last.sessionID != nil {
 			continue
 		}
-		goal, err := watchmangoal.ShownGoalTarget(ctx, tx, c.target.Int64)
+		goal, err := watchmangoal.ShownGoalTarget(ctx, tx, c.session.Int64, c.target.Int64)
 		if err != nil {
 			return nil, err
 		}

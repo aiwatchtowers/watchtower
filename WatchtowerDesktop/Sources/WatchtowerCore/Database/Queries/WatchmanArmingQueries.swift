@@ -53,9 +53,10 @@ package enum WatchmanArmingQueries {
         for row in direct {
             let target: Int64? = row["target_id"]
             let finished: Bool = row["finished"]
+            let goal = try finished ? nil : nearestGoal(db, from: target, goals: goals)
             states[row["id"]] = WatchmanArmedState(
                 arming: .direct(since: AutomationDates.parse(row["armed_at"])), ownRow: true,
-                goal: finished ? nil : target.flatMap { goals[$0] }, isFinished: finished
+                goal: goal, isFinished: finished
             )
         }
         // One row per covering target, the session's oldest first.

@@ -14,7 +14,6 @@ import (
 	"watchtower/internal/sessionline"
 	"watchtower/internal/sessionmsg"
 	"watchtower/internal/textutil"
-	"watchtower/internal/watchmanact"
 )
 
 const (
@@ -65,7 +64,8 @@ func (d *Deliverer) noteGoalLines(ctx context.Context) {
 			text += "\n\n> " + textutil.Truncate(quoted, maxNoteLineRunes, "…")
 		}
 		if err := d.DB.WithTx(func(tx *sql.Tx) error {
-			return watchmanact.InsertChatNote(tx, l.conv, text, db.WatchmanLineChatKey(l.id, stage))
+			_, err := db.InsertWatchmanChatNoteTx(tx, l.conv, text, db.WatchmanLineChatKey(l.id, stage))
+			return err
 		}); err != nil {
 			d.logf("telling the goal's chat about message %d: %v", l.id, err)
 		}
