@@ -320,6 +320,12 @@ final class DesignShotsTests: XCTestCase {
         })
     }
 
+    /// Onboarding with nothing chosen (quiet start, screen 15), and the
+    /// Connect scenes that share its view.
+    func testOnboardingNoGoalsShotsRender() throws {
+        try renderShots(OnboardingNoGoalsShotFixtures.shots + ConnectAssistantScreenFixtures.shots)
+    }
+
     /// The seven scenes of `docs/design/mockups/harness-opencode` alone.
     func testOpenCodeShotsRender() throws {
         try renderShots(OnboardingAgentShotFixtures.openCodeShots + HarnessSettingsShotFixtures.openCodeShots)

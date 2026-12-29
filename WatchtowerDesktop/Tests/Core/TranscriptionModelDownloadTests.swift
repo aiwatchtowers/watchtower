@@ -22,8 +22,7 @@ final class TranscriptionModelAutoDownloadTests: XCTestCase {
         XCTAssertEqual(decide(goals: [.workCommunication, .meetings]), .download)
     }
 
-    /// The default goals (all but Meetings) and zero goals wait for the
-    /// first recording.
+    /// Goals without Meetings, and no goals, wait for the first recording.
     func testWithoutTheMeetingsGoalNothingDownloads() {
         XCTAssertEqual(decide(goals: [.workCommunication, .tasksAndJira, .development]), .skip)
         XCTAssertEqual(decide(goals: []), .skip)

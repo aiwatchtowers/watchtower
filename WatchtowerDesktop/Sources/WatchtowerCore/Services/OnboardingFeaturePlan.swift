@@ -97,6 +97,30 @@ package struct OnboardingFeatureSelection: Equatable, Sendable {
         self.goals = goals
     }
 
+    private static let keptGoals = "goals"
+    private static let keptFeatures = "enabled"
+
+    /// The property-list form the Goals step keeps between launches: the
+    /// goals and, once the owner flipped a switch, the switches that are on.
+    package var kept: [String: Any] {
+        var value: [String: Any] = [Self.keptGoals: goals.map(\.rawValue).sorted()]
+        if let customEnabledIDs {
+            value[Self.keptFeatures] = customEnabledIDs.intersection(OnboardingFeaturePlan.customizableFeatureIDs).sorted()
+        }
+        return value
+    }
+
+    /// Reads `kept` back; nil when there is none or it cannot be read. A goal
+    /// or feature this version does not know is left out.
+    package init?(kept: Any?) {
+        guard let value = kept as? [String: Any], let goals = value[Self.keptGoals] as? [String] else { return nil }
+        self.init(goals: Set(goals.compactMap(OnboardingGoal.init(rawValue:))))
+        guard let stored = value[Self.keptFeatures] else { return }
+        guard let enabled = stored as? [String] else { return nil }
+        customEnabledIDs = OnboardingFeaturePlan.customizableFeatureIDs.intersection(enabled)
+            .union(OnboardingFeaturePlan.alwaysOnFeatureIDs)
+    }
+
     /// "Run setup again": the selection that reproduces `enabledIDs` (the
     /// managed features on right now), so Continue changes nothing the owner
     /// did not change. Goals whose features are exactly what is on; among

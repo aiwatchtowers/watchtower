@@ -89,11 +89,11 @@ final class OnboardingStateMachineV2Tests: XCTestCase {
         XCTAssertEqual(machine.currentStep, .complete, "advancing past the end stays complete")
     }
 
-    func testOnlyDevelopmentSkipsConnect() {
+    func testDevelopmentOnlyStillSkipsConnect() {
         let devOnly = OnboardingRoute(goals: [.development])
         XCTAssertTrue(devOnly.skips(.connect))
         XCTAssertEqual(devOnly.step(after: .purpose), .complete)
-        XCTAssertTrue(OnboardingRoute(goals: []).skips(.connect), "nothing picked needs no source either")
+        XCTAssertFalse(OnboardingRoute(goals: []).skips(.connect), "nothing picked is not Development: Connect offers every source")
         XCTAssertFalse(OnboardingRoute(goals: [.development, .meetings]).skips(.connect))
         XCTAssertEqual(OnboardingRoute(goals: [.tasksAndJira]).step(after: .purpose), .connect)
     }

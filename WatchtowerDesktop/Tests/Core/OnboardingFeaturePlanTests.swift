@@ -244,6 +244,25 @@ final class OnboardingFeaturePlanTests: XCTestCase {
         XCTAssertFalse(OnboardingFeatureSelection(goals: [.workCommunication]).waitsOnSlackDigests("tracks"))
     }
 
+    // MARK: - The kept form (quiet start C41)
+
+    func testKeptSelectionRoundTrips() throws {
+        var customized = OnboardingFeatureSelection(goals: [.workCommunication, .development])
+        customized.setFeature("ideas", enabled: false)
+        for selection in [OnboardingFeatureSelection(), OnboardingFeatureSelection(goals: [.meetings]), customized] {
+            XCTAssertEqual(OnboardingFeatureSelection(kept: selection.kept), selection)
+        }
+    }
+
+    /// A goal or a feature this version does not know is left out; what is
+    /// always on is on whatever the kept value says.
+    func testKeptSelectionLeavesOutWhatIsUnknown() throws {
+        let selection = try XCTUnwrap(OnboardingFeatureSelection(
+            kept: ["goals": ["meetings", "teleportation"], "enabled": ["ideas", "gone-feature", "knowledge-connectors"]]))
+        XCTAssertEqual(selection.goals, [.meetings])
+        XCTAssertEqual(selection.enabledFeatureIDs, alwaysOn.union(["ideas"]))
+    }
+
     func testUnmanagedOrAlwaysOnIDsAreIgnored() {
         var selection = OnboardingFeatureSelection(goals: [.development])
         selection.setFeature("knowledge-connectors", enabled: true)
