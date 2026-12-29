@@ -23,7 +23,9 @@ var errNoSessionTargetSession = &ValidationError{Msg: "set_session_target needs 
 // NewSetSessionTarget re-points this terminal session at a target (board
 // #1352, PROJ-14): the target is the ticket finish_session gates on and the
 // scope of the session's progress line. sessionEnv returns the terminal
-// session env (TerminalSessionEnv).
+// session env (TerminalSessionEnv). A session handed to Watchman that leaves
+// its goal gets a warning in the result (outsideGoalWarning), never a refusal;
+// a failed read of the goal is logged and the result stays plain.
 func NewSetSessionTarget(sessionEnv func() string) *Tool {
 	return &Tool{
 		Name: "set_session_target",
@@ -60,10 +62,24 @@ func NewSetSessionTarget(sessionEnv func() string) *Tool {
 			if err != nil {
 				return nil, err
 			}
+			// Read before the write: the new target may take the session out of
+			// an armed target's subtree, and with it the arming.
+			_, goal, goalErr := sessionGoal(ctx, d, session)
 			if err := d.SetSessionTarget(session, sql.NullInt64{Int64: a.TargetID, Valid: a.TargetID > 0}); err != nil {
 				return nil, err
 			}
-			return map[string]any{"session_id": session, "target_id": a.TargetID, "stamped": len(leaves)}, nil
+			out := map[string]any{"session_id": session, "target_id": a.TargetID, "stamped": len(leaves)}
+			var warning string
+			if goalErr == nil {
+				warning, goalErr = outsideGoalWarning(ctx, d, goal, a.TargetID)
+			}
+			if goalErr != nil {
+				watchmanLog("binding session %d to target %d: checking it against its Watchman goal: %v", session, a.TargetID, goalErr)
+			}
+			if warning != "" {
+				out["warning"] = warning
+			}
+			return out, nil
 		},
 	}
 }

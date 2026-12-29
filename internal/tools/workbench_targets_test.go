@@ -137,3 +137,156 @@ func TestUpdateTargetUnknownFolderIsRefused(t *testing.T) {
 	}
 	assert.False(t, targetFolderID(t, fx.d, fx.aTarget).Valid, "nothing is written")
 }
+
+// plantWatchmanGoal gives target a goal of the owner's.
+func plantWatchmanGoal(t *testing.T, d *db.DB, target int64) {
+	t.Helper()
+	_, err := d.Exec(`INSERT INTO watchman_goals (target_id, goal, updated_at, updated_by)
+		VALUES (?, 'ship it', '2026-12-10T09:00:00Z', 'owner_ui')`, target)
+	require.NoError(t, err)
+}
+
+// boundSession is an agent session of workbench wb whose ticket is target (0 = none).
+func boundSession(t *testing.T, d *db.DB, wb, target int64) int64 {
+	t.Helper()
+	id := seedTerminalSession(t, d, wb)
+	if target != 0 {
+		require.NoError(t, d.SetSessionTarget(id, sql.NullInt64{Int64: target, Valid: true}))
+	}
+	return id
+}
+
+// parentOf is target id's parent; 0 = top level.
+func parentOf(t *testing.T, d *db.DB, id int64) int64 {
+	t.Helper()
+	var parent sql.NullInt64
+	require.NoError(t, d.QueryRow(`SELECT parent_id FROM targets WHERE id = ?`, id).Scan(&parent))
+	return parent.Int64
+}
+
+const twoTopItems = `{"items":[{"text":"First"},{"text":"Second"}],"reason":"plan"}`
+
+func nestedNote(goal int64) string {
+	return fmt.Sprintf("nested under goal #%d; a target that is not part of this goal: update_target with parent_id 0", goal)
+}
+
+// Spec 2026-12-29-watchman-live-handover §1.2: the new top-level targets of a
+// session handed to Watchman go under the target it is bound to.
+func TestCreateTargets_ArmedSessionNestsUnderGoal(t *testing.T) {
+	type setup struct {
+		fx      workbenchFixture
+		session int64
+	}
+	armedOnGoal := func(t *testing.T) setup {
+		fx := newWorkbenchFixture(t)
+		plantWatchmanGoal(t, fx.d, fx.aTarget)
+		s := setup{fx: fx, session: boundSession(t, fx.d, fx.a, fx.aTarget)}
+		armSession(t, fx.d, s.session)
+		return s
+	}
+	create := func(t *testing.T, s setup, args string) (map[string]any, []int64) {
+		out := mustApply(t, askRegistry(t, s.fx.d, strconv.FormatInt(s.session, 10)), s.fx.a, "create_targets", args)
+		return out, createdIDs(t, out)
+	}
+
+	t.Run("nests and says so once", func(t *testing.T) {
+		s := armedOnGoal(t)
+		out, ids := create(t, s, twoTopItems)
+		require.Len(t, ids, 2)
+		for _, id := range ids {
+			assert.Equal(t, s.fx.aTarget, parentOf(t, s.fx.d, id))
+		}
+		assert.Equal(t, nestedNote(s.fx.aTarget), out["note"])
+	})
+
+	t.Run("a goal above the bound target", func(t *testing.T) {
+		s := armedOnGoal(t)
+		bound := db.SeedTestWorkbenchTarget(t, s.fx.d, s.fx.a, sql.NullInt64{Int64: s.fx.aTarget, Valid: true}, "Task")
+		require.NoError(t, s.fx.d.SetSessionTarget(s.session, sql.NullInt64{Int64: bound, Valid: true}))
+		out, ids := create(t, s, twoTopItems)
+		assert.Equal(t, bound, parentOf(t, s.fx.d, ids[0]), "under the session's own target")
+		assert.Equal(t, nestedNote(s.fx.aTarget), out["note"], "the line names the goal")
+	})
+
+	t.Run("covered by an armed target", func(t *testing.T) {
+		s := armedOnGoal(t)
+		_, err := s.fx.d.DeleteWatchmanArming("session", s.session)
+		require.NoError(t, err)
+		require.NoError(t, s.fx.d.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: s.fx.aTarget, ArmedBy: "cli"}))
+		_, ids := create(t, s, twoTopItems)
+		assert.Equal(t, s.fx.aTarget, parentOf(t, s.fx.d, ids[0]))
+	})
+
+	t.Run("explicit parent_id is kept", func(t *testing.T) {
+		s := armedOnGoal(t)
+		other := db.SeedTestWorkbenchTarget(t, s.fx.d, s.fx.a, sql.NullInt64{}, "Other work")
+		out, ids := create(t, s, fmt.Sprintf(`{"items":[{"text":"Step","parent_id":%d}],"reason":"plan"}`, other))
+		assert.Equal(t, other, parentOf(t, s.fx.d, ids[0]))
+		assert.NotContains(t, out, "note", "nothing was nested")
+	})
+
+	t.Run("parent_key child stays under its batch parent", func(t *testing.T) {
+		s := armedOnGoal(t)
+		out, ids := create(t, s, `{"items":[{"key":"f","text":"Feature"},{"text":"Task","parent_key":"f"}],"reason":"plan"}`)
+		assert.Equal(t, s.fx.aTarget, parentOf(t, s.fx.d, ids[0]))
+		assert.Equal(t, ids[0], parentOf(t, s.fx.d, ids[1]))
+		assert.Equal(t, nestedNote(s.fx.aTarget), out["note"])
+	})
+
+	for name, change := range map[string]func(t *testing.T, s setup){
+		"not armed": func(t *testing.T, s setup) {
+			_, err := s.fx.d.Exec(`DELETE FROM watchman_arming`)
+			require.NoError(t, err)
+		},
+		"taken back before the call": func(t *testing.T, s setup) {
+			gone, err := s.fx.d.DeleteWatchmanArming("session", s.session)
+			require.NoError(t, err)
+			require.True(t, gone)
+		},
+		"armed with no goal": func(t *testing.T, s setup) {
+			_, err := s.fx.d.Exec(`DELETE FROM watchman_goals`)
+			require.NoError(t, err)
+		},
+		"armed with a reached goal": func(t *testing.T, s setup) {
+			_, err := s.fx.d.Exec(`UPDATE watchman_goals SET reached_at = '2026-12-11T09:00:00Z'`)
+			require.NoError(t, err)
+		},
+		"session with no target": func(t *testing.T, s setup) {
+			require.NoError(t, s.fx.d.SetSessionTarget(s.session, sql.NullInt64{}))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := armedOnGoal(t)
+			change(t, s)
+			out, ids := create(t, s, twoTopItems)
+			for _, id := range ids {
+				assert.Zero(t, parentOf(t, s.fx.d, id), "top level")
+			}
+			assert.NotContains(t, out, "note")
+		})
+	}
+
+	t.Run("no session", func(t *testing.T) {
+		s := armedOnGoal(t)
+		s.session = 0
+		out, ids := create(t, s, twoTopItems)
+		assert.Zero(t, parentOf(t, s.fx.d, ids[0]))
+		assert.NotContains(t, out, "note")
+	})
+}
+
+// A failed read of the arming fails the call with nothing written: it never
+// falls back to the top level.
+func TestCreateTargets_ArmingReadFailureWritesNothing(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	plantWatchmanGoal(t, fx.d, fx.aTarget)
+	session := boundSession(t, fx.d, fx.a, fx.aTarget)
+	armSession(t, fx.d, session)
+	_, err := fx.d.Exec(`DROP TABLE watchman_arming`)
+	require.NoError(t, err)
+	before := countWorkbenchTargets(t, fx.d, fx.a)
+
+	rc, err := proposeIn(t, askRegistry(t, fx.d, strconv.FormatInt(session, 10)), fx.a, "create_targets", twoTopItems)
+	require.True(t, err != nil || rc.Status == "failed", "receipt: %+v", rc)
+	assert.Equal(t, before, countWorkbenchTargets(t, fx.d, fx.a), "no target is created")
+}
