@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"regexp"
+	"strings"
 	"time"
 
 	"watchtower/internal/db"
@@ -132,7 +134,7 @@ func (t *Twin) forgetCloses(list []db.ArmedSession) {
 	}
 }
 
-// closeMerged closes session s, or says why it stays, once for each reason.
+// closeMerged closes session s, or says why it stays (keptNote).
 func (t *Twin) closeMerged(ctx context.Context, s db.ArmedSession) bool {
 	id := s.SessionID
 	if _, err := MergedHeads(ctx, t.d.DB, id); err != nil {
@@ -163,17 +165,18 @@ func (t *Twin) closeMerged(ctx context.Context, s db.ArmedSession) bool {
 	t.closeAfter[id] = t.d.Clock().Add(closeRetryAfter)
 	var kept *CloseRefusal
 	switch {
-	case ctx.Err() != nil: // the daemon is stopping
 	case errors.As(err, &kept):
 		if kept.Stopped {
 			t.closeStopped[id] = true
 		}
+		// Said also while the daemon stops: the next process may never learn it.
+		said := context.WithoutCancel(ctx)
 		if err := t.d.DB.WithTx(func(tx *sql.Tx) error {
-			return keptNote(ctx, tx, s.TargetID, id, watchman.OneLine(kept.Why, decisionLineMax), t.closeStopped[id])
+			return keptNote(said, tx, s.TargetID, id, watchman.OneLine(kept.Why, decisionLineMax), t.closeStopped[id])
 		}); err != nil {
 			log.Printf("watchman twin: the line of kept session #%d was not written (%T)", id, err)
 		}
-	case !errors.Is(err, ErrNotClosable):
+	case ctx.Err() == nil && !errors.Is(err, ErrNotClosable):
 		log.Printf("watchman twin: closing session #%d after its merge failed (%T); it is tried again later", id, err)
 	}
 	return false
@@ -193,43 +196,70 @@ func stillClosable(ctx context.Context, tx *sql.Tx, id int64) error {
 
 // closedNote says once that session id was closed.
 func closedNote(ctx context.Context, tx *sql.Tx, target, id int64) error {
-	return closeNote(ctx, tx, target, fmt.Sprintf("closed-%d", id), "", fmt.Sprintf("**Closed** · session #%d after its merge", id))
-}
-
-// keptNote says once for each reason why session id stays, and, when its close
-// stopped the agent, that it did. A reason said with the stop is not said again
-// without it: after a restart the twin no longer knows who stopped the agent.
-func keptNote(ctx context.Context, tx *sql.Tx, target, id int64, why string, stopped bool) error {
-	hash := sha256.Sum256([]byte(why))
-	key := fmt.Sprintf("closekept-%d-%x", id, hash[:8])
-	withStop := key + "-stopped"
-	if stopped {
-		return closeNote(ctx, tx, target, withStop, "", fmt.Sprintf("**Kept** · session #%d after its merge, its agent stopped: %s", id, why))
+	conv, err := closeChat(ctx, tx, target)
+	if err != nil || conv == 0 {
+		return err
 	}
-	return closeNote(ctx, tx, target, key, withStop, fmt.Sprintf("**Kept** · session #%d after its merge: %s", id, why))
+	_, err = db.InsertWatchmanChatNoteTx(tx, conv, fmt.Sprintf("**Closed** · session #%d after its merge", id),
+		fmt.Sprintf("%sclosed-%d", db.WatchmanChatKeyPrefix, id))
+	return err //nolint:wrapcheck // names the note
 }
 
-// closeNote adds text once (key) to the chat of the goal over target, unless
-// that chat has the note unless ("" = none); with no goal there is no line.
-func closeNote(ctx context.Context, tx *sql.Tx, target int64, key, unless, text string) error {
+// keptNote says why session id stays, and, when its close stopped the agent,
+// that it did; nothing when the session's last such line says it already. A
+// reason that comes back is said again, so the last line is the reason that
+// holds. A reason said with the stop is not said again without it: after a
+// restart the twin no longer knows who stopped the agent.
+func keptNote(ctx context.Context, tx *sql.Tx, target, id int64, why string, stopped bool) error {
+	conv, err := closeChat(ctx, tx, target)
+	if err != nil || conv == 0 {
+		return err
+	}
+	lines := fmt.Sprintf("%sclosekept-%d-", db.WatchmanChatKeyPrefix, id)
+	var last int64
+	var lastKey string
+	err = tx.QueryRowContext(ctx, `SELECT id, client_key FROM chat_messages
+		WHERE conversation_id = ? AND client_key GLOB ? ORDER BY id DESC LIMIT 1`, conv, lines+"*").Scan(&last, &lastKey)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("reading what was said in the goal's chat: %w", err)
+	}
+	const stop = "-stopped"
+	hash := sha256.Sum256([]byte(reasonKey(why)))
+	key := fmt.Sprintf("%s%x-", lines, hash[:8])
+	if strings.HasPrefix(lastKey, key) && (!stopped || strings.HasSuffix(lastKey, stop)) {
+		return nil
+	}
+	key += fmt.Sprint(last) // the line it follows, as a reason may come back
+	when := "after its merge"
+	if stopped {
+		key += stop
+		when += ", its agent stopped"
+	}
+	_, err = db.InsertWatchmanChatNoteTx(tx, conv, fmt.Sprintf("**Kept** · session #%d %s: %s", id, when, why), key)
+	return err //nolint:wrapcheck // names the note
+}
+
+// changingWord is a word that may differ each time one reason is found: a
+// number (a session, a process, a count) or a commit id. A number inside a
+// name (task-42) is part of the name.
+var changingWord = regexp.MustCompile(`^(\d+|[0-9a-f]{7,40})$`)
+
+// reasonKey is the reason why without what may change while it stays the same.
+func reasonKey(why string) string {
+	words := strings.Fields(why)
+	for i, w := range words {
+		if changingWord.MatchString(strings.Trim(w, `#()[],.:;"'`)) {
+			words[i] = "*"
+		}
+	}
+	return strings.Join(words, " ")
+}
+
+// closeChat is the chat of the goal over target, 0 = no goal, so no line.
+func closeChat(ctx context.Context, tx *sql.Tx, target int64) (int64, error) {
 	goal, err := db.WatchmanGoalFor(ctx, tx, target)
 	if err != nil || goal == 0 {
-		return err //nolint:wrapcheck // names the read
+		return 0, err //nolint:wrapcheck // names the read
 	}
-	conv, err := watchmangoal.ConversationFor(tx, goal)
-	if err != nil {
-		return err //nolint:wrapcheck // names the target
-	}
-	if unless != "" {
-		var said bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM chat_messages WHERE conversation_id = ? AND client_key = ?)`,
-			conv, db.WatchmanChatKeyPrefix+unless).Scan(&said); err != nil {
-			return fmt.Errorf("reading what was said in the goal's chat: %w", err)
-		}
-		if said {
-			return nil
-		}
-	}
-	_, err = db.InsertWatchmanChatNoteTx(tx, conv, text, db.WatchmanChatKeyPrefix+key)
-	return err //nolint:wrapcheck // names the note
+	return watchmangoal.ConversationFor(tx, goal) //nolint:wrapcheck // names the target
 }

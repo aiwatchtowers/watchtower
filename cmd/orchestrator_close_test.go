@@ -152,27 +152,63 @@ func TestClose_TakenBackAfterTheMark(t *testing.T) {
 	}
 }
 
-func closeAfterMark(t *testing.T, takeBack bool) {
-	f := newCleanupFixture(t)
-	root := f.pushedWorktree("wt", "feat/x")
-	taken, deleted := false, false
-	err := orchestrator.CloseUnattended(context.Background(), f.database, orchestrator.ToolDeps{
+// closeWhile is Watchman's close of the fixture's session with the real
+// cleanup: taken, that the owner took it back; onMark runs with the mark; runs
+// is the session host's list.
+func (f *cleanupFixture) closeWhile(taken *bool, onMark func(), runs func(context.Context) (map[int64]time.Time, error)) (deleted bool, err error) {
+	err = orchestrator.CloseUnattended(context.Background(), f.database, orchestrator.ToolDeps{
 		Run:          func(context.Context, int64) (askanswer.LiveRun, bool, error) { return askanswer.LiveRun{}, false, nil },
 		Stop:         func(context.Context, int64, uint64) error { return nil },
 		CloseReady:   func(context.Context, int64, int64) error { return nil },
-		Close:        orchestratorClose(f.database, log.New(io.Discard, "", 0), closeCleanupLock(f.dbPath(), cleanupLockWait), noRuns),
+		Close:        orchestratorClose(f.database, log.New(io.Discard, "", 0), closeCleanupLock(f.dbPath(), cleanupLockWait), runs),
 		NotifyClosed: func(context.Context, int64, int64) error { return nil },
 	}, watchmanact.CloseRequest{
 		WorkbenchID: f.wb, SessionID: f.session,
 		Still: func(context.Context, *sql.Tx) error {
-			if taken {
+			if *taken {
 				return watchmanact.ErrNotClosable
 			}
 			return nil
 		},
-		Marked: func(*sql.Tx, string, bool) error { taken = takeBack; return nil },
+		Marked: func(*sql.Tx, string, bool) error { onMark(); return nil },
 		With:   func(*sql.Tx) error { deleted = true; return nil },
 	})
+	return deleted, err
+}
+
+// TestClose_TakenBackDuringTheHostRead: a read of the session host takes
+// seconds, and the owner may take the session back meanwhile. Whichever read
+// that is, the cleanup removes nothing after it.
+func TestClose_TakenBackDuringTheHostRead(t *testing.T) {
+	for read := 1; ; read++ {
+		f := newCleanupFixture(t)
+		root := f.pushedWorktree("wt", "feat/x")
+		left := func() string {
+			_, err := os.Stat(root)
+			return fmt.Sprintf("worktree %v, branch %q", err == nil, gitOut(t, f.repo, "branch", "--list", "feat/x"))
+		}
+		taken, reads, atRead := false, 0, ""
+		_, err := f.closeWhile(&taken, func() {}, func(context.Context) (map[int64]time.Time, error) {
+			if reads++; reads == read {
+				taken, atRead = true, left()
+			}
+			return map[int64]time.Time{}, nil
+		})
+		if !taken {
+			require.NoError(t, err)
+			require.Greater(t, read, 2, "the cleanup asks the host again before it removes")
+			assert.NoDirExists(t, root)
+			return
+		}
+		assert.Equal(t, atRead, left(), "taken back during read %d", read)
+	}
+}
+
+func closeAfterMark(t *testing.T, takeBack bool) {
+	f := newCleanupFixture(t)
+	root := f.pushedWorktree("wt", "feat/x")
+	taken := false
+	deleted, err := f.closeWhile(&taken, func() { taken = takeBack }, noRuns)
 	assert.Equal(t, !takeBack, deleted)
 	if !takeBack {
 		require.NoError(t, err)

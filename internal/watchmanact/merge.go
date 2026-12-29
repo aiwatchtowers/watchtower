@@ -523,15 +523,20 @@ func (t *Twin) mergePlaceOf(ctx context.Context, it db.WatchmanItem) (mergePlace
 		return p, ghErr(err)
 	}
 	p.def = def
-	confirmed := ""
-	if it.OwnerMergeAsk.Ask == "settle" && it.OwnerMergeCard != nil {
-		// "Settle anyway" runs no git: the pass that wrote the card found the
-		// umbrella he confirmed (settlesUnchecked).
-		confirmed = it.OwnerMergeCard.Base
+	// Looked up anew for "Settle anyway" too: the owner's word is for the place
+	// on his card, and the umbrella's target may have moved since. That pass
+	// runs no git for a pair of folders an earlier one found to be one
+	// repository.
+	known := t.oneRepo
+	if it.OwnerMergeAsk.Ask != "settle" {
+		known = nil
 	}
-	p.umbrella, p.umbrellaTarget, err = umbrellaIn(ctx, t, p.dir, confirmed, it.WorkbenchID, start, def)
+	p.umbrella, p.umbrellaTarget, err = umbrellaIn(ctx, t, p.dir, known, it.WorkbenchID, start, def)
 	return p, err
 }
+
+// folderPair is an ancestor's folder and the checkout asked about.
+type folderPair struct{ target, dir string }
 
 // itemFolder is the checkout a merge item was queued for: its pinned
 // workbench folder, else the workbench's home folder (the drift check's
@@ -572,22 +577,27 @@ func (t *Twin) folderPath(ctx context.Context, workbenchID int64, id sql.NullInt
 // umbrella in its own repository, or by a pull request). read runs git, only
 // for an ancestor whose folder is not dir itself.
 func UmbrellaIn(ctx context.Context, d *db.DB, read RunFunc, dir string, workbenchID, start int64, def ...string) (string, int64, error) {
-	return umbrellaIn(ctx, &Twin{d: TwinDeps{DB: d, ReadRun: read}}, dir, "", workbenchID, start, def...)
+	return umbrellaIn(ctx, &Twin{d: TwinDeps{DB: d, ReadRun: read}}, dir, nil, workbenchID, start, def...)
 }
 
-// umbrellaIn is UmbrellaIn on t; confirmed ("" = none) is an umbrella whose
-// repository was checked before, taken with no git.
-func umbrellaIn(ctx context.Context, t *Twin, dir, confirmed string, workbenchID, start int64, def ...string) (string, int64, error) {
+// umbrellaIn is UmbrellaIn on t; pairs in known (nil = none) are one repository
+// without asking git. What it finds goes into t.oneRepo.
+func umbrellaIn(ctx context.Context, t *Twin, dir string, known map[folderPair]bool, workbenchID, start int64, def ...string) (string, int64, error) {
 	d := t.d.DB
 	takes := func(tg *db.Target) (bool, error) {
-		if confirmed != "" && strings.TrimSpace(tg.Branch) == confirmed {
-			return true, nil
-		}
 		folder, err := t.targetFolder(ctx, workbenchID, tg)
 		if err != nil {
 			return false, err
 		}
-		return t.sameRepo(ctx, folder, dir)
+		pair := folderPair{folder, dir}
+		if known[pair] {
+			return true, nil
+		}
+		same, err := t.sameRepo(ctx, folder, dir)
+		if err == nil && t.oneRepo != nil {
+			t.oneRepo[pair] = same
+		}
+		return same, err
 	}
 	var own string
 	var ownID int64

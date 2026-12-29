@@ -350,7 +350,7 @@ var displayOnlyReadersAt = map[string]string{
 	"db/watchman_feed.go:watchmanGuardCursor":           "the highest client_key of a goal chat's command lines, the minute pass's cursor; no chat text",
 	"db/watchman_feed.go:watchmanStatusLines":           "asks which status changes already have their line, by client_key; no chat text",
 	"db/watchman_feed.go:watchmanSessionLines":          "asks which stops of a session already have their line, by client_key; no chat text",
-	"watchmanact/close_merged.go:closeNote":             "asks whether the line about a kept session was already said, by client_key; no chat text",
+	"watchmanact/close_merged.go:keptNote":              "asks which line about a kept session was said last, by client_key; no chat text",
 	"db/watchman_chat_note.go:InsertWatchmanChatNoteTx": "inserts a decision line, a goal's report, the hand-over line or a line's delivery note into the goal's chat under its leaf, no chat text read",
 	"sessionmsg/delivery/goal_notes.go:goalLines":       "finds a goal line's chat and which of its notes are there, by client_key; no chat text",
 	"watchmangoal/compose_lines.go:latestLines":         "reads the client_key of a goal line's waiting note; no chat text",

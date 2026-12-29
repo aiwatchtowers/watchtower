@@ -167,8 +167,9 @@ const orchestratorCloseListTimeout = 10 * time.Second
 // from the session host's list as the hub's closeWithRuns does: Live before
 // the cleanup, LiveNow for its re-check before each removal, so a worktree
 // another live session (or a run restarted meanwhile) works in is kept. Each
-// read asks the close's own guard first (orchestrator.CloseGuard). A list that
-// fails runs nothing. Kept items come back in the owner's words.
+// read asks the close's own guard after the list (orchestrator.CloseGuard): the
+// list may take seconds, and the guard is the last word before a removal. A
+// list that fails runs nothing. Kept items come back in the owner's words.
 func orchestratorClose(database *db.DB, logger *log.Logger, lock func(context.Context, string) (func(), error),
 	runs func(context.Context) (map[int64]time.Time, error)) func(context.Context, int64, int64) (orchestrator.CloseOutcome, error) {
 	run := daemonSessionClose(database, logger, lock)
@@ -176,10 +177,14 @@ func orchestratorClose(database *db.DB, logger *log.Logger, lock func(context.Co
 		guard := ctx // the guard's own; the cleanup may ask on another context
 		// A close whose session was taken back meanwhile removes nothing more.
 		liveNow := func(ctx context.Context) ([]int64, error) {
+			live, err := liveSessionIDs(ctx, runs)
+			if err != nil {
+				return nil, err
+			}
 			if err := orchestrator.CloseGuard(guard); err != nil {
 				return nil, err //nolint:wrapcheck // says why
 			}
-			return liveSessionIDs(ctx, runs)
+			return live, nil
 		}
 		live, err := liveNow(ctx)
 		if err != nil {

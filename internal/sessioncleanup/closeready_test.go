@@ -140,9 +140,29 @@ func TestCloseReady_SharedPlaceNotItsOwn(t *testing.T) {
 func TestCloseReady_HalfDoneCleanup(t *testing.T) {
 	f := newFixture(t)
 	writeFile(t, filepath.Join(f.repo, "draft.txt"), "the owner's")
+	gone := filepath.Join(f.repo, ".claude", "worktrees", "gone")
+	f.record(gone, "feat/x")
 	f.store.activity = []SessionActivity{{ID: testSession, WorkbenchID: testWorkbench, Title: "own",
-		AgentCwd: filepath.Join(f.repo, ".claude", "worktrees", "gone")}}
+		AgentCwd: filepath.Join(gone, "internal")}}
 	wantBlocks(t, f, nil, "")
+}
+
+// TestCloseReady_DeletedFolderOfTheMainCheckout: a folder that is gone, with no
+// record of a worktree of the session there, was a folder of the checkout
+// around it: what that holds may be the session's work.
+func TestCloseReady_DeletedFolderOfTheMainCheckout(t *testing.T) {
+	for _, dirty := range []bool{true, false} {
+		f := newFixture(t)
+		want := ""
+		if dirty {
+			writeFile(t, filepath.Join(f.repo, "draft.txt"), "wip")
+			want = "uncommitted changes"
+		}
+		f.record(f.repo, "main")
+		f.store.activity = []SessionActivity{{ID: testSession, WorkbenchID: testWorkbench, Title: "own",
+			AgentCwd: filepath.Join(f.repo, "tools", "old")}}
+		wantBlocks(t, f, nil, want)
+	}
 }
 
 // TestCloseReady_UnknownPlace: a close that cannot say where the agent works

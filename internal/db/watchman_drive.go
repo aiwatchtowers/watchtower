@@ -348,6 +348,13 @@ func readSessionIDs(ctx context.Context, q Querier, query string, targetID int64
 	return out, rows.Err()
 }
 
+// watchmanTargetMergesSQL is what WatchmanTargetMerges reads after its columns:
+// target ?1 on workbench ?2, whose home folder is ?3. watchmanCloseDueSQL reads
+// the same items.
+var watchmanTargetMergesSQL = ` FROM watchman_items wi WHERE ` + watchmanTargetItemsSQL + `
+		AND wi.kind = 'merge' AND wi.state = 'done'
+		AND ` + strings.ReplaceAll(watchmanMergeFolderSQL, ":home", "?3") + ` = COALESCE((SELECT own.workbench_folder_id FROM targets own WHERE own.id = ?1), ?3)`
+
 // WatchmanTargetMerges are the finished merge items of targetID's subtree in
 // the target's own repository (its folder, NULL = the home folder; a merge
 // in another folder of the workbench is another repository's), oldest first
@@ -361,10 +368,7 @@ func (db *DB) WatchmanTargetMerges(ctx context.Context, targetID int64) ([]Watch
 	if err != nil {
 		return nil, fmt.Errorf("reading the home folder of workbench %d: %w", project, err)
 	}
-	folder := strings.ReplaceAll(watchmanMergeFolderSQL, ":home", "?3")
-	rows, err := db.QueryContext(ctx, ticketSubtreeCTE+` SELECT `+watchmanItemCols+` FROM watchman_items wi WHERE `+watchmanTargetItemsSQL+`
-		AND wi.kind = 'merge' AND wi.state = 'done'
-		AND `+folder+` = COALESCE((SELECT workbench_folder_id FROM targets WHERE id = ?1), ?3)
+	rows, err := db.QueryContext(ctx, ticketSubtreeCTE+` SELECT `+watchmanItemCols+watchmanTargetMergesSQL+`
 		ORDER BY COALESCE(wi.decided_at, wi.created_at), wi.id`, targetID, project, home)
 	if err != nil {
 		return nil, fmt.Errorf("reading the merges of target %d: %w", targetID, err)

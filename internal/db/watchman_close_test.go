@@ -26,7 +26,7 @@ func closable(t *testing.T, d *DB, only int64) []int64 {
 func landed(t *testing.T, d *DB, wb, s, leaf int64) int64 {
 	t.Helper()
 	res, err := d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, state, outcome, created_at, decided_at)
-		VALUES (?, ?, ?, 'merge', 'round', ?, 'done', 'merged', '2026-12-01T10:00:00Z', '2026-12-01T11:00:00Z')`, wb, s, leaf, 1000+s)
+		VALUES (?, ?, ?, 'merge', 'round', (SELECT 1000 + COUNT(*) FROM watchman_items), 'done', 'merged', '2026-12-01T10:00:00Z', '2026-12-01T11:00:00Z')`, wb, s, leaf)
 	require.NoError(t, err)
 	id, _ := res.LastInsertId()
 	return id
@@ -128,7 +128,42 @@ func TestPruneWatchmanArming_KeepsAnOwedClose(t *testing.T) {
 
 	run(`DELETE FROM watchman_arming WHERE scope = 'session'`) // Take back
 	assert.Empty(t, closable(t, a.d, 0), "taken back")
+
+	// Only a merge MergedHeads accepts keeps the row: the last one, in the
+	// target's own repository.
+	first := landed(t, a.d, a.wb, s, a.other)
+	last := landed(t, a.d, a.wb, s, a.other)
+	res, err := a.d.Exec(`INSERT INTO workbench_folders (workbench_id, name, folder_path, position, added_by) VALUES (?, 'api', '/tmp/api', 9, 'owner')`, a.wb)
+	require.NoError(t, err)
+	api, _ := res.LastInsertId()
+	merged := func() {
+		run(`UPDATE watchman_items SET target_id = ?, outcome = 'merged', rationale = '', workbench_folder_id = NULL WHERE kind = 'merge'`, a.other)
+		run(`UPDATE targets SET workbench_folder_id = NULL`)
+	}
+	for _, tc := range []struct {
+		name, sql string
+		args      []any
+	}{
+		{"last one settled by owner", `UPDATE watchman_items SET rationale = ? WHERE id = ?`, []any{WatchmanSettledByOwner, last}},
+		{"last one parked", `UPDATE watchman_items SET outcome = 'parked' WHERE id = ?`, []any{last}},
+		{"item of another target", `UPDATE watchman_items SET target_id = ?, workbench_folder_id = ? WHERE kind = 'merge'`, []any{a.l1, api}},
+		{"target moved to another repository", `UPDATE targets SET workbench_folder_id = ? WHERE id = ?`, []any{api, a.other}},
+	} {
+		merged()
+		arm()
+		require.Equal(t, 1, left(), tc.name)
+		run(tc.sql, tc.args...)
+		assert.Empty(t, closable(t, a.d, 0), tc.name)
+		assert.Zero(t, left(), tc.name)
+	}
+	merged()
 	arm()
+	run(`UPDATE watchman_items SET outcome = 'parked' WHERE id = ?`, first)
+	assert.Equal(t, 1, left(), "an earlier one parked: the last one landed")
+	run(`UPDATE watchman_items SET target_id = ? WHERE kind = 'merge'`, a.l1)
+	assert.Equal(t, 1, left(), "the session's own merges in the target's repository count, as they do for the close")
+	assert.Equal(t, []int64{s}, closable(t, a.d, 0))
+
 	run(`UPDATE targets SET status = 'in_progress' WHERE id = ?`, a.other)
 	assert.Zero(t, left(), "its leaf is open again")
 	arm()

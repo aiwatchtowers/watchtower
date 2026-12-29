@@ -653,8 +653,9 @@ func mergeChosen(q db.Querier, workbench int64, given *string) error {
 }
 
 // TakeBack removes sessionID's arming row and keeps a copy for UndoTakeBack
-// in the same transaction, then runs the arming effects. The goal, the
-// criteria and the instruction stay.
+// in the same transaction, then runs the arming effects. A close of the session
+// that the twin began and did not settle ends there too. The goal, the criteria
+// and the instruction stay.
 func TakeBack(ctx context.Context, deps Deps, sessionID int64, origin string) (TakeBackResult, error) {
 	if _, ok := origins[origin]; !ok {
 		return TakeBackResult{}, fmt.Errorf("unknown take back origin %q", origin)
@@ -674,6 +675,9 @@ func TakeBack(ctx context.Context, deps Deps, sessionID int64, origin string) (T
 				return &CoveredError{Session: sessionID, Target: target}
 			}
 			return fmt.Errorf("session %d %w", sessionID, ErrNotArmed)
+		}
+		if err := db.LiftUncoveredCloses(ctx, tx); err != nil {
+			return err
 		}
 		res = TakeBackResult{Scope: a.Scope, RefID: a.RefID, ArmedBy: a.ArmedBy, TakenAt: deps.now()}
 		if res.CoveredBy, err = coveringTarget(ctx, tx, sessionID); err != nil {

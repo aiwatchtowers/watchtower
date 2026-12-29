@@ -82,12 +82,8 @@ func (b *builder) workedInBlock(ctx context.Context, heads []string) string {
 		return "where the session works is not known"
 	}
 	in := b.worktreeOf(cwd)
-	if in == nil || in == &b.repo.worktrees[0] {
-		// A close that died after it removed the session's worktree: nothing of
-		// it is left there, and the folder around it is not where it worked.
-		if _, err := os.Stat(cwd); errors.Is(err, fs.ErrNotExist) {
-			return ""
-		}
+	if b.inRemovedWorktree(cwd, in) {
+		return ""
 	}
 	if in == nil {
 		if gitbin.InsideRepository(cwd) {
@@ -115,6 +111,23 @@ func (b *builder) workedInBlock(ctx context.Context, heads []string) string {
 		return ""
 	}
 	return fmt.Sprintf("the session works in %s: %s", filepath.Base(in.Root), why)
+}
+
+// inRemovedWorktree reports whether cwd lay in a worktree of the session that
+// is gone (a close died after it removed it): nothing is left there, and the
+// checkout in around it (nil = none) is not where it worked. Only the session's
+// own record of that worktree says so; any other folder that is gone was a
+// folder of in, whose state still counts.
+func (b *builder) inRemovedWorktree(cwd string, in *worktree) bool {
+	for root := range b.ledgerRoots {
+		if !pathWithin(cwd, root) || (in != nil && len(root) <= len(in.Root)) {
+			continue
+		}
+		if _, err := os.Stat(root); errors.Is(err, fs.ErrNotExist) {
+			return true
+		}
+	}
+	return false
 }
 
 // worktreeOf is the innermost worktree of the repository that holds cwd, nil =

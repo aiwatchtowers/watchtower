@@ -354,11 +354,44 @@ func TestCloseMerged_OneLineForEachReason(t *testing.T) {
 	assert.Equal(t, want, kept(&CloseRefusal{Why: unmerged}), "the next try finds it stopped")
 	twin = NewTwin(e.twin.d)
 	assert.Equal(t, want, kept(&CloseRefusal{Why: unmerged}), "a new process does not know who stopped it")
-	assert.Equal(t, want, kept(&CloseRefusal{Why: dirty}))
+	want = append(want, "**Kept** · session #2 after its merge: "+dirty)
+	assert.Equal(t, want, kept(&CloseRefusal{Why: dirty}), "an earlier reason that holds again is the last line again")
+	assert.Equal(t, want, kept(&CloseRefusal{Why: dirty}), "and is said once")
 
 	const shared = "worktree wt: another session works in it"
 	want = append(want, "**Kept** · session #2 after its merge: "+shared)
 	assert.Equal(t, want, kept(&CloseRefusal{Why: shared}), "a new reason is said, stopped or not")
+}
+
+// A reason that differs only in its numbers is the same reason; another name is
+// another one.
+func TestCloseMerged_ChangingNumbersAreOneReason(t *testing.T) {
+	e := newCloseEnv(t)
+	for i, why := range []string{
+		"worktree wt: session #7 works in it (process 4711), at 1f0c9ab2",
+		"worktree wt: session #12 works in it (process 99), at 77e01d4",
+		"worktree task-41: uncommitted changes",
+		"worktree task-42: uncommitted changes",
+	} {
+		e.refuse = func(int64) error { return &CloseRefusal{Why: why} }
+		e.advance(closeRetryAfter)
+		e.pass()
+		assert.Len(t, e.lines(), []int{1, 1, 2, 3}[i], why)
+	}
+}
+
+// A refusal known when the daemon stops is still said: the next process may
+// never learn it (a session taken back leaves its list).
+func TestCloseMerged_SaysTheRefusalWhenTheDaemonStops(t *testing.T) {
+	e := newCloseEnv(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e.refuse = func(int64) error {
+		cancel()
+		return &CloseRefusal{Why: "it was taken back; its worktree was already removed"}
+	}
+	_, _ = e.twin.CloseMerged(ctx)
+	assert.Equal(t, []string{"**Kept** · session #2 after its merge: it was taken back; its worktree was already removed"}, e.lines())
 }
 
 // The line goes with the delete: one that cannot be written keeps the row.

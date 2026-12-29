@@ -123,7 +123,7 @@ var lookupByID = map[string]allowedRead{
 	// Watchman's close after a merge.
 	"internal/db/watchman_arming.go:wmArmingPrunedTail":    {1, "one arming row's session by its id: a session marked by its close keeps the row until the delete, or the close's own re-read would take the pruned row for a Take back"},
 	"internal/db/watchman_close.go:DB.SettleWatchmanClose": {1, "one row's delete mark by its id: a close that died half-way takes back the mark it made"},
-	"internal/db/watchman_close.go:watchmanCloseDueSQL":    {1, "the merge items of a target's sessions: one being deleted still merged what it merged"},
+	"internal/db/watchman_close.go:LiftUncoveredCloses":    {1, "one row's target by its id: the owner's Take back lifts the mark of the close it ends, so the row it reads is a deleting one"},
 	// tuning: the goal chat's report read.
 	"internal/tuning/tools_read.go:sessionIDsOf":      {1, "goal chat's ownership check of a shared agent uuid: rows being deleted still own analytics events the report reads, so leaving them out leaks scope (a deleting row refuses the read, fail closed)"},
 	"internal/sessionreport/scope.go:workbenchLinks":  {1, "target links of sessions chosen elsewhere"},

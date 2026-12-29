@@ -6,22 +6,28 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strconv"
+	"strings"
 
 	"watchtower/internal/agentkind"
 )
 
 // watchmanCloseDueSQL is the SQL test that a targets row's session is due its
-// close: the target is a done leaf and the merge step merged work of it. The
-// close pass (WatchmanClosableSessionsOn) and the prune that must not drop a
-// session still waiting for that pass (WatchmanSessionArmingPrunedSQL) share
-// it. It is wider than watchmanact.MergedHeads, the judge of the merge.
-const watchmanCloseDueSQL = `targets.status = 'done' AND ` + watchmanLeafSQL + `
-			  AND EXISTS (SELECT 1 FROM watchman_items wm
-			       WHERE wm.kind = 'merge' AND wm.state = 'done' AND wm.outcome = 'merged'
-			         AND wm.rationale IS NOT '` + WatchmanSettledByOwner + `'
-			         AND (wm.target_id = targets.id OR (wm.ref_kind = 'target' AND wm.ref_id = targets.id)
-			           OR wm.session_id IN (SELECT s.id FROM terminal_sessions s WHERE s.target_id = targets.id)))`
+// close: the target is a done leaf, and the last of its WatchmanTargetMerges
+// landed and was not settled by the owner without a check. The close pass
+// (WatchmanClosableSessionsOn) and the prune that must not drop a session
+// still waiting for that pass (WatchmanSessionArmingPrunedSQL) share it. It is
+// the rule of watchmanact.MergedHeads, the judge of the merge: one that
+// MergedHeads refuses must not be due here, or its row would never be pruned.
+var watchmanCloseDueSQL = `targets.status = 'done' AND ` + watchmanLeafSQL + `
+			  AND COALESCE((` + strings.NewReplacer("?1", "targets.id", "?2", "targets.project_id", "?3", watchmanHomeOfTargetSQL).Replace(
+	ticketSubtreeCTE+` SELECT wi.outcome = 'merged' AND wi.rationale IS NOT '`+WatchmanSettledByOwner+`'`+watchmanTargetMergesSQL) + `
+			       ORDER BY COALESCE(wi.decided_at, wi.created_at) DESC, wi.id DESC LIMIT 1), 0)`
+
+// watchmanHomeOfTargetSQL is homeFolderOrZero of a targets row's workbench.
+const watchmanHomeOfTargetSQL = `COALESCE((SELECT f.id FROM workbench_folders f JOIN projects p ON p.id = f.workbench_id
+			         WHERE f.workbench_id = targets.project_id ` + homeFolderOrderSQL + `), 0)`
 
 // WatchmanClosableSessions are the sessions the twin may close after their
 // merge (spec 2026-12-29-watchman-manager §4.6), finished ones too, by id:
@@ -30,9 +36,8 @@ const watchmanCloseDueSQL = `targets.status = 'done' AND ` + watchmanLeafSQL + `
 // (watchmanCloseDueSQL), no agent session names it as its parent, and nothing
 // of it is still waited for: no open ask, no twin item still to be decided, no
 // next session its hand-over owes. only != 0 asks about that session alone.
-// Whether the merge is evidence for this session, and whether anything unsaved
-// is left, is not read here (watchmanact.MergedHeads,
-// sessioncleanup.CloseChecks).
+// Which heads were merged, and whether anything unsaved is left, is not read
+// here (watchmanact.MergedHeads, sessioncleanup.CloseChecks).
 func (db *DB) WatchmanClosableSessions(ctx context.Context, only int64) ([]ArmedSession, error) {
 	return WatchmanClosableSessionsOn(ctx, db, only)
 }
@@ -96,9 +101,59 @@ func DropWatchmanCloseIntent(ctx context.Context, tx *sql.Tx, session int64) (bo
 	return rowsChanged(res, fmt.Sprintf("forgetting the close of session %d", session))
 }
 
-// WatchmanCloseIntents are the closes the twin has not settled.
+// LiftUncoveredCloses ends, in the transaction of the owner's Take back (or
+// disarm), each unsettled close of a session that has no coverage of its own
+// left: its mark goes, if the row still carries the close's stamp, and its
+// intent, so no "Closed" line follows. The app's launch requeue then finds no
+// mark, its delete by the old stamp removes nothing, and a close under way gets
+// ErrCloseMarkLost. A worktree already removed is not brought back. A row
+// already gone was closed before the owner came: its intent stays for the line
+// (SettleWatchmanClose). A mark with no intent is another writer's delete, the
+// owner's own among them, and stays.
+func LiftUncoveredCloses(ctx context.Context, tx *sql.Tx) error {
+	intents, err := watchmanCloseIntentsOn(ctx, tx)
+	if err != nil {
+		return err
+	}
+	for _, i := range intents {
+		var covered bool
+		err := tx.QueryRowContext(ctx, armedTargetsCTE(watchmanArmingTable)+`
+			SELECT EXISTS (SELECT 1 FROM watchman_arming a WHERE a.scope = 'session' AND a.ref_id = ts.id)
+			    OR EXISTS (SELECT 1 FROM sub WHERE sub.id = ts.target_id)
+			FROM terminal_sessions ts WHERE ts.id = ?`, i.SessionID).Scan(&covered)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && covered) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("reading who covers session %d: %w", i.SessionID, err)
+		}
+		if err := i.liftMark(ctx, tx); err != nil {
+			return err
+		}
+		if _, err := DropWatchmanCloseIntent(ctx, tx, i.SessionID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// liftMark takes the close's own mark off its session; another's stays.
+func (i WatchmanCloseIntent) liftMark(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `UPDATE terminal_sessions SET delete_requested_at = NULL WHERE id = ? AND delete_requested_at = ?`, i.SessionID, i.Stamp)
+	if err != nil {
+		return fmt.Errorf("taking the close mark off session %d: %w", i.SessionID, err)
+	}
+	return nil
+}
+
+// WatchmanCloseIntents are the closes the twin has not settled. One that
+// cannot be read is logged and left out: it must not keep the others hidden.
 func (db *DB) WatchmanCloseIntents(ctx context.Context) ([]WatchmanCloseIntent, error) {
-	rows, err := db.QueryContext(ctx, `SELECT workbench_id, cursor FROM watchman_cursors
+	return watchmanCloseIntentsOn(ctx, db)
+}
+
+func watchmanCloseIntentsOn(ctx context.Context, q Querier) ([]WatchmanCloseIntent, error) {
+	rows, err := q.QueryContext(ctx, `SELECT workbench_id, cursor FROM watchman_cursors
 		WHERE source GLOB '`+watchmanCloseSource+`*' ORDER BY workbench_id, source`)
 	if err != nil {
 		return nil, fmt.Errorf("listing watchman's unsettled closes: %w", err)
@@ -113,7 +168,9 @@ func (db *DB) WatchmanCloseIntents(ctx context.Context) ([]WatchmanCloseIntent, 
 		}
 		var i WatchmanCloseIntent
 		if err := json.Unmarshal([]byte(raw), &i); err != nil {
-			return nil, fmt.Errorf("reading an unsettled close of workbench %d: %w", wb, err)
+			// Not its text: this package cannot redact it (logredact imports it).
+			log.Printf("db: an unsettled close of workbench %d is unreadable (%T, %d bytes); skipped", wb, err, len(raw))
+			continue
 		}
 		i.WorkbenchID = wb
 		out = append(out, i)
@@ -126,8 +183,9 @@ func (db *DB) WatchmanCloseIntents(ctx context.Context) ([]WatchmanCloseIntent, 
 
 // SettleWatchmanClose ends the unsettled close i, in one transaction, so a
 // crash leaves it whole for the next pass. The row can have two other writers:
-// the app's launch requeue, which finishes a marked delete, and the owner. The
-// first to delete the row or change its stamp wins:
+// the app's launch requeue, which finishes a marked delete, and the owner,
+// whose Take back ends the close itself (LiftUncoveredCloses). The first to
+// delete the row or change its stamp wins:
 //   - the row is gone: closed runs, once, whoever deleted it;
 //   - the row still carries the close's stamp: the mark is taken back (true),
 //     so the session is listed again and closed anew with every check;
@@ -146,7 +204,7 @@ func (db *DB) SettleWatchmanClose(ctx context.Context, i WatchmanCloseIntent, cl
 		if err != nil || at.String != i.Stamp {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE terminal_sessions SET delete_requested_at = NULL WHERE id = ? AND delete_requested_at = ?`, i.SessionID, i.Stamp)
+		err = i.liftMark(ctx, tx)
 		lifted = err == nil
 		return err
 	})

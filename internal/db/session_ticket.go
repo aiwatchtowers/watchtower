@@ -33,7 +33,7 @@ func (db *DB) SessionTicket(sessionID int64) (int64, error) {
 // ticketSubtreeCTE is targetID (?1) and its descendants on workbench ?2's
 // board; UNION ends the walk on a row already seen.
 const ticketSubtreeCTE = `WITH RECURSIVE down(id) AS (
-		SELECT id FROM targets WHERE id = ?1 AND project_id = ?2
+		SELECT top.id FROM targets top WHERE top.id = ?1 AND top.project_id = ?2
 		UNION
 		SELECT t.id FROM targets t JOIN down ON t.parent_id = down.id WHERE t.project_id = ?2
 	)`

@@ -591,6 +591,23 @@ func TestWatchmanMerge_SettleAnywayWithoutCheck(t *testing.T) {
 	e.wantOffGate()
 }
 
+// The umbrella target moved to another repository, its branch named the same,
+// after the owner saw the card: his word was about the other place, so nothing
+// is settled.
+func TestWatchmanMerge_SettleAnywayAfterTheUmbrellaMoved(t *testing.T) {
+	e := stoppedTask(t)
+	e.notLanded()
+	_, err := e.db.Exec(`UPDATE targets SET workbench_folder_id = ? WHERE branch = 'feature/billing'`, e.addFolder("/tmp/other"))
+	e.must(err)
+	e.set(func(g *fakeGH) { g.repos = map[string]string{"/tmp/other": "/tmp/other/.git"} })
+	e.ask("settle")
+	e.run()
+	it := e.full(e.itemID)
+	assert.NotEqual(t, OutcomeMerged, it.Outcome)
+	assert.NotEqual(t, db.WatchmanSettledByOwner, it.Rationale)
+	assert.NotEqual(t, "done", e.targetStatus(e.target))
+}
+
 // A settle forced into the row where it is not allowed is not served: the
 // pass checks the card itself, clears the gesture and waits on.
 func TestWatchmanMerge_SettleRefusedByPassOnPR(t *testing.T) {

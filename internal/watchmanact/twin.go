@@ -181,10 +181,13 @@ type Twin struct {
 	// settingsUnread holds the merge items whose unreadable auto_merge was
 	// logged, unknownSince when GitHub first said UNKNOWN on a merge item's PR
 	// since it last knew its mergeability, stopOwed the fix session a merge
-	// item has yet to tell that the owner merges (all guarded by merging).
+	// item has yet to tell that the owner merges, oneRepo what git last said of
+	// an umbrella's folder and a checkout, for "Settle anyway" (all guarded by
+	// merging).
 	settingsUnread map[int64]bool
 	unknownSince   map[int64]time.Time
 	stopOwed       map[int64]int64
+	oneRepo        map[folderPair]bool
 	// fixDropped maps a merge item to the time of its fix request whose line was
 	// dropped untyped (fixStillOurs): the next pass takes that request back.
 	fixDropped sync.Map
@@ -257,7 +260,7 @@ func NewTwin(d TwinDeps) *Twin {
 	if d.After == nil {
 		d.After = func(d time.Duration, f func()) { time.AfterFunc(d, f) }
 	}
-	return &Twin{d: d, starting: map[int64]bool{}, settingsUnread: map[int64]bool{}, unknownSince: map[int64]time.Time{}, stopOwed: map[int64]int64{}, helperWaits: map[int64]helperWait{}, closeAfter: map[int64]time.Time{}, closeStopped: map[int64]bool{}}
+	return &Twin{d: d, starting: map[int64]bool{}, settingsUnread: map[int64]bool{}, unknownSince: map[int64]time.Time{}, stopOwed: map[int64]int64{}, oneRepo: map[folderPair]bool{}, helperWaits: map[int64]helperWait{}, closeAfter: map[int64]time.Time{}, closeStopped: map[int64]bool{}}
 }
 
 // twinKinds are the item kinds this worker leases, each with the ref kind

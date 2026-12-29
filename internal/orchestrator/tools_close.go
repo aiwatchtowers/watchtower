@@ -78,7 +78,7 @@ func uncovered(err error) error {
 	case errors.Is(err, watchmanact.ErrNotClosable):
 		return inWords("it was taken back or is no longer to be closed", err)
 	case errors.Is(err, db.ErrCloseMarkLost):
-		return inWords("it was reopened or is being closed elsewhere", err)
+		return inWords("it was taken back, reopened or is being closed elsewhere", err)
 	}
 	return inWords("whether it is still handed to Watchman could not be read", err)
 }
@@ -571,7 +571,7 @@ func removeFolder(ctx context.Context, deps ToolDeps, id int64) (err error) {
 // stopped.
 func kept(ctx context.Context, d *db.DB, c closing, what string) sessionResult {
 	if !clearMark(ctx, d, c.id, c.stamp) {
-		what += "; the row stays hidden until the app's next launch"
+		what += "; the row " + staysHidden
 	}
 	return keptResult(c.id, c.stopped, what)
 }
@@ -582,12 +582,18 @@ func clearCloseMark(ctx context.Context, d *db.DB, id int64, stamp string) strin
 	if clearMark(ctx, d, id, stamp) {
 		return "it is visible again"
 	}
-	return "it stays hidden until the app's next launch"
+	return "it " + staysHidden
 }
 
+// staysHidden says what becomes of a row whose mark could not be taken back.
+// Who comes first is not known: the app's recovery of marked rows (at its launch
+// or when its watch of the hub reconnects) finishes the delete, or, for a close
+// of the twin's own, its next pass shows the row again
+// (watchmanact.Twin.SettleCloses).
+const staysHidden = "stays hidden until Watchtower tries again"
+
 // clearMark clears this close's stamp (never another writer's), each try on
-// a context of its own; one retry. false when both failed: the Desktop's
-// launch recovery of marked rows takes the row over.
+// a context of its own; one retry. false when both failed (staysHidden).
 func clearMark(ctx context.Context, d *db.DB, id int64, stamp string) bool {
 	for range 2 {
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeClearTimeout)
