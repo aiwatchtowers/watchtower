@@ -24,6 +24,8 @@ This file says what to build and how it fails. The plan splits it into tasks. So
 | D10 | After Create in Targets the new target opens on the right. Brainstorm stands in its Details, beside the Intent, for as long as the target is open | asks #1547, #1556 |
 | D11 | The sheet has only button names and keys; explanations are tooltips | ask #1561 |
 | D12 | Brainstorm on a target that already has a conversation opens a new chat tab | ask #1563 |
+| D13 | Create itself calls no AI. The page that opens after it prepares its Next step as every target's page does | ask #1598 |
+| D14 | A brainstorm whose text got no reply (no provider, a failed run) stays in the chat as a message with Retry. Brainstorm pressed again with the same text retries it in the same tab | ask #1598 |
 
 Choices made while writing this spec (the builder's part of the design, or a reading of it):
 
@@ -268,7 +270,7 @@ The goals start unchosen. Continue works with none chosen and still goes through
 
 **The sheet** (screen 6)
 
-- **Create** (Enter) is the prominent button. The first non-empty line is the title; everything after it is the target's Intent. A line longer than 120 characters is cut at a word boundary and ends with "…", as today (one unbroken word is cut at 120). The whole line then opens the Intent, so no text is lost. No AI, no due date.
+- **Create** (Enter) is the prominent button. The first non-empty line is the title; everything after it is the target's Intent. A line longer than 120 characters is cut at a word boundary and ends with "…", as today (one unbroken word is cut at 120). The whole line then opens the Intent, so no text is lost. No AI, no due date. The page that opens afterwards prepares its Next step as for any target (D13).
 - **Brainstorm** (⌘Enter) creates the target the same way, then opens its chat with the brainstorm instructions.
 - **Split into several…** is "Extract with AI" with a new name.
 - Shift+Enter is a new line, as now. The iPhone sheet does not change.
@@ -284,14 +286,14 @@ The goals start unchosen. Continue works with none chosen and still goes through
 
 **Brainstorm on the target's page** (screen 14). The button stands in Details beside the Intent heading and is there while the target is open (not done or dismissed), whether or not it has chats (D10). It saves an Intent still being typed, then sends the current title and Intent. The page switches to Assistant. If that save fails, nothing is sent, and the page stays on Details and shows the reason. While this target's brainstorm is waiting to start or its first reply is being written, the button is disabled.
 
-**Which chat it uses** (D12). If the active chat has no messages, that one. Otherwise a new chat tab, named by C13; the other chats keep their messages, their behaviour and any reply being written. The new chat does not see the old conversations, only the target. An empty chat that is used gets the same name, unless the owner has named it.
+**Which chat it uses** (D12). If the active chat has no messages, that one. Otherwise a new chat tab, named by C13; the other chats keep their messages, their behaviour and any reply being written. The new chat does not see the old conversations, only the target. An empty chat that is used gets the same name, unless the owner has named it. One case is not a conversation yet (D14): the active chat holds only this same brainstorm text, and no word of a reply. Brainstorm then does what Retry does there, with no new tab and no second copy. If the text has changed since, it goes to a new tab, because the old message would send the old words.
 
 **Brainstorm instructions** are their own block, placed before the ready-answers block that must end the prompt. They say: ask at most three questions, one at a time, with ready answers where they fit; stop at "Enough, write it down"; then propose the text; never apply it; set a due date only if the owner named one. The app does not rely on the wording: in a brainstorm chat an `execute` action is shown as a proposal until the owner accepts the first one, and until then a write tool the owner had trusted to run without asking waits for Approve too. The mark is kept with the chat (`chat_conversations.brainstorm`, §1.1), so a restart does not lose it. While it is on, the chat says "Brainstorm: every change waits for your Approve" with an **End Brainstorm** button, for the owner who writes the target without accepting anything; it brings the ordinary behaviour back.
 
 | Failure | Result |
 |---|---|
 | Creating fails | the sheet stays open with the text and the reason |
-| No provider | the target exists; the text waits in the chat's box, and the chat is already a brainstorm, so sending it from there goes on with it |
+| No provider | the target exists; the text stays in the chat as a message with the reason and Retry, and the chat is already a brainstorm, so Retry, or Brainstorm pressed again, goes on with it (D14) |
 | The owner writes in the empty chat just before the brainstorm starts in it | that chat stays an ordinary one, and the brainstorm opens in a new tab. If that fails too, nothing is sent, the text is not put into a box, and the chat shows the reason with "Press Brainstorm again" |
 | The new chat tab cannot be created | the target and its other chats stay as they were; Assistant shows the reason, and Brainstorm can be pressed again |
 | The brainstorm mark cannot be written at the start | nothing is sent, and the text is not put into the chat's box: from there it would go out as an ordinary message, whose reply may change the target by itself. The target keeps the text, the chat shows the reason with "Press Brainstorm again" |
@@ -412,7 +414,7 @@ Each row becomes at least one task check in the plan. Tests use fake clocks and 
 | P21 | No macOS panel without an explanation | 2 | every first-workbench entry point |
 | P22 | Suggestions take at most 15% | 2 | layout test on Home and Inbox at the default size |
 | P23 | Goals start empty, Connect is still shown, a second run keeps what is on | 2 | onboarding model and state machine |
-| P24 | Create keeps every character and calls no AI | 3 | one line, many lines, a 300-character first line cut at a word; a provider that fails the test if called |
+| P24 | Create keeps every character and calls no AI itself (the page's Next step is D13) | 3 | one line, many lines, a 300-character first line cut at a word; a provider that fails the test if called |
 | P25 | Brainstorm creates first and never applies by itself | 3 | an `execute` reply becomes a proposal; a trusted write tool waits for Approve; restart in between; no provider; End Brainstorm brings the ordinary behaviour back, and a failed End keeps the line |
 | P26 | The same "?" on every tab with three questions | 4 | a test over all `SidebarDestination` cases |
 | P27 | The cheat sheet opens without AI | 4 | no provider connected |
