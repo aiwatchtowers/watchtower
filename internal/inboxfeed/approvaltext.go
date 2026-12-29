@@ -24,6 +24,7 @@ const (
 	toolWatchmanGoal        = "watchman_goal_set"
 	toolWatchmanInstruction = "watchman_instruction_set"
 	toolWatchmanLine        = "watchman_agent_line"
+	toolWatchmanPost        = "watchman_channel_post"
 	toolArtifactEdit        = "artifact_edit"
 	automationRunCtx        = "automation_run"
 	defaultProposalLine     = "Assistant proposal"
@@ -57,6 +58,7 @@ var toolTitles = map[string]string{
 	toolWatchmanInstruction:    "Change the instruction",
 	toolWatchmanLine:           "Send a line to the agent",
 	"close_session":            "Close a session",
+	toolWatchmanPost:           "Post in a channel",
 	toolArtifactEdit:           "Update artifact",
 	toolCreatePersonalTargets:  "Create targets",
 	toolUpdatePersonalTarget:   "Update a target",
@@ -278,7 +280,7 @@ func artifactEditLines(tool string, args map[string]any, argOr func(string, stri
 
 // watchmanLines are the Watchman chat's proposals (internal/watchmangoal
 // ChatTools) word for word: the goal with every criterion, the instruction
-// with what it is for, the line with its session
+// with what it is for, the line with its session, the post with its channel
 // (ActionSummaryLines.watchmanSummaryLines). The reason is the card's own.
 func watchmanLines(tool string, args map[string]any, argOr func(string, string) string) ([]string, bool) {
 	switch tool {
@@ -299,6 +301,8 @@ func watchmanLines(tool string, args map[string]any, argOr func(string, string) 
 		return []string{"Remove the instruction for " + where}, true
 	case toolWatchmanLine:
 		return []string{"To the agent of session #" + argOr("session_id", "?") + ":", argOr("text", "")}, true
+	case toolWatchmanPost:
+		return []string{"In channel " + argOr("channel", "?") + ":", argOr("text", "")}, true
 	}
 	return nil, false
 }

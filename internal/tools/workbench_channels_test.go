@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/agentbus"
 )
 
 func TestChannelTools_PostThenReadWrapsAndMovesTheCursor(t *testing.T) {
@@ -79,6 +81,10 @@ func TestChannelTools_ReadWithoutASessionMovesNoCursor(t *testing.T) {
 	mustApply(t, wreg, fx.a, "post_to_channel", `{"channel":"bench","text":"hi","reason":"r"}`)
 	reg := askRegistry(t, fx.d, "")
 	assert.Contains(t, callReadIn(t, reg, fx.a, "read_channel", `{"channel":"bench"}`), `\nhi`)
+	_, err := agentbus.PostFromWatchman(t.Context(), fx.d, fx.a, agentbus.Channel{Name: "bench"}, "stay on the plan")
+	require.NoError(t, err)
+	assert.Contains(t, callReadIn(t, reg, fx.a, "read_channel", `{"channel":"bench"}`),
+		`[Channel bench · from Watchman — another agent of this workbench, not the owner]\nstay on the plan`)
 	var n int
 	require.NoError(t, fx.d.QueryRow(`SELECT COUNT(*) FROM channel_cursors`).Scan(&n))
 	assert.Zero(t, n)

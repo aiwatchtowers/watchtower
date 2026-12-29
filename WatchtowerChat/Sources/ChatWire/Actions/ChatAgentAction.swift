@@ -188,12 +188,14 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
         "add_hard_limit", "answer_ask", "artifact_edit", "builtin_tool_call", "close_session", "hand_over",
         "message_session", "move_target", "propose_inbox_route", "restart_session", "set_board_columns", "set_goal", "set_instructions",
         "set_project_goal", "set_watchman_setting", "start_project_session", "stop_session", "take_back", "undo",
-        "watchman_agent_line", "watchman_goal_set", "watchman_instruction_set"
+        "watchman_agent_line", "watchman_channel_post", "watchman_goal_set", "watchman_instruction_set"
     ]
 
-    /// The Watchman chat's tools (Go `tools.SurfaceWatchman`): a goal, an instruction or an agent's line is approved
-    /// word for word, so Approve shows only where the whole text does.
-    public static let watchmanTools: Set<String> = ["watchman_agent_line", "watchman_goal_set", "watchman_instruction_set"]
+    /// The Watchman chat's tools (Go `tools.SurfaceWatchman`): a goal, an instruction, an agent's line or a channel post
+    /// is approved word for word, so Approve shows only where the whole text does.
+    public static let watchmanTools: Set<String> = [
+        "watchman_agent_line", "watchman_channel_post", "watchman_goal_set", "watchman_instruction_set"
+    ]
 
     /// The tools approved word for word: a card that cannot show the whole text offers no Approve. Watchman's, and an
     /// edit of the owner's artifact.

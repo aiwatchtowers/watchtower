@@ -70,6 +70,14 @@ final class ActionHeadlineTests: XCTestCase {
         XCTAssertEqual(ActionHeadline.headline(for: close, proposal: nil, home: nil), "Close a session")
     }
 
+    /// Watchman's channel post shows its channel and its whole text, as Go's `inboxfeed.watchmanLines` does.
+    func testWatchmanChannelPostShowsItsChannelAndText() {
+        XCTAssertEqual(ActionToolCatalog.title(for: "watchman_channel_post"), "Post in a channel")
+        let post = ChatAgentAction(id: 5, tool: "watchman_channel_post",
+                                   argsJSON: #"{"channel":"target:12","text":"Use the shared helper","reason":"r"}"#)
+        XCTAssertEqual(ActionSummaryLines.summaryLines(for: post), ["In channel target:12:", "Use the shared helper"])
+    }
+
     func testSettledAndFailure() {
         for status in ["applied", "rejected", "failed"] {
             XCTAssertTrue(ActionHeadline.isSettled(ChatAgentAction(id: 1, tool: "create_target", status: status)), status)

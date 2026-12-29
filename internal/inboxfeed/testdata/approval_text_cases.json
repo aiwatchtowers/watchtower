@@ -1251,6 +1251,24 @@
     }
   },
   {
+    "name": "watchman_channel_post",
+    "tool": "watchman_channel_post",
+    "args": "{\"channel\": \"target:12\", \"text\": \"Use the shared helper\", \"reason\": \"r\"}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Post in a channel",
+      "summary": [
+        "In channel target:12:",
+        "Use the shared helper"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
     "name": "artifact_edit",
     "tool": "artifact_edit",
     "args": "{\"key\": \"q4-plan\", \"base_version\": 3, \"edits\": [{\"old_text\": \"June 5\", \"new_text\": \"June 12\"}, {\"old_text\": \"Draft.\\n\", \"new_text\": \"\"}], \"reason\": \"r\"}",

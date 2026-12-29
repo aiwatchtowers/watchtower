@@ -1211,6 +1211,19 @@ func TestMerge_ChannelCursorsRewindToMovedPosts(t *testing.T) {
 		_, err := d.Exec(`INSERT INTO channel_cursors (session_id, channel, last_id) VALUES (?, ?, ?)`, c.sess, c.channel, c.last)
 		require.NoError(t, err)
 	}
+	// A goal's Watchman chat has cursors of its own (00277), under the same rule.
+	goal := func(wb int64) int64 {
+		res, err := d.Exec(`INSERT INTO targets (text, period_start, period_end, project_id) VALUES ('goal', '2026-01-01', '2026-12-31', ?)`, wb)
+		require.NoError(t, err)
+		id, err := res.LastInsertId()
+		require.NoError(t, err)
+		return id
+	}
+	ga, gb := goal(a), goal(b)
+	own := fmt.Sprintf("target:%d", ga)
+	_, err = d.Exec(`INSERT INTO watchman_channel_cursors (goal_target_id, channel, last_id)
+		VALUES (?1, 'bench', ?2), (?3, 'bench', ?4), (?1, ?5, 9)`, ga, aNew, gb, bLater, own)
+	require.NoError(t, err)
 
 	_, err = Merge(context.Background(), d, b, a, nil)
 	require.NoError(t, err)
@@ -1227,6 +1240,14 @@ func TestMerge_ChannelCursorsRewindToMovedPosts(t *testing.T) {
 	assert.Equal(t, aNew-1, cursor(sb, "bench"))
 	// A channel only A had posts in is unchanged.
 	assert.Equal(t, aOnly, cursor(sa, "group:ui"))
+	goalCursor := func(goal int64, channel string) int64 {
+		var last int64
+		require.NoError(t, d.QueryRow(`SELECT last_id FROM watchman_channel_cursors WHERE goal_target_id = ? AND channel = ?`, goal, channel).Scan(&last))
+		return last
+	}
+	assert.Equal(t, bOld-1, goalCursor(ga, "bench"))
+	assert.Equal(t, aNew-1, goalCursor(gb, "bench"))
+	assert.Equal(t, int64(9), goalCursor(ga, own))
 	assert.Equal(t, 4, countRows(t, d, `SELECT COUNT(*) FROM channel_posts WHERE workbench_id = ?`, a))
 }
 

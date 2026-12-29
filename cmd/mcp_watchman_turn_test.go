@@ -87,6 +87,7 @@ var watchmanSessionCalls = []struct {
 	{"message_session", `{"session":1,"text":"x"}`, "typing"},
 	{"stop_session", `{"session":1}`, "typing"},
 	{"close_session", `{"session":1}`, "typing"},
+	{"watchman_channel_post", `{"channel":"target:1","text":"x"}`, "typing"},
 	{"restart_session", `{"session":1}`, "start_sessions,typing"},
 	{"start_project_session", `{"prompt":"x"}`, "start_sessions,typing"},
 	{"answer_ask", `{"ask":1,"answer":"yes"}`, "permissions"},

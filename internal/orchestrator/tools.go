@@ -196,11 +196,14 @@ func lockApply(ctx context.Context, d *db.DB, conv int64) (func(), error) {
 	return unlock, nil
 }
 
-// GoalTools are the Watchman goal chat's own write tools (spec
-// 2026-12-13-watchman-chat-session-control §3.1): the watchman surface only,
-// their phone grants in GoalToolGrants. Its session tools are WriteTools.
+// GoalTools are the Watchman goal chat's own tools (specs
+// 2026-12-13-watchman-chat-session-control §3.1 and
+// 2026-12-29-watchman-manager §1.4): the watchman surface only, the writes'
+// phone grants in GoalToolGrants. Its session tools are WriteTools. A goal in
+// no workbench is not offered the channel tools: bench is a workbench's.
 func GoalTools(deps ToolDeps) []*tools.Tool {
-	return []*tools.Tool{closeSessionTool(deps)}
+	return []*tools.Tool{closeSessionTool(deps),
+		tools.RequireWorkbench(readGoalChannelTool()), tools.RequireWorkbench(channelPostTool(deps))}
 }
 
 // goalScope is a session tool's scope on a Watchman goal chat (spec

@@ -79,7 +79,7 @@ public struct InboxApprovalModel: Equatable, Sendable {
         "add_hard_limit", "answer_ask", "artifact_edit", "builtin_tool_call", "close_session", "hand_over",
         "message_session", "move_target", "propose_inbox_route", "restart_session", "set_board_columns", "set_goal", "set_instructions",
         "set_project_goal", "set_watchman_setting", "start_project_session", "stop_session", "take_back", "undo",
-        "watchman_agent_line", "watchman_goal_set", "watchman_instruction_set"
+        "watchman_agent_line", "watchman_channel_post", "watchman_goal_set", "watchman_instruction_set"
     ]
 
     /// Go `Tool.AppliedBySession` (`internal/tools/testdata/session_applied_tools.json`; ChatWire's

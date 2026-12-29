@@ -226,6 +226,13 @@ public enum ActionToolCatalog {
             destination: "Watchman",
             alwaysAsks: false
         ),
+        // The Watchman goal chat's note to the sessions under its goal (spec 2026-12-29-watchman-manager §1.4).
+        "watchman_channel_post": ReactionToolInfo(
+            title: "Post in a channel",
+            summary: "Leaves a note in a task's channel for the sessions that work on it",
+            destination: "Watchman",
+            alwaysAsks: false
+        ),
         // The stored connector-call name keeps its own copy, found by name
         // (the Mac's stored rows) and by class alike (spec 2026-10-16 D5).
         ConnectorCallProposal.tool: ReactionToolInfo(
