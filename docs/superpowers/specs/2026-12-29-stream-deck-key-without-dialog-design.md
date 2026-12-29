@@ -155,7 +155,7 @@ token, so a reused pid is refused (`unreadable`).
 
 **Lost and replaced:** the dialog was a visible signal when another program asked for the key. Its place is
 taken by the refusal line in Settings (§7): a program that asks and fails the checks leaves a line the owner
-can read. It is a weaker sign than the dialog: it is in Settings only, and the app comes forward only when the
+can read, unless it hung up before it could be read (§6). It is a weaker sign than the dialog: it is in Settings only, and the app comes forward only when the
 refused program is the plugin itself. A program that passes the checks by the steps above leaves none, as a program that today reads the
 plugin's memory leaves none.
 
