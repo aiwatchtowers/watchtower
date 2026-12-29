@@ -1192,7 +1192,12 @@ func (db *DB) AddWatchmanGap(start, end time.Time) error {
 
 // WatchmanExtraLimits lists the owner's added limits, oldest first.
 func (db *DB) WatchmanExtraLimits() ([]WatchmanExtraLimit, error) {
-	rows, err := db.Query(`SELECT id, kind, pattern, COALESCE(added_via, '') FROM watchman_extra_limits ORDER BY id`)
+	return db.WatchmanExtraLimitsContext(context.Background())
+}
+
+// WatchmanExtraLimitsContext is WatchmanExtraLimits under ctx.
+func (db *DB) WatchmanExtraLimitsContext(ctx context.Context) ([]WatchmanExtraLimit, error) {
+	rows, err := db.QueryContext(ctx, `SELECT id, kind, pattern, COALESCE(added_via, '') FROM watchman_extra_limits ORDER BY id`)
 	if err != nil {
 		return nil, fmt.Errorf("listing watchman extra limits: %w", err)
 	}

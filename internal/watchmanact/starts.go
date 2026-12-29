@@ -84,6 +84,15 @@ type StartReq struct {
 	// Wanted, when set, is asked last before the start is claimed; false
 	// starts nothing (errStartUnwanted), the request settled by Wanted itself.
 	Wanted func() bool
+	// ArmedBy is a session whose own arming allows the start too (0 = none):
+	// the stopped one of a check-in's restart, handed over by itself.
+	ArmedBy int64
+	// AskHold makes a start that is no NextTask honour the holds
+	// (db.WatchmanStart.AskHold): a check-in's restart. The stall watch's does
+	// not ask: it goes on with a session that is at work.
+	AskHold bool
+	// HandOver and BeforeLaunch are the placed start's (StartPlace).
+	HandOver, BeforeLaunch func(ctx context.Context, sessionID int64) error
 	// step, when set, makes the start a hand-over's next session (startNext):
 	// the owed step is claimed with the start, and its own tries rule it.
 	step *handoverStep
@@ -109,7 +118,7 @@ type handoverStep struct {
 // sessionID is the session whose own arming allows r too (0 = none).
 func (r StartReq) sessionID() int64 {
 	if r.step == nil {
-		return 0
+		return r.ArmedBy
 	}
 	return r.step.it.SessionID
 }
@@ -117,7 +126,8 @@ func (r StartReq) sessionID() int64 {
 // claim is the start r asks for under root, as the claim takes it.
 func (r StartReq) claim(root int64, now time.Time) db.WatchmanStart {
 	return db.WatchmanStart{TargetID: r.TargetID, RootID: root, Cause: r.Cause, ItemID: r.ItemID, StartedAt: now, Replacing: r.Replacing,
-		Gone: r.gone, Alone: r.Alone, SessionID: r.sessionID(), NextTask: r.NextTask, Intent: r.Intent, DriveRoot: r.DriveRoot}
+		Gone: r.gone, Alone: r.Alone, SessionID: r.sessionID(), NextTask: r.NextTask, Intent: r.Intent, DriveRoot: r.DriveRoot,
+		AskHold: r.AskHold}
 }
 
 // goal is the armed target whose parallel_sessions r takes a place of.
@@ -144,9 +154,9 @@ func knownAgent(kind string) string {
 // changed under it: the cap park found the cap changed on fresh reads (the
 // target moved under another armed target, or its count is below the cap
 // now), the claim found the target's armed target changed, or a restart met
-// another start under way in this process. No start, no card, nothing settled:
-// the request is tried again next pass. It is wrapped with the target, its
-// armed target and the reason.
+// another start under way in this process or another restart of its session.
+// No start, no card, nothing settled: the request is tried again next pass. It
+// is wrapped with the target, its armed target and the reason.
 var errStartStale = errors.New("the start's reads changed under it")
 
 // errNestedCap refuses a next task (StartReq.NextTask) whose nearest armed
@@ -314,8 +324,8 @@ func (t *Twin) canStartCarded(ctx context.Context, r StartReq) (ok, carded bool,
 
 // armedRoot is r's armed target: the nearest of r.TargetID and its ancestors
 // that is armed itself (its live check, launch lock, daily budget and cap
-// card, D3); 0 = none (nothing starts). A hand-over's start armed by its
-// session alone has r.TargetID itself.
+// card, D3); 0 = none (nothing starts). A start armed by a session alone
+// (r.sessionID) has r.TargetID itself.
 func (t *Twin) armedRoot(r StartReq) (int64, error) {
 	switch r.Cause {
 	case db.WatchmanStartDrive, db.WatchmanStartFix, db.WatchmanStartRestart:
@@ -326,7 +336,7 @@ func (t *Twin) armedRoot(r StartReq) (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("watchman start on target %d: %w", r.TargetID, err)
 	}
-	if root == 0 && r.step != nil {
+	if root == 0 && r.sessionID() != 0 {
 		armed, err := t.d.DB.WatchmanStartArmed(r.sessionID(), r.TargetID)
 		if err != nil {
 			return 0, fmt.Errorf("watchman start on target %d: %w", r.TargetID, err)
@@ -357,6 +367,17 @@ func (t *Twin) canStartUnder(ctx context.Context, r *StartReq, root int64) (ok, 
 	}
 	now := t.d.Clock()
 	since := now.Add(-startWindow)
+	if r.Replacing != 0 {
+		// Another writer (a check-in, or the stall watch) restarts the session or
+		// just did: not a failure of this start. The claim asks again.
+		c, err := t.d.DB.WatchmanRestartClaimFor(r.Replacing, now.Add(-db.WatchmanRestartAgainAfter))
+		if err != nil {
+			return false, false, err //nolint:wrapcheck // WatchmanRestartClaimFor names the session
+		}
+		if c != nil && !c.Failed {
+			return false, false, fmt.Errorf("%w: target %d: session %d was restarted just now", errStartStale, r.TargetID, r.Replacing)
+		}
+	}
 	n, err := t.d.DB.CountWatchmanStartsUnder(root, since)
 	if err != nil {
 		return false, false, err
@@ -633,12 +654,15 @@ func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, si
 	case db.WatchmanClaimMade:
 	case db.WatchmanClaimDisarmed: // taken back since canStart: nothing starts, no card
 		return false, 0, nil
-	case db.WatchmanClaimHeld: // a session was stopped as unchecked since the drive's look: its item waits for the owner
+	case db.WatchmanClaimHeld: // a session was stopped as unchecked, or (AskHold) a plan held the target, since the look
 		return false, 0, nil
 	case db.WatchmanClaimAtLimit: // another writer took the last place since canStart: the next pass counts again
 		return false, 0, nil
-	case db.WatchmanClaimTaken: // the leaf is no longer free since the drive's look: the next pass takes the next one
-		return false, 0, nil
+	case db.WatchmanClaimTaken:
+		if r.Replacing != 0 { // another writer's restart of the session: settled by that claim
+			return false, 0, fmt.Errorf("%w: target %d: session %d was restarted meanwhile", errStartStale, r.TargetID, r.Replacing)
+		}
+		return false, 0, nil // the leaf is no longer free since the drive's look: the next pass takes the next one
 	case db.WatchmanClaimMoved: // its armed target changed since the resolve: the next pass resolves again
 		return false, 0, fmt.Errorf("%w: target %d: its armed target %d changed before the claim", errStartStale, r.TargetID, root)
 	case db.WatchmanClaimCapped: // another writer took the last slot since canStart
@@ -658,8 +682,23 @@ func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, si
 	// writes it (db.LinkWatchmanStartTx).
 	startCtx := db.WithWatchmanStartClaim(workbenchgit.WithUnattendedCheckout(ctx), id)
 	if r.placed() {
-		sid, err = t.d.StartSessionIn(startCtx, StartPlace{WorkbenchID: r.WorkbenchID, TargetID: r.TargetID, Brief: r.Brief, Dir: r.Dir, Agent: r.Agent,
-			FolderID: r.FolderID, ParentSessionID: r.ParentSessionID, TargetInherited: r.TargetInherited, Restart: r.Replacing != 0})
+		place := StartPlace{WorkbenchID: r.WorkbenchID, TargetID: r.TargetID, Brief: r.Brief, Dir: r.Dir, Agent: r.Agent,
+			FolderID: r.FolderID, ParentSessionID: r.ParentSessionID, TargetInherited: r.TargetInherited, Restart: r.Replacing != 0, BeforeLaunch: r.BeforeLaunch}
+		handed := false
+		if r.HandOver != nil {
+			place.HandOver = func(ctx context.Context, newID int64) error {
+				err := r.HandOver(ctx, newID)
+				handed = err == nil
+				return err
+			}
+		}
+		sid, err = t.d.StartSessionIn(startCtx, place)
+		if handed && sid != 0 && errors.Is(err, ErrAlreadyRuns) {
+			// The owner opened the new session between its hand-over and this
+			// launch: it runs and has the stopped one's work.
+			log.Printf("watchman start on target %d: session %d was launched by another client after its hand-over", r.TargetID, sid)
+			err = nil
+		}
 	} else {
 		sid, err = t.d.StartSession(startCtx, r.WorkbenchID, r.TargetID, r.Brief)
 	}

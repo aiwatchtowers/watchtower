@@ -104,6 +104,7 @@ func (t *Twin) restartOrPark(ctx context.Context, s db.ArmedSession, st *db.Watc
 		return
 	}
 	*st = owed
+	t.memo(s.SessionID).restartUnclaimed = true
 	if err := t.d.StopSession(ctx, s.SessionID, live.Run); err != nil {
 		st.LastDelivery = ""
 		if errors.Is(err, ErrRunChanged) { // relaunched since the decision: not ours to stop
@@ -187,7 +188,9 @@ var errTargetRemoved = errors.New("its target was removed")
 // marked as owed. A claim recorded as failed parks the stall with the
 // failure; one recorded as made settles it by its session (live or already
 // finished); a claim with no outcome recorded is ambiguous and parks, even
-// with a live run (it may be the owner's relaunch). With no claim and the old
+// with a live run (it may be the owner's relaunch) — but one this process knows
+// is not its own (a check-in's restart of s) is waited for while it is younger
+// than db.WatchmanStartInFlight. With no claim and the old
 // run gone, the replacement is started now (once background AI is allowed);
 // with the run still live the normal decision comes again. A session whose
 // target was removed meanwhile (target_id goes NULL, its claims go with the
@@ -204,7 +207,8 @@ func (t *Twin) reconcileRestart(ctx context.Context, s db.ArmedSession, live ask
 		return false
 	}
 	if st == nil || st.LastDelivery != stallRestarting {
-		t.memo(s.SessionID).restartFailing = time.Time{}
+		memo := t.memo(s.SessionID)
+		memo.restartFailing, memo.restartUnclaimed = time.Time{}, false
 		return false
 	}
 	claim, err := t.d.DB.WatchmanRestartClaimFor(s.SessionID, st.StoppedAt)
@@ -214,6 +218,7 @@ func (t *Twin) reconcileRestart(ctx context.Context, s db.ArmedSession, live ask
 	}
 	switch {
 	case claim == nil:
+		t.memo(s.SessionID).restartUnclaimed = true
 	case claim.Failed: // whether or not its launch left a session row
 		st.LastDelivery = ""
 		t.parkStall(s, st, "The agent stalled and the restart failed: the replacement did not launch", now)
@@ -223,6 +228,9 @@ func (t *Twin) reconcileRestart(ctx context.Context, s db.ArmedSession, live ask
 		return true
 	default: // claimed, no outcome recorded: did it launch? not knowable —
 		// parked whatever runs now (a live run may be one the owner relaunched)
+		if t.memo(s.SessionID).restartUnclaimed && claim.InFlight(now) { // another writer's: its start may be under way
+			return true
+		}
 		st.LastDelivery = ""
 		t.parkStall(s, st, "The agent stalled and the restart failed: "+unconfirmedStart, now)
 		return true
@@ -276,6 +284,7 @@ func (t *Twin) startReplacement(ctx context.Context, s db.ArmedSession, st *db.W
 		log.Printf("watchman stall: session %d: replacement deferred: %v", s.SessionID, err)
 		return
 	}
+	t.memo(s.SessionID).restartUnclaimed = false // a claim from here on may be this start's
 	if !started {
 		t.parkRestart(s, st, err, now)
 		return

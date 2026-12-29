@@ -220,7 +220,7 @@ func TestStartForCheckin(t *testing.T) {
 		_, err := startOn(e, c)
 		require.NoError(t, err)
 		_, err = startOn(e, d)
-		require.ErrorContains(t, err, "start limits")
+		require.ErrorContains(t, err, "the goal already runs 3 sessions")
 		e.wantLeafStarts(c)
 	})
 	t.Run("a session on its group", func(t *testing.T) {
