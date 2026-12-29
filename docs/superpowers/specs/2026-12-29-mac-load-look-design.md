@@ -106,6 +106,7 @@ CPU ▮ 34%   RAM ▮ 64%   SSD ▮ 78%
 - Three labels, each with a small meter and a percent: CPU busy, memory used of installed, disk used. Colours by `MacLoadPresentation.level` (§4.1); a warning or critical item also takes the colour for its text.
 - A click opens Usage → This Mac (`AppState.openMacLoad`). VoiceOver reads it as one button: "This Mac's load: CPU 34%, memory 64%, disk 78% used".
 - **Shown when** the saved switch is on **and** the bar switch (§7) is on, **unless** the daemon's last answer says `enabled: false`. One rule, one function: `MacLoadPresentation.barLine(saved:bar:live:)` answers nil for hidden.
+- **A narrow window** (added in Task 6's review): when the bar's other items and the group do not fit in one line, the group is left out whole and stops asking; the other items lay out as before the feature. It returns, with an immediate read, when the window is wide enough. This is layout, not the rule above: `StatusBarView` picks between the bar with the group and the bar without it (`ViewThatFits`). Tests: `testANarrowWindowHidesTheGroupAndAsksNothing`, `testTheGroupIsAsWideForDashesAsForAnyNumber`.
 - **Before the first answer and while the daemon does not answer** the group is shown with `–` for each number, empty meters and no colour. So the group does not blink at launch, and the bar's other items do not jump when the daemon stops and starts. The mockup shows this state.
 - The bar is a third viewer of `MacLoadModel` (`.bar`), counted through the existing `macLoadViewer` modifier, so it asks only while its window is on screen. Cadence: §2.1. It never starts the charts.
 
@@ -118,7 +119,7 @@ CPU ▮ 34%   RAM ▮ 64%   SSD ▮ 78%
 `MacLoadSection`:
 
 - `Show this Mac's load`: as today (config, applied on **Save**), now on by default.
-- New: `Show it in the bottom bar`, caption `CPU, RAM and SSD at the bottom of the window.` Stored in the app's preferences (`UserDefaults`, key `macLoad.showInStatusBar`, default on; off if the app's cost could not be measured, §2.1), applied at once, with no **Save**. It is disabled while the **saved** value of the first switch is off: an unsaved flip of the first switch changes nothing yet, here as on every screen.
+- New: `Show it in the bottom bar`, caption `CPU, RAM and SSD at the bottom of the window, when it is wide enough.` Stored in the app's preferences (`UserDefaults`, key `macLoad.showInStatusBar`, default on; off if the app's cost could not be measured, §2.1 — it could not, so it ships off), applied at once, with no **Save**. It is disabled while the **saved** value of the first switch is off: an unsaved flip of the first switch changes nothing yet, here as on every screen.
 
 The two switches differ on purpose: the first one changes what the daemon does and goes through the config file and **Save** like the rest of the page; the second one only hides a view.
 

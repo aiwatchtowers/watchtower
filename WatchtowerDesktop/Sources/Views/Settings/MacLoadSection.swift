@@ -11,7 +11,7 @@ struct MacLoadSection: View {
     static let title = "Show this Mac's load"
     static let caption = "CPU, memory and disk in Usage, the menu bar popup, on the iPhone and on the Stream Deck."
     static let barTitle = "Show it in the bottom bar"
-    static let barCaption = "CPU, RAM and SSD at the bottom of the window."
+    static let barCaption = "CPU, RAM and SSD at the bottom of the window, when it is wide enough."
 
     @Bindable var config: ConfigService
     @AppStorage(MacLoadBarSwitch.key) private var showsInBar = MacLoadBarSwitch.isOnByDefault
