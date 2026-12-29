@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -30,8 +31,13 @@ func (db *DB) SetProtectionAccepted(ctx context.Context, paths []string, accepte
 	})
 }
 
+// ProtectionPathKey is path as ProtectionAcceptedPaths keys it: a session's
+// folder may be spelled in another case than its folder row (APFS), as
+// LiveFolderByPath allows.
+func ProtectionPathKey(path string) string { return strings.ToLower(path) }
+
 // ProtectionAcceptedPaths is the set of live workbench folders the owner
-// accepted without protection. A database not migrated yet (`watchman arm
+// accepted without protection, keyed by ProtectionPathKey. A database not migrated yet (`watchman arm
 // --check` never migrates) has none.
 func (db *DB) ProtectionAcceptedPaths(ctx context.Context) (map[string]bool, error) {
 	ok, err := db.hasColumnsCached(ctx, "workbench_folders", "protection_accepted_at")
@@ -50,7 +56,7 @@ func (db *DB) ProtectionAcceptedPaths(ctx context.Context) (map[string]bool, err
 		if err := rows.Scan(&path); err != nil {
 			return nil, fmt.Errorf("listing the repositories accepted without protection: %w", err)
 		}
-		paths[path] = true
+		paths[ProtectionPathKey(path)] = true
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("listing the repositories accepted without protection: %w", err)

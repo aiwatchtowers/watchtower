@@ -796,8 +796,8 @@ final class WatchmanCenter {
     }
 
     /// Accept for this repository: `watchman accept-unprotected`, then the
-    /// warning goes from the open sheet and from every control that shows it
-    /// for the same repositories. A failure stays beside the button.
+    /// warning goes from the open sheet and from every control whose own is
+    /// only about repositories accepted here. A failure stays beside the button.
     func acceptRisk(_ risk: WatchmanProtectionRisk, scope: WatchmanArmScope) async {
         guard acceptingRisk.insert(scope).inserted else { return }
         defer { acceptingRisk.remove(scope) }
@@ -808,10 +808,13 @@ final class WatchmanCenter {
             acceptErrors[scope] = WatchmanArmingCopy.acceptFailed(failure)
             return
         }
-        if let content = sheet?.content, content.protection == risk { sheet?.content = content.acceptingProtection() }
-        for (other, shown) in armRisks where shown == risk {
-            let left = armNotices[other]?.replacingOccurrences(of: risk.warning, with: "")
-                .split(whereSeparator: \.isNewline).joined(separator: "\n") ?? ""
+        let accepted = Set(risk.repos)
+        if let content = sheet?.content, let shown = content.protection, accepted.isSuperset(of: shown.repos) {
+            sheet?.content = content.acceptingProtection()
+        }
+        for (other, shown) in armRisks where accepted.isSuperset(of: shown.repos) {
+            let rest = armNotices[other]?.replacingOccurrences(of: shown.warning, with: "") ?? ""
+            let left = rest.split(whereSeparator: \.isNewline).joined(separator: "\n")
             armNotices[other] = left.isEmpty ? nil : left
             armRisks[other] = nil
         }

@@ -1058,6 +1058,7 @@ func TestWatchmanProtectionWarning_EveryRepoNamed(t *testing.T) {
 		// An accepted one has no line; the other still names its repository.
 		{[]string{"/code/app", "/code/hub"}, map[string]bool{"/code/app": true}, "/code/hub: " + warn, []string{"/code/hub"}},
 		{[]string{"/code/hub"}, map[string]bool{"/code/hub": true}, "", []string{}},
+		{[]string{"/Code/Hub"}, map[string]bool{"/code/hub": true}, "", []string{}}, // another spelling on APFS
 	} {
 		text, warned := watchmanProtectionWarning(context.Background(), c.repos, c.accepted)
 		assert.Equal(t, c.text, text, c.repos)

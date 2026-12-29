@@ -233,7 +233,7 @@ func watchmanProtectionWarning(ctx context.Context, repos []string, accepted map
 	defer cancel()
 	warned = []string{}
 	for _, repo := range repos {
-		if accepted[repo] {
+		if accepted[db.ProtectionPathKey(repo)] {
 			continue
 		}
 		w := watchmanact.CheckProtection(ctx, watchmanProtectionRun, repo).Warning

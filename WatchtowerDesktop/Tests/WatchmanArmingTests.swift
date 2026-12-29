@@ -254,6 +254,29 @@ final class WatchmanArmingTests: XCTestCase {
         XCTAssertTrue(center.acceptingRisk.isEmpty)
     }
 
+    /// Accepting two repositories clears a control that warns of one of
+    /// them in other words; one repository leaves a warning about both.
+    func testAcceptRiskClearsControlsAboutTheAcceptedRepositories() async throws {
+        let runner = ArmingRunner(status: Self.unarmed)
+        let center = await center(runner)
+        runner.reply("arm", #"{"ok":true,"protection_warning":"could not read","protection_repos":["/a"]}"#)
+        await center.arm(.session(5))
+        runner.reply("arm", #"{"ok":true,"protection_warning":"/a: open\n/b: open","protection_repos":["/a","/b"]}"#)
+        await center.arm(.target(9))
+        let one = try XCTUnwrap(center.protectionRisk(.session(5)))
+        let both = try XCTUnwrap(center.protectionRisk(.target(9)))
+
+        await center.acceptRisk(one, scope: .session(5))
+        XCTAssertNil(center.armNotices[.session(5)])
+        XCTAssertEqual(center.protectionRisk(.target(9)), both)
+
+        runner.reply("arm", #"{"ok":true,"protection_warning":"could not read","protection_repos":["/a"]}"#)
+        await center.arm(.session(5))
+        await center.acceptRisk(both, scope: .target(9))
+        XCTAssertNil(center.armNotices[.target(9)])
+        XCTAssertNil(center.armNotices[.session(5)])
+    }
+
     /// A refused accept keeps the warning and says why beside the button.
     func testAcceptRiskFailureKeepsTheWarning() async throws {
         let runner = ArmingRunner(status: Self.unarmed)
