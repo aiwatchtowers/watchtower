@@ -92,7 +92,7 @@ For each connection the app reads the peer's audit token (`LOCAL_PEERTOKEN`) and
 2. **Its parent is the Stream Deck software:** `identifier "com.elgato.StreamDeck"`, team `Y93VXCB8Q5`. Else `notStreamDeck`.
 3. **It runs our plugin:** its first argument that does not start with `-` is `<home>/Library/Application Support/com.elgato.StreamDeck/Plugins/com.watchtower.deck.sdPlugin/bin/plugin.js`. Else `notPlugin`.
 
-A process that cannot be read is `unreadable`. A refusal closes the connection with no byte, logs `Stream Deck: key not given: <reason>` (no path, pid or key) and keeps the reason and the time in memory for Settings. A connection whose listener stopped during its check (the switch turned off, or the listener replaced) is also closed with no byte; it is not logged or kept as a refusal, though the plugin reads it as one.
+A process that cannot be read is `unreadable`. A refusal closes the connection with no byte, logs `Stream Deck: key not given: <reason>` (no path, pid or key) and keeps the reason and the time in memory for Settings. A connection whose listener stopped during its check (the switch turned off, or the listener replaced) is also closed with no byte; it is not logged or kept as a refusal, though the plugin reads it as one. When an accepted peer did not take the whole line, the app logs `Stream Deck: the key was not delivered`.
 
 **What check 3 is worth.** Every Stream Deck plugin the owner installed passes checks 1 and 2. Check 3 reads the arguments from the peer's own memory, which a process can rewrite, so it stops a plugin that does not try, not one written to take the key. Such a plugin already runs as the owner and can rewrite our plugin's files. No kernel-held fact tells two plugins of the same Node apart.
 
@@ -255,9 +255,10 @@ A key is a run of one automation that is enabled, not removed, parsed, confirmed
 | The automation has an active run | Opens the run on the Mac; needs no switch or key |
 | The switch is off | **Turn on in Settings** for 2 s, and the app comes forward |
 | Watchtower does not run | **Not sent** |
-| The app does not give the key | **See Mac** for 2 s, and the app comes forward |
 | `confirm: true` and no start form | **Run? Press again** for 5 s; the second press sends `confirmed` 1 |
 | Else | Sends `confirmed` 0; a recipe with a start form opens the form on the Mac |
+| A press that sends, and the app refuses the key (closed with no byte) | **See Mac** for 2 s, nothing is sent, and the app comes forward if it runs |
+| A press that sends, and no key comes (no socket, no answer within 1 s, a cut line) | **Not sent**, nothing is posted and the app is not brought forward |
 
 | Then | The key shows |
 |---|---|
