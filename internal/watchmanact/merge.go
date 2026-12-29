@@ -515,7 +515,7 @@ func (t *Twin) mergePlaceOf(ctx context.Context, it db.WatchmanItem) (mergePlace
 		return p, ghErr(err)
 	}
 	p.def = def
-	p.umbrella, p.umbrellaTarget, err = umbrellaOf(t.d.DB, start, def)
+	p.umbrella, p.umbrellaTarget, err = UmbrellaOf(t.d.DB, start, def)
 	return p, err
 }
 
@@ -549,11 +549,11 @@ func (t *Twin) folderPath(ctx context.Context, workbenchID int64, id sql.NullInt
 	return wb.FolderPath, nil
 }
 
-// umbrellaOf walks up from target start: the umbrella is the nearest
+// UmbrellaOf walks up from target start: the umbrella is the nearest
 // ancestor's branch that is set and not a default branch (def); with none
 // above, start's own such branch (a session on the umbrella's own target).
 // It returns the branch and the target carrying it ("", 0 = none).
-func umbrellaOf(d *db.DB, start int64, def ...string) (string, int64, error) {
+func UmbrellaOf(d *db.DB, start int64, def ...string) (string, int64, error) {
 	var own string
 	var ownID int64
 	id := start
