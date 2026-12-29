@@ -1,0 +1,16 @@
+{
+  "state": "rules",
+  "words": "Anything from Colleague A. Tickets assigned to me.",
+  "revision": 3,
+  "fresh_start": "done",
+  "fresh_start_at": 1767225600,
+  "waiting": 4,
+  "has_data": true,
+  "rules": [
+    {"key": "5f1c2d3e00004000", "action": "top", "label": "Messages from Colleague A", "origin": "words", "senders": ["1:UA", "colleague.a@example.com"], "channels": [], "projects": [], "kinds": []},
+    {"key": "5f1c2d3e00004001", "action": "fold", "label": "Reactions in #release", "origin": "words", "senders": [], "channels": [], "projects": [], "kinds": [], "unreadable": true}
+  ],
+  "guesses": [
+    {"kind": "project", "id": "jira:DEMO", "name": "DEMO", "count": 6, "rule": {"key": "", "action": "top", "label": "Tickets assigned to you in DEMO", "origin": "guess", "senders": [], "channels": [], "projects": ["jira:DEMO"], "kinds": ["assigned"]}}
+  ]
+}

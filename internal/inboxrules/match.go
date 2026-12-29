@@ -87,6 +87,16 @@ const kindDM = "dm"
 // KindOf is the kind of a trigger, "" when rules do not match that trigger.
 func KindOf(trigger string) string { return triggerKinds[trigger] }
 
+// IsKind says whether kind is one a rule can name.
+func IsKind(kind string) bool {
+	for _, k := range triggerKinds {
+		if k == kind {
+			return true
+		}
+	}
+	return false
+}
+
 // Triggers lists the triggers rules match, sorted.
 func Triggers() []string {
 	out := make([]string, 0, len(triggerKinds))
@@ -104,7 +114,7 @@ func Validate(rules []Rule) error {
 		return fmt.Errorf("%w: %d, at most %d", ErrTooManyRules, len(rules), MaxRules)
 	}
 	for i, r := range rules {
-		if r.namesNothing() {
+		if r.NamesNothing() {
 			return fmt.Errorf("%w: rule %d (%q)", ErrEmptyRule, i+1, r.Label)
 		}
 	}
@@ -140,7 +150,9 @@ func Match(rules []Rule, item Item) (action, ruleKey string) {
 	return best.Action, best.Key
 }
 
-func (r Rule) namesNothing() bool {
+// NamesNothing says that all four lists are empty. No save stores such a
+// rule, so one read from the database has a list that cannot be read.
+func (r Rule) NamesNothing() bool {
 	return len(r.Senders) == 0 && len(r.Channels) == 0 && len(r.Projects) == 0 && len(r.Kinds) == 0
 }
 
@@ -153,7 +165,7 @@ func (r Rule) beats(other Rule) bool {
 }
 
 func (r Rule) matches(item Item) bool {
-	if r.namesNothing() || !r.matchesPlace(item) {
+	if r.NamesNothing() || !r.matchesPlace(item) {
 		return false
 	}
 	switch r.Action {

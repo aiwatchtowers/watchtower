@@ -127,41 +127,50 @@ func parseRuleList(raw string) (list []string, ok bool) {
 	return list, true
 }
 
-// SaveInboxSetup replaces the rules and writes state and words as one
-// compare-and-set on inbox_setup.revision, then matches every open item
-// again, all in one transaction. revision is the one the caller was shown;
-// when it is not the stored one the save is refused with
-// *ErrInboxRevisionConflict and nothing is written. It returns the new
-// revision.
-//
-// The order of rules is their order in the list: each is stored with its
-// index as position. A rule with an empty Key gets a new random one; a rule
-// that keeps its key keeps its created_at. inboxrules.Validate refuses the
-// list before anything is written.
+// SaveInboxSetup is SaveInboxSetupTx in a write transaction of its own.
 func (db *DB) SaveInboxSetup(ctx context.Context, state, words string, revision int64, rules []inboxrules.Rule) (int64, error) {
-	if !slices.Contains(inboxSetupStates, state) {
-		return 0, fmt.Errorf("saving the inbox setup: unknown state %q", state)
-	}
-	if err := inboxrules.Validate(rules); err != nil {
-		return 0, fmt.Errorf("saving the inbox setup: %w", err)
-	}
-	stored, err := inboxRuleRows(rules)
-	if err != nil {
-		return 0, fmt.Errorf("saving the inbox setup: %w", err)
-	}
-
 	tx, err := db.BeginTx(ctx, nil) // BEGIN IMMEDIATE (_txlock=immediate)
 	if err != nil {
 		return 0, fmt.Errorf("saving the inbox setup: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-
-	now, err := inboxSetupTx(ctx, tx)
+	next, err := SaveInboxSetupTx(ctx, tx, state, words, revision, rules)
 	if err != nil {
 		return 0, err
 	}
-	if now.Revision != revision {
-		return 0, &ErrInboxRevisionConflict{Now: now.Revision, Given: revision}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("saving the inbox setup: %w", err)
+	}
+	return next, nil
+}
+
+// SaveInboxSetupTx replaces the rules and writes state and words as one
+// compare-and-set on inbox_setup.revision, then matches every open item
+// again, all in the caller's write transaction, which the caller rolls back
+// on an error. revision is the one the caller was shown; when it is not the
+// stored one the save is refused with *ErrInboxRevisionConflict before
+// anything is written. It returns the new revision.
+//
+// The order of rules is their order in the list: each is stored with its
+// index as position. A rule with an empty Key gets a new random one; a rule
+// that keeps its key keeps its created_at. inboxrules.Validate refuses the
+// list before anything is written, with one exception: a rule sent with the
+// key of a stored rule that cannot be read, and with no list, keeps its row
+// as it is stored, only its position follows the list (spec C25).
+func SaveInboxSetupTx(ctx context.Context, tx *sql.Tx, state, words string, revision int64, rules []inboxrules.Rule) (int64, error) {
+	if !slices.Contains(inboxSetupStates, state) {
+		return 0, fmt.Errorf("saving the inbox setup: unknown state %q", state)
+	}
+	if err := checkInboxRevisionTx(ctx, tx, revision); err != nil {
+		return 0, err
+	}
+	unreadable, err := unreadableInboxRulesTx(ctx, tx)
+	if err != nil {
+		return 0, err
+	}
+	stored, err := inboxRuleRows(rules, unreadable)
+	if err != nil {
+		return 0, fmt.Errorf("saving the inbox setup: %w", err)
 	}
 	if err := replaceInboxRulesTx(ctx, tx, stored); err != nil {
 		return 0, err
@@ -176,24 +185,81 @@ func (db *DB) SaveInboxSetup(ctx context.Context, state, words string, revision 
 	if err := fault("inbox_setup.save"); err != nil {
 		return 0, err
 	}
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("saving the inbox setup: %w", err)
-	}
 	return next, nil
+}
+
+// SkipInboxSetupTx is the owner's "Just show what waits for me": state
+// skipped and words, by the same compare-and-set. The rules and what they
+// decided stay as they are.
+func SkipInboxSetupTx(ctx context.Context, tx *sql.Tx, words string, revision int64) (int64, error) {
+	if err := checkInboxRevisionTx(ctx, tx, revision); err != nil {
+		return 0, err
+	}
+	return writeInboxSetupTx(ctx, tx, "skipped", words)
+}
+
+// checkInboxRevisionTx refuses a revision that is not the stored one with
+// *ErrInboxRevisionConflict.
+func checkInboxRevisionTx(ctx context.Context, tx *sql.Tx, revision int64) error {
+	now, err := inboxSetupTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if now.Revision != revision {
+		return &ErrInboxRevisionConflict{Now: now.Revision, Given: revision}
+	}
+	return nil
+}
+
+// unreadableInboxRulesTx is the keys of the stored rules that read with no
+// list at all: one of theirs is not a JSON array of strings.
+func unreadableInboxRulesTx(ctx context.Context, tx *sql.Tx) (map[string]bool, error) {
+	rules, _, err := loadInboxRules(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	keys := map[string]bool{}
+	for _, r := range rules {
+		if r.NamesNothing() {
+			keys[r.Key] = true
+		}
+	}
+	return keys, nil
 }
 
 // inboxRuleRow is one rule as inbox_rules stores it.
 type inboxRuleRow struct {
+	// kept: the stored row cannot be read and stays as it is; only its
+	// position is written.
+	kept bool
+
 	key, action, label, origin         string
 	senders, channels, projects, kinds string
 }
 
 // inboxRuleRows turns rules into rows, refusing what the table's CHECKs or
-// its primary key would refuse part-way through the write.
-func inboxRuleRows(rules []inboxrules.Rule) ([]inboxRuleRow, error) {
+// its primary key would refuse part-way through the write. unreadable is the
+// keys of the stored rules a save keeps when they come with no list.
+func inboxRuleRows(rules []inboxrules.Rule, unreadable map[string]bool) ([]inboxRuleRow, error) {
+	kept := func(r inboxrules.Rule) bool { return r.NamesNothing() && unreadable[r.Key] }
+	check := rules
+	if len(rules) <= inboxrules.MaxRules { // else the whole list is refused for its length
+		check = slices.DeleteFunc(slices.Clone(rules), kept)
+	}
+	if err := inboxrules.Validate(check); err != nil {
+		return nil, err
+	}
 	rows := make([]inboxRuleRow, 0, len(rules))
 	seen := make(map[string]bool, len(rules))
 	for i, r := range rules {
+		if kept(r) {
+			if seen[r.Key] {
+				return nil, fmt.Errorf("rule %d: key %q is used twice", i+1, r.Key)
+			}
+			seen[r.Key] = true
+			rows = append(rows, inboxRuleRow{key: r.Key, kept: true})
+			continue
+		}
 		if r.Action != inboxrules.ActionTop && r.Action != inboxrules.ActionFold {
 			return nil, fmt.Errorf("rule %d: unknown action %q", i+1, r.Action)
 		}
@@ -247,6 +313,12 @@ func replaceInboxRulesTx(ctx context.Context, tx *sql.Tx, rows []inboxRuleRow) e
 		return err
 	}
 	for i, r := range rows {
+		if r.kept {
+			if _, err := tx.ExecContext(ctx, `UPDATE inbox_rules SET position = ? WHERE rule_key = ?`, i, r.key); err != nil {
+				return fmt.Errorf("moving inbox rule %d: %w", i+1, err)
+			}
+			continue
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO inbox_rules (rule_key, action, senders, channels, projects, kinds, label, origin, position)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(rule_key) DO UPDATE SET action = excluded.action, senders = excluded.senders,

@@ -47,6 +47,10 @@
 15. **What opens the ⌘/ chat today still opens the ⌘/ chat**: Ask AI in the recordings search and a Learn card's prompt put their text into the work chat's box. When the help panel is up, the ⌘/ panel takes its place, also when Ask AI has no text to put. A Learn prompt is a thing to try in the owner's own chat, not a question about the screen, so it does not go to help; what was typed in help stays in its box.
 16. **A mark that cannot be read counts as `open`**, in Go and in Swift. A conversation with no row is not a failed read: it is not open, so every other chat keeps its order of trust.
 17. **"Allow always" rules of the built-in tools stay in force during a brainstorm** (`connectorpolicy`, `chat_tool_rules`). They cover files, commands and sites and do not change a target directly. `docs/features/target-brief-chat.md` names this limit.
+21. **`inbox.setup.save` runs only for the signed Mac app** (spec C24), checked with `Origin.Desktop` before the write transaction, as `notifications.set_route` does. The hub gets `CodeUnsupported` (decision 5), another socket caller `CodeNotPermitted`.
+22. **A stale save answers `CodeChanged`.** T7 tells it from every other refusal by that code, reads `inbox.setup.get` again and keeps the words.
+23. **The save is one transaction with the request ledger.** `db.SaveInboxSetupTx` does the work inside the command's `Ctx.Write`; `SaveInboxSetup` calls it in a transaction of its own. Otherwise a retry after a lost answer would be refused as stale although it was saved.
+24. **An unreadable rule is kept by its key** (spec C25). `SaveInboxSetupTx` reads the stored rules in its transaction; a rule sent with the key of an unreadable one and no lists keeps its row, only `position` may change. Any other rule with no lists is `ErrEmptyRule`, as before.
 
 ## Review Focus
 
@@ -362,7 +366,7 @@ Swift `testFoldedItemsAreNotWaiting` reads the new cases of `open_items.json`; t
 **Depends on:** T2. **Weight:** hard. **Covers:** §1.5 (guesses, save), P3, P6 (save), P30.
 
 **Files:**
-- Create: `internal/inboxsetup/{candidates,guesses,register}.go` and tests, `internal/tower/api/inbox_setup.go`
+- Create: `internal/inboxsetup/{activity,guesses,names,register}.go` and tests, `internal/tower/api/inbox_setup.go`
 - Modify: `internal/tower/commands/commands.go` (`RegisterAll`), generated Swift
 
 **Interfaces — Produces:**
@@ -372,6 +376,7 @@ Swift `testFoldedItemsAreNotWaiting` reads the new cases of `open_items.json`; t
 type InboxRule struct {
 	Key, Action, Label, Origin         string
 	Senders, Channels, Projects, Kinds []string
+	Unreadable                         bool // C25: its lists are empty; sent back by its key it is kept as stored
 }
 type InboxGuess struct {
 	Kind  string // person, channel, project
@@ -398,24 +403,30 @@ type InboxSetupSaveResponse struct{ Revision int64 }
 
 // inboxsetup
 type Candidate struct{ Kind, ID, Name string; Count int; LastAt time.Time }
-func Guesses(ctx context.Context, q Queryer, now time.Time) ([]api.InboxGuess, error)
-func Candidates(ctx context.Context, q Queryer, now time.Time) ([]Candidate, error) // ≤50 people, ≤50 channels, ≤30 projects, most active first
-func Register(r *tower.Registry, d *db.DB, now func() time.Time)
+func Guesses(ctx context.Context, d *db.DB, now time.Time) ([]api.InboxGuess, error)
+func Candidates(ctx context.Context, d *db.DB, now time.Time) ([]Candidate, error) // ≤50 people, ≤15 mail addresses, ≤50 channels, ≤30 projects, most active first
+func Register(r *tower.Registry) // the database and the clock come with each call
 ```
 
-JSON tags are snake_case, as in the rest of `api`. "Answered" = the owner wrote later in the same DM or thread within 14 days. Labels of guess rules: "Messages to you from <name>", "Messages to you in #<name>", "Tickets assigned to you in <key>"; all `top`. A save with `skipped` leaves the rules as they are. New rules get a random `rule_key`; a rule sent with a key it already had keeps it and its `created_at`. The request ledger makes a repeated save with one request id one save.
+JSON tags are snake_case, as in the rest of `api`. Guesses are counted as the spec's §1.5 says (D25): `InboxGuess.Count` is answers, mentions or tickets. Counting runs on the read handle, outside any write transaction. Labels of guess rules: "Messages to you from <name>", "Messages to you in #<name>", "Tickets assigned to you in <key>"; all `top`. A save with `skipped` leaves the rules as they are. New rules get a random `rule_key`; a rule sent with a key it already had keeps it and its `created_at`. The request ledger makes a repeated save with one request id one save.
 
 - [ ] **Step 1: Write the failing tests**
 
 ```go
-func TestGuesses_Thresholds(t *testing.T) // person 4 → none, 5 → shown; channel 2/3; project 1/2; 15 days old does not count
+func TestGuesses_Thresholds(t *testing.T) // person 4 → none, 5 on 2 days → shown; channel 2/3; project 1/2; 15 days old does not count
+func TestGuesses_WeakDataGivesNone(t *testing.T) // a burst with one answer; one thread of five people; 6 answers in one hour; 3 mentions in one hour
+func TestGuesses_SteadyBeatsLoud(t *testing.T) // 6 answers over 6 days win over 12 lines answered once
+func TestGuesses_CoveredByARule(t *testing.T) // a saved rule, top or fold, naming the person, channel or project → no guess
+func TestCandidates_NamesPeopleNotAnswered(t *testing.T) // 100 mail senders and 50 people → all 50 and 15 addresses; no-reply left out; mail only → 15 addresses
 func TestGuesses_TieGoesToTheMostRecent(t *testing.T)
 func TestGuesses_NoBotNoOwner(t *testing.T) // the owner in each of two Slack accounts
 func TestCandidates_LimitsAndOrder(t *testing.T) // 60/60/40 → 50/50/30
 func TestSetupGet_NoData(t *testing.T) // HasData false, no guesses, no error
-func TestSetupSave_RefusesHub(t *testing.T) // Origin.Transport "hub" → CodeUnsupported, nothing written; "socket" → saved
+func TestSetupSave_OnlyTheMacApp(t *testing.T) // hub → CodeUnsupported; socket without the app → CodeNotPermitted; nothing written; the app → saved
+func TestSetupSave_RetryIsOneSave(t *testing.T) // the same request id after a lost answer: the first revision, not a refusal
+func TestSetup_UnreadableRule(t *testing.T) // get marks it; a save holding it keeps its lists byte for byte and saves the rest; two of them are removed one by one
 func TestSetupSave_Refuses21(t *testing.T) // P30, message "Up to 20 rules. Remove 1 to go on"
-func TestSetupSave_StaleRevision(t *testing.T) // refused as stale; the stored list unchanged
+func TestSetupSave_StaleRevision(t *testing.T) // CodeChanged; the stored list and words unchanged
 func TestSetupSave_NoRulesUnfoldsAndStaysSetUp(t *testing.T) // state "rules", every rule_action ""
 func TestSetupSave_SkippedTouchesNoRules(t *testing.T)
 ```
