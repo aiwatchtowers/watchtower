@@ -1,6 +1,6 @@
 # Quiet start — design
 
-**Mockups:** [index.html](index.html) (fifteen screens, numbered as below)
+**Mockups:** [index.html](index.html) (seventeen screens, numbered as below; 30 and 31 are numbered apart, because several tasks add screens at once)
 **Umbrella branch:** `feature/quiet-start`
 **Status:** approved by the owner (ask #3265). Screens 9–12 were added with the spec and are approved together with it. Screen 13 was added by the plan's review and approved with the plan (ask #3274). Screen 14 was added by the brainstorm on the new target (asks #1547, #1556, #1561, #1563) and approved with the spec's revision (ask #1570). The proposed text and the "NOT applied" notice on screen 13 were added for ask #1609 and go to the owner with the spec's revision (ask #1611). No product code before the spec and the plan are approved.
 
@@ -122,6 +122,14 @@ The spec review found four places that were described but not drawn. They add no
 ### 15. Onboarding with nothing chosen
 
 The goals step opens with nothing ticked, and Continue works. Connect then offers every source. If the organization forbids all of them, a line says so in place of the cards. Added for Task 14.
+
+### 30. A module the organization closed
+
+Added by the brainstorm on the module table (ask #1644). A module that is not set up, and that the organization's policy makes impossible to turn on, is not offered on Home or in the Inbox line. Its tab says "Turned off by your organization.", with **Remove** and without **Try**.
+
+### 31. Remove, when other modules depend on this one
+
+Added by the review of Task 11's plan. The three answers of Settings → Features, said for Remove: only this module, this module with its dependants turned off, or Cancel. With no dependants to name and only the line about Jira comments to say, there are two: Remove and Cancel.
 
 ## Approaches
 

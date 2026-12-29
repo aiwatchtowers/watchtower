@@ -371,6 +371,30 @@ kbd{font:inherit;opacity:.7;margin-left:5px}
 <div style="width:380px;max-width:100%"><p class="lab">Connect, no goal chosen</p><div class="sheet" style="width:auto"><div class="sh"><b>Connect your sources</b></div><div class="sb"><div class="mut">Connect what you use. Skip any of them and connect later in the Connections tab.</div><div class="card" style="padding:8px 12px"><div class="row" style="padding:0"><div style="flex:1"><b>Slack</b><div class="mut">Messages, mentions, threads · for work communication</div></div><span class="b2">Connect</span></div></div><div class="card" style="padding:8px 12px"><div class="row" style="padding:0"><div style="flex:1"><b>Google</b><div class="mut">Calendar</div></div><span class="b2">Connect</span></div></div><div class="card" style="padding:8px 12px"><div class="row" style="padding:0"><div style="flex:1"><b>Jira</b><div class="mut">Issues and boards · for tasks</div></div><span class="b2">Connect</span></div></div><div class="card" style="padding:8px 12px"><div class="row" style="padding:0"><div style="flex:1"><b>Linear</b><div class="mut">Issues, cycles and projects · for tasks</div></div><span class="b2">Connect</span></div></div><div class="row"><span class="b3">Back</span><span class="sp"></span><span class="b1">Continue</span></div></div></div></div>
 <div style="width:380px;max-width:100%"><p class="lab">Connect, every source forbidden</p><div class="sheet" style="width:auto"><div class="sh"><b>Connect your sources</b></div><div class="sb"><div class="mut">Your organization turned these sources off. Continue without them.</div><div class="row"><span class="b3">Back</span><span class="sp"></span><span class="b1">Continue</span></div></div></div></div>
 </div></section>
+
+<section class="shot"><h2>30. A module the organization closed: its tab</h2>
+<p class="desc">Slack or background AI is forbidden by the organization's policy, and Digests was never used. No Try, because it could not work. On Home and in the Inbox line the module is absent.</p>
+<div class="scroll"><div class="win short"><div class="side" data-on="Digests"></div><div class="main">
+<div class="bar"><b>Digests</b></div>
+<div class="center"><h3>Digests</h3>
+<p>Per-channel summaries after each sync.</p>
+<p>Turned off by your organization.</p>
+<div class="acts"><span class="b3">Remove</span></div></div></div></div></div></section>
+
+<section class="shot"><h2>31. Remove, when other modules depend on this one</h2>
+<p class="desc">Shown before anything is turned off, and only when there is something to say. The last line is there while Jira is connected and Stream Digests is on. A module nothing depends on is removed at once.</p>
+<div class="card" style="max-width:420px"><b>Remove Digests?</b>
+<p class="mut">This also affects: Tracks, People Cards, Ideas &amp; Decisions, Daily Briefing</p>
+<p class="mut">Tracks and People Cards stop running too while Slack Digests is off.</p>
+<p class="mut">Mentions in Jira comments stop reaching your Inbox.</p>
+<div class="row"><span class="b2">Remove only Digests</span></div>
+<div class="row"><span class="b2">Remove Digests and turn off 4 dependents</span></div>
+<div class="row"><span class="b3">Cancel</span></div></div>
+<p class="lab" style="margin-top:18px">Nothing depends on it that is on, but Jira comments stop</p>
+<div class="card" style="max-width:420px"><b>Remove Digests?</b>
+<p class="mut">Mentions in Jira comments stop reaching your Inbox.</p>
+<div class="row"><span class="b2">Remove Digests</span></div>
+<div class="row"><span class="b3">Cancel</span></div></div></section>
 </div>
 <script>
 document.querySelectorAll('.side').forEach(function(s){
