@@ -31,7 +31,7 @@ level: next
 kind: tip
 since: next
 action: nav:connections
-replaces: connect-agent-chrome-check
+replaces: [connect-agent-chrome-check]
 changed: The connect assistant now works in Watchtower's own browser instead of a Chrome extension.
 -->
 
