@@ -168,7 +168,7 @@ final class DaemonBannerTests: XCTestCase {
     func testStartThatLosesToAnotherDaemonIsNoFailure() async {
         let starts: [(AppState) -> Void] = [
             { $0.startDaemonFromBanner() }, { $0.startDaemonIfDown(caller: "test") }, { $0.ensureDaemonRunning() },
-            { app in app.enqueueDaemonStart { await app.startInItem(app.daemonControl) } } // Slack disconnect's start
+            { app in app.enqueueDaemonStart { await app.startAfterStop(app.daemonControl) } } // Slack disconnect's start
         ]
         for start in starts {
             let daemon = FakeDaemon()
@@ -183,6 +183,21 @@ final class DaemonBannerTests: XCTestCase {
             XCTAssertNil(appState.daemonManager.errorMessage, "the tray shows no error either")
             XCTAssertTrue(appState.daemonManager.isRunning, "the banner does not wait for the next poll")
         }
+    }
+
+    /// Slack's disconnect: a daemon that outlived the stop still syncs the
+    /// removed account, so it is restarted, and a failure of that is shown.
+    func testStartAfterAStopThatDidNotTakeRestarts() async {
+        let daemon = FakeDaemon()
+        daemon.running = true
+        let appState = makeAppState(daemon)
+        await appState.startAfterStop(daemon)
+        XCTAssertEqual([daemon.starts, daemon.restarts], [0, 1])
+        XCTAssertNil(appState.daemonStartFailure)
+
+        daemon.restartError = DaemonRestartError.timedOut
+        await appState.startAfterStop(daemon)
+        XCTAssertEqual(appState.daemonStartFailure, AppState.daemonRestartFailureText(DaemonRestartError.timedOut))
     }
 
     /// Onboarding's finish needs a daemon that read what the steps wrote: one

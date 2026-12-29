@@ -116,6 +116,18 @@ extension AppState {
         }
     }
 
+    /// The start half of a stop-then-start item. A daemon that outlived the
+    /// stop still has what it wired at its own start: it is restarted.
+    func startAfterStop(_ daemon: any DaemonControl) async {
+        guard daemon.daemonIsRunning() else { return await startInItem(daemon) }
+        do {
+            try await daemon.restartWaiting(noSync: daemonRunsWithoutSync)
+            daemonStartQueue.succeeded()
+        } catch {
+            daemonStartFailure = Self.daemonRestartFailureText(error)
+        }
+    }
+
     /// A start made because no daemon ran, refused by the CLI. When one runs
     /// now, another process started it in between ("daemon already running"):
     /// what was asked for is there, so nothing is shown. Else the banner says why.
