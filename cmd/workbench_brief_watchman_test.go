@@ -125,6 +125,22 @@ func TestBriefWatchmanLine_NamesTheMergeClaim(t *testing.T) {
 	}
 }
 
+// A target's own branch is an umbrella only when the target has sub-targets.
+func TestBriefWatchmanLine_OwnBranchNeedsSubTargets(t *testing.T) {
+	database, pid, row := claudeRowFixture(t)
+	own := branchTarget(t, database, pid, 0, "feature/x")
+	setBriefSessionTarget(t, database, row, own)
+	armBriefSession(t, database, row)
+
+	out, _ := runBriefHook(t, pid, "")
+	require.Contains(t, out, watchmanBriefLine)
+	require.NotContains(t, out, "claim `merge:", "a lone target")
+
+	branchTarget(t, database, pid, own, "")
+	out, _ = runBriefHook(t, pid, "")
+	require.Contains(t, out, mergeClaimLine("feature/x"), "the umbrella's own session")
+}
+
 // The default branch is the session folder's own: origin/HEAD's, whatever its
 // name.
 func TestBriefWatchmanLine_DefaultBranchOfTheSessionFolderIsNoUmbrella(t *testing.T) {

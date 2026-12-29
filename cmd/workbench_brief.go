@@ -469,9 +469,20 @@ func briefMergeClaim(ctx context.Context, database *db.DB, row *db.TerminalSessi
 			defaults = []string{def}
 		}
 	}
-	branch, _, err := watchmanact.UmbrellaOf(database, ticket, defaults...)
+	branch, umbrella, err := watchmanact.UmbrellaOf(database, ticket, defaults...)
 	if err != nil {
 		return fail(err)
+	}
+	// With no branch above it UmbrellaOf gives the session's own target, an
+	// umbrella only when it has sub-targets.
+	if branch != "" && umbrella == ticket {
+		var subs bool
+		if err := database.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM targets WHERE parent_id = ?)`, ticket).Scan(&subs); err != nil {
+			return fail(err)
+		}
+		if !subs {
+			return ""
+		}
 	}
 	// A branch name is free text on the target: one that could break out of
 	// the line, or that claim would refuse, is not quoted to the agent.

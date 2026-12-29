@@ -38,8 +38,9 @@ const StaleAfter = 24 * time.Hour
 
 // MergeClaimPrefix starts the key a session takes before it merges into the
 // umbrella branch ("merge:<branch>"). The step it guards is short, so such a
-// claim taken more than MergeStaleAfter ago is released as soon as its holder
-// has no live run.
+// claim is released once its holder has no live run and both the claim and the
+// holder's last activity are older than MergeStaleAfter; StaleAfter does not
+// apply to it.
 const (
 	MergeClaimPrefix = "merge:"
 	MergeStaleAfter  = 10 * time.Minute
@@ -258,9 +259,9 @@ var afterSweepRead func()
 
 // SweepStaleClaims releases the claims of holders with no live run (live) and
 // no agent activity for StaleAfter, returning how many it deleted. A
-// MergeClaimPrefix claim also goes, whatever the holder's activity, once it
-// was taken more than MergeStaleAfter ago and its holder has no live run; for
-// every other claim its own age never counts. Activity is agent_state_at, written only by the agent's hooks (a resume does not
+// MergeClaimPrefix claim goes instead once both it and that activity are older
+// than MergeStaleAfter; for every other claim its own age never counts.
+// Activity is agent_state_at, written only by the agent's hooks (a resume does not
 // move it; a session that never reported falls back to its creation). A holder whose row a launch touched (last_active_at)
 // at or after now less launchGrace is spared too: its run may have started
 // after live was read, so now must be taken before live is read. Each claim
@@ -274,9 +275,10 @@ var afterSweepRead func()
 // the cutoff's '.' within the same second.
 func SweepStaleClaims(ctx context.Context, d *db.DB, live map[int64]bool, now time.Time) (int64, error) {
 	cutoff := db.AgentStateStamp(now.Add(-StaleAfter))
-	mergeCutoff := now.Add(-MergeStaleAfter).UTC().Format(claimTimeLayout)
+	mergeTaken := now.Add(-MergeStaleAfter).UTC().Format(claimTimeLayout)
+	mergeActive := db.AgentStateStamp(now.Add(-MergeStaleAfter))
 	launched := now.Add(-launchGrace).UTC().Format(claimTimeLayout)
-	cands, err := staleCandidates(ctx, d, cutoff, mergeCutoff, launched, live)
+	cands, err := staleCandidates(ctx, d, cutoff, mergeTaken, mergeActive, launched, live)
 	if err != nil {
 		return 0, err
 	}
@@ -289,9 +291,10 @@ func SweepStaleClaims(ctx context.Context, d *db.DB, live map[int64]bool, now ti
 			WHERE workbench_id = ? AND key = ? AND session_id = ? AND created_at = ?
 			  AND EXISTS (SELECT 1 FROM terminal_sessions s
 			    WHERE s.id = session_claims.session_id AND s.last_active_at < ?
-			      AND (strftime('%Y-%m-%dT%H:%M:%fZ', COALESCE(s.agent_state_at, s.created_at)) < ?
-			        OR (instr(session_claims.key, ?) = 1 AND session_claims.created_at < ?)))`,
-			c.wb, c.key, c.session, c.at, launched, cutoff, MergeClaimPrefix, mergeCutoff)
+			      AND strftime('%Y-%m-%dT%H:%M:%fZ', COALESCE(s.agent_state_at, s.created_at)) <
+			        CASE WHEN instr(session_claims.key, ?) = 1 THEN ? ELSE ? END
+			      AND (instr(session_claims.key, ?) <> 1 OR session_claims.created_at < ?))`,
+			c.wb, c.key, c.session, c.at, launched, MergeClaimPrefix, mergeActive, cutoff, MergeClaimPrefix, mergeTaken)
 		if err != nil {
 			return released, fmt.Errorf("releasing stale claim %q: %w", c.key, err)
 		}
@@ -310,14 +313,16 @@ type staleCand struct {
 }
 
 // staleCandidates reads the claims whose holder was not launched at or after
-// launched, has no live run and either last showed activity before cutoff or,
-// for a MergeClaimPrefix claim, took it before mergeCutoff.
-func staleCandidates(ctx context.Context, d *db.DB, cutoff, mergeCutoff, launched string, live map[int64]bool) ([]staleCand, error) {
+// launched, has no live run and last showed activity before cutoff; for a
+// MergeClaimPrefix claim, before mergeActive instead, the claim itself taken
+// before mergeTaken.
+func staleCandidates(ctx context.Context, d *db.DB, cutoff, mergeTaken, mergeActive, launched string, live map[int64]bool) ([]staleCand, error) {
 	rows, err := d.QueryContext(ctx, `SELECT c.workbench_id, c.key, c.session_id, c.created_at
 		FROM session_claims c JOIN terminal_sessions s ON s.id = c.session_id
 		WHERE s.last_active_at < ?
-		  AND (strftime('%Y-%m-%dT%H:%M:%fZ', COALESCE(s.agent_state_at, s.created_at)) < ?
-		    OR (instr(c.key, ?) = 1 AND c.created_at < ?))`, launched, cutoff, MergeClaimPrefix, mergeCutoff)
+		  AND strftime('%Y-%m-%dT%H:%M:%fZ', COALESCE(s.agent_state_at, s.created_at)) <
+		    CASE WHEN instr(c.key, ?) = 1 THEN ? ELSE ? END
+		  AND (instr(c.key, ?) <> 1 OR c.created_at < ?)`, launched, MergeClaimPrefix, mergeActive, cutoff, MergeClaimPrefix, mergeTaken)
 	if err != nil {
 		return nil, fmt.Errorf("reading stale claim candidates: %w", err)
 	}
