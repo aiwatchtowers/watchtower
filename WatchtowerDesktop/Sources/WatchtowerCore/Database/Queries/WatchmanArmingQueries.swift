@@ -56,6 +56,16 @@ package enum WatchmanArmingQueries {
         """
     }
 
+    /// Whether `session`, live or finished, has an arming row of its own or is
+    /// covered through its parents (Go's `WatchmanSessionRowCovers`): the part
+    /// of the cover its own target does not show.
+    static func rowCovers(_ db: Database, session: Int64) throws -> Bool {
+        try Bool.fetchOne(db, sql: """
+            SELECT EXISTS (SELECT 1 FROM watchman_arming WHERE scope = 'session' AND ref_id = ?1)
+              OR ?1 IN (\(armedSubtrees), \(coveredCTE) SELECT id FROM covered WHERE via <> id)
+            """, arguments: [session]) == true
+    }
+
     /// Every live session with the session above it that covers it, one row
     /// per armed target of that one (none when it has a row of its own),
     /// the oldest arming first.

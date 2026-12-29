@@ -346,7 +346,7 @@ Both are idempotent and check the caller themselves: a socket caller must be the
   "gone" when their item leaves the record. A reached goal shows **Finish** / **New goal…** / **Progress** over the
   workchat. An armed session with no goal stays in the workchat and opens **Goal and criteria…** as
   `watchman_goal_edit`; **Instruction…** sends `watchman_instruction_edit` (go-hub.md, Watchman kinds). A session held
-  through a target above it, or handed over itself and moved to a task under its goal, shows that goal
+  through a target above it, or handed over itself or with its parent and working on a task under its goal, shows that goal
   (`watchmangoal.ShownGoalTarget`, the Mac's `shownGoalTarget`) with that goal's progress and Watchman chat, and opens the Watchman screen; **Goal and criteria…** then writes that
   target's goal. The chat pane is keyed on the shown goal's target, so a move starts the new chat. After **Take
   back**, a session still held through a target above gets the Mac's "#N is still handed over…" line instead of the
@@ -578,7 +578,7 @@ Spec `docs/superpowers/specs/2026-12-14-watchman-chat-parity-design.md`. The goa
 The console (the Watchman tab, its chat and tools, Now, the feed, the phone segment) was removed by #3058; [watchman-orchestrator.md](watchman-orchestrator.md) says where each part went and keeps its history. The notes below describe the console as it touched the twin and are history too; the journal is back in the Inbox. How it touched the twin:
 
 - **The first hand-over turns learning and Agent analytics on** inside `HandOver`'s arming transaction (`PlanTurnOn` estimates before it), for the chat's own workbench only; a refused or crashed hand-over leaves both off. `watchman arm` keeps its own first-arm path.
-- **The goal it reads is the one the Mac and the phone show.** The brief's session line and `hand_over` take a session's goal from `watchmangoal.ShownGoalTarget`, the Go copy of `shownGoalTarget` in `WatchmanGoalQueries.swift`: under an armed target, or when that goal is reached (its card stays shown after the reach deletes the arming), the nearest goal from the session's target up. A `hand_over` that names no goal for a session covered that way stores a copy of that goal on the session's own target; a reached ancestor goal is never copied (nor its revision).
+- **The goal it reads is the one the Mac and the phone show.** The brief's session line and `hand_over` take a session's goal from `watchmangoal.ShownGoalTarget`, the Go copy of `shownGoalTarget` in `WatchmanGoalQueries.swift`: under an armed target, handed over itself or covered through its parent (`db.WatchmanSessionRowCovers`, `WatchmanArmingQueries.rowCovers`), or when that goal is reached (its card stays shown after the reach deletes the arming), the nearest goal from the session's target up. A `hand_over` that names no goal for a session covered that way stores a copy of that goal on the session's own target; a reached ancestor goal is never copied (nor its revision).
 - **An armed session is not asked for review choices** (checkpoints C7): `hand_over` checks who merges and who approves only when it arms a session that is not armed yet, its own row or through a target.
 - **A goal change on an armed session goes through `set_goal`, never `hand_over`**: `hand_over` arms, so it would hand back a session the owner took back meanwhile.
 

@@ -141,6 +141,30 @@ final class WatchmanGoalPanelTests: XCTestCase {
         }
     }
 
+    /// The steps of Go's `TestGoalShownTarget_ThroughTheParent`: a sub-session on a task under the goal, covered by its
+    /// parent alone, shows the goal above in the panel and in Edit; another session on the same task does not.
+    func testSubSessionShowsTheGoalAboveItsTask() throws {
+        try queue.write { db in
+            let goal = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            let task = try TestDatabase.insertWorkbenchTarget(db, projectID: project, parentID: goal)
+            try TestDatabase.insertWatchmanGoal(db, target: goal, verdicts: ["open"])
+            let main = try session(db, target: goal)
+            try TestDatabase.armWatchman(db, "session", main)
+            let sub = try session(db, target: task)
+            try db.execute(sql: "UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?", arguments: [main, sub])
+            let other = try session(db, target: task)
+
+            XCTAssertEqual(try WatchmanGoalQueries.panel(db, session: sub)?.targetID, goal, "with its parent: the goal above")
+            XCTAssertEqual(try WatchmanGoalQueries.snapshot(db, session: sub, shown: true)?.goalTarget, goal)
+            XCTAssertNil(try WatchmanGoalQueries.panel(db, session: other), "not handed over: the own target")
+            XCTAssertEqual(try WatchmanGoalQueries.snapshot(db, session: other, shown: true)?.goalTarget, task)
+
+            try db.execute(sql: "DELETE FROM watchman_arming")
+            XCTAssertNil(try WatchmanGoalQueries.panel(db, session: sub), "the parent taken back: the own target")
+            XCTAssertEqual(try WatchmanGoalQueries.snapshot(db, session: sub, shown: true)?.goalTarget, task)
+        }
+    }
+
     /// #2811 (P3): the arming poll reads the reached sessions in a fixed number of queries, however many sessions
     /// run — the same sessions as the nearest-goal rule picks one by one.
     func testReachedSessionsReadInFixedQueries() throws {
