@@ -46,8 +46,19 @@ goals are `workCommunication`, `tasksAndJira`, `meetings`, `development`.
   on, nothing runs until the owner confirms a recipe.
   `OnboardingFeaturePlanTests` parses `internal/features/registry.go` and
   fails on a toggleable feature that is in none of these sets.
-- Default goals: all four (owner decision 2026-10-14, #756 — Meetings was
-  off before). Zero goals = Development only.
+- A first run starts with no goal (quiet start §2.6, D6; it reverses the
+  all-four default of 2026-10-14, #756). Zero goals turn on only the
+  always-on features, and the Connect step still shows.
+- The live choice, goals and Customize switches, is written on every change
+  to `onboarding_v2_goals_draft` and read back at launch, so a quit on the
+  step loses nothing (C41). The route and the step dots read only
+  `onboarding_v2_goals`, saved by Continue. Continue leaves the draft (the
+  saved goals hold no switches); a re-run's `seedForRerun` removes it.
+- A finished install (one whose profile cannot be read at this launch
+  included) with no `onboarding_v2_goals` reads as all four, in
+  memory only (`adoptFinishedInstall`, called by `reconcileOnboarding`, C40):
+  the saved goals also decide the meeting model's download and the order of
+  the Learn cards. A saved empty list is a choice and stays empty.
 - Calendar and Gmail sync default on (`calendar.enabled`/`gmail.enabled`
   are `true` in Go's defaults and Swift's `ConfigService` fallbacks, owner
   decision 2026-10-14, #757): a Google account connected with the calendar
@@ -117,7 +128,11 @@ page and never redirects back, the connect can only end by **Cancel** or the
 (`jiraLoginTimedOutExitCode`). An attempt that asked for Confluence and ended
 either way (`ConfluenceConnectStep.suggestsUntick`) unticks the box and shows
 "Atlassian showed an error page? Also connect Confluence is now off — press
-Connect to sign in to Jira only." until the next Connect. The Google card carries no scopes: connecting a
+Connect to sign in to Jira only." until the next Connect.
+`OnboardingConnectPlan` picks the cards and the line above them: what the
+goals need, all four sources with no goal (quiet start D40), never one the
+organization forbids; with no card left the line says the organization
+turned the sources off. The Google card carries no scopes: connecting a
 Google account means mail and calendar both, whatever the goals (owner
 decision 2026-10-14, #740), so its sheet opens with every service its client
 may ask for checked, like Settings' Add Google sheet, and either can be

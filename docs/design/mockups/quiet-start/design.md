@@ -1,6 +1,6 @@
 # Quiet start — design
 
-**Mockups:** [index.html](index.html) (fourteen screens, numbered as below)
+**Mockups:** [index.html](index.html) (fifteen screens, numbered as below)
 **Umbrella branch:** `feature/quiet-start`
 **Status:** approved by the owner (ask #3265). Screens 9–12 were added with the spec and are approved together with it. Screen 13 was added by the plan's review and approved with the plan (ask #3274). Screen 14 was added by the brainstorm on the new target (asks #1547, #1556, #1561, #1563) and approved with the spec's revision (ask #1570). The proposed text and the "NOT applied" notice on screen 13 were added for ask #1609 and go to the owner with the spec's revision (ask #1611). No product code before the spec and the plan are approved.
 
@@ -118,6 +118,10 @@ The spec review found four places that were described but not drawn. They add no
 - The new target opens on its Details, with its text as written. **Brainstorm** stands beside the Intent for as long as the target is open.
 - On a target that already has a conversation, Brainstorm opens a new chat tab. The old chat goes on as before.
 - From a digest, Create stays in the digest and shows "Target created" with **Open**. Brainstorm always goes to the new target's chat.
+
+### 15. Onboarding with nothing chosen
+
+The goals step opens with nothing ticked, and Continue works. Connect then offers every source. If the organization forbids all of them, a line says so in place of the cards. Added for Task 14.
 
 ## Approaches
 
