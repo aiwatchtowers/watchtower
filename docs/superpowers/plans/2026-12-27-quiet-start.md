@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** approved by the owner (ask #3274, screen 13 with it; the changes of 2026-12-28 to the migration rules and Tasks 1, 11 and 20, ask #1575; the changes of 2026-12-29 to Task 2 follow asks #1600 and #1588).
+**Status:** approved by the owner (ask #3274, screen 13 with it; the changes of 2026-12-28 to the migration rules and Tasks 1, 11 and 20, ask #1575; the changes of 2026-12-29 to Task 2 follow asks #1600 and #1588 and the spec approved in ask #1604).
 
 **Goal:** A new user sees only what is theirs: the Inbox is set up from their own words, unused modules look the same everywhere, a target is created as written, and help is one press away.
 
@@ -158,7 +158,7 @@ Rows are inserted at the version before this file and then migrated, as the exis
 
 ### Task 2: Rules: matching and every writer
 
-**Depends on:** T1. **Weight:** hard. **Covers:** §1.1 (the rules when an account's data is wiped), §1.2, §1.3, P1, P2, P3, P3a, `INBOX-10` (matching part).
+**Depends on:** T1. **Weight:** hard. **Covers:** §1.1 (the rules when an account's data is wiped), §1.2, §1.3, P1, P2, P2a, P2b, P3, P3a, `INBOX-10` (matching part).
 
 **Files:**
 - Create: `internal/inboxrules/match.go`, `internal/inboxrules/match_test.go`, `internal/db/inbox_rules.go`, `internal/db/inbox_rules_test.go`
@@ -215,7 +215,7 @@ Every writer in the Modify list reads the rules and writes `rule_action` and `ru
 
 `internal/purge` calls `PurgeInboxRules` before the steps of `PurgeSteps` and again after them, on every run of a purge, so an interrupted one repeats it. `DeleteGoogleAccount` and `DeleteEmailAccount` do the same inside their own transaction.
 
-The other places that write `inbox_items` need no matching. They change the status, priority, read mark, target link, snooze or `waiting_user_ids` (`inbox.go`, `inbox_writes.go`, `catchup_store.go`, `internal/inbox/pipeline.go`), clear the text of a deleted mail or ticket (`email_accounts.go`, `gmail.go`, `jira_deletions.go`), delete whole rows (`gmail.go`, `slack_purge.go`, `account_purge_steps.go`, `wipe_llm.go`), or write only `target_due` (`targets.go`, `targets_remind.go`). Rows that arrive from the other host bring their result with them and are repaired by the step below. The Desktop has no writer of its own.
+The other places that write `inbox_items` need no matching. They change the status, priority, read mark, target link, snooze or `waiting_user_ids` (`inbox.go`, `inbox_writes.go`, `catchup_store.go`, `internal/inbox/pipeline.go`), clear the text of a deleted mail or ticket (`email_accounts.go`, `gmail.go`, `jira_deletions.go`), delete whole rows (`gmail.go`, `slack_purge.go`, `account_purge_steps.go`, `wipe_llm.go`), or write only `target_due` (`targets.go`, `targets_remind.go`). Rows that arrive from the other host bring their result with them and are repaired by the step below. The Desktop writes no `inbox_items` row itself.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -243,7 +243,7 @@ func TestRules_ThreadDuplicatesKeepTheirSenders(t *testing.T) // two pending ite
 func TestRules_OldThreadItemIsNotFolded(t *testing.T) // unlisted_messages '', and still after a new reply by folded A
 func TestRules_BusyChannelIsFolded(t *testing.T) // 25 messages by A → fold; one by B among those that fell off → ""
 func TestRules_UnreadableRuleMatchesNothing(t *testing.T)
-func BenchmarkRematchOpenInboxItems(b *testing.B) // 5,000 open items, 20 rules, every result changes: under 200 ms
+func BenchmarkRematchOpenInboxItems(b *testing.B) // 5,000 open items, 20 rules, every result changes: under 200 ms; if not, stop and ask the owner
 func TestSnoozeEnds_FollowsCurrentRules(t *testing.T)
 func TestPurge02_InboxRulesLoseTheAccount(t *testing.T)
 // accounts 1 and 11; a rule only of account 1 is deleted, a shared one keeps the rest and gets a new label, one with no names and one with broken JSON stay;
@@ -258,7 +258,8 @@ func TestRules_FaultRollsBack(t *testing.T) // fault("…") as in wipe_llm.go, a
 func TestRematch_RepairsAndIsQuiet(t *testing.T) // a stale row is fixed, its updated_at and read_at stay; a second call changes 0 rows
 
 func TestLeaseBack_RematchesOnce(t *testing.T) // fake LeaseSource: held at start → 1; lost → 0; back → 1 before the first gated phase
-func TestLeaseHeld_RematchesWhenTheRulesChange(t *testing.T) // held all along: other rules → 1 more at the next gated phase; the same rules → none; not held → none
+func TestLeaseHeld_RematchesWhenTheRulesChange(t *testing.T)
+// held all along: other rules → 1 more at the next gated phase; the same rules → none; not held → none; a failed step runs again
 ```
 
 - [ ] **Step 2:** Run `go test ./internal/inboxrules/ ./internal/db/ ./internal/purge/ ./internal/daemon/ -run 'Purge02_Inbox|Match|Validate|Rules_|Snooze|Rematch|Writers_|LeaseBack|LeaseHeld'`. Expected: FAIL.
@@ -274,11 +275,11 @@ func (d *Daemon) SetOnLeaseHeld(step func(context.Context))
 func (d *Daemon) RunLeaseHeldStep(ctx context.Context)
 ```
 
-Call it also in the held branch of `leaseAllows` and in `AutomationsWriter`, serialised by a mutex as `ensureBuiltinsSwept` is; ask the lease again after it. The step's phase name must not enter the phase order: `TestAOHGatedPhasesWrapped` and the `topLevelCallOrder` tests stay green unchanged. Here the step calls `RematchOpenInboxItems`; T10 puts the fresh start before it. While the lease stays held, the re-match runs again when the rules differ from the ones it last ran with: this is how the always-on host follows rules that reach it later. That check is one read of `inbox_rules` per gated phase, outside a write transaction; the fresh start is not run again by it.
+Call it also in the held branch of `leaseAllows` and in `AutomationsWriter`, serialised by a mutex as `ensureBuiltinsSwept` is; ask the lease again after it. A failed step is logged, leaves the phase to run and is tried again at the next gated phase. The step's phase name must not enter the phase order: `TestAOHGatedPhasesWrapped` and the `topLevelCallOrder` tests stay green unchanged. Here the step calls `RematchOpenInboxItems`; T10 puts the fresh start before it. While the lease stays held, the re-match runs again when the rules differ from the ones it last ran with: this is how the always-on host follows rules that reach it later. That check is one read of `inbox_rules` per gated phase, outside a write transaction; the fresh start is not run again by it.
 - [ ] **Step 4:** Run the same command, then `go test ./internal/db/ ./internal/inbox/ ./internal/purge/ ./internal/daemon/ ./internal/aoh/...`. Expected: PASS, `TestInbox04`, `TestInbox09_*` unchanged.
 - [ ] **Step 5:** Commit `feat(inbox): rules decide top and fold`.
 
-**Writers and races:** detectors (any process), the save, the repair step. `BEGIN IMMEDIATE` puts them in a row; the last one always read the current rules. **Failures:** a failed match write rolls the item back and the detector's watermark stays, so the item is found again; a failed repair is logged and runs again at the next start or handback.
+**Writers and races:** detectors (any process), the save, the wipe of an account, the repair step. `BEGIN IMMEDIATE` puts them in a row; the last one always read the current rules. **Failures:** a failed match write rolls the item back and the detector's watermark stays, so the item is found again; a failed repair is logged and runs again at the next gated phase; a failed clean-up of the rules fails that run of the wipe, as any step of it, and the next run repeats it.
 
 ---
 
