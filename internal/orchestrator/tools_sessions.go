@@ -18,6 +18,7 @@ import (
 	"watchtower/internal/tools"
 	"watchtower/internal/watchmanact"
 	"watchtower/internal/workbenchfolders"
+	"watchtower/internal/workbenchgit"
 )
 
 // sessionResult is what a session write returns: Line, the feed's sentence;
@@ -99,6 +100,9 @@ func startProjectSession(deps ToolDeps) *tools.Tool {
 }
 
 func runStart(ctx context.Context, d *db.DB, deps ToolDeps, a startArgs, call tools.Call) (any, error) {
+	if call.Binding.Unattended {
+		return runCheckinStart(ctx, deps, a, call.Binding)
+	}
 	if deps.Start == nil {
 		return nil, errors.New("no session starter in this process")
 	}
@@ -240,6 +244,9 @@ func goalStart(ctx context.Context, d *db.DB, deps ToolDeps, a startArgs, b tool
 		if !under {
 			return &tools.ValidationError{Msg: fmt.Sprintf("target #%d is not under this goal", a.TargetID)}
 		}
+	}
+	if b.Unattended {
+		return checkinStart(d, a)
 	}
 	_, err := goalParent(ctx, d, deps, a, b)
 	return err
@@ -429,10 +436,12 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, cal
 			return nil, err
 		}
 	}
-	// The brief says who restarted: a check-in turn is nobody's own.
+	// The brief says who restarted: a check-in turn is nobody's own, and
+	// neither is a checkout its start makes.
 	actor := "The owner"
 	if call.Binding.Unattended {
 		actor = "Watchman"
+		ctx = workbenchgit.WithUnattendedCheckout(ctx)
 	}
 	brief := fmt.Sprintf("Target #%d.\nWorktree: %s\n%s restarted session #%d from %s; pick up from the branch's state.",
 		target, dir, actor, a.SessionID, chatName(call.Binding))
@@ -505,8 +514,9 @@ func messageSessionTool(deps ToolDeps) *tools.Tool {
 // wakes the deliverer. A refusal reads as its sentence.
 func queueLine(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Binding, to int64, text string) (int64, error) {
 	// On a goal chat the row names the goal: typed only while the session
-	// is still in its tree (the scope the tool checked).
-	return queueWith(ctx, d, deps, b.WorkbenchID, to, text, sessionmsg.Goal{TargetID: b.GoalTargetID}, sessionmsg.SendFromOwnerChat)
+	// is still in its tree, and a check-in's while it is handed over too (the
+	// scope the tool checked).
+	return queueWith(ctx, d, deps, b.WorkbenchID, to, text, sessionmsg.Goal{TargetID: b.GoalTargetID, Armed: b.Unattended}, sessionmsg.SendFromOwnerChat)
 }
 
 // queueWith is queueLine through send (SendFromOwnerChat, or SendOwnerLine
@@ -639,7 +649,7 @@ func agreedParts(p asks.Payload, a asks.Answer) []string {
 // answerScope is answer_ask's goal half, run after openAsk: the goal's tree
 // first, so an ask outside it is refused for that and not for what it says or
 // what its payload would take as an answer.
-func answerScope(ctx context.Context, d *db.DB, a answerArgs, b tools.Binding) error {
+func answerScope(ctx context.Context, d *db.DB, deps ToolDeps, a answerArgs, b tools.Binding) error {
 	if err := goalAsk(ctx, d, a, b); err != nil {
 		return err
 	}
@@ -651,7 +661,10 @@ func answerScope(ctx context.Context, d *db.DB, a answerArgs, b tools.Binding) e
 	if err != nil {
 		return err
 	}
-	return checkAskContent(ctx, d, ask, answer)
+	if err := checkAskContent(ctx, d, ask, answer); err != nil {
+		return err
+	}
+	return checkinAsk(ctx, deps, b, ask.ID)
 }
 
 // goalAsk is answer_ask's membership check: the ask is one of a session in the
@@ -687,12 +700,15 @@ func goalAskTx(tx *sql.Tx, b tools.Binding, askID int64) error {
 	if !session.Valid {
 		return refusal
 	}
-	err := goalScope(tx, b, session.Int64)
+	err := inGoalTree(tx, b, session.Int64)
 	var verr *tools.ValidationError
 	if errors.As(err, &verr) {
 		return refusal
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return armedScope(tx, b, session.Int64)
 }
 
 func answerAskTool(deps ToolDeps) *tools.Tool {
@@ -715,7 +731,9 @@ func answerAskTool(deps ToolDeps) *tools.Tool {
 			_, err := openAsk(ctx, d, wb, a)
 			return err
 		},
-		answerScope,
+		func(ctx context.Context, d *db.DB, a answerArgs, b tools.Binding) error {
+			return answerScope(ctx, d, deps, a, b)
+		},
 		runAnswer)
 }
 
@@ -734,6 +752,9 @@ func runAnswer(ctx context.Context, d *db.DB, deps ToolDeps, a answerArgs, call 
 	}
 	// What it says, again: the ask may have changed since the lock-time check.
 	if err := checkAskContent(ctx, d, ask, answer); err != nil {
+		return nil, err
+	}
+	if err := checkinAsk(ctx, deps, call.Binding, ask.ID); err != nil {
 		return nil, err
 	}
 	// The chat's provenance (D7) is written by the compare-and-set that

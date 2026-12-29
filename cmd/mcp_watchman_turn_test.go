@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -21,6 +22,7 @@ import (
 	"watchtower/internal/orchestrator"
 	"watchtower/internal/sessionhost"
 	"watchtower/internal/tools"
+	"watchtower/internal/watchmanact"
 	"watchtower/internal/watchmangoal"
 )
 
@@ -405,57 +407,298 @@ func newGoalSession(t *testing.T, fx *orchestratorFx, target int64) int64 {
 	return id
 }
 
-// TestWatchmanTurn_CheckinOnlyFilesCards: a check-in turn (origin watchman,
-// #3048 D4) may only file the goal chat's three proposals, each as a card
-// the owner approves, though their seeded trust is execute (00234); every
-// other write is refused and writes nothing. An owner turn in the same chat
-// keeps its execute trust (#3014).
-func TestWatchmanTurn_CheckinOnlyFilesCards(t *testing.T) {
-	fx, target := newWatchmanTurnFx(t)
-	gate := fx.watchmanGate(t, target, "c1", db.OrchestratorTurnAccess{Origin: orchestrator.OriginWatchman})
-	for _, c := range watchmanSessionCalls {
-		require.ErrorIs(t, gate(c.tool, json.RawMessage(c.args)), orchestrator.ErrCheckinNotAllowed, c.tool)
-	}
-	for _, c := range watchmanOwnCalls {
-		require.NoError(t, gate(c.tool, json.RawMessage(c.args)), c.tool)
-	}
+// checkinCmdFx is newWatchmanTurnFx with the goal chat's real tools over
+// orchestratorToolDeps, only the session host faked: runs are the live
+// sessions, stops and starts what reached the host.
+type checkinCmdFx struct {
+	*orchestratorFx
+	target int64
+	reg    *tools.Registry
+	runs   map[int64]bool
+	stops  []int64
+	starts []watchmanact.StartPlace
+	closes []int64
+}
 
-	reg := buildToolRegistry(&config.Config{ActiveWorkspace: "test-ws"}, fx.d)
-	trust, err := reg.Trust("watchman_instruction_set", tools.SurfaceWatchman)
+// noCheckinHost is a session host that runs nothing.
+type noCheckinHost struct{}
+
+func (noCheckinHost) Live(context.Context, int64) (askanswer.LiveRun, bool, error) {
+	return askanswer.LiveRun{}, false, nil
+}
+
+func (noCheckinHost) Deliver(context.Context, askanswer.DeliverRequest) (askanswer.DeliverResult, error) {
+	return askanswer.DeliverResult{}, errors.New("no host")
+}
+
+func newCheckinCmdFx(t *testing.T) *checkinCmdFx {
+	t.Helper()
+	base, target := newWatchmanTurnFx(t)
+	fx := &checkinCmdFx{orchestratorFx: base, target: target, runs: map[int64]bool{}}
+	// The machine's own session host and data root stay out of sight.
+	sockDir, err := os.MkdirTemp("", "wtsock")
 	require.NoError(t, err)
-	require.Equal(t, tools.TrustExecute, trust, "the seeded trust a check-in must not use")
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	t.Setenv(sessionhost.SocketEnv, filepath.Join(sockDir, "h.sock"))
+	t.Setenv("HOME", t.TempDir())
 
-	fx.turnWith(t, "c2", "user", db.OrchestratorTurnAccess{Origin: orchestrator.OriginWatchman})
-	unlock := fx.holdLock(t, fx.conv)
-	t.Setenv(orchestrator.TurnEnv, "c2")
-	b := fx.watchmanBinding(t, target, "c2")
-	unlock()
-	for _, c := range []struct{ tool, args string }{
-		{"answer_ask", `{"ask":1,"answer":"yes","reason":"unblocks"}`},
-		{"close_session", `{"session":1,"reason":"done"}`},
-	} {
-		_, err := reg.Propose(context.Background(), c.tool, json.RawMessage(c.args), b)
-		require.ErrorContains(t, err, orchestrator.ErrCheckinNotAllowed.Error(), c.tool)
+	deps := orchestratorToolDeps(&config.Config{ActiveWorkspace: "test-ws"}, fx.d)
+	deps.Run = func(_ context.Context, id int64) (askanswer.LiveRun, bool, error) {
+		if !fx.runs[id] {
+			return askanswer.LiveRun{}, false, nil
+		}
+		return askanswer.LiveRun{SessionID: id, Run: 1, Agent: "claude"}, true, nil
 	}
-	var rows int
-	require.NoError(t, fx.d.QueryRow(`SELECT COUNT(*) FROM agent_actions`).Scan(&rows))
-	require.Zero(t, rows, "a refused write files nothing")
+	deps.Stop = func(_ context.Context, id int64, _ uint64) error {
+		fx.stops = append(fx.stops, id)
+		delete(fx.runs, id)
+		return nil
+	}
+	deps.StartIn = func(_ context.Context, p watchmanact.StartPlace) (int64, error) {
+		fx.starts = append(fx.starts, p)
+		res, err := fx.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id)
+			VALUES (?, 'claude', 'started', ?, ?, ?)`, p.WorkbenchID, p.Dir, "started-"+strconv.Itoa(len(fx.starts)), p.TargetID)
+		if err != nil {
+			return 0, err
+		}
+		return res.LastInsertId()
+	}
+	deps.CheckFolder = func(context.Context, int64, int64, bool) error { return nil }
+	deps.CheckAgent = func(context.Context, string) error { return nil }
+	deps.Close = func(_ context.Context, _, id int64) (orchestrator.CloseOutcome, error) {
+		fx.closes = append(fx.closes, id)
+		return orchestrator.CloseOutcome{Summary: "removed the worktree"}, nil
+	}
+	deps.NotifyClosed = func(context.Context, int64, int64) error { return nil }
+	deps.RemoveFolder = func(context.Context, int64) error { return nil }
+	deps.ChatsGone = func([]int64) {}
+	deps.Answer = askanswer.New(askanswer.Deps{DB: fx.d, Sessions: noCheckinHost{}}).Answer
+	deps.AskParked = func(context.Context, int64) (string, bool, error) { return "", false, nil }
+	deps.WakeMessages, deps.WakeLearner = func() {}, func() {}
 
+	fx.reg = tools.New(fx.d)
+	all := append(orchestrator.WriteTools(deps), orchestrator.GoalTools(deps)...)
+	for _, tool := range append(all, watchmangoal.ChatTools(deps.GoalChatDeps())...) {
+		require.NoError(t, fx.reg.Register(tool))
+	}
+	return fx
+}
+
+// session is a running session of the goal's tree with an open ask, handed to
+// Watchman or not.
+func (fx *checkinCmdFx) session(t *testing.T, armed bool) (id, ask int64) {
+	t.Helper()
+	id = newGoalSession(t, fx.orchestratorFx, fx.target)
+	_, err := fx.d.Exec(`UPDATE terminal_sessions SET agent_session_id = ? WHERE id = ?`, "uuid-"+strconv.FormatInt(id, 10), id)
+	require.NoError(t, err)
+	if !armed {
+		_, err = fx.d.Exec(`DELETE FROM watchman_arming WHERE scope = 'session' AND ref_id = ?`, id)
+		require.NoError(t, err)
+	}
+	res, err := fx.d.Exec(`INSERT INTO owner_asks (project_id, session_id, kind, title, summary)
+		VALUES (?, ?, 'question', 'Which report first?', 'pick')`, fx.wb, id)
+	require.NoError(t, err)
+	ask, err = res.LastInsertId()
+	require.NoError(t, err)
+	fx.runs[id] = true
+	return id, ask
+}
+
+// turn is the binding of a running turn from origin.
+func (fx *checkinCmdFx) turn(t *testing.T, turn, origin string) tools.Binding {
+	t.Helper()
+	fx.turnWith(t, turn, "user", db.OrchestratorTurnAccess{Origin: origin})
+	unlock := fx.holdLock(t, fx.conv)
+	defer unlock()
+	t.Setenv(orchestrator.TurnEnv, turn)
+	return fx.watchmanBinding(t, fx.target, turn)
+}
+
+func (fx *checkinCmdFx) count(t *testing.T, q string, args ...any) (n int) {
+	t.Helper()
+	require.NoError(t, fx.d.QueryRow(q, args...).Scan(&n))
+	return n
+}
+
+// TestWATCHMAN10_CheckinActsOnlyOnArmed: a check-in acts on a session of the
+// goal's tree handed to Watchman; on one that is not, it changes nothing: no
+// row, no line, no stop, no start, no answer. The owner's own turn acts on
+// that same session (watchman_agent_line excepted: it types only into
+// sessions handed to Watchman, whoever asks).
+func TestWATCHMAN10_CheckinActsOnlyOnArmed(t *testing.T) {
+	sessionArgs := func(id, _ int64) map[string]any { return map[string]any{"session_id": id} }
+	lineArgs := func(id, _ int64) map[string]any {
+		return map[string]any{"session_id": id, "text": "run the billing tests"}
+	}
+	for _, c := range []struct {
+		tool string
+		args func(session, ask int64) map[string]any
+		// done counts what the call left behind for the session.
+		done func(t *testing.T, fx *checkinCmdFx, session, ask int64) int
+		// armedOnly: refused in the owner's turn too.
+		armedOnly bool
+	}{
+		{tool: "message_session", args: lineArgs, done: queuedLines},
+		{tool: "watchman_agent_line", args: lineArgs, done: queuedLines, armedOnly: true},
+		{tool: "restart_session", args: sessionArgs, done: func(_ *testing.T, fx *checkinCmdFx, _, _ int64) int { return len(fx.starts) }},
+		{tool: "stop_session", args: sessionArgs, done: func(_ *testing.T, fx *checkinCmdFx, _, _ int64) int { return len(fx.stops) }},
+		{tool: "close_session", args: sessionArgs, done: func(_ *testing.T, fx *checkinCmdFx, _, _ int64) int { return len(fx.closes) }},
+		{tool: "answer_ask", args: func(_, ask int64) map[string]any {
+			return map[string]any{"ask_id": ask, "answer": map[string]any{"note": "yes"}}
+		}, done: func(t *testing.T, fx *checkinCmdFx, _, ask int64) int {
+			return fx.count(t, `SELECT COUNT(*) FROM owner_asks WHERE id = ? AND status = 'answered'`, ask)
+		}},
+	} {
+		t.Run(c.tool, func(t *testing.T) {
+			fx := newCheckinCmdFx(t)
+			armed, armedAsk := fx.session(t, true)
+			idle, idleAsk := fx.session(t, false)
+			propose := func(b tools.Binding, session, ask int64) (tools.Receipt, error) {
+				args := c.args(session, ask)
+				args["reason"] = "unblocks the goal"
+				raw, err := json.Marshal(args)
+				require.NoError(t, err)
+				return fx.reg.Propose(context.Background(), c.tool, raw, b)
+			}
+
+			checkin := fx.turn(t, "c1", orchestrator.OriginWatchman)
+			_, err := propose(checkin, idle, idleAsk)
+			require.ErrorContains(t, err, "session #"+strconv.FormatInt(idle, 10)+" is not handed to Watchman; report it")
+			assert.Zero(t, c.done(t, fx, idle, idleAsk), "nothing done")
+			assert.Empty(t, fx.stops)
+			assert.Empty(t, fx.starts)
+			assert.Zero(t, fx.count(t, `SELECT COUNT(*) FROM session_messages`))
+			assert.Zero(t, fx.count(t, `SELECT COUNT(*) FROM agent_actions`), "a refused write files nothing")
+
+			rc, err := propose(checkin, armed, armedAsk)
+			require.NoError(t, err)
+			require.Equal(t, "applied", rc.Status, rc.Error)
+			assert.Equal(t, 1, c.done(t, fx, armed, armedAsk))
+
+			before := c.done(t, fx, idle, idleAsk)
+			rc, err = propose(fx.turn(t, "t2", orchestrator.OriginMac), idle, idleAsk)
+			if c.armedOnly {
+				require.Error(t, err)
+				assert.Equal(t, before, c.done(t, fx, idle, idleAsk))
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, "applied", rc.Status, "the owner's own turn: %s", rc.Error)
+			assert.Equal(t, before+1, c.done(t, fx, idle, idleAsk))
+		})
+	}
+}
+
+func queuedLines(t *testing.T, fx *checkinCmdFx, session, _ int64) int {
+	t.Helper()
+	return fx.count(t, `SELECT COUNT(*) FROM session_messages WHERE to_session_id = ?`, session)
+}
+
+// TestCheckin_BoundsReachTheBinding: the MCP child of a check-in's turn gets
+// the check-in's budget, cards and read gate; the owner's turn gets none.
+func TestCheckin_BoundsReachTheBinding(t *testing.T) {
+	fx := newCheckinCmdFx(t)
+	armed, _ := fx.session(t, true)
+	line := json.RawMessage(`{"session_id":` + strconv.FormatInt(armed, 10) + `,"text":"run the billing tests","reason":"unblocks"}`)
+	checkin := fx.turn(t, "c1", orchestrator.OriginWatchman)
+	require.NotNil(t, checkin.ReadGate)
+	require.Error(t, checkin.ReadGate("search_knowledge"))
+	require.Error(t, checkin.ReadGate("get_knowledge_document"))
+	require.NoError(t, checkin.ReadGate("get_target"))
+	require.NotNil(t, checkin.CardOnly)
+	assert.True(t, checkin.CardOnly("watchman_goal_set"))
+	assert.False(t, checkin.CardOnly("message_session"))
+	assert.False(t, checkin.AskOnly)
+
+	for range orchestrator.CheckinBudget {
+		_, err := fx.d.InsertAgentAction(db.AgentAction{Tool: "message_session", Surface: tools.SurfaceWatchman,
+			TurnID: "c1", ArgsJSON: `{}`, Status: "applied"})
+		require.NoError(t, err)
+	}
+	_, err := fx.reg.Propose(context.Background(), "message_session", line, checkin)
+	require.ErrorContains(t, err, orchestrator.ErrCheckinBudget.Error())
+	assert.Zero(t, queuedLines(t, fx, armed, 0))
+
+	owner := fx.turn(t, "t2", orchestrator.OriginMac)
+	assert.Nil(t, owner.CardOnly)
+	assert.Nil(t, owner.ReadGate)
+	assert.False(t, owner.Unattended)
+}
+
+// TestCheckin_LabelAskedOncePerPassedText: a text the label let through is
+// not paid for again; a parked one and a failed call are asked again.
+func TestCheckin_LabelAskedOncePerPassedText(t *testing.T) {
+	calls := map[string]int{}
+	label := rememberNotParked(func(_ context.Context, text string) (bool, string, error) {
+		calls[text]++
+		switch text {
+		case "parked":
+			return true, "a trade-off", nil
+		case "failed":
+			return false, "", errors.New("no model")
+		}
+		return false, "", nil
+	})
+	for range 2 {
+		parked, _, err := label(context.Background(), "clear")
+		require.NoError(t, err)
+		assert.False(t, parked)
+		parked, reason, err := label(context.Background(), "parked")
+		require.NoError(t, err)
+		assert.True(t, parked)
+		assert.Equal(t, "a trade-off", reason)
+		_, _, err = label(context.Background(), "failed")
+		require.Error(t, err)
+	}
+	assert.Equal(t, map[string]int{"clear": 1, "parked": 2, "failed": 2}, calls)
+}
+
+// TestWatchmanTurn_CheckinOnlyFilesCards: a check-in turn (origin watchman)
+// acts on a session handed to Watchman and is refused on one that is not; a
+// goal and an instruction it only files as cards the owner approves, though
+// their seeded trust is execute (00234); a tool outside its list is refused.
+// A refused write files nothing. An owner turn in the same chat keeps its
+// execute trust (#3014).
+func TestWatchmanTurn_CheckinOnlyFilesCards(t *testing.T) {
+	fx := newCheckinCmdFx(t)
+	target, reg := fx.target, fx.reg
+	armed, _ := fx.session(t, true)
+	idle, _ := fx.session(t, false)
+	b := fx.turn(t, "c2", orchestrator.OriginWatchman)
+	for _, name := range []string{"ask_owner", "watchman_goal_undo", "start_session"} {
+		require.ErrorIs(t, b.TurnGate(name, json.RawMessage(`{}`)), orchestrator.ErrCheckinNotAllowed, name)
+	}
+	stop := func(id int64) json.RawMessage {
+		return json.RawMessage(`{"session_id":` + strconv.FormatInt(id, 10) + `,"reason":"unblocks"}`)
+	}
+	_, err := reg.Propose(context.Background(), "stop_session", stop(idle), b)
+	require.ErrorContains(t, err, "not handed to Watchman; report it")
+	require.Zero(t, fx.count(t, `SELECT COUNT(*) FROM agent_actions`), "a refused write files nothing")
+	require.Empty(t, fx.stops)
+	rc, err := reg.Propose(context.Background(), "stop_session", stop(armed), b)
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Error)
+	assert.Equal(t, []int64{armed}, fx.stops)
+
+	for _, name := range orchestrator.CheckinCards {
+		trust, err := reg.Trust(name, tools.SurfaceWatchman)
+		require.NoError(t, err)
+		require.Equal(t, tools.TrustExecute, trust, "the seeded trust a check-in must not use: %s", name)
+	}
 	instruction := func(text string) json.RawMessage {
 		return json.RawMessage(`{"scope":"target","ref_id":` + strconv.FormatInt(target, 10) + `,"text":"` + text + `","reason":"unblocks"}`)
 	}
-	rc, err := reg.Propose(context.Background(), "watchman_instruction_set", instruction("be careful"), b)
+	rc, err = reg.Propose(context.Background(), "watchman_instruction_set", instruction("be careful"), b)
 	require.NoError(t, err)
 	assert.Equal(t, "pending", rc.Status, "a check-in's proposal is a card, whatever the trust")
-	var stored int
-	require.NoError(t, fx.d.QueryRow(`SELECT COUNT(*) FROM watchman_instructions`).Scan(&stored))
-	assert.Zero(t, stored, "nothing changes before the owner approves")
+	rc, err = reg.Propose(context.Background(), "watchman_goal_set", json.RawMessage(`{"target_id":`+strconv.FormatInt(target, 10)+
+		`,"goal":"Ship it","criteria":["Tests pass"],"revision":0,"reason":"unblocks"}`), b)
+	require.NoError(t, err)
+	assert.Equal(t, "pending", rc.Status, "a check-in's proposal is a card, whatever the trust")
+	assert.Zero(t, fx.count(t, `SELECT COUNT(*) FROM watchman_instructions`), "nothing changes before the owner approves")
+	assert.Zero(t, fx.count(t, `SELECT COUNT(*) FROM watchman_goals WHERE goal = 'Ship it'`), "nothing changes before the owner approves")
 
-	fx.turnWith(t, "t3", "user", db.OrchestratorTurnAccess{Origin: orchestrator.OriginMac})
-	unlock = fx.holdLock(t, fx.conv)
-	t.Setenv(orchestrator.TurnEnv, "t3")
-	owner := fx.watchmanBinding(t, target, "t3")
-	unlock()
+	owner := fx.turn(t, "t3", orchestrator.OriginMac)
 	rc, err = reg.Propose(context.Background(), "watchman_instruction_set", instruction("ship it"), owner)
 	require.NoError(t, err)
 	assert.Equal(t, "applied", rc.Status, "the owner's turn keeps its execute trust: %s", rc.Error)

@@ -16,8 +16,10 @@ import (
 	"watchtower/internal/hub"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/orchestrator"
+	"watchtower/internal/prompts"
 	"watchtower/internal/sessioncleanup"
 	"watchtower/internal/sessionstart"
+	"watchtower/internal/watchman"
 	"watchtower/internal/watchmanact"
 )
 
@@ -37,20 +39,37 @@ func orchestratorToolDeps(cfg *config.Config, database *db.DB) orchestrator.Tool
 	// learner's wake writes its warnings to stderr.
 	quiet := &cobra.Command{}
 	quiet.SetErr(os.Stderr)
+	run := func(ctx context.Context, sessionID int64) (askanswer.LiveRun, bool, error) {
+		// The dial-only list first: a read never starts a session host.
+		live, err := sessioncleanup.LiveRows(portOf().Runs(ctx))
+		if err != nil || !live[sessionID] {
+			return askanswer.LiveRun{}, false, err
+		}
+		return portOf().Live(ctx, sessionID)
+	}
+	labelParked := rememberNotParked(func(ctx context.Context, text string) (bool, string, error) {
+		return watchmanact.LabelParked(watchman.NewLLMLabeler(watchmanGeneratorFactory(cfg), prompts.New(database, nil)))(ctx, text)
+	})
 	return orchestrator.ToolDeps{
+		// A check-in's start and its answer gate, by the twin's own rules.
+		StartTarget: func(ctx context.Context, workbenchID, targetID int64) (int64, error) {
+			start, _, startIn := watchmanStarts(portOf())
+			return watchmanact.StartForCheckin(ctx, watchmanact.TwinDeps{
+				DB: database, StartSession: start, StartSessionIn: startIn, CheckAgent: portOf().CheckWatchmanStart, Clock: time.Now,
+				LiveForTarget: func(ctx context.Context, target, except int64) (int64, bool, error) {
+					return watchmanact.TargetLive(ctx, database, run, target, except)
+				},
+			}, workbenchID, targetID)
+		},
+		AskParked: func(ctx context.Context, askID int64) (string, bool, error) {
+			return watchmanact.AskParkedForCheckin(ctx, watchmanact.AskGateDeps{DB: database, Parked: labelParked}, askID)
+		},
 		Workspace:   cfg.WorkspaceDir(),
 		WakeLearner: func() { watchmanLearnerWake(quiet, cfg) },
 		// A goal undo's cleared chats: their file folders go after its commit
 		// (#3014 F1).
 		ChatsGone: func(ids []int64) { removeChatFolders(cfg, ids, os.Stderr) },
-		Run: func(ctx context.Context, sessionID int64) (askanswer.LiveRun, bool, error) {
-			// The dial-only list first: a read never starts a session host.
-			live, err := sessioncleanup.LiveRows(portOf().Runs(ctx))
-			if err != nil || !live[sessionID] {
-				return askanswer.LiveRun{}, false, err
-			}
-			return portOf().Live(ctx, sessionID)
-		},
+		Run:       run,
 		Start: func(ctx context.Context, r orchestrator.StartRequest) (orchestrator.StartResult, error) {
 			// The Watchman chat's model starts it: Watchman's start.
 			res, err := portOf().Start(sessionstart.WithWatchmanStart(ctx), orchestratorStartRequest(r))
@@ -88,6 +107,23 @@ func orchestratorToolDeps(cfg *config.Config, database *db.DB) orchestrator.Tool
 		WakeMessages:    func() { wakeSessionMessages(cfg) },
 		WakeAutomations: func() { _, _ = wakeAutomations(cfg) },
 		Now:             time.Now,
+	}
+}
+
+// rememberNotParked asks label once for a text it did not park: an answer is
+// checked when it is proposed, under the lock and before the write, and only
+// the first check pays for the model. A park or a failure is asked again.
+func rememberNotParked(label func(context.Context, string) (bool, string, error)) func(context.Context, string) (bool, string, error) {
+	var passed sync.Map
+	return func(ctx context.Context, text string) (bool, string, error) {
+		if reason, ok := passed.Load(text); ok {
+			return false, reason.(string), nil
+		}
+		parked, reason, err := label(ctx, text)
+		if err == nil && !parked {
+			passed.Store(text, reason)
+		}
+		return parked, reason, err
 	}
 }
 

@@ -23,6 +23,7 @@ import (
 	"watchtower/internal/logcanary"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchmanact"
+	"watchtower/internal/workbenchgit"
 )
 
 // toolFx is one project with a goal (root) and its Watchman chat on a file
@@ -90,6 +91,15 @@ type fakeSessions struct {
 	// runPanic makes Run panic (close_session's re-checks past its mark).
 	runPanic bool
 	notified [][2]int64
+
+	// A check-in's effects: startTargets are StartTarget's calls (workbench,
+	// target); parked is AskParked's answer (nil = never parked), asked its
+	// calls; unattendedStarts says of each StartIn whether its checkout was
+	// marked unattended.
+	startTargets     [][2]int64
+	parked           func(askID int64) (string, bool, error)
+	asked            []int64
+	unattendedStarts []bool
 }
 
 func (f *fakeSessions) hit(where string) {
@@ -165,9 +175,26 @@ func (f *fakeSessions) deps() ToolDeps {
 			}
 			return StartResult{SessionID: id, State: "running"}, nil
 		},
-		StartIn: func(_ context.Context, p watchmanact.StartPlace) (int64, error) {
+		StartTarget: func(_ context.Context, wb, target int64) (int64, error) {
+			f.hit("start_target")
+			f.startTargets = append(f.startTargets, [2]int64{wb, target})
+			if f.startErr != nil {
+				return 0, f.startErr
+			}
+			return f.newSessionRow(wb, target), nil
+		},
+		AskParked: func(_ context.Context, askID int64) (string, bool, error) {
+			f.hit("ask_parked")
+			f.asked = append(f.asked, askID)
+			if f.parked == nil {
+				return "", false, nil
+			}
+			return f.parked(askID)
+		},
+		StartIn: func(ctx context.Context, p watchmanact.StartPlace) (int64, error) {
 			f.hit("start_in")
 			f.startIns = append(f.startIns, p)
+			f.unattendedStarts = append(f.unattendedStarts, workbenchgit.IsUnattendedCheckout(ctx))
 			if f.startErr != nil {
 				return 0, f.startErr
 			}

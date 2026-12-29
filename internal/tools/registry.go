@@ -185,13 +185,23 @@ type Binding struct {
 	// and answers nil; the Watchman goal chat sets it. Not persisted.
 	TurnRunning func() error
 	// AskOnly files every write this binding admits as a pending card the
-	// owner approves, whatever trust row or grant exists. Set only for a
-	// Watchman check-in turn (orchestrator.Access.AsksOnly, #3048 D4); not
-	// persisted — the owner's later Apply does not need it.
+	// owner approves, whatever trust row or grant exists. Not persisted — the
+	// owner's later Apply does not need it.
 	AskOnly bool
+	// CardOnly, when set, is AskOnly for the tools it answers true for: a
+	// Watchman check-in turn's goal and instruction writes
+	// (orchestrator.Access.CardOnly). Not persisted, like AskOnly.
+	CardOnly func(tool string) bool
+	// ReadGate, when set, is asked before a read tool runs: an error refuses
+	// the call, and ListFor leaves the tool out. A Watchman check-in turn sets
+	// it (orchestrator.CheckinReadGate). Not persisted: an applied row is a
+	// write.
+	ReadGate func(tool string) error
 	// Unattended is true for a Watchman check-in turn: nobody is at the chat,
-	// so what a write says of its actor is Watchman, not the owner. Not
-	// persisted, like AskOnly.
+	// so what a write says of its actor is Watchman, not the owner, and its
+	// session tools act on armed sessions only. Not persisted, like AskOnly:
+	// a card the owner approves is applied as the owner's, so a rule keyed on
+	// it must refuse the proposal, not only the run.
 	Unattended bool
 	// BeforeEffect, set only by the automations executor for a run's call,
 	// runs in Apply right before an External tool's Execute, after the row
@@ -674,7 +684,8 @@ func (r *Registry) List(surface string) []*Tool {
 // workbench cannot be read lists as a bound chat's — every workbench tool on a
 // chat takes workbench_id, and a transient read must not take tools off a
 // narrow surface for the whole session — and each call then fails on that
-// read (live). That read's error is returned beside the list, which is
+// read (live). A read the binding's ReadGate refuses is left out. The
+// workbench read's error is returned beside the list, which is
 // still the one to serve, for the caller to log.
 func (r *Registry) ListFor(b Binding) ([]*Tool, error) {
 	b, err := b.live()
@@ -682,6 +693,9 @@ func (r *Registry) ListFor(b Binding) ([]*Tool, error) {
 		b.WorkbenchID = 0
 	}
 	out := r.List(b.Surface)
+	if b.ReadGate != nil {
+		out = slices.DeleteFunc(out, func(t *Tool) bool { return t.Access == AccessRead && b.ReadGate(t.Name) != nil })
+	}
 	if b.Surface != WorkbenchSurface && b.WorkbenchID == 0 {
 		out = slices.DeleteFunc(out, func(t *Tool) bool {
 			return (t.needsWorkbench && !t.AcceptsWorkbenchArg) || (err == nil && outsideEveryWorkbench(t, b))
@@ -1263,7 +1277,8 @@ func directApplyGate(t *Tool, b Binding) error {
 // External — the read side decides too (AGENT-03). DirectApply is execute for
 // this call only; the stored trust row is not consulted or changed. An
 // AlwaysAsk tool is ask on the same grounds as External, and so is every
-// call of an AskOnly binding (a Watchman check-in). Otherwise the row
+// call of an AskOnly binding and every call the binding's CardOnly names (a
+// Watchman check-in's goal and instruction). Otherwise the row
 // for the binding's own surface decides: an execute set for another surface
 // does not apply here. The automation surface has its own order
 // (resolveAutomationTrust); auto reports that an automation grant decided.
@@ -1275,7 +1290,7 @@ func (r *Registry) resolveTrust(ctx context.Context, t *Tool, args json.RawMessa
 			return TrustAsk, false, nil //nolint:nilerr // an error is an answer here: the owner's Approve
 		}
 	}
-	if b.AskOnly {
+	if b.AskOnly || (b.CardOnly != nil && b.CardOnly(t.Name)) {
 		return TrustAsk, false, nil
 	}
 	if b.Surface == AutomationSurface {
@@ -1550,6 +1565,7 @@ func (r *Registry) applyTrusted(ctx context.Context, id int64, live Binding) (Re
 // Mac is hidden from the call unless b.LocalModel: a RawRefuse tool is refused,
 // a RawFilter one leaves the text out (rawtext.go). A narrow surface reads only
 // through the tools its row names; the other surfaces check at the listing.
+// A read the binding's ReadGate refuses is a ValidationError.
 func (r *Registry) CallRead(ctx context.Context, name string, args json.RawMessage, b Binding) (any, error) {
 	t, ok := r.Get(name)
 	if !ok {
@@ -1560,6 +1576,11 @@ func (r *Registry) CallRead(ctx context.Context, name string, args json.RawMessa
 	}
 	if !SurfaceAllows(b.Surface, t.Name) {
 		return nil, &ValidationError{Msg: fmt.Sprintf("%s is not available on the %s surface", t.Name, b.Surface)}
+	}
+	if b.ReadGate != nil {
+		if err := b.ReadGate(t.Name); err != nil {
+			return nil, &ValidationError{Msg: err.Error()}
+		}
 	}
 	b, err := b.live()
 	if err != nil {

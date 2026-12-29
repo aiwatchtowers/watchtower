@@ -184,6 +184,7 @@ func TestRestartBrief_NamesTheActor(t *testing.T) {
 		unattended bool
 	}{{"The owner", false}, {"Watchman", true}} {
 		fx := newGoalFx(t)
+		arm(t, fx.d, "session", fx.in) // a check-in restarts only what was handed over
 		b := fx.goalBinding()
 		b.Unattended = c.unattended
 		rc, err := fx.reg.Propose(t.Context(), "restart_session",
