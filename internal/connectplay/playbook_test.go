@@ -411,12 +411,12 @@ func TestConnectPlaybooks_NoWholeVendorDomain(t *testing.T) {
 	}
 }
 
-// signInHosts are hosts a playbook's steps may name that are never granted
+// signInHosts are hosts a playbook may name that are never granted
 // because the owner signs in there: the assistant reads and types on a
 // granted host, and it never sees the owner's sign-in.
 var signInHosts = map[string][]string{}
 
-// valueHosts are hosts a step names, in inline code only, as a value the
+// valueHosts are hosts a playbook names, in inline code only, as a value the
 // assistant saves or types into a field, never as a page it opens.
 var valueHosts = map[string][]string{
 	// The CalDAV server address set_fields takes.
@@ -433,69 +433,85 @@ var valueHosts = map[string][]string{
 var (
 	mdLink  = regexp.MustCompile(`\[[^\[\]]*\]\(\s*([^)\s]*)[^)]*\)`)
 	stepURL = regexp.MustCompile("(?i)https?://[^\\s)`\"]+")
+
+	inlineCode = regexp.MustCompile("`[^`\n]*`")
+	refLinkUse = regexp.MustCompile(`\[[^\]\n]*\]\[[^\]\n]*\]`)
+	refLinkDef = regexp.MustCompile(`(?m)^[ \t]*\[[^\]\n]+\]:[ \t]*\S+`)
 )
 
-// The places a step can name an address.
+// The places a playbook can name an address.
 const (
 	refLink = "link" // a Markdown link's destination
 	refBare = "bare" // a URL in the prose
 	refCode = "code" // a URL in inline code
 )
 
-// hostRef is one address a step names.
+// hostRef is one address a playbook names.
 type hostRef struct {
-	host, at string
+	host, port, at string
 	// https is false for http and protocol-relative addresses.
 	https bool
 }
 
-// hostOf cuts the lower-cased host out of an address. It does not use
-// url.Parse, which refuses a placeholder such as <workspace>.
-func hostOf(addr string) string {
+// hostPort cuts the lower-cased host and the port out of an address. It does
+// not use url.Parse, which refuses a placeholder such as <workspace>.
+func hostPort(addr string) (string, string) {
 	_, rest, _ := strings.Cut(addr, "//")
 	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
 		rest = rest[:i]
 	}
 	rest = rest[strings.LastIndex(rest, "@")+1:]
-	rest, _, _ = strings.Cut(rest, ":")
-	// The punctuation of the sentence around a bare URL.
-	rest = strings.TrimRight(rest, ".,;")
+	// The punctuation and bold marks around a bare URL.
+	rest = strings.TrimRight(rest, ".,;:*")
 	// The closing bracket of an <https://host> autolink.
 	if strings.HasSuffix(rest, ">") && !strings.Contains(rest, "<") {
 		rest = strings.TrimSuffix(rest, ">")
 	}
-	return strings.ToLower(rest)
+	host, port, _ := strings.Cut(rest, ":")
+	return strings.ToLower(host), port
 }
 
-// stepRefs returns every address the playbook's steps name. A link is read by
-// its destination, never its text.
-func stepRefs(p Playbook) []hostRef {
+// pageRefs returns every address the playbook names, in its steps and
+// outside them: the assistant reads the whole page. A link is read by its
+// destination, never its text.
+func pageRefs(p Playbook) []hostRef {
 	var out []hostRef
 	add := func(at, addr string) {
-		low := strings.ToLower(addr)
-		out = append(out, hostRef{host: hostOf(addr), at: at, https: strings.HasPrefix(low, "https://")})
+		host, port := hostPort(addr)
+		https := strings.HasPrefix(strings.ToLower(addr), "https://")
+		out = append(out, hostRef{host: host, port: port, at: at, https: https})
 	}
-	for _, steps := range p.sections {
-		for _, s := range steps {
-			for _, m := range mdLink.FindAllStringSubmatch(s.Text, -1) {
-				dest := m[1]
-				if strings.HasPrefix(dest, "<") {
-					dest = strings.TrimSuffix(dest[1:], ">")
-				}
-				if low := strings.ToLower(dest); strings.HasPrefix(low, "//") || stepURL.MatchString(low) {
-					add(refLink, dest)
-				}
+	for _, m := range mdLink.FindAllStringSubmatch(p.Text, -1) {
+		dest := m[1]
+		if strings.HasPrefix(dest, "<") {
+			dest = strings.TrimSuffix(dest[1:], ">")
+		}
+		if low := strings.ToLower(dest); strings.HasPrefix(low, "//") || stepURL.MatchString(low) {
+			add(refLink, dest)
+		}
+	}
+	for _, line := range strings.Split(mdLink.ReplaceAllString(p.Text, " "), "\n") {
+		for i, part := range strings.Split(line, "`") {
+			at := refBare
+			if i%2 == 1 {
+				at = refCode
 			}
-			for i, part := range strings.Split(mdLink.ReplaceAllString(s.Text, " "), "`") {
-				at := refBare
-				if i%2 == 1 {
-					at = refCode
-				}
-				for _, addr := range stepURL.FindAllString(part, -1) {
-					add(at, addr)
-				}
+			for _, addr := range stepURL.FindAllString(part, -1) {
+				add(at, addr)
 			}
 		}
+	}
+	return out
+}
+
+// referenceLinks returns the playbook's reference-style links and link
+// definitions. The syntax is not allowed, so the host check never has to
+// resolve one.
+func referenceLinks(p Playbook) []string {
+	text := inlineCode.ReplaceAllString(p.Text, " ")
+	out := refLinkUse.FindAllString(text, -1)
+	for _, def := range refLinkDef.FindAllString(text, -1) {
+		out = append(out, strings.TrimSpace(def))
 	}
 	return out
 }
@@ -508,18 +524,20 @@ func covers(domains []string, host string) bool {
 	})
 }
 
-// uncoveredHosts returns, sorted, the hosts the playbook's steps name that
-// the browser will not open and no exception allows: an address outside
-// domains, a host with a placeholder, or a page that is not https.
+// uncoveredHosts returns, sorted, the hosts the playbook names that the
+// browser will not open and no exception allows: an address outside domains,
+// a host with a placeholder, a page that is not https, or one on a port other
+// than 443 (returned as host:port).
 func uncoveredHosts(p Playbook) []string {
 	var out []string
-	for _, r := range stepRefs(p) {
+	for _, r := range pageRefs(p) {
 		opens := r.https && !strings.ContainsAny(r.host, "<>")
 		switch {
 		case r.at == refCode && slices.Contains(valueHosts[p.ID], r.host):
-		case opens && (covers(p.Domains, r.host) || slices.Contains(signInHosts[p.ID], r.host)):
-		default:
+		case !opens || !(covers(p.Domains, r.host) || slices.Contains(signInHosts[p.ID], r.host)):
 			out = append(out, r.host)
+		case r.port != "" && r.port != "443":
+			out = append(out, r.host+":"+r.port)
 		}
 	}
 	slices.Sort(out)
@@ -527,14 +545,14 @@ func uncoveredHosts(p Playbook) []string {
 }
 
 // staleExceptions returns the "id host" entries of an exception map that name
-// no playbook, or a host that playbook's steps no longer name; with at set,
+// no playbook, or a host that playbook no longer names; with at set,
 // the host must appear in that place.
 func staleExceptions(pbs []Playbook, exceptions map[string][]string, at string) []string {
 	var out []string
 	for id, hosts := range exceptions {
 		var refs []hostRef
 		if i := slices.IndexFunc(pbs, func(p Playbook) bool { return p.ID == id }); i >= 0 {
-			refs = stepRefs(pbs[i])
+			refs = pageRefs(pbs[i])
 		}
 		for _, h := range hosts {
 			if !slices.ContainsFunc(refs, func(r hostRef) bool { return r.host == h && (at == "" || r.at == at) }) {
@@ -550,7 +568,10 @@ func TestConnectPlaybooks_EveryStepHostIsGranted(t *testing.T) {
 	pbs := all(t)
 	for _, p := range pbs {
 		if bad := uncoveredHosts(p); len(bad) > 0 {
-			t.Errorf("%s: its steps name %v, which the browser will not open with these domains", p.ID, bad)
+			t.Errorf("%s: the page names %v, which the browser will not open with these domains", p.ID, bad)
+		}
+		if refs := referenceLinks(p); len(refs) > 0 {
+			t.Errorf("%s: reference-style links %v; write [text](url)", p.ID, refs)
 		}
 	}
 	if stale := staleExceptions(pbs, valueHosts, refCode); len(stale) > 0 {
@@ -580,10 +601,44 @@ func TestConnectPlaybooks_EveryStepHostIsGranted(t *testing.T) {
 		{"value in code", "type `https://caldav.icloud.com`.", nil},
 		{"value host as a link", "open [it](https://caldav.icloud.com/x).", []string{"caldav.icloud.com"}},
 		{"value host as a bare URL", "open https://caldav.icloud.com/x.", []string{"caldav.icloud.com"}},
+		{"other port", "open https://api.example.com:8443/admin.", []string{"api.example.com:8443"}},
+		{"other port in a link", "open [it](https://api.example.com:8443).", []string{"api.example.com:8443"}},
+		{"port 443", "open https://api.example.com:443/a and https://api.example.com:443.", nil},
+		{"bold", "open **https://api.example.com** and **https://other.example.com**.", []string{"other.example.com"}},
 	} {
 		p := fixture(t, "calendar", "api.example.com", "**Agent:** "+c.step)
 		if got := uncoveredHosts(p); !slices.Equal(got, c.want) {
 			t.Errorf("%s: uncoveredHosts = %v, want %v", c.name, got, c.want)
+		}
+	}
+
+	// Outside the numbered steps: the lede, "Before you start" and
+	// troubleshooting.
+	outside := strings.NewReplacer(
+		"Lede.", "See https://lede.example.org.",
+		"An account.", "An account at [the site](https://before.example.org/x).",
+		"**Busy.** Wait.", "**Busy.** Open https://trouble.example.org.",
+	).Replace(page("service: calendar\ndomains: api.example.com\ntools: connect_status", "1. **Agent:** call `connect_status`."))
+	p, err := parse("calendar", "connect/calendar.md", outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOutside := []string{"before.example.org", "lede.example.org", "trouble.example.org"}
+	if got := uncoveredHosts(p); !slices.Equal(got, wantOutside) {
+		t.Errorf("outside the steps: uncoveredHosts = %v, want %v", got, wantOutside)
+	}
+
+	for _, c := range []struct {
+		name, step string
+		want       []string
+	}{
+		{"reference use", "open [the console][console].", []string{"[the console][console]"}},
+		{"reference definition", "open it.\n\n[console]: https://api.example.com", []string{"[console]: https://api.example.com"}},
+		{"inline code is not a link", "read `scopes[0][1]`.", nil},
+	} {
+		p := fixture(t, "calendar", "api.example.com", "**Agent:** "+c.step)
+		if got := referenceLinks(p); !slices.Equal(got, c.want) {
+			t.Errorf("%s: referenceLinks = %q, want %q", c.name, got, c.want)
 		}
 	}
 
@@ -604,7 +659,7 @@ func TestConnectPlaybooks_EveryStepHostIsGranted(t *testing.T) {
 // the assistant read and type where the owner signs in.
 var knownSignInHosts = []string{
 	"accounts.google.com", "login.microsoftonline.com", "login.live.com",
-	"id.atlassian.com", "appleid.apple.com", "idmsa.apple.com",
+	"id.atlassian.com", "auth.atlassian.com", "appleid.apple.com", "account.apple.com", "idmsa.apple.com",
 }
 
 // grantedSignInHosts returns the playbook's domains that are a sign-in host
@@ -625,8 +680,9 @@ func TestConnectPlaybooks_NoSignInHostGranted(t *testing.T) {
 			t.Errorf("%s: %v are sign-in hosts", p.ID, bad)
 		}
 	}
-	p := fixture(t, "acme", "accounts.google.com, eu.id.atlassian.com, support.google.com", "**Agent:** call `connect_status`.")
-	want := []string{"accounts.google.com", "eu.id.atlassian.com"}
+	p := fixture(t, "acme", "accounts.google.com, eu.id.atlassian.com, account.apple.com, auth.atlassian.com, support.google.com",
+		"**Agent:** call `connect_status`.")
+	want := []string{"accounts.google.com", "eu.id.atlassian.com", "account.apple.com", "auth.atlassian.com"}
 	if got := grantedSignInHosts(p); !slices.Equal(got, want) {
 		t.Errorf("grantedSignInHosts = %v, want %v", got, want)
 	}
