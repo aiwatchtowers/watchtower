@@ -367,3 +367,70 @@ func TestCompanyVendorsMatchWizardOrder(t *testing.T) {
 		t.Fatalf("CompanyVendors = %v, Swift CompanyVendor = %v", CompanyVendors, swift)
 	}
 }
+
+// singleProductDomains are the two-label hosts a playbook may grant: the
+// whole domain is one product, so it is not a vendor's whole account.
+var singleProductDomains = []string{"linear.app", "modelcontextprotocol.io"}
+
+// wholeVendorDomains reach the owner's mail or files; a playbook never
+// grants one (connect-own-browser spec D9).
+var wholeVendorDomains = []string{"google.com", "microsoft.com", "apple.com", "atlassian.com", "slack.com"}
+
+func TestConnectPlaybooks_NoWholeVendorDomain(t *testing.T) {
+	for _, p := range all(t) {
+		for _, d := range p.Domains {
+			if slices.Contains(wholeVendorDomains, d) {
+				t.Errorf("%s: %q is a vendor's whole domain", p.ID, d)
+				continue
+			}
+			if strings.Count(d, ".") < 2 && !slices.Contains(singleProductDomains, d) {
+				t.Errorf("%s: %q is a bare registrable domain; name the host", p.ID, d)
+			}
+		}
+	}
+}
+
+// signInHosts are hosts a playbook's steps may name that are never granted
+// because the owner signs in there: the assistant reads and types on a
+// granted host, and it never sees the owner's sign-in.
+var signInHosts = map[string][]string{}
+
+// valueHosts are hosts a step names as a value the assistant saves or types
+// into a field, never as a page it opens.
+var valueHosts = map[string][]string{
+	// The CalDAV server address set_fields takes.
+	"calendar": {"caldav.icloud.com"},
+	// The form of the site address company_draft saves.
+	"company-atlassian": {"acme.atlassian.net"},
+}
+
+var stepURL = regexp.MustCompile("https://[^\\s)`\"<>]+")
+
+// covers reports whether a grant of domains reaches host: an entry or a
+// subdomain of one.
+func covers(domains []string, host string) bool {
+	return slices.ContainsFunc(domains, func(d string) bool {
+		return host == d || strings.HasSuffix(host, "."+d)
+	})
+}
+
+func TestConnectPlaybooks_EveryStepHostIsGranted(t *testing.T) {
+	for _, p := range all(t) {
+		for name, steps := range p.sections {
+			for _, s := range steps {
+				for _, raw := range stepURL.FindAllString(s.Text, -1) {
+					u, err := url.Parse(strings.TrimRight(raw, ".,;:"))
+					if err != nil {
+						t.Errorf("%s: %s step %d: %v", p.ID, name, s.N, err)
+						continue
+					}
+					host := u.Hostname()
+					if covers(p.Domains, host) || slices.Contains(signInHosts[p.ID], host) || slices.Contains(valueHosts[p.ID], host) {
+						continue
+					}
+					t.Errorf("%s: %s step %d names %q, which domains does not cover", p.ID, name, s.N, host)
+				}
+			}
+		}
+	}
+}
