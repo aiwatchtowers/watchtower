@@ -193,18 +193,31 @@ func digestSessions(ctx context.Context, tx *sql.Tx, goalID int64, since string,
 // both have a PR of one number. The cache is the only place a PR's own change
 // is stamped, so an edit of the target alone does not make its PR news.
 func digestPRs(ctx context.Context, tx *sql.Tx, goalID int64, since string, limit int) (out []DigestPR, more int, err error) {
+	if out, err = goalMergedPRs(ctx, tx, goalID, since); err != nil {
+		return nil, 0, err
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].MergedAt.After(out[j].MergedAt) })
+	if len(out) > limit {
+		more, out = len(out)-limit, out[:limit]
+	}
+	return out, more, nil
+}
+
+// goalMergedPRs is every PR digestPRs has to choose from, by target id; since
+// "" is all that ever merged.
+func goalMergedPRs(ctx context.Context, tx *sql.Tx, goalID int64, since string) (out []DigestPR, err error) {
 	targets, err := goalPRTargets(ctx, tx, goalID)
 	if err != nil || len(targets) == 0 {
-		return nil, 0, err
+		return nil, err
 	}
 	workbench := targets[0].project
 	home, err := db.HomeFolderIDOn(ctx, tx, workbench)
 	if err != nil {
-		return nil, 0, fmt.Errorf("reading the digest's PRs: %w", err)
+		return nil, fmt.Errorf("reading the digest's PRs: %w", err)
 	}
 	merged, err := mergedSince(ctx, tx, workbench, since)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	for _, t := range targets {
 		folder := t.folder
@@ -217,11 +230,7 @@ func digestPRs(ctx context.Context, tx *sql.Tx, goalID int64, since string, limi
 			out = append(out, t.pr)
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].MergedAt.After(out[j].MergedAt) })
-	if len(out) > limit {
-		more, out = len(out)-limit, out[:limit]
-	}
-	return out, more, nil
+	return out, nil
 }
 
 type mergeKey struct {
@@ -316,18 +325,28 @@ func digestAsks(ctx context.Context, tx *sql.Tx, goalID int64, since string, lim
 	return out, more, err
 }
 
+// watchmanChoiceLineSQL is a watchman_items row's line in a check-in's
+// Decisions section, and watchmanChoiceShownSQL picks the rows that have one:
+// the choices Watchman made on the items of the goal's targets (own,
+// db.WatchmanGoalOwnCTE) and sessions (sess, sessCTE).
+const (
+	watchmanChoiceLineSQL  = `'watchman: ' || COALESCE(NULLIF(question, ''), kind) || ' → ' || choice`
+	watchmanChoiceShownSQL = `(target_id IN (SELECT id FROM own) OR (target_id IS NULL AND session_id IN (SELECT id FROM sess))) AND ` +
+		db.WatchmanTwinDecisionSQL + ` AND choice != ''`
+)
+
 // digestDecisions lists the decision lines written since: the session
 // decisions on the goal's targets and sessions, and the choices Watchman made
-// on the items of those sessions.
+// on their items.
 func digestDecisions(ctx context.Context, tx *sql.Tx, goalID int64, since string, limit int) (out []string, more int, err error) {
 	more, err = digestRows(ctx, tx, "decisions", ` , `+sessCTE+` SELECT line FROM (
 			SELECT decided_by || ': ' || decision AS line, created_at AS at, id
 			FROM session_decisions
 			WHERE (target_id IN (SELECT id FROM own) OR (target_id IS NULL AND session_id IN (SELECT id FROM sess))) AND substr(created_at, 1, 19) >= ?2
 			UNION ALL
-			SELECT 'watchman: ' || COALESCE(NULLIF(question, ''), kind) || ' → ' || choice, decided_at, 1000000000 + id
+			SELECT `+watchmanChoiceLineSQL+`, decided_at, 1000000000 + id
 			FROM watchman_items
-			WHERE (target_id IN (SELECT id FROM own) OR (target_id IS NULL AND session_id IN (SELECT id FROM sess))) AND `+db.WatchmanTwinDecisionSQL+` AND choice != ''
+			WHERE `+watchmanChoiceShownSQL+`
 				AND substr(decided_at, 1, 19) >= ?2
 		) ORDER BY at DESC, id DESC`, goalID, since, limit, func(r *sql.Rows) error {
 		var line string

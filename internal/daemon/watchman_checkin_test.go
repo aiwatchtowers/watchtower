@@ -222,6 +222,8 @@ func TestWatchmanCheckin_OutcomesMapToDB(t *testing.T) {
 			checkinRow{Due: rfc(lease)}},
 		{"stale", CheckinResult{Outcome: CheckinStale}, nil,
 			checkinRow{Due: rfc(runAt.Add(30 * time.Minute))}},
+		{"quiet", CheckinResult{Outcome: CheckinQuiet}, nil,
+			checkinRow{Due: rfc(checkinNow.Add(30 * time.Minute))}},
 		{"error", CheckinResult{Outcome: CheckinDone, ReplyAt: replyAt}, errors.New("exit status 1"),
 			checkinRow{Due: rfc(lease), Slot: rfc(checkinNow), Failures: 1}},
 		{"unset outcome", CheckinResult{}, nil,
@@ -256,6 +258,53 @@ func TestWatchmanCheckin_OutcomesMapToDB(t *testing.T) {
 			require.Equal(t, tc.want, readCheckinRow(t, database, goal))
 		})
 	}
+}
+
+// A report whose digest was not stored leaves none: the one stored is an older
+// report's. Any other report's end leaves the digest alone.
+func TestCheckinDone_DigestLostClearsTheOldOne(t *testing.T) {
+	for _, tc := range []struct {
+		lost bool
+		want string
+	}{{true, ""}, {false, "one"}} {
+		d, database, _ := newBackfillDaemon(t)
+		goal := dueCheckinGoal(t, database, checkinNow)
+		_, err := database.Exec(`UPDATE watchman_goals SET checkin_digest = 'one' WHERE target_id = ?`, goal)
+		require.NoError(t, err)
+		d.SetConsent(newFakeConsent(consentAllowed).read)
+		d.SetWatchmanCheckin(CheckinDeps{
+			Run: func(context.Context, db.WatchmanCheckinClaim) (CheckinResult, error) {
+				return CheckinResult{Outcome: CheckinDone, ReplyID: 7, DigestLost: tc.lost}, nil
+			},
+			Now: func() time.Time { return checkinNow },
+		})
+		d.phaseWatchmanCheckin(context.Background())
+		require.Equal(t, rfc(checkinNow.Add(30*time.Minute)), readCheckinRow(t, database, goal).Due)
+		stored, err := database.WatchmanCheckinDigest(context.Background(), goal)
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, stored)
+	}
+}
+
+// A quiet slot is no report and no failure: only the next slot is scheduled,
+// an interval after this one, and not a line is logged. A stop right after it
+// still writes that.
+func TestCheckinQuiet_SchedulesTheNextSlot(t *testing.T) {
+	d, database, logs := newBackfillDaemon(t)
+	goal := dueCheckinGoal(t, database, checkinNow)
+	d.SetConsent(newFakeConsent(consentAllowed).read)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	d.SetWatchmanCheckin(CheckinDeps{
+		Run: func(context.Context, db.WatchmanCheckinClaim) (CheckinResult, error) {
+			cancel()
+			return CheckinResult{Outcome: CheckinQuiet}, nil
+		},
+		Now: func() time.Time { return checkinNow.Add(time.Minute) },
+	})
+	d.phaseWatchmanCheckin(ctx)
+	require.Equal(t, checkinRow{Due: rfc(checkinNow.Add(30 * time.Minute))}, readCheckinRow(t, database, goal))
+	assert.NotContains(t, logs.String(), "check-in")
 }
 
 // The claims of a pass share one lease: a claim whose lease ran out while

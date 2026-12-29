@@ -79,13 +79,19 @@ func (f *checkinFixture) claimAt(t *testing.T, now time.Time) {
 // slot when it is due.
 func (f *checkinFixture) finishAndClaimNext(t *testing.T, res daemon.CheckinResult) {
 	t.Helper()
-	require.NoError(t, f.d.FinishWatchmanCheckin(context.Background(), f.claim, res.ReplyAt, res.DigestAt, res.ReplyID))
+	finish := f.d.FinishWatchmanCheckin
+	if res.DigestLost {
+		finish = f.d.FinishWatchmanCheckinDigestLost
+	}
+	require.NoError(t, finish(context.Background(), f.claim, res.ReplyAt, res.DigestAt, res.ReplyID))
 	f.claimAt(t, res.ReplyAt.Add(30*time.Minute))
 }
 
 func (f *checkinFixture) host(spawn checkinSpawner) checkinHost {
 	return checkinHost{spawn: spawn, withTools: func() bool { return true }, now: func() time.Time { return f.clock },
-		logf: func(format string, args ...any) { f.logs = append(f.logs, fmt.Sprintf(format, args...)) }}
+		logf: func(format string, args ...any) { f.logs = append(f.logs, fmt.Sprintf(format, args...)) },
+		pr:   func(context.Context, string, string) (*checkinPR, error) { return nil, nil },
+		live: func(context.Context) (map[int64]bool, error) { return map[int64]bool{}, nil }}
 }
 
 func (f *checkinFixture) run(t *testing.T, spawn checkinSpawner) (daemon.CheckinResult, error) {
@@ -147,7 +153,7 @@ func (c *fakeCompose) spawn(ctx context.Context, argv, env []string) (int, strin
 		return 1, "", err
 	}
 	if _, err := c.d.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id, parent_id) VALUES (?, 'assistant', ?, ?, ?, ?)`,
-		conv, c.reply, float64(checkinRunNow.Unix()), turn, trigger); err != nil {
+		conv, c.reply, float64(at.Add(time.Minute).Unix()), turn, trigger); err != nil { // the first slot's: checkinRunNow
 		return 1, "", err
 	}
 	return 0, "", nil

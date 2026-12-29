@@ -22,6 +22,10 @@ var errNoProgress = errors.New("the goal's progress was not read")
 // errNoSessionHost is a read without a session host reader.
 var errNoSessionHost = errors.New("no session host")
 
+// errLiveSlackChat is a chat with Live Slack answers: what it holds feeds no
+// stored digest (LIVE-01).
+var errLiveSlackChat = errors.New("the Watchman chat has Live Slack answers")
+
 // digestSession is one session of the goal's tree in a digest: what the
 // tree's line says without the age of its last turn.
 type digestSession struct {
@@ -34,11 +38,12 @@ type digestSession struct {
 
 // CheckinDigestData is the data block a turn on target's goal reads, with all
 // its tasks and asks, its agents' states and finish summaries, the newest
-// decision and the newest channel post, for a digest (spec
-// 2026-12-29-watchman-manager-design.md §2.3, §5.4), and the ids of the goal's
-// armed sessions in the same snapshot. It holds only what changes with an event. Left out are the time, minutes since a change, the
-// tool an agent runs now, and today's events and rounds: those go at midnight
-// with nothing done, and each event shows in a stage, a verdict, an item or a
+// session decision, Watchman's choices, the tasks' merged PRs (as the PR cache
+// has them) and the newest channel post, for a digest (spec 2026-12-29-watchman-manager-design.md §2.3, §5.4), and the ids
+// of the goal's armed sessions in the same snapshot. It holds only what changes
+// with an event. Left out are the time, minutes since a change, the tool an
+// agent runs now, and today's events and rounds: those go at midnight with
+// nothing done, and each event shows in a stage, a verdict, an item or a
 // counter too. It writes nothing: a goal without a chat gets none.
 // live is the sessions the session host runs, as in Compose: a process that
 // died writes no row. Without its answer there is no digest.
@@ -58,11 +63,19 @@ func CheckinDigestData(ctx context.Context, d *db.DB, target int64, now time.Tim
 		return nil, nil, fmt.Errorf("target %d: %w", target, errNoProgress)
 	}
 	data.Proposals, data.Lines = []proposalData{}, []lineData{}
+	// m is the chat's newest message: past the Live Slack mark, the chat is not
+	// read at all.
 	var conv int64
-	err = tx.QueryRowContext(ctx, `SELECT id FROM chat_conversations WHERE context_type = ? AND context_id = ?
-		ORDER BY updated_at DESC, id DESC LIMIT 1`, db.WatchmanGoalContextType, strconv.FormatInt(target, 10)).Scan(&conv)
+	notLive := true
+	err = tx.QueryRowContext(ctx, `SELECT c.id, COALESCE(`+db.ChatNotLiveSlack+`, 0) FROM chat_conversations c
+		LEFT JOIN chat_messages m ON m.id = (SELECT MAX(id) FROM chat_messages WHERE conversation_id = c.id)
+		WHERE c.context_type = ? AND c.context_id = ?
+		ORDER BY c.updated_at DESC, c.id DESC LIMIT 1`, db.WatchmanGoalContextType, strconv.FormatInt(target, 10)).Scan(&conv, &notLive)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, fmt.Errorf("finding the Watchman chat of target %d: %w", target, err)
+	}
+	if !notLive {
+		return nil, nil, fmt.Errorf("target %d: %w", target, errLiveSlackChat)
 	}
 	if conv != 0 {
 		if data.Proposals, data.ProposalsNotShown, err = latestProposals(ctx, tx, conv); err != nil {
@@ -83,6 +96,20 @@ func CheckinDigestData(ctx context.Context, d *db.DB, target int64, now time.Tim
 	newestDecision, err := newestGoalDecision(ctx, tx, target)
 	if err != nil {
 		return nil, nil, err
+	}
+	choices, err := digestChoices(ctx, tx, target)
+	if err != nil {
+		return nil, nil, err
+	}
+	// Every merge, not those since the last report: that cutoff moves with
+	// each report and would change the digest by itself.
+	merged, err := goalMergedPRs(ctx, tx, target, "")
+	if err != nil {
+		return nil, nil, err
+	}
+	merges := make([]digestMergeMark, 0, len(merged))
+	for _, p := range merged {
+		merges = append(merges, digestMergeMark{Target: p.TargetID, PR: p.PR, State: p.State, MergedAt: p.MergedAt})
 	}
 	// The unread count alone is the same after one post is read and another
 	// one comes.
@@ -128,20 +155,33 @@ func CheckinDigestData(ctx context.Context, d *db.DB, target int64, now time.Tim
 		SessionMarks   []digestSessionMark `json:"session_marks"`
 		Asks           []digestAskMark     `json:"asks"`
 		NewestDecision int64               `json:"newest_decision"`
+		Choices        []digestChoice      `json:"choices"`
+		MergedPRs      []digestMergeMark   `json:"merged_prs"`
 		NewestPost     int64               `json:"newest_post"`
-	}{data, tree, marks, allAsks, newestDecision, newestPost})
+	}{data, tree, marks, allAsks, newestDecision, choices, merges, newestPost})
 	if err != nil {
 		return nil, nil, fmt.Errorf("encoding the goal of target %d: %w", target, err)
 	}
 	return body, sessions, nil
 }
 
+// digestMergeMark is a goal task's merged PR, as the turn's PRs section names it.
+type digestMergeMark struct {
+	Target   int64     `json:"target"`
+	PR       string    `json:"pr"`
+	State    string    `json:"state"`
+	MergedAt time.Time `json:"merged_at"`
+}
+
 // digestSessionMark is what the turn's Sessions section says of one session
-// and the tree does not: the agent's own state (the tree has one word for
-// working, waiting and approval; empty once finished, as the section then says
-// only that) and the summary it finished with.
+// and the tree may not: its title and target (a shell is in no tree), the
+// agent's own state (the tree has one word for working, waiting and approval;
+// empty once finished, as the section then says only that) and the summary it
+// finished with.
 type digestSessionMark struct {
 	ID       int64  `json:"id"`
+	Title    string `json:"title"`
+	Target   int64  `json:"target"`
 	State    string `json:"state"`
 	Finished bool   `json:"finished"`
 	Summary  string `json:"summary"`
@@ -158,10 +198,10 @@ func digestSessionMarks(ctx context.Context, tx *sql.Tx, goal int64, tree []db.G
 	if err != nil {
 		return nil, fmt.Errorf("reading the sessions of target %d: %w", goal, err)
 	}
-	rows, err := tx.QueryContext(ctx, db.WatchmanGoalOwnCTE+`, `+sessCTE+` SELECT id,
+	rows, err := tx.QueryContext(ctx, db.WatchmanGoalOwnCTE+`, `+sessCTE+` SELECT id, title, COALESCE(target_id, 0),
 			CASE WHEN finished_at IS NULL THEN COALESCE(agent_state, '') ELSE '' END, finished_at IS NOT NULL, finish_summary
 		FROM terminal_sessions
-		WHERE id IN (SELECT id FROM sess) OR id IN (SELECT value FROM json_each(?2))
+		WHERE (id IN (SELECT id FROM sess) OR id IN (SELECT value FROM json_each(?2))) AND `+db.NotDeletingSQL+`
 		ORDER BY id`, goal, string(inTree))
 	if err != nil {
 		return nil, fmt.Errorf("reading the sessions of target %d: %w", goal, err)
@@ -170,7 +210,7 @@ func digestSessionMarks(ctx context.Context, tx *sql.Tx, goal int64, tree []db.G
 	out := []digestSessionMark{}
 	for rows.Next() {
 		var m digestSessionMark
-		if err := rows.Scan(&m.ID, &m.State, &m.Finished, &m.Summary); err != nil {
+		if err := rows.Scan(&m.ID, &m.Title, &m.Target, &m.State, &m.Finished, &m.Summary); err != nil {
 			return nil, fmt.Errorf("reading the sessions of target %d: %w", goal, err)
 		}
 		out = append(out, m)
@@ -190,6 +230,37 @@ func newestGoalDecision(ctx context.Context, tx *sql.Tx, goal int64) (id int64, 
 		return 0, fmt.Errorf("reading the decisions of target %d: %w", goal, err)
 	}
 	return id, nil
+}
+
+// digestChoice is one choice of Watchman's in a digest: its line in the
+// Decisions section.
+type digestChoice struct {
+	Item int64  `json:"item"`
+	Line string `json:"line"`
+}
+
+// digestChoices is every choice digestDecisions can show, by item id. All, not
+// the newest: an older item can be decided last, or queued and decided again.
+func digestChoices(ctx context.Context, tx *sql.Tx, goal int64) ([]digestChoice, error) {
+	// #nosec G202 -- constant expressions; every value is a bound parameter.
+	rows, err := tx.QueryContext(ctx, db.WatchmanGoalOwnCTE+`, `+sessCTE+` SELECT id, `+watchmanChoiceLineSQL+`
+		FROM watchman_items WHERE `+watchmanChoiceShownSQL+` ORDER BY id`, goal)
+	if err != nil {
+		return nil, fmt.Errorf("reading Watchman's choices of target %d: %w", goal, err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := []digestChoice{}
+	for rows.Next() {
+		var c digestChoice
+		if err := rows.Scan(&c.Item, &c.Line); err != nil {
+			return nil, fmt.Errorf("reading Watchman's choices of target %d: %w", goal, err)
+		}
+		out = append(out, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading Watchman's choices of target %d: %w", goal, err)
+	}
+	return out, nil
 }
 
 // digestAskMark is one owner ask in a digest: what changes when the owner

@@ -15,6 +15,7 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/gitbin"
+	"watchtower/internal/logredact"
 	"watchtower/internal/watchmanact"
 	"watchtower/internal/watchmangoal"
 )
@@ -211,13 +212,15 @@ func isRepositoryFolder(folder string) (bool, error) {
 	if _, err := os.Stat(folder); errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	} else if err != nil {
-		return false, err
+		// err names the folder, which no log line may show (FILES-01).
+		return false, logredact.Errorf("looking at a session's folder (%s): %s", logredact.Class(err), logredact.Text(err.Error()))
 	}
 	return gitbin.InsideRepository(folder), nil
 }
 
 // checkinGit is one git read under its limit, in its own process group. ""
-// is git's quiet "no such ref" (exit 1).
+// is git's quiet "no such ref" (exit 1). Git's stderr may name a folder or a
+// branch: a log line shows only its fingerprint (FILES-01).
 func checkinGit(ctx context.Context, dir string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(gitbin.WithProcessGroup(ctx), checkinGitTimeout)
 	defer cancel()
@@ -227,7 +230,11 @@ func checkinGit(ctx context.Context, dir string, args ...string) (string, error)
 		return "", nil
 	}
 	if err != nil {
-		return "", fmt.Errorf("git %s: %w", args[0], err)
+		cause := logredact.Class(err)
+		if exit != nil {
+			cause = exit.String()
+		}
+		return "", logredact.Errorf("git %s (%s): %s", args[0], cause, logredact.Text(err.Error()))
 	}
 	return strings.TrimSpace(string(out)), nil
 }
