@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -49,7 +51,7 @@ func newConnectRun(t *testing.T) *connectRun {
 	f.deps.ConnectToken, f.deps.InlineOnly = testToken, true
 	f.deps.Now = func() time.Time { return f.now }
 	f.deps.hasChrome = func() bool { return false }
-	f.deps.wait = func(ctx context.Context, d time.Duration) error {
+	f.deps.LoginClock = func(ctx context.Context, d time.Duration) error {
 		assert.Positive(t, d)
 		f.waits++
 		f.now = f.now.Add(d)
@@ -320,6 +322,14 @@ func TestConnectBrowser_Refusals(t *testing.T) {
 		{browserwire.CodeCrashed, "the page crashed twice in a minute and the browser was closed; call browser_request again",
 			"the page crashed twice in a minute and the browser was closed"},
 		{browserwire.CodeOwnerWheel, "the owner has the wheel; try again", "the owner has the wheel; try again"},
+		// With what an act had done in front (withActed, act).
+		{browserwire.CodeCrashed, "the action is done; the page crashed twice in a minute and the browser was closed; call browser_request again",
+			"the action is done; the page crashed twice in a minute and the browser was closed"},
+		{browserwire.CodeOutsideGrant, "the action is done; example.net is outside what the owner granted; ask for it with browser_request",
+			"the action is done; example.net is outside what the owner granted; " + msgOwnSites},
+		{browserwire.CodeOutsideGrant, "ask with browser_request", msgOwnSites},
+		{browserwire.CodeCrashed, "crashed, call browser_request", "the page crashed and the browser was closed"},
+		{browserwire.CodeFailed, "call browser_request", "the browser refused the call"},
 	} {
 		f.desk.On(browserwire.CmdRead, func(json.RawMessage) (any, *browserwire.Error) {
 			return nil, &browserwire.Error{Code: tc.code, Message: tc.says}
@@ -361,8 +371,8 @@ func TestConnectBrowser_LoginWaitsInsideOneCall(t *testing.T) {
 	}
 	// at sets the panel's state once the clock reaches after from now.
 	at := func(f *connectRun, p *panel, after time.Duration, state string) {
-		due, wait, set := f.now.Add(after), f.deps.wait, false
-		f.deps.wait = func(ctx context.Context, d time.Duration) error {
+		due, wait, set := f.now.Add(after), f.deps.LoginClock, false
+		f.deps.LoginClock = func(ctx context.Context, d time.Duration) error {
 			err := wait(ctx, d)
 			if !set && !f.now.Before(due) {
 				p.set(state)
@@ -457,8 +467,8 @@ func TestConnectBrowser_LoginWaitsInsideOneCall(t *testing.T) {
 	})
 	t.Run("the grant ends under the wait", func(t *testing.T) {
 		f, _ := start(t)
-		wait := f.deps.wait
-		f.deps.wait = func(ctx context.Context, d time.Duration) error {
+		wait := f.deps.LoginClock
+		f.deps.LoginClock = func(ctx context.Context, d time.Duration) error {
 			assert.NoError(t, f.endGrants())
 			f.desk.Stop()
 			return wait(ctx, d)
@@ -472,7 +482,7 @@ func TestConnectBrowser_LoginWaitsInsideOneCall(t *testing.T) {
 		f, _ := start(t)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		f.deps.wait = func(ctx context.Context, _ time.Duration) error {
+		f.deps.LoginClock = func(ctx context.Context, _ time.Duration) error {
 			cancel()
 			return ctx.Err()
 		}
@@ -496,27 +506,30 @@ func TestConnectBrowser_LoginWaitsInsideOneCall(t *testing.T) {
 func TestConnectBrowser_ReadIsAlwaysInline(t *testing.T) {
 	f := newConnectRun(t).ready(t)
 	folder := browserwire.GrantDir(f.dbPath, f.latest(t).ID)
-	require.NoError(t, os.MkdirAll(folder, 0o700))
-	for verb, cmd := range map[string]string{VerbRead: browserwire.CmdRead, VerbEval: browserwire.CmdEval, VerbScreenshot: browserwire.CmdScreenshot} {
-		path := filepath.Join(folder, verb+"-1.txt")
-		require.NoError(t, os.WriteFile(path, []byte("secret page"), 0o600))
-		f.desk.Answer(cmd, map[string]any{"path": path, "total_chars": 2 << 20})
-		res, err := f.run(verb, VerbArgs{JS: "1"})
-		requireWireCode(t, err, browserwire.CodeFailed, verb)
-		assert.Equal(t, "too large, read less", wireText(t, err), verb)
+	large := func(kept ...string) {
+		t.Helper()
+		require.NoError(t, os.MkdirAll(folder, 0o700))
+		path := filepath.Join(folder, "read-1.txt")
+		for _, name := range append(kept, path) {
+			require.NoError(t, os.WriteFile(name, []byte("secret page"), 0o600))
+		}
+		f.desk.Answer(browserwire.CmdRead, map[string]any{"path": path, "total_chars": 2 << 20})
+		res, err := f.run(VerbRead, VerbArgs{})
+		requireWireCode(t, err, browserwire.CodeFailed)
+		assert.Equal(t, "too large, read less", wireText(t, err))
 		assert.Equal(t, Result{}, res)
-		assertEmptyDir(t, folder)
+		assert.NoFileExists(t, path)
 	}
-	f.desk.Answer(browserwire.CmdEval, map[string]string{"json": strings.Repeat("x", inlineLimit+1)})
-	_, err := f.run(VerbEval, VerbArgs{JS: "1"})
-	requireWireCode(t, err, browserwire.CodeFailed)
-	assert.Equal(t, "too large, read less", wireText(t, err))
-	assertEmptyDir(t, folder)
+	large()
+	assert.NoDirExists(t, folder, "the empty folder goes with its file")
+	kept := filepath.Join(folder, "read-2.txt")
+	large(kept)
+	assert.FileExists(t, kept)
 	// A file elsewhere is not this grant's to remove.
 	other := filepath.Join(t.TempDir(), "other.txt")
 	require.NoError(t, os.WriteFile(other, []byte("x"), 0o600))
 	f.desk.Answer(browserwire.CmdRead, map[string]any{"path": other, "total_chars": 1})
-	_, err = f.run(VerbRead, VerbArgs{})
+	_, err := f.run(VerbRead, VerbArgs{})
 	requireWireCode(t, err, browserwire.CodeFailed)
 	assert.FileExists(t, other)
 	// What fits stays inline, over the size the other callers get a head of.
@@ -573,10 +586,32 @@ func TestGrantConnect_BadArguments(t *testing.T) {
 	_, err = f.grant()
 	requireWireCode(t, err, browserwire.CodeBadArgs)
 	assert.Zero(t, f.desk.Dials())
-	_, err = f.grant("not a host")
-	require.Error(t, err)
+	for _, bad := range []string{"not a host", "com", ""} {
+		_, err = f.grant("example.com", bad)
+		requireWireCode(t, err, browserwire.CodeBadArgs, bad)
+	}
+	assert.Zero(t, f.desk.Dials())
 	assert.Zero(t, f.count(t, "browser_grants"))
 	assert.Zero(t, f.sent(browserwire.CmdInstallGrant))
+}
+
+// A run keeps the sites of its one grant: asked for others, it fails and
+// installs nothing, so the caller never takes them for granted.
+func TestGrantConnect_OtherDomainsThanTheRows(t *testing.T) {
+	f := newConnectRun(t)
+	_, err := f.grant("example.com", "example.net")
+	require.NoError(t, err)
+	first := f.latest(t)
+	for _, other := range [][]string{{"example.com"}, {"example.com", "example.org"}, {"example.com", "example.net", "example.org"}} {
+		_, err = f.grant(other...)
+		requireWireCode(t, err, browserwire.CodeFailed, other)
+	}
+	assert.Equal(t, 1, f.sent(browserwire.CmdInstallGrant))
+	_, err = f.grant("https://Example.NET/x", "example.com", "example.net")
+	require.NoError(t, err, "the same sites in another order and form")
+	assert.Equal(t, 2, f.sent(browserwire.CmdInstallGrant))
+	assert.Equal(t, 1, f.count(t, "browser_grants"))
+	assert.Equal(t, first, f.latest(t))
 }
 
 // The open row of the browser is another caller's: it is not taken over.
@@ -757,7 +792,8 @@ func TestConnectToken_NeverInDatabaseOrLog(t *testing.T) {
 
 // The connect part of TestFILES01_AgentBrowser: a grant whose Chrome import
 // fails, a refused large result and a sign-in, in f's log. A run's results
-// are never files, so no grant folder is made. page and script are canaries.
+// are never files: the Desktop's own goes with its folder. page and script
+// are canaries.
 func files01Connect(t *testing.T, f *cli, page, script string) {
 	t.Helper()
 	ctx := context.Background()
@@ -768,16 +804,281 @@ func files01Connect(t *testing.T, f *cli, page, script string) {
 	out, err := GrantConnect(ctx, deps, testRun, []string{"example.com"})
 	require.NoError(t, err)
 	require.True(t, out.ChromeFailed)
-	f.desk.Answer(browserwire.CmdEval, map[string]string{"json": strings.Repeat(page, inlineLimit)})
 	_, err = Run(ctx, deps, ConnectKey(testRun), VerbEval, VerbArgs{JS: script})
 	require.Error(t, err)
-	f.desk.Answer(browserwire.CmdLoginState, map[string]string{"state": "none"})
-	f.desk.Answer(browserwire.CmdLoginOpen, map[string]string{"host": "example.com"})
-	res, err := Run(ctx, deps, ConnectKey(testRun), VerbLogin, VerbArgs{Host: "example.com"})
-	require.NoError(t, err)
-	require.Equal(t, LoginWaiting, res.State)
 	g, ok, err := f.d.LatestBrowserGrant(ctx, ConnectKey(testRun))
 	require.NoError(t, err)
 	require.True(t, ok)
-	assert.NoDirExists(t, browserwire.GrantDir(f.dbPath, g.ID))
+	folder := browserwire.GrantDir(f.dbPath, g.ID)
+	require.NoError(t, os.MkdirAll(folder, 0o700))
+	path := filepath.Join(folder, "read-1.txt")
+	require.NoError(t, os.WriteFile(path, []byte(page), 0o600))
+	f.desk.Answer(browserwire.CmdRead, map[string]any{"path": path, "total_chars": 2 << 20})
+	_, err = Run(ctx, deps, ConnectKey(testRun), VerbRead, VerbArgs{})
+	require.Error(t, err)
+	assert.NoDirExists(t, folder)
+	f.desk.Answer(browserwire.CmdLoginState, map[string]string{"state": "none"})
+	f.desk.Answer(browserwire.CmdLoginOpen, map[string]string{"host": "example.com", "ref": ConnectKey(testRun)})
+	res, err := Run(ctx, deps, ConnectKey(testRun), VerbLogin, VerbArgs{Host: "example.com"})
+	require.NoError(t, err)
+	require.Equal(t, LoginWaiting, res.State)
+	assert.NoDirExists(t, folder)
+}
+
+// Only the hello's token says that a caller is the run, so nothing of it is
+// audited before the Desktop took the hello, bad arguments or not.
+func TestBROWSER03_ConnectRowNeedsAnAcceptedHello(t *testing.T) {
+	bad, good := VerbArgs{Offset: -1}, VerbArgs{}
+	gone := &browserwire.Error{Code: browserwire.CodeNoDesktop, Message: browserwire.MsgNoDesktop}
+	for name, tc := range map[string]struct {
+		set  func(f *connectRun)
+		code string
+	}{
+		"wrong token": {func(f *connectRun) { f.deps.ConnectToken = "" }, browserwire.CodeUnknownKey},
+		"no Desktop": {func(f *connectRun) {
+			f.deps.Dial = func(context.Context, string, browserwire.Hello) (*browserwire.Client, error) { return nil, gone }
+		}, browserwire.CodeNoDesktop},
+		"refused hello": {func(f *connectRun) {
+			f.desk.RefuseHello(&browserwire.Error{Code: browserwire.CodeOff, Message: "the browser is off"})
+		}, browserwire.CodeOff},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newConnectRun(t).ready(t)
+			tc.set(f)
+			for _, args := range []VerbArgs{bad, good} {
+				_, err := f.run(VerbRead, args)
+				requireWireCode(t, err, tc.code)
+			}
+			assert.Empty(t, f.connectAudit(t))
+		})
+	}
+	t.Run("accepted", func(t *testing.T) {
+		f := newConnectRun(t).ready(t)
+		cmds := len(f.desk.Cmds())
+		_, err := f.run(VerbRead, bad)
+		requireWireCode(t, err, browserwire.CodeBadArgs)
+		rows := f.connectAudit(t)
+		require.Len(t, rows, 1)
+		assert.Equal(t, new(false), rows[0].OK)
+		assert.Len(t, f.desk.Cmds(), cmds, "bad arguments reach no browser")
+	})
+}
+
+// The page is a sign-in page of the owner's: a connect run reads and acts on
+// it, and runs no script and takes no picture of it.
+func TestConnectBrowser_NoEvalNoScreenshot(t *testing.T) {
+	f := newConnectRun(t).ready(t)
+	cmds := len(f.desk.Cmds())
+	for i, verb := range []string{VerbEval, VerbScreenshot} {
+		_, err := f.run(verb, VerbArgs{JS: "1"})
+		requireWireCode(t, err, browserwire.CodeBadArgs, verb)
+		rows := f.connectAudit(t)
+		require.Len(t, rows, i+1)
+		assert.Equal(t, verb, rows[0].Tool)
+		assert.Equal(t, new(false), rows[0].OK)
+	}
+	assert.Len(t, f.desk.Cmds(), cmds)
+}
+
+// InlineOnly holds for every verb of any caller.
+func TestInlineOnly_EvalAndScreenshot(t *testing.T) {
+	f := newCLI(t)
+	id := f.granted(t, "Allow, no cookies", "example.com")
+	f.deps.InlineOnly = true
+	folder := browserwire.GrantDir(f.dbPath, f.grantOf(t, id).ID)
+	for verb, cmd := range map[string]string{VerbEval: browserwire.CmdEval, VerbScreenshot: browserwire.CmdScreenshot} {
+		require.NoError(t, os.MkdirAll(folder, 0o700))
+		path := filepath.Join(folder, verb+"-1")
+		require.NoError(t, os.WriteFile(path, []byte("x"), 0o600))
+		f.desk.Answer(cmd, map[string]any{"path": path, "total_chars": 2 << 20})
+		_, err := f.run(t, verb, VerbArgs{JS: "1"})
+		requireWireCode(t, err, browserwire.CodeFailed, verb)
+		assert.Equal(t, msgTooLarge, wireText(t, err), verb)
+		assert.NoDirExists(t, folder, verb)
+	}
+	f.desk.Answer(browserwire.CmdEval, map[string]string{"json": strings.Repeat("x", inlineLimit+1)})
+	_, err := f.run(t, VerbEval, VerbArgs{JS: "1"})
+	requireWireCode(t, err, browserwire.CodeFailed)
+	assert.Equal(t, msgTooLarge, wireText(t, err))
+	assert.NoDirExists(t, folder)
+}
+
+// A command the Desktop is slow to answer does not outlast LoginWait: the
+// login answers waiting, and the next one takes the sign-in up.
+func TestConnectBrowser_LoginWaitBoundsItsCommands(t *testing.T) {
+	login := VerbArgs{Host: "example.com"}
+	for name, tc := range map[string]struct {
+		cmd     string
+		on      int    // which of its calls hangs
+		then    string // the panel's state from the first wait on
+		reaches string // the panel's state after the cut call
+	}{
+		"login_state near the end":           {browserwire.CmdLoginState, 3, "open", "open"},
+		"the first login_state":              {browserwire.CmdLoginState, 1, "open", "none"},
+		"login_open under the owner's wheel": {browserwire.CmdLoginOpen, 1, "open", "none"},
+		"the cookies after done":             {browserwire.CmdCookies, 1, "done", "done"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newConnectRun(t).ready(t)
+			f.deps.LoginWait = 45 * time.Second
+			p := f.signinPanel(t)
+			wait := f.deps.LoginClock
+			f.deps.LoginClock = func(ctx context.Context, d time.Duration) error {
+				p.set(tc.then)
+				return wait(ctx, d)
+			}
+			// The budget ends when the test says so, not by the wall clock.
+			var expire context.CancelFunc
+			f.deps.loginBudget = func(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+				assert.Equal(t, 45*time.Second, d)
+				ctx, expire = context.WithCancel(ctx)
+				return ctx, expire
+			}
+			cookies := func(json.RawMessage) (any, *browserwire.Error) {
+				return []Cookie{{Name: "sid", Value: "v", Domain: ".example.com", Path: "/"}}, nil
+			}
+			release := make(chan struct{})
+			calls := 0
+			hang := func(then wiretest.Handler) wiretest.Handler {
+				return func(raw json.RawMessage) (any, *browserwire.Error) {
+					if calls++; calls != tc.on {
+						return then(raw)
+					}
+					if expire == nil { // nothing bounds the call: as its own limit would end it
+						return nil, &browserwire.Error{Code: browserwire.CodeTimeout, Message: "not answered"}
+					}
+					expire()
+					<-release
+					return nil, wiretest.Drop
+				}
+			}
+			state := func(raw json.RawMessage) (any, *browserwire.Error) {
+				var in struct{ Clear string }
+				_ = json.Unmarshal(raw, &in)
+				if in.Clear != "" {
+					p.set("none")
+				}
+				st, host, ref := p.get()
+				return map[string]string{"state": st, "host": host, "ref": ref}, nil
+			}
+			f.desk.On(browserwire.CmdCookies, cookies)
+			f.desk.On(tc.cmd, hang(map[string]wiretest.Handler{
+				browserwire.CmdLoginState: state, browserwire.CmdLoginOpen: p.open, browserwire.CmdCookies: cookies,
+			}[tc.cmd]))
+			res, err := f.run(VerbLogin, login)
+			close(release)
+			require.NoError(t, err)
+			assert.Equal(t, Result{State: LoginWaiting, Text: msgConnectWaiting}, res)
+			assert.Zero(t, f.logins(t))
+			st, _, _ := p.get()
+			assert.Equal(t, tc.reaches, st)
+
+			tc.then = "done"
+			res, err = f.run(VerbLogin, login)
+			require.NoError(t, err)
+			assert.Equal(t, LoginDone, res.State)
+			assert.Equal(t, 1, f.logins(t))
+		})
+	}
+}
+
+func TestConnectBrowser_OneLoginAtATime(t *testing.T) {
+	f := newConnectRun(t).ready(t)
+	f.deps.LoginWait = 45 * time.Second
+	f.desk.Answer(browserwire.CmdCookies, []Cookie{{Name: "sid", Value: "v", Domain: ".example.com", Path: "/"}})
+	p := f.signinPanel(t)
+	wait, second := f.deps.LoginClock, false
+	f.deps.LoginClock = func(ctx context.Context, d time.Duration) error {
+		if !second {
+			second = true
+			states := f.sent(browserwire.CmdLoginState)
+			_, err := f.run(VerbLogin, VerbArgs{Host: "example.com"})
+			requireWireCode(t, err, browserwire.CodeFailed)
+			assert.Contains(t, err.Error(), "call browser_login again after it returns")
+			assertConnectText(t, err.Error())
+			assert.Equal(t, states, f.sent(browserwire.CmdLoginState), "it touches no sign-in")
+			p.set("done")
+		}
+		return wait(ctx, d)
+	}
+	for range 2 { // the first one's end makes room for the next
+		second = false
+		res, err := f.run(VerbLogin, VerbArgs{Host: "example.com"})
+		require.NoError(t, err)
+		assert.Equal(t, LoginDone, res.State)
+	}
+	assert.Len(t, f.connectAudit(t), 4)
+}
+
+// A sign-in under another ref is another caller's: neither its ask nor its
+// panel is touched.
+func TestConnectBrowser_ForeignSigninRefIsInTheWay(t *testing.T) {
+	f := newConnectRun(t).ready(t)
+	ask := f.fileFor(t, "inst-other", "example.com")
+	refs := []string{"ask:" + strconv.FormatInt(ask, 10), "action:1", "connect:8", ""}
+	for _, ref := range refs {
+		for _, state := range []string{"open", "done", "cancelled"} {
+			f.desk.Answer(browserwire.CmdLoginState, map[string]string{"state": state, "host": "example.com", "ref": ref})
+			before := f.sent(browserwire.CmdLoginState)
+			_, err := f.run(VerbLogin, VerbArgs{Host: "example.com"})
+			requireWireCode(t, err, browserwire.CodeFailed, ref, state)
+			assert.Equal(t, "a sign-in to example.com still waits for the owner; one at a time", wireText(t, err))
+			assert.Equal(t, before+1, f.sent(browserwire.CmdLoginState), "nothing is cleared")
+		}
+		// One that another caller opened between the look and the open.
+		f.desk.Answer(browserwire.CmdLoginState, map[string]string{"state": "none"})
+		f.desk.Answer(browserwire.CmdLoginOpen, map[string]string{"host": "example.com", "ref": ref})
+		_, err := f.run(VerbLogin, VerbArgs{Host: "example.com"})
+		requireWireCode(t, err, browserwire.CodeFailed, ref)
+	}
+	assert.Equal(t, "open", f.askStatus(t, ask))
+	assert.Zero(t, f.logins(t))
+}
+
+// Every text of the Desktop's browser that names browser_request loses it on
+// the way to a connect run, whatever code it comes with and whatever stands
+// before it.
+func TestConnectRefusal_CoversTheDesktopsTexts(t *testing.T) {
+	wd, err := os.Getwd()
+	require.NoError(t, err)
+	sources := os.DirFS(filepath.Join(wd, "..", "..", "WatchtowerDesktop", "Sources", "Services", "AgentBrowser"))
+	interpolation := regexp.MustCompile(`\\\([^()]*\)`)
+	literal := regexp.MustCompile(`"((?:[^"\\]|\\.)*)"`)
+	var texts []string
+	require.NoError(t, fs.WalkDir(sources, ".", func(path string, e fs.DirEntry, err error) error {
+		if err != nil || e.IsDir() || filepath.Ext(path) != ".swift" {
+			return err
+		}
+		src, err := fs.ReadFile(sources, path)
+		if err != nil {
+			return err
+		}
+		for n, line := range strings.Split(string(src), "\n") {
+			if !strings.Contains(line, "browser_request") || strings.HasPrefix(strings.TrimSpace(line), "//") {
+				continue
+			}
+			found := false
+			for _, m := range literal.FindAllStringSubmatch(interpolation.ReplaceAllString(line, "example.net"), -1) {
+				if strings.Contains(m[1], "browser_request") {
+					texts, found = append(texts, m[1]), true
+				}
+			}
+			assert.True(t, found, "%s:%d names browser_request in no literal this test can read", filepath.Base(path), n+1)
+		}
+		return nil
+	}))
+	require.GreaterOrEqual(t, len(texts), 4, "the refusals known when this was written")
+	c := &call{key: ConnectKey(testRun), connectRun: testRun}
+	for _, text := range texts {
+		for _, code := range []string{browserwire.CodeNoGrant, browserwire.CodeOutsideGrant, browserwire.CodeCrashed, browserwire.CodeFailed} {
+			for _, before := range []string{"", "the action is done; "} {
+				got := wireText(t, c.connectRefusal(&browserwire.Error{Code: code, Message: before + text}))
+				assert.NotContains(t, got, "browser_request")
+				assert.NotEmpty(t, got)
+				assert.True(t, strings.HasPrefix(got, before), got)
+			}
+		}
+		session := &browserwire.Error{Code: browserwire.CodeCrashed, Message: text}
+		assert.Same(t, session, (&call{key: "session:1", sessionID: 1}).connectRefusal(session))
+	}
 }

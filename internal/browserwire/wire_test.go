@@ -14,8 +14,7 @@ import (
 // goldenFixtures are the structs whose lines testdata/<name>.jsonl pins;
 // the Swift BrowserWire decodes and re-encodes the same files (Task 3).
 var goldenFixtures = map[string]any{
-	"hello":         Hello{V: Version, Key: "session:42", Cwd: "/w/app", PID: 4242},
-	"hello_connect": Hello{V: Version, Key: "connect:7", Cwd: "/w/app", PID: 4242, Token: "tok-ZZ"},
+	"hello": Hello{V: Version, Key: "session:42", Cwd: "/w/app", PID: 4242},
 	"hello_reply_error": HelloReply{OK: false, Error: &Error{
 		Code: CodeUnknownKey, Message: "session 42 is not live",
 	}},
@@ -43,6 +42,13 @@ func TestBrowserWire_GoldenLines(t *testing.T) {
 	files, err := filepath.Glob(filepath.Join("testdata", "*.jsonl"))
 	require.NoError(t, err)
 	assert.Len(t, files, len(goldenFixtures), "every golden file has its fixture")
+}
+
+// A connect run's hello: the only one with a token.
+func TestBrowserWire_ConnectHelloLine(t *testing.T) {
+	got, err := json.Marshal(Hello{V: Version, Key: "connect:7", Cwd: "/w/app", PID: 4242, Token: "tok-ZZ"})
+	require.NoError(t, err)
+	assert.Equal(t, `{"cwd":"/w/app","key":"connect:7","pid":4242,"token":"tok-ZZ","v":2}`, string(got))
 }
 
 // The golden lines keep their keys in sorted order, so the Swift side can

@@ -102,9 +102,13 @@ type Deps struct {
 	// ConnectToken is the secret of a connect run: the hello of a
 	// "connect:N" key carries it, nothing else does.
 	ConnectToken string
-	// LoginWait is how long one login of a connect key waits for the owner.
-	// The other keys never wait: their owner answers an ask or a card.
+	// LoginWait is how long one login of a connect key takes at most, the
+	// Desktop's own answers included; 0 looks at the sign-in once. The other
+	// keys never wait: their owner answers an ask or a card.
 	LoginWait time.Duration
+	// LoginClock waits between two looks at a connect key's sign-in; nil is
+	// a real timer. A test's fake clock fakes it, as RequestDeps.Clock.
+	LoginClock func(ctx context.Context, d time.Duration) error
 	// InlineOnly refuses a result that would be a file, and removes the file.
 	InlineOnly bool
 
@@ -114,8 +118,10 @@ type Deps struct {
 	importFirefox func(ctx context.Context, domains []string) (StorageState, error)
 
 	// Test seams of a connect key; nil is the real one.
-	hasChrome func() bool                                      // a Chrome profile folder exists
-	wait      func(ctx context.Context, d time.Duration) error // between two looks at a sign-in
+	hasChrome func() bool // a Chrome profile folder exists
+	// loginBudget is the context the commands of one login run on, which ends
+	// after d (context.WithTimeout).
+	loginBudget func(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
 }
 
 func (d Deps) withDefaults() Deps {
@@ -131,8 +137,11 @@ func (d Deps) withDefaults() Deps {
 	if d.hasChrome == nil {
 		d.hasChrome = chromePresent
 	}
-	if d.wait == nil {
-		d.wait = waitTimer
+	if d.LoginClock == nil {
+		d.LoginClock = waitTimer
+	}
+	if d.loginBudget == nil {
+		d.loginBudget = context.WithTimeout
 	}
 	return d
 }
@@ -182,9 +191,12 @@ type call struct {
 // Run runs verb for the caller key ("session:N" or "chat:N", ResolveKey, or
 // "connect:N", ConnectKey): the switch, the Desktop's browser instance, its
 // grant (the first call after the owner's answer also installs it), then the
-// verb. One audit row per call of a known verb, except one of a connect run
-// the Desktop does not know (ended, or the wrong token), which writes
-// nothing. Every refusal is an *browserwire.Error; a cancelled ctx returns
+// verb. One audit row per call of a known verb, refused ones included; a
+// connect run's only once the Desktop has accepted its hello, whose token
+// alone says that the caller is the run. So a connect call says hello before
+// anything of it is checked, and one whose hello was not accepted (no
+// Desktop, an ended run, a wrong token) writes nothing, whatever its
+// arguments. Every refusal is an *browserwire.Error; a cancelled ctx returns
 // its error.
 func Run(ctx context.Context, deps Deps, key, verb string, args VerbArgs) (Result, error) {
 	c := &call{deps: deps.withDefaults(), key: key, verb: verb, args: args}
@@ -203,7 +215,7 @@ func Run(ctx context.Context, deps Deps, key, verb string, args VerbArgs) (Resul
 		defer func() { _ = c.client.Close() }()
 	}
 	if err != nil {
-		if c.connectRun == 0 || codeOf(err) != browserwire.CodeUnknownKey {
+		if c.connectRun == 0 || c.client != nil { // non-nil: the hello was accepted
 			c.auditRefusal(ctx, g.AskID, err)
 		}
 		return Result{}, err
@@ -221,8 +233,14 @@ func Run(ctx context.Context, deps Deps, key, verb string, args VerbArgs) (Resul
 }
 
 // reach is everything before the grant is used: the arguments, the switch,
-// the connection, and the grant of the Desktop's current instance.
+// the connection, and the grant of the Desktop's current instance. The hello
+// of a connect key comes before them all (Run).
 func (c *call) reach(ctx context.Context) (db.BrowserGrant, error) {
+	if c.connectRun > 0 {
+		if err := c.dial(ctx); err != nil {
+			return db.BrowserGrant{}, err
+		}
+	}
 	if err := c.check(); err != nil {
 		return db.BrowserGrant{}, err
 	}
@@ -249,19 +267,30 @@ func (c *call) connect(ctx context.Context) (instance string, err error) {
 // connectFor is connect with cmd naming the instance: ensure, or status,
 // which opens none and answers "" when there is none.
 func (c *call) connectFor(ctx context.Context, cmd string) (instance string, err error) {
-	if c.dbPath, err = chatdir.DatabaseFile(c.deps.DB); err != nil {
-		return "", failed("the workspace's folder could not be read: %v", err)
-	}
-	c.client, err = c.deps.Dial(ctx, browserwire.SocketPath(c.dbPath), c.hello())
-	if err != nil {
-		c.client = nil
-		return "", err
+	if c.client == nil {
+		if err := c.dial(ctx); err != nil {
+			return "", err
+		}
 	}
 	var in struct {
 		InstanceID string `json:"instance_id"`
 	}
 	err = c.client.Call(ctx, cmd, nil, &in)
-	return in.InstanceID, err
+	return in.InstanceID, c.connectRefusal(err)
+}
+
+// dial opens c.client, whose hello the Desktop has accepted; after an error
+// it stays nil.
+func (c *call) dial(ctx context.Context) (err error) {
+	if c.dbPath, err = chatdir.DatabaseFile(c.deps.DB); err != nil {
+		return failed("the workspace's folder could not be read: %v", err)
+	}
+	cl, err := c.deps.Dial(ctx, browserwire.SocketPath(c.dbPath), c.hello())
+	if err != nil {
+		return err
+	}
+	c.client = cl
+	return nil
 }
 
 // hello is the caller's. Only a connect key's carries the token.
@@ -273,8 +302,12 @@ func (c *call) hello() browserwire.Hello {
 	return h
 }
 
-// check reads the verb's arguments; what it finds wrong reaches no browser.
+// check reads the verb and its arguments; what it finds wrong reaches no
+// browser.
 func (c *call) check() error {
+	if c.connectRun > 0 && (c.verb == VerbEval || c.verb == VerbScreenshot) {
+		return badArgs("this connection's browser has no %s", c.verb)
+	}
 	a := &c.args
 	switch c.verb {
 	case VerbOpen:
@@ -846,11 +879,13 @@ func fileText(path string, size int64, first string) string {
 		path, size, utf8.RuneCountInString(first), wrapPage(newNonce(), first))
 }
 
-// tooLarge removes the file out names, from reply, and refuses the result.
+// tooLarge removes the file out names, from reply, and the grant's folder
+// when nothing else is in it, and refuses the result.
 func (c *call) tooLarge(out output) error {
 	if err := os.Remove(out.Path); err != nil {
 		c.deps.Logf("agentbrowser: removing a result file of %s failed (%s)", c.key, errKind(err))
 	}
+	_ = os.Remove(filepath.Dir(out.Path)) // only when empty
 	return failed(msgTooLarge)
 }
 
