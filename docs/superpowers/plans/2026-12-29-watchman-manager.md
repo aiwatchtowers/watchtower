@@ -473,7 +473,7 @@ Lane B starts after lane A's Task 1 is merged. Task 14 also needs Tasks 10, 13 a
 **Depends on:** none. **Spec:** 4.5.
 
 **Files:**
-- Modify: `cmd/workbench_brief.go:414-420` (`briefWatchmanLineText`), `internal/agentbus/claims.go` (`SweepStaleClaims`), `cmd/sync.go:3156` (the `live` map it already passes is the holder's live run; the sweep stores nothing new: a `merge:` claim older than 10 min whose holder is not in `live` is released), `docs/features/agent-bus.md` (the rule's paragraph).
+- Modify: `cmd/workbench_brief.go:414-420` (`briefWatchmanLineText`), `internal/agentbus/claims.go` (`SweepStaleClaims`), `cmd/sync.go:3156` (the `live` map it already passes is the holder's live run; the sweep stores nothing new: a `merge:` claim older than 10 min whose holder is not in `live` is released).
 - Test: `cmd/workbench_brief_watchman_test.go`, `internal/agentbus/claims_test.go`.
 
 **Interfaces:**
