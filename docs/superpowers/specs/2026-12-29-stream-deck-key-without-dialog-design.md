@@ -107,6 +107,9 @@ parent `com.elgato.StreamDeck`, team `Y93VXCB8Q5`; 12 arguments, the script foun
     It shows the time of the latest refusal and stays until the app restarts; a later press that works does
     not remove it. This line is what replaces the macOS dialog as the sign that some program asked for the
     key, and it is what the owner reads when an Elgato update breaks a check.
+  - added by the plan (review ask #3382): the installed plugin is older than this app, so it still asks the
+    Keychain and no press works: "The Stream Deck plugin is old. Build and install it again." The lines that
+    hold are all shown; none hides another.
 - The deck: **Allow on Mac** is gone; a press the app refused shows **See Mac** and brings the app forward.
 - After the update the switch stays on. No dialog appears, also not for the old key.
 
@@ -194,5 +197,7 @@ history line), `docs/design/mockups/stream-deck-bench-screens/index.html` (the *
 - A refused request for the key shows **See Mac** on the deck and a line in Settings, which also stands in for
   the macOS dialog as the sign that a program asked for the key (§7) — my call.
 - "Could not start. Turn this off and on." in the section's error line (§7) — my call.
+- A Settings line for an installed plugin older than the app, and the refusal line with the date and the time
+  — my call, in the plan (ask #3382).
 - Another Stream Deck plugin the owner installed is not kept from the key (§5) — my call: nothing the app can
   read tells it apart, and it can already change our plugin's files.
