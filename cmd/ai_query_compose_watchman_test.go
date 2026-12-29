@@ -51,6 +51,7 @@ func TestQueryCompose_WatchmanGoalTurn(t *testing.T) {
 	evs := runQuery(t, query(t, text, ptr(text), ""), args...)
 	assert.Contains(t, eventTypes(evs), chat.EventStarted, "%+v", evs)
 	assert.Contains(t, e.captured(t, "system.txt"), "You are Watchman")
+	assert.Contains(t, e.captured(t, "system.txt"), "read with the tools before you answer")
 	assert.Contains(t, e.captured(t, "prompt.txt"), "Ship the search")
 	assert.Equal(t, 2, rowCount(t, e.d, e.conv))
 	var remembered int
