@@ -43,8 +43,10 @@ type ChatDeps struct {
 	SendLine func(ctx context.Context, d *db.DB, wb, session, goal int64, text string) (messageID int64, err error)
 	// SendCheckinLine is SendLine for a line a check-in wrote: marked as this
 	// chat's (sessionmsg.SendFromOwnerChat), never the owner's own words, also
-	// when its card is approved later. nil: a check-in cannot type.
-	SendCheckinLine func(ctx context.Context, d *db.DB, wb, session, goal int64, text string) (messageID int64, err error)
+	// when its card is approved later. runs is why the check-in's turn no
+	// longer runs, asked again right before the row is written. nil: a
+	// check-in cannot type.
+	SendCheckinLine func(ctx context.Context, d *db.DB, wb, session, goal int64, text string, runs func() error) (messageID int64, err error)
 	// CheckText refuses a line that asks the session for a hard limit's act
 	// (the check message_session runs), when it is proposed. nil: none.
 	CheckText func(text string) error
@@ -219,7 +221,12 @@ func agentLineTool(deps ChatDeps) *tools.Tool {
 			if checkins, err := fromCheckin(d, call.Binding); err != nil {
 				return nil, err
 			} else if checkins {
-				send = deps.SendCheckinLine
+				send = nil
+				if sendCheckin := deps.SendCheckinLine; sendCheckin != nil {
+					send = func(ctx context.Context, d *db.DB, wb, session, goal int64, text string) (int64, error) {
+						return sendCheckin(ctx, d, wb, session, goal, text, call.Binding.UnattendedTurnRuns)
+					}
+				}
 			}
 			if send == nil {
 				return nil, errCannotType

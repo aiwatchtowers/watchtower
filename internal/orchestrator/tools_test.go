@@ -178,8 +178,11 @@ func (f *fakeSessions) deps() ToolDeps {
 			}
 			return StartResult{SessionID: id, State: "running"}, nil
 		},
-		StartTarget: func(_ context.Context, wb, target int64) (int64, error) {
+		StartTarget: func(_ context.Context, wb, target int64, runs func() error) (int64, error) {
 			f.hit("start_target")
+			if err := runs(); err != nil {
+				return 0, err
+			}
 			f.startTargets = append(f.startTargets, [2]int64{wb, target})
 			if f.startErr != nil {
 				return 0, f.startErr

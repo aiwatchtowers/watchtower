@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 
 	"watchtower/internal/db"
 )
@@ -15,7 +16,13 @@ import (
 // held and below its parallel_sessions; the day's cap and the retry rule hold,
 // the checkout is unattended. The brief is built here, never taken from the
 // caller. It returns the new session, or why nothing started.
-func StartForCheckin(ctx context.Context, d TwinDeps, workbenchID, target int64) (int64, error) {
+//
+// runs is why the check-in may start nothing now (its turn ended, the target
+// left its goal), nil while it may. It is asked again after the host's reads,
+// right before the claim (StartReq.Wanted), never inside a transaction. The
+// claim's own transaction orders this start and the drive's: the second one
+// gets nothing.
+func StartForCheckin(ctx context.Context, d TwinDeps, workbenchID, target int64, runs func() error) (int64, error) {
 	t := NewTwin(d)
 	root, err := d.DB.WatchmanArmedAncestor(target)
 	if err != nil {
@@ -38,10 +45,16 @@ func StartForCheckin(ctx context.Context, d TwinDeps, workbenchID, target int64)
 	if err != nil {
 		return 0, err
 	}
+	var ended error
 	started, sid, err := t.startForTarget(ctx, StartReq{WorkbenchID: workbenchID, TargetID: target, Cause: db.WatchmanStartDrive,
 		Brief: fmt.Sprintf("Work on target #%d", target), CapCause: fmt.Sprintf("a check-in's start on #%d", target),
-		FolderID: folderID, NextTask: true, DriveRoot: goal})
+		FolderID: folderID, NextTask: true, DriveRoot: goal,
+		Wanted: func() bool { ended = runs(); return ended == nil }})
 	switch {
+	case errors.Is(err, errStartUnwanted):
+		// err may also name a claim that could not be dropped.
+		log.Printf("watchman: a check-in's start on target %d: %v", target, err)
+		return 0, fmt.Errorf("nothing started on target #%d: %w", target, ended)
 	case errors.Is(err, errStartStale):
 		return 0, fmt.Errorf("nothing started on target #%d: it moved meanwhile, try again: %w", target, err)
 	case errors.Is(err, errNestedCap):

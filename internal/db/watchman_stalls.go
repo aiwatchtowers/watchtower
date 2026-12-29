@@ -256,6 +256,11 @@ func (db *DB) CompleteWatchmanRestart(oldID, newID int64, summary string, at tim
 // IGNORE), and the cleanup reading them; one transaction, so a reader sees
 // the worktree owned by one of the two, never neither.
 func (db *DB) HandOverSessionWorktree(oldID, newID int64) error {
+	return db.handOverSession(oldID, newID, func(*sql.Tx) error { return nil })
+}
+
+// handOverSession is HandOverSessionWorktree with also run in its transaction.
+func (db *DB) handOverSession(oldID, newID int64, also func(tx *sql.Tx) error) error {
 	dir, exists, err := db.watchmanSessionFolder(newID)
 	if err != nil || !exists {
 		if err == nil {
@@ -275,12 +280,32 @@ func (db *DB) HandOverSessionWorktree(oldID, newID int64) error {
 		if cur != dir {
 			return fmt.Errorf("session %d's folder changed while it was resolved", newID)
 		}
-		return handOverWorktreeTx(tx, oldID, newID, dir, here)
+		if err := handOverWorktreeTx(tx, oldID, newID, dir, here); err != nil {
+			return err
+		}
+		return also(tx)
 	})
 	if err != nil {
 		return fmt.Errorf("handing session %d's worktree to %d: %w", oldID, newID, err)
 	}
 	return nil
+}
+
+// HandOverCheckinRestart is HandOverSessionWorktree for a restart Watchman
+// made: a session handed to it by itself (not by a target) gives newID that
+// arming too, as it was made, in the same transaction, so Watchman may go on
+// with newID and the owner has one session to take back. A take-back meanwhile
+// wins: there is no row to move. An arming newID has already is kept.
+func (db *DB) HandOverCheckinRestart(oldID, newID int64) error {
+	return db.handOverSession(oldID, newID, func(tx *sql.Tx) error {
+		a, err := DeleteWatchmanArmingTx(tx, "session", oldID)
+		if err != nil || a == nil {
+			return err
+		}
+		a.RefID = newID
+		_, err = armWatchman(tx, *a)
+		return err
+	})
 }
 
 // watchmanRestartAfterResolve runs between CompleteWatchmanRestart's

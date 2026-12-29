@@ -71,8 +71,10 @@ type ToolDeps struct {
 	// StartTarget starts the next session on a target for a check-in, by the
 	// drive's own path (watchmanact.StartForCheckin): parallel_sessions, the
 	// day's cap and the retry rule hold. The session's id, or why nothing
-	// started. nil = a check-in starts nothing.
-	StartTarget func(ctx context.Context, wb, target int64) (sessionID int64, err error)
+	// started. runs is why the check-in may start nothing any more (its turn
+	// ended, the target left its goal), asked again after the start's host
+	// reads, right before its claim. nil = a check-in starts nothing.
+	StartTarget func(ctx context.Context, wb, target int64, runs func() error) (sessionID int64, err error)
 	// AskParked is whether the twin would leave the ask, or this answer to
 	// it, to the owner (watchmanact.AskParkedForCheckin). Asked in a check-in
 	// only; nil = a check-in answers nothing.
@@ -145,10 +147,10 @@ func (d ToolDeps) liveFunc() sessionmsg.LiveFunc {
 func (d ToolDeps) GoalChatDeps() watchmangoal.ChatDeps {
 	return watchmangoal.ChatDeps{
 		SendLine: func(ctx context.Context, database *db.DB, wb, session, goal int64, text string) (int64, error) {
-			return queueWith(ctx, database, d, wb, session, text, sessionmsg.Goal{TargetID: goal, Armed: true}, sessionmsg.SendOwnerLine)
+			return queueWith(ctx, database, d, wb, session, text, sessionmsg.Goal{TargetID: goal, Armed: true}, nil, sessionmsg.SendOwnerLine)
 		},
-		SendCheckinLine: func(ctx context.Context, database *db.DB, wb, session, goal int64, text string) (int64, error) {
-			return queueWith(ctx, database, d, wb, session, text, sessionmsg.Goal{TargetID: goal, Armed: true}, sessionmsg.SendFromOwnerChat)
+		SendCheckinLine: func(ctx context.Context, database *db.DB, wb, session, goal int64, text string, runs func() error) (int64, error) {
+			return queueWith(ctx, database, d, wb, session, text, sessionmsg.Goal{TargetID: goal, Armed: true}, runs, sessionmsg.SendFromOwnerChat)
 		},
 		CheckText: checkHardLimit,
 		ApplyLock: func(ctx context.Context, database *db.DB, row *db.AgentAction) (func(), error) {

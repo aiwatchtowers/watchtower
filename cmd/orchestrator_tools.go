@@ -23,6 +23,7 @@ import (
 	"watchtower/internal/sessionstart"
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmanact"
+	"watchtower/internal/workbenchgit"
 )
 
 // orchestratorToolDeps wires the Watchman chat's write tools to this
@@ -54,7 +55,7 @@ func orchestratorToolDeps(cfg *config.Config, database *db.DB) orchestrator.Tool
 	})
 	return orchestrator.ToolDeps{
 		// A check-in's start and its answer gate, by the twin's own rules.
-		StartTarget: func(ctx context.Context, workbenchID, targetID int64) (int64, error) {
+		StartTarget: func(ctx context.Context, workbenchID, targetID int64, runs func() error) (int64, error) {
 			start, _, startIn := watchmanStarts(portOf())
 			return watchmanact.StartForCheckin(ctx, watchmanact.TwinDeps{
 				DB: database, StartSession: start, StartSessionIn: startIn, CheckAgent: portOf().CheckWatchmanStart, Clock: time.Now,
@@ -62,7 +63,7 @@ func orchestratorToolDeps(cfg *config.Config, database *db.DB) orchestrator.Tool
 				LiveForTarget: func(ctx context.Context, target, except int64) ([]int64, error) {
 					return watchmanact.TargetLive(ctx, database, run, target, except)
 				},
-			}, workbenchID, targetID)
+			}, workbenchID, targetID, runs)
 		},
 		AskParked: func(ctx context.Context, askID int64, answer string) (string, bool, error) {
 			return watchmanact.AskParkedForCheckin(ctx, watchmanact.AskGateDeps{DB: database, Parked: labelParked}, askID, answer)
@@ -163,6 +164,9 @@ func orchestratorClose(database *db.DB, logger *log.Logger, lock func(context.Co
 		live, err := liveNow(ctx)
 		if err != nil {
 			return orchestrator.CloseOutcome{}, err
+		}
+		if workbenchgit.IsUnattendedCheckout(ctx) { // a check-in's close: no repository hook runs (PROJ-18)
+			ctx = sessioncleanup.WithUnattendedWrites(ctx)
 		}
 		res, err := run(ctx, handlers.CloseRequest{WorkbenchID: workbenchID, SessionID: sessionID, Live: live, LiveNow: liveNow})
 		if err != nil {

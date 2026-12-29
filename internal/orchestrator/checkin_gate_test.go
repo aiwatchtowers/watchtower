@@ -23,6 +23,7 @@ import (
 	"watchtower/internal/watchmanact"
 	"watchtower/internal/watchmangoal"
 	"watchtower/internal/workbenchfiles"
+	"watchtower/internal/workbenchgit"
 )
 
 const checkinTurn = "c1"
@@ -333,7 +334,8 @@ func TestCheckin_EndedTurnWritesNothing(t *testing.T) {
 
 // TestCheckin_TurnEndsInSlowStep: the turn ends (cancelled, or its lease
 // lost) while a tool waits on git, the host or the label model: the MCP child
-// that outlives it stops nothing, starts nothing and stores no answer.
+// that outlives it stops nothing, starts nothing, stores no answer and queues
+// no line.
 func TestCheckin_TurnEndsInSlowStep(t *testing.T) {
 	// nth is the call of the slow step that belongs to the tool's body: an
 	// answer's label is asked by the scope at the proposal and at the apply too.
@@ -342,14 +344,22 @@ func TestCheckin_TurnEndsInSlowStep(t *testing.T) {
 		nth  int
 	}{
 		"stop_session": {"run", 1}, "restart_session": {"run", 1}, "close_session": {"close_ready", 1}, "answer_ask": {"ask_parked", 3},
+		"start_project_session": {"start_target", 1}, "message_session": {"run", 1}, "watchman_agent_line": {"run", 1},
 	} {
 		t.Run(tool, func(t *testing.T) {
 			fx := newCheckinFx(t)
 			args := map[string]any{"session_id": fx.in}
 			ask := fx.questionAsk(t, "Which store?", storeQuestion)
-			if tool == "answer_ask" {
+			sessions := fx.count(`SELECT COUNT(*) FROM terminal_sessions`)
+			switch tool {
+			case "answer_ask":
 				args = map[string]any{"ask_id": ask,
 					"answer": map[string]any{"answers": []any{map[string]any{"id": "a", "labels": []string{"SQLite"}, "other": ""}}}}
+			case "start_project_session":
+				arm(t, fx.d, "target", fx.goal)
+				args = map[string]any{"target_id": fx.goal}
+			case "message_session", "watchman_agent_line":
+				args["text"] = "run the billing tests"
 			}
 			seen, over := 0, false
 			fx.fake.probe = func(at string) {
@@ -377,6 +387,9 @@ func TestCheckin_TurnEndsInSlowStep(t *testing.T) {
 			assert.Empty(t, fx.fake.closes)
 			assert.Zero(t, fx.fake.answers)
 			assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM owner_asks WHERE id = ? AND status = 'open'`, ask))
+			assert.True(t, over, "the slow step was reached")
+			assert.Equal(t, sessions, fx.count(`SELECT COUNT(*) FROM terminal_sessions`))
+			assert.Zero(t, fx.count(`SELECT COUNT(*) FROM session_messages`))
 			mark, gone := fx.mark(fx.in)
 			assert.Empty(t, mark)
 			assert.False(t, gone)
@@ -386,7 +399,8 @@ func TestCheckin_TurnEndsInSlowStep(t *testing.T) {
 
 // TestCheckin_LostAfterTheStop: the owner takes the session back, or the turn
 // ends, while the agent is being stopped: a restart starts no new session and
-// a close cleans nothing; the row stays, unmarked.
+// a close cleans nothing; the row stays, unmarked. The stop was done, so the
+// write is an applied one that says what it did not do.
 func TestCheckin_LostAfterTheStop(t *testing.T) {
 	for _, tool := range []string{"restart_session", "close_session"} {
 		for _, lost := range []string{"taken back", "turn over"} {
@@ -413,10 +427,12 @@ func TestCheckin_LostAfterTheStop(t *testing.T) {
 				}
 				rc, err := fx.reg.Propose(context.Background(), tool,
 					json.RawMessage(fmt.Sprintf(`{"session_id":%d,"reason":"r"}`, fx.in)), b)
-				require.NoError(t, err)
-				assert.Equal(t, "failed", rc.Status)
-				assert.Contains(t, rc.Error, fmt.Sprintf("#%d ", fx.in))
-				assert.Contains(t, rc.Error, "stopped", "the row says the agent no longer runs")
+				appliedOn(t, rc, err, "the stop was done")
+				res := resultOf(t, rc)
+				assert.Equal(t, fx.in, res.Stopped)
+				assert.Contains(t, res.Line, fmt.Sprintf("#%d ", fx.in))
+				assert.Contains(t, res.Line, "stopped", "the row says the agent no longer runs")
+				assert.Contains(t, res.Line, map[string]string{"taken back": "not handed to Watchman", "turn over": "this check-in has ended"}[lost])
 				assert.Len(t, fx.fake.stops, 1)
 				assert.Empty(t, fx.fake.startIns)
 				assert.Empty(t, fx.fake.closes)
@@ -483,14 +499,206 @@ func TestCheckin_CloseCommitDuringTheStop(t *testing.T) {
 		}
 	}
 	rc, err := fx.propose(context.Background(), "close_session", map[string]any{"session_id": fx.in})
-	require.NoError(t, err)
-	assert.Equal(t, "failed", rc.Status)
-	assert.Contains(t, rc.Error, "was stopped but not cleaned up: its commits are not merged")
+	appliedOn(t, rc, err, "the stop was done")
+	assert.Contains(t, resultOf(t, rc).Line, "was stopped but not cleaned up: its commits are not merged")
+	assert.Equal(t, fx.in, resultOf(t, rc).Stopped)
 	assert.Len(t, fx.fake.stops, 1)
 	assert.Empty(t, fx.fake.closes)
 	mark, gone := fx.mark(fx.in)
 	assert.Empty(t, mark)
 	assert.False(t, gone)
+}
+
+// TestCheckin_StopAloneSpendsBudget: a close or restart that stopped the agent
+// and went no further is an applied write of the check-in, so it takes a place
+// of its budget; one that stopped nothing takes none.
+func TestCheckin_StopAloneSpendsBudget(t *testing.T) {
+	for name, c := range map[string]struct {
+		tool  string
+		set   func(f *fakeSessions)
+		stops int
+	}{
+		"close, not ready any more": {"close_session", func(f *fakeSessions) {
+			f.probe = func(at string) {
+				if at == "stop" {
+					f.closeReadyErr = errors.New("not merged")
+				}
+			}
+		}, 1},
+		"close, the cleanup failed": {"close_session", func(f *fakeSessions) {
+			f.closeFn = func(context.Context, int64, int64) (CloseOutcome, error) {
+				return CloseOutcome{}, errors.New("git is busy")
+			}
+		}, 1},
+		"restart, the start failed": {"restart_session", func(f *fakeSessions) { f.startErr = errors.New("no host") }, 1},
+		"close, nothing stopped":    {"close_session", func(f *fakeSessions) { f.closeReadyErr = errors.New("not merged") }, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := newCheckinFx(t)
+			fx.fake.stopExits = true
+			arm(t, fx.d, "session", fx.idle)
+			for range CheckinBudget - 1 {
+				newAction(t, fx.d, fx.conv, fx.wb, "message_session", checkinTurn, time.Now())
+			}
+			c.set(fx.fake)
+			_, err := fx.propose(context.Background(), c.tool, map[string]any{"session_id": fx.in})
+			require.NoError(t, err)
+			require.Len(t, fx.fake.stops, c.stops)
+			line := map[string]any{"session_id": fx.idle, "text": "run the billing tests"}
+			if c.stops > 0 {
+				fx.refused(t, "message_session", line, "budget of this check-in is spent")
+				return
+			}
+			rc, err := fx.propose(context.Background(), "message_session", line)
+			appliedOn(t, rc, err, "nothing was spent")
+		})
+	}
+}
+
+// TestCheckin_CloseLosesTheSessionAfterItsStop: the owner reopens the session,
+// or a sub-session appears under it, while the second look runs: a check-in
+// cleans nothing and marks nothing (spec D17: stop before close).
+func TestCheckin_CloseLosesTheSessionAfterItsStop(t *testing.T) {
+	for what, why := range map[string]string{"reopened": "it runs again", "sub-session": "still exist"} {
+		for _, running := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s running=%v", what, running), func(t *testing.T) {
+				fx := newCheckinFx(t)
+				fx.fake.stopExits = true
+				if !running {
+					delete(fx.fake.runs, fx.in)
+				}
+				fx.fake.probe = func(at string) {
+					if at != "close_ready" || len(fx.fake.closeReady) != 1 {
+						return
+					}
+					if what == "reopened" {
+						fx.running(fx.in, 7)
+						return
+					}
+					child := newSession(t, fx.d, fx.wb, "billing-tests", fx.goal)
+					exec(t, fx.d, `UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?`, fx.in, child)
+				}
+				rc, err := fx.propose(context.Background(), "close_session", map[string]any{"session_id": fx.in})
+				if running {
+					appliedOn(t, rc, err, "the stop was done")
+					line := resultOf(t, rc).Line
+					assert.Contains(t, line, "was stopped but not cleaned up")
+					assert.Contains(t, line, why)
+					assert.Len(t, fx.fake.stops, 1)
+				} else {
+					require.NoError(t, err)
+					assert.Equal(t, "failed", rc.Status)
+					assert.Contains(t, rc.Error, "was not running and was not cleaned up")
+					assert.Contains(t, rc.Error, why)
+					assert.Empty(t, fx.fake.stops)
+				}
+				assert.Empty(t, fx.fake.closes)
+				mark, gone := fx.mark(fx.in)
+				assert.Empty(t, mark)
+				assert.False(t, gone)
+			})
+		}
+	}
+}
+
+// TestCheckin_CloseHostLostAfterTheStop: the host closes after the stop:
+// whether the agent runs again cannot be read, so nothing is cleaned.
+func TestCheckin_CloseHostLostAfterTheStop(t *testing.T) {
+	fx := newCheckinFx(t)
+	fx.fake.stopExits = true
+	fx.fake.probe = func(at string) {
+		if at == "stop" {
+			fx.fake.runErr = errors.New("the host is closed")
+		}
+	}
+	rc, err := fx.propose(context.Background(), "close_session", map[string]any{"session_id": fx.in})
+	appliedOn(t, rc, err, "the stop was done")
+	assert.Contains(t, resultOf(t, rc).Line, "the host is closed")
+	assert.Empty(t, fx.fake.closes)
+	mark, gone := fx.mark(fx.in)
+	assert.Empty(t, mark)
+	assert.False(t, gone)
+}
+
+// TestCheckin_CloseCleansUnattended: a check-in's cleanup is marked as nobody's
+// own, so its git writes run no repository hook (PROJ-18); the owner's is not.
+func TestCheckin_CloseCleansUnattended(t *testing.T) {
+	for _, checkin := range []bool{true, false} {
+		t.Run(fmt.Sprintf("checkin=%v", checkin), func(t *testing.T) {
+			fx := newCheckinFx(t)
+			fx.fake.stopExits = true
+			var marked []bool
+			fx.fake.closeFn = func(ctx context.Context, _, _ int64) (CloseOutcome, error) {
+				marked = append(marked, workbenchgit.IsUnattendedCheckout(ctx))
+				return CloseOutcome{}, nil
+			}
+			args := map[string]any{"session_id": fx.in}
+			var rc tools.Receipt
+			var err error
+			if checkin {
+				rc, err = fx.propose(context.Background(), "close_session", args)
+			} else {
+				rc, err = fx.callGoal(fx.reg, "close_session", args)
+			}
+			appliedOn(t, rc, err, "closed")
+			assert.Equal(t, []bool{checkin}, marked)
+		})
+	}
+}
+
+// TestCheckin_RestartKeepsTheHandOver: the session a check-in restarts was
+// handed to Watchman itself: the replacement is, in its place, so later
+// check-ins may act on it. The owner's restart hands nothing on.
+func TestCheckin_RestartKeepsTheHandOver(t *testing.T) {
+	armed := func(fx *checkinFx, id int64) int {
+		return fx.count(fmt.Sprintf(`SELECT COUNT(*) FROM watchman_arming WHERE scope = 'session' AND ref_id = %d`, id))
+	}
+	for _, checkin := range []bool{true, false} {
+		t.Run(fmt.Sprintf("checkin=%v", checkin), func(t *testing.T) {
+			fx := newCheckinFx(t)
+			fx.fake.stopExits = true
+			args := map[string]any{"session_id": fx.in}
+			var rc tools.Receipt
+			var err error
+			if checkin {
+				rc, err = fx.propose(context.Background(), "restart_session", args)
+			} else {
+				rc, err = fx.callGoal(fx.reg, "restart_session", args)
+			}
+			appliedOn(t, rc, err, "restarted")
+			id := resultOf(t, rc).SessionID
+			require.NotZero(t, id)
+			if checkin {
+				assert.Equal(t, 1, armed(fx, id))
+				assert.Zero(t, armed(fx, fx.in))
+				return
+			}
+			assert.Zero(t, armed(fx, id))
+			assert.Equal(t, 1, armed(fx, fx.in))
+		})
+	}
+}
+
+// TestCheckin_StartTargetMovedOut: the owner moves the target out of this
+// chat's goal while the start reads the host: nothing starts, though the
+// target's new goal is handed to Watchman too.
+func TestCheckin_StartTargetMovedOut(t *testing.T) {
+	fx := newCheckinFx(t)
+	arm(t, fx.d, "target", fx.goal)
+	arm(t, fx.d, "target", fx.other)
+	leaf := newTarget(t, fx.d, fx.wb, "Write the billing docs", "todo")
+	exec(t, fx.d, `UPDATE targets SET parent_id = ? WHERE id = ?`, fx.goal, leaf)
+	sessions := fx.count(`SELECT COUNT(*) FROM terminal_sessions`)
+	fx.fake.probe = func(at string) {
+		if at == "start_target" {
+			exec(t, fx.d, `UPDATE targets SET parent_id = ? WHERE id = ?`, fx.other, leaf)
+		}
+	}
+	rc, err := fx.propose(context.Background(), "start_project_session", map[string]any{"target_id": leaf})
+	require.NoError(t, err)
+	assert.Equal(t, "failed", rc.Status)
+	assert.Contains(t, rc.Error, fmt.Sprintf("target #%d is not under this goal", leaf))
+	assert.Equal(t, sessions, fx.count(`SELECT COUNT(*) FROM terminal_sessions`))
 }
 
 // TestCheckin_CloseOnlyWhatIsReady: a check-in closes a session only when its

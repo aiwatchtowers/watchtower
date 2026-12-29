@@ -101,7 +101,7 @@ func startProjectSession(deps ToolDeps) *tools.Tool {
 
 func runStart(ctx context.Context, d *db.DB, deps ToolDeps, a startArgs, call tools.Call) (any, error) {
 	if call.Binding.Unattended {
-		return runCheckinStart(ctx, deps, a, call.Binding)
+		return runCheckinStart(ctx, d, deps, a, call.Binding)
 	}
 	if deps.Start == nil {
 		return nil, errors.New("no session starter in this process")
@@ -237,12 +237,8 @@ func goalSession(ctx context.Context, d *db.DB, a sessionArgs, b tools.Binding) 
 // hand-over is the session strip's Watchman button, #3058).
 func goalStart(ctx context.Context, d *db.DB, deps ToolDeps, a startArgs, b tools.Binding) error {
 	if a.TargetID > 0 {
-		under, err := d.InTicketSubtree(b.WorkbenchID, b.GoalTargetID, a.TargetID)
-		if err != nil {
-			return err //nolint:wrapcheck // InTicketSubtree names both targets
-		}
-		if !under {
-			return &tools.ValidationError{Msg: fmt.Sprintf("target #%d is not under this goal", a.TargetID)}
+		if err := targetUnderGoal(d, b, a.TargetID); err != nil {
+			return err
 		}
 	}
 	if b.Unattended {
@@ -250,6 +246,19 @@ func goalStart(ctx context.Context, d *db.DB, deps ToolDeps, a startArgs, b tool
 	}
 	_, err := goalParent(ctx, d, deps, a, b)
 	return err
+}
+
+// targetUnderGoal refuses a target that is neither the chat's goal nor below
+// it.
+func targetUnderGoal(d *db.DB, b tools.Binding, target int64) error {
+	under, err := d.InTicketSubtree(b.WorkbenchID, b.GoalTargetID, target)
+	if err != nil {
+		return err //nolint:wrapcheck // InTicketSubtree names both targets
+	}
+	if !under {
+		return &tools.ValidationError{Msg: fmt.Sprintf("target #%d is not under this goal", target)}
+	}
+	return nil
 }
 
 // goalParent is the parent of a start from goal chat b (spec §3.4): the
@@ -459,7 +468,11 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, cal
 	}
 	if err != nil {
 		if running {
-			return nil, fmt.Errorf("#%d stopped, not started again: %w", a.SessionID, err)
+			err = fmt.Errorf("#%d stopped, not started again: %w", a.SessionID, err)
+			if call.Binding.Unattended {
+				return stoppedOnly(a.SessionID, err), nil
+			}
+			return nil, err
 		}
 		return nil, fmt.Errorf("#%d was not running and did not start again: %w", a.SessionID, err)
 	}
@@ -469,11 +482,24 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, cal
 	}
 	// The new session runs; a hand-over that fails leaves the worktree with
 	// the stopped one (as before the restart) and says so.
-	if err := d.HandOverSessionWorktree(a.SessionID, id); err != nil {
+	handOver, stays := d.HandOverSessionWorktree, "its worktree stays"
+	if call.Binding.Unattended {
+		// Later check-ins act on the new session only when it is handed to
+		// Watchman, as the stopped one was.
+		handOver, stays = d.HandOverCheckinRestart, "its worktree and its own hand-over to Watchman, if any, stay"
+	}
+	if err := handOver(a.SessionID, id); err != nil {
 		log.Printf("orchestrator: restart_session: #%d's worktree not handed over to #%d (%T)", a.SessionID, id, err)
-		out.Line += fmt.Sprintf("; its worktree stays with #%d: the worktree could not be handed over", a.SessionID)
+		out.Line += fmt.Sprintf("; %s with #%d: the worktree could not be handed over", stays, a.SessionID)
 	}
 	return out, nil
+}
+
+// stoppedOnly is a check-in's write that stopped session id and went no
+// further: err says why. The stop is an effect, so the write is applied, not
+// failed: a failed row costs nothing of the turn's budget.
+func stoppedOnly(id int64, err error) sessionResult {
+	return sessionResult{Line: err.Error(), Stopped: id}
 }
 
 // chatName is the chat a restart brief names: the goal chat's goal.
@@ -512,7 +538,7 @@ func messageSessionTool(deps ToolDeps) *tools.Tool {
 			return goalSessionIn(ctx, d, b, a.SessionID)
 		},
 		func(ctx context.Context, d *db.DB, deps ToolDeps, a messageArgs, call tools.Call) (any, error) {
-			id, err := queueLine(ctx, d, deps, call.Binding, a.SessionID, a.Text)
+			id, err := queueLine(ctx, d, deps, call.Binding, a.SessionID, a.Text, call.Binding.UnattendedTurnRuns)
 			if err != nil {
 				return nil, err
 			}
@@ -521,19 +547,32 @@ func messageSessionTool(deps ToolDeps) *tools.Tool {
 }
 
 // queueLine queues text for session to (sessionmsg, from the chat) and
-// wakes the deliverer. A refusal reads as its sentence.
-func queueLine(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Binding, to int64, text string) (int64, error) {
+// wakes the deliverer. A refusal reads as its sentence. runs: queueWith's.
+func queueLine(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Binding, to int64, text string, runs func() error) (int64, error) {
 	// On a goal chat the row names the goal: typed only while the session
 	// is still in its tree, and a check-in's while it is handed over too (the
 	// scope the tool checked).
-	return queueWith(ctx, d, deps, b.WorkbenchID, to, text, sessionmsg.Goal{TargetID: b.GoalTargetID, Armed: b.Unattended}, sessionmsg.SendFromOwnerChat)
+	return queueWith(ctx, d, deps, b.WorkbenchID, to, text, sessionmsg.Goal{TargetID: b.GoalTargetID, Armed: b.Unattended}, runs, sessionmsg.SendFromOwnerChat)
 }
 
 // queueWith is queueLine through send (SendFromOwnerChat, or SendOwnerLine
-// for the goal chat's owner line).
-func queueWith(ctx context.Context, d *db.DB, deps ToolDeps, wb, to int64, text string, goal sessionmsg.Goal,
+// for the goal chat's owner line). runs, when set, is why a check-in's turn no
+// longer runs: asked after the host's live read, right before the insert.
+func queueWith(ctx context.Context, d *db.DB, deps ToolDeps, wb, to int64, text string, goal sessionmsg.Goal, runs func() error,
 	send func(context.Context, *db.DB, sessionmsg.LiveFunc, int64, int64, string, sessionmsg.Goal) (int64, string, error)) (int64, error) {
-	id, _, err := send(ctx, d, deps.liveFunc(), wb, to, text, goal)
+	live := deps.liveFunc()
+	var ended error
+	id, _, err := send(ctx, d, func(ctx context.Context, id int64) (bool, error) {
+		ok, err := live(ctx, id)
+		if err == nil && runs != nil {
+			ended = runs()
+			err = ended
+		}
+		return ok, err
+	}, wb, to, text, goal)
+	if ended != nil {
+		return 0, ended // send's error reads as a failed host read
+	}
 	var refusal *workbenchfolders.Refusal
 	if errors.As(err, &refusal) {
 		return 0, errors.New(refusal.Detail)
@@ -805,7 +844,8 @@ func runAnswer(ctx context.Context, d *db.DB, deps ToolDeps, a answerArgs, call 
 	// To the session the row named at the write, not the one read before:
 	// a stall restart may have carried the ask to its replacement.
 	if to := res.SessionID; res.Delivery == askanswer.DeliveryHeld && to != 0 {
-		id, err := queueLine(ctx, d, deps, call.Binding, to, asks.DeliveryLine(ask.ID, ask.Kind, answer))
+		// nil: the answer is stored, so its line goes whether the turn runs or not.
+		id, err := queueLine(ctx, d, deps, call.Binding, to, asks.DeliveryLine(ask.ID, ask.Kind, answer), nil)
 		if err != nil {
 			log.Printf("orchestrator: answer_ask: ask #%d's line for #%d was not queued (%T)", a.AskID, to, err)
 			out.Line += fmt.Sprintf("; the line for #%d was not queued: the answer could not be queued", to)

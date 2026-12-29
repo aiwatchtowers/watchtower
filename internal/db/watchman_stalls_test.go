@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -924,6 +925,47 @@ func linkedWorkTree(t *testing.T, base, branch string) string {
 	require.NoError(t, os.WriteFile(filepath.Join(admin, "HEAD"), []byte("ref: refs/heads/"+branch+"\n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(root, ".git"), []byte("gitdir: "+admin+"\n"), 0o644))
 	return root
+}
+
+// HandOverCheckinRestart moves the session's own arming, as it was made, with
+// its worktree; one taken back meanwhile is not made again, and a new session
+// gone leaves both with the stopped one.
+func TestHandOverCheckinRestart(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	arming := func(id int64) (by string) {
+		t.Helper()
+		err := d.QueryRow(`SELECT armed_by || ' ' || armed_at FROM watchman_arming WHERE scope = 'session' AND ref_id = ?`, id).Scan(&by)
+		if !errors.Is(err, sql.ErrNoRows) {
+			require.NoError(t, err)
+		}
+		return by
+	}
+	armed := func(id int64) {
+		t.Helper()
+		require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: id, ArmedAt: at, ArmedBy: "phone"}))
+	}
+
+	t.Run("handed over itself", func(t *testing.T) {
+		oldID, newID := newTestSession(t, d, wb), newTestSession(t, d, wb)
+		armed(oldID)
+		was := arming(oldID)
+		require.NoError(t, d.HandOverCheckinRestart(oldID, newID))
+		assert.Equal(t, was, arming(newID), "who handed it over and when")
+		assert.Empty(t, arming(oldID))
+	})
+	t.Run("taken back meanwhile", func(t *testing.T) {
+		oldID, newID := newTestSession(t, d, wb), newTestSession(t, d, wb)
+		require.NoError(t, d.HandOverCheckinRestart(oldID, newID))
+		assert.Empty(t, arming(newID))
+	})
+	t.Run("the new session is gone", func(t *testing.T) {
+		oldID := newTestSession(t, d, wb)
+		armed(oldID)
+		require.Error(t, d.HandOverCheckinRestart(oldID, oldID+1000))
+		assert.NotEmpty(t, arming(oldID), "nothing written")
+	})
 }
 
 // HandOverSessionWorktree hands the stopped session's worktree to the one

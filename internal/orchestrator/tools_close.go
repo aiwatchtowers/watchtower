@@ -15,6 +15,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchmanact"
+	"watchtower/internal/workbenchgit"
 )
 
 // CloseOutcome is a close's cleanup (cmd: daemonSessionClose, the phone
@@ -50,7 +51,7 @@ func closeSessionTool(deps ToolDeps) *tools.Tool {
 }
 
 func runClose(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, call tools.Call) (any, error) {
-	id, wb := a.SessionID, call.Binding.WorkbenchID
+	id := a.SessionID
 	if deps.Close == nil {
 		return nil, errors.New("no session cleanup in this process")
 	}
@@ -82,16 +83,30 @@ func runClose(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, call 
 			return nil, fmt.Errorf("#%d did not stop; nothing was cleaned: %w", id, err)
 		}
 	}
-	// A check-in looks again: the agent may have committed until its stop, and
-	// the cleanup's own re-checks pass pushed work that is not merged.
-	if call.Binding.Unattended {
-		err := deps.CloseReady(ctx, wb, id)
-		if err == nil {
-			err = stillActs(ctx, d, call.Binding, id)
+	res, err := finishClose(ctx, d, deps, call.Binding, id, live)
+	switch {
+	case err == nil:
+		return res, nil
+	case live && call.Binding.Unattended:
+		return stoppedOnly(id, err), nil
+	}
+	return nil, err // a typed zero result would not be a nil any
+}
+
+// finishClose is the close past its stop: the check-in's second look, the
+// mark, the cleanup, the delete. stopped: this close stopped the agent (else it
+// was not running).
+func finishClose(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Binding, id int64, stopped bool) (sessionResult, error) {
+	wb, was := b.WorkbenchID, "was not running and was"
+	if stopped {
+		was = "was stopped but"
+	}
+	if b.Unattended {
+		if err := checkinCleanLook(ctx, d, deps, b, id); err != nil {
+			return sessionResult{}, fmt.Errorf("#%d %s not cleaned up: %w", id, was, err)
 		}
-		if err != nil {
-			return nil, fmt.Errorf("#%d was stopped but not cleaned up: %w", id, err)
-		}
+		// Nobody asked for this cleanup: its git writes run no repository hook.
+		ctx = workbenchgit.WithUnattendedCheckout(ctx)
 	}
 	// 2. A session with sub-session rows is never marked: its row stays
 	// (deleting it would cut them off the tree), and a mark a crash left
@@ -99,39 +114,60 @@ func runClose(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, call 
 	// runs unmarked.
 	children, err := childRows(ctx, d, id)
 	if err != nil {
-		return nil, fmt.Errorf("#%d was stopped but not closed: %w", id, err)
+		return sessionResult{}, fmt.Errorf("#%d %s not closed: %w", id, was, err)
 	}
 	if len(children) > 0 {
+		if b.Unattended { // one that appeared since the look may work in the worktree
+			return sessionResult{}, fmt.Errorf("#%d %s not cleaned up: %w", id, was, childrenKeepRow(children))
+		}
 		// Another close (the phone's, a Desktop delete) that claimed the row
 		// owns its cleanup: this one runs none of its own.
 		mark, err := d.TerminalDeleteRequestedAt(ctx, id)
 		if err != nil {
-			return nil, fmt.Errorf("#%d was stopped but not closed: %w", id, err)
+			return sessionResult{}, fmt.Errorf("#%d %s not closed: %w", id, was, err)
 		}
 		if mark != "" {
-			return nil, fmt.Errorf("#%d is already being closed elsewhere; nothing was cleaned", id)
+			return sessionResult{}, fmt.Errorf("#%d is already being closed elsewhere; nothing was cleaned", id)
 		}
-		res, err := cleanUnmarked(ctx, deps, wb, id, children)
-		if err != nil {
-			return nil, err
-		}
-		return res, nil
+		return cleanUnmarked(ctx, deps, wb, id, children, was)
 	}
 	// 3. Mark. The stamp is this close's own: the clear and the delete act
 	// only on it.
 	stamp := time.Now().UTC().Format(time.RFC3339Nano)
 	marked, err := d.MarkTerminalDeleteRequested(ctx, id, stamp)
 	if err != nil {
-		return nil, fmt.Errorf("#%d was stopped but not closed: %w", id, err)
+		return sessionResult{}, fmt.Errorf("#%d %s not closed: %w", id, was, err)
 	}
-	if !marked {
-		return nil, fmt.Errorf("#%d is already being closed", id)
+	res, err := sessionResult{}, fmt.Errorf("#%d is already being closed", id)
+	if marked {
+		res, err = closeMarked(ctx, d, deps, wb, id, stamp)
 	}
-	res, err := closeMarked(ctx, d, deps, wb, id, stamp)
-	if err != nil {
-		return nil, err // a typed zero result would not be a nil any
+	if err != nil && b.Unattended && stopped {
+		err = fmt.Errorf("#%d was stopped; %w", id, err) // these errors do not say it
 	}
-	return res, nil
+	return res, err
+}
+
+// checkinCleanLook is why a check-in may not clean up session id now that no
+// agent of it runs. The agent may have committed until its stop (the cleanup's
+// own re-checks pass pushed work that is not merged), and the owner may have
+// reopened the session, or taken it back, since: the look at the work comes
+// first, it is the slow one. A host that cannot be read refuses.
+func checkinCleanLook(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Binding, id int64) error {
+	if err := deps.CloseReady(ctx, b.WorkbenchID, id); err != nil {
+		return err
+	}
+	if _, live, err := runOf(ctx, deps, id); err != nil {
+		return err
+	} else if live {
+		return errors.New("it runs again")
+	}
+	return stillActs(ctx, d, b, id)
+}
+
+// childrenKeepRow says the sub-sessions keep the session's row.
+func childrenKeepRow(children []int64) error {
+	return fmt.Errorf("sub-sessions %s still exist, so its row would stay", idList(children))
 }
 
 // checkinCloseLook is why a check-in may not stop session id to close it: it
@@ -154,7 +190,7 @@ func checkinCloseLook(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Bind
 		return err
 	}
 	if len(children) > 0 {
-		return fmt.Errorf("sub-sessions %s still exist, so its row would stay", idList(children))
+		return childrenKeepRow(children)
 	}
 	now, nowLive, err := runOf(ctx, deps, id)
 	if err != nil {
@@ -187,14 +223,14 @@ func cleanUp(ctx context.Context, deps ToolDeps, wb, id int64) (out CloseOutcome
 // cleanUnmarked is the close of a session that still has sub-session
 // rows: its cleanup runs, its row is never marked nor deleted, and the
 // line says why it stays. A failed or panicked cleanup has no mark to take
-// back.
-func cleanUnmarked(ctx context.Context, deps ToolDeps, wb, id int64, children []int64) (sessionResult, error) {
+// back. was: finishClose's words for whether the agent was stopped.
+func cleanUnmarked(ctx context.Context, deps ToolDeps, wb, id int64, children []int64, was string) (sessionResult, error) {
 	out, err := cleanUp(ctx, deps, wb, id)
 	if errors.Is(err, errClosePanicked) {
 		return sessionResult{}, fmt.Errorf("closing #%d failed part-way; its row stays", id)
 	}
 	if err != nil {
-		return sessionResult{}, fmt.Errorf("#%d was stopped but not cleaned up: %w", id, err)
+		return sessionResult{}, fmt.Errorf("#%d %s not cleaned up: %w", id, was, err)
 	}
 	line := fmt.Sprintf("Stopped #%d, kept the row: sub-sessions %s still exist", id, idList(children))
 	switch summary := strings.TrimSpace(out.Summary); {

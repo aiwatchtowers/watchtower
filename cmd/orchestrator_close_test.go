@@ -26,6 +26,7 @@ import (
 	"watchtower/internal/hub"
 	"watchtower/internal/orchestrator"
 	"watchtower/internal/tools"
+	"watchtower/internal/workbenchgit"
 )
 
 // TestClose_KeepsUnmerged (spec 2026-12-13-watchman-chat-session-control
@@ -138,6 +139,38 @@ func TestClose_KeepsWorktreeSharedWithLiveSession(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, out.Kept)
 	assert.NoDirExists(t, root)
+}
+
+// TestClose_UnattendedRunsNoHook (inventory PROJ-18): a check-in's cleanup
+// (its ctx marked by close_session) runs no hook of the repository's; the
+// owner's close does.
+func TestClose_UnattendedRunsNoHook(t *testing.T) {
+	for _, unattended := range []bool{true, false} {
+		t.Run(fmt.Sprintf("unattended=%v", unattended), func(t *testing.T) {
+			f := newCleanupFixture(t)
+			root := f.pushedWorktree("wt", "feat/x")
+			ran := filepath.Join(t.TempDir(), "ran")
+			hooks := filepath.Join(f.repo, ".git", "hooks")
+			require.NoError(t, os.MkdirAll(hooks, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(hooks, "reference-transaction"),
+				[]byte("#!/bin/sh\necho ran >> '"+ran+"'\n"), 0o755))
+			f.markClosing()
+			ctx := context.Background()
+			if unattended {
+				ctx = workbenchgit.WithUnattendedCheckout(ctx)
+			}
+			out, err := orchestratorClose(f.database, log.New(io.Discard, "", 0), closeCleanupLock(f.dbPath(), cleanupLockWait), noRuns)(
+				ctx, f.wb, f.session)
+			require.NoError(t, err)
+			assert.Empty(t, out.Kept)
+			assert.NoDirExists(t, root)
+			if unattended {
+				assert.NoFileExists(t, ran)
+			} else {
+				assert.FileExists(t, ran)
+			}
+		})
+	}
 }
 
 // TestClose_ListFailureRunsNothing: a failing host list fails the

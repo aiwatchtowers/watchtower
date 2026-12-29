@@ -157,11 +157,19 @@ func checkinStart(d *db.DB, a startArgs) error {
 	return nil
 }
 
-func runCheckinStart(ctx context.Context, deps ToolDeps, a startArgs, b tools.Binding) (any, error) {
+// runCheckinStart starts by the drive's path. The turn, and the target's place
+// under this chat's goal, are asked again right before the claim: the turn may
+// end, or the owner move the target, during the start's host reads.
+func runCheckinStart(ctx context.Context, d *db.DB, deps ToolDeps, a startArgs, b tools.Binding) (any, error) {
 	if deps.StartTarget == nil {
 		return nil, errors.New("no session starter in this process")
 	}
-	id, err := deps.StartTarget(ctx, b.WorkbenchID, a.TargetID)
+	id, err := deps.StartTarget(ctx, b.WorkbenchID, a.TargetID, func() error {
+		if err := b.UnattendedTurnRuns(); err != nil {
+			return err //nolint:wrapcheck // says the check-in has ended
+		}
+		return targetUnderGoal(d, b, a.TargetID)
+	})
 	if err != nil && id == 0 {
 		return nil, err
 	}

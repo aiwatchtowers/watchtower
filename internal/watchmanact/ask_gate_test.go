@@ -3,6 +3,7 @@ package watchmanact
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 
 	"watchtower/internal/asks"
 	"watchtower/internal/db"
+	"watchtower/internal/workbenchfolders"
 	"watchtower/internal/workbenchgit"
 )
 
@@ -174,6 +176,10 @@ func TestAskParkedForCheckin(t *testing.T) {
 // target, the checkout is unattended, the start is recorded; what the drive
 // would not start is an error that says why, and starts nothing.
 func TestStartForCheckin(t *testing.T) {
+	// The turn runs on, unless a subtest says otherwise.
+	startOn := func(e *driveEnv, target int64) (int64, error) {
+		return StartForCheckin(context.Background(), e.twin.d, e.wb, target, func() error { return nil })
+	}
 	t.Run("starts with the built brief", func(t *testing.T) {
 		e := newDriveEnv(t)
 		var unattended bool
@@ -182,7 +188,7 @@ func TestStartForCheckin(t *testing.T) {
 			unattended = workbenchgit.IsUnattendedCheckout(ctx)
 			return start(ctx, wb, target, brief)
 		}
-		id, err := StartForCheckin(context.Background(), e.twin.d, e.wb, e.target)
+		id, err := startOn(e, e.target)
 		require.NoError(t, err)
 		require.Len(t, e.starts(), 1)
 		assert.Contains(t, e.starts()[0].brief, "Work on target #")
@@ -193,7 +199,7 @@ func TestStartForCheckin(t *testing.T) {
 	})
 	refused := func(t *testing.T, e *driveEnv, want string) {
 		t.Helper()
-		id, err := StartForCheckin(context.Background(), e.twin.d, e.wb, e.target)
+		id, err := startOn(e, e.target)
 		require.ErrorContains(t, err, want)
 		assert.Zero(t, id)
 	}
@@ -211,9 +217,9 @@ func TestStartForCheckin(t *testing.T) {
 		inner := e.leaf("inner group", "todo")
 		c, d := e.leafUnder(inner, "c", "todo"), e.leafUnder(inner, "d", "todo")
 		e.armTarget(inner)
-		_, err := StartForCheckin(context.Background(), e.twin.d, e.wb, c)
+		_, err := startOn(e, c)
 		require.NoError(t, err)
-		_, err = StartForCheckin(context.Background(), e.twin.d, e.wb, d)
+		_, err = startOn(e, d)
 		require.ErrorContains(t, err, "start limits")
 		e.wantLeafStarts(c)
 	})
@@ -222,10 +228,73 @@ func TestStartForCheckin(t *testing.T) {
 		group := e.leaf("group", "todo")
 		task := e.leafUnder(group, "task", "todo")
 		e.newSession(group)
-		_, err := StartForCheckin(context.Background(), e.twin.d, e.wb, task)
+		_, err := startOn(e, task)
 		require.ErrorContains(t, err, "its group")
 		assert.Empty(t, e.starts())
 	})
+	// The inner armed target spent its starts of the day: the goal above it has
+	// room, and the words still name the one that has none.
+	t.Run("an inner goal at its daily cap", func(t *testing.T) {
+		e := newDriveEnv(t)
+		inner := e.leaf("inner group", "todo")
+		e.armTarget(inner)
+		done, next := e.leafUnder(inner, "done", "todo"), e.leafUnder(inner, "next", "todo")
+		for range MaxStartsPerDay {
+			_, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: done, RootID: inner,
+				Cause: db.WatchmanStartRestart, StartedAt: e.now().Add(-time.Hour)}, MaxStartsPerDay, e.now().Add(-startWindow))
+			e.must(err)
+			require.True(t, ok)
+		}
+		id, err := startOn(e, next)
+		require.ErrorContains(t, err, fmt.Sprintf("held by the start limits, #%d had its starts of the day", inner))
+		assert.Zero(t, id)
+		assert.Empty(t, e.starts())
+	})
+	// The turn is cancelled, or loses its lease, while the start waits on the
+	// host or on the agent check: the MCP child that outlives it claims nothing
+	// and asks the owner nothing.
+	for _, tc := range []struct {
+		name string
+		slow func(e *driveEnv, end func())
+	}{
+		{"the turn ends in a live read", func(e *driveEnv, end func()) {
+			live := e.twin.d.LiveForTarget
+			e.twin.d.LiveForTarget = func(ctx context.Context, target, except int64) ([]int64, error) {
+				end()
+				return live(ctx, target, except)
+			}
+		}},
+		{"the turn ends in the agent check", func(e *driveEnv, end func()) {
+			e.twin.d.CheckAgent = func(context.Context, string) error { end(); return nil }
+		}},
+		{"the turn ends in a refusing agent check", func(e *driveEnv, end func()) {
+			e.twin.d.CheckAgent = func(context.Context, string) error {
+				end()
+				return &workbenchfolders.Refusal{Code: workbenchfolders.CodeAgentUnguarded, Detail: "acme has no guard"}
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDriveEnv(t)
+			over := false
+			tc.slow(e, func() { over = true })
+			id, err := StartForCheckin(context.Background(), e.twin.d, e.wb, e.target, func() error {
+				if over {
+					return errors.New("this check-in has ended")
+				}
+				return nil
+			})
+			require.True(t, over)
+			require.ErrorContains(t, err, "this check-in has ended")
+			assert.Zero(t, id)
+			assert.Empty(t, e.starts())
+			var claims, cards int
+			require.NoError(t, e.db.QueryRow(`SELECT COUNT(*) FROM watchman_starts`).Scan(&claims))
+			require.NoError(t, e.db.QueryRow(`SELECT COUNT(*) FROM watchman_items WHERE kind = 'drive'`).Scan(&cards))
+			assert.Zero(t, claims)
+			assert.Zero(t, cards)
+		})
+	}
 	t.Run("not armed", func(t *testing.T) {
 		e := newDriveEnv(t)
 		e.disarmTarget()
@@ -252,7 +321,7 @@ func TestStartForCheckin(t *testing.T) {
 	t.Run("a sibling of a held leaf", func(t *testing.T) {
 		e, sibling, stop := stoppedLeaf(t)
 		stop()
-		_, err := StartForCheckin(context.Background(), e.twin.d, e.wb, sibling)
+		_, err := startOn(e, sibling)
 		require.ErrorContains(t, err, "its starts wait for the owner")
 		assert.Empty(t, e.starts())
 	})
@@ -265,7 +334,7 @@ func TestStartForCheckin(t *testing.T) {
 			}
 			return nil, nil
 		}
-		_, err := StartForCheckin(context.Background(), e.twin.d, e.wb, sibling)
+		_, err := startOn(e, sibling)
 		require.Error(t, err)
 		require.NotZero(t, looks)
 		assert.Empty(t, e.starts())
@@ -273,7 +342,7 @@ func TestStartForCheckin(t *testing.T) {
 	t.Run("the host refused", func(t *testing.T) {
 		e := newDriveEnv(t)
 		e.startErr = errors.New("host closed")
-		_, err := StartForCheckin(context.Background(), e.twin.d, e.wb, e.target)
+		_, err := startOn(e, e.target)
 		require.Error(t, err)
 		refused(t, e, "start limits or a recent failure")
 		assert.Len(t, e.starts(), 1, "no second launch right after a failed one")
