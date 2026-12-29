@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -111,76 +112,196 @@ func (db *DB) EndedPlanHolds(ctx context.Context, after int64, limit int) ([]int
 	return db.idList(ctx, "the ended plan holds", `SELECT t.id FROM targets t WHERE t.id > ? AND `+planHoldOverSQL+` ORDER BY t.id LIMIT ?`, after, limit)
 }
 
+// planHoldOverOn reports that taskID's hold from a plan is over.
+func planHoldOverOn(ctx context.Context, q Querier, taskID int64) (over bool, err error) {
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM targets t WHERE t.id = ? AND `+planHoldOverSQL+`)`, taskID).Scan(&over); err != nil {
+		return false, fmt.Errorf("reading the plan hold of target %d: %w", taskID, err)
+	}
+	return over, nil
+}
+
 // EndPlanHoldTx frees taskID if its hold from a plan is over still.
-func (db *DB) EndPlanHoldTx(tx *sql.Tx, taskID int64, now time.Time) error {
-	var over bool
-	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM targets t WHERE t.id = ? AND `+planHoldOverSQL+`)`, taskID).Scan(&over); err != nil {
-		return fmt.Errorf("reading the plan hold of target %d: %w", taskID, err)
+func (db *DB) EndPlanHoldTx(ctx context.Context, tx *sql.Tx, taskID int64, now time.Time) error {
+	over, err := planHoldOverOn(ctx, tx, taskID)
+	if err != nil || !over {
+		return err
 	}
-	if !over {
-		return nil
-	}
-	_, err := db.SettleBlockTx(tx, taskID, ActorSystem, 0, "", now)
+	_, err = db.SettleBlockTx(tx, taskID, ActorSystem, 0, "", now)
 	return err
 }
 
-// HoldForPlanTx makes taskID wait for the first of waits that is not finished
-// and does not wait for it in turn; with none left it ends the hold a plan set
-// before. Everything is read again here: only a leaf that is in `todo` with no
-// hold, or that a plan holds, is written, so the hold of an agent or of the
-// owner stays, and so does a task that somebody took. The hold is the `blocked`
-// status with the step, or the step alone on a board where the owner turned
-// `blocked` off. set: a hold was made or moved.
-func (db *DB) HoldForPlanTx(tx *sql.Tx, taskID int64, waits []PlanWait, now time.Time) (set bool, err error) {
-	var workbench, on int64
+// PlanTask is a task with the targets its plan makes it wait for, finished
+// ones too, in the order of its line.
+type PlanTask struct {
+	ID    int64
+	Waits []PlanWait
+}
+
+// planHoldState is a task as the plan's holds judge it at one moment.
+type planHoldState struct {
+	workbench, on int64
+	byPlan        bool // a plan holds it
+	free          bool // `todo`, with no hold
+	controlled    bool // under Watchman (planControlSQL)
+}
+
+// planControlSQL reports that target ?1 is Watchman's to hold (WATCHMAN-04): it
+// or a target above it is armed, or an armed session is bound to it or to a
+// target between it and its nearest goal, that goal included. Runs behind
+// watchmanUpCTE.
+const planControlSQL = `(EXISTS (SELECT 1 FROM watchman_arming a WHERE a.scope = 'target' AND a.ref_id IN (SELECT id FROM up))
+	OR EXISTS (SELECT 1 FROM watchman_arming a JOIN terminal_sessions ts ON ts.id = a.ref_id
+		WHERE a.scope = 'session' AND ts.` + NotDeletingSQL + ` AND ts.target_id IN (SELECT id FROM up WHERE depth <= COALESCE(
+			(SELECT MIN(up.depth) FROM up JOIN watchman_goals g ON g.target_id = up.id), 0))))`
+
+// planHoldStateOn reads taskID; nil when a plan never holds it: it is gone, has
+// a live sub-target, is on no board, or somebody else holds it or moved it.
+func planHoldStateOn(ctx context.Context, q Querier, taskID int64) (*planHoldState, error) {
+	var s planHoldState
 	var status, who string
-	var byPlan, leaf bool
-	err = tx.QueryRow(`SELECT COALESCE(project_id, 0), status, blocked_who, COALESCE(blocked_on, 0), blocked_by_plan AND blocked_who != '', `+watchmanLeafSQL+`
-		FROM targets WHERE id = ?`, taskID).Scan(&workbench, &status, &who, &on, &byPlan, &leaf)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return false, nil
-	case err != nil:
-		return false, fmt.Errorf("reading target %d: %w", taskID, err)
-	case !leaf || workbench == 0 || !byPlan && (who != "" || status != "todo"):
-		return false, nil
+	var leaf bool
+	err := q.QueryRowContext(ctx, watchmanUpCTE+` SELECT COALESCE(project_id, 0), status, blocked_who, COALESCE(blocked_on, 0),
+			blocked_by_plan AND blocked_who != '', `+watchmanLeafSQL+`, `+planControlSQL+`
+		FROM targets WHERE id = ?1`, taskID).Scan(&s.workbench, &status, &who, &s.on, &s.byPlan, &leaf, &s.controlled)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
 	}
-	next, err := db.firstPlanWaitTx(tx, taskID, workbench, waits)
-	switch {
-	case err != nil:
-		return false, err
-	case next == nil && byPlan:
-		_, err := db.SettleBlockTx(tx, taskID, ActorSystem, 0, "", now)
-		return false, err
-	case next == nil || byPlan && next.Target == on:
-		return false, nil
+	if err != nil {
+		return nil, fmt.Errorf("reading target %d: %w", taskID, err)
 	}
-	if !byPlan {
-		board, err := getBoardColumnsOn(tx, workbench)
-		if err != nil {
-			return false, err
+	s.free = who == "" && status == "todo"
+	if !leaf || s.workbench == 0 || !s.byPlan && !s.free {
+		return nil, nil
+	}
+	return &s, nil
+}
+
+// planTakenOn reports that a session has taskID, or that a start was claimed
+// for it just now, by the drive's own rule (watchmanEligibleLeavesOn).
+func planTakenOn(ctx context.Context, q Querier, taskID int64, now time.Time) (taken bool, err error) {
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM terminal_sessions ts WHERE ts.target_id = ?1 AND `+watchmanHoldsWorkSQL+` AND ts.`+NotDeletingSQL+`)
+			OR EXISTS (SELECT 1 FROM watchman_starts st WHERE st.target_id = ?1 AND st.started_at > ?3)`,
+		taskID, nil, wmTime( // ?3 is watchmanHoldsWorkSQL's; no ?2 here
+			now.Add(-WatchmanStartInFlight))).Scan(&taken); err != nil {
+		return false, fmt.Errorf("reading who has target %d: %w", taskID, err)
+	}
+	return taken, nil
+}
+
+// planChangeOn is what the plan changes on task now: due says it changes
+// something, next is the wait to hold it with, nil to free it. A hold is made
+// or moved only on a task under Watchman's control, and made only on one that
+// nobody has; the one a plan set ends anywhere once its target is finished.
+func (db *DB) planChangeOn(ctx context.Context, q Querier, task PlanTask, now time.Time) (s *planHoldState, next *PlanWait, due bool, err error) {
+	if s, err = planHoldStateOn(ctx, q, task.ID); err != nil || s == nil {
+		return s, nil, false, err
+	}
+	if !s.controlled {
+		if s.byPlan {
+			due, err = planHoldOverOn(ctx, q, task.ID)
 		}
-		if !board.IsHidden("blocked") {
-			// Before the step: the status change empties it.
-			if err := db.UpdateTargetStatusAsTx(tx, int(taskID), "blocked", ActorSystem); err != nil {
-				return false, err
+		return s, nil, due, err
+	}
+	if next, err = firstPlanWaitOn(ctx, q, task, s.workbench); err != nil {
+		return s, nil, false, err
+	}
+	if s.byPlan {
+		return s, next, next == nil || next.Target != s.on, nil
+	}
+	if next == nil {
+		return s, nil, false, nil
+	}
+	taken, err := planTakenOn(ctx, q, task.ID, now)
+	return s, next, !taken, err
+}
+
+// PlanHoldsDue reports that SetPlanHoldsTx would change something, so that a
+// pass with nothing to do takes no write lock.
+func (db *DB) PlanHoldsDue(ctx context.Context, tasks []PlanTask, now time.Time) (bool, error) {
+	for _, task := range tasks {
+		if _, _, due, err := db.planChangeOn(ctx, db, task, now); err != nil || due {
+			return due, err
+		}
+	}
+	return false, nil
+}
+
+// SetPlanHoldsTx makes each of tasks wait for the first of its waits that is
+// not finished and does not wait for it in turn; with none left it ends the
+// hold a plan set before. Everything is read again here: only a leaf in `todo`
+// with no hold, or one that a plan holds, is written, so the hold of an agent
+// or of the owner stays. First the holds the plan no longer names let go and
+// move or end, then the new ones come, so a dependency that was turned round
+// closes no circle. The hold is the `blocked` status with the step, or the step
+// alone on a board where the owner turned `blocked` off. set counts the holds
+// made or moved.
+func (db *DB) SetPlanHoldsTx(ctx context.Context, tx *sql.Tx, tasks []PlanTask, now time.Time) (set int, err error) {
+	var held, free []PlanTask
+	for _, task := range tasks {
+		s, err := planHoldStateOn(ctx, tx, task.ID)
+		switch {
+		case err != nil:
+			return 0, err
+		case s == nil:
+			continue
+		case !s.byPlan:
+			free = append(free, task)
+			continue
+		}
+		held = append(held, task)
+		if s.controlled && !slices.ContainsFunc(task.Waits, func(w PlanWait) bool { return w.Target == s.on }) {
+			if _, err := tx.ExecContext(ctx, `UPDATE targets SET blocked_on = NULL WHERE id = ?`, task.ID); err != nil {
+				return 0, fmt.Errorf("letting the plan hold of target %d go: %w", task.ID, err)
 			}
 		}
 	}
-	return true, db.SetTargetPlanHoldTx(tx, taskID, &TargetBlock{Who: "task", On: next.Target, Step: next.Step, Why: next.Why, At: &now})
+	for _, task := range slices.Concat(held, free) {
+		s, next, due, err := db.planChangeOn(ctx, tx, task, now)
+		switch {
+		case err != nil:
+			return 0, err
+		case !due:
+			continue
+		case next == nil:
+			if _, err := db.SettleBlockTx(tx, task.ID, ActorSystem, 0, "", now); err != nil {
+				return 0, err
+			}
+			continue
+		}
+		if !s.byPlan {
+			if err := db.blockForPlanTx(tx, task.ID, s.workbench); err != nil {
+				return 0, err
+			}
+		}
+		if err := db.SetTargetPlanHoldTx(tx, task.ID, &TargetBlock{Who: "task", On: next.Target, Step: next.Step, Why: next.Why, At: &now}); err != nil {
+			return 0, err
+		}
+		set++
+	}
+	return set, nil
 }
 
-func (db *DB) firstPlanWaitTx(tx *sql.Tx, taskID, workbench int64, waits []PlanWait) (*PlanWait, error) {
-	for _, w := range waits {
+// blockForPlanTx moves taskID to `blocked` where the board has it; before the
+// step is stored, since the status change empties that.
+func (db *DB) blockForPlanTx(tx *sql.Tx, taskID, workbench int64) error {
+	board, err := getBoardColumnsOn(tx, workbench)
+	if err != nil || board.IsHidden("blocked") {
+		return err
+	}
+	return db.UpdateTargetStatusAsTx(tx, int(taskID), "blocked", ActorSystem)
+}
+
+func firstPlanWaitOn(ctx context.Context, q Querier, task PlanTask, workbench int64) (*PlanWait, error) {
+	for _, w := range task.Waits {
 		var open bool
-		if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM targets WHERE id = ? AND project_id = ? AND status NOT IN ('done', 'dismissed'))`,
+		if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM targets WHERE id = ? AND project_id = ? AND status NOT IN ('done', 'dismissed'))`,
 			w.Target, workbench).Scan(&open); err != nil {
 			return nil, fmt.Errorf("reading target %d: %w", w.Target, err)
 		}
 		if !open {
 			continue
 		}
-		circle, err := db.TargetBlockCircleTx(tx, taskID, w.Target)
+		circle, err := targetBlockCircleOn(ctx, q, task.ID, w.Target)
 		if err != nil {
 			return nil, err
 		}

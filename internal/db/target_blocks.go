@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"time"
@@ -130,8 +131,13 @@ func (db *DB) AskAnsweredSinceTx(tx *sql.Tx, targetID int64, since time.Time) (b
 // finishes with. UNION ends each walk on a target already seen, so a loop that is
 // there already does not hold it.
 func (db *DB) TargetBlockCircleTx(tx *sql.Tx, targetID, on int64) (bool, error) {
+	return targetBlockCircleOn(context.Background(), tx, targetID, on)
+}
+
+// targetBlockCircleOn is TargetBlockCircleTx read through q.
+func targetBlockCircleOn(ctx context.Context, q Querier, targetID, on int64) (bool, error) {
 	var circle bool
-	err := tx.QueryRow(`WITH RECURSIVE waits(id) AS (
+	err := q.QueryRowContext(ctx, `WITH RECURSIVE waits(id) AS (
 			SELECT ?2
 			UNION
 			SELECT t.blocked_on FROM targets t JOIN waits ON t.id = waits.id

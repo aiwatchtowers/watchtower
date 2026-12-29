@@ -286,8 +286,6 @@ func TestPlanHolds_MissingPlanSetsNothing(t *testing.T) {
 		},
 		"no tasks in it":  func(t *testing.T, folder string) { writePlan(t, folder, "\x00\xff ### Task: ?\nDepends on: Task 1\n") },
 		"every task free": func(t *testing.T, folder string) { writePlan(t, folder, planText("none", "none")) },
-		// "all tasks" names no number: such a task gets no hold.
-		"all tasks": func(t *testing.T, folder string) { writePlan(t, folder, planText("none", "all tasks")) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newPlanEnv(t)

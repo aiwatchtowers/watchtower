@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -654,6 +655,16 @@ func watchmanArm(cmd *cobra.Command, out *watchmanArmJSON) error {
 	var nudge func()
 	if changed || turned.Watchman {
 		nudge = func() { watchmanArmingNudge(cmd, cfg) }
+	}
+	// As a hand-over card does; before the sync wakes the daemon. The arm stands
+	// without the holds: the daemon's pass sets them before its next drive.
+	for _, r := range rows {
+		if r.Scope != "target" {
+			continue
+		}
+		if _, err := watchmanact.SetPlanHolds(context.WithoutCancel(cmd.Context()), database, r.RefID); err != nil {
+			log.Printf("watchman: holding the tasks under target #%d on their plan: %v", r.RefID, err)
+		}
 	}
 	out.synced(watchmanact.SyncArming(cmd.Context(), cfg.WorkspaceDir(), database, armedBefore, nudge))
 	watchmanTurnedOn(cmd, cfg, database, turned, out)

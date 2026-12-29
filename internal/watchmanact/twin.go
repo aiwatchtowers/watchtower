@@ -193,6 +193,10 @@ type Twin struct {
 	// CheckBlocks stopped at: the next pass goes on behind them. Only the
 	// daemon's one twin loop calls that.
 	blocksAfter, stopsAfter, remindAfter, planHoldsAfter int64
+	// unreadPlans is, by root, the line HoldPlanTasks logged on the plans it
+	// could not read, so each is logged once and not every pass. Only the
+	// daemon's one twin loop calls that.
+	unreadPlans map[int64]string
 	// rel is the relevance pass's queue and backoff (relevance.go).
 	rel relevanceState
 }

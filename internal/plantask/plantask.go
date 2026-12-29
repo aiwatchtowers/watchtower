@@ -47,8 +47,11 @@ var (
 	// words quoted in backticks are a sample.
 	dependsRe = regexp.MustCompile("(?:^(?:- )?\\**|[^`]\\*\\*)Depends on:\\**\\s*(.*)$")
 
-	depTaskRe  = regexp.MustCompile(`^(Tasks?)\s+(\d+)\b(?:\s*[–—-]\s*(?:Task\s+)?(\d+)\b)?`)
-	depMoreRe  = regexp.MustCompile(`^(\d+)\b(?:\s*[–—-]\s*(\d+)\b)?`)
+	depTaskRe = regexp.MustCompile(`^(Tasks?)\s+(\d+)\b(?:\s*[–—-]\s*(?:Task\s+)?(\d+)\b)?`)
+	depMoreRe = regexp.MustCompile(`^(\d+)\b(?:\s*[–—-]\s*(\d+)\b)?`)
+	// depAllRe matches a line that opens with "all", "all tasks", "all above"
+	// or "all previous tasks" and names nothing more.
+	depAllRe   = regexp.MustCompile(`(?i)^all(?:\s+(?:previous|above))?(?:\s+tasks)?(?:\s+above)?\s*(?:[.;*]|$)`)
 	depSplitRe = regexp.MustCompile(`^\s*(?:\([^)]*\)\s*)?(?:,\s*and\b|,|and\b)\s*`)
 )
 
@@ -91,9 +94,10 @@ func endsBlock(line string) bool {
 
 // Tasks is every task of planText in file order; of two with one number the
 // first counts, as in Block. A task depends on what the first "Depends on:"
-// line of its block names.
+// line of its block names; "all" is every task of the plan with a lower number.
 func Tasks(planText string) []Task {
 	var out []Task
+	var all []int // the places in out of the tasks that depend on all
 	seen := map[int]bool{}
 	inTask := false // in a task's block, its "Depends on:" not read yet
 	for _, raw := range strings.Split(planText, "\n") {
@@ -118,8 +122,19 @@ func Tasks(planText string) []Task {
 		if m := dependsRe.FindStringSubmatch(l); m != nil {
 			t := &out[len(out)-1]
 			t.DependsOn = dependsOn(m[1], t.N)
+			if depAllRe.MatchString(m[1]) {
+				all = append(all, len(out)-1)
+			}
 			inTask = false
 		}
+	}
+	for _, i := range all {
+		for _, t := range out {
+			if t.N < out[i].N {
+				out[i].DependsOn = append(out[i].DependsOn, t.N)
+			}
+		}
+		slices.Sort(out[i].DependsOn)
 	}
 	return out
 }
