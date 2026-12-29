@@ -103,6 +103,11 @@ final class TargetBriefCenter {
     /// (tests of the queue alone): every brief is sent through `makeChatVM`.
     var retryChat: ((Target, String) async -> TargetChatViewModel?)?
 
+    /// Gives a chat whose brainstorm mark was just written its name (C13),
+    /// queued at once: the send follows in the same step, so nothing the
+    /// owner does falls between. The task ends when the name is written.
+    var nameChat: ((Target, TargetChatViewModel) -> Task<Void, Never>?)?
+
     /// Wires the chat choice to the target's chat container (`AppState`
     /// hands it out through `TargetAssistantCenter`, so the page later
     /// resolves the SAME container and tab VM — never two VMs on one
@@ -117,6 +122,7 @@ final class TargetBriefCenter {
             }
             return chat
         }
+        nameChat = { target, chat in container(target)?.nameBrainstorm(chat) }
         retryChat = { target, text in
             await container(target)?.brainstormRetryChat(for: text)
         }
@@ -285,7 +291,10 @@ final class TargetBriefCenter {
             return
         }
         setVM(chatVM, for: next.id)
-        guard await send(next.request.text, on: chatVM) else {
+        let naming = next.request.brainstorm ? nameChat?(next.request.target, chatVM) : nil
+        let sent = await send(next.request.text, on: chatVM)
+        await naming?.value
+        guard sent else {
             let returned = returnBrief(next, to: chatVM)
             failToStart(next.id, message: (chatVM.errorMessage ?? "The brief could not be sent")
                 + (returned ? Self.backInTheBox : " — re-ask here."))

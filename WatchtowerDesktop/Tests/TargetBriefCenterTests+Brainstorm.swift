@@ -129,8 +129,9 @@ extension TargetBriefCenterTests {
         XCTAssertEqual(center.phase(for: rig.target.id), .idle)
     }
 
-    /// A send that failed after the mark put the text into the box. The next
-    /// press takes that copy out only once its mark is written.
+    /// A send that failed after the mark put the text into the box, and the
+    /// owner ended that brainstorm. The next press takes the copy out only
+    /// once its mark is written.
     func testFailedMarkLeavesAnEarlierCopyInTheBox() async throws {
         let rig = try rig()
         let mock = BrainstormFixture.service(["What must the client see?"])
@@ -143,6 +144,7 @@ extension TargetBriefCenterTests {
         XCTAssertEqual(chat.inputText, Self.text)
         XCTAssertEqual(chat.brainstorm, .open, "a brainstorm's text lies in a box only where the mark is open")
         try rig.execute("DROP TRIGGER fail_owner_row")
+        await chat.endBrainstorm()
 
         rig.tower.refuse(.chatSetBrainstorm, with: "The daemon is not running.")
         await brainstorm(center, rig)
@@ -185,6 +187,7 @@ extension TargetBriefCenterTests {
         XCTAssertEqual(taken.inputText, "and a draft")
         XCTAssertTrue(taken.isStreaming, "the owner's reply goes on")
         XCTAssertEqual(owner.prompts, ["Find the numbers"])
+        XCTAssertEqual(try rig.conversations().map(\.title), ["Task: Prepare the client demo", "Brainstorm"])
         XCTAssertEqual(try rig.mark(second), "open")
         XCTAssertEqual(brainstormed.prompts, [Self.text])
         XCTAssertEqual(center.phase(for: rig.target.id), .idle)
@@ -193,30 +196,86 @@ extension TargetBriefCenterTests {
     }
 
     /// The owner's turn started while the mark was being written, too late for
-    /// Go to see its message: the mark is taken back, unless the chat had it.
+    /// Go to see its message: the mark is taken back, unless the chat had it,
+    /// and that turn is the ordinary one the owner sent. If taking it back
+    /// failed, the chat asks.
     func testAMarkThatLandedOnATakenChatIsTakenBack() async throws {
-        for before in [BrainstormState.none, .open] { try await assertTakenChatKeeps(before) }
+        try await assertTakenChat(had: .none, endsAs: .none)
+        try await assertTakenChat(had: .open, endsAs: .open)
+        try await assertTakenChat(had: .none, endsAs: .open, takingBackFails: true)
     }
 
-    private func assertTakenChatKeeps(_ before: BrainstormState) async throws {
+    private func assertTakenChat(
+        had before: BrainstormState, endsAs after: BrainstormState, takingBackFails: Bool = false, line: UInt = #line
+    ) async throws {
         let rig = try rig()
         let id = try rig.conversation(before)
-        let chat = rig.chat(id, MockClaudeService(events: [.text("Looking")], thenHangs: true))
-        rig.tower.beforeApply = { @Sendable command in
+        let execute = try "Started.\n" + BrainstormFixture.block("update_status", ["status": "in_progress"], execute: true)
+        let mock = MockClaudeService(events: [.sessionID("s1"), .text(execute)], thenAwaitsRelease: true)
+        defer { mock.release() }
+        let chat = rig.chat(id, mock)
+        let tower = rig.tower
+        rig.tower.afterApply = { @Sendable command in
             guard command == .chatSetBrainstorm else { return }
-            // Sent, its rows not written yet.
+            if takingBackFails { tower.refuse(.chatSetBrainstorm, with: "The daemon is not running.") }
             await MainActor.run {
                 guard !chat.isStreaming else { return }
                 chat.inputText = "Find the numbers"
                 chat.send()
             }
+            await chat.engine.started()
         }
         let opening = await chat.openBrainstorm()
-        XCTAssertEqual(opening, .taken)
-        XCTAssertEqual(try rig.mark(id), before.rawValue)
-        XCTAssertEqual(chat.brainstorm, before)
-        chat.stop()
-        await chat.engine.finished()
+        XCTAssertEqual(opening, .taken, line: line)
+        XCTAssertEqual(try rig.mark(id), after.rawValue, line: line)
+        mock.release()
+        await rig.settle(chat)
+
+        XCTAssertEqual(chat.brainstorm, after, line: line)
+        XCTAssertEqual(mock.systemPrompts.compactMap { $0 }.first?.contains("BRAINSTORM:"), before == .open, line: line)
+        XCTAssertEqual(chat.actionCards.map(\.state),
+                       [after == .open ? .pending : .applied("set status to in_progress")], line: line)
+    }
+
+    /// The write's answer was lost, or it failed over a mark already there: a
+    /// mark that is stored as open is one. One that cannot be read is not.
+    func testAnOpenMarkCountsWhateverTheAnswerSaid() async throws {
+        let rig = try rig()
+        let stored = rig.chat(try rig.conversation(.open), MockClaudeService())
+        rig.tower.refuse(.chatSetBrainstorm, with: "The daemon is not running.")
+        let kept = await stored.openBrainstorm()
+        XCTAssertEqual(kept, .opened)
+        XCTAssertEqual(stored.brainstorm, .open)
+
+        let unread = rig.chat(try rig.conversation(.none), MockClaudeService())
+        try rig.execute("ALTER TABLE chat_conversations RENAME COLUMN brainstorm TO brainstorm_away")
+        let failed = await unread.openBrainstorm()
+        XCTAssertEqual(failed, .failed("The daemon is not running."))
+    }
+
+    /// C13: the empty chat is named once its mark is written, not before.
+    func testAChatIsNamedOnlyOnceItsMarkIsWritten() async throws {
+        let rig = try rig()
+        let (center, assistant) = await wired(rig) { BrainstormFixture.service(["What must the client see?"]) }
+        let own = try rig.conversations().map(\.title)
+        rig.tower.refuse(.chatSetBrainstorm, with: "The daemon is not running.")
+        await brainstorm(center, rig)
+        XCTAssertEqual(try rig.conversations().map(\.title), own)
+
+        rig.tower.refuse(.chatSetBrainstorm, with: nil)
+        await brainstorm(center, rig)
+        XCTAssertEqual(try rig.conversations().map(\.title), ["Brainstorm"])
+
+        // An empty "New chat" is named too, not after its first message; the owner's name stays.
+        _ = await assistant.newConversation()
+        await brainstorm(center, rig)
+        XCTAssertEqual(try rig.conversations().map(\.title), ["Brainstorm", "Brainstorm 2"])
+        _ = await assistant.newConversation()
+        await assistant.rename(try XCTUnwrap(assistant.activeConversationID), to: "Numbers")
+        await brainstorm(center, rig)
+        XCTAssertEqual(try rig.conversations().map(\.title), ["Brainstorm", "Brainstorm 2", "Numbers"])
+        await assistant.writesSettled()
+        XCTAssertEqual(try rig.conversations().map(\.title), ["Brainstorm", "Brainstorm 2", "Numbers"])
     }
 
     func testChatTakenTwiceSendsNothingAndFillsNoBox() async throws {

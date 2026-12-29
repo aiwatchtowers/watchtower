@@ -382,6 +382,164 @@ extension TargetChatViewModelTests {
         }
     }
 
+    // MARK: - After the accepted text: until the owner's next message
+
+    /// The text and a due date of one reply, approved one after the other: the
+    /// assistant still waits, and what it does unasked waits for Approve.
+    func testChangeApprovedAfterTheTextStillWaits() async throws {
+        let rig = try rig()
+        let reply = try Rig.block("update_intent", ["text": Self.newText]) + "\n"
+            + Rig.block("update_due_date", ["due_date": "2026-08-14"])
+        let mock = Rig.service([reply, "Waiting.", try startExecute(), try startExecute()])
+        let chat = rig.chat(try rig.conversation(), mock)
+        await rig.ask(chat)
+        let cards = chat.actionCards
+        await chat.approve(try XCTUnwrap(cards.first))
+        await rig.settle(chat)
+        await chat.approve(try XCTUnwrap(cards.last))
+        await rig.settle(chat)
+
+        XCTAssertTrue(try XCTUnwrap(mock.prompts.last).hasSuffix("Action applied: set due date to 2026-08-14. " + Self.wait))
+        XCTAssertEqual(chat.actionCards.last?.action.type, .updateStatus)
+        XCTAssertEqual(chat.actionCards.last?.state, .pending)
+        XCTAssertEqual(try rig.stored().status, "todo")
+        try await assertNextExecuteApplies(rig, chat)
+    }
+
+    /// A change that fails, alone or in a batch, does not send the assistant on either.
+    func testChangeFailedAfterTheTextStillWaits() async throws {
+        for all in [false, true] {
+            let rig = try rig()
+            let reply = try Rig.block("update_intent", ["text": Self.newText]) + "\n"
+                + Rig.block("add_label", ["text": "demo"])
+            let mock = Rig.service([reply, "Waiting."])
+            let chat = rig.chat(try rig.conversation(), mock)
+            await rig.ask(chat)
+            await chat.approve(try XCTUnwrap(chat.actionCards.first))
+            await rig.settle(chat)
+            try rig.execute("CREATE TRIGGER fail_targets BEFORE UPDATE ON targets BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+            if all { await chat.approveAll() } else { await chat.approve(try XCTUnwrap(chat.actionCards.last)) }
+            await rig.settle(chat)
+
+            let prompt = try XCTUnwrap(mock.prompts.last)
+            XCTAssertTrue(prompt.contains("FAILED"), prompt)
+            XCTAssertTrue(prompt.hasSuffix(" " + Self.wait), prompt)
+        }
+    }
+
+    /// Approved in either order while a turn runs, the two follow-ups go out
+    /// as one prompt that does not contradict itself.
+    func testTextAndDueDateApprovedWhileATurnRuns() async throws {
+        for textFirst in [true, false] {
+            let rig = try rig()
+            let mock = MockClaudeService(eventSequence: [
+                [.sessionID("s1"), .text("Looking."), .done], [.text(try startExecute()), .done],
+                [.text(try startExecute()), .done]
+            ], thenAwaitsRelease: true)
+            defer { mock.release() }
+            let chat = rig.chat(try rig.conversation(), mock)
+            let text = TargetActionCard(messageID: UUID(), action: ProposedAction(type: .updateIntent, reason: "r", text: "New"),
+                                        state: .pending)
+            let date = TargetActionCard(messageID: UUID(), action: ProposedAction(type: .updateDueDate, reason: "r", dueDate: "2026-08-14"),
+                                        state: .pending)
+            chat.actionCards = [text, date]
+            chat.inputText = "go"
+            chat.send()
+            await chat.engine.finished()
+            for card in textFirst ? [text, date] : [date, text] { await chat.approve(card) }
+            mock.release()
+            await rig.settle(chat)
+
+            XCTAssertEqual(mock.prompts.count, 2)
+            let prompt = try XCTUnwrap(mock.prompts.last)
+            XCTAssertTrue(prompt.contains("set due date to 2026-08-14."), prompt)
+            XCTAssertTrue(prompt.contains("updated context. " + Self.over), prompt)
+            XCTAssertTrue(prompt.hasSuffix(Self.wait), prompt)
+            XCTAssertFalse(prompt.contains("Continue with the task."), prompt)
+            XCTAssertEqual(chat.actionCards.last?.action.type, .updateStatus)
+            XCTAssertEqual(chat.actionCards.last?.state, .pending, "text first: \(textFirst)")
+            try await assertNextExecuteApplies(rig, chat)
+        }
+    }
+
+    /// The reply to the follow-up is read as a brainstorm's, but its prompt no
+    /// longer asks for a brainstorm; saved or not, the owner's message ends it.
+    func testReplyToTheFollowUpOnlyProposes() async throws {
+        for saved in [true, false] {
+            let rig = try rig()
+            let unasked = try startExecute() + "\n" + Rig.block("update_intent", ["text": "Another text"])
+            let mock = Rig.service([try Rig.block("update_intent", ["text": Self.newText]), unasked, "Fine."])
+            let conversation = try rig.conversation()
+            let chat = rig.chat(conversation, mock)
+            await rig.ask(chat)
+            if !saved { rig.tower.refuse(.chatSetBrainstorm, with: "The daemon is not running.") }
+            await chat.approve(try XCTUnwrap(chat.actionCards.first))
+            await rig.settle(chat)
+
+            XCTAssertEqual(chat.actionCards.dropFirst().map(\.state), [.pending, .pending])
+            XCTAssertEqual(try rig.stored().status, "todo")
+            XCTAssertEqual(chat.actionCards.last?.expectedIntent, Self.newText)
+            XCTAssertEqual(try rig.messages(conversation, role: "assistant").last, "Started.\n\nProposed text:\n> Another text")
+            XCTAssertEqual(try rig.messages(conversation, role: "system").last, "1 change(s) were NOT applied — decide on their cards.")
+            XCTAssertFalse(try XCTUnwrap(mock.systemPrompts[1]).contains("BRAINSTORM:"))
+
+            await rig.ask(chat, "go on")
+            XCTAssertEqual(try XCTUnwrap(mock.systemPrompts[2]).contains("BRAINSTORM:"), !saved)
+        }
+    }
+
+    /// The follow-up could not be sent and waits; the owner's message carries it and is ordinary.
+    func testOwnersMessageCarryingTheFollowUpIsOrdinary() async throws {
+        let rig = try rig()
+        let mock = Rig.service([try Rig.block("update_intent", ["text": Self.newText]), try startExecute()])
+        let chat = rig.chat(try rig.conversation(), mock)
+        await rig.ask(chat)
+        try rig.execute("CREATE TRIGGER fail_rows BEFORE INSERT ON chat_messages BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+        await chat.approve(try XCTUnwrap(chat.actionCards.first))
+        await rig.settle(chat)
+        XCTAssertEqual(try rig.stored().intent, Self.newText)
+        // An owner message that did not go out ends nothing: a change approved now still waits.
+        await rig.ask(chat, "go on")
+        XCTAssertEqual(chat.inputText, "go on")
+        let date = TargetActionCard(messageID: UUID(), action: ProposedAction(type: .updateDueDate, reason: "r", dueDate: "2026-08-14"),
+                                    state: .pending)
+        chat.actionCards.append(date)
+        await chat.approve(date)
+        await rig.settle(chat)
+        try rig.execute("DROP TRIGGER fail_rows")
+
+        try await assertNextExecuteApplies(rig, chat)
+        let prompt = try XCTUnwrap(mock.prompts.last)
+        XCTAssertTrue(prompt.contains(Self.over), prompt)
+        XCTAssertTrue(prompt.hasSuffix("set due date to 2026-08-14. \(Self.wait)\n\ngo on"), prompt)
+        XCTAssertFalse(prompt.contains("Continue with the task."), prompt)
+    }
+
+    /// An ordinary chat's follow-ups, sent as one turn, are joined as before and its replies apply.
+    func testOrdinaryChatFollowUpsAreUnchanged() async throws {
+        let rig = try rig()
+        let mock = MockClaudeService(eventSequence: [
+            [.sessionID("s1"), .text("Looking."), .done], [.text(try startExecute()), .done]
+        ], thenAwaitsRelease: true)
+        defer { mock.release() }
+        let chat = rig.chat(try rig.conversation(.none), mock)
+        let cards = [
+            TargetActionCard(messageID: UUID(), action: ProposedAction(type: .updateIntent, reason: "r", text: "New"), state: .pending),
+            TargetActionCard(messageID: UUID(), action: ProposedAction(type: .addLabel, reason: "r", text: "demo"), state: .pending)
+        ]
+        chat.actionCards = cards
+        chat.inputText = "go"
+        chat.send()
+        await chat.engine.finished()
+        for card in cards { await chat.approve(card) }
+        mock.release()
+        await rig.settle(chat)
+        XCTAssertTrue(try XCTUnwrap(mock.prompts.last).hasSuffix(
+            "Action applied: updated context. Continue with the task.\n"
+                + "Action applied: added label \"demo\". Continue with the task."))
+        XCTAssertEqual(try rig.stored().status, "in_progress")
+    }
+
     // MARK: - The prompt
 
     func testBrainstormBlockIsBeforeTheQuestionsBlock() async throws {
@@ -404,28 +562,79 @@ extension TargetChatViewModelTests {
             """ + ChatQuestionsContract.promptBlock), String(prompt.suffix(900)))
     }
 
-    /// An ordinary chat, and one whose brainstorm is over, get the prompt
-    /// without a byte of the brainstorm.
+    /// An ordinary chat, and one whose brainstorm is over, get the prompt they
+    /// got before brainstorms were marked: the literals are that version's.
     func testOrdinaryChatPromptIsUnchanged() async throws {
         let rig = try rig()
-        _ = try rig.child("Collect the numbers", intent: "Last quarter")
-        let block = TargetBrainstorm.promptBlock + "\n\n"
-        var ordinary: [String] = []
+        let ids = try seedTree(rig)
+        // 48 of the 49 steps: the cap is 50 rows.
+        let steps = (2...49).map { "\n- #\(ids.child + $0) \"Step \($0)\" (todo, 0%)" }.joined()
+        let tree = """
+
+            === TASK TREE ===
+            Tasks you may also act on with "target_id" (this task's parents and sub-tasks):
+            Parents (nearest first):
+            - #\(ids.parent) "Win the client" (in_progress, 0%)
+            - #\(ids.root) "Grow" (todo, 0%)
+            Sub-tasks (with their sub-items):
+            - #\(ids.child) "Collect the numbers" (todo, 50%)
+                - [x] #0 Ask finance
+                - [ ] #1 Check them (due 2026-08-20)
+              - #\(ids.child + 1) "Last quarter" (blocked, 0%)
+            """
+        let prompts = try await ordinaryPrompts(rig)
+        for prompt in prompts {
+            XCTAssertTrue(prompt.contains("\n" + tree + steps + "\n(… 1 more sub-tasks omitted)\n"), prompt)
+            XCTAssertFalse(prompt.contains("BRAINSTORM"))
+        }
+        XCTAssertEqual(prompts[0], prompts[1])
+
+        let bare = TargetChatViewModel.buildSystemPrompt(
+            target: try rig.stored(), dbPool: rig.manager.dbPool, memoryChatEnabled: false, skillsDir: nil)
+        XCTAssertTrue(bare.hasSuffix("""
+            - NEVER link to a channel when the user asked for a specific message — resolve the actual ts first
+
+            === RESPONSE STYLE ===
+            - Be concise and direct
+            - Match the user's language
+            - Use markdown for readability
+
+
+            """ + ChatQuestionsContract.promptBlock), String(bare.suffix(900)))
+    }
+
+    /// The first turn's prompt of a chat with no mark, and of one with an accepted text.
+    private func ordinaryPrompts(_ rig: Rig) async throws -> [String] {
+        var prompts: [String] = []
         for mark in [BrainstormState.none, .accepted] {
             let mock = Rig.service(["ok"])
             await rig.ask(rig.chat(try rig.conversation(mark), mock))
-            ordinary.append(try XCTUnwrap(mock.systemPrompts.compactMap { $0 }.first))
+            prompts.append(try XCTUnwrap(mock.systemPrompts.compactMap { $0 }.first))
         }
-        let open = Rig.service(["ok"])
-        await rig.ask(rig.chat(try rig.conversation(.open), open))
-        let brainstorm = try XCTUnwrap(open.systemPrompts.compactMap { $0 }.first)
+        return prompts
+    }
 
-        XCTAssertEqual(ordinary[0], ordinary[1])
-        XCTAssertFalse(ordinary[0].contains("BRAINSTORM"))
-        XCTAssertTrue(ordinary[0].contains("- Use markdown for readability\n\n" + ChatQuestionsContract.promptBlock)
-            || ordinary[0].contains("\n\n" + ChatQuestionsContract.promptBlock))
-        XCTAssertEqual(brainstorm.components(separatedBy: block).joined(), ordinary[0])
-        XCTAssertEqual(ordinary[0], TargetChatViewModel.buildSystemPrompt(target: try rig.stored(), dbPool: rig.manager.dbPool))
+    /// Two ancestors, a sub-task with a checklist and its own sub-task, and 49
+    /// more sub-tasks: 51 in all, one over the prompt's cap. Ids run in order.
+    private func seedTree(_ rig: Rig) throws -> (root: Int, parent: Int, child: Int) {
+        let own = rig.target.id
+        return try rig.manager.dbPool.write { db in
+            func add(_ text: String, under parent: Int?, status: String = "todo") throws -> Int {
+                try TargetQueries.create(db, text: text, periodStart: "2026-08-01", periodEnd: "2026-08-31",
+                                         parentId: parent, status: status)
+            }
+            let root = try add("Grow", under: nil)
+            let parent = try add("Win the client", under: root, status: "in_progress")
+            try db.execute(sql: "UPDATE targets SET parent_id = ? WHERE id = ?", arguments: [parent, own])
+            let child = try add("Collect the numbers", under: own)
+            _ = try add("Last quarter", under: child, status: "blocked")
+            for step in 2...50 { _ = try add("Step \(step)", under: own) }
+            try db.execute(sql: "UPDATE targets SET sub_items = ?, progress = 0.5 WHERE id = ?", arguments: [
+                #"[{"text":"Ask finance","done":true},{"text":"Check them","done":false,"due_date":"2026-08-20"}]"#, child
+            ])
+            try db.execute(sql: "UPDATE targets SET progress = 0 WHERE id != ?", arguments: [child])
+            return (root, parent, child)
+        }
     }
 
     // MARK: - The proposed text in the reply (D17)
@@ -469,7 +678,9 @@ extension TargetChatViewModelTests {
         for (prose, text, repeated) in [
             ("I propose:\n\nShow the new\nreport   on Friday.\n\nOk?", "Show the new report on Friday.", false),
             ("I propose: Show the new report on Friday, please.", "Show the new report on Friday.", true),
-            ("A demonstration for the client", "A demo", true)
+            ("A demonstration for the client", "A demo", true),
+            // Said after the question block counts; the words of its JSON do not.
+            ("Is this it?\n\n\(Rig.question)\n\nI would write: Show the report .", "Show the report .", false)
         ] {
             let conversation = try rig.conversation()
             let block = try Rig.block("update_intent", ["text": text])
@@ -477,6 +688,26 @@ extension TargetChatViewModelTests {
             XCTAssertEqual(try rig.messages(conversation, role: "assistant"),
                            [repeated ? "\(prose)\n\nProposed text:\n> \(text)" : prose])
         }
+    }
+
+    func testWordsOfTheQuestionBlockAreNotTheProposedText() async throws {
+        let rig = try rig()
+        let conversation = try rig.conversation()
+        let question = "```watchtower-question\n{\"questions\": [{\"id\": \"q\", \"question\": \"Is it Show the report now or later\", "
+            + "\"options\": [{\"label\": \"Yes\"}, {\"label\": \"No\"}]}]}\n```"
+        let reply = try "Ok?\n\n\(question)\n" + Rig.block("update_intent", ["text": "Show the report"])
+        await rig.ask(rig.chat(conversation, Rig.service([reply])))
+        XCTAssertEqual(try rig.messages(conversation, role: "assistant"), ["Ok?\n\nProposed text:\n> Show the report\n\n\(question)"])
+    }
+
+    /// A line break of the text is one in the quote (a Markdown hard break); a fenced block keeps its own lines.
+    func testProposedTextKeepsItsLineBreaks() {
+        let text = "One\nTwo\n\n- a\n- b\n```sh\nmake\nmake test\n```\nThree"
+        let reply = TargetBrainstorm.reply(
+            prose: "", actions: [ProposedAction(type: .updateIntent, reason: "r", text: text)], targetID: 1)
+        let (hard, soft) = ("  \n", "\n")
+        XCTAssertEqual(reply, "Proposed text:\n> One" + hard + "> Two" + soft + "> " + soft + "> - a" + hard + "> - b" + hard
+            + "> ```sh" + soft + "> make" + soft + "> make test" + soft + "> ```" + soft + "> Three")
     }
 
     func testProposedTextWithAFenceMakesNoCard() async throws {
@@ -565,6 +796,26 @@ extension TargetChatViewModelTests {
             await rig.settle(chat)
             XCTAssertEqual(try rig.stored().intent, Self.newText)
             XCTAssertEqual(try rig.mark(conversation), "accepted")
+        }
+    }
+
+    /// Two texts for this target in one reply: the second was not written over the first.
+    func testSecondTextOfOneReplyIsNotWritten() async throws {
+        for all in [false, true] {
+            let rig = try rig()
+            let reply = try Rig.block("update_intent", ["text": "First"]) + "\n" + Rig.block("update_intent", ["text": "Second"])
+            let chat = try await rig.answered(.open, [reply, "Waiting."])
+            if all {
+                await chat.approveAll()
+            } else {
+                for card in chat.actionCards { await chat.approve(card) }
+            }
+            await rig.settle(chat)
+            XCTAssertEqual(chat.actionCards.map(\.state), [
+                .applied("updated context"), .failed("The Intent changed after this text was proposed")
+            ])
+            XCTAssertEqual(try rig.stored().intent, "First")
+            XCTAssertEqual(chat.brainstorm, .accepted)
         }
     }
 

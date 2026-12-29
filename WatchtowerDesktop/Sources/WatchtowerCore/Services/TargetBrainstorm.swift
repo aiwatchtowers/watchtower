@@ -22,9 +22,11 @@ package enum TargetBrainstorm {
     /// `targetID` is the chat's own target.
     package static func reply(prose: String, actions: [ProposedAction], targetID: Int) -> String {
         let (words, question) = splitBeforeQuestion(prose)
-        let said = padded(words)
+        let said = [words, afterQuestion(question)].map(padded)
         let proposed = actions.compactMap { action -> String? in
-            guard let (label, text) = proposedText(action, targetID: targetID), !said.contains(padded(text)) else { return nil }
+            guard let (label, text) = proposedText(action, targetID: targetID) else { return nil }
+            let words = padded(text)
+            guard !said.contains(where: { $0.contains(words) }) else { return nil }
             return "\(label)\n\(quoted(text))"
         }
         guard !proposed.isEmpty else { return prose }
@@ -47,9 +49,45 @@ package enum TargetBrainstorm {
         }
     }
 
-    /// Every line quoted, so a fenced block in the text is never a card.
+    /// Every line quoted, so a fenced block in the text is never a card. A line
+    /// break of the text stays one on screen: two spaces at the end of a line
+    /// make a Markdown hard break. A fenced block keeps its lines anyway.
     private static func quoted(_ text: String) -> String {
-        text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map { "> \($0)" }.joined(separator: "\n")
+        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        var fence: Substring?
+        let quoted = lines.enumerated().map { index, line in
+            let wasInside = fence != nil
+            if let open = fence {
+                if closes(line, open) { fence = nil }
+            } else {
+                fence = fenceMark(line)
+            }
+            let breaks = !wasInside && fence == nil && !isBlank(line) && index + 1 < lines.count && !isBlank(lines[index + 1])
+            return "> \(line)" + (breaks ? "  " : "")
+        }
+        return quoted.joined(separator: "\n")
+    }
+
+    /// A run of the same mark, at least as long, with nothing after it.
+    private static func closes(_ line: Substring, _ open: Substring) -> Bool {
+        guard let mark = fenceMark(line), mark.hasPrefix(open) else { return false }
+        return isBlank(line[mark.endIndex...])
+    }
+
+    /// The run of back ticks or tildes that opens or closes a fenced block on this line.
+    private static func fenceMark(_ line: Substring) -> Substring? {
+        let start = line.drop { $0 == " " }
+        guard let mark = start.first, mark == "`" || mark == "~" else { return nil }
+        let run = start.prefix { $0 == mark }
+        return run.count >= 3 ? run : nil
+    }
+
+    private static func isBlank(_ line: Substring) -> Bool { line.allSatisfy(\.isWhitespace) }
+
+    /// The prose after the question block's closing fence.
+    private static func afterQuestion(_ question: String) -> String {
+        guard let close = question.range(of: "\n```") else { return "" }
+        return String(question[close.upperBound...])
     }
 
     /// The reply cut before its question block, the last one that starts a line.

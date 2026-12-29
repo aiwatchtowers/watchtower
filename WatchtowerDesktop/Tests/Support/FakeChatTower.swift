@@ -25,6 +25,8 @@ package final class FakeChatTower: ChatTowerSending, @unchecked Sendable {
     private var callsStorage: [Call] = []
     /// Runs before a call is applied (a test's moment to look or hold).
     package var beforeApply: (@Sendable (TowerCommand) async -> Void)?
+    /// Runs once a call is applied, before its answer comes back.
+    package var afterApply: (@Sendable (TowerCommand) async -> Void)?
 
     package init(db: any DatabaseWriter) {
         self.db = db
@@ -65,6 +67,7 @@ package final class FakeChatTower: ChatTowerSending, @unchecked Sendable {
         await beforeApply?(command)
         do {
             let result = try await apply(command, data)
+            await afterApply?(command)
             return .ok(try JSONDecoder().decode(Resp.self, from: result))
         } catch let refusal as Refusal {
             return .refused(WatchtowerInterface.Refusal(code: refusal.code, sentence: refusal.sentence))

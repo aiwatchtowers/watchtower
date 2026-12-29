@@ -49,7 +49,7 @@ requires: feature:next-step
 
 **The assistant works only on your instruction.** In a discussion it proposes changes as cards you **Approve** or **Reject**. On a direct instruction ("break this down", "set the deadline to Friday") it applies edits to this target and its new sub-targets at once.
 
-**A brainstorm only proposes.** In a chat started with **Brainstorm** the assistant asks up to three questions, then proposes the target's text, and every change waits for your **Approve**, even with a tool you trust. It ends when you approve the text of this target or press **End Brainstorm** above the input; after that the chat works as any other.
+**A brainstorm only proposes.** In a chat started with **Brainstorm** the assistant asks up to three questions, then proposes the target's text, and every change waits for your **Approve**, even with a tool you trust. It ends when you approve the text of this target or press **End Brainstorm** above the input. After the approved text the assistant waits for your next message; from then on the chat works as any other.
 
 If you edit the Intent after a text was proposed, approving it changes nothing and the card says **The Intent changed after this text was proposed**. Ask for the text again.
 
