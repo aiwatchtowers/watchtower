@@ -48,7 +48,7 @@ func TestUpdateInboxItemSnippet(t *testing.T) {
 	id, err := db.CreateInboxItem(makeInboxItem("C1", "1.0"))
 	require.NoError(t, err)
 
-	require.NoError(t, db.UpdateInboxItemSnippet(int(id), "2.0", "U2", "new snippet", "ctx", "raw text", "https://link"))
+	require.NoError(t, db.UpdateInboxItemSnippet(int(id), "2.0", "U2", "new snippet", "ctx", "raw text", "https://link", nil))
 
 	got, err := db.GetInboxItemByID(int(id))
 	require.NoError(t, err)

@@ -603,6 +603,19 @@ func (g *candidateGroup) candidates(thread bool) []db.InboxCandidate {
 	return kept
 }
 
+// messages is the sender and trigger of every message of the group, oldest
+// first, for the owner's Inbox rules. The ones that are not surfaced (a
+// thread's earlier messages, a closing signal) are here too.
+func (g *candidateGroup) messages() []db.InboxMention {
+	all := append([]db.InboxCandidate(nil), g.all...)
+	sort.SliceStable(all, func(i, j int) bool { return all[i].TSUnix < all[j].TSUnix })
+	out := make([]db.InboxMention, 0, len(all))
+	for _, c := range all {
+		out = append(out, db.InboxMention{TS: c.MessageTS, SenderID: c.SenderUserID, Trigger: c.TriggerType})
+	}
+	return out
+}
+
 // surfaceable drops the messages with nothing to show and the closing
 // signals ("thanks", "ok", …) the owner already answered, each on its own.
 // It returns one mention per message left, the newest of them and its
@@ -651,8 +664,16 @@ func (p *Pipeline) surfaceGroup(key candidateKey, grp *candidateGroup, currentUs
 		Permalink:      c.Permalink,
 		WaitingUserIDs: toWaitingJSON(senderList),
 	}
-	if !thread {
-		latest.Mentions, latest.MentionsEarlier = db.PackInboxMentions(mentions)
+	// What the owner's Inbox rules need about the messages the item will not
+	// list: a thread item lists none, so every message of the group; a
+	// channel item those that do not fit its list.
+	group := grp.messages()
+	if thread {
+		latest.UnlistedMessages = db.PackUnlistedMessages(group)
+	} else {
+		var fell []db.InboxMention
+		latest.Mentions, latest.MentionsEarlier, fell = db.PackInboxMentions(mentions)
+		latest.UnlistedMessages = db.PackUnlistedMessages(fell)
 	}
 
 	existingID, err := p.db.FindPendingInboxByThread(c.ChannelID, c.ThreadTS)
@@ -666,7 +687,7 @@ func (p *Pipeline) surfaceGroup(key candidateKey, grp *candidateGroup, currentUs
 		return 1, nil
 	}
 	if existingID > 0 {
-		return 0, p.foldInto(existingID, thread, latest, mentions, senderList)
+		return 0, p.foldInto(existingID, thread, latest, mentions, group, senderList)
 	}
 	if _, err := p.db.CreateInboxItem(latest); err != nil {
 		if isUniqueConflict(err) {
@@ -679,12 +700,14 @@ func (p *Pipeline) surfaceGroup(key candidateKey, grp *candidateGroup, currentUs
 
 // foldInto folds a group into the pending item already covering it: a thread
 // item takes the thread's latest message, a channel item appends the new
-// messages (and is left untouched when none is new).
-func (p *Pipeline) foldInto(id int, thread bool, latest db.InboxItem, mentions []db.InboxMention, senders []string) error {
+// messages (and is left untouched when none is new). group is every message
+// of the group: a thread item shows only the latest, and the owner's Inbox
+// rules still count the others.
+func (p *Pipeline) foldInto(id int, thread bool, latest db.InboxItem, mentions, group []db.InboxMention, senders []string) error {
 	grew := true
 	var err error
 	if thread {
-		err = p.db.UpdateInboxItemSnippet(id, latest.MessageTS, latest.SenderUserID, latest.Snippet, latest.Context, latest.RawText, latest.Permalink)
+		err = p.db.UpdateInboxItemSnippet(id, latest.MessageTS, latest.SenderUserID, latest.Snippet, latest.Context, latest.RawText, latest.Permalink, group)
 	} else {
 		grew, err = p.db.AppendInboxMentions(id, latest, mentions)
 	}

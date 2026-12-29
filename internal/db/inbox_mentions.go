@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"watchtower/internal/inboxrules"
 )
 
 // Channel-level inbox items (board #586): Slack messages outside threads in
@@ -53,9 +55,11 @@ type InboxMention struct {
 
 // PackInboxMentions dedupes list by ts (first wins), orders it oldest first,
 // truncates every text to InboxMentionTextRunes and keeps the
-// InboxMentionsKeep newest. It returns the JSON for inbox_items.mentions and
-// how many entries fell off.
-func PackInboxMentions(list []InboxMention) (string, int) {
+// InboxMentionsKeep newest. It returns the JSON for inbox_items.mentions, how
+// many entries fell off, and those entries, oldest first: their senders and
+// kinds go into unlisted_messages (PackUnlistedMessages), so rule matching
+// still counts them.
+func PackInboxMentions(list []InboxMention) (packed string, dropped int, fell []InboxMention) {
 	seen := make(map[string]bool, len(list))
 	out := make([]InboxMention, 0, len(list))
 	for _, m := range list {
@@ -67,13 +71,12 @@ func PackInboxMentions(list []InboxMention) (string, int) {
 		out = append(out, m)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return slackTSLess(out[i].TS, out[j].TS) })
-	dropped := 0
 	if len(out) > InboxMentionsKeep {
 		dropped = len(out) - InboxMentionsKeep
-		out = out[dropped:]
+		fell, out = out[:dropped:dropped], out[dropped:]
 	}
 	data, _ := json.Marshal(out) // plain strings: cannot fail
-	return string(data), dropped
+	return string(data), dropped, fell
 }
 
 // ParseInboxMentions decodes inbox_items.mentions; ok is false for a
@@ -196,6 +199,10 @@ func InboxMentionLines(raw string, earlier int, names map[string]string, withIDs
 // mentions_earlier, mentioned_at = now, read_at cleared, and — when latest is
 // newer than the row's own message — its message_ts/sender/snippet/context/
 // raw_text/permalink. grew reports whether anything was written.
+//
+// In the same transaction the messages that fall off the list join
+// unlisted_messages (nextUnlisted), so they still count for the owner's Inbox
+// rules, and the rules decide the item again.
 func (db *DB) AppendInboxMentions(id int, latest InboxItem, add []InboxMention) (grew bool, err error) {
 	tx, err := db.Begin()
 	if err != nil {
@@ -208,6 +215,10 @@ func (db *DB) AppendInboxMentions(id int, latest InboxItem, add []InboxMention) 
 	if err := tx.QueryRow(`SELECT mentions, mentions_earlier, message_ts, sender_user_id, trigger_type, snippet, permalink
 		FROM inbox_items WHERE id = ?`, id).Scan(&raw, &earlier, &messageTS, &sender, &trigger, &snippet, &permalink); err != nil {
 		return false, fmt.Errorf("reading mentions of inbox item %d: %w", id, err)
+	}
+	before, err := scanRuleItem(tx.QueryRow(`SELECT `+ruleItemCols+` FROM inbox_items WHERE id = ?`, id))
+	if err != nil {
+		return false, fmt.Errorf("reading inbox item %d for the rules: %w", id, err)
 	}
 	list, ok := ParseInboxMentions(raw)
 	if !ok {
@@ -239,23 +250,34 @@ func (db *DB) AppendInboxMentions(id int, latest InboxItem, add []InboxMention) 
 	if added == 0 {
 		return false, nil
 	}
-	packed, dropped := PackInboxMentions(list)
+	packed, dropped, fell := PackInboxMentions(list)
+	// A dropped entry with no text is a deleted message: it does not count.
+	var gone []inboxrules.Message
+	for _, m := range fell {
+		if m.Text != "" {
+			gone = append(gone, mentionPair(m))
+		}
+	}
+	unlisted := nextUnlisted(before, packed, gone)
 	now := time.Now().UTC().Format("2006-01-02T15:04:05Z")
 
 	if slackTSLess(messageTS, latest.MessageTS) {
-		_, err = tx.Exec(`UPDATE inbox_items SET mentions = ?, mentions_earlier = ?, mentioned_at = ?,
+		_, err = tx.Exec(`UPDATE inbox_items SET mentions = ?, mentions_earlier = ?, unlisted_messages = ?, mentioned_at = ?,
 			message_ts = ?, sender_user_id = ?, snippet = ?, context = ?, raw_text = ?, permalink = ?,
 			ai_reason = '', read_at = NULL, updated_at = ?
 			WHERE id = ?`,
-			packed, earlier+dropped, now, latest.MessageTS, latest.SenderUserID, latest.Snippet,
+			packed, earlier+dropped, unlisted, now, latest.MessageTS, latest.SenderUserID, latest.Snippet,
 			latest.Context, latest.RawText, latest.Permalink, now, id)
 	} else {
-		_, err = tx.Exec(`UPDATE inbox_items SET mentions = ?, mentions_earlier = ?, mentioned_at = ?,
+		_, err = tx.Exec(`UPDATE inbox_items SET mentions = ?, mentions_earlier = ?, unlisted_messages = ?, mentioned_at = ?,
 			read_at = NULL, updated_at = ?
-			WHERE id = ?`, packed, earlier+dropped, now, now, id)
+			WHERE id = ?`, packed, earlier+dropped, unlisted, now, now, id)
 	}
 	if err != nil {
 		return false, fmt.Errorf("updating mentions of inbox item %d: %w", id, err)
+	}
+	if err := applyInboxRules(tx, int64(id)); err != nil {
+		return false, err
 	}
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("committing mentions of inbox item %d: %w", id, err)

@@ -21,13 +21,15 @@ type InboxFolder struct {
 	Hidden                  bool
 }
 
-// ErrInboxRevisionConflict is the refusal of a folder write whose expected
-// revision is not the tree's: nothing was written. Now is the tree's
+// ErrInboxRevisionConflict is the refusal of a compare-and-set write whose
+// expected revision is not the stored one: nothing was written. A folder
+// write compares the tree's revision (inbox_folder_state), a save of the
+// Inbox setup its own (inbox_setup, SaveInboxSetup). Now is the stored
 // revision, Given the caller's.
 type ErrInboxRevisionConflict struct{ Now, Given int64 }
 
 func (e *ErrInboxRevisionConflict) Error() string {
-	return fmt.Sprintf("inbox folder revision conflict (revision %d, you had %d)", e.Now, e.Given)
+	return fmt.Sprintf("inbox revision conflict (revision %d, you had %d)", e.Now, e.Given)
 }
 
 // InboxFolderTree reads the folder tree in one read-only transaction: the
