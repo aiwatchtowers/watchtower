@@ -70,6 +70,14 @@ func TestAnswerAsk_ChosenDescriptionAndCheckItemsAreChecked(t *testing.T) {
 		check := seed("check", `{"checklist":[`+item+`]}`)
 		fx.refusedOnGoal("answer_ask", map[string]any{"ask_id": check, "answer": ticked}, limit)
 	}
+	// A choice's label with its description, and an item with its hint, are
+	// one text.
+	const release = "hard limit: a release; this is the owner's"
+	split := seed("question", `{"questions":[{"id":"q1","question":"Go?","options":[`+
+		`{"label":"Publish","description":"the release to production"},{"label":"Wait"}]}]}`)
+	fx.refusedOnGoal("answer_ask", map[string]any{"ask_id": split, "answer": labels("Publish")}, release)
+	completed := seed("check", `{"checklist":[{"id":"c1","text":"Publish","hint":"the release to production"}]}`)
+	fx.refusedOnGoal("answer_ask", map[string]any{"ask_id": completed, "answer": ticked}, release)
 	assert.Zero(t, fx.fake.answers)
 
 	rc, err := fx.callGoal(fx.reg, "answer_ask", map[string]any{"ask_id": seed("question", options), "answer": labels("Wait")})
@@ -100,8 +108,8 @@ func TestAnswerAsk_MembershipBeforeContent(t *testing.T) {
 	}
 }
 
-// TestAnswerAsk_LimitDoesNotSpanFields: each option description and checklist
-// item or hint is judged alone, so two harmless ones never add up to a limit.
+// TestAnswerAsk_LimitDoesNotSpanFields: each chosen option and each checklist
+// item is judged alone, so two harmless ones never add up to a limit.
 func TestAnswerAsk_LimitDoesNotSpanFields(t *testing.T) {
 	fx := newGoalFx(t)
 	seed := func(items string) int64 {

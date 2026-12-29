@@ -593,10 +593,10 @@ func checkAskContent(ctx context.Context, d *db.DB, ask *db.OwnerAsk, answer ask
 	// The ask's text with the answer, as the twin reads question and choice:
 	// a plain "yes" must not allow what the question names.
 	text := watchmanact.AskCheckText(ask.Title, ask.Summary, payload) + "\n" + answerText(answer)
-	// Each agreed field alone: the patterns cross newlines, so a joined text
-	// would name a limit made of two unrelated fields.
-	for _, field := range append([]string{text}, agreedFields(payload, answer)...) {
-		if err := checkHardLimit(field); err != nil {
+	// Each agreed choice alone: the patterns cross newlines, so a joined text
+	// would name a limit made of two unrelated ones.
+	for _, part := range append([]string{text}, agreedParts(payload, answer)...) {
+		if err := checkHardLimit(part); err != nil {
 			return err
 		}
 	}
@@ -611,11 +611,11 @@ func checkAskContent(ctx context.Context, d *db.DB, ask *db.OwnerAsk, answer ask
 	return nil
 }
 
-// agreedFields is what an answer agrees to beyond the words it carries, one
-// entry per field: the descriptions of the options it chose (an option not
-// chosen is not agreed to), and every checklist item of a check ask with its
-// hint.
-func agreedFields(p asks.Payload, a asks.Answer) []string {
+// agreedParts is what an answer agrees to beyond the words it carries, one
+// text per choice: each option it chose as label and description (an option
+// not chosen is not agreed to), and each checklist item of a check ask as text
+// and hint.
+func agreedParts(p asks.Payload, a asks.Answer) []string {
 	chosen := map[string][]string{}
 	for _, q := range a.Answers {
 		chosen[q.ID] = q.Labels
@@ -624,12 +624,12 @@ func agreedFields(p asks.Payload, a asks.Answer) []string {
 	for _, q := range p.Questions {
 		for _, o := range q.Options {
 			if slices.Contains(chosen[q.ID], o.Label) {
-				parts = append(parts, o.Description)
+				parts = append(parts, o.Label+"\n"+o.Description)
 			}
 		}
 	}
 	for _, item := range p.Checklist {
-		parts = append(parts, item.Text, item.Hint)
+		parts = append(parts, item.Text+"\n"+item.Hint)
 	}
 	return parts
 }
