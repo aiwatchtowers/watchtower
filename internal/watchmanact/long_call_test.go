@@ -425,6 +425,19 @@ func TestLongCallCard_MovedToAnotherGoalMeanwhile(t *testing.T) {
 	assert.Equal(t, fmt.Sprint(other), cards[0].ContextID)
 }
 
+// TestLongCallCard_DeletedMeanwhile: a delete of the session was asked for
+// between the pass's read and its write: nothing is filed.
+func TestLongCallCard_DeletedMeanwhile(t *testing.T) {
+	e := newLongCallEnv(t, true)
+	e.run(stallT0)
+	sessions, err := e.db.WatchmanArmedSessions()
+	require.NoError(t, err)
+	e.exec(`UPDATE terminal_sessions SET delete_requested_at = '2026-11-21T12:00:00Z' WHERE id = ?`, e.session)
+	require.ErrorIs(t, e.twin.askLongCall(t.Context(), sessions[0], e.activity, stallT0.Add(2*time.Hour)), errLongCallReleased)
+	assert.Empty(t, e.cards())
+	assert.Zero(t, e.count(`SELECT COUNT(*) FROM watchman_long_calls`))
+}
+
 // A yes that could not be checked deletes the call's row (restart_session):
 // the next pass asks again.
 func TestLongCallCard_AskedAgainOnceItsRowIsGone(t *testing.T) {

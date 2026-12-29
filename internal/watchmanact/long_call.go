@@ -34,7 +34,8 @@ import (
 // errLongCallCarded is the insert of a call another pass filed first.
 var errLongCallCarded = errors.New("the owner is asked about this call already")
 
-// errLongCallReleased is the insert for a session taken back meanwhile.
+// errLongCallReleased is the insert for a session taken back or deleted
+// meanwhile.
 var errLongCallReleased = errors.New("the session is no longer handed over")
 
 // errLongCallMoved is the insert for a session that moved to another goal (or
@@ -203,7 +204,10 @@ func (t *Twin) askLongCall(ctx context.Context, s db.ArmedSession, a watchmangoa
 		// The card stands in the chat of the goal read above: the session, or
 		// its target, may have moved since.
 		var target int64
-		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(target_id, 0) FROM terminal_sessions WHERE id = ?`, s.SessionID).Scan(&target); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(target_id, 0) FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL,
+			s.SessionID).Scan(&target); errors.Is(err, sql.ErrNoRows) {
+			return errLongCallReleased
+		} else if err != nil {
 			return fmt.Errorf("reading the target of session %d: %w", s.SessionID, err)
 		}
 		if now, err := db.WatchmanGoalFor(ctx, tx, target); err != nil {
