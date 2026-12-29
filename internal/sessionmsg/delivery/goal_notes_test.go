@@ -220,3 +220,25 @@ func TestGoalNotes_MessageSessionLineWithAnUnreadableHost(t *testing.T) {
 	require.Len(t, notes, 1)
 	assert.Contains(t, notes[0].text, "\n\n> and the lint")
 }
+
+// TestGoalNotes_Window: a line past goalNoteWindow is not looked at.
+func TestGoalNotes_Window(t *testing.T) {
+	g := newGoalWorld(t)
+	conv := g.chat(t)
+	_, err := g.d.Exec(`UPDATE chat_conversations SET created_at = 0 WHERE id = ?`, conv)
+	require.NoError(t, err)
+	g.now = time.Now()
+	var ids []int64
+	for _, age := range []time.Duration{goalNoteWindow + time.Hour, goalNoteWindow - time.Hour} {
+		id := g.agentLine(t)
+		_, err := g.d.Exec(`UPDATE session_messages SET created_at = ? WHERE id = ?`, g.now.Add(-age).UTC().Format(time.RFC3339), id)
+		require.NoError(t, err)
+		require.NoError(t, g.d.FailQueuedSessionMessage(t.Context(), id, sessionmsg.ReasonExpired))
+		ids = append(ids, id)
+	}
+	g.del.init()
+	g.del.noteGoalLines(t.Context())
+	notes := g.notes(t, conv)
+	require.Len(t, notes, 1)
+	assert.Equal(t, db.WatchmanLineChatKey(ids[1], "failed"), notes[0].key)
+}

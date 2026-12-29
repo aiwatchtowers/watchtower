@@ -75,19 +75,20 @@ func (d *Deliverer) noteGoalLines(ctx context.Context) {
 // goalLines are the recent goal lines that have a chat. A chat younger than
 // the line is another goal's on the same target. The notes are read by a
 // range of the unique client_key index (';' follows ':'), never by the chat's
-// length.
+// length; the context type is a constant so that the chat is found through
+// its partial index.
 func (d *Deliverer) goalLines(ctx context.Context) ([]goalLine, error) {
 	rows, err := d.DB.QueryContext(ctx, `
 		SELECT s.id, COALESCE(s.to_session_id, 0), c.id, s.state, s.reason, s.text, s.created_at,
 			COALESCE((SELECT group_concat(m.client_key, ' ') FROM chat_messages m WHERE m.conversation_id = c.id
 				AND m.client_key >= ?1 || s.id || ':' AND m.client_key < ?1 || s.id || ';'), '')
 		FROM session_messages s JOIN chat_conversations c ON c.id = (
-			SELECT id FROM chat_conversations WHERE context_type = ?2 AND context_id = CAST(s.goal_target_id AS TEXT)
+			SELECT id FROM chat_conversations WHERE context_type = '`+db.WatchmanGoalContextType+`' AND context_id = CAST(s.goal_target_id AS TEXT)
 			ORDER BY updated_at DESC, id DESC LIMIT 1)
-		WHERE s.goal_target_id IS NOT NULL AND s.created_at >= ?3
+		WHERE s.goal_target_id IS NOT NULL AND s.created_at >= ?2
 			AND CAST(strftime('%s', s.created_at) AS INTEGER) + 1 > c.created_at
 		ORDER BY s.id`,
-		db.WatchmanLineChatKeyPrefix, db.WatchmanGoalContextType, d.now().Add(-goalNoteWindow).UTC().Format(time.RFC3339))
+		db.WatchmanLineChatKeyPrefix, d.now().Add(-goalNoteWindow).UTC().Format(time.RFC3339))
 	if err != nil {
 		return nil, err
 	}
