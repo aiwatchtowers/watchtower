@@ -197,6 +197,8 @@ struct RelayUpgradeRecord: Codable, Equatable, Sendable {
     /// The request `requestID` is in the outbox's queue (the row named it first, so its answer always finds the row
     /// waiting).
     var askQueued = false
+    /// The request's copy is not in the relay mailbox yet (`requestID` names it): a pass sends it, with the same id.
+    var relayCopyOwed = false
 
     init(
         step: RelayUpgradeStep,
@@ -206,7 +208,8 @@ struct RelayUpgradeRecord: Codable, Equatable, Sendable {
         refusal: RelayUpgradeRefusal? = nil,
         slotSince: Date? = nil,
         macDeviceID: String? = nil,
-        askQueued: Bool = false
+        askQueued: Bool = false,
+        relayCopyOwed: Bool = false
     ) {
         self.step = step
         self.requestID = requestID
@@ -216,10 +219,12 @@ struct RelayUpgradeRecord: Codable, Equatable, Sendable {
         self.slotSince = slotSince
         self.macDeviceID = macDeviceID
         self.askQueued = askQueued
+        self.relayCopyOwed = relayCopyOwed
     }
 
     /// A record an earlier build of this task wrote lacks `macDeviceID` and `askQueued`: that build queued the request
-    /// before it named it, so a named request is queued.
+    /// before it named it, so a named request is queued. One without `relayCopyOwed` had its one try at the
+    /// relay copy.
     init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         step = try container.decode(RelayUpgradeStep.self, forKey: .step)
@@ -230,10 +235,11 @@ struct RelayUpgradeRecord: Codable, Equatable, Sendable {
         slotSince = try container.decodeIfPresent(Date.self, forKey: .slotSince)
         macDeviceID = try container.decodeIfPresent(String.self, forKey: .macDeviceID)
         askQueued = try container.decodeIfPresent(Bool.self, forKey: .askQueued) ?? (requestID != nil)
+        relayCopyOwed = try container.decodeIfPresent(Bool.self, forKey: .relayCopyOwed) ?? false
     }
 
     private enum CodingKeys: String, CodingKey {
-        case step, requestID, retryAt, askedAgain, refusal, slotSince, macDeviceID, askQueued
+        case step, requestID, retryAt, askedAgain, refusal, slotSince, macDeviceID, askQueued, relayCopyOwed
     }
 
     /// An unlink frees the Mac's slot (R14).
@@ -296,7 +302,8 @@ enum RelayKeyboxMerge: Equatable {
 /// wait for the hub's answer (read on iCloud by the session's feed and on the relay here). The answers end it: the
 /// follower's move to the relay or `requestAnswered` (`switched`), a rejection (`rejected(_:)`). Passes run one at a
 /// time; `upgrade()` starts or restarts one, `resume()` goes on with a pending one at launch and on the return to the
-/// foreground, `resumeAfterFetch()` after a fetch (at most every `RelayUpgrade.resumeInterval`, while active).
+/// foreground, `resumeAfterFetch()` after a fetch (at most every `RelayUpgrade.resumeInterval`, while active) and, at
+/// `.requested`, `resumeOnTimer()` on the session's pending-switch timer.
 ///
 /// Every write is a compare-and-set on the row's upgrade record: a pass that finds the record changed meanwhile (a
 /// rejection, a switch) stops without writing. Nothing is written before the first checks pass. A transient answer
@@ -309,6 +316,10 @@ final class RelayUpgrader {
     private let follower: TransportFollower
     private let now: @MainActor () -> Date
     private var last: Task<RelayUpgradeOutcome, Never>?
+    /// Passes registered and not ended.
+    private var passesInFlight = 0
+    /// The running pass is a timer tick's: it reaches the relay only while the app is active.
+    private var whileActive = false
     private var lastResumeAt: Date?
     /// The owner asked for the upgrade and no pass has decided anything yet (no record written, no refusal): the
     /// resumer starts it. In memory only: a kill before the first decision forgets it, and the owner asks again.
@@ -318,6 +329,8 @@ final class RelayUpgrader {
     var queue: @MainActor (HubSession, String) async throws -> Void = { session, id in
         _ = try await session.outbox.enqueueSwitchRequest(target: .relay, id: id)
     }
+    /// A test seam: runs between the read of the relay mailbox and the answers found there.
+    var afterMailboxRead: (@MainActor () async -> Void)?
     /// Set by a pass that started fresh: the record the row held then (nil for none).
     private var freshFrom: RelayUpgradeRecord??
     private var stopped = false
@@ -354,6 +367,14 @@ final class RelayUpgrader {
         _ = startPass(start: wanted)
     }
 
+    /// A tick of the session's pending-switch timer: as `resumeAfterFetch()` without its limit, so the relay is read at
+    /// every tick. A pass in flight is this tick's too: a slow one queues none behind it. Once the app left, the pass
+    /// reads and writes nothing on the relay.
+    func resumeOnTimer() {
+        guard passesInFlight == 0, resumes(throttled: false) else { return }
+        _ = startPass(start: wanted, whileActive: true)
+    }
+
     /// Returns once the passes started so far ended.
     func idle() async {
         _ = await last?.value
@@ -372,10 +393,14 @@ final class RelayUpgrader {
     }
 
     /// A pass after the ones started before it, registered at once; its outcome read from the row it left.
-    private func startPass(start: Bool) -> Task<RelayUpgradeOutcome, Never> {
+    private func startPass(start: Bool, whileActive: Bool = false) -> Task<RelayUpgradeOutcome, Never> {
         let previous = last
-        let pass = Task {
+        passesInFlight += 1
+        let pass = Task { () -> RelayUpgradeOutcome in
+            defer { self.passesInFlight -= 1 }
             _ = await previous?.value
+            self.whileActive = whileActive
+            guard self.mayReachRelay else { return RelayUpgradeOutcome.waiting }
             self.freshFrom = nil
             let outcome = self.outcome(await self.pass(start: start))
             if outcome != .waiting { self.wanted = false }
@@ -383,6 +408,10 @@ final class RelayUpgrader {
         }
         last = pass
         return pass
+    }
+
+    private var mayReachRelay: Bool {
+        !whileActive || session?.isActive == true
     }
 
     /// The pass's outcome from the row it left. A fresh start that wrote nothing (the row still holds the record it
@@ -412,6 +441,7 @@ final class RelayUpgrader {
         let after = TimeInterval(control.retryAfterS ?? 0)
         // An answer proves the request left the phone.
         upgrade.askQueued = true
+        upgrade.relayCopyOwed = false
         switch control.reason {
         case RelayUpgrade.tooSoon: upgrade.refusal = .tooSoon(retryAt: now().addingTimeInterval(after))
         case RelayUpgrade.notPaying: upgrade.refusal = .notPaying
@@ -567,11 +597,13 @@ final class RelayUpgrader {
         run.upgrade.step = .requested
         run.upgrade.requestID = UUID().uuidString
         run.upgrade.askQueued = false
+        run.upgrade.relayCopyOwed = false
         guard commit(&run) else { return nil }
+        session.pendingSwitchChanged()
         return await queueRequest(&run, mac: mac, host: host, session: session)
     }
 
-    /// Queues the request the row names (once: `askQueued`), then writes its relay copy.
+    /// Queues the request the row names (once: `askQueued`), then writes its relay copy, owed on the row until written.
     private func queueRequest(
         _ run: inout Run, mac: String, host: any RelayUpgradeHost, session: HubSession
     ) async -> RelayUpgradeRefusal? {
@@ -585,10 +617,28 @@ final class RelayUpgrader {
             return nil
         }
         run.upgrade.askQueued = true
-        // A rejection read meanwhile wins the row; the request is queued either way.
-        _ = commit(&run)
-        await withSide(mac, host: host, session: session) { _, secure in await Self.writeRelayCopy(id, secure, session) }
+        run.upgrade.relayCopyOwed = true
+        // A rejection read meanwhile wins the row and needs no copy. A write that failed leaves the request unqueued on
+        // the row: the next pass queues it again (idempotent by id) and owes the copy then.
+        guard commit(&run) else { return nil }
+        await sendRelayCopy(&run, mac: mac, host: host, session: session)
         return nil
+    }
+
+    /// Writes the relay copy the row still owes, under the request's own id. The mark goes once the relay holds the
+    /// copy; anything else (the app left during a tick's pass, the relay unreachable, a kill) leaves it to the next pass. An
+    /// answer read meanwhile wins: nothing is sent for a request the row no longer waits on.
+    private func sendRelayCopy(_ run: inout Run, mac: String, host: any RelayUpgradeHost, session: HubSession) async {
+        guard run.upgrade.relayCopyOwed, let id = run.upgrade.requestID else { return }
+        let asked = run.stored
+        let written = await withSide(mac, host: host, session: session) { _, secure in
+            await Self.writeRelayCopy(id, secure, session) {
+                !self.stopped && self.mayReachRelay && host.followerLink(hubID: self.hubID)?.relayUpgrade == asked
+            }
+        }
+        guard written == true else { return }
+        run.upgrade.relayCopyOwed = false
+        _ = commit(&run)
     }
 
     /// Step 5: the one automatic new request after `unavailable` once its time came, then the relay mailbox read for
@@ -599,19 +649,24 @@ final class RelayUpgrader {
             run.upgrade.askedAgain = true
             run.upgrade.requestID = UUID().uuidString
             run.upgrade.askQueued = false
+            run.upgrade.relayCopyOwed = false
             guard commit(&run) else { return nil }
         }
         if !run.upgrade.askQueued {
             if let refusal = await queueRequest(&run, mac: mac, host: host, session: session) { return refusal }
             guard run.upgrade.askQueued else { return nil }
+        } else {
+            await sendRelayCopy(&run, mac: mac, host: host, session: session)
         }
         let follower = follower
         await withSide(mac, host: host, session: session) { side, secure in
             do {
                 try await side.pullMailbox()
-                _ = try await session.readOtherControls(over: secure) { control in
+                await self.afterMailboxRead?()
+                // The app may have left during the read: what is not handled stays for the next pass, which reads it again.
+                _ = try await session.readOtherControls(over: secure, mayRead: { await self.mayReachRelay }, handler: { control in
                     await follower.handle(control: control, on: .relay)
-                }
+                })
             } catch {
                 Self.logger.notice("relay upgrade: the relay mailbox was not read: \(String(describing: type(of: error)), privacy: .public)")
             }
@@ -729,15 +784,24 @@ final class RelayUpgrader {
         }
     }
 
-    /// The request's copy in the relay mailbox, the same control id (rule 9's initiator write). Best effort: the
-    /// iCloud copy is the one the outbox keeps until written.
-    private static func writeRelayCopy(_ id: String, _ secure: SecureTransport, _ session: HubSession) async {
+    /// The request's copy in the relay mailbox, the same control id (rule 9's initiator write). true once it is there (a
+    /// copy already there counts). `mayWrite` is asked last, right before the save.
+    private static func writeRelayCopy(
+        _ id: String, _ secure: SecureTransport, _ session: HubSession, mayWrite: @MainActor () -> Bool
+    ) async -> Bool {
         do {
             let control = try await session.outbox.switchRequest(target: .relay, id: id)
             let sealed = try await secure.seal(try CloudRecordFactory.record(for: control, modifiedAt: Date()))
-            _ = try await secure.saveSealed([ConditionalSave(record: sealed, expect: .absent)])
+            guard mayWrite() else { return false }
+            switch try await secure.saveSealed([ConditionalSave(record: sealed, expect: .absent)]).first {
+            case .saved?, .conflict?: return true
+            default:
+                logger.notice("relay upgrade: the request's relay copy was refused; the next pass tries again")
+                return false
+            }
         } catch {
             logger.notice("relay upgrade: the request's relay copy was not written: \(String(describing: type(of: error)), privacy: .public)")
+            return false
         }
     }
 
@@ -750,7 +814,8 @@ final class RelayUpgrader {
         session: HubSession,
         _ body: (SideTransport, SecureTransport) async -> T
     ) async -> T? {
-        await SideTransport.using({ try host.makeRelaySide(hubID: hubID, mac: mac) }, { side in
+        guard mayReachRelay else { return nil }
+        return await SideTransport.using({ try host.makeRelaySide(hubID: hubID, mac: mac) }, { side in
             await body(side, session.sealing(side.transport))
         })
     }

@@ -233,7 +233,7 @@ func TestRenderOwnerCopy_ForEachC3Entry(t *testing.T) {
 			if !a.Overridden || a.ParseError != "" {
 				t.Fatalf("row = overridden %v parse %q", a.Overridden, a.ParseError)
 			}
-			if err := f.d.ConfirmAutomation(a.ID, a.ApprovalHash, f.clock.Now()); err != nil {
+			if err := f.d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, db.NoPushBase, f.clock.Now()); err != nil {
 				t.Fatal(err)
 			}
 			if run := f.runOnce(t, id); run.Status != db.RunSucceeded {

@@ -18,6 +18,10 @@ of these entries; decisions §20, §20.1).
 `internal/db/migrations/00117_automation_tool_grants.sql`,
 `internal/db/automation_run_replay.go`, `internal/db/migrations/00146_automation_run_replay.sql`,
 `internal/automations/replay.go` (resume after a restart, board #795),
+`internal/automations/gitpush/`, `internal/db/automation_pushes.go`,
+`internal/db/migrations/00275_automation_pushes.sql`,
+`internal/workbenchgit/recipepush.go`, `internal/workbenchgit/recipehook.go`
+(the push of a recipe to main, AUTO-14),
 `cmd/automations*.go` (incl. `cmd/automations_auto.go`), `cmd/automations_registry.go`,
 `internal/briefing/automations.go` (the FROM YOUR AUTOMATIONS block),
 `internal/daemon/automation_wake.go`, `internal/automations/bus.go`,
@@ -310,8 +314,10 @@ like a script edit; a name, `summary`, description
 or button-label edit does not (`summary` since 2026-10-24). A recipe new to the index, or
 changed outside an owner save, is indexed unconfirmed (an insert never sets
 `confirmed_hash`/`enabled`; an upsert never touches them). `confirmed_hash`
-is set only by `db.ConfirmAutomation(id, hash, now)`, which refuses any hash
-but the current `approval_hash` (`ErrHashMismatch`); the CLI paths to it —
+is set only by `db.ConfirmAutomation(id, seen, now)`, which refuses unless
+`seen` names the row's current `approval_hash` and `content_hash`
+(`ErrHashMismatch`) and queues a workbench recipe's push in the same
+transaction (AUTO-14); the CLI paths to it —
 `automations confirm` and `automations save --confirm-hash` — refuse under
 AI-agent markers (AGENT-07). Dry runs are exempt (they write nothing,
 AUTO-12), but only the owner dry-runs an unconfirmed recipe (ask #271):
@@ -597,7 +603,7 @@ model quota.
 - `internal/automations/sdk_readlimit_test.go` — `TestAuto08_ReadLimitIsCatchable`, `TestAuto08_MCPCountsAgainstRunBudget`, `TestAuto08_ToolResultTooLargeName`, `TestAuto08_MCPLineOutcomes`, `TestAuto08_MCPOverTheByteCapIsDropped` (board #606: the read budget bounds a run)
 - `internal/automations/sdk_output_card_test.go` — `TestAuto08_ResumeRebuildsInboxCard` (2026-10-21: a resumed run's replayed `output.inbox` rebuilds its card with the link and actions)
 - Turn cap (2026-11-06, asks #507, #514, #522): `cmd/automations_agent_test.go` — `TestAuto08_CodexAgentStopsAtTheSameCap`, `TestCodexAgent_StopsAtCapFromRollout`, `TestCodexAgent_TempHomeRemovedAfterRun`; `internal/harness/codex/turncap_test.go` — `TestCodexClient_StopsWhenTurnNPlus1Starts`, `TestCodexClient_RolloutStopsWhenTurnNPlus1Starts`, `TestTurnCounter_RolloutTokenCountIsOneTurnPerResponse`, `TestTurnCounter_UnreadableRolloutFallsBackToStream`, `TestTurnCounter_RolloutWithoutRecordsFallsBackToStream`, `TestTurnCounter_ParallelCallsAreOneTurn`, `TestTurnCounter_IdLessToolsPairInOrder`, `TestCodexClient_OwnFailureIsNotRelabelledBudget`, `TestRolloutTurns_RecordsWinOverRepeatedTokenCounts`, `TestTurnCounter_TokenCountAfterSequentialToolsKeepsTheRollout`, `TestCodexClient_UsageAfterTheCapStillCounts`, `TestCodexClient_RetryNoticeDoesNotHideTheCap`; `internal/agentloop/loop_test.go` — `TestAgentloop_CapIsBudgetFailure`; the contract suite's `turn-cap-*` cells (`internal/transporttest`)
-- Turn cap on harness modules over ACP (2026-12-26): `internal/harness/acpkit/turnlimit_test.go` — `TestTurnLimit_Markers`; `internal/harness/opencode/chat_test.go` — `TestOpenCodeMaxTurns`, `TestOpenCodeTurnLimit`, `TestOpenCodeMaxTurns_UsageIsNoTurn`; `internal/harness/copilot/turncap_test.go` — `TestCopilotMaxTurns`
+- Turn cap on harness modules over ACP (2026-12-26): `internal/harness/acpkit/turnlimit_test.go` — `TestTurnLimit_Markers`; `internal/harness/opencode/chat_test.go` — `TestOpenCodeMaxTurns`, `TestOpenCodeTurnLimit`, `TestOpenCodeMaxTurns_UsageIsNoTurn`; `internal/harness/copilot/turncap_test.go` — `TestCopilotMaxTurns`; `internal/harness/agy/turncap_test.go` — `TestAgyMaxTurns`, `TestAgyMaxTurns_KeptSession`, `TestAgyMaxTurns_RefusalIsNoBudget`, `TestAgyMaxTurns_CancelIsNoBudget`, `TestAgyTurnMarker`
 - Across hosts (Task 21): `internal/automations/hosts_exec_test.go` — `TestAuto08_ResumesOnTheNewHolderOnce`; `internal/automations/hosts_fence_test.go` — `TestAOHRunningRunStopsWhenTheLeaseLeaves`, `TestAOHWorkbenchRunNeverStoppedByTheLease`, `TestAOHScheduledWorkbenchWaitStaysOnNewEpoch`, `TestAOHLiveWaitNeverResumedTwice`, `TestAOHResumePassLeavesMacOnlyRunsOnTheAlwaysOnHost`, `TestAOHFailedSweepIsRetried`; `internal/db/aoh_automation_runs_test.go` — `TestAOHSweepLeavesLiveRuns`
 - Across hosts, the fenced end (Task 21): `internal/automations/hosts_finish_fence_test.go` — `TestAOHFinishFencedWhenTheLeaseMovesAfterTheScript` (lease lost, epoch moved, lost inside the transaction), `TestAOHParkedWaitEndedByTheHolderWritesNothing`; `internal/db/automation_runs_fence_test.go` — `TestAOHFinishFenceRefusesUnderTheLock`, `TestAOHCancelFenceRefusesUnderTheLock`; `internal/automations/hosts_finish_fence_test.go` — `TestAOHFenceRefusedFinishSweptWhenTheLeaseReturnsAtTheSameEpoch`, `TestAOHEndedRunsActiveTimeNotRecordedWhenTheLeaseLapsesAfterTheFence`; `internal/automations/hosts_exec_test.go` — `TestAOHTriggerRunIDIsTheOriginsOnBothHosts` (a run resumed on the peer replays `trigger.run_id` alike), `TestAOHPrimitiveGetsThePeerRowsLocalRunID`; `cmd/aoh_verb_gate_test.go` — `TestAOHDryRunRunsUnderTheHeldLease`, `TestAOHCancelRechecksTheLeaseInItsTransaction`
 - `internal/automations/budget_cache_test.go` — `TestLLMBudgetDebitsUncachedInputOnEveryProvider`, `TestAuto08_DebitIsFreshPlusOutputOnEveryProvider` (2026-11-06, ask #514: claude, codex and runtime B shapes of the one `llmusage.Tokens` block, direct and routed); `cmd/automations_agent_test.go` — `TestAgent_BudgetDebitsUncachedInputOnEveryProvider` (2026-11-05, ask #488: `llm()` and `agent()` debit fresh input + output on claude and codex, direct and routed)
@@ -841,9 +847,50 @@ turn a recipe into arbitrary code execution.
 
 **Amendment to AUTO-13 and the `mcp()` path (2026-10-25, #608):** `automations.CheckManifestPolicy` refuses a recipe whose `shell:` entries the organization's `AllowAutomationShell = false` forbids, or whose `mcp:` connection is outside `AllowedQuickConnections`, at validate, save (CLI and `save_automation`, again at apply) and confirm — never at indexing, so the recipe stays listed (`policy_blocked` in `show`/`list --json`). At run time `shell()` throws `PolicyError` before the manifest check (dry run included) and `mcp()` / `agent()` refusals throw `PolicyError`; a policy-failed run ends failed and never disables the automation. Guards: `internal/automations/policy_check_test.go`, `cmd/automations_policy_test.go`, `internal/automations/authoring/save_policy_test.go`.
 
+## AUTO-14 — The app pushes only what the owner approved
+
+**Status:** Enforced
+
+**Observable:** A workbench recipe of an **In Git** folder is committed and
+pushed to the repository's main branch by the app. It pushes only the exact
+bytes the owner approved (the text the queue row holds, not the file on disk at
+the time of the push), never past a pre-push hook that main has, only that one
+file, never forced, and never overwrites somebody else's change on main. The
+commit is built on main alone and goes with a lease on the main that was
+compared; the folder's own branch and its other changes are not sent. A main
+whose text of the recipe is neither what is being sent nor what the app last
+knew there is a conflict: nothing is sent until the owner chooses **Keep Mine**
+(or **Take Main's**) for the version of main that was shown. A deletion removes
+that one file under the same rules. A pre-push hook that is missing or cannot
+run in the folder is looked for on main and run from a scratch checkout of it;
+when that cannot be done, or the hook's absence cannot be shown, nothing is
+pushed. Only the owner starts a push or settles a conflict
+(`automations push`, `automations push-resolve`, AGENT-07). One exception to
+the approved bytes: a recipe confirmed before this feature, whose approval
+covers only the fields in its hash, goes with the text it has now when the
+owner names it at **Push and Switch** (owner approved in ask #3299). Spec
+`docs/superpowers/specs/2026-12-27-automations-autocommit-design.md`.
+
+**Why locked:** The app writes to a shared branch with the owner's credentials
+and nobody looks at the commit before it goes. Any of these five limits, once
+loosened, publishes something the owner did not approve or destroys a
+colleague's work.
+
+**Test guards:**
+- `cmd/automations_push_e2e_test.go` — `TestAuto14_SaveReachesMainAndNothingElseMoves` (save, a later edit on disk that the index takes in, push, delete: main gets the approved bytes of that one file and no other ref of origin moves; the branch and the dirty tree stay)
+- `internal/automations/gitpush/base_test.go` — `TestPush_MainMergedAfterTheSaveIsConflict`
+- `internal/automations/gitpush/runner_test.go` — `TestPush_SendsApprovedTextNotLaterEdit`, `TestPush_SomebodyRevertedOursIsConflict`
+- `internal/workbenchgit/recipepush_test.go` — `TestPush_MissingHookNeverSkipsCheck`, `TestPush_MissingHookRunsFromMainCheckout`, `TestPush_NeverForces`, `TestPush_MainResetIsARace`, `TestPush_RefusesACommitNotBuiltOnMainAlone`
+- `cmd/automations_push_test.go` — `TestAgent07_AutomationsPushRefusedUnderAgent`; `cmd/automations_push_resolve_test.go` — `TestAgent07_PushResolveRefusedUnderAgent` (only the owner starts a push or settles a conflict)
+- `internal/db/automation_pushes_test.go` — `TestConfirm_RefusesAnotherContentHash` (the bytes queued are the bytes the owner was shown)
+
+**Locked since:** 2026-12-28 (owner approved with the spec's §10)
+
 ## Changelog
 
+- 2026-12-28 (automations autocommit, #3778, spec `docs/superpowers/specs/2026-12-27-automations-autocommit-design.md` §10, **owner approved with the spec**): **AUTO-14 added** — the app pushes only what the owner approved. AUTO-06 (strengthening): confirmation also checks the content hash the owner was shown (`db.ConfirmAutomation(id, seen, now)`) and queues the push in the same transaction; no guard relaxed. AUTO-14's exception for recipes confirmed before this feature: **owner approved in ask #3299**.
 - 2026-12-27 (automations from the Stream Deck, spec `docs/superpowers/specs/2026-12-27-stream-deck-bench-screens-design.md` §10, **owner approved in ask #3205**): AUTO-09 — a press on the deck goes through the quick run and writes no run itself. No guard relaxed or renamed; new guard `testAuto09_DeckPressOnlyQueues`.
+- 2026-12-26 (Antigravity as a provider, #3033; strengthening only, no guard relaxed, no contract weakened): AUTO-08 — the 12-turn cap of `agent()` holds on agy too. The client counts agy's `usage_update` that carries a `turnUsage`, one for each model response, with the shared `acpkit.TurnLimit`, and falls back to the stream rule when a version sends none. The response past the cap cancels the turn, ends the process group and fails the call as `budget`; a refusal of the tool guard stays the reason. New tests: `TestAgyMaxTurns`, `TestAgyMaxTurns_KeptSession`, `TestAgyMaxTurns_RefusalIsNoBudget`, `TestAgyMaxTurns_CancelIsNoBudget`, `TestAgyTurnMarker`.
 - 2026-12-26 (On This Mac Only, #1350; **owner approved in ask #1477**): AUTO-06's `approval_hash` names `instruction_origin`, the mark of a watch recipe whose instruction may come from raw text. It counts only when the recipe names it, so every other recipe keeps its hash; no guard relaxed.
 - 2026-12-26 (GitHub Copilot as a provider, #3035; strengthening only, no guard relaxed, no contract weakened): AUTO-08 — the 12-turn cap of `agent()` holds on Copilot too. The client counts Copilot's `usage_update`, one ahead of each model response, and falls back to the stream rule when a version sends none; the response past the cap ends the process group and the call with the `budget` failure. The counter is `acpkit.TurnLimit`, shared with OpenCode, whose rule is unchanged. New tests: `TestCopilotMaxTurns`, `TestTurnLimit_Markers`, `TestOpenCodeMaxTurns_UsageIsNoTurn`.
 - 2026-12-25 (OpenCode as a provider, #3013; note only, no guard changed): P6 — an `agent()` child on OpenCode also gets `XDG_DATA_HOME` when the daemon has it set to an absolute path: the folder where OpenCode keeps its sign-in, a path and never a key. The Claude and Codex children are unchanged. New test: `TestOpenCodeAgentClient_Environment`.

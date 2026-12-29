@@ -15,7 +15,7 @@ since: 0.24.0
 
 - **Try:** pick your goals, connect Slack or Google, and press **Continue**.
 - **See:** Home opens, and the first sync starts in the background.
-- **Needs:** the Claude Code, Codex, OpenCode or GitHub Copilot command-line tool, installed and signed in; **Continue** stays off until it is found.
+- **Needs:** the Claude Code, Codex, OpenCode, Antigravity or GitHub Copilot command-line tool, installed and signed in; **Continue** stays off until it is found.
 
 Most tabs are empty for the first few minutes, and each one says what will land there and when. Details: [Set up Watchtower](setup.md), and [How Watchtower works](../concepts/how-watchtower-works.md) for what the sync does every 15 minutes.
 
@@ -83,7 +83,7 @@ Details: [Chats](../features/ai-chat.md), [Digests](../features/digests.md) and 
 
 - **Try:** open **Workbench**, pick a repository folder, and let the agent propose a first board. Click **Work on It** on a target and come back later to answer its asks.
 - **See:** a terminal with the agent running, and the proposal as an ask in **Waiting for you**. Nothing is created until you agree.
-- **Needs:** Claude Code, Codex, OpenCode or GitHub Copilot in the embedded terminal; no switch to turn on.
+- **Needs:** Claude Code, Codex, OpenCode, Antigravity or GitHub Copilot in the embedded terminal; no switch to turn on.
 
 Details: [Workbench](../features/workbench/README.md).
 
@@ -102,7 +102,7 @@ Details: [Automations](../features/automations.md).
 Close the week by checking what the AI used.
 
 - **Try:** open **Usage → Watchtower** and pick **7 days**.
-- **See:** calls, tokens and cost per job, with your automations and chats listed apart. Cost is at API rates, so it is not your bill. The **Plans** tab shows your Claude and Codex subscription limits when **Subscription plan limits** is on in **Settings → Features**.
+- **See:** calls, tokens and cost per job, with your automations and chats listed apart. Cost is at API rates, so it is not your bill. The **Plans** tab shows your Claude, Codex and Antigravity subscription limits when **Subscription plan limits** is on in **Settings → Features**.
 - **Needs:** nothing for the numbers. If it is more than you expected, switch off the features you do not read.
 
 Details: [AI providers, models and cost](../concepts/ai-providers-and-cost.md) and [Turning features on and off](../concepts/features-on-and-off.md).

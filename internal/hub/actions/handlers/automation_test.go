@@ -390,7 +390,7 @@ func TestARunIsNeverReplayed(t *testing.T) {
 func TestNudgeTableCoversEveryRegisteredKind(t *testing.T) {
 	e := newEnv(t)
 	registered := append([]string{"ask_answer", "automation_run"}, boardKinds...)
-	registered = append(registered, "permission_answer", "session_interrupt", "session_report_request", "session_chat_request")
+	registered = append(registered, "permission_answer", "session_interrupt", "session_report_request", "session_chat_request", "mac_load_request")
 	registered = append(append(registered, inputKinds...), startStopKinds...)
 	registered = append(registered, inboxActKind, watchmanActKind, notificationsActKind, sessionCloseKind)
 	for k := range e.h.chatKinds() {

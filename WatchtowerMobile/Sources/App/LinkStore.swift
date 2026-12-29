@@ -55,6 +55,10 @@ struct LinkRecord: Codable, Equatable, Sendable {
     /// This phone's request that the hub move to iCloud, or the end it came to (relay client Phase 4 Task 5). Absent
     /// while none is open and on every CloudKit link. One this build cannot read reads as absent.
     var transportRequest: TransportRequestRecord?
+    /// The control ids of ended requests still to be taken back (the queued row, the iCloud copy), kept beside the
+    /// request so a new one or a clear does not drop them. Saved only while not empty; absent, or one this build cannot
+    /// read, reads as none.
+    var withdrawalsOwed: [String] = []
     /// When the hub told this phone it stays on the relay for another paying phone (`hub_on_relay`, or a move to the
     /// relay this phone cannot follow), while it has not moved since. Absent on every CloudKit link.
     var hubOnRelayAt: Date?
@@ -152,6 +156,7 @@ struct LinkRecord: Codable, Equatable, Sendable {
         // A newer build's step or refusal must not make the whole link unreadable.
         relayUpgrade = try? container.decodeIfPresent(RelayUpgradeRecord.self, forKey: .relayUpgrade)
         transportRequest = try? container.decodeIfPresent(TransportRequestRecord.self, forKey: .transportRequest)
+        withdrawalsOwed = (try? container.decodeIfPresent([String].self, forKey: .withdrawalsOwed)) ?? []
         hubOnRelayAt = try? container.decodeIfPresent(Date.self, forKey: .hubOnRelayAt)
         relayRefused = try? container.decodeIfPresent(RelayRefusedRecord.self, forKey: .relayRefused)
         macMoved = try? container.decodeIfPresent(UInt32.self, forKey: .macMoved)
@@ -187,6 +192,7 @@ struct LinkRecord: Codable, Equatable, Sendable {
         try container.encodeIfPresent(leftTransport, forKey: .leftTransport)
         try container.encodeIfPresent(relayUpgrade, forKey: .relayUpgrade)
         try container.encodeIfPresent(transportRequest, forKey: .transportRequest)
+        if !withdrawalsOwed.isEmpty { try container.encode(withdrawalsOwed, forKey: .withdrawalsOwed) }
         try container.encodeIfPresent(hubOnRelayAt, forKey: .hubOnRelayAt)
         try container.encodeIfPresent(relayRefused, forKey: .relayRefused)
         try container.encodeIfPresent(macMoved, forKey: .macMoved)
@@ -198,6 +204,7 @@ struct LinkRecord: Codable, Equatable, Sendable {
         case hubID, macName, scope, ownerName, userRecordName, nonce, dataShareURL, relayShareURL, deviceID, linkedAt
         case transport, relayMacDeviceID, relayAuthPub, hubTransports, switchedBy, switchedAt, leftTransport, relayUpgrade
         case transportRequest, hubOnRelayAt, relayRefused, macMoved, relayActionsOwed, relayActionsBelow
+        case withdrawalsOwed
     }
 
     private static let relayWithoutMac = "a relay link without its Mac's relay device id"

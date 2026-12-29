@@ -1,0 +1,175 @@
+{
+  "Sessions": [
+    {
+      "session_uuid": "00000000-0000-0000-0000-000000000001",
+      "agent": "agy",
+      "cost_estimated_calls": 4,
+      "started_at": "2026-12-27T11:21:44.000Z",
+      "ended_at": "2026-12-27T11:22:06.000Z",
+      "model": "gemini-helium-high",
+      "branch": "",
+      "active_ms": 22000,
+      "cost_usd": 0,
+      "avg_parallel": 0,
+      "old_format": false,
+      "prs": []
+    }
+  ],
+  "Totals": {
+    "sessions": 1,
+    "active_ms": 22000,
+    "away_ms": 0,
+    "cost_usd": 0,
+    "cost_estimated_calls": 4,
+    "tokens": {
+      "input": 18394,
+      "output": 788,
+      "cache_read": 28835,
+      "cache_write_5m": 0,
+      "cache_write_1h": 0
+    }
+  },
+  "Time": {
+    "model_ms": 1000,
+    "tools": {
+      "build_test": 0,
+      "git": 0,
+      "read_search": 0,
+      "edit": 0,
+      "mcp": 0,
+      "subagents_fg": 0,
+      "other": 11000
+    },
+    "background_ms": 0,
+    "owner_ms": 10000,
+    "away_ms": 0,
+    "active_ms": 22000,
+    "wall_ms": 22000
+  },
+  "Models": [
+    {
+      "model": "gemini-helium-high",
+      "main_cost_usd": 0,
+      "sub_cost_usd": 0,
+      "tokens": 48017,
+      "cache_read_share": 0.6105358995532406
+    }
+  ],
+  "Commands": [
+    {
+      "verb": "echo",
+      "class": "other",
+      "runs": 1,
+      "errors": 0,
+      "total_ms": 11000,
+      "avg_ms": 11000
+    }
+  ],
+  "Detail": {
+    "session": {
+      "session_uuid": "00000000-0000-0000-0000-000000000001",
+      "agent": "agy",
+      "cost_estimated_calls": 4,
+      "started_at": "2026-12-27T11:21:44.000Z",
+      "ended_at": "2026-12-27T11:22:06.000Z",
+      "model": "gemini-helium-high",
+      "branch": "",
+      "active_ms": 22000,
+      "cost_usd": 0,
+      "avg_parallel": 0,
+      "old_format": false,
+      "prs": []
+    },
+    "time": {
+      "model_ms": 1000,
+      "tools": {
+        "build_test": 0,
+        "git": 0,
+        "read_search": 0,
+        "edit": 0,
+        "mcp": 0,
+        "subagents_fg": 0,
+        "other": 11000
+      },
+      "background_ms": 0,
+      "owner_ms": 10000,
+      "away_ms": 0,
+      "active_ms": 22000,
+      "wall_ms": 22000
+    },
+    "subagents": {
+      "count": 0,
+      "foreground": 0,
+      "background": 0,
+      "peak": 0,
+      "serial": 0,
+      "busy_ms": 0,
+      "union_ms": 0,
+      "blocked_ms": 0,
+      "avg_parallel": 0
+    },
+    "hints": [
+      {
+        "id": "H4",
+        "finding": "Waiting for you took over 30% of active time in 1 session, 10s in all",
+        "action": "Answer asks sooner: turn on ask notifications on the Mac or the phone, or let agents use Quick asks.",
+        "fix": {
+          "kind": "open_asks"
+        },
+        "estimate_ms": 10000,
+        "estimate_usd": 0,
+        "estimate_tokens": 0,
+        "evidence": [
+          {
+            "kind": "session",
+            "ref": "00000000-0000-0000-0000-000000000001",
+            "label": "10s waiting, 45% of 22s active"
+          }
+        ],
+        "more_evidence": 0,
+        "signal": "owner_wait",
+        "value": 0.45454545454545453
+      }
+    ],
+    "lanes": [
+      {
+        "agent_id": "",
+        "subagent_type": "",
+        "background": false,
+        "segments": [
+          {
+            "start": "2026-12-27T11:21:44.000Z",
+            "end": "2026-12-27T11:21:45.000Z",
+            "category": "model",
+            "tool_class": "",
+            "verb": ""
+          },
+          {
+            "start": "2026-12-27T11:21:45.000Z",
+            "end": "2026-12-27T11:21:56.000Z",
+            "category": "tool",
+            "tool_class": "other",
+            "verb": "echo"
+          },
+          {
+            "start": "2026-12-27T11:21:56.000Z",
+            "end": "2026-12-27T11:22:06.000Z",
+            "category": "owner",
+            "tool_class": "",
+            "verb": ""
+          }
+        ]
+      }
+    ],
+    "commands": [
+      {
+        "verb": "echo",
+        "class": "other",
+        "runs": 1,
+        "errors": 0,
+        "total_ms": 11000,
+        "avg_ms": 11000
+      }
+    ]
+  }
+}

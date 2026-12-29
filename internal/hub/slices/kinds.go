@@ -49,6 +49,9 @@ const (
 	// notifications.get reads them: one record, notification_settings-tower,
 	// published under both MobileSync modes.
 	KindNotificationSettings Kind = "notification_settings"
+	// KindMacLoad is this Mac's load: mac_load-now and a
+	// mac_load-history-<period> for each chart a phone asked for.
+	KindMacLoad Kind = "mac_load"
 )
 
 // AllKinds is the Kit's SliceKind.allCases, in its order. A new Kit kind is
@@ -62,7 +65,7 @@ var AllKinds = []Kind{
 	KindChatPage, KindChatSearch, KindInboxFolder, KindInboxCard, KindInboxBriefDay, KindTuneFeed,
 	KindWatchmanSession,
 	KindOrchestratorFeed, KindOrchestratorSetup,
-	KindUsage, KindNotificationSettings,
+	KindUsage, KindNotificationSettings, KindMacLoad,
 }
 
 // RetiredKinds are kinds no source publishes any more whose records an
@@ -73,7 +76,7 @@ var AllKinds = []Kind{
 var RetiredKinds = []Kind{"orchestrator_chat"}
 
 // UrgentKinds is what the owner waits for at once (the Swift hub's
-// urgentKinds): a cycle diffs them before every other kind.
+// urgentKinds): a cycle diffs them before every other kind but the heartbeat.
 var UrgentKinds = []Kind{"owner_ask", KindAskAlert, KindDeviceGrant, "permission_request", KindSessionChat, KindChatFeed, KindTuneFeed}
 
 // UnlinkedKinds is all a cycle publishes while no phone is linked: the link
@@ -85,21 +88,24 @@ var UnlinkedKinds = []Kind{KindDeviceGrant}
 // change while a turn runs.
 var nearLiveKinds = []Kind{KindSessionChat, KindChatFeed, KindTuneFeed}
 
-// publishOrder is the order a cycle diffs kinds in (the Swift publishOrder):
-// the urgent kinds in AllKinds order with the near-live chats after the ask
-// kinds, then the rest in AllKinds order.
+// publishOrder is the order a cycle diffs kinds in: the heartbeat, so that no
+// other kind's slow read or save delays its stamp (its own read is bounded by
+// heartbeatAccountsTimeout; a restamp that falls due later in the cycle goes
+// out at its end, Publisher.heartbeatDueAgain), then the urgent kinds in AllKinds order with the
+// near-live chats after the ask kinds, then the rest in AllKinds order. The
+// heartbeat is not urgent: a nudge of the urgent kinds does not diff it.
 var publishOrder = func() []Kind {
 	var urgent, rest []Kind
 	for _, k := range AllKinds {
 		switch {
-		case slices.Contains(nearLiveKinds, k):
+		case k == KindHeartbeat, slices.Contains(nearLiveKinds, k):
 		case slices.Contains(UrgentKinds, k):
 			urgent = append(urgent, k)
 		default:
 			rest = append(rest, k)
 		}
 	}
-	return append(append(urgent, nearLiveKinds...), rest...)
+	return slices.Concat([]Kind{KindHeartbeat}, urgent, nearLiveKinds, rest)
 }()
 
 // recordName is the plain record name of kind's item id: "<kind>-<id>", and

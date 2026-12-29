@@ -30,7 +30,9 @@ const (
 	// Debounce is the trailing quiet time after the last PublishSoon.
 	Debounce = 150 * time.Millisecond
 	// MaxDebounceWait bounds a trailing debounce: a dirty kind is never held
-	// longer, so continuous writes cannot hold publishing off.
+	// longer, so continuous writes cannot hold publishing off. On the relay it
+	// is also the whole window the kinds that are not urgent are collected in,
+	// from the first one marked, to go out in one Save (batch.go).
 	MaxDebounceWait = time.Second
 	// FullDiffEvery is the backstop full diff over every kind (clock-driven
 	// values and writes nothing reported).
@@ -50,13 +52,22 @@ const (
 	// RetryPermanentMax caps the backoff of a kind failing with a class a
 	// retry rarely cures (record_too_large, unsupported_version): it
 	// doubles on to 5 min instead of 10 s, so a stuck kind does not retry
-	// and log every few seconds forever (#1761). hub_quota and
-	// entitlement_inactive are not: the zone frees as records go, the
-	// owner may pay any minute.
+	// and log every few seconds forever (#1761). hub_quota (but see
+	// RetryQuotaMax) and entitlement_inactive are not: the zone frees as
+	// records go, the owner may pay any minute.
 	RetryPermanentMax = 5 * time.Minute
+	// RetryQuotaMax caps the backoff of a kind (not an urgent one, nor the
+	// heartbeat: RetryMax) refused for the hub's quota in a cycle that
+	// batches: that cycle goes on past the refusal, so a full zone costs one
+	// request per pending kind, not one per cycle.
+	RetryQuotaMax = time.Minute
 	// RetryRateLimitedMax caps the relay's retry_after_s after RATE_LIMITED,
 	// which replaces the backoff for that failure (the alert pusher's cap).
 	RetryRateLimitedMax = 60 * time.Second
+
+	// pauseWriteGrace is how long a pause waits for a save or delete in
+	// progress before it cancels it: a cancelled write's outcome is unknown.
+	pauseWriteGrace = 10 * time.Second
 )
 
 // ErrNoKeys is returned while the hub has no epoch keys yet, so nothing is read or published
@@ -70,6 +81,14 @@ var errEpochMoved = errors.New("slices: epoch rotated mid-cycle")
 
 // errGrantID: a device_grant item whose id is not a canonical device id.
 var errGrantID = errors.New("slices: device_grant id is not an uppercase device id")
+
+// ErrKeepPublished is what a Source's Items returns (wrapped) when it cannot
+// tell its records now and nothing else must wait for them. The kind's
+// published records stay as they are, neither saved nor deleted, and unlike
+// any other error it is no failure (CycleReport.Kept): no retry before the
+// next full diff, no stuck_since, and the first load goes on without the
+// kind. For a side feature whose absence the phone can bear.
+var ErrKeepPublished = errors.New("slices: the kind stays as published")
 
 // Item is one record of a slice: ID makes the record name "<kind>-<ID>" (the
 // heartbeat's is empty), Payload is the plain JSON (wire.Marshal), Notify the
@@ -94,7 +113,8 @@ type Item struct {
 
 // Source computes one kind's whole current slice: a record missing from what
 // Items returns is deleted from the zone. An Items error skips the kind for
-// the cycle (nothing of it saved or deleted).
+// the cycle (nothing of it saved or deleted) and is a failure of the kind,
+// except ErrKeepPublished.
 type Source interface {
 	Kind() Kind
 	Items(ctx context.Context) ([]Item, error)
@@ -178,11 +198,12 @@ type handledKind struct {
 // CycleReport is what one cycle did. Skipped names records not published
 // this cycle and not hashed, so a later cycle retries them (oversized,
 // unsealable, refused by the transport, an invalid id), and records whose
-// delete the transport refused (still known, so retried too). Deferred holds the
+// delete the transport refused (still known, so retried too); not the records
+// of a write refused whole as unavailable, which is a Stop. Deferred holds the
 // kinds the spacing rule kept back, with the time they may be written.
 // Failed lists the kinds whose source failed, or kept a record it could not
 // rebuild (Item.Keep). Aborted is true when an epoch
-// rotation stopped the cycle. Unfinished lists the kinds the cycle was given
+// rotation or a pause stopped the cycle. Unfinished lists the kinds the cycle was given
 // and did not finish — a failed source, a kind whose save or state write
 // failed (the kinds after it still go, unless the failure is cycle-wide —
 // the transport or the zone refused — or ctx ended: then they are left too), the kinds left by an abort, or
@@ -190,7 +211,7 @@ type handledKind struct {
 // them. Errors holds each failed kind's error (nil when none failed), so
 // Run backs each kind off by its own failure; Stop is the failure that ended
 // the cycle early (cycle-wide, or ctx), by which Run backs off the kinds the
-// cycle never tried. An epoch abort leaves Stop nil.
+// cycle never tried. An epoch abort and a pause leave Stop nil.
 type CycleReport struct {
 	Saved, Deleted int
 	Skipped        []string
@@ -200,12 +221,32 @@ type CycleReport struct {
 	Unfinished     []Kind
 	Errors         map[Kind]error
 	Stop           error
+	stopped        []Kind // the kinds Stop left unsaved
+	batched        bool   // the cycle's changed records may share a Save
+	// FirstRefused names the first record of the write that ended the cycle
+	// by refusing every record as unavailable; "" for any other cycle.
+	FirstRefused string
 	// Joined is the kinds a PublishNow brought into the cycle after it
 	// began (not among the kinds it was asked for).
 	Joined []Kind
+	// Kept is the kinds left as published (ErrKeepPublished): not failed,
+	// and nothing of them was published either.
+	Kept []Kind
+	// paused: Aborted by a pause, so the unfinished kinds without a failure
+	// of their own wait for Resume's full diff, not for a retry.
+	paused bool
 	// pastRetryStarted is each kind the cycle started (read its source)
 	// with the past-retry mark it held then: Run clears those marks only.
 	pastRetryStarted map[Kind]uint64
+}
+
+// firstRefused is FirstRefused for the cycle's failure line (FILES-01: a
+// record name is a kind and an id, as in warnOnce).
+func (rep CycleReport) firstRefused() string {
+	if rep.FirstRefused == "" {
+		return ""
+	}
+	return "; first refused: record " + rep.FirstRefused
 }
 
 // Publisher is the slice publisher. PublishSoon is safe from any goroutine;
@@ -222,6 +263,10 @@ type Publisher struct {
 	// retries); a test replaces them with a fake clock.
 	mono  func() time.Time
 	timer func(d time.Duration) (<-chan time.Time, func())
+	// graceTimer is the wait of a pause for a write in progress
+	// (pauseWriteGrace), apart from timer: PauseFor runs beside Run, so its
+	// timer is not one of Run's sleeps. A test replaces it.
+	graceTimer func(d time.Duration) (<-chan time.Time, func())
 
 	// cycleBlocked, set by tests only, runs when a Cycle finds another one
 	// in progress, before it waits for it.
@@ -230,6 +275,11 @@ type Publisher struct {
 	cycleMu sync.Mutex // one cycle at a time; guards the fields below
 	// lastWrite is when each kind last saved or deleted a record.
 	lastWrite map[Kind]time.Time
+	// alone is the kinds whose last Save (their own, or a batch with them)
+	// failed with ErrUnavailable or the hub's quota, the longest ago first.
+	// Until saved each goes on its own after the batch, in this order, so
+	// that one whose content always fails holds no other back for ever.
+	alone []Kind
 	// warned is record name → payload hash of the last skip logged, so a
 	// stuck record logs once per payload.
 	warned map[string]string
@@ -237,20 +287,20 @@ type Publisher struct {
 	// since one is.
 	// It is set while Run is held too (noteLinkWhileHeld).
 	unlinkedSeen bool
-	// kindRead and kindTransport are the latency stamp of the kind being
-	// published: when its source read began and the transport its first
-	// write went to (set by publishKind).
-	kindRead      time.Time
-	kindTransport transport.Kind
 
-	mu         sync.Mutex      // guards the dirty set, the pause and lastPublish
-	paused     bool            // a hold: no cycle runs, the dirty set waits
-	holds      map[string]bool // the PauseFor reasons held
-	resumed    bool            // Resume: Run's next step is one full diff
-	dirty      map[Kind]bool   // PublishSoon's kinds, due after the debounce
-	firstDirty time.Time       // monotonic, first PublishSoon of the dirty set
-	lastDirty  time.Time       // monotonic, latest PublishSoon
-	nowDirty   map[Kind]bool   // PublishNow's kinds, due at once
+	mu     sync.Mutex      // guards the dirty set, the pause and lastPublish
+	paused bool            // a hold: no cycle runs, the dirty set waits
+	holds  map[string]bool // the PauseFor reasons held
+	// running is the cycle a pause can end (nil: none runs). Cycle sets and
+	// clears it, PauseFor reads it.
+	running    *runningCycle
+	resumed    bool          // Resume: Run's next step is one full diff
+	dirty      map[Kind]bool // PublishSoon's kinds, due after the debounce
+	firstDirty time.Time     // monotonic, first PublishSoon of the dirty set
+	lastDirty  time.Time     // monotonic, latest PublishSoon
+	batch      map[Kind]bool // PublishSoon's kinds collected for one relay Save, due MaxDebounceWait after batchFirst
+	batchFirst time.Time     // monotonic, first PublishSoon of the batch set
+	nowDirty   map[Kind]bool // PublishNow's kinds, due at once
 	// pastRetry is PublishPastRetry's kinds, each with its mark's sequence
 	// number (pastRetrySeq): Run drops their own retry hold and keeps the
 	// mark until a cycle tried the kind (clearPastRetry).
@@ -265,7 +315,10 @@ type Publisher struct {
 	runHeld map[Kind]time.Time
 	// runRetry is the kinds of runHeld that wait out a retry, not their
 	// spacing: a newly linked cycle leaves them out.
-	runRetry    map[Kind]bool
+	runRetry map[Kind]bool
+	// runSolo is the kinds Run asks a cycle to save on their own, ahead of
+	// the batch: PublishNow's.
+	runSolo     map[Kind]bool
 	lastPublish time.Time
 	// stuck is each kind whose last attempt did not go through whole, from
 	// its first such attempt (stuck.go, the heartbeat's stuck_since).
@@ -304,7 +357,8 @@ func NewPublisher(c Config) *Publisher {
 	}
 	p := &Publisher{
 		c: c, spacing: spacing, clock: c.Clock, wake: make(chan struct{}, 1), mono: time.Now, timer: realTimer,
-		lastWrite: map[Kind]time.Time{}, warned: map[string]string{}, dirty: map[Kind]bool{}, nowDirty: map[Kind]bool{}, resignal: map[string]bool{},
+		graceTimer: realTimer,
+		lastWrite:  map[Kind]time.Time{}, warned: map[string]string{}, dirty: map[Kind]bool{}, batch: map[Kind]bool{}, nowDirty: map[Kind]bool{}, resignal: map[string]bool{},
 	}
 	// A failing cycle or source repeats every few seconds: its line reaches
 	// the log once per logreason.RepeatEvery (#1873), on Run's clock.
@@ -318,23 +372,34 @@ func realTimer(d time.Duration) (<-chan time.Time, func()) {
 }
 
 // PublishSoon marks kinds dirty: Run diffs them Debounce after the last call,
-// and never later than MaxDebounceWait after the first one of the burst.
+// and never later than MaxDebounceWait after the first one of the burst. On
+// the relay that is the urgent kinds only: the others wait MaxDebounceWait
+// from the first of them marked, so that one Save carries them all. Neither
+// set moves the other's time.
 func (p *Publisher) PublishSoon(kinds ...Kind) {
 	if len(kinds) == 0 {
 		return
 	}
 	p.tellNudged(kinds, false)
 	now := p.mono()
+	batches := p.transportKind() == transport.KindRelay
 	p.mu.Lock()
-	if len(p.dirty) == 0 {
-		p.firstDirty = now
-	}
 	for _, k := range kinds {
-		if !p.nowDirty[k] {
+		switch {
+		case p.nowDirty[k]:
+		case batches && !slices.Contains(UrgentKinds, k):
+			if len(p.batch) == 0 {
+				p.batchFirst = now
+			}
+			p.batch[k] = true
+		default:
+			if len(p.dirty) == 0 {
+				p.firstDirty = now
+			}
 			p.dirty[k] = true
+			p.lastDirty = now
 		}
 	}
-	p.lastDirty = now
 	p.mu.Unlock()
 	p.poke()
 }
@@ -345,7 +410,7 @@ func (p *Publisher) PublishSoon(kinds ...Kind) {
 func (p *Publisher) DirtyForTest(k Kind) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.dirty[k] || p.nowDirty[k]
+	return p.dirty[k] || p.batch[k] || p.nowDirty[k]
 }
 
 // PublishPastRetry is PublishNow for a change that must reach the phone
@@ -421,6 +486,7 @@ func (p *Publisher) PublishNow(kinds ...Kind) {
 	for _, k := range kinds {
 		p.nowDirty[k] = true
 		delete(p.dirty, k)
+		delete(p.batch, k)
 	}
 	p.mu.Unlock()
 	p.poke()
@@ -457,6 +523,14 @@ func (p *Publisher) setRetryHolds(held map[Kind]time.Time, retrying map[Kind]boo
 	p.runRetry = out
 }
 
+// setSolo hands Cycle a copy of the kinds Run asks to save on their own (nil
+// clears it).
+func (p *Publisher) setSolo(solo map[Kind]bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.runSolo = maps.Clone(solo)
+}
+
 // poke wakes Run.
 func (p *Publisher) poke() {
 	select {
@@ -467,9 +541,9 @@ func (p *Publisher) poke() {
 
 // Pause stops publishing (spec §7.3, a headless hub with no paying phone):
 // no cycle runs until Resume, and the kinds marked meanwhile stay dirty. It
-// returns once a cycle already running has ended, so nothing is saved or
-// deleted after it. Pause and Resume hold and release the admission gate's
-// own reason ("") of PauseFor/ResumeFor.
+// ends a cycle already running and returns once that has ended (PauseFor), so
+// the publisher sends nothing after it. Pause and Resume hold and release the
+// admission gate's own reason ("") of PauseFor/ResumeFor.
 func (p *Publisher) Pause() { p.PauseFor("") }
 
 // Resume ends a Pause: Run's next step is one full diff, which covers what
@@ -478,8 +552,15 @@ func (p *Publisher) Resume() { p.ResumeFor("") }
 
 // PauseFor holds the publisher for reason. Holds are a set: it runs again
 // only once every reason was released, so one pauser (the transport switch)
-// never lifts another's (the admission gate). It returns once a cycle
-// already running has ended.
+// never lifts another's (the admission gate). A cycle already running ends:
+// its reads are cancelled at once, and the one Save or Delete call in progress
+// has pauseWriteGrace to send all its requests (its chunks, the relay's asset
+// uploads; an alert's signals too), answer and be recorded before it is
+// cancelled, unrecorded as a whole even if some chunks landed. PauseFor
+// returns once the cycle has ended; only a source or transport call that
+// ignores its context holds it longer. A cancelled write's outcome is unknown:
+// it may have reached the zone, and the CloudKit bridge, which has no cancel,
+// may still finish it after PauseFor returned.
 func (p *Publisher) PauseFor(reason string) {
 	p.mu.Lock()
 	if p.holds == nil {
@@ -487,7 +568,20 @@ func (p *Publisher) PauseFor(reason string) {
 	}
 	p.holds[reason] = true
 	p.paused = true
+	run := p.running
+	if run != nil {
+		run.cancelReads() // under mu: whoever sees the hold sees the reads cancelled
+	}
 	p.mu.Unlock()
+	if run != nil {
+		fired, stop := p.graceTimer(pauseWriteGrace)
+		select {
+		case <-run.ended:
+		case <-fired:
+			run.cancelWrites()
+		}
+		stop()
+	}
 	p.cycleMu.Lock()
 	p.cycleMu.Unlock() //nolint:staticcheck // SA2001: only waits for the running cycle
 }
@@ -533,14 +627,25 @@ func (p *Publisher) LastPublishAt() (time.Time, bool) {
 }
 
 // dirtyDue is when the next dirty kinds are due: at once with a PublishNow
-// kind, else the debounce's; ok is false when nothing is dirty.
+// kind, else the earlier of the debounce's and the batch window's; ok is false
+// when nothing is dirty.
 func (p *Publisher) dirtyDue(now time.Time) (time.Time, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if len(p.nowDirty) > 0 {
 		return now, true
 	}
-	return p.debounceDueLocked()
+	due, ok := p.debounceDueLocked()
+	if at, batch := p.batchDueLocked(); batch && (!ok || at.Before(due)) {
+		return at, true
+	}
+	return due, ok
+}
+
+// batchDueLocked is the end of the relay batch's window, fixed at its first
+// mark.
+func (p *Publisher) batchDueLocked() (time.Time, bool) {
+	return p.batchFirst.Add(MaxDebounceWait), len(p.batch) > 0
 }
 
 func (p *Publisher) debounceDueLocked() (time.Time, bool) {
@@ -554,23 +659,24 @@ func (p *Publisher) debounceDueLocked() (time.Time, bool) {
 	return due, true
 }
 
-// takeDue empties and returns the dirty kinds due at now: PublishNow's, and
-// PublishSoon's once their debounce is over.
-func (p *Publisher) takeDue(now time.Time) []Kind {
+// takeDue empties and returns the dirty kinds due at now: PublishNow's (nudged
+// too), PublishSoon's once their debounce is over, and the relay batch's once
+// its window is.
+func (p *Publisher) takeDue(now time.Time) (due, nudged []Kind) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	out := make([]Kind, 0, len(p.nowDirty)+len(p.dirty))
-	for k := range p.nowDirty {
-		out = append(out, k)
-	}
+	nudged = slices.Collect(maps.Keys(p.nowDirty))
 	clear(p.nowDirty)
-	if due, ok := p.debounceDueLocked(); ok && !now.Before(due) {
-		for k := range p.dirty {
-			out = append(out, k)
-		}
+	due = slices.Clone(nudged)
+	if at, ok := p.debounceDueLocked(); ok && !now.Before(at) {
+		due = slices.AppendSeq(due, maps.Keys(p.dirty))
 		clear(p.dirty)
 	}
-	return out
+	if at, ok := p.batchDueLocked(); ok && !now.Before(at) {
+		due = slices.AppendSeq(due, maps.Keys(p.batch))
+		clear(p.batch)
+	}
+	return due, nudged
 }
 
 // joinable says whether a cycle may take k mid-cycle: without a linked
@@ -605,12 +711,16 @@ func (p *Publisher) takeNowDuring(done []Kind, take func(Kind) bool) []Kind {
 	return out
 }
 
-// takeDirty empties both dirty sets (a full diff covers them).
-func (p *Publisher) takeDirty() {
+// takeDirty empties every dirty set (a full diff covers them); nudged is
+// PublishNow's kinds.
+func (p *Publisher) takeDirty() (nudged []Kind) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	nudged = slices.Collect(maps.Keys(p.nowDirty))
 	clear(p.dirty)
+	clear(p.batch)
 	clear(p.nowDirty)
+	return nudged
 }
 
 // fullKinds is what a full diff at now covers: nil (every kind) unless some
@@ -642,6 +752,15 @@ func (p *Publisher) fullKinds(now time.Time, held map[Kind]time.Time) []Kind {
 // RetryRateLimitedMax), else the kind's backoff, doubled from RetryFirst to
 // RetryMax (RetryPermanentMax for a permanent class).
 func retryWait(err error, backoff *time.Duration) time.Duration {
+	limit := RetryMax
+	if permanentFailure(err) {
+		limit = RetryPermanentMax
+	}
+	return retryWaitUpTo(err, backoff, limit)
+}
+
+// retryWaitUpTo is retryWait with the backoff's cap given.
+func retryWaitUpTo(err error, backoff *time.Duration, limit time.Duration) time.Duration {
 	if errors.Is(err, transport.ErrRateLimited) {
 		d := relay.RetryAfter(err)
 		if d <= 0 {
@@ -649,23 +768,55 @@ func retryWait(err error, backoff *time.Duration) time.Duration {
 		}
 		return min(d, RetryRateLimitedMax)
 	}
-	limit := RetryMax
-	if permanentFailure(err) {
-		limit = RetryPermanentMax
-	}
 	*backoff = min(max(*backoff*2, RetryFirst), limit)
 	return *backoff
 }
 
+// retried is the unfinished kinds that wait for a retry: not those a pause cut
+// off, which Resume's full diff covers at once.
+func (rep CycleReport) retried() []Kind {
+	if !rep.paused {
+		return rep.Unfinished
+	}
+	var out []Kind
+	for _, k := range rep.Unfinished {
+		if rep.Errors[k] != nil || slices.Contains(rep.Failed, k) {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// retryWaitOf is retryWait for kind k of the cycle, with RetryQuotaMax where
+// it applies.
+func (rep CycleReport) retryWaitOf(k Kind, err error, backoff *time.Duration) time.Duration {
+	if rep.batched && errors.Is(err, transport.ErrHubQuota) && k != KindHeartbeat && !slices.Contains(UrgentKinds, k) {
+		return retryWaitUpTo(err, backoff, RetryQuotaMax)
+	}
+	return retryWait(err, backoff)
+}
+
+// earliest is the first of t and the times of held.
+func earliest(t time.Time, held map[Kind]time.Time) time.Time {
+	for _, at := range held {
+		if at.Before(t) {
+			t = at
+		}
+	}
+	return t
+}
+
 // retryErr is the failure unfinished kind k backs off by, err being the
-// cycle's error: its own failure; for a kind the cycle never tried, what
-// stopped it (not every kind's joined errors: an earlier kind's
+// cycle's error: its own failure; for a kind the cycle never tried or
+// read and did not save, what stopped it (not every kind's joined errors: an earlier kind's
 // record_too_large is not its class); nil (the plain backoff) for a failed
 // source or an epoch abort.
 func (rep CycleReport) retryErr(k Kind, err error) error {
 	switch e, ok := rep.Errors[k]; {
 	case ok:
 		return e
+	case slices.Contains(rep.stopped, k):
+		return rep.Stop
 	case slices.Contains(rep.Failed, k):
 		return nil
 	case rep.Stop != nil:
@@ -703,6 +854,22 @@ func permanentFailure(err error) bool {
 	return false
 }
 
+// noteCycleFailure logs a failed cycle and reports it to OnError. The log
+// line is keyed by the reason alone: the kinds retried vary from cycle to
+// cycle through one outage (#1873). A write refused whole has a key of its
+// own, so that a failed call's line does not hold back the record it names.
+func (p *Publisher) noteCycleFailure(rep CycleReport, err error) {
+	why := logreason.With(errClass(err), err)
+	key := "cycle " + why
+	if rep.FirstRefused != "" {
+		key += " refused whole"
+	}
+	p.failLog.Keyed(key, fmt.Sprintf("hub slices: publish cycle failed (%s)%s; kinds retried: %s", why, rep.firstRefused(), kindList(rep.retried())))
+	if p.c.OnError != nil {
+		p.c.OnError(err)
+	}
+}
+
 // Run publishes until ctx ends (it returns ctx.Err()): a full cycle at once
 // and every FullDiffEvery, the dirty kinds after their debounce, the kinds
 // the spacing rule deferred once it allows them, and the kinds a cycle did
@@ -716,6 +883,7 @@ func (p *Publisher) Run(ctx context.Context) error {
 	retrying := map[Kind]bool{}         // kinds whose held time is a retry, not their spacing
 	rateLimited := map[Kind]bool{}      // of retrying, those the relay's RATE_LIMITED holds
 	applied := map[Kind]uint64{}        // the past-retry mark each kind's holds were dropped for
+	solo := map[Kind]bool{}             // PublishNow's kinds until a cycle tried to save them: never held behind the batch
 	var retryOn transport.Kind          // the transport the retries above failed on
 	nextFull := p.mono()
 	for {
@@ -764,6 +932,7 @@ func (p *Publisher) Run(ctx context.Context) error {
 			}
 		}
 		for k, seq := range marks {
+			solo[k] = true
 			if applied[k] == seq {
 				continue
 			}
@@ -779,15 +948,16 @@ func (p *Publisher) Run(ctx context.Context) error {
 			p.pastRetryHook()
 		}
 		var (
-			kinds []Kind
-			full  = !now.Before(nextFull)
+			kinds, due, nudged []Kind
+			full               = !now.Before(nextFull)
 		)
 		if full {
-			p.takeDirty()
+			nudged = p.takeDirty()
 			kinds = p.fullKinds(now, held)
 			nextFull = now.Add(FullDiffEvery)
 		} else {
-			for _, k := range p.takeDue(now) {
+			due, nudged = p.takeDue(now)
+			for _, k := range due {
 				// A kind held for its spacing or a retry goes at that time
 				// (it reads the latest state then), never earlier.
 				if at, ok := held[k]; !ok || !now.Before(at) {
@@ -810,33 +980,37 @@ func (p *Publisher) Run(ctx context.Context) error {
 				}
 			}
 		}
+		for _, k := range nudged {
+			solo[k] = true
+		}
 		if (full && kinds == nil) || len(kinds) > 0 {
 			p.setHolds(held)
 			p.setRetryHolds(held, retrying)
+			// Read before the cycle: a pause that ends it lets the switcher
+			// swap the transport before Run is back here, and the retries
+			// below belong to the transport the cycle ran on.
+			ranOn := p.transportKind()
+			p.setSolo(solo)
 			rep, err := p.Cycle(ctx, kinds)
+			p.setSolo(nil)
 			p.setHolds(nil)
 			p.setRetryHolds(nil, nil)
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			if err != nil {
-				// Keyed by the reason alone: the kinds retried vary from
-				// cycle to cycle through one outage (#1873).
-				why := logreason.With(errClass(err), err)
-				p.failLog.Keyed("cycle "+why, fmt.Sprintf("hub slices: publish cycle failed (%s); kinds retried: %s", why, kindList(rep.Unfinished)))
-				if p.c.OnError != nil {
-					p.c.OnError(err)
-				}
+				p.noteCycleFailure(rep, err)
 			}
 			after := p.mono()
 			clockNow := p.clock()
-			retryOn = p.transportKind()
+			retryOn = ranOn
 			// A kind a PublishNow brought in mid-cycle is settled like the
 			// kinds asked for: its expired hold and retry are spent (before
 			// a spacing deferral installs its new hold).
 			for _, k := range rep.Joined {
 				delete(held, k)
 				delete(retrying, k)
+				solo[k] = true
 			}
 			for k, at := range rep.Deferred {
 				held[k] = after.Add(max(0, at.Sub(clockNow)))
@@ -850,21 +1024,25 @@ func (p *Publisher) Run(ctx context.Context) error {
 			for _, k := range tried {
 				if _, deferred := rep.Deferred[k]; !deferred && !slices.Contains(rep.Unfinished, k) {
 					delete(backoff, k)
+					delete(solo, k)
 				}
 			}
 			p.clearPastRetry(rep.pastRetryStarted)
 			if rep.Aborted {
-				// An epoch abort is no failure of the kinds it never
+				// An abort is no failure of the kinds it never
 				// started: their marks drop the abort's hold again, so they
 				// go at once.
 				for _, k := range rep.Unfinished {
 					delete(applied, k)
 				}
 			}
-			for _, k := range rep.Unfinished {
+			for _, k := range rep.retried() {
 				b := backoff[k]
 				kerr := rep.retryErr(k, err)
-				wait := retryWait(kerr, &b)
+				wait := rep.retryWaitOf(k, kerr, &b)
+				if rep.Errors[k] != nil {
+					delete(solo, k) // it had its turn ahead of the batch
+				}
 				backoff[k] = b
 				if at, ok := held[k]; !ok || at.Before(after.Add(wait)) {
 					held[k] = after.Add(wait)
@@ -878,12 +1056,7 @@ func (p *Publisher) Run(ctx context.Context) error {
 		if due, ok := p.dirtyDue(now); ok && due.Before(deadline) {
 			deadline = due
 		}
-		for _, at := range held {
-			if at.Before(deadline) {
-				deadline = at
-			}
-		}
-		fired, stop := p.timer(deadline.Sub(now))
+		fired, stop := p.timer(earliest(deadline, held).Sub(now))
 		select {
 		case <-ctx.Done():
 			stop()
@@ -895,7 +1068,9 @@ func (p *Publisher) Run(ctx context.Context) error {
 	}
 }
 
-// Cycle diffs kinds (nil: every kind with a source), urgent kinds first:
+// Cycle diffs kinds (nil: every kind with a source) in publishOrder, the
+// heartbeat and then the urgent kinds first, and the heartbeat once more at
+// the end when its restamp fell due meanwhile (heartbeatDueAgain):
 // each changed record is sealed and saved, its payload hash recorded with
 // its wire name, and each record gone from its source deleted. Without a
 // linked phone only UnlinkedKinds are diffed; the first cycle that sees a
@@ -906,13 +1081,26 @@ func (p *Publisher) Run(ctx context.Context) error {
 // retry (the relay's retry_after_s too), and then it is not that completed
 // cycle; the count does not wait for a heartbeat left out this way. A
 // kind written less than the spacing ago is not read and comes back in
-// Deferred. A record that cannot be sealed or is refused is skipped (logged
-// once per payload); a source error skips its kind. A kind whose save or
-// state write fails is left unfinished and the cycle goes on with the rest
-// (#1761), unless the failure is cycle-wide (the transport or the zone
-// refused) or ctx ended: then it stops there. Every failure comes back in
-// the cycle's (joined) error.
-func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error) {
+// Deferred. On the relay the changed records of the kinds that are not urgent
+// go in one Save, and a kind whose own save keeps failing, the heartbeat too,
+// goes last (batch.go). A record that cannot be sealed or is refused is
+// skipped (logged once per payload), unless the write refused every record as
+// unavailable: that is a failure of the write, and cycle-wide (refusedWhole).
+// A source error skips its kind. A kind whose save or state write fails is
+// left unfinished and the cycle goes on with the rest (#1761), unless the
+// failure is cycle-wide (the transport or the zone refused; a cycle that
+// batches goes on past the quota) or ctx ended: then it stops there. Every
+// failure comes back in the cycle's (joined) error. A pause (PauseFor) ends
+// the cycle, Aborted, with the kinds it interrupted (all those of a batch) and
+// those after them in Unfinished, and is no failure:
+// a read ends at once, and no Save or Delete call begins after the pause but
+// an alert's signals, which follow their alert. The one call in progress may
+// send all its requests (its chunks, the relay's asset uploads) within
+// pauseWriteGrace and is recorded when it answers by then. One that outlives
+// the grace, be it by its last chunk, is cancelled and unrecorded as a whole,
+// as when the daemon stops in one: its outcome is unknown and the next full
+// diff writes it again.
+func (p *Publisher) Cycle(caller context.Context, kinds []Kind) (CycleReport, error) {
 	if !p.cycleMu.TryLock() {
 		if p.cycleBlocked != nil {
 			p.cycleBlocked()
@@ -920,29 +1108,22 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 		p.cycleMu.Lock()
 	}
 	defer p.cycleMu.Unlock()
-	var handled []handledKind
-	defer func() { p.stampCycleDone(handled) }()
 	rep := CycleReport{Deferred: map[Kind]time.Time{}}
-	p.mu.Lock()
-	paused, retryHeld := p.paused, p.runRetry // the map is replaced, never written
-	p.mu.Unlock()
+	run := cycleRun{p: p, rep: &rep, ready: map[Kind]*prepared{}}
+	defer func() { p.stampCycleDone(run.handled) }()
+	ctx, end, paused, retryHeld := p.beginCycle(caller, &run)
+	defer end()
 	if paused {
 		// Paused after Run chose to cycle: nothing is read or written.
-		rep.Aborted = true
-		rep.Unfinished = kinds
-		if kinds == nil {
-			rep.Unfinished = p.sourceKinds()
-		}
+		rep.Aborted, rep.paused = true, true
+		rep.Unfinished = p.askedKinds(kinds)
 		return rep, nil
 	}
 	linked := true
 	if p.c.Linked != nil {
 		var err error
 		if linked, err = p.c.Linked(); err != nil {
-			rep.Unfinished = kinds
-			if kinds == nil {
-				rep.Unfinished = p.sourceKinds()
-			}
+			rep.Unfinished = p.askedKinds(kinds)
 			return rep, fmt.Errorf("slices: reading the link state: %w", err)
 		}
 	}
@@ -965,16 +1146,8 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 			return slices.Contains(kinds, k)
 		}
 	}
-	order := publishOrder
-	if newlyLinked {
-		order = fillOrder
-	}
-	var todo []Kind
-	for _, k := range order {
-		if in(k) && len(p.sourcesOf(k)) > 0 {
-			todo = append(todo, k)
-		}
-	}
+	rep.batched = linked && !newlyLinked && p.transportKind() == transport.KindRelay
+	todo := p.kindsToDo(run.order(newlyLinked), in)
 	// A kind asked for that this cycle cannot publish (no source, no
 	// linked phone) is settled: its past-retry mark goes, or Run would ask
 	// for it again at once.
@@ -983,106 +1156,165 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 			p.startPastRetry(k, &rep)
 		}
 	}
-	var (
-		errs             []error
-		tried, published int
-	)
-	for i := 0; i < len(todo); i++ {
+	run.todo = todo
+	for i := 0; run.moreToDo(ctx, i); i++ {
 		// A newly linked cycle first tries its kinds of firstOfFill, then
 		// counts the others (once per fill), then publishes them.
-		beforeCount := newlyLinked && slices.ContainsFunc(todo[i:], func(k Kind) bool { return slices.Contains(firstOfFill, k) })
+		beforeCount := newlyLinked && slices.ContainsFunc(run.todo[i:], func(k Kind) bool { return slices.Contains(firstOfFill, k) })
 		if newlyLinked && !beforeCount {
-			p.countFill(ctx)
+			p.countFill(ctx.read)
 		}
-		if i > 0 {
-			todo = p.joinNow(todo, i, linked, beforeCount, &rep)
+		if ctx.paused() {
+			run.endPaused(run.waiting(i))
+			return run.end()
 		}
-		k := todo[i]
-		srcs := p.sourcesOf(k)
-		now := p.clock()
-		if last, ok := p.lastWrite[k]; ok && now.Sub(last) < p.spacing {
-			rep.Deferred[k] = last.Add(p.spacing)
+		if i > 0 || len(run.ready) > 0 {
+			run.joinNow(i, linked, beforeCount)
+		}
+		if len(run.group) > 0 && (i == len(run.todo) || run.last(run.todo[i])) {
+			next, stop := run.saveGroup(ctx, i)
+			if stop {
+				return run.end()
+			}
+			i = next - 1
 			continue
 		}
-		tried++
-		skipped := len(rep.Skipped)
-		p.startPastRetry(k, &rep)
-		wrote, err := p.publishKind(ctx, k, srcs, &rep)
-		if err == nil && !slices.Contains(rep.Failed, k) {
-			p.kindPublished(k)
-			published++
-			if p.c.Latency != nil {
-				handled = append(handled, p.handledStamp(k))
+		k := run.todo[i]
+		pr := run.ready[k]
+		delete(run.ready, k)
+		if pr == nil {
+			now := p.clock()
+			if last, ok := p.lastWrite[k]; ok && now.Sub(last) < p.spacing {
+				rep.Deferred[k] = last.Add(p.spacing)
+				continue
+			}
+			run.read = append(run.read, k)
+			p.startPastRetry(k, &rep)
+			var (
+				ok  bool
+				err error
+			)
+			pr = &prepared{kind: k, now: now}
+			if ok, err = p.prepareKind(ctx, pr, &rep); !ok || err != nil {
+				if run.settle(ctx, pr, err, run.waiting(i+1)) {
+					return run.end()
+				}
+				continue
 			}
 		}
-		if !errors.Is(err, errEpochMoved) {
-			p.noteKindOutcome(k, err == nil && !slices.Contains(rep.Failed, k) && len(rep.Skipped) == skipped, now)
-		}
-		p.noteFill(ctx, k, slices.Contains(rep.Failed, k), err)
-		if wrote {
-			p.lastWrite[k] = now
-			if err == nil {
-				p.stampSaved(k)
+		if run.batchable(pr) {
+			if run.groupBytes+pr.bytes > batchBytes {
+				run.ready[k] = pr
+				next, stop := run.saveGroup(ctx, i)
+				if stop {
+					return run.end()
+				}
+				i = next - 1
+				continue
 			}
-		}
-		if errors.Is(err, errEpochMoved) {
-			log.Printf("hub slices: epoch rotated while %s was sealed: the rest is resealed next cycle", k)
-			rep.Aborted = true
-			rep.Unfinished = append(rep.Unfinished, todo[i:]...)
-			p.notePublished(tried, published)
-			return rep, errors.Join(errs...)
-		}
-		if err == nil {
+			run.group = append(run.group, pr)
+			run.groupBytes += pr.bytes
 			continue
 		}
-		// One kind's failure (a record the transport refuses as too large,
-		// a state write) does not hold the others back (#1761): the rest
-		// still go and only this kind is retried. A stop (ctx) or a failure
-		// of the whole transport or zone (cycleWide: the relay closed
-		// mid-way, the bridge gone, the zone's quota, rate limiting) ends
-		// the cycle: every later kind would fail the same way, so they wait
-		// for the retry.
-		if !slices.Contains(rep.Unfinished, k) { // a kept record already left it unfinished
-			rep.Unfinished = append(rep.Unfinished, k)
-		}
-		if rep.Errors == nil {
-			rep.Errors = map[Kind]error{}
-		}
-		rep.Errors[k] = err
-		errs = append(errs, err)
-		if ctx.Err() != nil || cycleWide(err) {
-			if ctx.Err() == nil {
-				p.voidFailures(todo[i:])
-			}
-			rep.Unfinished = append(rep.Unfinished, todo[i+1:]...)
-			rep.Stop = err
-			p.notePublished(tried, published)
-			return rep, errors.Join(errs...)
+		if run.settle(ctx, pr, p.finishKind(ctx, pr, &rep), run.waiting(i+1)) {
+			return run.end()
 		}
 	}
-	if newlyLinked && len(errs) == 0 && !slices.ContainsFunc(p.sourceKinds(), leftOut) {
+	if newlyLinked && len(run.errs) == 0 && !slices.ContainsFunc(p.sourceKinds(), leftOut) {
 		p.unlinkedSeen = false
 	}
 	p.endFill()
-	p.notePublished(tried, published)
-	return rep, errors.Join(errs...)
+	return run.end()
 }
 
-// joinNow puts the kinds of a PublishNow that came in while todo[:i] were
-// saved next, ahead of the kinds still waiting (an applied action's answer is
-// not held to the end of a full diff); a kind already tried this cycle waits
-// for Run. Before the count only firstOfFill kinds join; another keeps its
-// mark and joins right after it.
-func (p *Publisher) joinNow(todo []Kind, i int, linked, beforeCount bool, rep *CycleReport) []Kind {
-	extra := p.takeNowDuring(todo[:i], func(k Kind) bool {
-		return joinable(linked, k) && (!beforeCount || slices.Contains(firstOfFill, k))
-	})
-	if len(extra) == 0 {
-		return todo
+// runningCycle is what a pause needs of the cycle it ends.
+type runningCycle struct {
+	cancelReads, cancelWrites context.CancelFunc
+	ended                     chan struct{} // closed when the cycle is over
+}
+
+// cycleCtx is a cycle's contexts. read ends with a pause, and every request
+// (a source read, a transport write) is preceded by a look at it; write is
+// what the transport's saves and deletes run under and outlives the pause by
+// up to pauseWriteGrace. Both end with caller, the context Cycle was given.
+type cycleCtx struct {
+	caller, read, write context.Context
+}
+
+// paused: a pause ended the cycle (a Resume since does not undo it). The
+// caller's own end is not a pause.
+func (c cycleCtx) paused() bool { return c.read.Err() != nil && c.caller.Err() == nil }
+
+// cut: err is the pause's doing, not the kind's. Any other error (a refusal
+// that came with the pause) is the kind's own.
+func (c cycleCtx) cut(err error) bool { return c.paused() && errors.Is(err, context.Canceled) }
+
+// beginCycle, under cycleMu, gives a cycle its contexts, which a PauseFor
+// cancels until end is called, and reads the pause, Run's retry holds and the
+// kinds c is not to batch.
+func (p *Publisher) beginCycle(caller context.Context, c *cycleRun) (ctx cycleCtx, end func(), paused bool, retryHeld map[Kind]bool) {
+	read, cancelReads := context.WithCancel(caller)
+	write, cancelWrites := context.WithCancel(caller)
+	run := &runningCycle{cancelReads: cancelReads, cancelWrites: cancelWrites, ended: make(chan struct{})}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.paused {
+		p.running = run // set with the pause read: no pause falls between
 	}
-	rep.Joined = append(rep.Joined, extra...)
-	rest := slices.DeleteFunc(slices.Clone(todo[i:]), func(k Kind) bool { return slices.Contains(extra, k) })
-	return append(append(todo[:i:i], extra...), rest...)
+	c.solo = map[Kind]bool{}
+	maps.Copy(c.solo, p.runSolo)
+	end = func() {
+		p.mu.Lock()
+		p.running = nil
+		p.mu.Unlock()
+		close(run.ended)
+		cancelReads()
+		cancelWrites()
+	}
+	return cycleCtx{caller, read, write}, end, p.paused, p.runRetry // the map is replaced, never written
+}
+
+// askedKinds is the kinds a cycle was given: nil means every one with a
+// source.
+func (p *Publisher) askedKinds(kinds []Kind) []Kind {
+	if kinds == nil {
+		return p.sourceKinds()
+	}
+	return kinds
+}
+
+// kindsToDo is the kinds of order that in takes and that have a source.
+func (p *Publisher) kindsToDo(order []Kind, in func(Kind) bool) []Kind {
+	var todo []Kind
+	for _, k := range order {
+		if in(k) && len(p.sourcesOf(k)) > 0 {
+			todo = append(todo, k)
+		}
+	}
+	return todo
+}
+
+// heartbeatDueAgain says whether a cycle that has come to the end of todo
+// publishes the heartbeat once more: its first place found no restamp due, or
+// made one, and the later kinds then took so long that one is due now. The
+// question reads no accounts. A heartbeat the cycle did not diff, deferred or
+// left unfinished has a time of its own in Run; one whose record was skipped
+// (refused, unsealable) goes with the next cycle that diffs it.
+func (p *Publisher) heartbeatDueAgain(todo []Kind, rep CycleReport) bool {
+	places := 0
+	for _, k := range todo {
+		if k == KindHeartbeat {
+			places++
+		}
+	}
+	if _, deferred := rep.Deferred[KindHeartbeat]; places != 1 || deferred ||
+		slices.Contains(rep.Unfinished, KindHeartbeat) || slices.Contains(rep.Skipped, string(KindHeartbeat)) {
+		return false
+	}
+	return slices.ContainsFunc(p.sourcesOf(KindHeartbeat), func(s Source) bool {
+		h, ok := s.(interface{ restampDue() bool })
+		return ok && h.restampDue()
+	})
 }
 
 // notePublished moves LastPublishAt (the heartbeat's last_publish_at) to
@@ -1145,65 +1377,23 @@ type pushed struct {
 	resignal             bool
 }
 
-// publishKind diffs one kind; wrote is true when it saved or deleted a record.
-func (p *Publisher) publishKind(ctx context.Context, k Kind, srcs []Source, rep *CycleReport) (wrote bool, err error) {
-	epoch, err := latestEpoch(p.c.Store.Epochs())
-	if err != nil {
-		return false, err
-	}
-	p.trackEpoch(epoch)
-	p.fillEpoch(epoch)
-	known, err := p.c.Store.SliceHashes(string(k))
-	if err != nil {
-		return false, err
-	}
-	p.kindRead, p.kindTransport = p.clock(), ""
-	items, ok, err := p.readItems(ctx, k, srcs, rep)
-	if !ok || err != nil {
-		return false, err
-	}
-	if k == KindDeviceGrant {
-		// A keybox payload carries epoch keys: wiped once sealed.
-		defer func() {
-			for _, it := range items {
-				clear(it.Payload)
-			}
-		}()
-	}
-	// A stop during the reads (the heartbeat's accounts read, which may not
-	// heed ctx) writes nothing, whatever the transport does with an ended ctx.
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-
-	var resignal map[string]bool
-	if k == KindAskAlert {
-		resignal = p.resignalWanted()
-	}
-	saves, pending, seen := p.diffItems(k, items, known, resignal, rep)
-	if len(saves) > 0 {
-		if wrote, err = p.saveChanged(ctx, k, epoch, saves, pending, rep); err != nil {
-			return wrote, err
-		}
-	}
-	if k == KindAskAlert {
-		// An alert asked for that the slice no longer has resolved before
-		// it was signalled: nothing is left to write for it.
-		p.resignalGone(resignal, items)
-	}
-	deleted, err := p.deleteGone(ctx, k, known, seen, rep)
-	return wrote || deleted, err
-}
-
 // readItems reads every source of k. ok is false, with no error, when a
-// source failed (the kind is skipped this cycle and retried); an error is
-// the cycle's context ending.
+// source failed (the kind is skipped this cycle and retried) or asked to keep
+// what is published (ErrKeepPublished); an error is the cycle's context
+// ending, whatever the source then answered.
 func (p *Publisher) readItems(ctx context.Context, k Kind, srcs []Source, rep *CycleReport) (items []Item, ok bool, err error) {
 	for _, s := range srcs {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
 		got, err := s.Items(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, false, ctx.Err()
+			}
+			if errors.Is(err, ErrKeepPublished) {
+				rep.Kept = append(rep.Kept, k)
+				return nil, false, nil // the source logs why
 			}
 			p.failLog.Printf("hub slices: %s source failed (%s): kind skipped this cycle", k, logreason.With(errClass(err), err))
 			rep.Failed = append(rep.Failed, k)
@@ -1275,22 +1465,38 @@ func (p *Publisher) diffItems(k Kind, items []Item, known map[string]state.Slice
 	return saves, pending, seen
 }
 
-// saveChanged saves k's changed records in one Save, then their signals,
-// and records the hashes of those saved in one transaction (refused while
-// the epoch moved since the cycle read it); wrote is true when any was saved.
-func (p *Publisher) saveChanged(ctx context.Context, k Kind, epoch uint32, saves []transport.SaveItem, pending []pushed, rep *CycleReport) (wrote bool, err error) {
+// saveChanged saves pr's changed records in one Save and records them. A save
+// that refused every record as unavailable is an error, as a failed call is
+// (refusedWhole).
+func (p *Publisher) saveChanged(ctx cycleCtx, pr *prepared, rep *CycleReport) error {
 	// One Save per kind, not chunked here: after a rotation or a new phone
 	// a big kind goes as one Save of up to N sealed records. The transport
 	// splits it: the relay transport into ~1 MiB requests, the CloudKit
 	// bridge into CloudKit-sized ones (#1761).
-	p.noteWriteTransport()
-	outs, err := p.c.Transport.Save(ctx, saves)
+	if err := ctx.read.Err(); err != nil {
+		return err // a stop or a pause while the records were sealed
+	}
+	p.noteWriteTransport(pr)
+	outs, err := p.c.Transport.Save(ctx.write, pr.saves)
 	if err != nil {
-		return false, fmt.Errorf("slices: saving %s: %w", k, err)
+		return fmt.Errorf("slices: saving %s: %w", pr.kind, err)
 	}
-	if len(outs) != len(saves) {
-		return false, fmt.Errorf("slices: saving %s: %d outcomes for %d records", k, len(outs), len(saves))
+	if len(outs) != len(pr.saves) {
+		return fmt.Errorf("slices: saving %s: %d outcomes for %d records", pr.kind, len(outs), len(pr.saves))
 	}
+	if err := refusedWhole("saving "+string(pr.kind), pr.pending[0].name, outs, rep); err != nil {
+		return err
+	}
+	pr.wrote, err = p.recordSaved(ctx, pr, outs, rep)
+	return err
+}
+
+// recordSaved follows a Save of pr's records, outs being their outcomes: it
+// saves the signals of those saved and records their hashes in one
+// transaction (refused while the epoch moved since the cycle read it); wrote
+// is true when any was saved.
+func (p *Publisher) recordSaved(ctx cycleCtx, pr *prepared, outs []transport.Outcome, rep *CycleReport) (wrote bool, err error) {
+	k, saves, pending := pr.kind, pr.saves, pr.pending
 	var (
 		done     []pushed
 		accepted []secure.Record
@@ -1309,11 +1515,11 @@ func (p *Publisher) saveChanged(ctx context.Context, k Kind, epoch uint32, saves
 		p.warnOnce(pending[i].name, pending[i].hash, "refused by the transport ("+why+")")
 	}
 	p.countSaved(k, accepted)
-	if done, err = p.saveSignals(ctx, done, rep); err != nil {
-		return true, err
-	}
+	// Sent after a pause too, within its grace: an alert whose signal is left
+	// out is in the zone unrecorded, and no phone hears of it.
+	done, sigErr := p.saveSignals(ctx.write, done, rep)
 	if len(done) == 0 {
-		return false, nil
+		return sigErr != nil, sigErr
 	}
 	at := p.clock()
 	// Recorded even when ctx ended after the Save (and its signals): a
@@ -1321,12 +1527,12 @@ func (p *Publisher) saveChanged(ctx context.Context, k Kind, epoch uint32, saves
 	// every later delete (deleteGone, the policy wipe of a stopped hub).
 	// A stop during a write, or between an alert and its signal, still
 	// leaves the outcome unknown and nothing recorded.
-	err = p.c.Store.WithTx(context.WithoutCancel(ctx), func(tx *sql.Tx) error {
+	err = p.c.Store.WithTx(context.WithoutCancel(ctx.write), func(tx *sql.Tx) error {
 		now, err := latestEpoch(state.EpochsTx(tx))
 		if err != nil {
 			return err
 		}
-		if now != epoch {
+		if now != pr.epoch {
 			return errEpochMoved
 		}
 		for _, d := range done {
@@ -1337,9 +1543,10 @@ func (p *Publisher) saveChanged(ctx context.Context, k Kind, epoch uint32, saves
 		return nil
 	})
 	if err != nil {
-		return true, err
+		return true, errors.Join(err, sigErr)
 	}
 	rep.Saved += len(done)
+	pr.recorded = true
 	for _, d := range done {
 		delete(p.warned, d.name)
 	}
@@ -1349,19 +1556,44 @@ func (p *Publisher) saveChanged(ctx context.Context, k Kind, epoch uint32, saves
 			p.c.OnSaved(k, d.id, at, false)
 		}
 	}
-	return true, nil
+	return true, sigErr
 }
 
-// deleteGone deletes from the zone k's records its sources no longer list
-// (an alert with its signal) and forgets those deleted; deleted is true
-// when any was.
-func (p *Publisher) deleteGone(ctx context.Context, k Kind, known map[string]state.SliceRecord, seen map[string]bool, rep *CycleReport) (deleted bool, err error) {
+// refusedWhole is the failure of a write (doing, whose first record is
+// first) that refused every record as unavailable: the transport does not
+// answer, which says nothing about a record, so it is cycle-wide like a
+// failed call (#3866). It is nil for any other outcomes; the relay's own
+// failure of an op is no such refusal, as in cycleWide (#1872).
+func refusedWhole(doing, first string, outs []transport.Outcome, rep *CycleReport) error {
+	for _, o := range outs {
+		if o.Saved || !errors.Is(o.Refused, transport.ErrUnavailable) || errors.Is(o.Refused, relay.ErrRelayInternal) {
+			return nil
+		}
+	}
+	if len(outs) == 0 {
+		return nil
+	}
+	rep.FirstRefused = first
+	return fmt.Errorf("slices: %s: every record refused, record %s first (%s): %w", doing, first, errClass(outs[0].Refused), transport.ErrUnavailable)
+}
+
+// goneRecords is the published records of pr's kind its sources no longer
+// list.
+func (pr *prepared) goneRecords() []string {
 	var gone []string
-	for name := range known {
-		if !seen[name] {
+	for name := range pr.known {
+		if !pr.seen[name] {
 			gone = append(gone, name)
 		}
 	}
+	return gone
+}
+
+// deleteGone deletes from the zone the kind's records its sources no longer
+// list (an alert with its signal) and forgets those deleted; deleted is true
+// when any was. A delete refused whole is an error (refusedWhole).
+func (p *Publisher) deleteGone(ctx cycleCtx, pr *prepared, rep *CycleReport) (deleted bool, err error) {
+	k, known, gone := pr.kind, pr.known, pr.goneRecords()
 	if len(gone) == 0 {
 		return false, nil
 	}
@@ -1377,13 +1609,19 @@ func (p *Publisher) deleteGone(ctx context.Context, k Kind, known map[string]sta
 		dels = append(dels, transport.DeleteItem{Name: w})
 	}
 	dels = p.withSignalDeletes(k, dels)
-	p.noteWriteTransport()
-	outs, err := p.c.Transport.Delete(ctx, p.c.DataZone, dels)
+	if err := ctx.read.Err(); err != nil {
+		return false, err // a stop or a pause during the reads or the save
+	}
+	p.noteWriteTransport(pr)
+	outs, err := p.c.Transport.Delete(ctx.write, p.c.DataZone, dels)
 	if err != nil {
 		return false, fmt.Errorf("slices: deleting %s: %w", k, err)
 	}
 	if len(outs) != len(dels) {
 		return false, fmt.Errorf("slices: deleting %s: %d outcomes for %d records", k, len(outs), len(dels))
+	}
+	if err := refusedWhole("deleting "+string(k), gone[0], outs, rep); err != nil {
+		return false, err
 	}
 	logSignalDeletes(outs[len(gone):])
 	var done []string
@@ -1401,7 +1639,7 @@ func (p *Publisher) deleteGone(ctx context.Context, k Kind, known map[string]sta
 	}
 	// Forgotten even when ctx ended after the Delete (as saveChanged
 	// records its saves).
-	if err := p.c.Store.WithTx(context.WithoutCancel(ctx), func(tx *sql.Tx) error {
+	if err := p.c.Store.WithTx(context.WithoutCancel(ctx.write), func(tx *sql.Tx) error {
 		for _, name := range done {
 			if err := state.DeleteSliceState(tx, name); err != nil {
 				return err
@@ -1417,27 +1655,27 @@ func (p *Publisher) deleteGone(ctx context.Context, k Kind, known map[string]sta
 
 // noteWriteTransport takes the transport of the kind's first write, before
 // it is sent: a switch later in the cycle does not retag the stamp.
-func (p *Publisher) noteWriteTransport() {
-	if p.c.Latency != nil && p.kindTransport == "" {
-		p.kindTransport = p.c.Transport.Kind()
+func (p *Publisher) noteWriteTransport(pr *prepared) {
+	if p.c.Latency != nil && pr.transport == "" {
+		pr.transport = p.c.Transport.Kind()
 	}
 }
 
 // stampSaved hands the latency recorder a kind this cycle wrote.
-func (p *Publisher) stampSaved(k Kind) {
-	if p.c.Latency == nil || p.kindTransport == "" {
+func (p *Publisher) stampSaved(pr *prepared) {
+	if p.c.Latency == nil || pr.transport == "" {
 		return
 	}
-	p.c.Latency.Saved(string(p.kindTransport), string(k), p.kindRead, p.clock())
+	p.c.Latency.Saved(string(pr.transport), string(pr.kind), pr.readAt, p.clock())
 }
 
-// handledStamp is k's cycle-end stamp, taken right after publishKind.
-func (p *Publisher) handledStamp(k Kind) handledKind {
-	tr := p.kindTransport
+// handledStamp is the kind's cycle-end stamp, taken right after its publish.
+func (p *Publisher) handledStamp(pr *prepared) handledKind {
+	tr := pr.transport
 	if tr == "" {
 		tr = p.transportKind()
 	}
-	return handledKind{kind: k, readAt: p.kindRead, transport: tr}
+	return handledKind{kind: pr.kind, readAt: pr.readAt, transport: tr}
 }
 
 // stampCycleDone hands the latency recorder every kind this cycle handled,
@@ -1488,6 +1726,8 @@ func logSignalDeletes(outs []transport.Outcome) {
 // the condition that it is absent: one that exists already counts as saved
 // and is never re-created. An alert whose signal was refused is dropped from
 // done, so its hash is not recorded and the next cycle tries both again.
+// Signals refused whole (refusedWhole) are an error beside the alerts still
+// to record, those that owed no signal.
 func (p *Publisher) saveSignals(ctx context.Context, done []pushed, rep *CycleReport) ([]pushed, error) {
 	var (
 		sigs  []transport.SaveItem
@@ -1514,6 +1754,7 @@ func (p *Publisher) saveSignals(ctx context.Context, done []pushed, rep *CycleRe
 	if len(outs) != len(sigs) {
 		return nil, fmt.Errorf("slices: saving alert signals: %d outcomes for %d records", len(outs), len(sigs))
 	}
+	whole := refusedWhole("saving alert signals", done[owner[0]].name, outs, rep)
 	refused := map[int]bool{}
 	for j, o := range outs {
 		if o.Saved || o.Refused == nil {
@@ -1522,6 +1763,9 @@ func (p *Publisher) saveSignals(ctx context.Context, done []pushed, rep *CycleRe
 		}
 		d := done[owner[j]]
 		refused[owner[j]] = true
+		if whole != nil {
+			continue
+		}
 		rep.Skipped = append(rep.Skipped, d.name)
 		p.warnOnce(d.name, d.hash, "signal refused by the transport ("+errClass(o.Refused)+")")
 	}
@@ -1534,7 +1778,7 @@ func (p *Publisher) saveSignals(ctx context.Context, done []pushed, rep *CycleRe
 			kept = append(kept, d)
 		}
 	}
-	return kept, nil
+	return kept, whole
 }
 
 // alertFields reads an alert's payload for its push; an unreadable one is

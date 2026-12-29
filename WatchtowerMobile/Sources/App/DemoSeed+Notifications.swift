@@ -42,6 +42,7 @@ extension DemoSeed {
             DemoKind("briefing.decision", "briefing", "New decision", "", true, true, false),
             DemoKind("automation.run", "automations", "Run finished", "", true, true, false),
             DemoKind("automation.disabled", "automations", "Automation turned off", "", true, true, false),
+            DemoKind("automation.not_pushed", "automations", "Automation not pushed", "", true, true, false),
             DemoKind("targets.extract", "targets", "Extraction ready or failed", "", true, false, false),
             DemoKind("account.plan_limit", "account", "Plan limits", "", true, true, false),
             DemoKind("account.purge", "account", "Data removal after revoked access", "", true, true, false),

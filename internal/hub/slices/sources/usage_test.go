@@ -154,6 +154,7 @@ func TestUsageSourcePayloadMatchesFixture(t *testing.T) {
 	if p.Schema != 1 || !p.PlansEnabled || p.SpendError != "" || p.Spend == nil || len(p.Spend.Periods) != 3 {
 		t.Fatalf("payload %s", got)
 	}
+	// agy was never read here, so it has no entry (TestUsageOptionalPlan…).
 	if len(p.Plans) != 2 || p.Plans[0].Provider != "claude" || p.Plans[1].Provider != "codex" {
 		t.Fatalf("plans %+v", p.Plans)
 	}
@@ -230,6 +231,45 @@ func TestUsagePlanReadFailureIsPerProvider(t *testing.T) {
 	}
 	if p.Spend == nil || p.SpendError != "" {
 		t.Fatalf("spend %+v %q", p.Spend, p.SpendError)
+	}
+}
+
+// An optional plan that was never read is left out, whatever stops it: most
+// owners do not have it. Once read it stays through a later failure, and a
+// row that cannot be read is an error, not a missing plan.
+func TestUsageOptionalPlanOnlyOnceRead(t *testing.T) {
+	const fetched = "2026-12-12T13:00:00Z"
+	for _, tc := range []struct {
+		name, state, reason string
+		fetchedAt           any
+		updatedAt           string
+		want                string // the entry's state; "" for no entry
+	}{
+		{"no cli", "unavailable", "cli_missing", nil, fetched, ""},
+		{"signed out", "error", "failed", nil, fetched, ""},
+		{"switched off", "disabled", "", nil, fetched, ""},
+		{"read", "ok", "", fetched, fetched, "ok"},
+		{"failed after a reading", "error", "failed", fetched, fetched, "error"},
+		{"unreadable row", "ok", "", nil, "not a time", "error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := openUsageDB(t)
+			exec(t, d, `INSERT INTO plan_usage_status (provider, state, reason, fetched_at, updated_at) VALUES ('agy', ?, ?, ?, ?)`,
+				tc.state, tc.reason, tc.fetchedAt, tc.updatedAt)
+			p := decodeUsage(t, usageItem(t, newUsageTestSource(d, UsageOptions{Spend: fakeUsageSpend})))
+			if tc.want == "" {
+				if len(p.Plans) != 2 {
+					t.Fatalf("plans %+v, want Claude and Codex", p.Plans)
+				}
+				return
+			}
+			if len(p.Plans) != 3 || p.Plans[2].Provider != "agy" {
+				t.Fatalf("plans %+v, want agy last", p.Plans)
+			}
+			if a := p.Plans[2]; a.State != tc.want || a.Title != "Antigravity" || a.Tool == "" {
+				t.Fatalf("agy %+v", a)
+			}
+		})
 	}
 }
 
@@ -390,10 +430,9 @@ func TestUsageCapKeepsPrimaryWindows(t *testing.T) {
 	}
 }
 
-// The default gap sits under the publisher's full-diff period: a full diff
-// a period after the last build (minus jitter) rebuilds, an Items call half
-// a period in serves the cache.
-func TestUsageGapRebuildsOnEveryFullDiff(t *testing.T) {
+// The default gap is five full-diff periods: a full diff before it serves the
+// cache, the first one that reaches it rebuilds.
+func TestUsageGapServesTheCacheForFiveFullDiffs(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		d := openUsageDB(t)
 		calls := 0
@@ -415,8 +454,11 @@ func TestUsageGapRebuildsOnEveryFullDiff(t *testing.T) {
 		}
 		step(0, 1)
 		step(15*time.Second, 1)
-		step(hubslices.FullDiffEvery-time.Second, 2)
-		step(2*hubslices.FullDiffEvery-2*time.Second, 3)
+		step(hubslices.FullDiffEvery, 1)
+		step(4*hubslices.FullDiffEvery, 1)
+		step(5*hubslices.FullDiffEvery, 2)
+		step(9*hubslices.FullDiffEvery, 2)
+		step(10*hubslices.FullDiffEvery, 3)
 	})
 }
 
@@ -440,7 +482,7 @@ func TestUsageWriteAfterARebuildShowsWithinAPeriodAndTheGap(t *testing.T) {
 			time.Sleep(time.Until(start.Add(at)))
 			return decodeUsage(t, usageItem(t, src)).Spend.Periods[0].Calls
 		}
-		gap := hubslices.FullDiffEvery / 2
+		gap := 5 * hubslices.FullDiffEvery
 		calls(0)                   // a full pass builds
 		calls(gap + 7*time.Second) // a dirty pass rebuilds
 		write := gap + 8*time.Second
@@ -449,10 +491,10 @@ func TestUsageWriteAfterARebuildShowsWithinAPeriodAndTheGap(t *testing.T) {
 		if got := calls(write + hubslices.Debounce); got != 0 {
 			t.Fatalf("the dirty pass right after a rebuild rebuilt: %d", got)
 		}
-		if got := calls(hubslices.FullDiffEvery); got != 0 {
+		if got := calls(2 * gap); got != 0 {
 			t.Fatalf("the full pass inside the gap rebuilt: %d", got)
 		}
-		deliver := 2 * hubslices.FullDiffEvery
+		deliver := 2*gap + hubslices.FullDiffEvery
 		if got := calls(deliver); got != 1 {
 			t.Fatalf("the next full pass did not deliver the write: %d", got)
 		}
@@ -523,24 +565,24 @@ func TestUsageSourceThrottlesRebuilds(t *testing.T) {
 			if _, err := src.Items(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			time.Sleep(time.Until(start.Add(time.Duration(i+1) * 29 * time.Second / 5)))
+			time.Sleep(time.Until(start.Add(time.Duration(i+1) * 29 * time.Second * 2)))
 		}
 		if calls != 1 {
-			t.Fatalf("%d spend builds within 24 s", calls)
+			t.Fatalf("%d spend builds within 4 min", calls)
 		}
-		time.Sleep(time.Until(start.Add(31 * time.Second)))
+		time.Sleep(time.Until(start.Add(301 * time.Second)))
 		if _, err := src.Items(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 		if calls != 2 {
-			t.Fatalf("%d spend builds after 31 s", calls)
+			t.Fatalf("%d spend builds after 5 min", calls)
 		}
 	})
 }
 
 // A build whose context is cancelled half-way (the hub stopping) returns an
 // error, so the publisher keeps the old record, and caches nothing: the
-// next Items builds anew instead of serving a "failed" spend for a minute.
+// next Items builds anew instead of serving a "failed" spend.
 func TestUsageSourceCancelledBuildIsNotCached(t *testing.T) {
 	d := openUsageDB(t)
 	calls := 0
@@ -560,6 +602,156 @@ func TestUsageSourceCancelledBuildIsNotCached(t *testing.T) {
 	if p := decodeUsage(t, usageItem(t, src)); p.Spend == nil || calls != 2 {
 		t.Fatalf("after the cancelled build: spend %+v, %d builds", p.Spend, calls)
 	}
+}
+
+// A retry cancelled after its failed read recovered must not leave the cached
+// error waiting for the full gap: the next Items builds again.
+func TestUsageCancelledRetryKeepsTheShortGap(t *testing.T) {
+	calls, now := 0, usageNow
+	ctx, cancel := context.WithCancel(context.Background())
+	src := newUsageTestSource(openUsageDB(t), UsageOptions{
+		Now: func() time.Time { return now },
+		PlansEnabled: func() (bool, error) {
+			calls++
+			if calls == 1 {
+				return false, errors.New("database is locked")
+			}
+			return true, nil
+		},
+		Spend: func(c context.Context, at time.Time) (UsageSpend, error) {
+			if calls == 2 {
+				cancel()
+				return UsageSpend{}, c.Err()
+			}
+			return fakeUsageSpend(c, at)
+		},
+	})
+	usageItem(t, src)
+	now = now.Add(usageRetryGap)
+	if _, err := src.Items(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled retry = %v", err)
+	}
+	if usageItem(t, src); calls != 3 {
+		t.Fatalf("after the cancelled retry: %d builds, want 3", calls)
+	}
+}
+
+// A clock set back rebuilds at once instead of serving the cache until it
+// catches up.
+func TestUsageClockSetBackRebuilds(t *testing.T) {
+	calls, now := 0, usageNow
+	src := newUsageTestSource(openUsageDB(t), UsageOptions{
+		Now: func() time.Time { return now },
+		Spend: func(c context.Context, at time.Time) (UsageSpend, error) {
+			calls++
+			return fakeUsageSpend(c, at)
+		},
+	})
+	usageItem(t, src)
+	now = now.Add(-time.Hour)
+	if usageItem(t, src); calls != 2 {
+		t.Fatalf("%d builds after the clock went back, want 2", calls)
+	}
+}
+
+// A failed read (the spend, the plans setting or one provider's plan) is not
+// kept for the whole gap: the next pass 30 s later reads again, and a build
+// that worked goes back to the full gap.
+func TestUsageFailedReadIsRetriedBeforeTheGap(t *testing.T) {
+	for _, broken := range []string{"spend", "setting", "plan"} {
+		t.Run(broken, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d := openUsageDB(t)
+				if broken == "plan" {
+					exec(t, d, `INSERT INTO plan_usage_status (provider, state, updated_at) VALUES ('codex', 'ok', 'not a time')`)
+				}
+				calls := 0
+				fail := func(read string) error {
+					if read == broken && calls == 1 {
+						return errors.New("database is locked")
+					}
+					return nil
+				}
+				src := Usage(UsageOptions{
+					DB: d, Now: time.Now,
+					PlansEnabled: func() (bool, error) {
+						calls++ // the first read of every build
+						if calls == 2 {
+							exec(t, d, `DELETE FROM plan_usage_status`)
+						}
+						return true, fail("setting")
+					},
+					Spend: func(ctx context.Context, now time.Time) (UsageSpend, error) {
+						if err := fail("spend"); err != nil {
+							return UsageSpend{}, err
+						}
+						return fakeUsageSpend(ctx, now)
+					},
+				})
+				start := time.Now()
+				for _, step := range []struct {
+					at   time.Duration
+					want int
+				}{
+					{0, 1},
+					{29 * time.Second, 1},
+					{30 * time.Second, 2},
+					{time.Minute, 2},
+					{30*time.Second + usageMinGap, 3},
+				} {
+					time.Sleep(time.Until(start.Add(step.at)))
+					if usageItem(t, src); calls != step.want {
+						t.Fatalf("at %v: %d builds, want %d", step.at, calls, step.want)
+					}
+				}
+			})
+		})
+	}
+}
+
+// A read that stays broken backs off to the full gap, and the first failure
+// after a recovery is retried soon again.
+func TestUsageLastingFailureBacksOffToTheGap(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		calls, broken := 0, true
+		src := Usage(UsageOptions{
+			DB: openUsageDB(t), Now: time.Now,
+			Spend: func(ctx context.Context, now time.Time) (UsageSpend, error) {
+				calls++
+				if broken {
+					return UsageSpend{}, errors.New("disk I/O error")
+				}
+				return fakeUsageSpend(ctx, now)
+			},
+		})
+		// next returns how long after the last build the next one runs.
+		next := func() time.Duration {
+			t.Helper()
+			start, before := time.Now(), calls
+			for calls == before {
+				time.Sleep(10 * time.Second)
+				usageItem(t, src)
+				if time.Since(start) > time.Hour {
+					t.Fatal("no build within an hour")
+				}
+			}
+			return time.Since(start)
+		}
+		check := func(want ...time.Duration) {
+			t.Helper()
+			for i, w := range want {
+				if got := next(); got != w {
+					t.Fatalf("gap %d = %v, want %v", i, got, w)
+				}
+			}
+		}
+		usageItem(t, src)
+		check(30*time.Second, time.Minute, 2*time.Minute, 4*time.Minute, usageMinGap)
+		broken = false
+		check(usageMinGap) // this build recovers
+		broken = true
+		check(usageMinGap, 30*time.Second)
+	})
 }
 
 func TestUsageSourceRebuildsAfterRestart(t *testing.T) {

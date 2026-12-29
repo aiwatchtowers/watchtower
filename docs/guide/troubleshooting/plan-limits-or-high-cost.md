@@ -1,6 +1,6 @@
 # Plan limits and high cost
 
-Claude or Codex runs out of subscription quota sooner than expected, a forecast says a limit will be hit, the chat is rate-limited, or Watchtower's background AI uses more than you want.
+Claude, Codex or Antigravity runs out of subscription quota sooner than expected, a forecast says a limit will be hit, the chat is rate-limited, or Watchtower's background AI uses more than you want.
 
 ## What you see
 
@@ -10,7 +10,7 @@ Claude or Codex runs out of subscription quota sooner than expected, a forecast 
 
 ## Why
 
-Each subscription has its own account-wide allowances. Watchtower's background jobs, chats, Workbench sessions and your own use draw from the provider's windows; Claude and Codex percentages are never added together. Watchtower reads each source independently every five minutes, with a longer retry delay after errors, and never reads Claude Code's sign-in.
+Each subscription has its own account-wide allowances. Watchtower's background jobs, chats, Workbench sessions and your own use draw from the provider's windows; percentages of different subscriptions are never added together. Watchtower reads each source independently every five minutes, with a longer retry delay after errors, and never reads Claude Code's sign-in.
 
 If you enable a [reserve AI provider](../concepts/ai-providers-and-cost.md#a-reserve-provider-for-quota-limits), scheduled Slack digest batches and people card batches keep their unfinished input window when both providers are waiting for quota. They try the missing work on a later regular sync cycle; already saved digests and cards stay saved. Other background jobs keep their own retry schedules.
 

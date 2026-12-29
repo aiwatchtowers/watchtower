@@ -967,6 +967,18 @@ func TestWatchmanSessionSlice_DecisionsHistoryAndDraftedFrom(t *testing.T) {
 	if d := r.record().Goal.Decisions[0]; d.CorrectionProblem != "its session is not running on this Mac" {
 		t.Errorf("problem %q", d.CorrectionProblem)
 	}
+	// #3033: its session did not confirm it: it may have been sent, so the phone hears that, never "not sent"; the
+	// reason an earlier version stored for a cut-off line counts too.
+	for _, problem := range []string{db.WatchmanCorrectionUnconfirmed, "the line to session 3 was cut off and may be in its prompt"} {
+		r.changed("watchman_items", func() {
+			if _, err := r.d.Exec(`UPDATE watchman_items SET correction_problem = ? WHERE id = ?`, problem, item); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if d := r.record().Goal.Decisions[0]; !d.CorrectionUnconfirmed || d.CorrectionProblem != "" {
+			t.Errorf("%q: unconfirmed %v, problem %q", problem, d.CorrectionUnconfirmed, d.CorrectionProblem)
+		}
+	}
 	// The Mac sent the correction to the session: the phone says so.
 	r.changed("watchman_items", func() {
 		if _, err := r.d.Exec(`UPDATE watchman_items SET correction_sent_at = '2026-12-09T10:05:00Z' WHERE id = ?`, item); err != nil {
@@ -977,8 +989,8 @@ func TestWatchmanSessionSlice_DecisionsHistoryAndDraftedFrom(t *testing.T) {
 		t.Errorf("sent at %v", d.CorrectionSentAt)
 	}
 	// Sent wins over a problem left from an earlier try: the phone shows Sent only.
-	if d := r.record().Goal.Decisions[0]; d.CorrectionProblem != "" {
-		t.Errorf("problem after sent %q", d.CorrectionProblem)
+	if d := r.record().Goal.Decisions[0]; d.CorrectionProblem != "" || d.CorrectionUnconfirmed {
+		t.Errorf("problem after sent %q, unconfirmed %v", d.CorrectionProblem, d.CorrectionUnconfirmed)
 	}
 }
 

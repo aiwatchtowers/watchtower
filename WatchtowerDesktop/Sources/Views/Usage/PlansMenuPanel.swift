@@ -6,6 +6,9 @@ import WatchtowerCore
 struct PlansMenuPanel: View {
     let model: PlansPopupPresentation
     @Binding var showInMenuBar: Bool
+    /// The Mac's load; nil while its switch is off.
+    var macLoad: MacLoadModel?
+    var openMacLoad: () -> Void = {}
     let openPlans: () -> Void
     let refresh: (PlanUsageProvider) -> Void
     let refreshAll: () -> Void
@@ -20,6 +23,7 @@ struct PlansMenuPanel: View {
             ForEach(model.providers) { provider in
                 if provider.id.subscription.layout == .compact { claude(provider) } else { codex(provider) }
             }
+            if let macLoad { MacLoadTrayLine(model: macLoad, open: openMacLoad) }
             HStack {
                 Button(PlansScreenCopy.open, action: openPlans).buttonStyle(.kitQuiet)
                 Spacer()
@@ -110,6 +114,9 @@ struct PlansMenuPanel: View {
 struct TrayPopupContent<Actions: View>: View {
     let model: PlansPopupPresentation
     @Binding var showInMenuBar: Bool
+    /// The Mac's load; nil while its switch is off.
+    var macLoad: MacLoadModel?
+    var openMacLoad: () -> Void = {}
     let openPlans: () -> Void
     let refresh: (PlanUsageProvider) -> Void
     let refreshAll: () -> Void
@@ -118,6 +125,8 @@ struct TrayPopupContent<Actions: View>: View {
     init(
         model: PlansPopupPresentation,
         showInMenuBar: Binding<Bool>,
+        macLoad: MacLoadModel? = nil,
+        openMacLoad: @escaping () -> Void = {},
         openPlans: @escaping () -> Void,
         refresh: @escaping (PlanUsageProvider) -> Void,
         refreshAll: @escaping () -> Void,
@@ -125,6 +134,8 @@ struct TrayPopupContent<Actions: View>: View {
     ) {
         self.model = model
         _showInMenuBar = showInMenuBar
+        self.macLoad = macLoad
+        self.openMacLoad = openMacLoad
         self.openPlans = openPlans
         self.refresh = refresh
         self.refreshAll = refreshAll
@@ -134,7 +145,8 @@ struct TrayPopupContent<Actions: View>: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                PlansMenuPanel(model: model, showInMenuBar: $showInMenuBar, openPlans: openPlans,
+                PlansMenuPanel(model: model, showInMenuBar: $showInMenuBar,
+                               macLoad: macLoad, openMacLoad: openMacLoad, openPlans: openPlans,
                                refresh: refresh, refreshAll: refreshAll)
                 Menu(content: actions) {
                     MenuLabel(text: PlansPopupCopy.actions, systemImage: "ellipsis.circle", color: Tone.status("gray"))

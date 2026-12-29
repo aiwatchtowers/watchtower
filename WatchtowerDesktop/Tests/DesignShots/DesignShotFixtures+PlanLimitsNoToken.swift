@@ -77,7 +77,8 @@ enum PlanLimitsNoTokenShotFixtures {
                                                         summary: message, freshness: card.freshness, action: card.action,
                                                         isRefreshing: card.isRefreshing, isStale: card.isStale,
                                                         limits: card.limits),
-                status: provider.status, summaryNeeded: provider.summaryNeeded, hasError: provider.hasError)
+                status: provider.status, summaryNeeded: provider.summaryNeeded, hasError: provider.hasError,
+                isAbsent: provider.isAbsent)
         }
     }
 

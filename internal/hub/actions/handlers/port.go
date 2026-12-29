@@ -33,7 +33,7 @@ type (
 // TerminalLaunch.planFirstSuffix; OpenExisting answers (and resumes) the
 // target's session when it has one, sending neither. Refusals:
 // ErrStartNotOnBoard, ErrStartInProgress, ErrStartCleaningUp,
-// *AgentNotFoundError. Title "" is the target's text (else a provisional
+// ErrStartRelaunched, *AgentNotFoundError. Title "" is the target's text (else a provisional
 // title); AutomationRunID (0 = none) is the automation run whose session()
 // step starts it — stored on the row and carried by every launch.
 // FolderID is the workbench folder the session starts for (0 = the home

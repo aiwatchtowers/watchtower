@@ -39,7 +39,7 @@ type Options struct {
 	// the requested path belongs to.
 	Folders []string
 	// Run runs the located git binary (its absolute path is the name
-	// argument). nil = a real process.
+	// argument). nil = DefaultRunner.
 	Run workbenchcheck.Runner
 	// Locate finds git. nil = gitbin.Locate.
 	Locate func() (string, bool)
@@ -47,7 +47,8 @@ type Options struct {
 	// credential helper an owner's push names. "" = gh from PATH.
 	GHPath string
 	// Scratch is the folder Publish adds its detached worktrees under
-	// (<workspace>/coach-pr), one <Scratch>/<id> per request.
+	// (<workspace>/coach-pr), one <Scratch>/<id> per request, and
+	// BuildRecipeCommit and PushRecipeCommit keep their files in.
 	Scratch string
 	// Repo is the GitHub repository (HOST/OWNER/REPO) the caller chose
 	// among origin's URLs with GitHubOrigin: DefaultBase and Publish work on
@@ -58,6 +59,15 @@ type Options struct {
 	// call Publish, PRState, ClosePR, GHReady and DefaultBase make.
 	// 0 = defaultNetworkBudget.
 	NetworkBudget time.Duration
+	// PushContext bounds PushRecipeCommit's push, the pre-push hook
+	// included, the checkout it may need first, and each of StepFolder's
+	// writes, which its ctx does not end. nil = 5 minutes.
+	PushContext func(context.Context) (context.Context, context.CancelFunc)
+	// BeforePush is asked directly before PushRecipeCommit starts git push,
+	// after the hook lookup and the checkout of main, which can take minutes.
+	// Its error is returned and nothing is pushed. Once git runs, so does the
+	// pre-push hook, and nothing can be asked any more. nil = nothing to ask.
+	BeforePush func(context.Context) error
 }
 
 // runError carries git's stderr apart from the rest of the failure, so an
@@ -91,6 +101,10 @@ func (e *runError) Error() string {
 
 func (e *runError) Unwrap() error { return e.err }
 
+// DefaultRunner runs a real process with everything a call sets up for it.
+// A Run that only watches or stops some calls passes the others on to it.
+func DefaultRunner() workbenchcheck.Runner { return execRunner }
+
 // execRunner runs a real process through gitbin.Exec (non-interactive, no
 // inherited repository variables) and keeps git's stderr apart in a
 // runError. The owner's own writes (a switch, its stash and restore) run
@@ -105,12 +119,17 @@ func (e *runError) Unwrap() error { return e.err }
 // standard driver, with the folder's own network helpers replaced by the
 // owner's, network protocols only, and it is refused in a repository whose
 // own config includes another file (gitbin.UnattendedCheckoutArgsIn,
-// gitbin.ExecUnattendedCheckout).
+// gitbin.ExecUnattendedCheckout). A read under WithoutLazyFetch fetches
+// nothing in a partial clone. A recipe push's calls (withOwnerPush) all
+// run as the owner's own push would, without a prompt
+// (gitbin.ExecOwnerPush).
 func execRunner(ctx context.Context, dir string, stdin []byte, name string, args ...string) ([]byte, int, error) {
 	var stdout, stderr []byte
 	var err error
 	gh, owner := ownerNetwork(ctx)
-	if owner && networkCall(args) {
+	if isOwnerPush(ctx) {
+		stdout, stderr, err = gitbin.ExecOwnerPush(ctx, dir, name, ownerPushArgs(args)...)
+	} else if owner && networkCall(args) {
 		stdout, stderr, err = gitbin.ExecOwnerNetwork(ctx, dir, gh, name, args...)
 	} else if networkCall(args) && args[0] != "fetch" { // a push or ls-remote is only ever the owner's
 		return nil, -1, &runError{args: args, err: errors.New("a network call outside an owner's publish")}
@@ -152,7 +171,7 @@ func execRunner(ctx context.Context, dir string, stdin []byte, name string, args
 		if unattended { // network protocols only, its own process group
 			stdout, stderr, err = gitbin.ExecUnattendedCheckout(ctx, dir, name, argv...)
 		} else {
-			stdout, stderr, err = gitbin.Exec(ctx, dir, stdin, name, argv...)
+			stdout, stderr, err = gitbin.ExecEnv(ctx, dir, readEnv(ctx), stdin, name, argv...)
 		}
 	}
 	var exitErr *exec.ExitError
@@ -247,7 +266,8 @@ func pinnedArgs(args []string) (gitDir, workTree string, sub []string, ok bool) 
 
 // ownerWrite: the call is part of a branch switch or create the owner
 // confirmed (PROJ-10) — `switch`, `stash push`, `stash apply` — or the
-// owner's Remove from Git of the automation recipes (`rm --cached`, #2596).
+// owner's Remove from Git of the automation recipes (`rm --cached`, #2596),
+// or the fast-forward to a recipe's push (`merge --ff-only`, StepFolder).
 func ownerWrite(args []string) bool {
 	switch {
 	case len(args) == 0:
@@ -256,6 +276,8 @@ func ownerWrite(args []string) bool {
 		return true
 	case args[0] == "rm":
 		return len(args) > 1 && args[1] == "--cached"
+	case args[0] == "merge":
+		return len(args) > 1 && args[1] == "--ff-only"
 	case args[0] == "stash" && len(args) > 1:
 		return args[1] == "push" || args[1] == "apply"
 	}

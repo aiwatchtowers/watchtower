@@ -17,10 +17,14 @@ package struct AutomationsCLI {
         case validate(slug: String, against: Int64?, workbench: Int64? = nil)
         /// The recipe text travels on stdin (`--file -`).
         case save(path: String, confirmHash: String, expectContentHash: String)
-        case confirm(Int64, hash: String)
+        /// `contentHash`: the hash of the text on screen, always passed: Go
+        /// refuses when the file is another text by now.
+        case confirm(Int64, hash: String, contentHash: String)
         case setEnabled(Int64, Bool)
         case auto(Int64, tool: String, on: Bool, hash: String?)
-        case delete(Int64)
+        /// `contentHash`: the hash of the text the owner was shown; Go refuses
+        /// to delete a workbench recipe that is another text by now.
+        case delete(Int64, contentHash: String? = nil)
         case cancel(runID: Int64)
         case wake
         case templates
@@ -51,6 +55,12 @@ package struct AutomationsCLI {
         /// Marks `save_automation` proposal `actionID` applied after its
         /// draft was saved as automation `automationID` (ask #1985).
         case settleDraft(actionID: Int64, automationID: Int64, contentHash: String)
+        case push(retryNow: Bool)
+        case pushPath(String)
+        case markNotified(path: String, generation: Int64)
+        case gitStatus
+        case comparison(path: String)
+        case resolve(path: String, PushChoice)
     }
 
     /// How a `session()` step's session ended, as `session-ended --status`
@@ -72,7 +82,7 @@ package struct AutomationsCLI {
         return Self(runner: runner.logging(only: note))
     }
 
-    // swiftlint:disable:next cyclomatic_complexity
+    // swiftlint:disable:next cyclomatic_complexity function_body_length
     package static func args(_ op: Op) -> [String] {
         switch op {
         case let .run(id, rerunOf, input):
@@ -93,16 +103,16 @@ package struct AutomationsCLI {
             // --expect-content-hash is always passed: "" means the file must not exist.
             return ["automations", "save", "--file", "-", "--path", path, "--confirm-hash", confirmHash,
                     "--expect-content-hash", expectContentHash, "--json"]
-        case let .confirm(id, hash):
-            return ["automations", "confirm", String(id), "--hash", hash]
+        case let .confirm(id, hash, contentHash):
+            return ["automations", "confirm", String(id), "--hash", hash, "--content-hash", contentHash]
         case let .setEnabled(id, on):
             return ["automations", on ? "enable" : "disable", String(id)]
         case let .auto(id, tool, on, hash):
             var out = ["automations", "auto", String(id), tool, on ? "on" : "off"]
             if on, let hash { out += ["--hash", hash] }
             return out + ["--json"]
-        case let .delete(id):
-            return ["automations", "delete", String(id)]
+        case let .delete(id, contentHash):
+            return ["automations", "delete", String(id)] + (contentHash.map { ["--content-hash", $0] } ?? [])
         case let .cancel(runID):
             return ["automations", "cancel", String(runID)]
         case .wake:
@@ -148,6 +158,31 @@ package struct AutomationsCLI {
         case let .settleDraft(actionID, automationID, contentHash):
             return ["actions", "settle-draft", String(actionID), "--automation", String(automationID),
                     "--content-hash", contentHash, "--json"]
+        case let .push(retryNow):
+            return ["automations", "push"] + (retryNow ? ["--retry-now"] : []) + ["--json"]
+        case let .pushPath(path):
+            return ["automations", "push", "--path", path, "--json"]
+        case let .markNotified(path, generation):
+            return ["automations", "push", "--notified", path, "--generation", String(generation), "--json"]
+        case .gitStatus:
+            return ["automations", "git-status", "--json"]
+        case let .comparison(path):
+            return ["automations", "git-status", "--compare", path, "--json"]
+        case let .resolve(path, choice):
+            return ["automations", "push-resolve", path] + resolveArgs(choice)
+        }
+    }
+
+    /// `--main-blob` is always passed with a keep choice: "" means main has
+    /// no such file.
+    private static func resolveArgs(_ choice: PushChoice) -> [String] {
+        switch choice {
+        case let .keepMine(blob, generation):
+            ["--keep", "mine", "--main-blob", blob, "--generation", String(generation)]
+        case let .takeMain(blob, generation):
+            ["--keep", "main", "--main-blob", blob, "--generation", String(generation)]
+        case .restore:
+            ["--restore"]
         }
     }
 
@@ -199,8 +234,10 @@ package struct AutomationsCLI {
                          stdin: Data(text.utf8))
     }
 
-    package func confirm(_ id: Int64, hash: String) async throws {
-        _ = try await runner.run(args: Self.args(.confirm(id, hash: hash)))
+    /// `hash`: the approval hash the owner saw; `contentHash`: the hash of the
+    /// text on screen.
+    package func confirm(_ id: Int64, hash: String, contentHash: String) async throws {
+        _ = try await runner.run(args: Self.args(.confirm(id, hash: hash, contentHash: contentHash)))
     }
 
     package func setEnabled(_ id: Int64, _ on: Bool) async throws {
@@ -211,8 +248,8 @@ package struct AutomationsCLI {
         _ = try await runner.run(args: Self.args(.auto(id, tool: tool, on: on, hash: hash)))
     }
 
-    package func delete(_ id: Int64) async throws {
-        _ = try await runner.run(args: Self.args(.delete(id)))
+    package func delete(_ id: Int64, contentHash: String? = nil) async throws {
+        _ = try await runner.run(args: Self.args(.delete(id, contentHash: contentHash)))
     }
 
     package func cancel(runID: Int64) async throws {
@@ -325,6 +362,39 @@ package struct AutomationsCLI {
     package func settleDraft(actionID: Int64, automationID: Int64, contentHash: String) async throws
         -> SettleDraftResult {
         try await decode(.settleDraft(actionID: actionID, automationID: automationID, contentHash: contentHash))
+    }
+
+    // MARK: Git (owner-only verbs; only the Desktop starts them)
+
+    /// Sends the queued recipes that are due; `retryNow` also takes the ones
+    /// that wait or were refused by the remote or the setup.
+    package func push(retryNow: Bool) async throws -> PushReport {
+        try await decode(.push(retryNow: retryNow))
+    }
+
+    /// Queues and sends one recipe again (**Try Again**, after **Keep Mine**).
+    package func push(path: String) async throws -> PushReport {
+        try await decode(.pushPath(path))
+    }
+
+    /// Records that the owner was told about `path`'s save `generation`; a
+    /// newer save or a row that is gone keeps its own state.
+    package func markNotified(path: String, generation: Int64) async throws {
+        _ = try await runner.run(args: Self.args(.markNotified(path: path, generation: generation)))
+    }
+
+    package func gitStatus() async throws -> [RecipeGitStatus] {
+        struct Answer: Decodable { let recipes: [RecipeGitStatus] }
+        let answer: Answer = try await decode(.gitStatus)
+        return answer.recipes
+    }
+
+    package func comparison(path: String) async throws -> RecipeComparison {
+        try await decode(.comparison(path: path))
+    }
+
+    package func resolve(path: String, _ choice: PushChoice) async throws {
+        _ = try await runner.run(args: Self.args(.resolve(path: path, choice)))
     }
 
     private func decode<T: Decodable>(_ op: Op) async throws -> T {

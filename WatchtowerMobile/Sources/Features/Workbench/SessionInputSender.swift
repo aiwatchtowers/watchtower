@@ -6,15 +6,18 @@ import WatchtowerSync
 /// What the Mac did with a line the phone sent (`result.delivery` of an
 /// `applied` echo, spec §6.6); `queued` is a submitted line the Mac sent
 /// while the agent worked (`result.while_busy`, PROJ-16 amended), which
-/// the agent reads at its next step.
+/// the agent reads at its next step; `typedReturnHeld` is a typed line whose
+/// Return the Mac presses itself when the agent's tool ends
+/// (`result.return_held`, PROJ-12).
 enum SessionInputDelivery: String, Equatable {
-    case submitted, typed, queued
+    case submitted, typed, queued, typedReturnHeld
 
     var text: String {
         switch self {
         case .submitted: "Sent to the session"
         case .typed: "Typed into the session — press Return on the tower"
         case .queued: Self.queuedText
+        case .typedReturnHeld: Self.returnHeldText
         }
     }
 
@@ -30,11 +33,12 @@ enum SessionInputDelivery: String, Equatable {
     func caption(for session: TerminalSessionState) -> String {
         switch resolved(for: session) {
         case .submitted: "Sent"
-        case .typed, .queued: resolved(for: session).text
+        case .typed, .queued, .typedReturnHeld: resolved(for: session).text
         }
     }
 
     static let queuedText = "Queued · the agent reads it at its next step"
+    static let returnHeldText = "Typed into the session — it goes by itself when the tool ends"
 }
 
 /// The phone's lines to a session (spec §5.2, §6.6, PROJ-16): the
@@ -177,6 +181,9 @@ final class SessionInputSender {
         }
         if delivery == .submitted, action.result?["while_busy"] == .bool(true) {
             delivery = .queued
+        }
+        if delivery == .typed, action.result?["return_held"] == .bool(true) {
+            delivery = .typedReturnHeld
         }
         delivered[sessionID] = delivery
         if action.kind == .sessionInput {

@@ -234,6 +234,7 @@ func TestGitRefresherForgetsAWorkbenchThatLeftAndRestoresACutPass(t *testing.T) 
 	if _, ok := g.Status(a); ok {
 		t.Fatal("the cut read stored a value")
 	}
+	awaitAbandoned(g.runs)
 	r.fetch = nil
 	got := g.RefreshDue(context.Background())
 	slices.Sort(got)

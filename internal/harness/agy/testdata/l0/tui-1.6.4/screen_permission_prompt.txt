@@ -1,0 +1,27 @@
+▄▀▀▄
+    ▀▀▀▀▀▀
+   ▀▀▀▀▀▀▀▀
+  ▄▀▀    ▀▀▄
+ ▄▀▀      ▀▀▄
+ Welcome to the Antigravity CLI. You are currently not signed in.
+      ▄▀▀▄        Antigravity CLI 1.6.4
+     ▀▀▀▀▀▀       <email> (<plan>)
+    ▀▀▀▀▀▀▀▀      Gemini Helium (High)
+   ▄▀▀    ▀▀▄     /Users/user/project
+  ▄▀▀      ▀▀▄
+────────────────────────────────────────────────────────────
+> Run the shell command: echo FAILME > made.txt && sleep 8 && cat notes.md
+● Ran (echo FAILME > made.txt && sleep 8 && cat notes.md) (ctrl+o to expand)
+Command
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+Requesting permission for:
+   echo FAILME > made.txt && sleep 8 && cat notes.md
+Run this command?
+> 1. Yes, run command
+  2. Yes, and always allow in this conversation for commands that start with 'echo FAILME > made.txt && sleep
+8 && cat notes.md'
+  3. Yes, and always allow for commands that start with 'echo FAILME > made.txt && sleep 8 && cat notes.md'
+(Persist to settings.json)
+  4. No, cancel
+  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command
+esc to cancel                               accept-edits · Gemini Helium · high · ⚑ 1 needs you · alt+[ agents

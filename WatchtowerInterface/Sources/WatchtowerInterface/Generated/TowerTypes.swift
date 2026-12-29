@@ -2308,6 +2308,140 @@ public struct LegacySection: Codable, Hashable, Sendable {
     }
 }
 
+public struct MacLoadGetRequest: Codable, Hashable, Sendable {
+    public init() {}
+}
+
+public struct MacLoadHistory: Codable, Hashable, Sendable {
+    public var enabled: Bool
+    public var start: String?
+    public var end: String?
+    public var stepSeconds: Int?
+    public var points: [MacLoadPoint]?
+
+    public init(
+        enabled: Bool,
+        start: String? = nil,
+        end: String? = nil,
+        stepSeconds: Int? = nil,
+        points: [MacLoadPoint]? = nil
+    ) {
+        self.enabled = enabled
+        self.start = start
+        self.end = end
+        self.stepSeconds = stepSeconds
+        self.points = points
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case enabled
+        case start
+        case end
+        case stepSeconds = "step_seconds"
+        case points
+    }
+}
+
+public struct MacLoadHistoryRequest: Codable, Hashable, Sendable {
+    public var period: String
+
+    public init(period: String) {
+        self.period = period
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case period
+    }
+}
+
+public struct MacLoadPoint: Codable, Hashable, Sendable {
+    public var at: String
+    public var cpuPercent: Double?
+    public var cpuPeak: Double?
+    public var memUsed: Int64?
+    public var swapUsed: Int64?
+    public var diskUsedPercent: Double?
+    public var readPerSecond: Int64?
+    public var writtenPerSecond: Int64?
+
+    public init(
+        at: String,
+        cpuPercent: Double? = nil,
+        cpuPeak: Double? = nil,
+        memUsed: Int64? = nil,
+        swapUsed: Int64? = nil,
+        diskUsedPercent: Double? = nil,
+        readPerSecond: Int64? = nil,
+        writtenPerSecond: Int64? = nil
+    ) {
+        self.at = at
+        self.cpuPercent = cpuPercent
+        self.cpuPeak = cpuPeak
+        self.memUsed = memUsed
+        self.swapUsed = swapUsed
+        self.diskUsedPercent = diskUsedPercent
+        self.readPerSecond = readPerSecond
+        self.writtenPerSecond = writtenPerSecond
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case at
+        case cpuPercent = "cpu_percent"
+        case cpuPeak = "cpu_peak"
+        case memUsed = "mem_used"
+        case swapUsed = "swap_used"
+        case diskUsedPercent = "disk_used_percent"
+        case readPerSecond = "read_per_second"
+        case writtenPerSecond = "written_per_second"
+    }
+}
+
+public struct MacLoadState: Codable, Hashable, Sendable {
+    public var enabled: Bool
+    public var at: String?
+    public var cpuPercent: Double?
+    public var memUsed: Int64?
+    public var memTotal: Int64?
+    public var swapUsed: Int64?
+    public var memPressure: String?
+    public var diskFree: Int64?
+    public var diskTotal: Int64?
+
+    public init(
+        enabled: Bool,
+        at: String? = nil,
+        cpuPercent: Double? = nil,
+        memUsed: Int64? = nil,
+        memTotal: Int64? = nil,
+        swapUsed: Int64? = nil,
+        memPressure: String? = nil,
+        diskFree: Int64? = nil,
+        diskTotal: Int64? = nil
+    ) {
+        self.enabled = enabled
+        self.at = at
+        self.cpuPercent = cpuPercent
+        self.memUsed = memUsed
+        self.memTotal = memTotal
+        self.swapUsed = swapUsed
+        self.memPressure = memPressure
+        self.diskFree = diskFree
+        self.diskTotal = diskTotal
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case enabled
+        case at
+        case cpuPercent = "cpu_percent"
+        case memUsed = "mem_used"
+        case memTotal = "mem_total"
+        case swapUsed = "swap_used"
+        case memPressure = "mem_pressure"
+        case diskFree = "disk_free"
+        case diskTotal = "disk_total"
+    }
+}
+
 public struct MeetingsDeleteRequest: Codable, Hashable, Sendable {
     public var requestID: String
     public var pressID: String?

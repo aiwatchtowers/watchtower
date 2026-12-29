@@ -14,9 +14,18 @@ struct OwnerAskClosedButton: View {
     let count: Int
     /// Before the button ("Outside the app"); empty on a session row.
     var title = ""
+    /// Drops "closed" from the text ("▸ N").
+    var isShort = false
+
+    /// The same button for a row with no room for the whole label.
+    var short: Self {
+        var copy = self
+        copy.isShort = true
+        return copy
+    }
 
     var body: some View {
-        PanelFoldButton(title: title, count: count, unit: ClosedAskListCopy.entryUnit, isFolded: true) {
+        PanelFoldButton(title: title, count: count, unit: isShort ? nil : ClosedAskListCopy.entryUnit, isFolded: true) {
             Task { await vm.showClosedList(projectID: projectID, sessionID: sessionID, automations: automations) }
         }
         .help(ClosedAskListCopy.buttonHelp)

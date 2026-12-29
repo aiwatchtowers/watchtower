@@ -412,7 +412,7 @@ public actor RelayFeed {
             // A still-pending record is our OWN enqueue reflecting back
             // through the shared zone — not a desktop verdict. Skip.
             guard action.status != .pending else { break }
-            // A final echo of an ordered action is deleted under the version read; a legacy echo never is.
+            // A final echo of an ordered or a `sendNow` action is deleted under the version read; a legacy echo never is.
             let final = try await outbox.applyEcho(action)
             return Routed(echoes: 1, appliedEcho: action.status == .applied, delete: final ? Self.delete(record) : nil)
         case .heartbeat:
@@ -603,10 +603,15 @@ public actor RelayFeed {
     /// every `transport_switched` and `hub_on_relay` there goes to `handler`, and every `transport_switch_rejected`
     /// to the rejection handler while one is set (an upgrade's request is answered in the mailbox the hub read it
     /// in), through the same read-once ledger as this feed's own controls, and is deleted there once decided. Nothing else is read, written or deleted, and no
-    /// change token is kept (each pass reads the whole mailbox; the ledger makes it idempotent). Returns how many
-    /// controls it deleted.
+    /// change token is kept (each pass reads the whole mailbox; the ledger makes it idempotent). `mayRead` is asked
+    /// before each control, whichever handler it goes to: false ends the pass there, the rest left for the next one.
+    /// Returns how many controls it deleted.
     @discardableResult
-    public func readControls(over side: SecureTransport, handler: @escaping SideHandler) async throws -> Int {
+    public func readControls(
+        over side: SecureTransport,
+        mayRead: @escaping @Sendable () async -> Bool = { true },
+        handler: @escaping SideHandler
+    ) async throws -> Int {
         var deletes: [ConditionalDelete] = []
         // A record waiting for its epoch's keybox holds nothing back (relay client Phase 5): the controls behind it are
         // read now, and it stays for a later pass, once its keys come (no token: each pass reads the whole mailbox).
@@ -614,6 +619,7 @@ public actor RelayFeed {
             guard let control = decode(ControlPayload.self, from: record),
                   control.kind == .transportSwitched || control.kind == .hubOnRelay
                     || (control.kind == .transportSwitchRejected && rejectionHandler != nil) else { continue }
+            guard await mayRead() else { break }
             if let delete = try await read(control, record: record, reading: .other(handler: handler)) {
                 deletes.append(delete)
             }

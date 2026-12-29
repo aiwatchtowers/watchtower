@@ -111,13 +111,15 @@ extension ActionOutbox {
         return task
     }
 
-    /// Returns once every operation on the chain has ended, including ones queued while it waited (a shutdown's
-    /// last wait: no write runs after the transport stops).
+    /// Returns once every operation on the chain and every `sendNow` has ended, including ones started while it waited
+    /// (a shutdown's last wait: no write runs after the transport stops).
     public func drain() async {
-        while let tail = chainTail {
-            await tail.value
-            if chainTail == tail { return }
-        }
+        repeat {
+            await sendsNowEnded()
+            let tail = chainTail
+            await tail?.value
+            if chainTail == tail, sendingNow.isEmpty { return }
+        } while true
     }
 
     /// One flush pass on the chain. A call while a flush is queued joins it; a call while one runs queues one more
@@ -335,12 +337,14 @@ extension ActionOutbox {
 
     // MARK: A transport switch (relay client Phase 3)
 
-    /// The hub moved to another transport: once the operation in flight on the chain ends, this outbox writes
-    /// nothing more (every later pass returns an empty report), so no action reaches the transport the hub left.
+    /// The hub moved to another transport: once the operation in flight on the chain and a running `sendNow` end, this
+    /// outbox writes nothing more (every later pass returns an empty report), so no action reaches the transport the
+    /// hub left.
     /// The session on the new transport flushes the same rows. A held outbox belongs to a session that is being
     /// replaced; `releaseFlushes()` undoes the hold only when the move fails before anything moved.
     public func holdFlushes() async {
         _ = try? await onChain { await self.setFlushesHeld() }.value
+        await sendsNowEnded()
     }
 
     private func setFlushesHeld() {

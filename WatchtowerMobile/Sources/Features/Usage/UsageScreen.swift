@@ -3,8 +3,9 @@ import WatchtowerKit
 
 /// The Usage screen (iPhone usage mockup §3), pushed from the Apps tile and from the Inbox's usage line: a card per
 /// provider plan with its limits, the tower's AI spend for today, 7 or 30 days, and where the numbers come from.
-/// Read-only: a pull re-reads what the Mac published (the local replica) at a fresh `now`, so numbers that went stale
-/// between the timeline's ticks show as stale; it never fetches from the relay nor sends anything.
+/// Read-only but for the load requests of "This Mac", which stands under the plan limits when the Mac publishes its load
+/// (`MacLoadSection`): a pull re-reads what the Mac published (the local replica) at a fresh `now`, so numbers that went stale
+/// between the timeline's ticks show as stale; it never fetches from the relay.
 /// Every word comes from the Kit's `UsagePresentation`; the screen draws by the data and never by a provider's name.
 struct UsageScreen: View {
     @Environment(AppEnvironment.self) private var env
@@ -32,6 +33,7 @@ struct UsageScreen: View {
         if let usage, !context.policyOff {
             List {
                 plansSection(usage, context)
+                macLoadSection(context)
                 spendSection(usage, context)
                 Section {
                     EmptyView()
@@ -41,9 +43,26 @@ struct UsageScreen: View {
                 }
             }
             .listStyle(.insetGrouped)
+        } else if env.activeSession.offersMacLoad {
+            List {
+                Section { noUsage(context) }
+                macLoadSection(context)
+            }
+            .listStyle(.insetGrouped)
         } else {
-            // No record yet, or the organization's policy: the tile's own words.
-            ContentUnavailableView(UsagePresentation.tileSubtitle(nil, context).text, systemImage: "gauge.with.dots.needle.33percent")
+            noUsage(context)
+        }
+    }
+
+    /// No record yet, or the organization's policy: the tile's own words.
+    private func noUsage(_ context: UsageContext) -> some View {
+        ContentUnavailableView(UsagePresentation.tileSubtitle(nil, context).text, systemImage: "gauge.with.dots.needle.33percent")
+    }
+
+    @ViewBuilder
+    private func macLoadSection(_ context: UsageContext) -> some View {
+        if env.activeSession.offersMacLoad {
+            MacLoadSection(watch: env.activeSession.macLoad, now: context.now)
         }
     }
 

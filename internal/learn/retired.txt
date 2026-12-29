@@ -12,3 +12,5 @@ watchman-journal watchman-tab-journal
 watchman-feedback watchman-tab-feedback
 watchman-tab-chat watchman-view-session-control
 watchman-closes-done-tasks watchman-undo-closed-task
+ai-pick-provider ai-pick-any-provider
+ai-plan-limits plans-subscription-limits

@@ -197,6 +197,7 @@ instructions set
 instructions show
 instructions suggestion add
 instructions suggestion dismiss
+integrate agy
 integrate claude-code
 integrate codex
 integrate remove

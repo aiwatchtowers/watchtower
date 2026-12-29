@@ -59,6 +59,10 @@ func (fakePulled) LiveLines(Conversation) func([]byte) (LiveEvent, error) {
 				Ref: SubagentRef{ToolUseID: "m:" + l.ID, AgentID: l.ID, Description: "look", Status: StatusRunning}}}, nil
 		case "agent-done":
 			return LiveEvent{Known: true, At: at, Agent: &LiveAgent{Ref: SubagentRef{ToolUseID: "m:" + l.ID, AgentID: l.ID, Status: StatusFinished}}}, nil
+		case "agents-done":
+			return LiveEvent{Known: true, At: at, Agents: []LiveAgent{
+				{Ref: SubagentRef{ToolUseID: "m:c1", AgentID: "c1", Status: StatusFinished}},
+				{Ref: SubagentRef{ToolUseID: "m:c2", AgentID: "c2", Status: StatusFinished}}}}, nil
 		case "full":
 			return LiveEvent{}, errors.New("the log is full")
 		}
@@ -147,6 +151,12 @@ func TestPulledFeedLive(t *testing.T) {
 	assert.False(t, l.TurnActive)
 	assert.Equal(t, StatusFinished, l.Agents[0].Ref.Status)
 	assert.Equal(t, "look", l.Agents[0].Ref.Description, "the end of an agent keeps what its start said")
+
+	l, err = live(turn + `{"ev":"agent","id":"c1"}` + "\n" + `{"ev":"agent","id":"c2"}` + "\n" + `{"ev":"agents-done"}` + "\n")
+	require.NoError(t, err)
+	require.Len(t, l.Agents, 2, "one line can tell of several agents")
+	assert.Equal(t, StatusFinished, l.Agents[0].Ref.Status)
+	assert.Equal(t, StatusFinished, l.Agents[1].Ref.Status)
 
 	_, err = live(turn + `{"ev":"full"}` + "\n")
 	assert.Error(t, err, "a log that stopped growing says nothing about now")

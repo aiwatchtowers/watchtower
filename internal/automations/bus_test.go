@@ -290,7 +290,7 @@ func seedBrokenRecipe(t *testing.T, d *db.DB) db.Automation {
 	if a.ParseError == "" {
 		t.Fatal("broken recipe parsed")
 	}
-	_ = d.ConfirmAutomation(a.ID, a.ApprovalHash, exStart)
+	_ = d.ConfirmAutomation(a.ID, db.AutomationSeen{ApprovalHash: a.ApprovalHash, ContentHash: a.ContentHash}, db.NoPushBase, exStart)
 	_ = d.SetAutomationEnabled(a.ID, true, exStart)
 	return *a
 }

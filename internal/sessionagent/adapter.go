@@ -105,6 +105,13 @@ type Adapter interface {
 	Binary(e harness.Env) (path, bare string)
 }
 
+// HookToolReporter is an Adapter whose hooks report each tool call's start and
+// end (terminal_sessions.agent_open_tools), because none reports a permission
+// prompt: a Return of ours waits while a call is open.
+type HookToolReporter interface {
+	ReportsToolCalls() bool
+}
+
 // Row is what an adapter reads of a terminal session.
 type Row struct {
 	// SessionID is the agent's own session id (agent_session_id).
@@ -119,7 +126,8 @@ type Row struct {
 	Dir string
 	// Briefed: another session or an automation started the row, so the
 	// first prompt of its conversation is not taken for the owner's, even
-	// when no brief was sent. Only OpenCode's title reader looks at it.
+	// when no brief was sent. Only a module that cannot tell a
+	// launch prompt by its text looks at it.
 	Briefed bool
 }
 

@@ -136,11 +136,11 @@ func TestStartSessionRunsInTheNamedFolder(t *testing.T) {
 	assert.Len(t, w.args, 2, "a refused call starts nothing")
 }
 
-// The agent argument's schema text names every registered agent.
+// The agent argument's schema text names every agent a start may pick.
 func TestStartSessionSchemaNamesTheAgents(t *testing.T) {
 	schema := NewStartSession(nil, SessionDeps{}).InputSchema
 	require.Contains(t, schema.Properties, "agent")
-	assert.Equal(t, agentkind.Choices("or")+" (default: this session's agent)", schema.Properties["agent"].Description)
+	assert.Equal(t, agentkind.LaunchChoices("or")+" (default: this session's agent)", schema.Properties["agent"].Description)
 }
 
 func TestStartSessionBriefStartsWithTheHeader(t *testing.T) {

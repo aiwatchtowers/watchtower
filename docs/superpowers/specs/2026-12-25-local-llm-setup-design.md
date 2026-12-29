@@ -191,6 +191,8 @@ gets distinct results:
 | The model is listed but cannot be described, or runs elsewhere; the address is not loopback | no |
 | Any other error | no |
 
+A model that the call itself has loaded does not count as missing when it is gone a moment later: the call waits (ask #1485).
+
 "No" means that the work waits, without end if a server hangs for good. Each result gets its own reason, for the status line,
 buttons and **Test**:
 
@@ -311,7 +313,7 @@ here, the outage row, write a list entry. A context hook beside `digest.WithSend
 is about to be called; every leaf calls it, the one-off commands' leaf included, which has no per-call check today
 (`cmd/generator.go:52-64`). `StaysLocal` and `RoutingPreflight` answer as for a cloud call while sending is open.
 
-**Database.** One migration, **00257** (00256 is taken by a branch not merged yet; the plan checks again): `ai_local_outage`
+**Database.** One migration, **00274**: `ai_local_outage`
 (one row: `since`, `seen`) and `ai_local_sent` (`at`, `tag`, `sources`, `provider`, `outage`). New tables, nothing is
 rebuilt. On an always-on host both stay local (`HostLocal`, like `ai_local_state`). They hold no account and no message id,
 so an account purge has nothing to delete.
@@ -449,7 +451,8 @@ New in the list of exceptions:
 > 7. The owner's choice to send. If the owner set "When the local model is unavailable" to **Send to Claude or Codex**, and
 > the local server or the model has been missing for 30 minutes without a break, a call Watchtower makes itself (background
 > work, a pressed button, an automation's `llm()`) goes to Claude or Codex with its raw text. Missing means that nothing
-> listens at the address or that the server itself says it does not have the model. The default is to wait. Each such call is recorded
+> listens at the address or that the server itself says it does not have the model. A model that the call itself has loaded does
+> not count as missing when it is gone a moment later: the call waits. The default is to wait. Each such call is recorded
 > before it is sent (time, kind of work, sources, provider, no text) and shown to the owner. Chats, agents, their tools,
 > images and the always-on host have no such exception, and an organization can forbid it.
 

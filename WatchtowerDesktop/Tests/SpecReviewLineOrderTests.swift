@@ -30,7 +30,7 @@ final class SpecReviewLineOrderTests: XCTestCase {
         deliver: SpecReviewLineOrder.Deliver? = nil
     ) -> SpecReviewLineOrder {
         let stand = stand
-        return SpecReviewLineOrder(now: { stand.clock }, deliver: deliver ?? { line, _, _ in
+        return SpecReviewLineOrder(now: { stand.clock }, deliver: deliver ?? { line, _, _, _ in
             stand.tried.append(line)
             return stand.answers.isEmpty ? .submitted : stand.answers.removeFirst()
         })
@@ -41,18 +41,18 @@ final class SpecReviewLineOrderTests: XCTestCase {
     func testAStaleLineStopsBlockingTheSession() async {
         let order = makeOrder()
         answers = [.held]
-        let first = await order.send("findings", key: .specReview(1), sessionID: 9)
+        let first = await order.send("findings", key: .specReview(1), sessionID: 9) { _ in }
         XCTAssertEqual(first, .held)
-        let second = await order.send("question", key: .specReviewQuestion(5), sessionID: 9)
+        let second = await order.send("question", key: .specReviewQuestion(5), sessionID: 9) { _ in }
         XCTAssertEqual(second, .queued, "behind the held findings line")
         XCTAssertEqual(tried, ["findings"])
 
         clock = clock.addingTimeInterval(SpecReviewLineOrder.staleAfter)
-        let stillQueued = await order.send("question", key: .specReviewQuestion(5), sessionID: 9)
+        let stillQueued = await order.send("question", key: .specReviewQuestion(5), sessionID: 9) { _ in }
         XCTAssertEqual(stillQueued, .queued, "exactly staleAfter is not stale yet")
 
         clock = clock.addingTimeInterval(1)
-        let went = await order.send("question", key: .specReviewQuestion(5), sessionID: 9)
+        let went = await order.send("question", key: .specReviewQuestion(5), sessionID: 9) { _ in }
         XCTAssertEqual(went, .submitted)
         XCTAssertEqual(tried, ["findings", "question"])
     }
@@ -61,8 +61,8 @@ final class SpecReviewLineOrderTests: XCTestCase {
     func testSessionsDoNotBlockEachOther() async {
         let order = makeOrder()
         answers = [.held]
-        _ = await order.send("findings", key: .specReview(1), sessionID: 9)
-        let other = await order.send("question", key: .specReviewQuestion(5), sessionID: 10)
+        _ = await order.send("findings", key: .specReview(1), sessionID: 9) { _ in }
+        let other = await order.send("question", key: .specReviewQuestion(5), sessionID: 10) { _ in }
         XCTAssertEqual(other, .submitted)
     }
 
@@ -71,14 +71,14 @@ final class SpecReviewLineOrderTests: XCTestCase {
     func testAnOverlappingSendOfTheSameLineIsQueued() async {
         var release: CheckedContinuation<Void, Never>?
         var calls = 0
-        let order = makeOrder { _, _, _ in
+        let order = makeOrder { _, _, _, _ in
             calls += 1
             await withCheckedContinuation { release = $0 }
             return .submitted
         }
-        let firstTry = Task { await order.send("findings", key: .specReview(1), sessionID: 9) }
+        let firstTry = Task { await order.send("findings", key: .specReview(1), sessionID: 9) { _ in } }
         while release == nil { await Task.yield() }
-        let overlap = await order.send("findings", key: .specReview(1), sessionID: 9)
+        let overlap = await order.send("findings", key: .specReview(1), sessionID: 9) { _ in }
         XCTAssertEqual(overlap, .queued)
         release?.resume()
         let first = await firstTry.value

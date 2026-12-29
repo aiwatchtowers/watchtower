@@ -16,26 +16,47 @@ struct AutomationListRow: View {
     var policyBlocked = false
     /// Background AI is paused: a recipe it holds reads Waiting (#1886).
     let backgroundAI: BackgroundAIConsent.State
+    /// Where its recipe is; a refused push takes the last line.
+    var gitStatus: RecipeGitStatus?
     let onSelect: () -> Void
 
     var body: some View {
         let state = policyBlocked
             ? .chip(.blockedByPolicy)
             : AutomationRowPresentation.state(item, now: now, consent: backgroundAI)
+        let failed = AutomationRowPresentation.isFailed(item)
+        let gitLine = RecipeGitPresentation.rowLine(failedRun: failed, gitStatus)
         AutomationRowContent(
             isOn: AutomationRowPresentation.isOn(item),
             isDraft: false,
             name: item.automation.name.isEmpty ? item.automation.slug : item.automation.name,
             state: state,
             summary: AutomationRowPresentation.summary(item),
-            line: AutomationRowPresentation.line(item, changes: changes, now: now, consent: backgroundAI),
-            lineIsWarning: AutomationRowPresentation.isFailed(item)
+            line: gitLine ?? AutomationRowPresentation.line(item, changes: changes, now: now, consent: backgroundAI),
+            lineIsWarning: failed || gitLine != nil
         )
         .panelTab(isSelected: isSelected)
         .onTapGesture(perform: onSelect)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { onSelect() }
+    }
+}
+
+/// A recipe deleted here, still on main: it stays until the owner decides.
+struct DeletedRecipeListRow: View {
+    let status: RecipeGitStatus
+    let isSelected: Bool
+    let onSelect: () -> Void
+
+    var body: some View {
+        AutomationRowContent(isOn: false, isDraft: false, name: status.displayName, state: .none, summary: nil,
+                             line: status.rowLine, lineIsWarning: true)
+            .panelTab(isSelected: isSelected)
+            .onTapGesture(perform: onSelect)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { onSelect() }
     }
 }
 

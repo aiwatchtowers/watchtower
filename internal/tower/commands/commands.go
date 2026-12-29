@@ -5,6 +5,7 @@ package commands
 import (
 	"watchtower/internal/chatstore"
 	"watchtower/internal/inboxfeed"
+	"watchtower/internal/macload"
 	"watchtower/internal/notify"
 	"watchtower/internal/tower"
 	"watchtower/internal/watchmanact"
@@ -28,6 +29,9 @@ type Deps struct {
 	// PhoneLimitedToAgents reports whether the hub gives the phone only
 	// agent kinds (MobileSync workbench_only); nil means false.
 	PhoneLimitedToAgents func() bool
+	// MacLoad answers mac_load.get and mac_load.history; nil answers
+	// unsupported.
+	MacLoad *macload.Service
 }
 
 // RegisterAll registers every tower command in r.
@@ -41,4 +45,5 @@ func RegisterAll(r *tower.Registry, d Deps) {
 	chatstore.RegisterCommands(r)
 	watchmanact.RegisterCommands(r)
 	notify.RegisterCommands(r, d.LinkedPhones, d.PhoneLimitedToAgents)
+	macload.RegisterCommands(r, d.MacLoad)
 }

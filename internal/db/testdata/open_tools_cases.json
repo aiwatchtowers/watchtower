@@ -1,0 +1,20 @@
+{
+  "since": "2026-12-14T10:00:00.000Z",
+  "cases": [
+    {"name": "empty map", "stored": "{}", "open": false},
+    {"name": "conversation without calls", "stored": "{\"c\":{}}", "open": false},
+    {"name": "opened as the run started", "stored": "{\"c\":{\"1\":\"2026-12-14T10:00:00.000Z\"}}", "open": true},
+    {"name": "a subagent's call", "stored": "{\"a\":{\"1\":\"2026-12-14T09:00:00.000Z\"},\"b\":{\"7\":\"2026-12-14T10:00:09.000Z\"}}", "open": true},
+    {"name": "an earlier run's call", "stored": "{\"c\":{\"1\":\"2026-12-14T09:59:59.999Z\"}}", "open": false},
+    {"name": "null", "stored": "null", "open": true},
+    {"name": "null conversation", "stored": "{\"c\":null}", "open": true},
+    {"name": "null step", "stored": "{\"c\":{\"1\":null}}", "open": true},
+    {"name": "null beside an earlier run's call", "stored": "{\"a\":null,\"c\":{\"1\":\"2026-12-14T09:00:00.000Z\"}}", "open": true},
+    {"name": "empty text", "stored": "", "open": true},
+    {"name": "cut short", "stored": "{\"c\"", "open": true},
+    {"name": "a list", "stored": "[]", "open": true},
+    {"name": "a string", "stored": "\"x\"", "open": true},
+    {"name": "no time", "stored": "{\"c\":{\"1\":\"soon\"}}", "open": true},
+    {"name": "a number for a time", "stored": "{\"c\":{\"1\":1}}", "open": true}
+  ]
+}

@@ -549,7 +549,9 @@ var agentEnvMarkers = aiconsent.AgentEnvMarkers
 // Dry run (ask #445); `actions propose`, an Inbox card's
 // track-action press (with --approve it is the approve); `workbench
 // session-target`, the Desktop's session-to-target binding (the agent has
-// the set_session_target tool). The Desktop's buttons are the path.
+// the set_session_target tool); `automations push` and `automations
+// push-resolve`, which send a recipe to main or settle what main has. The
+// Desktop's buttons are the path.
 // Reject and the read verbs stay open.
 func refuseUnderAgent(verb string) error {
 	if name := aiconsent.AgentMarker(); name != "" {

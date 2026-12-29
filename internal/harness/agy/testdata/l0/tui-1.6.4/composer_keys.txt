@@ -1,0 +1,71 @@
+## ctrl-j
+  ▄▀▀      ▀▀▄
+ ┃ Auto is now the default agent mode
+ ┃ Press Shift+Tab to switch agent modes, or change Agent Mode in /config.
+ ┃ esc to dismiss
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+> one
+  two
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                           accept-edits · Gemini Helium · high
+## esc-cr
+ ┃ Auto is now the default agent mode
+ ┃ Press Shift+Tab to switch agent modes, or change Agent Mode in /config.
+ ┃ esc to dismiss
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+> one
+  two
+  three
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                           accept-edits · Gemini Helium · high
+## csi-u shift-enter
+ ┃ Press Shift+Tab to switch agent modes, or change Agent Mode in /config.
+ ┃ esc to dismiss
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+> one
+  two
+  three
+  four
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                           accept-edits · Gemini Helium · high
+## backslash-cr
+ ┃ esc to dismiss
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+> one
+  two
+  three
+  four
+  five
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                           accept-edits · Gemini Helium · high
+## backspace 7f x2
+ ┃ esc to dismiss
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+> one
+  two
+  three
+  four
+  fi
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                           accept-edits · Gemini Helium · high
+## ctrl-u x8
+ ┃ Press Shift+Tab to switch agent modes, or change Agent Mode in /config.
+ ┃ esc to dismiss
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+> one
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                           accept-edits · Gemini Helium · high
+## ctrl-c
+ ┃ Press Shift+Tab to switch agent modes, or change Agent Mode in /config.
+ ┃ esc to dismiss
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+> one
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+press ctrl+c again to exit                                                 accept-edits · Gemini Helium · high
+## paste
+ ┃ esc to dismiss
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+> oneSTOPTEST: reply with only
+  the word done.
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+press ctrl+c again to exit                                                 accept-edits · Gemini Helium · high

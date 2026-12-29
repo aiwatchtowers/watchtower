@@ -9,16 +9,20 @@ import WatchtowerInterface
 struct TrayMenuView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.dismiss) private var dismiss
     @Environment(AppState.self) private var appState
     @AppStorage(PlanUsageCenter.menuBarKey) private var showInMenuBar = true
 
     var body: some View {
         TrayPopupContent(model: PlansPopupPresentation(screen: plansScreen), showInMenuBar: $showInMenuBar,
+                         macLoad: macLoad,
+                         openMacLoad: { appState.openMacLoadFromTray(closePopup: { dismiss() }, showWindow: openMainWindow) },
                          openPlans: openPlans,
                          refresh: { provider in Task { await appState.planUsageCenter?.refresh(provider) } },
                          refreshAll: { Task { await appState.planUsageCenter?.refresh() } }, actions: {
             applicationActions
         })
+        .macLoadViewer(.tray, of: macLoad)
         // Refresh the existing app action state when the status item opens.
         .onAppear {
             appState.daemonManager.checkStatus()
@@ -115,6 +119,8 @@ struct TrayMenuView: View {
         ActivationPolicyDecision.becomeRegularAndActivate()
         openWindow(id: TrayAppDelegate.mainWindowSceneID)
     }
+
+    private var macLoad: MacLoadModel? { appState.sharedConfig.savedMacLoadEnabled ? appState.macLoad : nil }
 
     private var plansScreen: PlansScreenPresentation {
         appState.planUsageCenter?.screenPresentation ??

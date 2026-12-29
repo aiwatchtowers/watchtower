@@ -66,8 +66,8 @@ package struct AutomationDraftColumnModel: Equatable, Sendable {
     /// `adds_llm` of these bytes: the footer's AI-step line. False while
     /// the boxes show no values.
     package let addsLLM: Bool
-    /// The hashed fields that differ from the confirmed recipe; empty for a
-    /// new recipe (no Changed box).
+    /// The hashed fields that differ from the confirmed recipe, then the
+    /// `unhashedLines`; empty for a new recipe (no Changed box).
     package let changes: [String]
     /// Who made the changes a confirm approves; nil unless `saved` needs
     /// confirmation and the Changed box lists something.
@@ -95,7 +95,7 @@ package struct AutomationDraftColumnModel: Equatable, Sendable {
     /// What the boxes say instead of their values when `showsAllFields` is
     /// false (`checkingLine` or `unreadableLine`); nil when they show values.
     package let placeholder: String?
-    /// Every hashed field a press confirms, for the pinned row
+    /// Every field a press confirms, for the pinned row
     /// (`confirmationRow(on:)`): the changed fields of an edit with a known
     /// diff (`itemsAreChanges`), else each field with its value. Empty while
     /// the boxes show no values (every button is off then).
@@ -177,6 +177,7 @@ package struct AutomationDraftColumnModel: Equatable, Sendable {
         plan: AutomationSavePlan?,
         checkFailed: Bool = false,
         saved: Saved? = nil,
+        unhashedLines: [String] = [],
         now: Date = Date(),
         workbenchName: (Int64) -> String? = { _ in nil }
     ) {
@@ -222,7 +223,7 @@ package struct AutomationDraftColumnModel: Equatable, Sendable {
             changes = isNew ? [] : AutomationChangePresentation.lines(
                 shown.changes, known: shown.changesKnown, confirmedBefore: confirmedText != nil,
                 workbenchName: workbenchName
-            )
+            ) + unhashedLines
             shellWarning = AutomationCardPresentation.shellWarning(permissions: permissions)
         } else {
             let line = placeholder ?? Self.unreadableLine
@@ -236,18 +237,19 @@ package struct AutomationDraftColumnModel: Equatable, Sendable {
             changes = []
             shellWarning = nil
         }
-        (itemsAreChanges, hashedItems) = Self.hashedItems(
+        let (areChanges, items) = Self.hashedItems(
             shown, isNew: isNew, confirmedText: confirmedText,
             boxes: Boxes(when: when, whenDetail: whenDetail, eachRun: eachRun, mayDo: mayDo, sends: sends,
                          artifacts: artifacts),
             workbenchName: workbenchName
         )
+        itemsAreChanges = areChanges
+        hashedItems = items + (shown == nil || isNew ? [] : unhashedLines.map { .init(field: nil, text: $0) })
         changeNote = hashedItems.isEmpty || isNew || itemsAreChanges ? nil
             : confirmedText == nil ? AutomationChangePresentation.firstConfirmation
             : AutomationChangePresentation.unknownChanges
         if let saved, saved.needsConfirmation, !changes.isEmpty {
-            authorLine = AutomationChangePresentation.authorLine(changedBy: saved.changedBy,
-                                                                 changedAt: saved.changedAt, now: now)
+            authorLine = AutomationChangePresentation.authorLine(changedBy: saved.changedBy, changedAt: saved.changedAt, now: now)
         } else {
             authorLine = nil
         }

@@ -2937,7 +2937,7 @@ CREATE TABLE IF NOT EXISTS "terminal_sessions" (
     workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL,
     parent_session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL,
     launch_gen INTEGER NOT NULL DEFAULT 0,
-    claude_session_id TEXT GENERATED ALWAYS AS (agent_session_id) VIRTUAL, hook_plugin_at TEXT, held_prompt TEXT,
+    claude_session_id TEXT GENERATED ALWAYS AS (agent_session_id) VIRTUAL, hook_plugin_at TEXT, held_prompt TEXT, agent_open_tools TEXT,
     CHECK (title != '' AND folder_path != '')
 );
 CREATE TABLE IF NOT EXISTS "slack_live_status" (
@@ -3052,6 +3052,26 @@ CREATE TABLE IF NOT EXISTS ai_local_sent (
     provider TEXT NOT NULL,
     outage   TEXT NOT NULL,
     reason   TEXT NOT NULL CHECK (reason IN ('server_down', 'model_missing'))
+);
+CREATE TABLE IF NOT EXISTS automation_pushes (
+    path            TEXT PRIMARY KEY,
+    workbench_id    INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    op              TEXT NOT NULL CHECK (op IN ('write','delete')),
+    recipe_text     TEXT NOT NULL,
+    state           TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','waiting_network','refused_hook','conflict','refused_remote','refused_setup','pushed','idle')),
+    saved_here      INTEGER NOT NULL DEFAULT 0 CHECK (saved_here IN (0,1)),
+    generation      INTEGER NOT NULL DEFAULT 1,
+    pushed_blob     TEXT NOT NULL DEFAULT '',
+    pushed_commit   TEXT NOT NULL DEFAULT '',
+    base_commit     TEXT NOT NULL DEFAULT '',
+    main_exact      INTEGER NOT NULL DEFAULT 0 CHECK (main_exact IN (0,1)),
+    detail          TEXT NOT NULL DEFAULT '',
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TEXT,
+    synced          INTEGER NOT NULL DEFAULT 0 CHECK (synced IN (0,1)),
+    notified_at     TEXT,
+    queued_at       TEXT NOT NULL,
+    updated_at      TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS inbox_rules (
     rule_key   TEXT NOT NULL PRIMARY KEY,

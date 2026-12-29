@@ -20,6 +20,10 @@
     {"destination": "skill_repo:copilot", "skill": "review-pr", "path": ".github/skills/review-pr/SKILL.md"},
     {"destination": "skill_repo:copilot", "skill": "../x", "path": null},
     {"destination": "skill_user:copilot", "skill": "review-pr", "path": null},
+    {"destination": "instructions_repo:agy", "skill": "", "path": "AGENTS.md"},
+    {"destination": "skill_repo:agy", "skill": "review-pr", "path": ".agents/skills/review-pr/SKILL.md"},
+    {"destination": "skill_repo:agy", "skill": "../x", "path": null},
+    {"destination": "instructions_user:agy", "skill": "", "path": null},
     {"destination": "claude_md_user", "skill": "", "path": null},
     {"destination": "claude_skill_user", "skill": "review-pr", "path": null}
   ]

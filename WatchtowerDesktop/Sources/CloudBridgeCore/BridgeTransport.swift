@@ -139,8 +139,25 @@ public protocol BridgeCloud: Sendable {
 
 /// The protocol's class word for an error a CloudKit call threw.
 public func bridgeFailureClass(_ error: any Error) -> String {
+    listedFailureClass(error) ?? "unavailable"
+}
+
+/// The class word for one record's own result in a save or a deletion. The hub stops its publish cycle at a write
+/// refused `unavailable` whole (#3866), so a code about that record's asset is `bad_request`. Only here: the same
+/// code from a whole call says nothing about a record. Not in `listedFailureClass`, so the log names the code.
+func recordFailureClass(_ error: any Error) -> String {
+    switch (error as? CKError)?.code {
+    case .assetFileNotFound, .assetFileModified, .assetNotAvailable: "bad_request"
+    default: bridgeFailureClass(error)
+    }
+}
+
+/// The class an error is listed under; nil = it has none of its own and is answered `unavailable` for want of
+/// one (`recordFailureClass` has the exception). The mapping and the log (`UnlistedErrors`, `bridgeFailureLabel`)
+/// both decide by this.
+private func listedFailureClass(_ error: any Error) -> String? {
     if let failure = error as? BridgeCloudFailure { return failure.failureClass }
-    guard let ck = error as? CKError else { return "unavailable" }
+    guard let ck = error as? CKError else { return nil }
     switch ck.code {
     case .requestRateLimited, .zoneBusy: return "rate_limited"
     case .changeTokenExpired: return "token_expired"
@@ -148,8 +165,36 @@ public func bridgeFailureClass(_ error: any Error) -> String {
     case .quotaExceeded: return "quota"
     case .permissionFailure, .notAuthenticated, .managedAccountRestricted, .missingEntitlement: return "forbidden"
     case .invalidArguments, .badContainer, .badDatabase, .constraintViolation: return "bad_request"
-    default: return "unavailable"
+    default: return nil
     }
+}
+
+/// The unlisted errors of one call, counted by `<domain>/<code>`, for one log line. Those two only: an error's
+/// description and userInfo can name records, zones and the account.
+struct UnlistedErrors {
+    private(set) var counts: [String: Int] = [:]
+
+    static func key(_ error: any Error) -> String? {
+        guard listedFailureClass(error) == nil else { return nil }
+        let ns = error as NSError
+        return "\(ns.domain)/\(ns.code)"
+    }
+
+    mutating func add(_ error: any Error) {
+        if let key = Self.key(error) { counts[key, default: 0] += 1 }
+    }
+
+    /// Logs the line; nothing when no unlisted error was added.
+    func log() {
+        guard !counts.isEmpty else { return }
+        let summary = counts.sorted { $0.key < $1.key }.map { "\($0.key) x\($0.value)" }.joined(separator: ", ")
+        bridgeLogger.error("errors with no listed class: \(summary, privacy: .public)")
+    }
+}
+
+/// The class word for a log line that names one error: an unlisted one carries its domain and code.
+func bridgeFailureLabel(_ error: any Error) -> String {
+    bridgeFailureClass(error) + (UnlistedErrors.key(error).map { " (\($0))" } ?? "")
 }
 
 // MARK: - The CloudKit database seam
@@ -449,7 +494,8 @@ public struct CloudKitBridgeCloud: BridgeCloud {
     /// the failure's class. A failure before anything reached CloudKit stays the whole call's.
     static func partial(_ results: [CloudWriteResult?], after error: any Error) -> [CloudWriteResult] {
         let failureClass = bridgeFailureClass(error)
-        bridgeLogger.error("a modify request failed after earlier ones were applied: \(failureClass, privacy: .public); the rest refused")
+        let label = bridgeFailureLabel(error)
+        bridgeLogger.error("a modify request failed after earlier ones were applied: \(label, privacy: .public); the rest refused")
         return results.map { $0 ?? .refused(failureClass) }
     }
 
@@ -493,6 +539,8 @@ public struct CloudKitBridgeCloud: BridgeCloud {
         }
         // CloudKit compares change tags only under .ifServerRecordUnchanged; an unconditional save overwrites.
         var applied = false
+        var unlisted = UnlistedErrors()
+        defer { unlisted.log() }
         do {
             for (group, policy) in [(conditional, CKModifyRecordsOperation.RecordSavePolicy.ifServerRecordUnchanged), (plain, .allKeys)]
             where !group.isEmpty {
@@ -505,11 +553,13 @@ public struct CloudKitBridgeCloud: BridgeCloud {
                         for (i, pending) in part {
                             switch saved[pending.record.recordID] {
                             case .saved(let server)?:
-                                results[i] = item(server, kind: kind).map { .done($0) } ?? .refused("unavailable")
+                                // CloudKit answered: a reply that is no record of the hub's refuses this one alone.
+                                results[i] = item(server, kind: kind).map { .done($0) } ?? .refused("bad_request")
                             case .changed(let server)?:
                                 results[i] = .conflict(server.flatMap { item($0, kind: kind) })
                             case .failed(let error)?:
-                                results[i] = .refused(bridgeFailureClass(error))
+                                unlisted.add(error)
+                                results[i] = .refused(recordFailureClass(error))
                             case nil:
                                 results[i] = .refused("unavailable")
                             }
@@ -557,6 +607,8 @@ public struct CloudKitBridgeCloud: BridgeCloud {
         }
         let size = { (at: Int) in Self.requestSize(name: deletions[sendable[at]].name, payload: 0) }
         var applied = false
+        var unlisted = UnlistedErrors()
+        defer { unlisted.log() }
         do {
             for batch in Self.batches(sendable.count, size: size) {
                 try await sendSplitting(batch) { range in
@@ -573,7 +625,8 @@ public struct CloudKitBridgeCloud: BridgeCloud {
                         case .failure(let error as CKError)? where error.code == .unknownItem || error.code == .zoneNotFound:
                             results[i] = .done(nil)
                         case .failure(let error)?:
-                            results[i] = .refused(bridgeFailureClass(error))
+                            unlisted.add(error)
+                            results[i] = .refused(recordFailureClass(error))
                         case .success?, nil:
                             results[i] = .done(nil)
                         }
@@ -614,7 +667,8 @@ public struct CloudKitBridgeCloud: BridgeCloud {
                 changed.append((fetched.record.modificationDate ?? .distantPast, id.recordName, it))
             case .failure(let error):
                 let failureClass = bridgeFailureClass(error)
-                bridgeLogger.error("a record of the change page failed: \(failureClass, privacy: .public); page refused")
+                let label = bridgeFailureLabel(error)
+                bridgeLogger.error("a record of the change page failed: \(label, privacy: .public); page refused")
                 throw BridgeCloudFailure(failureClass)
             }
         }

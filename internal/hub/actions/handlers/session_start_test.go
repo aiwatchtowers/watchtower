@@ -338,7 +338,7 @@ func TestAMissingAgentFailsWithTheAgentsReason(t *testing.T) {
 		// A value that is no agent kind of this version is refused as
 		// such, never read as another agent's (A7a).
 		{"gemini", "not_supported",
-			`agent kind "gemini" is not supported by this version (` + agentkind.Choices("or") + `)`},
+			`agent kind "gemini" is not supported by this version (` + agentkind.LaunchChoices("or") + `)`},
 	}
 	for _, c := range cases {
 		le.lp.startErr = &AgentNotFoundError{Agent: c.agent}
@@ -364,6 +364,19 @@ func TestThePortsStartRefusalsAreAnswered(t *testing.T) {
 	for _, c := range cases {
 		le.lp.startErr = c.err
 		wantOutcome(t, le.startOutcome(&target, startParams(le.wb, "new", false, nil)), wire.StatusFailed, c.reason)
+	}
+}
+
+// Another open took the session at the same moment: a conflict in words that
+// hold whether that one brings it up or not, not a failed write.
+func TestASessionOpenedElsewhereIsAConflict(t *testing.T) {
+	le := startEnv(t)
+	target := le.target(le.wb, 0, "Ship it")
+	le.lp.startErr = fmt.Errorf("session 7: %w", ErrStartRelaunched)
+	out := le.startOutcome(&target, startParams(le.wb, "open_existing", false, nil))
+	want := "This session was opened somewhere else at the same moment. If it does not appear, open it again."
+	if out.Status != wire.StatusFailed || out.Reason != reasonConflict || out.Message != want {
+		t.Fatalf("outcome = %+v; want conflict with %q", out, want)
 	}
 }
 

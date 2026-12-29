@@ -98,6 +98,7 @@ const (
 	TypedDialog            = "dialog"              // a permission dialog after the pause
 	TypedCannotSubmit      = "cannot_submit"       // the caller's re-check said no Return
 	TypedTextDuringPause   = "text_during_pause"   // the owner typed during the pause
+	TypedToolOpen          = "tool_open"           // a tool call is open; the Return may still follow (EventSubmitted)
 	TypedOwnerReturnDialog = "owner_return_dialog" // the owner's Return in the pause may have gone into a dialog
 )
 
@@ -137,6 +138,11 @@ type DeliverReq struct {
 	AllowNative bool `json:"allow_native,omitempty"`
 	// Conversation is the conversation id the caller's row holds.
 	Conversation string `json:"conversation,omitempty"`
+	// NeverHold: a Return an open tool call keeps back is never held
+	// (holdReturn), the line stays typed: a goal chat's line, whose caller is
+	// not asked again whether the session is still the goal's. A host that
+	// does not know the field holds it.
+	NeverHold bool `json:"never_hold,omitempty"`
 }
 
 // DeliverCheckMsg asks the requesting connection, after the pause, to
@@ -148,12 +154,16 @@ type DeliverCheckMsg struct {
 // DeliverCheckReplyMsg answers a DeliverCheck. Fresh: the caller's re-read
 // succeeded. CanSubmit: its conditions for a Return still hold.
 // AnswersDialog: a permission dialog is up, so an owner's Return during the
-// pause may have answered it instead of sending the line.
+// pause may have answered it instead of sending the line. ToolOpen: an open
+// tool call is all that keeps CanSubmit false, so the host holds the Return
+// (holdReturn) and answers typed at once. A host before it leaves the line
+// typed.
 type DeliverCheckReplyMsg struct {
 	ID            string `json:"id"`
 	Fresh         bool   `json:"fresh"`
 	CanSubmit     bool   `json:"can_submit"`
 	AnswersDialog bool   `json:"answers_dialog,omitempty"`
+	ToolOpen      bool   `json:"tool_open,omitempty"`
 }
 
 // DeliveredMsg answers a Deliver.
@@ -161,6 +171,10 @@ type DeliveredMsg struct {
 	ID      string `json:"id"`
 	Outcome string `json:"outcome"`
 	Reason  string `json:"reason,omitempty"`
+	// ReturnHeld (with OutcomeTyped): the host keeps the line's Return and
+	// presses it itself when the open tool call ends. Absent from a host that
+	// leaves it to the owner.
+	ReturnHeld bool `json:"return_held,omitempty"`
 }
 
 // DeliveryEventMsg tells the session's attached client what a delivery did,
@@ -174,6 +188,12 @@ type DeliveredMsg struct {
 // `\`, so the pane's mirror of the prompt applies the line's `\` where the
 // host did, whichever of this event and the requester's Delivered comes
 // first. Both are absent from a host before them: the line's `\` is unknown.
+//
+// ReturnHeld (with EventLeftTyped): the Return is held for an open tool call
+// and the owner presses nothing. It ends with one more event of the same ID:
+// EventSubmitted when it went, or EventLeftTyped without ReturnHeld when the
+// host gave it up and the Return is the owner's; or with the run, with no
+// event. EventSubmitted carries an ID for such a line only.
 type DeliveryEventMsg struct {
 	Row             int64  `json:"row"`
 	Run             string `json:"run"`
@@ -181,6 +201,7 @@ type DeliveryEventMsg struct {
 	BesideText      bool   `json:"beside_text,omitempty"`
 	ID              string `json:"id,omitempty"`
 	EndsInBackslash *bool  `json:"ends_in_backslash,omitempty"`
+	ReturnHeld      bool   `json:"return_held,omitempty"`
 }
 
 // deliver starts a delivery for c. It runs on its own goroutine: its pause
@@ -334,13 +355,26 @@ func (s *Server) recheck(c *conn, id string, replies <-chan DeliverCheckReplyMsg
 
 // afterPause ends the pause and writes the Return only when the run is the
 // same, the re-check is fresh and allows it, no dialog is up and nothing
-// reached the prompt meanwhile. An owner's submitting Return during the
-// pause sent the line, unless the re-check failed or shows a dialog.
+// reached the prompt meanwhile, by lookBeforeReturn too; an open tool call
+// hands it to holdReturn, or leaves a NeverHold line typed. An
+// owner's submitting Return during the pause sent the line, unless the re-check failed or shows a dialog.
 func (s *Server) afterPause(sess *session, req DeliverReq, reply DeliverCheckReplyMsg) DeliveredMsg {
 	sess.wmu.Lock()
 	defer sess.wmu.Unlock()
 	cur := s.lookup(req.Row, req.Run)
+	if cur == sess && reply.Fresh && reply.CanSubmit && !reply.ToolOpen && !reply.AnswersDialog && !sess.promptTouched() {
+		reply = s.lookBeforeReturn(sess, req, reply)
+	}
 	sess.mu.Lock()
+	draft := sess.prompt.draft.holdsText()
+	if !req.NeverHold && cur == sess && !sess.exited && !sess.reaped && reply.Fresh && reply.ToolOpen && !reply.AnswersDialog &&
+		!sess.prompt.dialog && !sess.prompt.ownerReturnInPause && !draft && s.holds(sess) {
+		sess.mu.Unlock()
+		noBackslash := false
+		sess.sendEvent(DeliveryEventMsg{Kind: EventLeftTyped, ID: req.ID, EndsInBackslash: &noBackslash, ReturnHeld: true})
+		go s.holdReturn(sess, req)
+		return DeliveredMsg{Outcome: OutcomeTyped, Reason: TypedToolOpen, ReturnHeld: true}
+	}
 	ownerReturned := sess.prompt.endPause()
 	if cur != sess || sess.exited || sess.reaped {
 		sess.mu.Unlock()
@@ -351,21 +385,23 @@ func (s *Server) afterPause(sess *session, req DeliverReq, reply DeliverCheckRep
 	switch {
 	case !reply.Fresh:
 		reason = TypedCheckFailed
-	case ownerReturned && dialog:
+	case ownerReturned && (dialog || reply.ToolOpen): // the call may wait at a prompt
 		reason = TypedOwnerReturnDialog
 	case ownerReturned:
 		sess.mu.Unlock()
 		sess.event(EventSubmitted)
 		return DeliveredMsg{Outcome: OutcomeSubmitted}
-	case !reply.CanSubmit:
+	case reply.ToolOpen && !draft && !dialog:
+		reason = TypedToolOpen
+	case !reply.CanSubmit && !reply.ToolOpen:
 		reason = TypedCannotSubmit
-	case sess.prompt.draft.holdsText():
+	case draft:
 		reason = TypedTextDuringPause
 	case dialog:
 		reason = TypedDialog
 	}
 	if reason != "" {
-		besideText := sess.prompt.draft.holdsText()
+		besideText := draft
 		sess.prompt.leaveTyped()
 		sess.mu.Unlock()
 		sess.leftTyped(req.ID, besideText, false) // a line with its pause ends in no `\`
@@ -378,6 +414,14 @@ func (s *Server) afterPause(sess *session, req DeliverReq, reply DeliverCheckRep
 	}
 	sess.event(EventSubmitted)
 	return DeliveredMsg{Outcome: OutcomeSubmitted}
+}
+
+// promptTouched reports what alone keeps a paused line's Return back: the
+// owner's own Return or text, a dialog, an exit.
+func (s *session) promptTouched() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.exited || s.reaped || s.prompt.dialog || s.prompt.ownerReturnInPause || s.prompt.draft.holdsText()
 }
 
 // writeSubmit writes the line's Return (a test's submitWrite instead).

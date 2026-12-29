@@ -106,6 +106,9 @@ type Config struct {
 	// (notifications.get through the daemon's tower); published under both
 	// modes.
 	NotificationSettings NotificationSettingsRead
+	// MacLoad (nil = no mac_load slice) is this Mac's load, published under
+	// both modes.
+	MacLoad *MacLoad
 }
 
 // Set is the hub's sources and what the runtime must start and tell.
@@ -149,13 +152,14 @@ var WorkbenchOnlyKinds = []slices.Kind{
 	"workbench", "workbench_target", "workbench_comment", "terminal_session", "owner_ask", "session_report",
 	"session_timeline", slices.KindAskAlert, "permission_request", slices.KindSessionChat, slices.KindWatchmanSession,
 	slices.KindOrchestratorFeed, slices.KindOrchestratorSetup, slices.KindNotificationSettings,
+	slices.KindMacLoad,
 }
 
 // ChangeTables maps each watchtower.db table a database-backed source reads
 // to the kinds it feeds (the hub's data_version watch, spec §9). The
 // runner-fed kinds (session_chat, session_report), the sidecar-backed
-// recording_job and the request-fed chat_page and chat_search (built once
-// per request) are not here: their own loops and nudges publish them. No
+// recording_job, the request-fed chat_page and chat_search (built once
+// per request) and mac_load (its own files) are not here: their own loops and nudges publish them. No
 // chat_* table is here either (unified chat §6.4): every chat write goes
 // through the daemon's engine, whose OnChange publishes chat_list and
 // chat_feed; agent_actions stays, as a tool's proposal is written by the
@@ -237,7 +241,9 @@ func withInboxTables(m map[string][]slices.Kind) map[string][]slices.Kind {
 //     Orchestrator is set, the orchestrator's log and setup
 //     (orchestrator_feed, orchestrator_setup) and, when
 //     NotificationSettings is set, the notification settings
-//     (notification_settings: the phone's own alerts, not company data);
+//     (notification_settings: the phone's own alerts, not company data)
+//     and, when MacLoad is set, this Mac's load (mac_load: no company data
+//     either);
 //   - allowed: those plus calendar events, meeting transcripts, recording
 //     jobs, the AI chat (chat_list, chat_feed, chat_page, chat_search), the
 //     Inbox (inbox_folder, inbox_card, inbox_brief_day, when InboxFeed is
@@ -327,6 +333,9 @@ func All(c Config) (*Set, error) {
 	}
 	if c.NotificationSettings != nil {
 		set.Sources = append(set.Sources, NotificationSettings(c.NotificationSettings))
+	}
+	if c.MacLoad != nil {
+		set.Sources = append(set.Sources, c.MacLoad)
 	}
 
 	if c.Mode == policy.MobileAllowed {

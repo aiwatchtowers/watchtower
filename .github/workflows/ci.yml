@@ -58,7 +58,8 @@ jobs:
   #            scripts/tests/test-ci-path-filters.sh fails when a test starts
   #            reading a path across the line that its filter misses.
   #   mobile — the iPhone app, the Kit it builds on, the Makefile or this file.
-  #   deck   — the Stream Deck plugin, the Makefile or this file.
+  #   deck   — the Stream Deck plugin, the mac_load.get golden its tests
+  #            read, the Makefile or this file.
   # A push (main included) and workflow_dispatch always run everything; the
   # nightly schedule runs only the race pass and Swift UI Tests (go, swift,
   # mobile, guide and deck false).
@@ -109,7 +110,7 @@ jobs:
             guide:
               - 'docs/guide/**'
             deck:
-              - '{streamdeck/**,Makefile,.github/workflows/ci.yml}'
+              - '{streamdeck/**,internal/tower/api/testdata/MacLoadState.json,Makefile,.github/workflows/ci.yml}'
 
       # The cross-read lists (outputs: go = filter.go or scope.go_input,
       # swift = scope.swift), matched with `some`, the default: a file
@@ -165,7 +166,7 @@ jobs:
               - 'docs/guide/**'
               - 'docs/mdm/site.json'
               - 'cmd/testdata/**'
-              - 'internal/{agentreport,aiconsent,asks,automations,automations/blocks,automations/builtin,chat,chatengine,chatstore,coach,codewalk,companybundle,config,connectwire,db,dbkey,ideas,inbox,inboxfeed,instructions,jira,localonly,localsetup,notify,orchestrator,planusage,policy,purge,reviewdiff,sessionhost,sessionstart,sessionstate,skills,slackapp,slackconnect,slackmode,specreview,tools,watchman,watchmangoal}/testdata/**'
+              - 'internal/{agentreport,aiconsent,asks,automations,automations/blocks,automations/builtin,automations/gitpush,chat,chatengine,chatstore,coach,codewalk,companybundle,config,connectwire,db,dbkey,ideas,inbox,inboxfeed,instructions,jira,localonly,localsetup,notify,orchestrator,planusage,policy,purge,reviewdiff,sessionhost,sessionstart,sessionstate,skills,slackapp,slackconnect,slackmode,specreview,tools,watchman,watchmangoal}/testdata/**'
               - 'internal/hub/{identity,secure,slices/sources,transport/cloudkit}/testdata/**'
               - 'internal/harness/codex/testdata/**'
               - 'internal/harness/agentsjson/agentsjson.go'

@@ -18,18 +18,36 @@ final class HostedStack {
     let window: UIWindow
     private let animationsWereEnabled = UIView.areAnimationsEnabled
 
-    init(_ view: some View, env: AppEnvironment, linking: LinkingViewModel) {
+    convenience init(_ view: some View, env: AppEnvironment, linking: LinkingViewModel) {
+        self.init(view, env: env, linking: linking, size: nil)
+    }
+
+    /// The window at `size` instead of the screen's: the column layout picks its mode by width (iPhone Duo spec
+    /// §10), so a test sets the Duo's sizes on any simulator.
+    convenience init(_ view: some View, env: AppEnvironment, linking: LinkingViewModel, size: CGSize) {
+        self.init(view, env: env, linking: linking, size: Optional(size))
+    }
+
+    private init(_ view: some View, env: AppEnvironment, linking: LinkingViewModel, size: CGSize?) {
         // A push or pop animates on the wall clock, which `pump`'s turns do not wait for: a slow runner found the
         // stack still mid-transition (CI, #2543's PR). With animations off a transition ends within the turns.
         UIView.setAnimationsEnabled(false)
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: UIScreen.main.bounds)
-        if let scene {
+        if let size {
+            window.frame = CGRect(origin: .zero, size: size)
+        } else if let scene {
             window.frame = scene.screen.bounds
         }
         window.rootViewController = UIHostingController(rootView: view.environment(env).environment(linking))
         window.makeKeyAndVisible()
         self.window = window
+    }
+
+    /// The window at another size, as a fold changes it; the next `pump` lays the tree out again.
+    func resize(to size: CGSize) {
+        window.frame = CGRect(origin: .zero, size: size)
+        window.layoutIfNeeded()
     }
 
     /// Turns the main run loop (committing Core Animation first) until `until` holds, at most `maxTurns` times;
@@ -100,6 +118,16 @@ extension HostedStack {
         accessibilityStrings(in: root) { $0.accessibilityLabel }
     }
 
+    /// The labels VoiceOver can reach under `root`: no element under one hidden from accessibility.
+    static func reachableAccessibilityLabels(in root: UIView) -> [String] {
+        accessibilityStrings(in: root, skippingHidden: true) { $0.accessibilityLabel }
+    }
+
+    /// The labels of the elements under `root` that carry the selected trait (a list row the detail shows).
+    static func selectedAccessibilityLabels(in root: UIView) -> [String] {
+        accessibilityStrings(in: root) { $0.accessibilityTraits.contains(.selected) ? $0.accessibilityLabel : nil }
+    }
+
     /// Every accessibility value under `root` (a bar's percent).
     static func accessibilityValues(in root: UIView) -> [String] {
         accessibilityStrings(in: root) { $0.accessibilityValue }
@@ -108,6 +136,24 @@ extension HostedStack {
     /// The values of the elements labelled `label` under `root`: not the scroll bar's own percent.
     static func accessibilityValues(in root: UIView, labelled label: String) -> [String] {
         accessibilityStrings(in: root) { $0.accessibilityLabel == label ? $0.accessibilityValue : nil }
+    }
+
+    /// The screen frame of the first element labelled `label` under `root`, nil when there is none.
+    static func accessibilityFrame(labelled label: String, in root: UIView) -> CGRect? {
+        accessibilityStrings(in: root) { element in
+            element.accessibilityLabel == label ? NSCoder.string(for: element.accessibilityFrame) : nil
+        }.first.map { NSCoder.cgRect(for: $0) }
+    }
+
+    /// The screen frame of every labelled element under `root`, with its label.
+    static func labelledFrames(in root: UIView) -> [(label: String, frame: CGRect)] {
+        let separator = "\u{1F}"
+        return accessibilityStrings(in: root) { element in
+            element.accessibilityLabel.flatMap { $0.isEmpty ? nil : NSCoder.string(for: element.accessibilityFrame) + separator + $0 }
+        }.compactMap { line in
+            let parts = line.components(separatedBy: separator)
+            return parts.count == 2 ? (parts[1], NSCoder.cgRect(for: parts[0])) : nil
+        }
     }
 
     /// The names of VoiceOver's actions on each element labelled `label` under `root`, sorted.
@@ -127,6 +173,26 @@ extension HostedStack {
         }
     }
 
+    /// The frame of the first element whose accessibility identifier is `identifier`, in screen coordinates.
+    static func accessibilityFrame(identified identifier: String, in root: UIView) -> CGRect? {
+        identified(identifier, in: root) { NSCoder.string(for: $0.accessibilityFrame) }.first.map { NSCoder.cgRect(for: $0) }
+    }
+
+    /// The traits of the first element whose accessibility identifier is `identifier`; nil when none is drawn.
+    static func accessibilityTraits(identified identifier: String, in root: UIView) -> UIAccessibilityTraits? {
+        identified(identifier, in: root) { String($0.accessibilityTraits.rawValue) }.first
+            .flatMap(UInt64.init).map(UIAccessibilityTraits.init(rawValue:))
+    }
+
+    private static func identified(_ identifier: String, in root: UIView, _ read: (NSObject) -> String) -> [String] {
+        let selector = #selector(getter: UIAccessibilityIdentification.accessibilityIdentifier)
+        return accessibilityStrings(in: root) { element in
+            guard element.responds(to: selector),
+                  element.perform(selector)?.takeUnretainedValue() as? String == identifier else { return nil }
+            return read(element)
+        }
+    }
+
     /// The identifiers of the elements under `root` that are not dimmed (`notEnabled`).
     static func enabledIdentifiers(in root: UIView) -> [String] {
         let selector = #selector(getter: UIAccessibilityIdentification.accessibilityIdentifier)
@@ -141,11 +207,15 @@ extension HostedStack {
         collect(in: root) { $0.accessibilityLabel == label ? $0.accessibilityFrame : nil }
     }
 
-    private static func accessibilityStrings(in root: UIView, _ read: (NSObject) -> String?) -> [String] {
-        collect(in: root, read).filter { !$0.isEmpty }
+    private static func accessibilityStrings(
+        in root: UIView, skippingHidden: Bool = false, _ read: (NSObject) -> String?
+    ) -> [String] {
+        collect(in: root, skippingHidden: skippingHidden, read).filter { !$0.isEmpty }
     }
 
-    private static func collect<Value>(in root: UIView, _ read: (NSObject) -> Value?) -> [Value] {
+    private static func collect<Value>(
+        in root: UIView, skippingHidden: Bool = false, _ read: (NSObject) -> Value?
+    ) -> [Value] {
         var values: [Value] = []
         var seen = Set<ObjectIdentifier>()
         // Every visited element stays alive until the walk ends: SwiftUI makes its accessibility elements on demand
@@ -154,19 +224,25 @@ extension HostedStack {
         var visited: [NSObject] = []
         func walk(_ element: NSObject) {
             guard seen.insert(ObjectIdentifier(element)).inserted else { return }
+            if skippingHidden, element.accessibilityElementsHidden || (element as? UIView)?.isHidden == true { return }
             visited.append(element)
             if let value = read(element) {
                 values.append(value)
             }
+            var listsElements = false
             if let elements = element.accessibilityElements {
+                listsElements = true
                 elements.compactMap { $0 as? NSObject }.forEach(walk)
             } else {
                 let count = element.accessibilityElementCount()
                 if count != NSNotFound, count > 0 {
+                    listsElements = true
                     (0..<count).compactMap { element.accessibilityElement(at: $0) as? NSObject }.forEach(walk)
                 }
             }
-            if let view = element as? UIView {
+            // VoiceOver reads a container's own list, not the subviews behind it: a SwiftUI host leaves an element
+            // it hides out of that list, while the platform view drawing it stays a subview.
+            if let view = element as? UIView, !(skippingHidden && (listsElements || view.isAccessibilityElement)) {
                 view.subviews.forEach(walk)
             }
         }

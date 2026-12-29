@@ -219,28 +219,33 @@ func TestProposeTuningEdit_FingerprintRaceIsAlreadyProposed(t *testing.T) {
 	assert.ErrorContains(t, err, fmt.Sprintf("already proposed as #%d (open)", first))
 }
 
-// Two calls that both pass validation for the two names of the workbench's
-// AGENTS.md: the insert refuses the second.
+// Calls that all pass validation for the names of one file, the workbench's
+// AGENTS.md or a skill in .agents/skills: the insert refuses all but the first.
 func TestProposeTuningEdit_SharedInstructionsRaceIsBusy(t *testing.T) {
-	f := proposeFixture(t)
-	f.repoWorkbench(t, map[string]string{"AGENTS.md": "Shared.\n"})
-	names := []string{coach.DestRepoAgentsMD, "instructions_repo:opencode"}
-	var ps []db.CoachProposal
-	for i, dest := range names {
-		args := skillEdit(map[string]any{"destination": dest, "skill": "", "kind": "add", "find": "",
-			"replace": fmt.Sprintf("Rule %d.", i)})
-		p, err := validateProposal(context.Background(), f.d, f.deps, mustJSON(t, args), f.tuningBinding(0))
-		require.NoError(t, err, dest)
-		ps = append(ps, p)
+	for skill, names := range map[string][]string{
+		"":       {coach.DestRepoAgentsMD, "instructions_repo:opencode", "instructions_repo:agy"},
+		"deploy": {coach.DestRepoCodexSkill, "skill_repo:agy"},
+	} {
+		f := proposeFixture(t)
+		f.repoWorkbench(t, map[string]string{"AGENTS.md": "Shared.\n", ".agents/skills/deploy/SKILL.md": "Deploy it.\n"})
+		var ps []db.CoachProposal
+		for i, dest := range names {
+			args := skillEdit(map[string]any{"destination": dest, "skill": skill, "kind": "add", "find": "",
+				"replace": fmt.Sprintf("Rule %d.", i)})
+			p, err := validateProposal(context.Background(), f.d, f.deps, mustJSON(t, args), f.tuningBinding(0))
+			require.NoError(t, err, dest)
+			ps = append(ps, p)
+		}
+		for i, p := range ps {
+			_, err := fileProposal(f.d, p, testNow)
+			if i == 0 {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, db.ErrCoachTextBusy, names[i])
+			}
+		}
+		assert.Equal(t, 1, f.count(t, "coach_proposals"))
 	}
-	var errs []error
-	for _, p := range ps {
-		_, err := fileProposal(f.d, p, testNow)
-		errs = append(errs, err)
-	}
-	require.NoError(t, errs[0])
-	require.ErrorIs(t, errs[1], db.ErrCoachTextBusy)
-	assert.Equal(t, 1, f.count(t, "coach_proposals"))
 }
 
 func TestProposeTuningEdit_NotFound(t *testing.T) {

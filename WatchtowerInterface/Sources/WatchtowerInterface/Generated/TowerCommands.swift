@@ -44,6 +44,8 @@ public enum TowerCommand: String, CaseIterable, Sendable {
     case inboxFeed = "inbox.feed"
     case inboxWatch = "inbox.watch"
     case inboxItemsRead = "inbox_items.read"
+    case macLoadGet = "mac_load.get"
+    case macLoadHistory = "mac_load.history"
     case meetingsDelete = "meetings.delete"
     case notificationsEmit = "notifications.emit"
     case notificationsGet = "notifications.get"
@@ -125,6 +127,8 @@ public enum TowerCommand: String, CaseIterable, Sendable {
         case .inboxFeed: true
         case .inboxWatch: false
         case .inboxItemsRead: false
+        case .macLoadGet: true
+        case .macLoadHistory: true
         case .meetingsDelete: false
         case .notificationsEmit: false
         case .notificationsGet: true

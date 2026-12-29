@@ -2,8 +2,8 @@ import SwiftUI
 import WatchtowerCore
 
 /// General tab — app-wide preferences that belong to no single feature:
-/// the assistant language (`digest.language`), the automation leader key and
-/// answering from the Stream Deck.
+/// the assistant language (`digest.language`), the automation leader key,
+/// answering from the Stream Deck and showing this Mac's load.
 struct GeneralSettings: View {
     @Bindable var config: ConfigService
 
@@ -22,6 +22,7 @@ struct GeneralSettings: View {
             }
             AutomationLeaderKeySection()
             StreamDeckSection(model: .live)
+            MacLoadSection(config: config)
         }
         .formStyle(.grouped)
         // On the form, which is there while the Stream Deck section is not:

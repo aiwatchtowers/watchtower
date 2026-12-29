@@ -114,6 +114,28 @@ func TestListIsNonAttaching(t *testing.T) {
 	a.outputUntil(func(s string) bool { return strings.Contains(s, "still-a") })
 }
 
+func TestListTellsWhetherAClientShowsTheRun(t *testing.T) {
+	path := startServer(t, Options{})
+	a, b := dial(t, path), dial(t, path)
+	a.launch(1, `exec cat`)
+	b.send(Launch, LaunchReq{
+		Row: 2, Run: "r2", Executable: "/bin/sh", Args: []string{"-c", "exec cat"},
+		Cwd: os.TempDir(), Cols: 80, Rows: 24, Detach: true,
+	})
+	var detached SessionInfo
+	if err := json.Unmarshal(b.expect(Launched), &detached); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reap(t, path, detached) })
+	got := map[int64]bool{}
+	for _, info := range b.list() {
+		got[info.Row] = info.Attached
+	}
+	if len(got) != 2 || !got[1] || got[2] {
+		t.Fatalf("attached by row = %v, want 1:true 2:false", got)
+	}
+}
+
 func TestLaunchCounterSurvivesClientReconnect(t *testing.T) {
 	path := startServer(t, Options{})
 	c1 := dial(t, path)

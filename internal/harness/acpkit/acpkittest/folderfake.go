@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -27,6 +29,9 @@ const (
 	// word, and answers with the last lines of what it got and those with a
 	// marker. Without a file it answers with the words. Its one argument is how
 	// the CLI writes a tool's name, of the server's and the tool's ("%s_%s").
+	// Without a verb it is the one tool through which the CLI calls every
+	// server's, and the call's input then names both, as agy's does. Such a CLI
+	// also stores a long result, as agy does (store).
 	FolderAgent = "a folder agent"
 	// FolderAgentStalls is FolderAgent that waits for a cancel after its first
 	// tool result.
@@ -92,6 +97,50 @@ func (a *fakeAgent) mount(m inbound) {
 	a.tools, a.server = session, server.Name
 }
 
+// mostInline is the longest tool result that agy 1.5.30 gives its model as it
+// is: 9022 bytes were seen inline, about 10.3 KB were not (2026-12-27).
+const mostInline = 9 << 10
+
+// store writes the result of step n where agy keeps a long one: under the data
+// folder that its flags name, relative to HOME.
+func (a *fakeAgent) store(n int, text string) string {
+	after := func(flag string) string { return os.Args[slices.Index(os.Args, flag)+1] }
+	path := filepath.Join(os.Getenv("HOME"), after("--gemini-dir"), after("--app-data-dir"),
+		"brain", "conversation-1", ".system_generated", "steps", strconv.Itoa(n), "output.txt")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		panic(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		panic(err)
+	}
+	return path
+}
+
+func (a *fakeAgent) toolEnds(m inbound, id, status, text string) {
+	shown, _ := json.Marshal(text)
+	a.update(m.Params.SessionID, fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":%q,"status":%q,"content":[{"type":"content","content":{"type":"text","text":%s}}]}`, id, status, shown))
+}
+
+// readsStored reads a stored result with the CLI's own tool, as agy does: it
+// tells of the step, then asks. False when the host does not allow it.
+func (a *fakeAgent) readsStored(m inbound, id, path, text string) bool {
+	input, _ := json.Marshal(map[string]any{"Path": path, "StartLine": 1, "EndLine": 800})
+	a.update(m.Params.SessionID, fmt.Sprintf(`{"sessionUpdate":"tool_call","toolCallId":%q,"name":"read_file","title":"t","status":"in_progress","rawInput":%s}`, id, input))
+	a.send(`{"jsonrpc":"2.0","id":0,"method":"session/request_permission","params":{"sessionId":%q,"toolCall":{"toolCallId":%q,"name":"read_file","status":"pending","rawInput":%s},"options":[`+
+		`{"optionId":"once","kind":"allow_once","name":"Allow"},{"optionId":"reject","kind":"reject_once","name":"Deny"}]}}`, m.Params.SessionID, id, input)
+	for {
+		reply := a.receive()
+		if string(reply.ID) != "0" {
+			continue
+		}
+		if reply.Result.Outcome.OptionID != "once" {
+			return false
+		}
+		a.toolEnds(m, id, "completed", "Showing lines 1-1 of 1\n1: "+text)
+		return true
+	}
+}
+
 func (a *fakeAgent) playFolder(m inbound) {
 	var asked strings.Builder
 	for _, block := range m.Params.Prompt {
@@ -112,8 +161,13 @@ func (a *fakeAgent) playFolder(m inbound) {
 		}
 		id, args := fmt.Sprintf("call-%d", i), map[string]any{arg: value}
 		input, _ := json.Marshal(args)
-		a.update(m.Params.SessionID, fmt.Sprintf(`{"sessionUpdate":"tool_call","toolCallId":%q,"name":%q,"title":"t","status":"in_progress","rawInput":%s}`,
-			id, fmt.Sprintf(os.Args[1], a.server, tool), input))
+		name := os.Args[1]
+		if strings.Contains(name, "%") {
+			name = fmt.Sprintf(name, a.server, tool)
+		} else {
+			input, _ = json.Marshal(map[string]any{"ServerName": a.server, "ToolName": tool, "Arguments": args})
+		}
+		a.update(m.Params.SessionID, fmt.Sprintf(`{"sessionUpdate":"tool_call","toolCallId":%q,"name":%q,"title":"t","status":"in_progress","rawInput":%s}`, id, name, input))
 		result, err := a.tools.CallTool(context.Background(), &mcpsdk.CallToolParams{Name: tool, Arguments: args})
 		if err != nil {
 			panic(err)
@@ -122,8 +176,19 @@ func (a *fakeAgent) playFolder(m inbound) {
 		if result.IsError {
 			status = "failed"
 		}
-		shown, _ := json.Marshal(text)
-		a.update(m.Params.SessionID, fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":%q,"status":%q,"content":[{"type":"content","content":{"type":"text","text":%s}}]}`, id, status, shown))
+		path := ""
+		if !strings.Contains(os.Args[1], "%") && len(text) > mostInline {
+			path = a.store(i, text)
+		}
+		if path == "" {
+			a.toolEnds(m, id, status, text)
+		} else {
+			a.toolEnds(m, id, status, "file://"+path)
+			if !a.readsStored(m, id+"-read", path, text) {
+				a.send(`{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"refusal"}}`, m.ID)
+				return
+			}
+		}
 		var page struct{ Text string }
 		if json.Unmarshal([]byte(text), &page) == nil {
 			text = page.Text

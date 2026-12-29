@@ -1,0 +1,3 @@
+agy 1.5.30
+$ agy usage --json  (exit 1; same for plain agy usage)
+Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.

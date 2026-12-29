@@ -11,6 +11,7 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/fsutil"
+	"watchtower/internal/hub/actions/handlers"
 )
 
 // ErrResumeEnded is Resume's answer when the resumed run ended within the
@@ -79,6 +80,13 @@ func (e *NoRowGuardError) Error() string {
 }
 
 func (e *NoRowGuardError) Unwrap() error { return ErrNoRowGuard }
+
+// ErrRelaunched is a reopen's answer when another open took the row after
+// this one read it and nothing of the row is left for this one to resume: its
+// conversation is gone, or that open has forgotten it already. The other one
+// is to start the new conversation and say so, and may have failed since;
+// nothing was launched here. The hub's handlers answer it as a conflict.
+var ErrRelaunched = handlers.ErrStartRelaunched
 
 // WakeGuard narrows Resume to the deliverer's wake.
 type WakeGuard struct {

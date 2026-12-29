@@ -85,6 +85,8 @@ func init() {
 	workbenchFolderLocateCmd.Flags().StringVar(&folderFlagTo, "to", "", "the folder's new path (required)")
 	workbenchFolderListCmd.Flags().BoolVar(&folderFlagWithRemoved, "with-removed", false, "also list the folders taken off the bench")
 	workbenchFolderAutomationsCmd.Flags().StringVar(&folderFlagSet, "set", "", "git (recipes go to git) or local (only on this Mac)")
+	workbenchFolderAutomationsCmd.Flags().StringArrayVar(&folderFlagPush, "push", nil,
+		"with --set git: a recipe path from push_candidates to push to the default branch (repeatable)")
 	workbenchFolderAutomationsCmd.Flags().BoolVar(&folderFlagUntrack, "untrack", false,
 		"stage the removal of the recipes git still tracks (git rm --cached); refused unless git ignores them")
 	workbenchFolderCmd.AddCommand(workbenchFolderAddCmd, workbenchFolderRemoveCmd, workbenchFolderLocateCmd, workbenchFolderListCmd,
@@ -153,7 +155,7 @@ func checkFolderWriter() error {
 // for tests.
 var folderInstall = func(ctx context.Context, p *db.Workbench) error {
 	var res workbenchResyncJSON
-	return errors.Join(resyncIntegration(ctx, p, &res), resyncCodex(ctx, p, &res))
+	return errors.Join(resyncIntegration(ctx, p, &res), resyncCodex(ctx, p, &res), resyncFolderAgents(ctx, p, &res))
 }
 
 // folderLiveSessions counts the session host's live runs of the folder's

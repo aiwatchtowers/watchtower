@@ -21,8 +21,20 @@ enum HarnessSettingsShotFixtures {
         ]
     }
 
+    /// The Settings scenes of `docs/design/mockups/harness-agy`; the agent's
+    /// suffix keeps them apart from OpenCode's in one rendered folder.
+    static var agyShots: [DesignShot] {
+        let size = NSSize(width: 640, height: 0)
+        return [
+            DesignShot(name: "settings-ai-agy", size: size) { provider("ai: {provider: agy}\n") },
+            DesignShot(name: "settings-workbench-agy", size: size) {
+                workbench("ai: {provider: claude}\nworkbench: {default_agent: agy}\n")
+            }
+        ]
+    }
+
     static var shots: [DesignShot] {
-        openCodeShots + copilotShots
+        openCodeShots + agyShots + copilotShots
     }
 
     private static var copilotShots: [DesignShot] {

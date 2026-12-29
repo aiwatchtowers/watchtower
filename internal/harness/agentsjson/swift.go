@@ -171,6 +171,7 @@ package struct AgentFixtureRow: Sendable {
     package let unguarded: Bool
     package var preparesSession = false
     package var hookPlugin = false
+    package var reportsToolCalls = false
     /// The session capability row's boolean caps by their JSON key.
     package let sessionCaps: [String: Bool]
     package let failureSignal: String
@@ -224,7 +225,7 @@ var swiftKeywords = map[string]bool{
 // and fails on one missing here.
 var swiftReservedMembers = map[string]bool{
 	// AgentKind
-	"allCases": true, "defaultAgent": true, "launchable": true, "nameList": true, "primary": true, "sqlKinds": true, "sqlUnguardedKinds": true, "sqlList": true, "unknownLabel": true,
+	"allCases": true, "defaultAgent": true, "launchable": true, "nameList": true, "primary": true, "sqlKinds": true, "sqlUnguardedKinds": true, "sqlList": true, "sqlOwnSessionIDKinds": true, "unknownLabel": true,
 	"unsupportedRefusal": true,
 	// TerminalSession.Kind
 	"agent": true, "shell": true, "unsupported": true, "unsupportedMessage": true,
@@ -292,6 +293,9 @@ func writeFixtureRow(b *strings.Builder, r Row) {
 	}
 	if r.Caps.HookPlugin {
 		field("hookPlugin", "true")
+	}
+	if r.Caps.ReportsToolCalls {
+		field("reportsToolCalls", "true")
 	}
 	caps, failure := sessionCapFacts(r.Caps.Session)
 	field("sessionCaps", caps)

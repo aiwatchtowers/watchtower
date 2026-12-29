@@ -200,11 +200,10 @@ final class BrowserWheelTests: XCTestCase {
         _ = try await second.ensure()
         try second.send(#"{"args":{"action":"click","ref":"o1"},"cmd":"act","id":9}"#)
         await eventually("the act waits") { browser.instance.wheel.waitingCount == 1 }
-        let stopped = ContinuousClock.now
+        // The wheel's clock stands still: only the stop can end the wait.
         browser.host.stop()
         // An answer that still got out says so; else the connection went first.
         if let line = await second.line() { XCTAssertTrue(line.contains(#""error""#), line) }
-        XCTAssertLessThan(stopped.duration(to: .now), .seconds(5), "not only the client's own time was up")
         XCTAssertEqual(browser.instance.wheel.waitingCount, 0)
         XCTAssertFalse(browser.instance.wheel.isFree)
         browser.instance.wheel.giveBack()

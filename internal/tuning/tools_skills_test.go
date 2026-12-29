@@ -755,7 +755,7 @@ func TestTuningTools_OpenCode(t *testing.T) {
 	// measured on OpenCode's sessions, or no session could learn of it.
 	row = find(f.rows(t, "get_agent_instructions", `{}`), map[string]any{"destination": coach.DestRepoAgentsMD})
 	require.NotNil(t, row)
-	assert.Equal(t, []any{"instructions_repo:opencode"}, row["other_destinations"])
+	assert.Equal(t, []any{"instructions_repo:agy", "instructions_repo:opencode"}, row["other_destinations"])
 	assert.Equal(t, "opencode", coach.AgentFor("instructions_repo:opencode"))
 
 	for _, c := range []struct{ dest, skill, after string }{
@@ -779,6 +779,161 @@ func TestTuningTools_OpenCode(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join(dir, "AGENTS.md"))
 	require.NoError(t, err)
 	assert.Equal(t, "Shared.\n", string(raw))
+}
+
+// The Antigravity CLI through every tuning tool: the owner's GEMINI.md, the
+// workbench's AGENTS.md and .agents/skills, which Codex reads too. It has no
+// home skills to edit.
+func TestTuningTools_Agy(t *testing.T) {
+	f := proposeFixture(t)
+	f.repoWorkbench(t, map[string]string{
+		".agents/skills/deploy/SKILL.md": "Deploy it.\n",
+		"AGENTS.md":                      "Shared.\n",
+		"GEMINI.md":                      "The owner's.\n",
+	})
+	user := map[string]any{"destination": "instructions_user:agy"}
+	assert.Nil(t, find(f.rows(t, "get_agent_instructions", `{}`), user), "no ~/.gemini: agy is not in use")
+
+	put(t, filepath.Join(f.home, ".gemini", "GEMINI.md"), "Be brief.\n")
+	put(t, filepath.Join(f.home, ".gemini", "config", "skills", "own", "SKILL.md"), "Own.\n")
+	rows := f.rows(t, "get_agent_instructions", `{}`)
+	row := find(rows, user)
+	require.NotNil(t, row)
+	assert.Equal(t, "~/.gemini/GEMINI.md", row["path"])
+	assert.Equal(t, "Be brief.\n", row["text"])
+	assert.Equal(t, map[string]any{"context_only": true, "path": "GEMINI.md", "exists": true, "text": "The owner's.\n",
+		"budget_runes": float64(0)}, find(rows, map[string]any{"path": "GEMINI.md"}), "a repository's GEMINI.md is read, never edited")
+	assert.Nil(t, find(rows, map[string]any{"destination": "instructions_repo:agy"}), "AGENTS.md has one row")
+
+	rows = f.rows(t, "list_skills", `{}`)
+	for agent, dest := range map[string]string{"codex": coach.DestRepoCodexSkill, "agy": "skill_repo:agy"} {
+		row := find(rows, map[string]any{"agent": agent, "scope": "workbench", "name": "deploy"})
+		require.NotNil(t, row, agent)
+		assert.Equal(t, dest, row["destination"])
+		assert.Equal(t, ".agents/skills/deploy/SKILL.md", row["path"])
+	}
+	assert.Nil(t, find(rows, map[string]any{"agent": "agy", "scope": "home"}))
+	out, err := f.call(t, "get_skill", `{"agent":"agy","name":"deploy","scope":"workbench"}`)
+	require.NoError(t, err)
+	assert.Equal(t, "Deploy it.\n", out["text"])
+	_, err = f.call(t, "get_skill", `{"agent":"agy","name":"own"}`)
+	var refused *tools.ValidationError
+	require.ErrorAs(t, err, &refused)
+
+	for _, c := range []struct{ dest, skill, after string }{
+		{"instructions_user:agy", "", "Be brief.\nNew rule."},
+		{"instructions_repo:agy", "", "Shared.\nNew rule."},
+		{"skill_repo:agy", "deploy", "Deploy it.\nNew rule."},
+	} {
+		rc, err := f.propose(0, skillEdit(map[string]any{"destination": c.dest, "skill": c.skill, "kind": "add", "find": "",
+			"replace": "New rule."}))
+		require.NoError(t, err, c.dest)
+		require.Equal(t, "applied", rc.Status, rc.Message)
+		ps, err := f.d.ListCoachProposals("open")
+		require.NoError(t, err)
+		i := slices.IndexFunc(ps, func(p db.CoachProposal) bool { return p.Destination == c.dest })
+		require.GreaterOrEqual(t, i, 0, c.dest)
+		assert.Equal(t, c.after, ps[i].AfterText)
+	}
+	raw, err := os.ReadFile(filepath.Join(f.home, ".gemini", "GEMINI.md"))
+	require.NoError(t, err)
+	assert.Equal(t, "Be brief.\n", string(raw), "only Accept writes")
+}
+
+// The workbench files an agent reads and no destination edits (agy's
+// GEMINI.md) are context rows: only when they are there, never a second row of
+// a file that has one, and no way to an edit.
+func TestGetAgentInstructions_ContextFiles(t *testing.T) {
+	contextRows := func(rows []map[string]any) []map[string]any {
+		var out []map[string]any
+		for _, r := range rows {
+			if r["context_only"] == true {
+				assert.NotContains(t, r, "destination")
+				out = append(out, r)
+			}
+		}
+		return out
+	}
+	f := proposeFixture(t)
+	dir := f.repoWorkbench(t, map[string]string{"AGENTS.md": "Shared.\n", ".github/copilot-instructions.md": "Board.\n"})
+	absent := f.rows(t, "get_agent_instructions", `{}`)
+	assert.Empty(t, contextRows(absent))
+
+	gemini := filepath.Join(dir, "GEMINI.md")
+	put(t, gemini, "Use tabs.\n")
+	rows := f.rows(t, "get_agent_instructions", `{}`)
+	require.Len(t, contextRows(rows), 1)
+	assert.Equal(t, "Use tabs.\n", contextRows(rows)[0]["text"])
+	assert.Equal(t, absent, rows[:len(rows)-1], "the other rows do not change")
+	paths := map[any]int{}
+	for _, r := range rows {
+		paths[r["path"]]++
+	}
+	assert.Equal(t, 1, paths["AGENTS.md"])
+	assert.Equal(t, 1, paths[".github/copilot-instructions.md"])
+
+	for _, dest := range []string{"", "GEMINI.md", "context_only", "instructions_context:agy"} {
+		_, err := f.propose(0, skillEdit(map[string]any{"destination": dest, "skill": "", "kind": "add", "find": "", "replace": "New rule."}))
+		require.Error(t, err, dest)
+	}
+	assert.Equal(t, 0, f.count(t, "coach_proposals"))
+
+	target := filepath.Join(t.TempDir(), "target.md")
+	put(t, target, "Real.\n")
+	for name, breakIt := range map[string]func(){
+		"symlink":  func() { require.NoError(t, os.Symlink(target, gemini)) },
+		"dangling": func() { require.NoError(t, os.Symlink(target+".none", gemini)) },
+		"too big":  func() { put(t, gemini, strings.Repeat("x", coach.ClaudeMDMaxBytes+1)) },
+		"not text": func() { put(t, gemini, "\xff\xfe") },
+	} {
+		require.NoError(t, os.Remove(gemini))
+		breakIt()
+		got := contextRows(f.rows(t, "get_agent_instructions", `{}`))
+		require.Len(t, got, 1, name)
+		assert.Equal(t, "", got[0]["text"], name)
+		assert.Contains(t, got[0]["error"], "GEMINI.md", name)
+		assert.NotContains(t, got[0]["error"], filepath.Dir(dir), name)
+	}
+
+	require.NoError(t, os.RemoveAll(dir))
+	assert.Empty(t, contextRows(f.rows(t, "get_agent_instructions", `{}`)), "the folder is gone")
+}
+
+// A context file near the read limit does not take the whole answer over
+// READ-01's cap, whatever its text encodes to and however long the other rows
+// are: the row has the text's start and says the whole size.
+func TestGetAgentInstructions_LongContextFile(t *testing.T) {
+	f := proposeFixture(t)
+	dir := f.repoWorkbench(t, map[string]string{"AGENTS.md": "Shared.\n"})
+	gemini := filepath.Join(dir, "GEMINI.md")
+	last := func() (map[string]any, int) {
+		rows := f.rows(t, "get_agent_instructions", `{}`)
+		raw, err := json.Marshal(rows)
+		require.NoError(t, err)
+		return rows[len(rows)-1], len(raw)
+	}
+	for name, c := range map[string]struct{ text, claude string }{
+		"plain":           {strings.Repeat("Use tabs. ", 25000), "Short.\n"},
+		"wide":            {"a" + strings.Repeat("\u044f", 120000), "Short.\n"},
+		"escaped":         {strings.Repeat("<", 200000), "Short.\n"},
+		"others are long": {strings.Repeat("Use tabs. ", 25000), strings.Repeat("Say so. ", 31500)},
+	} {
+		put(t, gemini, c.text)
+		put(t, filepath.Join(dir, "CLAUDE.md"), c.claude)
+		row, size := last()
+		text := row["text"].(string)
+		assert.LessOrEqual(t, size, tools.MaxReadResultBytes, name)
+		assert.Equal(t, true, row["context_only"], name)
+		assert.True(t, strings.HasPrefix(c.text, text), name)
+		assert.Less(t, len(text), len(c.text), name)
+		assert.EqualValues(t, len(c.text), row["text_bytes"], name)
+		assert.NotContains(t, row, "error", name)
+	}
+	put(t, filepath.Join(dir, "CLAUDE.md"), "Short.\n")
+	put(t, gemini, strings.Repeat("x", 32<<10))
+	row, _ := last()
+	assert.Len(t, row["text"], 32<<10)
+	assert.NotContains(t, row, "text_bytes", "a whole text says nothing of a size")
 }
 
 // A harness module's skills (copilot: ~/.copilot/skills and .github/skills)

@@ -1,6 +1,7 @@
 import ChatWire
 import XCTest
 @testable import WatchtowerCore
+import WatchtowerTestSupport
 
 @MainActor
 final class ProviderConnectionTests: XCTestCase {
@@ -164,6 +165,22 @@ final class ProviderConnectionTests: XCTestCase {
             XCTAssertEqual(model.result, expected, code)
             XCTAssertEqual(model.state, .notVerified)
         }
+    }
+    /// The app has no sentence of its own for why agy cannot be used: the
+    /// CLI's reason is shown as it comes, under the name of agy's row.
+    func testAgyUnavailableReason() async {
+        let before = AIModelCatalog.shared.providers
+        defer { AIModelCatalog.shared.replaceProviders(before) }
+        ProviderCatalogFixture.seedShared()
+        let reason = "Provider request failed (capability)."
+        let model = ProviderConnection(metadata: { _ in .notVerified }, test: { selection in
+            .init(ok: false, provider: selection.provider, model: selection.model, error: reason, errorCode: "capability")
+        })
+        model.startTest(selected("agy", model: ""), policy: .none)
+        await settle(model)
+        XCTAssertEqual(model.state, .notVerified)
+        XCTAssertEqual(model.result, ProviderConnection.testFailure + " " + reason)
+        XCTAssertTrue(model.copy?.title.contains("Antigravity") == true)
     }
     func testTypedAuthPolicyAndTransportFailureStatesBothDirections() async {
         for provider in ["claude", "codex"] {

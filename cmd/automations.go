@@ -48,10 +48,17 @@ type automationsFlags struct {
 	Render            bool     // install-template --render
 	Output            int64    // reply --output
 	Action            int      // reply --action
-	ContentHash       string   // reply --content-hash ("" = not checked)
+	ContentHash       string   // reply, confirm and delete --content-hash (reply: "" = not checked)
 	Slug              string   // validate --slug, with "-" (stdin); preview --slug
 	Stdin             bool     // preview --stdin
 	Builtin           string   // preview --builtin
+	RetryNow          bool     // push --retry-now
+	Notified          string   // push --notified
+	Generation        int64    // push and push-resolve --generation
+	Compare           string   // git-status --compare
+	Keep              string   // push-resolve --keep
+	MainBlob          string   // push-resolve --main-blob
+	Restore           bool     // push-resolve --restore
 }
 
 var autoFlags automationsFlags
@@ -134,6 +141,10 @@ func init() {
 	preview.Flags().StringVar(&autoFlags.Slug, "slug", "", "the saved automation the text edits (omit for a new recipe)")
 	preview.Flags().StringVar(&autoFlags.Builtin, "builtin", "", "the built-in the text edits")
 	confirm.Flags().StringVar(&autoFlags.Hash, "hash", "", "the approval hash being confirmed (required)")
+	confirm.Flags().StringVar(&autoFlags.ContentHash, contentHashFlag, "",
+		"the content hash of the recipe text you reviewed; another text is refused (default: the text as it is now)")
+	del.Flags().StringVar(&autoFlags.ContentHash, contentHashFlag, "",
+		"the content hash of the workbench recipe you were shown; another text is not deleted (default: the text as it is now)")
 	auto.Flags().StringVar(&autoFlags.Hash, "hash", "", "the approval hash the grant binds to (required for on)")
 	run.Flags().Int64Var(&autoFlags.RerunOf, "rerun-of", 0, "the run this one reruns")
 	run.Flags().StringVar(&autoFlags.Since, "since", "", "a watch recipe's run: scan history from this RFC 3339 instant")
@@ -149,8 +160,10 @@ func init() {
 		"the 0-based index of the Reply button in the card's flattened action list: the card's own actions, then each block action in document order (required)")
 	reply.Flags().StringVar(&autoFlags.ContentHash, "content-hash", "",
 		"the content hash of the card as drawn: the press is refused when the card changed since")
+	push := newAutomationsPushCmd()
 	automationsCmd.AddCommand(list, show, validate, rescan, run, dryRun, cancel, runs, steps, enable, disable,
-		confirm, save, del, outputs, wake, auto, reply, reset, upgrade, preview)
+		confirm, save, del, outputs, wake, auto, reply, reset, upgrade, preview, push,
+		newAutomationsGitStatusCmd(), newAutomationsPushResolveCmd())
 }
 
 // openAutomationsCmd loads the config and opens the database with the

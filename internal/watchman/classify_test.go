@@ -380,4 +380,5 @@ func TestRewriteText(t *testing.T) {
 	} {
 		assert.Equal(t, want, RewriteText(Verdict{Class: ClassRewrite, Limit: LimitRelease, Why: why}))
 	}
+	assert.Contains(t, RewriteText(Verdict{Class: ClassRewrite, Limit: LimitUnreadable, Why: WhyHidden}), "write the name itself")
 }
