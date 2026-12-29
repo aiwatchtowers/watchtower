@@ -194,15 +194,15 @@ func (e *feedEnv) armedAgain(at time.Time) {
 	e.exec(`UPDATE watchman_arming SET armed_at = ?`, wmArmTime(at))
 }
 
-// With no line yet no more than the last ten minutes count, so a goal handed
+// With no line yet no more than the last 15 minutes count, so a goal handed
 // over long before the lines came gets no old decisions.
-func TestFeed_FirstCommandLineLooksBackTenMinutes(t *testing.T) {
+func TestFeed_FirstCommandLineLooksBack(t *testing.T) {
 	for name, c := range map[string]struct {
 		handover, decided time.Duration // before the pass
 		counted           bool
 	}{
-		"11 minutes old":       {48 * time.Hour, 11 * time.Minute, false},
-		"9 minutes old":        {48 * time.Hour, 9 * time.Minute, true},
+		"16 minutes old":       {48 * time.Hour, 16 * time.Minute, false},
+		"14 minutes old":       {48 * time.Hour, 14 * time.Minute, true},
 		"before the hand-over": {2 * time.Minute, 3 * time.Minute, false},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -233,6 +233,36 @@ func TestFeed_OpenCheckHoldsTheCountBack(t *testing.T) {
 			e.exec(`UPDATE watchman_items SET state = 'done', outcome = 'answered', choice = 'deny' WHERE id = ?`, open)
 			assert.Equal(t, []WatchmanFeedLine{{Key: fmt.Sprintf("watchman:guard:%d", last),
 				Text: "**Commands** · 1 allowed once · 1 refused (Bash · tag)"}}, e.lines())
+		})
+	}
+}
+
+// A check nobody answers (its session was taken back) holds the count for ten
+// minutes; what it held is still in the first line's window then.
+func TestFeed_OldOpenCheckHoldsNothingBack(t *testing.T) {
+	for name, c := range map[string]struct {
+		queued time.Duration // before the pass; the next command is decided a minute later
+		cursor bool
+		held   bool
+	}{
+		"11 minutes, first line": {11 * time.Minute, false, false},
+		"11 minutes, a line":     {11 * time.Minute, true, false},
+		"9 minutes":              {9 * time.Minute, false, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newFeedEnv(t)
+			e.armedAgain(feedNow.Add(-48 * time.Hour))
+			queued := feedNow.Add(-c.queued)
+			if c.cursor {
+				e.note(fmt.Sprintf("watchman:guard:%d", e.item(e.session, e.task, "guard", "done", "answered", "allow", "", "tag", queued)))
+			}
+			e.item(e.session, e.task, "guard", "queued", "", "", "", "tag", queued)
+			last := e.item(e.session, e.task, "guard", "done", "answered", "allow", "", "tag", queued.Add(time.Minute))
+			var want []WatchmanFeedLine
+			if !c.held {
+				want = []WatchmanFeedLine{{Key: fmt.Sprintf("watchman:guard:%d", last), Text: "**Commands** · 1 allowed once"}}
+			}
+			assert.Equal(t, want, e.lines())
 		})
 	}
 }

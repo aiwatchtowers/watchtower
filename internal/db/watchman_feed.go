@@ -27,10 +27,14 @@ const (
 	watchmanFeedStatusMax = 20
 	// watchmanFeedNamesMax caps the commands a verdict names.
 	watchmanFeedNamesMax = 3
-	// watchmanFeedLookBack is how old a command the first command line of a
-	// goal may count: a goal handed over before the lines existed has days of
-	// decisions, and those are not written afterwards.
-	watchmanFeedLookBack = 10 * time.Minute
+	// watchmanFeedHold is how long after it was queued an open check holds
+	// back the count of the commands after it. watchmanFeedLookBack is how old
+	// a command the first command line of a goal may count: a goal handed over
+	// before the lines existed has days of decisions, and those are not
+	// written afterwards. It is longer than the hold, so what a check held
+	// back is still counted by the pass after the hold ends.
+	watchmanFeedHold     = 10 * time.Minute
+	watchmanFeedLookBack = 15 * time.Minute
 )
 
 // WatchmanFeedLine is one line for a goal's chat and its client_key.
@@ -110,7 +114,7 @@ func watchmanFeedGoal(ctx context.Context, tx *sql.Tx, goal int64, now time.Time
 	if lookBack := now.Add(-watchmanFeedLookBack); g.GuardCursor == 0 && lookBack.After(from) {
 		from = lookBack
 	}
-	lines, err := watchmanCommandLine(ctx, tx, goal, g.GuardCursor, from, clip)
+	lines, err := watchmanCommandLine(ctx, tx, goal, g.GuardCursor, from, now.Add(-watchmanFeedHold), clip)
 	if err != nil {
 		return g, err
 	}
@@ -178,19 +182,23 @@ const watchmanGoalItemSQL = `(target_id IN (SELECT id FROM own) OR (target_id IS
 // counts once, when it is parked.
 //
 // A check has its id from when it was queued and is decided later, so the
-// count stops below the lowest open one: a line that covers a higher id would
-// hide it for good. A merge check (merge_pr is set) waits for CI, up to a
-// day, and does not stop the count. Known limit: one that ends after a line
-// covered a higher id is in no line.
-func watchmanCommandLine(ctx context.Context, tx *sql.Tx, goal, cursor int64, from time.Time, clip func(string) string) ([]feedLine, error) {
+// count stops below the lowest open one queued after holdFrom: a line that
+// covers a higher id would hide it for good. An older one is stuck, or its
+// session was taken back and nobody answers it. A merge check (merge_pr is
+// set) waits for CI, up to a day, and does not stop the count. Known limit:
+// an older check or a merge check that ends after a line covered a higher id
+// is in no line. Nor is a permission prompt sent back to rewrite that late:
+// only guard checks hold the count.
+func watchmanCommandLine(ctx context.Context, tx *sql.Tx, goal, cursor int64, from, holdFrom time.Time, clip func(string) string) ([]feedLine, error) {
 	rows, err := tx.QueryContext(ctx, watchmanGoalOwnCTE+` SELECT id, question, park_reason, outcome, `+WatchmanShownChoiceSQL+`, COALESCE(decided_at, created_at)
 		FROM watchman_items
 		WHERE id > ?2 AND state = 'done' AND (kind = 'guard' OR `+watchmanSentBackSQL+`) AND outcome IN ('answered', 'parked')
 		  AND julianday(COALESCE(decided_at, created_at)) >= julianday(?3)
 		  AND `+watchmanGoalItemSQL+`
 		  AND id < COALESCE((SELECT MIN(id) FROM watchman_items
-			WHERE kind = 'guard' AND state != 'done' AND merge_pr = '' AND `+watchmanGoalItemSQL+`), id + 1)
-		ORDER BY id`, goal, cursor, wmArmTime(from))
+			WHERE kind = 'guard' AND state != 'done' AND merge_pr = '' AND julianday(created_at) > julianday(?4)
+			  AND `+watchmanGoalItemSQL+`), id + 1)
+		ORDER BY id`, goal, cursor, wmArmTime(from), wmArmTime(holdFrom))
 	if err != nil {
 		return nil, fmt.Errorf("reading the commands: %w", err)
 	}
