@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - No schema change. No new setting. No change to `decisionLine`, to the check-in's prompt, digest, tools or push.
-- No line ever carries a guard item's command, path or tool argument (spec D5). Text that comes from a row — a target's title, a session's title, the first line of `finish_summary`, `agent_error` — goes through one clip (`db.WatchmanNoteClip`, Task 4): one line, at most 120 runes, `…` at the cut, Markdown control characters escaped. `finish_summary` is the agent's own summary for the owner and the session card already shows it; it is not filtered further.
+- No line ever carries a guard item's command, path or tool argument (spec D5). Text that comes from a row — a target's title, a session's title, the first line of `finish_summary`, `agent_error` — goes through the clip decision lines already use (`oneLine` in `internal/watchmanact/judge.go`: `watchman.Redact`, then one line, then `watchman.Clip`), with the decision line's limit of 600 characters. Nothing new is invented: no other limit, no Markdown escaping. Task 4 exports it as `watchman.OneLine`. `finish_summary` is the agent's own summary for the owner and the session card already shows it; past the redaction it is not filtered.
 - **Plan decision P1 (recorded with `record_decision`, not in the spec):** the minute pass's lines are written while background AI is paused too. They use no model and send nothing off the Mac; the consent gate (BGAI-01) covers model calls. Reports and the judge stay behind the gate.
 - Every new step runs only for a goal that is armed and not reached (WATCHMAN-04). No WATCHMAN guard test is relaxed, renamed or split; `TestChatMessageInserts_AllLink` and the LIVE-01 list get new rows, never a looser assertion.
 - Write transactions are short: reads and text building happen before the write transaction; a transaction that only reads uses `BeginTx(ctx, &sql.TxOptions{ReadOnly: true})`.
@@ -116,13 +116,13 @@
 - Produces: `func WatchmanHandoverChatKey(armedAt time.Time) string` → `watchman:handover:<UnixNano>`.
 - Produces: `HandOverResult.New bool` — this call handed the session over: its arming row was inserted (`ArmingInserted`) **and** the session was not covered by an armed target before the call (the `covered` value `HandOver` already computes; a session under a target Watchman already has is covered). The line and the message go only when `New`.
 - Produces: `HandOverResult.Told bool` (the message was queued).
-- Produces: `func WatchmanNoteClip(s string) string` in `internal/db/watchman_chat_note.go` — the Global Constraints' clip; Tasks 6 and 7 use it.
+- Produces: `func OneLine(s string, limit int) string` in `internal/watchman/redact.go` — today's `watchmanact.oneLine` moved and exported (redacted, one line, clipped); `watchmanact` calls it. Produces `func noteText(s string) string` in `internal/watchmangoal` = `watchman.OneLine(s, 600)`; the hand-over line and Tasks 6 and 7 use it. (`internal/db` cannot import `internal/watchman`: the import goes the other way.)
 - Consumes: `watchmangoal.ConversationFor(tx, goal)`, `db.InsertSessionMessage`, `HandOverResult.ArmingInserted`, `res.ArmedAt`.
 
 - [ ] **Step 1: Feed tests first** — Swift: `WatchmanChatMark(clientKey:)` gives `.note` for `watchman:handover:1`, `watchman:guard:5`, `watchman:status:9`, `watchman:session:3:waiting:x`. Go: find how `tune_feed.go` (the phone's feed) classifies a `watchman:` row; add `TestTuneFeed_UnknownWatchmanKeyIsAPlainNote` asserting such a row is in the feed as a system note with no decision id. Run `make test-swift FILTER=<the mark's test class>` and `go test ./internal/hub/slices/sources -run TestTuneFeed_UnknownWatchmanKey`. If either fails, fix the classifier to the Mac's rule (unknown key → plain note) in this task.
 - [ ] **Step 2: Move the writer** — failing test `TestInsertWatchmanChatNoteTx` (first call inserts and becomes the leaf; second call with the same key inserts nothing and moves no leaf). Implement by moving the body; update both callers; rename the allow-list entry in `chat_inserts_scan_test.go`. Run `go test ./internal/db -run 'TestInsertWatchmanChatNoteTx|TestChatMessageInserts' ./internal/watchmanact` — PASS.
 - [ ] **Step 3: Failing hand-over tests** — `TestHandOver_WritesTheHandedOverLine` (one assistant row in the goal's chat with key `WatchmanHandoverChatKey(res.ArmedAt)` and text `**Handed over** · <title> · 2 criteria`), `TestHandOver_LineCreatesTheChat` (no conversation before), `TestHandOver_RepeatAddsNothing` (second `HandOver` for the armed session: one line, one message, nothing adopted), `TestUndoTakeBack_AddsNoLineAndNoMessage`, `TestHandOver_UnderAnArmedTargetAddsNoLineAndNoMessage` (the session's target sits under a target armed by scope `target`; the session gets its own arming row, `res.ArmingInserted` is true, `res.New` is false, the chat has no hand-over line, `session_messages` has no row), `TestHandOver_QueuesTheMessage` (one `session_messages` row: `to_session_id` = the session, kind `message`, `from_session_id` NULL, `goal_target_id` = G, `goal_armed` true, text = Global Constraints' message), `TestHandOver_MessageFailureLeavesTheHandOver` (make the insert fail — drop `session_messages` in the test; the hand-over returns no error, `res.Told` is false).
-- [ ] **Step 4:** In `HandOver`'s transaction set `res.New = res.ArmingInserted && !covered`; when `res.New`, insert the line through `ConversationFor` + `InsertWatchmanChatNoteTx`, the title through `db.WatchmanNoteClip` (add it with `TestWatchmanNoteClip`: newline, `**`, 300 runes). After the transaction returns without error and `res.New`: `InsertSessionMessage`; an error is logged, `res.Told` stays false.
+- [ ] **Step 4:** In `HandOver`'s transaction set `res.New = res.ArmingInserted && !covered`; when `res.New`, insert the line through `ConversationFor` + `InsertWatchmanChatNoteTx`, the title through `noteText` (move `oneLine` with its tests; add `TestHandOver_LineRedactsTheTitle`: a session title holding a token the redactor knows, in the form `internal/watchman`'s own redaction tests use, is not in the line). After the transaction returns without error and `res.New`: `InsertSessionMessage`; an error is logged, `res.Told` stays false.
 - [ ] **Step 5:** Run `go test ./internal/watchmangoal -run 'HandOver|UndoTakeBack'` — PASS. `make lint-diff`.
 - [ ] **Step 6:** Commit `feat(watchman): a line and a message at the hand-over (#3907)`.
 
@@ -163,13 +163,14 @@
   }
   // WatchmanFeed reads, in a read-only transaction, the lines every armed,
   // not reached goal lacks. Goals with nothing new are left out.
-  func (db *DB) WatchmanFeed(ctx context.Context, now time.Time) ([]WatchmanFeedGoal, error)
+  // clip is applied to every text taken from a row (title, summary, error).
+  func (db *DB) WatchmanFeed(ctx context.Context, now time.Time, clip func(string) string) ([]WatchmanFeedGoal, error)
   // WatchmanFeedStillValidTx: the goal is still armed and not reached, and
   // its guard cursor is still cursor.
   func WatchmanFeedStillValidTx(ctx context.Context, tx *sql.Tx, goal, cursor int64) (armed, cursorHolds bool, err error)
   ```
   Task 7 adds session lines inside `WatchmanFeed` (a third reader function in the same file).
-- Produces (`internal/watchmangoal/feed.go`): `func WriteFeed(ctx context.Context, d *db.DB, now time.Time) (written int, err error)` — `d.WatchmanFeed`, then per goal one `WithTx`: `WatchmanFeedStillValidTx` (not armed → nothing; cursor moved → drop the guard line, keep the rest), `ConversationFor`, `db.InsertWatchmanChatNoteTx` per line.
+- Produces (`internal/watchmangoal/feed.go`): `func WriteFeed(ctx context.Context, d *db.DB, now time.Time) (written int, err error)` — `d.WatchmanFeed(ctx, now, noteText)`, then per goal one `WithTx`: `WatchmanFeedStillValidTx` (not armed → nothing; cursor moved → drop the guard line, keep the rest), `ConversationFor`, `db.InsertWatchmanChatNoteTx` per line.
 - Produces: `CheckinDeps.Feed func(ctx context.Context, now time.Time) (int, error)`; `phaseWatchmanCheckin` calls it first, before the background-AI gate (plan decision P1 in Global Constraints), and logs its error.
 - Consumes: `db.InsertWatchmanChatNoteTx` (Task 4); the guard verdict wording in `internal/db/watchman_guard.go` (the SQL `CASE` that gives `Command allowed once` / `Command sent back to rewrite` / `Command refused`; a parked guard item is "left for you") — reuse it, do not write a second mapping; the hand-over time of a goal (`watchmanCheckinHandover`); the goal's session scope the check-in digest uses (`SessionInGoalScope`'s SQL).
 
@@ -185,7 +186,7 @@
   - `TestFeed_StatusSkips`: `actor = 'owner'`; `changed_at` before the hand-over; the goal's own target; a target with sub-targets; a target outside the goal; a target under another goal (nearest goal wins); a row that already has its note.
   - `TestFeed_StatusCap`: 25 changes → 20 oldest; after their notes exist → 5.
   - `TestFeed_UndoneChangeGivesASecondLine`.
-  - `TestFeed_TitlesAreOneLine`: a title with `\n` and `**` gives one line, through `db.WatchmanNoteClip`.
+  - `TestFeed_TitlesAreOneLine`: with `clip` = a function that wraps its input in `‹›`, every title in every line is wrapped (so no row text skips the clip); `internal/watchmangoal/feed_test.go` adds `TestWriteFeed_RedactsRowText`: a target title with a newline and a known-form token gives one line without the token.
   - `TestFeed_UnarmedOrReachedGoalGivesNothing`.
 - [ ] **Step 2:** Run `go test ./internal/db -run TestFeed` — FAIL.
 - [ ] **Step 3:** Implement `WatchmanFeed` (read-only tx; one reader function per kind; text built in Go) and `WatchmanFeedStillValidTx`. Add the LIVE-01 rows the new `chat_messages` reads need.
@@ -201,15 +202,15 @@
 
 **Files:**
 - Modify: `internal/db/watchman_feed.go`
-- Test: `internal/db/watchman_feed_test.go`
+- Test: `internal/db/watchman_feed_test.go`, `internal/watchmangoal/feed_test.go`
 
 **Interfaces:**
 - Consumes: `WatchmanFeed`'s per-goal assembly from Task 6; `terminal_sessions` columns `finished_at`, `finish_summary`, `agent_failed_at`, `agent_error`, `agent_state`, `agent_state_at`, `agent_background`, `agent_background_shells`; `db.NotDeletingSQL`.
 - Produces: `const watchmanWaitingAfter = 3 * time.Minute`.
 
-- [ ] **Step 1: Failing tests** — `TestFeed_SessionFinished` (text with the first line of `finish_summary`, key `watchman:session:<id>:finished:<finished_at>`), `TestFeed_SessionFailed`, `TestFeed_SessionTextIsOneClippedLine` (a `finish_summary` whose first line is 300 runes with `**` and a backtick, and an `agent_error` with a newline: each line is one line, at most 120 runes of that text, Markdown escaped, ends with `…`; an empty `finish_summary` or `agent_error` gives the line without the last ` · ` part), `TestFeed_SessionWaiting` (waiting for 3 min → line; 2 min 59 s → none; with `agent_background > 0` or `agent_background_shells > 0` → none; finished → only the finished line), `TestFeed_SessionStateBeforeTheHandOverGivesNothing`, `TestFeed_SameStateAddsNothing` (the note exists), `TestFeed_NewStopAfterResumeGivesANewLine` (a later `agent_state_at`), `TestFeed_DeletingSessionIsSkipped` (also for command counts), `TestFeed_SessionOutsideTheGoalGivesNothing`.
+- [ ] **Step 1: Failing tests** — `TestFeed_SessionFinished` (text with the first line of `finish_summary`, key `watchman:session:<id>:finished:<finished_at>`), `TestFeed_SessionFailed`, `TestFeed_SessionTextIsOneClippedLine` (with the wrapping `clip` of Task 6: the first line of `finish_summary` and the whole `agent_error` are wrapped; an empty `finish_summary` or `agent_error` gives the line without the last ` · ` part), and in `internal/watchmangoal/feed_test.go` `TestWriteFeed_RedactsAgentError` (an `agent_error` of 2000 characters with a newline and a known-form token: the chat row is one line, holds no token, the error part is at most 600 characters), `TestFeed_SessionWaiting` (waiting for 3 min → line; 2 min 59 s → none; with `agent_background > 0` or `agent_background_shells > 0` → none; finished → only the finished line), `TestFeed_SessionStateBeforeTheHandOverGivesNothing`, `TestFeed_SameStateAddsNothing` (the note exists), `TestFeed_NewStopAfterResumeGivesANewLine` (a later `agent_state_at`), `TestFeed_DeletingSessionIsSkipped` (also for command counts), `TestFeed_SessionOutsideTheGoalGivesNothing`.
 - [ ] **Step 2:** Run `go test ./internal/db -run TestFeed_Session` — FAIL.
-- [ ] **Step 3:** Implement the third reader, every row text through `db.WatchmanNoteClip`; apply `NotDeletingSQL` to the session scope of all three readers.
+- [ ] **Step 3:** Implement the third reader, every row text through `clip`; apply `NotDeletingSQL` to the session scope of all three readers.
 - [ ] **Step 4:** Run `go test ./internal/db -run TestFeed` — PASS. `make lint-diff`.
 - [ ] **Step 5:** Commit `feat(watchman): the goal chat says when a session stopped (#3907)`.
 
@@ -218,17 +219,17 @@
 **Weight:** mechanical. **Depends on:** none.
 
 **Files:**
-- Modify: `cmd/watchman_progress.go` (`sessionActivity`, `sessionCurrentAction`)
-- Test: `cmd/watchman_progress_test.go`, `cmd/ai_query_compose_watchman_test.go`
+- Modify: `cmd/watchman_progress.go` (`sessionActivity`, `sessionCurrentAction`), `internal/watchmangoal/compose_progress.go` (`Activity`, `forPrompt`)
+- Test: `cmd/watchman_progress_test.go`, `cmd/ai_query_compose_watchman_test.go`, `internal/watchmangoal/compose_progress_test.go`
 
 **Interfaces:**
 - Consumes: `sessionfeed.Live` (`Current`, `Latest`, `TurnActive`).
-- The activity's text: an open call → as today; turn active, no open call, a completed call → `last: <summary>`, the summary of `Live.Latest` as the feed gives it (this is what `watchman progress` prints); turn active, none → `thinking`; turn ended → empty. `Detail` stays empty unless a call is open. The chat's compose never gets the summary: for a `last:` activity it writes `last: <tool name>`.
+- The activity's text: an open call → as today; turn active, no open call, a completed call → `last: <summary>`, the summary of `Live.Latest` as the feed gives it (this is what `watchman progress` prints); turn active, none → `thinking`; turn ended → empty. `Detail` stays empty unless a call is open. Produces `Activity.Last bool` (the activity is a completed call, `Tool` holds its name, `Detail` is empty). `Activity.forPrompt()` — the text for the model and, through `ActivityFunc.Redacted()`, for the phone — returns `last: <tool name>` when `Last`, and is unchanged otherwise; neither reader ever gets the summary.
 
-- [ ] **Step 1: Failing tests** — `TestSessionActivity` table: the four states above, the third asserting the full summary (`last: ` + the completed call's summary); `TestWatchmanProgress_PrintsTheLastAction` (the text output's now line holds that summary); `TestCompose_LastActionCarriesNoCommand`: a `last:` activity whose completed call was a Bash command gives `last: Bash` in the compose data block and no part of the command.
+- [ ] **Step 1: Failing tests** — `TestSessionActivity` table: the four states above, the third asserting the full summary (`last: ` + the completed call's summary); `TestWatchmanProgress_PrintsTheLastAction` (the text output's now line holds that summary); `TestCompose_LastActionCarriesNoCommand`: a `last:` activity whose completed call was a Bash command gives `last: Bash` in the compose data block and no part of the command; `TestActivity_ForPromptLast` and `TestActivityFunc_RedactedLast` in `internal/watchmangoal` (a `Last` activity whose `Text` holds a command gives exactly `last: Bash` from both).
 - [ ] **Step 2:** Run `go test ./cmd -run 'TestSessionActivity|TestCompose_LastAction'` — FAIL.
 - [ ] **Step 3:** Implement.
-- [ ] **Step 4:** Run the same command and `go test ./cmd -run WatchmanProgress` — PASS. `make lint-diff`.
+- [ ] **Step 4:** Run the same command, `go test ./cmd -run WatchmanProgress` and `go test ./internal/watchmangoal -run 'TestActivity'` — PASS. `make lint-diff`.
 - [ ] **Step 5:** Commit `feat(watchman): a working session always has a now line (#3907)`.
 
 ### Task 9: Docs, guide, inventory changelog
