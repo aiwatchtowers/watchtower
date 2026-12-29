@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -90,6 +92,150 @@ func TestDraftSourceFor_Failures(t *testing.T) {
 	SessionOwnerText = func(context.Context, *db.DB, int64) (string, error) { return "", errors.New("transcript broke") }
 	_, err = DraftSourceFor(context.Background(), d, 0, sess)
 	assert.ErrorContains(t, err, "transcript broke")
+}
+
+// Each block of the session is there when its source is, and a missing or
+// failing source costs its own block only, never the draft.
+func TestDraftSourceFor_Inputs(t *testing.T) {
+	const (
+		targets = "- [done] Write the reader\n- [in_progress] Ship the export"
+		tasks   = "Task 1: Migration\nTask 2: Readers"
+		prompts = "- p3\n- p4\n- p5\n- p6 two lines\n- p7"
+		report  = "The reader is done.\nThe export is next."
+	)
+	boom := errors.New("transcript broke")
+	for name, c := range map[string]struct {
+		noLinks, noPlan, noFolder  bool
+		promptsErr, reportErr      error
+		targets, tasks, pr, report string
+	}{
+		"all present":      {targets: targets, tasks: tasks, pr: prompts, report: report},
+		"plan file gone":   {noPlan: true, targets: targets, pr: prompts, report: report},
+		"folder gone":      {noFolder: true, targets: targets, pr: prompts, report: report},
+		"no linked target": {noLinks: true, pr: prompts, report: report},
+		"prompts fail":     {promptsErr: boom, targets: targets, tasks: tasks, report: report},
+		"report fails":     {reportErr: boom, targets: targets, tasks: tasks, pr: prompts},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, wb := board(t)
+			folder := t.TempDir()
+			sess := newSession(t, d, wb, "claude", 0)
+			exec(t, d, `UPDATE terminal_sessions SET title = 'Export', folder_path = ? WHERE id = ?`, folder, sess)
+			if !c.noLinks {
+				linkTarget(t, d, wb, sess, "Write the reader", "done", "no plan here")
+				linkTarget(t, d, wb, sess, "Ship the export", "in_progress", "docs/plan.md — Task 2")
+			}
+			if !c.noPlan {
+				writePlan(t, folder, "### Task 1: Migration\n\n### Task 2: Readers\n")
+			}
+			if c.noFolder {
+				require.NoError(t, os.RemoveAll(folder))
+			}
+			stubSessionWords(t, func(id int64, n int) ([]string, error) {
+				assert.Equal(t, sess, id)
+				all := []string{"p1", "p2", "p3", "p4", "p5", "p6\ntwo lines", "p7"}
+				return all[len(all)-n:], c.promptsErr
+			}, func(id int64) (string, error) {
+				assert.Equal(t, sess, id)
+				return " " + report + "\n", c.reportErr
+			})
+
+			src, err := DraftSourceFor(context.Background(), d, 0, sess)
+			require.NoError(t, err)
+			assert.Equal(t, DraftSource{Text: "Export", Targets: c.targets, PlanTasks: c.tasks, Prompts: c.pr, Report: c.report}, src)
+			assert.Zero(t, goalTables(t, d))
+		})
+	}
+}
+
+// linkTarget is a target of the board the session's agent wrote to.
+func linkTarget(t *testing.T, d *db.DB, wb, sess int64, text, status, intent string) {
+	t.Helper()
+	id := newTarget(t, d, wb, 0)
+	exec(t, d, `UPDATE targets SET text = ?, status = ?, intent = ? WHERE id = ?`, text, status, intent, id)
+	exec(t, d, `INSERT INTO terminal_session_targets (session_id, target_id, first_at, last_at)
+		VALUES (?, ?, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`, sess, id)
+}
+
+func writePlan(t *testing.T, folder, text string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Join(folder, "docs"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(folder, "docs", "plan.md"), []byte(text), 0o600))
+}
+
+func stubSessionWords(t *testing.T, prompts func(id int64, n int) ([]string, error), report func(id int64) (string, error)) {
+	t.Helper()
+	oldP, oldR := SessionOwnerPrompts, SessionLastReport
+	t.Cleanup(func() { SessionOwnerPrompts, SessionLastReport = oldP, oldR })
+	SessionOwnerPrompts = func(_ context.Context, id int64, n int) ([]string, error) { return prompts(id, n) }
+	SessionLastReport = func(_ context.Context, id int64) (string, error) { return report(id) }
+}
+
+// Every block is cut to 2000 runes, lists between lines; secrets stay out.
+func TestDraftSourceFor_BlocksAreBoundedAndRedacted(t *testing.T) {
+	d, wb := board(t)
+	folder := t.TempDir()
+	sess := newSession(t, d, wb, "claude", 0)
+	exec(t, d, `UPDATE terminal_sessions SET folder_path = ? WHERE id = ?`, folder, sess)
+	var plan strings.Builder
+	for i := range 60 {
+		linkTarget(t, d, wb, sess, strings.Repeat("я", 100), "todo", "docs/plan.md — Task 1")
+		fmt.Fprintf(&plan, "### Task %d: %s\n\n", i+1, strings.Repeat("я", 100))
+	}
+	writePlan(t, folder, plan.String())
+	secret := "password=hunter2hunter2"
+	stubSessionWords(t, func(_ int64, n int) ([]string, error) {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = fmt.Sprintf("p%d %s %s", i, secret, strings.Repeat("я", 3000))
+		}
+		return out, nil
+	}, func(int64) (string, error) { return secret + strings.Repeat("я", 3000), nil })
+
+	src, err := DraftSourceFor(context.Background(), d, 0, sess)
+	require.NoError(t, err)
+	for name, block := range map[string]string{"targets": src.Targets, "plan": src.PlanTasks, "prompts": src.Prompts, "report": src.Report} {
+		assert.NotEmpty(t, block, name)
+		assert.LessOrEqual(t, utf8.RuneCountInString(block), 2000, name)
+		assert.NotContains(t, block, "hunter2", name)
+	}
+	assert.Regexp(t, `\n… and \d+ more$`, src.Targets)
+	assert.Regexp(t, `\n… and \d+ more$`, src.PlanTasks)
+	assert.Contains(t, src.Prompts, "- p4 ", "a long prompt does not push out the newest")
+}
+
+// The phone names the session's target and the session: both are read. A
+// target alone has no session to read from.
+func TestDraftSourceFor_TargetWithSession(t *testing.T) {
+	d, wb := board(t)
+	folder := t.TempDir()
+	writePlan(t, folder, "### Task 1: Migration\n")
+	target := newTarget(t, d, wb, 0)
+	exec(t, d, `UPDATE targets SET intent = 'docs/plan.md — Task 1' WHERE id = ?`, target)
+	sess := newSession(t, d, wb, "claude", target)
+	exec(t, d, `UPDATE terminal_sessions SET folder_path = ? WHERE id = ?`, folder, sess)
+	stubSessionWords(t, func(int64, int) ([]string, error) { return []string{"go on"}, nil }, func(int64) (string, error) { return "", nil })
+
+	src, err := DraftSourceFor(context.Background(), d, target, sess)
+	require.NoError(t, err)
+	want := DraftSource{Text: "board item", Intent: "docs/plan.md — Task 1", PlanTasks: "Task 1: Migration", Prompts: "- go on"}
+	assert.Equal(t, want, src)
+
+	src, err = DraftSourceFor(context.Background(), d, target, 0)
+	require.NoError(t, err)
+	assert.Equal(t, DraftSource{Text: want.Text, Intent: want.Intent}, src)
+}
+
+// The model gets the blocks that are there under the names the prompt gives.
+func TestDraft_SendsTheBlocks(t *testing.T) {
+	g := &draftGen{reply: replyJSON(t, "g", "c")}
+	_, _, err := Draft(context.Background(), g, nil, DraftSource{Text: "task", Targets: "T", PlanTasks: "P", Prompts: "O", Report: "R"})
+	require.NoError(t, err)
+	assert.Contains(t, g.user, `{"text":"task","intent":"","targets":"T","plan_tasks":"P","owner_prompts":"O","last_report":"R"}`)
+	for _, name := range []string{"targets", "plan_tasks", "owner_prompts", "last_report"} {
+		assert.Contains(t, g.system, `"`+name+`"`)
+	}
+	assert.Equal(t, 1, g.calls)
 }
 
 func TestDraft_ClipsToTwelve(t *testing.T) {

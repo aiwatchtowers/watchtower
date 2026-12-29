@@ -5,20 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/plantask"
 	"watchtower/internal/prompts"
 	"watchtower/internal/watchman"
 )
@@ -46,7 +43,6 @@ const (
 	relevancePlanMax  = 6000 // runes of the plan task text sent
 	relevanceTextMax  = 2000 // runes of a title or an intent sent
 	relevanceSiblings = 30   // done sibling titles sent
-	relevancePlanSize = 1 << 20
 	// relevanceBackoff is how long a checkout whose fetch (or default
 	// branch read) failed is left alone.
 	relevanceBackoff = 5 * time.Minute
@@ -511,41 +507,11 @@ func (t *Twin) mainLog(ctx context.Context, p mainPlace, since string, paths []s
 }
 
 // errNotRegularPlan refuses a plan path that is not a regular file.
-var errNotRegularPlan = errors.New("the plan is not a regular file")
+var errNotRegularPlan = plantask.ErrNotRegular
 
-// readPlan reads the plan file path inside dir: opened through an os.Root
-// (no "..", absolute path or symlink leaves the checkout), a regular file
-// only — checked before a non-blocking open and again on the open file —,
-// at most relevancePlanSize bytes.
-func readPlan(dir, path string) (string, error) {
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = root.Close() }()
-	name := filepath.FromSlash(path)
-	// The type is checked before the open, and the open never blocks: a FIFO
-	// (or a device) named as the plan would hold the relevance pass on open.
-	if st, err := root.Stat(name); err != nil {
-		return "", err
-	} else if !st.Mode().IsRegular() {
-		return "", errNotRegularPlan
-	}
-	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = f.Close() }()
-	st, err := f.Stat()
-	if err != nil {
-		return "", err
-	}
-	if !st.Mode().IsRegular() {
-		return "", errNotRegularPlan // swapped after the check
-	}
-	b, err := io.ReadAll(io.LimitReader(f, relevancePlanSize))
-	return string(b), err
-}
+// readPlan reads the plan file path inside the checkout dir (plantask.Read:
+// nothing outside it, regular files only, never a blocking open, bounded).
+func readPlan(dir, path string) (string, error) { return plantask.Read(dir, path) }
 
 // putVerdict stores a verdict that closes nothing; a recorded close is never
 // overwritten (db.PutWatchmanRelevanceVerdict).

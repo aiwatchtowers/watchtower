@@ -1933,6 +1933,7 @@ func daemonProvider(start *config.Config, logger *log.Logger) func() string {
 // phoneWatchmanDeps is what a hand-over to Watchman from the phone runs on:
 // the CLI's effects (`watchman arm`), with a failed wake in the daemon's log.
 func phoneWatchmanDeps(cfg *config.Config, database *db.DB, logger *log.Logger) *handlers.WatchmanDeps {
+	wireWatchmanDraft(database)
 	return &handlers.WatchmanDeps{
 		Workspace: cfg.WorkspaceDir(),
 		Nudge: func() {

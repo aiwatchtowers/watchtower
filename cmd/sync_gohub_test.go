@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentfiles"
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
@@ -176,6 +177,26 @@ func TestPhoneWatchmanDeps_DraftIsTheOwners(t *testing.T) {
 	assert.Equal(t, "watchman.draft", gen.source)
 	_, _, err = deps.Draft(context.Background(), 0, 9999)
 	require.ErrorIs(t, err, sql.ErrNoRows)
+}
+
+// The phone's draft reads the session's transcript through the hooks the
+// daemon sets.
+func TestPhoneWatchmanDeps_DraftReadsTheTranscript(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	home := draftFeedHome(t)
+	d := db.OpenTestDB(t)
+	sid := phoneTitleSession(t, d, "claude", "auto")
+	dir := filepath.Join(home, "projects", agentfiles.Slug("/tmp/acme"))
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, terminalTestSessionUUID+".jsonl"),
+		[]byte(claudeLine("fix the login")+claudeLine("and add a test")), 0o600))
+	gen := &phoneTitleGen{reply: `{"goal":"Ship it","criteria":["Tests pass"]}`}
+	stubDaemonTerminalTitleGenerator(t, gen)
+	deps := phoneWatchmanDeps(&config.Config{ActiveWorkspace: "acme"}, d, log.New(io.Discard, "", 0))
+	_, _, err := deps.Draft(context.Background(), 0, sid)
+	require.NoError(t, err)
+	require.Len(t, gen.calls, 1)
+	assert.Contains(t, gen.calls[0], `"owner_prompts":"- fix the login\n- and add a test"`)
 }
 
 // So does the draft of a session not started yet, from the text it is given.
