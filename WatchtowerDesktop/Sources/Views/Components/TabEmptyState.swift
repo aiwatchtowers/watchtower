@@ -73,7 +73,9 @@ struct TabEmptyState<Extra: View>: View {
         if let copy = shownCopy, let modules = context.modules, let module = moduleNotSetUp {
             VStack(spacing: Spacing.medium) {
                 ModuleNotSetUpView(row: module, store: modules, size: .full, icon: copy.icon, ownAction: ownAction(copy))
-                extra
+                // The tab's own content offers to connect or turn on, which
+                // the organization does not allow for a closed module.
+                if modules.presence(module.id) == .notSetUp { extra }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding()

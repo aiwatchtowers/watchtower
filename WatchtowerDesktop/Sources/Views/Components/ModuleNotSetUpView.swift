@@ -27,8 +27,8 @@ struct ModuleNotSetUpView: View {
             case .full: full
             }
         }
-        .moduleRemovalDialog($question) { withDependents in
-            Task { await Self.remove(row, store: store, withDependents: withDependents) }
+        .moduleRemovalDialog($question) { question, withDependents in
+            Task { _ = await store.remove(row.id, withDependents: withDependents, asked: question.asked) }
         }
     }
 
@@ -102,16 +102,12 @@ struct ModuleNotSetUpView: View {
     static func askOrRemove(_ row: ModuleRow, store: ModuleStateStore) async -> ModuleRemovalQuestion? {
         switch await store.removalDependents(row.id) {
         case .none:
-            await remove(row, store: store, withDependents: false)
+            _ = await store.remove(row.id, withDependents: false)
             return nil
         case let .ask(dependents, losesJiraComments):
             return ModuleRemovalQuestion(row: row, dependents: dependents, losesJiraComments: losesJiraComments)
         case .failed:
             return nil
         }
-    }
-
-    static func remove(_ row: ModuleRow, store: ModuleStateStore, withDependents: Bool) async {
-        _ = await store.remove(row.id, withDependents: withDependents)
     }
 }

@@ -46,9 +46,10 @@ final class ReadinessCenter {
     /// The daemon has been down past `FeatureReadiness.daemonDownGrace`:
     /// the app-wide banner's Start shows. Follows the status poll and the tick.
     private(set) var daemonDown = false
-    /// What the last evaluation read, for `ModuleStateStore`; nil until the
-    /// first one and after `stop()`. `now` alone moving changes nothing, so
-    /// a view that follows a module is not redrawn on every tick.
+    /// What an evaluation read, for `ModuleStateStore`; nil until the first
+    /// one and after `stop()`. Replaced only when something a module needs
+    /// changed (`isSameForModules`), so a view that follows a module is not
+    /// redrawn by the clock or a sync's progress: the other fields may be old.
     private(set) var inputs: ReadinessInputs?
 
     /// The daemon's throttle stamps read here, a subset of
@@ -230,9 +231,8 @@ final class ReadinessCenter {
     }
 
     private func publish(_ next: ReadinessInputs) {
-        var same = next
-        if let inputs { same.now = inputs.now }
-        if same != inputs { inputs = next }
+        if let inputs, inputs.isSameForModules(next) { return }
+        inputs = next
     }
 
     func readiness(for feature: ReadinessFeature) -> Readiness? {

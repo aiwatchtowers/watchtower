@@ -9,6 +9,23 @@ enum RemovalPreview: Equatable {
     /// `losesJiraComments`: Stream Digests goes off while Jira is connected.
     case ask([FeatureDependents.Dependent], losesJiraComments: Bool)
     case failed(String)
+
+    var dependents: [FeatureDependents.Dependent] {
+        if case .ask(let dependents, _) = self { return dependents }
+        return []
+    }
+
+    var losesJiraComments: Bool {
+        if case .ask(_, let loses) = self { return loses }
+        return false
+    }
+
+    /// Whether the owner, having seen this, has seen all that `current` says.
+    func covers(_ current: Self) -> Bool {
+        let seen = Set(dependents.map(\.id))
+        return current.dependents.allSatisfy { seen.contains($0.id) }
+            && (losesJiraComments || !current.losesJiraComments)
+    }
 }
 
 enum RemovalResult: Equatable {
@@ -34,7 +51,7 @@ final class ModuleStateStore {
     struct Environment {
         var featuresRead: () -> Bool
         var sourcesRead: () -> Bool
-        /// `ReadinessCenter.inputs`.
+        /// `ReadinessCenter.inputs` with the switches and sources as they are now.
         var inputs: () -> ReadinessInputs?
         var policy: () -> ManagedPolicy
         /// Turn on for several features; the reason it did not land, or nil.
@@ -59,8 +76,10 @@ final class ModuleStateStore {
     @ObservationIgnored private let environment: Environment
     @ObservationIgnored private let manager: FeatureManagerService
     @ObservationIgnored private var pool: DatabasePool?
-    /// What the open dialog named: the owner's yes covers these and no others.
-    @ObservationIgnored private var named: [ModuleID: [FeatureDependents.Dependent]] = [:]
+    /// The Remove that runs now: the next one waits for it. Two modules that
+    /// share a switch would otherwise each see the other still there, and
+    /// nobody would turn it off (spec D31).
+    @ObservationIgnored private var lastRemove: Task<RemovalResult, Never>?
     /// The writer connection's change count behind `states`: an older
     /// transaction's answer never overwrites a newer one's.
     @ObservationIgnored private var appliedVersion = -1
@@ -140,7 +159,6 @@ final class ModuleStateStore {
     }
 
     private func readDependents(_ id: ModuleID) async -> RemovalPreview {
-        named[id] = nil
         guard isRemovable(id) else { return .none }
         let own = switchesToTurnOff(id)
         guard !own.isEmpty else { return .none }
@@ -159,7 +177,6 @@ final class ModuleStateStore {
                     && !found.contains { $0.id == dependent.id }
             }
         }
-        named[id] = found
         let losesJiraComments = on.contains(Self.streamDigestsID) && environment.inputs()?.connected.jira == true
         return found.isEmpty && !losesJiraComments ? .none : .ask(found, losesJiraComments: losesJiraComments)
     }
@@ -167,28 +184,37 @@ final class ModuleStateStore {
     /// Turns off what has to go off, then marks the module. The dependants go
     /// first and the module's own switches last, so after any failure one of
     /// its own is still on and Remove can be pressed again (plan decision 32).
-    func remove(_ id: ModuleID, withDependents: Bool) async -> RemovalResult {
+    ///
+    /// `asked` is what the owner saw before answering: only the dependants
+    /// named there go off, and when more would be affected by now nothing is
+    /// changed (spec C33).
+    func remove(_ id: ModuleID, withDependents: Bool, asked: RemovalPreview = .none) async -> RemovalResult {
         guard !busy.contains(id) else { return .notRemoved(AppState.featureChangesBusy) }
         busy.insert(id)
         defer { busy.remove(id) }
-        let result = await performRemove(id, withDependents: withDependents)
+        let previous = lastRemove
+        let task = Task {
+            _ = await previous?.value
+            return await performRemove(id, withDependents: withDependents, asked: asked)
+        }
+        lastRemove = task
+        let result = await task.value
         if case .notRemoved(let reason) = result { errors[id] = reason } else { errors[id] = nil }
         return result
     }
 
-    private func performRemove(_ id: ModuleID, withDependents: Bool) async -> RemovalResult {
+    private func performRemove(_ id: ModuleID, withDependents: Bool, asked: RemovalPreview) async -> RemovalResult {
         let row = ModuleTable.row(id)
         guard isRemovable(id) else { return .notRemoved(Self.notRemovable(row)) }
         let own = switchesToTurnOff(id)
         if !own.isEmpty {
-            var ids = own
-            if withDependents {
-                if named[id] == nil, case .failed(let reason) = await readDependents(id) { return .notRemoved(reason) }
-                ids = (named[id] ?? []).map(\.id) + own
-            }
-            if let reason = await turnOff(ids) { return .notRemoved(reason) }
+            let current = await readDependents(id)
+            if case .failed(let reason) = current { return .notRemoved(reason) }
+            guard asked.covers(current) else { return .notRemoved(Self.changedMeanwhile) }
+            dropStaged(own)
+            let dependents = withDependents ? asked.dependents.map(\.id) : []
+            if let reason = await turnOff(dependents + own) { return .notRemoved(reason) }
         }
-        named[id] = nil
         let at = timestamp
         do {
             let marked = try await write { db in try ModuleStateQueries.remove(db, id, at: at) }
@@ -281,12 +307,25 @@ final class ModuleStateStore {
     private func turnOff(_ ids: [String]) async -> String? {
         let result = await manager.disableNow(ids, restart: environment.restart)
         if result.busy { return AppState.featureChangesBusy }
-        guard let failure = manager.loadError else { return nil }
-        await manager.load()
-        if let error = manager.loadError { return error }
+        let failure = manager.loadError
+        if failure != nil {
+            // The slot holds the switch's or the restart's failure, and the
+            // list may be from before it: read it again.
+            await manager.load()
+            if let error = manager.loadError { return error }
+        }
         let stillOn = ids.filter(isOn)
         guard !stillOn.isEmpty else { return nil }
-        return Self.partlyOff(off: titles(result.disabled), stillOn: titles(stillOn), reason: failure)
+        return Self.partlyOff(off: titles(result.disabled), stillOn: titles(stillOn), reason: failure ?? "")
+    }
+
+    /// A change of these switches staged in Settings and not saved: a later
+    /// Save would turn a removed module on again.
+    private func dropStaged(_ ids: [String]) {
+        for id in ids {
+            manager.pending.removeValue(forKey: id)
+            manager.applyWithDependents.remove(id)
+        }
     }
 
     private func titles(_ ids: [String]) -> [String] {
@@ -294,6 +333,7 @@ final class ModuleStateStore {
     }
 
     private static let streamDigestsID = "stream-digests"
+    static let changedMeanwhile = "What this turns off has changed. Press Remove again."
     private static let dependentsUnread = "The list of dependent features could not be read"
 
     private static func notRemovable(_ row: ModuleRow) -> String {
@@ -302,6 +342,7 @@ final class ModuleStateStore {
 
     static func partlyOff(off: [String], stillOn: [String], reason: String) -> String {
         let done = off.isEmpty ? "" : "Turned off: \(off.joined(separator: ", ")). "
-        return done + "Still on: \(stillOn.joined(separator: ", ")). \(reason)"
+        let text = done + "Still on: \(stillOn.joined(separator: ", "))."
+        return reason.isEmpty ? text : "\(text) \(reason)"
     }
 }

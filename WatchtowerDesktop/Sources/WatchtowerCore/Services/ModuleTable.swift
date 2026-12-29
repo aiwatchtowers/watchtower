@@ -28,6 +28,9 @@ package enum ModuleSource: CaseIterable, Sendable {
         }
     }
 
+    /// Known limit: `ConnectedSources` does not tell Gmail from IMAP or
+    /// Google Calendar from CalDAV, so while the policy allows one of the
+    /// two, a connected account of the other still counts.
     func isAllowed(by policy: ManagedPolicy) -> Bool {
         policySources.contains(where: policy.sourceAllowed)
     }
@@ -96,6 +99,15 @@ package enum ModuleStep: Equatable, Sendable {
     case allowBackgroundAI
     /// The module's own explanation (Workbench's folder, Watchman's workbench).
     case explain
+}
+
+extension ReadinessInputs {
+    /// The fields `ModuleNeeds` reads are the same.
+    package func isSameForModules(_ other: Self) -> Bool {
+        disabledFeatureIDs == other.disabledFeatureIDs && connected == other.connected
+            && jiraBoardsSelected == other.jiraBoardsSelected && slackLiveOnly == other.slackLiveOnly
+            && backgroundAI == other.backgroundAI
+    }
 }
 
 package enum ModuleGap: Equatable, Sendable {

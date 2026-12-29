@@ -8,6 +8,9 @@ struct ModuleRemovalQuestion: Equatable {
     let dependents: [FeatureDependents.Dependent]
     let losesJiraComments: Bool
 
+    /// What the owner is shown, for `ModuleStateStore.remove`.
+    var asked: RemovalPreview { .ask(dependents, losesJiraComments: losesJiraComments) }
+
     static let jiraComments = "Mentions in Jira comments stop reaching your Inbox."
 
     var title: String { "Remove \(row.name)?" }
@@ -34,9 +37,9 @@ struct ModuleRemovalQuestion: Equatable {
 }
 
 extension View {
-    /// `onAnswer` gets `withDependents`; Cancel only clears the question.
+    /// Cancel only clears the question.
     func moduleRemovalDialog(
-        _ question: Binding<ModuleRemovalQuestion?>, onAnswer: @escaping (Bool) -> Void
+        _ question: Binding<ModuleRemovalQuestion?>, onAnswer: @escaping (ModuleRemovalQuestion, _ withDependents: Bool) -> Void
     ) -> some View {
         confirmationDialog(
             question.wrappedValue?.title ?? "",
@@ -47,9 +50,9 @@ extension View {
             titleVisibility: .visible,
             presenting: question.wrappedValue
         ) { asked in
-            Button(asked.removeOnlyLabel) { onAnswer(false) }
+            Button(asked.removeOnlyLabel) { onAnswer(asked, false) }
             if let all = asked.removeAllLabel {
-                Button(all) { onAnswer(true) }
+                Button(all) { onAnswer(asked, true) }
             }
             Button("Cancel", role: .cancel) {}
         } message: { asked in
