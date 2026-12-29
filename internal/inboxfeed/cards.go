@@ -118,7 +118,8 @@ type output struct {
 	FolderID sql.NullInt64
 	// ActionsJSON is its own buttons; PressedAction and PressedRunID its
 	// Reply press (the flattened index, the run it queued).
-	ActionsJSON, Link string
+	ActionsJSON, Link           string
+	PressedAction, PressedRunID sql.NullInt64
 	// Closed: the owner pressed Done or Dismiss. Read only for the shipped
 	// Waiting for me card, which may have to come back (refreshWaiting).
 	Closed bool
@@ -127,11 +128,6 @@ type output struct {
 	// Unwritten: BlocksJSON and Body were built for this feed
 	// (Card.Unwritten).
 	Unwritten bool
-	// HiddenRefs are rows a rule folds that stay in BlocksJSON: the
-	// document has row buttons, which are pressed by their index in the
-	// stored one, so the rows are hidden by their facts instead.
-	HiddenRefs                  map[ref]bool
-	PressedAction, PressedRunID sql.NullInt64
 	// Recipe is its automation as the Reply buttons read it.
 	Recipe recipeState
 }
@@ -303,9 +299,11 @@ func (s *snapshot) artifactCard(o output, folder int64) api.Card {
 		Actions: s.cardActions(o, s.now), RefFacts: s.refState.refFacts(refs, texts),
 		Unwritten: o.Unwritten,
 	}
-	for i, f := range c.RefFacts {
-		if o.HiddenRefs[ref{Kind: f.Kind, ID: f.ID}] {
-			c.RefFacts[i].Open = false
+	if o.AutomationID == s.waitingForMe.shownID() {
+		// A folded message leaves this card and no other. Its document may
+		// still hold the row (applyRules): the fact hides it.
+		for i, f := range c.RefFacts {
+			c.RefFacts[i].Open = f.Open && (f.Waits || f.Kind != api.RefInboxItem)
 		}
 	}
 	if o.Inputs != "" {

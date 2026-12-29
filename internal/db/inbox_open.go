@@ -21,9 +21,6 @@ var InboxFeedTriggers = []string{
 // rule folds. One `?`: now (RFC 3339 UTC).
 var openInboxClause = openAnyInboxClause + ` AND rule_action != 'fold'`
 
-// foldedInboxClause is the open items a rule folds. One `?`: now.
-var foldedInboxClause = openAnyInboxClause + ` AND rule_action = 'fold'`
-
 // openAnyInboxClause is an open item whatever the rules say of it: pending
 // actionable rows of the feed triggers that are not archived or snoozed past now, and whose Jira issue
 // was not deleted at the source. One `?`: now (RFC 3339 UTC). The shared
@@ -60,28 +57,27 @@ type OpenInboxItem struct {
 	// ChannelName is the channel's name; "" when no channel row matches.
 	ChannelName string
 	// RuleLabel is the label of the rule that decided RuleAction; "" with no
-	// rule, or when the rule is gone. Only FoldedInboxItemsTx reads it.
+	// rule, or when the rule is gone.
 	RuleLabel string
 }
 
 // OpenInboxItems returns at most limit open attention items (openInboxClause
-// at now) in OpenInboxOrder — the
-// order and rows of the Desktop's InboxQueries.fetchOpenMessages. A
-// channel-folded item (INBOX-09) is one row.
+// at now) in OpenInboxOrder — the order and rows of the Desktop's
+// InboxQueries.fetchOpenMessages. A channel-folded item (INBOX-09) is one row.
 func (db *DB) OpenInboxItems(ctx context.Context, now time.Time, limit int) ([]OpenInboxItem, error) {
-	return openInboxItems(ctx, db, openInboxClause, OpenInboxOrder, now, limit)
+	return openInboxItems(ctx, db, openInboxClause, now, limit)
 }
 
 // OpenInboxItemsTx is OpenInboxItems inside the caller's transaction (one
 // snapshot with the rest of its read, internal/inboxfeed).
 func OpenInboxItemsTx(ctx context.Context, tx *sql.Tx, now time.Time, limit int) ([]OpenInboxItem, error) {
-	return openInboxItems(ctx, tx, openInboxClause, OpenInboxOrder, now, limit)
+	return openInboxItems(ctx, tx, openInboxClause, now, limit)
 }
 
 // FoldedInboxItemsTx returns at most limit open items a rule folds, newest
 // first, each with its rule's label.
 func FoldedInboxItemsTx(ctx context.Context, tx *sql.Tx, now time.Time, limit int) ([]OpenInboxItem, error) {
-	return openInboxItems(ctx, tx, foldedInboxClause, `stamp DESC, id DESC`, now, limit)
+	return openInboxItems(ctx, tx, openAnyInboxClause+` AND rule_action = 'fold'`, now, limit)
 }
 
 // CountOpenInboxItemsTx counts the open items at now, uncapped: the ones
@@ -97,7 +93,7 @@ func CountOpenInboxItemsTx(ctx context.Context, tx *sql.Tx, now time.Time) (wait
 
 func openInboxItems(ctx context.Context, q interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
-}, clause, order string, now time.Time, limit int) ([]OpenInboxItem, error) {
+}, clause string, now time.Time, limit int) ([]OpenInboxItem, error) {
 	rows, err := q.QueryContext(ctx, `SELECT `+inboxItemColumns+`, MAX(created_at, mentioned_at) AS stamp,
 		COALESCE((SELECT COALESCE(NULLIF(u.display_name, ''), NULLIF(u.real_name, ''), NULLIF(u.name, ''), u.id)
 			FROM users u WHERE u.id = inbox_items.sender_user_id), ''),
@@ -105,7 +101,7 @@ func openInboxItems(ctx context.Context, q interface {
 		COALESCE((SELECT r.label FROM inbox_rules r WHERE r.rule_key = inbox_items.rule_key), '')
 		FROM inbox_items
 		WHERE `+clause+`
-		ORDER BY `+order+`
+		ORDER BY `+OpenInboxOrder+`
 		LIMIT ?`, now.UTC().Format("2006-01-02T15:04:05Z"), limit)
 	if err != nil {
 		return nil, fmt.Errorf("reading open inbox items: %w", err)

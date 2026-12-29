@@ -40,19 +40,21 @@ final class InboxTowerEntriesTreeTests: XCTestCase {
     }
 
     /// A folded row Go hides in Waiting for me's edited copy (`open` false:
-    /// its row buttons keep the document as stored) stays hidden though the
-    /// folded card lists the same message, and that card opens no Messages
-    /// list of its own.
-    func testTheFoldedCardBringsNoHiddenRowBack() throws {
+    /// its row buttons keep the document as stored) stays hidden there though
+    /// another automation's card and the folded card list the same message;
+    /// the other card keeps its row. The folded card opens no Messages list.
+    func testAHiddenRowIsHiddenInItsOwnCardOnly() throws {
         let object: [String: Any] = [
             "v": 1, "built_at": "", "folders": [],
-            "cards": [card("o7", group: "waiting", open: [1: false, 2: true]), card("legacy:folded", group: "folded", open: [1: true])]
+            "cards": [card("o7", group: "waiting", open: [1: false, 2: true]), card("o8", group: "today", open: [1: true]),
+                      card("legacy:folded", group: "folded", open: [1: true])]
         ]
         let feed = try JSONDecoder().decode(Feed.self, from: JSONSerialization.data(withJSONObject: object))
         let read = InboxFolderMenuSnapshot(tree: InboxFolderTree(revision: 1, folders: [], routes: [:]))
         let state = InboxTowerEntries.folders(read, feed: feed).refState
-        XCTAssertFalse(state.isShown(InboxRef(kind: .inboxItem, id: 1)))
-        XCTAssertTrue(state.isShown(InboxRef(kind: .inboxItem, id: 2)))
+        XCTAssertFalse(state.isShown(InboxRef(kind: .inboxItem, id: 1), in: 7))
+        XCTAssertTrue(state.isShown(InboxRef(kind: .inboxItem, id: 2), in: 7))
+        XCTAssertTrue(state.isShown(InboxRef(kind: .inboxItem, id: 1), in: 8))
         XCTAssertNil(InboxTowerEntries.entry(cardID: "legacy:folded", feed: feed, records: InboxFeedSnapshot()))
     }
 

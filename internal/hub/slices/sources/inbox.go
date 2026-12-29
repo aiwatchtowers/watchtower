@@ -376,6 +376,10 @@ func cardItems(feed *api.Feed) ([]slices.Item, error) {
 // and the section as a block document. A section that does not project
 // carries one line sending the owner to the Mac (logged by class).
 func projectLegacy(c api.Card) api.Card {
+	if c.ID == inboxfeed.FoldedCardID {
+		c.Blocks = inboxlegacy.Folded(c.Preview)
+		return c
+	}
 	doc, err := inboxlegacy.Project(*c.Legacy)
 	if err != nil {
 		log.Printf("hub slices: an inbox legacy card was not projected (%s)", errClass(err))

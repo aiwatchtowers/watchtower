@@ -245,7 +245,7 @@ deleted with the triage stage, not relaxed.
 
 ## INBOX-10 — A folded item is counted and shown, never lost
 
-**Status:** Enforced (2026-12-29, quiet start, spec `docs/superpowers/specs/2026-12-27-quiet-start-design.md` §1.1–1.4, approved by the owner in asks #1624, #1631, #1638)
+**Status:** Enforced in the feed; the apps draw the folded group from quiet start Task 6 on, and no release ships Task 3 without it (2026-12-29, quiet start, spec `docs/superpowers/specs/2026-12-27-quiet-start-design.md` §1.1–1.4, approved by the owner in asks #1624, #1631, #1638)
 
 **Observable:** The owner's Inbox rules raise an item (`top`) or fold it (`fold`); no rule deletes, closes or marks one read. A folded item stays open: it can be opened, answered, closed and snoozed like any other. It does not wait on the owner, so it is in no badge and no waiting count, not in the "Waiting for me" card, not in the Morning brief's list, and its arrival starts no run and no notification. It is not hidden: the Inbox root ends with "Folded by your rules", which lists the folded items newest first, each with the label of its rule, and says how many there are in all, past the rows it draws and past any limit of the feed.
 

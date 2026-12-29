@@ -260,8 +260,13 @@ final class HubTransport: TowerTransport, @unchecked Sendable {
             let extra = try? decoder.decode(RecordExtra.self, from: payload)
             folders.append((folder, extra?.cardIDs ?? []))
             if folder.kind == .root {
-                setup = extra?.setup
-                folded = extra?.folded
+                // On their own: a `setup` this app cannot read must not cost the counts and the order above.
+                do {
+                    let root = try decoder.decode(RootExtra.self, from: payload)
+                    (setup, folded) = (root.setup, root.folded)
+                } catch {
+                    logger.warning("the inbox root's setup does not decode")
+                }
             }
             if let count = extra?.more, count > 0 {
                 // `more_waiting`: how many of the cut cards wait (none from an older hub), for "N more waiting";
@@ -315,22 +320,25 @@ final class HubTransport: TowerTransport, @unchecked Sendable {
     }
 
     /// What a folder record carries beside the generated `Folder`: `more`, `more_waiting`, `more_waiting_older`,
-    /// `card_ids`, and the feed's `setup` and `folded` on the root's.
+    /// `card_ids`.
     private struct RecordExtra: Decodable {
         let more: Int?
         let moreWaiting: Int?
         let moreWaitingOlder: Int?
         let cardIDs: [String]?
-        let setup: FeedSetup?
-        let folded: Int?
 
         enum CodingKeys: String, CodingKey {
             case more
             case moreWaiting = "more_waiting"
             case moreWaitingOlder = "more_waiting_older"
             case cardIDs = "card_ids"
-            case setup, folded
         }
+    }
+
+    /// The feed's own fields, on the root's record only.
+    private struct RootExtra: Decodable {
+        let setup: FeedSetup?
+        let folded: Int?
     }
 
     /// Every Inbox record of `store`.

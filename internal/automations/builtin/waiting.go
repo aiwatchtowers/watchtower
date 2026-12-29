@@ -104,16 +104,16 @@ func WaitingFingerprint(ctx context.Context, d *db.DB, now time.Time) (string, e
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// SenderNames resolves the senders of mentions values to their names
+// senderNames resolves the senders of mentions values to their names
 // (db.InboxMentionSenderNames, or its Tx twin inside a caller's read).
-type SenderNames func(mentions ...string) (map[string]string, error)
+type senderNames func(mentions ...string) (map[string]string, error)
 
 // WaitingDocument is the card the shipped Waiting for me recipe writes for
 // open at now: the same rows, words and byte budget, without a run. The
 // feed shows it when the stored card lacks an item it should list (quiet
 // start C19). TestWaitingDocument_SameAsTheShippedRecipe holds the two
 // together.
-func WaitingDocument(open []db.OpenInboxItem, now time.Time, names SenderNames) (blocks.Document, error) {
+func WaitingDocument(open []db.OpenInboxItem, now time.Time, names senderNames) (blocks.Document, error) {
 	items, err := waitingItems(names, open, now)
 	if err != nil {
 		return blocks.Document{}, err
@@ -123,7 +123,7 @@ func WaitingDocument(open []db.OpenInboxItem, now time.Time, names SenderNames) 
 		rows = append(rows, waitingRow(it.(map[string]any)))
 	}
 	list := &blocks.List{Rows: rows, Empty: waitingEmpty}
-	return blocks.Document{V: blocks.Version, Blocks: []blocks.Block{{Type: "list", List: list}}}, nil
+	return blocks.Document{V: blocks.Version, Blocks: []blocks.Block{{Type: blocks.TypeList, List: list}}}, nil
 }
 
 // waitingEmpty is the recipe's line for a list with no rows.
@@ -134,7 +134,7 @@ const waitingEmpty = "Nobody is waiting on you"
 func waitingRow(item map[string]any) blocks.ListRow {
 	str := func(key string) string { s, _ := item[key].(string); return s }
 	row := blocks.ListRow{Title: str("who"), Subtitle: str("text"), Link: str("permalink"), Actions: []db.InboxAction{},
-		Ref: &blocks.Ref{Kind: "inbox_item", ID: item["id"].(int64)}}
+		Ref: &blocks.Ref{Kind: blocks.RefInboxItem, ID: item["id"].(int64)}}
 	if row.Title == "" {
 		row.Title = "Someone"
 	}
@@ -163,7 +163,7 @@ func waitingRow(item map[string]any) blocks.ListRow {
 
 // waitingItems is the script's view of open: who and where as the Desktop's
 // HomeFeedQueries.who / whereText word them. names reads the senders' names.
-func waitingItems(names SenderNames, open []db.OpenInboxItem, now time.Time) ([]any, error) {
+func waitingItems(names senderNames, open []db.OpenInboxItem, now time.Time) ([]any, error) {
 	var raws []string
 	for _, o := range open {
 		raws = append(raws, o.Mentions)

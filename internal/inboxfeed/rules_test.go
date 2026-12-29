@@ -52,8 +52,12 @@ func storedCard(automation int, key, doc, closed string) string {
 		col, automation, automation, doc, key, done)
 }
 
-// rowsDoc is a stored list of one row per item id; extra is put into each.
+// rowsDoc is a stored (canonical) list of one row per item id; extra, the
+// rows' buttons, is put into each.
 func rowsDoc(extra string, ids ...int) string {
+	if extra == "" {
+		extra = `,"actions":[]`
+	}
 	rows := make([]string, 0, len(ids))
 	for _, id := range ids {
 		rows = append(rows, fmt.Sprintf(`{"title":"Row %d","subtitle":"Text %d"%s,"ref":{"kind":"inbox_item","id":%d}}`, id, id, extra, id))
@@ -401,17 +405,6 @@ func TestFeed_UnreadCountFollowsTheListedMessages(t *testing.T) {
 func TestFeed_NoSetupRow(t *testing.T) {
 	if feed := buildFeed(t, []string{"DELETE FROM inbox_setup"}, Options{}); feed.Setup != nil {
 		t.Errorf("setup = %+v, want none", feed.Setup)
-	}
-}
-
-// Two lists and an empty one: each keeps its own rows, the rest of the
-// document its bytes (its spacing too).
-func TestPickRows(t *testing.T) {
-	stored := `{"v":1, "blocks":[{"type":"text","text":"[{\"a\":1}]"},{"type":"list","rows":[]},{"type":"list","rows":[{"a":1}, {"b":2}]},{"type":"list","rows":[{"a":1}, {"b":2}],"empty":"x"}]}`
-	got, err := pickRows(stored, [][]int{{}, {1}, {1, 0}})
-	want := `{"v":1, "blocks":[{"type":"text","text":"[{\"a\":1}]"},{"type":"list","rows":[]},{"type":"list","rows":[{"b":2}]},{"type":"list","rows":[{"b":2},{"a":1}],"empty":"x"}]}`
-	if err != nil || got != want {
-		t.Errorf("got  %s (%v)\nwant %s", got, err, want)
 	}
 }
 

@@ -47,11 +47,13 @@ func (s *snapshot) readRules(ctx context.Context, tx *sql.Tx, foldedLimit int) e
 	var setup api.FeedSetup
 	err := tx.QueryRowContext(ctx, `SELECT state, fresh_start, fresh_start_at, fresh_start_error FROM inbox_setup WHERE id = 1`).
 		Scan(&setup.State, &setup.FreshStart, &setup.FreshStartAt, &setup.FreshStartError)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("inboxfeed: reading the inbox setup: %w", err)
-	}
-	if err == nil {
+	switch {
+	case err == nil:
 		s.setup = &setup
+	case errors.Is(err, sql.ErrNoRows):
+		log.Print("inboxfeed: the inbox setup row is missing") // its migration writes it
+	default:
+		return fmt.Errorf("inboxfeed: reading the inbox setup: %w", err)
 	}
 	if s.waitingForMe.turnedOff {
 		return nil
@@ -122,8 +124,9 @@ func (s *snapshot) refreshWaiting(ctx context.Context, tx *sql.Tx, all []output)
 			log.Printf("inboxfeed: Waiting for me's card o%d cannot be read: %v", o.ID, err)
 			doc = nil
 		}
+		shipped := !o.Overridden && o.Key == waitingOutputKey
 		switch {
-		case !o.Overridden && o.Key == waitingOutputKey && lacks(doc, open) && !(o.Closed && len(open) == 0):
+		case shipped && lacks(doc, open) && !(o.Closed && len(open) == 0):
 			if err := s.rebuildWaiting(ctx, tx, &o, open); err != nil {
 				return nil, err
 			}
@@ -134,7 +137,7 @@ func (s *snapshot) refreshWaiting(ctx context.Context, tx *sql.Tx, all []output)
 				return nil, err
 			}
 		}
-		if !o.Overridden && o.Key == waitingOutputKey && len(refsOf(o.BlocksJSON)) == 0 {
+		if shipped && len(refsOf(o.BlocksJSON)) == 0 {
 			// "Nobody is waiting on you" is no news: a card the rules emptied
 			// must not stay in the badge.
 			o.Unread = false
@@ -152,9 +155,9 @@ func (s *snapshot) refreshWaiting(ctx context.Context, tx *sql.Tx, all []output)
 func keepDrawnWaiting(ctx context.Context, tx *sql.Tx, id int64) error {
 	var o output
 	var actionsJSON string
-	err := tx.QueryRowContext(ctx, `SELECT o.id, o.title, o.body, o.priority, COALESCE(o.link, ''), COALESCE(o.actions_json, ''), COALESCE(o.blocks_json, '')
+	err := tx.QueryRowContext(ctx, `SELECT o.id, o.title, o.body, o.priority, o.link, o.actions_json, o.blocks_json
 		FROM automation_outputs o JOIN automations a ON a.id = o.automation_id
-		WHERE o.id = ? AND o.output_key = '`+waitingOutputKey+`' AND a.builtin_id = 'waiting-for-me' AND a.overridden = 0`, id).
+		WHERE o.id = ? AND o.output_key = '`+waitingOutputKey+`' AND a.builtin_id = '`+waitingForMeBuiltinID+`' AND a.overridden = 0`, id).
 		Scan(&o.ID, &o.Title, &o.Body, &o.Priority, &o.Link, &actionsJSON, &o.BlocksJSON)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
@@ -174,10 +177,8 @@ func keepDrawnWaiting(ctx context.Context, tx *sql.Tx, id int64) error {
 		return fmt.Errorf("inboxfeed: closed card o%d: %w", id, err)
 	}
 	var actions []db.InboxAction
-	if actionsJSON != "" {
-		if err := json.Unmarshal([]byte(actionsJSON), &actions); err != nil {
-			return fmt.Errorf("inboxfeed: closed card o%d's buttons: %w", id, err)
-		}
+	if err := json.Unmarshal([]byte(actionsJSON), &actions); err != nil {
+		return fmt.Errorf("inboxfeed: closed card o%d's buttons: %w", id, err)
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE automation_outputs SET blocks_json = ?, body = ?, content_hash = ? WHERE id = ?`,
 		o.BlocksJSON, o.Body, blocks.ContentHash(o.Title, o.Body, doc, o.Priority, o.Link, actions), id); err != nil {
@@ -192,19 +193,11 @@ func lacks(doc *blocks.Document, open []db.OpenInboxItem) bool {
 	if doc == nil {
 		return true
 	}
-	listed, hasList := map[int64]bool{}, false
-	for _, b := range doc.Blocks {
-		if b.List == nil {
-			continue
-		}
-		hasList = true
-		for _, r := range b.List.Rows {
-			if r.Ref != nil && r.Ref.Kind == blocks.RefInboxItem {
-				listed[r.Ref.ID] = true
-			}
-		}
+	if !slices.ContainsFunc(doc.Blocks, func(b blocks.Block) bool { return b.List != nil }) {
+		return true
 	}
-	return !hasList || slices.ContainsFunc(open, func(it db.OpenInboxItem) bool { return !listed[int64(it.ID)] })
+	listed := inboxRowIDs(doc)
+	return slices.ContainsFunc(open, func(it db.OpenInboxItem) bool { return !slices.Contains(listed, int64(it.ID)) })
 }
 
 // rebuildWaiting makes o the card the shipped recipe writes for open. The
@@ -226,10 +219,10 @@ func (s *snapshot) rebuildWaiting(ctx context.Context, tx *sql.Tx, o *output, op
 }
 
 // applyRules takes the folded rows out of o's document (doc) and puts the
-// raised ones first in their list. Every row it keeps is the stored bytes,
-// and a document the rules do not touch is not changed at all. A document
-// with row buttons keeps its rows in place (see output.HiddenRefs): only its
-// body and its rows' facts change.
+// raised ones first in their list. A document the rules do not touch keeps
+// its stored bytes. A row button is pressed by its index in the stored
+// document, so one with row buttons keeps its rows in place: only its body
+// changes, and the rows' facts hide the folded ones (artifactCard).
 func applyRules(ctx context.Context, tx *sql.Tx, o *output, doc *blocks.Document) error {
 	actions, err := ruleActions(ctx, tx, doc)
 	if err != nil || len(actions) == 0 {
@@ -237,111 +230,76 @@ func applyRules(ctx context.Context, tx *sql.Tx, o *output, doc *blocks.Document
 	}
 	changed, buttons := false, false
 	next := blocks.Document{V: doc.V, Blocks: slices.Clone(doc.Blocks)}
-	hidden := map[ref]bool{}
-	// orders is, for each list, the indexes of the rows it keeps.
-	var orders [][]int
 	for i, b := range next.Blocks {
 		if b.List == nil {
 			continue
 		}
-		var top, rest []int
-		for n, r := range b.List.Rows {
+		top, rest := []blocks.ListRow{}, []blocks.ListRow{}
+		for _, r := range b.List.Rows {
 			buttons = buttons || len(r.Actions) > 0
 			action := ""
-			if r.Ref != nil && r.Ref.Kind == blocks.RefInboxItem {
-				action = actions[r.Ref.ID]
+			if id, ok := inboxRow(r); ok {
+				action = actions[id]
 			}
 			switch action {
 			case inboxrules.ActionFold:
-				hidden[ref{Kind: api.RefInboxItem, ID: r.Ref.ID}] = true
 				changed = true
 			case inboxrules.ActionTop:
 				changed = changed || len(rest) > 0
-				top = append(top, n)
+				top = append(top, r)
 			default:
-				rest = append(rest, n)
+				rest = append(rest, r)
 			}
 		}
-		order := append(top, rest...)
 		list := *b.List
-		list.Rows = make([]blocks.ListRow, 0, len(order))
-		for _, n := range order {
-			list.Rows = append(list.Rows, b.List.Rows[n])
-		}
+		list.Rows = append(top, rest...)
 		next.Blocks[i].List = &list
-		orders = append(orders, order)
 	}
 	if !changed {
 		return nil
 	}
 	o.Body = blocks.PlainText(next, automations.MaxOutputBodyBytes)
 	if buttons {
-		o.HiddenRefs = hidden
 		return nil
 	}
-	o.BlocksJSON, err = pickRows(o.BlocksJSON, orders)
+	canonical, err := next.Canonical()
 	if err != nil {
-		return fmt.Errorf("inboxfeed: card o%d: %w", o.ID, err)
+		return fmt.Errorf("inboxfeed: encoding card o%d: %w", o.ID, err)
 	}
+	o.BlocksJSON = string(canonical)
 	return nil
 }
 
-// pickRows is the stored document with the rows of its n-th list replaced
-// by the ones orders[n] names, in that order, every other byte kept.
-func pickRows(stored string, orders [][]int) (string, error) {
-	var doc struct {
-		Blocks []struct {
-			Type string          `json:"type"`
-			Rows json.RawMessage `json:"rows"`
-		} `json:"blocks"`
+// inboxRow is the inbox item row r stands for.
+func inboxRow(r blocks.ListRow) (int64, bool) {
+	if r.Ref == nil || r.Ref.Kind != blocks.RefInboxItem {
+		return 0, false
 	}
-	if err := json.Unmarshal([]byte(stored), &doc); err != nil {
-		return "", fmt.Errorf("decoding blocks: %w", err)
-	}
-	var out strings.Builder
-	rest := stored
+	return r.Ref.ID, true
+}
+
+// inboxRowIDs are the inbox items doc's rows stand for.
+func inboxRowIDs(doc *blocks.Document) []int64 {
+	var ids []int64
 	for _, b := range doc.Blocks {
-		if b.Type != "list" || len(orders) == 0 {
+		if b.List == nil {
 			continue
 		}
-		order := orders[0]
-		orders = orders[1:]
-		var rows []json.RawMessage
-		if err := json.Unmarshal(b.Rows, &rows); err != nil {
-			return "", fmt.Errorf("decoding a list's rows: %w", err)
+		for _, r := range b.List.Rows {
+			if id, ok := inboxRow(r); ok {
+				ids = append(ids, id)
+			}
 		}
-		if len(rows) == 0 {
-			continue
-		}
-		// A RawMessage is the value's own bytes, and a row's braces and
-		// quotes cannot stand unescaped inside an earlier string.
-		before, after, found := strings.Cut(rest, string(b.Rows))
-		if !found {
-			return "", errors.New("a list's rows are not in the document")
-		}
-		picked := make([]string, 0, len(order))
-		for _, n := range order {
-			picked = append(picked, string(rows[n]))
-		}
-		out.WriteString(before + "[" + strings.Join(picked, ",") + "]")
-		rest = after
 	}
-	return out.String() + rest, nil
+	return ids
 }
 
 // ruleActions are the rule_action of the inbox items doc's rows name, the
 // ones a rule decides only.
 func ruleActions(ctx context.Context, tx *sql.Tx, doc *blocks.Document) (map[int64]string, error) {
 	var ids []any
-	for _, b := range doc.Blocks {
-		if b.List == nil {
-			continue
-		}
-		for _, r := range b.List.Rows {
-			if r.Ref != nil && r.Ref.Kind == blocks.RefInboxItem {
-				ids = append(ids, r.Ref.ID)
-			}
-		}
+	for _, id := range inboxRowIDs(doc) {
+		ids = append(ids, id)
 	}
 	out := map[int64]string{}
 	if len(ids) == 0 {

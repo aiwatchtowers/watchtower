@@ -248,11 +248,11 @@ func read(ctx context.Context, tx *sql.Tx, now, day time.Time, disabled []string
 	if s.legacy, err = readLegacy(ctx, tx, now, day, off, s.waitingForMe.standIn, brief); err != nil {
 		return nil, err
 	}
-	// The Messages and the folded card's items carry their facts too (Reply, an open
-	// Reply, shown, waits), as an artifact's rows do.
 	if err = s.readRules(ctx, tx, foldedLimit); err != nil {
 		return nil, err
 	}
+	// The Messages and the folded card's items carry their facts too (Reply,
+	// an open Reply, shown, waits), as an artifact's rows do.
 	for _, m := range slices.Concat(s.legacy.messages, s.legacy.folded) {
 		refs = append(refs, ref{Kind: api.RefInboxItem, ID: m.ID})
 	}

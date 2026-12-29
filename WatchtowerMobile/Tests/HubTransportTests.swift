@@ -93,6 +93,14 @@ final class HubTransportTests: XCTestCase {
         XCTAssertEqual(feed.folders.map(\.id), [1])
     }
 
+    /// A `setup` this app cannot read costs only itself, not what the hub cut.
+    func testAssembleWithAnUnreadableSetup() throws {
+        let feed = try HubTransport.assemble(InboxRecords(
+            folders: [rootRecord(#", "more": 9, "more_waiting": 4, "setup": {"state": 5}"#)], cards: []))
+        XCTAssertNil(feed.setup)
+        XCTAssertEqual(feed.more, [FolderMore(folderID: 1, count: 9, group: "", waiting: 4, waitingOlder: 0)])
+    }
+
     private func rootRecord(_ extra: String) -> Data {
         Data((#"{"id": 1, "kind": "root", "slug": "inbox", "title": "Inbox", "icon": "", "position": 0, "hidden": false, "#
             + #""own_hidden": false, "count": 3, "waiting": 1, "card_ids": []"# + extra + "}").utf8)

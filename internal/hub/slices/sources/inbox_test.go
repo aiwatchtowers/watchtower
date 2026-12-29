@@ -146,6 +146,9 @@ func TestInboxSource_RecordsMatchTheGoGolden(t *testing.T) {
 					}
 					card.Blocks = doc
 				}
+				if card.ID == inboxfeed.FoldedCardID {
+					card.Blocks = inboxlegacy.Folded(card.Preview)
+				}
 				if card.Approval != nil {
 					// The clipped feed alone carries an approval's display args
 					// (mobile Inbox spec §12.1); the Mac's golden has none. Each
@@ -581,5 +584,15 @@ func TestInboxSlice_CarriesSetupAndFolded(t *testing.T) {
 		if strings.Contains(record, `"setup"`) || strings.Contains(record, `"folded"`) {
 			t.Errorf("record %s carries the feed's fields", record)
 		}
+	}
+}
+
+// The folded card's document counts every folded item, not the rows it
+// carries, and says none of them waits.
+func TestProjectLegacy_FoldedCard(t *testing.T) {
+	c := projectLegacy(api.Card{ID: inboxfeed.FoldedCardID, Preview: "350 folded",
+		Legacy: &api.LegacySection{Kind: api.LegacyMessages, Items: []api.LegacyItem{{RefKind: api.RefInboxItem, ID: 1, Title: "a"}}}})
+	if !strings.Contains(c.Blocks, "350 folded · Mentions, DMs and replies") || strings.Contains(c.Blocks, "waiting") {
+		t.Errorf("document = %s", c.Blocks)
 	}
 }

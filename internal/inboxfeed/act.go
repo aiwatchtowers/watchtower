@@ -406,11 +406,9 @@ func (a actor) stampOutput(ctx context.Context, id int64, stamp outputStamp) (ap
 		if rowHash != hash {
 			return api.ActResult{}, a.refuse(api.CodeChanged, "")
 		}
-		switch a.req.Verb {
-		case api.ActRead:
+		if a.req.Verb == api.ActRead {
 			// Read, or closed: a closed card has nothing left to read.
 			return already, nil
-		default:
 		}
 		return api.ActResult{}, a.refuse(api.CodeChanged, reasonClosed)
 	})
