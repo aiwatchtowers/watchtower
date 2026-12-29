@@ -59,7 +59,7 @@ Choices made while writing this spec (the builder's part of the design, or a rea
 | C17 | A question that could not be sent stays in the box and is not sent later by itself | The chat behaves so today. An answer that arrives by itself an hour later is about a screen the owner has left |
 | C18 | A text proposed in a brainstorm is not written over an Intent that changed meanwhile: Approve fails with the reason, and the text has to be proposed again | The owner may write the Intent by hand while the card waits; losing those words silently is worse than one more reply |
 | C24 | Only the signed Watchtower app on the Mac saves the setup. The iPhone and any other local program, an agent's included, are refused; reading is open to every local caller | An agent that could write rules could fold away people's messages without the owner seeing it. Notification settings are guarded the same way |
-| C25 | A rule that cannot be read is sent to the screen marked `unreadable`. It is shown with **Remove**, and while it is in the list the save is refused by its name | It matches nothing, and no list can be made for it. Without the mark it looks like an empty rule, and saving any other change fails for no visible reason |
+| C25 | A rule that cannot be read is sent to the screen marked `unreadable`. It is shown with **Remove**, and Looks Right is disabled while it is in the list; the command refuses such a save too, by its name | It matches nothing, and no list can be made for it. Without the mark it looks like an empty rule, and saving any other change fails for no visible reason |
 | C26 | A guess is left out when a saved `top` rule already names that person, channel or project | In Tune the owner has answered it before |
 | C27 | The names given to the model are everyone who wrote to the owner, not only those answered; mail addresses are among them. Guesses about people come from Slack only | A person who is not on the list cannot become a rule, and the owner may well name somebody they have not answered yet. Mail holds no reliable sign that the owner answered |
 
@@ -189,7 +189,7 @@ The answer is a list of rules (`action`, numbers, `kinds`, `label`) and a list o
 
 The command is the owner's gesture: it runs without background consent (`BGAI-02`) and is refused under an agent. It is classified for On This Mac Only (`LOCAL-02`): when a source whose names are in the list is ticked, it goes to the local model or stops with that reason.
 
-**Screen 2** shows each rule with **Remove**, the impossible wishes, **Looks Right** and **Edit My Words**. Looks Right calls the tower command `inbox.setup.save` (the Mac app only, C24) with the rules and the revision. With no rules left it still saves, as `rules`. A rule marked `unreadable` shows its label, "This rule can't be read and does nothing", and **Remove** (C25).
+**Screen 2** shows each rule with **Remove**, the impossible wishes, **Looks Right** and **Edit My Words**. Looks Right calls the tower command `inbox.setup.save` (the Mac app only, C24) with the rules and the revision. With no rules left it still saves, as `rules`. A rule marked `unreadable` shows its label, "This rule can't be read and does nothing", and **Remove**; while it is there Looks Right is disabled with "Remove the rule that can't be read to go on." (C25, screen 2).
 
 **Just show what waits for me** saves `skipped` and touches no rules.
 
@@ -202,8 +202,8 @@ The command is the owner's gesture: it runs without background consent (`BGAI-02
 | No provider, no network, timeout, unreadable answer | screen 9: the words stay, the reason under the field, **Try Again**, **Save My Guesses** when at least one is Important | nothing written |
 | The app quits during the call | screen 1 again; the words are kept as a draft on this Mac | nothing written; the CLI process ends with the app |
 | The save fails | screen 2 stays with the reason and Try Again | rolled back |
-| The rules changed since the screen was opened | "The rules changed meanwhile. Look again." The current list is loaded and the owner's words stay in the field; a list not saved yet is made again with Set Up Inbox | nothing written |
-| The list holds a rule that can't be read | "Remove the rule that can't be read to go on", with its label | nothing written |
+| The rules changed since the screen was opened | "The rules changed meanwhile. Look again." The current list is loaded and the owner's words are kept behind **Edit My Words** (screen 2). In the first setup with no saved rules screen 1 opens with that line and the words in the field. A list not saved yet is made again with Set Up Inbox | nothing written |
+| Learned Rules: a rule is removed while another can't be read | "Remove the rule that can't be read to go on.", with its label | nothing written |
 | No synced data yet | only the field | — |
 
 ### 1.6 From any chat
