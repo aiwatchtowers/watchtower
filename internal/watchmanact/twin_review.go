@@ -1120,7 +1120,7 @@ func GitRead(ctx context.Context, dir, name string, args ...string) ([]byte, err
 	}
 	var env []string
 	if slices.Contains(args, "merge-tree") {
-		env = []string{"GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL="}
+		env = gitbin.NoLazyFetchEnv()
 	}
 	out, stderr, err := gitbin.ExecEnv(ctx, dir, env, nil, bin, gitbin.ReadArgs(args...)...)
 	if err != nil {

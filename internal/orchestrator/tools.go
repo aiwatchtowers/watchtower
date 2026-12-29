@@ -92,6 +92,17 @@ type ToolDeps struct {
 	// to the next Watchman turn's orphan sweep. Filled in cmd, since this
 	// package cannot import chatstore (#3014 F1).
 	ChatsGone func(ids []int64)
+	// RunGh runs gh for session_work's pull request (cmd:
+	// watchmanact.GroupRun, killed with its children); nil = only the PR
+	// stored on the session's target.
+	RunGh watchmanact.RunFunc
+	// GitLimit is how long one git command of session_work or session_file
+	// may run; 0 = 10 s.
+	GitLimit time.Duration
+	// limit and git are, in tests, in place of context.WithTimeout and of
+	// gitbin.Locate.
+	limit func(context.Context, time.Duration) (context.Context, context.CancelFunc)
+	git   func() (string, bool)
 }
 
 // liveFunc is Run as sessionmsg reads it: running = listed and not exited.
@@ -196,13 +207,14 @@ func lockApply(ctx context.Context, d *db.DB, conv int64) (func(), error) {
 	return unlock, nil
 }
 
-// GoalTools are the Watchman goal chat's own tools (specs
-// 2026-12-13-watchman-chat-session-control §3.1 and
-// 2026-12-29-watchman-manager §1.4): the watchman surface only, the writes'
-// phone grants in GoalToolGrants. Its session tools are WriteTools. A goal in
-// no workbench is not offered the channel tools: bench is a workbench's.
+// GoalTools are the Watchman goal chat's own tools, on the watchman surface
+// only: close_session (spec 2026-12-13-watchman-chat-session-control §3.1;
+// the writes' phone grants in GoalToolGrants), the two reads of a session's
+// work (spec 2026-12-29-watchman-manager §1.3) and the two channel tools
+// (§1.4). Its other session tools are WriteTools. A goal in no workbench is
+// not offered the channel tools: bench is a workbench's.
 func GoalTools(deps ToolDeps) []*tools.Tool {
-	return []*tools.Tool{closeSessionTool(deps),
+	return []*tools.Tool{closeSessionTool(deps), sessionWorkTool(deps), sessionFileTool(deps),
 		tools.RequireWorkbench(readGoalChannelTool()), tools.RequireWorkbench(channelPostTool(deps))}
 }
 

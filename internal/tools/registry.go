@@ -356,7 +356,7 @@ type Tool struct {
 	// same parameters, worded for a chat (chatSchemaOf). Calls are still
 	// validated against InputSchema.
 	chatSchema *jsonschema.Schema
-	// needsWorkbench marks a workbench tool (WorkbenchTools): it works only
+	// needsWorkbench marks a workbench tool (WorkbenchTools, NeedsWorkbench): it works only
 	// in a workbench, so a binding with none is offered it only when it takes
 	// workbench_id (ListFor).
 	needsWorkbench bool
@@ -671,11 +671,12 @@ func (r *Registry) List(surface string) []*Tool {
 // answer "works only in a workbench session". A narrow surface with no
 // workbench is offered no workbench tool at all (outsideEveryWorkbench). MCP
 // tools/list and the runtime-B loop list through it. A binding whose
-// workbench cannot be read lists as a bound chat's — every workbench tool on a
-// chat takes workbench_id, and a transient read must not take tools off a
-// narrow surface for the whole session — and each call then fails on that
-// read (live). That read's error is returned beside the list, which is
-// still the one to serve, for the caller to log.
+// workbench cannot be read keeps the workbench tools that take workbench_id —
+// a transient read must not take them off a narrow surface for the whole
+// session — and loses the ones that cannot name a workbench (session_work,
+// session_file); each call then fails on that read (live). That read's error
+// is returned beside the list, which is still the one to serve, for the
+// caller to log.
 func (r *Registry) ListFor(b Binding) ([]*Tool, error) {
 	b, err := b.live()
 	if err != nil {
