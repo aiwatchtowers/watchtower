@@ -33,10 +33,10 @@ type digestSession struct {
 }
 
 // CheckinDigestData is the data block a turn on target's goal reads, with all
-// its tasks and asks and the newest channel post, for a digest (spec
-// 2026-12-29-watchman-manager-design.md §2.3, §5.4), and the ids
-// of the goal's armed sessions in the same snapshot. It holds only what
-// changes with an event. Left out are the time, minutes since a change, the
+// its tasks and asks, its agents' states and finish summaries, the newest
+// decision and the newest channel post, for a digest (spec
+// 2026-12-29-watchman-manager-design.md §2.3, §5.4), and the ids of the goal's
+// armed sessions in the same snapshot. It holds only what changes with an event. Left out are the time, minutes since a change, the
 // tool an agent runs now, and today's events and rounds: those go at midnight
 // with nothing done, and each event shows in a stage, a verdict, an item or a
 // counter too. It writes nothing: a goal without a chat gets none.
@@ -73,6 +73,14 @@ func CheckinDigestData(ctx context.Context, d *db.DB, target int64, now time.Tim
 		}
 	}
 	allAsks, err := digestAsksAll(ctx, tx, target)
+	if err != nil {
+		return nil, nil, err
+	}
+	marks, err := digestSessionMarks(ctx, tx, target, data.tree)
+	if err != nil {
+		return nil, nil, err
+	}
+	newestDecision, err := newestGoalDecision(ctx, tx, target)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -115,15 +123,73 @@ func CheckinDigestData(ctx context.Context, d *db.DB, target int64, now time.Tim
 		sessions = append(sessions, s.ID)
 	}
 	body, err = json.Marshal(struct {
-		Goal       goalData        `json:"goal"`
-		Tree       []digestSession `json:"tree"`
-		Asks       []digestAskMark `json:"asks"`
-		NewestPost int64           `json:"newest_post"`
-	}{data, tree, allAsks, newestPost})
+		Goal           goalData            `json:"goal"`
+		Tree           []digestSession     `json:"tree"`
+		SessionMarks   []digestSessionMark `json:"session_marks"`
+		Asks           []digestAskMark     `json:"asks"`
+		NewestDecision int64               `json:"newest_decision"`
+		NewestPost     int64               `json:"newest_post"`
+	}{data, tree, marks, allAsks, newestDecision, newestPost})
 	if err != nil {
 		return nil, nil, fmt.Errorf("encoding the goal of target %d: %w", target, err)
 	}
 	return body, sessions, nil
+}
+
+// digestSessionMark is what the turn's Sessions section says of one session
+// and the tree does not: the agent's own state (the tree has one word for
+// working, waiting and approval; empty once finished, as the section then says
+// only that) and the summary it finished with.
+type digestSessionMark struct {
+	ID       int64  `json:"id"`
+	State    string `json:"state"`
+	Finished bool   `json:"finished"`
+	Summary  string `json:"summary"`
+}
+
+// digestSessionMarks is the mark of each session in tree and of each other one
+// the section can show (digestSessions; a shell is in no tree), by id.
+func digestSessionMarks(ctx context.Context, tx *sql.Tx, goal int64, tree []db.GoalTreeSession) ([]digestSessionMark, error) {
+	ids := make([]int64, 0, len(tree))
+	for _, s := range tree {
+		ids = append(ids, s.ID)
+	}
+	inTree, err := json.Marshal(ids)
+	if err != nil {
+		return nil, fmt.Errorf("reading the sessions of target %d: %w", goal, err)
+	}
+	rows, err := tx.QueryContext(ctx, db.WatchmanGoalOwnCTE+`, `+sessCTE+` SELECT id,
+			CASE WHEN finished_at IS NULL THEN COALESCE(agent_state, '') ELSE '' END, finished_at IS NOT NULL, finish_summary
+		FROM terminal_sessions
+		WHERE id IN (SELECT id FROM sess) OR id IN (SELECT value FROM json_each(?2))
+		ORDER BY id`, goal, string(inTree))
+	if err != nil {
+		return nil, fmt.Errorf("reading the sessions of target %d: %w", goal, err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := []digestSessionMark{}
+	for rows.Next() {
+		var m digestSessionMark
+		if err := rows.Scan(&m.ID, &m.State, &m.Finished, &m.Summary); err != nil {
+			return nil, fmt.Errorf("reading the sessions of target %d: %w", goal, err)
+		}
+		out = append(out, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading the sessions of target %d: %w", goal, err)
+	}
+	return out, nil
+}
+
+// newestGoalDecision is the newest session decision digestDecisions can show,
+// 0 for none: the journal is only appended to.
+func newestGoalDecision(ctx context.Context, tx *sql.Tx, goal int64) (id int64, err error) {
+	err = tx.QueryRowContext(ctx, db.WatchmanGoalOwnCTE+`, `+sessCTE+` SELECT COALESCE(MAX(id), 0) FROM session_decisions
+		WHERE target_id IN (SELECT id FROM own) OR (target_id IS NULL AND session_id IN (SELECT id FROM sess))`, goal).Scan(&id)
+	if err != nil {
+		return 0, fmt.Errorf("reading the decisions of target %d: %w", goal, err)
+	}
+	return id, nil
 }
 
 // digestAskMark is one owner ask in a digest: what changes when the owner

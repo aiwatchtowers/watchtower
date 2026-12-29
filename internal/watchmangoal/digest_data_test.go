@@ -124,6 +124,55 @@ func TestCheckinDigestData_NewPostAfterARead(t *testing.T) {
 	assert.Equal(t, second, digestBody(t, d, goal, testNow), "its own post is no news to it")
 }
 
+// The tree says running for working, waiting and approval alike; the turn's
+// Sessions section tells them apart. Which session was active last is no event.
+func TestCheckinDigestData_AgentStateChangesIt(t *testing.T) {
+	d, wb := board(t)
+	goal := newTarget(t, d, wb, 0)
+	a, b := newSession(t, d, wb, "claude", goal), newSession(t, d, wb, "claude", goal)
+	set := func(session int64, state, at string) {
+		exec(t, d, `UPDATE terminal_sessions SET agent_state = ?, last_active_at = ? WHERE id = ?`, state, at, session)
+	}
+	set(a, "waiting", "2026-12-10T08:50:00Z")
+	set(b, "waiting", "2026-12-10T08:51:00Z")
+	first := digestBody(t, d, goal, testNow)
+	set(a, "waiting", "2026-12-10T08:52:00Z")
+	assert.Equal(t, first, digestBody(t, d, goal, testNow), "a new order by activity")
+	set(a, "approval", "2026-12-10T08:52:00Z")
+	assert.NotEqual(t, first, digestBody(t, d, goal, testNow))
+}
+
+// A session that finishes again with another summary stays finished.
+func TestCheckinDigestData_FinishSummaryChangesIt(t *testing.T) {
+	d, wb := board(t)
+	goal := newTarget(t, d, wb, 0)
+	s := newSession(t, d, wb, "claude", goal)
+	exec(t, d, `UPDATE terminal_sessions SET finished_at = '2026-12-10T08:00:00Z', finish_summary = 'The index is built' WHERE id = ?`, s)
+	first := digestBody(t, d, goal, testNow)
+	exec(t, d, `UPDATE terminal_sessions SET finish_summary = 'The index is broken' WHERE id = ?`, s)
+	assert.NotEqual(t, first, digestBody(t, d, goal, testNow))
+}
+
+func TestCheckinDigestData_DecisionChangesIt(t *testing.T) {
+	d, wb := board(t)
+	goal := newTarget(t, d, wb, 0)
+	s := newSession(t, d, wb, "claude", goal)
+	other := newSession(t, d, wb, "claude", newTarget(t, d, wb, 0))
+	decide := func(session, target any, decision string) {
+		exec(t, d, `INSERT INTO session_decisions (workbench_id, session_id, target_id, decided_by, decision, created_at)
+			VALUES (?, ?, ?, 'agent', ?, '2026-12-10T08:00:00Z')`, wb, session, target, decision)
+	}
+	first := digestBody(t, d, goal, testNow)
+	decide(s, nil, "use sqlite")
+	second := digestBody(t, d, goal, testNow)
+	assert.NotEqual(t, first, second, "of a session under the goal")
+	decide(nil, goal, "ship on Monday")
+	third := digestBody(t, d, goal, testNow)
+	assert.NotEqual(t, second, third, "of the goal's target")
+	decide(other, nil, "use postgres")
+	assert.Equal(t, third, digestBody(t, d, goal, testNow), "of another goal")
+}
+
 // A chat turn goes on without the progress; a digest does not.
 func TestCheckinDigestData_ProgressFailureIsAnError(t *testing.T) {
 	d, wb := board(t)

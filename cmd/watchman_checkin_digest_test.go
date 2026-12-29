@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -13,6 +14,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/config"
+	"watchtower/internal/sessionhost"
 	"watchtower/internal/watchmangoal"
 )
 
@@ -276,6 +279,42 @@ func TestCheckinDigest_HostFailureIsAnError(t *testing.T) {
 	h.live = func(context.Context) (map[int64]bool, error) { return nil, down }
 	_, err := checkinDigest(context.Background(), f.d, h, f.goal, checkinRunNow)
 	require.ErrorIs(t, err, down)
+}
+
+// The real reader over a socket: a host that is there but does not answer the
+// hello is not "nothing runs"; no socket file and a socket nobody serves are.
+func TestCheckinDigest_HostThatDoesNotAnswerIsAnError(t *testing.T) {
+	f := newDigestFixture(t)
+	h := f.digestHost()
+	cfg := &config.Config{ActiveWorkspace: "acme"}
+	h.live = func(ctx context.Context) (map[int64]bool, error) { return checkinRuns(ctx, cfg) }
+	digest := func() error {
+		_, err := checkinDigest(context.Background(), f.d, h, f.goal, checkinRunNow)
+		return err
+	}
+	socket := filepath.Join(shortTempDir(t), "h.sock")
+	t.Setenv(sessionhost.SocketEnv, socket)
+	require.NoError(t, digest(), "no socket file")
+
+	l, err := net.Listen("unix", socket)
+	require.NoError(t, err)
+	l.(*net.UnixListener).SetUnlinkOnClose(false)
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	t.Cleanup(func() { _ = l.Close(); <-served })
+	require.ErrorContains(t, digest(), "reading which sessions")
+
+	require.NoError(t, l.Close())
+	require.NoError(t, digest(), "a socket nobody serves")
 }
 
 func TestCheckinDigest_BrokenRepositoryIsAnError(t *testing.T) {

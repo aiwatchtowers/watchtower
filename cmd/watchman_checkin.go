@@ -26,6 +26,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/orchestrator"
 	"watchtower/internal/providers"
+	"watchtower/internal/sessionstart"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchmangoal"
 )
@@ -51,7 +52,7 @@ type checkinHost struct {
 	now       func() time.Time
 	logf      func(format string, args ...any)
 	// For checkinDigest: the PR reader, and the sessions the session host
-	// runs, read as the turn's own compose reads them (composeLive).
+	// runs (checkinRuns).
 	pr   checkinPRReader
 	live func(context.Context) (map[int64]bool, error)
 }
@@ -526,6 +527,16 @@ func execCheckinSpawner(exe, workspace, configPath, dbPath string, grace time.Du
 	}
 }
 
+// checkinRuns is the sessions the session host runs, for a digest. Unlike
+// hostRuns it takes a host that is there but does not answer as an error
+// (liveSessions): "nothing runs" at two slots in a row would be two equal
+// digests.
+func checkinRuns(ctx context.Context, cfg *config.Config) (map[int64]bool, error) {
+	p := sessionstart.NewPort(sessionStartDeps(cfg, nil), nil)
+	defer func() { _ = p.Close() }()
+	return liveSessions(p)(ctx)
+}
+
 // watchmanCheckinDeps is the daemon's check-in runner (#3048): the daemon's
 // own binary as the child, on its workspace, --config and database, with
 // the goal chat's tools when the configured provider runs an MCP child (as
@@ -543,7 +554,7 @@ func watchmanCheckinDeps(cfg *config.Config, database *db.DB) daemon.CheckinDeps
 		now:       time.Now,
 		logf:      log.Printf,
 		pr:        readCheckinPR,
-		live:      func(ctx context.Context) (map[int64]bool, error) { return hostRuns(ctx, cfg) },
+		live:      func(ctx context.Context) (map[int64]bool, error) { return checkinRuns(ctx, cfg) },
 	}
 	return daemon.CheckinDeps{
 		Run: func(ctx context.Context, c db.WatchmanCheckinClaim) (daemon.CheckinResult, error) {
