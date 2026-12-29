@@ -65,6 +65,17 @@ package final class ConnectRunController {
     private var ended = false
     private var flowStarting = false
 
+    /// A secret card is about to show (true, before the panel draws it) or
+    /// is gone (false): the run's browser is sealed for as long as it shows.
+    /// Neither this nor the callbacks below may call back into the controller.
+    @ObservationIgnored package var onSecretCardChanged: ((Bool) -> Void)?
+    /// The agent gave the browser back: `host` refused its sign-in.
+    @ObservationIgnored package var onBrowserGiveUp: ((_ host: String) -> Void)?
+    /// The run's MCP server could not mount the browser.
+    @ObservationIgnored package var onBrowserUnavailable: (() -> Void)?
+    /// The flow this run waited on connected the account.
+    @ObservationIgnored package var onConnected: (() -> Void)?
+
     private let driver: any ConnectServiceDriving
     private let callBudget: Duration
     private let sleep: @Sendable (Duration) async throws -> Void
@@ -113,7 +124,7 @@ package final class ConnectRunController {
     /// The customer's answer to the confirm card. Called only by the panel.
     package func answerConfirm(_ yes: Bool) {
         guard let step = cardStep, case .confirm = pendingCard else { return }
-        pendingCard = nil
+        setCard(nil)
         if case let .secret(kind) = step.purpose, let confirming = driver as? any ConnectSecretConfirming {
             return answerSecretConfirm(step, kind: kind, yes: yes, confirming)
         }
@@ -143,7 +154,7 @@ package final class ConnectRunController {
                 }
                 return
             }
-            pendingCard = .secret(kind: Self.publishTokenKind, label: Self.publishTokenLabel)
+            setCard(.secret(kind: Self.publishTokenKind, label: Self.publishTokenLabel))
         case .replaceCheck:
             guard let company = driver as? any ConnectCompanyDriving, let vendor = step.vendor else { return }
             cardStep = nil
@@ -158,7 +169,7 @@ package final class ConnectRunController {
     /// the driver and is kept nowhere.
     package func sendSecret(_ value: String) {
         guard let step = cardStep, case let .secret(kind, _, destination) = pendingCard else { return }
-        pendingCard = nil
+        setCard(nil)
         let driver = driver
         if case .publish = step.purpose, let company = driver as? any ConnectCompanyDriving {
             // The draft the customer approved, or nothing (spec §6).
@@ -185,7 +196,7 @@ package final class ConnectRunController {
                         return confirming.secretConfirmDropped(kind: kind)
                     }
                     step.resetBudget()
-                    pendingCard = .confirm(confirm)
+                    setCard(.confirm(confirm))
                     return
                 }
                 finish(step, Self.sent(sent))
@@ -213,7 +224,7 @@ package final class ConnectRunController {
     /// The customer closed the secret card without sending.
     package func cancelSecret() {
         guard let step = cardStep, case .secret = pendingCard else { return }
-        pendingCard = nil
+        setCard(nil)
         finish(step, .result(Self.json(ConnectPending(state: "cancelled"))))
     }
 
@@ -223,7 +234,7 @@ package final class ConnectRunController {
     package func end() {
         if !ended { driver.runEnded() }
         ended = true
-        pendingCard = nil
+        setCard(nil)
         waitingStep = nil
         flowStep?.work?.cancel()  // only the wait on the flow, never the flow
         if let card = cardStep { dropSecretConfirm(card) }
@@ -263,8 +274,23 @@ package final class ConnectRunController {
             guard let company = driver as? any ConnectCompanyDriving else { return unknownTool(req.tool) }
             return await companyCall(req.tool, args, company)
         case "slack_live_probe": return await liveProbe(args)
+        case "browser_give_up", "browser_unavailable": return browserCall(req.tool, args)
         default: return unknownTool(req.tool)
         }
+    }
+
+    /// The run's browser is refused by a site, or was never mounted: the
+    /// session decides what follows, the agent only hears "done".
+    private func browserCall(_ tool: String, _ args: [String: Any]) -> Reply {
+        if tool == "browser_give_up" {
+            guard let host = args["host"] as? String, !host.isEmpty else {
+                return .error(.badArgs, "browser_give_up needs the host that refused the sign-in")
+            }
+            onBrowserGiveUp?(host)
+        } else {
+            onBrowserUnavailable?()
+        }
+        return Self.result(ConnectDone())
     }
 
     private func status() async -> Reply {
@@ -434,7 +460,9 @@ package final class ConnectRunController {
             finish(step, Self.result(ConnectWaited(state: "connected", account: account)))
             let accounts = await driver.status().accounts.count
             // A newer start since then owns the panel's state.
-            if !ended, activeFlow == nil, !flowStarting { connectedAccounts = accounts }
+            guard !ended, activeFlow == nil, !flowStarting else { return }
+            connectedAccounts = accounts
+            onConnected?()
         case let .failed(reason):
             if activeFlow == step.flowID { activeFlow = nil }
             finish(step, Self.result(ConnectWaited(state: "failed", reason: reason)))
@@ -591,10 +619,24 @@ package final class ConnectRunController {
 
     // MARK: - Steps
 
+    /// The only writer of `pendingCard`. The browser is hidden before a
+    /// secret card shows and comes back only after it is gone.
+    private func setCard(_ card: ConnectPendingCard?) {
+        let was = Self.isSecret(pendingCard)
+        let shows = Self.isSecret(card)
+        if shows, !was { onSecretCardChanged?(true) }
+        pendingCard = card
+        if was, !shows { onSecretCardChanged?(false) }
+    }
+
+    private static func isSecret(_ card: ConnectPendingCard?) -> Bool {
+        if case .secret = card { true } else { false }
+    }
+
     private func showCard(_ card: ConnectPendingCard, purpose: Step.Purpose, vendor: String? = nil) -> Step {
         let step = Step(purpose: purpose, vendor: vendor)
         cardStep = step
-        pendingCard = card
+        setCard(card)
         return step
     }
 
@@ -651,7 +693,7 @@ package final class ConnectRunController {
         }
         // The run shows the error with Retry: no card stays open behind it.
         let cardShowing = pendingCard != nil
-        pendingCard = nil
+        setCard(nil)
         if let card = cardStep, card !== step, cardShowing {  // still unanswered
             finish(card, reply)
             _ = consume(card)

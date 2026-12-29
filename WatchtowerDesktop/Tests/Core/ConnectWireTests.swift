@@ -83,6 +83,28 @@ final class ConnectWireTests: XCTestCase {
         }
     }
 
+    /// The two calls about the run's browser, as Go writes them, and the
+    /// answer the controller gives both.
+    func testBrowserCasesReadAsTheControllerReadsThem() throws {
+        let lines = Dictionary(uniqueKeysWithValues: try cases().map { ($0.name, Data($0.line.utf8)) })
+        let gaveUp = try JSONDecoder().decode(ConnectWireRequest.self,
+                                              from: try XCTUnwrap(lines["request_browser_give_up"]))
+        XCTAssertEqual(gaveUp.tool, "browser_give_up")
+        let args = try XCTUnwrap(JSONSerialization.jsonObject(with: gaveUp.args) as? [String: String])
+        XCTAssertEqual(args, ["host": "accounts.example.com", "reason": "This browser may not be secure"])
+
+        let unavailable = try JSONDecoder().decode(ConnectWireRequest.self,
+                                                   from: try XCTUnwrap(lines["request_browser_unavailable"]))
+        XCTAssertEqual(unavailable.tool, "browser_unavailable")
+        XCTAssertEqual(String(bytes: unavailable.args, encoding: .utf8), "{}")
+
+        for name in ["browser_give_up_done", "browser_unavailable_done"] {
+            let done = try JSONDecoder().decode(ConnectWireResponse.self, from: try XCTUnwrap(lines[name]))
+            XCTAssertNil(done.error, name)
+            XCTAssertEqual(done.result?.data, Data("{}".utf8), name)
+        }
+    }
+
     func testRequestArgsKeptAsJSON() throws {
         let request = try JSONDecoder().decode(
             ConnectWireRequest.self,

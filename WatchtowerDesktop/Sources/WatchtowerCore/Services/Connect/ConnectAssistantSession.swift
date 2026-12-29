@@ -11,18 +11,37 @@ import Observation
 ///
 /// Ends of a run (`close`, `cancel`, `retry`, `switchHarness`): the
 /// controller's `end()` answers held calls `closed`, the socket stops, the
-/// chat's turn stops (its process is ended), and a probe still running is
-/// cancelled. A flow on the driver keeps today's behaviour (§8). Callbacks
-/// of an ended run are dropped: each carries its run number.
+/// chat's turn stops (its process is ended), the run's browser closes and a
+/// grant still running is cancelled. A flow on the driver keeps today's
+/// behaviour (§8). Callbacks of an ended run are dropped: each carries its
+/// run number.
 ///
-/// A browser harness whose probe finds no connected browser pauses the run
-/// before its first turn (`browserMissing`, #1144): **Check again** probes
-/// once more and starts in browser mode when it finds one; **Continue
-/// without the browser** starts in words. A browser lost mid-run keeps the
-/// same guide and Check again beside the run in words.
+/// A run on a browser harness opens Watchtower's own browser (own browser
+/// spec): Start consents to the sites `startInfo` names, the run registers a
+/// new number and token with the host, and `browser connect-grant` installs
+/// the grant before the first turn. A browser that cannot open, stops, is
+/// refused by a site or is closed by the owner leaves the run in words to
+/// its end, with one line in `notice`; only the next run tries again.
 @MainActor
 @Observable
 package final class ConnectAssistantSession {
+    package enum BrowserUse: Equatable, Sendable {
+        case none
+        /// The assistant drives it.
+        case live(run: Int64)
+        /// A site refused its sign-in: open for the owner, the assistant gave
+        /// it back. `site` is nil when the agent named no site of the grant.
+        case refused(run: Int64, site: String?)
+    }
+
+    package enum StartInfo: Equatable, Sendable {
+        /// The harness drives no browser.
+        case notNeeded
+        case loading
+        case ready(hosts: [String], chrome: Bool)
+        case failed
+    }
+
     /// The customer's first turn: they pressed Start.
     package static let startPrompt = "Start"
 
@@ -32,41 +51,41 @@ package final class ConnectAssistantSession {
     /// The offered harnesses (`ConnectHarnessCatalog.offered(...).harnesses`), for the header's picker.
     package let harnesses: [ConnectHarness]
     package private(set) var harness: ConnectHarness
-    /// False once this run's probe or a browser tool said the extension is not
-    /// connected (or the probe gave no answer); every run start (Start,
-    /// Retry, a reopen) asks again.
-    package private(set) var browserAvailable = true
-    /// The browser guide's last Check again.
-    package private(set) var browserCheck = ConnectBrowserCheck.notChecked
+    /// This run's browser, as the panel shows it.
+    package private(set) var browser = BrowserUse.none
+    /// One line about the run's browser or the Chrome logins; nil says nothing.
+    package private(set) var notice: String?
+    /// The sites the Start line names.
+    package private(set) var startInfo: StartInfo
     /// The current run's chat; the last run's after Cancel, nil after Close.
     package private(set) var engine: EmbeddedChatEngine?
     /// The current run's rules; the panel's cards answer through it.
     package private(set) var controller: ConnectRunController?
 
-    /// `browserMissing`: the probe found no browser and the run waits on
-    /// Check again or Continue without the browser, before its first turn.
-    private enum Phase { case idle, starting, browserMissing, running }
+    private enum Phase { case idle, starting, running }
 
     private var phase = Phase.idle
     /// The customer chose Guide me in words.
     private var wordsChosen = false
-    /// The probe or a browser tool found the extension not connected and the
-    /// customer did not choose to go on without it: the panel shows the
-    /// browser guide.
-    private var offersBrowserGuide = false
+    /// This run has no browser any more (or never got one): words to its end.
+    private var fellBack = false
     private var runFailure: ConnectAssistantFailure?
     @ObservationIgnored private var server: ConnectRunServer?
     @ObservationIgnored private var run = 0
     @ObservationIgnored private var startTask: Task<Void, Never>?
-    /// A mid-run Check again's probe.
-    @ObservationIgnored private var checkTask: Task<Void, Never>?
+    /// The question for the Start line's sites, under way.
+    @ObservationIgnored private var hostsTask: Task<Void, Never>?
+    /// Start was pressed after a failed answer: a second failure starts in words.
+    @ObservationIgnored private var startPressed = false
+    /// The number of this run's browser while the host holds it, from its
+    /// registration to its end (after a give-up too).
+    @ObservationIgnored private var browserRun: Int64?
     @ObservationIgnored private var statusJSON = "{}"
-    /// The running turn's browser steps, by step id.
-    @ObservationIgnored private var browserSteps: Set<String> = []
 
     @ObservationIgnored private let driver: any ConnectServiceDriving
     @ObservationIgnored private let aiService: any AIServiceProtocol
-    @ObservationIgnored private let probe: ConnectBrowserProbe
+    @ObservationIgnored private let browsers: any ConnectBrowserRuns
+    @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
     @ObservationIgnored private let gate: EmbeddedStreamGate
 
     package init(
@@ -76,8 +95,9 @@ package final class ConnectAssistantSession {
         initial: ConnectHarness,
         driver: any ConnectServiceDriving,
         aiService: any AIServiceProtocol,
-        probe: ConnectBrowserProbe,
-        gate: EmbeddedStreamGate
+        browsers: any ConnectBrowserRuns,
+        gate: EmbeddedStreamGate,
+        clock: some Clock<Duration> = ContinuousClock()
     ) {
         self.service = service
         self.displayName = displayName
@@ -85,21 +105,27 @@ package final class ConnectAssistantSession {
         harness = initial
         self.driver = driver
         self.aiService = aiService
-        self.probe = probe
+        self.browsers = browsers
         self.gate = gate
+        sleep = { try await clock.sleep(for: $0) }
+        startInfo = initial.capability == .browser ? .loading : .notNeeded
     }
 
     // MARK: - What the panel shows
 
     /// Browser only when the customer did not ask for words, the harness can
-    /// drive a browser and the extension was not found missing.
+    /// drive a browser and this run did not lose its own.
     package var mode: ConnectAssistantMode {
-        !wordsChosen && browserAvailable && harness.capability == .browser ? .browser : .words
+        !wordsChosen && !fellBack && harness.capability == .browser ? .browser : .words
+    }
+
+    /// Start does something: the sites it consents to are known, or it needs none.
+    package var canStart: Bool {
+        phase == .idle && (mode != .browser || startInfo != .loading)
     }
 
     package var state: ConnectAssistantState {
         if phase == .idle { return .empty }
-        if phase == .browserMissing { return .browserMissing }
         if let runFailure { return .failed(runFailure) }
         if let controllerState = controller?.state, controllerState != .thinking { return controllerState }
         if phase == .starting || engine?.isBusy == true || engine?.isFinishing == true { return .thinking }
@@ -110,47 +136,39 @@ package final class ConnectAssistantSession {
         var secretKind: String?
         if case let .secret(kind, _, _) = controller?.pendingCard { secretKind = kind }
         return ConnectAssistantPresentation(service: displayName, harness: harness, mode: mode,
-                                            browserAvailable: browserAvailable, state: state, secretKind: secretKind,
-                                            browserCheck: offersBrowserGuide ? browserCheck : nil)
+                                            state: state, secretKind: secretKind)
     }
 
     // MARK: - Panel actions
 
-    /// Starts a run: the socket, a fresh controller, the browser probe
-    /// (browser mode only; no browser pauses in `browserMissing`), then
-    /// `connect_status` and the chat's first turn.
+    /// The panel is on screen: asks for the sites its Start line names,
+    /// unless they are known or asked already.
+    package func opened() {
+        guard phase == .idle, harness.capability == .browser else { return }
+        if case .ready = startInfo { return }
+        askHosts()
+    }
+
+    /// The customer pressed Start: consent to the sites the line names. While
+    /// they are not known it starts nothing; when they could not be read it
+    /// asks once more, and a second failure starts in words.
     package func start() {
         guard phase == .idle else { return }
-        engine = nil
-        run += 1
-        let run = run
-        runFailure = nil
-        browserSteps = []
-        // Each run asks again: an extension connected since the last run counts.
-        browserAvailable = true
-        offersBrowserGuide = false
-        browserCheck = .notChecked
-        let controller = ConnectRunController(driver: driver)
-        let server = ConnectRunServer(service: service, handler: handler(for: controller))
-        self.controller = controller
-        phase = .starting
-        do {
-            _ = try server.start()
-        } catch {
-            phase = .running
-            runFailure = .agent(reason: Self.socketFailedMessage)
-            return
-        }
-        self.server = server
-        startTask = Task { [weak self] in
-            await self?.prepare(run: run)
+        guard mode == .browser else { return begin() }
+        switch startInfo {
+        case .ready, .notNeeded:
+            begin()
+        case .loading:
+            askHosts()  // nothing asked yet (Retry after Close); else it goes on
+        case .failed:
+            askHosts()
+            startPressed = true
         }
     }
 
     /// One call from the run's socket. Refused until the run's first turn
-    /// starts (the probe, the browser-missing pause): the probe turn has no
-    /// connect tools and no socket (`--connect-mode probe`), so a call then
-    /// is out of place, and it never reaches the controller.
+    /// starts: nothing of the run calls while its browser opens, so a call
+    /// then is out of place, and it never reaches the controller.
     package func handle(_ request: ConnectWireRequest) async -> ConnectWireResponse {
         await handle(request, on: controller)
     }
@@ -170,10 +188,10 @@ package final class ConnectAssistantSession {
     }
 
     private func handle(_ request: ConnectWireRequest, on controller: ConnectRunController?) async -> ConnectWireResponse {
-        let beforeFirstTurn = phase == .starting || phase == .browserMissing
+        let beforeFirstTurn = phase == .starting
         guard !beforeFirstTurn, let controller else {
             return ConnectWireResponse(id: request.id, error: .closed,
-                                       message: beforeFirstTurn ? Self.probingMessage : Self.runEndedMessage)
+                                       message: beforeFirstTurn ? Self.openingMessage : Self.runEndedMessage)
         }
         return await controller.handle(request)
     }
@@ -182,44 +200,7 @@ package final class ConnectAssistantSession {
     package func guideInWords() {
         guard phase == .idle else { return }
         wordsChosen = true
-        start()
-    }
-
-    /// **Check again** (#1144): the probe once more, never a new run. Before
-    /// the first turn a browser found starts the run in browser mode; mid-run
-    /// it switches the run back to the browser with a hidden turn. No
-    /// browser keeps the guide, saying it is still not connected. A run that
-    /// failed or is done offers no Check again (the panel hides it) and
-    /// ignores one.
-    package func checkBrowser() {
-        guard offersBrowserGuide, browserCheck != .checking, runFailure == nil else { return }
-        if case .done = controller?.state { return }
-        let run = run
-        switch phase {
-        case .browserMissing:
-            browserCheck = .checking
-            startTask = Task { [weak self] in await self?.recheckBeforeFirstTurn(run: run) }
-        case .running where engine != nil:
-            browserCheck = .checking
-            checkTask = Task { [weak self] in await self?.recheckDuringRun(run: run) }
-        case .idle, .starting, .running:
-            return
-        }
-    }
-
-    /// **Continue without the browser**: the paused run starts in words.
-    package func continueWithoutBrowser() {
-        guard phase == .browserMissing, browserCheck != .checking else { return }
-        offersBrowserGuide = false
-        browserCheck = .notChecked
-        phase = .starting
-        let run = run
-        startTask = Task { [weak self] in await self?.launch(run: run) }
-    }
-
-    /// Returns once a mid-run Check again has answered.
-    package func browserChecked() async {
-        await checkTask?.value
+        begin()
     }
 
     /// Another harness from the picker: the run ends and the panel waits for
@@ -228,10 +209,11 @@ package final class ConnectAssistantSession {
     package func switchHarness(_ next: ConnectHarness) {
         guard next != harness, harnesses.contains(next) else { return }
         endRun()
+        dropHosts()
         harness = next
         wordsChosen = false
-        browserAvailable = true
         phase = .idle
+        if next.capability == .browser { askHosts() } else { startInfo = .notNeeded }
     }
 
     /// A fresh run after a failure: new socket, new controller (a timed-out
@@ -255,7 +237,13 @@ package final class ConnectAssistantSession {
         engine = nil
         phase = .idle
         wordsChosen = false
-        browserAvailable = true
+        dropHosts()
+        if startInfo == .failed { startInfo = .loading }  // the next panel asks again
+    }
+
+    /// Returns once the hosts question under way was answered.
+    package func hostsAnswered() async {
+        await hostsTask?.value
     }
 
     /// Returns once a started run's first turn is under way (or the run
@@ -266,66 +254,64 @@ package final class ConnectAssistantSession {
 
     // MARK: - Run
 
-    private func prepare(run: Int) async {
-        if mode == .browser {
-            let answer = await probe.answer(for: harness, service: service)
-            guard run == self.run else { return }
-            if answer != .connected { browserAvailable = false }
-            if answer == .missing {
-                // Offer to connect the browser before the agent's first turn.
-                offersBrowserGuide = true
-                phase = .browserMissing
-                startTask = nil
-                return
-            }
-        }
-        await launch(run: run)
-    }
-
-    private func recheckBeforeFirstTurn(run: Int) async {
-        let answer = await probe.answer(for: harness, service: service)
-        guard run == self.run else { return }
-        if let check = Self.notFound(answer) {
-            browserCheck = check
-            startTask = nil
-            return
-        }
-        browserFound()
+    /// A new run: its socket and controller, its browser in browser mode,
+    /// then `connect_status` and the chat's first turn.
+    private func begin(withoutBrowser: Bool = false) {
+        engine = nil
+        startPressed = false
+        run += 1
+        let run = run
+        runFailure = nil
+        fellBack = withoutBrowser
+        notice = withoutBrowser ? Self.noBrowserNotice : nil
+        let controller = ConnectRunController(driver: driver)
+        listen(to: controller, run: run)
+        let server = ConnectRunServer(service: service, handler: handler(for: controller))
+        self.controller = controller
         phase = .starting
+        let token: String
+        do {
+            token = try server.start().token
+        } catch {
+            phase = .running
+            runFailure = .agent(reason: Self.socketFailedMessage)
+            return
+        }
+        self.server = server
+        startTask = Task { [weak self] in
+            await self?.prepare(run: run, token: token)
+        }
+    }
+
+    /// What the run's controller tells the session about its browser.
+    private func listen(to controller: ConnectRunController, run: Int) {
+        controller.onSecretCardChanged = { [weak self] shown in
+            guard let self, run == self.run, let number = browserRun else { return }
+            if shown { browsers.seal(run: number) } else { browsers.unseal(run: number) }
+        }
+        controller.onBrowserGiveUp = { [weak self] host in
+            guard let self, run == self.run else { return }
+            gaveUp(host: host)
+        }
+        controller.onBrowserUnavailable = { [weak self] in
+            guard let self, run == self.run else { return }
+            browserUnavailable()
+        }
+        controller.onConnected = { [weak self] in
+            guard let self, run == self.run else { return }
+            connected()
+        }
+    }
+
+    private func prepare(run: Int, token: String) async {
+        guard run == self.run else { return }
+        if mode == .browser {
+            guard await openBrowser(run: run, token: token) else { return }
+        }
         await launch(run: run)
     }
 
-    private func recheckDuringRun(run: Int) async {
-        let answer = await probe.answer(for: harness, service: service)
-        guard run == self.run else { return }
-        checkTask = nil
-        if let check = Self.notFound(answer) {
-            browserCheck = check
-            return
-        }
-        browserFound()
-        engine?.update(spec: spec())
-        engine?.sendFollowUp(prompt: ConnectBrowserProbe.foundFollowUp)
-    }
-
-    /// What Check again shows when the probe found no browser: no browser
-    /// listed, or no answer at all (a failed probe is not "still not
-    /// connected"); nil when it found one.
-    private static func notFound(_ answer: ConnectBrowserProbe.Answer) -> ConnectBrowserCheck? {
-        switch answer {
-        case .connected: nil
-        case .missing: .stillMissing
-        case .unknown: .failed
-        }
-    }
-
-    private func browserFound() {
-        browserAvailable = true
-        offersBrowserGuide = false
-        browserCheck = .notChecked
-    }
-
-    /// `connect_status` (read now: a pause may have lasted), then the chat's first turn.
+    /// `connect_status` (read now: the grant may have lasted), then the chat's first turn.
     private func launch(run: Int) async {
         let status = await driver.status()
         guard run == self.run else { return }
@@ -333,7 +319,6 @@ package final class ConnectAssistantSession {
         startTask = nil
         let engine = EmbeddedChatEngine(spec: spec(), store: MemoryEmbeddedChatStore(), aiService: aiService,
                                         gate: gate, provider: harness.id)
-        engine.onToolEvent = { [weak self] event in self?.observe(event, run: run) }
         engine.onTurnFinished = { [weak self] outcome in self?.turnFinished(outcome, run: run) }
         self.engine = engine
         phase = .running
@@ -343,6 +328,8 @@ package final class ConnectAssistantSession {
     private func spec() -> ChatSurfaceSpec {
         let status = statusJSON
         let provider = harness.id
+        // Only a browser turn names the browser: a words turn cannot reach it.
+        let browserEnv = mode == .browser ? browserRun.map { [ConnectWire.browserEnv: String($0)] } ?? [:] : [:]
         return ChatSurfaceSpec(
             key: EmbeddedChatKey(contextType: "connect", contextID: service, conversationID: nil),
             persistence: .memory,
@@ -352,29 +339,10 @@ package final class ConnectAssistantSession {
             emptyHint: "",
             // Always the chosen harness: a connect turn is never routed.
             runOptions: { ChatRunOptions(provider: provider) },
-            extraEnvironment: { [weak server] in server?.environment ?? [:] }
+            extraEnvironment: { [weak server] in
+                (server?.environment ?? [:]).merging(browserEnv) { _, new in new }
+            }
         )
-    }
-
-    /// A browser tool whose result says the extension is gone: the rest of
-    /// the run is in words (§8) — not an error. The agent is told in a
-    /// hidden turn once the current one ends.
-    private func observe(_ event: StreamEvent, run: Int) {
-        guard run == self.run else { return }
-        switch event {
-        case .toolStart(let start) where ConnectBrowserProbe.isBrowserTool(start.name):
-            browserSteps.insert(start.id)
-        case .toolEnd(let end) where browserSteps.contains(end.id):
-            browserSteps.remove(end.id)
-            guard ConnectBrowserProbe.browserLost(end), mode == .browser else { return }
-            browserAvailable = false
-            offersBrowserGuide = true
-            browserCheck = .notChecked
-            engine?.update(spec: spec())
-            engine?.sendFollowUp(prompt: ConnectBrowserProbe.lostFollowUp)
-        default:
-            break
-        }
     }
 
     private func turnFinished(_ outcome: EmbeddedChatEngine.TurnOutcome, run: Int) {
@@ -393,26 +361,173 @@ package final class ConnectAssistantSession {
 
     private func endRun() {
         run += 1
-        startTask?.cancel()  // a probe's stream ends, and its process with it
+        startPressed = false
+        startTask?.cancel()  // the grant's process ends with it
         startTask = nil
-        checkTask?.cancel()
-        checkTask = nil
+        // Before the controller: its end closes a secret card, and a browser
+        // about to close is not shown again.
+        endBrowser()
         controller?.end()
         controller = nil
         server?.stop()
         server = nil
         engine?.shutdown(quietly: true)
-        browserSteps = []
-        offersBrowserGuide = false
-        browserCheck = .notChecked
+        fellBack = false
+        notice = nil
         runFailure = nil
+    }
+
+    // MARK: - The run's browser
+
+    /// Registers a new number, then installs the grant. True when the run
+    /// goes on (with the browser or without it), false when it ended meanwhile.
+    private func openBrowser(run: Int, token: String) async -> Bool {
+        let number = Int64.random(in: 1..<(Int64(1) << 53))
+        browserRun = number
+        browsers.onEnded(run: number) { [weak self] in self?.browserEnded(number) }
+        browsers.register(run: number, token: token)
+        var outcome: ConnectGrantOutcome?
+        do {
+            let browsers = browsers
+            let service = service
+            outcome = try await ConnectBrowserCLI.bounded(ConnectBrowserCLI.grantBudget, sleep: sleep) {
+                try await browsers.grant(run: number, token: token, service: service)
+            }
+        } catch {
+            outcome = nil
+        }
+        guard run == self.run else { return false }
+        // Closed while it opened: `browserEnded` already said so.
+        guard browserRun == number else { return true }
+        if let outcome {
+            browser = .live(run: number)
+            if outcome.chromeFailed { notice = Self.chromeNotice }
+        } else {
+            endBrowser()
+            fallBack(Self.noBrowserNotice)
+        }
+        return true
+    }
+
+    /// The session closes the browser. State first: the host may call back
+    /// before `end` returns.
+    private func endBrowser() {
+        browser = .none
+        guard let number = browserRun else { return }
+        browserRun = nil
+        browsers.end(run: number)
+    }
+
+    /// The host says the browser is gone: the owner closed it, or it broke.
+    private func browserEnded(_ number: Int64) {
+        guard browserRun == number else { return }
+        browserRun = nil
+        let was = browser
+        browser = .none
+        if case .refused = was { return }  // already in words, and the owner knows why
+        fallBack(Self.stoppedNotice)
+    }
+
+    /// `browser_give_up`: a site refused the browser's sign-in. The browser
+    /// stays for the owner until they close it or the run ends.
+    private func gaveUp(host: String) {
+        guard case .live(let number) = browser else { return }
+        let site = grantedSite(host)
+        browser = .refused(run: number, site: site)
+        fallBack(Self.refusedNotice(site: site))
+        browsers.retire(run: number)
+    }
+
+    /// `browser_unavailable`: the run's MCP server could not mount the browser.
+    private func browserUnavailable() {
+        guard case .live = browser else { return }
+        endBrowser()
+        fallBack(Self.noBrowserNotice)
+    }
+
+    /// Connected: the browser has nothing left to do.
+    private func connected() {
+        guard browserRun != nil else { return }
+        fellBack = true
+        endBrowser()
+        engine?.update(spec: spec())
+    }
+
+    /// The rest of the run is in words, not an error. The agent is told in a
+    /// hidden turn once the current one ends; a failed run waits for Retry.
+    private func fallBack(_ notice: String) {
+        fellBack = true
+        self.notice = notice
+        guard let engine else { return }  // before the first turn: it starts in words
+        engine.update(spec: spec())
+        if case .failed = state { return }
+        engine.sendFollowUp(prompt: Self.wordsFollowUp)
+    }
+
+    /// `host` when the grant covers it; nil for anything else the agent
+    /// wrote, which the panel does not repeat.
+    private func grantedSite(_ host: String) -> String? {
+        guard case .ready(let hosts, _) = startInfo else { return nil }
+        var site = host.lowercased()
+        if site.hasSuffix(".") { site.removeLast() }
+        guard site.unicodeScalars.allSatisfy(Self.hostCharacters.contains) else { return nil }
+        return hosts.contains { site == $0 || site.hasSuffix("." + $0) } ? site : nil
+    }
+
+    private static let hostCharacters = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789.-")
+
+    // MARK: - The Start line
+
+    /// Asks which sites the browser may open. A failure after a pressed
+    /// Start begins the run in words.
+    private func askHosts() {
+        guard hostsTask == nil else { return }
+        startInfo = .loading
+        let browsers = browsers
+        let service = service
+        let sleep = sleep
+        hostsTask = Task { [weak self] in
+            let info = try? await ConnectBrowserCLI.bounded(ConnectBrowserCLI.hostsBudget, sleep: sleep) {
+                try await browsers.hosts(service: service)
+            }
+            guard !Task.isCancelled else { return }
+            self?.hostsAnswer(info)
+        }
+    }
+
+    private func hostsAnswer(_ info: ConnectStartInfo?) {
+        hostsTask = nil
+        let pressed = startPressed
+        startPressed = false
+        // No sites is nothing to consent to.
+        if let info, !info.hosts.isEmpty {
+            startInfo = .ready(hosts: info.hosts, chrome: info.chrome)
+            return
+        }
+        startInfo = .failed
+        if pressed, phase == .idle { begin(withoutBrowser: true) }
+    }
+
+    private func dropHosts() {
+        hostsTask?.cancel()
+        hostsTask = nil
     }
 
     // MARK: - Strings and mapping
 
     static let runEndedMessage = "this run has ended"
-    static let probingMessage = "the assistant is still checking the browser"
+    static let openingMessage = "the assistant is still opening the browser"
     static let socketFailedMessage = "Couldn't open the assistant's line to Watchtower."
+    /// The hidden turn after a browser that is gone or was refused.
+    package static let wordsFollowUp =
+        "The browser isn't available any more. Continue in words from the current step."
+    package static let chromeNotice = "Couldn't use your Chrome logins: sign in here when a site asks."
+    package static let noBrowserNotice = "Couldn't open the browser. I'll tell you each step instead."
+    package static let stoppedNotice = "The browser stopped. I'll tell you each step instead."
+    package static func refusedNotice(site: String?) -> String {
+        "\(site ?? "A site") didn't let Watchtower's browser sign in. "
+            + "I'll tell you each step instead: do them in your own browser."
+    }
 
     /// Watchtower's part of the run's system prompt (the CLI puts the connect
     /// prompt and the playbook before it): the state the playbook resumes from.
@@ -453,7 +568,7 @@ package final class ConnectAssistantSession {
 /// panel (or a second entry point) shows the same session.
 @MainActor
 package final class ConnectAssistantCenter {
-    /// Builds a service's session (its driver, harnesses and probe); nil when
+    /// Builds a service's session (its driver, harnesses and browser); nil when
     /// the service offers no assistant.
     package typealias SessionFactory = @MainActor (String) -> ConnectAssistantSession?
 
