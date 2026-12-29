@@ -1172,6 +1172,34 @@ test('the row moves under the finger: the automation that came there is only ask
   assert.deepEqual(o.r.posted.map((m) => [m.automation, m.confirmed]), [[9, 0]]);
 });
 
+test('another page takes back an automation whose key is still read, and not one that was sent', async () => {
+  const many = recipes(...Array.from({ length: 9 }, (_, i) => ({ ...RECIPE, id: 100 + i, label: 'Check ' + i })));
+  for (const [where, open, label] of [['the workbench', () => {}, 'Check 7'], ['the picker', (s) => tap(s, 25), 'acme-app Check 7']]) for (const how of ['give', 'refuse']) {
+    const r = rig(), s = screen(many, r.answers);
+    open(s); tap(s, 16);
+    assert.equal(said(s.keys()[16]), 'Sending', where);
+    tap(s, 23);
+    assert.equal(said(s.keys()[16]), label, where);
+    await r[how]();
+    assert.deepEqual([r.posted, r.refusals, s.unsettled], [[], 0, false], where + ', ' + how);
+    tap(s, 23); tap(s, 16); await r.give(); tap(s, 23); tap(s, 23);
+    assert.deepEqual([r.posted.length, said(s.keys()[16])], [1, 'Sending'], where);
+  }
+});
+
+test('a newer request of the agent takes back a press whose key is still read: Already closed', async () => {
+  // The first read began before the request was opened, so it does not have the request's status.
+  for (const statuses of [[], [[5, 'pending']]]) for (const how of ['give', 'refuse']) {
+    const r = rig(), s = card(request(), r.answers);
+    tap(s, 24);
+    s.update(good([request(6)], statuses));
+    assert.ok(s.keys().some((k) => said(k) === 'Already closed'));
+    await r[how]();
+    assert.deepEqual([r.posted, r.refusals], [[], 0]);
+    assert.ok(s.keys().some((k) => said(k) === 'Already closed'));
+  }
+});
+
 test('a new screen takes back a press whose key is still read', async () => {
   const data = recipes(RECIPE), bench = (s) => s.enter(2);
   // An automation: an item opened, another view or workbench, on the deck or from the Mac.

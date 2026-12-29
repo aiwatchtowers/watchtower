@@ -76,11 +76,19 @@ test('the app refuses the key: See Mac for 2 s, and the app is asked for once', 
   }
 });
 
+test('the requests could not be read: a press whose key is still read stays', async () => {
+  const r = pressed(PRESSES[2][2]);
+  r.answers.update(snapshot({ wait: [ask()], requests: null, requestError: 'database is locked' }));
+  await r.give();
+  assert.deepEqual(r.posted.map((m) => m.request), [5]);
+});
+
 test('a key that comes after the press is over is not used', async () => {
   const [option, , deny] = PRESSES.map((p) => p[2]), over = {
     'the ask left the list': [option, (r) => r.answers.update(snapshot({ wait: [] }))],
     'the ask was answered on the Mac, with the same option': [option, (r) => r.answers.update(watched(1, 'answered', 'In the database'))],
     'the request was decided on the Mac': [deny, (r) => r.answers.update(snapshot({ ...LISTED, requests: new Map([[5, 'denied']]) }))],
+    'a newer request took its place, in a read that does not have its status': [deny, (r) => r.answers.update(snapshot({ wait: [ask(), request(6)], requests: new Map() }))],
     'the agent stopped waiting': [deny, (r) => r.answers.update(snapshot({ wait: [ask()], requests: new Map([[5, 'pending']]) }))],
     'Back': [option, (r) => r.answers.leave()],
     'the Mac locked': [option, (r) => r.answers.update({ locked: true })],

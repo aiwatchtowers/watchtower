@@ -294,6 +294,27 @@ test('a cut line of the key: Not sent, and nothing is started or brought forward
   }
 });
 
+test('the Mac falls asleep or No data comes up while the key is read: nothing is sent, started or brought forward', async () => {
+  const ways = { sleep: (p) => p.line('sleep'), 'No data': (p) => { p.data = new Error('no CLI'); return p.poll(); } };
+  for (const [way, leave] of Object.entries(ways)) for (const row of KEYLESS) for (const how of ['give', 'refuse']) {
+    const p = await keyless(row), what = [way, row[0], how].join(', ');
+    await leave(p);
+    const images = p.images();
+    await p[how](); p.frame();
+    assert.deepEqual([p.posted, p.shown, p.launched, p.images()], [[], [], 0, images], what);
+  }
+});
+
+test('No data comes up after the message was sent: its result is still shown', async () => {
+  const p = await keyless(KEYLESS[1]);
+  await p.give();
+  assert.equal(p.posted.length, 1);
+  p.data = new Error('no CLI'); await p.poll();
+  p.data = snapshot({ wait: [review()] }); await p.poll();
+  p.frame();
+  assert.match(p.image(8), />Sending</);
+});
+
 test('Approve from the press to Approved', async () => {
   const p = await start(snapshot({ wait: [review()] }));
   await p.press(0);

@@ -70,9 +70,9 @@ class Answerer {
     if (snapshot.locked) { this.leave(); return; } // it knows nothing of the key id, the asks or the requests
     this.keyID = snapshot.keyID;
     if (!this.keyID) this.leave();
-    // An ask that left the list, or a request that did in a read which knows it.
+    // An ask or a request that left the list. Without the requests nothing is known of them.
     this.leave((id) => (typeof id === 'number' ? !snapshot.wait.some((w) => w.ask === id)
-      : snapshot.requests?.has(Number(id.slice(1))) && !snapshot.wait.some((w) => 'r' + w.request === id)));
+      : snapshot.requests && !snapshot.wait.some((w) => 'r' + w.request === id)));
     for (const id of this.unknown) {
       // undefined: this read began before the press, or the requests could not be read
       const got = typeof id === 'number' ? snapshot.watched.get(id) : snapshot.requests?.get(Number(id.slice(1)));

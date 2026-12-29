@@ -69,7 +69,7 @@ async function poll(now = false) {
     if (late(false)) return retry();
     if (e.locked === false) lock(false); // the lock was read and the rest was not
     else if (!screen.locked) { rest(); screen.limits({ claude: null, codex: null }); screen.measured(null); } // nobody knows: no limits until it is
-    screen.error = 'x'; draw();
+    screen.error = 'x'; screen.leave(); draw();
     if (failing !== why(e)) log('read failed: ' + (failing = why(e)));
   }
   hurried = false;
@@ -132,7 +132,7 @@ function sleep() {
   clearTimeout(timer); timer = null;
   polls++; away++; hurried = again = dropped = false;
   rest();
-  sleeper.asleep();
+  sleeper.asleep(); screen.leave();
   sent.clear(); // to every key, also one that has this picture
   draw();
 }

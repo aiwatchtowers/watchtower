@@ -39,6 +39,8 @@ class Screen {
     if (read) this.launches.retire(); else this.launches.cancel();
     this.page = this.autoPage = this.sessionPage = this.benchPage = this.pickPage = 0; this.settle();
   }
+  // The keys go away or change their meaning: a press whose key is still being read is not sent. One that was sent keeps its result.
+  leave() { this.answers.leave(); this.launches.leave(); }
   // A view with nothing to show falls back. Every change of the view or the workbench ends here.
   settle() {
     if (this.bench === null) this.view = 'picker';
@@ -153,7 +155,7 @@ class Screen {
     const p = page(items, size, this[turn]);
     this[turn] = p.turn;
     p.shown.forEach((x, i) => put(first + i, ...key(x, first + i)));
-    if (p.rest) put(first + size - 1, D.more(p.rest), { act: () => { this[turn] = p.next; } });
+    if (p.rest) put(first + size - 1, D.more(p.rest), { act: () => { this[turn] = p.next; this.leave(); } });
   }
   // One workbench: what waits, its sessions, its automations.
   home(d, put, t) {
