@@ -97,7 +97,7 @@ Target: sub-target "Task 4". Weight: hard. Depends on: Task 1 (its number sets t
   - `.bar` together with `.tab` or `.tray`: one request per 2 s, not two loops;
   - the last `.tab`/`.tray` viewer leaves while `.bar` stays: the cadence goes back to 5 s; `.bar` leaves last: nothing is asked;
   - a `.bar` viewer gets the no-answer state when the daemon does not answer in the answer limit, and numbers again on the next answer;
-  - `drop()` with a `.bar` viewer keeps nothing;
+  - the saved switch going off (`setSaved(on: false)`, told by `AppState`) with a `.bar` viewer keeps nothing, and nothing is asked until it is on again;
   - the bar line: N reads with the same whole numbers give zero observation changes of the model's `barLine` (count with `withObservationTracking`), one changed whole number gives one;
   - with the tab on screen and a period other than hour, the hour history is read on the same tick as the period's; with the period hour it is one read, not two; the hour read fails and the period's succeeds: no sparkline data, charts present;
   - the disk size from a live answer is kept after a later answer without it, as installed memory is.
