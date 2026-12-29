@@ -98,9 +98,12 @@ func init() {
 // TestWatchmanArm_JSONKeysPinned; the Desktop's arm sheet reads it).
 // ProtectionWarning is the branch-protection check's warning ("" = none).
 type watchmanArmJSON struct {
-	OK                bool                     `json:"ok"`
-	Armed             []watchman.ArmedEntry    `json:"armed"`
-	ProtectionWarning string                   `json:"protection_warning"`
+	OK                bool                  `json:"ok"`
+	Armed             []watchman.ArmedEntry `json:"armed"`
+	ProtectionWarning string                `json:"protection_warning"`
+	// ProtectionRepos are the repositories ProtectionWarning is about, for
+	// `watchman accept-unprotected --repo`; empty without a warning.
+	ProtectionRepos   []string                 `json:"protection_repos"`
 	FirstTime         bool                     `json:"first_time"`
 	AnalyticsTurnedOn bool                     `json:"analytics_turned_on"`
 	LearningStarted   bool                     `json:"learning_started"`
@@ -223,12 +226,16 @@ func watchmanScopeRepos(ctx context.Context, database *db.DB, rows []db.Watchman
 // branch protection (spec §5 item 2) within one budget and returns their
 // warnings, one line each; "" when every one needs an approving review to
 // merge. With one repository the line is the warning alone; with several
-// each line starts with its repository's path.
-func watchmanProtectionWarning(ctx context.Context, repos []string) string {
+// each line starts with its repository's path. A repository the owner accepted
+// without protection is not asked about. warned are the ones with a line.
+func watchmanProtectionWarning(ctx context.Context, repos []string, accepted map[string]bool) (text string, warned []string) {
 	ctx, cancel := context.WithTimeout(ctx, watchmanProtectionBudget)
 	defer cancel()
-	var text string
+	warned = []string{}
 	for _, repo := range repos {
+		if accepted[repo] {
+			continue
+		}
 		w := watchmanact.CheckProtection(ctx, watchmanProtectionRun, repo).Warning
 		if w == "" {
 			continue
@@ -237,8 +244,9 @@ func watchmanProtectionWarning(ctx context.Context, repos []string) string {
 			w = repo + ": " + w
 		}
 		addLine(&text, w)
+		warned = append(warned, repo)
 	}
-	return text
+	return text, warned
 }
 
 // addLine appends line to the newline-joined text unless it is there.
@@ -387,7 +395,7 @@ func exactlyOne(set ...bool) bool {
 }
 
 func runWatchmanArm(cmd *cobra.Command, _ []string) error {
-	out := watchmanArmJSON{Armed: []watchman.ArmedEntry{}, Sessions: []int64{}, Dropped: []int64{}}
+	out := watchmanArmJSON{Armed: []watchman.ArmedEntry{}, Sessions: []int64{}, Dropped: []int64{}, ProtectionRepos: []string{}}
 	err := watchmanArm(cmd, &out)
 	out.OK = err == nil
 	if err != nil {
@@ -542,7 +550,11 @@ func watchmanArm(cmd *cobra.Command, out *watchmanArmJSON) error {
 	if err != nil {
 		return err
 	}
-	out.ProtectionWarning = watchmanProtectionWarning(cmd.Context(), repos)
+	accepted, err := database.ProtectionAcceptedPaths(cmd.Context())
+	if err != nil {
+		return err
+	}
+	out.ProtectionWarning, out.ProtectionRepos = watchmanProtectionWarning(cmd.Context(), repos, accepted)
 	watchmanGuardWarnings(cmd.Context(), repos, &out.HooksWarning)
 	if err := watchmanGuardHookWarnings(cmd.Context(), database, rows, &out.HooksWarning); err != nil {
 		return err

@@ -2822,7 +2822,8 @@ CREATE TABLE IF NOT EXISTS workbench_folders (
     added_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     added_by     TEXT NOT NULL CHECK (added_by IN ('owner','agent_suggestion')),
     removed_at   TEXT, -- NULL while on the bench
-    name         TEXT NOT NULL -- the folder's short name: its last path component, else <parent>-<last>(-N) (db.UniqueFolderName)
+    name         TEXT NOT NULL, -- the folder's short name: its last path component, else <parent>-<last>(-N) (db.UniqueFolderName)
+    protection_accepted_at TEXT -- when the owner accepted its default branch without protection on GitHub: Watchman stops checking and warning; NULL = it does (00277)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_workbench_folders_live_path ON workbench_folders(folder_path COLLATE NOCASE) WHERE removed_at IS NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_workbench_folders_live_name ON workbench_folders(workbench_id, name COLLATE NOCASE) WHERE removed_at IS NULL;

@@ -85,7 +85,7 @@ enum WatchmanGoalSheetShotFixtures {
 
     private static let firstTime = WatchmanArmSheetContent.handOver(
         .session(412), workbench: "acme-web",
-        reply: WatchmanArmReply(protectionWarning: WatchmanArmingCopy.protectionWarning),
+        reply: WatchmanArmReply(protectionWarning: WatchmanArmingCopy.protectionWarning, protectionRepos: ["/code/acme-web"]),
         subject: "#412 Export settings", sessions: ["#412 Export settings"])
 
     private static let target = WatchmanArmSheetContent.handOver(
@@ -97,7 +97,7 @@ enum WatchmanGoalSheetShotFixtures {
         DesignShot(name: name, size: NSSize(width: 480, height: 0)) {
             AnyView(
                 WatchmanArmSheet(content: content, error: error, goal: model, onProjectSettings: { _ in },
-                                 onCancel: {}, onConfirm: { _ in })
+                                 onAcceptRisk: { _ in }, onCancel: {}, onConfirm: { _ in })
                     .frame(maxWidth: .infinity, alignment: .topLeading)
                     .detailBackground())
         }

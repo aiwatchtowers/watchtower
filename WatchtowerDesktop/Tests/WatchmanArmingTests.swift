@@ -225,6 +225,49 @@ final class WatchmanArmingTests: XCTestCase {
         XCTAssertEqual(runner.verbs.count, 1)
     }
 
+    private static let unprotected = #"""
+        {"ok":true,"armed":[],"first_time":false,"protection_warning":"\#(Copy.protectionWarning)",
+         "protection_repos":["/tmp/acme"],"hooks_warning":"guard line"}
+        """#
+
+    /// Accept for this repository (#1490) takes the warning off the sheet
+    /// and off the control, and keeps what else they say.
+    func testAcceptRiskRemovesOnlyTheProtectionLine() async throws {
+        let runner = ArmingRunner(status: Self.unarmed)
+        runner.reply("check", Self.unprotected)
+        runner.reply("arm", Self.unprotected)
+        let center = await center(runner)
+        let scope = WatchmanArmScope.session(5)
+        await center.arm(scope)
+        XCTAssertEqual(center.armNotices[scope], Copy.protectionWarning + "\nguard line")
+        let risk = try XCTUnwrap(center.protectionRisk(scope))
+        XCTAssertEqual(risk.repos, ["/tmp/acme"])
+
+        await center.handTo(.session(6), workbench: "acme-api")
+        XCTAssertEqual(center.sheet?.content.protection, risk)
+        await center.acceptRisk(risk, scope: .session(6))
+        XCTAssertEqual(runner.verbs.last, ["watchman", "accept-unprotected", "--repo", "/tmp/acme", "--json"])
+        XCTAssertEqual(center.sheet?.content.warnings, ["guard line"])
+        XCTAssertNil(center.sheet?.content.protection)
+        XCTAssertEqual(center.armNotices[scope], "guard line")
+        XCTAssertNil(center.protectionRisk(scope))
+        XCTAssertTrue(center.acceptingRisk.isEmpty)
+    }
+
+    /// A refused accept keeps the warning and says why beside the button.
+    func testAcceptRiskFailureKeepsTheWarning() async throws {
+        let runner = ArmingRunner(status: Self.unarmed)
+        runner.reply("arm", Self.unprotected)
+        runner.reply("accept-unprotected", #"{"ok":false,"error":"not a workbench folder"}"#, exitCode: 1)
+        let center = await center(runner)
+        let scope = WatchmanArmScope.session(5)
+        await center.arm(scope)
+        let risk = try XCTUnwrap(center.protectionRisk(scope))
+        await center.acceptRisk(risk, scope: scope)
+        XCTAssertEqual(center.acceptErrors[scope], Copy.acceptFailed("not a workbench folder"))
+        XCTAssertEqual(center.protectionRisk(scope), risk)
+    }
+
     /// A covered session without the Watchman guard hook (final review
     /// A-I1): the check's `hooks_warning` line alone opens the sheet, which
     /// shows it, and the arm's notice keeps it under the control.

@@ -238,7 +238,7 @@ func TestWatchmanArm_JSONKeysPinned(t *testing.T) {
 	_, out, err := armCLI(t, "arm", "--session", strconv.FormatInt(s1, 10), "--json")
 	require.NoError(t, err, out)
 	assert.Equal(t, []string{"analytics_turned_on", "armed", "dropped", "error", "estimate", "first_time", "goal", "hooks_warning", "learning_started", "ok",
-		"protection_warning", "sessions", "sidecar_error"}, jsonKeys(t, out))
+		"protection_repos", "protection_warning", "sessions", "sidecar_error"}, jsonKeys(t, out))
 	var raw struct {
 		Armed []map[string]json.RawMessage `json:"armed"`
 	}
@@ -249,7 +249,7 @@ func TestWatchmanArm_JSONKeysPinned(t *testing.T) {
 	_, out, err = armCLI(t, "arm", "--session", strconv.FormatInt(s1, 10), "--check", "--json")
 	require.NoError(t, err, out)
 	assert.Equal(t, []string{"analytics_turned_on", "armed", "dropped", "error", "estimate", "first_time", "goal", "hooks_warning", "learning_started", "ok",
-		"protection_warning", "sessions", "sidecar_error"}, jsonKeys(t, out))
+		"protection_repos", "protection_warning", "sessions", "sidecar_error"}, jsonKeys(t, out))
 
 	_, out, err = armCLI(t, "disarm", "--session", strconv.FormatInt(s1, 10), "--json")
 	require.NoError(t, err, out)
@@ -259,7 +259,7 @@ func TestWatchmanArm_JSONKeysPinned(t *testing.T) {
 	_, out, err = armCLI(t, "arm", "--session", "999", "--json")
 	require.Error(t, err)
 	assert.Equal(t, []string{"analytics_turned_on", "armed", "dropped", "error", "estimate", "first_time", "goal", "hooks_warning", "learning_started", "ok",
-		"protection_warning", "sessions", "sidecar_error"}, jsonKeys(t, out))
+		"protection_repos", "protection_warning", "sessions", "sidecar_error"}, jsonKeys(t, out))
 }
 
 func TestWatchmanArm_RefusedUnderAgent(t *testing.T) {
@@ -581,8 +581,11 @@ func TestWatchmanArm_AllRunningEmptySets(t *testing.T) {
 func TestWatchmanArm_CheckFixture(t *testing.T) {
 	wb, _ := watchmanFixture(t)
 	s1, _ := armSession(t, wb, "claude", nil, false)
-	_, out, err := armCLI(t, "arm", "--session", strconv.FormatInt(s1, 10), "--check", "--json")
+	r, out, err := armCLI(t, "arm", "--session", strconv.FormatInt(s1, 10), "--check", "--json")
 	require.NoError(t, err, out)
+	// The session's folder is a new temporary one in every run.
+	require.Len(t, r.ProtectionRepos, 1)
+	out = strings.ReplaceAll(out, r.ProtectionRepos[0], "/code/acme")
 	var reply map[string]any
 	require.NoError(t, json.Unmarshal([]byte(out), &reply))
 	assert.Equal(t, []any{float64(s1)}, reply["sessions"])
@@ -1043,10 +1046,23 @@ func TestWatchmanProtectionWarning_EveryRepoNamed(t *testing.T) {
 		return []byte(`{"required_pull_request_reviews":{"required_approving_review_count":1},"enforce_admins":{"enabled":true}}`), nil
 	}
 	warn := watchmanact.ProtectionWarningUnprotected
-	assert.Equal(t, "/code/app: "+warn+"\n/code/hub: "+warn,
-		watchmanProtectionWarning(context.Background(), []string{"/code/app", "/code/safe", "/code/hub"}))
-	assert.Equal(t, warn, watchmanProtectionWarning(context.Background(), []string{"/code/hub"}))
-	assert.Empty(t, watchmanProtectionWarning(context.Background(), []string{"/code/safe"}))
+	for _, c := range []struct {
+		repos    []string
+		accepted map[string]bool
+		text     string
+		warned   []string
+	}{
+		{[]string{"/code/app", "/code/safe", "/code/hub"}, nil, "/code/app: " + warn + "\n/code/hub: " + warn, []string{"/code/app", "/code/hub"}},
+		{[]string{"/code/hub"}, nil, warn, []string{"/code/hub"}},
+		{[]string{"/code/safe"}, nil, "", []string{}},
+		// An accepted one has no line; the other still names its repository.
+		{[]string{"/code/app", "/code/hub"}, map[string]bool{"/code/app": true}, "/code/hub: " + warn, []string{"/code/hub"}},
+		{[]string{"/code/hub"}, map[string]bool{"/code/hub": true}, "", []string{}},
+	} {
+		text, warned := watchmanProtectionWarning(context.Background(), c.repos, c.accepted)
+		assert.Equal(t, c.text, text, c.repos)
+		assert.Equal(t, c.warned, warned, c.repos)
+	}
 }
 
 // Two covered sessions and no answer from the login shell: it is asked once.
