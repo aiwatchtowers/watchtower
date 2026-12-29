@@ -4,6 +4,8 @@ import Foundation
 
 /// The chat engine as the app's two chat models meet it: chats with messages, one running turn in each, one list and a
 /// feed for each chat, told to everyone who follows them. The test ends the turns; no socket, no clock.
+/// It tells a change before the echo of the operation that made it; the real engine tells it up to 150 ms (a feed) and
+/// 500 ms (the list) later: `holdsFeeds`, `holdsList`, `holdsSnapshots` until `catchUp()`.
 final class HelpChatEngine: ChatClient, @unchecked Sendable {
     struct Chat {
         var title = ""
@@ -28,6 +30,11 @@ final class HelpChatEngine: ChatClient, @unchecked Sendable {
     var beforeTurn: @Sendable () async -> Void = {}
     /// The next turns are refused as busy.
     var refusesTurns = false
+    /// The followed chats' changes wait for `catchUp()`.
+    var holdsFeeds = false
+    /// The first snapshot of a chat opened now waits too.
+    var holdsSnapshots = false
+    var holdsList = false
 
     @MainActor var provisionalDrawDelay: Duration { .zero }
 
@@ -41,6 +48,11 @@ final class HelpChatEngine: ChatClient, @unchecked Sendable {
     }
 
     func turns(in chat: Int64) -> [String] { turns.filter { $0.conversationID == chat }.map(\.text) }
+
+    /// The owner's messages the chat holds: a refused turn is not one.
+    func asked(in chat: Int64) -> [String] {
+        lock.withLock { chats[chat]?.messages.filter { $0.role == "user" }.map(\.text) ?? [] }
+    }
 
     var discarded: [Int64] {
         ops.compactMap { op in
@@ -92,6 +104,12 @@ final class HelpChatEngine: ChatClient, @unchecked Sendable {
         tell(chat)
     }
 
+    /// What was held is told, as it is now.
+    func catchUp() {
+        (holdsFeeds, holdsSnapshots, holdsList) = (false, false, false)
+        chatIDs.forEach(tell)
+    }
+
     func report(_ state: ChatReachability) {
         lock.withLock { self.state = state; return watchers }.forEach { $0.yield(state) }
     }
@@ -125,7 +143,7 @@ final class HelpChatEngine: ChatClient, @unchecked Sendable {
     func feed(_ conversation: Int64) -> AsyncStream<ChatFeedUpdate> {
         let (stream, continuation) = AsyncStream.makeStream(of: ChatFeedUpdate.self)
         lock.withLock { feeds.append((conversation, continuation)) }
-        continuation.yield(update(of: conversation))
+        if !holdsSnapshots { continuation.yield(update(of: conversation)) }
         return stream
     }
 
@@ -198,7 +216,8 @@ final class HelpChatEngine: ChatClient, @unchecked Sendable {
     private func tell(_ chat: Int64) {
         guard lock.withLock({ state == .connected }) else { return }
         let feed = update(of: chat)
-        lock.withLock { feeds.filter { $0.chat == chat }.map(\.feed) }.forEach { $0.yield(feed) }
+        if !holdsFeeds { lock.withLock { feeds.filter { $0.chat == chat }.map(\.feed) }.forEach { $0.yield(feed) } }
+        guard !holdsList else { return }
         let list = listNow()
         lock.withLock { lists }.forEach { $0.yield(.snapshot(list)) }
     }

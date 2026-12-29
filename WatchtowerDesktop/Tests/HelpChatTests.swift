@@ -83,7 +83,7 @@ final class HelpChatTests: XCTestCase {
         await ask(text)
         let chat = try XCTUnwrap(engine.turns.last?.conversationID)
         engine.finish(chat)
-        await until("the answer is read") { self.help.conversationID != chat || self.help.messages.last?.status == "complete" }
+        await until("the answer is read") { self.help.activity(in: chat)?.isAnswering != true }
         return chat
     }
 
@@ -295,16 +295,83 @@ final class HelpChatTests: XCTestCase {
         XCTAssertEqual(help.composer.draft, "typed")
     }
 
-    /// Two presses in a row: the second waits for the first one's chat, and goes there.
+    /// Two presses in a row: the second waits for the first one's answer, in its chat, however late the engine tells of
+    /// the turn it started.
     func testTwoQuestionsInARowGoToOneChat() async throws {
+        let engine = try XCTUnwrap(engine)
+        engine.beforeTurn = { (engine.holdsFeeds, engine.holdsList) = (true, true) }
         async let one: Void = ask("One")
         async let two: Void = ask("Two")
         _ = await (one, two)
+        await ask("Three")
         XCTAssertEqual(engine.chatIDs.count, 1)
         let chat = try XCTUnwrap(help.conversationID)
-        await until("the answer runs") { self.help.conversation.isTurnRunning || self.engine.turns.count == 2 }
+        XCTAssertEqual(engine.asked(in: chat), ["One"])
+        XCTAssertEqual(help.composer.queued.map(\.preview), ["Two", "Three"])
+        XCTAssertEqual(help.composer.draft, "")
+
+        engine.beforeTurn = {}
+        engine.catchUp()
+        await until("the answer runs") { self.help.conversation.isTurnRunning }
+        for sent in [["One", "Two"], ["One", "Two", "Three"]] {
+            engine.finish(chat)
+            await until("the next goes") { engine.asked(in: chat) == sent }
+        }
+        XCTAssertEqual(engine.turns.count, 3, "none is refused")
+        XCTAssertEqual(help.composer.draft, "")
+    }
+
+    /// The first question failed at once: the list still has its chat as an empty one.
+    func testAQuestionAfterAQuickEndGoesToTheSameChat() async throws {
+        let engine = try XCTUnwrap(engine)
+        engine.beforeTurn = { engine.holdsList = true }
+        await ask("One")
+        let chat = try XCTUnwrap(help.conversationID)
+        engine.finish(chat, code: "auth")
+        await until("the error is read") { self.help.messages.last?.errorCode == "auth" }
+        XCTAssertEqual(help.list.conversations.first { $0.id == chat }?.title, "")
+        await ask("Two")
+        XCTAssertEqual(help.conversationID, chat)
+        XCTAssertEqual(engine.asked(in: chat), ["One", "Two"])
+    }
+
+    /// While a Send is on its way the question is in the panel already, and goes after its answer.
+    func testAQuestionBehindASendShowsInThePanelAtOnce() async throws {
+        let chat = try await askAndFinish("One")
+        app.chatPanel = nil
+        let gate = HeldGate()
+        engine.beforeTurn = { await gate.pass() }
+        help.composer.draft = "typed"
+        let send = Task { await self.help.sendDraft() }
+        await until("it is on its way") { gate.isHolding }
+        let press = Task { await self.ask("Two") }
+        await until("the panel has it") { self.help.composer.visibleQueued.map(\.preview) == ["Two"] }
+        XCTAssertEqual(app.chatPanel, .help)
+        gate.release()
+        await send.value
+        await press.value
+        await until("the answer runs") { self.help.conversation.isTurnRunning }
+        XCTAssertEqual(engine.asked(in: chat), ["One", "typed"])
         engine.finish(chat)
-        await until("both went") { Set(self.engine.turns(in: chat)) == ["One", "Two"] }
+        await until("it goes") { self.engine.asked(in: chat) == ["One", "typed", "Two"] }
+    }
+
+    /// After a relaunch the list says the help chat is answering before its feed is read.
+    func testAQuestionToAnAnsweringChatWaitsForItsFeed() async throws {
+        await ask("One")
+        let chat = try XCTUnwrap(help.conversationID)
+        stop(app)
+        engine.holdsSnapshots = true
+        app = try await launch()
+        await ask("Two")
+        XCTAssertEqual(help.conversationID, chat)
+        XCTAssertEqual(engine.turns.map(\.text), ["One"], "not sent into the running answer")
+        XCTAssertEqual(help.composer.queued.map(\.preview), ["Two"])
+        XCTAssertEqual(help.composer.draft, "")
+        engine.catchUp()
+        await until("the answer runs") { self.help.conversation.isTurnRunning }
+        engine.finish(chat)
+        await until("it goes") { self.engine.asked(in: chat) == ["One", "Two"] }
     }
 
     func testUnreachableChatKeepsTheQuestionInTheHelpBox() async throws {
@@ -503,6 +570,7 @@ final class HelpChatTests: XCTestCase {
         (work.browserPanels, help.browserPanels) = (panels, panels)
         await ask()
         XCTAssertEqual(help.conversationID, id)
+        await until("the answer runs") { self.help.conversation.isTurnRunning }
         let turn = try XCTUnwrap(help.runningTurnID(conversationID: id))
         let args = #"{"hosts":["allowed.example.com"],"instance_key":"chat:\#(id)"}"#
         let card = try await browser.space.pool.write {
@@ -653,13 +721,16 @@ final class HelpChatTests: XCTestCase {
             XCTAssertEqual(help.composer.draft, "Two\n\ntyped", "\(way)")
 
             guard way != .archived else { continue }
+            // Undone while it is still answering.
             if way == .deletedHere { work.list.undo() } else { engine.restore(id, kept) }
-            engine.finish(id)
             await until("it is back") { self.help.list.conversations.contains { $0.id == id } }
             await ask("Three")
             XCTAssertEqual(help.conversationID, id, "\(way), undone: that chat again")
             XCTAssertEqual(help.composer.draft, "Two\n\ntyped", "\(way)")
-            XCTAssertEqual(engine.turns(in: id).last, "Three")
+            XCTAssertEqual(help.composer.queued.map(\.preview), ["Three"], "\(way)")
+            await until("the answer runs") { self.help.conversation.isTurnRunning }
+            engine.finish(id)
+            await until("it goes") { self.engine.asked(in: id).last == "Three" }
             engine.finish(id)
             app.newHelpChat()
         }
@@ -681,6 +752,109 @@ final class HelpChatTests: XCTestCase {
         await ask("Three")
         XCTAssertEqual(app.chatPanel, .help)
         XCTAssertEqual(help.conversationID, id)
+    }
+
+    /// A question pressed over the help chat in Chats while a Send there is on its way never goes to the chat the owner
+    /// opens next: it is in the left chat's box, like any queued message.
+    func testAQuestionBehindASendInChatsStaysInItsChat() async throws {
+        for isNew in [false, true] {
+            app.selectedDestination = .targets
+            engine.beforeTurn = {}
+            let other = engine.addChat("Quarter plan")
+            let id = try await askAndFinish("One")
+            app.openHelpInChats()
+            let gate = HeldGate()
+            engine.beforeTurn = { await gate.pass() }
+            work.composer.draft = "typed"
+            let send = Task { await self.work.sendDraft() }
+            await until("it is on its way") { gate.isHolding }
+            let press = Task { await self.ask("Two") }
+            await rest()
+            if isNew { work.showLanding() } else { work.select(conversationID: other) }
+            gate.release()
+            await send.value
+            await press.value
+            await rest()
+            XCTAssertEqual(engine.asked(in: other), ["Quarter plan"])
+            XCTAssertEqual(work.isOnLanding, isNew)
+            XCTAssertEqual(work.composer.draft, "")
+            XCTAssertEqual(engine.asked(in: id).last, "typed")
+            work.select(conversationID: id)
+            XCTAssertEqual(work.composer.draft, "Two")
+            engine.finish(id)
+            await until("it ended") { !self.work.isBusy }
+            work.composer.draft = ""
+            work.showLanding()
+            app.newHelpChat()
+        }
+    }
+
+    /// A file belongs to the chat it was attached in: it waits in that chat's box in Chats.
+    func testFilesInTheHelpBoxStayWithTheirChat() async throws {
+        let id = try await askAndFinish("One")
+        let file = ChatComposerAttachment(id: 5, name: "plan.pdf")
+        help.composer.absorb(ChatComposerDraft(text: "typed", attachments: [file]))
+        engine.now += ChatLandingPolicy.resumeWindow
+        await ask("Two")
+        XCTAssertNotEqual(help.conversationID, id)
+        XCTAssertEqual(help.composer.draft, "typed")
+        XCTAssertTrue(help.composer.attachments.isEmpty)
+        work.select(conversationID: id)
+        XCTAssertEqual(work.composer.attachments, [file])
+        XCTAssertEqual(work.composer.draft, "")
+
+        // Deleted and undone: the next question brings the chat and its file back.
+        let second = try XCTUnwrap(help.conversationID)
+        engine.finish(second)
+        await until("it ended") { !self.help.isBusy }
+        help.composer.absorb(ChatComposerDraft(attachments: [file]))
+        work.list.delete(second)
+        XCTAssertTrue(help.isOnLanding)
+        work.list.undo()
+        await ask("Three")
+        XCTAssertEqual(help.conversationID, second)
+        XCTAssertEqual(help.composer.attachments, [file])
+    }
+
+    /// What the owner opened between the press and the question's way is not covered.
+    func testAQuestionOnItsWayDoesNotCoverWhatTheOwnerOpened() async throws {
+        let first = Task { await self.ask("One") }
+        let tour = Task { self.app.openWelcomeTour() }
+        await tour.value
+        try XCTSkipUnless(app.isWelcomeTourShown)
+        await first.value
+        XCTAssertNil(app.chatPanel, "nothing opens behind the tour")
+        XCTAssertEqual(engine.turns.map(\.text), ["One"])
+        app.closeWelcomeTour(dontShowAgain: false)
+
+        let second = Task { await self.ask("Two") }
+        let commandSlash = Task { self.app.toggleHelpChat() }
+        await commandSlash.value
+        await second.value
+        XCTAssertEqual(app.chatPanel, .ask)
+        XCTAssertEqual(help.composer.queued.map(\.preview), ["Two"], "it went to the help chat")
+
+        // Over ⌘/'s panel at the press, help takes its place as always.
+        await ask("Three")
+        XCTAssertEqual(app.chatPanel, .help)
+    }
+
+    /// A nav link to Chats, which shows the help chat: what was not sent comes along, and no hidden queue is left.
+    func testANavLinkToTheHelpChatInChatsTakesTheBoxAlong() async throws {
+        await ask("One")
+        let id = try XCTUnwrap(help.conversationID)
+        await until("the answer runs") { self.help.conversation.isTurnRunning }
+        work.select(conversationID: id)
+        await ask("Two")
+        help.composer.draft = "typed"
+        app.openNavLink(NavLink.url("chat"))
+        XCTAssertEqual(app.selectedDestination, .chat)
+        XCTAssertNil(app.chatPanel)
+        XCTAssertEqual(work.composer.draft, "Two\n\ntyped")
+        XCTAssertTrue(help.composer.queued.isEmpty)
+        engine.finish(id)
+        await rest()
+        XCTAssertEqual(engine.asked(in: id), ["One"])
     }
 
     // MARK: - Read in the guide

@@ -27,8 +27,8 @@ final class HelpChatState {
     fileprivate(set) var model: ChatViewModel?
     /// The help chat the engine's list has shown: once it is off the list, it was deleted or archived.
     @ObservationIgnored fileprivate var listedID: Int64?
-    /// The last question asked: the next one goes after it, so two presses never make two chats.
-    @ObservationIgnored fileprivate var asking: Task<Void, Never>?
+    /// The last question's choice of a chat: the next one chooses after it.
+    @ObservationIgnored fileprivate var asking: Task<ChatViewModel?, Never>?
     /// Which owner messages are ready questions, with their guide sections. In memory only.
     @ObservationIgnored let guides = HelpGuideLinks()
     /// Opens a guide section in the browser; tests record it.
@@ -110,38 +110,51 @@ extension AppState {
         guard mainCommandsEnabled, !question.isEmpty else { return }
         ensureChatViewModels()
         let screen = currentScreenContext()
-        let previous = helpChat.asking
+        let (previous, panel) = (helpChat.asking, chatPanel)
         let asking = Task {
-            await previous?.value
-            await sendHelp(question, guide: guide, screen: screen)
+            _ = await previous?.value
+            return await chatForHelp(panelAtPress: panel)
         }
         helpChat.asking = asking
-        await asking.value
+        var asked = await asking.value
+        // Chats shows another chat by now: chosen again, never sent there.
+        while let work = asked, work.role == .work, work.conversationID != lastHelpChatID || !work.isChatOnScreen {
+            asked = await chatForHelp(panelAtPress: panel)
+        }
+        // Behind a send on its way it queues there: two presses never make two chats.
+        await asked?.ask(question, guide: guide, screen: screen)
     }
 
-    private func sendHelp(_ question: String, guide: GuideSection?, screen: ScreenContext) async {
-        guard let help = helpViewModel, let work = chatViewModel else { return }
+    /// Puts the help chat the next question goes to on screen: in its panel, or it is in Chats already. The model that
+    /// shows it.
+    private func chatForHelp(panelAtPress: ChatPanelKind?) async -> ChatViewModel? {
+        guard let help = helpViewModel, let work = chatViewModel else { return nil }
         switch HelpChatChoice.decide(last: await lastHelpChat(), now: chatEnvironment.now()) {
         case .resume(let id) where selectedDestination == .chat && work.isShowing(conversationID: id):
             chatPanel = nil
-            await work.ask(question, guide: guide, screen: screen)
-            return
+            return work
         case .resume(let id):
-            help.moveBox(to: id)
+            help.moveBox(to: id, filesTo: work)
         case .landing:
-            help.moveBox(to: nil)
+            help.moveBox(to: nil, filesTo: work)
         }
-        chatPanel = .help
-        await help.ask(question, guide: guide, screen: screen)
+        // Not over what the owner opened since the press: the tour, or ⌘/'s panel.
+        if mainCommandsEnabled, chatPanel != .ask || panelAtPress == .ask { chatPanel = .help }
+        return help
     }
 
     /// The last help chat as it is now; nil when there is none, or it was deleted. The engine's list first; the database
     /// when the list is not read yet, or does not have a chat just made.
     private func lastHelpChat() async -> ChatLandingPolicy.LastConversation? {
         guard let id = lastHelpChatID, let help = helpViewModel, let databaseManager, help.list.pendingDelete != id else { return nil }
-        let isAnswering = help.isShowing(conversationID: id) && help.conversation.isTurnRunning
+        // The list may be half a second behind the turn just started: no title yet, not answering.
+        let shown = [help, chatViewModel].compactMap { $0?.activity(in: id) }
+        let isAnswering = shown.contains(where: \.isAnswering)
         if let row = help.list.store.list?.conversations.first(where: { $0.id == id }) {
-            return .init(row, isStreaming: isAnswering || row.leaseOwner != nil || row.state == .answering)
+            let messageAt = shown.compactMap(\.lastMessageAt).max()
+            return .init(id: id, updatedAt: max(row.updatedAt, messageAt ?? .distantPast), isArchived: false,
+                         hasMessages: !row.title.isEmpty || messageAt != nil,
+                         isStreaming: isAnswering || row.leaseOwner != nil || row.state == .answering)
         }
         do {
             let row = try await databaseManager.dbPool.read { db in
@@ -163,7 +176,7 @@ extension AppState {
     /// **New** in the help panel: the next question starts another help chat, which then is the last one.
     func newHelpChat() {
         lastHelpChatID = nil
-        helpViewModel?.moveBox(to: nil)
+        helpViewModel?.moveBox(to: nil, filesTo: chatViewModel)
     }
 
     /// **Open in Chats** in the help panel: the help chat in the tab, with what was not sent in its box there. The work
@@ -298,6 +311,8 @@ extension AppState {
         } else {
             return
         }
+        // A link to Chats that shows the help chat takes the box along, as on any way there; then either panel closes.
+        helpChatCameUpInChats()
         chatPanel = nil
     }
 

@@ -580,7 +580,6 @@ final class ChatViewModel {
     /// not go joins the box. `guide`: a ready question's section, offered under its reply when the provider could not
     /// answer (`guideSection(under:)`).
     func ask(_ question: String, guide: GuideSection?, screen: ScreenContext?) async {
-        while composer.isSending { await composer.sendSettled() }
         // Its answer is in the feed.
         closeHelper()
         if role == .help { sourcesPanel = nil }
@@ -591,10 +590,17 @@ final class ChatViewModel {
         let before = conversation
         if await composer.ask(question, screenContext: screen?.block, clientKey: key) {
             sendApplied(wasLanding: wasLanding, before: before)
-        } else if wasLanding, before === conversation, landingDraftID == nil {
+        } else if wasLanding, before === conversation, landingDraftID == nil, !composer.isSending, composer.queued.isEmpty {
             // A chat made for a question that did not go is a new chat's draft like any other.
             landingDraftID = conversationID
         }
+    }
+
+    /// Chat `id` as this model shows it, ahead of the list: when it saw its last message, and whether an answer runs or
+    /// is about to (a send on its way, a turn the feed does not show yet). Nil while another chat is on screen.
+    func activity(in id: Int64) -> (lastMessageAt: Date?, isAnswering: Bool)? {
+        guard isShowing(conversationID: id) else { return nil }
+        return (conversation.messages.last?.createdAt, isBusy || composer.awaitsStartedReply)
     }
 
     /// The engine took a message. `before`: the conversation it was sent in.
@@ -1254,22 +1260,34 @@ final class ChatViewModel {
     /// A Send of chat `id` applied after the chat was left: out of its field when it is on screen again, else out of
     /// its kept draft (its files are the engine's now; what was typed after it stays).
     private func dropApplied(_ sent: ChatComposerDraft, for id: Int64) {
-        if role == .help || conversationID == id {
-            composer.dropApplied(sent)
-        } else if let kept = drafts[id] {
+        if role == .help || conversationID == id { composer.dropApplied(sent) }
+        if conversationID != id, let kept = drafts[id] {
             drafts[id] = kept.removing(sent)
         }
     }
 
     /// Help shows chat `id` (nil: a new one). Its box, with the messages still queued, goes along: the owner sees one
-    /// help box, whichever chat it sends to.
-    func moveBox(to id: Int64?) {
+    /// help box, whichever chat it sends to. Files belong to the chat they were attached in and stay in its box: in
+    /// `chats`, where the owner finds that chat, else here for when help shows it again.
+    func moveBox(to id: Int64?, filesTo chats: ChatViewModel? = nil) {
         if let id { guard !isShowing(conversationID: id) else { return } } else if isOnLanding { return }
-        composer.leave()
-        let box = composer.keptDraft.forAnotherChat
+        let (left, old) = (composer, conversationID)
+        left.leave()
+        let box = left.keptDraft
+        var files = drafts
+        if let old, !box.attachments.isEmpty, old != landingDraftID {
+            let draft = ChatComposerDraft(attachments: box.attachments)
+            if let chats { chats.receive(draft, for: old) } else { files[old] = draft }
+            // A Send on its way takes its files along.
+            left.onLateApplied = { [weak self, weak chats] sent in
+                self?.dropApplied(sent, for: old)
+                chats?.dropApplied(sent, for: old)
+            }
+        }
         if let id { select(conversationID: id) } else { showLanding() }
-        (drafts, landingDraftText) = ([:], "")
-        composer.absorb(box)
+        if let id { files[id] = nil }
+        (drafts, landingDraftText) = (files, "")
+        composer.absorb(box.forAnotherChat)
     }
 
     /// Help's chat goes on screen in `chats`: what was not sent goes into its box there, after the text in it.
@@ -1282,7 +1300,7 @@ final class ChatViewModel {
         let isSending = left.isSending
         left.dropApplied(box)
         show(id)
-        drafts = [:]
+        drafts[id] = nil
         left.onLateReturn = { [weak chats] returned in chats?.receive(returned, for: id) }
         left.onLateApplied = { [weak chats] sent in chats?.dropApplied(sent, for: id) }
         chats.receive(box, for: id, ahead: isSending)
