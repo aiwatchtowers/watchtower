@@ -66,6 +66,7 @@ func TestAgent08_TargetsFlagRefusedWith(t *testing.T) {
 		"--chat-project":          func() { mcpFlagChatProject = 2 },
 		"--chat-workbench":        func() { mcpFlagChatWorkbench = 2 },
 		"--chat-browser":          func() { mcpFlagChatBrowser = true },
+		"--connect-browser":       func() { mcpFlagConnectBrowser = true },
 		"--agent":                 func() { mcpFlagAgent = "codex" },
 		"--automation-run":        func() { mcpFlagAutomationRun = 3 },
 		"--automation-tools":      func() { mcpFlagAutomationTools = []string{"a"} },

@@ -119,9 +119,27 @@ func (c *Client) read(sc *bufio.Scanner) {
 	_ = c.conn.Close()
 }
 
+// SendWait bounds the send of a CallSent, which its context does not end.
+const SendWait = 2 * time.Second
+
 // Call sends one tool call and waits up to CallTimeout for its response. A
-// refused or failed call comes back as *Error.
+// refused or failed call comes back as *Error; one whose ctx ends before the
+// send is never sent.
 func (c *Client) Call(ctx context.Context, tool string, args json.RawMessage) (json.RawMessage, error) {
+	return c.call(ctx, ctx, CallTimeout, tool, args)
+}
+
+// CallSent is Call for news the Desktop must get: the send goes on for up to
+// SendWait whatever becomes of ctx, which ends only the wait for the answer.
+// ctx's own error thus means sent and not answered; a call that was not sent
+// is an *Error.
+func (c *Client) CallSent(ctx context.Context, tool string, args json.RawMessage) (json.RawMessage, error) {
+	return c.call(ctx, context.WithoutCancel(ctx), SendWait, tool, args)
+}
+
+// call sends one tool call within sendFor, unless send ends first, and waits
+// for its response while ctx lives, up to CallTimeout.
+func (c *Client) call(ctx, send context.Context, sendFor time.Duration, tool string, args json.RawMessage) (json.RawMessage, error) {
 	if len(args) == 0 {
 		args = json.RawMessage(`{}`)
 	}
@@ -150,17 +168,19 @@ func (c *Client) Call(ctx context.Context, tool string, args json.RawMessage) (j
 
 	callCtx, cancel := context.WithTimeout(ctx, CallTimeout)
 	defer cancel()
-	if started, err := c.write(callCtx, line); err != nil {
+	sendCtx, sent := context.WithTimeout(send, sendFor)
+	defer sent()
+	if started, err := c.write(sendCtx, line); err != nil {
 		if started {
 			// write closed the socket under the turn (a cut frame); every
 			// call gets closed.
 			return nil, errClosed
 		}
 		// Nothing was sent; the connection and the other calls are fine.
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+		if send.Err() != nil {
+			return nil, send.Err()
 		}
-		return nil, &Error{Code: CodeFailed, Message: fmt.Sprintf("%s was not sent: the connection stayed busy for %s; nothing changed, call it again", tool, CallTimeout)}
+		return nil, &Error{Code: CodeFailed, Message: fmt.Sprintf("%s was not sent: the connection stayed busy for %s; nothing changed, call it again", tool, sendFor)}
 	}
 	select {
 	case r, ok := <-ch:
@@ -187,6 +207,8 @@ var reattachTools = map[string]bool{
 	"connect_status": true, "connect_wait": true, "request_secret": true,
 	// The Desktop holds a running Live probe as a step: a repeat re-attaches to it.
 	"slack_live_probe": true,
+	// Giving up twice is giving up once.
+	ToolBrowserGiveUp: true,
 }
 
 // noAnswer is a timed-out call's message. The outcome is unknown: only a

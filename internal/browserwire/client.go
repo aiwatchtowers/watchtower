@@ -33,6 +33,7 @@ var (
 // sends the hello; calls may overlap (each waits for the response with its
 // own id), and the Desktop runs one instance's calls in order.
 type Client struct {
+	key  string // the hello's: it decides the wheel wait
 	conn net.Conn
 	// writeTurn holds one token while a line is written (a lock a
 	// cancelled call can stop waiting for).
@@ -191,6 +192,7 @@ func Handshake(ctx context.Context, conn net.Conn, h Hello) (*Client, error) {
 		return fail(&Error{Code: CodeClosed, Message: "the connection to Watchtower broke after the hello"})
 	}
 	c := &Client{
+		key:       h.Key,
 		conn:      conn,
 		writeTurn: make(chan struct{}, 1),
 		readDone:  make(chan struct{}),
@@ -235,10 +237,10 @@ func (c *Client) read(sc *bufio.Scanner) {
 }
 
 // Call sends cmd with args (nil sends {}) and waits for its response
-// up to Budget(cmd) + 5 s (plus WheelWait for open, act and login_open),
-// decoding the result into out when out is not nil. A
-// refused or failed call comes back as *Error; a cancelled ctx returns its
-// error.
+// up to Budget(cmd) + 5 s (plus the key's wheel wait for open, act and
+// login_open, and EvalWait for eval), decoding the result into out when out
+// is not nil. A refused or failed call comes back as *Error; a cancelled ctx
+// returns its error.
 func (c *Client) Call(ctx context.Context, cmd string, args, out any) error {
 	raw := json.RawMessage(`{}`)
 	if args != nil {
@@ -272,21 +274,22 @@ func (c *Client) Call(ctx context.Context, cmd string, args, out any) error {
 		c.mu.Unlock()
 	}()
 
-	callCtx, cancel := context.WithTimeout(ctx, callTimeout(cmd))
+	limit := callTimeout(c.key, cmd)
+	callCtx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	if started, err := c.write(callCtx, line); err != nil {
 		switch {
 		case ctx.Err() != nil:
 			return ctx.Err()
 		case started && errors.Is(err, os.ErrDeadlineExceeded):
-			return timedOut(cmd)
+			return timedOut(cmd, limit)
 		case started:
 			// The connection broke under the write.
 			return &Error{Code: CodeClosed, Message: MsgClosed}
 		}
 		// Nothing was sent; the connection and the other calls are fine.
 		return &Error{Code: CodeTimeout, NotRun: true, Message: fmt.Sprintf(
-			"%s was not sent: the connection stayed busy for %s; nothing changed, call it again", cmd, callTimeout(cmd))}
+			"%s was not sent: the connection stayed busy for %s; nothing changed, call it again", cmd, limit)}
 	}
 	select {
 	case r, ok := <-ch:
@@ -301,7 +304,7 @@ func (c *Client) Call(ctx context.Context, cmd string, args, out any) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return timedOut(cmd)
+		return timedOut(cmd, limit)
 	}
 }
 
@@ -323,9 +326,9 @@ func decodeResult(cmd string, r Response, out any) error {
 
 // timedOut is a call's error past its deadline: the Desktop may still be
 // running it, so its outcome is unknown.
-func timedOut(cmd string) *Error {
+func timedOut(cmd string, limit time.Duration) *Error {
 	return &Error{Code: CodeTimeout, Message: fmt.Sprintf(
-		"Watchtower did not answer %s within %s; its outcome is unknown", cmd, callTimeout(cmd))}
+		"Watchtower did not answer %s within %s; its outcome is unknown", cmd, limit)}
 }
 
 // write sends one line under the call's budget: a call cancelled or out of

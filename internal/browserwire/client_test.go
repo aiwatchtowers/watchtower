@@ -334,6 +334,30 @@ func TestBrowserWire_CallTimesOutAtBudgetPlus5s(t *testing.T) {
 	}
 }
 
+// The hello's key decides how long its connection waits for the wheel.
+func TestBrowserWire_ConnectCallTimesOutAfterTheShortWheelWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stubPeer(t, nil)
+		pipeDesktop(t, func(c net.Conn) {
+			r := bufio.NewReader(c)
+			_, _ = r.ReadBytes('\n')
+			_, _ = c.Write([]byte("{\"ok\":true}\n"))
+			_, _ = r.ReadBytes('\n') // the request; no answer, then the client closes
+			_, _ = r.ReadBytes('\n')
+		})
+		hello := testHello
+		hello.Key = "connect:7"
+		c, err := Dial(context.Background(), "/w/browser.sock", hello)
+		require.NoError(t, err)
+		defer func() { _ = c.Close() }()
+
+		start := time.Now()
+		msg := requireCode(t, c.Call(context.Background(), CmdOpen, nil, nil), CodeTimeout)
+		assert.Equal(t, 45*time.Second, time.Since(start))
+		assert.Contains(t, msg, "within 45s")
+	})
+}
+
 func TestBrowserWire_HelloTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		stubPeer(t, nil)

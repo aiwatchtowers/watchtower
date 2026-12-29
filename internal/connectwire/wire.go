@@ -215,6 +215,26 @@ type CompanyPublished struct {
 	Slug   string `json:"slug"`
 }
 
+// The calls of a run that has the browser in Watchtower (`mcp --connect
+// --connect-browser`); no playbook names them.
+const (
+	// ToolBrowserGiveUp is the agent's: a site refuses this browser, so the
+	// run goes on in words. Its arguments are GiveUp, its result Done.
+	ToolBrowserGiveUp = "browser_give_up"
+	// ToolBrowserUnavailable is the server's own and never a model's tool: it
+	// was started for the browser and has none to offer. No arguments; the
+	// result is Done. Each server process sends it at most once, so a
+	// restarted one may send it again.
+	ToolBrowserUnavailable = "browser_unavailable"
+)
+
+// GiveUp is browser_give_up's arguments: the site that refused and what it
+// said.
+type GiveUp struct {
+	Host   string `json:"host"`
+	Reason string `json:"reason"`
+}
+
 // Done is the result of a call with nothing to return (connect_cancel,
-// set_fields): {}.
+// set_fields, browser_give_up, browser_unavailable): {}.
 type Done struct{}
