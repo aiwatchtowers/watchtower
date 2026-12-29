@@ -353,6 +353,10 @@ func parseDuration(s string) (string, error) {
 }
 
 func runInboxGenerate(cmd *cobra.Command, _ []string) error {
+	ctx := cmd.Context()
+	if ctx == nil { // RunE called directly (tests)
+		ctx = context.Background()
+	}
 	cfg, err := config.Load(flagConfig)
 	if err != nil {
 		return fmt.Errorf("loading config: %w", err)
@@ -494,7 +498,7 @@ func runInboxGenerate(cmd *cobra.Command, _ []string) error {
 			}
 		}
 
-		created, resolved, err := pipe.Run(cmd.Context())
+		created, resolved, err := pipe.Run(ctx)
 		errMsg := ""
 		if err != nil {
 			errMsg = logredact.Full(err)
@@ -525,7 +529,7 @@ func runInboxGenerate(cmd *cobra.Command, _ []string) error {
 
 	runID, _ := database.CreatePipelineRun("inbox", "cli", "auto")
 
-	created, resolved, err := pipe.Run(cmd.Context())
+	created, resolved, err := pipe.Run(ctx)
 	inTok, outTok, cost, totalAPI := pipe.AccumulatedUsage()
 	errMsg := ""
 	if err != nil {

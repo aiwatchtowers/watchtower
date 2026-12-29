@@ -96,6 +96,22 @@ func TestSnapshot_GoogleEventUnderAnyAccount(t *testing.T) {
 	assert.False(t, seen(t, s, Record{SourceCalendar, 8, KindEvent, "caldav:7:ev", "1|2|confirmed|yes"}))
 }
 
+func queryPlan(t *testing.T, d *db.DB, query string, args ...any) string {
+	t.Helper()
+	rows, err := d.Query(`EXPLAIN QUERY PLAN `+query, args...)
+	require.NoError(t, err)
+	defer rows.Close()
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		require.NoError(t, rows.Scan(&id, &parent, &unused, &detail))
+		plan = append(plan, detail)
+	}
+	require.NoError(t, rows.Err())
+	return strings.Join(plan, "\n")
+}
+
 // Both lookups bind all four key columns: with fewer, a Google event would
 // walk every remembered mail of the account.
 func TestSeen_UsesThePrimaryKey(t *testing.T) {
@@ -107,18 +123,7 @@ func TestSeen_UsesThePrimaryKey(t *testing.T) {
 		"record":       {seenSQL, []any{"imap", 1, "mail", "x"}},
 		"google event": {seenGoogleEventSQL, []any{"x"}},
 	} {
-		rows, err := d.Query(`EXPLAIN QUERY PLAN `+c.query, c.args...)
-		require.NoError(t, err)
-		var plan []string
-		for rows.Next() {
-			var id, parent, unused int
-			var detail string
-			require.NoError(t, rows.Scan(&id, &parent, &unused, &detail))
-			plan = append(plan, detail)
-		}
-		require.NoError(t, rows.Err())
-		rows.Close()
-		joined := strings.Join(plan, "\n")
+		joined := queryPlan(t, d, c.query, c.args...)
 		assert.Contains(t, joined, "(source=? AND account_id=? AND kind=? AND ref=?)", name)
 		assert.NotContains(t, joined, "SCAN inbox_fresh_seen", name)
 	}

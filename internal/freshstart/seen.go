@@ -128,6 +128,7 @@ func sameVersion(kind Kind, stored, now string) bool {
 			i := strings.LastIndexByte(now, '|')
 			return i >= 0 && now[:i] == fields
 		}
+	case KindIssue:
 	}
 	return stored == now
 }

@@ -80,36 +80,36 @@ func iso(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 func (f *freshInbox) clear(ownerEmails ...string) {
 	f.t.Helper()
 	var recs []freshstart.Record
-	read := func(query string, scan func(row func(...any) error) freshstart.Record) {
+	read := func(query string, scan func(rows *sql.Rows) freshstart.Record) {
 		rows, err := f.d.Query(query)
 		require.NoError(f.t, err)
 		defer rows.Close()
 		for rows.Next() {
-			recs = append(recs, scan(func(dst ...any) error { return rows.Scan(dst...) }))
+			recs = append(recs, scan(rows))
 		}
 		require.NoError(f.t, rows.Err())
 	}
-	read(`SELECT account_id, id FROM gmail_messages`, func(row func(...any) error) freshstart.Record {
+	read(`SELECT account_id, id FROM gmail_messages`, func(rows *sql.Rows) freshstart.Record {
 		r := freshstart.Record{Source: freshstart.SourceGoogle, Kind: freshstart.KindMail}
-		require.NoError(f.t, row(&r.AccountID, &r.Ref))
+		require.NoError(f.t, rows.Scan(&r.AccountID, &r.Ref))
 		return r
 	})
 	read(`SELECT m.account_id, m.uidvalidity, a.folder, m.uid FROM imap_messages m JOIN email_accounts a ON a.id = m.account_id`,
-		func(row func(...any) error) freshstart.Record {
+		func(rows *sql.Rows) freshstart.Record {
 			r := freshstart.Record{Source: freshstart.SourceImap, Kind: freshstart.KindMail}
 			var validity, uid int64
 			var folder string
-			require.NoError(f.t, row(&r.AccountID, &validity, &folder, &uid))
+			require.NoError(f.t, rows.Scan(&r.AccountID, &validity, &folder, &uid))
 			r.Ref = freshstart.ImapRef(validity, folder, uid)
 			return r
 		})
 	read(`SELECT e.id, e.calendar_id, c.account_id, e.start_time, e.end_time, e.event_status, e.is_all_day, e.attendees
-		FROM calendar_events e JOIN calendar_calendars c ON c.id = e.calendar_id`, func(row func(...any) error) freshstart.Record {
+		FROM calendar_events e JOIN calendar_calendars c ON c.id = e.calendar_id`, func(rows *sql.Rows) freshstart.Record {
 		r := freshstart.Record{Kind: freshstart.KindEvent}
 		var calendarID, attendees string
 		var account *int64
 		var e freshstart.Event
-		require.NoError(f.t, row(&r.Ref, &calendarID, &account, &e.Start, &e.End, &e.Status, &e.AllDay, &attendees))
+		require.NoError(f.t, rows.Scan(&r.Ref, &calendarID, &account, &e.Start, &e.End, &e.Status, &e.AllDay, &attendees))
 		var as []calAttendee
 		require.NoError(f.t, json.Unmarshal([]byte(attendees), &as))
 		for _, a := range as {
@@ -129,9 +129,9 @@ func (f *freshInbox) clear(ownerEmails ...string) {
 		{freshstart.SourceJira, freshstart.KindComment, `SELECT account_id, id, '' FROM jira_comments`},
 		{freshstart.SourceLinear, freshstart.KindComment, `SELECT account_id, id, '' FROM linear_comments`},
 	} {
-		read(q.query, func(row func(...any) error) freshstart.Record {
+		read(q.query, func(rows *sql.Rows) freshstart.Record {
 			r := freshstart.Record{Source: q.source, Kind: q.kind}
-			require.NoError(f.t, row(&r.AccountID, &r.Ref, &r.Version))
+			require.NoError(f.t, rows.Scan(&r.AccountID, &r.Ref, &r.Version))
 			return r
 		})
 	}
