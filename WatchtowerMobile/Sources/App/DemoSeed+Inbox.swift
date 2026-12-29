@@ -55,7 +55,8 @@ extension DemoSeed {
         }
 
         /// `feed`'s records as `InboxSource` writes them: each folder with its cards' ids in the feed's order and its
-        /// `FolderMore` entries summed (`more`, `more_waiting`, `more_waiting_older`); the cards order-free.
+        /// `FolderMore` entries summed (`more`, `more_waiting`, `more_waiting_older`), the root's with the feed's own
+        /// `setup` and `folded`; the cards order-free.
         static func records(of feed: Feed, now: Date) throws -> [CloudRecord] {
             let encoder = JSONEncoder()
             let cards = feed.cards
@@ -68,6 +69,14 @@ extension DemoSeed {
                     object["more"] = more.reduce(0) { $0 + $1.count }
                     object["more_waiting"] = more.reduce(0) { $0 + $1.waiting }
                     object["more_waiting_older"] = more.reduce(0) { $0 + $1.waitingOlder }
+                }
+                if folder.kind == .root {
+                    if let setup = feed.setup {
+                        object["setup"] = try JSONSerialization.jsonObject(with: try encoder.encode(setup))
+                    }
+                    if let folded = feed.folded {
+                        object["folded"] = folded
+                    }
                 }
                 let payload = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
                 return CloudRecordFactory.record(for: SliceRecord(kind: .inboxFolder, id: String(folder.id), modifiedAt: now, payload: payload))
@@ -478,6 +487,98 @@ extension DemoSeed {
             return Feed(
                 v: 1, builtAt: stamp(now), folders: folders, cards: cards(now: now) + drafts,
                 more: [FolderMore(folderID: approvalsID, count: olderCut, group: "", waiting: olderCut, waitingOlder: olderCut)]
+            )
+        }
+
+        // MARK: Quiet start (quiet start spec §1.4, §1.5, §1.8; mockup screens 8 and 13)
+
+        static let foldedCard = "legacy:folded"
+        /// The demo clearing's moment (`fresh_start_at`).
+        static let freshStartAt: Int64 = 1_798_000_000
+
+        static func setup(_ state: String, freshStart: String = "none", at: Int64 = 0, error: String = "") -> FeedSetup {
+            FeedSetup(state: state, freshStart: freshStart, freshStartAt: at, freshStartError: error, waiting: 0)
+        }
+
+        /// Waiting for me with one message waiting (mockup screens 8 and 13).
+        static func oneWaitingCard(now: Date) -> InboxCard {
+            let (who, text) = ("Colleague A in #release", "Can you look at the release review before noon?")
+            return card(
+                waitingForMe, rootID, .artifact, "Waiting for me", source: "Waiting for me", at: now.addingTimeInterval(-360),
+                living: true, unread: true, pinned: true, waiting: 1,
+                automation: CardAutomation(id: 1, name: "Waiting for me", builtinID: "waiting-for-me", runID: 0),
+                blocks: [list(rows: [
+                    ["title": who, "subtitle": text, "badge": ["text": "1 h", "tone": "neutral"], "link": "", "actions": [],
+                     "ref": ["kind": "inbox_item", "id": 311]]
+                ])],
+                refs: [ref(.inboxItem, 311, waits: true, reply: true, link: "https://example.com/acme/thread/311", trigger: "mention",
+                           title: who, subtitle: text)]
+            )
+        }
+
+        /// Mockup screen 8: an Inbox that is not set up, with one approval and one message waiting. `freshStart` is
+        /// the clearing's state ("none", "pending", "done").
+        static func notSetUpFeed(now: Date, freshStart: String = "none", error: String = "") -> Feed {
+            let text = "On it, the review is done before noon."
+            let approval = card(
+                "a111", approvalsID, .approvalNative, "Send a reply in #release", source: "to #release · \(InboxText.thisIPhone)",
+                at: now.addingTimeInterval(-900), waiting: 1, hash: "args-111",
+                approval: approval("send_slack_message", "Send a reply in #release", text, "args-111", args: slackArgs("#release", text))
+            )
+            return Feed(
+                v: 1, builtAt: stamp(now),
+                folders: [
+                    folder(rootID, .root, "Inbox", parent: nil, position: 0, count: 1, waiting: 1),
+                    folder(approvalsID, .approvals, "Needs approval", parent: rootID, position: 0, count: 1, waiting: 1)
+                ],
+                cards: [oneWaitingCard(now: now), approval],
+                setup: setup("new", freshStart: freshStart, at: freshStart == "done" ? freshStartAt : 0, error: error)
+            )
+        }
+
+        /// Mockup screen 13: the Inbox after its clearing, set up, with one message waiting and `total` items folded
+        /// by the owner's rules, `sent` of them as rows of the folded card (newest first, each with its rule's label).
+        /// The card is shaped as Go sends it (`inboxfeed.foldedCard`, `inboxlegacy.Folded`): each item's title is its
+        /// message's first line and its subtitle "who · where", the facts carry neither, and the document is a note.
+        static func foldedFeed(now: Date, total: Int = 252, sent: Int = 2) -> Feed {
+            let kinds = [
+                (text: "Done, the notes are in the release thread.", rule: "Thread replies in #release", trigger: "thread_reply"),
+                (text: "Reacted to your release summary", rule: "Reactions in #release", trigger: "reaction")
+            ]
+            let rows = (0..<sent).map { index in
+                (id: Int64(800 + index), who: "Colleague \(["B", "C", "D"][index % 3]) · #release", kind: kinds[index % kinds.count],
+                 at: now.addingTimeInterval(-Double(index + 1) * 1_800))
+            }
+            let counted = "\(total) folded"
+            var folded = card(
+                foldedCard, rootID, .legacy, "Folded by your rules", source: "Mentions, DMs and replies", at: rows.first?.at ?? now,
+                blocks: [["type": "text", "markdown": "\(counted) · Mentions, DMs and replies"]],
+                preview: counted,
+                refs: rows.map { row in
+                    var facts = ref(
+                        .inboxItem, row.id, waits: false, reply: true, link: "https://example.com/acme/thread/\(row.id)",
+                        trigger: row.kind.trigger
+                    )
+                    facts.stamp = stamp(row.at)
+                    return facts
+                },
+                legacy: LegacySection(
+                    kind: .messages,
+                    items: rows.map { row in
+                        LegacyItem(
+                            refKind: .inboxItem, id: row.id, title: row.kind.text, subtitle: row.who, preview: "", stamp: stamp(row.at),
+                            end: "", unread: false, high: false, stopped: false, done: false, date: "", rule: row.kind.rule
+                        )
+                    },
+                    attention: [], history: [], historyMore: false, dayTitle: ""
+                )
+            )
+            folded.group = .folded
+            return Feed(
+                v: 1, builtAt: stamp(now),
+                folders: [folder(rootID, .root, "Inbox", parent: nil, position: 0, count: 1, waiting: 1)],
+                cards: [oneWaitingCard(now: now), folded],
+                setup: setup("rules", freshStart: "done", at: freshStartAt), folded: total
             )
         }
 

@@ -314,6 +314,21 @@ extension InboxListEntry {
         )
     }
 
+    /// A row of "Folded by your rules": the message's title, then the label
+    /// of the rule that folds it. It waits for nothing, so it is drawn read
+    /// and names no step; its presses act on its message, as a thread row's do.
+    static func folded(_ card: Card, item: LegacyItem, ref: RefFacts, now: Date, timeZone: TimeZone) -> Self {
+        let key = InboxRefRowModel.key(ref)
+        let stamp = InboxTime.parse(item.stamp)
+        return Self(
+            id: "\(card.id)#\(key)", cardID: card.id, cardClass: .other, refKey: key, style: .session, dot: .read,
+            symbol: "bolt", tint: .tertiary, title: nonEmpty(item.title, ref.title),
+            meta: stamp.map { InboxTime.stamped($0, now: now, timeZone: timeZone) } ?? "",
+            nextStep: nil, status: nil, statusTone: .tertiary, detail: item.rule ?? "", historyLink: nil,
+            canDecideInline: false, older: ref.older, stamp: stamp, ref: ref
+        )
+    }
+
     /// A session row's status and description by kind: the brief and
     /// Watchman keep their own status; another card reads "Read" once read,
     /// else its source (or its count line, "2 unread", when it has no source).

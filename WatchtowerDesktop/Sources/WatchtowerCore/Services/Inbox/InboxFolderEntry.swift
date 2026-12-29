@@ -18,6 +18,9 @@ package enum InboxFolderEntry: Identifiable, Equatable, Sendable {
     case watchman
     case approval(NeedsApprovalItem)
     case builtinNotice(BuiltinUpgradeNotice)
+    /// One message the owner's rules fold, opened from "Folded by your
+    /// rules": its card has no list of its own.
+    case message(HomeFeedInboxRow)
 
     package var id: String {
         switch self {
@@ -30,6 +33,7 @@ package enum InboxFolderEntry: Identifiable, Equatable, Sendable {
         case .watchman: "watchman"
         case let .approval(item): "approval:\(item.key)"
         case let .builtinNotice(notice): "notice:\(notice.builtinID)"
+        case let .message(row): "message:\(row.item.id)"
         }
     }
 
@@ -40,7 +44,7 @@ package enum InboxFolderEntry: Identifiable, Equatable, Sendable {
         case .legacyTracks: .tracks
         case .legacyIdeas: .ideas
         case .legacyMessages: .messages
-        case .artifact, .brief, .legacyDay, .watchman, .approval, .builtinNotice: nil
+        case .artifact, .brief, .legacyDay, .watchman, .approval, .builtinNotice, .message: nil
         }
     }
 
