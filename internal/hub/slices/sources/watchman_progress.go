@@ -64,6 +64,17 @@ type watchmanTask struct {
 	// goal's order.
 	Serves  []int64         `json:"serves"`
 	Changes watchmanChanges `json:"changes"`
+	// Line is a line to the task's agent that did not arrive; absent = none.
+	Line *watchmanLine `json:"line,omitempty"`
+}
+
+// watchmanLine is watchmangoal.LineState.
+type watchmanLine struct {
+	MessageID int64     `json:"message_id"`
+	SessionID int64     `json:"session_id"`
+	State     string    `json:"state"` // queued|delivering|failed
+	Reason    string    `json:"reason,omitempty"`
+	QueuedAt  wire.Time `json:"queued_at"`
 }
 
 // watchmanChanges is watchmangoal.TaskChanges: what the PR cache saw of the
@@ -223,6 +234,9 @@ func phoneProgress(p watchmangoal.Progress, now time.Time) *watchmanProgress {
 		}
 		if it.SinceChange > 0 {
 			t.ChangedAt = &wire.Time{Time: now.Add(-it.SinceChange)}
+		}
+		if l := it.Line; l != nil {
+			t.Line = &watchmanLine{MessageID: l.MessageID, SessionID: l.SessionID, State: l.State, Reason: l.Reason, QueuedAt: wire.Time{Time: l.QueuedAt}}
 		}
 		for _, r := range it.Rounds[max(0, len(it.Rounds)-watchmanRoundsMax):] {
 			round := watchmanRound{Start: wire.Time{Time: r.Start}, SentBack: r.SentBack}

@@ -15,6 +15,7 @@ import (
 	"watchtower/internal/chatstore"
 	"watchtower/internal/db"
 	"watchtower/internal/fsutil"
+	hubslices "watchtower/internal/hub/slices"
 	"watchtower/internal/providers"
 	"watchtower/internal/tower/api"
 )
@@ -52,6 +53,22 @@ func (s tuneSeed) proposal(conv int64, turn, tool, status string) int64 {
 	s.t.Helper()
 	return execID(s.t, s.d, `INSERT INTO agent_actions (tool, args_json, surface, conversation_id, turn_id, status)
 		VALUES (?, '{}', 'inbox_tuning', ?, ?, ?)`, tool, conv, turn, status)
+}
+
+// line is an applied line of a goal chat to an agent and its message row.
+func (s tuneSeed) line(conv int64, turn string) (message int64) {
+	s.t.Helper()
+	wb, err := s.d.CreateWorkbench("acme", s.t.TempDir())
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	message, err = s.d.InsertSessionMessage(context.Background(), db.SessionMessage{WorkbenchID: wb, Kind: "message", Text: "run the tests"})
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	exec(s.t, s.d, `INSERT INTO agent_actions (tool, args_json, surface, conversation_id, turn_id, status, result_json)
+		VALUES ('watchman_agent_line', '{}', 'watchman', ?, ?, 'applied', ?)`, conv, turn, fmt.Sprintf(`{"message_id":%d}`, message))
+	return message
 }
 
 func (s tuneSeed) outcome(message, conv int64, outcome string, line int64) {
@@ -138,6 +155,7 @@ type tuneFeedWire struct {
 		MessageID int64  `json:"message_id"`
 		Line      string `json:"line"`
 		Previous  string `json:"previous"`
+		StateText string `json:"state_text"`
 		Card      string `json:"card"`
 	} `json:"proposals"`
 	Notice string `json:"notice"`
@@ -869,6 +887,34 @@ func TestTuneFeed_RunningReplyOffTheVisibleBranch(t *testing.T) {
 	}
 }
 
+// TestTuneFeed_AgentLineStateRepublishes: the proposal of a goal chat's line
+// to an agent carries what became of the line, and the deliverer's write of
+// the message row alone republishes the record.
+func TestTuneFeed_AgentLineStateRepublishes(t *testing.T) {
+	r := newTuneRig(t)
+	conv, _, _ := branchedGoalFeedChat(t, r)
+	id := r.seed.line(conv, "hub-K1")
+	state := func() string { return r.records(t)[idStr(conv)].Proposals[0].StateText }
+	if got := state(); got != "waiting" {
+		t.Fatalf("queued: %q", got)
+	}
+	if err := r.d.SetSessionMessageHold(context.Background(), id, "agent_busy"); err != nil {
+		t.Fatal(err)
+	}
+	if got := state(); got != "waiting: the agent is busy" {
+		t.Fatalf("held: %q", got)
+	}
+	if err := r.d.SettleSessionMessage(context.Background(), id, db.SessionMessageDelivered, "", chatNow); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := state(), "delivered "+chatNow.Format("15:04"); got != want {
+		t.Fatalf("delivered: %q, want %q", got, want)
+	}
+	if !containsKind(ChangeTables["session_messages"], hubslices.KindTuneFeed) {
+		t.Fatalf("session_messages feeds %v", ChangeTables["session_messages"])
+	}
+}
+
 // TestTuneFeed_WatchmanPayloadMatchesTheKitFixture: a Watchman goal chat's
 // record — branches, a reply with its siblings' ids, the running reply on
 // the other branch, the model pick and the pickable models (#3014 D8b,
@@ -886,6 +932,7 @@ func TestTuneFeed_WatchmanPayloadMatchesTheKitFixture(t *testing.T) {
 	note := execID(t, r.d, `INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id, status, parent_id, client_key)
 		VALUES (?, 'assistant', 'Goal reached', 5, '', 'complete', ?, 'watchman:goal-reached:1')`, conv, stopped)
 	exec(t, r.d, `UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?`, note, conv)
+	r.seed.line(conv, "hub-K1")
 	items, err := r.source().Items(context.Background())
 	if err != nil || len(items) != 1 {
 		t.Fatalf("%d items, %v", len(items), err)

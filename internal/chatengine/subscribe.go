@@ -77,6 +77,9 @@ type Subscription struct {
 	// cardWait is the last read's watch for a browser card filed by another
 	// process, under subMu too (card_waits.go).
 	cardWait *cardWait
+	// lineWaits are the lines to agents of the last read that wait for
+	// delivery, under subMu too (line_state.go).
+	lineWaits map[int64]lineWait
 }
 
 // Subscribe starts a subscription for t. c is the subscriber (a later task
@@ -335,8 +338,8 @@ func (s *Subscription) readFeed() (Feed, error) {
 	}
 	f, err := s.e.Feed(context.Background(), s.t.Conversation, s.t.BeforeMessageID)
 	if err == nil || errors.Is(err, chatstore.ErrConversationGone) {
-		s.e.watchRows(s, f.openEdits, f.helperWaits, f.cardWait)
-		f.openEdits, f.helperWaits, f.cardWait = nil, nil, nil // the engine's now, not the event's
+		s.e.watchRows(s, f)
+		f.openEdits, f.helperWaits, f.cardWait, f.lineWaits = nil, nil, nil, nil // the engine's now, not the event's
 	}
 	if err != nil && !errors.Is(err, chatstore.ErrConversationGone) {
 		s.logFailure(err)

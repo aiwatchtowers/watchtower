@@ -399,6 +399,24 @@ func TestWatchmanChatActions_AgentLineQueued(t *testing.T) {
 	}
 }
 
+// TestAgentLineResult_SaysNotDeliveredYet: the tool's result names the session
+// and the message and says that nothing arrived yet.
+func TestAgentLineResult_SaysNotDeliveredYet(t *testing.T) {
+	e := newChatEnv(t)
+	row := e.decide(t, e.propose(t, agentLineName, e.lineArgs()))
+	require.Equal(t, "applied", row.Status)
+	var got struct {
+		SessionID int64  `json:"session_id"`
+		MessageID int64  `json:"message_id"`
+		State     string `json:"state"`
+		Note      string `json:"note"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(row.ResultJSON), &got))
+	assert.NotZero(t, got.MessageID)
+	assert.Equal(t, "queued", got.State)
+	assert.Equal(t, fmt.Sprintf("Queued for #%d, not delivered yet", got.SessionID), got.Note)
+}
+
 // TestWatchmanChatActions_StatusChangeFailsAfterTheWrite: the write landed,
 // the card did not learn it. The row stays executing, no Apply repeats the
 // write, and a reclaim (`actions apply --force`: executing → failed) does

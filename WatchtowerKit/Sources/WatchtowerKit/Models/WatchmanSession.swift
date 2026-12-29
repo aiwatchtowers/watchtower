@@ -425,6 +425,8 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
         /// The criteria it serves, by id, in the goal's order: those whose judge cited its PR, branch or commits.
         public let serves: [Int64]
         public let changes: Changes
+        /// A line to its agent that waits or did not go in; nil: none.
+        public let line: Line?
 
         public var id: Int64 { targetID }
 
@@ -439,7 +441,8 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
             sessionID: Int64 = 0,
             rounds: [Round] = [],
             serves: [Int64] = [],
-            changes: Changes = Changes()
+            changes: Changes = Changes(),
+            line: Line? = nil
         ) {
             self.targetID = targetID
             self.title = title
@@ -452,13 +455,14 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
             self.rounds = rounds
             self.serves = serves
             self.changes = changes
+            self.line = line
         }
 
         enum CodingKeys: String, CodingKey {
             case targetID = "targetId"
             case title, stage, blocked, snoozedUntil, now, changedAt
             case sessionID = "sessionId"
-            case rounds, serves, changes
+            case rounds, serves, changes, line
         }
 
         public init(from decoder: Decoder) throws {
@@ -474,6 +478,41 @@ public struct WatchmanProgress: Decodable, Hashable, Sendable {
             rounds = try values.decodeIfPresent([Round].self, forKey: .rounds) ?? []
             serves = try values.decodeIfPresent([Int64].self, forKey: .serves) ?? []
             changes = try values.decodeIfPresent(Changes.self, forKey: .changes) ?? Changes()
+            line = try values.decodeIfPresent(Line.self, forKey: .line)
+        }
+    }
+
+    /// A line Watchman sent to an agent that did not arrive.
+    public struct Line: Decodable, Hashable, Sendable {
+        public let messageID: Int64
+        public let sessionID: Int64
+        /// queued, delivering or failed.
+        public let state: String
+        /// Why it failed, or what holds it now ("agent_busy"); "" = not known.
+        public let reason: String
+        public let queuedAt: Date
+
+        public init(messageID: Int64, sessionID: Int64, state: String, reason: String = "", queuedAt: Date) {
+            self.messageID = messageID
+            self.sessionID = sessionID
+            self.state = state
+            self.reason = reason
+            self.queuedAt = queuedAt
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case messageID = "messageId"
+            case sessionID = "sessionId"
+            case state, reason, queuedAt
+        }
+
+        public init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            messageID = try values.decode(Int64.self, forKey: .messageID)
+            sessionID = try values.decode(Int64.self, forKey: .sessionID)
+            state = try values.decode(String.self, forKey: .state)
+            reason = try values.decodeIfPresent(String.self, forKey: .reason) ?? ""
+            queuedAt = try values.decode(Date.self, forKey: .queuedAt)
         }
     }
 

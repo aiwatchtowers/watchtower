@@ -140,7 +140,10 @@
     "stoppable": true,
     "turn_id": "hub-8F1C2B3A-0000-4000-8000-000000000004",
     "started_by": "PHONE-0000-4000-8000-000000000001",
-    "proposals": null,
+    "proposals": [
+      {"action_id": 5, "tool": "watchman_agent_line", "status": "applied", "message_id": 2,
+       "state_text": "waiting: the agent is busy"}
+    ],
     "more": false,
     "branches": true,
     "running_message_id": 3,

@@ -41,8 +41,11 @@ type TaskProgress struct {
 	SinceChange time.Duration `json:"since_change_ns"`
 	// SessionID is the task's live agent session that was active last, 0
 	// without one.
-	SessionID int64   `json:"session_id"`
-	Rounds    []Round `json:"rounds"`
+	SessionID int64 `json:"session_id"`
+	// Line is the line Watchman sent to one of the task's sessions that did
+	// not arrive, nil without one (progress_lines.go).
+	Line   *LineState `json:"line,omitempty"`
+	Rounds []Round    `json:"rounds"`
 	// Serves is the ids of the goal's criteria the task serves, in the goal's
 	// order (progress_changes.go).
 	Serves  []int64     `json:"serves,omitempty"`
@@ -234,6 +237,7 @@ func readProgress(ctx context.Context, tx *sql.Tx, workbench, root, session int6
 		{"changes", s.changes},
 		{"status history", s.history},
 		{"sessions", s.sessions},
+		{"lines", s.lines},
 		{"criteria", s.criteria},
 		{"Watchman items", s.items},
 		{"blocks", s.blocks},

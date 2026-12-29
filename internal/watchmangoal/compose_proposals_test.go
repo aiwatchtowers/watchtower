@@ -105,6 +105,8 @@ func TestWatchmanCompose_LinesSayWhatBecameOfThem(t *testing.T) {
 		e.b.ConversationID, db.WatchmanLineChatKey(waiting, "held:agent_busy"))
 	require.NoError(t, err)
 
+	require.NoError(t, e.d.SetSessionMessageHold(t.Context(), waiting, "agent_busy"))
+
 	system, user, data := composed(t, e.d, e.b.ConversationID, "t1", "Did it arrive?", true)
 	require.Len(t, data.Lines, 3)
 	assert.Equal(t, []int64{failed, delivered, waiting}, []int64{data.Lines[0].MessageID, data.Lines[1].MessageID, data.Lines[2].MessageID})
@@ -116,6 +118,32 @@ func TestWatchmanCompose_LinesSayWhatBecameOfThem(t *testing.T) {
 	assert.NotContains(t, user, "secret words")
 	assert.Contains(t, system, "say queued, never sent or received")
 	assert.Contains(t, system, "except delivery_unknown, unknown_after_restart and not_running")
+}
+
+// TestWatchmanData_LinesListWaitingAndFailed: a waiting line carries what
+// holds it now, also before its chat was told of the hold; a failed one its
+// reason and no hold.
+func TestWatchmanData_LinesListWaitingAndFailed(t *testing.T) {
+	e := newChatEnv(t)
+	insert := func() int64 {
+		id, err := e.d.InsertSessionMessage(t.Context(), db.SessionMessage{WorkbenchID: e.wb, Kind: "message", Text: "secret words",
+			GoalTargetID: sql.NullInt64{Int64: e.target, Valid: true}, GoalArmed: true})
+		require.NoError(t, err)
+		return id
+	}
+	failed, waiting := insert(), insert()
+	for _, id := range []int64{failed, waiting} {
+		require.NoError(t, e.d.SetSessionMessageHold(t.Context(), id, "agent_busy"))
+	}
+	require.NoError(t, e.d.FailQueuedSessionMessage(t.Context(), failed, "not_running"))
+
+	system, user, data := composed(t, e.d, e.b.ConversationID, "t1", "Did it arrive?", true)
+	require.Len(t, data.Lines, 2)
+	assert.Equal(t, []string{"failed", "not_running", ""}, []string{data.Lines[0].State, data.Lines[0].Reason, data.Lines[0].Hold})
+	assert.Equal(t, []string{"queued", "", "agent_busy"}, []string{data.Lines[1].State, data.Lines[1].Reason, data.Lines[1].Hold})
+	assert.Empty(t, data.Lines[1].HeldBy, "the chat was not told yet")
+	assert.Contains(t, user, `"hold":"agent_busy"`)
+	assert.Equal(t, 1, strings.Count(system, "Do not send the same request again while one waits; read the reason."))
 }
 
 // TestWatchmanCompose_TypedLineAndTheCap: a line typed without Return says so

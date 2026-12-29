@@ -36,17 +36,19 @@ package struct WatchmanProgress: Equatable, Sendable, Decodable {
         /// 0: no session.
         package let sessionID: Int64
         package let rounds: [Round]
-        // `serves` and `changes` are decoded to keep Go's golden contract
+        // `serves`, `changes` and `line` are decoded to keep Go's golden contract
         // (internal/watchmangoal/testdata/progress.json); the Mac does not show them.
         /// The criteria it serves, by id, in the goal's order: those whose judge cited its PR, branch or commits.
         package let serves: [Int64]
         package let changes: Changes
+        /// A line to its agent that waits or did not go in; nil: none.
+        package let line: Line?
 
         package var id: Int64 { targetID }
 
         private enum CodingKeys: String, CodingKey {
             case targetID = "target_id", title, stage, blocked, block, snoozedUntil = "snoozed_until", now
-            case sinceChange = "since_change_ns", sessionID = "session_id", rounds, serves, changes
+            case sinceChange = "since_change_ns", sessionID = "session_id", rounds, serves, changes, line
         }
 
         package init(from decoder: Decoder) throws {
@@ -63,6 +65,7 @@ package struct WatchmanProgress: Equatable, Sendable, Decodable {
             rounds = try box.decodeIfPresent([Round].self, forKey: .rounds) ?? []
             serves = try box.decodeIfPresent([Int64].self, forKey: .serves) ?? []
             changes = try box.decodeIfPresent(Changes.self, forKey: .changes) ?? Changes()
+            line = try box.decodeIfPresent(Line.self, forKey: .line)
         }
 
         /// The goal's own target as a row: it is held, and has no tasks.
@@ -79,6 +82,31 @@ package struct WatchmanProgress: Equatable, Sendable, Decodable {
             rounds = []
             serves = []
             changes = Changes()
+            line = nil
+        }
+    }
+
+    /// A line Watchman sent to an agent that did not arrive (Go's `watchmangoal.LineState`).
+    package struct Line: Equatable, Sendable, Decodable {
+        package let messageID: Int64
+        package let sessionID: Int64
+        /// queued, delivering or failed.
+        package let state: String
+        /// Why it failed, or what holds it now ("agent_busy"); "" = not known.
+        package let reason: String
+        package let queuedAt: Date?
+
+        private enum CodingKeys: String, CodingKey {
+            case messageID = "message_id", sessionID = "session_id", state, reason, queuedAt = "queued_at"
+        }
+
+        package init(from decoder: Decoder) throws {
+            let box = try decoder.container(keyedBy: CodingKeys.self)
+            messageID = try box.decode(Int64.self, forKey: .messageID)
+            sessionID = try box.decode(Int64.self, forKey: .sessionID)
+            state = try box.decode(String.self, forKey: .state)
+            reason = try box.decodeIfPresent(String.self, forKey: .reason) ?? ""
+            queuedAt = try box.decodeIfPresent(String.self, forKey: .queuedAt).flatMap(AutomationDates.parse)
         }
     }
 

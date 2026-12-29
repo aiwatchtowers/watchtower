@@ -33,6 +33,7 @@ func TestProgressJSONGolden(t *testing.T) {
 		TargetID: 4, Met: 1, Total: 2, Merged: 0, Tasks: 9, Running: 1, RoundsToday: 1, Decisions: 2, Corrections: 0,
 		Items: []TaskProgress{{
 			TargetID: 6, Title: "Cache", Stage: "review", Now: "Run tests", SinceChange: time.Hour, SessionID: 9,
+			Line:   &LineState{MessageID: 51, SessionID: 9, State: "queued", Reason: "agent_busy", QueuedAt: at},
 			Rounds: []Round{{Start: at}},
 			Serves: []int64{11, 13},
 			Changes: TaskChanges{PR: 42, PRState: "open", Branch: "feature/cache", Additions: &adds, Deletions: &dels,

@@ -110,6 +110,8 @@ public struct ChatApprovalHeader {
     public let external: Bool
     /// Waiting for the owner (orange on the phone), done, failed, or neither.
     public let kind: Kind
+    /// The icon of what became of the action, in `kind`'s tone (a line to an agent); nil draws the style's own.
+    public var icon: String?
     /// The small label before the title: in the chat feed the kind's title ("Run a command") when the title is the
     /// action's headline and says something else (spec 2026-12-06-chat-compact-action-cards goal 5); nil draws none.
     public var label: String?

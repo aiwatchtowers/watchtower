@@ -244,5 +244,10 @@ final class WatchmanGoalPanelTests: XCTestCase {
         XCTAssertFalse(task.changes.isEmpty)
         XCTAssertEqual(task.rounds.map(\.end), [nil])
         XCTAssertEqual(progress.rootSessionID, 9)
+        let line = try XCTUnwrap(task.line)
+        XCTAssertEqual([line.messageID, line.sessionID], [51, 9])
+        XCTAssertEqual([line.state, line.reason], ["queued", "agent_busy"])
+        XCTAssertEqual(line.queuedAt, AutomationDates.parse("2026-12-10T08:00:00Z"))
+        XCTAssertNil(progress.items.last?.line, "absent: none")
     }
 }

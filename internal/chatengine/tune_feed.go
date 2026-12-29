@@ -36,6 +36,10 @@ type TuneProposal struct {
 	// it (clipped to maxResultValueBytes, a cut one ending "…"); omitted for
 	// any other row and when nothing was replaced.
 	Previous string `json:"previous,omitempty"`
+	// StateText is what became of the line an applied watchman_agent_line
+	// queued (FeedAction.StateText); omitted for any other row and when the
+	// message row is gone.
+	StateText string `json:"state_text,omitempty"`
 }
 
 // TuneFeed is a Tune chat read in one snapshot: its newest PageSize messages
@@ -116,7 +120,7 @@ func ReadTuneFeed(ctx context.Context, d *db.DB, conv int64, maxProposals int, n
 		}
 		out.Feed = Feed{Conversation: meta, Messages: msgs, HasMore: more,
 			Artifacts: []FeedArtifact{}, Actions: []FeedAction{}}
-		out.Proposals, err = tuneProposalsTx(ctx, tx, conv, maxProposals)
+		out.Proposals, err = tuneProposalsTx(ctx, tx, conv, maxProposals, now)
 		return err
 	})
 	return out, err
@@ -411,7 +415,7 @@ func rememberOutcomesTx(ctx context.Context, tx *sql.Tx, msgs []FeedMessage) (ma
 
 // tuneProposalsTx is conv's newest limit agent_actions rows, oldest first,
 // each with the reply of the turn that proposed it.
-func tuneProposalsTx(ctx context.Context, tx *sql.Tx, conv int64, limit int) ([]TuneProposal, error) {
+func tuneProposalsTx(ctx context.Context, tx *sql.Tx, conv int64, limit int, now time.Time) ([]TuneProposal, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT a.id, a.tool, a.status, a.surface, a.result_json,
 		       COALESCE((SELECT MIN(m.id) FROM chat_messages m
 		                 WHERE a.turn_id <> '' AND m.conversation_id = a.conversation_id AND m.turn_id = a.turn_id AND m.role = 'assistant'), 0)
@@ -424,6 +428,7 @@ func tuneProposalsTx(ctx context.Context, tx *sql.Tx, conv int64, limit int) ([]
 	}
 	defer func() { _ = rows.Close() }()
 	out := []TuneProposal{}
+	lines := map[int]int64{}
 	for rows.Next() {
 		var p TuneProposal
 		var surface, result string
@@ -433,11 +438,23 @@ func tuneProposalsTx(ctx context.Context, tx *sql.Tx, conv int64, limit int) ([]
 		if p.Status == "applied" {
 			p.Line = ResultLine(p.Tool, surface, result)
 			p.Previous = ResultPrevious(p.Tool, surface, result)
+			if id := lineMessageID(p.Tool, surface, p.Status, result); id != 0 {
+				lines[len(out)] = id
+			}
 		}
 		out = append(out, p)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("reading Tune proposals: %w", err)
+	}
+	states, err := readLinesTx(ctx, tx, lines)
+	if err != nil {
+		return nil, err
+	}
+	for i, id := range lines {
+		if r, ok := states[id]; ok {
+			out[i].StateText = r.text(now.Location())
+		}
 	}
 	slices.Reverse(out)
 	return out, nil

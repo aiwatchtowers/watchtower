@@ -2497,7 +2497,7 @@ CREATE TABLE IF NOT EXISTS session_messages (
     reason            TEXT NOT NULL DEFAULT '',
     delivered_at      TEXT,
     prompt_cleared_at TEXT
-, goal_target_id INTEGER, goal_armed INTEGER NOT NULL DEFAULT 0, notice INTEGER NOT NULL DEFAULT 0);
+, goal_target_id INTEGER, goal_armed INTEGER NOT NULL DEFAULT 0, notice INTEGER NOT NULL DEFAULT 0, hold_reason TEXT NOT NULL DEFAULT '', failed_at TEXT);
 CREATE TABLE IF NOT EXISTS session_outside_touches (
     session_id INTEGER NOT NULL REFERENCES terminal_sessions(id) ON DELETE CASCADE,
     repo_root  TEXT NOT NULL,
@@ -3072,6 +3072,11 @@ CREATE TABLE IF NOT EXISTS automation_pushes (
     notified_at     TEXT,
     queued_at       TEXT NOT NULL,
     updated_at      TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS watchman_long_calls (
+    session_id      INTEGER PRIMARY KEY REFERENCES terminal_sessions(id) ON DELETE CASCADE,
+    call_started_at TEXT NOT NULL,
+    card_at         TEXT
 );
 CREATE TABLE IF NOT EXISTS handback_log (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,

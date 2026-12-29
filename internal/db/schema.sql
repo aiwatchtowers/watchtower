@@ -3035,7 +3035,11 @@ CREATE INDEX IF NOT EXISTS idx_owner_asks_session ON owner_asks(session_id);
 -- indexed and never leaves the Mac. goal_target_id (00234): a Watchman goal
 -- chat's line, typed only while the receiver is still the goal's — handed
 -- over when goal_armed = 1, else in the goal's session tree; NULL for every
--- other sender.
+-- other sender. hold_reason (00282): why a queued row is held now (agent_busy,
+-- needs_approval, prompt_has_text, …); '' = nothing holds it. Its only writer
+-- is the deliverer, when the hold changes; delivery or failure clears it.
+-- failed_at (00282): when the row failed, set by the update that fails it;
+-- NULL = it did not fail, or it failed before 00282.
 CREATE TABLE IF NOT EXISTS session_messages (
     id                INTEGER PRIMARY KEY AUTOINCREMENT,
     workbench_id      INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -3050,7 +3054,9 @@ CREATE TABLE IF NOT EXISTS session_messages (
     prompt_cleared_at TEXT,
     goal_target_id    INTEGER,
     goal_armed        INTEGER NOT NULL DEFAULT 0,
-    notice            INTEGER NOT NULL DEFAULT 0 -- 1 = the deliverer's notice to a sender: never wakes (00236)
+    notice            INTEGER NOT NULL DEFAULT 0, -- 1 = the deliverer's notice to a sender: never wakes (00236)
+    hold_reason       TEXT NOT NULL DEFAULT '',
+    failed_at         TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_session_messages_state ON session_messages(state);
 CREATE INDEX IF NOT EXISTS idx_session_messages_to ON session_messages(to_session_id, state);
@@ -4513,6 +4519,15 @@ CREATE TABLE IF NOT EXISTS watchman_criteria (
 CREATE TABLE IF NOT EXISTS watchman_cleared_goals (
     target_id INTEGER PRIMARY KEY REFERENCES targets(id) ON DELETE CASCADE,
     revision  INTEGER NOT NULL
+);
+
+-- The long call of a session Watchman was told about (00282): one row per
+-- session, its open tool call by start time. card_at = when the owner got a
+-- card about that call; NULL = none. The daemon is its only writer.
+CREATE TABLE IF NOT EXISTS watchman_long_calls (
+    session_id      INTEGER PRIMARY KEY REFERENCES terminal_sessions(id) ON DELETE CASCADE,
+    call_started_at TEXT NOT NULL,
+    card_at         TEXT
 );
 
 -- Append-only: a criterion's History and the timeline. No FK: the daemon's

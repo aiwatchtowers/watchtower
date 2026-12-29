@@ -5,6 +5,7 @@
     {
       "target_id": 6, "title": "Cache", "stage": "review", "blocked": false, "now": "Run tests",
       "since_change_ns": 3600000000000, "session_id": 9,
+      "line": {"message_id": 51, "session_id": 9, "state": "queued", "reason": "agent_busy", "queued_at": "2026-12-10T08:00:00Z"},
       "rounds": [{"start": "2026-12-10T08:00:00Z", "sent_back": false}],
       "serves": [11, 13],
       "changes": {"pr": 42, "pr_state": "open", "branch": "feature/cache", "additions": 212, "deletions": 38,
