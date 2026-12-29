@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -238,6 +239,80 @@ func TestSessionWork_NewerMainTakenIn(t *testing.T) {
 	assert.False(t, w.FromWorktreeStart)
 }
 
+// TestSessionWork_BaseByHistory: the work is what came since the worktree was
+// cut, merged since or not, and without what main brought in; a list that can
+// hold that is not marked as counted from the cut.
+func TestSessionWork_BaseByHistory(t *testing.T) {
+	const mine, more, theirs, taken = "feat: mine", "feat: more", "feat: another's", "take in main"
+	for name, c := range map[string]struct {
+		steps   []string
+		commits []string // counted; theirs among them = b.txt is too
+		since   string   // the subject of the commit counted from
+		marked  bool
+	}{
+		"merged and stopped":         {[]string{"work", "merge"}, []string{mine}, "start", true},
+		"merged, then continued":     {[]string{"work", "merge", "more"}, []string{more, mine}, "start", true},
+		"merged twice":               {[]string{"work", "merge", "more", "merge"}, []string{more, mine}, "start", true},
+		"merged, main went on":       {[]string{"work", "merge", "main"}, []string{mine}, "start", true},
+		"newer main merged in":       {[]string{"work", "main", "take"}, []string{taken, mine}, theirs, false},
+		"rebased on a newer main":    {[]string{"work", "main", "rebase"}, []string{mine}, theirs, false},
+		"merged in, then merged":     {[]string{"work", "main", "take", "merge"}, []string{taken, mine}, theirs, false},
+		"rebased, then merged":       {[]string{"work", "main", "rebase", "merge"}, []string{mine}, theirs, false},
+		"newer main not on origin":   {[]string{"origin", "work", "main", "take"}, []string{taken, mine}, theirs, false},
+		"rebased, main forwarded":    {[]string{"work", "main", "rebase", "forward"}, []string{mine, theirs}, "start", false},
+		"only forwarded to main":     {[]string{"main", "take"}, []string{theirs}, "start", false},
+		"cut, main has gone nowhere": {[]string{"work"}, []string{mine}, "start", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := newWorkFx(t)
+			at := map[string]string{"start": fx.head()}
+			exec(t, fx.d, `UPDATE terminal_sessions SET worktree_base = ? WHERE id = ?`, at["start"], fx.in)
+			onMain := func(do func()) {
+				gitRun(t, fx.dir, "checkout", "-q", "main")
+				do()
+				gitRun(t, fx.dir, "checkout", "-q", "wt/billing")
+			}
+			for _, step := range c.steps {
+				switch step {
+				case "origin":
+					gitRun(t, fx.dir, "update-ref", "refs/remotes/origin/main", "main")
+				case "work":
+					fx.write("a.txt", "one\nTWO\n")
+					fx.commit(mine)
+				case "more":
+					fx.write("a.txt", "one\nTWO\nthree\n")
+					fx.commit(more)
+				case "main":
+					onMain(func() {
+						fx.write("b.txt", "another's\n")
+						fx.commit(theirs)
+						at[theirs] = fx.head()
+					})
+				case "take":
+					gitRun(t, fx.dir, "merge", "-q", "-m", taken, "main")
+				case "rebase":
+					gitRun(t, fx.dir, "rebase", "-q", "main")
+				case "merge":
+					onMain(func() { gitRun(t, fx.dir, "merge", "-q", "--no-ff", "-m", "merge", "wt/billing") })
+				case "forward":
+					onMain(func() { gitRun(t, fx.dir, "merge", "-q", "--ff-only", "wt/billing") })
+				default:
+					t.Fatalf("no step %q", step)
+				}
+			}
+			w := fx.work()
+			assert.ElementsMatch(t, c.commits, w.Commits)
+			assert.Equal(t, at[c.since], w.BaseCommit)
+			assert.Equal(t, c.marked, w.FromWorktreeStart)
+			for path, subject := range map[string]string{"a.txt": mine, "b.txt": theirs} {
+				counted := slices.Contains(c.commits, subject)
+				assert.Equal(t, counted, slices.ContainsFunc(w.Files, func(f workedFile) bool { return f.Path == path }), path)
+				assert.Equal(t, counted, len(fx.file(map[string]any{"path": path, "mode": "diff"}).Lines) > 0, "the diff of "+path)
+			}
+		})
+	}
+}
+
 // gitStub is ToolDeps.git for a script with body in place of git.
 func gitStub(t *testing.T, body string) func() (string, bool) {
 	t.Helper()
@@ -340,6 +415,7 @@ func ghAnswer(asked *[]string) func(context.Context, string, string, ...string) 
 func TestSessionWork_FolderGone(t *testing.T) {
 	fx := newWorkFx(t)
 	home := t.TempDir()
+	gitRun(t, home, "init", "-q")
 	exec(t, fx.d, `UPDATE projects SET folder_path = ? WHERE id = ?`, home, fx.wb)
 	exec(t, fx.d, `UPDATE terminal_sessions SET workbench_folder_id = NULL, folder_path = ?, worktree_branch = 'wt/billing' WHERE id = ?`,
 		filepath.Join(home, "gone"), fx.in)
@@ -428,11 +504,35 @@ func TestSessionWork_GhFailsGivesCachedPR(t *testing.T) {
 	stale(12, "MERGED")
 }
 
+// TestSessionWork_NoRepositoryNoGh: in a folder that is no repository gh is
+// not asked; the stored PR stands in, with no error.
+func TestSessionWork_NoRepositoryNoGh(t *testing.T) {
+	fx := newWorkFx(t)
+	plain := t.TempDir()
+	if gitbin.InsideRepository(plain) {
+		t.Skip("the temp dir is inside a repository")
+	}
+	exec(t, fx.d, `UPDATE terminal_sessions SET folder_path = ?, worktree_branch = 'wt/billing' WHERE id = ?`, plain, fx.in)
+	exec(t, fx.d, `UPDATE targets SET pr = '#12' WHERE id = ?`, fx.goal)
+	folder, err := fx.d.SessionFolderID(context.Background(), fx.in)
+	require.NoError(t, err)
+	require.NoError(t, fx.d.UpsertPRState(db.PRState{WorkbenchID: fx.wb, FolderID: folder, Ref: "pr:12", State: "merged",
+		PRNumber: sql.NullInt64{Int64: 12, Valid: true}, CheckedAt: "2026-12-01T10:00:00Z"}))
+	fx.deps.RunGh = func(context.Context, string, string, ...string) ([]byte, error) {
+		t.Error("gh ran")
+		return nil, nil
+	}
+	w := fx.work()
+	assert.True(t, w.NoRepository)
+	assert.Equal(t, &workPR{Number: 12, State: "MERGED", Stale: true}, w.PR)
+}
+
 // TestSessionWork_NoGitNoGh: gh would run the git that is not there, which
 // on a new Mac opens the install dialog.
 func TestSessionWork_NoGitNoGh(t *testing.T) {
 	fx := newWorkFx(t)
 	home := t.TempDir()
+	gitRun(t, home, "init", "-q")
 	exec(t, fx.d, `UPDATE projects SET folder_path = ? WHERE id = ?`, home, fx.wb)
 	exec(t, fx.d, `UPDATE terminal_sessions SET workbench_folder_id = NULL, folder_path = ?, worktree_branch = 'wt/billing' WHERE id = ?`,
 		filepath.Join(home, "gone"), fx.in)
@@ -610,11 +710,14 @@ func TestSessionFile_DiffOfDeletedFile(t *testing.T) {
 	require.NoError(t, os.Mkdir(filepath.Join(fx.dir, "sub"), 0o700))
 	fx.write("sub/c.txt", "gone\n")
 	fx.write("secret.txt", "TOKEN\n")
+	require.NoError(t, os.Mkdir(filepath.Join(fx.dir, "a blob b"), 0o700))
+	fx.write("a blob b/d.txt", "unjudged\n")
 	fx.commit("more")
 	gitRun(t, fx.dir, "checkout", "-q", "wt/billing")
 	gitRun(t, fx.dir, "merge", "-q", "main")
 	fx.write(".gitignore", ".env\nsecret.txt\n")
 	require.NoError(t, os.RemoveAll(filepath.Join(fx.dir, "sub")))
+	require.NoError(t, os.RemoveAll(filepath.Join(fx.dir, "a blob b")))
 	require.NoError(t, os.Remove(filepath.Join(fx.dir, "secret.txt")))
 	require.NoError(t, os.Remove(filepath.Join(fx.dir, "a.txt")))
 	for path, line := range map[string]string{"a.txt": "-two", "sub/c.txt": "-gone"} {
@@ -625,7 +728,9 @@ func TestSessionFile_DiffOfDeletedFile(t *testing.T) {
 		require.EqualError(t, err, "no such file in the folder")
 	}
 	fx.refused("session_file", map[string]any{"session_id": fx.in, "path": "never.txt", "mode": "diff"}, "no such file in the folder, now or at the base")
-	fx.refused("session_file", map[string]any{"session_id": fx.in, "path": "sub", "mode": "diff"}, "the path is not a file at the base")
+	for _, dir := range []string{"sub", "a blob b"} {
+		fx.refused("session_file", map[string]any{"session_id": fx.in, "path": dir, "mode": "diff"}, "the path is not a file at the base")
+	}
 
 	// .gitignore rules once the deletion is staged: until then git tracks the
 	// file, and a tracked file is readable there too.

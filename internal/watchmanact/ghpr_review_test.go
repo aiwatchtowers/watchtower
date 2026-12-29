@@ -98,6 +98,42 @@ func TestReadPRWork_CommentOnLine(t *testing.T) {
 		{Author: "colleague", Body: "thanks", At: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)}}, pr.Comments)
 }
 
+// TestReadPRWork_CountsPastThePage: the count goes on where the page of
+// comments on lines ends, else a new one would not change it. A count that
+// fails is told and leaves the page.
+func TestReadPRWork_CountsPastThePage(t *testing.T) {
+	page := make([]map[string]any, 100)
+	for i := range page {
+		page[i] = map[string]any{"user": map[string]any{"login": "colleague"}, "body": fmt.Sprintf("line %d", i), "path": "src/a.go",
+			"created_at": "2026-12-01T10:00:00Z"}
+	}
+	list, err := json.Marshal(page)
+	require.NoError(t, err)
+	for name, c := range map[string]struct {
+		count, wantErr string
+		want           int
+	}{
+		"counted":  {`echo '{"number":7,"review_comments":150}'`, "", 150},
+		"gh fails": {`echo 'HTTP 502' >&2; exit 1`, "HTTP 502", 100},
+		"not JSON": {`echo '{'`, "decoding the count", 100},
+		"no count": {`echo '{}'`, "no count of the comments", 100},
+	} {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "pr.json"), []byte(`{"number":7,"url":"https://github.com/acme/web/pull/7","state":"OPEN"}`), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "list.json"), list, 0o600))
+		run := stubGH(t, `case "$*" in "pr "*) cat pr.json;; *"/comments?"*) cat list.json;; *"/pulls/7") `+c.count+`;; *) exit 9;; esac`)
+		pr, err := ReadPRWork(context.Background(), run, dir, "wt/billing")
+		require.NoError(t, err, name)
+		if c.wantErr == "" {
+			require.NoError(t, pr.LineCommentsErr, name)
+		} else {
+			require.ErrorContains(t, pr.LineCommentsErr, c.wantErr, name)
+		}
+		assert.Equal(t, c.want, pr.CommentCount, name)
+		assert.Len(t, pr.Comments, 20, name)
+	}
+}
+
 // TestReadPRWork_LineCommentsFail: the second read's failure leaves the
 // first one's answer, and is told.
 func TestReadPRWork_LineCommentsFail(t *testing.T) {

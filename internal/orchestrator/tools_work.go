@@ -68,7 +68,7 @@ type sessionWork struct {
 	BaseBranch   string `json:"base_branch"`
 	// BaseCommit is what the commits and files are counted from.
 	// FromWorktreeStart: it is where the session's worktree was cut, which
-	// need not be on BaseBranch.
+	// need not be on BaseBranch, and nothing of BaseBranch came in since.
 	BaseCommit        string `json:"base_commit,omitempty"`
 	FromWorktreeStart bool   `json:"from_worktree_start,omitempty"`
 
@@ -96,7 +96,8 @@ type workPR struct {
 	ReviewDecision string        `json:"review_decision,omitempty"`
 	Comments       []workComment `json:"comments,omitempty"`
 	CommentCount   int           `json:"comment_count,omitempty"`
-	// LineCommentsError: Comments lacks those on lines of the diff.
+	// LineCommentsError: Comments lacks those on lines of the diff, or
+	// CommentCount the older ones of them.
 	LineCommentsError string `json:"line_comments_error,omitempty"`
 
 	Stale bool   `json:"stale,omitempty"`
@@ -133,7 +134,8 @@ func sessionWorkTool(deps ToolDeps) *tools.Tool {
 		"What a session of this goal has done: its branch, the commits and changed files since the base branch, how many files are uncommitted, "+
 			"and its pull request with checks, review decision and newest comments. "+
 			"from_worktree_start: commits and files are counted from base_commit, where the session's worktree was cut, not from base_branch. "+
-			"pr.stale: only the stored number and state are known. pr.line_comments_error: comments on lines of code could not be read. "+
+			"Without it they can include other people's. "+
+			"pr.stale: only the stored number and state are known. pr.line_comments_error: comments on lines of code could not be read or counted. "+
 			"folder_gone: the session's folder is removed.",
 		func(a *sessionWorkArgs) (int64, error) { return a.SessionID, nil },
 		func(ctx context.Context, d *db.DB, s *db.TerminalSession, _ sessionWorkArgs) (any, error) {
@@ -287,7 +289,8 @@ func readWorkPR(ctx context.Context, d *db.DB, deps ToolDeps, s *db.TerminalSess
 			return nil, err
 		}
 	}
-	if deps.RunGh == nil || branch == "" || !there {
+	// In a folder that is no repository gh could only fail.
+	if deps.RunGh == nil || branch == "" || !there || !gitbin.InsideRepository(dir) {
 		return storedPR(ctx, d, s, targetPR, branch)
 	}
 	pr, err := askGh(ctx, deps, dir, branch)
@@ -474,12 +477,14 @@ func diffLines(ctx context.Context, deps ToolDeps, folder *foldertools.Folder, s
 	// under it, and none of those was judged.
 	pathspec := ":(literal)" + file.Rel
 	entry, err := g.run(ctx, "ls-tree", "-z", base.commit, "--", pathspec)
+	meta, _, _ := strings.Cut(entry, "\t") // mode, type and object, then the path
+	kind := strings.Fields(meta)
 	switch {
 	case err != nil:
 		return nil, false, err
 	case entry == "" && file.Missing:
 		return nil, false, errNoFile
-	case entry != "" && !strings.Contains(entry, " blob "):
+	case entry != "" && (len(kind) != 3 || kind[1] != "blob"):
 		return nil, false, errWasFolder
 	}
 	page := linePage{skip: a.Offset}
@@ -690,15 +695,16 @@ type workBase struct {
 // base finds the default branch (origin/HEAD's, else main, else master;
 // origin's branch before the local one) and the base: worktreeBase while HEAD
 // still holds it, else the merge-base with the default branch. So a branch
-// that is merged already keeps its work. The one exception is a merge-base
-// past worktreeBase that is not HEAD: the branch has taken in a newer default
-// branch, whose commits are not the session's.
+// that is merged already keeps its work. A branch that has taken in a newer
+// default branch is measured from the newest commit of it, as those before are
+// not the session's. Where that is HEAD itself, after a fast-forward one way
+// or the other, whose commits they are cannot be told: worktreeBase, unmarked.
 func (g gitIn) base(ctx context.Context, worktreeBase string) (workBase, error) {
 	head, ok, err := g.commit(ctx, "HEAD")
 	if err != nil || !ok {
 		return workBase{}, err
 	}
-	b, err := g.mergeBase(ctx)
+	b, refs, err := g.mergeBase(ctx)
 	if err != nil || worktreeBase == "" || strings.Trim(worktreeBase, "0123456789abcdef") != "" {
 		return b, err
 	}
@@ -708,20 +714,51 @@ func (g gitIn) base(ctx context.Context, worktreeBase string) (workBase, error) 
 	if _, ok, err := g.ask(ctx, "merge-base", "--is-ancestor", worktreeBase, "HEAD"); err != nil || !ok {
 		return b, err // the branch was rewritten since
 	}
-	if b.commit != "" && b.commit != head && b.commit != worktreeBase {
-		if _, past, err := g.ask(ctx, "merge-base", "--is-ancestor", worktreeBase, b.commit); err != nil || past {
-			return b, err
+	cut := workBase{branch: b.branch, commit: worktreeBase}
+	for _, ref := range refs {
+		taken, err := g.takenIn(ctx, ref)
+		switch {
+		case err != nil:
+			return workBase{}, err
+		case taken == worktreeBase:
+			continue
+		case taken == "" || taken == head:
+			return cut, nil
+		}
+		if _, before, err := g.ask(ctx, "merge-base", "--is-ancestor", taken, worktreeBase); err != nil {
+			return workBase{}, err
+		} else if !before {
+			return workBase{branch: b.branch, commit: taken}, nil
 		}
 	}
-	return workBase{branch: b.branch, commit: worktreeBase, worktree: true}, nil
+	cut.worktree = true
+	return cut, nil
 }
 
-// mergeBase is the default branch and HEAD's merge-base with it.
-func (g gitIn) mergeBase(ctx context.Context) (workBase, error) {
+// takenIn is the newest commit of ref's own line that HEAD holds, "" = none.
+// That line is the first parents: a branch merged into ref is not on it, so
+// this stays where it was when the session's branch is merged, as the
+// merge-base does not.
+func (g gitIn) takenIn(ctx context.Context, ref string) (string, error) {
+	lacks, err := g.run(ctx, "rev-list", "--first-parent", ref, "^HEAD")
+	if err != nil {
+		return "", err
+	}
+	newest := ref
+	if line := strings.Fields(lacks); len(line) > 0 {
+		newest = line[len(line)-1] + "^"
+	}
+	sha, _, err := g.commit(ctx, newest)
+	return sha, err
+}
+
+// mergeBase is the default branch and HEAD's merge-base with it, and the refs
+// that branch has here.
+func (g gitIn) mergeBase(ctx context.Context) (b workBase, refs []string, err error) {
 	names := []string{"main", "master"}
 	remote, ok, err := g.ask(ctx, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
 	if err != nil {
-		return workBase{}, err
+		return workBase{}, nil, err
 	}
 	if ok {
 		names = append([]string{strings.TrimPrefix(remote, "refs/remotes/origin/")}, names...)
@@ -733,14 +770,20 @@ func (g gitIn) mergeBase(ctx context.Context) (workBase, error) {
 				sha, ok, err = g.ask(ctx, "merge-base", "HEAD", ref)
 			}
 			if err != nil {
-				return workBase{}, err
+				return workBase{}, nil, err
 			}
-			if ok {
-				return workBase{branch: n, commit: sha}, nil
+			if !ok {
+				continue
+			}
+			if refs = append(refs, ref); len(refs) == 1 {
+				b = workBase{branch: n, commit: sha}
 			}
 		}
+		if len(refs) > 0 {
+			return b, refs, nil
+		}
 	}
-	return workBase{}, nil
+	return workBase{}, nil, nil
 }
 
 // commit is the commit rev names; no when there is none.

@@ -33,15 +33,19 @@ func StubPIDs(t testing.TB, fifo string, result <-chan error) (stub, child int) 
 		_ = pipe.Close()
 		line <- text
 	}()
-	var text string
+	var (
+		text  string
+		ended bool
+		early error
+	)
 	select {
 	case text = <-line:
-	case err := <-result:
+	case early = <-result:
+		ended = true
 		_, _ = pipe.WriteString("\n") // frees the reader
 		if text = <-line; strings.TrimSpace(text) == "" {
-			t.Fatalf("the call ended before the stub started: %v", err)
+			t.Fatalf("the call ended before the stub started: %v", early)
 		}
-		t.Errorf("the call did not wait for the stub: %v", err)
 	}
 	pids := strings.Fields(text)
 	if len(pids) != 2 {
@@ -52,6 +56,9 @@ func StubPIDs(t testing.TB, fifo string, result <-chan error) (stub, child int) 
 	}
 	if child, err = strconv.Atoi(pids[1]); err != nil {
 		t.Fatalf("the child's pid: %v", err)
+	}
+	if ended { // its one result is taken: a caller that went on would wait for it
+		t.Fatalf("the call did not wait for the stub: %v", early)
 	}
 	return stub, child
 }
