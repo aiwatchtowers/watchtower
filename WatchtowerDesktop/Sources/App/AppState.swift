@@ -580,6 +580,8 @@ final class AppState {
     /// The tower's queued daemon start; a second Retry waits for it.
     @ObservationIgnored var towerDaemonStart: Task<Void, Never>?
     @ObservationIgnored var wireAppDatabaseOverride: ((DatabaseManager) -> Void)?
+    /// Takes the place of serving the agent browser: no test takes a socket for the process.
+    @ObservationIgnored var serveAgentBrowserOverride: ((DatabasePool) -> Void)?
     @ObservationIgnored var automationsRunnerOverride: (any CLIRunnerProtocol)? // tests: Automations' CLI
     /// `shutdownChat()`'s CLI fallback; tests record it instead.
     @ObservationIgnored var chatShutdownCLI: @MainActor () async -> Void = { await DaemonManager.chatShutdownBounded() }

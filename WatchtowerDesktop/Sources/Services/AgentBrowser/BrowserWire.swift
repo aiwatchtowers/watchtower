@@ -69,6 +69,8 @@ enum BrowserWire {
         let cwd: String
         let key: String
         let pid: Int
+        /// The token of a connect run; no session or chat says one.
+        var token: String?
         let v: Int
     }
 
@@ -178,18 +180,22 @@ enum BrowserWire {
     }
 }
 
-/// Whose browser it is: one instance per workbench session or per chat.
+/// Whose browser it is: one instance per workbench session, per chat or per run of the
+/// connect assistant.
 enum BrowserKey: Hashable, Sendable {
     case session(Int64)
     case chat(Int64)
+    case connect(Int64)
 
-    /// `session:<id>` or `chat:<id>` with a positive id in its plain form.
+    /// `session:<id>`, `chat:<id>` or `connect:<run>` with a positive id in its plain form.
     init?(wire: String) {
         let parts = wire.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
         guard parts.count == 2, let id = Int64(parts[1]), id > 0, String(id) == parts[1] else { return nil }
         switch parts[0] {
         case "session": self = .session(id)
         case "chat": self = .chat(id)
+        // The app's run numbers are below 2^53.
+        case "connect" where id < 1 << 53: self = .connect(id)
         default: return nil
         }
     }
@@ -198,6 +204,15 @@ enum BrowserKey: Hashable, Sendable {
         switch self {
         case let .session(id): "session:\(id)"
         case let .chat(id): "chat:\(id)"
+        case let .connect(run): "connect:\(run)"
+        }
+    }
+
+    /// The connect run it is of; nil for a session or a chat.
+    var connectRun: Int64? {
+        switch self {
+        case .session, .chat: nil
+        case let .connect(run): run
         }
     }
 }

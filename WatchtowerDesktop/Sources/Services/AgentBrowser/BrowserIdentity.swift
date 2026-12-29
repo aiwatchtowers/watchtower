@@ -5,12 +5,15 @@ import WatchtowerCore
 /// Who may have a browser: the session or chat behind a key, the switch that
 /// governs it, and the folder the caller must stand in. Of the chats only those of
 /// the main AI Chat have one. The Swift twin of Go's `browserSession` and `BigChat`;
-/// the CLI checks first, the app checks again.
+/// the CLI checks first, the app checks again. A connect run is known only to
+/// `connectRuns`: it has no row to look up, no switch and no folder of its own.
 struct BrowserIdentity: Sendable {
     let pool: DatabasePool
     /// The workspace database's path (a chat's own folder is next to it).
     let dbPath: String
     var agentConfigDir = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"] ?? ""
+    /// Shared with the host, which alone writes it.
+    var connectRuns = BrowserConnectRuns()
 
     enum Standing: Equatable, Sendable {
         case live
@@ -24,7 +27,11 @@ struct BrowserIdentity: Sendable {
 
     /// The refusal for a hello, nil when the caller may go on. A failed read
     /// refuses: it is never taken for "allowed" or for "not found".
-    func refusal(of key: BrowserKey, cwd: String) -> BrowserWire.Failure? {
+    func refusal(of key: BrowserKey, cwd: String, token: String? = nil) -> BrowserWire.Failure? {
+        if let run = key.connectRun {
+            // The same words for every reason: a caller learns nothing about the token.
+            return connectRuns.standing(of: run, token: token) ? nil : Self.refusal(.gone, key)
+        }
         do {
             // One read for both. Spelled out: an older compiler fails on an inferred
             // closure whose results are named like the methods it calls.
@@ -53,6 +60,7 @@ struct BrowserIdentity: Sendable {
             switch key {
             case .session: .init(.off, "the agent browser is off for this workbench")
             case .chat: .init(.off, "the agent browser is off for this chat")
+            case .connect: .init(.off, "the agent browser is off for this connection")
             }
         }
     }
@@ -76,6 +84,8 @@ struct BrowserIdentity: Sendable {
             guard type.isEmpty else { return .notBig }
             let on = try Bool.fetchOne(db, sql: "SELECT chats FROM agent_browser_settings WHERE id = 1") ?? true
             return on ? .live : .off
+        case let .connect(run):
+            return connectRuns.isLive(run) ? .live : .gone
         }
     }
 
@@ -110,6 +120,9 @@ struct BrowserIdentity: Sendable {
         case let .chat(id):
             let dir = dbPath as NSString
             return .exactly([dir.deletingLastPathComponent, "chat-work", dir.lastPathComponent, String(id)].joined(separator: "/"))
+        case .connect:
+            // Never asked for: its token stands for the folder.
+            return .under([])
         }
     }
 

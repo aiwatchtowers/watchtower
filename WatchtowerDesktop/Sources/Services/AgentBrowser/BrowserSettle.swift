@@ -11,6 +11,7 @@ final class BrowserRun {
     private let deadline: ContinuousClock.Instant
     private let replacements: Int
     private let crashes: Int
+    private let cuts: Int
     private let foreignLoads: Int
     private let duringSignin: DuringSignin
     private var script: Int?
@@ -53,7 +54,7 @@ final class BrowserRun {
         self.instance = instance
         self.boundary = boundary
         self.deadline = deadline
-        (replacements, crashes) = (boundary.replacements, instance.crashes)
+        (replacements, crashes, cuts) = (boundary.replacements, instance.crashes, instance.cuts)
     }
 
     var left: Duration { now().duration(to: deadline) }
@@ -86,6 +87,7 @@ final class BrowserRun {
     /// that crashed, though WebKit calls both the end of its process.
     func check() throws {
         if let closed = instance.closed { throw closed }
+        try instance.checkCut(cuts)
         try checkSignin()
         if boundary.replacements != replacements {
             // What acts may have done its work: to repeat it blindly could do it twice.
@@ -100,6 +102,7 @@ final class BrowserRun {
     /// For the commands that look at the page. A foreign page let through since the
     /// command began counts: nobody can tell what the result has seen.
     func checkSignin() throws {
+        try instance.checkCut(cuts)
         guard duringSignin != .allowed else { return }
         if boundary.replacements != replacements {
             throw BrowserWire.Failure(.failed, "the owner's page closed when the browser came back; repeat the command")

@@ -352,6 +352,47 @@ final class BrowserWheelTests: XCTestCase {
         try await browser.assertClosed()
     }
 
+    // MARK: - A connect run that is over
+
+    private func retired() async throws -> BoundaryFixture {
+        let browser = try await BoundaryFixture(connect: 7, wheelClock: clock)
+        made.append(browser)
+        try await browser.open(html: Self.button)
+        browser.host.retireConnectRun(7)
+        XCTAssertEqual(browser.instance.wheel.holder, .owner)
+        return browser
+    }
+
+    /// The last page is the owner's for as long as he likes.
+    func testTimerIsOffForARetiredConnectRun() async throws {
+        let browser = try await retired()
+        browser.instance.wheel.ownerInput(at: browser.space.now)
+        XCTAssertEqual(clock.sleeperCount, 0)
+        clock.advance(by: .seconds(5000))
+        XCTAssertEqual(browser.instance.wheel.holder, .owner)
+        XCTAssertTrue(browser.host.connectRunHasBrowser(7))
+        XCTAssertEqual(browser.view.url?.absoluteString, "http://allowed.example.com/page")
+        let refused = try await browser.command("read")
+        XCTAssertEqual(refused.error?.code, .unknownKey)
+        browser.host.retireConnectRun(7)
+        XCTAssertTrue(browser.host.connectRunHasBrowser(7), "a second time is nothing")
+    }
+
+    /// D15: nobody is left to give it back to, so he is done with it.
+    func testGiveBackClosesARetiredConnectRunsBrowser() async throws {
+        let browser = try await retired()
+        var ended: [Int64] = []
+        browser.host.onConnectRunEnded = { ended.append($0) }
+        let grant = try XCTUnwrap(browser.instance.grant?.id)
+        browser.instance.wheel.giveBack()
+        XCTAssertEqual(ended, [7])
+        XCTAssertFalse(browser.host.connectRunHasBrowser(7))
+        XCTAssertEqual(browser.instance.closed?.code, .closed)
+        try await eventually("the grant ends") { try browser.space.endedAt(grant) != nil }
+        browser.instance.wheel.giveBack()
+        XCTAssertEqual(ended, [7], "once")
+    }
+
     /// The CLI's clear of a result does not close what the owner is using.
     func testForgottenSigninLeavesTheOwnersPage() async throws {
         let browser = try await fixture()

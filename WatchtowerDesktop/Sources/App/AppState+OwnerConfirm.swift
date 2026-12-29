@@ -12,7 +12,8 @@ private enum OwnerConfirmHost {
 /// The process's agent browsers; nil while another app serves them.
 @MainActor
 enum AgentBrowserHome {
-    fileprivate static var attempted = false
+    /// Set by the first try of the process (a test puts it back).
+    static var attempted = false
     fileprivate(set) static var host: BrowserHost? {
         didSet { panels.host = host }
     }
@@ -35,10 +36,12 @@ extension AppState {
 
     /// Serves the agent browser to `watchtower browser`. A second app of the
     /// same workspace runs none: the commands keep reaching the first. Once per
-    /// process.
+    /// process, from whichever comes first: onboarding, whose connect assistant
+    /// has a browser too, or the main window.
     func startAgentBrowser(dbPool: DatabasePool) {
         guard !AgentBrowserHome.attempted else { return }
         AgentBrowserHome.attempted = true
+        if let serveAgentBrowserOverride { return serveAgentBrowserOverride(dbPool) }
         let host = BrowserHost(dbPath: dbPool.path, store: BrowserGrantStore(pool: dbPool))
         do {
             try host.start()

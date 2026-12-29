@@ -29,6 +29,49 @@ final class ConnectEntryPointsTests: XCTestCase {
         ConnectionAccountState(name: name, isOK: ok, status: ok ? "ok" : "error", error: error)
     }
 
+    // MARK: - The browser of the assistant
+
+    /// The app state's browser host starts are recorded in place of a real one; the
+    /// process's own mark is put back.
+    private func recordingBrowserStarts(
+        _ manager: DatabaseManager, _ body: (AppState, () -> [String]) async throws -> Void
+    ) async rethrows {
+        let attempted = AgentBrowserHome.attempted
+        defer { AgentBrowserHome.attempted = attempted }
+        AgentBrowserHome.attempted = false
+        let open: @Sendable () throws -> DatabaseManager = { manager }
+        let state = AppState.isolated(openDatabase: open)
+        var starts: [String] = []
+        state.serveAgentBrowserOverride = { starts.append($0.path) }
+        try await body(state) { starts }
+    }
+
+    func testBrowserHostRunsDuringOnboarding() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        await recordingBrowserStarts(manager) { state, starts in
+            let failure = await state.openDatabaseForOnboarding()
+            XCTAssertNil(failure)
+            XCTAssertEqual(starts(), [manager.dbPool.path])
+            // The main window's own start comes later in the same process.
+            state.startAgentBrowser(dbPool: manager.dbPool)
+            XCTAssertEqual(starts().count, 1)
+        }
+    }
+
+    /// The app was closed in the middle of onboarding: the next launch opens the database
+    /// before the wizard does.
+    func testBrowserHostRunsAfterARelaunchInOnboarding() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        await recordingBrowserStarts(manager) { state, starts in
+            await state.openDatabaseAndStartDaemon()
+            XCTAssertTrue(state.needsOnboarding)
+            _ = await state.openDatabaseForOnboarding()
+            XCTAssertEqual(starts(), [manager.dbPool.path])
+        }
+    }
+
     // MARK: - Gating
 
     func testNoButtonWhenSourceBlocked() throws {

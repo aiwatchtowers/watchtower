@@ -53,6 +53,18 @@ final class BrowserWireGoldenTests: XCTestCase {
         XCTAssertEqual(late.error?.notRun, true)
     }
 
+    /// Only a connect run's hello has a token: no other says the word at all.
+    func testOnlyAConnectHelloHasAToken() throws {
+        let hello = try BrowserWire.decode(
+            BrowserWire.Hello.self, from: Data(contentsOf: fixtures.appending(path: "hello_connect.jsonl"))
+        )
+        XCTAssertEqual(hello, .init(cwd: "/w/app", key: "connect:7", pid: 4242, token: "tok-ZZ", v: BrowserWire.version))
+        for key in ["session:42", "chat:3"] {
+            let line = try XCTUnwrap(text(try BrowserWire.line(BrowserWire.Hello(cwd: "/w/app", key: key, pid: 1, v: 2))))
+            XCTAssertFalse(line.contains("token"), line)
+        }
+    }
+
     /// The owner's time to answer an eval question, as Go has it too.
     func testEvalWaitIsTheFixtures() throws {
         struct Waits: Decodable {
@@ -79,8 +91,10 @@ final class BrowserWireGoldenTests: XCTestCase {
     func testKeys() {
         XCTAssertEqual(BrowserKey(wire: "session:7"), .session(7))
         XCTAssertEqual(BrowserKey(wire: "chat:12"), .chat(12))
-        for key in [BrowserKey.session(7), .chat(12)] { XCTAssertEqual(BrowserKey(wire: key.wire), key) }
-        for bad in ["", "session", "session:", "session:0", "session:-1", "session:+1", "session:01", "session:1:2", "tab:1", "chat: 1"] {
+        XCTAssertEqual(BrowserKey(wire: "connect:7"), .connect(7))
+        for key in [BrowserKey.session(7), .chat(12), .connect(7)] { XCTAssertEqual(BrowserKey(wire: key.wire), key) }
+        for bad in ["", "session", "session:", "session:0", "session:-1", "session:+1", "session:01", "session:1:2", "tab:1", "chat: 1",
+                    "connect:0", "connect:01", "connect:", "Connect:1", "connect:9007199254740992"] {
             XCTAssertNil(BrowserKey(wire: bad), bad)
         }
     }
