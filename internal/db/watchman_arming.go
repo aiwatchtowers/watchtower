@@ -20,6 +20,10 @@ type WatchmanArming struct {
 	RefID   int64
 	ArmedAt time.Time
 	ArmedBy string // desktop | cli | phone | orchestrator | watchman
+	// ReplacedBy marks the row a check-in's restart left with the session it
+	// replaced: the session that replaced it, 0 = none (00287). One Take back
+	// of that session releases this row too (ReleaseReplacedSessionsTx).
+	ReplacedBy int64
 }
 
 // ArmedSession is a live session the twin may decide for.
@@ -58,8 +62,8 @@ type sqlExecer interface {
 
 // armWatchman is ArmWatchman's statement on ex (the handle or a tx).
 func armWatchman(ex sqlExecer, a WatchmanArming) (inserted bool, err error) {
-	res, err := ex.Exec(`INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by) VALUES (?, ?, ?, ?)
-		ON CONFLICT(scope, ref_id) DO NOTHING`, a.Scope, a.RefID, wmArmTime(a.ArmedAt), a.ArmedBy)
+	res, err := ex.Exec(`INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by, replaced_by_session_id) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(scope, ref_id) DO NOTHING`, a.Scope, a.RefID, wmArmTime(a.ArmedAt), a.ArmedBy, a.ReplacedBy)
 	if err != nil {
 		return false, fmt.Errorf("arming watchman %s %d: %w", a.Scope, a.RefID, err)
 	}
@@ -82,8 +86,8 @@ func (db *DB) DeleteWatchmanArming(scope string, refID int64) (bool, error) {
 func DeleteWatchmanArmingTx(tx *sql.Tx, scope string, refID int64) (*WatchmanArming, error) {
 	a := WatchmanArming{Scope: scope, RefID: refID}
 	var at string
-	err := tx.QueryRow(`DELETE FROM watchman_arming WHERE scope = ? AND ref_id = ? RETURNING armed_at, armed_by`,
-		scope, refID).Scan(&at, &a.ArmedBy)
+	err := tx.QueryRow(`DELETE FROM watchman_arming WHERE scope = ? AND ref_id = ? RETURNING armed_at, armed_by, replaced_by_session_id`,
+		scope, refID).Scan(&at, &a.ArmedBy, &a.ReplacedBy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -116,7 +120,7 @@ func (db *DB) ClearWatchmanArming() (n int64, err error) {
 	return n, nil
 }
 
-// WatchmanSessionArmingPrunedSQL is true for a session-scope watchman_arming
+// watchmanSessionArmingPrunedSQL is true for a session-scope watchman_arming
 // row (unaliased) nothing can be decided for any more: its session is gone,
 // finished or being deleted — unless the session finished normally (still
 // there, not being deleted) and its handover is still the twin's (queued,
@@ -124,36 +128,26 @@ func (db *DB) ClearWatchmanArming() (n int64, err error) {
 // merge item is still open (queued, deciding or waiting_fix: the merge step
 // runs after the session ended) or its approved work still waits for the
 // parent session's merge (HelperMergeWaits; the mark goes in the transaction
-// that queues the merge item, so no moment is without either). It binds two
-// positional ?:
+// that queues the merge item, so no moment is without either) or a live
+// sub-session, at any depth, is covered through it. It binds two positional ?:
 // WatchmanStartPending, WatchmanStartClaimed. PruneWatchmanArming deletes
-// these rows.
-const WatchmanSessionArmingPrunedSQL = wmArmingPrunedHead + wmArmingPrunedTail
-
-// WatchmanSessionArmingPrunedAfterCloseSQL is WatchmanSessionArmingPrunedSQL
-// as upkeep sees it once CloseStaleWatchmanHandovers has run: a held
-// handover (WatchmanHandoverHeld) of a finished session never passes its
-// finish, so it is closed (by upkeep, or by its worker under a live lease)
-// and does not keep the row. A reader that must ignore every row upkeep is
-// about to drop uses it; it binds the same two ?.
-var WatchmanSessionArmingPrunedAfterCloseSQL = wmArmingPrunedHead + ` AND wi.error != ` + watchmanHeldSQL + wmArmingPrunedTail
-
-// wmArmingPrunedHead and wmArmingPrunedTail are the two halves of
-// WatchmanSessionArmingPrunedSQL around the handover branch's own filter.
-const wmArmingPrunedHead = `NOT EXISTS (SELECT 1 FROM terminal_sessions ts
+// these rows, and an Undo puts back none of them
+// (RestoreReplacedSessionsTx). A function, as armedSessionsFrom.
+func watchmanSessionArmingPrunedSQL() string {
+	return `NOT EXISTS (SELECT 1 FROM terminal_sessions ts
 			WHERE ts.id = watchman_arming.ref_id AND ts.finished_at IS NULL AND ts.` + NotDeletingSQL + `)
 		 AND NOT (EXISTS (SELECT 1 FROM terminal_sessions ts
 				WHERE ts.id = watchman_arming.ref_id AND ts.finished_at IS NOT NULL AND ts.` + NotDeletingSQL + `)
 			AND EXISTS (SELECT 1 FROM watchman_items wi
 				WHERE wi.session_id = watchman_arming.ref_id
-				  AND ((wi.kind = 'handover'`
-
-const wmArmingPrunedTail = ` AND (wi.state IN ('queued', 'deciding') OR (wi.state = 'done' AND wi.error IN (?, ?))))
+				  AND ((wi.kind = 'handover' AND (wi.state IN ('queued', 'deciding') OR (wi.state = 'done' AND wi.error IN (?, ?))))
 				    OR (wi.kind = 'merge' AND wi.state IN ('queued', 'deciding', 'waiting_fix'))
-				    OR (wi.kind = 'review_code' AND wi.state = 'done' AND wi.outcome = 'approved' AND wi.error LIKE '` + helperMergeWaits + `%'))))`
+				    OR (wi.kind = 'review_code' AND wi.state = 'done' AND wi.outcome = 'approved' AND wi.error LIKE '` + helperMergeWaits + `%'))))
+		 AND watchman_arming.ref_id NOT IN (` + coversLiveSubSessionSQL() + `)`
+}
 
 // PruneWatchmanArming removes arming rows nothing can be decided for any
-// more: a session row upkeep may drop (WatchmanSessionArmingPrunedSQL) and
+// more: a session row upkeep may drop (watchmanSessionArmingPrunedSQL) and
 // a target row whose target is gone. A target with no live session stays
 // armed (a new session under it is handed to the twin). n is how many went.
 //
@@ -161,10 +155,11 @@ const wmArmingPrunedTail = ` AND (wi.state IN ('queued', 'deciding') OR (wi.stat
 // row is left. The other writers are the owner's hand-over and Take back and
 // a goal's reach. One statement decides on the session's state at that
 // moment, so a row written for a live session stays, and a row another
-// writer took first is not counted.
+// writer took first is not counted. A sub-session whose row is written after
+// it is not covered: the parent's row was gone first.
 func (db *DB) PruneWatchmanArming() (n int64, err error) {
 	res, err := db.Exec(`DELETE FROM watchman_arming WHERE
-		(scope = 'session' AND `+WatchmanSessionArmingPrunedSQL+`)
+		(scope = 'session' AND `+watchmanSessionArmingPrunedSQL()+`)
 		OR (scope = 'target' AND NOT EXISTS (SELECT 1 FROM targets t WHERE t.id = watchman_arming.ref_id))`,
 		WatchmanStartPending, WatchmanStartClaimed)
 	if err != nil {
@@ -175,7 +170,7 @@ func (db *DB) PruneWatchmanArming() (n int64, err error) {
 
 // ListWatchmanArming returns every arming row, oldest first.
 func (db *DB) ListWatchmanArming() ([]WatchmanArming, error) {
-	rows, err := db.Query(`SELECT scope, ref_id, armed_at, armed_by FROM watchman_arming ORDER BY armed_at, id`)
+	rows, err := db.Query(`SELECT scope, ref_id, armed_at, armed_by, replaced_by_session_id FROM watchman_arming ORDER BY armed_at, id`)
 	if err != nil {
 		return nil, fmt.Errorf("listing watchman arming: %w", err)
 	}
@@ -184,7 +179,7 @@ func (db *DB) ListWatchmanArming() ([]WatchmanArming, error) {
 	for rows.Next() {
 		var a WatchmanArming
 		var at string
-		if err := rows.Scan(&a.Scope, &a.RefID, &at, &a.ArmedBy); err != nil {
+		if err := rows.Scan(&a.Scope, &a.RefID, &at, &a.ArmedBy, &a.ReplacedBy); err != nil {
 			return nil, err
 		}
 		if a.ArmedAt, err = time.Parse(time.RFC3339Nano, at); err != nil {
@@ -195,19 +190,85 @@ func (db *DB) ListWatchmanArming() ([]WatchmanArming, error) {
 	return out, rows.Err()
 }
 
-// armedSessionsFrom selects live (not finished, not being deleted) sessions
-// armed directly, or whose ticket sits in the subtree of an armed target. A
-// session of a kind Watchman cannot take (agentkind.Descriptor.Unguarded) is
-// in neither. A function: the kinds register after this package's init.
+// Which sessions Watchman has comes in two readings (spec 4.3a, D34).
+//
+// Covered in its own right: the session has its own arming row, or its ticket
+// sits in the subtree of an armed target. It is what Watchman needs to act on
+// a branch, a target or a session's life: a merge, a start, a restart, a
+// close (ownArmedSessionsFrom, WatchmanItemArmed).
+//
+// Covered: that, or its parent session is covered and both are in one
+// workbench, at any depth. It is what Watchman needs to decide or speak for
+// the session: its asks, reviews, permission requests, checks, lines, pings
+// (armedSessionsFrom, WatchmanItemCovered).
+//
+// Nothing of it is stored: each read computes it, so a Take back, a finish or
+// a moved target counts from the next one. The walk is written here only.
+
+// armedSessionsFrom selects the live (not finished, not being deleted)
+// sessions Watchman covers. A session of a kind it cannot take
+// (agentkind.Descriptor.Unguarded) is never one. A function: the kinds
+// register after this package's init.
 func armedSessionsFrom() string { return armedSessionsOn(watchmanArmingTable) }
 
 func armedSessionsOn(arming string) string {
+	return armedTargetsCTE(arming) + `, ` + coveredCTE(arming) + `
+	SELECT ts.id, ts.project_id, ts.folder_path, p.folder_path, COALESCE(ts.target_id, 0) AS target_id, ts.kind
+	FROM terminal_sessions ts JOIN projects p ON p.id = ts.project_id
+	WHERE ts.finished_at IS NULL AND ts.id IN (SELECT id FROM covered)`
+}
+
+// ownArmedSessionsFrom is armedSessionsFrom of the sessions covered in their
+// own right only.
+func ownArmedSessionsFrom() string { return ownArmedSessionsOn(watchmanArmingTable) }
+
+func ownArmedSessionsOn(arming string) string {
 	return armedTargetsCTE(arming) + `
 	SELECT ts.id, ts.project_id, ts.folder_path, p.folder_path, COALESCE(ts.target_id, 0) AS target_id, ts.kind
 	FROM terminal_sessions ts JOIN projects p ON p.id = ts.project_id
-	WHERE ts.finished_at IS NULL AND ts.` + NotDeletingSQL + ` AND ts.kind <> 'shell'` + agentkind.SQLGuarded("ts.kind") + `
-	  AND (EXISTS (SELECT 1 FROM ` + arming + ` a WHERE a.scope = 'session' AND a.ref_id = ts.id)
-	       OR ts.target_id IN (SELECT id FROM sub))`
+	WHERE ts.finished_at IS NULL AND ` + ownArmedSQL("ts", arming)
+}
+
+// ownArmedSQL is true for the terminal_sessions row ts, finished or not, that
+// is covered in its own right under arming; the statement has a CTE sub with
+// the column id (armedTargetsCTE).
+func ownArmedSQL(ts, arming string) string {
+	return coverableSQL(ts) + `
+	  AND (` + ts + `.id IN (SELECT ref_id FROM ` + arming + ` WHERE scope = 'session')
+	       OR ` + ts + `.target_id IN (SELECT id FROM sub))`
+}
+
+// coverableSQL is true for a terminal_sessions row ts Watchman could have at
+// all: not being deleted, not a shell, of a kind with a guard.
+func coverableSQL(ts string) string {
+	return ts + `.` + NotDeletingSQL + ` AND ` + ts + `.kind <> 'shell'` + agentkind.SQLGuarded(ts+".kind")
+}
+
+// coveredCTE is the walk: the CTEs own(id, project_id) and covered(id,
+// project_id, via), to follow a CTE sub with the column id. Finished sessions
+// are in both, so a sub-session stays covered through a finished parent; via
+// is the covering session, the nearest one at or above id that is covered in
+// its own right (id itself then). It goes down from own by parent_session_id
+// and stops at another workbench and at what coverableSQL refuses. UNION ends
+// a loop of parents.
+func coveredCTE(arming string) string {
+	return `own(id, project_id) AS (
+		SELECT o.id, o.project_id FROM terminal_sessions o WHERE ` + ownArmedSQL("o", arming) + `
+	), covered(id, project_id, via) AS (
+		SELECT id, project_id, id FROM own
+		UNION
+		SELECT c.id, c.project_id, covered.via
+		FROM covered JOIN terminal_sessions c ON c.parent_session_id = covered.id AND c.project_id = covered.project_id
+		WHERE c.id NOT IN (SELECT id FROM own) AND ` + coverableSQL("c") + `
+	)`
+}
+
+// coversLiveSubSessionSQL selects the sessions a live sub-session, at any
+// depth, is covered through.
+func coversLiveSubSessionSQL() string {
+	return armedTargetsCTE(watchmanArmingTable) + `, ` + coveredCTE(watchmanArmingTable) + `
+	SELECT covered.via FROM covered JOIN terminal_sessions ts ON ts.id = covered.id
+	WHERE covered.via <> covered.id AND ts.finished_at IS NULL`
 }
 
 // armedTargetsCTE opens a statement with sub(id): the armed targets of
@@ -254,6 +315,20 @@ func scanArmedSessions(rows *sql.Rows) ([]ArmedSession, error) {
 		out = append(out, s)
 	}
 	return out, rows.Err()
+}
+
+// WatchmanSessionOwnArmed reports whether live session sessionID is covered in
+// its own right: Watchman may restart, stop or close it, not only answer it.
+func (db *DB) WatchmanSessionOwnArmed(ctx context.Context, sessionID int64) (bool, error) {
+	return watchmanSessionOwnArmed(ctx, db, sessionID)
+}
+
+func watchmanSessionOwnArmed(ctx context.Context, q Querier, sessionID int64) (bool, error) {
+	var n int
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM (`+ownArmedSessionsFrom()+` AND ts.id = ?)`, sessionID).Scan(&n); err != nil {
+		return false, fmt.Errorf("checking whether session %d is handed over by itself: %w", sessionID, err)
+	}
+	return n > 0, nil
 }
 
 // WatchmanArmedSessions lists the live sessions the twin may decide for.
@@ -309,7 +384,9 @@ func (db *DB) WatchmanArmedSession(sessionID int64) (s ArmedSession, armed bool,
 // WatchmanSessionsUnderArmedTargets maps each live session whose ticket sits
 // in the subtree of an armed target to that target (the oldest-armed one
 // when several cover it): such a session is decided by the twin whatever
-// its own arming row, and only taking the target back returns it.
+// its own arming row, and only taking the target back returns it. A session
+// covered only through its parent is not in it (WatchmanSessionArmings names
+// its covering session).
 func (db *DB) WatchmanSessionsUnderArmedTargets() (map[int64]int64, error) {
 	rows, err := db.Query(`
 		WITH RECURSIVE sub(root, id) AS (
@@ -340,35 +417,44 @@ func (db *DB) WatchmanSessionsUnderArmedTargets() (map[int64]int64, error) {
 	return out, rows.Err()
 }
 
-// WatchmanSessionArming is why a live session is armed. TargetID is the
-// armed target whose subtree holds the session's ticket; 0 = the session's
-// own arming row, which wins when both exist (Take back removes that one).
+// WatchmanSessionArming is why a live session is armed. SessionID is the
+// covering session, the nearest one above it that is covered in its own
+// right; 0 = the session is itself. TargetID is the armed target whose subtree
+// holds the ticket of the session (the covering one, when SessionID is set); 0
+// = that session's own arming row, which wins when both exist (Take back
+// removes that one).
 type WatchmanSessionArming struct {
-	ArmedAt  time.Time
-	ArmedBy  string
-	TargetID int64
+	ArmedAt   time.Time
+	ArmedBy   string
+	TargetID  int64
+	SessionID int64
 }
+
+// OwnRow reports whether the session's own arming row decides: the only one a
+// Take back of the session removes.
+func (a WatchmanSessionArming) OwnRow() bool { return a.TargetID == 0 && a.SessionID == 0 }
 
 // WatchmanSessionArmings maps every armed session (the rule of
 // WatchmanArmedSessions) to its arming row: its own one, else the
-// oldest-armed target that covers it.
+// oldest-armed target that covers it, else the row of its covering session
+// by the same order.
 func WatchmanSessionArmings(ctx context.Context, q Querier) (map[int64]WatchmanSessionArming, error) {
 	rows, err := q.QueryContext(ctx, `
 		WITH RECURSIVE sub(root, id) AS (
 			SELECT ref_id, ref_id FROM watchman_arming WHERE scope = 'target'
 			UNION
 			SELECT sub.root, t.id FROM targets t JOIN sub ON t.parent_id = sub.id
-		), armed(session, target, at, by) AS (
+		), `+coveredCTE(watchmanArmingTable)+`, armed(session, target, at, by) AS (
 			SELECT ref_id, 0, armed_at, armed_by FROM watchman_arming WHERE scope = 'session'
 			UNION ALL
 			SELECT ts.id, sub.root, a.armed_at, a.armed_by
 			FROM terminal_sessions ts JOIN sub ON ts.target_id = sub.id
 			JOIN watchman_arming a ON a.scope = 'target' AND a.ref_id = sub.root
 		)
-		SELECT armed.session, armed.target, armed.at, armed.by
-		FROM armed JOIN terminal_sessions ts ON ts.id = armed.session
-		WHERE ts.finished_at IS NULL AND ts.`+NotDeletingSQL+` AND ts.kind <> 'shell'`+agentkind.SQLGuarded("ts.kind")+`
-		ORDER BY armed.session, armed.target <> 0, armed.at, armed.target`)
+		SELECT covered.id, CASE WHEN covered.via = covered.id THEN 0 ELSE covered.via END, armed.target, armed.at, armed.by
+		FROM covered JOIN armed ON armed.session = covered.via JOIN terminal_sessions ts ON ts.id = covered.id
+		WHERE ts.finished_at IS NULL
+		ORDER BY covered.id, armed.target <> 0, armed.at, armed.target`)
 	if err != nil {
 		return nil, fmt.Errorf("listing why sessions are armed: %w", err)
 	}
@@ -378,7 +464,7 @@ func WatchmanSessionArmings(ctx context.Context, q Querier) (map[int64]WatchmanS
 		var session int64
 		var a WatchmanSessionArming
 		var at string
-		if err := rows.Scan(&session, &a.TargetID, &at, &a.ArmedBy); err != nil {
+		if err := rows.Scan(&session, &a.SessionID, &a.TargetID, &at, &a.ArmedBy); err != nil {
 			return nil, err
 		}
 		if _, ok := out[session]; ok {

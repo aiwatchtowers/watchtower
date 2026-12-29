@@ -25,8 +25,8 @@ const (
 // inheritableTargetsSQL selects the live agent sessions whose target a
 // sub-session may take, with that target: one of their own workbench that is
 // armed or lies under an armed target. A session armed only by its own row is
-// not among them: its target would not cover the sub-session (arming never
-// passes from parent to child).
+// not among them: its target would not cover the sub-session, which Watchman
+// then has through its parent only (coveredCTE).
 func inheritableTargetsSQL() string {
 	return armedTargetsCTE(watchmanArmingTable) + `
 	SELECT ts.id, ts.project_id, ts.target_id FROM terminal_sessions ts
@@ -73,14 +73,15 @@ func InheritedTargetAtStart(ctx context.Context, q Querier, parent, target int64
 
 // BindArmedChildren gives live sub-sessions their parent's target when that
 // target is armed or under an armed one, so Watchman covers the sub-session
-// too (spec 2026-12-29 §4.3, D16), and answers how many it wrote. It takes a
+// in its own right (spec 2026-12-29 §4.3, D16), and answers how many it wrote. It takes a
 // sub-session without a target that nobody gave or took one (target_inherited
 // 0), and one with an inherited target (1) whose parent has moved to another.
 // start_session binds a new one at its start; this pass takes the ones that
 // ran before, or whose parent was handed over later. It is one conditional
 // UPDATE, so it may run any number of times; a sub-session of a sub-session
-// follows on the next pass. Arming itself never passes from parent to child:
-// the child is covered only when the target it now has lies under an armed one.
+// follows on the next pass. Without it the child is covered through its
+// parent only (coveredCTE): Watchman answers for it, but starts, merges and
+// closes nothing of it.
 //
 // The other writers of terminal_sessions.target_id, and who wins a race:
 //   - the launch insert (CreateTerminalSessionTx here,
@@ -138,7 +139,7 @@ func SessionTargetInherited(ctx context.Context, q Querier, sessionID int64) (bo
 }
 
 // HelperLiveParent is the nearest session above sessionID that still works and
-// that Watchman covers (live and armed, armedSessionsFrom), going up while the
+// that Watchman has in its own right (ownArmedSessionsFrom), going up while the
 // target is inherited; a parent Watchman restarted counts as the session that
 // replaced it. 0 for a session whose target is its own or with nobody such
 // above: only a covered session's work is reviewed and merged by Watchman, so
@@ -154,7 +155,7 @@ func HelperLiveParent(ctx context.Context, q Querier, sessionID int64) (int64, e
 			SELECT r.id, r.parent_session_id, r.target_inherited, up.depth, up.hops + 1
 			FROM up JOIN watchman_starts s ON s.replaces_session_id = up.id AND s.session_id <> 0
 			JOIN terminal_sessions r ON r.id = s.session_id WHERE up.depth > 0 AND up.hops < 16
-		) SELECT id FROM up WHERE depth > 0 AND id IN (SELECT id FROM (`+armedSessionsFrom()+`))
+		) SELECT id FROM up WHERE depth > 0 AND id IN (SELECT id FROM (`+ownArmedSessionsFrom()+`))
 		ORDER BY depth, id DESC LIMIT 1`, sessionID, targetInherited).Scan(&id)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, fmt.Errorf("reading the session above session %d: %w", sessionID, err)
@@ -163,7 +164,7 @@ func HelperLiveParent(ctx context.Context, q Querier, sessionID int64) (int64, e
 }
 
 // WatchmanWorkingSession is sessionID, or the session Watchman restarted it
-// as, when that one is live and covered by Watchman; 0 = neither is. A session
+// as, when that one is live and Watchman has it in its own right; 0 = neither is. A session
 // already purged is still followed to its replacement.
 func WatchmanWorkingSession(ctx context.Context, q Querier, sessionID int64) (int64, error) {
 	var id int64
@@ -172,7 +173,7 @@ func WatchmanWorkingSession(ctx context.Context, q Querier, sessionID int64) (in
 			UNION
 			SELECT s.session_id, me.hops + 1 FROM me JOIN watchman_starts s ON s.replaces_session_id = me.id AND s.session_id <> 0
 			WHERE me.hops < 16
-		) SELECT id FROM me WHERE id IN (SELECT id FROM (`+armedSessionsFrom()+`)) ORDER BY hops DESC LIMIT 1`, sessionID).Scan(&id)
+		) SELECT id FROM me WHERE id IN (SELECT id FROM (`+ownArmedSessionsFrom()+`)) ORDER BY hops DESC LIMIT 1`, sessionID).Scan(&id)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, fmt.Errorf("reading whether session %d still works: %w", sessionID, err)
 	}

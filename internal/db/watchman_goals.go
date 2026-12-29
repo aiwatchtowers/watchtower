@@ -17,21 +17,31 @@ import (
 // 8 s and a 30 s grace.
 const WatchmanTakebackKeep = 38 * time.Second
 
-// WatchmanTakeback is the arming row a Take back deleted.
+// WatchmanTakeback is what a Take back of a session deleted: its own arming
+// row and the rows of the sessions it replaced.
 type WatchmanTakeback struct {
 	Scope   string
 	RefID   int64
-	ArmedBy string
+	ArmedBy string // "" = the session had no own row, only Replaced went
 	TakenAt time.Time
+	// Replaced are the rows ReleaseReplacedSessionsTx deleted with it.
+	Replaced []WatchmanReplaced
 }
 
 // SaveWatchmanTakebackTx stores sessionID's Undo copy; a second one replaces
 // the first.
 func SaveWatchmanTakebackTx(tx *sql.Tx, sessionID int64, b WatchmanTakeback) error {
-	_, err := tx.Exec(`INSERT INTO watchman_takebacks (session_id, scope, ref_id, armed_by, taken_at) VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT(session_id) DO UPDATE SET scope = excluded.scope, ref_id = excluded.ref_id,
-			armed_by = excluded.armed_by, taken_at = excluded.taken_at`,
-		sessionID, b.Scope, b.RefID, b.ArmedBy, wmNanoTime(b.TakenAt))
+	replaced := []byte("[]")
+	var err error
+	if len(b.Replaced) > 0 {
+		replaced, err = json.Marshal(b.Replaced)
+	}
+	if err == nil {
+		_, err = tx.Exec(`INSERT INTO watchman_takebacks (session_id, scope, ref_id, armed_by, taken_at, replaced) VALUES (?, ?, ?, ?, ?, ?)
+			ON CONFLICT(session_id) DO UPDATE SET scope = excluded.scope, ref_id = excluded.ref_id,
+				armed_by = excluded.armed_by, taken_at = excluded.taken_at, replaced = excluded.replaced`,
+			sessionID, b.Scope, b.RefID, b.ArmedBy, wmNanoTime(b.TakenAt), string(replaced))
+	}
 	if err != nil {
 		return fmt.Errorf("keeping the take back of session %d: %w", sessionID, err)
 	}
@@ -42,11 +52,14 @@ func SaveWatchmanTakebackTx(tx *sql.Tx, sessionID int64, b WatchmanTakeback) err
 // when there is none.
 func TakeWatchmanTakebackTx(tx *sql.Tx, sessionID int64) (*WatchmanTakeback, error) {
 	var b WatchmanTakeback
-	var at string
-	err := tx.QueryRow(`DELETE FROM watchman_takebacks WHERE session_id = ? RETURNING scope, ref_id, armed_by, taken_at`,
-		sessionID).Scan(&b.Scope, &b.RefID, &b.ArmedBy, &at)
+	var at, replaced string
+	err := tx.QueryRow(`DELETE FROM watchman_takebacks WHERE session_id = ? RETURNING scope, ref_id, armed_by, taken_at, replaced`,
+		sessionID).Scan(&b.Scope, &b.RefID, &b.ArmedBy, &at, &replaced)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
+	}
+	if err == nil {
+		err = json.Unmarshal([]byte(replaced), &b.Replaced)
 	}
 	if err == nil {
 		b.TakenAt, err = time.Parse(time.RFC3339Nano, at)
@@ -87,21 +100,28 @@ const WatchmanGoalContextType = "watchman_goal"
 type WatchmanGoalSession struct {
 	ID, WorkbenchID int64
 	Title           string
+	// Through is the session it is covered through (the nearest above it that
+	// is covered in its own right); 0 = covered in its own right. Watchman may
+	// message and answer a session with Through set, never restart, stop or
+	// close it, and it counts in no total of the goal.
+	Through int64
 }
 
-// WatchmanGoalSessionsTx lists the armed sessions on targetID or a target
-// under it, by id: WatchmanGoalFacts.Sessions of one goal.
+// WatchmanGoalSessionsTx lists the live sessions Watchman covers for the goal
+// of targetID, by id: those on targetID or a target under it, and those
+// covered through such a session, whatever their own target.
 func WatchmanGoalSessionsTx(tx *sql.Tx, targetID int64) ([]WatchmanGoalSession, error) {
-	//nolint:gosec // G202: armedSessionsFrom is a constant query over constant names and the agent kinds; every value is a bound arg.
-	rows, err := tx.Query(`
-		WITH RECURSIVE tree(id) AS (
+	rows, err := tx.Query(armedTargetsCTE(watchmanArmingTable)+`, `+coveredCTE(watchmanArmingTable)+`, tree(id) AS (
 			SELECT ?
 			UNION
 			SELECT t.id FROM targets t JOIN tree ON t.parent_id = tree.id
 		)
-		SELECT ts.id, ts.project_id, ts.title
-		FROM (`+armedSessionsFrom()+`) armed JOIN terminal_sessions ts ON ts.id = armed.id
-		WHERE armed.target_id IN (SELECT id FROM tree) AND ts.`+NotDeletingSQL+` ORDER BY ts.id`, targetID)
+		SELECT ts.id, ts.project_id, ts.title, CASE WHEN covered.via = covered.id THEN 0 ELSE covered.via END
+		FROM covered JOIN terminal_sessions ts ON ts.id = covered.id
+		JOIN terminal_sessions p ON p.id = covered.via
+		WHERE ts.finished_at IS NULL
+		  AND (ts.target_id IN (SELECT id FROM tree) OR p.target_id IN (SELECT id FROM tree))
+		ORDER BY ts.id`, targetID)
 	if err != nil {
 		return nil, fmt.Errorf("listing the armed sessions of target %d: %w", targetID, err)
 	}
@@ -109,7 +129,7 @@ func WatchmanGoalSessionsTx(tx *sql.Tx, targetID int64) ([]WatchmanGoalSession, 
 	var out []WatchmanGoalSession
 	for rows.Next() {
 		var s WatchmanGoalSession
-		if err := rows.Scan(&s.ID, &s.WorkbenchID, &s.Title); err != nil {
+		if err := rows.Scan(&s.ID, &s.WorkbenchID, &s.Title, &s.Through); err != nil {
 			return nil, fmt.Errorf("listing the armed sessions of target %d: %w", targetID, err)
 		}
 		out = append(out, s)
@@ -130,7 +150,7 @@ type WatchmanGoalFacts struct {
 	Reached              bool
 	Blocked              bool    // the target or one under it is held (TargetHeldSQL)
 	Learning             bool    // Watchman is still learning the workbench (as WatchmanStillLearning)
-	Sessions             []int64 // the armed sessions on the target or one under it, by id
+	Sessions             []int64 // the sessions Watchman has in their own right on the target or one under it, by id
 }
 
 // WatchmanGoalBoard lists workbenchID's goals by target id, in one query.
@@ -141,7 +161,7 @@ func (db *DB) WatchmanGoalBoard(ctx context.Context, workbenchID int64) ([]Watch
 			UNION
 			SELECT tree.root, t.id FROM targets t JOIN tree ON t.parent_id = tree.id
 		),
-		armed AS MATERIALIZED (SELECT id, target_id FROM (`+armedSessionsFrom()+`))
+		armed AS MATERIALIZED (SELECT id, target_id FROM (`+ownArmedSessionsFrom()+`))
 		SELECT g.target_id, g.goal, g.revision,
 			(SELECT COUNT(*) FROM watchman_criteria c WHERE c.target_id = g.target_id AND c.verdict = 'met'),
 			(SELECT COUNT(*) FROM watchman_criteria c WHERE c.target_id = g.target_id),

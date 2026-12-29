@@ -2387,7 +2387,7 @@ CREATE TABLE IF NOT EXISTS watchman_arming (
     scope    TEXT NOT NULL CHECK (scope IN ('session','target')),
     ref_id   INTEGER NOT NULL,            -- session or target id
     armed_at TEXT NOT NULL,               -- RFC 3339 UTC
-    armed_by TEXT NOT NULL,               -- 'desktop' | 'cli'
+    armed_by TEXT NOT NULL, replaced_by_session_id INTEGER NOT NULL DEFAULT 0,               -- 'desktop' | 'cli'
     UNIQUE (scope, ref_id)
 );
 CREATE TABLE IF NOT EXISTS watchman_gaps (
@@ -2663,7 +2663,7 @@ CREATE TABLE IF NOT EXISTS watchman_takebacks (
     ref_id     INTEGER NOT NULL,
     armed_by   TEXT NOT NULL,
     taken_at   TEXT NOT NULL                   -- UTC, fixed-width nanoseconds (sorts as text)
-);
+, replaced TEXT NOT NULL DEFAULT '[]');
 CREATE TABLE IF NOT EXISTS orchestrator_now (
     workbench_id INTEGER PRIMARY KEY,
     body         TEXT NOT NULL,
