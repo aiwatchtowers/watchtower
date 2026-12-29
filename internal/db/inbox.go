@@ -592,7 +592,7 @@ const (
 			SELECT 1 FROM inbox_items ii
 			WHERE ii.channel_id = m.channel_id AND ii.message_ts = m.ts
 		)
-		AND ` + notListedInMentionsHead + `'dm'` + notListedInMentionsTail + `
+		AND ` + notListedInMentionsHead + `'dm', 'mention'` + notListedInMentionsTail + `
 		ORDER BY +m.ts_unix DESC`
 
 	threadRepliesSQL = `SELECT m.channel_id, m.ts, COALESCE(m.thread_ts, ''), m.user_id, m.text, m.permalink, m.ts_unix

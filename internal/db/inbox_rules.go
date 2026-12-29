@@ -519,6 +519,9 @@ type messageParts struct {
 	// own: the row's own sender and trigger count too. unknown: so does the
 	// empty pair, for messages nobody knows any more.
 	own, unknown bool
+	// allDeleted: counted holds only deleted messages, because nothing else
+	// is known.
+	allDeleted bool
 }
 
 // messageParts reads the row's mentions and unlisted_messages.
@@ -548,6 +551,7 @@ func (it ruleItem) messageParts() messageParts {
 	}
 	if len(p.counted) == 0 && len(p.stored) == 0 {
 		p.counted = p.listed // every message is deleted: the item matches as before
+		p.allDeleted = len(p.listed) > 0
 	}
 	incomplete := old && (it.slackThread() || it.earlier > 0)
 	p.unknown = incomplete || !unlistedOK || !mentionsOK
@@ -583,9 +587,12 @@ func nextUnlisted(it ruleItem, newMentions string, add []inboxrules.Message) str
 			listed = append(listed, mentionPair(m))
 		}
 	}
-	keep := slices.Clone(it.messageParts().stored)
+	p := it.messageParts()
+	keep := slices.Clone(p.stored)
 	for _, m := range itemMessages(it) {
-		if !slices.Contains(listed, m) {
+		// A deleted message that falls off the list is forgotten: it counted
+		// only while nothing else was known.
+		if !slices.Contains(listed, m) && (!p.allDeleted || !slices.Contains(p.counted, m)) {
 			keep = append(keep, m)
 		}
 	}

@@ -1198,3 +1198,23 @@ func TestRules_CreateStillReportsTheUniqueConflict(t *testing.T) {
 	assert.Contains(t, err.Error(), "UNIQUE")
 	assert.False(t, errors.Is(err, context.Canceled))
 }
+
+// TestRules_DeletedMessageThatFallsOffIsForgotten: every listed message is
+// deleted, so the item still matches by them; once a live message pushes the
+// oldest one off the list, its sender does not count any more.
+func TestRules_DeletedMessageThatFallsOffIsForgotten(t *testing.T) {
+	d := openTestDB(t)
+	saveRules(t, d, foldRule("quiet-a", bySenders(ruleA)))
+	list := []InboxMention{{TS: "1.0", SenderID: ruleB, Trigger: "mention"}}
+	for i := 2; i <= InboxMentionsKeep; i++ {
+		list = append(list, InboxMention{TS: fmt.Sprintf("%d.0", i), SenderID: ruleA, Trigger: "mention"})
+	}
+	raw, _, _ := PackInboxMentions(list)
+	id := mustCreateInboxItem(t, d, InboxItem{ChannelID: ruleChan, MessageTS: "20.0", SenderUserID: ruleA, TriggerType: "mention", Mentions: raw})
+	require.Equal(t, "", ruleResult(t, d, id))
+
+	grew, err := d.AppendInboxMentions(int(id), InboxItem{MessageTS: "21.0", SenderUserID: ruleA}, []InboxMention{mentionBy("21.0", ruleA)})
+	require.NoError(t, err)
+	require.True(t, grew)
+	assert.Equal(t, "fold:quiet-a", ruleResult(t, d, id))
+}

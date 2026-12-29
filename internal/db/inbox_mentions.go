@@ -36,8 +36,9 @@ const (
 // the JSON scan to the recent items of the channel. A malformed list reads as
 // empty instead of failing the detector.
 //
-// The query puts the kind it finds, a quoted SQL string, between the two
-// halves. A reaction's sender is not m.user_id, so an old reaction always
+// The query puts the kinds that count as its own, quoted SQL strings, between
+// the two halves: a direct message that also @mentions the owner is found as
+// both and was counted as a mention, so for a direct message both kinds do. A reaction's sender is not m.user_id, so an old reaction always
 // passes here and AppendInboxMentions decides.
 const (
 	notListedInMentionsHead = `NOT EXISTS (
@@ -50,8 +51,8 @@ const (
 			      AND NOT (il.status = 'pending' AND json_valid(il.unlisted_messages) AND NOT EXISTS (
 			        SELECT 1 FROM json_each(CASE WHEN json_valid(il.unlisted_messages) THEN il.unlisted_messages ELSE '[]' END) u
 			        WHERE json_extract(il.unlisted_messages, u.fullkey || '.sender') = m.user_id
-			          AND json_extract(il.unlisted_messages, u.fullkey || '.kind') = `
-	notListedInMentionsTail = `)))
+			          AND json_extract(il.unlisted_messages, u.fullkey || '.kind') IN (`
+	notListedInMentionsTail = `))))
 			    OR EXISTS (
 			      SELECT 1 FROM json_each(CASE WHEN json_valid(il.mentions) THEN il.mentions ELSE '[]' END) je
 			      WHERE json_extract(je.value, '$.ts') = m.ts)
@@ -256,7 +257,13 @@ func (db *DB) AppendInboxMentions(id int, latest InboxItem, add []InboxMention) 
 		}
 	}
 	counted := func(m InboxMention) bool {
-		return before.unlisted == "" || slices.Contains(before.messageParts().stored, mentionPair(m))
+		stored, pair := before.messageParts().stored, mentionPair(m)
+		if before.unlisted == "" || slices.Contains(stored, pair) {
+			return true
+		}
+		// A direct message that also @mentions the owner is found as both, and
+		// was counted as a mention.
+		return pair.Kind == "dm" && slices.Contains(stored, inboxrules.Message{Sender: pair.Sender, Kind: "mention"})
 	}
 	added := 0
 	for _, m := range add {

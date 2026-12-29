@@ -228,3 +228,39 @@ func TestRules_LateOldMessageUnfoldsTheItem(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, found)
 }
+
+// TestRules_CountedDirectMentionsAreNotNews: direct messages that @mention the
+// owner are found by two detectors and counted once, as mentions. A second
+// scan of the same window changes nothing, the read mark included.
+func TestRules_CountedDirectMentionsAreNotNews(t *testing.T) {
+	d := newTestDB(t)
+	seedWorkspaceAndUser(t, d, rulesMe)
+	require.NoError(t, d.UpsertChannel(db.Channel{ID: "1:D1", Name: "boris", Type: "dm"}))
+	p := New(d, testConfig(), nil, log.Default())
+	for i := range 25 {
+		require.NoError(t, d.UpsertMessage(db.Message{ChannelID: "1:D1", TS: fmt.Sprintf("%d.0", 100+i), UserID: rulesB, Text: fmt.Sprintf("<@U_ME1> question %d", i)}))
+	}
+	scan := func() []db.InboxCandidate {
+		found, err := d.FindPendingMentions(1, rulesMe, 0)
+		require.NoError(t, err)
+		dms, err := d.FindPendingDMs(1, rulesMe, 0)
+		require.NoError(t, err)
+		return append(found, dms...)
+	}
+	first := scan()
+	require.Len(t, first, 50, "both detectors find every message")
+	_, err := p.createItemsFromCandidates(first, rulesMe)
+	require.NoError(t, err)
+	_, err = d.Exec(`UPDATE inbox_items SET read_at = '2026-01-01T00:00:00Z'`)
+	require.NoError(t, err)
+
+	assert.Empty(t, scan())
+	_, err = p.createItemsFromCandidates(first, rulesMe)
+	require.NoError(t, err)
+	items, _ := pendingMentionItems(t, d)
+	require.Len(t, items, 1)
+	assert.Equal(t, 5, items[0].MentionsEarlier)
+	assert.NotEmpty(t, items[0].ReadAt)
+	_, unlisted := pendingRuleRows(t, d)
+	assert.JSONEq(t, `[{"sender":"1:U_BORIS","kind":"mention"}]`, unlisted[0])
+}
