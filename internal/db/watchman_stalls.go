@@ -166,9 +166,30 @@ func (db *DB) WatchmanRestartClaimFor(oldSession int64, since time.Time) (*Watch
 // place of sessionID, and in the place of those, by the start claims: finished
 // ones and failed launches included, rows being deleted left out.
 func (db *DB) WatchmanReplacementsOf(ctx context.Context, sessionID int64) ([]int64, error) {
-	rows, err := db.QueryContext(ctx, `WITH RECURSIVE r(id) AS (
+	return WatchmanReplacementsIn(ctx, db, sessionID)
+}
+
+// watchmanReplacedBySQL is the CTE r(id) of what replaced session ?1.
+const watchmanReplacedBySQL = `WITH RECURSIVE r(id) AS (
 			SELECT session_id FROM watchman_starts WHERE replaces_session_id = ?1 AND session_id <> 0
-			UNION SELECT s.session_id FROM watchman_starts s JOIN r ON s.replaces_session_id = r.id WHERE s.session_id <> 0)
+			UNION SELECT s.session_id FROM watchman_starts s JOIN r ON s.replaces_session_id = r.id WHERE s.session_id <> 0)`
+
+// WatchmanReplacementStartingIn reports whether a restart of sessionID, or of a
+// session that replaced it, was claimed within WatchmanStartInFlight before now
+// and has no outcome yet: its agent may be about to run. An older claim is one
+// whose process died.
+func WatchmanReplacementStartingIn(ctx context.Context, q Querier, sessionID int64, now time.Time) (starting bool, err error) {
+	if err := q.QueryRowContext(ctx, watchmanReplacedBySQL+` SELECT EXISTS (SELECT 1 FROM watchman_starts
+			WHERE (replaces_session_id = ?1 OR replaces_session_id IN (SELECT id FROM r)) AND ok = 0 AND failed = 0 AND started_at > ?2)`,
+		sessionID, wmTime(now.Add(-WatchmanStartInFlight))).Scan(&starting); err != nil {
+		return false, fmt.Errorf("reading the restarts of session %d: %w", sessionID, err)
+	}
+	return starting, nil
+}
+
+// WatchmanReplacementsIn is WatchmanReplacementsOf over q.
+func WatchmanReplacementsIn(ctx context.Context, q Querier, sessionID int64) ([]int64, error) {
+	rows, err := q.QueryContext(ctx, watchmanReplacedBySQL+`
 		SELECT id FROM terminal_sessions WHERE id IN (SELECT id FROM r) AND id <> ?1 AND `+NotDeletingSQL+` ORDER BY id`, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("reading what replaced session %d: %w", sessionID, err)

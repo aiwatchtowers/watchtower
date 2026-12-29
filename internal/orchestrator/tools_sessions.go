@@ -9,6 +9,7 @@ import (
 	"log"
 	"slices"
 	"strings"
+	"time"
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/askanswer"
@@ -471,6 +472,11 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, cal
 		}
 	}
 	if running {
+		// Again right before the stop: the checks above take a while, and the
+		// owner may have taken the session back meanwhile.
+		if err := stillActs(ctx, d, call.Binding, a.SessionID); err != nil {
+			return nil, err
+		}
 		// A failed stop starts nothing: two sessions would work one worktree.
 		if err := stopLaunch(ctx, deps, a.SessionID, run); err != nil {
 			return nil, err
@@ -573,10 +579,12 @@ func startReplacement(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Bind
 		if refused = stillActs(ctx, d, b, old); refused != nil {
 			return refused
 		}
-		if kept, refused = handOverCheckin(d, old, newID); refused == nil {
-			handedTo = newID
+		if kept, refused = handOverCheckin(d, old, newID); refused != nil {
+			return refused
 		}
-		return refused
+		handedTo = newID
+		nameToGuard(ctx, d, deps.Workspace, newID)
+		return nil
 	}
 	// The owner may take the new session back between its hand-over and its
 	// launch. A Take back after this look is one of a running session.
@@ -591,8 +599,8 @@ func startReplacement(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Bind
 		return refused
 	}
 	id, err = watchmanact.RestartForCheckin(ctx, checkinTwin(d, deps), old, place, func() error { return stillActs(ctx, d, b, old) })
-	// Only now: the hand-over runs under the workbench's placement lock, and
-	// this reads every armed worktree.
+	// The git hooks only now: the hand-over runs under the workbench's placement
+	// lock, and this reads every armed worktree.
 	if handedTo != 0 && deps.Workspace != "" {
 		if res := watchmanact.SyncArming(ctx, deps.Workspace, d, before, nil); res.SidecarError != "" {
 			log.Printf("orchestrator: restart_session: the guard's list of armed sessions does not name #%d yet; the daemon writes it at its next cycle", handedTo)
@@ -613,6 +621,25 @@ func startReplacement(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Bind
 	return 0, handedTo, kept, err
 }
 
+// guardSidecarWait bounds nameToGuard, which runs under the workbench's
+// placement lock.
+const guardSidecarWait = 5 * time.Second
+
+// nameToGuard writes the guard's list of armed sessions, so that it names
+// session id, just handed to Watchman, before its agent starts: the guard reads
+// it when it cannot read the database. A failure does not hold the start; the
+// list is written again after it and at the daemon's next cycle.
+func nameToGuard(ctx context.Context, d *db.DB, workspace string, id int64) {
+	if workspace == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, guardSidecarWait)
+	defer cancel()
+	if _, err := watchmanact.RefreshSidecar(ctx, workspace, d); err != nil {
+		log.Printf("orchestrator: restart_session: the guard's list of armed sessions does not name #%d before its start (%T)", id, err)
+	}
+}
+
 // handOverCheckin is db.HandOverCheckinRestart, its refusal in words.
 func handOverCheckin(d *db.DB, oldID, newID int64) (kept bool, err error) {
 	if kept, err = d.HandOverCheckinRestart(oldID, newID); err != nil {
@@ -629,9 +656,10 @@ func handOverCheckin(d *db.DB, oldID, newID int64) (kept bool, err error) {
 // by the row (a finished session may still run): a session that replaced id
 // already, when an earlier restart left id handed over for its open work, or
 // another session of the target in p's folder. The workbench's own folder,
-// home or p's, is every session's: a session there blocks only as a
-// replacement. The start itself does not look; one that starts after this look
-// is not seen.
+// home or p's, is every session's: there only an unfinished one newer than id
+// blocks. It may be the owner's own restart of id, which takes no start claim,
+// so nothing else tells of it. The start itself does not look; one that starts
+// after this look is not seen.
 func noneRunsAt(ctx context.Context, d *db.DB, deps ToolDeps, p watchmanact.StartPlace, id int64, home string) error {
 	others, err := d.WatchmanReplacementsOf(ctx, id)
 	if err != nil {
@@ -645,29 +673,38 @@ func noneRunsAt(ctx context.Context, d *db.DB, deps ToolDeps, p watchmanact.Star
 		}
 		shared = f.FolderPath
 	}
-	if !workbenchgit.SamePath(p.Dir, shared) {
-		at, err := sessionsAt(ctx, d, p.WorkbenchID, p.TargetID, id, p.Dir)
-		if err != nil {
-			return err
-		}
-		others = append(others, at...)
+	inShared := workbenchgit.SamePath(p.Dir, shared)
+	at, err := sessionsAt(ctx, d, p.WorkbenchID, p.TargetID, id, p.Dir, inShared)
+	if err != nil {
+		return err
 	}
-	for _, o := range others {
-		if _, live, err := runOf(ctx, deps, o); err != nil {
-			return err
-		} else if live {
-			return fmt.Errorf("#%d was not running and #%d runs in its worktree already; nothing was started", id, o)
+	runs := func(ids []int64, words string) error {
+		for _, o := range ids {
+			if _, live, err := runOf(ctx, deps, o); err != nil {
+				return err
+			} else if live {
+				return fmt.Errorf("#%d was not running and "+words+"; nothing was started", id, o)
+			}
 		}
+		return nil
 	}
-	return nil
+	const inWorktree = "#%d runs in its worktree already"
+	if err := runs(others, inWorktree); err != nil {
+		return err
+	}
+	if inShared {
+		return runs(at, "#%d, a newer session of its target, runs in the same folder")
+	}
+	return runs(at, inWorktree)
 }
 
-// sessionsAt lists the target's agent sessions in dir, finished ones included,
-// but id.
-func sessionsAt(ctx context.Context, d *db.DB, wb, target, id int64, dir string) ([]int64, error) {
+// sessionsAt lists the target's agent sessions in dir but id: finished ones
+// too, or with newer only the unfinished ones made after id.
+func sessionsAt(ctx context.Context, d *db.DB, wb, target, id int64, dir string, newer bool) ([]int64, error) {
 	rows, err := d.QueryContext(ctx, `SELECT id, folder_path FROM terminal_sessions
-		WHERE project_id = ? AND target_id = ? AND id <> ? AND kind <> 'shell' AND `+db.NotDeletingSQL+` ORDER BY id`,
-		wb, target, id)
+		WHERE project_id = ?1 AND target_id = ?2 AND id <> ?3 AND (NOT ?4 OR (id > ?3 AND finished_at IS NULL))
+			AND kind <> 'shell' AND `+db.NotDeletingSQL+` ORDER BY id`,
+		wb, target, id, newer)
 	if err != nil {
 		return nil, fmt.Errorf("reading target #%d's sessions: %w", target, err)
 	}

@@ -31,6 +31,46 @@ func TestClaim_ASessionIsRestartedOnceIn10Min(t *testing.T) {
 	assert.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, restart))
 }
 
+// The session a restart started is not restarted within WatchmanRestartAgainAfter
+// of that restart's claim; one that failed to start, or whose outcome nobody
+// recorded, is.
+func TestClaim_AReplacementIsNotRestartedWithin10Min(t *testing.T) {
+	for name, tc := range map[string]struct {
+		settle func(d *DB, claim, session int64) error
+		want   WatchmanClaim
+	}{
+		"it started": {func(d *DB, claim, session int64) error {
+			return d.MarkWatchmanStartMade(context.Background(), claim, session, "")
+		}, WatchmanClaimTaken},
+		"it failed": {func(d *DB, claim, session int64) error {
+			return d.FailWatchmanStart(claim, session)
+		}, WatchmanClaimMade},
+		"no outcome": {func(d *DB, claim, session int64) error {
+			_, err := d.Exec(`UPDATE watchman_starts SET session_id = ? WHERE id = ?`, session, claim)
+			return err
+		}, WatchmanClaimMade},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newArmedTree(t)
+			old, next := driveSession(t, a.d, a.wb, a.l1), driveSession(t, a.d, a.wb, a.l1)
+			id, res, err := a.d.ClaimWatchmanStartArmed(context.Background(), WatchmanStart{TargetID: a.l1, RootID: a.r,
+				Cause: WatchmanStartRestart, Replacing: old, StartedAt: a.now}, 30, a.since)
+			require.NoError(t, err)
+			require.Equal(t, WatchmanClaimMade, res)
+			require.NoError(t, tc.settle(a.d, id, next))
+
+			again, err := a.d.WatchmanRestartedSince(context.Background(), next, a.now.Add(-time.Second))
+			require.NoError(t, err)
+			assert.Equal(t, tc.want == WatchmanClaimTaken, again)
+			restart := WatchmanStart{TargetID: a.l1, Cause: WatchmanStartRestart, Replacing: next}
+			restart.StartedAt = a.now.Add(WatchmanRestartAgainAfter - time.Second)
+			assert.Equal(t, tc.want, a.limitClaim(t, a.d, restart))
+			restart.StartedAt = a.now.Add(2 * WatchmanRestartAgainAfter)
+			assert.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, restart), "10 minutes later")
+		})
+	}
+}
+
 // AskHold refuses a restart whose target its plan holds, or whose goal a plugin
 // stop does; the stall watch's restart, without it, is not asked.
 func TestClaim_AskHold(t *testing.T) {

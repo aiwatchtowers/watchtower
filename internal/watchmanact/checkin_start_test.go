@@ -74,7 +74,7 @@ func TestRestart_AtAndAboveTheLimitStarts(t *testing.T) {
 // The stall watch and a check-in both ask to restart one session within a
 // minute: whoever claims first starts it, the other starts nothing.
 func TestRestart_StallWatchAndCheckinOneStart(t *testing.T) {
-	const again = "a restart of it was made less than 10 minutes ago"
+	const again = "it was restarted, or started by a restart, less than 10 minutes ago"
 	t.Run("the stall watch first", func(t *testing.T) {
 		e := newRestartEnv(t)
 		e.decide(e.stalledAfterThreePings())

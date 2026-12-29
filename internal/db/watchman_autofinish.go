@@ -336,7 +336,7 @@ const (
 	WatchmanClaimMoved                         // the target's nearest armed ancestor changed since the caller read it, or it left the DriveRoot
 	WatchmanClaimHeld                          // a next task's start or one with AskHold, and a hold stands (WatchmanDriveHeld, WatchmanStartHeld)
 	WatchmanClaimAtLimit                       // the goal has parallel_sessions live sessions, or (Alone) its target has one
-	WatchmanClaimTaken                         // a next task's start, and its leaf is no longer free (watchmanNextTaskFreeOn) or has another Intent; or a restart of a session restarted within WatchmanRestartAgainAfter
+	WatchmanClaimTaken                         // a next task's start, and its leaf is no longer free (watchmanNextTaskFreeOn) or has another Intent; or a restart of a session restarted, or started by a restart, within WatchmanRestartAgainAfter
 )
 
 // ClaimWatchmanStartArmed is ClaimWatchmanStart with the target's nearest
@@ -351,7 +351,7 @@ const (
 // flight against the project's parallel_sessions (watchmanStartRoom):
 // WatchmanClaimAtLimit, so two processes never both take the last place. A
 // restart asks no room, but one session is restarted once within
-// WatchmanRestartAgainAfter: when the stall watch and a check-in both decide to
+// WatchmanRestartAgainAfter, and so is its replacement (WatchmanRestartedSince): when the stall watch and a check-in both decide to
 // restart it, the later claim is WatchmanClaimTaken.
 func (db *DB) ClaimWatchmanStartArmed(ctx context.Context, s WatchmanStart, limit int, since time.Time) (int64, WatchmanClaim, error) {
 	return db.claimWatchmanStart(ctx, s, limit, since, true)
@@ -478,18 +478,21 @@ func (db *DB) claimWatchmanStart(ctx context.Context, s WatchmanStart, limit int
 const WatchmanStartInFlight = 10 * time.Minute
 
 // WatchmanRestartAgainAfter is how long after a restart of a session was
-// claimed, made or not, the same session is not restarted again.
+// claimed, made or not, the same session is not restarted again, and neither is
+// the session that restart started.
 const WatchmanRestartAgainAfter = 10 * time.Minute
 
-// WatchmanRestartedSince reports whether a restart of session id was claimed
-// after since, whatever came of it.
+// WatchmanRestartedSince reports whether after since a restart of session id
+// was claimed, whatever came of it, or one that started id. A replacement that
+// did not start, or whose start nobody recorded, may be restarted.
 func (db *DB) WatchmanRestartedSince(ctx context.Context, id int64, since time.Time) (bool, error) {
 	return watchmanRestartedSinceOn(ctx, db, id, since)
 }
 
 func watchmanRestartedSinceOn(ctx context.Context, q Querier, id int64, since time.Time) (again bool, err error) {
-	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM watchman_starts WHERE cause = ? AND replaces_session_id = ? AND started_at > ?)`,
-		WatchmanStartRestart, id, wmTime(since)).Scan(&again); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM watchman_starts
+			WHERE cause = ? AND (replaces_session_id = ? OR (session_id = ? AND ok = 1)) AND started_at > ?)`,
+		WatchmanStartRestart, id, id, wmTime(since)).Scan(&again); err != nil {
 		return false, fmt.Errorf("reading the restarts of session %d: %w", id, err)
 	}
 	return again, nil

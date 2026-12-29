@@ -222,7 +222,7 @@ func (t *Twin) checkinRestartReq(session int64, p StartPlace) (StartReq, error) 
 }
 
 // checkinRestartHeld is the restart's own refusals in words: the holds, and
-// another restart of the session.
+// another restart of the session, or the one that started it, a moment ago.
 func (t *Twin) checkinRestartHeld(ctx context.Context, r StartReq) error {
 	if err := t.restartOnHold(ctx, r); err != nil {
 		return err
@@ -237,7 +237,7 @@ func (t *Twin) checkinRestartHeld(ctx context.Context, r StartReq) error {
 	if again, err := t.d.DB.WatchmanRestartedSince(ctx, r.Replacing, t.d.Clock().Add(-db.WatchmanRestartAgainAfter)); err != nil {
 		return err
 	} else if again {
-		return CheckinRefusal(fmt.Sprintf("a restart of it was made less than %d minutes ago", int(db.WatchmanRestartAgainAfter.Minutes())))
+		return CheckinRefusal(fmt.Sprintf("it was restarted, or started by a restart, less than %d minutes ago", int(db.WatchmanRestartAgainAfter.Minutes())))
 	}
 	return nil
 }

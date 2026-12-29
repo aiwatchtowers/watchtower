@@ -4,12 +4,14 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchmanact"
@@ -72,7 +74,7 @@ func TestCheckin_RestartHeldBeforeTheStop(t *testing.T) {
 		"the stall watch has it": {func(fx *checkinFx) {
 			exec(fx.t, fx.d, `INSERT INTO watchman_starts (target_id, cause, started_at, replaces_session_id) VALUES (?, 'restart', ?, ?)`,
 				fx.goal, stamp(time.Now()), fx.in)
-		}, "a restart of it was made less than 10 minutes ago"},
+		}, "it was restarted, or started by a restart, less than 10 minutes ago"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fx := newCheckinFx(t)
@@ -145,11 +147,10 @@ func TestCheckin_RestartAnotherClientLaunchedIt(t *testing.T) {
 	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM watchman_starts WHERE ok = 1 AND failed = 0 AND session_id = ?`, res.SessionID))
 }
 
-// TestCheckin_RestartSyncsArmingAfterTheLaunch: what follows the arming change
-// (git per armed worktree) is not done inside the start, which holds the
-// workbench's placement lock; it is done once the start is over, also when the
-// new session did not start.
-func TestCheckin_RestartSyncsArmingAfterTheLaunch(t *testing.T) {
+// TestCheckin_RestartSidecarBeforeTheLaunch: the guard's fallback reads the
+// sidecar, so it names the new session when the host launches its agent, and
+// still does when the start is over, also when the agent did not start.
+func TestCheckin_RestartSidecarBeforeTheLaunch(t *testing.T) {
 	for name, launchErr := range map[string]error{"started": nil, "not started": fmt.Errorf("host closed")} {
 		t.Run(name, func(t *testing.T) {
 			fx := newCheckinFx(t)
@@ -159,8 +160,9 @@ func TestCheckin_RestartSyncsArmingAfterTheLaunch(t *testing.T) {
 			fx.fake.probe = func(at string) {
 				if at == "launch" {
 					looked = true
-					_, err := os.Stat(sidecar)
-					assert.ErrorIs(t, err, os.ErrNotExist)
+					raw, err := os.ReadFile(sidecar)
+					assert.NoError(t, err)
+					assert.Contains(t, string(raw), fmt.Sprintf("session %d\n", fx.count(`SELECT MAX(id) FROM terminal_sessions`)))
 				}
 			}
 			rc := fx.restartIn()
@@ -175,21 +177,41 @@ func TestCheckin_RestartSyncsArmingAfterTheLaunch(t *testing.T) {
 
 // TestCheckin_RestartOfAStoppedSessionBesideOthers: a live session of the same
 // target blocks the restart of one that does not run when the two share a
-// worktree of their own, by what the host says; in the workbench's folder,
-// which every session may share, it does not.
+// worktree of their own, by what the host says. In the workbench's folder,
+// which every session may share, an older one, a finished one that still runs
+// and one of another target do not.
 func TestCheckin_RestartOfAStoppedSessionBesideOthers(t *testing.T) {
 	setup := func(t *testing.T) *checkinFx {
 		fx := newCheckinFx(t)
 		delete(fx.fake.runs, fx.in)
 		return fx
 	}
-	t.Run("the workbench's folder", func(t *testing.T) {
-		fx := setup(t)
-		exec(t, fx.d, `UPDATE projects SET folder_path = '/repo/acme-web' WHERE id = ?`, fx.wb)
-		rc := fx.restartIn()
-		appliedOn(t, rc, nil, "a legitimate restart")
-		assert.Equal(t, []int64{resultOf(t, rc).SessionID}, fx.fake.launched)
-	})
+	for name, other := range map[string]func(fx *checkinFx) (restart int64){
+		"the workbench's folder, an older one": func(fx *checkinFx) int64 {
+			exec(fx.t, fx.d, `DELETE FROM watchman_arming`)
+			arm(fx.t, fx.d, "session", fx.idle)
+			delete(fx.fake.runs, fx.idle)
+			fx.running(fx.in, 1)
+			return fx.idle
+		},
+		"the workbench's folder, a finished one": func(fx *checkinFx) int64 {
+			exec(fx.t, fx.d, `UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`, stamp(time.Now()), fx.idle)
+			return fx.in
+		},
+		"the workbench's folder, another target's": func(fx *checkinFx) int64 {
+			exec(fx.t, fx.d, `UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, fx.other, fx.idle)
+			return fx.in
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := setup(t)
+			exec(t, fx.d, `UPDATE projects SET folder_path = '/repo/acme-web' WHERE id = ?`, fx.wb)
+			id := other(fx)
+			rc, err := fx.propose(context.Background(), "restart_session", map[string]any{"session_id": id})
+			appliedOn(t, rc, err, "a legitimate restart")
+			assert.Equal(t, []int64{resultOf(t, rc).SessionID}, fx.fake.launched)
+		})
+	}
 	for name, finished := range map[string]bool{"its own worktree": false, "its own worktree, finished and running": true} {
 		t.Run(name, func(t *testing.T) {
 			fx := setup(t)
@@ -205,4 +227,157 @@ func TestCheckin_RestartOfAStoppedSessionBesideOthers(t *testing.T) {
 			appliedOn(t, fx.restartIn(), nil, "nothing runs there")
 		})
 	}
+}
+
+// TestCheckin_RestartOfAReplacementWaits: a replacement that started is not
+// restarted again within 10 minutes, though its claim names it as the new
+// session and not as the replaced one.
+func TestCheckin_RestartOfAReplacementWaits(t *testing.T) {
+	fx := newCheckinFx(t)
+	fx.fake.stopExits = true
+	rc := fx.restartIn()
+	appliedOn(t, rc, nil, "restarted")
+	next := resultOf(t, rc).SessionID
+	fx.running(next, 1)
+	stops := len(fx.fake.stops)
+
+	again := func() tools.Receipt {
+		rc, err := fx.propose(context.Background(), "restart_session", map[string]any{"session_id": next})
+		require.NoError(t, err)
+		return rc
+	}
+	rc = again()
+	assert.Equal(t, "failed", rc.Status)
+	assert.Contains(t, rc.Error, "it was restarted, or started by a restart, less than 10 minutes ago; nothing was stopped")
+	assert.Len(t, fx.fake.stops, stops, "the replacement keeps running")
+	assert.Equal(t, []int64{next}, fx.fake.launched)
+
+	fx.ageStarts()
+	fx.running(next, 1)
+	rc = again()
+	appliedOn(t, rc, nil, "10 minutes later")
+	assert.Equal(t, []int64{next, resultOf(t, rc).SessionID}, fx.fake.launched)
+}
+
+// TestCheckin_RestartBesideTheOwnersRestart: the owner's restart takes no start
+// claim, so in the workbench's folder its new session shows only as a newer
+// live one of the same target: a check-in starts no second agent beside it.
+func TestCheckin_RestartBesideTheOwnersRestart(t *testing.T) {
+	fx := newCheckinFx(t)
+	fx.fake.stopExits = true
+	exec(t, fx.d, `UPDATE projects SET folder_path = '/repo/acme-web' WHERE id = ?`, fx.wb)
+	delete(fx.fake.runs, fx.idle)
+	rc, err := fx.callGoal(fx.reg, "restart_session", map[string]any{"session_id": fx.in})
+	appliedOn(t, rc, err, "the owner's restart")
+	owners := resultOf(t, rc).SessionID
+	fx.running(owners, 1)
+	armed, err := fx.d.WatchmanSessionArmed(fx.in)
+	require.NoError(t, err)
+	require.True(t, armed)
+	stops := len(fx.fake.stops)
+
+	rc = fx.restartIn()
+	assert.Equal(t, "failed", rc.Status)
+	assert.Contains(t, rc.Error, fmt.Sprintf("#%d was not running and #%d, a newer session of its target, runs in the same folder; nothing was started", fx.in, owners))
+	assert.Len(t, fx.fake.stops, stops)
+	assert.Equal(t, []int64{owners}, fx.fake.launched)
+	assert.Zero(t, fx.count(`SELECT COUNT(*) FROM watchman_starts`))
+}
+
+// TestCheckin_RestartTakenBackDuringThePreflight: the owner takes the session
+// back while the checks before the stop run: his agent is not stopped.
+func TestCheckin_RestartTakenBackDuringThePreflight(t *testing.T) {
+	fx := newCheckinFx(t)
+	fx.fake.stopExits = true
+	checks := 0
+	fx.fake.probe = func(at string) {
+		if at != "check_agent" {
+			return
+		}
+		if checks++; checks == 2 { // the start limits' own look, the last before the stop
+			exec(t, fx.d, `DELETE FROM watchman_arming`)
+		}
+	}
+	rc := fx.restartIn()
+	require.GreaterOrEqual(t, checks, 2)
+	assert.Equal(t, "failed", rc.Status)
+	assert.Contains(t, rc.Error, "is not handed to Watchman")
+	assert.Empty(t, fx.fake.stops)
+	assert.Empty(t, fx.fake.startIns)
+}
+
+// TestCheckin_RestartDiesBeforeTheLaunch: the process dies after the hand-over
+// committed and before the host launched the agent. The next process finds the
+// work with the new session and its claim with no outcome; the old session is
+// not restarted, the new one is after the target's retry wait, and only one
+// agent ever runs. The database is copied at that point, so what the dead
+// process would have written later is not in it.
+func TestCheckin_RestartDiesBeforeTheLaunch(t *testing.T) {
+	ctx := context.Background()
+	fx := newCheckinFx(t)
+	arm(t, fx.d, "target", fx.goal) // so the old session stays Watchman's
+	fx.fake.stopExits = true
+	delete(fx.fake.runs, fx.idle) // it shares the folder
+	ask := heldHandover(t, fx)
+	file := filepath.Join(t.TempDir(), "died.db")
+	fx.fake.probe = func(at string) {
+		if at == "launch" {
+			exec(t, fx.d, `VACUUM INTO ?`, file)
+		}
+	}
+	next := resultOf(t, fx.restartIn()).SessionID
+
+	d2, err := db.Open(file)
+	require.NoError(t, err)
+	t.Cleanup(func() { d2.Close() })
+	fake := &fakeSessions{d: d2, runs: map[int64]askanswer.LiveRun{}, launch: map[int64]uint64{}, workspace: t.TempDir(), stopExits: true}
+	after := &checkinFx{goalFx: &goalFx{
+		toolFx: &toolFx{t: t, d: d2, file: file, wb: fx.wb, root: fx.root, conv: fx.toolFx.conv, fake: fake, reg: tools.New(d2)},
+		goal:   fx.goal, other: fx.other, conv: fx.conv, in: fx.in, out: fx.out,
+	}, idle: fx.idle}
+	for _, tl := range append(WriteTools(fake.deps()), GoalTools(fake.deps())...) {
+		require.NoError(t, after.reg.Register(tl))
+	}
+	restart := func(id int64) tools.Receipt {
+		rc, err := after.propose(ctx, "restart_session", map[string]any{"session_id": id})
+		require.NoError(t, err)
+		return rc
+	}
+
+	// The daemon's next cycle: the stall watch starts nothing, and the upkeep
+	// names the new session to the guard.
+	deps := checkinTwin(d2, fake.deps())
+	deps.Answerer = askanswer.New(askanswer.Deps{DB: d2, Sessions: noHost{}})
+	watchmanact.NewTwin(deps).CheckStalls(ctx)
+	_, err = watchmanact.RefreshSidecar(ctx, fake.workspace, d2)
+	require.NoError(t, err)
+	raw, err := os.ReadFile(watchmanact.SidecarPath(fake.workspace))
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), fmt.Sprintf("session %d\n", next))
+	assert.Empty(t, fake.startIns)
+
+	assert.Equal(t, 1, after.count(`SELECT COUNT(*) FROM watchman_arming WHERE scope = 'session' AND ref_id = ?`, next), "the new session is Watchman's")
+	assert.Equal(t, 1, after.count(`SELECT COUNT(*) FROM owner_asks WHERE id = ? AND session_id = ?`, ask, next), "it has the work")
+	assert.Equal(t, 1, after.count(`SELECT COUNT(*) FROM watchman_starts WHERE replaces_session_id = ? AND session_id = ? AND ok = 0 AND failed = 0`, fx.in, next))
+	assert.Equal(t, 1, after.count(`SELECT COUNT(*) FROM watchman_starts`))
+
+	rc := restart(fx.in)
+	assert.Equal(t, "failed", rc.Status)
+	assert.Contains(t, rc.Error, "it was restarted, or started by a restart, less than 10 minutes ago")
+	rc = restart(next)
+	assert.Equal(t, "failed", rc.Status)
+	assert.Contains(t, rc.Error, "held by the start limits or a recent failure", "the target's retry wait")
+	assert.Empty(t, fake.startIns)
+
+	after.ageStarts()
+	rc = restart(next)
+	appliedOn(t, rc, nil, "the session that never launched")
+	last := resultOf(t, rc).SessionID
+	assert.Equal(t, 1, after.count(`SELECT COUNT(*) FROM owner_asks WHERE id = ? AND session_id = ?`, ask, last))
+	after.running(last, 1)
+	after.ageStarts()
+	rc = restart(fx.in)
+	assert.Equal(t, "failed", rc.Status)
+	assert.Contains(t, rc.Error, fmt.Sprintf("#%d runs in its worktree already; nothing was started", last))
+	assert.Equal(t, []int64{last}, fake.launched, "one agent")
 }

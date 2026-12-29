@@ -113,7 +113,8 @@ type receiverRow struct {
 // receiver may resume it now (spec §4.4): the workbench's switch is on; the
 // receiver is a Claude session (see notWakeableKind); its folder is on
 // disk (agent_cwd and the launch folder, else FolderGone); a finished one
-// only for its parent; not being deleted; its target not closed; fewer live
+// only for its parent; not being deleted; no session Watchman put in its place
+// runs or is starting (replacedRule); its target not closed; fewer live
 // sessions under its armed Watchman target than parallel_sessions; within the
 // limits and the cooldown after a failed wake; it has run before (ReasonNotStarted). live
 // is the sessions with a run.
@@ -150,6 +151,9 @@ func Wakeable(ctx context.Context, q db.Querier, receiver, sender int64, live ma
 	}
 	if r.finished && (!r.parent.Valid || r.parent.Int64 != sender) {
 		return wait("it finished; only its parent may wake it"), nil
+	}
+	if d, err := replacedRule(ctx, q, receiver, live, now); err != nil || !d.OK {
+		return d, err
 	}
 	if d, err := targetRule(ctx, q, r, receiver, live); err != nil || !d.OK {
 		return d, err
@@ -200,6 +204,29 @@ func missingFolder(r receiverRow) string {
 		}
 	}
 	return ""
+}
+
+// replacedRule: a session that a Watchman restart replaced waits while one of
+// the sessions that came after it runs, finished or not, or is being started:
+// they work one worktree. Handed over or not, armed or not.
+func replacedRule(ctx context.Context, q db.Querier, receiver int64, live map[int64]bool, now time.Time) (WakeDecision, error) {
+	ids, err := db.WatchmanReplacementsIn(ctx, q, receiver)
+	if err != nil {
+		return WakeDecision{}, err
+	}
+	for _, id := range ids {
+		if live[id] {
+			return wait("session #" + strconv.FormatInt(id, 10) + " replaced it and runs"), nil
+		}
+	}
+	starting, err := db.WatchmanReplacementStartingIn(ctx, q, receiver, now)
+	if err != nil {
+		return WakeDecision{}, err
+	}
+	if starting {
+		return wait("its replacement is starting"), nil
+	}
+	return WakeDecision{OK: true}, nil
 }
 
 // targetRule: the receiver's target is not closed, and when it sits under
