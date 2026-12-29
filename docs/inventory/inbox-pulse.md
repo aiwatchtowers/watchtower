@@ -243,6 +243,32 @@ deleted with the triage stage, not relaxed.
 
 **Locked since:** 2026-07-05 (partial-advance rule added 2026-07-06 and retired with triage 2026-09-14, see changelog; multi-account detector scoping noted 2026-07-30 for Google and 2026-07-31 for Slack, same semantics; Slack trigger-detector scoping completed 2026-08-15, see changelog; sync-start bound and revoked-token carve-out amended 2026-10-01, approved by the owner 2026-10-01, see changelog; channel-item accumulation amended 2026-10-17, approved by the owner in ask #310, see changelog; team-mismatch carve-out amended 2026-11-03, owner decision in ask #454, see changelog; Slack detection ordered by store time 2026-11-15, approved in ask #1337, see changelog)
 
+## INBOX-10 — A folded item is counted and shown, never lost
+
+**Status:** Enforced (2026-12-29, quiet start, spec `docs/superpowers/specs/2026-12-27-quiet-start-design.md` §1.1–1.4, approved by the owner in asks #1624, #1631, #1638)
+
+**Observable:** The owner's Inbox rules raise an item (`top`) or fold it (`fold`); no rule deletes, closes or marks one read. A folded item stays open: it can be opened, answered, closed and snoozed like any other. It does not wait on the owner, so it is in no badge and no waiting count, not in the "Waiting for me" card, not in the Morning brief's list, and its arrival starts no run and no notification. It is not hidden: the Inbox root ends with "Folded by your rules", which lists the folded items newest first, each with the label of its rule, and says how many there are in all, past the rows it draws and past any limit of the feed.
+
+- `top` beats `fold`, and comes first among the messages, on Home too. It moves no approval and no reminder.
+- A direct message is folded only by a rule that names its sender; an item with messages of several people only when every message matches.
+- No rule reaches an approval or a reminder (APPROVAL-01).
+- An item that no rule folds any more is listed at once: the feed shows the shipped "Waiting for me" card as its next run will write it, also when the owner had closed the stored one. Until that run the card offers no Done and no Dismiss of its own. The owner's edited copy only loses its folded rows.
+- With "Waiting for me" or attention detection turned off the Inbox lists no messages, so it shows no folded group either; the items are back when the part is.
+- Readers of what happened, not of what waits, see folded items as before: meeting preparation, Catch-Up, the track scan, the channel statistics. `list_inbox` and `watchtower inbox` list them marked `folded`.
+
+**Why locked:** A rule is written from a sentence by a model and can be wrong. The owner finds that out only if everything it hides is counted and can be opened in one place; a folded item that vanished would be a lost message nobody can notice.
+
+**Test guards:**
+- `internal/inboxfeed/rules_test.go::TestFeed_FoldedCard`, `::TestFeed_FoldedLimit`, `::TestLimit_KeepsTheFoldedCard` — the group, its labels, its full count, kept past the limits.
+- `internal/inboxfeed/rules_test.go::TestFeed_RulesNeverHideAnApproval`
+- `internal/inboxfeed/rules_test.go::TestFeed_OldCardHidesFoldedRows`, `::TestFeed_UnfoldedItemIsListedBeforeTheNextRun`, `::TestFeed_ClosedWaitingCard`, `::TestFeed_UnreadableWaitingCardIsBuiltAnew` — the card between two runs.
+- `internal/inboxfeed/rules_test.go::TestAnswerCloseSnoozeOnAFoldedItem`, `::TestFeed_FoldedRowsAreOpenAndDoNotWait`
+- `internal/automations/builtin/waiting_test.go::TestWaitingFingerprint_FoldedItemStartsNoRun`, `::TestWaitingDocument_SameAsTheShippedRecipe`
+- `internal/db/inbox_open_test.go::TestOpenInboxItems_SharedFixture` with the Desktop's `OpenInboxItemsFixtureTests` — one fixture, one answer in Go and Swift; `::TestUnchangedReaders_SeeFoldedItems`.
+- `internal/db/inbox_test.go::TestGetInboxItemsForBriefing_RulesApply`
+- `internal/db/inbox_rules_test.go::TestInboxWriters_AreAllDecided` — every writer of an item decides its rule.
+- `WatchtowerDesktop/Tests/HomeWaitingModelTests.swift` — `top` on Home.
+
 ## Changelog
 
 - 2026-11-30 (Inbox redesign Task 16, #2427, spec `2026-11-28-inbox-redesign-design.md` §5 and C3): one writer removed, no contract changed and no guard changed. Home's Done/Hide on `inbox_items` rows (`LiveHomeFeedPerformer` → `watchtower inbox resolve|dismiss`) is deleted with the old Home feed zone; Home's Waiting for you reads the Inbox feed and presses `inbox.act`. The detectors, INBOX-02's auto-resolve and the watermark are untouched.
@@ -289,3 +315,4 @@ deleted with the triage stage, not relaxed.
   - **Known limit.** Moving a whole recurring series gives each CalDAV instance a new row id (the UID embeds the occurrence start), so it reads as new rows, not a time change.
   - **Jira.** `jira_assigned` skips an issue whose `updated_at` is within 60 s of the owner's newest own-comment activity (a comment's creation or its edit). This is the bump the owner's resolving comment itself causes, which used to re-mint an item that could never auto-resolve. Trade-off: a colleague's change inside that window is not surfaced until the issue changes again. Auto-resolve still keys on a comment's creation only. The owner's identity is resolved once per cycle. Each issue key's own comments are read at most once per cycle, through `idx_jira_comments_issue_author` (00079). A failed read is a detector error, which freezes the watermark per INBOX-09 (`TestInbox09_OwnJiraCommentReadErrorFreezesWatermark`).
 - 2026-12-29 (quiet start Task 2, spec `docs/superpowers/specs/2026-12-27-quiet-start-design.md` §1.1–1.3): the writers under INBOX-02 and INBOX-09 (`CreateInboxItem`, `UpdateInboxItemSnippet`, `AppendInboxMentions`, `DeduplicateThreadInboxItems`) also decide `rule_action` and `rule_key` in their own transaction. A failed match rolls the item's write back and is returned, so the watermark stays. The detectors also find a message stored late and older than a full list when the pending item knows nobody with its sender and kind; before, it was taken for counted and never shown. No contract changed, no guard changed.
+- 2026-12-29 (quiet start Task 3): INBOX-10 added. The readers of the open items follow the owner's rules; the feed gains the folded card and `setup`/`folded`.

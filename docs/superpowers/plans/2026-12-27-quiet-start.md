@@ -307,7 +307,7 @@ Call it also in the held branch of `leaseAllows` and in `AutomationsWriter`, ser
 **Depends on:** T2. **Weight:** hard. **Covers:** §1.4, D23, D24, C19–C25, P4, P4a–P4f, P5. P4g is checked in Task 6 (`testOldClientDrawsFoldedCardAsMessages`).
 
 **Files:**
-- Modify: `internal/db/inbox_open.go`, `internal/tower/api/inbox.go`, `internal/inboxfeed/{build,cards,counts,legacy,reffacts,groups,limit,changetables}.go`, `internal/automations/builtin/waiting.go:82-108`, `internal/tools/automation_reads.go` (`list_inbox`), `internal/hub/slices/sources/inbox.go`, `WatchtowerMobile/Sources/Features/Inbox/HubTransport.swift` (`assemble`), `WatchtowerDesktop/Sources/WatchtowerCore/Database/Queries/InboxQueries.swift` (`unreadOpenMessageCount`), `internal/db/inbox_mentions.go`, `internal/db/inbox.go` (`GetInboxItemsForBriefing`), `cmd/inbox.go` (the `folded` mark), `WatchtowerDesktop/Sources/WatchtowerCore/Database/Queries/HomeFeedQueries.swift:84,106`, `WatchtowerDesktop/Sources/Views/Home/HomeWaitingZoneView.swift`, `WatchtowerInterface/Sources/WatchtowerInterface/Inbox/{InboxListEntry,InboxListModel}.swift` (carry `top`), `docs/inventory/inbox-pulse.md` (`INBOX-10`), `docs/features/inbox-core.md`
+- Modify: `internal/db/inbox_open.go`, `internal/tower/api/inbox.go`, `internal/inboxfeed/{build,cards,counts,legacy,reffacts,groups,limit,changetables}.go`, `internal/automations/builtin/waiting.go:82-108`, `internal/tools/automation_reads.go` (`list_inbox`), `internal/hub/slices/sources/inbox.go`, `WatchtowerMobile/Sources/Features/Inbox/HubTransport.swift` (`assemble`), `WatchtowerDesktop/Sources/WatchtowerCore/Database/Queries/InboxQueries.swift` (`unreadOpenMessageCount`), `internal/db/inbox_mentions.go`, `internal/db/inbox.go` (`GetInboxItemsForBriefing`), `cmd/inbox.go` (the `folded` mark), `WatchtowerDesktop/Sources/WatchtowerCore/Database/Queries/HomeFeedQueries.swift:84,106`, `WatchtowerDesktop/Sources/Views/Home/HomeWaitingZoneView.swift`, `WatchtowerInterface/Sources/WatchtowerInterface/Inbox/{InboxListEntry,InboxListModel}.swift` (carry `top`), the Mac's reading pane, which reads the stored row and not the feed (`InboxRecords.shown`, `AutomationOutputCard.showing`, `ActionStripViewModel.readFeed`; found while coding), the places that draw a card's Done and Dismiss (`InboxReadingPane`, `InboxRowContextMenu`, the phone's `InboxCardDetailView.hasDone`), `docs/inventory/inbox-pulse.md` (`INBOX-10`), `docs/features/inbox-core.md`
 - Fixtures: `internal/inbox/testdata/open_items.json`, `internal/inboxfeed/testdata/inbox_feed_cases.json`
 - Test: `internal/db/{inbox,inbox_open}_test.go`, `internal/inboxfeed/{build,counts,limit,changetables,cases}_test.go`, `internal/automations/builtin/waiting_test.go`, `internal/hub/slices/sources/inbox_test.go`, `internal/tools/automation_reads_test.go`, `cmd/inbox_test.go`, `WatchtowerDesktop/Tests/Core/HomeFeedQueriesTests.swift`, `WatchtowerDesktop/Tests/HomeWaitingModelTests.swift`
 
@@ -326,6 +326,8 @@ type FeedSetup struct {
 // Feed:       Setup *FeedSetup `json:"setup,omitempty"`; Folded int `json:"folded,omitempty"`
 // LegacyItem: Rule string `json:"rule,omitempty"` — the rule's label
 // FeedRequest: FoldedLimit int `json:"folded_limit,omitempty"` — 0 = 200
+// Card:       Unwritten bool `json:"unwritten,omitempty"` — built for this feed (C19): no Done or Dismiss
+// RefFacts:   Top bool `json:"top,omitempty"`
 
 // internal/db
 func FoldedInboxItemsTx(ctx context.Context, tx *sql.Tx, now time.Time, limit int) ([]OpenInboxItem, error)

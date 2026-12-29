@@ -184,6 +184,42 @@ final class HomeWaitingModelTests: XCTestCase {
         ]))
         XCTAssertEqual(HomeWaitingModel.newApprovalIDs(feed, now: now), [1])
     }
+
+    // MARK: - Messages the owner's Inbox rules raise (quiet start D24, C25)
+
+    /// Messages by id, `top` raised, each `minutes` old at the list's moment.
+    private func threads(_ messages: [(id: Int64, minutes: Double, top: Bool)]) throws -> Card {
+        let refs = messages.map { message in
+            InboxListFeeds.ref(.inboxItem, message.id) {
+                $0.title = "Colleague \(message.id)"
+                $0.triggerType = "mention"
+                $0.top = message.top ? true : nil
+                $0.stamp = InboxListFeeds.now.addingTimeInterval(-60 * message.minutes).formatted(.iso8601)
+            }
+        }
+        return try InboxListFeeds.artifact(
+            "o7", automation: 1, title: "Waiting for me", waiting: refs.count, group: .waiting, refs: refs)
+    }
+
+    private func rows(_ cards: [Card]) -> [String] {
+        HomeWaitingModel(feed: InboxListFeeds.feed(cards: cards), records: [:], now: InboxListFeeds.now)
+            .newRows.map(\.entry.id)
+    }
+
+    func testTopMessagesLeadAmongMessages() throws {
+        let card = try threads([(1, 5, false), (2, 300, true), (3, 10, false), (4, 200, true)])
+        XCTAssertEqual(rows([card]), ["o7#inbox_item:4", "o7#inbox_item:2", "o7#inbox_item:1", "o7#inbox_item:3"])
+    }
+
+    /// The approval is 12 minutes old: it stays between the messages of 5
+    /// and 60 minutes.
+    func testTopMovesNoApprovalOrReminder() throws {
+        let approval = try InboxListFeeds.approval("a1", title: "Create target")
+        let before = rows([approval, try threads([(1, 5, false), (2, 60, false), (3, 300, false)])])
+        let after = rows([approval, try threads([(1, 5, false), (2, 60, false), (3, 300, true)])])
+        XCTAssertEqual(before, ["o7#inbox_item:1", "a1", "o7#inbox_item:2", "o7#inbox_item:3"])
+        XCTAssertEqual(after, ["o7#inbox_item:3", "a1", "o7#inbox_item:1", "o7#inbox_item:2"])
+    }
 }
 
 extension InboxListFeeds {

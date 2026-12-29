@@ -154,11 +154,11 @@ Each command's `ChangeTables` table is either one the feed reads (in `ChangeTabl
 - `inbox.act` (`RegisterAct`, Writes above): `Spec{ChangeTables, IdempotentFor, GrantFor}`; `api.ActRequest` → `api.ActResult`.
 - The screen commands (`RegisterScreens`, above).
 
-`ChangeTables` lists every table the feed reads, `jira_issues` included (`db.OpenInboxClause` drops an open Jira item whose issue was deleted), and the tables of the `db` readers it calls: `users` and `channels` (a message's words), `projects`, `targets`, and the account tables `db.OwnerKnownTx` reads (today's placeholder day). `TestChangeTables_CoverEveryTableBuildReads` checks it against the package's SQL. `internal/tower/api/inbox.go` also holds the act types (`ActRequest`, `ActParams`, `ActResult` and their enums) of `inbox.act` (Writes, above).
+`ChangeTables` lists every table the feed reads, `jira_issues` included (`db.OpenAnyInboxClause` drops an open Jira item whose issue was deleted), and the tables of the `db` readers it calls: `users` and `channels` (a message's words), `projects`, `targets`, and the account tables `db.OwnerKnownTx` reads (today's placeholder day). `TestChangeTables_CoverEveryTableBuildReads` checks it against the package's SQL. `internal/tower/api/inbox.go` also holds the act types (`ActRequest`, `ActParams`, `ActResult` and their enums) of `inbox.act` (Writes, above).
 
-## The owner's rules: top and fold (quiet start, Task 2)
+## The owner's rules: top and fold (quiet start, Tasks 2 and 3)
 
-Spec `docs/superpowers/specs/2026-12-27-quiet-start-design.md` §1.1–1.3. This part decides and stores the result; the feed, the counts and "Waiting for me" start reading it in Task 3, and until then nothing on screen changes.
+Spec `docs/superpowers/specs/2026-12-27-quiet-start-design.md` §1.1–1.3. The writers decide and store the result; the readers ("What the readers do with the result", below) only read it. The contract is INBOX-10 (`docs/inventory/inbox-pulse.md`).
 
 **Data** (migration 00277). `inbox_rules`: at most 20 rules (`inboxrules.MaxRules`), each `top` or `fold`, with four JSON lists, `senders`, `channels`, `projects` (`jira:KEY`, `linear:KEY`) and `kinds`; an empty list means "any", and a rule with all four empty is refused. `inbox_setup` is one row: `state`, the owner's `words`, a `revision` for compare-and-set, and the fresh start's fields. `inbox_items` holds the result, `rule_action` (`''`, `top`, `fold`) and `rule_key`, and `unlisted_messages`.
 
@@ -191,6 +191,22 @@ An open item, for a re-match, is `status IN ('pending', 'snoozed') AND archived_
 The other places that write `inbox_items` need no matching: they change the status, priority, read mark, target link, snooze or `waiting_user_ids`, clear the text of a record deleted at its source, or write `target_due` rows. `TestInboxWriters_AreAllDecided` reads the Go sources and lists every `INSERT` and `UPDATE` of `inbox_items` by file and function with its decision, so a new writer fails it until somebody decides; it also fails on SQL that writes `inbox_items` in the Desktop's or the Kit's sources. Rows that arrive from the other host bring their result with them and are repaired by the daemon's re-match.
 
 Write transactions start `BEGIN IMMEDIATE`, so a detector, a save, a wipe and a re-match run one after another, and the last one always read the current rules: if a detector commits first, the save re-matches its item; if the save commits first, the detector reads the new rules. A failed match rolls the item's own write back (`TestRules_FailedMatchRollsTheItemBack`), the detector's watermark stays (INBOX-09) and the item is found again.
+
+### What the readers do with the result
+
+**Two clauses, one order** (`internal/db/inbox_open.go`). `OpenAnyInboxClause` is an open item whatever the rules say: its row is drawn and can be acted on. `OpenInboxClause` adds `rule_action != 'fold'`: the item waits on the owner. `OpenInboxOrder` puts `top` first, then newest first; every read that caps the open items cuts by it, so an unread count never holds a message the list leaves out. The Desktop's twins are `HomeFeedQueries.openMessageClause` and `openMessageOrder`; both sides answer `internal/inbox/testdata/open_items.json`.
+
+**The feed** (`internal/inboxfeed/rules.go`):
+
+- *The folded card*: id `legacy:folded`, a `legacy` card of kind `messages`, the only card of group `folded`, last in the root. Its items carry `rule`, the rule's label (absent when the rule is gone). It holds the newest `FeedRequest.folded_limit` items (200 by default); `Feed.folded` is the full count. `Limit` and the Earlier fold never cut it. Its rows' facts are `open` and not `waits`.
+- *`Feed.setup`*: `state`, the fresh start's fields, and `waiting`, every item that waits (no limit, no approvals).
+- *Waiting for me's card between two runs* (`refreshWaiting`). The stored card is a document of its last run, and rules change at any moment. When the shipped card lacks an item it should list, or cannot be read, the feed sends the document the next run will write (`builtin.WaitingDocument`, held to the recipe's own output byte for byte by `TestWaitingDocument_SameAsTheShippedRecipe`) and marks the card `unwritten`: clients draw no Done or Dismiss for it, because those would close the stored row and this one would come straight back. A closed card comes back the same way. Otherwise the folded rows leave the stored document and `top` rows go first; the other rows keep their bytes. A document with row buttons, which only the owner's edited copy has, keeps its rows in place, because a press names a button by its index: the folded ones are sent as not open. `content_hash` stays the stored one, and nothing is written.
+- Other automations' cards keep their folded rows, drawn and not counted.
+- `ref_facts.top` marks a raised item; the root puts a card that holds a waiting one before the other cards that wait, after approvals and reminders. Home gives raised messages the first places messages hold (`HomeWaitingModel`).
+
+**The Mac's reading pane** reads the card's row from the database, so it lays the feed's `blocks` and `body` over it while both have the same `content_hash` (`AutomationOutputCard.showing`). **The phone** has no record for the feed itself: the root's `inbox_folder` record carries `setup` and `folded`, and `HubTransport.assemble` puts them back.
+
+The Morning brief's list (`GetInboxItemsForBriefing`) takes no folded item and starts with the raised ones.
 
 ## What moved from Swift
 

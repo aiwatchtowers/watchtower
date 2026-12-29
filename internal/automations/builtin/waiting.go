@@ -50,7 +50,8 @@ func ReadPrimitives(d *db.DB, now func() time.Time) map[string]automations.Primi
 }
 
 // WaitingPrimitives returns attention.waiting over d: the open attention
-// items (db.OpenInboxItems, newest first, at most WaitingLimit) as
+// items (db.OpenInboxItems: none a rule folds, the raised ones first, then
+// newest first, at most WaitingLimit) as
 // {status: "done", items: [{id, who, where, text, trigger, permalink, at,
 // age, age_hours, count, count_label}]}. It reads only and calls no model.
 // now is the clock the open check and the ages use.
@@ -65,7 +66,7 @@ func WaitingPrimitives(d *db.DB, now func() time.Time) map[string]automations.Pr
 			if err != nil {
 				return automations.PrimitiveResult{}, err
 			}
-			items, err := waitingItems(d, open, at)
+			items, err := waitingItems(d.InboxMentionSenderNames, open, at)
 			if err != nil {
 				return automations.PrimitiveResult{}, err
 			}
@@ -84,7 +85,7 @@ func WaitingFingerprint(ctx context.Context, d *db.DB, now time.Time) (string, e
 	if err != nil {
 		return "", err
 	}
-	items, err := waitingItems(d, open, now)
+	items, err := waitingItems(d.InboxMentionSenderNames, open, now)
 	if err != nil {
 		return "", err
 	}
@@ -103,14 +104,71 @@ func WaitingFingerprint(ctx context.Context, d *db.DB, now time.Time) (string, e
 	return hex.EncodeToString(sum[:]), nil
 }
 
+// SenderNames resolves the senders of mentions values to their names
+// (db.InboxMentionSenderNames, or its Tx twin inside a caller's read).
+type SenderNames func(mentions ...string) (map[string]string, error)
+
+// WaitingDocument is the card the shipped Waiting for me recipe writes for
+// open at now: the same rows, words and byte budget, without a run. The
+// feed shows it when the stored card lacks an item it should list (quiet
+// start C19). TestWaitingDocument_SameAsTheShippedRecipe holds the two
+// together.
+func WaitingDocument(open []db.OpenInboxItem, now time.Time, names SenderNames) (blocks.Document, error) {
+	items, err := waitingItems(names, open, now)
+	if err != nil {
+		return blocks.Document{}, err
+	}
+	rows := make([]blocks.ListRow, 0, len(items))
+	for _, it := range items {
+		rows = append(rows, waitingRow(it.(map[string]any)))
+	}
+	list := &blocks.List{Rows: rows, Empty: waitingEmpty}
+	return blocks.Document{V: blocks.Version, Blocks: []blocks.Block{{Type: "list", List: list}}}, nil
+}
+
+// waitingEmpty is the recipe's line for a list with no rows.
+const waitingEmpty = "Nobody is waiting on you"
+
+// waitingRow is the recipe's row of one attention.waiting item (its
+// titleOf and rows).
+func waitingRow(item map[string]any) blocks.ListRow {
+	str := func(key string) string { s, _ := item[key].(string); return s }
+	row := blocks.ListRow{Title: str("who"), Subtitle: str("text"), Link: str("permalink"), Actions: []db.InboxAction{},
+		Ref: &blocks.Ref{Kind: "inbox_item", ID: item["id"].(int64)}}
+	if row.Title == "" {
+		row.Title = "Someone"
+	}
+	if where, trigger := str("where"), str("trigger"); where != "" {
+		joiner := " in "
+		if strings.HasPrefix(trigger, "jira_") || strings.HasPrefix(trigger, "linear_") || trigger == "email_received" {
+			joiner = " — "
+		}
+		row.Title += joiner + where
+	}
+	if age := str("age"); age != "" {
+		row.Badge = &blocks.Badge{Text: age}
+	}
+	if item["count"].(int) > 1 {
+		label := str("count_label")
+		if row.Subtitle != "" {
+			label += " · " + row.Subtitle
+		}
+		row.Subtitle = label
+	}
+	if item["age_hours"].(int) >= 24 {
+		row.Tone = "warning"
+	}
+	return row
+}
+
 // waitingItems is the script's view of open: who and where as the Desktop's
-// HomeFeedQueries.who / whereText word them.
-func waitingItems(d *db.DB, open []db.OpenInboxItem, now time.Time) ([]any, error) {
+// HomeFeedQueries.who / whereText word them. names reads the senders' names.
+func waitingItems(names SenderNames, open []db.OpenInboxItem, now time.Time) ([]any, error) {
 	var raws []string
 	for _, o := range open {
 		raws = append(raws, o.Mentions)
 	}
-	names, err := d.InboxMentionSenderNames(raws...)
+	named, err := names(raws...)
 	if err != nil {
 		return nil, err
 	}
@@ -125,7 +183,7 @@ func waitingItems(d *db.DB, open []db.OpenInboxItem, now time.Time) ([]any, erro
 		} else {
 			count = 1
 		}
-		who := waitingWho(o, count > 1, mentions, names)
+		who := waitingWho(o, count > 1, mentions, named)
 		at := parseStamp(o.At)
 		hours := 0
 		if !at.IsZero() && now.After(at) {

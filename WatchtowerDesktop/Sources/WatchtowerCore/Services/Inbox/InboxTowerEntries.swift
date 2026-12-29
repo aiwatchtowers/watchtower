@@ -128,7 +128,10 @@ package enum InboxTowerEntries {
             for fact in card.refFacts {
                 guard let kind = InboxRef.Kind(rawValue: fact.kind.rawValue) else { continue }
                 let ref = InboxRef(kind: kind, id: fact.id)
-                if fact.open { shown.insert(ref) }
+                // The folded card draws its own rows: its facts must not bring
+                // back a row Go hides in another card (Waiting for me's
+                // edited copy, whose folded rows stay in the document).
+                if fact.open, card.group != .folded { shown.insert(ref) }
                 if fact.open && fact.waits { waiting.insert(ref) }
             }
             guard card.id.first == "o", let id = Int64(card.id.dropFirst()) else { continue }
@@ -166,7 +169,7 @@ package enum InboxTowerEntries {
             return .legacyDay(.placeholder(date: date, stamp: parse(card.stamp) ?? Date()))
         case .tracks?: return .legacyTracks
         case .ideas?: return .legacyIdeas
-        case .messages?: return .legacyMessages
+        case .messages?: return card.group == .folded ? nil : .legacyMessages
         case .watchman?: return .watchman
         case .threadBriefs?, .unknown?, nil: return nil
         }

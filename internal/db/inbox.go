@@ -21,7 +21,7 @@ const inboxSelectCols = `id, channel_id, message_ts, thread_ts, sender_user_id,
 	COALESCE(read_at,''), created_at, updated_at,
 	COALESCE(item_class,'actionable'), COALESCE(archived_at,''), COALESCE(archive_reason,''),
 	COALESCE(why_matters,''), COALESCE(thread_digest,''), COALESCE(draft_reply,''), COALESCE(card_status,'none'), COALESCE(card_generated_at,''),
-	COALESCE(composed_at,''), mentions, mentions_earlier, unlisted_messages`
+	COALESCE(composed_at,''), mentions, mentions_earlier, unlisted_messages, rule_action`
 
 // inboxItemColumns is an alias for inboxSelectCols used by feed queries.
 const inboxItemColumns = inboxSelectCols
@@ -37,7 +37,7 @@ func scanInboxItem(row interface{ Scan(...any) error }) (*InboxItem, error) {
 		&it.ReadAt, &it.CreatedAt, &it.UpdatedAt,
 		&it.ItemClass, &it.ArchivedAt, &it.ArchiveReason,
 		&it.WhyMatters, &it.ThreadDigest, &it.DraftReply, &it.CardStatus, &cardGeneratedAt,
-		&it.ComposedAt, &it.Mentions, &it.MentionsEarlier, &it.UnlistedMessages,
+		&it.ComposedAt, &it.Mentions, &it.MentionsEarlier, &it.UnlistedMessages, &it.RuleAction,
 	); err != nil {
 		return nil, err
 	}
@@ -341,11 +341,12 @@ func (db *DB) GetInboxCounts() (int, int, error) {
 	return pending, unread, err
 }
 
-// GetInboxItemsForBriefing returns pending inbox items for the daily briefing.
+// GetInboxItemsForBriefing returns pending inbox items for the daily
+// briefing: none a rule folds, the raised ones first (quiet start D23, C24).
 func (db *DB) GetInboxItemsForBriefing() ([]InboxItem, error) {
 	rows, err := db.Query(`SELECT ` + inboxSelectCols + ` FROM inbox_items
-		WHERE status = 'pending' AND archived_at IS NULL
-		ORDER BY
+		WHERE status = 'pending' AND archived_at IS NULL AND rule_action != 'fold'
+		ORDER BY rule_action = 'top' DESC,
 			CASE priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 WHEN 'low' THEN 2 END,
 			MAX(created_at, mentioned_at) DESC
 		LIMIT 20`)

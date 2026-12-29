@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"watchtower/internal/db"
+	"watchtower/internal/inboxrules"
 	"watchtower/internal/tower/api"
 )
 
@@ -57,6 +58,8 @@ type legacy struct {
 	startOfDay  time.Time
 	// watchman is the morning journal's summary; nil while Watchman was
 	// never turned on.
+	// folded are the newest items the owner's rules fold (readRules).
+	folded   []message
 	watchman *db.WatchmanJournalSummary
 	now      time.Time
 }
@@ -94,6 +97,10 @@ type message struct {
 	Title, Source, WhyMatters, Priority string
 	Unread                              bool
 	Stamp                               time.Time
+	// Top: a rule raises the item. Rule is the label of the rule that folds
+	// it.
+	Top  bool
+	Rule string
 }
 
 // briefRead is what the client asks of the Morning brief: the day it has
@@ -130,7 +137,11 @@ func readLegacy(ctx context.Context, tx *sql.Tx, now, day time.Time, disabled fu
 		return l, fmt.Errorf("inboxfeed: reading the idea finder: %w", err)
 	}
 	if standIn {
-		if l.messages, err = readMessages(ctx, tx, now); err != nil {
+		items, err := db.OpenInboxItemsTx(ctx, tx, now, openMessageLimit)
+		if err != nil {
+			return l, fmt.Errorf("inboxfeed: %w", err)
+		}
+		if l.messages, err = messagesOf(ctx, tx, items, now); err != nil {
 			return l, err
 		}
 	}
@@ -436,19 +447,16 @@ func readIdeas(ctx context.Context, tx *sql.Tx) ([]idea, error) {
 	return out, nil
 }
 
-// readMessages reads the Messages entry's open messages
-// (InboxQueries.fetchOpenMessages) with each row's words (InboxListRow:
-// messageTitle, messageSource without its time).
-func readMessages(ctx context.Context, tx *sql.Tx, now time.Time) ([]message, error) {
-	items, err := db.OpenInboxItemsTx(ctx, tx, now, openMessageLimit)
-	if err != nil {
-		return nil, fmt.Errorf("inboxfeed: %w", err)
-	}
+// messagesOf is items (the Messages entry's, InboxQueries.fetchOpenMessages,
+// or the folded ones) with each row's words (InboxListRow: messageTitle,
+// messageSource without its time).
+func messagesOf(ctx context.Context, tx *sql.Tx, items []db.OpenInboxItem, now time.Time) ([]message, error) {
 	out := make([]message, 0, len(items))
 	for _, it := range items {
 		mentions, _ := db.ParseInboxMentions(it.Mentions)
 		accumulated := len(mentions)+it.MentionsEarlier > 1
-		m := message{ID: int64(it.ID), WhyMatters: it.WhyMatters, Priority: it.Priority, Unread: it.ReadAt == ""}
+		m := message{ID: int64(it.ID), WhyMatters: it.WhyMatters, Priority: it.Priority, Unread: it.ReadAt == "",
+			Top: it.RuleAction == inboxrules.ActionTop, Rule: it.RuleLabel}
 		m.Stamp = parseStamp(it.At)
 		if m.Stamp.IsZero() {
 			m.Stamp = now.UTC()
@@ -796,7 +804,7 @@ func ideaSource(i idea) string {
 
 // messagesCard is the Messages entry: "N waiting", "Mentions, DMs and
 // replies", unread while one message is; its time the newest message's;
-// the messages newest first.
+// the messages newest first, the ones a rule raises before the rest.
 func messagesCard(l legacy, folder int64, st refState) api.Card {
 	msgs := append([]message{}, l.messages...)
 	var at time.Time
@@ -808,6 +816,9 @@ func messagesCard(l legacy, folder int64, st refState) api.Card {
 		unread = unread || m.Unread
 	}
 	sort.SliceStable(msgs, func(i, j int) bool {
+		if msgs[i].Top != msgs[j].Top {
+			return msgs[i].Top
+		}
 		if !msgs[i].Stamp.Equal(msgs[j].Stamp) {
 			return msgs[i].Stamp.After(msgs[j].Stamp)
 		}

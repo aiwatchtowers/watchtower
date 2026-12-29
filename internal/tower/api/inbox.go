@@ -40,6 +40,10 @@ type FeedRequest struct {
 	// page (LegacySection.HistoryMore): the days strictly before it. "" =
 	// the first page, the days before the root brief card's own.
 	HistoryBefore string `json:"history_before,omitempty"`
+	// FoldedLimit caps the rows of the folded card (Card.Group "folded"):
+	// the newest FoldedLimit, 200 when it is 0. Feed.Folded is the full
+	// count.
+	FoldedLimit int `json:"folded_limit,omitempty"`
 }
 
 // Feed is the Inbox as one read-only snapshot: every folder with its counts
@@ -56,6 +60,27 @@ type Feed struct {
 	// (the fold's "earlier" entries first, then Limit's ""), so a reader
 	// sums a folder's entries.
 	More []FolderMore `json:"more,omitempty"`
+	// Setup is where the Inbox setup and the one-time fresh start stand.
+	// Absent from a tower that predates it: then nothing is offered.
+	Setup *FeedSetup `json:"setup,omitempty"`
+	// Folded is how many open items the owner's rules fold, past the rows
+	// the folded card carries too; 0 while Waiting for me is turned off.
+	Folded int `json:"folded,omitempty"`
+}
+
+// FeedSetup is the Inbox setup as the screens read it (inbox_setup).
+type FeedSetup struct {
+	// State is new (not set up), rules or skipped.
+	State string `json:"state"`
+	// FreshStart is none, pending or done; FreshStartAt the moment it ran
+	// (Unix seconds, 0 = never) and FreshStartError why its last try failed.
+	FreshStart      string `json:"fresh_start"`
+	FreshStartAt    int64  `json:"fresh_start_at,omitempty" swift:"zero"`
+	FreshStartError string `json:"fresh_start_error,omitempty" swift:"zero"`
+	// Waiting is how many items wait on the owner, every one counted (no
+	// limit), approvals and folded items left out; 0 while Waiting for me is
+	// turned off.
+	Waiting int `json:"waiting"`
 }
 
 // FolderKind is a folder's kind: the one root, the one Needs approval, or
@@ -150,10 +175,13 @@ const (
 	// GroupEarlier: everything else (an older, a later or an unreadable
 	// Stamp).
 	GroupEarlier CardGroup = "earlier"
+	// GroupFolded: the one card of the items the owner's rules fold, last in
+	// the root. It waits for nothing and is never unread.
+	GroupFolded CardGroup = "folded"
 )
 
 // EnumValues lists every CardGroup.
-func (CardGroup) EnumValues() []string { return []string{"waiting", "today", "earlier"} }
+func (CardGroup) EnumValues() []string { return []string{"waiting", "today", "earlier", "folded"} }
 
 // Card is one entry of a folder's list.
 type Card struct {
@@ -207,9 +235,14 @@ type Card struct {
 	Link string `json:"link"`
 	// ContentHash is the version drawn (an output's content hash, a native
 	// approval's args SHA-256): every guarded write carries it back.
-	ContentHash string       `json:"content_hash"`
-	Actions     []CardAction `json:"actions"`
-	RefFacts    []RefFacts   `json:"ref_facts"`
+	ContentHash string `json:"content_hash"`
+	// Unwritten: Blocks and Body are the shipped Waiting for me card as its
+	// next run will write it, because the stored one lacks an item it should
+	// list. It has no Done and Dismiss of its own until then: they would
+	// close the stored card, and this one would come straight back.
+	Unwritten bool         `json:"unwritten,omitempty"`
+	Actions   []CardAction `json:"actions"`
+	RefFacts  []RefFacts   `json:"ref_facts"`
 	// Approval is set on approval cards only.
 	Approval *Approval `json:"approval,omitempty"`
 	// Legacy is set on legacy cards only.
@@ -306,7 +339,8 @@ func (RefKind) EnumValues() []string {
 type RefFacts struct {
 	Kind RefKind `json:"kind"`
 	ID   int64   `json:"id"`
-	// Open: the row is drawn. Waits: it waits on the owner (counted).
+	// Open: the row is drawn. Waits: it waits on the owner (counted): an
+	// item a rule folds is open and does not wait.
 	Open  bool `json:"open"`
 	Waits bool `json:"waits"`
 	// Reply: the record can be replied to; ReplyWaiting: a reply proposal
@@ -337,6 +371,9 @@ type RefFacts struct {
 	// Older: Stamp is more than 7 × 24 h before the read (false when Stamp
 	// is "").
 	Older bool `json:"older,omitempty" swift:"zero"`
+	// Top: the owner's rules raise this inbox item: it comes first among
+	// the messages.
+	Top bool `json:"top,omitempty"`
 }
 
 // Approval is an approval card's proposal.
@@ -532,6 +569,9 @@ type LegacyItem struct {
 	Done bool `json:"done"`
 	// Date is a Morning brief's day (yyyy-MM-dd); "" otherwise.
 	Date string `json:"date"`
+	// Rule is the label of the rule that folds the item (the folded card's
+	// rows only).
+	Rule string `json:"rule,omitempty"`
 }
 
 // WatchRequest opens a watch (inbox.watch): the call answers ok, then the

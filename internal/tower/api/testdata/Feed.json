@@ -224,5 +224,12 @@
       "waiting": 3,
       "waiting_older": 2
     }
-  ]
+  ],
+  "setup": {
+    "state": "rules",
+    "fresh_start": "done",
+    "fresh_start_at": 1794000000,
+    "waiting": 4
+  },
+  "folded": 12
 }

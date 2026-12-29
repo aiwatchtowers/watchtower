@@ -13,7 +13,9 @@ struct HomeWaitingModel: Equatable {
     /// The rows each view shows unless the zone is given more height (D15).
     static let rowsShown = 5
 
-    /// Every New row, newest first by stamp; rows without one last, ties in list order.
+    /// Every New row, newest first by stamp; rows without one last, ties in
+    /// list order. Messages the owner's rules raise lead among the messages
+    /// (`topMessagesFirst`).
     let newRows: [HomeWaitingRow]
     /// Every listed older row, oldest first; rows without a stamp last. Each press is Review.
     let olderRows: [HomeWaitingRow]
@@ -39,7 +41,7 @@ struct HomeWaitingModel: Equatable {
                 who: Self.who(entry, card: card), age: Self.age(entry, card: card, older: older, now: now, calendar: calendar))
         }
         // Under All the group's own entries are the New rows; the fold lists the older ones.
-        newRows = Self.sorted(group?.entries ?? [], newestFirst: true).map { row($0, older: false) }
+        newRows = Self.topMessagesFirst(Self.sorted(group?.entries ?? [], newestFirst: true)).map { row($0, older: false) }
         olderRows = Self.sorted(group?.olderFold?.entries ?? [], newestFirst: false).map { row($0, older: true) }
         let root = InboxRootModel(feed: feed, platform: .mac)
         newCount = root.newBadge
@@ -97,6 +99,15 @@ struct HomeWaitingModel: Equatable {
             }
         }
         return ordered.map(\.element)
+    }
+
+    /// The raised messages first among the messages (quiet start D24, C25):
+    /// they take the first places messages hold, so no approval, reminder or
+    /// other row moves.
+    private static func topMessagesFirst(_ entries: [InboxListEntry]) -> [InboxListEntry] {
+        let messages = entries.filter(\.isMessage)
+        var next = (messages.filter(\.top) + messages.filter { !$0.top }).makeIterator()
+        return entries.map { $0.isMessage ? next.next() ?? $0 : $0 }
     }
 
     /// Who or where: a Slack draft's addressee ("→ #release-acme"), else the row's title.

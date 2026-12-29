@@ -892,3 +892,29 @@ func TestDeduplicateThreadInboxItems_MergesSameTriggerType(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "resolved", merged.Status)
 }
+
+// The Morning brief's list takes no folded item and starts with the raised
+// ones, before its limit of 20 (quiet start D23, C24).
+func TestGetInboxItemsForBriefing_RulesApply(t *testing.T) {
+	db := openTestDB(t)
+	insert := func(ts, priority, created, action string) {
+		_, err := db.Exec(`INSERT INTO inbox_items (channel_id, message_ts, sender_user_id, trigger_type, priority, created_at, rule_action)
+			VALUES ('C1', ?, 'U1', 'mention', ?, ?, ?)`, ts, priority, created, action)
+		require.NoError(t, err)
+	}
+	for i := range 20 {
+		insert(fmt.Sprintf("1.%d", i), "high", fmt.Sprintf("2026-11-01T10:%02d:00Z", i), "fold")
+	}
+	for i := range 20 {
+		insert(fmt.Sprintf("2.%d", i), "high", fmt.Sprintf("2026-11-01T09:%02d:00Z", i), "")
+	}
+	insert("3.1", "low", "2026-10-01T10:00:00Z", "top")
+
+	items, err := db.GetInboxItemsForBriefing()
+	require.NoError(t, err)
+	require.Len(t, items, 20)
+	assert.Equal(t, "3.1", items[0].MessageTS)
+	for _, it := range items {
+		assert.NotEqual(t, "fold", it.RuleAction)
+	}
+}

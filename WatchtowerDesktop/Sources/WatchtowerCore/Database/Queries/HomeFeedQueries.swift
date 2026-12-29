@@ -80,16 +80,24 @@ package enum HomeFeedQueries {
 
     /// The open messages clause every Messages read shares (the Inbox's
     /// Messages list and its badge): pending actionable rows of the
-    /// feed triggers that are not archived or snoozed. One `?`: the current time.
+    /// feed triggers that are not archived or snoozed, and that no rule of
+    /// the owner's folds. One `?`: the current time. Go twin:
+    /// `openInboxClause` (internal/db/inbox_open.go).
     package static let openMessageClause = """
         status = 'pending' AND item_class = 'actionable' AND archived_at IS NULL
         AND trigger_type IN (\(feedTriggers.map { "'\($0)'" }.joined(separator: ", ")))
         AND (snooze_until = '' OR snooze_until <= ?)
         AND (substr(trigger_type, 1, 5) != 'jira_' OR EXISTS (
           SELECT 1 FROM jira_issues j WHERE j.key = inbox_items.channel_id AND j.is_deleted = 0))
+        AND rule_action != 'fold'
         """
 
-    /// The open messages, newest first by `MAX(created_at, mentioned_at)`,
+    /// The open messages' one order: the ones the owner's rules raise, then
+    /// newest first. Every read that caps them cuts by it. Go twin:
+    /// `OpenInboxOrder`.
+    package static let openMessageOrder = "rule_action = 'top' DESC, MAX(created_at, mentioned_at) DESC, id DESC"
+
+    /// The open messages in `openMessageOrder`,
     /// optionally only those at or after `since` (RFC 3339 UTC).
     package static func openMessageRows(
         _ db: Database, now: Date, since: String?, limit: Int
@@ -104,7 +112,7 @@ package enum HomeFeedQueries {
         let rows = try Row.fetchAll(db, sql: """
             SELECT *, MAX(created_at, mentioned_at) AS stamp FROM inbox_items
             WHERE \(openMessageClause)\(sinceClause)
-            ORDER BY stamp DESC, id DESC
+            ORDER BY \(openMessageOrder)
             LIMIT ?
             """, arguments: StatementArguments(arguments))
         return try messageRows(db, rows, now: now)
