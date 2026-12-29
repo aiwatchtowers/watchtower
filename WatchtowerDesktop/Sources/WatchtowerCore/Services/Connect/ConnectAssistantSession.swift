@@ -80,6 +80,8 @@ package final class ConnectAssistantSession {
     /// The number of this run's browser while the host holds it, from its
     /// registration to its end (after a give-up too).
     @ObservationIgnored private var browserRun: Int64?
+    /// The browser a secret card sealed, until the card is gone.
+    @ObservationIgnored private var sealedRun: Int64?
     @ObservationIgnored private var statusJSON = "{}"
 
     @ObservationIgnored private let driver: any ConnectServiceDriving
@@ -141,11 +143,11 @@ package final class ConnectAssistantSession {
 
     // MARK: - Panel actions
 
-    /// The panel is on screen: asks for the sites its Start line names,
-    /// unless they are known or asked already.
+    /// The panel is on screen: asks for what its Start line names, each time.
+    /// The Mac may have changed since the last panel (a Chrome profile made
+    /// meanwhile), and Start consents only to the line as it is now.
     package func opened() {
         guard phase == .idle, harness.capability == .browser else { return }
-        if case .ready = startInfo { return }
         askHosts()
     }
 
@@ -217,7 +219,9 @@ package final class ConnectAssistantSession {
     }
 
     /// A fresh run after a failure: new socket, new controller (a timed-out
-    /// one refuses every wait), and the state read again.
+    /// one refuses every wait), and the state read again. When the sites were
+    /// never read it asks for them first, and an answer starts nothing: the
+    /// owner has not seen that line yet, so he presses Start for it.
     package func retry() {
         endRun()
         phase = .idle
@@ -286,8 +290,8 @@ package final class ConnectAssistantSession {
     /// What the run's controller tells the session about its browser.
     private func listen(to controller: ConnectRunController, run: Int) {
         controller.onSecretCardChanged = { [weak self] shown in
-            guard let self, run == self.run, let number = browserRun else { return }
-            if shown { browsers.seal(run: number) } else { browsers.unseal(run: number) }
+            guard let self, run == self.run else { return }
+            secretCard(shown: shown)
         }
         controller.onBrowserGiveUp = { [weak self] host in
             guard let self, run == self.run else { return }
@@ -428,6 +432,20 @@ package final class ConnectAssistantSession {
         fallBack(Self.stoppedNotice)
     }
 
+    /// Seals the browser the assistant drives while a secret card shows. One
+    /// that was given up has no agent to hide the secret from; if that
+    /// happened under the card, its seal is still taken off for the owner.
+    private func secretCard(shown: Bool) {
+        if shown {
+            guard case .live(let number) = browser else { return }
+            sealedRun = number
+            browsers.seal(run: number)
+        } else if let number = sealedRun {
+            sealedRun = nil
+            if browserRun == number { browsers.unseal(run: number) }
+        }
+    }
+
     /// `browser_give_up`: a site refused the browser's sign-in. The browser
     /// stays for the owner until they close it or the run ends.
     private func gaveUp(host: String) {
@@ -445,8 +463,9 @@ package final class ConnectAssistantSession {
         fallBack(Self.noBrowserNotice)
     }
 
-    /// Connected: the browser has nothing left to do.
+    /// Connected: the browser has nothing left to do, nor its line to say.
     private func connected() {
+        notice = nil
         guard browserRun != nil else { return }
         fellBack = true
         endBrowser()

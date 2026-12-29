@@ -56,6 +56,37 @@ final class AgentBrowserConnectRunsTests: XCTestCase {
         XCTAssertEqual(ended, [2, 3])
     }
 
+    /// Each call changes the state of the run in the host itself.
+    func testCallsReachTheHost() throws {
+        let host = try BrowserWorkspace().host()
+        let runs = adapter(host)
+        XCTAssertFalse(host.connectRuns.isLive(1))
+        runs.register(run: 1, token: "token-1")
+        XCTAssertTrue(host.connectRuns.standing(of: 1, token: "token-1"), "live, with its own token")
+        XCTAssertFalse(host.connectRuns.isSealed(1))
+        runs.seal(run: 1)
+        XCTAssertTrue(host.connectRuns.isSealed(1))
+        runs.unseal(run: 1)
+        XCTAssertTrue(host.connectRuns.isLive(1))
+        XCTAssertFalse(host.connectRuns.isSealed(1))
+        runs.retire(run: 1)
+        XCTAssertFalse(host.connectRuns.isLive(1))
+    }
+
+    /// The end reaches the host, and nobody hears of that run again.
+    func testEndReachesTheHostAndDropsTheHandler() throws {
+        let host = try BrowserWorkspace().host()
+        let runs = adapter(host)
+        var ended = 0
+        runs.onEnded(run: 1) { ended += 1 }
+        runs.register(run: 1, token: "token-1")
+        XCTAssertTrue(host.connectRuns.isLive(1))
+        runs.end(run: 1)
+        XCTAssertFalse(host.connectRuns.isLive(1))
+        host.onConnectRunEnded?(1)
+        XCTAssertEqual(ended, 0)
+    }
+
     /// The browser socket is not served: nothing to register, and the calls do nothing.
     func testNoHostIsHarmless() {
         let runs = adapter(nil)

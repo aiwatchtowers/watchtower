@@ -71,9 +71,34 @@ extension ConnectAssistantSessionTests {
         await session.hostsAnswered()
         XCTAssertEqual(session.startInfo, .ready(hosts: ["api.slack.com"], chrome: false))
         XCTAssertEqual(browsers.events, [.hosts("slack")], "asked once, and nothing else ran")
+    }
+
+    /// The Mac may have changed since the last panel: Start acts on this one's answer.
+    func testEachOpenAsksAgain() async throws {
+        browsers.answerHosts(.success(ConnectStartInfo(hosts: ["api.slack.com"], chrome: false)))
+        let session = make(browserHarness)
         session.opened()
         await session.hostsAnswered()
-        XCTAssertEqual(browsers.hostsAsked, 1, "a known answer is kept")
+        XCTAssertEqual(session.startInfo, .ready(hosts: ["api.slack.com"], chrome: false))
+
+        browsers.holdHosts()
+        session.opened()
+        XCTAssertFalse(session.canStart, "the old line is no consent any more")
+        session.start()
+        XCTAssertEqual(session.state, .empty)
+        try await met("the second hosts call") { self.browsers.isHoldingHosts }
+        browsers.releaseHosts(.success(ConnectStartInfo(hosts: ["api.slack.com"], chrome: true)))
+        await session.hostsAnswered()
+        XCTAssertEqual(session.startInfo, .ready(hosts: ["api.slack.com"], chrome: true))
+        XCTAssertTrue(browsers.registered.isEmpty)
+
+        // The panel reopened during a run asks nothing: the consent is given.
+        session.start()
+        await session.prepared()
+        session.opened()
+        await session.hostsAnswered()
+        XCTAssertEqual(browsers.hostsAsked, 2)
+        XCTAssertEqual(browsers.registered.count, 1)
     }
 
     func testStartIsDisabledUntilTheHostsAnswer() async throws {
@@ -152,6 +177,39 @@ extension ConnectAssistantSessionTests {
         XCTAssertEqual(session.browser, .none)
         XCTAssertEqual(ai.calls.map { $0.connectArgs?.last }, ["words"])
         XCTAssertEqual(browsers.events, [.hosts("slack"), .hosts("slack")], "no register, no grant")
+    }
+
+    /// Retry after a run whose sites were never read: the answer that comes now
+    /// is a line the owner has not seen, so he presses Start for it.
+    func testRetryWithSitesReadAtLastWaitsForStart() async throws {
+        let failed = Result<ConnectStartInfo, any Error>.failure(FakeConnectBrowserRuns.Refused())
+        browsers.answerHosts(failed, failed)
+        let session = make(browserHarness)
+        session.opened()
+        await session.hostsAnswered()
+        session.start()
+        await session.hostsAnswered()
+        await session.prepared()
+        await session.engine?.started()
+        XCTAssertEqual(ai.calls.map { $0.connectArgs?.last }, ["words"])
+
+        session.retry()
+        await session.hostsAnswered()
+        await session.prepared()
+        await settle()
+        XCTAssertEqual(session.state, .empty)
+        XCTAssertTrue(session.canStart)
+        XCTAssertEqual(session.startInfo, .ready(hosts: FakeConnectBrowserRuns.startInfo.hosts, chrome: true))
+        XCTAssertNil(session.notice)
+        XCTAssertEqual(browsers.events, [.hosts("slack"), .hosts("slack"), .hosts("slack")], "no register, no grant")
+        XCTAssertEqual(ai.calls.count, 1)
+
+        session.start()
+        await session.prepared()
+        await session.engine?.started()
+        let run = try XCTUnwrap(browsers.registered.first)
+        XCTAssertEqual(session.browser, .live(run: run))
+        XCTAssertEqual(ai.calls.last?.connectArgs?.last, "browser")
     }
 
     /// No sites is nothing to consent to: the same as no answer.
@@ -440,6 +498,7 @@ extension ConnectAssistantSessionTests {
         _ = await session.handle(request("connect_wait"))
         try await met("the browser ended") { self.browsers.events.last == .end(run) }
         XCTAssertEqual(session.browser, .none)
+        XCTAssertNil(session.notice, "connected: no step is left to tell")
     }
 
     func testHarnessSwitchEndsTheConnectGrant() async throws {
@@ -597,17 +656,31 @@ extension ConnectAssistantSessionTests {
         XCTAssertEqual(browsers.events.last, .unseal(run))
         _ = await first.value
 
-        // The browser that was given up is still on the owner's screen: sealed as well.
-        _ = await session.handle(giveUp("app.slack.com"))
-        let second = try await openCard(session)
-        XCTAssertEqual(browsers.events.suffix(2), [.retire(run), .seal(run)])
-
         // Closed under the card: nothing left to unseal, and the step goes on.
+        let second = try await openCard(session)
         browsers.close(run: run)
         session.controller?.cancelSecret()
         let answer = await second.value
         XCTAssertNil(answer.error)
         XCTAssertEqual(browsers.events.last, .seal(run))
+    }
+
+    /// A browser that was given up has no agent to hide a secret from: no card
+    /// seals it. One sealed before that is still opened again for the owner.
+    func testGivenUpBrowserIsNotSealed() async throws {
+        let (session, _, run) = try await browserRun()
+        let first = try await openCard(session)
+        _ = await session.handle(giveUp("app.slack.com"))
+        XCTAssertEqual(browsers.events.suffix(2), [.seal(run), .retire(run)])
+        session.controller?.cancelSecret()
+        _ = await first.value
+        XCTAssertEqual(browsers.events.last, .unseal(run))
+
+        let events = browsers.events
+        let second = try await openCard(session)
+        session.controller?.cancelSecret()
+        _ = await second.value
+        XCTAssertEqual(browsers.events, events)
     }
 
     /// The host may end the browser inside our own unseal, before that call

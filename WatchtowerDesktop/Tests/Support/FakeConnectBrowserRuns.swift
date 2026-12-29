@@ -123,7 +123,13 @@ package final class FakeConnectBrowserRuns: ConnectBrowserRuns, @unchecked Senda
     }
 
     @MainActor package func retire(run: Int64) { noteOnMain(.retire(run)) }
-    @MainActor package func end(run: Int64) { noteOnMain(.end(run)) }
+    /// The handler goes first, as in the app's adapter: our own end is not reported back.
+    @MainActor
+    package func end(run: Int64) {
+        lock.withLock { state.handlers[run] = nil }
+        noteOnMain(.end(run))
+    }
+
     @MainActor package func seal(run: Int64) { noteOnMain(.seal(run)) }
     @MainActor package func unseal(run: Int64) { noteOnMain(.unseal(run)) }
 

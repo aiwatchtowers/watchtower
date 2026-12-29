@@ -51,8 +51,9 @@ package enum ConnectBrowserCLI {
     package static let hostsBudget: Duration = .seconds(5)
     package static let grantBudget: Duration = .seconds(120)
 
-    /// The CLI said no, or said something else than its contract. It carries
-    /// no output: nothing of the run reaches a log or the panel through it.
+    /// The CLI said no: a non-zero exit, or `granted` false. An answer that is
+    /// not its JSON throws `DecodingError` instead. It carries no output:
+    /// nothing of the run reaches a log or the panel through it.
     package struct Refused: Error, Equatable {
         package let exitCode: Int32
     }
