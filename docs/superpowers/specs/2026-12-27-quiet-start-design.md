@@ -62,6 +62,8 @@ Choices made while writing this spec (the builder's part of the design, or a rea
 | C30 | Remove turns off only a switch of the module's own. Workbench, Watchman, Meetings, Catch Up and Statistics have none, so for them it writes the mark only | Catch Up reads Slack Digests' readiness today. Turning that switch off would stop Digests, Tracks and People for someone who only hid Catch Up |
 | C31 | Waiting for the owner's yes to background AI, or for Slack Digests to be turned on, counts as "not set up"; Try leads there | Nothing will be made until the owner acts, so "getting ready" would promise something that does not come |
 | C32 | Nothing is drawn until four reads have succeeded: the features list, the connected sources, readiness and `module_state` | Until the first two are read the app assumes everything is on and connected, so a module that is off would first look as if it were getting ready |
+| C33 | Remove may turn off modules that depend on this one, used ones too, but only by the owner's second answer in the dialog, which names them. "Only this one" comes first | `FEAT-04`: the owner sees the consequences and decides. The same dialog in both places means one rule to learn |
+| C34 | What a module needs is worked out from its own row in the table of §2.2, not from today's readiness of one feature. `FeatureReadiness` is not changed | Readiness says Idea finder needs Slack and Digests' second part needs Jira or mail; both also work from other sources. Readiness feeds Home and the banners, which are not part of this work |
 
 ## Part 1. Inbox
 
@@ -274,6 +276,7 @@ Modules: Workbench, Watchman, Meetings, Catch Up, Digests, People, Memory, Stati
 Not set up = `set_up_at` is NULL **and** (its switch is off, or it needs a source, a folder or a confirmation).
 
 - The migration sets `set_up_at` for every module that already has output, with one `INSERT … SELECT` per module. It runs before the fresh start deletes briefs and cards, so clearing the Inbox cannot make a used module look new.
+- The conditions are written once in the migration's SQL and once in Swift; both are tested on one file, `internal/db/testdata/module_output_cases.json`.
 - Output is a real result, not a trace of an attempt: a recap counts when it is `ready` and has at least one topic, decision, meeting or "needs you" line (a period with nothing in it also ends `ready`); a people card when it is `active` (not the `insufficient_data` placeholder). Memory counts by anything but an entity page, because pages for people and channels are made before any reading; Digests by a digest with a summary or a mail or tracker digest with topics; Tracks by any track, the owner's own included. Morning brief counts by a brief or a day plan with at least one item the plan itself proposed (not the owner's own, and not a meeting copied from the calendar), Idea finder by an idea it found (`source = 'mined'`, not one the owner saved from a chat), Track my threads by a track it started (`origin = 'auto'`, not the owner's own), and each of the three also by a card it wrote. A run that succeeded and made nothing does not count. Synced messages count for Statistics and calendar events for Meetings, opened or not: while the source is connected, neither is "not set up" anyway.
 - After that the Desktop sets it the first time readiness finds output. For Workbench that is the first folder, for Watchman the first workbench handed to it.
 - Once set it never goes back. An empty but used module shows its ordinary empty state.
@@ -287,23 +290,25 @@ What each module needs. "Any" means one of them is enough:
 | Watchman | none | a workbench handed to it |
 | Meetings | none | a calendar |
 | Catch Up | none | any source |
-| Digests | `slack-digests`, `stream-digests` | Slack for the first, Jira or mail for the second; one part that is on and has its source is enough |
+| Digests | `slack-digests`, `stream-digests` | Slack for the first; mail, Jira or Linear for the second. One part that is on and has its source is enough |
 | People | `people-cards` | Slack, and Slack Digests on |
 | Memory | `memory` | any source |
 | Statistics | none | Slack |
 | Tracks, Track my threads | `tracks`, shared (D31) | Slack, and Slack Digests on |
 | Morning brief | `briefing`, `day-plan` | any source; one of the two on is enough |
-| Idea finder | `ideas` | Slack |
+| Idea finder | `ideas` | something to read: Slack with Slack Digests on; or mail, Jira or Linear with Stream Digests on; or a meeting recording |
 
-Digests, People, Memory, Tracks, Track my threads, Morning brief and Idea finder also need background AI to be allowed (C31).
+Digests, People, Memory, Tracks, Track my threads, Morning brief and Idea finder also need background AI to be allowed (C31). So on an install where the owner has not allowed it, all of them that have no output yet look not set up, those chosen in onboarding too, and Try on any one opens the same consent screen.
 
-**Closed by the organization** (D30): the module is not set up, and the policy forbids every source that would do, or forbids background AI for a module that needs it. If one allowed source is enough, the module is offered as usual and Try leads to that source. A module that is set up is never shown as closed by this rule.
+Jira counts as a source only once a board is chosen: without one nothing is synced. When Jira is the only source there is, the module is not set up and Try opens the choice of boards.
+
+**Closed by the organization** (D30): the module is not set up, and the policy forbids every source that would do, or forbids background AI for a module that needs it. If one allowed source is enough, the module is offered as usual and Try leads to that source. A module that is set up is never shown as closed by this rule. A meeting recording is not a source the policy can forbid, so Idea finder is closed only when background AI is.
 
 A module that is on, has its source, and has no output yet is "getting ready", as today.
 
 ### 2.3 Try and Remove
 
-**Try** opens the module's setup step: its switch, the missing source in Connections, or an explanation. It never opens a macOS panel directly. With several steps missing it opens the first of: the switch, the source, Slack Digests, background AI. For Digests the switch is `slack-digests`, or `stream-digests` when the policy forbids Slack; for Morning brief it is both of its switches, as on its card in Automations.
+**Try** opens the module's setup step: its switch, the missing source in Connections, or an explanation. It never opens a macOS panel directly. With several steps missing it opens the first of: the switch, the source, the choice of Jira boards, the digests the module reads (Slack Digests, or Stream Digests for Idea finder with no Slack), background AI. For Digests the switch is `slack-digests`, or `stream-digests` when the policy forbids Slack; for Morning brief it is both of its switches, as on its card in Automations.
 
 **Remove** is offered only while the module is not set up. If its switch is on, it is turned off first through the Feature Manager, with that manager's own message about dependants (`FEAT-04`): the dialog of Settings → Features, with the same three answers. Cancel changes nothing, and if the list of dependants cannot be read, nothing is changed and the reason is shown. A module with no switch of its own only gets the mark (C30). Of Tracks and Track my threads the first one removed only gets the mark, the second also turns the switch off (D31); while Tracks is on, a removed Track my threads goes on working and comes back with the first track it starts. Then `removed_at` is written. A removed module is gone from Home, the sidebar and the Inbox line. If its tab was open, the app goes to Home.
 
@@ -311,14 +316,14 @@ It comes back from the sidebar's Hidden list and from Settings → Features, whi
 
 The present sidebar hiding of used tabs stays in `UserDefaults`. The Hidden list shows both kinds, once each.
 
-**Races and failures.** The Desktop is the only writer of `module_state` after the migration. Remove writes only where `set_up_at` is NULL; setting it up also clears `removed_at`. So "set up" always wins. If turning the switch off fails, nothing is marked and the reason is shown. If the app quits between the two writes, the module is off and still visible with Try.
+**Races and failures.** The Desktop is the only writer of `module_state` after the migration. Remove writes only where `set_up_at` is NULL; setting it up also clears `removed_at`. So "set up" always wins. If turning the switch off fails, nothing is marked and the reason is shown. Digests and Morning brief have two switches, turned off one after the other: if the second fails, the first stays off, the module stays visible and unmarked, and the message names the switch that is still on. Remove again finishes the rest; Try turns both on for Morning brief and `slack-digests` for Digests. If the app quits between the two writes, the module is off and still visible with Try.
 
 ### 2.4 Where it shows
 
 - **Home:** at most two compact rows, in the table's order, then "N more", which carries the number and unfolds the rest in place until Home is left. Two is what fits the 15% below. The Home grid closes the gap when Watchman is absent.
 - **Inbox:** one line, "Not set up: … Show", for Morning brief, Idea finder and Track my threads. It is drawn by the Mac only and is not part of the feed. It appears only after setup.
 - **Tab:** the full size.
-- A module closed by the organization is left out of Home, of "N more" and of the Inbox line; its tab says so (D30, screen 30).
+- A module closed by the organization is left out of Home, of "N more" and of the Inbox line; its tab says so (D30, screen 30). Tracks, Morning brief, Idea finder and Track my threads have no tab, so nothing is said about them on purpose; what the organization forbids is listed in Settings → System → Privacy, as today.
 
 At the default window size with Inbox set up, rows and lines about modules that are not set up take at most 15% of the height of Home and of the Inbox.
 
@@ -483,7 +488,7 @@ New contracts, written into `docs/inventory/` with their guards:
 - `INBOX-11`: the fresh start runs once, whole or not at all, and never touches an approval.
 - `MODULE-01`: a module that has produced something is never shown as not set up and cannot be removed.
 
-Unchanged and checked: `APPROVAL-01`, `INBOX-02`, `INBOX-05`, `INBOX-09` (the watermark is not written by the fresh start), `BGAI-01`, `BGAI-02`, `LOCAL-01`, `FEAT-01`, `FEAT-02`, `AUTO-04`, `AOH-01`, `CHAT-01`, `CHAT-04`, `LEARN-01`.
+Unchanged and checked: `APPROVAL-01`, `INBOX-02`, `INBOX-05`, `INBOX-09` (the watermark is not written by the fresh start), `BGAI-01`, `BGAI-02`, `LOCAL-01`, `FEAT-01`, `FEAT-02`, `FEAT-04`, `AUTO-04`, `AOH-01`, `CHAT-01`, `CHAT-04`, `LEARN-01`.
 
 ## Guard tests that read the touched code
 
@@ -574,6 +579,11 @@ Each row becomes at least one task check in the plan. Tests use fake clocks and 
 | P35 | A help question never enters a work chat and never changes a draft | 4 | a work chat open, answering, with messages queued and a draft: the queue goes on by itself; the new-chat screen with a draft, when help is used for the first time in a launch, and after a restart; the help chat fresh, 2 hours old, deleted, open in Chats; Chats and ⌘/ open the work chat afterwards |
 | P36 | A ready question gives something with no AI | 4 | no tool: the guide opens and no chat call is made; not signed in: the link under the error; the check fails or is still running; Ollama |
 | P37 | A question that cannot be sent is not lost | 4 | the chat unreachable with a fresh help chat, with none, with an old one: the question is in the help box, the work draft is unchanged, nothing is sent on reconnect; Open in Chats with text and with queued messages: both are in the chat's box in the tab; Open in Chats is off with no help chat yet; the help chat deleted, archived and restored under the open panel |
+| P40 | A module the organization closed is never offered with Try (D30) | 2 | Slack forbidden, background AI forbidden, one of two sources forbidden; Home, the Inbox line and the tab |
+| P41 | Remove never stops a module the owner did not name (D31, C30, C33) | 2 | Tracks and Track my threads in both orders; Catch Up leaves Slack Digests on; the dialog's three answers; a failed list of dependants |
+| P42 | "Getting ready" is said only when something will come without the owner (C31) | 2 | no consent, Slack Digests off, Jira without a chosen board |
+| P43 | Nothing is drawn from a guess (C32) | 2 | each of the four reads missing in turn, and failing |
+| P44 | A Remove that failed half-way says so and can be finished | 2 | the second switch of Digests and of Morning brief fails; Remove again; Try after it |
 
 ## Documents changed with the code
 

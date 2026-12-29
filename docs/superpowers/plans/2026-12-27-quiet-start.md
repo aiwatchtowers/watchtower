@@ -47,7 +47,7 @@
 15. **What opens the ⌘/ chat today still opens the ⌘/ chat**: Ask AI in the recordings search and a Learn card's prompt put their text into the work chat's box. When the help panel is up, the ⌘/ panel takes its place, also when Ask AI has no text to put. A Learn prompt is a thing to try in the owner's own chat, not a question about the screen, so it does not go to help; what was typed in help stays in its box.
 16. **A mark that cannot be read counts as `open`**, in Go and in Swift. A conversation with no row is not a failed read: it is not open, so every other chat keeps its order of trust.
 17. **"Allow always" rules of the built-in tools stay in force during a brainstorm** (`connectorpolicy`, `chat_tool_rules`). They cover files, commands and sites and do not change a target directly. `docs/features/target-brief-chat.md` names this limit.
-30. **A module row names its own switches and its needs as sets**, not one readiness feature: Digests and Morning brief have two switches, five modules have none (spec §2.2, C30).
+30. **A module row names its own switches and its needs as sets**, evaluated by a pure function over `ReadinessInputs`, not by one readiness feature (spec C34): Digests and Morning brief have two switches, five modules have none (spec §2.2, C30).
 31. **Remove is two calls**: `removalDependents` for the dialog, then `remove` with the owner's answer. One call could not ask.
 
 ## Review Focus
@@ -722,7 +722,7 @@ Swift `testOldTrackEventKeepsItsSlackLink`, `testOpenCardGoneAfterFreshStart`.
 
 **Depends on:** T1. **Weight:** hard. **Covers:** §2.1–2.3, P18a (app), P19 (state), P20.
 
-**Decisions:** spec D30, D31, C30–C32.
+**Decisions:** spec D30, D31, C30–C34; promises P40–P44.
 
 **Files:**
 - Create: `WatchtowerDesktop/Sources/WatchtowerCore/Services/ModuleTable.swift`, `WatchtowerCore/Database/Queries/ModuleStateQueries.swift`, `WatchtowerDesktop/Sources/Services/ModuleStateStore.swift`, `Views/Components/ModuleNotSetUpView.swift`, `Tests/Core/ModuleTableTests.swift`, `Tests/Core/ModuleStateQueriesTests.swift`, `Tests/ModuleStateStoreTests.swift`
@@ -735,8 +735,11 @@ package enum ModuleID: String, CaseIterable, Sendable { // rawValue as in T1, th
     case workbench, watchman, meetings, catchUp = "catch-up", digests, people, memory, statistics, tracks
     case morningBrief = "morning-brief", ideaFinder = "idea-finder", trackMyThreads = "track-my-threads"
 }
-package struct ModuleRow: Sendable { let id: ModuleID; let name, sentence: String; let switches: [String]; let needs: ModuleNeed; let tab: SidebarDestination? }
-package enum ModuleNeed: Equatable, Sendable { case readiness([ReadinessFeature]), source(ReadinessSource), folder, workbench } // any one of the features is enough
+package struct ModuleRow: Sendable { let id: ModuleID; let name, sentence: String; let parts: [ModulePart]; let needsAI: Bool; let tab: SidebarDestination? }
+package struct ModulePart: Equatable, Sendable { let switchID: String?; let need: ModuleNeed } // one part that is on and has its need is enough
+package enum ModuleNeed: Equatable, Sendable { case sources(Set<ModuleSource>), slackDigests, digestsOfASource, folder, workbench }
+package enum ModuleSource: CaseIterable, Sendable { case slack, mail, calendar, jira, linear }
+package enum ModuleNeeds { static func evaluate(_ row: ModuleRow, _ inputs: ReadinessInputs, policy: ManagedPolicy, hasRecording: Bool) -> ModuleGap? } // the first missing step, .closed, or nil
 package enum ModuleTable { static let rows: [ModuleRow] }
 
 package enum ModuleStateQueries { // writes happen only here
@@ -750,7 +753,7 @@ package enum ModuleStateQueries { // writes happen only here
     enum Presence { case unknown, notSetUp, closedByOrganization, gettingReady, setUp, removed }
     func presence(_ id: ModuleID) -> Presence
     var notSetUp: [ModuleRow] { get }; var removed: [ModuleRow] { get } // notSetUp leaves out the closed ones
-    func tryModule(_ id: ModuleID) -> ModuleStep?  // .turnOn([featureID]), .connect(source), .allowBackgroundAI, .explain; nil when closed
+    func tryModule(_ id: ModuleID) -> ModuleStep?  // .turnOn([featureID]), .connect(source), .chooseJiraBoards, .allowBackgroundAI, .explain; nil when closed
     func removalDependents(_ id: ModuleID) async -> RemovalPreview // .none, .ask([Dependent]), .failed(reason)
     func remove(_ id: ModuleID, withDependents: Bool) async -> String? // nil, or the reason nothing was removed
     func bringBack(_ id: ModuleID) async
@@ -761,7 +764,7 @@ struct ModuleNotSetUpView: View { enum Size { case compact, full } }
 
 If `SidebarDestination` cannot be seen from Core, `tab` is its raw value. Words for Workbench, Watchman and Idea finder come from screens 4, 5 and 12; the other sentences reuse `EmptyStateCopyTable`. Every not-set-up case of `TabEmptyState` draws `ModuleNotSetUpView(.full)`; its "getting ready" and "used but empty" cases stay.
 
-- [ ] **Step 1: Write the failing tests:** `testEveryModuleHasARow` (12 rows; name, sentence and need not empty), `testUnknownReadinessDrawsNothing`, `testOnWithSourceAndNoOutputIsGettingReady`, `testSetUpNeverGoesBack` (output gone, switch off), `testSetUpThenRemove` and `testRemoveThenSetUp` (P20: both end set up, not removed), `testRemoveTurnsTheSwitchOffFirst`, `testRemoveWithAFailedSwitchMarksNothing`, `testQuitBetweenTheTwoWrites` (a new store: off, visible, Try), `testBringBackLeavesItOffAndTryTurnsItOn`, `testRemoveOffersNothingWhenSetUp`, `testFailedWriteShowsTheReason`, `testUnknownUntilAllFourReads` (each of the four missing in turn), `testClosedByOrganization` (Slack forbidden; background AI forbidden; Slack forbidden but mail allowed: Digests and Memory are still offered; a set up module is not closed), `testRemoveOfASharedSwitch` (Tracks, then Track my threads, and the other order: the switch goes off with the second only), `testRemoveWithoutASwitchOnlyMarks` (Catch Up leaves Slack Digests on), `testRemoveAsksAboutDependents` (cancel changes nothing; a failed list changes nothing), `testWaitingForConsentOrDigestsIsNotSetUp`, `testOutputBetweenTheSwitchAndTheMarkWins`, `testOutputTableMatchesTheMigration` (every case of T1's `internal/db/testdata/module_output_cases.json`, positive, negative and broken JSON: `withOutput` gives exactly the listed modules and throws nothing).
+- [ ] **Step 1: Write the failing tests:** `testEveryModuleHasARow` (12 rows; name, sentence and need not empty), `testUnknownReadinessDrawsNothing`, `testOnWithSourceAndNoOutputIsGettingReady`, `testSetUpNeverGoesBack` (output gone, switch off), `testSetUpThenRemove` and `testRemoveThenSetUp` (P20: both end set up, not removed), `testRemoveTurnsTheSwitchOffFirst`, `testRemoveWithAFailedSwitchMarksNothing`, `testQuitBetweenTheTwoWrites` (a new store: off, visible, Try), `testBringBackLeavesItOffAndTryTurnsItOn`, `testRemoveOffersNothingWhenSetUp`, `testFailedWriteShowsTheReason`, `testUnknownUntilAllFourReads` (each of the four missing in turn), `testClosedByOrganization` (Slack forbidden; background AI forbidden; Slack forbidden but mail allowed: Digests and Memory are still offered; a set up module is not closed), `testRemoveOfASharedSwitch` (Tracks, then Track my threads, and the other order: the switch goes off with the second only), `testRemoveWithoutASwitchOnlyMarks` (Catch Up leaves Slack Digests on), `testRemoveAsksAboutDependents` (cancel changes nothing; a failed list changes nothing), `testWaitingForConsentOrDigestsIsNotSetUp`, `testOutputBetweenTheSwitchAndTheMarkWins`, `testJiraWithoutABoardIsNotSetUp`, `testIdeaFinderNeeds` (each source alone, with its digests on and off; a recording alone), `testDigestsWithLinearOnly`, `testSecondSwitchFails` (Digests, Morning brief; then Remove again, and Try instead), `testOutputTableMatchesTheMigration` (every case of T1's `internal/db/testdata/module_output_cases.json`, positive, negative and broken JSON: `withOutput` gives exactly the listed modules and throws nothing).
 - [ ] **Step 2:** Run `make test-swift FILTER='ModuleTableTests|ModuleStateQueriesTests|ModuleStateStoreTests'`. Expected: FAIL.
 - [ ] **Step 3:** Implement. **Step 4:** the same, plus `FILTER='EmptyState|InboxDayPaneTests|FeatureReadinessTests|GettingReadyTests|WatchmanJournalCopyTests|ViewDatabaseWriteCallSiteTests'`. Expected: PASS; each present case is kept for the new component.
 - [ ] **Step 5:** Commit `feat(desktop): one look for a module that is not set up`.
@@ -1013,4 +1016,5 @@ JSON names are snake_case. Attention `source_type` that qualify: `inbox`, `targe
 | P10 | 10 | P20 | 11 | P30 | 4, 5, 7 |
 | P31 | 3, 6, 7, 10 | P32 | 15 | P33 | 15 |
 | P34 | 15, 16 | P35 | 17 | P36 | 17 |
-| P37 | 17 | | | | |
+| P37 | 17 | P40 | 11, 12, 19 | P41 | 11 |
+| P42 | 11 | P43 | 11 | P44 | 11 |
