@@ -17,7 +17,7 @@ This file says what to build and how it fails. The plan splits it into tasks. So
 | D3 | Every module that is not set up only marks its presence, with **Try** and **Remove** | ask #3261 |
 | D4 | There is no user-facing "erase" command. The release clears the Inbox once and offers to start afresh | ask #3261 |
 | D5 | Everything in the Inbox is deleted. No archive, no undo | ask #3264 |
-| D6 | Onboarding goals start unchosen. This reverses ask #756 | ask #3264 |
+| D6 | Onboarding goals start unchosen. This reverses the decision of 2026-10-14 (#756) | ask #3264 |
 | D7 | `TGT-BRIEF-02` changes: the assistant gets the brief on Brainstorm, not on Enter | ask #3264 |
 | D8 | The lists of what is deleted and kept, open approvals and agent questions kept, and the one-time exception to `FOLDER-01` | ask #3265 |
 | D9 | This session writes documents only. The work is an umbrella built on several computers | ask #3261 |
@@ -34,6 +34,7 @@ This file says what to build and how it fails. The plan splits it into tasks. So
 | D20 | One to three questions on a tab, not always three | ask #1571 |
 | D21 | In a brainstorm the app writes the proposed text into the chat's reply, above its card. It is read before Approve and stays in the conversation; the card itself still does not survive a restart | ask #1609 |
 | D22 | A brainstorm ends when the owner accepts the target's proposed text, or presses End Brainstorm. Another accepted card, such as a due date, does not end it | ask #1612 |
+| D40 | With no goal chosen, Connect offers every source: Slack, Google, Jira and Linear, except those the organization forbids | ask #1645 |
 
 Choices made while writing this spec (the builder's part of the design, or a reading of it):
 
@@ -57,6 +58,8 @@ Choices made while writing this spec (the builder's part of the design, or a rea
 | C16 | With no AI tool the field for the owner's own question is replaced by **Set Up AI** | Nothing could answer it. The ready questions and **Read the guide** stay |
 | C17 | A question that could not be sent stays in the box and is not sent later by itself | The chat behaves so today. An answer that arrives by itself an hour later is about a screen the owner has left |
 | C18 | A text proposed in a brainstorm is not written over an Intent that changed meanwhile: Approve fails with the reason, and the text has to be proposed again | The owner may write the Intent by hand while the card waits; losing those words silently is worse than one more reply |
+| C40 | Only a first run starts with no goals. An install that finished onboarding and has no saved goals reads as all four, as before | The saved goals also decide whether the meeting model is downloaded ahead of use and the order of Learn cards. An update must not change either |
+| C41 | The goals are saved by Continue, as today. Ticks made before the first Continue are not kept when the app quits | Saving them earlier needs a second stored value beside the one the step dots and a relaunch read, for four checkboxes |
 
 ## Part 1. Inbox
 
@@ -302,7 +305,11 @@ With no workbench, the tab, Home's Try and the empty state all lead to the full-
 
 ### 2.6 Onboarding goals
 
-The goals start unchosen. Continue works with none chosen and still goes through Connect. What is chosen turns on; everything else is off and shows Try. Knowledge search and attention detection stay always on. An existing install keeps its switches. Running onboarding again shows the goals as they are on now, not empty.
+The goals start unchosen. Continue works with none chosen and still goes through Connect; Development alone still skips it, because it needs no source. What is chosen turns on; everything else is off and shows Try. Knowledge search and attention detection stay always on. An existing install keeps its switches. Running onboarding again shows the goals as they are on now, not empty.
+
+With no goal chosen, Connect shows all four cards, Slack, Google, Jira and Linear, without those the organization forbids. Its line under the title is then "Connect what you use. Skip any of them and connect later in the Connections tab."; with a goal chosen the line and the cards stay as today. Connecting a source there turns on no module.
+
+After setup with no goal and no source, Home is not empty: Waiting for you, Day and Watchman are always drawn, and Day says that the brief is off and where to turn it on.
 
 ## Part 3. New target
 
@@ -490,6 +497,7 @@ Found by search, not by running them. "Fails" means it fails until the named fix
 | `FeatureReadinessTests`, `SidebarSectionTests` | no | readiness and sections keep their meaning; add cases |
 | `ViewDatabaseWriteCallSiteTests` | no | writes go through a view model |
 | `OnboardingGoalsModelTests`, `OnboardingFeaturePlanTests` | yes | the default is empty (D6) |
+| `OnboardingStateMachineV2Tests`, `OnboardingConnectPlanTests` | yes | no goal goes through Connect and gets every card (§2.6, D40; ask #1645); the Development cases stay |
 | `ComposedTextRedrawTests`, `TargetBriefCenterTests`, `TargetComposerLogicTests` | yes | Enter creates only (D7) |
 | `ChatTablesWriteGuardTests` | no | the brainstorm mark is written by `chat.set_brainstorm` in Go |
 | `KeyboardShortcutCatalogTests` | only if one of the two lists is left behind | change the catalog and `docs/guide/reference/keyboard-shortcuts.md` together |

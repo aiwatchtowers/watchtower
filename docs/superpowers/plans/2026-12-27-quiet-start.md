@@ -801,14 +801,14 @@ If `SidebarDestination` cannot be seen from Core, `tab` is its raw value. Words 
 
 ### Task 14: Onboarding goals start unchosen
 
-**Depends on:** T1. **Weight:** mechanical. **Covers:** §2.6, D6, P23.
+**Depends on:** T1. **Weight:** mechanical. **Covers:** §2.6, D6, D40, C40, C41, P23.
 
-**Files:** Modify `WatchtowerCore/Services/OnboardingGoalsModel.swift:106-309`, `App/OnboardingGoalsModel+Production.swift`, `WatchtowerCore/Services/OnboardingStateMachineV2.swift:62`. Test `OnboardingGoalsModelTests`, `OnboardingFeaturePlanTests`, `OnboardingGoalsStepTests`, `Tests/Core/OnboardingStateMachineV2Tests.swift`.
+**Files:** Modify `WatchtowerCore/Services/OnboardingGoalsModel.swift:106-309`, `App/OnboardingGoalsModel+Production.swift`, `WatchtowerCore/Services/OnboardingStateMachineV2.swift:62`, `WatchtowerCore/Services/OnboardingConnectPlan.swift` (every source for no goal), `Views/Onboarding/OnboardingConnectStepView.swift` (the line under the title). Docs `docs/guide/start/setup.md`, `docs/features/onboarding-v2.md`, `docs/onboarding-flow.md`. Test `OnboardingGoalsModelTests`, `OnboardingFeaturePlanTests`, `OnboardingGoalsStepTests`, `Tests/Core/OnboardingStateMachineV2Tests.swift`, `Tests/Core/OnboardingConnectPlanTests.swift`, `OnboardingConnectStepTests`.
 
 **Interfaces:** `OnboardingGoalsModel` keeps its API; only a first run's starting set changes, to empty.
 
-- [ ] **Step 1: Write the failing tests:** `testFirstRunStartsEmpty`, `testContinueWithNothingChosenTurnsAllOffExceptAlwaysOn` (knowledge search and attention detection stay on), `testConnectIsStillShownWithNoGoals`, `testRerunShowsWhatIsOnNow`, `testQuitOnTheGoalsStepKeepsTheChoice` (saved goals win over the empty default), `testFailedSubmitStaysOnTheStep`, `testExistingInstallKeepsItsSwitches`. **Step 2:** `make test-swift FILTER=Onboarding`: FAIL.
-- [ ] **Step 3:** Implement. **Step 4:** the same: PASS. **Step 5:** commit `feat(onboarding): goals start unchosen`, naming asks #756 and #3264 in the body.
+- [ ] **Step 1: Write the failing tests:** `testFirstRunStartsEmpty`, `testContinueWithNothingChosenTurnsAllOffExceptAlwaysOn` (knowledge search and attention detection stay on), `testConnectIsStillShownWithNoGoals`, `testRerunShowsWhatIsOnNow`, `testQuitOnTheGoalsStepKeepsTheChoice` (saved goals win over the empty default), `testFailedSubmitStaysOnTheStep`, `testExistingInstallKeepsItsSwitches`, `testFinishedInstallWithoutSavedGoalsReadsAsBefore` (C40), `testNoGoalsOffersEverySource` (a forbidden one is left out), `testDevelopmentOnlyStillSkipsConnect`, `testConnectLineWithNoGoals`, `testHomeIsNotEmptyWithNoGoals`. **Step 2:** `make test-swift FILTER=Onboarding`: FAIL.
+- [ ] **Step 3:** Implement. **Step 4:** the same: PASS. **Step 5:** commit `feat(onboarding): goals start unchosen`, naming decision #756 (2026-10-14), which it reverses, D6 of the spec and ask #1645 in the body.
 
 ---
 
