@@ -162,8 +162,8 @@ Rows are inserted at the version before this file and then migrated, as the exis
 
 **Files:**
 - Create: `internal/inboxrules/match.go`, `internal/inboxrules/match_test.go`, `internal/db/inbox_rules.go`, `internal/db/inbox_rules_test.go`
-- Modify: `internal/db/inbox.go:64` (`CreateInboxItem`), `:115` (`UpdateInboxItemSnippet`), `:331` (`DeduplicateThreadInboxItems`), `internal/db/inbox_mentions.go:246,253`, `internal/db/slack_deletions.go:90`, `internal/db/models.go` (`InboxItem.ThreadMessages`), `internal/inbox/pipeline.go` (`surfaceGroup`, `foldInto`), `internal/daemon/aoh_gate.go`, `cmd/sync.go` (before `wireBuiltins`, :1419)
-- The column `inbox_items.thread_messages TEXT NOT NULL DEFAULT '[]'`: `internal/db/migrations/00275_quiet_start.sql`, `schema.sql`, both snapshots, `internal/aoh/journal/tables.go` (the column, and the account mapping of `thread_messages:$[*].sender` and `mentions:$[*].sender`) with its golden rows. The merge into the umbrella is named `quiet start T02: … (migration changed)`
+- Modify: `internal/db/inbox.go:64` (`CreateInboxItem`), `:115` (`UpdateInboxItemSnippet`), `:331` (`DeduplicateThreadInboxItems`), `internal/db/inbox_mentions.go:246,253`, `internal/db/slack_deletions.go:90`, `internal/db/models.go` (`InboxItem.UnlistedMessages`), `internal/inbox/pipeline.go` (`surfaceGroup`, `foldInto`), `internal/daemon/aoh_gate.go`, `cmd/sync.go` (before `wireBuiltins`, :1419)
+- The column `inbox_items.unlisted_messages TEXT NOT NULL DEFAULT ''`: `internal/db/migrations/00275_quiet_start.sql`, `schema.sql`, both snapshots, `internal/aoh/journal/tables.go` (the column, and the account mapping of `unlisted_messages:$[*].sender` and `mentions:$[*].sender`) with its golden rows. The merge into the umbrella is named `quiet start T02: … (migration changed)`
 - Modify, for the wipe: `internal/purge/run.go`, `internal/db/google_accounts.go` (`DeleteGoogleAccount`), `internal/db/email_accounts.go` (`DeleteEmailAccount`), `docs/features/revoke-purge.md`, `docs/inventory/account-purge.md` (a changelog line; `PURGE-02` is extended)
 - Test: `internal/daemon/aoh_gate_test.go`, `internal/purge/run_test.go`
 
@@ -180,7 +180,7 @@ type Rule struct {
 type Item struct {
 	Trigger, Channel, Project string // Project "" when not a ticket
 	Messages []Message               // one per message the item holds; at least one
-	Unlisted bool                    // older messages are not in Messages
+	Unlisted bool                    // some messages are not known
 }
 type Message struct{ Sender, Kind string } // Sender "" for Jira and Linear
 
@@ -205,15 +205,15 @@ func (db *DB) RematchOpenInboxItems(ctx context.Context) (changed int, err error
 func (db *DB) PurgeInboxRules(ctx context.Context, source string, accountID int64) (changed int, err error)
 ```
 
-`kinds` from triggers: `mention`, `dm`, `thread_reply`, `reaction` as they are; `jira_assigned`, `linear_assigned` → `assigned`; `jira_comment_mention`, `linear_comment_mention` → `comment`; `email_received` → `email`. `Item.Messages` comes from `thread_messages` for a Slack item with a `thread_ts`, else from the `mentions` JSON when it has entries, else from `sender_user_id` and the trigger. An entry of `mentions` with an empty text is a deleted message (the detectors never store an empty one) and is left out, unless all are empty.
+`kinds` from triggers: `mention`, `dm`, `thread_reply`, `reaction` as they are; `jira_assigned`, `linear_assigned` → `assigned`; `jira_comment_mention`, `linear_comment_mention` → `comment`; `email_received` → `email`. `Item.Messages` is the entries of `mentions` plus the pairs of `unlisted_messages`; when both are empty, `sender_user_id` and the trigger. An entry of `mentions` with an empty text is a deleted message (the detectors never store an empty one) and is left out, unless all are empty.
 
-`CreateInboxItem` fills `thread_messages` from the item's sender and trigger when a Slack thread item comes without it (`backfill-mentions`). `UpdateInboxItemSnippet` takes the messages of the new group as one more argument and adds their pairs. The pairs come from every message of the group, not only the last one. `DeduplicateThreadInboxItems` becomes one transaction that adds the closed items' pairs to the one that stays.
+`CreateInboxItem` fills `unlisted_messages` from the item's sender and trigger when a Slack thread item comes without it (`backfill-mentions`). `UpdateInboxItemSnippet` takes the messages of the new group as one more argument and adds their pairs. The pairs come from every message of the group, not only the last one. `AppendInboxMentions` and the creation of a channel item add the pairs of the messages that `PackInboxMentions` drops, so it returns them too. A stored `''` is never replaced. `DeduplicateThreadInboxItems` becomes one transaction that adds the closed items' pairs to the one that stays.
 
-`Unlisted` is true when `mentions_earlier > 0`, or when a Slack thread item has an empty `thread_messages` (written before the update). Such an item is never folded by a rule that names senders or kinds: they are not known for all its messages. A corrupt `mentions` JSON gives no action.
+`Unlisted` is true when `unlisted_messages` is `''` or not valid JSON, and the item is a Slack thread or has `mentions_earlier > 0`. Such an item is never folded by a rule that names senders or kinds: they are not known for all its messages. A corrupt `mentions` JSON gives no action.
 
 Every writer in the Modify list reads the rules and writes `rule_action` and `rule_key` in the transaction of its own write, through one helper `applyInboxRules(tx, itemID)`. `CreateInboxItem` keeps its signature and becomes one `WithTx`. A match writes only when the result differs and never touches `updated_at` or `read_at`: `updated_at` is the clock of the 14-day archiving.
 
-`internal/purge` calls `PurgeInboxRules` before the steps of `PurgeSteps`, on every run of a purge, so an interrupted one repeats it. `DeleteGoogleAccount` and `DeleteEmailAccount` do the same inside their own transaction.
+`internal/purge` calls `PurgeInboxRules` before the steps of `PurgeSteps` and again after them, on every run of a purge, so an interrupted one repeats it. `DeleteGoogleAccount` and `DeleteEmailAccount` do the same inside their own transaction.
 
 The other places that write `inbox_items` need no matching. They change the status, priority, read mark, target link, snooze or `waiting_user_ids` (`inbox.go`, `inbox_writes.go`, `catchup_store.go`, `internal/inbox/pipeline.go`), clear the text of a deleted mail or ticket (`email_accounts.go`, `gmail.go`, `jira_deletions.go`), delete whole rows (`gmail.go`, `slack_purge.go`, `account_purge_steps.go`, `wipe_llm.go`), or write only `target_due` (`targets.go`, `targets_remind.go`). Rows that arrive from the other host bring their result with them and are repaired by the step below. The Desktop has no writer of its own.
 
@@ -240,14 +240,18 @@ func TestRules_MergeChangesResult(t *testing.T)   // fold A; B writes in the sam
 func TestRules_DeletedMessageRematches(t *testing.T) // B's message is deleted → folded again
 func TestRules_ThreadKeepsEarlierSenders(t *testing.T) // B mentions, folded A replies, in one cycle and in two → ""; top B stays top
 func TestRules_ThreadDuplicatesKeepTheirSenders(t *testing.T) // two pending items of one thread, by B then by folded A → the one left is ""
-func TestRules_OldThreadItemIsNotFolded(t *testing.T) // thread_messages '[]'
+func TestRules_OldThreadItemIsNotFolded(t *testing.T) // unlisted_messages '', and still after a new reply by folded A
+func TestRules_BusyChannelIsFolded(t *testing.T) // 25 messages by A → fold; one by B among those that fell off → ""
+func TestRules_UnreadableRuleMatchesNothing(t *testing.T)
+func BenchmarkRematchOpenInboxItems(b *testing.B) // 5,000 open items, 20 rules, every result changes: under 200 ms
 func TestSnoozeEnds_FollowsCurrentRules(t *testing.T)
 func TestPurge02_InboxRulesLoseTheAccount(t *testing.T)
 // accounts 1 and 11; a rule only of account 1 is deleted, a shared one keeps the rest and gets a new label, one with no names and one with broken JSON stay;
-// the revision goes up only when a rule changed; items are matched again; a second run changes nothing; Google and mail channels
+// the revision goes up each time, so a save from an older screen is refused, also with no saved rules; items are matched again; a second run changes no rule;
+// Google and mail channels; an address only the wiped mailbox has goes, one another mailbox has too stays, in any letter case
 func TestInboxWriters_AreAllDecided(t *testing.T)
 // reads the Go sources: every INSERT or UPDATE of inbox_items is in a list that says "matches" or why it need not; a new writer fails it
-func TestAOH_InboxMessageSendersAreRemapped(t *testing.T) // mentions and thread_messages
+func TestAOH_InboxMessageSendersAreRemapped(t *testing.T) // mentions and unlisted_messages
 func TestRules_StaleSaveWritesNothing(t *testing.T) // P3: ErrInboxRevisionConflict; rules, state, items as before
 func TestRules_FaultRollsBack(t *testing.T) // fault("…") as in wipe_llm.go, at each statement of the save
 func TestRematch_RepairsAndIsQuiet(t *testing.T) // a stale row is fixed, its updated_at and read_at stay; a second call changes 0 rows
