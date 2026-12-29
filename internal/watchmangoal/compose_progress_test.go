@@ -224,6 +224,9 @@ func TestWatchmanCompose_WorkingWithoutAReader(t *testing.T) {
 	assert.Empty(t, data.Tasks[0].Now)
 	assert.True(t, data.Sessions[0].Working)
 	assert.Contains(t, system, "a missing now does not mean idle")
+	// A finished call must not read as running.
+	assert.Contains(t, system, "last: <tool>")
+	assert.Contains(t, system, "thinking")
 }
 
 // A cancelled turn ends with the context's error: nothing more is read and
