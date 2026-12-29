@@ -532,7 +532,10 @@ func TestCheckin_BoardWriteOncePerSlot(t *testing.T) {
 
 	rc, err := fx.propose(context.Background(), "create_targets", newTask("Docs"))
 	appliedOn(t, rc, err, "the first")
-	fx.refused(t, "create_targets", newTask("Docs"), again+Fence("create_targets result", fx.action(rc.ActionID).ResultJSON))
+	stored := fx.action(rc.ActionID).ResultJSON
+	require.Contains(t, stored, `"target_id":`)
+	fx.refused(t, "create_targets", newTask("Docs"), again+"<<<"+fenceTag+" create_targets result id=")
+	fx.refused(t, "create_targets", newTask("Docs"), stored)
 	fx.refused(t, "create_targets", newTask("Docs, worded otherwise"), again)
 	rc, err = fx.propose(context.Background(), "update_target", set(one, "high"))
 	appliedOn(t, rc, err, "one")
