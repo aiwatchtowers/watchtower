@@ -111,7 +111,7 @@ package struct AssistantConnectorSwitches: Equatable, Sendable {
     /// viper decodes weakly (`WeaklyTypedInput`): a number is true unless
     /// 0, "" is false, another string is read by Go's `strconv.ParseBool`;
     /// anything else fails Go's load.
-    static func weakBool(_ value: Any, key: String) throws -> Bool {
+    package static func weakBool(_ value: Any, key: String) throws -> Bool {
         switch value {
         case let bool as Bool: return bool
         case let int as Int: return int != 0
