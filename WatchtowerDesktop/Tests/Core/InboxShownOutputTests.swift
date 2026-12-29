@@ -16,7 +16,7 @@ final class InboxShownOutputTests: XCTestCase {
         Card(id: "o7", folderID: 1, cardKind: .artifact, title: "Waiting for me", sourceLine: "Waiting for me", preview: "",
              stamp: "2025-11-16T12:00:00Z", living: true, unread: true, priority: "medium", pinned: true, waiting: 0, waitingOlder: 0,
              group: .today, automation: CardAutomation(id: 1, name: "Waiting for me", builtinID: "waiting-for-me", runID: 3),
-             blocks: blocks, body: "Shown", bodyClipped: false, link: "", contentHash: hash, unwritten: unwritten ? true : nil, actions: [], refFacts: [])
+             blocks: blocks, body: "Shown", bodyClipped: false, link: "", contentHash: hash, unwritten: unwritten, actions: [], refFacts: [])
     }
 
     private func shown(_ card: Card) -> AutomationOutputCard? {
