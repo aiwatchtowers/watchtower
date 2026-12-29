@@ -48,7 +48,12 @@ func workbenchOf(_ context.Context, d *db.DB, b Binding) (*db.Workbench, error) 
 // get_knowledge_document) run in a bound chat as its workbench's session
 // does — only that workbench's targets and folder files (ask #2118, PROJ-01,
 // PROJ-08). Every other tool runs in a chat as in a chat with no workbench.
+// On a narrow surface a binding with no workbench names none
+// (outsideEveryWorkbench).
 func workbenchArgOf(ctx context.Context, d *db.DB, t *Tool, args json.RawMessage, b Binding) (json.RawMessage, Binding, error) {
+	if outsideEveryWorkbench(t, b) {
+		return nil, b, &ValidationError{Msg: "this goal's target is in no workbench"}
+	}
 	if !t.AcceptsWorkbenchArg {
 		// A goal chat's tools run on its target's workbench (GoalTargetID):
 		// the session tools scope to it.
@@ -78,6 +83,15 @@ func workbenchArgOf(ctx context.Context, d *db.DB, t *Tool, args json.RawMessage
 		return nil, b, err
 	}
 	return rest, b, nil
+}
+
+// outsideEveryWorkbench reports that b may not call the workbench tool t at
+// all: a narrow surface (the Watchman goal chat) reaches only the workbench
+// its binding resolved, so with none — a goal whose target is in no
+// workbench, or moved since the turn was composed — no argument names one
+// (spec 2026-12-29-watchman-manager §1.2). b is live.
+func outsideEveryWorkbench(t *Tool, b Binding) bool {
+	return NarrowSurface(b.Surface) && b.WorkbenchID == 0 && (t.needsWorkbench || t.AcceptsWorkbenchArg)
 }
 
 // splitWorkbenchArg takes workbench_id out of args: its value (0 when

@@ -659,11 +659,13 @@ func (r *Registry) List(surface string) []*Tool {
 // ListFor is the tools a binding is offered: List(b.Surface), less the
 // workbench tools that cannot name a workbench by argument when the binding
 // has none — a chat with no workbench is never offered a tool that could only
-// answer "works only in a workbench session". MCP tools/list and the
-// runtime-B loop list through it. A binding whose workbench cannot be read
-// lists as one with none — the same tools a bound chat sees, since every
-// workbench tool on a chat takes workbench_id — and each call then fails on
-// that read (live). That read's error is returned beside the list, which is
+// answer "works only in a workbench session". A narrow surface with no
+// workbench is offered no workbench tool at all (outsideEveryWorkbench). MCP
+// tools/list and the runtime-B loop list through it. A binding whose
+// workbench cannot be read lists as a bound chat's — every workbench tool on a
+// chat takes workbench_id, and a transient read must not take tools off a
+// narrow surface for the whole session — and each call then fails on that
+// read (live). That read's error is returned beside the list, which is
 // still the one to serve, for the caller to log.
 func (r *Registry) ListFor(b Binding) ([]*Tool, error) {
 	b, err := b.live()
@@ -672,7 +674,9 @@ func (r *Registry) ListFor(b Binding) ([]*Tool, error) {
 	}
 	out := r.List(b.Surface)
 	if b.Surface != WorkbenchSurface && b.WorkbenchID == 0 {
-		out = slices.DeleteFunc(out, func(t *Tool) bool { return t.needsWorkbench && !t.AcceptsWorkbenchArg })
+		out = slices.DeleteFunc(out, func(t *Tool) bool {
+			return (t.needsWorkbench && !t.AcceptsWorkbenchArg) || (err == nil && outsideEveryWorkbench(t, b))
+		})
 	}
 	if !KnownChatSurface(b.Surface) {
 		return out, err

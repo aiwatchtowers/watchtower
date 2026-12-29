@@ -3,6 +3,8 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"testing"
@@ -110,4 +112,77 @@ func TestNarrowSurface_OnlyTheRowsTools(t *testing.T) {
 	_, err = reg.CallRead(ctx, "main_read", args, Binding{Surface: "target", ConversationID: 1})
 	require.NoError(t, err)
 	assert.Contains(t, names(reg.List("main")), "free_read")
+}
+
+// A Watchman goal whose target is in no workbench reads no workbench (spec
+// 2026-12-29-watchman-manager §1.2): the workbench_id argument, which lets an
+// unbound chat of another surface name any workbench, names none there.
+func TestNarrowSurface_NoWorkbenchRefusesWorkbenchTools(t *testing.T) {
+	const refusal = "this goal's target is in no workbench"
+	d := openDB(t)
+	wb, err := d.CreateWorkbench("acme-web", t.TempDir())
+	require.NoError(t, err)
+	reg := New(d)
+	for _, tl := range WorkbenchTools(WorkbenchDeps{}) {
+		require.NoError(t, reg.Register(tl))
+	}
+	schema, err := jsonschema.For[echoArgs](nil)
+	require.NoError(t, err)
+	// A stand-in: the real one is internal/tuning's, which imports this package.
+	require.NoError(t, reg.Register(&Tool{Name: "get_agent_session", Description: "x", InputSchema: schema, Access: AccessRead,
+		Execute: func(context.Context, *db.DB, Call) (any, error) { return "ok", nil }}))
+
+	ctx := context.Background()
+	args := json.RawMessage(fmt.Sprintf(`{"workbench_id":%d}`, wb))
+	listedNames := func(b Binding) (out []string) {
+		t.Helper()
+		list, err := reg.ListFor(b)
+		require.NoError(t, err)
+		for _, tl := range list {
+			out = append(out, tl.Name)
+		}
+		return out
+	}
+
+	unbound := Binding{Surface: SurfaceWatchman, ConversationID: 1}
+	zeroFunc := unbound
+	zeroFunc.WorkbenchIDFunc = func() (int64, error) { return 0, nil }
+	for _, b := range []Binding{unbound, zeroFunc} {
+		var verr *ValidationError
+		_, err = reg.CallRead(ctx, "workbench_board", args, b)
+		require.ErrorAs(t, err, &verr)
+		assert.Equal(t, refusal, verr.Msg)
+		_, err = reg.CallRead(ctx, "workbench_board", nil, b)
+		require.ErrorAs(t, err, &verr)
+		assert.Equal(t, refusal, verr.Msg)
+		_, err = reg.Propose(ctx, "create_targets", args, b)
+		require.ErrorAs(t, err, &verr)
+		assert.Equal(t, refusal, verr.Msg)
+		assert.Equal(t, []string{"get_agent_session"}, listedNames(b))
+	}
+	rows, err := d.ListAgentActions(db.AgentActionFilter{})
+	require.NoError(t, err)
+	assert.Empty(t, rows, "a refused proposal leaves no row")
+
+	bound := unbound
+	bound.WorkbenchID = wb
+	assert.Contains(t, listedNames(bound), "workbench_board")
+	_, err = reg.CallRead(ctx, "workbench_board", nil, bound)
+	require.NoError(t, err)
+
+	// A failed read of the workbench is not "no workbench": the tools stay
+	// listed and each call fails on the read.
+	broken := unbound
+	broken.WorkbenchIDFunc = func() (int64, error) { return 0, errors.New("disk on fire") }
+	list, err := reg.ListFor(broken)
+	require.ErrorContains(t, err, "disk on fire")
+	assert.True(t, slices.ContainsFunc(list, func(tl *Tool) bool { return tl.Name == "workbench_board" }))
+	_, err = reg.CallRead(ctx, "workbench_board", args, broken)
+	require.ErrorContains(t, err, "disk on fire")
+
+	// Any other chat surface still names the workbench by argument.
+	main := Binding{Surface: "main", ConversationID: 1}
+	_, err = reg.CallRead(ctx, "workbench_board", args, main)
+	require.NoError(t, err)
+	assert.Contains(t, listedNames(main), "workbench_board")
 }

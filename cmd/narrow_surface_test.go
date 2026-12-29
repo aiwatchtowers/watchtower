@@ -237,6 +237,36 @@ func TestAgent04_WatchmanReadsDeliverNothing(t *testing.T) {
 	assert.Equal(t, before, marks())
 }
 
+// TestWatchmanChat_MovedTargetMidPinIsRefused: a turn composed on a workbench
+// whose goal's target moves to another one reads neither (spec
+// 2026-12-29-watchman-manager §1.2).
+func TestWatchmanChat_MovedTargetMidPinIsRefused(t *testing.T) {
+	resetMCPFlags(t)
+	resetMCPChatBindingFlags(t)
+	database := openMCPTestDB(t)
+	wb, target := insertWorkbenchGoalTarget(t, database)
+	other, err := database.CreateWorkbench("acme-api", t.TempDir())
+	require.NoError(t, err)
+	mcpFlagChat, mcpFlagSurface, mcpFlagContextType, mcpFlagContextID = true, tools.SurfaceWatchman, db.WatchmanGoalContextType, strconv.FormatInt(target, 10)
+	mcpFlagConversation = insertChat(t, database, mcpFlagContextType, mcpFlagContextID)
+	mcpFlagChatWorkbench = wb
+	opts, err := mcpModeOptions(&config.Config{ActiveWorkspace: "test-ws"}, database, "t1", nil)
+	require.NoError(t, err)
+	_, session := localToolNames(t, database, opts)
+	text, isErr, err := session.Call(context.Background(), "workbench_board", map[string]any{})
+	require.NoError(t, err)
+	require.False(t, isErr, text)
+
+	_, err = database.Exec(`UPDATE targets SET project_id = ? WHERE id = ?`, other, target)
+	require.NoError(t, err)
+	for _, args := range []map[string]any{{}, {"workbench_id": wb}, {"workbench_id": other}} {
+		text, isErr, err = session.Call(context.Background(), "workbench_board", args)
+		require.NoError(t, err)
+		assert.True(t, isErr, text)
+		assert.Contains(t, text, "this goal's target is in no workbench")
+	}
+}
+
 // TestWatchmanChat_BindingIsTheTargetsChat: `mcp --chat` starts only for the
 // Watchman chat of the very target it names.
 func TestWatchmanChat_BindingIsTheTargetsChat(t *testing.T) {
