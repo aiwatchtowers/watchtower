@@ -1014,7 +1014,7 @@ its status (PROJ-19); PROJ-05's rollup is suspended for that one update (the
 trees move whole) and works on the moved tree afterwards. This is the only way
 a target leaves its workbench; a single target's move stays within its own.
 
-*2026-12-29 amendment (#3907, additive, no guard relaxed):* a session handed to Watchman with a goal (armed, goal not reached) has the new top-level targets of its `create_targets` nested under that goal, and the result carries a `note`; a failed session or arming lookup fails the call and creates nothing (they are never created at the top level instead). `set_session_target` warns when the session leaves the goal (a target outside its subtree, or none) and never refuses for it. Guard of the nesting and the warning: `internal/tools` `TestCreateTargets_ArmedSessionNestsUnderGoal`, `TestCreateTargets_NoSessionStaysTopLevel`, `TestSetSessionTarget_*`.
+*2026-12-29 amendment (#3907, additive, no guard relaxed):* a session handed to Watchman with a goal (armed, goal not reached) has the new top-level targets of its `create_targets` nested under that goal, and the result carries a `note`; a failed session or arming lookup fails the call and creates nothing (they are never created at the top level instead). `set_session_target` warns when the session leaves the goal (a target outside its subtree, or none) and never refuses for it. Guard of the nesting, the warning and the failed arming read: `internal/tools` `TestCreateTargets_ArmedSessionNestsUnderGoal`, `TestCreateTargets_NoSessionStaysTopLevel`, `TestCreateTargets_ArmingReadFailureWritesNothing`, `TestSetSessionTarget_*`.
 
 ## PROJ-10 — a branch switch from the header never loses work, never runs unconfirmed, never pops the install dialog
 
