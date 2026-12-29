@@ -22,6 +22,7 @@ package final class FakeConnectBrowserRuns: ConnectBrowserRuns, @unchecked Senda
     private struct State {
         var events: [Event] = []
         var tokens: [Int64: String] = [:]
+        var agents: [Int64: String] = [:]
         var grantTokens: [Int64: String] = [:]
         var handlers: [Int64: @MainActor () -> Void] = [:]
         var hostAnswers: [Result<ConnectStartInfo, any Error>] = []
@@ -60,6 +61,7 @@ package final class FakeConnectBrowserRuns: ConnectBrowserRuns, @unchecked Senda
     package var isHoldingHosts: Bool { lock.withLock { !state.heldHosts.isEmpty } }
     package var isHoldingGrant: Bool { lock.withLock { !state.heldGrants.isEmpty } }
     package func token(registered run: Int64) -> String? { lock.withLock { state.tokens[run] } }
+    package func agent(registered run: Int64) -> String? { lock.withLock { state.agents[run] } }
     package func token(granted run: Int64) -> String? { lock.withLock { state.grantTokens[run] } }
 
     // MARK: - The script
@@ -115,10 +117,11 @@ package final class FakeConnectBrowserRuns: ConnectBrowserRuns, @unchecked Senda
 
     // MARK: - ConnectBrowserRuns
 
-    @MainActor package func register(run: Int64, token: String) {
+    @MainActor package func register(run: Int64, token: String, agent: String) {
         lock.withLock {
             state.events.append(.register(run))
             state.tokens[run] = token
+            state.agents[run] = agent
         }
     }
 

@@ -10,7 +10,8 @@ struct OnboardingV2View: View {
     let onRetry: () -> Void
 
     @Environment(AppState.self) private var appState
-    @State private var width = OnboardingBrowserWidth()
+    /// Tests pass their own, for a screen of their own.
+    @State var width = OnboardingBrowserWidth()
     /// Back from the consent step: Connect, unless this route skips it.
     private var consentBackStep: OnboardingV2Step {
         appState.onboardingRoute.skips(.connect) ? .purpose : .connect

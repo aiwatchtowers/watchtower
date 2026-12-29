@@ -168,8 +168,9 @@ final class BrowserHost {
 
     func instance(for key: BrowserKey) -> BrowserInstance? { instances[key] }
 
-    /// Fires when a browser opens, closes or gets a grant. Each read is a new
-    /// stream; changes a slow reader missed arrive as one.
+    /// Fires when a browser opens, closes or gets a grant, and when a connect run
+    /// ends with no browser to close: its panel waits for that too. Each read is a
+    /// new stream; changes a slow reader missed arrive as one.
     var instancesChanged: AsyncStream<Void> {
         let (stream, continuation) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
         let id = UUID()
@@ -221,9 +222,9 @@ final class BrowserHost {
 
     /// Lets the helper of run `run` in, when it says `token`. Only the app calls this: no
     /// command of the socket reaches it. Call it before the helper starts.
-    /// A live run keeps its first token.
-    func registerConnectRun(_ run: Int64, token: String) {
-        guard !connectRuns.register(run, token: token) else { return }
+    /// A live run keeps its first token. `agent` is the name of who works in its browser.
+    func registerConnectRun(_ run: Int64, token: String, agent: String? = nil) {
+        guard !connectRuns.register(run, token: token, agent: agent) else { return }
         Self.log.error("agent browser: connect run \(run) not registered: it is over, or its token is empty or another one")
     }
 
@@ -241,7 +242,7 @@ final class BrowserHost {
         if close(.connect(run), .init(.closed, "the connect run has ended")) {
             Task { await settle() }
         } else {
-            changed()  // the run's panel goes without a browser too
+            changed()  // nothing to close, but the run's panel has to go
         }
     }
 
@@ -498,7 +499,10 @@ final class BrowserHost {
         instance.wheel.onRetiredReturn = { [weak self] in
             self?.closeAndReport(key, .init(.closed, "the owner is done with the browser"))
         }
-        if let run = key.connectRun, connectRuns.isSealed(run) { instance.seal() }
+        if let run = key.connectRun {
+            instance.agentName = connectRuns.agent(of: run)
+            if connectRuns.isSealed(run) { instance.seal() }
+        }
         instances[key] = instance
         changed()
         scheduleTick()
