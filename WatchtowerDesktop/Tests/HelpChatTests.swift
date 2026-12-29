@@ -105,6 +105,7 @@ final class HelpChatTests: XCTestCase {
         // After a relaunch it waits for the chat's feed first.
         await until("it is sent") { self.engine.turns.count > sent }
         let chat = try XCTUnwrap(engine.turns.last?.conversationID)
+        await until("the engine answers") { self.engine.isAnswering(chat) }
         engine.finish(chat)
         await until("the answer is read") { self.help.activity(in: chat)?.isAnswering != true }
         return chat
@@ -275,7 +276,7 @@ final class HelpChatTests: XCTestCase {
         XCTAssertEqual(work.composer.quotes.map(\.quote), ["Q3 is late"])
 
         engine.finish(chat)
-        await until("the first queued message goes") { self.engine.turns(in: chat) == ["Then this"] }
+        await until("the first queued message goes") { self.engine.turns(in: chat) == ["Then this"] && self.engine.isAnswering(chat) }
         engine.finish(chat)
         await until("the second goes") { self.engine.turns(in: chat) == ["Then this", "And that"] }
         XCTAssertEqual(work.composer.draft, "Half a thought")
@@ -358,9 +359,9 @@ final class HelpChatTests: XCTestCase {
     func testTwoQuestionsInARowGoToOneChat() async throws {
         let engine = try XCTUnwrap(engine)
         engine.beforeTurn = { (engine.holdsFeeds, engine.holdsList) = (true, true) }
-        async let one: Void = ask("One")
-        async let two: Void = ask("Two")
-        _ = await (one, two)
+        // As two buttons press: in this order on the main actor.
+        let presses = ["One", "Two"].map { text in Task { await self.ask(text) } }
+        for press in presses { await press.value }
         await ask("Three")
         XCTAssertEqual(engine.chatIDs.count, 1)
         let chat = try XCTUnwrap(help.conversationID)
@@ -754,6 +755,8 @@ final class HelpChatTests: XCTestCase {
     /// A panel left open overnight: Chats keeps the chat it was asked to open.
     func testAnOldHelpChatOpensInChatsToo() async throws {
         let id = try await askAndFinish()
+        // Chats keeps a chat its list still calls answering.
+        await until("the list has the end") { self.work.list.conversations.first { $0.id == id }?.state == .read }
         engine.now += 5 * ChatLandingPolicy.resumeWindow
         app.openHelpInChats()
         work.enterTab(rememberedConversationID: nil, lastViewedAt: nil, now: engine.now)
@@ -845,7 +848,8 @@ final class HelpChatTests: XCTestCase {
         work.composer.draft = "typed"
         await ask("Two")
         XCTAssertNil(app.chatPanel, "one view of a chat at a time")
-        XCTAssertEqual(engine.turns(in: id), ["One", "Two"])
+        // It waits in the queue while Chats has not read the chat it just opened.
+        await until("it goes") { self.engine.turns(in: id) == ["One", "Two"] && self.engine.isAnswering(id) }
         XCTAssertEqual(work.composer.draft, "typed")
         XCTAssertEqual(engine.turns.last?.screenContext, app.currentScreenContext().block)
 

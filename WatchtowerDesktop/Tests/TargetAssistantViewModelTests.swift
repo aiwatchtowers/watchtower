@@ -682,6 +682,9 @@ final class TargetAssistantViewModelTests: XCTestCase {
         oldChat.send()
         await oldChat.engine.started()
         XCTAssertTrue(oldChat.isStreaming)
+        // The reply's text is stored a moment after the stream starts.
+        let isStored = await settles { (try? self.messageTexts(manager, conversationID: oldID)) == ["Find the numbers", "Looking"] }
+        XCTAssertTrue(isStored)
         let rowsBefore = try messageTexts(manager, conversationID: oldID)
 
         let brainstorm = await assistant.brainstormChat()

@@ -23,6 +23,8 @@ final class HelpChatEngine: ChatClient, @unchecked Sendable {
     struct Dropped: ChatConnectionError {}
 
     private let lock = NSLock()
+    /// Held while followers are told: a send runs off the main actor, and what it tells never comes after newer news.
+    private let telling = NSLock()
     private var chats: [Int64: Chat] = [:]
     private var recorded: [ChatOperation] = []
     private var nextID: Int64 = 100
@@ -61,6 +63,9 @@ final class HelpChatEngine: ChatClient, @unchecked Sendable {
     func asked(in chat: Int64) -> [String] {
         lock.withLock { chats[chat]?.messages.filter { $0.role == "user" }.map(\.text) ?? [] }
     }
+
+    /// A turn is recorded in `turns` before the engine begins its answer; only then can the test end it.
+    func isAnswering(_ chat: Int64) -> Bool { lock.withLock { chats[chat]?.turnID != nil } }
 
     var discarded: [Int64] {
         ops.compactMap { op in
@@ -156,15 +161,19 @@ final class HelpChatEngine: ChatClient, @unchecked Sendable {
 
     func feed(_ conversation: Int64) -> AsyncStream<ChatFeedUpdate> {
         let (stream, continuation) = AsyncStream.makeStream(of: ChatFeedUpdate.self)
-        lock.withLock { feeds.append((conversation, continuation)) }
-        if !holdsSnapshots { continuation.yield(update(of: conversation)) }
+        telling.withLock {
+            lock.withLock { feeds.append((conversation, continuation)) }
+            if !holdsSnapshots { continuation.yield(update(of: conversation)) }
+        }
         return stream
     }
 
     func list() -> AsyncStream<ChatListUpdate> {
         let (stream, continuation) = AsyncStream.makeStream(of: ChatListUpdate.self)
-        lock.withLock { lists.append(continuation) }
-        if lock.withLock({ state == .connected }) { continuation.yield(.snapshot(listNow())) }
+        telling.withLock {
+            lock.withLock { lists.append(continuation) }
+            if lock.withLock({ state == .connected }) { continuation.yield(.snapshot(listNow())) }
+        }
         return stream
     }
 
@@ -239,7 +248,9 @@ final class HelpChatEngine: ChatClient, @unchecked Sendable {
         }
     }
 
-    private func tell(_ chat: Int64) {
+    private func tell(_ chat: Int64) { telling.withLock { tellNow(chat) } }
+
+    private func tellNow(_ chat: Int64) {
         writeRow(chat)
         guard lock.withLock({ state == .connected }) else { return }
         let feed = update(of: chat)
