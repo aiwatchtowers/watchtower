@@ -153,7 +153,7 @@ final class WatchmanArmSheetTests: XCTestCase {
         XCTAssertEqual(texts(model), ["CSV opens", "Tests pass"])
         XCTAssertEqual(model.draft, .none)
         XCTAssertTrue(model.canSave)
-        XCTAssertEqual(runner.args("draft"), [["watchman", "goal", "draft", "--target", "9", "--json"]])
+        XCTAssertEqual(runner.args("draft"), [["watchman", "goal", "draft", "--session", "5", "--target", "9", "--json"]])
         XCTAssertEqual(runner.origins, [.owner])
     }
 

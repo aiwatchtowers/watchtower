@@ -12,6 +12,7 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/logredact"
 	"watchtower/internal/plantask"
 	"watchtower/internal/prompts"
 	"watchtower/internal/watchman"
@@ -54,30 +55,59 @@ func (s DraftSource) empty() bool {
 var SessionOwnerText = func(ctx context.Context, d *db.DB, sessionID int64) (string, error) { return "", nil }
 
 // SessionOwnerPrompts reads the newest n prompts the owner gave session
-// sessionID, oldest first; set by cmd like SessionOwnerText, over the
-// database the process works on.
+// sessionID, oldest first; set by cmd, which finds the session's database and
+// transcripts through ctx (its reader reads each transcript once per draft).
 var SessionOwnerPrompts = func(ctx context.Context, sessionID int64, n int) ([]string, error) { return nil, nil }
 
 // SessionLastReport reads the last message session sessionID's agent wrote
-// to the owner; "" when there is none. Set by cmd.
+// to the owner; "" when there is none. Set by cmd like SessionOwnerPrompts.
 var SessionLastReport = func(ctx context.Context, sessionID int64) (string, error) { return "", nil }
 
 // DraftSourceFor reads the source for targetID, or, when it is 0, for
 // sessionID: the session's target when it has one, else its title and first
 // prompt. With a sessionID it adds what that session has; a part that is
-// missing or cannot be read is left out, never an error. It writes nothing.
+// missing or cannot be read is left out; an unreadable first prompt is an
+// error only when nothing else is there to draft from. It writes nothing.
 func DraftSourceFor(ctx context.Context, d *db.DB, targetID, sessionID int64) (DraftSource, error) {
 	if targetID == 0 && sessionID == 0 {
 		return DraftSource{}, errors.New("a target or a session is required")
 	}
 	src, err := baseDraftSource(ctx, d, targetID, sessionID)
-	if err == nil && sessionID != 0 {
+	var unread *firstPromptError
+	if err != nil && !errors.As(err, &unread) {
+		return DraftSource{}, err
+	}
+	if sessionID != 0 {
 		addSessionSource(ctx, d, sessionID, &src)
 	}
-	return src, err
+	if unread != nil {
+		if src.empty() {
+			return DraftSource{}, err
+		}
+		logSkipped(sessionID, "the first prompt", err)
+	}
+	return src, nil
 }
 
-// baseDraftSource is DraftSourceFor's Text and Intent.
+// firstPromptError is a session's first prompt that could not be read.
+type firstPromptError struct {
+	session int64
+	err     error
+}
+
+func (e *firstPromptError) Error() string {
+	return fmt.Sprintf("reading the first prompt of session %d: %v", e.session, e.err)
+}
+func (e *firstPromptError) Unwrap() error { return e.err }
+
+// logSkipped logs a part of session sessionID the draft goes on without: the
+// class of the error only, as its text may hold a path or content (FILES-01).
+func logSkipped(sessionID int64, part string, err error) {
+	log.Printf("watchman draft: session %d: %s left out (%s)", sessionID, part, logredact.Class(err))
+}
+
+// baseDraftSource is DraftSourceFor's Text and Intent. With a
+// *firstPromptError the Text is still the session's title.
 func baseDraftSource(ctx context.Context, d *db.DB, targetID, sessionID int64) (DraftSource, error) {
 	if targetID == 0 {
 		var title string
@@ -93,7 +123,7 @@ func baseDraftSource(ctx context.Context, d *db.DB, targetID, sessionID int64) (
 		if !target.Valid {
 			first, err := SessionOwnerText(ctx, d, sessionID)
 			if err != nil {
-				return DraftSource{}, fmt.Errorf("reading the first prompt of session %d: %w", sessionID, err)
+				return DraftSource{Text: strings.TrimSpace(title)}, &firstPromptError{sessionID, err}
 			}
 			return DraftSource{Text: strings.TrimSpace(title), Intent: strings.TrimSpace(first)}, nil
 		}
@@ -103,26 +133,23 @@ func baseDraftSource(ctx context.Context, d *db.DB, targetID, sessionID int64) (
 }
 
 // addSessionSource fills the parts of src that come from session sessionID.
-// What fails is logged without content and left out.
+// What fails is left out.
 func addSessionSource(ctx context.Context, d *db.DB, sessionID int64, src *DraftSource) {
-	skip := func(part string, err error) {
-		log.Printf("watchman draft: session %d: %s left out: %v", sessionID, part, err)
-	}
 	targets, intents, err := linkedTargets(ctx, d, sessionID)
 	if err != nil {
-		skip("its targets", err)
+		logSkipped(sessionID, "its targets", err)
 	}
 	src.Targets = clipLines(targets)
 
 	tasks, err := planTasks(ctx, d, sessionID, append([]string{src.Intent}, intents...))
 	if err != nil {
-		skip("the plan", err)
+		logSkipped(sessionID, "the plan", err)
 	}
 	src.PlanTasks = clipLines(tasks)
 
 	given, err := SessionOwnerPrompts(ctx, sessionID, draftPrompts)
 	if err != nil {
-		skip("the owner's prompts", err)
+		logSkipped(sessionID, "the owner's prompts", err)
 		given = nil
 	}
 	var lines []string
@@ -135,7 +162,7 @@ func addSessionSource(ctx context.Context, d *db.DB, sessionID int64, src *Draft
 
 	report, err := SessionLastReport(ctx, sessionID)
 	if err != nil {
-		skip("the last report", err)
+		logSkipped(sessionID, "the last report", err)
 		report = ""
 	}
 	src.Report = watchman.Clip(strings.TrimSpace(watchman.Redact(report)), maxDraftSourceRunes)

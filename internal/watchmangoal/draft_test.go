@@ -1,11 +1,13 @@
 package watchmangoal
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -90,8 +92,51 @@ func TestDraftSourceFor_Failures(t *testing.T) {
 	old := SessionOwnerText
 	t.Cleanup(func() { SessionOwnerText = old })
 	SessionOwnerText = func(context.Context, *db.DB, int64) (string, error) { return "", errors.New("transcript broke") }
+	exec(t, d, `UPDATE terminal_sessions SET title = '  ' WHERE id = ?`, sess)
 	_, err = DraftSourceFor(context.Background(), d, 0, sess)
-	assert.ErrorContains(t, err, "transcript broke")
+	assert.ErrorContains(t, err, "transcript broke", "nothing else to draft from")
+}
+
+// An unreadable first prompt costs only itself while the session has anything
+// else to draft from.
+func TestDraftSourceFor_FirstPromptUnreadable(t *testing.T) {
+	d, wb := board(t)
+	folder := t.TempDir()
+	writePlan(t, folder, "### Task 1: Migration\n")
+	sess := newSession(t, d, wb, "claude", 0)
+	exec(t, d, `UPDATE terminal_sessions SET title = '  ', folder_path = ? WHERE id = ?`, folder, sess)
+	linkTarget(t, d, wb, sess, "Ship the export", "todo", "docs/plan.md — Task 1")
+	old := SessionOwnerText
+	t.Cleanup(func() { SessionOwnerText = old })
+	SessionOwnerText = func(context.Context, *db.DB, int64) (string, error) { return "", errors.New("transcript broke") }
+
+	src, err := DraftSourceFor(context.Background(), d, 0, sess)
+	require.NoError(t, err)
+	assert.Equal(t, DraftSource{Targets: "- [todo] Ship the export", PlanTasks: "Task 1: Migration"}, src)
+}
+
+// The log names the session, the part and the class of the error, never the
+// folder, the plan's name or a message (FILES-01).
+func TestDraftSourceFor_LogsNoPathOrText(t *testing.T) {
+	d, wb := board(t)
+	folder := filepath.Join(t.TempDir(), "acme-canary")
+	sess := newSession(t, d, wb, "claude", 0)
+	exec(t, d, `UPDATE terminal_sessions SET folder_path = ? WHERE id = ?`, folder, sess)
+	require.NoError(t, os.MkdirAll(folder, 0o755))
+	linkTarget(t, d, wb, sess, "Ship the export", "todo", "docs/canary-plan.md — Task 1")
+	broken := &os.PathError{Op: "open", Path: "/tmp/canary", Err: os.ErrPermission}
+	stubSessionWords(t, func(int64, int) ([]string, error) { return nil, broken }, func(int64) (string, error) { return "", errors.New("canary text") })
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	_, err := DraftSourceFor(context.Background(), d, 0, sess)
+	require.NoError(t, err)
+	assert.NotContains(t, buf.String(), "canary")
+	id := fmt.Sprintf("session %d: ", sess)
+	assert.Contains(t, buf.String(), id+"the plan left out (not_found)")
+	assert.Contains(t, buf.String(), id+"the owner's prompts left out (permission)")
+	assert.Contains(t, buf.String(), id+"the last report left out (other)")
 }
 
 // Each block of the session is there when its source is, and a missing or

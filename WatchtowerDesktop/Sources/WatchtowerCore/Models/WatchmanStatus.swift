@@ -218,6 +218,16 @@ package enum WatchmanArmScope: Hashable, Sendable {
         case .allRunning: [disarm ? "--all" : "--all-running"]
         }
     }
+
+    /// The source flags of `watchman goal draft` for a sheet whose goal is
+    /// on target `goalTarget` (0: none). A session goes with its target: the
+    /// draft reads the session's plan, prompts and last report too.
+    package func draftFlags(goalTarget: Int64) -> [String] {
+        guard goalTarget != 0 else { return flags() }
+        let target = Self.target(goalTarget).flags()
+        if case .session = self { return flags() + target }
+        return target
+    }
 }
 
 /// `watchman arm [--check] --json` (`cmd/watchman_arming.go`, keys pinned by

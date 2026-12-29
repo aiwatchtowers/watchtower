@@ -43,6 +43,7 @@ const (
 	relevancePlanMax  = 6000 // runes of the plan task text sent
 	relevanceTextMax  = 2000 // runes of a title or an intent sent
 	relevanceSiblings = 30   // done sibling titles sent
+	relevancePlanSize = 1 << 20
 	// relevanceBackoff is how long a checkout whose fetch (or default
 	// branch read) failed is left alone.
 	relevanceBackoff = 5 * time.Minute
@@ -510,8 +511,11 @@ func (t *Twin) mainLog(ctx context.Context, p mainPlace, since string, paths []s
 var errNotRegularPlan = plantask.ErrNotRegular
 
 // readPlan reads the plan file path inside the checkout dir (plantask.Read:
-// nothing outside it, regular files only, never a blocking open, bounded).
-func readPlan(dir, path string) (string, error) { return plantask.Read(dir, path) }
+// nothing outside it, regular files only, never a blocking open), at most
+// relevancePlanSize bytes.
+func readPlan(dir, path string) (string, error) {
+	return plantask.ReadLimit(dir, path, relevancePlanSize)
+}
 
 // putVerdict stores a verdict that closes nothing; a recorded close is never
 // overwritten (db.PutWatchmanRelevanceVerdict).

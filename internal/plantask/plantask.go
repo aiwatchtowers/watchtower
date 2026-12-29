@@ -18,9 +18,13 @@ import (
 // maxPlanBytes is how much of a plan file Read returns.
 const maxPlanBytes = 512 << 10
 
-// maxDependsRange bounds a "Tasks 1–9" range; a longer one is not a list of
-// real tasks and names nothing.
-const maxDependsRange = 200
+const (
+	// maxDependsRange bounds a "Tasks 1–9" range; a longer one is not a list
+	// of real tasks and names nothing.
+	maxDependsRange = 200
+	// maxTaskNumber is the largest task a "Depends on:" line can name.
+	maxTaskNumber = 1_000_000
+)
 
 // ErrNotRegular refuses a plan path that is not a regular file.
 var ErrNotRegular = errors.New("the plan is not a regular file")
@@ -136,12 +140,12 @@ func dependsOn(s string, self int) []int {
 			return out
 		}
 		lo, err := strconv.Atoi(from)
-		if err != nil {
+		if err != nil || lo > maxTaskNumber {
 			return out
 		}
 		hi := lo
 		if to != "" {
-			if hi, err = strconv.Atoi(to); err != nil || hi-lo > maxDependsRange {
+			if hi, err = strconv.Atoi(to); err != nil || hi > maxTaskNumber || hi-lo > maxDependsRange {
 				return out
 			}
 		}
@@ -161,7 +165,10 @@ func dependsOn(s string, self int) []int {
 // Read reads the plan file rel inside root: opened through an os.Root (no
 // "..", absolute path or symlink leaves it), a regular file only — checked
 // before a non-blocking open and again on the open file —, at most 512 KB.
-func Read(root, rel string) (string, error) {
+func Read(root, rel string) (string, error) { return ReadLimit(root, rel, maxPlanBytes) }
+
+// ReadLimit is Read with the caller's own limit in bytes.
+func ReadLimit(root, rel string, limit int64) (string, error) {
 	dir, err := os.OpenRoot(root)
 	if err != nil {
 		return "", err
@@ -187,6 +194,6 @@ func Read(root, rel string) (string, error) {
 	if !st.Mode().IsRegular() {
 		return "", ErrNotRegular // swapped after the check
 	}
-	b, err := io.ReadAll(io.LimitReader(f, maxPlanBytes))
+	b, err := io.ReadAll(io.LimitReader(f, limit))
 	return string(b), err
 }

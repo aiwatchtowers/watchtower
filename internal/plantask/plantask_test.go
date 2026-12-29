@@ -1,8 +1,10 @@
 package plantask
 
 import (
+	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -48,11 +50,23 @@ func TestTasks_DependsForms(t *testing.T) {
 		"**Depends on:** Tasks 1, 2 and 4.":            {1, 2, 4},
 		"**Depends on:** Tasks 1–3; the relay":         {1, 2, 3},
 		"**Depends on:** Tasks 1–999999999":            nil,
+		"**Depends on:** Task 2, Task 1000001":         {2},
 		"**Depends on:** Task 3, Task 3, Task 9":       {3}, // 9 is the task itself
 	} {
 		got := Tasks("### Task 9: T\n\n" + line + "\n")
 		require.Len(t, got, 1, line)
 		assert.Equal(t, want, got[0].DependsOn, line)
+	}
+}
+
+// A number as large as an int holds ends the list instead of looping on it
+// (a loop up to math.MaxInt never ends).
+func TestTasks_HugeTaskNumber(t *testing.T) {
+	huge := strconv.Itoa(math.MaxInt)
+	for _, line := range []string{"Task " + huge, "Tasks 1–" + huge, "Tasks " + huge + "–" + huge} {
+		got := Tasks("### Task 9: T\n\nDepends on: " + line + "\n")
+		require.Len(t, got, 1, line)
+		assert.Nil(t, got[0].DependsOn, line)
 	}
 }
 
