@@ -133,20 +133,118 @@ final class ChatComposerAskTests: XCTestCase {
         XCTAssertEqual(returned, ["What is a target for?"])
     }
 
-    func testSendSettledWaitsForTheSendOnItsWay() async {
-        await composer.sendSettled()
-        let gate = Gate()
-        client.respond { _ in
-            await gate.wait()
-            return Self.applied(4)
+    /// The echo comes before the feed shows the turn: the next question waits for its answer, never refused as busy.
+    func testAQuestionRightAfterAnEchoWaitsForTheAnswer() async {
+        client.respond { _ in Self.applied(4) }
+        await composer.ask("One", clientKey: "k1")
+        client.respond { _ in Self.applied(6) }
+        await composer.ask("Two", clientKey: "k2")
+        XCTAssertEqual(turns.map(\.text), ["One"])
+        XCTAssertEqual(composer.queued.map(\.preview), ["Two"])
+        XCTAssertTrue(composer.awaitsStartedReply)
+        run(4)
+        XCTAssertFalse(composer.awaitsStartedReply)
+        XCTAssertEqual(composer.queued.count, 1)
+        end(4)
+        for _ in 0..<1_000 where turns.count < 2 { await Task.yield() }
+        XCTAssertEqual(turns.map(\.text), ["One", "Two"])
+        assertTheFieldIsUntouched()
+    }
+
+    /// Both start and end of the turn come in one read, with an error: the question goes to the field, as any queue does.
+    func testAQuestionBehindAnAnswerThatFailedJoinsTheField() async {
+        composer.quotes = []
+        composer.skill = nil
+        client.respond { _ in Self.applied(4) }
+        await composer.ask("One")
+        await composer.ask("Two")
+        end(4, status: ChatMessageStatus.error)
+        XCTAssertTrue(composer.queued.isEmpty)
+        XCTAssertEqual(turns.count, 1)
+        XCTAssertEqual(composer.draft, "Two\n\nHalf a thought")
+    }
+
+    /// Behind a send on its way it is in the queue at once, and shares its luck.
+    func testAQuestionBehindASendOnItsWay() async {
+        composer.quotes = []
+        composer.skill = nil
+        for isTaken in [true, false] {
+            composer.draft = "Half a thought"
+            let before = turns.count
+            let gate = Gate()
+            client.respond { _ in
+                await gate.wait()
+                return isTaken ? Self.applied(4) : .refused(code: "invalid", message: "No.")
+            }
+            let one = Task { await self.composer.ask("One") }
+            for _ in 0..<1_000 where turns.count == before { await Task.yield() }
+            await composer.ask("Two")
+            XCTAssertEqual(composer.queued.map(\.preview), ["Two"])
+            await gate.release()
+            _ = await one.value
+            XCTAssertEqual(turns.count, before + 1, "only the first went")
+            XCTAssertEqual(composer.queued.map(\.preview), isTaken ? ["Two"] : [])
+            XCTAssertEqual(composer.draft, isTaken ? "Half a thought" : "Half a thought\n\nOne\n\nTwo")
+            composer.returnQueueToField()
+            end(4)
         }
-        let send = Task { await composer.send() }
-        _ = await client.nextOp()
-        let settled = Task { await composer.sendSettled() }
-        XCTAssertTrue(composer.isSending)
-        await gate.release()
-        await settled.value
-        XCTAssertFalse(composer.isSending)
-        _ = await send.value
+    }
+
+    /// Taken back while a Send is on its way, the question goes after the text being sent, which then leaves the field.
+    func testAQuestionTakenBackBehindASendLeavesNoCopyOfIt() async throws {
+        for isEdited in [true, false] {
+            composer.draft = "typed"
+            let before = turns.count
+            let gate = Gate()
+            client.respond { _ in
+                await gate.wait()
+                return Self.applied(4)
+            }
+            let send = Task { await self.composer.send() }
+            for _ in 0..<1_000 where turns.count == before { await Task.yield() }
+            await composer.ask("Two")
+            if isEdited { composer.editQueued(try XCTUnwrap(composer.queued.first?.id)) } else { composer.returnQueueToField() }
+            XCTAssertEqual(composer.draft, "typed\n\nTwo")
+            await gate.release()
+            _ = await send.value
+            XCTAssertEqual(composer.draft.trimmingCharacters(in: .whitespacesAndNewlines), "Two")
+        }
+    }
+
+    /// A chat just opened may be answering: a question waits until its feed says so, and out of reach it joins the field.
+    func testAQuestionWaitsForAFeedNotReadYet() async {
+        for goesAway in [false, true] {
+            conversation = ChatConversationModel(client: client, conversationID: 7, clock: ManualClock())
+            composer = ChatComposerModel(conversation: conversation)
+            client.respond { _ in Self.applied(6) }
+            let before = turns.count
+            await composer.ask("Two")
+            XCTAssertEqual(turns.count, before)
+            XCTAssertEqual(composer.queued.map(\.preview), ["Two"])
+            if goesAway {
+                conversation.reachability = .unavailable
+                XCTAssertTrue(composer.queued.isEmpty)
+                XCTAssertEqual(composer.draft, "Two")
+                continue
+            }
+            run(4)
+            XCTAssertEqual(composer.queued.count, 1)
+            end(4)
+            for _ in 0..<1_000 where turns.count == before { await Task.yield() }
+            XCTAssertEqual(turns.count, before + 1)
+        }
+    }
+
+    /// The owner's own Send is as it was: with the feed quiet it goes at once, also right after an echo.
+    func testAnOrdinarySendDoesNotWaitForTheFeed() async {
+        client.respond { _ in Self.applied(4) }
+        let first = await composer.send()
+        XCTAssertTrue(first)
+        composer.draft = "And then?"
+        XCTAssertFalse(composer.queuesSend)
+        let second = await composer.send()
+        XCTAssertTrue(second)
+        XCTAssertEqual(turns.count, 2)
+        XCTAssertTrue(composer.queued.isEmpty)
     }
 }
