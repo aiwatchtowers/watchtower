@@ -696,6 +696,50 @@ func (db *DB) ParkWatchmanItemOpen(ctx context.Context, id, targetID int64, reas
 	return parked, tx.Commit()
 }
 
+// WatchmanFixSession is an unfinished agent session as a fix start looks at
+// it: where it works, and whether it may be a run of the start itself.
+type WatchmanFixSession struct {
+	ID               int64
+	Folder, AgentCwd string // AgentCwd "" = unknown
+	// Launching: the row is younger than WatchmanStartInFlight and no claim
+	// records its launch as failed, so its run may still be coming. Never the
+	// item's own session, whose run came long before its review.
+	Launching bool
+	// OwnStart: the row was written while a fix start claimed for the item
+	// was under way, and that claim never got its outcome — the process died.
+	OwnStart bool
+}
+
+// WatchmanFixSessions are the unfinished agent sessions a fix start for item
+// itemID on targetID may meet: of every workbench and target, sub-sessions
+// included, for any of them may work in the fix's checkout.
+func (db *DB) WatchmanFixSessions(ctx context.Context, targetID, itemID int64, now time.Time) ([]WatchmanFixSession, error) {
+	rows, err := db.QueryContext(ctx, `SELECT ts.id, ts.folder_path, COALESCE(ts.agent_cwd, ''),
+			ts.created_at > ?3 AND ts.created_at <= ?4
+				AND NOT EXISTS (SELECT 1 FROM watchman_starts f WHERE f.session_id = ts.id AND f.failed = 1)
+				AND NOT EXISTS (SELECT 1 FROM watchman_items i WHERE i.id = ?2 AND i.session_id = ts.id),
+			EXISTS (SELECT 1 FROM watchman_starts w WHERE w.target_id = ?1 AND w.item_id = ?2 AND w.item_id != 0 AND w.cause = 'fix'
+				AND w.ok = 0 AND w.failed = 0 AND ts.target_id = w.target_id AND ts.created_at >= w.started_at
+				AND ts.created_at <= strftime('%Y-%m-%dT%H:%M:%SZ', w.started_at, ?5))
+		FROM terminal_sessions ts
+		WHERE ts.finished_at IS NULL AND ts.kind <> 'shell' AND ts.`+NotDeletingSQL+`
+		ORDER BY ts.id`, targetID, itemID, wmTime(now.Add(-WatchmanStartInFlight)), wmTime(now),
+		fmt.Sprintf("+%d seconds", int(WatchmanStartInFlight.Seconds())))
+	if err != nil {
+		return nil, fmt.Errorf("reading the sessions a fix on target %d may meet: %w", targetID, err)
+	}
+	defer rows.Close()
+	var out []WatchmanFixSession
+	for rows.Next() {
+		var s WatchmanFixSession
+		if err := rows.Scan(&s.ID, &s.Folder, &s.AgentCwd, &s.Launching, &s.OwnStart); err != nil {
+			return nil, fmt.Errorf("reading the sessions a fix on target %d may meet: %w", targetID, err)
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
 // parkWatchmanItemTx parks an open item with reason; false when it was
 // already done.
 func parkWatchmanItemTx(ctx context.Context, tx *sql.Tx, id int64, reason string, now time.Time) (bool, error) {

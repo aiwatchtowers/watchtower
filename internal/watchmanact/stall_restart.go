@@ -12,6 +12,7 @@ import (
 	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
 	"watchtower/internal/logredact"
+	"watchtower/internal/sessionmsg"
 	"watchtower/internal/sessionstate"
 	"watchtower/internal/watchman"
 	"watchtower/internal/workbenchgit"
@@ -30,7 +31,7 @@ const (
 	// stallRestarting marks, in the stalled session's row (last_delivery),
 	// that its stop was ordered and the replacement is owed: a daemon that
 	// dies between the stop and the start finds it and starts the replacement.
-	stallRestarting = "restarting"
+	stallRestarting = db.WatchmanStallRestarting
 )
 
 // restartOrPark is the decision after StallMaxPings pings, in order: a
@@ -89,7 +90,10 @@ func (t *Twin) restartOrPark(ctx context.Context, s db.ArmedSession, st *db.Watc
 	if !t.stillStalled(ctx, s, st, live) {
 		return
 	}
-	// The owed restart is written before the stop, so a death after it finds it.
+	// The owed restart is written before the stop, so a death after it finds
+	// it, and so the session's place of parallel_sessions stays the
+	// replacement's while the old run is gone and the new one not there: the
+	// claim of any other Watchman start counts it (db.watchmanStartRoom).
 	owed := *st
 	owed.LastDelivery = stallRestarting
 	if err := t.d.DB.UpsertWatchmanStall(owed); err != nil {
@@ -282,15 +286,29 @@ func (t *Twin) completeRestart(s db.ArmedSession, newID int64, now time.Time) {
 
 // restartReq is the start path's request for the session replacing s: in
 // the directory its agent works in (restartPlace), of its kind, for its
-// workbench folder (no brief: see startReplacement). An error means the place
-// could not be read: nothing is stopped then.
+// workbench folder and under its parent session (no brief: see
+// startReplacement). An error means the place could not be read, or the
+// parent is being removed and would refuse the start: nothing is stopped
+// then, and the next tick asks again.
 func (t *Twin) restartReq(ctx context.Context, s db.ArmedSession) (StartReq, error) {
 	dir, folderID, err := t.restartPlace(ctx, s)
 	if err != nil {
 		return StartReq{}, err
 	}
+	row, err := t.d.DB.GetTerminalSession(s.SessionID)
+	if err != nil {
+		return StartReq{}, fmt.Errorf("reading the session's parent: %w", err)
+	}
+	parent := row.ParentSessionID.Int64 // 0 = none
+	if parent != 0 {
+		if _, ok, err := sessionmsg.LoadSession(ctx, t.d.DB, parent); err != nil {
+			return StartReq{}, err //nolint:wrapcheck // LoadSession names the session
+		} else if !ok {
+			return StartReq{}, fmt.Errorf("its parent session #%d is being removed", parent)
+		}
+	}
 	return StartReq{WorkbenchID: s.WorkbenchID, TargetID: s.TargetID, Cause: db.WatchmanStartRestart,
-		Replacing: s.SessionID, Dir: dir, Agent: s.Kind, FolderID: folderID,
+		Replacing: s.SessionID, Dir: dir, Agent: s.Kind, FolderID: folderID, ParentSessionID: parent,
 		CapCause: "stalled session #" + strconv.FormatInt(s.SessionID, 10)}, nil
 }
 

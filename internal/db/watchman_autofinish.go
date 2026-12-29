@@ -284,8 +284,10 @@ type WatchmanStart struct {
 	// none): such a start is never refused by parallel_sessions.
 	Replacing int64
 	// Gone are unfinished sessions of the subtree the caller saw with no live
-	// run (exited, or never launched): the claim does not count them. A
-	// session that appeared after the caller's look is not in it, so it counts.
+	// run. The claim does not count them, unless the row alone says the
+	// session holds its place: it may still be being launched, or its restart
+	// is owed (watchmanStartRoom). A session that appeared after the caller's
+	// look is not in it, so it counts.
 	Gone []int64
 	// Alone refuses the start, below parallel_sessions too, while a session is
 	// bound to TargetID itself or another start of it is in flight.
@@ -417,6 +419,12 @@ func (db *DB) claimWatchmanStart(ctx context.Context, s WatchmanStart, limit int
 // process that made it died.
 const WatchmanStartInFlight = 10 * time.Minute
 
+// WatchmanStallRestarting is a stall row's last_delivery while a restart of its
+// session is owed: written before the old run is stopped, cleared when the
+// replacement took over, the stall was parked, or the run turned out to be
+// another one. Until then the session's place is reserved (watchmanStartRoom).
+const WatchmanStallRestarting = "restarting"
+
 // WatchmanStartRoom is the claim's count read ahead of it, on s.RootID: a
 // start it refuses costs nothing (no place made, no cap card). The claim's own
 // count decides.
@@ -429,6 +437,21 @@ func (db *DB) WatchmanStartRoom(ctx context.Context, s WatchmanStart) (bool, err
 // s.Gone) and the claims in flight there are fewer than the project's
 // parallel_sessions, read through q so a changed setting applies to the next
 // start; and, with s.Alone, none of either is on s.TargetID.
+//
+// A session in s.Gone holds its place all the same in two cases:
+//   - its row is younger than WatchmanStartInFlight and is not one a claim
+//     records as a failed launch. The row is written before the run goes live,
+//     so the caller may have looked in between — at another Watchman process's
+//     start, marked made since, or at the owner's, which has no claim. A
+//     session that exited that soon holds its place until then too.
+//   - its restart is owed (WatchmanStallRestarting) while Watchman still has
+//     it. The marker is written before the old run is stopped, so a fix, a
+//     hand-over or the drive (another goroutine or process) never takes the
+//     place of a restart: it is refused here until the marker is cleared,
+//     and the replacement (s.Replacing) is never asked. The owner is asked
+//     nothing: his own start always wins, the replacement runs beside it.
+//
+// The claim of a sub-session's restart takes no place, as the sub-session.
 func (db *DB) watchmanStartRoom(ctx context.Context, q Querier, s WatchmanStart, root int64) (bool, error) {
 	workbench, err := targetWorkbenchOn(ctx, q, root)
 	if err != nil {
@@ -445,12 +468,17 @@ func (db *DB) watchmanStartRoom(ctx context.Context, q Querier, s WatchmanStart,
 	var all, own int
 	if err := q.QueryRowContext(ctx, watchmanTreeCTE+`, taken(target_id) AS (
 			SELECT ts.target_id FROM terminal_sessions ts WHERE `+watchmanRootSessionSQL+` AND ts.`+NotDeletingSQL+`
-				AND ts.id NOT IN (SELECT value FROM json_each(?3))
+				AND (ts.id NOT IN (SELECT value FROM json_each(?3))
+					OR (ts.created_at > ?4 AND ts.created_at <= ?5
+						AND NOT EXISTS (SELECT 1 FROM watchman_starts f WHERE f.session_id = ts.id AND f.failed = 1))
+					OR (ts.id IN (SELECT id FROM (`+armedSessionsFrom()+`))
+						AND EXISTS (SELECT 1 FROM watchman_stalls st WHERE st.session_id = ts.id AND st.last_delivery = '`+WatchmanStallRestarting+`')))
 			UNION ALL
 			SELECT target_id FROM watchman_starts WHERE target_id IN (SELECT id FROM down) AND ok = 0 AND failed = 0 AND started_at > ?4
+				AND NOT EXISTS (SELECT 1 FROM terminal_sessions o WHERE o.id = replaces_session_id AND o.parent_session_id IS NOT NULL)
 		)
 		SELECT COUNT(*), COUNT(CASE WHEN target_id = ?2 THEN 1 END) FROM taken`,
-		root, s.TargetID, string(gone), wmTime(s.StartedAt.Add(-WatchmanStartInFlight))).Scan(&all, &own); err != nil {
+		root, s.TargetID, string(gone), wmTime(s.StartedAt.Add(-WatchmanStartInFlight)), wmTime(s.StartedAt)).Scan(&all, &own); err != nil {
 		return false, fmt.Errorf("counting the live sessions under target %d: %w", root, err)
 	}
 	return all < limit && (!s.Alone || own == 0), nil

@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
+	"watchtower/internal/gitdir"
 	"watchtower/internal/logredact"
 	"watchtower/internal/watchman"
 	"watchtower/internal/workbenchfolders"
@@ -60,6 +62,9 @@ type StartReq struct {
 	// FolderID is the workbench folder the session is started for (0 = the
 	// home folder): the replaced or fixed session's, the target's.
 	FolderID int64
+	// ParentSessionID is the parent of a restarted sub-session, which the
+	// replacement keeps (0 = none).
+	ParentSessionID int64
 	// NextTask marks the drive's start for open leaves: the claim refuses it
 	// while the drive is held (db.WatchmanDriveHeld).
 	NextTask bool
@@ -317,7 +322,68 @@ func (t *Twin) canStartUnder(ctx context.Context, r *StartReq, root int64) (ok, 
 	if failed > 0 && now.Before(last.Add(StartRetryAfter)) {
 		return false, false, nil
 	}
+	if r.Cause == db.WatchmanStartFix {
+		if busy, err := t.fixPlaceTaken(ctx, *r, now); err != nil || busy {
+			return false, false, err
+		}
+	}
 	return true, false, nil
+}
+
+// fixPlaceTaken reports whether a fix start must wait for another session, so
+// that two never work in one checkout: one that works in r.Dir (its folder or
+// its agent's directory is in that checkout), whatever its target, or one an
+// earlier start of the same item launched before the daemon died with the
+// claim unmarked (db.WatchmanFixSession.OwnStart). Such a session holds the
+// start while its run is live, or while its row is too young for the run to
+// be there yet. A run the host cannot tell of holds it too. Sessions in other
+// checkouts hold nothing. r.Dir is "" on the look before the place is made.
+//
+// Other writers of the checkout: another Watchman start on this goal waits on
+// the start lock, held from here to the launch; a session the owner or
+// another goal starts in it after this read is not seen, and runs beside.
+func (t *Twin) fixPlaceTaken(ctx context.Context, r StartReq, now time.Time) (bool, error) {
+	sessions, err := t.d.DB.WatchmanFixSessions(ctx, r.TargetID, r.ItemID, now)
+	if err != nil {
+		return false, err
+	}
+	want := ""
+	if r.Dir != "" {
+		want = checkoutRoot(r.Dir)
+	}
+	for _, s := range sessions {
+		there := want != "" && (checkoutRoot(s.Folder) == want || s.AgentCwd != "" && checkoutRoot(s.AgentCwd) == want)
+		if !there && !s.OwnStart {
+			continue
+		}
+		busy := s.Launching
+		if !busy && t.d.Live != nil {
+			run, ok, err := t.d.Live(ctx, s.ID)
+			if err != nil {
+				log.Printf("watchman start on target %d: the fix waits: reading the live run of session %d: %v", r.TargetID, s.ID, err)
+				return true, nil
+			}
+			busy = ok && !run.Exited
+		}
+		if busy {
+			log.Printf("watchman start on target %d: the fix waits for session %d", r.TargetID, s.ID)
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// checkoutRoot is the root of the checkout dir is in, links resolved; dir
+// itself when it is in none or cannot be read.
+func checkoutRoot(dir string) string {
+	dir = filepath.Clean(dir)
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = resolved
+	}
+	if root, _, found, err := gitdir.FindWorkTree(dir); err == nil && found {
+		return root
+	}
+	return dir
 }
 
 // hasRoom is the start path's look at parallel_sessions ahead of the claim,
@@ -480,7 +546,8 @@ func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, si
 	// 2026-12-02 §2a).
 	startCtx := workbenchgit.WithUnattendedCheckout(ctx)
 	if r.placed() {
-		sid, err = t.d.StartSessionIn(startCtx, StartPlace{WorkbenchID: r.WorkbenchID, TargetID: r.TargetID, Brief: r.Brief, Dir: r.Dir, Agent: r.Agent, FolderID: r.FolderID})
+		sid, err = t.d.StartSessionIn(startCtx, StartPlace{WorkbenchID: r.WorkbenchID, TargetID: r.TargetID, Brief: r.Brief, Dir: r.Dir, Agent: r.Agent,
+			FolderID: r.FolderID, ParentSessionID: r.ParentSessionID})
 	} else {
 		sid, err = t.d.StartSession(startCtx, r.WorkbenchID, r.TargetID, r.Brief)
 	}

@@ -553,9 +553,11 @@ func (j *job) answerText(ctx context.Context, p asks.Payload, text string, o db.
 // (overStart). One start per item at a time in this process.
 //
 // The owner may start a session on the target of a refused start himself
-// meanwhile. Its row is there before the claim: he wins, the claim re-reads
-// the rows in its own transaction. Its row comes after the claim: the claimed
-// start goes on and both run; the claim is held for the launch alone.
+// meanwhile. Its row is there before the claim: he wins, for the claim reads
+// the rows in its own transaction and counts his even when the run was not
+// live yet at the look before it (db.WatchmanStart.Gone). Its row comes after
+// the claim: the claimed start goes on and both run; the claim is held for
+// the launch alone.
 func (t *Twin) startNext(ctx context.Context, it db.WatchmanItem, ask *db.OwnerAsk) {
 	t.mu.Lock()
 	if t.starting[it.ID] {

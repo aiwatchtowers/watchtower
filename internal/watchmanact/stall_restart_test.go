@@ -111,8 +111,8 @@ func (e *restartEnv) wire() {
 		if p.FolderID != 0 {
 			folder = p.FolderID
 		}
-		res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id, workbench_folder_id)
-			VALUES (?, ?, 'New session', ?, 'uuid2', ?, ?)`, p.WorkbenchID, p.Agent, p.Dir, p.TargetID, folder)
+		res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id, workbench_folder_id, parent_session_id)
+			VALUES (?, ?, 'New session', ?, 'uuid2', ?, ?, NULLIF(?, 0))`, p.WorkbenchID, p.Agent, p.Dir, p.TargetID, folder, p.ParentSessionID)
 		e.must(err)
 		id, _ := res.LastInsertId()
 		if startErr != nil {
@@ -1356,4 +1356,101 @@ func TestStall_UnguardedAgentIsNotRestarted(t *testing.T) {
 	e.now = at.Add(StartRetryAfter + time.Minute)
 	e.check(e.now)
 	require.Equal(t, 1, e.capCards())
+}
+
+// limitOne sets the project's parallel_sessions to 1.
+func (e *restartEnv) limitOne() {
+	_, err := db.SetWatchmanProjectSetting(e.db, e.wb, "parallel_sessions", "1", stallT0)
+	e.must(err)
+}
+
+// taskStart asks for a fix session on another task of the goal, through the
+// same start path a fix, the drive or a hand-over uses.
+func (e *restartEnv) taskStart(task int64) bool {
+	started, _, err := e.twin.startForTarget(context.Background(), StartReq{WorkbenchID: e.wb, TargetID: task, Cause: db.WatchmanStartFix,
+		Brief: "x", CapCause: "x"})
+	e.must(err)
+	return started
+}
+
+// addTask adds a task under the env's target.
+func (e *restartEnv) addTask() int64 {
+	res, err := e.db.Exec(`INSERT INTO targets (text, level, custom_label, period_start, period_end, source_type, project_id, parent_id)
+		VALUES ('Another task', 'custom', 'task', '2026-11-21', '2026-11-21', 'chat', ?, ?)`, e.wb, e.target)
+	e.must(err)
+	id, _ := res.LastInsertId()
+	return id
+}
+
+// With one place on the goal, a start that comes between the stop and the
+// replacement is refused: the place is the restart's.
+func TestStall_RestartKeepsItsPlaceWhileTheOldRunStops(t *testing.T) {
+	e := newRestartEnv(t)
+	e.limitOne()
+	task := e.addTask()
+	tried := false
+	e.afterStop = func() {
+		tried = true
+		require.False(t, e.taskStart(task), "the place is reserved for the replacement")
+	}
+	e.decide(e.stalledAfterThreePings())
+	require.True(t, tried)
+	require.Len(t, e.placed(), 1, "the replacement takes its own place")
+	require.Zero(t, e.stallItemCount())
+}
+
+// The place stays reserved over a daemon that died after the stop, until the
+// replacement starts on the next tick.
+func TestStall_RestartKeepsItsPlaceOverADaemonDeath(t *testing.T) {
+	e := newRestartEnv(t)
+	e.limitOne()
+	task := e.addTask()
+	at := e.stalledAfterThreePings()
+	e.markOwed()
+	e.setLive(e.session, false)
+	e.twin = e.newTwin()
+	e.wire()
+	require.False(t, e.taskStart(task))
+	e.check(at)
+	require.Len(t, e.placed(), 1)
+}
+
+// makeSub makes the env's session a sub-session of a new session.
+func (e *restartEnv) makeSub() (parent int64) {
+	parent = e.addSession()
+	_, err := e.db.Exec(`UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?`, parent, e.session)
+	e.must(err)
+	return parent
+}
+
+// A restarted sub-session stays its parent's, so it takes no place of
+// parallel_sessions.
+func TestStall_RestartedSubSessionKeepsItsParent(t *testing.T) {
+	e := newRestartEnv(t)
+	parent := e.makeSub()
+	e.decide(e.stalledAfterThreePings())
+	require.Len(t, e.placed(), 1)
+	require.Equal(t, parent, e.placed()[0].ParentSessionID)
+	counted, err := e.db.WatchmanTargetSessions(e.target)
+	e.must(err)
+	require.NotContains(t, counted, e.newSessions[0])
+}
+
+// A parent being removed would refuse the start after the stop: nothing is
+// stopped, and the restart comes once the parent is gone.
+func TestStall_ParentBeingRemovedStopsNothing(t *testing.T) {
+	e := newRestartEnv(t)
+	parent := e.makeSub()
+	_, err := e.db.Exec(`UPDATE terminal_sessions SET delete_requested_at = ? WHERE id = ?`, stallT0.Format(time.RFC3339), parent)
+	e.must(err)
+	at := e.decide(e.stalledAfterThreePings())
+	require.Empty(t, e.stopped())
+	require.Empty(t, e.placed())
+	require.Zero(t, e.stallItemCount())
+
+	_, err = e.db.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, parent)
+	e.must(err)
+	e.check(at.Add(time.Second))
+	require.Len(t, e.placed(), 1)
+	require.Zero(t, e.placed()[0].ParentSessionID)
 }

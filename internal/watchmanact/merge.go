@@ -1538,7 +1538,7 @@ const (
 // or a stale lease, types nothing. When nothing was typed the note is taken
 // back (UnnoteFixRequestWatchmanItem), so the request is decided afresh: a
 // fix session started, or, for a live session this host cannot type into
-// (which would refuse a second session on its target anyway), parked. A
+// (a second session could work in its checkout), parked. A
 // delivery whose host failed mid-way may have typed it: the note stays. So it
 // does when the last check before typing refused the line (fixStillOurs): the
 // next pass takes it back.
@@ -1641,8 +1641,8 @@ func (t *Twin) fixStartReady(ctx context.Context, j *job, p mergePlace, reason s
 		return true
 	}
 	// Nothing started and nothing failed: the start path settled the item
-	// (cap card, disarm) or refused for now (another live session, a start
-	// under way, a default agent nothing guards: that one has its card). A
+	// (cap card, disarm) or refused for now (the goal's live sessions at the
+	// limit, a session in the fix's checkout, a start under way, a default agent nothing guards: that one has its card). A
 	// settled item has no lease left, so the defer writes nothing; a refused
 	// one is asked again, its 6 h counting from the first refusal.
 	now := j.now()

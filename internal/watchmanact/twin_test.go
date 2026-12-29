@@ -2507,3 +2507,41 @@ func TestTwin_Session374HeldHandoverPingedNeverMerges(t *testing.T) {
 		})
 	}
 }
+
+// The daemon died between the start claim and the step claim: the step is
+// still owed and the claim holds the goal's one place for
+// db.WatchmanStartInFlight, then the next session starts.
+func TestStartNext_CrashBetweenTheClaimsHoldsThePlaceTenMinutes(t *testing.T) {
+	eachArming(t, func(t *testing.T, e *twinEnv, itemID int64) {
+		now := time.Now().UTC().Truncate(time.Second)
+		e.twin.d.Clock = func() time.Time { return now }
+		_, err := db.SetWatchmanProjectSetting(e.db, e.wb, "parallel_sessions", "1", now)
+		e.must(err)
+		// The hand-over's own session is older than a launch: it holds no place.
+		_, err = e.db.Exec(`UPDATE terminal_sessions SET created_at = ? WHERE id = ?`, now.Add(-time.Hour).Format(time.RFC3339), e.session)
+		e.must(err)
+		claimed := false
+		beforeStartClaim = func() { // the claim of the process that dies
+			if claimed {
+				return
+			}
+			claimed = true
+			_, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartDrive,
+				ItemID: itemID, StartedAt: now}, MaxStartsPerDay, now.Add(-startWindow))
+			e.must(err)
+			require.True(t, ok)
+		}
+		t.Cleanup(func() { beforeStartClaim = func() {} })
+		e.run()
+		require.True(t, claimed)
+		now = now.Add(db.WatchmanStartInFlight - time.Second)
+		e.run()
+		assert.Zero(t, e.startCount(), "the claim still holds the place")
+		assert.Equal(t, pendingStart, e.item(itemID).Error, "owed, no try spent")
+
+		now = now.Add(time.Second)
+		e.run()
+		assert.Equal(t, 1, e.startCount())
+		assert.Empty(t, e.item(itemID).Error)
+	})
+}

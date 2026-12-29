@@ -109,7 +109,7 @@ func TestMerge_FixRequestStartsSessionWhenNoneLive(t *testing.T) {
 }
 
 // A live session this host cannot type into parks the request at once: a
-// fix session on its target would be refused by that same session.
+// fix session beside it could work in the same checkout.
 func TestMerge_FixRequestCannotTypeParks(t *testing.T) {
 	e := newFixStartEnv(t)
 	e.port.mu.Lock()
@@ -575,4 +575,137 @@ func TestMerge_DeletingSessionUnmarkedParksAtOnce(t *testing.T) {
 	assert.Empty(t, e.briefs, "no fix session")
 	assert.Empty(t, e.lines(), "no fix line")
 	assert.Zero(t, e.gh.called("gh"), "no PR read or opened")
+}
+
+// fixDir is the checkout the env's fix sessions start in.
+const fixDir = "/tmp/acme/.claude/worktrees/br-task-export"
+
+// sessionIn adds a live session on target (0 = none) working in dir, its row
+// written at created.
+func (e *fixStartEnv) sessionIn(target int64, dir string, created time.Time) int64 {
+	e.t.Helper()
+	e.twin.d.Live = e.port.Live
+	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id, created_at)
+		VALUES (?, 'claude', 'Other', ?, 'uuid9', NULLIF(?, 0), ?)`, e.wb, dir, target, created.UTC().Format(time.RFC3339))
+	e.must(err)
+	id, _ := res.LastInsertId()
+	e.setRun(id, true)
+	return id
+}
+
+func (e *fixStartEnv) setRun(id int64, live bool) {
+	e.port.mu.Lock()
+	defer e.port.mu.Unlock()
+	e.port.live[id] = live
+}
+
+func (e *fixStartEnv) claims() (n int) {
+	e.t.Helper()
+	e.must(e.db.QueryRow(`SELECT COUNT(*) FROM watchman_starts`).Scan(&n))
+	return n
+}
+
+// A fix session never starts in a checkout another live session works in: the
+// request is deferred with no try spent and starts once that session ends.
+func TestMerge_FixStartWaitsForTheSessionInItsCheckout(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		cwd    bool // the agent moved into the checkout from another folder
+		launch bool // its row is there, its run not yet
+	}{{name: "started there"}, {name: "moved there", cwd: true}, {name: "launching there", launch: true}} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newFixStartEnv(t)
+			created := e.now().Add(-time.Hour)
+			dir := fixDir
+			if c.cwd {
+				dir = "/tmp/elsewhere"
+			}
+			if c.launch {
+				created = e.now()
+			}
+			other := e.sessionIn(0, dir, created)
+			if c.cwd {
+				_, err := e.db.Exec(`UPDATE terminal_sessions SET agent_cwd = ? WHERE id = ?`, fixDir, other)
+				e.must(err)
+			}
+			e.setRun(other, !c.launch)
+			e.run()
+			assert.Empty(t, e.briefs)
+			e.wantQueued(e.itemID, StartRetryAfter)
+			assert.Zero(t, e.claims(), "no try spent")
+
+			e.setRun(other, false)
+			e.advance(StartRetryAfter)
+			e.run()
+			require.Len(t, e.places, 1)
+			assert.Equal(t, fixDir, e.places[0].Dir)
+		})
+	}
+}
+
+// A live session in another checkout of the repository holds no fix start.
+func TestMerge_FixStartNotHeldByAnotherCheckout(t *testing.T) {
+	e := newFixStartEnv(t)
+	e.sessionIn(e.target, "/tmp/acme/.claude/worktrees/br-other", e.now().Add(-time.Hour))
+	e.run()
+	assert.Len(t, e.places, 1)
+}
+
+// The daemon died after a fix session launched and before its claim was
+// marked: while that session may run, no second one starts for the item, also
+// when the branch's checkout is another one by now.
+func TestMerge_FixStartWaitsForTheUnmarkedStartsSession(t *testing.T) {
+	for name, dir := range map[string]string{"in the checkout": fixDir, "in an earlier checkout": "/tmp/acme-old"} {
+		t.Run(name, func(t *testing.T) {
+			e := newFixStartEnv(t)
+			_, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartFix,
+				ItemID: e.itemID, StartedAt: e.now()}, MaxStartsPerDay, e.now().Add(-startWindow))
+			e.must(err)
+			require.True(t, ok)
+			crashed := e.sessionIn(e.target, dir, e.now().Add(time.Second))
+			for range 3 { // the first passes wait for the retry rule, the next for the session
+				e.advance(StartRetryAfter)
+				e.run()
+				require.Empty(t, e.briefs)
+				e.wantQueued(e.itemID, StartRetryAfter)
+				require.Equal(t, 1, e.claims(), "no try spent")
+			}
+			e.setRun(crashed, false)
+			e.advance(StartRetryAfter)
+			e.run()
+			assert.Len(t, e.briefs, 1)
+		})
+	}
+}
+
+// The retry of a failed fix start waits for the checkout like the first one.
+func TestMerge_FixRetryWaitsForTheSessionInItsCheckout(t *testing.T) {
+	e := newFixStartEnv(t)
+	e.startErr = errors.New("boom")
+	e.run()
+	require.Len(t, e.briefs, 1)
+	e.startErr = nil
+	other := e.sessionIn(0, fixDir, e.now().Add(-time.Hour))
+	e.advance(StartRetryAfter)
+	e.run()
+	assert.Len(t, e.briefs, 1)
+	assert.Equal(t, 1, e.claims())
+	assert.Equal(t, "waiting_fix", e.full(e.itemID).State)
+
+	e.setRun(other, false)
+	e.advance(StartRetryAfter)
+	e.run()
+	assert.Len(t, e.briefs, 2)
+}
+
+// Whether the checkout is free cannot be read: no fix session starts.
+func TestMerge_FixStartHeldWhenTheRunCannotBeRead(t *testing.T) {
+	e := newFixStartEnv(t)
+	e.sessionIn(0, fixDir, e.now().Add(-time.Hour))
+	e.twin.d.Live = func(context.Context, int64) (askanswer.LiveRun, bool, error) {
+		return askanswer.LiveRun{}, false, errors.New("host closed")
+	}
+	e.run()
+	assert.Empty(t, e.briefs)
+	assert.Zero(t, e.claims())
 }

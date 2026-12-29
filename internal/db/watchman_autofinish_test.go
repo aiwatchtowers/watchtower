@@ -1335,3 +1335,98 @@ func TestClaim_SessionArmedCountsItsOwnTarget(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, WatchmanClaimMoved, a.limitClaim(t, a.d, start), "covered by the goal now")
 }
+
+// startedAt puts a session's row at the armed tree's clock, ago before it.
+func (a *armedTree) startedAt(t *testing.T, session int64, ago time.Duration) {
+	t.Helper()
+	_, err := a.d.Exec(`UPDATE terminal_sessions SET created_at = ? WHERE id = ?`, wmTime(a.now.Add(-ago)), session)
+	require.NoError(t, err)
+}
+
+// Two of Watchman's processes at one below the limit: the second looks while
+// the first one's session is being launched (its row is there, its run is
+// not), and claims after the first marked its start made. The first one's
+// claim holds no place any more, so its row does.
+func TestClaim_ALaunchMadeSinceTheLookStillCounts(t *testing.T) {
+	a := newArmedTree(t)
+	a.parallel(t, "1")
+	id, res := a.claim(t, a.l1, a.r)
+	require.Equal(t, WatchmanClaimMade, res)
+	launched := driveSession(t, a.d, a.wb, a.l1)
+	a.startedAt(t, launched, 0)
+	second := WatchmanStart{TargetID: a.l2, Gone: []int64{launched}}
+	assert.Equal(t, WatchmanClaimAtLimit, a.limitClaim(t, a.d, second), "in flight")
+	require.NoError(t, a.d.MarkWatchmanStartMade(context.Background(), id, launched, ""))
+	assert.Equal(t, WatchmanClaimAtLimit, a.limitClaim(t, a.d, second), "made since the look")
+}
+
+// The owner's own start has no claim: Watchman's look between its row and its
+// run notes the row gone, and the claim counts it anyway while it is fresh.
+// A launch known to have failed holds nothing, and an old row with no run is
+// an agent that exited.
+func TestClaim_AnOwnersFreshStartCounts(t *testing.T) {
+	a := newArmedTree(t)
+	a.parallel(t, "1")
+	owners := driveSession(t, a.d, a.wb, a.l1)
+	start := WatchmanStart{TargetID: a.l2, Gone: []int64{owners}}
+	a.startedAt(t, owners, 0)
+	assert.Equal(t, WatchmanClaimAtLimit, a.limitClaim(t, a.d, start), "being launched")
+	a.startedAt(t, owners, WatchmanStartInFlight-time.Second)
+	assert.Equal(t, WatchmanClaimAtLimit, a.limitClaim(t, a.d, start), "may still be")
+	a.startedAt(t, owners, WatchmanStartInFlight)
+	assert.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, start), "exited")
+
+	b := newArmedTree(t)
+	b.parallel(t, "1")
+	id, res := b.claim(t, b.l1, b.r)
+	require.Equal(t, WatchmanClaimMade, res)
+	failed := driveSession(t, b.d, b.wb, b.l1)
+	b.startedAt(t, failed, 0)
+	require.NoError(t, b.d.FailWatchmanStart(id, failed))
+	assert.Equal(t, WatchmanClaimMade, b.limitClaim(t, b.d, WatchmanStart{TargetID: b.l2, Gone: []int64{failed}}), "its launch failed")
+}
+
+// A session stopped for its restart keeps its place for the replacement: the
+// marker is written before the stop, and no other start takes the place until
+// it is cleared. The replacement itself is not refused.
+func TestClaim_ARestartKeepsItsPlace(t *testing.T) {
+	a := newArmedTree(t)
+	a.parallel(t, "1")
+	old := driveSession(t, a.d, a.wb, a.l1)
+	mark := func(s string) {
+		t.Helper()
+		require.NoError(t, a.d.UpsertWatchmanStall(WatchmanStallRow{SessionID: old, StoppedAt: a.now, LastDelivery: s}))
+	}
+	other := WatchmanStart{TargetID: a.l2, Gone: []int64{old}}
+	mark(WatchmanStallRestarting)
+	assert.Equal(t, WatchmanClaimAtLimit, a.limitClaim(t, a.d, other), "reserved")
+	replacement := WatchmanStart{TargetID: a.l1, Cause: WatchmanStartRestart, Replacing: old, Gone: []int64{old}}
+	require.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, replacement))
+	mark("")
+	assert.Equal(t, WatchmanClaimAtLimit, a.limitClaim(t, a.d, other), "the replacement's claim holds it now")
+	other.StartedAt = a.now.Add(WatchmanStartInFlight)
+	assert.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, other), "given up")
+}
+
+// The marker of a session taken back from Watchman reserves nothing: no
+// restart is coming.
+func TestClaim_ATakenBackRestartHoldsNoPlace(t *testing.T) {
+	a := newArmedTree(t)
+	s, left := driveSession(t, a.d, a.wb, a.other), driveSession(t, a.d, a.wb, a.other)
+	a.parallel(t, "1")
+	require.NoError(t, a.d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: s, ArmedAt: a.now, ArmedBy: "cli"}))
+	require.NoError(t, a.d.UpsertWatchmanStall(WatchmanStallRow{SessionID: left, StoppedAt: a.now, LastDelivery: WatchmanStallRestarting}))
+	assert.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d,
+		WatchmanStart{TargetID: a.other, RootID: a.other, SessionID: s, Gone: []int64{s, left}}))
+}
+
+// A sub-session's restart takes no place, as the sub-session took none.
+func TestClaim_ASubSessionsRestartHoldsNoPlace(t *testing.T) {
+	a := newArmedTree(t)
+	a.parallel(t, "2")
+	parent, child := driveSession(t, a.d, a.wb, a.l1), driveSession(t, a.d, a.wb, a.l1)
+	_, err := a.d.Exec(`UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?`, parent, child)
+	require.NoError(t, err)
+	require.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l1, Cause: WatchmanStartRestart, Replacing: child}))
+	assert.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l2}))
+}

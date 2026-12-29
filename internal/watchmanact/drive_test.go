@@ -338,6 +338,10 @@ func TestDrive_NoStartWhileASessionLives(t *testing.T) {
 		e.port.mu.Lock()
 		delete(e.port.live, dead) // the host no longer holds its run
 		e.port.mu.Unlock()
+		// Older than a launch may take: a younger row may still be launching.
+		_, err := e.db.Exec(`UPDATE terminal_sessions SET created_at = ? WHERE id = ?`,
+			e.now().Add(-time.Hour).UTC().Format(time.RFC3339), dead)
+		e.must(err)
 		e.drive()
 		e.wantStarts(e.group())
 	})
