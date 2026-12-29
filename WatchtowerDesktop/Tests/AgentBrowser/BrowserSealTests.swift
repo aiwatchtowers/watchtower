@@ -104,9 +104,9 @@ final class BrowserSealTests: XCTestCase {
     private func heldOpen(
         _ page: BoundaryFixture, _ reply: BrowserProxy.Reply, line: UInt = #line
     ) async throws -> Task<CommandAnswer, Error> {
-        page.proxy.serve(BoundaryFixture.allowed + "/go", reply)
-        let open = Task { try await page.command("open", ["url": "http://allowed.example.com/go"]) }
-        await eventually("the page is on its way", line: line) { page.proxy.requests.contains("GET allowed.example.com/go") }
+        page.proxy.serve(BoundaryFixture.allowed + "/hop", reply)
+        let open = Task { try await page.command("open", ["url": "http://allowed.example.com/hop"]) }
+        await eventually("the page is on its way", line: line) { page.proxy.requests.contains("GET allowed.example.com/hop") }
         return open
     }
 
@@ -138,9 +138,9 @@ final class BrowserSealTests: XCTestCase {
     /// The same for one that the page began, after a click of the agent's say.
     func testSealStopsAPageThatThePageAskedFor() async throws {
         let page = try await fixture()
-        page.proxy.serve(BoundaryFixture.allowed + "/go", Self.foreign)
-        try await page.run("location.href = '/go'")
-        await eventually("the page is on its way") { page.proxy.requests.contains("GET allowed.example.com/go") }
+        page.proxy.serve(BoundaryFixture.allowed + "/hop", Self.foreign)
+        try await page.run("location.href = '/hop'")
+        await eventually("the page is on its way") { page.proxy.requests.contains("GET allowed.example.com/hop") }
         page.host.sealConnectRun(7)
         page.proxy.release()
         try await assertStayed(page, "")
@@ -174,13 +174,13 @@ final class BrowserSealTests: XCTestCase {
                 return .unknown
             }
             seal = { [host = page.host] in host.sealConnectRun(7) }
-            page.proxy.serve(BoundaryFixture.allowed + "/go", Self.foreign)
+            page.proxy.serve(BoundaryFixture.allowed + "/hop", Self.foreign)
             if isLink {
-                try await page.run("const link = document.createElement('a'); link.href = '/go'; document.body.append(link); link.click()")
+                try await page.run("const link = document.createElement('a'); link.href = '/hop'; document.body.append(link); link.click()")
             } else {
-                try page.go("http://allowed.example.com/go")
+                try page.go("http://allowed.example.com/hop")
             }
-            await eventually("the page is on its way") { page.proxy.requests.contains("GET allowed.example.com/go") }
+            await eventually("the page is on its way") { page.proxy.requests.contains("GET allowed.example.com/hop") }
             page.proxy.release()
             await eventually("WebKit asks about the redirect") { !types.isEmpty }
             XCTAssertEqual(types.first, isLink ? .linkActivated : .other)
