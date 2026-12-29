@@ -161,7 +161,7 @@ package struct ConnectAssistantPresentation: Equatable, Sendable {
     package let wordsOnly: Bool
     /// The assistant's opening line, shown above the chat until a run starts.
     package let intro: String?
-    package let status: Status?
+    package private(set) var status: Status?
     package let card: Card?
     /// In order; the first is the panel's one prominent action.
     package let actions: [Action]
@@ -224,7 +224,7 @@ package struct ConnectAssistantPresentation: Equatable, Sendable {
             status = Status(kind: .problem, text: "\(service) is already connecting in another window")
             actions = [.openIt]
         case let .secret(label, destination):
-            card = .secret(SecretCard(label: label, closeFirst: secretKind.flatMap(Self.closeFirst(kind:)),
+            card = .secret(SecretCard(label: label, closeFirst: words ? secretKind.flatMap(Self.closeFirst(kind:)) : nil,
                                       destination: destination.map(Self.secretDestination),
                                       footnote: Self.secretFootnote(harness)))
         case .confirm(let confirm):
@@ -242,6 +242,28 @@ package struct ConnectAssistantPresentation: Equatable, Sendable {
 
     package static func modeLine(words: Bool) -> String {
         words ? "I'll tell you each step" : "Using the browser in Watchtower"
+    }
+
+    /// Brings back the browser the customer hid.
+    package static let showBrowser = "Show the browser"
+
+    /// The line under **Start**: what it allows. `hosts` are the grant's, as the
+    /// CLI names them; `chrome` when a Chrome profile's logins go along.
+    package static func startLine(harness: ConnectHarness, hosts: [String], chrome: Bool) -> String {
+        let sites = hosts.count > 1
+            ? hosts.dropLast().joined(separator: ", ") + " and " + hosts[hosts.count - 1]
+            : hosts.joined()
+        let line = "Start lets \(harness.name) work on \(sites) in Watchtower's browser"
+        return line + (chrome ? ", signed in with your Chrome logins. macOS may ask for your password." : ".")
+    }
+
+    /// The same panel while a sign-in is open in the run's browser. A card
+    /// and a run that ended keep what they say.
+    package func whileSigningIn() -> Self {
+        guard card == nil, actions == [.cancel] else { return self }
+        var panel = self
+        panel.status = Status(kind: .progress, text: "Waiting for you to sign in")
+        return panel
     }
 
     /// The secret card's footnote: the value never reaches the model (§5.3, §6).
@@ -274,10 +296,10 @@ package struct ConnectAssistantPresentation: Equatable, Sendable {
         "the \(variable) variable of \(commandLine)"
     }
 
-    /// The secret card's "close it first" line (§10, "Pages that show a
-    /// secret"): the page that shows the secret is gone before Send, so the
-    /// agent's next browser step starts on a page without it. nil for a
-    /// secret no vendor page shows (a password, an address).
+    /// The secret card's "close it first" line, in words only: the page that
+    /// shows the secret is in the customer's own browser. Watchtower's browser
+    /// closes that page itself. nil for a secret no vendor page shows (a
+    /// password, an address).
     package static func closeFirst(kind: String) -> String? {
         switch kind {
         case "google_client_secret": "Close Google's dialog, then Send."
@@ -295,9 +317,9 @@ package struct ConnectAssistantPresentation: Equatable, Sendable {
         guard !words else {
             return "\(name) tells you each step and checks it; you do the clicks in your browser. " + secrets
         }
-        return "\(name) works in Watchtower's own browser, only on the sites this setup needs. The browser is hidden "
-            + "while a secret card is open. You make the click that shows a secret and close that page before Send; "
-            + "while it is open, \(name) could read it. " + secrets
+        return "\(name) works in Watchtower's own browser, only on the sites this setup needs. While a secret card is "
+            + "open the browser is yours: \(name) can't read the page, and the page closes before \(name) gets the "
+            + "browser back. " + secrets
     }
 
     /// The entry points' agent buttons (§7): secondary, with the sparkles icon.

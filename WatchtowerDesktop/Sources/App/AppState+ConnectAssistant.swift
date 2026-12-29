@@ -23,6 +23,8 @@ final class ConnectAssistantWiring {
     /// One session per service; their drivers live as long as the app state.
     @ObservationIgnored lazy var center = ConnectAssistantCenter { [weak self] in self?.app?.makeConnectSession($0) }
     @ObservationIgnored var drivers: [String: any ConnectServiceDriving] = [:]
+    /// The browsers' panels, the same as beside a session; tests pass their own.
+    @ObservationIgnored var browserPanels = AgentBrowserHome.panels
     @ObservationIgnored private weak var app: AppState?
 
     init(app: AppState) {
@@ -63,6 +65,16 @@ extension AppState {
     var connectAssistantPanelSession: ConnectAssistantSession? {
         _ = connectAssistant.generation
         return connectAssistantService.flatMap(connectAssistants.loaded)
+    }
+
+    /// The browser of the panel's run: while the run is live, and after a site
+    /// refused the sign-in until the owner closes it. nil in words.
+    var connectBrowserPanel: BrowserPanelModel? {
+        guard let session = connectAssistantPanelSession else { return nil }
+        switch session.browser {
+        case .none: return nil
+        case .live(let run), .refused(let run, _): return connectAssistant.browserPanels.model(for: .connect(run))
+        }
     }
 
     /// Drops a service's session (closing it) and tells the panel.

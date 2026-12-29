@@ -238,8 +238,15 @@ final class BrowserHost {
     /// The run is over with its browser and its grant, whatever it was doing.
     func endConnectRun(_ run: Int64) {
         connectRuns.end(run)
-        if close(.connect(run), .init(.closed, "the connect run has ended")) { Task { await settle() } }
+        if close(.connect(run), .init(.closed, "the connect run has ended")) {
+            Task { await settle() }
+        } else {
+            changed()  // the run's panel goes without a browser too
+        }
     }
+
+    /// Whether nothing of the run is left, a browser for the owner alone included.
+    func isConnectRunOver(_ run: Int64) -> Bool { connectRuns.isEnded(run) }
 
     /// The owner does a step only he can do: see `BrowserInstance.seal`. The seal is kept
     /// for a live run without a browser, which gets a sealed one then. A run that is not

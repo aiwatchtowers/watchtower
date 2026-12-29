@@ -78,6 +78,13 @@ final class BrowserConnectRuns: Sendable {
         }
     }
 
+    /// Whether the run was live and is over with its browser.
+    func isEnded(_ run: Int64) -> Bool {
+        runs.withLock { runs in
+            if case .ended = runs[run] { true } else { false }
+        }
+    }
+
     /// Whether no run was ever registered.
     var isEmpty: Bool { runs.withLock(\.isEmpty) }
 

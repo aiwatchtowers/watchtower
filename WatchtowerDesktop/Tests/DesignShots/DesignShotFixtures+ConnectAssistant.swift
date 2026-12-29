@@ -19,6 +19,13 @@ enum ConnectAssistantShotFixtures {
 
     static var shots: [DesignShot] {
         panelShots + [
+            // The connect-own-browser mockup's state 1: what Start allows.
+            DesignShot(name: "connect-assistant-start",
+                       size: NSSize(width: ConnectAssistantPanel.width, height: 560)) {
+                AnyView(ConnectAssistantPanel(
+                    presentation: slack(.empty), harnesses: harnesses,
+                    startLine: Pres.startLine(harness: .fixture("claude"), hosts: ["allowed.example.com"], chrome: true)))
+            },
             DesignShot(name: "connect-overview-agent", size: NSSize(width: 1120, height: 720)) {
                 AnyView(overview())
             },
@@ -27,7 +34,7 @@ enum ConnectAssistantShotFixtures {
             DesignShot(name: "connect-overview-agent-narrow", size: NSSize(width: 920, height: 900)) {
                 AnyView(overview(controlSize: .regular))
             }
-        ] + ConnectAssistantScreenFixtures.shots
+        ] + ConnectAssistantScreenFixtures.shots + ConnectBrowserShotFixtures.shots
     }
 
     /// The picker's harnesses as the fixture catalog offers them, every

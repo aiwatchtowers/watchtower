@@ -15,7 +15,7 @@ final class ConnectEntryPointsTests: XCTestCase {
 
     /// An isolated app state over the fixture catalog, every provider ready
     /// unless `ready` says otherwise; its config is a scratch file.
-    private func appState(policy: [String: Any] = [:], ready: Set<String>? = nil) -> AppState {
+    func appState(policy: [String: Any] = [:], ready: Set<String>? = nil) -> AppState {
         let state = AppState.isolated(managedPolicy: policy)
         state.managedPolicy.refresh()
         state.sharedConfig = ConfigService(configPath: NSTemporaryDirectory() + "watchtower-tests-\(UUID().uuidString).yaml")
@@ -312,7 +312,7 @@ final class ConnectEntryPointsTests: XCTestCase {
         var sent: [String] = []
         var dismissed = 0
         let panel = ConnectAssistantPanel(
-            presentation: Pres(service: "Acme", harness: .fixture("claude"), mode: .browser,
+            presentation: Pres(service: "Acme", harness: .fixture("claude"), mode: .words,
                                state: .secret(label: "Client secret"), secretKind: "google_client_secret"),
             harnesses: [.fixture("claude")],
             onSecret: { sent.append($0) },
@@ -693,7 +693,7 @@ final class ConnectEntryPointsTests: XCTestCase {
     }
 
     /// The titles of a view's buttons, in order.
-    private func buttonTitles(_ view: some View) throws -> [String] {
+    func buttonTitles(_ view: some View) throws -> [String] {
         try view.inspect().findAll(ViewType.Button.self).compactMap { button in
             try? button.labelView().find(ViewType.Text.self).string()
         }
@@ -702,19 +702,22 @@ final class ConnectEntryPointsTests: XCTestCase {
     // MARK: - Helpers
 
     /// The app state's sessions over a scripted AI and a one-flow driver:
-    /// the real session, no CLI.
-    private func install(
+    /// the real session, no CLI. `harness`: the only one offered, for one
+    /// the fixture catalog does not have.
+    func install(
         ai: ScriptedAIService,
         in state: AppState,
         connects: Bool = false,
-        browsers: FakeConnectBrowserRuns = FakeConnectBrowserRuns()
+        browsers: FakeConnectBrowserRuns = FakeConnectBrowserRuns(),
+        harness: ConnectHarness? = nil,
+        secretKinds: Set<String> = []
     ) {
         state.connectAssistant.center = ConnectAssistantCenter { [weak state] service in
             guard let state, let initial = state.connectHarnesses.initial else { return nil }
             return ConnectAssistantSession(
                 service: service, displayName: AppState.connectServiceName(service),
-                harnesses: state.connectHarnesses.harnesses, initial: initial,
-                driver: OneFlowDriver(service: service, connects: connects),
+                harnesses: harness.map { [$0] } ?? state.connectHarnesses.harnesses, initial: harness ?? initial,
+                driver: OneFlowDriver(service: service, connects: connects, secretKinds: secretKinds),
                 aiService: ai, browsers: browsers, gate: EmbeddedStreamGate())
         }
         addTeardownBlock { @MainActor in state.connectAssistant.closeAll() }
@@ -722,7 +725,7 @@ final class ConnectEntryPointsTests: XCTestCase {
 
     /// Opens the panel's session, presses Start once its sites are known and
     /// returns the number of the first turn.
-    private func startRun(_ session: ConnectAssistantSession, ai: ScriptedAIService) async throws -> Int {
+    func startRun(_ session: ConnectAssistantSession, ai: ScriptedAIService) async throws -> Int {
         session.opened()
         await session.hostsAnswered()
         session.start()
@@ -743,11 +746,12 @@ private final class ChangeFlag: @unchecked Sendable {
 @MainActor
 private final class OneFlowDriver: ConnectServiceDriving {
     let service: String
-    let secretKinds: Set<String> = []
+    let secretKinds: Set<String>
     private let connects: Bool
 
-    init(service: String, connects: Bool) {
+    init(service: String, connects: Bool, secretKinds: Set<String> = []) {
         self.service = service
+        self.secretKinds = secretKinds
         self.connects = connects
     }
 
