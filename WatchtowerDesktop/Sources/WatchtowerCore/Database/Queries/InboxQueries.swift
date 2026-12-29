@@ -17,7 +17,7 @@ package enum InboxQueries {
             db, now: AutomationDates.parse(nowUTC) ?? Date(), since: nil, limit: limit)
     }
 
-    /// How many open messages the Inbox lists, newest first.
+    /// How many open messages the Inbox lists (`HomeFeedQueries.openMessageOrder`).
     package static let openMessageLimit = 200
 
     /// Unread open messages: the Inbox badge's Messages term, over the same
@@ -30,7 +30,7 @@ package enum InboxQueries {
             SELECT COUNT(*) FROM (
                 SELECT read_at FROM inbox_items
                 WHERE \(HomeFeedQueries.openMessageClause)
-                ORDER BY MAX(created_at, mentioned_at) DESC, id DESC
+                ORDER BY \(HomeFeedQueries.openMessageOrder)
                 LIMIT ?
             ) WHERE read_at IS NULL OR read_at = ''
             """, arguments: [nowUTC, limit]) ?? 0

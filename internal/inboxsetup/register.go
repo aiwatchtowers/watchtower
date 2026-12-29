@@ -85,7 +85,7 @@ func wireRule(r inboxrules.Rule) api.InboxRule {
 // db.OpenInboxItems, folded ones left out.
 func waiting(ctx context.Context, d *db.DB, now time.Time) (int, error) {
 	var n int
-	err := d.QueryRowContext(ctx, `SELECT COUNT(*) FROM inbox_items WHERE `+db.OpenInboxClause()+` AND rule_action != 'fold'`,
+	err := d.QueryRowContext(ctx, `SELECT COUNT(*) FROM inbox_items WHERE `+db.OpenInboxClause(),
 		now.UTC().Format(time.RFC3339)).Scan(&n)
 	if err != nil {
 		return 0, fmt.Errorf("counting what waits in the inbox: %w", err)

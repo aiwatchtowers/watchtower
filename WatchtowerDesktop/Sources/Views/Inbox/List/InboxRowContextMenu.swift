@@ -50,7 +50,7 @@ enum InboxRowContextMenu {
                 children: [InboxRowMenuItem(title: movesLine(automation.name, cards: cards))]
                     + vm.moveDestinations.map { InboxRowMenuItem(title: $0.title, command: .moveTo(folderID: $0.id)) }))
         }
-        if entry.refKey == nil, card.cardKind == .artifact, card.id.first == "o", !isApproval,
+        if entry.refKey == nil, card.cardKind == .artifact, card.id.first == "o", !isApproval, card.unwritten != true,
            !ActionStripViewModel.isReserved(card) {
             items.append(InboxRowMenuItem(title: "Done", command: .done))
         }

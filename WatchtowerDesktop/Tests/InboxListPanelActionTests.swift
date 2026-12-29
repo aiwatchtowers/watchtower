@@ -119,6 +119,17 @@ final class InboxListPanelActionTests: XCTestCase {
         XCTAssertEqual(act.params.argsSHA256, shown, "the digest shown, so Go refuses args_changed")
     }
 
+    /// The menu's Done closes the stored card: a card the feed built ahead
+    /// of its automation's write has none (quiet start C19).
+    func testAnUnwrittenCardsMenuHasNoDone() async throws {
+        var card = try InboxListFeeds.artifact("o50", title: "Waiting for me")
+        let (written, _) = try await serving(InboxListFeeds.feed(cards: [card]))
+        XCTAssertTrue(InboxRowContextMenu.items(for: try entry(written, "o50"), vm: written).map(\.title).contains("Done"))
+        card.unwritten = true
+        let (vm, _) = try await serving(InboxListFeeds.feed(cards: [card]))
+        XCTAssertFalse(InboxRowContextMenu.items(for: try entry(vm, "o50"), vm: vm).map(\.title).contains("Done"))
+    }
+
     // MARK: - 3: a recipe reminder acts on the reminder
 
     private func recipeReminder() throws -> Card {

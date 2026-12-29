@@ -1,6 +1,8 @@
 package db
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -122,6 +124,19 @@ func InboxMentionCountLabel(list []InboxMention, earlier int) string {
 // values in one query: namespaced id -> display name (else name). An
 // unresolved or malformed entry is simply absent.
 func (db *DB) InboxMentionSenderNames(raws ...string) (map[string]string, error) {
+	return inboxMentionSenderNames(context.Background(), db, raws)
+}
+
+// InboxMentionSenderNamesTx is InboxMentionSenderNames inside the caller's
+// transaction: the database has one connection, so a reader that holds it
+// (internal/inboxfeed) would wait for itself on the other.
+func InboxMentionSenderNamesTx(ctx context.Context, tx *sql.Tx, raws ...string) (map[string]string, error) {
+	return inboxMentionSenderNames(ctx, tx, raws)
+}
+
+func inboxMentionSenderNames(ctx context.Context, q interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}, raws []string) (map[string]string, error) {
 	seen := map[string]bool{}
 	var ids []any
 	for _, raw := range raws {
@@ -137,7 +152,7 @@ func (db *DB) InboxMentionSenderNames(raws ...string) (map[string]string, error)
 	if len(ids) == 0 {
 		return names, nil
 	}
-	rows, err := db.Query(`SELECT id, COALESCE(NULLIF(display_name, ''), NULLIF(real_name, ''), name)
+	rows, err := q.QueryContext(ctx, `SELECT id, COALESCE(NULLIF(display_name, ''), NULLIF(real_name, ''), name)
 		FROM users WHERE id IN (?`+strings.Repeat(",?", len(ids)-1)+`)`, ids...)
 	if err != nil {
 		return nil, fmt.Errorf("resolving mention senders: %w", err)

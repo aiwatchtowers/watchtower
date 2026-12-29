@@ -129,7 +129,11 @@ func TestInboxSource_RecordsMatchTheGoGolden(t *testing.T) {
 						ids = append(ids, card.ID)
 					}
 				}
-				want := marshalWire(t, inboxFolderRecord{Folder: f, CardIDs: ids})
+				rec := inboxFolderRecord{Folder: f, CardIDs: ids}
+				if f.Kind == api.FolderRoot {
+					rec.Setup, rec.Folded = c.Expect.Setup, c.Expect.Folded
+				}
+				want := marshalWire(t, rec)
 				if got := folders[strconv.FormatInt(f.ID, 10)]; string(got) != string(want) {
 					t.Errorf("folder %d:\n got %s\nwant %s", f.ID, got, want)
 				}
@@ -141,6 +145,9 @@ func TestInboxSource_RecordsMatchTheGoGolden(t *testing.T) {
 						t.Fatal(err)
 					}
 					card.Blocks = doc
+				}
+				if card.ID == inboxfeed.FoldedCardID {
+					card.Blocks = inboxlegacy.Folded(card.Preview)
 				}
 				if card.Approval != nil {
 					// The clipped feed alone carries an approval's display args
@@ -550,5 +557,42 @@ func TestInboxSource_FolderRecordCarriesMoreWaitingOlder(t *testing.T) {
 	}
 	if strings.Contains(string(folders["2"]), "more_waiting_older") {
 		t.Errorf("folder 2 has no older cut, yet its record carries the key: %s", folders["2"])
+	}
+}
+
+// TestInboxSlice_CarriesSetupAndFolded: the root folder's record carries the
+// feed's setup and folded count; no other folder's does, and neither does
+// the root of a feed without them.
+func TestInboxSlice_CarriesSetupAndFolded(t *testing.T) {
+	feed := api.Feed{V: 1, Folders: []api.Folder{{ID: 1, Kind: api.FolderRoot}, {ID: 2, Kind: api.FolderApprovals}},
+		Setup: &api.FeedSetup{State: "rules", FreshStart: "done", FreshStartAt: 1800000000, Waiting: 4}, Folded: 7}
+	build := func(context.Context, inboxfeed.Options) (api.Feed, error) { return feed, nil }
+	folders, _ := inboxItems(t, InboxSource(build, nil))
+	var root struct {
+		Setup  *api.FeedSetup `json:"setup"`
+		Folded int            `json:"folded"`
+	}
+	if err := json.Unmarshal(folders["1"], &root); err != nil {
+		t.Fatal(err)
+	}
+	if root.Folded != 7 || root.Setup == nil || *root.Setup != *feed.Setup {
+		t.Errorf("root record = %s", folders["1"])
+	}
+	feed.Setup, feed.Folded = nil, 0
+	bare, _ := inboxItems(t, InboxSource(build, nil))
+	for _, record := range []string{string(folders["2"]), string(bare["1"])} {
+		if strings.Contains(record, `"setup"`) || strings.Contains(record, `"folded"`) {
+			t.Errorf("record %s carries the feed's fields", record)
+		}
+	}
+}
+
+// The folded card's document counts every folded item, not the rows it
+// carries, and says none of them waits.
+func TestProjectLegacy_FoldedCard(t *testing.T) {
+	c := projectLegacy(api.Card{ID: inboxfeed.FoldedCardID, Preview: "350 folded",
+		Legacy: &api.LegacySection{Kind: api.LegacyMessages, Items: []api.LegacyItem{{RefKind: api.RefInboxItem, ID: 1, Title: "a"}}}})
+	if !strings.Contains(c.Blocks, "350 folded · Mentions, DMs and replies") || strings.Contains(c.Blocks, "waiting") {
+		t.Errorf("document = %s", c.Blocks)
 	}
 }

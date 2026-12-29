@@ -70,8 +70,18 @@ public struct InboxListModel: Equatable, Sendable {
         let cut: Int
     }
 
+    /// Where a waiting card stands under All (Go's `waitingKindRank`).
+    private static func waitingRank(_ card: Card) -> Int {
+        switch InboxCardClass(card) {
+        case .approval: 0
+        case .reminder: 1
+        case .other: card.refFacts.contains { $0.top == true && $0.waits } ? 2 : 3
+        }
+    }
+
     /// The waiting cards. Under All (`older` set) they are approvals, then
-    /// reminders, then the rest (P4): a stable partition by `InboxCardClass`
+    /// reminders, then a card with a waiting message the owner's rules raise,
+    /// then the rest (P4): a stable partition
     /// (Go's `waitingKindRank`), each rank in the feed's order. Go ranks
     /// waiting cards only within one folder (`sortRoot`) and lays the folders
     /// out one after another, root first (`compose`), so All, which merges
@@ -110,7 +120,7 @@ public struct InboxListModel: Equatable, Sendable {
         var count = 0
         var olderCount = 0
         let ordered = split != nil
-            ? [InboxCardClass.approval, .reminder, .other].flatMap { rank in cards.filter { InboxCardClass($0) == rank } }
+            ? (0...3).flatMap { rank in cards.filter { waitingRank($0) == rank } }
             : cards
         /// A whole-card row: to the fold when the card is older under All.
         func place(_ entry: InboxListEntry, _ card: Card) {
@@ -223,7 +233,8 @@ public struct InboxThreadFold: Equatable, Sendable {
 /// (native, or a Needs approval recipe card with no proposal: Go's
 /// `approvalCard` gives the recipe's card an `Approval` when it draws an
 /// action, so one without is a reminder by construction, ref fact or not),
-/// or the rest. Each row carries its card's (`InboxListEntry.cardClass`), so
+/// or the rest (Go puts a card with a message the owner's rules raise first
+/// among them). Each row carries its card's (`InboxListEntry.cardClass`), so
 /// a client never re-derives it.
 public enum InboxCardClass: Equatable, Sendable {
     case approval, reminder, other

@@ -75,6 +75,20 @@ final class InboxReadingPaneTests: XCTestCase {
         ])
     }
 
+    /// A card the feed built ahead of its automation's write (quiet start
+    /// C19) has no Done or Dismiss of its own; a written one has both.
+    func testAnUnwrittenCardHasNoDoneOrDismiss() throws {
+        var feedCard = TestInboxFeeds.artifact(5)
+        feedCard.contentHash = ""
+        feedCard.blocks = #"{"v":1,"blocks":[{"type":"text","text":"Hello"}]}"#
+        XCTAssertTrue(try buttonLabels(pane(card().showing(feedCard))).contains("Done"))
+        feedCard.unwritten = true
+        let labels = try buttonLabels(pane(card().showing(feedCard)))
+        XCTAssertFalse(labels.contains("Done"))
+        XCTAssertFalse(labels.contains("Dismiss"))
+        XCTAssertTrue(labels.contains("Discuss in Chat"))
+    }
+
     func testOpenSourceHiddenWithoutLink() throws {
         let sut = pane(card(actions: twoActions))
 

@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** approved by the owner (ask #3274, screen 13 with it; the changes of 2026-12-28 to the migration rules and Tasks 1, 11 and 20, ask #1575; the changes of 2026-12-29 to Task 2 follow asks #1600 and #1588 and the spec approved in ask #1604; its §1.1 and §1.2 say how unknown messages are kept since this plan's review; Task 17 as rewritten for the new §4.1, ask #1594).
+**Status:** approved by the owner (ask #3274, screen 13 with it; the changes of 2026-12-28 to the migration rules and Tasks 1, 11 and 20, ask #1575; the changes of 2026-12-29 to Task 2 follow asks #1600 and #1588 and the spec approved in ask #1604; its §1.1 and §1.2 say how unknown messages are kept since this plan's review; Task 17 as rewritten for the new §4.1, ask #1594; Task 3 and decisions 18–20 and 25 follow asks #1624 and #1631 and the spec approved in ask #1638).
 
 **Goal:** A new user sees only what is theirs: the Inbox is set up from their own words, unused modules look the same everywhere, a target is created as written, and help is one press away.
 
@@ -10,7 +10,7 @@
 
 **Tech Stack:** Go 1.26, SQLite (goose, SQLCipher), SwiftUI macOS 14+ with GRDB (`WatchtowerDesktop/`), the generated `WatchtowerInterface/` package, `WatchtowerKit/`, SwiftUI iOS 17+ (`WatchtowerMobile/`).
 
-**Spec:** [docs/superpowers/specs/2026-12-27-quiet-start-design.md](../specs/2026-12-27-quiet-start-design.md) (approved, ask #3271; the changes after Task 1's brainstorm, ask #1565; part 3 revised, ask #1570; §4.1 as rewritten for Task 17, ask #1585). Design and mockups, screens 1–14: [quiet-start](../../design/mockups/quiet-start/design.md). Section numbers (§), P, C and D numbers below are the spec's.
+**Spec:** [docs/superpowers/specs/2026-12-27-quiet-start-design.md](../specs/2026-12-27-quiet-start-design.md) (approved, ask #3271; the changes after Task 1's brainstorm, ask #1565; part 3 revised, ask #1570; §4.1 as rewritten for Task 17, ask #1585; §1.4 and §1.8 with D23, D24, C19–C23, C28, C29, ask #1638). Design and mockups, screens 1–14: [quiet-start](../../design/mockups/quiet-start/design.md). Section numbers (§), P, C and D numbers below are the spec's.
 
 ## Global Constraints
 
@@ -47,10 +47,14 @@
 15. **What opens the ⌘/ chat today still opens the ⌘/ chat**: Ask AI in the recordings search and a Learn card's prompt put their text into the work chat's box. When the help panel is up, the ⌘/ panel takes its place, also when Ask AI has no text to put. A Learn prompt is a thing to try in the owner's own chat, not a question about the screen, so it does not go to help; what was typed in help stays in its box.
 16. **A mark that cannot be read counts as `open`**, in Go and in Swift. A conversation with no row is not a failed read: it is not open, so every other chat keeps its order of trust.
 17. **"Allow always" rules of the built-in tools stay in force during a brainstorm** (`connectorpolicy`, `chat_tool_rules`). They cover files, commands and sites and do not change a target directly. `docs/features/target-brief-chat.md` names this limit.
+18. **An unfolded item is shown by building the card's document in Go** (spec C19): when the shipped "Waiting for me" document has no row for an item of `OpenInboxItemsTx` (limit 200), its list is built anew from those items for this feed, by one Go function over the same budgeted fields `attention.waiting` returns (`waitingItems`), pinned against the shipped recipe's output by a test. The output is read even when done or dismissed; nothing missing keeps it closed. A card built this way, stored open or closed, has no `done` and `dismiss` actions. It reads everything, the senders' names too, through the feed's own transaction: the database has one connection, so `DB.InboxMentionSenderNames` as it is would wait for the feed for ever. It gets a variant that takes the transaction, and `waitingItems` takes its reader as a parameter. An overridden copy is not rebuilt; its folded rows still leave it (C21). The stored card is not changed, so its content hash and the run's fingerprint stay as they are.
+19. **Two clauses instead of one.** `openInboxClause` is what waits (no folded items). A second one without the rule says what is open; `reffacts.go` reads `Open` from it and `Waits` from the first (spec C20).
+20. **`Feed.Setup` and `Feed.Folded` reach the phone on the root `inbox_folder` record**, as optional fields. The hub publishes folders and cards only, and the phone builds its feed from the fields `HubTransport.assemble` names, so Task 3 changes both ends; Task 6 only draws.
 21. **`inbox.setup.save` runs only for the signed Mac app** (spec C24), checked with `Origin.Desktop` before the write transaction, as `notifications.set_route` does. The hub gets `CodeUnsupported` (decision 5), another socket caller `CodeNotPermitted`.
 22. **A stale save answers `CodeChanged`.** T7 tells it from every other refusal by that code, reads `inbox.setup.get` again and keeps the words.
 23. **The save is one transaction with the request ledger.** `db.SaveInboxSetupTx` does the work inside the command's `Ctx.Write`; `SaveInboxSetup` calls it in a transaction of its own. Otherwise a retry after a lost answer would be refused as stale although it was saved.
 24. **An unreadable rule is kept by its key** (spec C25). `SaveInboxSetupTx` reads the stored rules in its transaction; a rule sent with the key of an unreadable one and no lists keeps its row, only `position` may change. Any other rule with no lists is `ErrEmptyRule`, as before.
+25. **`RefFacts.Top`** (optional, `omitempty`, `swift:"zero"`) tells the apps that a row is raised. `InboxListEntry` carries it, and Home's New list reorders only the places held by messages (spec C29). The present `HomeWaitingModelTests` stay as they are.
 
 ## Review Focus
 
@@ -304,12 +308,12 @@ Call it also in the held branch of `leaseAllows` and in `AutomationsWriter`, ser
 
 ### Task 3: Readers: feed, Waiting for me, counts
 
-**Depends on:** T2. **Weight:** hard. **Covers:** §1.4, P4, P5.
+**Depends on:** T2. **Weight:** hard. **Covers:** §1.4, D23, D24, C19–C23, C28, C29, P4, P4a–P4f, P5. P4g is checked in Task 6 (`testOldClientDrawsFoldedCardAsMessages`).
 
 **Files:**
-- Modify: `internal/db/inbox_open.go`, `internal/tower/api/inbox.go`, `internal/inboxfeed/{build,cards,counts,legacy,reffacts,groups,limit,changetables}.go`, `internal/automations/builtin/waiting.go:82-108`, `internal/tools/automation_reads.go` (`list_inbox`), `WatchtowerDesktop/Sources/WatchtowerCore/Database/Queries/HomeFeedQueries.swift:84,106`
+- Modify: `internal/db/inbox_open.go`, `internal/tower/api/inbox.go`, `internal/inboxfeed/{build,cards,counts,legacy,reffacts,groups,limit,changetables}.go`, `internal/automations/builtin/waiting.go:82-108`, `internal/tools/automation_reads.go` (`list_inbox`), `internal/hub/slices/sources/inbox.go`, `WatchtowerMobile/Sources/Features/Inbox/HubTransport.swift` (`assemble`), `WatchtowerDesktop/Sources/WatchtowerCore/Database/Queries/InboxQueries.swift` (`unreadOpenMessageCount`), `internal/db/inbox_mentions.go`, `internal/db/inbox.go` (`GetInboxItemsForBriefing`), `cmd/inbox.go` (the `folded` mark), `WatchtowerDesktop/Sources/WatchtowerCore/Database/Queries/HomeFeedQueries.swift:84,106`, `WatchtowerDesktop/Sources/Views/Home/HomeWaitingZoneView.swift`, `WatchtowerInterface/Sources/WatchtowerInterface/Inbox/{InboxListEntry,InboxListModel}.swift` (carry `top`), the Mac's reading pane, which reads the stored row and not the feed (`InboxRecords.shown`, `AutomationOutputCard.showing`, `ActionStripViewModel.readFeed`; found while coding), the places that draw a card's Done and Dismiss (`InboxReadingPane`, `InboxRowContextMenu`, the phone's `InboxCardDetailView.hasDone`), `docs/inventory/inbox-pulse.md` (`INBOX-10`), `docs/features/inbox-core.md`
 - Fixtures: `internal/inbox/testdata/open_items.json`, `internal/inboxfeed/testdata/inbox_feed_cases.json`
-- Test: `internal/db/inbox_open_test.go`, `internal/inboxfeed/{build,counts,changetables,cases}_test.go`, `internal/automations/builtin/waiting_test.go`, `WatchtowerDesktop/Tests/Core/HomeFeedQueriesTests.swift`
+- Test: `internal/db/{inbox,inbox_open}_test.go`, `internal/inboxfeed/{build,counts,limit,changetables,cases}_test.go`, `internal/automations/builtin/waiting_test.go`, `internal/hub/slices/sources/inbox_test.go`, `internal/tools/automation_reads_test.go`, `cmd/inbox_test.go`, `WatchtowerDesktop/Tests/Core/HomeFeedQueriesTests.swift`, `WatchtowerDesktop/Tests/HomeWaitingModelTests.swift`
 
 **Interfaces — Produces:**
 
@@ -326,12 +330,14 @@ type FeedSetup struct {
 // Feed:       Setup *FeedSetup `json:"setup,omitempty"`; Folded int `json:"folded,omitempty"`
 // LegacyItem: Rule string `json:"rule,omitempty"` — the rule's label
 // FeedRequest: FoldedLimit int `json:"folded_limit,omitempty"` — 0 = 200
+// Card:       Unwritten bool `json:"unwritten,omitempty"` — built for this feed (C19): no Done or Dismiss
+// RefFacts:   Top bool `json:"top,omitempty"`
 
 // internal/db
 func FoldedInboxItemsTx(ctx context.Context, tx *sql.Tx, now time.Time, limit int) ([]OpenInboxItem, error)
 ```
 
-`openInboxClause` gains `AND rule_action != 'fold'`, so its callers follow; ordering becomes `rule_action = 'top'` first, then as today. `internal/inboxfeed/groups.go` puts `folded` after Earlier. The folded card has `Waiting` 0, `Unread` false, no facts that wait, newest first; `Feed.Folded` is the full count. It holds the newest `FeedRequest.FoldedLimit` rows, 200 when the field is 0 or absent. `Setup.Waiting` counts what waits, approvals left out. A folder's own list shows the folded card only under the root folder.
+`openInboxClause` gains `AND rule_action != 'fold'`, so its callers follow; ordering becomes `rule_action = 'top'` first, then as today. The order is one constant beside the clause, and the unread counts of the Messages entry (`counts.go`, `InboxQueries.unreadOpenMessageCount`) pick their 200 by it, so they never count a message the list leaves out. `internal/inboxfeed/groups.go` puts `folded` after Earlier. The folded card has `Waiting` 0, `Unread` false, no facts that wait, newest first; `Feed.Folded` is the full count. It holds the newest `FeedRequest.FoldedLimit` rows, 200 when the field is 0 or absent. `Setup.Waiting` counts everything that waits, without the limit of 200, approvals left out. A folder's own list shows the folded card only under the root folder, and not while "Waiting for me" is turned off (C22). `Limit` and `FoldEarlier` never cut it. Its rows have `Open` true and `Waits` false (decision 19). Removing folded rows from the card of "Waiting for me" also rebuilds its `Body` and `Preview`; `ContentHash` stays the stored one. Rows of a `top` item come first in that card and in the Messages entry, also in a card stored before the rule.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -348,16 +354,33 @@ func TestFeed_SetupFields(t *testing.T) // new, rules, skipped; pending with an 
 func TestWaitingFingerprint_FoldedItemStartsNoRun(t *testing.T) // fingerprint unchanged
 func TestListInbox_MarksFolded(t *testing.T)
 func TestAnswerCloseSnoozeOnAFoldedItem(t *testing.T) // each works; the row stays
+func TestFeed_UnfoldedItemIsListedBeforeTheNextRun(t *testing.T)
+// P4a: rule removed, card not written again, item unread and read: one row, group waiting, counted once; same rows after the run; 250 open items of the longest texts give 200 rows under MaxBlocksBytes; an overridden copy is not rebuilt
+func TestFeed_ClosedWaitingCard(t *testing.T) // done and dismissed: an unfolded item shows it again; nothing missing keeps it closed; a rebuilt card, stored open or closed, has no done and dismiss until the run
+func TestWaitingRow_SameAsTheShippedRecipe(t *testing.T) // Go's row equals the recipe's for every trigger type, count > 1, past 24 hours, no link
+func TestFeed_TopRowsFirstInAnOldCard(t *testing.T) // and in the Messages entry
+func TestFeed_FoldedRowsAreOpenAndDoNotWait(t *testing.T)
+func TestGetInboxItemsForBriefing_RulesApply(t *testing.T) // D23, C28: 20 folded high items and one older top: only the top one
+func TestFeed_FoldedTextLeavesBodyAndPreview(t *testing.T)
+func TestFeed_OwnersAutomationKeepsItsRows(t *testing.T) // C21
+func TestFeed_NoFoldedCardWhenWaitingForMeIsOff(t *testing.T) // C22, P4e
+func TestInboxCommand_MarksFolded(t *testing.T) // cmd, P4f: text and JSON
+func TestLimit_KeepsTheFoldedCard(t *testing.T) // 301 cards that wait and the folded one
+func TestInboxSlice_CarriesSetupAndFolded(t *testing.T) // internal/hub/slices/sources; absent on other folders
+func TestFeed_RebuiltCardWithMentions(t *testing.T) // items with a mentions list: Build returns within its deadline, names as the recipe writes them
+func TestFeed_UnreadableWaitingCardIsBuiltAnew(t *testing.T) // not JSON, no list block; with items and with none; an overridden copy is sent as stored
+func TestFeed_UnreadCountFollowsTheListedMessages(t *testing.T) // 201 open, the oldest is top and unread: counted, the one left out is not
+func TestUnchangedReaders_SeeFoldedItems(t *testing.T) // one per reader, in its package: GetInboxItems (meeting preparation), Catch-Up, track events, channel statistics
 ```
 
-Swift `testFoldedItemsAreNotWaiting` reads the new cases of `open_items.json`; the present cases keep their results.
+Phone `testAssembleKeepsSetupAndFolded` and `testAssembleWithoutTheNewFields` in `HubTransportTests`. Swift `testUnreadCountFollowsTheListedMessages` beside the present tests of `InboxQueries`. Swift `testTopMessagesLeadAmongMessages` and `testTopMovesNoApprovalOrReminder` in `HomeWaitingModelTests` (P4b). Swift `testFoldedItemsAreNotWaiting` reads the new cases of `open_items.json`; the present cases keep their results.
 
-- [ ] **Step 2:** Run `go test ./internal/db/ ./internal/inboxfeed/ ./internal/automations/builtin/ ./internal/tools/` with `-run 'Folded|TopFirst|OpenInbox|SetupFields|RulesNever|ListInbox|Snooze'`. Expected: FAIL.
+- [ ] **Step 2:** Run `go test ./internal/db/ ./internal/inboxfeed/ ./internal/automations/builtin/ ./internal/tools/ ./internal/hub/slices/sources/ ./cmd` with `-run 'Folded|RebuiltCard|UnreadableWaiting|UnreadCount|UnchangedReaders|TopFirst|TopRows|OpenInbox|SetupFields|RulesNever|RulesApply|ListInbox|Snooze|Unfolded|ClosedWaiting|WaitingRow|OwnersAutomation|SetupAndFolded'`, and the two new `HomeWaitingModelTests`. Expected: FAIL.
 - [ ] **Step 3:** Implement; add `inbox_rules` and `inbox_setup` to `ChangeTables`; run `make gen-interface` and add goldens.
-- [ ] **Step 4:** Run those packages in full plus `go test ./internal/tower/... ./internal/hub/slices/...`, `go test ./internal/db/ -run LIVE01`, `make interface-test`, `make test-swift FILTER=HomeFeedQueriesTests`. Expected: PASS, `TestApproval01_*` unchanged.
+- [ ] **Step 4:** Run those packages in full plus `go test ./internal/tower/... ./internal/hub/slices/... ./internal/briefing/`, `go test ./cmd -run Inbox`, `go test ./internal/db/ -run LIVE01`, `make interface-test`, `make test-swift FILTER='HomeFeedQueriesTests|HomeWaitingModelTests|InboxQueries'`, `make mobile-test MOBILE_FILTER=HubTransportTests`. Expected: PASS, `TestApproval01_*` unchanged.
 - [ ] **Step 5:** Commit `feat(inbox): folded items leave the counts and get their own group`.
 
-**Race:** the feed reads in one read transaction, so a save in between gives the old feed whole and the change event builds the new one. **Restart:** nothing is kept outside the database.
+**Failure:** a stored document of the shipped "Waiting for me" that cannot be read, or has no list, counts as one that lacks its items: the card is built anew (decision 18), also when nothing waits, so no message is lost and no folded text stays in it. An overridden copy that cannot be read is sent as it is stored, as today: Go cannot know what it should list, and it runs again in every cycle. The rest of the feed is not affected. A failed read of the database fails the whole feed, as today. **Race:** the feed reads in one read transaction, so a save in between gives the old feed whole and the change event builds the new one. **Restart:** nothing is kept outside the database.
 
 ---
 
@@ -721,7 +744,7 @@ Swift `testOldTrackEventKeepsItsSlackLink`, `testOpenCardGoneAfterFreshStart`.
 - [ ] **Step 2:** Run `go test ./internal/freshstart/ ./internal/daemon/ ./internal/inboxfeed/ -run 'FreshStart|NothingOld|GoneCard|HostNever|FailureLets'`. Expected: FAIL.
 - [ ] **Step 3:** Implement with the `fault("…")` seam of `internal/db/wipe_llm.go`, one name per statement. Events are read into memory first, then written: no open rows during writes.
 - [ ] **Step 4:** Run `go test ./internal/freshstart/ ./internal/daemon/ ./internal/inboxfeed/ ./internal/automations/... ./internal/aoh/... ./internal/inbox/ ./internal/db/`, `go test ./cmd/ -run 'FreshStart|AOH' -timeout 20m`, `make test-swift FILTER='TrackEventQueries|InboxReadingPane|InboxTrackPane'`. Expected: PASS, `TestFolder01_*`, `TestFolder02_*`, `TestApproval01_*` unchanged.
-- [ ] **Step 5:** Write `INBOX-10`, `INBOX-11` and the one-time `FOLDER-01` exception (ask #3265). Commit `feat(inbox): start fresh once`.
+- [ ] **Step 5:** Write `INBOX-11` (`INBOX-10` is in the inventory since Task 3) and the one-time `FOLDER-01` exception (ask #3265). Commit `feat(inbox): start fresh once`.
 
 **Writers and races:** the Desktop, the CLI, runs and detectors write the same tables; `BEGIN IMMEDIATE` orders them, what commits first is deleted, what commits later stays, except a card of a run from before `T`.
 
@@ -1010,7 +1033,7 @@ JSON names are snake_case. Attention `source_type` that qualify: `inbox`, `targe
 | P1 | 2 | P11 | 10 | P21 | 13 |
 | P2 | 2 | P12 | 9 | P22 | 12, 19 |
 | P3 | 2, 4 | P13 | 10 | P23 | 14 |
-| P4 | 3 | P14 | 10 | P24 | 15 |
+| P4, P4a–P4f | 3 (P4g: 6) | P14 | 10 | P24 | 15 |
 | P5 | 3 | P15 | 10 | P25, P25a, P25b | 15, 16 |
 | P6 | 4, 5, 7 | P16 | 1 | P26 | 17 |
 | P7 | 5 | P17 | 6 | P27 | 17 |
