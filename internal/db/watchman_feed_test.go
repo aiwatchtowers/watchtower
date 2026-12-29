@@ -1,0 +1,386 @@
+package db
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// feedNow is the pass's time; the goals here are handed over at checkinT0.
+var feedNow = checkinT0.Add(10 * time.Minute)
+
+// feedEnv is a handed-over goal with one task under it and a session on that task.
+type feedEnv struct {
+	t                       *testing.T
+	d                       *DB
+	wb, goal, task, session int64
+}
+
+func newFeedEnv(t *testing.T) *feedEnv {
+	t.Helper()
+	d := openTestDB(t)
+	e := &feedEnv{t: t, d: d}
+	e.wb, e.goal = checkinGoal(t, d)
+	e.task = childTarget(t, d, e.wb, e.goal)
+	e.session = e.newSession(e.task)
+	e.forgetCreation()
+	return e
+}
+
+func (e *feedEnv) exec(query string, args ...any) int64 {
+	e.t.Helper()
+	res, err := e.d.Exec(query, args...)
+	require.NoError(e.t, err)
+	id, err := res.LastInsertId()
+	require.NoError(e.t, err)
+	return id
+}
+
+func (e *feedEnv) newSession(target int64) int64 {
+	e.t.Helper()
+	return e.exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id)
+		VALUES (?, 'claude', 's', '/tmp/acme', 'uuid', ?)`, e.wb, target)
+}
+
+// forgetCreation drops the history the seeding wrote at the real clock.
+func (e *feedEnv) forgetCreation() {
+	e.t.Helper()
+	e.exec(`DELETE FROM target_status_history`)
+}
+
+func (e *feedEnv) child(parent int64) int64 {
+	e.t.Helper()
+	id := childTarget(e.t, e.d, e.wb, parent)
+	e.forgetCreation()
+	return id
+}
+
+// command is a finished guard item of the env's session, a minute after the hand-over.
+func (e *feedEnv) command(outcome, choice, errText, limit string) int64 {
+	e.t.Helper()
+	return e.item(e.session, e.task, "guard", "done", outcome, choice, errText, limit, checkinT0.Add(time.Minute))
+}
+
+func (e *feedEnv) item(session, target int64, kind, state, outcome, choice, errText, limit string, at time.Time) int64 {
+	e.t.Helper()
+	return e.exec(`INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, state, outcome, choice, error, question, park_reason, created_at, decided_at)
+		VALUES (?, ?, ?, ?, ?4, (SELECT COALESCE(MAX(id), 0) + 1 FROM watchman_items), ?, ?, ?, ?, ?, ?, ?, ?11)`,
+		e.wb, session, wmNullID(target), kind, state, outcome, choice, errText, limit+" — Bash: make deploy --to /srv/acme", limit, wmTime(at))
+}
+
+func (e *feedEnv) change(target int64, from, to, actor string, at time.Time) int64 {
+	e.t.Helper()
+	return e.exec(`INSERT INTO target_status_history (target_id, from_status, to_status, changed_at, actor) VALUES (?, NULLIF(?, ''), ?, ?, ?)`,
+		target, from, to, wmTime(at), actor)
+}
+
+func (e *feedEnv) feed() []WatchmanFeedGoal {
+	e.t.Helper()
+	got, err := e.d.WatchmanFeed(context.Background(), feedNow, func(s string) string { return s })
+	require.NoError(e.t, err)
+	return got
+}
+
+// lines are the lines of the env's goal, the only one that may have any.
+func (e *feedEnv) lines() []WatchmanFeedLine {
+	e.t.Helper()
+	got := e.feed()
+	if len(got) == 0 {
+		return nil
+	}
+	require.Len(e.t, got, 1)
+	require.Equal(e.t, e.goal, got[0].Goal)
+	return got[0].Lines
+}
+
+func (e *feedEnv) texts() (out []string) {
+	e.t.Helper()
+	for _, l := range e.lines() {
+		out = append(out, l.Text)
+	}
+	return out
+}
+
+// note plants a Watchman note in the goal's chat, creating it when there is none.
+func (e *feedEnv) note(key string) {
+	e.t.Helper()
+	var conv int64
+	err := e.d.QueryRow(`SELECT id FROM chat_conversations WHERE context_type = ? AND context_id = ?`, WatchmanGoalContextType, fmt.Sprint(e.goal)).Scan(&conv)
+	if err != nil {
+		require.ErrorIs(e.t, err, sql.ErrNoRows)
+		conv = insertChatConversation(e.t, e.d, WatchmanGoalContextType, fmt.Sprint(e.goal))
+	}
+	require.NoError(e.t, e.d.WithTx(func(tx *sql.Tx) error {
+		_, err := InsertWatchmanChatNoteTx(tx, conv, "note", key)
+		return err
+	}))
+}
+
+func TestFeed_CommandCounts(t *testing.T) {
+	e := newFeedEnv(t)
+	for range 3 {
+		e.command("answered", "allow", "", "unreadable")
+	}
+	e.command("answered", "rewrite", "", "unreadable")
+	e.command("answered", "deny", "", "system_files")
+	last := e.command("parked", "", "", "key_files")
+	got := e.feed()
+	require.Len(t, got, 1)
+	assert.Equal(t, WatchmanFeedGoal{Goal: e.goal, Lines: []WatchmanFeedLine{{
+		Key:  fmt.Sprintf("watchman:guard:%d", last),
+		Text: "**Commands** · 3 allowed once · 1 sent back to rewrite · 1 refused (Bash · system_files) · 1 left for you (Bash · key_files)",
+	}}}, got[0])
+}
+
+func TestFeed_CommandLineNamesAtMostThree(t *testing.T) {
+	e := newFeedEnv(t)
+	for _, limit := range []string{"tag", "release", "main_ref", "owner", "outward"} {
+		e.command("answered", "deny", "", limit)
+	}
+	assert.Equal(t, []string{"**Commands** · 5 refused (Bash · tag, Bash · release, Bash · main_ref, +2 more)"}, e.texts())
+}
+
+// Nothing of a question but its tool and limit is shown, and those only when
+// the question is the guard's own: the owner's unsent first prompt is one too.
+func TestFeed_CommandLineHoldsNoCommand(t *testing.T) {
+	e := newFeedEnv(t)
+	e.command("answered", "deny", "", "tag")
+	e.command("parked", "", "", "key_files")
+	odd := e.command("answered", "deny", "", "tag")
+	e.exec(`UPDATE watchman_items SET question = 'rename — Billing: the ledger' WHERE id = ?`, odd)
+	prompt := e.command("parked", "", "", HeldPromptNotSent)
+	e.exec(`UPDATE watchman_items SET question = 'rename — Billing: the ledger' WHERE id = ?`, prompt)
+	texts := e.texts()
+	assert.Equal(t, []string{"**Commands** · 2 refused (Bash · tag, +1 more) · 1 left for you (Bash · key_files)"}, texts)
+	for _, part := range []string{"make", "deploy", "--to", "/srv", "acme", "rename", "Billing", "ledger"} {
+		assert.NotContains(t, strings.Join(texts, "\n"), part)
+	}
+}
+
+func TestFeed_CommandCursor(t *testing.T) {
+	e := newFeedEnv(t)
+	var ids []int64
+	for range 12 {
+		ids = append(ids, e.command("answered", "allow", "", "unreadable"))
+	}
+	e.note("watchman:guard:9")
+	e.note("watchman:guard:10") // the highest by number, not by text
+	got := e.feed()
+	require.Len(t, got, 1)
+	assert.Equal(t, int64(10), got[0].GuardCursor)
+	assert.Equal(t, []WatchmanFeedLine{{Key: fmt.Sprintf("watchman:guard:%d", ids[11]), Text: "**Commands** · 2 allowed once"}}, got[0].Lines)
+	e.note(got[0].Lines[0].Key)
+	assert.Empty(t, e.feed())
+}
+
+// With no line yet the count starts at the hand-over.
+func TestFeed_CommandsBeforeTheHandOver(t *testing.T) {
+	e := newFeedEnv(t)
+	e.item(e.session, e.task, "guard", "done", "answered", "allow", "", "tag", checkinT0.Add(-time.Minute))
+	assert.Empty(t, e.feed())
+	e.command("answered", "allow", "", "tag")
+	assert.Equal(t, []string{"**Commands** · 1 allowed once"}, e.texts())
+}
+
+func TestFeed_CommandsOfOtherSessionsDoNotCount(t *testing.T) {
+	e := newFeedEnv(t)
+	at := checkinT0.Add(time.Minute)
+	outside := e.child(0)
+	nested := e.child(e.goal)
+	plantGoal(t, e.d, nested)
+	e.exec(`UPDATE watchman_goals SET reached_at = ? WHERE target_id = ?`, wmTime(at), nested)
+	for _, target := range []int64{outside, nested} {
+		e.item(e.newSession(target), target, "guard", "done", "answered", "allow", "", "tag", at)
+		e.item(e.newSession(target), 0, "guard", "done", "answered", "allow", "", "tag", at)
+	}
+	assert.Empty(t, e.feed())
+	e.item(e.session, 0, "guard", "done", "answered", "allow", "", "tag", at) // no target of its own: its session's
+	assert.Equal(t, []string{"**Commands** · 1 allowed once"}, e.texts())
+}
+
+func TestFeed_OnlyTheTwinsDecisionsCount(t *testing.T) {
+	e := newFeedEnv(t)
+	at := checkinT0.Add(time.Minute)
+	e.command("owner_first", "", "", "tag")
+	e.command("superseded", "", "", "tag")
+	e.item(e.session, e.task, "guard", "queued", "", "", "", "tag", at)
+	e.item(e.session, e.task, "guard", "deciding", "", "", "", "tag", at)
+	e.item(e.session, e.task, "ask", "done", "answered", "SQLite", "", "tag", at)
+	assert.Empty(t, e.feed())
+
+	stop := ownerStop(t, e.d, e.session, "k", at, func(it *WatchmanItem) { it.WorkbenchID, it.TargetID = e.wb, e.task })
+	want := []string{"**Commands** · 1 left for you (Bash · main_ref)"}
+	assert.Equal(t, want, e.texts())
+	key := e.lines()[0].Key
+	require.False(t, allowStop(t, e.d, stop, "k", at.Add(time.Minute)))
+	assert.Equal(t, want, e.texts(), "the owner's answer is no second decision")
+	e.note(key)
+	assert.Empty(t, e.feed())
+}
+
+func TestFeed_SentBackPromptCounts(t *testing.T) {
+	e := newFeedEnv(t)
+	at := checkinT0.Add(time.Minute)
+	e.item(e.session, e.task, "permission", "done", "answered", "rewrite", "", "tag", at)
+	e.item(e.session, e.task, "permission", "done", "answered", "allow", "", "tag", at)
+	last := e.command("answered", "deny", "the model failed", "tag")
+	got := e.lines()
+	assert.Equal(t, []WatchmanFeedLine{{Key: fmt.Sprintf("watchman:guard:%d", last),
+		Text: "**Commands** · 1 sent back to rewrite · 1 left for you (Bash · tag)"}}, got)
+}
+
+func TestFeed_StatusLines(t *testing.T) {
+	e := newFeedEnv(t)
+	var want []WatchmanFeedLine
+	for i, c := range []struct{ from, to, actor, text string }{
+		{"", "todo", "agent", "**New task** · #%d task"},
+		{"", "in_progress", "system", "**New task** · #%d task · automatic"},
+		{"todo", "in_progress", "agent", "**In progress** · #%d task"},
+		{"in_progress", "in_review", "agent", "**In review** · #%d task"},
+		{"in_review", "done", "system", "**Done** · #%d task · automatic"},
+		{"done", "blocked", "agent", "**Blocked** · #%d task"},
+		{"blocked", "dismissed", "agent", "**Dismissed** · #%d task"},
+		{"dismissed", "todo", "system", "**Back to to-do** · #%d task · automatic"},
+	} {
+		id := e.change(e.task, c.from, c.to, c.actor, checkinT0.Add(time.Duration(i)*time.Second))
+		want = append(want, WatchmanFeedLine{Key: fmt.Sprintf("watchman:status:%d", id), Text: fmt.Sprintf(c.text, e.task)})
+	}
+	e.change(e.task, "todo", "snoozed", "agent", feedNow) // no line of its own
+	got := e.lines()
+	assert.Equal(t, want, got)
+	for _, l := range got {
+		assert.NotContains(t, l.Text, "Watchman")
+	}
+}
+
+func TestFeed_StatusSkips(t *testing.T) {
+	e := newFeedEnv(t)
+	at := checkinT0.Add(time.Minute)
+	parent, outside, nested := e.child(e.goal), e.child(0), e.child(e.goal)
+	leaf := e.child(parent)
+	plantGoal(t, e.d, nested)
+	e.exec(`UPDATE watchman_goals SET reached_at = ? WHERE target_id = ?`, wmTime(at), nested)
+	underNested := e.child(nested)
+
+	e.change(e.task, "todo", "in_progress", "owner", at)
+	e.change(e.task, "todo", "in_progress", "agent", checkinT0.Add(-time.Second))
+	for _, target := range []int64{e.goal, parent, outside, nested, underNested} {
+		e.change(target, "todo", "in_progress", "agent", at)
+	}
+	e.note(fmt.Sprintf("watchman:status:%d", e.change(e.task, "todo", "done", "agent", at)))
+	assert.Empty(t, e.feed())
+
+	e.change(leaf, "todo", "in_progress", "agent", at)
+	assert.Equal(t, []string{fmt.Sprintf("**In progress** · #%d task", leaf)}, e.texts())
+}
+
+func TestFeed_StatusCap(t *testing.T) {
+	e := newFeedEnv(t)
+	var ids []int64
+	for i := range 25 {
+		ids = append(ids, e.change(e.task, "todo", "in_progress", "agent", checkinT0.Add(time.Duration(i)*time.Second)))
+	}
+	for _, want := range [][]int64{ids[:20], ids[20:]} {
+		var keys []string
+		for _, l := range e.lines() {
+			keys = append(keys, l.Key)
+		}
+		require.Len(t, keys, len(want))
+		for i, id := range want {
+			assert.Equal(t, fmt.Sprintf("watchman:status:%d", id), keys[i])
+			e.note(keys[i])
+		}
+	}
+	assert.Empty(t, e.feed())
+}
+
+func TestFeed_UndoneChangeGivesASecondLine(t *testing.T) {
+	e := newFeedEnv(t)
+	e.change(e.task, "todo", "in_progress", "agent", checkinT0.Add(time.Second))
+	e.note(e.lines()[0].Key)
+	e.change(e.task, "in_progress", "done", "agent", checkinT0.Add(2*time.Second))
+	e.note(e.lines()[0].Key)
+	e.change(e.task, "done", "in_progress", "agent", checkinT0.Add(3*time.Second))
+	assert.Equal(t, []string{fmt.Sprintf("**In progress** · #%d task", e.task)}, e.texts())
+}
+
+func TestFeed_TitlesAreOneLine(t *testing.T) {
+	e := newFeedEnv(t)
+	for _, from := range []string{"", "todo"} {
+		for _, to := range []string{"todo", "in_progress", "in_review", "done", "blocked", "dismissed"} {
+			for _, actor := range []string{"agent", "system"} {
+				e.change(e.task, from, to, actor, checkinT0.Add(time.Minute))
+			}
+		}
+	}
+	got, err := e.d.WatchmanFeed(context.Background(), feedNow, func(s string) string { return "‹" + s + "›" })
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	require.Len(t, got[0].Lines, 20)
+	for _, l := range got[0].Lines {
+		assert.Contains(t, l.Text, fmt.Sprintf(" · #%d ‹task›", e.task))
+	}
+}
+
+// The command line stands among the status lines by the time of its last command.
+func TestFeed_LinesAreOldestFirst(t *testing.T) {
+	e := newFeedEnv(t)
+	e.change(e.task, "todo", "in_progress", "agent", checkinT0.Add(30*time.Second))
+	e.command("answered", "allow", "", "tag") // at one minute
+	e.change(e.task, "in_progress", "done", "agent", checkinT0.Add(90*time.Second))
+	assert.Equal(t, []string{
+		fmt.Sprintf("**In progress** · #%d task", e.task),
+		"**Commands** · 1 allowed once",
+		fmt.Sprintf("**Done** · #%d task", e.task),
+	}, e.texts())
+}
+
+// A goal handed over by its session is one too, from that session's hand-over.
+func TestFeed_GoalArmedByItsSession(t *testing.T) {
+	e := newFeedEnv(t)
+	at := checkinT0.Add(5 * time.Minute)
+	e.exec(`DELETE FROM watchman_arming`)
+	require.NoError(t, e.d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: e.session, ArmedAt: at, ArmedBy: "desktop"}))
+	e.change(e.task, "todo", "in_progress", "agent", at.Add(-time.Second))
+	assert.Empty(t, e.feed())
+	e.change(e.task, "in_progress", "done", "agent", at.Add(time.Second))
+	assert.Equal(t, []string{fmt.Sprintf("**Done** · #%d task", e.task)}, e.texts())
+}
+
+func TestFeed_UnarmedOrReachedGoalGivesNothing(t *testing.T) {
+	for name, stmt := range map[string]string{
+		"unarmed": `DELETE FROM watchman_arming`,
+		"reached": `UPDATE watchman_goals SET reached_at = '2026-12-14T09:05:00Z'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newFeedEnv(t)
+			e.command("answered", "allow", "", "tag")
+			e.change(e.task, "todo", "in_progress", "agent", checkinT0.Add(time.Minute))
+			require.Len(t, e.lines(), 2)
+			valid := func(cursor int64) (armed, holds bool) {
+				require.NoError(t, e.d.WithTx(func(tx *sql.Tx) (err error) {
+					armed, holds, err = WatchmanFeedStillValidTx(context.Background(), tx, e.goal, cursor)
+					return err
+				}))
+				return armed, holds
+			}
+			armed, holds := valid(0)
+			assert.True(t, armed && holds)
+			e.note("watchman:guard:1")
+			armed, holds = valid(0)
+			assert.True(t, armed)
+			assert.False(t, holds, "the cursor moved")
+
+			e.exec(stmt)
+			assert.Empty(t, e.feed())
+			armed, _ = valid(1)
+			assert.False(t, armed)
+		})
+	}
+}

@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -487,18 +486,14 @@ func itemEvent(ev *TimelineEvent, id int64, question, choice, outcome string) {
 	}
 }
 
-var guardWord = regexp.MustCompile(`^[\w.-]+$`)
-
-// GuardText is the limit and the tool of a guard item's question, which
-// the guard hook stores as "<limit> — <tool>: <command>". The command, which
-// only Redact has cleaned, goes neither to the phone nor into a prompt.
+// GuardText is the limit and the tool of a guard item's question
+// (db.GuardCallName); the command goes neither to the phone nor into a prompt.
 func GuardText(question string) string {
-	limit, call, _ := strings.Cut(question, " — ")
-	tool, _, named := strings.Cut(call, ":")
+	limit, tool := db.GuardCallName(question)
 	switch {
-	case call == "" || !guardWord.MatchString(limit):
+	case limit == "":
 		return "guard"
-	case !named || !guardWord.MatchString(tool):
+	case tool == "":
 		return limit
 	}
 	return limit + " — " + tool
