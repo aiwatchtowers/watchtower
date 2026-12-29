@@ -83,10 +83,20 @@ func runConnectHosts(t *testing.T, args ...string) connectHostsOut {
 	return got
 }
 
+// Every service's printed list is the one its grant row gets, and none of
+// them is refused as bad arguments.
 func TestConnectHosts_SameListAsTheGrant(t *testing.T) {
-	connectGrantFixture(t)
-	for service, want := range playbookHosts(t) {
-		assert.Equal(t, want, runConnectHosts(t, "--service", service).Hosts, service)
+	for service := range playbookHosts(t) {
+		t.Run(service, func(t *testing.T) {
+			database, _ := connectGrantFixture(t)
+			printed := runConnectHosts(t, "--service", service).Hosts
+			out, err := runBrowserCmd(t, "connect-grant", "--service", service)
+			require.NoError(t, err, out)
+			g, ok, err := database.LatestBrowserGrant(context.Background(), agentbrowser.ConnectKey(7))
+			require.NoError(t, err)
+			require.True(t, ok)
+			assert.Equal(t, printed, g.GrantedDomains)
+		})
 	}
 }
 
@@ -239,6 +249,9 @@ func TestConnectGrant_DomainsAreThePlaybooks(t *testing.T) {
 	grant, _, err := browserCmd.Find([]string{"connect-grant"})
 	require.NoError(t, err)
 	require.True(t, grant.Hidden)
+	hosts, _, err := browserCmd.Find([]string{"connect-hosts"})
+	require.NoError(t, err)
+	require.True(t, hosts.Hidden)
 	names := func(set *pflag.FlagSet) (out []string) {
 		set.VisitAll(func(f *pflag.Flag) {
 			if f.Name != "help" {
@@ -285,13 +298,64 @@ func TestConnectGrant_PrintsTheOutcome(t *testing.T) {
 func TestConnectGrant_DBPath(t *testing.T) {
 	database, _ := connectGrantFixture(t)
 	other := filepath.Join(t.TempDir(), "other.db")
-	out, err := runBrowserCmd(t, "connect-grant", "--service", "slack", "--db-path", other)
-	require.NoError(t, err, out)
-	assert.Zero(t, connectGrantRows(t, database))
 	opened, err := db.Open(other)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = opened.Close() })
+	out, err := runBrowserCmd(t, "connect-grant", "--service", "slack", "--db-path", other)
+	require.NoError(t, err, out)
+	assert.Zero(t, connectGrantRows(t, database))
 	assert.Equal(t, 1, connectGrantRows(t, opened))
+}
+
+func TestConnectGrant_DBPathMissing(t *testing.T) {
+	database, desk := connectGrantFixture(t)
+	dir := t.TempDir()
+	out, err := runBrowserCmd(t, "connect-grant", "--service", "slack", "--db-path", filepath.Join(dir, "absent.db"))
+	require.ErrorIs(t, err, fs.ErrNotExist)
+	assert.ErrorContains(t, err, "--db-path")
+	var ec *exitCodeError
+	assert.NotErrorAs(t, err, &ec, "exit 1")
+	assert.NotContains(t, out, "granted")
+	left, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	assert.Empty(t, left)
+	assert.Zero(t, connectGrantRows(t, database))
+	assert.Zero(t, desk.Dials())
+}
+
+// A database that does not open answers as the dialing verbs do.
+func TestConnectGrant_LockedDatabase(t *testing.T) {
+	w := newKeyWorkspace(t)
+	w.writePlaintext(t)
+	holdDatabaseFile(t, w.dbPath)
+	for _, marker := range agentEnvMarkers {
+		t.Setenv(marker, "")
+	}
+	t.Setenv(connectBrowserEnv, "7")
+	t.Setenv(connectwire.TokenEnv, connectTestToken)
+	t.Cleanup(resetBrowserFlags)
+	prev := browserDial
+	t.Cleanup(func() { browserDial = prev })
+	noDesktop := &browserwire.Error{Code: browserwire.CodeNoDesktop, Message: browserwire.MsgNoDesktop}
+	for _, c := range []struct {
+		name string
+		dial func(context.Context, string, browserwire.Hello) (*browserwire.Client, error)
+		exit int
+		want string
+	}{
+		{"no Desktop", func(context.Context, string, browserwire.Hello) (*browserwire.Client, error) { return nil, noDesktop },
+			3, browserwire.MsgNoDesktop},
+		{"Desktop running", wiretest.New(t, "inst-a").Dial, 1, msgBrowserDatabaseBusy},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			browserDial = c.dial
+			code, stdout, stderr := execKeyCLI(t, browserCmd.Commands(), "", "browser", "connect-grant", "--service", "slack")
+			assert.Equal(t, c.exit, code)
+			assert.Contains(t, stderr, c.want)
+			assert.Empty(t, stdout)
+			assert.NotContains(t, stderr, connectTestToken)
+		})
+	}
 }
 
 func TestConnectGrant_UnknownService(t *testing.T) {
@@ -327,8 +391,32 @@ func TestBrowserLog_Connect(t *testing.T) {
 	assert.Equal(t, []string{"2026-12-29", "10:00:00", "open", "docs.example.com", "12", "ok"}, strings.Fields(lines[0]))
 	assert.Equal(t, []string{"2026-12-29", "10:00:01", "act", "-", "0", "unfinished"}, strings.Fields(lines[1]))
 
-	for _, args := range [][]string{{"--session", "42"}, {"--chat", "9"}} {
+	for _, args := range [][]string{{"--session", "42"}, {"--chat", "9"}, {"--session", "0"}, {"--session", "-1"}, {"--chat", "0"}} {
 		_, err := runBrowserCmd(t, append([]string{"log", "--connect"}, args...)...)
 		assert.ErrorContains(t, err, "not both", args)
 	}
+}
+
+func TestBrowserLog_ConnectSaysWhenRowsAreCut(t *testing.T) {
+	database := writeActionsConfig(t)
+	prev := connectLogRows
+	connectLogRows = 2
+	t.Cleanup(func() { connectLogRows = prev })
+	add := func(tool string) {
+		require.NoError(t, database.InsertBrowserAudit(context.Background(), db.BrowserAuditRow{ConnectRun: 7, Tool: tool, CreatedAt: time.Unix(0, 0)}))
+	}
+	logLines := func() []string {
+		out, err := runBrowserCmd(t, "log", "--connect")
+		require.NoError(t, err, out)
+		return strings.Split(strings.TrimRight(out, "\n"), "\n")
+	}
+	add("open")
+	add("read")
+	assert.Len(t, logLines(), 2, "as many as the cap: nothing is cut")
+	add("act")
+	lines := logLines()
+	require.Len(t, lines, 3)
+	assert.Contains(t, lines[0], "read")
+	assert.Contains(t, lines[1], "act")
+	assert.Equal(t, "older calls are not shown: these are the newest 2", lines[2])
 }

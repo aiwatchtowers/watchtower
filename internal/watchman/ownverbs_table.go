@@ -26,7 +26,7 @@ var ownCommands = []ownCommand{
 	{path: "automations preview"}, {path: "automations push"}, {path: "automations push-resolve"}, {path: "automations reply"}, {path: "automations reset"},
 	{path: "automations save", flags: []string{"--confirm-hash", "--path=builtin:"}},
 	{path: "automations session-ended"}, {path: "automations session-launched"}, {path: "automations upgrade-builtins"},
-	{path: "browser disable"}, {path: "browser enable"},
+	{path: "browser connect-grant"}, {path: "browser disable"}, {path: "browser enable"},
 	{path: "coach accept"}, {path: "coach decline"}, {path: "coach rollback"}, {path: "coach run"}, {path: "coach sync-prs"},
 	{path: "db encrypt", flags: []string{"--restore-plaintext"}},
 	{path: "db key recovery create"}, {path: "db key recovery forget"}, {path: "db key recovery unlock"},

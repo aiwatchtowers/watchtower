@@ -70,11 +70,20 @@ func runBrowserConnectHosts(cmd *cobra.Command, _ []string) error {
 	}{hosts, agentbrowser.ChromePresent()})
 }
 
+// refuseConnectGrantUnderAgent keeps the grant the owner's Start: no agent
+// gives its own run a browser.
+func refuseConnectGrantUnderAgent() error {
+	if marker := browserAgentMarker(); marker != "" {
+		return fmt.Errorf("refusing to grant a connection's browser under an AI agent (%s is set): only Start in the Watchtower app grants it", marker)
+	}
+	return nil
+}
+
 // runBrowserConnectGrant is the owner's Start of a connect panel: it grants
 // the run's browser the playbooks' sites and installs the grant.
 func runBrowserConnectGrant(cmd *cobra.Command, _ []string) error {
-	if marker := browserAgentMarker(); marker != "" {
-		return fmt.Errorf("refusing to grant a connection's browser under an AI agent (%s is set): only Start in the Watchtower app grants it", marker)
+	if err := refuseConnectGrantUnderAgent(); err != nil {
+		return err
 	}
 	run, err := connectBrowserRun(os.Getenv)
 	if err != nil {
@@ -99,10 +108,14 @@ func runBrowserConnectGrant(cmd *cobra.Command, _ []string) error {
 			return err
 		}
 		path = cfg.DBPath()
+	} else if _, err := os.Stat(path); err != nil {
+		// Opening would make a new database there, which no Watchtower reads.
+		return fmt.Errorf("--db-path: %w", err)
 	}
 	database, err := db.Open(path)
 	if err != nil {
-		return fmt.Errorf("opening database: %w", err)
+		err = browserOpenError(cmd.Context(), path, fmt.Errorf("opening database: %w", err))
+		return &exitCodeError{code: agentbrowser.ExitCode(err), err: err}
 	}
 	defer database.Close()
 	outcome, err := agentbrowser.GrantConnect(cmd.Context(), agentbrowser.Deps{DB: database, Dial: browserDial,

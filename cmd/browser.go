@@ -259,8 +259,9 @@ func runBrowserStatus(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
-// connectLogRows is how many of the newest connect rows `log --connect` shows.
-const connectLogRows = 1000
+// connectLogRows is how many of the newest connect rows `log --connect` shows;
+// a variable so that a test can lower it.
+var connectLogRows = 1000
 
 // runBrowserLog prints the audit rows of a session, a chat or the connect
 // runs, oldest first: time, tool, host, bytes out, ok — the whole row the
@@ -270,7 +271,7 @@ func runBrowserLog(cmd *cobra.Command, _ []string) error {
 	switch {
 	case flagBrowserSession > 0 && flagBrowserChat > 0:
 		return errors.New("--session or --chat, not both")
-	case flagBrowserConnect && (flagBrowserSession > 0 || flagBrowserChat > 0):
+	case flagBrowserConnect && (cmd.Flags().Changed("session") || cmd.Flags().Changed("chat")):
 		return errors.New("--connect or --session/--chat, not both")
 	case !flagBrowserConnect && flagBrowserSession <= 0 && flagBrowserChat <= 0:
 		return errors.New("--session N (a terminal session id), --chat N (a chat id) or --connect is required")
@@ -283,10 +284,15 @@ func runBrowserLog(cmd *cobra.Command, _ []string) error {
 	ctx := cmd.Context()
 	var whose string
 	var rows []db.BrowserAuditRow
+	cut := false
 	switch {
 	case flagBrowserConnect:
 		whose = "connect runs"
-		rows, err = database.ListBrowserAuditForConnect(ctx, connectLogRows)
+		// One more than is shown tells whether any are left out.
+		rows, err = database.ListBrowserAuditForConnect(ctx, connectLogRows+1)
+		if cut = len(rows) > connectLogRows; cut {
+			rows = rows[:connectLogRows]
+		}
 		slices.Reverse(rows) // read newest first
 	case flagBrowserChat > 0:
 		whose = fmt.Sprintf("chat %d", flagBrowserChat)
@@ -316,6 +322,9 @@ func runBrowserLog(cmd *cobra.Command, _ []string) error {
 			host = "-"
 		}
 		fmt.Fprintf(out, "%s  %-18s  %-30s  %8d  %s\n", r.CreatedAt.Local().Format("2006-01-02 15:04:05"), r.Tool, host, r.BytesOut, status)
+	}
+	if cut {
+		fmt.Fprintf(out, "older calls are not shown: these are the newest %d\n", len(rows))
 	}
 	return nil
 }
