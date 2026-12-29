@@ -466,14 +466,19 @@ func TestCheckin_RestartTakenBackDuringThePreflight(t *testing.T) {
 	assert.Empty(t, fx.fake.startIns)
 }
 
-// TestCheckin_RestartDiesBeforeTheLaunch: the process dies after the hand-over
-// committed and before the host launched the agent. The next process finds the
-// work with the new session and its claim with no outcome; the old session is
-// not restarted, the new one is after the target's retry wait, and only one
-// agent ever runs. The database is copied at that point, so what the dead
-// process would have written later is not in it.
-func TestCheckin_RestartDiesBeforeTheLaunch(t *testing.T) {
-	ctx := context.Background()
+// diedRestart is the next process after one that died in a check-in's restart
+// of in: after the hand-over committed, before the host launched the agent.
+type diedRestart struct {
+	*checkinFx
+	next int64 // the session the hand-over made, never launched
+	ask  int64 // the old session's work, handed over to next
+}
+
+// diedBeforeTheLaunch plays that death. The database is copied at that point,
+// so what the dead process would have written later is not in it: the copy's
+// restart_session row is still executing, in turn checkinTurn.
+func diedBeforeTheLaunch(t *testing.T) diedRestart {
+	t.Helper()
 	fx := newCheckinFx(t)
 	arm(t, fx.d, "target", fx.goal) // so the old session stays Watchman's
 	fx.fake.stopExits = true
@@ -498,18 +503,35 @@ func TestCheckin_RestartDiesBeforeTheLaunch(t *testing.T) {
 	for _, tl := range append(WriteTools(fake.deps()), GoalTools(fake.deps())...) {
 		require.NoError(t, after.reg.Register(tl))
 	}
-	restart := func(id int64) tools.Receipt {
-		rc, err := after.propose(ctx, "restart_session", map[string]any{"session_id": id})
-		require.NoError(t, err)
-		return rc
-	}
+	return diedRestart{checkinFx: after, next: next, ask: ask}
+}
+
+// restart is a check-in's restart of session id that the turn's gate lets by.
+func (d diedRestart) restart(id int64) tools.Receipt {
+	d.t.Helper()
+	rc, err := d.propose(context.Background(), "restart_session", map[string]any{"session_id": id})
+	require.NoError(d.t, err)
+	return rc
+}
+
+// TestCheckin_RestartDiesBeforeTheLaunch: the process dies after the hand-over
+// committed and before the host launched the agent. The next process finds the
+// work with the new session and its claim with no outcome. In a LATER slot (a
+// new turn, so the gate does not count the dead one's write) the old session is
+// not restarted, the new one is after the target's retry wait, and only one
+// agent ever runs. The rerun of the same slot:
+// TestCheckin_RestartDiesBeforeTheLaunch_SameSlotRerun.
+func TestCheckin_RestartDiesBeforeTheLaunch(t *testing.T) {
+	ctx := context.Background()
+	after := diedBeforeTheLaunch(t)
+	fx, d2, fake, next, ask, restart := after.checkinFx, after.d, after.fake, after.next, after.ask, after.restart
 
 	// The daemon's next cycle: the stall watch starts nothing, and the upkeep
 	// names the new session to the guard.
 	deps := checkinTwin(d2, fake.deps())
 	deps.Answerer = askanswer.New(askanswer.Deps{DB: d2, Sessions: noHost{}})
 	watchmanact.NewTwin(deps).CheckStalls(ctx)
-	_, err = watchmanact.RefreshSidecar(ctx, fake.workspace, d2)
+	_, err := watchmanact.RefreshSidecar(ctx, fake.workspace, d2)
 	require.NoError(t, err)
 	raw, err := os.ReadFile(watchmanact.SidecarPath(fake.workspace))
 	require.NoError(t, err)
@@ -521,6 +543,7 @@ func TestCheckin_RestartDiesBeforeTheLaunch(t *testing.T) {
 	assert.Equal(t, 1, after.count(`SELECT COUNT(*) FROM watchman_starts WHERE replaces_session_id = ? AND session_id = ? AND ok = 0 AND failed = 0`, fx.in, next))
 	assert.Equal(t, 1, after.count(`SELECT COUNT(*) FROM watchman_starts`))
 
+	after.nextSlot()
 	rc := restart(fx.in)
 	assert.Equal(t, "failed", rc.Status)
 	assert.Contains(t, rc.Error, "it was restarted, or started by a restart, less than 10 minutes ago")
@@ -540,4 +563,37 @@ func TestCheckin_RestartDiesBeforeTheLaunch(t *testing.T) {
 	assert.Equal(t, "failed", rc.Status)
 	assert.Contains(t, rc.Error, fmt.Sprintf("#%d runs in its worktree already; nothing was started", last))
 	assert.Equal(t, []int64{last}, fake.launched, "one agent")
+}
+
+// TestCheckin_RestartDiesBeforeTheLaunch_SameSlotRerun: the same death, and the
+// slot's rerun, which keeps the dead run's turn id. Its restart of the old
+// session was settled as interrupted, so the gate refuses it for the whole
+// slot; the session that never launched is another subject and is restarted
+// after the target's retry wait. One agent runs.
+func TestCheckin_RestartDiesBeforeTheLaunch_SameSlotRerun(t *testing.T) {
+	after := diedBeforeTheLaunch(t)
+	// As the rerun does under the turn lock, before it reads the chat.
+	n, err := SettleConversation(context.Background(), after.d, filepath.Dir(after.file), after.conv)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	require.Equal(t, 1, after.count(`SELECT COUNT(*) FROM agent_actions WHERE tool = 'restart_session' AND turn_id = ? AND status = 'failed' AND error = ?`,
+		checkinTurn, InterruptedReason))
+
+	after.refused(t, "restart_session", map[string]any{"session_id": after.in}, errCheckinUnknown.Error())
+	assert.Empty(t, after.fake.startIns)
+	rc := after.restart(after.next)
+	assert.Equal(t, "failed", rc.Status)
+	assert.Contains(t, rc.Error, "held by the start limits or a recent failure", "the target's retry wait")
+	assert.Empty(t, after.fake.startIns)
+
+	after.ageStarts()
+	rc = after.restart(after.next)
+	appliedOn(t, rc, nil, "the session that never launched")
+	last := resultOf(t, rc).SessionID
+	assert.NotEqual(t, after.next, last)
+	assert.Equal(t, 1, after.count(`SELECT COUNT(*) FROM owner_asks WHERE id = ? AND session_id = ?`, after.ask, last))
+	after.running(last, 1)
+	after.ageStarts()
+	after.refused(t, "restart_session", map[string]any{"session_id": after.in}, errCheckinUnknown.Error())
+	assert.Equal(t, []int64{last}, after.fake.launched, "one agent")
 }
