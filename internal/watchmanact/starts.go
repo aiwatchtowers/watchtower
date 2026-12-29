@@ -143,6 +143,12 @@ func knownAgent(kind string) string {
 // armed target and the reason.
 var errStartStale = errors.New("the start's reads changed under it")
 
+// errNestedCap refuses a next task (StartReq.NextTask) whose nearest armed
+// target, nested under the DriveRoot, is at its daily cap; its cap card is
+// settled. The DriveRoot's other leaves have a budget of their own, so the
+// drive goes on with the next one.
+var errNestedCap = errors.New("a nested armed target is at its daily cap")
+
 // beforeCapPark runs between canStart's count and the cap park; tests use
 // it to change the world there.
 var beforeCapPark = func() {}
@@ -513,7 +519,8 @@ func (t *Twin) hasRoom(ctx context.Context, r *StartReq) (bool, error) {
 // day on that armed target, the requesting item superseded. Nothing is
 // written when the target was disarmed meanwhile (carded false), or moved
 // under another armed target, or the count there is below the cap now
-// (errStartStale: the item stays open and the next pass decides again).
+// (errStartStale: the item stays open and the next pass decides again). A cap
+// settled on a target nested under r.DriveRoot is errNestedCap.
 func (t *Twin) parkCap(ctx context.Context, r StartReq, now time.Time) (carded bool, err error) {
 	if r.unwanted() {
 		return false, errStartUnwanted
@@ -525,6 +532,8 @@ func (t *Twin) parkCap(ctx context.Context, r StartReq, now time.Time) (carded b
 		return false, err
 	case res == db.WatchmanCapMoved || res == db.WatchmanCapBelowCap:
 		return false, fmt.Errorf("%w: target %d, armed target %d: %s", errStartStale, r.TargetID, r.root, res)
+	case r.goal() != r.root:
+		return res == db.WatchmanCapCarded, errNestedCap
 	}
 	return res == db.WatchmanCapCarded, nil
 }
@@ -562,8 +571,8 @@ func (t *Twin) lockStarts(keys ...int64) (release func(), ok bool) {
 // start that failed short of that final card, for a read that failed, for
 // errStartStale (a read changed under it — the cap at the park, the armed
 // target at the claim — or a restart met another start under way: nothing
-// settled, try again next pass), for checkoutBusyError, or for
-// errStartUnwanted.
+// settled, try again next pass), for checkoutBusyError, for
+// errStartUnwanted, or, with r.DriveRoot, for errNestedCap.
 //
 // The card writer finishes the requesting item without a lease check: a
 // caller whose own finish of that item then reports a stale lease treats it

@@ -121,20 +121,21 @@ func (t *Twin) driveTarget(ctx context.Context, a db.WatchmanArmedTarget) error 
 }
 
 // driveLeaves starts a session on the first of leaves (the eligible ones of a,
-// in board order) that a merge or a hand-over in flight does not hold and
-// whose tries are not spent; at most one start a pass. A leaf passed over, or
+// in board order) that nothing holds (leafHeld) and whose tries are not spent;
+// at most one start a pass. A leaf passed over, or
 // one whose start fails, holds only itself: its claim keeps it off the next
-// pass's list, which then takes the next leaf. The start path refuses at
-// parallel_sessions and at the daily cap.
+// pass's list, which then takes the next leaf. A leaf whose own armed target,
+// nested under a, is at its daily cap is passed over too (errNestedCap). The
+// start path refuses the rest at a's parallel_sessions and daily cap.
 func (t *Twin) driveLeaves(ctx context.Context, a db.WatchmanArmedTarget, leaves []db.Target) error {
 	if held, err := t.d.DB.WatchmanDriveHeld(ctx, a.TargetID); err != nil || held {
 		return err
 	}
 	for _, l := range leaves {
 		leaf := int64(l.ID)
-		if busy, err := t.d.DB.WatchmanLeafBusy(ctx, leaf); err != nil {
+		if held, err := t.leafHeld(ctx, a.TargetID, leaf); err != nil {
 			return err
-		} else if busy {
+		} else if held {
 			continue
 		}
 		r := StartReq{WorkbenchID: a.WorkbenchID, TargetID: leaf, Cause: db.WatchmanStartDrive, Brief: fmt.Sprintf("Work on target #%d", leaf),
@@ -157,10 +158,45 @@ func (t *Twin) driveLeaves(ctx context.Context, a db.WatchmanArmedTarget, leaves
 				return err
 			}
 		}
-		_, _, err = t.startForTarget(ctx, r)
+		if _, _, err = t.startForTarget(ctx, r); errors.Is(err, errNestedCap) {
+			continue
+		}
 		return noStaleErr(err)
 	}
 	return nil
+}
+
+// leafHeld reports whether an eligible leaf of the goal root is not the
+// drive's now: a merge or a hand-over on it is in flight, a session works a
+// group it is in, or a session whose launch got no answer (the daemon died in
+// it) turns out to run, or the session host cannot tell. The claim reads the
+// first two again; the last is the host's, asked before the transaction.
+func (t *Twin) leafHeld(ctx context.Context, root, leaf int64) (bool, error) {
+	if busy, err := t.d.DB.WatchmanLeafBusy(ctx, leaf); err != nil || busy {
+		return busy, err
+	}
+	now := t.d.Clock()
+	if taken, err := t.d.DB.WatchmanGroupTaken(ctx, root, leaf, now); err != nil || taken {
+		return taken, err
+	}
+	if t.d.Live == nil {
+		return false, nil
+	}
+	lost, err := t.d.DB.WatchmanLostLaunches(ctx, root, leaf, now)
+	if err != nil {
+		return false, err
+	}
+	for _, id := range lost {
+		run, ok, err := t.d.Live(ctx, id)
+		if err != nil {
+			log.Printf("watchman twin: drive: leaf %d: reading the live run of session %d: %v", leaf, id, err)
+			return true, nil
+		}
+		if ok && !run.Exited {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // TargetLive is the start path's live check (TwinDeps.LiveForTarget in the

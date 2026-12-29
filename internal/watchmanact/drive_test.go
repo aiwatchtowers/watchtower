@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
 )
 
@@ -838,6 +839,113 @@ func TestDrive_NestedArmedTargetsDriveOnce(t *testing.T) {
 			e.wantLeafStarts(task)
 		})
 	}
+}
+
+// The daily cap of a nested armed target holds only the leaves under it: the
+// outer goal, with a budget of its own, goes on with its next leaf, one a pass,
+// and the cap has its one card.
+func TestDrive_NestedCapLetsTheOuterGoalGoOn(t *testing.T) {
+	e := newDriveEnv(t)
+	inner := e.leaf("inner group", "todo")
+	e.armTarget(inner)
+	capped := e.leafUnder(inner, "capped", "todo")
+	e.leafUnder(inner, "capped too", "todo")
+	a, b := e.leaf("a", "todo"), e.leaf("b", "todo")
+	for range MaxStartsPerDay {
+		_, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: capped, RootID: inner,
+			Cause: db.WatchmanStartRestart, StartedAt: e.now().Add(-time.Hour)}, MaxStartsPerDay, e.now().Add(-startWindow))
+		e.must(err)
+		require.True(t, ok)
+	}
+	e.drive()
+	e.wantLeafStarts(a)
+	e.drive()
+	e.wantLeafStarts(a, b)
+	var cards int
+	e.must(e.db.QueryRow(`SELECT COUNT(*) FROM watchman_items WHERE kind = 'drive' AND category = ?`, db.WatchmanCardCap).Scan(&cards))
+	assert.Equal(t, 1, cards)
+}
+
+// The daemon died between the row of a leaf's session and its launch: the
+// row names no run, so once its claim is no longer in flight the leaf is
+// started again, by the retry rule. A run the session host still holds, or a
+// host that cannot say, keeps the leaf; the other leaves go on meanwhile.
+func TestDrive_LostLaunchIsStartedAgain(t *testing.T) {
+	lost := func(t *testing.T) (e *driveEnv, session, leaf, other int64) {
+		e = newDriveEnv(t)
+		leaf, other = e.leaf("lost", "todo"), e.leaf("other", "todo")
+		session = e.newSession(leaf)
+		_, err := e.db.Exec(`UPDATE terminal_sessions SET agent_state = NULL, agent_state_at = NULL WHERE id = ?`, session)
+		e.must(err)
+		_, err = e.db.Exec(`INSERT INTO watchman_starts (target_id, cause, started_at, ok, failed, session_id) VALUES (?, ?, ?, 0, 0, ?)`,
+			leaf, db.WatchmanStartDrive, e.now().UTC().Format(time.RFC3339), session)
+		e.must(err)
+		return e, session, leaf, other
+	}
+	setLive := func(e *driveEnv, session int64, live bool) {
+		e.port.mu.Lock()
+		defer e.port.mu.Unlock()
+		if live {
+			e.port.live[session] = true
+		} else {
+			delete(e.port.live, session)
+		}
+	}
+	t.Run("no run", func(t *testing.T) {
+		e, session, leaf, other := lost(t)
+		setLive(e, session, false)
+		e.drive()
+		e.wantLeafStarts(other)
+		e.advance(db.WatchmanStartInFlight)
+		e.drive()
+		e.wantLeafStarts(other, leaf)
+		e.advance(db.WatchmanStartInFlight)
+		e.drive()
+		e.wantLeafStarts(other, leaf) // its new session keeps it
+	})
+	t.Run("a live run", func(t *testing.T) {
+		e, session, leaf, other := lost(t)
+		e.advance(db.WatchmanStartInFlight)
+		e.drive()
+		e.drive()
+		e.wantLeafStarts(other)
+		setLive(e, session, false)
+		e.drive()
+		e.wantLeafStarts(other, leaf)
+	})
+	t.Run("the host cannot say", func(t *testing.T) {
+		e, session, _, other := lost(t)
+		read := e.twin.d.Live
+		e.twin.d.Live = func(ctx context.Context, id int64) (askanswer.LiveRun, bool, error) {
+			if id == session {
+				return askanswer.LiveRun{}, false, errors.New("the host is gone")
+			}
+			return read(ctx, id)
+		}
+		// The room is counted by another reader; here only the leaf's own.
+		e.twin.d.LiveForTarget = func(context.Context, int64, int64) ([]int64, error) { return nil, nil }
+		e.advance(db.WatchmanStartInFlight)
+		e.drive()
+		e.drive()
+		e.wantLeafStarts(other)
+	})
+}
+
+// A session on a group works the group's leaves, so the drive starts none of
+// them beside it; the leaf outside the group starts, and the group's once
+// that session finished.
+func TestDrive_GroupSessionKeepsItsLeaves(t *testing.T) {
+	e := newDriveEnv(t)
+	group := e.leaf("group", "todo")
+	first := e.leafUnder(group, "first", "todo")
+	outside := e.leaf("outside", "todo")
+	session := e.newSession(group)
+	e.drive()
+	e.drive()
+	e.wantLeafStarts(outside)
+	e.finishSession(session)
+	e.drive()
+	e.wantLeafStarts(outside, first)
 }
 
 func TestDrive_CapReachedParksOnceNoStart(t *testing.T) {

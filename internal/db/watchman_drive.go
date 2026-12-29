@@ -152,8 +152,8 @@ func watchmanLeafBusyOn(ctx context.Context, q Querier, leafID int64) (bool, err
 // WatchmanEligibleLeaves are the leaves under rootID the drive may start a
 // session on at now, in board order: the open ones (WatchmanOpenLeaves) that
 // nobody has — no unfinished agent session bound to them (the row a failed
-// launch left, with no run behind it, is none), and no start of any
-// cause claimed for them within WatchmanStartInFlight, made or failed. So a
+// or a lost launch left, with no run behind it, is none: the caller asks the
+// host about a lost one, WatchmanLostLaunches), and no start of any cause claimed for them within WatchmanStartInFlight, made or failed. So a
 // leaf leaves the list at the claim, not when its agent sets it in progress.
 func (db *DB) WatchmanEligibleLeaves(ctx context.Context, rootID int64, now time.Time) ([]Target, error) {
 	return watchmanEligibleLeavesOn(ctx, db, rootID, now)
@@ -162,20 +162,91 @@ func (db *DB) WatchmanEligibleLeaves(ctx context.Context, rootID int64, now time
 // watchmanEligibleLeavesOn is WatchmanEligibleLeaves read through q.
 func watchmanEligibleLeavesOn(ctx context.Context, q Querier, rootID int64, now time.Time) ([]Target, error) {
 	return watchmanOpenLeavesOn(ctx, q, rootID, `
-		AND NOT EXISTS (SELECT 1 FROM terminal_sessions ts WHERE ts.target_id = targets.id AND ts.finished_at IS NULL
-			AND ts.kind <> 'shell' AND ts.`+NotDeletingSQL+` AND NOT (`+watchmanLaunchFailedSQL+`))
+		AND NOT EXISTS (SELECT 1 FROM terminal_sessions ts WHERE ts.target_id = targets.id AND `+watchmanHoldsWorkSQL+` AND ts.`+NotDeletingSQL+`)
 		AND NOT EXISTS (SELECT 1 FROM watchman_starts st WHERE st.target_id = targets.id AND st.started_at > ?3)`,
 		wmTime(now.Add(-WatchmanStartInFlight)))
 }
 
+// watchmanLostLaunchSQL is a terminal_sessions row ts whose Watchman start
+// died between the row and the launch's answer: its claim, older than ?3 (now
+// less WatchmanStartInFlight), has no outcome, and no run ever reported on the
+// row. A run whose agent reports nothing may still live behind it: only the
+// session host can say. (agent_turns is no sign: the brief's claim is written
+// before the launch.)
+const watchmanLostLaunchSQL = `ts.agent_state_at IS NULL AND ts.agent_cwd IS NULL AND ts.agent_transcript_path IS NULL
+	AND EXISTS (SELECT 1 FROM watchman_starts lost WHERE lost.session_id = ts.id AND lost.ok = 0 AND lost.failed = 0 AND lost.started_at <= ?3)`
+
+// watchmanHoldsWorkSQL is an unfinished agent session ts that keeps the work it
+// is bound to from the drive: neither a failed launch's row nor a lost one's.
+// Each query adds NotDeletingSQL itself, where the guard on deleting rows
+// sees it.
+const watchmanHoldsWorkSQL = `ts.finished_at IS NULL AND ts.kind <> 'shell'
+	AND NOT (` + watchmanLaunchFailedSQL + `) AND NOT (` + watchmanLostLaunchSQL + `)`
+
+// watchmanGroupsCTE is the groups between leaf ?1 and the goal ?2: the leaf's
+// ancestors strictly below the goal. UNION ends the walk of a parent loop.
+const watchmanGroupsCTE = `WITH RECURSIVE groups_above(id) AS (
+		SELECT parent_id FROM targets WHERE id = ?1 AND id <> ?2 AND parent_id <> ?2
+		UNION
+		SELECT t.parent_id FROM targets t JOIN groups_above g ON t.id = g.id WHERE t.parent_id <> ?2
+	)`
+
+// WatchmanGroupTaken reports whether a session holds a group between leafID
+// and the goal root at now: it was told to work every leaf of its group, so
+// the drive starts none of them beside it. A session on the goal itself takes
+// one place of parallel_sessions and no leaf (spec 2026-12-29-watchman-manager
+// §4.2).
+func (db *DB) WatchmanGroupTaken(ctx context.Context, root, leafID int64, now time.Time) (bool, error) {
+	return watchmanGroupTakenOn(ctx, db, root, leafID, now)
+}
+
+// watchmanGroupTakenOn is WatchmanGroupTaken read through q.
+func watchmanGroupTakenOn(ctx context.Context, q Querier, root, leafID int64, now time.Time) (bool, error) {
+	var taken bool
+	if err := q.QueryRowContext(ctx, watchmanGroupsCTE+` SELECT EXISTS (SELECT 1 FROM terminal_sessions ts
+		WHERE ts.target_id IN (SELECT id FROM groups_above) AND `+watchmanHoldsWorkSQL+` AND ts.`+NotDeletingSQL+`)`,
+		leafID, root, wmTime(now.Add(-WatchmanStartInFlight))).Scan(&taken); err != nil {
+		return false, fmt.Errorf("reading the sessions on the groups of target %d: %w", leafID, err)
+	}
+	return taken, nil
+}
+
+// WatchmanLostLaunches are the unfinished sessions on leafID, or on a group
+// between it and the goal root, whose start got no answer and which never
+// reported (watchmanLostLaunchSQL), by id: they hold the leaf only while the
+// session host has their run.
+func (db *DB) WatchmanLostLaunches(ctx context.Context, root, leafID int64, now time.Time) ([]int64, error) {
+	return readSessionIDs(ctx, db, watchmanGroupsCTE+` SELECT ts.id FROM terminal_sessions ts
+		WHERE (ts.target_id = ?1 OR ts.target_id IN (SELECT id FROM groups_above)) AND ts.finished_at IS NULL AND ts.kind <> 'shell'
+			AND ts.`+NotDeletingSQL+` AND `+watchmanLostLaunchSQL+`
+		ORDER BY ts.id`, leafID, root, wmTime(now.Add(-WatchmanStartInFlight)))
+}
+
+// targetUnderOn reports whether targetID is top or below it, read through q.
+// UNION ends the walk of a parent loop.
+func targetUnderOn(ctx context.Context, q Querier, targetID, top int64) (bool, error) {
+	var under bool
+	if err := q.QueryRowContext(ctx, `WITH RECURSIVE up(id) AS (
+			SELECT ?1
+			UNION
+			SELECT t.parent_id FROM targets t JOIN up ON t.id = up.id WHERE t.parent_id IS NOT NULL
+		) SELECT EXISTS (SELECT 1 FROM up WHERE id = ?2)`, targetID, top).Scan(&under); err != nil {
+		return false, fmt.Errorf("reading whether target %d is under %d: %w", targetID, top, err)
+	}
+	return under, nil
+}
+
 // watchmanNextTaskFreeOn reports whether the drive of root may still start a
 // session on leafID at now: the caller's look, read again through the claim's
-// transaction.
+// transaction (all but the host's word on a lost launch).
 func watchmanNextTaskFreeOn(ctx context.Context, q Querier, root, leafID int64, now time.Time) (bool, error) {
 	if landing, err := watchmanTargetBusyOn(ctx, q, root); err != nil || landing {
 		return false, err
 	}
 	if busy, err := watchmanLeafBusyOn(ctx, q, leafID); err != nil || busy {
+		return false, err
+	}
+	if taken, err := watchmanGroupTakenOn(ctx, q, root, leafID, now); err != nil || taken {
 		return false, err
 	}
 	leaves, err := watchmanEligibleLeavesOn(ctx, q, leafID, now)
@@ -253,8 +324,9 @@ func WatchmanSubtreeSessionsIn(ctx context.Context, q Querier, targetID int64) (
 		ORDER BY ts.id`, targetID)
 }
 
-func readSessionIDs(ctx context.Context, q Querier, query string, targetID int64) ([]int64, error) {
-	rows, err := q.QueryContext(ctx, query, targetID)
+// readSessionIDs runs query with targetID as ?1 and args after it.
+func readSessionIDs(ctx context.Context, q Querier, query string, targetID int64, args ...any) ([]int64, error) {
+	rows, err := q.QueryContext(ctx, query, append([]any{targetID}, args...)...)
 	if err != nil {
 		return nil, fmt.Errorf("reading the sessions of target %d: %w", targetID, err)
 	}

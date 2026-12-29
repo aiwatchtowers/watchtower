@@ -325,7 +325,7 @@ const (
 	WatchmanClaimMade     WatchmanClaim = iota // a row was written
 	WatchmanClaimCapped                        // the daily cap is reached
 	WatchmanClaimDisarmed                      // the target (and its ancestors) is no longer armed
-	WatchmanClaimMoved                         // the target's nearest armed ancestor changed since the caller read it
+	WatchmanClaimMoved                         // the target's nearest armed ancestor changed since the caller read it, or it left the DriveRoot
 	WatchmanClaimHeld                          // a next task's start, and the drive is held (WatchmanDriveHeld)
 	WatchmanClaimAtLimit                       // the goal has parallel_sessions live sessions, or (Alone) its target has one
 	WatchmanClaimTaken                         // a next task's start, and its leaf is no longer free (watchmanNextTaskFreeOn)
@@ -334,9 +334,9 @@ const (
 // ClaimWatchmanStartArmed is ClaimWatchmanStart with the target's nearest
 // armed ancestor re-read inside the same write transaction: an owner's Take
 // back since the caller's own check (none left) is WatchmanClaimDisarmed, and
-// a target moved under another armed target (one other than s.RootID) is
-// WatchmanClaimMoved — never a claim or a cap, so the count and the arming
-// read the same tree. A next task's start held by a plugin stop recorded since the
+// a target moved under another armed target (one other than s.RootID), or a
+// next task's no longer under s.DriveRoot, is WatchmanClaimMoved — never a
+// claim or a cap, so the count and the arming read the same tree. A next task's start held by a plugin stop recorded since the
 // caller's look is WatchmanClaimHeld, and one whose leaf was taken since then
 // is WatchmanClaimTaken, so two passes never start one leaf twice. Unless
 // s.Replacing, the claim also counts, in the same transaction, the goal's live sessions and the starts in
@@ -387,6 +387,15 @@ func (db *DB) claimWatchmanStart(ctx context.Context, s WatchmanStart, limit int
 	if s.NextTask {
 		if s.DriveRoot != 0 {
 			goal = s.DriveRoot
+		}
+		if goal != root { // root was read as an ancestor just now, the goal was not
+			under, err := targetUnderOn(ctx, tx, s.TargetID, goal)
+			if err != nil {
+				return 0, WatchmanClaimCapped, err
+			}
+			if !under {
+				return 0, WatchmanClaimMoved, nil
+			}
 		}
 		held, err := watchmanDriveHeldOn(ctx, tx, goal)
 		if err != nil {

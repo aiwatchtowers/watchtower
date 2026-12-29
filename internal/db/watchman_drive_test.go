@@ -216,14 +216,28 @@ func TestWatchmanEligibleLeaves(t *testing.T) {
 				leaf, wmTime(now.Add(-ago)), ok, failed)
 		}
 	}
+	// started is a session whose row its start's claim, ago old, names.
+	started := func(ago time.Duration, ok, failed int, set string) take {
+		return func(t *testing.T, d *DB, wb, leaf int64) {
+			id := driveSession(t, d, wb, leaf)
+			exec(t, d, `UPDATE terminal_sessions SET `+set+` WHERE id = ?`, id)
+			exec(t, d, `INSERT INTO watchman_starts (target_id, cause, started_at, ok, failed, session_id) VALUES (?, 'drive', ?, ?, ?, ?)`,
+				leaf, wmTime(now.Add(-ago)), ok, failed, id)
+		}
+	}
 	for name, c := range map[string]struct {
 		with take
 		free bool
 	}{
-		"nobody has it":  {func(*testing.T, *DB, int64, int64) {}, true},
-		"in progress":    {status(`status = 'in_progress'`), false},
-		"blocked":        {status(`status = 'blocked'`), false},
-		"held by a step": {status(`blocked_who = 'outside'`), false},
+		"a row that never launched, claimed 10 min ago": {started(10*time.Minute, 0, 0, `title = 'lost'`), true},
+		"a row still launching":                         {started(10*time.Minute-time.Second, 0, 0, `title = 'starting'`), false},
+		"a confirmed start with no report":              {started(time.Hour, 1, 0, `title = 'quiet'`), false},
+		"an unconfirmed start that reported":            {started(time.Hour, 0, 0, `agent_state_at = '2026-12-01T11:00:00Z'`), false},
+		"an unconfirmed start with a folder":            {started(time.Hour, 0, 0, `agent_cwd = '/tmp/acme'`), false},
+		"nobody has it":                                 {func(*testing.T, *DB, int64, int64) {}, true},
+		"in progress":                                   {status(`status = 'in_progress'`), false},
+		"blocked":                                       {status(`status = 'blocked'`), false},
+		"held by a step":                                {status(`blocked_who = 'outside'`), false},
 		"asked about": {func(t *testing.T, d *DB, wb, leaf int64) {
 			exec(t, d, `INSERT INTO owner_asks (project_id, target_id, kind, title) VALUES (?, ?, 'question', 'q?')`, wb, leaf)
 		}, false},
@@ -294,6 +308,24 @@ func TestClaim_NextTaskLeafTakenSinceTheLook(t *testing.T) {
 	}
 }
 
+// A session on a group between the goal and the leaf works the group's leaves:
+// one that came since the drive's look refuses them, not the leaves outside.
+// A finished one, and one on the goal itself, holds none.
+func TestClaim_NextTaskGroupTakenSinceTheLook(t *testing.T) {
+	a := newArmedTree(t)
+	task := SeedTestWorkbenchTarget(t, a.d, a.wb, nullID(a.l1), "task")
+	deep := SeedTestWorkbenchTarget(t, a.d, a.wb, nullID(task), "deep")
+	driveSession(t, a.d, a.wb, a.r)
+	group := driveSession(t, a.d, a.wb, a.l1)
+	next := func(leaf int64) WatchmanStart { return WatchmanStart{TargetID: leaf, NextTask: true, DriveRoot: a.r} }
+	assert.Equal(t, WatchmanClaimTaken, a.limitClaim(t, a.d, next(deep)))
+	assert.Zero(t, a.rows(t, deep), "nothing is written")
+	assert.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, next(a.l2)), "outside the group")
+	_, err := a.d.Exec(`UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`, wmTime(a.now), group)
+	require.NoError(t, err)
+	assert.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, next(deep)), "the group's session finished")
+}
+
 // The final merge of the goal queued since the drive's look refuses the next
 // task: nothing starts under a goal that is landing.
 func TestClaim_NextTaskFinalMergeSinceTheLook(t *testing.T) {
@@ -301,6 +333,21 @@ func TestClaim_NextTaskFinalMergeSinceTheLook(t *testing.T) {
 	_, _, err := a.d.queueWatchmanItemOnce(WatchmanItem{WorkbenchID: a.wb, TargetID: a.r, Kind: "merge", RefKind: "target", RefID: a.r})
 	require.NoError(t, err)
 	assert.Equal(t, WatchmanClaimTaken, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l1, NextTask: true, DriveRoot: a.r}))
+}
+
+// A nested armed target moved under another goal between the drive's look and
+// the claim: the old goal's room says nothing about the new one, so the claim
+// refuses and writes no row; judged on the new goal it is made.
+func TestClaim_NextTaskMovedToAnotherGoalSinceTheLook(t *testing.T) {
+	a := newArmedTree(t)
+	a.arm(t, a.l1)
+	a.arm(t, a.other)
+	a.reparent(t, a.l1, a.other)
+	next := WatchmanStart{TargetID: a.l1, RootID: a.l1, NextTask: true, DriveRoot: a.r}
+	assert.Equal(t, WatchmanClaimMoved, a.limitClaim(t, a.d, next))
+	assert.Zero(t, a.rows(t, a.l1), "nothing is written")
+	next.DriveRoot = a.other
+	assert.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, next))
 }
 
 // A next task under a nested armed target takes a place of the goal the drive
@@ -693,6 +740,9 @@ func TestWatchmanDriveHeld(t *testing.T) {
 		busy, err := s.d.WatchmanTargetBusy(s.root)
 		require.NoError(t, err)
 		assert.False(t, busy, "finishing the target is not held")
+		busy, err = s.d.WatchmanLeafBusy(context.Background(), s.root)
+		require.NoError(t, err)
+		assert.False(t, busy, "no work in flight keeps the target from being finished")
 		require.NoError(t, s.d.RecordHookPluginHeartbeat(s.session, s.wb, "uuid", s.at.Add(time.Second), ""))
 		assert.True(t, s.held(), "a late report of the stopped run")
 
