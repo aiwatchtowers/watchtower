@@ -68,6 +68,21 @@
       "repair_argv": []
     },
     {
+      "id": "agy",
+      "found": true,
+      "skill": true,
+      "mcp": false,
+      "group_prompt": true,
+      "state": "not_set_up",
+      "summary": "Antigravity CLI: not set up",
+      "repair_argv": [
+        "integrate",
+        "agy",
+        "--workbench",
+        "7"
+      ]
+    },
+    {
       "id": "copilot",
       "found": true,
       "skill": true,

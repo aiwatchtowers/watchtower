@@ -186,6 +186,12 @@ func loadWorkbenchBriefFlag(raw string, stderr io.Writer, agent, source string) 
 // an agent's markers, so in practice only a brief run outside a session); its
 // failure goes to stderr (the hook log) and the brief is printed as always.
 func loadWorkbenchBrief(id int64, stderr io.Writer, agent, source string) string {
+	return loadWorkbenchBriefWithin(context.Background(), id, stderr, agent, source)
+}
+
+// loadWorkbenchBriefWithin is loadWorkbenchBrief with its slow parts bounded
+// by ctx too: at its end they give what they have.
+func loadWorkbenchBriefWithin(ctx context.Context, id int64, stderr io.Writer, agent, source string) string {
 	if id <= 0 {
 		return briefUnavailable(id, "is unavailable: no --workbench id given")
 	}
@@ -201,7 +207,7 @@ func loadWorkbenchBrief(id int64, stderr io.Writer, agent, source string) string
 	defer database.Close()
 	noteLocalOnly(localOnlyPath(), cfg.AI.LocalOnly) // for readBriefRecent
 	carryOverWorkflowChecks(database, stderr)
-	return workbenchBriefFrom(context.Background(), database, id, briefReader{agent: agent, source: source, row: briefSessionRow()}, stderr, driftCacheDir(cfg))()
+	return workbenchBriefFrom(ctx, database, id, briefReader{agent: agent, source: source, row: briefSessionRow()}, stderr, driftCacheDir(cfg))()
 }
 
 // briefReader is the session a brief is for: its agent, how it starts (the

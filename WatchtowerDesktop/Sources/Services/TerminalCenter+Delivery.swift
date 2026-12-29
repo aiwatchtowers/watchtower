@@ -12,6 +12,9 @@ extension TerminalCenter {
         case submitted
         /// Pasted; the owner presses Return (`pasteHints`).
         case pasted
+        /// Pasted; the host presses Return itself once the open tool call
+        /// ends (`heldReturns`). `onHeldReturnEnded` says how line `id` ended.
+        case returnHeld(id: String)
         /// Bracketed paste was off: on the clipboard (`clipboardHints`).
         case copied
         /// `holdIfPromptText` and the prompt held text: nothing written.
@@ -22,8 +25,10 @@ extension TerminalCenter {
         case mayBeTyped
         /// A line that may go through the run's own channel (`allowNative`)
         /// that the channel did not confirm, or whose delivery broke after
-        /// the request went out: it may have reached the session. Never
-        /// sent again, never "typed", no paste hint (P25).
+        /// the request went out: it may have reached the session. The same
+        /// for one whose held Return ended after the owner pressed his own
+        /// (`HeldReturnEnd.unknown`). Never sent again, never "typed", no
+        /// paste hint (P25).
         case unknown
         case noSession
     }
@@ -98,19 +103,13 @@ extension TerminalCenter {
         defer { countDelivering(sessionID, native: native, by: -1) }
         replaceBars(sessionID, native: native)
         let endsInBackslash = Self.lineEndsInBackslash(line)
-        if !canSubmit() {
-            logWithheld(sessionID, "the session's state, before the paste")
-        } else if endsInBackslash {
-            // Never asked for, so a host that would still press it (an older
-            // v2 one, adopted across an update) leaves the line typed too.
-            logWithheld(sessionID, "the line ends in a backslash: a Return would be a line break")
-        } else {
-            line.submitIf = true
-        }
+        line.submitIf = asksForReturn(sessionID, canSubmit: canSubmit(), endsInBackslash: endsInBackslash)
         let outcome = await process.deliver(line) { [weak self] in
             let fresh = await refresh()
+            // An open tool call alone keeps the Return back: the host holds it (Go `sessionline.Gate`).
+            let may = canSubmit(), open = self?.toolCallOpen(sessionID) ?? false
             let reply = DeliverCheckReply(
-                fresh: fresh, canSubmit: canSubmit(), answersDialog: self?.dialogMayBeUp(sessionID) ?? true
+                fresh: fresh, canSubmit: may && !open, answersDialog: self?.dialogMayBeUp(sessionID) ?? true, toolOpen: may && open
             )
             if !reply.fresh { self?.logWithheld(sessionID, "the state read after the pause failed") }
             return reply
@@ -125,6 +124,8 @@ extension TerminalCenter {
             return .submitted
         case .typed:
             return .pasted
+        case .returnHeld:
+            return returnHeldReplied(id, sessionID: sessionID, sameRun: sameRun, own: own)
         case let .held(reason):
             logWithheld(sessionID, "held by the session host (\(reason))")
             return .held
@@ -148,6 +149,33 @@ extension TerminalCenter {
         case .noSession:
             return .noSession
         }
+    }
+
+    private func asksForReturn(_ sessionID: Int64, canSubmit: Bool, endsInBackslash: Bool) -> Bool {
+        guard canSubmit else {
+            logWithheld(sessionID, "the session's state, before the paste")
+            return false
+        }
+        guard !endsInBackslash else {
+            // Never asked for, so a host that would still press it (an older
+            // v2 one, adopted across an update) leaves the line typed too.
+            logWithheld(sessionID, "the line ends in a backslash: a Return would be a line break")
+            return false
+        }
+        return true
+    }
+
+    /// The host presses the line's Return itself; its end may have come
+    /// before this reply (another connection).
+    private func returnHeldReplied(_ id: String, sessionID: Int64, sameRun: Bool, own: OwnLine?) -> HandoffDelivery {
+        if own?.event == .submitted { return .submitted }
+        // Before the run's end: the owner's own Return may have sent it.
+        if own?.returnUnsure == true { return .unknown }
+        // Its run ended with the Return held: not sent, if the pane saw all of it.
+        guard sameRun, states[sessionID] == .running else { return own?.linkDropped == false ? .noSession : .unknown }
+        guard let own, !own.returnGivenUp else { return .pasted }
+        holdReturn(sessionID, id: id)
+        return .returnHeld(id: id)
     }
 
     /// The next delivery replaces the bars of the last one. A native line
@@ -185,14 +213,14 @@ extension TerminalCenter {
     private func nativeLineReplied(
         _ id: String, _ sessionID: Int64, native: Bool, outcome: DeliverOutcome, sameRun: Bool, own: OwnLine?
     ) {
-        guard native, outcome == .typed, sameRun else { return }
+        guard native, outcome == .typed || outcome == .returnHeld, sameRun else { return }
         switch answerHints[sessionID] {
         case .typed?, .copied?: answerHints[sessionID] = nil
         case .held?, .stillHeld?, .heldEventsLost?, .queued?, nil: break
         }
         // `own`, not the entry: the reply drops an entry its event applied, and
         // with it the owner's dismissal of the hint that event showed.
-        guard let own, own.event != .pastedOver, !own.hint.isFinal else { return }
+        guard let own, own.event != .pastedOver, own.event != .submitted, !own.returnGivenUp, !own.hint.isFinal else { return }
         showPasteHint(sessionID, for: id)
     }
 
@@ -265,9 +293,9 @@ extension TerminalCenter {
         _ id: String, sessionID: Int64, outcome: DeliverOutcome, sameRun: Bool, endsInBackslash: Bool
     ) {
         switch outcome {
-        case .typed where sameRun, .interrupted where sameRun:
+        case .typed where sameRun, .returnHeld where sameRun, .interrupted where sameRun:
             lineLeftTyped(sessionID, id: id, endsInBackslash: endsInBackslash)
-        case .typed, .interrupted, .submitted, .held, .noPasteMode, .noSession, .unknown:
+        case .typed, .returnHeld, .interrupted, .submitted, .held, .noPasteMode, .noSession, .unknown:
             ownLines[id] = nil
         }
     }
@@ -279,7 +307,10 @@ extension TerminalCenter {
         case .pasted:
             clipboardHints.remove(sessionID)
             dropPasteHint(sessionID, pasted: true)
+        case .leftTyped where !event.returnHeld && event.id != nil && heldReturns[sessionID] == event.id:
+            heldReturnGivenUp(sessionID, besideText: event.besideText)
         case .leftTyped:
+            if event.returnHeld, let id = event.id { holdReturn(sessionID, id: id) }
             if event.id == nil {
                 // A host before the id: no event will name the app's lines. A reply still to
                 // come for one of them then misses `ownLines` and reads as another client's
@@ -294,8 +325,136 @@ extension TerminalCenter {
             lineLeftTyped(sessionID, id: event.id, endsInBackslash: event.endsInBackslash)
             if event.besideText { sharedPrompts.insert(sessionID) }
         case .submitted:
-            break
+            if let id = event.id { heldLineSubmitted(sessionID, id: id) }
         }
+    }
+
+    /// The host pressed the Return it held for an open tool call: the line it
+    /// had named as left typed is sent, so the bars that ask for its Return
+    /// go. The prompt is empty again, unless the owner's key reached the Mac
+    /// since: the host may have read that key after its Return.
+    private func heldLineSubmitted(_ sessionID: Int64, id: String) {
+        guard let held = heldLines[sessionID], held.id == id else { return }
+        heldLines[sessionID] = nil
+        ownLines[id]?.event = .submitted
+        dropPasteHint(sessionID)
+        if answerHints[sessionID] == .typed { answerHints[sessionID] = nil }
+        defer { endHeldReturn(sessionID, as: .submitted) }
+        guard held.keys == ownerKeys[sessionID, default: 0] else { return leaveDraftInexact(sessionID) }
+        drafts[sessionID] = nil
+    }
+
+    /// The host holds line `id`'s Return for an open tool call: the bars of
+    /// a line left typed say so and ask for nothing, as the owner's Return
+    /// could answer the prompt that call waits at. A host before `return_held`
+    /// never says it, so its lines ask for a Return.
+    private func holdReturn(_ sessionID: Int64, id: String) {
+        guard heldReturns[sessionID] != id else { return }
+        endHeldReturn(sessionID, as: .givenUp)
+        heldReturns[sessionID] = id
+        ownerReturnsInHold.remove(sessionID)
+        if hostLinks[sessionID] != nil || ownLines[id]?.linkDropped == true { unseenHolds.insert(sessionID) }
+    }
+
+    /// The host gave the held Return up (the owner typed, another line came):
+    /// the owner presses it now, so the bar asks for it, also after a Dismiss
+    /// of the one that said it goes by itself. After a Return of the owner's
+    /// own since the hold began nobody knows: it sent the line, or answered a
+    /// prompt of the open call the agent does not report. No bar asks for
+    /// another, and the draft stays inexact, as the line may still be there.
+    private func heldReturnGivenUp(_ sessionID: Int64, besideText: Bool) {
+        if let id = heldReturns[sessionID] { ownLines[id]?.returnGivenUp = true }
+        heldLines[sessionID] = nil
+        leaveDraftInexact(sessionID)
+        if ownerReturnsInHold.contains(sessionID) {
+            if let id = heldReturns[sessionID] { ownLines[id]?.returnUnsure = true }
+            endHeldReturn(sessionID, as: .unknown)
+            dropPasteHint(sessionID)
+            if answerHints[sessionID] == .typed { answerHints[sessionID] = nil }
+            return
+        }
+        if answerHints[sessionID] == nil { pasteHints.insert(sessionID) }
+        if besideText { sharedPrompts.insert(sessionID) }
+        endHeldReturn(sessionID, as: .givenUp)
+    }
+
+    /// The pane lost the session's host, or has it back.
+    /// While it is away the host may press a Return it holds: the mark stays
+    /// when the link is back, as a finished run reads connected right before
+    /// its exit.
+    func hostLinkMoved(_ sessionID: Int64, connected: Bool) {
+        guard !connected else { return }
+        if heldReturns[sessionID] != nil { unseenHolds.insert(sessionID) }
+        for (id, own) in ownLines where own.sessionID == sessionID { ownLines[id]?.linkDropped = true }
+    }
+
+    /// How a Return the host held ended.
+    enum HeldReturnEnd: Equatable {
+        /// The host pressed it.
+        case submitted
+        /// The host left it to the owner: the line sits in the prompt.
+        case givenUp
+        /// Its run ended under the pane's eyes with no event: the line was not sent, and no prompt holds it.
+        case sessionEnded
+        /// The pane had lost the run's host for a while since the hold began,
+        /// or let the run go without seeing it end: the host may press the
+        /// Return unseen. Or the owner pressed his own Return during the hold:
+        /// it sent the line, or answered a prompt the open call waited at.
+        case unknown
+    }
+
+    /// Nothing holds the session's Return any more (`end`). Known limit: an
+    /// event lost with the pane's connection leaves the bar as it was, which
+    /// asks the owner for nothing.
+    func endHeldReturn(_ sessionID: Int64, as end: HeldReturnEnd) {
+        guard let id = heldReturns.removeValue(forKey: sessionID) else { return }
+        ownerReturnsInHold.remove(sessionID)
+        unseenHolds.remove(sessionID)
+        onHeldReturnEnded?(id, end)
+    }
+
+    /// The session's run ended, or the pane let it go, with the Return held.
+    /// A Return of the owner's own since the hold began may have sent the line,
+    /// so that end is unknown even when seen. `seenToEnd`: this is the run's
+    /// exit; without it the host may still run it and press the Return.
+    func endHeldReturnWithItsRun(_ sessionID: Int64, seenToEnd: Bool) {
+        let ownerReturned = ownerReturnsInHold.contains(sessionID)
+        if ownerReturned, let id = heldReturns[sessionID] { ownLines[id]?.returnUnsure = true }
+        endHeldReturn(sessionID, as: seenToEnd && !ownerReturned && !unseenHolds.contains(sessionID) ? .sessionEnded : .unknown)
+    }
+
+    /// A Return the host held when the pane saw its run end, and the bar that
+    /// said it goes by itself (neither: the owner dismissed it).
+    struct EndedHold: Equatable {
+        let run: String
+        let id: String
+        let answerBar: Bool
+        let pasteBar: Bool
+        /// The owner had pressed Return himself during the hold.
+        let ownerReturned: Bool
+    }
+
+    /// The pane sees run `run` end. The run may live on in the host (the pane
+    /// lost it), which then still presses the Return: `restoreHeldReturn`.
+    func rememberHeldReturn(_ sessionID: Int64, run: String?) {
+        guard let run, let id = heldReturns[sessionID] else { return }
+        endedHolds[sessionID] = EndedHold(
+            run: run, id: id, answerBar: answerHints[sessionID] == .typed, pasteBar: pasteHints.contains(sessionID),
+            ownerReturned: ownerReturnsInHold.contains(sessionID)
+        )
+    }
+
+    /// The pane took over a live run: the hold of that same run is back, with
+    /// its bar; any other run holds nothing. Known limit, as `endHeldReturn`'s:
+    /// an end the host told meanwhile is not told again.
+    func restoreHeldReturn(_ sessionID: Int64, info: SessionHostSessionInfo) {
+        guard let hold = endedHolds.removeValue(forKey: sessionID), hold.run == info.run, !info.exited else { return }
+        heldReturns[sessionID] = hold.id
+        unseenHolds.insert(sessionID)
+        if hold.ownerReturned { ownerReturnsInHold.insert(sessionID) }
+        leaveDraftInexact(sessionID)
+        if hold.answerBar { answerHints[sessionID] = .typed }
+        if hold.pasteBar { pasteHints.insert(sessionID) }
     }
 
     /// Sends each live session's host whether a permission dialog is up
@@ -369,15 +528,29 @@ extension TerminalCenter {
         var hint = PasteHint.notShown
         /// Where the session's event stream is with this line.
         var event = LineEvent.pending
+        /// The host held the line's Return and gave it up.
+        var returnGivenUp = false
+        /// The owner had pressed Return himself during the hold: the line may have gone.
+        var returnUnsure = false
+        /// The pane lost the session's host while the line was under way.
+        var linkDropped = false
+    }
+
+    /// A line the host named as left typed, and the owner's key count then.
+    struct HeldLine: Equatable {
+        let id: String
+        let keys: Int
     }
 
     /// The event stream and one own line: its `left_typed` has not come
     /// (`pending`), came (`leftTyped`), or a paste cleared the hint after it
-    /// (`pastedOver`: a later line's paste; the line's reply shows nothing).
+    /// (`pastedOver`: a later line's paste; the line's reply shows nothing),
+    /// or came and the host then pressed the Return it held (`submitted`).
     enum LineEvent: Equatable {
         case pending
         case leftTyped
         case pastedOver
+        case submitted
     }
 
     /// One own line's paste hint. `cleared` (a paste, the next delivery) is
@@ -406,6 +579,9 @@ extension TerminalCenter {
     /// as a `\` (a Return holds). Known limit: a key the Mac fed just before its own line's
     /// request but the host read after the paste counts as before it.
     func lineLeftTyped(_ sessionID: Int64, id: String?, endsInBackslash: Bool?) { // swiftlint:disable:this discouraged_optional_boolean
+        if let id, heldLines[sessionID]?.id != id, ownLines[id]?.applied != true {
+            heldLines[sessionID] = HeldLine(id: id, keys: ownLines[id]?.keysAtStart ?? ownerKeys[sessionID, default: 0])
+        }
         var fresh = false
         if let id, var own = ownLines[id] {
             guard !own.applied else {
@@ -455,12 +631,11 @@ extension TerminalCenter {
         let key = draft.feed(bytes, profile: inputProfile(sessionID), dialog: inputAnswersDialog(sessionID))
         switch key {
         case .ignored:
-            if answerHints[sessionID] == .typed, eventsLost(sessionID) {
-                var keys = DraftModel()
-                if keys.feed(bytes, profile: inputProfile(sessionID), dialog: false) == .submit { answerHints[sessionID] = nil }
-            }
+            endTypedBarOfLostEvents(sessionID, bytes)
         case .submit:
             sharedPrompts.remove(sessionID)
+            // Typed without a link to the host too: the call was open when the link dropped, so nobody knows.
+            if heldReturns[sessionID] != nil { ownerReturnsInHold.insert(sessionID) }
             if let run = runs[sessionID] {
                 // An empty Return can confirm a startup prompt before the first message.
                 if before.hasText { setWorkchatStartupTerminal(false, sessionID: sessionID, run: run) }
@@ -478,8 +653,16 @@ extension TerminalCenter {
         switch answerHints[sessionID] {
         case nil, .held?, .stillHeld?, .heldEventsLost?, .queued?: break
         case .copied?: answerHints[sessionID] = .typed
-        case .typed?: answerHints[sessionID] = nil
+        // The host tells whether this key made it give a held Return up.
+        case .typed?: if heldReturns[sessionID] == nil { answerHints[sessionID] = nil }
         }
+    }
+
+    /// `ownerInput` with the events lost: the owner's Return ends a typed line's bar.
+    private func endTypedBarOfLostEvents(_ sessionID: Int64, _ bytes: [UInt8]) {
+        guard answerHints[sessionID] == .typed, eventsLost(sessionID) else { return }
+        var keys = DraftModel()
+        if keys.feed(bytes, profile: inputProfile(sessionID), dialog: false) == .submit { answerHints[sessionID] = nil }
     }
 }
 

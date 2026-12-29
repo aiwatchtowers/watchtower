@@ -52,7 +52,9 @@ func TestFolderTools01_GitGone(t *testing.T) {
 	must(t, child.Start())
 	wait := sync.OnceValue(child.Wait)
 	t.Cleanup(func() {
-		if err := syscall.Kill(-child.Process.Pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+		// ESRCH: the group is gone. EPERM: darwin's answer for a group
+		// whose remaining members are exiting zombies.
+		if err := syscall.Kill(-child.Process.Pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) && !errors.Is(err, syscall.EPERM) {
 			t.Errorf("stopping the child's group: %v", err)
 		}
 		_ = wait() // reported below, unless the test ended before

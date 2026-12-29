@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -98,8 +99,8 @@ type LeafStamp struct {
 // claude/codex sessions of workbench workbenchID: the latest status_at, a tie
 // going to the higher session id. A link with NULL status_at owns nothing.
 // Binding stamps (SessionBindings) are folded in by the session report.
-func (db *DB) SessionLeafOwners(workbenchID int64) (map[int64]LeafStamp, error) {
-	rows, err := db.Query(`SELECT target_id, session_id, status_at FROM (
+func (db *DB) SessionLeafOwners(ctx context.Context, workbenchID int64) (map[int64]LeafStamp, error) {
+	rows, err := db.QueryContext(ctx, `SELECT target_id, session_id, status_at FROM (
 			SELECT l.target_id, l.session_id, l.status_at,
 				ROW_NUMBER() OVER (PARTITION BY l.target_id ORDER BY l.status_at DESC, l.session_id DESC) AS rn
 			FROM terminal_session_targets l
@@ -136,8 +137,8 @@ type SessionBinding struct {
 
 // SessionBindings is the binding of every claude/codex session of workbench
 // workbenchID that has a target, in session id order.
-func (db *DB) SessionBindings(workbenchID int64) ([]SessionBinding, error) {
-	rows, err := db.Query(`SELECT id, target_id, COALESCE(target_bound_at, created_at) FROM terminal_sessions
+func (db *DB) SessionBindings(ctx context.Context, workbenchID int64) ([]SessionBinding, error) {
+	rows, err := db.QueryContext(ctx, `SELECT id, target_id, COALESCE(target_bound_at, created_at) FROM terminal_sessions
 		WHERE project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND target_id IS NOT NULL ORDER BY id`, workbenchID)
 	if err != nil {
 		return nil, fmt.Errorf("reading session bindings of workbench %d: %w", workbenchID, err)
@@ -183,19 +184,24 @@ func SetSessionTargetTx(tx *sql.Tx, sessionID int64, targetID sql.NullInt64) err
 // SessionLinkedTargets is the ids of the targets session sessionID's agent
 // wrote to, in id order.
 func (db *DB) SessionLinkedTargets(sessionID int64) ([]int64, error) {
-	return sessionLinkedTargets(db, sessionID)
+	return db.SessionLinkedTargetsContext(context.Background(), sessionID)
+}
+
+// SessionLinkedTargetsContext is SessionLinkedTargets under ctx.
+func (db *DB) SessionLinkedTargetsContext(ctx context.Context, sessionID int64) ([]int64, error) {
+	return sessionLinkedTargets(ctx, db, sessionID)
 }
 
 // SessionLinkedTargetsTx is SessionLinkedTargets inside the caller's
 // transaction.
 func (db *DB) SessionLinkedTargetsTx(tx *sql.Tx, sessionID int64) ([]int64, error) {
-	return sessionLinkedTargets(tx, sessionID)
+	return sessionLinkedTargets(context.Background(), tx, sessionID)
 }
 
-func sessionLinkedTargets(q interface {
-	Query(string, ...any) (*sql.Rows, error)
+func sessionLinkedTargets(ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, sessionID int64) ([]int64, error) {
-	rows, err := q.Query(`SELECT target_id FROM terminal_session_targets WHERE session_id = ? ORDER BY target_id`,
+	rows, err := q.QueryContext(ctx, `SELECT target_id FROM terminal_session_targets WHERE session_id = ? ORDER BY target_id`,
 		sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("reading terminal session %d targets: %w", sessionID, err)
@@ -292,7 +298,12 @@ func (db *DB) UpsertPRState(s PRState) error {
 // PRStates is the cached PR states by ref of folder folderID of workbench
 // workbenchID.
 func (db *DB) PRStates(workbenchID, folderID int64) (map[string]PRState, error) {
-	rows, err := db.Query(`SELECT project_id, workbench_folder_id, ref, state, pr_number, title, additions, deletions,
+	return db.PRStatesContext(context.Background(), workbenchID, folderID)
+}
+
+// PRStatesContext is PRStates under ctx.
+func (db *DB) PRStatesContext(ctx context.Context, workbenchID, folderID int64) (map[string]PRState, error) {
+	rows, err := db.QueryContext(ctx, `SELECT project_id, workbench_folder_id, ref, state, pr_number, title, additions, deletions,
 		merged_at, checked_at
 		FROM workbench_pr_states WHERE project_id = ? AND workbench_folder_id = ?`, workbenchID, folderID)
 	if err != nil {

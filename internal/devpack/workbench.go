@@ -621,9 +621,9 @@ func (o WorkbenchInstallOptions) skillsDir() string {
 	return filepath.Join(o.Folder, ".claude", "skills")
 }
 
-// CodexSkillsDir is the folder's Codex skills directory, .agents/skills,
-// where the Codex install keeps its copy of the workbench skills.
-func (o WorkbenchInstallOptions) CodexSkillsDir() string {
+// AgentsSkillsDir is the folder's .agents/skills, where the agents other than
+// Claude Code share one copy of the workbench skills.
+func (o WorkbenchInstallOptions) AgentsSkillsDir() string {
 	return filepath.Join(o.Folder, ".agents", "skills")
 }
 

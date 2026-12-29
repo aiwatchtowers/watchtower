@@ -186,7 +186,8 @@ func TestForSessionForeignHookFileIsANotice(t *testing.T) {
 	assert.Equal(t, "Placed.", w.startNotice(row))
 }
 
-// Only the agent's own sentences, the hooks' and the earlier conversation's,
+// Only the agent's own sentences, the hooks', the earlier conversation's and
+// the fresh start's,
 // are taken out of a notice, every copy of them.
 // The shared table of the Go/Swift pair: HookNoticeTests (Desktop) runs the
 // same file. {name} in a case is one of its texts.
@@ -205,6 +206,8 @@ func TestWithHookNotice(t *testing.T) {
 	assert.Equal(t, hookNotice(agent, errors.New("a: b. c")), f.Texts["old"])
 	assert.Equal(t, hookNotice(agent, errors.New("other")), f.Texts["now"])
 	assert.Equal(t, checkNotice(agent, "the folder /opt/acme is not there"), f.Texts["doubt"])
+	assert.Equal(t, freshNotice(agent, freshConversationGone), f.Texts["fresh"])
+	assert.Equal(t, freshNotice(agent, freshNoConversation), f.Texts["noid"])
 	assert.Equal(t, SetupNotRunPrefix, f.Texts["setup"])
 	var pairs []string
 	for name, text := range f.Texts {
@@ -304,9 +307,29 @@ func TestRecordHookNoticeLeavesADeletingRow(t *testing.T) {
 	row := w.perSessionRow()
 	require.NoError(t, w.db.SetTerminalSessionStartNotice(context.Background(), row, "Placed."))
 	w.markDeleting(row) // between the read and the write
-	swapped, err := w.deps().swapStartNotice(context.Background(), row, "Placed.", "x")
+	swapped, err := w.deps().swapStartNotice(context.Background(), row, newRowGen, "Placed.", "x")
 	require.NoError(t, err)
 	assert.False(t, swapped)
-	require.NoError(t, w.deps().recordHookNotice(context.Background(), row, agent, "x"))
+	require.NoError(t, w.deps().recordHookNotice(context.Background(), row, newRowGen, agent, "x"))
 	assert.Equal(t, "Placed.", w.startNotice(row))
+}
+
+// Only the launch that owns the row writes its sentence: an older one's, late,
+// neither replaces nor joins a newer launch's, launched after the read too.
+func TestRecordHookNoticeLeavesALaterLaunch(t *testing.T) {
+	w := newWorld(t)
+	agent, err := harness.Lookup(perSessionKind)
+	require.NoError(t, err)
+	row := w.perSessionRow()
+	require.NoError(t, w.db.SetTerminalSessionStartNotice(context.Background(), row, "Placed."))
+	_, err = w.db.Exec(`UPDATE terminal_sessions SET launch_gen = ? WHERE id = ?`, newRowGen+1, row) // between the read and the write
+	require.NoError(t, err)
+	swapped, err := w.deps().swapStartNotice(context.Background(), row, newRowGen, "Placed.", "x")
+	require.NoError(t, err)
+	assert.False(t, swapped)
+	assert.Equal(t, "Placed.", w.startNotice(row))
+	require.NoError(t, w.deps().recordHookNotice(context.Background(), row, newRowGen, agent, "x"))
+	assert.Equal(t, "Placed.", w.startNotice(row))
+	require.NoError(t, w.deps().recordHookNotice(context.Background(), row, newRowGen+1, agent, "x"))
+	assert.Equal(t, "Placed. x", w.startNotice(row))
 }

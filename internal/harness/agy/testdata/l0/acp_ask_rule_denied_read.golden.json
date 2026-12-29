@@ -1,0 +1,192 @@
+[
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 10858,
+    "size": 1048576,
+    "_meta": {
+     "antigravity": {
+      "turnUsage": {
+       "inputTokens": 2201,
+       "outputTokens": 109,
+       "cachedReadTokens": 8548,
+       "cachedWriteTokens": 0,
+       "thoughtTokens": 48,
+       "totalTokens": 10858
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "call_101",
+    "name": "read_file",
+    "args": {
+     "Path": "/Users/user/work/note.txt"
+    },
+    "status": "pending",
+    "kind": "read",
+    "title": "File note.txt",
+    "locations": [
+     {
+      "path": "/Users/user/work/note.txt"
+     }
+    ],
+    "rawInput": {
+     "Path": "/Users/user/work/note.txt"
+    },
+    "_meta": {
+     "antigravity": {
+      "autoReview": {
+       "decision": "escalated",
+       "mode": "accept-edits",
+       "trigger": {
+        "type": "effective_grant",
+        "detail": "read_file(*)"
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/request_permission",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "toolCall": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "call_101",
+    "name": "read_file",
+    "args": {
+     "Path": "/Users/user/work/note.txt"
+    },
+    "status": "pending",
+    "kind": "read",
+    "title": "File note.txt",
+    "locations": [
+     {
+      "path": "/Users/user/work/note.txt"
+     }
+    ],
+    "rawInput": {
+     "Path": "/Users/user/work/note.txt"
+    }
+   },
+   "options": [
+    {
+     "optionId": "allow",
+     "name": "Allow",
+     "kind": "allow_once"
+    },
+    {
+     "optionId": "deny",
+     "name": "Deny",
+     "kind": "reject_once"
+    }
+   ],
+   "_meta": {
+    "antigravity": {
+     "autoReview": {
+      "decision": "escalated",
+      "mode": "accept-edits",
+      "trigger": {
+       "type": "effective_grant",
+       "detail": "read_file(*)"
+      }
+     }
+    }
+   }
+  },
+  "id": "5"
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "call_101",
+    "name": "read_file",
+    "args": {
+     "Path": "/Users/user/work/note.txt"
+    },
+    "status": "in_progress",
+    "kind": "read",
+    "title": "File note.txt",
+    "locations": [
+     {
+      "path": "/Users/user/work/note.txt"
+     }
+    ],
+    "rawInput": {
+     "Path": "/Users/user/work/note.txt"
+    }
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "call_101",
+    "name": "read_file",
+    "args": {
+     "Path": "/Users/user/work/note.txt"
+    },
+    "status": "failed",
+    "kind": "read",
+    "title": "File note.txt",
+    "locations": [
+     {
+      "path": "/Users/user/work/note.txt"
+     }
+    ],
+    "rawInput": {
+     "Path": "/Users/user/work/note.txt"
+    },
+    "rawOutput": "permission check failed for read_file \"/Users/user/work/note.txt\": user denied permission for read_file(/Users/user/work/note.txt)\nDo not attempt to circumvent this denial by rephrasing the command, using alternative tools/scripts (e.g. python, sh, curl), or accessing the same target resource. Proceed without performing this action.",
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "permission check failed for read_file \"/Users/user/work/note.txt\": user denied permission for read_file(/Users/user/work/note.txt)\nDo not attempt to circumvent this denial by rephrasing the command, using alternative tools/scripts (e.g. python, sh, curl), or accessing the same target resource. Proceed without performing this action."
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "result": {
+   "stopReason": "end_turn",
+   "usage": {
+    "inputTokens": 2201,
+    "outputTokens": 109,
+    "cachedReadTokens": 8548,
+    "cachedWriteTokens": 0,
+    "thoughtTokens": 48,
+    "totalTokens": 10858
+   }
+  },
+  "id": 7
+ }
+]

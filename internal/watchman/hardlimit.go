@@ -168,6 +168,8 @@ type shellCmd struct {
 	flows bool
 	body  bool // a line of a heredoc's body
 	inner bool // from a string a shell or eval runs
+	// split: the words env -S splits, with the words behind them.
+	split string
 	vars  *callVars
 }
 
@@ -237,6 +239,14 @@ func stripWrappers(words []string, c *shellCmd) []string {
 			}
 			moved := chdirOpts[path.Base(w)][name]
 			c.elsewhere, c.chdir = c.elsewhere || moved, c.chdir || moved
+			if path.Base(w) == "env" && c.split == "" && (name == "-S" || name == "--split-string") {
+				c.split = optionOperand(opt, name, takesNext, words) + " "
+				if takesNext {
+					c.split += quoted(words[min(1, len(words)):])
+				} else {
+					c.split += quoted(words)
+				}
+			}
 			if takesNext && len(words) > 0 {
 				words = words[1:]
 			}
@@ -249,6 +259,20 @@ func stripWrappers(words []string, c *shellCmd) []string {
 		return []string{unresolved}
 	}
 	return nil
+}
+
+// optionOperand is the operand of option name as opt gives it, attached or as
+// the first of the words behind it.
+func optionOperand(opt, name string, takesNext bool, behind []string) string {
+	if takesNext {
+		return strings.Join(behind[:min(1, len(behind))], "")
+	}
+	if strings.HasPrefix(name, "--") {
+		_, operand, _ := strings.Cut(opt, "=")
+		return operand
+	}
+	_, operand, _ := strings.Cut(opt, name[1:])
+	return operand
 }
 
 // wrapperFlags are the wrappers' options that take no operand — short

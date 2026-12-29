@@ -518,7 +518,11 @@ func openExistingRW(source func() KeySource, dbPath string, busy time.Duration) 
 // HasColumns reports whether table exists with every one of cols, by schema
 // lookup; a missing table reads false, a failed lookup is an error.
 func (db *DB) HasColumns(table string, cols ...string) (bool, error) {
-	rows, err := db.Query(`SELECT name FROM pragma_table_info(?)`, table)
+	return db.hasColumns(context.Background(), table, cols...)
+}
+
+func (db *DB) hasColumns(ctx context.Context, table string, cols ...string) (bool, error) {
+	rows, err := db.QueryContext(ctx, `SELECT name FROM pragma_table_info(?)`, table)
 	if err != nil {
 		return false, fmt.Errorf("reading %s's columns: %w", table, err)
 	}
@@ -549,14 +553,14 @@ func (db *DB) HasColumns(table string, cols ...string) (bool, error) {
 // remembered for the handle (a migration never drops a column the code
 // reads), so only a database not yet migrated pays the schema lookup on
 // every call.
-func (db *DB) hasColumnsCached(table string, cols ...string) (bool, error) {
+func (db *DB) hasColumnsCached(ctx context.Context, table string, cols ...string) (bool, error) {
 	key := table + ":" + strings.Join(cols, ",")
 	if db.presentCols != nil {
 		if _, ok := db.presentCols.Load(key); ok {
 			return true, nil
 		}
 	}
-	ok, err := db.HasColumns(table, cols...)
+	ok, err := db.hasColumns(ctx, table, cols...)
 	if ok && db.presentCols != nil {
 		db.presentCols.Store(key, struct{}{})
 	}

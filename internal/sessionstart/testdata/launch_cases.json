@@ -1075,9 +1075,47 @@
       "dir" : "/work/acme",
       "env" : [
         "WATCHTOWER_TERMINAL_SESSION_ID=7",
-        "WATCHTOWER_CODEX_COMMAND=[ -z \"$WATCHTOWER_LAUNCH_NOTICE\" ] || printf '%s\\n' \"$WATCHTOWER_LAUNCH_NOTICE\"; eval \"$WATCHTOWER_LAUNCH_EXPORTS\"; PATH='/opt/o'\\''code/bin':\"$PATH\" exec env -u WATCHTOWER_FIRST_PROMPT -u WATCHTOWER_CODEX_COMMAND -u WATCHTOWER_LAUNCH_NOTICE -u WATCHTOWER_LAUNCH_EXPORTS '/opt/o'\\''code/bin/opencode' '--standalone' '-s' 'ses_0123456789ABCDEFGHIJKLMNOP' '-p' \"$WATCHTOWER_FIRST_PROMPT\"",
+        "WATCHTOWER_CODEX_COMMAND=[ -z \"$WATCHTOWER_LAUNCH_NOTICE\" ] || printf '%s\\n' \"$WATCHTOWER_LAUNCH_NOTICE\"; eval \"$WATCHTOWER_LAUNCH_EXPORTS\"; PATH='/opt/o'\\''code/bin':\"$PATH\" exec env -u WATCHTOWER_FIRST_PROMPT -u WATCHTOWER_CODEX_COMMAND -u WATCHTOWER_LAUNCH_NOTICE -u WATCHTOWER_LAUNCH_EXPORTS '/opt/o'\\''code/bin/opencode' '--standalone' '-s' 'ses_0123456789ABCDEFGHIJKLMNOP' '-p' \"${WATCHTOWER_FIRST_PROMPT:+$WATCHTOWER_FIRST_PROMPT }\"",
         "WATCHTOWER_FIRST_PROMPT= -s 'x'",
         "WATCHTOWER_WORKTREE_SETUP=npm ci && echo 'ready'"
+      ],
+      "executable" : "/bin/zsh",
+      "row" : 7
+    }
+  },
+  {
+    "automation_run_id" : 0,
+    "codex" : {
+      "args" : [
+        "--standalone"
+      ],
+      "binary" : "/opt/o'code/bin/opencode",
+      "path_prepend" : "/opt/o'code/bin",
+      "prompt_flag" : "-p",
+      "session_flag" : "-s"
+    },
+    "folder" : "/work/acme",
+    "mode" : {
+      "agent" : "opencode",
+      "prompt" : "say hello @notes.txt",
+      "resume" : false,
+      "session_id" : "ses_0123456789ABCDEFGHIJKLMNOP"
+    },
+    "name" : "opencode new, prompt ending in an @word",
+    "row" : 7,
+    "setup" : "",
+    "shell" : "/bin/zsh",
+    "want" : {
+      "args" : [
+        "-l",
+        "-c",
+        "exec /bin/sh -c 'eval \"$WATCHTOWER_CODEX_COMMAND\"'"
+      ],
+      "dir" : "/work/acme",
+      "env" : [
+        "WATCHTOWER_TERMINAL_SESSION_ID=7",
+        "WATCHTOWER_CODEX_COMMAND=[ -z \"$WATCHTOWER_LAUNCH_NOTICE\" ] || printf '%s\\n' \"$WATCHTOWER_LAUNCH_NOTICE\"; eval \"$WATCHTOWER_LAUNCH_EXPORTS\"; PATH='/opt/o'\\''code/bin':\"$PATH\" exec env -u WATCHTOWER_FIRST_PROMPT -u WATCHTOWER_CODEX_COMMAND -u WATCHTOWER_LAUNCH_NOTICE -u WATCHTOWER_LAUNCH_EXPORTS '/opt/o'\\''code/bin/opencode' '--standalone' '-s' 'ses_0123456789ABCDEFGHIJKLMNOP' '-p' \"${WATCHTOWER_FIRST_PROMPT:+$WATCHTOWER_FIRST_PROMPT }\"",
+        "WATCHTOWER_FIRST_PROMPT=say hello @notes.txt"
       ],
       "executable" : "/bin/zsh",
       "row" : 7
@@ -1179,7 +1217,7 @@
       "dir" : "/work/acme",
       "env" : [
         "WATCHTOWER_TERMINAL_SESSION_ID=7",
-        "WATCHTOWER_CODEX_COMMAND=[ -z \"$WATCHTOWER_LAUNCH_NOTICE\" ] || printf '%s\\n' \"$WATCHTOWER_LAUNCH_NOTICE\"; eval \"$WATCHTOWER_LAUNCH_EXPORTS\"; PATH='/opt/o'\\''code/bin':\"$PATH\" exec env -u WATCHTOWER_FIRST_PROMPT -u WATCHTOWER_CODEX_COMMAND -u WATCHTOWER_LAUNCH_NOTICE -u WATCHTOWER_LAUNCH_EXPORTS '/opt/o'\\''code/bin/opencode' '--standalone' '-s' 'ses_0123456789ABCDEFGHIJKLMNOP' '-p' \"$WATCHTOWER_FIRST_PROMPT\"",
+        "WATCHTOWER_CODEX_COMMAND=[ -z \"$WATCHTOWER_LAUNCH_NOTICE\" ] || printf '%s\\n' \"$WATCHTOWER_LAUNCH_NOTICE\"; eval \"$WATCHTOWER_LAUNCH_EXPORTS\"; PATH='/opt/o'\\''code/bin':\"$PATH\" exec env -u WATCHTOWER_FIRST_PROMPT -u WATCHTOWER_CODEX_COMMAND -u WATCHTOWER_LAUNCH_NOTICE -u WATCHTOWER_LAUNCH_EXPORTS '/opt/o'\\''code/bin/opencode' '--standalone' '-s' 'ses_0123456789ABCDEFGHIJKLMNOP' '-p' \"${WATCHTOWER_FIRST_PROMPT:+$WATCHTOWER_FIRST_PROMPT }\"",
         "WATCHTOWER_FIRST_PROMPT=go",
         "WATCHTOWER_WORKTREE_SETUP=npm ci && echo 'ready'",
         "WATCHTOWER_SESSION_CONFIG_PATH=/data/it's my \"own\"/config.yaml"

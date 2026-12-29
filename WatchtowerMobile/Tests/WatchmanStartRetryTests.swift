@@ -533,6 +533,26 @@ final class WatchmanStartRetryTests: XCTestCase {
         }
     }
 
+    /// Final review F2: Try again on a start whose answer reopens the filled hand-over records it under the start
+    /// sheet's host tab before the form opens, and the sheet's close takes the record with it; another tab's stays.
+    func testTryAgainOnAFilledSheetRecordsTheHandOverUnderItsTab() async throws {
+        let hub = try await Hub()
+        _ = try await refused(hub, code: "stale", reason: .conflict)
+        try hub.publish(armed: false, goal: nil)
+        let progress = try XCTUnwrap(try hub.progress())
+        XCTAssertEqual(progress.retry, .filledSheet(session: session))
+        hub.starter.startSheetHandOvers[.inbox] = 501
+        let model = hub.center.model(sessionID: session)
+
+        XCTAssertTrue(hub.starter.retryKept(progress, sessions: hub.center, on: .workbench))
+        XCTAssertEqual(hub.starter.startSheetHandOvers[.workbench], session)
+        XCTAssertEqual(model.form?.goal, Hub.params.goal, "the hand-over opens filled from the kept start")
+
+        hub.closeSheet(on: .workbench)
+        XCTAssertNil(hub.starter.startSheetHandOvers[.workbench], "the start sheet's close takes its hand-over")
+        XCTAssertEqual(hub.starter.startSheetHandOvers[.inbox], 501, "another host's stays")
+    }
+
     // MARK: - Steps and places
 
     func testTheSameGoalUnarmedIsNotWorking() async throws {

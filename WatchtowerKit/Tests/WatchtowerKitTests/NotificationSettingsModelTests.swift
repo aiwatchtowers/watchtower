@@ -69,6 +69,7 @@ final class NotificationSettingsModelTests: XCTestCase {
             ("meeting.voices_to_label", "meetings", true, false),
             ("briefing.ready", "briefing", true, false), ("briefing.decision", "briefing", true, false),
             ("automation.run", "automations", true, false), ("automation.disabled", "automations", true, false),
+            ("automation.not_pushed", "automations", true, false),
             ("targets.extract", "targets", false, false),
             ("account.plan_limit", "account", true, false), ("account.purge", "account", true, false),
             ("account.update", "account", false, false)

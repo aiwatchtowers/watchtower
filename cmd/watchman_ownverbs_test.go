@@ -36,6 +36,9 @@ var ownersCommandLines = map[string][]string{
 	"runAOHAccept": {"aoh accept --code x"}, "runAOHLink": {"aoh link"}, "runAOHUnlink": {"aoh unlink"},
 	"runAutomationsAuto": {"automations auto 5 x on --hash h"}, "runAutomationsConfirm": {"automations confirm 5 --hash h"}, "runAutomationsDelete": {"automations delete 5"}, "runAutomationsEnable": {"automations enable 5"},
 	"runAutomationsPreview": {"automations preview --stdin"}, "runAutomationsReply": {"automations reply --output 5 --action 1"}, "runAutomationsReset": {"automations reset x"},
+	"runAutomationsPush": {"automations push", "automations push --retry-now --json", "automations push --path a.md", "automations push --notified a.md --generation 5"},
+	"runAutomationsPushResolve": {"automations push-resolve a.md --keep mine --main-blob x --generation 5", "automations push-resolve a.md --keep main --main-blob x --generation 5",
+		"automations push-resolve a.md --restore"},
 	"runAutomationsSave":         {"automations save --path a.md --file f --confirm-hash h", "automations save --path builtin:x --file f"},
 	"runAutomationsSessionEnded": {"automations session-ended --step 5"}, "runAutomationsSessionLaunched": {"automations session-launched --step 5"}, "runAutomationsUpgradeBuiltins": {"automations upgrade-builtins"},
 	"runBrowserEnable": {"browser enable --workbench 1"}, "runBrowserDisable": {"browser disable --chats"},
@@ -64,11 +67,11 @@ var ownersCommandLines = map[string][]string{
 
 // openToAgents call an owner's check and still serve an agent: why.
 var openToAgents = map[string]string{
-	"runAutomationsDryRun": "a confirmed recipe is the agent's to dry-run; one that is not waits for the owner's Confirm in the app",
-	"runTracksCreate":      "an agent's track waits unconfirmed; without the agent's markers the app asks the owner",
-	"loadWorkbenchBrief":   "the session's brief; under an agent the one-time carry-over does nothing",
-	"runSyncDaemon":        "the daemon; the carry-over runs in the owner's process",
-	"aoh_link.go":          "a step of aoh link, which asks first",
+	"runAutomationsDryRun":     "a confirmed recipe is the agent's to dry-run; one that is not waits for the owner's Confirm in the app",
+	"runTracksCreate":          "an agent's track waits unconfirmed; without the agent's markers the app asks the owner",
+	"loadWorkbenchBriefWithin": "the session's brief; under an agent the one-time carry-over does nothing",
+	"runSyncDaemon":            "the daemon; the carry-over runs in the owner's process",
+	"aoh_link.go":              "a step of aoh link, which asks first",
 }
 
 // Every command that refuses to run under an agent goes back to it too, plain

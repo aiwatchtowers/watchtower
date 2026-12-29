@@ -171,6 +171,9 @@ type watchmanDecision struct {
 	// sent" on the phone); absent once sent, never tried, or from a Mac
 	// that does not report it.
 	CorrectionProblem string `json:"correction_problem,omitempty"`
+	// CorrectionUnconfirmed: the correction may have been sent, with nothing
+	// to confirm it; the phone never says "Not sent" or offers a Retry then.
+	CorrectionUnconfirmed bool `json:"correction_unconfirmed,omitempty"`
 }
 
 // watchmanMerging is the project's auto_merge: Source is "project" for its
@@ -298,6 +301,7 @@ func readWatchmanGoal(ctx context.Context, tx *sql.Tx, target int64) (*watchmanG
 		w.Choice = clipWatchman(watchman.Redact(d.Choice), watchmanEvidenceLimit)
 		w.FeedbackText = clipWatchman(d.Text, watchmanWhyLimit)
 		w.CorrectionProblem = clipWatchman(d.CorrectionProblem, watchmanWhyLimit)
+		w.CorrectionUnconfirmed = d.CorrectionUnconfirmed
 		if d.CorrectionSentAt != nil {
 			w.CorrectionSentAt = &wire.Time{Time: *d.CorrectionSentAt}
 		}

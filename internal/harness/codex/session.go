@@ -63,7 +63,8 @@ func (adapter) HookSpecs() []sessionagent.HookSpec {
 
 // Normalize drops what a Codex payload cannot mean the Claude Code way: the
 // Claude-only fields, and a SubagentStart's transcript_path, which names the
-// child's rollout, not the session's (capture note, answer 1).
+// child's rollout, not the session's (capture note, answer 1). A patch is made
+// an Edit of its files (readPatchCall).
 func (adapter) Normalize(raw []byte) (sessionagent.Event, error) {
 	ev, err := harness.DecodeEvent(raw)
 	if err != nil {
@@ -75,6 +76,7 @@ func (adapter) Normalize(raw []byte) (sessionagent.Event, error) {
 	if ev.Event == "SubagentStart" {
 		ev.TranscriptPath = ""
 	}
+	readPatchCall(&ev)
 	return ev, nil
 }
 

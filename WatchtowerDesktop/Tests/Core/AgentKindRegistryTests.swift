@@ -28,6 +28,7 @@ final class AgentKindRegistryTests: XCTestCase {
             XCTAssertEqual(row.caps.unguarded, fixture.unguarded, fixture.id)
             XCTAssertEqual(row.caps.preparesSession, fixture.preparesSession, fixture.id)
             XCTAssertEqual(row.caps.hookPlugin, fixture.hookPlugin, fixture.id)
+            XCTAssertEqual(row.caps.reportsToolCalls, fixture.reportsToolCalls, fixture.id)
             XCTAssertEqual(row.launch?.binary, fixture.launchBinary, fixture.id)
             XCTAssertEqual(row.copy.permissionPrompt, fixture.permissionPrompt, fixture.id)
         }

@@ -175,6 +175,11 @@ final class AppEnvironment {
     /// Adds (or replaces) `session` at the end of the order, with the
     /// scene phase the others have and its role.
     func add(_ session: HubSession) {
+        // A route move replaces the hub's session under the same id, with no hub switch: the Automations runs read
+        // and write through the closed one, so they go (final review C2).
+        if let replaced = sessions[session.hubID], replaced !== session, session.hubID == activeHubID {
+            navigation.forgetAutomationRuns()
+        }
         sessions[session.hubID] = session
         session.chats.readingPlaces = readingPlaces.store(scope: session.hubID)
         if case .available = relay.availability { session.deviceSettings.reportsWorkAlertsOff = true }
@@ -264,6 +269,7 @@ final class AppEnvironment {
         let switched = activeHubID != hubID
         if switched {
             navigation.resetStacks()
+            for other in sessions.values { other.inbox.resetList() }
         }
         activeHubID = hubID
         if switched {
@@ -723,9 +729,9 @@ final class AppEnvironment {
     /// instead of the app's own places, and `defaults` its settings: the
     /// signed build's demo (`AppRoot.tour`) never touches a linked Mac's
     /// files or choices. `subscription` is the live app's environment: the
-    /// tour shows its relay and Relay account center (the card and the
-    /// subscription screen, #3353), so App Review reaches the purchase
-    /// without a Mac; the demo Macs stay on iCloud. `setBadge` is the app
+    /// tour shows its relay, Relay account center and the account's
+    /// deletion (the card and the subscription screen, #3353, #3349), so
+    /// App Review reaches the purchase and the deletion without a Mac; the demo Macs stay on iCloud. `setBadge` is the app
     /// icon's badge.
     static func demo(
         recordingsDirectory: URL? = nil,
@@ -737,6 +743,11 @@ final class AppEnvironment {
     ) throws -> AppEnvironment {
         let env = AppEnvironment(backend: .inMemoryDemo, defaults: defaults, relay: subscription?.relay ?? .off, setBadge: setBadge)
         env.relayAccount = subscription?.relayAccount
+        // The card's Delete Relay Account acts on the live account too (5.1.1(v)): App Review deletes the account it
+        // bought in the demo, and the result reads the live entitlement. Without it the row shows (the phone holds a key) and
+        // its press does nothing.
+        env.relayDeletion = subscription?.relayDeletion
+        env.relayEntitlement = subscription?.relayEntitlement
         let files = try sandbox.map { DemoFiles(replicas: $0, recordings: $0.appendingPathComponent("recordings", isDirectory: true)) }
             ?? DemoFiles(
                 replicas: applicationSupportDirectory(),

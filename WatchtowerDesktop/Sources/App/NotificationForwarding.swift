@@ -63,13 +63,17 @@ enum NotificationForwarding {
     /// The run an automation finish notice opens (spec §12.7).
     static let automationIDKey = "automationId"
     static let runIDKey = "runId"
+    /// The recipe a "not pushed" notice names and where it is settled
+    /// (`AutomationPushPlace`).
+    static let recipePathKey = "recipePath"
+    static let pushPlaceKey = "place"
 
     /// The `userInfo` keys forwarded routing in `NotificationDelegate.route` actually
     /// reads — anything else in the push is dropped rather than shipped across the
     /// process boundary.
     static let routedKeys = [
         "type", digestIDKey, ideaIDKey, trackIDKey, transcriptIDKey, workbenchIDKey, workbenchSubjectIDKey, workbenchPaneKey,
-        workbenchAskIDKey, automationIDKey, runIDKey
+        workbenchAskIDKey, automationIDKey, runIDKey, recipePathKey, pushPlaceKey
     ]
 
     static func encode(actionID: String, userInfo: [AnyHashable: Any]) -> String? {

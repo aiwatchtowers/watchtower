@@ -27,6 +27,14 @@ package final class HandOpenedSleeps: @unchecked Sendable {
         return calls
     }
 
+    /// How many sleepers were ended by their task's cancel. A cancel is
+    /// counted before `Task.cancel()` returns.
+    package var cancelCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+
     package func sleep() async {
         let id = UUID()
         await withTaskCancellationHandler {

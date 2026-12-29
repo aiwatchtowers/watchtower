@@ -54,6 +54,8 @@ type agentTurnsDoc struct {
 	Turns          AgentTurns `json:"turns,omitempty"`
 	ApprovalTurnID string     `json:"approval_turn,omitempty"`
 	HeldTyped      string     `json:"held_typed,omitempty"` // MarkHeldPromptTyped
+	Brief          string     `json:"brief,omitempty"`      // RunBriefClaim
+	BriefOwed      []string   `json:"brief_owed,omitempty"` // RunBriefClaim
 }
 
 // decodeAgentTurns reads a stored agent_turns value; NULL or a value that

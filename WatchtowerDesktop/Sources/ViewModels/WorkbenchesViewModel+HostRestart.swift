@@ -78,7 +78,8 @@ extension WorkbenchesViewModel {
     /// offered). A launch that does not run leaves the row stopped with its
     /// reason in the pane (`refuseLaunch`); nothing here is an exit of the
     /// session's own, so no PROJ-18 cleanup follows. When the row could not
-    /// even be read, it is `notYet`: it stays in the list for a Retry.
+    /// even be read, or another open of it is still under way, it is
+    /// `notYet`: it stays in the list for a Retry.
     func relaunchAfterHostRestart(rowID: Int64) async -> HostRestartRelaunch {
         guard let center = terminalCenter else { return .notYet(Self.hostRestartDidNotStart) }
         let fetched: TerminalSession?
@@ -89,7 +90,9 @@ extension WorkbenchesViewModel {
         }
         guard let row = fetched else { return .rowGone }
         if center.liveIDs.contains(row.id) { return .launched }
-        switch await hasConversationToResume(row, center: center) {
+        let conversation = await hasConversationToResume(row, center: center)
+        if let elsewhere = openedMeanwhile(row, center: center) { return elsewhere }
+        switch conversation {
         case let .failure(failure):
             center.refuseLaunch(row, reason: failure.reason)
             return .failed(failure.reason)
@@ -102,18 +105,26 @@ extension WorkbenchesViewModel {
             break
         }
         await open(row, placement: .background)
-        if center.liveIDs.contains(row.id) { return .launched }
+        if let done = openedMeanwhile(row, center: center) { return done }
         if case let .unavailable(reason)? = center.states[row.id] { return .failed(reason) }
         center.refuseLaunch(row, reason: Self.hostRestartDidNotStart)
         return .failed(Self.hostRestartDidNotStart)
+    }
+
+    /// The row runs, or an open of the owner's is bringing it up (it then may
+    /// still fail): not decided, so it stays in the list. nil when neither.
+    private func openedMeanwhile(_ row: TerminalSession, center: TerminalCenter) -> HostRestartRelaunch? {
+        if center.liveIDs.contains(row.id) { return .launched }
+        return center.isLaunching(row.id) ? .notYet("This session is being opened.") : nil
     }
 
     /// Whether the row's agent has a conversation to resume: for an agent
     /// whose id the app chooses, `TerminalCenter.hasConversation` (its
     /// transcript, or its valid stored id when it has no transcript to look
     /// up), else the agent's own (Codex's rollout at its stored path, else in
-    /// the login shell's home). A check that could not look is a failure with
-    /// its reason, never "no conversation". A shell has nothing to resume and
+    /// the login shell's home; a transcript at its stored path alone where
+    /// that is all there is, `looksUpStoredPathAlone`). A check that could
+    /// not look is a failure with its reason, never "no conversation". A shell has nothing to resume and
     /// just opens; a kind this build does not know runs nothing (A7b).
     private func hasConversationToResume(
         _ row: TerminalSession, center: TerminalCenter
@@ -127,6 +138,7 @@ extension WorkbenchesViewModel {
             do {
                 if agent.session.caps.appSessionID { return .success(try center.hasConversation(row)) }
                 if try center.resumesStoredID(row, home: nil) { return .success(true) }
+                if agent.session.looksUpStoredPathAlone { return .success(false) }
                 guard let home = await resolveAgentHome(agent) else {
                     return .failure(HostRestartCheckFailure(Self.hostRestartHomeUnchecked(agent)))
                 }

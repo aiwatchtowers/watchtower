@@ -33,8 +33,9 @@ const (
 	// The transport_switch_rejected reasons: within the anti-flap window
 	// (with retry_after_s); toward the relay from a phone the relay account
 	// does not list as paying (owner decision pending, ask #941); the hub
-	// could not record the request (with retry_after_s: ask again); a hub
-	// that cannot switch (no second transport).
+	// could not record the request (with retry_after_s: ask again), or toward
+	// CloudKit its last polls failed (the same answer); a hub that cannot
+	// switch (no second transport).
 	SwitchTooSoon      = "too_soon"
 	SwitchNotPaying    = "not_paying"
 	SwitchUnavailable  = "unavailable"
@@ -277,7 +278,14 @@ type HeartbeatCapabilities struct {
 	// watchman_start_draft (#3675): WatchmanStartOn; absent without Watchman
 	// and from an older hub, whose phone then does not offer the start.
 	WatchmanStart string `json:"watchman_start,omitempty"`
+	// MacLoad says the hub measures its Mac's load and takes
+	// mac_load_request: MacLoadOn while the owner's switch is on; absent
+	// otherwise and from an older hub, whose phone then shows no Mac load.
+	MacLoad string `json:"mac_load,omitempty"`
 }
+
+// MacLoadOn is the mac_load capability of a hub that measures its Mac's load.
+const MacLoadOn = "on"
 
 // WatchmanStartOn is the watchman_start capability of a hub that starts a
 // session with Watchman.

@@ -103,7 +103,9 @@ package struct AutomationDraftFooter: Equatable, Sendable {
     /// validate, which the hint then says. `isBuiltin`: a built-in, whose
     /// on/off is its feature keys (the card's Turn On/Off), so the footer
     /// never saves it turned off: **Save**, and **Save and Turn On** while
-    /// it is off.
+    /// it is off. `confirmPushes`: confirming the saved bytes sends them to
+    /// main (`RecipeGitPresentation.confirmQueuesText`), so **Confirm** is on
+    /// although their hash is confirmed.
     package static func make(
         isNew: Bool,
         bytesChanged: Bool,
@@ -111,7 +113,8 @@ package struct AutomationDraftFooter: Equatable, Sendable {
         needsConfirmation: Bool,
         showsAllFields: Bool = true,
         hasErrors: Bool = false,
-        isBuiltin: Bool = false
+        isBuiltin: Bool = false,
+        confirmPushes: Bool = false
     ) -> Self {
         if isBuiltin {
             return builtin(bytesChanged: bytesChanged, enabled: enabled, needsConfirmation: needsConfirmation,
@@ -119,7 +122,7 @@ package struct AutomationDraftFooter: Equatable, Sendable {
         }
         guard showsAllFields else {
             let shape = make(isNew: isNew, bytesChanged: bytesChanged, enabled: enabled,
-                             needsConfirmation: needsConfirmation)
+                             needsConfirmation: needsConfirmation, confirmPushes: confirmPushes)
             return Self(primary: shape.primary, primaryEnabled: false, secondary: nil,
                         hint: hasErrors ? hasErrorsHint : cantShowAllHint)
         }
@@ -134,6 +137,9 @@ package struct AutomationDraftFooter: Equatable, Sendable {
                 ? Self(primary: .confirm, primaryEnabled: true, secondary: nil, hint: confirmHint)
                 : Self(primary: .confirmAndTurnOn, primaryEnabled: true, secondary: .confirmTurnedOff,
                        hint: confirmHint)
+        }
+        if confirmPushes {
+            return Self(primary: .confirm, primaryEnabled: true, secondary: nil, hint: confirmHint)
         }
         return Self(primary: .saveAndConfirm, primaryEnabled: false, secondary: nil, hint: noChangesHint)
     }

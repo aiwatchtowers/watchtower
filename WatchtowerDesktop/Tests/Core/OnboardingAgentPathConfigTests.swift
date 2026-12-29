@@ -82,6 +82,13 @@ final class OnboardingAgentPathConfigTests: XCTestCase {
         )
     }
 
+    func testSettingAgysPathWritesItsOwnKey() throws {
+        XCTAssertEqual(
+            try OnboardingAgentPathConfig.settingPath("/opt/agy", for: .agy, in: "agents:\n  claude:\n    path: /c\n"),
+            "agents:\n  claude:\n    path: /c\n  agy:\n    path: /opt/agy\n"
+        )
+    }
+
     /// A `!!binary` value Go cannot read as text refuses the write, under
     /// any key, naming it: base64 Go refuses (Yams decodes past the stray
     /// character, so a malformed `ai.background_runs` would turn into

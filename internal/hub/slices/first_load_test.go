@@ -823,7 +823,7 @@ func firstLinkRefusing(t *testing.T, name string, err error) (f *fillRig, ru *ru
 // the relay's retry_after_s holds in the first fill too.
 func TestFirstLoad_NewlyLinkedCycleKeepsRetryHolds(t *testing.T) {
 	f, ru, tr, wire, order := firstLinkRefusing(t, "target-1", rateLimited(30))
-	ru.step(Debounce) // the heartbeat target's failure marked
+	ru.step(MaxDebounceWait) // the heartbeat target's failure marked
 	ru.publishNow("owner_ask")
 	ru.step(20 * time.Second)
 	if n := tr.triesOf(wire); n != 1 {

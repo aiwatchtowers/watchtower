@@ -13,7 +13,7 @@ const replyActionsJSON = `[{"label":"Backlog","kind":"reply","reply":"backlog","
 func seedRunnableAutomation(t *testing.T, d *DB, slug string) int64 {
 	t.Helper()
 	a := seedRunAutomation(t, d, slug, 1)
-	if err := d.ConfirmAutomation(a, "h-"+slug, runTestNow); err != nil {
+	if err := d.ConfirmAutomation(a, seenHash("h-"+slug), NoPushBase, runTestNow); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.SetAutomationEnabled(a, true, runTestNow); err != nil {

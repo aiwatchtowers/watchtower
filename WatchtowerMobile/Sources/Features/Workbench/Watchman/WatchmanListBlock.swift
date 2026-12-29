@@ -83,7 +83,11 @@ struct WatchmanListRow: Equatable, Identifiable {
 }
 
 /// The With Watchman block's rows on one purple panel; each opens its session, a long press offers what `menu` gives.
+/// Drawn in the Workbench's list column: a row is a `RouteLink`, and the one the detail shows is marked (iPhone Duo
+/// spec §3, §5).
 struct WatchmanListBlock: View {
+    @Environment(AppEnvironment.self) private var env
+
     let rows: [WatchmanListRow]
     let menu: (Int64) -> [WorkchatMenuItem]
     let onClose: (Int64) -> Void
@@ -93,8 +97,9 @@ struct WatchmanListBlock: View {
             VStack(spacing: 0) {
                 ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                     if index > 0 { CardRowDivider() }
-                    NavigationLink(value: SessionRoute(id: row.id)) { WatchmanListRowView(row: row) }
+                    RouteLink(SessionRoute(id: row.id)) { WatchmanListRowView(row: row) }
                         .buttonStyle(.plain)
+                        .openedRow(SessionRoute(id: row.id), in: .workbench, scrollID: WorkbenchRowAnchor.session(row.id))
                         .contextMenu { SessionRowMenu(id: row.id, menu: menu, onClose: onClose) }
                 }
             }

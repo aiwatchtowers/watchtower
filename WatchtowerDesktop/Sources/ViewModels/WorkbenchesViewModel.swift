@@ -58,6 +58,9 @@ final class WorkbenchesViewModel {
         }
     }
     private(set) var isCreating = false
+    /// `workbench create` runs: the CLI may have stored a workbench whose id
+    /// is not known here yet (`refusesInstall`).
+    private var isCreatingRow = false
     private(set) var repairing: Set<Int64> = []
     private(set) var resyncing: Set<Int64> = []
     /// The last Re-run setup result per project, until the owner dismisses it.
@@ -495,6 +498,9 @@ final class WorkbenchesViewModel {
     /// standalone) — never the shared `errorMessage`, where one project's
     /// failure would follow a switch. The next action on it clears it.
     var sessionActionErrors: [Int64?: String] = [:]
+    /// The row whose open last yielded to another one's, by project
+    /// (`rowRunning`).
+    @ObservationIgnored var yieldedOpens: [Int64?: Int64] = [:]
     /// Why the last list load failed; the next successful load clears it
     /// (kept apart so a load after a failed action does not wipe that error).
     var sessionLoadErrors: [Int64?: String] = [:]
@@ -529,6 +535,11 @@ final class WorkbenchesViewModel {
     /// waits for it, so a row whose run the host still holds is adopted,
     /// not relaunched beside it.
     @ObservationIgnored var hostReattach: Task<Void, Never>?
+    /// The loop that adopts runs started outside the app
+    /// (`followOutsideRuns`).
+    @ObservationIgnored var outsideRunsLoop: Task<Void, Never>?
+    /// The last look for them failed: logged once per streak.
+    @ObservationIgnored var outsideRunsFailing = false
     /// The v1-host restart's list (`HostRestartList`, go hub spec §8 p. 4b),
     /// read by the reattach and the attachment sweep; nil (tests, unless
     /// they set one) = no list.
@@ -932,9 +943,11 @@ final class WorkbenchesViewModel {
     let cli: WorkbenchCLI?
     let defaults: UserDefaults
 
-    private static func recordHookNotice(_ sentence: String?, row: Int64, agent: AgentKind, in dbPool: DatabasePool) async {
+    private static func recordHookNotice(
+        _ sentence: String?, row: Int64, launchGen: Int64?, agent: AgentKind, in dbPool: DatabasePool
+    ) async {
         do {
-            try await HookNotice.record(sentence, row: row, agent: agent.displayName, in: dbPool)
+            try await HookNotice.record(sentence, row: row, launchGen: launchGen, agent: agent.displayName, in: dbPool)
         } catch {
             NSLog("WorkbenchesViewModel: session %lld: the start notice was not recorded: %@", row, error.localizedDescription)
         }
@@ -966,7 +979,7 @@ final class WorkbenchesViewModel {
             let service = TerminalTitleService(runner: cli.runner)
             titleService = { try await service.title(session: $0) }
             terminalCenter?.agentLaunchArgs = { try await cli.launchArgs(agent: $0, workbenchID: $1, session: $2) }
-            terminalCenter?.recordHookNotice = { [dbPool] in await Self.recordHookNotice($2, row: $0, agent: $1, in: dbPool) }
+            terminalCenter?.recordHookNotice = { [dbPool] in await Self.recordHookNotice($3, row: $0, launchGen: $1, agent: $2, in: dbPool) }
             let automations = AutomationsCLI(runner: cli.runner)
             asks.wakeAutomations = { try await automations.wake() }
             rescanAutomations = { try await automations.rescan(workbenchID: $0) }
@@ -974,9 +987,7 @@ final class WorkbenchesViewModel {
         }
         terminalCenter?.useRows(of: dbPool)
         codeFiles.onAutomationRecipesChanged = { [weak self] in self?.automationRecipesChanged(workbenchID: $0) }
-        terminalCenter?.onRowRunning = { [weak self] row in
-            if let target = row.targetID { self?.onWorkStarted?(target) }
-        }
+        terminalCenter?.onRowRunning = { [weak self] in self?.rowRunning($0) }
         terminalCenter?.onSessionExit = { [weak self] id, code, closedByApp in
             self?.sessionExited(id, code: code, closedByApp: closedByApp)
         }
@@ -1023,13 +1034,7 @@ final class WorkbenchesViewModel {
         // Return only into a session whose hooks reported this run (a
         // state, or the mark of a run not yet turned to — board #396).
         lineDelivery.follow(agentStates)
-        // Keys typed into a permission dialog leave no draft in the prompt; a
-        // dialog may be up unseen once the agent's events are lost.
-        terminalCenter?.inputAnswersDialog = { [weak agentStates] id in
-            agentStates?.statuses[id]?.mayShowDialog == true
-        }
-        terminalCenter?.terminalDialogMayBeUp = { [weak agentStates] id in agentStates?.statuses[id]?.terminalDialog == true }
-        terminalCenter?.eventsLost = { [weak agentStates] id in agentStates?.statuses[id]?.eventsLost == true }
+        Self.followStates(agentStates, in: terminalCenter)
         // The states' hooks are single slots: `follow` set them for the held
         // lines; these keep that call and add the panel's and the places'.
         agentStates?.onChange = { [weak self, weak lineDelivery, weak sessionPlaces = self.sessionPlaces] in
@@ -1451,6 +1456,10 @@ final class WorkbenchesViewModel {
     /// points at Repair and reports `installed: false` to `onWorkbenchCreated`.
     /// A folder bound since the list was read (another window, the CLI)
     /// opens its workbench instead of the refusal.
+    /// From the first install to the end it holds the folder's install lock
+    /// (`isInstalling`), and before that no install starts at all
+    /// (`refusesInstall`). The owner may open another workbench meanwhile: the
+    /// notice and the setup session stay with the created one.
     func createWorkbench(folder: URL) async {
         guard !isCreating else { return }
         guard let cli else {
@@ -1462,9 +1471,11 @@ final class WorkbenchesViewModel {
         defer { isCreating = false }
 
         let created: WorkbenchCreated
+        isCreatingRow = true
         do {
             created = try await cli.create(folder: folder.path, name: nil)
         } catch {
+            isCreatingRow = false
             if Self.isFolderTaken(error), await reload(), let bound = workbenchID(boundTo: folder) {
                 await switchTo(workbenchID: bound)
                 return
@@ -1472,6 +1483,9 @@ final class WorkbenchesViewModel {
             errorMessage = "Could not create the workbench: \(error.localizedDescription)"
             return
         }
+        repairing.insert(created.id) // no await since the create: nothing gets in between
+        isCreatingRow = false
+        defer { repairing.remove(created.id) }
         var installed = true
         do {
             try await cli.install(projectID: created.id)
@@ -1484,33 +1498,78 @@ final class WorkbenchesViewModel {
         await refreshInstallStatus(projectID: created.id)
         // D5: the Codex part only when codex is found (the status says so);
         // its failure never fails the Claude Code setup.
-        if let status = installStatus[created.id], status.codexNeedsSetup || status.codexNeedsRepair,
-           await setUpCodexPartAfterCreate(status, projectID: created.id) {
-            await refreshInstallStatus(projectID: created.id)
+        var failed: Set<String> = []
+        if let status = installStatus[created.id], status.codexNeedsSetup || status.codexNeedsRepair {
+            let ran = await setUpCodexPartAfterCreate(status, projectID: created.id)
+            // Taken before the refresh, which drops the error of a part that
+            // reads as whole.
+            failed.formUnion((agentSetupErrors[created.id] ?? [:]).keys)
+            if ran { await refreshInstallStatus(projectID: created.id) }
         }
-        guard let project = selectedWorkbench else { return }
+        failed.formUnion(await setUpOtherPartsAfterCreate(projectID: created.id))
+        guard let project = summaries.first(where: { $0.id == created.id })?.project else { return }
         onWorkbenchCreated?(project, installed)
         // After a failed install the setup would run without the skill, hook
         // and MCP server it relies on, so no first-run session.
         if installed {
             await startNewSession(project: project, title: TerminalSessionNaming.setupTitle,
                                   prompt: TerminalLaunch.firstRunPrompt,
-                                  agent: setupAgent(projectID: project.id), folder: .home)
+                                  agent: setupAgent(projectID: project.id, failed: failed), folder: .home)
         }
     }
 
     /// The first-run session's agent: the default one, unless its part is
-    /// not in the folder (its CLI missing, or its setup failed: Codex's
-    /// `integrate codex`) — then the primary agent (Claude Code), whose
+    /// not in the folder (`AgentPart.canRunSetup`: its CLI missing, or its
+    /// setup failed) — then the primary agent (Claude Code), whose
     /// install (`integrate`) just succeeded; never the failed default again.
     /// An id no row has, or an agent that cannot start yet, is returned as is:
     /// the start refuses it by name (spec P1), it is never swapped for the
     /// primary agent.
-    private func setupAgent(projectID: Int64) -> AgentKind {
+    /// `failed` are the agents whose own step just failed or could not run:
+    /// none of them runs, whatever the status read after it says (another
+    /// agent's step may have written the skill they share).
+    private func setupAgent(projectID: Int64, failed: Set<String>) -> AgentKind {
         let agent = currentDefaultAgent()
         guard agent.isKnown, agent.launchRefusal == nil else { return agent }
-        let part = installStatus[projectID]?.agentParts[agent]
-        return part?.found == true && part?.skill == true ? agent : .primary
+        guard let part = installStatus[projectID]?.agentParts[agent], part.canRunSetup,
+              !failed.contains(part.id) else { return .primary }
+        return agent
+    }
+
+    /// Setup's step of every installed agent with files of its own in the
+    /// folder, after the primary agent's install and Codex's step: the row's
+    /// `repair_argv` when its state says never set up or broken (a folder can
+    /// hold files of an earlier workbench). One failing is kept under its id
+    /// and does not stop the next. Without `agents[]` there is none. The
+    /// status is read again after a step. Returns the ids whose step failed.
+    private func setUpOtherPartsAfterCreate(projectID: Int64) async -> Set<String> {
+        guard let status = installStatus[projectID], status.hasAgentRows else { return [] }
+        let done = [AgentKind.primary.rawValue, WorkbenchInstallStatus.codexID]
+        let parts = (status.repairParts + status.setupParts).filter { !done.contains($0.id) }
+        guard !parts.isEmpty else { return [] }
+        var failed: Set<String> = []
+        for part in parts {
+            let name = AgentKind(registryID: part.id).displayName
+            let failure = "Setting up \(name) failed — use Re-run Setup."
+            if await !runSetupStep(part, projectID: projectID, failure: failure) { failed.insert(part.id) }
+        }
+        await refreshInstallStatus(projectID: projectID)
+        return failed
+    }
+
+    /// Runs the part's own `repair_argv`; a failure is kept as its setup
+    /// error. Returns whether it succeeded.
+    @discardableResult
+    private func runSetupStep(_ part: WorkbenchInstallStatus.AgentPart, projectID: Int64, failure: String) async -> Bool {
+        guard let cli else { return false }
+        do {
+            try await cli.runRepair(argv: part.repairArgv)
+            setSetupError(nil, projectID: projectID, agent: part.id)
+            return true
+        } catch {
+            setSetupError("\(failure) \(error.localizedDescription)", projectID: projectID, agent: part.id)
+            return false
+        }
     }
 
     /// Setup's Codex step (`setUpCodexPart`). A failure points at the
@@ -1529,22 +1588,16 @@ final class WorkbenchesViewModel {
     /// error (`codexNoStepError`). The hard-coded `integrate codex` is for a
     /// status from a CLI without `agents[]`. Returns whether a step ran.
     private func setUpCodexPart(_ status: WorkbenchInstallStatus, projectID: Int64, failure: String) async -> Bool {
-        guard let cli else { return false }
+        guard cli != nil else { return false }
         guard status.hasAgentRows else {
             await installCodexPart(projectID: projectID, failure: failure)
             return true
         }
-        let codexID = WorkbenchInstallStatus.codexID
         guard let part = status.codexRowStep else {
-            setSetupError(status.codexNoStepError, projectID: projectID, agent: codexID)
+            setSetupError(status.codexNoStepError, projectID: projectID, agent: WorkbenchInstallStatus.codexID)
             return false
         }
-        do {
-            try await cli.runRepair(argv: part.repairArgv)
-            setSetupError(nil, projectID: projectID, agent: codexID)
-        } catch {
-            setSetupError("\(failure) \(error.localizedDescription)", projectID: projectID, agent: codexID)
-        }
+        await runSetupStep(part, projectID: projectID, failure: failure)
         return true
     }
 
@@ -1577,7 +1630,7 @@ final class WorkbenchesViewModel {
     /// part that no longer needs setup or repair runs nothing either. A
     /// no-op does not refresh the status.
     func setUpCodex(projectID: Int64) async {
-        guard !isInstalling(projectID: projectID),
+        guard !refusesInstall(projectID: projectID),
               let status = installStatus[projectID],
               status.codexNeedsSetup || status.codexNeedsRepair else { return }
         repairing.insert(projectID)
@@ -1660,7 +1713,7 @@ final class WorkbenchesViewModel {
             await resync(projectID: projectID)
             return
         }
-        guard let cli, !isInstalling(projectID: projectID) else { return }
+        guard let cli, !refusesInstall(projectID: projectID) else { return }
         repairing.insert(projectID)
         defer { repairing.remove(projectID) }
         installNotes[projectID] = nil
@@ -1720,7 +1773,7 @@ final class WorkbenchesViewModel {
     /// the page reloads what it may have changed. Additive only — it never
     /// creates targets; the result's suggestions say what to ask the agent.
     func resync(projectID: Int64) async {
-        guard !isInstalling(projectID: projectID) else { return }
+        guard !refusesInstall(projectID: projectID) else { return }
         guard let cli else {
             // The button is always shown, so say why nothing happened.
             resyncErrors[projectID] = "The watchtower CLI was not found."
@@ -1743,10 +1796,17 @@ final class WorkbenchesViewModel {
         await refreshInstallStatus(projectID: projectID)
     }
 
-    /// Repair and Re-run Setup both run the folder install (`claude mcp`
+    /// Setup, Repair and Re-run Setup all run the folder install (`claude mcp`
     /// remove/add, the settings merge); never two at once for one project.
     func isInstalling(projectID: Int64) -> Bool {
         repairing.contains(projectID) || resyncing.contains(projectID)
+    }
+
+    /// Whether an install of this project would start nothing now: one runs,
+    /// or `workbench create` does. The list may show the new workbench before
+    /// its id is known here, so it cannot be told from the others yet.
+    func refusesInstall(projectID: Int64) -> Bool {
+        isCreatingRow || isInstalling(projectID: projectID)
     }
 
     /// The header menu's "Archive Closed Targets After" (board #301). The

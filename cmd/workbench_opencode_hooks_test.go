@@ -115,6 +115,10 @@ func TestOpenCodeSessionStateHook(t *testing.T) {
 		{"permission.replied", "working", ownEvent, "working"},
 		{"permission.asked", "approval", childEvent, "approval"},
 		{"permission.replied", "working", childEvent, "working"},
+		{"form.created", "approval", ownEvent, "approval"},
+		{"form.replied", "working", ownEvent, "working"},
+		{"form.created", "approval", childEvent, "approval"},
+		{"form.cancelled", "working", childEvent, "working"},
 		{"session.execution.interrupted", "idle", ownEvent, "waiting"},
 		{"an.event.of.tomorrow", "", ownEvent, "waiting"},
 		{"session.execution.started", "a state of tomorrow", ownEvent, "waiting"},
@@ -820,6 +824,26 @@ func TestOpenCodeRelaunchDoesNotTrustTheOldState(t *testing.T) {
 		assert.Equal(t, sessionstate.StateRunning, sessionstate.Resolve(r, start.Add(after)), after)
 	}
 	assert.False(t, sessionstate.HooksReported(r))
+}
+
+// The host closed with OpenCode's form open, so no reply came: the next run
+// does not show the old wait, whatever its plugin reports, and a turn of it
+// reads working.
+func TestOpenCodeRelaunchDropsAnOpenForm(t *testing.T) {
+	database, _, row := openCodeRow(t)
+	base, at := hookClock(t)
+	at(0)
+	openCodeState(t, "form.created", "approval", ownEvent)
+	require.Equal(t, "approval", storedAgentState(t, database, row))
+	start := base.Add(10 * time.Second)
+	require.NoError(t, database.StartHookPluginRun(row, openCodeSession, start))
+	r, err := sessionstate.Load(context.Background(), database, row)
+	require.NoError(t, err)
+	r.RunStartedAt = db.AgentStateStamp(start)
+	assert.Equal(t, sessionstate.StateRunning, sessionstate.Resolve(r, start.Add(time.Minute)))
+	at(11)
+	openCodeState(t, "session.execution.started", "working", ownEvent)
+	assert.Equal(t, "working", storedAgentState(t, database, row))
 }
 
 // Only a hook of a plugin whose pre-tool guard is registered is a heartbeat;

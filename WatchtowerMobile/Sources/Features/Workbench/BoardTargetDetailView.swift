@@ -8,16 +8,11 @@ import WatchtowerKit
 /// read-only.
 struct BoardTargetDetailView: View {
     @Environment(AppEnvironment.self) private var env
+    @Environment(\.columnTab) private var columnTab
+    @Environment(\.localPushScope) private var pushScope
     let replica: WorkbenchReplicaModel
     let writer: BoardWriter
     let targetID: Int64
-    @State private var draft = CommentDraft()
-    /// The root a reply goes under; nil for a new comment.
-    @State private var replyTo: BoardTargetDetailModel.CommentRow?
-    @State private var addingSubTarget = false
-    @State private var starting: StartingRunner?
-    /// The session the start sheet's Open session or Open it goes to.
-    @State private var openSession: SessionRoute?
     @State private var sendError: String?
     @FocusState private var composerFocused: Bool
     /// The board's Show done switch (#1191): one remembered choice.
@@ -79,7 +74,7 @@ struct BoardTargetDetailView: View {
                     if !detail.sessions.isEmpty {
                         SectionHeader("Sessions on it", count: detail.sessions.count)
                         cardRows(detail.sessions) { row in
-                            NavigationLink(value: SessionRoute(id: row.id)) { SessionRowView(row: row, insets: EdgeInsets()) }
+                            RouteLink(SessionRoute(id: row.id)) { SessionRowView(row: row, insets: EdgeInsets()) }
                                 .buttonStyle(.plain)
                         }
                     }
@@ -103,46 +98,71 @@ struct BoardTargetDetailView: View {
                     ViewThatFits(in: .horizontal) {
                         // Equal shares would wrap the longer label.
                         HStack(spacing: Spacing.regular) {
-                            sessionButton.lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                            watchmanButton.lineLimit(1)
+                            sessionButton(detail).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                            watchmanButton(detail).lineLimit(1)
                         }
                         VStack(spacing: Spacing.regular) {
-                            sessionButton
-                            watchmanButton
+                            sessionButton(detail)
+                            watchmanButton(detail)
                         }
                     }
                 }
             }
         }
-        .sheet(isPresented: $addingSubTarget) {
-            NewBoardTargetSheet(
-                replica: replica, writer: writer, images: env.activeSession.stagedImages(workbenchID: detail.target.workbenchID),
-                parentID: detail.id)
-        }
-        .sheet(item: $starting) { starting in
-            StartSessionSheet(workbenchID: detail.target.workbenchID, target: detail.target, fixed: true, runner: starting.runner) {
-                openSession = SessionRoute(id: $0)
-            }
-        }
-        .navigationDestination(item: $openSession) { route in
+        // New sub-target and New session open on the tab's host (`TabSheet`), and the started session is a push the
+        // navigation keeps (`localPush`): a fold that builds this screen again keeps all three (iPhone Duo spec §7).
+        .dismissesOwnPushes { [navigation = env.navigation, sessionPush] in navigation.clearLocalPush(sessionPush) }
+        .navigationDestination(item: env.navigation.localPush(sessionPush, as: SessionRoute.self)) { route in
             SessionScreen(replica: replica, sessionID: route.id, store: env.store, requester: env.chatRequests)
+                .detailRoot(isFirst: false)
+                .environment(\.localPushScope, sessionPush.slot)
         }
     }
 
-    private struct StartingRunner: Identifiable {
-        let runner: SessionRunner
-        var id: SessionRunner { runner }
+    private func sessionButton(_ detail: BoardTargetDetailModel) -> some View {
+        Button("Work on it in a session") { start(detail, runner: .me) }.buttonStyle(SecondaryActionStyle())
     }
 
-    private var sessionButton: some View {
-        Button("Work on it in a session") { starting = StartingRunner(runner: .me) }.buttonStyle(SecondaryActionStyle())
+    private func watchmanButton(_ detail: BoardTargetDetailModel) -> some View {
+        WatchmanActionButton(title: WatchmanPhoneText.watchmanAccessibility) { start(detail, runner: .watchman) }
     }
 
-    private var watchmanButton: some View {
-        WatchmanActionButton(title: WatchmanPhoneText.watchmanAccessibility) { starting = StartingRunner(runner: .watchman) }
+    /// New session, by the owner or handed to Watchman, on the tab's host.
+    private func start(_ detail: BoardTargetDetailModel, runner: SessionRunner) {
+        let request = StartSessionRequest(
+            workbenchID: detail.target.workbenchID, target: detail.target, fixed: true, runner: runner, opens: .localPush(sessionPush))
+        env.navigation.present(.startSession(request), in: sheetTab, scope: pushScope)
     }
 
     private static let composerID = "comment-composer"
+
+    /// The tab this screen is on, for its sheets and its push.
+    private var sheetTab: AppTab { columnTab ?? env.navigation.tab }
+
+    /// The session started from this target, pushed over it.
+    private var sessionPush: LocalPushKey { LocalPushKey(tab: sheetTab, slot: "board-target-\(targetID)-session", scope: pushScope) }
+
+    /// The comment being typed and the thread it answers, kept by the navigation so a fold that builds this screen
+    /// again keeps both (iPhone Duo spec §7): a reply stays a reply.
+    private var kept: TargetCommentDraft {
+        get { env.navigation.commentDrafts[targetID] ?? TargetCommentDraft() }
+        nonmutating set { env.navigation.commentDrafts[targetID] = newValue.isEmpty ? nil : newValue }
+    }
+
+    private var draft: CommentDraft {
+        get { kept.comment }
+        nonmutating set { kept.comment = newValue }
+    }
+
+    /// The root a reply goes under; nil for a new comment.
+    private var replyTo: BoardTargetDetailModel.CommentRow? {
+        get { kept.replyTo }
+        nonmutating set { kept.replyTo = newValue }
+    }
+
+    private var draftText: Binding<String> {
+        Binding(get: { draft.text }, set: { draft.text = $0 })
+    }
 
     /// Rows of one kind on one card, a hairline between each two.
     private func cardRows<Item: Identifiable>(_ items: [Item], @ViewBuilder row: @escaping (Item) -> some View) -> some View {
@@ -196,7 +216,7 @@ struct BoardTargetDetailView: View {
         if !detail.breadcrumb.isEmpty {
             HStack(spacing: Spacing.small) {
                 ForEach(detail.breadcrumb) { crumb in
-                    NavigationLink(value: BoardTargetRoute(id: crumb.id)) {
+                    RouteLink(BoardTargetRoute(id: crumb.id)) {
                         Text("\(crumb.title) ›").lineLimit(1)
                             .frame(minHeight: PhoneMetrics.minTouch)
                             .contentShape(Rectangle())
@@ -293,7 +313,7 @@ struct BoardTargetDetailView: View {
                     // A target's open asks: no permission request here.
                     if case let .ask(id) = card.destination {
                         if index > 0 { CardRowDivider(inset: Spacing.large) }
-                        NavigationLink(value: AskRoute(id: id)) { AskRow(ask: card, showsChevron: true) }
+                        RouteLink(AskRoute(id: id)) { AskRow(ask: card, showsChevron: true) }
                             .buttonStyle(.plain)
                     }
                 }
@@ -309,14 +329,15 @@ struct BoardTargetDetailView: View {
             VStack(alignment: .leading, spacing: Spacing.regular) {
                 ShowDoneButton(doneCount: detail.doneChildCount, showDone: $showDone)
                 ForEach(detail.children) { child in
-                    NavigationLink(value: BoardTargetRoute(id: child.id)) {
+                    RouteLink(BoardTargetRoute(id: child.id)) {
                         BoardCard(model: child.card, isDimmed: child.isDimmed)
                     }
                     .buttonStyle(.plain)
                 }
                 if !detail.isReadOnly {
                     Button {
-                        addingSubTarget = true
+                        env.navigation.present(
+                            .newTarget(workbenchID: detail.target.workbenchID, parentID: detail.id), in: sheetTab, scope: pushScope)
                     } label: {
                         Label("Add sub-target", systemImage: "plus")
                             .frame(maxWidth: .infinity, minHeight: PhoneMetrics.minTouch, alignment: .leading)
@@ -388,7 +409,7 @@ struct BoardTargetDetailView: View {
                 }
             }
             HStack(alignment: .bottom, spacing: Spacing.regular) {
-                TextField(replyTo == nil ? "Add a comment" : "Reply", text: $draft.text, axis: .vertical)
+                TextField(replyTo == nil ? "Add a comment" : "Reply", text: draftText, axis: .vertical)
                     .lineLimit(1...5)
                     .focused($composerFocused)
                     .padding(Spacing.regular)
@@ -432,8 +453,7 @@ struct BoardTargetDetailView: View {
             }
             // A draft edited while it was sending is kept.
             if sent, draft.text == text {
-                draft.text = ""
-                replyTo = nil
+                kept = TargetCommentDraft()
             }
         }
     }
@@ -455,4 +475,13 @@ struct BoardTargetDetailView: View {
             }
         }
     }
+}
+
+/// A target's comment being typed and the root it replies under (nil for a new comment), as the navigation keeps it.
+struct TargetCommentDraft {
+    var comment = CommentDraft()
+    var replyTo: BoardTargetDetailModel.CommentRow?
+
+    var isEmpty: Bool { comment.text.isEmpty && replyTo == nil }
+    var text: String { comment.text }
 }

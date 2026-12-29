@@ -188,7 +188,7 @@ final class TerminalCenter {
     /// host may still run them (#1086): the pane shows the disconnected bar
     /// with Reconnect, and no Restart. The state stays `.running` — the run
     /// is not over until the host says so.
-    private(set) var hostLinks: [Int64: HostedTerminalSession.HostLink] = [:]
+    var hostLinks: [Int64: HostedTerminalSession.HostLink] = [:]
     /// Live runs the host holds for a row beside the one the row shows
     /// (#1086: a Restart before this fix could launch one beside a lost
     /// run), by row: never signalled by a reattach, counted live
@@ -229,6 +229,20 @@ final class TerminalCenter {
     /// The app's own v2 deliveries, by request id, until both their `left_typed`
     /// event and their reply are in, or they end otherwise (`OwnLine`).
     @ObservationIgnored var ownLines: [String: OwnLine] = [:]
+    /// The last line each session's host named as left typed (`HeldLine`).
+    @ObservationIgnored var heldLines: [Int64: HeldLine] = [:]
+    /// The line whose Return each session's host holds for an open tool call
+    /// (`holdReturn`): the bars of a line left typed say it goes by itself.
+    var heldReturns: [Int64: String] = [:]
+    /// Sessions whose owner pressed Return himself since the hold began.
+    @ObservationIgnored var ownerReturnsInHold: Set<Int64> = []
+    /// Sessions whose hold may have ended unseen: the pane had lost the host
+    /// since the hold began (`hostLinkMoved`).
+    @ObservationIgnored var unseenHolds: Set<Int64> = []
+    /// The hold each session's run had when the pane saw it end (`restoreHeldReturn`).
+    @ObservationIgnored var endedHolds: [Int64: EndedHold] = [:]
+    /// The held Return of line `id` ended (`HeldReturnEnd`).
+    @ObservationIgnored var onHeldReturnEnded: ((_ id: String, _ end: HeldReturnEnd) -> Void)?
     /// Sessions whose prompt holds a line the host left without its Return
     /// next to other text not submitted (its `left_typed` event with
     /// `beside_text`, board #380). The pane's "press Return" bar says the
@@ -254,6 +268,9 @@ final class TerminalCenter {
     /// Whether a call of the session may be drawing a dialog of its own that
     /// its state does not show yet (#3700). Set by `WorkbenchesViewModel`.
     @ObservationIgnored var terminalDialogMayBeUp: (_ sessionID: Int64) -> Bool = { _ in false }
+    /// Whether a tool call of the session is open (`SessionAgentStatus.toolCallOpen`): a line is pasted, its Return
+    /// held. Set by `WorkbenchesViewModel`.
+    @ObservationIgnored var toolCallOpen: (_ sessionID: Int64) -> Bool = { _ in false }
     /// Whether a Return may have gone, or would go, into a dialog (Go
     /// `sessionstate.MayShowDialog`): only the two checks after a line's pause ask
     /// it. What the owner types is judged by `inputAnswersDialog` alone: such
@@ -359,9 +376,12 @@ final class TerminalCenter {
     @ObservationIgnored var heldLaunches: [Int64: HeldPromptLaunch.Held] = [:]
     /// Puts what one per-session launch says about the agent's hooks (nil:
     /// they went in) into the row's start notice (`HookNotice.record`),
-    /// before the process starts, as Go's start does. A failure is logged and
+    /// before the process starts, as Go's start does, while the row is still
+    /// at `launchGen` (nil: whatever it is at). A failure is logged and
     /// the launch goes on: the next launch writes the sentence again.
-    @ObservationIgnored var recordHookNotice: ((_ row: Int64, _ agent: AgentKind, _ sentence: String?) async -> Void)?
+    @ObservationIgnored var recordHookNotice: (
+        (_ row: Int64, _ launchGen: Int64?, _ agent: AgentKind, _ sentence: String?) async -> Void
+    )?
     /// Start fresh's row hooks per row, for its launch (`FreshStartHooks`).
     @ObservationIgnored var freshStartHooks: [Int64: FreshStartHooks] = [:]
     /// The Start fresh of each row not yet settled (`FreshStartClaim`).
@@ -371,6 +391,15 @@ final class TerminalCenter {
     /// `launch_via_cli` launches waiting for their `launch-args`, by row; a close
     /// meanwhile drops the entry, and the launch then starts nothing.
     @ObservationIgnored private var pendingLaunches: [Int64: Int] = [:]
+    /// Opens of a row under way (`takeOpen`), from before their write to the
+    /// row until their launch is registered or they gave up. `joined`: the
+    /// switch ticket of the latest open that came meanwhile.
+    @ObservationIgnored private var openings: [Int64: (token: Int, joined: Int?)] = [:]
+    /// What an open of a row does here: launches it, joins the launch that is
+    /// under way (it then only focuses the row), or finds it running.
+    enum OpenTurn: Equatable { case launches(Int), joins, shown }
+    /// Tests only: an open of the row has taken this turn.
+    @ObservationIgnored var onTakeOpen: ((Int64, OpenTurn) -> Void)?
     /// Sessions whose last launch found no binary for their agent
     /// (`launch-args` exit 3): the typed cause behind their `.unavailable`
     /// text. Gone with the next launch attempt or the session.
@@ -797,10 +826,11 @@ final class TerminalCenter {
             // ours). The caller's other conditions do not count — the
             // owner's Return starts a turn, and its `working` may land
             // before the read.
-            return dialogMayBeUp(sessionID)
+            return dialogMayBeUp(sessionID) || toolCallOpen(sessionID)
                 ? .withheld("a permission prompt after the owner's Return in the pause") : .ownerSent
         }
         guard canSubmit() else { return .withheld("the session's state, after the pause") }
+        guard !toolCallOpen(sessionID) else { return .withheld("a tool call is open") }
         guard drafts[sessionID]?.holdsText != true else { return .withheld("text reached the prompt during the pause") }
         return .pressReturn
     }
@@ -841,13 +871,61 @@ final class TerminalCenter {
         agent(of: sessionID).map(AgentInputProfile.for) ?? .unidentified
     }
 
+    /// The turn of an open of the row, taken before the open writes to it: a
+    /// second launch generation would refuse the first launch's start notice.
+    /// `.launches` holds the row until `endOpen`, which every exit of that
+    /// open calls; a close (Stop, Start fresh) takes it away.
+    func takeOpen(_ id: Int64, ticket: Int?) -> OpenTurn {
+        let turn = nextTurn(id, ticket: ticket)
+        onTakeOpen?(id, turn)
+        return turn
+    }
+
+    private func nextTurn(_ id: Int64, ticket: Int?) -> OpenTurn {
+        if states[id] == .running { return .shown }
+        if openings[id] != nil || pendingLaunches[id] != nil {
+            if let ticket { openings[id]?.joined = ticket }
+            return .joins
+        }
+        lastRun += 1
+        openings[id] = (lastRun, nil)
+        return .launches(lastRun)
+    }
+
+    /// Whether the open may still act on the row: false once a close (Stop,
+    /// Start fresh, a quit) took its turn away. One that holds no turn of its
+    /// own (it joined, found the row running, or is a first start) may.
+    func holdsOpen(_ id: Int64, _ turn: OpenTurn?) -> Bool {
+        guard case let .launches(token)? = turn else { return true }
+        return openings[id]?.token == token
+    }
+
+    /// Gives the row back; nothing for an open that holds none, or whose
+    /// hold a close took away.
+    func endOpen(_ id: Int64, _ turn: OpenTurn?) {
+        if case .launches? = turn, holdsOpen(id, turn) { openings[id] = nil }
+    }
+
+    /// A Start fresh takes the row from an open under way (`beginFreshStart`).
+    func dropOpen(_ id: Int64) { openings[id] = nil }
+
+    /// The switch ticket of the latest open that joined this one.
+    func joinedTicket(_ id: Int64, _ turn: OpenTurn?) -> Int? {
+        guard case .launches? = turn, holdsOpen(id, turn) else { return nil }
+        return openings[id]?.joined
+    }
+
+    /// Whether a launch of the row is under way here and not registered yet.
+    func isLaunching(_ id: Int64) -> Bool { openings[id] != nil || pendingLaunches[id] != nil }
+
     /// `start`, first asking `launch-args` for a `launch_via_cli` agent's row
     /// (spec 2026-10-12 §4.2, §7); any other row starts at once, its command
     /// built from the registry recipe with no CLI call. Such a launch needs a
     /// workbench (its MCP server and hooks are the workbench's). No binary
     /// found, or a failed call, launches nothing and says why in
     /// the pane (`.unavailable`). A second call while one waits, or a close
-    /// meanwhile, launches nothing. Returns the mode it launched.
+    /// meanwhile, launches nothing. `launchGen`: the row's generation of a
+    /// relaunch, for its start notice (`recordHookNotice`). Returns the mode it launched.
     @discardableResult
     func launch(
         _ session: TerminalSession,
@@ -855,6 +933,7 @@ final class TerminalCenter {
         prompt: String? = nil,
         resume: Bool? = nil, // swiftlint:disable:this discouraged_optional_boolean
         setup: String? = nil,
+        launchGen: Int64? = nil,
         claim: FreshStartClaim? = nil
     ) async -> TerminalLaunch.Mode? {
         guard let agent = session.kind.agent, agent.row?.caps.launchViaCLI == true else {
@@ -886,7 +965,7 @@ final class TerminalCenter {
                 // Closed, or replaced by a newer launch, meanwhile: the row's
                 // notice is that launch's to write.
                 guard pendingLaunches[id] == token else { return nil }
-                if perSession { await recordHookNotice?(id, agent, args.notice) }
+                if perSession { await recordHookNotice?(id, launchGen, agent, args.notice) }
             } while perSession && pendingLaunches[id] == token && launchSession(session) != asked
         } catch {
             guard pendingLaunches[id] == token else { return nil }
@@ -1124,18 +1203,23 @@ final class TerminalCenter {
             if let process, processes[id] === process { workchatStartupRuns[id] = nil }
             states[id] = .exited(code)
             hostLinks[id] = nil
+            rememberHeldReturn(id, run: (process as? HostedTerminalSession)?.key?.run)
             answerHints[id] = nil
+            // A session being closed is not followed any more (`onDeliveryEvent` below): a Return pressed meanwhile was missed.
+            endHeldReturnWithItsRun(id, seenToEnd: process.map { self.processes[id] === $0 } ?? false)
             onSessionExit?(id, code, closedByApp)
             onRowExit?(id)
         }
         process.onOwnerInput = { [weak self] bytes in self?.ownerInput(id, bytes) }
         hostLinks[id] = nil
+        // Its hook plugin's run marks itself; any other agent's first hook does.
+        let marks = session.kind.agent?.row?.caps.hookPlugin == true
         (process as? HostedTerminalSession)?.waitsForHost = Self.waitsForHost(session)
-        let marks = session.kind.agent?.row?.caps.preparesSession == true
         (process as? HostedTerminalSession)?.runMark = marks ? runMark.map { read in { try read(id) } } : nil
         (process as? HostedTerminalSession)?.onHostLinkChange = { [weak self, weak process] link in
             guard let self, let process, processes[id] === process else { return }
             hostLinks[id] = link == .connected ? nil : link
+            hostLinkMoved(id, connected: link == .connected)
         }
         process.onDeliveryEvent = { [weak self, weak process] event in
             guard let self, let process, processes[id] === process else { return }
@@ -1166,6 +1250,7 @@ final class TerminalCenter {
         // waits for a Return there (board #389), and its host has no hint.
         clearPromptDraft(id)
         pasteHints.remove(id)
+        endHeldReturnWithItsRun(id, seenToEnd: false)
         sentPromptHints[id] = nil
         states[id] = .running
     }
@@ -1198,6 +1283,7 @@ final class TerminalCenter {
             process = makeHosted(host)
         }
         wire(process, session: session, startedAt: Date(timeIntervalSince1970: Double(info.startedAtMs) / 1000))
+        restoreHeldReturn(session.id, info: info)
         // The run's prompt may hold text typed before the restart. A v2 host knows it and holds a line by itself,
         // so the mirror starts exact and empty; with a v1-only host the Mac types and adds its own Return, so the
         // mirror cannot vouch for an empty prompt until a submit (final review, codex #1) — nor for what precedes the
@@ -1399,6 +1485,9 @@ final class TerminalCenter {
     /// exit is not the session's own (no PROJ-18 cleanup). Nothing of the row
     /// is launched after it (`cancelBeforeLaunch`).
     func close(sessionID: Int64, by press: FreshStartClaim? = nil) async {
+        // The open and the launch under way end here, before any await: one
+        // that comes while the run stops (a Restart) is not this close's.
+        openings[sessionID] = nil
         // A disconnected run's stop may not reach it: the host is asked again below (#1086).
         let wasDisconnected = hostLinks[sessionID] != nil
         pendingLaunches[sessionID] = nil
@@ -1441,8 +1530,8 @@ final class TerminalCenter {
     /// Returns once their pending Start freshes are settled, or after
     /// `freshStartQuitWait`.
     func closeAll(where predicate: (Int64) -> Bool = { _ in true }) async {
-        var ids = Set(processes.keys).union(states.keys).union(pendingLaunches.keys).union(extraHostRuns.keys)
-        ids = ids.union(unsettledFreshStarts.keys).filter(predicate)
+        let starting = Set(pendingLaunches.keys).union(openings.keys).union(unsettledFreshStarts.keys)
+        let ids = starting.union(processes.keys).union(states.keys).union(extraHostRuns.keys).filter(predicate)
         for id in ids { cancelBeforeLaunch(id) }
         await withTaskGroup(of: Void.self) { group in
             for id in ids {
@@ -1484,7 +1573,8 @@ final class TerminalCenter {
     }
 
     private func forget(_ sessionID: Int64) {
-        pendingLaunches[sessionID] = nil
+        // A Restart's run came up while the close waited: the row is its own.
+        guard processes[sessionID] == nil else { return }
         missingAgent[sessionID] = nil
         launchNotice[sessionID] = nil
         states[sessionID] = nil
@@ -1495,6 +1585,9 @@ final class TerminalCenter {
         workchatStartupRuns[sessionID] = nil
         clearPromptDraft(sessionID)
         ownerKeys[sessionID] = nil
+        heldLines[sessionID] = nil
+        endHeldReturnWithItsRun(sessionID, seenToEnd: false)
+        endedHolds[sessionID] = nil
         sentPromptHints[sessionID] = nil
         clipboardHints.remove(sessionID)
         pasteHints.remove(sessionID)

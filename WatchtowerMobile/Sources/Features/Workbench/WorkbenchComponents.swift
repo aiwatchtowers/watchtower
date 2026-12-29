@@ -89,6 +89,9 @@ struct AskRow: View {
 /// optional header on top. For a `ScrollView` only: one
 /// `List` row cannot hold several links.
 struct WaitingStack<Header: View>: View {
+    @Environment(AppEnvironment.self) private var env
+    /// The tab whose columns hold the stack: its rows mark the one the detail shows (iPhone Duo spec §5).
+    @Environment(\.columnTab) private var tab
     let asks: [WaitingCardModel]
     @ViewBuilder var header: Header
 
@@ -109,12 +112,20 @@ struct WaitingStack<Header: View>: View {
     private func link(_ ask: WaitingCardModel) -> some View {
         switch ask.destination {
         case let .ask(id):
-            NavigationLink(value: AskRoute(id: id)) { AskRow(ask: ask, showsChevron: true) }
+            RouteLink(AskRoute(id: id)) { AskRow(ask: ask, showsChevron: true) }
                 .buttonStyle(.plain)
+                .selectedRow(isOpen(AskRoute(id: id)))
+                // The Workbench list scrolls to the opened ask after a fold (`WorkbenchView.scrollToOpened`).
+                .id(WorkbenchRowAnchor.ask(id))
         case let .session(id):
-            NavigationLink(value: SessionRoute(id: id)) { AskRow(ask: ask, showsChevron: true) }
+            RouteLink(SessionRoute(id: id)) { AskRow(ask: ask, showsChevron: true) }
                 .buttonStyle(.plain)
+                .selectedRow(isOpen(SessionRoute(id: id)))
         }
+    }
+
+    private func isOpen(_ route: some Hashable) -> Bool {
+        tab.map { env.navigation.isOpen(route, in: $0) } ?? false
     }
 }
 

@@ -1,0 +1,137 @@
+[
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 12987,
+    "size": 1048576,
+    "_meta": {
+     "antigravity": {
+      "turnUsage": {
+       "inputTokens": 3059,
+       "outputTokens": 73,
+       "cachedReadTokens": 9855,
+       "cachedWriteTokens": 0,
+       "thoughtTokens": 52,
+       "totalTokens": 12987
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "call_101",
+    "name": "search_web",
+    "args": {
+     "query": "capital of Peru"
+    },
+    "status": "in_progress",
+    "kind": "search",
+    "title": "\"capital of Peru\" on Web",
+    "rawInput": {
+     "query": "capital of Peru"
+    }
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "call_101",
+    "name": "search_web",
+    "args": {
+     "query": "capital of Peru"
+    },
+    "status": "completed",
+    "kind": "search",
+    "title": "\"capital of Peru\" on Web",
+    "rawInput": {
+     "query": "capital of Peru"
+    }
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "> \"The capital of Peru is **Lima**"
+    },
+    "messageId": "step-13"
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": ".\"\n> — wikipedia.org"
+    },
+    "messageId": "step-13"
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 13313,
+    "size": 1048576,
+    "_meta": {
+     "antigravity": {
+      "turnUsage": {
+       "inputTokens": 5367,
+       "outputTokens": 213,
+       "cachedReadTokens": 20720,
+       "cachedWriteTokens": 0,
+       "thoughtTokens": 63,
+       "totalTokens": 26300
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "result": {
+   "stopReason": "end_turn",
+   "usage": {
+    "inputTokens": 5367,
+    "outputTokens": 213,
+    "cachedReadTokens": 20720,
+    "cachedWriteTokens": 0,
+    "thoughtTokens": 63,
+    "totalTokens": 26300
+   }
+  },
+  "id": 7
+ }
+]

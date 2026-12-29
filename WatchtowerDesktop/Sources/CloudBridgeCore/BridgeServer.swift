@@ -106,6 +106,9 @@ public actor BridgeService {
                 return .failure(class: "bad_request")
             }
         } catch {
+            var unlisted = UnlistedErrors()
+            unlisted.add(error)
+            unlisted.log()
             return .failure(class: bridgeFailureClass(error))
         }
     }

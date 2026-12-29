@@ -895,6 +895,20 @@ func TestALineLeftTypedWhileWorkingHasNoWhileBusy(t *testing.T) {
 	wantLine(t, le.send(le.h, le.input(sid, "Also update the changelog")), deliveryTyped, false)
 }
 
+// The host presses a held Return itself, and the echo says so.
+func TestALineWhoseReturnIsHeldSaysSo(t *testing.T) {
+	le := newLineEnv(t)
+	sid := le.liveSession()
+	le.setState(sid, "stopped")
+	le.lp.setResult(DeliverResult{Outcome: DeliverTyped, ReturnHeld: true})
+
+	out := le.send(le.h, le.input(sid, "go on"))
+	wantLine(t, out, deliveryTyped, false)
+	if out.Result["return_held"] != true {
+		t.Fatalf("result = %v, want return_held", out.Result)
+	}
+}
+
 func TestAMarkedRunWithNoTurnYetIsIdle(t *testing.T) {
 	le := newLineEnv(t)
 	sid := le.liveSession()

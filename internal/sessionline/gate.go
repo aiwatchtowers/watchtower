@@ -88,10 +88,14 @@ func JustSubmitted(submittedAt time.Time, row sessionstate.Row, now time.Time) b
 // Vouch is a delivery check's answer (PROJ-12, "the hooks vouch for the
 // run"): the Return goes only on a fresh read of a run whose hooks reported
 // and that can show no permission dialog (sessionstate.MayShowDialog); at a
-// dialog the line answers it.
-func Vouch(row sessionstate.Row, s sessionstate.State, fresh bool) (fresh2, canSubmit, answersDialog bool) {
+// dialog the line answers it. toolOpen: an open tool call
+// (sessionstate.ToolOpen) is all that keeps the Return back, so it may follow
+// once the call closes.
+func Vouch(row sessionstate.Row, s sessionstate.State, fresh bool) (fresh2, canSubmit, answersDialog, toolOpen bool) {
 	dialog := sessionstate.MayShowDialog(row, s)
-	return fresh, fresh && sessionstate.HooksReported(row) && !dialog, dialog
+	may := fresh && sessionstate.HooksReported(row) && !dialog
+	open := sessionstate.ToolOpen(row)
+	return fresh, may && !open, dialog, may && open
 }
 
 // Load reads the session's state row with runStarted (zero: no live run

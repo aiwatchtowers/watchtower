@@ -195,13 +195,11 @@ func (c *Client) folderOnly() bool { return c.noServers || c.dbPath == "" }
 // call takes no other flag, so of mcpArgs only the config scope goes in, with
 // the database; open adds its ready file.
 func (c *Client) serverArgs() []string {
-	switch {
-	case c.readFolder == "":
-		return append([]string{"mcp", "--db-path", c.dbPath}, c.mcpArgs...)
-	case c.folderOnly():
-		return []string{"mcp", "--read-folder", c.readFolder, "--folder-only"}
+	db := c.dbPath
+	if c.folderOnly() {
+		db = ""
 	}
-	return append([]string{"mcp", "--read-folder", c.readFolder, "--db-path", c.dbPath}, acpkit.ConfigScope(c.mcpArgs)...)
+	return acpkit.ToolServerArgs(c.readFolder, db, c.mcpArgs)
 }
 
 // watchtowerServer is `watchtower mcp` for the client's calls. With a folder it

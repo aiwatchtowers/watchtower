@@ -6,6 +6,7 @@ enum SignInCommandsData {
 {
   "primary": "claude",
   "commands": {
+    "agy": "agy login",
     "claude": "claude auth login",
     "codex": "codex login",
     "copilot": "copilot login",

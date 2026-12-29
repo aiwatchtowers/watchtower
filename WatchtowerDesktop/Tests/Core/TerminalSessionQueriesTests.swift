@@ -100,6 +100,38 @@ final class TerminalSessionQueriesTests: XCTestCase {
         }
     }
 
+    /// The reset of a launch clears only the conversation that launch looked
+    /// at: a later launch, or a later conversation of its own, keeps the row.
+    func testForgetConversationLeavesALaterLaunchAlone() throws {
+        let queue = try TestDatabase.create()
+        try queue.write { db in
+            let project = try TestDatabase.insertWorkbench(db)
+            let id = try TerminalSessionQueries.create(db, codex(project)).id
+            let (old, new) = ("00000000-0000-7000-8000-000000000002", "00000000-0000-7000-8000-000000000003")
+            try db.execute(
+                sql: "UPDATE terminal_sessions SET agent_session_id = ?, agent_transcript_path = '/Users/example/t.jsonl' WHERE id = ?",
+                arguments: [new, id]
+            )
+            let gen = try XCTUnwrap(TerminalSessionQueries.touch(db, id: id))
+
+            XCTAssertFalse(try TerminalSessionQueries.forgetConversation(db, id: id, checked: old, launchGen: gen))
+            XCTAssertFalse(try TerminalSessionQueries.forgetConversation(db, id: id, checked: nil, launchGen: gen))
+            XCTAssertFalse(try TerminalSessionQueries.forgetConversation(db, id: id, checked: new, launchGen: gen - 1))
+            let kept = try XCTUnwrap(TerminalSessionQueries.fetch(db, id: id))
+            XCTAssertEqual(kept.agentSessionID, new)
+            XCTAssertEqual(kept.transcriptPath, "/Users/example/t.jsonl")
+
+            XCTAssertTrue(try TerminalSessionQueries.forgetConversation(db, id: id, checked: new, launchGen: gen))
+            let cleared = try XCTUnwrap(TerminalSessionQueries.fetch(db, id: id))
+            XCTAssertNil(cleared.agentSessionID)
+            XCTAssertNil(cleared.transcriptPath)
+
+            XCTAssertThrowsError(try TerminalSessionQueries.forgetConversation(db, id: id + 1, checked: nil, launchGen: gen)) {
+                XCTAssertEqual($0 as? TerminalSessionQueryError, .notFound(id + 1))
+            }
+        }
+    }
+
     /// Seeds every per-conversation column (and the ones a conversation
     /// change keeps) with a non-empty value, as the previous conversation's
     /// hooks left them.
@@ -155,6 +187,31 @@ final class TerminalSessionQueriesTests: XCTestCase {
             try TerminalSessionQueries.resetAgentSession(db, id: cx.id)
             XCTAssertNil(try TerminalSessionQueries.fetch(db, id: cx.id)?.agentSessionID)
             try assertConversationCleared(db, id: cx.id, "codex")
+        }
+    }
+
+    /// Every agent that mints its own id is reset, and only those.
+    func testResetAgentSessionFollowsWhoMintsTheID() throws {
+        let queue = try TestDatabase.create()
+        try queue.write { db in
+            let project = try TestDatabase.insertWorkbench(db)
+            for kind in AgentKind.allCases {
+                let row = try TerminalSessionQueries.create(db, .init(
+                    projectID: project, kind: .agent(kind), title: "s", folderPath: "/tmp/acme",
+                    agentSessionID: kind.session.caps.appSessionID ? "old-id" : nil
+                ))
+                try db.execute(sql: "UPDATE terminal_sessions SET agent_session_id = 'old-id' WHERE id = ?", arguments: [row.id])
+                try seedConversation(db, id: row.id)
+                try TerminalSessionQueries.resetAgentSession(db, id: row.id)
+                let after = try XCTUnwrap(TerminalSessionQueries.fetch(db, id: row.id))
+                if kind.session.caps.appSessionID {
+                    XCTAssertEqual(after.agentSessionID, "old-id", kind.rawValue)
+                } else {
+                    XCTAssertNil(after.agentSessionID, kind.rawValue)
+                    try assertConversationCleared(db, id: row.id, kind.rawValue)
+                }
+            }
+            XCTAssertFalse(AgentKind.agy.session.caps.appSessionID)
         }
     }
 
@@ -1069,6 +1126,40 @@ final class TerminalSessionQueriesTests: XCTestCase {
             try db.execute(sql: "DROP INDEX idx_permission_requests_terminal_call")
             try db.execute(sql: "ALTER TABLE permission_requests DROP COLUMN terminal_call_id")
             XCTAssertEqual(try row(after: -20).shownRequestID, older, "a database without the column: every request is ordinary")
+        }
+    }
+
+    /// `agent_open_tools` is read by Go's rules (`db.ToolCallOpen`): a call
+    /// opened during this run is open, whichever conversation made it; NULL
+    /// and an earlier run's are none; a value that cannot be read is open.
+    func testOpenToolsRead() throws {
+        let queue = try TestDatabase.create()
+        try queue.write { db in
+            let project = try TestDatabase.insertWorkbench(db, name: "acme", folder: "/tmp/acme")
+            let session = try TerminalSessionQueries.create(db, claude(project, "Session"))
+            let started = Date(timeIntervalSince1970: 1_790_000_000)
+            func at(_ offset: TimeInterval) -> String { SessionAgentStatus.formatStamp(started.addingTimeInterval(offset)) }
+            func open(_ stored: String?, live: Bool = true, started: Date? = started) throws -> Bool {
+                try db.execute(sql: "UPDATE terminal_sessions SET agent_open_tools = ? WHERE id = ?", arguments: [stored, session.id])
+                let row = try XCTUnwrap(TerminalSessionQueries.fetchAgentStates(db, liveIDs: []).first)
+                XCTAssertEqual(row.agentOpenTools, stored)
+                let statuses = SessionAgentStatus.resolve([row], liveIDs: live ? [row.id] : [],
+                                                          startedAt: started.map { [row.id: $0] } ?? [:], now: Date())
+                return try XCTUnwrap(statuses[row.id]).toolCallOpen
+            }
+            XCTAssertFalse(try open(nil))
+            XCTAssertFalse(try open("{}"))
+            XCTAssertTrue(try open(#"{"a":{"1":"\#(at(0))"}}"#), "opened as the run started")
+            XCTAssertTrue(try open(#"{"a":{"1":"\#(at(-9))"},"b":{"7":"\#(at(9))"}}"#), "a subagent's call")
+            XCTAssertFalse(try open(#"{"a":{"1":"\#(at(-9))"}}"#), "an earlier run left it")
+            XCTAssertTrue(try open("not json"))
+            XCTAssertTrue(try open(#"{"a":{"1":"yesterday"}}"#))
+            XCTAssertTrue(try open(#"{"a":{"1":"\#(at(-9))"}}"#, started: nil), "the run's start is unknown")
+            XCTAssertFalse(try open(#"{"a":{"1":"\#(at(9))"}}"#, live: false), "no process, no prompt")
+
+            try db.execute(sql: "ALTER TABLE terminal_sessions DROP COLUMN agent_open_tools")
+            XCTAssertNil(try XCTUnwrap(TerminalSessionQueries.fetchAgentStates(db, liveIDs: []).first).agentOpenTools,
+                         "a database without the column")
         }
     }
 }

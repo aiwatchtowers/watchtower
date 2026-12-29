@@ -24,6 +24,7 @@ Per-feature notes — architecture, contracts, dual paths, v1 limits — live in
 - LLM usage ledger — `llm-usage-ledger.md`
 - SQLite write-lock metrics — `db-lock-metrics.md`
 - Subscription plan limits — `claude-plan-limits.md`
+- Mac load — CPU, memory and disk on the Mac, the iPhone and the Stream Deck — `mac-load.md`
 - Agent analytics — `agent-analytics.md`
 - In-app help — `in-app-help.md`
 - Attention detection — `attention-detection.md`
@@ -55,6 +56,7 @@ Per-feature notes — architecture, contracts, dual paths, v1 limits — live in
 - Session chat feed — `session-chat-feed.md`
 - Diff reviewer / Branch review — `diff-reviewer.md`
 - Mobile companion — `mobile-companion.md`
+- iPhone Duo — two columns on the inner display — `iphone-duo.md`
 - Relay client — `relay-client.md`
 - AI chat on the iPhone, over the relay — `iphone-chat.md`
 - Unified chat — one Go engine, `chat.sock`, shared ChatUI for the Mac and the iPhone — `unified-chat.md`
@@ -79,6 +81,7 @@ Per-feature notes — architecture, contracts, dual paths, v1 limits — live in
 - Model & Provider Registry — `model-provider-registry.md`
 - Adding a harness (LLM transport or session agent) — `adding-a-harness.md`
 - GitHub Copilot — an LLM provider and a workbench session agent — `copilot-harness.md`
+- Antigravity CLI (`agy`) — an LLM provider and a workbench session agent — `agy-harness.md`
 - OpenCode — an LLM provider and a workbench session agent — `opencode-harness.md`
 - Menu-Bar Tray + Daemon Lifecycle + CLI Binary Store — `tray-daemon-lifecycle.md`
 - Database compaction at launch — `db-compact.md`

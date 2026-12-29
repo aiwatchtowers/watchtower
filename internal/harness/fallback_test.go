@@ -20,8 +20,9 @@ func fallbackRegistry() *registry {
 	r.register(quotaLLM("third"))
 	r.register(fakeLLM{fake{id: "noquota", caps: llmCaps}})
 	r.register(fakeSession{fake{id: "sessiononly", caps: Caps{Session: SessionCaps{IdleSignal: true}}}})
-	// OpenCode with an LLM facet: it reports no plan quota.
+	// OpenCode reports no plan quota; Antigravity does.
 	r.register(fakeLLM{fake{id: "opencode", caps: llmCaps}})
+	r.register(quotaLLM("agy"))
 	return r
 }
 
@@ -72,17 +73,31 @@ func TestFallbackDefaultPairOnly(t *testing.T) {
 		t.Errorf("listed: codex is not in the list, got reserve %q", got)
 	}
 
-	// OpenCode is never a reserve and has none: not under the default list,
-	// not when the owner lists it.
-	if got := reserveOf(t, r, "opencode", nil); got != "" {
-		t.Errorf("default list: opencode has reserve %q, want none", got)
+	// Under the default list neither OpenCode nor Antigravity has a reserve
+	// (that neither is one is checked above).
+	for _, id := range []ID{"opencode", "agy"} {
+		for _, cfg := range []*config.Config{nil, {}, withPeers()} {
+			if got := reserveOf(t, r, id, cfg); got != "" {
+				t.Errorf("default list: %s has reserve %q, want none", id, got)
+			}
+		}
 	}
-	withOpenCode := withPeers("claude", "opencode", "codex")
-	if got := reserveOf(t, r, "claude", withOpenCode); got != "codex" {
+
+	// Antigravity has a quota, so the owner may list it by hand.
+	if got := reserveOf(t, r, "claude", withPeers("claude", "agy")); got != "agy" {
+		t.Errorf("agy listed: reserve of claude = %q, want agy", got)
+	}
+	if got := reserveOf(t, r, "agy", withPeers("claude", "agy")); got != "claude" {
+		t.Errorf("agy listed: reserve of agy = %q, want claude", got)
+	}
+
+	// OpenCode, without a quota, is no reserve and has none when listed too.
+	with := withPeers("claude", "opencode", "codex")
+	if got := reserveOf(t, r, "claude", with); got != "codex" {
 		t.Errorf("opencode listed: reserve of claude = %q, want codex", got)
 	}
-	if got := reserveOf(t, r, "opencode", withOpenCode); got != "" {
-		t.Errorf("opencode listed: opencode has reserve %q, want none", got)
+	if got := reserveOf(t, r, "opencode", with); got != "" {
+		t.Errorf("opencode listed: it has reserve %q, want none", got)
 	}
 	if got := reserveOf(t, r, "claude", withPeers("claude", "opencode")); got != "" {
 		t.Errorf("opencode the only peer: reserve of claude = %q, want none", got)

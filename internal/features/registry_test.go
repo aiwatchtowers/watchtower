@@ -126,6 +126,9 @@ func TestRegistry_ClaudePlanLimitsEntry(t *testing.T) {
 	assert.Equal(t, "gauge.with.dots.needle.67percent", f.Icon)
 	assert.False(t, f.Core)
 	assert.Empty(t, f.FeedsInto)
+	for _, name := range []string{"Claude", "Codex", "Antigravity"} {
+		assert.Contains(t, f.Description, name)
+	}
 	assert.False(t, f.Enabled(loadConfig(t, "plan_usage:\n  enabled: false\n")))
 }
 

@@ -246,6 +246,467 @@ final class ChatSendTests: XCTestCase {
         XCTAssertEqual(next.draft, "", "a second new chat starts empty")
     }
 
+    /// The Chats tab's navigation with the adoption `ChatsTabView` wires, over `center`.
+    private func navigation(_ center: ChatsCenter) -> AppNavigation {
+        let navigation = AppNavigation()
+        center.onNewChatCreated = { [weak navigation] id in navigation?.adoptNewChat(id) }
+        return navigation
+    }
+
+    /// A New chat's first send (with a file unless `withFile` is false), waiting for `chat_new`; the New chat screen
+    /// is the one on display.
+    private func newChatWaiting(
+        _ center: ChatsCenter, _ navigation: AppNavigation, withFile: Bool = true
+    ) async throws -> (ChatComposerModel, Task<Bool, Never>) {
+        ChatsTabView.openNewChat(navigation, center: center)
+        let (_, composer) = screen(center, .new)
+        if withFile { XCTAssertNil(center.attach(data: Data("notes".utf8), fileName: "notes.md", conversation: 0)) }
+        composer.draft = "From A"
+        center.keepDraft(0, text: "From A", quotes: [])
+        let send = Task { await composer.send() }
+        try await poll({ !((try? self.recorder.params(ChatNewParams.self)) ?? []).isEmpty }, "chat_new")
+        return (composer, send)
+    }
+
+    /// The applied echo of the one `chat_turn` sent, by its place among the actions (an adopted screen's feed
+    /// requests may come before it).
+    private func applyTurn(_ center: ChatsCenter) throws {
+        let index = try XCTUnwrap(recorder.sent.lastIndex { $0.kind == .chatTurn })
+        center.receiveApplied(applied(index + 1, kind: .chatTurn, result: ["user_message_id": .integer(5)]))
+    }
+
+    /// One New chat at a time (review round 3): New chat while the first send waits for `chat_new` shows that chat
+    /// — the same screen (its key), no second composer.
+    func testNewChatWhileTheFirstSendWaitsShowsThatChat() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let navigation = navigation(center)
+        let (_, send) = try await newChatWaiting(center, navigation)
+        let key = navigation.chatScreenKey(.new)
+        navigation.listOverlay.insert(.chats)
+        ChatsTabView.openNewChat(navigation, center: center)
+        XCTAssertEqual(navigation.chatsPath, [ChatRoute.new])
+        XCTAssertEqual(navigation.chatScreenKey(.new), key, "the waiting New chat's screen, not a fresh one")
+        XCTAssertFalse(navigation.listOverlay.contains(.chats), "the list overlay steps aside for it")
+        center.receiveApplied(applied(1, kind: .chatNew, result: ["conversation_id": .integer(88)]))
+        sleeper.cancelAll()
+        send.cancel()
+    }
+
+    /// The waiting `chat_new` refused: the text and its file are back for the New chat (CHAT-01), and New chat then
+    /// opens a fresh screen again.
+    func testARefusedNewChatGivesTheDraftBackAndNewChatWorksAgain() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let navigation = navigation(center)
+        let (composer, send) = try await newChatWaiting(center, navigation)
+        center.composerAppeared(composer)
+        ChatsTabView.openNewChat(navigation, center: center)
+        let key = navigation.chatScreenKey(.new)
+
+        var snapshot = center.snapshot
+        snapshot.failures = [RecordingChatSender.actionID(1): ChatActionFailure(reason: nil, message: "No room on the Mac.")]
+        center.apply(snapshot)
+        await send.value
+        XCTAssertEqual(composer.draft, "From A", "the text is back in the composer")
+        XCTAssertEqual(composer.line, "No room on the Mac.", "the reason on the chat that sent")
+        XCTAssertNil(center.drafts.draft(0).notice, "said once, by the composer on screen")
+        XCTAssertEqual(center.drafts.draft(0).attachments.map(\.name), ["notes.md"], "its file with it")
+        XCTAssertNil(center.sending.pending[0])
+        XCTAssertEqual(navigation.chatsPath, [ChatRoute.new])
+        ChatsTabView.openNewChat(navigation, center: center)
+        XCTAssertNotEqual(navigation.chatScreenKey(.new), key, "New chat works as before once the send is over")
+    }
+
+    /// The waiting `chat_new` lost after the patience goes again under the same key; New chat in between shows it,
+    /// and the chat that comes of it takes A's text and file only.
+    func testALostNewChatResentTakesOnlyItsOwnDraft() async throws {
+        var uploaded: [ChatAttachmentUploadPayload] = []
+        let center = ChatFixture.center(recorder, sleeper: sleeper, uploads: ChatUploads { payload, _ in uploaded.append(payload) })
+        let navigation = navigation(center)
+        let (composer, send) = try await newChatWaiting(center, navigation)
+        composer.conversation.start()
+        defer { composer.conversation.stop() }
+        try await poll({ self.sleeper.requested.contains(ChatSendCoordinator.echoPatience) }, "patience")
+        sleeper.tick()
+        try await poll({ (try? self.recorder.params(ChatNewParams.self).count) == 2 }, "chat_new sent again")
+        let news = try recorder.params(ChatNewParams.self)
+        XCTAssertEqual(news[0].clientKey, news[1].clientKey, "the same send")
+        let key = navigation.chatScreenKey(.new)
+        ChatsTabView.openNewChat(navigation, center: center)
+        XCTAssertEqual(navigation.chatScreenKey(.new), key, "the resent New chat is still the one shown")
+
+        let resent = try XCTUnwrap(recorder.sent.lastIndex { $0.kind == .chatNew })
+        center.receiveApplied(applied(resent + 1, kind: .chatNew, result: ["conversation_id": .integer(88)]))
+        try await pollBounded({ uploaded.count == 1 }, "upload sent")
+        var echo = try XCTUnwrap(uploaded.first)
+        echo.status = .applied
+        echo.attachmentID = 501
+        center.sending.receiveUpload(echo)
+        try await pollBounded({ (try? self.recorder.params(ChatTurnParams.self).count) == 1 }, "turn sent")
+        let turn = try XCTUnwrap(try recorder.params(ChatTurnParams.self).first)
+        XCTAssertEqual(turn.conversationID, 88)
+        XCTAssertEqual(turn.text, "From A")
+        XCTAssertEqual(turn.attachmentIDs, [501], "A's file only")
+        XCTAssertEqual(uploaded.count, 1)
+        XCTAssertEqual(navigation.chatsPath, [ChatRoute(id: 88)])
+        try applyTurn(center)
+        await send.value
+    }
+
+    /// The uploads the hub gets, refusing a file whose plaintext is gone as the real ledger does (it reads the file):
+    /// a resend that uploads a sent file again fails here (review round 5).
+    private func readingUploads(_ uploaded: @escaping (ChatAttachmentUploadPayload) -> Void) -> ChatUploads {
+        ChatUploads { payload, file in
+            guard FileManager.default.fileExists(atPath: file.path) else { throw ChatUploadUnavailable() }
+            uploaded(payload)
+        }
+    }
+
+    /// The applied echo of upload `index` (from 0), as attachment `id`.
+    private func applyUpload(_ center: ChatsCenter, _ uploaded: [ChatAttachmentUploadPayload], _ index: Int, id: Int64) throws {
+        var echo = try XCTUnwrap(uploaded.indices.contains(index) ? uploaded[index] : nil)
+        echo.status = .applied
+        echo.attachmentID = id
+        center.sending.receiveUpload(echo)
+    }
+
+    /// Ends the `chat_turn` waiting now with the patience (the `patience`-th echo wait of the test, counting the
+    /// uploads' and `chat_new`'s): the outbox takes it back as lost.
+    private func loseTurn(_ turns: Int, patience: Int) async throws {
+        try await pollBounded({ (try? self.recorder.params(ChatTurnParams.self).count) == turns }, "turn \(turns) sent")
+        try await pollBounded(
+            { self.sleeper.requested.filter { $0 == ChatSendCoordinator.echoPatience }.count == patience }, "turn \(turns) waits"
+        )
+        sleeper.tick()
+    }
+
+    /// C1 (review round 5): a saved chat's file uploaded, its `chat_turn` lost: the resend names the uploaded
+    /// attachment and uploads nothing again (the plaintext is gone).
+    func testALostTurnResentCarriesTheUploadedFile() async throws {
+        var uploaded: [ChatAttachmentUploadPayload] = []
+        let center = ChatFixture.center(recorder, sleeper: sleeper, uploads: readingUploads { uploaded.append($0) })
+        let (conversation, composer) = screen(center, ChatRoute(id: 7))
+        conversation.start()
+        defer { conversation.stop() }
+        let send = try await sendWithAFile(center, composer) { uploaded }
+        XCTAssertEqual(center.drafts.draft(7).attachments.first?.state, .uploaded(501))
+        try await loseTurn(1, patience: 2)
+        try await pollBounded({ (try? self.recorder.params(ChatTurnParams.self).count) == 2 }, "resent")
+        let turns = try recorder.params(ChatTurnParams.self)
+        XCTAssertEqual(turns[0].clientKey, turns[1].clientKey, "the same send")
+        XCTAssertEqual(turns[1].attachmentIDs, [501], "the uploaded file rides the resend")
+        XCTAssertEqual(uploaded.count, 1, "no second upload")
+        try applyTurn(center)
+        let applied = await send.value
+        XCTAssertTrue(applied)
+        XCTAssertTrue(center.drafts.draft(7).attachments.isEmpty, "sent: the pill goes")
+    }
+
+    /// C1 on a New chat (review round 5): `chat_new` and the upload applied, the first `chat_turn` lost: the resend
+    /// goes to the created chat with the uploaded id, and nothing is uploaded again.
+    func testANewChatsLostTurnResentCarriesTheUploadedFile() async throws {
+        var uploaded: [ChatAttachmentUploadPayload] = []
+        let center = ChatFixture.center(recorder, sleeper: sleeper, uploads: readingUploads { uploaded.append($0) })
+        let navigation = navigation(center)
+        let (composer, send) = try await newChatWaiting(center, navigation)
+        composer.conversation.start()
+        defer { composer.conversation.stop() }
+        center.receiveApplied(applied(1, kind: .chatNew, result: ["conversation_id": .integer(88)]))
+        try await pollBounded({ uploaded.count == 1 }, "upload sent")
+        try applyUpload(center, uploaded, 0, id: 501)
+        try await loseTurn(1, patience: 3)
+        try await pollBounded({ (try? self.recorder.params(ChatTurnParams.self).count) == 2 }, "resent")
+        let turns = try recorder.params(ChatTurnParams.self)
+        XCTAssertEqual(turns[1].clientKey, turns[0].clientKey)
+        XCTAssertEqual(turns[1].conversationID, 88, "the resend goes to the created chat")
+        XCTAssertEqual(turns[1].attachmentIDs, [501], "with the uploaded file")
+        XCTAssertEqual(uploaded.count, 1, "no second upload")
+        XCTAssertEqual(try recorder.params(ChatNewParams.self).count, 1, "no second chat")
+        try applyTurn(center)
+        let applied = await send.value
+        XCTAssertTrue(applied)
+    }
+
+    /// I1 (review round 5): a New chat's `chat_turn` refused after `chat_new` was applied and its screen was left:
+    /// the reason waits on the created chat, where its text and files went; the next New chat shows none.
+    func testARefusedTurnOfALeftNewChatKeepsItsReasonOnTheCreatedChat() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let navigation = navigation(center)
+        let (composer, send) = try await newChatWaiting(center, navigation, withFile: false)
+        center.composerAppeared(composer)
+        navigation.open(ChatRoute(id: 7), in: .chats)
+        center.composerDisappeared(composer)
+        composer.leave()
+        center.receiveApplied(applied(1, kind: .chatNew, result: ["conversation_id": .integer(88)]))
+        try await pollBounded({ (try? self.recorder.params(ChatTurnParams.self).count) == 1 }, "turn sent")
+        let turn = try XCTUnwrap(recorder.sent.lastIndex { $0.kind == .chatTurn })
+        var snapshot = center.snapshot
+        snapshot.failures = [RecordingChatSender.actionID(turn + 1): ChatActionFailure(reason: nil, message: "No room on the Mac.")]
+        center.apply(snapshot)
+        let applied = await send.value
+        XCTAssertFalse(applied)
+        XCTAssertEqual(center.drafts.draft(88).notice, "No room on the Mac.", "the reason is on the created chat")
+        XCTAssertEqual(center.drafts.draft(88).text, "From A", "with its text (CHAT-01)")
+        XCTAssertNil(center.drafts.draft(0).notice, "nothing on the New chat draft")
+        XCTAssertFalse(center.isNewChatUnfinished)
+        ChatsTabView.openNewChat(navigation, center: center)
+        let (_, next) = center.conversation(.new)
+        XCTAssertEqual(next.draft, "", "the next New chat is empty")
+        XCTAssertNil(center.drafts.draft(0).notice, "and shows no reason")
+    }
+
+    /// Final review C6: the same refusal as `attachment_missing` leaves the expired-files line on the created chat.
+    func testAMissingFilesRefusalOfALeftNewChatKeepsItsLineOnTheCreatedChat() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let navigation = navigation(center)
+        let (composer, send) = try await newChatWaiting(center, navigation, withFile: false)
+        center.composerAppeared(composer)
+        navigation.open(ChatRoute(id: 7), in: .chats)
+        center.composerDisappeared(composer)
+        composer.leave()
+        center.receiveApplied(applied(1, kind: .chatNew, result: ["conversation_id": .integer(88)]))
+        try await pollBounded({ (try? self.recorder.params(ChatTurnParams.self).count) == 1 }, "turn sent")
+        let turn = try XCTUnwrap(recorder.sent.lastIndex { $0.kind == .chatTurn })
+        var snapshot = center.snapshot
+        snapshot.failures = [RecordingChatSender.actionID(turn + 1): ChatActionFailure(reason: .attachmentMissing, message: "gone")]
+        center.apply(snapshot)
+        let applied = await send.value
+        XCTAssertFalse(applied)
+        XCTAssertEqual(center.drafts.draft(88).notice, TuneChatClient.filesExpiredLine, "the line is on the created chat")
+        XCTAssertNil(center.drafts.draft(0).notice, "nothing on the New chat draft")
+    }
+
+    /// I2 (review round 5): `ChatUI` gave up on a lost turn; Send again (the same text, so the same key) after a pill
+    /// was removed and another added carries exactly the tray as it is now.
+    func testASendAfterGivingUpCarriesTheCurrentTray() async throws {
+        var uploaded: [ChatAttachmentUploadPayload] = []
+        let center = ChatFixture.center(recorder, sleeper: sleeper, uploads: readingUploads { uploaded.append($0) })
+        let (conversation, composer) = screen(center, ChatRoute(id: 7))
+        conversation.start()
+        defer { conversation.stop() }
+        let send = try await sendWithAFile(center, composer) { uploaded }
+        try await loseTurn(1, patience: 2)
+        try await loseTurn(2, patience: 3)
+        try await pollBounded({ self.sleeper.requested.contains(ChatConversationModel.reconnectPatience) }, "waits to reconnect")
+        sleeper.tick()
+        let gaveUp = await send.value
+        XCTAssertFalse(gaveUp, "given up")
+        XCTAssertEqual(composer.draft, "Read this", "the text stays (CHAT-01)")
+
+        let sent = try XCTUnwrap(center.drafts.draft(7).attachments.first)
+        center.removeAttachment(sent.id, conversation: 7)
+        XCTAssertNil(center.attach(data: Data("new".utf8), fileName: "new.md", conversation: 7))
+        let again = Task { await composer.send() }
+        try await pollBounded({ uploaded.count == 2 }, "the added file uploaded")
+        XCTAssertEqual(uploaded[1].name, "new.md")
+        try applyUpload(center, uploaded, 1, id: 502)
+        try await pollBounded({ (try? self.recorder.params(ChatTurnParams.self).count) == 3 }, "sent again")
+        let turns = try recorder.params(ChatTurnParams.self)
+        XCTAssertEqual(turns[2].clientKey, turns[0].clientKey, "ChatUI reuses the key of the unchanged text")
+        XCTAssertEqual(turns[2].attachmentIDs, [502], "the tray as it is: the added file, not the removed one")
+        try applyTurn(center)
+        let applied = await again.value
+        XCTAssertTrue(applied)
+    }
+
+    /// One New chat at a time (review round 4, N1; final review F1): with another chat open while a New chat's first
+    /// send waits for `chat_new`, New chat takes the owner back to that waiting chat — its own generation, no fresh
+    /// New chat — where a screen built again holds Send and says why; once saved, that chat is the saved one.
+    func testNewChatOverAnotherChatOpensTheWaitingOne() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let navigation = navigation(center)
+        let (composer, send) = try await newChatWaiting(center, navigation, withFile: false)
+        let key = navigation.chatScreenKey(.new)
+        navigation.open(ChatRoute(id: 7), in: .chats)
+        navigation.listOverlay.insert(.chats)
+        ChatsTabView.openNewChat(navigation, center: center)
+        XCTAssertEqual(navigation.chatsPath, [ChatRoute.new], "the waiting New chat on display")
+        XCTAssertEqual(navigation.chatScreenKey(.new), key, "no fresh New chat built")
+        XCTAssertFalse(navigation.listOverlay.contains(.chats), "the list overlay steps aside for it")
+        XCTAssertEqual(
+            center.hold(.new, nil, composerSending: false, host: .mac), ChatText.waitingForHub(.mac),
+            "a screen built there holds Send and says why")
+
+        center.receiveApplied(applied(1, kind: .chatNew, result: ["conversation_id": .integer(88)]))
+        try await pollBounded({ composer.conversation.conversationID == 88 }, "saved")
+        XCTAssertEqual(navigation.chatsPath, [ChatRoute(id: 88)], "the chat on display is the saved one")
+        XCTAssertFalse(center.isNewChatUnfinished, "saved: New chat opens a fresh one again")
+        ChatsTabView.openNewChat(navigation, center: center)
+        XCTAssertEqual(navigation.chatsPath, [ChatRoute.new])
+        XCTAssertNotEqual(navigation.chatScreenKey(.new), key)
+        XCTAssertEqual(center.conversation(.new).1.draft, "", "the sent text went with its chat")
+        try await pollBounded({ (try? self.recorder.params(ChatTurnParams.self).count) == 1 }, "turn sent")
+        try applyTurn(center)
+        await send.value
+    }
+
+    /// The waiting `chat_new` refused after its screen was left for another chat: New chat is back, and the next
+    /// New chat screen has the text, the file and the reason (CHAT-01).
+    func testARefusedNewChatLeftForAnotherChatGivesItAllBack() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let navigation = navigation(center)
+        let (composer, send) = try await newChatWaiting(center, navigation)
+        center.composerAppeared(composer)
+        navigation.open(ChatRoute(id: 7), in: .chats)
+        center.composerDisappeared(composer)
+        composer.leave()
+        XCTAssertTrue(center.isNewChatUnfinished)
+
+        var snapshot = center.snapshot
+        snapshot.failures = [RecordingChatSender.actionID(1): ChatActionFailure(reason: nil, message: "No room on the Mac.")]
+        center.apply(snapshot)
+        await send.value
+        XCTAssertEqual(composer.line, "No room on the Mac.", "the reason on the composer that sent")
+        XCTAssertFalse(center.isNewChatUnfinished, "refused: New chat opens a fresh one")
+        ChatsTabView.openNewChat(navigation, center: center)
+        XCTAssertEqual(navigation.chatsPath, [ChatRoute.new])
+        let (_, next) = center.conversation(.new)
+        XCTAssertEqual(next.draft, "From A", "the text is back")
+        XCTAssertEqual(center.drafts.draft(0).attachments.map(\.name), ["notes.md"], "its file with it")
+        XCTAssertEqual(center.drafts.draft(0).notice, "No room on the Mac.", "the reason waits on the New chat screen")
+    }
+
+    /// Two lost `chat_new` answers: `ChatUI` waits for the hub to come back before it gives up, and the New chat's
+    /// send is unfinished all that while (review round 4, N4) — New chat shows that chat, a rebuilt screen holds Send,
+    /// and over another chat New chat is off; once it gives up, New chat is back.
+    func testANewChatWaitingToReconnectIsStillTheOneNewChat() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let navigation = navigation(center)
+        let (composer, send) = try await newChatWaiting(center, navigation, withFile: false)
+        composer.conversation.start()
+        defer { composer.conversation.stop() }
+        try await pollBounded({ self.sleeper.requested.filter { $0 == ChatSendCoordinator.echoPatience }.count == 1 }, "patience")
+        sleeper.tick()
+        try await pollBounded({ self.sleeper.requested.filter { $0 == ChatSendCoordinator.echoPatience }.count == 2 }, "resent")
+        sleeper.tick()
+        try await pollBounded({ self.sleeper.requested.contains(ChatConversationModel.reconnectPatience) }, "waits to reconnect")
+        XCTAssertFalse(center.sending.isCreatingNewChat, "no chat_new waits now")
+        XCTAssertNil(center.sending.pending[0])
+        XCTAssertTrue(center.isNewChatUnfinished)
+        let key = navigation.chatScreenKey(.new)
+        ChatsTabView.openNewChat(navigation, center: center)
+        XCTAssertEqual(navigation.chatScreenKey(.new), key, "New chat shows the waiting chat")
+        XCTAssertEqual(
+            center.hold(.new, nil, composerSending: false, host: .mac), ChatText.waitingForHub(.mac), "a rebuilt screen holds Send"
+        )
+        navigation.open(ChatRoute(id: 7), in: .chats)
+        ChatsTabView.openNewChat(navigation, center: center)
+        XCTAssertEqual(navigation.chatsPath, [ChatRoute.new], "over another chat it goes back to the waiting one")
+        XCTAssertEqual(navigation.chatScreenKey(.new), key, "under its own generation")
+
+        sleeper.tick()
+        let applied = await send.value
+        XCTAssertFalse(applied, "given up")
+        XCTAssertFalse(center.isNewChatUnfinished)
+        ChatsTabView.openNewChat(navigation, center: center)
+        XCTAssertNotEqual(navigation.chatScreenKey(.new), key, "given up: New chat opens a fresh one")
+        XCTAssertNil(center.hold(.new, nil, composerSending: false, host: .mac))
+    }
+
+    /// A late `chat_new` reply of a hub switched away from (review round 4, codex): the shown hub's New chat keeps
+    /// its route, and the saved chat is the old hub's alone.
+    func testALateNewChatOfAnotherHubLeavesTheShownRoute() async throws {
+        final class Shown { var center: ChatsCenter?; init(_ center: ChatsCenter) { self.center = center } }
+        let centerA = ChatFixture.center(recorder, sleeper: sleeper)
+        let centerB = ChatFixture.center(RecordingChatSender(), sleeper: sleeper)
+        let shown = Shown(centerA)
+        let isActive: @MainActor (ChatsCenter) -> Bool = { [shown] in shown.center === $0 }
+        let navigation = AppNavigation()
+        ChatsTabView.adoptNewChats(of: centerA, into: navigation, isActive: isActive)
+        let (composerA, send) = try await newChatWaiting(centerA, navigation, withFile: false)
+
+        shown.center = centerB
+        navigation.resetStacks()
+        ChatsTabView.adoptNewChats(of: centerB, into: navigation, isActive: isActive)
+        ChatsTabView.openNewChat(navigation, center: centerB)
+        let key = navigation.chatScreenKey(.new)
+        let (_, composerB) = screen(centerB, .new)
+
+        centerA.receiveApplied(applied(1, kind: .chatNew, result: ["conversation_id": .integer(88)]))
+        try await pollBounded({ composerA.conversation.conversationID == 88 }, "A's screen follows its chat")
+        XCTAssertEqual(navigation.chatsPath, [ChatRoute.new], "B's New chat stays new")
+        XCTAssertEqual(navigation.chatScreenKey(.new), key)
+        XCTAssertNil(composerB.conversation.conversationID)
+        XCTAssertEqual(centerA.drafts.draft(88).text, "From A")
+        XCTAssertEqual(centerB.drafts.draft(88).text, "", "nothing of A's on B")
+        try await pollBounded({ (try? self.recorder.params(ChatTurnParams.self).count) == 1 }, "A's turn sent")
+        try applyTurn(centerA)
+        await send.value
+    }
+
+    /// A New chat's send applied after its screen was left for another chat and the saved chat reopened from its
+    /// row (review round 4, N3): the text sent leaves the reopened field once, the text typed after it stays.
+    func testANewChatSentAndLeftIsTakenOutOfTheReopenedChat() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let navigation = navigation(center)
+        let (composer, send) = try await newChatWaiting(center, navigation, withFile: false)
+        center.composerAppeared(composer)
+        center.register(composer, for: 0)
+        navigation.open(ChatRoute(id: 7), in: .chats)
+        center.composerDisappeared(composer)
+        composer.leave()
+        center.keepDraft(0, text: composer.draft, quotes: composer.quotes)
+
+        center.receiveApplied(applied(1, kind: .chatNew, result: ["conversation_id": .integer(88)]))
+        XCTAssertEqual(navigation.chatsPath, [ChatRoute(id: 7)])
+        try await pollBounded({ (try? self.recorder.params(ChatTurnParams.self).count) == 1 }, "turn sent")
+        navigation.open(ChatRoute(id: 88), in: .chats)
+        let (_, reopened) = screen(center, ChatRoute(id: 88))
+        center.composerAppeared(reopened)
+        center.register(reopened, for: 88)
+        XCTAssertEqual(reopened.draft, "From A", "kept until applied (CHAT-01)")
+        reopened.draft = "From A\nand more"
+        center.keepDraft(88, text: reopened.draft, quotes: reopened.quotes)
+
+        try applyTurn(center)
+        await send.value
+        XCTAssertEqual(reopened.draft, "and more", "the sent text left the reopened field")
+    }
+
+    /// The waiting `chat_new` saved: the route names the chat, and New chat then opens a fresh, empty composer.
+    func testASavedNewChatIsAdoptedAndTheNextNewChatIsEmpty() async throws {
+        var uploaded: [ChatAttachmentUploadPayload] = []
+        let center = ChatFixture.center(recorder, sleeper: sleeper, uploads: ChatUploads { payload, _ in uploaded.append(payload) })
+        let navigation = navigation(center)
+        let (_, send) = try await newChatWaiting(center, navigation)
+        let key = navigation.chatScreenKey(.new)
+        center.receiveApplied(applied(1, kind: .chatNew, result: ["conversation_id": .integer(88)]))
+        try await poll({ navigation.chatsPath == [ChatRoute(id: 88)] }, "the route adopted")
+        XCTAssertEqual(navigation.chatScreenKey(ChatRoute(id: 88)), key, "the live screen stays")
+        XCTAssertFalse(center.sending.isCreatingNewChat)
+        ChatsTabView.openNewChat(navigation, center: center)
+        XCTAssertEqual(navigation.chatsPath, [ChatRoute.new])
+        XCTAssertNotEqual(navigation.chatScreenKey(.new), key, "a fresh screen")
+        let (_, next) = center.conversation(.new)
+        XCTAssertEqual(next.draft, "", "an empty composer")
+        XCTAssertTrue(center.drafts.draft(0).attachments.isEmpty, "the file went with its chat")
+        try await poll({ uploaded.count == 1 }, "upload sent")
+        var echo = try XCTUnwrap(uploaded.first)
+        echo.status = .applied
+        echo.attachmentID = 501
+        center.sending.receiveUpload(echo)
+        try await poll({ (try? self.recorder.params(ChatTurnParams.self).count) == 1 }, "turn sent")
+        try applyTurn(center)
+        await send.value
+    }
+
+    /// A New chat screen built while the first send waits (a fold rebuilds it over the sent text) holds Send: a
+    /// second tap cannot start a second `chat_new` (review round 3, item 5).
+    func testARebuiltNewChatScreenHoldsSendWhileTheFirstWaits() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let navigation = navigation(center)
+        let (_, send) = try await newChatWaiting(center, navigation, withFile: false)
+        XCTAssertEqual(
+            center.hold(.new, nil, composerSending: false, host: .mac), ChatText.waitingForHub(.mac),
+            "the rebuilt composer is not sending, the new chat's send is"
+        )
+        XCTAssertNil(center.hold(.new, nil, composerSending: true, host: .mac), "the sending composer keeps its own state")
+        center.receiveApplied(applied(1, kind: .chatNew, result: ["conversation_id": .integer(88)]))
+        try await poll({ (try? self.recorder.params(ChatTurnParams.self).count) == 1 }, "turn sent")
+        try applyTurn(center)
+        await send.value
+        XCTAssertNil(center.hold(.new, nil, composerSending: false, host: .mac), "nothing waits: Send is free")
+    }
+
     /// The composer's skill and mentions and the send's client key travel on `chat_turn` (the relay contract).
     func testTheTurnCarriesComposeAndClientKey() async throws {
         let center = ChatFixture.center(recorder, sleeper: sleeper)

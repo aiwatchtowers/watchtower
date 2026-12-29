@@ -24,6 +24,8 @@ final class WatchmanCorrectTests: XCTestCase {
         var starts: [(item: Int64, line: String)] = []
         var routes: [WorkbenchRoute] = []
         var heldCallback: ((SessionLineDelivery.HeldEvent) -> Void)?
+        /// Why a line left typed says to look first (`Actions.lookFirst`).
+        var look: String?
         /// The courier's lines (`Actions.courierDeliver`).
         var courierLines: [(line: String, itemID: Int64, sessionID: Int64)] = []
         /// The phones that may type into sessions, read before each courier sweep.
@@ -33,6 +35,8 @@ final class WatchmanCorrectTests: XCTestCase {
         /// The launch's reattach of the session host's runs is done.
         var settled = true
         var courierDelivery: SessionLineDelivery.Delivery = .submitted
+        /// How the last courier line's held Return ended is told here.
+        var courierHeld: ((SessionLineDelivery.HeldEvent) -> Void)?
         /// The courier's line was cut off mid-way (the session host lost): it may be in the prompt.
         var courierCutOff = false
         /// The session's run now (`Actions.sessionRun`).
@@ -125,9 +129,10 @@ final class WatchmanCorrectTests: XCTestCase {
                 if recorder.typingFails { throw GrantsUnread() }
                 return recorder.typing
             },
-            courierDeliver: { line, itemID, sessionID, mayType in
+            courierDeliver: { line, itemID, sessionID, mayType, onHeld in
                 recorder.calls.append("courier")
                 recorder.courierLines.append((line, itemID, sessionID))
+                recorder.courierHeld = onHeld
                 defer { recorder.afterCourier?() }
                 guard live else { return .delivered(.noSession) }
                 // As `SessionLineDelivery` does: the grant is read again after the session-state await, right
@@ -136,7 +141,8 @@ final class WatchmanCorrectTests: XCTestCase {
                 guard await mayType() else { return .delivered(.noSession) }
                 return recorder.courierCutOff ? .cutOff : .delivered(recorder.courierDelivery)
             },
-            sessionRun: { _ in recorder.run }
+            sessionRun: { _ in recorder.run },
+            lookFirst: { _ in recorder.look }
         )
         let morning = date("2026-11-17T09:00:00Z")
         let vm = WatchmanJournalViewModel(read: { .init(nights: [night], deciding: []) }, now: { recorder.now ?? morning },
@@ -374,6 +380,64 @@ final class WatchmanCorrectTests: XCTestCase {
         stoppedRecorder.heldCallback?(.tried(.noSession))
         XCTAssertEqual(stopped.page?.decided.first?.sendLine, "Not sent — the session stopped before it went")
         XCTAssertEqual(stopped.page?.decided.first?.sendFailed, true)
+    }
+
+    /// PROJ-12 (#3033): a correction left typed while a call may be open says
+    /// to look first; one the owner pressed Return for himself that it may have been sent.
+    func testACorrectionWhoseHeldReturnEnded() async {
+        let recorder = Recorder()
+        recorder.look = WorkchatOutgoing.lookFirstToolOpen
+        let vm = model([item()], recorder: recorder, delivery: .returnHeld)
+        await correct(vm)
+        recorder.heldCallback?(.tried(.typed))
+        XCTAssertEqual(vm.page?.decided.first?.sendLine,
+                       "Typed into session 3, not sent. \(WorkchatOutgoing.lookFirstToolOpen)")
+        recorder.heldCallback?(.tried(.unknown))
+        XCTAssertEqual(vm.page?.decided.first?.sendLine, WatchmanJournalCopy.mayHaveReached(3))
+        XCTAssertEqual(vm.page?.decided.first?.sendFailed, false)
+    }
+
+    /// The session ended and nobody saw whether the correction went: never
+    /// "Not sent" with Retry, never a new session with the same line.
+    func testACorrectionThatMayHaveGoneIsNeverSentAgain() async {
+        let recorder = Recorder()
+        let held = model([item()], recorder: recorder, delivery: .returnHeld)
+        await correct(held)
+        recorder.heldCallback?(.tried(.unknown))
+        XCTAssertEqual(held.page?.decided.first?.sendLine, WatchmanJournalCopy.mayHaveReached(3))
+        XCTAssertEqual(held.page?.decided.first?.sendFailed, false)
+
+        let first = Recorder()
+        let vm = model([item()], recorder: first, delivery: .unknown)
+        await correct(vm)
+        XCTAssertTrue(first.starts.isEmpty, "no second copy in a new session")
+        XCTAssertEqual(vm.page?.decided.first?.sendLine, WatchmanJournalCopy.mayHaveReached(3))
+        XCTAssertEqual(first.writes.last, .correctionProblem(1826, WatchmanItem.unconfirmedCorrection),
+                       "stored as unconfirmed, never as sent")
+        await vm.retrySend(1826)
+        XCTAssertEqual(first.lines.count, 1, "a Retry sends nothing")
+    }
+
+    /// The Return of a Correct… line held by the host: the stored state is unconfirmed until its end is known, so a
+    /// quit meanwhile never offers a second send; a known end replaces it, and only a line surely not sent has Retry.
+    func testAHeldReturnIsStoredAsUnconfirmedUntilItsEnd() async {
+        let unconfirmed = WatchmanFeedbackWrite.correctionProblem(1826, WatchmanItem.unconfirmedCorrection)
+        for (end, stored, failed) in [
+            (SessionLineDelivery.Delivery.submitted, WatchmanFeedbackWrite.correctionSent(1826), false),
+            (.typed, .correctionSent(1826), false),
+            (.noSession, .correctionProblem(1826, WatchmanJournalCopy.sessionStopped), true),
+            (.unknown, unconfirmed, false)
+        ] {
+            let recorder = Recorder()
+            let vm = model([item()], recorder: recorder, delivery: .returnHeld)
+            await correct(vm)
+            XCTAssertEqual(recorder.writes.last, unconfirmed, "\(end)")
+            XCTAssertEqual(vm.page?.decided.first?.sendLine, WatchmanJournalCopy.returnHeldInSession(3))
+            recorder.heldCallback?(.tried(end))
+            _ = await settles { recorder.writes.count == 3 }
+            XCTAssertEqual(recorder.writes.last, stored, "\(end)")
+            XCTAssertEqual(vm.page?.decided.first?.sendFailed, failed, "\(end)")
+        }
     }
 
     /// Open session puts the item's session on its workbench page.
@@ -1197,20 +1261,127 @@ final class WatchmanCorrectTests: XCTestCase {
         XCTAssertEqual(recorder.starts.count, 1, "the owner's Retry may start one")
     }
 
-    /// #2732 S2: a line cut off mid-way (the session host lost during the paste) may or may not be in the prompt:
-    /// never stamped sent — Not sent with the reason, which the phone gets too; Retry is the owner's.
+    /// #2732 S2, #3033: a line cut off mid-way (the session host lost during the paste), or one whose end nobody
+    /// saw, may or may not have gone: never stamped sent and never offered for a second send — stored as
+    /// unconfirmed, which the phone says too.
     func testACutOffCourierLineIsNotStampedSent() async {
+        for cutOff in [true, false] { await assertUnconfirmedCourierLine(cutOff: cutOff) }
+    }
+
+    private func assertUnconfirmedCourierLine(cutOff: Bool) async {
         let recorder = Recorder()
-        recorder.courierCutOff = true
+        recorder.courierCutOff = cutOff
+        recorder.courierDelivery = .unknown
         let vm = model([phoneCorrection], recorder: recorder,
                        unsent: unsentRows([phoneCorrection], recorder: recorder))
         await vm.deliverUnsent()
         XCTAssertEqual(recorder.calls, ["courier", "write"])
-        XCTAssertEqual(recorder.writes,
-                       [.correctionProblem(1826, "the line to session 3 was cut off and may be in its prompt")])
-        XCTAssertEqual(vm.page?.decided.first?.sendLine,
-                       "Not sent — the line to session 3 was cut off and may be in its prompt")
-        XCTAssertEqual(vm.page?.decided.first?.sendFailed, true)
+        XCTAssertEqual(recorder.writes, [.correctionProblem(1826, WatchmanItem.unconfirmedCorrection)])
+        XCTAssertEqual(vm.page?.decided.first?.sendLine, WatchmanJournalCopy.mayHaveReached(3))
+        XCTAssertEqual(vm.page?.decided.first?.sendFailed, false, "no Retry")
+        await vm.retrySend(1826)
+        await vm.deliverUnsent()
+        XCTAssertEqual(recorder.calls, ["courier", "write"], "never sent again")
+    }
+
+    /// #3033: the courier's line whose Return the host holds is not stamped sent: stored as unconfirmed until its
+    /// end is known. A run that ended with the pane watching: not sent, Retry; unseen: may have been sent, no Retry.
+    func testACourierLineWhoseHeldReturnEnded() async {
+        let unconfirmed = WatchmanFeedbackWrite.correctionProblem(1826, WatchmanItem.unconfirmedCorrection)
+        for (end, stored, line, failed) in [
+            (SessionLineDelivery.Delivery.submitted, WatchmanFeedbackWrite.correctionSent(1826), "Sent to session 3", false),
+            (.noSession, .correctionProblem(1826, WatchmanJournalCopy.sessionStopped),
+             "Not sent — the session stopped before it went", true),
+            (.unknown, unconfirmed, WatchmanJournalCopy.mayHaveReached(3), false)
+        ] {
+            let recorder = Recorder()
+            recorder.courierDelivery = .returnHeld
+            let vm = model([phoneCorrection], recorder: recorder,
+                           unsent: unsentRows([phoneCorrection], recorder: recorder))
+            await vm.deliverUnsent()
+            XCTAssertEqual(recorder.writes, [unconfirmed], "\(end): not stamped sent while held")
+            XCTAssertEqual(vm.page?.decided.first?.sendLine, WatchmanJournalCopy.returnHeldInSession(3))
+            recorder.courierHeld?(.tried(end))
+            _ = await settles { recorder.writes.count == 2 }
+            XCTAssertEqual(recorder.writes.last, stored, "\(end)")
+            XCTAssertEqual(vm.page?.decided.first?.sendLine, line)
+            XCTAssertEqual(vm.page?.decided.first?.sendFailed, failed)
+            await vm.deliverUnsent()
+            XCTAssertEqual(recorder.courierLines.count, 1, "the courier never sends it again")
+        }
+    }
+
+    /// The held Return ended before the delivery's answer reached the journal: the end stands.
+    func testAHeldReturnEndedBeforeTheCouriersAnswer() async {
+        let recorder = Recorder()
+        recorder.courierDelivery = .returnHeld
+        recorder.afterCourier = { recorder.courierHeld?(.tried(.submitted)) }
+        let vm = model([phoneCorrection], recorder: recorder, unsent: unsentRows([phoneCorrection], recorder: recorder))
+        await vm.deliverUnsent()
+        _ = await settles { !recorder.writes.isEmpty }
+        XCTAssertEqual(recorder.writes, [.correctionSent(1826)])
+        XCTAssertEqual(vm.page?.decided.first?.sendLine, "Sent to session 3")
+    }
+
+    /// The unconfirmed state's write failed (a locked database): written again on the next sweep, the line never
+    /// sent again.
+    func testAnUnconfirmedStateWhoseWriteFailedIsStoredLater() async {
+        let recorder = Recorder()
+        recorder.courierDelivery = .unknown
+        recorder.writeFails = 1
+        let vm = model([phoneCorrection], recorder: recorder, unsent: unsentRows([phoneCorrection], recorder: recorder))
+        await vm.deliverUnsent()
+        XCTAssertEqual(recorder.writes, [])
+        await vm.deliverUnsent()
+        XCTAssertEqual(recorder.writes, [.correctionProblem(1826, WatchmanItem.unconfirmedCorrection)])
+        XCTAssertEqual(recorder.courierLines.count, 1)
+        XCTAssertEqual(vm.page?.decided.first?.sendLine, WatchmanJournalCopy.mayHaveReached(3))
+    }
+
+    /// The unconfirmed state's write failed, then the sent one's too (a locked database): the sweep stores that it was
+    /// sent, once, so neither this run nor a relaunch sends it again.
+    func testASentStateWhoseWriteFailedIsStoredLater() async {
+        for held in [true, false] {
+            let recorder = Recorder()
+            recorder.courierDelivery = held ? .returnHeld : .submitted
+            recorder.writeFails = held ? 2 : 1
+            let rows = unsentRows([phoneCorrection], recorder: recorder)
+            let vm = model([phoneCorrection], recorder: recorder, unsent: rows)
+            await vm.deliverUnsent()
+            if held { recorder.courierHeld?(.tried(.submitted)) }
+            _ = await settles { recorder.writeFails == 0 }
+            XCTAssertEqual(recorder.writes, [], "every write failed so far")
+
+            recorder.writeFails = 1
+            await vm.deliverUnsent()
+            XCTAssertEqual(recorder.writes, [], "the sweep's failed too: kept for the next one")
+            await vm.deliverUnsent()
+            await vm.deliverUnsent()
+            XCTAssertEqual(recorder.writes, [.correctionSent(1826)], "stored once")
+            XCTAssertEqual(vm.page?.decided.first?.sendLine, "Sent to session 3")
+
+            await model([phoneCorrection], recorder: recorder, unsent: rows).deliverUnsent()
+            XCTAssertEqual(recorder.courierLines.count, 1, "never sent again, after a relaunch neither")
+        }
+    }
+
+    /// After a relaunch an unconfirmed correction still says it may have been sent, the phone's and this Mac's, with
+    /// the stored reason of an earlier version too: no Retry, and the courier leaves it alone.
+    func testAnUnconfirmedCorrectionAfterARelaunchHasNoRetry() async {
+        let earlier = "the line to session 3 was cut off and may be in its prompt"
+        for (device, problem) in [("phone-a", WatchmanItem.unconfirmedCorrection), ("phone-a", earlier),
+                                  ("", WatchmanItem.unconfirmedCorrection)] {
+            let recorder = Recorder()
+            let row = item(feedback: "corrected", feedbackText: "Global.", feedbackAt: date("2026-11-17T08:30:00Z"),
+                           device: device, problem: problem)
+            let vm = model([row], recorder: recorder, unsent: unsentRows([row], recorder: recorder))
+            XCTAssertEqual(vm.page?.decided.first?.sendLine, WatchmanJournalCopy.mayHaveReached(3))
+            XCTAssertEqual(vm.page?.decided.first?.sendFailed, false)
+            await vm.deliverUnsent()
+            await vm.retrySend(1826)
+            XCTAssertEqual(recorder.calls, [], "nothing sent, nothing written")
+        }
+        XCTAssertTrue(WatchmanJournalCopy.mayHaveReached(3).contains("terminal"), "it says where to look")
     }
 
     /// H2: a session without bracketed paste gets nothing from the courier: Not sent with Retry, never "On the
@@ -1232,10 +1403,10 @@ final class WatchmanCorrectTests: XCTestCase {
     func testAStoredReasonAfterARelaunchIsNotSentWithRetry() async {
         let recorder = Recorder()
         let cut = item(feedback: "corrected", feedbackText: "Global.", feedbackAt: date("2026-11-17T08:30:00Z"),
-                       device: "phone-a", problem: "the line to session 3 was cut off and may be in its prompt")
+                       device: "phone-a", problem: "its session cannot take a pasted line")
         let vm = model([cut], recorder: recorder)
         XCTAssertEqual(vm.page?.decided.first?.sendLine,
-                       "Not sent — the line to session 3 was cut off and may be in its prompt")
+                       "Not sent — its session cannot take a pasted line")
         XCTAssertEqual(vm.page?.decided.first?.sendFailed, true)
         await vm.retrySend(1826)
         XCTAssertEqual(recorder.lines.first?.line.hasSuffix("My correction: Global."), true)

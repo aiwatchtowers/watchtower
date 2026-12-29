@@ -221,3 +221,32 @@ func TestCheckImageFile(t *testing.T) {
 		t.Error("directory accepted")
 	}
 }
+
+// ReadImageFile checks the file it reads, and does not wait at a pipe that
+// nobody writes to.
+func TestReadImageFile(t *testing.T) {
+	dir := t.TempDir()
+	ok := filepath.Join(dir, "ok.png")
+	if err := os.WriteFile(ok, []byte("png"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := ReadImageFile(ok); err != nil || string(data) != "png" {
+		t.Fatalf("a small file: %q, %v", data, err)
+	}
+	big := filepath.Join(dir, "big.png")
+	if err := os.WriteFile(big, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(big, maxImageInput+1); err != nil {
+		t.Fatal(err)
+	}
+	pipe := filepath.Join(dir, "pipe.png")
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{big, pipe, dir, filepath.Join(dir, "none.png")} {
+		if _, err := ReadImageFile(path); err == nil {
+			t.Errorf("%s was read", filepath.Base(path))
+		}
+	}
+}

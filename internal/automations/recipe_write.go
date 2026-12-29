@@ -78,12 +78,13 @@ func (ix *Indexer) RecipeInReport(scope Scope, report RescanReport, path string)
 			return nil, fmt.Errorf("%s is not indexed: %s", path, s.Reason)
 		}
 	}
-	a, err := ix.db.GetAutomationBySlug(string(scope.Kind), scope.WorkbenchID, RecipeSlugOf(path))
+	// Not by its slug: a second bench folder's holds the folder's name too.
+	a, err := ix.db.GetAutomationByPath(path)
 	if err != nil {
 		return nil, fmt.Errorf("%s is not indexed: %w", path, err)
 	}
-	if a.Path != path || a.RemovedAt != nil {
-		return nil, fmt.Errorf("%s is not indexed (its slug belongs to automation %d at %s)", path, a.ID, a.Path)
+	if ScopeOf(*a) != scope || a.RemovedAt != nil {
+		return nil, fmt.Errorf("%s is not indexed here (automation %d has it)", path, a.ID)
 	}
 	return a, nil
 }

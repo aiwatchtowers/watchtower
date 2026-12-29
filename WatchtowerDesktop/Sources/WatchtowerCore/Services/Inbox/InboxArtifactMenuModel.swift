@@ -47,6 +47,8 @@ package final class InboxArtifactMenuModel {
         package let outputID: Int64
         package let automationID: Int64
         package let name: String
+        /// The recipe's text as Delete… was pressed.
+        package let contentHash: String
     }
 
     /// The last failed (or busy) ⋯ press, by output id; the next press on
@@ -144,7 +146,8 @@ package final class InboxArtifactMenuModel {
         case .runHistory: hooks.openRunHistory(id)
         case .delete:
             guard !automation.isBuiltin else { return }
-            pendingDelete = PendingDelete(outputID: card.id, automationID: id, name: automation.name)
+            pendingDelete = PendingDelete(outputID: card.id, automationID: id, name: automation.name,
+                                          contentHash: automation.contentHash)
         case .runNow:
             await press(id, outputID: card.id) {
                 automation.isBuiltin ? await vm.builtinCard(automation).runNow() : await vm.runNow(id)
@@ -171,7 +174,9 @@ package final class InboxArtifactMenuModel {
     package func confirmDelete(_ pending: PendingDelete) async {
         guard let vm = hooks.automations() else { return }
         if pendingDelete == pending { pendingDelete = nil }
-        await press(pending.automationID, outputID: pending.outputID) { await vm.delete(pending.automationID) }
+        await press(pending.automationID, outputID: pending.outputID) {
+            await vm.delete(pending.automationID, contentHash: pending.contentHash)
+        }
     }
 
     package func cancelDelete() {

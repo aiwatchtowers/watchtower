@@ -125,6 +125,11 @@ test('Others', () => {
   assert.equal(frames(false), 1);
 });
 
+test('a ring takes the colour it is given, else the one of its level', () => {
+  assert.match(D.plan('RAM', 92, D.TONE.green.c), /<path[^>]*stroke="#30d158"/);
+  assert.match(D.plan('RAM', 92), /<path[^>]*stroke="#ff453a"/);
+});
+
 test('a limit without a number', () => {
   const words = said(D.plan('Codex', null));
   assert.match(words, /Codex/);
@@ -145,7 +150,9 @@ test('the pictures of the new keys', () => {
     ...['off', 'allow', 'runAgain', 'sending', 'seeMac', 'done', 'failed', 'notSent'].map((look) => auto(look))
   ]));
   matches('bottom-row.svg', sheet([
-    D.logo(), D.benches(true), D.others(5, 0, false), D.svg(''), D.svg(''), D.svg(''), D.plan('Claude', 22), D.plan('Codex', 11),
-    D.logo(), D.benches(false), D.others(0, 0, false), D.others(120, 0, false), D.others(2, 0, true), D.svg(''), D.plan('Claude', 95), D.plan('Codex', null)
+    D.logo(), D.benches(true), D.others(5, 0, false), D.plan('CPU', 34), D.plan('RAM', 64, D.TONE.green.c), D.plan('SSD', 78), D.plan('Claude', 22), D.plan('Codex', 11),
+    D.logo(), D.benches(false), D.others(0, 0, false), D.others(120, 0, false), D.others(2, 0, true), D.svg(''), D.plan('Claude', 95), D.plan('Codex', null),
+    D.logo(), D.benches(false), D.others(2, 0, false), D.plan('CPU', null), D.plan('RAM', null), D.plan('SSD', null), D.plan('Claude', 41), D.plan('Codex', 18),
+    D.logo(), D.benches(false), D.others(2, 0, false), D.svg(''), D.svg(''), D.svg(''), D.plan('Claude', 41), D.plan('Codex', 18)
   ]));
 });

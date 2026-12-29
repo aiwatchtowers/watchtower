@@ -175,6 +175,37 @@ final class SessionStatePresentationTests: XCTestCase {
         }
     }
 
+    /// A live session of an agent that may ask on the terminal before its
+    /// first hook (`AgentSessionCaps.startPrompts`) says so; without the
+    /// capability it is Running, and a reported state is told as it is.
+    func testStartPromptsCaption() {
+        let waiting = State(kind: .running, live: true, startPrompts: true)
+        XCTAssertEqual(SessionStatePresentation.caption(for: waiting), "May be waiting in the terminal")
+        XCTAssertEqual(SessionStatePresentation.shortCaption(for: waiting), "Check terminal")
+        XCTAssertEqual(SessionStatePresentation.caption(for: .live(.running)), "Running")
+        XCTAssertEqual(SessionStatePresentation.shortCaption(for: .live(.running)), "Running")
+        XCTAssertEqual(State(kind: .working, live: true, startPrompts: true), .live(.working))
+    }
+
+    /// The row's agent decides it, and the process's end or its first hook ends it.
+    func testStartPromptsEndWithTheProcess() throws {
+        let started = try XCTUnwrap(SessionAgentStatus.parseStamp("2026-12-14T10:00:00.000Z"))
+        func captions(_ kind: String, state: String? = nil, live: Bool = true) throws -> [String] {
+            let row = SessionAgentStateRow(
+                id: 1, projectID: 7, title: "s", agentState: state,
+                agentStateAt: state == nil ? nil : "2026-12-14T10:00:05.000Z", workbenchName: "acme", kind: kind
+            )
+            let status = try XCTUnwrap(SessionAgentStatus.resolve(
+                [row], liveIDs: live ? [1] : [], startedAt: [1: started], now: started.addingTimeInterval(10)
+            )[1])
+            return [SessionStatePresentation.caption(for: status.state), SessionStatePresentation.shortCaption(for: status.state)]
+        }
+        XCTAssertEqual(try captions("agy"), ["May be waiting in the terminal", "Check terminal"])
+        XCTAssertEqual(try captions("codex"), ["Running", "Running"])
+        XCTAssertEqual(try captions("agy", state: "working"), ["Working", "Working"])
+        XCTAssertEqual(try captions("agy", live: false).first, "Not running")
+    }
+
     /// The table Go's `watchHelp` is pinned to (`TestWatchHelpMatchesKitFixture`).
     func testWatchIssueHelpMatchesTheKitFixture() throws {
         struct Fixture: Decodable { let issues: [String: String] }

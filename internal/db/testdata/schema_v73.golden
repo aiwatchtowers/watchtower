@@ -996,6 +996,28 @@ read_at TEXT, -- Desktop-written
 dismissed_at TEXT -- Desktop-written
 , link TEXT NOT NULL DEFAULT '', actions_json TEXT NOT NULL DEFAULT '[]', done_at TEXT, pressed_action INTEGER, pressed_run_id INTEGER REFERENCES automation_runs(id) ON DELETE SET NULL, pressed_at TEXT, blocks_json TEXT NOT NULL DEFAULT '', output_key TEXT, content_hash TEXT NOT NULL DEFAULT '', written_at TEXT, changed_at TEXT, folder_id INTEGER REFERENCES inbox_folders(id) ON DELETE SET NULL, host TEXT NOT NULL DEFAULT '', origin_id INTEGER)
 
+table	automation_pushes
+CREATE TABLE automation_pushes (
+path TEXT PRIMARY KEY,
+workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+op TEXT NOT NULL CHECK (op IN ('write','delete')),
+recipe_text TEXT NOT NULL,
+state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','waiting_network','refused_hook','conflict','refused_remote','refused_setup','pushed','idle')),
+saved_here INTEGER NOT NULL DEFAULT 0 CHECK (saved_here IN (0,1)),
+generation INTEGER NOT NULL DEFAULT 1,
+pushed_blob TEXT NOT NULL DEFAULT '',
+pushed_commit TEXT NOT NULL DEFAULT '',
+base_commit TEXT NOT NULL DEFAULT '',
+main_exact INTEGER NOT NULL DEFAULT 0 CHECK (main_exact IN (0,1)),
+detail TEXT NOT NULL DEFAULT '',
+attempts INTEGER NOT NULL DEFAULT 0,
+next_attempt_at TEXT,
+synced INTEGER NOT NULL DEFAULT 0 CHECK (synced IN (0,1)),
+notified_at TEXT,
+queued_at TEXT NOT NULL,
+updated_at TEXT NOT NULL
+)
+
 table	automation_run_replay
 CREATE TABLE automation_run_replay (
 run_id INTEGER NOT NULL REFERENCES automation_runs(id) ON DELETE CASCADE,
@@ -4089,7 +4111,7 @@ delete_requested_at TEXT,
 workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL,
 parent_session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL,
 launch_gen INTEGER NOT NULL DEFAULT 0,
-claude_session_id TEXT GENERATED ALWAYS AS (agent_session_id) VIRTUAL, hook_plugin_at TEXT, held_prompt TEXT,
+claude_session_id TEXT GENERATED ALWAYS AS (agent_session_id) VIRTUAL, hook_plugin_at TEXT, held_prompt TEXT, agent_open_tools TEXT,
 CHECK (title != '' AND folder_path != '')
 )
 
@@ -5689,6 +5711,26 @@ GROUP BY up.ancestor
 21	folder_id	INTEGER	notnull=0	dflt=NULL	pk=0
 22	host	TEXT	notnull=1	dflt=''	pk=0
 23	origin_id	INTEGER	notnull=0	dflt=NULL	pk=0
+
+## automation_pushes
+0	path	TEXT	notnull=0	dflt=NULL	pk=1
+1	workbench_id	INTEGER	notnull=1	dflt=NULL	pk=0
+2	op	TEXT	notnull=1	dflt=NULL	pk=0
+3	recipe_text	TEXT	notnull=1	dflt=NULL	pk=0
+4	state	TEXT	notnull=1	dflt='pending'	pk=0
+5	saved_here	INTEGER	notnull=1	dflt=0	pk=0
+6	generation	INTEGER	notnull=1	dflt=1	pk=0
+7	pushed_blob	TEXT	notnull=1	dflt=''	pk=0
+8	pushed_commit	TEXT	notnull=1	dflt=''	pk=0
+9	base_commit	TEXT	notnull=1	dflt=''	pk=0
+10	main_exact	INTEGER	notnull=1	dflt=0	pk=0
+11	detail	TEXT	notnull=1	dflt=''	pk=0
+12	attempts	INTEGER	notnull=1	dflt=0	pk=0
+13	next_attempt_at	TEXT	notnull=0	dflt=NULL	pk=0
+14	synced	INTEGER	notnull=1	dflt=0	pk=0
+15	notified_at	TEXT	notnull=0	dflt=NULL	pk=0
+16	queued_at	TEXT	notnull=1	dflt=NULL	pk=0
+17	updated_at	TEXT	notnull=1	dflt=NULL	pk=0
 
 ## automation_run_replay
 0	run_id	INTEGER	notnull=1	dflt=NULL	pk=1
@@ -8390,6 +8432,7 @@ GROUP BY up.ancestor
 40	launch_gen	INTEGER	notnull=1	dflt=0	pk=0
 41	hook_plugin_at	TEXT	notnull=0	dflt=NULL	pk=0
 42	held_prompt	TEXT	notnull=0	dflt=NULL	pk=0
+43	agent_open_tools	TEXT	notnull=0	dflt=NULL	pk=0
 
 ## tool_trust
 0	tool	TEXT	notnull=1	dflt=NULL	pk=1

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 	"watchtower/internal/harness/claude"
 )
 
@@ -28,13 +29,19 @@ type Store interface {
 	GetPlanUsageStatusContext(context.Context) (*db.PlanUsageStatus, error)
 }
 
-// Poller reads the plan usage through Read (production: claude.ReadUsage)
-// and stores the result. Provider.Run schedules it.
+// Poller reads the plan usage through Read (production: claude.ReadUsage) or,
+// for a harness module's own reader, through ReadBuckets, and stores the
+// result. Provider.Run schedules it.
 type Poller struct {
-	Store  Store
-	Read   func(context.Context) (claude.UsageSnapshot, error)
-	Now    func() time.Time
-	Logger *log.Logger
+	Store Store
+	Read  func(context.Context) (claude.UsageSnapshot, error)
+	// ReadBuckets, when set, is asked instead of Read. Its Store is the
+	// module's own rows (db.PlanUsageOf).
+	ReadBuckets func(context.Context) ([]harness.UsageBucket, error)
+	// ErrorPrefix begins last_error; "" is Claude's.
+	ErrorPrefix string
+	Now         func() time.Time
+	Logger      *log.Logger
 
 	failures int
 }
@@ -64,20 +71,15 @@ func (p *Poller) PollOnce(ctx context.Context) (time.Duration, error) {
 	}
 	st.UpdatedAt = now
 
-	snap, err := p.Read(ctx)
+	plan, u, err := p.read(ctx)
 	if ctx.Err() != nil {
 		return PollInterval, ctx.Err()
 	}
-	code := CodeParse
 	if err == nil {
-		u, perr := usageFromSnapshot(snap)
-		if perr == nil {
-			st.Plan = snap.Plan
-			return PollInterval, p.storeUsage(ctx, now, st, u)
-		}
-	} else {
-		code = ErrorCode(err)
+		st.Plan = plan
+		return PollInterval, p.storeUsage(ctx, now, st, u)
 	}
+	code := ErrorCode(err)
 	delay := PollInterval
 	switch {
 	case CLICodes[code]:
@@ -98,11 +100,40 @@ func (p *Poller) PollOnce(ctx context.Context) (time.Duration, error) {
 	// last_error names the stored reason, so the two never disagree (a config
 	// failure, code storage, is stored and worded as network).
 	st.Reason = safeStoredReason(code)
-	st.LastError, st.LastErrorAt = "Claude usage: "+st.Reason, &now
+	prefix := p.ErrorPrefix
+	if prefix == "" {
+		prefix = "Claude usage"
+	}
+	st.LastError, st.LastErrorAt = prefix+": "+st.Reason, &now
 	if err := p.Store.UpsertPlanUsageStatusContext(ctx, st); err != nil {
 		return delay, fmt.Errorf("planusage: write status: %w (while handling: %s)", err, code)
 	}
 	return delay, &OperationError{Code: code, Cause: err}
+}
+
+// read is one reading's plan label and limits. A module's buckets carry no
+// plan label.
+func (p *Poller) read(ctx context.Context) (string, Usage, error) {
+	if p.ReadBuckets != nil {
+		buckets, err := p.ReadBuckets(ctx)
+		if err != nil {
+			return "", Usage{}, err
+		}
+		u, err := usageFromBuckets(buckets)
+		if err != nil {
+			return "", Usage{}, &OperationError{Code: CodeFormat, Cause: err}
+		}
+		return "", u, nil
+	}
+	snap, err := p.Read(ctx)
+	if err != nil {
+		return "", Usage{}, err
+	}
+	u, err := usageFromSnapshot(snap)
+	if err != nil {
+		return "", Usage{}, &OperationError{Code: CodeParse, Cause: err}
+	}
+	return snap.Plan, u, nil
 }
 
 // Backoff is the delay after the failures-th consecutive transient failure:

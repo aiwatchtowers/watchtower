@@ -1,9 +1,11 @@
 package authoring
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -12,6 +14,7 @@ import (
 	"watchtower/internal/automations/automationstest"
 	"watchtower/internal/db"
 	"watchtower/internal/tools"
+	"watchtower/internal/workbenchgit"
 )
 
 // newWorkbenchSaveFixture is newSaveFixture with Deps.Workbench the
@@ -93,6 +96,9 @@ func TestSaveAutomation_WorkbenchWritesIntoItsFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertWorkbenchRecipeRow(t, a, want, wbID)
+	if push, err := f.d.GetAutomationPush(a.Path); err != nil || !push.SavedHere || push.RecipeText != text {
+		t.Errorf("queued push = %+v, %v; want the approved text, saved here", push, err)
+	}
 	if save, err := f.d.LatestAppliedAutomationSave(a.Path, p.Scope, a.ApprovalHash); err != nil || save == nil {
 		t.Errorf("LatestAppliedAutomationSave = %v, %v; want the applied save", save, err)
 	}
@@ -171,4 +177,33 @@ func TestSaveAutomation_WorkbenchSymlinkedRecipeDirRefused(t *testing.T) {
 			t.Error("an automation was indexed")
 		}
 	})
+}
+
+// The queued push knows the commit the text was approved on (spec 2026-12-27
+// D17).
+func TestSaveAutomation_WorkbenchPushCarriesTheFoldersHead(t *testing.T) {
+	f, wbID, folder := newWorkbenchSaveFixture(t)
+	for _, args := range [][]string{{"init", "-q", "-b", "main"},
+		{"-c", "user.name=Acme", "-c", "user.email=acme@example.com", "commit", "-q", "--allow-empty", "-m", "one"}} {
+		c := exec.Command("git", args...)
+		c.Dir = folder
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	head, err := workbenchgit.HeadCommit(context.Background(), workbenchgit.Options{Folder: folder})
+	if err != nil || head == "" {
+		t.Fatalf("HEAD = %q, %v", head, err)
+	}
+	rc, err := f.proposeWorkbench(wbID, recipeText([]string{"llm:light"}, "", `return 1`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row := f.approveApply(t, rc.ActionID); row.Status != "applied" {
+		t.Fatalf("Apply = %s %q; want applied", row.Status, row.Error)
+	}
+	push, err := f.d.GetAutomationPush(filepath.Join(automations.WorkbenchDir(folder), "foo.md"))
+	if err != nil || string(push.BaseCommit) != head {
+		t.Errorf("queued push = %+v, %v; want base %s", push, err, head)
+	}
 }

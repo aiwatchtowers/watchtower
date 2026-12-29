@@ -16,7 +16,13 @@ enum OnboardingAgentShotFixtures {
     }
 
     static var shots: [DesignShot] {
-        scenes.map { shot($0, name: "onboarding-agent-\($0.name)") } + openCodeShots
+        scenes.map { shot($0, name: "onboarding-agent-\($0.name)") } + openCodeShots + agyShots
+    }
+
+    /// The onboarding scenes of `docs/design/mockups/harness-agy`, under their
+    /// names there.
+    static var agyShots: [DesignShot] {
+        agyScenes.map { shot($0, name: "onboarding-\($0.name)") }
     }
 
     /// The onboarding scenes of `docs/design/mockups/harness-opencode`, under
@@ -43,15 +49,28 @@ enum OnboardingAgentShotFixtures {
         ]
     }
 
+    private static var agyScenes: [Scene] {
+        var signingIn = choice(.ready, .notInstalled, agy: .signedOut, pick: .agy)
+        signingIn.signInStarted()
+        let refused = OnboardingAgentChoice.failureMessage(.agy, code: "capability", error: nil)
+        return [
+            Scene(name: "three", choice: choice(.ready, .ready, agy: .ready)),
+            Scene(name: "none-agy", choice: choice(.notInstalled, .notInstalled, pick: .agy)),
+            Scene(name: "signin-agy", choice: signingIn),
+            Scene(name: "agy-refused", choice: choice(.ready, .ready, agy: .failed(refused), pick: .agy))
+        ]
+    }
+
     private static func choice(
         _ claude: OnboardingAgentChoice.Status,
         _ codex: OnboardingAgentChoice.Status,
         _ third: OnboardingAgentChoice.Status = .notInstalled,
         opencode: OnboardingAgentChoice.Status = .notInstalled,
+        agy: OnboardingAgentChoice.Status = .notInstalled,
         configured: String? = nil,
         pick: OnboardingAgentChoice.Agent? = nil
     ) -> OnboardingAgentChoice {
-        var choice = OnboardingAgentChoice(statuses: [.claude: claude, .codex: codex, .opencode: opencode, .copilot: third])
+        var choice = OnboardingAgentChoice(statuses: [.claude: claude, .codex: codex, .opencode: opencode, .agy: agy, .copilot: third])
         choice.applyDefault(configured: configured)
         if let pick { choice.pick(pick) }
         return choice
@@ -60,19 +79,19 @@ enum OnboardingAgentShotFixtures {
     private static var scenes: [Scene] {
         let bothReady = choice(.ready, .ready)
         var other = OnboardingAgentChoice(
-            statuses: [.claude: .ready, .codex: .notInstalled, .opencode: .notInstalled, .copilot: .notInstalled],
+            statuses: [.claude: .ready, .codex: .notInstalled, .opencode: .notInstalled, .agy: .notInstalled, .copilot: .notInstalled],
             otherProvider: AIModelCatalog.fallbackDisplayName("ollama")
         )
         other.applyDefault(configured: "ollama")
         var otherFailed = OnboardingAgentChoice(
-            statuses: [.claude: .ready, .codex: .notInstalled, .opencode: .notInstalled, .copilot: .notInstalled],
+            statuses: [.claude: .ready, .codex: .notInstalled, .opencode: .notInstalled, .agy: .notInstalled, .copilot: .notInstalled],
             otherProvider: AIModelCatalog.fallbackDisplayName("ollama"),
             otherProviderFailure: OnboardingAgentChoice.otherFailureLine(code: "transport", error: nil)
         )
         otherFailed.applyDefault(configured: "ollama")
         // A launch-pending agent's failure: nothing preselected.
         var pendingFailed = OnboardingAgentChoice(
-            statuses: [.claude: .ready, .codex: .notInstalled, .opencode: .notInstalled, .copilot: .notInstalled],
+            statuses: [.claude: .ready, .codex: .notInstalled, .opencode: .notInstalled, .agy: .notInstalled, .copilot: .notInstalled],
             otherProvider: "Sample",
             otherProviderFailure: OnboardingAgentChoice.otherFailureLine(code: "transport", error: nil)
         )
@@ -249,7 +268,8 @@ enum OnboardingStepLiveShotFixtures {
         otherFailure: String? = nil
     ) -> OnboardingAgentCheckResult {
         OnboardingAgentCheckResult(
-            statuses: [.claude: claude, .codex: codex, .opencode: .notInstalled, .copilot: third], installs: installs, outdated: outdated,
+            statuses: [.claude: claude, .codex: codex, .opencode: .notInstalled, .agy: .notInstalled, .copilot: third],
+            installs: installs, outdated: outdated,
             otherProvider: other, otherProviderFailure: otherFailure
         )
     }

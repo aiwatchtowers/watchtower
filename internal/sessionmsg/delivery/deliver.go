@@ -365,13 +365,17 @@ func (d *Deliverer) deliver(ctx context.Context, m db.SessionMessage, runs map[i
 	}
 	res, err := d.Port.Deliver(ctx, handlers.DeliverRequest{
 		SessionID: to, Run: live.Run, Text: d.wokeText(ctx, m, live.StartedAt), KeepLineBreaks: true, HoldIfPromptText: true, Settle: submitSettle,
-		AllowNative: goesNative(m),
+		AllowNative: goesNative(m), NeverHold: m.GoalTargetID.Valid,
 		Check: func(ctx context.Context) handlers.CheckAnswer {
 			now := d.now()
 			s, row, err := sessionline.Load(ctx, d.DB, to, live.StartedAt, now)
-			fresh, canSubmit, answersDialog := sessionline.Vouch(row, s, err == nil)
+			fresh, canSubmit, answersDialog, toolOpen := sessionline.Vouch(row, s, err == nil)
 			agent, _ := agentkind.Parse(row.Kind)
-			canSubmit = canSubmit && sessionline.MayReturn(row, now, sessionagent.CapsOf(string(agent)))
+			mayReturn := sessionline.MayReturn(row, now, sessionagent.CapsOf(string(agent)))
+			// The host holds a Return for an open tool call without asking
+			// about the goal again, so a goal's line stays typed instead
+			// (NeverHold, for a call the host's own last look finds).
+			canSubmit, toolOpen = canSubmit && mayReturn, toolOpen && mayReturn && !m.GoalTargetID.Valid
 			// The paste's pause: a goal line whose session left the goal
 			// meanwhile stays typed, never submitted.
 			if in, err := d.inGoal(ctx, m); err != nil || !in {
@@ -380,7 +384,7 @@ func (d *Deliverer) deliver(ctx context.Context, m db.SessionMessage, runs map[i
 				}
 				fresh = false
 			}
-			return handlers.CheckAnswer{Fresh: fresh, CanSubmit: canSubmit, AnswersDialog: answersDialog}
+			return handlers.CheckAnswer{Fresh: fresh, CanSubmit: canSubmit, AnswersDialog: answersDialog, ToolOpen: toolOpen}
 		},
 	})
 	d.settle(context.WithoutCancel(ctx), m, res, err)
@@ -434,7 +438,11 @@ func (d *Deliverer) settle(ctx context.Context, m db.SessionMessage, res handler
 		d.done(m.ID)
 		d.settleRow(ctx, m.ID, db.SessionMessageDelivered, db.SessionMessageTypedNotSubmitted, now)
 		if m.Kind == sessionmsg.KindMessage {
-			d.tellSender(ctx, m, sessionmsg.TypedLine(to))
+			line := sessionmsg.TypedLine(to)
+			if res.ReturnHeld { // the host presses it when the tool call ends; not followed
+				line = sessionmsg.TypedHeldLine(to)
+			}
+			d.tellSender(ctx, m, line)
 		}
 	case handlers.DeliverHeld:
 		reason := res.Reason

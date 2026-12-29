@@ -55,6 +55,9 @@ type heldLine struct {
 	// done, when set, hears the final outcome of the held line
 	// (DeliverLineTracked).
 	done func(delivery string)
+	// returnHeld, when set, takes DeliverResult.ReturnHeld of the try made
+	// while the caller waits (Answer); a held line's retry has nobody to tell.
+	returnHeld *bool
 }
 
 // heldRecord is a held answer as Held keeps it. Sending marks one a retry
@@ -78,6 +81,7 @@ func (a *Answerer) hold(line heldLine) {
 	if line.once {
 		return
 	}
+	line.returnHeld = nil // its caller has its answer; a retry has none waiting
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	// Held again by its own retry: the sending record goes in the same

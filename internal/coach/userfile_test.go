@@ -53,6 +53,7 @@ func fileDests() []fileDest {
 		{"instructions_user:opencode", "", func(a *Applier) string {
 			return filepath.Join(a.Home, ".config", "opencode", "AGENTS.md")
 		}},
+		{"instructions_user:agy", "", func(a *Applier) string { return filepath.Join(a.Home, ".gemini", "GEMINI.md") }},
 	}
 }
 

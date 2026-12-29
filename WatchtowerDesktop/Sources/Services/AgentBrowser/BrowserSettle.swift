@@ -271,11 +271,11 @@ struct BrowserSettle {
     /// and nothing moves for a while; `cap` at most, and never up to the command's
     /// own end. Whether anything changed.
     func rest(mayMove: Bool) async throws -> Bool {
-        let start = ContinuousClock.now
+        let start = run.now()
         let end = start + min(Self.cap, run.left - Self.margin)
         var last = before
         var isSeen = false
-        while .now < end {
+        while run.now() < end {
             try await run.pause(Self.step)
             if run.boundary.blockedURL != nil { break }
             isSeen = false
@@ -284,12 +284,12 @@ struct BrowserSettle {
             // A sign-in page is not the agent's to look at.
             if !run.isOnGrantedPage { break }
             let hasMoved = hasMoved, begun = run.boundary.loads.begun
-            guard let seen = try await Self.activity(run, start: false, limit: ContinuousClock.now.duration(to: end)) else { continue }
+            guard let seen = try await Self.activity(run, start: false, limit: run.now().duration(to: end)) else { continue }
             // The page's timers that were due ran before the answer, and WebKit asked about
             // where they lead before it came: such a page is not at rest.
             if run.boundary.loads.begun != begun || run.instance.webView.isLoading || run.boundary.isStarting { continue }
             (last, isSeen) = (seen, true)
-            let isLateOver = seen.isActHeard ? seen.isLateOver : start.duration(to: .now) >= Self.lateAddress
+            let isLateOver = seen.isActHeard ? seen.isLateOver : start.duration(to: run.now()) >= Self.lateAddress
             let mayStillMove = mayMove && !hasMoved && !isLateOver
             if seen.quiet >= run.quiet, !mayStillMove { break }
         }

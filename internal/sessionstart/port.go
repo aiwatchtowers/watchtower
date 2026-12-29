@@ -233,7 +233,7 @@ func liveRunSnapshot(list []sessionhost.SessionInfo, scope string) (runs map[int
 // Deliver types one line through the host's typed-never-submitted delivery
 // (PROJ-12): the caller's check runs once before the paste (its answer is
 // the request's SubmitIf: no Return unless the hooks reported and no dialog
-// shows) and again after the pause. A launch other than r.Run, or none, is
+// shows; an open tool call only delays it) and again after the pause. A launch other than r.Run, or none, is
 // no_session; a text that cleans to nothing comes back as the host's error.
 // An error from before the request went to the host (the session not read,
 // no connection) wraps askanswer.ErrDeliverNotSent: nothing was pasted.
@@ -250,7 +250,7 @@ func (p *Port) Deliver(ctx context.Context, r handlers.DeliverRequest) (handlers
 			return sessionhost.DeliverCheckReplyMsg{Fresh: true, CanSubmit: true}
 		}
 		a := r.Check(ctx)
-		return sessionhost.DeliverCheckReplyMsg{Fresh: a.Fresh, CanSubmit: a.CanSubmit, AnswersDialog: a.AnswersDialog}
+		return sessionhost.DeliverCheckReplyMsg{Fresh: a.Fresh, CanSubmit: a.CanSubmit, AnswersDialog: a.AnswersDialog, ToolOpen: a.ToolOpen}
 	}
 	pctx, cancel := context.WithTimeout(ctx, sessionhost.CheckTimeout)
 	pre := check(pctx)
@@ -263,7 +263,8 @@ func (p *Port) Deliver(ctx context.Context, r handlers.DeliverRequest) (handlers
 	req := sessionhost.DeliverReq{
 		Row: info.Row, Run: info.Run, Launch: info.Launch, Text: r.Text,
 		KeepLineBreaks: r.KeepLineBreaks, KeepFormat: r.KeepFormat, SettleMs: int(r.Settle / time.Millisecond),
-		SubmitIf: pre.Fresh && pre.CanSubmit, HoldIfPromptText: r.HoldIfPromptText,
+		SubmitIf: pre.Fresh && (pre.CanSubmit || pre.ToolOpen), HoldIfPromptText: r.HoldIfPromptText,
+		NeverHold: r.NeverHold,
 	}
 	if r.AllowNative {
 		// No conversation id (none recorded, or the row not read) leaves the
@@ -277,7 +278,7 @@ func (p *Port) Deliver(ctx context.Context, r handlers.DeliverRequest) (handlers
 	if err != nil {
 		return handlers.DeliverResult{}, fmt.Errorf("delivering into session %d: %w", r.SessionID, err)
 	}
-	return handlers.DeliverResult{Outcome: out.Outcome, Reason: out.Reason}, nil
+	return handlers.DeliverResult{Outcome: out.Outcome, Reason: out.Reason, ReturnHeld: out.ReturnHeld}, nil
 }
 
 // dialDelivery dials a connection for one Deliver and registers it, so

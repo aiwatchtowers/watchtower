@@ -171,7 +171,12 @@ func scanWorkbench(row interface{ Scan(...any) error }) (*Workbench, error) {
 
 // GetWorkbench returns workbench id, or ErrWorkbenchNotFound.
 func (db *DB) GetWorkbench(id int64) (*Workbench, error) {
-	p, err := scanWorkbench(db.QueryRow(`SELECT `+workbenchCols+` FROM projects WHERE id = ?`, id))
+	return db.GetWorkbenchContext(context.Background(), id)
+}
+
+// GetWorkbenchContext is GetWorkbench under ctx.
+func (db *DB) GetWorkbenchContext(ctx context.Context, id int64) (*Workbench, error) {
+	p, err := scanWorkbench(db.QueryRowContext(ctx, `SELECT `+workbenchCols+` FROM projects WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("workbench %d: %w", id, ErrWorkbenchNotFound)
 	}

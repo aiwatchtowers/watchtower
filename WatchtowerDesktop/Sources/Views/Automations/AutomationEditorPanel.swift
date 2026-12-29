@@ -25,6 +25,9 @@ struct AutomationEditorPanel: View {
     var turnOnBuiltin: (() async -> Void)?
     /// A workbench's name by id: the pinned Changed row names the scope.
     var workbenchName: (Int64) -> String? = { _ in nil }
+    /// Confirming the saved recipe as it is sends it to main: **Confirm** is
+    /// on, and the Changed box names what the approval hash leaves out.
+    var confirmPushes = false
     let onSaved: (Int64) -> Void
     /// **Discard Draft** of a new draft; nil hides the ⋯ menu.
     let onDiscardDraft: (() -> Void)?
@@ -360,6 +363,8 @@ struct AutomationEditorPanel: View {
             plan: plan,
             checkFailed: isFailed(key),
             saved: saved,
+            unhashedLines: confirmPushes && !isNew && text == detail.recipeText
+                ? AutomationChangePresentation.unhashedLines(detail) : [],
             workbenchName: workbenchName
         )
     }
@@ -400,7 +405,8 @@ struct AutomationEditorPanel: View {
         let verdict = AutomationDraftFooter.make(
             isNew: isNew, bytesChanged: form.buffer.isDirty, enabled: enabled,
             needsConfirmation: form.detail.needsConfirmation, showsAllFields: column.showsAllFields,
-            hasErrors: !column.errors.isEmpty, isBuiltin: turnOnBuiltin != nil
+            hasErrors: !column.errors.isEmpty, isBuiltin: turnOnBuiltin != nil,
+            confirmPushes: confirmPushes
         )
         let tokens = AutomationLookPreviewModel.dryRunTokens(
             text: column.recipeText, chatEntry: chat?.draft.lookEntry(text: column.recipeText) ?? .none,

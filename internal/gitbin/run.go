@@ -610,7 +610,10 @@ var fetchEnv = []string{
 }
 
 // batchSSH is every fetch's ssh: no prompt of its own, a connect timeout.
-const batchSSH = "ssh -o BatchMode=yes -o ConnectTimeout=10"
+const batchSSH = "ssh" + quietSSH
+
+// quietSSH keeps OpenSSH from asking and from waiting for a dead host.
+const quietSSH = " -o BatchMode=yes -o ConnectTimeout=10"
 
 // unattendedSSH is the ssh of a fetch nobody asked for (the Desktop's
 // automatic one): no ssh agent — a password manager's agent or `ssh-add -c`
@@ -712,6 +715,20 @@ func ExecOwnerNetwork(ctx context.Context, dir, ghPath, name string, args ...str
 	return run(ctx, dir, ownerNetworkEnv, nil, true, name, ownerNetworkArgs(ghPath, args...)...)
 }
 
+// ExecOwnerPush runs a git push as the owner's own from a terminal: the
+// repository's hooks run (OwnerArgs) and the configured credential helpers
+// stay, and ssh is the owner's (ownerSSH). Unlike a terminal's it never
+// prompts (ownerNetworkEnv), and it has its own process group, killed whole
+// when ctx ends, the hook's children included.
+func ExecOwnerPush(ctx context.Context, dir, name string, args ...string) (stdout, stderr []byte, err error) {
+	ssh, stderr, err := ownerSSH(ctx, dir, name)
+	if err != nil {
+		return nil, stderr, err
+	}
+	env := append(slices.Clone(ownerNetworkEnv), ssh...) // the last of a name counts
+	return run(ctx, dir, env, nil, true, name, OwnerArgs(args...)...)
+}
+
 // ExecEnv is Exec with extraEnv appended after the inherited repository
 // variables are dropped: a caller's own GIT_INDEX_FILE (the reviewer's
 // temporary index) reaches git, an inherited one never does.
@@ -732,11 +749,43 @@ func WithProcessGroup(ctx context.Context) context.Context {
 	return context.WithValue(ctx, groupKey{}, true)
 }
 
+// gracefulKey carries the grace of WithGracefulStop.
+type gracefulKey struct{}
+
+// WithGracefulStop is WithProcessGroup, but when ctx ends the group is asked
+// first (SIGTERM: git then removes its lock files), and what is left of it
+// after grace is killed. The call returns when the whole group is gone, also
+// if the process itself ended first: a hook's own git has locks too. For a git that
+// writes where a lock left behind would stop the owner's own git. grace is
+// also how long a process that a finished git left behind may hold its output
+// (exec.ErrWaitDelay).
+func WithGracefulStop(ctx context.Context, grace time.Duration) context.Context {
+	return context.WithValue(ctx, gracefulKey{}, grace)
+}
+
+// outputFilesKey marks a context of WithOutputFiles.
+type outputFilesKey struct{}
+
+// WithOutputFiles is ctx under which git's output, and what it reads, go
+// through files and not through pipes. A pipe ends only when every process that
+// has it open is gone: one that git left behind, or a fork of this process that
+// has not reached its exec. If that takes longer than WaitDelay, a git that did
+// its work returns exec.ErrWaitDelay, with an output that may be cut short.
+// With files the output is whole when git ends. For a caller that has to tell a
+// failed git from a computer that was busy.
+func WithOutputFiles(ctx context.Context) context.Context {
+	return context.WithValue(ctx, outputFilesKey{}, true)
+}
+
 // run is ExecEnv; group (or a WithProcessGroup ctx) puts the process in its
-// own process group, killed whole when ctx ends.
+// own process group, killed whole when ctx ends; so does WithGracefulStop,
+// with its warning first.
 func run(ctx context.Context, dir string, extraEnv []string, stdin []byte, group bool, name string, args ...string) (stdout, stderr []byte, err error) {
 	c := exec.CommandContext(ctx, name, args...)
-	if group || ctx.Value(groupKey{}) != nil {
+	c.WaitDelay = time.Second
+	if grace, ok := ctx.Value(gracefulKey{}).(time.Duration); ok {
+		defer stopGracefully(c, grace)()
+	} else if group || ctx.Value(groupKey{}) != nil {
 		c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		c.Cancel = func() error { return syscall.Kill(-c.Process.Pid, syscall.SIGKILL) }
 	}
@@ -747,7 +796,9 @@ func run(ctx context.Context, dir string, extraEnv []string, stdin []byte, group
 	})
 	env = append(env, "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true", "GH_PROMPT_DISABLED=1", "LC_ALL=C")
 	c.Env = append(env, extraEnv...)
-	c.WaitDelay = time.Second
+	if ctx.Value(outputFilesKey{}) != nil {
+		return runWithFiles(c, stdin)
+	}
 	if stdin != nil {
 		c.Stdin = bytes.NewReader(stdin)
 	}
@@ -755,4 +806,87 @@ func run(ctx context.Context, dir string, extraEnv []string, stdin []byte, group
 	c.Stdout, c.Stderr = &out, &errOut
 	err = c.Run()
 	return out.Bytes(), bytes.TrimSpace(errOut.Bytes()), err
+}
+
+// runWithFiles is c's run under WithOutputFiles.
+func runWithFiles(c *exec.Cmd, stdin []byte) (stdout, stderr []byte, err error) {
+	var files [3]*os.File // stdin, stdout, stderr
+	for i := range files {
+		if i == 0 && stdin == nil {
+			continue
+		}
+		if files[i], err = unnamedFile(); err != nil {
+			return nil, nil, err
+		}
+		defer files[i].Close()
+	}
+	if stdin != nil {
+		if _, err := files[0].WriteAt(stdin, 0); err != nil {
+			return nil, nil, err
+		}
+		c.Stdin = files[0]
+	}
+	c.Stdout, c.Stderr = files[1], files[2]
+	runErr := c.Run()
+	if stdout, err = writtenTo(files[1]); err == nil {
+		stderr, err = writtenTo(files[2])
+	}
+	if runErr != nil {
+		err = runErr
+	}
+	return stdout, bytes.TrimSpace(stderr), err
+}
+
+// unnamedFile is a temporary file that is gone once nobody has it open.
+func unnamedFile() (*os.File, error) {
+	f, err := os.CreateTemp("", "watchtower-git-*")
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Remove(f.Name()); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// writtenTo is what f holds now. It leaves f's offset alone: a process that
+// git left behind shares it.
+func writtenTo(f *os.File) ([]byte, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(io.NewSectionReader(f, 0, info.Size()))
+}
+
+// groupPoll is how often a stopped group is looked at: no event tells that a
+// process group is gone.
+const groupPoll = 10 * time.Millisecond
+
+// stopGracefully sets c up for WithGracefulStop. sweep, called once c has
+// run, gives a cut-off run's group what is left of grace to end, and kills
+// what is there then; the end of WaitDelay killed only c itself.
+func stopGracefully(c *exec.Cmd, grace time.Duration) (sweep func()) {
+	var asked time.Time // written before Run returns; zero: not cut off
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	c.WaitDelay = grace
+	c.Cancel = func() error {
+		asked = time.Now()
+		return syscall.Kill(-c.Process.Pid, syscall.SIGTERM)
+	}
+	return func() {
+		if asked.IsZero() {
+			return
+		}
+		group := -c.Process.Pid
+		for syscall.Kill(group, 0) == nil { // an error: nothing there to signal
+			left := grace - time.Since(asked)
+			if left <= 0 {
+				_ = syscall.Kill(group, syscall.SIGKILL)
+				return
+			}
+			time.Sleep(min(left, groupPoll))
+		}
+	}
 }

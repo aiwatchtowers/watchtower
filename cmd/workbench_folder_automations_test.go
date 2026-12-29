@@ -278,11 +278,37 @@ func TestFolderAutomations_JSONStates(t *testing.T) {
 			assert.Equal(t, string(c.state), raw["state"])
 			_, has := raw["ignored_by"]
 			assert.Equal(t, c.ignoredBy, has, out)
+			_, has = raw["main_branch"]
+			assert.Equal(t, c.state != workbenchgit.AutomationsNotGit, has, out)
 			for _, key := range []string{"tracked", "staged_removal", "untracked"} {
 				assert.IsType(t, []any{}, raw[key], "%s is an array: %s", key, out)
 			}
 		})
 	}
+}
+
+// The question In Git asks names the branch the recipes go to, so a folder
+// says it before it has a push.
+func TestFolderAutomations_NamesTheDefaultBranch(t *testing.T) {
+	f := newFolderFixture(t)
+	repo, id := f.gitRepoOnBench(t)
+	assert.Equal(t, "main", f.readAutomations(t, id).MainBranch, "never fetched")
+
+	gitIn(t, repo, "update-ref", "refs/remotes/origin/trunk", "HEAD")
+	gitIn(t, repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+	res := f.readAutomations(t, id)
+	assert.Equal(t, string(workbenchgit.AutomationsGit), res.State)
+	assert.Equal(t, "trunk", res.MainBranch, "In Git, no recipes")
+	assert.Equal(t, "trunk", f.readAutomations(t, id, "--set", "local").MainBranch, "a write's answer")
+	res = f.readAutomations(t, id)
+	assert.Equal(t, string(workbenchgit.AutomationsLocal), res.State)
+	assert.Equal(t, "trunk", res.MainBranch, "Only on This Mac")
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".gitignore"), []byte(".watchtower/\n"), 0o644))
+	assert.Equal(t, "trunk", f.readAutomations(t, id).MainBranch, "ignored elsewhere")
+
+	broken := filepath.Join(repo, ".git", "refs", "remotes", "origin", "HEAD")
+	require.NoError(t, os.WriteFile(broken, []byte("not a ref\n"), 0o644))
+	assert.Equal(t, "main", f.readAutomations(t, id).MainBranch, "a name that cannot be read is main")
 }
 
 func TestFolderAutomations_PerFolderOnAMultiFolderBench(t *testing.T) {
@@ -320,6 +346,7 @@ func TestFolderAutomations_NoGitBinaryStillToggles(t *testing.T) {
 	got := f.readAutomations(t, id, "--set", "local")
 	assert.Equal(t, string(workbenchgit.AutomationsLocal), got.State)
 	assert.Contains(t, got.Warning, "git is not available")
+	assert.Equal(t, "main", got.MainBranch, "no git to ask")
 	assert.Equal(t, []string{}, got.Tracked)
 	assert.Equal(t, []string{}, got.StagedRemoval)
 	assert.True(t, ourAutomationsLine(t, repo))

@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Automations commit themselves</title>
+<meta name="claude:search" content="Mockup of how Watchtower keeps automation recipes in git without any action from the owner. It shows the automation card and list row in each git state, the Project Setup row when all is well and while a push waits for the network, and the three notifications for cases only the owner can decide. Notes sit beside macOS settings rows.">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#1c1c1e);--ink:light-dark(#1d1d1f,#f2f2f4);--dim:light-dark(#6a6a70,#a0a0a6);--card:light-dark(#f1f1f2,#2a2a2d);--ctl:light-dark(#dedee0,#434347);--on:light-dark(#b9d3f3,#2f5688);--warn:light-dark(#a34f00,#ffb054);--line:light-dark(#dcdce0,#3a3a3e)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;overflow-x:clip}
+main{max-width:1120px;margin:auto;padding:36px 20px 56px}
+h1{font-size:34px;line-height:1.1;margin:0 0 10px}
+.lead{max-width:66ch;margin:0 0 28px;color:var(--dim)}
+section{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,8fr);gap:12px 32px;padding:24px 0;border-top:1px solid var(--line)}
+h2{font-size:19px;line-height:1.25;margin:0 0 6px}
+section p{margin:0;font-size:15px;color:var(--dim)}
+.row{background:var(--card);border-radius:10px;padding:14px 16px;font-size:13px;line-height:1.45;align-self:start}
+.top{display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:center;font-size:15px;margin-bottom:6px}
+.seg{display:flex;border-radius:7px;background:var(--ctl);padding:2px;font-size:13px;font-weight:500;color:var(--dim)}
+.seg span{padding:3px 10px;border-radius:5px}.seg .on{background:var(--on);color:var(--ink)}
+.row div.c{color:var(--dim)}.row div.w{color:var(--warn)}
+.f{font:13px ui-monospace,Menlo,monospace;color:var(--dim);padding-left:14px;overflow-wrap:anywhere}
+.b{text-align:right;margin-top:8px}.b span{display:inline-block;background:var(--ctl);border-radius:6px;padding:4px 12px;font-weight:500}
+.big{margin:34px 0 14px;font-size:24px}
+.card{background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:18px 20px;font-size:13px;line-height:1.45;align-self:start}
+.hd{display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between;align-items:flex-start}
+.nm{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:16px;font-weight:600}
+.chip{font-size:11px;font-weight:500;border-radius:5px;padding:1px 7px;background:var(--on)}.chip.g{background:light-dark(#cdeed3,#265c36)}
+.card .c{color:var(--dim);font-size:12px}
+.bt{display:flex;gap:6px}.bt span,.ban .k{background:var(--ctl);border-radius:6px;padding:3px 11px;font-weight:500;white-space:nowrap}.bt .p{background:light-dark(#0a66d8,#1f6fd6);color:#fff}
+.ban{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;background:var(--card);border-radius:10px;padding:10px 12px;margin-top:14px}.ban .x{flex:1 1 240px;color:var(--dim)}.ban i{color:var(--warn);font-style:normal}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:14px}.two div{background:var(--card);border-radius:10px;padding:10px 14px}.two b{display:block;font-size:11px;color:var(--dim);text-transform:uppercase}
+.li{background:var(--card);border-radius:10px;padding:10px 14px;font-size:13px;line-height:1.45;margin-bottom:8px}.li b{font-size:14px}.li .c{color:var(--dim)}.li .w{color:var(--warn)}
+.pan{background:var(--bg);border:1px solid var(--line);border-radius:12px;font-size:13px;line-height:1.45;align-self:start;overflow:hidden}
+.pan header{display:flex;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--line);font-size:15px;font-weight:600}
+.pan header span,.pan .c{color:var(--dim);font-weight:400}.pan>.c{padding:10px 16px}
+.df{display:grid;grid-template-columns:1fr 1fr;border-block:1px solid var(--line)}.df>div{padding:10px 12px;font:12px/1.6 ui-monospace,Menlo,monospace;overflow-wrap:anywhere}.df>div+div{border-left:1px solid var(--line)}
+.df b{display:block;font:600 12px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;margin-bottom:6px}.df p{margin:0;font-size:12px;color:var(--ink);padding:0 4px;border-radius:3px}
+.df .o{background:light-dark(#fbdcd8,#5a2a27)}.df .n{background:light-dark(#d5f0da,#234f31)}
+.pan footer{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;padding:12px 16px}.pan footer span{background:var(--ctl);border-radius:6px;padding:4px 12px;font-weight:500}.pan footer .p{background:light-dark(#0a66d8,#1f6fd6);color:#fff}
+@media(max-width:760px){section{grid-template-columns:minmax(0,1fr)}}
+</style></head><body><main>
+<h1>Automations commit themselves</h1>
+<p class="lead">Save a recipe in a folder set to In Git, and Watchtower puts it on main by itself, whatever branch you are on. There is nothing to press and nothing to check in Project Setup. Sample data.</p>
+<h2 class="big">On the automation</h2>
+<div id="card"></div>
+<h2 class="big">In Project Setup and in notifications</h2>
+<div id="list"></div>
+<h2 class="big">Added after the first approval</h2>
+<div id="more"></div>
+</main><script>{
+const row=(l,w)=>`<div class="row"><div class="top">acme-app<div class="seg"><span class="on">In Git</span><span>Only on This Mac</span></div></div><div class="c">New automations are saved here.</div><div class="c">${l}</div><div class="c">Applies to every checkout of this repository on this Mac, session worktrees included.</div>${w?`<div class="c">${w}</div>`:''}</div>`;
+const note=(t,x)=>`<div class="row"><div class="top"><b>${t}</b><span class="c">Watchtower</span></div><div>${x}</div></div>`;
+const L='Recipes are committed and pushed to main automatically.';
+const S=[
+['Normally','You save, edit, delete or approve a recipe. The app commits that one file on top of the newest origin/main and pushes it. Your branch, your commits and your other changes stay as they are.',row(L)],
+['No network, or somebody pushed first','The app tries again by itself, also after a restart. No notification.',row(L,'1 recipe is waiting for the network. Watchtower will push it by itself.')],
+['Only you can decide: a check said no','One notification. A click opens the recipe. Save the fix and the app pushes again.',note('“Triage” is not on main','The repository’s check refused it. Click to see why.')],
+['Only you can decide: somebody else changed the same recipe','One notification. A click opens your version beside theirs. The app never overwrites their text.',note('“Triage” was also changed on main','Click to choose which version to keep.')],
+['Only you can decide: main refuses direct pushes','One notification per folder. The recipe keeps working on this Mac.',note('acme-app does not accept pushes to main','Recipes stay on this Mac. Click to change where they are kept.')]];
+const card=(g,ban,full)=>`<div class="card"><div class="hd"><div><div class="nm">Triage<span class="chip">acme-app</span><span class="chip g">On</span></div><div class="c">Weekdays at 09:00</div><div class="c">${g}</div></div><div class="bt"><span class="p">Run Now</span><span>Edit</span><span>⋯</span></div></div>${ban?`<div class="ban"><i>▲</i><b>${ban[0]}</b><span class="x">${ban[1]}</span><span class="k">${ban[2]}</span></div>`:''}${full?`<div class="two"><div><b>It may</b>Read Jira issues<br>Write to your Inbox</div><div><b>Limits per run</b>40,000 tokens · 5 minutes<br>One run at a time</div></div>`:''}</div>`;
+const li=(l,w)=>`<div class="li"><b>Triage</b><div class="c">Sorts new issues every morning.</div><div class="${w?'w':'c'}">${l}</div></div>`;
+const C=[
+['Normally','One new line under the schedule says where the recipe is. Everything else on the card stays as it is today.',card('In Git · on main',null,true)],
+['Right after you save','The line changes by itself, usually within seconds. You can close the card. If you quit the app first, it pushes the next time it opens.',card('In Git · pushing to main…')],
+['No network','The app tries again by itself. The automation already runs with the new recipe.',card('In Git · will be pushed when the network is back')],
+['A check said no','The same kind of banner as “Needs your confirmation”, with the lines of the check’s output that name the recipe. Edit opens the recipe; saving the fix pushes it.',card('In Git · not on main',['Not pushed to main','The repository’s check said:<br>triage.md:12: email address','Edit'])],
+['Somebody else changed it on main','Compare… shows both versions and lets you pick one.',card('In Git · differs from main',['Also changed on main','Your version runs on this Mac.','Compare…'])],
+['main refuses direct pushes','The button opens Project Setup, where the folder can be switched to Only on This Mac.',card('In Git · not on main',['acme-app does not accept pushes to main','The recipe stays on this Mac.','Project Setup…'])],
+['In the list on the left','Nothing new while all is well. The last line changes only when the app needs you.',`<div>${li('Weekdays at 09:00 · ran 2h ago')}${li('Not on main: the repository’s check refused it',1)}</div>`]];
+const pan=(h,l,a,b,f)=>`<div class="pan"><header>${h}<span>✕</span></header><div class="c">${l}</div><div class="df"><div><b>On main</b>${a}</div><div><b>On this Mac</b>${b}</div></div><footer>${f}</footer></div>`;
+const gone=(b)=>`<div>${li('Deleted here, still on main',1)}<div class="card"><div class="nm">Triage<span class="chip">acme-app</span></div><div class="c">Deleted on this Mac. It no longer runs here.</div><div class="ban"><i>▲</i><b>${b[0]}</b><span class="x">${b[1]}</span>${b[2].map(k=>`<span class="k">${k}</span>`).join('')}</div></div></div>`;
+const M=[
+['Compare…','Opens in the side panel, like the editor. Keep Mine puts your text on main. Take Main’s replaces the recipe on this Mac; if it changes what the automation may do, it asks for your confirmation as usual. Closing the panel changes nothing.',pan('Triage: two versions','Somebody else changed this recipe on main.','<p>name: Triage</p><p class="o">schedule: weekdays 08:00</p><p>tokens: 40000</p>','<p>name: Triage</p><p class="n">schedule: weekdays 09:00</p><p>tokens: 40000</p>','<span>Take Main’s</span><span class="p">Keep Mine</span>')],
+['You deleted it, somebody else changed it','The recipe stays in the list until you decide. Compare… shows their text beside “Deleted”.',gone(['Also changed on main','You deleted it here.',['Compare…']])],
+['You deleted it, and a check said no','Try Again pushes the deletion again. Restore puts the recipe back on this Mac, turned off. The same card appears if you deleted it while the folder was Only on This Mac.',gone(['Deletion not pushed to main','The repository’s check refused it.',['Restore','Try Again']])],
+['git could not sign in','Also when git does not know your name. The app shows what git said. One notification per folder.',card('In Git · not on main',['Could not push to main','git: Permission denied (publickey). The recipe stays on this Mac.','Try Again'])],
+['The file was edited outside the app','An edit made by hand or by an agent is not pushed by itself. The banner and button are the ones a confirmation has today. The automation keeps running.',card('In Git · not on main',['Not on main yet','This version is not on main. Confirm it to push it.','Review…'])],
+['The edit also changed what it may do','The automation is stopped, as today. One banner says both things.',card('In Git · not on main',['Needs your confirmation','It won’t run until you confirm it. Then it goes to main.','Review…'])],
+['Committed on your branch','You confirmed a recipe that is already committed on this branch. It gets to main with the branch, not before its review.',card('In Git · committed here, not on main yet')],
+['Main moved on','Your folder is behind main. Your next pull brings the newer recipe.',card('In Git · main has a newer version')],
+['Switching a folder to In Git','Asked only when the folder already has approved recipes that are not in git. Without them the switch works at once.',`<div class="row"><div class="top"><b>Push 2 recipes to main?</b></div><div class="c">acme-app already has recipes that are not in git: Triage, Weekly report. Watchtower will commit them and push them to main.</div><div class="b"><span>Cancel</span> <span>Push and Switch</span></div></div>`]];
+const draw=(id,a)=>document.getElementById(id).innerHTML=a.map(([h,p,r])=>`<section><div><h2>${h}</h2><p>${p}</p></div>${r}</section>`).join('');
+draw('card',C);draw('list',S);draw('more',M);
+}</script></body></html>

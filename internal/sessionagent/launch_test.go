@@ -2,6 +2,7 @@ package sessionagent
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -102,4 +103,27 @@ func TestSessionAgent_NotFound(t *testing.T) {
 		MustFor(agentkind.Claude).NotFoundMessage())
 	assert.Equal(t, "Codex was not found. Install it, or set agents.codex.path in Watchtower's config, then try again.",
 		MustFor(agentkind.Codex).NotFoundMessage())
+}
+
+// Without a session id the session flag goes with it, on a start and on a
+// resume alike; with one the pair is written, before the prompt's.
+func TestLaunchRecipe_EmptyOptionalPairDropped(t *testing.T) {
+	prompt := "fix it"
+	binary := &LaunchArgs{Binary: "/opt/a", Args: []string{"--mode", "x"}, SessionFlag: "-r", PromptFlag: "-i"}
+	for name, tc := range map[string]struct {
+		start Start
+		want  string
+	}{
+		"new, no id":    {Start{Prompt: &prompt}, `'/opt/a' '--mode' 'x' '-i' "${WATCHTOWER_FIRST_PROMPT:+$WATCHTOWER_FIRST_PROMPT }"`},
+		"resume, no id": {Start{Resume: true}, `'/opt/a' '--mode' 'x'`},
+		"an id":         {Start{SessionID: launchTestID, Resume: true}, `'/opt/a' '--mode' 'x' '-r' '` + launchTestID + `'`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tc.start.Binary = binary
+			c := FlagLaunchCommand(tc.start)
+			require.Len(t, c.Env, 1)
+			_, words, _ := strings.Cut(c.Env[0], "-u WATCHTOWER_LAUNCH_EXPORTS ")
+			assert.Equal(t, tc.want, words)
+		})
+	}
 }

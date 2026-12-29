@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"watchtower/internal/config"
+	"watchtower/internal/db"
 	"watchtower/internal/planusage"
 
 	"github.com/stretchr/testify/require"
@@ -171,4 +172,66 @@ func TestPlanProviders_OnlySubscriptionSources(t *testing.T) {
 	for _, p := range newPlanProviders(nil, &config.Config{}, nil) {
 		require.Truef(t, planusage.HasSource(p.Name), "the daemon polls %q, which is no planusage subscription source", p.Name)
 	}
+}
+
+// A module's own reader is polled with the configured CLI: agy's answers go
+// to agy's rows, a failure keeps the numbers under a public code, and turning
+// the feature off marks agy's row alone.
+func TestPlanProviders_AgyReadsConfiguredCLI(t *testing.T) {
+	dir := t.TempDir()
+	cli, answer := filepath.Join(dir, "agy"), filepath.Join(dir, "answer")
+	require.NoError(t, os.WriteFile(cli, []byte("#!/bin/sh\nexec /bin/cat '"+answer+"'\n"), 0o700))
+	configPath := filepath.Join(dir, "config.yaml")
+	require.NoError(t, os.WriteFile(configPath, []byte("active_workspace: test\nagents:\n  agy:\n    path: "+cli+"\nplan_usage:\n  enabled: true\n"), 0o600))
+	prev := flagConfig
+	flagConfig = configPath
+	t.Cleanup(func() { flagConfig = prev })
+	t.Setenv("HOME", dir)
+	database, err := db.Open(":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = database.Close() })
+	cfg, err := config.Load(configPath)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(cfg.WorkspaceDir(), 0o700)) // the provider's lock lives there
+
+	var provider *planusage.Provider
+	providers := newPlanProviders(database, cfg, nil)
+	for _, p := range providers {
+		if p.Name == "agy" {
+			provider = p
+		}
+	}
+	require.NotNil(t, provider, "the daemon does not poll agy")
+	require.Equal(t, planusage.Sources(), []string{providers[0].Name, providers[1].Name, provider.Name})
+	provider.Budget, provider.LockWait = time.Hour, time.Hour // go test -timeout bounds a hang
+
+	weekly := `{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"buckets":[{"window":"weekly","remaining_fraction":0.5}]}]}}}`
+	require.NoError(t, os.WriteFile(answer, []byte(weekly), 0o600))
+	require.NoError(t, provider.Refresh(context.Background()))
+	status := func() *planusage.PublicStatus {
+		st, err := planusage.ReadStatus(database, "agy", true, time.Now())
+		require.NoError(t, err)
+		require.NotNil(t, st)
+		return st
+	}
+	st := status()
+	require.Equal(t, "ok", st.State)
+	require.Len(t, st.Limits, 1)
+	require.Equal(t, "agy:weekly", st.Limits[0].Key)
+	require.Equal(t, 50.0, st.Limits[0].Percent)
+	require.NotNil(t, st.Limits[0].WindowDurationMinutes)
+	require.Equal(t, int64(10080), *st.Limits[0].WindowDurationMinutes)
+
+	require.NoError(t, os.WriteFile(answer, []byte("not JSON"), 0o600))
+	require.Equal(t, planusage.CodeFormat, planusage.ErrorCode(provider.Refresh(context.Background())))
+	st = status()
+	require.Equal(t, "error", st.State)
+	require.Equal(t, "Plan usage: format.", st.LastError)
+	require.Len(t, st.Limits, 1, "the last numbers stay")
+
+	require.NoError(t, provider.Disable(context.Background()))
+	require.Equal(t, "disabled", status().State)
+	claudeRow, err := database.GetPlanUsageStatus()
+	require.NoError(t, err)
+	require.Nil(t, claudeRow, "Claude's row was written")
 }

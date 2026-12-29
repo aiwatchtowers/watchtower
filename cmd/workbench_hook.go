@@ -130,7 +130,7 @@ var hookHandlers = map[string]func(c hookCall){
 	},
 	harness.HookSessionState: func(c hookCall) {
 		if c.caps().LaunchHooks {
-			runCodexSessionStateHook(c.h, c.cmd.InOrStdin(), c.cmd.ErrOrStderr())
+			runCodexSessionStateHook(c.h, c.cmd.InOrStdin(), c.cmd.OutOrStdout(), c.cmd.ErrOrStderr())
 			return
 		}
 		runSessionStateHook(c.h, c.cmd.InOrStdin(), c.cmd.ErrOrStderr(), c.workbench)

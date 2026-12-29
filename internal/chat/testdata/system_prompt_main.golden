@@ -239,6 +239,7 @@ Execution
 
 Insights
 - Plans and subscription limits (features/plans.md)
+- This Mac's load (features/mac-load.md)
 - Digests (features/digests.md)
 - People (features/people.md)
 - Statistics (features/statistics.md)
@@ -271,6 +272,7 @@ Workbench
 - Codex (features/workbench/codex.md)
 - OpenCode (features/workbench/opencode.md)
 - GitHub Copilot (features/workbench/copilot.md)
+- Antigravity (features/workbench/antigravity.md)
 - Agent browser (features/workbench/agent-browser.md)
 - Agent analytics (features/agent-analytics.md)
 - Agent coach (features/agent-coach.md)
@@ -294,6 +296,7 @@ Automations & AI
 - Memory (features/memory.md)
 - Automations (features/automations.md)
 - Built-in automations (features/automations-built-in.md)
+- Automations in git (features/automations-in-git.md)
 - Automations: recipes and templates (features/automations-recipes.md)
 - How an automation's card looks (features/automations-card-look.md)
 - Buttons on automation cards (features/automations-inbox-buttons.md)
@@ -317,6 +320,7 @@ Apps & integration
 - iPhone: the workchat (features/iphone-workbench.md)
 - iPhone: images (features/iphone-images.md)
 - iPhone: close a session (features/iphone-close-session.md)
+- iPhone: a foldable iPhone (features/iphone-foldable.md)
 - iPhone: changes that are not delivered (features/iphone-not-delivered.md)
 - iPhone: work alerts (features/iphone-alerts.md)
 - iPhone: Relay (features/iphone-relay.md)

@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"slices"
@@ -65,8 +66,8 @@ func (db *DB) GetTargetStatusHistory(targetID int64, limit int) ([]TargetStatusC
 // workbenchStatusSince maps each of workbench workbenchID's targets to the time
 // it entered its current status: the changed_at of its latest history row
 // (by id, the order the triggers wrote them in).
-func (db *DB) workbenchStatusSince(workbenchID int64) (map[int64]string, error) {
-	rows, err := db.Query(`SELECT h.target_id, h.changed_at FROM target_status_history h
+func (db *DB) workbenchStatusSince(ctx context.Context, workbenchID int64) (map[int64]string, error) {
+	rows, err := db.QueryContext(ctx, `SELECT h.target_id, h.changed_at FROM target_status_history h
 		WHERE h.id IN (SELECT MAX(l.id) FROM target_status_history l
 		               JOIN targets t ON t.id = l.target_id
 		               WHERE t.project_id = ? GROUP BY l.target_id)`, workbenchID)

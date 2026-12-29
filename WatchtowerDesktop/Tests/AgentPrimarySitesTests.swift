@@ -211,6 +211,22 @@ final class AgentPrimarySitesTests: XCTestCase {
         }
     }
 
+    /// Antigravity, the same rule: a Claude Code user keeping it as the
+    /// default agent gets its field, one who prefers it does not get it twice.
+    func testAgyDefaultShowsItsPathUnlessPreferred() throws {
+        let catalog = AIModelCatalog(providers: ProviderCatalogFixture.providers())
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("wt-field-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appendingPathComponent("config.yaml").path
+        for (provider, shown) in [("claude", true), ("agy", false)] {
+            try "ai: {provider: \(provider)}\nworkbench: {default_agent: agy}\n".write(toFile: path, atomically: true, encoding: .utf8)
+            let field = ConfigService(configPath: path, catalog: catalog).workbenchPathField
+            XCTAssertEqual(field?.id, shown ? "agy" : nil, provider)
+            XCTAssertEqual(field?.label, shown ? "Antigravity CLI path" : nil, provider)
+        }
+    }
+
     /// Default Agent takes an agent whose CLI is not installed: it is saved
     /// and read back, and its first start says what is missing.
     func testDefaultAgentCopilotSavedWhenNotInstalled() throws {
@@ -220,7 +236,8 @@ final class AgentPrimarySitesTests: XCTestCase {
         let path = dir.appendingPathComponent("config.yaml").path
         try "ai: {provider: claude}\n".write(toFile: path, atomically: true, encoding: .utf8)
         let config = ConfigService(configPath: path)
-        XCTAssertEqual(AgentChoicePresentation.defaultAgentChoices(current: config.workbenchDefaultAgent), [.claude, .codex, .opencode, .copilot])
+        XCTAssertEqual(AgentChoicePresentation.defaultAgentChoices(current: config.workbenchDefaultAgent),
+                       [.claude, .codex, .opencode, .agy, .copilot])
         config.workbenchDefaultAgent = .copilot
         XCTAssertNil(AgentKind.copilot.launchRefusal)
         try config.save()
@@ -252,6 +269,7 @@ final class AgentPrimarySitesTests: XCTestCase {
         ) { _ in true }
         XCTAssertFalse(preferred.contains("sample-agent"))
         XCTAssertTrue(preferred.contains("copilot"))
+        XCTAssertTrue(preferred.contains("agy"))
     }
 
     func testAConfigWithoutADefaultAgentReadsClaudeCodeAndWritesNothing() throws {

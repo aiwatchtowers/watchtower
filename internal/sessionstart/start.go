@@ -1229,7 +1229,7 @@ type launchedRun struct {
 // the launched run is watched while it runs; an exit 127 within it is the
 // agent not found, any other exit the session's own end.
 //
-// The run of an agent with session files first records itself on the row, and
+// The run of an agent with a hook plugin first records itself on the row, and
 // only that record says that the agent started: a run that is over without it
 // is ErrRunNotMarked, whatever its exit code and whoever forgot it in the host
 // (an attached Desktop does, before the next look here). So is a run whose
@@ -1243,7 +1243,7 @@ func watchLaunch(ctx context.Context, d Deps, c *sessionhost.Client, run launche
 	if d.LaunchWatch <= 0 {
 		return nil
 	}
-	awaitsMark := preparesSession(agent)
+	awaitsMark := marksRun(agent)
 	deadline := time.Now().Add(d.LaunchWatch)
 	var code *int // the run's exit, kept past its forget
 	for {
@@ -1331,8 +1331,16 @@ func (d Deps) recordFailure(ctx context.Context, run launchedRun, reason string)
 	}
 }
 
-// preparesSession reports an agent with session files of its own, the only
-// one whose start command evaluates harness.LaunchExportsEnv.
+// marksRun reports an agent whose run records itself on the row before the
+// agent starts, in its harness.LaunchExportsEnv (harness.Caps.HookPlugin); the
+// first hook of any other agent does.
+func marksRun(agent agentkind.Kind) bool {
+	h, err := harness.Lookup(harness.ID(agent))
+	return err == nil && h.Caps().HookPlugin
+}
+
+// preparesSession reports an agent whose module prepares files before a
+// session starts (harness.SessionPreparer).
 func preparesSession(agent agentkind.Kind) bool {
 	h, err := harness.Lookup(harness.ID(agent))
 	if err != nil {
@@ -1607,7 +1615,7 @@ func launch(ctx context.Context, d Deps, c *sessionhost.Client, wb, row, gen int
 	// Nothing of the run is written here, neither before the host answers (a
 	// launch it refuses as row_running would wipe the state of the live run)
 	// nor after (the run's first hooks may already have written): the run
-	// marks itself, in env's LaunchExportsEnv.
+	// marks itself, in env's LaunchExportsEnv, or its first hook marks it.
 	//
 	// Last, so an arming of this moment counts; a launch that failed above
 	// left no prompt on the row.
@@ -1858,8 +1866,9 @@ func latestTargetSession(ctx context.Context, q *db.DB, target, wb int64, agent 
 }
 
 // reopen answers a target's existing session: running in the host already,
-// it is answered as is; else it resumes (a Codex row with no id of its own
-// yet starts again with no prompt). A row of a kind this version does not
+// it is answered as is; else it resumes (a row whose agent has no id of its
+// own yet, or whose conversation is gone, starts again with no prompt:
+// conversationToResume). A row of a kind this version does not
 // know is never launched — no shell and no Claude Code in its place (A7b):
 // it is *handlers.AgentNotFoundError with that kind, which the hub refuses
 // not_supported.
@@ -1984,8 +1993,9 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 			return handlers.StartResult{}, errors.Join(ErrWakeOff, err)
 		}
 	}
-	var stored string
+	var stored, transcript string
 	var gen int64
+	var decided resumeDecision
 	touch, args := `UPDATE terminal_sessions SET last_active_at = strftime('%Y-%m-%dT%H:%M:%SZ','now'),
 		launch_gen = launch_gen + 1
 		WHERE id = ?`, []any{r.id}
@@ -1993,10 +2003,15 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 		touch += ` AND COALESCE(agent_session_id, '') = ? AND ` + db.NotDeletingSQL
 		args = append(args, judged)
 	}
-	err = d.DB.QueryRowContext(ctx, touch+` RETURNING COALESCE(agent_session_id, ''), launch_gen`, args...).Scan(&stored, &gen)
+	err = d.DB.QueryRowContext(ctx, touch+` RETURNING COALESCE(agent_session_id, ''), COALESCE(agent_transcript_path, ''), launch_gen`,
+		args...).Scan(&stored, &transcript, &gen)
 	switch {
 	case err == nil:
-		r.agentSessionID = stored
+		decided, err = d.conversationToResume(ctx, r.id, agent, db.SessionLaunch{Gen: gen, Conversation: stored}, transcript)
+		if err != nil {
+			return handlers.StartResult{}, err
+		}
+		r.agentSessionID = decided.conversation
 	case bindWake && errors.Is(err, sql.ErrNoRows):
 		return handlers.StartResult{}, ErrWakeReplaced
 	case !errors.Is(err, sql.ErrNoRows): // a row gone meanwhile launches as read, as before
@@ -2061,6 +2076,7 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 		hostErr = err
 		return handlers.StartResult{SessionID: r.id, State: StateFailed}, err
 	}
+	d.sayHowItStarted(ctx, r.id, gen, decided)
 	return handlers.StartResult{SessionID: r.id, State: StateRunning}, nil
 }
 

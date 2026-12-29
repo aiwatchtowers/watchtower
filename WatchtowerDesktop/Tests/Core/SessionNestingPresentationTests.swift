@@ -124,6 +124,13 @@ final class SessionNestingPresentationTests: XCTestCase {
         XCTAssertFalse(lost.contains(Copy.promptNotice))
     }
 
+    /// PROJ-12: a goal's line left typed with a tool call open. Lost events come first.
+    func testPromptNoticeWithACallOpenSaysToLookFirst() {
+        XCTAssertEqual(Copy.promptNotice(eventsLost: false, toolOpen: true),
+                       "An agent's message is in the prompt, not sent. \(WorkchatOutgoing.lookFirstToolOpen)")
+        XCTAssertEqual(Copy.promptNotice(eventsLost: true, toolOpen: true), Copy.promptNotice(eventsLost: true))
+    }
+
     func testDismissOnlyWithAnOldHost() {
         XCTAssertTrue(Copy.offersDismiss(hostHasPromptState: false))
         XCTAssertFalse(Copy.offersDismiss(hostHasPromptState: true))

@@ -104,7 +104,7 @@ func TestTheStartersConfigFileWinsOverTheProfile(t *testing.T) {
 		"codex resumed":        {Mode{Agent: "codex", SessionID: id, Resume: true}, "", []string{"-c", "a=['b c']", "resume", id}},
 		"opencode new":         {Mode{Agent: openCode, SessionID: openCodeID}, "", []string{"-s", openCodeID}},
 		"opencode with a prompt and setup": {Mode{Agent: openCode, SessionID: openCodeID, Prompt: &prompt}, "true",
-			[]string{"-s", openCodeID, "-p", prompt}},
+			[]string{"-s", openCodeID, "-p", prompt + " "}}, // the space closes OpenCode's suggestion list
 		"opencode resumed": {Mode{Agent: openCode, SessionID: openCodeID, Resume: true}, "", []string{"-s", openCodeID}},
 	}
 	ran := 0

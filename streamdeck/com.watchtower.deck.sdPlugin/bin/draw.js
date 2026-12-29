@@ -75,10 +75,10 @@ function session(s, t) {
 const waiting = (w, t) => svg(title(w.title, t, INK), w.kind === 'hand' && Math.floor(t / 3) % 2 ? PALE : AMBER);
 const more = (count) => svg(text('+' + count, 72, 90, 54, '#ffbe4d', 'middle'), DARK);
 const button = (word, grad = DARK) => svg(text(word, 72, 84, 38, '#fff', 'middle'), grad);
-// The week's plan limit as a ring; null (no reading) is the empty ring.
+// A level in percent as a ring, in `tone`, or in the colour of the level.
 const ring = (stroke) => `<circle cx="72" cy="72" r="58" fill="none" stroke="${stroke}" stroke-width="11"/>`;
-function arc(level) {
-  const c = level >= 90 ? TONE.red.c : level >= 70 ? TONE.orange.c : TONE.green.c, a = level / 100 * 2 * Math.PI;
+function arc(level, tone) {
+  const c = tone || (level >= 90 ? TONE.red.c : level >= 70 ? TONE.orange.c : TONE.green.c), a = level / 100 * 2 * Math.PI;
   if (level >= 99.9) return ring(c); // an arc that ends where it starts draws nothing
   const x = n(72 + 58 * Math.sin(a)), y = n(72 - 58 * Math.cos(a));
   return `<path d="M72 14A58 58 0 ${a > Math.PI ? 1 : 0} 1 ${x} ${y}" fill="none" stroke="${c}" stroke-width="11" stroke-linecap="round"/>`;
@@ -157,10 +157,10 @@ function others(count, t, blink) {
   if (!count) return svg(text('0', 72, 86, 54, '#5d6472', 'middle') + text('others', 72, 120, 28, '#5d6472', 'middle'), DARK);
   return svg(text(count, 72, 86, 70, INK, 'middle') + text('others', 72, 122, 28, INK, 'middle'), blink && t % 6 < 3 ? PALE : AMBER);
 }
-// One provider's weekly limit; null (no reading) is the empty ring.
-function plan(name, level) {
+// One provider's weekly limit, or one number of the Mac's load; null (no reading) is the empty ring.
+function plan(name, level, tone) {
   const known = level !== null;
-  return svg(ring('#2a2e38') + (known ? arc(level) : '') + text(known ? level + '%' : '–', 72, 80, 40, '#fff', 'middle') + text(name, 72, 106, 24, '#9aa1ae', 'middle'));
+  return svg(ring('#2a2e38') + (known ? arc(level, tone) : '') + text(known ? level + '%' : '–', 72, 80, 40, '#fff', 'middle') + text(name, 72, 106, 24, '#9aa1ae', 'middle'));
 }
 // As much of a text as fits before an ellipsis.
 function cut(s, size, room) {

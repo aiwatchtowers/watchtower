@@ -82,6 +82,7 @@ func TestGoalLine_TypedWhileStillTheGoals(t *testing.T) {
 			assert.Equal(t, "delivered", g.row(t, id).state)
 			require.Len(t, g.port.checks, 1)
 			assert.True(t, g.port.checks[0].Fresh, "a line still the goal's is submitted")
+			assert.True(t, g.port.deliveries()[0].NeverHold, "the host asks nobody about the goal again")
 		})
 	}
 }
@@ -214,4 +215,31 @@ func TestGoalLine_ConsoleRowUnchecked(t *testing.T) {
 	assert.Equal(t, "delivered", g.row(t, id).state)
 	require.Len(t, g.port.checks, 1)
 	assert.True(t, g.port.checks[0].Fresh)
+}
+
+// TestGoalLine_OpenToolCallIsNotHandedToTheHold: the host cannot ask whether
+// the session is still the goal's when the call ends, so a goal line's Return
+// is never held: it stays typed. A line of no goal is held.
+func TestGoalLine_OpenToolCallIsNotHandedToTheHold(t *testing.T) {
+	for name, goal := range map[string]bool{"a goal's line": true, "a line of no goal": false} {
+		t.Run(name, func(t *testing.T) {
+			g := newGoalWorld(t)
+			line := sessionmsg.Goal{}
+			if goal {
+				line.TargetID = g.goal
+			}
+			_, _, err := sessionmsg.SendFromOwnerChat(t.Context(), g.d, g.live, g.wb, g.to, "run the billing tests", line)
+			require.NoError(t, err)
+			g.port.onPaste = func() {
+				require.NoError(t, g.d.ApplyToolChange(g.to, db.ToolChange{Op: db.ToolOpen, Conversation: "a", Step: "1"}, time.Now()))
+			}
+			g.del.Tick(t.Context())
+			require.Len(t, g.port.checks, 1)
+			check := g.port.checks[0]
+			assert.True(t, check.Fresh)
+			assert.False(t, check.CanSubmit)
+			assert.Equal(t, !goal, check.ToolOpen)
+			assert.Equal(t, goal, g.port.deliveries()[0].NeverHold)
+		})
+	}
 }

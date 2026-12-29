@@ -263,7 +263,7 @@ final class SidebarAutomationsVisibilityTests: XCTestCase {
             seen.linked = center.pendingEditProposals[id] != nil
         }
 
-        await center.confirmForeign(id, shownHash: "h1")
+        await center.confirmForeign(id, shownHash: "h1", contentHash: "c1")
 
         XCTAssertTrue(seen.ran, "the open was pressed while the confirm ran")
         XCTAssertEqual(seen.error, AutomationEditorCenter.proposalWhileSaving)

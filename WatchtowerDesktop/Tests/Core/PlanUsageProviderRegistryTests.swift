@@ -73,6 +73,11 @@ final class PlanUsageProviderRegistryTests: XCTestCase {
             }
             return snapshot
         }
+        AgentRegistry.shared.replace(registry(planRows: 2))
+        XCTAssertEqual(PlansScreenPresentation(statuses: [:], now: Date(), enabled: false).statusDetail,
+                       "Turn on plan limits in Features to refresh both subscriptions.")
+        XCTAssertEqual(PlansScreenPresentation(statuses: [:], now: Date()).statusDetail,
+                       "Sign in to Claude Code or Codex, then refresh to load your subscription limits.")
         AgentRegistry.shared.replace(registry(planRows: 1))
         XCTAssertEqual(PlansScreenPresentation(statuses: [:], now: Date(), enabled: false).statusDetail,
                        "Turn on plan limits in Features to refresh your subscriptions.")
