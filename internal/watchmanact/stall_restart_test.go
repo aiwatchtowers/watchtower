@@ -19,6 +19,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
 	"watchtower/internal/logredact"
 	"watchtower/internal/workbenchfolders"
@@ -702,29 +703,101 @@ func TestStall_ReplacementNeverPreparedParks(t *testing.T) {
 // The time failed tries are counted over starts anew after a pause of
 // background AI: nothing was tried meanwhile.
 func TestStall_PausedAIRestartsTheCountOfFailedTries(t *testing.T) {
-	e := newRestartEnv(t)
-	at := e.stalledAfterThreePings()
-	e.markOwed()
-	e.setLive(e.session, false)
-	_, err := e.db.Exec(`ALTER TABLE owner_asks RENAME TO owner_asks_hidden`)
-	e.must(err)
-	allow := func(on bool) {
-		e.mu.Lock()
-		defer e.mu.Unlock()
-		e.allowed = on
+	for _, inRead := range []bool{false, true} { // the pause comes before the tick, or while it reads the host
+		t.Run("during the host read "+strconv.FormatBool(inRead), func(t *testing.T) {
+			e := newRestartEnv(t)
+			at := e.stalledAfterThreePings()
+			e.markOwed()
+			e.setLive(e.session, false)
+			_, err := e.db.Exec(`ALTER TABLE owner_asks RENAME TO owner_asks_hidden`)
+			e.must(err)
+			allow := func(on bool) {
+				e.mu.Lock()
+				defer e.mu.Unlock()
+				e.allowed = on
+			}
+			e.check(at)
+			if inRead {
+				read := e.twin.d.Live
+				e.twin.d.Live = func(ctx context.Context, id int64) (askanswer.LiveRun, bool, error) {
+					allow(false)
+					return read(ctx, id)
+				}
+				e.check(at.Add(time.Minute))
+				e.twin.d.Live = read
+			} else {
+				allow(false)
+				e.check(at.Add(time.Minute))
+			}
+			allow(true)
+			at = at.Add(15 * time.Minute)
+			e.check(at)
+			e.check(at.Add(db.WatchmanStartInFlight - time.Second))
+			require.Zero(t, e.stallItemCount(), "still owed")
+			require.Equal(t, stallRestarting, e.rowOf(e.session).LastDelivery)
+			e.check(at.Add(db.WatchmanStartInFlight))
+			require.Equal(t, 1, e.stallItemCount())
+			require.Empty(t, e.rowOf(e.session).LastDelivery)
+		})
 	}
-	e.check(at)
-	allow(false)
-	e.check(at.Add(time.Minute))
-	allow(true)
-	at = at.Add(15 * time.Minute)
-	e.check(at)
-	e.check(at.Add(db.WatchmanStartInFlight - time.Second))
-	require.Zero(t, e.stallItemCount(), "still owed")
-	require.Equal(t, stallRestarting, e.rowOf(e.session).LastDelivery)
-	e.check(at.Add(db.WatchmanStartInFlight))
-	require.Equal(t, 1, e.stallItemCount())
-	require.Empty(t, e.rowOf(e.session).LastDelivery)
+}
+
+// The agent moved from the worktree it was started in to another and is
+// stopped, its restart owed: the first one is free for a fix. While git cannot
+// tell where the agent works, no replacement starts (it would start in the
+// first one, beside that fix) and both are held. Git back, it starts where the
+// agent worked; never back, the stall parks.
+func TestStall_OwedRestartWaitsUntilItsPlaceIsKnown(t *testing.T) {
+	for _, back := range []bool{true, false} {
+		t.Run("git back "+strconv.FormatBool(back), func(t *testing.T) {
+			home, wts := realDir(t, t.TempDir()), realDir(t, t.TempDir())
+			gitInit(t, home)
+			started, moved := filepath.Join(wts, "a"), filepath.Join(wts, "b")
+			gitCmd(t, home, "worktree", "add", "-q", "-b", "a", started)
+			gitCmd(t, home, "worktree", "add", "-q", "-b", "b", moved)
+			config := filepath.Join(home, ".git", "config")
+			good, err := os.ReadFile(config)
+			require.NoError(t, err)
+
+			e := newRestartEnv(t)
+			_, err = e.db.Exec(`UPDATE projects SET folder_path = ? WHERE id = ?`, home, e.wb)
+			e.must(err)
+			_, err = e.db.Exec(`UPDATE terminal_sessions SET folder_path = ?, agent_cwd = ?, agent_cwd_at = ? WHERE id = ?`,
+				started, moved, db.AgentStateStamp(stallT0), e.session)
+			e.must(err)
+			e.folder = started
+			at := e.stalledAfterThreePings()
+			e.markOwed()
+			e.setLive(e.session, false)
+			fixIn := func(dir string) error {
+				return e.twin.fixPlaceTaken(context.Background(), StartReq{Dir: dir}, at)
+			}
+			require.NoError(t, fixIn(started), "a fix may start there")
+			require.Error(t, fixIn(moved))
+
+			e.must(os.WriteFile(config, []byte("[broken"), 0o600)) // every git command fails
+			e.check(at)
+			require.Empty(t, e.placed(), "no start beside the fix")
+			require.Equal(t, stallRestarting, e.rowOf(e.session).LastDelivery)
+			require.Error(t, fixIn(started))
+			require.Error(t, fixIn(moved))
+			if back {
+				e.must(os.WriteFile(config, good, 0o600))
+				e.check(at.Add(time.Minute))
+				require.Len(t, e.placed(), 1)
+				require.Equal(t, moved, e.placed()[0].Dir)
+				require.Zero(t, e.stallItemCount())
+				return
+			}
+			e.check(at.Add(db.WatchmanStartInFlight - time.Second))
+			require.Zero(t, e.stallItemCount(), "still owed")
+			e.check(at.Add(db.WatchmanStartInFlight))
+			require.Empty(t, e.placed())
+			require.Equal(t, 1, e.stallItemCount())
+			require.Contains(t, e.parkedReason(), "The agent stalled and the restart failed: resolving the agent's directory")
+			require.NoError(t, fixIn(moved), "its place is free")
+		})
+	}
 }
 
 // The session host cannot be read for longer than the whole window, with

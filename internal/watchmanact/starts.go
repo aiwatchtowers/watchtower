@@ -424,7 +424,7 @@ func (t *Twin) restartsIn(ctx context.Context, id int64, want string) bool {
 	}
 	dir := ""
 	if err == nil {
-		dir, err = knownRestartPlace(ctx, t.d.DB, s)
+		dir, _, err = knownRestartPlace(ctx, t.d.DB, s)
 	}
 	if err != nil {
 		log.Printf("watchman start: the place of session %d's restart: %v", id, err)

@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -81,7 +84,7 @@ func (t *Twin) restartOrPark(ctx context.Context, s db.ArmedSession, st *db.Watc
 	}
 	// Where the replacement starts is resolved first (DB reads, git), then the
 	// stall is re-checked right before anything is written or stopped.
-	place, err := t.restartReq(ctx, s)
+	place, err := t.restartReq(ctx, s, RestartPlace) // the live run holds both places
 	if err != nil {
 		log.Printf("watchman stall: session %d: %v", s.SessionID, err)
 		return
@@ -238,10 +241,13 @@ func (t *Twin) reconcileRestart(ctx context.Context, s db.ArmedSession, live ask
 		t.parkRestart(s, st, errTargetRemoved, now)
 		return true
 	}
-	if !t.aiAllowed() { // nothing is tried (checkStall starts the count of failed tries anew)
+	if !t.aiAllowed() { // nothing is tried, so nothing fails (off since checkStall looked, too)
+		t.memo(s.SessionID).restartFailing = time.Time{}
 		return true
 	}
-	place, err := t.restartReq(ctx, s)
+	// The old run is gone, so its own folder may be a fix's by now: only a
+	// known place will do.
+	place, err := t.restartReq(ctx, s, knownRestartPlace)
 	if err != nil {
 		t.deferReplacement(s, st, err, now)
 		return true
@@ -331,13 +337,15 @@ func (t *Twin) completeRestart(s db.ArmedSession, newID int64, now time.Time) {
 }
 
 // restartReq is the start path's request for the session replacing s: in
-// the directory its agent works in (restartPlace), of its kind, for its
-// workbench folder and under its parent session (no brief: see
-// startReplacement). An error means the place could not be read, or the
-// parent is being removed and would refuse the start: nothing is stopped
-// then, and the next tick asks again.
-func (t *Twin) restartReq(ctx context.Context, s db.ArmedSession) (StartReq, error) {
-	dir, folderID, err := t.restartPlace(ctx, s)
+// the directory its agent works in (place: RestartPlace or
+// knownRestartPlace), of its kind, for its workbench folder and under its
+// parent session (no brief: see startReplacement). An error means the place
+// could not be read, or the parent is being removed and would refuse the
+// start: nothing is stopped then, and the next tick asks again.
+func (t *Twin) restartReq(ctx context.Context, s db.ArmedSession,
+	place func(context.Context, *db.DB, db.ArmedSession) (string, int64, error),
+) (StartReq, error) {
+	dir, folderID, err := place(ctx, t.d.DB, s)
 	if err != nil {
 		return StartReq{}, err
 	}
@@ -358,14 +366,9 @@ func (t *Twin) restartReq(ctx context.Context, s db.ArmedSession) (StartReq, err
 		CapCause: "stalled session #" + strconv.FormatInt(s.SessionID, 10)}, nil
 }
 
-// restartPlace is RestartPlace on the twin's database.
-func (t *Twin) restartPlace(ctx context.Context, s db.ArmedSession) (dir string, folderID int64, err error) {
-	return RestartPlace(ctx, t.d.DB, s)
-}
-
 // RestartPlace is where a session replacing s starts (the stall restart and
-// the chat's restart_session): the session's folder, or — when its agent
-// moved into a linked worktree of the workbench folder's repository (its
+// the chat's restart_session; one owed since an earlier tick uses
+// knownRestartPlace): the session's folder, or — when its agent moved into a linked worktree of the workbench folder's repository (its
 // recorded working directory, resolved by workbenchgit like the workbench's
 // own folder arguments, so a subdirectory maps to the same subpath of that
 // worktree) — that worktree; and the workbench folder the session was
@@ -385,15 +388,16 @@ func RestartPlace(ctx context.Context, d *db.DB, s db.ArmedSession) (dir string,
 	return dir, folderID, nil
 }
 
-// knownRestartPlace is RestartPlace's directory without its fallback: an
-// agent's directory that cannot be resolved now is an error, because a later
-// RestartPlace may resolve it to another checkout.
-func knownRestartPlace(ctx context.Context, d *db.DB, s db.ArmedSession) (string, error) {
-	bench, _, err := restartBench(ctx, d, s)
+// knownRestartPlace is RestartPlace without its fallback, for a session
+// already stopped: an agent's directory that cannot be resolved now is an
+// error, because a later look may resolve it to another checkout.
+func knownRestartPlace(ctx context.Context, d *db.DB, s db.ArmedSession) (dir string, folderID int64, err error) {
+	bench, folderID, err := restartBench(ctx, d, s)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
-	return agentWorktree(ctx, d, s, bench)
+	dir, err = agentWorktree(ctx, d, s, bench)
+	return dir, folderID, err
 }
 
 // restartBench is the workbench folder the session was started for: its path
@@ -416,7 +420,7 @@ func restartBench(ctx context.Context, d *db.DB, s db.ArmedSession) (bench strin
 
 // agentWorktree is the linked worktree of bench's repository the session's
 // agent works in, else the session's own folder. An error means it is not
-// known: the directory was not read, or git gave no verdict on it. One that
+// known: the directory or bench was not read, or git gave no verdict. One that
 // no longer exists (ScopeMissing) is known: the session's folder.
 func agentWorktree(ctx context.Context, d *db.DB, s db.ArmedSession, bench string) (string, error) {
 	cwd, err := d.TerminalAgentCwd(s.SessionID)
@@ -425,6 +429,11 @@ func agentWorktree(ctx context.Context, d *db.DB, s db.ArmedSession, bench strin
 	}
 	if cwd.Path == "" || cwd.Path == s.Folder || bench == "" {
 		return s.Folder, nil
+	}
+	// workbenchgit reads a folder it may not look into as one outside a
+	// repository. The .git entry's own read tells (a missing one is an answer).
+	if _, err := os.Lstat(filepath.Join(bench, ".git")); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", logredact.Errorf("reading the workbench folder: %s", logredact.Text(err.Error()))
 	}
 	res, err := workbenchgit.ResolveFolder(ctx, workbenchgit.Options{Folder: bench}, cwd.Path)
 	if err != nil {

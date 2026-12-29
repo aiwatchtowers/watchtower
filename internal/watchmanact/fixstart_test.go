@@ -765,14 +765,14 @@ func TestMerge_OwedRestartHoldsOnlyItsReplacementsCheckout(t *testing.T) {
 	require.Equal(t, held, fixIn(started), "its place cannot be read")
 }
 
-// While git cannot list the worktrees, the place of an owed restart is not
-// known: it holds the checkout the agent moved to and the one it was started
-// in. Once the agent's directory is gone the place is known (the session's
-// folder), and the moved-to checkout is free.
+// While git cannot list the worktrees, or the workbench folder cannot be read,
+// the place of an owed restart is not known: it holds the checkout the agent
+// moved to and the one it was started in. Once the agent's directory is gone
+// the place is known (the session's folder), and the moved-to checkout is free.
 func TestMerge_OwedRestartOfUnknownPlaceHoldsTheCheckout(t *testing.T) {
-	home := realDir(t, t.TempDir())
+	home, wts := realDir(t, t.TempDir()), realDir(t, t.TempDir())
 	gitInit(t, home)
-	started, moved := filepath.Join(home, "wt-a"), filepath.Join(home, "wt-b")
+	started, moved := filepath.Join(wts, "a"), filepath.Join(wts, "b")
 	gitCmd(t, home, "worktree", "add", "-q", "-b", "a", started)
 	gitCmd(t, home, "worktree", "add", "-q", "-b", "b", moved)
 
@@ -792,19 +792,36 @@ func TestMerge_OwedRestartOfUnknownPlaceHoldsTheCheckout(t *testing.T) {
 	config := filepath.Join(home, ".git", "config")
 	good, err := os.ReadFile(config)
 	e.must(err)
-	e.must(os.WriteFile(config, []byte("[broken"), 0o600)) // every git command fails
-	assert.Equal(t, held, fixIn(moved), "the replacement may start there")
-	assert.Equal(t, held, fixIn(started), "or there")
-	s, _, err := e.db.WatchmanArmedSession(stalled)
-	e.must(err)
-	dir, _, err := RestartPlace(context.Background(), e.db, s)
-	require.NoError(t, err)
-	assert.Equal(t, started, dir, "a restart made now falls back to the session's folder")
-	_, err = knownRestartPlace(context.Background(), e.db, s)
-	require.Error(t, err)
-	assert.NotContains(t, err.Error(), "fatal:", "git's words stay out of the log (FILES-01)")
+	for _, c := range []struct {
+		name         string
+		spoil, mend  func() error
+		rootReadsAll bool
+	}{
+		{"git fails", func() error { return os.WriteFile(config, []byte("[broken"), 0o600) },
+			func() error { return os.WriteFile(config, good, 0o600) }, false},
+		{"unreadable workbench folder", func() error { return os.Chmod(home, 0) },
+			func() error { return os.Chmod(home, 0o700) }, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if c.rootReadsAll && os.Geteuid() == 0 {
+				t.Skip("root reads every folder")
+			}
+			t.Cleanup(func() { e.must(c.mend()) })
+			e.must(c.spoil())
+			assert.Equal(t, held, fixIn(moved), "the replacement may start there")
+			assert.Equal(t, held, fixIn(started), "or there")
+			s, _, err := e.db.WatchmanArmedSession(stalled)
+			e.must(err)
+			dir, _, err := RestartPlace(context.Background(), e.db, s)
+			require.NoError(t, err)
+			assert.Equal(t, started, dir, "the fallback: the session's folder")
+			_, _, err = knownRestartPlace(context.Background(), e.db, s)
+			require.Error(t, err)
+			assert.NotContains(t, err.Error(), "fatal:", "git's words stay out of the log (FILES-01)")
+			assert.NotContains(t, err.Error(), home)
+		})
+	}
 
-	e.must(os.WriteFile(config, good, 0o600))
 	require.NoError(t, fixIn(started))
 	require.Equal(t, held, fixIn(moved))
 
