@@ -182,6 +182,25 @@ func TestWriteFeed_AFailedGoalKeepsTheOthers(t *testing.T) {
 	assert.Len(t, goalNotes(t, d, goal), 1)
 }
 
+// The unreadable goal comes first in the pass, and the other one is written.
+func TestWriteFeed_AnUnreadableGoalKeepsTheOthers(t *testing.T) {
+	d, goal, _, session := feedBoard(t)
+	wb := int64(count(t, d, `SELECT project_id FROM terminal_sessions WHERE id = ?`, session))
+	other := newTarget(t, d, wb, 0)
+	otherTask := newTarget(t, d, wb, other)
+	mustSet(t, d, other, 0, "a")
+	arm(t, d, newSession(t, d, wb, "claude", other), "desktop")
+	forgetCreation(t, d)
+	key := agentMoved(t, d, otherTask, "done", testNow.Add(time.Minute))
+	exec(t, d, `UPDATE watchman_arming SET armed_at = 'soon' WHERE scope = 'session' AND ref_id = ?`, session)
+
+	n, err := WriteFeed(context.Background(), d, feedAt)
+	require.ErrorContains(t, err, fmt.Sprintf("goal %d", goal))
+	assert.Equal(t, 1, n)
+	assert.Equal(t, []note{{key, fmt.Sprintf("**Done** · #%d board item", otherTask)}}, goalNotes(t, d, other))
+	assert.Empty(t, goalNotes(t, d, goal))
+}
+
 func TestWriteFeed_RedactsRowText(t *testing.T) {
 	d, goal, task, _ := feedBoard(t)
 	exec(t, d, `UPDATE targets SET text = ? WHERE id = ?`, "use\nghp_abcdefghijklmnopqrstuvwxyz0123", task) // leak-check:allow

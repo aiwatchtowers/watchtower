@@ -23,10 +23,7 @@ func WriteFeed(ctx context.Context, d *db.DB, now time.Time) (written int, err e
 
 func writeFeed(ctx context.Context, d *db.DB, now time.Time, inTx func(func(*sql.Tx) error) error) (written int, err error) {
 	goals, err := d.WatchmanFeed(ctx, now, noteText)
-	if err != nil {
-		return 0, err
-	}
-	var errs []error
+	errs := []error{err} // the goals that could not be read; Join drops a nil
 	for _, g := range goals {
 		var n int
 		if err := inTx(func(tx *sql.Tx) (err error) {

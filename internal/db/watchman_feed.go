@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -26,6 +27,10 @@ const (
 	watchmanFeedStatusMax = 20
 	// watchmanFeedNamesMax caps the commands a verdict names.
 	watchmanFeedNamesMax = 3
+	// watchmanFeedLookBack is how old a command the first command line of a
+	// goal may count: a goal handed over before the lines existed has days of
+	// decisions, and those are not written afterwards.
+	watchmanFeedLookBack = 10 * time.Minute
 )
 
 // WatchmanFeedLine is one line for a goal's chat and its client_key.
@@ -45,9 +50,10 @@ type feedLine struct {
 }
 
 // WatchmanFeed reads, in a read-only transaction, the lines every armed,
-// not reached goal lacks. Goals with nothing new are left out.
+// not reached goal lacks. Goals with nothing new are left out. A goal that
+// cannot be read is in the error, and the others are returned with it.
 // clip is applied to every text taken from a row (title, summary, error).
-func (db *DB) WatchmanFeed(ctx context.Context, _ time.Time, clip func(string) string) ([]WatchmanFeedGoal, error) {
+func (db *DB) WatchmanFeed(ctx context.Context, now time.Time, clip func(string) string) ([]WatchmanFeedGoal, error) {
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, fmt.Errorf("reading the Watchman feed: %w", err)
@@ -58,16 +64,18 @@ func (db *DB) WatchmanFeed(ctx context.Context, _ time.Time, clip func(string) s
 		return nil, fmt.Errorf("listing the goals of the Watchman feed: %w", err)
 	}
 	var out []WatchmanFeedGoal
+	var errs []error
 	for _, goal := range goals {
-		g, err := watchmanFeedGoal(ctx, tx, goal, clip)
+		g, err := watchmanFeedGoal(ctx, tx, goal, now, clip)
 		if err != nil {
-			return nil, fmt.Errorf("reading the feed of goal %d: %w", goal, err)
+			errs = append(errs, fmt.Errorf("reading the feed of goal %d: %w", goal, err))
+			continue
 		}
 		if len(g.Lines) > 0 {
 			out = append(out, g)
 		}
 	}
-	return out, nil
+	return out, errors.Join(errs...)
 }
 
 // openWatchmanGoals lists the targets of the goals not reached.
@@ -89,7 +97,7 @@ func openWatchmanGoals(ctx context.Context, q Querier) ([]int64, error) {
 }
 
 // watchmanFeedGoal is what the chat of goal lacks; no lines when it is not armed.
-func watchmanFeedGoal(ctx context.Context, tx *sql.Tx, goal int64, clip func(string) string) (WatchmanFeedGoal, error) {
+func watchmanFeedGoal(ctx context.Context, tx *sql.Tx, goal int64, now time.Time, clip func(string) string) (WatchmanFeedGoal, error) {
 	g := WatchmanFeedGoal{Goal: goal}
 	since, armed, err := watchmanFeedSince(ctx, tx, goal)
 	if err != nil || !armed {
@@ -98,7 +106,11 @@ func watchmanFeedGoal(ctx context.Context, tx *sql.Tx, goal int64, clip func(str
 	if g.GuardCursor, err = watchmanGuardCursor(ctx, tx, goal); err != nil {
 		return g, err
 	}
-	lines, err := watchmanCommandLine(ctx, tx, goal, g.GuardCursor, since, clip)
+	from := since
+	if lookBack := now.Add(-watchmanFeedLookBack); g.GuardCursor == 0 && lookBack.After(from) {
+		from = lookBack
+	}
+	lines, err := watchmanCommandLine(ctx, tx, goal, g.GuardCursor, from, clip)
 	if err != nil {
 		return g, err
 	}
@@ -155,18 +167,30 @@ const (
 
 var feedVerdicts = []string{"allowed once", "sent back to rewrite", "refused", verdictLeftForYou}
 
+// watchmanGoalItemSQL holds for an item of the goal's tasks, or of a session
+// on one of them (alias-free columns, inside watchmanGoalOwnCTE).
+const watchmanGoalItemSQL = `(target_id IN (SELECT id FROM own) OR (target_id IS NULL AND session_id IN (
+	SELECT id FROM terminal_sessions WHERE target_id IN (SELECT id FROM own) AND ` + NotDeletingSQL + `)))`
+
 // watchmanCommandLine is the one line about the commands Watchman decided
-// for goal's sessions past cursor, none when there are none. Without a cursor
-// they count from the hand-over. A check the owner's answer closed is none of
-// Watchman's, and a stop counts once, when it is parked.
-func watchmanCommandLine(ctx context.Context, tx *sql.Tx, goal, cursor int64, since time.Time, clip func(string) string) ([]feedLine, error) {
+// for goal's sessions past cursor and not before from, none when there are
+// none. A check the owner's answer closed is none of Watchman's, and a stop
+// counts once, when it is parked.
+//
+// A check has its id from when it was queued and is decided later, so the
+// count stops below the lowest open one: a line that covers a higher id would
+// hide it for good. A merge check (merge_pr is set) waits for CI, up to a
+// day, and does not stop the count. Known limit: one that ends after a line
+// covered a higher id is in no line.
+func watchmanCommandLine(ctx context.Context, tx *sql.Tx, goal, cursor int64, from time.Time, clip func(string) string) ([]feedLine, error) {
 	rows, err := tx.QueryContext(ctx, watchmanGoalOwnCTE+` SELECT id, question, park_reason, outcome, `+WatchmanShownChoiceSQL+`, COALESCE(decided_at, created_at)
 		FROM watchman_items
 		WHERE id > ?2 AND state = 'done' AND (kind = 'guard' OR `+watchmanSentBackSQL+`) AND outcome IN ('answered', 'parked')
-		  AND (?2 > 0 OR julianday(COALESCE(decided_at, created_at)) >= julianday(?3))
-		  AND (target_id IN (SELECT id FROM own) OR (target_id IS NULL AND session_id IN (
-			SELECT id FROM terminal_sessions WHERE target_id IN (SELECT id FROM own) AND `+NotDeletingSQL+`)))
-		ORDER BY id`, goal, cursor, wmArmTime(since))
+		  AND julianday(COALESCE(decided_at, created_at)) >= julianday(?3)
+		  AND `+watchmanGoalItemSQL+`
+		  AND id < COALESCE((SELECT MIN(id) FROM watchman_items
+			WHERE kind = 'guard' AND state != 'done' AND merge_pr = '' AND `+watchmanGoalItemSQL+`), id + 1)
+		ORDER BY id`, goal, cursor, wmArmTime(from))
 	if err != nil {
 		return nil, fmt.Errorf("reading the commands: %w", err)
 	}

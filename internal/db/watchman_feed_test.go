@@ -188,6 +188,99 @@ func TestFeed_CommandsBeforeTheHandOver(t *testing.T) {
 	assert.Equal(t, []string{"**Commands** · 1 allowed once"}, e.texts())
 }
 
+// armedAgain hands the env's goal over anew at at.
+func (e *feedEnv) armedAgain(at time.Time) {
+	e.t.Helper()
+	e.exec(`UPDATE watchman_arming SET armed_at = ?`, wmArmTime(at))
+}
+
+// With no line yet no more than the last ten minutes count, so a goal handed
+// over long before the lines came gets no old decisions.
+func TestFeed_FirstCommandLineLooksBackTenMinutes(t *testing.T) {
+	for name, c := range map[string]struct {
+		handover, decided time.Duration // before the pass
+		counted           bool
+	}{
+		"11 minutes old":       {48 * time.Hour, 11 * time.Minute, false},
+		"9 minutes old":        {48 * time.Hour, 9 * time.Minute, true},
+		"before the hand-over": {2 * time.Minute, 3 * time.Minute, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newFeedEnv(t)
+			e.armedAgain(feedNow.Add(-c.handover))
+			e.item(e.session, e.task, "guard", "done", "answered", "allow", "", "tag", feedNow.Add(-c.decided))
+			var want []string
+			if c.counted {
+				want = []string{"**Commands** · 1 allowed once"}
+			}
+			assert.Equal(t, want, e.texts())
+		})
+	}
+}
+
+// A line that covered a later command would hide the open check for good.
+func TestFeed_OpenCheckHoldsTheCountBack(t *testing.T) {
+	for _, state := range []string{"queued", "deciding"} {
+		t.Run(state, func(t *testing.T) {
+			e := newFeedEnv(t)
+			at := checkinT0.Add(time.Minute)
+			outside := e.child(0)
+			e.item(e.newSession(outside), outside, "guard", state, "", "", "", "tag", at) // another goal's holds nothing
+			open := e.item(e.session, e.task, "guard", state, "", "", "", "tag", at)
+			last := e.command("answered", "allow", "", "tag")
+			assert.Empty(t, e.feed())
+
+			e.exec(`UPDATE watchman_items SET state = 'done', outcome = 'answered', choice = 'deny' WHERE id = ?`, open)
+			assert.Equal(t, []WatchmanFeedLine{{Key: fmt.Sprintf("watchman:guard:%d", last),
+				Text: "**Commands** · 1 allowed once · 1 refused (Bash · tag)"}}, e.lines())
+		})
+	}
+}
+
+func TestFeed_CommandsBelowTheOpenCheckCount(t *testing.T) {
+	e := newFeedEnv(t)
+	first := e.command("answered", "allow", "", "tag")
+	e.item(e.session, 0, "guard", "queued", "", "", "", "tag", checkinT0.Add(time.Minute))
+	e.command("answered", "allow", "", "tag")
+	assert.Equal(t, []WatchmanFeedLine{{Key: fmt.Sprintf("watchman:guard:%d", first), Text: "**Commands** · 1 allowed once"}}, e.lines())
+}
+
+// A merge check waits for CI, up to a day.
+func TestFeed_OpenMergeCheckHoldsNothingBack(t *testing.T) {
+	e := newFeedEnv(t)
+	open := e.item(e.session, e.task, "guard", "queued", "", "", "", "main_ref", checkinT0.Add(time.Minute))
+	e.exec(`UPDATE watchman_items SET merge_pr = '{"repo":"acme/app","number":1}' WHERE id = ?`, open)
+	last := e.command("answered", "allow", "", "tag")
+	assert.Equal(t, []WatchmanFeedLine{{Key: fmt.Sprintf("watchman:guard:%d", last), Text: "**Commands** · 1 allowed once"}}, e.lines())
+}
+
+// What was decided between a take-back and the next hand-over is in no count,
+// with a cursor too.
+func TestFeed_CommandsBetweenTwoHandOvers(t *testing.T) {
+	e := newFeedEnv(t)
+	e.note(fmt.Sprintf("watchman:guard:%d", e.command("answered", "allow", "", "tag")))
+	e.exec(`DELETE FROM watchman_arming`)
+	e.item(e.session, e.task, "guard", "done", "answered", "deny", "", "tag", checkinT0.Add(3*time.Minute))
+	armCheckinTarget(t, e.d, e.goal, checkinT0.Add(5*time.Minute))
+	assert.Empty(t, e.feed())
+	last := e.item(e.session, e.task, "guard", "done", "answered", "allow", "", "tag", checkinT0.Add(6*time.Minute))
+	assert.Equal(t, []WatchmanFeedLine{{Key: fmt.Sprintf("watchman:guard:%d", last), Text: "**Commands** · 1 allowed once"}}, e.lines())
+}
+
+// A goal that cannot be read costs no other goal its lines.
+func TestFeed_AnUnreadableGoalKeepsTheOthers(t *testing.T) {
+	e := newFeedEnv(t)
+	e.command("answered", "allow", "", "tag")
+	broken := e.child(0)
+	plantGoal(t, e.d, broken)
+	armCheckinTarget(t, e.d, broken, checkinT0)
+	e.exec(`UPDATE watchman_arming SET armed_at = 'soon' WHERE scope = 'target' AND ref_id = ?`, broken)
+	got, err := e.d.WatchmanFeed(context.Background(), feedNow, strings.TrimSpace)
+	require.ErrorContains(t, err, fmt.Sprintf("goal %d", broken))
+	require.Len(t, got, 1)
+	assert.Equal(t, e.goal, got[0].Goal)
+}
+
 func TestFeed_CommandsOfOtherSessionsDoNotCount(t *testing.T) {
 	e := newFeedEnv(t)
 	at := checkinT0.Add(time.Minute)
@@ -214,6 +307,8 @@ func TestFeed_OnlyTheTwinsDecisionsCount(t *testing.T) {
 	e.item(e.session, e.task, "ask", "done", "answered", "SQLite", "", "tag", at)
 	assert.Empty(t, e.feed())
 
+	// An open check holds later commands back, so the two end first.
+	e.exec(`UPDATE watchman_items SET state = 'done', outcome = 'superseded' WHERE state != 'done'`)
 	stop := ownerStop(t, e.d, e.session, "k", at, func(it *WatchmanItem) { it.WorkbenchID, it.TargetID = e.wb, e.task })
 	want := []string{"**Commands** · 1 left for you (Bash · main_ref)"}
 	assert.Equal(t, want, e.texts())
