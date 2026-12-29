@@ -101,7 +101,7 @@ const dimmed = (label, t) => svg(title(label, t, '#9aa1ae'), DARK);
 // The words that stand on an option's key instead of its label, on Approve's, and on Allow's and Deny's. Amber is a key to press, as an option is.
 // `true`: one word in the middle of the key, as on a button.
 const STATE = {
-  allow: ['Allow on Mac', 'blue'], sending: ['Sending', 'grey'], sent: ['Sent', 'green'], closed: ['Already closed', 'grey'], failed: ['Not sent', 'red'],
+  sending: ['Sending', 'grey'], sent: ['Sent', 'green'], closed: ['Already closed', 'grey'], failed: ['Not sent', 'red'],
   approve: ['Approve', 'amber'], approved: ['Approved', 'green'], off: ['Turn on in Settings', 'blue'], open: ['Open on Mac', 'blue'],
   allowOnce: ['Allow', 'amber', true], deny: ['Deny', 'red', true], allowed: ['Allowed', 'green', true], denied: ['Denied', 'grey', true],
   seeMac: ['See Mac', 'blue'], done: ['Done', 'green'], runFailed: ['Failed', 'red']
@@ -195,7 +195,7 @@ function bench({ name: title, live, waits, work }, t) {
 }
 const all = (count) => svg(text(count, 72, 82, 54, '#fff', 'middle') + text('all', 72, 116, 30, '#9aa1ae', 'middle'), DARK);
 // The looks of an automation that are words alone.
-const WORDS = { sending: 'sending', seeMac: 'seeMac', done: 'done', failed: 'runFailed', notSent: 'failed', off: 'off', allow: 'allow' };
+const WORDS = { sending: 'sending', seeMac: 'seeMac', done: 'done', failed: 'runFailed', notSent: 'failed', off: 'off' };
 const play = (fill) => `<path d="M13 16L33 28L13 40Z" fill="${fill}"/>`;
 // An automation. `where` is its workbench on the picker; on an amber key it takes the name's second line, in ink, because grey cannot be read there.
 function auto({ label, where, look }, t) {
