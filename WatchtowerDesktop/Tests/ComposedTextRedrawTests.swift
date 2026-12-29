@@ -55,6 +55,20 @@ final class ComposedTextRedrawTests: XCTestCase {
         XCTAssertEqual(drafts.texts, ["a": "", "b": ""])
     }
 
+    /// The field measures itself on the turn after it is made, which must not
+    /// end a phrase begun by then without the binding hearing of it.
+    /// `async` matters: only then is the measuring still to come when the phrase begins.
+    func testMeasuringANewFieldKeepsAPhraseComposedInIt() async throws {
+        let box = Box()
+        let (window, _) = host(box, Self.comment)
+        defer { window.close() }
+        let view = try composing("milk", in: window)
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        XCTAssertTrue(view.hasMarkedText())
+        ComposedText.commit()
+        XCTAssertEqual(box.text, "Note milk")
+    }
+
     func testReplyTakesThePhraseStillComposed() throws {
         var sent: [String] = []
         let thread = CommentThreadContent(id: 1, quote: "", statusNote: nil, entries: [])
@@ -97,6 +111,196 @@ final class ComposedTextRedrawTests: XCTestCase {
         await fulfillment(of: [created], timeout: 10)
         let titles = try await manager.dbPool.read { try String.fetchAll($0, sql: "SELECT text FROM targets") }
         XCTAssertEqual(titles, ["Note milk"])
+    }
+
+    /// macOS switching to dark by itself restyles the page: the phrase stays.
+    func testAThemeChangeKeepsThePhraseComposedInTheIntent() async throws {
+        let page = try await intentPage()
+        defer { page.close() }
+        let content = try XCTUnwrap(page.window.contentView)
+        page.window.appearance = NSAppearance(named: .aqua)
+        XCTAssertTrue(turn(content) { page.theme.shown == .light })
+        let view = try composing(" milk", in: page.window) { $0.string == "Note" }
+        settle(content)
+
+        page.window.appearance = NSAppearance(named: .darkAqua)
+        XCTAssertTrue(turn(content) { page.theme.shown == .dark })
+        settle(content)
+        XCTAssertEqual(view.string, "Note milk")
+        XCTAssertTrue(view.hasMarkedText())
+    }
+
+    func testLeavingTheIntentSavesIt() async throws {
+        let page = try await intentPage()
+        defer { page.close() }
+        let view = try composing(" milk", in: page.window) { $0.string == "Note" }
+        view.insertText(" milk", replacementRange: NSRange(location: NSNotFound, length: 0))
+        settle(try XCTUnwrap(page.window.contentView))
+        XCTAssertTrue(page.window.makeFirstResponder(nil))
+        for try await intent in page.storedIntents() where intent != "Note" {
+            XCTAssertEqual(intent, "Note milk")
+            break
+        }
+    }
+
+    /// The page goes while its Intent has the keyboard: the words typed are
+    /// saved, never the empty text of a page that is gone.
+    func testAPageClosedFromTheIntentSavesIt() async throws {
+        let page = try await intentPage()
+        defer { page.close() }
+        try await typeAndLeave(page) { $0.rootView = AnyView(Text("Another page")) }
+        let intent = try await page.storedIntent()
+        XCTAssertEqual(intent, "Note milk")
+        XCTAssertNil(page.viewModel.errorMessage)
+    }
+
+    /// Another tab takes the field away with the keyboard still in it.
+    func testSwitchingTheTabFromTheIntentSavesIt() async throws {
+        let page = try await intentPage()
+        defer { page.close() }
+        try await typeAndLeave(page) { _ in try self.press("Links", in: page.window) }
+        let intent = try await page.storedIntent()
+        XCTAssertEqual(intent, "Note milk")
+    }
+
+    /// The caret in the Intent is not typing: an Intent changed elsewhere
+    /// meanwhile (an agent, an approved proposal) is never written over.
+    func testClosingAPageNobodyTypedInKeepsANewerIntent() async throws {
+        try await checkANewerIntentStays { _, content in
+            content.rootView = AnyView(Text("Another page"))
+            self.settle(content)
+        }
+    }
+
+    func testSwitchingTheTabOfAPageNobodyTypedInKeepsANewerIntent() async throws {
+        try await checkANewerIntentStays { page, _ in try self.press("Links", in: page.window) }
+    }
+
+    func testLeavingAnIntentNobodyTypedInKeepsANewerOne() async throws {
+        try await checkANewerIntentStays { page, _ in XCTAssertTrue(page.window.makeFirstResponder(nil)) }
+    }
+
+    private func checkANewerIntentStays(_ leave: (IntentPage, NSHostingView<AnyView>) throws -> Void) async throws {
+        let page = try await intentPage()
+        defer { page.close() }
+        let content = try XCTUnwrap(page.window.contentView as? NSHostingView<AnyView>)
+        let view = try composing("x", in: page.window) { $0.string == "Note" }
+        view.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertEqual(view.string, "Note")
+        let changed = try await page.manager.dbPool.write { [id = page.target.id] db -> Target? in
+            try db.execute(sql: "UPDATE targets SET intent = 'Newer' WHERE id = ?", arguments: [id])
+            return try TargetQueries.fetchByID(db, id: id)
+        }
+        content.rootView = page.draw(try XCTUnwrap(changed))
+        settle(content)
+        XCTAssertTrue(page.window.firstResponder === view, "the same page, the caret still in it")
+        try leave(page, content)
+        await writesRun(page)
+        let intent = try await page.storedIntent()
+        XCTAssertEqual(intent, "Newer")
+    }
+
+    /// A deleted target's page goes the same way, and has nothing to save to.
+    func testADeletedTargetsPageSavesNoIntent() async throws {
+        let page = try await intentPage()
+        defer { page.close() }
+        try await typeAndLeave(page) { content in
+            _ = try await page.manager.dbPool.write { [id = page.target.id] in
+                try $0.execute(sql: "DELETE FROM targets WHERE id = ?", arguments: [id])
+            }
+            let deleted = await page.viewModel.deleteTarget(page.target)
+            XCTAssertTrue(deleted)
+            content.rootView = AnyView(Text("Another page"))
+        }
+        XCTAssertNil(page.viewModel.errorMessage)
+    }
+
+    /// Types " milk" into the Intent and runs `leave`, which takes the field
+    /// off the window. Returns once the writes this started have run.
+    private func typeAndLeave(_ page: IntentPage, _ leave: (NSHostingView<AnyView>) async throws -> Void) async throws {
+        let content = try XCTUnwrap(page.window.contentView as? NSHostingView<AnyView>)
+        let view = try composing(" milk", in: page.window) { $0.string == "Note" }
+        view.insertText(" milk", replacementRange: NSRange(location: NSNotFound, length: 0))
+        settle(content)
+        try await leave(content)
+        XCTAssertTrue(turn(content) { view.window == nil })
+        await writesRun(page)
+    }
+
+    /// The end of editing runs on the next turn and starts its write in a task.
+    private func writesRun(_ page: IntentPage) async {
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        await Task { @MainActor in }.value
+        while page.viewModel.isWriting { await Task.yield() }
+        // The write's own caller, already queued on the main actor, still has to hear how it went.
+        for _ in 0..<20 { await Task.yield() }
+    }
+
+    /// A target's page with the Intent "Note".
+    private struct IntentPage {
+        let window: NSWindow
+        let target: Target
+        let viewModel: TargetsViewModel
+        let appState: AppState
+        let manager: DatabaseManager
+        let path: String
+        let theme: Theme
+        /// The page as its host draws it for the target's current row.
+        let draw: @MainActor (Target) -> AnyView
+
+        @MainActor
+        func close() {
+            window.close()
+            TestDatabase.cleanup(path: path)
+        }
+
+        func storedIntent() async throws -> String? {
+            try await manager.dbPool.read { [id = target.id] in try TargetQueries.fetchByID($0, id: id)?.intent }
+        }
+
+        func storedIntents() -> AsyncValueObservation<String?> {
+            ValueObservation.tracking { [id = target.id] in try TargetQueries.fetchByID($0, id: id)?.intent }
+                .values(in: manager.dbPool)
+        }
+    }
+
+    /// The colour scheme the page was last drawn with.
+    private final class Theme {
+        var shown: ColorScheme?
+    }
+
+    private struct ThemeProbe: View {
+        let theme: Theme
+        @Environment(\.colorScheme) private var scheme
+        var body: some View {
+            theme.shown = scheme
+            return Color.clear
+        }
+    }
+
+    private func intentPage() async throws -> IntentPage {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        let appState = AppState.isolated()
+        appState.databaseManager = manager
+        // A stored next step: a page whose target has none asks the
+        // `watchtower` CLI for one when it appears, and a test runs no CLI.
+        let nextStep = #"{"title":"Ask which report","rationale":"","urgency":"normal","urgency_detail":"","actions":[]}"#
+        let stored = try await manager.dbPool.write { db -> Target? in
+            let id = try TargetQueries.create(db, text: "Prepare the client demo", intent: "Note",
+                                              periodStart: "2026-08-03", periodEnd: "2026-08-03")
+            try db.execute(sql: "UPDATE targets SET next_step = ? WHERE id = ?", arguments: [nextStep, id])
+            return try TargetQueries.fetchByID(db, id: id)
+        }
+        let target = try XCTUnwrap(stored)
+        let viewModel = TargetsViewModel(dbManager: manager, cliRunner: FakeCLIRunner(), tower: manager.fakeTower)
+        let theme = Theme()
+        let draw: @MainActor (Target) -> AnyView = { target in
+            AnyView(TargetDetailView(target: target, viewModel: viewModel).environment(appState)
+                .background(ThemeProbe(theme: theme)))
+        }
+        let (window, _) = host(Box(), height: 1400) { _ in draw(target) }
+        return IntentPage(window: window, target: target, viewModel: viewModel, appState: appState, manager: manager,
+                          path: path, theme: theme, draw: draw)
     }
 
     /// The phrase replaces the answer with a blank: the card was complete only
@@ -178,10 +382,10 @@ final class ComposedTextRedrawTests: XCTestCase {
     }
 
     /// The editor in a window that is never put on screen, and a redraw that brings no new text of its own.
-    private func host(_ box: Box, _ editor: @escaping Editor) -> (NSWindow, () -> Void) {
+    private func host(_ box: Box, height: CGFloat = 400, _ editor: @escaping Editor) -> (NSWindow, () -> Void) {
         let root = { editor(Binding(get: { box.text }, set: { box.text = $0 })) }
         let host = NSHostingView(rootView: root())
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 400), styleMask: [.titled],
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: height), styleMask: [.titled],
                               backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
         window.contentView = host
@@ -189,9 +393,15 @@ final class ComposedTextRedrawTests: XCTestCase {
         return (window, { host.rootView = root(); self.settle(host) })
     }
 
-    private func composing(_ phrase: String, in window: NSWindow) throws -> NSTextView {
+    /// `field` picks the text view on a page that has several.
+    private func composing(
+        _ phrase: String,
+        in window: NSWindow,
+        field: @escaping (NSTextView) -> Bool = { _ in true }
+    ) throws -> NSTextView {
         func find(_ view: NSView) -> NSTextView? {
-            (view as? NSTextView) ?? view.subviews.lazy.compactMap(find).first
+            if let text = view as? NSTextView, field(text) { return text }
+            return view.subviews.lazy.compactMap(find).first
         }
         let view = try XCTUnwrap(window.contentView.flatMap(find))
         XCTAssertTrue(window.makeFirstResponder(view))
@@ -200,6 +410,16 @@ final class ComposedTextRedrawTests: XCTestCase {
                            replacementRange: NSRange(location: NSNotFound, length: 0))
         XCTAssertTrue(view.hasMarkedText())
         return view
+    }
+
+    /// Lets the window's main loop go on until `met`; false when it never is.
+    private func turn(_ view: NSView, until met: () -> Bool) -> Bool {
+        let deadline = Date(timeIntervalSinceNow: 10)
+        while !met(), Date() < deadline {
+            view.layoutSubtreeIfNeeded()
+            RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
+        }
+        return met()
     }
 
     /// Runs what is already due; waits for no real time.

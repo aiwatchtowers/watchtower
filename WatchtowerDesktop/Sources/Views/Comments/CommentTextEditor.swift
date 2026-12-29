@@ -91,7 +91,9 @@ private struct CommentNSTextEditor: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
     func makeNSView(context: Context) -> CommentFieldView {
-        let textView = SubmittingTextView(frame: .zero)
+        // Made with TextKit 1, which `measure` needs: a view switched to it later loses the mark of a phrase
+        // being composed when its first layout manager is freed, and reports no change.
+        let textView = SubmittingTextView(usingTextLayoutManager: false)
         textView.minSize = .zero
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.isVerticallyResizable = true
@@ -105,7 +107,6 @@ private struct CommentNSTextEditor: NSViewRepresentable {
         textView.isRichText = false
         textView.allowsUndo = true
         textView.drawsBackground = false
-        textView.string = text
         textView.delegate = context.coordinator
         textView.focusOnAppear = focusOnAppear
         textView.leavesOnSubmit = leavesOnSubmit
@@ -122,6 +123,8 @@ private struct CommentNSTextEditor: NSViewRepresentable {
 
         let scroll = NSScrollView()
         scroll.documentView = textView
+        // Only now: a TextKit 1 view that grows with no superview does it upwards, and a long text opens scrolled away.
+        textView.string = text
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false

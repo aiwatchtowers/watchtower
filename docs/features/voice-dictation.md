@@ -48,7 +48,9 @@ Dictation and input methods leave the last phrase as marked text, which is in th
 - `ComposedText.commit()` before a submit turns it into text, and our `NSTextView` wrappers write their binding at once.
 - `commit()` also ends dictation (see above).
 - `commit()` does not reach a SwiftUI `TextEditor` from inside a button's or shortcut's action: SwiftUI writes nothing to the binding and puts the old text back, and a `didChangeText()` or a posted `NSText.didChangeNotification` does not help. `ComposedText.commit(then:)` runs the commit on the next main-loop turn, which works. Every submit that reads a plain `TextEditor` goes through it, button and shortcut alike, and so do **Done** and the tab picker over the **Notes** tab; a new one must too, with its checks and its read of the text inside the closure. A second press before that turn is dropped.
-- Still lost there: a phrase composing when the view closes some other way (another recording or project is selected, the window closes). The autosave on leaving runs too late for it.
+- A SwiftUI `TextEditor` also puts its binding's text back when its styling is updated, with no button pressed: the system switching between light and dark is one case. `commit(then:)` cannot help, the phrase is gone before it runs. A field people dictate long text into is a `CommentTextEditor`, which keeps the phrase (`BoundTextSync`); a target's **Intent** is one.
+- Still lost in a `TextEditor`: a phrase composing when the view closes some other way (another recording or project is selected, the window closes). The autosave on leaving runs too late for it.
+- A new editable `NSTextView` whose code reads `layoutManager` is made with TextKit 1 (`usingTextLayoutManager: false`). A TextKit 2 view switched by that read drops the mark of a phrase begun in the same turn, when its first layout manager is freed, and reports no change.
 - An editor that serves more than one draft passes the draft's key (`BoundTextSync.replaces(_:with:draft:)`), so a phrase never moves to another draft with the same text.
 
 ## Web editors

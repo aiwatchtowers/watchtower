@@ -161,6 +161,9 @@ final class TargetsViewModel {
     /// A write asked for has not landed or failed yet.
     var isWriting: Bool { writes.depth > 0 }
 
+    /// Targets this view model deleted: a page going away saves nothing to them.
+    @ObservationIgnored private(set) var deletedIDs: Set<Int> = []
+
     /// The `pendingWrites` key of one checklist row's check, edit or
     /// remove: that row takes no second one while it waits.
     static func subItemKey(_ id: Int, _ text: String) -> String { "subItem:\(id):\(text)" }
@@ -641,6 +644,7 @@ final class TargetsViewModel {
             } catch is DecodingError {
                 // The command exited 0: the target is gone, its reply unreadable.
             }
+            deletedIDs.insert(target.id)
             load()
             if let filesFailure {
                 errorMessage = "Deleted the target, but could not remove its stored files: \(filesFailure)"
@@ -649,6 +653,7 @@ final class TargetsViewModel {
         } catch {
             if await targetGone(id) {
                 // Deleted elsewhere meanwhile: what the owner asked for.
+                deletedIDs.insert(target.id)
                 load()
                 errorMessage = nil
                 return true
