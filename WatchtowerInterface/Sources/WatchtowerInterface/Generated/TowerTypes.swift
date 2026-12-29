@@ -2110,6 +2110,229 @@ public struct IdeaUndoChatRequest: Codable, Hashable, Sendable {
     }
 }
 
+public struct InboxGuess: Codable, Hashable, Sendable {
+    public var kind: String
+    public var id: String
+    public var name: String
+    public var count: Int
+    public var rule: InboxRule
+
+    public init(
+        kind: String,
+        id: String,
+        name: String,
+        count: Int,
+        rule: InboxRule
+    ) {
+        self.kind = kind
+        self.id = id
+        self.name = name
+        self.count = count
+        self.rule = rule
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case kind
+        case id
+        case name
+        case count
+        case rule
+    }
+}
+
+public struct InboxRule: Codable, Hashable, Sendable {
+    public var key: String
+    public var action: String
+    public var label: String
+    public var origin: String
+    public var senders: [String]
+    public var channels: [String]
+    public var projects: [String]
+    public var kinds: [String]
+    public var unreadable: Bool
+
+    public init(
+        key: String,
+        action: String,
+        label: String,
+        origin: String,
+        senders: [String],
+        channels: [String],
+        projects: [String],
+        kinds: [String],
+        unreadable: Bool
+    ) {
+        self.key = key
+        self.action = action
+        self.label = label
+        self.origin = origin
+        self.senders = senders
+        self.channels = channels
+        self.projects = projects
+        self.kinds = kinds
+        self.unreadable = unreadable
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case key
+        case action
+        case label
+        case origin
+        case senders
+        case channels
+        case projects
+        case kinds
+        case unreadable
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.key = try container.decode(String.self, forKey: .key)
+        self.action = try container.decode(String.self, forKey: .action)
+        self.label = try container.decode(String.self, forKey: .label)
+        self.origin = try container.decode(String.self, forKey: .origin)
+        self.senders = try container.decodeIfPresent([String].self, forKey: .senders) ?? []
+        self.channels = try container.decodeIfPresent([String].self, forKey: .channels) ?? []
+        self.projects = try container.decodeIfPresent([String].self, forKey: .projects) ?? []
+        self.kinds = try container.decodeIfPresent([String].self, forKey: .kinds) ?? []
+        self.unreadable = try container.decodeIfPresent(Bool.self, forKey: .unreadable) ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.key, forKey: .key)
+        try container.encode(self.action, forKey: .action)
+        try container.encode(self.label, forKey: .label)
+        try container.encode(self.origin, forKey: .origin)
+        try container.encode(self.senders, forKey: .senders)
+        try container.encode(self.channels, forKey: .channels)
+        try container.encode(self.projects, forKey: .projects)
+        try container.encode(self.kinds, forKey: .kinds)
+        if self.unreadable != false {
+            try container.encode(self.unreadable, forKey: .unreadable)
+        }
+    }
+}
+
+public struct InboxSetupGetRequest: Codable, Hashable, Sendable {
+    public init() {}
+}
+
+public struct InboxSetupGetResponse: Codable, Hashable, Sendable {
+    public var state: String
+    public var words: String
+    public var revision: Int64
+    public var freshStart: String
+    public var freshStartAt: Int64
+    public var waiting: Int
+    public var hasData: Bool
+    public var rules: [InboxRule]
+    public var guesses: [InboxGuess]
+
+    public init(
+        state: String,
+        words: String,
+        revision: Int64,
+        freshStart: String,
+        freshStartAt: Int64,
+        waiting: Int,
+        hasData: Bool,
+        rules: [InboxRule],
+        guesses: [InboxGuess]
+    ) {
+        self.state = state
+        self.words = words
+        self.revision = revision
+        self.freshStart = freshStart
+        self.freshStartAt = freshStartAt
+        self.waiting = waiting
+        self.hasData = hasData
+        self.rules = rules
+        self.guesses = guesses
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case state
+        case words
+        case revision
+        case freshStart = "fresh_start"
+        case freshStartAt = "fresh_start_at"
+        case waiting
+        case hasData = "has_data"
+        case rules
+        case guesses
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.state = try container.decode(String.self, forKey: .state)
+        self.words = try container.decode(String.self, forKey: .words)
+        self.revision = try container.decode(Int64.self, forKey: .revision)
+        self.freshStart = try container.decode(String.self, forKey: .freshStart)
+        self.freshStartAt = try container.decode(Int64.self, forKey: .freshStartAt)
+        self.waiting = try container.decode(Int.self, forKey: .waiting)
+        self.hasData = try container.decode(Bool.self, forKey: .hasData)
+        self.rules = try container.decodeIfPresent([InboxRule].self, forKey: .rules) ?? []
+        self.guesses = try container.decodeIfPresent([InboxGuess].self, forKey: .guesses) ?? []
+    }
+}
+
+public struct InboxSetupSaveRequest: Codable, Hashable, Sendable {
+    public var requestID: String
+    public var pressID: String?
+    public var state: String
+    public var words: String
+    public var revision: Int64
+    public var rules: [InboxRule]
+
+    public init(
+        requestID: String,
+        pressID: String? = nil,
+        state: String,
+        words: String,
+        revision: Int64,
+        rules: [InboxRule]
+    ) {
+        self.requestID = requestID
+        self.pressID = pressID
+        self.state = state
+        self.words = words
+        self.revision = revision
+        self.rules = rules
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case requestID = "request_id"
+        case pressID = "press_id"
+        case state
+        case words
+        case revision
+        case rules
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.requestID = try container.decode(String.self, forKey: .requestID)
+        self.pressID = try container.decodeIfPresent(String.self, forKey: .pressID)
+        self.state = try container.decode(String.self, forKey: .state)
+        self.words = try container.decode(String.self, forKey: .words)
+        self.revision = try container.decode(Int64.self, forKey: .revision)
+        self.rules = try container.decodeIfPresent([InboxRule].self, forKey: .rules) ?? []
+    }
+}
+
+public struct InboxSetupSaveResponse: Codable, Hashable, Sendable {
+    public var revision: Int64
+
+    public init(revision: Int64) {
+        self.revision = revision
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case revision
+    }
+}
+
 public struct LegacyAttention: Codable, Hashable, Sendable {
     public var text: String
     public var reason: String

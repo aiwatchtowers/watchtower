@@ -366,7 +366,7 @@ Swift `testFoldedItemsAreNotWaiting` reads the new cases of `open_items.json`; t
 **Depends on:** T2. **Weight:** hard. **Covers:** §1.5 (guesses, save), P3, P6 (save), P30.
 
 **Files:**
-- Create: `internal/inboxsetup/{candidates,guesses,register}.go` and tests, `internal/tower/api/inbox_setup.go`
+- Create: `internal/inboxsetup/{activity,guesses,names,register}.go` and tests, `internal/tower/api/inbox_setup.go`
 - Modify: `internal/tower/commands/commands.go` (`RegisterAll`), generated Swift
 
 **Interfaces — Produces:**
@@ -403,9 +403,9 @@ type InboxSetupSaveResponse struct{ Revision int64 }
 
 // inboxsetup
 type Candidate struct{ Kind, ID, Name string; Count int; LastAt time.Time }
-func Guesses(ctx context.Context, q Queryer, now time.Time) ([]api.InboxGuess, error)
-func Candidates(ctx context.Context, q Queryer, now time.Time) ([]Candidate, error) // ≤50 people, ≤15 mail addresses, ≤50 channels, ≤30 projects, most active first
-func Register(r *tower.Registry, d *db.DB, now func() time.Time)
+func Guesses(ctx context.Context, d *db.DB, now time.Time) ([]api.InboxGuess, error)
+func Candidates(ctx context.Context, d *db.DB, now time.Time) ([]Candidate, error) // ≤50 people, ≤15 mail addresses, ≤50 channels, ≤30 projects, most active first
+func Register(r *tower.Registry) // the database and the clock come with each call
 ```
 
 JSON tags are snake_case, as in the rest of `api`. Guesses are counted as the spec's §1.5 says (D25): `InboxGuess.Count` is answers, mentions or tickets. Counting runs on the read handle, outside any write transaction. Labels of guess rules: "Messages to you from <name>", "Messages to you in #<name>", "Tickets assigned to you in <key>"; all `top`. A save with `skipped` leaves the rules as they are. New rules get a random `rule_key`; a rule sent with a key it already had keeps it and its `created_at`. The request ledger makes a repeated save with one request id one save.
