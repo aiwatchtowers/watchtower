@@ -21,11 +21,11 @@ type fakeWatchmanPort struct {
 	req      handlers.StartRequest
 	stopErr  error
 	watchman bool
-	held     bool
+	handOver func(context.Context, int64) error
 }
 
 func (f *fakeWatchmanPort) Start(ctx context.Context, r handlers.StartRequest) (handlers.StartResult, error) {
-	f.req, f.watchman, f.held = r, sessionstart.IsWatchmanStart(ctx), sessionstart.IsHeldPrompt(ctx)
+	f.req, f.watchman, f.handOver = r, sessionstart.IsWatchmanStart(ctx), sessionstart.HandOverOf(ctx)
 	return handlers.StartResult{SessionID: 42}, nil
 }
 
@@ -71,11 +71,15 @@ func TestWatchmanStarts_StartInPassesPlace(t *testing.T) {
 	assert.Equal(t, "codex", port.req.Agent)
 	assert.EqualValues(t, 3, port.req.FolderID)
 	assert.True(t, port.watchman, "an Unguarded agent is refused to Watchman's start")
-	assert.False(t, port.held)
+	assert.Nil(t, port.handOver)
 
-	_, err = startIn(context.Background(), watchmanact.StartPlace{WorkbenchID: 7, TargetID: 9, HoldPrompt: true})
+	var handed int64
+	_, err = startIn(context.Background(), watchmanact.StartPlace{WorkbenchID: 7, TargetID: 9,
+		HandOver: func(_ context.Context, id int64) error { handed = id; return nil }})
 	require.NoError(t, err)
-	assert.True(t, port.held, "the session is handed over after the start")
+	require.NotNil(t, port.handOver, "the start hands the session over before its launch")
+	require.NoError(t, port.handOver(context.Background(), 42))
+	assert.EqualValues(t, 42, handed)
 	assert.True(t, port.watchman)
 }
 

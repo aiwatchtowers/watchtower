@@ -100,6 +100,10 @@ type fakeSessions struct {
 	parked           func(askID int64, answer string) (string, bool, error)
 	asked            []int64
 	unattendedStarts []bool
+	// launchErr fails StartIn once its session has a row and is handed over;
+	// launched are the sessions whose agent StartIn started.
+	launchErr error
+	launched  []int64
 	// closeReadyErr is CloseReady's answer, closeReady its calls.
 	closeReadyErr error
 	closeReady    []int64
@@ -211,6 +215,23 @@ func (f *fakeSessions) deps() ToolDeps {
 			}
 			id := f.newSessionRowIn(p.WorkbenchID, p.TargetID, p.Dir)
 			f.setParent(id, p.ParentSessionID)
+			// sessionstart's order: the row, the hand-over, the launch; a failure
+			// of either settles the row failed.
+			err := error(nil)
+			if p.HandOver != nil {
+				err = p.HandOver(ctx, id)
+			}
+			if err == nil {
+				f.hit("launch")
+				err = f.launchErr
+			}
+			if err != nil {
+				if err := f.d.SetTerminalSessionLaunchError(context.Background(), id, "not launched", time.Now()); err != nil {
+					panic(err)
+				}
+				return id, err
+			}
+			f.launched = append(f.launched, id)
 			return id, nil
 		},
 		CheckFolder: func(_ context.Context, _, _ int64, sub bool) error {

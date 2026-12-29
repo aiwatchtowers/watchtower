@@ -291,12 +291,18 @@ func (db *DB) handOverSession(oldID, newID int64, also func(tx *sql.Tx) error) e
 	return nil
 }
 
+// ErrWatchmanTakenBack is HandOverCheckinRestart's answer for a session
+// Watchman no longer acts for.
+var ErrWatchmanTakenBack = errors.New("the session is no longer handed to Watchman")
+
 // HandOverCheckinRestart is HandOverSessionWorktree for a restart Watchman
-// made. In the same transaction newID also gets what a hand-over is made of:
+// made. A take-back committed before it wins: Watchman no longer acts for
+// oldID, so nothing is written (ErrWatchmanTakenBack) and its asks stay where
+// the owner took them back; a later one is of newID. In the same transaction
+// newID also gets what a hand-over is made of:
 //   - oldID's held handovers, as at a stall restart (moveHeldHandoversTx);
 //   - oldID's own arming, as it was made, when it is handed over by itself and
-//     not by a target. A take-back meanwhile wins: there is no row to move.
-//     An arming newID has already is kept;
+//     not by a target. An arming newID has already is kept;
 //   - oldID's own instruction, when Watchman acts for newID and newID has none.
 //
 // The twin acts on an item only under the arming of the item's own session
@@ -306,6 +312,13 @@ func (db *DB) handOverSession(oldID, newID int64, also func(tx *sql.Tx) error) e
 // then has two sessions to take back.
 func (db *DB) HandOverCheckinRestart(oldID, newID int64) (kept bool, err error) {
 	err = db.handOverSession(oldID, newID, func(tx *sql.Tx) error {
+		var armed int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM (`+armedSessionsFrom()+` AND ts.id = ?)`, oldID).Scan(&armed); err != nil {
+			return fmt.Errorf("checking the arming of session %d: %w", oldID, err)
+		}
+		if armed == 0 {
+			return ErrWatchmanTakenBack
+		}
 		if err := moveHeldHandoversTx(tx, oldID, newID); err != nil {
 			return err
 		}

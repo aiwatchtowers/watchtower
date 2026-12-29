@@ -88,7 +88,7 @@ func runClose(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, call 
 	case err == nil:
 		return res, nil
 	case live && call.Binding.Unattended:
-		return stoppedOnly(id, err), nil
+		return stoppedOnly("close_session", id, err), nil
 	}
 	return nil, err // a typed zero result would not be a nil any
 }
@@ -103,7 +103,7 @@ func finishClose(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Binding, 
 	}
 	if b.Unattended {
 		if err := checkinCleanLook(ctx, d, deps, b, id); err != nil {
-			return sessionResult{}, fmt.Errorf("#%d %s not cleaned up: %w", id, was, err)
+			return sessionResult{}, wordedf("#%d %s not cleaned up: %w", id, was, err)
 		}
 		// Nobody asked for this cleanup: its git writes run no repository hook.
 		ctx = workbenchgit.WithUnattendedCheckout(ctx)
@@ -114,11 +114,11 @@ func finishClose(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Binding, 
 	// runs unmarked.
 	children, err := childRows(ctx, d, id)
 	if err != nil {
-		return sessionResult{}, fmt.Errorf("#%d %s not closed: %w", id, was, err)
+		return sessionResult{}, wordedf("#%d %s not closed: %w", id, was, inWords("its sub-sessions could not be read", err))
 	}
 	if len(children) > 0 {
 		if b.Unattended { // one that appeared since the look may work in the worktree
-			return sessionResult{}, fmt.Errorf("#%d %s not cleaned up: %w", id, was, childrenKeepRow(children))
+			return sessionResult{}, wordedf("#%d %s not cleaned up: %w", id, was, childrenKeepRow(children))
 		}
 		// Another close (the phone's, a Desktop delete) that claimed the row
 		// owns its cleanup: this one runs none of its own.
@@ -136,21 +136,21 @@ func finishClose(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Binding, 
 	stamp := time.Now().UTC().Format(time.RFC3339Nano)
 	marked, err := d.MarkTerminalDeleteRequested(ctx, id, stamp)
 	if err != nil {
-		return sessionResult{}, fmt.Errorf("#%d %s not closed: %w", id, was, err)
+		return sessionResult{}, wordedf("#%d %s not closed: %w", id, was, inWords("its close could not be recorded", err))
 	}
-	res, err := sessionResult{}, fmt.Errorf("#%d is already being closed", id)
+	res, err := sessionResult{}, wordedf("#%d is already being closed", id)
 	if marked {
 		res, err = closeMarked(ctx, d, deps, closing{wb: wb, id: id, stamp: stamp, stopped: stopped})
 	}
 	if err != nil && b.Unattended {
 		switch {
 		case stopped:
-			err = fmt.Errorf("#%d was stopped; %w", id, err) // these errors do not say it
+			err = wordedf("#%d was stopped; %w", id, err) // these errors do not say it
 		case marked:
 			// The cleanup began and may have removed something: an effect, so
 			// the write is applied and costs its place of the budget, as a stop
 			// alone does (stoppedOnly).
-			return sessionResult{Line: fmt.Sprintf("#%d was not running; %s", id, err)}, nil
+			return sessionResult{Line: appliedLine("close_session", id, wordedf("#%d was not running; %w", id, err))}, nil
 		}
 	}
 	return res, err
@@ -180,19 +180,19 @@ func keptResult(id int64, stopped bool, what string) sessionResult {
 // first, it is the slow one. A host that cannot be read refuses.
 func checkinCleanLook(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Binding, id int64) error {
 	if err := deps.CloseReady(ctx, b.WorkbenchID, id); err != nil {
-		return err
+		return inWords("its work could not be confirmed merged and clean", err)
 	}
 	if _, live, err := runOf(ctx, deps, id); err != nil {
-		return err
+		return inWords("whether it runs could not be read", err)
 	} else if live {
-		return errors.New("it runs again")
+		return wordedf("it runs again")
 	}
 	return stillActs(ctx, d, b, id)
 }
 
 // childrenKeepRow says the sub-sessions keep the session's row.
 func childrenKeepRow(children []int64) error {
-	return fmt.Errorf("sub-sessions %s still exist, so its row would stay", idList(children))
+	return wordedf("sub-sessions %s still exist, so its row would stay", idList(children))
 }
 
 // checkinCloseLook is why a check-in may not stop session id to close it: it
@@ -282,7 +282,7 @@ func closeMarked(ctx context.Context, d *db.DB, deps ToolDeps, c closing) (sessi
 		if g, _ := closeRowMark(ctx, d, id); g {
 			return closed(ctx, deps, c, summary), nil
 		}
-		return sessionResult{}, fmt.Errorf("closing #%d failed part-way; %s", id, clearCloseMark(ctx, d, id, c.stamp))
+		return sessionResult{}, wordedf("closing #%d failed part-way; %s", id, clearCloseMark(ctx, d, id, c.stamp))
 	}
 	if err != nil {
 		return sessionResult{}, err
@@ -317,7 +317,8 @@ func settleMarked(ctx context.Context, d *db.DB, deps ToolDeps, c closing) (res 
 		if g, _ := closeRowMark(ctx, d, id); g {
 			return sessionResult{}, "", true, nil
 		}
-		return sessionResult{}, "", false, fmt.Errorf("#%d was not cleaned up: %w; %s", id, err, clearCloseMark(ctx, d, id, stamp))
+		return sessionResult{}, "", false, wordedf("#%d was not cleaned up: %w; %s", id,
+			inWords("its cleanup failed part-way", err), clearCloseMark(ctx, d, id, stamp))
 	}
 	// 5. Decide.
 	if len(out.Kept) > 0 {

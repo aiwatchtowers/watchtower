@@ -477,19 +477,57 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, cal
 		brief += "\n" + watchmanact.InheritLine(carried)
 	}
 	// Again after the stop, which waits for the agent's exit.
-	var id int64
+	var id, handedTo int64
+	var kept bool
 	if err = stillActs(ctx, d, call.Binding, a.SessionID); err == nil {
-		id, err = deps.StartIn(ctx, watchmanact.StartPlace{WorkbenchID: wb, TargetID: target, Brief: brief,
-			Dir: dir, Agent: old.Kind, FolderID: folder, ParentSessionID: parent,
-			// A check-in hands the new session over after its start (below), too
-			// late for the launch to see: the brief waits for the agent's plugin.
-			HoldPrompt: call.Binding.Unattended})
+		place := watchmanact.StartPlace{WorkbenchID: wb, TargetID: target, Brief: brief,
+			Dir: dir, Agent: old.Kind, FolderID: folder, ParentSessionID: parent}
+		var notHanded error
+		if call.Binding.Unattended {
+			// Later check-ins act on the new session only when it is handed to
+			// Watchman, as the stopped one was; before its agent starts, so no
+			// brief is typed into a session outside it. A failure starts no agent
+			// and leaves the work with the stopped session, for a later check-in.
+			// Asked again here: placing the session takes a while.
+			place.HandOver = func(ctx context.Context, newID int64) error {
+				if notHanded = stillActs(ctx, d, call.Binding, a.SessionID); notHanded != nil {
+					return notHanded
+				}
+				if kept, notHanded = handOverCheckin(ctx, d, deps, a.SessionID, newID); notHanded == nil {
+					handedTo = newID
+				}
+				return notHanded
+			}
+		}
+		if id, err = deps.StartIn(ctx, place); err != nil {
+			why := "the start failed"
+			if notHanded != nil {
+				why = lineWords(notHanded)
+			}
+			err = inWords(why, err)
+		}
+	}
+	stays := ""
+	if kept {
+		stays = fmt.Sprintf("; #%d stays handed to Watchman too, for its open work (a review, merge or handover)", a.SessionID)
 	}
 	if err != nil {
+		if handedTo != 0 {
+			// The hand-over is an effect, so the write is applied without a stop
+			// too (stoppedOnly).
+			out := sessionResult{SessionID: handedTo}
+			found := "was not running"
+			if running {
+				found, out.Stopped = "stopped", a.SessionID
+			}
+			out.Line = appliedLine("restart_session", a.SessionID, inWords(
+				fmt.Sprintf("#%d %s; its work was handed over to #%d, which did not start", a.SessionID, found, handedTo), err)) + stays
+			return out, nil
+		}
 		if running {
-			err = fmt.Errorf("#%d stopped, not started again: %w", a.SessionID, err)
+			err = wordedf("#%d stopped, not started again: %w", a.SessionID, err)
 			if call.Binding.Unattended {
-				return stoppedOnly(a.SessionID, err), nil
+				return stoppedOnly("restart_session", a.SessionID, err), nil
 			}
 			return nil, err
 		}
@@ -499,24 +537,15 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, cal
 	if running {
 		out.Line, out.Stopped = fmt.Sprintf("Restarted session #%d as #%d", a.SessionID, id), a.SessionID
 	}
+	out.Line += stays
+	if call.Binding.Unattended {
+		return out, nil // handed over before its launch
+	}
 	// The new session runs; a hand-over that fails leaves the worktree with
 	// the stopped one (as before the restart) and says so.
-	var kept bool
-	stays := "its worktree stays"
-	if call.Binding.Unattended {
-		// Later check-ins act on the new session only when it is handed to
-		// Watchman, as the stopped one was.
-		stays = "its worktree and its own hand-over to Watchman, if any, stay"
-		kept, err = handOverCheckin(ctx, d, deps, a.SessionID, id)
-	} else {
-		err = d.HandOverSessionWorktree(a.SessionID, id)
-	}
-	if err != nil {
+	if err := d.HandOverSessionWorktree(a.SessionID, id); err != nil {
 		log.Printf("orchestrator: restart_session: #%d's worktree not handed over to #%d (%T)", a.SessionID, id, err)
-		out.Line += fmt.Sprintf("; %s with #%d: the worktree could not be handed over", stays, a.SessionID)
-	}
-	if kept {
-		out.Line += fmt.Sprintf("; #%d stays handed to Watchman too, for its open work (a review, merge or handover)", a.SessionID)
+		out.Line += fmt.Sprintf("; its worktree stays with #%d: the worktree could not be handed over", a.SessionID)
 	}
 	return out, nil
 }
@@ -530,7 +559,10 @@ func handOverCheckin(ctx context.Context, d *db.DB, deps ToolDeps, oldID, newID 
 		log.Printf("orchestrator: restart_session: the armed worktrees could not be read (%T)", rootsErr)
 	}
 	if kept, err = d.HandOverCheckinRestart(oldID, newID); err != nil {
-		return false, err //nolint:wrapcheck // names both sessions; the caller logs its type
+		if errors.Is(err, db.ErrWatchmanTakenBack) {
+			return false, inWords("it is not handed to Watchman any more", err)
+		}
+		return false, inWords("its worktree could not be handed over", err)
 	}
 	if deps.Workspace == "" {
 		return kept, nil
@@ -542,10 +574,9 @@ func handOverCheckin(ctx context.Context, d *db.DB, deps ToolDeps, oldID, newID 
 }
 
 // noneRunsAt refuses a check-in's restart of session id, which does not run,
-// while another session of its target runs in dir: its replacement, when the
-// hand-over after an earlier restart failed or left id handed over for its open
-// work. The start itself does not look. One that starts after this look is not
-// seen.
+// while another session of its target runs in dir: its replacement, when an
+// earlier restart left id handed over for its open work. The start itself does
+// not look. One that starts after this look is not seen.
 func noneRunsAt(ctx context.Context, d *db.DB, deps ToolDeps, wb, target, id int64, dir string) error {
 	others, err := sessionsAt(ctx, d, wb, target, id, dir)
 	if err != nil {
@@ -588,10 +619,10 @@ func sessionsAt(ctx context.Context, d *db.DB, wb, target, id int64, dir string)
 }
 
 // stoppedOnly is a check-in's write that stopped session id and went no
-// further: err says why. The stop is an effect, so the write is applied, not
-// failed: a failed row costs nothing of the turn's budget.
-func stoppedOnly(id int64, err error) sessionResult {
-	return sessionResult{Line: err.Error(), Stopped: id}
+// further: err says why, in words (appliedLine). The stop is an effect, so the
+// write is applied, not failed: a failed row costs nothing of the turn's budget.
+func stoppedOnly(tool string, id int64, err error) sessionResult {
+	return sessionResult{Line: appliedLine(tool, id, err), Stopped: id}
 }
 
 // chatName is the chat a restart brief names: the goal chat's goal.

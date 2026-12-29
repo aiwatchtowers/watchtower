@@ -135,9 +135,14 @@ func stillActs(ctx context.Context, d *db.DB, b tools.Binding, sessionID int64) 
 		return nil
 	}
 	if err := b.UnattendedTurnRuns(); err != nil {
-		return err //nolint:wrapcheck // says the check-in has ended
+		return inWords("this check-in has ended", err)
 	}
-	return goalSessionIn(ctx, d, b, sessionID)
+	err := goalSessionIn(ctx, d, b, sessionID)
+	var refused *tools.ValidationError
+	if err == nil || errors.As(err, &refused) {
+		return err
+	}
+	return inWords("whether it is still handed to Watchman could not be read", err)
 }
 
 // checkinStart is a check-in's start_project_session scope, after the goal's

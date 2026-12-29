@@ -135,10 +135,10 @@ type StartPlace struct {
 	// ParentSessionID makes the new session that session's sub-session (0 =
 	// none): a restart keeps the stopped session's parent.
 	ParentSessionID int64
-	// HoldPrompt keeps Brief out of the launch until the agent's plugin has
-	// answered, as for a session already handed to Watchman: the caller hands
-	// this one over only once it has started.
-	HoldPrompt bool
+	// HandOver, when set, is asked with the new session's id once its row is in
+	// Dir and before its agent is launched, so the agent starts already handed
+	// over; its error starts no agent.
+	HandOver func(ctx context.Context, sessionID int64) error
 }
 
 // Twin answers the queued items of armed sessions in the owner's place: the

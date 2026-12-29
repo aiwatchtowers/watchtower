@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"watchtower/internal/askanswer"
 	"watchtower/internal/asks"
 	"watchtower/internal/db"
+	"watchtower/internal/logcanary"
 	"watchtower/internal/sessionmsg"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchman"
@@ -434,6 +436,7 @@ func TestCheckin_LostAfterTheStop(t *testing.T) {
 				assert.Contains(t, res.Line, fmt.Sprintf("#%d ", fx.in))
 				assert.Contains(t, res.Line, "stopped", "the row says the agent no longer runs")
 				assert.Contains(t, res.Line, map[string]string{"taken back": "not handed to Watchman", "turn over": "this check-in has ended"}[lost])
+				assert.NotContains(t, res.Line, "the turn is over", "the reader's own error text")
 				assert.Len(t, fx.fake.stops, 1)
 				assert.Empty(t, fx.fake.startIns)
 				assert.Empty(t, fx.fake.closes)
@@ -501,7 +504,7 @@ func TestCheckin_CloseCommitDuringTheStop(t *testing.T) {
 	}
 	rc, err := fx.propose(context.Background(), "close_session", map[string]any{"session_id": fx.in})
 	appliedOn(t, rc, err, "the stop was done")
-	assert.Contains(t, resultOf(t, rc).Line, "was stopped but not cleaned up: its commits are not merged")
+	assert.Contains(t, resultOf(t, rc).Line, "was stopped but not cleaned up: its work could not be confirmed merged and clean")
 	assert.Equal(t, fx.in, resultOf(t, rc).Stopped)
 	assert.Len(t, fx.fake.stops, 1)
 	assert.Empty(t, fx.fake.closes)
@@ -574,6 +577,58 @@ func TestCheckin_StopAloneSpendsBudget(t *testing.T) {
 	}
 }
 
+// TestCheckin_AppliedLineOmitsErrorText: an applied write that went no further
+// says why in fixed words. The error's own text (git's words, a path) reaches
+// neither the line, which the phone shows, nor the log (FILES-01).
+func TestCheckin_AppliedLineOmitsErrorText(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "My Project")
+	foreign := fmt.Errorf("fatal: could not remove %s", path)
+	closeFails := func(f *fakeSessions) {
+		f.closeFn = func(context.Context, int64, int64) (CloseOutcome, error) { return CloseOutcome{}, foreign }
+	}
+	afterStop := func(set func(f *fakeSessions)) func(f *fakeSessions) {
+		return func(f *fakeSessions) {
+			f.probe = func(at string) {
+				if at == "stop" {
+					set(f)
+				}
+			}
+		}
+	}
+	for name, c := range map[string]struct {
+		tool, line string // %[1]d is the session
+		idle       bool
+		set        func(f *fakeSessions)
+	}{
+		"close of a stopped one, the cleanup failed": {"close_session",
+			"#%[1]d was not running; #%[1]d was not cleaned up: its cleanup failed part-way; it is visible again", true, closeFails},
+		"close, the cleanup failed": {"close_session",
+			"#%[1]d was stopped; #%[1]d was not cleaned up: its cleanup failed part-way; it is visible again", false, closeFails},
+		"close, the work cannot be read": {"close_session",
+			"#%[1]d was stopped but not cleaned up: its work could not be confirmed merged and clean", false,
+			afterStop(func(f *fakeSessions) { f.closeReadyErr = foreign })},
+		"close, the host cannot be read": {"close_session",
+			"#%[1]d was stopped but not cleaned up: whether it runs could not be read", false,
+			afterStop(func(f *fakeSessions) { f.runErr = foreign })},
+		"restart, the start failed": {"restart_session",
+			"#%[1]d stopped, not started again: the start failed", false, func(f *fakeSessions) { f.startErr = foreign }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := newCheckinFx(t)
+			fx.fake.stopExits = true
+			if c.idle {
+				delete(fx.fake.runs, fx.in)
+			}
+			c.set(fx.fake)
+			logs := logcanary.Capture(t)
+			rc, err := fx.propose(context.Background(), c.tool, map[string]any{"session_id": fx.in})
+			appliedOn(t, rc, err, "an effect was made")
+			assert.Equal(t, fmt.Sprintf(c.line, fx.in), resultOf(t, rc).Line)
+			assertFailureLogged(t, logs, fmt.Sprintf("orchestrator: %s: #%d: ", c.tool, fx.in), path)
+		})
+	}
+}
+
 // TestCheckin_CloseLosesTheSessionAfterItsStop: the owner reopens the session,
 // or a sub-session appears under it, while the second look runs: a check-in
 // cleans nothing and marks nothing (spec D17: stop before close).
@@ -632,7 +687,8 @@ func TestCheckin_CloseHostLostAfterTheStop(t *testing.T) {
 	}
 	rc, err := fx.propose(context.Background(), "close_session", map[string]any{"session_id": fx.in})
 	appliedOn(t, rc, err, "the stop was done")
-	assert.Contains(t, resultOf(t, rc).Line, "the host is closed")
+	assert.Contains(t, resultOf(t, rc).Line, "whether it runs could not be read")
+	assert.NotContains(t, resultOf(t, rc).Line, "the host is closed")
 	assert.Empty(t, fx.fake.closes)
 	mark, gone := fx.mark(fx.in)
 	assert.Empty(t, mark)
@@ -718,15 +774,22 @@ func TestCheckin_RestartKeepsOpenWork(t *testing.T) {
 		fx.in, res.SessionID, fx.in), res.Line)
 }
 
+// heldHandover files a handover ask of fx.in, held for its finish.
+func heldHandover(t *testing.T, fx *checkinFx) int64 {
+	t.Helper()
+	ask := newAsk(t, fx.d, fx.wb, fx.in, "Left: the import", "")
+	exec(t, fx.d, `INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, error, created_at)
+		VALUES (?, ?, 'handover', 'ask', ?, 'queued', ?, ?)`, fx.wb, fx.in, ask, db.WatchmanHandoverHeld, stamp(time.Now()))
+	return ask
+}
+
 // TestCheckin_RestartCarriesHeldHandover: a handover ask held for the stopped
 // session's finish goes to the new one, whose brief names it, as at a stall
 // restart.
 func TestCheckin_RestartCarriesHeldHandover(t *testing.T) {
 	fx := newCheckinFx(t)
 	fx.fake.stopExits = true
-	ask := newAsk(t, fx.d, fx.wb, fx.in, "Left: the import", "")
-	exec(t, fx.d, `INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, error, created_at)
-		VALUES (?, ?, 'handover', 'ask', ?, 'queued', ?, ?)`, fx.wb, fx.in, ask, db.WatchmanHandoverHeld, stamp(time.Now()))
+	ask := heldHandover(t, fx)
 	rc, err := fx.propose(context.Background(), "restart_session", map[string]any{"session_id": fx.in})
 	appliedOn(t, rc, err, "restarted")
 	id := resultOf(t, rc).SessionID
@@ -736,20 +799,138 @@ func TestCheckin_RestartCarriesHeldHandover(t *testing.T) {
 	assert.Contains(t, fx.fake.startIns[0].Brief, fmt.Sprintf("handover_ask_id %d", ask))
 }
 
-// TestCheckin_RestartHoldsThePrompt: the new session is handed to Watchman only
-// once it has started, so its brief waits for the agent's plugin from the
-// start; the owner's restart hands nothing on.
-func TestCheckin_RestartHoldsThePrompt(t *testing.T) {
+// TestCheckin_RestartHandsOverBeforeTheLaunch: the new session is handed to
+// Watchman before its agent starts, so its launch sees a covered session and
+// holds the brief for the agent's plugin; the owner's restart hands nothing on.
+func TestCheckin_RestartHandsOverBeforeTheLaunch(t *testing.T) {
 	fx := newCheckinFx(t)
 	fx.fake.stopExits = true
 	arm(t, fx.d, "session", fx.idle)
+	var armedAtLaunch []bool
+	fx.fake.probe = func(at string) {
+		if at == "launch" {
+			armed, err := fx.d.WatchmanSessionArmed(int64(fx.count(`SELECT MAX(id) FROM terminal_sessions`)))
+			require.NoError(t, err)
+			armedAtLaunch = append(armedAtLaunch, armed)
+		}
+	}
 	rc, err := fx.propose(context.Background(), "restart_session", map[string]any{"session_id": fx.in})
 	appliedOn(t, rc, err, "restarted")
 	rc, err = fx.callGoal(fx.reg, "restart_session", map[string]any{"session_id": fx.idle})
 	appliedOn(t, rc, err, "restarted")
+	assert.Equal(t, []bool{true, false}, armedAtLaunch)
 	require.Len(t, fx.fake.startIns, 2)
-	assert.True(t, fx.fake.startIns[0].HoldPrompt)
-	assert.False(t, fx.fake.startIns[1].HoldPrompt)
+	assert.Nil(t, fx.fake.startIns[1].HandOver)
+}
+
+// TestCheckin_RestartHandOverFails: the new session cannot be handed over, so
+// its agent is never launched and nothing is typed into it; the hand-over, the
+// held handover ask and the worktree stay with the stopped one, which a later
+// check-in may restart. The stop is an effect; without one the write failed.
+func TestCheckin_RestartHandOverFails(t *testing.T) {
+	for _, running := range []bool{true, false} {
+		t.Run(fmt.Sprintf("running=%v", running), func(t *testing.T) {
+			fx := newCheckinFx(t)
+			fx.fake.stopExits = true
+			delete(fx.fake.runs, fx.idle) // it shares the folder
+			if !running {
+				delete(fx.fake.runs, fx.in)
+			}
+			ask := heldHandover(t, fx)
+			exec(t, fx.d, `CREATE TRIGGER keep_arming BEFORE DELETE ON watchman_arming BEGIN SELECT RAISE(ABORT, 'disk is full'); END`)
+			args := func() map[string]any { return map[string]any{"session_id": fx.in} }
+			rc, err := fx.propose(context.Background(), "restart_session", args())
+			require.NoError(t, err)
+			if running {
+				appliedOn(t, rc, err, "the stop was done")
+				assert.Equal(t, fmt.Sprintf("#%d stopped, not started again: its worktree could not be handed over", fx.in), resultOf(t, rc).Line)
+				assert.Equal(t, fx.in, resultOf(t, rc).Stopped)
+			} else {
+				assert.Equal(t, "failed", rc.Status)
+				assert.Contains(t, rc.Error, "was not running and did not start again")
+			}
+			require.Len(t, fx.fake.startIns, 1)
+			assert.Empty(t, fx.fake.launched, "no agent runs outside Watchman's arming")
+			assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM owner_asks WHERE id = ? AND session_id = ?`, ask, fx.in))
+			armed, err := fx.d.WatchmanSessionArmed(fx.in)
+			require.NoError(t, err)
+			assert.True(t, armed)
+
+			exec(t, fx.d, `DROP TRIGGER keep_arming`)
+			rc, err = fx.propose(context.Background(), "restart_session", args())
+			appliedOn(t, rc, err, "the failed replacement does not run")
+			assert.Equal(t, []int64{resultOf(t, rc).SessionID}, fx.fake.launched)
+		})
+	}
+}
+
+// TestCheckin_RestartTakenBackWhileStarting: the owner takes the session back,
+// or the turn ends, while the replacement gets its place: nothing is handed
+// over, its ask stays and no agent starts.
+func TestCheckin_RestartTakenBackWhileStarting(t *testing.T) {
+	for lost, why := range map[string]string{"taken back": "not handed to Watchman", "turn over": "this check-in has ended"} {
+		t.Run(lost, func(t *testing.T) {
+			fx := newCheckinFx(t)
+			fx.fake.stopExits = true
+			ask := heldHandover(t, fx)
+			over := false
+			fx.fake.probe = func(at string) {
+				if at != "start_in" {
+					return
+				}
+				if over = lost == "turn over"; !over {
+					exec(t, fx.d, `DELETE FROM watchman_arming WHERE scope = 'session' AND ref_id = ?`, fx.in)
+				}
+			}
+			b := fx.checkin()
+			b.TurnRunning = func() error {
+				if over {
+					return errors.New("the turn is over")
+				}
+				return nil
+			}
+			rc, err := fx.reg.Propose(context.Background(), "restart_session",
+				json.RawMessage(fmt.Sprintf(`{"session_id":%d,"reason":"r"}`, fx.in)), b)
+			appliedOn(t, rc, err, "the stop was done")
+			assert.Contains(t, resultOf(t, rc).Line, "stopped, not started again")
+			assert.Contains(t, resultOf(t, rc).Line, why)
+			require.Len(t, fx.fake.startIns, 1)
+			assert.Empty(t, fx.fake.launched)
+			assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM owner_asks WHERE id = ? AND session_id = ?`, ask, fx.in))
+			assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM watchman_items WHERE ref_id = ? AND session_id = ?`, ask, fx.in))
+		})
+	}
+}
+
+// TestCheckin_RestartLaunchFailsAfterTheHandOver: the new session was handed
+// over and its agent did not start: the write is applied (the hand-over is an
+// effect even without a stop) and names the session a later check-in restarts.
+func TestCheckin_RestartLaunchFailsAfterTheHandOver(t *testing.T) {
+	for running, found := range map[bool]string{true: "stopped", false: "was not running"} {
+		t.Run(found, func(t *testing.T) {
+			fx := newCheckinFx(t)
+			fx.fake.stopExits = true
+			delete(fx.fake.runs, fx.idle) // it shares the folder
+			if !running {
+				delete(fx.fake.runs, fx.in)
+			}
+			path := filepath.Join(t.TempDir(), "My Project")
+			fx.fake.launchErr = fmt.Errorf("chdir %s: no such directory", path)
+			logs := logcanary.Capture(t)
+			rc, err := fx.propose(context.Background(), "restart_session", map[string]any{"session_id": fx.in})
+			appliedOn(t, rc, err, "handed over")
+			res := resultOf(t, rc)
+			require.NotZero(t, res.SessionID)
+			assert.Equal(t, fmt.Sprintf("#%d %s; its work was handed over to #%d, which did not start", fx.in, found, res.SessionID), res.Line)
+			assert.Equal(t, running, res.Stopped == fx.in)
+			assertFailureLogged(t, logs, fmt.Sprintf("orchestrator: restart_session: #%d: ", fx.in), path)
+
+			fx.fake.launchErr = nil
+			rc, err = fx.propose(context.Background(), "restart_session", map[string]any{"session_id": res.SessionID})
+			appliedOn(t, rc, err, "a later check-in restarts it")
+			assert.Equal(t, []int64{resultOf(t, rc).SessionID}, fx.fake.launched)
+		})
+	}
 }
 
 // TestCheckin_RestartWritesTheSidecar: the guard's fallback reads the armed
@@ -767,19 +948,20 @@ func TestCheckin_RestartWritesTheSidecar(t *testing.T) {
 	assert.NotContains(t, lines, fmt.Sprintf("session %d", fx.in))
 }
 
-// TestCheckin_RestartRefusedBesideItsReplacement: the hand-over after a restart
-// failed (or left the old session handed over for its open work): a later
-// check-in's restart of the old one would put two agents in one worktree.
+// TestCheckin_RestartRefusedBesideItsReplacement: a restart left the old
+// session handed over for its open work: a later check-in's restart of it
+// would put two agents in one worktree.
 func TestCheckin_RestartRefusedBesideItsReplacement(t *testing.T) {
 	fx := newCheckinFx(t)
 	fx.fake.stopExits = true
 	delete(fx.fake.runs, fx.idle) // it shares the folder
-	exec(t, fx.d, `CREATE TRIGGER keepBEFORE DELETE ON watchman_arming BEGIN SELECT RAISE(ABORT, 'disk is full'); END`)
+	exec(t, fx.d, `INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, created_at)
+		VALUES (?, ?, 'merge', 'round', 1, 'waiting_fix', ?)`, fx.wb, fx.in, stamp(time.Now()))
 	args := func() map[string]any { return map[string]any{"session_id": fx.in} }
 	rc, err := fx.propose(context.Background(), "restart_session", args())
 	appliedOn(t, rc, err, "restarted")
 	id := resultOf(t, rc).SessionID
-	require.Contains(t, resultOf(t, rc).Line, "could not be handed over")
+	require.Contains(t, resultOf(t, rc).Line, "stays handed to Watchman too")
 	fx.running(id, 1)
 
 	rc, err = fx.propose(context.Background(), "restart_session", args())
