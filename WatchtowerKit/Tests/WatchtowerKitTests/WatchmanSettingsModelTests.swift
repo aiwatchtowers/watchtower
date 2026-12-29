@@ -446,14 +446,106 @@ final class WatchmanSettingsModelTests: XCTestCase {
         XCTAssertEqual(fresh.sent.count, 1)
     }
 
-    /// A record without it (an older tower): no row and nothing sent; a value this build does not know reads off.
+    /// A record without it (an older tower): no row and nothing sent.
     func testRecordWithoutCheckinShowsAndSavesNone() async throws {
         let phone = Phone(value: "off", source: "project")
         XCTAssertNil(phone.model.checkinEvery)
         phone.model.setCheckinEvery(.every1h)
         XCTAssertNil(phone.model.sending)
-        XCTAssertEqual(try WatchmanSetup.decode(payload: Phone.payload(checkin: "12h", checkinSource: "project")).checkinEvery,
-                       .off)
+    }
+
+    func testCheckinEvery_HasMinuteValues() {
+        XCTAssertEqual(WatchmanCheckinEvery.allCases.map(\.rawValue), ["off", "15m", "30m", "1h", "2h", "3h", "4h", "6h"])
+        for value in WatchmanCheckinEvery.allCases { XCTAssertEqual(WatchmanCheckinEvery(wire: value.rawValue), value) }
+    }
+
+    func testCheckinEvery_DefaultIs30m() throws {
+        XCTAssertEqual(WatchmanCheckinEvery.unset, .m30)
+        XCTAssertEqual(WatchmanCheckinEvery(wire: ""), .m30)
+        XCTAssertEqual(try WatchmanSetup.decode(payload: Phone.payload(checkin: "30m")).checkinEvery, .m30)
+    }
+
+    /// The menu's "N h" / "N min" come from the model, so both apps name a value the same way.
+    func testCheckinPill_Minutes() {
+        XCTAssertEqual(WatchmanCheckinEvery.m15.pill, "15 min")
+        XCTAssertEqual(WatchmanCheckinEvery.m30.pill, "30 min")
+        XCTAssertEqual(WatchmanCheckinEvery.every2h.pill, "2 h")
+        XCTAssertEqual(WatchmanCheckinEvery.off.pill, "Off")
+    }
+
+    func testCheckinEvery_UnknownValueFallsBack() throws {
+        let record = try WatchmanSetup.decode(payload: Phone.payload(checkin: "12h", checkinSource: "project"))
+        XCTAssertEqual(record.checkinEvery, .m30)
+    }
+
+    // MARK: Sessions at once
+
+    func testParallelSessions_DefaultAndRange() throws {
+        XCTAssertEqual(WatchmanParallelSessions.allCases.map(\.rawValue), ["1", "2", "3", "4", "5", "6"])
+        XCTAssertEqual(WatchmanParallelSessions.unset, .three)
+        XCTAssertEqual(try WatchmanSetup.decode(payload: Phone.payload(sessions: "6")).parallelSessions, .six)
+        XCTAssertNil(Phone(publishes: false).model.parallelSessions, "nothing before the first record")
+    }
+
+    /// An unlisted value and a tower that sends none both read as 3.
+    func testParallelSessions_UnknownReadsAsThree() throws {
+        for stored in ["", "0", "7", "many"] {
+            XCTAssertEqual(WatchmanParallelSessions(wire: stored), .three, stored)
+        }
+        XCTAssertEqual(try WatchmanSetup.decode(payload: Phone.payload(sessions: "9")).parallelSessions, .three)
+        XCTAssertEqual(try WatchmanSetup.decode(payload: Phone.payload()).parallelSessions, .three)
+    }
+
+    /// The row saves `parallel_sessions` alone, at once; the record's value shows until then.
+    func testSetParallelSessionsSubmits() async throws {
+        let phone = Phone(value: "off", source: "project", sessions: "3")
+        phone.model.setParallelSessions(.five)
+        XCTAssertEqual(phone.model.parallelSessions, .five, "the save shows at once")
+        await phone.model.sending?.value
+        let sent = try XCTUnwrap(phone.sent.first)
+        XCTAssertEqual(try sent.params.wireParams(), [
+            "command": .string("watchman.settings_set"),
+            "params": .object([
+                "request_id": .string(sent.id), "workbench_id": .integer(7),
+                "settings": .object(["parallel_sessions": .string("5")])
+            ])
+        ])
+        phone.model.receiveApplied(phone.row().action)
+        phone.source.publish(Phone.payload(value: "off", source: "project", sessions: "5", sessionsSource: "project"))
+        XCTAssertEqual(phone.model.parallelSessions, .five)
+
+        // The project's own value again is nothing to save.
+        phone.model.setParallelSessions(.five)
+        XCTAssertEqual(phone.sent.count, 1)
+    }
+
+    /// Refused, or not sent at all: the stored value is back, under the failure line.
+    func testFailedSessionsSaveRestoresTheStoredValue() async {
+        let phone = Phone(value: "off", source: "project", sessions: "2")
+        phone.model.setParallelSessions(.six)
+        await phone.model.sending?.value
+        phone.model.receive(rows: [phone.row()])
+        phone.model.receive(rows: [phone.row(.failed, reason: .deviceNotAllowed, message: Self.refusal)])
+        XCTAssertEqual(phone.model.parallelSessions, .two)
+        XCTAssertEqual(phone.model.problem, Self.refusal)
+
+        let closed = Phone(value: "off", source: "project", sessions: "2")
+        closed.error = CancellationError()
+        closed.model.setParallelSessions(.six)
+        await closed.model.sending?.value
+        XCTAssertEqual(closed.model.parallelSessions, .two)
+        XCTAssertEqual(closed.model.problem, "Not sent")
+    }
+
+    /// A save from before a relaunch carries its value: the row shows it until the record does.
+    func testRelaunchPicksUpTheQueuedSessionsSave() async {
+        let before = Phone(value: "off", source: "project", sessions: "3")
+        before.model.setParallelSessions(.one)
+        await before.model.sending?.value
+        let after = Phone(value: "off", source: "project", sessions: "3")
+        after.model.receive(rows: [before.row()])
+        XCTAssertTrue(after.model.isSaving)
+        XCTAssertEqual(after.model.parallelSessions, .one)
     }
 
     /// Refused: the stored value is back, under the failure line.

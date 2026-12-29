@@ -52,6 +52,7 @@ public final class WatchmanSettingsModel {
         let autoMerge: WatchmanAutoMerge?
         var reviews: [WatchmanReviewDoc: WatchmanReviewer] = [:]
         var checkin: WatchmanCheckinEvery?
+        var sessions: WatchmanParallelSessions?
         let goal: String?
         let madeAt: Date
         /// The outbox had the row as pending; such a row goes away only when the tower applied it.
@@ -60,7 +61,8 @@ public final class WatchmanSettingsModel {
         /// This save writes a field `older` wrote, so a Retry of `older` would bring a replaced value back.
         func replaces(_ older: Self) -> Bool {
             (autoMerge != nil && older.autoMerge != nil) || (goal != nil && older.goal != nil)
-                || (checkin != nil && older.checkin != nil) || !Set(reviews.keys).isDisjoint(with: older.reviews.keys)
+                || (checkin != nil && older.checkin != nil) || (sessions != nil && older.sessions != nil)
+                || !Set(reviews.keys).isDisjoint(with: older.reviews.keys)
         }
     }
 
@@ -90,6 +92,8 @@ public final class WatchmanSettingsModel {
         uniqueKeysWithValues: WatchmanReviewDoc.allCases.map { ($0, WatchmanFieldSaves<WatchmanReviewer?>()) })
     /// A report interval is nil where the project has none of its own.
     private var checkinSaves = WatchmanFieldSaves<WatchmanCheckinEvery?>()
+    /// Likewise for sessions at once.
+    private var sessionsSaves = WatchmanFieldSaves<WatchmanParallelSessions?>()
     private var failures: [Failure] = []
     /// The outbox's failed saves, oldest first.
     private var failedRows: [PendingAction] = []
@@ -189,6 +193,14 @@ public final class WatchmanSettingsModel {
         return savedCheckin ?? inForce
     }
 
+    // MARK: Sessions at once
+
+    /// The row's value in force, or a save on its way. Nil before the first record.
+    public var parallelSessions: WatchmanParallelSessions? {
+        guard let inForce = record?.parallelSessions else { return nil }
+        return savedSessions ?? inForce
+    }
+
     public var learningLine: String { record?.learningLine ?? "" }
     public var isSaving: Bool { write != nil }
     /// Nothing is edited before the first record: a guess could loosen the project.
@@ -242,6 +254,12 @@ public final class WatchmanSettingsModel {
     public func setCheckinEvery(_ value: WatchmanCheckinEvery) {
         guard canEdit, let record, record.checkinEvery != nil, value != savedCheckin ?? record.ownCheckin else { return }
         submit(autoMerge: nil, checkin: value)
+    }
+
+    /// The Sessions at once row, saved the same way.
+    public func setParallelSessions(_ value: WatchmanParallelSessions) {
+        guard canEdit, let record, value != savedSessions ?? record.ownSessions else { return }
+        submit(autoMerge: nil, sessions: value)
     }
 
     /// The section's segment saves at once, with a goal still being typed.
@@ -365,6 +383,8 @@ public final class WatchmanSettingsModel {
     private var savedGoal: String { goalSaves.latest ?? record?.goal ?? "" }
     /// The newest report interval the record does not show yet.
     private var savedCheckin: WatchmanCheckinEvery? { checkinSaves.latest.flatMap { $0 } }
+    /// The newest sessions-at-once value the record does not show yet.
+    private var savedSessions: WatchmanParallelSessions? { sessionsSaves.latest.flatMap { $0 } }
     /// The newest review choice the record does not show yet.
     private func savedReview(_ doc: WatchmanReviewDoc) -> WatchmanReviewer? { reviewSaves[doc]?.latest.flatMap { $0 } }
     /// The project's own review value; nil while unset or not in the record.
@@ -384,13 +404,17 @@ public final class WatchmanSettingsModel {
     }
 
     private func submit(
-        autoMerge: WatchmanAutoMerge?, reviews: [WatchmanReviewDoc: WatchmanReviewer] = [:], checkin: WatchmanCheckinEvery? = nil
+        autoMerge: WatchmanAutoMerge?,
+        reviews: [WatchmanReviewDoc: WatchmanReviewer] = [:],
+        checkin: WatchmanCheckinEvery? = nil,
+        sessions: WatchmanParallelSessions? = nil
     ) {
         let new = Write(
-            id: UUID().uuidString, autoMerge: autoMerge, reviews: reviews, checkin: checkin, goal: editedGoal, madeAt: now())
+            id: UUID().uuidString, autoMerge: autoMerge, reviews: reviews, checkin: checkin, sessions: sessions,
+            goal: editedGoal, madeAt: now())
         let params = WatchmanSettingsSetParams(
             requestID: new.id, workbenchID: workbenchID, autoMerge: autoMerge, reviews: reviews, checkinEvery: checkin,
-            goal: new.goal)
+            parallelSessions: sessions, goal: new.goal)
         if autoMerge != nil { picked = nil }
         for doc in reviews.keys { reviewPicked[doc] = nil }
         draft = nil
@@ -428,6 +452,9 @@ public final class WatchmanSettingsModel {
         if let value = new.checkin {
             checkinSaves.add(id: new.id, value: value, recorded: record.map(\.ownCheckin))
         }
+        if let value = new.sessions {
+            sessionsSaves.add(id: new.id, value: value, recorded: record.map(\.ownSessions))
+        }
     }
 
     private func markApplied(_ applied: Write) {
@@ -438,6 +465,7 @@ public final class WatchmanSettingsModel {
         goalSaves.markApplied(id: applied.id, limit: limit)
         for doc in WatchmanReviewDoc.allCases { reviewSaves[doc]?.markApplied(id: applied.id, limit: limit) }
         checkinSaves.markApplied(id: applied.id, limit: limit)
+        sessionsSaves.markApplied(id: applied.id, limit: limit)
     }
 
     /// The save did not land: the values before it show again.
@@ -447,6 +475,7 @@ public final class WatchmanSettingsModel {
         goalSaves.drop(id: lost.id)
         for doc in WatchmanReviewDoc.allCases { reviewSaves[doc]?.drop(id: lost.id) }
         checkinSaves.drop(id: lost.id)
+        sessionsSaves.drop(id: lost.id)
     }
 
     private func fail(_ lost: Write, _ text: String) {
@@ -468,12 +497,14 @@ public final class WatchmanSettingsModel {
                 reviewSaves[doc]?.settle(recorded: Self.ownReview(record, doc), now: time)
             }
             checkinSaves.settle(recorded: record.ownCheckin, now: time)
+            sessionsSaves.settle(recorded: record.ownSessions, now: time)
         }
         timer?.cancel()
         timer = nil
         var limits = [write?.madeAt.addingTimeInterval(Self.answerWindow)]
         if record != nil {
-            limits += [mergeSaves.nextLimit, goalSaves.nextLimit, checkinSaves.nextLimit] + reviewSaves.values.map(\.nextLimit)
+            limits += [mergeSaves.nextLimit, goalSaves.nextLimit, checkinSaves.nextLimit, sessionsSaves.nextLimit]
+            limits += reviewSaves.values.map(\.nextLimit)
         }
         guard let next = limits.compactMap({ $0 }).min() else { return }
         timer = Task { [weak self, wait] in
@@ -527,8 +558,8 @@ public final class WatchmanSettingsModel {
 
     private static func write(of row: PendingAction) -> Write? {
         params(of: row).map {
-            Write(id: row.id, autoMerge: $0.autoMerge, reviews: $0.reviews, checkin: $0.checkinEvery, goal: $0.params.goal,
-                  madeAt: row.createdAt)
+            Write(id: row.id, autoMerge: $0.autoMerge, reviews: $0.reviews, checkin: $0.checkinEvery,
+                  sessions: $0.parallelSessions, goal: $0.params.goal, madeAt: row.createdAt)
         }
     }
 

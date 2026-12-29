@@ -101,7 +101,7 @@ Per project, a design, spec or plan review goes to you (your asks) or Watchman: 
 <!-- learn
 id: watchman-first-report
 title: Get a progress report from Watchman
-text: Watchman reports about 5 minutes after you hand over a new goal, then every two hours; see **Progress report**.
+text: Watchman reports about 5 minutes after you hand over a new goal, then every 30 minutes; see **Progress report**.
 area: development
 level: power
 kind: feature
@@ -110,7 +110,7 @@ replaces: [watchman-progress-report]
 changed: The first report now comes about 5 minutes after a goal's hand-over.
 -->
 
-A handed-over session's Watchman view (Mac) and session screen (iPhone) get a progress report: what moved, what is stuck, what Watchman did. It comes about 5 minutes after a goal's hand-over (later sessions keep its schedule), then every two hours; change or turn it off under **Progress report** in **Project Setup…** (Mac, iPhone) or with `watchtower watchman settings set --workbench N --key checkin_every --value 4h`. A report never acts on a session: a change to the goal, instructions or an agent's line is a card you approve. If it needs you, it asks; your answer brings the next report sooner. Away, your phone gets one notification per report ([iPhone alerts](iphone-alerts.md)). Reports stop at a reached goal or Take back.
+A handed-over session's Watchman view (Mac) and session screen (iPhone) get a progress report: what moved, what is stuck, what Watchman did. It comes about 5 minutes after a goal's hand-over (later sessions keep its schedule), then every 30 min; set 15 min to 6 h, or off, under **Progress report** in **Project Setup…** (Mac, iPhone) or with `watchtower watchman settings set --workbench N --key checkin_every --value 4h`. A report never acts on a session: a change to the goal, instructions or an agent's line is a card you approve. If it needs you, it asks; your answer brings the next report sooner. Away, your phone gets one notification per report ([iPhone alerts](iphone-alerts.md)). Reports stop at a reached goal or Take back.
 
 ### Read the night's journal
 <!-- learn

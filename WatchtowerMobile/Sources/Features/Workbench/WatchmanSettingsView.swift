@@ -36,6 +36,9 @@ struct WatchmanSettingsSection: View {
                 if let checkin = model.checkinEvery {
                     WatchmanCheckinPicker(selection: checkin, isEnabled: model.canEdit) { model.setCheckinEvery($0) }
                 }
+                if let sessions = model.parallelSessions {
+                    WatchmanSessionsPicker(selection: sessions, isEnabled: model.canEdit) { model.setParallelSessions($0) }
+                }
                 WatchmanGoalField(model: model, submit: { model.saveGoal() }, leave: { model.leaveGoal() })
                 WatchmanSaveStatus(model: model)
                 WatchmanSectionLabel(text: WatchmanSettingsText.limits)
