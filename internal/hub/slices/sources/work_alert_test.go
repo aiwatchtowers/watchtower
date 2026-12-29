@@ -1252,6 +1252,27 @@ func TestWorkAlert_CheckinOfAParentGoalSkipsAChildGoalsSession(t *testing.T) {
 	}
 }
 
+// A goal's report opens the session handed over by its own row on a task under
+// the goal, not a newer one on that task nobody handed over.
+func TestWorkAlert_CheckinOpensTheMovedHandedOverSession(t *testing.T) {
+	r := newAlertRig(t)
+	wb := r.workbench("acme")
+	goal, own := r.goal(wb, r.clock().Add(-30*24*time.Hour))
+	execID(t, r.d, `UPDATE watchman_goals SET reached_at = NULL WHERE target_id = ?`, goal)
+	task := execID(t, r.d, `INSERT INTO targets (text, level, custom_label, period_start, period_end, source_type, project_id, parent_id)
+		VALUES ('c', 'custom', 'project', '2026-12-01', '2026-12-01', 'chat', ?, ?)`, wb, goal)
+	other := r.session(wb)
+	execID(t, r.d, `UPDATE terminal_sessions SET target_id = ?, last_active_at = '2099-01-01T00:00:00Z' WHERE id = ?`, task, other)
+	execID(t, r.d, `UPDATE terminal_sessions SET target_id = ?, last_active_at = '2000-01-01T00:00:00Z' WHERE id = ?`, task, own)
+	if err := r.d.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: own, ArmedAt: r.clock().Add(-time.Hour), ArmedBy: "desktop"}); err != nil {
+		t.Fatal(err)
+	}
+	r.checkin(goal, r.clock(), "All on track")
+	if got := r.alerts(); len(got) != 1 || got[0].SessionID == nil || *got[0].SessionID != own {
+		t.Fatalf("alerts %+v, want session %d (not %d)", got, own, other)
+	}
+}
+
 // ---- the notification rules (notifyrules.Resolve, phone_mode) ----
 
 // fakeNotifyRule is a NotifyRule the test moves: phone answers each kind

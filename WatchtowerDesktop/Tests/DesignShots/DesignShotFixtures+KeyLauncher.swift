@@ -98,12 +98,14 @@ enum KeyLauncherShotFixtures {
         .formStyle(.grouped)
     }
 
-    /// The Stream Deck section: on, a failed Keychain write and a failed read.
+    /// The Stream Deck section: on, a listener that did not start, and an old plugin with a refusal.
     private static func streamDeckRows() -> some View {
         let states: [(isOn: Bool, error: String?)] = [
             (true, nil),
-            (false, "Could not save the key in the Keychain: User interaction is not allowed."),
-            (true, "Could not read the key from the Keychain. Turn this off and on again.")
+            (true, "Could not start. Turn this off and on."),
+            (true, "The Stream Deck plugin is old. Build and install it again.\n"
+                + "Watchtower did not give the key to a program at Jan 5, 2026 at 9:41 AM: it is not the Stream Deck "
+                + "plugin Watchtower knows. If the deck does not work, update Watchtower and the plugin.")
         ]
         return Form {
             ForEach(Array(states.enumerated()), id: \.offset) { _, state in

@@ -191,3 +191,101 @@ func TestBindSessionTarget_MissingSessionIsRefusedDBErrorIsNot(t *testing.T) {
 	require.Error(t, err)
 	assert.False(t, errors.As(err, &ve), "a database error is not a refusal: %v", err)
 }
+
+// Spec 2026-12-29-watchman-live-handover §1.3: a handed-over session that
+// binds itself outside its goal is told, never refused.
+func TestSetSessionTarget_WarnsOutsideTheGoal(t *testing.T) {
+	type fixture struct {
+		workbenchFixture
+		session, under, outside int64
+	}
+	seed := func(t *testing.T) fixture {
+		fx := fixture{workbenchFixture: newWorkbenchFixture(t)}
+		plantWatchmanGoal(t, fx.d, fx.aTarget)
+		fx.under = db.SeedTestWorkbenchTarget(t, fx.d, fx.a, sql.NullInt64{Int64: fx.aTarget, Valid: true}, "Task")
+		fx.outside = db.SeedTestWorkbenchTarget(t, fx.d, fx.a, sql.NullInt64{}, "Other work")
+		fx.session = boundSession(t, fx.d, fx.a, fx.aTarget)
+		armSession(t, fx.d, fx.session)
+		return fx
+	}
+	rebind := func(t *testing.T, fx fixture, target int64) map[string]any {
+		out := mustApply(t, askRegistry(t, fx.d, strconv.FormatInt(fx.session, 10)), fx.a, "set_session_target", setTargetArgs(target))
+		assert.Equal(t, target, sessionTargetOf(t, fx.d, fx.session).Int64, "the binding is written")
+		return out
+	}
+	warning := func(goal, target int64) string {
+		return fmt.Sprintf("this session is handed to Watchman with goal #%[1]d; target #%[2]d is outside it, so Watchman's view "+
+			"will not show this work — move #%[2]d under #%[1]d (update_target parent_id) if it belongs to the goal", goal, target)
+	}
+
+	t.Run("outside", func(t *testing.T) {
+		fx := seed(t)
+		assert.Equal(t, warning(fx.aTarget, fx.outside), rebind(t, fx, fx.outside)["warning"])
+	})
+	t.Run("cleared", func(t *testing.T) {
+		fx := seed(t)
+		assert.Equal(t, fmt.Sprintf("this session is handed to Watchman with goal #%[1]d; it now has no target, so Watchman's view "+
+			"will not show this work — bind a target under #%[1]d (set_session_target) if the work belongs to the goal", fx.aTarget),
+			rebind(t, fx, 0)["warning"])
+	})
+	t.Run("under another top-level goal", func(t *testing.T) {
+		fx := seed(t)
+		plantWatchmanGoal(t, fx.d, fx.outside)
+		task := db.SeedTestWorkbenchTarget(t, fx.d, fx.a, sql.NullInt64{Int64: fx.outside, Valid: true}, "Its task")
+		assert.Equal(t, warning(fx.aTarget, task), rebind(t, fx, task)["warning"])
+	})
+	t.Run("under a nested goal below the goal", func(t *testing.T) {
+		fx := seed(t)
+		plantWatchmanGoal(t, fx.d, fx.under)
+		task := db.SeedTestWorkbenchTarget(t, fx.d, fx.a, sql.NullInt64{Int64: fx.under, Valid: true}, "Its task")
+		assert.NotContains(t, rebind(t, fx, task), "warning")
+	})
+	t.Run("covered only through the armed target it leaves", func(t *testing.T) {
+		fx := seed(t)
+		_, err := fx.d.DeleteWatchmanArming("session", fx.session)
+		require.NoError(t, err)
+		require.NoError(t, fx.d.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: fx.aTarget, ArmedBy: "cli"}))
+		assert.Equal(t, warning(fx.aTarget, fx.outside), rebind(t, fx, fx.outside)["warning"])
+	})
+	t.Run("under the goal", func(t *testing.T) {
+		fx := seed(t)
+		assert.NotContains(t, rebind(t, fx, fx.under), "warning")
+	})
+	for name, stmt := range map[string]string{
+		"not armed":            `DELETE FROM watchman_arming`,
+		"armed without a goal": `DELETE FROM watchman_goals`,
+		"nearest goal reached": `UPDATE watchman_goals SET reached_at = '2026-12-11T09:00:00Z'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := seed(t)
+			_, err := fx.d.Exec(stmt)
+			require.NoError(t, err)
+			assert.NotContains(t, rebind(t, fx, fx.outside), "warning")
+		})
+		t.Run(name+", cleared", func(t *testing.T) {
+			fx := seed(t)
+			_, err := fx.d.Exec(stmt)
+			require.NoError(t, err)
+			assert.NotContains(t, rebind(t, fx, 0), "warning")
+		})
+	}
+}
+
+// The warning is extra: when its read fails the binding stands, the result is
+// the plain one and the failure is logged.
+func TestSetSessionTarget_WarningReadFailureKeepsTheResult(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	logged := captureWatchmanLog(t)
+	plantWatchmanGoal(t, fx.d, fx.aTarget)
+	outside := db.SeedTestWorkbenchTarget(t, fx.d, fx.a, sql.NullInt64{}, "Other work")
+	session := boundSession(t, fx.d, fx.a, fx.aTarget)
+	armSession(t, fx.d, session)
+	_, err := fx.d.Exec(`DROP TABLE watchman_arming`)
+	require.NoError(t, err)
+
+	out := mustApply(t, askRegistry(t, fx.d, strconv.FormatInt(session, 10)), fx.a, "set_session_target", setTargetArgs(outside))
+	assert.EqualValues(t, outside, out["target_id"])
+	assert.NotContains(t, out, "warning")
+	assert.Equal(t, outside, sessionTargetOf(t, fx.d, session).Int64)
+	assert.Contains(t, logged.String(), "watchman_arming")
+}

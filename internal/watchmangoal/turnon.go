@@ -81,20 +81,25 @@ func (p TurnOnPlan) WriteTx(tx *sql.Tx, at time.Time) (TurnedOn, error) {
 	return on, nil
 }
 
-// planSession is the turn-on of sessionID's workbench, 0 = the session has
-// none or is gone (readSession refuses both).
-func (deps Deps) planSession(ctx context.Context, sessionID int64) (workbench int64, plan TurnOnPlan, err error) {
-	err = deps.DB.QueryRow(`SELECT project_id FROM terminal_sessions WHERE id = ? AND project_id IS NOT NULL AND `+db.NotDeletingSQL, sessionID).Scan(&workbench)
+// plannedSession is what a hand-over reads of its session before the write.
+type plannedSession struct {
+	workbench int64 // 0 = the session has none or is gone (readSession refuses both)
+	title     string
+	turnOn    TurnOnPlan // of the workbench
+}
+
+func (deps Deps) planSession(ctx context.Context, sessionID int64) (p plannedSession, err error) {
+	err = deps.DB.QueryRow(`SELECT project_id, title FROM terminal_sessions WHERE id = ? AND project_id IS NOT NULL AND `+db.NotDeletingSQL, sessionID).Scan(&p.workbench, &p.title)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil, nil
+		return plannedSession{}, nil
 	}
 	if err != nil {
-		return 0, nil, fmt.Errorf("reading the workbench of session %d: %w", sessionID, err)
+		return plannedSession{}, fmt.Errorf("reading the workbench of session %d: %w", sessionID, err)
 	}
-	first, err := FirstTime(deps.DB, []int64{workbench})
+	first, err := FirstTime(deps.DB, []int64{p.workbench})
 	if err != nil {
-		return 0, nil, err
+		return plannedSession{}, err
 	}
-	plan, err = PlanTurnOn(ctx, deps.DB, deps.Git, first)
-	return workbench, plan, err
+	p.turnOn, err = PlanTurnOn(ctx, deps.DB, deps.Git, first)
+	return p, err
 }

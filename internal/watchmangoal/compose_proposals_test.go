@@ -2,9 +2,11 @@ package watchmangoal
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -77,4 +79,64 @@ func TestWatchmanCompose_NoProposals(t *testing.T) {
 	_, prompt, _, _, err := Compose(context.Background(), e.d, e.b.ConversationID, "t1", "Hi", 0, false, false, nil, nil, t.Logf)
 	require.NoError(t, err)
 	assert.Contains(t, prompt, `"proposals":[]`)
+}
+
+// TestWatchmanCompose_LinesSayWhatBecameOfThem: a queued line is told apart
+// from a delivered one, with what it waits for (#1483).
+func TestWatchmanCompose_LinesSayWhatBecameOfThem(t *testing.T) {
+	e := newChatEnv(t)
+	insert := func(goal int64) int64 {
+		id, err := e.d.InsertSessionMessage(t.Context(), db.SessionMessage{WorkbenchID: e.wb, Kind: "message", Text: "secret words",
+			GoalTargetID: sql.NullInt64{Int64: goal, Valid: true}, GoalArmed: true})
+		require.NoError(t, err)
+		return id
+	}
+	failed, delivered, waiting := insert(e.target), insert(e.target), insert(e.target)
+	insert(e.target + 1000) // another goal's
+	old := insert(e.target) // before this chat: an earlier goal's
+	_, err := e.d.Exec(`UPDATE session_messages SET created_at = '2020-01-01T00:00:00Z' WHERE id = ?`, old)
+	require.NoError(t, err)
+	require.NoError(t, e.d.FailQueuedSessionMessage(t.Context(), failed, "left_goal"))
+	require.NoError(t, e.d.SettleSessionMessage(t.Context(), delivered, db.SessionMessageDelivered, "", time.Now()))
+	_, err = e.d.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, client_key) VALUES (?, 'assistant', 'n', 1, ?)`,
+		e.b.ConversationID, db.WatchmanLineChatKey(waiting, "held:prompt_has_text"))
+	require.NoError(t, err)
+	_, err = e.d.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, client_key) VALUES (?, 'assistant', 'n', 1, ?)`,
+		e.b.ConversationID, db.WatchmanLineChatKey(waiting, "held:agent_busy"))
+	require.NoError(t, err)
+
+	system, user, data := composed(t, e.d, e.b.ConversationID, "t1", "Did it arrive?", true)
+	require.Len(t, data.Lines, 3)
+	assert.Equal(t, []int64{failed, delivered, waiting}, []int64{data.Lines[0].MessageID, data.Lines[1].MessageID, data.Lines[2].MessageID})
+	assert.Equal(t, "left_goal", data.Lines[0].Reason)
+	assert.Equal(t, "delivered", data.Lines[1].State)
+	assert.Equal(t, "queued", data.Lines[2].State)
+	assert.Equal(t, []string{"prompt_has_text", "agent_busy"}, data.Lines[2].HeldBy)
+	assert.Empty(t, data.Lines[2].LeftPromptAt)
+	assert.NotContains(t, user, "secret words")
+	assert.Contains(t, system, "say queued, never sent or received")
+	assert.Contains(t, system, "except delivery_unknown, unknown_after_restart and not_running")
+}
+
+// TestWatchmanCompose_TypedLineAndTheCap: a line typed without Return says so
+// and when it left the input; the newest maxChatLines are shown, oldest first.
+func TestWatchmanCompose_TypedLineAndTheCap(t *testing.T) {
+	e := newChatEnv(t)
+	var ids []int64
+	for range maxChatLines + 2 {
+		id, err := e.d.InsertSessionMessage(t.Context(), db.SessionMessage{WorkbenchID: e.wb, Kind: "message", Text: "x",
+			GoalTargetID: sql.NullInt64{Int64: e.target, Valid: true}})
+		require.NoError(t, err)
+		ids = append(ids, id)
+	}
+	typed := ids[len(ids)-1]
+	require.NoError(t, e.d.SettleSessionMessage(t.Context(), typed, db.SessionMessageDelivered, db.SessionMessageTypedNotSubmitted, time.Now()))
+	require.NoError(t, e.d.ClearPromptFlag(t.Context(), typed, time.Now()))
+	_, _, data := composed(t, e.d, e.b.ConversationID, "t1", "Hi", true)
+	require.Len(t, data.Lines, maxChatLines)
+	assert.Equal(t, ids[2], data.Lines[0].MessageID)
+	last := data.Lines[maxChatLines-1]
+	assert.Equal(t, typed, last.MessageID)
+	assert.Equal(t, db.SessionMessageTypedNotSubmitted, last.Reason)
+	assert.NotEmpty(t, last.LeftPromptAt)
 }

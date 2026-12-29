@@ -38,6 +38,11 @@ ifndef CI
 GOMAXPROCS ?= 4
 export GOMAXPROCS
 LOW_PRIO := nice -n 10
+# A local `swift test` is killed, with what it started, when it still runs
+# after SWIFT_TEST_LIMIT seconds (the build counts): it has no limit of its
+# own, and one hung test held a session for 2.5 hours. CI has step timeouts.
+SWIFT_TEST_LIMIT ?= 1800
+SWIFT_TEST_WATCH := bash "$(CURDIR)/scripts/run-limited.sh" $(SWIFT_TEST_LIMIT)
 endif
 # Every debug build of WatchtowerDesktop passes the same flags: a build without
 # them recompiles everything the last one built. This one makes the driver
@@ -172,7 +177,7 @@ test-race:
 # text package (chattext-test), the interface package (interface-test) and the
 # chat package (chat-test), so the gate covers every package.
 test-swift:
-	cd WatchtowerDesktop && $(LOW_PRIO) caffeinate -i swift test $(DESKTOP_SWIFT_FLAGS) $(if $(FILTER),--filter '$(FILTER)',)
+	cd WatchtowerDesktop && exec $(SWIFT_TEST_WATCH) $(LOW_PRIO) caffeinate -i swift test $(DESKTOP_SWIFT_FLAGS) $(if $(FILTER),--filter '$(FILTER)',)
 	$(if $(FILTER),,caffeinate -i $(MAKE) kit-test)
 	$(if $(FILTER),,caffeinate -i $(MAKE) chattext-test)
 	$(if $(FILTER),,caffeinate -i $(MAKE) interface-test)
@@ -183,18 +188,18 @@ test-swift:
 # works too). Without FILTER the whole Kit suite runs — it is small and links
 # no ML stack.
 kit-test:
-	cd WatchtowerKit && $(LOW_PRIO) swift test $(if $(FILTER),--filter '$(FILTER)',)
+	cd WatchtowerKit && exec $(SWIFT_TEST_WATCH) $(LOW_PRIO) swift test $(if $(FILTER),--filter '$(FILTER)',)
 
 # Inner-loop tests for WatchtowerChatText (the chat text helpers shared by the
 # Mac and the phone, no GRDB, no ML stack): make chattext-test FILTER=SomeTestClass.
 chattext-test:
-	cd WatchtowerChatText && $(LOW_PRIO) swift test $(if $(FILTER),--filter '$(FILTER)',)
+	cd WatchtowerChatText && exec $(SWIFT_TEST_WATCH) $(LOW_PRIO) swift test $(if $(FILTER),--filter '$(FILTER)',)
 
 # Inner-loop tests for WatchtowerInterface (the tower interface's Swift side,
 # Foundation only): make interface-test FILTER=SomeTestClass. Its generated
 # GoldenRoundTripTests read internal/tower/api/testdata.
 interface-test:
-	cd WatchtowerInterface && $(LOW_PRIO) swift test $(if $(FILTER),--filter '$(FILTER)',)
+	cd WatchtowerInterface && exec $(SWIFT_TEST_WATCH) $(LOW_PRIO) swift test $(if $(FILTER),--filter '$(FILTER)',)
 
 # Writes the tower interface's generated files (WatchtowerInterface/.../Generated,
 # internal/tower/interface_version.go) from the commands internal/tower/commands
@@ -219,7 +224,7 @@ gen-agents:
 # and stores; ChatUI: the chat views and models; both shared by the Mac and the
 # phone, no ML stack): make chat-test FILTER=SomeTestClass.
 chat-test:
-	cd WatchtowerChat && $(LOW_PRIO) swift test $(if $(FILTER),--filter '$(FILTER)',)
+	cd WatchtowerChat && exec $(SWIFT_TEST_WATCH) $(LOW_PRIO) swift test $(if $(FILTER),--filter '$(FILTER)',)
 
 # The Kit E2E vectors the Go hub's golden tests read: padding, envelope, kdf,
 # hpke-envelope and asset .json in WatchtowerKit/Tests/Fixtures/e2e
@@ -333,7 +338,7 @@ mobile-shots: mobile-dd-check
 DESKTOP_SHOTS ?= build/desktop-shots
 desktop-shots:
 	mkdir -p "$(DESKTOP_SHOTS)"
-	cd WatchtowerDesktop && DESKTOP_SHOTS_DIR="$(abspath $(DESKTOP_SHOTS))" $(LOW_PRIO) caffeinate -i swift test $(DESKTOP_SWIFT_FLAGS) --filter DesignShotsTests
+	cd WatchtowerDesktop && DESKTOP_SHOTS_DIR="$(abspath $(DESKTOP_SHOTS))" exec $(SWIFT_TEST_WATCH) $(LOW_PRIO) caffeinate -i swift test $(DESKTOP_SWIFT_FLAGS) --filter DesignShotsTests
 
 # The design gallery (#760): a separate window over the Desktop design kit,
 # one page per token, component and pattern. Never part of the app bundle.
@@ -520,7 +525,7 @@ mobile-testflight-upload: asc-key-check
 # A new suite that spawns a child process belongs in this list.
 STRICT_POOL_SUITES = ProcessPipes|CLIRunner|JiraBoardsCLITests|DaemonManager|UpdateService|FoundationChatSessionProcessTests|CodeCLIProcessTests|CodeIndexCenterTests|CodeNavRealCLITests|OpenQuicklyCenterTests|CodeUsagesCenterTests|CodeNavQuitTests|AssistantConnectorsModelTests
 test-swift-strict-pool:
-	cd WatchtowerDesktop && LIBDISPATCH_COOPERATIVE_POOL_STRICT=1 $(LOW_PRIO) swift test $(DESKTOP_SWIFT_FLAGS) --skip-build --filter '$(STRICT_POOL_SUITES)'
+	cd WatchtowerDesktop && LIBDISPATCH_COOPERATIVE_POOL_STRICT=1 exec $(SWIFT_TEST_WATCH) $(LOW_PRIO) swift test $(DESKTOP_SWIFT_FLAGS) --skip-build --filter '$(STRICT_POOL_SUITES)'
 
 # Shell-level tests for build-app.sh and the app-swap/app-install scripts. They
 # extract marked blocks or run the scripts in a temp tree against stubbed
