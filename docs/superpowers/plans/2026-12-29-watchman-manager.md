@@ -716,6 +716,32 @@ Files more than one Part 5 lane edits: `internal/watchmangoal/progress.go` (25 `
 - [ ] **Step 1: Write** the inventory text as the spec's paragraph says — all three entries of "Inventory, Part 5": `docs/inventory/agent-actions.md` AGENT-04, whose list of the Watchman chat's narrow set gains `session_replies`, `watchman_criterion_tasks` and `watchman_decision_record` and keeps its closing sentence; `docs/inventory/watchman.md` WATCHMAN-07 gains "and its `uncheckable` mark", WATCHMAN-01 gains "a goal's `merge_cap` narrows what Watchman merges; only the owner widens it" with its three guards, WATCHMAN-10 names the eleventh check-in tool; one changelog line in each file names asks #3411 and #3406 — `docs/features/watchman.md`, `docs/features/README.md`, `docs/guide/features/watchman.md` (sentences replaced; 8 KB cap).
 - [ ] **Step 2: Run** the stay-green list of Task 24 once more plus `go test ./cmd -run 'TestWATCHMAN0[17]|TestWATCHMAN10|TestAgent04' ./internal/tools -run TestNarrowSurfaces_Pinned ./docs/...` — PASS. Commit `docs(watchman): the panel tells the truth`.
 
+## Part 6 — the Watchman chat on the iPhone (Task 36)
+
+Added by the owner while the plan was running. It has no spec section yet: Step 1 finds the causes, Step 2 gets the screen approved, and the code follows both.
+
+### Task 36: The Watchman chat on the iPhone
+
+**Depends on:** none for Steps 1–2; the code lands after Task 32 (same iPhone files). **Spec:** none yet — the owner's report below is the requirement until Step 2 is approved.
+
+**The owner's report (three problems):**
+1. With the keyboard open almost no chat is visible: the goal card on top and the keyboard leave a narrow strip for messages, the "Jump to latest" button covers text, and the header overlaps the buttons.
+2. After a send the message takes very long to be processed.
+3. The sent text appears again after the send (where exactly is to be checked; it looks like the input field).
+
+**The owner's idea, not a final decision:** the chat gets its own screen, where many things can be discussed, not only a change of the goal.
+
+**Files (starting points, Step 1 confirms them):**
+- `WatchtowerMobile/Sources/Features/Workbench/Watchman/WatchmanChatView.swift`, `WatchmanChatClient.swift`, `WatchmanChatParts.swift`, `WatchmanGoalSheet.swift`, `SessionScreen.swift`, `WatchmanSessionPanel.swift`.
+- `WatchtowerChat/Sources/ChatUI/Feed/ChatFeedView.swift`, `ChatFollowingScroll.swift`, `ChatFeedPlace.swift` (the shared feed and its "Jump to latest" button; the Mac uses them too).
+- The send path on the tower side that `WatchmanChatClient` calls.
+
+- [ ] **Step 1: Find the causes of problems 2 and 3 before any fix.** Reproduce each on a simulator against a tower with a fake provider. For problem 2 measure where the time goes, stage by stage: the phone's send, the relay or live link, the tower's receipt, the wait before the turn starts, the turn itself, the reply's way back; name the stage that holds it and why. For problem 3 find which view shows the text again (the input field, a second bubble, the pending row) and which write puts it there; name every writer of the draft and of the pending message and who wins a race (the send, the reply, a reconnect, a restored draft). Write both causes into the task report with the file and line. No fix lands without a named cause; if a cause is outside the phone (the tower's turn queue, the relay), say so and name the smallest change there.
+- [ ] **Step 2: Design.** Draw the layout from the real view code and a shot of today's screen (`make mobile-shots`): the chat with the keyboard open, the goal card's place (folded, or left on the screen the chat is opened from), the "Jump to latest" button clear of text, the header clear of the buttons, and the own-screen variant from the owner's idea beside the smallest fix of today's sheet. Commit the mockup under `docs/design/mockups/watchman-manager/` and file it for the owner as a `design` review; build nothing of the layout before the approval.
+- [ ] **Step 3: Write the tests** the two causes and the approved layout need, each seen red: the draft is empty after a send and stays empty through the reply, a reconnect and a view rebuild; a failed send gives the text back once, with the reason; the sent message shows exactly once; the stage Step 1 named no longer waits (with a fake clock, no wall-clock waits); the layout's fixed parts (what is on screen with the keyboard open) as model or snapshot-free tests of the view's state.
+- [ ] **Step 4: Implement** the fixes and the approved layout. A change in `WatchtowerChat/Sources/ChatUI` keeps the Mac's chat as it is: run its own tests.
+- [ ] **Step 5: Run** `make mobile-test MOBILE_FILTER=<the new and touched test classes>`, `make chattext-test` or the ChatUI package's tests when the shared feed changed, `make lint-swift`; `make mobile-shots` and compare with the approved mockup. Describe each failure on the new path (the host closes mid-send, the reply is lost, the app is killed with a pending message) and its test in the report. Update `docs/guide/` for the changed screen and `docs/features/mobile-companion.md` or `watchman.md`. Commit `fix(mobile): the Watchman chat is readable with the keyboard open and a send settles once`.
+
 ---
 
 ## Spec coverage
