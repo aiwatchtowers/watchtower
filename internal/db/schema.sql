@@ -4699,6 +4699,7 @@ CREATE TABLE IF NOT EXISTS channel_posts (
     watchman_goal_id INTEGER REFERENCES targets(id) ON DELETE SET NULL -- that goal; only its own reads skip the post
 );
 CREATE INDEX IF NOT EXISTS idx_channel_posts_channel ON channel_posts(workbench_id, channel, id);
+CREATE INDEX IF NOT EXISTS idx_channel_posts_watchman_goal ON channel_posts(watchman_goal_id);
 
 CREATE TABLE IF NOT EXISTS channel_cursors (
     session_id INTEGER NOT NULL REFERENCES terminal_sessions(id) ON DELETE CASCADE,
@@ -4718,6 +4719,7 @@ CREATE TABLE IF NOT EXISTS watchman_channel_cursors (
     last_id        INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (goal_target_id, channel)
 );
+CREATE INDEX IF NOT EXISTS idx_watchman_channel_cursors_workbench ON watchman_channel_cursors(workbench_id);
 
 CREATE TABLE IF NOT EXISTS session_claims (
     workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,

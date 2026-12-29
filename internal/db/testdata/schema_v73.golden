@@ -111,6 +111,9 @@ CREATE INDEX idx_catchup_recaps_ack ON catchup_recaps(acknowledged_at, period_to
 index	idx_channel_posts_channel
 CREATE INDEX idx_channel_posts_channel ON channel_posts(workbench_id, channel, id)
 
+index	idx_channel_posts_watchman_goal
+CREATE INDEX idx_channel_posts_watchman_goal ON channel_posts(watchman_goal_id)
+
 index	idx_channels_is_archived
 CREATE INDEX idx_channels_is_archived ON channels(is_archived)
 
@@ -746,6 +749,9 @@ CREATE INDEX idx_voice_samples_transcript ON voice_samples(transcript_id)
 
 index	idx_watchman_backtests_wb
 CREATE INDEX idx_watchman_backtests_wb ON watchman_backtests(workbench_id, id)
+
+index	idx_watchman_channel_cursors_workbench
+CREATE INDEX idx_watchman_channel_cursors_workbench ON watchman_channel_cursors(workbench_id)
 
 index	idx_watchman_items_created
 CREATE INDEX idx_watchman_items_created ON watchman_items(created_at)

@@ -144,6 +144,9 @@ func TestReadGoalChannel_CursorNeedsRunningTurn(t *testing.T) {
 	again, _, marked := fx.readGoalFull(fx.goalBinding(), fmt.Sprintf(`{"since_id":%d}`, from))
 	assert.Equal(t, ids, again)
 	assert.False(t, marked)
+	tool, ok := fx.reg.Get(readGoalChannelName)
+	require.True(t, ok)
+	assert.Contains(t, tool.Description, "since_id = the id of the last returned post")
 	_, _, err = fx.readGoal(`{"since_id":-1}`)
 	require.ErrorContains(t, err, "since_id must be 0 or more")
 }

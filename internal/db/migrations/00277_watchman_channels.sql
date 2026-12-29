@@ -15,9 +15,11 @@ CREATE TABLE watchman_channel_cursors (
     last_id        INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (goal_target_id, channel)
 );
+CREATE INDEX idx_watchman_channel_cursors_workbench ON watchman_channel_cursors(workbench_id);
 
 ALTER TABLE channel_posts ADD COLUMN from_watchman INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE channel_posts ADD COLUMN watchman_goal_id INTEGER REFERENCES targets(id) ON DELETE SET NULL;
+CREATE INDEX idx_channel_posts_watchman_goal ON channel_posts(watchman_goal_id);
 
 INSERT OR IGNORE INTO tool_trust (tool, surface, trust) VALUES
     ('watchman_channel_post', 'watchman', 'execute');
@@ -25,7 +27,9 @@ INSERT OR IGNORE INTO tool_trust (tool, surface, trust) VALUES
 -- +goose Down
 DELETE FROM tool_trust WHERE surface = 'watchman' AND trust = 'execute' AND tool = 'watchman_channel_post';
 
+DROP INDEX idx_channel_posts_watchman_goal;
 ALTER TABLE channel_posts DROP COLUMN watchman_goal_id;
 ALTER TABLE channel_posts DROP COLUMN from_watchman;
 
+DROP INDEX idx_watchman_channel_cursors_workbench;
 DROP TABLE watchman_channel_cursors;

@@ -25,23 +25,28 @@ func TestMigration00277_WatchmanChannels(t *testing.T) {
 				WHERE tool = 'watchman_channel_post' AND surface = 'watchman'), '')`).Scan(&got))
 			return got
 		}
-		shape := func() [2]int {
-			var got [2]int
+		// The table, the columns, and the indexes of the two foreign keys a
+		// target's or a workbench's delete looks up.
+		shape := func() [3]int {
+			var got [3]int
 			require.NoError(t, raw.QueryRow(`SELECT (SELECT COUNT(*) FROM sqlite_master WHERE name = 'watchman_channel_cursors'),
-				(SELECT COUNT(*) FROM pragma_table_info('channel_posts') WHERE name IN ('from_watchman', 'watchman_goal_id'))`).Scan(&got[0], &got[1]))
+				(SELECT COUNT(*) FROM pragma_table_info('channel_posts') WHERE name IN ('from_watchman', 'watchman_goal_id')),
+				(SELECT COUNT(*) FROM sqlite_master m, pragma_index_info(m.name) i WHERE m.type = 'index' AND i.seqno = 0
+				 AND (m.tbl_name, i.name) IN (VALUES ('channel_posts', 'watchman_goal_id'), ('watchman_channel_cursors', 'workbench_id')))`).
+				Scan(&got[0], &got[1], &got[2]))
 			return got
 		}
 
 		applyNextMigration(t, raw)
 		assert.Equal(t, tc.up, trust())
-		assert.Equal(t, [2]int{1, 2}, shape())
+		assert.Equal(t, [3]int{1, 2, 2}, shape())
 		var old bool
 		require.NoError(t, raw.QueryRow(`SELECT from_watchman = 0 AND watchman_goal_id IS NULL FROM channel_posts`).Scan(&old))
 		assert.True(t, old)
 
 		require.NoError(t, gooseDown(raw, "migrations"))
 		assert.Equal(t, tc.down, trust())
-		assert.Equal(t, [2]int{0, 0}, shape())
+		assert.Equal(t, [3]int{0, 0, 0}, shape())
 		var text string
 		require.NoError(t, raw.QueryRow(`SELECT text FROM channel_posts`).Scan(&text))
 		assert.Equal(t, "old", text)

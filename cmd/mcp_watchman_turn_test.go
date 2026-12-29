@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/askanswer"
+	"watchtower/internal/chatstore"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/orchestrator"
@@ -146,8 +147,11 @@ func TestWatchmanTurn_ChannelReadMarksOnlyInRunningTurn(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, res.(map[string]any)["posts"], 1)
 		require.NoError(t, fx.d.QueryRow(`SELECT COUNT(*) FROM watchman_channel_cursors`).Scan(&cursors))
+		assert.Equal(t, cursors == 1, res.(map[string]any)["marked_read"])
 		return cursors
 	}
+	lockPath, err := chatstore.TurnLockPathFor(fx.dbPath, fx.conv)
+	require.NoError(t, err)
 	assert.Zero(t, read(fx.watchmanBinding(t, target, "t1")), "no turn row")
 
 	fx.turnWith(t, "t1", "user", db.OrchestratorTurnAccess{Origin: orchestrator.OriginMac})
@@ -157,7 +161,14 @@ func TestWatchmanTurn_ChannelReadMarksOnlyInRunningTurn(t *testing.T) {
 	b := fx.watchmanBinding(t, target, "t1")
 	unlock()
 	assert.Zero(t, read(b), "the turn ended after the mount")
+	// The turn crashed (its reply stays partial) and the next one took the
+	// lock: until that one has its row, t1 is still the newest turn.
 	fx.holdLock(t, fx.conv)
+	require.NoError(t, chatstore.ClearTurnLockHolder(lockPath))
+	assert.Zero(t, read(b), "a next turn composes and has not named itself")
+	require.NoError(t, chatstore.WriteTurnLockHolder(lockPath, "t2"))
+	assert.Zero(t, read(b), "another turn holds the lock")
+	require.NoError(t, chatstore.WriteTurnLockHolder(lockPath, "t1"))
 	assert.Equal(t, 1, read(b), "the running turn marks the post read")
 }
 

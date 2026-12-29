@@ -40,7 +40,8 @@ func readGoalChannelTool() *tools.Tool {
 			"Each post is marked as another agent's words; your own posts are left out. Reading marks the returned posts as read for this chat only " +
 			"(`marked_read: false`: nothing was marked). `more: true` says posts remain. " +
 			"`started_from` is the id the read started after. If an earlier turn broke off after reading, its posts are no longer unread: " +
-			"give since_id, that id or an earlier one (0 = everything retained), to read the posts after it again; this marks nothing.",
+			"give since_id, that id or an earlier one (0 = everything retained), to read the posts after it again; this marks nothing. " +
+			"With since_id and `more: true`, call again with since_id = the id of the last returned post.",
 		InputSchema: schema, Access: tools.AccessRead, Surfaces: []string{tools.SurfaceWatchman},
 		Execute: func(ctx context.Context, d *db.DB, call tools.Call) (any, error) {
 			var a readGoalChannelArgs
@@ -104,9 +105,10 @@ func channelPostTool(deps ToolDeps) *tools.Tool {
 			if err := needReason(&a.Reason); err != nil {
 				return err
 			}
-			// The words as they are stored: a control character must not
-			// hide a hard limit, and the owner's card shows what is posted.
-			text, err := msgtext.Clean(a.Text)
+			// The words without control characters, which must not hide a
+			// hard limit; the owner's card shows them. Not yet quoted: the
+			// store quotes them once, and this check runs again before it.
+			text, err := msgtext.Strip(a.Text)
 			if err != nil {
 				return err //nolint:wrapcheck // a refusal's own sentence
 			}
