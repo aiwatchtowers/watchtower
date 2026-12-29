@@ -20,7 +20,7 @@ import (
 var checkinNow = time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
 
 // dueCheckinGoal is a goal on a new workbench handed over by its target row,
-// its first check-in due at now (the default 2h interval).
+// its first check-in due at now (the default 30m interval).
 func dueCheckinGoal(t *testing.T, database *db.DB, now time.Time) int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -211,9 +211,9 @@ func TestWatchmanCheckin_OutcomesMapToDB(t *testing.T) {
 		want checkinRow
 	}{
 		{"done", CheckinResult{Outcome: CheckinDone, ReplyAt: replyAt, ReplyID: 42}, nil,
-			checkinRow{Due: rfc(replyAt.Add(2 * time.Hour)), At: rfc(replyAt), ReplyID: sql.NullInt64{Int64: 42, Valid: true}}},
+			checkinRow{Due: rfc(replyAt.Add(30 * time.Minute)), At: rfc(replyAt), ReplyID: sql.NullInt64{Int64: 42, Valid: true}}},
 		{"done with its digest time", CheckinResult{Outcome: CheckinDone, ReplyAt: replyAt, DigestAt: checkinNow.Add(time.Minute), ReplyID: 5}, nil,
-			checkinRow{Due: rfc(replyAt.Add(2 * time.Hour)), At: rfc(checkinNow.Add(time.Minute)), ReplyID: sql.NullInt64{Int64: 5, Valid: true}}},
+			checkinRow{Due: rfc(replyAt.Add(30 * time.Minute)), At: rfc(checkinNow.Add(time.Minute)), ReplyID: sql.NullInt64{Int64: 5, Valid: true}}},
 		{"busy", CheckinResult{Outcome: CheckinBusy}, nil,
 			checkinRow{Due: rfc(runAt.Add(db.WatchmanCheckinBusyBackoff)), Slot: rfc(checkinNow)}},
 		{"failed", CheckinResult{Outcome: CheckinFailed}, nil,
@@ -221,15 +221,15 @@ func TestWatchmanCheckin_OutcomesMapToDB(t *testing.T) {
 		{"gone", CheckinResult{Outcome: CheckinGone}, nil,
 			checkinRow{Due: rfc(lease)}},
 		{"stale", CheckinResult{Outcome: CheckinStale}, nil,
-			checkinRow{Due: rfc(runAt.Add(2 * time.Hour))}},
+			checkinRow{Due: rfc(runAt.Add(30 * time.Minute))}},
 		{"error", CheckinResult{Outcome: CheckinDone, ReplyAt: replyAt}, errors.New("exit status 1"),
 			checkinRow{Due: rfc(lease), Slot: rfc(checkinNow), Failures: 1}},
 		{"unset outcome", CheckinResult{}, nil,
 			checkinRow{Due: rfc(lease), Slot: rfc(checkinNow), Failures: 1}},
 		{"done, then an error", CheckinResult{Outcome: CheckinDone, ReplyAt: replyAt, ReplyID: 7}, errors.New("exit status 1"),
-			checkinRow{Due: rfc(replyAt.Add(2 * time.Hour)), At: rfc(replyAt), ReplyID: sql.NullInt64{Int64: 7, Valid: true}}},
+			checkinRow{Due: rfc(replyAt.Add(30 * time.Minute)), At: rfc(replyAt), ReplyID: sql.NullInt64{Int64: 7, Valid: true}}},
 		{"done without a time", CheckinResult{Outcome: CheckinDone, ReplyID: 9}, nil,
-			checkinRow{Due: rfc(runAt.Add(2 * time.Hour)), At: rfc(runAt), ReplyID: sql.NullInt64{Int64: 9, Valid: true}}},
+			checkinRow{Due: rfc(runAt.Add(30 * time.Minute)), At: rfc(runAt), ReplyID: sql.NullInt64{Int64: 9, Valid: true}}},
 		{"lease lost", CheckinResult{}, db.ErrWatchmanCheckinLeaseLost,
 			checkinRow{Due: rfc(lease), Slot: rfc(checkinNow)}},
 	} {

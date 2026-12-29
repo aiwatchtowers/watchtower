@@ -43,7 +43,7 @@ type checkinFixture struct {
 	logs  []string
 }
 
-// newCheckinFixture hands a goal over (the project's default 2h interval),
+// newCheckinFixture hands a goal over (the project's default 30m interval),
 // schedules it through the claim and claims its slot checkinRunSlot at
 // checkinRunNow.
 func newCheckinFixture(t *testing.T) *checkinFixture {
@@ -80,7 +80,7 @@ func (f *checkinFixture) claimAt(t *testing.T, now time.Time) {
 func (f *checkinFixture) finishAndClaimNext(t *testing.T, res daemon.CheckinResult) {
 	t.Helper()
 	require.NoError(t, f.d.FinishWatchmanCheckin(context.Background(), f.claim, res.ReplyAt, res.DigestAt, res.ReplyID))
-	f.claimAt(t, res.ReplyAt.Add(2*time.Hour))
+	f.claimAt(t, res.ReplyAt.Add(30*time.Minute))
 }
 
 func (f *checkinFixture) host(spawn checkinSpawner) checkinHost {
@@ -826,7 +826,7 @@ func TestRunCheckin_DigestAtIsBeforeTheTurn(t *testing.T) {
 	assert.Equal(t, checkinRunNow, res.DigestAt)
 	assert.Equal(t, checkinRunNow.Add(7*time.Minute), res.ReplyAt)
 	f.finishAndClaimNext(t, res)
-	assert.Equal(t, checkinRunNow.Add(7*time.Minute+2*time.Hour), f.claim.Slot)
+	assert.Equal(t, checkinRunNow.Add(37*time.Minute), f.claim.Slot)
 	since, err := db.WatchmanCheckinSince(context.Background(), f.d, f.goal, f.claim.Slot)
 	require.NoError(t, err)
 	assert.False(t, since.After(changedAt), "next digest starts at %s, after the change at %s", since, changedAt)

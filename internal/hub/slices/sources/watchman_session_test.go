@@ -419,27 +419,29 @@ func TestWatchmanSessionSlice_Merging(t *testing.T) {
 	}
 }
 
-// The record carries the effective check-in interval: the default 2h until
+// The record carries the effective check-in interval: the default 30m until
 // the project saves its own.
 func TestWatchmanSessionSlice_CheckinEvery(t *testing.T) {
 	r := newWatchmanRig(t)
-	if got := r.record().CheckinEvery; got != "2h" {
+	if got := r.record().CheckinEvery; got != "30m" {
 		t.Errorf("default check-in %q", got)
 	}
-	r.changed("watchman_project_settings", func() {
-		if _, err := db.SetWatchmanProjectSetting(r.d, r.bench, "checkin_every", "1h", time.Now()); err != nil {
+	for _, every := range []string{"1h", "15m", "30m"} {
+		r.changed("watchman_project_settings", func() {
+			if _, err := db.SetWatchmanProjectSetting(r.d, r.bench, "checkin_every", every, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if got := r.record().CheckinEvery; got != every {
+			t.Errorf("saved check-in %q, want %q", got, every)
+		}
+		items, err := r.src.Items(context.Background())
+		if err != nil {
 			t.Fatal(err)
 		}
-	})
-	if got := r.record().CheckinEvery; got != "1h" {
-		t.Errorf("saved check-in %q", got)
-	}
-	items, err := r.src.Items(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(items[0].Payload), `"checkin_every":"1h"`) {
-		t.Errorf("%s lacks checkin_every", items[0].Payload)
+		if !strings.Contains(string(items[0].Payload), `"checkin_every":"`+every+`"`) {
+			t.Errorf("%s lacks checkin_every %s", items[0].Payload, every)
+		}
 	}
 }
 

@@ -50,6 +50,7 @@ type taskData struct {
 func (data *goalData) addProgress(p Progress, working map[int64]bool, loc *time.Location) {
 	data.Progress = &progressData{CriteriaMet: p.Met, CriteriaTotal: p.Total, TasksMerged: p.Merged, TasksTotal: p.Tasks,
 		Running: p.Running, RoundsToday: p.RoundsToday, Decisions: p.Decisions, Corrections: p.Corrections}
+	data.allTasks = p.Items
 	for _, it := range p.Items {
 		data.Tasks = append(data.Tasks, chatTask(it, working[it.SessionID]))
 	}
