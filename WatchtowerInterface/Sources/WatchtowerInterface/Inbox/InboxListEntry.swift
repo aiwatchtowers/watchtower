@@ -72,6 +72,12 @@ public struct InboxListEntry: Identifiable, Equatable, Sendable {
     /// An exploded row's ref.
     private let ref: RefFacts?
 
+    /// The row is one message (an inbox item).
+    public var isMessage: Bool { ref?.kind == .inboxItem }
+    /// One of the owner's Inbox rules raises the message (`RefFacts.top`):
+    /// it comes first among the messages.
+    public var top: Bool { ref?.top == true }
+
     /// The tools whose proposal is approved only with its content in view (a
     /// Confluence edit, an assistant connector call): their rows read "Review
     /// the edit" and offer no inline Approve. Fails closed: an approval with

@@ -147,7 +147,7 @@ func legacyCounts(ctx context.Context, tx *sql.Tx, t tree, now time.Time, today 
 			args []any
 			root bool
 		}{"messages", `SELECT COUNT(*) FROM (SELECT read_at FROM inbox_items WHERE ` + db.OpenInboxClause() + `
-			ORDER BY MAX(created_at, mentioned_at) DESC, id DESC LIMIT ?) WHERE read_at IS NULL OR read_at = ''`,
+			ORDER BY ` + db.OpenInboxOrder + ` LIMIT ?) WHERE read_at IS NULL OR read_at = ''`,
 			[]any{nowUTC, openMessageLimit}, true})
 	}
 	root, approvals := 0, notices

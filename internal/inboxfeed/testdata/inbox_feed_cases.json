@@ -34,7 +34,12 @@
           "waiting": 0
         }
       ],
-      "cards": []
+      "cards": [],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     }
   },
   {
@@ -331,7 +336,12 @@
           "actions": [],
           "ref_facts": []
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     }
   },
   {
@@ -431,7 +441,12 @@
           "actions": [],
           "ref_facts": []
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     }
   },
   {
@@ -513,7 +528,12 @@
           "actions": [],
           "ref_facts": []
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     }
   },
   {
@@ -882,7 +902,12 @@
             }
           ]
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 1
+      }
     }
   },
   {
@@ -980,7 +1005,12 @@
           "actions": [],
           "ref_facts": []
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     }
   },
   {
@@ -1079,7 +1109,12 @@
           "actions": [],
           "ref_facts": []
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     }
   },
   {
@@ -1162,7 +1197,12 @@
             "recipe_clipped": false
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     }
   },
   {
@@ -1247,7 +1287,12 @@
           "actions": [],
           "ref_facts": []
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     }
   },
   {
@@ -1441,7 +1486,12 @@
           "folder_id": 10,
           "count": 1
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     }
   },
   {
@@ -1528,7 +1578,12 @@
           "actions": [],
           "ref_facts": []
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     }
   },
   {
@@ -1654,7 +1709,12 @@
           "actions": [],
           "ref_facts": []
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     }
   },
   {
@@ -1744,7 +1804,12 @@
             "history": []
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     }
   },
   {
@@ -1787,7 +1852,12 @@
           "waiting": 0
         }
       ],
-      "cards": []
+      "cards": [],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     }
   },
   {
@@ -1877,7 +1947,12 @@
             "history": []
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     }
   },
   {
@@ -2022,7 +2097,12 @@
             "history": []
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 1
+      }
     }
   },
   {
@@ -2352,7 +2432,12 @@
             "history": []
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     }
   },
   {
@@ -2459,7 +2544,12 @@
           "folder_id": 1,
           "count": 2
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     }
   },
   {
@@ -2769,7 +2859,12 @@
             "recipe_clipped": false
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     }
   },
   {
@@ -2858,7 +2953,12 @@
             "recipe_clipped": false
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     }
   },
   {
@@ -2988,7 +3088,12 @@
             "recipe_clipped": false
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     }
   },
   {
@@ -3325,7 +3430,12 @@
             }
           ]
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     }
   },
   {
@@ -3491,7 +3601,12 @@
           "folder_id": 1,
           "count": 2
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     }
   },
   {
@@ -3869,7 +3984,12 @@
             "needs_workspace": true
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 2
+      }
     }
   },
   {
@@ -4139,7 +4259,12 @@
             "history": []
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     }
   },
   {
@@ -4305,7 +4430,12 @@
           ],
           "ref_facts": []
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     }
   },
   {
@@ -4539,7 +4669,12 @@
             "day_title": "Your day"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     }
   },
   {
@@ -4616,7 +4751,12 @@
             "day_title": "Your day"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     }
   },
   {
@@ -4693,7 +4833,12 @@
             "day_title": "Your day"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     }
   },
   {
@@ -4764,7 +4909,12 @@
             "day_title": "Your day"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     }
   },
   {
@@ -5043,7 +5193,12 @@
             "history": []
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 4
+      }
     }
   },
   {
@@ -5116,7 +5271,12 @@
             "history": []
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     }
   },
   {
@@ -5369,7 +5529,12 @@
             "recipe_clipped": false
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     }
   },
   {
@@ -5467,7 +5632,12 @@
           "actions": [],
           "ref_facts": []
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     }
   },
   {
@@ -5621,7 +5791,12 @@
           "actions": [],
           "ref_facts": []
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     }
   },
   {
@@ -5749,7 +5924,12 @@
             "recipe_clipped": false
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -5871,7 +6051,12 @@
             }
           ]
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -6133,7 +6318,12 @@
             "recipe_clipped": false
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 2
+      }
     },
     "desktop": true
   },
@@ -6273,7 +6463,12 @@
           "waiting": 2,
           "waiting_older": 2
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     }
   },
   {
@@ -6355,7 +6550,12 @@
             }
           ]
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true,
     "steps": [
@@ -6402,7 +6602,12 @@
               "waiting": 0
             }
           ],
-          "cards": []
+          "cards": [],
+          "setup": {
+            "state": "new",
+            "fresh_start": "none",
+            "waiting": 0
+          }
         }
       }
     ]
@@ -6486,7 +6691,12 @@
             }
           ]
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true,
     "steps": [
@@ -6534,7 +6744,12 @@
               "waiting": 0
             }
           ],
-          "cards": []
+          "cards": [],
+          "setup": {
+            "state": "new",
+            "fresh_start": "none",
+            "waiting": 0
+          }
         }
       }
     ]
@@ -6622,7 +6837,12 @@
             "surface": "main"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true,
     "steps": [
@@ -6662,7 +6882,12 @@
               "waiting": 0
             }
           ],
-          "cards": []
+          "cards": [],
+          "setup": {
+            "state": "new",
+            "fresh_start": "none",
+            "waiting": 0
+          }
         }
       }
     ]
@@ -6751,7 +6976,12 @@
             "surface": "main"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true,
     "steps": [
@@ -6791,7 +7021,12 @@
               "waiting": 0
             }
           ],
-          "cards": []
+          "cards": [],
+          "setup": {
+            "state": "new",
+            "fresh_start": "none",
+            "waiting": 0
+          }
         }
       }
     ]
@@ -6920,7 +7155,12 @@
             }
           ]
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -6983,7 +7223,12 @@
           "actions": [],
           "ref_facts": []
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true,
     "steps": [
@@ -7023,7 +7268,12 @@
               "waiting": 0
             }
           ],
-          "cards": []
+          "cards": [],
+          "setup": {
+            "state": "new",
+            "fresh_start": "none",
+            "waiting": 0
+          }
         }
       }
     ]
@@ -7413,7 +7663,12 @@
             }
           ]
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 1
+      }
     },
     "desktop": true
   },
@@ -7491,7 +7746,12 @@
             "day_title": "Your day"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -7592,7 +7852,12 @@
             "history": []
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 1
+      }
     },
     "desktop": true
   },
@@ -7720,7 +7985,12 @@
             "history": []
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -7850,7 +8120,12 @@
             "history": []
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 1
+      }
     },
     "desktop": true
   },
@@ -7952,7 +8227,12 @@
             "history": []
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true,
     "steps": [
@@ -8056,7 +8336,12 @@
                 "history": []
               }
             }
-          ]
+          ],
+          "setup": {
+            "state": "new",
+            "fresh_start": "none",
+            "waiting": 0
+          }
         }
       }
     ]
@@ -8156,7 +8441,12 @@
             "history": []
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true,
     "steps": [
@@ -8253,7 +8543,12 @@
                 "history": []
               }
             }
-          ]
+          ],
+          "setup": {
+            "state": "new",
+            "fresh_start": "none",
+            "waiting": 0
+          }
         }
       },
       {
@@ -8349,7 +8644,12 @@
                 "history": []
               }
             }
-          ]
+          ],
+          "setup": {
+            "state": "new",
+            "fresh_start": "none",
+            "waiting": 0
+          }
         }
       }
     ]
@@ -8451,7 +8751,12 @@
             "history": []
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 1
+      }
     },
     "desktop": true,
     "steps": [
@@ -8491,7 +8796,12 @@
               "waiting": 0
             }
           ],
-          "cards": []
+          "cards": [],
+          "setup": {
+            "state": "new",
+            "fresh_start": "none",
+            "waiting": 0
+          }
         }
       }
     ]
@@ -8655,7 +8965,12 @@
             "history": []
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 3
+      }
     },
     "desktop": true,
     "steps": [
@@ -8755,7 +9070,12 @@
                 "history": []
               }
             }
-          ]
+          ],
+          "setup": {
+            "state": "new",
+            "fresh_start": "none",
+            "waiting": 1
+          }
         }
       },
       {
@@ -8794,7 +9114,12 @@
               "waiting": 0
             }
           ],
-          "cards": []
+          "cards": [],
+          "setup": {
+            "state": "new",
+            "fresh_start": "none",
+            "waiting": 0
+          }
         }
       }
     ]
@@ -8958,7 +9283,12 @@
             "history": []
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 3
+      }
     },
     "desktop": true,
     "steps": [
@@ -9088,7 +9418,12 @@
                 "history": []
               }
             }
-          ]
+          ],
+          "setup": {
+            "state": "new",
+            "fresh_start": "none",
+            "waiting": 2
+          }
         }
       }
     ]
@@ -9217,7 +9552,12 @@
             "history": []
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -9347,7 +9687,12 @@
           "actions": [],
           "ref_facts": []
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -9418,7 +9763,12 @@
           "actions": [],
           "ref_facts": []
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true,
     "steps": [
@@ -9463,7 +9813,12 @@
               "waiting": 0
             }
           ],
-          "cards": []
+          "cards": [],
+          "setup": {
+            "state": "new",
+            "fresh_start": "none",
+            "waiting": 0
+          }
         }
       }
     ]
@@ -9535,7 +9890,12 @@
           "actions": [],
           "ref_facts": []
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true,
     "steps": [
@@ -9580,7 +9940,12 @@
               "waiting": 0
             }
           ],
-          "cards": []
+          "cards": [],
+          "setup": {
+            "state": "new",
+            "fresh_start": "none",
+            "waiting": 0
+          }
         }
       }
     ]
@@ -9680,7 +10045,12 @@
           "actions": [],
           "ref_facts": []
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true,
     "steps": [
@@ -9753,7 +10123,12 @@
               "actions": [],
               "ref_facts": []
             }
-          ]
+          ],
+          "setup": {
+            "state": "new",
+            "fresh_start": "none",
+            "waiting": 0
+          }
         }
       },
       {
@@ -9797,7 +10172,12 @@
               "waiting": 0
             }
           ],
-          "cards": []
+          "cards": [],
+          "setup": {
+            "state": "new",
+            "fresh_start": "none",
+            "waiting": 0
+          }
         }
       },
       {
@@ -9864,7 +10244,12 @@
               "actions": [],
               "ref_facts": []
             }
-          ]
+          ],
+          "setup": {
+            "state": "new",
+            "fresh_start": "none",
+            "waiting": 0
+          }
         }
       },
       {
@@ -9908,7 +10293,12 @@
               "waiting": 0
             }
           ],
-          "cards": []
+          "cards": [],
+          "setup": {
+            "state": "new",
+            "fresh_start": "none",
+            "waiting": 0
+          }
         }
       }
     ]
@@ -10041,7 +10431,12 @@
           "actions": [],
           "ref_facts": []
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -10199,7 +10594,12 @@
             }
           ]
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -10270,7 +10670,12 @@
           "actions": [],
           "ref_facts": []
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true,
     "steps": [
@@ -10339,7 +10744,12 @@
               "actions": [],
               "ref_facts": []
             }
-          ]
+          ],
+          "setup": {
+            "state": "new",
+            "fresh_start": "none",
+            "waiting": 0
+          }
         }
       }
     ]
@@ -10411,7 +10821,12 @@
           "actions": [],
           "ref_facts": []
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true,
     "steps": [
@@ -10456,7 +10871,12 @@
               "waiting": 0
             }
           ],
-          "cards": []
+          "cards": [],
+          "setup": {
+            "state": "new",
+            "fresh_start": "none",
+            "waiting": 0
+          }
         }
       }
     ]
@@ -10614,7 +11034,12 @@
           "actions": [],
           "ref_facts": []
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -10750,7 +11175,12 @@
             "surface": "main"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -10850,7 +11280,12 @@
             "surface": "automation"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -10984,7 +11419,12 @@
             "surface": "main"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -11071,7 +11511,12 @@
             "surface": "automation"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -11170,7 +11615,12 @@
             "history": []
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -11269,7 +11719,12 @@
             "history": []
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true,
     "steps": [
@@ -11366,7 +11821,12 @@
                 "history": []
               }
             }
-          ]
+          ],
+          "setup": {
+            "state": "new",
+            "fresh_start": "none",
+            "waiting": 0
+          }
         }
       }
     ]
@@ -11438,7 +11898,12 @@
           "actions": [],
           "ref_facts": []
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -11525,7 +11990,12 @@
             "surface": "main"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -11596,7 +12066,12 @@
           "actions": [],
           "ref_facts": []
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -11668,7 +12143,12 @@
           "actions": [],
           "ref_facts": []
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -11755,7 +12235,12 @@
             "surface": "main"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -11842,7 +12327,12 @@
             "surface": "inbox"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -11943,7 +12433,12 @@
             "history": []
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 1
+      }
     },
     "desktop": true
   },
@@ -12075,7 +12570,12 @@
             "history": []
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 2
+      }
     },
     "desktop": true
   },
@@ -12224,7 +12724,12 @@
             "surface": "inbox"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 1
+      }
     },
     "desktop": true
   },
@@ -12325,7 +12830,12 @@
             "history": []
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 1
+      }
     },
     "desktop": true,
     "steps": [
@@ -12365,7 +12875,12 @@
               "waiting": 0
             }
           ],
-          "cards": []
+          "cards": [],
+          "setup": {
+            "state": "new",
+            "fresh_start": "none",
+            "waiting": 0
+          }
         }
       }
     ]
@@ -12467,7 +12982,12 @@
             "history": []
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 1
+      }
     },
     "desktop": true,
     "steps": [
@@ -12614,7 +13134,12 @@
                 "surface": "inbox"
               }
             }
-          ]
+          ],
+          "setup": {
+            "state": "new",
+            "fresh_start": "none",
+            "waiting": 1
+          }
         }
       },
       {
@@ -12713,7 +13238,12 @@
                 "history": []
               }
             }
-          ]
+          ],
+          "setup": {
+            "state": "new",
+            "fresh_start": "none",
+            "waiting": 1
+          }
         }
       }
     ]
@@ -12816,7 +13346,12 @@
             "history": []
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 1
+      }
     },
     "desktop": true
   },
@@ -12919,7 +13454,12 @@
             "history": []
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 1
+      }
     },
     "desktop": true
   },
@@ -12962,7 +13502,12 @@
           "waiting": 0
         }
       ],
-      "cards": []
+      "cards": [],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 1
+      }
     },
     "desktop": true
   },
@@ -13063,7 +13608,12 @@
             "history": []
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 1
+      }
     },
     "desktop": true
   },
@@ -13164,7 +13714,12 @@
             "history": []
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 1
+      }
     },
     "desktop": true
   },
@@ -13250,7 +13805,12 @@
             }
           ]
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true,
     "steps": [
@@ -13297,7 +13857,12 @@
               "waiting": 0
             }
           ],
-          "cards": []
+          "cards": [],
+          "setup": {
+            "state": "new",
+            "fresh_start": "none",
+            "waiting": 0
+          }
         }
       }
     ]
@@ -13381,7 +13946,12 @@
             }
           ]
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true,
     "steps": [
@@ -13429,7 +13999,12 @@
               "waiting": 0
             }
           ],
-          "cards": []
+          "cards": [],
+          "setup": {
+            "state": "new",
+            "fresh_start": "none",
+            "waiting": 0
+          }
         }
       }
     ]
@@ -13532,7 +14107,12 @@
             "day_title": "Your day"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -13571,7 +14151,12 @@
           "waiting": 0
         }
       ],
-      "cards": []
+      "cards": [],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true,
     "steps": [
@@ -13640,7 +14225,12 @@
                 "day_title": "Your day"
               }
             }
-          ]
+          ],
+          "setup": {
+            "state": "new",
+            "fresh_start": "none",
+            "waiting": 0
+          }
         }
       }
     ]
@@ -13686,7 +14276,12 @@
           "waiting": 0
         }
       ],
-      "cards": []
+      "cards": [],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -13759,7 +14354,12 @@
             "day_title": "Your day"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -13994,7 +14594,12 @@
             }
           ]
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 1
+      }
     },
     "desktop": true
   },
@@ -14033,7 +14638,12 @@
           "waiting": 0
         }
       ],
-      "cards": []
+      "cards": [],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true,
     "steps": [
@@ -14133,7 +14743,12 @@
                 "history": []
               }
             }
-          ]
+          ],
+          "setup": {
+            "state": "new",
+            "fresh_start": "none",
+            "waiting": 1
+          }
         }
       }
     ]
@@ -14236,7 +14851,12 @@
             "history": []
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 1
+      }
     },
     "desktop": true
   },
@@ -14281,7 +14901,12 @@
           "waiting": 0
         }
       ],
-      "cards": []
+      "cards": [],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -14383,7 +15008,12 @@
             "history": []
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 1
+      }
     },
     "desktop": true,
     "steps": [
@@ -14423,7 +15053,12 @@
               "waiting": 0
             }
           ],
-          "cards": []
+          "cards": [],
+          "setup": {
+            "state": "new",
+            "fresh_start": "none",
+            "waiting": 0
+          }
         }
       }
     ]
@@ -14494,7 +15129,12 @@
             "day_title": "Your day"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -14695,7 +15335,12 @@
             "day_title": "Your day"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -14896,7 +15541,12 @@
             "history": []
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -15004,7 +15654,12 @@
             "day_title": "Your day"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -15091,7 +15746,12 @@
             "surface": "main"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -15162,7 +15822,12 @@
           "actions": [],
           "ref_facts": []
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -15233,7 +15898,12 @@
           "actions": [],
           "ref_facts": []
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -15347,7 +16017,12 @@
             "history": []
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -15448,7 +16123,12 @@
             "history": []
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 1
+      }
     },
     "desktop": true
   },
@@ -15518,7 +16198,12 @@
             "day_title": "Your day"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -15631,7 +16316,12 @@
             "day_title": "Your day"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -15670,7 +16360,12 @@
           "waiting": 0
         }
       ],
-      "cards": []
+      "cards": [],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -15771,7 +16466,12 @@
             "history": []
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 1
+      }
     },
     "desktop": true
   },
@@ -15871,7 +16571,12 @@
             "history": []
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -16034,7 +16739,12 @@
             "history": []
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -16528,7 +17238,12 @@
             "surface": "main"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -16660,7 +17375,12 @@
             "surface": "inbox"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -16741,7 +17461,12 @@
           ],
           "ref_facts": []
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -16913,7 +17638,12 @@
             "surface": "inbox"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -17040,7 +17770,12 @@
             "surface": "inbox"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -17127,7 +17862,12 @@
             "surface": "inbox"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -17244,7 +17984,12 @@
             "surface": "inbox"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -17386,7 +18131,12 @@
           ],
           "ref_facts": []
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -17484,7 +18234,12 @@
           ],
           "ref_facts": []
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -17651,7 +18406,12 @@
             }
           ]
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 1
+      }
     },
     "desktop": true
   },
@@ -17739,7 +18499,12 @@
             "day_title": "Your day"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -17872,7 +18637,12 @@
             "surface": "main"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -18161,7 +18931,12 @@
             "surface": "main"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -18340,7 +19115,12 @@
             "surface": "main"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -18522,7 +19302,12 @@
             "surface": "main"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -18750,7 +19535,12 @@
             "surface": "main"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -18956,7 +19746,12 @@
             "surface": "main"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -19083,7 +19878,12 @@
             }
           ]
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -19262,7 +20062,12 @@
             "surface": "main"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -19441,7 +20246,12 @@
             "surface": "main"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -19917,7 +20727,12 @@
             "surface": "main"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 4
+      }
     },
     "desktop": true,
     "steps": [
@@ -20372,7 +21187,12 @@
                 "surface": "main"
               }
             }
-          ]
+          ],
+          "setup": {
+            "state": "new",
+            "fresh_start": "none",
+            "waiting": 4
+          }
         }
       }
     ]
@@ -20535,7 +21355,12 @@
             "history": []
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 2
+      }
     },
     "desktop": true
   },
@@ -20650,7 +21475,12 @@
             "surface": "main"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -20918,7 +21748,12 @@
             }
           ]
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -21417,7 +22252,12 @@
           "actions": [],
           "ref_facts": []
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 2
+      }
     },
     "desktop": true
   },
@@ -21912,7 +22752,12 @@
             "day_title": "3 meetings · 1 urgent"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 2
+      }
     },
     "desktop": true
   },
@@ -22389,7 +23234,12 @@
             "day_title": "3 meetings · 1 urgent"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 2
+      }
     },
     "desktop": true
   },
@@ -22727,7 +23577,12 @@
             "day_title": "Your day"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 2
+      }
     },
     "desktop": true
   },
@@ -23204,7 +24059,12 @@
             "day_title": "3 meetings · 1 urgent"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 2
+      }
     },
     "desktop": true
   },
@@ -23682,7 +24542,12 @@
             "day_title": "3 meetings · 1 urgent"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 2
+      }
     },
     "desktop": true
   },
@@ -23790,7 +24655,12 @@
           ],
           "ref_facts": []
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -24267,7 +25137,12 @@
             "day_title": "3 meetings · 1 urgent"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 2
+      }
     },
     "desktop": true,
     "steps": [
@@ -24717,7 +25592,12 @@
                 "day_title": "3 meetings · 1 urgent"
               }
             }
-          ]
+          ],
+          "setup": {
+            "state": "new",
+            "fresh_start": "none",
+            "waiting": 2
+          }
         }
       }
     ]
@@ -25195,7 +26075,12 @@
             "day_title": "3 meetings · 1 urgent"
           }
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 2
+      }
     },
     "desktop": true,
     "steps": [
@@ -25645,7 +26530,12 @@
                 "day_title": "3 meetings · 1 urgent"
               }
             }
-          ]
+          ],
+          "setup": {
+            "state": "new",
+            "fresh_start": "none",
+            "waiting": 2
+          }
         }
       }
     ]
@@ -25880,7 +26770,12 @@
           "actions": [],
           "ref_facts": []
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
   },
@@ -25951,7 +26846,12 @@
           "actions": [],
           "ref_facts": []
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true,
     "steps": [
@@ -26019,7 +26919,12 @@
               "actions": [],
               "ref_facts": []
             }
-          ]
+          ],
+          "setup": {
+            "state": "new",
+            "fresh_start": "none",
+            "waiting": 0
+          }
         }
       }
     ]
@@ -26110,8 +27015,574 @@
             }
           ]
         }
-      ]
+      ],
+      "setup": {
+        "state": "new",
+        "fresh_start": "none",
+        "waiting": 0
+      }
     },
     "desktop": true
+  },
+  {
+    "name": "rules_folded_leave_an_old_card",
+    "now": "2026-11-16T12:00:00Z",
+    "seed": [
+      "INSERT INTO automations (id, slug, scope, path, name, enabled, disabled_reason, origin, builtin_id) VALUES (1, 'waiting-for-me', 'personal', '/recipes/waiting-for-me.md', 'Waiting for me', 1, '', 'builtin', 'waiting-for-me')",
+      "INSERT INTO automation_runs (id, automation_id, trigger, status) VALUES (1, 1, 'sync', 'succeeded')",
+      "INSERT INTO users (id, name, display_name) VALUES ('U1', 'colleague-a', 'Colleague A')",
+      "INSERT INTO channels (id, name, type) VALUES ('C1', 'general', 'public')",
+      "INSERT INTO inbox_rules (rule_key, action, label, origin) VALUES ('k1', 'fold', 'Standup bot', 'words'), ('k2', 'top', 'My lead', 'words')",
+      "UPDATE inbox_setup SET state = 'rules', fresh_start = 'done', fresh_start_at = 1794000000",
+      "INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type, snippet, created_at, rule_action, rule_key) VALUES (1, 'C1', '1.1', 'U1', 'mention', 'Text 1', '2026-11-16T11:00:00Z', '', '')",
+      "INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type, snippet, created_at, rule_action, rule_key) VALUES (2, 'C1', '2.1', 'U1', 'mention', 'Text 2', '2026-11-16T10:00:00Z', 'fold', 'k1')",
+      "INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type, snippet, created_at, rule_action, rule_key) VALUES (3, 'C1', '3.1', 'U1', 'mention', 'Text 3', '2026-11-16T09:00:00Z', 'top', 'k2')",
+      "INSERT INTO automation_outputs (id, automation_id, run_id, kind, title, body, priority, created_at, blocks_json, output_key, content_hash, written_at, changed_at) VALUES (1, 1, 1, 'inbox', 'Waiting for me', 'Stored.', 'medium', '2026-11-16T08:00:00Z', '{\"v\":1,\"blocks\":[{\"type\":\"list\",\"rows\":[{\"title\":\"Row 1\",\"subtitle\":\"Text 1\",\"actions\":[],\"ref\":{\"kind\":\"inbox_item\",\"id\":1}},{\"title\":\"Row 2\",\"subtitle\":\"Text 2\",\"actions\":[],\"ref\":{\"kind\":\"inbox_item\",\"id\":2}},{\"title\":\"Row 3\",\"subtitle\":\"Text 3\",\"actions\":[],\"ref\":{\"kind\":\"inbox_item\",\"id\":3}}],\"empty\":\"Nobody is waiting on you\"}]}', 'waiting', 'w', '2026-11-16T08:00:00Z', '2026-11-16T08:00:00Z')"
+    ],
+    "opts": {},
+    "expect": {
+      "v": 1,
+      "built_at": "",
+      "folders": [
+        {
+          "id": 1,
+          "kind": "root",
+          "slug": "inbox",
+          "title": "Inbox",
+          "icon": "",
+          "position": 0,
+          "hidden": false,
+          "own_hidden": false,
+          "count": 2,
+          "waiting": 2
+        },
+        {
+          "id": 2,
+          "kind": "approvals",
+          "slug": "needs-approval",
+          "title": "Needs approval",
+          "icon": "",
+          "parent_id": 1,
+          "position": 0,
+          "hidden": false,
+          "own_hidden": false,
+          "count": 0,
+          "waiting": 0
+        }
+      ],
+      "cards": [
+        {
+          "id": "o1",
+          "folder_id": 1,
+          "card_kind": "artifact",
+          "title": "Waiting for me",
+          "source_line": "Waiting for me",
+          "preview": "Row 3 — Text 3 Row 1 — Text 1",
+          "stamp": "2026-11-16T08:00:00Z",
+          "living": true,
+          "unread": true,
+          "priority": "medium",
+          "pinned": true,
+          "waiting": 2,
+          "group": "waiting",
+          "automation": {
+            "id": 1,
+            "name": "Waiting for me",
+            "builtin_id": "waiting-for-me",
+            "run_id": 1
+          },
+          "blocks": "{\"v\":1,\"blocks\":[{\"type\":\"list\",\"rows\":[{\"title\":\"Row 3\",\"subtitle\":\"Text 3\",\"actions\":[],\"ref\":{\"kind\":\"inbox_item\",\"id\":3}},{\"title\":\"Row 1\",\"subtitle\":\"Text 1\",\"actions\":[],\"ref\":{\"kind\":\"inbox_item\",\"id\":1}}],\"empty\":\"Nobody is waiting on you\"}]}",
+          "body": "- Row 3 — Text 3\n- Row 1 — Text 1",
+          "body_clipped": false,
+          "link": "",
+          "content_hash": "w",
+          "actions": [],
+          "ref_facts": [
+            {
+              "kind": "inbox_item",
+              "id": 3,
+              "open": true,
+              "waits": true,
+              "reply": false,
+              "reply_waiting": false,
+              "link": "",
+              "trigger_type": "mention",
+              "custom": false,
+              "linked_target_id": 0,
+              "idea_kind": "",
+              "idea_status": "",
+              "title": "Row 3",
+              "subtitle": "Text 3",
+              "stamp": "2026-11-16T09:00:00Z",
+              "top": true
+            },
+            {
+              "kind": "inbox_item",
+              "id": 1,
+              "open": true,
+              "waits": true,
+              "reply": false,
+              "reply_waiting": false,
+              "link": "",
+              "trigger_type": "mention",
+              "custom": false,
+              "linked_target_id": 0,
+              "idea_kind": "",
+              "idea_status": "",
+              "title": "Row 1",
+              "subtitle": "Text 1",
+              "stamp": "2026-11-16T11:00:00Z"
+            }
+          ]
+        },
+        {
+          "id": "legacy:folded",
+          "folder_id": 1,
+          "card_kind": "legacy",
+          "title": "Folded by your rules",
+          "source_line": "Mentions, DMs and replies",
+          "preview": "1 folded",
+          "stamp": "2026-11-16T10:00:00Z",
+          "living": false,
+          "unread": false,
+          "priority": "medium",
+          "pinned": false,
+          "group": "folded",
+          "blocks": "",
+          "body": "",
+          "body_clipped": false,
+          "link": "",
+          "content_hash": "",
+          "actions": [],
+          "ref_facts": [
+            {
+              "kind": "inbox_item",
+              "id": 2,
+              "open": true,
+              "waits": false,
+              "reply": false,
+              "reply_waiting": false,
+              "link": "",
+              "trigger_type": "mention",
+              "custom": false,
+              "linked_target_id": 0,
+              "idea_kind": "",
+              "idea_status": "",
+              "stamp": "2026-11-16T10:00:00Z"
+            }
+          ],
+          "legacy": {
+            "kind": "messages",
+            "items": [
+              {
+                "ref_kind": "inbox_item",
+                "id": 2,
+                "title": "Text 2",
+                "subtitle": "Colleague A · #general",
+                "preview": "",
+                "stamp": "2026-11-16T10:00:00Z",
+                "end": "",
+                "unread": false,
+                "high": false,
+                "stopped": false,
+                "done": false,
+                "date": "",
+                "rule": "Standup bot"
+              }
+            ],
+            "attention": [],
+            "history": []
+          }
+        }
+      ],
+      "setup": {
+        "state": "rules",
+        "fresh_start": "done",
+        "fresh_start_at": 1794000000,
+        "waiting": 2
+      },
+      "folded": 1
+    }
+  },
+  {
+    "name": "rules_unfolded_item_rebuilds_the_card",
+    "now": "2026-11-16T12:00:00Z",
+    "seed": [
+      "INSERT INTO automations (id, slug, scope, path, name, enabled, disabled_reason, origin, builtin_id) VALUES (1, 'waiting-for-me', 'personal', '/recipes/waiting-for-me.md', 'Waiting for me', 1, '', 'builtin', 'waiting-for-me')",
+      "INSERT INTO automation_runs (id, automation_id, trigger, status) VALUES (1, 1, 'sync', 'succeeded')",
+      "INSERT INTO users (id, name, display_name) VALUES ('U1', 'colleague-a', 'Colleague A')",
+      "INSERT INTO channels (id, name, type) VALUES ('C1', 'general', 'public')",
+      "INSERT INTO inbox_rules (rule_key, action, label, origin) VALUES ('k1', 'fold', 'Standup bot', 'words'), ('k2', 'top', 'My lead', 'words')",
+      "UPDATE inbox_setup SET state = 'rules', fresh_start = 'done', fresh_start_at = 1794000000",
+      "INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type, snippet, created_at, rule_action, rule_key) VALUES (1, 'C1', '1.1', 'U1', 'mention', 'Text 1', '2026-11-16T11:00:00Z', '', '')",
+      "INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type, snippet, created_at, rule_action, rule_key) VALUES (2, 'C1', '2.1', 'U1', 'mention', 'Text 2', '2026-11-16T10:00:00Z', '', '')",
+      "INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type, snippet, created_at, rule_action, rule_key) VALUES (3, 'C1', '3.1', 'U1', 'mention', 'Text 3', '2026-11-16T09:00:00Z', 'fold', 'k1')",
+      "INSERT INTO automation_outputs (id, automation_id, run_id, kind, title, body, priority, created_at, blocks_json, output_key, content_hash, written_at, changed_at) VALUES (1, 1, 1, 'inbox', 'Waiting for me', 'Stored.', 'medium', '2026-11-16T08:00:00Z', '{\"v\":1,\"blocks\":[{\"type\":\"list\",\"rows\":[{\"title\":\"Row 1\",\"subtitle\":\"Text 1\",\"actions\":[],\"ref\":{\"kind\":\"inbox_item\",\"id\":1}}],\"empty\":\"Nobody is waiting on you\"}]}', 'waiting', 'w', '2026-11-16T08:00:00Z', '2026-11-16T08:00:00Z')"
+    ],
+    "opts": {},
+    "expect": {
+      "v": 1,
+      "built_at": "",
+      "folders": [
+        {
+          "id": 1,
+          "kind": "root",
+          "slug": "inbox",
+          "title": "Inbox",
+          "icon": "",
+          "position": 0,
+          "hidden": false,
+          "own_hidden": false,
+          "count": 2,
+          "waiting": 2
+        },
+        {
+          "id": 2,
+          "kind": "approvals",
+          "slug": "needs-approval",
+          "title": "Needs approval",
+          "icon": "",
+          "parent_id": 1,
+          "position": 0,
+          "hidden": false,
+          "own_hidden": false,
+          "count": 0,
+          "waiting": 0
+        }
+      ],
+      "cards": [
+        {
+          "id": "o1",
+          "folder_id": 1,
+          "card_kind": "artifact",
+          "title": "Waiting for me",
+          "source_line": "Waiting for me",
+          "preview": "Colleague A in #general — Text 1 [1 h] Colleague A in #general — Text 2 [2 h]",
+          "stamp": "2026-11-16T08:00:00Z",
+          "living": true,
+          "unread": true,
+          "priority": "medium",
+          "pinned": true,
+          "waiting": 2,
+          "group": "waiting",
+          "automation": {
+            "id": 1,
+            "name": "Waiting for me",
+            "builtin_id": "waiting-for-me",
+            "run_id": 1
+          },
+          "blocks": "{\"v\":1,\"blocks\":[{\"type\":\"list\",\"rows\":[{\"title\":\"Colleague A in #general\",\"subtitle\":\"Text 1\",\"badge\":{\"text\":\"1 h\"},\"actions\":[],\"ref\":{\"kind\":\"inbox_item\",\"id\":1}},{\"title\":\"Colleague A in #general\",\"subtitle\":\"Text 2\",\"badge\":{\"text\":\"2 h\"},\"actions\":[],\"ref\":{\"kind\":\"inbox_item\",\"id\":2}}],\"empty\":\"Nobody is waiting on you\"}]}",
+          "body": "- Colleague A in #general — Text 1 [1 h]\n- Colleague A in #general — Text 2 [2 h]",
+          "body_clipped": false,
+          "link": "",
+          "content_hash": "w",
+          "unwritten": true,
+          "actions": [],
+          "ref_facts": [
+            {
+              "kind": "inbox_item",
+              "id": 1,
+              "open": true,
+              "waits": true,
+              "reply": false,
+              "reply_waiting": false,
+              "link": "",
+              "trigger_type": "mention",
+              "custom": false,
+              "linked_target_id": 0,
+              "idea_kind": "",
+              "idea_status": "",
+              "title": "Colleague A in #general",
+              "subtitle": "Text 1",
+              "stamp": "2026-11-16T11:00:00Z"
+            },
+            {
+              "kind": "inbox_item",
+              "id": 2,
+              "open": true,
+              "waits": true,
+              "reply": false,
+              "reply_waiting": false,
+              "link": "",
+              "trigger_type": "mention",
+              "custom": false,
+              "linked_target_id": 0,
+              "idea_kind": "",
+              "idea_status": "",
+              "title": "Colleague A in #general",
+              "subtitle": "Text 2",
+              "stamp": "2026-11-16T10:00:00Z"
+            }
+          ]
+        },
+        {
+          "id": "legacy:folded",
+          "folder_id": 1,
+          "card_kind": "legacy",
+          "title": "Folded by your rules",
+          "source_line": "Mentions, DMs and replies",
+          "preview": "1 folded",
+          "stamp": "2026-11-16T09:00:00Z",
+          "living": false,
+          "unread": false,
+          "priority": "medium",
+          "pinned": false,
+          "group": "folded",
+          "blocks": "",
+          "body": "",
+          "body_clipped": false,
+          "link": "",
+          "content_hash": "",
+          "actions": [],
+          "ref_facts": [
+            {
+              "kind": "inbox_item",
+              "id": 3,
+              "open": true,
+              "waits": false,
+              "reply": false,
+              "reply_waiting": false,
+              "link": "",
+              "trigger_type": "mention",
+              "custom": false,
+              "linked_target_id": 0,
+              "idea_kind": "",
+              "idea_status": "",
+              "stamp": "2026-11-16T09:00:00Z"
+            }
+          ],
+          "legacy": {
+            "kind": "messages",
+            "items": [
+              {
+                "ref_kind": "inbox_item",
+                "id": 3,
+                "title": "Text 3",
+                "subtitle": "Colleague A · #general",
+                "preview": "",
+                "stamp": "2026-11-16T09:00:00Z",
+                "end": "",
+                "unread": false,
+                "high": false,
+                "stopped": false,
+                "done": false,
+                "date": "",
+                "rule": "Standup bot"
+              }
+            ],
+            "attention": [],
+            "history": []
+          }
+        }
+      ],
+      "setup": {
+        "state": "rules",
+        "fresh_start": "done",
+        "fresh_start_at": 1794000000,
+        "waiting": 2
+      },
+      "folded": 1
+    }
+  },
+  {
+    "name": "rules_stand_in_messages",
+    "now": "2026-11-16T12:00:00Z",
+    "seed": [
+      "INSERT INTO users (id, name, display_name) VALUES ('U1', 'colleague-a', 'Colleague A')",
+      "INSERT INTO channels (id, name, type) VALUES ('C1', 'general', 'public')",
+      "INSERT INTO inbox_rules (rule_key, action, label, origin) VALUES ('k1', 'fold', 'Standup bot', 'words'), ('k2', 'top', 'My lead', 'words')",
+      "UPDATE inbox_setup SET state = 'rules', fresh_start = 'done', fresh_start_at = 1794000000",
+      "INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type, snippet, created_at, rule_action, rule_key) VALUES (1, 'C1', '1.1', 'U1', 'mention', 'Text 1', '2026-11-16T11:00:00Z', '', '')",
+      "INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type, snippet, created_at, rule_action, rule_key) VALUES (2, 'C1', '2.1', 'U1', 'mention', 'Text 2', '2026-11-16T10:00:00Z', 'fold', 'k1')",
+      "INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type, snippet, created_at, rule_action, rule_key) VALUES (3, 'C1', '3.1', 'U1', 'mention', 'Text 3', '2026-11-16T09:00:00Z', 'top', 'k2')"
+    ],
+    "opts": {},
+    "expect": {
+      "v": 1,
+      "built_at": "",
+      "folders": [
+        {
+          "id": 1,
+          "kind": "root",
+          "slug": "inbox",
+          "title": "Inbox",
+          "icon": "",
+          "position": 0,
+          "hidden": false,
+          "own_hidden": false,
+          "count": 2,
+          "waiting": 0
+        },
+        {
+          "id": 2,
+          "kind": "approvals",
+          "slug": "needs-approval",
+          "title": "Needs approval",
+          "icon": "",
+          "parent_id": 1,
+          "position": 0,
+          "hidden": false,
+          "own_hidden": false,
+          "count": 0,
+          "waiting": 0
+        }
+      ],
+      "cards": [
+        {
+          "id": "messages",
+          "folder_id": 1,
+          "card_kind": "legacy",
+          "title": "Messages",
+          "source_line": "Mentions, DMs and replies",
+          "preview": "2 waiting",
+          "stamp": "2026-11-16T11:00:00Z",
+          "living": false,
+          "unread": true,
+          "priority": "medium",
+          "pinned": false,
+          "group": "today",
+          "blocks": "",
+          "body": "",
+          "body_clipped": false,
+          "link": "",
+          "content_hash": "",
+          "actions": [],
+          "ref_facts": [
+            {
+              "kind": "inbox_item",
+              "id": 3,
+              "open": true,
+              "waits": true,
+              "reply": false,
+              "reply_waiting": false,
+              "link": "",
+              "trigger_type": "mention",
+              "custom": false,
+              "linked_target_id": 0,
+              "idea_kind": "",
+              "idea_status": "",
+              "stamp": "2026-11-16T09:00:00Z",
+              "top": true
+            },
+            {
+              "kind": "inbox_item",
+              "id": 1,
+              "open": true,
+              "waits": true,
+              "reply": false,
+              "reply_waiting": false,
+              "link": "",
+              "trigger_type": "mention",
+              "custom": false,
+              "linked_target_id": 0,
+              "idea_kind": "",
+              "idea_status": "",
+              "stamp": "2026-11-16T11:00:00Z"
+            }
+          ],
+          "legacy": {
+            "kind": "messages",
+            "items": [
+              {
+                "ref_kind": "inbox_item",
+                "id": 3,
+                "title": "Text 3",
+                "subtitle": "Colleague A · #general",
+                "preview": "",
+                "stamp": "2026-11-16T09:00:00Z",
+                "end": "",
+                "unread": true,
+                "high": false,
+                "stopped": false,
+                "done": false,
+                "date": ""
+              },
+              {
+                "ref_kind": "inbox_item",
+                "id": 1,
+                "title": "Text 1",
+                "subtitle": "Colleague A · #general",
+                "preview": "",
+                "stamp": "2026-11-16T11:00:00Z",
+                "end": "",
+                "unread": true,
+                "high": false,
+                "stopped": false,
+                "done": false,
+                "date": ""
+              }
+            ],
+            "attention": [],
+            "history": []
+          }
+        },
+        {
+          "id": "legacy:folded",
+          "folder_id": 1,
+          "card_kind": "legacy",
+          "title": "Folded by your rules",
+          "source_line": "Mentions, DMs and replies",
+          "preview": "1 folded",
+          "stamp": "2026-11-16T10:00:00Z",
+          "living": false,
+          "unread": false,
+          "priority": "medium",
+          "pinned": false,
+          "group": "folded",
+          "blocks": "",
+          "body": "",
+          "body_clipped": false,
+          "link": "",
+          "content_hash": "",
+          "actions": [],
+          "ref_facts": [
+            {
+              "kind": "inbox_item",
+              "id": 2,
+              "open": true,
+              "waits": false,
+              "reply": false,
+              "reply_waiting": false,
+              "link": "",
+              "trigger_type": "mention",
+              "custom": false,
+              "linked_target_id": 0,
+              "idea_kind": "",
+              "idea_status": "",
+              "stamp": "2026-11-16T10:00:00Z"
+            }
+          ],
+          "legacy": {
+            "kind": "messages",
+            "items": [
+              {
+                "ref_kind": "inbox_item",
+                "id": 2,
+                "title": "Text 2",
+                "subtitle": "Colleague A · #general",
+                "preview": "",
+                "stamp": "2026-11-16T10:00:00Z",
+                "end": "",
+                "unread": false,
+                "high": false,
+                "stopped": false,
+                "done": false,
+                "date": "",
+                "rule": "Standup bot"
+              }
+            ],
+            "attention": [],
+            "history": []
+          }
+        }
+      ],
+      "setup": {
+        "state": "rules",
+        "fresh_start": "done",
+        "fresh_start_at": 1794000000,
+        "waiting": 2
+      },
+      "folded": 1
+    }
   }
 ]

@@ -11,6 +11,7 @@ import (
 
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/inboxrules"
 )
 
 // The D23 local-store reads for automations (spec
@@ -125,6 +126,8 @@ type inboxItemResult struct {
 	ReadAt       string `json:"read_at"`
 	CreatedAt    string `json:"created_at"`
 	UpdatedAt    string `json:"updated_at"`
+	// Folded: a rule of the owner's folds the item.
+	Folded bool `json:"folded"`
 }
 
 // NewListInbox lists the owner's attention inbox (inbox_items), newest
@@ -133,7 +136,8 @@ func NewListInbox() *Tool {
 	return &Tool{
 		Name: "list_inbox",
 		Description: "List the owner's attention inbox — items that need them across Slack, Jira, calendar and email — newest first. " +
-			"Defaults to pending items; filter with status, priority, trigger_type and since. Archived items are never listed.",
+			"Defaults to pending items; filter with status, priority, trigger_type and since. Archived items are never listed. " +
+			"folded marks an item one of the owner's Inbox rules folds: it is open but does not wait on them.",
 		InputSchema: mustSchema[listInboxArgs]("list_inbox"),
 		Access:      AccessRead,
 		CompanyData: true,
@@ -162,7 +166,7 @@ func NewListInbox() *Tool {
 					ID: it.ID, TriggerType: it.TriggerType, ItemClass: it.ItemClass, Status: it.Status, Priority: it.Priority,
 					Snippet: it.Snippet, WhyMatters: it.WhyMatters, Permalink: it.Permalink, ChannelID: it.ChannelID,
 					SenderUserID: it.SenderUserID, SnoozeUntil: it.SnoozeUntil, TargetID: it.TargetID, ReadAt: it.ReadAt,
-					CreatedAt: it.CreatedAt, UpdatedAt: it.UpdatedAt,
+					CreatedAt: it.CreatedAt, UpdatedAt: it.UpdatedAt, Folded: it.RuleAction == inboxrules.ActionFold,
 				})
 			}
 			return map[string]any{"items": out}, nil

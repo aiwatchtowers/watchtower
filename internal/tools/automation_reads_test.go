@@ -593,3 +593,17 @@ func TestMemoryOpen_NoAccessBumpOnAutomationSurface(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, statsRows(t, database), "the main chat's open still bumps")
 }
+
+// The items a rule folds are listed, marked.
+func TestListInbox_MarksFolded(t *testing.T) {
+	d, reg := automationReadsRegistry(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	seedInboxItem(t, d, "1", "pending", "high", "mention", now.Add(-2*time.Hour), false)
+	seedInboxItem(t, d, "2", "pending", "high", "mention", now.Add(-time.Hour), false)
+	mustExec(t, d, `UPDATE inbox_items SET rule_action = 'fold' WHERE message_ts = '2'`)
+	var got inboxListResult
+	callAutomationRead(t, reg, "list_inbox", `{}`, &got)
+	require.Equal(t, []string{"2", "1"}, inboxTS(got))
+	assert.Equal(t, true, got.Items[0]["folded"])
+	assert.Equal(t, false, got.Items[1]["folded"])
+}

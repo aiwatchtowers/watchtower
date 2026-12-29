@@ -226,7 +226,8 @@ package final class ActionStripViewModel {
         lastError = nil
         let now = clock()
         let nowUTC = AutomationDates.format(now)
-        let ids = towerFeed.map(InboxRecords.IDs.init(feed:)) ?? InboxRecords.IDs()
+        let listed = towerFeed
+        let ids = listed.map(InboxRecords.IDs.init(feed:)) ?? InboxRecords.IDs()
         let disabledFeatures = disabledFeatures
         do {
             // The feed, the labels and the folders in one read: the folder
@@ -234,8 +235,9 @@ package final class ActionStripViewModel {
             // moment as the cards (the render-time check, spec "What 'open'
             // means").
             let snapshot = try await dbPool.read { db in
-                let feed = try InboxRecords.read(
+                var feed = try InboxRecords.read(
                     db, ids: ids, disabledFeatures: disabledFeatures, now: now)
+                feed.outputs = InboxRecords.shown(feed.outputs, in: listed)
                 let runLabels = try AutomationQueries.runLabels(
                     db, runIDs: feed.proposals.compactMap(Self.automationRunID))
                 let buttons = try AgentActionQueries.newestButtonProposals(

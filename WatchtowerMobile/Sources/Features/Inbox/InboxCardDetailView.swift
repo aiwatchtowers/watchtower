@@ -148,13 +148,14 @@ struct InboxCardDetailView: View {
         artifactBar(card, showsTitle: header.showsTitle)
     }
 
-    /// The card has Done: its screen draws the artifact bar (the list's Done swipe, `InboxSwipeActions`).
+    /// The card has Done: its screen draws the artifact bar (the list's Done swipe, `InboxSwipeActions`). A card the
+    /// feed built ahead of its automation's write (`Card.unwritten`) has none until that write.
     static func hasDone(_ card: InboxCard) -> Bool {
         artifactBar(card, showsTitle: InboxCardHeader.showsTitle(card))
     }
 
     private static func artifactBar(_ card: InboxCard, showsTitle: Bool) -> Bool {
-        card.cardKind == .artifact && !showsTitle && !InboxCardRowModel.isDecision(card)
+        card.cardKind == .artifact && !showsTitle && card.unwritten != true && !InboxCardRowModel.isDecision(card)
     }
 
     @ViewBuilder

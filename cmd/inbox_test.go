@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -588,4 +589,37 @@ func TestInbox09_GenerateHoldsWatermark(t *testing.T) {
 	wm, err := database.GetInboxLastProcessedTS()
 	require.NoError(t, err)
 	assert.Equal(t, 1000.0, wm, "a manual run never moves the watermark")
+}
+
+// watchtower inbox lists the items a rule folds, marked in text and JSON.
+func TestInboxCommand_MarksFolded(t *testing.T) {
+	cleanup := setupInboxTestEnv(t)
+	defer cleanup()
+	seedInboxItem(t, "mention", "high", "Plain item")
+	seedInboxItem(t, "dm", "medium", "Folded item")
+	database, err := openDBFromConfig()
+	require.NoError(t, err)
+	_, err = database.Exec(`UPDATE inbox_items SET rule_action = 'fold' WHERE snippet = 'Folded item'`)
+	require.NoError(t, err)
+	require.NoError(t, database.Close())
+
+	run := func(asJSON bool) string {
+		buf := new(bytes.Buffer)
+		inboxCmd.SetOut(buf)
+		inboxFlagPriority, inboxFlagType, inboxFlagAll, inboxFlagJSON = "", "", false, asJSON
+		defer func() { inboxFlagJSON = false }()
+		require.NoError(t, inboxCmd.RunE(inboxCmd, nil))
+		return buf.String()
+	}
+	assert.Regexp(t, `Folded item +\(folded\)`, run(false))
+	assert.Equal(t, 1, strings.Count(run(false), "(folded)"))
+	var items []struct {
+		Snippet string
+		Folded  bool
+	}
+	require.NoError(t, json.Unmarshal([]byte(run(true)), &items))
+	require.Len(t, items, 2)
+	for _, it := range items {
+		assert.Equal(t, it.Snippet == "Folded item", it.Folded, it.Snippet)
+	}
 }
