@@ -1265,6 +1265,181 @@ func TestClaim_SubSessionNotCounted(t *testing.T) {
 	assert.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l2}))
 }
 
+// helperOf is a live session started by parent with no target.
+func helperOf(t *testing.T, d *DB, wb, parent int64) int64 {
+	t.Helper()
+	id := newTestSession(t, d, wb)
+	_, err := d.Exec(`UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?`, parent, id)
+	require.NoError(t, err)
+	return id
+}
+
+func bindChildren(t *testing.T, d *DB) int {
+	t.Helper()
+	n, err := d.BindArmedChildren(context.Background())
+	require.NoError(t, err)
+	return n
+}
+
+func ticketOf(t *testing.T, d *DB, session int64) int64 {
+	t.Helper()
+	id, err := d.SessionTicket(session)
+	require.NoError(t, err)
+	return id
+}
+
+// Watchman manager D16: the session a covered session started without a
+// target is bound to its parent's, once.
+func TestBindArmedChildren_Repeatable(t *testing.T) {
+	a := newArmedTree(t)
+	child := helperOf(t, a.d, a.wb, driveSession(t, a.d, a.wb, a.l1))
+	armed, err := a.d.WatchmanSessionArmed(child)
+	require.NoError(t, err)
+	require.False(t, armed, "arming does not pass from parent to child")
+
+	assert.Equal(t, 1, bindChildren(t, a.d))
+	assert.Equal(t, a.l1, ticketOf(t, a.d, child))
+	armed, err = a.d.WatchmanSessionArmed(child)
+	require.NoError(t, err)
+	assert.True(t, armed, "covered through its own target")
+	var stamped bool
+	require.NoError(t, a.d.QueryRow(`SELECT target_bound_at IS NOT NULL FROM terminal_sessions WHERE id = ?`, child).Scan(&stamped))
+	assert.True(t, stamped)
+
+	assert.Zero(t, bindChildren(t, a.d), "the second pass changes nothing")
+	assert.Equal(t, a.l1, ticketOf(t, a.d, child))
+}
+
+// The pass binds nothing else: each case is one reason a session stays as it is.
+func TestBindArmedChildren_LeavesOthersAlone(t *testing.T) {
+	set := func(col string, v any) func(*testing.T, *armedTree, int64, int64) {
+		return func(t *testing.T, a *armedTree, _, child int64) {
+			_, err := a.d.Exec(`UPDATE terminal_sessions SET `+col+` = ? WHERE id = ?`, v, child)
+			require.NoError(t, err)
+		}
+	}
+	for name, c := range map[string]struct {
+		change func(t *testing.T, a *armedTree, parent, child int64)
+		want   func(a *armedTree) int64
+	}{
+		"the parent was taken back before the write": {change: func(t *testing.T, a *armedTree, _, _ int64) {
+			_, err := a.d.DeleteWatchmanArming("target", a.r)
+			require.NoError(t, err)
+		}},
+		"the parent finished": {change: func(t *testing.T, a *armedTree, parent, _ int64) {
+			_, err := a.d.Exec(`UPDATE terminal_sessions SET finished_at = '2026-12-01T00:00:00Z' WHERE id = ?`, parent)
+			require.NoError(t, err)
+		}},
+		"the parent has no target": {change: func(t *testing.T, a *armedTree, parent, _ int64) {
+			require.NoError(t, a.d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: parent, ArmedAt: a.now, ArmedBy: "cli"}))
+			require.NoError(t, a.d.SetSessionTarget(parent, sql.NullInt64{}))
+		}},
+		"set_session_target came first": {change: func(t *testing.T, a *armedTree, _, child int64) {
+			require.NoError(t, a.d.SetSessionTarget(child, nullID(a.other)))
+		}, want: func(a *armedTree) int64 { return a.other }},
+		"the child finished":         {change: set("finished_at", "2026-12-01T00:00:00Z")},
+		"the child is being deleted": {change: set("delete_requested_at", "2026-12-01T00:00:00Z")},
+		"the child is a shell":       {change: set("kind", "shell")},
+		"the child has no parent":    {change: set("parent_session_id", nil)},
+		"the child is on another workbench": {change: func(t *testing.T, a *armedTree, _, child int64) {
+			set("project_id", newTestWorkbench(t, a.d))(t, a, 0, child)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newArmedTree(t)
+			parent := driveSession(t, a.d, a.wb, a.l1)
+			child := helperOf(t, a.d, a.wb, parent)
+			c.change(t, a, parent, child)
+			assert.Zero(t, bindChildren(t, a.d))
+			var want int64
+			if c.want != nil {
+				want = c.want(a)
+			}
+			assert.Equal(t, want, ticketOf(t, a.d, child))
+		})
+	}
+}
+
+// set_session_target wins over the pass whichever of them commits first.
+func TestBindArmedChildren_RepointAfterItStays(t *testing.T) {
+	a := newArmedTree(t)
+	child := helperOf(t, a.d, a.wb, driveSession(t, a.d, a.wb, a.l1))
+	require.Equal(t, 1, bindChildren(t, a.d))
+	require.NoError(t, a.d.SetSessionTarget(child, nullID(a.other)))
+	assert.Zero(t, bindChildren(t, a.d))
+	assert.Equal(t, a.other, ticketOf(t, a.d, child))
+}
+
+// A helper's helper follows one pass later.
+func TestBindArmedChildren_GrandchildNextPass(t *testing.T) {
+	a := newArmedTree(t)
+	child := helperOf(t, a.d, a.wb, driveSession(t, a.d, a.wb, a.l1))
+	grandchild := helperOf(t, a.d, a.wb, child)
+	for _, want := range []int{1, 1, 0} {
+		assert.Equal(t, want, bindChildren(t, a.d))
+	}
+	assert.Equal(t, a.l1, ticketOf(t, a.d, grandchild))
+}
+
+// A bound helper is no work of its own: no target is made, the goal's leaves
+// to do stay as they were and it takes no place of parallel_sessions.
+func TestChildOfArmed_NoNewTarget(t *testing.T) {
+	a := newArmedTree(t)
+	a.parallel(t, "2")
+	parent := driveSession(t, a.d, a.wb, a.l1)
+	helperOf(t, a.d, a.wb, parent)
+	read := func() (targets int, open []int64, live []int64) {
+		require.NoError(t, a.d.QueryRow(`SELECT COUNT(*) FROM targets`).Scan(&targets))
+		leaves, err := a.d.WatchmanOpenLeaves(a.r)
+		require.NoError(t, err)
+		for _, l := range leaves {
+			open = append(open, int64(l.ID))
+		}
+		live, err = a.d.WatchmanTargetSessions(a.r)
+		require.NoError(t, err)
+		return targets, open, live
+	}
+	targets, open, _ := read()
+	require.Equal(t, 1, bindChildren(t, a.d))
+	targetsAfter, openAfter, live := read()
+	assert.Equal(t, targets, targetsAfter)
+	assert.Equal(t, open, openAfter)
+	assert.Equal(t, []int64{parent}, live)
+	assert.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l2}), "one of two places is free")
+}
+
+// A target's leaves are its root session's: a helper on the same target has
+// none, so the merge step moves them once.
+func TestSessionLeaves_ParentAndChildOneMergeItem(t *testing.T) {
+	a := newArmedTree(t)
+	leaves := func(session int64) (ids []int64) {
+		got, err := a.d.WatchmanSessionLeaves(context.Background(), session, "wt/x")
+		require.NoError(t, err)
+		_, gate, err := a.d.WatchmanSessionGate(context.Background(), session, "wt/x", a.since)
+		require.NoError(t, err)
+		require.Len(t, gate, len(got), "the merge gate reads the same leaves")
+		for _, l := range got {
+			ids = append(ids, int64(l.ID))
+		}
+		return ids
+	}
+	parent := driveSession(t, a.d, a.wb, a.l1)
+	child := helperOf(t, a.d, a.wb, parent)
+	require.Equal(t, 1, bindChildren(t, a.d))
+	assert.Equal(t, []int64{a.l1}, leaves(parent))
+	assert.Empty(t, leaves(child))
+
+	// A sub-session on a target of its own keeps its leaves, and so does one
+	// whose parent has gone (a root now).
+	require.NoError(t, a.d.SetSessionTarget(child, nullID(a.l2)))
+	assert.Equal(t, []int64{a.l2}, leaves(child))
+	require.NoError(t, a.d.SetSessionTarget(child, nullID(a.l1)))
+	require.Empty(t, leaves(child))
+	_, err := a.d.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, parent)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{a.l1}, leaves(child))
+}
+
 // A lowered setting applies to the next start: it stops no session.
 func TestClaim_SettingLoweredStopsNothing(t *testing.T) {
 	a := newArmedTree(t)

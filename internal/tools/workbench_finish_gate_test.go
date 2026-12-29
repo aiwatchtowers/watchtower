@@ -538,6 +538,32 @@ func TestProj14_SubSessionGatedOnlyOnItsOwnTarget(t *testing.T) {
 	mustApply(t, reg, fx.a, "finish_session", `{"summary":"Done.","reason":"r"}`)
 }
 
+// A helper session on its parent's own target (Watchman manager D16) has no
+// ticket of its own to finish: the parent's open leaves are the parent's. The
+// parent, and a session whose parent has moved to another target, stay gated.
+func TestFinish_HelperOnParentsTargetSkipsGate1(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	parent := seedTerminalSession(t, fx.d, fx.a)
+	group, _, _ := ticketTree(t, fx.d, fx.a)
+	launchedFor(t, fx.d, parent, group)
+	home, err := fx.d.HomeFolderID(context.Background(), fx.a)
+	require.NoError(t, err)
+	child := folderSession(t, fx.d, fx.a, home, reviewFolder(t, fx.d, fx.a), parent)
+	launchedFor(t, fx.d, child, group)
+	const finish = `{"summary":"Done.","reason":"r"}`
+
+	_, err = proposeIn(t, askRegistry(t, fx.d, strconv.FormatInt(parent, 10)), fx.a, "finish_session", finish)
+	assert.Contains(t, refusal(t, err), fmt.Sprintf("ticket #%d still has 2 open leaves", group))
+
+	launchedFor(t, fx.d, parent, fx.aTarget)
+	reg := askRegistry(t, fx.d, strconv.FormatInt(child, 10))
+	_, err = proposeIn(t, reg, fx.a, "finish_session", finish)
+	assert.Contains(t, refusal(t, err), fmt.Sprintf("ticket #%d still has 2 open leaves", group))
+
+	launchedFor(t, fx.d, parent, group)
+	mustApply(t, reg, fx.a, "finish_session", finish)
+}
+
 // TestProj14_SubSessionWithoutTargetSkipsGate1 (spec D24): a sub-session
 // with no target of its own skips gate 1 — even when the call names its
 // parent's open ticket — and gate 2 runs in its own folder: the hub's

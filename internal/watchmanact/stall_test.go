@@ -697,6 +697,41 @@ func TestStall_LiveSubSessionNotPinged(t *testing.T) {
 	}
 }
 
+// Watchman manager D16: a helper session its parent started without a target
+// is bound by the twin's pass, and the stall watch then sees it.
+func TestChildOfArmed_IsCovered(t *testing.T) {
+	e := newStallEnv(t)
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: e.target, ArmedAt: stallT0.Add(-2 * time.Hour), ArmedBy: "cli"}))
+	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, parent_session_id, agent_state, agent_state_at)
+		VALUES (?, 'claude', 'Sub', '/tmp/acme', 'uuid-child', ?, 'waiting', ?)`, e.wb, e.session, db.AgentStateStamp(stallT0))
+	e.must(err)
+	child, _ := res.LastInsertId()
+	e.port.mu.Lock()
+	e.port.live[child] = true
+	e.port.mu.Unlock()
+	if n := e.check(stallT0.Add(StallAfter)); n != 0 {
+		t.Fatalf("pings = %d before the pass, want 0: the child has no target", n)
+	}
+
+	for range 2 { // the pass is repeatable
+		e.twin.RunOnce(context.Background())
+		e.twin.Wait()
+	}
+	ticket, err := e.db.SessionTicket(child)
+	e.must(err)
+	if ticket != e.target {
+		t.Fatalf("child's target = %d, want the parent's %d", ticket, e.target)
+	}
+	if n := e.check(stallT0.Add(2 * StallAfter)); n != 1 {
+		t.Fatalf("pings = %d, want 1 to the stopped child", n)
+	}
+	st, err := e.db.WatchmanStall(child)
+	e.must(err)
+	if st == nil || st.Pings != 1 {
+		t.Fatalf("child's stall row = %+v, want one ping", st)
+	}
+}
+
 // The stall watch's memory of a session goes once it is no longer handed
 // over.
 func TestStall_MemoForgottenWhenTakenBack(t *testing.T) {

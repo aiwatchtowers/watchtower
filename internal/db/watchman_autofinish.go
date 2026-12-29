@@ -621,7 +621,9 @@ const watchmanLeafSQL = `NOT EXISTS (SELECT 1 FROM targets c WHERE c.parent_id =
 // switch) and that live in the session's folder (a leaf with no folder and a
 // session with none are both the home folder: two repos may share a name).
 // A held leaf (Target.Held) is among them: the merge gate judges it too, and
-// a caller that closes what it reads skips it.
+// a caller that closes what it reads skips it. A sub-session bound to its
+// parent's target has none (SessionOnParentsTarget): the root session of a
+// target alone finishes and merges its leaves, so they give one merge item.
 func (db *DB) WatchmanSessionLeaves(ctx context.Context, sessionID int64, branch string) ([]Target, error) {
 	// One read-only transaction: a home-folder change between the reads must
 	// not pair a session with another repo's leaves.
@@ -645,6 +647,9 @@ func watchmanSessionLeavesTx(ctx context.Context, tx *sql.Tx, sessionID int64, b
 	}
 	if !bound.Valid {
 		return nil, nil
+	}
+	if parents, err := SessionOnParentsTarget(ctx, tx, sessionID); err != nil || parents {
+		return nil, err
 	}
 	// NULL is the home folder on both sides: a CLI-started session carries the
 	// home folder's real id, a target with no folder stores NULL.

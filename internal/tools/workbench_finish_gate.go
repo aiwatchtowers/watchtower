@@ -135,7 +135,13 @@ func checkFinishGates(ctx context.Context, d *db.DB, p *db.Workbench, session in
 	if err != nil {
 		return err
 	}
-	if ticket != 0 && !handover {
+	// A sub-session on its parent's target skips the leaves: they are the
+	// parent's to finish, as for a sub-session without a target.
+	helper, err := db.SessionOnParentsTarget(ctx, d, session)
+	if err != nil {
+		return fmt.Errorf("finish check: %w", err)
+	}
+	if ticket != 0 && !handover && !helper {
 		leaves, err := d.OpenTicketLeaves(p.ID, ticket)
 		if err != nil {
 			return err
@@ -156,7 +162,8 @@ func checkFinishGates(ctx context.Context, d *db.DB, p *db.Workbench, session in
 // finishTicket is the session's launch target, else the call's target_id
 // (0 = none). A sub-session (parent_session_id set) is gated on its own
 // target only (PROJ-14, spec D24): without one it has no ticket, whatever
-// the call names — the parent's ticket is the parent's to finish.
+// the call names — the parent's ticket is the parent's to finish. One bound to
+// its parent's target has that ticket, and checkFinishGates skips its leaves.
 func finishTicket(d *db.DB, session int64, a finishSessionArgs) (int64, error) {
 	ticket, err := d.SessionTicket(session)
 	if err != nil || ticket != 0 {
