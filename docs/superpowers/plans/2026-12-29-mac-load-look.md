@@ -31,7 +31,7 @@ Umbrella branch: `feature/mac-load-look`. Each lane works in its own worktree on
 |---|---|---|
 | A | 1 | `internal/macload` (a benchmark only) |
 | B | 2 | `internal/config`, `ConfigService.swift`, `MacLoadModelTests.swift` (the switch cases only) |
-| C | 3 → 4 | `MacLoadPresentation.swift`, `MacLoadModel.swift`, their tests |
+| C | 3 → 4 (4 starts after lanes A and B are merged) | `MacLoadPresentation.swift`, `MacLoadModel.swift`, their tests |
 | D | 5 (after 4 is merged) | `MacLoadView.swift` (the tab), tab design shots |
 | E | 6 (after 4 is merged) | `StatusBarView.swift`, `MacLoadTrayLine`, `MacLoadSection.swift`, bar and tray design shots |
 | F | 7 (after 2 and 6 are merged) | `docs/features`, `docs/guide` |
@@ -81,12 +81,14 @@ Everything here is a pure function; every item gets its test first.
 - [ ] The free-space series: `disk_total × (1 − disk_used_percent / 100)` per point, with a y-range fitted to the data (rounded out to a whole step, never a zero-height range); the header `free, 212 GB` and the change over the period (`−9 GB`, `+2 GB`, nothing for under 1 GB). With no disk size: nil, and the caller keeps today's used-percent series on 0–100.
 - [ ] The sparkline series for the three tiles from hour points (CPU percent, used memory, free space or used percent); empty input gives no series.
 - [ ] `MacLoadBarLine` (`Equatable`, `Sendable`): three items, each a caption, a whole percent or nil, a fill 0–1 and a level; plus the VoiceOver sentence `This Mac's load: CPU 34%, memory 64%, disk 78% used`. `barLine(saved:bar:live:)`: nil when the saved switch is off, when the bar switch is off, or when the live state is an answer with `enabled == false`; the line with `–`, empty meters and normal level for the waiting and no-answer states; an absent number gives `–` for that item only. Two reads whose numbers round to the same whole percents give equal lines.
-- [ ] Tray columns: `CPU 34%`, `RAM 41 of 64 GB` with the optional second line `swap 2 GB`, `SSD 212 GB free`, each with a fill and a level. The existing tray text helpers that the popup no longer uses are removed with their tests; helpers the iPhone or other callers still use stay.
+- [ ] Tray columns: `CPU 34%`, `RAM 41 of 64 GB` with the optional second line `swap 2 GB`, `SSD 212 GB free`, each with a fill and a level. Nothing is removed: `trayCPU` and `trayMemory` and their existing assertions stay as they are; the columns reuse them (`trayMemory` is the RAM column's VoiceOver and help text), and the new column cases are added beside them.
+- [ ] The chart card headers that are not numbers of the period: Memory `of 64 GB` (installed memory; absent when it was never read) and the Disk speed unit (`KB/s`, `MB/s`, picked by the highest point of the period, the same for both lines).
+- [ ] The value under the pointer: `pointerValue(points:at:)` gives the nearest point's time and text for each card (CPU percent, memory used and swap, free gigabytes or used percent, read and write speed); nil with no points, and nil inside a sleep gap wider than two steps.
 - [ ] `make test-swift FILTER=MacLoadPresentationTests`, `make lint-swift`. Commit.
 
 ### Task 4: Model — the bar viewer and its cadence, the hour read, the kept disk size
 
-Target: sub-target "Task 4". Weight: hard. Depends on: Task 1 (its number sets the bar's cadence), Task 3. Covers spec §2.1, §4.3, §5, §8.
+Target: sub-target "Task 4". Weight: hard. Depends on: Task 1 (its number sets the bar's cadence), Task 2 (both edit `MacLoadModelTests.swift`; Task 2 is merged into the umbrella first), Task 3. Covers spec §2.1, §4.3, §5, §8.
 
 **Files:** `WatchtowerDesktop/Sources/ViewModels/MacLoadModel.swift`; `WatchtowerDesktop/Tests/MacLoadModelTests.swift`.
 
@@ -100,7 +102,7 @@ Target: sub-target "Task 4". Weight: hard. Depends on: Task 1 (its number sets t
   - with the tab on screen and a period other than hour, the hour history is read on the same tick as the period's; with the period hour it is one read, not two; the hour read fails and the period's succeeds: no sparkline data, charts present;
   - the disk size from a live answer is kept after a later answer without it, as installed memory is.
 - [ ] Add the `.bar` viewer and the cadence rule (the shortest cadence of the viewers present). One loop, as today.
-- [ ] The model publishes `barLine` as a stored value that is assigned only when it differs (`MacLoadPresentation.barLine` over the saved switch, the bar switch and the live state). The bar switch is read from `UserDefaults` key `macLoad.showInStatusBar` through an injected reader, so tests do not touch the real defaults.
+- [ ] The model publishes `barLine` as a stored value that is assigned only when it differs: `MacLoadPresentation.barLine(saved:bar:live:)` over the saved switch and the live state, with `bar: true`. **The model does not know the bar switch.** The switch is applied by the view (Task 6), so flipping it needs no read and no recompute in the model.
 - [ ] The hour read for the sparklines and the kept disk size.
 - [ ] `make test-swift FILTER='MacLoadModelTests|MacLoadConnectionTests'`, `make lint-swift`. Commit.
 
@@ -112,7 +114,7 @@ Target: sub-target "Task 5". Weight: hard. Depends on: Tasks 3, 4. Covers spec �
 
 - [ ] Tiles: the big number as today, the second line, a meter coloured by `level`, a sparkline of the last hour (absent with no hour points; the CPU second line absent with no charts).
 - [ ] Charts: four cards in a two-column grid, one column when narrow, about twice today's height, the area filled under the line. Headers per spec §4.2. Disk space draws free gigabytes on the fitted range, or used percent on 0–100 when the presentation gives no free series.
-- [ ] Under the pointer: a rule and the value with its time through `chartXSelection`; nothing without a pointer.
+- [ ] Under the pointer: a rule and the value with its time through `chartXSelection`; nothing without a pointer. The text and the picked point come from `pointerValue(points:at:)` (Task 3, tested there); the card takes the selected date as a parameter so a design shot can set it: add `mac-load-tab-pointer` with a fixed selected date and look at it.
 - [ ] Unchanged and checked by the existing shots: the period picker, the sleep gap, the texts for no history, no service and a failed read.
 - [ ] Update the fixtures of `mac-load-tab*`; add a fixture with a year of points and one with no disk size. `make desktop-shots DESKTOP_SHOTS=<dir>` and look at every `mac-load-tab*` picture against the mockup, in light and dark.
 - [ ] `make test-swift FILTER='DesignShotsTests|MacLoadPresentationTests'`, `make lint-swift`. Commit.
@@ -124,14 +126,24 @@ Target: sub-target "Task 6". Weight: hard. Depends on: Tasks 3, 4. Covers spec �
 **Files:** new `WatchtowerDesktop/Sources/Views/Usage/MacLoadTrayLine.swift` (moved out of `MacLoadView.swift`), `WatchtowerDesktop/Sources/Views/StatusBarView.swift`, `WatchtowerDesktop/Sources/Views/Settings/MacLoadSection.swift`; design shot fixtures; a small test file for the default of the bar switch.
 
 - [ ] First commit, a move only: `MacLoadTrayLine` and the `macLoadViewer` modifier go to `MacLoadTrayLine.swift`.
-- [ ] Bar: a group left of the plan limits with its own divider, drawn from the model's `barLine` (nil: no group and no divider). Three items with a small meter; a warning or critical item colours its text too. One button for VoiceOver with the line's sentence; a click calls `AppState.openMacLoad`. The group carries the `.bar` viewer through `macLoadViewer`, so it asks only while its window is on screen.
+- [ ] Bar: a group left of the plan limits with its own divider. Three items with a small meter; a warning or critical item colours its text too. One button for VoiceOver with the line's sentence; a click calls `AppState.openMacLoad`.
+- [ ] Who shows and who asks, kept apart so a hidden group can come back:
+  - the group is drawn when `@AppStorage("macLoad.showInStatusBar")` is on **and** the model's `barLine` is not nil; SwiftUI redraws on the flip, so the switch applies at once and the group shows the model's current line (numbers if a read has answered, `–` if not);
+  - the `.bar` viewer hangs on `StatusBarView` itself, not on the group, and is active while the saved load switch is on **and** the bar switch is on (`macLoadViewer` gets an `active` flag). So while the daemon says `enabled: false` the group is hidden but the model still asks every 5 s, and the group appears when the daemon turns the feature on. With the bar switch off nothing is asked for the bar.
+- [ ] Tests for the switch (a `UserDefaults` suite of the test's own, injected with `.defaultAppStorage`; never the real defaults):
+  - the bar's group hosted in an `NSHostingView` with a line: flip the key off, the group's button is gone from the accessibility tree; flip it on, it is back, with no model read in between;
+  - model, on the test clock: the `.bar` viewer goes inactive, nothing more is asked; active again, a read is made on the next tick and `barLine` was not nil in between;
+  - the daemon answers `enabled: false`, then with numbers: `barLine` goes nil, the `.bar` viewer keeps asking, `barLine` comes back.
 - [ ] Tray popup: three columns with meters from the presentation's tray columns; `swap …` as a small second line under RAM when present; the click and the no-service text as today.
 - [ ] Settings: `Show it in the bottom bar` with its caption under `Show this Mac's load`; `@AppStorage("macLoad.showInStatusBar")`; applied at once; disabled while the **saved** value of the first switch is off.
 - [ ] Shots: `mac-load-bar`, `mac-load-bar-busy`, `mac-load-bar-no-service`, the updated `mac-load-tray*` and `mac-load-settings`. Look at each against the mockup.
 - [ ] The app's cost (spec §2.1). Build a debug app and run it on a scratch workspace, never the installed app's database. With the main window on screen, read the process's CPU time (`ps -o cputime= -p <pid>`) at the start and after 10 minutes, once with the bar switch on and once with it off; the 10-minute wait is one background command that the harness reports when it ends, not a `sleep` in a turn. **Pass:** the difference is under 0.6 s. Report both numbers.
+  - **Precondition, or the run does not count:** a daemon built from this branch serves the scratch workspace with `mac_load.enabled` on, and during the "on" run the bar shows numbers that change (take one `make desktop-shots`-style picture or an accessibility read of the group at the start and at the end; both have percents, not `–`). A run with dashes proves nothing and is treated as "cannot be run".
   - Pass: the bar switch defaults to on.
-  - Fail: report to the controller; the cadence goes to 30 s (Task 4's constant and its test) and the measurement is repeated once.
-  - The build cannot be run on a scratch workspace: the bar switch defaults to **off**, and the report says the check was not run and why.
+  - Fail: the cadence goes to 30 s (Task 4's constant and its test) and the measurement is repeated once.
+  - Fail again at 30 s: the bar switch defaults to **off**; the cadence stays 30 s.
+  - The build or the daemon cannot be run on a scratch workspace: the bar switch defaults to **off**.
+  - In every case but a first-time pass the implementer reports the numbers and the case to the controller, and **the controller tells the owner**: a `record_decision` with the case and the numbers, and one line in the session's final report and the PR description ("the bar reads every 30 s" or "the bar is off by default, because …").
 - [ ] A test for the default the task ships with (an empty defaults suite reads the bar switch as on, or as off in the third case).
 - [ ] `make test-swift FILTER='DesignShotsTests|MacLoadModelTests|MacLoadPresentationTests'`, `make lint-swift`. Commit.
 
@@ -164,7 +176,8 @@ Run once by the controller on the umbrella before its PR: `make test`, `go test 
 | §4 views | 5 | `mac-load-tab*` shots |
 | §5 show rule and states | 3, 4, 6 | `barLine` cases; `.bar` viewer cases; `mac-load-bar*` shots |
 | §6 tray | 3, 6 | tray column cases; `mac-load-tray*` shots |
-| §7 switch | 6 | `mac-load-settings` shot; the default test |
+| §7 switch, applied at once | 6 | the hosted-group flip test; the viewer active/inactive case; `mac-load-settings` shot; the default test |
+| §4.2 pointer value, card headers | 3, 5 | `pointerValue` and header cases; `mac-load-tab-pointer` shot |
 | §8 remaining rows | 3, 4 | as named in the spec's table |
 | §9 writers | 2, 6 | one writer each; no new shared data |
 | §10 guards | 2, 3, 5 | the named tests |
