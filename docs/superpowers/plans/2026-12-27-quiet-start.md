@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** approved by the owner (ask #3274, screen 13 with it; the changes of 2026-12-28 to the migration rules and Tasks 1, 11 and 20, ask #1575; the changes of 2026-12-29 to Task 2 follow asks #1600 and #1588 and the spec approved in ask #1604; its §1.1 and §1.2 say how unknown messages are kept since this plan's review; Task 17 as rewritten for the new §4.1, ask #1594; Task 3 and decisions 18–20 and 25 follow asks #1624 and #1631 and the spec approved in ask #1638; Task 5 with decisions 50–51, and what Task 7 takes from it, follow asks #1662 and #1667 and the spec approved in ask #1674; this plan's Task 5 itself, ask #1680; Task 14 as rewritten for the spec approved in ask #1651, with screen 15).
+**Status:** approved by the owner (ask #3274, screen 13 with it; the changes of 2026-12-28 to the migration rules and Tasks 1, 11 and 20, ask #1575; the changes of 2026-12-29 to Task 2 follow asks #1600 and #1588 and the spec approved in ask #1604; its §1.1 and §1.2 say how unknown messages are kept since this plan's review; Task 17 as rewritten for the new §4.1, ask #1594; Task 3 and decisions 18–20 and 25 follow asks #1624 and #1631 and the spec approved in ask #1638; Task 5 with decisions 50–51, and what Task 7 takes from it, follow asks #1662 and #1667 and the spec approved in ask #1674; this plan's Task 5 itself, ask #1680; decisions 30–32 and the changes to Tasks 11, 12, 19 and 20 after Task 11's brainstorm follow the spec approved in ask #1654, ask #1660; Task 14 as rewritten for the spec approved in ask #1651, with screen 15).
 
 **Goal:** A new user sees only what is theirs: the Inbox is set up from their own words, unused modules look the same everywhere, a target is created as written, and help is one press away.
 
@@ -55,6 +55,9 @@
 23. **The save is one transaction with the request ledger.** `db.SaveInboxSetupTx` does the work inside the command's `Ctx.Write`; `SaveInboxSetup` calls it in a transaction of its own. Otherwise a retry after a lost answer would be refused as stale although it was saved.
 24. **An unreadable rule is kept by its key** (spec C25). `SaveInboxSetupTx` reads the stored rules in its transaction; a rule sent with the key of an unreadable one and no lists keeps its row, only `position` may change. Any other rule with no lists is `ErrEmptyRule`, as before.
 25. **`RefFacts.Top`** (optional, `omitempty`, `swift:"zero"`) tells the apps that a row is raised. `InboxListEntry` carries it, and Home's New list reorders only the places held by messages (spec C29). The present `HomeWaitingModelTests` stay as they are.
+30. **A module row names its own switches and its needs as sets**, evaluated by a pure function over `ReadinessInputs`, not by one readiness feature (spec C34): Digests and Morning brief have two switches, five modules have none (spec §2.2, C30).
+31. **Remove is two calls**: `removalDependents` for the dialog, then `remove` with the owner's answer. One call could not ask. The second answer passes the named ids to `disableNow` one by one, never `--with-dependents`, which would also turn off Attention detection (spec C33).
+32. **Remove judges by the switches, not by the error slot.** After the calls the features list is read again, and the mark is written only if every switch that had to go off is off. Another change in flight: nothing happens and the reason is the present "busy" text. A switch or a dependant that stayed on: no mark, and the reason names what is already off and what is still on. The dependants go off first and the module's own switches last, so after any failure one of its own switches is still on: Remove again asks the same question about what is still on, also after the app was restarted, and nothing has to be remembered. All off but the daemon did not restart: the module is removed, and the app-wide banner with **Retry** says that the restart failed. Today only turning a built-in **on** sets that banner (`setBuiltinEnabled`); Remove passes `disableNow` a restart that sets `daemonStartFailure` in the same way. Until Retry works the old process may still run with the old switches; the banner is what says so.
 
 50. **`Draft.Wishes` holds finished lines, not only the owner's words** (spec C51). T7's `wishes: [String]` stays as it is.
 51. **One label builder, two wordings.** `InboxRuleLabel` and the wipe's `inboxRuleLabel` share their code. The draft says "Messages to you …" and "Tickets assigned to you", as screen 2 does; the wipe's texts and their guard (`TestPurge02_RunCleansTheInboxRulesTwice`) do not change.
@@ -777,9 +780,11 @@ Swift `testOldTrackEventKeepsItsSlackLink`, `testOpenCardGoneAfterFreshStart`.
 
 **Depends on:** T1. **Weight:** hard. **Covers:** §2.1–2.3, P18a (app), P19 (state), P20.
 
+**Decisions:** spec D30, D31, C30–C34; promises P40–P44; plan 30–32. **Contracts:** `FEAT-04` (no silent cascade) and `FEAT-02` hold unchanged; their guards are not touched.
+
 **Files:**
-- Create: `WatchtowerDesktop/Sources/WatchtowerCore/Services/ModuleTable.swift`, `WatchtowerCore/Database/Queries/ModuleStateQueries.swift`, `WatchtowerDesktop/Sources/Services/ModuleStateStore.swift`, `Views/Components/ModuleNotSetUpView.swift`, `Tests/Core/ModuleTableTests.swift`, `Tests/Core/ModuleStateQueriesTests.swift`, `Tests/ModuleStateStoreTests.swift`
-- Modify: `Views/Components/TabEmptyState.swift`, `WatchtowerCore/Services/EmptyStateCopy.swift:59`, `WatchtowerCore/Database/Queries/ReadinessQueries.swift`
+- Create: `WatchtowerDesktop/Sources/WatchtowerCore/Services/ModuleTable.swift`, `WatchtowerCore/Database/Queries/ModuleStateQueries.swift`, `WatchtowerDesktop/Sources/Services/ModuleStateStore.swift`, `Views/Components/ModuleNotSetUpView.swift`, `Views/Components/ModuleRemovalDialog.swift`, `Tests/Core/ModuleTableTests.swift`, `Tests/Core/ModuleStateQueriesTests.swift`, `Tests/ModuleStateStoreTests.swift`
+- Modify: `App/AppState+EmptyState.swift` and `App/AppState.swift` (the store, its four inputs, Turn on for several ids), `Services/ReadinessCenter.swift` (gives out its inputs; reads the outputs in its first snapshot at start and on every tick), `Views/Components/TabEmptyState.swift`, `WatchtowerCore/Services/EmptyStateCopy.swift:59`, `WatchtowerCore/Database/Queries/ReadinessQueries.swift`
 
 **Interfaces — Produces:**
 
@@ -788,8 +793,11 @@ package enum ModuleID: String, CaseIterable, Sendable { // rawValue as in T1, th
     case workbench, watchman, meetings, catchUp = "catch-up", digests, people, memory, statistics, tracks
     case morningBrief = "morning-brief", ideaFinder = "idea-finder", trackMyThreads = "track-my-threads"
 }
-package struct ModuleRow: Sendable { let id: ModuleID; let name, sentence: String; let needs: ModuleNeed; let tab: SidebarDestination? }
-package enum ModuleNeed: Equatable, Sendable { case nothing, source(ReadinessFeature), folder, workbench }
+package struct ModuleRow: Sendable { let id: ModuleID; let name, sentence: String; let parts: [ModulePart]; let needsAI: Bool; let tab: SidebarDestination? }
+package struct ModulePart: Equatable, Sendable { let switchID: String?; let need: ModuleNeed; let readsSlackDigests: Bool } // one part that is on and has its need is enough
+package enum ModuleNeed: Equatable, Sendable { case sources(Set<ModuleSource>), folder, workbench, nothing }
+package enum ModuleSource: CaseIterable, Sendable { case slack, mail, calendar, jira, linear }
+package enum ModuleNeeds { static func evaluate(_ row: ModuleRow, _ inputs: ReadinessInputs, policy: ManagedPolicy) -> ModuleGap? } // the first missing step, .closed, or nil
 package enum ModuleTable { static let rows: [ModuleRow] }
 
 package enum ModuleStateQueries { // writes happen only here
@@ -800,20 +808,23 @@ package enum ModuleStateQueries { // writes happen only here
     static func bringBack(_ db: Database, _ id: ModuleID) throws
 }
 @MainActor @Observable final class ModuleStateStore {
-    enum Presence { case unknown, notSetUp, gettingReady, setUp, removed }
+    enum Presence { case unknown, notSetUp, closedByOrganization, gettingReady, setUp, removed }
     func presence(_ id: ModuleID) -> Presence
-    var notSetUp: [ModuleRow] { get }; var removed: [ModuleRow] { get }
-    func tryModule(_ id: ModuleID) -> ModuleStep   // .turnOn, .connect(source), .explain
-    func remove(_ id: ModuleID) async -> String?   // nil, or the reason nothing was removed
+    var notSetUp: [ModuleRow] { get }; var removed: [ModuleRow] { get } // notSetUp leaves out the closed ones
+    func tryModule(_ id: ModuleID) -> ModuleStep?  // .turnOn([featureID]), .connect(source), .connectFullSlack, .chooseJiraBoards, .allowBackgroundAI, .explain; nil when closed
+    func removalDependents(_ id: ModuleID) async -> RemovalPreview // .none, .ask([Dependent], losesJiraComments: Bool), .failed(reason)
+    func remove(_ id: ModuleID, withDependents: Bool) async -> RemovalResult // .removed, .notRemoved(reason); decision 32
     func bringBack(_ id: ModuleID) async
     func outputsChanged(_ found: Set<ModuleID>) async // from ModuleStateQueries.withOutput
 }
 struct ModuleNotSetUpView: View { enum Size { case compact, full } }
 ```
 
-If `SidebarDestination` cannot be seen from Core, `tab` is its raw value. Words for Workbench, Watchman and Idea finder come from screens 4, 5 and 12; the other sentences reuse `EmptyStateCopyTable`. Every not-set-up case of `TabEmptyState` draws `ModuleNotSetUpView(.full)`; its "getting ready" and "used but empty" cases stay.
+If `SidebarDestination` cannot be seen from Core, `tab` is its raw value. Words for Workbench, Watchman and Idea finder come from screens 4, 5 and 12; the other sentences reuse `EmptyStateCopyTable`. Every not-set-up case of `TabEmptyState` draws `ModuleNotSetUpView(.full)`; its "getting ready" and "used but empty" cases stay, and so does all of it while the presence is `unknown`: a tab is never blank. Presence is `unknown` until the first outputs are read and marked, so a module that made its first result while the app was closed never shows Try.
 
-- [ ] **Step 1: Write the failing tests:** `testEveryModuleHasARow` (12 rows; name, sentence and need not empty), `testUnknownReadinessDrawsNothing`, `testOnWithSourceAndNoOutputIsGettingReady`, `testSetUpNeverGoesBack` (output gone, switch off), `testSetUpThenRemove` and `testRemoveThenSetUp` (P20: both end set up, not removed), `testRemoveTurnsTheSwitchOffFirst`, `testRemoveWithAFailedSwitchMarksNothing`, `testQuitBetweenTheTwoWrites` (a new store: off, visible, Try), `testBringBackLeavesItOffAndTryTurnsItOn`, `testRemoveOffersNothingWhenSetUp`, `testFailedWriteShowsTheReason`, `testOutputTableMatchesTheMigration` (every case of T1's `internal/db/testdata/module_output_cases.json`, positive, negative and broken JSON: `withOutput` gives exactly the listed modules and throws nothing).
+`ModuleNotSetUpView` owns Remove whole: its button asks `removalDependents`, shows `ModuleRemovalDialog` (screen 31) when there is something to say, then calls `remove` and shows its reason. So Tasks 12 and 19 place the view and write no dialog. The two lines of the message come from `FeatureManagerSection.cascadeMessage`, which Settings goes on using as it is; it is called only when there is a dependant to name. With only the line about Jira comments to say, the dialog has that line and two answers, **Remove Digests** and **Cancel**.
+
+- [ ] **Step 1: Write the failing tests:** `testEveryModuleHasARow` (12 rows; name, sentence and at least one part; the switches and needs of spec §2.2's table), `testUnknownPresenceOffersNothingAndTheTabKeepsItsEmptyState`, `testFirstOutputsAreReadAtStart`, `testRemovalDialogWords` (screen 31: each line, with and without its cause; three answers with dependants, two with the Jira line alone), `testRemoveWhileBusyMarksNothing`, `testRemoveWithAFailedRestartRemovesAndShowsTheBanner`, `testRemoveWithAFailedDependentMarksNothing` (the module's own switch is still on; the reason names both sides; Remove again asks about the rest and finishes, also from a new store), `testOnWithSourceAndNoOutputIsGettingReady`, `testSetUpNeverGoesBack` (output gone, switch off), `testSetUpThenRemove` and `testRemoveThenSetUp` (P20: both end set up, not removed), `testRemoveTurnsTheSwitchOffFirst`, `testRemoveWithAFailedSwitchMarksNothing`, `testQuitBetweenTheTwoWrites` (a new store: off, visible, Try), `testBringBackLeavesItOffAndTryTurnsItOn`, `testRemoveOffersNothingWhenSetUp`, `testFailedWriteShowsTheReason`, `testUnknownUntilAllFourReads` (each of the four missing in turn, and failing), `testTryOpensTheFirstMissingStep` (the order of spec §2.3), `testClosedByOrganization` (Slack forbidden; background AI forbidden; Slack forbidden but mail allowed: Digests and Memory are still offered; a set up module is not closed), `testRemoveOfASharedSwitch` (Tracks, then Track my threads, and the other order: the switch goes off with the second only), `testRemoveWithoutASwitchOnlyMarks` (Catch Up leaves Slack Digests on), `testRemoveKeepsAlwaysOnFeatures` (Digests with dependants: `secretary-inbox` is neither named nor turned off), `testRemoveDigestsNamesJiraComments` (Jira connected or not, Stream Digests on or off, no dependants), `testRemoveAsksAboutDependents` (cancel changes nothing; a failed list changes nothing), `testWaitingForConsentOrDigestsIsNotSetUp`, `testOutputBetweenTheSwitchAndTheMarkWins`, `testJiraWithoutABoardIsNotSetUp`, `testIdeaFinderNeedsNoSource`, `testDigestsWithOneSource` (mail, Jira, Linear, each alone), `testSlackLiveOnlyIsNotASource`, `testOneDialogForTwoSwitches` (Cancel writes nothing), `testSecondSwitchFails` (Digests, Morning brief; then Remove again, and Try instead), `testOutputTableMatchesTheMigration` (every case of T1's `internal/db/testdata/module_output_cases.json`, positive, negative and broken JSON: `withOutput` gives exactly the listed modules and throws nothing).
 - [ ] **Step 2:** Run `make test-swift FILTER='ModuleTableTests|ModuleStateQueriesTests|ModuleStateStoreTests'`. Expected: FAIL.
 - [ ] **Step 3:** Implement. **Step 4:** the same, plus `FILTER='EmptyState|InboxDayPaneTests|FeatureReadinessTests|GettingReadyTests|WatchmanJournalCopyTests|ViewDatabaseWriteCallSiteTests'`. Expected: PASS; each present case is kept for the new component.
 - [ ] **Step 5:** Commit `feat(desktop): one look for a module that is not set up`.
@@ -832,10 +843,10 @@ If `SidebarDestination` cannot be seen from Core, `tab` is its raw value. Words 
 
 **Interfaces — Consumes:** `ModuleStateStore`. **Produces:** `HomeModuleRows(rows: [ModuleRow], isUnfolded: Bool) -> (shown: [ModuleRow], more: Int)`; `HiddenItems.merged(userHidden:removed:) -> [HiddenItem]`; `HomeGridHeights.watchman` becomes `CGFloat?`, and nil closes the gap.
 
-- [ ] **Step 1: Write the failing tests:** `testHomeShowsTwoRowsThenMore` (5 → 2 and "3 more"; unfolded → 5; leaving Home folds it), `testRemovedModuleIsGoneEverywhere` and `testBringBackShowsItEverywhere` (Home, sidebar, tab, Settings from one store), `testOpenTabOfARemovedModuleGoesHome`, `testHiddenListHasEachItemOnce` (hidden by the user and removed), `testBringBackFromHiddenListKeepsTheUserHiding`, `testGridClosesTheGapWithoutWatchman`, `testHomeSuggestionsTakeAtMost15Percent` (default window size, Inbox set up, all 12 modules not set up), `testUsedModuleHasNoRemove`.
+- [ ] **Step 1: Write the failing tests:** `testHomeShowsTwoRowsThenMore` (5 → 2 and "3 more"; unfolded → 5; leaving Home folds it), `testRemovedModuleIsGoneEverywhere` and `testBringBackShowsItEverywhere` (Home, sidebar, tab, Settings from one store), `testOpenTabOfARemovedModuleGoesHome`, `testHiddenListHasEachItemOnce` (hidden by the user and removed), `testBringBackFromHiddenListKeepsTheUserHiding`, `testGridClosesTheGapWithoutWatchman`, `testHomeSuggestionsTakeAtMost15Percent` (default window size, Inbox set up, all 12 modules not set up), `testClosedModuleIsNotOnHomeAndItsTabSaysWhy` (screen 30), `testUsedModuleHasNoRemove`.
 - [ ] **Step 2:** Run `make test-swift FILTER='ModuleSurfacesTests|HomeViewTests|SidebarSectionTests|HomeLinkTests'`. Expected: FAIL.
 - [ ] **Step 3:** Implement; "Removed modules" in Settings appears only when there is one (screen 12). **Step 4:** the same filter: PASS.
-- [ ] **Step 5:** Compare shots with screens 4, 5 and 12. Write `MODULE-01`. Commit `feat(desktop): try, remove and bring back modules`.
+- [ ] **Step 5:** Compare shots with screens 4, 5, 12, 30 and 31. Write `MODULE-01`. Commit `feat(desktop): try, remove and bring back modules`.
 
 **Failure and restart:** every surface reads the store, which reads the table; nothing is kept in a view except whether Home is unfolded.
 
@@ -1028,7 +1039,7 @@ JSON names are snake_case. Attention `source_type` that qualify: `inbox`, `targe
 
 **Interfaces — Consumes:** `ModuleStateStore.notSetUp`, `Feed.setup`. **Produces:** `InboxNotSetUpLine.modules(store:setupState:) -> [ModuleRow]`.
 
-- [ ] **Step 1: Write the failing tests:** `testLineNamesOnlyTheThreeInboxModules`, `testNoLineWhileNewOrUnknown`, `testLineAfterSkippedToo`, `testShowUnfoldsCompactRows`, `testRemoveInTheLineRemovesItOnHomeToo`, `testNoModulesNoLine`, `testInboxSuggestionsTakeAtMost15Percent` (default size). **Step 2:** `make test-swift FILTER=InboxNotSetUpLineTests`: FAIL.
+- [ ] **Step 1: Write the failing tests:** `testLineNamesOnlyTheThreeInboxModules`, `testNoLineWhileNewOrUnknown`, `testLineAfterSkippedToo`, `testLineLeavesOutClosedModules`, `testShowUnfoldsCompactRows`, `testRemoveInTheLineRemovesItOnHomeToo`, `testNoModulesNoLine`, `testInboxSuggestionsTakeAtMost15Percent` (default size). **Step 2:** `make test-swift FILTER=InboxNotSetUpLineTests`: FAIL.
 - [ ] **Step 3:** Implement: "Not set up: Idea finder, Track my threads" and **Show**, below the folded group. **Step 4:** the same: PASS. **Step 5:** compare with screen 3, commit `feat(inbox): one line for what is not set up`.
 
 ---
@@ -1041,7 +1052,7 @@ JSON names are snake_case. Attention `source_type` that qualify: `inbox`, `targe
 
 - [ ] **Step 1:** Write the documents after `docs/guide/WRITING.md`; pages stay under 8 KB. `features/inbox-tune.md` says that a channel entry whose older messages are gone is not folded by a rule that names people. The release notes start with: "This version clears your Inbox once, folders included. Targets, chats, automations and synced messages stay." Run `go test ./docs/guide/ ./internal/kb/ ./internal/learn/`. Expected: PASS.
 - [ ] **Step 2: Rehearse on a copy.** The owner names the database. Make the copy with the **installed** app's tools, into a new workspace folder outside the repo; a repo-built binary opens only that copy, with syncing and model calls off. A database encrypted for the installed app may refuse a repo-built binary (`docs/features/db-encryption.md`): then the rehearsal uses a signed test build, never the live file. Check: the counts per table before and after differ only as `TestFreshStart_DeletesExactlyTheList` allows; the open approvals are the same; the step's duration (write it in the PR; if the write lock is held longer than 5 seconds, tell the owner before the PR); a second start deletes nothing; no old item returns after one detector pass. Only counts and durations go into the report, no content. Ask the owner before deleting the copy.
-- [ ] **Step 3:** Walk through screens 1–15 in the built app on a fresh workspace and on the copy, and on the iPhone simulator.
+- [ ] **Step 3:** Walk through screens 1–15, 30 and 31 in the built app on a fresh workspace and on the copy, and on the iPhone simulator.
 - [ ] **Step 4:** Merge `origin/main` into the umbrella, renumber the migration if needed, run the full gate, then the final review of the whole branch (`debate-review`, whose panel has codex in it). Fix until it converges.
 - [ ] **Step 5:** `scripts/leak-check.sh origin/main..HEAD`, push, one PR `feature/quiet-start` → `main`. Its body names the rehearsal's result, the Linux jobs CI must run, and that the release clears the Inbox. Before it merges, check the migration's number against `origin/main` and the open PRs once more; if an open PR holds a lower number, stop: that PR merges or is renumbered first (Global Constraints). Merge only after the owner says yes to this merge, in the terminal, with the rehearsal's result in front of them, and only when CI is green, read from the jobs' conclusions. A green CI, or the approval of this plan, is not that yes: the release after it clears the Inbox for good.
 
@@ -1065,4 +1076,6 @@ JSON names are snake_case. Attention `source_type` that qualify: `inbox`, `targe
 | P10 | 10 | P20 | 11 | P30 | 4, 5, 7 |
 | P31 | 3, 6, 7, 10 | P32 | 15 | P33 | 15 |
 | P34 | 15, 16 | P35 | 17 | P36 | 17 |
-| P37 | 17 | P50–P53 | 5 | P54 | 5, 7 |
+| P37 | 17 | P40 | 11, 12, 19 | P41 | 11 |
+| P42 | 11 | P43 | 11 | P44 | 11 |
+| P50–P53 | 5 | P54 | 5, 7 | | |

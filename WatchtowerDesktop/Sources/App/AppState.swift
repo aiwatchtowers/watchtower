@@ -74,6 +74,7 @@ final class AppState {
     @ObservationIgnored private(set) lazy var readinessCenter = ReadinessCenter(
         environment: readinessEnvironmentOverride ?? makeLiveReadinessEnvironment()
     )
+    @ObservationIgnored private(set) lazy var modules = makeModuleStateStore() // Try, Remove, Bring Back (`AppState+Modules`)
 
     /// The Home snapshot and the Getting ready memory, here so a read
     /// survives tab switches. Started with the main app's DB wiring, right
@@ -843,7 +844,7 @@ final class AppState {
                     self?.stopHubCenterForQuit()
                     self?.automationsViewModel?.stop(); self?.automationSessionCenter?.stop(); self?.automationPushCenter?.stop()
                     self?.homeCenter.endReading(); self?.learnCenter.stop()
-                    self?.readinessCenter.stop(); self?.localSentWatch?.stop(); NotificationRoutesStore.shared.stop()
+                    self?.readinessCenter.stop(); self?.modules.stop(); self?.localSentWatch?.stop(); NotificationRoutesStore.shared.stop()
                 }
             }
         }
@@ -1622,6 +1623,7 @@ final class AppState {
         startDigestWatcher(dbPool: manager.dbPool)
         startMeetingReminders(dbPool: manager.dbPool); initLocalSentWatch(dbPool: manager.dbPool); readLocalModelSetup()
         startWarmEnginePolicy(dbPool: manager.dbPool)
+        startModules(pool: manager.dbPool) // before readiness: its first read marks the first outputs
         readinessCenter.start(pool: manager.dbPool)
         homeCenter.beginReading(pool: manager.dbPool)
         startLearn(pool: manager.dbPool)
@@ -2069,6 +2071,7 @@ final class AppState {
         guard generation > appliedConnectedSourcesGeneration else { return }
         appliedConnectedSourcesGeneration = generation
         featureVisibility.connectedSources = sources
+        featureVisibility.sourcesRead = true
         let previous = lastReadConnectedSources
         lastReadConnectedSources = sources
         // Onboarding's own connects (before or after the read) pick

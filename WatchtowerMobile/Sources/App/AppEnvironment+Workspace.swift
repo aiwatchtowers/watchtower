@@ -95,6 +95,8 @@ extension AppEnvironment {
             aohRemembered = aohMemory.entry
         }
         guard let pair = aohPair else { return }
+        // Before the zone is read, so before the lease can move the Inbox to the other hub.
+        shareFreshStartClosed()
         // The host is never a hub of its own on screen (D4): its tower shows the workspace.
         if activeHubID == pair.aohHubID { activate(pair.primaryHubID) }
         let read = await aohZoneFetch.read(zone: pair.zone)
@@ -227,11 +229,27 @@ extension AppEnvironment {
         aohKeys.forget()
     }
 
+    /// The pair shows one replicated Inbox, so its clearing line is closed on both hubs or on neither: `at`, just
+    /// closed on one of them, else the later of what the two keep (a line closed before the phone knew the pair).
+    /// Each hub keeps its own copy, so a Forget of one deletes that one's and leaves the other's. A host removed from
+    /// the workspace shares nothing any more.
+    func shareFreshStartClosed(_ at: Int64? = nil) {
+        guard let pair = aohPair, aohRemembered.map({ $0.removed && $0.pair == pair }) != true else { return }
+        let centers = [pair.primaryHubID, pair.aohHubID].compactMap { sessions[$0]?.inbox }
+        guard let closed = at ?? centers.map(\.freshStartClosedAt).max(), closed != 0 else { return }
+        for center in centers { center.keepFreshStartClosed(closed) }
+    }
+
     // MARK: - not_holder
 
-    /// Wires a session's Inbox to resend its `not_holder` refusals (`InboxCenter.resendNotHolder`).
+    /// Wires a session's Inbox to resend its `not_holder` refusals (`InboxCenter.resendNotHolder`) and to share its
+    /// closed clearing line with the workspace's other hub.
     func wireWorkspace(_ session: HubSession) {
         let hubID = session.hubID
+        session.inbox.freshStartLineClosed = { [weak self] at in
+            guard let self, aohPair?.contains(hubID) == true else { return }
+            shareFreshStartClosed(at)
+        }
         session.inbox.pressClock = { [weak self] in self?.aohNow() ?? Date() }
         session.inbox.resendNotHolder = { [weak self] request, pressedAt in
             await self?.resendNotHolder(from: hubID, request, createdAt: pressedAt) ?? false

@@ -317,18 +317,19 @@ struct InboxRootList: View {
     var body: some View {
         // The Older fold under All (Home switches §8) is the center's `listOlderOpen`, so a fold keeps a card opened
         // from it on screen: closed on every launch, never remembered (C18); it closes again once the list has no
-        // fold (another filter, or nothing older left).
+        // fold (another filter, or nothing older left). The folded group's `listFoldedOpen` stays over a filter
+        // change; the center closes it once All has no group.
         @Bindable var center = center
         let list = InboxPhoneList(
             feed: feed, filter: filter, hidden: center.hidden, now: inputs.now,
             expanding: InboxThreadFolds.expanding(threadFolds, feedIDs: Set(feed.cards.map(\.id))), earlierFolded: earlierFolded,
-            olderOpen: center.listOlderOpen
+            olderOpen: center.listOlderOpen, foldedOpen: center.listFoldedOpen
         )
         VStack(alignment: .leading, spacing: 0) {
             InboxOutboxLines(center: center, macAway: inputs.macAway != nil)
             InboxListView(
                 center: center, feed: feed, list: list, inputs: inputs, earlierFolded: $earlierFolded, threadFolds: $threadFolds,
-                olderOpen: $center.listOlderOpen, revealed: revealed
+                olderOpen: $center.listOlderOpen, foldedOpen: $center.listFoldedOpen, revealed: revealed
             )
             if let older = InboxListView.olderLine(feed: feed, filter: filter, hidden: center.hidden, now: inputs.now) {
                 InboxFootnote(text: older)
@@ -344,7 +345,9 @@ struct InboxRootList: View {
 
 /// The list's groups (mockup final.html §5), as the workbench's sessions list draws its sections: a caps header
 /// with its count over one plate of rows; Earlier's header folds it; the hub's waiting cut line under Waiting for
-/// you, whose Older fold opens in place under All; "Nothing here right now." when it lists nothing (`showsEmpty`: not under a folder's subfolders). A card row
+/// you, whose Older fold opens in place under All; "Nothing here right now." when it lists nothing (`showsEmpty`: not under a folder's subfolders).
+/// Under All, the setup line below what waits while the Inbox is not set up, and "Folded by your rules" last (quiet
+/// start spec §1.4, §1.8): closed until opened, its rows thread rows with their rule as the second line. A card row
 /// whose press the hub could not confirm shows Didn't confirm with Refresh in its place. Each row swipes
 /// (`InboxSwipeActions`; the same presses in its context menu and to VoiceOver) and shows its last press: dimmed
 /// while it goes, the refusal in its meta line; a blocked row swipes only to its way out (Refresh or its named Retry).
@@ -359,6 +362,8 @@ struct InboxListView: View {
     @Binding var threadFolds: String
     /// The Older fold's open state (All's; a folder passes a constant `false`, having no fold).
     @Binding var olderOpen: Bool
+    /// The folded group's open state (All's; a folder has no such group).
+    var foldedOpen: Binding<Bool> = .constant(false)
     var showsEmpty = true
     /// The tour's rows drawn swiped open, by row id.
     var revealed: [String: HorizontalEdge] = [:]
@@ -371,25 +376,55 @@ struct InboxListView: View {
     @ViewBuilder
     private var content: some View {
         let models = Self.models(for: list, feed: feed, grants: inputs.grants, now: inputs.now, hidden: center.hidden)
-        if showsEmpty, list.sections.isEmpty, list.waitingMoreLine == nil {
+        let parts = list.parts
+        if showsEmpty, parts.isEmpty {
             InboxFootnote(text: InboxPhoneText.filterEmpty).padding(.top, Spacing.large)
         }
-        ForEach(list.sections) { section in
-            if section.isFoldable {
-                InboxFoldHeader(section: section) {
-                    withAnimation(Motion.toggle) { earlierFolded.toggle() }
-                }
-            } else {
-                SectionHeader(section.title, count: section.count, tone: section.tone)
-            }
-            if !section.items.isEmpty {
-                plate(section, models: models)
-            }
-            if section.group == .waiting, let more = list.waitingMoreLine {
+        ForEach(parts) { part in
+            switch part {
+            case let .section(section):
+                self.section(section, models: models)
+            case .setupLine:
+                InboxSetupLine()
+            case let .waitingMore(more):
                 InboxFootnote(text: more)
+            case let .folded(group):
+                folded(group, models: models)
             }
         }
-        if !list.sections.contains(where: { $0.group == .waiting }), let more = list.waitingMoreLine {
+    }
+
+    @ViewBuilder
+    private func section(_ section: InboxPhoneList.Section, models: [String: InboxCardModel]) -> some View {
+        if section.isFoldable {
+            InboxFoldHeader(section: section) {
+                withAnimation(Motion.toggle) { earlierFolded.toggle() }
+            }
+        } else {
+            SectionHeader(section.title, count: section.count, tone: section.tone)
+        }
+        if !section.items.isEmpty {
+            plate(section, models: models)
+        }
+        if section.group == .waiting, let more = list.waitingMoreLine {
+            InboxFootnote(text: more)
+        }
+    }
+
+    /// "▸ Folded by your rules · 11" on a plate of its own; open, its rows follow, then how many more the Mac holds.
+    @ViewBuilder
+    private func folded(_ group: InboxPhoneList.FoldedGroup, models: [String: InboxCardModel]) -> some View {
+        VStack(spacing: 0) {
+            foldButton(group.label) { foldedOpen.wrappedValue.toggle() }
+            ForEach(group.rows) { row in
+                CardRowDivider()
+                self.row(row, models: models)
+            }
+        }
+        .card(.plain, padding: PhoneStateRow.plateInsets)
+        .padding(.top, Spacing.regular)
+        .accessibilityIdentifier("inbox.folded")
+        if let more = group.moreLine {
             InboxFootnote(text: more)
         }
     }
@@ -505,7 +540,7 @@ struct InboxListView: View {
         let ids = Set(list.sections.flatMap(\.items).compactMap { item -> String? in
             if case let .row(row) = item { return row.entry.cardID }
             return nil
-        })
+        } + (list.folded?.rows.map(\.entry.cardID) ?? []))
         var models: [String: InboxCardModel] = [:]
         for card in feed.cards where ids.contains(card.id) && models[card.id] == nil {
             models[card.id] = InboxCardModel(card: card, platform: .phone, grants: grants, blocksReadable: true, now: now, hidden: hidden)

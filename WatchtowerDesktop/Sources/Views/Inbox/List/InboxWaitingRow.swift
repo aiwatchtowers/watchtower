@@ -63,16 +63,7 @@ struct InboxWaitingRowActions: View {
                 }
                 Spacer(minLength: 0)
             }
-            if let failure = vm.entryFailure(entry.id) {
-                HStack(spacing: Spacing.regular) {
-                    Text(failure).font(.caption).foregroundStyle(Tone.error).fixedSize(horizontal: false, vertical: true)
-                    // Only a request the list can send again: never a dead Retry.
-                    if vm.canRetryEntry(entry.id) {
-                        Button("Retry") { Task { await vm.retryThread(entry.id) } }
-                            .buttonStyle(.kitSecondary)
-                    }
-                }
-            }
+            InboxRowFailure(vm: vm, entryID: entry.id)
         }
         .controlSize(.small)
         // ⌘↩ presses this row's prominent button as drawn (`InboxListKeys`).
@@ -312,6 +303,25 @@ extension InboxTone {
         case .teal: Tone.status("teal")
         case .pink: Color.pink
         case .tertiary: Color.secondary
+        }
+    }
+}
+
+/// A row's failed press and its Retry, under the row.
+struct InboxRowFailure: View {
+    let vm: ActionStripViewModel
+    let entryID: String
+
+    var body: some View {
+        if let failure = vm.entryFailure(entryID) {
+            HStack(spacing: Spacing.regular) {
+                Text(failure).font(.caption).foregroundStyle(Tone.error).fixedSize(horizontal: false, vertical: true)
+                // Only a request the list can send again: never a dead Retry.
+                if vm.canRetryEntry(entryID) {
+                    Button("Retry") { Task { await vm.retryThread(entryID) } }
+                        .buttonStyle(.kitSecondary)
+                }
+            }
         }
     }
 }

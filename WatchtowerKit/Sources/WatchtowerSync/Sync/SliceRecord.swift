@@ -70,7 +70,8 @@ public enum SliceKind: String, Codable, CaseIterable, Sendable {
     // The phone Inbox (mobile Inbox spec §6): `inbox.feed` built by the hub, published only while the
     // organization's MobileSync policy allows company data.
     /// One Inbox folder, `inbox_folder-<folder id>` (the generated `Folder` plus `more`, the cards the phone's limit
-    /// left out, and `card_ids`, its cards' ids in the feed's order).
+    /// left out, and `card_ids`, its cards' ids in the feed's order; the root's also the feed's own `setup` and
+    /// `folded`).
     case inboxFolder = "inbox_folder"
     /// One Inbox card, `inbox_card-<card id>` (the generated `Card`; a legacy card's `blocks` from the hub).
     case inboxCard = "inbox_card"

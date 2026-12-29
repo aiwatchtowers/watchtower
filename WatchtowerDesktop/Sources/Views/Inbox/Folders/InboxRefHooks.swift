@@ -114,7 +114,8 @@ struct InboxRefHooks {
     /// Whether the item has a write path is Go's (`reply` on the Messages
     /// card's item).
     func messageReply(_ row: HomeFeedInboxRow) -> InboxRowActionsContent? {
-        guard vm.folderMenu.snapshot.waitingForMe.messagesStandIn, vm.canReply(Int64(row.item.id)) else { return nil }
+        guard vm.folderMenu.snapshot.waitingForMe.messagesStandIn || vm.selectedCard?.group == .folded,
+              vm.canReply(Int64(row.item.id)) else { return nil }
         let id = row.item.id
         return InboxRowActionsContent(
             kind: .inboxItem(openLabel: nil, openEnabled: false, canReply: true, showsHandToAgent: true),

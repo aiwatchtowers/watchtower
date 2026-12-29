@@ -331,7 +331,7 @@ package final class ActionStripViewModel {
     /// client, `InboxListModel`), the day a route opened, and the owner's
     /// zone, which Go's groups and brief count read (`FeedRequest.TZ`).
     package func feedRequest() -> FeedRequest {
-        FeedRequest(day: openDay, tz: TimeZone.current.identifier, historyBefore: historyBefore)
+        FeedRequest(day: openDay, tz: TimeZone.current.identifier, historyBefore: historyBefore, foldedLimit: foldedLimit)
     }
 
     /// Takes a feed: the lists switch to it at once over the records already
@@ -340,6 +340,7 @@ package final class ActionStripViewModel {
         openOlderFoldOnSelection { takeTowerFeed(feed) }
         // A feed with no older row: the fold and its open state go.
         if olderOpen, listFilter == .all, waitingGroup?.olderFold == nil { olderOpen = false }
+        if foldedOpen, listFilter == .all, listModel?.folded == nil { foldedOpen = false }
         Task { await refresh() }
     }
 
@@ -397,14 +398,14 @@ package final class ActionStripViewModel {
     }
 
     /// What the feed says about a row's record (`Card.ref_facts`): the facts
-    /// Go sends for an artifact's rows and for the Messages card's items.
+    /// Go sends for an artifact's rows and for the Messages card's items. An
+    /// open one first: an edited card keeps a folded row, sent as not open.
     package func refFacts(_ ref: InboxRef) -> RefFacts? {
         guard let towerFeed else { return nil }
         let kind = RefKind(rawValue: ref.kind.rawValue)
-        for card in towerFeed.cards where card.cardKind == .artifact || card.legacy?.kind == .messages {
-            if let facts = card.refFacts.first(where: { $0.kind == kind && $0.id == ref.id }) { return facts }
-        }
-        return nil
+        let found = towerFeed.cards.lazy.filter { $0.cardKind == .artifact || $0.legacy?.kind == .messages }
+            .compactMap { $0.refFacts.first { $0.kind == kind && $0.id == ref.id } }
+        return found.first(where: \.open) ?? found.first
     }
 
     /// Reads the feed now and lists it (a route asked for a day the last
@@ -591,6 +592,9 @@ package final class ActionStripViewModel {
             // Its agent-action card; a brief has no read mark to write.
             selection = .proposal(action.id)
             return nil
+        case let .message(row):
+            selection = .message(row.item.id)
+            return .message(row.item.id)
         case .legacyTracks, .legacyIdeas, .legacyMessages, .watchman, .approval, .builtinNotice:
             selection = nil
             return nil
@@ -661,6 +665,10 @@ package final class ActionStripViewModel {
     /// The "Older than 7 days · M" fold is open (All only, Home switches §8):
     /// view state, never saved; a selected older row opens it, a feed without one closes it.
     package internal(set) var olderOpen = false
+    /// "Folded by your rules · N" is open (All only): view state, never saved.
+    package internal(set) var foldedOpen = false
+    /// The folded rows every feed read asks for (**Show 200 More**); nil: Go's own 200.
+    package internal(set) var foldedLimit: Int?
     /// Bumped when the fold opened for the selected row: the panel scrolls to it (never on the owner's own open).
     package internal(set) var olderScrollRequests = 0
 
@@ -697,7 +705,7 @@ package final class ActionStripViewModel {
     @ObservationIgnored private var switcherCache: (feed: Int, value: (all: Int, needsApproval: Int, waitingForMe: Int))?
     /// The cards whose "▸ N more threads" fold is open (P3a), remembered;
     /// a card that leaves the feed drops out.
-    package private(set) var expandedThreadFolds: Set<String>
+    package internal(set) var expandedThreadFolds: Set<String>
 
     /// Counts the feeds received: the list's cache key.
     package private(set) var feedRevision = 0
@@ -777,21 +785,13 @@ package final class ActionStripViewModel {
         return model
     }
 
-    /// Every listed row, in the list's order (folded Earlier rows and the
-    /// Older fold's rows included, open or not).
-    package var listEntries: [InboxListEntry] {
-        listModel?.groups.flatMap(\.listedEntries) ?? []
-    }
-
-    package var selectedListEntry: InboxListEntry? {
-        guard let selectedEntryID else { return nil }
-        return listEntries.first { $0.id == selectedEntryID }
-    }
-
     /// The selected row's card as the pane draws it (its record from the last
     /// GRDB read); nil while nothing is selected or the record is not read yet.
     package var selectedCardEntry: InboxFolderEntry? {
         guard let entry = paneEntry, let towerFeed, hasRead else { return nil }
+        if feedCard(entry.cardID)?.group == .folded {
+            return InboxTowerEntries.foldedMessage(refKey: entry.refKey, records: feed)
+        }
         return InboxTowerEntries.entry(cardID: entry.cardID, feed: towerFeed, records: feed, now: clock())
     }
 
@@ -870,7 +870,7 @@ package final class ActionStripViewModel {
         // The owner's row: shown under a filter that lists it, or, once it
         // left the feed by another hand, "This card is gone" — the
         // selection does not jump by itself.
-        if keepsOwnersSelection() { return }
+        if followsFoldedMessage() || keepsOwnersSelection() { return }
         if selectedEntryID == nil, selection != nil || legacyList != nil || entrySelection != nil { return }
         _ = showListEntry(firstShownWaitingID)
     }
@@ -1071,11 +1071,6 @@ package final class ActionStripViewModel {
         case .needsApproval: return (tree.approvals ?? tree.root).id
         case .all, .waitingForMe: return tree.root.id
         }
-    }
-
-    func isListed(entryID: String?) -> Bool {
-        guard let entryID else { return false }
-        return listEntries.contains { $0.id == entryID }
     }
 
     /// `selectListEntry` without its read mark.
