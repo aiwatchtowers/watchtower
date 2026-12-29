@@ -77,7 +77,8 @@ const (
 	ReasonFolderGone = "folder_gone"
 	// ReasonLeftGoal: a goal chat's line whose receiver is no longer the
 	// goal's when it would be typed (taken back, closed, moved to another
-	// goal, deleted); dropped, nobody told.
+	// goal, deleted); dropped. The goal's chat gets a note, as for every
+	// goal line that did not go in (delivery/goal_notes.go).
 	ReasonLeftGoal = "left_goal: the session left this goal"
 )
 
