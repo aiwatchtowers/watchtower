@@ -130,7 +130,9 @@ func (s *watchmanSessionSource) addProgress(ctx context.Context, records []watch
 	if s.o.Activity != nil && (s.o.Active == nil || s.o.Active()) {
 		reads, cancel := context.WithTimeout(ctx, nowReadsBudget)
 		defer cancel()
-		activity = s.now.build(reads, s.d, s.o.Activity.Redacted(), now)
+		// The runs are asked outside the cache: one that ended takes its open
+		// call with it at once.
+		activity = s.now.build(reads, s.d, s.o.Activity.Redacted(), now).OfRuns(liveOf(s.o.Live).Runs)
 	}
 	armed := map[watchmangoal.ProgressKey]bool{}
 	for _, r := range records {

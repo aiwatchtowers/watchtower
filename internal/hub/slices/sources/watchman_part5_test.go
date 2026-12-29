@@ -57,6 +57,22 @@ func TestWatchmanProgressSlice_CarriesPart5Fields(t *testing.T) {
 		assert.False(t, it.Stalled, "parked once, works again: %s", what)
 		assert.True(t, it.LongCall, what)
 	}
+	// The agent died and started again: the log still has the call open, and the
+	// cache does not hide that it is no run's.
+	r.changed("terminal_sessions", func() {
+		exec(t, r.d, `UPDATE terminal_sessions SET agent_state = 'waiting' WHERE id = ?`, agent)
+	})
+	for what, runs := range map[string]map[int64]time.Time{
+		"no run": {}, "a later run": {agent: started.Add(time.Second)},
+	} {
+		live := r.runs
+		r.runs = func() map[int64]time.Time { return runs }
+		it := r.record().Progress.Items[0]
+		assert.True(t, it.Stalled, what)
+		assert.Nil(t, it.NowSince, what)
+		r.runs = live
+	}
+	assert.False(t, r.record().Progress.Items[0].Stalled, "the live run's call")
 	delete(r.doing, agent)
 	r.changed("terminal_sessions", func() {
 		exec(t, r.d, `UPDATE terminal_sessions SET agent_state = 'waiting' WHERE id = ?`, agent)

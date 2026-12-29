@@ -230,6 +230,9 @@ func (f *fakeSessions) deps() ToolDeps {
 			if p.HandOver != nil {
 				err = p.HandOver(ctx, id)
 			}
+			if err == nil && p.BriefTail != nil {
+				f.startIns[len(f.startIns)-1].Brief += p.BriefTail()
+			}
 			if err == nil {
 				f.hit("launch")
 				err = f.launchErr

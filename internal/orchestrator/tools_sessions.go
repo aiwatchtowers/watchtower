@@ -494,6 +494,10 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a restartArgs, cal
 		if err := notWorking(ctx, d, deps, call.Binding, a.SessionID); err != nil {
 			return nil, err
 		}
+		// The call of the card's yes may have ended since its check above.
+		if err := longCallRuns(ctx, d, deps, a, run, running); err != nil {
+			return nil, err
+		}
 		// A failed stop starts nothing: two sessions would work one worktree.
 		if err := stopLaunch(ctx, deps, a.SessionID, run); err != nil {
 			return nil, err
@@ -508,9 +512,6 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a restartArgs, cal
 	}
 	brief := fmt.Sprintf("Target #%d.\nWorktree: %s\n%s restarted session #%d from %s; pick up from the branch's state.",
 		target, dir, actor, a.SessionID, chatName(call.Binding))
-	if len(carried) > 0 {
-		brief += "\n" + watchmanact.InheritLine(carried)
-	}
 	// Again after the stop, which waits for the agent's exit.
 	var id, handedTo int64
 	var kept bool
@@ -534,6 +535,14 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a restartArgs, cal
 					notHanded = nil // the owner's yes stands: his own restart
 				}
 				return notHanded
+			}
+			// The asks are the new session's only once it is handed over; taken
+			// back meanwhile, they stay with the old one and it hears of none.
+			place.BriefTail = func() string {
+				if handedTo == 0 || len(carried) == 0 {
+					return ""
+				}
+				return "\n" + watchmanact.InheritLine(carried)
 			}
 		}
 		if id, err = deps.StartIn(ctx, place); err != nil {

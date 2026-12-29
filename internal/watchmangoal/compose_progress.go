@@ -108,6 +108,31 @@ func (data *goalData) addNow(ctx context.Context, activity ActivityFunc, onTarge
 	return ctx.Err()
 }
 
+// settleStalled leaves Stalled as addNow does, and nothing else, for a digest:
+// only a parked session is read, at the same place under the cap. Reads that
+// ran out of their time are an error, not a session that turned stalled.
+func (data *goalData) settleStalled(ctx context.Context, activity ActivityFunc, onTarget func(session, target int64) bool) error {
+	if activity == nil {
+		return ctx.Err()
+	}
+	reads, cancel := context.WithTimeout(ctx, chatActivityFor)
+	defer cancel()
+	n := 0
+	for i := range data.Sessions {
+		s := &data.Sessions[i]
+		if !s.Working && !s.Stalled {
+			continue
+		}
+		if n++; n > maxChatActivity {
+			break
+		}
+		if s.Stalled {
+			s.Stalled = activity(reads, s.ID).Since.IsZero() || !onTarget(s.ID, s.target)
+		}
+	}
+	return reads.Err()
+}
+
 // forPrompt is the activity for a model, which can be another provider's than
 // the agent's: never Text, and redacted before it is cut, because half a
 // secret may not match.

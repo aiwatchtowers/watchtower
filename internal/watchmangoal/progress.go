@@ -137,7 +137,8 @@ type Activity struct {
 }
 
 // ActivityFunc is what the agent of a session does at the moment, zero when
-// that is nothing or cannot be read.
+// that is nothing or cannot be read. What it reads is the agent's log, which
+// does not know that the agent died: a reader of the progress passes OfRuns.
 type ActivityFunc func(ctx context.Context, sessionID int64) Activity
 
 // LoadProgress reads the progress of session sessionID of workbench

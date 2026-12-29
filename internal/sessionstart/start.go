@@ -865,6 +865,21 @@ func HandOverOf(ctx context.Context) func(ctx context.Context, sessionID int64) 
 	return fn
 }
 
+type briefTailKey struct{}
+
+// WithBriefTail gives the start under ctx the end of its first message, for a
+// brief that depends on the hand-over: fn is asked once after WithHandOver's
+// let the start go on, and its text is added as it is.
+func WithBriefTail(ctx context.Context, fn func() string) context.Context {
+	return context.WithValue(ctx, briefTailKey{}, fn)
+}
+
+// BriefTailOf is ctx's WithBriefTail; nil without one.
+func BriefTailOf(ctx context.Context) func() string {
+	fn, _ := ctx.Value(briefTailKey{}).(func() string)
+	return fn
+}
+
 // checkGuarded refuses Watchman's start of an Unguarded agent, the agent
 // named; it never picks another one. The owner's starts are not checked.
 func checkGuarded(ctx context.Context, agent agentkind.Kind) error {
@@ -1183,6 +1198,9 @@ func (s *newStart) finish(ctx context.Context) error {
 			s.markFailed(ctx, HandOverFailedReason)
 			return fmt.Errorf("handing over session %d: %w", s.id, err)
 		}
+	}
+	if tail := BriefTailOf(ctx); tail != nil {
+		s.prompt += tail()
 	}
 	_, _ = EnsureInstall(ctx, s.d, s.id, s.wb.id, dir, s.agent) // logged; the launch goes on
 	m := Mode{Agent: string(s.agent), SessionID: s.claudeID, AutomationRunID: s.automationRun,

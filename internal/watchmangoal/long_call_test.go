@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -206,6 +207,110 @@ func TestCheckinDigestData_StalledChangesIt(t *testing.T) {
 	assert.NotEqual(t, before, stalled)
 	stallRow(t, d, session, "2026-12-10T08:50:00Z")
 	assert.Equal(t, stalled, digestBody(t, d, goal, testNow.Add(time.Hour)), "a time is no event")
+}
+
+// A call left open in the log by a run that is over hides no stall, on the
+// board, in a turn and in the digest alike; the live run's call does.
+func TestStalled_OnlyTheLiveRunsCallHidesIt(t *testing.T) {
+	d, wb, goal, session := busyBoard(t)
+	exec(t, d, `UPDATE terminal_sessions SET agent_state = 'waiting' WHERE id = ?`, session)
+	stallRow(t, d, session, "2026-12-10T08:40:00Z")
+	started := testNow.Add(-3 * time.Hour)
+	stalled := digestBody(t, d, goal, testNow)
+	for name, tc := range map[string]struct {
+		runs map[int64]time.Time
+		want bool // stalled
+	}{
+		"its own run":             {map[int64]time.Time{session: started.Add(-time.Minute)}, false},
+		"started again since":     {map[int64]time.Time{session: started.Add(time.Minute)}, true},
+		"no run":                  {map[int64]time.Time{session + 1: started}, true},
+		"the host did not answer": {nil, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			activity := callSince(started).OfRuns(tc.runs)
+			p, err := LoadProgressOf(t.Context(), d, ProgressKey{Workbench: wb, Target: goal}, testNow, activity)
+			require.NoError(t, err)
+			require.Len(t, p.Items, 1)
+			assert.Equal(t, tc.want, p.Items[0].Stalled)
+			assert.Equal(t, tc.want, p.Items[0].NowSince.IsZero())
+			data, _ := composedAt(t, d, goal, activity)
+			require.Len(t, data.Sessions, 1)
+			assert.Equal(t, tc.want, data.Sessions[0].Stalled)
+			assert.Equal(t, tc.want, data.Sessions[0].Now == "")
+			assert.Equal(t, tc.want, digestWith(t, d, goal, testNow, activity) == stalled)
+		})
+	}
+}
+
+// The digest has the `stalled` the turn reads: a call in a parked session is
+// no stall, and its end with no change of the session's row is an event. The
+// call itself, its minutes included, is not.
+func TestCheckinDigestData_StalledIsTheTurnsOwn(t *testing.T) {
+	d, _, goal, session := busyBoard(t)
+	exec(t, d, `UPDATE terminal_sessions SET agent_state = 'waiting' WHERE id = ?`, session)
+	idle := digestBody(t, d, goal, testNow)
+	stallRow(t, d, session, "2026-12-10T08:40:00Z")
+	open := callSince(testNow.Add(-3 * time.Hour))
+	assert.Equal(t, idle, digestWith(t, d, goal, testNow, open), "the turn says: at work")
+	assert.Equal(t, idle, digestWith(t, d, goal, testNow.Add(time.Hour), open), "minutes are no event")
+	ended := digestWith(t, d, goal, testNow, func(context.Context, int64) Activity { return Activity{Known: true} })
+	assert.NotEqual(t, idle, ended)
+	assert.Equal(t, digestBody(t, d, goal, testNow), ended)
+}
+
+// Past the cap of one turn's reads, or on a session that left its target
+// during the read, a parked session stays stalled in both.
+func TestCheckinDigestData_StalledFollowsTheTurnsReads(t *testing.T) {
+	d, wb, goal, session := busyBoard(t)
+	exec(t, d, `UPDATE terminal_sessions SET agent_state = 'waiting' WHERE id = ?`, session)
+	task := newTarget(t, d, wb, goal)
+	for range maxChatActivity {
+		s := newSession(t, d, wb, "claude", task)
+		arm(t, d, s, "cli")
+		stallRow(t, d, s, "2026-12-10T08:40:00Z")
+	}
+	stallRow(t, d, session, "2026-12-10T08:40:00Z")
+	for name, activity := range map[string]ActivityFunc{
+		"the cap": callSince(testNow.Add(-time.Hour)),
+		"it moved": func(ctx context.Context, id int64) Activity {
+			if id == session {
+				exec(t, d, `UPDATE terminal_sessions SET target_id = NULL WHERE id = ?`, id)
+			}
+			return callSince(testNow.Add(-time.Hour))(ctx, id)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var target int64
+			require.NoError(t, d.QueryRow(`SELECT target_id FROM terminal_sessions WHERE id = ?`, session).Scan(&target))
+			back := func() { exec(t, d, `UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, target, session) }
+			data, _ := composedAt(t, d, goal, activity)
+			back()
+			require.Len(t, data.Sessions, maxChatActivity+1)
+			want := 0
+			for _, s := range data.Sessions {
+				if s.Stalled {
+					want++
+				}
+			}
+			assert.Positive(t, want)
+			assert.Equal(t, want, strings.Count(digestWith(t, d, goal, testNow, activity), `"stalled":true`))
+			back()
+		})
+	}
+}
+
+// Reads that ran out of their time give no digest, so the turn runs.
+func TestCheckinDigestData_ActivityOutOfTimeIsAnError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d, _, goal, session := busyBoard(t)
+		exec(t, d, `UPDATE terminal_sessions SET agent_state = 'waiting' WHERE id = ?`, session)
+		stallRow(t, d, session, "2026-12-10T08:40:00Z")
+		_, _, err := CheckinDigestData(context.Background(), d, goal, testNow, func(ctx context.Context, _ int64) Activity {
+			<-ctx.Done()
+			return Activity{}
+		}, func(context.Context) (map[int64]bool, error) { return map[int64]bool{}, nil })
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	})
 }
 
 // A long call's card is Go's own question to the owner: filing it and closing

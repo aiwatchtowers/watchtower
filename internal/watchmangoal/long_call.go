@@ -97,6 +97,24 @@ func (a Activity) OfRun(start time.Time) Activity {
 	return a
 }
 
+// OfRuns is f for a reader of the board: an open call counts only in a session
+// of runs (the start of each session's live run in the session host), begun in
+// that run. The log of an agent that died keeps its call open, and that is no
+// work. nil runs, as of a host that did not answer, count no call at all.
+func (f ActivityFunc) OfRuns(runs map[int64]time.Time) ActivityFunc {
+	if f == nil {
+		return nil
+	}
+	return func(ctx context.Context, sessionID int64) Activity {
+		a := f(ctx, sessionID)
+		if start, ok := runs[sessionID]; ok {
+			return a.OfRun(start)
+		}
+		a.Since, a.CallID, a.Others = time.Time{}, "", nil
+		return a
+	}
+}
+
 // CallMinutes is how many whole minutes the open call of a has run at now: 0
 // under a minute and without a call.
 func CallMinutes(a Activity, now time.Time) int {

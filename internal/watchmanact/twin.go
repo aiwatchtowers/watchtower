@@ -153,6 +153,9 @@ type StartPlace struct {
 	// Dir and before its agent is launched, so the agent starts already handed
 	// over; its error starts no agent.
 	HandOver func(ctx context.Context, sessionID int64) error
+	// BriefTail, when set, is asked once after HandOver let the start go on;
+	// what it returns is added to Brief as it is.
+	BriefTail func() string
 }
 
 // Twin answers the queued items of armed sessions in the owner's place: the

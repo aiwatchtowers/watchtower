@@ -45,10 +45,12 @@ type digestSession struct {
 // change, the tool an agent runs now with its minutes, a long call and its
 // card, and today's events and rounds: those go at midnight with nothing done,
 // and each event shows in a stage, a verdict, an item or a counter too. It writes nothing: a goal without a chat gets none.
+// activity is the turn's own, for that stall alone: an open call wins over the
+// parked row, so its end is an event with no row written. nil = the row says it.
 // live is the sessions the session host runs, as in Compose: a process that
 // died writes no row. Without its answer there is no digest.
 // ErrNotAGoalChat for a target that is gone.
-func CheckinDigestData(ctx context.Context, d *db.DB, target int64, now time.Time,
+func CheckinDigestData(ctx context.Context, d *db.DB, target int64, now time.Time, activity ActivityFunc,
 	live func(context.Context) (map[int64]bool, error)) (body []byte, sessions []int64, err error) {
 	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -129,6 +131,9 @@ func CheckinDigestData(ctx context.Context, d *db.DB, target int64, now time.Tim
 	running, err := live(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("reading which sessions of target %d run: %w", target, err)
+	}
+	if err := data.settleStalled(ctx, activity, func(session, target int64) bool { return isOnTarget(ctx, d, session, target) }); err != nil {
+		return nil, nil, fmt.Errorf("reading what the parked sessions of target %d do: %w", target, err)
 	}
 	tree := make([]digestSession, 0, len(data.tree))
 	for _, s := range data.tree {

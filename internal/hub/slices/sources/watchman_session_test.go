@@ -34,6 +34,9 @@ type watchmanRig struct {
 	// doing is each agent's open call, reads the sessions it was read for.
 	doing map[int64]watchmangoal.Activity
 	reads []int64
+	// runs is when each live run started; the sessions of doing ran before
+	// their calls.
+	runs func() map[int64]time.Time
 	// loads is the progress reads, beforeLoads runs between the records' read
 	// and the first of them.
 	loads       []watchmangoal.ProgressKey
@@ -46,7 +49,15 @@ func newWatchmanRig(t *testing.T) *watchmanRig {
 	r.bench = insertWorkbench(t, r.d, "acme", "/tmp/acme")
 	r.target = insertTarget(t, r.d, r.bench, targetSeed{})
 	r.session = insertSession(t, r.d, r.bench, sessionSeed{target: &r.target})
+	r.runs = func() map[int64]time.Time {
+		runs := map[int64]time.Time{}
+		for id := range r.doing {
+			runs[id] = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+		}
+		return runs
+	}
 	r.src = WatchmanSession(r.d, TerminalSessions(r.d, TerminalSessionOptions{}), WatchmanSessionOptions{
+		Live: func() Liveness { return Liveness{Runs: r.runs(), Settled: true} },
 		Activity: func(_ context.Context, session int64) watchmangoal.Activity {
 			r.reads = append(r.reads, session)
 			return r.doing[session]

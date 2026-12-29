@@ -24,10 +24,12 @@ type fakeWatchmanPort struct {
 	stopErr  error
 	watchman bool
 	handOver func(context.Context, int64) error
+	tail     func() string
 }
 
 func (f *fakeWatchmanPort) Start(ctx context.Context, r handlers.StartRequest) (handlers.StartResult, error) {
 	f.req, f.watchman, f.handOver = r, sessionstart.IsWatchmanStart(ctx), sessionstart.HandOverOf(ctx)
+	f.tail = sessionstart.BriefTailOf(ctx)
 	if f.startErr != nil {
 		return handlers.StartResult{}, f.startErr
 	}
@@ -81,11 +83,15 @@ func TestWatchmanStarts_StartInPassesPlace(t *testing.T) {
 	assert.EqualValues(t, 3, port.req.FolderID)
 	assert.True(t, port.watchman, "an Unguarded agent is refused to Watchman's start")
 	assert.Nil(t, port.handOver)
+	assert.Nil(t, port.tail)
 
 	var handed int64
 	_, err = startIn(context.Background(), watchmanact.StartPlace{WorkbenchID: 7, TargetID: 9,
-		HandOver: func(_ context.Context, id int64) error { handed = id; return nil }})
+		HandOver:  func(_ context.Context, id int64) error { handed = id; return nil },
+		BriefTail: func() string { return " and tell" }})
 	require.NoError(t, err)
+	require.NotNil(t, port.tail)
+	assert.Equal(t, " and tell", port.tail())
 	require.NotNil(t, port.handOver, "the start hands the session over before its launch")
 	require.NoError(t, port.handOver(context.Background(), 42))
 	assert.EqualValues(t, 42, handed)

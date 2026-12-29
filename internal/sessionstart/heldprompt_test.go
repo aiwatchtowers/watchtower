@@ -77,6 +77,17 @@ func TestLaunch_CoveredPromptWaits(t *testing.T) {
 		assert.Equal(t, "--standalone\n-s\n"+w.row(res.SessionID).claudeID, w.stubFile("argv", res.SessionID))
 		assert.Equal(t, WorkOnPrompt(tid, false, true), w.heldPrompt(res.SessionID))
 	})
+	t.Run("the brief's end follows the hand-over", func(t *testing.T) {
+		w := newWorld(t)
+		tid := w.target("Ship it")
+		said := ""
+		ctx := WithHandOver(context.Background(), func(context.Context, int64) error { said = "\nIt is yours."; return nil })
+		ctx = WithBriefTail(ctx, func() string { return said })
+		res, err := Start(ctx, w.preparedDeps(), handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), Place: "folder", Brief: "Go on."})
+		require.NoError(t, err)
+		w.launched(res.SessionID)
+		assert.Contains(t, w.stubFile("argv", res.SessionID), "Go on.\nIt is yours.")
+	})
 	// No agent runs outside the arming it was meant to have, and no later run of
 	// the row finds a prompt to type.
 	t.Run("the hand-over fails", func(t *testing.T) {

@@ -1,13 +1,16 @@
 package cmd
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -88,7 +91,8 @@ func TestQueryCompose_WatchmanGoalNow(t *testing.T) {
 		VALUES ('Index the docs', '2026-12-10', '2026-12-10', ?, ?, 'in_progress')`, wb, goal)
 	const session = `INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id, agent_state)
 		VALUES (?, 'claude', 'T', ?, ?, ?, 'working')`
-	armSessionForGuard(t, e.d, insert(session, wb, folder, "conv-lead", goal))
+	lead := insert(session, wb, folder, "conv-lead", goal)
+	armSessionForGuard(t, e.d, lead)
 	agent := insert(session, wb, folder, "conv-task", task)
 	path := filepath.Join(agentsClaudeDir(), "projects", agentlog.Slug(folder), "conv-task.jsonl") // under the test's HOME
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
@@ -114,6 +118,50 @@ func TestQueryCompose_WatchmanGoalNow(t *testing.T) {
 	assert.Contains(t, "\n"+stderr, fmt.Sprintf("\nwatchtower: activity of session %d: other\n", agent))
 	assert.NotContains(t, stderr, "secret")
 	assert.NotContains(t, stderr, "conv-task")
+
+	// The armed agent died in that call (no host runs it): its parked stall
+	// stands.
+	insert(`UPDATE terminal_sessions SET agent_state = 'waiting' WHERE project_id = ?`, wb)
+	at := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+	require.NoError(t, e.d.UpsertWatchmanStall(db.WatchmanStallRow{SessionID: lead, StoppedAt: at, ParkedAt: &at}))
+	path = filepath.Join(filepath.Dir(path), "conv-lead.jsonl")
+	prompt, _ = turn("k3", feedUser("u1", "go")+feedToolUse("a2", "toolu_b", "Bash", map[string]any{"command": "make docs-index", "description": "Index the pages"}))
+	assert.Contains(t, prompt, `"stalled":true`)
+	assert.NotContains(t, prompt, `"now":`)
+}
+
+// liveActivity asks the host once and counts a call only in the live run; a
+// host that does not answer leaves none, and stderr says so.
+func TestLiveActivity(t *testing.T) {
+	fx := newSessionFeedFx(t, "conv-1")
+	fx.transcript(t, "conv-1", feedUser("u1", "go"), feedToolUse("a2", "toolu_b", "Bash", map[string]any{"command": "make lint"}))
+	started := time.Date(2026, 10, 1, 10, 0, 9, 0, time.UTC) // feedToolUse's
+	for name, tc := range map[string]struct {
+		runs map[int64]time.Time
+		err  error
+		open bool
+	}{
+		"its own run":             {runs: map[int64]time.Time{fx.session: started.Add(-time.Minute)}, open: true},
+		"a later run":             {runs: map[int64]time.Time{fx.session: started.Add(time.Minute)}},
+		"no run":                  {runs: map[int64]time.Time{}},
+		"the host did not answer": {err: errors.New("asking the session host")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var stderr strings.Builder
+			asked := 0
+			read := liveActivity(t.Context(), fx.database, &stderr, func(context.Context) (map[int64]time.Time, error) {
+				asked++
+				return tc.runs, tc.err
+			})
+			for range 2 {
+				a := read(t.Context(), fx.session)
+				assert.Equal(t, tc.open, !a.Since.IsZero())
+				assert.NotEmpty(t, a.Text)
+			}
+			assert.Equal(t, 1, asked)
+			assert.Equal(t, tc.err != nil, strings.Contains(stderr.String(), "asking the session host"))
+		})
+	}
 }
 
 // TestWatchmanGoalNow_NoSecretReachesThePrompt: an agent's now never carries a

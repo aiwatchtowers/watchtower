@@ -370,8 +370,29 @@ func TestLongCallCard_YesAfterATakeBackIsTheOwnersRestart(t *testing.T) {
 			require.Len(t, fx.fake.startIns, 1)
 			assert.Equal(t, when == "before the yes", fx.fake.startIns[0].HandOver == nil)
 			assert.NotContains(t, res.Line, "Watchman")
+			assert.NotContains(t, fx.fake.startIns[0].Brief, "handover_ask_id", "told of asks that stayed on the old session")
 		})
 	}
+}
+
+// TestLongCallCard_CallEndsJustBeforeTheStop: the call the yes is for ends
+// while the restart is prepared, after its first check: nothing is stopped.
+func TestLongCallCard_CallEndsJustBeforeTheStop(t *testing.T) {
+	fx := newCheckinFx(t)
+	reads := 0
+	row, _ := fx.yesOn(func() {
+		fx.fake.activity = func(context.Context, int64) watchmangoal.Activity {
+			if reads++; reads == 1 {
+				return testsFor(130 * time.Minute)
+			}
+			return watchmangoal.Activity{Known: true}
+		}
+	})
+	assert.Equal(t, "failed", row.Status)
+	assert.Equal(t, watchmangoal.CallEnded(workNow), row.Error)
+	assert.Empty(t, fx.fake.stops)
+	assert.Empty(t, fx.fake.startIns)
+	assert.Equal(t, 1, fx.armedItself(fx.in))
 }
 
 // TestLongCallCard_YesHandOverFails: the new session cannot be handed over:

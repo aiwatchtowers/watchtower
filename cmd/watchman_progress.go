@@ -31,6 +31,9 @@ var (
 // day.
 var watchmanProgressClock = time.Now
 
+// watchmanProgressRuns is the command's reader of the live runs.
+var watchmanProgressRuns = checkinRunStarts
+
 func init() {
 	c := &cobra.Command{
 		Use:   "progress",
@@ -118,6 +121,21 @@ func sessionActivity(database *db.DB, errOut io.Writer) watchmangoal.ActivityFun
 	}
 }
 
+// liveActivity is sessionActivity by the live runs only (ActivityFunc.OfRuns).
+// The session host is asked here, once, and not inside the reads' own time. Its
+// failure goes to errOut (starts redacts it): then no call counts as open.
+func liveActivity(ctx context.Context, database *db.DB, errOut io.Writer,
+	starts func(context.Context) (map[int64]time.Time, error)) watchmangoal.ActivityFunc {
+	var runs map[int64]time.Time
+	if starts != nil {
+		var err error
+		if runs, err = starts(ctx); err != nil {
+			fmt.Fprintf(errOut, "watchtower: %v\n", err)
+		}
+	}
+	return sessionActivity(database, errOut).OfRuns(runs)
+}
+
 // otherCalls are the calls open beside live.Current: Steps keeps every open one.
 func otherCalls(live *sessionfeed.Live) []watchmangoal.OpenCall {
 	var out []watchmangoal.OpenCall
@@ -175,7 +193,9 @@ func loadWatchmanProgress(cmd *cobra.Command) (*watchmangoal.Progress, error) {
 	var activity watchmangoal.ActivityFunc // the text output does not show it
 	if watchmanProgressFlagJSON {
 		// Never a raw shell command: the Desktop prints it as it is.
-		activity = sessionActivity(database, cmd.ErrOrStderr()).Redacted()
+		activity = liveActivity(cmd.Context(), database, cmd.ErrOrStderr(), func(ctx context.Context) (map[int64]time.Time, error) {
+			return watchmanProgressRuns(ctx, cfg)
+		}).Redacted()
 	}
 	var p watchmangoal.Progress
 	if watchmanProgressFlagTarget != 0 {

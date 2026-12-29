@@ -63,7 +63,10 @@ type WatchmanSessionOptions struct {
 	// always) holds, within nowCache's bounds. The slice redacts it.
 	Activity watchmangoal.ActivityFunc
 	Active   func() bool
-	Now      func() time.Time // nil = time.Now
+	// Live says which run an open call must belong to (ActivityFunc.OfRuns);
+	// nil = no call counts as open.
+	Live func() Liveness
+	Now  func() time.Time // nil = time.Now
 	// Location is the owner's day; nil = Now's.
 	Location *time.Location
 }

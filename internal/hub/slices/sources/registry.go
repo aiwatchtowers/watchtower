@@ -322,7 +322,7 @@ func All(c Config) (*Set, error) {
 		WorkbenchTargets(c.DB, now),
 		WorkbenchComments(c.DB, now),
 		sessions,
-		WatchmanSession(c.DB, sessions, WatchmanSessionOptions{Activity: c.Activity, Active: c.Active, Now: now, Location: c.Location}),
+		WatchmanSession(c.DB, sessions, WatchmanSessionOptions{Activity: c.Activity, Active: c.Active, Live: c.Live, Now: now, Location: c.Location}),
 		timeline,
 		OwnerAsk(c.DB, now),
 		PermissionRequest(c.DB, c.Live, now),

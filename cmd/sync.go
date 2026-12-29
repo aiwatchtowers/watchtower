@@ -1794,6 +1794,9 @@ func watchmanStarts(port watchmanPort) (start func(context.Context, int64, int64
 		if p.HandOver != nil {
 			ctx = sessionstart.WithHandOver(ctx, p.HandOver)
 		}
+		if p.BriefTail != nil {
+			ctx = sessionstart.WithBriefTail(ctx, p.BriefTail)
+		}
 		res, err := port.Start(ctx, handlers.StartRequest{Workbench: p.WorkbenchID, Target: &p.TargetID, Brief: p.Brief, Dir: p.Dir, Agent: p.Agent, FolderID: p.FolderID,
 			ParentSessionID: p.ParentSessionID, TargetInherited: p.TargetInherited, Restart: p.Restart})
 		if errors.Is(err, sessionstart.ErrInheritedTargetMoved) {
@@ -3108,6 +3111,17 @@ func newMediaPipeline(cfg *config.Config, database *db.DB, gen digest.Generator,
 func liveSessions(port *sessionstart.Port) func(context.Context) (map[int64]bool, error) {
 	return func(ctx context.Context) (map[int64]bool, error) {
 		return sessioncleanup.LiveRows(port.Runs(ctx))
+	}
+}
+
+// liveRunStarts is liveSessions with when each run started.
+func liveRunStarts(port *sessionstart.Port) func(context.Context) (map[int64]time.Time, error) {
+	return func(ctx context.Context) (map[int64]time.Time, error) {
+		runs, err := port.Runs(ctx)
+		if _, err := sessioncleanup.LiveRows(runs, err); err != nil {
+			return nil, err
+		}
+		return runs, nil
 	}
 }
 

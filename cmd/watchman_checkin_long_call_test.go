@@ -1,13 +1,18 @@
 package cmd
 
 import (
+	"context"
 	"database/sql"
+	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentlog"
 	"watchtower/internal/daemon"
 	"watchtower/internal/db"
 	"watchtower/internal/watchmangoal"
@@ -24,6 +29,52 @@ func TestCheckinDigest_MinutesDoNotWakeTheModel(t *testing.T) {
 	res, calls := f.slot(t)
 	assert.Equal(t, daemon.CheckinQuiet, res.Outcome)
 	assert.Zero(t, calls)
+}
+
+// TestCheckinDigest_EndOfAParkedSessionsCall: a parked session's open call
+// hides its stall from the digest as from the turn, and its end is an event
+// with no row written. Only a live run's call does, and a host that does not
+// answer gives no digest.
+func TestCheckinDigest_EndOfAParkedSessionsCall(t *testing.T) {
+	f := newDigestFixture(t)
+	claude := t.TempDir()
+	prev := agentsClaudeDir
+	agentsClaudeDir = func() string { return claude }
+	t.Cleanup(func() { agentsClaudeDir = prev })
+	folder, err := filepath.EvalSymlinks(f.repo)
+	require.NoError(t, err)
+	_, err = f.d.Exec(`UPDATE terminal_sessions SET agent_state = 'waiting', folder_path = ?, agent_session_id = 'conv-1' WHERE id = ?`, folder, f.session)
+	require.NoError(t, err)
+	at := checkinRunNow
+	idle := f.digest(t)
+	require.NoError(t, f.d.UpsertWatchmanStall(db.WatchmanStallRow{SessionID: f.session, StoppedAt: at, ParkedAt: &at}))
+	stalled := f.digest(t)
+	require.NotEqual(t, idle, stalled)
+
+	fx := sessionFeedFx{dir: filepath.Join(claude, "projects", agentlog.Slug(folder))}
+	require.NoError(t, os.MkdirAll(fx.dir, 0o755))
+	started := time.Date(2026, 10, 1, 10, 0, 9, 0, time.UTC) // feedToolUse's
+	run := started.Add(-time.Minute)
+	digest := func() string {
+		t.Helper()
+		h := f.digestHost()
+		h.starts = func(context.Context) (map[int64]time.Time, error) { return map[int64]time.Time{f.session: run}, nil }
+		got, err := checkinDigest(context.Background(), f.d, h, f.goal, checkinRunNow)
+		require.NoError(t, err)
+		return got
+	}
+	fx.transcript(t, "conv-1", feedUser("u1", "go"), feedToolUse("a2", "toolu_b", "Bash", map[string]any{"command": "make lint"}))
+	assert.Equal(t, idle, digest(), "at work")
+	run = started.Add(time.Minute)
+	assert.Equal(t, stalled, digest(), "a dead run's call")
+	run = started.Add(-time.Minute)
+	fx.transcript(t, "conv-1", feedUser("u1", "go"))
+	assert.Equal(t, stalled, digest(), "the call ended")
+
+	h := f.digestHost()
+	h.starts = func(context.Context) (map[int64]time.Time, error) { return nil, errors.New("host down") }
+	_, err = checkinDigest(context.Background(), f.d, h, f.goal, checkinRunNow)
+	require.ErrorContains(t, err, "host down")
 }
 
 // TestCheckinDigest_LongCallDoesNotWakeTheModel: the card about a long call is
@@ -50,8 +101,9 @@ func TestCheckinDigest_LongCallDoesNotWakeTheModel(t *testing.T) {
 	assert.Equal(t, daemon.CheckinQuiet, res.Outcome)
 	assert.Zero(t, calls)
 
-	_, err = f.d.ExpireAgentActionKeepingRule(card, []string{"pending"}, watchmangoal.CallEnded(checkinRunNow))
+	ok, err = f.d.SettleAgentAction(card, []string{"pending"}, watchmangoal.CallEnded(checkinRunNow))
 	require.NoError(t, err)
+	require.True(t, ok)
 	assert.Equal(t, first, f.digest(t), "the card is closed")
 
 	f.setState(t, "waiting")
