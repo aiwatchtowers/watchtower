@@ -6,8 +6,8 @@ import XCTest
 @testable import ChatUI
 
 /// A trackpad gesture in a following chat feed on the Mac: what arrives meanwhile does not take the feed away from it.
-/// Skipped while the display sleeps (`DisplaySleepTestGate`). Awake at the start, it is kept from idling to sleep until the
-/// test ends; put to sleep by hand in the middle, the test fails.
+/// Skipped while the display sleeps or the screen is locked (`ScreenTestGate`). Awake at the start, the display is kept
+/// from idling to sleep until the test ends; put to sleep or locked by hand in the middle, the test fails.
 @MainActor
 final class BottomUpGestureTests: XCTestCase {
     @Observable
@@ -41,7 +41,7 @@ final class BottomUpGestureTests: XCTestCase {
     private let source = Source()
 
     override func setUpWithError() throws {
-        try DisplaySleepTestGate.skipIfAsleep()
+        try ScreenTestGate.skipIfAsleepOrLocked()
         awake = ProcessInfo.processInfo.beginActivity(options: .idleDisplaySleepDisabled,
                                                       reason: "scroll gesture test")
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 480), styleMask: [.titled],
