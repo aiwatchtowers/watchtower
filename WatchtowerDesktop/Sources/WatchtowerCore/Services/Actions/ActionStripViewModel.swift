@@ -705,7 +705,7 @@ package final class ActionStripViewModel {
     @ObservationIgnored private var switcherCache: (feed: Int, value: (all: Int, needsApproval: Int, waitingForMe: Int))?
     /// The cards whose "▸ N more threads" fold is open (P3a), remembered;
     /// a card that leaves the feed drops out.
-    package private(set) var expandedThreadFolds: Set<String>
+    package internal(set) var expandedThreadFolds: Set<String>
 
     /// Counts the feeds received: the list's cache key.
     package private(set) var feedRevision = 0

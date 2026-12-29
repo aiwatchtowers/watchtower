@@ -256,10 +256,48 @@ final class InboxFoldedPanelTests: XCTestCase {
         XCTAssertTrue(fx.vm.foldedOpen, "a selected row is never hidden")
         XCTAssertEqual(fx.vm.selection, .message(2))
 
-        // Closed by another hand: gone, as any other card.
-        fx.vm.receiveTowerFeed(try InboxListFeeds.withFolded(rows: 1, total: 1))
+    }
+
+    /// Closed by another hand: gone, as any other card, and no longer list
+    /// is asked for while the rows sent reach past it.
+    func testClosedElsewhereIsGone() async throws {
+        let fx = try await fixture(try InboxListFeeds.withFolded(rows: 3, total: 5), messages: 3)
+        await fx.vm.selectListEntry("legacy:folded#inbox_item:1", byOwner: true)
+        var closed = try InboxListFeeds.withFolded(rows: 3, total: 4)
+        let index = try XCTUnwrap(closed.cards.firstIndex { $0.group == .folded })
+        closed.cards[index].legacy?.items.removeFirst()
+        closed.cards[index].refFacts.removeFirst()
+        fx.vm.receiveTowerFeed(closed)
         XCTAssertTrue(fx.vm.selectedCardGone)
-        XCTAssertNil(fx.vm.foldedLimit, "nothing was cut, nothing is asked for")
+        XCTAssertNil(fx.vm.foldedLimit)
+    }
+
+    /// Back among more threads than the list draws: its row is drawn.
+    func testUnfoldedMessageIsShownPastTheThreadFold() async throws {
+        let fx = try await fixture(try InboxListFeeds.withFolded(rows: 2, total: 2), messages: 2)
+        await fx.vm.selectListEntry("legacy:folded#inbox_item:2", byOwner: true)
+        var unfolded = try InboxListFeeds.withFolded(rows: 1, total: 1)
+        unfolded.cards[0].refFacts += (901...906).map { InboxListFeeds.ref(.inboxItem, $0, reply: true) }
+        unfolded.cards[0].refFacts.append(InboxListFeeds.ref(.inboxItem, 2, reply: true))
+        unfolded.cards[0].waiting = 8
+        fx.vm.receiveTowerFeed(unfolded)
+        XCTAssertEqual(fx.vm.selectedEntryID, "o7#inbox_item:2")
+        XCTAssertFalse(fx.vm.selectedCardGone)
+    }
+
+    /// Waiting for me has not run: the message is in the Messages list.
+    func testUnfoldedMessageIsShownInTheMessagesList() async throws {
+        let fx = try await fixture(try InboxListFeeds.withFolded(rows: 2, total: 2), messages: 2)
+        await fx.vm.selectListEntry("legacy:folded#inbox_item:2", byOwner: true)
+        var unfolded = try InboxListFeeds.withFolded(rows: 1, total: 1)
+        var messages = try InboxListFeeds.legacy("messages", kind: .messages, title: "Messages")
+        messages.refFacts = [InboxListFeeds.ref(.inboxItem, 2, waits: false)]
+        unfolded.cards.append(messages)
+        fx.vm.receiveTowerFeed(unfolded)
+        XCTAssertEqual(fx.vm.selectedEntryID, "messages")
+        XCTAssertFalse(fx.vm.selectedCardGone)
+        XCTAssertEqual(fx.vm.legacyList, .messages)
+        XCTAssertEqual(fx.vm.selection, .message(2))
     }
 
     func testRowPushedPastTheLimitIsAskedForAgain() async throws {

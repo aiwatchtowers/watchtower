@@ -199,15 +199,18 @@ enum InboxListFeeds {
     }
 
     /// "Folded by your rules" with rows 1...n of the owner's `inbox_items`,
-    /// as Go builds the card (`foldedCard`).
+    /// newest first, a minute apart, as Go builds the card (`foldedCard`).
     static func folded(_ n: Int) throws -> Card {
+        func stamp(_ index: Int) -> String {
+            String(format: "2025-11-16T%02d:%02d:00Z", (9 * 60 - index) / 60, (9 * 60 - index) % 60)
+        }
         var card = try legacy("legacy:folded", kind: .messages, title: "Folded by your rules", group: .folded)
         card.unread = false
         card.waiting = 0
         card.waitingOlder = 0
         card.legacy?.items = (1...n).map { index in
             LegacyItem(refKind: .inboxItem, id: Int64(index), title: "Colleague \(index) in #release", subtitle: "Slack",
-                       preview: "", stamp: "2025-11-16T09:00:00Z", end: "", unread: false, high: false, stopped: false,
+                       preview: "", stamp: stamp(index), end: "", unread: false, high: false, stopped: false,
                        done: false, date: "", rule: "Thread replies in #release")
         }
         card.refFacts = (1...n).map { index in

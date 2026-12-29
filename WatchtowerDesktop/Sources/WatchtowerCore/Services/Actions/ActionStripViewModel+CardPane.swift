@@ -72,12 +72,14 @@ extension ActionStripViewModel {
     func followsFoldedMessage() -> Bool {
         guard let id = selectedEntryID, selectionIsOwners, !pressedEntryIDs.contains(id), let towerFeed,
               let last = lastSelectedEntry, last.id == id, let key = last.refKey, filterListing(id) == nil else { return false }
-        let folded = towerFeed.cards.first { $0.group == .folded }
         let wasFolded = last.cardID == Self.foldedCardID
-        let places = wasFolded ? towerFeed.cards.filter { $0.group != .folded } : [folded].compactMap { $0 }
-        if let place = places.map({ "\($0.id)#\(key)" }).first(where: { isListed(entryID: $0) || filterListing($0) != nil }) {
+        // Only the cards that hold the open message: each is looked up in every filter.
+        let places = towerFeed.cards.filter { card in
+            (card.group == .folded) != wasFolded
+                && card.refFacts.contains { $0.open && InboxRefRowModel.key($0) == key }
+        }
+        if places.contains(where: { follow(key, to: $0) }) {
             if !wasFolded { foldedOpen = true }
-            _ = showListEntry(place)
             selectionIsOwners = true
             return true
         }
@@ -85,6 +87,28 @@ extension ActionStripViewModel {
             showMoreFolded()
         }
         return false
+    }
+
+    /// Selects message `key` on `card`: its own row, past "▸ N more threads"
+    /// too, or the message in the Messages list, whose card is one row.
+    private func follow(_ key: String, to card: Card) -> Bool {
+        let row = "\(card.id)#\(key)"
+        if !isShownSomewhere(row), card.legacy?.kind != .messages || card.group == .folded {
+            expandedThreadFolds.insert(card.id)
+        }
+        if isShownSomewhere(row) {
+            _ = showListEntry(row)
+            return true
+        }
+        guard card.legacy?.kind == .messages, isShownSomewhere(card.id),
+              let message = feed.messages.first(where: { "\(InboxRef.Kind.inboxItem.rawValue):\($0.item.id)" == key }) else { return false }
+        _ = showListEntry(card.id)
+        selection = .message(message.item.id)
+        return true
+    }
+
+    private func isShownSomewhere(_ id: String) -> Bool {
+        isListed(entryID: id) || filterListing(id) != nil
     }
 
     /// Go's id of "Folded by your rules" (`inboxfeed.FoldedCardID`).
