@@ -144,6 +144,11 @@ func TestTasks_Unread(t *testing.T) {
 		"all but Task 3":    "all but Task 3",
 		"Tasks 1–9999":      "Tasks 1–9999",
 		"nonetheless early": "nonetheless early",
+		"No dependencies.":  "", "no tasks (first)": "", "no": "", "nothing. **Blocks:** Task 3": "", "None — it runs alone": "", "none · **Spec:** 3": "",
+		"No deploy until Task 3 is done": "No deploy until Task 3 is done",
+		"no-op until Task 3 is done":     "no-op until Task 3 is done",
+		"none until Task 3 is done":      "none until Task 3 is done",
+		"nothing but Task 3":             "nothing but Task 3",
 	} {
 		assert.Equal(t, want, Tasks(planOfDeps("none", text))[1].Unread, "%q", text)
 	}

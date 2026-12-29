@@ -3,12 +3,14 @@
 -- holds the task came from a "Depends on:" line of its plan
 -- (watchmanact.SetPlanHolds), which may move or end it; every other writer of
 -- the step writes 0. blocked_plan_line is the line it came from: the plan, the
--- task and what that one depends on. A line kept with blocked_by_plan 0 means
--- that the owner released the task from that hold, and the same line never
--- holds it again. A status change empties the step, so targets_clear_block
--- (00259) is made again with both columns: the line stays when the owner moved
--- the card, and goes when he blocks it himself or when somebody else ended the
--- hold.
+-- task and what that one depends on. With blocked_by_plan 0 it is the owner's
+-- release: a line = the task is free of that one, and the same line never holds
+-- it again; '*' = he took away a block that was not the plan's, so the next look
+-- at the plan puts the line it has then in its place (db.PlanReleased).
+-- A status change empties the step, so targets_clear_block (00259) is made
+-- again with both columns. The owner (no status_actor is the owner too) who
+-- moves the card out of a block leaves a release; somebody else's end of a
+-- plan's hold leaves none; an earlier release stays through any other move.
 ALTER TABLE targets ADD COLUMN blocked_by_plan INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE targets ADD COLUMN blocked_plan_line TEXT NOT NULL DEFAULT '';
 
@@ -21,14 +23,17 @@ BEGIN
         blocked_until = NULL, blocked_at = NULL, blocked_asked_at = NULL,
         needs_owner_at = NULL, needs_owner_text = '', blocked_by_plan = 0,
         blocked_plan_line = CASE
-            WHEN COALESCE(NEW.status_actor, 'owner') = 'owner' AND NEW.status = 'blocked' THEN ''
-            WHEN COALESCE(NEW.status_actor, 'owner') != 'owner' AND OLD.blocked_by_plan = 1 THEN ''
+            WHEN OLD.blocked_by_plan = 1 THEN
+                CASE WHEN COALESCE(NEW.status_actor, 'owner') = 'owner' AND NEW.status != 'blocked' THEN blocked_plan_line ELSE '' END
+            WHEN COALESCE(NEW.status_actor, 'owner') = 'owner' AND NEW.status != 'blocked'
+                AND (OLD.status = 'blocked' OR OLD.blocked_who != '') THEN '*'
             ELSE blocked_plan_line END
     WHERE id = NEW.id
       AND (blocked_who != '' OR blocked_on IS NOT NULL OR blocked_step != '' OR blocked_why != ''
            OR blocked_until IS NOT NULL OR blocked_at IS NOT NULL OR blocked_asked_at IS NOT NULL
            OR needs_owner_at IS NOT NULL OR needs_owner_text != '' OR blocked_by_plan != 0
-           OR blocked_plan_line != '');
+           OR blocked_plan_line != ''
+           OR (OLD.status = 'blocked' AND COALESCE(NEW.status_actor, 'owner') = 'owner'));
 END;
 -- +goose StatementEnd
 

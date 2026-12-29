@@ -60,8 +60,8 @@ func TestMigration281_OldRowsKeepAndDownRestoresTheTrigger(t *testing.T) {
 }
 
 // The line of a plan's hold outlives it only when the owner ended the hold: it
-// is the mark that he released the task from that line, until he blocks the
-// task himself.
+// is the mark that he released the task from that line. The end he makes of a
+// block that is not the plan's leaves the mark with no line yet.
 func TestMigration281_TheLineStaysOnlyAfterTheOwnersRelease(t *testing.T) {
 	const line = "plan.md#5: 2"
 	d := openTestDB(t)
@@ -94,7 +94,17 @@ func TestMigration281_TheLineStaysOnlyAfterTheOwnersRelease(t *testing.T) {
 		move(t, id, "todo", "agent")
 		assert.Equal(t, line, lineOf(t, id), "an agent's own block changes nothing about the release")
 		move(t, id, "blocked", owner)
-		assert.Empty(t, lineOf(t, id), "the owner blocked it again, actor %v", owner)
+		assert.Equal(t, line, lineOf(t, id), "his own block changes nothing about it either, actor %v", owner)
+		move(t, id, "todo", owner)
+		assert.Equal(t, PlanReleased, lineOf(t, id), "he took away a block that was not the plan's, actor %v", owner)
+
+		id = held(t)
+		require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+			return d.SetTargetBlockTx(tx, id, &TargetBlock{Who: "outside", Step: "Merge", At: &now})
+		}))
+		assert.Empty(t, lineOf(t, id), "another took the hold over")
+		move(t, id, "todo", owner)
+		assert.Equal(t, PlanReleased, lineOf(t, id), "actor %v", owner)
 	}
 	for _, actor := range []string{"system", "agent"} {
 		id := held(t)

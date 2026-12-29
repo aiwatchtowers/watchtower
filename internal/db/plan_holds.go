@@ -16,13 +16,15 @@ import (
 
 // PlanTarget is one target under a root, as the plan's holds read it. Leaf:
 // it has no live sub-target. Held: something holds it; On is the target it
-// waits for and ByPlan that this hold came from a plan.
+// waits for and ByPlan that this hold came from a plan. Released is the line
+// the owner released it from, PlanReleased or "".
 type PlanTarget struct {
-	ID             int64
+	ID, Parent     int64
 	Status, Intent string
 	Leaf, Held     bool
 	ByPlan         bool
 	On             int64
+	Released       string
 }
 
 // PlanWait is a target a plan makes a task wait for: one of plan task Task.
@@ -34,8 +36,8 @@ type PlanWait struct {
 
 // PlanTargets lists rootID and the targets under it, by id.
 func (db *DB) PlanTargets(ctx context.Context, rootID int64) (out []PlanTarget, err error) {
-	rows, err := db.QueryContext(ctx, watchmanTreeCTE+` SELECT id, status, intent, `+watchmanLeafSQL+`, `+TargetHeldSQL("")+`,
-			blocked_by_plan AND blocked_who != '', COALESCE(blocked_on, 0)
+	rows, err := db.QueryContext(ctx, watchmanTreeCTE+` SELECT id, COALESCE(parent_id, 0), status, intent, `+watchmanLeafSQL+`, `+TargetHeldSQL("")+`,
+			blocked_by_plan AND blocked_who != '', COALESCE(blocked_on, 0), CASE blocked_by_plan WHEN 1 THEN '' ELSE blocked_plan_line END
 		FROM targets WHERE id IN (SELECT id FROM down) ORDER BY id`, rootID)
 	if err != nil {
 		return nil, fmt.Errorf("listing the targets under %d: %w", rootID, err)
@@ -43,7 +45,7 @@ func (db *DB) PlanTargets(ctx context.Context, rootID int64) (out []PlanTarget, 
 	defer rows.Close()
 	for rows.Next() {
 		var t PlanTarget
-		if err := rows.Scan(&t.ID, &t.Status, &t.Intent, &t.Leaf, &t.Held, &t.ByPlan, &t.On); err != nil {
+		if err := rows.Scan(&t.ID, &t.Parent, &t.Status, &t.Intent, &t.Leaf, &t.Held, &t.ByPlan, &t.On, &t.Released); err != nil {
 			return nil, fmt.Errorf("listing the targets under %d: %w", rootID, err)
 		}
 		out = append(out, t)
@@ -54,19 +56,26 @@ func (db *DB) PlanTargets(ctx context.Context, rootID int64) (out []PlanTarget, 
 	return out, nil
 }
 
+// PlanFolder is a folder that may hold a plan: that of a session bound to
+// Target, or the workbench's own (Target 0).
+type PlanFolder struct {
+	Target int64
+	Path   string
+}
+
 // PlanFolders are the folders a plan of rootID's tasks is looked for in: those
 // of the unfinished sessions bound to rootID or under it, the newest first,
 // then the workbench's own.
-func (db *DB) PlanFolders(ctx context.Context, rootID int64) (out []string, err error) {
-	rows, err := db.QueryContext(ctx, watchmanTreeCTE+` SELECT folder_path FROM terminal_sessions
+func (db *DB) PlanFolders(ctx context.Context, rootID int64) (out []PlanFolder, err error) {
+	rows, err := db.QueryContext(ctx, watchmanTreeCTE+` SELECT target_id, folder_path FROM terminal_sessions
 		WHERE target_id IN (SELECT id FROM down) AND finished_at IS NULL AND `+NotDeletingSQL+` AND folder_path != '' ORDER BY id DESC`, rootID)
 	if err != nil {
 		return nil, fmt.Errorf("listing the folders of target %d: %w", rootID, err)
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var folder string
-		if err := rows.Scan(&folder); err != nil {
+		var folder PlanFolder
+		if err := rows.Scan(&folder.Target, &folder.Path); err != nil {
 			return nil, fmt.Errorf("listing the folders of target %d: %w", rootID, err)
 		}
 		out = append(out, folder)
@@ -83,7 +92,7 @@ func (db *DB) PlanFolders(ctx context.Context, rootID int64) (out []string, err 
 		return nil, err
 	}
 	for _, f := range folders {
-		out = append(out, f.FolderPath)
+		out = append(out, PlanFolder{Path: f.FolderPath})
 	}
 	return out, nil
 }
@@ -171,14 +180,18 @@ const planWhyMax = 300
 
 // planHoldState is a task as the plan's holds judge it at one moment. line is
 // the line that holds it, or, with byPlan false, the one the owner released it
-// from.
+// from (PlanReleased: the one it has now).
 type planHoldState struct {
 	workbench, on int64
 	line          string
 	byPlan        bool // a plan holds it
 	free          bool // `todo`, with no hold
 	controlled    bool // under Watchman (planControlSQL)
+	taken         bool // it should wait, but somebody has it (planChangeOn)
 }
+
+// released reports that the owner's release has no line yet.
+func (s planHoldState) released() bool { return !s.byPlan && s.line == PlanReleased }
 
 // planControlSQL reports that target ?1 is Watchman's to hold (WATCHMAN-04): it
 // or a target above it is armed, or an armed session is bound to it or to a
@@ -237,11 +250,12 @@ func planTakenOn(ctx context.Context, q Querier, taskID int64, now time.Time) (t
 }
 
 // planChangeOn is what the plan changes on task now: due says it changes
-// something, next is the wait to hold it with, nil to free it. A hold is made
-// or moved only on a task under Watchman's control, and made only on one that
-// nobody has and that the owner did not release from this very line; the one a
-// plan set ends anywhere once its target is finished. open is openTargets of
-// the caller's look.
+// something, next is the wait to hold it with, nil to free it or, for a
+// released task, to note the line it is released from. A hold is made or moved
+// only on a task under Watchman's control, and made only on one that nobody has
+// and that the owner did not release from this very line; the one a plan set
+// ends anywhere once its target is finished. open is openTargets of the
+// caller's look.
 func (db *DB) planChangeOn(ctx context.Context, q Querier, open openTargets, task PlanTask, now time.Time) (s *planHoldState, next *PlanWait, due bool, err error) {
 	if s, err = planHoldStateOn(ctx, q, task.ID); err != nil || s == nil {
 		return s, nil, false, err
@@ -251,6 +265,9 @@ func (db *DB) planChangeOn(ctx context.Context, q Querier, open openTargets, tas
 			due, err = planHoldOverOn(ctx, q, task.ID)
 		}
 		return s, nil, due, err
+	}
+	if s.released() {
+		return s, nil, true, nil
 	}
 	if !s.byPlan && s.line != "" && s.line == task.Line {
 		return s, nil, false, nil
@@ -264,20 +281,25 @@ func (db *DB) planChangeOn(ctx context.Context, q Querier, open openTargets, tas
 	if next == nil {
 		return s, nil, false, nil
 	}
-	taken, err := planTakenOn(ctx, q, task.ID, now)
-	return s, next, !taken, err
+	s.taken, err = planTakenOn(ctx, q, task.ID, now)
+	return s, next, !s.taken, err
 }
 
 // PlanHoldsDue reports that SetPlanHoldsTx would change something, so that a
-// pass with nothing to do takes no write lock.
-func (db *DB) PlanHoldsDue(ctx context.Context, tasks []PlanTask, now time.Time) (bool, error) {
-	open := openTargets{}
+// pass with nothing to do takes no write lock; open is that function's when it
+// would not.
+func (db *DB) PlanHoldsDue(ctx context.Context, tasks []PlanTask, now time.Time) (due bool, open []int64, err error) {
+	seen := openTargets{}
 	for _, task := range tasks {
-		if _, _, due, err := db.planChangeOn(ctx, db, open, task, now); err != nil || due {
-			return due, err
+		s, _, due, err := db.planChangeOn(ctx, db, seen, task, now)
+		if err != nil || due {
+			return due, nil, err
+		}
+		if s == nil || s.taken {
+			open = append(open, task.ID)
 		}
 	}
-	return false, nil
+	return false, open, nil
 }
 
 // SetPlanHoldsTx makes each of tasks wait for the first of its waits that is
@@ -289,15 +311,17 @@ func (db *DB) PlanHoldsDue(ctx context.Context, tasks []PlanTask, now time.Time)
 // move or end, then the new ones come, so a dependency that was turned round
 // closes no circle. The hold is the `blocked` status with the step, or the step
 // alone on a board where the owner turned `blocked` off. set counts the holds
-// made or moved.
-func (db *DB) SetPlanHoldsTx(ctx context.Context, tx *sql.Tx, tasks []PlanTask, now time.Time) (set int, err error) {
+// made or moved. open are the tasks left with no hold that they may need once
+// whoever has them now lets go: nothing may start them on the word of this look.
+func (db *DB) SetPlanHoldsTx(ctx context.Context, tx *sql.Tx, tasks []PlanTask, now time.Time) (set int, open []int64, err error) {
 	var held, free []PlanTask
 	for _, task := range tasks {
 		s, err := planHoldStateOn(ctx, tx, task.ID)
 		switch {
 		case err != nil:
-			return 0, err
+			return 0, nil, err
 		case s == nil:
+			open = append(open, task.ID)
 			continue
 		case !s.byPlan:
 			free = append(free, task)
@@ -306,41 +330,49 @@ func (db *DB) SetPlanHoldsTx(ctx context.Context, tx *sql.Tx, tasks []PlanTask, 
 		held = append(held, task)
 		if s.controlled && !slices.ContainsFunc(task.Waits, func(w PlanWait) bool { return w.Target == s.on && task.holds(w) }) {
 			if _, err := tx.ExecContext(ctx, `UPDATE targets SET blocked_on = NULL WHERE id = ?`, task.ID); err != nil {
-				return 0, fmt.Errorf("letting the plan hold of target %d go: %w", task.ID, err)
+				return 0, nil, fmt.Errorf("letting the plan hold of target %d go: %w", task.ID, err)
 			}
 		}
 	}
-	open := openTargets{} // holding or freeing a task finishes none
+	seen := openTargets{} // holding or freeing a task finishes none
 	for _, task := range slices.Concat(held, free) {
-		s, next, due, err := db.planChangeOn(ctx, tx, open, task, now)
+		s, next, due, err := db.planChangeOn(ctx, tx, seen, task, now)
 		switch {
 		case err != nil:
-			return 0, err
+			return 0, nil, err
 		case !due:
+			if s == nil || s.taken {
+				open = append(open, task.ID)
+			}
+			continue
+		case s.released(): // from now on it is this line's
+			if _, err := tx.ExecContext(ctx, `UPDATE targets SET blocked_plan_line = ? WHERE id = ?`, task.Line, task.ID); err != nil {
+				return 0, nil, fmt.Errorf("noting the released line of target %d: %w", task.ID, err)
+			}
 			continue
 		case next == nil:
 			if _, err := db.SettleBlockTx(tx, task.ID, ActorSystem, 0, "", now); err != nil {
-				return 0, err
+				return 0, nil, err
 			}
 			continue
 		case s.byPlan && next.Target == s.on: // the same hold by a line that reads otherwise now
 			if _, err := tx.ExecContext(ctx, `UPDATE targets SET blocked_step = ?, blocked_why = ?, blocked_plan_line = ? WHERE id = ?`,
 				task.step(*next), task.why(*next), task.Line, task.ID); err != nil {
-				return 0, fmt.Errorf("updating the plan hold of target %d: %w", task.ID, err)
+				return 0, nil, fmt.Errorf("updating the plan hold of target %d: %w", task.ID, err)
 			}
 			continue
 		}
 		if !s.byPlan {
 			if err := db.blockForPlanTx(tx, task.ID, s.workbench); err != nil {
-				return 0, err
+				return 0, nil, err
 			}
 		}
 		if err := db.SetTargetPlanHoldTx(tx, task.ID, task.Line, &TargetBlock{Who: "task", On: next.Target, Step: task.step(*next), Why: task.why(*next), At: &now}); err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 		set++
 	}
-	return set, nil
+	return set, open, nil
 }
 
 // blockForPlanTx moves taskID to `blocked` where the board has it; before the

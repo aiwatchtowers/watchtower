@@ -31,7 +31,7 @@ func (e *planEnv) readWaits() planWaits {
 
 func (e *planEnv) write(waits planWaits, ids ...int64) int {
 	e.t.Helper()
-	n, err := waits.write(e.db, e.now(), ids...)
+	n, _, err := waits.write(e.db, e.now(), ids...)
 	e.must(err)
 	return n
 }

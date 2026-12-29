@@ -4175,14 +4175,17 @@ BEGIN
         blocked_until = NULL, blocked_at = NULL, blocked_asked_at = NULL,
         needs_owner_at = NULL, needs_owner_text = '', blocked_by_plan = 0,
         blocked_plan_line = CASE
-            WHEN COALESCE(NEW.status_actor, 'owner') = 'owner' AND NEW.status = 'blocked' THEN ''
-            WHEN COALESCE(NEW.status_actor, 'owner') != 'owner' AND OLD.blocked_by_plan = 1 THEN ''
+            WHEN OLD.blocked_by_plan = 1 THEN
+                CASE WHEN COALESCE(NEW.status_actor, 'owner') = 'owner' AND NEW.status != 'blocked' THEN blocked_plan_line ELSE '' END
+            WHEN COALESCE(NEW.status_actor, 'owner') = 'owner' AND NEW.status != 'blocked'
+                AND (OLD.status = 'blocked' OR OLD.blocked_who != '') THEN '*'
             ELSE blocked_plan_line END
     WHERE id = NEW.id
       AND (blocked_who != '' OR blocked_on IS NOT NULL OR blocked_step != '' OR blocked_why != ''
            OR blocked_until IS NOT NULL OR blocked_at IS NOT NULL OR blocked_asked_at IS NOT NULL
            OR needs_owner_at IS NOT NULL OR needs_owner_text != '' OR blocked_by_plan != 0
-           OR blocked_plan_line != '');
+           OR blocked_plan_line != ''
+           OR (OLD.status = 'blocked' AND COALESCE(NEW.status_actor, 'owner') = 'owner'));
 END;
 """#
 }

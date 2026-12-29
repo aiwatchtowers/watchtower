@@ -38,9 +38,9 @@ const (
 // handed over alone, and writes only on tasks under Watchman's control
 // (WATCHMAN-04). A hold of an agent or of the owner is never touched, and a
 // task the owner released from its line stays free until that line changes
-// (db.SetPlanHoldsTx). The plans are read before the write transaction, in the
-// first of db.PlanFolders that has them; one that no folder has changes nothing
-// and is logged. set counts the holds made or moved.
+// (db.SetPlanHoldsTx). The plans are read before the write transaction, each in
+// the folder nearest to the task that has it (planCopies); one that no folder
+// has changes nothing and is logged. set counts the holds made or moved.
 func SetPlanHolds(ctx context.Context, d *db.DB, rootID int64) (set int, err error) {
 	root, err := d.PlanRoot(ctx, rootID)
 	if err != nil {
@@ -53,7 +53,8 @@ func SetPlanHolds(ctx context.Context, d *db.DB, rootID int64) (set int, err err
 	for _, line := range waits.gaps {
 		log.Print(line)
 	}
-	return waits.write(d, time.Now(), waits.order...)
+	set, _, err = waits.write(d, time.Now(), waits.order...)
+	return set, err
 }
 
 // HoldPlanTasks is SetPlanHolds over the work under Watchman, that of an armed
@@ -62,7 +63,9 @@ func SetPlanHolds(ctx context.Context, d *db.DB, rootID int64) (set int, err err
 // changed, the owner made them), so the drive does not start them. checked is
 // the intent of each task it judged and whose holds are stored: the drive
 // starts no other task of a plan (Drive), so neither a failure here, which is
-// logged, nor a change since lets one start before the tasks it waits for.
+// logged, nor a change since lets one start before the tasks it waits for. A
+// task that got no hold only because somebody has it is not among them: it may
+// be free again when the drive looks.
 func (t *Twin) HoldPlanTasks(ctx context.Context) (checked map[int64]string) {
 	checked, _, err := t.holdPlanTasks(ctx)
 	if err != nil && ctx.Err() == nil {
@@ -120,22 +123,23 @@ func (t *Twin) holdPlanTasksUnder(ctx context.Context, targetID int64, done map[
 		t.planGaps = map[int64][]string{}
 	}
 	t.planGaps[root] = waits.gaps
-	set, err := waits.write(d, t.d.Clock(), waits.order...)
+	set, open, err := waits.write(d, t.d.Clock(), waits.order...)
 	if err != nil {
 		return 0, err
 	}
 	maps.Copy(checked, waits.judged)
+	for _, id := range open {
+		delete(checked, id)
+	}
 	return set, nil
 }
 
-// planJudges reports a leaf that a plan holds or may hold.
-func planJudges(t db.PlanTarget) bool { return t.Leaf && t.ByPlan || freePlanTask(t) }
-
-// freePlanTask reports a leaf in `todo` that nothing holds and that names a
-// task of a plan.
-func freePlanTask(t db.PlanTarget) bool {
+// planJudges reports a leaf that a plan holds or may hold: one in `todo` that
+// nothing holds and that names a task of a plan, or whose release by the owner
+// has no line yet.
+func planJudges(t db.PlanTarget) bool {
 	_, ok := planOf(t.Intent)
-	return ok && t.Leaf && !t.Held && t.Status == "todo"
+	return t.Leaf && (t.ByPlan || !t.Held && t.Status == "todo" && (ok || t.Released == db.PlanReleased))
 }
 
 // SetPlanHoldsOver is SetPlanHolds for the goals the targets just created are
@@ -222,21 +226,17 @@ func readPlanWaits(ctx context.Context, d *db.DB, rootID int64) (planWaits, erro
 	if err != nil {
 		return waits, err
 	}
-	plans := map[string]*planFile{}
+	copies := newPlanCopies(rootID, targets, folders, of)
 	unread := map[string][]string{} // the leaves of each plan that no folder has
 	for _, t := range leaves {
 		named, ok := planOf(t.Intent)
-		if !ok { // held by the plan its intent named before: that hold ends
+		if !ok { // the hold or the release is of a plan its intent does not name any more
 			waits.order = append(waits.order, t.ID)
 			waits.by[t.ID] = db.PlanTask{ID: t.ID}
 			continue
 		}
 		waits.judged[t.ID] = t.Intent
-		plan, read := plans[named.plan]
-		if !read {
-			plan = readPlanFile(folders, named.plan, of)
-			plans[named.plan] = plan
-		}
+		plan := copies.of(t, named)
 		if plan == nil {
 			unread[named.plan] = append(unread[named.plan], fmt.Sprintf("#%d", t.ID))
 			continue
@@ -252,7 +252,7 @@ func readPlanWaits(ctx context.Context, d *db.DB, rootID int64) (planWaits, erro
 		}
 		waits.order = append(waits.order, t.ID)
 		waits.by[t.ID] = db.PlanTask{ID: t.ID, Plan: named.plan, Task: named.n, Circle: plan.circles[named.n],
-			Line: planLine(named, task), Waits: plan.waits(named.plan, task, of)}
+			Line: plan.line(named), Waits: plan.waits(named.plan, task, of)}
 	}
 	for _, plan := range slices.Sorted(maps.Keys(unread)) {
 		waits.gaps = append(waits.gaps, fmt.Sprintf("watchman: the plan %q of %s cannot be read: the holds of these tasks stay as they are", plan, strings.Join(unread[plan], ", ")))
@@ -263,29 +263,123 @@ func readPlanWaits(ctx context.Context, d *db.DB, rootID int64) (planWaits, erro
 // planFile is a plan as the holds read it.
 type planFile struct {
 	tasks   map[int]plantask.Task
-	circles map[int]int   // plantask.Circles
-	targets []db.PlanWait // those of its tasks, by task number
+	circles map[int]int    // plantask.Circles
+	targets []db.PlanWait  // those of its tasks, by task number
+	before  map[int]string // a hash of the numbers below each task's that depends on all of them
 }
 
-// readPlanFile reads the plan file in the first of folders that has it; nil
-// when none has. of holds the targets of each plan task.
-func readPlanFile(folders []string, file string, of map[planTask][]int64) *planFile {
-	for _, folder := range folders {
-		text, err := plantask.Read(folder, file)
-		if err != nil {
-			continue // not here, or not readable: the next folder may have it
-		}
-		tasks := plantask.Tasks(text)
-		p := &planFile{tasks: make(map[int]plantask.Task, len(tasks)), circles: plantask.Circles(tasks)}
-		for _, t := range tasks {
-			p.tasks[t.N] = t
-		}
-		for _, n := range slices.Sorted(maps.Keys(p.tasks)) {
-			p.targets = p.appendTargets(p.targets, n, of[planTask{file, n}])
-		}
-		return p
+// readPlanFile reads the plan file in folder; nil when it is not there or not
+// readable. of holds the targets of each plan task.
+func readPlanFile(folder, file string, of map[planTask][]int64) *planFile {
+	text, err := plantask.Read(folder, file)
+	if err != nil {
+		return nil
 	}
-	return nil
+	tasks := plantask.Tasks(text)
+	p := &planFile{tasks: make(map[int]plantask.Task, len(tasks)), circles: plantask.Circles(tasks), before: map[int]string{}}
+	for _, t := range tasks {
+		p.tasks[t.N] = t
+	}
+	before := sha256.New()
+	for _, n := range slices.Sorted(maps.Keys(p.tasks)) {
+		p.targets = p.appendTargets(p.targets, n, of[planTask{file, n}])
+		if p.tasks[n].All {
+			p.before[n] = fmt.Sprintf("%x", before.Sum(nil))
+		}
+		fmt.Fprintf(before, "%d ", n)
+	}
+	return p
+}
+
+// planCopies finds the copy of a plan that counts for a task. Each lane works
+// in a checkout of its own, and their copies differ, so the lane nearest to the
+// task counts: a session bound to the task, then to its group, then elsewhere
+// in that group, and so on up to the root; the newest first among equals, and
+// the workbench's own folders after every session.
+type planCopies struct {
+	root    int64
+	parent  map[int64]int64
+	folders []db.PlanFolder
+	targets map[planTask][]int64
+	read    map[[2]string]*planFile // by folder and plan; nil: not there
+}
+
+func newPlanCopies(root int64, targets []db.PlanTarget, folders []db.PlanFolder, of map[planTask][]int64) *planCopies {
+	c := &planCopies{root: root, parent: make(map[int64]int64, len(targets)), folders: folders, targets: of, read: map[[2]string]*planFile{}}
+	for _, t := range targets {
+		if t.ID != root {
+			c.parent[t.ID] = t.Parent
+		}
+	}
+	return c
+}
+
+// up are id and the targets above it, to the root.
+func (c *planCopies) up(id int64) (out []int64) {
+	for id != 0 && !slices.Contains(out, id) {
+		out = append(out, id)
+		id = c.parent[id]
+	}
+	return out
+}
+
+// of is the copy of the plan of named that counts for t, nil when no folder has
+// one. While t is released from a line (db.PlanTarget.Released), a copy as near
+// as that one that still has the line counts before it: a lane that starts or
+// ends does not take the owner's release back.
+func (c *planCopies) of(t db.PlanTarget, named planTask) *planFile {
+	type ranked struct {
+		path string
+		rank int
+	}
+	above := c.up(t.ID)
+	folders := make([]ranked, 0, len(c.folders))
+	for _, f := range c.folders {
+		from := f.Target
+		if from == 0 {
+			from = c.root
+		}
+		level := len(above)
+		for _, id := range c.up(from) {
+			if i := slices.Index(above, id); i >= 0 {
+				level = i
+				break
+			}
+		}
+		rank := 2*level + 1
+		if level < len(above) && above[level] == f.Target {
+			rank--
+		}
+		folders = append(folders, ranked{f.Path, rank})
+	}
+	slices.SortStableFunc(folders, func(a, b ranked) int { return cmp.Compare(a.rank, b.rank) })
+
+	var nearest *planFile
+	var rank int
+	for _, f := range folders {
+		if nearest != nil && f.rank != rank {
+			break
+		}
+		key := [2]string{f.path, named.plan}
+		plan, read := c.read[key]
+		if !read {
+			plan = readPlanFile(f.path, named.plan, c.targets)
+			c.read[key] = plan
+		}
+		if plan == nil {
+			continue
+		}
+		if nearest == nil {
+			nearest, rank = plan, f.rank
+		}
+		if t.Released == "" || t.Released == db.PlanReleased {
+			break
+		}
+		if plan.line(named) == t.Released {
+			return plan
+		}
+	}
+	return nearest
 }
 
 func (p *planFile) appendTargets(to []db.PlanWait, task int, ids []int64) []db.PlanWait {
@@ -308,10 +402,15 @@ func (p *planFile) waits(file string, t plantask.Task, of map[planTask][]int64) 
 	return on
 }
 
-// planLine is db.PlanTask.Line: it stays the same as long as the target names
-// the same task of the same plan and that task depends on the same ones.
-func planLine(named planTask, t plantask.Task) string {
-	on := fmt.Sprintf("all %d", len(t.DependsOn))
+// line is db.PlanTask.Line, "" when the plan has no such task: it stays the
+// same as long as the target names the same task of the same plan and that task
+// depends on the same ones.
+func (p *planFile) line(named planTask) string {
+	t, ok := p.tasks[named.n]
+	if !ok {
+		return ""
+	}
+	on := "all " + p.before[named.n]
 	if !t.All {
 		on = strings.Trim(fmt.Sprint(slices.Sorted(slices.Values(t.DependsOn))), "[]")
 	}
@@ -322,8 +421,9 @@ func planLine(named planTask, t plantask.Task) string {
 }
 
 // write stores what w says about tasks, in one transaction, or in none when it
-// changes nothing; a task w says nothing about is left as it is.
-func (w planWaits) write(d *db.DB, now time.Time, tasks ...int64) (set int, err error) {
+// changes nothing; a task w says nothing about is left as it is. open is that
+// of db.SetPlanHoldsTx.
+func (w planWaits) write(d *db.DB, now time.Time, tasks ...int64) (set int, open []int64, err error) {
 	ctx := context.Background() // short, and not to be cut in the middle
 	var plan []db.PlanTask
 	for _, id := range tasks {
@@ -331,17 +431,17 @@ func (w planWaits) write(d *db.DB, now time.Time, tasks ...int64) (set int, err 
 			plan = append(plan, task)
 		}
 	}
-	if due, err := d.PlanHoldsDue(ctx, plan, now); err != nil || !due {
-		return 0, err
+	if due, open, err := d.PlanHoldsDue(ctx, plan, now); err != nil || !due {
+		return 0, open, err
 	}
 	err = d.WithTx(func(tx *sql.Tx) error {
-		set, err = d.SetPlanHoldsTx(ctx, tx, plan, now)
+		set, open, err = d.SetPlanHoldsTx(ctx, tx, plan, now)
 		return err
 	})
 	if err != nil {
-		return 0, fmt.Errorf("holding the tasks of a plan: %w", err)
+		return 0, nil, fmt.Errorf("holding the tasks of a plan: %w", err)
 	}
-	return set, nil
+	return set, open, nil
 }
 
 // planHolds goes on where a hold from a plan is over: the task waits for the
@@ -378,7 +478,7 @@ func planHoldOver(ctx context.Context, d *db.DB, plans map[int64]planWaits, id i
 		plans[root] = waits
 	}
 	if _, ok := waits.by[id]; ok {
-		_, err := waits.write(d, now, id)
+		_, _, err := waits.write(d, now, id)
 		return err
 	}
 	return d.WithTx(func(tx *sql.Tx) error { return d.EndPlanHoldTx(ctx, tx, id, now) })

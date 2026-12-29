@@ -2,12 +2,18 @@ package watchmanact
 
 import (
 	"database/sql"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/db"
+	"watchtower/internal/tools"
 	"watchtower/internal/watchmanblock"
 )
 
@@ -90,15 +96,136 @@ func TestPlanHolds_TheOwnersReleaseStands(t *testing.T) {
 	}
 }
 
+// TestPlanHolds_TheOwnerBlocksItAgain and takes it out again: his last word is
+// that the task is free, so the line he released it from stays without effect.
 func TestPlanHolds_TheOwnerBlocksItAgain(t *testing.T) {
-	e, first, second := heldPair(t, false)
+	e, _, second := heldPair(t, false)
 	e.press(BlockUnblock, second)
 	e.setStatus(second, "blocked")
 	assert.Zero(t, e.pass())
 	assert.Equal(t, planHold{Status: "blocked"}, e.hold(second), "his own block is his")
 	e.setStatus(second, "todo")
+	e.staysFreeUntilTheLineChanges(second)
+}
+
+// staysFreeUntilTheLineChanges: the plan of heldPair does not hold its second
+// task; a new line of it does.
+func (e *planEnv) staysFreeUntilTheLineChanges(second int64) {
+	e.t.Helper()
+	require.Equal(e.t, notHeld, e.hold(second))
+	assert.Zero(e.t, e.pass())
+	assert.Zero(e.t, e.holds(), "the arm's own call")
+	e.restart()
+	assert.Zero(e.t, e.pass())
+	assert.Equal(e.t, notHeld, e.hold(second))
+	writePlan(e.t, e.benchFolder(), planText("none", "Tasks 1 and 3"))
+	assert.Equal(e.t, 1, e.pass(), "its dependencies changed")
+	assert.True(e.t, e.hold(second).ByPlan)
+}
+
+// agentBlocks is update_target with a blocked step on another task.
+func (e *planEnv) agentBlocks(id, on int64, step, why string) {
+	e.t.Helper()
+	send := map[string]any{"target_id": id, "reason": "r",
+		"blocked": map[string]any{"who": "task", "target_id": on, "step": step, "why": why}}
+	board, err := e.db.GetBoardColumns(e.wb)
+	e.must(err)
+	if !board.IsHidden("blocked") {
+		send["status"] = "blocked"
+	}
+	args, err := json.Marshal(send)
+	e.must(err)
+	e.call(tools.WorkbenchDeps{}, tools.WorkbenchSurface, "update_target", string(args))
+}
+
+// TestPlanHolds_TheOwnersReleaseOfAnothersBlockStands: whoever wrote the block
+// that the owner takes away, the plan does not put its own in that place.
+func TestPlanHolds_TheOwnersReleaseOfAnothersBlockStands(t *testing.T) {
+	for writer, block := range map[string]func(e *planEnv, first, second int64){
+		"an agent, word for word the plan's": func(e *planEnv, first, second int64) {
+			var step, why string
+			e.must(e.db.QueryRow(`SELECT blocked_step, blocked_why FROM targets WHERE id = ?`, second).Scan(&step, &why))
+			e.agentBlocks(second, first, step, why)
+		},
+		"an agent, another step":     func(e *planEnv, first, second int64) { e.agentBlocks(second, first, "Merge the parser", "It needs it") },
+		"the owner's Keep waiting":   func(e *planEnv, _, second int64) { e.press(BlockKeep, second) },
+		"an agent, before any holds": nil,
+	} {
+		for name, release := range ownersReleases {
+			for _, hidden := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/hidden %v", writer, name, hidden), func(t *testing.T) {
+					var e *planEnv
+					var second int64
+					if block != nil {
+						var first int64
+						e, first, second = heldPair(t, hidden)
+						block(e, first, second)
+					} else {
+						e = newPlanEnv(t)
+						if hidden {
+							e.hideBlocked()
+						}
+						writePlan(t, e.benchFolder(), planText("none", "Task 1"))
+						ids := e.tasks(2)
+						second = ids[1]
+						e.agentBlocks(second, ids[0], "Merge the parser", "It needs it")
+					}
+					require.Equal(t, "task", e.hold(second).Who)
+					require.False(t, e.hold(second).ByPlan)
+					release(e, second)
+					e.staysFreeUntilTheLineChanges(second)
+				})
+			}
+		}
+	}
+}
+
+// TestPlanHolds_AReleaseWhileThePlanCannotBeRead is from the line that the plan
+// has when it can be read again.
+func TestPlanHolds_AReleaseWhileThePlanCannotBeRead(t *testing.T) {
+	e, first, second := heldPair(t, false)
+	e.agentBlocks(second, first, "Merge the parser", "It needs it")
+	require.NoError(t, os.Remove(filepath.Join(e.benchFolder(), planRel)))
+	e.setStatus(second, "todo")
+	assert.Zero(t, e.pass())
+	writePlan(t, e.benchFolder(), planText("none", "Task 1"))
+	e.staysFreeUntilTheLineChanges(second)
+}
+
+// TestPlanHolds_AReleaseBeforeAnyPlan: the task named no plan when the owner
+// unblocked it, so the line it gets later is a new one.
+func TestPlanHolds_AReleaseBeforeAnyPlan(t *testing.T) {
+	e := newPlanEnv(t)
+	writePlan(t, e.benchFolder(), planText("none", "Task 1"))
+	first, late := e.tasks(1)[0], e.leaf("Late", "todo")
+	e.setStatus(late, "blocked")
+	e.setStatus(late, "todo")
+	assert.Zero(t, e.pass())
+	e.exec(`UPDATE targets SET intent = ? WHERE id = ?`, planIntent(2), late)
 	assert.Equal(t, 1, e.pass())
-	assert.Equal(t, heldOn(first), e.hold(second))
+	assert.Equal(t, heldOn(first), e.hold(late))
+}
+
+// TestPlanHolds_AReleaseFromAll: the line names every task before, so another
+// task among them is another line, as many as they are.
+func TestPlanHolds_AReleaseFromAll(t *testing.T) {
+	plan := func(numbers ...int) string {
+		var b strings.Builder
+		for _, n := range numbers {
+			fmt.Fprintf(&b, "### Task %d: Part\n\nDepends on: %s\n\n", n, map[bool]string{true: "all", false: "none"}[n == 4])
+		}
+		return b.String()
+	}
+	e := newPlanEnv(t)
+	writePlan(t, e.benchFolder(), plan(1, 2, 4))
+	ids := e.tasks(4)
+	assert.Equal(t, 1, e.pass())
+	e.setStatus(ids[3], "todo")
+	assert.Zero(t, e.pass())
+	require.Equal(t, notHeld, e.hold(ids[3]))
+	writePlan(t, e.benchFolder(), plan(1, 3, 4))
+	assert.Equal(t, 1, e.pass())
+	assert.Equal(t, heldOn(ids[0]), e.hold(ids[3]))
 }
 
 // TestPlanHolds_OnlyTheOwnersReleaseStands: an agent that moves the card, or a

@@ -37,11 +37,19 @@ func (db *DB) SetTargetPlanHoldTx(tx *sql.Tx, targetID int64, line string, b *Ta
 	return storeTargetBlockTx(tx, targetID, b, line)
 }
 
-// releasePlanHoldTx notes that the owner takes targetID out of the hold its
-// plan set: the hold is no plan's any more and its line stays, so that line
-// never holds the task again (blocked_plan_line).
+// PlanReleased is the blocked_plan_line of a task that the owner took out of a
+// block that was not its plan's: he released it from the line the plan has at
+// the next look, whatever that is (SetPlanHoldsTx). Trigger targets_clear_block
+// writes it too, change them together.
+const PlanReleased = "*"
+
+// releasePlanHoldTx notes that the owner takes away what holds targetID while
+// its status stays: the line of a plan's hold is kept, so that line never holds
+// the task again; for any other block that is PlanReleased. With a status
+// change trigger targets_clear_block does the same.
 func releasePlanHoldTx(tx *sql.Tx, targetID int64) error {
-	if _, err := tx.Exec(`UPDATE targets SET blocked_by_plan = 0 WHERE id = ? AND blocked_by_plan = 1`, targetID); err != nil {
+	if _, err := tx.Exec(`UPDATE targets SET blocked_plan_line = CASE blocked_by_plan WHEN 1 THEN blocked_plan_line ELSE ? END, blocked_by_plan = 0
+			WHERE id = ?`, PlanReleased, targetID); err != nil {
 		return fmt.Errorf("releasing target %d from its plan: %w", targetID, err)
 	}
 	return nil

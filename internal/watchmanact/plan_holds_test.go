@@ -215,7 +215,7 @@ func TestPlanHolds_AnotherHoldSetMeanwhileWins(t *testing.T) {
 	e.must(e.db.WithTx(func(tx *sql.Tx) error {
 		return e.db.SetTargetBlockTx(tx, ids[1], &db.TargetBlock{Who: "owner", Step: "Sign in", Why: "w", At: &at})
 	}))
-	n, err := waits.write(e.db, at, ids...)
+	n, _, err := waits.write(e.db, at, ids...)
 	e.must(err)
 	assert.Zero(t, n)
 	assert.Equal(t, planHold{Status: "blocked", Who: "owner"}, e.hold(ids[1]))

@@ -57,8 +57,11 @@ var (
 	// depAllRe matches a line that opens with "all", "all tasks", "all above"
 	// or "all previous tasks" and names nothing more.
 	depAllRe = regexp.MustCompile(`(?i)^all(?:\s+(?:previous|above))?(?:\s+tasks)?(?:\s+above)?\s*(?:[.;*]|$)`)
-	// depNoneRe matches a line that says there is no such task, or says nothing.
-	depNoneRe  = regexp.MustCompile(`(?i)^(?:none|nothing|no|n/a)\b|^[^\pL\pN]*$`)
+	// depNoneRe matches a line that says there is no such task and ends there or
+	// goes on after a mark ("none. Task 19 waits for it", "none (first)"), or
+	// says nothing. "No deploy until Task 3 is done" is no such line.
+	depNoneRe = regexp.MustCompile(`(?i)^(?:none|nothing(?:\s+new)?|n/a|no(?:\s+(?:other|further|earlier|previous))?(?:\s+(?:tasks?|dependenc(?:y|ies)))?)` +
+		`\s*(?:[.,;:(*·—–|]|-\s|$)|^[^\pL\pN]*$`)
 	depSplitRe = regexp.MustCompile(`^\s*(?:\([^)]*\)\s*)?(?:,\s*and\b|,|and\b)\s*`)
 )
 
