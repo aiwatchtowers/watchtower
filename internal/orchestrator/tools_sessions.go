@@ -590,7 +590,7 @@ func noneRunsAt(ctx context.Context, d *db.DB, deps ToolDeps, wb, target, id int
 		if _, live, err := runOf(ctx, deps, o); err != nil {
 			return err
 		} else if live {
-			return fmt.Errorf("#%d was not running and #%d runs in its worktree already; nothing was started", id, o)
+			return tools.Permanent(fmt.Errorf("#%d was not running and #%d runs in its worktree already; nothing was started", id, o))
 		}
 	}
 	return nil

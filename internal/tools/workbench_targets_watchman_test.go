@@ -88,7 +88,7 @@ func (fx *goalBoardFx) ownerTurn() Binding {
 }
 
 // undone asserts the write is refused by its result, in its transaction: the
-// row fails with msg and nothing stays, no history either.
+// row fails with msg, closed, and nothing stays, no history either.
 func (fx *goalBoardFx) undone(t *testing.T, b Binding, tool string, args map[string]any, msg string) {
 	t.Helper()
 	moves := func() (n int) {
@@ -100,8 +100,17 @@ func (fx *goalBoardFx) undone(t *testing.T, b Binding, tool string, args map[str
 	require.NoError(t, err)
 	require.Equal(t, "failed", rc.Status, "%s %v", tool, args)
 	assert.Contains(t, rc.Error, msg)
+	fx.closed(t, rc)
 	assert.Equal(t, board, fx.board(t), "nothing written")
 	assert.Equal(t, history, moves(), "no move recorded")
+}
+
+// closed asserts a refused call's row waits on nobody: no Inbox card, no Retry.
+func (fx *goalBoardFx) closed(t *testing.T, rc Receipt) {
+	t.Helper()
+	row, err := fx.d.GetAgentAction(rc.ActionID)
+	require.NoError(t, err)
+	assert.NotEmpty(t, row.DismissedAt, "a refusal is no card: %s", row.Error)
 }
 
 // board is every target's fields a board write may change.
@@ -109,7 +118,7 @@ func (fx *goalBoardFx) board(t *testing.T) string {
 	t.Helper()
 	var got string
 	require.NoError(t, fx.d.QueryRow(`SELECT group_concat(id || '|' || COALESCE(parent_id, 0) || '|' || status || '|' || text || '|' ||
-		intent || '|' || priority || '|' || blocked_who || '|' || blocked_step, char(10)) FROM (SELECT * FROM targets ORDER BY id)`).Scan(&got))
+		intent || '|' || priority || '|' || blocked_who || '|' || blocked_step || '|' || COALESCE(board_column_id, 0), char(10)) FROM (SELECT * FROM targets ORDER BY id)`).Scan(&got))
 	return got
 }
 
@@ -118,6 +127,14 @@ func (fx *goalBoardFx) target(t *testing.T, id int64) *db.Target {
 	got, err := fx.d.GetTargetByID(int(id))
 	require.NoError(t, err)
 	return got
+}
+
+// drag puts a target in a column as the owner does on the board.
+func (fx *goalBoardFx) drag(t *testing.T, id int64, status string, column int64) {
+	t.Helper()
+	require.NoError(t, fx.d.WithTx(func(tx *sql.Tx) error {
+		return fx.d.SetTargetColumnTx(tx, id, status, &column, db.ActorOwner)
+	}))
 }
 
 func item(text string, more map[string]any) map[string]any {
@@ -379,6 +396,78 @@ func TestWatchmanUpdateTarget_MoveFinishesNothing(t *testing.T) {
 	}
 }
 
+// TestWatchmanUpdateTarget_ClosedAndReopenedAboveRefused: a call that closes a
+// parent and opens it again before it ends has closed it: the history would
+// say done, and the parent's block would be gone.
+func TestWatchmanUpdateTarget_ClosedAndReopenedAboveRefused(t *testing.T) {
+	fx := newGoalBoardFx(t)
+	db.SeedTestWorkbenchTarget(t, fx.d, fx.a, sql.NullInt64{Int64: fx.goal, Valid: true}, "Keeps the goal open")
+	require.NoError(t, fx.d.UpdateTargetStatus(int(fx.task), "done"))
+	require.NoError(t, fx.d.UpdateTargetStatus(int(fx.other), "blocked"))
+	fx.exec(t, `UPDATE targets SET blocked_who = 'outside', blocked_step = 'Wait for the bank', blocked_why = 'the key' WHERE id = ?`, fx.other)
+	fx.undone(t, fx.ownerTurn(), "update_target", map[string]any{"target_id": fx.task, "parent_id": fx.other, "status": "todo"},
+		fmt.Sprintf("would make target #%d done", fx.other))
+}
+
+// TestWatchmanBoard_RefusalIsNoCard: a write refused as it ran does not wait
+// on the owner, and no Retry runs it again: a Retry is not a check-in's, so it
+// would pass what the check-in was refused.
+func TestWatchmanBoard_RefusalIsNoCard(t *testing.T) {
+	fx := newGoalBoardFx(t)
+	require.NoError(t, fx.d.UpdateTargetStatus(int(fx.task), "in_progress"))
+	rc, err := fx.call(fx.checkin(), "create_targets", item("Parse dates", map[string]any{"parent_id": fx.task}))
+	require.NoError(t, err)
+	require.Equal(t, "failed", rc.Status)
+	before := fx.board(t)
+
+	var n int
+	require.NoError(t, fx.d.QueryRow(`SELECT COUNT(*) FROM agent_actions WHERE id = ? AND `+db.AwaitingOwnerClause(), rc.ActionID).Scan(&n))
+	assert.Zero(t, n, "it does not wait on the owner")
+	_, err = fx.reg.Apply(context.Background(), rc.ActionID)
+	require.ErrorIs(t, err, ErrBadTransition)
+	assert.Equal(t, before, fx.board(t))
+}
+
+// TestWatchmanBoard_OwnerColumnStands: the owner's drag to a column of the
+// same status leaves no move in the history, so a check-in changes no status
+// of a task that stands in a column, by its own write or by the rollup.
+func TestWatchmanBoard_OwnerColumnStands(t *testing.T) {
+	const msg = "stands in a column of the board"
+	setup := func(t *testing.T, status, column string) (*goalBoardFx, func()) {
+		fx := newGoalBoardFx(t)
+		cols := seedColumns(t, fx.d, fx.a)
+		fx.exec(t, `UPDATE targets SET status = ?, status_actor = 'agent' WHERE id = ?`, status, fx.task)
+		fx.drag(t, fx.task, status, cols[column])
+		return fx, func() {
+			t.Helper()
+			got, stored := targetColumn(t, fx.d, fx.task)
+			assert.Equal(t, status, got)
+			assert.Equal(t, cols[column], stored.Int64)
+		}
+	}
+	t.Run("status", func(t *testing.T) {
+		fx, stands := setup(t, "in_progress", "Code")
+		todo := map[string]any{"target_id": fx.task, "status": "todo"}
+		fx.refused(t, fx.checkin(), "update_target", todo, msg)
+		fx.refused(t, fx.checkin(), "update_target", map[string]any{"target_id": fx.task, "status": "blocked", "blocked": blockedStep}, msg)
+		fx.applied(t, fx.checkin(), "update_target", map[string]any{"target_id": fx.task, "priority": "high"})
+		stands()
+		fx.applied(t, fx.ownerTurn(), "update_target", todo)
+	})
+	t.Run("rollup", func(t *testing.T) {
+		fx, stands := setup(t, "in_progress", "Code")
+		create := item("Parse dates", map[string]any{"parent_id": fx.task})
+		fx.undone(t, fx.checkin(), "create_targets", create, msg)
+		stands()
+		fx.applied(t, fx.ownerTurn(), "create_targets", create)
+	})
+	t.Run("rollup that keeps the status", func(t *testing.T) {
+		fx, stands := setup(t, "todo", "Ready")
+		fx.applied(t, fx.checkin(), "create_targets", item("Parse dates", map[string]any{"parent_id": fx.task}))
+		stands()
+	})
+}
+
 // TestWatchmanUpdateTarget_HardLimitTextRefused: no text either tool writes may
 // name an act that is the owner's.
 func TestWatchmanUpdateTarget_HardLimitTextRefused(t *testing.T) {
@@ -445,12 +534,19 @@ func TestWatchmanBoard_ChangeDuringTheCall(t *testing.T) {
 		_, err := fx.d.Exec(`UPDATE targets SET parent_id = NULL WHERE id = ?`, fx.task)
 		return err
 	}
+	drag := func(fx *goalBoardFx) error {
+		cols := seedColumns(t, fx.d, fx.a)
+		fx.drag(t, fx.task, "todo", cols["Ready"])
+		return nil
+	}
 	for name, tc := range map[string]struct {
 		call   func(fx *goalBoardFx) (string, map[string]any)
 		change func(fx *goalBoardFx) error
 		msg    string
 	}{
 		"the owner starts it":            {block, func(fx *goalBoardFx) error { return fx.d.UpdateTargetStatus(int(fx.task), "in_progress") }, "the owner moved target"},
+		"the owner drags it, block":      {block, drag, "stands in a column of the board"},
+		"the owner drags it, reword":     {reword, drag, "changed during this call; read it again"},
 		"the owner takes it out, update": {reword, outside, "is not under this goal"},
 		"the owner takes it out, create": {create, outside, "is not under this goal"},
 		"taken back":                     {create, func(fx *goalBoardFx) error { _, err := fx.d.Exec(`DELETE FROM watchman_arming`); return err }, "is not handed to Watchman; report it"},
@@ -474,6 +570,7 @@ func TestWatchmanBoard_ChangeDuringTheCall(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, "failed", rc.Status)
 			assert.Contains(t, rc.Error, tc.msg)
+			fx.closed(t, rc)
 			assert.Equal(t, before, fx.board(t))
 		})
 	}
@@ -492,6 +589,7 @@ func TestWatchmanBoard_ChangeDuringTheCall(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, "failed", rc.Status)
 			assert.Contains(t, rc.Error, "this check-in has ended")
+			fx.closed(t, rc)
 			assert.Equal(t, before, fx.board(t))
 		}
 	})
@@ -505,7 +603,7 @@ func TestWatchmanUpdateTarget_ReadAgainInTheWrite(t *testing.T) {
 	fx.exec(t, `UPDATE targets SET text = 'Write the CSV parser' WHERE id = ?`, fx.task)
 	b := fx.checkin()
 	b.WorkbenchID, b.GoalTargetID = fx.a, fx.goal
-	err := checkGoalUpdate(context.Background(), fx.d, b, read, updateTargetArgs{TargetID: fx.task, Intent: "Dates"}, nil)
+	err := checkGoalUpdate(context.Background(), fx.d, b, read, sql.NullInt64{}, updateTargetArgs{TargetID: fx.task, Intent: "Dates"}, nil)
 	require.ErrorContains(t, err, "changed during this call; read it again")
 }
 

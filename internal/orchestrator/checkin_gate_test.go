@@ -990,6 +990,7 @@ func TestCheckin_CloseLosesTheSessionAfterItsStop(t *testing.T) {
 					assert.Equal(t, "failed", rc.Status)
 					assert.Contains(t, rc.Error, "was not running and was not cleaned up")
 					assert.Contains(t, rc.Error, why)
+					assert.NotEmpty(t, fx.action(rc.ActionID).DismissedAt, "a refusal is no card")
 					assert.Empty(t, fx.fake.stops)
 				}
 				assert.Empty(t, fx.fake.closes)
@@ -1296,6 +1297,7 @@ func TestCheckin_RestartRefusedBesideItsReplacement(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "failed", rc.Status)
 	assert.Contains(t, rc.Error, fmt.Sprintf("#%d runs in its worktree already; nothing was started", id))
+	assert.NotEmpty(t, fx.action(rc.ActionID).DismissedAt, "a refusal is no card")
 	assert.Len(t, fx.fake.startIns, 1)
 
 	delete(fx.fake.runs, id)
@@ -1322,6 +1324,7 @@ func TestCheckin_StartTargetMovedOut(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "failed", rc.Status)
 	assert.Contains(t, rc.Error, fmt.Sprintf("target #%d is not under this goal", leaf))
+	assert.NotEmpty(t, fx.action(rc.ActionID).DismissedAt, "a refusal is no card")
 	assert.Equal(t, sessions, fx.count(`SELECT COUNT(*) FROM terminal_sessions`))
 }
 
@@ -1338,6 +1341,7 @@ func TestCheckin_CloseOnlyWhatIsReady(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "failed", rc.Status)
 		assert.Contains(t, rc.Error, "feature/billing is not merged")
+		assert.NotEmpty(t, fx.action(rc.ActionID).DismissedAt, "a refusal is no card")
 		assert.Empty(t, fx.fake.stops)
 		assert.Empty(t, fx.fake.closes)
 		mark, gone := fx.mark(fx.in)

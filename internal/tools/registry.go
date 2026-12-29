@@ -1768,18 +1768,18 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 	// row — an automation run's included, its workbench resolved from the run —
 	// must still belong to a live workbench and touch only its rows.
 	if call.Binding, err = r.automationWorkbench(call.Binding); err != nil {
-		return r.recordFailure(id, from, nil, err)
+		return r.recordFailure(id, from, nil, refusalOf(live, err))
 	}
 	// A chat's workbench tool row names its workbench in its pinned args:
 	// a workbench deleted since the propose fails here, before Execute.
 	if call.Args, call.Binding, err = workbenchArgOf(ctx, r.db, t, call.Args, call.Binding); err != nil {
-		return r.recordFailure(id, from, nil, err)
+		return r.recordFailure(id, from, nil, refusalOf(live, err))
 	}
 	if err := r.WorkbenchAlive(ctx, call.Binding); err != nil {
-		return r.recordFailure(id, from, nil, err)
+		return r.recordFailure(id, from, nil, refusalOf(live, err))
 	}
 	if err := t.scope(ctx, r.db, call.Args, call.Binding); err != nil {
-		return r.recordFailure(id, from, nil, err)
+		return r.recordFailure(id, from, nil, refusalOf(live, err))
 	}
 	if t.External && call.Binding.BeforeEffect != nil {
 		if err := call.Binding.BeforeEffect(ctx, id); err != nil {
@@ -1809,9 +1809,10 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 	// Last, since the wait for the apply lock and the scope may outlive a
 	// check-in's turn. A tool with a slow step of its own asks again.
 	if err := call.Binding.UnattendedTurnRuns(); err != nil {
-		return r.recordFailure(id, from, nil, err)
+		return r.recordFailure(id, from, nil, refusalOf(live, err))
 	}
 	result, execErr := t.Execute(ctx, r.db, call)
+	execErr = refusalOf(live, execErr)
 	if execErr != nil {
 		var re ResultError
 		if errors.As(execErr, &re) {
@@ -1826,6 +1827,18 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 		resultJSON = []byte("{}")
 	}
 	return r.finishTransition(id, from, "applied", string(resultJSON), "", fence)
+}
+
+// refusalOf makes the refusal (a ValidationError) of a check-in's write
+// permanent: the checks that only a check-in passes read Binding.Unattended,
+// which a Retry of the stored row does not have, so a Retry would do what the
+// check-in was refused. Any other failure keeps its Retry.
+func refusalOf(b Binding, err error) error {
+	var verr *ValidationError
+	if b.Unattended && errors.As(err, &verr) {
+		return Permanent(err)
+	}
+	return err
 }
 
 // ResultError is an Execute error that carries a result too: a typed

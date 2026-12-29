@@ -418,7 +418,11 @@ func NewUpdateTarget(store workbenchfiles.Store, sessionEnv func() string) *Tool
 			if err != nil {
 				return err
 			}
-			if err := checkGoalUpdate(ctx, d, b, t, a, move); err != nil {
+			column, err := goalColumn(ctx, d, b, a.TargetID)
+			if err != nil {
+				return err
+			}
+			if err := checkGoalUpdate(ctx, d, b, t, column, a, move); err != nil {
 				return err
 			}
 			if err := scopeTargetBlock(ctx, d, t, a, move); err != nil {
@@ -528,6 +532,10 @@ func applyTargetUpdate(ctx context.Context, d *db.DB, store workbenchfiles.Store
 	if err != nil {
 		return nil, false, err
 	}
+	column, err := goalColumn(ctx, d, b, a.TargetID)
+	if err != nil {
+		return nil, false, err
+	}
 	// Read before the write transaction: the column definition and the
 	// target's stored column.
 	move, err := resolveTargetColumn(d, t, a)
@@ -546,7 +554,7 @@ func applyTargetUpdate(ctx context.Context, d *db.DB, store workbenchfiles.Store
 	}
 	var detached []string
 	err = d.WithTx(func(tx *sql.Tx) error {
-		if err := checkGoalUpdate(ctx, tx, b, t, a, move); err != nil {
+		if err := checkGoalUpdate(ctx, tx, b, t, column, a, move); err != nil {
 			return err
 		}
 		var written bool

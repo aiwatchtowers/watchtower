@@ -177,22 +177,24 @@ func keptResult(id int64, stopped bool, what string) sessionResult {
 // agent of it runs. The agent may have committed until its stop (the cleanup's
 // own re-checks pass pushed work that is not merged), and the owner may have
 // reopened the session, or taken it back, since: the look at the work comes
-// first, it is the slow one. A host that cannot be read refuses.
+// first, it is the slow one. A host that cannot be read refuses. A refusal is
+// permanent (tools.Permanent): it is the check-in's answer, not a card.
 func checkinCleanLook(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Binding, id int64) error {
 	if err := deps.CloseReady(ctx, b.WorkbenchID, id); err != nil {
-		return inWords("its work could not be confirmed merged and clean", err)
+		return tools.Permanent(inWords("its work could not be confirmed merged and clean", err))
 	}
 	if _, live, err := runOf(ctx, deps, id); err != nil {
 		return inWords("whether it runs could not be read", err)
 	} else if live {
-		return wordedf("it runs again")
+		return tools.Permanent(wordedf("it runs again"))
 	}
 	return stillActs(ctx, d, b, id)
 }
 
-// childrenKeepRow says the sub-sessions keep the session's row.
+// childrenKeepRow refuses a check-in's close: the sub-sessions keep the
+// session's row.
 func childrenKeepRow(children []int64) error {
-	return wordedf("sub-sessions %s still exist, so its row would stay", idList(children))
+	return tools.Permanent(wordedf("sub-sessions %s still exist, so its row would stay", idList(children)))
 }
 
 // checkinCloseLook is why a check-in may not stop session id to close it: it
@@ -208,7 +210,7 @@ func checkinCloseLook(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Bind
 		return errors.New("whether it may be closed cannot be read here")
 	}
 	if err := deps.CloseReady(ctx, b.WorkbenchID, id); err != nil {
-		return err
+		return tools.Permanent(err)
 	}
 	children, err := childRows(ctx, d, id)
 	if err != nil {
@@ -222,7 +224,7 @@ func checkinCloseLook(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Bind
 		return err
 	}
 	if nowLive != live || now.Run != run.Run || !now.StartedAt.Equal(run.StartedAt) {
-		return errors.New("it was restarted or stopped meanwhile")
+		return tools.Permanent(errors.New("it was restarted or stopped meanwhile"))
 	}
 	return stillActs(ctx, d, b, id)
 }
