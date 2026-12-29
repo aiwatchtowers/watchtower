@@ -267,6 +267,22 @@ func TestFeed_OldOpenCheckHoldsNothingBack(t *testing.T) {
 	}
 }
 
+// A line already covers a check opened below it, so waiting for that check
+// gains nothing; one opened above the line still holds what follows it.
+func TestFeed_OpenCheckBelowTheCursorHoldsNothingBack(t *testing.T) {
+	e := newFeedEnv(t)
+	at := checkinT0.Add(time.Minute)
+	e.item(e.session, e.task, "guard", "queued", "", "", "", "tag", at)
+	e.note(fmt.Sprintf("watchman:guard:%d", e.command("answered", "allow", "", "tag")))
+	last := e.command("answered", "allow", "", "tag")
+	want := []WatchmanFeedLine{{Key: fmt.Sprintf("watchman:guard:%d", last), Text: "**Commands** · 1 allowed once"}}
+	assert.Equal(t, want, e.lines(), "the check below the line")
+
+	e.item(e.session, e.task, "guard", "queued", "", "", "", "tag", at)
+	e.command("answered", "allow", "", "tag")
+	assert.Equal(t, want, e.lines(), "the check above the line")
+}
+
 func TestFeed_CommandsBelowTheOpenCheckCount(t *testing.T) {
 	e := newFeedEnv(t)
 	first := e.command("answered", "allow", "", "tag")

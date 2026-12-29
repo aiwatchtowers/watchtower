@@ -194,8 +194,9 @@ const watchmanGoalItemSQL = `((target_id IN (SELECT id FROM own) OR (target_id I
 //
 // A check has its id from when it was queued and is decided later, so the
 // count stops below the lowest open one queued after holdFrom: a line that
-// covers a higher id would hide it for good. An older one is stuck, or its
-// session was taken back and nobody answers it. A merge check (merge_pr is
+// covers a higher id would hide it for good. One at or below the cursor is
+// hidden already, so it holds nothing. An older one is stuck, or its session
+// was taken back and nobody answers it. A merge check (merge_pr is
 // set) waits for CI, up to a day, and does not stop the count. Known limit:
 // an older check or a merge check that ends after a line covered a higher id
 // is in no line. Nor is a permission prompt sent back to rewrite that late:
@@ -207,7 +208,7 @@ func watchmanCommandLine(ctx context.Context, tx *sql.Tx, goal, cursor int64, fr
 		  AND julianday(COALESCE(decided_at, created_at)) >= julianday(?3)
 		  AND `+watchmanGoalItemSQL+`
 		  AND id < COALESCE((SELECT MIN(id) FROM watchman_items
-			WHERE kind = 'guard' AND state != 'done' AND merge_pr = '' AND julianday(created_at) > julianday(?4)
+			WHERE id > ?2 AND kind = 'guard' AND state != 'done' AND merge_pr = '' AND julianday(created_at) > julianday(?4)
 			  AND `+watchmanGoalItemSQL+`), id + 1)
 		ORDER BY id`, goal, cursor, wmArmTime(from), wmArmTime(holdFrom))
 	if err != nil {
