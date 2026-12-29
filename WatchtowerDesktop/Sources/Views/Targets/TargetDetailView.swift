@@ -12,6 +12,8 @@ struct TargetDetailView: View {
     @State private var editingIntent: String = ""
     /// `editingIntent` as last loaded or saved: any other text is the owner's typing.
     @State private var settledIntent: String = ""
+    /// Counts the loads of `editingIntent`: a save that began before the last one settles nothing.
+    @State private var intentLoads = 0
     @State private var editingBlocking: String = ""
     @State private var editingBallOn: String = ""
     @State private var hasDueDate: Bool = false
@@ -290,6 +292,7 @@ struct TargetDetailView: View {
             editingIntent = unsaved
         }
         settledIntent = editingIntent
+        intentLoads += 1
     }
 
     /// Compact failure banner for a brainstorm that errored (or never started)
@@ -1251,8 +1254,15 @@ struct TargetDetailView: View {
         // A phrase still being composed or dictated reaches the binding in
         // the commit, so the text is read inside the closure.
         ComposedText.commit {
-            let (pressed, typed, viewModel) = (target, editingIntent, viewModel)
-            let (page, center) = (appState.targetPageBrainstorm, appState.targetBriefCenter)
+            let (page, center, viewModel) = (appState.targetPageBrainstorm, appState.targetBriefCenter, viewModel)
+            let pressed = freshTarget() ?? target
+            if editingIntent == settledIntent, page.unsavedIntent(for: pressed) == nil {
+                // Nothing typed: the stored Intent goes, also when it was changed elsewhere meanwhile.
+                editingIntent = pressed.intent
+                settledIntent = pressed.intent
+                intentLoads += 1
+            }
+            let typed = editingIntent
             Task {
                 let started = await page.start(target: pressed, typedIntent: typed, center: center) { intent in
                     await viewModel.updateIntent(pressed, to: intent)
@@ -1836,10 +1846,11 @@ struct TargetDetailView: View {
         // Nothing typed: the difference is an Intent changed elsewhere meanwhile. Words a failed
         // Brainstorm save kept are still the owner's.
         guard typed != settledIntent || page.unsavedIntent(for: saved) != nil else { return }
+        let loads = intentLoads
         Task {
             // Saved after all: what a failed Brainstorm save kept is stale.
             if await viewModel.updateIntent(saved, to: trimmed) {
-                settledIntent = typed
+                if intentLoads == loads { settledIntent = typed }
                 page.intentSaved(saved.id)
             } else {
                 page.intentNotSaved(saved, typed: trimmed)

@@ -137,6 +137,9 @@ final class TargetsViewModel {
     /// and fail the same way on every retry. The message is set after the
     /// reload, which clears `errorMessage` on success.
     private func reportWriteFailure(_ what: String, _ error: Error) {
+        // A save queued behind the owner's own delete has nothing left to save. Before
+        // `load`, which would clear what the delete said.
+        if let gone = error as? TargetNotFoundError, deletedIDs.contains(gone.id) { return }
         if error is TargetNotFoundError || error is TargetSubItemsChangedError || error is TargetNotesChangedError {
             load()
         }
@@ -658,7 +661,10 @@ final class TargetsViewModel {
             var filesFailure: String?
             do {
                 let result = try await writes.runThrowing {
-                    try await WorkbenchCLI(runner: runner).deleteTarget(id: id)
+                    let result = try await WorkbenchCLI(runner: runner).deleteTarget(id: id)
+                    // Before the next queued write starts.
+                    self.deletedIDs.insert(target.id)
+                    return result
                 }
                 if !result.filesOK { filesFailure = result.filesError.isEmpty ? "unknown error" : result.filesError }
             } catch is DecodingError {
