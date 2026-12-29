@@ -31,3 +31,7 @@ The second line of a task row is the note line that a blocked task has today (`W
 
 - States 2a, 2b and 8 carry their numbers.
 - iPhone: the Watchman block of a session counts tasks and draws the bar of tasks; the top line when a rewrite holds the goal.
+
+## Round 6 (plan review, ask #3412)
+
+State 9 added: the chat card of a `watchman_agent_line` action shows the line's state ("waiting: …", "delivered 12:31", "not delivered: …") where it shows "applied" today. The card itself is the existing one; only the status text changes (spec 5.2, "Chat card").
