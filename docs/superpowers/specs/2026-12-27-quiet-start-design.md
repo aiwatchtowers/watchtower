@@ -1,7 +1,7 @@
 # Quiet start — spec
 
 **Design (approved, ask #3265):** [design.md](../../design/mockups/quiet-start/design.md)
-**Mockups:** [index.html](../../design/mockups/quiet-start/index.html), screens 1–14. On every one the "?" is where §4.1 puts it: in the menu, never in a tab's or a list's header. Screens 9–12 were drawn with this spec and are approved together with it; screen 13 comes from the plan's review and is approved with the plan; screen 14 comes from the brainstorm on part 3 (D10–D12) and is approved with this spec's revision (ask #1570)
+**Mockups:** [index.html](../../design/mockups/quiet-start/index.html), screens 1–14 and 30. On every one the "?" is where §4.1 puts it: in the menu, never in a tab's or a list's header. Screens 9–12 were drawn with this spec and are approved together with it; screen 13 comes from the plan's review and is approved with the plan; screen 14 comes from the brainstorm on part 3 (D10–D12) and is approved with this spec's revision (ask #1570)
 **Umbrella branch:** `feature/quiet-start`. Every task merges there; one PR goes from it to `main`.
 
 A new user should see only what is theirs. The Inbox asks what matters, turns the answer into rules the owner can read, and shows the rest as folded. Modules nobody has set up look the same everywhere. A target is created as written. Help is one press away.
@@ -34,6 +34,8 @@ This file says what to build and how it fails. The plan splits it into tasks. So
 | D20 | One to three questions on a tab, not always three | ask #1571 |
 | D21 | In a brainstorm the app writes the proposed text into the chat's reply, above its card. It is read before Approve and stays in the conversation; the card itself still does not survive a restart | ask #1609 |
 | D22 | A brainstorm ends when the owner accepts the target's proposed text, or presses End Brainstorm. Another accepted card, such as a due date, does not end it | ask #1612 |
+| D30 | A module that is not set up and that the organization's policy closes is not offered: no row on Home and none in the Inbox line. Its tab says "Turned off by your organization.", without Try, with Remove | ask #1644 |
+| D31 | Tracks and Track my threads share one switch. Remove hides the one it is pressed on; the switch goes off only when both are removed | ask #1646 |
 
 Choices made while writing this spec (the builder's part of the design, or a reading of it):
 
@@ -57,6 +59,9 @@ Choices made while writing this spec (the builder's part of the design, or a rea
 | C16 | With no AI tool the field for the owner's own question is replaced by **Set Up AI** | Nothing could answer it. The ready questions and **Read the guide** stay |
 | C17 | A question that could not be sent stays in the box and is not sent later by itself | The chat behaves so today. An answer that arrives by itself an hour later is about a screen the owner has left |
 | C18 | A text proposed in a brainstorm is not written over an Intent that changed meanwhile: Approve fails with the reason, and the text has to be proposed again | The owner may write the Intent by hand while the card waits; losing those words silently is worse than one more reply |
+| C30 | Remove turns off only a switch of the module's own. Workbench, Watchman, Meetings, Catch Up and Statistics have none, so for them it writes the mark only | Catch Up reads Slack Digests' readiness today. Turning that switch off would stop Digests, Tracks and People for someone who only hid Catch Up |
+| C31 | Waiting for the owner's yes to background AI, or for Slack Digests to be turned on, counts as "not set up"; Try leads there | Nothing will be made until the owner acts, so "getting ready" would promise something that does not come |
+| C32 | Nothing is drawn until four reads have succeeded: the features list, the connected sources, readiness and `module_state` | Until the first two are read the app assumes everything is on and connected, so a module that is off would first look as if it were getting ready |
 
 ## Part 1. Inbox
 
@@ -272,15 +277,35 @@ Not set up = `set_up_at` is NULL **and** (its switch is off, or it needs a sourc
 - Output is a real result, not a trace of an attempt: a recap counts when it is `ready` and has at least one topic, decision, meeting or "needs you" line (a period with nothing in it also ends `ready`); a people card when it is `active` (not the `insufficient_data` placeholder). Memory counts by anything but an entity page, because pages for people and channels are made before any reading; Digests by a digest with a summary or a mail or tracker digest with topics; Tracks by any track, the owner's own included. Morning brief counts by a brief or a day plan with at least one item the plan itself proposed (not the owner's own, and not a meeting copied from the calendar), Idea finder by an idea it found (`source = 'mined'`, not one the owner saved from a chat), Track my threads by a track it started (`origin = 'auto'`, not the owner's own), and each of the three also by a card it wrote. A run that succeeded and made nothing does not count. Synced messages count for Statistics and calendar events for Meetings, opened or not: while the source is connected, neither is "not set up" anyway.
 - After that the Desktop sets it the first time readiness finds output. For Workbench that is the first folder, for Watchman the first workbench handed to it.
 - Once set it never goes back. An empty but used module shows its ordinary empty state.
-- Until readiness is known, nothing is drawn. No flash of Try on a used module.
+- Until the features list, the connected sources, readiness and `module_state` have each been read once, nothing about modules is drawn (C32). No flash of Try on a used module. If one of the reads fails, it stays so until a later read succeeds; a tab keeps today's empty state meanwhile.
+
+What each module needs. "Any" means one of them is enough:
+
+| Module | Own switch | Needs |
+|---|---|---|
+| Workbench | none | a folder |
+| Watchman | none | a workbench handed to it |
+| Meetings | none | a calendar |
+| Catch Up | none | any source |
+| Digests | `slack-digests`, `stream-digests` | Slack for the first, Jira or mail for the second; one part that is on and has its source is enough |
+| People | `people-cards` | Slack, and Slack Digests on |
+| Memory | `memory` | any source |
+| Statistics | none | Slack |
+| Tracks, Track my threads | `tracks`, shared (D31) | Slack, and Slack Digests on |
+| Morning brief | `briefing`, `day-plan` | any source; one of the two on is enough |
+| Idea finder | `ideas` | Slack |
+
+Digests, People, Memory, Tracks, Track my threads, Morning brief and Idea finder also need background AI to be allowed (C31).
+
+**Closed by the organization** (D30): the module is not set up, and the policy forbids every source that would do, or forbids background AI for a module that needs it. If one allowed source is enough, the module is offered as usual and Try leads to that source. A module that is set up is never shown as closed by this rule.
 
 A module that is on, has its source, and has no output yet is "getting ready", as today.
 
 ### 2.3 Try and Remove
 
-**Try** opens the module's setup step: its switch, the missing source in Connections, or an explanation. It never opens a macOS panel directly.
+**Try** opens the module's setup step: its switch, the missing source in Connections, or an explanation. It never opens a macOS panel directly. With several steps missing it opens the first of: the switch, the source, Slack Digests, background AI. For Digests the switch is `slack-digests`, or `stream-digests` when the policy forbids Slack; for Morning brief it is both of its switches, as on its card in Automations.
 
-**Remove** is offered only while the module is not set up. If its switch is on, it is turned off first through the Feature Manager, with that manager's own message about dependants (`FEAT-04`). Then `removed_at` is written. A removed module is gone from Home, the sidebar and the Inbox line. If its tab was open, the app goes to Home.
+**Remove** is offered only while the module is not set up. If its switch is on, it is turned off first through the Feature Manager, with that manager's own message about dependants (`FEAT-04`): the dialog of Settings → Features, with the same three answers. Cancel changes nothing, and if the list of dependants cannot be read, nothing is changed and the reason is shown. A module with no switch of its own only gets the mark (C30). Of Tracks and Track my threads the first one removed only gets the mark, the second also turns the switch off (D31); while Tracks is on, a removed Track my threads goes on working and comes back with the first track it starts. Then `removed_at` is written. A removed module is gone from Home, the sidebar and the Inbox line. If its tab was open, the app goes to Home.
 
 It comes back from the sidebar's Hidden list and from Settings → Features, which lists every removed module with **Bring Back** (screen 12). Bringing back clears the mark only. The module comes back switched off, with Try, and Try turns it on.
 
@@ -293,6 +318,7 @@ The present sidebar hiding of used tabs stays in `UserDefaults`. The Hidden list
 - **Home:** at most two compact rows, in the table's order, then "N more", which carries the number and unfolds the rest in place until Home is left. Two is what fits the 15% below. The Home grid closes the gap when Watchman is absent.
 - **Inbox:** one line, "Not set up: … Show", for Morning brief, Idea finder and Track my threads. It is drawn by the Mac only and is not part of the feed. It appears only after setup.
 - **Tab:** the full size.
+- A module closed by the organization is left out of Home, of "N more" and of the Inbox line; its tab says so (D30, screen 30).
 
 At the default window size with Inbox set up, rows and lines about modules that are not set up take at most 15% of the height of Home and of the Inbox.
 
