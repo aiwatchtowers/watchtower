@@ -104,7 +104,7 @@ func (t *Twin) restartOrPark(ctx context.Context, s db.ArmedSession, st *db.Watc
 	if err := t.d.StopSession(ctx, s.SessionID, live.Run); err != nil {
 		st.LastDelivery = ""
 		if errors.Is(err, ErrRunChanged) { // relaunched since the decision: not ours to stop
-			if uerr := t.d.DB.UpsertWatchmanStall(*st); uerr != nil {
+			if uerr := t.d.DB.ClearWatchmanStallRestarting(*st); uerr != nil {
 				log.Printf("watchman stall: %v", uerr)
 			}
 			return
@@ -227,8 +227,7 @@ func (t *Twin) reconcileRestart(ctx context.Context, s db.ArmedSession, live ask
 	if hostOK && !live.Exited { // no claim: the stop may not have happened
 		t.memo(s.SessionID).restartFailing = time.Time{}
 		if s.TargetID == 0 {
-			st.LastDelivery = ""
-			if err := t.d.DB.UpsertWatchmanStall(*st); err != nil { // tried again next tick
+			if err := t.d.DB.ClearWatchmanStallRestarting(*st); err != nil { // tried again next tick
 				log.Printf("watchman stall: %v", err)
 				return true
 			}
@@ -239,8 +238,7 @@ func (t *Twin) reconcileRestart(ctx context.Context, s db.ArmedSession, live ask
 		t.parkRestart(s, st, errTargetRemoved, now)
 		return true
 	}
-	if !t.aiAllowed() { // nothing is tried, so nothing fails
-		t.memo(s.SessionID).restartFailing = time.Time{}
+	if !t.aiAllowed() { // nothing is tried (checkStall starts the count of failed tries anew)
 		return true
 	}
 	place, err := t.restartReq(ctx, s)
@@ -289,8 +287,10 @@ func (t *Twin) startReplacement(ctx context.Context, s db.ArmedSession, st *db.W
 // deferReplacement keeps the owed restart of the stopped s for the next tick:
 // its replacement could not be prepared (err). The marker holds the session's
 // place and its checkout, so this does not go on for ever: once every tick of
-// db.WatchmanStartInFlight failed so, the stall parks with the reason. The
-// time is kept in memory; a daemon restart counts it anew.
+// db.WatchmanStartInFlight failed so, the stall parks with the reason. Ticks
+// that tried nothing are no failures: background AI off starts the time anew,
+// an unreadable session host stops it (checkStall). It is kept in memory; a
+// daemon restart counts it anew.
 func (t *Twin) deferReplacement(s db.ArmedSession, st *db.WatchmanStallRow, err error, now time.Time) {
 	memo := t.memo(s.SessionID)
 	if memo.restartFailing.IsZero() {
@@ -373,39 +373,70 @@ func (t *Twin) restartPlace(ctx context.Context, s db.ArmedSession) (dir string,
 // that cannot be read is an error; the agent's directory failing to resolve
 // keeps the session's folder.
 func RestartPlace(ctx context.Context, d *db.DB, s db.ArmedSession) (dir string, folderID int64, err error) {
+	bench, folderID, err := restartBench(ctx, d, s)
+	if err != nil {
+		return "", 0, err
+	}
+	dir, err = agentWorktree(ctx, d, s, bench)
+	if err != nil {
+		log.Printf("watchman restart: session %d starts in its own folder: %v", s.SessionID, err)
+		return s.Folder, folderID, nil
+	}
+	return dir, folderID, nil
+}
+
+// knownRestartPlace is RestartPlace's directory without its fallback: an
+// agent's directory that cannot be resolved now is an error, because a later
+// RestartPlace may resolve it to another checkout.
+func knownRestartPlace(ctx context.Context, d *db.DB, s db.ArmedSession) (string, error) {
+	bench, _, err := restartBench(ctx, d, s)
+	if err != nil {
+		return "", err
+	}
+	return agentWorktree(ctx, d, s, bench)
+}
+
+// restartBench is the workbench folder the session was started for: its path
+// and id (0 = the home folder).
+func restartBench(ctx context.Context, d *db.DB, s db.ArmedSession) (bench string, folderID int64, err error) {
 	row, err := d.GetTerminalSession(s.SessionID)
 	if err != nil {
 		return "", 0, fmt.Errorf("reading the session's workbench folder: %w", err)
 	}
-	bench := s.WorkbenchFolder
-	if row.WorkbenchFolderID.Valid {
-		folderID = row.WorkbenchFolderID.Int64
-		f, err := d.WorkbenchFolderByID(ctx, folderID)
-		if err != nil {
-			return "", 0, fmt.Errorf("reading the session's workbench folder %d: %w", folderID, err)
-		}
-		bench = f.FolderPath
+	if !row.WorkbenchFolderID.Valid {
+		return s.WorkbenchFolder, 0, nil
 	}
-	return agentWorktree(ctx, d, s, bench), folderID, nil
+	folderID = row.WorkbenchFolderID.Int64
+	f, err := d.WorkbenchFolderByID(ctx, folderID)
+	if err != nil {
+		return "", 0, fmt.Errorf("reading the session's workbench folder %d: %w", folderID, err)
+	}
+	return f.FolderPath, folderID, nil
 }
 
 // agentWorktree is the linked worktree of bench's repository the session's
-// agent works in, else the session's own folder (also when its directory
-// cannot be read or resolved).
-func agentWorktree(ctx context.Context, d *db.DB, s db.ArmedSession, bench string) string {
+// agent works in, else the session's own folder. An error means it is not
+// known: the directory was not read, or git gave no verdict on it. One that
+// no longer exists (ScopeMissing) is known: the session's folder.
+func agentWorktree(ctx context.Context, d *db.DB, s db.ArmedSession, bench string) (string, error) {
 	cwd, err := d.TerminalAgentCwd(s.SessionID)
 	if err != nil {
-		log.Printf("watchman restart: session %d: %v", s.SessionID, err)
-		return s.Folder
+		return "", fmt.Errorf("reading the agent's directory: %w", err)
 	}
 	if cwd.Path == "" || cwd.Path == s.Folder || bench == "" {
-		return s.Folder
+		return s.Folder, nil
 	}
 	res, err := workbenchgit.ResolveFolder(ctx, workbenchgit.Options{Folder: bench}, cwd.Path)
-	if err != nil || res.Scope != workbenchgit.ScopeWorktree || res.Root == "" {
-		return s.Folder
+	if err != nil {
+		return "", logredact.Errorf("resolving the agent's directory: %s", logredact.Text(err.Error())) // git's words, paths
 	}
-	return res.Root
+	if res.Scope == workbenchgit.ScopeUnresolved { // no error, no verdict: git is unavailable
+		return "", errors.New("resolving the agent's directory: git is unavailable")
+	}
+	if res.Scope != workbenchgit.ScopeWorktree || res.Root == "" {
+		return s.Folder, nil
+	}
+	return res.Root, nil
 }
 
 // restartBrief tells the replacement where it stands: the target, the

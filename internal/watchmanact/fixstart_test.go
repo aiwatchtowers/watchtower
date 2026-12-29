@@ -3,6 +3,7 @@ package watchmanact
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -762,6 +763,54 @@ func TestMerge_OwedRestartHoldsOnlyItsReplacementsCheckout(t *testing.T) {
 	_, err = e.db.Exec(`UPDATE terminal_sessions SET workbench_folder_id = 99 WHERE id = ?`, stalled)
 	e.must(err)
 	require.Equal(t, held, fixIn(started), "its place cannot be read")
+}
+
+// While git cannot list the worktrees, the place of an owed restart is not
+// known: it holds the checkout the agent moved to and the one it was started
+// in. Once the agent's directory is gone the place is known (the session's
+// folder), and the moved-to checkout is free.
+func TestMerge_OwedRestartOfUnknownPlaceHoldsTheCheckout(t *testing.T) {
+	home := realDir(t, t.TempDir())
+	gitInit(t, home)
+	started, moved := filepath.Join(home, "wt-a"), filepath.Join(home, "wt-b")
+	gitCmd(t, home, "worktree", "add", "-q", "-b", "a", started)
+	gitCmd(t, home, "worktree", "add", "-q", "-b", "b", moved)
+
+	e := newFixStartEnv(t)
+	_, err := e.db.Exec(`UPDATE projects SET folder_path = ? WHERE id = ?`, home, e.wb)
+	e.must(err)
+	created := e.now().Add(-time.Hour)
+	stalled := e.sessionIn(e.target, started, created)
+	e.cwdIn(stalled, moved, created, created)
+	e.setRun(stalled, false)
+	e.must(e.db.UpsertWatchmanStall(db.WatchmanStallRow{SessionID: stalled, StoppedAt: created, LastDelivery: stallRestarting}))
+	fixIn := func(dir string) error {
+		return e.twin.fixPlaceTaken(context.Background(), StartReq{TargetID: e.target, ItemID: e.itemID, Dir: dir}, e.now())
+	}
+	held := checkoutBusyError{Session: stalled}
+
+	config := filepath.Join(home, ".git", "config")
+	good, err := os.ReadFile(config)
+	e.must(err)
+	e.must(os.WriteFile(config, []byte("[broken"), 0o600)) // every git command fails
+	assert.Equal(t, held, fixIn(moved), "the replacement may start there")
+	assert.Equal(t, held, fixIn(started), "or there")
+	s, _, err := e.db.WatchmanArmedSession(stalled)
+	e.must(err)
+	dir, _, err := RestartPlace(context.Background(), e.db, s)
+	require.NoError(t, err)
+	assert.Equal(t, started, dir, "a restart made now falls back to the session's folder")
+	_, err = knownRestartPlace(context.Background(), e.db, s)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "fatal:", "git's words stay out of the log (FILES-01)")
+
+	e.must(os.WriteFile(config, good, 0o600))
+	require.NoError(t, fixIn(started))
+	require.Equal(t, held, fixIn(moved))
+
+	e.must(os.RemoveAll(moved))
+	assert.NoError(t, fixIn(moved), "a directory that is gone is no failure")
+	assert.Equal(t, held, fixIn(started))
 }
 
 // A reopened session's directory is its earlier run's until the new run

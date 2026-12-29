@@ -727,6 +727,55 @@ func TestStall_PausedAIRestartsTheCountOfFailedTries(t *testing.T) {
 	require.Empty(t, e.rowOf(e.session).LastDelivery)
 }
 
+// The session host cannot be read for longer than the whole window, with
+// background AI paused or not. An outage is no failed try: it parks nothing by
+// itself. Alone it stops the count (the minute that failed before it still
+// counts, so an unsteady host does not hold the place for ever); with the pause
+// the count starts anew.
+func TestStall_HostOutageIsNoFailedTry(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		paused bool
+		left   time.Duration // from the recovery to the park
+	}{
+		{"host alone", false, db.WatchmanStartInFlight - time.Minute},
+		{"AI paused too", true, db.WatchmanStartInFlight},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newRestartEnv(t)
+			at := e.stalledAfterThreePings()
+			e.markOwed()
+			e.setLive(e.session, false)
+			_, err := e.db.Exec(`ALTER TABLE owner_asks RENAME TO owner_asks_hidden`)
+			e.must(err)
+			outage := func(on bool) {
+				e.port.mu.Lock()
+				e.port.liveErr = nil
+				if on {
+					e.port.liveErr = errors.New("session-host unreachable")
+				}
+				e.port.mu.Unlock()
+				e.mu.Lock()
+				e.allowed = !on || !c.paused
+				e.mu.Unlock()
+			}
+			e.check(at) // the first failed try
+			outage(true)
+			e.check(at.Add(time.Minute))
+			e.check(at.Add(2 * time.Minute))
+			outage(false)
+			at = at.Add(20 * time.Minute)
+			e.check(at)
+			e.check(at.Add(c.left - time.Second))
+			require.Zero(t, e.stallItemCount(), "still owed")
+			require.Equal(t, stallRestarting, e.rowOf(e.session).LastDelivery)
+			e.check(at.Add(c.left))
+			require.Equal(t, 1, e.stallItemCount())
+			require.Empty(t, e.rowOf(e.session).LastDelivery)
+		})
+	}
+}
+
 // The target is deleted while its session's restart is owed: no replacement
 // can come, so the next tick gives the checkout back, also while background AI
 // is paused. A stopped agent parks for the owner; one whose run is still live
@@ -1016,6 +1065,18 @@ func TestStall_RelaunchedBeforeTheStopIsNotStopped(t *testing.T) {
 	require.Zero(t, e.stallItemCount())
 	require.Empty(t, e.rowOf(e.session).LastDelivery, "the owed marker is withdrawn")
 	require.False(t, e.finished(e.session))
+}
+
+// Taken back and armed again while the stop is refused (arming deletes the
+// stall row): withdrawing the owed marker does not bring the old count back.
+func TestStall_WithdrawnMarkerRecreatesNoRow(t *testing.T) {
+	e := newRestartEnv(t)
+	e.twin.d.StopSession = func(_ context.Context, id int64, _ uint64) error {
+		e.must(e.db.DeleteWatchmanStall(id))
+		return ErrRunChanged
+	}
+	e.decide(e.stalledAfterThreePings())
+	require.Nil(t, e.rowOf(e.session))
 }
 
 // The replacement is started for the stalled session's workbench folder.

@@ -415,7 +415,8 @@ func (t *Twin) fixPlaceTaken(ctx context.Context, r StartReq, now time.Time) err
 
 // restartsIn reports whether the restart owed to session id starts in the
 // checkout want: the place RestartPlace picks, not every directory the session
-// worked in. A place that cannot be read now counts as want.
+// worked in. A place that cannot be read or resolved now counts as want: the
+// restart, a tick later, may resolve it there.
 func (t *Twin) restartsIn(ctx context.Context, id int64, want string) bool {
 	s, armed, err := t.d.DB.WatchmanArmedSession(id)
 	if err == nil && !armed { // taken back since the list was read: no restart comes
@@ -423,7 +424,7 @@ func (t *Twin) restartsIn(ctx context.Context, id int64, want string) bool {
 	}
 	dir := ""
 	if err == nil {
-		dir, _, err = t.restartPlace(ctx, s)
+		dir, err = knownRestartPlace(ctx, t.d.DB, s)
 	}
 	if err != nil {
 		log.Printf("watchman start: the place of session %d's restart: %v", id, err)

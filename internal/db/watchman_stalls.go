@@ -107,6 +107,19 @@ func upsertWatchmanStall(ex sqlExecer, row WatchmanStallRow) error {
 	return err //nolint:wrapcheck // the callers name the session
 }
 
+// ClearWatchmanStallRestarting takes the owed-restart marker off the stall row
+// was read from (the same stop), and writes nothing else: a row that is gone
+// (its session taken back or armed again since the read) is not made again,
+// and one of a later stop is left alone.
+func (db *DB) ClearWatchmanStallRestarting(row WatchmanStallRow) error {
+	_, err := db.Exec(`UPDATE watchman_stalls SET last_delivery = ''
+		WHERE session_id = ? AND stopped_at = ? AND last_delivery = 'restarting'`, row.SessionID, wmStallTime(row.StoppedAt))
+	if err != nil {
+		return fmt.Errorf("clearing the owed restart of session %d: %w", row.SessionID, err)
+	}
+	return nil
+}
+
 // WatchmanStartedByRestart reports whether a stall restart started sessionID
 // (a 'restart' claim names it, also one whose outcome was never recorded):
 // such a session is never restarted again, whatever its stall row says.
