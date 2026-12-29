@@ -276,7 +276,7 @@ func itemFolders(ctx context.Context, d *db.DB, workbenchID int64, sessionEnv fu
 // committed before it nests nothing, and a failed read writes nothing.
 // nestedUnder is the goal the items without a parent went under; 0 = none did.
 // In a Watchman goal chat they go under the chat's goal, always (nestedUnder
-// stays 0), and checkGoalCreate runs again inside the transaction.
+// stays 0), and checkGoalCreate and withGoalRollup run inside the transaction.
 func insertTargetItems(ctx context.Context, d *db.DB, store workbenchfiles.Store, b Binding, session sql.NullInt64, a createTargetsArgs, folders []sql.NullInt64) (created []createdTarget, nestedUnder int64, err error) {
 	workbenchID, items := b.WorkbenchID, a.Items
 	var paths []string
@@ -302,7 +302,10 @@ func insertTargetItems(ctx context.Context, d *db.DB, store workbenchfiles.Store
 		} else if nestedUnder, err = nestUnderGoal(context.Background(), tx, session, inputs); err != nil {
 			return err
 		}
-		if ids, err = d.CreateWorkbenchTargetsTx(tx, workbenchID, db.ActorAgent, inputs); err != nil {
+		if err := withGoalRollup(ctx, tx, b, 0, func() (err error) {
+			ids, err = d.CreateWorkbenchTargetsTx(tx, workbenchID, db.ActorAgent, inputs)
+			return err
+		}); err != nil {
 			return err
 		}
 		for i, it := range items {
@@ -546,8 +549,11 @@ func applyTargetUpdate(ctx context.Context, d *db.DB, store workbenchfiles.Store
 		if err := checkGoalUpdate(ctx, tx, b, t, a, move); err != nil {
 			return err
 		}
-		written, err := applyTargetFields(d, tx, t, a, move)
-		if err != nil {
+		var written bool
+		if err := withGoalRollup(ctx, tx, b, int64(t.ID), func() (err error) {
+			written, err = applyTargetFields(d, tx, t, a, move)
+			return err
+		}); err != nil {
 			return err
 		}
 		if folder != nil {

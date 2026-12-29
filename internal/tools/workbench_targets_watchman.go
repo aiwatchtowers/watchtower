@@ -14,7 +14,9 @@ import (
 // 2026-12-29-watchman-manager-design §3.4): create_targets and update_target
 // on SurfaceWatchman reach the goal's target and what is under it, and finish
 // nothing. The checks run in Scope and again in the write transaction, so what
-// the owner did in between wins. Another surface's binding passes them all.
+// the owner did in between wins; what the write does to the targets above is
+// judged there once it is made (withGoalRollup). Another surface's binding
+// passes them all.
 
 // limitReasons are the hard limits of watchman.TextLimit as a refusal names
 // them.
@@ -94,8 +96,8 @@ func underChatGoal(goal int64, inputs []db.WorkbenchTargetInput) {
 // checkGoalUpdate is what a goal chat's update_target may do to t, read before
 // the call's checks: t and its new parent are under the goal, it finishes
 // nothing, no text names an owner's act, and nobody changed t since it was
-// read. A check-in leaves the owner's last word on t's status, block and
-// column alone.
+// read. A check-in writes few fields (checkinFields) and leaves the owner's
+// last word on t's status and block alone.
 func checkGoalUpdate(ctx context.Context, q db.Querier, b Binding, t *db.Target, a updateTargetArgs, move *columnMove) error {
 	if b.Surface != SurfaceWatchman {
 		return nil
@@ -109,6 +111,11 @@ func checkGoalUpdate(ctx context.Context, q db.Querier, b Binding, t *db.Target,
 	}
 	if finishes(t, a, move) {
 		return &ValidationError{Msg: "Watchman cannot finish a task; its session or its merge does"}
+	}
+	if b.Unattended {
+		if err := checkinFields(a); err != nil {
+			return err
+		}
 	}
 	if err := goalWrites(ctx, q, b); err != nil {
 		return err
@@ -132,11 +139,87 @@ func checkGoalUpdate(ctx context.Context, q db.Querier, b Binding, t *db.Target,
 	return unchangedSince(ctx, q, t)
 }
 
+// checkinFields refuses every field of update_target but the ones a check-in
+// writes (spec §3.4): text, intent, priority, status todo or blocked, and the
+// block. A new field belongs here or among those
+// (TestWatchmanUpdateTarget_CheckinFields).
+func checkinFields(a updateTargetArgs) error {
+	if a.ParentID != nil {
+		return &ValidationError{Msg: "a check-in moves no target; the owner or a session does"}
+	}
+	if a.Column != nil {
+		return &ValidationError{Msg: "a check-in gives a status, not a column; the columns are the owner's"}
+	}
+	if a.Status != "" && a.Status != "todo" && a.Status != "blocked" {
+		return &ValidationError{Msg: "a check-in sets a task to todo or blocked only; its session sets the rest"}
+	}
+	for _, f := range []struct {
+		name  string
+		given bool
+	}{
+		{"progress", a.Progress != nil}, {"add_images", len(a.AddImages) > 0}, {"remove_image_ids", len(a.RemoveImageIDs) > 0},
+		{"branch", a.Branch != nil}, {"pr", a.PR != nil}, {"folder", a.Folder != ""},
+	} {
+		if f.given {
+			return &ValidationError{Msg: "a check-in does not change " + f.name + "; the task's session does"}
+		}
+	}
+	return nil
+}
+
 // finishes reports whether the update closes t or calls it complete.
 func finishes(t *db.Target, a updateTargetArgs, move *columnMove) bool {
-	closed := func(status string) bool { return status == "done" || status == "dismissed" }
-	return closed(a.Status) || move != nil && closed(move.status) && (move.status != t.Status || strings.TrimSpace(deref(a.Column)) != "") ||
+	return closedStatus(a.Status) || move != nil && closedStatus(move.status) && (move.status != t.Status || strings.TrimSpace(deref(a.Column)) != "") ||
 		a.Progress != nil && *a.Progress >= 1
+}
+
+// withGoalRollup runs a goal chat's board write in tx and refuses what its
+// status rollup (PROJ-05) did to the targets above it, so the caller's
+// transaction rolls back: a target it closed, and in a check-in a target it
+// moved whose last move was the owner's (that would empty his block too). It
+// reads the status history the write left, not a copy of the rollup's rules.
+// target is the one the call changes itself (0 = none; checkGoalUpdate judged
+// it). Another surface's write just runs.
+func withGoalRollup(ctx context.Context, tx *sql.Tx, b Binding, target int64, write func() error) error {
+	if b.Surface != SurfaceWatchman {
+		return write()
+	}
+	var before int64
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM target_status_history`).Scan(&before); err != nil {
+		return fmt.Errorf("reading the status history: %w", err)
+	}
+	if err := write(); err != nil {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT t.id, h.from_status, t.status,
+			COALESCE((SELECT p.actor = ? AND p.from_status IS NOT NULL FROM target_status_history p
+				WHERE p.target_id = t.id AND p.id <= ? ORDER BY p.id DESC LIMIT 1), 0)
+		FROM target_status_history h JOIN targets t ON t.id = h.target_id
+		WHERE h.id IN (SELECT MIN(id) FROM target_status_history WHERE id > ? GROUP BY target_id)
+			AND h.from_status IS NOT NULL AND t.id != ?
+		ORDER BY h.id`, db.ActorOwner, before, before, target)
+	if err != nil {
+		return fmt.Errorf("reading what the write moved: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var from, now string
+		var owners bool
+		if err := rows.Scan(&id, &from, &now, &owners); err != nil {
+			return fmt.Errorf("reading what the write moved: %w", err)
+		}
+		if b.Unattended && owners {
+			return &ValidationError{Msg: fmt.Sprintf("this would change the status of target #%d, which the owner moved last; report it", id)}
+		}
+		if closedStatus(now) && !closedStatus(from) {
+			return &ValidationError{Msg: fmt.Sprintf("this would make target #%d %s; Watchman cannot finish a task", id, now)}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("reading what the write moved: %w", err)
+	}
+	return nil
 }
 
 // goalWrites refuses a goal chat with no goal, and a check-in whose goal the
@@ -178,20 +261,17 @@ func goalParent(ctx context.Context, q db.Querier, b Binding, parent int64) erro
 	if err := q.QueryRowContext(ctx, `SELECT status FROM targets WHERE id = ?`, parent).Scan(&status); err != nil {
 		return fmt.Errorf("reading target %d: %w", parent, err)
 	}
-	if status == "done" || status == "dismissed" {
+	if closedStatus(status) {
 		return &ValidationError{Msg: fmt.Sprintf("target #%d is %s; report it", parent, status)}
 	}
 	return nil
 }
 
-// ownerWordStands refuses a check-in's change of status, block or column where
-// the owner had the last word: t's last move is his, or he took a block off it
-// (db.PlanReleased's mark, which outlives later moves). A column move within
-// one status leaves no trace of who made it, so a check-in makes none.
+// ownerWordStands refuses a check-in's change of status or block where the
+// owner had the last word on t: its last move is his, or he took a block off
+// it (db.PlanReleased's mark, which outlives later moves). The targets above t
+// are withGoalRollup's.
 func ownerWordStands(ctx context.Context, q db.Querier, t *db.Target, a updateTargetArgs) error {
-	if a.Column != nil {
-		return &ValidationError{Msg: "a check-in gives a status, not a column; the columns are the owner's"}
-	}
 	if a.Status == "" && a.Blocked == nil && !a.clearBlocked {
 		return nil
 	}

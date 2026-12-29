@@ -646,7 +646,7 @@ func TestCheckin_CreateTargetsRerunCreatesOnce(t *testing.T) {
 	assert.Equal(t, 1, fx.count(t, `SELECT COUNT(*) FROM agent_actions WHERE tool = 'create_targets'`))
 }
 
-// TestCheckin_BoundsReachTheBinding:the MCP child of a check-in's turn gets
+// TestCheckin_BoundsReachTheBinding: the MCP child of a check-in's turn gets
 // the check-in's budget, cards and read gate; the owner's turn gets none.
 func TestCheckin_BoundsReachTheBinding(t *testing.T) {
 	fx := newCheckinCmdFx(t)
