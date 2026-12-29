@@ -119,12 +119,23 @@ func (db *DB) GetEmailAccount(id int64) (EmailAccount, error) {
 // The counts of its threads the local model failed at in ideas, whose items
 // start with the thread's ref tag (imap:<account>:<message>), go with it,
 // and so does what the fresh start remembered of its mail (inbox_fresh_seen).
+// Its folders, and the senders only its mailbox knows, leave the owner's
+// Inbox rules in the same transaction (PurgeInboxRulesTx; which senders
+// another mailbox knows is read before the transaction begins).
 func (db *DB) DeleteEmailAccount(id int64) error {
+	ctx := context.Background()
+	known, err := db.InboxRuleAddressesElsewhere(ctx, "imap", id)
+	if err != nil {
+		return fmt.Errorf("deleting email account %d: %w", id, err)
+	}
 	tx, err := db.Begin()
 	if err != nil {
 		return fmt.Errorf("deleting email account %d: %w", id, err)
 	}
 	defer tx.Rollback()
+	if _, err := PurgeInboxRulesTx(ctx, tx, "imap", id, known); err != nil {
+		return fmt.Errorf("deleting email account %d: %w", id, err)
+	}
 	lo, hi := prefixRange(fmt.Sprintf("imap:%d:", id))
 	if _, err := tx.Exec(`DELETE FROM ai_local_state WHERE tag = 'ideas.digest_email' AND item >= ? AND item < ?`, lo, hi); err != nil {
 		return fmt.Errorf("deleting the local model state of email account %d: %w", id, err)

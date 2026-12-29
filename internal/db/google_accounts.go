@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -129,14 +130,24 @@ func (db *DB) SetGoogleAccountClient(id int64, clientID, companySlug string) err
 // purgeGoogleAccountCalendarsTx) — deleting it would SET NULL the recording's
 // event link for good (owner decision 14). What the fresh start remembered
 // of the account's mail and events (inbox_fresh_seen) goes in the same
-// transaction. Deleting a missing account is a no-op, mirroring
-// DeleteEmailAccount/DeleteCalendarAccount.
+// transaction, and so do its mail threads and the senders only its mailbox
+// knows in the owner's Inbox rules (PurgeInboxRulesTx; which senders another
+// mailbox knows is read before the transaction begins). Deleting a missing
+// account deletes no row, mirroring DeleteEmailAccount/DeleteCalendarAccount.
 func (db *DB) DeleteGoogleAccount(id int64) error {
+	ctx := context.Background()
+	known, err := db.InboxRuleAddressesElsewhere(ctx, "google", id)
+	if err != nil {
+		return fmt.Errorf("deleting google account %d: %w", id, err)
+	}
 	tx, err := db.Begin()
 	if err != nil {
 		return fmt.Errorf("deleting google account %d: %w", id, err)
 	}
 	defer tx.Rollback()
+	if _, err := PurgeInboxRulesTx(ctx, tx, "google", id, known); err != nil {
+		return fmt.Errorf("deleting google account %d: %w", id, err)
+	}
 	if _, err := purgeGoogleAccountCalendarsTx(tx, id); err != nil {
 		return fmt.Errorf("deleting google account %d: %w", id, err)
 	}
