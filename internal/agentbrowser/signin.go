@@ -250,8 +250,14 @@ func (c *call) cookiesTooLarge(ctx context.Context, s signin) error {
 }
 
 // forgetSignin tells the Desktop that s is settled. One it does not forget
-// is settled again by the next login, the same way.
+// is settled again by the next login, the same way. A connect login's has its
+// own time: an outcome that lands as LoginWait ends is settled too.
 func (c *call) forgetSignin(ctx context.Context, s signin) {
+	if c.connectRun > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), browserwire.HelloTimeout)
+		defer cancel()
+	}
 	err := c.send(ctx, browserwire.CmdLoginState, struct {
 		Clear string `json:"clear"`
 	}{s.Ref}, nil)

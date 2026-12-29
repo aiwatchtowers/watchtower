@@ -48,11 +48,11 @@ func (c *call) startAudit(ctx context.Context, askID int64) (int64, error) {
 }
 
 // finishAudit writes the outcome of row id. A call whose process was
-// stopped, whose Desktop closed (F2) or that got no answer in time has none:
-// its row stays unfinished. A timeout or a close before the command ran has one. A
+// stopped, whose Desktop closed (F2) or that got no answer in time (a connect
+// login's cut command too) has none: its row stays unfinished. A timeout or a close before the command ran has one. A
 // failed write is logged and leaves the row unfinished too.
 func (c *call) finishAudit(ctx context.Context, id int64, res Result, callErr error) {
-	if ctx.Err() != nil || outcomeUnknown(callErr) {
+	if ctx.Err() != nil || c.cut || outcomeUnknown(callErr) {
 		return
 	}
 	out := res.Text

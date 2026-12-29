@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -45,6 +46,7 @@ const (
 	msgTooLarge       = "too large, read less"
 	msgCrashed        = "the page crashed and the browser was closed"
 	msgRefused        = "the browser refused the call"
+	msgNoAnswer       = "the browser did not answer in time; call browser_login again"
 	msgLoginBusy      = "another browser_login still waits for the owner; call browser_login again after it returns"
 )
 
@@ -140,20 +142,25 @@ func (c *call) flag(name string) string {
 	return "--" + name
 }
 
-// connectRefusal is a Desktop's refusal without the clause that sends the
-// caller to browser_request, a tool a connect run does not have. What stands
-// before that clause stays: the host, or what an act had done.
+// requestTool is browser_request as the name of the tool, not as a part of a
+// host ("browser_request.example.net").
+var requestTool = regexp.MustCompile(`(?:^|[^\w.-])browser_request(?:[^\w.-]|\.?$|\.\s)`)
+
+// connectRefusal is a Desktop's refusal without its last clause, which sends
+// the caller to browser_request, a tool a connect run does not have. What
+// stands before that clause stays: the host, or what an act had done. A text
+// that still names the tool gives way to a fixed one.
 func (c *call) connectRefusal(err error) error {
 	var we *browserwire.Error
 	if c.connectRun == 0 || !errors.As(err, &we) {
 		return err
 	}
-	at := strings.Index(we.Message, "browser_request")
-	if at < 0 {
+	named := requestTool.FindAllStringIndex(we.Message, -1)
+	if named == nil {
 		return err
 	}
 	said := ""
-	if cut := strings.LastIndex(we.Message[:at], "; "); cut >= 0 {
+	if cut := strings.LastIndex(we.Message[:named[len(named)-1][1]], "; "); cut >= 0 && !requestTool.MatchString(we.Message[:cut]) {
 		said = we.Message[:cut]
 	}
 	switch {
@@ -181,9 +188,10 @@ var signinWaits sync.Map
 
 // connectLogin is login for a connect run. There is no question to answer:
 // the ref is the run's key, and the browser's own Done and Cancel decide.
-// The call waits for them up to Deps.LoginWait, then answers LoginWaiting,
-// also when that time ends a command the Desktop has not answered: the next
-// login takes the sign-in up as it finds it.
+// The call waits for them up to Deps.LoginWait, then answers LoginWaiting.
+// When that time ends a command the Desktop has not answered, the outcome is
+// unknown: the answer is LoginWaiting only if the sign-in was open, and the
+// audit row stays unfinished. The next login goes on from what it finds.
 func (c *call) connectLogin(ctx context.Context, g db.BrowserGrant) (Result, error) {
 	if _, waits := signinWaits.LoadOrStore(c.connectRun, true); waits {
 		return Result{}, failed(msgLoginBusy)
@@ -196,17 +204,25 @@ func (c *call) connectLogin(ctx context.Context, g db.BrowserGrant) (Result, err
 		defer cancel()
 	}
 	res, err := c.awaitSignin(budget, g)
-	if err != nil && ctx.Err() == nil && budget.Err() != nil {
+	switch {
+	case err == nil || ctx.Err() != nil || budget.Err() == nil || !errors.Is(err, budget.Err()):
+		return res, err // decided, or the call itself was stopped
+	case res.State == LoginWaiting: // between two looks: nothing was asked
+		return res, nil
+	case c.signinOpen:
+		c.cut = true
 		return stillWaiting(), nil
 	}
-	return res, err
+	return Result{}, &browserwire.Error{Code: browserwire.CodeTimeout, Message: msgNoAnswer}
 }
 
 // awaitSignin opens the run's sign-in to the host, or takes up the open one,
-// and follows it to its end.
+// and follows it to its end. A ctx that ends while the owner is waited for
+// returns its error with the waiting result.
 func (c *call) awaitSignin(ctx context.Context, g db.BrowserGrant) (Result, error) {
 	host := c.args.Host
 	until := c.deps.Now().Add(c.deps.LoginWait)
+	c.signinOpen = false
 	seen := false // this call has seen the host's sign-in open
 	cleared := false
 	for {
@@ -230,6 +246,7 @@ func (c *call) awaitSignin(ctx context.Context, g db.BrowserGrant) (Result, erro
 		if err != nil {
 			return Result{}, err
 		}
+		c.signinOpen = s.Host == host && outcome != panelCancelled
 		switch {
 		case outcome == panelOpen && s.Host != host:
 			return Result{}, signinInTheWay(s.Host)
@@ -253,8 +270,12 @@ func (c *call) awaitSignin(ctx context.Context, g db.BrowserGrant) (Result, erro
 		if left <= 0 {
 			return stillWaiting(), nil
 		}
-		if err := c.deps.LoginClock(ctx, min(left, signinPoll)); err != nil {
-			return Result{}, err
+		err = c.deps.LoginClock(ctx, min(left, signinPoll))
+		if err == nil {
+			err = ctx.Err()
+		}
+		if err != nil {
+			return stillWaiting(), err
 		}
 	}
 }

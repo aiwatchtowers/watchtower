@@ -185,6 +185,8 @@ type call struct {
 	dbPath                    string
 	client                    *browserwire.Client
 	installed                 int64 // the grant this call installed itself
+	signinOpen                bool  // a connect login: its sign-in was open at the last look
+	cut                       bool  // a connect login: LoginWait ended a command under way
 	dialogs                   []dialog
 }
 
@@ -879,13 +881,12 @@ func fileText(path string, size int64, first string) string {
 		path, size, utf8.RuneCountInString(first), wrapPage(newNonce(), first))
 }
 
-// tooLarge removes the file out names, from reply, and the grant's folder
-// when nothing else is in it, and refuses the result.
+// tooLarge removes the file out names, from reply, and refuses the result.
+// The grant's folder stays: the Desktop makes it only in install_grant.
 func (c *call) tooLarge(out output) error {
 	if err := os.Remove(out.Path); err != nil {
 		c.deps.Logf("agentbrowser: removing a result file of %s failed (%s)", c.key, errKind(err))
 	}
-	_ = os.Remove(filepath.Dir(out.Path)) // only when empty
 	return failed(msgTooLarge)
 }
 
