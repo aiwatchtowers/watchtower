@@ -91,7 +91,7 @@ func TestInboxWriters_AreAllDecided(t *testing.T) {
 			if e.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 				return nil
 			}
-			src, err := os.ReadFile(path)
+			src, err := os.ReadFile(path) //nolint:gosec // G122: a read-only scan of the repository's own sources
 			if err != nil {
 				return err
 			}
@@ -161,7 +161,7 @@ func TestInboxWriters_AreAllDecided(t *testing.T) {
 				return nil
 			}
 			files++
-			src, err := os.ReadFile(path)
+			src, err := os.ReadFile(path) //nolint:gosec // G122: a read-only scan of the repository's own sources
 			if err != nil {
 				return err
 			}

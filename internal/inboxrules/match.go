@@ -123,19 +123,17 @@ func Match(rules []Rule, item Item) (action, ruleKey string) {
 	if KindOf(item.Trigger) == "" || len(item.Messages) == 0 {
 		return "", ""
 	}
-	best := -1
+	var best *Rule
 	for i := range rules {
-		if !rules[i].matches(item) {
-			continue
-		}
-		if best < 0 || rules[i].beats(rules[best]) {
-			best = i
+		r := &rules[i]
+		if r.matches(item) && (best == nil || r.beats(*best)) {
+			best = r
 		}
 	}
-	if best < 0 {
+	if best == nil {
 		return "", ""
 	}
-	return rules[best].Action, rules[best].Key
+	return best.Action, best.Key
 }
 
 func (r Rule) namesNothing() bool {

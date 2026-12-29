@@ -237,6 +237,7 @@ func replaceInboxRulesTx(ctx context.Context, tx *sql.Tx, rows []inboxRuleRow) e
 	}
 	gone := `DELETE FROM inbox_rules`
 	if len(keep) > 0 {
+		//nolint:gosec // G202: the NOT IN list is only "?" placeholders; every key is a bound arg.
 		gone += ` WHERE rule_key NOT IN (?` + strings.Repeat(",?", len(keep)-1) + `)`
 	}
 	if _, err := tx.ExecContext(ctx, gone, keep...); err != nil {
@@ -345,38 +346,24 @@ func RematchOpenInboxItemsTx(ctx context.Context, tx *sql.Tx) (changed int, err 
 		return int(n), nil
 	}
 
-	// A row outside the feed's triggers is read only to clear a result it
-	// should not have.
-	rows, err := tx.QueryContext(ctx, `SELECT `+ruleItemCols+` FROM inbox_items
-		WHERE `+openInboxItemClause+`
-		  AND (trigger_type IN ('`+strings.Join(InboxFeedTriggers, "', '")+`') OR rule_action <> '' OR rule_key <> '')`)
+	open, err := readRuleItems(ctx, tx, rematchItemsSQL)
 	if err != nil {
 		return 0, fmt.Errorf("reading the open inbox items: %w", err)
 	}
 	type result struct{ action, key string }
 	byResult := map[result][]any{}
-	for rows.Next() {
-		it, err := scanRuleItem(rows)
-		if err != nil {
-			_ = rows.Close()
-			return 0, fmt.Errorf("scanning an open inbox item: %w", err)
-		}
+	for _, it := range open {
 		action, key := inboxrules.Match(rules, it.item())
 		if action != it.action || key != it.key {
 			byResult[result{action, key}] = append(byResult[result{action, key}], it.id)
 		}
-	}
-	if err := rows.Close(); err != nil {
-		return 0, fmt.Errorf("reading the open inbox items: %w", err)
-	}
-	if err := rows.Err(); err != nil {
-		return 0, fmt.Errorf("reading the open inbox items: %w", err)
 	}
 
 	for res, ids := range byResult {
 		for start := 0; start < len(ids); start += rematchChunk {
 			chunk := ids[start:min(start+rematchChunk, len(ids))]
 			args := append([]any{res.action, res.key}, chunk...)
+			//nolint:gosec // G202: the IN list is only "?" placeholders; every id is a bound arg.
 			if _, err := tx.ExecContext(ctx, `UPDATE inbox_items SET rule_action = ?, rule_key = ?
 				WHERE id IN (?`+strings.Repeat(",?", len(chunk)-1)+`)`, args...); err != nil {
 				return 0, fmt.Errorf("writing the rule results of %d inbox items: %w", len(chunk), err)
@@ -385,6 +372,31 @@ func RematchOpenInboxItemsTx(ctx context.Context, tx *sql.Tx) (changed int, err 
 		}
 	}
 	return changed, nil
+}
+
+// rematchItemsSQL reads what matching needs of every open item. A row
+// outside the feed's triggers is read only to clear a result it should not
+// have.
+var rematchItemsSQL = `SELECT ` + ruleItemCols + ` FROM inbox_items
+	WHERE ` + openInboxItemClause + `
+	  AND (trigger_type IN ('` + strings.Join(InboxFeedTriggers, "', '") + `') OR rule_action <> '' OR rule_key <> '')`
+
+// readRuleItems runs a query that selects ruleItemCols.
+func readRuleItems(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]ruleItem, error) {
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ruleItem
+	for rows.Next() {
+		it, err := scanRuleItem(rows)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, it)
+	}
+	return items, rows.Err()
 }
 
 // applyInboxRules matches one item against the rules and writes its

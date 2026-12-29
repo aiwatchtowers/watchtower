@@ -393,16 +393,19 @@ func (db *DB) DeduplicateThreadInboxItems() (int, error) {
 	return closed, nil
 }
 
-func deduplicateThreadInboxItemsTx(tx *sql.Tx) (int, error) {
-	// Every pending item of a thread and trigger that has more than one,
-	// the item that stays (the highest id) first in its group.
-	rows, err := tx.Query(`SELECT ` + ruleItemCols + ` FROM inbox_items
+// duplicateThreadItemsSQL reads every pending item of a thread and trigger
+// that has more than one, the item that stays (the highest id) first in its
+// group.
+const duplicateThreadItemsSQL = `SELECT ` + ruleItemCols + ` FROM inbox_items
+	WHERE status = 'pending' AND thread_ts <> ''
+	  AND (channel_id, thread_ts, trigger_type) IN (
+		SELECT channel_id, thread_ts, trigger_type FROM inbox_items
 		WHERE status = 'pending' AND thread_ts <> ''
-		  AND (channel_id, thread_ts, trigger_type) IN (
-			SELECT channel_id, thread_ts, trigger_type FROM inbox_items
-			WHERE status = 'pending' AND thread_ts <> ''
-			GROUP BY channel_id, thread_ts, trigger_type HAVING COUNT(*) > 1)
-		ORDER BY channel_id, thread_ts, trigger_type, id DESC`)
+		GROUP BY channel_id, thread_ts, trigger_type HAVING COUNT(*) > 1)
+	ORDER BY channel_id, thread_ts, trigger_type, id DESC`
+
+func deduplicateThreadInboxItemsTx(tx *sql.Tx) (int, error) {
+	pending, err := readRuleItems(context.Background(), tx, duplicateThreadItemsSQL)
 	if err != nil {
 		return 0, fmt.Errorf("deduplicating thread inbox items: %w", err)
 	}
@@ -412,12 +415,7 @@ func deduplicateThreadInboxItemsTx(tx *sql.Tx) (int, error) {
 		add    []inboxrules.Message
 	}
 	var groups []*group
-	for rows.Next() {
-		it, err := scanRuleItem(rows)
-		if err != nil {
-			_ = rows.Close()
-			return 0, fmt.Errorf("deduplicating thread inbox items: %w", err)
-		}
+	for _, it := range pending {
 		last := len(groups) - 1
 		if last < 0 || groups[last].keeper.channel != it.channel || groups[last].keeper.threadTS != it.threadTS || groups[last].keeper.trigger != it.trigger {
 			groups = append(groups, &group{keeper: it})
@@ -425,12 +423,6 @@ func deduplicateThreadInboxItemsTx(tx *sql.Tx) (int, error) {
 		}
 		groups[last].closed = append(groups[last].closed, it.id)
 		groups[last].add = append(groups[last].add, itemMessages(it)...)
-	}
-	if err := rows.Close(); err != nil {
-		return 0, fmt.Errorf("deduplicating thread inbox items: %w", err)
-	}
-	if err := rows.Err(); err != nil {
-		return 0, fmt.Errorf("deduplicating thread inbox items: %w", err)
 	}
 	if len(groups) == 0 {
 		return 0, nil
@@ -442,6 +434,7 @@ func deduplicateThreadInboxItemsTx(tx *sql.Tx) (int, error) {
 	}
 	closed := 0
 	for _, g := range groups {
+		//nolint:gosec // G202: the IN list is only "?" placeholders; every id is a bound arg.
 		if _, err := tx.Exec(`UPDATE inbox_items SET status = 'resolved', resolved_reason = 'Merged duplicate'
 			WHERE id IN (?`+strings.Repeat(",?", len(g.closed)-1)+`)`, g.closed...); err != nil {
 			return 0, fmt.Errorf("closing duplicates of inbox item %d: %w", g.keeper.id, err)
