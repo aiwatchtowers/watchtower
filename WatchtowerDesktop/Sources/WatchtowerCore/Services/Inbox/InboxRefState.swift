@@ -74,13 +74,20 @@ package struct InboxRef: Hashable, Sendable {
 package struct InboxRefState: Equatable, Sendable {
     package let shown: Set<InboxRef>
     package let waiting: Set<InboxRef>
+    /// By output id, the rows Go hides in that card only: a message the
+    /// owner's Inbox rules fold leaves Waiting for me and stays in others.
+    package let hidden: [Int64: Set<InboxRef>]
 
-    package init(shown: Set<InboxRef> = [], waiting: Set<InboxRef> = []) {
+    package init(shown: Set<InboxRef> = [], waiting: Set<InboxRef> = [], hidden: [Int64: Set<InboxRef>] = [:]) {
+        self.hidden = hidden
         self.shown = shown
         self.waiting = waiting
     }
 
-    package func isShown(_ ref: InboxRef) -> Bool { shown.contains(ref) }
+    /// Whether output `card` draws its row of `ref` (nil: a list that is no output's).
+    package func isShown(_ ref: InboxRef, in card: Int64? = nil) -> Bool {
+        shown.contains(ref) && !(card.flatMap { hidden[$0] }?.contains(ref) ?? false)
+    }
     package func waits(_ ref: InboxRef) -> Bool { waiting.contains(ref) }
 
 }

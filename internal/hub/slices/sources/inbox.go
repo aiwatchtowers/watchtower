@@ -74,6 +74,10 @@ type inboxFolderRecord struct {
 	// FolderMore.WaitingOlder entries for it, summed).
 	MoreWaitingOlder int      `json:"more_waiting_older,omitempty"`
 	CardIDs          []string `json:"card_ids"`
+	// Setup and Folded are the feed's own (Feed.Setup, Feed.Folded), on the
+	// root's record only: the feed has no record of its own on the phone.
+	Setup  *api.FeedSetup `json:"setup,omitempty"`
+	Folded int            `json:"folded,omitempty"`
 }
 
 // InboxSource is the phone Inbox (mobile Inbox spec §6): inbox_folder-<id>,
@@ -321,8 +325,12 @@ func folderItems(feed *api.Feed) ([]slices.Item, error) {
 		if cardIDs == nil {
 			cardIDs = []string{}
 		}
-		payload, err := wire.Marshal(inboxFolderRecord{Folder: f, More: more[f.ID], MoreWaiting: waiting[f.ID],
-			MoreWaitingOlder: older[f.ID], CardIDs: cardIDs})
+		rec := inboxFolderRecord{Folder: f, More: more[f.ID], MoreWaiting: waiting[f.ID],
+			MoreWaitingOlder: older[f.ID], CardIDs: cardIDs}
+		if f.Kind == api.FolderRoot {
+			rec.Setup, rec.Folded = feed.Setup, feed.Folded
+		}
+		payload, err := wire.Marshal(rec)
 		if err != nil {
 			return nil, err
 		}
@@ -368,6 +376,10 @@ func cardItems(feed *api.Feed) ([]slices.Item, error) {
 // and the section as a block document. A section that does not project
 // carries one line sending the owner to the Mac (logged by class).
 func projectLegacy(c api.Card) api.Card {
+	if c.ID == inboxfeed.FoldedCardID {
+		c.Blocks = inboxlegacy.Folded(c.Preview)
+		return c
+	}
 	doc, err := inboxlegacy.Project(*c.Legacy)
 	if err != nil {
 		log.Printf("hub slices: an inbox legacy card was not projected (%s)", errClass(err))

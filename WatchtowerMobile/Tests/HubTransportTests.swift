@@ -76,6 +76,43 @@ final class HubTransportTests: XCTestCase {
         XCTAssertEqual(older.more?.first?.waitingOlder, 0, "an older hub sends no more_waiting_older")
     }
 
+    /// The feed's `setup` and `folded` travel on the root folder's record (Go's `inboxFolderRecord`).
+    func testAssembleKeepsSetupAndFolded() throws {
+        let setup = #", "folded": 7, "setup": {"state": "rules", "fresh_start": "pending", "fresh_start_error": "disk full", "waiting": 4}"#
+        let feed = try HubTransport.assemble(InboxRecords(folders: [rootRecord(setup)], cards: []))
+        XCTAssertEqual(feed.folded, 7)
+        XCTAssertEqual(feed.setup, FeedSetup(
+            state: "rules", freshStart: "pending", freshStartAt: 0, freshStartError: "disk full", waiting: 4))
+    }
+
+    /// An older hub sends neither: nothing is offered and nothing is folded.
+    func testAssembleWithoutTheNewFields() throws {
+        let feed = try HubTransport.assemble(InboxRecords(folders: [rootRecord("")], cards: []))
+        XCTAssertNil(feed.setup)
+        XCTAssertNil(feed.folded)
+        XCTAssertEqual(feed.folders.map(\.id), [1])
+    }
+
+    /// A `setup` this app cannot read costs only itself, not what the hub cut.
+    func testAssembleWithAnUnreadableSetup() throws {
+        let feed = try HubTransport.assemble(InboxRecords(
+            folders: [rootRecord(#", "more": 9, "more_waiting": 4, "setup": {"state": 5}"#)], cards: []))
+        XCTAssertNil(feed.setup)
+        XCTAssertEqual(feed.more, [FolderMore(folderID: 1, count: 9, group: "", waiting: 4, waitingOlder: 0)])
+    }
+
+    private func rootRecord(_ extra: String) -> Data {
+        Data((#"{"id": 1, "kind": "root", "slug": "inbox", "title": "Inbox", "icon": "", "position": 0, "hidden": false, "#
+            + #""own_hidden": false, "count": 3, "waiting": 1, "card_ids": []"# + extra + "}").utf8)
+    }
+
+    /// A card the feed built ahead of its automation's write has no Done of its own.
+    func testAnUnwrittenCardHasNoDone() throws {
+        var card = try XCTUnwrap(DemoSeed.Inbox.feed(now: now).cards.first { InboxCardDetailView.hasDone($0) })
+        card.unwritten = true
+        XCTAssertFalse(InboxCardDetailView.hasDone(card))
+    }
+
     func testActEnqueuesInboxActWithTheRequestJSON() async throws {
         let store = try TestPhone.replica()
         let outbox = ActionOutbox(transport: try TestPhone.transport(), store: store, deviceID: DemoSeed.device.deviceID)

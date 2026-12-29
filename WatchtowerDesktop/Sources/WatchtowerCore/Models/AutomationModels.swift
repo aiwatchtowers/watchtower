@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import WatchtowerInterface
 import os
 
 /// An unreadable start form or run values (ids only, never the values).
@@ -560,7 +561,7 @@ package struct AutomationOutputCard: Identifiable, Equatable, Sendable {
     package let automationName: String
     package let runID: Int64
     package let title: String
-    package let body: String
+    package private(set) var body: String
     package let priority: String
     package let createdAt: Date
     package let link: String
@@ -575,7 +576,10 @@ package struct AutomationOutputCard: Identifiable, Equatable, Sendable {
     /// buttons cannot send.
     package let recipeRemoved: Bool
     /// The canonical block document; `""` = none (the markdown `body`).
-    package let blocksJSON: String
+    package private(set) var blocksJSON: String
+    /// The feed built `blocksJSON` for this read (`Card.unwritten`): the card
+    /// has no Done or Dismiss until its automation writes it.
+    package private(set) var isUnwritten = false
     /// A living artifact's key; nil = a feed card.
     package let outputKey: String?
     /// Go `blocks.ContentHash` of what is drawn; `""` on rows from before
@@ -635,6 +639,21 @@ package struct AutomationOutputCard: Identifiable, Equatable, Sendable {
         self.contentHash = contentHash
         self.writtenAt = writtenAt ?? createdAt
         self.changedAt = changedAt ?? createdAt
+    }
+
+    /// This row with the document and body the tower's feed shows for it: the
+    /// owner's Inbox rules can change both between two runs of Waiting for me
+    /// (quiet start C19, C21), and only Go works that out. A feed card of
+    /// another version (`content_hash`) is stale and changes nothing.
+    package func showing(_ card: Card) -> Self {
+        guard card.cardKind == .artifact, card.id == "o\(id)", card.contentHash == contentHash, !card.blocks.isEmpty else {
+            return self
+        }
+        var shown = self
+        shown.blocksJSON = card.blocks
+        shown.body = card.body
+        shown.isUnwritten = card.unwritten == true
+        return shown
     }
 }
 

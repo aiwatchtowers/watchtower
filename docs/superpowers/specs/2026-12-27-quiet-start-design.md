@@ -34,6 +34,8 @@ This file says what to build and how it fails. The plan splits it into tasks. So
 | D20 | One to three questions on a tab, not always three | ask #1571 |
 | D21 | In a brainstorm the app writes the proposed text into the chat's reply, above its card. It is read before Approve and stays in the conversation; the card itself still does not survive a restart | ask #1609 |
 | D22 | A brainstorm ends when the owner accepts the target's proposed text, or presses End Brainstorm. Another accepted card, such as a due date, does not end it | ask #1612 |
+| D23 | The Morning brief does not take folded items | ask #1624 |
+| D24 | `top` messages come first on Home too, newest first among themselves | ask #1631 |
 | D25 | A guess about a person counts the owner's answers, not the other person's messages; a person or a channel is shown only with 2 different days behind it | ask #1630 |
 
 Choices made while writing this spec (the builder's part of the design, or a reading of it):
@@ -58,12 +60,17 @@ Choices made while writing this spec (the builder's part of the design, or a rea
 | C16 | With no AI tool the field for the owner's own question is replaced by **Set Up AI** | Nothing could answer it. The ready questions and **Read the guide** stay |
 | C17 | A question that could not be sent stays in the box and is not sent later by itself | The chat behaves so today. An answer that arrives by itself an hour later is about a screen the owner has left |
 | C18 | A text proposed in a brainstorm is not written over an Intent that changed meanwhile: Approve fails with the reason, and the text has to be proposed again | The owner may write the Intent by hand while the card waits; losing those words silently is worse than one more reply |
+| C19 | When the shipped "Waiting for me" card lacks an item it should list now (`OpenInboxItems`: not folded, first 200), the feed shows the card as its next write would make it: the whole list from the items as they are, within the same size budget. A card closed with Done or Dismiss is shown again in that case. A card shown this way, closed before or not, has no Done and Dismiss of its own until it is written: they would close the stored card, which lacks the item, and it would come straight back. Its rows keep all their buttons. The owner's edited copy is not rebuilt | The card is written only in the sync cycle, 15 minutes apart by default and longer while the Mac sleeps. Until then an item a rule no longer folds would be in neither place. In that card it is in Waiting for you, in the counts and on Home like any other. A write with new content opens a closed card today too. An edited copy decides itself what it lists and runs in every cycle: there the item is in neither place until the next sync |
+| C20 | A folded item stays open, it only does not wait: its row can be answered, closed and snoozed | The apps hide a row whose item is not open, so the folded group would draw empty |
+| C21 | Folded rows leave only the card of "Waiting for me", its edited copy too. In a card of any other automation the row stays and does not count, so the card's number can be smaller than its rows | The owner asked that automation for exactly those rows; a rule about the Inbox does not rewrite its answer |
+| C22 | With "Waiting for me" or attention detection turned off, the folded group is not shown either. `list_inbox` and `watchtower inbox` still return its items, and the group is back when the part is turned on | Turned off, the Inbox lists no messages at all, folded or not: the owner's switch hides them, not a rule |
+| C23 | Meeting preparation still sees folded items, and `watchtower inbox` lists them marked `folded` | Preparation is about one person, and what they wrote matters there whatever the rule says. The command shows what is stored |
 | C24 | Only the signed Watchtower app on the Mac saves the setup. The iPhone and any other local program, an agent's included, are refused. Reading is open to every local caller of this user, as the Inbox feed already is | An agent that could write rules could fold away people's messages without the owner seeing it. Notification settings refuse local programs the same way; they do let in a phone with permission, but the setup is done on the Mac only (design, Non-goals) |
 | C25 | A saved rule that cannot be read is sent to the screen marked `unreadable` and shown with **Remove**. A save that still holds it keeps it exactly as stored, so it stops nothing else | It matches nothing (1.2). Refusing the save would block every other change, and with two such rules neither could be removed in Learned Rules |
 | C26 | A guess is left out when any saved rule, `top` or `fold`, already names that person, channel or project | The owner has answered it before. Important on somebody folded would lift them again without a word, because `top` beats `fold` |
 | C27 | The names given to the model are everyone who wrote to the owner, not only those answered; up to 50 people from Slack and, beside them, at most 15 mail addresses, automatic senders left out. So these names and addresses reach the AI provider at Set Up Inbox. Guesses about people come from Slack only | A person who is not on the list cannot become a rule, and the owner may well name somebody they have not answered yet. Newsletters write more often than colleagues and would push them out. Mail holds no reliable sign that the owner answered, so with mail alone there is no guess about a person |
-
-Numbers are given across parallel branches: C19–C23 and D23–D24 belong to Task 3 and arrive with its branch.
+| C28 | D23 is about the brief's list of Inbox items. The brief also reads digests and tracks, which see every message, so what a folded message is about may still be told there. The list takes `top` items first. A brief already written is not rewritten when the rules change: a message folded at noon stays in today's brief | Digests and tracks sum up whole channels, not messages addressed to the owner. The list holds at most 20 items, so a raised one could be left out. Writing the brief again is a model call |
+| C29 | On Home `top` messages take the first places messages hold. Approvals and reminders keep the places their time gives them, and Older stays as it is, `top` or not (told in ask #1631) | Home shows only as many rows as fit. Raised messages put above everything could push an approval off it, and rules never hide an approval (P5) |
 
 ## Part 1. Inbox
 
@@ -160,10 +167,12 @@ Two windows saving at once: the save carries the `revision` it was shown. The se
 ### 1.4 What reads the result
 
 - **Feed.** `inboxfeed.Build` gives folded items a new group `folded`, after Today and Earlier. Each row carries the rule's label. The feed gains optional fields: `setup {state, fresh_start, fresh_start_at, fresh_start_error, waiting}` and `folded` (the count). It carries the newest 200 folded rows; the Mac's **Show 200 More** asks for more, so every one can be opened. The phone shows 200 and says how many more are on the Mac.
-- **Order.** In Waiting for you: approvals, reminders, `top` items, the rest.
-- **"Waiting for me".** `OpenInboxItems` leaves out folded items in SQL, before its limit of 200, and puts `top` first. `WaitingFingerprint` reads through the same function, so a new folded item starts no run and therefore no notification. A card written before a rule changed hides its folded rows when the feed is built.
+- **Order.** In the Inbox's Waiting for you: approvals, reminders, `top` items, the rest. On Home, New stays newest first, with `top` messages first among the messages (D24, C29).
+- **"Waiting for me".** `OpenInboxItems` leaves out folded items in SQL, before its limit of 200, and puts `top` first. `WaitingFingerprint` reads through the same function, so a new folded item starts no run and therefore no notification. A card written before a rule changed hides its folded rows when the feed is built, in its rows, its text and its preview, and puts its `top` rows first. An item the rules no longer fold is a row of the card again at once, in its place in the order, waiting and counted, read or not (C19). In the Messages entry, which stands in while the automation has not run or failed, `top` comes first as well, and counting stays as today.
 - **Counts.** The folder counts, the Mac badge (Go's count) and Home's Waiting for you leave folded items out. Home's Swift query and its Go twin get the same clause, pinned by `open_items.json`.
-- **Unchanged readers.** Catch-Up, tracks and channel statistics still see every item. `list_inbox` returns folded items too, marked `folded`.
+- **Morning brief.** Its list of Inbox items leaves out folded ones and puts `top` first, before its limit of 20 (D23, C28). Go collects the list, so an edited copy of the automation gets the same one.
+- **iPhone.** The hub sends `setup` and `folded` with the root folder's record. The folded card is never cut by the phone's limit of 300 cards.
+- **Unchanged readers.** Catch-Up, tracks, channel statistics, meeting preparation, the check of the owner's Slack reactions and the closing of answered items still see every item. `list_inbox` and `watchtower inbox` return folded items too, marked `folded` (C23).
 
 Answering, closing or snoozing works on a folded item as on any other. Nothing deletes it.
 
@@ -265,7 +274,7 @@ Messages stored but not yet turned into items at `T` are not shown either. That 
 
 ### 1.8 iPhone
 
-The phone draws the same feed: folded group, short brief, approvals. While `setup.state = 'new'` it shows the line from screen 8 below what waits. The line about the clearing (1.5) stands on top in every state. An older phone app ignores the new fields and shows the old layout. Cards deleted on the Mac disappear from the phone with the next slice, as today.
+The phone draws the same feed: folded group, short brief, approvals. While `setup.state = 'new'` it shows the line from screen 8 below what waits. The line about the clearing (1.5) stands on top in every state. An older phone app does not know the folded group: it lists its card, "Folded by your rules", among the ordinary cards of Today or Earlier. It waits for nothing there and does not count in the badge. The rest is the old layout. Cards deleted on the Mac disappear from the phone with the next slice, as today.
 
 ## Part 2. Modules
 
@@ -528,6 +537,13 @@ Each row becomes at least one task check in the plan. Tests use fake clocks and 
 | P2b | Matching again makes nothing new, unread or younger | 1 | `read_at`, `updated_at` and the archiving after a rule change |
 | P3a | The people and channels of a wiped account leave the Inbox rules, and no rule grows wider by it | 1 | accounts 1 and 11; a rule of one account, of two, and one with no names; an address seen in one mailbox and in two; rules with an id and an address saved while the wipe runs, and after half of the messages are gone; not valid JSON; a save from a screen opened before the wipe, with and without saved rules; a second run |
 | P4 | Folded: counted, opens, not in badge, no notification, not deleted | 1 | feed, count and fingerprint cases; Home's Swift and Go queries on one fixture |
+| P4a | An item the rules no longer fold is in the Inbox the moment the rules are saved, before any sync | 1 | the feed built after a rule is removed, with the card still the old one, for an unread and a read item: one row in the card of "Waiting for me", group `waiting`, counted once in the card, the folder and the badge; the same rows after the next run; the card closed by Done and by Dismiss before that; no Done and Dismiss on the card, open or closed before, until the next run, and both back after it; with 250 open items of the longest texts 200 rows and a document under the 128 KB a card may have; an edited copy is not rebuilt |
+| P4b | A `top` message is first among Home's messages and moves no approval or reminder | 1 | `HomeWaitingModelTests`: a mixed list with and without rules; approvals and reminders at the same places, also under the row cap |
+| P4c | The brief's list has no folded item and starts with `top` ones | 1 | `GetInboxItemsForBriefing` with 20 newer folded items and one older `top` |
+| P4d | Rules leave other automations' cards as written | 1 | a card of the owner's own automation with a folded row: blocks byte-equal, the row not counted |
+| P4e | With "Waiting for me" or attention detection off there is no folded group; on again, it is back | 1 | the feed in both states |
+| P4f | Folded items are marked where every item is listed | 1 | `list_inbox` and `watchtower inbox`, text and JSON |
+| P4g | An older phone draws the folded card with nothing waiting | 1 | a card of an unknown group lands in Today or Earlier, waiting 0, outside the badge |
 | P5 | Rules never hide an approval | 1 | `TestApproval01_*` with a rule that would match everything |
 | P6 | Setup saves nothing before Looks Right, on every failure in 1.5 | 1 | CLI writes no row; view model per failure; app quit mid-call |
 | P7 | The model cannot introduce an unknown person or channel | 1 | draft parsing with foreign numbers and broken JSON |

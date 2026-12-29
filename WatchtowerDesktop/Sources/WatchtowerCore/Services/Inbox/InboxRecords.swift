@@ -103,6 +103,12 @@ package enum InboxRecords {
         return out
     }
 
+    /// `outputs` as `feed` shows them (`AutomationOutputCard.showing`).
+    package static func shown(_ outputs: [AutomationOutputCard], in feed: Feed?) -> [AutomationOutputCard] {
+        let cards = Dictionary((feed?.cards ?? []).map { ($0.id, $0) }) { first, _ in first }
+        return outputs.map { output in cards["o\(output.id)"].map(output.showing) ?? output }
+    }
+
     private static func fetch<Record: FetchableRecord>(
         _: Record.Type, _ db: Database, _ table: String, _ ids: Set<Int64>
     ) throws -> [Record] {

@@ -12,7 +12,8 @@ import (
 // newest first by stamp — so a waiting card is never cut while a card that
 // does not wait is kept. The kept cards stay in their list order; more
 // counts, per folder in first-seen order, the cards left out and their
-// Waiting rows (FolderMore.Waiting). Folders and their counts are never
+// Waiting rows (FolderMore.Waiting). The folded card is kept past n: it is
+// the one place that says what the rules hide. Folders and their counts are never
 // cut: only cards past the cap leave.
 func Limit(cards []api.Card, n int) (kept []api.Card, more []api.FolderMore) {
 	if n <= 0 || len(cards) <= n {
@@ -27,9 +28,17 @@ func Limit(cards []api.Card, n int) (kept []api.Card, more []api.FolderMore) {
 		}
 		return 2
 	}
-	order := make([]int, len(cards))
-	for i := range order {
-		order[i] = i
+	order := make([]int, 0, len(cards))
+	keep := make([]bool, len(cards))
+	for i, c := range cards {
+		if c.Group == api.GroupFolded {
+			keep[i] = true
+			continue
+		}
+		order = append(order, i)
+	}
+	if len(order) <= n {
+		return cards, nil
 	}
 	sort.SliceStable(order, func(i, j int) bool {
 		a, b := cards[order[i]], cards[order[j]]
@@ -38,7 +47,6 @@ func Limit(cards []api.Card, n int) (kept []api.Card, more []api.FolderMore) {
 		}
 		return a.Stamp > b.Stamp // RFC 3339 UTC, one layout: text order is time order
 	})
-	keep := make([]bool, len(cards))
 	for _, i := range order[:n] {
 		keep[i] = true
 	}
