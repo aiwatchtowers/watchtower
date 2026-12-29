@@ -271,6 +271,39 @@ func TestWatchmanUpdateTarget_CheckinFields(t *testing.T) {
 	}
 }
 
+// TestWatchmanUpdateTarget_GoalBranchStands: the goal is under its own chat,
+// yet a check-in neither clears nor changes its branch, PR or folder: a goal
+// with no branch counts as reached before its branch has landed.
+func TestWatchmanUpdateTarget_GoalBranchStands(t *testing.T) {
+	fx := newGoalBoardFx(t)
+	fx.exec(t, `UPDATE targets SET branch = 'feature/billing', pr = '12' WHERE id = ?`, fx.goal)
+	links := func() string { g := fx.target(t, fx.goal); return g.Branch + "|" + g.PR }
+	before := links()
+	for _, args := range []map[string]any{{"branch": ""}, {"branch": "feature/x"}, {"pr": ""}, {"pr": "13"}, {"folder": "docs"}} {
+		args["target_id"] = fx.goal
+		fx.refused(t, fx.checkin(), "update_target", args, "a check-in does not change")
+		assert.Equal(t, before, links())
+	}
+	fx.applied(t, fx.ownerTurn(), "update_target", map[string]any{"target_id": fx.goal, "branch": ""})
+	assert.Empty(t, fx.target(t, fx.goal).Branch, "the owner's own turn may")
+}
+
+// TestWatchmanCreateTargets_CheckinAttachesNoImage: a check-in's new targets
+// carry no image, and the refusal comes before any file is copied; the
+// owner's turn attaches one.
+func TestWatchmanCreateTargets_CheckinAttachesNoImage(t *testing.T) {
+	fx := newGoalBoardFx(t)
+	reg, store := imageRegistry(t, fx.d)
+	fx.reg = reg
+	args := func() map[string]any {
+		return item("Parse dates", map[string]any{"images": []string{fakeImage(t, "shot.png", "x")}})
+	}
+	fx.refused(t, fx.checkin(), "create_targets", args(), "a check-in attaches no images")
+	assert.Empty(t, storedFiles(t, store, fx.a))
+	fx.applied(t, fx.ownerTurn(), "create_targets", args())
+	assert.Len(t, storedFiles(t, store, fx.a), 1)
+}
+
 // TestWatchmanBoard_OwnerMoveAboveStands: the rollup of a check-in's write
 // (PROJ-05) changes no target above it whose last move is the owner's; a
 // target he did not move follows, and his own turn is not held.

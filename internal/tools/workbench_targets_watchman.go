@@ -54,8 +54,9 @@ func checkHardLimits(texts ...string) error {
 }
 
 // checkGoalCreate is what a goal chat's create_targets may do: every parent is
-// under its goal, no text names an owner's act, and a check-in adds nothing
-// under a closed target, which a new open child would reopen.
+// under its goal, no text names an owner's act, and a check-in attaches no
+// image and adds nothing under a closed target, which a new open child would
+// reopen.
 func checkGoalCreate(ctx context.Context, q db.Querier, b Binding, a createTargetsArgs) error {
 	if b.Surface != SurfaceWatchman {
 		return nil
@@ -69,6 +70,9 @@ func checkGoalCreate(ctx context.Context, q db.Querier, b Binding, a createTarge
 	for _, it := range a.Items {
 		if err := checkHardLimits(it.Text, it.Intent); err != nil {
 			return err
+		}
+		if b.Unattended && len(it.Images) > 0 {
+			return &ValidationError{Msg: "a check-in attaches no images"}
 		}
 		if it.ParentKey != "" {
 			continue
