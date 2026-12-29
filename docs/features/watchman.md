@@ -438,7 +438,7 @@ Every `checkin_every` (project setting: `off`/`1h`/`2h`/`3h`/`4h`/`6h`, default 
 
 ### The minute pass: commands, statuses, sessions (#3907)
 
-`watchmangoal.WriteFeed` (reads in `db.WatchmanFeed`, `internal/db/watchman_feed.go`) writes plain notes into the chat of every goal that is armed and not reached: no AI call, so it runs before the background-AI consent check, on the check-in loop's 60 s tick, and in the upkeep before it prunes the arming. Nothing older than the hand-over is written (its own second, in whole seconds, counts as after it); titles are redacted and cut to one line. A goal whose reads fail is logged and does not stop the others.
+`watchmangoal.WriteFeed` (reads in `db.WatchmanFeed`, `internal/db/watchman_feed.go`) writes plain notes into the chat of every goal that is armed and not reached: no AI call, so it runs before the background-AI consent check, on the check-in loop's 60 s tick, and in the upkeep before it prunes the arming. Nothing older than the hand-over is written (its own second, in whole seconds, counts as after it); titles are redacted and cut to one line. A goal whose reads fail is logged and does not stop the others' lines; in the upkeep it does hold back the prune of every goal's arming rows for that cycle.
 
 | Kind | Line | Key | Which events |
 |---|---|---|---|
@@ -774,7 +774,7 @@ The layers catch what lands at a ref, at GitHub, in a tool call the guard can re
   - The text output of `watchman progress` carries no "now" line (`--json` does).
 - Minute pass, commands:
   - A goal with no command line yet looks back 15 minutes at most, never before its hand-over.
-  - An open guard check holds the command line back while it is younger than 10 minutes; an older one holds nothing.
+  - An open guard check above the last command line holds the command line back while it is younger than 10 minutes; an older one, or one at or below that line, holds nothing.
   - A merge check that ends after a later line, and a permission prompt sent back after a later line, are not counted.
   - Stamps are whole seconds, so what happened earlier in the hand-over's own second gets its line too.
   - A parked command whose tool name cannot be read is in no count.
@@ -792,7 +792,7 @@ The layers catch what lands at a ref, at GitHub, in a tool call the guard can re
 - Minute pass, general:
   - A goal handed over before this change gets its old status changes and session stops since the hand-over, 20 status lines a pass (one a minute, up to 5 more in an upkeep cycle).
   - A goal reached before the next pass never gets the lines not yet written: the pass reads open goals only. The same holds for a Take back.
-  - The upkeep writes the lines before it drops the last arming row, but a session that ends between those two steps can still lose its line, and so can commands an open check still holds back.
+  - The upkeep writes the lines before it drops the last arming row, but a session that ends between those two steps can still lose its line, and so can commands an open check still holds back. The upkeep reads "no line written" as "none left": with more than 20 lines owed and a minute pass writing the same lines at that moment, the rest can be lost at the prune. While a goal's lines fail, no goal's arming row of an ended session is pruned, so such a goal keeps its timed reports and the keep-awake hold until the lines are written.
   - The pass shares the reports' goroutine: while a report runs, lines can be later than 60 seconds.
   - A reached nested goal is still a boundary of the outer goal's scope.
   - With no CLI binary path the check-in and the minute pass are both not wired.
