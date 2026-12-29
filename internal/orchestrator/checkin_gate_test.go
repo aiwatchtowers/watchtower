@@ -239,7 +239,7 @@ func TestCheckin_BoardWritesAreCards(t *testing.T) {
 	fx := newCheckinFx(t)
 	noSession := func() string { return "" }
 	for _, tl := range []*tools.Tool{
-		tools.NewCreateTargets(workbenchfiles.New(t.TempDir()), noSession),
+		tools.NewCreateTargets(workbenchfiles.New(t.TempDir()), noSession, nil),
 		tools.NewUpdateTarget(workbenchfiles.New(t.TempDir()), noSession),
 	} {
 		require.NoError(t, fx.reg.Register(tl))
