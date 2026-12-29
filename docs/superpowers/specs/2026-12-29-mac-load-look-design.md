@@ -31,7 +31,10 @@ The bar is built so that it costs little, and task 1 proves it before the rest i
 
 - The bar alone asks every **5 s**. With the tab or the popup on screen the model asks every 2 s, as today, and the bar takes those numbers.
 - The bar draws from one `Equatable` value of whole percents and levels (`MacLoadBarLine`). A read that gives the same whole numbers changes nothing on screen.
-- **Measured in task 1:** `BenchmarkGetOverSocket` in `internal/macload` (a tower socket, the real reader, one connection, as the app asks). **Pass:** under 1 ms of CPU per call, daemon and caller together, which is under 0.02% of one core at one call in 5 s. **If it fails:** the bar's cadence goes to 30 s and the owner is told in the report, before tasks 4–6.
+- **Measured in task 1, the daemon's side:** `BenchmarkGetOverSocket` in `internal/macload` (a tower socket, the real reader, one connection). **Pass:** under 1 ms of CPU per call, daemon and a Go caller together, which is under 0.02% of one core at one call in 5 s. This benchmark does not see the Swift client or SwiftUI.
+- **Bounded by tests, the app's side** (tasks 3 and 4): on the test clock a `.bar` viewer alone makes exactly one request per 5 s; N reads with the same whole numbers give zero observation changes of the bar line (`withObservationTracking` count), so SwiftUI has nothing to redraw.
+- **Measured in task 6, the app itself:** a debug build of the app on a scratch workspace (never the installed app's database), main window on screen for 10 minutes, the process's CPU time with the bar switch on and with it off. **Pass:** the difference is under 0.6 s of CPU in 10 minutes (0.1% of one core). The two numbers go into the report and the feature note. If the session cannot run this build, the report names the check as not run and the feature note says the app's side is bounded by tests only; the criterion in §1 is then not claimed as met.
+- **If either measurement fails:** the bar's cadence goes to 30 s, numbers in the bar are then up to 30 s old, and the owner is told in the report. This fallback is the session's choice (see Decisions).
 
 ## 3. On by default
 
@@ -177,8 +180,8 @@ It is a preference of this app's window, not of the daemon, so it is not in `con
 | 3 | Presentation: `level`, period stats (average, peak, change), free-space series, `barLine` and tray texts; Core tests | hard | none | §4.1, §4.2, §5, §6, §8 |
 | 4 | Model: `.bar` viewer and its cadence, hour read for sparklines, kept disk size; model tests | hard | 1, 3 | §2.1, §4.3, §5, §8 |
 | 5 | This Mac tab: tiles, chart cards, pointer value; design shots | hard | 3, 4 | §4 |
-| 6 | Bottom bar group, tray line, Settings toggle; design shots | hard | 3, 4 | §5, §6, §7 |
-| 7 | Docs: feature note (its line 3 "Off by default…", the switch section, the app section, the measured cost), its README summary, guide page `mac-load.md` (on by default, the bar, the hand-installed deck plugin), mentions in `stream-deck.md`, `menu-bar-and-updates.md`, `iphone.md` | mechanical | 2, 6 | §3, §5, §7 |
+| 6 | Bottom bar group, tray line, Settings toggle; design shots; the app's CPU with the bar on and off (§2.1) | hard | 3, 4 | §5, §6, §7 |
+| 7 | Docs: feature note (its line 3 "Off by default…", the switch section, the app section, the measured cost), its README summary, guide page `mac-load.md` (on by default, the bar, the hand-installed deck plugin), mentions in `stream-deck.md`, `menu-bar-and-updates.md`, `iphone.md`; the three pages that say "off by default": `concepts/how-watchtower-works.md:74`, `concepts/features-on-and-off.md:16`, `reference/settings.md:19` (also the new bar switch there). Checked by grep and not changed: `guide/README.md:68`, `features/plans.md:62`, `concepts/privacy.md:205` (none states the default). `go test ./docs/guide` after the edits | mechanical | 2, 6 | §3, §5, §7 |
 
 Tasks 1, 2 and 3 may run in parallel; 5 and 6 may run in parallel after 4.
 
@@ -191,5 +194,6 @@ Tasks 1, 2 and 3 may run in parallel; 5 and 6 may run in parallel after 4.
 - The Year period stays — conversation: the owner asked how much a year of data takes, the answer was about 1.5 MB, and the mockup he then approved has the Year button. **Open to the owner in this review:** say so if Year should go.
 - The bar switch lives in the app's preferences and applies at once; the first switch stays under **Save** — session's choice: only this app's window reads the bar switch. **Open to the owner.**
 - The bar alone asks every 5 s, and its cost is measured before the views are built (§2.1) — session's choice. **Open to the owner.**
+- The pass numbers of the cost gate (1 ms of CPU per call; 0.1% of one core in the app) and the fallback to one read in 30 s when a measurement fails — session's choice; the alternative is to ship the bar off by default. **Open to the owner.**
 - With no answer from the daemon the bar group stays with `–` instead of leaving — session's choice, so the bar does not jump; shown in the mockup. **Open to the owner.**
 - Swap stays visible in the tray popup, as a second line of the RAM column — keeps today's behaviour.
