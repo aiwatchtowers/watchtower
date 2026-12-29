@@ -146,7 +146,7 @@ extension AppState {
             if await daemon.startDetached(noSync: daemonRunsWithoutSync) {
                 daemonStartQueue.succeeded()
             } else {
-                daemonStartFailure = Self.daemonStartFailureText(daemonManager.errorMessage)
+                startRefused(daemon)
             }
         }
     }

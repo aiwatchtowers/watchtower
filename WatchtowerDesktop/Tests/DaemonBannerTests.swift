@@ -162,6 +162,27 @@ final class DaemonBannerTests: XCTestCase {
         XCTAssertEqual(appState.daemonStartFailure, AppState.daemonStartFailureText(nil))
     }
 
+    /// Another process starts the daemon between the check and the detach, so
+    /// the CLI refuses with "daemon already running": a daemon runs, which is
+    /// what was asked for, so the banner stays quiet.
+    func testStartThatLosesToAnotherDaemonIsNoFailure() async {
+        let starts: [(AppState) -> Void] = [
+            { $0.startDaemonFromBanner() }, { $0.startDaemonIfDown(caller: "test") }
+        ]
+        for start in starts {
+            let daemon = FakeDaemon()
+            daemon.startSucceeds = false
+            daemon.onStart = { daemon.running = true }
+            let appState = makeAppState(daemon)
+            appState.daemonManager.errorMessage = "Failed to start daemon (exit code 1): daemon already running (PID 1)"
+            start(appState)
+            await appState.daemonStartChain?.value
+            XCTAssertEqual(daemon.starts, 1)
+            XCTAssertNil(appState.daemonStartFailure)
+            XCTAssertNil(appState.daemonManager.errorMessage, "the tray shows no error either")
+        }
+    }
+
     /// Two paths at once run one after the other: the second sees the
     /// first's daemon and starts nothing.
     func testStartsAreSerialized() async {

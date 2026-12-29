@@ -92,8 +92,7 @@ extension AppState {
                 return
             }
             guard await daemon.startDetached(noSync: self?.daemonRunsWithoutSync ?? false) else {
-                guard let self else { return }
-                daemonStartFailure = Self.daemonStartFailureText(daemonManager.errorMessage)
+                self?.startRefused(daemon)
                 return
             }
             let up = await Self.waitUntilRunning(daemon, bound: bound, interval: interval, now: now, sleep: sleep)
@@ -102,6 +101,18 @@ extension AppState {
             } else {
                 self?.daemonStartFailure = Self.daemonDiedAfterStartText
             }
+        }
+    }
+
+    /// A start made because no daemon ran, refused by the CLI. When one runs
+    /// now, another process started it in between ("daemon already running"):
+    /// what was asked for is there, so nothing is shown. Else the banner says why.
+    func startRefused(_ daemon: any DaemonControl) {
+        if daemon.daemonIsRunning() {
+            daemonManager.errorMessage = nil
+            daemonStartQueue.succeeded()
+        } else {
+            daemonStartFailure = Self.daemonStartFailureText(daemonManager.errorMessage)
         }
     }
 

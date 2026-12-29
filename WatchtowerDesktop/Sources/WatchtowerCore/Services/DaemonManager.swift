@@ -345,7 +345,22 @@ package final class DaemonManager {
     /// of attempted if it never dies. `noSync` starts the new one with
     /// `--no-sync` (a restart before onboarding finishes).
     package nonisolated static func restart(noSync: Bool = false) async throws {
-        guard let path = Constants.findCLIPath() else {
+        try await restart(noSync: noSync, cliPath: ownerCLIPath()) { activeWorkspaceDaemonPID() }
+    }
+
+    /// `restart()` over an explicit CLI and pid read, so a test drives it with
+    /// a stand-in script. After the detach it waits (up to `restartUpBound`)
+    /// for the new daemon's pid file: `--detach` exits before the child writes
+    /// it, and a restart or start queued right behind this one would find no
+    /// daemon to stop and be refused with "daemon already running". A daemon
+    /// not up by then is left to the status poll, as before.
+    nonisolated static func restart(
+        noSync: Bool,
+        cliPath: String?,
+        upBound: Duration = restartUpBound,
+        daemonPID: () -> pid_t?
+    ) async throws {
+        guard let path = cliPath else {
             throw DaemonRestartError.cliNotFound
         }
 
@@ -358,12 +373,12 @@ package final class DaemonManager {
 
         if stopStatus != 0 {
             let outcome = await waitForPidDeath(
-                isAlive: { activeWorkspaceDaemonPID() != nil },
+                isAlive: { daemonPID() != nil },
                 step: restartPollStep,
                 deadline: restartStopGrace
             )
             if outcome == .timedOut {
-                throw DaemonRestartError.stopTimedOut(pid: activeWorkspaceDaemonPID())
+                throw DaemonRestartError.stopTimedOut(pid: daemonPID())
             }
         }
 
@@ -371,7 +386,23 @@ package final class DaemonManager {
         if result.status != 0 {
             throw DaemonRestartError.startFailed(status: result.status, stderr: result.stderr)
         }
+
+        let clock = ContinuousClock()
+        let detached = clock.now
+        while daemonPID() == nil, clock.now - detached < upBound {
+            try? await Task.sleep(for: restartPollStep)
+        }
     }
+
+    /// The CLI that acts on the owner's real daemon; nil in a test run, whose
+    /// stop, start or restart would hit the daemon of the Mac it runs on.
+    /// Tests pass a stand-in script instead.
+    package nonisolated static func ownerCLIPath() -> String? {
+        Constants.runsUnderXCTest ? nil : Constants.findCLIPath()
+    }
+
+    /// How long `restart()` waits for the new daemon's pid file.
+    nonisolated static let restartUpBound: Duration = .seconds(10)
 
     /// Bound on how long `restart()` waits for a `sync stop` that returned
     /// non-zero to actually take the daemon down before it gives up and
@@ -439,7 +470,7 @@ package final class DaemonManager {
     /// a test decides when either runs out.
     package nonisolated static func stopDaemonBounded(
         timeout: Duration = .seconds(12),
-        cliPath: String? = Constants.findCLIPath(),
+        cliPath: String? = ownerCLIPath(),
         sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     ) async {
         await runBounded(["sync", "stop", "--internal"], timeout: timeout, cliPath: cliPath, sleep: sleep)
@@ -456,7 +487,7 @@ package final class DaemonManager {
     /// the chat's stop when the engine could not end it (spec §7).
     package nonisolated static func chatShutdownBounded(
         timeout: Duration = .seconds(12),
-        cliPath: String? = Constants.findCLIPath(),
+        cliPath: String? = ownerCLIPath(),
         sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     ) async {
         await runBounded(chatShutdownArguments, timeout: timeout, cliPath: cliPath, sleep: sleep)
@@ -565,7 +596,7 @@ package final class DaemonManager {
     }
 
     nonisolated private static func findWatchtowerSync() -> String? {
-        Constants.findCLIPath()
+        ownerCLIPath()
     }
 }
 
