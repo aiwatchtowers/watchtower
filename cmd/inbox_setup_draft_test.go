@@ -78,6 +78,8 @@ func TestInboxSetupDraft_WordsNotInArguments(t *testing.T) {
 	assert.Equal(t, "guess", got.Rules[1].Origin)
 	assert.Equal(t, []string{"“only when something breaks” can't be a rule yet. You can ask for it later in Tune."}, got.Wishes)
 
+	assert.NotContains(t, stderr, "not recorded", "the call goes to the usage spool")
+
 	argv, err := os.ReadFile(e.argv)
 	require.NoError(t, err)
 	stdin, err := os.ReadFile(e.stdin)
@@ -142,10 +144,7 @@ func TestInboxSetupDraft_WritesNothing(t *testing.T) {
 				assert.Empty(t, stdout)
 				assert.NotEmpty(t, stderr)
 			}
-			after := tableRows(t, e.d)
-			delete(before, "llm_calls") // the usage ledger counts the call
-			delete(after, "llm_calls")
-			assert.Equal(t, before, after)
+			assert.Equal(t, before, tableRows(t, e.d))
 		})
 	}
 }
