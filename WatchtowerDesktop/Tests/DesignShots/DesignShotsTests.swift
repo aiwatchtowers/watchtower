@@ -545,7 +545,7 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(TargetMoveSheetShotFixtures.shots)
     }
 
-    /// The New Target sheet and a target's Details with Brainstorm (quiet start, part 3).
+    /// The New Target sheet and a target's Details with Brainstorm, and the brainstorm chat (quiet start, part 3).
     func testNewTargetShotsRender() throws {
         try renderShots(NewTargetShotFixtures.shots)
     }

@@ -28,8 +28,15 @@ enum TargetActionError: LocalizedError {
 /// there before (another write's, or an earlier failure) is never passed off
 /// as this card's reason.
 enum TargetActionExecutor {
+    /// Why an Intent proposed in a brainstorm was not written (C18).
+    static let intentChanged = "The Intent changed after this text was proposed"
+
+    /// `expectedIntent`: an `update_intent` is written only over this Intent
+    /// (a card of a brainstorm); nil writes over whatever is there.
     @MainActor
-    static func apply(_ action: ProposedAction, target: Target, viewModel: TargetsViewModel) async throws -> String {
+    static func apply(
+        _ action: ProposedAction, target: Target, viewModel: TargetsViewModel, expectedIntent: String? = nil
+    ) async throws -> String {
         // `target` is the caller's snapshot: when the row is gone, the no-op
         // short-circuits below ("sub-item already done", "already has that
         // label") would answer from it and report a success that never
@@ -44,7 +51,7 @@ enum TargetActionExecutor {
                 return try await applySubItem(action, target: target, viewModel: viewModel)
             case .updateDueDate, .updatePriority, .updateBallOn, .updateTitle, .updateIntent,
                  .addLabel, .removeLabel:
-                return try await applyTargetField(action, target: target, viewModel: viewModel)
+                return try await applyTargetField(action, target: target, viewModel: viewModel, expectedIntent: expectedIntent)
             }
         } catch TargetActionError.notWritten {
             guard let message = viewModel.errorMessage, message != earlierMessage else {
@@ -170,7 +177,7 @@ enum TargetActionExecutor {
 
     @MainActor
     private static func applyTargetField(
-        _ action: ProposedAction, target: Target, viewModel: TargetsViewModel
+        _ action: ProposedAction, target: Target, viewModel: TargetsViewModel, expectedIntent: String?
     ) async throws -> String {
         switch action.type {
         case .updateDueDate:
@@ -193,7 +200,7 @@ enum TargetActionExecutor {
             return "renamed to \"\(text)\""
         case .updateIntent:
             guard let text = action.text else { throw TargetActionError.writeFailed("missing text") }
-            try checkWrite(await viewModel.updateIntent(target, to: text), viewModel)
+            try await applyIntent(text, target: target, viewModel: viewModel, expected: expectedIntent)
             return "updated context"
         case .addLabel:
             let label = try requireTrimmedText(action)
@@ -209,6 +216,21 @@ enum TargetActionExecutor {
             return changed == .changed ? "removed label \"\(label)\"" : "label \"\(label)\" was not on the task"
         default:
             throw TargetActionError.writeFailed("internal: \(action.type.rawValue) is not a field action")
+        }
+    }
+
+    @MainActor
+    private static func applyIntent(
+        _ text: String, target: Target, viewModel: TargetsViewModel, expected: String?
+    ) async throws {
+        guard let expected else {
+            try checkWrite(await viewModel.updateIntent(target, to: text), viewModel)
+            return
+        }
+        do {
+            try checkWrite(await viewModel.updateIntent(target, to: text, ifUnchangedFrom: expected), viewModel)
+        } catch is TargetIntentConflictError {
+            throw TargetActionError.writeFailed(intentChanged)
         }
     }
 

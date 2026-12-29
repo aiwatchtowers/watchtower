@@ -250,6 +250,26 @@ final class TargetsViewModel {
         } != nil
     }
 
+    /// Writes only over `expected`, the Intent the new one was written from
+    /// (a text proposed in a brainstorm). An Intent that is another one by
+    /// now stays, and `TargetIntentConflictError` is thrown; any other
+    /// failure answers false, as above.
+    func updateIntent(_ target: Target, to intent: String, ifUnchangedFrom expected: String) async throws -> Bool {
+        let id = target.id
+        let trimmed = intent.trimmingCharacters(in: .whitespacesAndNewlines)
+        let conflict = await perform("update intent") { db -> TargetIntentConflictError? in
+            do {
+                try TargetQueries.updateIntent(db, id: id, intent: trimmed, ifUnchangedFrom: expected)
+                return nil
+            } catch let error as TargetIntentConflictError {
+                return error
+            }
+        }
+        guard let conflict else { return false }
+        if let conflict { throw conflict }
+        return true
+    }
+
     @discardableResult
     func updateDueDate(_ target: Target, to dueDate: String) async -> Bool {
         let id = target.id

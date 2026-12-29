@@ -621,6 +621,8 @@ final class TargetAssistantViewModelTests: XCTestCase {
         let firstChat = try XCTUnwrap(assistant.activeChat)
         var chat = await assistant.brainstormChat()
         XCTAssertTrue(chat === firstChat)
+        XCTAssertEqual(try storedTitles(manager, target: first), ["Task: first target"], "named only once its mark is written")
+        await assistant.nameBrainstorm(firstChat)?.value
         XCTAssertEqual(assistant.conversations.map(\.title), ["Brainstorm"])
         XCTAssertEqual(try storedTitles(manager, target: first), ["Brainstorm"])
 
@@ -635,6 +637,7 @@ final class TargetAssistantViewModelTests: XCTestCase {
         let empty = try XCTUnwrap(assistant.activeChat)
         chat = await assistant.brainstormChat()
         XCTAssertTrue(chat === empty)
+        await assistant.nameBrainstorm(empty)?.value
         XCTAssertEqual(assistant.conversations.map(\.title), ["Task: second target", "Brainstorm"])
         XCTAssertEqual(try storedTitles(manager, target: second), ["Task: second target", "Brainstorm"])
 
@@ -646,6 +649,7 @@ final class TargetAssistantViewModelTests: XCTestCase {
         let named = try XCTUnwrap(assistant.activeChat)
         chat = await assistant.brainstormChat()
         XCTAssertTrue(chat === named)
+        XCTAssertNil(assistant.nameBrainstorm(named))
         XCTAssertEqual(try storedTitles(manager, target: third), ["Numbers"])
         XCTAssertNil(assistant.errorMessage)
     }
@@ -660,9 +664,11 @@ final class TargetAssistantViewModelTests: XCTestCase {
         let brainstorm = await assistant.brainstormChat()
         let chat = try XCTUnwrap(brainstorm)
 
+        let naming = assistant.nameBrainstorm(chat)
         chat.inputText = "Prepare the client demo"
         chat.send()
         try await waitForStreamEnd(chat)
+        await naming?.value
         await assistant.writesSettled()
 
         XCTAssertEqual(try storedTitles(manager, target: target), ["Brainstorm"])
@@ -784,8 +790,8 @@ final class TargetAssistantViewModelTests: XCTestCase {
         XCTAssertNotNil(chat)
         XCTAssertTrue(assistant.activeChat === chat)
         XCTAssertNil(assistant.errorMessage)
-        XCTAssertEqual(try storedTitles(manager, target: target), ["Brainstorm"], "one chat, no duplicate tab")
-        XCTAssertEqual(assistant.conversations.map(\.title), ["Brainstorm"])
+        XCTAssertEqual(try storedTitles(manager, target: target), ["Task: ship feature"], "one chat, no duplicate tab")
+        XCTAssertEqual(assistant.conversations.map(\.title), ["Task: ship feature"])
     }
 
     /// C13: "Brainstorm", then "Brainstorm 2" and so on, past the highest
