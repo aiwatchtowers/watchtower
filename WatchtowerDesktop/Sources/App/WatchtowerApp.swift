@@ -626,26 +626,24 @@ struct OpaqueWindowBackground: NSViewRepresentable {
 }
 
 class OpaqueBackgroundView: NSView {
+    private var placement: MainWindowPlacement?
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         guard let window else { return }
 
-        // Persist window frame (position + size) across launches. The name is
-        // also the mount-time half of `TrayAppDelegate.isMainWindow`.
-        //
-        // This synchronous stamp alone is NOT enough: SwiftUI's scene bridge
-        // sets its own autosave name derived from the content view's MANGLED
-        // TYPE NAME ("NSWindow Frame SwiftUI.(unknown context at $…).
-        // SceneBridgeReader<…>-1-AppWindow-1"), overriding ours after mount —
-        // and that key changes with every code change, so after a rebuild the
-        // saved frame is orphaned and the window opens at defaultSize. The
-        // deferred re-stamp lands after the bridge's: restore whatever was
-        // saved under the STABLE name, then keep saving under it.
+        // The name is the mount-time half of `TrayAppDelegate.isMainWindow`.
+        // It does not keep the frame: SwiftUI's scene layer owns the window's
+        // autosave name, so nothing was ever saved under ours.
         window.setFrameAutosaveName(TrayAppDelegate.mainWindowAutosaveName)
-        DispatchQueue.main.async { [weak window] in
-            guard let window else { return }
-            window.setFrameUsingName(TrayAppDelegate.mainWindowAutosaveName)
-            window.setFrameAutosaveName(TrayAppDelegate.mainWindowAutosaveName)
+
+        // Frame and full screen across launches are `MainWindowPlacement`'s.
+        // It starts one runloop turn later, after SwiftUI placed the window.
+        if placement?.window !== window {
+            placement = MainWindowPlacement(window: window)
+            DispatchQueue.main.async { [weak self] in
+                self?.placement?.start()
+            }
         }
 
         window.isOpaque = true
