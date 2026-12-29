@@ -359,10 +359,14 @@ func sideBySide(parts []string, at func(string) []int) bool {
 }
 
 // shorter: way has lost a word of name, as "Boris" has of "Boris K". One word
-// for two ("Annamaria") has not.
+// for two ("Annamaria") has not: it is as long as both, and no word of the
+// name is as long as it.
 func shorter(way, name string) bool {
 	w, n := wordsOf(way), wordsOf(name)
-	return len(w) < len(n) && 5*len(latin.Replace(strings.Join(w, ""))) < 4*len(latin.Replace(strings.Join(n, "")))
+	letters := len(latin.Replace(strings.Join(w, "")))
+	about := func(a, b int) bool { return 5*a >= 4*b }
+	return len(w) < len(n) && (!about(letters, len(latin.Replace(strings.Join(n, "")))) ||
+		slices.ContainsFunc(n, func(one string) bool { return about(len(latin.Replace(one)), letters) }))
 }
 
 // sharing are the people with one of these words in their name, in any form;

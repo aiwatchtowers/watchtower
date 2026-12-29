@@ -230,7 +230,7 @@ The Morning brief's list (`GetInboxItemsForBriefing`) takes no folded item and s
 - **Lines, never "any"**: a rule keeps the names that were found; with none left there is no rule. A rule that can match nothing is a line (C52, `canMatch`, and `dropDeadFolds` for a fold under a top rule that covers it, held to `inboxrules.Match` by `TestDraft_RuleThatNeverMatches`). If only some of its kinds can never match, the rule stays without them and a line names them. A rule about mail alone keeps only addresses, one about Slack alone only Slack people; a person left with none gets a line.
 - **Important** (C53): every mark gives the guess's own rule unless a `top` rule of the draft covers all of it. Without words there is no call.
 - **Failures** are one line on stderr, exit 1, empty stdout: words over 4,000 characters (refused before the call), no answer in 90 seconds, the provider's own reason, an unreadable answer.
-- **Known limits.** Two people named with one shared last name ("Anna and Boris Kravets") and a patronymic in the middle may give a line instead of a rule. If the model invents a last name, or another channel as a spelling, and the words happen to allow it, the rule names somebody the owner did not mean; the label shows the full name.
+- **Known limits.** Two people named with one shared last name ("Anna and Boris Kravets") and a patronymic in the middle may give a line instead of a rule. If the model invents a last name, or another channel as a spelling, and the words happen to allow it, the rule names somebody the owner did not mean; the label shows the full name or the channel.
 - **Tried by hand** on sixteen Russian and English sentences with invented names. Not tried on a real local model.
 
 ## What moved from Swift
