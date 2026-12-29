@@ -202,7 +202,7 @@ func TestDraft_NameOnlyInSlack(t *testing.T) {
 
 	// A workspace that was turned off has nobody.
 	w.exec(`UPDATE slack_accounts SET enabled = 0`)
-	assert.Empty(t, ask().Rules)
+	assert.Equal(t, []string{"Nobody called “Борис” was found in your Slack and recent mail. Check the name in your words."}, ask().Wishes)
 }
 
 func TestDraft_Namesakes(t *testing.T) {
