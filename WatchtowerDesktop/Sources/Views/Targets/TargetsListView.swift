@@ -6,6 +6,7 @@ struct TargetsListView: View {
     @State private var viewModel: TargetsViewModel?
     @State private var selectedItemID: Int?
     @State private var showCreateSheet = false
+    @State private var listScroll = TargetListScroll()
     @State private var searchText = ""
     @State private var pendingDeleteTarget: Target?
     /// The open Move to… sheet: its targets read once, when it opens.
@@ -65,7 +66,7 @@ struct TargetsListView: View {
         .onAppear {
             initViewModel()
             if let id = appState.pendingTargetID {
-                selectedItemID = id
+                open(id)
                 appState.pendingTargetID = nil
             }
         }
@@ -73,24 +74,15 @@ struct TargetsListView: View {
         .onChange(of: appState.isDBAvailable) { initViewModel() }
         .onChange(of: appState.pendingTargetID) { _, newID in
             if let id = newID {
-                selectedItemID = id
+                open(id)
                 appState.pendingTargetID = nil
             }
         }
         .sheet(isPresented: $showCreateSheet) {
-            CreateTargetSheet { newID in
-                // An Enter-submit (brief) lands the user on the new target's
-                // chat — streaming, queued behind an earlier brief, or showing
-                // the hand-off failure banner; a ⌘Enter silent create stays
-                // put. The brief center already carries this target's phase
-                // before onCreated fires.
-                switch appState.targetBriefCenter.phase(for: newID) {
-                case .queued, .briefing, .failed:
-                    selectedItemID = newID
-                case .idle:
-                    break
-                }
-            }
+            // The new target opens on the right through `pendingTargetID`
+            // (`TargetCreationLanding`): on Details after Create, on
+            // Assistant after Brainstorm.
+            CreateTargetSheet(origin: .targets)
         }
         .background {
             Button("") { showCreateSheet = true }
@@ -126,6 +118,7 @@ struct TargetsListView: View {
                     // Its chat stops with it, and a brief still waiting for it never runs.
                     appState.targetAssistantCenter.drop(targetID: target.id)
                     appState.targetBriefCenter.drop(targetID: target.id)
+                    appState.targetPageBrainstorm.forget(targetID: target.id)
                 }
             }
             Button("Cancel", role: .cancel) {
@@ -151,6 +144,16 @@ struct TargetsListView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(Color.orange.opacity(0.12))
+    }
+
+    /// Opens a target named from outside the list (`TargetListScroll`). One
+    /// that is gone or unreadable leaves the pane as it was: the banner says why.
+    private func open(_ id: Int) {
+        guard let viewModel else {
+            selectedItemID = id
+            return
+        }
+        if listScroll.open(id, in: viewModel) { selectedItemID = id }
     }
 
     /// Builds the VM once and (re)starts its observation: onDisappear stops it.
@@ -212,16 +215,26 @@ struct TargetsListView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        let combined = vm.todayTargets + vm.allTargets
-                        todaySection(vm.todayTargets, allTargets: combined, vm: vm)
-                        allSection(vm.allTargets, allTargets: combined, vm: vm)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            let combined = vm.todayTargets + vm.allTargets
+                            todaySection(vm.todayTargets, allTargets: combined, vm: vm)
+                            allSection(vm.allTargets, allTargets: combined, vm: vm)
+                        }
                     }
+                    // A request older than this list is answered on appear.
+                    .onAppear { scrollToRequestedRow(proxy) }
+                    .onChange(of: listScroll) { scrollToRequestedRow(proxy) }
                 }
             }
         }
         .frame(minWidth: 280, idealWidth: 320, maxWidth: 360)
+    }
+
+    private func scrollToRequestedRow(_ proxy: ScrollViewProxy) {
+        guard let id = listScroll.rowID else { return }
+        withAnimation(Motion.panel) { proxy.scrollTo(id, anchor: .center) }
     }
 
     // MARK: - Toolbar
