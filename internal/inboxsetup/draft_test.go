@@ -89,6 +89,13 @@ func answer(t *testing.T, rules ...draftRule) string {
 
 func parse(t *testing.T, dir Directory, words string, rules ...draftRule) Draft {
 	t.Helper()
+	if words == "" { // the owner wrote the names as the model gives them
+		for _, r := range rules {
+			for _, ref := range slices.Concat(r.People, r.Channels, r.Projects) {
+				words += ref.Name + ", "
+			}
+		}
+	}
 	d, err := ParseDraft(answer(t, rules...), words, dir)
 	require.NoError(t, err)
 	for _, r := range d.Rules {
@@ -241,7 +248,7 @@ func TestDraft_Namesakes(t *testing.T) {
 		parse(t, dir, "", boris(k)).Wishes)
 	d := parse(t, dir, "fold bl@example.com.", rule("fold", draftRule{People: []nameRef{{Name: "bl@example.com"}}}))
 	require.Len(t, d.Rules, 1)
-	assert.Equal(t, []string{borisL}, d.Rules[0].Senders)
+	assert.Equal(t, []string{borisL, "bl@example.com"}, d.Rules[0].Senders)
 	assert.Equal(t, []string{"fold: Messages to you from Boris K (bk@example.com) and Boris K (bl@example.com)"}, labels(parse(t, dir, "", r)))
 
 	for i := range 3 {
@@ -273,9 +280,9 @@ func TestDraft_NameForms(t *testing.T) {
 	assert.Equal(t, []string{borisK}, who("", nameRef{Name: "БОРИС К"}))
 	assert.Equal(t, []string{borisK}, who("", nameRef{Name: "@bk"}), "a user name")
 	for _, name := range []string{"zoe", "Zoë", "maria", "Anna Maria", "zoe.am", "zam"} {
-		assert.Equal(t, []string{anna}, who("", nameRef{Name: name}), name)
+		assert.Equal(t, []string{anna, "zam@example.com"}, who("", nameRef{Name: name}), name)
 	}
-	assert.Equal(t, []string{anna}, who("mail of ZAM@example.com, please", nameRef{Name: "zam@example.com"}))
+	assert.Equal(t, []string{anna, "zam@example.com"}, who("mail of ZAM@example.com, please", nameRef{Name: "zam@example.com"}))
 	for _, name := range []string{"Bor", "Бор", "Ann", "Zoe K", "!"} {
 		assert.Contains(t, who("", nameRef{Name: name})[0], "Nobody called", name)
 	}
@@ -310,7 +317,7 @@ func TestDraft_OnePersonManyAccounts(t *testing.T) {
 	assert.Empty(t, d.Rules)
 	assert.Equal(t, []string{"“Boris” fits Boris K (boris@example.com) and Boris K (other@example.com). Write the address, or say that you mean both."}, d.Wishes)
 	w.exec(`UPDATE users SET email = '' WHERE id = '2:UBK'`)
-	assert.Contains(t, parse(t, w.dir(), "", boris).Wishes[0], "Boris K (Beta)")
+	assert.Contains(t, parse(t, w.dir(), "", boris).Wishes[0], "Boris K (@boris, Beta)")
 }
 
 func TestDraft_ChannelAndAddressWrittenInFull(t *testing.T) {
@@ -328,7 +335,7 @@ func TestDraft_ChannelAndAddressWrittenInFull(t *testing.T) {
 
 	ref := rule("top", draftRule{People: []nameRef{{Name: "Lead@example.com"}}})
 	assert.Equal(t, []string{"top: Messages to you from lead@example.com"}, labels(parse(t, dir, "Mail from lead@Example.com!", ref)))
-	for _, words := range []string{"", "mail from my lead", "mail from team-lead@example.com"} {
+	for _, words := range []string{"mail from my lead", "mail from team-lead@example.com"} {
 		assert.Empty(t, parse(t, dir, words, ref).Rules, "the owner did not write it: %q", words)
 	}
 	// A known person's address the owner did not write picks nobody either.
@@ -461,7 +468,7 @@ func TestDraft_ImportantIsNeverLost(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			gen := &draftGen{reply: answer(t, c.rule)}
-			d, err := make2(t, w, gen, DraftInput{Words: "words", Important: marks})
+			d, err := make2(t, w, gen, DraftInput{Words: "Colleague A, Colleague B, BILL", Important: marks})
 			require.NoError(t, err)
 			assert.Equal(t, c.want, labels(d))
 			assert.Contains(t, gen.user, `"important":["Colleague A","#release"`)
@@ -547,4 +554,99 @@ func TestDraft_ModelFailure(t *testing.T) {
 	d, err := make2(t, w, &draftGen{err: limit}, DraftInput{Words: "words", Important: []Important{{KindPerson, alice}}})
 	assert.ErrorIs(t, err, limit)
 	assert.Empty(t, d.Rules)
+}
+
+// The owner's words decide who a name is, whatever the model adds to it.
+func TestDraft_OwnersWordsDecide(t *testing.T) {
+	w := newWorld(t)
+	w.rosterLoaded()
+	w.exec(`INSERT INTO channels (id, name, type, is_member) VALUES (?, 'releases', 'public', 0)`, release2)
+	w.person(borisK, "Boris Kravets", "", "bk", "")
+	w.person(borisL, "Boris Lemm", "", "bl", "bl@example.com")
+	w.person(anna, "Anna Verdi", "", "averdi", "")
+	w.person("1:UQ", "Anna Quiet", "", "anna", "")
+	w.writes(borisL)
+	w.writes(anna)
+	dir := w.dir()
+	l := number(t, dir, borisL)
+	person := func(words string, ref nameRef) []string {
+		d := parse(t, dir, words, rule("fold", draftRule{People: []nameRef{ref}}))
+		return append(labels(d), d.Wishes...)
+	}
+	const from = "fold: Messages to you from "
+	both := "“Boris” fits Boris Kravets and Boris Lemm. Add a last name to your words."
+
+	for name, want := range map[string]string{"release": "#release", "releases": "#releases"} {
+		other := map[string]string{"release": "releases", "releases": "release"}[name]
+		d := parse(t, dir, "hide #"+name+".", rule("fold", draftRule{Channels: []nameRef{{Name: name, Spellings: []string{other}}}}))
+		assert.Equal(t, []string{"fold: Messages to you in " + want}, labels(d))
+	}
+	assert.Equal(t, []string{from + "Boris Kravets"}, person("fold Boris Kravets", nameRef{Name: "Boris Kravets", Spellings: []string{"Boris", "Борис"}}),
+		"a spelling without the last name")
+	assert.Equal(t, []string{from + "anna@partner.example.com"},
+		person("fold mail from anna@partner.example.com", nameRef{Name: "anna@partner.example.com", Spellings: []string{"Anna"}}))
+	assert.Equal(t, []string{from + "Anna Quiet"}, person("fold @anna", nameRef{Name: "@anna"}))
+	assert.Equal(t, []string{from + "Anna Quiet"}, person("fold @anna", nameRef{Name: "anna"}))
+	assert.Equal(t, []string{from + "Anna Verdi"}, person("fold anna", nameRef{Name: "anna"}), "without the @ it is a name")
+	assert.Equal(t, []string{from + "Boris Lemm and Boris Kravets"}, person("fold both Borises", nameRef{Name: "Boris", All: true}),
+		"one writes to the owner, one is only in Slack")
+
+	assert.Equal(t, []string{from + "Boris Lemm"}, person("fold Boris", nameRef{Name: "Boris"}))
+	w.writes(borisK)
+	dir = w.dir()
+	for _, words := range []string{"fold everything from Boris", "всё от Бориса спрятать"} {
+		for _, ref := range []nameRef{
+			{Name: "Boris Lemm", Numbers: []int{l}}, {Name: "Boris Lemm", Spellings: []string{"Борис Лемм"}}, {Name: "Boris"},
+		} {
+			assert.Equal(t, []string{both}, person(words, ref), "the model may not add the last name: %q %+v", words, ref)
+		}
+	}
+	assert.Equal(t, []string{from + "Boris Kravets"}, person("от Бориса Кравца", nameRef{Name: "Борис Кравец", Spellings: []string{"Boris Kravets"}}))
+	assert.Equal(t, []string{"“Boris Lemm” may be Boris Lemm. If so, write the name that way in your words."},
+		person("hide my manager", nameRef{Name: "Boris Lemm"}))
+}
+
+func TestDraft_FoldUnderATopIsNotPromised(t *testing.T) {
+	w := newWorld(t)
+	w.rosterLoaded()
+	w.writes(alice)
+	a := []nameRef{{Name: "Colleague A"}}
+	fold := rule("fold", draftRule{Words: "except reactions", People: a, Kinds: []string{"reaction"}})
+	for _, rules := range [][]draftRule{{rule("top", draftRule{People: a}), fold}, {fold, rule("top", draftRule{People: a})}} {
+		d := parse(t, w.dir(), "", rules...)
+		assert.Equal(t, []string{"top: Messages to you from Colleague A"}, labels(d))
+		assert.Equal(t, []string{"“except reactions”" + cannot}, d.Wishes)
+	}
+}
+
+func TestDraft_MailNeedsAnAddress(t *testing.T) {
+	w := newWorld(t)
+	w.rosterLoaded()
+	w.person(borisK, "Boris Kravets", "", "bk", "")
+	w.person(borisL, "Boris Lemm", "", "bl", "BL@example.com")
+	w.mail("lead@example.com", "Lead One", day(1))
+	about := func(kind string, names ...string) Draft {
+		var refs []nameRef
+		for _, n := range names {
+			refs = append(refs, nameRef{Name: n})
+		}
+		return parse(t, w.dir(), "", rule("fold", draftRule{People: refs, Kinds: []string{kind}}))
+	}
+	d := about("email", "Boris Kravets", "Boris Lemm")
+	assert.Equal(t, []string{"fold: Mail from Boris Lemm"}, labels(d), "the address of the profile")
+	assert.Equal(t, []string{"bl@example.com"}, d.Rules[0].Senders)
+	assert.Equal(t, []string{"No mail address of “Boris Kravets” is known. Write it in your words."}, d.Wishes)
+	d = about("mention", "Boris Lemm", "Lead One")
+	assert.Equal(t, []string{borisL}, d.Rules[0].Senders)
+	assert.Equal(t, []string{"“Lead One” is known only from mail, so a rule about Slack can't name them."}, d.Wishes)
+	assert.Empty(t, about("email", "Boris Kravets").Rules)
+
+	// One name, one workspace and no address: the user name tells them apart.
+	w.exec(`UPDATE slack_accounts SET team_name = 'Acme'`)
+	w.exec(`UPDATE users SET real_name = 'Boris Kravets', email = '' WHERE id = ?`, borisL)
+	boris := rule("fold", draftRule{People: []nameRef{{Name: "Boris"}}})
+	assert.Equal(t, []string{"“Boris” fits Boris Kravets (@bk, Acme) and Boris Kravets (@bl, Acme). Write the address or the @name, or say that you mean both."},
+		parse(t, w.dir(), "", boris).Wishes)
+	boris.People[0].All = true
+	assert.Equal(t, []string{"fold: Messages to you from Boris Kravets (@bk, Acme) and Boris Kravets (@bl, Acme)"}, labels(parse(t, w.dir(), "", boris)))
 }

@@ -176,9 +176,13 @@ func ParseDraft(reply, words string, dir Directory) (Draft, error) {
 		return Draft{}, fmt.Errorf("%w: %w", ErrNoDraft, err)
 	}
 	draft := Draft{Rules: []api.InboxRule{}, Wishes: []string{}}
+	from := []string{} // the words each rule comes from
 	for _, raw := range parts.Rules {
-		draft.addRule(raw, words, dir)
+		if w := draft.addRule(raw, words, dir); len(draft.Rules) > len(from) {
+			from = append(from, w)
+		}
 	}
+	draft.dropDeadFolds(from)
 	for _, raw := range parts.Wishes {
 		var wish string
 		if json.Unmarshal(raw, &wish) != nil {
@@ -194,7 +198,22 @@ func ParseDraft(reply, words string, dir Directory) (Draft, error) {
 	return draft, nil
 }
 
-func (d *Draft) addRule(raw json.RawMessage, words string, dir Directory) {
+// dropDeadFolds takes out a fold that a top rule of the words covers: top
+// always wins, so it would do nothing and the screen would promise it (C52).
+func (d *Draft) dropDeadFolds(from []string) {
+	kept := []api.InboxRule{}
+	for i, f := range d.Rules {
+		if f.Action == inboxrules.ActionFold && slices.ContainsFunc(d.Rules, func(t api.InboxRule) bool { return covers(t, f) }) {
+			d.wish(cannotBeARule(from[i]))
+			continue
+		}
+		kept = append(kept, f)
+	}
+	d.Rules = kept
+}
+
+// addRule adds what one rule of the answer gives and returns its words.
+func (d *Draft) addRule(raw json.RawMessage, words string, dir Directory) string {
 	var r draftRule
 	err := json.Unmarshal(raw, &r)
 	if clip(r.Words) == "" {
@@ -205,7 +224,7 @@ func (d *Draft) addRule(raw json.RawMessage, words string, dir Directory) {
 		slices.ContainsFunc(r.Kinds, func(k string) bool { return !inboxrules.IsKind(k) }) ||
 		len(r.People)+len(r.Channels)+len(r.Projects)+len(r.Kinds) == 0 {
 		lost()
-		return
+		return r.Words
 	}
 	names := map[string]string{}
 	var lines []string
@@ -227,8 +246,13 @@ func (d *Draft) addRule(raw json.RawMessage, words string, dir Directory) {
 			}
 		}
 		for _, t := range all {
-			label := t.label(all)
-			for _, id := range t.ids {
+			own, line := t.idsFor(r.Kinds)
+			if line != "" {
+				lines = append(lines, line)
+				continue
+			}
+			label := t.label(all, own)
+			for _, id := range own {
 				if !slices.Contains(out, id) {
 					out = append(out, id)
 				}
@@ -242,7 +266,7 @@ func (d *Draft) addRule(raw json.RawMessage, words string, dir Directory) {
 	projects, ok3 := ids(KindProject, r.Projects)
 	if !ok1 || !ok2 || !ok3 {
 		lost()
-		return
+		return r.Words
 	}
 	for _, l := range lines {
 		d.wish(l)
@@ -250,7 +274,7 @@ func (d *Draft) addRule(raw json.RawMessage, words string, dir Directory) {
 	// Names that were asked for and not found leave no rule: an empty list
 	// would mean "any".
 	if (len(r.People) > 0 && len(people) == 0) || (len(r.Channels) > 0 && len(channels) == 0) || (len(r.Projects) > 0 && len(projects) == 0) {
-		return
+		return r.Words
 	}
 	rule := inboxrules.Rule{Action: r.Action, Senders: people, Channels: channels, Projects: projects, Kinds: []string{}}
 	possible, never := []string{}, []string{}
@@ -268,12 +292,13 @@ func (d *Draft) addRule(raw json.RawMessage, words string, dir Directory) {
 	}
 	if len(possible) == 0 || (len(r.Kinds) > 0 && len(rule.Kinds) == 0) {
 		lost()
-		return
+		return r.Words
 	}
 	if len(never) > 0 {
 		d.wish(fmt.Sprintf("“%s”: the part about %s can't be a rule yet. You can ask for it later in Tune.", clip(r.Words), strings.Join(never, " and ")))
 	}
 	d.add(rule, "words", names)
+	return r.Words
 }
 
 // add puts a rule on the list with the label Go makes for it (C50), once.
@@ -359,15 +384,35 @@ func canMatch(r inboxrules.Rule, kind string) bool {
 
 func isAddress(id string) bool { return strings.Contains(id, "@") }
 
+// idsFor are the ids a rule of these kinds can match: a rule about mail alone
+// needs addresses, one about Slack alone Slack people. line: there is none.
+func (t *thing) idsFor(kinds []string) (ids []string, line string) {
+	if t.kind != KindPerson || len(kinds) == 0 || slices.Contains(kinds, "assigned") || slices.Contains(kinds, "comment") {
+		return t.ids, ""
+	}
+	mail := slices.Contains(kinds, "email")
+	if mail && slices.ContainsFunc(kinds, func(k string) bool { return k != "email" }) {
+		return t.ids, ""
+	}
+	ids = slices.DeleteFunc(slices.Clone(t.ids), func(id string) bool { return isAddress(id) != mail })
+	switch {
+	case len(ids) > 0:
+		return ids, ""
+	case mail:
+		return nil, fmt.Sprintf("No mail address of “%s” is known. Write it in your words.", t.name)
+	}
+	return nil, fmt.Sprintf("“%s” is known only from mail, so a rule about Slack can't name them.", t.name)
+}
+
 // label is the thing in a rule's label: how many accounts a person has
 // there, and what tells it from another of the same name in the rule.
-func (t *thing) label(among []*thing) string {
+func (t *thing) label(among []*thing, ids []string) string {
 	label := t.shown()
 	if t.where != "" && slices.ContainsFunc(among, func(o *thing) bool { return o != t && plain(o.name) == plain(t.name) }) {
 		label += " (" + t.where + ")"
 	}
-	if len(t.ids) > 1 {
-		label += fmt.Sprintf(" (%d accounts)", len(t.ids))
+	if n := len(slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return id == t.unseen })); n > 1 {
+		label += fmt.Sprintf(" (%d accounts)", n)
 	}
 	return label
 }

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 
@@ -33,8 +34,11 @@ type Directory struct {
 // thing is one person, channel or project a name can mean. A person has
 // every account that is known to be theirs (C56).
 type thing struct {
-	kind   string
-	ids    []string
+	kind string
+	ids  []string
+	// unseen is the address of a Slack profile nobody wrote from lately: a
+	// rule names it, a label does not count it as an account.
+	unseen string
 	name   string          // as a label shows it, a channel without its "#"
 	also   string          // how Slack shows the person, when that differs
 	where  string          // what tells it from another of the same name
@@ -138,7 +142,11 @@ func (dir *Directory) addPeople(ctx context.Context, d *db.DB, workspaces map[in
 		}
 		p := profiles[id]
 		t := person(id, p.email, p.fullName(), p.real, p.display)
-		t.where = cmp.Or(t.where, space)
+		if p.email == "" {
+			t.where = "@" + p.username + ", " + space
+		} else {
+			t.unseen = strings.ToLower(strings.TrimSpace(p.email))
+		}
 		t.exact[plain(p.username)] = true
 		if p.display != "" && plain(p.display) != plain(t.name) {
 			t.also = p.display
@@ -149,7 +157,12 @@ func (dir *Directory) addPeople(ctx context.Context, d *db.DB, workspaces map[in
 		return err
 	}
 	for _, address := range sortedKeys(senders) {
-		person(address, address, cmp.Or(senders[address].name, address), senders[address].name)
+		person(address, address, cmp.Or(senders[address].name, address), senders[address].name).unseen = ""
+	}
+	for _, t := range dir.all {
+		if t.unseen != "" {
+			t.ids = append(t.ids, t.unseen)
+		}
 	}
 	return nil
 }
@@ -187,6 +200,19 @@ func (dir Directory) resolve(kind string, ref nameRef, words string) (found []*t
 	if name == "" {
 		return nil, "", errNumber
 	}
+	// What the owner wrote in full means itself: no spelling and no number
+	// of the model's turns it into something else.
+	if exact, full := dir.writtenInFull(kind, ref.Name, words); full {
+		pointed, ref = nil, nameRef{Name: ref.Name, All: ref.All}
+		if len(exact) > 0 {
+			return pick(kind, name, exact, ref.All)
+		}
+	}
+	unsure := false
+	if kind == KindPerson && mailAddress(ref.Name) == "" {
+		ref, unsure = ref.asWritten(words)
+		name = clip(ref.Name)
+	}
 	var near, far []*thing
 	for _, t := range dir.all {
 		if t.kind != kind || !t.fits(ref, words) {
@@ -198,27 +224,29 @@ func (dir Directory) resolve(kind string, ref nameRef, words string) (found []*t
 			far = append(far, t)
 		}
 	}
-	fit := far
-	if len(near) > 0 {
-		fit = near
-		if !ref.All {
-			for _, t := range pointed {
-				if !slices.Contains(fit, t) {
-					fit = append(fit, t)
-				}
+	if unsure { // the owner did not write this name: the model may only suggest
+		pointed = append(near, far...)
+		near, far = nil, nil
+	}
+	fit := near
+	if len(near) == 0 || ref.All { // "both" asks about everybody
+		fit = append(fit, far...)
+	}
+	if len(near) > 0 && !ref.All {
+		for _, t := range pointed {
+			if !slices.Contains(fit, t) {
+				fit = append(fit, t)
 			}
 		}
 	}
-	switch {
-	case len(fit) == 1, len(fit) > 1 && ref.All:
-		return fit, "", nil
-	case len(fit) > 1:
-		return nil, severalLine(kind, name, fit), nil
+	if len(fit) > 0 {
+		return pick(kind, name, fit, ref.All)
 	}
 	if address := mailAddress(ref.Name); kind == KindPerson && address != "" && written(address, words) {
 		return []*thing{{kind: KindPerson, ids: []string{address}, name: address}}, "", nil
 	}
 	if len(pointed) > 0 {
+		pointed = pointed[:min(len(pointed), maxNamed)]
 		names := make([]string, len(pointed))
 		for i, t := range pointed {
 			names[i] = t.shown()
@@ -234,6 +262,123 @@ func (dir Directory) resolve(kind string, ref nameRef, words string) (found []*t
 		return nil, fmt.Sprintf("Nobody called “%s” was found yet: Slack is still loading. Try again later.", name), nil
 	}
 	return nil, fmt.Sprintf("Nobody called “%s” was found in your Slack and recent mail. Check the name in your words.", name), nil
+}
+
+// pick is the one thing that fits, or all of them when the owner means all.
+func pick(kind, name string, fit []*thing, all bool) ([]*thing, string, error) {
+	if len(fit) == 1 || all {
+		return fit, "", nil
+	}
+	return nil, severalLine(kind, name, fit), nil
+}
+
+// writtenInFull is what name means as a whole, listed or not, when the owner
+// wrote it so: an address, a user name with its "@", a channel or a project.
+func (dir Directory) writtenInFull(kind, name, words string) (exact []*thing, full bool) {
+	whole := plain(strings.TrimLeft(strings.TrimSpace(name), "#@"))
+	if address := mailAddress(name); address != "" {
+		whole, full = address, written(address, words)
+	} else if kind == KindPerson {
+		full = standsIn("@"+whole, words)
+	} else {
+		full = standsIn(whole, words)
+	}
+	if !full || whole == "" {
+		return nil, false
+	}
+	for _, t := range dir.all {
+		if t.kind == kind && t.exact[whole] {
+			exact = append(exact, t)
+		}
+	}
+	// A channel or a project may still be known by another spelling.
+	return exact, kind == KindPerson || len(exact) > 0
+}
+
+// asWritten is ref with only the words of the name the owner wrote, in
+// whatever form or alphabet: a last name the model added would choose between
+// namesakes. unsure: the owner wrote none of them.
+func (ref nameRef) asWritten(words string) (out nameRef, unsure bool) {
+	have := wordsOf(words)
+	own := func(w string) bool { return slices.ContainsFunc(have, func(h string) bool { return sameStem(w, h) }) }
+	parts := wordsOf(ref.Name)
+	var kept []string
+	for _, w := range parts {
+		if own(w) {
+			kept = append(kept, w)
+		}
+	}
+	out = nameRef{Name: ref.Name, Numbers: ref.Numbers, All: ref.All}
+	for _, way := range ref.Spellings {
+		// A spelling with fewer words has lost a last name.
+		if p := wordsOf(way); mailAddress(way) == "" && len(p) >= len(parts) {
+			out.Spellings = append(out.Spellings, way)
+			if len(p) == len(parts) && !slices.ContainsFunc(p, func(w string) bool { return !own(w) }) {
+				return nameRef{Name: ref.Name, Numbers: ref.Numbers, All: ref.All, Spellings: longEnough(ref.Spellings, len(parts))}, false
+			}
+		}
+	}
+	if len(kept) == len(parts) {
+		return out, false
+	}
+	if len(kept) == 0 {
+		return out, true
+	}
+	cut := nameRef{Name: strings.Join(keepWords(ref.Name, kept), " "), Numbers: ref.Numbers, All: ref.All}
+	for _, way := range out.Spellings {
+		cut.Spellings = append(cut.Spellings, wordsOf(way)...)
+	}
+	return cut, false
+}
+
+func longEnough(ways []string, n int) []string {
+	return slices.DeleteFunc(slices.Clone(ways), func(w string) bool { return mailAddress(w) != "" || len(wordsOf(w)) < n })
+}
+
+// keepWords are the words of name, as written, whose plain form is in kept.
+func keepWords(name string, kept []string) []string {
+	return slices.DeleteFunc(strings.Fields(name), func(f string) bool {
+		return !slices.ContainsFunc(wordsOf(f), func(w string) bool { return slices.Contains(kept, w) })
+	})
+}
+
+// sameStem: two plain words may be forms of one name, in either alphabet:
+// they share the first half of a ("Борис", "Бориса", "Boris").
+func sameStem(a, b string) bool {
+	x, y := latin.Replace(a), latin.Replace(b)
+	if len(x) <= 2 {
+		return x == y
+	}
+	n := 0
+	for n < len(x) && n < len(y) && x[n] == y[n] {
+		n++
+	}
+	return n >= max(2, (len(x)+1)/2)
+}
+
+// latin writes plain Russian and Ukrainian letters in Latin ones.
+var latin = strings.NewReplacer("а", "a", "б", "b", "в", "v", "г", "g", "ґ", "g", "д", "d", "е", "e", "є", "ye", "ж", "zh", "з", "z",
+	"и", "i", "і", "i", "к", "k", "л", "l", "м", "m", "н", "n", "о", "o", "п", "p", "р", "r", "с", "s", "т", "t", "у", "u", "ф", "f",
+	"х", "kh", "ц", "ts", "ч", "ch", "ш", "sh", "щ", "shch", "ъ", "", "ы", "y", "ь", "", "э", "e", "ю", "yu", "я", "ya")
+
+// standsIn: name stands in the owner's words, not as a part of a longer one.
+func standsIn(name, words string) bool {
+	inName := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_' }
+	text := plain(words)
+	for from := 0; name != ""; {
+		i := strings.Index(text[from:], name)
+		if i < 0 {
+			return false
+		}
+		start, end := from+i, from+i+len(name)
+		before, _ := utf8.DecodeLastRuneInString(text[:start])
+		after, _ := utf8.DecodeRuneInString(text[end:])
+		if !inName(before) && !inName(after) {
+			return true
+		}
+		from = end
+	}
+	return false
 }
 
 // fits: one way to write the name is the thing's. Every word of it has to be
@@ -296,6 +441,8 @@ func severalLine(kind, name string, fit []*thing) string {
 	switch {
 	case kind != KindPerson:
 		advice = "Say in your words that you mean " + both + ", or name one in full."
+	case len(count) == 1 && slices.ContainsFunc(fit, func(t *thing) bool { return strings.HasPrefix(t.where, "@") }):
+		advice = "Write the address or the @name, or say that you mean " + both + "."
 	case len(count) == 1:
 		advice = "Write the address, or say that you mean " + both + "."
 	}
