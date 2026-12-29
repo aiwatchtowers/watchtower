@@ -637,7 +637,7 @@ extension TargetChatViewModelTests {
         }
     }
 
-    // MARK: - The proposed text in the reply (D17)
+    // MARK: - The proposed text in the reply (D21)
 
     func testProposedTextIsInTheStoredReply() async throws {
         let rig = try rig()
@@ -769,7 +769,7 @@ extension TargetChatViewModelTests {
                        "1 change(s) aimed at another task were NOT applied automatically — decide on their cards.")
     }
 
-    // MARK: - An Intent changed meanwhile (C14)
+    // MARK: - An Intent changed meanwhile (C18)
 
     func testEditedIntentIsNotOverwritten() async throws {
         for all in [false, true] {

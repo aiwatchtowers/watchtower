@@ -28,7 +28,7 @@ enum TargetActionError: LocalizedError {
 /// there before (another write's, or an earlier failure) is never passed off
 /// as this card's reason.
 enum TargetActionExecutor {
-    /// Why an Intent proposed in a brainstorm was not written (C14).
+    /// Why an Intent proposed in a brainstorm was not written (C18).
     static let intentChanged = "The Intent changed after this text was proposed"
 
     /// `expectedIntent`: an `update_intent` is written only over this Intent

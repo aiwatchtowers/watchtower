@@ -11,7 +11,7 @@ struct TargetActionCard: Identifiable, Equatable {
     let action: ProposedAction
     var state: State
     /// The Intent an `update_intent` proposed in a brainstorm was written
-    /// from: Approve writes only over it (C14). nil writes over any.
+    /// from: Approve writes only over it (C18). nil writes over any.
     var expectedIntent: String?
 
     enum State: Equatable {

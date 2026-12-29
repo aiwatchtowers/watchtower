@@ -206,7 +206,7 @@ final class TargetActionExecutorTests: XCTestCase {
         XCTAssertEqual(summary, "updated context")
     }
 
-    /// A text of a brainstorm (C14): written over the Intent it was proposed
+    /// A text of a brainstorm (C18): written over the Intent it was proposed
     /// from, never over another one.
     func testApplyUpdateIntentOverTheExpectedIntentOnly() async throws {
         let (manager, path) = try TestDatabase.createDatabaseManager()

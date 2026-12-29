@@ -16,7 +16,7 @@ package enum TargetBrainstorm {
         yourself. Set a due date only if the owner named one.
         """
 
-    /// The reply as it is stored (D17): `prose` with the text of every
+    /// The reply as it is stored (D21): `prose` with the text of every
     /// proposed Intent the prose does not already hold, quoted after it and
     /// before the reply's question card. "" when there is neither.
     /// `targetID` is the chat's own target.
