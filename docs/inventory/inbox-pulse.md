@@ -267,7 +267,7 @@ deleted with the triage stage, not relaxed.
 - `internal/automations/builtin/waiting_test.go::TestWaitingFingerprint_FoldedItemStartsNoRun`, `::TestWaitingDocument_SameAsTheShippedRecipe`
 - `internal/db/inbox_open_test.go::TestOpenInboxItems_SharedFixture` with the Desktop's `OpenInboxItemsFixtureTests` — one fixture, one answer in Go and Swift; `::TestUnchangedReaders_SeeFoldedItems`.
 - `internal/db/inbox_test.go::TestGetInboxItemsForBriefing_RulesApply`
-- `internal/db/inbox_rules_test.go::TestInboxWriters_AreAllDecided` — every writer of an item decides its rule.
+- `internal/db/inbox_rules_writers_test.go::TestInboxWriters_AreAllDecided` — every writer of an item decides its rule.
 - `WatchtowerDesktop/Tests/HomeWaitingModelTests.swift` — `top` on Home.
 
 ## Changelog
