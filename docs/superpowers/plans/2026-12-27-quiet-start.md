@@ -404,7 +404,7 @@ type InboxSetupSaveResponse struct{ Revision int64 }
 // inboxsetup
 type Candidate struct{ Kind, ID, Name string; Count int; LastAt time.Time }
 func Guesses(ctx context.Context, q Queryer, now time.Time) ([]api.InboxGuess, error)
-func Candidates(ctx context.Context, q Queryer, now time.Time) ([]Candidate, error) // ≤50 people, ≤50 channels, ≤30 projects, most active first
+func Candidates(ctx context.Context, q Queryer, now time.Time) ([]Candidate, error) // ≤50 people, ≤15 mail addresses, ≤50 channels, ≤30 projects, most active first
 func Register(r *tower.Registry, d *db.DB, now func() time.Time)
 ```
 
@@ -417,7 +417,7 @@ func TestGuesses_Thresholds(t *testing.T) // person 4 → none, 5 on 2 days → 
 func TestGuesses_WeakDataGivesNone(t *testing.T) // a burst with one answer; one thread of five people; 6 answers in one hour; 3 mentions in one hour
 func TestGuesses_SteadyBeatsLoud(t *testing.T) // 6 answers over 6 days win over 12 lines answered once
 func TestGuesses_CoveredByARule(t *testing.T) // a saved rule, top or fold, naming the person, channel or project → no guess
-func TestCandidates_NamesPeopleNotAnswered(t *testing.T) // 100 mail senders and 40 people → all 40 and 10 addresses; no-reply left out; mail only → 50 addresses
+func TestCandidates_NamesPeopleNotAnswered(t *testing.T) // 100 mail senders and 50 people → all 50 and 15 addresses; no-reply left out; mail only → 15 addresses
 func TestGuesses_TieGoesToTheMostRecent(t *testing.T)
 func TestGuesses_NoBotNoOwner(t *testing.T) // the owner in each of two Slack accounts
 func TestCandidates_LimitsAndOrder(t *testing.T) // 60/60/40 → 50/50/30
