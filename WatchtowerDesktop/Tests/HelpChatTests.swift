@@ -108,6 +108,12 @@ final class HelpChatTests: XCTestCase {
         await until("the engine answers") { self.engine.isAnswering(chat) }
         engine.finish(chat)
         await until("the answer is read") { self.help.activity(in: chat)?.isAnswering != true }
+        // A chat the list still calls answering is kept whatever its age.
+        await until("the lists have the end") {
+            self.engine.holdsList || [self.help, self.work].allSatisfy { model in
+                model.list.conversations.first { $0.id == chat }?.state != .answering
+            }
+        }
         return chat
     }
 
@@ -755,8 +761,6 @@ final class HelpChatTests: XCTestCase {
     /// A panel left open overnight: Chats keeps the chat it was asked to open.
     func testAnOldHelpChatOpensInChatsToo() async throws {
         let id = try await askAndFinish()
-        // Chats keeps a chat its list still calls answering.
-        await until("the list has the end") { self.work.list.conversations.first { $0.id == id }?.state == .read }
         engine.now += 5 * ChatLandingPolicy.resumeWindow
         app.openHelpInChats()
         work.enterTab(rememberedConversationID: nil, lastViewedAt: nil, now: engine.now)
@@ -972,7 +976,7 @@ final class HelpChatTests: XCTestCase {
         work.toggleInspectorExpanded()
         XCTAssertTrue(work.isInspectorExpanded)
         await ask("Two")
-        XCTAssertEqual(engine.asked(in: id), ["One", "Two"])
+        await until("it goes") { self.engine.asked(in: id) == ["One", "Two"] }
         XCTAssertNil(app.chatPanel)
         XCTAssertFalse(work.isInspectorExpanded)
         XCTAssertEqual(work.inspectorMode, .artifacts, "the panel is beside the chat")

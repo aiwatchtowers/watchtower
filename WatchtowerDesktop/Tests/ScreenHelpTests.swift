@@ -284,8 +284,8 @@ final class ScreenHelpTests: XCTestCase {
         let ready = try card().find(button: "What is a target for?")
         try ready.tap()
         try ready.tap()
-        await until("it is sent") { !self.engine.turns.isEmpty }
-        engine.finish(try XCTUnwrap(app.helpViewModel?.conversationID))
+        await until("it is answered") { self.engine.turns.last.map { self.engine.isAnswering($0.conversationID) } == true }
+        engine.finish(try XCTUnwrap(engine.turns.last?.conversationID))
         await rest()
         XCTAssertEqual(engine.turns.map(\.text), ["What is a target for?"])
 
@@ -293,8 +293,10 @@ final class ScreenHelpTests: XCTestCase {
         let field = try card(typed: "And this?").find(ViewType.TextField.self)
         try field.callOnSubmit()
         try field.callOnSubmit()
-        await until("the typed one is sent") { self.engine.turns.count == 2 }
-        engine.finish(try XCTUnwrap(app.helpViewModel?.conversationID))
+        await until("the typed one is answered") {
+            self.engine.turns.count == 2 && self.engine.turns.last.map { self.engine.isAnswering($0.conversationID) } == true
+        }
+        engine.finish(try XCTUnwrap(engine.turns.last?.conversationID))
         await rest()
         XCTAssertEqual(engine.turns.map(\.text), ["What is a target for?", "And this?"])
 
