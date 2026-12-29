@@ -345,6 +345,14 @@ stamp"), the same as Go's `loadLast*` (`daemon.go:1679`, `:1803`) and pinned by
   tab's own "nothing here" (nothing upcoming) while its feature is
   `ready` — Meetings' empty list. A tab's read error shows
   before its empty state. "No matches" filter states are untouched.
+- **A module that is not set up** (quiet start, spec
+  `docs/superpowers/specs/2026-12-27-quiet-start-design.md` Part 2). While the
+  tab's module (`ModuleTable`) is not set up or is closed by the organization,
+  `TabEmptyState` draws `ModuleNotSetUpView` (what it does, Try, Remove)
+  instead of the readiness line and button above; `extra` stays under it.
+  "Getting ready", used but empty, and "not known yet" keep the empty state.
+  `ModuleStateStore` (`AppState.modules`) is the one place that knows, and the
+  only writer of `module_state` after migration 00277.
 - **The one button** (`FeatureEmptyState.visibleAction`, `:103`): Turn on while
   `off` — for **any** off feature with a registry id, hiding the tab's own
   action while off (R13); Connect <source> while `needsSource`; otherwise the

@@ -20,4 +20,7 @@ final class FeatureVisibilityStore {
     /// center, workbench rescans) waits for it; what only shows a tab does not.
     var isLoaded = false
     var connectedSources: ConnectedSources = .all
+    /// The account tables were read at least once, so `connectedSources` is
+    /// real rather than the fail-open `.all` (or `.none` without a database).
+    var sourcesRead = false
 }

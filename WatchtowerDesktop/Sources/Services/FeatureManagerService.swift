@@ -117,6 +117,9 @@ final class FeatureManagerService {
         return ids
     }
 
+    /// The ids that are off as last loaded, without `pending`.
+    var savedDisabledFeatureIDs: Set<String> { Set(features.filter { $0.state == "disabled" }.map(\.id)) }
+
     func load() async {
         loadError = nil
         do {
