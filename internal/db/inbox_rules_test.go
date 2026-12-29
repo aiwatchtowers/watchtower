@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -986,18 +987,36 @@ func TestItemMessages(t *testing.T) {
 }
 
 // BenchmarkRematchOpenInboxItems: the write lock a full re-match holds over
-// 5,000 open items and 20 rules when every result changes. It must stay
-// under the 200 ms at which the lock log counts a transaction as slow (spec
-// §1.3); run it with
+// 5,000 open items and 20 rules when every result changes, on a database in
+// memory and on a file opened as the app opens it (Open: WAL, synchronous
+// NORMAL). Either must stay under the 200 ms at which the lock log counts a
+// transaction as slow (spec §1.3); run it with
 //
 //	go test ./internal/db/ -run '^$' -bench RematchOpenInboxItems -benchtime 10x
 func BenchmarkRematchOpenInboxItems(b *testing.B) {
+	b.Run("memory", func(b *testing.B) { benchmarkRematch(b, ":memory:") })
+	b.Run("file", func(b *testing.B) {
+		path := filepath.Join(b.TempDir(), "watchtower.db")
+		benchmarkRematch(b, path)
+		d, err := Open(path)
+		if err != nil {
+			b.Fatal(err)
+		}
+		defer d.Close()
+		var mode string
+		if err := d.QueryRow(`PRAGMA journal_mode`).Scan(&mode); err != nil || !strings.EqualFold(mode, "wal") {
+			b.Fatalf("the file database is not in WAL mode: %q, %v", mode, err)
+		}
+	})
+}
+
+func benchmarkRematch(b *testing.B, path string) {
 	const items = 5000
-	d, err := Open(":memory:")
+	d, err := Open(path)
 	if err != nil {
 		b.Fatal(err)
 	}
-	b.Cleanup(func() { _ = d.Close() })
+	defer d.Close()
 	seedRematchBenchmark(b, d, items)
 
 	// Two lists of 20 rules that decide every item, each the other way
@@ -1024,6 +1043,7 @@ func BenchmarkRematchOpenInboxItems(b *testing.B) {
 			b.Fatalf("changed %d rows, want all %d", changed, items)
 		}
 	}
+	b.StopTimer()
 }
 
 // rematchBenchRules is 20 inserts: 18 rules that match nothing (each still

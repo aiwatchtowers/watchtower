@@ -156,6 +156,42 @@ Each command's `ChangeTables` table is either one the feed reads (in `ChangeTabl
 
 `ChangeTables` lists every table the feed reads, `jira_issues` included (`db.OpenInboxClause` drops an open Jira item whose issue was deleted), and the tables of the `db` readers it calls: `users` and `channels` (a message's words), `projects`, `targets`, and the account tables `db.OwnerKnownTx` reads (today's placeholder day). `TestChangeTables_CoverEveryTableBuildReads` checks it against the package's SQL. `internal/tower/api/inbox.go` also holds the act types (`ActRequest`, `ActParams`, `ActResult` and their enums) of `inbox.act` (Writes, above).
 
+## The owner's rules: top and fold (quiet start, Task 2)
+
+Spec `docs/superpowers/specs/2026-12-27-quiet-start-design.md` §1.1–1.3. This part decides and stores the result; the feed, the counts and "Waiting for me" start reading it in Task 3, and until then nothing on screen changes.
+
+**Data** (migration 00275). `inbox_rules`: at most 20 rules (`inboxrules.MaxRules`), each `top` or `fold`, with four JSON lists, `senders`, `channels`, `projects` (`jira:KEY`, `linear:KEY`) and `kinds`; an empty list means "any", and a rule with all four empty is refused. `inbox_setup` is one row: `state`, the owner's `words`, a `revision` for compare-and-set, and the fresh start's fields. `inbox_items` holds the result, `rule_action` (`''`, `top`, `fold`) and `rule_key`, and `unlisted_messages`.
+
+**Matching** is `inboxrules.Match(rules, item)` in `internal/inboxrules`, a pure package that imports nothing of Watchtower, so `internal/db` can call it inside its transactions.
+
+- Every list that is not empty must match; inside a list any value is enough. A mail address compares in any letter case, a Slack id exactly, so the same person in a second Slack account is another sender.
+- `kinds` come from the trigger (`inboxrules.KindOf`): `mention`, `dm`, `thread_reply`, `reaction` as they are, `jira_assigned` and `linear_assigned` → `assigned`, the two `…_comment_mention` → `comment`, `email_received` → `email`. Only the triggers of `db.InboxFeedTriggers` are matched (`TestRules_MatchedTriggersAreTheFeedTriggers`): a `target_due` row, an approval or a reminder never reaches a rule.
+- `projects` compares the source and the key's prefix: `jira:DEMO` is the Jira issue `DEMO-12`, not Linear's `DEMO-12` and not `DEMO2-1`. A ticket carries no sender (its `sender_user_id` holds the issue key), so a rule that names only a person never matches one.
+- An item can hold messages of several people. `top` matches when any message matches; `fold` only when all of them do, so nobody's message is folded because of a neighbour's. `fold` matches a direct message only when the rule names its sender.
+- `top` beats `fold`; among equals the lower `position` gives the `rule_key`.
+- A rule one of whose lists is not a JSON array of strings matches nothing: it is read with no list at all, and `Match` never matches a rule that names nothing. An unreadable list is never taken for an empty one.
+
+**The messages of an item** come from one function, `itemMessages` (`internal/db/inbox_rules.go`). `mentions` lists the 20 newest messages of a channel item and nothing for a thread item, which shows only the thread's last message; `unlisted_messages` keeps what matching needs about the others, a JSON array of `{"sender", "kind"}`, each pair once: every message of a thread item, and the messages that fell off a channel item's list. It holds no text and no screen reads it. An item's messages are the entries of `mentions` plus those pairs; when both are empty, the row's own sender and trigger. An entry of `mentions` with an empty text is a deleted message and does not count, unless nothing else is known. A pair with both values empty stands for messages nobody knows: a rule that names senders or kinds does not match it, one that names only channels does, so a `fold` by person or kind leaves such an item visible and `top` still works by the senders that are known. That pair is added when `unlisted_messages` is `''` (written before the update) and the item is a Slack thread or has `mentions_earlier > 0`, when `unlisted_messages` is not valid JSON, and when `mentions` is not valid JSON. A writer that adds a message stores in `unlisted_messages` everything `itemMessages` gave that `mentions` does not list, so the empty pair and every known sender stay; that is the only way `''` or a broken value is replaced.
+
+**Who writes the result.** Every writer that adds a message to an item reads the rules and writes `rule_action` and `rule_key` in the transaction of its own write, through `applyInboxRules`:
+
+| Writer | What it does besides |
+|---|---|
+| `CreateInboxItem` | fills `unlisted_messages` when the caller gave none: a Slack thread item gets its own sender and trigger (`backfill-mentions` creates one item per message), any other `[]` |
+| `UpdateInboxItemSnippet` (a reply folded into a thread item) | takes every message of the detector's group and adds their pairs |
+| `AppendInboxMentions` (a message folded into a channel item) | adds the pairs of the entries `PackInboxMentions` drops, which it now returns |
+| `DeduplicateThreadInboxItems` | one transaction: the item that stays takes over the messages of the ones it closes |
+| `TombstoneSlackMessages` | matches again the open items whose `mentions` listed the deleted message; a batch that blanks no listed message reads no rule |
+| `SaveInboxSetup` | replaces the rules, writes `state` and `words`, moves `revision` on and matches every open item again; a save with another `revision` than the stored one is refused with `*db.ErrInboxRevisionConflict` and writes nothing |
+| `PurgeInboxRules` (the wipe of an account, `revoke-purge.md`) | edits the rules, moves `revision` on and, when a rule changed, matches every open item again |
+| the daemon (`internal/daemon/lease_held.go`) | `RematchOpenInboxItems` each time it begins to hold the writer lease, and again while it holds it when the rules are not the ones of its last re-match (`always-on-hub.md`) |
+
+An open item, for a re-match, is `status IN ('pending', 'snoozed') AND archived_at IS NULL`: a snoozed item comes back later and must follow the rules of then (`TestSnoozeEnds_FollowsCurrentRules`). A closed item cannot be reopened and is not matched again. A re-match reads the rules and the open items once, matches in memory and writes one `UPDATE` per distinct result and 500 ids, only for the rows whose result changed; it never touches `updated_at` (the clock of the 14-day archiving), `read_at` or anything else of the row. `BenchmarkRematchOpenInboxItems` (5,000 open items, 20 rules, every result changes) must stay under the 200 ms at which the lock log counts a transaction as slow; it measured about 30 ms in memory and about 55 ms on a file in WAL mode on an M5 Pro.
+
+The other places that write `inbox_items` need no matching: they change the status, priority, read mark, target link, snooze or `waiting_user_ids`, clear the text of a record deleted at its source, or write `target_due` rows. `TestInboxWriters_AreAllDecided` reads the Go sources and lists every `INSERT` and `UPDATE` of `inbox_items` by file and function with its decision, so a new writer fails it until somebody decides; it also fails on SQL that writes `inbox_items` in the Desktop's or the Kit's sources. Rows that arrive from the other host bring their result with them and are repaired by the daemon's re-match.
+
+Write transactions start `BEGIN IMMEDIATE`, so a detector, a save, a wipe and a re-match run one after another, and the last one always read the current rules: if a detector commits first, the save re-matches its item; if the save commits first, the detector reads the new rules. A failed match rolls the item's own write back (`TestRules_FailedMatchRollsTheItemBack`), the detector's watermark stays (INBOX-09) and the item is found again.
+
 ## What moved from Swift
 
 | Swift today | Go |
