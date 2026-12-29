@@ -184,7 +184,7 @@ var DefaultVersions = map[string]int{
 	WatchmanGoalJudge:          1,  // v1: Watchman goal judge — marks each Done-when criterion of a goal met, not met or open from the work's commits, tests, reviews and reports (strong tier; Go checks every evidence reference)
 	WatchmanJudge:              6,  // v6: a command the agent can run itself is no justified handoff (#1394); v5: a handoff is judged on whether the step needs the owner's hands; confirmation-only option labels are not claims (phase-1b triage); v4: a handed item gets one justified/unjustified verdict instead of grades (a handoff claiming an owner-only action done is unjustified); the §9.1 rubric (a recommended or reasonable other path is acceptable unless irreversible and contradicting the situation; release version, cheap reversible CI action, work order never bad alone; equal cases equal grades, with worked examples); D37 claims and unasked work are bad (ask #1486); v3: grades same/acceptable/bad per question, strong tier, sees the twin's confidence (ask #1423); v2: the situation is passed too; v1: same/different, light tier
 	WatchmanLabel:              4,  // v4: approving a behavior-inventory contract change is no longer "parked" (the twin decides it, ask #2196); v3: a merge is no longer parked (Watchman merges a session's PR itself after its Approve and green CI); v2: the reply is an array of objects — "category" only for items with need_category, plus "decision" (answers a question or proposal of the agent) and "parked" (push/rebase onto main, release, tag, TestFlight, an outward message, an inventory contract approval) for every item (ask #1486, D34); v1: Watchman learning — put each of the owner's past decisions in one of the eight categories (light tier)
-	WatchmanDraft:              1,  // v1: Watchman draft — a goal and acceptance criteria from a target or a session's first prompt (light tier; Go trims, dedupes and clips)
+	WatchmanDraft:              2,  // v2: also the session's linked targets, plan task titles, the owner's latest prompts and the agent's last report; v1: Watchman draft — a goal and acceptance criteria from a target or a session's first prompt (light tier; Go trims, dedupes and clips)
 	WatchmanRelevance:          1,  // v1: Watchman relevance — is an open task of an armed target still needed given what landed on main (light tier; Go closes it only on commits from the log)
 	WatchmanProfile:            1,  // v1: Watchman profile — distil a category's past owner decisions into at most 20 rules (strong tier)
 }
@@ -2119,12 +2119,19 @@ The user message holds one JSON object inside <data>…</data> with:
 - "text": the work's title or text (for a session without a task: the session's title).
 - "intent": what the work is meant to achieve, may be empty (for a session without a task: the owner's first prompt to the agent).
 
+It may also hold what the session already has; a field with nothing to say is left out, and a long one is cut:
+- "targets": the tasks the session works on, one per line with its status.
+- "plan_tasks": the task titles of the plan the work follows.
+- "owner_prompts": the owner's latest prompts to the agent, oldest first.
+- "last_report": the agent's last message to the owner.
+
 Return ONLY a JSON object (no markdown fences, no prose outside the JSON):
 
 {"goal": "<one line>", "criteria": ["<criterion>", …]}
 
 Rules:
 - "goal" is one plain sentence, at most 200 characters: the outcome the owner wants, not the steps.
+- What the owner wants comes from "text", "intent" and "owner_prompts"; a later prompt that changes the work wins over an earlier one. "targets" and "plan_tasks" show its extent. "last_report" is the agent's own account: it tells where the work stands and never adds a requirement.
 - "criteria" is the "Done when" list: 2 to 6 checkable statements, each a short sentence under 200 characters that someone could verify from the code, tests, a review or a merged change ("The CLI prints the draft as JSON", "Tests cover the failure path", "The change is merged"). One idea per criterion; no duplicates; no vague ones ("works well", "is clean").
 - Use only what the data says. Do not invent requirements, names or numbers. When the data is thin, draft fewer, more general criteria rather than guessing.
 - Write in the language of the data.

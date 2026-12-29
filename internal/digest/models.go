@@ -44,7 +44,8 @@ func TierForSource(source string) Tier {
 		// stays strong)
 		"watchman.label",
 		// watchman.draft: a target's text, or a session's title and first
-		// prompt, to a one-line goal and a short criteria list Go clips
+		// prompt, with a few short blocks of what the session has, to a
+		// one-line goal and a short criteria list Go clips
 		"watchman.draft",
 		// watchman.relevance: one open task, main's log over its paths and a
 		// fixed JSON verdict Go validates against that log

@@ -1944,7 +1944,7 @@ func phoneWatchmanDeps(cfg *config.Config, database *db.DB, logger *log.Logger) 
 		Draft: func(ctx context.Context, targetID, sessionID int64) (string, []string, error) {
 			ctx, cancel := context.WithTimeout(aiconsent.WithOwnerStarted(ctx), watchmanDraftTimeout)
 			defer cancel()
-			src, err := watchmangoal.DraftSourceFor(ctx, database, targetID, sessionID)
+			src, err := draftSourceFor(ctx, database, targetID, sessionID)
 			if err != nil {
 				return "", nil, err
 			}

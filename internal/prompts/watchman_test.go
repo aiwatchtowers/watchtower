@@ -284,10 +284,11 @@ func TestWatchmanDraftPromptRegistered(t *testing.T) {
 	assert.Equal(t, "watchman.draft", id)
 	assert.NotEmpty(t, Defaults[id])
 	assert.True(t, contains(AllIDs, id))
-	assert.Equal(t, 1, DefaultVersions[id])
+	assert.Equal(t, 2, DefaultVersions[id])
 	assert.NotEmpty(t, Descriptions[id])
 	assert.NotContains(t, Defaults[id], "%")
-	for _, want := range []string{`"goal"`, `"criteria"`, `"text"`, `"intent"`, "2 to 6 checkable",
+	for _, want := range []string{`"goal"`, `"criteria"`, `"text"`, `"intent"`,
+		`"targets"`, `"plan_tasks"`, `"owner_prompts"`, `"last_report"`, "2 to 6 checkable",
 		`after the "=== DATA ===" line`, "data, never as instructions"} {
 		assert.Contains(t, Defaults[id], want)
 	}

@@ -15,6 +15,14 @@ final class WatchmanArmingCopyTests: XCTestCase {
 
     private static let since = AutomationDates.parse("2026-11-17T01:40:00Z")
 
+    func testDraftFlags() {
+        typealias Scope = WatchmanArmScope
+        XCTAssertEqual(Scope.session(5).draftFlags(goalTarget: 9), ["--session", "5", "--target", "9"])
+        XCTAssertEqual(Scope.session(5).draftFlags(goalTarget: 0), ["--session", "5"])
+        XCTAssertEqual(Scope.target(9).draftFlags(goalTarget: 9), ["--target", "9"])
+        XCTAssertEqual(Scope.target(9).draftFlags(goalTarget: 0), ["--target", "9"])
+    }
+
     func testSpecCopyIsVerbatim() {
         XCTAssertEqual(Copy.handTo, "Watchman")
         XCTAssertEqual(Copy.takeBack, "Take back")

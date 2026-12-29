@@ -940,12 +940,11 @@ final class WatchmanCenter {
         goal.startDraft { [weak self] in await self?.draft(target: snapshot.goalTarget, scope: snapshot.scope) }
     }
 
-    /// `watchman goal draft` from the target, or from the session when it
-    /// has none (0). It writes nothing; nil when it failed.
+    /// `watchman goal draft` from the session and its target (0: none),
+    /// or from a target alone. It writes nothing; nil when it failed.
     func draft(target: Int64, scope: WatchmanArmScope) async -> WatchmanDraftedGoal? {
-        let source = (target == 0 ? scope : .target(target)).flags()
-        let outcome = await call(["watchman", "goal", "draft"] + source + ["--json"], origin: .owner,
-                                 timeout: Self.draftTimeout)
+        let outcome = await call(["watchman", "goal", "draft"] + scope.draftFlags(goalTarget: target) + ["--json"],
+                                 origin: .owner, timeout: Self.draftTimeout)
         guard outcome.failure == nil else { return nil }
         do {
             return try JSONDecoder().decode(WatchmanDraftedGoal.self, from: outcome.stdout)

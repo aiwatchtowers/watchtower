@@ -1040,6 +1040,15 @@ func TestReadPlan_StaysInTheCheckout(t *testing.T) {
 	}
 }
 
+// A plan past the goal draft's 512 KB still gives the check its last task.
+func TestReadPlan_KeepsOneMegabyte(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "plan.md"), make([]byte, 1<<20+1), 0o600))
+	text, err := readPlan(dir, "plan.md")
+	require.NoError(t, err)
+	assert.Len(t, text, 1<<20)
+}
+
 // A FIFO named as the plan is refused without being opened: an open of its
 // read end would block the relevance pass until a writer came (P2-14). (On
 // the old open-then-stat code this test never returns.)

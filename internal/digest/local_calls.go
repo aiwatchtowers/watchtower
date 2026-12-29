@@ -139,7 +139,7 @@ var localCalls = map[string]LocalCall{
 	"watchman.judge":           {Why: "a session's question with its answers, or a goal with its commits, test runs and reviews; earlier session text may quote raw content, an exception the design states openly"},
 	"watchman.label":           {Why: "the owner's past decisions in sessions"},
 	"watchman.profile":         {Why: "the owner's past decisions in sessions"},
-	"watchman.draft":           {Why: "a target's text, or a session's title and first prompt; earlier session text may quote raw content, an exception the design states openly"},
+	"watchman.draft":           {Why: "a target's text, or a session's title and first prompt, with the session's targets, plan task titles, latest prompts and last report; earlier session text may quote raw content, an exception the design states openly"},
 	"watchman.relevance":       {Why: "a target and a git log"},
 }
 
