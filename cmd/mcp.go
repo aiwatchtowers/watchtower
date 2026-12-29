@@ -440,8 +440,8 @@ func checkedChatBinding(database *db.DB, turn string, turnFunc func() string) (t
 			// 2026-12-29-watchman-manager §2.2): its list and budget (read
 			// again as each write's row is inserted), some tools as cards,
 			// no knowledge reads, armed sessions only.
-			binding.TurnGate = orchestrator.CheckinGate(access, database, turn)
-			binding.AdmitTx = orchestrator.CheckinAdmit(turn)
+			binding.TurnGate = orchestrator.CheckinGate(access, database, binding.ConversationID, turn)
+			binding.AdmitTx = orchestrator.CheckinAdmit(binding.ConversationID, turn)
 			binding.CardOnly, binding.ReadGate = orchestrator.CheckinCardOnly(access), orchestrator.CheckinReadGate(access)
 			binding.Unattended = true
 		}

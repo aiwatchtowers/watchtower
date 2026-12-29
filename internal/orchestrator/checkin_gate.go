@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"log"
 	"slices"
+	"strconv"
+	"strings"
 
 	"watchtower/internal/db"
 	"watchtower/internal/tools"
@@ -48,39 +50,122 @@ var ErrCheckinBudget = errors.New("budget of this check-in is spent")
 // CheckinGate is a check-in turn's Binding.TurnGate, WatchmanTurnGate's
 // counterpart for origin watchman: the turn's list (Allows), then its budget,
 // counted from the turn's own rows so a second MCP child of the turn shares
-// it. A refused, rejected or failed write is not counted. A count that cannot
-// be read refuses.
-func CheckinGate(a Access, d *db.DB, turnID string) func(tool string, args json.RawMessage) error {
+// it, then one write per tool and subject (checkinOncePerSubject). A refused,
+// rejected or failed write is not counted. Rows that cannot be read refuse.
+func CheckinGate(a Access, d *db.DB, conversationID int64, turnID string) func(tool string, args json.RawMessage) error {
 	return func(tool string, args json.RawMessage) error {
 		if err := a.Allows(tool, args); err != nil {
 			return err
 		}
-		return checkinBudgetLeft(d, turnID, 0)
+		rows, err := d.AgentActionsOfTurn(context.Background(), conversationID, turnID)
+		if err != nil {
+			return err //nolint:wrapcheck // names the turn
+		}
+		return checkinLimits(rows, 0, tool, args)
 	}
 }
 
 // CheckinAdmit is a check-in turn's Binding.AdmitTx: CheckinGate's limits read
 // again in the transaction that inserts the write's row (id), so of two calls
-// at once, in one process or two, only one takes the last place. A limit on
-// what the turn wrote before belongs here.
-func CheckinAdmit(turnID string) func(tx *sql.Tx, id int64, tool string, args json.RawMessage) error {
-	return func(tx *sql.Tx, id int64, _ string, _ json.RawMessage) error {
-		return checkinBudgetLeft(tx, turnID, id)
+// at once, in one process or two, only one takes the last place, or acts on
+// the subject. A limit on what the turn wrote before belongs here.
+func CheckinAdmit(conversationID int64, turnID string) func(tx *sql.Tx, id int64, tool string, args json.RawMessage) error {
+	return func(tx *sql.Tx, id int64, tool string, args json.RawMessage) error {
+		rows, err := db.AgentActionsOfTurnTx(context.Background(), tx, conversationID, turnID)
+		if err != nil {
+			return err //nolint:wrapcheck // names the turn
+		}
+		return checkinLimits(rows, id, tool, args)
 	}
 }
 
-// checkinBudgetLeft is ErrCheckinBudget once the turn has made CheckinBudget
-// writes, the row except (0 = none) not counted.
-func checkinBudgetLeft(q interface {
-	QueryRow(query string, args ...any) *sql.Row
-}, turnID string, except int64) error {
-	var used int
-	if err := q.QueryRow(`SELECT COUNT(*) FROM agent_actions
-		WHERE turn_id = ? AND id <> ? AND status NOT IN ('rejected', 'failed')`, turnID, except).Scan(&used); err != nil {
-		return fmt.Errorf("reading this check-in's budget: %w", err)
+// checkinLimits holds a write to the turn's rows: ErrCheckinBudget once it has
+// made CheckinBudget writes, then checkinOncePerSubject. The row except (0 =
+// none) is the write's own.
+func checkinLimits(rows []db.AgentAction, except int64, tool string, args json.RawMessage) error {
+	used := 0
+	for _, r := range rows {
+		if r.ID != except && r.Status != "rejected" && r.Status != "failed" {
+			used++
+		}
 	}
 	if used >= CheckinBudget {
 		return ErrCheckinBudget
+	}
+	return checkinOncePerSubject(rows, except, tool, args)
+}
+
+// CheckinSubject is what a check-in's write acts on; a slot makes at most one
+// write per tool and subject (checkinOncePerSubject). "" is a tool a check-in
+// does not call. Arguments that do not decode give subject 0 of their kind:
+// the tool's own validation refuses them.
+func CheckinSubject(tool string, args json.RawMessage) string {
+	var a struct {
+		SessionID int64  `json:"session_id"`
+		TargetID  int64  `json:"target_id"`
+		AskID     int64  `json:"ask_id"`
+		Channel   string `json:"channel"`
+	}
+	_ = json.Unmarshal(args, &a)
+	switch tool {
+	case "message_session", "watchman_agent_line", "restart_session", "stop_session", "close_session":
+		return fmt.Sprintf("session:%d", a.SessionID)
+	case "start_project_session", "update_target":
+		return fmt.Sprintf("target:%d", a.TargetID)
+	case "answer_ask":
+		return fmt.Sprintf("ask:%d", a.AskID)
+	case "watchman_channel_post":
+		// As agentbus.ParseChannel reads it: " target:05 " is target:5.
+		name := strings.TrimSpace(a.Channel)
+		if id, ok := strings.CutPrefix(name, "target:"); ok {
+			if n, err := strconv.ParseInt(id, 10, 64); err == nil {
+				name = fmt.Sprintf("target:%d", n)
+			}
+		}
+		return "channel:" + name
+	case "create_targets", goalSetTool, "watchman_instruction_set":
+		return "goal"
+	}
+	return ""
+}
+
+// The refusals of a write whose first call in the slot is not known to be
+// done: it started and has no result (executing, or settled as interrupted),
+// it was approved and not claimed (its child ended, or the apply lock was not
+// taken), or it is a card.
+var (
+	errCheckinUnknown   = errors.New("not repeated in this check-in: the first call started and its result is not known; do not report it as done")
+	errCheckinNotRun    = errors.New("not run in this check-in: it was approved but has not run; do not report it as done")
+	errCheckinCardWaits = errors.New("not run in this check-in: it waits for the owner's Approve; do not report it as done")
+)
+
+// checkinOncePerSubject refuses a write whose tool and subject one of the
+// turn's rows has already: the slot's rerun is a new model run and may word
+// the same write otherwise (spec 2026-12-29-watchman-manager §2.5). A failed
+// or rejected row does not count, except one settled as interrupted: its
+// write may have landed. Only an applied one is called done. The row except
+// (0 = none) is the write's own.
+func checkinOncePerSubject(rows []db.AgentAction, except int64, tool string, args json.RawMessage) error {
+	subject := CheckinSubject(tool, args)
+	for _, r := range rows {
+		if r.ID == except || r.Tool != tool || CheckinSubject(r.Tool, json.RawMessage(r.ArgsJSON)) != subject {
+			continue
+		}
+		done := r.Status
+		switch {
+		case r.Status == "executing", r.Status == "failed" && r.Error == InterruptedReason:
+			return errCheckinUnknown
+		case r.Status == "failed" || r.Status == "rejected":
+			continue
+		case r.Status == "approved":
+			return errCheckinNotRun
+		case r.Status == "pending":
+			return errCheckinCardWaits
+		case r.Status == "applied" && r.ResultJSON != "":
+			// Fenced as the first call's receipt was: a refusal is not.
+			done = Fence(tool+" result", r.ResultJSON)
+		}
+		return fmt.Errorf("already done in this check-in: %s", done)
 	}
 	return nil
 }
