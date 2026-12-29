@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** approved by the owner (ask #3274, screen 13 with it; the changes of 2026-12-28 to the migration rules and Tasks 1, 11 and 20, ask #1575; the changes of 2026-12-29 to Task 2 follow asks #1600 and #1588 and the spec approved in ask #1604; its §1.1 and §1.2 say how unknown messages are kept since this plan's review; Task 17 as rewritten for the new §4.1, ask #1594; the changes to Tasks 11, 12, 19 and 20 after Task 11's brainstorm are approved only once the merge of Task 11 is in the umbrella; before that ask the owner).
+**Status:** approved by the owner (ask #3274, screen 13 with it; the changes of 2026-12-28 to the migration rules and Tasks 1, 11 and 20, ask #1575; the changes of 2026-12-29 to Task 2 follow asks #1600 and #1588 and the spec approved in ask #1604; its §1.1 and §1.2 say how unknown messages are kept since this plan's review; Task 17 as rewritten for the new §4.1, ask #1594; **not approved yet:** decisions 30–32 and the changes to Tasks 11, 12, 19 and 20 after Task 11's brainstorm, ask #1656 and its next rounds).
 
 **Goal:** A new user sees only what is theirs: the Inbox is set up from their own words, unused modules look the same everywhere, a target is created as written, and help is one press away.
 
