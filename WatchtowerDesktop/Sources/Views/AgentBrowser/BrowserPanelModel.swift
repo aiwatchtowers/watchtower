@@ -20,6 +20,8 @@ final class BrowserPanelModel {
         case blocked(String)
         /// The page of this host was closed when the wheel returned.
         case closed(host: String)
+        /// The page of an owner's step was closed when the step ended.
+        case closedAfterStep
     }
 
     /// Who may act, as the line above the page tells it.
@@ -99,6 +101,7 @@ final class BrowserPanelModel {
         // The boundary is not observed; what it has for a page changes with these.
         _ = (browser.facts.shows, browser.facts.url)
         if let blocked = boundary.blockedURL { return .blocked(Self.host(of: blocked)) }
+        if boundary.isAfterOwnersStep { return .closedAfterStep }
         if let closed = boundary.closedURL { return .closed(host: Self.host(of: closed)) }
         guard let url = pageURL else { return .start }
         return .page(url: url, title: browser.facts.title)

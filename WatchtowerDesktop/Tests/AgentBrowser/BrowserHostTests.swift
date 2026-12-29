@@ -508,4 +508,270 @@ final class BrowserHostTests: XCTestCase {
         await host.stopBrowser(.session(space.session))
         _ = await changes.next()
     }
+
+    // MARK: - Connect runs
+
+    /// A connect run with a browser and a grant on it; the grant's id.
+    private func granted(_ run: Int64, _ host: BrowserHost, _ client: BrowserTestClient) async throws -> Int64 {
+        let id = try await client.ensure()
+        let grant = try space.grant(.connect(run), instance: id, granted: ["allowed.example.com"]).id
+        let answer = try await client.call("install_grant", args: #"{"grant_id":\#(grant),"cookies":[]}"#)
+        XCTAssertNil(answer.error)
+        return grant
+    }
+
+    func testEndedConnectRunGetsNoNewBrowser() async throws {
+        let host = try await started()
+        let client = try await space.connectClient(7, on: host)
+        _ = try await client.ensure()
+        host.endConnectRun(7)
+        // The client was let in before the end.
+        for cmd in ["ensure", "status", "read"] {
+            let answer = try await client.call(cmd)
+            XCTAssertEqual(answer.error?.code, .unknownKey, cmd)
+        }
+        XCTAssertFalse(host.connectRunHasBrowser(7))
+        host.registerConnectRun(7, token: BrowserWorkspace.token(7))
+        let late = try await BrowserTestClient(space.socket).hello(.connect(7), cwd: space.folder, token: BrowserWorkspace.token(7))
+        XCTAssertEqual(try code(late), .unknownKey)
+
+        // Stop, which nobody told the run about, ends it as well.
+        var ended: [Int64] = []
+        host.onConnectRunEnded = { ended.append($0) }
+        let other = try await space.connectClient(8, on: host)
+        _ = try await other.ensure()
+        await host.stopBrowser(.connect(8))
+        XCTAssertEqual(ended, [8])
+        let again = try await other.call("ensure")
+        XCTAssertEqual(again.error?.code, .unknownKey)
+    }
+
+    func testRunEndEndsTheConnectGrant() async throws {
+        let host = try await started()
+        var ended: [Int64] = []
+        host.onConnectRunEnded = { ended.append($0) }
+        let grant = try await granted(7, host, try await space.connectClient(7, on: host))
+        let instance = try XCTUnwrap(host.instance(for: .connect(7)))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: space.folders.path(grant)))
+        // A check of the database, which knows no connect run, ends nothing.
+        await host.recheck()
+        XCTAssertNil(instance.closed)
+        XCTAssertNil(try space.endedAt(grant))
+        host.endConnectRun(7)
+        XCTAssertEqual(instance.closed?.code, .closed)
+        XCTAssertFalse(host.connectRunHasBrowser(7))
+        try await eventually("the grant's row ends") { try space.endedAt(grant) != nil }
+        await eventually("its folder goes") { !FileManager.default.fileExists(atPath: space.folders.path(grant)) }
+        let first = try space.endedAt(grant)
+        space.now += 60
+        host.endConnectRun(7)
+        await host.recheck()
+        XCTAssertEqual(try space.endedAt(grant), first, "the first end stays")
+        XCTAssertEqual(ended, [], "whoever ends a run knows it")
+    }
+
+    /// The database refused the end: the browser is closed, the row follows at the next check.
+    func testRefusedEndOfAConnectGrantIsMadeUpFor() async throws {
+        let host = try await started()
+        let grant = try await granted(7, host, try await space.connectClient(7, on: host))
+        try space.execute("CREATE TRIGGER refuse BEFORE UPDATE ON browser_grants BEGIN SELECT RAISE(ABORT, 'no'); END")
+        host.endConnectRun(7)
+        await host.recheck()
+        XCTAssertNil(try space.endedAt(grant))
+        try space.execute("DROP TRIGGER refuse")
+        await host.recheck()
+        XCTAssertNotNil(try space.endedAt(grant))
+    }
+
+    func testTwoConnectRunsAreIndependent() async throws {
+        let host = try await started()
+        let first = try await space.connectClient(7, on: host), second = try await space.connectClient(8, on: host)
+        let swapped = try await BrowserTestClient(space.socket).hello(.connect(8), cwd: space.folder, token: BrowserWorkspace.token(7))
+        XCTAssertEqual(try code(swapped), .unknownKey)
+        let grants = [try await granted(7, host, first), try await granted(8, host, second)]
+        let one = try XCTUnwrap(host.instance(for: .connect(7))), two = try XCTUnwrap(host.instance(for: .connect(8)))
+        XCTAssertNotEqual(one.id, two.id)
+        XCTAssertFalse(one.webView.configuration.websiteDataStore === two.webView.configuration.websiteDataStore)
+        XCTAssertEqual([one.grant?.id, two.grant?.id], grants)
+        // The other run's grant is not taken.
+        let stolen = try await second.call("install_grant", args: #"{"grant_id":\#(grants[0]),"cookies":[]}"#)
+        XCTAssertNotNil(stolen.error)
+        XCTAssertEqual(two.grant?.id, grants[1])
+
+        host.sealConnectRun(7)
+        XCTAssertTrue(one.isSealed)
+        XCTAssertFalse(two.isSealed)
+        host.endConnectRun(7)
+        try await eventually("the first grant ends") { try space.endedAt(grants[0]) != nil }
+        XCTAssertNil(two.closed)
+        XCTAssertNil(try space.endedAt(grants[1]))
+        let answer = try await second.call("status")
+        XCTAssertNil(answer.error)
+    }
+
+    /// Retired and ended runs in the middle of a command: it is answered, and does nothing more.
+    func testRunEndsInTheMiddleOfACommand() async throws {
+        let gate = BrowserGate()
+        let host = try await started {
+            $0.handler = FakeHandler { request, _ in
+                await gate.pass()
+                return .success(request.id, .string("page text"))
+            }
+        }
+        let first = try await space.connectClient(7, on: host), second = try await space.connectClient(8, on: host)
+        _ = try await (first.ensure(), second.ensure())
+        async let retired = first.call("read")
+        async let ended = second.call("read")
+        await eventually("both run") { gate.arrived == 2 }
+        host.retireConnectRun(7)
+        host.endConnectRun(8)
+        gate.open()
+        for answer in try await [retired, ended] {
+            XCTAssertNil(answer.result)
+            XCTAssertEqual(answer.error?.code, .unknownKey)
+        }
+        XCTAssertTrue(host.connectRunHasBrowser(7), "the owner keeps the last page")
+        XCTAssertFalse(host.connectRunHasBrowser(8))
+    }
+
+    func testQuitEndsEveryConnectRun() async throws {
+        let host = try await started()
+        var grants: [Int64] = []
+        for run in [Int64(7), 8] { grants.append(try await granted(run, host, try await space.connectClient(run, on: host))) }
+        host.registerConnectRun(9, token: BrowserWorkspace.token(9))
+        host.retireConnectRun(8)
+        let instances = [Int64(7), 8].compactMap { host.instance(for: .connect($0)) }
+        host.stop()
+        for run in [Int64(7), 8, 9] {
+            XCTAssertFalse(host.connectRuns.standing(of: run, token: BrowserWorkspace.token(run)))
+            XCTAssertFalse(host.connectRunHasBrowser(run))
+        }
+        XCTAssertEqual(instances.count, 2)
+        XCTAssertTrue(instances.allSatisfy { $0.closed != nil })
+        // The rows are the next start's, which knows none of the runs.
+        let next = try await started()
+        for grant in grants { XCTAssertNotNil(try space.endedAt(grant)) }
+        let late = try await BrowserTestClient(space.socket).hello(.connect(7), cwd: space.folder, token: BrowserWorkspace.token(7))
+        XCTAssertEqual(try code(late), .unknownKey)
+        XCTAssertTrue(next.connectRuns.isEmpty)
+    }
+
+    func testNoSocketCommandRegistersAConnectRun() async throws {
+        let host = try await started()
+        let commands = [
+            BrowserWire.Command.ensure, BrowserWire.Command.installGrant, BrowserWire.Command.open, BrowserWire.Command.read,
+            BrowserWire.Command.act, BrowserWire.Command.eval, BrowserWire.Command.screenshot, BrowserWire.Command.loginOpen,
+            BrowserWire.Command.loginState, BrowserWire.Command.cookies, BrowserWire.Command.status, "register", "register_connect_run"
+        ]
+        let session = try await space.client()
+        for cmd in commands {
+            let client = try BrowserTestClient(space.socket)
+            let reply = await client.hello(.connect(7), cwd: space.folder, token: "tok-7")
+            XCTAssertEqual(try code(reply), .unknownKey, cmd)
+            // It sends the command all the same.
+            try? client.send(#"{"args":{"key":"connect:7","token":"tok-7"},"cmd":"\#(cmd)","id":1}"#)
+            let answer = await client.line()
+            XCTAssertNil(answer, cmd)
+            // Nor does somebody who was let in.
+            _ = try await session.call(cmd, args: #"{"key":"connect:7","token":"tok-7","run":7}"#)
+            XCTAssertTrue(host.connectRuns.isEmpty, cmd)
+            XCTAssertFalse(host.connectRunHasBrowser(7), cmd)
+        }
+    }
+
+    /// The agent of a connect run gets no script and no picture of the page, sealed or
+    /// not; a session or a chat has both as before.
+    func testConnectRunHasNoEvalAndNoScreenshot() async throws {
+        let handler = FakeHandler { request, _ in .success(request.id, .string(request.cmd)) }
+        let host = try await started { $0.handler = handler }
+        let run = try await space.connectClient(7, on: host)
+        let chat = try space.chat()
+        let others = [try await space.client(), try await space.client(.chat(chat), cwd: space.ownFolder(chat: chat))]
+        for client in others + [run] { _ = try await client.ensure() }
+        for cmd in ["eval", "screenshot"] {
+            let refusal = BrowserWire.Failure(.badArgs, "this connection's browser has no \(cmd)")
+            for isSealed in [false, true] {
+                if isSealed { host.sealConnectRun(7) } else { host.unsealConnectRun(7) }
+                let answer = try await run.call(cmd, args: #"{"js":"return 1"}"#)
+                XCTAssertEqual(answer.error, refusal, "\(cmd), sealed: \(isSealed)")
+                XCTAssertNil(answer.result)
+            }
+            for client in others {
+                let answer = try await client.call(cmd)
+                XCTAssertNil(answer.error, cmd)
+                XCTAssertEqual(answer.result, .string(cmd))
+            }
+        }
+        host.unsealConnectRun(7)
+        let read = try await run.call("read")
+        XCTAssertNil(read.error)
+        XCTAssertEqual(read.result, .string("read"))
+    }
+
+    /// Before a grant the page's end is no crash either: two steps in a row leave the browser.
+    func testOwnersStepsBeforeAGrantAreNoCrashes() async throws {
+        let host = try await started { $0.handler = FakeHandler { request, _ in .success(request.id, .string(request.cmd)) } }
+        var ended: [Int64] = []
+        host.onConnectRunEnded = { ended.append($0) }
+        let run = try await space.connectClient(7, on: host)
+        _ = try await run.ensure()
+        let instance = try XCTUnwrap(host.instance(for: .connect(7)))
+        for _ in 0..<2 {
+            let old = instance.webView, listener = try XCTUnwrap(old.navigationDelegate)
+            host.sealConnectRun(7)
+            host.unsealConnectRun(7)
+            XCTAssertFalse(instance.webView === old)
+            // Nor when the word of the old page's end comes late.
+            listener.webViewWebContentProcessDidTerminate?(old)
+        }
+        XCTAssertEqual(instance.crashes, 0)
+        XCTAssertTrue(host.connectRunHasBrowser(7))
+        XCTAssertEqual(ended, [])
+        let read = try await run.call("read")
+        XCTAssertNil(read.error)
+    }
+
+    /// A run without a token is none, and leaves its place to the one with the token.
+    func testEmptyTokenIsNotRegistered() async throws {
+        let host = try await started()
+        host.registerConnectRun(7, token: "")
+        XCTAssertTrue(host.connectRuns.isEmpty)
+        let early = try await BrowserTestClient(space.socket).hello(.connect(7), cwd: space.folder, token: "")
+        XCTAssertEqual(try code(early), .unknownKey)
+        host.registerConnectRun(7, token: BrowserWorkspace.token(7))
+        let late = try await BrowserTestClient(space.socket).hello(.connect(7), cwd: space.folder, token: BrowserWorkspace.token(7))
+        XCTAssertEqual(late, #"{"ok":true}"#)
+    }
+
+    /// The first token of a live run stays.
+    func testRegisteringALiveRunAgainKeepsItsToken() async throws {
+        let host = try await started()
+        let client = try await space.connectClient(7, on: host)
+        for token in ["other", BrowserWorkspace.token(7)] { host.registerConnectRun(7, token: token) }
+        _ = try await client.ensure()
+        let late = try await BrowserTestClient(space.socket).hello(.connect(7), cwd: space.folder, token: "other")
+        XCTAssertEqual(try code(late), .unknownKey)
+        _ = try await space.connectClient(7).ensure()
+    }
+
+    func testCrashedConnectBrowserReportsTheEnd() async throws {
+        let host = try await started()
+        var ended: [Int64] = []
+        host.onConnectRunEnded = { run in
+            XCTAssertFalse(host.connectRuns.isLive(run), "the run is over before anybody hears of it")
+            ended.append(run)
+        }
+        let grant = try await granted(7, host, try await space.connectClient(7, on: host))
+        let instance = try XCTUnwrap(host.instance(for: .connect(7)))
+        let view = instance.webView
+        view.navigationDelegate?.webViewWebContentProcessDidTerminate?(view)
+        XCTAssertEqual(ended, [])
+        XCTAssertTrue(host.connectRunHasBrowser(7))
+        view.navigationDelegate?.webViewWebContentProcessDidTerminate?(view)
+        XCTAssertEqual(ended, [7])
+        XCTAssertEqual(instance.closed?.code, .crashed)
+        XCTAssertFalse(host.connectRunHasBrowser(7))
+        XCTAssertFalse(host.connectRuns.standing(of: 7, token: BrowserWorkspace.token(7)))
+        try await eventually("the grant's row ends") { try space.endedAt(grant) != nil }
+    }
 }

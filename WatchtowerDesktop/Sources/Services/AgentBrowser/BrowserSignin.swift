@@ -6,7 +6,8 @@ struct BrowserSignin: Equatable, Sendable {
     enum State: String, Sendable { case open, done, cancelled }
 
     let host: String
-    /// What the owner was asked with: `ask:N` or `action:N`.
+    /// What the owner was asked with: `ask:N` or `action:N`; `connect:N` for a connect
+    /// run, whose assistant asks him in its own chat.
     let ref: String
     var state: State = .open
 }
@@ -43,7 +44,7 @@ extension BrowserCommands {
     /// The first sign-in stays, whoever asks next; the answer tells which it is.
     func loginOpen(_ args: LoginArguments, _ run: BrowserRun, _ grant: LiveGrant) async throws -> Answer {
         let instance = run.instance, boundary = run.boundary
-        guard args.ref.wholeMatch(of: #/(ask|action):[1-9]\d{0,18}/#) != nil else { throw Failure(.badArgs, "ref is ask:N or action:N") }
+        try Self.checkRef(args.ref, of: instance.key)
         guard let host = BrowserDomain.normalized(args.host), grant.covers(host: host), let url = signinAddress(host) else {
             throw Failure(.outsideGrant, "the sign-in is for a host outside what the owner granted")
         }
@@ -68,6 +69,16 @@ extension BrowserCommands {
         // sign-in address: the form is not sent again.
         if !isThere || restart == .ended { boundary.load(url) }
         return .fields(["host": .string(host), "ref": .string(args.ref)])
+    }
+
+    /// A run signs in only in its own browser.
+    private static func checkRef(_ ref: String, of key: BrowserKey) throws {
+        switch key {
+        case .session, .chat:
+            guard ref.wholeMatch(of: #/(ask|action):[1-9]\d{0,18}/#) != nil else { throw Failure(.badArgs, "ref is ask:N or action:N") }
+        case .connect:
+            guard ref == key.wire else { throw Failure(.badArgs, "ref is \(key.wire)") }
+        }
     }
 
     func loginState(_ args: LoginStateArguments, _ run: BrowserRun) async throws -> Answer {

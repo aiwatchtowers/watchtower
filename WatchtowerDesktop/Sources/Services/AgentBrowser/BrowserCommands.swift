@@ -18,6 +18,17 @@ final class BrowserCommands: BrowserCommandHandler {
     /// waits has to answer when the browser closes.
     var mayAct: (BrowserInstance, Duration) async -> Bool = { await $0.wheel.waitForAgent(timeout: $1) }
     static let wheelWait: Duration = .seconds(60)
+    /// The same for a connect run, whose MCP server ends a call before `wheelWait` is up.
+    /// Must equal Go's `browserwire.ConnectWheelWait`; `waits.json` pins both.
+    static let connectWheelWait: Duration = .seconds(10)
+
+    private static func wheelWait(for key: BrowserKey) -> Duration {
+        switch key {
+        case .session, .chat: wheelWait
+        case .connect: connectWheelWait
+        }
+    }
+
     /// Right before an event of the agent's (a seam for tests).
     var beforeInput: () -> Void = {}
     /// Right before the last check of the page that a command answers with (a seam for tests).
@@ -84,6 +95,7 @@ final class BrowserCommands: BrowserCommandHandler {
 
     func handle(_ req: BrowserWire.Request, on instance: BrowserInstance) async -> BrowserWire.Response {
         let script = ScriptStart()
+        let cuts = instance.cuts
         do {
             guard let work = try operation(req, script) else { throw Failure(.badArgs, "unknown command \(req.cmd)") }
             guard BrowserScripts.areThere else { throw BrowserScripts.missing }
@@ -104,6 +116,7 @@ final class BrowserCommands: BrowserCommandHandler {
                     // Only calls of this queue change the grant, so it holds to the end.
                     try checkGrant(grantID, of: instance)
                     guard await mayRun() else { return BrowserWire.Response?.none }
+                    try instance.checkCut(cuts)
                     // Not before: one may wait a minute for the owner's wheel.
                     let rest = stayAwake()
                     defer { rest() }
@@ -146,7 +159,8 @@ final class BrowserCommands: BrowserCommandHandler {
         let line = instance.actions
         let place = line.join()
         defer { line.leave(place) }
-        var (wheel, time) = (Self.wheelWait, budget)
+        let cuts = instance.cuts
+        var (wheel, time) = (Self.wheelWait(for: instance.key), budget)
         while true {
             if needsNoWheel() {
                 line.leave(place)
@@ -157,6 +171,8 @@ final class BrowserCommands: BrowserCommandHandler {
             var isFree = await mayAct(instance, max(wheel, .zero))
             if isFree { isFree = await line.waitForThoseBefore(place, until: asked + wheel) }
             if let closed = instance.closed { throw closed }
+            // Not once the wheel is back: what it was to do was for the page before.
+            try instance.checkCut(cuts)
             guard isFree else { throw Self.wheelRefusal(instance) }
             wheel -= asked.duration(to: .now)
             let queued = ContinuousClock.now
@@ -174,7 +190,8 @@ final class BrowserCommands: BrowserCommandHandler {
 
     /// Why the agent may not act in `instance` now.
     static func wheelRefusal(_ instance: BrowserInstance) -> Failure {
-        instance.wheel.signinOpen
+        if instance.isSealed { return BrowserInstance.sealed }
+        return instance.wheel.signinOpen
             ? Failure(.ownerWheel, "a sign-in is open in the browser; try again once the owner has ended it")
             : Failure(.ownerWheel, "the owner is using the browser, try again later")
     }

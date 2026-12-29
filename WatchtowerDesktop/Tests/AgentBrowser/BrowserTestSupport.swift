@@ -101,6 +101,9 @@ final class BrowserWorkspace {
                 action = try TestDatabase.insertAgentAction(
                     db, tool: "browser_grant", conversationID: id, status: granted == nil ? "pending" : "applied"
                 )
+            case .connect:
+                // Nobody is asked: the run's own row, granted from the start.
+                XCTAssertNotNil(granted, "a connect run's row has its grant")
             }
             try db.execute(sql: """
                 INSERT INTO browser_grants (ask_id, action_id, instance_key, instance_id, domains, granted_domains,
@@ -125,6 +128,23 @@ final class BrowserWorkspace {
 
     func execute(_ sql: String) throws {
         try pool.write { try $0.execute(sql: sql) }
+    }
+
+    /// The token the tests register connect run `run` with.
+    static func token(_ run: Int64) -> String { "tok-\(run)" }
+
+    /// A client let in as connect run `run`, which `host` knows from here on.
+    func connectClient(_ run: Int64, on host: BrowserHost) async throws -> BrowserTestClient {
+        host.registerConnectRun(run, token: Self.token(run))
+        return try await connectClient(run)
+    }
+
+    /// Another client of a run that is registered.
+    func connectClient(_ run: Int64) async throws -> BrowserTestClient {
+        let client = try BrowserTestClient(socket)
+        let reply = await client.hello(.connect(run), cwd: folder, token: Self.token(run))
+        XCTAssertEqual(reply, #"{"ok":true}"#)
+        return client
     }
 
     /// A client let in as the session (or as a chat, from its folder).
@@ -187,10 +207,13 @@ final class BrowserTestClient: @unchecked Sendable {
         }
     }
 
-    func hello(_ key: BrowserKey, cwd: String) async -> String? { await hello(wire: key.wire, cwd: cwd) }
+    func hello(_ key: BrowserKey, cwd: String, token: String? = nil) async -> String? {
+        await hello(wire: key.wire, cwd: cwd, token: token)
+    }
 
-    func hello(wire key: String, cwd: String, version: Int = BrowserWire.version) async -> String? {
-        try? send(#"{"cwd":"\#(cwd)","key":"\#(key)","pid":1,"v":\#(version)}"#)
+    func hello(wire key: String, cwd: String, version: Int = BrowserWire.version, token: String? = nil) async -> String? {
+        let token = token.map { #""token":"\#($0)","# } ?? ""
+        try? send(#"{"cwd":"\#(cwd)","key":"\#(key)","pid":1,\#(token)"v":\#(version)}"#)
         return await line()
     }
 
