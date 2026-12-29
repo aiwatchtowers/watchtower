@@ -193,7 +193,9 @@ func finishes(t *db.Target, a updateTargetArgs, move *columnMove) bool {
 // withGoalRollup runs a goal chat's board write in tx and refuses what its
 // status rollup (PROJ-05) did to the targets above it, so the caller's
 // transaction rolls back: an open target it closed, if only until a later step
-// of the same write, and in a check-in a target it moved whose last move was the
+// of the same write; one it dismissed, closed before or not, that is over an
+// open target when the write is done (the rollup never opens a dismissed
+// parent again); and in a check-in a target it moved whose last move was the
 // owner's (that would empty his block too) or that stood in a column (which
 // the move clears). It reads the status history the write left, not a copy of
 // the rollup's rules. A refusal is permanent: a Retry of the row would not be
@@ -220,10 +222,16 @@ func withGoalRollup(ctx context.Context, tx *sql.Tx, b Binding, target int64, wr
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT h.target_id, h.from_status, h.to_status,
 			COALESCE((SELECT p.actor = ? AND p.from_status IS NOT NULL FROM target_status_history p
-				WHERE p.target_id = h.target_id AND p.id <= ? ORDER BY p.id DESC LIMIT 1), 0)
+				WHERE p.target_id = h.target_id AND p.id <= ? ORDER BY p.id DESC LIMIT 1), 0),
+			h.to_status = 'dismissed' AND EXISTS (
+				WITH RECURSIVE down(id, status) AS (
+					SELECT id, status FROM targets WHERE parent_id = h.target_id AND project_id = ?
+					UNION
+					SELECT t.id, t.status FROM targets t JOIN down ON t.parent_id = down.id WHERE t.project_id = ?
+				) SELECT 1 FROM down WHERE status NOT IN ('done', 'dismissed'))
 		FROM target_status_history h
 		WHERE h.id > ? AND h.from_status IS NOT NULL AND h.target_id != ?
-		ORDER BY h.id`, db.ActorOwner, before, before, target)
+		ORDER BY h.id`, db.ActorOwner, before, b.WorkbenchID, b.WorkbenchID, before, target)
 	if err != nil {
 		return fmt.Errorf("reading what the write moved: %w", err)
 	}
@@ -231,8 +239,8 @@ func withGoalRollup(ctx context.Context, tx *sql.Tx, b Binding, target int64, wr
 	for rows.Next() {
 		var id int64
 		var from, to string
-		var owners bool
-		if err := rows.Scan(&id, &from, &to, &owners); err != nil {
+		var owners, overOpen bool
+		if err := rows.Scan(&id, &from, &to, &owners, &overOpen); err != nil {
 			return fmt.Errorf("reading what the write moved: %w", err)
 		}
 		if b.Unattended && owners {
@@ -243,6 +251,9 @@ func withGoalRollup(ctx context.Context, tx *sql.Tx, b Binding, target int64, wr
 		}
 		if closedStatus(to) && !closedStatus(from) {
 			return Permanent(&ValidationError{Msg: fmt.Sprintf("this would make target #%d %s; Watchman cannot finish a task", id, to)})
+		}
+		if overOpen {
+			return Permanent(&ValidationError{Msg: fmt.Sprintf("this would leave target #%d dismissed over an open task; open the task where it is first, then move it", id)})
 		}
 	}
 	if err := rows.Err(); err != nil {

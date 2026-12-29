@@ -497,6 +497,38 @@ func TestWatchmanUpdateTarget_ClosedStaysClosedAbove(t *testing.T) {
 	assert.Equal(t, "dismissed", fx.target(t, fx.task).Status)
 }
 
+// TestWatchmanUpdateTarget_NoOpenTaskUnderDismissed: a dropped task moved under
+// a finished one and opened by the same call would turn that parent from done
+// to dismissed, which no later change derives again (PROJ-05), and stay open
+// under it. The call is undone, whether or not the goal follows the parent; the
+// move alone goes through.
+func TestWatchmanUpdateTarget_NoOpenTaskUnderDismissed(t *testing.T) {
+	for _, goal := range []string{"done", "in_progress"} {
+		t.Run("goal "+goal, func(t *testing.T) {
+			fx := newGoalBoardFx(t)
+			if goal != "done" {
+				db.SeedTestWorkbenchTarget(t, fx.d, fx.a, sql.NullInt64{Int64: fx.goal, Valid: true}, "Keeps the goal open")
+			}
+			parent, dropped := fx.other, fx.task
+			require.NoError(t, fx.d.UpdateTargetStatus(int(parent), "done"))
+			require.NoError(t, fx.d.UpdateTargetStatus(int(dropped), "dismissed"))
+			require.Equal(t, goal, fx.target(t, fx.goal).Status)
+
+			fx.undone(t, fx.ownerTurn(), "update_target", map[string]any{"target_id": dropped, "parent_id": parent, "status": "todo"},
+				"dismissed over an open task")
+
+			assert.Equal(t, goal, fx.target(t, fx.goal).Status)
+			assert.Equal(t, "done", fx.target(t, parent).Status)
+			got := fx.target(t, dropped)
+			assert.Equal(t, "dismissed", got.Status)
+			assert.Equal(t, fx.goal, got.ParentID.Int64)
+
+			fx.applied(t, fx.ownerTurn(), "update_target", map[string]any{"target_id": dropped, "parent_id": parent})
+			assert.Equal(t, "dismissed", fx.target(t, parent).Status)
+		})
+	}
+}
+
 // TestWatchmanUpdateTarget_HardLimitTextRefused: no text either tool writes may
 // name an act that is the owner's.
 func TestWatchmanUpdateTarget_HardLimitTextRefused(t *testing.T) {
