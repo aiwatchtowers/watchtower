@@ -74,7 +74,6 @@ final class AppState {
     @ObservationIgnored private(set) lazy var readinessCenter = ReadinessCenter(
         environment: readinessEnvironmentOverride ?? makeLiveReadinessEnvironment()
     )
-
     @ObservationIgnored private(set) lazy var modules = makeModuleStateStore() // Try, Remove, Bring Back (`AppState+Modules`)
 
     /// The Home snapshot and the Getting ready memory, here so a read
