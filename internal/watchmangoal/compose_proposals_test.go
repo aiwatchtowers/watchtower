@@ -101,6 +101,9 @@ func TestWatchmanCompose_LinesSayWhatBecameOfThem(t *testing.T) {
 	_, err = e.d.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, client_key) VALUES (?, 'assistant', 'n', 1, ?)`,
 		e.b.ConversationID, db.WatchmanLineChatKey(waiting, "held:prompt_has_text"))
 	require.NoError(t, err)
+	_, err = e.d.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, client_key) VALUES (?, 'assistant', 'n', 1, ?)`,
+		e.b.ConversationID, db.WatchmanLineChatKey(waiting, "held:agent_busy"))
+	require.NoError(t, err)
 
 	system, user, data := composed(t, e.d, e.b.ConversationID, "t1", "Did it arrive?", true)
 	require.Len(t, data.Lines, 3)
@@ -108,8 +111,32 @@ func TestWatchmanCompose_LinesSayWhatBecameOfThem(t *testing.T) {
 	assert.Equal(t, "left_goal", data.Lines[0].Reason)
 	assert.Equal(t, "delivered", data.Lines[1].State)
 	assert.Equal(t, "queued", data.Lines[2].State)
-	assert.Equal(t, "prompt_has_text", data.Lines[2].WaitingFor)
+	assert.Equal(t, []string{"prompt_has_text", "agent_busy"}, data.Lines[2].HeldBy)
+	assert.Empty(t, data.Lines[2].LeftPromptAt)
 	assert.NotContains(t, user, "secret words")
 	assert.Contains(t, system, "say queued, never sent or received")
-	assert.Contains(t, system, "except delivery_unknown and unknown_after_restart")
+	assert.Contains(t, system, "except delivery_unknown, unknown_after_restart and not_running")
+}
+
+// TestWatchmanCompose_TypedLineAndTheCap: a line typed without Return says so
+// and when it left the input; the newest maxChatLines are shown, oldest first.
+func TestWatchmanCompose_TypedLineAndTheCap(t *testing.T) {
+	e := newChatEnv(t)
+	var ids []int64
+	for range maxChatLines + 2 {
+		id, err := e.d.InsertSessionMessage(t.Context(), db.SessionMessage{WorkbenchID: e.wb, Kind: "message", Text: "x",
+			GoalTargetID: sql.NullInt64{Int64: e.target, Valid: true}})
+		require.NoError(t, err)
+		ids = append(ids, id)
+	}
+	typed := ids[len(ids)-1]
+	require.NoError(t, e.d.SettleSessionMessage(t.Context(), typed, db.SessionMessageDelivered, db.SessionMessageTypedNotSubmitted, time.Now()))
+	require.NoError(t, e.d.ClearPromptFlag(t.Context(), typed, time.Now()))
+	_, _, data := composed(t, e.d, e.b.ConversationID, "t1", "Hi", true)
+	require.Len(t, data.Lines, maxChatLines)
+	assert.Equal(t, ids[2], data.Lines[0].MessageID)
+	last := data.Lines[maxChatLines-1]
+	assert.Equal(t, typed, last.MessageID)
+	assert.Equal(t, db.SessionMessageTypedNotSubmitted, last.Reason)
+	assert.NotEmpty(t, last.LeftPromptAt)
 }

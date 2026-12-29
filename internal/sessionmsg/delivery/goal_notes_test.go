@@ -153,7 +153,7 @@ func TestGoalNotes_NoChatNoNote(t *testing.T) {
 func TestGoalNotes_OnlyAnUnknownPasteMayHaveArrived(t *testing.T) {
 	for reason, unknown := range map[string]bool{
 		sessionmsg.ReasonDeliveryUnknown: true, sessionmsg.ReasonUnknownAfterRestart: true,
-		sessionmsg.ReasonLeftGoal: false, sessionmsg.ReasonNotRunning: false, sessionmsg.ReasonCannotType: false,
+		sessionmsg.ReasonLeftGoal: false, sessionmsg.ReasonCannotType: false,
 		sessionmsg.ReasonExpired: false, sessionmsg.ReasonPromptNotCleared: false, sessionmsg.ReasonTooLarge: false,
 	} {
 		text := goalFailedText("session #7", reason)
@@ -169,7 +169,7 @@ func TestGoalNotes_ANewHoldIsTold(t *testing.T) {
 	conv := g.chat(t)
 	id := g.agentLine(t)
 	g.now = time.Now().Add(goalHoldTold + time.Second)
-	for _, hold := range []string{"agent_busy", "needs_approval", "agent_busy", ""} {
+	for _, hold := range []string{"", "agent_busy", "needs_approval", "agent_busy", ""} {
 		g.del.init()
 		g.del.noteHold(id, hold)
 		g.del.noteGoalLines(t.Context())
@@ -178,8 +178,8 @@ func TestGoalNotes_ANewHoldIsTold(t *testing.T) {
 	for _, n := range g.notes(t, conv) {
 		keys = append(keys, n.key)
 	}
-	assert.Equal(t, []string{db.WatchmanLineChatKey(id, "held:agent_busy"), db.WatchmanLineChatKey(id, "held:needs_approval"),
-		db.WatchmanLineChatKey(id, "held:other")}, keys)
+	assert.Equal(t, []string{db.WatchmanLineChatKey(id, "held:other"), db.WatchmanLineChatKey(id, "held:agent_busy"),
+		db.WatchmanLineChatKey(id, "held:needs_approval")}, keys)
 }
 
 // TestGoalNotes_TypedAndGoneIsStillTold: the input emptied (the run ended)
@@ -194,4 +194,29 @@ func TestGoalNotes_TypedAndGoneIsStillTold(t *testing.T) {
 	g.del.init()
 	g.del.noteGoalLines(t.Context())
 	require.Len(t, g.notes(t, conv), 1)
+}
+
+// TestGoalNotes_NotRunningPromisesNothing: the run may have ended after the
+// paste, so the note does not say that nothing was typed.
+func TestGoalNotes_NotRunningPromisesNothing(t *testing.T) {
+	text := goalFailedText("session #7", sessionmsg.ReasonNotRunning)
+	assert.Contains(t, text, "not running")
+	assert.NotContains(t, text, "Nothing was typed")
+}
+
+// TestGoalNotes_MessageSessionLineWithAnUnreadableHost: a message_session
+// line is told too, without the relay's header, also in a tick that cannot
+// read the host.
+func TestGoalNotes_MessageSessionLineWithAnUnreadableHost(t *testing.T) {
+	g := newGoalWorld(t)
+	conv := g.chat(t)
+	id, _, err := sessionmsg.SendFromOwnerChat(t.Context(), g.d, g.live, g.wb, g.to, "and the lint", sessionmsg.Goal{TargetID: g.goal})
+	require.NoError(t, err)
+	require.NoError(t, g.d.FailQueuedSessionMessage(t.Context(), id, sessionmsg.ReasonLeftGoal))
+	g.now = time.Now()
+	g.port.runsErr = assert.AnError
+	g.del.Tick(t.Context())
+	notes := g.notes(t, conv)
+	require.Len(t, notes, 1)
+	assert.Contains(t, notes[0].text, "\n\n> and the lint")
 }

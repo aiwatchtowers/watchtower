@@ -61,7 +61,7 @@ func (d *Deliverer) noteGoalLines(ctx context.Context) {
 		if stage == "" || l.has(stage) {
 			continue
 		}
-		if quoted := strings.Join(strings.Fields(l.text), " "); quoted != "" {
+		if quoted := strings.Join(strings.Fields(strings.TrimPrefix(l.text, sessionmsg.OwnerChatHeader)), " "); quoted != "" {
 			text += "\n\n> " + textutil.Truncate(quoted, maxNoteLineRunes, "…")
 		}
 		if err := d.DB.WithTx(func(tx *sql.Tx) error {
@@ -128,7 +128,11 @@ func (d *Deliverer) goalNote(l goalLine) (stage, text string) {
 		if err != nil || d.now().Sub(at) < goalHoldTold {
 			return "", ""
 		}
-		hold := cmp.Or(d.holdOf(l.id), holdOther)
+		hold := d.holdOf(l.id)
+		if hold == "" && len(l.told) > 0 {
+			return "", "" // not looked at since a restart: what was told stands
+		}
+		hold = cmp.Or(hold, holdOther)
 		return "held:" + hold, fmt.Sprintf("**Not delivered yet:** the line to %s is waiting. %s", to, goalHoldText(hold))
 	}
 	return "", ""
@@ -166,7 +170,10 @@ func goalFailedText(to, reason string) string {
 	case sessionmsg.ReasonLeftGoal:
 		why = "the session left this goal before the line could go in (taken back, closed or moved)"
 	case sessionmsg.ReasonNotRunning:
-		why = "the session is not running"
+		// The run may have ended between the paste and its Return
+		// (sessionhost.ReturnLost), so this promises nothing about the paste.
+		return fmt.Sprintf("**Not delivered:** the line to %s did not go in: the session is not running. "+
+			"If it stopped just now, check it before sending the line again.", to)
 	case sessionmsg.ReasonNotFound, sessionmsg.ReasonNotAPeer:
 		why = "the session is gone from this project"
 	case sessionmsg.ReasonPromptNotCleared:
