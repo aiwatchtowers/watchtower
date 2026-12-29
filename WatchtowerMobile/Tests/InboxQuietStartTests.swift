@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import WatchtowerInterface
 import XCTest
 @testable import WatchtowerMobile
@@ -82,7 +83,9 @@ final class InboxQuietStartTests: XCTestCase {
         XCTAssertTrue(group.isOpen)
         XCTAssertEqual(group.label, "▾ Folded by your rules · 252")
         XCTAssertEqual(open.parts.last?.id, "folded", "still last")
-        XCTAssertEqual(group.rows.map(\.title), ["Colleague B in #release", "Colleague C in #release"])
+        XCTAssertEqual(group.rows.map(\.title), [
+            "Done, the notes are in the release thread.", "Reacted to your release summary"
+        ], "the message, as Go titles the item")
         // The title, then the rule's label as the second line: no step, no status between them.
         XCTAssertEqual(group.rows.map(\.detail), ["Thread replies in #release", "Reactions in #release"])
         XCTAssertEqual(group.rows.map(\.metaItems), [[], []])
@@ -106,6 +109,75 @@ final class InboxQuietStartTests: XCTestCase {
         XCTAssertEqual(request.target, Seed.foldedCard)
         XCTAssertEqual(request.params.refID, 800)
         XCTAssertEqual(request.params.refVerb, .snooze)
+    }
+
+    /// The row's detail: Go's folded card has no list row for it, so who and the text come from its typed item
+    /// ("who · where" and the message), and Reply…, Done and Snooze act on that message.
+    func testAFoldedRowOpensItsMessage() async throws {
+        let hub = FakeInboxHub(feed: Seed.foldedFeed(now: now, total: 3, sent: 3))
+        let center = try await startedInboxCenter(hub)
+        let card = try XCTUnwrap(center.card(Seed.foldedCard))
+        XCTAssertTrue(card.refFacts.allSatisfy { $0.title.isEmpty && $0.subtitle.isEmpty }, "as Go sends them: no words in the facts")
+        guard case let .document(document) = ArtifactDocument.decode(card.blocks) else { return XCTFail("the note reads") }
+        XCTAssertTrue(card.refFacts.allSatisfy { InboxRowDetailModel.row($0, in: document) == nil }, "the note lists no row")
+
+        func open(_ id: Int64) throws -> (card: InboxCardModel, row: InboxRefRowModel, detail: InboxRowDetailModel) {
+            try XCTUnwrap(InboxRowDetailView.found(
+                center: center, cardID: Seed.foldedCard, rowKey: "inbox_item:\(id)", grants: .all, now: now
+            ))
+        }
+        let first = try open(800)
+        XCTAssertEqual(first.detail.who, "Colleague B · #release")
+        XCTAssertEqual(first.detail.initials, "CB")
+        XCTAssertEqual(first.detail.text, "Done, the notes are in the release thread.")
+        XCTAssertEqual(first.detail.openTitle, "Open in Slack ↗")
+        XCTAssertNil(first.detail.badge)
+        XCTAssertEqual(try open(801).detail.who, "Colleague C · #release", "each row its own item")
+        XCTAssertEqual(try open(801).detail.text, "Reacted to your release summary")
+
+        // The bar's three verbs, each on its own row: a press makes its row busy.
+        XCTAssertTrue(first.row.canReply)
+        XCTAssertTrue(first.row.menu.contains(.resolve))
+        XCTAssertTrue(first.row.menu.contains(.snooze))
+        let actions = InboxRefRowActions(center: center, card: first.card, now: now, onReply: { _ in }, openURL: { _ in })
+        actions.press(.resolve, first.row)
+        try await pollBounded({ hub.requests.count == 1 }, "Done went out")
+        actions.press(.snooze, try open(801).row, snooze: .day)
+        try await pollBounded({ hub.requests.count == 2 }, "Snooze went out")
+        let reply = Task { [row = try open(802).row] in
+            await InboxReplySheet.send("Thanks, noted.", center: center, cardID: Seed.foldedCard, row: row)
+        }
+        try await pollBounded({ hub.requests.count == 3 }, "Reply went out")
+        reply.cancel()
+        let sent = hub.requests
+        XCTAssertEqual(sent.map(\.target), Array(repeating: Seed.foldedCard, count: 3))
+        XCTAssertEqual(sent.map(\.params.refKind), [.inboxItem, .inboxItem, .inboxItem])
+        XCTAssertEqual(sent.map(\.params.refID), [800, 801, 802])
+        XCTAssertEqual(sent.map(\.verb), [.ref, .ref, .replyPropose])
+        XCTAssertEqual(sent.map(\.params.refVerb), [.resolve, .snooze, nil])
+        XCTAssertEqual(sent[1].params.until, InboxSnooze.day.until(from: now))
+        XCTAssertEqual(sent[2].params.text, "Thanks, noted.")
+    }
+
+    /// The folded card exactly as Go builds it (`internal/inboxfeed/testdata/inbox_feed_cases.json`, read through
+    /// `#filePath` as `InboxBriefHistoryTests` reads its record): its row opens with a name and its text.
+    func testGosOwnFoldedCardOpens() throws {
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let data = try Data(contentsOf: repo.appendingPathComponent("internal/inboxfeed/testdata/inbox_feed_cases.json"))
+        let cases = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
+        let cards = cases.compactMap { ($0["expect"] as? [String: Any])?["cards"] as? [[String: Any]] }.joined()
+        let raw = try XCTUnwrap(cards.first { $0["id"] as? String == Seed.foldedCard }, "a case with folded items")
+        let card = try JSONDecoder().decode(InboxCard.self, from: JSONSerialization.data(withJSONObject: raw))
+        let item = try XCTUnwrap(card.legacy?.items.first)
+        let center = InboxCenter.detached()
+        center.showForTour(feed: Feed(v: 1, builtAt: "", folders: [], cards: [card]))
+        let found = try XCTUnwrap(InboxRowDetailView.found(
+            center: center, cardID: card.id, rowKey: "inbox_item:\(item.id)", grants: .all, now: now
+        ))
+        XCTAssertFalse(found.detail.who.isEmpty)
+        XCTAssertEqual(found.detail.who, item.subtitle)
+        XCTAssertFalse(found.detail.text.isEmpty)
+        XCTAssertEqual(found.detail.text, item.title)
     }
 
     func testMoreFoldedOnTheMacLine() throws {
@@ -145,6 +217,85 @@ final class InboxQuietStartTests: XCTestCase {
         XCTAssertFalse(center.listFoldedOpen)
         XCTAssertFalse(center.listOlderOpen)
         XCTAssertEqual(center.listFilter, .all)
+    }
+
+    func testFoldedGroupStaysOpenOverAFilterChange() throws {
+        let center = InboxCenter.detached()
+        let feed = try feedWithFolded()
+        center.showForTour(feed: feed)
+        center.listFoldedOpen = true
+        // A publish under a filter that never draws the group: All still has it.
+        for filter in [InboxListFilter.needsApproval, .waitingForMe, .folder(Seed.releaseID)] {
+            center.listFilter = filter
+            center.showForTour(feed: feed)
+            XCTAssertTrue(center.listFoldedOpen, "\(filter)")
+        }
+        // All itself lost it, whatever the filter: closed.
+        center.showForTour(feed: Seed.feed(now: now))
+        XCTAssertFalse(center.listFoldedOpen)
+        // The Older fold keeps its own rule: another filter's feed closes it.
+        center.listFilter = .all
+        center.showForTour(feed: Seed.olderFoldFeed(now: now))
+        center.listOlderOpen = true
+        center.listFilter = .waitingForMe
+        center.showForTour(feed: Seed.olderFoldFeed(now: now))
+        XCTAssertFalse(center.listOlderOpen)
+    }
+
+    /// The drawn list: All, Needs approval and All again leave the group open.
+    func testTheDrawnFoldedGroupStaysOpenOverAFilterChange() async throws {
+        HostedStack.setAccessibilityAutomation(true)
+        defer { HostedStack.setAccessibilityAutomation(false) }
+        let center = InboxCenter.detached()
+        center.showForTour(feed: try feedWithFolded(total: 450))
+        center.listFoldedOpen = true
+        let root = try await WorkbenchHostedDemo.root(self)
+        let host = HostedStack(FilteredList(center: center, now: now), env: root.env, linking: root.linking)
+        defer { host.close() }
+        func shows(_ text: String) -> Bool {
+            host.pump { HostedStack.accessibilityLabels(in: host.window).contains { $0.contains(text) } }
+        }
+        XCTAssertTrue(shows("448 more on your Mac"), "open under All")
+        center.listFilter = .needsApproval
+        XCTAssertTrue(host.pump {
+            !HostedStack.accessibilityLabels(in: host.window).contains { $0.contains("Folded by your rules") }
+        }, "no group under Needs approval")
+        XCTAssertTrue(center.listFoldedOpen)
+        center.listFilter = .all
+        XCTAssertTrue(shows("448 more on your Mac"), "still open back under All")
+        XCTAssertTrue(center.listFoldedOpen)
+    }
+
+    /// The root's list under the center's own filter, as `InboxRootScreen` draws it.
+    private struct FilteredList: View {
+        let center: InboxCenter
+        let now: Date
+
+        var body: some View {
+            if let feed = center.feed {
+                InboxRootList(
+                    center: center, feed: feed, inputs: InboxInputs(capability: "on", hubName: "Acme Mac", grants: .all, now: now),
+                    filter: center.listFilter
+                )
+            }
+        }
+    }
+
+    /// Every folded row answered here: All has no group left, so it is closed.
+    func testFoldedGroupClosesOnceItsLastRowIsAnswered() async throws {
+        let hub = FakeInboxHub(feed: Seed.foldedFeed(now: now, total: 1, sent: 1))
+        let center = try await startedInboxCenter(hub)
+        center.listFoldedOpen = true
+        let model = InboxCardModel(
+            card: try XCTUnwrap(center.card(Seed.foldedCard)), platform: .phone, grants: .all, blocksReadable: true, now: now
+        )
+        let row = try XCTUnwrap(model.refRows.first)
+        let press = Task { await center.press { row.request(.resolve, cardID: Seed.foldedCard, requestID: $0) } }
+        try await pollBounded({ hub.requests.count == 1 }, "Done went out")
+        hub.transport.settle(actionID: "act-1", .applied(result: nil))
+        await press.value
+        XCTAssertTrue(center.hidden.isHidden(row.key))
+        XCTAssertFalse(center.listFoldedOpen)
     }
 
     func testFoldedAddsNothingToAnyCount() throws {

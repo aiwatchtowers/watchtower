@@ -153,7 +153,9 @@ enum InboxPlanTime {
 
 /// A ref row's detail (mockup §2c): who with the age badge, the text, the link out, and the row's verbs in the bottom
 /// bar — Snooze ▾, Reply…, Done. From the row as the card's document draws it: its title whole as who ("Colleague A
-/// in #release-acme", never parsed: Go's display string), its subtitle as the text.
+/// in #release-acme", never parsed: Go's display string), its subtitle as the text. A row the document does not list
+/// ("Folded by your rules", whose document is a note) reads the card's typed item, which holds them the other way
+/// round: the message as its title, "who · where" as its subtitle.
 struct InboxRowDetailModel: Equatable {
     let who: String
     let initials: String
@@ -162,12 +164,20 @@ struct InboxRowDetailModel: Equatable {
     /// "Open in Slack ↗"; nil without a link.
     let openTitle: String?
 
-    init(row: InboxRefRowModel, document: ArtifactDocument?) {
-        let drawn = document.flatMap { Self.row(row.facts, in: $0) }
-        who = drawn?.title ?? ""
-        initials = PhoneArtifactLayout.initials(who)
-        badge = drawn?.badge
-        text = drawn?.subtitle ?? ""
+    init(row: InboxRefRowModel, document: ArtifactDocument?, legacy: LegacySection? = nil) {
+        if let drawn = document.flatMap({ Self.row(row.facts, in: $0) }) {
+            who = drawn.title
+            initials = PhoneArtifactLayout.initials(who)
+            badge = drawn.badge
+            text = drawn.subtitle ?? ""
+        } else {
+            let item = legacy?.items.first { $0.refKind == row.facts.kind && $0.id == row.facts.id }
+            who = item?.subtitle ?? ""
+            // Of the name alone: "boris · #release" is "B", not "B·".
+            initials = PhoneArtifactLayout.initials(who.components(separatedBy: " · ").first ?? "")
+            badge = nil
+            text = item?.title ?? ""
+        }
         openTitle = row.facts.link.isEmpty ? nil : InboxPhoneText.openInDetail(InboxText.openLabel(trigger: row.facts.triggerType))
     }
 
@@ -223,7 +233,7 @@ struct InboxRowDetailView: View {
         let model = InboxCardModel(card: card, platform: .phone, grants: grants, blocksReadable: true, now: now, hidden: center.hidden)
         guard let row = model.refRows.first(where: { $0.key == rowKey }) else { return nil }
         let document: ArtifactDocument? = if case let .document(document) = ArtifactDocument.decode(card.blocks) { document } else { nil }
-        return (model, row, InboxRowDetailModel(row: row, document: document))
+        return (model, row, InboxRowDetailModel(row: row, document: document, legacy: card.legacy))
     }
 
     @ViewBuilder

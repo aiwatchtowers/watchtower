@@ -317,7 +317,8 @@ struct InboxRootList: View {
     var body: some View {
         // The Older fold under All (Home switches §8) is the center's `listOlderOpen`, so a fold keeps a card opened
         // from it on screen: closed on every launch, never remembered (C18); it closes again once the list has no
-        // fold (another filter, or nothing older left). The folded group's `listFoldedOpen` follows the same rules.
+        // fold (another filter, or nothing older left). The folded group's `listFoldedOpen` stays over a filter
+        // change; the center closes it once All has no group.
         @Bindable var center = center
         let list = InboxPhoneList(
             feed: feed, filter: filter, hidden: center.hidden, now: inputs.now,
@@ -338,9 +339,6 @@ struct InboxRootList: View {
         // On mount too: the last older row may have left while the list was not drawn (the overlay closed).
         .onChange(of: list.hasOlderFold, initial: true) { _, hasFold in
             if !hasFold, center.listOlderOpen { center.listOlderOpen = false }
-        }
-        .onChange(of: list.folded == nil, initial: true) { _, gone in
-            if gone, center.listFoldedOpen { center.listFoldedOpen = false }
         }
     }
 }
