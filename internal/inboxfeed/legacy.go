@@ -56,10 +56,10 @@ type legacy struct {
 	placeholder bool
 	today       string
 	startOfDay  time.Time
+	// folded are the newest items the owner's rules fold (readRules).
+	folded []message
 	// watchman is the morning journal's summary; nil while Watchman was
 	// never turned on.
-	// folded are the newest items the owner's rules fold (readRules).
-	folded   []message
 	watchman *db.WatchmanJournalSummary
 	now      time.Time
 }

@@ -440,3 +440,50 @@ func TestAnswerCloseSnoozeOnAFoldedItem(t *testing.T) {
 		}
 	}
 }
+
+// Done and Dismiss close what the owner saw: an item a rule had folded out of
+// the card comes back when the rule goes, before any run; a repeat of the
+// press changes nothing.
+func TestFeed_UnfoldedItemReturnsAfterTheCardWasClosed(t *testing.T) {
+	for _, verb := range []api.ActVerb{api.ActDone, api.ActDismiss} {
+		d := seeded(t, append(waitingAutomation(0), storedCard(1, "waiting", rowsDoc("", 1, 2), ""), ruledItem(1, 1, ""), ruledItem(2, 2, "fold")))
+		read := func() api.Feed {
+			t.Helper()
+			feed, err := Build(context.Background(), d, Options{Now: testNow})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return feed
+		}
+		tw := actTower(d, actNow, ActDeps{})
+		for range 2 {
+			if resp := callAct(t, tw, actParams(t, "o1", verb, api.ActParams{ContentHash: "h"}), socket); resp.Status != api.StatusOK {
+				t.Fatalf("%s: %s %+v", verb, resp.Status, resp.Refusal)
+			}
+		}
+		if hasCard(read(), "o1") {
+			t.Fatalf("%s: the closed card stayed", verb)
+		}
+		if _, err := d.Exec(`UPDATE inbox_items SET rule_action = '', rule_key = '' WHERE id = 2`); err != nil {
+			t.Fatal(err)
+		}
+		if c := cardByID(t, read(), "o1"); !c.Unwritten || !slices.Equal(rowIDs(t, c), []int64{1, 2}) {
+			t.Errorf("%s: card = %+v, want it back with 1 and 2", verb, c)
+		}
+	}
+}
+
+// A card the rules emptied is not unread and in no count.
+func TestFeed_CardEmptiedByTheRulesIsInNoCount(t *testing.T) {
+	seed := append(waitingAutomation(0), storedCard(1, "waiting", rowsDoc("", 1), ""), ruledItem(1, 1, "fold"),
+		"UPDATE automation_outputs SET read_at = NULL")
+	feed := buildFeed(t, seed, Options{})
+	if c := cardByID(t, feed, "o1"); c.Unread || c.Waiting != 0 {
+		t.Errorf("card unread %v, waiting %d; want neither", c.Unread, c.Waiting)
+	}
+	for _, f := range feed.Folders {
+		if f.Count != 0 {
+			t.Errorf("folder %s counts %d, want 0", f.Slug, f.Count)
+		}
+	}
+}

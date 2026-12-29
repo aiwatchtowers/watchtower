@@ -134,9 +134,56 @@ func (s *snapshot) refreshWaiting(ctx context.Context, tx *sql.Tx, all []output)
 				return nil, err
 			}
 		}
+		if !o.Overridden && o.Key == waitingOutputKey && len(refsOf(o.BlocksJSON)) == 0 {
+			// "Nobody is waiting on you" is no news: a card the rules emptied
+			// must not stay in the badge.
+			o.Unread = false
+		}
 		out = append(out, o)
 	}
 	return out, nil
+}
+
+// keepDrawnWaiting stores the shipped Waiting for me card id, just closed,
+// as the feed drew it: without its folded rows. The owner closed what they
+// saw, so an item unfolded later is one the closed card lacks, and brings it
+// back (lacks). The hash moves with the document: a later run that lists the
+// item again is new content.
+func keepDrawnWaiting(ctx context.Context, tx *sql.Tx, id int64) error {
+	var o output
+	var actionsJSON string
+	err := tx.QueryRowContext(ctx, `SELECT o.id, o.title, o.body, o.priority, COALESCE(o.link, ''), COALESCE(o.actions_json, ''), COALESCE(o.blocks_json, '')
+		FROM automation_outputs o JOIN automations a ON a.id = o.automation_id
+		WHERE o.id = ? AND o.output_key = '`+waitingOutputKey+`' AND a.builtin_id = 'waiting-for-me' AND a.overridden = 0`, id).
+		Scan(&o.ID, &o.Title, &o.Body, &o.Priority, &o.Link, &actionsJSON, &o.BlocksJSON)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inboxfeed: reading closed card o%d: %w", id, err)
+	}
+	doc, err := blocks.Decode(o.BlocksJSON)
+	if err != nil || doc == nil {
+		return nil //nolint:nilerr // an unreadable card is drawn anew whatever it holds (lacks)
+	}
+	stored := o.BlocksJSON
+	if err := applyRules(ctx, tx, &o, doc); err != nil || o.BlocksJSON == stored {
+		return err
+	}
+	if doc, err = blocks.Decode(o.BlocksJSON); err != nil {
+		return fmt.Errorf("inboxfeed: closed card o%d: %w", id, err)
+	}
+	var actions []db.InboxAction
+	if actionsJSON != "" {
+		if err := json.Unmarshal([]byte(actionsJSON), &actions); err != nil {
+			return fmt.Errorf("inboxfeed: closed card o%d's buttons: %w", id, err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE automation_outputs SET blocks_json = ?, body = ?, content_hash = ? WHERE id = ?`,
+		o.BlocksJSON, o.Body, blocks.ContentHash(o.Title, o.Body, doc, o.Priority, o.Link, actions), id); err != nil {
+		return fmt.Errorf("inboxfeed: storing closed card o%d: %w", id, err)
+	}
+	return nil
 }
 
 // lacks reports whether doc, the shipped card's document, has no list or no

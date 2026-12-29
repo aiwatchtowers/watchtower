@@ -382,6 +382,9 @@ func (a actor) stampOutput(ctx context.Context, id int64, stamp outputStamp) (ap
 	return a.write(ctx, func(tx *sql.Tx) (api.ActResult, error) {
 		hash := a.req.Params.ContentHash
 		ok, err := stamp(tx, id, hash, a.c.Now())
+		if err == nil && ok && a.req.Verb != api.ActRead {
+			err = keepDrawnWaiting(ctx, tx, id)
+		}
 		if err != nil || ok {
 			return api.ActResult{}, err
 		}
@@ -395,6 +398,11 @@ func (a actor) stampOutput(ctx context.Context, id int64, stamp outputStamp) (ap
 		if err != nil {
 			return api.ActResult{}, err
 		}
+		if (a.req.Verb == api.ActDone && done) || (a.req.Verb == api.ActDismiss && dismissed) {
+			// Before the version: the first press may have moved the hash
+			// (keepDrawnWaiting), and a repeat of it is no change.
+			return already, nil
+		}
 		if rowHash != hash {
 			return api.ActResult{}, a.refuse(api.CodeChanged, "")
 		}
@@ -402,14 +410,6 @@ func (a actor) stampOutput(ctx context.Context, id int64, stamp outputStamp) (ap
 		case api.ActRead:
 			// Read, or closed: a closed card has nothing left to read.
 			return already, nil
-		case api.ActDone:
-			if done {
-				return already, nil
-			}
-		case api.ActDismiss:
-			if dismissed {
-				return already, nil
-			}
 		default:
 		}
 		return api.ActResult{}, a.refuse(api.CodeChanged, reasonClosed)

@@ -261,6 +261,7 @@ deleted with the triage stage, not relaxed.
 **Test guards:**
 - `internal/inboxfeed/rules_test.go::TestFeed_FoldedCard`, `::TestFeed_FoldedLimit`, `::TestLimit_KeepsTheFoldedCard` — the group, its labels, its full count, kept past the limits.
 - `internal/inboxfeed/rules_test.go::TestFeed_RulesNeverHideAnApproval`
+- `internal/inboxfeed/rules_test.go::TestFeed_UnfoldedItemReturnsAfterTheCardWasClosed`, `::TestFeed_CardEmptiedByTheRulesIsInNoCount`
 - `internal/inboxfeed/rules_test.go::TestFeed_OldCardHidesFoldedRows`, `::TestFeed_UnfoldedItemIsListedBeforeTheNextRun`, `::TestFeed_ClosedWaitingCard`, `::TestFeed_UnreadableWaitingCardIsBuiltAnew` — the card between two runs.
 - `internal/inboxfeed/rules_test.go::TestAnswerCloseSnoozeOnAFoldedItem`, `::TestFeed_FoldedRowsAreOpenAndDoNotWait`
 - `internal/automations/builtin/waiting_test.go::TestWaitingFingerprint_FoldedItemStartsNoRun`, `::TestWaitingDocument_SameAsTheShippedRecipe`
