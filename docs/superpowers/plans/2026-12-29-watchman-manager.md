@@ -8,7 +8,7 @@
 
 **Tech Stack:** Go (`internal/tools`, `internal/orchestrator`, `internal/watchmanact`, `internal/watchmangoal`, `internal/watchman`, `internal/agentbus`, `internal/db`, `internal/daemon`, `cmd`), five SQL goose migrations, the tower interface generator, Swift (two pickers: WatchtowerCore/Desktop, WatchtowerKit/Mobile).
 
-**Spec:** [docs/superpowers/specs/2026-12-29-watchman-manager-design.md](../specs/2026-12-29-watchman-manager-design.md) (approved, ask #3395). Section numbers below (1.1 … 4.6, D1 … D23) are the spec's.
+**Spec:** [docs/superpowers/specs/2026-12-29-watchman-manager-design.md](../specs/2026-12-29-watchman-manager-design.md) (approved, ask #3395; Part 5, ask #3411). Section numbers below (1.1 … 5.8, D1 … D33) are the spec's. Tasks 25–35 are Part 5 and stand in their own section after Task 24.
 
 Umbrella branch: `feature/watchman-manager`. Each lane works in its own worktree on a branch off the umbrella and is merged into it locally. **Phase 0 (controller, before Task 1):** #3907 (`feature/watchman-live-handover`) is in main; merge main into the umbrella; check that 00276 is still the last migration and renumber the table below if not; then check the names this plan takes from #3907, which are not in the umbrella before that merge: `watchmangoal.HandedOverText(goal int64) string` (`handover_note.go`), `db.InsertWatchmanChatNoteTx(tx, conv, text, key) (bool, error)`, `watchmangoal.WriteFeed`, the constant `watchmanFirstCheckin = 5 * time.Minute` and the test `TestChatMessageInserts_AllLink`. Where a name or signature differs, the controller corrects Tasks 14, 15 and 23 in this file before it dispatches them.
 
@@ -512,6 +512,193 @@ Lane B starts after lane A's Task 1 is merged. Task 14 also needs Tasks 10, 13 a
 - [ ] **Step 3: Run the stay-green list once:** `go test ./cmd -run 'TestWATCHMAN0[1456789]|TestMCP_NoWatchmanSettingsWrite|TestBGAI01|TestLIVE01|TestProj12' ./internal/tools -run TestAskOnly_FilesCardDespiteExecuteTrust ./internal/mcp -run TestResultsFenced_Watchman ./internal/db -run TestChatMessageInserts_AllLink ./internal/orchestrator -run TestStartFromGoal_SubSessionLimits ./docs/...` — PASS, with no test file of that list in the umbrella's diff (`git diff main --stat -- <those files>` is empty except where the spec's table names the test).
 - [ ] **Step 4: Commit** `docs(watchman): the manager — contracts, notes and guide`.
 
+
+---
+
+## Part 5 — the panel tells the truth (Tasks 25–35, board #3982)
+
+**Mockup:** `docs/design/mockups/watchman-manager/index.html` (approved, asks #3402 and #3406). Part 5 starts after Tasks 7, 14 and 16 are merged into the umbrella; Tasks 26, 29 and 34's Go store part need none of them.
+
+**Constraints added to the Global ones:**
+
+- Migrations: **00282** Task 26, **00283** Task 30, **00284** Task 33, **00285** Task 34. Plain `ADD COLUMN`/`CREATE TABLE`/`INSERT`, no rebuild (`merge_cap` carries its CHECK in the `ADD COLUMN`). Each mirrors `schema.sql`, adds new tables to `TestAllTablesExist` and regenerates the golden and the Swift test schema.
+- Exact texts. Panel and phone: "The tasks are elsewhere"; "No tasks under the goal yet"; "N of M tasks"; "Done when · N of M"; "Waits for 8 · <title>"; "all tasks merged ›"; "Being checked now"; "Not shown yet: <reason>"; "rewrite ›"; "No test, review or task can show this. Watchman proposes a wording."; "All tasks merged · 1 criterion needs a rewrite"; "Watchman's line waits N min: <reason>"; "Watchman's line was not delivered: <reason>"; "Running tests · 2 h 10 min · Watchman asked you whether to restart"; "You: <decision>". Button: "Watchman · 7/10 tasks · 10 h", "Watchman · 10 h", "Watchman · goal reached". Merging menu: "As the project", "Watchman merges tasks, I merge into main", "I merge everything"; note "Your rule for this goal. The project allows more." Refusals: "Queued for #N, not delivered yet"; "#N is working (<tool>, N min), not stalled"; "The tasks exist under #N. Move that group first."; "only the owner widens it, in the panel"; the closed card "the call ended at HH:MM, nothing to restart".
+- Values: a long call is 2 h; `session_replies` limit 1–5, default 3, 2000 runes each; `last_reply` 300 runes; `lines` at most 10; `Elsewhere` at most 3; `watchman_criterion_tasks` at most 30 ids; a line shows in the panel when it waits 5 min or failed in the last 24 h.
+- **Hops.** A task that adds a progress field carries it through `watchmangoal.Progress`, `cmd/watchman_progress.go`, `internal/hub/slices/sources/watchman_progress.go`, `WatchtowerCore/Models/WatchmanProgress.swift` and `WatchtowerKit/.../WatchmanSession.swift`, and extends the three hop tests: `TestWatchmanProgressJSON_CarriesPart5Fields` (`cmd`), `TestWatchmanProgressSlice_CarriesPart5Fields` (hub), `WatchmanProgressDecodeTests` (Kit; a missing field decodes to zero). The first task to land creates each test; later ones add their fields.
+- Guard tests: only the Part 5 rows of the spec's table change. `TestWATCHMAN07_*` gain the new columns in their fixtures and keep every assertion. New guards: `TestWATCHMAN01_GoalCapNarrowsTheMerge`, `TestWATCHMAN01_GoalCapHoldsAgainstTheInstruction`, `TestWATCHMAN01_GuardHookObeysTheGoalCap`.
+- Swift tasks also run `make lint-swift`. The phone has no new control.
+
+**Choices of Part 5:**
+
+| # | Choice | Why |
+|---|---|---|
+| P15 | The long-call card is a `watchman_items` row of kind `stall`, filed by the stall watch's pass | The kind list has a CHECK; the card is about a session that may hang, the same subject |
+| P16 | "Settled by a declined card" is read from the move card's own row (goal, group, outcome); no new column | The card row already records the owner's answer |
+| P17 | The Merging menu calls `watchtower watchman goal merge-cap --target N --cap <value>` | The panel's other goal writes go through the CLI; no new tower command |
+| P18 | `session_replies`, `watchman_criterion_tasks` and `watchman_decision_record` live in `internal/watchmangoal/actions.go` beside `watchman_instruction_set` | One place for the goal chat's own tools |
+
+**Review focus of Part 5:**
+
+1. A hub older than the Mac app (a field missing in the slice): the phone and the panel draw the row without its second line, never a crash. Hop tests.
+2. A goal with 300 tasks and 10 criteria: the links and `Elsewhere` are read in a fixed number of statements. Tests in Tasks 25 and 30.
+3. A session that is closed while its line waits: the line ends `failed` with the reason, and the panel line appears. Task 26.
+4. The owner picks a cap while a merge step runs: the step that already read the mode finishes; the next read sees the cap. Task 34.
+5. A criterion linked to a task that is later dismissed or moved out of the goal: the link is dropped from the count, the row never shows "2 of 3" with a task that is gone. Task 30.
+
+**Lanes of Part 5:**
+
+| Lane | Tasks (in order) | Main packages |
+|---|---|---|
+| G | 26 → 28 | `internal/sessionmsg/delivery`, `internal/watchmanact`, `internal/watchmangoal`, `cmd` |
+| H | 25, 27 | `internal/watchmangoal`, `internal/tools`, `internal/orchestrator` |
+| I | 29 → 30 | `internal/watchmanact`, `internal/db`, `internal/watchmangoal`, `internal/prompts` |
+| J | 33, 34 | `internal/watchmangoal`, `internal/db`, `internal/watchmanact`, `cmd`, Swift (the menu) |
+| K | 31, 32 (after 25, 26, 28, 30) | Swift: Desktop, Kit, Mobile |
+| — | 35 (after all) | docs, inventory |
+
+Files more than one Part 5 lane edits: `internal/watchmangoal/progress.go` (25 `Elsewhere`; 26 `Lines`; 28 `NowSince`, `Stalled`, `LongCall`; 30 the criterion fields; 33 the count — additions to the struct and to separate helper functions); `internal/watchmangoal/compose.go` (25, 26, 27, 28, 30 one data field each); `internal/watchmangoal/actions.go` (27, 30, 33, 34 one tool or parameter each); the three hop tests; `WatchmanSidePanel.swift` (31 the rows, 34 the menu: 34 lands after 31).
+
+### Task 25: Tasks under another target
+
+**Depends on:** Task 16. **Spec:** 5.1, D26.
+
+**Files:**
+- Create: `internal/watchmangoal/elsewhere.go`, `internal/watchmangoal/elsewhere_test.go`.
+- Modify: `internal/watchmangoal/progress.go`, `internal/watchmangoal/compose.go` (`tasks_elsewhere`), `internal/tools/workbench_targets.go` (the move and the `create_targets` refusal on the Watchman surface), the hops.
+
+**Interfaces:**
+- Produces: `type ElsewhereTarget struct{TargetID int64; Title string; OpenLeaves int; Clean bool}`; `Progress.Elsewhere []ElsewhereTarget`; `func Elsewhere(ctx, q db.Querier, goalTargetID int64) ([]ElsewhereTarget, error)`; `func GroupUnsettled(ctx, q db.Querier, goalTargetID int64) (groupID int64, unsettled bool, err error)`.
+
+- [ ] **Step 1: Write the tests** of spec 5.1 by name: `TestProgress_ElsewhereNamesTheBoundTarget`, `…ElsewhereIsEmptyInsideTheSubtree`, `…ElsewhereIsTheNearestGroup`, `…ElsewhereNotCleanWithAForeignSessionOrGoal`, `…ElsewhereNotCleanOnOneBoundLeafOrANonEmptyGoal`, `TestWatchmanBoard_AdoptsACleanGroup`, `TestWatchmanBoard_NoNewTasksWhileAGroupIsElsewhere` (each case the spec lists), plus `TestProgress_ReadsOnlyTheSubtree` kept green, and `TestElsewhere_StatementCountDoesNotGrow` (300 against 3 targets).
+- [ ] **Step 2: Run** `go test ./internal/watchmangoal -run 'Elsewhere' ./internal/tools -run TestWatchmanBoard` — FAIL.
+- [ ] **Step 3: Implement.** The group rule: a bound target with children is its own group, a bound leaf's group is its parent, a loose leaf is its own group; never higher. `update_target` accepts `parent_id` = the goal's target only for a listed group; it acts in the start turn or the owner's turn when `Clean`, else files a card with both task counts. The refusal of `create_targets` reads `GroupUnsettled`; the owner's turn is never refused. One conditional update moves the group; a rerun is refused.
+- [ ] **Step 4: Run** — PASS; hop tests; guard suites. Commit `feat(watchman): name the tasks that live under another target`.
+
+### Task 26: The state of a line to an agent
+
+**Depends on:** none. **Spec:** 5.2, D27. Migration **00282**.
+
+**Files:**
+- Create: `internal/db/migrations/00282_watchman_line_state.sql` (`session_messages.hold_reason TEXT NOT NULL DEFAULT ''`; table `watchman_long_calls(session_id INTEGER PRIMARY KEY REFERENCES terminal_sessions(id) ON DELETE CASCADE, call_started_at TEXT NOT NULL, card_at TEXT)`).
+- Modify: `internal/sessionmsg/delivery/deliver.go`, `internal/watchmangoal/actions.go` (the result of `watchman_agent_line`), `internal/watchmangoal/compose.go` (`lines`), `internal/watchmangoal/progress.go`, the hops, `internal/db/schema.sql`.
+
+**Interfaces:**
+- Produces: `type LineState struct{MessageID, SessionID int64; State, Reason string; QueuedAt time.Time}`; `TaskProgress.Line *LineState`; the data field `lines`.
+
+- [ ] **Step 1: Write the tests:** `TestHeldLineStoresItsReason`, `TestHoldReasonWrittenOnceWhileUnchanged`, `TestHoldReasonSurvivesRestart`, `TestWatchmanData_LinesListWaitingAndFailed`, `TestAgentLineResult_SaysNotDeliveredYet`, `TestLineOfAClosedSessionFails`.
+- [ ] **Step 2: Run** the two packages — FAIL.
+- [ ] **Step 3: Implement.** The deliverer writes `hold_reason` only when it differs from the stored one (one autocommit update, no write per tick) and clears it on delivery. The rule text of spec 5.2 goes into the chat and check-in rules.
+- [ ] **Step 4: Run** — PASS; `go test ./internal/db -run 'TestSchemaGolden|TestDesktopTestSchema|TestAllTablesExist' -update` once, then without `-update`; hop tests. Commit `feat(watchman): a line to an agent shows whether it arrived`.
+
+### Task 27: Watchman reads a session's replies
+
+**Depends on:** Tasks 1, 14. **Spec:** 5.3, D28.
+
+**Files:**
+- Modify: `internal/watchmangoal/actions.go` (the read `session_replies`), `internal/tools/surfaces.go` (the Watchman row gains the name), `internal/watchmangoal/compose.go` (`last_reply`), `cmd/narrow_surface_test.go` (the read list).
+- Test: `internal/watchmangoal/session_replies_test.go` (new).
+
+- [ ] **Step 1: Write the tests:** `TestSessionReplies_NewestFirstCutAndFenced` (newest first, 2000 runes, the fence, a session outside the goal's tree refused, limit 0 and 6 refused), `TestWatchmanData_LastReplyPerArmedSession` (300 runes).
+- [ ] **Step 2: Run** — FAIL. **Step 3: Implement** on the feed reader Task 14 uses for `session_reply`, with `db.InGoalSessionTreeTx` in a read-only transaction. Add the rule text of 5.3.
+- [ ] **Step 4: Run** — PASS; `go test ./internal/tools -run TestNarrowSurfaces ./internal/mcp -run TestResultsFenced`. Commit `feat(watchman): read what a session answered`.
+
+### Task 28: Working or stalled
+
+**Depends on:** Tasks 7, 26. **Spec:** 5.4, D29.
+
+**Files:**
+- Modify: `internal/watchmangoal/progress.go` (`Activity.Since`, `TaskProgress.NowSince`, `Stalled`, `LongCall`), `cmd/watchman_progress.go` and `internal/hub/slices/sources/watchman_progress.go` (the call's start), `internal/watchmanact/stall.go` (the long-call pass), `internal/orchestrator/tools_sessions.go` (the check-in's restart refusal; the yes of a long-call card), `cmd/watchman_checkin.go` (the digest inputs), the hops.
+- Test: `internal/watchmanact/long_call_test.go` (new) and the packages' own files.
+
+- [ ] **Step 1: Write the tests:** `TestProgress_StalledOnlyFromAParkedRow`, `TestProgress_NowCarriesItsStart`, `TestCheckin_RestartRefusedWhileTheSessionWorks`, `TestCheckinDigest_MinutesDoNotWakeTheModel`, `TestCheckinDigest_LongCallDoesNotWakeTheModel`, `TestStallWatch_LongCallFilesOneCard`, `TestLongCallCard_ClosesWhenTheCallEnds`, `TestLongCallCard_YesAfterTheCallEndedRestartsNothing`. All on the fake clock.
+- [ ] **Step 2: Run** — FAIL.
+- [ ] **Step 3: Implement.** The digest takes `stalled`, each line's state and reason, the hash and time of `last_reply`, the ids of `tasks_elsewhere`; no tool name, no minutes, no `long_call`. The long-call pass: a conditional insert into `watchman_long_calls` on `call_started_at`, then the card (P15), in one short transaction; the same pass closes the card when the call is gone. The yes compares `call_started_at` with the open call before it restarts.
+- [ ] **Step 4: Run** — PASS; hop tests; guard suites. Commit `feat(watchman): a long run is not a stall`.
+
+### Task 29: The judge follows the task list
+
+**Depends on:** none. **Spec:** 5.5, D30.
+
+**Files:**
+- Modify: `internal/db/watchman_judge.go` (due on a new target and on a changed `parent_id`, old and new ancestors), `internal/watchmanact/judge.go` (the event rule).
+- Test: `internal/db/watchman_judge_test.go`, `internal/watchmanact/judge_test.go`.
+
+- [ ] **Step 1: Write the tests** of spec 5.5: `TestWatchmanGoalsDueOnNewTask` (a task created under the goal sets `judge_due_at`; a move in and a move out set it for both goals), `TestJudge_RewordedWhyLogsNoEvent`, `TestJudge_ChangedEvidenceLogsAnEvent`; `TestJudge_TriggerMidRunStaysDue` stays green unchanged.
+- [ ] **Step 2: Run** — FAIL. **Step 3: Implement** in the transactions that already write the target; the row's `why` is still updated without an event.
+- [ ] **Step 4: Run** — PASS; `go test ./cmd -run TestWATCHMAN07`. Commit `fix(watchman): judge again when the tasks change, log only changes`.
+
+### Task 30: Criteria know their tasks
+
+**Depends on:** Tasks 7, 14, 29. **Spec:** 5.6, D24, D25, D33. Migration **00283**.
+
+**Files:**
+- Create: `internal/db/migrations/00283_watchman_criterion_tasks.sql` (table `watchman_criterion_tasks(criterion_id, target_id, PRIMARY KEY(criterion_id, target_id))` with both foreign keys `ON DELETE CASCADE`; `watchman_criteria.uncheckable INTEGER NOT NULL DEFAULT 0`; `watchman_criteria.rewrite_card_rev INTEGER NOT NULL DEFAULT 0`; the `tool_trust` seed row of `watchman_criterion_tasks`).
+- Modify: `internal/watchmangoal/actions.go` (the tool), `internal/orchestrator/tools.go` (`WriteTools`), `internal/watchmangoal/goal.go` (`SetTx` copies the links of a criterion whose text is unchanged, resets `uncheckable`), `internal/watchmanact/judge.go` (`checkable`), `internal/prompts/defaults.go` (`defaultWatchmanDraft` and the judge prompt), `internal/watchmangoal/compose.go` (the mark, the start-rule sentence), `internal/watchmangoal/progress.go` (per criterion: `Tasks`, `Merged`, `WaitsFor`, `Uncheckable`, `JudgedAfterMerge`; `Progress.HeldByRewrite`), the hops, `internal/db/schema.sql`, `cmd/narrow_surface_test.go`.
+
+**Interfaces:**
+- Produces: tool `watchman_criterion_tasks(criterion int, revision int, target_ids []int64)`; `type CriterionProgress struct{ID int64; Tasks, Merged int; WaitsFor []int64; Uncheckable, JudgedAfterMerge bool}`; `Progress.Criteria []CriterionProgress`; `Progress.HeldByRewrite bool`.
+
+- [ ] **Step 1: Write the tests** of spec 5.6 by name, among them `TestCriterionTasks_ReplaceAndScope` (a target outside the subtree, a non-leaf, a stale revision, 31 targets: refused), `TestSetTx_KeepsLinksOfUnchangedText`, `TestProgress_CriterionCountsItsLinkedTasks`, `TestJudge_UncheckableIsStoredAndStaysOpen`, `TestRewriteCard_OncePerRevision`, `TestProgress_HeldOnlyByARewrite`, `TestProgress_CheckedNowOnlyBeforeTheJudgeRan`, `TestProgress_DismissedTaskLeavesTheCount`, the prompt tests on both providers, and a statement-count test.
+- [ ] **Step 2: Run** — FAIL.
+- [ ] **Step 3: Implement.** The verdict's writer stays the judge alone; `uncheckable` is written in the same update as the verdict. The rewrite card and `rewrite_card_rev` are written in one transaction. `JudgedAfterMerge` compares `judged_at` with the last linked task's merge time and is false while `judge_due_at` is set.
+- [ ] **Step 4: Run** — PASS; schema goldens; `go test ./cmd -run 'TestWATCHMAN07|TestOrchestratorTools_SeedEqualsWriteTools'`; hop tests. Commit `feat(watchman): each criterion shows the tasks it waits for`.
+
+### Task 31: The panel on the Mac
+
+**Depends on:** Tasks 25, 26, 28, 30. **Spec:** 5.1, 5.2, 5.4, 5.6.
+
+**Files:**
+- Modify: `WatchtowerDesktop/Sources/WatchtowerCore/Models/WatchmanPanelPlan.swift`, `WatchmanProgress.swift`, `WatchtowerDesktop/Sources/WatchtowerCore/Services/WatchmanArmingCopy.swift` (texts), `WatchtowerDesktop/Sources/Views/Workbench/Watchman/WatchmanSidePanel.swift`, `WatchmanProgressBars.swift`.
+- Test: `WatchtowerDesktop/Tests/Core/WatchmanPanelPlanTests.swift`.
+
+- [ ] **Step 1: Write the tests** in `WatchmanPanelPlanTests`: one per row kind of the mockup (the top bar of tasks, no criteria bar; "Done when · N of M"; each criterion meta and second line incl. "Being checked now" against "Not shown yet: …"; the rewrite row; the held top line; a task's second line for a run, a stall, a waiting and a failed line, a long call; "The tasks are elsewhere"; "No tasks under the goal yet"; a missing field draws no second line).
+- [ ] **Step 2: Run** `make test-swift FILTER=WatchmanPanelPlanTests` — FAIL. **Step 3: Implement** with design-kit rows only; the plan model decides every text, the view draws it.
+- [ ] **Step 4: Run** — PASS; `make lint-swift`; `make desktop-shots DESKTOP_SHOTS=<dir>` and compare the panel with the mockup. Commit `feat(desktop): the Watchman panel counts tasks and says what each line waits for`.
+
+### Task 32: The button, the counters and the iPhone
+
+**Depends on:** Tasks 25, 26, 28, 30. **Spec:** 5.6, D24.
+
+**Files:**
+- Modify: `WatchmanArmingCopy.swift` (`stripGoal`), the `WatchmanArmedState.Progress` type (`merged`, `tasks`), `WatchmanSessionCopy` (`counters`), `WatchtowerKit/Sources/WatchtowerKit/Models/WatchmanSession.swift`, `WatchtowerMobile/Sources/Features/Workbench/Watchman/WatchmanPhoneText.swift`, `WatchmanListBlock.swift`, `WatchmanSessionPanel.swift` (`WatchmanCriteriaBar` removed), `WatchmanLines.swift`, `WatchmanDetailView.swift`.
+- Test: `WatchtowerDesktop/Tests/WatchmanArmingTests.swift`, `WatchtowerDesktop/Tests/Core/WatchmanPanelPlanTests.swift`, `WatchtowerMobile/Tests/WatchmanListBlockTests.swift`, a new `WatchtowerMobile/Tests/WatchmanProgressRowsTests.swift`, Kit `WatchmanProgressDecodeTests`.
+
+- [ ] **Step 1: Write the tests:** the three `stripGoal` cases (tasks, no tasks, goal reached); `counters` starts with tasks and the "Done when: 1 of 3" line; the list row "1 of 4 tasks" and its spoken text; the session block (tasks count, tasks bar, "No tasks under the goal yet", the held top line); each row kind of the Progress screen.
+- [ ] **Step 2: Run** `make test-swift FILTER='WatchmanArmingTests|WatchmanPanelPlanTests'`, `make kit-test FILTER=WatchmanProgressDecodeTests`, `make mobile-test MOBILE_FILTER='WatchmanListBlockTests|WatchmanProgressRowsTests'` — FAIL. **Step 3: Implement.**
+- [ ] **Step 4: Run** — PASS; `make lint-swift`; `make mobile-shots` and compare with the mockup's iPhone blocks. Commit `feat(watchman): the button and the iPhone count tasks`.
+
+### Task 33: The owner's decision from the chat
+
+**Depends on:** Task 7. **Spec:** 5.7, D31. Migration **00284**.
+
+**Files:**
+- Create: `internal/db/migrations/00284_watchman_decision_record_trust.sql` (the `tool_trust` seed row).
+- Modify: `internal/watchmangoal/actions.go` (the tool), `internal/orchestrator/tools.go` (`WriteTools`), `internal/watchmangoal/progress.go` (the count and the row "You: …"), `cmd/narrow_surface_test.go`.
+
+- [ ] **Step 1: Write the tests** of spec 5.7: `TestDecisionRecord_QuoteMustBeTheOwnersWords` (the owner's turn with a quote that is in the message writes one `session_decisions` row with `decided_by = 'owner'`; a quote that is not a substring is refused; a check-in is refused; the same decision twice returns the first row); `TestProgress_CountsOwnerChatDecisions`; `TestProgress_DecisionsAndCorrections` and `TestProgress_OwnerMergeIsNoDecision` stay green unchanged.
+- [ ] **Step 2: Run** — FAIL. **Step 3: Implement**; the unique key `(session_id, decision)` makes the rerun a no-op.
+- [ ] **Step 4: Run** — PASS; seed guard. Commit `feat(watchman): count the decision the owner states in the chat`.
+
+### Task 34: The goal's own merge rule
+
+**Depends on:** Task 7; the menu lands after Task 31. **Spec:** 5.8, D32. Migration **00285**.
+
+**Files:**
+- Create: `internal/db/migrations/00285_watchman_goal_merge_cap.sql` (`watchman_goals.merge_cap TEXT NOT NULL DEFAULT '' CHECK (merge_cap IN ('', 'umbrella', 'off'))`).
+- Modify: `internal/db/watchman_project_settings.go` (`WatchmanEffectiveMerge(workbenchID, targetID int64) (string, error)`), `internal/watchmanact/merge_owner.go` (`mergeModeFor` takes the target), `goal_reached.go`, `twin_guard_merge.go`, `cmd/workbench_watchman_guard.go` (both reads and the store interface), `cmd/watchman_goal.go` (verb `merge-cap`), `internal/watchmangoal/actions.go` (`watchman_instruction_set` param), `WatchmanSidePanel.swift` and its model (the menu), `internal/db/schema.sql`.
+
+- [ ] **Step 1: Write the tests** of spec 5.8: `TestWATCHMAN01_GoalCapNarrowsTheMerge`, `TestWATCHMAN01_GoalCapHoldsAgainstTheInstruction`, `TestWATCHMAN01_GuardHookObeysTheGoalCap`, `TestMergeMode_OneReader` (no caller of `WatchmanAutoMerge(` outside the settings code and the new function), `TestMergeCap_OwnerMenuWritesAnyAllowedMode`, `TestMergeCap_WatchmanNarrowsOnlyInTheOwnersTurn`, `TestEffectiveMerge_NearestGoalUpTheTree`, `TestEffectiveMerge_ReadErrorIsOff`; Swift: the menu lists only the modes the project allows.
+- [ ] **Step 2: Run** — FAIL.
+- [ ] **Step 3: Implement.** The narrower of the two modes wins (`off` < `umbrella` < `all`). The CLI refuses a value wider than the project's. Watchman's write is one conditional update that can only narrow.
+- [ ] **Step 4: Run** — PASS; every `TestWATCHMAN01_*` unchanged and green; schema goldens; `make test-swift FILTER=WatchmanPanelPlanTests`; `make desktop-shots` of the menu. Commit `feat(watchman): a goal's merge rule that the merge step obeys`.
+
+### Task 35: Docs and inventory of Part 5
+
+**Depends on:** Tasks 25–34. **Spec:** Contracts, "Inventory, Part 5".
+
+- [ ] **Step 1: Write** the inventory text as the spec's paragraph says (`docs/inventory/watchman.md`: WATCHMAN-01 with the goal cap and its three guards, WATCHMAN-07 with `uncheckable`, the changelog line naming asks #3411 and #3406), `docs/features/watchman.md`, `docs/features/README.md`, `docs/guide/features/watchman.md` (sentences replaced; 8 KB cap).
+- [ ] **Step 2: Run** the stay-green list of Task 24 once more plus `go test ./cmd -run 'TestWATCHMAN0[17]' ./docs/...` — PASS. Commit `docs(watchman): the panel tells the truth`.
+
 ---
 
 ## Spec coverage
@@ -529,6 +716,10 @@ Lane B starts after lane A's Task 1 is merged. Task 14 also needs Tasks 10, 13 a
 | 4.1 pickers | 12 | 4.1 check-in start | 19 |
 | 2.4 | 11 | 4.5 | 22 |
 | 2.5 | 7, 8, 19, 23 | 4.6 | 23 |
-| Contracts, inventory, docs | 24, and each task for its own guard | | |
+| Contracts, inventory, docs | 24, 35, and each task for its own guard | | |
+| 5.1 | 25 | 5.5 | 29 |
+| 5.2 | 26 | 5.6 | 30, 31, 32 |
+| 5.3 | 27 | 5.7 | 33 |
+| 5.4 | 28 | 5.8 | 34 |
 
 The four races of 2.5: twin and check-in on one ask — Task 7; a killed child — Task 8; stall watch and check-in restart — Task 19; close against `finish_session` — Task 23.
