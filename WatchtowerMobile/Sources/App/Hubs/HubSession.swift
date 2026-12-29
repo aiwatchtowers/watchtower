@@ -627,7 +627,7 @@ final class HubSession {
             outbox, secure, demo: demoChats, hubID: hubID, copyPath: chatCopyPath, device: device?.deviceID,
             route, liveTransport)
         workbenchUploads = Self.makeWorkbenchUploads(secure, hubID: hubID, route: route, live: liveTransport)
-        inbox = InboxCenter(transport: HubTransport(store: store, outbox: outbox))
+        inbox = InboxCenter(transport: HubTransport(store: store, outbox: outbox), freshStartClosed: .init(defaults: defaults, hubID: hubID))
         (watchman, notificationSettings) = Self.makeSettings(store: store, outbox: outbox, now: now, sleep: sleep)
         // D8: sealed recordings inherit the folder's class C; each capture sets its own class.
         let recordings = try recordingsDirectory ?? PhoneRecorderController.defaultDirectory()
