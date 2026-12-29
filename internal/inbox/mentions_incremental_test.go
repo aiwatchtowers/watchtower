@@ -1,6 +1,7 @@
 package inbox
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -86,7 +87,7 @@ func newIncrementalDB(t *testing.T) (*db.DB, *Pipeline) {
 func slackCycle(t *testing.T, p *Pipeline, syncStart time.Time) {
 	t.Helper()
 	lastTS, _ := p.resolveWatermarkWindow("test")
-	_, err := p.detectSlackAccounts(lastTS)
+	_, err := p.detectSlackAccounts(context.Background(), lastTS)
 	require.NoError(t, err)
 	ts, ok := decideWatermark(nil, syncStart)
 	require.True(t, ok)

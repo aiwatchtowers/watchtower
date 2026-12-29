@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	gosync "sync"
 	"syscall"
@@ -33,6 +34,7 @@ import (
 	"watchtower/internal/harness/copilot"
 	"watchtower/internal/historybackfill"
 	"watchtower/internal/ideas"
+	"watchtower/internal/inbox"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/memory"
 	"watchtower/internal/providers"
@@ -1228,6 +1230,81 @@ func TestOnSlackBackfillDone_PeopleRowLoopCancelVsBudget(t *testing.T) {
 				}
 				assert.NoFileExists(t, d.historyBackfillHooksStampPath(), "no stamp: retried on a later Step")
 			})
+		})
+	}
+}
+
+// The daemon's own mention backfill runs once the Slack history is loaded.
+// After the Inbox was cleared it leaves out an account whose history stopped
+// loading before that: its messages carry no storing time that would tell
+// they are old. An account that finished later is swept.
+func TestHistoryBackfill_NoMentionsLoadedBeforeTheFreshStart(t *testing.T) {
+	cleared := time.Now().Add(-time.Hour).Truncate(time.Second)
+	before, after := cleared.Add(-time.Hour), cleared.Add(time.Minute)
+	for _, c := range []struct {
+		name   string
+		status [2]string // of accounts 1 and 2
+		at     [2]time.Time
+		want   []string // channels with an item
+	}{
+		{"finished before", [2]string{"done", "done"}, [2]time.Time{before, before}, nil},
+		{"off before", [2]string{"off", "off"}, [2]time.Time{before, before}, nil},
+		{"finished after", [2]string{"done", "done"}, [2]time.Time{after, after}, []string{"1:C1", "2:C1"}},
+		{"in the second of the clearing", [2]string{"done", "off"}, [2]time.Time{cleared, cleared}, []string{"1:C1", "2:C1"}},
+		{"one of each", [2]string{"done", "done"}, [2]time.Time{before, after}, []string{"2:C1"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d, database, _ := newBackfillDaemon(t)
+			d.config.Inbox.Enabled = true
+			d.SetInboxPipeline(inbox.New(database, d.config, nil, d.logger))
+			posted := time.Now().AddDate(0, 0, -10).Unix()
+			for i := range 2 {
+				id, err := database.CreateSlackAccount(db.SlackAccount{CurrentUserID: fmt.Sprintf("%d:U_ME", i+1)})
+				require.NoError(t, err)
+				require.NoError(t, database.UpsertMessage(db.Message{ChannelID: fmt.Sprintf("%d:C1", id), TS: fmt.Sprintf("%d.000100", posted),
+					UserID: fmt.Sprintf("%d:U_BOB", id), Text: "<@U_ME> loaded history", SyncedAt: float64(posted)}))
+				_, err = database.StartHistoryBackfill("slack", id, 0, 100, c.at[i])
+				require.NoError(t, err)
+				rows, err := database.ListHistoryBackfills()
+				require.NoError(t, err)
+				if c.status[i] == "done" {
+					require.NoError(t, database.AdvanceHistoryBackfill(rows[i].ID, 0, c.at[i]))
+				} else {
+					require.NoError(t, database.SetHistoryBackfillStatus(rows[i].ID, c.status[i], c.at[i]))
+				}
+			}
+			_, err := database.Exec(`UPDATE inbox_setup SET fresh_start_at = ?`, cleared.Unix())
+			require.NoError(t, err)
+			floor := time.Now().AddDate(0, 0, -30)
+
+			channels := func() []string {
+				items, err := database.GetInboxItems(db.InboxFilter{})
+				require.NoError(t, err)
+				var out []string
+				for _, it := range items {
+					out = append(out, it.ChannelID)
+				}
+				slices.Sort(out)
+				return out
+			}
+			// What the clearing did cannot be read: no stamp, nothing made.
+			_, err = database.Exec(`ALTER TABLE inbox_setup RENAME TO inbox_setup_hidden`)
+			require.NoError(t, err)
+			require.Error(t, d.onSlackBackfillDone(context.Background(), floor))
+			assert.NoFileExists(t, d.historyBackfillHooksStampPath())
+			assert.Empty(t, channels())
+			_, err = database.Exec(`ALTER TABLE inbox_setup_hidden RENAME TO inbox_setup`)
+			require.NoError(t, err)
+
+			require.NoError(t, d.onSlackBackfillDone(context.Background(), floor), "the next Step runs it")
+			assert.FileExists(t, d.historyBackfillHooksStampPath())
+			assert.Equal(t, c.want, channels())
+
+			// A restart that lost the stamp runs the step again.
+			require.NoError(t, os.Remove(d.historyBackfillHooksStampPath()))
+			d.mentionsBackfilled = ""
+			require.NoError(t, d.onSlackBackfillDone(context.Background(), floor))
+			assert.Equal(t, c.want, channels())
 		})
 	}
 }

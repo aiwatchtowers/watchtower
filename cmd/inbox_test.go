@@ -623,3 +623,44 @@ func TestInboxCommand_MarksFolded(t *testing.T) {
 		assert.Equal(t, it.Snippet == "Folded item", it.Folded, it.Snippet)
 	}
 }
+
+// TestBackfillMentions_JSONNamesStoredBeforeClear: mentions stored before the
+// Inbox was cleared are counted in the command's one line of JSON, per
+// account and in total, and the candidates stay the sum of the other counts.
+func TestBackfillMentions_JSONNamesStoredBeforeClear(t *testing.T) {
+	cleanup := seedBackfillMentionsFixture(t) // one mention with no storing time, 15 days old
+	defer cleanup()
+	resetInboxBackfillMentionsFlags()
+	defer resetInboxBackfillMentionsFlags()
+
+	database, err := openDBFromConfig()
+	require.NoError(t, err)
+	now := time.Now().Unix()
+	loaded := now - 14*24*3600
+	require.NoError(t, database.UpsertMessage(db.Message{ChannelID: "1:C1", TS: fmt.Sprintf("%d.000000", loaded), UserID: "1:U_OTHER",
+		Text: "Hey <@U_ME> loaded history", SyncedAt: float64(loaded)}))
+	_, err = database.Exec(`UPDATE inbox_setup SET fresh_start_at = ?`, now-3600)
+	require.NoError(t, err)
+	database.Close()
+
+	inboxBackfillMentionsFlagSince = time.Now().Add(-20 * 24 * time.Hour).Format("2006-01-02")
+	buf := new(bytes.Buffer)
+	inboxBackfillMentionsCmd.SetOut(buf)
+	require.NoError(t, inboxBackfillMentionsCmd.RunE(inboxBackfillMentionsCmd, nil))
+
+	assert.Equal(t, 1, strings.Count(buf.String(), "\n"), "one line")
+	var out struct {
+		Total    map[string]any   `json:"-"`
+		Accounts []map[string]any `json:"accounts"`
+	}
+	require.NoError(t, json.Unmarshal(buf.Bytes(), &out))
+	require.NoError(t, json.Unmarshal(buf.Bytes(), &out.Total))
+	assert.EqualValues(t, 1, out.Total["total_stored_before_clear"])
+	assert.EqualValues(t, 1, out.Total["total_created"])
+	assert.EqualValues(t, 2, out.Total["total_candidates"])
+	require.Len(t, out.Accounts, 1)
+	a := out.Accounts[0]
+	assert.EqualValues(t, 1, a["stored_before_clear"])
+	assert.Equal(t, a["candidates_found"], a["stored_before_clear"].(float64)+a["created"].(float64)+
+		a["already_answered"].(float64)+a["empty_snippet"].(float64)+a["create_errors"].(float64))
+}

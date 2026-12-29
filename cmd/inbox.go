@@ -597,6 +597,7 @@ func runInboxTask(cmd *cobra.Command, args []string) error {
 type backfillMentionsAccountEnvelope struct {
 	AccountID       int64 `json:"account_id"`
 	CandidatesFound int   `json:"candidates_found"`
+	Stored          int   `json:"stored_before_clear"` // known to be stored before the Inbox was cleared; no item
 	Created         int   `json:"created"`
 	AlreadyAnswered int   `json:"already_answered"`
 	EmptySnippet    int   `json:"empty_snippet"`
@@ -617,6 +618,7 @@ type backfillMentionsEnvelope struct {
 	Accounts             []backfillMentionsAccountEnvelope `json:"accounts"`
 	SkippedAccountIDs    []int64                           `json:"skipped_account_ids"`
 	TotalCandidates      int                               `json:"total_candidates"`
+	TotalStored          int                               `json:"total_stored_before_clear"`
 	TotalCreated         int                               `json:"total_created"`
 	TotalAlreadyAnswered int                               `json:"total_already_answered"`
 	TotalEmptySnippet    int                               `json:"total_empty_snippet"`
@@ -696,6 +698,7 @@ func buildBackfillMentionsEnvelope(result inbox.BackfillMentionsResult, sinceFla
 		Accounts:             make([]backfillMentionsAccountEnvelope, 0, len(result.Accounts)),
 		SkippedAccountIDs:    result.SkippedAccountIDs,
 		TotalCandidates:      result.TotalCandidates,
+		TotalStored:          result.TotalStored,
 		TotalCreated:         result.TotalCreated,
 		TotalAlreadyAnswered: result.TotalAlreadyAnswered,
 		TotalEmptySnippet:    result.TotalEmptySnippet,
@@ -705,6 +708,7 @@ func buildBackfillMentionsEnvelope(result inbox.BackfillMentionsResult, sinceFla
 		envelope.Accounts = append(envelope.Accounts, backfillMentionsAccountEnvelope{
 			AccountID:       acct.AccountID,
 			CandidatesFound: acct.CandidatesFound,
+			Stored:          acct.Stored,
 			Created:         acct.Created,
 			AlreadyAnswered: acct.AlreadyAnswered,
 			EmptySnippet:    acct.EmptySnippet,
