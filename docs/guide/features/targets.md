@@ -47,6 +47,8 @@ requires: feature:next-step
 
 **Creation never needs the AI.** The composer saves the row first, titled with the first line of your text. If you chose to brief the assistant, your whole text then goes to the target's chat as its first message. If the AI is down, the target still exists and the error shows in the chat.
 
+**A target splits into sub-targets.** Open it and tell its **Assistant** "break this down": the steps appear under it at once. To add a step yourself, press **Add sub-target** under **Dependencies** on the target's **Details** tab.
+
 **The assistant works only on your instruction.** In a discussion it proposes changes as cards you **Approve** or **Reject**. On a direct instruction ("break this down", "set the deadline to Friday") it applies edits to this target and its new sub-targets at once.
 
 A change to any other target on its line (sub-targets at any depth, parents) always waits for your **Approve**. It never touches siblings or unrelated targets, and never acts between your messages.

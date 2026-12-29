@@ -47,7 +47,7 @@ A briefing covers today; for a longer gap, ask for a recap.
 
 Details: [Catch Up](../features/catch-up.md).
 
-Stuck at any point? Press **⌘/** on any tab to ask the assistant, or use **Help** → **Watchtower User Guide**.
+Stuck at any point? Press **?** at the top of the menu for questions about the tab you are on, or **⌘/** on any tab to ask the assistant, or use **Help** → **Watchtower User Guide**.
 
 ## Day 3: make one target and one reaction
 
