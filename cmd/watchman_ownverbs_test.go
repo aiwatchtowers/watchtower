@@ -20,7 +20,7 @@ import (
 // ownerChecks refuse a command under an agent; the rest are helpers of theirs
 // that pass the refusal on to the command that calls them.
 var ownerChecks = []string{
-	"refuseUnderAgent", "requireOwner", "refuseBrowserUnderAgent",
+	"refuseUnderAgent", "requireOwner", "refuseBrowserUnderAgent", "refuseConnectGrantUnderAgent",
 	"automationsAutoOn", "carryOverWorkflowChecks", "checkInboxFolderWrite", "coachRefuseUnderAgent", "flipBrowser", "installService", "recoveryWorkspace",
 	"refuseOwnerOnlyAutomationVerb", "resumeStoppedBuiltins", "resumeStoppedBuiltinsIfDB", "runDBEncryptRestore", "runHubSetEnabled", "runWorkbenchWakes", "setTrackEnabled", "startFresh",
 	"watchmanArm", "watchmanDisarm", "watchmanGoalSet", "watchmanInstruct",
@@ -42,8 +42,9 @@ var ownersCommandLines = map[string][]string{
 	"runAutomationsSave":         {"automations save --path a.md --file f --confirm-hash h", "automations save --path builtin:x --file f"},
 	"runAutomationsSessionEnded": {"automations session-ended --step 5"}, "runAutomationsSessionLaunched": {"automations session-launched --step 5"}, "runAutomationsUpgradeBuiltins": {"automations upgrade-builtins"},
 	"runBrowserEnable": {"browser enable --workbench 1"}, "runBrowserDisable": {"browser disable --chats"},
-	"coach.go":     {"coach accept 5", "coach decline 5", "coach rollback 5", "coach run", "coach sync-prs"},
-	"runDBEncrypt": {"db encrypt --restore-plaintext"}, "runDBKeyRecoveryCreate": {"db key recovery create"}, "runDBKeyRecoveryForget": {"db key recovery forget"}, "runDBKeyRecoveryUnlock": {"db key recovery unlock"},
+	"runBrowserConnectGrant": {"browser connect-grant --service slack"},
+	"coach.go":               {"coach accept 5", "coach decline 5", "coach rollback 5", "coach run", "coach sync-prs"},
+	"runDBEncrypt":           {"db encrypt --restore-plaintext"}, "runDBKeyRecoveryCreate": {"db key recovery create"}, "runDBKeyRecoveryForget": {"db key recovery forget"}, "runDBKeyRecoveryUnlock": {"db key recovery unlock"},
 	"runDBPlaintextCopies": {"db plaintext-copies --delete x"}, "runDBShell": {"db shell --write"}, "runDBStartFresh": {"db start-fresh"},
 	"runFeaturesEnable": {"features enable x"},
 	"runHubAdopt":       {"hub adopt"}, "runHubAllow": {"hub allow 5 permissions"}, "runHubDesktopHeartbeat": {"hub desktop heartbeat"}, "runHubKeychainProbe": {"hub keychain-probe"}, "runHubName": {"hub name x"}, "runHubPair": {"hub pair"},

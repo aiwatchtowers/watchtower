@@ -728,9 +728,9 @@ func TestGrantConnect_DesktopClosed(t *testing.T) {
 func TestChromePresent(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	assert.False(t, chromePresent())
+	assert.False(t, ChromePresent())
 	require.NoError(t, os.MkdirAll(ChromeDir(home), 0o700))
-	assert.True(t, chromePresent())
+	assert.True(t, ChromePresent())
 }
 
 // dumpTable is every cell of table as text.

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -35,7 +36,8 @@ Put -- before an argument that starts with a dash.
   enable   turn it on for a workbench (--workbench N) or in chats (--chats)
   disable  turn it off there
   status   show the switch, whether Watchtower runs, and the live grants
-  log      show the calls of a session or a chat: time, verb, host, bytes, ok`,
+  log      show the calls of a session, a chat or the connect runs: time, verb,
+           host, bytes, ok`,
 }
 
 var (
@@ -44,6 +46,7 @@ var (
 	flagBrowserChat      int64
 	flagBrowserChats     bool
 	flagBrowserJSON      bool
+	flagBrowserConnect   bool
 )
 
 func init() {
@@ -60,20 +63,30 @@ func init() {
 		}
 		browserCmd.AddCommand(c)
 	}
-	logCmd := &cobra.Command{Use: "log", Short: "Show the browser calls of a terminal session or a chat", Args: cobra.NoArgs, RunE: runBrowserLog}
+	logCmd := &cobra.Command{Use: "log", Short: "Show the browser calls of a terminal session, a chat or the connect runs", Args: cobra.NoArgs, RunE: runBrowserLog}
 	logCmd.Flags().Int64Var(&flagBrowserSession, "session", 0, "terminal session id")
 	logCmd.Flags().Int64Var(&flagBrowserChat, "chat", 0, "chat conversation id")
+	logCmd.Flags().BoolVar(&flagBrowserConnect, "connect", false, "the connect runs' calls")
 	browserCmd.AddCommand(logCmd)
 }
 
-// refuseBrowserUnderAgent is refuseUnderAgent's check (AGENT-07's markers)
-// with the browser's own words: the switch is the owner's, turned on or off
-// from a plain Terminal (verb is "enable" or "disable").
-func refuseBrowserUnderAgent(verb string) error {
+// browserAgentMarker is the AI-agent marker (AGENT-07) set in this process,
+// "" for none.
+func browserAgentMarker() string {
 	for _, name := range agentEnvMarkers {
 		if os.Getenv(name) != "" {
-			return fmt.Errorf("refusing to %s the agent browser under an AI agent (%s is set): the owner flips the switch — run `watchtower browser %s` from a plain Terminal, with the same flags", verb, name, verb)
+			return name
 		}
+	}
+	return ""
+}
+
+// refuseBrowserUnderAgent is refuseUnderAgent's check with the browser's own
+// words: the switch is the owner's, turned on or off from a plain Terminal
+// (verb is "enable" or "disable").
+func refuseBrowserUnderAgent(verb string) error {
+	if name := browserAgentMarker(); name != "" {
+		return fmt.Errorf("refusing to %s the agent browser under an AI agent (%s is set): the owner flips the switch — run `watchtower browser %s` from a plain Terminal, with the same flags", verb, name, verb)
 	}
 	return nil
 }
@@ -246,33 +259,54 @@ func runBrowserStatus(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
-// runBrowserLog prints the audit rows of a session or a chat, oldest
-// first: time, tool, host, bytes out, ok — the whole row the audit keeps but
-// its ids. A call whose outcome is not known (its process was stopped,
-// Watchtower closed, or no answer came in time) is "unfinished".
+// connectLogRows is how many of the newest connect rows `log --connect` shows;
+// a variable so that a test can lower it.
+var connectLogRows = 1000
+
+// runBrowserLog prints the audit rows of a session, a chat or the connect
+// runs, oldest first: time, tool, host, bytes out, ok — the whole row the
+// audit keeps but its ids. A call whose outcome is not known (its process was
+// stopped, Watchtower closed, or no answer came in time) is "unfinished".
 func runBrowserLog(cmd *cobra.Command, _ []string) error {
 	switch {
 	case flagBrowserSession > 0 && flagBrowserChat > 0:
 		return errors.New("--session or --chat, not both")
-	case flagBrowserSession <= 0 && flagBrowserChat <= 0:
-		return errors.New("--session N (a terminal session id) or --chat N (a chat id) is required")
+	case flagBrowserConnect && (cmd.Flags().Changed("session") || cmd.Flags().Changed("chat")):
+		return errors.New("--connect or --session/--chat, not both")
+	case !flagBrowserConnect && flagBrowserSession <= 0 && flagBrowserChat <= 0:
+		return errors.New("--session N (a terminal session id), --chat N (a chat id) or --connect is required")
 	}
 	database, err := openDBFromConfig()
 	if err != nil {
 		return err
 	}
 	defer database.Close()
-	whose, id, read := "session", flagBrowserSession, database.BrowserAudit
-	if flagBrowserChat > 0 {
-		whose, id, read = "chat", flagBrowserChat, database.BrowserChatAudit
+	ctx := cmd.Context()
+	var whose string
+	var rows []db.BrowserAuditRow
+	cut := false
+	switch {
+	case flagBrowserConnect:
+		whose = "connect runs"
+		// One more than is shown tells whether any are left out.
+		rows, err = database.ListBrowserAuditForConnect(ctx, connectLogRows+1)
+		if cut = len(rows) > connectLogRows; cut {
+			rows = rows[:connectLogRows]
+		}
+		slices.Reverse(rows) // read newest first
+	case flagBrowserChat > 0:
+		whose = fmt.Sprintf("chat %d", flagBrowserChat)
+		rows, err = database.BrowserChatAudit(ctx, flagBrowserChat)
+	default:
+		whose = fmt.Sprintf("session %d", flagBrowserSession)
+		rows, err = database.BrowserAudit(ctx, flagBrowserSession)
 	}
-	rows, err := read(cmd.Context(), id)
 	if err != nil {
 		return err
 	}
 	out := cmd.OutOrStdout()
 	if len(rows) == 0 {
-		fmt.Fprintf(out, "no browser calls recorded for %s %d\n", whose, id)
+		fmt.Fprintf(out, "no browser calls recorded for %s\n", whose)
 		return nil
 	}
 	for _, r := range rows {
@@ -288,6 +322,9 @@ func runBrowserLog(cmd *cobra.Command, _ []string) error {
 			host = "-"
 		}
 		fmt.Fprintf(out, "%s  %-18s  %-30s  %8d  %s\n", r.CreatedAt.Local().Format("2006-01-02 15:04:05"), r.Tool, host, r.BytesOut, status)
+	}
+	if cut {
+		fmt.Fprintf(out, "older calls are not shown: these are the newest %d\n", len(rows))
 	}
 	return nil
 }
