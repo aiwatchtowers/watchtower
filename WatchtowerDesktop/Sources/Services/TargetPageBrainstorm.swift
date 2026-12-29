@@ -89,7 +89,7 @@ final class TargetPageBrainstorm {
         }
         intentSaved(target.id)
         center.startBrief(target: target,
-                          text: TargetComposerLogic.brainstormText(title: target.text, intent: intent))
+                          text: TargetComposerLogic.brainstormText(title: target.text, intent: intent), brainstorm: true)
         return true
     }
 }

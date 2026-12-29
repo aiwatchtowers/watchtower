@@ -1311,6 +1311,32 @@ public struct ChatSelectBranchRequest: Codable, Hashable, Sendable {
     }
 }
 
+public struct ChatSetBrainstormRequest: Codable, Hashable, Sendable {
+    public var requestID: String
+    public var pressID: String?
+    public var conversationID: Int64
+    public var state: String
+
+    public init(
+        requestID: String,
+        pressID: String? = nil,
+        conversationID: Int64,
+        state: String
+    ) {
+        self.requestID = requestID
+        self.pressID = pressID
+        self.conversationID = conversationID
+        self.state = state
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case requestID = "request_id"
+        case pressID = "press_id"
+        case conversationID = "conversation_id"
+        case state
+    }
+}
+
 public struct ChatSetModelRequest: Codable, Hashable, Sendable {
     public var requestID: String
     public var pressID: String?

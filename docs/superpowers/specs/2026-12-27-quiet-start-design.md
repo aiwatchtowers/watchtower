@@ -32,6 +32,8 @@ This file says what to build and how it fails. The plan splits it into tasks. So
 | D18 | "?" stands in the top row of the menu on the left, one place for every tab | ask #1558 |
 | D19 | A ready question always works: with no AI tool installed it opens its section of the guide | ask #1564 |
 | D20 | One to three questions on a tab, not always three | ask #1571 |
+| D21 | In a brainstorm the app writes the proposed text into the chat's reply, above its card. It is read before Approve and stays in the conversation; the card itself still does not survive a restart | ask #1609 |
+| D22 | A brainstorm ends when the owner accepts the target's proposed text, or presses End Brainstorm. Another accepted card, such as a due date, does not end it | ask #1612 |
 
 Choices made while writing this spec (the builder's part of the design, or a reading of it):
 
@@ -54,6 +56,7 @@ Choices made while writing this spec (the builder's part of the design, or a rea
 | C15 | Help has its own chat model beside the one Chats and ⌘/ share | Showing another chat in the shared one sends the messages queued in the work chat back to its box, so "?" would silently stop queued work. With its own model the work chat is not left at all, and stays the last chat |
 | C16 | With no AI tool the field for the owner's own question is replaced by **Set Up AI** | Nothing could answer it. The ready questions and **Read the guide** stay |
 | C17 | A question that could not be sent stays in the box and is not sent later by itself | The chat behaves so today. An answer that arrives by itself an hour later is about a screen the owner has left |
+| C18 | A text proposed in a brainstorm is not written over an Intent that changed meanwhile: Approve fails with the reason, and the text has to be proposed again | The owner may write the Intent by hand while the card waits; losing those words silently is worse than one more reply |
 
 ## Part 1. Inbox
 
@@ -323,7 +326,15 @@ The goals start unchosen. Continue works with none chosen and still goes through
 
 **Which chat it uses** (D12). If the active chat has no messages, that one. Otherwise a new chat tab, named by C13; the other chats keep their messages, their behaviour and any reply being written. The new chat does not see the old conversations, only the target. An empty chat that is used gets the same name, unless the owner has named it. One case is not a conversation yet (D14): the active chat holds only this same brainstorm text, and no word of a reply. Brainstorm then does what Retry does there, with no new tab and no second copy. If the text has changed since, it goes to a new tab, because the old message would send the old words.
 
-**Brainstorm instructions** are their own block, placed before the ready-answers block that must end the prompt. They say: ask at most three questions, one at a time, with ready answers where they fit; stop at "Enough, write it down"; then propose the text; never apply it; set a due date only if the owner named one. The app does not rely on the wording: in a brainstorm chat an `execute` action is shown as a proposal until the owner accepts the first one, and until then a write tool the owner had trusted to run without asking waits for Approve too. The mark is kept with the chat (`chat_conversations.brainstorm`, §1.1), so a restart does not lose it. While it is on, the chat says "Brainstorm: every change waits for your Approve" with an **End Brainstorm** button, for the owner who writes the target without accepting anything; it brings the ordinary behaviour back.
+**Brainstorm instructions** are their own block, placed before the ready-answers block that must end the prompt. They say: ask at most three questions, one at a time, with ready answers where they fit; stop at "Enough, write it down"; then propose the text; never apply it; set a due date only if the owner named one. The app does not rely on the wording: in a brainstorm chat an `execute` action is shown as a proposal until the owner accepts the proposed text of this target (D22; a due date, a priority or a sub-target accepted earlier does not count), and until then a write tool the owner had trusted to run without asking waits for Approve too. If the reply marked such a change as already made, a notice under it says "1 change(s) were NOT applied — decide on their cards." The mark is kept with the chat (`chat_conversations.brainstorm`, §1.1), so a restart does not lose it. While it is on, the chat says "Brainstorm: every change waits for your Approve" with an **End Brainstorm** button, for the owner who writes the target without accepting anything; it brings the ordinary behaviour back.
+
+**The proposed text is read before Approve** (D21). The card names only the change and its reason, and Approve replaces the whole Intent. So while the mark is on, the app itself adds the proposed text to the reply, as a quote under "Proposed text:", and stores it with the reply. It is not left to the model's wording. A text is left out only when the reply already holds exactly the same words in the same order (line breaks and spaces aside); a similar text is shown again, because Approve writes the card's one. The Intent of a proposed sub-target is shown the same way, under "Proposed text of “<its title>”:", because its card names only the title. A text for another target of the same tree stands under "Proposed text for #N:". After a restart the card is gone, as in every target chat, but the text is there: the owner asks for the proposal again, or copies the text into the Intent.
+
+**When it ends.** A reply that began in the brainstorm is finished by its rules: its `execute` actions stay proposals even if the owner accepted the text or pressed End Brainstorm while it was being written. A write tool Watchtower already trusts looks at the mark at the moment of its call. After the accepted text the assistant is told that the brainstorm is over and to wait for the owner, not to go on by itself; from the owner's next message the chat is an ordinary one. Until that message a change in any reply waits for Approve too. If the owner ended a brainstorm that got no reply, Brainstorm pressed again opens a new tab, because the old one is an ordinary chat now.
+
+**An Intent changed meanwhile is not overwritten.** A text proposed in a brainstorm is written only if the Intent is still the one the assistant read for that reply. Otherwise nothing is written, the card fails with "The Intent changed after this text was proposed", the chat stays a brainstorm, and the assistant is told, so it can propose again from the new Intent. Other chats keep today's behaviour.
+
+**What the brainstorm does not hold back:** a file edit, a command or a site covered by an "Allow always" rule, given in this chat or in any other, because those rules hold for every chat; and edits inside the chat's own folder. None of them changes a target directly: a rule cannot allow Watchtower's own command. A script that an allowed command starts is outside the app's sight, in a brainstorm as in any chat. "Every change" in the chat's line means the changes of the target and what the assistant's write tools do in Watchtower.
 
 | Failure | Result |
 |---|---|
@@ -336,7 +347,10 @@ The goals start unchosen. Continue works with none chosen and still goes through
 | The app quits during a reply | the target and the partial reply stay; Retry continues |
 | Brainstorm is pressed again after a send that failed | the text goes out once, and no copy of it stays in the chat's box; words the owner added there stay |
 | The app quits before the first message is sent | the target stays with its full text; Brainstorm can be opened from it |
-| A proposal is applied but the end of the brainstorm cannot be saved | the change stays; the chat keeps asking until the next accepted proposal or End Brainstorm |
+| A proposal is applied but the end of the brainstorm cannot be saved | the change stays; the chat keeps asking until the next accepted text or End Brainstorm; the assistant is told to wait, not that the brainstorm is over |
+| The app cannot read the mark | the chat behaves as a brainstorm: it asks |
+| The app quits while a proposal waits for Approve | the card is gone, the proposed text stays in the conversation, and the chat is still a brainstorm |
+| The Intent was edited while a proposed text waited, then Approve is pressed | the edited Intent stays; the card fails with the reason |
 | Two quick presses of Enter | one target; the second press is ignored while the first is being saved |
 
 The Desktop is the only writer at creation. Afterwards the owner's edit and an accepted proposal follow the present rules for target edits.
@@ -519,7 +533,9 @@ Each row becomes at least one task check in the plan. Tests use fake clocks and 
 | P22 | Suggestions take at most 15% | 2 | layout test on Home and Inbox at the default size |
 | P23 | Goals start empty, Connect is still shown, a second run keeps what is on | 2 | onboarding model and state machine |
 | P24 | Create keeps every character and calls no AI itself (the page's Next step is D13) | 3 | one line, many lines, a 300-character first line cut at a word; a provider that fails the test if called |
-| P25 | Brainstorm creates first and never applies by itself | 3 | an `execute` reply becomes a proposal; a trusted write tool waits for Approve; restart in between; no provider; End Brainstorm brings the ordinary behaviour back, and a failed End keeps the line |
+| P25 | Brainstorm creates first and never applies by itself | 3 | an `execute` reply becomes a proposal; a trusted write tool waits for Approve; restart in between; no provider; End Brainstorm brings the ordinary behaviour back, and a failed End keeps the line; the proposed text is in the reply, also after a restart, and is left out only on an exact match; a sub-target's Intent is shown too; a held `execute` shows the "NOT applied" notice; a mark that cannot be read asks, in Go and in Swift; an Intent edited meanwhile is not overwritten |
+| P25a | Every other chat, automation and Watchman check-in decides as before | 3 | `resolveTrust` over the same calls with no mark, with `accepted`, with a conversation that has no row, on the automation surface and in a check-in: the answers are those of today; an ordinary target chat's prompt, reply text and `execute` are unchanged |
+| P25b | Only the accepted text or End Brainstorm ends it | 3 | an accepted due date or sub-target, or another target's text, keeps the mark, and the next `execute` is still a proposal; the accepted text ends it, alone and inside Approve all |
 | P26 | The same "?" in one place on every tab, with one to three questions, each with an existing guide section | 4 | a test over all `SidebarDestination` cases, menu open and folded; every section is looked up in `docs/guide/` |
 | P27 | The cheat sheet opens without AI | 4 | no provider connected |
 | P28 | At most three lines, each with a reason and a working action | 4 | Go cases: none, many, duplicates, a deleted record; the same fixture on Mac and phone |

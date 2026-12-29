@@ -86,6 +86,10 @@ final class GoldenRoundTripTests: XCTestCase {
         try assertRoundTrip(ChatSelectBranchRequest.self, golden: "ChatSelectBranchRequest")
     }
 
+    func testChatSetBrainstormRequestRoundTrip() throws {
+        try assertRoundTrip(ChatSetBrainstormRequest.self, golden: "ChatSetBrainstormRequest")
+    }
+
     func testChatSetModelRequestRoundTrip() throws {
         try assertRoundTrip(ChatSetModelRequest.self, golden: "ChatSetModelRequest")
     }

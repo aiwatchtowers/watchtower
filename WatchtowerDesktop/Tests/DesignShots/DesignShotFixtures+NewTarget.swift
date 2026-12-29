@@ -6,10 +6,12 @@ import WatchtowerTestSupport
 
 /// Quiet start, part 3 (mockup screens 6 and 14): the real New Target sheet,
 /// empty and with a text, and a target's Details with Brainstorm beside the
-/// Intent heading, over sample targets.
+/// Intent heading, over sample targets; and (screen 13) the brainstorm chat
+/// while its mark is open.
 @MainActor
 enum NewTargetShotFixtures {
     private static var paths: [String] = []
+    private static var rigs: [BrainstormFixture] = []
     private static let nextStep = """
         {"title":"Ask the client which report they want to see","rationale":"The call is on Friday.",\
         "urgency":"normal","urgency_detail":"","actions":[]}
@@ -23,6 +25,12 @@ enum NewTargetShotFixtures {
             DesignShot(name: "target-details-brainstorm", prepare: { try await details(status: "todo") },
                        size: NSSize(width: 620, height: 760)),
             DesignShot(name: "target-details-done-no-brainstorm", prepare: { try await details(status: "done") },
+                       size: NSSize(width: 620, height: 760)),
+            DesignShot(name: "target-brainstorm-open", prepare: { try await brainstorm(.asks) },
+                       size: NSSize(width: 620, height: 640)),
+            DesignShot(name: "target-brainstorm-proposed", prepare: { try await brainstorm(.proposes) },
+                       size: NSSize(width: 620, height: 980)),
+            DesignShot(name: "target-brainstorm-intent-changed", prepare: { try await brainstorm(.refused) },
                        size: NSSize(width: 620, height: 760))
         ]
     }
@@ -30,6 +38,39 @@ enum NewTargetShotFixtures {
     static func cleanUp() {
         paths.forEach { TestDatabase.cleanup(path: $0) }
         paths = []
+        rigs.forEach { $0.cleanUp() }
+        rigs = []
+    }
+
+    private enum Brainstorm { case asks, proposes, refused }
+
+    /// The real chat pane after one scripted reply; `refused` also approved
+    /// its text after the Intent was changed by hand.
+    private static func brainstorm(_ state: Brainstorm) async throws -> AnyView {
+        ProviderCatalogFixture.seedShared()
+        let rig = try BrainstormFixture(intent: "Show the new report.\nThe call is on Friday.")
+        rigs.append(rig)
+        let text = "Show the client the new report on their own numbers.\nDone when it opens without our help."
+        var reply = "Which report do they want to see?\n\n" + BrainstormFixture.question
+        if state != .asks {
+            reply = try "Here is the target as I understood it.\n"
+                + BrainstormFixture.block("update_intent", ["text": text])
+        }
+        if state == .proposes {
+            reply += try "\n" + BrainstormFixture.block(
+                "create_child_target", ["text": "Collect the numbers", "intent": "Last quarter, by region."])
+                + "\n" + BrainstormFixture.block("update_due_date", ["due_date": "2026-08-14"], execute: true)
+        }
+        let chat = rig.chat(try rig.conversation(), BrainstormFixture.service([reply, "Shall I start from the Intent as it is now?"]))
+        await rig.ask(chat, state == .asks ? "Prepare the client demo\n\nShow the new report." : "Enough, write it down")
+        if state == .refused, let card = chat.actionCards.first {
+            try rig.editIntent("Show the old report first.")
+            await chat.approve(card)
+            await rig.settle(chat)
+        }
+        return AnyView(TargetChatPane(chatVM: chat)
+            .environment(AppState.isolated())
+            .detailBackground())
     }
 
     private static func sheet(_ name: String, text: String, intent: String) -> DesignShot {

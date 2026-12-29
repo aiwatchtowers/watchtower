@@ -449,7 +449,8 @@ final class TargetCreationModelTests: XCTestCase {
             if restarts { assistants = wire(center, manager) { service } }
             // The page's button: the title, a blank line and the Intent.
             center.startBrief(target: target,
-                              text: TargetComposerLogic.brainstormText(title: target.text, intent: target.intent))
+                              text: TargetComposerLogic.brainstormText(title: target.text, intent: target.intent),
+                              brainstorm: true)
             await center.task?.value
 
             XCTAssertEqual(try chatTitles(manager, targetID: target.id), ["Brainstorm"], "no new tab")
@@ -492,7 +493,7 @@ final class TargetCreationModelTests: XCTestCase {
         XCTAssertNil(container.activeChat)
         try await rename("chat_conversations_away", to: "chat_conversations")
 
-        center.startBrief(target: target, text: Self.text)
+        center.startBrief(target: target, text: Self.text, brainstorm: true)
         await center.task?.value
 
         XCTAssertEqual(try chatTitles(manager, targetID: target.id), ["Brainstorm"], "no new tab")
@@ -514,14 +515,14 @@ final class TargetCreationModelTests: XCTestCase {
         await center.task?.value
         let target = try XCTUnwrap(created)
 
-        center.startBrief(target: target, text: Self.text)
+        center.startBrief(target: target, text: Self.text, brainstorm: true)
         await center.task?.value
         XCTAssertEqual(center.phase(for: target.id),
                        .failed(targetID: target.id, message: "No AI provider is connected"))
         XCTAssertEqual(try ownerMessages(manager, targetID: target.id), [Self.text])
 
         service.current = answering
-        center.startBrief(target: target, text: Self.text)
+        center.startBrief(target: target, text: Self.text, brainstorm: true)
         await center.task?.value
         XCTAssertEqual(try chatTitles(manager, targetID: target.id), ["Brainstorm"])
         XCTAssertEqual(try ownerMessages(manager, targetID: target.id), [Self.text])
@@ -545,7 +546,7 @@ final class TargetCreationModelTests: XCTestCase {
 
         service.current = answering
         let changed = "Prepare the client demo\n\nShow the old report instead."
-        center.startBrief(target: target, text: changed)
+        center.startBrief(target: target, text: changed, brainstorm: true)
         await center.task?.value
 
         XCTAssertEqual(try chatTitles(manager, targetID: target.id), ["Brainstorm", "Brainstorm 2"])
@@ -571,7 +572,7 @@ final class TargetCreationModelTests: XCTestCase {
         XCTAssertEqual(try replies(manager, targetID: target.id), ["What must"])
 
         service.current = answering
-        center.startBrief(target: target, text: Self.text)
+        center.startBrief(target: target, text: Self.text, brainstorm: true)
         await center.task?.value
 
         XCTAssertEqual(try chatTitles(manager, targetID: target.id), ["Brainstorm", "Brainstorm 2"])
@@ -609,7 +610,7 @@ final class TargetCreationModelTests: XCTestCase {
 
             // Brainstorm on the target's page: the title and the Intent.
             let again = TargetComposerLogic.brainstormText(title: target.text, intent: target.intent)
-            center.startBrief(target: target, text: again)
+            center.startBrief(target: target, text: again, brainstorm: true)
             await center.task?.value
 
             XCTAssertEqual(mock.prompts, [again], "sent once")

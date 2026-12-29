@@ -1101,7 +1101,8 @@ package final class EmbeddedChatEngine {
                 ? replayBlock(before: turnID, prompt: request.promptText, leavingOut: leavingOut, toolMode: toolMode) : nil
             return (replay ?? "") + spec.turnPrompt(ChatTurnInput(
                 text: request.promptText, previousOwnerMessageAt: request.previousOwnerMessageAt, turnID: turnID,
-                alreadyApplied: request.alreadyApplied, leavesOutLocalText: leavingOut))
+                alreadyApplied: request.alreadyApplied, leavesOutLocalText: leavingOut,
+                isNewOwnerMessage: request.ownerText != nil, followUps: request.carriedFollowUps))
         }
         guard !localOnly().ticked.isEmpty else { return (prompt(leavingOut: false), aiService) }
         let elsewhere = prompt(leavingOut: true)
