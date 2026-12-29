@@ -74,15 +74,15 @@ changed: A hand-over now takes a goal and a **Done when** list, and Watchman's o
 
 **Watchman** on a session's strip hands it over (a shield in a split), on a target's panel every session under it, later ones too, and **Hand all running sessions to Watchman** in the menu bar, all with a goal, merging and approvers chosen. Until **Take back**, Watchman answers their asks, spec reviews and Claude Code permission prompts (not reviews with questions) and reviews a session's changes before it may finish, at the Mac or away. The strip reads "Watchman · since 01:40" ("learning 42%" at first); with a goal, the [Watchman view](watchman-view.md) replaces the terminal.
 
-The sheet drafts the goal and **Done when** list; edit, drag or remove lines. **Hand over** needs the goal and one line, and asks [who approves](#who-approves) and who merges if the project never chose. An optional instruction works within its limits. The armed button's menu edits them (**Goal and criteria…**, **Instruction…**). On "Changed elsewhere", **Reload** shows the newer goal instead of your text.
+The sheet drafts the goal and **Done when** list; edit, drag or remove lines. **Hand over** needs the goal and one line, and asks [who approves](#who-approves) and who merges if the project never chose. An optional instruction works within its limits. The armed button's menu edits them (**Goal and criteria…**, **Instruction…**). **Reload** shows a goal changed elsewhere.
 
 The chat shows **Handed over**; a running session is told the goal. Targets it then creates go under it; a session with no target also brings the open top-level ones it set a status on, unless one holds a goal or others' work; **Take back** leaves them there. It logs commands, task statuses and sessions finished, failed or waiting; **now** shows its latest action.
 
 A stopped agent is nudged after 3 minutes, at most three times, then waits for you or is [restarted once](watchman-finish.md).
 
-**Sessions at once** (**Project Setup…**, Mac and iPhone; 1–6, default 3) caps a goal's sessions when Watchman starts one. A change applies to the next start and stops none.
+**Sessions at once** (**Project Setup…**, Mac and iPhone; 1–6, default 3) caps a goal's sessions when Watchman starts one. A change stops none.
 
-**Take back** (**Undo** for 8 seconds) stops new decisions; one under way finishes. If its target is handed over too, only the direct one ends.
+**Take back** (**Undo** for 8 seconds) stops new decisions; one under way finishes. If its target is handed over too, only the direct one ends. [Sub-sessions](watchman-view.md#sub-sessions) go with it.
 
 The first hand-over starts the workbench's learning (estimated on the sheet). Until then, questions wait for it (the journal counts them) or for you; permission prompts come to you. It warns when main is unprotected, a git guard is missing or a folder lacks Watchman's guard (Repair, restart the session). Pushing to main, releases, messages to people and your own limits stay yours: a guard stops the agent and you press **Allow** or **Don't allow…**.
 

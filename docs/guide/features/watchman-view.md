@@ -39,6 +39,9 @@ It sees the goal's sessions, including sub-sessions and finished ones, and can *
 
 On the iPhone the chat needs the phone's grants. Messaging, stopping, closing a session and sending the agent a line need typing. Starting or restarting needs starting sessions and typing. Answering a question, and changing the goal or the instruction, need permissions. Without the grant that step is refused.
 
+### Sub-sessions
+A session's sub-sessions in the same workbench go to Watchman with it, theirs too: it answers their questions, reviews and permission prompts by the same rules. It does not merge, start or restart them, unless you hand one over itself or its target is handed over. They come back only with the parent. A finished parent is taken back on the Mac, in its **Watchman** button's menu, or on its target's panel.
+
 ### Decisions in the chat
 Each decision Watchman makes shows in the chat as one line with **OK** and **Correct…**, as in the journal. Press **OK** and the line reads **✓ OK'd** at once. The line under the chat says what the agent is doing now.
 
