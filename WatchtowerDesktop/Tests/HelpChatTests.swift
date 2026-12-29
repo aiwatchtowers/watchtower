@@ -736,6 +736,29 @@ final class HelpChatTests: XCTestCase {
         }
     }
 
+    /// The list told of the chat before help showed it (the echo came later, or help opened it again after a relaunch), and
+    /// next that it is gone.
+    func testAHelpChatListedBeforeItIsShownClosesThePanelToo() async throws {
+        let engine = try XCTUnwrap(engine)
+        for isResumed in [false, true] {
+            if isResumed {
+                try await askAndFinish("Earlier")
+                stop(app)
+                app = try await launch()
+            }
+            engine.beforeTurn = { engine.holdsList = true }
+            await ask("One")
+            let id = try XCTUnwrap(help.conversationID)
+            await until("the list has it") { self.help.list.conversations.contains { $0.id == id } }
+            await rest()
+            engine.beforeTurn = {}
+            engine.holdsList = false
+            _ = engine.remove(id)
+            await until("the panel closes") { self.app.chatPanel == nil }
+            XCTAssertTrue(help.isOnLanding, "resumed: \(isResumed)")
+        }
+    }
+
     func testTheHelpChatOpenInChatsTakesTheQuestionThere() async throws {
         let id = try await askAndFinish("One")
         app.openHelpInChats()

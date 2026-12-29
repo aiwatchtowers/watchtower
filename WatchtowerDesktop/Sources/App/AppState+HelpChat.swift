@@ -71,7 +71,10 @@ extension AppState {
         let help = makeMainChatViewModel(db, client: client, role: .help, sharedList: work.list)
         (work.guides, help.guides) = (helpChat.guides, helpChat.guides)
         help.onStartDaemon = { [weak self] in self?.startChatDaemon() }
-        help.onConversationCreated = { [weak self] id in self?.lastHelpChatID = id }
+        help.onConversationCreated = { [weak self] id in
+            self?.lastHelpChatID = id
+            self?.helpChatListChanged()
+        }
         help.onOpenInChats = { [weak self] what in
             guard let self else { return }
             openHelpInChats()
@@ -134,7 +137,9 @@ extension AppState {
             chatPanel = nil
             return work
         case .resume(let id):
+            if !help.isShowing(conversationID: id) { helpChat.listedID = nil }
             help.moveBox(to: id, filesTo: work)
+            helpChatListChanged()
         case .landing:
             help.moveBox(to: nil, filesTo: work)
         }
@@ -203,7 +208,8 @@ extension AppState {
     }
 
     /// The help chat was deleted (also while its Undo waits) or archived, here or on the iPhone: its panel closes and its
-    /// box waits for the next help chat. Its id is kept, so an undone delete brings it back.
+    /// box waits for the next help chat. Its id is kept, so an undone delete brings it back. Also read when help begins to
+    /// show a chat: the list may have told of it before.
     private func helpChatListChanged() {
         guard let help = helpViewModel, help.isChatOnScreen, let id = help.conversationID else { return }
         let isListed = help.list.store.list?.conversations.contains { $0.id == id } == true
