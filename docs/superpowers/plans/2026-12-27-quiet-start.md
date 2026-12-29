@@ -468,7 +468,7 @@ func TestSetupSave_SkippedTouchesNoRules(t *testing.T)
 
 ### Task 5: `watchtower inbox setup draft`
 
-**Depends on:** T4. **Weight:** hard. **Covers:** §1.5 (the model call), P6 (CLI), P7, P8, P30 (draft), P50–P54.
+**Depends on:** T4. **Weight:** hard. **Covers:** §1.5 (the model call), P6 (CLI), P7, P8, P30 (draft), P50–P54. **Contracts:** `BGAI-02` (an owner's press, no background consent), `LOCAL-02` (the call and the command are classified), `CHAT-04` (the words go by standard input), `PURGE-02` (the wipe's labels stay); none changes.
 
 **Files:**
 - Create: `cmd/inbox_setup_draft.go`, `cmd/inbox_setup_draft_test.go`, `internal/inboxsetup/draft.go`, `internal/inboxsetup/draft_test.go`
@@ -487,10 +487,10 @@ type Draft struct {
 	Wishes []string        `json:"wishes"` // finished lines for the screen: why each part is not a rule (C51)
 }
 func MakeDraft(ctx context.Context, d *db.DB, gen digest.Generator, store *prompts.Store, in DraftInput, now time.Time) (Draft, error)
-func ParseDraft(reply string, dir Directory) (Draft, error) // error only when nothing can be read
+func ParseDraft(reply, words string, dir Directory) (Draft, error) // error only when nothing can be read; words: an address counts only when it stands in them (C54)
 // Directory: the numbered Candidates, and behind them all Slack people and channels, read before the call
 // db
-func InboxRuleLabel(ctx context.Context, q Querier, r inboxrules.Rule) (string, error) // the draft's wording: "Messages to you …", "Tickets assigned to you"
+func InboxRuleLabel(r inboxrules.Rule, names map[string]string) string // pure: the names come from Directory; the wipe reads its own and shares the code; the draft's wording: "Messages to you …", "Tickets assigned to you"
 ```
 
 Follow the `add-ai-prompt` skill and the shape of `cmd/watchman_goal_draft.go` (its 90 s const, `workspaceConfigFromFlags`, `writeJSON`, the factory variable). Works on both the Claude and the Codex provider. The database is opened read-only. The names are data in the prompt, numbered from 1; the prompt says "at most 20 rules" and that wishes keep the owner's words. T7 draws `wishes` as they come and adds no text. A draft of more than 20 rules is printed whole; the screen makes the owner remove some.
@@ -518,17 +518,18 @@ func TestInboxSetupDraft_WritesNothing(t *testing.T) // every table compared bef
 func TestInboxSetupDraft_WordsNotInArguments(t *testing.T) // the words are not in the provider stub's argv
 func TestInboxSetupDraft_RefusedUnderAnAgent(t *testing.T)
 func TestInboxSetupDraft_NoBackgroundConsentNeeded(t *testing.T)
-func TestInboxSetupDraft_LocalOnlySource(t *testing.T) // Slack ticked: local model called; none available: stops with that reason, no cloud call
+func TestInboxSetupDraft_LocalOnlySource(t *testing.T) // Slack ticked, only Email ticked: local model called; none available: stops with that reason, no cloud call
 func TestInboxSetupDraft_Timeout(t *testing.T) // context deadline from a fake factory: a clear error, exit != 0
+func TestInboxSetupDraft_ProviderLimit(t *testing.T) // the provider's limit is reached: its reason on stderr, exit != 0, nothing on stdout
 ```
 
 - [ ] **Step 2:** Run `go test ./internal/inboxsetup/ ./cmd/ -run 'ParseDraft|Draft_|InboxSetupDraft'`. Expected: FAIL.
 - [ ] **Step 3:** Implement and register everywhere the guards ask.
-- [ ] **Step 4:** Run `go test ./internal/inboxsetup/ ./internal/prompts/`, `go test ./cmd/ -run 'InboxSetupDraft|LocalOnly|ModelCommands|ReplySchema|Audit' -timeout 20m`, `make test-swift FILTER=ModelCommandsTests`. Expected: PASS.
-- [ ] **Step 5:** Try the prompt itself: ten neutral phrases, Russian and English, on Claude and on Codex, over a temporary database with invented names. Among them: a name in the other alphabet, namesakes, an unknown name, an impossible wish, "fold" and "top" in one sentence, an instruction hidden in a name. The table of phrase, expected and actual goes with the review. A prompt change after it means the ten again.
+- [ ] **Step 4:** Run `go test ./internal/inboxsetup/ ./internal/prompts/ ./internal/digest/ ./internal/purge/`, `go test ./internal/db/ -run 'InboxRule|Purge'`, `go test ./cmd/ -run 'InboxSetupDraft|LocalOnly|ModelCommands|ReplySchema|Audit' -timeout 20m`, `make test-swift FILTER=ModelCommandsTests`. Expected: PASS.
+- [ ] **Step 5:** Try the prompt itself: ten neutral phrases, Russian and English, on Claude and on Codex, over a temporary database with invented names. Among them: a name in the other alphabet, namesakes, an unknown name, an impossible wish, "fold" and "top" in one sentence, an instruction hidden in a name. The table of phrase, expected and actual goes with the review. It passes when, on each of the two, no phrase gives a wrong person, channel or action, and at least nine of ten give what was expected; a miss may only be a line instead of a rule. Otherwise the prompt changes and the ten run again on both. The same ten run once on a local model when this Mac has one; a wrong person, channel or action there is fixed too, more lines instead of rules are written down as a limit in `docs/features/inbox-core.md`.
 - [ ] **Step 6:** Commit `feat(inbox): draft rules from the owner's words`.
 
-**Failures:** the command has no state, so a killed or failed call leaves nothing behind. All reads are done before the model call, and no transaction is open during it.
+**Failures:** the command has no state, so a killed or failed call leaves nothing behind. All reads, the names for labels among them, are done before the model call; after it nothing touches the database.
 
 ---
 
@@ -603,8 +604,9 @@ The group is last, closed by default, titled "Folded by your rules · N". Opened
 func testNothingIsSavedBeforeLooksRight() async   // load, setUp, remove: 0 save calls
 func testSetUpNeedsWordsOrAGuess()
 func testWordsTooLong()                           // 4,001 characters: disabled, with the line; 4,000: enabled
-func testDraftFailureKeepsWordsAndOffersGuesses() async // each of: no provider, network, timeout, unreadable
+func testDraftFailureKeepsWordsAndOffersGuesses() async // each of: no provider, network, the provider's limit, timeout, unreadable
 func testSaveMyGuessesOnlyWithAnImportantOne()
+func testLeavingThePaneEndsTheCall() async        // the process is ended; back again: screen .words, same words and marks, 0 saves
 func testQuitDuringTheCallKeepsTheWords() async   // a new view model on the same defaults: screen .words, same words and marks, 0 saves
 func testStaleSaveReloadsAndKeepsWords() async
 func testSaveFailureStaysOnTheCheckScreen() async
