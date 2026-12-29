@@ -444,11 +444,6 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, cal
 	}
 	var carried []int64
 	if call.Binding.Unattended {
-		if !running {
-			if err := noneRunsAt(ctx, d, deps, wb, target, a.SessionID, dir); err != nil {
-				return nil, err
-			}
-		}
 		// The handover asks its hand-over moves to the new session, which must
 		// know of them; read before the stop, so a failed read stops nothing.
 		if carried, err = d.WatchmanCarriedHandoverAsks(ctx, a.SessionID); err != nil {
@@ -457,6 +452,11 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, cal
 	}
 	if err := stillActs(ctx, d, call.Binding, a.SessionID); err != nil {
 		return nil, err
+	}
+	if call.Binding.Unattended && !running {
+		if err := noneRunsAt(ctx, d, deps, wb, target, a.SessionID, dir); err != nil {
+			return nil, err
+		}
 	}
 	if running {
 		// A failed stop starts nothing: two sessions would work one worktree.

@@ -773,7 +773,8 @@ func TestCheckin_RestartWritesTheSidecar(t *testing.T) {
 func TestCheckin_RestartRefusedBesideItsReplacement(t *testing.T) {
 	fx := newCheckinFx(t)
 	fx.fake.stopExits = true
-	exec(t, fx.d, `CREATE TRIGGER keep BEFORE DELETE ON watchman_arming BEGIN SELECT RAISE(ABORT, 'disk is full'); END`)
+	delete(fx.fake.runs, fx.idle) // it shares the folder
+	exec(t, fx.d, `CREATE TRIGGER keepBEFORE DELETE ON watchman_arming BEGIN SELECT RAISE(ABORT, 'disk is full'); END`)
 	args := func() map[string]any { return map[string]any{"session_id": fx.in} }
 	rc, err := fx.propose(context.Background(), "restart_session", args())
 	appliedOn(t, rc, err, "restarted")
