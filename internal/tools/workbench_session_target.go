@@ -71,7 +71,7 @@ func NewSetSessionTarget(sessionEnv func() string) *Tool {
 			out := map[string]any{"session_id": session, "target_id": a.TargetID, "stamped": len(leaves)}
 			var warning string
 			if goalErr == nil {
-				warning, goalErr = outsideGoalWarning(ctx, d, goal, a.TargetID)
+				warning, goalErr = outsideGoalWarning(d, call.Binding.WorkbenchID, goal, a.TargetID)
 			}
 			if goalErr != nil {
 				watchmanLog("binding session %d to target %d: checking it against its Watchman goal: %v", session, a.TargetID, goalErr)

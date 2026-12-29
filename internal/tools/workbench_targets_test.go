@@ -275,6 +275,43 @@ func TestCreateTargets_ArmedSessionNestsUnderGoal(t *testing.T) {
 	})
 }
 
+// A call with no terminal session — no session env, or a chat, even one whose
+// process inherited an armed session's env — creates top-level targets.
+func TestCreateTargets_NoSessionStaysTopLevel(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	plantWatchmanGoal(t, fx.d, fx.aTarget)
+	session := boundSession(t, fx.d, fx.a, fx.aTarget)
+	armSession(t, fx.d, session)
+	check := func(t *testing.T, out map[string]any) {
+		ids := createdIDs(t, out)
+		require.Len(t, ids, 2)
+		for _, id := range ids {
+			assert.Zero(t, parentOf(t, fx.d, id), "top level")
+		}
+		assert.NotContains(t, out, "note")
+		assert.NotContains(t, out, "session_link_warning")
+	}
+
+	t.Run("no session env", func(t *testing.T) {
+		check(t, mustApply(t, askRegistry(t, fx.d, ""), fx.a, "create_targets", twoTopItems))
+	})
+	t.Run("chat", func(t *testing.T) {
+		reg := askRegistry(t, fx.d, strconv.FormatInt(session, 10))
+		ctx := context.Background()
+		rc, err := reg.Propose(ctx, "create_targets", json.RawMessage(twoTopItems), chatBinding("main", fx.a))
+		require.NoError(t, err)
+		ok, err := reg.Approve(ctx, rc.ActionID, nil)
+		require.NoError(t, err)
+		require.True(t, ok)
+		applied, err := reg.Apply(ctx, rc.ActionID)
+		require.NoError(t, err)
+		require.Equal(t, "applied", applied.Status, applied.Error)
+		var out map[string]any
+		require.NoError(t, json.Unmarshal([]byte(applied.ResultJSON), &out))
+		check(t, out)
+	})
+}
+
 // A failed read of the arming fails the call with nothing written: it never
 // falls back to the top level.
 func TestCreateTargets_ArmingReadFailureWritesNothing(t *testing.T) {

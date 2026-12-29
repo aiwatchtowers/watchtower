@@ -224,7 +224,19 @@ func TestSetSessionTarget_WarnsOutsideTheGoal(t *testing.T) {
 	})
 	t.Run("cleared", func(t *testing.T) {
 		fx := seed(t)
-		assert.Equal(t, warning(fx.aTarget, 0), rebind(t, fx, 0)["warning"])
+		assert.NotContains(t, rebind(t, fx, 0), "warning", "no target, so nothing is outside the goal")
+	})
+	t.Run("under another top-level goal", func(t *testing.T) {
+		fx := seed(t)
+		plantWatchmanGoal(t, fx.d, fx.outside)
+		task := db.SeedTestWorkbenchTarget(t, fx.d, fx.a, sql.NullInt64{Int64: fx.outside, Valid: true}, "Its task")
+		assert.Equal(t, warning(fx.aTarget, task), rebind(t, fx, task)["warning"])
+	})
+	t.Run("under a nested goal below the goal", func(t *testing.T) {
+		fx := seed(t)
+		plantWatchmanGoal(t, fx.d, fx.under)
+		task := db.SeedTestWorkbenchTarget(t, fx.d, fx.a, sql.NullInt64{Int64: fx.under, Valid: true}, "Its task")
+		assert.NotContains(t, rebind(t, fx, task), "warning")
 	})
 	t.Run("covered only through the armed target it leaves", func(t *testing.T) {
 		fx := seed(t)

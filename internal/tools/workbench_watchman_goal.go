@@ -76,14 +76,15 @@ func nestedUnderGoalNote(goal int64) string {
 	return fmt.Sprintf("nested under goal #%d; a target that is not part of this goal: update_target with parent_id 0", goal)
 }
 
-// outsideGoalWarning is the line for a session that was under goal and is now
-// bound to target (0 = none): "" when goal is 0 or still covers the target.
-func outsideGoalWarning(ctx context.Context, q db.Querier, goal, target int64) (string, error) {
-	if goal == 0 {
+// outsideGoalWarning is the line for a session of workbench workbenchID that
+// was under goal and is now bound to target: "" when either is 0 or target is
+// the goal's own target or anywhere below it, a nearer goal in between or not.
+func outsideGoalWarning(d *db.DB, workbenchID, goal, target int64) (string, error) {
+	if goal == 0 || target == 0 {
 		return "", nil
 	}
-	now, err := db.WatchmanGoalFor(ctx, q, target)
-	if err != nil || now == goal {
+	inside, err := d.InTicketSubtree(workbenchID, goal, target)
+	if err != nil || inside {
 		return "", err
 	}
 	return fmt.Sprintf("this session is handed to Watchman with goal #%[1]d; target #%[2]d is outside it, so Watchman's view "+
