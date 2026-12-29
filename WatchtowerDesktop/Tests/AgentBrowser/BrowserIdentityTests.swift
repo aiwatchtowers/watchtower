@@ -60,6 +60,15 @@ final class BrowserIdentityTests: XCTestCase {
         XCTAssertEqual(standing, .gone)
     }
 
+    func testFirstTokenOfALiveRunStays() {
+        XCTAssertTrue(runs.register(1, token: "a"))
+        XCTAssertFalse(runs.register(1, token: "b"))
+        XCTAssertFalse(runs.register(1, token: ""))
+        XCTAssertTrue(runs.register(1, token: "a"), "the same again is nothing")
+        XCTAssertTrue(runs.standing(of: 1, token: "a"))
+        XCTAssertFalse(runs.standing(of: 1, token: "b"))
+    }
+
     /// Whoever comes last, a run that is over stays over.
     func testNothingRevivesARun() {
         for (run, over) in [(Int64(1), runs.retire), (2, runs.end)] {

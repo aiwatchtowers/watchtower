@@ -82,6 +82,12 @@ final class BrowserWheel {
 
     /// The owner's button, which is no press in the page.
     func takeOver() {
+        hold()
+        countIdle()
+    }
+
+    /// The owner gets the wheel without a move of his, so an open sign-in's time runs on.
+    func hold() {
         guard !isClosed else { return }
         timer?.cancel()
         timer = nil
@@ -89,7 +95,6 @@ final class BrowserWheel {
             holder = .owner
             onTake()
         }
-        countIdle()
         update()
     }
 

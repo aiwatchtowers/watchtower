@@ -9,20 +9,42 @@ import os
 /// kept nowhere else, and no log or error text has it.
 final class BrowserConnectRuns: Sendable {
     private enum State {
-        case live(token: [UInt8])
+        /// `isSealed`: the owner does his step, whether the browser is there yet or not.
+        case live(token: [UInt8], isSealed: Bool)
         case retired, ended
     }
 
     private let runs = OSAllocatedUnfairLock(initialState: [Int64: State]())
 
-    /// Makes a run live. One that is live already gets the newer token; one that is
-    /// over stays over.
-    func register(_ run: Int64, token: String) {
+    /// Makes a run live. The first token stays, and a run that is over stays over; false
+    /// when `token` is not the run's.
+    @discardableResult
+    func register(_ run: Int64, token: String) -> Bool {
         runs.withLock { runs in
             switch runs[run] {
-            case nil, .live: runs[run] = .live(token: Array(token.utf8))
-            case .retired, .ended: break
+            case nil:
+                runs[run] = .live(token: Array(token.utf8), isSealed: false)
+                return true
+            case .live(let known, _): return Self.isSame(known, Array(token.utf8))
+            case .retired, .ended: return false
             }
+        }
+    }
+
+    /// The seal of a live run, which goes with the run's life. False for any other, of
+    /// which nothing is kept.
+    @discardableResult
+    func setSealed(_ run: Int64, _ isSealed: Bool) -> Bool {
+        runs.withLock { runs in
+            guard case .live(let token, _) = runs[run] else { return false }
+            runs[run] = .live(token: token, isSealed: isSealed)
+            return true
+        }
+    }
+
+    func isSealed(_ run: Int64) -> Bool {
+        runs.withLock { runs in
+            if case .live(_, let isSealed) = runs[run] { isSealed } else { false }
         }
     }
 
@@ -41,9 +63,9 @@ final class BrowserConnectRuns: Sendable {
     /// Whether a client that says `token` speaks for a live run.
     func standing(of run: Int64, token: String?) -> Bool {
         let known: [UInt8]? = runs.withLock { runs in
-            if case let .live(token) = runs[run] { token } else { nil }
+            if case .live(let token, _) = runs[run] { token } else { nil }
         }
-        guard let known, let token, !known.isEmpty else { return false }
+        guard let known, let token, !token.isEmpty else { return false }
         return Self.isSame(known, Array(token.utf8))
     }
 
@@ -60,6 +82,7 @@ final class BrowserConnectRuns: Sendable {
     /// Looks at every byte of `said`, wherever the first other one is: the time tells
     /// nothing about the token.
     private static func isSame(_ known: [UInt8], _ said: [UInt8]) -> Bool {
+        guard !known.isEmpty else { return said.isEmpty }
         var difference = known.count ^ said.count
         for (index, byte) in said.enumerated() { difference |= Int(known[index % known.count] ^ byte) }
         return difference == 0

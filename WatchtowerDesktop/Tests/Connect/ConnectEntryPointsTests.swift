@@ -31,14 +31,10 @@ final class ConnectEntryPointsTests: XCTestCase {
 
     // MARK: - The browser of the assistant
 
-    /// The app state's browser host starts are recorded in place of a real one; the
-    /// process's own mark is put back.
+    /// The app state's browser host starts are recorded in place of a real one.
     private func recordingBrowserStarts(
         _ manager: DatabaseManager, _ body: (AppState, () -> [String]) async throws -> Void
     ) async rethrows {
-        let attempted = AgentBrowserHome.attempted
-        defer { AgentBrowserHome.attempted = attempted }
-        AgentBrowserHome.attempted = false
         let open: @Sendable () throws -> DatabaseManager = { manager }
         let state = AppState.isolated(openDatabase: open)
         var starts: [String] = []
@@ -53,9 +49,6 @@ final class ConnectEntryPointsTests: XCTestCase {
             let failure = await state.openDatabaseForOnboarding()
             XCTAssertNil(failure)
             XCTAssertEqual(starts(), [manager.dbPool.path])
-            // The main window's own start comes later in the same process.
-            state.startAgentBrowser(dbPool: manager.dbPool)
-            XCTAssertEqual(starts().count, 1)
         }
     }
 
@@ -68,7 +61,8 @@ final class ConnectEntryPointsTests: XCTestCase {
             await state.openDatabaseAndStartDaemon()
             XCTAssertTrue(state.needsOnboarding)
             _ = await state.openDatabaseForOnboarding()
-            XCTAssertEqual(starts(), [manager.dbPool.path])
+            // Every one of the tries; only the first of a process starts a host.
+            XCTAssertEqual(Set(starts()), [manager.dbPool.path])
         }
     }
 

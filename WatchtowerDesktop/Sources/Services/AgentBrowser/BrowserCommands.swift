@@ -18,6 +18,17 @@ final class BrowserCommands: BrowserCommandHandler {
     /// waits has to answer when the browser closes.
     var mayAct: (BrowserInstance, Duration) async -> Bool = { await $0.wheel.waitForAgent(timeout: $1) }
     static let wheelWait: Duration = .seconds(60)
+    /// The same for a connect run, whose MCP server ends a call before `wheelWait` is up.
+    /// Must equal Go's `browserwire.ConnectWheelWait`; `waits.json` pins both.
+    static let connectWheelWait: Duration = .seconds(10)
+
+    private static func wheelWait(for key: BrowserKey) -> Duration {
+        switch key {
+        case .session, .chat: wheelWait
+        case .connect: connectWheelWait
+        }
+    }
+
     /// Right before an event of the agent's (a seam for tests).
     var beforeInput: () -> Void = {}
     /// Right before the last check of the page that a command answers with (a seam for tests).
@@ -149,7 +160,7 @@ final class BrowserCommands: BrowserCommandHandler {
         let place = line.join()
         defer { line.leave(place) }
         let cuts = instance.cuts
-        var (wheel, time) = (Self.wheelWait, budget)
+        var (wheel, time) = (Self.wheelWait(for: instance.key), budget)
         while true {
             if needsNoWheel() {
                 line.leave(place)

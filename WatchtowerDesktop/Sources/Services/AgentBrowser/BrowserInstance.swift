@@ -180,7 +180,22 @@ final class BrowserInstance {
         return view
     }
 
-    private static func view(_ store: WKWebsiteDataStore, _ navigation: BrowserInstanceNavigation) -> BrowserWebView {
+    /// A view without history takes the place of the one there, with the same store. Its
+    /// first page is the caller's to load; `prepare` runs before anyone sees the view.
+    func renewView(_ prepare: (WKWebView) -> Void) {
+        let old = webView
+        let view = Self.view(old.configuration.websiteDataStore, navigation, isBlank: false)
+        view.browser = self
+        view.mayTakeKeyboard = wheel.holder == .owner
+        prepare(view)
+        webView = view
+        facts.follow(view)
+        replace(old, by: view)
+    }
+
+    private static func view(
+        _ store: WKWebsiteDataStore, _ navigation: BrowserInstanceNavigation, isBlank: Bool = true
+    ) -> BrowserWebView {
         let view = BrowserWebView(
             frame: CGRect(x: 0, y: 0, width: 1280, height: 800), configuration: BrowserLockdown.configuration(store)
         )
@@ -188,7 +203,7 @@ final class BrowserInstance {
         view.mayTakeKeyboard = false
         view.stopsWhenCovered(false)
         view.navigationDelegate = navigation
-        if let blank = URL(string: "about:blank") { view.load(URLRequest(url: blank)) }
+        if isBlank, let blank = URL(string: "about:blank") { view.load(URLRequest(url: blank)) }
         return view
     }
 
@@ -205,6 +220,10 @@ final class BrowserInstance {
         webView = view
         facts.follow(view)
         wheel.giveBack()
+        replace(old, by: view)
+    }
+
+    private func replace(_ old: WKWebView, by view: WKWebView) {
         // In this order: without any page the helper window would go and come back.
         placement?.attach(view, to: placement?.container(of: old))
         placement?.release(old)

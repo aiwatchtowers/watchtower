@@ -12,10 +12,13 @@ extension BrowserInstance {
 
     var isSealed: Bool { wheel.isSealed }
 
+    /// What the agent began in the page stops first, while the wheel still says whose it
+    /// is: nothing of it may go where only the owner may.
     func seal() {
         guard closed == nil, !isSealed else { return }
+        (boundary as? BrowserBoundary)?.startOwnersStep()
         wheel.isSealed = true
-        wheel.takeOver()
+        wheel.hold()
         cut(Self.sealed)
     }
 

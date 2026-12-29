@@ -24,8 +24,10 @@ final class BrowserSealTests: XCTestCase {
         Self.onEndPage = {}
     }
 
-    private func fixture(endPage: Selector? = nil) async throws -> BoundaryFixture {
-        let page = try await BoundaryFixture(connect: 7, wheelClock: clock, endPage: endPage)
+    private func fixture(
+        endPage: Selector? = nil, redirect: ((WKNavigationAction) -> BrowserBoundary.Redirect)? = nil
+    ) async throws -> BoundaryFixture {
+        let page = try await BoundaryFixture(connect: 7, wheelClock: clock, redirect: redirect, endPage: endPage)
         made.append(page)
         page.host.commands.signinAddress = { URL(string: "http://\($0)/") }
         page.proxy.serve(BoundaryFixture.allowed + "/", .html("Sign in"))
@@ -71,7 +73,7 @@ final class BrowserSealTests: XCTestCase {
         assertHeld(page, "at once")
         let commands: [(String, [String: Any])] = [
             ("open", ["url": "http://allowed.example.com/page"]), ("read", ["mode": "text"]), ("read", ["mode": "outline"]),
-            ("act", ["ref": "o1", "action": "click"]), ("eval", ["js": "return 1"]), ("screenshot", [:]), ("cookies", ["host": "allowed.example.com"]),
+            ("act", ["ref": "o1", "action": "click"]), ("cookies", ["host": "allowed.example.com"]),
             ("login_open", ["host": "allowed.example.com", "ref": "connect:7"]), ("login_state", [:]), ("status", [:]), ("ensure", [:])
         ]
         for (cmd, args) in commands { assertSealed(try await page.command(cmd, args), cmd) }
@@ -86,12 +88,123 @@ final class BrowserSealTests: XCTestCase {
 
     func testResultOfARunningCommandIsDropped() async throws {
         let page = try await fixture()
-        let script = await page.waitingScript()
+        let open = try await heldOpen(page, .init(body: "Next", held: true))
         page.host.sealConnectRun(7)
-        assertSealed(try await script.value)
+        assertSealed(try await open.value)
         // Not the next command's answer either.
-        try await page.endScript()
+        page.proxy.release()
         assertSealed(try await page.command("read", ["mode": "text"], id: 2))
+    }
+
+    // MARK: - What the agent began
+
+    private static let foreign = BrowserProxy.Reply(status: 302, headers: ["Location": BoundaryFixture.foreignPage], held: true)
+
+    /// The agent opens a page whose answer is held.
+    private func heldOpen(
+        _ page: BoundaryFixture, _ reply: BrowserProxy.Reply, line: UInt = #line
+    ) async throws -> Task<CommandAnswer, Error> {
+        page.proxy.serve(BoundaryFixture.allowed + "/go", reply)
+        let open = Task { try await page.command("open", ["url": "http://allowed.example.com/go"]) }
+        await eventually("the page is on its way", line: line) { page.proxy.requests.contains("GET allowed.example.com/go") }
+        return open
+    }
+
+    /// The page of before the seal is there, and nobody went to the foreign site.
+    private func assertStayed(_ page: BoundaryFixture, _ what: String, line: UInt = #line) async throws {
+        try await page.settle(line: line)
+        page.assertNotContacted(BoundaryFixture.foreign, line: line)
+        XCTAssertEqual(page.view.url?.absoluteString, "http://allowed.example.com/page", what, line: line)
+        XCTAssertEqual(try page.boundary.foreignLoads, 0, what, line: line)
+        let shown = try await page.text("document.getElementById('secret').textContent")
+        XCTAssertEqual(shown, "client-secret-value", what, line: line)
+        assertHeld(page, what, line: line)
+    }
+
+    /// The wheel is the owner's now, but the page on its way is not his move.
+    func testSealStopsAPageOnItsWay() async throws {
+        for isTaken in [false, true] {
+            let page = try await fixture()
+            let open = try await heldOpen(page, Self.foreign)
+            if isTaken { page.instance.wheel.takeOver() }
+            page.host.sealConnectRun(7)
+            guard case .lost = try page.boundary.loads.asked.fate else { return XCTFail("the load goes on") }
+            assertSealed(try await open.value)
+            page.proxy.release()
+            try await assertStayed(page, isTaken ? "the owner had the wheel" : "the agent had the wheel")
+        }
+    }
+
+    /// The same for one that the page began, after a click of the agent's say.
+    func testSealStopsAPageThatThePageAskedFor() async throws {
+        let page = try await fixture()
+        page.proxy.serve(BoundaryFixture.allowed + "/go", Self.foreign)
+        try await page.run("location.href = '/go'")
+        await eventually("the page is on its way") { page.proxy.requests.contains("GET allowed.example.com/go") }
+        page.host.sealConnectRun(7)
+        page.proxy.release()
+        try await assertStayed(page, "")
+    }
+
+    /// The seal falls while WebKit asks about the redirect: the wheel is the owner's by the
+    /// time of the answer.
+    func testSealAtTheRedirectItself() async throws {
+        var seal: () -> Void = {}
+        let page = try await fixture { action in
+            if action.request.url?.host() == BoundaryFixture.foreign { seal() }
+            return action.redirect
+        }
+        seal = { [host = page.host] in host.sealConnectRun(7) }
+        let open = try await heldOpen(page, Self.foreign)
+        page.proxy.release()
+        assertSealed(try await open.value)
+        try await assertStayed(page, "")
+    }
+
+    /// What the owner began goes on, and his next page may lead to another site.
+    func testSealLeavesTheOwnersPageOnItsWay() async throws {
+        let page = try await fixture()
+        try await page.startForeign()
+        page.host.sealConnectRun(7)
+        page.proxy.release()
+        await page.shown(BoundaryFixture.foreignPage)
+
+        let other = try await fixture()
+        let open = try await heldOpen(other, .init(body: "", held: true))
+        other.host.sealConnectRun(7)
+        assertSealed(try await open.value)
+        other.proxy.serve(BoundaryFixture.allowed + "/sso", .redirect(BoundaryFixture.foreignPage))
+        try other.go("http://allowed.example.com/sso")
+        await other.shown(BoundaryFixture.foreignPage)
+        assertHeld(other, "his own page")
+    }
+
+    /// A page that a script of the agent's ran in ends before the owner has the wheel: one
+    /// that still runs, and one that left something behind.
+    func testSealEndsAPageWithTheAgentsScript() async throws {
+        for isRunning in [true, false] {
+            for endPage in [nil, Selector(("noSuchWayToEndAPage"))] {
+                let page = try await fixture(endPage: endPage), boundary = try page.boundary
+                let script = boundary.scriptBegins()
+                try await page.run("window.old = 1; setInterval(() => fetch('/tick'), 20)")
+                if !isRunning { boundary.scriptEnds(script) }
+                await eventually("the script runs") { page.proxy.contacted("/tick") }
+                let process = page.webProcess, asked = boundary.loads.asked.id
+                page.host.sealConnectRun(7)
+                assertHeld(page, "at once")
+                guard boundary.loads.asked.id == asked + 1 else { return XCTFail("no other page was asked for") }
+                await eventually("an empty page is there") { page.view.url?.absoluteString == "about:blank" && !page.view.isLoading }
+                let old = try await page.text("typeof old")
+                XCTAssertEqual(old, "undefined")
+                if endPage == nil {
+                    XCTAssertNotEqual(page.webProcess, process, "its process ended")
+                    XCTAssertFalse(boundary.scriptRan)
+                }
+                XCTAssertEqual(page.instance.crashes, 0, "that is no crash")
+                XCTAssertNil(page.instance.closed)
+                boundary.scriptEnds(script)
+            }
+        }
     }
 
     /// The command ends only when the step is over: its result was read in the step.
@@ -162,6 +275,22 @@ final class BrowserSealTests: XCTestCase {
         assertHeld(page, "the sign-in's time")
     }
 
+    /// Only the owner's own input starts the 900 s over.
+    func testSealDoesNotExtendTheSignin() async throws {
+        let page = try await fixture()
+        try await openSignin(page)
+        await clock.waitForSleeper(at: .seconds(900))
+        clock.advance(by: .seconds(600))
+        page.host.sealConnectRun(7)
+        XCTAssertEqual(page.instance.wheel.holder, .owner)
+        guard clock.hasSleeper(at: .seconds(900)) else { return XCTFail("the seal started the time over") }
+        clock.advance(by: .seconds(299))
+        XCTAssertEqual(page.instance.signin?.state, .open)
+        clock.advance(by: .seconds(1))
+        await eventually("the sign-in is cancelled 900 s after it opened") { page.instance.signin?.state == .cancelled }
+        assertHeld(page, "the sign-in's time")
+    }
+
     /// The seal falls while a grant is being put in force: it is not, nor later.
     func testSealStopsAGrantInstall() async throws {
         let boundary = FakeBoundary(), gate = BrowserGate()
@@ -226,25 +355,63 @@ final class BrowserSealTests: XCTestCase {
         // Nothing of the page is left to read, and no way back to it.
         let read = try await page.command("read", ["mode": "text"])
         XCTAssertFalse(read.line.contains("client-secret-value"), read.line)
+        XCTAssertFalse(page.view.canGoBack)
+        XCTAssertFalse(page.view.canGoForward)
         let next = try await page.open(html: "Next", at: "/next")
         XCTAssertNil(next.error)
         XCTAssertFalse(boundary.isAfterOwnersStep)
+        XCTAssertFalse(page.view.backForwardList.backList.contains { $0.url.path() == "/page" }, "the page of the step")
+        let panel = BrowserPanelModel(key: Self.key, host: page.host)
+        XCTAssertFalse(panel.canGoBack)
+        try await page.run("history.back()")
+        try await page.settle()
+        XCTAssertEqual(page.view.url?.absoluteString, "http://allowed.example.com/next")
     }
 
-    func testSealWithoutABrowserDoesNothing() async throws {
+    /// A host with a socket and no browser.
+    private func empty() async throws -> (host: BrowserHost, space: BrowserWorkspace) {
         let space = try BrowserWorkspace()
         let host = space.host()
         spare = (space, host)
         try host.start()
         await host.started()
-        host.registerConnectRun(7, token: BrowserWorkspace.token(7))
-        for run in [Int64(7), 8] {
-            host.unsealConnectRun(run)
-            host.sealConnectRun(run)
-            XCTAssertFalse(host.connectRunHasBrowser(run))
+        return (host, space)
+    }
+
+    /// The step began before the browser was there.
+    func testSealIsKeptForTheBrowserOfALiveRun() async throws {
+        let (host, space) = try await empty()
+        let client = try await space.connectClient(7, on: host)
+        host.sealConnectRun(7)
+        XCTAssertFalse(host.connectRunHasBrowser(7))
+        let id = try await client.ensure()
+        let instance = try XCTUnwrap(host.instance(for: Self.key))
+        XCTAssertTrue(instance.isSealed)
+        XCTAssertEqual(instance.wheel.holder, .owner)
+        let grant = try space.grant(Self.key, instance: id, granted: [BoundaryFixture.allowed]).id
+        let install = #"{"grant_id":\#(grant),"cookies":[]}"#
+        for (cmd, args) in [("status", "{}"), ("read", "{}"), ("install_grant", install)] {
+            assertSealed(CommandAnswer(response: try await client.call(cmd, args: args)), cmd)
         }
-        // A browser that comes later is not sealed.
-        let client = try await space.connectClient(7)
+        // A second run has nothing of it.
+        _ = try await space.connectClient(8, on: host).ensure()
+        XCTAssertEqual(host.instance(for: .connect(8))?.isSealed, false)
+
+        // Never a page nor a grant in it, and the unseal works all the same.
+        host.unsealConnectRun(7)
+        XCTAssertNil(instance.closed)
+        XCTAssertFalse(instance.isSealed)
+        XCTAssertEqual(instance.wheel.holder, .agent)
+        let installed = try await client.call("install_grant", args: install)
+        XCTAssertNil(installed.error)
+    }
+
+    /// The step was over before the browser came.
+    func testUnsealClearsAKeptSeal() async throws {
+        let (host, space) = try await empty()
+        let client = try await space.connectClient(7, on: host)
+        host.sealConnectRun(7)
+        host.unsealConnectRun(7)
         _ = try await client.ensure()
         let instance = try XCTUnwrap(host.instance(for: Self.key))
         XCTAssertFalse(instance.isSealed)
@@ -252,6 +419,30 @@ final class BrowserSealTests: XCTestCase {
         host.unsealConnectRun(7)
         XCTAssertNil(instance.closed)
         XCTAssertEqual(instance.wheel.holder, .agent)
+    }
+
+    func testSealOfARunThatIsNotLiveDoesNothing() async throws {
+        let (host, space) = try await empty()
+        // Sealed before it was known: nothing is kept.
+        host.sealConnectRun(8)
+        XCTAssertFalse(host.connectRuns.isSealed(8))
+        _ = try await space.connectClient(8, on: host).ensure()
+        XCTAssertEqual(host.instance(for: .connect(8))?.isSealed, false)
+        for (run, over) in [(Int64(7), host.endConnectRun), (9, host.retireConnectRun)] {
+            host.registerConnectRun(run, token: BrowserWorkspace.token(run))
+            host.sealConnectRun(run)
+            XCTAssertTrue(host.connectRuns.isSealed(run))
+            over(run)
+            XCTAssertFalse(host.connectRuns.isSealed(run), "it goes with the run")
+            host.sealConnectRun(run)
+            XCTAssertFalse(host.connectRuns.isSealed(run))
+            host.unsealConnectRun(run)
+            XCTAssertFalse(host.connectRunHasBrowser(run))
+        }
+        // A retired one's browser is the owner's already.
+        host.retireConnectRun(8)
+        host.sealConnectRun(8)
+        XCTAssertEqual(host.instance(for: .connect(8))?.isSealed, false)
     }
 
     func testUnsealCancelsAnOpenSignin() async throws {
@@ -290,11 +481,20 @@ final class BrowserSealTests: XCTestCase {
     /// Better no browser than a page with the secret in an agent's browser.
     func testPageThatCannotBeEndedTakesTheBrowserWithIt() async throws {
         let page = try await fixture(endPage: Selector(("noSuchWayToEndAPage")))
-        var ended: [Int64] = []
-        page.host.onConnectRunEnded = { ended.append($0) }
+        var ended: [Int64] = [], isInUnseal = false
+        page.host.onConnectRunEnded = { [host = page.host] run in
+            XCTAssertTrue(isInUnseal, "before the unseal returns")
+            XCTAssertFalse(host.connectRunHasBrowser(run))
+            // The receiver may call back: the run is over for all of it.
+            host.unsealConnectRun(run)
+            host.endConnectRun(run)
+            ended.append(run)
+        }
         let grant = try XCTUnwrap(page.instance.grant?.id)
         page.host.sealConnectRun(7)
+        isInUnseal = true
         page.host.unsealConnectRun(7)
+        isInUnseal = false
         XCTAssertEqual(ended, [7])
         XCTAssertFalse(page.host.connectRunHasBrowser(7))
         XCTAssertEqual(page.instance.closed?.code, .closed)

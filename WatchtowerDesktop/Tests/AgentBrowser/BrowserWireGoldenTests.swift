@@ -76,6 +76,17 @@ final class BrowserWireGoldenTests: XCTestCase {
         XCTAssertEqual(BrowserWire.evalWait, .seconds(waits.evalWaitSeconds))
     }
 
+    /// How long a connect run waits for the owner's wheel, as Go has it too.
+    func testConnectWheelWaitIsTheFixtures() throws {
+        struct Waits: Decodable {
+            let connectWheelWaitSeconds: Int
+            enum CodingKeys: String, CodingKey { case connectWheelWaitSeconds = "connect_wheel_wait_seconds" }
+        }
+        let waits = try JSONDecoder().decode(Waits.self, from: Data(contentsOf: fixtures.appending(path: "waits.json")))
+        XCTAssertEqual(waits.connectWheelWaitSeconds, 10)
+        XCTAssertEqual(BrowserCommands.connectWheelWait, .seconds(waits.connectWheelWaitSeconds))
+    }
+
     /// The Go client takes a success without a result for an error, and
     /// arguments are always written.
     func testEmptyResultAndArgumentsAreWritten() throws {

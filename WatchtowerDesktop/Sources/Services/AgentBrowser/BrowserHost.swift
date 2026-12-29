@@ -66,6 +66,10 @@ final class BrowserHost {
     /// The browser of a connect run closed although nobody called `endConnectRun`: the
     /// owner closed it or gave a retired one back, it crashed twice, or its sealed page
     /// could not be ended. The run is ended by then, its grant's row soon after.
+    ///
+    /// Called right where the browser closes: before `unsealConnectRun`, the wheel's
+    /// give-back, the crash delegate or Stop returns. The receiver must not assume that a
+    /// call of its own has finished.
     var onConnectRunEnded: ((Int64) -> Void)?
     private let clock: () -> Date
     private let parts: Parts
@@ -217,7 +221,11 @@ final class BrowserHost {
 
     /// Lets the helper of run `run` in, when it says `token`. Only the app calls this: no
     /// command of the socket reaches it. Call it before the helper starts.
-    func registerConnectRun(_ run: Int64, token: String) { connectRuns.register(run, token: token) }
+    /// A live run keeps its first token.
+    func registerConnectRun(_ run: Int64, token: String) {
+        guard !connectRuns.register(run, token: token) else { return }
+        Self.log.error("agent browser: connect run \(run) is over or has another token; it was not registered")
+    }
 
     /// The run is over; its browser stays for the owner alone, until he gives it back or
     /// closes it. Commands are refused from here on.
@@ -233,13 +241,18 @@ final class BrowserHost {
         if close(.connect(run), .init(.closed, "the connect run has ended")) { Task { await settle() } }
     }
 
-    /// The owner does a step only he can do: see `BrowserInstance.seal`. Without a browser
-    /// nothing happens.
-    func sealConnectRun(_ run: Int64) { instances[.connect(run)]?.seal() }
+    /// The owner does a step only he can do: see `BrowserInstance.seal`. The seal is kept
+    /// for a live run without a browser, which gets a sealed one then. A run that is not
+    /// live has no agent to hold back.
+    func sealConnectRun(_ run: Int64) {
+        guard connectRuns.setSealed(run, true) else { return }
+        instances[.connect(run)]?.seal()
+    }
 
     /// His step is over: its page ends and the wheel returns. A page that cannot be ended
     /// takes its browser with it.
     func unsealConnectRun(_ run: Int64) {
+        connectRuns.setSealed(run, false)
         let key = BrowserKey.connect(run)
         guard let instance = instances[key], !instance.unseal() else { return }
         closeAndReport(key, .init(.closed, "the page of the owner's step could not be ended, so the browser was closed"))
@@ -409,6 +422,10 @@ final class BrowserHost {
         guard let run = key.connectRun else { return await perform(request, for: key) }
         // The hello was checked when the connection opened, which may be long ago.
         guard connectRuns.isLive(run) else { return .failure(request.id, Self.notLive(key)) }
+        if [BrowserWire.Command.eval, BrowserWire.Command.screenshot].contains(request.cmd) {
+            // As the Go client says it, for a helper that is not that client.
+            return .failure(request.id, .init(.badArgs, "this connection's browser has no \(request.cmd)"))
+        }
         let instance = instances[key], cuts = instance?.cuts
         if instance?.isSealed == true { return .failure(request.id, BrowserInstance.sealed) }
         let response = await perform(request, for: key)
@@ -474,6 +491,7 @@ final class BrowserHost {
         instance.wheel.onRetiredReturn = { [weak self] in
             self?.closeAndReport(key, .init(.closed, "the owner is done with the browser"))
         }
+        if let run = key.connectRun, connectRuns.isSealed(run) { instance.seal() }
         instances[key] = instance
         changed()
         scheduleTick()

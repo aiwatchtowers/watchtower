@@ -679,6 +679,63 @@ final class BrowserHostTests: XCTestCase {
         }
     }
 
+    /// The agent of a connect run gets no script and no picture of the page, sealed or
+    /// not; a session or a chat has both as before.
+    func testConnectRunHasNoEvalAndNoScreenshot() async throws {
+        let handler = FakeHandler { request, _ in .success(request.id, .string(request.cmd)) }
+        let host = try await started { $0.handler = handler }
+        let run = try await space.connectClient(7, on: host)
+        let chat = try space.chat()
+        let others = [try await space.client(), try await space.client(.chat(chat), cwd: space.ownFolder(chat: chat))]
+        for client in others + [run] { _ = try await client.ensure() }
+        for cmd in ["eval", "screenshot"] {
+            let refusal = BrowserWire.Failure(.badArgs, "this connection's browser has no \(cmd)")
+            for isSealed in [false, true] {
+                if isSealed { host.sealConnectRun(7) } else { host.unsealConnectRun(7) }
+                let answer = try await run.call(cmd, args: #"{"js":"return 1"}"#)
+                XCTAssertEqual(answer.error, refusal, "\(cmd), sealed: \(isSealed)")
+                XCTAssertNil(answer.result)
+            }
+            for client in others {
+                let answer = try await client.call(cmd)
+                XCTAssertNil(answer.error, cmd)
+                XCTAssertEqual(answer.result, .string(cmd))
+            }
+        }
+        host.unsealConnectRun(7)
+        let read = try await run.call("read")
+        XCTAssertNil(read.error)
+        XCTAssertEqual(read.result, .string("read"))
+    }
+
+    /// Before a grant the page's end is no crash either: two steps in a row leave the browser.
+    func testOwnersStepsBeforeAGrantAreNoCrashes() async throws {
+        let host = try await started { $0.handler = FakeHandler { request, _ in .success(request.id, .string(request.cmd)) } }
+        var ended: [Int64] = []
+        host.onConnectRunEnded = { ended.append($0) }
+        let run = try await space.connectClient(7, on: host)
+        _ = try await run.ensure()
+        for _ in 0..<2 {
+            host.sealConnectRun(7)
+            host.unsealConnectRun(7)
+        }
+        XCTAssertTrue(host.connectRunHasBrowser(7))
+        XCTAssertEqual(ended, [])
+        let read = try await run.call("read")
+        XCTAssertNil(read.error)
+    }
+
+    /// The first token of a live run stays.
+    func testRegisteringALiveRunAgainKeepsItsToken() async throws {
+        let host = try await started()
+        let client = try await space.connectClient(7, on: host)
+        for token in ["other", BrowserWorkspace.token(7)] { host.registerConnectRun(7, token: token) }
+        _ = try await client.ensure()
+        let late = try await BrowserTestClient(space.socket).hello(.connect(7), cwd: space.folder, token: "other")
+        XCTAssertEqual(try code(late), .unknownKey)
+        _ = try await space.connectClient(7).ensure()
+    }
+
     func testCrashedConnectBrowserReportsTheEnd() async throws {
         let host = try await started()
         var ended: [Int64] = []
