@@ -326,6 +326,41 @@ struct DatabaseCompactionNoticeView: View {
     }
 }
 
+/// The top of the menu column, on every tab: the fold/unfold toggle and the "?" at its trailing edge; in the icon rail
+/// the "?" stands under the toggle. The row is the window's, so a new tab has both by itself.
+struct SidebarTopRow: View {
+    @Environment(AppState.self) private var appState
+    @Binding var showMenu: Bool
+
+    var body: some View {
+        @Bindable var appState = appState
+        // One layout or the other over the same two buttons, so an open card stays through ⌘B.
+        let layout = showMenu ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: Spacing.regular))
+        layout {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    showMenu.toggle()
+                }
+            } label: {
+                Image(systemName: "sidebar.leading")
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.borderless)
+            .help(showMenu ? "Collapse Menu (⌘B)" : "Expand Menu (⌘B)")
+            .keyboardShortcut("b", modifiers: [.command])
+            .frame(maxWidth: .infinity, alignment: showMenu ? .leading : .center)
+
+            ScreenHelpButton(isOn: appState.isScreenHelpShown) { appState.toggleScreenHelp() }
+                .popover(isPresented: $appState.isScreenHelpShown, arrowEdge: .trailing) {
+                    ScreenHelpCard(destination: appState.screenHelp.destination)
+                        .popoverSurface()
+                }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+    }
+}
+
 struct MainNavigationView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.openWindow) private var openWindow
@@ -358,29 +393,6 @@ struct MainNavigationView: View {
         }
     }
 
-    /// The fold/unfold toggle at the top of the menu column — leading in the
-    /// full menu, centred as the rail's first item.
-    private var sidebarToggleRow: some View {
-        HStack(spacing: 8) {
-            if !showMenu { Spacer(minLength: 0) }
-            Button {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    showMenu.toggle()
-                }
-            } label: {
-                Image(systemName: "sidebar.leading")
-                    .foregroundStyle(.secondary)
-            }
-            .buttonStyle(.borderless)
-            .help(showMenu ? "Collapse Menu (⌘B)" : "Expand Menu (⌘B)")
-            .keyboardShortcut("b", modifiers: [.command])
-
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-    }
-
     var body: some View {
         @Bindable var state = appState
         VStack(spacing: 0) {
@@ -388,7 +400,7 @@ struct MainNavigationView: View {
             HStack(spacing: 0) {
                 // Menu column: the full menu, or the icon rail when folded (⌘B).
                 VStack(spacing: 0) {
-                    sidebarToggleRow
+                    SidebarTopRow(showMenu: $showMenu)
 
                     SidebarView(selection: $state.selectedDestination, compact: !showMenu)
                 }
@@ -432,8 +444,9 @@ struct MainNavigationView: View {
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .overlay(alignment: .topTrailing) {
-            if appState.isHelpChatShown, let chatVM = appState.chatViewModel {
-                HelpChatPanel(chatVM: chatVM)
+            if let kind = appState.chatPanel, let chatVM = kind == .help ? appState.helpViewModel : appState.chatViewModel {
+                HelpChatPanel(chatVM: chatVM, kind: kind)
+                    .id(kind)
                     .padding(12)
             }
         }
@@ -463,8 +476,7 @@ struct MainNavigationView: View {
         // land on a hidden tab either.
         .onChange(of: appState.selectedDestination) { _, new in
             applyFeatureFallback()
-            // The AI Chat tab shows the same thread; one view of it at a time.
-            if new == .chat { appState.isHelpChatShown = false }
+            if new == .chat { appState.chatPanelFollowsTab() }
         }
     }
 

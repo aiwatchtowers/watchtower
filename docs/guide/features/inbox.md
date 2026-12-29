@@ -22,11 +22,11 @@ action: nav:inbox
 
 The list has three groups, each with its count:
 
-- **Waiting for you**: approvals, due reminders and the rows that wait on you (a message to answer, an idea to judge). The selected row shows its buttons in place. On **All** only, rows older than 7 days fold under **Older than 7 days** at the end, as on Home's **Older**.
+- **Waiting for you**: approvals, due reminders and the rows that wait on you (a message to answer, an idea to judge). The selected row shows its buttons in place. On **All** only, rows older than 7 days fold under **Older than 7 days** at the end.
 - **Today**: today's cards, newest first; a dot marks an unread one.
 - **Earlier**: everything older. It starts folded.
 
-The card pane's header has segments (**Card**, **Automation**; the brief adds **Today** and **History**) and **⋯**; its status bar names the state and holds buttons.
+The card pane's header has segments (**Card**, **Automation**; the brief adds **Today** and **History**) and **⋯**; its status bar holds the state and buttons.
 
 ### Folders and the menu
 <!-- learn
@@ -114,7 +114,7 @@ since: 0.24.0
 action: nav:automations
 -->
 
-An emoji from your dictionary on a Slack message makes the built-in **Reactions** gather the thread and compose an action, checked every sync cycle. **?** above the list opens the cheat sheet.
+An emoji from your dictionary on a Slack message makes the built-in **Reactions** gather the thread and compose an action, checked each sync. For the cheat sheet, press **?** in the menu, then **Which reactions are commands?**
 
 | Emoji | Does | Default |
 |---|---|---|

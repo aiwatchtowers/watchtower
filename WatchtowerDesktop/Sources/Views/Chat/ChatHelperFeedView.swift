@@ -23,7 +23,7 @@ struct ChatHelperCover<Chat: View>: View {
             }
         }
         // Esc from wherever the keyboard is in the chat; without a helper or open steps it is the host's own.
-        .onExitCommand(perform: opened != nil || chatVM.showsLiveSteps ? { chatVM.closeHelperOrSteps() } : nil)
+        .onExitCommand(perform: opened != nil || chatVM.showsLiveSteps || chatVM.showsSourcesOverFeed ? { chatVM.closeTopmost() } : nil)
     }
 }
 

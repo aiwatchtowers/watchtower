@@ -4,11 +4,12 @@ import SwiftUI
 import ViewInspector
 @testable import WatchtowerDesktop
 import WatchtowerCore
+import WatchtowerInterface
 import WatchtowerTestSupport
 
 /// The Inbox strip's Actions segment and its reaction cheat sheet: inline on
-/// an empty strip (with the feature's enable/status line), behind a `?`
-/// popover on a non-empty one, rows always from the live dictionary.
+/// an empty strip (with the feature's enable/status line), in the card pane
+/// when the "?" card asks for it, rows always from the live dictionary.
 @MainActor
 final class ActionStripActionsViewTests: XCTestCase {
     private var paths: [String] = []
@@ -43,7 +44,8 @@ final class ActionStripActionsViewTests: XCTestCase {
     private func view(
         _ vm: ActionStripViewModel,
         rows: [ReactionCheatSheet.Row],
-        feature: ReactionCheatSheetView.FeatureState
+        feature: ReactionCheatSheetView.FeatureState,
+        aux: InboxAuxPane? = nil
     ) -> ActionStripActionsView {
         ActionStripActionsView(
             vm: vm,
@@ -53,7 +55,8 @@ final class ActionStripActionsViewTests: XCTestCase {
             featureError: nil,
             onEnable: {},
             onOpenSettings: {},
-            onOpen: { _ in }
+            onOpen: { _ in },
+            aux: aux
         )
     }
 
@@ -66,7 +69,6 @@ final class ActionStripActionsViewTests: XCTestCase {
         XCTAssertNoThrow(try sut.inspect().find(ReactionCheatSheetView.self))
         XCTAssertNoThrow(try sut.inspect().find(button: "Enable Reaction Commands"))
         XCTAssertNoThrow(try sut.inspect().find(text: "Brief me"))
-        XCTAssertThrowsError(try sut.inspect().find(viewWithAccessibilityIdentifier: "actionStrip.cheatSheetButton"))
     }
 
     func testEmptyStripWithFeatureOnShowsTheStatusLineAndNoEnableButton() async throws {
@@ -106,7 +108,11 @@ final class ActionStripActionsViewTests: XCTestCase {
         let inbox = try sut.inspect().find(viewWithAccessibilityIdentifier: InboxCardPane<EmptyView>.identifier)
         XCTAssertThrowsError(try inbox.find(ReactionCheatSheetView.self), "no inline sheet among real cards")
         XCTAssertThrowsError(try inbox.find(button: "Enable Reaction Commands"))
-        XCTAssertNoThrow(try sut.inspect().find(viewWithAccessibilityIdentifier: "actionStrip.cheatSheetButton"))
+        // The "?" card's "Which reactions are commands?" opens it in the card pane, over the card.
+        let asked = view(vm, rows: await dictionaryRows(pool), feature: .off, aux: .reactionCommands)
+        let pane = try asked.inspect().find(viewWithAccessibilityIdentifier: InboxCardPane<EmptyView>.identifier)
+        XCTAssertNoThrow(try pane.find(ReactionCheatSheetView.self))
+        XCTAssertNoThrow(try pane.find(button: "Enable Reaction Commands"))
     }
 
     /// One source of truth: a mapping the owner added in Settings (a custom
@@ -124,7 +130,7 @@ final class ActionStripActionsViewTests: XCTestCase {
     }
 
     /// An empty legacy list (opened from the root, as a route to Messages
-    /// does) shows its own empty state; the cheat sheet stays behind `?` there.
+    /// does) shows its own empty state; the cheat sheet stays behind the "?" card there.
     func testEmptyLegacyListShowsItsOwnEmptyState() async throws {
         let suite = "ActionStripActionsViewTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -136,7 +142,8 @@ final class ActionStripActionsViewTests: XCTestCase {
 
         XCTAssertNoThrow(try sut.inspect().find(text: "No messages waiting"))
         XCTAssertThrowsError(try sut.inspect().find(ReactionCheatSheetView.self))
-        XCTAssertNoThrow(try sut.inspect().find(viewWithAccessibilityIdentifier: "actionStrip.cheatSheetButton"))
+        let asked = view(vm, rows: [], feature: .off, aux: .reactionCommands)
+        XCTAssertNoThrow(try asked.inspect().find(ReactionCheatSheetView.self), "one question of the ? card away")
         XCTAssertNoThrow(try sut.inspect().find(viewWithAccessibilityIdentifier: "inbox.emptyLegacyList"))
     }
 
@@ -193,6 +200,36 @@ final class ActionStripActionsViewTests: XCTestCase {
         XCTAssertThrowsError(try sut.inspect().find(viewWithAccessibilityIdentifier: "inbox.readFailed"))
         XCTAssertThrowsError(try sut.inspect().find(viewWithAccessibilityIdentifier: "inbox.loading"))
         XCTAssertEqual(vm.outputRows.count, 1, "the read landed")
+    }
+
+    /// Asked for, the cheat sheet needs nothing of the Inbox: it shows before the first list and the first read, and
+    /// over a read that failed.
+    func testTheAskedForCheatSheetWaitsForNoRead() async throws {
+        func shows(_ vm: ActionStripViewModel, _ what: String, line: UInt = #line) throws {
+            let sut = try view(vm, rows: [], feature: .off, aux: .reactionCommands).inspect()
+            XCTAssertNoThrow(try sut.find(ReactionCheatSheetView.self), what, line: line)
+            for gone in ["inbox.loading", "inbox.readFailed"] {
+                XCTAssertThrowsError(try sut.find(viewWithAccessibilityIdentifier: gone), "\(what): \(gone)", line: line)
+            }
+        }
+        let pool = try makePool()
+        let vm = ActionStripViewModel(dbPool: pool, cliRunner: FakeCLIRunner())
+        XCTAssertFalse(vm.hasRead)
+        try shows(vm, "nothing read")
+
+        let tower = try FeedCaseTransport.seeded("desktop_actions_view_one_artifact", pool: pool)
+        let client = TowerClient(transport: tower, clock: ContinuousClock(), restartDaemon: nil, startDaemon: nil)
+        vm.attach(InboxFeedLoader(client: client) { FeedRequest() })
+        XCTAssertNil(vm.towerFeed)
+        try shows(vm, "the feed is not loaded")
+
+        try await pool.write { db in
+            try db.execute(sql: "ALTER TABLE automations RENAME TO automations_kept")
+            try db.execute(sql: "CREATE VIEW automations AS SELECT 1 AS unrelated")
+        }
+        await vm.follow(tower)
+        XCTAssertNotNil(vm.firstReadError)
+        try shows(vm, "the first read failed")
     }
 
     func testFeatureStateFollowsTheLoadedFeatureList() {

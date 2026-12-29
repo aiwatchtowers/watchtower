@@ -62,6 +62,12 @@ struct ActionsPage: View {
                     Button {} label: { Image(systemName: "ellipsis") }.buttonStyle(.kitIcon(isOn: false)).disabled(true)
                 }
             }
+            Sample("ScreenHelpButton: the menu's \"?\", its card closed and open", usage: "ScreenHelpButton(isOn: isShown) { … }") {
+                HStack(spacing: Spacing.cozy) {
+                    ScreenHelpButton(isOn: false) {}
+                    ScreenHelpButton(isOn: true) {}
+                }
+            }
             Sample("FloatingButtonLabel in a plain button",
                    usage: "Button { … } label: { FloatingButtonLabel(title:systemImage:) }.buttonStyle(.plain)") {
                 Button {} label: { FloatingButtonLabel(title: "Jump to latest", systemImage: "arrow.down") }

@@ -23,11 +23,14 @@ extension AppState {
 
     /// The main chat's window shell over the engine's client. A new automatic
     /// chat reads the current saved provider preference.
-    func makeMainChatViewModel(_ db: DatabaseManager, client: any ChatClient) -> ChatViewModel {
+    func makeMainChatViewModel(
+        _ db: DatabaseManager, client: any ChatClient, role: ChatViewModel.Role = .work, sharedList: ChatListModel? = nil
+    ) -> ChatViewModel {
         let currentProvider = { AIProvider(registryID: Constants.aiProviderID()) }
         return ChatViewModel(client: client, dbPool: db.dbPool,
                              provider: AIProvider.fromConfig(ConfigService().aiProvider),
-                             cliRunner: ProcessCLIRunner.makeDefault(), preferredProviderSource: currentProvider)
+                             cliRunner: ProcessCLIRunner.makeDefault(), preferredProviderSource: currentProvider,
+                             clock: chatEnvironment.clock, defaults: chatEnvironment.defaults, role: role, sharedList: sharedList)
     }
 
     /// The chat and its panel: the landing's first send becomes the panel's
@@ -71,6 +74,7 @@ extension AppState {
     /// Inbox strip's Approve and its "session ended" line.
     func chatHoldsSessionCall(_ action: AgentAction) -> Bool {
         let running = chatViewModel?.runningTurnID(conversationID: action.conversationID)
+            ?? helpViewModel?.runningTurnID(conversationID: action.conversationID)
             ?? chatRunningTurns[action.conversationID]
         return ConnectorCallProposal.sessionHolds(action, runningTurnID: running)
     }

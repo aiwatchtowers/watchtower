@@ -104,6 +104,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(ChatHelperShotFixtures.shots)
     }
 
+    /// The menu's "?", its card and the help panel alone (quiet start mockup §7).
+    func testScreenHelpShotsRender() throws {
+        try renderShots(ScreenHelpShotFixtures.shots)
+    }
+
     /// The hand-over sheet with its goal alone (mockup watchman-mode §3).
     func testWatchmanGoalSheetShotsRender() throws {
         try renderShots(WatchmanGoalSheetShotFixtures.shots)

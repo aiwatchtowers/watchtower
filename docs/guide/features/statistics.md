@@ -10,7 +10,7 @@ Most of the AI bill and most of the noise come from a few channels: bot feeds, h
 
 **Everything is computed from synced Slack messages.** The three sub-tabs are **Channels**, **Users** and **Activity**. They read the local database and need no AI, so they fill as soon as Slack has synced. Channels with fewer than 5 messages and users with no messages are hidden, and a footer says how many.
 
-**Mute for AI is the real lever.** A muted channel is skipped by channel digests, and so by everything built on them (tracks, rollups, people cards, ideas). Its digests are also left out of the briefing. A muted user is treated as a bot when digests are written, so their messages are not read.
+**Mute for AI is the real lever.** To leave a channel out, press the speaker button (**Mute for AI**) on its row in **Channels**; press it again to bring the channel back. A muted channel is skipped by channel digests, and so by everything built on them (tracks, rollups, people cards, ideas). Its digests are also left out of the briefing. A muted user is treated as a bot when digests are written, so their messages are not read.
 
 **Stop syncing keeps only what matters to you.** From the next Slack sync on, Watchtower stores no new messages from the channel, except messages that mention you, so those still reach your Inbox. Messages stored before stay. The channel is also muted for AI, unless it already was. When Live Slack is on, the assistant in **Chats** reads such a channel through it; see [sources and accounts](../concepts/sources-and-accounts.md).
 
