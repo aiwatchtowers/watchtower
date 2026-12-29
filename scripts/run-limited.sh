@@ -25,6 +25,7 @@ if [[ $# -lt 2 ]] || ! [[ $1 =~ ^[1-9][0-9]*$ ]] || ! [[ $grace =~ ^[0-9]+$ ]]; 
 fi
 limit="$1"
 shift
+grace=$((10#$grace))
 
 # Set before the command starts, so a signal in between is not lost; a child
 # gets the default action back.
@@ -101,18 +102,22 @@ signal_all() { # <signal>; reads the lines of members
     done
 }
 
+# Pipes, not here-strings: bash 3.2 writes a here-string to a temporary file,
+# and on a full disk the signals would then never be sent.
 end_command() {
-    local found pids tick=0
+    local found pids tick=0 first=TERM
+    [[ $why != int ]] || first=INT
     found="$(members)"
-    pids="$(awk '$1 == "p" { printf "%s%s", sep, $2; sep = "," }' <<< "$found")"
-    if [[ $why == int ]]; then signal_all INT <<< "$found"; else signal_all TERM <<< "$found"; fi
+    pids="$(printf '%s\n' "$found" | awk '$1 == "p" { printf "%s%s", sep, $2; sep = "," }')"
+    printf '%s\n' "$found" | signal_all "$first"
     # A zombie has ended; its parent has not read its status yet.
     while [[ -n $pids ]] && ps -o stat= -p "$pids" 2>/dev/null | grep -qv '^Z'; do
         tick=$((tick + 1))
         [[ $tick -le $((grace * 10)) ]] || break
         sleep 0.1
     done
-    signal_all KILL <<< "$found"
+    # Read again: what the tree started after the first reading is in it now.
+    printf '%s\n%s\n' "$found" "$(members)" | signal_all KILL
     wait "$cmd" 2>/dev/null
 }
 
