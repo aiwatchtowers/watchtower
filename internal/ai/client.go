@@ -225,12 +225,9 @@ type Client struct {
 	// mcpEnvVars name process environment variables copied into the
 	// watchtower server's env in the mcp-config (SetMCPEnvVars).
 	mcpEnvVars []string
-	// browser turns on Claude in Chrome (SetBrowser); browserHosts are the
-	// hosts its navigate tool may open (SetBrowserHosts).
-	browser      bool
-	browserHosts []string
-	// browserProbe is the connect assistant's S1 probe (SetBrowserProbe).
-	browserProbe bool
+	// noBuiltins hides every built-in tool, ToolSearch included
+	// (SetNoBuiltinTools).
+	noBuiltins bool
 	// wrap, when set (SetChildWrap), starts a run without stream-json input
 	// inside the file sandbox: a read-folder run (#2595 final review I-1).
 	wrap func(bin string, args []string) (string, []string)
@@ -322,29 +319,16 @@ func ConfigureChild(cmd *exec.Cmd) (reap func()) {
 func (c *Client) SetMCPArgs(extra []string) { c.mcpArgs = extra }
 
 // SetMCPEnvVars names environment variables of this process to copy into
-// the watchtower MCP server's env (the connect run's socket and token,
-// connectwire.SocketEnv/TokenEnv); an unset or empty one is left out. A
+// the watchtower MCP server's env (the connect run's socket, token and
+// number); an unset or empty one is left out. A
 // config carrying any of them holds a secret, so it reaches the child over
 // an inherited pipe, never inline on argv.
 func (c *Client) SetMCPEnvVars(names []string) { c.mcpEnvVars = names }
 
-// SetBrowser turns on Claude in Chrome for this run (the connect surface
-// only, agent connect spec §5.2): --chrome, no built-in tool (--tools ""),
-// the browser tools allowed, the
-// tools that could slip past the host guard denied (spec §10 S2), and a
-// PreToolUse hook that refuses navigate to a host outside SetBrowserHosts.
-// Off by default; every other run keeps the browser off.
-func (c *Client) SetBrowser(on bool) { c.browser = on }
-
-// SetBrowserHosts are the hosts the browser's navigate tool may open with
-// SetBrowser on; none means every navigation is refused.
-func (c *Client) SetBrowserHosts(hosts []string) { c.browserHosts = hosts }
-
-// SetBrowserProbe makes the run spike S1's probe turn (agent connect spec
-// §10 "Task 0 outcome"): --chrome with BrowserProbeTool as the only allowed
-// tool, no built-in, and no --mcp-config at all (no watchtower server, no
-// Quick Connections), under --strict-mcp-config.
-func (c *Client) SetBrowserProbe(on bool) { c.browserProbe = on }
+// SetNoBuiltinTools leaves the run the tools of its MCP servers only: no
+// built-in at all (--tools ""), so those are listed without ToolSearch (the
+// connect surface). A read-folder run keeps its file reads.
+func (c *Client) SetNoBuiltinTools(on bool) { c.noBuiltins = on }
 
 // SetExternalMCPServers registers owner-added external MCP servers to merge
 // into the chat's mcp-config and tool allowlist alongside the built-in
@@ -447,7 +431,7 @@ func (c *Client) buildArgs(systemPrompt, userMessage, outputFormat string) (args
 		// must not be able to run shell commands. The task-chat agent still
 		// changes targets ONLY via watchtower-action approval cards, never by
 		// writing to the DB directly.
-		"--allowedTools", c.allowedToolsArg(),
+		"--allowedTools", c.withStreamTools(c.allowedToolsFlag(), c.streamHooks.ExtraAllowed),
 		// Built-in allowlist: the model sees exactly the Claude Code built-ins
 		// named here (MCP tools are unaffected), so a built-in a future CLI
 		// release adds stays hidden by default instead of slipping past the
@@ -470,7 +454,7 @@ func (c *Client) buildArgs(systemPrompt, userMessage, outputFormat string) (args
 		// The deny list is defence in depth behind --tools: it keeps every
 		// known built-in hidden even if a CLI release stopped honouring the
 		// allowlist. A read-folder run unhides only the file reads.
-		"--disallowedTools", c.withStreamTools(c.withBrowserTools(WithExternalDisallowed(c.disallowedTools(), c.externalServers), c.browserDeniedTools()), c.streamHooks.ExtraDisallowed),
+		"--disallowedTools", c.withStreamTools(WithExternalDisallowed(c.disallowedTools(), c.externalServers), c.streamHooks.ExtraDisallowed),
 		// Skip user-level ~/.claude/settings.json so its plugins/hooks/CLAUDE.md
 		// auto-discovery don't probe ~/Desktop or ~/Documents at startup —
 		// those probes trigger macOS TCC prompts attributed to Watchtower.app.
@@ -485,12 +469,6 @@ func (c *Client) buildArgs(systemPrompt, userMessage, outputFormat string) (args
 	if c.streamJSON {
 		args, stdin = c.streamJSONArgs(args), "" // the message goes as a stream-json line
 	}
-	switch {
-	case c.browserProbe:
-		args = append(args, "--chrome") // no navigate allowed: no host guard
-	case c.browser:
-		args = append(args, "--chrome", "--settings", browserSettings(c.browserHosts))
-	}
 	if c.maxTurns > 0 {
 		args = append(args, "--max-turns", strconv.Itoa(c.maxTurns))
 	}
@@ -498,7 +476,7 @@ func (c *Client) buildArgs(systemPrompt, userMessage, outputFormat string) (args
 	if outputFormat == "stream-json" {
 		args = append(args, "--verbose")
 	}
-	if c.dbPath != "" && !c.browserProbe {
+	if c.dbPath != "" {
 		env := c.mcpEnv()
 		mcpConfig := chatMCPConfig(c.dbPath, c.mcpArgs, env, c.externalServers)
 		if c.hasSecret() || len(env) > 0 {
@@ -531,7 +509,7 @@ func (c *Client) buildArgs(systemPrompt, userMessage, outputFormat string) (args
 
 // builtinTools is the --tools allowlist: ChatBuiltinTools for a gated chat
 // run (chatGated, read folder or not), ReadFolderBuiltinTools for another
-// read-folder run, ToolSearch alone otherwise.
+// read-folder run, none with SetNoBuiltinTools, ToolSearch alone otherwise.
 func (c *Client) builtinTools() string {
 	if c.chatGated() {
 		return ChatBuiltinTools
@@ -539,9 +517,7 @@ func (c *Client) builtinTools() string {
 	if c.readFolder != "" {
 		return ReadFolderBuiltinTools
 	}
-	if c.browser || c.browserProbe {
-		// No built-in at all, as the live-checked S3.argv (agent connect
-		// spec §10): the MCP tools are listed without ToolSearch.
+	if c.noBuiltins {
 		return ""
 	}
 	return legacyChatBuiltinTools

@@ -152,9 +152,7 @@ func newClaudeQuerier(o Options) ai.Provider {
 	c := ai.NewClient(o.ModelFor("claude"), o.DBPath, o.Config.ClaudePath)
 	c.SetMCPArgs(o.MCPArgs)
 	c.SetMCPEnvVars(o.MCPEnvVars)
-	c.SetBrowser(o.Browser)
-	c.SetBrowserHosts(o.BrowserHosts)
-	c.SetBrowserProbe(o.BrowserProbe)
+	c.SetNoBuiltinTools(o.NoBuiltinTools)
 	if o.ChildEnv != nil {
 		c.SetChildEnv(o.ChildEnv)
 	}
@@ -177,10 +175,8 @@ func newCodexQuerier(o Options) ai.Provider {
 	}
 	c.SetMCPArgs(o.MCPArgs)
 	c.SetMCPEnvVars(o.MCPEnvVars)
-	// No Browser: the codex CLI has no browser that drives the customer's
-	// Chrome (agent connect spec §10 S3.verdict), so its row's Connect is
-	// words and its browser features stay forced off (disabledFeatures);
-	// a BrowserProbe never reaches it (cmd refuses a probe without a browser).
+	// Its row's Connect is words, and the CLI's own browser features stay
+	// forced off (disabledFeatures) on every run.
 	if o.ExternalMCP != nil {
 		c.SetExternalMCPServers(o.ExternalMCP)
 	}
