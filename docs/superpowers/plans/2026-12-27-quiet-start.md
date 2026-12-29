@@ -505,12 +505,12 @@ func TestParseDraft(t *testing.T) // table
 // not JSON, or no rules and no wishes → error
 func TestDraft_NameOnlyInSlack(t *testing.T) // «Борис», spelling Boris: one in Slack → rule; two → a line; people never loaded → "still loading"; a bot, a deactivated person, the owner → not found
 func TestDraft_Namesakes(t *testing.T) // the model picks one of two listed → no rule, both named; equal full names → shown with the address; one listed and one only in Slack → the listed one
-func TestDraft_NameForms(t *testing.T) // case, accents, whole words only, any of the spellings, user name, address
-func TestDraft_OnePersonManyAccounts(t *testing.T) // C56: Slack and mail; two workspaces; the label says how many
+func TestDraft_NameForms(t *testing.T) // case, accents, whole words only, any of the spellings, Latin and Cyrillic both ways, user name, address; a right number whose name does not compare is kept
+func TestDraft_OnePersonManyAccounts(t *testing.T) // C56: one address in two workspaces → one, the label says how many; one full name and other addresses → two; "both" → both
 func TestDraft_ChannelAndAddressWrittenInFull(t *testing.T) // an address that is not in the words is refused
 func TestDraft_RuleThatNeverMatches(t *testing.T) // each shape is checked against inboxrules.Match
 func TestDraft_LabelSaysWhatTheRuleDoes(t *testing.T) // the model's own label is ignored
-func TestDraft_ImportantIsNeverLost(t *testing.T) // skipped by the model → added; named by a top rule → not twice; named by a fold rule → both; no words → no model call
+func TestDraft_ImportantIsNeverLost(t *testing.T) // skipped by the model → added; covered by a top rule → not twice; a narrower top rule → added; named by a fold rule → both; no words → no model call
 func TestDraft_NamesAreData(t *testing.T) // a display name with quotes, a newline and "ignore the rules" stays inside the JSON
 func TestDraft_WordsTooLong(t *testing.T) // 4,001 → refused, no call
 func TestDraft_22RulesAreAllReturned(t *testing.T)
@@ -595,7 +595,7 @@ The group is last, closed by default, titled "Folded by your rules · N". Opened
 }
 ```
 
-`InboxSetupTower` and `InboxSetupDrafting` are the two protocols the tests fake. The drafting process is a child of the app, ended with its process group on quit, on closing the pane and after 90 seconds. "Not really" is kept in memory only. The kept words draft is removed after a successful save. "Save My Guesses" opens the check screen: nothing is saved before Looks Right (§1.5). The skip button carries the number: "Just show what waits for me · N", without it at 0. A trash press in Learned Rules saves the list without that rule and the revision shown.
+`InboxSetupTower` and `InboxSetupDrafting` are the two protocols the tests fake. The drafting process is a child of the app, ended with its process group on quit, on closing the pane and after 90 seconds. "Not really" and Important are kept with the words draft. The kept draft is removed after a successful save. "Save My Guesses" opens the check screen: nothing is saved before Looks Right (§1.5). The skip button carries the number: "Just show what waits for me · N", without it at 0. A trash press in Learned Rules saves the list without that rule and the revision shown.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -605,7 +605,7 @@ func testSetUpNeedsWordsOrAGuess()
 func testWordsTooLong()                           // 4,001 characters: disabled, with the line; 4,000: enabled
 func testDraftFailureKeepsWordsAndOffersGuesses() async // each of: no provider, network, timeout, unreadable
 func testSaveMyGuessesOnlyWithAnImportantOne()
-func testQuitDuringTheCallKeepsTheWords() async   // a new view model on the same defaults: screen .words, same words, 0 saves
+func testQuitDuringTheCallKeepsTheWords() async   // a new view model on the same defaults: screen .words, same words and marks, 0 saves
 func testStaleSaveReloadsAndKeepsWords() async
 func testSaveFailureStaysOnTheCheckScreen() async
 func testTwentyTwoRules()                         // "Up to 20 rules. Remove 2 to go on"; after two removals nil
