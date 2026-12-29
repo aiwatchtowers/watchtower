@@ -675,6 +675,88 @@ func TestSessionBindings_StampIsBoundAtElseCreatedAt(t *testing.T) {
 	}, got)
 }
 
+// TestSessionAdoptableTargets: the top-level, open, goal-free targets of the
+// workbench that only this session works on (Watchman live hand-over, 1.1).
+func TestSessionAdoptableTargets(t *testing.T) {
+	type fixture struct{ wb, session, other, target int64 }
+	run := func(q string, args func(f fixture) []any) func(*testing.T, *DB, fixture) {
+		return func(t *testing.T, d *DB, f fixture) {
+			_, err := d.Exec(q, args(f)...)
+			require.NoError(t, err)
+		}
+	}
+	target := func(f fixture) []any { return []any{f.target} }
+	const goal = `INSERT INTO watchman_goals (target_id, goal, updated_at, updated_by)
+		VALUES (?, 'ship it', '2026-12-10T09:00:00Z', 'owner_ui')`
+	// child seeds a target under the fixture's one.
+	child := func(t *testing.T, d *DB, wb, parent int64) int64 {
+		return SeedTestWorkbenchTarget(t, d, wb, nullID(parent), "child")
+	}
+	cases := []struct {
+		name  string
+		setup func(*testing.T, *DB, fixture)
+		want  bool
+	}{
+		{"linked with a status", func(*testing.T, *DB, fixture) {}, true},
+		{"in_progress", run(`UPDATE targets SET status = 'in_progress' WHERE id = ?`, target), true},
+		{"in_review", run(`UPDATE targets SET status = 'in_review' WHERE id = ?`, target), true},
+		{"blocked", run(`UPDATE targets SET status = 'blocked' WHERE id = ?`, target), true},
+		{"a child without a goal", func(t *testing.T, d *DB, f fixture) { child(t, d, f.wb, f.target) }, true},
+		{"another session only commented", func(t *testing.T, d *DB, f fixture) {
+			require.NoError(t, d.LinkSessionTarget(f.other, f.target))
+		}, true},
+		{"no status write", run(`UPDATE terminal_session_targets SET status_at = NULL WHERE target_id = ?`, target), false},
+		{"no link", run(`DELETE FROM terminal_session_targets WHERE target_id = ?`, target), false},
+		{"done", run(`UPDATE targets SET status = 'done' WHERE id = ?`, target), false},
+		{"dismissed", run(`UPDATE targets SET status = 'dismissed' WHERE id = ?`, target), false},
+		{"nested", func(t *testing.T, d *DB, f fixture) {
+			parent := insertWorkbenchTargetRow(t, d, f.wb, "parent")
+			_, err := d.Exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, parent, f.target)
+			require.NoError(t, err)
+		}, false},
+		{"a goal of its own", run(goal, target), false},
+		{"a goal two levels below", func(t *testing.T, d *DB, f fixture) {
+			_, err := d.Exec(goal, child(t, d, f.wb, child(t, d, f.wb, f.target)))
+			require.NoError(t, err)
+		}, false},
+		{"another workbench", func(t *testing.T, d *DB, f fixture) {
+			_, err := d.Exec(`UPDATE targets SET project_id = ? WHERE id = ?`, newTestWorkbench(t, d), f.target)
+			require.NoError(t, err)
+		}, false},
+		{"another session wrote a status", func(t *testing.T, d *DB, f fixture) {
+			setStatusAt(t, d, f.other, f.target, "2026-10-01T09:00:00Z")
+		}, false},
+		{"another session is bound to it", run(`UPDATE terminal_sessions SET target_id = ? WHERE id = ?`,
+			func(f fixture) []any { return []any{f.target, f.other} }), false},
+		{"a session being deleted is bound to it", run(`UPDATE terminal_sessions SET target_id = ?,
+			delete_requested_at = '2026-10-01T12:00:00Z' WHERE id = ?`,
+			func(f fixture) []any { return []any{f.target, f.other} }), true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			d := openTestDB(t)
+			f := fixture{wb: newTestWorkbench(t, d)}
+			f.session = newAgentStateRow(t, d, f.wb, "claude", nextSessionUUID())
+			f.other = newAgentStateRow(t, d, f.wb, "claude", nextSessionUUID())
+			f.target = insertWorkbenchTargetRow(t, d, f.wb, "work")
+			last := insertWorkbenchTargetRow(t, d, f.wb, "always adoptable")
+			// Linked in the other order: the answer goes by id.
+			setStatusAt(t, d, f.session, last, "2026-10-01T10:00:00Z")
+			setStatusAt(t, d, f.session, f.target, "2026-10-01T11:00:00Z")
+			c.setup(t, d, f)
+			want := []int64{last}
+			if c.want {
+				want = []int64{f.target, last}
+			}
+			require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+				got, err := SessionAdoptableTargetsTx(tx, f.session, f.wb)
+				assert.Equal(t, want, got)
+				return err
+			}))
+		})
+	}
+}
+
 func TestMigration00168_AddsTargetBoundAt(t *testing.T) {
 	t.Parallel()
 	raw, err := sql.Open("sqlite3", ":memory:")

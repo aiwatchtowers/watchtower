@@ -144,6 +144,92 @@ func TestHandOver_CreatesTargetForLooseSession(t *testing.T) {
 	assert.Zero(t, count(t, d, `SELECT COUNT(*) FROM watchman_takebacks`), "a hand-over deletes the Undo copy")
 }
 
+// ownTarget is a top-level target that session's agent made: linked with a
+// status write, as create_targets leaves it.
+func ownTarget(t *testing.T, d *db.DB, wb, session int64) int64 {
+	t.Helper()
+	id := newTarget(t, d, wb, 0)
+	require.NoError(t, d.LinkSessionTargetStatus(session, id))
+	return id
+}
+
+func parentOf(t *testing.T, d *db.DB, target int64) int64 {
+	t.Helper()
+	return int64(count(t, d, `SELECT COALESCE(parent_id, 0) FROM targets WHERE id = ?`, target))
+}
+
+func TestHandOver_AdoptsTheSessionsTargets(t *testing.T) {
+	for _, n := range []int{1, 3} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			d, wb := board(t)
+			session, other := newSession(t, d, wb, "claude", 0), newSession(t, d, wb, "claude", 0)
+			var own []int64
+			for range n {
+				own = append(own, ownTarget(t, d, wb, session))
+			}
+			exec(t, d, `UPDATE targets SET status = 'in_progress', progress = 0.6 WHERE id = ?`, own[0])
+			foreign := ownTarget(t, d, wb, other)
+			deps, _ := fakeDeps(d)
+			res, err := HandOver(context.Background(), deps, request(session))
+			require.NoError(t, err)
+			assert.Equal(t, own, res.Adopted)
+			for _, id := range own {
+				assert.Equal(t, res.TargetID, parentOf(t, d, id))
+			}
+			assert.Zero(t, parentOf(t, d, res.TargetID), "the goal's target stays at the top level")
+			assert.Zero(t, parentOf(t, d, foreign), "another session's target is left alone")
+			var progress float64
+			var status string
+			require.NoError(t, d.QueryRow(`SELECT progress, status FROM targets WHERE id = ?`, res.TargetID).Scan(&progress, &status))
+			assert.InDelta(t, 0.6/float64(n), progress, 1e-9)
+			assert.Equal(t, "in_progress", status)
+		})
+	}
+}
+
+func TestHandOver_BoundSessionAdoptsNothing(t *testing.T) {
+	d, wb := board(t)
+	bound := newTarget(t, d, wb, 0)
+	session := newSession(t, d, wb, "claude", bound)
+	own := ownTarget(t, d, wb, session)
+	deps, _ := fakeDeps(d)
+	r := request(session)
+	r.TargetID = bound
+	res, err := HandOver(context.Background(), deps, r)
+	require.NoError(t, err)
+	assert.Equal(t, bound, res.TargetID)
+	assert.Empty(t, res.Adopted)
+	assert.Zero(t, parentOf(t, d, own))
+}
+
+func TestHandOver_AdoptionFailureWritesNothing(t *testing.T) {
+	d, wb := board(t)
+	session := newSession(t, d, wb, "claude", 0)
+	own := ownTarget(t, d, wb, session)
+	refuse(t, d, "UPDATE OF parent_id", "targets")
+	before := written(t, d)
+	deps, syncs := fakeDeps(d)
+	res, err := HandOver(context.Background(), deps, request(session))
+	require.ErrorContains(t, err, "refused")
+	assert.Equal(t, HandOverResult{}, res)
+	assert.Equal(t, before, written(t, d), "no goal, no arming, no new target, no binding")
+	assert.Zero(t, parentOf(t, d, own))
+	assert.Zero(t, *syncs)
+}
+
+func TestTakeBack_LeavesAdoptedTargets(t *testing.T) {
+	d, wb := board(t)
+	session := newSession(t, d, wb, "claude", 0)
+	own := ownTarget(t, d, wb, session)
+	deps, _ := fakeDeps(d)
+	res, err := HandOver(context.Background(), deps, request(session))
+	require.NoError(t, err)
+	_, err = TakeBack(context.Background(), deps, session, "owner_ui")
+	require.NoError(t, err)
+	require.Empty(t, armedBy(t, d, session))
+	assert.Equal(t, res.TargetID, parentOf(t, d, own))
+}
+
 func TestHandOver_Origins(t *testing.T) {
 	for origin, want := range map[string][2]string{
 		"owner_ui": {"desktop", "owner_ui"}, "owner_phone": {"phone", "owner_phone"},

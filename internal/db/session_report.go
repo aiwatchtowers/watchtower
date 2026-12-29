@@ -181,6 +181,46 @@ func SetSessionTargetTx(tx *sql.Tx, sessionID int64, targetID sql.NullInt64) err
 	return upsertStatusLink(tx, sessionID, targetID.Int64, now)
 }
 
+// SessionAdoptableTargetsTx is the ids, in id order, of workbench
+// workbenchID's targets that a hand-over of session sessionID to Watchman
+// moves under the goal's new target: top-level and open, no goal on them or
+// anywhere below, a status written by this session and by no other, and no
+// other session bound to them (a session being deleted binds nothing).
+func SessionAdoptableTargetsTx(tx *sql.Tx, sessionID, workbenchID int64) ([]int64, error) {
+	// with_goal is every target that has a goal on it or below it.
+	rows, err := tx.Query(`WITH RECURSIVE with_goal(id) AS (
+			SELECT target_id FROM watchman_goals
+			UNION
+			SELECT t.parent_id FROM targets t JOIN with_goal ON t.id = with_goal.id WHERE t.parent_id IS NOT NULL
+		)
+		SELECT t.id FROM targets t
+		JOIN terminal_session_targets l ON l.target_id = t.id AND l.session_id = ?1 AND l.status_at IS NOT NULL
+		WHERE t.project_id = ?2 AND t.parent_id IS NULL
+			AND t.status IN ('todo', 'in_progress', 'in_review', 'blocked')
+			AND t.id NOT IN (SELECT id FROM with_goal)
+			AND NOT EXISTS (SELECT 1 FROM terminal_session_targets o
+				WHERE o.target_id = t.id AND o.session_id != ?1 AND o.status_at IS NOT NULL)
+			AND NOT EXISTS (SELECT 1 FROM terminal_sessions s
+				WHERE s.target_id = t.id AND s.id != ?1 AND s.`+NotDeletingSQL+`)
+		ORDER BY t.id`, sessionID, workbenchID)
+	if err != nil {
+		return nil, fmt.Errorf("reading the own targets of session %d: %w", sessionID, err)
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("reading the own targets of session %d: %w", sessionID, err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading the own targets of session %d: %w", sessionID, err)
+	}
+	return ids, nil
+}
+
 // SessionLinkedTargets is the ids of the targets session sessionID's agent
 // wrote to, in id order.
 func (db *DB) SessionLinkedTargets(sessionID int64) ([]int64, error) {
