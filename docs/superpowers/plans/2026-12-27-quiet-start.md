@@ -50,6 +50,7 @@
 21. **`inbox.setup.save` runs only for the signed Mac app** (spec C24), checked with `Origin.Desktop` before the write transaction, as `notifications.set_route` does. The hub gets `CodeUnsupported` (decision 5), another socket caller `CodeNotPermitted`.
 22. **A stale save answers `CodeChanged`.** T7 tells it from every other refusal by that code, reads `inbox.setup.get` again and keeps the words.
 23. **The save is one transaction with the request ledger.** `db.SaveInboxSetupTx` does the work inside the command's `Ctx.Write`; `SaveInboxSetup` calls it in a transaction of its own. Otherwise a retry after a lost answer would be refused as stale although it was saved.
+24. **An unreadable rule is kept by its key** (spec C25). `SaveInboxSetupTx` reads the stored rules in its transaction; a rule sent with the key of an unreadable one and no lists keeps its row, only `position` may change. Any other rule with no lists is `ErrEmptyRule`, as before.
 
 ## Review Focus
 
@@ -375,7 +376,7 @@ Swift `testFoldedItemsAreNotWaiting` reads the new cases of `open_items.json`; t
 type InboxRule struct {
 	Key, Action, Label, Origin         string
 	Senders, Channels, Projects, Kinds []string
-	Unreadable                         bool // set by get only (C25); its lists are empty
+	Unreadable                         bool // C25: its lists are empty; sent back by its key it is kept as stored
 }
 type InboxGuess struct {
 	Kind  string // person, channel, project
@@ -415,15 +416,15 @@ JSON tags are snake_case, as in the rest of `api`. Guesses are counted as the sp
 func TestGuesses_Thresholds(t *testing.T) // person 4 → none, 5 on 2 days → shown; channel 2/3; project 1/2; 15 days old does not count
 func TestGuesses_WeakDataGivesNone(t *testing.T) // a burst with one answer; one thread of five people; 6 answers in one hour; 3 mentions in one hour
 func TestGuesses_SteadyBeatsLoud(t *testing.T) // 6 answers over 6 days win over 12 lines answered once
-func TestGuesses_CoveredByARule(t *testing.T) // a saved top rule naming the person → no guess; a fold rule does not count
-func TestCandidates_NamesPeopleNotAnswered(t *testing.T) // and mail senders by address
+func TestGuesses_CoveredByARule(t *testing.T) // a saved rule, top or fold, naming the person, channel or project → no guess
+func TestCandidates_NamesPeopleNotAnswered(t *testing.T) // 100 mail senders and 40 people → all 40 and 10 addresses; no-reply left out; mail only → 50 addresses
 func TestGuesses_TieGoesToTheMostRecent(t *testing.T)
 func TestGuesses_NoBotNoOwner(t *testing.T) // the owner in each of two Slack accounts
 func TestCandidates_LimitsAndOrder(t *testing.T) // 60/60/40 → 50/50/30
 func TestSetupGet_NoData(t *testing.T) // HasData false, no guesses, no error
 func TestSetupSave_OnlyTheMacApp(t *testing.T) // hub → CodeUnsupported; socket without the app → CodeNotPermitted; nothing written; the app → saved
 func TestSetupSave_RetryIsOneSave(t *testing.T) // the same request id after a lost answer: the first revision, not a refusal
-func TestSetup_UnreadableRule(t *testing.T) // get marks it; a save with it is refused by its label; without it works; skipped works with it there
+func TestSetup_UnreadableRule(t *testing.T) // get marks it; a save holding it keeps its lists byte for byte and saves the rest; two of them are removed one by one
 func TestSetupSave_Refuses21(t *testing.T) // P30, message "Up to 20 rules. Remove 1 to go on"
 func TestSetupSave_StaleRevision(t *testing.T) // CodeChanged; the stored list and words unchanged
 func TestSetupSave_NoRulesUnfoldsAndStaysSetUp(t *testing.T) // state "rules", every rule_action ""

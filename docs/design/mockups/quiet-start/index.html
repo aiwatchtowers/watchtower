@@ -118,6 +118,22 @@ kbd{font:inherit;opacity:.7;margin-left:5px}
 <div class="guess"><div><b>Project DEMO</b><br><span class="mut">6 open tickets are assigned to you</span></div><span class="b2">Important</span><span class="b3">Not really</span></div>
 </div>
 <div class="acts"><span class="b1">Set Up Inbox</span><span class="b3">Just show what waits for me</span></div>
+</div></div></div></div></div>
+<p class="desc">The setup changed while the check screen was open, and no rules are saved yet. Nothing was saved; the words are still here.</p>
+<div class="scroll" style="margin-top:14px"><div class="win"><div class="side" data-on="Inbox"></div><div class="main">
+<div class="bar"><b>Inbox</b></div>
+<div class="setup"><div class="scol">
+<div class="strip"><span style="flex:1">1 approval waits for you</span><span class="b2">Open</span></div>
+<h3>What matters to you at work?</h3>
+<div class="field"><span>Anything from Colleague A. The release channel, but only when something breaks. Tickets assigned to me.</span><div class="foot"><span class="mic"><svg viewBox="0 0 16 16"><rect x="5.5" y="1.5" width="5" height="8" rx="2.5"/><path d="M3 7.5a5 5 0 0 0 10 0M8 12.5v2"/></svg></span>Type or dictate, in any language</div></div>
+<div class="err">The rules changed meanwhile. Look again.</div>
+<div class="mut" style="margin-top:6px">From your last 14 days. Is this important?</div>
+<div>
+<div class="guess"><div><b>Colleague B</b><br><span class="mut">You answered them 14 times</span></div><span class="b2">Important</span><span class="b3">Not really</span></div>
+<div class="guess"><div><b>#release</b><br><span class="mut">You were mentioned 9 times</span></div><span class="b2">Important</span><span class="b3">Not really</span></div>
+<div class="guess"><div><b>Project DEMO</b><br><span class="mut">6 open tickets are assigned to you</span></div><span class="b2">Important</span><span class="b3">Not really</span></div>
+</div>
+<div class="acts"><span class="b1">Set Up Inbox</span><span class="b3">Just show what waits for me</span></div>
 </div></div></div></div></div></section>
 
 <section class="shot"><h2>2. Check before it applies</h2>
@@ -134,7 +150,7 @@ kbd{font:inherit;opacity:.7;margin-left:5px}
 <div class="mut">“Only when something breaks” can't be a rule yet. You can ask for it later in Tune.</div>
 <div class="acts"><span class="b1">Looks Right</span><span class="b2">Edit My Words</span></div>
 </div></div></div></div></div>
-<p class="desc">A saved rule that can't be read is shown with its own words and does nothing. Looks Right waits until it is removed.</p>
+<p class="desc">A saved rule that can't be read is shown with its own words and does nothing. It stops nothing: Looks Right saves the other rules and leaves this one as it is until it is removed.</p>
 <div class="scroll" style="margin-top:14px"><div class="win short"><div class="side" data-on="Inbox"></div><div class="main">
 <div class="bar"><b>Inbox</b></div>
 <div class="setup"><div class="scol">
@@ -143,8 +159,7 @@ kbd{font:inherit;opacity:.7;margin-left:5px}
 <div class="row"><b>On top</b><span class="g">Tickets assigned to you</span><span class="b3">Remove</span></div>
 <div class="row"><b>Folded</b><span class="g">Reactions in #release<br><span class="mut">This rule can't be read and does nothing</span></span><span class="b3">Remove</span></div>
 </div>
-<div class="err">Remove the rule that can't be read to go on.</div>
-<div class="acts"><span class="b1" style="opacity:.45">Looks Right</span><span class="b2">Edit My Words</span></div>
+<div class="acts"><span class="b1">Looks Right</span><span class="b2">Edit My Words</span></div>
 </div></div></div></div></div>
 <p class="desc">The rules were changed elsewhere, or an account was disconnected, while this screen was open. Nothing was saved. The list is the current one; the owner's words are kept behind Edit My Words.</p>
 <div class="scroll" style="margin-top:14px"><div class="win short"><div class="side" data-on="Inbox"></div><div class="main">
@@ -276,6 +291,27 @@ kbd{font:inherit;opacity:.7;margin-left:5px}
 <div class="row"><b>On top</b><span class="g">Messages to you from Colleague A and Colleague B</span><span class="b3">🗑</span></div>
 <div class="row"><b>On top</b><span class="g">Tickets assigned to you</span><span class="b3">🗑</span></div>
 <div class="row"><b>Folded</b><span class="g">Thread replies and reactions in #release</span><span class="b3">🗑</span></div>
+<div class="gh">Mutes (1)</div>
+<div class="row"><span class="g" style="font-family:ui-monospace,monospace;color:#ececec">channel:random</span><span style="color:#ff7b72">-0.8</span><span class="mut">user</span><span class="b3">🗑</span></div>
+<div class="gh">Boosts (1)</div>
+<div class="row"><span class="g" style="font-family:ui-monospace,monospace;color:#ececec">sender:colleague-a</span><span style="color:#7ee787">+0.6</span><span class="mut">user</span><span class="b3">🗑</span></div>
+</div></div></div></div></div>
+<p class="desc">The trash button was pressed on an old list: nothing is removed, and the current list is shown. A rule that can't be read is listed like the others and can be removed.</p>
+<div class="scroll" style="margin-top:14px"><div class="win short"><div class="side" data-on="Inbox"></div><div class="main"><div class="split">
+<div class="list"><div class="row"><b style="font-size:14px">Inbox</b></div>
+<div class="gh">Waiting for you (3)</div>
+<div class="it"><b>Colleague A</b><p>Can you look at the release review before noon?</p></div>
+<div class="it"><b>DEMO-12</b><p>Assigned to you, due tomorrow</p></div>
+<div class="it"><b>Colleague B</b><p>Which version do we send to the client?</p></div>
+<div class="gh">Today</div>
+<div class="it"><b>Morning brief</b><p>3 things for today</p></div>
+<div class="gh">Folded by your rules · 11</div></div>
+<div class="pane" style="padding:14px 18px"><div class="row"><b>Learned Rules</b><span class="sp"></span><span class="b3">✕</span></div>
+<div class="row"><span class="sp"></span><span class="b3">＋</span></div>
+<div class="err">The rules changed meanwhile. Look again.</div>
+<div class="gh">Inbox (2)</div>
+<div class="row"><b>On top</b><span class="g">Tickets assigned to you</span><span class="b3">🗑</span></div>
+<div class="row"><b>Folded</b><span class="g">Reactions in #release<br><span class="mut">This rule can't be read and does nothing</span></span><span class="b3">🗑</span></div>
 <div class="gh">Mutes (1)</div>
 <div class="row"><span class="g" style="font-family:ui-monospace,monospace;color:#ececec">channel:random</span><span style="color:#ff7b72">-0.8</span><span class="mut">user</span><span class="b3">🗑</span></div>
 <div class="gh">Boosts (1)</div>
