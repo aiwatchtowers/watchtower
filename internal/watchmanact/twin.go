@@ -145,6 +145,10 @@ type StartPlace struct {
 	// Restart: the new session replaces a stopped one
 	// (handlers.StartRequest.Restart).
 	Restart bool
+	// HandOver, when set, is asked with the new session's id once its row is in
+	// Dir and before its agent is launched, so the agent starts already handed
+	// over; its error starts no agent.
+	HandOver func(ctx context.Context, sessionID int64) error
 }
 
 // Twin answers the queued items of armed sessions in the owner's place: the

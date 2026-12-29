@@ -23,10 +23,11 @@ type fakeWatchmanPort struct {
 	startErr error
 	stopErr  error
 	watchman bool
+	handOver func(context.Context, int64) error
 }
 
 func (f *fakeWatchmanPort) Start(ctx context.Context, r handlers.StartRequest) (handlers.StartResult, error) {
-	f.req, f.watchman = r, sessionstart.IsWatchmanStart(ctx)
+	f.req, f.watchman, f.handOver = r, sessionstart.IsWatchmanStart(ctx), sessionstart.HandOverOf(ctx)
 	if f.startErr != nil {
 		return handlers.StartResult{}, f.startErr
 	}
@@ -79,6 +80,16 @@ func TestWatchmanStarts_StartInPassesPlace(t *testing.T) {
 	assert.Equal(t, "codex", port.req.Agent)
 	assert.EqualValues(t, 3, port.req.FolderID)
 	assert.True(t, port.watchman, "an Unguarded agent is refused to Watchman's start")
+	assert.Nil(t, port.handOver)
+
+	var handed int64
+	_, err = startIn(context.Background(), watchmanact.StartPlace{WorkbenchID: 7, TargetID: 9,
+		HandOver: func(_ context.Context, id int64) error { handed = id; return nil }})
+	require.NoError(t, err)
+	require.NotNil(t, port.handOver, "the start hands the session over before its launch")
+	require.NoError(t, port.handOver(context.Background(), 42))
+	assert.EqualValues(t, 42, handed)
+	assert.True(t, port.watchman)
 }
 
 // The parent's move is told to the twin in its own words, so the claim goes and

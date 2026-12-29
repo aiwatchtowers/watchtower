@@ -10,8 +10,10 @@ import (
 	"log"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,6 +26,7 @@ import (
 	"watchtower/internal/hub"
 	"watchtower/internal/orchestrator"
 	"watchtower/internal/tools"
+	"watchtower/internal/workbenchgit"
 )
 
 // TestClose_KeepsUnmerged (spec 2026-12-13-watchman-chat-session-control
@@ -87,7 +90,7 @@ func TestClose_KeepsUnmerged(t *testing.T) {
 	}
 
 	line := lineOf(closeIt())
-	assert.Equal(t, fmt.Sprintf("Stopped #%d, kept: worktree %s: uncommitted changes", f.session, filepath.Base(root)), line)
+	assert.Equal(t, fmt.Sprintf("#%d was not running; kept: worktree %s: uncommitted changes", f.session, filepath.Base(root)), line)
 	assert.DirExists(t, root)
 	assert.FileExists(t, filepath.Join(root, "draft.txt"))
 	mark, err := f.database.TerminalDeleteRequestedAt(context.Background(), f.session)
@@ -138,6 +141,38 @@ func TestClose_KeepsWorktreeSharedWithLiveSession(t *testing.T) {
 	assert.NoDirExists(t, root)
 }
 
+// TestClose_UnattendedRunsNoHook (inventory PROJ-18): a check-in's cleanup
+// (its ctx marked by close_session) runs no hook of the repository's; the
+// owner's close does.
+func TestClose_UnattendedRunsNoHook(t *testing.T) {
+	for _, unattended := range []bool{true, false} {
+		t.Run(fmt.Sprintf("unattended=%v", unattended), func(t *testing.T) {
+			f := newCleanupFixture(t)
+			root := f.pushedWorktree("wt", "feat/x")
+			ran := filepath.Join(t.TempDir(), "ran")
+			hooks := filepath.Join(f.repo, ".git", "hooks")
+			require.NoError(t, os.MkdirAll(hooks, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(hooks, "reference-transaction"),
+				[]byte("#!/bin/sh\necho ran >> '"+ran+"'\n"), 0o755))
+			f.markClosing()
+			ctx := context.Background()
+			if unattended {
+				ctx = workbenchgit.WithUnattendedCheckout(ctx)
+			}
+			out, err := orchestratorClose(f.database, log.New(io.Discard, "", 0), closeCleanupLock(f.dbPath(), cleanupLockWait), noRuns)(
+				ctx, f.wb, f.session)
+			require.NoError(t, err)
+			assert.Empty(t, out.Kept)
+			assert.NoDirExists(t, root)
+			if unattended {
+				assert.NoFileExists(t, ran)
+			} else {
+				assert.FileExists(t, ran)
+			}
+		})
+	}
+}
+
 // TestClose_ListFailureRunsNothing: a failing host list fails the
 // cleanup before anything is removed.
 func TestClose_ListFailureRunsNothing(t *testing.T) {
@@ -149,6 +184,47 @@ func TestClose_ListFailureRunsNothing(t *testing.T) {
 		context.Background(), f.wb, f.session)
 	require.ErrorContains(t, err, "listing the running sessions")
 	assert.DirExists(t, root)
+}
+
+// TestCheckin_CloseReady (spec 2026-12-29-watchman-manager D17): a check-in
+// closes a session only after its leaf's merge landed and with nothing
+// unsaved, read while the session's agent still runs, and a list that fails
+// is not ready.
+func TestCheckin_CloseReady(t *testing.T) {
+	f := newCleanupFixture(t)
+	root := f.pushedWorktree("wt", "feat/x")
+	head, err := exec.Command(f.git, "-C", root, "rev-parse", "HEAD").Output()
+	require.NoError(t, err)
+	res, err := f.database.Exec(`INSERT INTO targets (text, period_start, period_end, status, project_id)
+		VALUES ('Part A', '2026-12-01', '2026-12-31', 'done', ?)`, f.wb)
+	require.NoError(t, err)
+	leaf, err := res.LastInsertId()
+	require.NoError(t, err)
+	_, err = f.database.Exec(`UPDATE terminal_sessions SET target_id = ?, agent_cwd = ? WHERE id = ?`, leaf, root, f.session)
+	require.NoError(t, err)
+	own := func(context.Context) (map[int64]time.Time, error) {
+		return map[int64]time.Time{f.session: time.Now()}, nil
+	}
+	ready := func(runs func(context.Context) (map[int64]time.Time, error)) error {
+		return orchestratorCloseReady(f.database, runs)(context.Background(), f.wb, f.session)
+	}
+
+	require.ErrorContains(t, ready(own), "not merged")
+
+	_, err = f.database.Exec(`INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, question,
+		state, outcome, approved_head, created_at, decided_at)
+		VALUES (?, ?, ?, 'merge', 'round', 1, 'feat/x', 'done', 'merged', ?, '2026-12-01T10:00:00Z', '2026-12-01T11:00:00Z')`,
+		f.wb, f.session, leaf, strings.TrimSpace(string(head)))
+	require.NoError(t, err)
+	require.NoError(t, ready(own), "merged and clean, its own agent running")
+
+	require.ErrorContains(t, ready(func(context.Context) (map[int64]time.Time, error) {
+		return nil, errors.New("the session host stalled")
+	}), "listing the running sessions")
+
+	require.NoError(t, os.WriteFile(filepath.Join(root, "draft.txt"), []byte("wip"), 0o600))
+	require.ErrorContains(t, ready(own), "uncommitted changes")
+	assert.DirExists(t, root, "the check removes nothing")
 }
 
 // TestClose_NotifySessionClosed: the notice reaches a listening hub as one

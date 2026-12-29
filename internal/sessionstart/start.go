@@ -848,6 +848,23 @@ func IsWatchmanStart(ctx context.Context) bool {
 	return v
 }
 
+type handOverKey struct{}
+
+// WithHandOver gives the start under ctx a hand-over of its new session: fn
+// is asked with the session's id once its row has its folder and before its
+// agent is launched (newStart.finish), so a session handed to Watchman there
+// is covered when the launch looks (holdPrompt). fn's error starts no agent:
+// the row is left failed and holds no prompt.
+func WithHandOver(ctx context.Context, fn func(ctx context.Context, sessionID int64) error) context.Context {
+	return context.WithValue(ctx, handOverKey{}, fn)
+}
+
+// HandOverOf is ctx's WithHandOver; nil without one.
+func HandOverOf(ctx context.Context) func(ctx context.Context, sessionID int64) error {
+	fn, _ := ctx.Value(handOverKey{}).(func(ctx context.Context, sessionID int64) error)
+	return fn
+}
+
 // checkGuarded refuses Watchman's start of an Unguarded agent, the agent
 // named; it never picks another one. The owner's starts are not checked.
 func checkGuarded(ctx context.Context, agent agentkind.Kind) error {
@@ -1158,6 +1175,14 @@ func (s *newStart) finish(ctx context.Context) error {
 	}
 	if beforeLaunch != nil {
 		beforeLaunch(s.id)
+	}
+	// Before the owner's lines are taken and any agent runs: a hand-over that
+	// fails leaves a row that never ran.
+	if handOver := HandOverOf(ctx); handOver != nil {
+		if err := handOver(ctx, s.id); err != nil {
+			s.markFailed(ctx, HandOverFailedReason)
+			return fmt.Errorf("handing over session %d: %w", s.id, err)
+		}
 	}
 	_, _ = EnsureInstall(ctx, s.d, s.id, s.wb.id, dir, s.agent) // logged; the launch goes on
 	m := Mode{Agent: string(s.agent), SessionID: s.claudeID, AutomationRunID: s.automationRun,
@@ -1736,13 +1761,13 @@ func HoldsPrompt(d *db.DB, agent string, row int64) (bool, error) {
 
 // holdPrompt takes m's first prompt out of the launch of a session an arming
 // covers and stores it on the row: the session host types it once the agent's
-// plugin has answered (spec 2026-12-26-opencode-watchman-design §3, P7). held:
-// stored, so the launch must leave it out; before is what the row held until
-// then. A prompt that cannot be stored refuses the launch. A launch only a host
-// with the plugin watch can serve (a covered one, Watchman's own, one of a row
-// that still holds a prompt) is refused on an older host. The prompt is stored
-// before that refusal: the next launch of the row sends it. Nothing for an
-// agent with no plugin of ours. db.ErrHeldPromptOtherRun: a run other than the
+// plugin has answered (spec 2026-12-26-opencode-watchman-design §3, P7).
+// held: stored, so the launch must leave it out; before is what the row held
+// until then. A prompt that cannot be stored refuses the launch. A launch only
+// a host with the plugin watch can serve (a covered one, Watchman's own, one of
+// a row that still holds a prompt) is refused on an older host. The prompt is
+// stored before that refusal: the next launch of the row sends it. Nothing for
+// an agent with no plugin of ours. db.ErrHeldPromptOtherRun: a run other than the
 // one that wrote mark has begun on the row; nothing is stored.
 //
 // The writers of held_prompt besides this one are named in db/held_prompt.go.

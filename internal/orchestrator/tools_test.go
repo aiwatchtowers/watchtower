@@ -23,6 +23,7 @@ import (
 	"watchtower/internal/logcanary"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchmanact"
+	"watchtower/internal/workbenchgit"
 )
 
 // toolFx is one project with a goal (root) and its Watchman chat on a file
@@ -90,6 +91,22 @@ type fakeSessions struct {
 	// runPanic makes Run panic (close_session's re-checks past its mark).
 	runPanic bool
 	notified [][2]int64
+
+	// A check-in's effects: startTargets are StartTarget's calls (workbench,
+	// target); parked is AskParked's answer (nil = never parked), asked its
+	// calls; unattendedStarts says of each StartIn whether its checkout was
+	// marked unattended.
+	startTargets     [][2]int64
+	parked           func(askID int64, answer string) (string, bool, error)
+	asked            []int64
+	unattendedStarts []bool
+	// launchErr fails StartIn once its session has a row and is handed over;
+	// launched are the sessions whose agent StartIn started.
+	launchErr error
+	launched  []int64
+	// closeReadyErr is CloseReady's answer, closeReady its calls.
+	closeReadyErr error
+	closeReady    []int64
 }
 
 func (f *fakeSessions) hit(where string) {
@@ -165,14 +182,56 @@ func (f *fakeSessions) deps() ToolDeps {
 			}
 			return StartResult{SessionID: id, State: "running"}, nil
 		},
-		StartIn: func(_ context.Context, p watchmanact.StartPlace) (int64, error) {
+		StartTarget: func(_ context.Context, wb, target int64, runs func() error) (int64, error) {
+			f.hit("start_target")
+			if err := runs(); err != nil {
+				return 0, err
+			}
+			f.startTargets = append(f.startTargets, [2]int64{wb, target})
+			if f.startErr != nil {
+				return 0, f.startErr
+			}
+			return f.newSessionRow(wb, target), nil
+		},
+		AskParked: func(_ context.Context, askID int64, answer string) (string, bool, error) {
+			f.hit("ask_parked")
+			f.asked = append(f.asked, askID)
+			if f.parked == nil {
+				return "", false, nil
+			}
+			return f.parked(askID, answer)
+		},
+		CloseReady: func(_ context.Context, _, id int64) error {
+			f.hit("close_ready")
+			f.closeReady = append(f.closeReady, id)
+			return f.closeReadyErr
+		},
+		StartIn: func(ctx context.Context, p watchmanact.StartPlace) (int64, error) {
 			f.hit("start_in")
 			f.startIns = append(f.startIns, p)
+			f.unattendedStarts = append(f.unattendedStarts, workbenchgit.IsUnattendedCheckout(ctx))
 			if f.startErr != nil {
 				return 0, f.startErr
 			}
 			id := f.newSessionRowIn(p.WorkbenchID, p.TargetID, p.Dir)
 			f.setParent(id, p.ParentSessionID)
+			// sessionstart's order: the row, the hand-over, the launch; a failure
+			// of either settles the row failed.
+			err := error(nil)
+			if p.HandOver != nil {
+				err = p.HandOver(ctx, id)
+			}
+			if err == nil {
+				f.hit("launch")
+				err = f.launchErr
+			}
+			if err != nil {
+				if err := f.d.SetTerminalSessionLaunchError(context.Background(), id, "not launched", time.Now()); err != nil {
+					panic(err)
+				}
+				return id, err
+			}
+			f.launched = append(f.launched, id)
 			return id, nil
 		},
 		CheckFolder: func(_ context.Context, _, _ int64, sub bool) error {

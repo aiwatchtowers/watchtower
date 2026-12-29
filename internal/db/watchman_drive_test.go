@@ -805,6 +805,22 @@ func TestWatchmanDriveHeld_ArmedAnew(t *testing.T) {
 	assert.True(t, s.held())
 }
 
+// A stop on one leaf holds the next start on every leaf of the armed target.
+func TestClaimWatchmanStart_SiblingOfHeldLeaf(t *testing.T) {
+	s := newDriveStop(t, PluginSilentStop)
+	sibling := SeedTestWorkbenchTarget(t, s.d, s.wb, sql.NullInt64{Int64: s.root, Valid: true}, "sibling")
+	held, err := s.d.WatchmanDriveHeld(context.Background(), sibling)
+	require.NoError(t, err)
+	require.False(t, held, "nothing stopped on the sibling itself")
+	_, res, err := s.d.ClaimWatchmanStartArmed(context.Background(),
+		WatchmanStart{TargetID: sibling, RootID: s.root, Cause: WatchmanStartDrive, NextTask: true, StartedAt: s.at.Add(time.Minute)}, 10, s.at)
+	require.NoError(t, err)
+	assert.Equal(t, WatchmanClaimHeld, res)
+	n, err := s.d.CountWatchmanStartsUnder(s.root, s.at)
+	require.NoError(t, err)
+	assert.Zero(t, n, "nothing is counted")
+}
+
 // The claim asks again, for the next task's start only: a stop recorded after
 // the drive's look is seen.
 func TestClaimWatchmanStart_DriveHeld(t *testing.T) {

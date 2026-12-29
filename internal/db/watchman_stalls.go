@@ -256,6 +256,11 @@ func (db *DB) CompleteWatchmanRestart(oldID, newID int64, summary string, at tim
 // IGNORE), and the cleanup reading them; one transaction, so a reader sees
 // the worktree owned by one of the two, never neither.
 func (db *DB) HandOverSessionWorktree(oldID, newID int64) error {
+	return db.handOverSession(oldID, newID, func(*sql.Tx) error { return nil })
+}
+
+// handOverSession is HandOverSessionWorktree with also run in its transaction.
+func (db *DB) handOverSession(oldID, newID int64, also func(tx *sql.Tx) error) error {
 	dir, exists, err := db.watchmanSessionFolder(newID)
 	if err != nil || !exists {
 		if err == nil {
@@ -275,12 +280,99 @@ func (db *DB) HandOverSessionWorktree(oldID, newID int64) error {
 		if cur != dir {
 			return fmt.Errorf("session %d's folder changed while it was resolved", newID)
 		}
-		return handOverWorktreeTx(tx, oldID, newID, dir, here)
+		if err := handOverWorktreeTx(tx, oldID, newID, dir, here); err != nil {
+			return err
+		}
+		return also(tx)
 	})
 	if err != nil {
 		return fmt.Errorf("handing session %d's worktree to %d: %w", oldID, newID, err)
 	}
 	return nil
+}
+
+// ErrWatchmanTakenBack is HandOverCheckinRestart's answer for a session
+// Watchman no longer acts for.
+var ErrWatchmanTakenBack = errors.New("the session is no longer handed to Watchman")
+
+// HandOverCheckinRestart is HandOverSessionWorktree for a restart Watchman
+// made. A take-back committed before it wins: Watchman no longer acts for
+// oldID, so nothing is written (ErrWatchmanTakenBack) and its asks stay where
+// the owner took them back; a later one is of newID. In the same transaction
+// newID also gets what a hand-over is made of:
+//   - oldID's held handovers, as at a stall restart (moveHeldHandoversTx);
+//   - oldID's own arming, as it was made, when it is handed over by itself and
+//     not by a target. An arming newID has already is kept;
+//   - oldID's own instruction, when Watchman acts for newID and newID has none.
+//
+// The twin acts on an item only under the arming of the item's own session
+// (watchmanItemArmed), and an approved round's merge names the round's
+// session. So while oldID has an open item or a handover start still owed,
+// its arming stays with it as well (kept), and that work goes on; the owner
+// then has two sessions to take back.
+func (db *DB) HandOverCheckinRestart(oldID, newID int64) (kept bool, err error) {
+	err = db.handOverSession(oldID, newID, func(tx *sql.Tx) error {
+		var armed int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM (`+armedSessionsFrom()+` AND ts.id = ?)`, oldID).Scan(&armed); err != nil {
+			return fmt.Errorf("checking the arming of session %d: %w", oldID, err)
+		}
+		if armed == 0 {
+			return ErrWatchmanTakenBack
+		}
+		if err := moveHeldHandoversTx(tx, oldID, newID); err != nil {
+			return err
+		}
+		kept, err = moveSessionArmingTx(tx, oldID, newID)
+		if err != nil {
+			return err
+		}
+		return copySessionInstructionTx(tx, oldID, newID)
+	})
+	return kept && err == nil, err
+}
+
+// moveSessionArmingTx gives newID oldID's own arming; kept is true when oldID
+// keeps it too, for its open work. No row is nothing to do.
+func moveSessionArmingTx(tx *sql.Tx, oldID, newID int64) (kept bool, err error) {
+	a, err := DeleteWatchmanArmingTx(tx, "session", oldID)
+	if err != nil || a == nil {
+		return false, err
+	}
+	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM watchman_items
+		WHERE watchman_items.session_id = ?1 AND ((`+watchmanItemOpenSQL+`) OR (`+watchmanStartOwedSQL+`)))`,
+		oldID, WatchmanStartPending, WatchmanStartClaimed).Scan(&kept); err != nil {
+		return false, fmt.Errorf("reading the open work of session %d: %w", oldID, err)
+	}
+	if kept {
+		if _, err := armWatchman(tx, *a); err != nil {
+			return false, err
+		}
+	}
+	a.RefID = newID
+	_, err = armWatchman(tx, *a)
+	return kept, err
+}
+
+// copySessionInstructionTx gives newID oldID's own instruction when Watchman
+// acts for newID; a text newID has already wins. oldID keeps its copy, as a
+// finished session does: its open work is decided under it.
+func copySessionInstructionTx(tx *sql.Tx, oldID, newID int64) error {
+	armed, err := WatchmanItemArmedTx(tx, newID, 0)
+	if err != nil || !armed {
+		return err
+	}
+	text, err := WatchmanInstructionText(tx, "session", oldID)
+	if err != nil || text == "" {
+		return err
+	}
+	have, err := WatchmanInstructionText(tx, "session", newID)
+	if err != nil {
+		return err
+	}
+	if have != "" {
+		return nil
+	}
+	return SetWatchmanInstructionTx(tx, "session", newID, text)
 }
 
 // watchmanRestartAfterResolve runs between CompleteWatchmanRestart's

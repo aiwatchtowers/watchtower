@@ -321,7 +321,9 @@ func TestClose_ParentWithKeptChildKeepsRowThenCloses(t *testing.T) {
 	exec(t, fx.d, `UPDATE terminal_sessions SET delete_requested_at = 'x' WHERE id = ?`, child)
 	rc = fx.closeOn(fx.in)
 	require.Equal(t, "applied", rc.Status, rc.Error)
-	assert.Contains(t, resultOf(t, rc).Line, "kept the row")
+	assert.Equal(t, fmt.Sprintf("#%d was not running; kept the row: sub-sessions #%d still exist; removed the worktree and the branch", fx.in, child),
+		resultOf(t, rc).Line, "it had stopped before this close")
+	assert.Zero(t, resultOf(t, rc).Stopped)
 
 	assert.Equal(t, []string{"", ""}, markAtCleanup, "never marked")
 

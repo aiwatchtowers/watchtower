@@ -68,6 +68,23 @@ type ToolDeps struct {
 	// started. restart_session asks it before its stop, as CheckFolder. nil
 	// = no pre-check; the start still checks.
 	CheckAgent func(ctx context.Context, agent string) error
+	// StartTarget starts the next session on a target for a check-in, by the
+	// drive's own path (watchmanact.StartForCheckin): parallel_sessions, the
+	// day's cap and the retry rule hold. The session's id, or why nothing
+	// started. runs is why the check-in may start nothing any more (its turn
+	// ended, the target left its goal), asked again after the start's host
+	// reads, right before its claim. nil = a check-in starts nothing.
+	StartTarget func(ctx context.Context, wb, target int64, runs func() error) (sessionID int64, err error)
+	// AskParked is whether the twin would leave the ask, or this answer to
+	// it, to the owner (watchmanact.AskParkedForCheckin). Asked in a check-in
+	// only; nil = a check-in answers nothing.
+	AskParked func(ctx context.Context, askID int64, answer string) (reason string, parked bool, err error)
+	// CloseReady is why a check-in may not close the session yet, nil when it
+	// may: its work is merged and its cleanup would keep nothing (cmd:
+	// orchestratorCloseReady). Asked before the stop, since an unattended
+	// close stops nothing it could not finish, and again before the cleanup;
+	// nil = a check-in closes nothing. The owner's close never asks it.
+	CloseReady func(ctx context.Context, workbenchID, sessionID int64) error
 	// Close is close_session's cleanup (spec 2026-12-13 §3.6 step 3): the
 	// phone close's own (cmd: daemonSessionClose under closeCleanupLock) on
 	// a stopped session this close has marked. The tool takes the mark and
@@ -130,7 +147,10 @@ func (d ToolDeps) liveFunc() sessionmsg.LiveFunc {
 func (d ToolDeps) GoalChatDeps() watchmangoal.ChatDeps {
 	return watchmangoal.ChatDeps{
 		SendLine: func(ctx context.Context, database *db.DB, wb, session, goal int64, text string) (int64, error) {
-			return queueWith(ctx, database, d, wb, session, text, sessionmsg.Goal{TargetID: goal, Armed: true}, sessionmsg.SendOwnerLine)
+			return queueWith(ctx, database, d, wb, session, text, sessionmsg.Goal{TargetID: goal, Armed: true}, nil, sessionmsg.SendOwnerLine)
+		},
+		SendCheckinLine: func(ctx context.Context, database *db.DB, wb, session, goal int64, text string, runs func() error) (int64, error) {
+			return queueWith(ctx, database, d, wb, session, text, sessionmsg.Goal{TargetID: goal, Armed: true}, runs, sessionmsg.SendFromOwnerChat)
 		},
 		CheckText: checkHardLimit,
 		ApplyLock: func(ctx context.Context, database *db.DB, row *db.AgentAction) (func(), error) {
@@ -220,8 +240,15 @@ func GoalTools(deps ToolDeps) []*tools.Tool {
 
 // goalScope is a session tool's scope on a Watchman goal chat (spec
 // 2026-12-13-watchman-chat-session-control §3.3): the session must be in the
-// goal's session tree.
+// goal's session tree, and on a check-in's turn handed to Watchman too.
 func goalScope(tx *sql.Tx, b tools.Binding, sessionID int64) error {
+	if err := inGoalTree(tx, b, sessionID); err != nil {
+		return err
+	}
+	return armedScope(tx, b, sessionID)
+}
+
+func inGoalTree(tx *sql.Tx, b tools.Binding, sessionID int64) error {
 	in, err := db.InGoalSessionTreeTx(tx, b.GoalTargetID, sessionID)
 	if err != nil {
 		return err //nolint:wrapcheck // InGoalSessionTreeTx names the session and the goal

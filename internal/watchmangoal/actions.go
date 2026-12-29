@@ -41,6 +41,12 @@ type ChatDeps struct {
 	// The row names goal, the chat's target: the deliverer types it only
 	// while the session is still handed to Watchman on that goal.
 	SendLine func(ctx context.Context, d *db.DB, wb, session, goal int64, text string) (messageID int64, err error)
+	// SendCheckinLine is SendLine for a line a check-in wrote: marked as this
+	// chat's (sessionmsg.SendFromOwnerChat), never the owner's own words, also
+	// when its card is approved later. runs is why the check-in's turn no
+	// longer runs, asked again right before the row is written. nil: a
+	// check-in cannot type.
+	SendCheckinLine func(ctx context.Context, d *db.DB, wb, session, goal int64, text string, runs func() error) (messageID int64, err error)
 	// CheckText refuses a line that asks the session for a hard limit's act
 	// (the check message_session runs), when it is proposed. nil: none.
 	CheckText func(text string) error
@@ -78,7 +84,10 @@ type agentLineInput struct {
 // ChatTools are the Watchman chat's own tools (D16). Like the goal chat's
 // session tools they act at once inside an owner's turn: the turn's gate
 // (orchestrator.WatchmanTurnGate) and the owner's trust setting decide, and
-// a trust of ask files a card the owner approves (ask #2543). Each finishes
+// a trust of ask files a card the owner approves (ask #2543). In a check-in's
+// turn the first two are cards whatever the trust
+// (orchestrator.Access.CardOnly) and a line is Watchman's
+// (ChatDeps.SendCheckinLine). Each finishes
 // inside its Execute (a goal or instruction write commits in its own
 // transaction, a line is one queued row), under deps.ApplyLock. NoRetry: a
 // failed row is never run again, so a line is queued once at most and a
@@ -92,7 +101,7 @@ type agentLineInput struct {
 // text it replaced; a line is its own session_messages row, queued after the
 // rows before it.
 func ChatTools(deps ChatDeps) []*tools.Tool {
-	all := []*tools.Tool{goalSetTool(), instructionSetTool(), agentLineTool(deps.SendLine, deps.CheckText)}
+	all := []*tools.Tool{goalSetTool(), instructionSetTool(), agentLineTool(deps)}
 	for _, t := range all {
 		t.ApplyLock = deps.ApplyLock
 	}
@@ -197,18 +206,28 @@ func instructionWithin(in instructionSetInput, s chatScope) error {
 	return nil
 }
 
-func agentLineTool(send func(ctx context.Context, d *db.DB, wb, session, goal int64, text string) (int64, error),
-	checkText func(string) error) *tools.Tool {
-	return chatTool(agentLineName, "Type one line to the agent of one of this chat's sessions, as the owner's words. "+
-		"It is queued and typed when the session can take a line.",
+func agentLineTool(deps ChatDeps) *tools.Tool {
+	return chatTool(agentLineName, "Type one line to the agent of one of this chat's sessions, as the owner's words "+
+		"(in a check-in, as Watchman's). It is queued and typed when the session can take a line.",
 		func(in *agentLineInput) error {
-			if err := checkLine(in); err != nil || checkText == nil {
+			if err := checkLine(in); err != nil || deps.CheckText == nil {
 				return err
 			}
-			return checkText(in.Text)
+			return deps.CheckText(in.Text)
 		},
 		func(in agentLineInput, s chatScope) error { return s.hasSession(in.SessionID) },
 		func(ctx context.Context, d *db.DB, in agentLineInput, call tools.Call) (any, error) {
+			send := deps.SendLine
+			if checkins, err := fromCheckin(d, call.Binding); err != nil {
+				return nil, err
+			} else if checkins {
+				send = nil
+				if sendCheckin := deps.SendCheckinLine; sendCheckin != nil {
+					send = func(ctx context.Context, d *db.DB, wb, session, goal int64, text string) (int64, error) {
+						return sendCheckin(ctx, d, wb, session, goal, text, call.Binding.UnattendedTurnRuns)
+					}
+				}
+			}
 			if send == nil {
 				return nil, errCannotType
 			}
@@ -231,6 +250,23 @@ func agentLineTool(send func(ctx context.Context, d *db.DB, wb, session, goal in
 			return map[string]any{"session_id": in.SessionID, "message_id": id, "state": "queued",
 				"note": fmt.Sprintf("Queued for #%d, not delivered yet", in.SessionID)}, nil
 		})
+}
+
+// checkinOrigin is orchestrator.OriginWatchman, which this package cannot
+// import.
+const checkinOrigin = "watchman"
+
+// fromCheckin reports whether a check-in's model wrote the call: the owner
+// may run its card later, in no turn, so the row's own turn is read too.
+func fromCheckin(d *db.DB, b tools.Binding) (bool, error) {
+	if b.Unattended {
+		return true, nil
+	}
+	turn, found, err := db.OrchestratorTurn(d, b.ConversationID, b.TurnID)
+	if err != nil {
+		return false, fmt.Errorf("reading who wrote the line: %w", err)
+	}
+	return found && turn.Access.Origin == checkinOrigin, nil
 }
 
 // checkLine lets through only a line that is typed exactly as the card
@@ -259,10 +295,15 @@ type chatScope struct {
 	target   int64
 	revision int
 	sessions []int64
+	// checkin: the call is a check-in's, which reports what it may not touch.
+	checkin bool
 }
 
 func (s chatScope) hasSession(id int64) error {
 	if !slices.Contains(s.sessions, id) {
+		if s.checkin {
+			return fmt.Errorf("session #%d is not handed to Watchman; report it", id)
+		}
 		return fmt.Errorf("session %d is closed, or Watchman does not act for it on this goal", id)
 	}
 	return nil
@@ -290,7 +331,7 @@ func readScopeTx(ctx context.Context, tx *sql.Tx, b tools.Binding) (chatScope, e
 	if err != nil {
 		return chatScope{}, err
 	}
-	s := chatScope{target: target}
+	s := chatScope{target: target, checkin: b.Unattended}
 	err = tx.QueryRowContext(ctx, `SELECT COALESCE(g.revision, 0) FROM targets t LEFT JOIN watchman_goals g ON g.target_id = t.id WHERE t.id = ?`,
 		target).Scan(&s.revision)
 	if errors.Is(err, sql.ErrNoRows) {

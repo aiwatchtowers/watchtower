@@ -3,6 +3,7 @@ package sessionstart
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -58,6 +59,36 @@ func TestLaunch_CoveredPromptWaits(t *testing.T) {
 		w.launched(row)
 		assert.Equal(t, "--standalone\n-s\n"+w.row(row).claudeID+"\n-p\n"+WorkOnPrompt(tid, false, true), w.stubFile("argv", row))
 		assert.Empty(t, w.heldPrompt(row))
+	})
+	// The start's caller hands the session to Watchman between its row and its
+	// launch.
+	t.Run("handed over by the start", func(t *testing.T) {
+		w := newWorld(t)
+		tid := w.target("Ship it")
+		ctx := WithHandOver(context.Background(), func(_ context.Context, id int64) error {
+			assert.Empty(t, w.list(), "before its agent is launched")
+			assert.Equal(t, w.folder, w.row(id).folder, "its place is on the row")
+			_, err := w.db.ArmWatchman(db.WatchmanArming{Scope: "session", RefID: id, ArmedAt: time.Now(), ArmedBy: "cli"})
+			return err
+		})
+		res, err := Start(ctx, w.preparedDeps(), handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), Place: "folder"})
+		require.NoError(t, err)
+		w.launched(res.SessionID)
+		assert.Equal(t, "--standalone\n-s\n"+w.row(res.SessionID).claudeID, w.stubFile("argv", res.SessionID))
+		assert.Equal(t, WorkOnPrompt(tid, false, true), w.heldPrompt(res.SessionID))
+	})
+	// No agent runs outside the arming it was meant to have, and no later run of
+	// the row finds a prompt to type.
+	t.Run("the hand-over fails", func(t *testing.T) {
+		w := newWorld(t)
+		tid := w.target("Ship it")
+		refused := errors.New("disk is full")
+		ctx := WithHandOver(context.Background(), func(context.Context, int64) error { return refused })
+		res, err := Start(ctx, w.preparedDeps(), handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), Place: "folder"})
+		require.ErrorIs(t, err, refused)
+		assert.Empty(t, w.list(), "the agent started")
+		assert.Empty(t, w.heldPrompt(res.SessionID))
+		assert.Equal(t, HandOverFailedReason, w.row(res.SessionID).agentError)
 	})
 	t.Run("cannot be stored", func(t *testing.T) {
 		w := newWorld(t)

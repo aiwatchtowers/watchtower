@@ -434,10 +434,17 @@ func checkedChatBinding(database *db.DB, turn string, turnFunc func() string) (t
 			origin, grants = ownerTurnOrigin(database, binding.ConversationID, turn, access), access.Grants
 		}
 		access := orchestrator.ParseAccess(origin, grants)
-		// A check-in (#3048 D4) files only the proposals the gate lets
-		// through, each as a card, whatever the owner's trust.
-		binding.TurnGate, binding.AskOnly = orchestrator.WatchmanTurnGate(access), access.AsksOnly()
-		binding.Unattended = access.Origin == orchestrator.OriginWatchman
+		binding.TurnGate = orchestrator.WatchmanTurnGate(access)
+		if access.Origin == orchestrator.OriginWatchman {
+			// A check-in acts inside its bounds (spec
+			// 2026-12-29-watchman-manager §2.2): its list and budget (read
+			// again as each write's row is inserted), some tools as cards,
+			// no knowledge reads, armed sessions only.
+			binding.TurnGate = orchestrator.CheckinGate(access, database, turn)
+			binding.AdmitTx = orchestrator.CheckinAdmit(turn)
+			binding.CardOnly, binding.ReadGate = orchestrator.CheckinCardOnly(access), orchestrator.CheckinReadGate(access)
+			binding.Unattended = true
+		}
 		surface, conversation := binding.Surface, binding.ConversationID
 		binding.TurnRunning = func() error {
 			if _, err := checkTurnBinding(database, surface, conversation, turn, os.Getenv); err != nil {

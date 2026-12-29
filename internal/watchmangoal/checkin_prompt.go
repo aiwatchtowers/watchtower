@@ -38,19 +38,19 @@ const checkinRerunAskRules = "The owner reran this check-in by hand and reads th
 	"ask it in plain text at the end of the reply, with no fenced block."
 
 // checkinToolRules are a daemon's check-in's tool rules (#3048 D4, ask
-// #2597), in place of the owner turn's chatToolRules (ComposeCheckin): it
-// only files the goal chat's three proposals, each a card whatever the
-// trust (orchestrator.CheckinTools, tools.Binding.AskOnly enforce it), and
-// every other write is refused.
-const checkinToolRules = "This turn is the schedule's, not the owner's: of this chat's tools only three change anything, " +
-	"and each files a card the owner approves or rejects, whatever the owner's trust setting; nothing changes by itself:\n" +
+// #2597), in place of the owner turn's chatToolRules (ComposeCheckin): the
+// goal and the instruction are cards whatever the trust
+// (orchestrator.CheckinCards), the session tools run on what is handed to
+// Watchman (orchestrator.CheckinActs).
+const checkinToolRules = "This turn is the schedule's, not the owner's: two of this chat's tools only propose, " +
+	"and each files a card the owner approves or rejects, whatever the owner's trust setting:\n" +
 	"- " + goalSetName + ": a new goal text and the whole list of criteria, with the revision from the data (0 without a goal).\n" +
 	"- " + instructionSetName + ": the owner's instruction for this target or one of its sessions.\n" +
-	"- " + agentLineName + ": one line to a session's agent as the owner's words, typed once the owner approves.\n" +
-	"answer_ask, close_session, stop_session, restart_session, start_project_session and message_session are refused in a check-in; " +
-	"get_agent_session only reads.\n" +
-	"The owner asked for nothing, so propose only what unblocks the goal, one change at a time, and only for sessions in session_tree. " +
-	"Report each proposal as waiting for the owner's approval, never as done. " +
+	agentLineName + " (one line to a session's agent, marked as Watchman's), " +
+	"answer_ask, close_session, stop_session, restart_session, start_project_session and message_session work only on what is handed to Watchman: " +
+	"anything else is refused in a check-in; get_agent_session only reads.\n" +
+	"The owner asked for nothing, so change only what unblocks the goal, one change at a time, and only for sessions in session_tree. " +
+	"Report each card as waiting for the owner's approval, never as done. " +
 	"Do not propose again what is pending, approved or executing, nor what was rejected or applied."
 
 // checkinRerunToolRules are an owner's rerun's tool rules: the rerun is the

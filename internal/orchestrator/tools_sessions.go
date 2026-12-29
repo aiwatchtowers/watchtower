@@ -18,6 +18,7 @@ import (
 	"watchtower/internal/tools"
 	"watchtower/internal/watchmanact"
 	"watchtower/internal/workbenchfolders"
+	"watchtower/internal/workbenchgit"
 )
 
 // sessionResult is what a session write returns: Line, the feed's sentence;
@@ -99,6 +100,9 @@ func startProjectSession(deps ToolDeps) *tools.Tool {
 }
 
 func runStart(ctx context.Context, d *db.DB, deps ToolDeps, a startArgs, call tools.Call) (any, error) {
+	if call.Binding.Unattended {
+		return runCheckinStart(ctx, d, deps, a, call.Binding)
+	}
 	if deps.Start == nil {
 		return nil, errors.New("no session starter in this process")
 	}
@@ -233,16 +237,28 @@ func goalSession(ctx context.Context, d *db.DB, a sessionArgs, b tools.Binding) 
 // hand-over is the session strip's Watchman button, #3058).
 func goalStart(ctx context.Context, d *db.DB, deps ToolDeps, a startArgs, b tools.Binding) error {
 	if a.TargetID > 0 {
-		under, err := d.InTicketSubtree(b.WorkbenchID, b.GoalTargetID, a.TargetID)
-		if err != nil {
-			return err //nolint:wrapcheck // InTicketSubtree names both targets
+		if err := targetUnderGoal(d, b, a.TargetID); err != nil {
+			return err
 		}
-		if !under {
-			return &tools.ValidationError{Msg: fmt.Sprintf("target #%d is not under this goal", a.TargetID)}
-		}
+	}
+	if b.Unattended {
+		return checkinStart(d, a)
 	}
 	_, err := goalParent(ctx, d, deps, a, b)
 	return err
+}
+
+// targetUnderGoal refuses a target that is neither the chat's goal nor below
+// it.
+func targetUnderGoal(d *db.DB, b tools.Binding, target int64) error {
+	under, err := d.InTicketSubtree(b.WorkbenchID, b.GoalTargetID, target)
+	if err != nil {
+		return err //nolint:wrapcheck // InTicketSubtree names both targets
+	}
+	if !under {
+		return &tools.ValidationError{Msg: fmt.Sprintf("target #%d is not under this goal", target)}
+	}
+	return nil
 }
 
 // goalParent is the parent of a start from goal chat b (spec §3.4): the
@@ -333,13 +349,16 @@ func liveParent(ctx context.Context, live sessionmsg.LiveFunc, tree []db.GoalTre
 
 func stopSessionTool(deps ToolDeps) *tools.Tool {
 	return goalWriteTool("stop_session", "Stop a running session of this project.", deps, checkSessionArgs, scopeSession, goalSession,
-		func(ctx context.Context, _ *db.DB, deps ToolDeps, a sessionArgs, _ tools.Call) (any, error) {
+		func(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, call tools.Call) (any, error) {
 			run, running, err := runOf(ctx, deps, a.SessionID)
 			if err != nil {
 				return nil, err
 			}
 			if !running {
 				return nil, fmt.Errorf("#%d is not running", a.SessionID)
+			}
+			if err := stillActs(ctx, d, call.Binding, a.SessionID); err != nil {
+				return nil, err
 			}
 			if err := stopLaunch(ctx, deps, a.SessionID, run); err != nil {
 				return nil, err
@@ -427,30 +446,104 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, cal
 	if err != nil {
 		return nil, err
 	}
+	var carried []int64
+	if call.Binding.Unattended {
+		// The handover asks its hand-over moves to the new session, which must
+		// know of them; read before the stop, so a failed read stops nothing.
+		if carried, err = d.WatchmanCarriedHandoverAsks(ctx, a.SessionID); err != nil {
+			return nil, fmt.Errorf("%w; nothing was stopped", err)
+		}
+	}
+	if err := stillActs(ctx, d, call.Binding, a.SessionID); err != nil {
+		return nil, err
+	}
+	if call.Binding.Unattended && !running {
+		if err := noneRunsAt(ctx, d, deps, wb, target, a.SessionID, dir); err != nil {
+			return nil, err
+		}
+	}
 	if running {
 		// A failed stop starts nothing: two sessions would work one worktree.
 		if err := stopLaunch(ctx, deps, a.SessionID, run); err != nil {
 			return nil, err
 		}
 	}
-	// The brief says who restarted: a check-in turn is nobody's own.
+	// The brief says who restarted: a check-in turn is nobody's own, and
+	// neither is a checkout its start makes.
 	actor := "The owner"
 	if call.Binding.Unattended {
 		actor = "Watchman"
+		ctx = workbenchgit.WithUnattendedCheckout(ctx)
 	}
 	brief := fmt.Sprintf("Target #%d.\nWorktree: %s\n%s restarted session #%d from %s; pick up from the branch's state.",
 		target, dir, actor, a.SessionID, chatName(call.Binding))
-	id, err := deps.StartIn(ctx, watchmanact.StartPlace{WorkbenchID: wb, TargetID: target, Brief: brief,
-		Dir: dir, Agent: old.Kind, FolderID: folder, ParentSessionID: parent, TargetInherited: inherited, Restart: true})
+	if len(carried) > 0 {
+		brief += "\n" + watchmanact.InheritLine(carried)
+	}
+	// Again after the stop, which waits for the agent's exit.
+	var id, handedTo int64
+	var kept bool
+	if err = stillActs(ctx, d, call.Binding, a.SessionID); err == nil {
+		place := watchmanact.StartPlace{WorkbenchID: wb, TargetID: target, Brief: brief,
+			Dir: dir, Agent: old.Kind, FolderID: folder, ParentSessionID: parent, TargetInherited: inherited, Restart: true}
+		var notHanded error
+		if call.Binding.Unattended {
+			// Later check-ins act on the new session only when it is handed to
+			// Watchman, as the stopped one was; before its agent starts, so no
+			// brief is typed into a session outside it. A failure starts no agent
+			// and leaves the work with the stopped session, for a later check-in.
+			// Asked again here: placing the session takes a while.
+			place.HandOver = func(ctx context.Context, newID int64) error {
+				if notHanded = stillActs(ctx, d, call.Binding, a.SessionID); notHanded != nil {
+					return notHanded
+				}
+				if kept, notHanded = handOverCheckin(ctx, d, deps, a.SessionID, newID); notHanded == nil {
+					handedTo = newID
+				}
+				return notHanded
+			}
+		}
+		if id, err = deps.StartIn(ctx, place); err != nil {
+			why := "the start failed"
+			if notHanded != nil {
+				why = lineWords(notHanded)
+			}
+			err = inWords(why, err)
+		}
+	}
+	stays := ""
+	if kept {
+		stays = fmt.Sprintf("; #%d stays handed to Watchman too, for its open work (a review, merge or handover)", a.SessionID)
+	}
 	if err != nil {
+		if handedTo != 0 {
+			// The hand-over is an effect, so the write is applied without a stop
+			// too (stoppedOnly).
+			out := sessionResult{SessionID: handedTo}
+			found := "was not running"
+			if running {
+				found, out.Stopped = "stopped", a.SessionID
+			}
+			out.Line = appliedLine("restart_session", a.SessionID, inWords(
+				fmt.Sprintf("#%d %s; its work was handed over to #%d, which did not start", a.SessionID, found, handedTo), err)) + stays
+			return out, nil
+		}
 		if running {
-			return nil, fmt.Errorf("#%d stopped, not started again: %w", a.SessionID, err)
+			err = wordedf("#%d stopped, not started again: %w", a.SessionID, err)
+			if call.Binding.Unattended {
+				return stoppedOnly("restart_session", a.SessionID, err), nil
+			}
+			return nil, err
 		}
 		return nil, fmt.Errorf("#%d was not running and did not start again: %w", a.SessionID, err)
 	}
 	out := sessionResult{Line: fmt.Sprintf("#%d was not running; started #%d", a.SessionID, id), SessionID: id}
 	if running {
 		out.Line, out.Stopped = fmt.Sprintf("Restarted session #%d as #%d", a.SessionID, id), a.SessionID
+	}
+	out.Line += stays
+	if call.Binding.Unattended {
+		return out, nil // handed over before its launch
 	}
 	// The new session runs; a hand-over that fails leaves the worktree with
 	// the stopped one (as before the restart) and says so.
@@ -459,6 +552,81 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, cal
 		out.Line += fmt.Sprintf("; its worktree stays with #%d: the worktree could not be handed over", a.SessionID)
 	}
 	return out, nil
+}
+
+// handOverCheckin is db.HandOverCheckinRestart and what follows a change of the
+// arming rows (watchmanact.SyncArming): the guard's sidecar names the new
+// session at once. That part fails nothing: the daemon's upkeep repairs it.
+func handOverCheckin(ctx context.Context, d *db.DB, deps ToolDeps, oldID, newID int64) (kept bool, err error) {
+	before, rootsErr := watchmanact.ArmedRoots(ctx, d)
+	if rootsErr != nil {
+		log.Printf("orchestrator: restart_session: the armed worktrees could not be read (%T)", rootsErr)
+	}
+	if kept, err = d.HandOverCheckinRestart(oldID, newID); err != nil {
+		if errors.Is(err, db.ErrWatchmanTakenBack) {
+			return false, inWords("it is not handed to Watchman any more", err)
+		}
+		return false, inWords("its worktree could not be handed over", err)
+	}
+	if deps.Workspace == "" {
+		return kept, nil
+	}
+	if res := watchmanact.SyncArming(ctx, deps.Workspace, d, before, nil); res.SidecarError != "" {
+		log.Printf("orchestrator: restart_session: the guard's list of armed sessions does not name #%d yet; the daemon writes it at its next cycle", newID)
+	}
+	return kept, nil
+}
+
+// noneRunsAt refuses a check-in's restart of session id, which does not run,
+// while another session of its target runs in dir: its replacement, when an
+// earlier restart left id handed over for its open work. The start itself does
+// not look. One that starts after this look is not seen.
+func noneRunsAt(ctx context.Context, d *db.DB, deps ToolDeps, wb, target, id int64, dir string) error {
+	others, err := sessionsAt(ctx, d, wb, target, id, dir)
+	if err != nil {
+		return err
+	}
+	for _, o := range others {
+		if _, live, err := runOf(ctx, deps, o); err != nil {
+			return err
+		} else if live {
+			return fmt.Errorf("#%d was not running and #%d runs in its worktree already; nothing was started", id, o)
+		}
+	}
+	return nil
+}
+
+// sessionsAt lists the target's unfinished agent sessions in dir, but id.
+func sessionsAt(ctx context.Context, d *db.DB, wb, target, id int64, dir string) ([]int64, error) {
+	rows, err := d.QueryContext(ctx, `SELECT id, folder_path FROM terminal_sessions
+		WHERE project_id = ? AND target_id = ? AND id <> ? AND kind <> 'shell' AND finished_at IS NULL AND `+db.NotDeletingSQL+` ORDER BY id`,
+		wb, target, id)
+	if err != nil {
+		return nil, fmt.Errorf("reading target #%d's sessions: %w", target, err)
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var o int64
+		var folder string
+		if err := rows.Scan(&o, &folder); err != nil {
+			return nil, fmt.Errorf("reading target #%d's sessions: %w", target, err)
+		}
+		if workbenchgit.SamePath(folder, dir) {
+			out = append(out, o)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading target #%d's sessions: %w", target, err)
+	}
+	return out, nil
+}
+
+// stoppedOnly is a check-in's write that stopped session id and went no
+// further: err says why, in words (appliedLine). The stop is an effect, so the
+// write is applied, not failed: a failed row costs nothing of the turn's budget.
+func stoppedOnly(tool string, id int64, err error) sessionResult {
+	return sessionResult{Line: appliedLine(tool, id, err), Stopped: id}
 }
 
 // chatName is the chat a restart brief names: the goal chat's goal.
@@ -497,7 +665,7 @@ func messageSessionTool(deps ToolDeps) *tools.Tool {
 			return goalSessionIn(ctx, d, b, a.SessionID)
 		},
 		func(ctx context.Context, d *db.DB, deps ToolDeps, a messageArgs, call tools.Call) (any, error) {
-			id, err := queueLine(ctx, d, deps, call.Binding, a.SessionID, a.Text)
+			id, err := queueLine(ctx, d, deps, call.Binding, a.SessionID, a.Text, call.Binding.UnattendedTurnRuns)
 			if err != nil {
 				return nil, err
 			}
@@ -506,18 +674,32 @@ func messageSessionTool(deps ToolDeps) *tools.Tool {
 }
 
 // queueLine queues text for session to (sessionmsg, from the chat) and
-// wakes the deliverer. A refusal reads as its sentence.
-func queueLine(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Binding, to int64, text string) (int64, error) {
+// wakes the deliverer. A refusal reads as its sentence. runs: queueWith's.
+func queueLine(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Binding, to int64, text string, runs func() error) (int64, error) {
 	// On a goal chat the row names the goal: typed only while the session
-	// is still in its tree (the scope the tool checked).
-	return queueWith(ctx, d, deps, b.WorkbenchID, to, text, sessionmsg.Goal{TargetID: b.GoalTargetID}, sessionmsg.SendFromOwnerChat)
+	// is still in its tree, and a check-in's while it is handed over too (the
+	// scope the tool checked).
+	return queueWith(ctx, d, deps, b.WorkbenchID, to, text, sessionmsg.Goal{TargetID: b.GoalTargetID, Armed: b.Unattended}, runs, sessionmsg.SendFromOwnerChat)
 }
 
 // queueWith is queueLine through send (SendFromOwnerChat, or SendOwnerLine
-// for the goal chat's owner line).
-func queueWith(ctx context.Context, d *db.DB, deps ToolDeps, wb, to int64, text string, goal sessionmsg.Goal,
+// for the goal chat's owner line). runs, when set, is why a check-in's turn no
+// longer runs: asked after the host's live read, right before the insert.
+func queueWith(ctx context.Context, d *db.DB, deps ToolDeps, wb, to int64, text string, goal sessionmsg.Goal, runs func() error,
 	send func(context.Context, *db.DB, sessionmsg.LiveFunc, int64, int64, string, sessionmsg.Goal) (int64, string, error)) (int64, error) {
-	id, _, err := send(ctx, d, deps.liveFunc(), wb, to, text, goal)
+	live := deps.liveFunc()
+	var ended error
+	id, _, err := send(ctx, d, func(ctx context.Context, id int64) (bool, error) {
+		ok, err := live(ctx, id)
+		if err == nil && runs != nil {
+			ended = runs()
+			err = ended
+		}
+		return ok, err
+	}, wb, to, text, goal)
+	if ended != nil {
+		return 0, ended // send's error reads as a failed host read
+	}
 	var refusal *workbenchfolders.Refusal
 	if errors.As(err, &refusal) {
 		return 0, errors.New(refusal.Detail)
@@ -643,7 +825,7 @@ func agreedParts(p asks.Payload, a asks.Answer) []string {
 // answerScope is answer_ask's goal half, run after openAsk: the goal's tree
 // first, so an ask outside it is refused for that and not for what it says or
 // what its payload would take as an answer.
-func answerScope(ctx context.Context, d *db.DB, a answerArgs, b tools.Binding) error {
+func answerScope(ctx context.Context, d *db.DB, deps ToolDeps, a answerArgs, b tools.Binding) error {
 	if err := goalAsk(ctx, d, a, b); err != nil {
 		return err
 	}
@@ -655,7 +837,10 @@ func answerScope(ctx context.Context, d *db.DB, a answerArgs, b tools.Binding) e
 	if err != nil {
 		return err
 	}
-	return checkAskContent(ctx, d, ask, answer)
+	if err := checkAskContent(ctx, d, ask, answer); err != nil {
+		return err
+	}
+	return checkinAsk(ctx, deps, b, ask.ID, answerText(answer))
 }
 
 // goalAsk is answer_ask's membership check: the ask is one of a session in the
@@ -691,12 +876,15 @@ func goalAskTx(tx *sql.Tx, b tools.Binding, askID int64) error {
 	if !session.Valid {
 		return refusal
 	}
-	err := goalScope(tx, b, session.Int64)
+	err := inGoalTree(tx, b, session.Int64)
 	var verr *tools.ValidationError
 	if errors.As(err, &verr) {
 		return refusal
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return armedScope(tx, b, session.Int64)
 }
 
 func answerAskTool(deps ToolDeps) *tools.Tool {
@@ -719,7 +907,9 @@ func answerAskTool(deps ToolDeps) *tools.Tool {
 			_, err := openAsk(ctx, d, wb, a)
 			return err
 		},
-		answerScope,
+		func(ctx context.Context, d *db.DB, a answerArgs, b tools.Binding) error {
+			return answerScope(ctx, d, deps, a, b)
+		},
 		runAnswer)
 }
 
@@ -740,6 +930,9 @@ func runAnswer(ctx context.Context, d *db.DB, deps ToolDeps, a answerArgs, call 
 	if err := checkAskContent(ctx, d, ask, answer); err != nil {
 		return nil, err
 	}
+	if err := checkinAsk(ctx, deps, call.Binding, ask.ID, answerText(answer)); err != nil {
+		return nil, err
+	}
 	// The chat's provenance (D7) is written by the compare-and-set that
 	// stores the answer, so it exists exactly when the chat's answer won.
 	// On a goal chat the ask's session is checked against the tree in the
@@ -751,6 +944,12 @@ func runAnswer(ctx context.Context, d *db.DB, deps ToolDeps, a answerArgs, call 
 			return err
 		}
 		return db.RecordOrchestratorAnswerTx(tx, ask.ID, call.ActionID, deps.now().UTC().Format("2006-01-02T15:04:05Z"))
+	}
+	// The label model's answer may outlive a check-in's turn. Not in
+	// provenance: the check reads the database, whose one connection the
+	// write holds.
+	if err := call.Binding.UnattendedTurnRuns(); err != nil {
+		return nil, err //nolint:wrapcheck // says the check-in has ended
 	}
 	res, err := deps.Answer(ctx, askanswer.AnswerRequest{Ask: ask, Answer: answer, Also: provenance})
 	if verr := (*tools.ValidationError)(nil); errors.As(err, &verr) {
@@ -772,7 +971,8 @@ func runAnswer(ctx context.Context, d *db.DB, deps ToolDeps, a answerArgs, call 
 	// To the session the row named at the write, not the one read before:
 	// a stall restart may have carried the ask to its replacement.
 	if to := res.SessionID; res.Delivery == askanswer.DeliveryHeld && to != 0 {
-		id, err := queueLine(ctx, d, deps, call.Binding, to, asks.DeliveryLine(ask.ID, ask.Kind, answer))
+		// nil: the answer is stored, so its line goes whether the turn runs or not.
+		id, err := queueLine(ctx, d, deps, call.Binding, to, asks.DeliveryLine(ask.ID, ask.Kind, answer), nil)
 		if err != nil {
 			log.Printf("orchestrator: answer_ask: ask #%d's line for #%d was not queued (%T)", a.AskID, to, err)
 			out.Line += fmt.Sprintf("; the line for #%d was not queued: the answer could not be queued", to)

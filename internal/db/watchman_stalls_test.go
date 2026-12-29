@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -924,6 +925,177 @@ func linkedWorkTree(t *testing.T, base, branch string) string {
 	require.NoError(t, os.WriteFile(filepath.Join(admin, "HEAD"), []byte("ref: refs/heads/"+branch+"\n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(root, ".git"), []byte("gitdir: "+admin+"\n"), 0o644))
 	return root
+}
+
+// HandOverCheckinRestart moves the session's own arming, as it was made, with
+// its worktree; one taken back meanwhile is not made again, and a new session
+// gone leaves both with the stopped one.
+func TestHandOverCheckinRestart(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	arming := func(id int64) (by string) {
+		t.Helper()
+		err := d.QueryRow(`SELECT armed_by || ' ' || armed_at FROM watchman_arming WHERE scope = 'session' AND ref_id = ?`, id).Scan(&by)
+		if !errors.Is(err, sql.ErrNoRows) {
+			require.NoError(t, err)
+		}
+		return by
+	}
+	armed := func(id int64) {
+		t.Helper()
+		require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: id, ArmedAt: at, ArmedBy: "phone"}))
+	}
+
+	instructions := func(oldID, newID int64) (out [2]string) {
+		t.Helper()
+		for i, id := range []int64{oldID, newID} {
+			text, err := d.WatchmanInstruction("session", id)
+			require.NoError(t, err)
+			out[i] = text
+		}
+		return out
+	}
+
+	t.Run("handed over itself", func(t *testing.T) {
+		oldID, newID := newTestSession(t, d, wb), newTestSession(t, d, wb)
+		armed(oldID)
+		was := arming(oldID)
+		kept, err := d.HandOverCheckinRestart(oldID, newID)
+		require.NoError(t, err)
+		assert.False(t, kept)
+		assert.Equal(t, was, arming(newID), "who handed it over and when")
+		assert.Empty(t, arming(oldID))
+	})
+	t.Run("taken back meanwhile", func(t *testing.T) {
+		oldID, newID := newTestSession(t, d, wb), newTestSession(t, d, wb)
+		require.NoError(t, d.SetWatchmanInstruction("session", oldID, "leave contracts to me"))
+		kept, err := d.HandOverCheckinRestart(oldID, newID)
+		require.ErrorIs(t, err, ErrWatchmanTakenBack)
+		assert.False(t, kept)
+		assert.Empty(t, arming(newID))
+		assert.Equal(t, [2]string{"leave contracts to me", ""}, instructions(oldID, newID))
+	})
+	t.Run("the new session is gone", func(t *testing.T) {
+		oldID := newTestSession(t, d, wb)
+		armed(oldID)
+		_, err := d.HandOverCheckinRestart(oldID, oldID+1000)
+		require.Error(t, err)
+		assert.NotEmpty(t, arming(oldID), "nothing written")
+	})
+	// What the twin still owes the stopped session's work (an approved round's
+	// merge above all) is done only under that session's own arming.
+	for _, c := range []struct {
+		kind, state, errText string
+		kept                 bool
+	}{
+		{"merge", "queued", "", true},
+		{"merge", "waiting_fix", "", true},
+		{"merge", "deciding", "", true},
+		{"review_code", "queued", "", true}, // its approval files the merge
+		{"handover", "done", WatchmanStartPending, true},
+		{"merge", "done", "", false},
+	} {
+		t.Run("open item: "+c.kind+" "+c.state, func(t *testing.T) {
+			oldID, newID := newTestSession(t, d, wb), newTestSession(t, d, wb)
+			armed(oldID)
+			require.NoError(t, d.SetWatchmanInstruction("session", oldID, "leave contracts to me"))
+			was := arming(oldID)
+			_, err := d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, error, created_at)
+				VALUES (?, ?, ?, 'round', ?, ?, ?, ?)`, wb, oldID, c.kind, oldID, c.state, c.errText, wmTime(at))
+			require.NoError(t, err)
+			kept, err := d.HandOverCheckinRestart(oldID, newID)
+			require.NoError(t, err)
+			assert.Equal(t, c.kept, kept)
+			assert.Equal(t, was, arming(newID))
+			itemArmed, err := d.WatchmanItemArmed(oldID, 0)
+			require.NoError(t, err)
+			assert.Equal(t, c.kept, itemArmed, "the twin may act on the item")
+			assert.Equal(t, [2]string{"leave contracts to me", "leave contracts to me"}, instructions(oldID, newID))
+		})
+	}
+	t.Run("the instruction follows", func(t *testing.T) {
+		oldID, newID := newTestSession(t, d, wb), newTestSession(t, d, wb)
+		armed(oldID)
+		require.NoError(t, d.SetWatchmanInstruction("session", oldID, "leave contracts to me"))
+		_, err := d.HandOverCheckinRestart(oldID, newID)
+		require.NoError(t, err)
+		assert.Equal(t, [2]string{"leave contracts to me", "leave contracts to me"}, instructions(oldID, newID))
+	})
+	t.Run("the owner's newer instruction stays", func(t *testing.T) {
+		oldID, newID := newTestSession(t, d, wb), newTestSession(t, d, wb)
+		armed(oldID)
+		require.NoError(t, d.SetWatchmanInstruction("session", oldID, "leave contracts to me"))
+		require.NoError(t, d.SetWatchmanInstruction("session", newID, "ask before a merge"))
+		_, err := d.HandOverCheckinRestart(oldID, newID)
+		require.NoError(t, err)
+		assert.Equal(t, "ask before a merge", instructions(oldID, newID)[1])
+	})
+	t.Run("the instruction follows under an armed target", func(t *testing.T) {
+		oldID, newID := newTestSession(t, d, wb), newTestSession(t, d, wb)
+		tid, err := d.CreateTarget(Target{Text: "Ship billing", PeriodStart: "2026-12-01", PeriodEnd: "2026-12-31", Level: "day", Status: "todo", Priority: "medium", Ownership: "mine", SourceType: "manual"})
+		require.NoError(t, err)
+		_, err = d.Exec(`UPDATE terminal_sessions SET target_id = ? WHERE id IN (?, ?)`, tid, oldID, newID)
+		require.NoError(t, err)
+		require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "target", RefID: tid, ArmedAt: at, ArmedBy: "phone"}))
+		require.NoError(t, d.SetWatchmanInstruction("session", oldID, "leave contracts to me"))
+		kept, err := d.HandOverCheckinRestart(oldID, newID)
+		require.NoError(t, err)
+		assert.False(t, kept)
+		assert.Empty(t, arming(newID), "the target covers it")
+		assert.Equal(t, "leave contracts to me", instructions(oldID, newID)[1])
+	})
+}
+
+// A held handover of the session a check-in restarts goes to the replacement,
+// as at a stall restart: only its finish can release it.
+func TestHandOverCheckinRestart_CarriesHeldHandovers(t *testing.T) {
+	d := openTestDB(t)
+	old, newID, ask, item := heldRestart(t, d)
+	require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: old, ArmedAt: time.Now(), ArmedBy: "phone"}))
+	kept, err := d.HandOverCheckinRestart(old, newID)
+	require.NoError(t, err)
+	assert.False(t, kept, "nothing is left on the old session")
+	a, i, state, _, errText := heldItem(t, d, ask, item)
+	assert.Equal(t, [2]int64{newID, newID}, [2]int64{a, i})
+	assert.Equal(t, [2]string{"queued", WatchmanHandoverHeld}, [2]string{state, errText})
+	released, err := d.FinishTerminalSessionSettling(newID, "Done.", time.Now(), ask)
+	require.NoError(t, err)
+	assert.True(t, released)
+}
+
+// A session taken back while its replacement was starting keeps its held
+// handover: Watchman acts for neither, and the ask waits where the owner left
+// it.
+func TestHandOverCheckinRestart_TakenBackKeepsHeldHandovers(t *testing.T) {
+	d := openTestDB(t)
+	old, newID, ask, item := heldRestart(t, d)
+	require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: old, ArmedAt: time.Now(), ArmedBy: "phone"}))
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+		_, err := DeleteWatchmanArmingTx(tx, "session", old)
+		return err
+	}))
+	_, err := d.HandOverCheckinRestart(old, newID)
+	require.ErrorIs(t, err, ErrWatchmanTakenBack)
+	a, i, state, _, errText := heldItem(t, d, ask, item)
+	assert.Equal(t, [2]int64{old, old}, [2]int64{a, i}, "nothing moved")
+	assert.Equal(t, [2]string{"queued", WatchmanHandoverHeld}, [2]string{state, errText})
+}
+
+// A session handed over by a target above it, with no arming of its own, is
+// not taken for one taken back: its held handover moves.
+func TestHandOverCheckinRestart_ArmedTargetCarriesHeldHandovers(t *testing.T) {
+	d := openTestDB(t)
+	old, newID, ask, item := heldRestart(t, d)
+	tid, err := d.CreateTarget(Target{Text: "Ship billing", PeriodStart: "2026-12-01", PeriodEnd: "2026-12-31", Level: "day", Status: "todo", Priority: "medium", Ownership: "mine", SourceType: "manual"})
+	require.NoError(t, err)
+	_, err = d.Exec(`UPDATE terminal_sessions SET target_id = ? WHERE id IN (?, ?)`, tid, old, newID)
+	require.NoError(t, err)
+	require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "target", RefID: tid, ArmedAt: time.Now(), ArmedBy: "phone"}))
+	_, err = d.HandOverCheckinRestart(old, newID)
+	require.NoError(t, err)
+	a, i, _, _, _ := heldItem(t, d, ask, item)
+	assert.Equal(t, [2]int64{newID, newID}, [2]int64{a, i})
 }
 
 // HandOverSessionWorktree hands the stopped session's worktree to the one

@@ -394,6 +394,7 @@ var modelHelperFiles = map[string]string{
 	"workbench_askguard_stop.go": "workbench ask-guard --stop: the Stop hook of the owner's own workbench session (owner origin); no launcher starts it",
 	"actions_registry.go":        "connect_jira_board's board analyzer in the tool registry (no command of its own; the long-lived checkedAIClient asks consent per call)",
 	"automations_registry.go":    "the authoring generator of automations preview and the MCP tool registry (no command of its own)",
+	"orchestrator_tools.go":      "the light label before a Watchman check-in's answer to an ask, in the tool registry (no command of its own; cliGenerator asks consent and policy per call)",
 	"root.go":                    "the interactive REPL: the bare root command, a terminal only",
 	"sync.go":                    "the daemon's post-sync pipelines: sync --daemon is background by role; sync's other forms (--now, stop, --users-only) call no model; the phone's watchman_goal_draft and watchman_start_draft are the owner's taps (aiconsent.WithOwnerStarted)",
 }
