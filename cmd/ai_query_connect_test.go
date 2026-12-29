@@ -176,6 +176,7 @@ func TestAIQueryConnect_NoChromeFlags(t *testing.T) {
 		args := client.(*ai.Client).ArgsForTest("sys", "hi")
 		joined := strings.Join(args, " ")
 		assert.NotContains(t, args, "--chrome", mode)
+		assert.Contains(t, args, "--no-chrome", "%s: off even where Chrome is on by default", mode)
 		assert.NotContains(t, args, "--settings", mode)
 		assert.NotContains(t, joined, "claude-in-chrome", mode)
 		assert.Contains(t, args, "--strict-mcp-config", mode)
@@ -204,7 +205,7 @@ func TestAIQueryConnect_ProbeModeIsGone(t *testing.T) {
 func TestAIQueryConnect_BrowserModeNeedsTheRunEnv(t *testing.T) {
 	policytest.Set(t, nil)
 	cfg := &config.Config{AI: config.AIConfig{Provider: "claude"}}
-	for _, run := range []string{"", "0", "-1", "07", "x"} {
+	for _, run := range []string{"", "0", "-1", "07", "+7", "x", "9007199254740992"} { // the last is 2^53
 		t.Setenv(connectBrowserEnv, run)
 		setConnectFlags(t, "slack", "browser")
 		_, err := connectRunMode("claude")

@@ -326,8 +326,8 @@ func (c *Client) SetMCPArgs(extra []string) { c.mcpArgs = extra }
 func (c *Client) SetMCPEnvVars(names []string) { c.mcpEnvVars = names }
 
 // SetNoBuiltinTools leaves the run the tools of its MCP servers only: no
-// built-in at all (--tools ""), so those are listed without ToolSearch (the
-// connect surface). A read-folder run keeps its file reads.
+// built-in at all (--tools ""), so those are listed without ToolSearch, and
+// no Claude in Chrome (--no-chrome): the connect surface. A read-folder run keeps its file reads.
 func (c *Client) SetNoBuiltinTools(on bool) { c.noBuiltins = on }
 
 // SetExternalMCPServers registers owner-added external MCP servers to merge
@@ -466,6 +466,11 @@ func (c *Client) buildArgs(systemPrompt, userMessage, outputFormat string) (args
 		// other server the CLI would load on its own.
 		"--strict-mcp-config",
 	})
+	if c.noBuiltins {
+		// The customer may have Claude in Chrome on by default, and its MCP
+		// server is not one --strict-mcp-config is known to drop.
+		args = append(args, "--no-chrome")
+	}
 	if c.streamJSON {
 		args, stdin = c.streamJSONArgs(args), "" // the message goes as a stream-json line
 	}

@@ -12,6 +12,7 @@ Edit,Write,NotebookEdit,TodoWrite,Task,TodoRead,Bash,BashOutput,KillShell,WebFet
 --setting-sources
 project,local
 --strict-mcp-config
+--no-chrome
 --verbose
 --mcp-config
 /dev/fd/3

@@ -69,13 +69,23 @@ func TestConnectSystemPrompt_CarriesTheRules(t *testing.T) {
 		// The sign-in rule, word for word as the plan has it.
 		"when the page you read is a sign-in page, or `browser_open` of a URL from the playbook answers " +
 			"`outside_grant` naming another host, the site sent you to sign in: call `browser_login` with the host you " +
-			"asked for, wait, then open the same URL once more; if it answers `outside_grant` again, do not retry: tell " +
-			"the owner what the step needs and do that step in words; never ask the owner for a password",
+			"asked for, once per host per step (a call again on `waiting` is the same sign-in)",
+		"Open the same URL again only after `browser_login` answered that the sign-in is done",
+		"if the page is still a sign-in page, or `browser_open` answers `outside_grant` again, do not retry: tell the " +
+			"owner what the step needs and do that step in words; never ask the owner for a password",
+		"When `browser_login` answers that the sign-in was cancelled, do that step in words; do not call " +
+			"`browser_login` again unless the customer asks",
+		"When `browser_login` answers `timeout`, call it once more for the same host; on a second `timeout` do that " +
+			"step in words",
 		"On any other `outside_grant`, do not retry",
 		"says that this browser is not supported or not secure, call `browser_give_up`",
 		"When a browser tool answers `closed`, `crashed`, `no_grant`, `unknown_key` or `no_desktop`, or you have no " +
 			"browser tools, go on in words",
-		"On `owner_wheel` the customer holds the browser",
+		"On `owner_wheel` the customer holds the browser for a step only they can do: ask them to finish what is open " +
+			"in the Watchtower browser and hand the browser back, then read the page before you go on; do not repeat " +
+			"the call in a loop",
+		"starts again. That `timeout` rule is for the connection tools only: a browser tool's `timeout` has its own " +
+			"rule above",
 		"On `timeout` of `browser_act`, what it did is unknown: read the page before you repeat it",
 	} {
 		if !strings.Contains(browser, s) {
@@ -86,6 +96,9 @@ func TestConnectSystemPrompt_CarriesTheRules(t *testing.T) {
 		if strings.Contains(words, s) {
 			t.Errorf("words prompt names a browser it does not have: %q", s)
 		}
+	}
+	if strings.Contains(browser, "Give back to") {
+		t.Error("the browser prompt names a button whose label varies and which a secret card disables")
 	}
 	if strings.Contains(browser, "in the customer's browser") {
 		t.Error("the browser prompt still works in the customer's browser")
