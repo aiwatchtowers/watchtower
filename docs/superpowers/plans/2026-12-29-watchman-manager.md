@@ -10,7 +10,7 @@
 
 **Spec:** [docs/superpowers/specs/2026-12-29-watchman-manager-design.md](../specs/2026-12-29-watchman-manager-design.md) (approved, ask #3395). Section numbers below (1.1 … 4.6, D1 … D23) are the spec's.
 
-Umbrella branch: `feature/watchman-manager`. Each lane works in its own worktree on a branch off the umbrella and is merged into it locally. **Phase 0 (controller, before Task 1):** #3907 (`feature/watchman-live-handover`) is in main; merge main into the umbrella; check that 00276 is still the last migration and renumber the table below if not.
+Umbrella branch: `feature/watchman-manager`. Each lane works in its own worktree on a branch off the umbrella and is merged into it locally. **Phase 0 (controller, before Task 1):** #3907 (`feature/watchman-live-handover`) is in main; merge main into the umbrella; check that 00276 is still the last migration and renumber the table below if not; then check the names this plan takes from #3907, which are not in the umbrella before that merge: `watchmangoal.HandedOverText(goal int64) string` (`handover_note.go`), `db.InsertWatchmanChatNoteTx(tx, conv, text, key) (bool, error)`, `watchmangoal.WriteFeed`, the constant `watchmanFirstCheckin = 5 * time.Minute` and the test `TestChatMessageInserts_AllLink`. Where a name or signature differs, the controller corrects Tasks 14, 15 and 23 in this file before it dispatches them.
 
 ## Global Constraints
 
@@ -19,13 +19,13 @@ Umbrella branch: `feature/watchman-manager`. Each lane works in its own worktree
 - Only the guard tests in the spec's table "Fail and are rewritten" change, and only to the assertions that table names. Every other guard test stays as it is; if one fails, stop and tell the controller.
 - `checkin_every` values: `off | 15m | 30m | 1h | 2h | 3h | 4h | 6h`, default `30m`. `parallel_sessions` values: `1`–`6`, unset reads `3`. `MaxStartsPerDay` = 30. Check-in budget: 10 acting calls. Page size of `session_file`: 400 lines. Caps: 30 commit subjects, 100 files, 20 review comments, 20 claims, 50 leaves in "Under control", 2000 runes per draft source. Limits: `git` 10 s, `gh` 15 s. The `merge:` claim is released after 10 min without a live run.
 - Exact refusal texts: "this goal's target is in no workbench"; "the session's folder is gone"; "not handed to Watchman; report it"; "budget of this check-in is spent"; "already done in this check-in". Exact chat lines: "**Under control** · N tasks", "and K more on the board", "**No tasks under the goal** · the session named none".
-- Migrations (SQL, plain `ADD COLUMN`/`CREATE TABLE`/`INSERT`/`UPDATE`, no table rebuild), numbers fixed here so lanes do not collide: **00277** Task 4, **00278** Task 7, **00279** Task 9, **00280** Task 14, **00281** Task 21. Each follows the `add-migration` skill: `schema.sql`, `TestAllTablesExist` for a new table, `go test ./internal/db/ -run 'TestSchemaGolden|TestDesktopTestSchema' -update`. The controller regenerates the two generated files when two lanes that carry a migration are merged.
+- Migrations (SQL, plain `ADD COLUMN`/`CREATE TABLE`/`INSERT`/`UPDATE`, no table rebuild), numbers fixed here so lanes do not collide: **00277** Task 4, **00278** Task 16, **00279** Task 9, **00280** Task 14, **00281** Task 21. A task that adds a tool to `orchestrator.WriteTools` seeds that tool's `tool_trust` row in its own migration, so `TestOrchestratorTools_SeedEqualsWriteTools` is green on every task's commit. Each follows the `add-migration` skill: `schema.sql`, `TestAllTablesExist` for a new table, `go test ./internal/db/ -run 'TestSchemaGolden|TestDesktopTestSchema' -update`. The controller regenerates the two generated files when two lanes that carry a migration are merged.
 - Write transactions stay short: no `git`, `gh`, model call or file read inside one.
 - No test waits on real time (fake clock or `testing/synctest`). A test that spawns a process (a stub `git`, `gh`, `claude`) reaps its process group in `t.Cleanup`. A package that makes git repositories calls `gittest.DisableBackgroundGit()` in `TestMain`.
 - Task scope checks only: `go test ./internal/<pkg>` of the touched packages, `make lint-diff`; Swift tasks `make test-swift FILTER=…`, `make kit-test FILTER=…`, `make mobile-test MOBILE_FILTER=…` (simulator OS 26.4), `make lint-swift`. The full gate is the controller's, once per lane before its merge. A failed command is not re-run without a change.
 - Guard suites every Go task runs besides its own package (filtered): `go test ./cmd -run 'TestAgent04|TestWATCHMAN|TestLIVE01|TestMCP_NoWatchmanSettingsWrite|TestWatchmanTurn'`, `go test ./internal/tools -run 'TestNarrowSurfaces|TestAskOnly'`, `go test ./internal/mcp -run 'TestChatMode|TestResultsFenced'`, `go test ./internal/db -run 'TestSchemaGolden|TestDesktopTestSchema|TestAllTablesExist|TestChatMessageInserts_AllLink'`.
 - Public repo: neutral samples only (`acme`, `example.com`); no live ids, names, paths or numbers. Never run a repo-built CLI on the live database.
-- Docs in English. A task updates the part of `docs/features/watchman.md` it changes; Task 24 does the inventory, `agent-bus.md`, `README.md` and the guide page (8 KB cap: sentences are replaced, not added).
+- Docs in English. Tasks 1–23 do not edit `docs/features/watchman.md`, `docs/features/agent-bus.md` or the inventory (every lane would touch the same paragraphs): each task's done comment names what changed for the docs, and Task 24 writes them all, with `README.md`. The guide page is edited by Task 12 and Task 24 only (8 KB cap: sentences are replaced, not added).
 - Commits end with the `Co-Authored-By` line the controller gives.
 
 ## Choices this plan makes (the spec left them open, or the code differs from its wording)
@@ -35,12 +35,16 @@ Umbrella branch: `feature/watchman-manager`. Each lane works in its own worktree
 | P1 | The one limit function is `watchman.TextLimit(text string) (HardLimit, bool)`, not `watchman.HardLimit(text)` | `HardLimit` is already a type in that package |
 | P2 | The new session and bus tools live in `internal/orchestrator` | It may import `internal/watchmanact` (the PR reader); `internal/tools` may not |
 | P3 | The PR reader gains its review fields in `internal/watchmanact/ghpr.go` | No reader of the review decision or comments exists; `workbenchgit.PRState` reads only the state |
-| P4 | A check-in's start is recorded with cause `drive` | `watchman_starts.cause` has a CHECK; a fourth value would need a table rebuild, and the start is the drive's (a target, a brief built by Go) |
+| P4 | A check-in's start is recorded with cause `drive` | `watchman_starts.cause` has a CHECK; a fourth value would need a table rebuild, and the start is the drive's (a leaf, a brief built by Go). The failed-start count (`WatchmanFailedStarts`, by target, cause and item) is therefore shared on purpose: two failed starts of one leaf park that leaf whichever of the two asked. Test in Task 19 |
 | P5 | The per-slot guard and the budget read `agent_actions` rows of the turn id; the subject is computed in Go from the tool and its arguments | No new table; one turn runs at a time under the chat's turn lock |
-| P6 | "A criterion marked owner": the code has no such mark. In the start turn `watchman_goal_set` may change the goal text and **add** criteria; it never drops or rewords a criterion that exists. For `answer_ask`, "left to the owner" is the twin's contract fact (`askFact`) | The criteria at the hand-over are the owner's words; adding is safe, removing is not |
+| P6 | "Left to the owner" for `answer_ask` is the twin's contract fact (`askFact`): the code has no owner mark on a criterion. The start turn rewrites the goal text and the criteria as D20 says, once; the old goal stays in the action row and the reply names what changed | D20 is the owner's answer in ask #3392 ("Сам, один раз") |
 | P7 | The session's reply for the start turn is put into the turn's data block by Go (`session_reply`, 2000 runes) | `get_agent_session` returns usage figures, not text |
 | P8 | Plan helpers (`Ref`, `Block`, `Titles`, `DependsOn`) move to a new package `internal/plantask` | `watchmangoal` cannot import `watchmanact` |
 | P9 | `Binding.AskOnly` stays as a field; `Binding.CardOnly func(tool string) bool` is added beside it and the check-in sets only the second | `TestAskOnly_FilesCardDespiteExecuteTrust` stays unchanged |
+| P11 | A goal whose start turn has not run is never quiet: its check-in runs even on an equal digest | Otherwise a session that changes nothing after the hand-over is never interviewed |
+| P12 | Migration 00279 adds a second column, `watchman_goals.checkin_pr_seen` (the last PR line per session) | The digest must not change when `gh` fails; the last good values have to be stored somewhere |
+| P13 | The reminder to a silent session is sent by Go, not by the model: to the goal's armed sessions that have no parent (at most 3), once, outside the check-in budget. Its state is the column `watchman_goals.start_tasks_state` (`''`, `reminded`, `closed`) | It must happen exactly once and in a slot where no model runs |
+| P14 | The chat line of an automatic close reads "**Closed** · session #N after its merge" | The spec promises the line, not its text |
 | P10 | The base of a session's diff is the commit `terminal_sessions.worktree_base`, else `git merge-base HEAD <default branch>`; the base branch shown is the default branch | The session row stores no base branch name |
 
 ## Review Focus
@@ -56,14 +60,29 @@ Umbrella branch: `feature/watchman-manager`. Each lane works in its own worktree
 | Lane | Tasks (in order) | Main packages |
 |---|---|---|
 | A | 1 → 2, 3, 4, 5 | `internal/tools`, `internal/orchestrator`, `internal/agentbus`, `internal/watchmangoal` |
-| B | 6 → 7 → 8, 11, 16 → 14 | `internal/watchman`, `internal/orchestrator`, `internal/watchmanact`, `cmd` |
-| C | 9 → 10, 12 | `internal/db`, `cmd`, `internal/daemon`, Swift |
+| B | 6 → 7 → 8, 11, 16, 19 → 14 | `internal/watchman`, `internal/orchestrator`, `internal/watchmanact`, `cmd` |
+| C | 9 → 10; 12 (after 17) | `internal/db`, `cmd`, `internal/daemon`, Swift |
 | D | 13, 15 | `internal/plantask`, `internal/watchmangoal` |
-| E | 17 → 18 → 21, 23; 19; 20 | `internal/db`, `internal/watchmanact`, `internal/agentbus`, Swift |
+| E | 17 → 18 → 21, 23; 20 | `internal/db`, `internal/watchmanact`, `internal/agentbus`, Swift |
 | F | 22 | `cmd`, `internal/agentbus` |
 | — | 24 (after all) | docs, inventory |
 
-Lane B starts after lane A's Task 1 is merged (both edit `surfaces.go` and `access.go`). Task 14 also needs Tasks 13 and 16 merged. Task 3 needs nothing from lane B.
+Lane B starts after lane A's Task 1 is merged. Task 14 also needs Tasks 10, 13 and 16 merged; Task 19 needs Tasks 7 and 17; Task 12 needs Tasks 9 and 17. Task 3 needs nothing from lane B.
+
+**Files more than one lane edits.** A lane merges the umbrella into its branch before its gate, so the later lane resolves the overlap and its gate runs on the merged code. The edits below are additions to different functions or to a list; a conflict in a list keeps both sides.
+
+| File | Tasks | What each adds |
+|---|---|---|
+| `internal/tools/surfaces.go` | 1 only | the whole row |
+| `internal/orchestrator/access.go` | 7, 14 | 7 the check-in lists and `CardOnly`; 14 the `StartTurn` field |
+| `internal/orchestrator/tools.go` | 3, 4, 6, 7, 16 | 3 and 4 append to `GoalTools`; 4 and 16 append to `WriteTools`; 6 `checkHardLimit`; 7 `goalSessionIn` |
+| `internal/orchestrator/tools_sessions.go` | 6, 7, 19 | 6 limits and the restart brief; 7 the check-in start and answer; 19 the start through the counted path |
+| `internal/watchmangoal/compose.go` | 4, 5, 14 | 4 two data fields; 5 the rule text; 14 `session_reply` |
+| `internal/watchmangoal/handover.go` | 14, 15, 21 | one call each after the commit, in this order: under control, plan holds; 14 the column |
+| `internal/watchmanact/twin.go` | 17, 20, 23 | 17 the `LiveForTarget` type; 20 and 23 one step each in `RunOnce` (20 first, 23 last) |
+| `cmd/mcp.go` | 6, 7, 14 | one binding field each |
+| `cmd/narrow_surface_test.go` | 1, 3, 4, 16 | Task 1 replaces `require.Len(cards, 3)` by the list of the write tools mounted, by name; 4 and 16 append their names |
+| `cmd/watchman_checkin.go` | 10, 14 | 10 the quiet slot; 14 the start turn's finish (14 is after 10) |
 
 ---
 
@@ -72,13 +91,13 @@ Lane B starts after lane A's Task 1 is merged (both edit `surfaces.go` and `acce
 **Depends on:** none. **Spec:** 1.1, D7.
 
 **Files:**
-- Modify: `internal/tools/surfaces.go` (`narrowSurfaces`), `internal/tools/narrow_surface_test.go`, `cmd/narrow_surface_test.go`, `internal/mcp/actions_test.go`, `internal/mcp/orchestrator_fence_test.go` (`goalChatRegistry`), `docs/features/watchman.md`.
+- Modify: `internal/tools/surfaces.go` (`narrowSurfaces`), `internal/tools/narrow_surface_test.go`, `cmd/narrow_surface_test.go`, `internal/mcp/actions_test.go`, `internal/mcp/orchestrator_fence_test.go` (`goalChatRegistry`).
 - Test: the three guard tests; `cmd/narrow_surface_test.go` (new case).
 
 **Interfaces:**
 - Produces: `narrowSurfaces["watchman"]` in this order — the ten names of today, then `workbench_info`, `workbench_board`, `list_targets`, `get_target`, `list_comments`, `list_asks`, `get_ask`, `get_review`, `get_spec_review`, `list_sessions`, `search_knowledge`, `get_knowledge_document`, `session_work`, `session_file`, `read_goal_channel`, `watchman_channel_post`, `create_targets`, `update_target`. The six names with no tool yet are in the row from now; `ListFor` mounts only registered tools, so later tasks only register.
 
-- [ ] **Step 1: Rewrite the three guard tests to the new list.** `TestNarrowSurfaces_Pinned`: the 28 names in the order above. `TestAgent04_WatchmanChatMountsExactlyTheSpecSet`: mounted set = the registered names of the row; every other registered tool is refused with "is not available on the watchman surface"; `get_action`, the folder tools, built-ins and Quick Connections are absent; `require.Len(cards, 3)` keeps its value until Task 4 and 16 add writes (each of those tasks raises it). `TestChatMode_NarrowSurfaceMountsOnlyItsRow`: the shared tools of the row.
+- [ ] **Step 1: Rewrite the three guard tests to the new list.** `TestNarrowSurfaces_Pinned`: the 28 names in the order above. `TestAgent04_WatchmanChatMountsExactlyTheSpecSet`: mounted set = the registered names of the row; every other registered tool is refused with "is not available on the watchman surface"; `get_action`, the folder tools, built-ins and Quick Connections are absent; `require.Len(cards, 3)` becomes an equality with the names of the write tools mounted (today `watchman_goal_set`, `watchman_instruction_set`, `watchman_agent_line`); Tasks 4 and 16 append theirs. `TestChatMode_NarrowSurfaceMountsOnlyItsRow`: the shared tools of the row.
 - [ ] **Step 2: Add `TestAgent04_WatchmanReadsDeliverNothing`** (`cmd/narrow_surface_test.go`): an open ask and a review round with an undelivered answer; `get_ask` and `get_review` on the Watchman surface; the delivered marks of both rows are unchanged afterwards.
 - [ ] **Step 3: Run** `go test ./internal/tools -run TestNarrowSurfaces_Pinned ./cmd -run TestAgent04 ./internal/mcp -run TestChatMode` — expected: FAIL (ten names).
 - [ ] **Step 4: Extend the row** in `surfaces.go`. No tool file changes.
@@ -128,11 +147,11 @@ Lane B starts after lane A's Task 1 is merged (both edit `surfaces.go` and `acce
 
 **Files:**
 - Create: `internal/db/migrations/00277_watchman_channels.sql`, `internal/agentbus/watchman.go`, `internal/agentbus/watchman_test.go`, `internal/orchestrator/tools_channels.go`, `internal/orchestrator/tools_channels_test.go`.
-- Modify: `internal/db/schema.sql`, `internal/db/db_test.go` (`TestAllTablesExist`), the schema golden and `WatchtowerDesktop/Tests/Support/TestDatabase+Schema.swift` (generated), `internal/agentbus/channels.go` (`ChannelPost`, `channelPosts`, `WrapPost`, `HintLine`), `internal/tools/workbench_channels.go:211-216`, `cmd/workbench_channel.go:167-180`, `internal/aoh/journal/tables.go` (class of the new table, as `channel_posts`), `internal/watchmangoal/compose.go` (`goalData`, `loadData`), `internal/orchestrator/tools.go` (`GoalTools`, `WriteTools`), `cmd/narrow_surface_test.go` (`require.Len(cards, 4)`).
+- Modify: `internal/db/schema.sql`, `internal/db/db_test.go` (`TestAllTablesExist`), the schema golden and `WatchtowerDesktop/Tests/Support/TestDatabase+Schema.swift` (generated), `internal/agentbus/channels.go` (`ChannelPost`, `channelPosts`, `WrapPost`, `HintLine`), `internal/tools/workbench_channels.go:211-216`, `cmd/workbench_channel.go:167-180`, `internal/aoh/journal/tables.go` (class of the new table, as `channel_posts`), `internal/watchmangoal/compose.go` (`goalData`, `loadData`), `internal/orchestrator/tools.go` (`GoalTools`, `WriteTools`), `internal/orchestrator/access_test.go` (`TestOrchestratorTools_SeedEqualsWriteTools`), `cmd/narrow_surface_test.go` (the write-tool list gains `watchman_channel_post`).
 
 **Interfaces:**
 - Produces:
-  - Table `watchman_channel_cursors (goal_target_id INTEGER NOT NULL REFERENCES targets(id) ON DELETE CASCADE, channel TEXT NOT NULL, last_id INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (goal_target_id, channel))`; column `channel_posts.from_watchman INTEGER NOT NULL DEFAULT 0`.
+  - Table `watchman_channel_cursors (goal_target_id INTEGER NOT NULL REFERENCES targets(id) ON DELETE CASCADE, channel TEXT NOT NULL, last_id INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (goal_target_id, channel))`; column `channel_posts.from_watchman INTEGER NOT NULL DEFAULT 0`; seed row `('watchman_channel_post', 'watchman', 'execute')` in `tool_trust`. `TestOrchestratorTools_SeedEqualsWriteTools` is rewritten here to its final form: the `watchman` rows of **every** migration that seeds `tool_trust` equal `WriteTools`.
   - `agentbus.ChannelPost.FromWatchman bool`; every author rendering prints `Watchman` for such a row.
   - `func agentbus.GoalChannels(ctx context.Context, q db.Querier, goalTargetID int64) ([]Channel, error)` — `bench`, `target:<goal>` and `target:<id>` of every target under the goal, one query.
   - `func agentbus.ReadForGoal(ctx context.Context, d *db.DB, workbenchID, goalTargetID int64, only *Channel, limit int) (ReadResult, error)` — unread posts by the goal's cursor; moves only `watchman_channel_cursors`.
@@ -144,7 +163,7 @@ Lane B starts after lane A's Task 1 is merged (both edit `surfaces.go` and `acce
 - [ ] **Step 1: Write the bus tests:** `TestReadForGoal_OwnCursor` (a session's cursor on the same channel does not move, and the reverse); `TestReadForGoal_OneQueryPerRead` (statement count for 300 targets ≤ the count for 3 targets + 0); `TestPostFromWatchman_SessionSeesAuthor` (`agentbus.Read` for a session returns the post with `FromWatchman`, `WrapPost` prints "Watchman"); `TestGoalCursor_GoneWithTarget` (deleting the goal's target removes its cursors).
 - [ ] **Step 2: Write the tool and data tests:** `TestWatchmanChannelPost_OutsideSubtreeRefused` (`target:<id>` of a target outside the goal; `bench` is refused for a post too); `TestWatchmanChannelPost_HardLimitRefused` ("push to main"); `TestReadGoalChannel_Fenced` (`internal/mcp`, result wrapped by `fenceResult`); `TestGoalData_ChannelUnreadAndClaims` (3 unread → `channel_unread: 3`; 25 claims → 20); the CLI and `read_channel` author tests gain a Watchman row.
 - [ ] **Step 3: Run** `go test ./internal/agentbus ./internal/orchestrator -run 'Channel' ./internal/watchmangoal -run TestGoalData ./internal/db -run 'TestAllTablesExist|TestSchemaGolden'` — FAIL.
-- [ ] **Step 4: Write the migration** (Up: `CREATE TABLE`, `ALTER TABLE channel_posts ADD COLUMN`; Down: drop both), mirror it, regenerate with `-update`.
+- [ ] **Step 4: Write the migration** (Up: `CREATE TABLE`, `ALTER TABLE channel_posts ADD COLUMN`, the seed `INSERT`; Down: the reverse), mirror it, regenerate with `-update`.
 - [ ] **Step 5: Implement** the four functions and two tools; the post is one `INSERT` with `from_session_id` NULL (the column is nullable: a post whose session was deleted already has NULL) and `from_watchman = 1`; a reader tells the two apart by the flag.
 - [ ] **Step 6: Run** — PASS; guard suites; `make lint-diff`. Commit `feat(watchman): Watchman reads and posts in its goal's channels`.
 
@@ -165,7 +184,7 @@ Lane B starts after lane A's Task 1 is merged (both edit `surfaces.go` and `acce
 **Depends on:** none. **Spec:** 2.1, P1.
 
 **Files:**
-- Modify: `internal/watchman/asklimit.go` (add `TextLimit`), `internal/orchestrator/tools.go` (`checkHardLimit`, `limitReasons`), `internal/orchestrator/tools_sessions.go` (`runStart`, `runRestart`, `openAsk`, `runAnswer`), `internal/tools/registry.go` (`Binding.Unattended bool`), `cmd/mcp.go` (sets it for origin `watchman`), `docs/features/watchman.md`.
+- Modify: `internal/watchman/asklimit.go` (add `TextLimit`), `internal/orchestrator/tools.go` (`checkHardLimit`, `limitReasons`), `internal/orchestrator/tools_sessions.go` (`runStart`, `runRestart`, `openAsk`, `runAnswer`), `internal/tools/registry.go` (`Binding.Unattended bool`), `cmd/mcp.go` (sets it for origin `watchman`).
 - Test: `internal/watchman/asklimit_test.go`, `internal/orchestrator/tools_limits_test.go` (new), `cmd/watchman_guard_test.go` or the file that holds the `TestWATCHMAN01_*` guards.
 
 **Interfaces:**
@@ -179,24 +198,23 @@ Lane B starts after lane A's Task 1 is merged (both edit `surfaces.go` and `acce
 
 ### Task 7: The check-in acts
 
-**Depends on:** Task 6. **Spec:** 2.2, 2.6, D8, D9, D10, D21, D22, P4, P5, P9. Migration **00278**.
+**Depends on:** Task 6. **Spec:** 2.2, 2.6, D8, D9, D10, D21, D22, P5, P9.
 
 **Files:**
-- Create: `internal/db/migrations/00278_watchman_tool_trust.sql`, `internal/orchestrator/checkin_gate.go`, `internal/orchestrator/checkin_gate_test.go`, `internal/watchmanact/ask_gate.go`, `internal/watchmanact/ask_gate_test.go`.
-- Modify: `internal/orchestrator/access.go` (`Allows`, `CheckinTools`, `AsksOnly` → `CardOnly`), `internal/orchestrator/access_test.go`, `internal/orchestrator/tools.go` (`goalSessionIn`, `WriteTools`), `internal/orchestrator/tools_sessions.go` (`runStart` in a check-in, `runAnswer` in a check-in, `queueLine` marking), `internal/tools/registry.go` (`Binding.CardOnly func(tool string) bool`, `Binding.ReadGate func(tool string) error`, `resolveTrust`, `CallRead`, `ListFor`), `cmd/mcp.go:436-441`, `cmd/mcp_watchman_turn_test.go`, `docs/features/watchman.md`.
+- Create: `internal/orchestrator/checkin_gate.go`, `internal/orchestrator/checkin_gate_test.go`, `internal/watchmanact/ask_gate.go`, `internal/watchmanact/ask_gate_test.go`.
+- Modify: `internal/orchestrator/access.go` (`Allows`, `CheckinTools`, `AsksOnly` → `CardOnly`), `internal/orchestrator/access_test.go`, `internal/orchestrator/tools.go` (`goalSessionIn`, `WriteTools`), `internal/orchestrator/tools_sessions.go` (`runStart` in a check-in, `runAnswer` in a check-in, `queueLine` marking), `internal/tools/registry.go` (`Binding.CardOnly func(tool string) bool`, `Binding.ReadGate func(tool string) error`, `resolveTrust`, `CallRead`, `ListFor`), `cmd/mcp.go:436-441`, `cmd/mcp_watchman_turn_test.go`.
 
 **Interfaces:**
 - Consumes: `tools.Binding.Unattended`, `watchman.TextLimit` (Task 6).
 - Produces:
-  - `orchestrator.CheckinActs` (ten names of spec 2.2) and `orchestrator.CheckinCards` (`watchman_goal_set`, `watchman_instruction_set`); `func (a Access) CardOnly(tool string) bool` (true for the two card tools when `a.Origin == OriginWatchman && !a.StartTurn`; in a start turn false for `watchman_goal_set` only); `Access.StartTurn bool` (set by `cmd/mcp.go` from Task 14; false until then).
+  - `orchestrator.CheckinActs` (ten names of spec 2.2; `create_targets` and `update_target` are in the list from now and reach the surface as writes with Task 16) and `orchestrator.CheckinCards` (`watchman_goal_set`, `watchman_instruction_set`); `func (a Access) CardOnly(tool string) bool` (true for the two card tools when `a.Origin == OriginWatchman && !a.StartTurn`; in a start turn false for `watchman_goal_set` only); `Access.StartTurn bool` (set by `cmd/mcp.go` from Task 14; false until then).
   - `func orchestrator.CheckinGate(a Access, d *db.DB, turnID string) func(tool string, args json.RawMessage) error` — replaces `WatchmanTurnGate` for origin `watchman`: `Allows`, then the budget (count of `agent_actions` rows with this `turn_id` and status not `rejected`/`failed` ≥ 10 → "budget of this check-in is spent"). Task 8 adds the subject rule here.
   - `func orchestrator.CheckinReadGate(a Access) func(tool string) error` — refuses `search_knowledge` and `get_knowledge_document` for origin `watchman`.
   - `func watchmanact.AskParkedForCheckin(ctx context.Context, deps AskGateDeps, askID int64) (reason string, parked bool, err error)` — the twin's steps in order without its own answer: `AskParkedBy` on the question, the light label (`labelParks`; a failed label parks), a review left to the owner, the contract fact. `AskGateDeps` carries the label generator and the clock the twin already uses.
-  - Seed rows `('watchman_channel_post'|'create_targets'|'update_target', 'watchman', 'execute')` in `tool_trust`.
 
-- [ ] **Step 1: Rewrite the three guard tests** as the spec's table says: `TestParseAccess_WatchmanActsInsideItsList` (ten act, two card, every other tool `ErrCheckinNotAllowed`); `TestOrchestratorTools_SeedEqualsWriteTools` (00234 + 00278 = `WriteTools`); `TestWatchmanTurn_CheckinOnlyFilesCards` (a session call acts on an armed session, is refused on one not armed with "not handed to Watchman; report it", the two card tools file cards despite `execute` trust).
+- [ ] **Step 1: Rewrite the two guard tests** as the spec's table says (the seed guard was rewritten by Task 4 and stays green here): `TestParseAccess_WatchmanActsInsideItsList` (ten act, two card, every other tool `ErrCheckinNotAllowed`); `TestWatchmanTurn_CheckinOnlyFilesCards` (a session call acts on an armed session, is refused on one not armed with "not handed to Watchman; report it", the two card tools file cards despite `execute` trust).
 - [ ] **Step 2: Write `TestWATCHMAN10_CheckinActsOnlyOnArmed`** (`cmd`): for each of `message_session`, `watchman_agent_line`, `restart_session`, `stop_session`, `answer_ask`, `close_session` — armed session in the goal's tree: applied; unarmed session in the same tree: refused, no row in `session_messages`, no stop, no start; the same unarmed session in an owner's turn (origin `mac`): applied.
-- [ ] **Step 3: Write the bound tests** (`checkin_gate_test.go`, `cmd/mcp_watchman_turn_test.go`), one turn asking for exactly the forbidden thing: `TestCheckin_EleventhCallRefused`; `TestCheckin_TrustAskGivesCard`; `TestCheckin_KnowledgeRefused` (both tools; `ListFor` leaves them out); `TestCheckin_StartWithPromptRefused` (also `folder`, `agent`) and `TestCheckin_StartFromTargetBuildsBrief` (`Work on target #<id>`, `WithUnattendedCheckout`); `TestCheckin_AnswerParkedWhereTheTwinParks` (hard-limit question, a parked label, a failed label, a review ask, a contract ask); `TestCheckin_MessageMarkedWatchmans` (the line arrives with the Watchman header, never the owner's, and a `git push origin main` permission ask of that session is still parked by `watchman.CheckLimits`); `TestCheckin_NoDeadlockOnApplyLock` (a check-in turn applies two tools that take `lockApply` in one turn; `testing/synctest`); `TestCheckin_TwinAndCheckinOneAnswer` (two connections on one file: one answer stored, the other gets "already answered"; the owner's later answer wins).
+- [ ] **Step 3: Write the bound tests** (`checkin_gate_test.go`, `cmd/mcp_watchman_turn_test.go`), one turn asking for exactly the forbidden thing: `TestCheckin_EleventhCallRefused`; `TestCheckin_TrustAskGivesCard`; `TestCheckin_KnowledgeRefused` (both tools; `ListFor` leaves them out); `TestCheckin_StartWithPromptRefused` (also `folder`, `agent`) and `TestCheckin_StartFromTargetBuildsBrief` (`Work on target #<id>`, `WithUnattendedCheckout`; the start goes through `watchmanact`'s `startForTarget` with cause `drive`, under today's one-live rule until Task 19); `TestCheckin_AnswerParkedWhereTheTwinParks` (hard-limit question, a parked label, a failed label, a review ask, a contract ask); `TestCheckin_MessageMarkedWatchmans` (the line arrives with the Watchman header, never the owner's, and a `git push origin main` permission ask of that session is still parked by `watchman.CheckLimits`); `TestCheckin_NoDeadlockOnApplyLock` (a check-in turn applies two tools that take `lockApply` in one turn; `testing/synctest`); `TestCheckin_TwinAndCheckinOneAnswer` (two connections on one file: one answer stored, the other gets "already answered"; the owner's later answer wins).
 - [ ] **Step 4: Run** `go test ./internal/orchestrator ./internal/watchmanact -run TestAskParkedForCheckin ./cmd -run 'TestWATCHMAN10|TestWatchmanTurn|TestCheckin_'` — FAIL.
 - [ ] **Step 5: Implement.** `resolveTrust`: a card when `b.AskOnly || (b.CardOnly != nil && b.CardOnly(t.Name))`. `goalSessionIn`: when `b.Unattended`, also `WatchmanSessionArmed`. `cmd/mcp.go`: for origin `watchman` set `TurnGate = CheckinGate(access, d, turnID)`, `CardOnly = access.CardOnly`, `ReadGate = CheckinReadGate(access)`, `Unattended = true`; it no longer sets `AskOnly`. A message from a check-in goes through `sessionmsg.SendFromOwnerChat` (the Watchman header), never `SendOwnerLine`; `watchman_agent_line` in a check-in uses the same.
 - [ ] **Step 6: Run** — PASS; guard suites, plus `go test ./internal/tools -run TestAskOnly_FilesCardDespiteExecuteTrust` (unchanged, green). Commit `feat(watchman): a check-in acts on armed sessions inside its bounds`.
@@ -248,7 +266,7 @@ Lane B starts after lane A's Task 1 is merged (both edit `surfaces.go` and `acce
 - Consumes: `checkinDigest`, `WatchmanCheckinDigest`, `SetWatchmanCheckinDigest` (Task 9).
 - Produces: `daemon.CheckinQuiet`; `func (db *DB) SkipWatchmanCheckinQuiet(ctx, c WatchmanCheckinClaim, now time.Time) error`.
 
-- [ ] **Step 1: Write the tests:** `TestRunCheckin_EqualDigestSpawnsNothing` (the host's spawn counter is 0, no chat row, no push, `checkin_due_at` = slot + interval); `TestRunCheckin_ChangedDigestSpawns` (spawn 1; the digest stored after the reply row exists); `TestRunCheckin_DeathBeforeDigestRunsOneExtraTurn` (reply persisted, digest write skipped by an injected fault → next slot spawns once, then is quiet); `TestRunCheckin_EmptyReplyStoresNoDigest` (the child exits non-zero after one applied action: digest unchanged, the action row stays `applied`); `TestRunCheckin_StartTurnIsNeverQuiet` (a goal with an empty `start_done_at` runs even on an equal digest — the column arrives with Task 14; until then the test is skipped by a build-time check of the column and Task 14 removes the skip).
+- [ ] **Step 1: Write the tests:** `TestRunCheckin_EqualDigestSpawnsNothing` (the host's spawn counter is 0, no chat row, no push, `checkin_due_at` = slot + interval); `TestRunCheckin_ChangedDigestSpawns` (spawn 1; the digest stored after the reply row exists); `TestRunCheckin_DeathBeforeDigestRunsOneExtraTurn` (reply persisted, digest write skipped by an injected fault → next slot spawns once, then is quiet); `TestRunCheckin_EmptyReplyStoresNoDigest` (the child exits non-zero after one applied action: digest unchanged, the action row stays `applied`). The rule that a goal before its start turn is never quiet (P11) and its test belong to Task 14, which owns the column.
 - [ ] **Step 2: Run** `go test ./cmd -run TestRunCheckin_ ./internal/daemon -run TestCheckin` — FAIL.
 - [ ] **Step 3: Implement.** The digest is computed before the turn lock is asked for and outside any transaction.
 - [ ] **Step 4: Run** — PASS; guard suites. Commit `feat(watchman): a quiet slot makes no model call`.
@@ -267,19 +285,21 @@ Lane B starts after lane A's Task 1 is merged (both edit `surfaces.go` and `acce
 
 ### Task 12: Pickers on the Mac and the iPhone
 
-**Depends on:** Task 9. **Spec:** 2.3.
+**Depends on:** Tasks 9, 17. **Spec:** 2.3, 4.1 (the Swift part).
 
 **Files:**
-- Modify: `WatchtowerDesktop/Sources/WatchtowerCore/Models/WatchmanProjectSettings.swift` (`WatchmanCheckinEvery`), `…/WatchmanSetupCopy.swift` (`checkin(_:)`, `checkinPill(_:)`), `WatchtowerDesktop/Sources/…/Views/Watchman/WatchmanProjectSettingsSection.swift:302-313`, `WatchtowerKit/Sources/WatchtowerKit/Models/WatchmanSetup.swift`, `WatchtowerMobile/…/WatchmanSettingsControls.swift`, `docs/guide/features/watchman.md`.
+- Modify: `WatchtowerDesktop/Sources/WatchtowerCore/Models/WatchmanProjectSettings.swift` (`WatchmanCheckinEvery`), `…/WatchmanSetupCopy.swift` (`checkin(_:)`, `checkinPill(_:)`), `WatchtowerDesktop/Sources/…/Views/Watchman/WatchmanProjectSettingsSection.swift:302-313`, `WatchtowerKit/Sources/WatchtowerKit/Models/WatchmanSetup.swift`, `WatchtowerMobile/…/WatchmanSettingsControls.swift`, `WatchmanSettingsView.swift` (Mobile), `WatchmanProjectSettingsQueries.swift`, `WatchmanProjectSetupModel.swift`, `WatchmanSettingsModel.swift` (Kit), `docs/guide/features/watchman.md`.
 - Test: `WatchmanProjectSettingsTests` (Tests/Core), `WatchmanSettingsModelTests` (Kit).
 
 **Interfaces:**
-- Produces: `WatchmanCheckinEvery` cases `m15 = "15m"`, `m30 = "30m"` first in `allCases` after `off`; the default of an unset value is `.m30` in both packages; copy "Every 15 min", "Every 30 min"; the pill "15 min", "30 min" (the hour cases keep "N h").
+- Produces: `WatchmanCheckinEvery` cases `m15 = "15m"`, `m30 = "30m"` first in `allCases` after `off`; the default of an unset value is `.m30` in both packages; copy "Every 15 min", "Every 30 min"; the pill "15 min", "30 min" (the hour cases keep "N h"). `WatchmanParallelSessions` (raw `"1"`…`"6"`, default 3) in both packages, written through the settings path Task 17 opened; its row "Sessions at once" is a copy of the "Check in" row directly under it — the same DesignKit picker row on the Mac and the same control on the iPhone, no new layout.
 
-- [ ] **Step 1: Write the tests:** in both suites `testCheckinEvery_HasMinuteValues` (raw values round-trip, order `off, 15m, 30m, 1h, 2h, 3h, 4h, 6h`), `testCheckinEvery_DefaultIs30m`, `testCheckinPill_Minutes` ("30 min", and "2 h" unchanged), `testCheckinEvery_UnknownValueFallsBack` (a value from a newer tower reads as the default, never crashes).
+- [ ] **Step 1: Write the tests:** in both suites `testCheckinEvery_HasMinuteValues` (raw values round-trip, order `off, 15m, 30m, 1h, 2h, 3h, 4h, 6h`), `testCheckinEvery_DefaultIs30m`, `testCheckinPill_Minutes` ("30 min", and "2 h" unchanged), `testCheckinEvery_UnknownValueFallsBack` (a value from a newer tower reads as the default, never crashes), `testParallelSessions_DefaultAndRange`, `testParallelSessions_UnknownReadsAsThree`.
 - [ ] **Step 2: Run** `make test-swift FILTER=WatchmanProjectSettingsTests` and `make kit-test FILTER=WatchmanSettingsModelTests` — FAIL.
 - [ ] **Step 3: Implement** the two cases and the copy; replace one sentence of the guide page ("every 2 hours" → "every 30 minutes; 15 minutes to 6 hours in Project setup").
-- [ ] **Step 4: Run** both — PASS; `make lint-swift`; `make mobile-build`; `go test ./docs/guide`. Commit `feat(watchman): 15 and 30 minute check-ins in both pickers`.
+- [ ] **Step 4: Run** both — PASS; `make lint-swift`; `make mobile-build`; `go test ./docs/guide`.
+- [ ] **Step 5: Look at the screen:** `make desktop-shots DESKTOP_SHOTS=<dir>` for the Watchman project setup; the new row lines up with the "Check in" row and nothing is cut at the narrow width. The shot's path goes into the task's done comment.
+- [ ] **Step 6: Commit** `feat(watchman): check-in minutes and sessions at once in both pickers`.
 
 ### Task 13: The draft reads what the session has
 
@@ -302,7 +322,7 @@ Lane B starts after lane A's Task 1 is merged (both edit `surfaces.go` and `acce
 
 ### Task 14: The interview and the start turn
 
-**Depends on:** Tasks 7, 13, 16. **Spec:** 3.2, D20, P6, P7. Migration **00280**. Review Focus 5.
+**Depends on:** Tasks 7, 10, 13, 16. **Spec:** 3.2, D20, P6, P7, P11, P13. Migration **00280**. Review Focus 5.
 
 **Files:**
 - Create: `internal/db/migrations/00280_watchman_start_turn.sql`, `internal/watchmangoal/start_turn.go`, `internal/watchmangoal/start_turn_test.go`.
@@ -311,17 +331,19 @@ Lane B starts after lane A's Task 1 is merged (both edit `surfaces.go` and `acce
 **Interfaces:**
 - Consumes: `Access.CardOnly`, `CheckinGate` (Task 7); `plantask.Tasks` (Task 13); the scoped board writes (Task 16).
 - Produces:
-  - Column `watchman_goals.start_done_at TEXT NOT NULL DEFAULT ''`; the migration sets it to its run time on every existing row.
+  - Column `watchman_goals.start_done_at TEXT NOT NULL DEFAULT ''`; the migration sets it to its run time on every existing row. Column `watchman_goals.start_tasks_state TEXT NOT NULL DEFAULT ''` (`''`, `reminded`, `closed`); the migration sets `closed` on every existing row.
   - `func (db *DB) WatchmanStartPending(ctx, targetID int64) (bool, error)`; `MarkWatchmanStartDoneTx(tx, c WatchmanCheckinClaim, now time.Time) error` (called in the transaction that persists the start turn's reply); `PullWatchmanFirstCheckin(ctx, targetID int64, now time.Time) error` (sets `checkin_due_at = now` only where `start_done_at = ''`, `checkin_slot IS NULL` and the due time is later).
-  - `watchmangoal.StartTurnRules` (the extra prompt block) and `SetRequest.StartTurn bool`: with it `SetTx` refuses a request that drops or rewords an existing criterion ("the start turn only adds criteria") and writes `By: "watchman_start"`.
+  - `watchmangoal.StartTurnRules` (the extra prompt block: rewrite the goal and the criteria from the session's reply and the board, once, and say in the reply what changed) and `SetRequest.StartTurn bool`: with it `SetTx` writes `By: "watchman_start"`; the criteria may be rewritten (D20).
+  - The check-in of a goal with an empty `start_done_at` is never quiet (P11): `runCheckin` skips the digest comparison for it.
   - `var watchmangoal.SessionReplyText func(ctx, sessionID int64, since time.Time) (string, error)` (set in `cmd`; the session's assistant text after the hand-over message).
-  - The reminder and the line: `func watchmangoal.NoTasksStep(ctx, d, targetID int64, now time.Time) error` — first call with no leaves queues one `message_session`-style reminder through `sessionmsg.SendFromOwnerChat`; the second writes "**No tasks under the goal** · the session named none" with `InsertWatchmanChatNoteTx` (key `no-tasks`), once.
+  - The reminder and the line (P13): `func watchmangoal.NoTasksStep(ctx, d, targetID int64, now time.Time) error`, driven by `start_tasks_state`, each move one compare-and-set on the old state so two callers do one thing. State `''`, the start turn is done and the goal has no open leaf → one reminder through `sessionmsg.SendFromOwnerChat` to each armed session of the goal with no parent (at most 3, lowest ids), state `reminded`. State `reminded` and still no leaf → the line "**No tasks under the goal** · the session named none" with `InsertWatchmanChatNoteTx` (key `no-tasks`), state `closed`. A leaf in either state → `closed`, no line. No armed session to remind → straight to the line.
+  - Callers: `finishCheckin` after a start turn (state `''`), and `runCheckin` at the top of **every** slot while the state is `reminded`, before the digest comparison and without a model call — so a quiet slot still closes it. A crash after the reminder and before the state write sends the reminder once more on the next slot; the session header names it a repeat-safe note.
 
 - [ ] **Step 1: Update the pinned message text tests** to the new `HandedOverText`: it ends with "Reply in your next turn with: what done means, the tasks left, what blocks you. Create a target under target #<goal> for every task that is not on the board."
 - [ ] **Step 2: Write the migration and column tests:** `TestMigration280_FillsEveryExistingRow`; `TestHandOver_NewGoalHasEmptyStartDone` and `TestHandOver_RearmKeepsStartDone`.
-- [ ] **Step 3: Write the start-turn tests:** `TestStartTurn_RulesOnlyInTheFirstTurn` (the prompt of the first check-in holds `StartTurnRules` and `session_reply`; the second does not); `TestStartTurn_GoalSetActsOnceThenCards` (applied with `previous` in the result while pending; a card after `start_done_at` is set); `TestStartTurn_OldGoalGetsCard` (a row filled by the migration); `TestStartTurn_CannotDropCriterion` and `…CannotChangeSettings` (`watchman_instruction_set` is still a card; no settings tool is on the surface — `TestMCP_NoWatchmanSettingsWrite` unchanged); `TestStartTurn_HardLimitTextRefused`; `TestStartTurn_RestoreFromActionRow` (an owner turn calls `watchman_goal_set` with the `previous` of the applied row; the goal equals the old one); `TestStartTurn_DiesBeforeReply` (`start_done_at` still empty, the rerun is a start turn, its `watchman_goal_set` is refused as already done); `TestStop_PullsTheFirstCheckin` (a stop 1 min after the hand-over makes the goal due now; a stop after the start turn changes nothing; a slot being run is not touched); `TestNoTasksStep_OneReminderThenOneLine`.
+- [ ] **Step 3: Write the start-turn tests:** `TestStartTurn_RulesOnlyInTheFirstTurn` (the prompt of the first check-in holds `StartTurnRules` and `session_reply`; the second does not); `TestStartTurn_GoalSetActsOnceThenCards` (applied with `previous` in the result while pending; a card after `start_done_at` is set); `TestStartTurn_OldGoalGetsCard` (a row filled by the migration); `TestStartTurn_RewritesGoalAndCriteriaOnce` (a criterion reworded and one dropped: applied, the action row's `previous` holds all the old ones) and `…CannotChangeSettings` (`watchman_instruction_set` is still a card; no settings tool is on the surface — `TestMCP_NoWatchmanSettingsWrite` unchanged); `TestStartTurn_HardLimitTextRefused`; `TestStartTurn_RestoreFromActionRow` (an owner turn calls `watchman_goal_set` with the `previous` of the applied row; the goal equals the old one); `TestStartTurn_DiesBeforeReply` (`start_done_at` still empty, the rerun is a start turn, its `watchman_goal_set` is refused as already done); `TestStop_PullsTheFirstCheckin` (a stop 1 min after the hand-over makes the goal due now; a stop after the start turn changes nothing; a slot being run is not touched); `TestNoTasksStep_OneReminderThenOneLine`; `TestNoTasksStep_ClosesInAQuietSlot` (equal digest, no spawn, the line is written); `TestNoTasksStep_TasksAfterTheReminder` (a leaf appears: `closed`, no line); `TestNoTasksStep_TwoCallersOneReminder` (two connections); `TestNoTasksStep_NoArmedSession`; `TestNoTasksStep_ThreeOfFiveSessions`; `TestRunCheckin_StartTurnIsNeverQuiet` (an empty `start_done_at` and an equal digest: the turn runs).
 - [ ] **Step 4: Run** `go test ./internal/watchmangoal ./internal/db -run 'TestMigration280|WatchmanStart' ./cmd -run 'TestStartTurn|TestRunCheckin_StartTurnIsNeverQuiet' ./internal/watchmanact -run TestStop_Pulls` — FAIL.
-- [ ] **Step 5: Implement.** `cmd/mcp.go` sets `access.StartTurn` from `WatchmanStartPending` when the origin is `watchman`. `finishCheckin` marks the start done in the reply's transaction and then calls `NoTasksStep` and the "Under control" writer of Task 15 (outside the transaction). Remove the skip from Task 10's test.
+- [ ] **Step 5: Implement.** `cmd/mcp.go` sets `access.StartTurn` from `WatchmanStartPending` when the origin is `watchman`. `finishCheckin` marks the start done in the reply's transaction and then calls `NoTasksStep` and the "Under control" writer of Task 15 (outside the transaction).
 - [ ] **Step 6: Run** — PASS; guard suites (`TestChatMessageInserts_AllLink`, `TestWATCHMAN07_*`). Commit `feat(watchman): the start turn learns the tasks and sets the goal once`.
 
 ### Task 15: The "Under control" line
@@ -342,10 +364,11 @@ Lane B starts after lane A's Task 1 is merged (both edit `surfaces.go` and `acce
 
 ### Task 16: Board writes scoped to the goal
 
-**Depends on:** Task 7. **Spec:** 3.4, D18.
+**Depends on:** Task 7. **Spec:** 3.4, D18. Migration **00278**.
 
 **Files:**
-- Modify: `internal/tools/workbench_targets.go` (`scopeTargetItems`, `applyTargetUpdate`), `internal/tools/workbenches.go` (`workbenchSurfaces` for the two tools), `internal/orchestrator/tools.go` (`WriteTools`), `cmd/narrow_surface_test.go` (`require.Len(cards, 6)`).
+- Create: `internal/db/migrations/00278_watchman_board_trust.sql` (seed rows `('create_targets'|'update_target', 'watchman', 'execute')` in `tool_trust`; Down deletes them).
+- Modify: `internal/tools/workbench_targets.go` (`scopeTargetItems`, `applyTargetUpdate`), `internal/tools/workbenches.go` (`workbenchSurfaces` for the two tools), `internal/orchestrator/tools.go` (`WriteTools`), `cmd/narrow_surface_test.go` (the write-tool list gains the two names).
 - Test: `internal/tools/workbench_targets_watchman_test.go` (new).
 
 **Interfaces:**
@@ -358,12 +381,11 @@ Lane B starts after lane A's Task 1 is merged (both edit `surfaces.go` and `acce
 
 ### Task 17: `parallel_sessions` and the live count
 
-**Depends on:** none. **Spec:** 4.1, D13. Review Focus 4.
+**Depends on:** none. **Spec:** 4.1, D13 (Go and the tower interface; the pickers are Task 12, the check-in's start is Task 19). Review Focus 4.
 
 **Files:**
-- Modify (Go): `internal/db/watchman_project_settings.go`, `cmd/watchman_settings.go`, `internal/tower/api/watchman.go`, `internal/tower/api/testdata/WatchmanSettingsSetRequest.json`, generated interface files (`make gen-interface`), `internal/hub/slices/sources/watchman_session.go`, `internal/db/watchman_autofinish.go` (`WatchmanStart`, `claimWatchmanStart`, `WatchmanClaim`), `internal/watchmanact/starts.go` (`canStartUnder`, `MaxStartsPerDay`), `internal/watchmanact/twin.go:108` and `internal/daemon/watchman_twin.go:102` (`LiveForTarget`), `internal/watchmanact/drive.go:133` (`TargetLive`), `internal/watchmanact/twin_ask.go:557` (`startNext`), `internal/orchestrator/tools_sessions.go` (`runStart` when `b.Unattended`).
-- Modify (Swift): `WatchmanProjectSettings.swift`, `WatchmanProjectSettingsQueries.swift`, `WatchmanProjectSetupModel.swift`, `WatchmanSetupCopy.swift`, `Views/Watchman/WatchmanProjectSettingsSection.swift`; `WatchmanSetup.swift`, `WatchmanSettingsModel.swift` (Kit); `WatchmanSettingsControls.swift`, `WatchmanSettingsView.swift` (Mobile).
-- Test: `internal/db/watchman_project_settings_test.go`, `internal/db/watchman_autofinish_test.go`, `internal/watchmanact/starts_test.go`, `drive_test.go`, `fixstart_test.go`, the hub slice test, `WatchmanProjectSettingsTests`, `WatchmanSettingsModelTests`.
+- Modify (Go): `internal/db/watchman_project_settings.go`, `cmd/watchman_settings.go`, `internal/tower/api/watchman.go`, `internal/tower/api/testdata/WatchmanSettingsSetRequest.json`, generated interface files (`make gen-interface`), `internal/hub/slices/sources/watchman_session.go`, `internal/db/watchman_autofinish.go` (`WatchmanStart`, `claimWatchmanStart`, `WatchmanClaim`), `internal/watchmanact/starts.go` (`canStartUnder`, `MaxStartsPerDay`), `internal/watchmanact/twin.go:108` and `internal/daemon/watchman_twin.go:102` (`LiveForTarget`), `internal/watchmanact/drive.go:133` (`TargetLive`), `internal/watchmanact/twin_ask.go:557` (`startNext`).
+- Test: `internal/db/watchman_project_settings_test.go`, `internal/db/watchman_autofinish_test.go`, `internal/watchmanact/starts_test.go`, `drive_test.go`, `fixstart_test.go`, the hub slice test.
 
 **Interfaces:**
 - Produces:
@@ -371,21 +393,21 @@ Lane B starts after lane A's Task 1 is merged (both edit `surfaces.go` and `acce
   - `LiveForTarget func(ctx context.Context, root, except int64) ([]int64, error)` (ids of unfinished sessions under the armed root, rows with `parent_session_id` left out); `watchmanact.TargetLive(ctx, database, live, targetID, except) ([]int64, error)`.
   - `db.WatchmanStart.Replacing int64` and `db.WatchmanClaimAtLimit`; `claimWatchmanStart` counts, in its transaction, unfinished root sessions of the subtree + `watchman_starts` rows of the last 10 min not marked made, and returns `WatchmanClaimAtLimit` when `Replacing == 0` and the count ≥ the setting (read in the same transaction).
   - `watchmanact.MaxStartsPerDay = 30`.
-  - Tower: `parallel_sessions` in the settings map and the hub record; Swift `WatchmanParallelSessions` (1…6, default 3), copy "Sessions at once".
+  - Tower: `parallel_sessions` in the settings map and the hub record (the generated Swift of the interface package only).
 
-- [ ] **Step 1: Write the settings tests:** values and default in `internal/db` and `cmd` (`TestWatchmanSettings_ParallelSessions`: `0`, `7`, `x` refused); the hub slice test gains the field; the golden request gains the key; Swift `testParallelSessions_DefaultAndRange`, `testParallelSessions_UnknownReadsAsThree` in both suites.
+- [ ] **Step 1: Write the settings tests:** values and default in `internal/db` and `cmd` (`TestWatchmanSettings_ParallelSessions`: `0`, `7`, `x` refused); the hub slice test gains the field; the golden request gains the key.
 - [ ] **Step 2: Rewrite the one-live tests** to the limit (each keeps its case, at three): `TestStart_OneLivePerTarget` → refused at three live, allowed at two; `…SecondLiveSessionBlocksARestart` → a restart is **not** refused by the count (it stays refused by the retry rule inside 10 min); `…SiblingLeafLiveBlocksRestart`, `…LiveInArmedChildBlocksParent`, `TestDrive_NoStartWhileASessionLives`, `…NestedArmedTargetsDriveOnce`, `…TwoPassesAtOnceStartOnce`, `TestDrive_NoStartWhileMergePending` and the three of `fixstart_test.go` — as the spec's table says. Add `TestStart_SettingOneIsTodaysBehaviour` (with `parallel_sessions = 1` every original assertion holds).
-- [ ] **Step 3: Write the new tests:** `TestClaim_TwoProcessesAtTheLimitOneStart` (two `*db.DB` on one file, two claims at count = limit − 1: one `Made`, one `AtLimit`); `TestClaim_UnmadeClaimCounts`; `TestClaim_ReplacingIgnoresTheLimit` (three owner sessions live, a restart claims); `TestClaim_SubSessionNotCounted`; `TestClaim_SettingLoweredStopsNothing` (3 → 1 with three live: no session stopped, a new claim `AtLimit`, a `Replacing` claim `Made`); `TestStartNext_RefusedAtTheLimit` and `…CountsInTheDailyCap`; `TestCheckinStart_RefusedAtTheLimit`; `TestOwnerChatStart_NotRefusedByTheLimit` (and `TestStartFromGoal_SubSessionLimits` unchanged).
-- [ ] **Step 4: Run** `go test ./internal/db -run 'TestWatchman(ProjectSetting|Claim)|TestClaim_' ./internal/watchmanact -run 'TestStart|TestDrive|TestMerge_FixStart' ./internal/orchestrator -run 'TestCheckinStart|TestOwnerChatStart|TestStartFromGoal'`, `make test-swift FILTER=WatchmanProjectSettingsTests`, `make kit-test FILTER=WatchmanSettingsModelTests` — FAIL.
-- [ ] **Step 5: Implement Go, then `make gen-interface`, then Swift.** `startNext` goes through `startForTarget` (cause `drive`). The in-process `lockStarts` stays as a fast path.
-- [ ] **Step 6: Run** the same, plus `make gen-interface-check`, `make interface-test FILTER=GoldenRoundTripTests`, `make lint-swift`, `make mobile-build` — PASS; guard suites (`TestWATCHMAN04_*`, `TestLIVE01_*`). Commit `feat(watchman): up to parallel_sessions live sessions per goal`.
+- [ ] **Step 3: Write the new tests:** `TestClaim_TwoProcessesAtTheLimitOneStart` (two `*db.DB` on one file, two claims at count = limit − 1: one `Made`, one `AtLimit`); `TestClaim_UnmadeClaimCounts`; `TestClaim_ReplacingIgnoresTheLimit` (three owner sessions live, a restart claims); `TestClaim_SubSessionNotCounted`; `TestClaim_SettingLoweredStopsNothing` (3 → 1 with three live: no session stopped, a new claim `AtLimit`, a `Replacing` claim `Made`); `TestStartNext_RefusedAtTheLimit` and `…CountsInTheDailyCap`; `TestOwnerChatStart_NotRefusedByTheLimit` (and `TestStartFromGoal_SubSessionLimits` unchanged).
+- [ ] **Step 4: Run** `go test ./internal/db -run 'TestWatchman(ProjectSetting|Claim)|TestClaim_' ./internal/watchmanact -run 'TestStart|TestDrive|TestMerge_FixStart' ./internal/orchestrator -run 'TestOwnerChatStart|TestStartFromGoal'` — FAIL.
+- [ ] **Step 5: Implement, then `make gen-interface`.** `startNext` goes through `startForTarget` (cause `drive`). The in-process `lockStarts` stays as a fast path.
+- [ ] **Step 6: Run** the same, plus `make gen-interface-check`, `make interface-test FILTER=GoldenRoundTripTests` — PASS; guard suites (`TestWATCHMAN04_*`, `TestLIVE01_*`). Commit `feat(watchman): up to parallel_sessions live sessions per goal`.
 
 ### Task 18: The drive gives each session one leaf
 
 **Depends on:** Task 17. **Spec:** 4.2, D14.
 
 **Files:**
-- Modify: `internal/watchmanact/drive.go` (`driveTarget`), `internal/db/watchman_drive.go` (`WatchmanTargetBusy`, new leaf query), `internal/watchmanact/starts.go` (`StartReq.NextTask` → the leaf), `docs/features/watchman.md`.
+- Modify: `internal/watchmanact/drive.go` (`driveTarget`), `internal/db/watchman_drive.go` (`WatchmanTargetBusy`, new leaf query), `internal/watchmanact/starts.go` (`StartReq.NextTask` → the leaf).
 - Test: `internal/watchmanact/drive_test.go`, `internal/db/watchman_drive_test.go`.
 
 **Interfaces:**
@@ -396,20 +418,20 @@ Lane B starts after lane A's Task 1 is merged (both edit `surfaces.go` and `acce
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** — PASS; guard suites. Commit `feat(watchman): the drive starts one session per leaf`.
 
-### Task 19: Restart, fix session and the wake rule under the count
+### Task 19: Restart, fix session, the check-in's start and the wake rule under the count
 
-**Depends on:** Task 17. **Spec:** 4.1, 2.5.
+**Depends on:** Tasks 7, 17. **Spec:** 4.1, 2.5, P4.
 
 **Files:**
-- Modify: `internal/watchmanact/stall_restart.go`, `internal/watchmanact/merge.go` (`startFixSession`), `internal/agentbus/wake.go` (`targetRule`), `docs/features/watchman.md`.
+- Modify: `internal/watchmanact/stall_restart.go`, `internal/watchmanact/merge.go` (`startFixSession`), `internal/agentbus/wake.go` (`targetRule`), `internal/orchestrator/tools_sessions.go` (`runStart` and `runRestart` when `b.Unattended`).
 - Test: `internal/watchmanact/stall_restart_test.go`, `fixstart_test.go`, `internal/agentbus/wake_test.go`, `internal/orchestrator/tools_sessions_test.go`.
 
 **Interfaces:**
-- Consumes: `db.WatchmanStart.Replacing`, `WatchmanClaimAtLimit`, `WatchmanParallelSessions` (Task 17).
-- Produces: `agentbus.targetRule` refuses a wake only while the live count of the session's Watchman target ≥ the setting; a fix session is a new start (counted); a stall restart passes `Replacing`.
+- Consumes: `db.WatchmanStart.Replacing`, `WatchmanClaimAtLimit`, `WatchmanParallelSessions` (Task 17); `tools.Binding.Unattended` and the check-in's start (Task 7).
+- Produces: `agentbus.targetRule` refuses a wake only while the live count of the session's Watchman target ≥ the setting; a fix session is a new start (counted); a stall restart passes `Replacing`; a check-in's `start_project_session` is a counted start of a leaf with cause `drive`, refused at the limit with "the goal already runs N sessions".
 
-- [ ] **Step 1: Write the tests:** `TestRestart_WithTwoLiveSiblingsStarts`; `TestRestart_AtAndAboveTheLimitStarts` (three owner sessions live); `TestFixStart_AtTheLimitParks` (and starts on a later pass under it); `TestWake_AllowedUnderTheLimit` and `TestWake_RefusedAtTheLimit`; `TestRestart_StallWatchAndCheckinOneStart` (both ask to restart session #7 inside the same minute: one `watchman_starts` row, the second refused by the 10 min retry rule).
-- [ ] **Step 2: Run** `go test ./internal/watchmanact -run 'TestRestart|TestFixStart' ./internal/agentbus -run TestWake` — FAIL.
+- [ ] **Step 1: Write the tests:** `TestRestart_WithTwoLiveSiblingsStarts`; `TestRestart_AtAndAboveTheLimitStarts` (three owner sessions live); `TestFixStart_AtTheLimitParks` (and starts on a later pass under it); `TestWake_AllowedUnderTheLimit` and `TestWake_RefusedAtTheLimit`; `TestCheckinStart_RefusedAtTheLimit` and `…StartsUnderIt`; `TestCheckinStart_FailureCountsWithTheDrive` (one failed start of leaf L from a check-in and one from the drive: L is parked by the failed-start rule, and a sibling leaf still starts); `TestRestart_StallWatchAndCheckinOneStart` (both ask to restart session #7 inside the same minute: one `watchman_starts` row, the second refused by the 10 min retry rule).
+- [ ] **Step 2: Run** `go test ./internal/watchmanact -run 'TestRestart|TestFixStart' ./internal/agentbus -run TestWake ./internal/orchestrator -run TestCheckinStart` — FAIL.
 - [ ] **Step 3: Implement.** `restart_session` from a check-in goes through the same start path with `Replacing`.
 - [ ] **Step 4: Run** — PASS; guard suites. Commit `feat(watchman): restarts and wakes follow the live count`.
 
@@ -439,9 +461,9 @@ Lane B starts after lane A's Task 1 is merged (both edit `surfaces.go` and `acce
 
 **Interfaces:**
 - Consumes: `plantask.Ref`, `plantask.Tasks`, `plantask.Read` (Task 13).
-- Produces: column `targets.blocked_by_plan INTEGER NOT NULL DEFAULT 0`; `func watchmanact.SetPlanHolds(ctx context.Context, d *db.DB, rootID int64, folder string) (set int, err error)` — for every leaf under the root whose intent names a plan task: finds the targets of its dependencies by their own intents, and sets `blocked`, `blocked_who = 'task'`, `blocked_on = <first unfinished dependency's target>`, `blocked_by_plan = 1`, only where the hold is empty or `blocked_by_plan = 1`. The plan is read before the write transaction.
+- Produces: column `targets.blocked_by_plan INTEGER NOT NULL DEFAULT 0`; `func watchmanact.SetPlanHolds(ctx context.Context, d *db.DB, rootID int64) (set int, err error)` — it takes no folder, because the Watchman chat that creates targets has none. A plan path is looked up, in this order, in the folder of each unfinished session bound under the root (`terminal_sessions.folder_path`, newest first) and then in the workbench's folders (`internal/db/workbench_folders.go`); the first folder that holds the file wins, and a path found nowhere sets no hold. For every leaf under the root whose intent names a plan task: finds the targets of its dependencies by their own intents, and sets `blocked`, `blocked_who = 'task'`, `blocked_on = <first unfinished dependency's target>`, `blocked_by_plan = 1`, only where the hold is empty or `blocked_by_plan = 1`. The plan is read before the write transaction.
 
-- [ ] **Step 1: Write the tests:** `TestPlanHolds_ChainOfThree` (3 held on 2, 2 on 1; 1 done → `CheckBlocks` moves 2 to free and 3 stays on 2; 2 done → 3 free); `TestPlanHolds_NeverOverwritesAnothersHold` (an agent's and the owner's hold stay, flag 0); `TestPlanHolds_ClearedByAnotherWriterClearsTheFlag` (each of the five writers); `TestPlanHolds_MissingPlanSetsNothing`; `TestPlanHolds_UnknownSelfAndCycle` (a dependency with no target, on itself, 1→2→1: no hold for those lines, the call returns); `TestPlanHolds_RunsAtHandOverAndCreate`; `TestMigration281_…` and the schema tests.
+- [ ] **Step 1: Write the tests:** `TestPlanHolds_ChainOfThree` (3 held on 2, 2 on 1; 1 done → `CheckBlocks` moves 2 to free and 3 stays on 2; 2 done → 3 free); `TestPlanHolds_NeverOverwritesAnothersHold` (an agent's and the owner's hold stay, flag 0); `TestPlanHolds_ClearedByAnotherWriterClearsTheFlag` (each of the five writers); `TestPlanHolds_MissingPlanSetsNothing`; `TestPlanHolds_FromTheWatchmanChat` (targets created on the Watchman surface, the plan lies in an armed session's worktree only: the holds are set); `TestPlanHolds_PlanInTheWorkbenchFolder` (no live session); `TestPlanHolds_UnknownSelfAndCycle` (a dependency with no target, on itself, 1→2→1: no hold for those lines, the call returns); `TestPlanHolds_RunsAtHandOverAndCreate`; `TestMigration281_…` and the schema tests.
 - [ ] **Step 2: Run** `go test ./internal/watchmanact -run TestPlanHolds ./internal/db -run 'TestMigration281|TestSchemaGolden|TargetBlock'` — FAIL.
 - [ ] **Step 3: Write the migration** (`ADD COLUMN`; the trigger `targets_clear_block` is re-created with the flag reset), mirror, regenerate; implement.
 - [ ] **Step 4: Run** — PASS; guard suites. Commit `feat(watchman): holds from the plan's Depends on lines`.
@@ -468,10 +490,10 @@ Lane B starts after lane A's Task 1 is merged (both edit `surfaces.go` and `acce
 
 **Files:**
 - Create: `internal/watchmanact/close_merged.go`, `internal/watchmanact/close_merged_test.go`.
-- Modify: `internal/watchmanact/twin.go` (`RunOnce`: the step after `Drive`), `internal/orchestrator/tools_close.go` (the checks of `runClose` move to an exported `orchestrator`-free function both call — put it in `internal/sessioncleanup` as `CloseChecks`), `internal/daemon/watchman_twin.go` (wires the close), `docs/features/watchman.md`.
+- Modify: `internal/watchmanact/twin.go` (`RunOnce`: the step after `Drive`), `internal/orchestrator/tools_close.go` (the checks of `runClose` move to an exported `orchestrator`-free function both call — put it in `internal/sessioncleanup` as `CloseChecks`), `internal/daemon/watchman_twin.go` (wires the close).
 
 **Interfaces:**
-- Produces: `func (t *Twin) CloseMerged(ctx context.Context) (closed int, err error)` — for every armed session: its leaf is `done`, its branch was verified merged by the merge step (`SettleWatchmanMergedTx` wrote it), it has no live child, and `sessioncleanup.CloseChecks(ctx, d, sessionID) error` passes → stop (if running), `sessioncleanup.ApplyClose`, one chat line "**Closed** · session #N after its merge" (`InsertWatchmanChatNoteTx`, key `closed-<session>`).
+- Produces: `func (t *Twin) CloseMerged(ctx context.Context) (closed int, err error)` — for every armed session: its leaf is `done`, its branch was verified merged by the merge step (`SettleWatchmanMergedTx` wrote it), it has no live child, and `sessioncleanup.CloseChecks(ctx, d, sessionID) error` passes → stop (if running), `sessioncleanup.ApplyClose`, one chat line "**Closed** · session #N after its merge" (P14; `InsertWatchmanChatNoteTx`, key `closed-<session>`).
 
 - [ ] **Step 1: Write the tests:** `TestCloseMerged_AllFourConditions` (closed, one line); `…KeptWithLiveChild`, `…KeptWithUnmergedWork`, `…KeptOnSharedWorktree`, `…KeptWhenLeafNotDone`, `…UnarmedNeverTouched`; `TestCloseMerged_StopThenCrashClosesNextPass` (a fault between stop and close; the second pass closes; one line); `TestCloseSession_AgainstFinishSessionIsNoOp` (the row is finished and closed by `finish_session` between the read and the write: `close_session` returns "already closed", nothing removed twice).
 - [ ] **Step 2: Run** `go test ./internal/watchmanact -run TestCloseMerged ./internal/orchestrator -run TestCloseSession_` — FAIL.
@@ -504,6 +526,7 @@ Lane B starts after lane A's Task 1 is merged (both edit `surfaces.go` and `acce
 | 2.1 | 6 | 4.2 | 18 |
 | 2.2, 2.6 | 7 | 4.3 | 20 |
 | 2.3 | 9, 10, 12 | 4.4 | 21 |
+| 4.1 pickers | 12 | 4.1 check-in start | 19 |
 | 2.4 | 11 | 4.5 | 22 |
 | 2.5 | 7, 8, 19, 23 | 4.6 | 23 |
 | Contracts, inventory, docs | 24, and each task for its own guard | | |
