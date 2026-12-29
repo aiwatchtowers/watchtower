@@ -224,7 +224,7 @@ final class BrowserHost {
     /// A live run keeps its first token.
     func registerConnectRun(_ run: Int64, token: String) {
         guard !connectRuns.register(run, token: token) else { return }
-        Self.log.error("agent browser: connect run \(run) is over or has another token; it was not registered")
+        Self.log.error("agent browser: connect run \(run) not registered: it is over, or its token is empty or another one")
     }
 
     /// The run is over; its browser stays for the owner alone, until he gives it back or

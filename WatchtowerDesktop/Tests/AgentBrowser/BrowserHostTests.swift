@@ -715,14 +715,32 @@ final class BrowserHostTests: XCTestCase {
         host.onConnectRunEnded = { ended.append($0) }
         let run = try await space.connectClient(7, on: host)
         _ = try await run.ensure()
+        let instance = try XCTUnwrap(host.instance(for: .connect(7)))
         for _ in 0..<2 {
+            let old = instance.webView, listener = try XCTUnwrap(old.navigationDelegate)
             host.sealConnectRun(7)
             host.unsealConnectRun(7)
+            XCTAssertFalse(instance.webView === old)
+            // Nor when the word of the old page's end comes late.
+            listener.webViewWebContentProcessDidTerminate?(old)
         }
+        XCTAssertEqual(instance.crashes, 0)
         XCTAssertTrue(host.connectRunHasBrowser(7))
         XCTAssertEqual(ended, [])
         let read = try await run.call("read")
         XCTAssertNil(read.error)
+    }
+
+    /// A run without a token is none, and leaves its place to the one with the token.
+    func testEmptyTokenIsNotRegistered() async throws {
+        let host = try await started()
+        host.registerConnectRun(7, token: "")
+        XCTAssertTrue(host.connectRuns.isEmpty)
+        let early = try await BrowserTestClient(space.socket).hello(.connect(7), cwd: space.folder, token: "")
+        XCTAssertEqual(try code(early), .unknownKey)
+        host.registerConnectRun(7, token: BrowserWorkspace.token(7))
+        let late = try await BrowserTestClient(space.socket).hello(.connect(7), cwd: space.folder, token: BrowserWorkspace.token(7))
+        XCTAssertEqual(late, #"{"ok":true}"#)
     }
 
     /// The first token of a live run stays.

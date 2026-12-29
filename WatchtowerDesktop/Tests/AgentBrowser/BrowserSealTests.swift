@@ -161,6 +161,50 @@ final class BrowserSealTests: XCTestCase {
         try await assertStayed(page, "")
     }
 
+    /// The same where WebKit does not say what a redirect is. One of a link that the agent
+    /// clicked has the link's type, so the type alone does not make it the owner's.
+    func testSealRefusesWhatMayBeARedirect() async throws {
+        for isLink in [false, true] {
+            var seal: () -> Void = {}, types: [WKNavigationType] = []
+            let page = try await fixture { action in
+                if action.request.url?.host() == BoundaryFixture.foreign {
+                    types.append(action.navigationType)
+                    seal()
+                }
+                return .unknown
+            }
+            seal = { [host = page.host] in host.sealConnectRun(7) }
+            page.proxy.serve(BoundaryFixture.allowed + "/go", Self.foreign)
+            if isLink {
+                try await page.run("const link = document.createElement('a'); link.href = '/go'; document.body.append(link); link.click()")
+            } else {
+                try page.go("http://allowed.example.com/go")
+            }
+            await eventually("the page is on its way") { page.proxy.requests.contains("GET allowed.example.com/go") }
+            page.proxy.release()
+            await eventually("WebKit asks about the redirect") { !types.isEmpty }
+            XCTAssertEqual(types.first, isLink ? .linkActivated : .other)
+            try await assertStayed(page, isLink ? "a link" : "an address")
+        }
+    }
+
+    /// There the owner still goes where he wants: by an address and by a link.
+    func testOwnerMovesOnWhereRedirectsAreUnknown() async throws {
+        for isLink in [false, true] {
+            let page = try await fixture { _ in .unknown }
+            try await page.show("/start", "<a href='\(BoundaryFixture.foreignPage)' style='position:fixed;inset:0'>next</a>")
+            page.proxy.serve(BoundaryFixture.foreign + "/in", .html("Sign in"))
+            let open = try await heldOpen(page, .init(body: "", held: true))
+            page.host.sealConnectRun(7)
+            assertSealed(try await open.value)
+            let window = page.window()
+            defer { window.contentView = nil }
+            if isLink { try page.click(in: window) } else { try page.go(BoundaryFixture.foreignPage) }
+            await page.shown(BoundaryFixture.foreignPage)
+            assertHeld(page, isLink ? "a link" : "an address")
+        }
+    }
+
     /// What the owner began goes on, and his next page may lead to another site.
     func testSealLeavesTheOwnersPageOnItsWay() async throws {
         let page = try await fixture()
@@ -517,6 +561,30 @@ final class BrowserSealTests: XCTestCase {
         XCTAssertEqual(ended, [7])
         page.host.unsealConnectRun(7)
         XCTAssertEqual(ended, [7], "an unseal that comes after is nothing")
+    }
+
+    /// The page's process really goes in the middle of the step, which the app did not ask
+    /// for: that counts, unlike the end of the page at the unseal.
+    func testProcessThatDiesUnderTheSealIsACrash() async throws {
+        let page = try await fixture()
+        let (host, client) = try await bare { _ in }
+        let bare = try XCTUnwrap(host.instance(for: Self.key))
+        for (host, instance) in [(page.host, page.instance), (host, bare)] {
+            var ended: [Int64] = []
+            host.onConnectRunEnded = { ended.append($0) }
+            host.sealConnectRun(7)
+            for crashes in 1...2 {
+                // Only a page that is there has a process to lose.
+                if instance === bare { instance.webView.load(URLRequest(url: try BoundaryFixture.url("about:blank"))) }
+                await eventually("a page is there") { !instance.webView.isLoading && instance.webView.url != nil }
+                instance.webView.perform(BrowserBoundary.endPage)
+                await eventually("crash \(crashes) is counted, granted: \(instance !== bare)") { instance.crashes == crashes }
+                XCTAssertEqual(ended, crashes == 1 ? [] : [7])
+            }
+            XCTAssertEqual(instance.closed?.code, .crashed)
+            XCTAssertFalse(host.connectRunHasBrowser(7))
+        }
+        _ = client
     }
 
     /// The run ends in the middle of the step: the browser goes, seal and all.

@@ -134,11 +134,12 @@ Seal is synchronous, a flag on the instance set on the main actor before the car
 - the owner has the wheel; the 2-minute timer, **Give back**, a sign-in's **Done** / **Cancel** and a grant install do not return it while the flag is set (the check is in the wheel's give-back itself);
 - every command that starts answers `owner_wheel` ("the owner is doing a step only they can do"), `read` included; a command that was running when the seal was set has its result dropped and answers `owner_wheel` too;
 - the status row reads "You are using the browser · hidden from <harness>" with **Give back to <harness>** drawn as in the mockup but disabled (D13);
-- a browser the owner hid with ✕ is shown again when the card opens: the secret is on its page.
+- a browser the owner hid with ✕ is shown again when the card opens: the secret is on its page;
+- what the agent has on its way in the page is stopped. Known gap: when the owner already has the wheel as the seal falls, a load that the page began after a click of the agent's goes on, for it cannot be told from the owner's; the agent gets no result of it.
 
 Unseal ends the page's process first (the view shows "This page was closed after your step."), then clears the flag and returns the wheel; the assistant opens its page again. Cookies stay. A sign-in that is open at unseal is cancelled with the page, nothing saved; one the owner finished with **Done** while sealed is saved as usual.
 
-With no browser (words mode, an ended browser) seal and unseal do nothing and the card shows as today.
+A live run that has no browser yet keeps the seal: the browser it gets starts sealed, until the unseal. For a run that is retired, ended or unknown (words mode, an ended browser) seal and unseal do nothing and the card shows as today.
 
 ### 6. Falling back to words
 
