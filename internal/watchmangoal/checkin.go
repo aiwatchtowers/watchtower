@@ -3,7 +3,6 @@ package watchmangoal
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -200,7 +199,7 @@ func digestSessions(ctx context.Context, tx *sql.Tx, goalID int64, since string,
 // digestPRs puts the merges of the goal's targets into out: PRs has those
 // since out.Since (to the second, as every kind here), EarlierPRs the older
 // ones since the hand-over (db.WatchmanCheckinHandover), none when that is not
-// known. Before the first report PRs has none from before the hand-over either.
+// known. A merge from before a known hand-over is in neither.
 // The target's pr value keys the workbench_pr_states row (db.PRCacheRef) of
 // the target's own folder (the home folder when it has none): two folders may
 // both have a PR of one number. The cache is the only place a PR's own change
@@ -222,32 +221,14 @@ func digestPRs(ctx context.Context, tx *sql.Tx, goalID int64, limit int, out *Ch
 	}
 	fresh, handed := from(out.Since), 0
 	if !handover.IsZero() {
+		// Since may be before the hand-over of a goal armed only through its
+		// sessions: an interval back, or a report of an earlier hand-over.
 		handed = from(handover)
-		reported, err := sinceReport(ctx, tx, goalID, out.Since)
-		if err != nil {
-			return err
-		}
-		// Without a report Since is an interval back, which may be before the
-		// hand-over of a goal armed only through its sessions. After one, all
-		// since it is news: that hand-over moves later when a session closes.
-		if !reported {
-			fresh = min(fresh, handed)
-		}
+		fresh = min(fresh, handed)
 	}
 	out.PRs, out.MorePRs = firstPRs(merged[:fresh], limit)
 	out.EarlierPRs, out.MoreEarlierPRs = firstPRs(merged[fresh:max(fresh, handed)], earlierMergesLimit)
 	return nil
-}
-
-// sinceReport reports whether since is goalID's last report (checkin_at), not
-// a start db.WatchmanCheckinSince worked out without one.
-func sinceReport(ctx context.Context, tx *sql.Tx, goalID int64, since time.Time) (bool, error) {
-	var last sql.NullString
-	err := tx.QueryRowContext(ctx, `SELECT checkin_at FROM watchman_goals WHERE target_id = ?`, goalID).Scan(&last)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return false, fmt.Errorf("reading the last report of goal %d: %w", goalID, err)
-	}
-	return last.String != "" && parseStamp(last.String).Equal(since), nil
 }
 
 func firstPRs(prs []DigestPR, limit int) ([]DigestPR, int) {

@@ -400,12 +400,49 @@ func TestClaimWatchmanCheckins_NewSessionArmKeepsDue(t *testing.T) {
 	s1 := driveSession(t, d, wb, goal)
 	require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: s1, ArmedAt: checkinT0, ArmedBy: "desktop"}))
 	due := scheduled(t, d, goal)
-	assert.Equal(t, sql.NullString{String: watchmanCheckinSessionsKey, Valid: true}, readCheckin(t, d, goal).ArmedAt)
+	stamp := sql.NullString{String: watchmanCheckinSessionsKey + ":" + wmArmTime(checkinT0), Valid: true}
+	assert.Equal(t, stamp, readCheckin(t, d, goal).ArmedAt)
 
 	s2 := driveSession(t, d, wb, goal)
 	require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: s2, ArmedAt: checkinT0.Add(time.Minute), ArmedBy: "desktop"}))
 	assert.Empty(t, claimCheckins(t, d, checkinT0.Add(time.Minute)))
 	assert.Equal(t, nullTime(due), readCheckin(t, d, goal).Due)
+
+	// The first session closes: the hand-over keeps its time, and a claim holds.
+	_, err := d.DeleteWatchmanArming("session", s1)
+	require.NoError(t, err)
+	got := claimCheckins(t, d, due)
+	require.Len(t, got, 1)
+	assert.Equal(t, stamp, readCheckin(t, d, goal).ArmedAt)
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error { return CheckWatchmanCheckinHoldTx(context.Background(), tx, got[0]) }))
+	at, err := WatchmanCheckinHandover(context.Background(), d, goal)
+	require.NoError(t, err)
+	assert.Equal(t, checkinT0, at)
+}
+
+// A row written before the sessions key had a time gets one at the next pass
+// and goes on: no new hand-over, the due time and the digest kept.
+func TestClaimWatchmanCheckins_SessionsKeyWithoutATimeIsStamped(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	goal := childTarget(t, d, wb, 0)
+	plantGoal(t, d, goal)
+	s := driveSession(t, d, wb, goal)
+	require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: s, ArmedAt: checkinT0, ArmedBy: "desktop"}))
+	due := scheduled(t, d, goal)
+	// A report older than the arming that is left: the hand-over was no later.
+	reported := checkinT0.Add(-time.Hour)
+	_, err := d.Exec(`UPDATE watchman_goals SET checkin_armed_at = ?, checkin_at = ?, checkin_digest = 'x' WHERE target_id = ?`,
+		watchmanCheckinSessionsKey, wmTime(reported), goal)
+	require.NoError(t, err)
+
+	assert.Empty(t, claimCheckins(t, d, checkinT0.Add(time.Minute)))
+	after := readCheckin(t, d, goal)
+	assert.Equal(t, sql.NullString{String: watchmanCheckinSessionsKey + ":" + wmArmTime(reported), Valid: true}, after.ArmedAt)
+	assert.Equal(t, nullTime(due), after.Due)
+	digest, err := d.WatchmanCheckinDigest(context.Background(), goal)
+	require.NoError(t, err)
+	assert.Equal(t, "x", digest)
 }
 
 func TestClaimWatchmanCheckins_EarliestSessionClosedKeepsDue(t *testing.T) {

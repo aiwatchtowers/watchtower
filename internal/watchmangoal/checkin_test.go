@@ -286,6 +286,128 @@ func TestReadCheckinDigest_FirstSlotStartsAtTheSessionsHandover(t *testing.T) {
 	assert.Empty(t, c.EarlierPRs)
 }
 
+// sessionsGoal is a goal armed only through its sessions, checked in on by the
+// real claim pass; every time is a minute after digestSince.
+type sessionsGoal struct {
+	t        *testing.T
+	d        *db.DB
+	wb, goal int64
+	prs      int
+}
+
+func newSessionsGoal(t *testing.T) *sessionsGoal {
+	t.Helper()
+	d, wb := board(t)
+	goal := newTarget(t, d, wb, 0)
+	exec(t, d, `UPDATE targets SET created_at = ? WHERE id = ?`, at8601(digestSince.Add(-24*time.Hour)), goal)
+	exec(t, d, `INSERT INTO watchman_goals (target_id, goal, updated_at, updated_by) VALUES (?, 'ship it', ?, 'owner_ui')`, goal, at8601(digestSince))
+	return &sessionsGoal{t: t, d: d, wb: wb, goal: goal, prs: 40}
+}
+
+func (g *sessionsGoal) at(minute int) time.Time {
+	return digestSince.Add(time.Duration(minute) * time.Minute)
+}
+
+func (g *sessionsGoal) arm(minute int) (session int64) {
+	g.t.Helper()
+	session = newSession(g.t, g.d, g.wb, "claude", g.goal)
+	require.NoError(g.t, g.d.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: session, ArmedAt: g.at(minute), ArmedBy: "desktop"}))
+	return session
+}
+
+func (g *sessionsGoal) disarm(session int64) {
+	g.t.Helper()
+	n, err := g.d.DeleteWatchmanArming("session", session)
+	require.NoError(g.t, err)
+	require.True(g.t, n)
+}
+
+func (g *sessionsGoal) merge(minute int) (pr string) {
+	g.t.Helper()
+	g.prs++
+	pr = fmt.Sprint(g.prs)
+	task := newTarget(g.t, g.d, g.wb, g.goal)
+	exec(g.t, g.d, `UPDATE targets SET pr = ? WHERE id = ?`, pr, task)
+	prState(g.t, g.d, g.wb, "pr:"+pr, "merged", g.at(minute))
+	return pr
+}
+
+// pass runs one claim pass; the slot it claimed is due at the minute of the
+// pass, none when claimed is false.
+func (g *sessionsGoal) pass(minute int, claimed bool) (c db.WatchmanCheckinClaim) {
+	g.t.Helper()
+	got, err := g.d.ClaimWatchmanCheckins(context.Background(), g.at(minute))
+	require.NoError(g.t, err)
+	if !claimed {
+		require.Empty(g.t, got)
+		return c
+	}
+	require.Len(g.t, got, 1)
+	require.Equal(g.t, g.at(minute), got[0].Slot)
+	return got[0]
+}
+
+func (g *sessionsGoal) finish(c db.WatchmanCheckinClaim) {
+	g.t.Helper()
+	require.NoError(g.t, g.d.FinishWatchmanCheckin(context.Background(), c, c.Slot, c.Slot, 1))
+}
+
+// named is every merge the turn of c's slot can name, on either list.
+func (g *sessionsGoal) named(c db.WatchmanCheckinClaim) (prs []string) {
+	g.t.Helper()
+	ctx := context.Background()
+	since, err := db.WatchmanCheckinSince(ctx, g.d, g.goal, c.Slot)
+	require.NoError(g.t, err)
+	digest, err := ReadCheckinDigest(ctx, g.d, g.goal, since, 10)
+	require.NoError(g.t, err)
+	for _, p := range append(digest.PRs, digest.EarlierPRs...) {
+		prs = append(prs, p.PR)
+	}
+	return prs
+}
+
+// An owner's rerun of a report names the merges the report could name, though
+// the session armed first has closed in between: the hand-over does not move
+// with the armings that are left.
+func TestReadCheckinDigest_RerunKeepsTheMergesOfAClosedSession(t *testing.T) {
+	g := newSessionsGoal(t)
+	first := g.arm(0)
+	g.pass(0, false)
+	early := g.merge(2)
+	g.finish(g.pass(5, true))
+	late := g.merge(15)
+	g.arm(25)
+	slot := g.pass(35, true)
+	ran := g.named(slot)
+	assert.Equal(t, []string{late, early}, ran)
+	g.finish(slot)
+
+	g.disarm(first)
+	g.pass(40, false)
+	assert.Equal(t, ran, g.named(slot), "the owner's rerun of the slot")
+}
+
+// A goal reported on, taken back and handed over again through a session
+// alone: a merge from the gap is not Watchman's, though it is newer than the
+// last report.
+func TestReadCheckinDigest_SessionsHandedOverAgainStartAnew(t *testing.T) {
+	g := newSessionsGoal(t)
+	first := g.arm(0)
+	g.pass(0, false)
+	g.finish(g.pass(5, true))
+	g.disarm(first)
+	g.pass(10, false)
+	g.merge(15)
+
+	g.arm(25)
+	g.pass(26, false)
+	ours := g.merge(28)
+	slot := g.pass(31, true)
+	assert.Equal(t, []string{ours}, g.named(slot))
+	g.finish(slot)
+	assert.Equal(t, []string{ours}, g.named(slot), "the owner's rerun of the slot")
+}
+
 // Earlier merges have a limit of their own, newest first; the rest are counted.
 func TestReadCheckinDigest_EarlierMergesAreCapped(t *testing.T) {
 	d, wb := board(t)

@@ -51,6 +51,8 @@ func TestCheckinRules_PromiseOnlyWhatTheToolsDo(t *testing.T) {
 	}
 	assert.Contains(t, watchmangoal.CheckinRerunToolRules, "the owner's own turn")
 	assert.Contains(t, watchmangoal.CheckinRerunToolRules, "report their stored results")
+	assert.Contains(t, watchmangoal.CheckinRerunToolRules, "still executing, or whose error says it was interrupted or its result is unknown, "+
+		"may or may not have been done: nobody knows yet, so say so and do not repeat it")
 	assert.NotContains(t, watchmangoal.CheckinRerunToolRules, "refused", "no rule of the slot stops an owner's turn")
 	assert.Contains(t, watchmangoal.CheckinNoToolRules, "cannot change or propose anything")
 

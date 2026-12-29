@@ -70,7 +70,9 @@ const checkinToolRules = "This turn is the timer's, not the owner's: nobody aske
 // slot stops its calls, so the words must keep it from acting twice.
 const checkinRerunToolRules = "This rerun is the owner's own turn: the tool rules above apply as in any of their turns. " +
 	"They asked for a report, not a change: name what would unblock the goal, and the owner asks for it. " +
-	"What this check-in did before stays done: do not do it again; report their stored results from the data."
+	"What this check-in did before stays done: do not do it again; report their stored results from the data. " +
+	"A proposal there that is still executing, or whose error says it was interrupted or its result is unknown, " +
+	"may or may not have been done: nobody knows yet, so say so and do not repeat it."
 
 // checkinNoToolRules is a check-in with no tools.
 const checkinNoToolRules = "You cannot change or propose anything in this turn: report what is stuck and what would unblock it."
