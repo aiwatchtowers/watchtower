@@ -2,14 +2,15 @@
 
 A plugin for an Elgato Stream Deck XL shows one workbench at a time: what waits for the owner there, its sessions and its automations. A picker lists every workbench and every automation, and **Others** counts what waits elsewhere. The deck answers Quick asks (press an ask, then one of its options, and the answer is stored and delivered as a click on the card), allows or denies an agent's permission request (press the waiting agent, read the request, press **Allow** or **Deny**), approves a finished review of a design, spec, plan or other document (read it on the Mac, press **Approve** on the deck: the same answer as the drawer's **Approve**) and runs an automation the owner has confirmed. A locked Mac shows an animated logo. Three keys show the Mac's load ([mac-load.md](mac-load.md)).
 
-Specs: `docs/superpowers/specs/2026-12-25-stream-deck-answers-design.md` (ask #3046), `docs/superpowers/specs/2026-12-25-stream-deck-reviews-design.md` (ask #3087), `docs/superpowers/specs/2026-12-26-stream-deck-permissions-design.md` (ask #3126) and `docs/superpowers/specs/2026-12-27-stream-deck-bench-screens-design.md` (ask #3205; "Always Allow", ask #3210). Contracts: AGENT-07 (`docs/inventory/agent-actions.md`), AUTO-09 (`docs/inventory/automations.md`), PROJ-12 and PROJ-21 (`docs/inventory/workbench.md`). No schema, Go, hub or phone change (the Mac's load has its own spec and its own Go side).
+Specs: `docs/superpowers/specs/2026-12-25-stream-deck-answers-design.md` (ask #3046), `docs/superpowers/specs/2026-12-25-stream-deck-reviews-design.md` (ask #3087), `docs/superpowers/specs/2026-12-26-stream-deck-permissions-design.md` (ask #3126), `docs/superpowers/specs/2026-12-27-stream-deck-bench-screens-design.md` (ask #3205) and `docs/superpowers/specs/2026-12-29-stream-deck-key-without-dialog-design.md` (asks #3357, #3375, #3397; it replaces what the earlier specs say about the key). Contracts: AGENT-07 (`docs/inventory/agent-actions.md`), AUTO-09 (`docs/inventory/automations.md`), PROJ-12 and PROJ-21 (`docs/inventory/workbench.md`). No schema, Go, hub or phone change (the Mac's load has its own spec and its own Go side).
 
 ## Parts
 
 | Part | Where |
 |---|---|
-| Plugin (Node, no dependencies) | `streamdeck/com.watchtower.deck.sdPlugin/bin/`: `plugin.js` wiring, `data.js` reads and posts, `screen.js`/`draw.js` keys, `follow.js` which workbench is on the deck, `others.js` what **Others** visits next, `automations.js` which automations have a key, `launch.js` a press on an automation, `request.js` the lines of an agent's request and when there is no **Allow**, `answer.js` states of a press (an option, **Approve**, **Allow** or **Deny**), `load.js` the Mac's load, `key.js` Keychain read, `sign.js` the four messages, `post.jxa` notification, `sleep.js`/`saver.js` the pictures of a locked or sleeping Mac, `watch.jxa` the helper that hears them |
+| Plugin (Node, no dependencies) | `streamdeck/com.watchtower.deck.sdPlugin/bin/`: `plugin.js` wiring, `data.js` reads and posts, `screen.js`/`draw.js` keys, `follow.js` which workbench is on the deck, `others.js` what **Others** visits next, `automations.js` which automations have a key, `launch.js` a press on an automation, `request.js` the lines of an agent's request and when there is no **Allow**, `answer.js` states of a press (an option, **Approve**, **Allow** or **Deny**), `load.js` the Mac's load, `key.js` the key, asked from the app for each press, `sign.js` the four messages, `post.jxa` notification, `sleep.js`/`saver.js` the pictures of a locked or sleeping Mac, `watch.jxa` the helper that hears them |
 | Key store | `WatchtowerCore/Services/StreamDeckKeyStore.swift` |
+| Key socket and who gets the key | `WatchtowerCore/Services/StreamDeckKeySocket.swift`, `StreamDeckPeerCheck.swift` |
 | Messages and MAC | `WatchtowerCore/Services/StreamDeckMessage.swift`, `StreamDeckReviewMessage.swift`, `StreamDeckPermissionMessage.swift`, `StreamDeckAutomationMessage.swift` |
 | Receiver | `Sources/Services/StreamDeckAnswerReceiver.swift`, observed by the surviving app instance only |
 | Approve | `Sources/ViewModels/WorkbenchesViewModel+DeckApproval.swift` |
@@ -23,7 +24,7 @@ Specs: `docs/superpowers/specs/2026-12-25-stream-deck-answers-design.md` (ask #3
 
 The plugin is **installed by hand** and is not part of a release: `make deck-plugin` writes `build/Watchtower.streamDeckPlugin`, and opening that file installs it (Stream Deck software 7.1+). `make app` swaps `build/` out, so build the file again after an app build.
 
-The plugin reads through the installed CLI (`db shell`, `usage plans`), the session host's list, `ioreg` (screen lock), `defaults` (the key id and the preferences below) and `pgrep` (is the app running), every 2 s (every 500 ms while a result is unknown: for an answer, an approval or a decision while **Sending** or **Not sent** is shown, for an automation only while **Sending** is). It reads the plan limits only while the Mac is known to be unlocked: at unlock, then every 60 s. The Mac's load is the one thing it asks the daemon itself, over the tower socket: beside the poll, every 2 s once the switch is on and about every 30 s while it is off or was never on, while its keys are drawn and the Mac is known to be unlocked, with no process of its own. The stored permission requests are a query of their own, run only while a session waits for a permission or a request is on the screen or unsettled. It writes nothing. It posts a notification, only while `/Applications/Watchtower.app` is running, and the logo key starts the app (`open -b com.watchtower.desktop`) when it is not.
+The plugin reads through the installed CLI (`db shell`, `usage plans`), the session host's list, `ioreg` (screen lock), `defaults` (the key id and the preferences below) and `pgrep` (is the app running), every 2 s (every 500 ms while a result is unknown: for an answer, an approval or a decision while **Sending** or **Not sent** is shown, for an automation only while **Sending** is). It reads the plan limits only while the Mac is known to be unlocked: at unlock, then every 60 s. The Mac's load is the one thing it asks the daemon itself, over the tower socket: beside the poll, every 2 s once the switch is on and about every 30 s while it is off or was never on, while its keys are drawn and the Mac is known to be unlocked, with no process of its own. The stored permission requests are a query of their own, run only while a session waits for a permission or a request is on the screen or unsettled. For each press it sends, it asks the app for the key over `deck.sock` ([The key socket](#the-key-socket)). It writes nothing. It posts a notification, only while `/Applications/Watchtower.app` is running, and the logo key starts the app (`open -b com.watchtower.desktop`) when it is not.
 
 ## The app's preferences
 
@@ -75,15 +76,54 @@ All four are separate from `NotificationForwarding`, which stays navigation-only
 
 ## The key's life
 
-- **On:** 32 random bytes go to one login keychain item (service `com.watchtower.deck`, account = a new UUID, value = unpadded base64url text), and only then is the key id saved to `UserDefaults` `streamDeck.keyID`. A failed write leaves the switch off.
-- **Never rewritten:** a newer build of the app may not change the item, so a new key is a new item under a new id.
-- **Off:** the key id is removed first, so every message is refused from then on; then the item is deleted. A failed delete is logged and ignored.
-- **App:** reads the item without ever showing a dialog. **Plugin:** runs `/usr/bin/security find-generic-password … -w` on the first press of an option, **Approve**, **Allow**, **Deny** or an automation, and macOS asks. That press is not sent. The key stays in memory only, never in a file, a log or a command's arguments; it is dropped when the key id changes or the plugin stops. Either one also ends a `security` still waiting.
-- **Allow, not Always Allow:** Always Allow trusts the `security` tool, which any program can run, so from then on any program could read the key. So `key()` reads the item's access list before the value (`isOpenToOthers`). The key is open when an entry for reading the secret (decrypt, any, or no authorization named, which macOS reads as any) allows every program, or when such entries together name more than one program (the same program in two entries counts once). The list of a fresh item also has an entry that lets every program encrypt; it does not count. The count decides, not the app's path, which an update or a move changes.
-- **An open key is replaced, never used:** the store turns the switch off and on (a new item under a new id) and throws `replaced`, so the message is refused as `keyUnreadable`, and the next press makes macOS ask for the new key. If the new key cannot be stored, or the app closes between the two steps, the switch is off. An old item that cannot be deleted stays unused. Opening Settings replaces an open key too, and shows no error.
-- **A list that cannot be read** refuses the message and keeps the key. So does a locked keychain (`errSecInteractionNotAllowed`): reading the list then could show macOS's unlock dialog, so the state is checked first. A keychain that locks between the two calls is not covered.
-- **Always Allow pressed between the list and the value:** the message checked then was signed before the list was read, so it still counts; the next call sees the open list and replaces the key.
-- One Keychain read at a time, whatever ask is on the screen.
+- **Made in memory:** 32 random bytes, made when the listener starts: at launch while the switch is on (the surviving app instance only), and when the switch is turned on. The key is never written to a file, the Keychain, `UserDefaults` or a log, so a restart of the app makes a new one.
+- **The key id** stays in `UserDefaults` `streamDeck.keyID`: a new UUID each time the switch is turned on. It means "the switch is on" for the plugin, and messages carry it. A message is signed with the id from the socket's line.
+- **Off:** the key id is removed first, so every message is refused from then on; then the key is dropped, the listener closed and its socket file removed.
+- **The old Keychain item** (service `com.watchtower.deck`, account = the key id), left by an earlier version: deleted at each launch with the switch on, and when the switch is turned off. The delete allows no dialog; no item is a success. A failed delete is logged and does not stop the switch: nothing reads the item any more.
+- **The plugin** asks for the key on each press that needs it, signs, posts and keeps no key, so a restart of the app or of the plugin needs no handling.
+
+## The key socket
+
+`~/Library/Application Support/Watchtower/deck.sock`, mode 0600. The listener makes the folder (0700) when it is missing, removes a stale file before `bind`, and on stop removes the file only if it is the one it made. It accepts on its own queue, never the main actor, at most 4 connections at a time; another one waits in the listen queue and is not closed. Nothing is read from a peer. An accepted peer gets one line, `{"id":"<key id>","key":"<base64url>"}` and a newline, and the connection is closed; the write has a 1 s limit.
+
+For each connection the app reads the peer's audit token (`LOCAL_PEERTOKEN`) and gives the key only when all three hold:
+
+1. **The peer is a signed Node:** `identifier node`, signed by the Node.js Foundation (team `HX7739G8FX`) or by Elgato (team `Y93VXCB8Q5`). Else `notNode`.
+2. **Its parent is the Stream Deck software:** `identifier "com.elgato.StreamDeck"`, team `Y93VXCB8Q5`. Else `notStreamDeck`.
+3. **It runs our plugin:** its first argument that does not start with `-` is `<home>/Library/Application Support/com.elgato.StreamDeck/Plugins/com.watchtower.deck.sdPlugin/bin/plugin.js`. Else `notPlugin`.
+
+A process that cannot be read is `unreadable`. A refusal closes the connection with no byte, logs `Stream Deck: key not given: <reason>` (no path, pid or key) and keeps the reason and the time in memory for Settings. A connection whose listener stopped during its check (the switch turned off, or the listener replaced) is also closed with no byte; it is not logged or kept as a refusal, though the plugin reads it as one.
+
+**What check 3 is worth.** Every Stream Deck plugin the owner installed passes checks 1 and 2. Check 3 reads the arguments from the peer's own memory, which a process can rewrite, so it stops a plugin that does not try, not one written to take the key. Such a plugin already runs as the owner and can rewrite our plugin's files. No kernel-held fact tells two plugins of the same Node apart.
+
+**Measured on 2026-12-29** on a real Mac, with a throwaway Swift tool and not the product code: the running plugin passed all three (Node 24.22.1 from `com.elgato.StreamDeck/NodeJS/`, hardened runtime, team `HX7739G8FX`; parent `com.elgato.StreamDeck`, team `Y93VXCB8Q5`; 12 arguments, the script found). A shell failed check 1 with `errSecCSReqFailed`. A script run by the same Node changed its first argument with `process.title`.
+
+## When the key does not come
+
+| What happens | Result |
+|---|---|
+| Watchtower does not run | No connection: **Not sent**, and the app is not started |
+| The switch is off | **Turn on in Settings** |
+| The app closes in the middle of the line, or the line is not a 32-byte key, or no answer comes within 1 s | **Not sent**, nothing is posted |
+| The app closes between the answer and the press's check | The new launch has a new key; the message is refused as `badMAC`: **Not sent**; the next press works |
+| The connection is closed with no byte (the app refused) | **See Mac** for 2 s, the app comes forward if it runs, one fixed log line in the plugin |
+| The plugin stops in the middle of a read | The read ends; nothing was posted |
+| The peer sends nothing and keeps the connection | Nothing is read from it: it is answered or refused and closed |
+| A stale socket file after a crash | Removed before `bind` |
+| The listener cannot start | The switch shows as on, every press is **Not sent**, the log and Settings say so |
+| Elgato ships another Node or another plugin path | Check 1 or 3 fails: **See Mac**, the refusal line in Settings, the reason in the log; fixed in an app update |
+| The old Keychain item is there | Deleted; the switch stays on |
+| The old item cannot be deleted | Logged, ignored; the switch stays on and presses work |
+
+**A plugin older than 0.6.0.0** still looks for the key in the Keychain: with the old item gone, a key shows **Allow on Mac** for a moment, no dialog appears and nothing is sent. A new plugin with an older app finds no socket and shows **Not sent**.
+
+**Settings** (Settings → General → Stream Deck) has the caption "Works while Watchtower is running and the Mac is unlocked." and, under it, every one of these lines that holds:
+
+- the listener did not start: "Could not start. Turn this off and on.";
+- the installed plugin's `manifest.json` has a `Version` below `0.6.0.0` (read when the section is refreshed): "The Stream Deck plugin is old. Build and install it again.";
+- a request for the key was refused: "Watchtower did not give the key to a program at <time>: it is not the Stream Deck plugin Watchtower knows. If the deck does not work, update Watchtower and the plugin." `<time>` is the date and time of the latest refusal. The line stays until the app restarts; a later key that is given does not remove it. It is the sign that some program asked for the key.
+
+**Writers.** The key and the key id are written only by `StreamDeckKeyStore` on the main actor. The listener reads a copy handed to it at each start. The last refusal is also written only by the store: the listener's queue hands each one to the main actor in order, and the later one wins. The socket file is written only by the listener. With two running copies of the app, the second one's `bind` replaces the file, so the plugin talks to the newer one and the older one's presses are refused as `badMAC`.
 
 ## Which reviews are ready
 
@@ -108,7 +148,7 @@ All kinds, in this order:
 Then an answer:
 
 5. The ask has a one-tap row with options (`notQuick`; a review is one) and the index is in range (`badOption`).
-6. The key is readable (`keyUnreadable`) and the MAC matches the values just read (`badMAC`). The nonce is checked again and remembered, so only a valid press uses one up.
+6. This launch has a key (`keyUnreadable`) and the MAC matches the values just read (`badMAC`). The nonce is checked again and remembered, so only a valid press uses one up.
 7. The age and the lock are checked again, because the read may have waited. Then `answerQuick`, the card button's own call.
 
 Or an approval:
@@ -194,15 +234,15 @@ The second row is there because the session's state stays "approval" until the a
 
 | State | When | Then |
 |---|---|---|
-| `Allow on Mac` | The key is not read yet; nothing is sent | The keys are live again when the dialog closes, allowed or denied |
-| `Sending` | The message is posted | Up to 8 s |
+| `Sending` | The key is asked for, then the message posted | Up to 8 s |
+| `See Mac` | The app did not give the key; nothing is sent | 2 s, then the keys are live again |
 | `Sent` | An option: the ask is answered with this label | 2 s, then the screen beneath |
 | `Approved` | **Approve**: the ask is answered with the verdict `approved`, from the deck or elsewhere | 2 s, then the screen beneath |
 | `Allowed` (green) / `Denied` (grey) | The request's stored status is `allowed` / `denied`, whoever decided it | 2 s, then the screen beneath |
 | `Already closed` | An ask: answered with another label or verdict, a typed reply or Dismiss; withdrawn or superseded. A request: any other status, or the row is gone | 2 s, then the screen beneath |
-| `Not sent` | Still open or pending after 8 s, or the post failed (Watchtower not running). A review shows `Look at this review on your Mac.` beside it | 2 s, then the keys are live again. A write that lands meanwhile still shows its result if a read sees it before the state ends |
+| `Not sent` | No key came (no socket, a cut line), still open or pending after 8 s, or the post failed (Watchtower not running). A review shows `Look at this review on your Mac.` beside it | 2 s, then the keys are live again. A write that lands meanwhile still shows its result if a read sees it before the state ends |
 
-While the dialog is open, a key pressed in **another** ask or request shows `Allow on Mac` too and is not sent.
+A press whose key is still being read is not sent when the screen changes under it: it is closed or turned, the Mac locks or sleeps, the deck shows **No data**, the switch goes off, or the ask or request leaves the list.
 
 A request's screen belongs to one request id. When that request is closed elsewhere, or a newer one of the agent comes, both keys are dark and **Already closed** shows on key 24, or on the pressed key after a press; then the screen beneath returns, and a newer request waits on the first row. A press never goes to the newer request. A request sent earlier from the deck shows its late result. The states of requests and asks are kept apart, so request 5 and ask 5 never mix.
 
@@ -214,8 +254,8 @@ A key is a run of one automation that is enabled, not removed, parsed, confirmed
 |---|---|
 | The automation has an active run | Opens the run on the Mac; needs no switch or key |
 | The switch is off | **Turn on in Settings** for 2 s, and the app comes forward |
-| The key is not read yet | **Allow on Mac**, nothing is sent |
 | Watchtower does not run | **Not sent** |
+| The app does not give the key | **See Mac** for 2 s, and the app comes forward |
 | `confirm: true` and no start form | **Run? Press again** for 5 s; the second press sends `confirmed` 1 |
 | Else | Sends `confirmed` 0; a recipe with a start form opens the form on the Mac |
 
@@ -228,7 +268,7 @@ A key is a run of one automation that is enabled, not removed, parsed, confirmed
 | A run that waits | **Waits** |
 | A run ends | **Done** or **Failed** for 2 s; the end of a dry run shows nothing |
 
-A sent press is forgotten after 10 minutes: a later run or refusal is not counted as its result. A lock forgets every state but **Allow on Mac**. While **Run? Press again** shows, a press on any other key ends it and does its own work.
+A sent press is forgotten after 10 minutes: a later run or refusal is not counted as its result. A lock forgets every state. While **Run? Press again** shows, a press on any other key ends it and does its own work.
 
 ## A locked or sleeping Mac
 
@@ -240,7 +280,7 @@ A sent press is forgotten after 10 minutes: a later run or refusal is not counte
 ## Tests
 
 - `make deck-test` (Node 24+; CI job "Deck Plugin"). `UPDATE_SNAPSHOTS=1 make deck-test` rewrites the SVG screens in `streamdeck/testdata/`.
-- `make test-swift FILTER='StreamDeck|UnsavedCommentReport|QuickRunCenter'`: messages, key store, receiver, approval, permission requests, automations, the workbench values, the helper script, unfinished comments, switch, delivery.
+- `make test-swift FILTER='StreamDeck|UnsavedCommentReport|QuickRunCenter'`: messages, key store, key socket, peer check, receiver, approval, permission requests, automations, the workbench values, the helper script, unfinished comments, switch, delivery.
 - `StreamDeckDeliveryTests` is the one test that puts a press on the real notification bus, from `post.jxa` to the stored answer or decision. It is **skipped when `CI` is set**, so it must pass on a Mac with a login session: `make test-swift FILTER=StreamDeckDeliveryTests`, and check that it reports as passed, not skipped. It uses its own notification name, so a running Watchtower never hears it.
 
 Not checked by hand yet: a real press by the owner on a deck against the installed app, of an option, of **Approve**, of **Allow** or **Deny**, or of an automation. The owner chose to wait for the release (ask #3080).
@@ -262,9 +302,9 @@ Not checked by hand yet: a real press by the owner on a deck against the install
 - The deck does not check field types inside a ledger, open items, a payload or the reviewer's result. For such a broken row it can show **Approve**; the Mac refuses it.
 - A press refused at the last check (switch off, too old, locked) may already have saved the owner's typed Fix comments. No answer is written.
 - Age, lock and unfinished text are checked up to the hand-over to the app's own answer path, not again inside it, the same as for a click on the Mac.
-- macOS asks for the key once after each start of the Stream Deck software.
-- Any local process can post the notification, so it can fill the log and cause Keychain reads; it cannot write an answer, an approval or a decision, or start an automation, without the key.
-- It does not protect against a malicious program running as the owner: it can change the plugin's files, read its memory or trick the owner into pressing Allow (AGENT-07's stated limit).
+- Any local process can post the notification, so it can fill the log; it cannot write an answer, an approval or a decision, or start an automation, without the key.
+- It does not protect against a malicious program running as the owner that changes the plugin's files or reads its memory, restarts the Stream Deck software with a changed environment (`NODE_OPTIONS`), or is another Stream Deck plugin that rewrites its arguments to pass check 3 (AGENT-07's stated limit). The parent is read by pid, so a parent that ends and whose pid is reused between the two reads is not covered. A program that passes the checks these ways leaves no line in Settings.
+- The refusal line is in Settings only, and the app comes forward only when the refused program is the plugin itself.
 - A press accepted in time whose database write itself takes more than 4 s can be saved after the deck says `Not sent`; once `Not sent` is over, the deck does not show that result, and the ask just leaves it. A second press cannot overwrite it.
 - The signed message names no workspace. The app keeps the workspace it opened at launch, and the plugin reads the current `active_workspace`. If that is changed outside the running app, a press is refused unless an open ask in the app's workspace has the same ask id and project, and the same question id and label at that index (a Quick ask) or the same document type and title (a ready review); this lasts until Watchtower restarts. A permission decision is refused then unless the app's workspace has, as the newest pending request of the same session id, the same request id, tool name and summary. An automation starts only if the app's workspace has one with the same id, label and confirmed recipe; the run is then in the app's workspace.
 - Wide characters without a measured width (arrows, for example) can run off a key; emoji and Chinese, Japanese and Korean letters are handled.
@@ -276,23 +316,6 @@ Not checked by hand yet: a real press by the owner on a deck against the install
 On a real deck, with the installed app:
 
 - A press of an automation: without a form, with **Run? Press again**, and with a start form.
-- A plain **Allow** press keeps `streamDeck.keyID`.
-- What the real **Always Allow** button writes to the key's access list.
+- The first press after a start of the Stream Deck software, against the installed app: no dialog, and the key given to the plugin.
 - A full sleep and a lock.
 - Elgato's own sleep timer.
-
-## Keychain check
-
-Checked by hand on 2026-12-25, macOS 27.0.1 (26A434), before any product code (Gate G1 of `docs/superpowers/plans/2026-12-25-stream-deck-answers.md`). A small command-line app signed with the app's Developer ID identity added a login keychain item the way the app does; `/usr/bin/security find-generic-password -w` read it, as the plugin does.
-
-| Read by | The owner pressed | Result |
-|---|---|---|
-| `security` | Allow, five reads in a row | the key each time, exit 0, after 10–18 s |
-| `security` | Deny | no key, exit 128 |
-| the app that added the item, no dialog allowed | — | the key |
-| a second version of that app, same signature (an app update) | — | the key |
-| a program with another signature, no dialog allowed | — | refused, `-25293` |
-
-- Allow is good for one read: `security` was still not in the item's access list after three reads, so macOS asks again each time. Always Allow was not tested here; it would let every process that runs `security` read the key, so the app replaces such a key (see [The key's life](#the-keys-life)).
-- The access list was read on 2026-12-27 in a throwaway keychain file, with the calls `LoginKeychain.isOpenToOthers` makes and dialogs switched off. A fresh item: encrypt, every program; decrypt, derive, export, MAC and sign, one program; change the list, none. That is not open. The same with `/usr/bin/security` added: two programs on the second entry, so open. What the **Always Allow** button itself writes was not checked.
-- The first four Allow reads were meant to include a Deny; the owner reported pressing Allow in them. The dialogs were seen by the owner, not recorded by the check.

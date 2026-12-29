@@ -155,8 +155,10 @@ plugin's memory leaves none.
 
 **Proposed amendment to AGENT-07** (`docs/inventory/agent-actions.md`), approved with this spec: in "The Stream
 Deck (off by default)", "a valid HMAC under the key in the login keychain" becomes "a valid HMAC under a key the
-app keeps in memory and gives only to the installed plugin run by the Stream Deck software". No guard is
-relaxed or renamed.
+app keeps in memory and gives only to the installed plugin run by the Stream Deck software". The guard
+`testAgent07_AMessageSignedWithAnOpenedKeyIsRefused` is retired, because no Keychain item or access list exists
+any more, and `testAgent07_AMessageSignedWithAnEarlierLaunchsKeyIsRefused` replaces it (ask #3397). No other
+guard is relaxed or renamed.
 
 ## 10. Existing tests
 
@@ -165,7 +167,7 @@ Found by grep for `find-generic-password`, `isOpenToOthers`, `Always Allow`, `St
 
 | Test | What happens |
 |---|---|
-| Inventory guards `testProj12_…` (two), `testProj21_…` (two), the AGENT-07 and AUTO-09 guards in `StreamDeckAnswerReceiverTests`, `StreamDeckApprovalTests`, `StreamDeckPermissionTests`, `StreamDeckAutomationTests` | Do not fail: they use `FakeStreamDeckKeychain`, which becomes a fake key source with the same key. No assertion changes. |
+| Inventory guards `testProj12_…` (two), `testProj21_…` (two), the AGENT-07 and AUTO-09 guards in `StreamDeckAnswerReceiverTests`, `StreamDeckApprovalTests`, `StreamDeckPermissionTests`, `StreamDeckAutomationTests` | Do not fail: they use `FakeStreamDeckKeychain`, which becomes a fake key source with the same key. No assertion changes. One exception (ask #3397): `testAgent07_AMessageSignedWithAnOpenedKeyIsRefused` is retired with the access list it tested, and `testAgent07_AMessageSignedWithAnEarlierLaunchsKeyIsRefused` replaces it. |
 | `StreamDeckKeyStoreTests` (16) | The 11 about the Keychain item, its access list and the replacement go with the removed code. The 5 about the key id and the switch stay, rewritten for a key in memory, and two are added for the old item (§8). They are not inventory guards. |
 | `StreamDeckAnswerReceiverTests`, `StreamDeckAutomationTests`: the cases that name **Always Allow** (a replaced key is `keyUnreadable`) | Removed with `replaced`; `keyUnreadable` stays for "no key". |
 | `StreamDeckSectionTests`: the caption | Updated to the new caption; adds the "Could not start" line. |
@@ -201,3 +203,5 @@ history line), `docs/design/mockups/stream-deck-bench-screens/index.html` (the *
   — my call, in the plan (ask #3382).
 - Another Stream Deck plugin the owner installed is not kept from the key (§5) — my call: nothing the app can
   read tells it apart, and it can already change our plugin's files.
+- ask #3397: the guard `testAgent07_AMessageSignedWithAnOpenedKeyIsRefused` is retired and replaced by
+  `testAgent07_AMessageSignedWithAnEarlierLaunchsKeyIsRefused` (§9, §10).
