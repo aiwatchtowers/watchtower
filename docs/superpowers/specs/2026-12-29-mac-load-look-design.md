@@ -157,7 +157,7 @@ It is a preference of this app's window, not of the daemon, so it is not in `con
 | Test or check | Fails? | Fix |
 |---|---|---|
 | `internal/config` `TestConfig_MacLoadDefaults` | **Yes**: asserts an absent block is off | Assert on for an absent block, and off for an explicit `false` |
-| `cmd/mac_load_daemon_test.go` | No: every case writes the value | Run `go test ./cmd -run MacLoad` once |
+| `cmd/mac_load_daemon_test.go` | **Yes**: `TestSyncDaemon_TowerAnswersMacLoad` writes no `mac_load` key and expects `{"enabled": false}` | The test writes `mac_load: enabled: false` into its config; its assertions do not change. Run `go test ./cmd -run MacLoad` once |
 | `internal/hub/...` mac load tests | No: they inject the service | Run the touched packages once |
 | `MacLoadPresentationTests` | **Yes** where tray text helpers change | Update with the new helpers; add level, bar and stats cases |
 | `MacLoadModelTests.testTheSwitchSurvivesASaveAndAReloadAndLeavesOtherKeys` | **Yes**: three assertions (`macLoadEnabled` is false "off by default", `savedMacLoadEnabled` is false after the flip, `hasUnsavedEdits`) | Rewritten as `testTheSwitchIsOnByDefaultAndOffSurvivesASave`: on with no key, flip to off, the saved value stays on until Save, then `enabled: false` on disk and after a reload; the other keys are kept as before |
