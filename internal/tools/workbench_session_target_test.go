@@ -240,6 +240,7 @@ func TestSetSessionTarget_WarnsOutsideTheGoal(t *testing.T) {
 	for name, stmt := range map[string]string{
 		"not armed":            `DELETE FROM watchman_arming`,
 		"armed without a goal": `DELETE FROM watchman_goals`,
+		"nearest goal reached": `UPDATE watchman_goals SET reached_at = '2026-12-11T09:00:00Z'`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			fx := seed(t)
