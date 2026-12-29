@@ -66,9 +66,9 @@ Watchman is one **observer and coordinator** of the sessions under a goal. It wr
 | D31 | A decision the owner states in the Watchman chat is recorded with his words and counted in Decisions | ask #3402 (mockup state 5) |
 | D32 | A goal carries a merge rule narrower than the project's, set by the owner in the panel's Merging row; the merge step and the guard hook obey it, not the instruction's text. Watchman may narrow it in the owner's turn; only the owner widens it | the owner's comments on ask #3403 ("Merge в main блокирует сама настройка, а не текст инструкции"), ask #3406 (the menu), the session's decision #886 |
 | D33 | The links from a criterion to its tasks are written by Watchman (start turn and later), not by the owner; the panel has no control for them | this spec, from D24 and "prefer simple designs" — the owner sees it here |
-| D34 | A sub-session is handed over with its parent, at any depth, inside one workbench. The twin answers its asks and decides its permission requests as in the main session. A test proves that an ask and a permission request of a sub-session reach Watchman and are decided by the main session's rules. It gets no right to merge, start or close anything through its parent (Owner's choice A). The rule is 4.3a; it replaces the last sentence of D16 | conversation (the owner's report that sub-sessions are not answered, and the test); how it works, 4.3a, is this spec's, with four owner's choices A–D — **waits for the owner's approval, no code before it** |
+| D34 | A sub-session is handed over with its parent, at any depth, inside one workbench. The twin answers its asks and decides its permission requests as in the main session. A test proves that an ask and a permission request of a sub-session reach Watchman and are decided by the main session's rules. It gets no right to merge, start or close anything through its parent (choice A). The rule is 4.3a; it replaces the last sentence of D16 | conversation (the owner's report that sub-sessions are not answered, and the test); how it works, 4.3a, with its choices A–D as recommended — approved, ask #3445 |
 | D35 | On the iPhone the Watchman chat is its own screen. The session screen keeps the goal card and gets a row "Chat with Watchman"; the chat does not live in the goal sheet | ask #3439 |
-| D36 | The Mac takes a message from the iPhone's Watchman chat at once: the send does not wait for the running turn. How it is stored and run, 6.3, is this spec's, with the owner's choices E and F of 6.5 — **the change of CHAT-01 waits for the owner's approval, no code of 6.3 before it** | ask #3439 |
+| D36 | The Mac takes a message from the iPhone's Watchman chat at once: the send does not wait for the running turn, nor for the preparation of the prompt. How it is stored and run, 6.3, is this spec's, with the owner's choices E, F and G of 6.5 — **the change of CHAT-01 waits for the owner's approval, no code of 6.3 before it** | ask #3439 |
 | D37 | The word for a message the Mac has is "Received", in the shared text, so that all chats say the same | ask #3439 |
 
 ## Part 1 — it reads everything (#3951)
@@ -474,7 +474,7 @@ The phone reads "has its own arming" as "armed, and the covering target is 0". A
 | `TestWatchmanTwinPhase_BindsHelpersBeforeTheScan` | green, but no longer proves the order: the ask is queued without the binding | gains an assertion on the bound target |
 | `TestPruneWatchmanArming_*`, `TestPruneWatchmanTakebacks`, `TestUndoTakeBack_*`, `TestHubWatchmanUndoTakeBack_*`, `TestHubWatchmanTakeBack_StoresUndoCopy`, `TestWatchmanArm_UndoTakeBack`, `TestWatchmanDisarm_SessionStoresUndoCopy`, `TestWatchmanArmedSession_ReadsOneSession`, `TestWatchmanSessionsUnderArmedTargets`, `TestWatchmanItemArmed_SessionsTargetCovers`, `TestWatchmanCoveringTarget_BoundedBySession`, `TestTwin_HandoverStartNeedsTheDestinationArmed`, `TestStartFromGoal_SubSessionLimits` | expected green | none |
 
-**Inventory.** These sentences change only with the owner's approval of this section:
+**Inventory.** The owner approved the change of these sentences with this section (ask #3445):
 
 - **WATCHMAN-04**, today: "the twin decides only for a session that is armed itself or lies under an armed target". After: "the twin decides only for a session that is armed itself, lies under an armed target, or is a sub-session, at any depth and in the same workbench, of a session so covered; through its parent it gets no merge, start or closing". The title, the list of writers and "Why locked" stay.
 - **PROJ-13**, today: "the session is not handed to Watchman (armed directly or via a target". After: "(armed directly, via a target or through its parent session".
@@ -482,7 +482,7 @@ The phone reads "has its own arming" as "armed, and the covering target is 0". A
 
 These keep their text, but now reach more sessions: WATCHMAN-04 ("The guard hook and the `pre-push` check are pass-through for a session or worktree that is not armed"), WATCHMAN-01 (the limits hold in every covered session), the brief line of an armed session, the queued `permission` item, and PROJ-14 ("in a session handed to Watchman (armed), a third gate follows the two above"). PROJ-14's sentence on a sub-session's own target stays true: "A sub-session with its own target is gated (gate 1) on that target's subtree only, never its parent's". PROJ-12 is not touched.
 
-**Owner's choices** (the owner decides them with this section)
+**Owner's choices** (approved as recommended, ask #3445: A — no merge, start or close through the parent; B — a sub-session is released only with its parent; C — the `ask_only` half of the test is removed; D — a helper gets the same checks). The text below is kept as the record of what was offered.
 
 - **A. What the parent does not give.** Proposed: through its parent a sub-session gets answers, permission decisions and checks, but no merge, start, restart, stop or close. This includes the check-in, which runs on a timer without the owner: it may write to a sub-session and answer its ask; it may not stop, close or restart it. The alternative is one rule for everything: then Watchman could merge a sub-session's work on a target the owner did not hand over. Recommended: as proposed.
 - **B. One sub-session is not released alone.** Proposed: the owner takes back the parent, and a move of the sub-session to a target outside does not release it any more. The alternative is a mark "not with its parent" on one session: a new column and a new control. Recommended: as proposed, without the mark now.
@@ -644,12 +644,27 @@ Tests: guard `TestWATCHMAN01_GoalCapNarrowsTheMerge` (project `all`, cap `umbrel
 
 Plan Task 36. Mockup: `docs/design/mockups/watchman-chat-iphone/` (approved, ask #3439; D35–D37).
 
-**Why.** The owner reported three problems: with the keyboard open almost no chat is visible; a sent message is processed for a very long time; the sent text shows again after the send. The causes, read from the code:
+**Why.** The owner reported three problems: with the keyboard open almost no chat is visible; a sent message is processed for a very long time; the sent text shows again after the send. The causes below were **read from the code; nothing was timed** on a phone or a Mac. 6.3 adds the timing that shows afterwards how long the Mac takes to start an answer and how long the model takes.
 
-- **The wait.** `ChatComposerModel.queuesSend` holds a message in the phone's memory while any turn has the chat, and a check-in can have it for its 15 min lease. With no turn running, `tuneTurn` (`internal/hub/actions/handlers/tune.go`) answers only after the child has prepared the prompt and written the owner row.
-- **The text.** The bubble appears at once (`startProvisional`), the field is emptied only on `.applied`, so both show the text. A queued text also returns to the field when the running reply fails or the owner leaves the chat.
+- **The room.** The goal card and the field keep their height, so only the feed shrinks: `TuneChatPane.screen` (`InboxTuneSheet.swift:222–229`) is a `VStack` of the header and the chat, and nothing in it scrolls or shrinks the header. "Jump to latest" lies on the text because it is an overlay (`ChatFollowingScroll.swift:619–639`).
+- **The header over the buttons: not found, not reproduced.** A second reading gave two candidates and no proof. (1) With the keyboard open the fixed parts (the card, the notices, proposals up to 376 pt high, the field) are taller than the space left; a `VStack` that does not fit grows over both edges, so its top goes under the navigation bar. (2) The opaque band at the top of the feed (`BottomUpScroll.swift:88–97`) ignores the safe area. 6.1 removes the conditions of both: above the feed only one 44 pt line stays, with no card, no `WatchmanLines` and no close status, and a test holds that layout with the keyboard open. If the overlap still shows after that, it is a new report, not a finished item.
+- **The wait, a busy chat.** `ChatComposerModel.queuesSend` (`ChatComposerModel.swift:324`) holds a message in the phone's memory while any turn has the chat. A check-in can have it for its 15 min lease (`internal/db/watchman_checkin.go:23`).
+- **The wait, a free chat.** `tuneTurn` answers only when the child has started (`internal/hub/actions/handlers/tune.go:428`). The child takes the turn lock (`cmd/ai_query_compose.go:404–491`), prepares the whole prompt (`:495–549`), and only then writes the owner row and reports `started` (`cmd/ai_query_persist.go:82–132`).
+- **The text.** The bubble appears at once (`ChatComposerModel.swift:357`, `startProvisional`), the field is emptied only on `.applied` (`:386`), so both show the text. A queued text also returns to the field when the running reply fails or the owner leaves the chat (`:523`, `:532`).
 
-**Not here.** Confirming a message before the prompt is prepared when nothing runs (a free chat starts as today); the Mac's chat; the Inbox Tune chat and the main chat, except the shared word of 6.4; the goal sheet, Progress and the ⋯ menu's entries; how a check-in is scheduled or locked.
+**What changes for the owner**
+
+- The chat has its own screen. From the session screen it is one tap more than today.
+- After a send the field is empty at once.
+- A text message is confirmed at once, also when Watchman is busy or still prepares the answer. After that you can lock the phone or close the app. The answer itself is not faster: the Mac prepares the same prompt.
+- Watchman's next check waits until your message is answered. A check that already runs is not cut, so a message can still wait for the rest of it, up to 15 minutes.
+- **Stop** ends only the running answer. Messages that wait on the Mac stay there and run next; today Stop, or an answer that fails, puts them back into the field (`ChatComposerModel.swift:523`). With choice G (a) each one has its own Take back.
+- A message that the Mac has runs even when you leave the chat or take the session back. Today it returns to the field when you leave.
+- If a message was too old for Watchman to act on, a line under it says so. Today nothing says it.
+- If the Mac cannot start a message, its text comes back to the field with the reason. Its files do not; attach them again.
+- "Tower picked it up" becomes "Received" in every chat, the Mac's too.
+
+**Not here.** A faster answer (a smaller prompt, a warm process); the Mac's chat; the Inbox Tune chat and the main chat, except the shared word of 6.4; the goal sheet, Progress and the ⋯ menu's entries; how often a check-in runs.
 
 ### 6.1 The chat is its own screen (D35)
 
@@ -660,7 +675,7 @@ Plan Task 36. Mockup: `docs/design/mockups/watchman-chat-iphone/` (approved, ask
 
 Failure: the session is taken back while the chat is open — the chat screen closes to the session screen, which shows the workchat as today; the draft is kept as on any leave. The goal's record is missing for a moment — the header keeps the last goal line and the chat stays (`newChatKey`). A fold on a two-column phone — the push is kept by the navigation (`localPush`) and comes back.
 
-Tests: `WatchmanChatScreenTests` (new, phone): `testSessionScreenShowsCardRowAndJournal`; `testRowOpensTheChatAndTheSessionScreenStartsNone`; `testHeaderIsOneLineWithTheKeyboardOpen` (the parts above the feed are the goal line only, 44 pt); `testDetailFromTheChatGoesBackToTheChat`; `testInChatFromAnyScreenOpensTheChat`; `testTakenBackClosesTheChatAndKeepsTheDraft`; `testAFoldKeepsTheChatOpen`; ChatUI `ChatFeedJumpStripTests.testStripTakesItsOwnSpaceOnlyAboveTheEnd` and `.testDefaultStyleKeepsTheOverlay`; `make mobile-shots` compared with the mockup.
+Tests: `WatchmanChatScreenTests` (new, phone): `testSessionScreenShowsCardRowAndJournal`; `testRowOpensTheChatAndTheSessionScreenStartsNone`; `testHeaderIsOneLineWithTheKeyboardOpen` (the parts above the feed are the goal line only, 44 pt); `testNothingAboveTheFeedOverlapsWithTheKeyboardOpen` (hosted in a window of 375 × 667 pt and of 320 × 568 pt, the smallest phone with a zoomed display, with the keyboard's height, two proposals and a notice: the goal line starts at the lower edge of the navigation bar, and the frames of the line, the feed and the field do not cross); `testDetailFromTheChatGoesBackToTheChat`; `testInChatFromAnyScreenOpensTheChat`; `testTakenBackClosesTheChatAndKeepsTheDraft`; `testAFoldKeepsTheChatOpen`; ChatUI `ChatFeedJumpStripTests.testStripTakesItsOwnSpaceOnlyAboveTheEnd` and `.testDefaultStyleKeepsTheOverlay`; `make mobile-shots` compared with the mockup.
 
 ### 6.2 The field after a send
 
@@ -674,7 +689,7 @@ A send that fails shows its text in the field again, once, with "Couldn't send t
 | `ChatComposerModel` | cuts the sent part on `applied`; returns a text on a refusal | `applied` cuts only the sent part; a refusal cuts nothing |
 | `InboxTuneSession.adopted`, `draftChanged` | the chat opens | the kept draft fills an empty field only; an owner's edit made before it wins |
 | `ChatSendCoordinator` (`settle`, `restore`, `recover`) and `ChatsCenter.keepLateReturn` | a send settles while its screen is closed, or after a relaunch | keyed by the client key: a send that was applied is taken out, one that was refused is put back once |
-| The late failure of 6.3 (new) | the feed shows a failed taken message of this phone | same key rule; put ahead of what is typed |
+| The late failure and Take back of 6.3 (new) | the feed shows a failed taken message of this phone; the Mac confirms a Take back | same key rule, by the turn id; put ahead of what is typed |
 
 | Case | What happens | Test (`WatchmanSendTests`, phone, unless named) |
 |---|---|---|
@@ -687,43 +702,84 @@ A send that fails shows its text in the field again, once, with "Couldn't send t
 
 ### 6.3 The Mac takes a message at once (D36)
 
-**The rule.** A `tune_turn` with mode `send` in a **Watchman goal chat** is never refused because a turn runs. When the chat is free it starts as today. When it is not, the Mac stores the message, answers `applied`, and runs it next. Edit, Regenerate and every Inbox Tune chat are still refused with `conversation_busy`.
+**The rule.** In a **Watchman goal chat** a `tune_turn` with mode `send` is never refused because a turn runs.
 
-**What is stored.** One table in the main database, `chat_taken_turns` (migration 00288, or the next free number): `turn_id` (primary key, `hub-<client_key>`), `conversation_id` (foreign key, `ON DELETE CASCADE`), `device`, `text`, `attachment_ids`, `sent_at`, `taken_at`, `error` (empty while it waits). The main database, because it is encrypted and the row goes with its chat (Clear, a deleted target). `chat_queued_drafts` is not used: it is a draft of the Mac's own composer, one per surface, without a key, a device or files.
+- **Text only:** the Mac always stores the message first, answers `applied`, and starts it at once when the chat is free. The answer to the phone does not wait for the child or the prompt (`Tune.Start`, `tune.go:428`).
+- **With files, the chat is free:** it starts as today, because the child checks the files before the owner row is written; a file it cannot use is refused at once and the phone keeps the text and the files.
+- **With files, the chat is not free:** stored and answered `applied`. Before that the Mac checks that the files are there; a missing one is refused at once, as today.
 
-**Taking.** In `tuneTurn`, under the existing `tuneConversationLock`:
+Edit, Regenerate and every Inbox Tune chat keep today's path and are still refused with `conversation_busy`.
+
+**What is stored.** One table in the main database, `chat_taken_turns` (migration 00288, or the next free number): `turn_id` (primary key, `hub-<client_key>`), `conversation_id` (foreign key, `ON DELETE CASCADE`), `device`, `text`, `attachment_ids`, `sent_at`, `taken_at`, `attempts`, `error` (empty while it waits). The main database, because it is encrypted and the row goes with its chat (Clear, a deleted target). `chat_queued_drafts` is not used: it is a draft of the Mac's own composer, one per surface, without a key, a device or files.
+
+**Taking.** In `tuneTurn`, under the existing `tuneConversationLock` (`tune.go:353`):
 
 1. Look for the turn id among the taken messages and the chat's rows, in one read. Found: `applied`, `already: true`.
-2. The chat already has a waiting message, or its turn lock is held (`Tune.Held`): store and answer `applied`.
-3. Else `Tune.Start` as today. If it answers "busy" or `ErrTuneFull` (somebody took the lock, or two children run already): store and answer `applied`.
+2. Text only, or the chat has a waiting message, or its turn lock is held (`Tune.Held`): store the message and the model pick in one short transaction, answer `applied`, wake the drain.
+3. Else (files, a free chat) `Tune.Start` as today. If it answers "busy" or `ErrTuneFull` (somebody took the lock, or two children run already): store and answer `applied`.
 
-`applied` for a stored message has no owner row yet, so `owner_message_id` is 0. At most five messages wait in one chat; the sixth is refused with `conversation_busy` and its text comes back.
+`applied` for a stored message has no owner row yet, so `owner_message_id` is 0. The model pick belongs to the chat, as today: a pick made with a later message also applies to the ones that wait.
 
-**Running.** The hub looks at the waiting messages on its 5 s tick (`chatTickEvery`), when a child ends, and when it starts. For each chat it takes the oldest waiting one, if the lock is free, and calls the same `Tune.Start` with the stored turn id. One start per chat at a time, in its own goroutine, without `tuneConversationLock`: a new send in that moment sees the waiting message (step 2) and does not wait for the start. The text goes to the child on stdin and the phone's grants are read at the start, as for every hub turn.
+At most **five** messages wait in one chat; the sixth is refused with `conversation_busy` and its text comes back with "Five messages wait for Watchman already. Send this one later." Five is a default the owner may change (one constant): each waiting message costs a full turn, so the limit stops a pile that nobody reads, and five is more than one check of 15 min normally collects.
 
-**The hand-over from "taken" to "row" is one transaction:** the child deletes the taken row in the transaction that writes the owner row (`writeOwnerRowTx`). So a message is either waiting or in the chat, never both and never neither.
+**Running (the drain).** One function in the handlers, `DrainTakenTurns`. The hub calls it when a message is stored, when a child ends, on its 5 s tick (`chatTickEvery`, `internal/hub/chat_wiring.go:41`) and when it starts. For each chat it takes the oldest waiting message, if the lock is free, and calls the same `Tune.Start` with the stored turn id and a flag that says "taken" (no content on argv, CHAT-04). One start per chat at a time, in its own goroutine, without `tuneConversationLock`, so a new send never waits for a start. The text goes to the child on stdin and the phone's grants are read at the start, as for every hub turn.
 
-**What the phone gets.** Two new fields of `tune_feed`, both unknown to the phone otherwise:
+**The hand-over from "taken" to "row" is one transaction:** a child started with the flag deletes the waiting row in the transaction that writes the owner row (`writeOwnerRowTx`, `internal/chatstore/embedded.go:274`). If the row is gone (taken back, or the chat was cleared), it writes nothing and ends. So a message is either waiting or in the chat, never both; and it is in neither only after the owner removed it.
+
+**A check-in yields.** A check-in's child, under the turn lock and before it prepares anything (`composeLocked`, `cmd/ai_query_compose.go:495`), looks for a waiting message taken in the last 30 minutes. If there is one, it ends as `conversation_busy`. The daemon already handles that word: the slot is tried again after 5 min, with no failure counted (`internal/daemon/watchman_checkin.go:189`, `internal/db/watchman_checkin.go:29`). So a check never starts ahead of such a message; a message that arrives after that look waits for this one check only. The 30 minutes keep a hub that is off from stopping the checks for ever.
+
+**The age of a message (choice F (b)).** The rule `PhoneTurnMaxAge` (10 min, `internal/orchestrator/access.go:48`) stays as it is. The drain hands the child the send time moved forward by the time the Mac held the message, so only the time on the way to the Mac counts. A message held for more than 30 minutes (the Mac slept, the app was off, a long queue) gets no such shift and may only read.
+
+**The owner sees when a message was only read.** Today nothing tells him: only the model gets the refusal (`access.go:190`). The record marks an owner's message whose turn was too old when it started, read from the turn's own access row (`orchestrator_turns.sent_at` and `created_at`), and the phone shows a line under it: "This message waited too long, so Watchman only read it. Send it again if it still counts." This line comes with every option of F, for every turn of this chat.
+
+**Take back (choice G (a)).** Under a waiting message of this phone: "Take back". The phone sends `tune_cancel` with the turn id and the new param `waiting: true`; the Mac deletes the row only when it still waits and this phone sent it. Then the text is in the field again, ready to edit. If the owner row is in the chat already, the Mac answers `already: true`, the message stays there and its reply goes on. If there is neither a waiting row nor an owner row, the answer is the same as for a deleted one: so a repeated request is safe after a lost answer. The button shows only after `applied`. Before it asks, the phone keeps the text and the turn id with the chat's draft, marked as "being taken back" and not shown in the field; it shows the text after the Mac's answer. Killed in between, it asks again; a message that is in the chat by then is dropped from the draft.
+
+**Stop.** The phone shows Stop only for a reply to its own message, as today (`TuneChatClient.swift:152–180`), and the hub refuses to stop a check-in (`tuneCancel`, `tune.go:644–677`). So during a check there is Send and no Stop. Stop on a running reply ends that reply; the waiting messages stay on the Mac and the next one starts.
+
+**The session is taken back, or the goal is reached, while a message waits.** The chat belongs to the target, not to the hand-over, and neither act deletes it (`tuneChat`, `tune.go:704`, asks no arming). The message runs as one sent just before would: with the goal as it is stored and the rights of this phone (`Access.Allows`, `internal/orchestrator/access.go:179`). It is the owner's own message, so it may still act: only a check-in is bound to the hand-over (`armedScope`, `internal/orchestrator/checkin_gate.go:113`). To stop it, the owner takes the message back before he takes the session back. The phone shows the workchat after a take back, so the answer is read on the Mac, or on the phone when the session is handed over again. A late failure needs no open screen: the phone asks for the record by the chat's id when it opens the session, and the text goes to the kept draft of that chat.
+
+**What the phone gets.** Three new fields of `tune_feed`; an older phone ignores them:
 
 - `taken`: the chat's stored messages, oldest first, `{turn_id, text, created_at, started_by, error}`; `[]` when there are none, for a Watchman goal chat only. The feed and `taken` are read in one read transaction. `started_by` is the phone that sent it, as the record already says for a running turn. When the record is too large, older chat messages go first, as today; a taken text is never cut.
 - `checking`: the lock's holder is a check-in (its turn id starts with `checkin-`).
+- `read_only` on an owner's message: its turn was too old to act (above).
 
-A present `taken` tells the phone that this Mac takes messages: the phone then sends at once and queues nothing. The switch is a property of `ChatClient` with the default `false` (as `createsConversationOnTurn`), so no other chat's composer changes. An older Mac sends no `taken`: the phone queues as today. An older phone on a new Mac queues as today, and a send that meets a turn is taken instead of refused.
+A present `taken` tells the phone that this Mac takes messages: the phone then sends at once and queues nothing. The switch is a property of `ChatClient` with the default `false` (as `createsConversationOnTurn`), so no other chat's composer changes. An older Mac sends no `taken`: the phone queues as today.
 
-**A start that fails for good.** "Busy", "full", "stopping" and a timeout leave the message waiting. An unlinked phone's waiting messages are deleted. Any other error (the phone's Chat grant is off, a file is gone) is written to `error`, and the message is not tried again. The phone named in `started_by` puts the text into its kept draft, keyed by the turn id, and then sends the existing `tune_cancel` for that turn, which deletes the failed row; only the sending phone may. Files are not put back: the reason line says to attach them again.
+**An older phone on a new Mac** queues as today while a turn runs. Its send is taken, and it gets `applied` with `owner_message_id` 0, which it reads as "applied, no row yet" (`TuneChatClient.swift:445–450`): the field empties, and the bubble stays with its old word until the row is in the feed. It does not know `taken`: after a relaunch the message shows only when its turn starts, and a late failure is not shown there (a limit of v1, below).
+
+**A start that fails for good.** "Busy", "full" and "stopping" leave the message waiting and are not counted. A start that ends in another way without a word (a timeout whose child is gone, a child that died before the owner row) adds one to `attempts`; the third writes the error "couldn't start". An unlinked phone's waiting messages are deleted. Any other error (the phone's Chat grant is off, a file is gone or cannot be read) is written to `error` at once. A message with an `error` is not tried again. The phone named in `started_by` puts the text into its kept draft, keyed by the turn id, and then sends `tune_cancel` for that turn, which deletes the failed row; only the sending phone may. The line under the field is "Watchman couldn't start this message: <reason>." and, when it had files, "Attach the files again." The files themselves are not put back (a limit of v1).
+
+**Where the time went.** The hub records two more steps in its timing table (`latency_samples`, `internal/hub/state/latency.go:17–21`; sidecar migration 00024 or the next free number rebuilds the table with a wider CHECK, as `00018_latency_steps.sql` did): `taken_started`, from the store to the child's `started`, and `started_text`, from `started` to the first text of the reply (both events pass `tuneRunner.read`, `internal/hub/tune_runner.go:425`). Their `transport` is a new value, `mac`, because nothing travels in these steps and a restarted hub no longer knows how the message came. They hold a time and no content. The steps that exist begin when the Mac reads the action, so the way from the phone to the Mac is not timed; the phone shows it as "Sending…". `watchtower hub diagnostics` shows p50 and p90 of each step, so one can read afterwards whether the wait with the prompt or the model took the time.
 
 | Case | What happens | Test |
 |---|---|---|
+| A free chat, text only | `applied` before the prompt is prepared; the start follows at once, not on the tick | `TestTuneTurn_FreeWatchmanChatAppliedBeforeThePrompt` (`internal/hub/actions/handlers`; the fake start never ends), `TestTakenDrain_WakeStartsAtOnce` (no tick in the test) |
+| A free chat, with files | as today: a refused file keeps the text and the files | `TestTuneTurn_FilesOnAFreeChatStartAsToday`; the existing `TestTuneTurn_UnsupportedFileIsRefused` |
+| A busy chat, a file is missing | refused at once, nothing stored | `TestTuneTurn_MissingFileIsRefusedBeforeTaking` |
 | A check-in or a reply holds the chat | the message is stored and confirmed without waiting for the turn | `TestTuneTurn_WatchmanSendIsTakenWhileATurnRuns` (`internal/hub/actions/handlers`; the holder never ends in the test) |
 | Two sends during one turn | both stored, run in order | `TestTuneTurn_TakenMessagesRunOldestFirst` |
-| A sixth message | `conversation_busy`, nothing stored | `TestTuneTurn_SixthWaitingMessageIsRefused` |
+| A sixth message | `conversation_busy`, nothing stored; the text is back in the field with the line above | `TestTuneTurn_SixthWaitingMessageIsRefused`; `testSixthMessageComesBackWithItsLine` (`WatchmanSendTests`) |
+| A check-in starts while a message waits | the check-in gives way, is tried again after 5 min and counts no failure; a message taken more than 30 min ago does not stop it | `TestQueryCompose_CheckinYieldsToATakenMessage`, `TestQueryCompose_CheckinIgnoresAnOldTakenMessage` (`cmd`) |
+| The Mac held the message for 12 min | it may act: the time on the Mac does not count | `TestTakenDrain_HeldTimeDoesNotAgeTheMessage` (test clock) |
+| The Mac held it for more than 30 min, or it was more than 10 min on the way | it is answered, may only read, and the owner sees the line | `TestTakenDrain_HeldOver30MinReadsOnly`; `TestTuneFeed_ReadOnlyTurnIsMarked` (`internal/hub/slices/sources`); `testReadOnlyLineUnderAnOldMessage` |
+| Take back while it waits | the row is gone, the text is in the field once; only the sending phone may | `TestTuneCancel_TakesBackAWaitingMessage`, `TestTuneCancel_TakeBackIsTheSendersOnly`; `testTakeBackReturnsTheTextOnce` |
+| Take back while its child prepares the prompt | the first commit wins: the child finds no row and writes nothing, or the message is in the chat and stays | `TestQueryCompose_TakenRowGoneWritesNothing` (`cmd`); `TestTuneCancel_TakeBackAfterTheStart`; `testTakeBackAfterTheStartLeavesTheMessage` |
+| The phone is killed, or the Mac is away, during a Take back | the phone asks again; the text is in one place at the end | `testTakeBackSettlesAfterARelaunch`; `TestTuneCancel_RepeatedTakeBackIsTheSameAnswer` |
+| Stop on a running reply while messages wait | the reply stops, the waiting ones stay and run | `TestTuneCancel_StopLeavesWaitingMessages` |
+| A check runs | no Stop on the phone; a sent message waits under the line of 6.4 | `testNoStopDuringACheck` |
+| Take back of the session, or a reached goal, while a message waits | the turn runs once, with the stored goal and the phone's rights, and the answer is in the chat | `TestTakenDrain_RunsAfterTakeBack` (both cases) |
+| That message fails | the text is in the chat's kept draft | `testLateFailureAfterTakeBackIsKeptInTheDraft` |
+| An older phone sends to a new Mac | the bubble stays until the row comes, one bubble | `testAppliedWithoutAMessageIDKeepsTheBubble` |
 | Edit or Regenerate during a turn; an Inbox Tune send | refused as today | `TestTuneTurn_OnlyAWatchmanSendIsTaken`; the existing `TestTuneTurn_BusyWhenTheMacHoldsTheTurn` |
-| The lock is taken between the check and the start | stored | `TestTuneTurn_StartThatLosesTheLockIsTaken` |
+| A send with files: the lock is taken between the check and the start | stored | `TestTuneTurn_StartThatLosesTheLockIsTaken` |
 | The host closes after the store, before the answer | the resend finds the row: `already`, one message | `TestTuneTurn_ResendOfATakenMessage` |
 | The host closes with messages waiting | they run after the next start of the hub | `TestTakenDrain_RunsAfterARestart` |
 | The host closes while the child starts | before the owner row's commit the message still waits and runs again; after it, the taken row is gone and the turn ends as any dead turn does (CHAT-01) | `TestQueryCompose_TakenRowGoesWithTheOwnerRow` (`cmd`; a rolled-back transaction keeps the taken row and writes no message) |
 | The start times out and the child lives | the lock is held, nothing starts twice; if the turn already exists, the child writes nothing and the leftover row is deleted | `TestTakenDrain_TimeoutStartsNothingTwice` |
 | A start error that does not pass | `error` set, no second try | `TestTakenDrain_FinalErrorIsNotRetried` |
+| The child dies before the owner row, again and again | two more tries, then `error`; the later messages go on | `TestTakenDrain_ThirdFailedStartIsFinal` |
+| The timing cannot be written | the turn is not touched | `TestLatency_TakenSteps` (`internal/hub/state`; both steps are accepted, an unknown one is not), `TestTuneRunner_TimingErrorDoesNotStopTheTurn` (`internal/hub`) |
 | Busy again, runner full | still waiting, tried on the next tick (test clock) | `TestTakenDrain_BusyStaysWaiting` |
 | The phone was unlinked | its waiting messages are deleted, nothing runs | `TestTakenDrain_UnlinkedPhoneRunsNothing` |
 | The phone's Chat grant is off | not run; `error` says so | `TestTakenDrain_GrantOffFails` |
@@ -736,14 +792,22 @@ A present `taken` tells the phone that this Mac takes messages: the phone then s
 | An older Mac | the phone queues as today | `testWithoutTakenThePhoneQueues` |
 | The record is full | old messages go first, the taken text is whole | `TestTuneFeed_TakenTextIsNeverCut` |
 
-**Writers and races.** Writers of `chat_taken_turns`: `tuneTurn` (insert), the turn's child (delete with the owner row), the drain (sets `error`; deletes an unlinked phone's rows and one whose turn already exists), `tune_cancel` (deletes a failed one), and the delete of the chat.
+**Writers and races.** Writers of `chat_taken_turns`: `tuneTurn` (insert), the turn's child (delete with the owner row), the drain (sets `attempts` and `error`; deletes an unlinked phone's rows and one whose turn already exists), `tune_cancel` (deletes a failed or a taken-back one), and the delete of the chat (Clear, a deleted target, the undo of a first goal). The check-in only reads it.
 
 - **Two children for one message:** the turn lock lets one in, and the owner row's turn id lets it write once.
-- **A waiting message against a check-in:** the first at the lock wins. The hub tries within 5 s and a check-in that met a busy chat tries again after 5 min, so the message normally goes first. If a check wins, the message waits for one more check.
-- **A waiting message against the Mac's composer:** the first at the lock wins. The Mac's send is refused as today or the message waits.
-- **`tune_cancel` against the drain:** no race; the drain never takes a row with an `error`, and `tune_cancel` deletes no other.
+- **A waiting message against a check-in:** the message wins, whoever is first at the lock: a check-in that has it gives way. Only a check that began before the message was stored runs to its end.
+- **A waiting message against the Mac's composer:** the first at the lock wins. The Mac's send is refused as today, or the message waits for that one reply. Both are the owner's own words.
+- **Take back against the start:** the first commit wins, because both delete the same row; the child writes nothing without it.
+- **Take back against the drain's `error`:** both statements ask for an empty `error`. Whoever is second changes nothing; the text comes back in either case, once, by the turn id.
+- **The insert against Clear:** the chat's row is gone, so the insert fails; the phone gets its text back as for any deleted chat (`TestTuneTurn_TakingIntoAClearedChat`).
 
-Limits of v1: the Mac's chat does not show a waiting message until it runs; a waiting message cannot be taken back or edited; a phone that is never opened again leaves its failed row until the chat is deleted.
+**Limits of v1:**
+
+- Files of a message that was sent while the chat was busy do not come back with a late failure or a Take back; the line says to attach them again.
+- The Mac's chat does not show a waiting message until it runs.
+- A phone with an older app does not see a waiting message after a relaunch, and does not get the text of a late failure back. The row stays on the Mac and shows after the app's update.
+- A message that waits when the session is taken back still runs and may act, because it is the owner's own order. After the take back the phone shows the workchat, so its answer is read on the Mac.
+- A failed row of a phone that is never opened again stays until the chat is deleted.
 
 ### 6.4 "Sending…", "Received", "Thinking…" (D37)
 
@@ -752,7 +816,10 @@ Limits of v1: the Mac's chat does not show a waiting message until it runs; a wa
 | "Sending…" | the phone has no word from the Mac |
 | "Received" | the Mac's `received` echo came (`tune_turn` joins `ReceivedEchoKinds`), or the send is `applied` and its row is not in the feed, or the message is in `taken` |
 | "Thinking…" | its reply runs, as today |
-| "Watchman is finishing a check. It answers you next." | `checking` is set and a message is in `taken` |
+| "Watchman is finishing a check. It answers you next." | `checking` is set; under the oldest message in `taken`. It is true because no check starts ahead of that message (6.3) |
+| "This message waited too long, so Watchman only read it. Send it again if it still counts." | `read_only` is set on the message |
+
+A message sent by another phone of the owner shows the same bubble and line, without "Take back".
 
 "Received" is derived, not stored. Its sources are the echo, the `applied` answer and the `taken` entry; the furthest one wins and the line never goes back to "Sending…". The phone drops its own copy in `chat_outgoing` only on `applied`: an echo alone proves receipt, not storage. The phone's bubble goes when the `taken` entry with its turn id, or the row, appears.
 
@@ -760,7 +827,7 @@ The word changes in the shared `ChatProvisionalTurn.receivedLine`, so **every ch
 
 Failure: the host closes after the echo and before the answer — the line stays "Received", the resend after the reconnect settles it; if it is refused, the text comes back (6.2). An older Mac sends no echo for `tune_turn` and no `checking` — "Sending…" until `applied`, and no line about the check.
 
-Tests: `TestDispatcher_TuneTurnGetsAReceivedEcho` (`internal/hub/actions`); `TestTuneFeed_CheckingFollowsTheHolder` (a check-in's holder, an owner's turn, a free lock); `testReceivedFromEchoAppliedAndTaken`, `testReceivedNeverGoesBackToSending`, `testCheckLineOnlyWithAWaitingMessage`, `testEchoWithoutAppliedKeepsTheCopy` (`WatchmanSendTests`); `TuneWireTests` decodes a record with and without the two fields.
+Tests: `TestDispatcher_TuneTurnGetsAReceivedEcho` (`internal/hub/actions`); `TestTuneFeed_CheckingFollowsTheHolder` (a check-in's holder, an owner's turn, a free lock); `testReceivedFromEchoAppliedAndTaken`, `testReceivedNeverGoesBackToSending`, `testCheckLineOnlyWithAWaitingMessage`, `testEchoWithoutAppliedKeepsTheCopy` (`WatchmanSendTests`); `TuneWireTests` decodes a record with and without the three fields.
 
 ### 6.5 Guard tests and inventory of Part 6
 
@@ -769,6 +836,14 @@ Tests: `TestDispatcher_TuneTurnGetsAReceivedEcho` (`internal/hub/actions`); `Tes
 | `ChatComposerProvisionalTests` (the caption assertion, "Tower picked it up") | the old word | **fails**: the word is "Received"; the same assertion with the new literal |
 | `TestAllTablesExist`, `TestSchemaGolden`, `TestDesktopTestSchema`, the table classes of `internal/aoh/journal` (`classes.golden`) | no `chat_taken_turns` | **fail** until the new table is added to each list; nothing is relaxed |
 | `TestLIVE01_ReaderList` | a list of functions that read the chat tables | **fails** if a new function names `chat_messages` or `chat_conversations`: it is added with its reason |
+| `TestHubWatchmanChat_RoutesToGoalConversation` (`internal/hub/actions/handlers/watchman_chat_test.go:54`), `TestTuneTurn_RoutingStoredBeforeSpawn` (`tune_test.go:1142`) | a Watchman send starts inside the call; a full runner answers `conversation_busy` | **fail**: the full runner now gives `applied` and a waiting message. This is the change of choice E, nothing else: each case gains one call of the drain before it reads the start, the "full" case asserts `applied`, the stored row and no start; the routing and model-pick assertions stay |
+| `TestHubWatchmanChat_RetrySameClientKeyOneTurn` (`:144`) | a resend makes one turn | **fails** without a drain step between the two sends; gains that step, same assertions |
+| `TestHubWatchmanChat_PhoneApproveNeedsPermissions`, `…StartRefusals`, `…StartsTheShownGoalsChat` | grants, start | green |
+| `TestTuneTurn_WatchmanChatCarriesItsFiles`, `…UnsupportedFileIsRefused`, `…BlankTextNeedsFiles` (`tune_test.go:714–786`) | a Watchman send with files on a free chat | green, untouched: that path does not change |
+| `TestTuneTurn_EditResendIsOneTurn`, `…RegenerateResendIsOneTurn`, `…ModesRefused` | Edit and Regenerate | green |
+| `TestOrchestratorTurnOrigin_StalePhone`; `TestOrchestratorTurn_StaleQueuedTurnIsReadOnly`, `…StaleAtFullPrecision`; `TestWatchmanTurn_StalePhoneReadsOnly`, `…StaleTurnOnlyReads`; the exact `--turn-sent-at` in `internal/hub/orchestrator_runner_test.go:87` | the 10-minute rule | green with F (a) and (b): the rule and the runner are not touched, only the drain hands over another time. **F (c) fails them** |
+| `TestReceivedEchoBeforeHandler` and the two echo cases of `chat_test.go`, `watchman_test.go` (`internal/hub/actions`) | which kinds get an echo | green: they check single kinds |
+| `internal/hub/state/latency_test.go` (the CHECK refuses an unknown step), `columns_test.go`, `swift_file_test.go` | the timing table | green: two steps and one transport are added, the columns stay and an unknown step is still refused |
 | `testChat01DraftStaysUntilApplied`, `ChatComposerProvisionalTests.testProvisionalAppearsAtSend` | the model keeps the draft until `applied` | green, untouched |
 | `ChatComposerQueueTests` | the composer queues during a turn | green: the new property is `false` by default |
 | `TestTuneTurn_BusyWhenTheMacHoldsTheTurn`, `…ThirdConcurrentTurnIsBusy`, `…FailedStartWritesNothing`; `InboxTuneSheetTests` (busy, queued and kept-draft cases) | Inbox Tune chats | green: only a Watchman goal chat takes |
@@ -776,14 +851,14 @@ Tests: `TestDispatcher_TuneTurnGetsAReceivedEcho` (`internal/hub/actions`); `Tes
 | `TestQueryCompose_SecondTurnInOneConversationIsBusy`, `…ExistingTurnIdWritesNothing`, `…LockFreedWhenTheProcessDies` | the child's lock and turn id | green |
 | `ChatTablesWriteGuardTests` | no Swift write to a chat table | green: Swift does not write the new one |
 | `TestTuneFeed_RunningFollowsTheLock`, `…NoRunningReplyBeforeTheHolderWritesIt` | fields of the record | green |
-| `TestWATCHMAN04_*`, `TestWATCHMAN06_NoActingImports`, `internal/daemon/watchman_checkin_test.go` | the arming, the imports, the check-in's schedule | green: none of them is touched |
+| `TestWATCHMAN04_*`, `TestWATCHMAN06_NoActingImports`, `internal/daemon/watchman_checkin_test.go` | the arming, the imports, the check-in's schedule | green: the daemon already defers on `conversation_busy`; only the child gives that answer in one more case |
 | `ChatFeedOnePathTests`, `ChatFeedReadingPlaceTests`, `ChatReadingPlaceMacTests`, `ChatReaderSignalsTests` | the "Jump to latest" button | green: the strip is off by default and the label stays |
 | `WatchmanModeTests`, `WatchmanQuoteTests`, `TuneChatPaneRoutingTests`, `ChatTitleMenuPhoneTests`, `ChatReadingPlacePhoneTests`, `DuoFoldStateTests`, `SessionCloseHostedTests` | the phone's Watchman screen | expected green; a case that opens the chat through the session screen gains the tap on the row and keeps its assertions |
 
 **Inventory.** One contract changes, and only with the owner's approval of this section. **CHAT-01** gets an amendment for the Watchman goal chat on the phone:
 
 - today: a send refused because another turn holds the conversation "writes nothing" and "the phone gets `conversation_busy` and its text back"; "`applied`" means the engine wrote the owner row.
-- after: "In a Watchman goal chat a phone's send that meets a running turn is stored on the Mac (`chat_taken_turns`) and answered `applied`; `applied` then means the Mac has the message, and its turn runs next. The turn's child removes the stored message in the transaction that writes the owner row. If the turn cannot start, the text comes back to the phone that sent it, with the reason. At most five wait; more, an Edit and a Regenerate are refused as before. The Inbox Tune chat is unchanged." Guards named with it: `TestTuneTurn_WatchmanSendIsTakenWhileATurnRuns`, `TestTuneTurn_ResendOfATakenMessage`, `TestQueryCompose_TakenRowGoesWithTheOwnerRow`, `testLateFailureComesBackOnce`.
+- after: "In a Watchman goal chat a phone's text send, and a send with files that meets a running turn, is stored on the Mac (`chat_taken_turns`) and answered `applied`; `applied` then means the Mac has the message, and its turn starts as soon as the chat is free. The turn's child removes the stored message in the transaction that writes the owner row. If the turn cannot start, the text comes back to the phone that sent it, with the reason; files do not. The owner can take a waiting message back; its text returns to the field. At most five wait; more, an Edit and a Regenerate are refused as before. The Inbox Tune chat is unchanged." Guards named with it: `TestTuneTurn_WatchmanSendIsTakenWhileATurnRuns`, `TestTuneTurn_FreeWatchmanChatAppliedBeforeThePrompt`, `TestTuneTurn_ResendOfATakenMessage`, `TestQueryCompose_TakenRowGoesWithTheOwnerRow`, `TestQueryCompose_TakenRowGoneWritesNothing`, `testLateFailureComesBackOnce`, `testTakeBackReturnsTheTextOnce`. The sentence about Take back goes in only with G (a).
 
 No sentence of CHAT-04, WATCHMAN-04, WATCHMAN-06, LIVE-01 or AGENT-04 changes.
 
@@ -791,8 +866,14 @@ No sentence of CHAT-04, WATCHMAN-04, WATCHMAN-06, LIVE-01 or AGENT-04 changes.
 
 **Owner's choices**
 
-- **E. The change of CHAT-01 above.** Without it the Mac cannot take a message at once. Recommended: yes.
-- **F. A message that waited more than 10 minutes.** Today a phone's turn that starts more than 10 min after it was sent may only read (`PhoneTurnMaxAge`, `internal/orchestrator/access.go`). A check can last 15 min, so such a message is answered but does nothing by itself. Recommended: keep the rule; it protects from an old order carried out late.
+- **E. The change of CHAT-01 above.** (a) Yes. You gain: a sent message is safe on the Mac at once. You lose: "sent" no longer proves that the answer starts; a rare late failure brings the text back later, without its files. (b) No: the message waits on the phone as today, 36b and 36c are not built, and F and G fall away. Recommended: **(a)**.
+- **F. A message that waited more than 10 minutes.** Today a phone's message whose turn starts more than 10 min after the send may only read (`PhoneTurnMaxAge`), and nobody tells you. The rule protects from an old order that is carried out late, when things have changed. One check can take 15 min, so without a change some of your messages would be answered and nothing done. In every option you see the line of 6.4 when that happens.
+  - (a) Keep the rule as it is. Nothing is weakened; a message that met a long check only gets an answer, and you send it again.
+  - (b) Do not count the time the Mac held the message, up to 30 min. The guard for messages that were long on the way stays whole. Weaker in one point: an order can be carried out up to 30 min after the Mac got it, and Take back is your way to stop it.
+  - (c) A longer limit for every phone message. The simplest, but it weakens the guard also for messages that were stuck on the way, and changes its tests.
+
+  Recommended: **(b)**.
+- **G. A message that waits on the Mac.** Today it waits on the phone, and you can edit or remove it there. (a) "Take back" under the message; its text returns to the field, so an edit is Take back, change, send. A message whose answer has started stays. (b) No way back: smaller to build, but you lose what the phone's queue gives today. Recommended: **(a)**.
 
 ## Contracts and guard tests
 
@@ -871,23 +952,18 @@ Each task runs in its own worktree from the umbrella branch and names its packag
 | 33 | `watchman_decision_record` (with its seed row); Decisions count; the panel row | 5.7, D31 | the tests of 5.7 | 7 |
 | 34 | Migration `watchman_goals.merge_cap`; the CLI verb and the panel's menu; `watchman_instruction_set` param; the effective mode in the five readers (the guard hook in `cmd/workbench_watchman_guard.go` included); the Merging line | 5.8, D32 | the tests of 5.8, the new WATCHMAN-01 guards; `TestSubSession_GuardUsesTheParentsMergeCap` (4.3a); `make desktop-shots` of the menu compared with the mockup | 7, 37 |
 | 35 | Docs, guide page, inventory text of Part 5, the "stay green" list run once more | Contracts | the guard tests named above | 25–34 |
-| 36 | The Watchman chat on the iPhone: its own screen, the field after a send, the Mac takes a message at once (migration `chat_taken_turns`), the states of a sent message, docs and the CHAT-01 text. No code of 6.3 before the owner approves the change of CHAT-01 | 6.1–6.5, D35–D37 | the tests named in 6.1–6.4; schema tests; the table of 6.5; `make mobile-shots` compared with the mockup | 32 |
-| 37 | A sub-session is handed over with its parent: the walk, the split of merge authority, the prune, one Take back and its Undo for the replaced sessions too (migration `watchman_arming.replaced_by_session_id`, `watchman_takebacks.replaced`), the check-in tools, the stall watch, the start of a sub-session, the Mac reads and texts, the hub record and the iPhone texts, docs and inventory. No code before the owner approves 4.3a | 4.3a, D34 | the `TestSubSession_*` tests, the `TestCheckin_*`, `TestStall_*` and `TestPruneWatchmanArming_*` tests and the Swift tests named in 4.3a, except `TestSubSession_GuardUsesTheParentsMergeCap` (Task 34); schema tests; its "Guard tests" table, run once before any code | 7, 20 |
+| 36a | The iPhone's Watchman chat on its own screen, the field after a send, the word "Received" and the early echo of `tune_turn`. Does not wait for choice E | 6.1, 6.2, 6.4 without `taken` and `checking`; D35, D37 | the tests of 6.1 and 6.2 except the late failure; `testReceivedNeverGoesBackToSending`, `testEchoWithoutAppliedKeepsTheCopy`, `TestDispatcher_TuneTurnGetsAReceivedEcho`; `ChatComposerProvisionalTests`; `make mobile-shots` compared with the mockup | 32 |
+| 36b | The Mac takes a message at once, in Go: migration `chat_taken_turns`, taking, running, failures, the check-in that yields, the age rule (F), Take back (G), the record's new fields, the timing samples (sidecar migration). No code before the owner approves the change of CHAT-01 | 6.3, 6.4 (the Go half); D36 | the Go tests of 6.3 and 6.4; schema tests; the Go rows of the table in 6.5 | 32; choices E, F, G |
+| 36c | The phone sends at once and shows a waiting message, a late failure, the check line, the read-only line and Take back | 6.3, 6.4 (the phone half); D36 | the `WatchmanSendTests` and `TuneWireTests` cases of 6.3 and 6.4; the frames of section F of the mockup | 36a, 36b |
+| 36d | Feature notes, guide, the CHAT-01 text with the number of the approving ask, the table of 6.5 run once more | 6.5 | the guard tests of 6.5; `go test ./docs/guide` | 36a–36c |
+| 37 | A sub-session is handed over with its parent: the walk, the split of merge authority, the prune, one Take back and its Undo for the replaced sessions too (migration `watchman_arming.replaced_by_session_id`, `watchman_takebacks.replaced`), the check-in tools, the stall watch, the start of a sub-session, the Mac reads and texts, the hub record and the iPhone texts, docs and inventory. 4.3a is approved (ask #3445) | 4.3a, D34 | the `TestSubSession_*` tests, the `TestCheckin_*`, `TestStall_*` and `TestPruneWatchmanArming_*` tests and the Swift tests named in 4.3a, except `TestSubSession_GuardUsesTheParentsMergeCap` (Task 34); schema tests; its "Guard tests" table, run once before any code | 7, 20 |
 
 ## Questions for the owner
 
-Open: section 4.3a (D34), with four choices:
+Open: section 6.5, with three choices (the design itself, D35–D37, is approved). The full text of each is in 6.5:
 
-- **A.** Through its parent a sub-session gets no merge, start, restart, stop or close. This includes the check-in: it may write to a sub-session and answer its ask; it may not stop, close or restart it. Recommended: yes.
-- **B.** One sub-session is not released alone, and a move to a target outside does not release it any more. Recommended: yes.
-- **C.** The `ask_only` half of the test is dropped, because an arming row has no such field. Recommended: yes.
-- **D.** A helper under a session handed over by the button meets the same checks as that session. Recommended: yes.
+- **E. May CHAT-01 change for the iPhone's Watchman chat?** (a) Yes: a sent message is stored on the Mac and confirmed at once, before its answer starts. (b) No: it waits on the phone, as today. Recommended: **(a)**.
+- **F. A message that the Mac held for more than 10 minutes.** (a) Watchman answers it but does nothing by it. (b) The time on the Mac does not count, up to 30 minutes. (c) The limit of 10 minutes is made longer for every phone message. In each case a line under the message says when Watchman only read it. Recommended: **(b)**.
+- **G. A message that waits on the Mac.** (a) You can take it back; its text returns to the field. (b) You cannot; it runs. Recommended: **(a)**.
 
-The approval also covers the new sentences of WATCHMAN-04, PROJ-13 and WATCHMAN-10 in 4.3a.
-
-Open: section 6.5, with two choices (the design itself, D35–D37, is approved):
-
-- **E.** CHAT-01 changes for the Watchman chat on the phone: a send that meets a running turn is stored on the Mac and confirmed, not refused. Recommended: yes.
-- **F.** A message that waited more than 10 minutes is answered but may only read, as today. Recommended: keep it.
-
-Everything else is closed. The design of Part 5 is approved (ask #3402; the Merging menu and the iPhone, ask #3406). Ask #3392 answered: check-in every 30 min (D11), the live limit is a project setting (D13), the goal in the start turn is written by Watchman once (D20).
+Everything else is closed. Section 4.3a with its choices A–D is approved (ask #3445). The design of Part 5 is approved (ask #3402; the Merging menu and the iPhone, ask #3406). Ask #3392 answered: check-in every 30 min (D11), the live limit is a project setting (D13), the goal in the start turn is written by Watchman once (D20).

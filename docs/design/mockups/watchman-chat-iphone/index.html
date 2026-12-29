@@ -129,19 +129,25 @@ sec('D. After a send','Keyboard closed; the phone is drawn shorter than it is. T
   A('confirmed',S([goal(),feed(seen+o(ASK)+think),cmp({btn:stop,on:true})]),'Same place, full colour. The kept copy is dropped.')+'</div>',
  '<div class="pair">'+T('failed',S([card,feed(seen),cmp({text:ASK,on:true,line:'Couldn’t send that. Try again.'})]),'The bubble is gone, the text is in the field.')+
   A('failed',S([goal(),feed(seen),cmp({text:ASK,on:true,line:'Couldn’t send that. Try again.',m:kept})]),'The text is back, ready to send again.')+'</div>']),
-sec('E. A slow send','This makes the wait clear. It does not make the answer faster; see the README for the speed-up.',[
+sec('E. A slow send','The Mac confirms the message sooner. The answer itself is not faster; see the README.',[
  T('waiting for the Mac',S([card,feed(seen+o(ASK,'p')+st('Sending…')),cmp({text:ASK})]),'“Sending…” all the time, also when the Mac already has it.'),
  A('1. on its way',S([goal(),feed(seen+o(ASK,'p')+st('Sending…')),cmp()]),'The phone has sent it.'),
  A('2. the Mac has it',S([goal(),feed(seen+o(ASK,'p')+st('Received',N(6,'right:62px;top:-4px'))),cmp()]),'The Mac prepares the answer.'),
  A('3. Watchman answers',S([goal(),feed(seen+o(ASK)+think),cmp({btn:stop,on:true})]),'“Thinking…” is the row the app has today.'),
- T('during Watchman’s own check',S([card,feed(seen+think),cmp({btn:stop,on:true,q:`<div class="q">Queued · sends when the answer ends<div class="qr"><span>${ASK}</span><a>Edit</a><a>⊗</a></div></div>`})]),'The message waits on the phone. If you leave the chat, it goes back to the field, not sent.'),
- A('during a check, recommended',S([goal(),feed(seen+o(ASK,'p')+st('Received')+busy('Watchman is finishing a check. It answers you next.',N(7,'right:-6px;top:22px'))),cmp({btn:stop,on:true})]),'The Mac takes the message at once and answers it after the check. You can close the app.'),
- A('during a check, smaller build',S([goal(),feed(seen+think+busy('Watchman is finishing a check. Your message goes after it.',N(7,'right:-6px;top:22px'))),cmp({btn:stop,on:true,q:`<div class="q">Queued · sends when the answer ends<div class="qr"><span>${ASK}</span><a>Edit</a><a>⊗</a></div></div>`})]),'The message still waits on the phone, as today. Only the plain line is new. Keep the chat open.')]),
+ T('during Watchman’s own check',S([card,feed(seen+think),cmp({q:`<div class="q">Queued · sends when the answer ends<div class="qr"><span>${ASK}</span><a>Edit</a><a>⊗</a></div></div>`})]),'The message waits on the phone. If you leave the chat, it goes back to the field, not sent.'),
+ A('during a check, recommended',S([goal(),feed(seen+o(ASK,'p')+st('Received')+busy('Watchman is finishing a check. It answers you next.',N(7,'right:-6px;top:22px'))),cmp()]),'The Mac takes the message at once and answers it after the check. You can close the app. There is no Stop: the app cannot stop a check, as today.'),
+ A('during a check, smaller build',S([goal(),feed(seen+think+busy('Watchman is finishing a check. Your message goes after it.',N(7,'right:-6px;top:22px'))),cmp({q:`<div class="q">Queued · sends when the answer ends<div class="qr"><span>${ASK}</span><a>Edit</a><a>⊗</a></div></div>`})]),'The message still waits on the phone, as today. Only the plain line is new. Keep the chat open.')]),
+sec('F. A message that waits on the Mac','Added after the approval of A–E, for the owner’s choices F and G of the spec.',[
+ A('waiting, this phone',S([goal(),feed(seen+o(ASK,'p')+st('Received · <span style="color:var(--blue)">Take back</span>')+busy('Watchman is finishing a check. It answers you next.')),cmp()]),'“Take back” puts the text back into the field. It is gone when the answer starts.'),
+ A('waiting, your second phone',S([goal(),feed(seen+o(ASK,'p')+st('Received')+busy('Watchman is finishing a check. It answers you next.')),cmp()]),'The same message on another phone of yours. It has no “Take back” there.'),
+ A('a sixth message',S([goal(),feed(seen+o('Also fix the header','p')+st('Received')+o('And the footer','p')+st('Received')),cmp({text:ASK,on:true,line:'Five messages wait for Watchman already. Send this one later.'})]),'Not taken. The text is back in the field. Two of the five waiting messages are in view.'),
+ A('the Mac could not start it',S([goal(),feed(seen),cmp({text:ASK,on:true,line:'Watchman couldn’t start this message: a file is gone. Attach the files again.'})]),'The bubble is gone, the text is back with the reason. The files are not.'),
+ A('it waited too long',S([goal(),feed(seen+o(ASK)+st('This message waited too long, so Watchman only read it. Send it again if it still counts.')+w('The totals table fits on the last page. I have not changed the task.','14:55')),cmp()]),'Watchman answered but could not act. Today nothing says so.')]),
 sec('Light and dark','The new chat screen in both looks.',[
  ...['light','dark'].map(c=>'<div class="pair">'+[
  A(c,ph('reg',chat(0),c),'Chat screen.'),
  A(c,ph('se',nav+goal()+feed(up)+strip()+cmp()+kb,c),'Keyboard open, scrolled up, small phone.',281),
- A(c,S([goal(),feed(seen+o(ASK,'p')+st('Received')+busy('Watchman is finishing a check. It answers you next.')),cmp({btn:stop,on:true})],c),'Received, during a check.')].join('')+'</div>')])
+ A(c,S([goal(),feed(seen+o(ASK,'p')+st('Received')+busy('Watchman is finishing a check. It answers you next.')),cmp()],c),'Received, during a check.')].join('')+'</div>')])
 ].join('');
 document.querySelectorAll('figure').forEach(f=>{const l=f.querySelector('.lines'),d=f.querySelector('.feed');if(l)l.textContent=Math.floor(d.offsetHeight/22)+' lines'});
 }</script>
