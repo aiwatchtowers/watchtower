@@ -329,6 +329,7 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
             ends(.lost)
             (asked, underWay, repeatable, loads.starting) = (nil, nil, nil, nil)
             refusesRedirects = true
+            ownerGestureAt = nil // Only a press since then is behind a page of his.
         }
     }
 
@@ -517,11 +518,13 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
             }
             return true
         }
-        let isRedirect = redirect(action) == .yes
-        // A download leaves the page as it is, and the load that may be on its way.
-        if action.shouldPerformDownload || isRedirect && refusesRedirects { return false }
+        let redirected = redirect(action)
+        let isRedirect = redirected == .yes
         // The view has the address `load` asked for already.
         let isAsked = !isWindow && asked?.url == url
+        // A download leaves the page as it is, and the load that may be on its way.
+        if action.shouldPerformDownload { return false }
+        if refusesRedirects, !isNew(action, redirected, isAsked: isAsked) { return false }
         let page = isAsked ? asked?.page : view.url
         if !isWindow {
             if isAsked { asked = nil }
@@ -540,6 +543,21 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         }
         showBlocked(url, in: view)
         return false
+    }
+
+    /// Whether `action` is no redirect of the load that the owner's step stopped. Where
+    /// WebKit does not tell, only what is surely the owner's is new: an address that `load`
+    /// asked for since, or a link, a form or the history with a press of his since behind
+    /// it. The type alone does not do: a redirect of a link the agent clicked says "link".
+    private func isNew(_ action: WKNavigationAction, _ redirected: Redirect, isAsked: Bool) -> Bool {
+        switch redirected {
+        case .yes: false
+        case .no: true
+        case .unknown:
+            // A window is no redirect, and opens on a press of the owner's alone.
+            isAsked || action.targetFrame == nil
+                || action.navigationType != .other && instance?.ownerJustPressed == true
+        }
     }
 
     /// Writes down the page that WebKit may now load.

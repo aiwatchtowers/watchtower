@@ -17,10 +17,12 @@ final class BrowserConnectRuns: Sendable {
     private let runs = OSAllocatedUnfairLock(initialState: [Int64: State]())
 
     /// Makes a run live. The first token stays, and a run that is over stays over; false
-    /// when `token` is not the run's.
+    /// when `token` is not the run's. An empty token is none: nothing is kept of the call,
+    /// and the run's real token is still taken after it.
     @discardableResult
     func register(_ run: Int64, token: String) -> Bool {
-        runs.withLock { runs in
+        guard !token.isEmpty else { return false }
+        return runs.withLock { runs in
             switch runs[run] {
             case nil:
                 runs[run] = .live(token: Array(token.utf8), isSealed: false)

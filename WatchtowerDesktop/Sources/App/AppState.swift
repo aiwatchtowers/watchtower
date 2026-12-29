@@ -582,6 +582,8 @@ final class AppState {
     @ObservationIgnored var wireAppDatabaseOverride: ((DatabaseManager) -> Void)?
     /// Takes the place of serving the agent browser: no test takes a socket for the process.
     @ObservationIgnored var serveAgentBrowserOverride: ((DatabasePool) -> Void)?
+    /// The process's one; a test has its own.
+    @ObservationIgnored var agentBrowserTry = AgentBrowserHome.onlyTry
     @ObservationIgnored var automationsRunnerOverride: (any CLIRunnerProtocol)? // tests: Automations' CLI
     /// `shutdownChat()`'s CLI fallback; tests record it instead.
     @ObservationIgnored var chatShutdownCLI: @MainActor () async -> Void = { await DaemonManager.chatShutdownBounded() }
