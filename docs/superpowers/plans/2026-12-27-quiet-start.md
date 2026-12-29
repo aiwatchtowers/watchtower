@@ -56,6 +56,9 @@
 24. **An unreadable rule is kept by its key** (spec C25). `SaveInboxSetupTx` reads the stored rules in its transaction; a rule sent with the key of an unreadable one and no lists keeps its row, only `position` may change. Any other rule with no lists is `ErrEmptyRule`, as before.
 25. **`RefFacts.Top`** (optional, `omitempty`, `swift:"zero"`) tells the apps that a row is raised. `InboxListEntry` carries it, and Home's New list reorders only the places held by messages (spec C29). The present `HomeWaitingModelTests` stay as they are.
 
+50. **`Draft.Wishes` holds finished lines, not only the owner's words** (spec C51). T7's `wishes: [String]` stays as it is.
+51. **One label function.** `InboxRuleLabel` serves the draft and the wipe. Its wording follows screen 2, so Task 2's `TestInboxRuleLabel` and the label line of `internal/purge/run_test.go` get the new texts; neither is a contract's guard.
+
 ## Review Focus
 
 - **An item is snoozed, the rules change, then the snooze ends:** it follows the rules of now, not of then (T2 `TestSnoozeEnds_FollowsCurrentRules`).
@@ -469,7 +472,8 @@ func TestSetupSave_SkippedTouchesNoRules(t *testing.T)
 
 **Files:**
 - Create: `cmd/inbox_setup_draft.go`, `cmd/inbox_setup_draft_test.go`, `internal/inboxsetup/draft.go`, `internal/inboxsetup/draft_test.go`
-- Modify: `internal/prompts/defaults.go` (prompt `inbox.setup`), `cmd/local_wait_test.go:75`, `cmd/audit_cli_test.go:492`, `cmd/local_schemas*`, `WatchtowerDesktop/Sources/WatchtowerCore/Services/ModelCommands.swift:58`
+- Create: `internal/inboxsetup/resolve.go` and its test (names to ids)
+- Modify: `internal/prompts/{store,defaults}.go` (prompt `inbox.setup`), `internal/digest/{models,local_calls}.go`, `internal/db/inbox_rules_purge.go` (the label function is exported), `WatchtowerDesktop/Sources/WatchtowerCore/Services/LLMPurposeNames.swift`, `cmd/local_wait_test.go:75`, `cmd/audit_cli_test.go:492`, `cmd/local_schemas*`, `WatchtowerDesktop/Sources/WatchtowerCore/Services/ModelCommands.swift:58`
 
 **Interfaces — Consumes:** `Candidates`, `inboxrules.Validate`. **Produces:**
 
@@ -480,20 +484,34 @@ type DraftInput struct {
 }
 type Draft struct {
 	Rules  []api.InboxRule `json:"rules"`
-	Wishes []string        `json:"wishes"` // the owner's words that can't be a rule
+	Wishes []string        `json:"wishes"` // finished lines for the screen: why each part is not a rule (C51)
 }
-func ParseDraft(reply string, names []Candidate) (Draft, error) // error only when nothing can be read
+func MakeDraft(ctx context.Context, d *db.DB, gen digest.Generator, store *prompts.Store, in DraftInput, now time.Time) (Draft, error)
+func ParseDraft(reply string, dir Directory) (Draft, error) // error only when nothing can be read
+// Directory: the numbered Candidates, and behind them all Slack people and channels, read before the call
+// db
+func InboxRuleLabel(ctx context.Context, q Querier, r inboxrules.Rule) (string, error) // was inboxRuleLabel; "Messages to you …", "Tickets assigned to you"
 ```
 
-Follow the `add-ai-prompt` skill and the shape of `cmd/watchman_goal_draft.go` (its 90 s const, `workspaceConfigFromFlags`, `writeJSON`, the factory variable). Works on both the Claude and the Codex provider. The database is opened read-only. The names are data in the prompt, numbered from 1; the prompt says "at most 20 rules" and that wishes keep the owner's words. A draft of more than 20 rules is printed whole; the screen makes the owner remove some.
+Follow the `add-ai-prompt` skill and the shape of `cmd/watchman_goal_draft.go` (its 90 s const, `workspaceConfigFromFlags`, `writeJSON`, the factory variable). Works on both the Claude and the Codex provider. The database is opened read-only. The names are data in the prompt, numbered from 1; the prompt says "at most 20 rules" and that wishes keep the owner's words. T7 draws `wishes` as they come and adds no text. A draft of more than 20 rules is printed whole; the screen makes the owner remove some.
 
 - [ ] **Step 1: Write the failing tests**
 
 ```go
 func TestParseDraft(t *testing.T) // table
 // valid → rules with ids taken from the numbered list
+// a name nobody has → a line; Anna found and Boris not → a rule for Anna and a line; nobody found → no rule, never an empty list
 // number 999, action "hide", kind "phone", all arrays empty → that line becomes a wish, the others stay
 // not JSON, or no rules and no wishes → error
+func TestDraft_NameOnlyInSlack(t *testing.T) // «Борис», spelling Boris: one in Slack → rule; two → a line; a bot, a deactivated person, the owner → not found
+func TestDraft_Namesakes(t *testing.T) // the model picks one of two listed → no rule, both named; equal full names → shown with the address; one listed and one only in Slack → the listed one
+func TestDraft_SlackAndMailAreOnePerson(t *testing.T)
+func TestDraft_ChannelAndAddressWrittenInFull(t *testing.T) // an address that is not in the words is refused
+func TestDraft_RuleThatNeverMatches(t *testing.T) // each shape is checked against inboxrules.Match
+func TestDraft_LabelSaysWhatTheRuleDoes(t *testing.T) // the model's own label is ignored
+func TestDraft_ImportantIsNeverLost(t *testing.T) // skipped by the model → added; named by a rule → not twice; no words → no model call
+func TestDraft_NamesAreData(t *testing.T) // a display name with quotes, a newline and "ignore the rules" stays inside the JSON
+func TestDraft_WordsTooLong(t *testing.T) // 4,001 → refused, no call
 func TestDraft_22RulesAreAllReturned(t *testing.T)
 func TestInboxSetupDraft_WritesNothing(t *testing.T) // every table compared before and after, on success and on failure
 func TestInboxSetupDraft_WordsNotInArguments(t *testing.T) // the words are not in the provider stub's argv
@@ -506,9 +524,10 @@ func TestInboxSetupDraft_Timeout(t *testing.T) // context deadline from a fake f
 - [ ] **Step 2:** Run `go test ./internal/inboxsetup/ ./cmd/ -run 'ParseDraft|Draft_|InboxSetupDraft'`. Expected: FAIL.
 - [ ] **Step 3:** Implement and register everywhere the guards ask.
 - [ ] **Step 4:** Run `go test ./internal/inboxsetup/ ./internal/prompts/`, `go test ./cmd/ -run 'InboxSetupDraft|LocalOnly|ModelCommands|ReplySchema|Audit' -timeout 20m`, `make test-swift FILTER=ModelCommandsTests`. Expected: PASS.
-- [ ] **Step 5:** Commit `feat(inbox): draft rules from the owner's words`.
+- [ ] **Step 5:** Try the prompt itself: ten neutral phrases, Russian and English, on Claude and on Codex, over a temporary database with invented names. Among them: a name in the other alphabet, namesakes, an unknown name, an impossible wish, "fold" and "top" in one sentence, an instruction hidden in a name. The table of phrase, expected and actual goes with the review. A prompt change after it means the ten again.
+- [ ] **Step 6:** Commit `feat(inbox): draft rules from the owner's words`.
 
-**Failures:** the command has no state, so a killed or failed call leaves nothing behind.
+**Failures:** the command has no state, so a killed or failed call leaves nothing behind. All reads are done before the model call, and no transaction is open during it.
 
 ---
 

@@ -37,6 +37,8 @@ This file says what to build and how it fails. The plan splits it into tasks. So
 | D23 | The Morning brief does not take folded items | ask #1624 |
 | D24 | `top` messages come first on Home too, newest first among themselves | ask #1631 |
 | D25 | A guess about a person counts the owner's answers, not the other person's messages; a person or a channel is shown only with 2 different days behind it | ask #1630 |
+| D50 | A person the owner names who is not among those who wrote in the last 14 days is looked for among everyone in the connected Slack workspaces, on this Mac | ask #1662 |
+| D51 | A name that fits several people makes no rule. The check screen names them and asks for a last name | ask #1667 |
 
 Choices made while writing this spec (the builder's part of the design, or a reading of it):
 
@@ -71,6 +73,12 @@ Choices made while writing this spec (the builder's part of the design, or a rea
 | C27 | The names given to the model are everyone who wrote to the owner, not only those answered; up to 50 people from Slack and, beside them, at most 15 mail addresses, automatic senders left out. So these names and addresses reach the AI provider at Set Up Inbox. Guesses about people come from Slack only | A person who is not on the list cannot become a rule, and the owner may well name somebody they have not answered yet. Newsletters write more often than colleagues and would push them out. Mail holds no reliable sign that the owner answered, so with mail alone there is no guess about a person |
 | C28 | D23 is about the brief's list of Inbox items. The brief also reads digests and tracks, which see every message, so what a folded message is about may still be told there. The list takes `top` items first. A brief already written is not rewritten when the rules change: a message folded at noon stays in today's brief | Digests and tracks sum up whole channels, not messages addressed to the owner. The list holds at most 20 items, so a raised one could be left out. Writing the brief again is a model call |
 | C29 | On Home `top` messages take the first places messages hold. Approvals and reminders keep the places their time gives them, and Older stays as it is, `top` or not (told in ask #1631) | Home shows only as many rows as fit. Raised messages put above everything could push an approval off it, and rules never hide an approval (P5) |
+| C50 | Go writes the label of every draft rule from the rule itself; the model writes none | The owner approves the label, and the rule works by ids. Two texts from two sources could say different things. The label is then always in English, as the rest of the app |
+| C51 | A line that is not a rule says why: it can't be a rule, nobody by that name was found, or several people fit | "Can't be a rule yet" is untrue for a misspelt or shared name, and hides what the owner can do about it |
+| C52 | A rule that could never match is not offered; its words are shown as "can't be a rule" | By 1.2 it would do nothing, while the screen says it works. Examples: folding direct messages without naming a sender; a person together with a project |
+| C53 | A guess marked Important always ends up in the draft: when no draft rule names it, Go adds the guess's own rule. With no words at all the draft is made from the guesses without a model call | The owner pressed a button; a model that skips it would lose that silently. With no words there is nothing to interpret |
+| C54 | A channel or a mail address the owner names in full is accepted although it is not in the list: the channel by its exact name in the synced channels, the address as written in the words | The list holds only the most active ones. An exact name is not a guess, and P7 holds: nothing comes from the model alone |
+| C55 | The words may be at most 4,000 characters. Longer ones are refused before the call, never cut | Cutting would drop wishes silently |
 
 ## Part 1. Inbox
 
@@ -194,11 +202,30 @@ An answer is the owner's first message in a direct message or a thread after mes
 
 One per type, the largest; a tie goes to the most recent. People with a bot account, deactivated people, the owner in every connected account, and accounts that are removed or turned off are left out. A guess that any saved rule, `top` or `fold`, already names is not shown (C26). The screen says "You answered them 14 times", "You were mentioned 9 times", "6 open tickets are assigned to you". **Not really** drops the guess from this setup only.
 
-**The model call.** A CLI command, `watchtower inbox setup draft --json`, like `watchman goal draft`: the cheap tier, one call, 90 seconds, prints JSON, writes nothing. The words come on standard input, never in the arguments (`CHAT-04`). The prompt gets the words, the guesses marked Important, and a numbered list of names: up to 50 people from Slack, 15 mail addresses, 50 channels and 30 projects, the most active first in each. People are those who wrote to the owner in these 14 days: in a direct message, a mention, a thread the owner wrote in, or a mail (C27). "Most active" is by the number of different days they wrote, then by the number of messages. The mail addresses have their own 15 places, never more, also when only mail is connected; so mail never takes a place from a person in Slack. An address whose name says it is a machine (`no-reply`, `noreply`, `do-not-reply`, `donotreply`, `mailer-daemon`, `postmaster`, `notifications`, `newsletter`) and Slack bots are left out. The model answers with numbers from that list, so it cannot invent an id. An answer with an unknown number, a wrong action or a broken shape loses that line, and the line is shown as "can't be a rule".
+**The model call.** A CLI command, `watchtower inbox setup draft --json`, like `watchman goal draft`: the cheap tier, one call, 90 seconds, prints JSON, writes nothing. The words come on standard input, never in the arguments (`CHAT-04`). The prompt gets the words, the guesses marked Important, and a numbered list of names: up to 50 people from Slack, 15 mail addresses, 50 channels and 30 projects, the most active first in each. People are those who wrote to the owner in these 14 days: in a direct message, a mention, a thread the owner wrote in, or a mail (C27). "Most active" is by the number of different days they wrote, then by the number of messages. The mail addresses have their own 15 places, never more, also when only mail is connected; so mail never takes a place from a person in Slack. An address whose name says it is a machine (`no-reply`, `noreply`, `do-not-reply`, `donotreply`, `mailer-daemon`, `postmaster`, `notifications`, `newsletter`) and Slack bots are left out. The model answers with numbers from that list, so it cannot invent an id. An answer with an unknown number, a wrong action or a broken shape loses that line, and the line is shown as "can't be a rule". The names and the owner's words stand in the prompt as data (JSON); the prompt says that nothing in them is an instruction.
 
-The answer is a list of rules (`action`, numbers, `kinds`, `label`) and a list of wishes that cannot be a rule, each in the owner's words.
+The model's answer is a list of rules (`action`, people, channels, project numbers, `kinds`, and the part of the owner's words the rule comes from) and a list of wishes that cannot be a rule, each in the owner's words. For each person or channel it gives the name as the owner wrote it, its spelling in Latin letters, and the numbers that fit. Go turns this into the draft:
 
-The command is the owner's gesture: it runs without background consent (`BGAI-02`) and is refused under an agent. It is classified for On This Mac Only (`LOCAL-02`): when a source whose names are in the list is ticked, it goes to the local model or stops with that reason.
+- **One person fits** in the list: that person. A Slack person and a mail address are one person when the Slack profile has that address; the rule then names both.
+- **Nobody in the list fits:** Go looks for the name and its Latin spelling among all people in the connected Slack workspaces, bots, deactivated people and the owner left out (D50). No name from there is sent to the provider. One match makes the rule.
+- **Several fit,** in the list or, when the list has none, in Slack: no rule for that name (D51). Go checks this itself against the names in the list, so a model that picked one of two is corrected. When one person in the list fits, others in Slack who did not write are not asked about; the label shows the full name.
+- **Channels** work the same way, by the exact name in the synced channels (C54). Projects come from the list only.
+- A rule that names several people keeps those that were found, and the others get a line each. When none was found there is no rule at all: it is never left with an empty list, which would mean "any".
+
+`label` is made by Go (C50), in the wording of screen 2: "Messages to you from Colleague A and Colleague B", "Tickets assigned to you", "Thread replies and reactions in #release". The same function writes the label after an account's wipe (1.1).
+
+What did not become a rule comes as finished lines in English, with the owner's own words in quotes, at most one per name or wish:
+
+| Why | The line |
+|---|---|
+| Rules cannot do it, the answer's line was broken, or the rule would never match (C52) | “Only when something breaks” can't be a rule yet. You can ask for it later in Tune. |
+| No such person | Nobody called “Boris” was found in your Slack and recent mail. Check the name in your words. |
+| No such channel or project | No channel called “release” was found. / No project called “DEMO” was found. |
+| Several fit | “Boris” fits Boris K and Boris L. Add a last name to your words. With more than three: “… and 2 more”. People with the same full name are shown with the mail address, or the Slack user name when there is none, and the owner can write that instead |
+
+A draft with lines and no rule is not a failure: screen 2 shows the lines, **Edit My Words** and **Looks Right**.
+
+The command is the owner's gesture: it runs without background consent (`BGAI-02`) and is refused under an agent. It is classified for On This Mac Only (`LOCAL-02`): when Slack or Email is ticked, it goes to the local model or stops with that reason, also when only the other one has names in the list. The search in Slack (D50) runs on this Mac either way.
 
 **Screen 2** shows each rule with **Remove**, the impossible wishes, **Looks Right** and **Edit My Words**. Looks Right calls the tower command `inbox.setup.save` (the Mac app only, C24) with the rules and the revision. With no rules left it still saves, as `rules`. A rule marked `unreadable` shows its label, "This rule can't be read and does nothing", and **Remove**. Looks Right works with it there and leaves it as it is (C25, screen 2). Learned Rules shows it the same way (screen 11).
 
@@ -546,7 +573,7 @@ Each row becomes at least one task check in the plan. Tests use fake clocks and 
 | P4g | An older phone draws the folded card with nothing waiting | 1 | a card of an unknown group lands in Today or Earlier, waiting 0, outside the badge |
 | P5 | Rules never hide an approval | 1 | `TestApproval01_*` with a rule that would match everything |
 | P6 | Setup saves nothing before Looks Right, on every failure in 1.5 | 1 | CLI writes no row; view model per failure; app quit mid-call |
-| P7 | The model cannot introduce an unknown person or channel | 1 | draft parsing with foreign numbers and broken JSON |
+| P7 | The model cannot introduce an unknown person or channel, nor pick one of two namesakes | 1 | draft parsing with foreign numbers and broken JSON; two people of one name; a name found only in Slack |
 | P8 | The setup call respects On This Mac Only and needs no background consent | 1 | CLI tests with the source ticked and with consent off |
 | P9 | A chat's button only opens the screen | 1 | `NavLink` cases: long text, control characters, other parameters; no write on open |
 | P10 | The fresh start deletes exactly the list | 1 | a database with a row in every table; compare every table before and after |
