@@ -109,13 +109,24 @@ func sessionActivity(database *db.DB, errOut io.Writer) watchmangoal.ActivityFun
 			return watchmangoal.Activity{Known: known}
 		case live.Current != nil:
 			return watchmangoal.Activity{Text: summary(live.Current), Tool: live.Current.Tool, Detail: live.Current.Detail,
-				Since: live.Current.StartedAt, Known: true}
+				Since: live.Current.StartedAt, CallID: live.Current.ID, Others: otherCalls(live), Known: true}
 		case live.Latest != nil:
 			return watchmangoal.Activity{Text: "last: " + summary(live.Latest), Tool: live.Latest.Tool, Last: true, Known: true}
 		}
 		// As the tool too: a prompt and the phone never get Text.
 		return watchmangoal.Activity{Text: "thinking", Tool: "thinking", Known: known}
 	}
+}
+
+// otherCalls are the calls open beside live.Current: Steps keeps every open one.
+func otherCalls(live *sessionfeed.Live) []watchmangoal.OpenCall {
+	var out []watchmangoal.OpenCall
+	for _, s := range live.Steps {
+		if s.CompletedAt.IsZero() && s.ID != live.Current.ID {
+			out = append(out, watchmangoal.OpenCall{ID: s.ID, Since: s.StartedAt})
+		}
+	}
+	return out
 }
 
 // sessionCurrentAction is the live state of the session's current

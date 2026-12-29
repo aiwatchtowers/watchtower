@@ -54,7 +54,9 @@ func TestCheckinDigest_LongCallDoesNotWakeTheModel(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, first, f.digest(t), "the card is closed")
 
+	f.setState(t, "waiting")
+	idle := f.digest(t)
 	at := checkinRunNow
 	require.NoError(t, f.d.UpsertWatchmanStall(db.WatchmanStallRow{SessionID: f.session, StoppedAt: at, ParkedAt: &at}))
-	assert.NotEqual(t, first, f.digest(t), "a parked stall is an event")
+	assert.NotEqual(t, idle, f.digest(t), "a parked stall is an event")
 }

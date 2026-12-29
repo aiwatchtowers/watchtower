@@ -325,10 +325,13 @@ func TestSessionActivity(t *testing.T) {
 		lines []string
 		want  watchmangoal.Activity
 	}{
-		"open call": {[]string{call}, watchmangoal.Activity{Text: "make lint", Tool: "Bash", Since: since, Known: true}},
+		"open call": {[]string{call}, watchmangoal.Activity{Text: "make lint", Tool: "Bash", Since: since, CallID: "toolu_b", Known: true}},
+		"parallel calls": {[]string{call, feedToolUse("a3", "toolu_c", "Read", map[string]any{"file_path": "plan.md"})},
+			watchmangoal.Activity{Text: "plan.md", Tool: "Read", Detail: "plan.md", Since: since, CallID: "toolu_c",
+				Others: []watchmangoal.OpenCall{{ID: "toolu_b", Since: since}}, Known: true}},
 		"open call after a completed one": {[]string{call, feedToolResult("toolu_b"),
 			feedToolUse("a3", "toolu_c", "Read", map[string]any{"file_path": "plan.md"})},
-			watchmangoal.Activity{Text: "plan.md", Tool: "Read", Detail: "plan.md", Since: since, Known: true}},
+			watchmangoal.Activity{Text: "plan.md", Tool: "Read", Detail: "plan.md", Since: since, CallID: "toolu_c", Known: true}},
 		"completed call": {[]string{call, feedToolResult("toolu_b")},
 			watchmangoal.Activity{Text: "last: make lint", Tool: "Bash", Last: true, Known: true}},
 		"no call yet": {nil, watchmangoal.Activity{Text: "thinking", Tool: "thinking", Known: true}},

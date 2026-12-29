@@ -49,18 +49,38 @@ func TestProgress_StalledOnlyFromAParkedRow(t *testing.T) {
 	d, wb, _, session := busyBoard(t)
 	root := newSession(t, d, wb, "claude", 0)
 	exec(t, d, `UPDATE terminal_sessions SET target_id = (SELECT parent_id FROM targets WHERE parent_id IS NOT NULL) WHERE id = ?`, root)
-	item := func() TaskProgress {
+	item := func(activity ActivityFunc) TaskProgress {
 		t.Helper()
-		p, err := LoadProgress(context.Background(), d, wb, root, testNow, callSince(testNow.Add(-5*time.Hour)))
+		p, err := LoadProgress(context.Background(), d, wb, root, testNow, activity)
 		require.NoError(t, err)
 		require.Len(t, p.Items, 1)
 		return p.Items[0]
 	}
-	assert.False(t, item().Stalled, "a long call is no stall")
+	started := testNow.Add(-5 * time.Hour)
+	open := callSince(started)
+	none := func(context.Context, int64) Activity { return Activity{Known: true} }
+	setState := func(state string) {
+		exec(t, d, `UPDATE terminal_sessions SET agent_state = ? WHERE id = ?`, state, session)
+	}
+	assert.False(t, item(open).Stalled, "a long call is no stall")
+	setState("waiting")
+	assert.False(t, item(none).Stalled, "idle, not parked")
 	stallRow(t, d, session, "")
-	assert.False(t, item().Stalled, "pinged, not parked")
+	assert.False(t, item(none).Stalled, "pinged, not parked")
 	stallRow(t, d, session, "2026-12-10T08:40:00Z")
-	assert.True(t, item().Stalled)
+	idle := item(none)
+	assert.True(t, idle.Stalled)
+	assert.Empty(t, idle.Now)
+	assert.True(t, item(nil).Stalled, "nothing reads the call")
+
+	// The row outlives the stall: work wins over it.
+	for _, state := range []string{"waiting", "working"} {
+		setState(state)
+		it := item(open)
+		assert.False(t, it.Stalled, state)
+		assert.True(t, it.NowSince.Equal(started), state)
+	}
+	assert.False(t, item(none).Stalled, "its turn runs")
 }
 
 func TestProgress_NowCarriesItsStart(t *testing.T) {
@@ -151,10 +171,21 @@ func TestCheckinPrompt_StalledRule(t *testing.T) {
 	conv := goalChat(t, d, goal)
 	for name, rules := range map[string]string{"chat": chatToolRules, "check-in": checkinToolRules, "no tools": chatNoToolRules} {
 		t.Run(name, func(t *testing.T) {
-			system, prompt, _, _, err := composeTurn(t.Context(), d, conv, "t1", "Hi", 0, false, rules, false, testNow, callSince(since), nil, t.Logf)
-			require.NoError(t, err)
-			assert.Contains(t, system, "Call a session stalled only when `stalled` is true. A long tool call is work.")
-			assert.Contains(t, prompt, `"now":"Bash","now_for_min":130,"stalled":true,"long_call":true`)
+			compose := func(state string, activity ActivityFunc) string {
+				exec(t, d, `UPDATE terminal_sessions SET agent_state = ? WHERE id = ?`, state, session)
+				system, prompt, _, _, err := composeTurn(t.Context(), d, conv, "t1", "Hi", 0, false, rules, false, testNow, activity, nil, t.Logf)
+				require.NoError(t, err)
+				assert.Contains(t, system, "Call a session stalled only when `stalled` is true. A long tool call is work.")
+				return prompt
+			}
+			for _, state := range []string{"working", "waiting"} {
+				prompt := compose(state, callSince(since))
+				assert.Contains(t, prompt, `"now":"Bash","now_for_min":130,"long_call":true`, state)
+				assert.NotContains(t, prompt, `"stalled":true`, state)
+			}
+			prompt := compose("waiting", func(context.Context, int64) Activity { return Activity{Known: true} })
+			assert.Contains(t, prompt, `"stalled":true`)
+			assert.NotContains(t, prompt, `"now_for_min"`)
 		})
 	}
 }
@@ -163,6 +194,11 @@ func TestCheckinPrompt_StalledRule(t *testing.T) {
 func TestCheckinDigestData_StalledChangesIt(t *testing.T) {
 	d, _, goal, session := busyBoard(t)
 	before := digestBody(t, d, goal, testNow)
+	stallRow(t, d, session, "2026-12-10T08:40:00Z")
+	assert.Equal(t, before, digestBody(t, d, goal, testNow), "parked once, works again")
+	exec(t, d, `DELETE FROM watchman_stalls`)
+	exec(t, d, `UPDATE terminal_sessions SET agent_state = 'waiting' WHERE id = ?`, session)
+	before = digestBody(t, d, goal, testNow)
 	stallRow(t, d, session, "")
 	assert.Equal(t, before, digestBody(t, d, goal, testNow))
 	stallRow(t, d, session, "2026-12-10T08:40:00Z")

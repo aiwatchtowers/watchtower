@@ -407,7 +407,7 @@ func loadData(ctx context.Context, tx *sql.Tx, target int64, now time.Time) (goa
 	for i := range data.Sessions {
 		s := &data.Sessions[i]
 		s.mark = marks[s.ID]
-		s.Stalled = s.mark.stalled
+		s.Stalled = s.mark.stalled && !s.Working // addNow lets an open call win too
 	}
 	if data.Items, err = latestItems(ctx, tx, ids); err != nil {
 		return goalData{}, fmt.Errorf("reading the Watchman items of target %d: %w", target, err)

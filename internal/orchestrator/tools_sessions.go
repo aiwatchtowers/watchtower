@@ -450,16 +450,34 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a restartArgs, cal
 	}
 	run, running, err := runOf(ctx, deps, a.SessionID)
 	if err != nil {
+		if a.LongCallStartedAt != "" {
+			return nil, uncheckedYes(d, a)
+		}
 		return nil, err
 	}
-	if err := longCallRuns(ctx, deps, a, run, running); err != nil {
+	if err := longCallRuns(ctx, d, deps, a, run, running); err != nil {
 		return nil, err
+	}
+	// Watchman's restart hands the new session over in the old one's place: a
+	// check-in's, and the owner's yes on Watchman's long-call card while the
+	// session is Watchman's still. Taken back since, the yes is the owner's
+	// own restart, which hands nothing on.
+	handsOver := call.Binding.Unattended
+	if a.LongCallStartedAt != "" {
+		if handsOver, err = d.WatchmanSessionArmed(a.SessionID); err != nil {
+			log.Printf("orchestrator: restart_session: #%d was not checked (%T)", a.SessionID, err)
+			return nil, uncheckedYes(d, a)
+		}
 	}
 	var carried []int64
-	if call.Binding.Unattended {
+	if handsOver {
 		// The handover asks its hand-over moves to the new session, which must
 		// know of them; read before the stop, so a failed read stops nothing.
 		if carried, err = d.WatchmanCarriedHandoverAsks(ctx, a.SessionID); err != nil {
+			if a.LongCallStartedAt != "" {
+				log.Printf("orchestrator: restart_session: #%d was not checked (%T)", a.SessionID, err)
+				return nil, uncheckedYes(d, a)
+			}
 			return nil, fmt.Errorf("%w; nothing was stopped", err)
 		}
 	}
@@ -500,7 +518,7 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a restartArgs, cal
 		place := watchmanact.StartPlace{WorkbenchID: wb, TargetID: target, Brief: brief,
 			Dir: dir, Agent: old.Kind, FolderID: folder, ParentSessionID: parent, TargetInherited: inherited, Restart: true}
 		var notHanded error
-		if call.Binding.Unattended {
+		if handsOver {
 			// Later check-ins act on the new session only when it is handed to
 			// Watchman, as the stopped one was; before its agent starts, so no
 			// brief is typed into a session outside it. A failure starts no agent
@@ -512,6 +530,8 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a restartArgs, cal
 				}
 				if kept, notHanded = handOverCheckin(ctx, d, deps, a.SessionID, newID); notHanded == nil {
 					handedTo = newID
+				} else if !call.Binding.Unattended && errors.Is(notHanded, db.ErrWatchmanTakenBack) {
+					notHanded = nil // the owner's yes stands: his own restart
 				}
 				return notHanded
 			}
@@ -546,6 +566,9 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a restartArgs, cal
 			if call.Binding.Unattended {
 				return stoppedOnly("restart_session", a.SessionID, err), nil
 			}
+			if a.LongCallStartedAt != "" {
+				return nil, errors.New(appliedLine("restart_session", a.SessionID, err)) // the card shows words only
+			}
 			return nil, err
 		}
 		return nil, fmt.Errorf("#%d was not running and did not start again: %w", a.SessionID, err)
@@ -555,7 +578,7 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a restartArgs, cal
 		out.Line, out.Stopped = fmt.Sprintf("Restarted session #%d as #%d", a.SessionID, id), a.SessionID
 	}
 	out.Line += stays
-	if call.Binding.Unattended {
+	if call.Binding.Unattended || handedTo != 0 {
 		return out, nil // handed over before its launch
 	}
 	// The new session runs; a hand-over that fails leaves the worktree with

@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/db"
+	"watchtower/internal/watchmangoal"
 )
 
 // TestWatchmanProgressJSON_CarriesPart5Fields: `watchman progress --json`
@@ -73,14 +74,26 @@ func progressCarriesTheLongCall(t *testing.T) {
 	parked := started.Add(3 * time.Hour)
 	require.NoError(t, fx.database.UpsertWatchmanStall(db.WatchmanStallRow{SessionID: fx.session, StoppedAt: started, ParkedAt: &parked}))
 
-	out, err := progressCLI(t, "--workbench", strconv.FormatInt(fx.wb, 10), "--session", strconv.FormatInt(lead, 10), "--json")
-	require.NoError(t, err, out)
-	assert.NotContains(t, out, "make lint")
-	var r watchmanProgressJSON
-	require.NoError(t, json.Unmarshal([]byte(out), &r))
-	require.Len(t, r.Progress.Items, 1)
-	it := r.Progress.Items[0]
+	item := func() watchmangoal.TaskProgress {
+		t.Helper()
+		out, err := progressCLI(t, "--workbench", strconv.FormatInt(fx.wb, 10), "--session", strconv.FormatInt(lead, 10), "--json")
+		require.NoError(t, err, out)
+		assert.NotContains(t, out, "make lint")
+		var r watchmanProgressJSON
+		require.NoError(t, json.Unmarshal([]byte(out), &r))
+		require.Len(t, r.Progress.Items, 1)
+		return r.Progress.Items[0]
+	}
+	it := item()
 	assert.True(t, it.NowSince.Equal(started), "%v", it.NowSince)
-	assert.True(t, it.Stalled)
+	assert.False(t, it.Stalled, "parked once, works again")
 	assert.True(t, it.LongCall)
+
+	fx.transcript(t, "conv-1", feedUser("u1", "go"))
+	_, err = fx.database.Exec(`UPDATE terminal_sessions SET agent_state = 'waiting' WHERE id = ?`, fx.session)
+	require.NoError(t, err)
+	it = item()
+	assert.True(t, it.Stalled)
+	assert.True(t, it.NowSince.IsZero())
+	assert.False(t, it.LongCall)
 }

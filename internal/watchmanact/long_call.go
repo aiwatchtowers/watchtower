@@ -25,15 +25,26 @@ import (
 // pass is part of CheckStalls: no model call, no check-in timer.
 //
 // Writers: this pass alone files the card (with its watchman_long_calls row,
-// in one transaction) and closes it; the owner approves or rejects it. The
-// close moves only a pending row, so a yes that came first stands, and
-// restart_session compares the call again before it stops anything.
+// in one transaction) and closes it: at the call's end, on a Take back, when
+// the session is gone. The owner approves or rejects it. The close moves only
+// a pending row, so a yes that came first stands, and restart_session compares
+// the call again before it stops anything; a yes it could not check deletes
+// the call's row, and the next pass asks again.
 
 // errLongCallCarded is the insert of a call another pass filed first.
 var errLongCallCarded = errors.New("the owner is asked about this call already")
 
 // errLongCallReleased is the insert for a session taken back meanwhile.
 var errLongCallReleased = errors.New("the session is no longer handed over")
+
+// errLongCallMoved is the insert for a session that moved to another goal (or
+// out of one) meanwhile: the next pass asks in that goal's chat.
+var errLongCallMoved = errors.New("the session moved to another goal")
+
+// lostLongCallRace is whether err is an insert another writer was ahead of.
+func lostLongCallRace(err error) bool {
+	return errors.Is(err, errLongCallCarded) || errors.Is(err, errLongCallReleased) || errors.Is(err, errLongCallMoved)
+}
 
 // openCall is what one pass read of a session's open call.
 type openCall struct {
@@ -80,7 +91,7 @@ func (t *Twin) checkLongCalls(ctx context.Context, sessions []db.ArmedSession) {
 		if !a.known || a.prompt || a.Since.IsZero() || now.Sub(a.Since) < watchmangoal.LongCallAfter {
 			continue
 		}
-		if err := t.askLongCall(ctx, s, a.Activity, now); err != nil && !errors.Is(err, errLongCallCarded) && !errors.Is(err, errLongCallReleased) {
+		if err := t.askLongCall(ctx, s, a.Activity, now); err != nil && !lostLongCallRace(err) {
 			log.Printf("watchman long call: session %d: %v", s.SessionID, err)
 		}
 	}
@@ -97,31 +108,53 @@ func (t *Twin) openCall(ctx context.Context, id int64) openCall {
 	if !ok || run.Exited {
 		return openCall{known: true}
 	}
-	a := t.d.Activity(ctx, id)
-	if !a.Known || a.Since.IsZero() || a.Since.Before(run.StartedAt) { // the last: a call the run before left open
+	a := t.d.Activity(ctx, id).OfRun(run.StartedAt)
+	if !a.Known || a.Since.IsZero() {
 		return openCall{known: a.Known}
 	}
 	state, row, fresh := askanswer.ReadState(ctx, t.d.DB, id, run, t.d.Clock())
 	return openCall{known: fresh, prompt: sessionstate.DialogUp(row, state), Activity: a}
 }
 
-// closeLongCall closes card c when its session is gone or its call is no
-// longer the open one.
+// closeLongCall closes card c when its session is gone, its call is no longer
+// open or the owner took the session back. The closed card waits on nobody and
+// stays readable in the chat. The call's row stays with it, except where the
+// pass may ask again: after a Take back, should the session be handed over
+// again during the same call, and for a parallel call of the same start.
 func (t *Twin) closeLongCall(ctx context.Context, c db.LongCallCard, call func(int64) openCall) error {
 	_, there, err := sessionmsg.LoadSession(ctx, t.d.DB, c.SessionID)
 	if err != nil {
 		return err //nolint:wrapcheck // LoadSession names the session
 	}
-	why := watchmangoal.CallSessionGone(c.SessionID)
+	why, askAgain := watchmangoal.CallSessionGone(c.SessionID), false
 	if there {
-		a := call(c.SessionID)
-		if !a.known || (!a.Since.IsZero() && a.Since.Equal(c.Started)) {
+		if a := call(c.SessionID); a.known && !a.HasOpen(c.CallID, c.Started) {
+			why, askAgain = watchmangoal.CallEnded(t.d.Clock()), a.OpenedAt(c.Started)
+		} else {
+			armed, err := t.d.DB.WatchmanItemArmed(c.SessionID, 0)
+			if err != nil || armed {
+				return err //nolint:wrapcheck // names the session
+			}
+			why, askAgain = watchmangoal.CallTakenBack(c.SessionID), true
+		}
+	}
+	notify := func() {}
+	err = t.d.DB.WithTx(func(tx *sql.Tx) error {
+		closed, n, err := t.d.DB.SettleAgentActionsTx(tx, []int64{c.ActionID}, []string{"pending"}, why)
+		if err != nil {
+			return err //nolint:wrapcheck // names the action
+		}
+		notify = n
+		if !askAgain || len(closed) == 0 { // the owner's answer came first
 			return nil
 		}
-		why = watchmangoal.CallEnded(t.d.Clock())
+		return db.DeleteWatchmanLongCallTx(tx, c.SessionID, c.Started) //nolint:wrapcheck // names the session
+	})
+	if err != nil {
+		return err //nolint:wrapcheck // names the action
 	}
-	_, err = t.d.DB.ExpireAgentActionKeepingRule(c.ActionID, []string{"pending"}, why)
-	return err //nolint:wrapcheck // names the action
+	notify()
+	return nil
 }
 
 // askLongCall asks the owner once about the open call a of s: the card and the
@@ -141,7 +174,11 @@ func (t *Twin) askLongCall(ctx context.Context, s db.ArmedSession, a watchmangoa
 	}
 	started := db.WatchmanLongCallTime(a.Since)
 	question := watchmangoal.LongCallQuestion(s.SessionID, a, now)
-	args, err := json.Marshal(map[string]any{"session_id": s.SessionID, "reason": question, db.WatchmanLongCallArg: started})
+	card := map[string]any{"session_id": s.SessionID, "reason": question, db.WatchmanLongCallArg: started}
+	if a.CallID != "" {
+		card[db.WatchmanLongCallIDArg] = a.CallID
+	}
+	args, err := json.Marshal(card)
 	if err != nil {
 		return fmt.Errorf("writing the card: %w", err)
 	}
@@ -162,6 +199,17 @@ func (t *Twin) askLongCall(ctx context.Context, s db.ArmedSession, a watchmangoa
 		}
 		if !armed {
 			return errLongCallReleased
+		}
+		// The card stands in the chat of the goal read above: the session, or
+		// its target, may have moved since.
+		var target int64
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(target_id, 0) FROM terminal_sessions WHERE id = ?`, s.SessionID).Scan(&target); err != nil {
+			return fmt.Errorf("reading the target of session %d: %w", s.SessionID, err)
+		}
+		if now, err := db.WatchmanGoalFor(ctx, tx, target); err != nil {
+			return err //nolint:wrapcheck // names the target
+		} else if now != goal {
+			return errLongCallMoved
 		}
 		put, err := db.PutWatchmanLongCallTx(tx, s.SessionID, a.Since, now)
 		if err == nil && !put {

@@ -2,11 +2,17 @@ package orchestrator
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"maps"
 	"slices"
+	"strings"
 	"time"
+
+	"github.com/google/jsonschema-go/jsonschema"
 
 	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
@@ -19,59 +25,76 @@ import (
 // §5.4): a check-in never restarts one, and the yes of a long call's card
 // restarts only the call it asks about.
 
-// restartArgs are restart_session's. LongCallStartedAt makes the row the card
-// of a long tool call; the stall watch alone files one (watchmanact), a
-// model's value is dropped (dropLongCallArg).
+// restartArgs are restart_session's. LongCallStartedAt and LongCallID make the
+// row the card of a long tool call; the stall watch alone files one
+// (watchmanact), a model's values are dropped (dropLongCallArg).
 type restartArgs struct {
 	sessionArgs
 	LongCallStartedAt string `json:"long_call_started_at,omitempty"`
+	LongCallID        string `json:"long_call_id,omitempty"`
 }
 
 func checkRestartArgs(a *restartArgs) error { return checkSessionArgs(&a.sessionArgs) }
 
-// dropLongCallArg takes long_call_started_at out of what a model sees and
-// sends: it is in no schema, and a call that gives it goes on without it.
-// Every proposal passes Normalize; the stall watch writes its row itself.
+// longCallArg is whether key names an argument of the long call's card, in any
+// case, as encoding/json matches it.
+func longCallArg(key string) bool {
+	return strings.EqualFold(key, db.WatchmanLongCallArg) || strings.EqualFold(key, db.WatchmanLongCallIDArg)
+}
+
+// dropLongCallArg takes the card's arguments out of what a model sees and
+// sends: they are in no schema, and a call that gives one, of any type, goes
+// on without it. Every proposal passes Validate and Normalize; the stall watch
+// writes its row itself.
 func dropLongCallArg(t *tools.Tool) *tools.Tool {
-	delete(t.InputSchema.Properties, db.WatchmanLongCallArg)
-	t.InputSchema.PropertyOrder = slices.DeleteFunc(t.InputSchema.PropertyOrder,
-		func(p string) bool { return p == db.WatchmanLongCallArg })
+	maps.DeleteFunc(t.InputSchema.Properties, func(p string, _ *jsonschema.Schema) bool { return longCallArg(p) })
+	t.InputSchema.PropertyOrder = slices.DeleteFunc(t.InputSchema.PropertyOrder, longCallArg)
 	// The strict decode still refuses every other unknown field.
 	t.InputSchema.AdditionalProperties = nil
-	normalize := t.Normalize
+	validate, normalize := t.Validate, t.Normalize
+	t.Validate = func(ctx context.Context, d *db.DB, raw json.RawMessage) error {
+		return validate(ctx, d, withoutLongCall(raw))
+	}
 	t.Normalize = func(ctx context.Context, d *db.DB, raw json.RawMessage) (json.RawMessage, error) {
-		raw, err := normalize(ctx, d, raw)
-		if err != nil {
-			return nil, err
-		}
-		var a restartArgs
-		if err := json.Unmarshal(raw, &a); err != nil {
-			return nil, fmt.Errorf("reading the arguments: %w", err)
-		}
-		a.LongCallStartedAt = ""
-		return json.Marshal(a)
+		return normalize(ctx, d, withoutLongCall(raw))
 	}
 	return t
 }
 
-// activityOf is the session's open call in run, not Known when nothing here
-// reads it. A call an earlier run left open is none.
+// withoutLongCall is raw without the card's arguments. What is no JSON object
+// comes back as it is, for the strict decode to refuse.
+func withoutLongCall(raw json.RawMessage) json.RawMessage {
+	var args map[string]json.RawMessage
+	if json.Unmarshal(raw, &args) != nil {
+		return raw
+	}
+	given := len(args)
+	maps.DeleteFunc(args, func(key string, _ json.RawMessage) bool { return longCallArg(key) })
+	if len(args) == given {
+		return raw
+	}
+	out, err := json.Marshal(args)
+	if err != nil {
+		return raw
+	}
+	return out
+}
+
+// activityOf is what the session's agent does in run, not Known when nothing
+// here reads it. A call an earlier run left open is none.
 func activityOf(ctx context.Context, deps ToolDeps, id int64, run askanswer.LiveRun) watchmangoal.Activity {
 	if deps.Activity == nil {
 		return watchmangoal.Activity{}
 	}
-	a := deps.Activity(ctx, id)
-	if a.Since.Before(run.StartedAt) {
-		a.Since = time.Time{}
-	}
-	return a
+	return deps.Activity(ctx, id).OfRun(run.StartedAt)
 }
 
 // notWorking refuses a check-in's restart of a session that works: a tool call
-// is open or its turn runs, and the stall watch has not parked it. An activity
-// that cannot be read leaves the session's own state to say it. The owner's
-// turn is not limited. The answer is of this moment: a call that ends right
-// after it costs one refusal, and the next check-in decides again.
+// is open or its turn runs. A parked stall does not allow it: its row outlives
+// the stall, so a session that works again still has one. An activity that
+// cannot be read leaves the session's own state to say it. The owner's turn is
+// not limited. The answer is of this moment: a call that ends right after it
+// costs one refusal, and the next check-in decides again.
 func notWorking(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Binding, id int64) error {
 	if !b.Unattended {
 		return nil
@@ -79,13 +102,6 @@ func notWorking(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Binding, i
 	run, running, err := runOf(ctx, deps, id)
 	if err != nil || !running {
 		return err
-	}
-	stall, err := d.WatchmanStall(id)
-	if err != nil {
-		return fmt.Errorf("reading whether #%d stalled: %w", id, err)
-	}
-	if stall != nil && stall.ParkedAt != nil {
-		return nil
 	}
 	now := deps.now()
 	if a := activityOf(ctx, deps, id, run); !a.Since.IsZero() {
@@ -116,9 +132,10 @@ func longCallGone(a restartArgs, err error) error {
 }
 
 // longCallRuns refuses the yes of a long call's card when that call is no
-// longer the session's open one: it ended, a newer one runs, or the agent
-// exited. One that cannot be read restarts nothing either.
-func longCallRuns(ctx context.Context, deps ToolDeps, a restartArgs, run askanswer.LiveRun, running bool) error {
+// longer open: it ended, or the agent exited. The other open calls do not
+// count, but one of the same start may now be asked about. One that cannot be
+// read restarts nothing either.
+func longCallRuns(ctx context.Context, d *db.DB, deps ToolDeps, a restartArgs, run askanswer.LiveRun, running bool) error {
 	if a.LongCallStartedAt == "" {
 		return nil
 	}
@@ -128,11 +145,42 @@ func longCallRuns(ctx context.Context, deps ToolDeps, a restartArgs, run askansw
 	}
 	open := activityOf(ctx, deps, a.SessionID, run)
 	if !open.Known {
-		return fmt.Errorf("whether the call of #%d still runs could not be read; nothing was stopped", a.SessionID)
+		return uncheckedYes(d, a)
 	}
 	started, err := time.Parse(time.RFC3339Nano, a.LongCallStartedAt)
-	if err != nil || open.Since.IsZero() || !open.Since.Equal(started) {
+	if err != nil {
 		return ended
 	}
-	return nil
+	if open.HasOpen(a.LongCallID, started) {
+		return nil
+	}
+	if open.OpenedAt(started) {
+		forgetLongCall(d, a)
+	}
+	return ended
+}
+
+// uncheckedYes is the answer of a card whose yes could not be checked, before
+// anything was stopped. The call's row goes, so the stall watch's next pass
+// asks again and this card waits on nobody; while the row stays, the card is
+// the only one, so it stays with the owner.
+func uncheckedYes(d *db.DB, a restartArgs) error {
+	err := fmt.Errorf("the state of #%d could not be read; nothing was stopped", a.SessionID)
+	if forgetLongCall(d, a) {
+		return tools.Permanent(err)
+	}
+	return err
+}
+
+// forgetLongCall deletes the row that keeps the stall watch from asking about
+// the card's call again; false (logged) when it could not.
+func forgetLongCall(d *db.DB, a restartArgs) bool {
+	started, err := time.Parse(time.RFC3339Nano, a.LongCallStartedAt)
+	if err == nil {
+		err = d.WithTx(func(tx *sql.Tx) error { return db.DeleteWatchmanLongCallTx(tx, a.SessionID, started) })
+	}
+	if err != nil {
+		log.Printf("orchestrator: restart_session: the long call of #%d is not asked about again (%T)", a.SessionID, err)
+	}
+	return err == nil
 }

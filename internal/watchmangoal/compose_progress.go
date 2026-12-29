@@ -64,8 +64,9 @@ func (data *goalData) addProgress(p Progress, working map[int64]bool, loc *time.
 	}
 }
 
-// addNow fills Now of the working sessions, then of the shown tasks with a
-// working agent. One read is a git call and a transcript's tail, so each agent
+// addNow fills Now of the working sessions and of the parked ones with a call
+// open (work wins over the parked row), then of the shown tasks with a working
+// agent. One read is a git call and a transcript's tail, so each agent
 // is read once, at most maxChatActivity of them and none after
 // chatActivityFor. An agent that left its target since the snapshot (onTarget
 // is false) works on something else and gets no Now. Only a done ctx is an
@@ -89,10 +90,14 @@ func (data *goalData) addNow(ctx context.Context, activity ActivityFunc, onTarge
 		return a
 	}
 	for i := range data.Sessions {
-		if s := &data.Sessions[i]; s.Working {
-			a := now(s.ID, s.target)
+		s := &data.Sessions[i]
+		if !s.Working && !s.Stalled {
+			continue
+		}
+		// A parked session with no call open is stalled, and does nothing now.
+		if a := now(s.ID, s.target); s.Working || !a.Since.IsZero() {
 			// The minutes are of the turn's time and in no digest.
-			s.Now, s.NowForMin, s.LongCall = a.forPrompt(), CallMinutes(a, data.CurrentTime), s.mark.longCall(a)
+			s.Now, s.NowForMin, s.LongCall, s.Stalled = a.forPrompt(), CallMinutes(a, data.CurrentTime), s.mark.longCall(a), false
 		}
 	}
 	for i := range data.Tasks {

@@ -36,7 +36,21 @@ func TestWatchmanLongCalls_OnePutPerCall(t *testing.T) {
 	at, err = d.WatchmanLongCallCarded(id)
 	require.NoError(t, err)
 	assert.True(t, at.Equal(first), "got %v", at)
-	assert.True(t, put(first.Add(time.Millisecond)))
+	newer := first.Add(time.Millisecond)
+	assert.True(t, put(newer))
+
+	del := func(at time.Time) {
+		require.NoError(t, d.WithTx(func(tx *sql.Tx) error { return DeleteWatchmanLongCallTx(tx, id, at) }))
+	}
+	del(first)
+	at, err = d.WatchmanLongCallCarded(id)
+	require.NoError(t, err)
+	assert.True(t, at.Equal(newer), "a newer call's row stays")
+	del(newer)
+	at, err = d.WatchmanLongCallCarded(id)
+	require.NoError(t, err)
+	assert.True(t, at.IsZero())
+	assert.True(t, put(newer), "asked again")
 }
 
 // TestPendingLongCallCards_OnlyTheirOwn: a model's restart proposal, a decided
@@ -50,7 +64,7 @@ func TestPendingLongCallCards_OnlyTheirOwn(t *testing.T) {
 		require.NoError(t, err)
 		return id
 	}
-	card := `{"session_id":5,"long_call_started_at":"` + WatchmanLongCallTime(at) + `"}`
+	card := `{"session_id":5,"long_call_started_at":"` + WatchmanLongCallTime(at) + `","long_call_id":"toolu_a"}`
 	mine := add("restart_session", card, "pending")
 	add("restart_session", `{"session_id":5}`, "pending")
 	add("restart_session", card, "rejected")
@@ -62,5 +76,6 @@ func TestPendingLongCallCards_OnlyTheirOwn(t *testing.T) {
 	assert.Equal(t, mine, got[0].ActionID)
 	assert.EqualValues(t, 5, got[0].SessionID)
 	assert.True(t, got[0].Started.Equal(at))
+	assert.Equal(t, "toolu_a", got[0].CallID)
 	assert.Equal(t, LongCallCard{ActionID: odd, SessionID: 6}, got[1])
 }

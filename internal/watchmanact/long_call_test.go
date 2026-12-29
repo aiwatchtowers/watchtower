@@ -302,6 +302,144 @@ func TestStallWatch_FailedReplacementUnderAnArmedTargetIsQuiet(t *testing.T) {
 	assert.Empty(t, out.String())
 }
 
+// parallel opens calls ids, all begun at `at`; the last is the current one.
+func (e *longCallEnv) parallel(at time.Time, ids ...string) {
+	e.run(at)
+	last := len(ids) - 1
+	e.activity.CallID = ids[last]
+	for _, id := range ids[:last] {
+		e.activity.Others = append(e.activity.Others, watchmangoal.OpenCall{ID: id, Since: at})
+	}
+}
+
+func (e *longCallEnv) waiting() int {
+	e.t.Helper()
+	return e.count(`SELECT COUNT(*) FROM agent_actions WHERE ` + db.AwaitingOwnerClause())
+}
+
+// TestLongCallCard_EndedCallWaitsOnNobody: the closed card is no approval of
+// the owner's any more and stays readable in the chat.
+func TestLongCallCard_EndedCallWaitsOnNobody(t *testing.T) {
+	e := newLongCallEnv(t, true)
+	e.run(stallT0)
+	e.check(stallT0.Add(2 * time.Hour))
+	require.Equal(t, 1, e.waiting())
+	e.run(time.Time{})
+	e.check(stallT0.Add(3 * time.Hour))
+	assert.Zero(t, e.waiting())
+	cards := e.cards()
+	require.Len(t, cards, 1)
+	assert.Contains(t, cards[0].Error, "the call ended at")
+}
+
+// TestLongCallCard_NamesOneOfParallelCalls: calls of one reply share their
+// start, so the card names its call by id. Its end closes the card though a
+// sibling runs, and the sibling is asked about on its own.
+func TestLongCallCard_NamesOneOfParallelCalls(t *testing.T) {
+	e := newLongCallEnv(t, true)
+	e.parallel(stallT0, "toolu_a", "toolu_b")
+	e.check(stallT0.Add(2 * time.Hour))
+	cards := e.cards()
+	require.Len(t, cards, 1)
+	assert.Contains(t, cards[0].ArgsJSON, `"long_call_id":"toolu_b"`)
+
+	e.parallel(stallT0, "toolu_b", "toolu_c")
+	e.check(stallT0.Add(121 * time.Minute))
+	require.Len(t, e.cards(), 1)
+	assert.Equal(t, "pending", e.cards()[0].Status, "still open beside a newer call")
+
+	e.parallel(stallT0, "toolu_a")
+	e.check(stallT0.Add(122 * time.Minute))
+	cards = e.cards()
+	require.Len(t, cards, 2)
+	assert.Equal(t, "failed", cards[0].Status)
+	assert.Contains(t, cards[0].Error, "the call ended at")
+	assert.Equal(t, "pending", cards[1].Status)
+	assert.Contains(t, cards[1].ArgsJSON, `"long_call_id":"toolu_a"`)
+}
+
+// TestLongCallCard_TakeBackClosesTheCard: the owner took the session back, so
+// Watchman asks nothing about it; handed over again, the call is asked about
+// again. An arming that cannot be read closes nothing.
+func TestLongCallCard_TakeBackClosesTheCard(t *testing.T) {
+	e := newLongCallEnv(t, true)
+	e.run(stallT0)
+	e.check(stallT0.Add(2 * time.Hour))
+	require.Len(t, e.cards(), 1)
+
+	card, err := e.db.PendingLongCallCards()
+	require.NoError(t, err)
+	require.Len(t, card, 1)
+	open := func(int64) openCall { return openCall{known: true, Activity: e.activity} }
+	e.exec(`ALTER TABLE watchman_arming RENAME TO arming_away`)
+	closeErr := e.twin.closeLongCall(t.Context(), card[0], open)
+	e.exec(`ALTER TABLE arming_away RENAME TO watchman_arming`)
+	require.Error(t, closeErr)
+	require.Equal(t, "pending", e.cards()[0].Status)
+
+	e.exec(`DELETE FROM watchman_arming`)
+	e.check(stallT0.Add(121 * time.Minute))
+	c := e.cards()[0]
+	assert.Equal(t, "failed", c.Status)
+	assert.Equal(t, fmt.Sprintf("you took session #%d back, Watchman no longer asks about it", e.session), c.Error)
+	assert.Zero(t, e.waiting())
+	assert.Zero(t, e.count(`SELECT COUNT(*) FROM watchman_long_calls`))
+
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: e.session, ArmedAt: stallT0, ArmedBy: "cli"}))
+	e.check(stallT0.Add(122 * time.Minute))
+	cards := e.cards()
+	require.Len(t, cards, 2)
+	assert.Equal(t, "pending", cards[1].Status)
+}
+
+// TestLongCallCard_MovedToAnotherGoalMeanwhile: the session changes its target
+// between the pass's read of the goal and its write: nothing is filed, and the
+// next pass asks in the new goal's chat.
+func TestLongCallCard_MovedToAnotherGoalMeanwhile(t *testing.T) {
+	e := newLongCallEnv(t, true)
+	e.run(stallT0)
+	res, err := e.db.Exec(`INSERT INTO targets (text, level, custom_label, period_start, period_end, source_type, project_id)
+		VALUES ('Another goal', 'custom', 'project', '2026-11-21', '2026-11-21', 'chat', ?)`, e.wb)
+	require.NoError(t, err)
+	other, err := res.LastInsertId()
+	require.NoError(t, err)
+	e.exec(`INSERT INTO watchman_goals (target_id, goal, updated_at, updated_by) VALUES (?, 'Other', ?, 'owner_ui')`,
+		other, stallT0.Format(time.RFC3339))
+	var otherConv int64
+	e.must(e.db.WithTx(func(tx *sql.Tx) (err error) {
+		otherConv, err = watchmangoal.ConversationFor(tx, other)
+		return err
+	}))
+	sessions, err := e.db.WatchmanArmedSessions()
+	require.NoError(t, err)
+	e.exec(`UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, other, e.session)
+	now := stallT0.Add(2 * time.Hour)
+	require.ErrorIs(t, e.twin.askLongCall(t.Context(), sessions[0], e.activity, now), errLongCallMoved)
+	assert.Empty(t, e.cards())
+	assert.Zero(t, e.count(`SELECT COUNT(*) FROM watchman_long_calls`))
+
+	e.check(now)
+	cards := e.cards()
+	require.Len(t, cards, 1)
+	assert.Equal(t, otherConv, cards[0].ConversationID)
+	assert.Equal(t, fmt.Sprint(other), cards[0].ContextID)
+}
+
+// A yes that could not be checked deletes the call's row (restart_session):
+// the next pass asks again.
+func TestLongCallCard_AskedAgainOnceItsRowIsGone(t *testing.T) {
+	e := newLongCallEnv(t, true)
+	e.run(stallT0)
+	e.check(stallT0.Add(2 * time.Hour))
+	e.exec(`UPDATE agent_actions SET status = 'failed', dismissed_at = 'x'`)
+	e.check(stallT0.Add(121 * time.Minute))
+	require.Len(t, e.cards(), 1)
+	e.exec(`DELETE FROM watchman_long_calls`)
+	e.check(stallT0.Add(122 * time.Minute))
+	require.Len(t, e.cards(), 2)
+	assert.Equal(t, "pending", e.cards()[1].Status)
+}
+
 // A call the run before left open in the log is not this run's.
 func TestStallWatch_CallOfAnEarlierRunIsNotOpen(t *testing.T) {
 	e := newLongCallEnv(t, true)

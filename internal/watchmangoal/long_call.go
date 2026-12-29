@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"time"
 )
 
@@ -17,7 +18,8 @@ const LongCallAfter = 2 * time.Hour
 
 // stallMark is what the stall watch wrote of one session.
 type stallMark struct {
-	// stalled is that its stall is parked (watchman_stalls.parked_at).
+	// stalled is that its stall is parked (watchman_stalls.parked_at). The row
+	// stays when the session works again: a reader lets the work win.
 	stalled bool
 	// card is the start of the call the owner was asked about, zero for none.
 	card time.Time
@@ -58,6 +60,41 @@ func stallMarks(ctx context.Context, tx *sql.Tx, sessions []int64) (map[int64]st
 		marks[id] = m
 	}
 	return marks, rows.Err()
+}
+
+// OpenCall names one open tool call of an agent.
+type OpenCall struct {
+	ID    string
+	Since time.Time
+}
+
+// calls are all open calls of a.
+func (a Activity) calls() []OpenCall {
+	if a.Since.IsZero() {
+		return a.Others
+	}
+	return append([]OpenCall{{a.CallID, a.Since}}, a.Others...)
+}
+
+// HasOpen is whether the call id begun at started is among the open ones. The
+// start alone does not name a call: parallel ones share it.
+func (a Activity) HasOpen(id string, started time.Time) bool {
+	return slices.ContainsFunc(a.calls(), func(c OpenCall) bool { return c.ID == id && c.Since.Equal(started) })
+}
+
+// OpenedAt is whether any open call began at started.
+func (a Activity) OpenedAt(started time.Time) bool {
+	return slices.ContainsFunc(a.calls(), func(c OpenCall) bool { return c.Since.Equal(started) })
+}
+
+// OfRun is a without the calls begun before start: the run before left them
+// open in the log.
+func (a Activity) OfRun(start time.Time) Activity {
+	if a.Since.Before(start) {
+		a.Since, a.CallID = time.Time{}, ""
+	}
+	a.Others = slices.DeleteFunc(slices.Clone(a.Others), func(c OpenCall) bool { return c.Since.Before(start) })
+	return a
 }
 
 // CallMinutes is how many whole minutes the open call of a has run at now: 0
@@ -108,6 +145,11 @@ func LongCallQuestion(sessionID int64, a Activity, now time.Time) string {
 // when the end was seen.
 func CallEnded(at time.Time) string {
 	return fmt.Sprintf("the call ended at %s, nothing to restart", at.Local().Format("15:04"))
+}
+
+// CallTakenBack is CallEnded for a session the owner took back.
+func CallTakenBack(sessionID int64) string {
+	return fmt.Sprintf("you took session #%d back, Watchman no longer asks about it", sessionID)
 }
 
 // CallSessionGone is CallEnded for a deleted session.

@@ -34,12 +34,14 @@ type TaskProgress struct {
 	Block *watchmanblock.Block `json:"block,omitempty"`
 	// SnoozedUntil is nil unless the task is snoozed until a readable time.
 	SnoozedUntil *time.Time `json:"snoozed_until,omitempty"`
-	// Now is what the task's agent does at the moment, "" unless it works.
+	// Now is what the task's agent does at the moment, "" unless it works or
+	// has a call open.
 	Now string `json:"now"`
 	// NowSince is when the open tool call in Now started, zero without one.
 	NowSince time.Time `json:"now_since,omitzero"`
-	// Stalled is that Watchman parked a stall of the task's session. Only the
-	// stall watch says so: a long call is work.
+	// Stalled is that Watchman parked a stall of the task's session and it does
+	// not work now: the parked row outlives the stall, so a working state or an
+	// open call wins over it. A long call is work.
 	Stalled bool `json:"stalled,omitempty"`
 	// LongCall is that a card asked the owner whether to restart the session
 	// for the call in Now.
@@ -122,8 +124,13 @@ type Activity struct {
 	// Last marks a completed call: Tool is its name, Detail is empty, Text
 	// can be a raw shell command.
 	Last bool
-	// Since is when the open tool call started, zero without one.
-	Since time.Time
+	// Since is when the open tool call started, zero without one; CallID is its
+	// id in the agent's log, "" when that names none.
+	Since  time.Time
+	CallID string
+	// Others are the calls open beside that one: an agent may run several at
+	// once, and those of one reply share their start.
+	Others []OpenCall
 	// Known is that the agent's log was read: with a zero Since, no call is
 	// open. Without it nobody may say that a call ended.
 	Known bool
@@ -201,9 +208,13 @@ func load(ctx context.Context, d *db.DB, now time.Time, activity ActivityFunc, r
 	// After the snapshot, not inside it: activity reads files, and d too,
 	// where a handle with one connection would wait for its own transaction.
 	for i := range p.Items {
-		if it := &p.Items[i]; working[it.SessionID] {
-			a := activity(ctx, it.SessionID)
-			it.Now, it.NowSince, it.LongCall = line(a.Text), a.Since, it.mark.longCall(a)
+		it := &p.Items[i]
+		if !working[it.SessionID] && !it.Stalled {
+			continue
+		}
+		// A parked session with no call open is stalled, and does nothing now.
+		if a := activity(ctx, it.SessionID); working[it.SessionID] || !a.Since.IsZero() {
+			it.Now, it.NowSince, it.LongCall, it.Stalled = line(a.Text), a.Since, it.mark.longCall(a), false
 		}
 	}
 	if working[p.RootSessionID] {
@@ -448,8 +459,9 @@ func (s snapshot) sessions(ctx context.Context, p *Progress) error {
 	return rows.Err()
 }
 
-// stalls says which tasks' sessions the stall watch gave up on, and keeps the
-// calls the owner was asked about for load, which reads what runs now.
+// stalls says which tasks' sessions the stall watch gave up on and are not at
+// work again, and keeps the calls the owner was asked about for load, which
+// reads what runs now.
 func (s snapshot) stalls(ctx context.Context, p *Progress) error {
 	ids := make([]int64, 0, len(p.Items))
 	for _, it := range p.Items {
@@ -464,7 +476,7 @@ func (s snapshot) stalls(ctx context.Context, p *Progress) error {
 	for i := range p.Items {
 		it := &p.Items[i]
 		it.mark = marks[it.SessionID]
-		it.Stalled = it.mark.stalled
+		it.Stalled = it.mark.stalled && !s.working[it.SessionID]
 	}
 	return nil
 }

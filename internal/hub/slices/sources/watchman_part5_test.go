@@ -54,9 +54,17 @@ func TestWatchmanProgressSlice_CarriesPart5Fields(t *testing.T) {
 		it := r.record().Progress.Items[0]
 		require.NotNil(t, it.NowSince, what)
 		assert.True(t, it.NowSince.Equal(started), what)
-		assert.True(t, it.Stalled, what)
+		assert.False(t, it.Stalled, "parked once, works again: %s", what)
 		assert.True(t, it.LongCall, what)
 	}
+	delete(r.doing, agent)
+	r.changed("terminal_sessions", func() {
+		exec(t, r.d, `UPDATE terminal_sessions SET agent_state = 'waiting' WHERE id = ?`, agent)
+	})
+	r.now = r.now.Add(nowReadEvery)
+	it := r.record().Progress.Items[0]
+	assert.True(t, it.Stalled)
+	assert.Nil(t, it.NowSince)
 
 	assert.Contains(t, ChangeTables["session_messages"], hubslices.KindChatFeed, "the card of a line shows its state")
 }
