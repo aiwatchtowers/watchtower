@@ -1401,7 +1401,7 @@ func rollbackGoogleAccount(database *db.DB, workspaceDir string, accountID int64
 	if err := calendar.NewCredentialStore(workspaceDir, accountID).Delete(); err != nil {
 		fmt.Fprintf(warnOut, "warning: failed to remove the sign-in client of account %d: %v\n", accountID, err)
 	}
-	if err := database.DeleteGoogleAccount(accountID); err != nil {
+	if err := database.UndoNewGoogleAccount(accountID); err != nil {
 		fmt.Fprintf(warnOut, "warning: failed to roll back orphaned account %d: %v\n", accountID, err)
 	}
 }

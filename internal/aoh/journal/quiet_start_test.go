@@ -156,11 +156,72 @@ func TestAOH_FreshSeenAndRulesAreRemapped(t *testing.T) {
 	})
 }
 
+// TestAOH_InboxMessageSendersAreRemapped: a rule names a person by the
+// namespaced Slack id, and matching reads the senders inside an item's
+// mentions and unlisted_messages, so the receiver maps those like
+// waiting_user_ids (spec §1.1). Only the sender is touched: a text that
+// looks like an id stays. An empty value, the empty pair and a value that is not JSON
+// pass as they are.
+func TestAOH_InboxMessageSendersAreRemapped(t *testing.T) {
+	spec, ok := Spec("inbox_items")
+	require.True(t, ok)
+	require.NotNil(t, spec.Account)
+	assert.Contains(t, spec.Account.NamespacedEmbedded, "mentions:$[*].sender")
+	assert.Contains(t, spec.Account.NamespacedEmbedded, "unlisted_messages:$[*].sender")
+	assert.Contains(t, spec.Account.NamespacedEmbedded, "waiting_user_ids", "the mapping it had stays")
+
+	item := func(mentions, unlisted string) Row {
+		return Row{Table: "inbox_items", NKey: json.RawMessage(`[7]`), Cols: map[string]any{
+			"id": json.Number("7"), "channel_id": "3:C1", "sender_user_id": "3:U1", "trigger_type": "mention",
+			"waiting_user_ids": `["3:U1"]`, "mentions": mentions, "unlisted_messages": unlisted,
+		}}
+	}
+	mapped := func(t *testing.T, mentions, unlisted string) (string, string) {
+		t.Helper()
+		got, err := mapRowAccounts(item(mentions, unlisted), plus100, nil)
+		require.NoError(t, err)
+		assert.Equal(t, "103:C1", got.Cols["channel_id"])
+		assert.Equal(t, `["103:U1"]`, got.Cols["waiting_user_ids"])
+		return asText(got.Cols["mentions"]), asText(got.Cols["unlisted_messages"])
+	}
+
+	t.Run("senders of both lists", func(t *testing.T) {
+		mentions, unlisted := mapped(t,
+			`[{"ts":"1.0","sender":"3:U1","trigger":"mention","text":"3:U9 said 4:C2"},{"ts":"2.0","sender":"4:U2","trigger":"dm","text":"b"}]`,
+			`[{"sender":"3:U5","kind":"thread_reply"},{"sender":"4:U6","kind":"mention"}]`)
+		assert.JSONEq(t, `[{"ts":"1.0","sender":"103:U1","trigger":"mention","text":"3:U9 said 4:C2"},{"ts":"2.0","sender":"104:U2","trigger":"dm","text":"b"}]`, mentions)
+		assert.JSONEq(t, `[{"sender":"103:U5","kind":"thread_reply"},{"sender":"104:U6","kind":"mention"}]`, unlisted)
+	})
+	t.Run("the empty pair stays beside a mapped one", func(t *testing.T) {
+		_, unlisted := mapped(t, `[]`, `[{"sender":"","kind":""},{"sender":"3:U5","kind":"mention"}]`)
+		assert.JSONEq(t, `[{"sender":"","kind":""},{"sender":"103:U5","kind":"mention"}]`, unlisted)
+	})
+	for name, raw := range map[string]string{
+		"an item from before the update": ``,
+		"an empty list":                  `[]`,
+		"only the empty pair":            `[{"sender":"","kind":""}]`,
+		"not JSON":                       `[{"sender":"3:U5"`,
+		"another shape":                  `{"sender":"3:U5"}`,
+		"a mail address":                 `[{"sender":"Lead@Example.com","kind":"email"}]`,
+	} {
+		t.Run(name+" passes as it is", func(t *testing.T) {
+			mentions, unlisted := mapped(t, raw, raw)
+			assert.Equal(t, raw, mentions)
+			assert.Equal(t, raw, unlisted)
+		})
+	}
+	t.Run("the batch names the senders' accounts", func(t *testing.T) {
+		refs, err := rowAccountRefs(item(`[{"ts":"1.0","sender":"4:U2","text":"a"}]`, `[{"sender":"5:U6","kind":"mention"}]`))
+		require.NoError(t, err)
+		assert.Equal(t, []BatchAccount{{Source: "slack", ID: 3}, {Source: "slack", ID: 4}, {Source: "slack", ID: 5}}, refs)
+	})
+}
+
 // TestAOH_QuietStartColumnsShip: the columns the quiet start adds to shipped
 // tables travel with their rows (the folded mark, the kept message link).
 func TestAOH_QuietStartColumnsShip(t *testing.T) {
 	for table, cols := range map[string][]string{
-		"inbox_items":  {"rule_action", "rule_key"},
+		"inbox_items":  {"rule_action", "rule_key", "unlisted_messages"},
 		"track_events": {"source_permalink"},
 	} {
 		spec, ok := Spec(table)

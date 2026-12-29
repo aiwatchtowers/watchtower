@@ -597,6 +597,7 @@ CREATE TABLE IF NOT EXISTS inbox_items (
     mentioned_at    TEXT NOT NULL DEFAULT '', -- when a fold last added a message ('' = never); Catch-Up windows use MAX(created_at, mentioned_at)
     rule_action     TEXT NOT NULL DEFAULT '', -- what the owner's inbox_rules decide for this item: '' = no rule, 'top' or 'fold'; Go writes it in the transaction that writes the item or the rules (00275)
     rule_key        TEXT NOT NULL DEFAULT '', -- inbox_rules.rule_key of the rule that decided rule_action; '' = none (00275)
+    unlisted_messages TEXT NOT NULL DEFAULT '', -- what rule matching needs about the item's messages that mentions does not list: JSON [{sender,kind}], each pair once (a thread item: every message; a channel item: those that fell off the list); '' = written before 00275; a pair with both values empty = messages nobody knows any more; no text, no screen reads it
     UNIQUE(channel_id, message_ts)
 );
 CREATE INDEX IF NOT EXISTS idx_inbox_items_status ON inbox_items(status);

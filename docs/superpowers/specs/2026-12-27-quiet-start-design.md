@@ -26,6 +26,8 @@ This file says what to build and how it fails. The plan splits it into tasks. So
 | D12 | Brainstorm on a target that already has a conversation opens a new chat tab | ask #1563 |
 | D13 | Create itself calls no AI. The page that opens after it prepares its Next step as every target's page does | ask #1598 |
 | D14 | A brainstorm whose text got no reply (no provider, a failed run) stays in the chat as a message with Retry. Brainstorm pressed again with the same text retries it in the same tab | ask #1598 |
+| D15 | A Slack thread follows the same rule as a channel: it is folded only when the rule fits every message that reached its item, and `top` needs one | ask #1600 |
+| D16 | Wiping an account's data also cleans the Inbox rules: its people and channels leave them | ask #1588 |
 
 Choices made while writing this spec (the builder's part of the design, or a reading of it):
 
@@ -77,7 +79,7 @@ One SQL migration, the next free number (`00274` when this was written), with `s
 
 The migration inserts the row with `state = 'new'`. `fresh_start` is `pending` when the database already holds an `inbox_items` or `briefings` row, an `automation_outputs` row of kind `inbox`, or an owner folder, else `none`. A new install therefore never sees the "starts fresh" line. A restored backup from an older version is `pending` again, which is right: it holds an old Inbox.
 
-**`inbox_items`** gets `rule_action` TEXT (`''`, `top`, `fold`) and `rule_key` TEXT, both default `''`.
+**`inbox_items`** gets `rule_action` TEXT (`''`, `top`, `fold`) and `rule_key` TEXT, both default `''`, and `unlisted_messages` TEXT, default `''`. `mentions` lists the 20 newest messages of a channel item and nothing for a thread item, which shows only the thread's last message. `unlisted_messages` keeps what matching needs about the others: a JSON array of `{"sender", "kind"}`, each pair once, for every message that reached the item and is not in `mentions`. So a thread item has a pair for each of its messages, and a channel item for those that fell off its list. It holds no text and nothing on screen reads it. `''` means the item was written before the update. New items start with `[]` or their pairs. A pair with both values empty stands for messages nobody knows any more. It gets there when an item from before the update takes its first new message or is merged with another, and when a list that cannot be read is made again. It is never taken out, so such an item never looks complete, and the senders that are known stay beside it.
 
 **`inbox_fresh_seen`**: what was already stored at the fresh start (1.7). `source` (the account's kind: `google`, `imap`, `calendar`, `jira`, `linear`), `account_id`, `kind` (`mail`, `event`, `issue`, `comment`), `ref` (the record's own id or key), `version`; the primary key is the first four. A Google event takes `google` and the account of its calendar. A CalDAV or ICS event takes `calendar` and the id inside its `calendar_id` (`caldav:<id>`, `ics:<id>`), because `calendar_calendars.account_id` is NULL for those. A calendar that names no account gets 0; the event id alone is unique, so the check still works. Empty on a new install.
 
@@ -87,7 +89,19 @@ The migration inserts the row with `state = 'new'`. `fresh_start` is `pending` w
 
 **`module_state`** (part 2): `module_id` TEXT PRIMARY KEY, `set_up_at`, `removed_at`, both nullable.
 
-**Always-on host.** `inbox_rules` and `inbox_setup` are class `Config`: the Mac writes, the host receives. Rule arrays carry namespaced Slack ids, so they need the account mapping `inbox_learned_rules.scope_key` has. `module_state` is `HostLocal`. `inbox_fresh_seen` is class `Journal`, like the `inbox_items` it stands in for, with its account mapped by `source` and a CalDAV or ICS event id in `ref` mapped by the `@calendar_id` remap, as in `calendar_events`: the host must know what is old when it runs the detectors. When an account's data is wiped (`docs/features/revoke-purge.md`), its rows here go too; `DeleteCalendarAccount` and `DeleteEmailAccount` delete theirs in the same transaction.
+**Always-on host.** `inbox_rules` and `inbox_setup` are class `Config`: the Mac writes, the host receives. Rule arrays carry namespaced Slack ids, so they need the account mapping `inbox_learned_rules.scope_key` has. The sender ids inside `inbox_items.mentions` and `unlisted_messages` get the account mapping `waiting_user_ids` has; without it a rule that names a person would not match on the other host. `module_state` is `HostLocal`. `inbox_fresh_seen` is class `Journal`, like the `inbox_items` it stands in for, with its account mapped by `source` and a CalDAV or ICS event id in `ref` mapped by the `@calendar_id` remap, as in `calendar_events`: the host must know what is old when it runs the detectors. When an account's data is wiped (`docs/features/revoke-purge.md`), its rows here go too; `DeleteCalendarAccount` and `DeleteEmailAccount` delete theirs in the same transaction.
+
+**The rules when an account's data is wiped.** `inbox_rules` has no account column, so its lists are edited. In one transaction, before the account's inbox items are deleted:
+
+- The account's ids leave `senders` and `channels`: `<id>:…` for Slack, `gmail:<id>:…` for Google, `imap:<id>:…` for a mail account.
+- When a Google or mail account is wiped, a mail address leaves `senders` unless another mail account holds a message from it. Someone who also writes to another connected mailbox stays. The wiped account's own messages are not asked, so the answer is the same before, during and after they are deleted, also when the wipe is interrupted and goes on later. An address that no mailbox knows any more goes too. This is read just before the transaction, to keep it short.
+- Project keys stay: a key is not a person or a channel, and with its tickets gone such a rule matches nothing.
+- A rule whose list became empty is deleted, because an empty list means "any" and the rule would match everybody. A list that was already empty changes nothing.
+- A rule that lost something and is still there gets a new `label`, made by Go from what is left ("Mentions from Colleague B in #release"), because the old text may still hold a removed name. The owner's `words` are the owner's own text and stay.
+- `revision` goes up at every wipe, also when no rule changed: a setup screen opened before may show the account's people in rules not saved yet, and its save is then refused. The step runs once more after the account's data is deleted, for a screen opened and saved in between: it takes out ids and addresses alike. A screen refused this way keeps the owner's words; the list not saved yet is made again with Set Up Inbox. When a rule changed, every open item is matched again. `state` stays: with no rules left the Inbox shows everything and setup does not open again.
+- A list that is not valid JSON is left as it is and the wipe goes on. Such a rule matches nothing (1.2).
+
+A wipe that fails here rolls back this step and is tried again like any other step of it; a second run changes no rule.
 
 ### 1.2 How a rule matches
 
@@ -95,7 +109,10 @@ A pure Go function in a new package `internal/inboxrules`: `Match(rules, item) (
 
 - All non-empty arrays must match; inside an array any value is enough.
 - `projects` compares the source (Jira or Linear) and the key's prefix. Jira and Linear items carry no sender, so a rule naming only a person never matches them.
-- One Slack channel item can hold messages of several people. `top` matches when **any** of its messages matches. `fold` matches only when **all** of them match, so nobody's message is folded because of a neighbour's. When older messages of the item are no longer kept, their senders are unknown, and a `fold` rule that names people leaves the item visible.
+- One Slack channel item can hold messages of several people. `top` matches when **any** of its messages matches. `fold` matches only when **all** of them match, so nobody's message is folded because of a neighbour's. A deleted message no longer counts, unless every message is deleted: then the item keeps matching as before. Messages that fell off its list count through `unlisted_messages`, so a busy channel is folded like a quiet one. They are not known only in an item from before the update, or when a stored list cannot be read. Then a `fold` rule that names people or kinds leaves the item visible, and `top` still works by the messages that are known.
+- A Slack thread item works the same way, over `unlisted_messages`. If Boris mentions the owner in a thread and Anna, whom a rule folds, answers there, the thread stays visible; if Boris is `top`, it stays at the top. A noisy thread is therefore visible until the owner closes it. After that a new reply starts a new item, which is matched by itself.
+- A message that was deleted after it left the list, or in a thread, still counts, because the pairs do not say which message they came from. This can only leave an item visible, or at the top, longer than needed.
+- A rule one of whose lists cannot be read matches nothing. An unreadable list is never taken as an empty one, which would mean "any".
 - `fold` matches a direct message only when the rule names its sender.
 - `top` beats `fold`. Among equals the lower `position` gives the `rule_key`.
 - Only the triggers in `db.InboxFeedTriggers` are matched. Approvals, `agent_actions` reminders and agent questions are not inbox items and never reach the function. `target_due` rows are inbox items, but they are not in that list and the feed does not draw them, so no rule touches them.
@@ -104,9 +121,19 @@ A pure Go function in a new package `internal/inboxrules`: `Match(rules, item) (
 
 | Writer | When | Transaction |
 |---|---|---|
-| `CreateInboxItem` and the merge of a new message into a channel item | a detector or `backfill-mentions` stores something | reads the rules and writes the result in the item's own transaction |
+| `CreateInboxItem` and the merge of a new message into a channel or thread item | a detector or `backfill-mentions` stores something | reads the rules and writes the result in the item's own transaction |
+| Merging two items of one thread | the detectors' clean-up of duplicates closes the older one | the item that stays takes over the other's `unlisted_messages` and is matched again, in the same transaction |
+| Deleting a Slack message at its source | a message listed in a channel item is deleted | matches the item again in the same transaction |
 | Saving the rules | Looks Right, Remove in Learned Rules | writes the rules, `state`, `revision` and re-matches every open item in one transaction |
+| Wiping an account's data | some rule named its people or channels (1.1) | cleans the rules and re-matches every open item in one transaction |
 | Daemon start, and the end of a host handback | self-repair, and items the host wrote under older rules | re-matches every open item in one transaction |
+| The always-on host, while it holds the lease | the rules it has are not the ones it matched with last | re-matches every open item in one transaction; the changed items reach the Mac as usual |
+
+An open item is one that is pending or snoozed, and not archived. A closed item cannot be reopened today, so nothing matches it again. Matching again changes only `rule_action` and `rule_key`: the item does not become unread or newer, and its 14 days before archiving do not start over.
+
+These transactions stay short (`docs/features/db-lock-metrics.md`). A detector reads at most 20 short rules and one item. A full re-match reads the open items once, computes in memory and writes only the rows whose result changed. A benchmark over 5,000 open items shows the hold, and it must stay under the 200 ms at which the lock log counts a transaction as slow; if it does not, the task stops and the design of the re-match goes back to the owner.
+
+A rule that waits on the host for an account it is not signed in to is not there, or is there in its earlier version (`docs/features/always-on-hub.md`). Items it would fold may then be visible until the handback ends and the Mac matches them again.
 
 Write transactions start `BEGIN IMMEDIATE`, so they run one after another. If a detector commits first, the save re-matches its item. If the save commits first, the detector reads the new rules. Either way the last state follows the current rules.
 
@@ -334,6 +361,7 @@ Everything else is behind **What else happened**, unchanged. With no line that q
 | `TGT-BRIEF-02` | brief on Brainstorm (in the sheet or on the target's page), not on Enter | asks #3264, #3265, #1556 |
 | `TGT-BRIEF-01` | one clause added to axis 3: the owner's trust setting does not apply while the chat's brainstorm is open. The guards are unchanged | ask #1570 |
 | `TGT-BRIEF-03` | strengthened: while a chat's brainstorm is open, an `execute` block is a pending card too, and a trusted write tool waits for Approve. Everything else in it and its guards stay | ask #1570 |
+| `PURGE-02` | extended, not weakened: a wipe also cleans the Inbox rules (1.1) | ask #1588 |
 | `FOLDER-01` | one-time exception in the text; the guard is unchanged | ask #3265 |
 
 New contracts, written into `docs/inventory/` with their guards:
@@ -354,7 +382,7 @@ Found by search, not by running them. "Fails" means it fails until the named fix
 | `TestAOHColumnAllowListCoversSchema`, `TestAOHClassTableMatchesPlan`, `TestAOHNamespacedSlackIDsDeclared` | yes | declare class, columns and account mapping |
 | `TestAOHRemapCoversHostLocalIDs` | no | `rule_key` is text, not a local id |
 | `TestChangeTables_CoverEveryTableBuildReads` | yes | add `inbox_rules`, `inbox_setup` |
-| `TestPurge02_EveryAccountTableCovered` | yes | add `inbox_fresh_seen` to the purge steps, with a case; assertions stay |
+| `TestPurge02_EveryAccountTableCovered` | yes | add `inbox_fresh_seen` to the purge steps, with a case; assertions stay. It looks for account columns, so it does not see `inbox_rules`: those get their own guard, `TestPurge02_InboxRulesLoseTheAccount` |
 | Track event and AOH golden rows | maybe: one new column | declare the column; regenerate the fixtures |
 | `TestInbox04` in `schema_contracts_test.go` | no | the new columns do not touch its CHECKs |
 | `automation_runs_rebuild_test.go` | maybe: it replays late migrations | if so, let it replay the new one; assertions stay |
@@ -390,9 +418,12 @@ Each row becomes at least one task check in the plan. Tests use fake clocks and 
 
 | # | Promise | Part | Test |
 |---|---|---|---|
-| P1 | Matching follows 1.2 in full | 1 | `internal/inboxrules`: table test with the mixed-sender channel item and both direct-message cases |
-| P2 | An item always follows the current rules, whoever commits last | 1 | both orders of save and detector write; daemon start repairs a stale result; items written by the host under older rules are re-matched when the handback ends |
+| P1 | Matching follows 1.2 in full | 1 | `internal/inboxrules`: table test with the mixed-sender channel item, the mixed-sender thread item and both direct-message cases |
+| P2 | An item always follows the current rules, whoever commits last | 1 | both orders of save and detector write; daemon start repairs a stale result; items written by the host under older rules are re-matched when the handback ends; the host re-matches when new rules reach it |
 | P3 | A stale save writes nothing | 1 | two saves with one revision |
+| P2a | Nobody's message is folded because of a neighbour's | 1 | a thread by two people, in one cycle and in two; two items of one thread merged; a channel item of more than 20 messages; an item from before the update that gets a new reply; a rule with an unreadable list |
+| P2b | Matching again makes nothing new, unread or younger | 1 | `read_at`, `updated_at` and the archiving after a rule change |
+| P3a | The people and channels of a wiped account leave the Inbox rules, and no rule grows wider by it | 1 | accounts 1 and 11; a rule of one account, of two, and one with no names; an address seen in one mailbox and in two; rules with an id and an address saved while the wipe runs, and after half of the messages are gone; not valid JSON; a save from a screen opened before the wipe, with and without saved rules; a second run |
 | P4 | Folded: counted, opens, not in badge, no notification, not deleted | 1 | feed, count and fingerprint cases; Home's Swift and Go queries on one fixture |
 | P5 | Rules never hide an approval | 1 | `TestApproval01_*` with a rule that would match everything |
 | P6 | Setup saves nothing before Looks Right, on every failure in 1.5 | 1 | CLI writes no row; view model per failure; app quit mid-call |
@@ -431,6 +462,7 @@ Each row becomes at least one task check in the plan. Tests use fake clocks and 
 - `docs/features/`: new `quiet-start.md` with its summary in the README and its line in `CLAUDE.md`; updates to `inbox-core.md`, `inbox-folders.md`, `target-brief-chat.md`, `feature-manager.md`, `first-run.md`, `onboarding-v2.md`, `in-app-help.md`, `always-on-hub.md`.
 - `docs/inventory/`: the contracts above.
 - The app's own shortcut list (`KeyboardShortcutCatalog`) and `docs/guide/reference/keyboard-shortcuts.md`: Return is "Create (new target)", ⌘Return is "Brainstorm (new target)".
+- `docs/inventory/`: the contracts above, `PURGE-02` in `account-purge.md` among them.
 - `docs/guide/`: Inbox, new target, first run, help. The release notes say plainly that the Inbox is cleared.
 
 ## Order and gates
