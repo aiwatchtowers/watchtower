@@ -18,10 +18,20 @@
 - Socket path: `~/Library/Application Support/Watchtower/deck.sock`, mode 0600. Answer: one line `{"id":"<key id>","key":"<base64url>"}` and a newline. Refusal: close with no byte.
 - Log line of a refusal, with no path, pid or key: `Stream Deck: key not given: <reason>`, reason one of `notNode`, `notStreamDeck`, `notPlugin`, `unreadable`.
 - Teams: Node.js Foundation `HX7739G8FX`, Elgato `Y93VXCB8Q5`. Plugin script: `<home>/Library/Application Support/com.elgato.StreamDeck/Plugins/com.watchtower.deck.sdPlugin/bin/plugin.js`.
-- Settings texts, exact: caption "Works while Watchtower is running and the Mac is unlocked."; "Could not start. Turn this off and on."; "Watchtower did not give the key to a program at <time>: it is not the Stream Deck plugin Watchtower knows. If the deck does not work, update Watchtower and the plugin."
+- Settings texts, exact: caption "Works while Watchtower is running and the Mac is unlocked."; "Could not start. Turn this off and on."; "Watchtower did not give the key to a program at <time>: it is not the Stream Deck plugin Watchtower knows. If the deck does not work, update Watchtower and the plugin." `<time>` is the date and the time (decision 2 below); "The Stream Deck plugin is old. Build and install it again." (decision 3 below).
 - Tests never wait on real time (fake clocks, `node:test` mock timers) and use no live-install data: the home folder in tests is a temp path, team ids above are public.
 - Inner loop only: Swift tasks run `make test-swift FILTER='<classes>'` and `make lint-swift`; the plugin task runs `make deck-test`; the docs task runs `go test ./docs/guide`. The full gate is the controller's.
 - Repo files are in English.
+
+## Decisions beyond the spec
+
+Mine, named in the plan review ask #3379 and recorded on the board (decision #857):
+
+1. A message is signed with the key id from the socket's line, not the id read from `defaults`.
+2. The refusal line shows the date and the time, where the spec's text says `<time>`: the app runs for days.
+3. The plugin is installed by hand and is not part of a release, so an updated app can meet an old plugin that still asks the Keychain. Settings then says "The Stream Deck plugin is old. Build and install it again." The plugin's `Version` becomes `0.6.0.0`; the app reads it from the installed `manifest.json`.
+4. A fifth connection at a time waits in the listen queue; it is not closed. A close with no byte means a refusal to the plugin, and a full listener is not one.
+5. The mockup's **Allow on Mac** key is deleted, not renamed: the sheet already has a **See Mac** key.
 
 ## Review Focus
 
@@ -29,7 +39,7 @@
 2. **The key id changes between the plugin's read of `defaults` and the press** (the owner turned the switch off and on). The message is signed with the id from the socket's line, so the press works. Test in Task 3.
 3. **Two listeners in one app.** The receiver and Settings each build their own `StreamDeckKeyStore` today; with a key in memory they must share one, or the receiver checks a key the plugin never got. Test in Task 2.
 4. **A refusal that happened yesterday.** The app runs for days, so the refusal line shows the date and the time. Test in Task 2.
-5. **A peer that connects and never reads.** The app's write has a 1 s limit and the connection is closed; the fifth connection at a time is closed at once. Test in Task 1.
+5. **A peer that connects and never reads.** The app's write has a 1 s limit and the connection is closed; a fifth connection at a time waits for a free place and is never closed with no byte. Test in Task 1.
 
 ## File Structure
 
@@ -79,6 +89,15 @@ package enum StreamDeckPeerCheck {
     package static func live(_ fd: Int32) -> StreamDeckPeerRefusal?
 }
 
+/// The live reader. `init?(socket:)` is what `live` uses; `init(pid:)` is what the parent's read uses, and the
+/// gate's check of the running plugin.
+struct LiveStreamDeckPeer: StreamDeckPeerReading {
+    init?(socket fd: Int32) // nil when the socket has no audit token
+    init(pid: pid_t)
+    var pid: pid_t { get }
+    func parentPID() -> pid_t?
+}
+
 package protocol StreamDeckKeyListening: AnyObject, Sendable {
     /// `answer` is the whole line with its newline. `onRefusal` is called on the listener's queue.
     func start(answer: Data, onRefusal: @escaping @Sendable (StreamDeckPeerRefusal) -> Void) throws
@@ -96,7 +115,7 @@ package final class StreamDeckKeySocket: StreamDeckKeyListening, @unchecked Send
 - `streamDeckRequirement`: `identifier "com.elgato.StreamDeck" and anchor apple generic and certificate leaf[subject.OU] = Y93VXCB8Q5`.
 - Order in `refusal(of:home:)`: check 1, then 2, then 3. A nil from the read a check needs is `.unreadable` and ends the check. Check 3: the first argument that does not start with `-` must equal `pluginScript(home:)`; no such argument is `.notPlugin`.
 - The live reader: `SecCodeCopyGuestWithAttributes` with `kSecGuestAttributeAudit` for the peer, `SecRequirementCreateWithString`, `SecCodeCheckValidity`; the parent by `proc_pidinfo(PROC_PIDTBSDINFO)` on the token's pid, then `kSecGuestAttributePid`; arguments by `sysctl` `KERN_PROCARGS2`. A parent pid of 1 or less is `false` for check 2.
-- The socket: remove a stale file, `bind`, `chmod 0600`, `listen`, accept on its own queue, never the main actor. At most 4 connections at a time; one more is closed at once. For each connection: run `check`; nil → write `answer` with a 1 s send limit (`SO_SNDTIMEO`), close; a refusal → close with no byte, log the fixed line, call `onRefusal`. The app reads nothing from the peer. `start` on a started listener stops it first. `start` throws when the socket cannot be made.
+- The socket: remove a stale file, `bind`, `chmod 0600`, `listen`, accept on its own queue, never the main actor. At most 4 connections at a time: while 4 are open the listener accepts no more, so a fifth waits in the listen queue and is answered when a place is free (the plugin gives up after its 1 s and shows **Not sent**). It is never closed with no byte. For each connection: run `check`; nil → write `answer` with a 1 s send limit (`SO_SNDTIMEO`), close; a refusal → close with no byte, log the fixed line, call `onRefusal`. The app reads nothing from the peer. `start` on a started listener stops it first. `stop` removes the socket file only when it is still this listener's own (the device and inode it saw after `bind`): a second copy of the app that took the path keeps its file. `start` throws when the socket cannot be made.
 
 - [ ] **Step 1: Write `StreamDeckPeerCheckTests` with a fake `StreamDeckPeerReading`** (three stored answers and the argument list; the home is `/tmp/home`):
   - `testAllThreeChecksPassGivesTheKey` → nil
@@ -108,6 +127,13 @@ package final class StreamDeckKeySocket: StreamDeckKeyListening, @unchecked Send
   - `testAProcessThatCannotBeReadIsUnreadable` (each of the three reads nil in turn) → `.unreadable`
   - `testTheRequirementsNameTheTeams`: both strings compile with `SecRequirementCreateWithString` and contain the team ids
   - `testTheLiveCheckRefusesThisTestProcess`: a socket pair inside the test process, `live(fd)` → `.notNode` (the test runner is not Node)
+  - The live reader's success branches, over the same socket pair (`LiveStreamDeckPeer(socket:)`), each of which fails if its read is broken:
+    - `testTheLiveReaderNamesThisProcess`: `pid == getpid()`
+    - `testTheLiveReaderPassesThisProcesssOwnRequirement`: the requirement text is this process's own designated requirement (`SecCodeCopySelf`, `SecCodeCopyDesignatedRequirement`, `SecRequirementCopyString`) → `true`; `identifier "no.such.program"` → `false`; text that does not compile → nil
+    - `testTheLiveReaderReadsThisProcesssArguments`: equals `Array(CommandLine.arguments.dropFirst())`
+    - `testTheLiveReaderFindsTheParent`: `parentPID() == getppid()`; `parentSatisfies` of the parent's own designated requirement (read through `LiveStreamDeckPeer(pid: getppid())`'s code) → `true`, of `identifier "no.such.program"` → `false`
+    - `testTheReaderByPidAgreesWithTheReaderBySocket`: `LiveStreamDeckPeer(pid: getpid())` gives the same three answers
+  - `testTheRunningPluginPassesTheChecks`: skipped unless the environment has `WT_DECK_PLUGIN_PID`; `StreamDeckPeerCheck.refusal(of: LiveStreamDeckPeer(pid:), home: NSHomeDirectory())` is nil. The controller runs it once at the gate against the plugin process on the dev Mac (see Gate).
 - [ ] **Step 2: Run** `make test-swift FILTER=StreamDeckPeerCheckTests` — fails to compile (no type).
 - [ ] **Step 3: Implement `StreamDeckPeerCheck.swift`.**
 - [ ] **Step 4: Run the same filter** — passes.
@@ -118,7 +144,9 @@ package final class StreamDeckKeySocket: StreamDeckKeyListening, @unchecked Send
   - `testAStaleFileDoesNotStopTheListener`: a plain file at the path before `start`
   - `testTheSocketFileIsOwnerOnly`: mode `0600`
   - `testStopRemovesTheFileAndRefusesConnections`
-  - `testAFifthConnectionAtATimeIsClosed`: `check` blocks on a semaphore the test holds for 4 connections; the fifth reads 0 bytes; then the test releases them
+  - `testAFifthConnectionAtATimeWaitsAndIsAnswered`: `check` blocks on a semaphore the test holds for 4 connections; a non-blocking read on the fifth has no byte and no end; the test releases one, and the fifth reads the line
+  - `testASecondListenerTakesThePathFromALiveOne`: listener A runs with line A; listener B starts at the same path with line B; a new peer reads line B
+  - `testStopOfTheOlderListenerKeepsTheNewersFile`: then A stops; the file is still there and a new peer reads line B
   - `testAPathThatCannotBeBoundThrows`: the folder does not exist
   - `testASecondStartAnswersWithTheNewLine`
 - [ ] **Step 6: Run** `make test-swift FILTER=StreamDeckKeySocketTests` — fails to compile.
@@ -182,7 +210,7 @@ package final class StreamDeckKeyStore {
 - Removed: `add`, `read`, `isOpenToOthers`, `KeychainAccessEntry`, `replaced`, `malformed`, `replace(_:)`, and from `LoginKeychain` everything `delete` does not use.
 - `StreamDeckAnswerReceiver.live()` and `StreamDeckSwitch.live` take `StreamDeckKeyStore.live`. `signingKey()` keeps its two outcomes: a throw is `keyUnreadable`, nil is `off`.
 - `WatchtowerApp`: `StreamDeckKeyStore.live.start()` on the line before `StreamDeckAnswerReceiver.observe(.live())`.
-- `StreamDeckSwitch`: `set(true)` calls `turnOn()`, `set(false)` calls `turnOff()`; `refresh()` only re-reads `isInstalled` and `isOn`; `writeError`/`readError` go. `error` is computed from the store, so SwiftUI follows it: "Could not start. Turn this off and on." when `listenerFailed`, else the refusal text when `lastRefusal` is set, else nil. `<time>` is `at.formatted(date: .abbreviated, time: .shortened)`.
+- `StreamDeckSwitch`: `set(true)` calls `turnOn()`, `set(false)` calls `turnOff()`; `refresh()` only re-reads `isInstalled` and `isOn`; `writeError`/`readError` go. `error` is computed from the store, so SwiftUI follows it: "Could not start. Turn this off and on." when `listenerFailed`, else "The Stream Deck plugin is old. Build and install it again." when `pluginIsOld`, else the refusal text when `lastRefusal` is set, else nil. `pluginIsOld` is stored and set in `init` and `refresh()`: the installed `manifest.json`'s `Version` (read through an injected `readFile: (String) -> Data?`) is below `StreamDeckSwitch.minimumPlugin` (`0.6.0.0`, compared number by number); no file or no `Version` is not old. `<time>` is `at.formatted(date: .abbreviated, time: .shortened)`.
 - `FakeStreamDeckKeychain` keeps `delete`, `onDelete` and the list of deleted accounts. Tests that need the key pass `makeKey: { fixedKey }` and a fake listener (add `Tests/Support/FakeStreamDeckKeyListener.swift`: records each `answer`, `stop` count, an optional error to throw, and `refuse(_:)` that calls the stored `onRefusal`).
 
 - [ ] **Step 1: Rewrite `StreamDeckKeyStoreTests`.** The 11 tests about the Keychain item, its access list and the replacement go with their code. Keep the 5 about the key id and the switch, on a key in memory. Add:
@@ -197,7 +225,7 @@ package final class StreamDeckKeyStore {
   - `testAListenerThatCannotStartIsReported`: `listenerFailed` true, `keyID` kept; `turnOff` clears it
   - `testARefusalIsKeptWithItsTime`, `testALaterRefusalReplacesIt`, `testAKeyGivenAfterwardsDoesNotRemoveIt` (a second listener start and `key()` leave `lastRefusal`)
   - `testARefusalFromTheListenersQueueReachesTheStore`: the fake listener's `refuse(.notNode)` off the main actor, then `await` one main-actor turn
-- [ ] **Step 2: Update `StreamDeckSectionTests`:** the caption is the new text; `testAListenerThatCannotStartShowsCouldNotStart`; `testARefusalShowsTheLineWithItsDateAndTime` (a fixed `now`, the text built with the same formatter); `testCouldNotStartWinsOverARefusal`; `testTheOneStoreServesTheReceiverAndTheSwitch`: a key the store's listener was given signs a message the receiver built on the same store accepts.
+- [ ] **Step 2: Update `StreamDeckSectionTests`:** the caption is the new text; `testAListenerThatCannotStartShowsCouldNotStart`; `testARefusalShowsTheLineWithItsDateAndTime` (a fixed `now`, the text built with the same formatter); `testCouldNotStartWinsOverARefusal`; `testAnOldPluginShowsBuildAndInstallItAgain` (`0.5.0.0` → the line; `0.6.0.0`, `0.10.0.0`, no manifest → no line); `testAnOldPluginWinsOverARefusal`; `testTheMinimumPluginIsTheVersionOfTheManifestInTheRepo` (reads `streamdeck/com.watchtower.deck.sdPlugin/manifest.json` from the working folder); `testTheOneStoreServesTheReceiverAndTheSwitch`: a key the store's listener was given signs a message the receiver built on the same store accepts.
 - [ ] **Step 3: Update the other test files' store construction** (fake listener, `makeKey` with the fixture key, `start()` or `turnOn()` as the test needs). Remove the cases that name **Always Allow** / `replaced` in `StreamDeckAnswerReceiverTests` and `StreamDeckAutomationTests`; add one `testOnWithNoKeyInMemoryIsKeyUnreadable` in `StreamDeckAnswerReceiverTests`. No guard assertion changes.
 - [ ] **Step 4: Run** `make test-swift FILTER='StreamDeck'` — fails to compile.
 - [ ] **Step 5: Implement** the store, the receiver, the switch and the app wiring.
@@ -213,7 +241,7 @@ package final class StreamDeckKeyStore {
 **Spec:** §6, §7 (the deck), §8 (no socket, cut line, stop, closed with no byte, See Mac brings the app forward), §10
 
 **Files:**
-- Modify: `streamdeck/com.watchtower.deck.sdPlugin/bin/key.js`, `answer.js`, `launch.js`, `screen.js`, `draw.js`, `plugin.js`
+- Modify: `streamdeck/com.watchtower.deck.sdPlugin/manifest.json`, `streamdeck/com.watchtower.deck.sdPlugin/bin/key.js`, `answer.js`, `launch.js`, `screen.js`, `draw.js`, `plugin.js`
 - Test: `streamdeck/test/key.test.js`, `answer.test.js`, `launch.test.js`, `screen.test.js`, `plugin.test.js`, `draw.test.js`, `support.js`
 
 **Interfaces — produces:**
@@ -236,6 +264,7 @@ module.exports = { KeyReader, DECK_SOCKET }; // os.homedir() + '/Library/Applica
 - `Answerer.start` and `Launcher.send`: set the key's state to `sending` first, then `read()`. On `{ id, key }`: if the state is still this press's own, sign with `keyID: id` and post as today; otherwise post nothing. On null: **Not sent** (`failed` / `notSent`), nothing posted, nothing opened. On `'refused'`: the state `seeMac` for `SHOW_MS` (2 s), and `onRefused()`.
 - `Launcher.press`: the order stays: a running run, a result on the key, switch off, app not up (**Not sent** with no connection made), the **Run? Press again** question, then `send`. No key is read before `send`.
 - The `allow` state, `allowed()`, `keys.busy`, `keys.current` and every `s.name === 'allow'` test are removed from `answer.js`, `launch.js` and `screen.js`; `draw.js` loses `allow: ['Allow on Mac', 'blue']` and the `allow` word; the ask screens draw `seeMac` with the existing `seeMac: ['See Mac', 'blue']`.
+- `manifest.json`: `"Version": "0.6.0.0"`.
 - `plugin.js`: `onRefused` brings the app forward with the payload a press with the switch off shows today, through `show`, and never launches the app; `keys.stop()` on exit stays.
 
 - [ ] **Step 1: Rewrite `key.test.js`** (11 cases, a fake `connect` that returns an `EventEmitter` socket; `t.mock.timers` for the 1 s):
@@ -274,8 +303,8 @@ module.exports = { KeyReader, DECK_SOCKET }; // os.homedir() + '/Library/Applica
 
 - [ ] **Step 1: `docs/inventory/agent-actions.md`:** in "The Stream Deck (off by default)" replace "a valid HMAC under the key in the login keychain" with "a valid HMAC under a key the app keeps in memory and gives only to the installed plugin run by the Stream Deck software". Add a history line dated 2026-12-29, in the form of the lines above it: this spec's path §9, **owner approved in ask #3375**, what changed, "No guard is relaxed or renamed."
 - [ ] **Step 2: `docs/features/stream-deck.md` and the README summary:** the key in memory and the socket with its three checks and the limit of check 3; the failure table of spec §8; **Allow on Mac** and "Allow, not Always Allow" removed; **See Mac** on a refusal; the writers paragraph.
-- [ ] **Step 3: `docs/guide/features/stream-deck.md`** per `docs/guide/WRITING.md`: remove "Why Allow and not Always Allow" and the two table lines; add **See Mac** and the Settings refusal line; the caption text.
-- [ ] **Step 4: The mockup:** the **Allow on Mac** key becomes **See Mac**.
+- [ ] **Step 3: `docs/guide/features/stream-deck.md`** per `docs/guide/WRITING.md`: remove "Why Allow and not Always Allow" and the two table lines; add **See Mac** and the Settings refusal line; the caption text. Add to "Install the plugin": after an update of Watchtower that changes the deck, build and install the plugin again; and to the troubleshooting list: **Not sent** on every key after an update → build and install the plugin again (Settings shows "The Stream Deck plugin is old…"), or update Watchtower when the plugin is the newer one.
+- [ ] **Step 4: The mockup:** delete the **Allow on Mac** key from the states sheet; the sheet already has **See Mac**.
 - [ ] **Step 5: Run** `go test ./docs/guide` — passes (8 KB cap). `grep -rn "Always Allow\|Allow on Mac" docs/features docs/guide docs/design/mockups/stream-deck-bench-screens` — no line.
 - [ ] **Step 6: Commit** `docs(stream-deck): key without a dialog (#3908)`.
 
@@ -283,7 +312,7 @@ module.exports = { KeyReader, DECK_SOCKET }; // os.homedir() + '/Library/Applica
 
 ## Gate (controller, once, before the PR)
 
-`make test`, `make test-swift`, `make lint-all`, `make deck-test`, `make deck-plugin`, `go test ./docs/guide`, `scripts/leak-check.sh`, and every other job of `.github/workflows/*.yml` by its own command. The three checks against the real plugin process were measured for the spec (§5); no test in CI can run the Stream Deck software, so the PR text says that the first real press is seen after the release.
+`make test`, `make test-swift`, `make lint-all`, `make deck-test`, `make deck-plugin`, `go test ./docs/guide`, `scripts/leak-check.sh`, and every other job of `.github/workflows/*.yml` by its own command. Then, on the dev Mac, once: `WT_DECK_PLUGIN_PID=$(pgrep -f com.watchtower.deck.sdPlugin/bin/plugin.js) make test-swift FILTER=StreamDeckPeerCheckTests` — `testTheRunningPluginPassesTheChecks` runs and passes against the plugin the Stream Deck software started (it reads the process, changes nothing). If no plugin process runs, the report says so. The PR text says: after this update the plugin must be built and installed again (`make deck-plugin`, open the file).
 
 ## Spec coverage
 
