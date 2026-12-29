@@ -213,6 +213,11 @@ struct InboxListPanel: View {
         ForEach(entries) { entry in
             InboxSessionRow(vm: vm, entry: entry, isSelected: vm.selectedEntryID == entry.id) { select(entry) }
                 .id(entry.id)
+            if entry.refKey != nil {
+                InboxRowFailure(vm: vm, entryID: entry.id)
+                    .controlSize(.small)
+                    .padding(.horizontal, Spacing.medium)
+            }
         }
     }
 

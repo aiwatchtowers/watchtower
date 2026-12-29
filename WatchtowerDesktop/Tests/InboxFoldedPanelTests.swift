@@ -29,11 +29,18 @@ final class InboxFoldedPanelTests: XCTestCase {
     }
 
     /// A view model on a tower serving `feed`, `messages` real `inbox_items`
-    /// (ids 1...messages) behind the folded rows.
+    /// (ids 1...messages) behind the folded rows, Waiting for me's last run
+    /// fine (else the Messages entry stands in for it).
     private func fixture(_ feed: Feed, messages: Int = 0) async throws -> Fixture {
         let (pool, path) = try TestDatabase.createPool()
         paths.append(path)
         try await pool.write { db in
+            let waiting = try TestDatabase.insertAutomation(db, slug: "waiting-for-me")
+            try db.execute(sql: """
+                UPDATE automations SET origin = 'builtin', builtin_id = 'waiting-for-me', path = 'builtin:waiting-for-me'
+                WHERE id = ?
+                """, arguments: [waiting])
+            _ = try TestDatabase.insertAutomationRun(db, automationID: waiting, status: "succeeded")
             for index in 0..<messages {
                 try TestDatabase.insertInboxItem(db, messageTS: "17000000\(index).000100", snippet: "Build \(index + 1) is green")
             }
@@ -193,5 +200,79 @@ final class InboxFoldedPanelTests: XCTestCase {
             XCTAssertEqual(act.params.refKind, .inboxItem)
             XCTAssertEqual(act.params.refID, 2)
         }
+    }
+
+    /// Answered as any other message, with Waiting for me working as usual.
+    func testFoldedMessageHasReply() async throws {
+        let fx = try await fixture(try InboxListFeeds.withFolded(rows: 2, total: 2), messages: 2)
+        XCTAssertFalse(fx.vm.folderMenu.snapshot.waitingForMe.messagesStandIn)
+        await fx.vm.selectListEntry("legacy:folded#inbox_item:2", byOwner: true)
+        try inbox(fx.vm).inspect().find(InboxMessagePane.self).find(button: "Reply…").tap()
+        XCTAssertNotNil(fx.vm.replyState(2), "the composer is open")
+        XCTAssertNoThrow(try inbox(fx.vm).inspect().find(InboxMessagePane.self).find(button: "Propose Reply"))
+    }
+
+    func testFailedPressIsSaidUnderTheRow() async throws {
+        let fx = try await fixture(try InboxListFeeds.withFolded(rows: 2, total: 2), messages: 2)
+        fx.vm.toggleFolded()
+        await fx.vm.selectListEntry("legacy:folded#inbox_item:2", byOwner: true)
+        fx.tower.actRefusal = "Not now"
+        await fx.vm.messageDone(2)
+        XCTAssertNotNil(fx.vm.entryFailure("legacy:folded#inbox_item:2"))
+        fx.tower.actRefusal = nil
+        try panel(fx.vm).inspect().find(button: "Retry").tap()
+        for _ in 0..<20000 where fx.vm.entryFailure("legacy:folded#inbox_item:2") != nil { await Task.yield() }
+        XCTAssertEqual(fx.tower.acts.filter { $0.params.refVerb == .resolve }.map(\.params.refID), [2, 2])
+        XCTAssertThrowsError(try panel(fx.vm).inspect().find(button: "Retry"))
+    }
+
+    /// An edited card that keeps the folded row sends it as not open; the
+    /// folded card's own facts are the message's.
+    func testOpenFactsWinOverAnEditedCardsClosedOnes() async throws {
+        var feed = try InboxListFeeds.withFolded(rows: 2, total: 2)
+        feed.cards[0].refFacts.append(InboxListFeeds.ref(.inboxItem, 2, open: false, waits: false))
+        let fx = try await fixture(feed, messages: 2)
+        XCTAssertEqual(fx.vm.refFacts(InboxRef(kind: .inboxItem, id: 2))?.open, true)
+        XCTAssertTrue(fx.vm.canReply(2))
+    }
+
+    // MARK: - The message on screen is never called gone while it is open
+
+    func testSelectedMessageIsFollowedInAndOutOfTheGroup() async throws {
+        let folded = try InboxListFeeds.withFolded(rows: 2, total: 2)
+        let fx = try await fixture(folded, messages: 2)
+        await fx.vm.selectListEntry("legacy:folded#inbox_item:2", byOwner: true)
+
+        // The rule is gone: the message waits on Waiting for me.
+        var unfolded = try InboxListFeeds.withFolded(rows: 1, total: 1)
+        unfolded.cards[0].refFacts.append(InboxListFeeds.ref(.inboxItem, 2, reply: true))
+        unfolded.cards[0].waiting = 2
+        fx.vm.receiveTowerFeed(unfolded)
+        XCTAssertEqual(fx.vm.selectedEntryID, "o7#inbox_item:2")
+        XCTAssertFalse(fx.vm.selectedCardGone)
+
+        fx.vm.receiveTowerFeed(folded)
+        XCTAssertEqual(fx.vm.selectedEntryID, "legacy:folded#inbox_item:2")
+        XCTAssertTrue(fx.vm.foldedOpen, "a selected row is never hidden")
+        XCTAssertEqual(fx.vm.selection, .message(2))
+
+        // Closed by another hand: gone, as any other card.
+        fx.vm.receiveTowerFeed(try InboxListFeeds.withFolded(rows: 1, total: 1))
+        XCTAssertTrue(fx.vm.selectedCardGone)
+        XCTAssertNil(fx.vm.foldedLimit, "nothing was cut, nothing is asked for")
+    }
+
+    func testRowPushedPastTheLimitIsAskedForAgain() async throws {
+        let all = try InboxListFeeds.withFolded(rows: 3, total: 3)
+        let fx = try await fixture(all, messages: 3)
+        await fx.vm.selectListEntry("legacy:folded#inbox_item:3", byOwner: true)
+        fx.tower.feedOverride = all
+        fx.vm.receiveTowerFeed(try InboxListFeeds.withFolded(rows: 2, total: 3))
+        await fx.vm.feedLoader?.pendingRead?.value
+        XCTAssertEqual(fx.tower.feedRequests.last?.foldedLimit, 202)
+        fx.vm.receiveTowerFeed(try XCTUnwrap(fx.vm.feedLoader?.feed))
+        await fx.vm.refresh()
+        XCTAssertFalse(fx.vm.selectedCardGone)
+        XCTAssertEqual(fx.vm.selection, .message(3))
     }
 }

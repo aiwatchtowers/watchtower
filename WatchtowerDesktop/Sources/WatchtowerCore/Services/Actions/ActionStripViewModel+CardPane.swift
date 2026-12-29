@@ -64,6 +64,32 @@ extension ActionStripViewModel {
         return true
     }
 
+    /// The owner's selected message changed places with the folded group: a
+    /// rule or a new message folded it, or let it go. Its row there is
+    /// selected, with no read mark, so the pane never calls an open message
+    /// gone (INBOX-10). A folded row newer ones pushed past the feed's limit
+    /// is asked for again; the read that brings it shows it.
+    func followsFoldedMessage() -> Bool {
+        guard let id = selectedEntryID, selectionIsOwners, !pressedEntryIDs.contains(id), let towerFeed,
+              let last = lastSelectedEntry, last.id == id, let key = last.refKey, filterListing(id) == nil else { return false }
+        let folded = towerFeed.cards.first { $0.group == .folded }
+        let wasFolded = last.cardID == Self.foldedCardID
+        let places = wasFolded ? towerFeed.cards.filter { $0.group != .folded } : [folded].compactMap { $0 }
+        if let place = places.map({ "\($0.id)#\(key)" }).first(where: { isListed(entryID: $0) || filterListing($0) != nil }) {
+            if !wasFolded { foldedOpen = true }
+            _ = showListEntry(place)
+            selectionIsOwners = true
+            return true
+        }
+        if wasFolded, let oldest = listModel?.folded?.entries.last?.stamp, let stamp = last.stamp, stamp <= oldest {
+            showMoreFolded()
+        }
+        return false
+    }
+
+    /// Go's id of "Folded by your rules" (`inboxfeed.FoldedCardID`).
+    nonisolated static let foldedCardID = "legacy:folded"
+
     /// The first other filter whose list has row `id` (All, Needs approval,
     /// Waiting for me, then each owner folder) and the row as it lists it;
     /// nil when none does. Cached per feed, filter, folds and row.

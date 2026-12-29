@@ -13,6 +13,11 @@ extension ActionStripViewModel {
         listModel?.listedEntries ?? []
     }
 
+    func isListed(entryID: String?) -> Bool {
+        guard let entryID else { return false }
+        return listEntries.contains { $0.id == entryID }
+    }
+
     package var selectedListEntry: InboxListEntry? {
         guard let selectedEntryID else { return nil }
         return listEntries.first { $0.id == selectedEntryID }

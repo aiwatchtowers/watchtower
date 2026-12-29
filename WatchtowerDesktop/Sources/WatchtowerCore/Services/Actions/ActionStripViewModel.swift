@@ -398,14 +398,14 @@ package final class ActionStripViewModel {
     }
 
     /// What the feed says about a row's record (`Card.ref_facts`): the facts
-    /// Go sends for an artifact's rows and for the Messages card's items.
+    /// Go sends for an artifact's rows and for the Messages card's items. An
+    /// open one first: an edited card keeps a folded row, sent as not open.
     package func refFacts(_ ref: InboxRef) -> RefFacts? {
         guard let towerFeed else { return nil }
         let kind = RefKind(rawValue: ref.kind.rawValue)
-        for card in towerFeed.cards where card.cardKind == .artifact || card.legacy?.kind == .messages {
-            if let facts = card.refFacts.first(where: { $0.kind == kind && $0.id == ref.id }) { return facts }
-        }
-        return nil
+        let found = towerFeed.cards.lazy.filter { $0.cardKind == .artifact || $0.legacy?.kind == .messages }
+            .compactMap { $0.refFacts.first { $0.kind == kind && $0.id == ref.id } }
+        return found.first(where: \.open) ?? found.first
     }
 
     /// Reads the feed now and lists it (a route asked for a day the last
@@ -870,7 +870,7 @@ package final class ActionStripViewModel {
         // The owner's row: shown under a filter that lists it, or, once it
         // left the feed by another hand, "This card is gone" — the
         // selection does not jump by itself.
-        if keepsOwnersSelection() { return }
+        if followsFoldedMessage() || keepsOwnersSelection() { return }
         if selectedEntryID == nil, selection != nil || legacyList != nil || entrySelection != nil { return }
         _ = showListEntry(firstShownWaitingID)
     }
@@ -1071,11 +1071,6 @@ package final class ActionStripViewModel {
         case .needsApproval: return (tree.approvals ?? tree.root).id
         case .all, .waitingForMe: return tree.root.id
         }
-    }
-
-    func isListed(entryID: String?) -> Bool {
-        guard let entryID else { return false }
-        return listEntries.contains { $0.id == entryID }
     }
 
     /// `selectListEntry` without its read mark.
