@@ -10,7 +10,8 @@ package protocol StreamDeckKeyListening: AnyObject, Sendable {
 
 /// The unix socket the Stream Deck plugin reads its signing key from. A peer that passes `check` gets one line
 /// and the end; a refused one gets the end alone, and the plugin takes that for a refusal. So a full listener
-/// closes nothing: the next connection waits in the listen queue. Nothing is read from a peer.
+/// closes nothing: the next connection waits in the listen queue. Nothing is read from a peer. A connection
+/// whose check is still running when its listener stops gets no key.
 package final class StreamDeckKeySocket: StreamDeckKeyListening, @unchecked Sendable {
     package static let defaultPath: String = {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -77,14 +78,17 @@ package final class StreamDeckKeySocket: StreamDeckKeyListening, @unchecked Send
             }
             connectionQueue.async {
                 let refusal = check(conn)
-                let sent = refusal != nil || Self.send(answer, to: conn)
+                // Stopped or replaced during the check: the answer is retired, and nobody waits for a refusal.
+                let retired = source.isCancelled
+                let sent = !retired && refusal == nil && Self.send(answer, to: conn)
                 close(conn)
                 slots.signal()
+                guard !retired else { return }
                 if let refusal {
                     log("Stream Deck: key not given: \(refusal.rawValue)")
                     onRefusal(refusal)
                 } else if !sent {
-                    log("Stream Deck: the program that asked for the key left before it got it")
+                    log("Stream Deck: the key was not delivered")
                 }
             }
         }

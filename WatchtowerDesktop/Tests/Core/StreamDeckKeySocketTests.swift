@@ -27,11 +27,14 @@ final class StreamDeckKeySocketTests: XCTestCase {
     }
 
     private func listener(
-        path: String? = nil, check: @escaping @Sendable (Int32) -> StreamDeckPeerRefusal? = { _ in nil }
+        path: String? = nil,
+        onLog: @escaping @Sendable () -> Void = {},
+        check: @escaping @Sendable (Int32) -> StreamDeckPeerRefusal? = { _ in nil }
     ) -> StreamDeckKeySocket {
         let logged = logged
         let listener = StreamDeckKeySocket(path: path ?? self.path, check: check) { line in
             logged.withLock { $0.append(line) }
+            onLog()
         }
         listeners.append(listener)
         return listener
@@ -45,6 +48,12 @@ final class StreamDeckKeySocketTests: XCTestCase {
         let fd = try UnixSocket.connect(path)
         fds.append(fd)
         return fd
+    }
+
+    /// The peer goes away.
+    private func leave(_ fd: Int32) {
+        fds.removeAll { $0 == fd }
+        close(fd)
     }
 
     /// Everything the listener sends, up to the end; nil when the read fails.
@@ -116,62 +125,88 @@ final class StreamDeckKeySocketTests: XCTestCase {
         listener.stop()
     }
 
-    /// Four connections inside a `check` that a test holds. A later connection's check does not wait.
+    /// The first four connections wait inside `check` until the test lets them go. A later one does not wait.
     private final class HeldChecks: Sendable {
-        private let checks = OSAllocatedUnfairLock(initialState: (entered: 0, released: false, early: false))
+        private struct State {
+            var entered = 0
+            var released = false
+            var early = false
+            var open = false
+        }
+
+        private let refusal: StreamDeckPeerRefusal?
+        private let state = OSAllocatedUnfairLock(initialState: State())
         private let entered = DispatchSemaphore(value: 0)
         private let gate = DispatchSemaphore(value: 0)
 
-        var count: Int { checks.withLock { $0.entered } }
+        init(refusal: StreamDeckPeerRefusal?) { self.refusal = refusal }
+
+        var count: Int { state.withLock { $0.entered } }
         /// Whether a fifth check ran while all four places were taken.
-        var fifthWasEarly: Bool { checks.withLock { $0.early } }
+        var fifthWasEarly: Bool { state.withLock { $0.early } }
 
         func check() -> StreamDeckPeerRefusal? {
-            let mustWait = checks.withLock { state in
+            let mustWait = state.withLock { state in
                 state.entered += 1
                 if state.entered > 4, !state.released { state.early = true }
-                return state.entered <= 4
+                return state.entered <= 4 && !state.open
             }
             entered.signal()
             if mustWait { gate.wait() }
-            return nil
+            return refusal
         }
 
-        func waitForFour() { for _ in 0..<4 { entered.wait() } }
+        func waitFor(_ count: Int) { for _ in 0..<count { entered.wait() } }
 
-        func release(_ count: Int) {
-            checks.withLock { $0.released = true }
-            for _ in 0..<count { gate.signal() }
+        func releaseOne() {
+            state.withLock { $0.released = true }
+            gate.signal()
+        }
+
+        /// Nothing waits from here on. Safe to call twice.
+        func releaseAll() {
+            state.withLock {
+                $0.released = true
+                $0.open = true
+            }
+            for _ in 0..<4 { gate.signal() }
         }
     }
 
+    /// Held checks that are let go however the test ends: teardown blocks run before `tearDown` stops the listeners.
+    private func heldChecks(refusal: StreamDeckPeerRefusal? = nil) -> HeldChecks {
+        let held = HeldChecks(refusal: refusal)
+        addTeardownBlock { held.releaseAll() }
+        return held
+    }
+
     func testAFifthConnectionAtATimeWaitsAndIsAnswered() throws {
-        let held = HeldChecks()
+        let held = heldChecks()
         try start(listener { _ in held.check() })
         let four = try (0..<4).map { _ in try connect() }
-        held.waitForFour()
+        held.waitFor(4)
         let fifth = try connect()
         var byte: UInt8 = 0
         let got = recv(fifth, &byte, 1, MSG_DONTWAIT)
         let err = errno
         XCTAssertEqual(got, -1, "a byte or the end came while the listener is full")
         XCTAssertEqual(err, EAGAIN)
-        held.release(1)
+        held.releaseOne()
         XCTAssertEqual(readToEnd(fifth), Self.line)
         XCTAssertFalse(held.fifthWasEarly)
-        held.release(3)
+        held.releaseAll()
         XCTAssertEqual(four.map(readToEnd), Array(repeating: Self.line, count: 4))
     }
 
     /// The plugin gives up after a second: a connection it left in the queue is not a refused program.
     func testAPeerThatLeftTheQueueIsNotChecked() throws {
-        let held = HeldChecks()
+        let held = heldChecks()
         try start(listener { _ in held.check() })
         let four = try (0..<4).map { _ in try connect() }
-        held.waitForFour()
-        close(try UnixSocket.connect(path))
+        held.waitFor(4)
+        leave(try connect())
         let next = try connect()
-        held.release(4)
+        held.releaseAll()
         XCTAssertEqual(readToEnd(next), Self.line)
         XCTAssertEqual(four.map(readToEnd), Array(repeating: Self.line, count: 4))
         XCTAssertEqual(held.count, 5)
@@ -179,13 +214,65 @@ final class StreamDeckKeySocketTests: XCTestCase {
 
     /// The write to a closed socket must not end the app with SIGPIPE.
     func testAPeerThatLeavesDuringTheCheckEndsNothing() throws {
-        let held = HeldChecks()
-        try start(listener { _ in held.check() })
-        let leaving = try (0..<4).map { _ in try UnixSocket.connect(path) }
-        held.waitForFour()
-        leaving.forEach { close($0) }
-        held.release(4)
+        let held = heldChecks()
+        let told = DispatchSemaphore(value: 0)
+        try start(listener(onLog: { told.signal() }, check: { _ in held.check() }))
+        let leaving = try connect()
+        held.waitFor(1)
+        leave(leaving)
+        held.releaseAll()
+        told.wait()
+        XCTAssertEqual(logged.withLock { $0 }, ["Stream Deck: the key was not delivered"])
         XCTAssertEqual(readToEnd(try connect()), Self.line)
+    }
+
+    // MARK: - A connection whose check runs while its listener ends
+
+    /// Signals when the last closure that holds it is gone: the listener can call nothing after that.
+    private final class LastUse: Sendable {
+        private let signal: DispatchSemaphore
+
+        init(_ signal: DispatchSemaphore) { self.signal = signal }
+        deinit { signal.signal() }
+    }
+
+    /// One connection is inside `check` when `end` runs; then its check finishes with `refusal`. The peer gets
+    /// no byte, and nothing is logged or told.
+    private func assertNothingIsGiven(
+        refusal: StreamDeckPeerRefusal?, endedBy end: (StreamDeckKeySocket) throws -> Void, line: UInt = #line
+    ) throws {
+        let held = heldChecks(refusal: refusal)
+        let listener = listener { _ in held.check() }
+        let refusals = OSAllocatedUnfairLock(initialState: [StreamDeckPeerRefusal]())
+        let finished = DispatchSemaphore(value: 0)
+        try listener.start(answer: Data(Self.line.utf8)) { [use = LastUse(finished)] refusal in
+            withExtendedLifetime(use) { refusals.withLock { $0.append(refusal) } }
+        }
+        let peer = try connect()
+        held.waitFor(1)
+        try end(listener)
+        held.releaseAll()
+        XCTAssertEqual(readToEnd(peer), "", line: line)
+        finished.wait()
+        XCTAssertEqual(refusals.withLock { $0 }, [], line: line)
+        XCTAssertEqual(logged.withLock { $0 }, [], line: line)
+    }
+
+    func testAStopDuringTheCheckGivesNoKey() throws {
+        try assertNothingIsGiven(refusal: nil) { $0.stop() }
+    }
+
+    func testAStopDuringTheCheckTellsNoRefusal() throws {
+        try assertNothingIsGiven(refusal: .notPlugin) { $0.stop() }
+    }
+
+    func testASecondStartDuringTheCheckGivesNoOldKey() throws {
+        try assertNothingIsGiven(refusal: nil) { try start($0, line: "b\n") }
+        XCTAssertEqual(readToEnd(try connect()), "b\n")
+    }
+
+    func testASecondStartDuringTheCheckTellsNoRefusal() throws {
+        try assertNothingIsGiven(refusal: .notPlugin) { try start($0, line: "b\n") }
     }
 
     func testASecondListenerTakesThePathFromALiveOne() throws {
