@@ -125,7 +125,7 @@ Added by the brainstorm on the module table (ask #1644). A module that is not se
 
 ### 31. Remove, when other modules depend on this one
 
-Added by the review of Task 11's plan. The three answers of Settings → Features, said for Remove: only this module, this module with its dependants turned off, or Cancel.
+Added by the review of Task 11's plan. The three answers of Settings → Features, said for Remove: only this module, this module with its dependants turned off, or Cancel. With no dependants to name and only the line about Jira comments to say, there are two: Remove and Cancel.
 
 ## Approaches
 
