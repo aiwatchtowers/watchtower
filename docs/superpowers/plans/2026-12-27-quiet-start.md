@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** approved by the owner (ask #3274, screen 13 with it; the changes of 2026-12-28 to the migration rules and Tasks 1, 11 and 20, ask #1575).
+**Status:** approved by the owner (ask #3274, screen 13 with it; the changes of 2026-12-28 to the migration rules and Tasks 1, 11 and 20, ask #1575; the changes of 2026-12-29 to Task 2 follow asks #1600 and #1588).
 
 **Goal:** A new user sees only what is theirs: the Inbox is set up from their own words, unused modules look the same everywhere, a target is created as written, and help is one press away.
 
@@ -32,7 +32,7 @@
 
 1. **Folded items are one card**, id `legacy:folded`, group `folded`, title "Folded by your rules", of the existing legacy kind `messages`. Each `LegacyItem` carries the new optional `rule`. An older phone does not know the group and draws the card as an ordinary Messages entry that waits for nothing; it needs no new kind.
 2. **Folded rows inside a card written earlier are removed in Go**, from the card's body, while the feed is built. Every client gets this at once.
-3. **"Open item" for re-matching** is `status IN ('pending', 'snoozed') AND archived_at IS NULL`: a snoozed item comes back later and must follow the current rules then. **Reopening** a closed item and **removing one message** of a channel item match it again too; the spec's writer table does not name these two.
+3. **"Open item" for re-matching** is `status IN ('pending', 'snoozed') AND archived_at IS NULL`: a snoozed item comes back later and must follow the current rules then. **Removing one message** of a channel item matches it again too. A closed item cannot be reopened today; a task that adds reopening must match the item in the same transaction.
 4. **The brainstorm mark** is `chat_conversations.brainstorm` (`''`, `open`, `accepted`), in Task 1's migration. So Task 16 waits for Task 1; the rest of part 3 does not.
 5. **`inbox.setup.save` refuses a call that came through the hub** with `CodeUnsupported`: `tower.Spec` has no Mac-only flag, so the handler reads `Origin.Transport`.
 6. **The draft's standard input is JSON**, `{"words": "...", "important": [{"kind": "person", "id": "..."}]}`: the marked guesses must reach the prompt too.
@@ -43,7 +43,8 @@
 
 ## Review Focus
 
-- **The owner closes an item, sets rules, then reopens it:** it follows the rules of now, not of then (T2 `TestReopen_MatchesCurrentRules`).
+- **An item is snoozed, the rules change, then the snooze ends:** it follows the rules of now, not of then (T2 `TestSnoozeEnds_FollowsCurrentRules`).
+- **Boris asks in a thread, then a folded person answers there:** the thread stays visible (T2 `TestRules_ThreadKeepsEarlierSenders`).
 - **A person named in a rule wrote from two Slack accounts, or by mail in another letter case:** the mail address matches in any case; the other Slack account is another sender, and its messages stay visible (T2 `TestMatch_EmailCaseAndSecondAccount`).
 - **The words are empty and one guess is Important:** Set Up Inbox works and gives a rule; with no words and no marked guess it is disabled (T7 `testSetUpNeedsWordsOrAGuess`).
 - **The owner removes the last rule in Learned Rules:** every folded item comes back into the list, and setup does not open again (T4 `TestSetupSave_NoRulesUnfoldsAndStaysSetUp`).
@@ -157,12 +158,14 @@ Rows are inserted at the version before this file and then migrated, as the exis
 
 ### Task 2: Rules: matching and every writer
 
-**Depends on:** T1. **Weight:** hard. **Covers:** §1.2, §1.3, P1, P2, P3, `INBOX-10` (matching part).
+**Depends on:** T1. **Weight:** hard. **Covers:** §1.1 (the rules when an account's data is wiped), §1.2, §1.3, P1, P2, P3, P3a, `INBOX-10` (matching part).
 
 **Files:**
 - Create: `internal/inboxrules/match.go`, `internal/inboxrules/match_test.go`, `internal/db/inbox_rules.go`, `internal/db/inbox_rules_test.go`
-- Modify: `internal/db/inbox.go:64` (`CreateInboxItem`), `:115` (`UpdateInboxItemSnippet`), `:255` (reopen), `internal/db/inbox_mentions.go:246,253`, `internal/db/slack_deletions.go:90`, `internal/daemon/aoh_gate.go`, `cmd/sync.go` (before `wireBuiltins`, :1419)
-- Test: `internal/daemon/aoh_gate_test.go`
+- Modify: `internal/db/inbox.go:64` (`CreateInboxItem`), `:115` (`UpdateInboxItemSnippet`), `:331` (`DeduplicateThreadInboxItems`), `internal/db/inbox_mentions.go:246,253`, `internal/db/slack_deletions.go:90`, `internal/db/models.go` (`InboxItem.ThreadMessages`), `internal/inbox/pipeline.go` (`surfaceGroup`, `foldInto`), `internal/daemon/aoh_gate.go`, `cmd/sync.go` (before `wireBuiltins`, :1419)
+- The column `inbox_items.thread_messages TEXT NOT NULL DEFAULT '[]'`: `internal/db/migrations/00275_quiet_start.sql`, `schema.sql`, both snapshots, `internal/aoh/journal/tables.go` (the column, and the account mapping of `thread_messages:$[*].sender` and `mentions:$[*].sender`) with its golden rows. The merge into the umbrella is named `quiet start T02: … (migration changed)`
+- Modify, for the wipe: `internal/purge/run.go`, `internal/db/google_accounts.go` (`DeleteGoogleAccount`), `internal/db/email_accounts.go` (`DeleteEmailAccount`), `docs/features/revoke-purge.md`, `docs/inventory/account-purge.md` (a changelog line; `PURGE-02` is extended)
+- Test: `internal/daemon/aoh_gate_test.go`, `internal/purge/run_test.go`
 
 **Interfaces — Produces:**
 
@@ -177,6 +180,7 @@ type Rule struct {
 type Item struct {
 	Trigger, Channel, Project string // Project "" when not a ticket
 	Messages []Message               // one per message the item holds; at least one
+	Unlisted bool                    // older messages are not in Messages
 }
 type Message struct{ Sender, Kind string } // Sender "" for Jira and Linear
 
@@ -196,13 +200,22 @@ func (db *DB) InboxSetup(ctx context.Context) (InboxSetup, []inboxrules.Rule, er
 func (db *DB) SaveInboxSetup(ctx context.Context, state, words string, revision int64, rules []inboxrules.Rule) (int64, error)
 // ErrInboxRevisionConflict when revision is not the stored one
 func (db *DB) RematchOpenInboxItems(ctx context.Context) (changed int, err error)
+// PurgeInboxRules takes one account's people and channels out of the rules
+// (source: slack | google | imap; another source changes nothing).
+func (db *DB) PurgeInboxRules(ctx context.Context, source string, accountID int64) (changed int, err error)
 ```
 
-`kinds` from triggers: `mention`, `dm`, `thread_reply`, `reaction` as they are; `jira_assigned`, `linear_assigned` → `assigned`; `jira_comment_mention`, `linear_comment_mention` → `comment`; `email_received` → `email`. `Item.Messages` comes from the `mentions` JSON when it has entries, else from `sender_user_id` and the trigger.
+`kinds` from triggers: `mention`, `dm`, `thread_reply`, `reaction` as they are; `jira_assigned`, `linear_assigned` → `assigned`; `jira_comment_mention`, `linear_comment_mention` → `comment`; `email_received` → `email`. `Item.Messages` comes from `thread_messages` for a Slack item with a `thread_ts`, else from the `mentions` JSON when it has entries, else from `sender_user_id` and the trigger. An entry of `mentions` with an empty text is a deleted message (the detectors never store an empty one) and is left out, unless all are empty.
 
-An item whose older messages fell off (`mentions_earlier > 0`) is never folded by a rule that names senders: their senders are not known. A corrupt `mentions` JSON gives no action.
+`CreateInboxItem` fills `thread_messages` from the item's sender and trigger when a Slack thread item comes without it (`backfill-mentions`). `UpdateInboxItemSnippet` takes the messages of the new group as one more argument and adds their pairs. The pairs come from every message of the group, not only the last one. `DeduplicateThreadInboxItems` becomes one transaction that adds the closed items' pairs to the one that stays.
 
-Every writer in the Modify list reads the rules and writes `rule_action` and `rule_key` in the transaction of its own write, through one helper `applyInboxRules(tx, itemID)`. `CreateInboxItem` keeps its signature and becomes one `WithTx`.
+`Unlisted` is true when `mentions_earlier > 0`, or when a Slack thread item has an empty `thread_messages` (written before the update). Such an item is never folded by a rule that names senders or kinds: they are not known for all its messages. A corrupt `mentions` JSON gives no action.
+
+Every writer in the Modify list reads the rules and writes `rule_action` and `rule_key` in the transaction of its own write, through one helper `applyInboxRules(tx, itemID)`. `CreateInboxItem` keeps its signature and becomes one `WithTx`. A match writes only when the result differs and never touches `updated_at` or `read_at`: `updated_at` is the clock of the 14-day archiving.
+
+`internal/purge` calls `PurgeInboxRules` before the steps of `PurgeSteps`, on every run of a purge, so an interrupted one repeats it. `DeleteGoogleAccount` and `DeleteEmailAccount` do the same inside their own transaction.
+
+The other places that write `inbox_items` need no matching. They change the status, priority, read mark, target link, snooze or `waiting_user_ids` (`inbox.go`, `inbox_writes.go`, `catchup_store.go`, `internal/inbox/pipeline.go`), clear the text of a deleted mail or ticket (`email_accounts.go`, `gmail.go`, `jira_deletions.go`), delete whole rows (`gmail.go`, `slack_purge.go`, `account_purge_steps.go`, `wipe_llm.go`), or write only `target_due` (`targets.go`, `targets_remind.go`). Rows that arrive from the other host bring their result with them and are repaired by the step below. The Desktop has no writer of its own.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -216,7 +229,8 @@ func TestMatch(t *testing.T) // table; name → want action
 // dm: fold kinds [dm] → ""; fold senders [A] → fold; top kinds [dm] → top
 // top position 5 beats fold position 1; two tops → lower position's key
 // target_due with a rule that would match everything → ""
-// mentions_earlier > 0 with fold senders [A] → ""
+// Unlisted with fold senders [A] → ""; with fold kinds [mention] → ""; with fold channels [C] → fold
+// thread by A and B: top B → top; fold A → ""; fold A,B → fold; fold kinds [thread_reply] with a mention in it → ""
 func TestMatch_EmailCaseAndSecondAccount(t *testing.T)
 func TestValidate(t *testing.T) // 20 ok; 21 → ErrTooManyRules; four empty arrays → ErrEmptyRule
 
@@ -224,15 +238,25 @@ func TestRules_SaveThenDetector(t *testing.T)     // P2: new item gets the new r
 func TestRules_DetectorThenSave(t *testing.T)     // P2: stored item is re-matched
 func TestRules_MergeChangesResult(t *testing.T)   // fold A; B writes in the same channel item → ""
 func TestRules_DeletedMessageRematches(t *testing.T) // B's message is deleted → folded again
-func TestReopen_MatchesCurrentRules(t *testing.T)
+func TestRules_ThreadKeepsEarlierSenders(t *testing.T) // B mentions, folded A replies, in one cycle and in two → ""; top B stays top
+func TestRules_ThreadDuplicatesKeepTheirSenders(t *testing.T) // two pending items of one thread, by B then by folded A → the one left is ""
+func TestRules_OldThreadItemIsNotFolded(t *testing.T) // thread_messages '[]'
+func TestSnoozeEnds_FollowsCurrentRules(t *testing.T)
+func TestPurge02_InboxRulesLoseTheAccount(t *testing.T)
+// accounts 1 and 11; a rule only of account 1 is deleted, a shared one keeps the rest and gets a new label, one with no names and one with broken JSON stay;
+// the revision goes up only when a rule changed; items are matched again; a second run changes nothing; Google and mail channels
+func TestInboxWriters_AreAllDecided(t *testing.T)
+// reads the Go sources: every INSERT or UPDATE of inbox_items is in a list that says "matches" or why it need not; a new writer fails it
+func TestAOH_InboxMessageSendersAreRemapped(t *testing.T) // mentions and thread_messages
 func TestRules_StaleSaveWritesNothing(t *testing.T) // P3: ErrInboxRevisionConflict; rules, state, items as before
 func TestRules_FaultRollsBack(t *testing.T) // fault("…") as in wipe_llm.go, at each statement of the save
-func TestRematch_RepairsAndIsQuiet(t *testing.T) // a stale row is fixed; a second call changes 0 rows and updated_at stays
+func TestRematch_RepairsAndIsQuiet(t *testing.T) // a stale row is fixed, its updated_at and read_at stay; a second call changes 0 rows
 
 func TestLeaseBack_RematchesOnce(t *testing.T) // fake LeaseSource: held at start → 1; lost → 0; back → 1 before the first gated phase
+func TestLeaseHeld_RematchesWhenTheRulesChange(t *testing.T) // held all along: other rules → 1 more at the next gated phase; the same rules → none; not held → none
 ```
 
-- [ ] **Step 2:** Run `go test ./internal/inboxrules/ ./internal/db/ ./internal/daemon/ -run 'Match|Validate|Rules_|Reopen|Rematch|LeaseBack'`. Expected: FAIL.
+- [ ] **Step 2:** Run `go test ./internal/inboxrules/ ./internal/db/ ./internal/purge/ ./internal/daemon/ -run 'Purge02_Inbox|Match|Validate|Rules_|Snooze|Rematch|Writers_|LeaseBack|LeaseHeld'`. Expected: FAIL.
 - [ ] **Step 3:** Implement. In the daemon add
 
 ```go
@@ -245,8 +269,8 @@ func (d *Daemon) SetOnLeaseHeld(step func(context.Context))
 func (d *Daemon) RunLeaseHeldStep(ctx context.Context)
 ```
 
-Call it also in the held branch of `leaseAllows` and in `AutomationsWriter`, serialised by a mutex as `ensureBuiltinsSwept` is; ask the lease again after it. The step's phase name must not enter the phase order: `TestAOHGatedPhasesWrapped` and the `topLevelCallOrder` tests stay green unchanged. Here the step calls `RematchOpenInboxItems`; T10 puts the fresh start before it.
-- [ ] **Step 4:** Run the same command, then `go test ./internal/inbox/ ./internal/daemon/`. Expected: PASS, `TestInbox04`, `TestInbox09_*` unchanged.
+Call it also in the held branch of `leaseAllows` and in `AutomationsWriter`, serialised by a mutex as `ensureBuiltinsSwept` is; ask the lease again after it. The step's phase name must not enter the phase order: `TestAOHGatedPhasesWrapped` and the `topLevelCallOrder` tests stay green unchanged. Here the step calls `RematchOpenInboxItems`; T10 puts the fresh start before it. While the lease stays held, the re-match runs again when the rules differ from the ones it last ran with: this is how the always-on host follows rules that reach it later. That check is one read of `inbox_rules` per gated phase, outside a write transaction; the fresh start is not run again by it.
+- [ ] **Step 4:** Run the same command, then `go test ./internal/db/ ./internal/inbox/ ./internal/purge/ ./internal/daemon/ ./internal/aoh/...`. Expected: PASS, `TestInbox04`, `TestInbox09_*` unchanged.
 - [ ] **Step 5:** Commit `feat(inbox): rules decide top and fold`.
 
 **Writers and races:** detectors (any process), the save, the repair step. `BEGIN IMMEDIATE` puts them in a row; the last one always read the current rules. **Failures:** a failed match write rolls the item back and the detector's watermark stays, so the item is found again; a failed repair is logged and runs again at the next start or handback.
