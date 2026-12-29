@@ -40,11 +40,13 @@ do not change.
 - **The key id** stays in `UserDefaults` `streamDeck.keyID`: a new UUID each time the switch is turned on. It
   still means "the switch is on" for the plugin, and messages still carry it.
 - **Turn off.** The key id is removed, the key is dropped, the listener is closed and its socket file removed.
-- **The old Keychain item.** At the first launch of this build with the switch on, the item under the stored
-  key id is deleted. A delete that fails is logged and ignored: nothing reads the item any more. The switch
-  stays on, so the owner does nothing.
-- **Removed:** `LoginKeychain`, the access-list reading (`isOpenToOthers`), the `replaced` error and the
-  replacement of an open key.
+- **The old Keychain item.** At each launch with the switch on, and when the switch is turned off, the store
+  deletes the login keychain item under the stored key id with the delete call it uses today
+  (`StreamDeckKeychain.delete`, `SecItemDelete` with `kSecUseAuthenticationUIFail`, so macOS shows no dialog).
+  No item is a success. A delete that fails is logged once per launch and ignored: nothing reads the item any
+  more. The switch stays on, so the owner does nothing.
+- **Removed:** from `StreamDeckKeychain` and `LoginKeychain` everything but `delete`: the add, the read, the
+  access-list reading (`isOpenToOthers`), the `replaced` error and the replacement of an open key.
 
 ## 5. The socket
 
@@ -64,7 +66,15 @@ three hold:
 
 The answer is one line, `{"id":"<key id>","key":"<base64url>"}`, then the connection is closed. A refusal
 closes the connection with no data and logs one line with a fixed reason and no path, pid or key:
-`Stream Deck: key not given: notNode | notStreamDeck | notPlugin | unreadable`.
+`Stream Deck: key not given: notNode | notStreamDeck | notPlugin | unreadable`. The store also keeps the last
+refusal (reason and time, in memory) for Settings, §7.
+
+**What check 3 is worth.** Every Stream Deck plugin the owner installed passes checks 1 and 2. Check 3 reads
+the arguments from the peer's own memory, and a process can rewrite them: measured on 2026-12-29, a script run
+by the same Node changed its first argument with `process.title`, and native code can change the rest. So
+check 3 stops a plugin that does not try, not one written to take the key. Such a plugin already runs as the
+owner and can today rewrite our plugin's files, so this is the limit §9 names, not a new one. No kernel-held
+fact tells two plugins of the same Node apart.
 
 **Measured on the owner's Mac, 2026-12-29** (a throwaway Swift tool, not product code): the running plugin
 passes all three (Node 24.22.1 from `com.elgato.StreamDeck/NodeJS/`, hardened runtime, team `HX7739G8FX`;
@@ -76,16 +86,26 @@ parent `com.elgato.StreamDeck`, team `Y93VXCB8Q5`; 12 arguments, the script foun
 - `key.js` no longer starts `security`. On each press that needs the key it connects to the socket, reads the
   one line within 1 s, signs the message and posts it. It keeps no key between presses, so a restart of the app
   or of the plugin needs no handling.
-- No answer, a closed connection or a line that is not a 32-byte key: the key shows **Not sent**, nothing is
-  posted, and the log has one fixed reason.
+- No socket or no connection (the app does not run): the key shows **Not sent**, as today.
+- The app answered the connection but gave no key (a refusal, a cut line, a line that is not a 32-byte key):
+  nothing is posted, the key shows **See Mac** for 2 s, and the app comes forward, the way a press with the
+  switch off does today. The log has one fixed reason.
 - **Allow on Mac** is removed from the keys, the states and the guide.
 
 ## 7. What the owner sees
 
 - A press works the first time, also right after the Stream Deck software or the Mac starts.
 - Settings → General → Stream Deck: the caption loses "macOS asks once after each start… Press Allow, not
-  Always Allow…". New caption: "Works while Watchtower is running and the Mac is unlocked." No other change to
-  the screen, so there is no mockup.
+  Always Allow…". New caption: "Works while Watchtower is running and the Mac is unlocked."
+- The section's existing error line, under the caption, gets two new texts and no new layout, so there is no
+  new mockup:
+  - the listener did not start: "Could not start. Turn this off and on.";
+  - the last request for the key was refused: "Watchtower did not give the key to a program at <time>: it is
+    not the Stream Deck plugin Watchtower knows. If the deck does not work, update Watchtower and the plugin."
+    It stays until the plugin next gets the key, or the app restarts. This line is what replaces the macOS
+    dialog as the sign that some program asked for the key, and it is what the owner reads when an Elgato
+    update breaks a check.
+- The deck: **Allow on Mac** is gone; a press the app refused shows **See Mac** and brings the app forward.
 - After the update the switch stays on. No dialog appears, also not for the old key.
 
 ## 8. Failures
@@ -99,7 +119,9 @@ parent `com.elgato.StreamDeck`, team `Y93VXCB8Q5`; 12 arguments, the script foun
 | The peer sends nothing and keeps the connection | Closed after 1 s; the cap of 4 keeps the app's queue free | `StreamDeckKeySocketTests`: an idle peer is closed |
 | A stale socket file after a crash | Removed before `bind` | `StreamDeckKeySocketTests`: a stale file does not stop the listener |
 | The listener cannot start | The switch shows as on, every press is **Not sent**, the log says why; Settings shows "Could not start. Turn this off and on." | `StreamDeckSectionTests` |
-| Elgato ships another Node or another plugin path | Check 1 or 3 fails; **Not sent**; the log names the reason; fixed in an app update | `StreamDeckPeerCheckTests`: each check alone refuses |
+| Elgato ships another Node or another plugin path | Check 1 or 3 fails; the key shows **See Mac**, the app comes forward, Settings shows the refusal line (§7), the log names the reason; fixed in an app update | `StreamDeckPeerCheckTests`: each check alone refuses; `StreamDeckSectionTests`: the refusal line; `key.test.js`: a closed connection with no line is **See Mac** |
+| The old Keychain item is there at launch | Deleted; the switch stays on | `StreamDeckKeyStoreTests`: the old item is deleted at launch and the id is kept |
+| The old item cannot be deleted | Logged once, ignored; the switch stays on and presses work | `StreamDeckKeyStoreTests`: a failed delete keeps the switch on and gives a key |
 
 **Writers.** The key and the key id are written only by `StreamDeckKeyStore` on the main actor. The listener
 reads a copy handed to it at start and at each change. The socket file is written only by the listener; two
@@ -114,11 +136,14 @@ locked. New: no dialog exists, so no program can show it and wait for the owner'
 
 **Does not protect against,** as before: a malicious program running as the owner that changes the plugin's
 files or reads its memory. New in the same class: one that restarts the Stream Deck software with a changed
-environment (`NODE_OPTIONS`), or installs another plugin and starts it under our plugin's path. The parent is
+environment (`NODE_OPTIONS`), or any other Stream Deck plugin the owner installed that rewrites its own
+arguments to pass check 3 (§5). The parent is
 read by pid, so a parent that ends and whose pid is reused between the two reads is not covered.
 
-**Lost:** the dialog was a visible signal when another program asked for the key. An agent session that reads
-the key now needs the steps above, not one command, and the owner sees no dialog either way.
+**Lost and replaced:** the dialog was a visible signal when another program asked for the key. Its place is
+taken by the refusal line in Settings (§7): a program that asks and fails the checks leaves a line the owner
+can read. A program that passes the checks by the steps above leaves none, as a program that today reads the
+plugin's memory leaves none.
 
 **Proposed amendment to AGENT-07** (`docs/inventory/agent-actions.md`), approved with this spec: in "The Stream
 Deck (off by default)", "a valid HMAC under the key in the login keychain" becomes "a valid HMAC under a key the
@@ -133,7 +158,7 @@ Found by grep for `find-generic-password`, `isOpenToOthers`, `Always Allow`, `St
 | Test | What happens |
 |---|---|
 | Inventory guards `testProj12_…` (two), `testProj21_…` (two), the AGENT-07 and AUTO-09 guards in `StreamDeckAnswerReceiverTests`, `StreamDeckApprovalTests`, `StreamDeckPermissionTests`, `StreamDeckAutomationTests` | Do not fail: they use `FakeStreamDeckKeychain`, which becomes a fake key source with the same key. No assertion changes. |
-| `StreamDeckKeyStoreTests` (16) | The 11 about the Keychain item, its access list and the replacement go with the removed code. The 5 about the key id and the switch stay, rewritten for a key in memory. They are not inventory guards. |
+| `StreamDeckKeyStoreTests` (16) | The 11 about the Keychain item, its access list and the replacement go with the removed code. The 5 about the key id and the switch stay, rewritten for a key in memory, and two are added for the old item (§8). They are not inventory guards. |
 | `StreamDeckAnswerReceiverTests`, `StreamDeckAutomationTests`: the cases that name **Always Allow** (a replaced key is `keyUnreadable`) | Removed with `replaced`; `keyUnreadable` stays for "no key". |
 | `StreamDeckSectionTests`: the caption | Updated to the new caption; adds the "Could not start" line. |
 | `streamdeck/test/key.test.js` (11) | Rewritten for the socket: same count of cases, `security` replaced by a fake socket. |
@@ -149,7 +174,9 @@ and stale cases).
 
 `docs/features/stream-deck.md` ("The key's life", the press tables, "Not checked", the measurements),
 `docs/features/README.md` summary, `docs/guide/features/stream-deck.md` (the "Why Allow and not Always Allow"
-part and two table lines go), `docs/inventory/agent-actions.md` (the amendment and a history line).
+part and two table lines go; **See Mac** is added), `docs/inventory/agent-actions.md` (the amendment and a
+history line), `docs/design/mockups/stream-deck-bench-screens/index.html` (the **Allow on Mac** key becomes
+**See Mac**).
 
 ## Decisions
 
@@ -158,3 +185,9 @@ part and two table lines go), `docs/inventory/agent-actions.md` (the amendment a
   my call, to keep AGENT-07's level; approved with this spec.
 - The key lives in the app's memory, with no Keychain item (§4) — my call.
 - The messages and the MAC stay; the press is not moved to the socket (§3 D) — my call.
+- AGENT-07's text changes as §9 says — my proposal; approved with this spec, named in the review ask.
+- A refused request for the key shows **See Mac** on the deck and a line in Settings, which also stands in for
+  the macOS dialog as the sign that a program asked for the key (§7) — my call.
+- "Could not start. Turn this off and on." in the section's error line (§7) — my call.
+- Another Stream Deck plugin the owner installed is not kept from the key (§5) — my call: nothing the app can
+  read tells it apart, and it can already change our plugin's files.
