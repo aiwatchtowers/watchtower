@@ -38,6 +38,7 @@ type fakePort struct {
 	prompt   func(ctx context.Context) (holds, known bool, err error)
 	onRuns   func()
 	onDel    func()
+	runsErr  error // what Runs fails with, a running host included
 	// liveAt, when set for a session, is the StartedAt Live answers for it
 	// (a run that restarted after Runs listed the old one).
 	liveAt map[int64]time.Time
@@ -96,6 +97,9 @@ func (p *fakePort) Runs(context.Context) (map[int64]time.Time, error) {
 	defer p.mu.Unlock()
 	if p.hostDown {
 		return nil, fmt.Errorf("%w: dial refused", sessionstart.ErrHostNotRunning)
+	}
+	if p.runsErr != nil {
+		return nil, p.runsErr
 	}
 	out := map[int64]time.Time{}
 	for id, at := range p.runs {

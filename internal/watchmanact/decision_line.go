@@ -53,7 +53,7 @@ func InsertDecisionLine(ctx context.Context, d *db.DB, itemID int64) error {
 		if err != nil {
 			return err
 		}
-		return insertChatNote(tx, conv, text, db.WatchmanItemChatKey(itemID))
+		return InsertChatNote(tx, conv, text, db.WatchmanItemChatKey(itemID))
 	}); err != nil {
 		return fmt.Errorf("the decision line of watchman item %d: %w", itemID, err)
 	}
