@@ -51,7 +51,7 @@
 - Test: `internal/watchmangoal/handover_test.go`, `internal/db/session_report_test.go`, `internal/tools/workbench_targets_test.go`
 
 **Interfaces:**
-- Produces: `func SessionAdoptableTargetsTx(tx *sql.Tx, sessionID, workbenchID int64) ([]int64, error)` in `internal/db/session_report.go` — top-level, open, goal-free targets of the workbench that only this session wrote a status to and no other session is bound to, ordered by id.
+- Produces: `func SessionAdoptableTargetsTx(tx *sql.Tx, sessionID, workbenchID int64) ([]int64, error)` in `internal/db/session_report.go` — top-level, open targets of the workbench that this session wrote a status to and whose whole subtree has no goal, no other bound session and no other session's status, ordered by id.
 - Produces: `HandOverResult.Adopted []int64`.
 - Consumes: the board's parent move with progress roll-up (find the Tx function `update_target`'s `parent_id` path calls in `internal/db/workbench_targets*.go`; use it, do not write `UPDATE targets SET parent_id` by hand).
 
@@ -224,9 +224,9 @@
 
 **Interfaces:**
 - Consumes: `sessionfeed.Live` (`Current`, `Latest`, `TurnActive`).
-- The activity's text: an open call → as today; turn active, no open call, a completed call → `last: <summary>`, the summary of `Live.Latest` as the feed gives it (this is what `watchman progress` prints); turn active, none → `thinking`; turn ended → empty. `Detail` stays empty unless a call is open. Produces `Activity.Last bool` (the activity is a completed call, `Tool` holds its name, `Detail` is empty). `Activity.forPrompt()` — the text for the model and, through `ActivityFunc.Redacted()`, for the phone — returns `last: <tool name>` when `Last`, and is unchanged otherwise; neither reader ever gets the summary.
+- The activity's text: an open call → as today; turn active, no open call, a completed call → `last: <summary>`, the summary of `Live.Latest` as the feed gives it (only `Activity.Text` holds it; `watchman progress --json` and the phone get `forPrompt`); turn active, none → `thinking` (as `Tool` too, so a prompt and the phone get it); turn ended → empty. `Detail` stays empty unless a call is open. Produces `Activity.Last bool` (the activity is a completed call, `Tool` holds its name, `Detail` is empty). `Activity.forPrompt()` — the text for the model and, through `ActivityFunc.Redacted()`, for the phone — returns `last: <tool name>` when `Last`, and is unchanged otherwise; neither reader ever gets the summary.
 
-- [ ] **Step 1: Failing tests** — `TestSessionActivity` table: the four states above, the third asserting the full summary (`last: ` + the completed call's summary); `TestWatchmanProgress_PrintsTheLastAction` (the text output's now line holds that summary); `TestCompose_LastActionCarriesNoCommand`: a `last:` activity whose completed call was a Bash command gives `last: Bash` in the compose data block and no part of the command; `TestActivity_ForPromptLast` and `TestActivityFunc_RedactedLast` in `internal/watchmangoal` (a `Last` activity whose `Text` holds a command gives exactly `last: Bash` from both).
+- [ ] **Step 1: Failing tests** — `TestSessionActivity` table: the four states above, the third asserting the full summary (`last: ` + the completed call's summary); `TestWatchmanProgress_PrintsTheLastAction` (the `--json` item `now` is `last: Bash` or `thinking`; the text output has no now line); `TestCompose_LastActionCarriesNoCommand`: a `last:` activity whose completed call was a Bash command gives `last: Bash` in the compose data block and no part of the command; `TestActivity_ForPromptLast` and `TestActivityFunc_RedactedLast` in `internal/watchmangoal` (a `Last` activity whose `Text` holds a command gives exactly `last: Bash` from both).
 - [ ] **Step 2:** Run `go test ./cmd -run 'TestSessionActivity|TestCompose_LastAction'` — FAIL.
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** Run the same command, `go test ./cmd -run WatchmanProgress` and `go test ./internal/watchmangoal -run 'TestActivity'` — PASS. `make lint-diff`.

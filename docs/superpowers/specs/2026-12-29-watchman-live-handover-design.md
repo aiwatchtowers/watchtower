@@ -49,50 +49,52 @@ Both agents were working, and Watchman had already answered an ask and approved 
 `handOverTarget` (`internal/watchmangoal/handover.go`) makes a target for a session that has none. In the same transaction it now moves under that new target every target that is all of:
 
 - linked to this session with a status write (`terminal_session_targets.status_at IS NOT NULL`); `create_targets` from a session writes that link at creation (added by this task if it does not), so a target made seconds before the hand-over counts;
-- **not** linked with a status write to any other session, and no other session is bound to it;
+- **not** linked with a status write to any other session, and no other session is bound to it (subtree, below);
 - at the top level (`parent_id IS NULL`), in this workbench;
 - open (`todo`, `in_progress`, `in_review`, `blocked`);
 - without a goal of its own and without a goal anywhere under it.
+
+The goal, bound-session and other-session rules are read over the whole subtree: a target stays where it is when anything below it has a goal, another bound session or a status another session wrote (a session being deleted does not count). The candidates are read before the new target is created.
 
 The move uses the same path as the board's `parent_id` change (progress roll-up included). A session that already has a target keeps today's behaviour: the goal goes on that target, nothing is moved; 1.5 then tells the agent to make its tasks under it.
 
 **After Take back or a reached goal (D7)** the adopted targets stay under the goal's target. Nothing remembers where they were, and the owner may have rearranged the tree since; moving them back would be a second surprise. The guide says so, and the owner moves a target with the board as always.
 
 - **Failure:** the move is part of the hand-over's transaction. Any error rolls the whole hand-over back ("A failure writes nothing" stays true). A restart in the middle leaves nothing.
-- **Writers of `targets.parent_id`:** the owner (Mac board, phone, CLI), the agent's `update_target`, the workbench merge, and now the hand-over. Each is one write transaction (`BEGIN IMMEDIATE`); the last one wins, as today. The hand-over reads the candidates inside its own transaction, so a target the owner moved a moment before is no longer at the top level and is left alone.
+- **Writers of `targets.parent_id`:** the owner (Mac board, phone, CLI), the agent's `update_target`, the workbench merge, and now the hand-over. Each is one write transaction (`BEGIN IMMEDIATE`); the last one wins, as today. The hand-over reads the candidates inside its own transaction, before it creates the new target, so a target the owner moved a moment before is no longer at the top level and is left alone.
 - **Tests** (`internal/watchmangoal/handover_test.go`): adopts one and several; adopts a target created by the session with no later status write; skips a comment-only link, a closed target, a nested target, a target with a goal, a target with a goal below it, a target of another workbench, **a target another session wrote a status to, a target another session is bound to**; a bound session moves nothing; a failing move writes no goal, no arming and no target; Take back leaves the adopted targets in place.
 
 ### 1.2 A new target of a handed-over session goes under the goal
 
-`create_targets` (`internal/tools/workbench_targets.go`): when the calling session is armed and the target it is bound to is covered by a goal (`db.WatchmanGoalFor` ≠ 0), an item with neither `parent_id` nor `parent_key` gets `parent_id` = the session's bound target. The result carries one line per call: `nested under goal #G; a target that is not part of this goal: update_target with parent_id 0`. An explicit `parent_id` or `parent_key` is never changed. The tool's schema does not change.
+`create_targets` (`internal/tools/workbench_targets.go`): when the calling session is armed and the target it is bound to is covered by a goal that is not reached (`db.WatchmanGoalFor` ≠ 0), an item with neither `parent_id` nor `parent_key` gets `parent_id` = the session's bound target. The result carries one line per call: `nested under goal #G; a target that is not part of this goal: update_target with parent_id 0`. An explicit `parent_id` or `parent_key` is never changed. The tool's schema does not change.
 
 The check and the insert run in the one existing transaction, so a Take back between them is seen: not armed, no nesting.
 
-- **Failure:** a failed read of the arming or the goal fails the call with nothing written (the agent retries); it never falls back to the top level silently.
+- **Failure:** a failed read of the session, the arming or the goal fails the call with nothing written (the agent retries); it never falls back to the top level silently.
 - **Writers:** as 1.1.
 - **Tests** (`internal/tools/workbench_targets_test.go`): armed with a goal nests; explicit `parent_id` and `parent_key` win; not armed, armed without a goal, and a session with no target do not nest; a batch with a parent and its `parent_key` child nests only the parent; the result line is present only when something was nested; a failed arming read writes nothing.
 
 ### 1.3 A session that binds itself outside its goal is told
 
-`set_session_target` (`internal/tools/workbench_session_target.go`) is not refused (D6: an agent may have real work outside the goal). When the calling session is armed, was bound under a goal G, and the new target is not covered by G, the result carries: `this session is handed to Watchman with goal #G; target #T is outside it, so Watchman's view will not show this work — move #T under #G (update_target parent_id) if it belongs to the goal`. After 1.1 and 1.2 the usual case (the agent binds itself to the target it made) stays inside the goal.
+`set_session_target` (`internal/tools/workbench_session_target.go`) is not refused (D6: an agent may have real work outside the goal). When the calling session is armed and was bound under a goal G that is not reached (read before the write), and the new target is not G's target or one below it (a nested goal in between is still inside), the result carries: `this session is handed to Watchman with goal #G; target #T is outside it, so Watchman's view will not show this work — move #T under #G (update_target parent_id) if it belongs to the goal`. For `target_id` 0 the warning reads `this session is handed to Watchman with goal #G; it now has no target, so Watchman's view will not show this work — bind a target under #G (set_session_target) if the work belongs to the goal`. After 1.1 and 1.2 the usual case (the agent binds itself to the target it made) stays inside the goal.
 
 - **Failure:** the warning is a read after the write; a failed read gives the plain result and is logged.
-- **Tests** (`internal/tools/workbench_session_target_test.go`): warned outside G and for 0; no warning under G, when not armed, when armed without a goal.
+- **Tests** (`internal/tools/workbench_session_target_test.go`): warned outside G and for 0; no warning under G (a nested goal below G included), when not armed, when armed without a goal.
 
 ### 1.4 The brief names the goal
 
 `briefWatchmanLine` (`cmd/workbench_brief.go`): for an armed session whose target is covered by a goal G the line becomes
-`The owner handed this session to Watchman with goal #G; asks are answered by his twin; do not wait, keep working. Create this goal's tasks under #G.`
-Without a goal the line stays as it is.
+`The owner handed this session to Watchman with goal #G; asks are answered by his twin; do not wait, keep working. Create this goal's tasks under #G. Break the goal into tasks under #G (create_targets) and set their statuses as you work.`
+(`watchmangoal.HandedOverText`, the whole hand-over text; a reached goal is not named.) Without a goal the line stays as it is.
 
 - **Failure:** a failed goal read prints today's line and logs (the brief never fails).
 - **Tests** (`cmd/workbench_brief_launch_test.go`): with a goal, without a goal, a failed read.
 
 ### 1.5 A running session is told at the hand-over
 
-The brief is printed at a session's start, so a session handed over while it runs never reads 1.4, and a session that was bound before the hand-over has no tasks under its goal ("No tasks" in the panel). After the hand-over's transaction commits, `HandOver` queues one message to the session (`session_messages`, kind `message`, no sender session, `goal_target_id` = G) with the text of 1.4's line plus `Break the goal into tasks under #G (create_targets) and set their statuses as you work.`
+The brief is printed at a session's start, so a session handed over while it runs never reads 1.4, and a session that was bound before the hand-over has no tasks under its goal ("No tasks" in the panel). After the hand-over's transaction commits, `HandOver` queues one message to the session (`session_messages`, kind `message`, no sender session, `goal_target_id` = G) with the text `Watchman: ` + 1.4's line. It is tied to the armed goal, so it is not typed into a session taken back meanwhile.
 
-It is queued, never a wake: a stopped session reads it at its next run. Not sent on Undo of a Take back, nor for a session under a target Watchman already has.
+It is queued, never a wake: a session with no live run does not get it (the delivery fails `not_running`); the brief of its next run says the same text. Not sent on Undo of a Take back, nor for a session under a target Watchman already has.
 
 - **Failure:** the message is written after the commit, outside the transaction (the hand-over must not fail or roll back for it). A crash between the two, or a failed insert (logged), loses the message. What still holds then: 1.2 nests the agent's new targets and says so in the tool's result, 1.4's brief names the goal at the session's next start, and 2.3c tells the owner when the session stops. The message is not retried: a retry needs a stored "told" flag, and the loss costs one hint.
 - **Writers of `session_messages`:** agents' `send_to_session`, the finish and failure reports, and now the hand-over; rows are independent inserts, delivered in id order.
@@ -100,7 +102,7 @@ It is queued, never a wake: a stopped session reads it at its next run. Not sent
 
 ## Part 2 — Watchman writes what happens
 
-All new rows are Watchman notes: an assistant-role row whose `client_key` starts with `watchman:`. The Mac already draws a note with an unknown key as a plain system row with no buttons (`WatchmanChatMark.note`, the `default` branch of its key parser), and `NotWatchmanNoteSQL` keeps every such row out of the model's history. So there is no new row design: the rows look like today's decision lines without OK / Correct. Task 4 starts with a test on the Mac feed and on the phone feed for an unknown `watchman:` key; if the phone drops or mis-draws it, the fix (the same `default` rule) is part of Task 4.
+All new rows are Watchman notes: an assistant-role row whose `client_key` starts with `watchman:`. The Mac already draws a note with an unknown key as a plain system row with no buttons (`WatchmanChatMark.note`, the `default` branch of its key parser), and `NotWatchmanNoteSQL` keeps every such row out of the model's history. So there is no new row design: on the Mac the rows look like today's decision lines without OK / Correct (inline Markdown, no links). The iPhone draws them as assistant replies. Task 4 starts with a test on the Mac feed and on the phone feed for an unknown `watchman:` key; if the phone drops or mis-draws it, the fix (the same `default` rule) is part of Task 4.
 
 ### 2.1 A line at the hand-over
 
@@ -118,7 +120,7 @@ It promises no time for the first report (a busy chat or a failure can delay it)
 
 ### 2.2 The first report comes 5 minutes after the hand-over
 
-`scheduleWatchmanCheckin` (`internal/db/watchman_checkin.go`): on a new hand-over (`checkin_armed_at` differs from the arming key) the first due time is `now + min(5 min, interval)` in place of `now + interval`. Everything after it is unchanged: later reports count from completion, one push per report, `off` and a missing consent stop them. So the cost is one report earlier, not more reports.
+`scheduleWatchmanCheckin` (`internal/db/watchman_checkin.go`): on a new hand-over (`checkin_armed_at` differs from the arming key) the first due time is `now + min(5 min, interval)` in place of `now + interval`, counted from the pass that schedules it. A later change of the interval does not move this pending first report (no report finished since the hand-over, due within 5 minutes of the change). Everything after it is unchanged: later reports count from completion, one push per report, `off` and a missing consent stop them. So the cost is one report earlier, not more reports.
 
 - **Tests** (`internal/db/watchman_checkin_test.go`): first due at 5 min for 2 h; the second due at completion + 2 h; `off` schedules nothing.
 
@@ -126,7 +128,7 @@ It promises no time for the first report (a busy chat or a failure can delay it)
 
 The check-in loop's pass (every 60 s, `internal/daemon`) gains one step for each armed, not reached goal. It reads three kinds of rows that have no line yet and inserts the lines. No model turn, no push, no change to `checkin_*` columns. Watchman's own notes and reports are none of these rows, so nothing here can trigger itself.
 
-**a. Decisions on commands — one line per pass (D5).** Finished `guard` items of the sessions under the goal, decided by the twin, with an id above the last one a line covered. All of them go into one line with counts by verdict, in the words `watchman progress` prints (one shared function):
+**a. Decisions on commands — one line per pass (D5).** Finished `guard` items of the sessions under the goal, decided by the twin, and permission prompts sent back to rewrite, with an id above the last one a line covered. An open guard check that is not a merge check holds back the ids above it while it is younger than 10 minutes. A goal with no command line yet looks back 15 minutes at most, never before the hand-over. All of them go into one line with counts by verdict, in the words `watchman progress` prints (one shared function):
 
 `**Commands** · 3 allowed once · 1 sent back to rewrite · 1 refused (Bash · system_files) · 1 left for you (Bash · key_files)`
 
@@ -138,7 +140,7 @@ A refused or left-for-you command names its tool and rule (at most three of each
 
 - `finished_at` set → `**Session finished** · <title> · <first line of finish_summary>`, key `watchman:session:<id>:finished:<finished_at>`;
 - `agent_failed_at` set → `**Session stopped with an error** · <title> · <agent_error>`, key `…:failed:<agent_failed_at>`;
-- `agent_state = 'waiting'` for 3 minutes or more (`agent_state_at`), not finished, no background agents or shells in flight → `**Session is waiting** · <title>`, key `…:waiting:<agent_state_at>`. The 3 minutes keep out the stop between two turns and the wait for the twin's answer; the number is this spec's.
+- `agent_state = 'waiting'` for 3 minutes or more (`agent_state_at`), not finished, no background agents or shells in flight, any that ran ended 3 minutes ago or more, and the stop is not a failed turn (that one gets the error line) → `**Session is waiting** · <title>`, key `…:waiting:<agent_state_at>`. The 3 minutes keep out the stop between two turns and the wait for the twin's answer; the number is this spec's.
 
 Only states at or after the hand-over count. The row holds the current state only: a stop that ended before the pass saw it gets no line.
 
@@ -201,7 +203,19 @@ Docs in the same change: `docs/features/watchman.md` (hand-over, check-in, write
 - A session that was bound to a target before the hand-over keeps the goal on that target; its tasks appear when the agent makes sub-targets (1.5 tells it to).
 - Adopted targets are not moved back by Take back or a reached goal (D7).
 - A session may bind itself outside its goal (D6); Watchman's view then stops showing that work until the target is moved under the goal.
-- Decisions made before this change are not written into the chat afterwards.
+- Decisions made before this change are not written into the chat afterwards; a goal with no command line yet looks back 15 minutes at most, never before its hand-over.
 - No line for a commit or a push: a long coding stretch with no board change shows in the "now" line and in the timed report only.
 - Lines come up to 60 s after the event; a session's stop that ended before the pass saw it gets no line.
-- The message of 1.5 can be lost (a crash right after the hand-over); it is not retried.
+- The message of 1.5 can be lost (a crash right after the hand-over); it is not retried. A session with no live run gets none; it reads the text in its brief.
+- A Copilot session's "now" line has gaps: `assistant.turn_end` closes each model step, so the turn reads as ended until the next line.
+- A report already due within 5 minutes of the hand-over is not moved; a pending first report is recognised by its due time.
+- The iPhone draws Watchman's notes as assistant replies (the Mac draws system rows).
+- The text output of `watchman progress` carries no "now" line.
+- An open guard check holds the command line back while it is younger than 10 minutes; an older one holds nothing. A merge check that ends after a later line, and a permission prompt sent back after a later line, are not counted. So is a decision made in the same second as the hand-over, and a parked command whose tool name cannot be read.
+- A pass that runs while a session is being closed leaves its commands out; if the close is then undone, a decision the cursor passed is not written. Commands of a session whose row is gone can appear in a later line. The daemon being down for more than 4 minutes just as a hold ends can drop a held decision, only before a goal's first command line.
+- A goal handed over before this change gets its old status changes at once, 20 lines a minute. Status lines name no session, so they stay when a session is being deleted.
+- A session that stopped with an error gets the error line only for that stop; one that finished and then failed gets both lines. A later hook that restamps a stop gives it a second line.
+- A sub-session with no target of its own gets no line, and its commands are in no count.
+- A background shell that never exits keeps the "waiting" line away; when the staleness probe ends the background count, the line can come on the next pass.
+- The pass shares the reports' goroutine: while a report runs, lines can be later than 60 seconds. It runs before the background-AI consent check (it makes no AI call). With no CLI binary path neither it nor the check-in is wired.
+- A reached nested goal is still a boundary of the outer goal's scope.
