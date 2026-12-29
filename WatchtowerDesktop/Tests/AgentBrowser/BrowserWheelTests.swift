@@ -20,9 +20,11 @@ final class BrowserWheelTests: XCTestCase {
         (made, windows) = ([], [])
     }
 
-    private func fixture(html: String = button, _ change: (BoundaryFixture) async throws -> Void = { _ in }) async throws -> BoundaryFixture {
+    private func fixture(
+        connect: Int64? = nil, html: String = button, _ change: (BoundaryFixture) async throws -> Void = { _ in }
+    ) async throws -> BoundaryFixture {
         try WindowServerTestGate.skipIfAbsent()
-        let fixture = try await BoundaryFixture(wheelClock: clock)
+        let fixture = try await BoundaryFixture(connect: connect, wheelClock: clock)
         made.append(fixture)
         windows.append(fixture.window())
         try await change(fixture)
@@ -163,6 +165,27 @@ final class BrowserWheelTests: XCTestCase {
         XCTAssertEqual(browser.instance.wheel.holder, .owner)
         let none = try await hits(browser)
         XCTAssertEqual(none, "0")
+    }
+
+    /// The MCP server of a connect run ends a call before a minute is up.
+    func testConnectRunWaitsTenSecondsForTheWheel() async throws {
+        for (connect, wait) in [(Int64(7), Duration.seconds(10)), (nil, .seconds(60))] {
+            let browser = try await fixture(connect: connect), what = browser.instance.key.wire
+            browser.instance.wheel.takeOver()
+            let start = clock.now.offset
+            let act = await waitingAct(browser)
+            await eventually("the act and the wheel's return wait for the time") { clock.sleeperCount == 2 }
+            guard clock.hasSleeper(at: start + wait) else { return XCTFail("\(what) does not wait \(wait)") }
+            clock.advance(by: wait)
+            let answer = try await act.value
+            XCTAssertEqual(answer.error?.code, .ownerWheel, what)
+            XCTAssertEqual(answer.error?.message, "the owner is using the browser, try again later", what)
+            XCTAssertEqual(browser.instance.wheel.holder, .owner, what)
+            let none = try await hits(browser)
+            XCTAssertEqual(none, "0", what)
+            browser.instance.wheel.giveBack()
+            await eventually("no time runs") { clock.sleeperCount == 0 }
+        }
     }
 
     func testWaitingActGoesOnWhenWheelReturns() async throws {
@@ -350,6 +373,47 @@ final class BrowserWheelTests: XCTestCase {
         browser.instance.wheel.giveBack()
         XCTAssertFalse(try browser.boundary.isOnForeignPage)
         try await browser.assertClosed()
+    }
+
+    // MARK: - A connect run that is over
+
+    private func retired() async throws -> BoundaryFixture {
+        let browser = try await BoundaryFixture(connect: 7, wheelClock: clock)
+        made.append(browser)
+        try await browser.open(html: Self.button)
+        browser.host.retireConnectRun(7)
+        XCTAssertEqual(browser.instance.wheel.holder, .owner)
+        return browser
+    }
+
+    /// The last page is the owner's for as long as he likes.
+    func testTimerIsOffForARetiredConnectRun() async throws {
+        let browser = try await retired()
+        browser.instance.wheel.ownerInput(at: browser.space.now)
+        XCTAssertEqual(clock.sleeperCount, 0)
+        clock.advance(by: .seconds(5000))
+        XCTAssertEqual(browser.instance.wheel.holder, .owner)
+        XCTAssertTrue(browser.host.connectRunHasBrowser(7))
+        XCTAssertEqual(browser.view.url?.absoluteString, "http://allowed.example.com/page")
+        let refused = try await browser.command("read")
+        XCTAssertEqual(refused.error?.code, .unknownKey)
+        browser.host.retireConnectRun(7)
+        XCTAssertTrue(browser.host.connectRunHasBrowser(7), "a second time is nothing")
+    }
+
+    /// D15: nobody is left to give it back to, so he is done with it.
+    func testGiveBackClosesARetiredConnectRunsBrowser() async throws {
+        let browser = try await retired()
+        var ended: [Int64] = []
+        browser.host.onConnectRunEnded = { ended.append($0) }
+        let grant = try XCTUnwrap(browser.instance.grant?.id)
+        browser.instance.wheel.giveBack()
+        XCTAssertEqual(ended, [7])
+        XCTAssertFalse(browser.host.connectRunHasBrowser(7))
+        XCTAssertEqual(browser.instance.closed?.code, .closed)
+        try await eventually("the grant ends") { try browser.space.endedAt(grant) != nil }
+        browser.instance.wheel.giveBack()
+        XCTAssertEqual(ended, [7], "once")
     }
 
     /// The CLI's clear of a result does not close what the owner is using.

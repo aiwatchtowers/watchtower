@@ -71,7 +71,7 @@ enum BrowserActed {
 }
 
 /// One browser: a web view with its own cookies, kept in memory only, and one
-/// queue of calls. It belongs to one session or chat and is never reused: a
+/// queue of calls. It belongs to one session, chat or connect run and is never reused: a
 /// closed one stays closed, the next has a new `id`.
 ///
 /// Every grant gets a view of its own with an empty data store, so no login, page
@@ -145,6 +145,9 @@ final class BrowserInstance {
     /// How many calls wait for their turn.
     var waitingCalls: Int { waiting.count }
     @ObservationIgnored private var running: Call?
+    /// How often all calls there were at the time were cut off, and why the last time.
+    @ObservationIgnored private(set) var cuts = 0
+    @ObservationIgnored private(set) var cutReason: BrowserWire.Failure?
 
     init(
         key: BrowserKey,
@@ -166,6 +169,7 @@ final class BrowserInstance {
         wheel.onInput = { [weak self] in (self?.boundary as? BrowserBoundary)?.ownerGestureAt = $0 }
         wheel.onTake = { [weak self] in self?.ownerTook() }
         wheel.onReturn = { [weak self] in self?.ownerGaveBack() }
+        if key.connectRun != nil { wheel.onSigninIdle = { [weak self] in self?.endSignin(.cancelled) } }
     }
 
     /// A view for a new grant: an empty store, nothing shown, and every page
@@ -176,7 +180,22 @@ final class BrowserInstance {
         return view
     }
 
-    private static func view(_ store: WKWebsiteDataStore, _ navigation: BrowserInstanceNavigation) -> BrowserWebView {
+    /// A view without history takes the place of the one there, with the same store. Its
+    /// first page is the caller's to load; `prepare` runs before anyone sees the view.
+    func renewView(_ prepare: (WKWebView) -> Void) {
+        let old = webView
+        let view = Self.view(old.configuration.websiteDataStore, navigation, isBlank: false)
+        view.browser = self
+        view.mayTakeKeyboard = wheel.holder == .owner
+        prepare(view)
+        webView = view
+        facts.follow(view)
+        replace(old, by: view)
+    }
+
+    private static func view(
+        _ store: WKWebsiteDataStore, _ navigation: BrowserInstanceNavigation, isBlank: Bool = true
+    ) -> BrowserWebView {
         let view = BrowserWebView(
             frame: CGRect(x: 0, y: 0, width: 1280, height: 800), configuration: BrowserLockdown.configuration(store)
         )
@@ -184,7 +203,7 @@ final class BrowserInstance {
         view.mayTakeKeyboard = false
         view.stopsWhenCovered(false)
         view.navigationDelegate = navigation
-        if let blank = URL(string: "about:blank") { view.load(URLRequest(url: blank)) }
+        if isBlank, let blank = URL(string: "about:blank") { view.load(URLRequest(url: blank)) }
         return view
     }
 
@@ -201,6 +220,10 @@ final class BrowserInstance {
         webView = view
         facts.follow(view)
         wheel.giveBack()
+        replace(old, by: view)
+    }
+
+    private func replace(_ old: WKWebView, by view: WKWebView) {
         // In this order: without any page the helper window would go and come back.
         placement?.attach(view, to: placement?.container(of: old))
         placement?.release(old)
@@ -403,6 +426,19 @@ final class BrowserInstance {
         }
     }
 
+    /// Every call there is gets `why` at once, and none begins later. The one that runs
+    /// stops at its next check (`checkCut`).
+    func cut(_ why: BrowserWire.Failure) {
+        cuts += 1
+        cutReason = why
+        withdrawQuestion(BrowserWire.Failure(why.code, why.message, notRun: true))
+        let calls = waiting
+        waiting = []
+        running?.fail(why)
+        calls.forEach { $0.fail(why) }
+        wheel.stopWaiting()
+    }
+
     // MARK: - The end
 
     /// Closes the browser for good: every caller gets `reason`, the page stops.
@@ -442,6 +478,9 @@ final class BrowserInstance {
         lastCrash = now
         if let url = lastAllowedURL, isAllowed(url) { reload(url) }
     }
+
+    /// No crash opens the last page again.
+    func forgetPage() { lastAllowedURL = nil }
 
     /// A page is being shown. Must be passed on like the crash.
     func didShow(_ url: URL?) {

@@ -58,6 +58,7 @@ extension AppState {
         appState.findWipeLLMRunner = { wipe } // never wipes a real workspace
         appState.daemonStartQueue = DaemonStartQueue()
         appState.wireAppDatabaseOverride = { _ in }
+        appState.serveAgentBrowserOverride = { _ in } // never a socket, nor this process's only try
         appState.chatShutdownCLI = {} // never `watchtower chat shutdown` on this Mac
         appState.readinessEnvironmentOverride = FakeReadinessEnvironment()
         appState.homeDefaultsOverride = defaults

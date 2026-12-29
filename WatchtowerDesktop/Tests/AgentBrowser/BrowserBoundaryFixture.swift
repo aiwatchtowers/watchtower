@@ -28,6 +28,7 @@ final class BoundaryFixture {
     init(
         _ domains: [String] = [allowed],
         chat: Bool = false,
+        connect run: Int64? = nil,
         wheelClock: any Clock<Duration> = ContinuousClock(),
         placement: BrowserPlacement? = nil,
         cookies: String = "",
@@ -55,7 +56,10 @@ final class BoundaryFixture {
         try host.start()
         let host = host
         await ending("the host's start") { await host.started() }
-        if chat {
+        if let run {
+            key = .connect(run)
+            client = try await space.connectClient(run, on: host)
+        } else if chat {
             let id = try space.chat()
             key = .chat(id)
             client = try await space.client(key, cwd: space.ownFolder(chat: id))

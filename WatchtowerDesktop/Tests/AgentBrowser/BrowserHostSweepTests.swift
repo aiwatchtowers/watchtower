@@ -113,10 +113,30 @@ final class BrowserHostSweepTests: XCTestCase {
         let grant = try space.grant(
             .session(space.session), instance: try await space.client().ensure(), granted: ["allowed.example.com"]
         )
+        let run = try await space.connectClient(7, on: host)
+        let connect = try space.grant(.connect(7), instance: try await run.ensure(), granted: ["allowed.example.com"])
         host.stop()
         host = space.host()
         try await start()
         XCTAssertNotNil(try space.endedAt(grant.id))
+        XCTAssertNotNil(try space.endedAt(connect.id))
+    }
+
+    /// The app was killed with a connect run open: nobody ended its row. The row of a run
+    /// that is live now stays.
+    func testSweepEndsAConnectRunsRow() async throws {
+        let dead = try space.grant(.connect(6), instance: "dead", granted: ["allowed.example.com"])
+        try await start()
+        XCTAssertEqual(try space.endedAt(dead.id), "2027-01-15T08:00:00.000000000Z")
+        let instance = try await space.connectClient(7, on: host).ensure()
+        let live = try space.grant(.connect(7), instance: instance, granted: ["allowed.example.com"])
+        await host.recheck()
+        XCTAssertNil(try space.endedAt(live.id))
+        // A retired run's browser is still there, and so is its grant.
+        host.retireConnectRun(7)
+        await host.recheck()
+        XCTAssertNil(try space.endedAt(live.id))
+        XCTAssertTrue(host.connectRunHasBrowser(7))
     }
 
     // MARK: - Who wins

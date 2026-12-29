@@ -236,7 +236,7 @@ final class BrowserSocketServer: @unchecked Sendable {
                 refusal = events.refusal(key, hello)
                 connection.key = key
             } else {
-                refusal = .init(.badHello, "the key is not session:<id> or chat:<id>")
+                refusal = .init(.badHello, "the key is not session:<id>, chat:<id> or connect:<id>")
             }
         } else {
             refusal = .init(.badHello, "the first line is not a hello")
