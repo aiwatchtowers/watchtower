@@ -717,12 +717,16 @@ type workBase struct {
 // work runs from the cut, with what the branch took in or was rebased onto,
 // hence no mark. Another feature branch merged only into the session's counts
 // as its work, and so does what came in with a topic from before the cut.
+// After a crosswise merge with the default branch, where no merge-base is
+// later than the other, git's first is taken, so the default branch's commits
+// can be counted, unmarked.
 func (g gitIn) base(ctx context.Context, worktreeBase string) (workBase, error) {
 	head, ok, err := g.commit(ctx, "HEAD")
 	if err != nil || !ok {
 		return workBase{}, err
 	}
 	b, shared, err := g.mergeBases(ctx, head)
+	b.head = head // also when there is no default branch to measure against
 	if err != nil || worktreeBase == "" || strings.Trim(worktreeBase, "0123456789abcdef") != "" {
 		return b, err
 	}
@@ -793,7 +797,7 @@ func (g gitIn) mergeBases(ctx context.Context, head string) (b workBase, shared 
 			}
 		}
 		if len(shared) > 0 {
-			return workBase{branch: n, commit: shared[0], head: head}, shared, nil
+			return workBase{branch: n, commit: shared[0]}, shared, nil
 		}
 	}
 	return workBase{}, nil, nil

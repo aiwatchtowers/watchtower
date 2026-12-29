@@ -257,6 +257,8 @@ func TestSessionWork_BaseByHistory(t *testing.T) {
 		marked  bool
 	}{
 		"no work yet":                  {nil, nil, "start", true},
+		"no default branch":            {[]string{"no main", "work"}, []string{mine}, "start", true},
+		"main of another history":      {[]string{"unrelated main", "work"}, []string{mine}, "start", true},
 		"main has gone nowhere":        {[]string{"work"}, []string{mine}, "start", true},
 		"main went on, not taken in":   {[]string{"work", "main"}, []string{mine}, "start", true},
 		"merged and stopped":           {[]string{"work", "merge"}, []string{mine}, "start", false},
@@ -319,6 +321,13 @@ func TestSessionWork_BaseByHistory(t *testing.T) {
 						fx.commit(theirs2)
 						at[theirs2] = fx.head()
 					})
+				case "no main":
+					gitRun(t, fx.dir, "branch", "-m", "main", "develop")
+				case "unrelated main":
+					gitRun(t, fx.dir, "checkout", "-q", "--orphan", "fresh")
+					fx.commit("another start")
+					gitRun(t, fx.dir, "branch", "-M", "fresh", "main")
+					gitRun(t, fx.dir, "checkout", "-q", "wt/billing")
 				case "main back":
 					gitRun(t, fx.dir, "update-ref", "refs/heads/main", "main^")
 				case "other session": // it took main in too, and main was forwarded to it
@@ -344,7 +353,7 @@ func TestSessionWork_BaseByHistory(t *testing.T) {
 				case "cut": // the worktree is cut only here
 					at["cut"] = fx.head()
 					exec(t, fx.d, `UPDATE terminal_sessions SET worktree_base = ? WHERE id = ?`, at["cut"], fx.in)
-				case "later": // git names the newer of two merge-bases first
+				case "later": // git names the newer of two merge-bases first, so only --all shows the older
 					t.Setenv("GIT_COMMITTER_DATE", "2099-01-01T00:00:00Z")
 				case "squash":
 					onMain(func() {
