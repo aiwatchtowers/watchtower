@@ -1070,6 +1070,8 @@ final class AppState {
             onboarding.goTo(.purpose)
         }
         onboarding.settle(route: route)
+        // Before anything reads the saved goals (the model download, Learn).
+        if onboarding.currentStep == .complete { onboardingGoals.adoptFinishedInstall() }
         needsOnboarding = !skipThisLaunch && onboarding.currentStep != .complete
     }
 

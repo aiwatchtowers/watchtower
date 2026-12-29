@@ -56,12 +56,12 @@ package struct OnboardingRoute: Equatable, Sendable {
         self.consentPrompt = consentPrompt
     }
 
-    /// Connect is skipped when no chosen goal needs a source (Development
-    /// alone, or nothing picked); the consent step once it is answered or
-    /// decided by the organization.
+    /// Connect is skipped for Development alone, which needs no source. With
+    /// nothing picked it runs and offers every source. The consent step is
+    /// skipped once it is answered or decided by the organization.
     package func skips(_ step: OnboardingV2Step) -> Bool {
         switch step {
-        case .connect: goals.isSubset(of: [.development])
+        case .connect: goals == [.development]
         case .aiConsent: !consentPrompt
         case .purpose, .complete: false
         }

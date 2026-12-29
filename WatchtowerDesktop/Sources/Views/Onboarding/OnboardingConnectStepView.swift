@@ -1,8 +1,8 @@
 import SwiftUI
 import WatchtowerCore
 
-/// Onboarding step 2: one card per source the saved goals need, each opening
-/// the Settings Add sheet. Everything is skippable. A newly connected Slack
+/// Onboarding step 2: one card per source `OnboardingConnectPlan` offers for
+/// the saved goals, each opening the Settings Add sheet. Everything is skippable. A newly connected Slack
 /// account starts the background people load (`AppState.peopleRoster`,
 /// started by `AppState.slackAccountsDidChange`). With a harness offered,
 /// each card offers **Connect with <harness>** first (agent connect spec
@@ -109,8 +109,11 @@ struct OnboardingConnectStepView: View {
         }
     }
 
+    private var savedGoals: Set<OnboardingGoal> { appState.onboardingGoals.savedGoals }
+    private var policy: ManagedPolicy { appState.managedPolicy.policy }
+
     private var sources: [OnboardingConnectSource] {
-        OnboardingConnectPlan.sources(for: appState.onboardingGoals.savedGoals, policy: appState.managedPolicy.policy)
+        OnboardingConnectPlan.sources(for: savedGoals, policy: policy)
     }
 
     private var activeSlackAccounts: [SlackAccount] {
@@ -121,7 +124,7 @@ struct OnboardingConnectStepView: View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Connect your sources").font(.headline)
-                Text("Only what your goals need. Skip any of them and connect later in the Connections tab.")
+                Text(OnboardingConnectPlan.line(for: savedGoals, policy: policy))
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
