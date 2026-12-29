@@ -114,7 +114,7 @@ type receiverRow struct {
 // receiver is a Claude session (see notWakeableKind); its folder is on
 // disk (agent_cwd and the launch folder, else FolderGone); a finished one
 // only for its parent; not being deleted; no other session of its chain of
-// Watchman's restarts runs and no replacement of it is starting (replacedRule);
+// Watchman's restarts runs or is starting (replacedRule);
 // its target not closed; fewer live sessions under its armed Watchman target
 // than parallel_sessions; within the limits and the cooldown after a failed
 // wake; it has run before (ReasonNotStarted). live is the sessions with a run.
@@ -208,8 +208,8 @@ func missingFolder(r receiverRow) string {
 
 // replacedRule: a session waits while another one of its chain of Watchman's
 // restarts runs, finished or not, before it or after it, or while a replacement
-// of it is being started: they work one worktree. Handed over or not, armed or
-// not.
+// of it or of another one is being started: they work one worktree. Handed over
+// or not, armed or not.
 func replacedRule(ctx context.Context, q db.Querier, receiver int64, live map[int64]bool, now time.Time) (WakeDecision, error) {
 	ids, err := db.WatchmanReplacementsIn(ctx, q, receiver)
 	if err != nil {
@@ -220,12 +220,15 @@ func replacedRule(ctx context.Context, q db.Querier, receiver int64, live map[in
 			return wait("session #" + strconv.FormatInt(id, 10) + " replaced it and runs"), nil
 		}
 	}
-	starting, err := db.WatchmanReplacementStartingIn(ctx, q, receiver, now)
+	replaced, starting, err := db.WatchmanChainStartingIn(ctx, q, receiver, 0, now)
 	if err != nil {
 		return WakeDecision{}, err
 	}
 	if starting {
-		return wait("its replacement is starting"), nil
+		if replaced == receiver {
+			return wait("its replacement is starting"), nil
+		}
+		return wait("another session of its chain of restarts is starting"), nil
 	}
 	if ids, err = db.WatchmanRestartChainIn(ctx, q, receiver); err != nil {
 		return WakeDecision{}, err

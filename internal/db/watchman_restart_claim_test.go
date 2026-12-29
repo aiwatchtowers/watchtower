@@ -151,6 +151,26 @@ func TestWatchmanRestartChain(t *testing.T) {
 	assert.Empty(t, got, "never restarted")
 }
 
+// The outcome and the age of a claim come from one read, so a caller cannot
+// see an outcome of one moment with the age of another.
+func TestWatchmanRestartClaim_InFlight(t *testing.T) {
+	a := newArmedTree(t)
+	old, next := driveSession(t, a.d, a.wb, a.l1), driveSession(t, a.d, a.wb, a.l1)
+	require.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l1, Cause: WatchmanStartRestart, Replacing: old, StartedAt: a.now}))
+	read := func() *WatchmanRestartClaim {
+		c, err := a.d.WatchmanRestartClaimFor(old, a.now)
+		require.NoError(t, err)
+		require.NotNil(t, c)
+		return c
+	}
+	c := read()
+	assert.True(t, c.StartedAt.Equal(a.now.Truncate(time.Second)), c.StartedAt)
+	assert.True(t, c.InFlight(c.StartedAt.Add(WatchmanStartInFlight-time.Second)))
+	assert.False(t, c.InFlight(c.StartedAt.Add(WatchmanStartInFlight)), "its process died")
+	require.NoError(t, a.d.MarkWatchmanStartMade(context.Background(), c.ID, next, ""))
+	assert.False(t, read().InFlight(a.now), "it has an outcome")
+}
+
 // The reads behind the guard's list stop with their caller's context.
 func TestWatchmanSidecarReadsUnderAContext(t *testing.T) {
 	d := OpenTestDB(t)

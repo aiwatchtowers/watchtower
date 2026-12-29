@@ -307,6 +307,45 @@ func TestWake_ReplacedSessionWaitsForTheStart(t *testing.T) {
 	}
 }
 
+// A restart under way of any session of the chain holds the wake of every other
+// one: the new agent works the same worktree.
+func TestWake_WaitsForAStartInItsChain(t *testing.T) {
+	const starting = "another session of its chain of restarts is starting"
+	b := newWakeBench(t)
+	leaf := b.target("in_progress", 0)
+	chain := func() (first, second int64) {
+		first, second = b.session("claude", 0, leaf), b.session("claude", 0, leaf)
+		b.restarted(leaf, first, second, 2*time.Hour, 1, 0)
+		return first, second
+	}
+	t.Run("no row yet", func(t *testing.T) {
+		first, second := chain()
+		b.restarted(leaf, first, 0, time.Minute, 0, 0)
+		got := b.decide(second, 0, nil)
+		assert.False(t, got.OK)
+		assert.Equal(t, starting, got.Reason)
+	})
+	t.Run("its row", func(t *testing.T) {
+		first, second := chain()
+		b.restarted(leaf, first, b.session("claude", 0, leaf), time.Minute, 0, 0)
+		got := b.decide(second, 0, nil)
+		assert.False(t, got.OK)
+		assert.Equal(t, starting, got.Reason)
+	})
+	t.Run("it failed, or nobody said", func(t *testing.T) {
+		first, second := chain()
+		b.restarted(leaf, first, 0, time.Minute, 0, 1)
+		b.restarted(leaf, first, 0, db.WatchmanStartInFlight+time.Minute, 0, 0)
+		assert.True(t, b.decide(second, 0, nil).OK)
+	})
+	t.Run("another chain's", func(t *testing.T) {
+		first, _ := chain()
+		_, second := chain()
+		b.restarted(leaf, first, 0, time.Minute, 0, 0)
+		assert.True(t, b.decide(second, 0, nil).OK)
+	})
+}
+
 func TestWake_FinishedSessionWakesOnlyForItsParent(t *testing.T) {
 	b := newWakeBench(t)
 	parent := b.session("claude", 0, 0)

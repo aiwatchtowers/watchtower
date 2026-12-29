@@ -2,9 +2,11 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -301,6 +303,120 @@ func TestCheckin_RestartOldRunsAgainBeforeTheLaunch(t *testing.T) {
 	next := fx.count(`SELECT MAX(id) FROM terminal_sessions`)
 	assert.Equal(t, fmt.Sprintf("#%d stopped; its work was handed over to #%d, which did not start: #%d runs again", fx.in, next, fx.in),
 		resultOf(t, rc).Line)
+}
+
+// restartedOnce is a chain of one restart, an hour old: next replaced fx.in,
+// and no session of the goal runs.
+func (fx *checkinFx) restartedOnce() (next int64) {
+	fx.t.Helper()
+	fx.fake.stopExits = true
+	exec(fx.t, fx.d, `UPDATE projects SET folder_path = '/repo/acme-web' WHERE id = ?`, fx.wb)
+	delete(fx.fake.runs, fx.idle)
+	rc := fx.restartIn()
+	appliedOn(fx.t, rc, nil, "restarted")
+	next = resultOf(fx.t, rc).SessionID
+	fx.ageStarts()
+	delete(fx.fake.runs, next)
+	delete(fx.fake.runs, fx.in)
+	return next
+}
+
+// claimedRestart is another writer's restart of session old, just claimed: no
+// session and no outcome yet.
+func (fx *checkinFx) claimedRestart(old int64) {
+	fx.t.Helper()
+	exec(fx.t, fx.d, `INSERT INTO watchman_starts (target_id, cause, started_at, replaces_session_id)
+		SELECT target_id, 'restart', ?, id FROM terminal_sessions WHERE id = ?`, stamp(time.Now()), old)
+}
+
+// TestCheckin_RestartWhileAnotherOfItsChainStarts: a restart of another session
+// of the chain is under way: this one stops and starts nothing.
+func TestCheckin_RestartWhileAnotherOfItsChainStarts(t *testing.T) {
+	const starting = "another session of its chain of restarts is starting"
+	for name, tc := range map[string]struct {
+		running bool
+		want    string
+	}{
+		"stopped": {false, "#%d was not running and " + starting + "; nothing was started"},
+		"running": {true, "#%d is not restarted: " + starting + "; nothing was stopped"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := newCheckinFx(t)
+			next := fx.restartedOnce()
+			if tc.running {
+				fx.running(next, 2)
+			}
+			stops := len(fx.fake.stops)
+			fx.claimedRestart(fx.in)
+
+			rc, err := fx.propose(context.Background(), "restart_session", map[string]any{"session_id": next})
+			require.NoError(t, err)
+			assert.Equal(t, "failed", rc.Status)
+			assert.Contains(t, rc.Error, fmt.Sprintf(tc.want, next))
+			assert.Len(t, fx.fake.stops, stops)
+			assert.Equal(t, []int64{next}, fx.fake.launched)
+		})
+	}
+}
+
+// TestCheckin_RestartOfARunningOneBesideItsChain: the replaced session runs
+// again beside its replacement: the replacement is not stopped for a start that
+// the last look would refuse.
+func TestCheckin_RestartOfARunningOneBesideItsChain(t *testing.T) {
+	fx := newCheckinFx(t)
+	next := fx.restartedOnce()
+	fx.running(next, 2)
+	fx.running(fx.in, 3)
+	stops := len(fx.fake.stops)
+
+	rc, err := fx.propose(context.Background(), "restart_session", map[string]any{"session_id": next})
+	require.NoError(t, err)
+	assert.Equal(t, "failed", rc.Status)
+	assert.Contains(t, rc.Error, fmt.Sprintf("#%d is not restarted: #%d runs in its worktree already; nothing was stopped", next, fx.in))
+	assert.Len(t, fx.fake.stops, stops)
+}
+
+// TestCheckin_RestartLastLook: what changed while the replacement was placed is
+// seen right before its launch, and no agent starts.
+func TestCheckin_RestartLastLook(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(fx *checkinFx)
+		want   string // with fx.in
+	}{
+		"the owner opened an earlier one of the chain": {func(fx *checkinFx) { fx.running(fx.in, 3) },
+			"#%d runs in its worktree already"},
+		"another writer restarts an earlier one": {func(fx *checkinFx) { fx.claimedRestart(fx.in) },
+			"another session of its chain of restarts is starting"},
+		"the host cannot be read": {func(fx *checkinFx) { fx.fake.runErr = errors.New("the host is closed") },
+			"whether a session of its chain of restarts runs could not be read"},
+		// The arming is read last: a Take back while the host answers counts.
+		"taken back during the host's answer": {func(fx *checkinFx) {
+			fx.fake.probe = func(at string) {
+				if at == "run" {
+					exec(fx.t, fx.d, `DELETE FROM watchman_arming WHERE scope = 'session' AND ref_id = (SELECT MAX(id) FROM terminal_sessions)`)
+				}
+			}
+		}, "it is not handed to Watchman any more"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := newCheckinFx(t)
+			next := fx.restartedOnce()
+			fx.fake.probe = func(at string) {
+				if at == "launch" {
+					tc.change(fx)
+				}
+			}
+			rc, err := fx.propose(context.Background(), "restart_session", map[string]any{"session_id": next})
+			appliedOn(t, rc, err, "handed over")
+			assert.Equal(t, []int64{next}, fx.fake.launched, "no agent of the new session")
+			want := tc.want
+			if strings.Contains(want, "%d") {
+				want = fmt.Sprintf(want, fx.in)
+			}
+			assert.Equal(t, fmt.Sprintf("#%d was not running; its work was handed over to #%d, which did not start: %s",
+				next, fx.count(`SELECT MAX(id) FROM terminal_sessions`), want), resultOf(t, rc).Line)
+		})
+	}
 }
 
 // TestCheckin_RestartBesideTheOwnersRestart: the owner's restart takes no start

@@ -135,10 +135,18 @@ func (db *DB) WatchmanStartedByRestart(sessionID int64) (bool, error) {
 // WatchmanRestartClaim is the newest 'restart' claim that replaces a stalled
 // session: SessionID the session its launch created (0 = none recorded: the
 // launch may or may not have happened), OK whether the start was confirmed,
-// Failed whether its launch is known to have failed.
+// Failed whether its launch is known to have failed, StartedAt when it was
+// claimed (to the second). All of one read.
 type WatchmanRestartClaim struct {
 	ID, SessionID int64
 	OK, Failed    bool
+	StartedAt     time.Time
+}
+
+// InFlight reports whether the claim has no outcome and is younger than
+// WatchmanStartInFlight at now: its start may be under way.
+func (c WatchmanRestartClaim) InFlight(now time.Time) bool {
+	return !c.OK && !c.Failed && now.Sub(c.StartedAt) < WatchmanStartInFlight
 }
 
 // WatchmanRestartClaimFor is the newest restart claim replacing oldSession
@@ -149,11 +157,15 @@ type WatchmanRestartClaim struct {
 func (db *DB) WatchmanRestartClaimFor(oldSession int64, since time.Time) (*WatchmanRestartClaim, error) {
 	var c WatchmanRestartClaim
 	var ok, failed int
-	err := db.QueryRow(`SELECT id, session_id, ok, failed FROM watchman_starts
+	var at string
+	err := db.QueryRow(`SELECT id, session_id, ok, failed, started_at FROM watchman_starts
 		WHERE cause = 'restart' AND replaces_session_id = ? AND started_at >= ?
-		ORDER BY id DESC LIMIT 1`, oldSession, wmTime(since.Truncate(time.Second))).Scan(&c.ID, &c.SessionID, &ok, &failed)
+		ORDER BY id DESC LIMIT 1`, oldSession, wmTime(since.Truncate(time.Second))).Scan(&c.ID, &c.SessionID, &ok, &failed, &at)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
+	}
+	if err == nil {
+		c.StartedAt, err = time.Parse(time.RFC3339, at)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("reading the restart claim replacing session %d: %w", oldSession, err)
@@ -167,36 +179,46 @@ func (db *DB) WatchmanRestartClaimFor(oldSession int64, since time.Time) (*Watch
 // and every other replacement of those. They share one piece of work. Finished
 // ones and failed launches included, rows being deleted left out.
 func WatchmanRestartChainIn(ctx context.Context, q Querier, sessionID int64) ([]int64, error) {
-	return restartSessions(ctx, q, `WITH RECURSIVE r(id) AS (
+	return restartSessions(ctx, q, watchmanChainSQL, sessionID)
+}
+
+// watchmanChainSQL is the CTE r(id) of session ?1's chain of restarts, itself
+// included.
+const watchmanChainSQL = `WITH RECURSIVE r(id) AS (
 			SELECT ?1
 			UNION SELECT CASE WHEN s.session_id = r.id THEN s.replaces_session_id ELSE s.session_id END
 				FROM watchman_starts s JOIN r ON s.session_id = r.id OR s.replaces_session_id = r.id
-				WHERE s.session_id <> 0 AND s.replaces_session_id <> 0)`, sessionID)
-}
+				WHERE s.session_id <> 0 AND s.replaces_session_id <> 0)`
 
-// watchmanReplacedBySQL is the CTE r(id) of what replaced session ?1.
-const watchmanReplacedBySQL = `WITH RECURSIVE r(id) AS (
-			SELECT session_id FROM watchman_starts WHERE replaces_session_id = ?1 AND session_id <> 0
-			UNION SELECT s.session_id FROM watchman_starts s JOIN r ON s.replaces_session_id = r.id WHERE s.session_id <> 0)`
-
-// WatchmanReplacementStartingIn reports whether a restart of sessionID, or of a
-// session that replaced it, was claimed within WatchmanStartInFlight before now
-// and has no outcome yet: its agent may be about to run. An older claim is one
-// whose process died.
-func WatchmanReplacementStartingIn(ctx context.Context, q Querier, sessionID int64, now time.Time) (starting bool, err error) {
-	if err := q.QueryRowContext(ctx, watchmanReplacedBySQL+` SELECT EXISTS (SELECT 1 FROM watchman_starts
-			WHERE (replaces_session_id = ?1 OR replaces_session_id IN (SELECT id FROM r)) AND ok = 0 AND failed = 0 AND started_at > ?2)`,
-		sessionID, wmTime(now.Add(-WatchmanStartInFlight))).Scan(&starting); err != nil {
-		return false, fmt.Errorf("reading the restarts of session %d: %w", sessionID, err)
+// WatchmanChainStartingIn reports whether a start of any session of sessionID's
+// chain of restarts (WatchmanRestartChainIn), or a restart that replaces one,
+// sessionID's own included, was claimed within WatchmanStartInFlight before now
+// and has no outcome yet: its agent may be about to run, whether or not the
+// claim names a session. An older claim is one whose process died. The claims
+// that start sessionID itself or session except (0 = none) are left out.
+// replaced is the session the start replaces, sessionID before others.
+func WatchmanChainStartingIn(ctx context.Context, q Querier, sessionID, except int64, now time.Time) (replaced int64, starting bool, err error) {
+	err = q.QueryRowContext(ctx, watchmanChainSQL+` SELECT replaces_session_id FROM watchman_starts
+			WHERE ok = 0 AND failed = 0 AND started_at > ?2 AND session_id <> ?1 AND (?3 = 0 OR session_id <> ?3)
+				AND (replaces_session_id IN (SELECT id FROM r) OR session_id IN (SELECT id FROM r))
+			ORDER BY replaces_session_id = ?1 DESC LIMIT 1`,
+		sessionID, wmTime(now.Add(-WatchmanStartInFlight)), except).Scan(&replaced)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
 	}
-	return starting, nil
+	if err != nil {
+		return 0, false, fmt.Errorf("reading the restarts of session %d: %w", sessionID, err)
+	}
+	return replaced, true, nil
 }
 
 // WatchmanReplacementsIn lists the sessions Watchman's restarts put in the
 // place of sessionID, and in the place of those: the part of its chain
 // (WatchmanRestartChainIn) that came after it.
 func WatchmanReplacementsIn(ctx context.Context, q Querier, sessionID int64) ([]int64, error) {
-	return restartSessions(ctx, q, watchmanReplacedBySQL, sessionID)
+	return restartSessions(ctx, q, `WITH RECURSIVE r(id) AS (
+			SELECT session_id FROM watchman_starts WHERE replaces_session_id = ?1 AND session_id <> 0
+			UNION SELECT s.session_id FROM watchman_starts s JOIN r ON s.replaces_session_id = r.id WHERE s.session_id <> 0)`, sessionID)
 }
 
 // restartSessions lists the sessions but sessionID (?1) of cte, a CTE r(id).

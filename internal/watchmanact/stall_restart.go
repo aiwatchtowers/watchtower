@@ -228,15 +228,8 @@ func (t *Twin) reconcileRestart(ctx context.Context, s db.ArmedSession, live ask
 		return true
 	default: // claimed, no outcome recorded: did it launch? not knowable —
 		// parked whatever runs now (a live run may be one the owner relaunched)
-		if t.memo(s.SessionID).restartUnclaimed { // another writer's: its start may be under way
-			starting, err := db.WatchmanReplacementStartingIn(ctx, t.d.DB, s.SessionID, now)
-			if err != nil {
-				log.Printf("watchman stall: %v", err)
-				return true
-			}
-			if starting {
-				return true
-			}
+		if t.memo(s.SessionID).restartUnclaimed && claim.InFlight(now) { // another writer's: its start may be under way
+			return true
 		}
 		st.LastDelivery = ""
 		t.parkStall(s, st, "The agent stalled and the restart failed: "+unconfirmedStart, now)
