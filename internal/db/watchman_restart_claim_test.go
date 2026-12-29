@@ -60,6 +60,16 @@ func TestClaim_AskHold(t *testing.T) {
 		assert.Equal(t, WatchmanClaimHeld, claim(a.d, a.r, a.l1, s, a.now, true))
 		assert.Equal(t, WatchmanClaimMade, claim(a.d, a.r, a.l1, s, a.now, false))
 	})
+	t.Run("the plan, on a board with no Blocked column", func(t *testing.T) {
+		a := newArmedTree(t)
+		s := driveSession(t, a.d, a.wb, a.l1)
+		_, err := a.d.Exec(`UPDATE targets SET status = 'in_progress' WHERE id = ?`, a.l1)
+		require.NoError(t, err)
+		_, err = a.d.Exec(`UPDATE targets SET blocked_who = 'task', blocked_by_plan = 1 WHERE id = ?`, a.l1)
+		require.NoError(t, err)
+		assert.True(t, held(a.d, a.r, a.l1))
+		assert.Equal(t, WatchmanClaimHeld, claim(a.d, a.r, a.l1, s, a.now, true))
+	})
 	t.Run("a plugin stop", func(t *testing.T) {
 		s := newDriveStop(t, PluginSilentStop)
 		at := s.at.Add(time.Minute)

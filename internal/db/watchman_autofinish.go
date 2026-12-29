@@ -505,9 +505,10 @@ func (db *DB) WatchmanStartHeld(ctx context.Context, goal, targetID int64) (bool
 	return planHeldOn(ctx, db, targetID)
 }
 
-// planHeldOn reports whether targetID is blocked by its plan's "Depends on".
+// planHeldOn reports whether targetID is held (TargetHeldSQL: on a board with no
+// Blocked column too) by its plan's "Depends on".
 func planHeldOn(ctx context.Context, q Querier, targetID int64) (held bool, err error) {
-	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM targets t WHERE t.id = ? AND t.status = 'blocked' AND t.blocked_by_plan = 1)`,
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM targets t WHERE t.id = ? AND t.blocked_by_plan = 1 AND `+TargetHeldSQL("t")+`)`,
 		targetID).Scan(&held); err != nil {
 		return false, fmt.Errorf("reading the plan hold of target %d: %w", targetID, err)
 	}
