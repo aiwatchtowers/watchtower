@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -294,18 +295,6 @@ var inboxKindWords = map[string]string{
 // channel by "#name". An id with no name is only counted ("1 person", "2
 // channels"): a raw id is never shown.
 func inboxRuleLabel(ctx context.Context, q inboxRuleQuerier, r inboxrules.Rule) (string, error) {
-	var kinds []string
-	for _, k := range r.Kinds {
-		if w := inboxKindWords[k]; w != "" && !slices.Contains(kinds, w) {
-			kinds = append(kinds, w)
-		}
-	}
-	label := "Messages"
-	if len(kinds) > 0 {
-		label = joinWords(kinds)
-		label = strings.ToUpper(label[:1]) + label[1:]
-	}
-
 	var ids []string
 	for _, s := range r.Senders {
 		if !isMailAddress(s) {
@@ -328,9 +317,7 @@ func inboxRuleLabel(ctx context.Context, q inboxRuleQuerier, r inboxrules.Rule) 
 			unnamed++
 		}
 	}
-	if people = countedList(people, unnamed, "person", "people"); len(people) > 0 {
-		label += " from " + joinWords(people)
-	}
+	people = countedList(people, unnamed, "person", "people")
 
 	names, err = namesByID(ctx, q, `SELECT id, name FROM channels WHERE type IN ('public', 'private') AND id IN `, r.Channels)
 	if err != nil {
@@ -351,10 +338,54 @@ func inboxRuleLabel(ctx context.Context, q inboxRuleQuerier, r inboxrules.Rule) 
 			places = append(places, key)
 		}
 	}
-	if len(places) > 0 {
-		label += " in " + joinWords(places)
+	return ruleLine("Messages", inboxKindWords, r.Kinds, people, places), nil
+}
+
+// ruleLine is "<kinds> from <people> in <places>", with messages in the
+// place of the kinds when there are none.
+func ruleLine(messages string, words map[string]string, kinds, people, places []string) string {
+	var named []string
+	for _, k := range kinds {
+		if w := words[k]; w != "" && !slices.Contains(named, w) {
+			named = append(named, w)
+		}
 	}
-	return label, nil
+	line := messages
+	if len(named) > 0 {
+		line = joinWords(named)
+		line = strings.ToUpper(line[:1]) + line[1:]
+	}
+	if len(people) > 0 {
+		line += " from " + joinWords(people)
+	}
+	if len(places) > 0 {
+		line += " in " + joinWords(places)
+	}
+	return line
+}
+
+// InboxRuleLabel is the line of a rule on the setup's check screen (spec
+// 2026-12-27-quiet-start-design.md §1.5, C50): "Messages to you from
+// Colleague A", "Tickets assigned to you in DEMO". names has the name of
+// every id the rule holds, channels with their "#"; ids of one name are said
+// once.
+func InboxRuleLabel(r inboxrules.Rule, names map[string]string) string {
+	of := func(ids []string) []string {
+		var out []string
+		for _, id := range ids {
+			if n := names[id]; n != "" && !slices.Contains(out, n) {
+				out = append(out, n)
+			}
+		}
+		return out
+	}
+	messages := "Messages to you"
+	if len(r.Projects) > 0 {
+		messages = "Tickets"
+	}
+	words := maps.Clone(inboxKindWords)
+	words["assigned"] = "tickets assigned to you"
+	return ruleLine(messages, words, r.Kinds, of(r.Senders), of(slices.Concat(r.Channels, r.Projects)))
 }
 
 // namesByID runs query + "(?, …)" over ids and returns id → name for the

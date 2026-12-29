@@ -220,6 +220,18 @@ The Morning brief's list (`GetInboxItemsForBriefing`) takes no folded item and s
 - **Names for the draft** (`Candidates`, Task 5): 50 people from Slack who wrote to the owner, answered or not; 15 mail addresses beside them, without the owner's own, machine names (`no-reply@…`) and mail the owner only got a copy of; 50 channels, those with mentions first; 30 projects, those with own tickets first. Bots, Slackbot, closed accounts, people whose profile is not synced yet (`is_stub`), the owner in every connected account, and accounts turned off or removed are in neither list.
 - **Limits:** a direct-message question more than 28 days old (`lead`) is not found, so its answer does not count; guesses about people read Slack only, since synced mail does not say reliably that the owner answered. The first Slack sync loads 2 days, so guesses may come only with older history.
 
+### The draft: `inbox setup draft --json` (Task 5)
+
+`cmd/inbox_setup_draft.go` over `inboxsetup.MakeDraft` (`draft.go`, `resolve.go`). `{words, important: [{kind, id}]}` on stdin gives `{rules, wishes}`: rules to check and finished lines saying what is not a rule and why (C51). One light-tier call (`inbox.setup`), 90 seconds for the whole command, words on stdin only. It writes nothing but the usage ledger, opens no transaction and is refused under an agent. An owner's gesture, so it needs no background consent. With Slack or mail kept on this Mac only a local model gets it.
+
+- **What is sent**: the words, the names marked Important and the numbered `Candidates`, as one JSON object. No ids. People known only from the Slack roster are never sent.
+- **What the model decides**: action, kinds, and for every name its base form, other spellings, the numbers it fits and whether all of that name are meant. Labels are Go's (`db.InboxRuleLabel`, C50).
+- **What Go decides** (`Directory`, read before the call): who a name is. Every word of the name, in one of its spellings, must be a whole word of the full or display name; case and accents do not count. A user name, channel or project fits as a whole, and an address only when it stands in the owner's words (C54). Listed people come before the rest of Slack (D50). One fits → a rule; several → a line naming them (D51); a number nobody's name confirms → "may be …". People with one mail address are one person with several accounts (C56).
+- **Lines, never "any"**: a rule keeps the names that were found; with none left there is no rule. A rule that can match nothing is a line (C52, `canMatch`, held to `inboxrules.Match` by `TestDraft_RuleThatNeverMatches`). If only some of its kinds can never match, the rule stays without them and a line names them.
+- **Important** (C53): every mark gives the guess's own rule unless a `top` rule of the draft covers all of it. Without words there is no call.
+- **Failures** are one line on stderr, exit 1, empty stdout: words over 4,000 characters (refused before the call), no answer in 90 seconds, the provider's own reason, an unreadable answer.
+- **Tried by hand** on ten Russian and English sentences with invented names: ten of ten as expected on Claude and on Codex. Not tried on a real local model.
+
 ## What moved from Swift
 
 | Swift today | Go |

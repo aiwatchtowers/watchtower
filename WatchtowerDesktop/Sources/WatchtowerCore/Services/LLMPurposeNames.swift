@@ -85,7 +85,8 @@ package enum LLMPurposeNames {
         ("Catch-Up and Inbox", [
             ("catchup.compose", "Catch-Up recaps"),
             ("catchup.learn", "Feedback rules"),
-            ("inbox.style_sample", "Writing style sample")
+            ("inbox.style_sample", "Writing style sample"),
+            ("inbox.setup", "Inbox setup")
         ]),
         ("Knowledge", [
             ("media.describe", "Image descriptions"),
