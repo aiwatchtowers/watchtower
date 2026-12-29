@@ -29,7 +29,7 @@ enum AgentBrowserShotFixtures {
         (browsers, chats, kept, poolPaths) = ([], [], [], [])
     }
 
-    private static let drawer = NSSize(width: 520, height: 560)
+    static let drawer = NSSize(width: 520, height: 560)
 
     static var shots: [DesignShot] {
         [
@@ -91,7 +91,7 @@ enum AgentBrowserShotFixtures {
     }
 
     /// Any window is as good as one in sight, and none is made.
-    private static func unseen() -> BrowserPlacement {
+    static func unseen() -> BrowserPlacement {
         BrowserPlacement(sight: { _ in .init() }, order: { _, _ in }, hasWindowServer: { false })
     }
 
@@ -326,14 +326,15 @@ enum AgentBrowserShotFixtures {
         <form><h3>Sign in to Acme</h3><input placeholder="Email"><input type="password" placeholder="Password"><button>Sign in</button></form>
         """
 
-    private static func settle(_ isThere: () -> Bool) async {
+    static func settle(_ isThere: () -> Bool) async {
         for _ in 0..<1_000 where !isThere() { try? await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(isThere(), "the shot's state did not come")
     }
 
     /// Lays the page's picture into its web view, at the size the panel gives it.
-    private static func drawn(_ view: AnyView, _ page: WKWebView) async throws -> CGSize {
-        let size = try await webFrame(in: view, of: page).size
+    @discardableResult
+    static func drawn(_ view: AnyView, _ page: WKWebView, in shot: NSSize = drawer) async throws -> CGSize {
+        let size = try await webFrame(in: view, of: page, size: shot).size
         page.frame = NSRect(origin: .zero, size: size)
         let host = NSHostingView(rootView: PictureView(picture: try await PagePicture(of: page)))
         host.frame = page.bounds
@@ -342,10 +343,12 @@ enum AgentBrowserShotFixtures {
         return size
     }
 
-    /// Where the web view lies in `view` at the drawer's size, from the top left.
-    private static func webFrame(in view: AnyView, of target: WKWebView? = nil) async throws -> CGRect {
-        let host = NSHostingView(rootView: view.frame(width: drawer.width, height: drawer.height))
-        host.frame = NSRect(origin: .zero, size: drawer)
+    /// Where the web view lies in `view` at the shot's `size`, from the top left.
+    private static func webFrame(
+        in view: AnyView, of target: WKWebView? = nil, size: NSSize = drawer
+    ) async throws -> CGRect {
+        let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
+        host.frame = NSRect(origin: .zero, size: size)
         let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host

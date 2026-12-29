@@ -29,6 +29,7 @@ final class BoundaryFixture {
         _ domains: [String] = [allowed],
         chat: Bool = false,
         connect run: Int64? = nil,
+        agent: String? = nil,
         wheelClock: any Clock<Duration> = ContinuousClock(),
         placement: BrowserPlacement? = nil,
         cookies: String = "",
@@ -58,7 +59,7 @@ final class BoundaryFixture {
         await ending("the host's start") { await host.started() }
         if let run {
             key = .connect(run)
-            client = try await space.connectClient(run, on: host)
+            client = try await space.connectClient(run, on: host, agent: agent)
         } else if chat {
             let id = try space.chat()
             key = .chat(id)
@@ -166,8 +167,10 @@ final class BoundaryFixture {
         proxy.serve(Self.allowed + "/", .redirect(Self.foreignPage))
         proxy.serve(Self.foreign + "/in", .init(body: body, held: held))
         let before = foreignRequests
-        let answer = try await command("login_open", ["host": Self.allowed, "ref": "ask:1"])
-        XCTAssertNil(answer.error, line: line)
+        let ref = if case .connect = key { key.wire } else { "ask:1" }
+        let answer = try await command("login_open", ["host": Self.allowed, "ref": ref])
+        // A refused sign-in shows no page: waiting for one would hang the run.
+        if let error = answer.error { throw error }
         if held {
             await eventually("the foreign page is on its way", line: line) { foreignRequests > before }
         } else {
@@ -194,13 +197,13 @@ final class BoundaryFixture {
     }
 
     /// The foreign page was closed, and the view says so.
-    func assertClosed(file: StaticString = #filePath, line: UInt = #line) async throws {
+    func assertClosed(agent: String = "The agent", file: StaticString = #filePath, line: UInt = #line) async throws {
         await eventually("the page is closed, not \(view.url?.absoluteString ?? "nothing")", file: file, line: line) {
             (try? boundary.closedURL) != nil && !view.isLoading && view.url?.absoluteString == "about:blank"
         }
         let said = try await text("document.getElementById('closed') ? document.getElementById('closed').textContent.trim() : ''")
         let domains = try XCTUnwrap(instance.grant?.domains).joined(separator: ", ")
-        let expected = "This page is closed. The agent works only on \(domains), "
+        let expected = "This page is closed. \(agent) works only on \(domains), "
             + "so accounts.example.net was closed when you gave the browser back."
         XCTAssertEqual(said, expected, file: file, line: line)
         XCTAssertEqual(try boundary.closedURL?.host(), Self.foreign, file: file, line: line)

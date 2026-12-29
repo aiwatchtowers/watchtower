@@ -936,6 +936,7 @@ enum DesignShotFixtures {
         AgentSettingsShotFixtures.cleanUp()
         WorktreeCleanupShotFixtures.cleanUp()
         AgentBrowserShotFixtures.cleanUp()
+        ConnectBrowserShotFixtures.cleanUp()
         CoachShotFixtures.cleanUp()
         CoachRepoPRsShotFixtures.cleanUp()
         CoachSignalsShotFixtures.cleanUp()

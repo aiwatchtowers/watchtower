@@ -56,7 +56,7 @@ final class BrowserWheel {
     /// The wheel changed hands. What these do is done before anyone who waits goes on.
     @ObservationIgnored var onTake: () -> Void = {}
     @ObservationIgnored var onReturn: () -> Void = {}
-    /// The owner gave a retired browser back.
+    /// The owner is done with a retired browser: he gave it back or closed it.
     @ObservationIgnored var onRetiredReturn: () -> Void = {}
     /// The owner left an open sign-in alone for `signinIdleTime`; nil lets it wait on.
     @ObservationIgnored var onSigninIdle: (() -> Void)?
@@ -104,6 +104,12 @@ final class BrowserWheel {
         holder = .agent
         onReturn()
         update()
+    }
+
+    /// The owner closes a retired browser. A seal does not stop him: the wheel goes to nobody.
+    func discard() {
+        guard !isClosed, isRetired else { return }
+        onRetiredReturn()
     }
 
     /// Another page is shown.

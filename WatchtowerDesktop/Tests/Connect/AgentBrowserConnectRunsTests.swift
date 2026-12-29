@@ -41,7 +41,7 @@ final class AgentBrowserConnectRunsTests: XCTestCase {
         var ended: [Int64] = []
         for run: Int64 in [1, 2, 3] {
             runs.onEnded(run: run) { ended.append(run) }
-            runs.register(run: run, token: "token-\(run)")
+            runs.register(run: run, token: "token-\(run)", agent: "Claude")
         }
         host.onConnectRunEnded?(2)
         XCTAssertEqual(ended, [2])
@@ -61,8 +61,9 @@ final class AgentBrowserConnectRunsTests: XCTestCase {
         let host = try BrowserWorkspace().host()
         let runs = adapter(host)
         XCTAssertFalse(host.connectRuns.isLive(1))
-        runs.register(run: 1, token: "token-1")
+        runs.register(run: 1, token: "token-1", agent: "Claude")
         XCTAssertTrue(host.connectRuns.standing(of: 1, token: "token-1"), "live, with its own token")
+        XCTAssertEqual(host.connectRuns.agent(of: 1), "Claude")
         XCTAssertFalse(host.connectRuns.isSealed(1))
         runs.seal(run: 1)
         XCTAssertTrue(host.connectRuns.isSealed(1))
@@ -79,7 +80,7 @@ final class AgentBrowserConnectRunsTests: XCTestCase {
         let runs = adapter(host)
         var ended = 0
         runs.onEnded(run: 1) { ended += 1 }
-        runs.register(run: 1, token: "token-1")
+        runs.register(run: 1, token: "token-1", agent: "Claude")
         XCTAssertTrue(host.connectRuns.isLive(1))
         runs.end(run: 1)
         XCTAssertFalse(host.connectRuns.isLive(1))
@@ -91,7 +92,7 @@ final class AgentBrowserConnectRunsTests: XCTestCase {
     func testNoHostIsHarmless() {
         let runs = adapter(nil)
         runs.onEnded(run: 1) { XCTFail("nobody can end it") }
-        runs.register(run: 1, token: "token")
+        runs.register(run: 1, token: "token", agent: "Claude")
         runs.seal(run: 1)
         runs.unseal(run: 1)
         runs.retire(run: 1)

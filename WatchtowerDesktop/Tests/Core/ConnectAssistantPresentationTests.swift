@@ -105,10 +105,10 @@ struct ConnectAssistantPresentationTests {
         #expect(Pres.secretFootnote(codex) == "Goes straight to Watchtower — Codex doesn't see it")
     }
 
-    @Test("the secret card asks to close the vendor's page first; a password needs no such line")
+    @Test("in words the secret card asks to close the vendor's page first; Watchtower's browser closes it itself")
     func testSecretCardAsksToCloseFirst() {
-        func card(_ kind: String?) -> Pres.SecretCard? {
-            guard case .secret(let card) = Pres(service: "Acme", harness: claude, mode: .browser,
+        func card(_ kind: String?, _ mode: ConnectAssistantMode = .words) -> Pres.SecretCard? {
+            guard case .secret(let card) = Pres(service: "Acme", harness: claude, mode: mode,
                                                 state: .secret(label: "Client secret"), secretKind: kind).card
             else { return nil }
             return card
@@ -117,17 +117,67 @@ struct ConnectAssistantPresentationTests {
         #expect(card("atlassian_client_secret")?.closeFirst == "Leave Atlassian's Settings page, then Send.")
         #expect(card("slack_config_token")?.closeFirst == "Leave Slack's token page, then Send.")
         #expect(card("imap_password")?.closeFirst == nil)
+        for kind in ["google_client_secret", "atlassian_client_secret", "slack_config_token"] {
+            #expect(card(kind, .browser) != nil)
+            #expect(card(kind, .browser)?.closeFirst == nil)
+        }
         #expect(card(nil)?.closeFirst == nil)
         #expect(card(nil)?.dismiss == "Don't send")
     }
 
-    @Test("the help text names what v1 cannot enforce")
+    @Test("the line under Start names the sites and, with a Chrome profile, its logins")
+    func startLine() {
+        func line(_ hosts: [String], chrome: Bool = true, _ harness: ConnectHarness? = nil) -> String {
+            Pres.startLine(harness: harness ?? claude, hosts: hosts, chrome: chrome)
+        }
+        let logins = ", signed in with your Chrome logins. macOS may ask for your password."
+        #expect(line(["a.example.com"]) == "Start lets Claude work on a.example.com in Watchtower's browser" + logins)
+        #expect(line(["a.example.com", "b.example.com"], codexBrowser)
+            == "Start lets Codex work on a.example.com and b.example.com in Watchtower's browser" + logins)
+        #expect(line(["a", "b", "c", "d", "e", "f"].map { $0 + ".example.com" })
+            == "Start lets Claude work on a.example.com, b.example.com, c.example.com, d.example.com, "
+            + "e.example.com and f.example.com in Watchtower's browser" + logins)
+        #expect(line(["a.example.com"], chrome: false) == "Start lets Claude work on a.example.com in Watchtower's browser.")
+    }
+
+    @Test("a sign-in in the browser is what the panel waits for; a card and an ended run keep their words")
+    func signingIn() {
+        for state in [ConnectAssistantState.thinking, .waiting(step: "press Allow in Slack"), .listening] {
+            let panel = slack(state).whileSigningIn()
+            #expect(panel.status == Pres.Status(kind: .progress, text: "Waiting for you to sign in"))
+            #expect(panel.actions == [.cancel])
+        }
+        for state in [ConnectAssistantState.empty, .secret(label: "Token"), .failed(.quota),
+                      .done(accounts: 1, noun: .account)] {
+            #expect(slack(state).whileSigningIn().status == slack(state).status)
+        }
+    }
+
+    @Test("nothing of the Chrome extension's guide is left")
+    func noGuide() {
+        let states: [ConnectAssistantState] = [
+            .empty, .thinking, .listening, .waiting(step: "press Allow"), .secret(label: "Token"), .busy, .failed(.quota),
+            .done(accounts: 1, noun: .account)
+        ]
+        for mode in [ConnectAssistantMode.browser, .words] {
+            for state in states {
+                let panel = slack(state, mode: mode)
+                let said = ([panel.modeLine, panel.helpText, panel.intro, panel.status?.text].compactMap { $0 }
+                    + panel.actions.map(\.title)).joined(separator: "\n")
+                for gone in ["Check again", "Continue without the browser", "extension"] {
+                    #expect(!said.localizedCaseInsensitiveContains(gone))
+                }
+            }
+        }
+    }
+
+    @Test("the help text says who can read the page")
     func testHelpTextNamesV1Limit() {
         let browser = slack(.empty).helpText
         #expect(browser == "Claude works in Watchtower's own browser, only on the sites this setup needs. "
-            + "The browser is hidden while a secret card is open. "
-            + "You make the click that shows a secret and close that page before Send; while it is open, "
-            + "Claude could read it. A secret you paste into the card goes straight to Watchtower; "
+            + "While a secret card is open the browser is yours: Claude can't read the page, "
+            + "and the page closes before Claude gets the browser back. "
+            + "A secret you paste into the card goes straight to Watchtower; "
             + "Claude never gets it.")
         let words = slack(.empty, harness: codex).helpText
         #expect(words == "Codex tells you each step and checks it; you do the clicks in your browser. "

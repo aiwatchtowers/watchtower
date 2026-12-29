@@ -22,6 +22,15 @@ struct ConnectAssistantPanel: View {
     var engine: EmbeddedChatEngine?
     /// A run is under way: the composer takes questions.
     var acceptsQuestions = true
+    /// What Start allows, under the buttons.
+    var startLine: String?
+    /// False while the sites Start allows are not known yet.
+    var canStart = true
+    /// What went wrong with the run's browser: said without a turn of the
+    /// agent's, which may not have had one.
+    var notice: String?
+    /// Brings the hidden browser back; nil while there is none.
+    var onShowBrowser: (() -> Void)?
     var onHarness: (ConnectHarness) -> Void = { _ in }
     var onAction: (ConnectAssistantPresentation.Action) -> Void = { _ in }
     /// The secret card's value: handed to the Desktop flow, never to the chat.
@@ -42,8 +51,7 @@ struct ConnectAssistantPanel: View {
             header
             if let engine {
                 VStack(alignment: .leading, spacing: Spacing.medium) {
-                    modeLine
-                    if let intro = presentation.intro { assistantLine(intro) }
+                    top
                 }
                 .padding(.horizontal, Spacing.medium)
                 EmbeddedChatView(
@@ -61,8 +69,7 @@ struct ConnectAssistantPanel: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: Spacing.medium) {
-                        modeLine
-                        if let intro = presentation.intro { assistantLine(intro) }
+                        top
                         ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                             switch line.role {
                             case .assistant: assistantLine(line.text)
@@ -85,12 +92,25 @@ struct ConnectAssistantPanel: View {
         .onChange(of: presentation.card) { secret = "" }
     }
 
+    /// Above the chat, whatever is said in it.
+    @ViewBuilder private var top: some View {
+        modeLine
+        if let intro = presentation.intro { assistantLine(intro) }
+        if let notice { assistantLine(notice) }
+    }
+
     /// The state's card, status line and buttons.
     @ViewBuilder private var stateArea: some View {
         VStack(alignment: .leading, spacing: Spacing.medium) {
             if let card = presentation.card { cardView(card) }
             if let status = presentation.status { statusRow(status) }
-            if !presentation.actions.isEmpty { actionRow }
+            if !presentation.actions.isEmpty || onShowBrowser != nil { actionRow }
+            if let startLine {
+                Text(startLine)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
@@ -268,7 +288,9 @@ struct ConnectAssistantPanel: View {
         HStack(spacing: Spacing.regular) {
             ForEach(Array(presentation.actions.enumerated()), id: \.offset) { index, action in
                 actionButton(action, prominent: index == 0 && action != .cancel)
+                    .disabled(action == .start && !canStart)
             }
+            if let onShowBrowser { Button(Pres.showBrowser, action: onShowBrowser).buttonStyle(.kitQuiet) }
         }
     }
 
@@ -312,11 +334,16 @@ struct ConnectAssistantHost: View {
 
     var body: some View {
         let state = session.state
+        let browser = appState.connectBrowserPanel
         ConnectAssistantPanel(
-            presentation: session.presentation,
+            presentation: isSigningIn(browser) ? session.presentation.whileSigningIn() : session.presentation,
             harnesses: appState.connectPickerHarnesses(session),
             engine: session.engine,
             acceptsQuestions: Self.acceptsQuestions(state),
+            startLine: startLine,
+            canStart: session.canStart,
+            notice: session.notice,
+            onShowBrowser: browser?.canShow == true ? { browser?.open() } : nil,
             onHarness: { session.switchHarness($0) },
             onAction: perform,
             onSecret: { session.controller?.sendSecret($0) },
@@ -327,6 +354,18 @@ struct ConnectAssistantHost: View {
         )
         .id(ObjectIdentifier(session))
         .task(id: ObjectIdentifier(session)) { session.opened() }
+    }
+
+    private func isSigningIn(_ browser: BrowserPanelModel?) -> Bool {
+        if case .signin = browser?.status { true } else { false }
+    }
+
+    /// The sites come from the CLI; without its answer there is no line.
+    private var startLine: String? {
+        let presentation = session.presentation
+        guard presentation.actions.contains(.start), !presentation.wordsOnly,
+              case let .ready(hosts, chrome) = session.startInfo, !hosts.isEmpty else { return nil }
+        return ConnectAssistantPresentation.startLine(harness: session.harness, hosts: hosts, chrome: chrome)
     }
 
     /// The composer takes questions only while a run is under way: before

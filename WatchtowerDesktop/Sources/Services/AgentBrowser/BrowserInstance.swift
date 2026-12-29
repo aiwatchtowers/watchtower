@@ -83,6 +83,8 @@ enum BrowserActed {
 final class BrowserInstance {
     let key: BrowserKey
     let id = UUID()
+    /// What the browser's own pages call the agent of a connect run; nil for others.
+    @ObservationIgnored var agentName: String?
     private(set) var webView: WKWebView
     private(set) var grant: LiveGrant?
     /// Why the browser is closed; nil while it is open.

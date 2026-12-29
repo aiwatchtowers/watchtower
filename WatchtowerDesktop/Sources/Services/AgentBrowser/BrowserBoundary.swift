@@ -630,19 +630,25 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
 
     private func showClosed(_ url: URL, in view: WKWebView) {
         (closedURL, isAfterOwnersStep) = (url, false)
-        notice = (view.loadHTMLString(Self.closedPage(Self.name(url), domains: domains ?? []), baseURL: nil), .closed, url)
+        let page = Self.closedPage(Self.name(url), domains: domains ?? [], agent: instance?.agentName)
+        notice = (view.loadHTMLString(page, baseURL: nil), .closed, url)
     }
 
     func reason(_ url: URL) -> String {
         guard isForeign(url) else { return Self.closedAddress }
-        return ownerMayRoam ? Self.cannotClose : Self.notAllowed
+        return ownerMayRoam ? Self.cannotClose(for: instance?.agentName) : Self.notAllowed
     }
 
     static let notAllowed = "This browser opens only the sites you allowed, and this one is not among them."
     static let closedAddress
         = "This browser opens public sites only: no addresses on this Mac or your network, no other ports."
-    static let cannotClose = "This macOS does not let Watchtower close pages of other sites, "
-        + "so this browser opens only the sites the agent works on."
+    static let cannotClose = cannotClose(for: nil)
+
+    /// `agent`: the name of who works in the browser; nil without one.
+    static func cannotClose(for agent: String?) -> String {
+        "This macOS does not let Watchtower close pages of other sites, "
+            + "so this browser opens only the sites \(agent ?? "the agent") works on."
+    }
 
     /// The host, with a port that is in the way; the scheme of an address without one.
     static func name(_ url: URL) -> String {
@@ -654,8 +660,8 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         page("blocked", ["host": host, "reason": reason]) ?? "<!doctype html><p>Blocked: \(escaped(host))</p>"
     }
 
-    static func closedPage(_ host: String, domains: [String]) -> String {
-        page("closed", ["host": host, "domains": domains.joined(separator: ", ")])
+    static func closedPage(_ host: String, domains: [String], agent: String? = nil) -> String {
+        page("closed", ["agent": agent ?? "The agent", "host": host, "domains": domains.joined(separator: ", ")])
             ?? "<!doctype html><p>This page is closed: \(escaped(host))</p>"
     }
 

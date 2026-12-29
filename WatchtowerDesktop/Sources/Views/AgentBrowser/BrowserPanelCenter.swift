@@ -18,13 +18,16 @@ final class BrowserPanelCenter {
     func existingModel(for key: BrowserKey) -> BrowserPanelModel? { host == nil ? nil : models[key] }
 
     /// `opening`: how a session's panel opens by itself; nil leaves what the model has.
+    /// None for a connect run that is over; the one it had goes with it.
     func model(for key: BrowserKey, opening: (@MainActor () -> BrowserPanelModel.Opening)? = nil) -> BrowserPanelModel? {
         guard let host else { return nil }
+        if let run = key.connectRun, host.isConnectRunOver(run) { return nil }
         if let model = models[key] {
             if let opening { model.opening = opening }
             return model
         }
         let model = BrowserPanelModel(key: key, host: host, opening: opening)
+        model.onRunOver = { [weak self] in self?.models[key] = nil }
         models[key] = model
         return model
     }
