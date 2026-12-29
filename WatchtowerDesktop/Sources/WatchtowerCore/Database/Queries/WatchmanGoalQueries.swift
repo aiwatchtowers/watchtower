@@ -70,7 +70,7 @@ package enum WatchmanGoalQueries {
 
     /// `shown`: the goal the session's Watchman view shows (the rule of
     /// `panel`: the one it just reached, else the one it is held by), which
-    /// for one under an armed target may be a parent's; otherwise the
+    /// may be the goal of a target above its own; otherwise the
     /// session's own target's, where a hand-over writes. nil: no such agent
     /// session.
     package static func snapshot(_ db: Database, session: Int64, shown: Bool) throws -> WatchmanGoalSnapshot? {
@@ -82,7 +82,7 @@ package enum WatchmanGoalQueries {
             WHERE ts.id = ? AND ts.delete_requested_at IS NULL AND ts.kind <> 'shell'
             """, arguments: [session]) else { return nil }
         let target: Int64 = row["target_id"] ?? 0
-        let goalTarget = shown ? try shownGoalTarget(db, from: target) : target
+        let goalTarget = shown ? try shownGoalTarget(db, session: session, from: target) : target
         let stored = try Self.stored(db, target: goalTarget)
         return WatchmanGoalSnapshot(
             scope: .session(session), workbenchID: row["project_id"], sessionTarget: target, goalTarget: goalTarget,
@@ -90,15 +90,18 @@ package enum WatchmanGoalQueries {
             ownRow: row["own_row"], workbenchName: row["workbench_name"])
     }
 
-    /// The nearest target with a goal from `target` up when an armed target
-    /// covers it (the rule of `WatchmanArmingQueries`) or that goal is
-    /// reached (reaching it deletes the arming, and its card stays shown),
-    /// else `target`. Mirrors Go's `watchmangoal.ShownGoalTarget` step for
-    /// step; a parent cycle ends the walk.
-    private static func shownGoalTarget(_ db: Database, from target: Int64) throws -> Int64 {
+    /// The nearest target with a goal from `target` up when `session` is
+    /// handed over by its own row, an armed target covers it (the rules of
+    /// `WatchmanArmingQueries`), or that goal is reached (reaching it deletes
+    /// the arming, and its card stays shown), else `target`. Mirrors Go's
+    /// `watchmangoal.ShownGoalTarget` step for step; a parent cycle ends the
+    /// walk.
+    private static func shownGoalTarget(_ db: Database, session: Int64, from target: Int64) throws -> Int64 {
         var visited: Set<Int64> = []
         var nearest: Int64?
-        var covered = false
+        var covered = try Bool.fetchOne(
+            db, sql: "SELECT EXISTS (SELECT 1 FROM watchman_arming WHERE scope = 'session' AND ref_id = ?)",
+            arguments: [session]) == true
         var next: Int64? = target
         while let id = next, visited.insert(id).inserted {
             if nearest == nil, let reached = try Bool.fetchOne(
@@ -125,7 +128,7 @@ package enum WatchmanGoalQueries {
             WHERE id = ? AND delete_requested_at IS NULL AND kind <> 'shell' AND target_id IS NOT NULL
             """, arguments: [session]) else { return nil }
         let own: Int64 = row["target_id"]
-        let target = try shownGoalTarget(db, from: own)
+        let target = try shownGoalTarget(db, session: session, from: own)
         guard let goal = try Row.fetchOne(db, sql: """
             SELECT goal, revision, reached_at, judge_failures
             FROM watchman_goals WHERE target_id = ?

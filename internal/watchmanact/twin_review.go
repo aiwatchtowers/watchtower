@@ -609,9 +609,9 @@ func (t *Twin) goalNotMet(ctx context.Context, targetID int64) string {
 		if c.Verdict != "not_met" {
 			continue
 		}
-		b.WriteString("\n- " + oneLine(c.Text, judgeTextMax))
+		b.WriteString("\n- " + watchman.OneLine(c.Text, judgeTextMax))
 		if c.Why != "" {
-			b.WriteString(": " + oneLine(c.Why, judgeTextMax))
+			b.WriteString(": " + watchman.OneLine(c.Why, judgeTextMax))
 		}
 	}
 	if b.Len() == 0 {

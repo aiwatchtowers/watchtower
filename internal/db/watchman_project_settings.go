@@ -408,7 +408,7 @@ func SetWatchmanProjectSetting(q Querier, workbenchID int64, key, value string, 
 			return fmt.Errorf("writing Watchman setting %s of workbench %d: %w", key, workbenchID, err)
 		}
 		if key == "checkin_every" {
-			return retimeWatchmanCheckins(ctx, q, workbenchID, prev, value)
+			return retimeWatchmanCheckins(ctx, q, workbenchID, prev, value, now)
 		}
 		return nil
 	})
@@ -484,7 +484,7 @@ func SetWatchmanProjectSettingIf(q Querier, workbenchID int64, key, expect, valu
 			return fmt.Errorf("writing Watchman setting %s of workbench %d: %w", key, workbenchID, err)
 		}
 		if applied = n > 0; applied && key == "checkin_every" {
-			return retimeWatchmanCheckins(ctx, q, workbenchID, expect, value)
+			return retimeWatchmanCheckins(ctx, q, workbenchID, expect, value, now)
 		}
 		return nil
 	})

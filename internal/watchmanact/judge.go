@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log"
 	"maps"
-	"strings"
 	"time"
 
 	"watchtower/internal/db"
@@ -292,7 +291,7 @@ func (r *judgeRun) ask(ctx context.Context, facts *judgeFacts) (judgeReply, erro
 // without a reference, or any verdict with one that does not check out, is
 // open. An "open" keeps the references that do.
 func (r *judgeRun) check(ctx context.Context, facts *judgeFacts, c judgedCriterion) judgeMark {
-	m := judgeMark{verdict: c.Verdict, why: oneLine(c.Why, judgeWhyMax), evidence: []watchmangoal.Evidence{}}
+	m := judgeMark{verdict: c.Verdict, why: watchman.OneLine(c.Why, judgeWhyMax), evidence: []watchmangoal.Evidence{}}
 	refs := c.Evidence
 	missing := c.Verdict == verdictMet && len(refs) == 0
 	if len(refs) > judgeRefsMax {
@@ -304,17 +303,12 @@ func (r *judgeRun) check(ctx context.Context, facts *judgeFacts, c judgedCriteri
 			missing = true
 			continue
 		}
-		m.evidence = append(m.evidence, watchmangoal.Evidence{Kind: e.Kind, Ref: ref, Label: oneLine(e.Label, judgeLabelMax)})
+		m.evidence = append(m.evidence, watchmangoal.Evidence{Kind: e.Kind, Ref: ref, Label: watchman.OneLine(e.Label, judgeLabelMax)})
 	}
 	if missing && c.Verdict != verdictOpen {
 		m.verdict, m.why = verdictOpen, whyNoEvidence
 	}
 	return m
-}
-
-// oneLine is s redacted, on one line, at most limit characters.
-func oneLine(s string, limit int) string {
-	return watchman.Clip(strings.Join(strings.Fields(watchman.Redact(s)), " "), limit)
 }
 
 // settle writes the run in one transaction: the verdicts, an event for each

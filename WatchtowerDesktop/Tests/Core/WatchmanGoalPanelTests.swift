@@ -110,6 +110,37 @@ final class WatchmanGoalPanelTests: XCTestCase {
         }
     }
 
+    /// The steps of Go's `TestGoalShownTarget_OwnRowAfterAMove`: a handed-over session that moved to a task under its
+    /// goal keeps the goal, in the panel and in Edit; another session on the same task does not show it.
+    func testOwnRowKeepsTheGoalAfterAMove() throws {
+        try queue.write { db in
+            let goal = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            let mid = try TestDatabase.insertWorkbenchTarget(db, projectID: project, parentID: goal)
+            let task = try TestDatabase.insertWorkbenchTarget(db, projectID: project, parentID: mid)
+            try TestDatabase.insertWatchmanGoal(db, target: goal, verdicts: ["open"])
+            let mine = try session(db, target: goal)
+            let other = try session(db, target: task)
+            try TestDatabase.armWatchman(db, "session", mine)
+            try TestDatabase.setSessionTarget(db, session: mine, target: task)
+
+            XCTAssertEqual(try WatchmanGoalQueries.panel(db, session: mine)?.targetID, goal, "its own row: the goal above")
+            XCTAssertEqual(try WatchmanGoalQueries.snapshot(db, session: mine, shown: true)?.goalTarget, goal)
+            XCTAssertNil(try WatchmanGoalQueries.panel(db, session: other), "not handed over: the own target")
+            XCTAssertEqual(try WatchmanGoalQueries.snapshot(db, session: other, shown: true)?.goalTarget, task)
+
+            try TestDatabase.insertWatchmanGoal(db, target: mid, verdicts: ["open"])
+            XCTAssertEqual(try WatchmanGoalQueries.panel(db, session: mine)?.targetID, mid, "the nearest goal")
+            try db.execute(sql: "DELETE FROM watchman_goals WHERE target_id = ?", arguments: [mid])
+
+            try db.execute(sql: "DELETE FROM watchman_arming")
+            XCTAssertNil(try WatchmanGoalQueries.panel(db, session: mine), "taken back: the own target")
+            try db.execute(sql: "UPDATE watchman_goals SET reached_at = '2026-12-10T10:00:00Z' WHERE target_id = ?",
+                           arguments: [goal])
+            XCTAssertEqual(try WatchmanGoalQueries.panel(db, session: mine)?.targetID, goal, "reached: as before")
+            XCTAssertEqual(try WatchmanGoalQueries.panel(db, session: other)?.targetID, goal, "reached: as before")
+        }
+    }
+
     /// #2811 (P3): the arming poll reads the reached sessions in a fixed number of queries, however many sessions
     /// run — the same sessions as the nearest-goal rule picks one by one.
     func testReachedSessionsReadInFixedQueries() throws {

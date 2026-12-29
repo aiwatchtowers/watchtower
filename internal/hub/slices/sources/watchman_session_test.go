@@ -203,6 +203,24 @@ func TestWatchmanSessionSlice_GoalOfTheArmedAncestor(t *testing.T) {
 	}
 }
 
+// A session handed over by its own row keeps the goal, its progress included,
+// after it moves to a task under it.
+func TestWatchmanSessionSlice_OwnRowKeepsTheGoalAfterAMove(t *testing.T) {
+	r := newWatchmanRig(t)
+	root := insertTarget(t, r.d, r.bench, targetSeed{})
+	exec(t, r.d, `UPDATE targets SET parent_id = ? WHERE id = ?`, root, r.target)
+	if _, err := watchmangoal.Set(context.Background(), r.d, watchmangoal.SetRequest{
+		TargetID: root, Goal: "Ship the release", Criteria: []string{"Tagged"}, By: "owner_ui",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.arm("session", r.session, armedAt, "desktop")
+	p := r.record()
+	if p.Goal == nil || p.Goal.TargetID != root || p.TargetID != r.target || p.Progress == nil || p.Progress.TargetID != root {
+		t.Fatalf("handed over on a task of the goal: target %d, goal %+v, progress %+v", p.TargetID, p.Goal, p.Progress)
+	}
+}
+
 // Two sessions under one armed goal share its progress timeline, but each
 // "Journal for this session" holds only that session's own Watchman items,
 // capped per session: a busier sibling never pushes them out.

@@ -29,6 +29,7 @@ import (
 	"watchtower/internal/reviewdiff"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchmanact"
+	"watchtower/internal/watchmangoal"
 	"watchtower/internal/workbenchcheck"
 	"watchtower/internal/workbenchmethod"
 )
@@ -412,17 +413,15 @@ func briefInstructionsSlot(database *db.DB, workbenchID int64, stderr io.Writer)
 	return instructions.BriefSlot(t)
 }
 
-// briefWatchmanLineText is the spec's line for a session the owner handed to Watchman.
-const briefWatchmanLineText = "The owner handed this session to Watchman; asks are answered by his twin; do not wait, keep working."
-
 // briefMergeClaimLine tells an armed session with an umbrella branch to hold
 // the claim on it while it merges; %s is the claim key.
 const briefMergeClaimLine = "Before you merge into the umbrella branch, claim `%s`; release it after the push."
 
-// briefWatchmanLine is briefWatchmanLineText, with briefMergeClaim under it,
-// while the brief's own session is armed (arming is the delegation); "" when it is not, when the session is
-// not of this agent and workbench, or when the read fails (logged to stderr,
-// the hook's log; the brief goes on).
+// briefWatchmanLine is watchmangoal.HandedOverText, with briefMergeClaim
+// under it, while the brief's own session is armed (arming is the
+// delegation); "" when it is not, when the session is not of this agent and
+// workbench, or when the arming read fails. A failed goal read leaves the
+// goal out. Both are logged to stderr, the hook's log, and the brief goes on.
 func briefWatchmanLine(ctx context.Context, database *db.DB, workbenchID, sessionID int64, agent string, stderr io.Writer) string {
 	if sessionID == 0 {
 		return ""
@@ -433,7 +432,7 @@ func briefWatchmanLine(ctx context.Context, database *db.DB, workbenchID, sessio
 	if err != nil || row.Kind != agent || !row.WorkbenchID.Valid || row.WorkbenchID.Int64 != workbenchID {
 		return ""
 	}
-	armed, err := database.WatchmanSessionArmed(sessionID)
+	session, armed, err := database.WatchmanArmedSession(sessionID)
 	if err != nil {
 		fmt.Fprintf(stderr, "watchtower: workbench %d brief: watchman arming: %v\n", workbenchID, err)
 		return ""
@@ -441,7 +440,20 @@ func briefWatchmanLine(ctx context.Context, database *db.DB, workbenchID, sessio
 	if !armed {
 		return ""
 	}
-	return joinBriefLines(briefWatchmanLineText, briefMergeClaim(ctx, database, row, stderr))
+	goal, err := db.WatchmanGoalFor(ctx, database, session.TargetID)
+	if err == nil && goal != 0 {
+		// Watchman no longer judges a reached goal: it is not named.
+		var reached bool
+		err = database.QueryRowContext(ctx, `SELECT reached_at IS NOT NULL FROM watchman_goals WHERE target_id = ?`, goal).Scan(&reached)
+		if reached {
+			goal = 0
+		}
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "watchtower: workbench %d brief: watchman goal: %v\n", workbenchID, err)
+		goal = 0
+	}
+	return joinBriefLines(watchmangoal.HandedOverText(goal), briefMergeClaim(ctx, database, row, stderr))
 }
 
 // briefMergeClaim is briefMergeClaimLine for the umbrella branch of the

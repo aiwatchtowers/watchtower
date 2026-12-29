@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -102,13 +101,18 @@ var stages = map[string]string{"todo": "plan", "snoozed": "plan", "in_progress":
 var statusLabels = map[string]string{"todo": "Plan", "snoozed": "Snoozed", "in_progress": "Code", "in_review": "Review",
 	"done": "Merged", "blocked": "Blocked", "dismissed": "Dismissed"}
 
-// Activity is an agent's open tool call.
+// Activity is what an agent does now: its open tool call, else the last one
+// its turn completed; before the first, Text and Tool are "thinking".
 type Activity struct {
-	// Text is what the owner sees; it can be a raw shell command.
+	// Text is the call's summary and can be a raw shell command, so no reader
+	// is given it: a prompt takes forPrompt, anything else Redacted.
 	Text string
 	// Tool is the tool's name. Detail is what the call is about, uncut and
 	// never a shell command, or "". A prompt gets only these (forPrompt).
 	Tool, Detail string
+	// Last marks a completed call: Tool is its name, Detail is empty, Text
+	// can be a raw shell command.
+	Last bool
 }
 
 // ActivityFunc is what the agent of a session does at the moment, zero when
@@ -486,18 +490,14 @@ func itemEvent(ev *TimelineEvent, id int64, question, choice, outcome string) {
 	}
 }
 
-var guardWord = regexp.MustCompile(`^[\w.-]+$`)
-
-// GuardText is the limit and the tool of a guard item's question, which
-// the guard hook stores as "<limit> — <tool>: <command>". The command, which
-// only Redact has cleaned, goes neither to the phone nor into a prompt.
+// GuardText is the limit and the tool of a guard item's question
+// (db.GuardCallName); the command goes neither to the phone nor into a prompt.
 func GuardText(question string) string {
-	limit, call, _ := strings.Cut(question, " — ")
-	tool, _, named := strings.Cut(call, ":")
+	limit, tool := db.GuardCallName(question)
 	switch {
-	case call == "" || !guardWord.MatchString(limit):
+	case limit == "":
 		return "guard"
-	case !named || !guardWord.MatchString(tool):
+	case tool == "":
 		return limit
 	}
 	return limit + " — " + tool
