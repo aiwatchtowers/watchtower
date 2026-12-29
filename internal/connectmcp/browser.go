@@ -3,7 +3,10 @@ package connectmcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
+	"strconv"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -119,28 +122,45 @@ func (bt browserTool) args(schema *jsonschema.Resolved, raw json.RawMessage) (ag
 		return agentbrowser.VerbArgs{}, err
 	}
 	var in struct {
-		URL      string  `json:"url"`
-		Mode     string  `json:"mode"`
-		Find     string  `json:"find"`
-		Offset   int     `json:"offset"`
-		MaxChars int     `json:"max_chars"`
-		Ref      string  `json:"ref"`
-		Action   string  `json:"action"`
-		Text     *string `json:"text"`
-		Host     string  `json:"host"`
+		URL      string      `json:"url"`
+		Mode     string      `json:"mode"`
+		Find     string      `json:"find"`
+		Offset   wholeNumber `json:"offset"`
+		MaxChars wholeNumber `json:"max_chars"`
+		Ref      string      `json:"ref"`
+		Action   string      `json:"action"`
+		Text     *string     `json:"text"`
+		Host     string      `json:"host"`
 	}
-	if err := json.Unmarshal(raw, &in); err != nil { // an integer past int
+	if err := json.Unmarshal(raw, &in); err != nil { // a number out of range
 		return agentbrowser.VerbArgs{}, &connectwire.Error{Code: connectwire.CodeBadArgs, Message: err.Error()}
 	}
-	out := agentbrowser.VerbArgs{URL: in.URL, Mode: in.Mode, Find: in.Find, Offset: in.Offset,
+	out := agentbrowser.VerbArgs{URL: in.URL, Mode: in.Mode, Find: in.Find, Offset: int(in.Offset),
 		Ref: in.Ref, Action: in.Action, Text: in.Text, Host: in.Host}
 	if bt.verb == agentbrowser.VerbRead {
-		out.MaxChars = min(in.MaxChars, readMaxChars)
+		out.MaxChars = min(int(in.MaxChars), readMaxChars)
 		if in.MaxChars <= 0 {
 			out.MaxChars = readDefaultChars
 		}
 	}
 	return out, nil
+}
+
+// wholeNumber is an integer in any of JSON's spellings: 100, 100.0, 1e2. The
+// schema takes them all, a plain int only the first.
+type wholeNumber int
+
+func (n *wholeNumber) UnmarshalJSON(b []byte) error {
+	if i, err := strconv.Atoi(string(b)); err == nil {
+		*n = wholeNumber(i)
+		return nil
+	}
+	f, err := strconv.ParseFloat(string(b), 64)
+	if err != nil || f != math.Trunc(f) || math.Abs(f) > 1<<53 { // past it a float skips integers
+		return errors.New("offset and max_chars must be whole numbers in range")
+	}
+	*n = wholeNumber(f)
+	return nil
 }
 
 // noAnswer is the error of a call that ran out of its time.

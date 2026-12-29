@@ -696,17 +696,38 @@ var embeddedMigrationVersions = sync.OnceValues(func() ([]int64, error) {
 })
 
 // SchemaAhead reports whether a newer Watchtower migrated the file past
-// this binary's migrations. Open does not refuse such a file.
+// this binary's migrations, the main ones or the AOH run's. Open does not
+// refuse such a file.
 func (db *DB) SchemaAhead() (bool, error) {
 	known, err := embeddedMigrationVersions()
 	if err != nil {
 		return false, err
 	}
-	var applied int64
-	if err := db.QueryRow(`SELECT COALESCE(MAX(version_id), 0) FROM goose_db_version WHERE is_applied = 1`).Scan(&applied); err != nil {
-		return false, fmt.Errorf("reading goose_db_version: %w", err)
+	if ahead, err := db.versionsAhead("goose_db_version", known); err != nil || ahead {
+		return ahead, err
 	}
-	return applied > slices.Max(known), nil
+	// A file the AOH run never reached has no table of its versions.
+	var hasTable bool
+	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?)`, aohVersionTable).Scan(&hasTable); err != nil {
+		return false, fmt.Errorf("looking up %s: %w", aohVersionTable, err)
+	}
+	if !hasTable {
+		return false, nil
+	}
+	if known, err = aohMigrationVersions(); err != nil {
+		return false, err
+	}
+	return db.versionsAhead(aohVersionTable, known)
+}
+
+// versionsAhead reports whether table, a goose version table, records an
+// applied version past every known one.
+func (db *DB) versionsAhead(table string, known []int64) (bool, error) {
+	var applied int64
+	if err := db.QueryRow(`SELECT COALESCE(MAX(version_id), 0) FROM ` + table + ` WHERE is_applied = 1`).Scan(&applied); err != nil {
+		return false, fmt.Errorf("reading %s: %w", table, err)
+	}
+	return applied > slices.Max(append([]int64{0}, known...)), nil
 }
 
 // schemaCurrent reports, by reads only and without the migration lock,

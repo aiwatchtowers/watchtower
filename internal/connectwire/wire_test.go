@@ -442,6 +442,40 @@ func TestCall_CancelledCallIsNeverSent(t *testing.T) {
 	})
 }
 
+// CallSent writes its line whatever became of ctx; only the wait for the
+// answer ends with it.
+func TestCallSent_CancelledCallIsStillSent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		got := make(chan string, 4)
+		c := pipeRun(t, func(_ net.Conn, r Request) { got <- r.Tool }) // no answer
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := c.CallSent(ctx, ToolBrowserUnavailable, nil)
+		require.ErrorIs(t, err, context.Canceled, "sent, and not waited for")
+		synctest.Wait()
+		require.Len(t, got, 1)
+		assert.Equal(t, ToolBrowserUnavailable, <-got)
+	})
+}
+
+// A line that cannot go out holds CallSent for SendWait, and is an error of
+// its own also when ctx is cancelled.
+func TestCallSent_UnsentIsAnError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := pipeRun(t, func(_ net.Conn, r Request) { t.Errorf("the Desktop got %s", r.Tool) })
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		c.writeTurn <- struct{}{} // another call is writing
+		start := time.Now()
+		_, err := c.CallSent(ctx, ToolBrowserUnavailable, nil)
+		assert.Equal(t, SendWait, time.Since(start))
+		var we *Error
+		require.ErrorAs(t, err, &we)
+		assert.Contains(t, we.Message, "was not sent: the connection stayed busy for "+SendWait.String())
+		<-c.writeTurn
+	})
+}
+
 // A write cut mid-frame closes the connection: the next call gets closed,
 // and nothing is ever appended to the partial line.
 func TestCall_WriteCutMidFrameClosesTheConnection(t *testing.T) {

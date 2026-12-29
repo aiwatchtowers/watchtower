@@ -224,6 +224,25 @@ func TestSchemaAhead(t *testing.T) {
 	if ahead, err := d.SchemaAhead(); err != nil || !ahead {
 		t.Fatalf("a newer migration applied: got (%v, %v), want (true, nil)", ahead, err)
 	}
+	// The always-on hub's run counts its own versions: ahead there is ahead.
+	if _, err := d.Exec(`DELETE FROM goose_db_version WHERE version_id = 999999`); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		stmt string
+		want bool
+	}{
+		{`INSERT INTO ` + aohVersionTable + ` (version_id, is_applied) VALUES (999999, 0)`, false},
+		{`INSERT INTO ` + aohVersionTable + ` (version_id, is_applied) VALUES (999999, 1)`, true},
+		{`DROP TABLE ` + aohVersionTable, false}, // a file that run never reached
+	} {
+		if _, err := d.Exec(c.stmt); err != nil {
+			t.Fatal(err)
+		}
+		if ahead, err := d.SchemaAhead(); err != nil || ahead != c.want {
+			t.Fatalf("after %s: got (%v, %v), want (%v, nil)", c.stmt, ahead, err, c.want)
+		}
+	}
 	if err := d.Close(); err != nil {
 		t.Fatal(err)
 	}

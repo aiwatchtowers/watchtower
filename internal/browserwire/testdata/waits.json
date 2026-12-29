@@ -1,1 +1,1 @@
-{"eval_wait_seconds": 90}
+{"connect_wheel_wait_seconds": 10, "eval_wait_seconds": 90}

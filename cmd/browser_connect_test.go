@@ -323,6 +323,19 @@ func TestConnectGrant_DBPathMissing(t *testing.T) {
 	assert.Zero(t, desk.Dials())
 }
 
+// Nor is the workspace's own database made when it is missing.
+func TestConnectGrant_WorkspaceDatabaseMissing(t *testing.T) {
+	_, desk := connectGrantFixture(t)
+	require.NoError(t, os.WriteFile(flagConfig, []byte("active_workspace: other\n"), 0o600))
+	path := workspaceDBPath(t)
+	out, err := runBrowserCmd(t, "connect-grant", "--service", "slack")
+	require.ErrorIs(t, err, fs.ErrNotExist)
+	assert.ErrorContains(t, err, "the workspace's database")
+	assert.NotContains(t, out, "granted")
+	assert.NoFileExists(t, path)
+	assert.Zero(t, desk.Dials())
+}
+
 // A database that does not open answers as the dialing verbs do.
 func TestConnectGrant_LockedDatabase(t *testing.T) {
 	w := newKeyWorkspace(t)

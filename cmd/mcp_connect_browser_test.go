@@ -392,9 +392,67 @@ func TestMCPConnect_UnavailableCallFailureDoesNotStopTheServer(t *testing.T) {
 	}
 }
 
+// The news goes out also when the client leaves at once, and a send that
+// failed is noted then too.
+func TestMCPConnect_UnavailableIsSentWhenTheClientLeavesAtOnce(t *testing.T) {
+	leave := func(t *testing.T, before func(*connectwire.Client)) (*connectwire.Client, string) {
+		resetMCPFlags(t)
+		t.Setenv(connectBrowserEnv, "")
+		mcpFlagConnectBrowser = true
+		c, err := connectwire.Dial(context.Background(), os.Getenv(connectwire.SocketEnv), connectTestToken, "slack")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = c.Close() })
+		before(c)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		var stderr bytes.Buffer
+		_, done := connectServer(ctx, c, nil, os.Getenv, &stderr)
+		done()
+		assert.NotContains(t, stderr.String(), connectTestToken)
+		return c, stderr.String()
+	}
+	t.Run("sent", func(t *testing.T) {
+		connectGrantFixture(t)
+		run := newFakeConnectRun(t)
+		c, stderr := leave(t, func(*connectwire.Client) {})
+		assert.NotContains(t, stderr, "telling the app")
+		// The app reads its lines in order: this answer comes after the news.
+		_, err := c.Call(context.Background(), "connect_status", nil)
+		require.NoError(t, err)
+		assert.Equal(t, []string{connectwire.ToolBrowserUnavailable, "connect_status"}, run.requests())
+	})
+	t.Run("the connection is gone", func(t *testing.T) {
+		connectGrantFixture(t)
+		run := newFakeConnectRun(t)
+		_, stderr := leave(t, func(c *connectwire.Client) { _ = c.Close() })
+		assert.Contains(t, stderr, "telling the app that the browser is not available: closed: ")
+		assert.Empty(t, run.requests())
+	})
+}
+
+// A workspace without its database gets none from here: no browser, no file.
+func TestMCPConnect_MissingWorkspaceDatabaseIsNotCreated(t *testing.T) {
+	_, desk := connectGrantFixture(t)
+	require.NoError(t, os.WriteFile(flagConfig, []byte("active_workspace: other\n"), 0o600))
+	path := workspaceDBPath(t)
+	require.NoFileExists(t, path)
+	run := newFakeConnectRun(t)
+	cs, stop := serveConnectMCP(t, "--connect-browser")
+	wordsOnly(t, cs)
+	stop()
+	require.NoFileExists(t, path)
+	assert.NoDirExists(t, filepath.Dir(path))
+	assert.Zero(t, desk.Dials())
+	assert.Equal(t, connectwire.ToolBrowserUnavailable, <-run.got)
+}
+
 type failingCaller struct{ calls int }
 
 func (f *failingCaller) Call(context.Context, string, json.RawMessage) (json.RawMessage, error) {
+	return nil, errors.New("not this one")
+}
+
+func (f *failingCaller) CallSent(context.Context, string, json.RawMessage) (json.RawMessage, error) {
 	f.calls++
 	return nil, errors.New("connection reset")
 }
@@ -449,7 +507,7 @@ func TestMCPConnect_BrowserToolsReachTheRunsBrowser(t *testing.T) {
 	assert.True(t, strings.HasPrefix(text, "outside_grant: "), text)
 	stop()
 
-	cs, _ = serveConnectMCP(t, args...)
+	cs, stop = serveConnectMCP(t, args...)
 	text, isErr = tool(cs, "browser_read", map[string]any{})
 	require.False(t, isErr, text)
 	assert.Contains(t, text, "o1 button Create")
@@ -468,6 +526,7 @@ func TestMCPConnect_BrowserToolsReachTheRunsBrowser(t *testing.T) {
 	text, isErr = tool(cs, "browser_read", map[string]any{})
 	assert.True(t, isErr)
 	assert.True(t, strings.HasPrefix(text, "unknown_key: "), text)
+	stop() // the app admits one server of a run at a time
 
 	browserDial = func(context.Context, string, browserwire.Hello) (*browserwire.Client, error) {
 		return nil, &browserwire.Error{Code: browserwire.CodeNoDesktop, Message: browserwire.MsgNoDesktop}

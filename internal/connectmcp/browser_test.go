@@ -1,9 +1,11 @@
 package connectmcp
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"slices"
 	"strings"
 	"sync"
@@ -270,5 +272,84 @@ func TestConnectMCP_BrowserCallHasADeadline(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// A Desktop that holds a command for the wheel answers owner_wheel before the
+// tool call runs out: the model hears that nothing was done, not a timeout
+// with an unknown outcome.
+func TestConnectMCP_OwnerWheelReachesTheModel(t *testing.T) {
+	for tool, args := range map[string]map[string]any{
+		"browser_open": {"url": "https://example.com"},
+		"browser_act":  {"ref": "o7", "action": "click"},
+	} {
+		t.Run(tool, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				cs := browserSession(t, &fakeCaller{}, func(ctx context.Context, verb string, _ agentbrowser.VerbArgs) (agentbrowser.Result, error) {
+					near, far := net.Pipe()
+					go func() {
+						defer func() { _ = far.Close() }()
+						r := bufio.NewReader(far)
+						_, _ = r.ReadBytes('\n')
+						_, _ = far.Write([]byte(`{"ok":true}` + "\n"))
+						_, _ = r.ReadBytes('\n')
+						time.Sleep(browserwire.ConnectWheelWait) // fake clock: the owner has the wheel
+						_, _ = far.Write([]byte(`{"error":{"code":"owner_wheel","message":"the owner is using the browser"},"id":1}` + "\n"))
+					}()
+					c, err := browserwire.Handshake(ctx, near, browserwire.Hello{V: browserwire.Version, Key: agentbrowser.ConnectKey(7)})
+					if err != nil {
+						return agentbrowser.Result{}, err
+					}
+					defer func() { _ = c.Close() }()
+					return agentbrowser.Result{}, c.Call(ctx, verb, nil, nil) // the verb's own command
+				})
+				start := time.Now()
+				text, isErr := call(t, cs, tool, args)
+				assert.True(t, isErr)
+				assert.Equal(t, "owner_wheel: the owner is using the browser", text)
+				assert.Equal(t, browserwire.ConnectWheelWait, time.Since(start))
+			})
+		})
+	}
+}
+
+// A call the client dropped did not run out of its time.
+func TestConnectMCP_CancelledBrowserCallIsNoTimeout(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	bt := browserTools[0]
+	h := bt.handler(func(ctx context.Context, _ string, _ agentbrowser.VerbArgs) (agentbrowser.Result, error) {
+		cancel()
+		<-ctx.Done()
+		return agentbrowser.Result{}, ctx.Err()
+	}, resolved(&mcpsdk.Tool{Name: bt.name, InputSchema: bt.schema}))
+	// Not through a client: one that cancelled gets no result to look at.
+	res, err := h(ctx, &mcpsdk.CallToolRequest{Params: &mcpsdk.CallToolParamsRaw{
+		Name: bt.name, Arguments: json.RawMessage(`{"url":"https://example.com"}`)}})
+	require.NoError(t, err)
+	assert.True(t, res.IsError)
+	assert.Equal(t, "failed: context canceled", res.Content[0].(*mcpsdk.TextContent).Text)
+}
+
+// A whole number is one however the model writes it.
+func TestConnectMCP_WholeNumbersInAnySpelling(t *testing.T) {
+	bt := browserTools[1]
+	schema := resolved(&mcpsdk.Tool{Name: bt.name, InputSchema: bt.schema})
+	for raw, want := range map[string]agentbrowser.VerbArgs{
+		`{"offset":100.0,"max_chars":200.0}`: {Offset: 100, MaxChars: 200},
+		`{"offset":1e2,"max_chars":2E+2}`:    {Offset: 100, MaxChars: 200},
+		`{"offset":0.0,"max_chars":-5.0}`:    {MaxChars: 8000},
+		`{"max_chars":2.5e4}`:                {MaxChars: 20000},
+		`{"offset":9007199254740993}`:        {Offset: 9007199254740993, MaxChars: 8000},
+	} {
+		got, err := bt.args(schema, json.RawMessage(raw))
+		require.NoError(t, err, raw)
+		assert.Equal(t, want, got, raw)
+	}
+	for _, raw := range []string{`{"offset":1.5}`, `{"max_chars":0.5}`, `{"offset":1e30}`, `{"max_chars":1e30}`,
+		`{"max_chars":-1e30}`, `{"offset":9223372036854775808}`, `{"offset":1e999}`} {
+		_, err := bt.args(schema, json.RawMessage(raw))
+		var we *connectwire.Error
+		require.ErrorAs(t, err, &we, raw)
+		assert.Equal(t, connectwire.CodeBadArgs, we.Code, raw)
 	}
 }

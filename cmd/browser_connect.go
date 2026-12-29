@@ -80,20 +80,21 @@ func refuseConnectGrantUnderAgent() error {
 }
 
 // connectDBPath is the database a connect run's browser works on: a
-// --db-path, else the workspace's.
+// --db-path, else the workspace's. It must exist: opening would make a new
+// one there, with no Watchtower app behind it.
 func connectDBPath(flag string) (string, error) {
+	path, from := flag, "--db-path"
 	if flag == "" {
 		cfg, err := workspaceConfigFromFlags()
 		if err != nil {
 			return "", err
 		}
-		return cfg.DBPath(), nil
+		path, from = cfg.DBPath(), "the workspace's database"
 	}
-	if _, err := os.Stat(flag); err != nil {
-		// Opening would make a new database there, which no Watchtower reads.
-		return "", fmt.Errorf("--db-path: %w", err)
+	if _, err := os.Stat(path); err != nil {
+		return "", fmt.Errorf("%s: %w", from, err)
 	}
-	return flag, nil
+	return path, nil
 }
 
 // runBrowserConnectGrant is the owner's Start of a connect panel: it grants

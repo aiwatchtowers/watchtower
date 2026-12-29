@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,7 +20,7 @@ import (
 // them, says so to the model and tells the app, so that the run goes on in
 // words. stderr gets the reason. Call done when the server has ended, before
 // c closes.
-func connectServer(ctx context.Context, c connectmcp.Caller, pbs []connectplay.Playbook, getenv func(string) string, stderr io.Writer) (srv *connectmcp.Server, done func()) {
+func connectServer(ctx context.Context, c connectRun, pbs []connectplay.Playbook, getenv func(string) string, stderr io.Writer) (srv *connectmcp.Server, done func()) {
 	if !mcpFlagConnectBrowser {
 		return connectmcp.NewServer(c, pbs), func() {}
 	}
@@ -75,14 +76,22 @@ func connectBrowserDeps(getenv func(string) string) (int64, agentbrowser.Deps, e
 	}, nil
 }
 
+// connectRun is the run's connection (connectwire.Client).
+type connectRun interface {
+	connectmcp.Caller
+	CallSent(ctx context.Context, tool string, args json.RawMessage) (json.RawMessage, error)
+}
+
 // tellBrowserUnavailable sends browser_unavailable once, beside the server:
-// the app's answer, late or none, does not hold it. done ends the call.
-func tellBrowserUnavailable(ctx context.Context, c connectmcp.Caller, stderr io.Writer) (done func()) {
+// the app's answer, late or none, does not hold it. The call is sent also
+// when the client leaves at once; done ends the wait for its answer.
+func tellBrowserUnavailable(ctx context.Context, c connectRun, stderr io.Writer) (done func()) {
 	ctx, cancel := context.WithCancel(ctx)
 	told := make(chan struct{})
 	go func() {
 		defer close(told)
-		if _, err := c.Call(ctx, connectwire.ToolBrowserUnavailable, nil); err != nil && !errors.Is(err, context.Canceled) {
+		// Canceled is a call that was sent and whose answer nobody awaits.
+		if _, err := c.CallSent(ctx, connectwire.ToolBrowserUnavailable, nil); err != nil && !errors.Is(err, context.Canceled) {
 			_, _ = fmt.Fprintf(stderr, "watchtower: telling the app that the browser is not available: %v\n", err)
 		}
 	}()
