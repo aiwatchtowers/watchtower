@@ -113,7 +113,11 @@ type HandOverResult struct {
 	// ArmedAt is that row's armed_at after the write (a re-arm keeps it).
 	ArmingInserted bool
 	ArmedAt        time.Time
-	Sync           SyncResult
+	// New: this call handed the session over: it made the arming row, and no
+	// arming covered the session before. Told: the session's message with the
+	// goal was queued then.
+	New, Told bool
+	Sync      SyncResult
 }
 
 // TakeBackResult is the arming row that was removed.
@@ -262,7 +266,9 @@ func (r HandOverRequest) reviewsByKey() (map[string]string, error) {
 
 // HandOver writes the goal, the instruction, the project's merge setting,
 // its missing review choices and the arming row in one transaction, then
-// runs the arming effects. An armed session keeps its arming row and gets
+// runs the arming effects. A session no arming covered before also gets a
+// line in the goal chat, in the same transaction, and a message after the
+// commit. An armed session keeps its arming row and gets
 // the goal; the review choices are neither asked for nor stored then. The first hand-over
 // of a workbench turns Watchman and Agent analytics on there in the same
 // transaction. The preparation may take long: a session that was armed when
@@ -281,10 +287,11 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 		return HandOverResult{}, err
 	}
 	armed, wasArmed := armings[r.SessionID]
-	workbench, plan, err := deps.planSession(ctx, r.SessionID)
+	planned, err := deps.planSession(ctx, r.SessionID)
 	if err != nil {
 		return HandOverResult{}, err
 	}
+	title := noteText(planned.title)
 	by := origins[r.Origin]
 	var res HandOverResult
 	res.Sync, err = deps.write(ctx, func(tx *sql.Tx) error {
@@ -293,7 +300,7 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 		if err != nil {
 			return err
 		}
-		if s.workbench != workbench {
+		if s.workbench != planned.workbench {
 			return ErrStale // moved since the plan
 		}
 		if r.OnlyArmed {
@@ -315,7 +322,7 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 				return err
 			}
 		}
-		if res.TurnedOn, err = plan.WriteTx(tx, now); err != nil {
+		if res.TurnedOn, err = planned.turnOn.WriteTx(tx, now); err != nil {
 			return err
 		}
 		if res.TargetID, res.TargetCreated, res.Adopted, err = handOverTarget(deps.DB, tx, s, r); err != nil {
@@ -352,11 +359,20 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 		if res.ArmingInserted, err = db.ArmWatchmanSetTx(tx, []db.WatchmanArming{{Scope: "session", RefID: r.SessionID, ArmedAt: now, ArmedBy: by.armedBy}}, r.Instruction); err != nil {
 			return err
 		}
-		res.ArmedAt, err = ownArmedAt(tx, r.SessionID)
-		return err
+		if res.ArmedAt, err = ownArmedAt(tx, r.SessionID); err != nil {
+			return err
+		}
+		if res.New = res.ArmingInserted && !covered; !res.New {
+			return nil
+		}
+		return writeHandoverLine(tx, res.TargetID, handoverLine(title, len(res.Goal.Criteria)), res.ArmedAt)
 	})
 	if err != nil {
 		return HandOverResult{}, err
+	}
+	if res.New {
+		// As the effects: a caller that went away does not lose it.
+		res.Told = deps.tellSession(context.WithoutCancel(ctx), planned.workbench, r.SessionID, res.TargetID)
 	}
 	return res, nil
 }

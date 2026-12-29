@@ -425,7 +425,7 @@ Every `checkin_every` (project setting: `off`/`1h`/`2h`/`3h`/`4h`/`6h`, default 
 | Check-in ask rewrite | runner, one transaction: ask insert + UPDATE of its own reply | the lease | only after the turn ended; a lost lease, hand-over or reached goal files nothing |
 | Owner Retry/Regenerate of a check-in reply | `ai query ... --regenerate` | turn lock | leaf only; off the leaf is refused |
 | Rerun after a failure | daemon, same slot | turn lock | the owner: a leaf past the trigger gives `checkin_stale`, slot skipped |
-| Decision lines, goal-reached note | `insertChatNote` (`watchman:item:`, `watchman:reached:`) | none, `INSERT ... ON CONFLICT DO NOTHING` | interleave; reaching stops claims |
+| Decision lines, goal-reached note, hand-over line | `db.InsertWatchmanChatNoteTx` (`watchman:item:`, `watchman:reached:`, `watchman:handover:`) | none, `INSERT ... ON CONFLICT DO NOTHING` | interleave; reaching stops claims |
 | `chat.message.append` | hub / engine | none | interleaves |
 | `checkin_*` columns | claim, finish, skip, hand-over, answered-ask clear (all `db/watchman_checkin.go`) | write transaction, `WHERE checkin_slot = ?` or compare on `checkin_due_at` | the compare-and-set: a stale claimer changes nothing |
 

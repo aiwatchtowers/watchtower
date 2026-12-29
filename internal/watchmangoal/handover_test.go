@@ -103,7 +103,8 @@ func refuse(t *testing.T, d *db.DB, op, table string) {
 
 func TestHandOver_AtomicOnFailure(t *testing.T) {
 	for _, table := range []string{"targets", "watchman_goals", "watchman_criteria", "watchman_criterion_events",
-		"watchman_instructions", "watchman_project_settings", "watchman_arming", "watchman_workbenches"} {
+		"watchman_instructions", "watchman_project_settings", "watchman_arming", "watchman_workbenches",
+		"chat_conversations", "chat_messages"} {
 		t.Run(table, func(t *testing.T) {
 			d, wb := board(t)
 			session := newSession(t, d, wb, "claude", 0)
@@ -115,6 +116,7 @@ func TestHandOver_AtomicOnFailure(t *testing.T) {
 			_, err := HandOver(context.Background(), deps, r)
 			require.ErrorContains(t, err, "refused")
 			assert.Zero(t, written(t, d))
+			assert.Zero(t, count(t, d, `SELECT (SELECT COUNT(*) FROM chat_conversations) + (SELECT COUNT(*) FROM session_messages)`))
 			assert.Zero(t, *syncs)
 		})
 	}
@@ -1062,4 +1064,160 @@ func TestTakeBack_ClockFromDeps(t *testing.T) {
 	now = now.Add(-2 * time.Second)
 	_, err = UndoTakeBack(ctx, deps, session, res.TakenAt)
 	require.NoError(t, err)
+}
+
+// handoverLines are the hand-over lines in target's Watchman chat, oldest first.
+func handoverLines(t *testing.T, d *db.DB, target int64) (texts []string) {
+	t.Helper()
+	rows, err := d.Query(`SELECT m.text FROM chat_messages m JOIN chat_conversations c ON c.id = m.conversation_id
+		WHERE c.context_type = ? AND c.context_id = CAST(? AS TEXT) AND m.role = 'assistant' AND m.client_key LIKE 'watchman:handover:%'
+		ORDER BY m.id`, db.WatchmanGoalContextType, target)
+	require.NoError(t, err)
+	defer rows.Close()
+	for rows.Next() {
+		var text string
+		require.NoError(t, rows.Scan(&text))
+		texts = append(texts, text)
+	}
+	require.NoError(t, rows.Err())
+	return texts
+}
+
+func messages(t *testing.T, d *db.DB) int {
+	t.Helper()
+	return count(t, d, `SELECT COUNT(*) FROM session_messages`)
+}
+
+func TestHandOver_WritesTheHandedOverLine(t *testing.T) {
+	d, wb := board(t)
+	target := newTarget(t, d, wb, 0)
+	session := newSession(t, d, wb, "claude", target)
+	var conv int64
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) (err error) {
+		conv, err = ConversationFor(tx, target)
+		return err
+	}))
+	exec(t, d, `UPDATE terminal_sessions SET title = 'Billing' WHERE id = ?`, session)
+	deps, _ := fakeDeps(d)
+	r := request(session)
+	r.TargetID, r.Criteria = target, []string{"a", "b"}
+	res, err := HandOver(context.Background(), deps, r)
+	require.NoError(t, err)
+	assert.True(t, res.New)
+	assert.Equal(t, []string{"**Handed over** · Billing · 2 criteria"}, handoverLines(t, d, target))
+	assert.Equal(t, 1, count(t, d, `SELECT COUNT(*) FROM chat_messages WHERE conversation_id = ? AND client_key = ?`,
+		conv, db.WatchmanHandoverChatKey(res.ArmedAt)), "in the chat that was there")
+}
+
+func TestHandOver_LineCreatesTheChat(t *testing.T) {
+	d, wb := board(t)
+	session := newSession(t, d, wb, "claude", 0)
+	deps, _ := fakeDeps(d)
+	res, err := HandOver(context.Background(), deps, request(session))
+	require.NoError(t, err)
+	assert.Len(t, handoverLines(t, d, res.TargetID), 1)
+	assert.Equal(t, 1, count(t, d, `SELECT COUNT(*) FROM chat_conversations`))
+}
+
+func TestHandOver_LineRedactsTheTitle(t *testing.T) {
+	d, wb := board(t)
+	session := newSession(t, d, wb, "claude", 0)
+	exec(t, d, `UPDATE terminal_sessions SET title = ? WHERE id = ?`, "use\nghp_abcdefghijklmnopqrstuvwxyz0123", session) // leak-check:allow
+	deps, _ := fakeDeps(d)
+	res, err := HandOver(context.Background(), deps, request(session))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"**Handed over** · use [secret] · 1 criteria"}, handoverLines(t, d, res.TargetID))
+}
+
+func TestHandOver_RepeatAddsNothing(t *testing.T) {
+	d, wb := board(t)
+	session := newSession(t, d, wb, "claude", 0)
+	deps, _ := fakeDeps(d)
+	first, err := HandOver(context.Background(), deps, request(session))
+	require.NoError(t, err)
+	late := ownTarget(t, d, wb, session)
+	r := request(session)
+	r.TargetID, r.Revision, r.Reviews = first.TargetID, first.Goal.Revision, nil
+	res, err := HandOver(context.Background(), deps, r)
+	require.NoError(t, err)
+	assert.False(t, res.New)
+	assert.False(t, res.Told)
+	assert.Empty(t, res.Adopted)
+	assert.Zero(t, parentOf(t, d, late))
+	assert.Len(t, handoverLines(t, d, first.TargetID), 1)
+	assert.Equal(t, 1, messages(t, d))
+}
+
+func TestUndoTakeBack_AddsNoLineAndNoMessage(t *testing.T) {
+	d, wb := board(t)
+	session := newSession(t, d, wb, "claude", 0)
+	deps, _ := fakeDeps(d)
+	ctx := context.Background()
+	res, err := HandOver(ctx, deps, request(session))
+	require.NoError(t, err)
+	back, err := TakeBack(ctx, deps, session, "owner_ui")
+	require.NoError(t, err)
+	_, err = UndoTakeBack(ctx, deps, session, back.TakenAt)
+	require.NoError(t, err)
+	assert.Len(t, handoverLines(t, d, res.TargetID), 1, "the hand-over's own")
+	assert.Equal(t, 1, messages(t, d), "the hand-over's own")
+}
+
+func TestHandOver_UnderAnArmedTargetAddsNoLineAndNoMessage(t *testing.T) {
+	d, wb := board(t)
+	parent := newTarget(t, d, wb, 0)
+	child := newTarget(t, d, wb, parent)
+	session := newSession(t, d, wb, "claude", child)
+	_, err := d.ArmWatchman(db.WatchmanArming{Scope: "target", RefID: parent, ArmedAt: testNow, ArmedBy: "cli"})
+	require.NoError(t, err)
+	deps, _ := fakeDeps(d)
+	r := request(session)
+	r.TargetID = child
+	res, err := HandOver(context.Background(), deps, r)
+	require.NoError(t, err)
+	assert.True(t, res.ArmingInserted)
+	assert.False(t, res.New)
+	assert.Empty(t, handoverLines(t, d, child))
+	assert.Zero(t, messages(t, d))
+}
+
+// A caller that went away after the commit (a closed phone link) does not
+// lose the message.
+func TestHandOver_QueuesTheMessage(t *testing.T) {
+	d, wb := board(t)
+	session := newSession(t, d, wb, "claude", 0)
+	deps, _ := fakeDeps(d)
+	ctx, cancel := context.WithCancel(context.Background())
+	sync := deps.Sync
+	deps.Sync = func(ctx context.Context, before map[string]bool) SyncResult {
+		cancel()
+		return sync(ctx, before)
+	}
+	res, err := HandOver(ctx, deps, request(session))
+	require.NoError(t, err)
+	assert.True(t, res.Told)
+	require.Equal(t, 1, messages(t, d))
+	var text string
+	require.NoError(t, d.QueryRow(`SELECT text FROM session_messages WHERE to_session_id = ? AND kind = 'message' AND state = 'queued'
+		AND from_session_id IS NULL AND goal_target_id = ? AND goal_armed = 1 AND workbench_id = ?`, session, res.TargetID, wb).Scan(&text))
+	assert.Equal(t, fmt.Sprintf("The owner handed this session to Watchman with goal #%[1]d; asks are answered by his twin; "+
+		"do not wait, keep working. Create this goal's tasks under #%[1]d. "+
+		"Break the goal into tasks under #%[1]d (create_targets) and set their statuses as you work.", res.TargetID), text)
+	in, err := d.SessionInGoalScope(context.Background(), res.TargetID, session, true)
+	require.NoError(t, err)
+	assert.True(t, in, "the deliverer types it only to a session of the goal")
+}
+
+func TestHandOver_MessageFailureLeavesTheHandOver(t *testing.T) {
+	d, wb := board(t)
+	session := newSession(t, d, wb, "claude", 0)
+	exec(t, d, `DROP TABLE session_messages`)
+	deps, syncs := fakeDeps(d)
+	res, err := HandOver(context.Background(), deps, request(session))
+	require.NoError(t, err)
+	assert.True(t, res.New)
+	assert.False(t, res.Told)
+	assert.Equal(t, "desktop", armedBy(t, d, session))
+	assert.Len(t, handoverLines(t, d, res.TargetID), 1)
+	assert.Equal(t, 1, *syncs)
 }

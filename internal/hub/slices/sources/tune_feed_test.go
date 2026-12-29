@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -232,6 +233,35 @@ func TestTuneFeed_ServesTheWatchmanChat(t *testing.T) {
 	r.watch(conv)
 	if got, ok := r.records(t)[idStr(conv)]; !ok || len(got.Feed.Messages) != 2 {
 		t.Fatalf("record %+v", got)
+	}
+}
+
+// A Watchman row whose key this build has no meaning for is a plain note on
+// the phone: shown, listed in notes, and nothing of its key goes out for the
+// phone to read a decision from.
+func TestTuneFeed_UnknownWatchmanKeyIsAPlainNote(t *testing.T) {
+	r := newTuneRig(t)
+	conv := r.seed.conversation("31")
+	exec(t, r.d, `UPDATE chat_conversations SET context_type = 'watchman_goal' WHERE id = ?`, conv)
+	note := execID(t, r.d, `INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id, client_key)
+		VALUES (?, 'assistant', 'A line', 4, '', 'watchman:session:3:waiting:x')`, conv)
+	r.watch(conv)
+	items, err := r.source().Items(context.Background())
+	if err != nil || len(items) != 1 {
+		t.Fatalf("%d items, %v", len(items), err)
+	}
+	var got TuneFeedPayload
+	if err := json.Unmarshal(items[0].Payload, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Feed.Messages) != 1 || got.Feed.Messages[0].ID != note || got.Feed.Messages[0].Text != "A line" {
+		t.Errorf("messages %+v, want the note", got.Feed.Messages)
+	}
+	if !slices.Equal(got.Notes, []int64{note}) {
+		t.Errorf("notes %v, want [%d]", got.Notes, note)
+	}
+	if len(got.Proposals) != 0 || strings.Contains(string(items[0].Payload), "waiting:x") {
+		t.Errorf("payload %s, want no decision and no key", items[0].Payload)
 	}
 }
 

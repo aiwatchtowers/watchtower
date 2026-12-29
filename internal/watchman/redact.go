@@ -79,6 +79,11 @@ func Clip(s string, limit int) string {
 	return strings.TrimRight(string(r[:limit-1]), " ") + "…"
 }
 
+// OneLine is s redacted, on one line, at most limit runes.
+func OneLine(s string, limit int) string {
+	return Clip(strings.Join(strings.Fields(Redact(s)), " "), limit)
+}
+
 // ItemQuestionLimit caps a work item's question (watchman_items.question).
 const ItemQuestionLimit = 2048
 

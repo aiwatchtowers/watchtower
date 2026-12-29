@@ -27,6 +27,7 @@ import (
 	"watchtower/internal/kb"
 	"watchtower/internal/reviewdiff"
 	"watchtower/internal/tools"
+	"watchtower/internal/watchmangoal"
 	"watchtower/internal/workbenchcheck"
 	"watchtower/internal/workbenchmethod"
 )
@@ -410,18 +411,7 @@ func briefInstructionsSlot(database *db.DB, workbenchID int64, stderr io.Writer)
 	return instructions.BriefSlot(t)
 }
 
-// briefWatchmanLineText is the spec's line for a session the owner handed to
-// Watchman; goal is the unreached goal target over the session's target, 0 for
-// none.
-func briefWatchmanLineText(goal int64) string {
-	if goal == 0 {
-		return "The owner handed this session to Watchman; asks are answered by his twin; do not wait, keep working."
-	}
-	return fmt.Sprintf("The owner handed this session to Watchman with goal #%[1]d; asks are answered by his twin; "+
-		"do not wait, keep working. Create this goal's tasks under #%[1]d.", goal)
-}
-
-// briefWatchmanLine is briefWatchmanLineText while the brief's own session is
+// briefWatchmanLine is watchmangoal.HandedOverText while the brief's own session is
 // armed (arming is the delegation); "" when it is not, when the session is
 // not of this agent and workbench, or when the arming read fails. A failed
 // goal read leaves the goal out. Both are logged to stderr, the hook's log,
@@ -457,7 +447,7 @@ func briefWatchmanLine(database *db.DB, workbenchID, sessionID int64, agent stri
 		fmt.Fprintf(stderr, "watchtower: workbench %d brief: watchman goal: %v\n", workbenchID, err)
 		goal = 0
 	}
-	return briefWatchmanLineText(goal)
+	return watchmangoal.HandedOverText(goal)
 }
 
 // joinBriefLines joins the non-empty parts with newlines.
