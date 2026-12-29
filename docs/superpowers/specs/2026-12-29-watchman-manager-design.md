@@ -1,6 +1,6 @@
 # Watchman the manager: it reads everything, acts on its timer, knows the tasks and runs sessions in parallel
 
-**Board:** #3950 (parts #3951, #3952, #3953, #3954). **Size:** a large project (Go, two settings pickers in Swift, docs, inventory). **Builds on** #3907 (`feature/watchman-live-handover`): the code branch is cut from main after #3907 is merged. **Amends** AGENT-04 and the check-in contract of `docs/features/watchman.md`; WATCHMAN-01…09 keep their text.
+**Board:** #3950 (parts #3951, #3952, #3953, #3954, #3982). **Size:** a large project (Go, two settings pickers and the Watchman panel in Swift, the iPhone screen, docs, inventory). **Mockup of Part 5:** `docs/design/mockups/watchman-manager/` (approved, ask #3402). **Builds on** #3907 (`feature/watchman-live-handover`): the code branch is cut from main after #3907 is merged. **Amends** AGENT-04 and the check-in contract of `docs/features/watchman.md`; WATCHMAN-01…09 keep their text.
 
 ## Why
 
@@ -11,6 +11,7 @@ The owner hands work to Watchman and expects a manager. Today Watchman is a repo
 3. **It does not know the tasks.** The owner types the goal. The draft is one light model call over a title and the first prompt. Nothing reads the session's plan or targets.
 4. **One live session per goal.** The start path refuses a second session, the drive lets the agent pick the task, and a sub-session with no target is outside Watchman.
 5. **It does not use the agent bus.** Sessions under one goal talk in `target:<id>` channels and share resources through claims. Watchman reads neither.
+6. **The panel does not tell the truth.** A live run on another install (a goal with three sub-sessions, the tasks under a different target) took the owner an hour to get a task list. The panel showed an empty plan with no reason, lines to the agent that looked delivered and were not, a long test run reported as a stall, verdicts older than the plan, and a merge rule wider than the owner's instruction. And the panel, the session's button and the iPhone count criteria as progress, though a criterion is met only at the end.
 
 ## Goals
 
@@ -21,8 +22,10 @@ Watchman is one **observer and coordinator** of the sessions under a goal. It wr
 3. At the hand-over it learns the tasks from the session and the plan, and the chat lists every task it took under control.
 4. It runs up to three sessions of a goal at once, one leaf each, and closes each after its merge.
 5. It hears the goal's channels, speaks there, and sees claims.
+6. The panel, the session's button and the iPhone show tasks as the progress and "Done when" as Watchman's acceptance list.
+7. What Watchman says about a session is read from data: where the tasks are, whether its line arrived, what the session answered, whether it works or is stalled, what it may merge.
 
-**Not in scope:** a new chat control or sheet field; Watchman editing code or running commands; reading another workbench; a change of the twin's decisions on asks and permissions; a new arming scope; the judge; relevance.
+**Not in scope:** a new chat control or sheet field; Watchman editing code or running commands; reading another workbench; a change of the twin's decisions on asks and permissions; a new arming scope; relevance; a "met" button for the owner (D25). The judge changes only as 5.5 and 5.6 say.
 
 **Would make this a failure:** an action in a check-in on a session that is not armed; a hard limit passed through the chat that the twin would park; two sessions on one task; a check-in that spends a model call when nothing changed; a hand-over that fails because of a new step outside its transaction.
 
@@ -53,6 +56,16 @@ Watchman is one **observer and coordinator** of the sessions under a goal. It wr
 | D21 | A check-in turn makes at most 10 acting calls, and at most one per tool and subject (a session, an ask, a channel) | this spec — the owner sees it here |
 | D22 | A check-in does not read the knowledge base (mail, Slack, documents): the one place where the timer's turn has fewer reads than the owner's turn. It starts a session only from a target, with a brief built by Go | this spec, a safety bound of 2.6 — the owner sees it here |
 | D23 | `session_work` asks GitHub for the PR's state, checks and review comments; when that fails it returns the stored rows and says they are old | this spec, from D3 — the owner sees it here |
+| D24 | Tasks are the progress; "Done when" is Watchman's acceptance list. The panel's top bar, the session's button, the counters line and the iPhone count tasks; the criteria count stays only beside "Done when" | conversation ("критерии это приемка вочмена. Но сейчас они нам показываются как прогресс"; "вот это еще надо передаелать - оно от критериев"), ask #3402 |
+| D25 | A criterion that no commit, test, file, review or task can show is marked for rewriting, and Watchman proposes a wording. The owner gets no "met" button; the judge stays the only writer of verdicts | ask #3402 (mockup state 2a; the session's decision #885) |
+| D26 | When the sessions of a goal work on tasks under another target, the panel names that target, and Watchman moves it under the goal: by itself in the start turn when the target is top-level, through a card otherwise | ask #3402 (mockup state 1) |
+| D27 | A line to an agent has a visible state: waiting with its reason, delivered, or not delivered with its reason. Watchman says "delivered" only when the row says so | ask #3402 (mockup state 4), the owner's incident report |
+| D28 | Watchman reads the session's last replies itself. It never asks the owner to paste a session's answer and never sends the owner to open a session it holds | the owner's incident report |
+| D29 | "Stalled" comes only from the stall watch. An open tool call is shown with its duration, and a check-in does not restart a session that works | ask #3402 (mockup state 3), the owner's incident report |
+| D30 | The judge runs again when the set of tasks under the goal changes, and logs an event only when a verdict or its evidence changes | ask #3402 (mockup state 2b), the owner's incident report |
+| D31 | A decision the owner states in the Watchman chat is recorded with his words and counted in Decisions | ask #3402 (mockup state 5) |
+| D32 | A goal may carry a merge rule narrower than the project's; the merge step obeys the narrower one. Watchman may narrow it from the owner's instruction; only the owner widens it | ask #3402 (mockup state 6), the owner's incident report |
+| D33 | The links from a criterion to its tasks are written by Watchman (start turn and later), not by the owner; the panel has no control for them | this spec, from D24 and "prefer simple designs" — the owner sees it here |
 
 ## Part 1 — it reads everything (#3951)
 
@@ -274,6 +287,130 @@ In the twin pass, for an armed session: its leaf is `done`, the merge step has v
 
 Failure — the process stops between stop and close: the next pass finds a stopped session that still meets the rule and closes it. The step is repeatable.
 
+## Part 5 — the panel tells the truth (#3982)
+
+Mockup: `docs/design/mockups/watchman-manager/index.html`, states 1–8. Three migrations follow the plan's last one. Every new data field travels the same hops as today's progress: `watchmangoal.Progress`, the CLI JSON (`cmd/watchman_progress.go`), the hub slice (`internal/hub/slices/sources/watchman_progress.go`), the Desktop and Kit models. The Stream Deck shows no criteria count today (no match in `streamdeck/src`), so it does not change.
+
+### 5.1 Tasks under another target (D26)
+
+Today `progress.go` counts the leaves under the goal's target only. A session that works on tasks of another target leaves the plan empty.
+
+Go computes **tasks elsewhere** for a goal: take every target a session of the goal's session tree is bound to (`terminal_sessions.target_id`, `terminal_session_targets`) that is outside the goal's subtree; for each, walk up to the highest ancestor whose subtree does not hold the goal's target; keep it when it has at least one open leaf. At most three, ordered by open leaves. `Progress.Elsewhere []ElsewhereTarget{TargetID, Title, OpenLeaves, TopLevel}`.
+
+- **Panel:** the header "The tasks are elsewhere" with one `◈` row per target ("#88 Export pipeline · 22 tasks") above "In work", and the note "The session works there. Watchman moves it under the goal."
+- **Data block:** `tasks_elsewhere` with the same rows, in every turn.
+- **The move:** `update_target` on the Watchman surface (3.4) accepts `parent_id` = the goal's target for a target that is in `tasks_elsewhere` at the time of the call. In the start turn and in the owner's turn it acts when `TopLevel` is true. In a later check-in, and for a target that has a parent (the owner placed it), it files a card. Nothing else about 3.4 changes: a move out of the subtree is still refused.
+- After the move the leaves are the goal's tasks: 3.3 rewrites the "under control" line and 5.5 makes the judge due.
+
+Failure: the turn dies after the move and before the reply — the rerun finds the target under the goal, `tasks_elsewhere` is empty, and the second call is refused as "already under the goal" (no error to the owner). The target is deleted or moved by the owner between the read and the call — the check runs inside the write transaction and refuses. Writers of `targets.parent_id`: the owner (app, CLI), a session's agent (`update_target`), and now Watchman for this one case; each is one row update, the last one wins, and the board's history records it. Watchman never moves a target that is not bound to a session of its goal.
+
+Tests: `TestProgress_ElsewhereNamesTheBoundTarget` (leaves bound, the group named, count of open leaves); `…ElsewhereIsEmptyInsideTheSubtree`; `…ElsewhereStopsBelowASharedAncestor` (goal and tasks under one umbrella: the sibling is named, not the umbrella); `TestWatchmanBoard_AdoptsATopLevelTarget` (start turn: acts; later check-in: a card; a target with a parent: a card; a target not in the list: refused; a rerun: refused, no second write).
+
+### 5.2 The state of a line to an agent (D27)
+
+`watchman_agent_line` puts a row into `session_messages`; the deliverer (`internal/sessionmsg/delivery`) pastes it when `sessionline.Gate` lets it. While the gate holds, the row stays `queued` and the reason lives only in the deliverer's memory. The tool answers "Queued", the action shows `applied`, and nothing later says what happened. In the live run three lines waited behind a session in a long run; the cause was not reproduced, and the design below makes it visible either way.
+
+- **Migration:** `session_messages.hold_reason TEXT NOT NULL DEFAULT ''`. The deliverer writes it when the gate's reason differs from the stored one (not on every 2 s tick) and clears it at delivery or failure. Values: the gate's own (`agent_busy`, `needs_approval`, `prompt_has_text`).
+- **Tool result:** "Queued for #N, not delivered yet" with the message id. The action row keeps that id.
+- **Data block:** `lines` — Watchman's lines to the goal's sessions that are not delivered, or changed state since the previous turn: session, state, minutes waiting, reason. At most 10.
+- **Prompt rule (chat and check-in):** "A line is delivered only when `lines` says so. Do not send the same request again while one waits; read the reason."
+- **Chat card:** the card of a `watchman_agent_line` action reads the message row and shows "waiting: the agent is in a long run", "delivered 12:31" or "not delivered: the session is closed" in place of "applied".
+- **Panel:** one line under the task or the root session when a line waits 5 min or more, or failed in the last 24 h and no later line to that session was delivered: "Watchman's line waits 11 min: the agent is in a long run" / "Watchman's line was not delivered: the session is closed".
+
+Failure: the daemon restarts — the deliverer's memory is empty, the column is not; the first tick computes the same reason and writes nothing. The session closes while a line waits — the deliverer fails the row with its existing reason, and `hold_reason` is cleared in the same update. The row expires (`QueuedLifetime`) — `failed`, reason as today. Writers of `session_messages.state` and `hold_reason`: the deliverer only (one process, one goroutine per tick); the sender only inserts.
+
+Tests: `TestHeldLineStoresItsReason` (busy agent: `queued` + `agent_busy`; the turn ends: `delivered`, reason empty); `TestHoldReasonWrittenOnceWhileUnchanged` (many ticks, one write); `TestHoldReasonSurvivesRestart` (a new deliverer, no write); `TestWatchmanData_LinesListWaitingAndFailed`; `TestAgentLineResult_SaysNotDeliveredYet`; a Swift test of the card and panel texts for the three states.
+
+### 5.3 The session's replies (D28)
+
+Watchman can message a session and cannot read the answer; 3.2 gives it one reply in the start turn only.
+
+- **New read `session_replies(session_id, limit)`** on the Watchman surface: the last `limit` (1–5, default 3) text replies of the session's agent, newest first, each cut to 2000 runes, with its time. The session must be in the goal's session tree (`InGoalSessionTreeTx`). It reads the session feed, the same reader 3.2 uses for `session_reply`, with the feed's redaction; the result is fenced like every read of the surface (2.6).
+- **Data block:** `last_reply` (300 runes and its time) for each armed session of the goal, in every turn.
+- The target's description is read with `get_target`, mounted by Task 1.
+- **Prompt rule:** "Read a session's answer with `session_replies`. Never ask the owner to paste a session's text. Never tell the owner to open a session you hold."
+
+Failure: no transcript yet, or an agent kind without one — the tool answers "no reply text can be read for #N" (not an error), `last_reply` is absent. The session is outside the tree — refused. A reply is untrusted text: it is fenced, and the bounds of 2.6 hold (a reply cannot start a session or widen a tool).
+
+Tests: `TestSessionReplies_NewestFirstCutAndFenced`; `…OutsideTheGoalTreeRefused`; `…NoTranscriptIsNotAnError`; `TestWatchmanData_LastReplyPerArmedSession`; the prompt test pins the rule.
+
+### 5.4 Working or stalled (D29)
+
+`Activity` (the agent's open tool call) is already read for the panel. It has no start time, and nothing ties the word "stalled" to the stall watch.
+
+- `Activity.Since` — the start of the open call, from the feed's live action; `TaskProgress.NowSince`. The panel's second line of a task reads "Running tests · 14 min" (the existing `WatchmanPanelPlan.Row.note`; a blocked task keeps its own note). Under a minute no duration is shown.
+- `TaskProgress.Stalled` — true only when `watchman_stalls` holds a parked row for the task's session; the panel shows "Stalled: no step for 12 min · restarted at 12:31" from that row.
+- **Data block:** per session `now`, `now_for_min`, `stalled`. **Prompt rule:** "Call a session stalled only when `stalled` is true. A long tool call is work."
+- **A check-in's `restart_session`** is refused for a session with an open tool call or a running turn and no parked stall: "#N is working (tests, 14 min), not stalled". The owner's own turn is not limited.
+
+Failure: the activity cannot be read — `Activity` is zero as today, no duration, and the refusal falls back on the session-state row (a running turn). The call ends between the read and the restart — the restart is refused once and the next slot decides again. A tool call that hangs for hours is shown with its duration and is not restarted by a check-in: a v1 limit; the stall watch's own rules are unchanged.
+
+Tests: `TestProgress_NowCarriesItsStart`; `TestProgress_StalledOnlyFromAParkedRow`; `TestCheckin_RestartRefusedWhileTheSessionWorks` (open call: refused; parked stall: acts; owner's turn: acts); Swift tests of the note texts.
+
+### 5.5 The judge follows the plan (D30)
+
+The judge becomes due when a sub-target goes `done`/`dismissed`, a review round ends, the agent idles, or the criteria are edited. A target created under the goal or moved into it triggers nothing, so verdicts stayed "the task list is empty" after the tasks arrived. And every run that rewords `why` logs an event.
+
+- `judge_due_at` is also set (the same up-the-tree statement as the status trigger in `internal/db/watchman_judge.go`) when a target is created under a goal's subtree, and when `parent_id` changes — for the old and the new ancestors. The 2 min delay folds a batch of 22 creates into one run.
+- `writeVerdict` logs an event only when the verdict or the set of evidence refs changes. A reworded `why` updates the row and logs nothing.
+
+Failure: the write of the target commits and the trigger is part of the same transaction, so neither exists without the other. A run in progress when the trigger fires: `TestJudge_TriggerMidRunStaysDue` already pins that the goal stays due. Writers of `judge_due_at`: the triggers (earliest time wins: they only move it earlier) and the judge loop (clears it at the run's end unless a trigger came mid-run).
+
+Tests: `TestWatchmanGoalsDueOnNewTask`; `…DueOnReparent` (both ancestors); `TestJudge_RewordedWhyLogsNoEvent`; `TestJudge_ChangedEvidenceLogsAnEvent`.
+
+### 5.6 "Done when" is acceptance; tasks are the progress (D24, D25, D33)
+
+Why criteria light up late or never: they are drafted before a plan exists and worded for the whole goal; nothing checks that a criterion can be proven; and the panel, the button and the counters put their count first.
+
+**Links.** Migration: table `watchman_criterion_tasks(criterion_id REFERENCES watchman_criteria ON DELETE CASCADE, target_id REFERENCES targets ON DELETE CASCADE, PRIMARY KEY (criterion_id, target_id))`. New tool `watchman_criterion_tasks(criterion, target_ids)` on the Watchman surface: replaces the links of one criterion (by its position) in one transaction; every target must be a leaf of the goal's subtree; at most 30. It changes no text, no verdict and no `revision`. It acts in the start turn, the owner's turn and a check-in (inside the budget of D21, one call per criterion). `SetTx` (a goal write replaces the criteria) copies the links of a criterion whose text is unchanged. The start-turn rules (3.2) gain: "for each criterion name the tasks that deliver it"; the data block lists criteria with no link.
+
+Today's `Serves` (derived from the judge's evidence after the fact) stays for the task detail; the panel's count reads the links.
+
+**The panel (mockup states 2, 2a, 7, 8):**
+
+| Place | Today | After |
+|---|---|---|
+| Top of the panel (`WatchmanProgressBars`) | "0 of 3 criteria" and its bar, then tasks | one bar "7 of 10 tasks" and the Working chip |
+| "Done when" header | "Done when" | "Done when · 1 of 3" |
+| An open criterion with links | "open ›" | "2 of 3 tasks ›", second line "Waits for 8 · Table of sent items" (the first unmerged linked task in board order) |
+| All its tasks merged, verdict open | "open ›" | "all tasks merged ›", second line "Being checked now" |
+| Not met | reason | "not met ›" and the reason, as today |
+| An open criterion with no link | "open ›" | unchanged |
+| Session's button (`WatchmanArmingCopy.stripGoal`) | "Watchman · 0/3 · 10 h" | "Watchman · 7/10 tasks · 10 h"; no tasks: "Watchman · 10 h"; reached: "Watchman · goal reached" |
+| Counters line (`WatchmanSessionCopy.counters`) | "2/5 criteria · 4/7 tasks merged · …" | starts with tasks; no criteria count |
+| iPhone list row and detail (`WatchmanPhoneText`, `WatchmanDetailView`) | "1 of 3 criteria · 1 of 4 tasks" | "1 of 4 tasks"; the criteria count beside "Done when" on the detail screen; the spoken text starts with tasks |
+
+`WatchmanArmedState.Progress` gains `merged` and `tasks`. "Goal reached" keeps its rule: every criterion met and every task finished.
+
+**A criterion nothing can show (D25).** The judge's answer gains `checkable` per criterion; `false` means no commit, test, file, review or target could settle it. Migration: `watchman_criteria.uncheckable INTEGER NOT NULL DEFAULT 0`, written by the judge in the same update as the verdict (which stays `open`), reset by an edit of the criterion like the verdict. The panel shows the mark `!`, "rewrite ›" and "No test, review or task can show this. Watchman proposes a wording." The data block carries the mark; Watchman's next turn proposes the new text through `watchman_goal_set` (a card after the start turn, D20). The draft prompt (`defaultWatchmanDraft`) and the start-turn rules gain one sentence: each criterion names one deliverable and can be shown by a commit, a test, a file, a review or a task. A goal with such a criterion is not reached until it is rewritten; the panel says so in that row.
+
+Failure: a goal write between the read of the criteria and the link write — the tool addresses the criterion by position and by the `revision` it read, and a stale revision is refused ("the goal changed; read it again"). A linked task is dismissed or moved out of the subtree — the read joins through the subtree, the link no longer counts, and the cascade removes it when the target is deleted. The judge's answer lacks `checkable` (an old prompt override) — treated as true. Writers of the links: the tool, `SetTx`'s copy, the cascades; one transaction each, the last one wins. Writers of `uncheckable`: the judge, and the edit reset of `SetTx`; an edit that lands mid-run wins, as it does for the verdict today (the judge writes with `WHERE id = ? AND target_id = ?` on a row the edit replaced).
+
+Tests: `TestCriterionTasks_ReplaceAndScope` (a target outside the subtree, a non-leaf, a stale revision: refused; 31 targets: refused); `TestSetTx_KeepsLinksOfUnchangedText`; `TestProgress_CriterionCountsItsLinkedTasks` (2 of 3, the waiting task; all merged; no link); `TestJudge_UncheckableIsStoredAndStaysOpen`; `TestWATCHMAN07_EditResetsVerdict` gains the mark; `TestWATCHMAN07_OnlyJudgeWritesVerdicts` gains the column; the draft and judge prompt tests on both providers; Swift: the bar, the header, each criterion meta, `stripGoal` in its three forms, `counters`; iPhone: the row, the detail, the spoken text.
+
+### 5.7 The owner's decisions in the chat (D31)
+
+"Do all tasks, keep task 8", said to Watchman and passed to the session, is nowhere in Decisions: the count reads `watchman_items` only.
+
+New tool `watchman_decision_record(decision, owner_quote)` on the Watchman surface, in the owner's turn only (a check-in has no owner words: refused). Go checks that `owner_quote` is a substring of the owner's message of this turn, then writes a `session_decisions` row (`decided_by = 'owner'`, `target_id` = the goal's target, `owner_quote`); the same decision text for the same target is returned, not written twice. `Progress.Decisions` adds the goal subtree's rows of `decided_by = 'owner'` written by this tool; the panel row reads "You: do all tasks, keep task 8", and today's timeline gets the event. The chat rules gain: "When the owner decides something about the work, record it."
+
+Failure: the quote is not in the owner's message — refused, nothing written (a session's text or a fenced read cannot mint an owner decision). The turn dies after the write — the rerun returns the stored row. Writers of `session_decisions`: sessions (`record_decision`), and now this tool; rows are append-only, so there is no race to win.
+
+Tests: `TestDecisionRecord_QuoteMustBeTheOwnersWords`; `…RefusedInACheckin`; `…SameDecisionOnce`; `TestProgress_CountsOwnerChatDecisions` (and `TestProgress_OwnerMergeIsNoDecision` stays green); a Swift test of the row text.
+
+### 5.8 The merge rule of a goal (D32)
+
+The project's `auto_merge` said "all" while the owner's instruction said only he merges into main; only the prompt held Watchman back.
+
+- **Migration:** `watchman_goals.merge_cap TEXT NOT NULL DEFAULT '' CHECK (merge_cap IN ('', 'umbrella', 'off'))`.
+- **Effective mode** = the narrower of the project's `auto_merge` and the cap of the nearest goal up the tree (`off` < `umbrella` < `all`; an empty cap changes nothing). The three readers of `mergeModeFor` (`goal_reached.go`, `twin_guard_merge.go`, `merge_owner.go`) read it for the item's target. A read error counts as `off`.
+- **Writer:** `watchman_instruction_set` gains the optional `merge_cap`. A narrower value acts at once in any turn; a wider or empty value is accepted only in the owner's turn and files a card. The chat rules gain: "When the instruction limits what you may merge, set `merge_cap` to match."
+- **Panel:** "Merging" shows the effective mode: "Watchman merges tasks, I merge into main" with the note "Your rule for this goal. The project allows more."
+
+Failure: the cap narrows while a merge job runs — the job reads the effective mode in the transaction that claims the merge, so a merge not yet claimed is left to the owner and one already claimed finishes. The goal row is deleted (hand-back) — no cap, the project's mode applies, and nothing is armed to use it. Writers of `merge_cap`: Watchman's tool and the owner's confirmed card; one conditional update each, and the narrower write never needs the owner.
+
+Tests: guard `TestWATCHMAN01_GoalCapNarrowsTheMerge` (project `all`, cap `umbrella`: a merge into the default branch is left to the owner and the guard hook denies it; cap `off`: every merge); `TestMergeCap_NarrowActsWidenIsACard`; `…WidenRefusedInACheckin`; `…ReadErrorMeansOff`; `…NearestGoalWins`; the Swift test of the Merging line.
+
 ## Contracts and guard tests
 
 **Fail and are rewritten (the owner approves the new assertions by approving this spec):**
@@ -289,8 +426,18 @@ Failure — the process stops between stop and close: the next pass finds a stop
 | `TestCheckinRules_PromiseOnlyWhatTheToolsDo` (`internal/watchmangoal/checkin_prompt_test.go`) | pins "each files a card…", forbids "act" | pins the sentences of 2.4; still forbids a promise the tools do not keep |
 | the one-live tests of `internal/watchmanact` (`TestStart_OneLivePerTarget`, `…SecondLiveSessionBlocksARestart`, `…SiblingLeafLiveBlocksRestart`, `…LiveInArmedChildBlocksParent`, `TestDrive_NoStartWhileASessionLives`, `…NestedArmedTargetsDriveOnce`, `…TwoPassesAtOnceStartOnce`, `TestDrive_NoStartWhileMergePending`, the three of `fixstart_test.go`) | refuse at one live session | refuse at three; each keeps its case at the limit; "two passes at once" still gives one start per leaf |
 | `internal/db/watchman_checkin_test.go:90` | default `2h`, six values | default `30m`, eight values |
+| `TestWATCHMAN07_EditResetsVerdict`, `TestWATCHMAN07_OnlyJudgeWritesVerdicts` | verdict, why, evidence | **not weakened:** each gains the `uncheckable` column (reset by an edit; written only by the judge) |
+| `TestProgress_ReadsOnlyTheSubtree` (`internal/watchmangoal`) | tasks only from the subtree | stays; `Elsewhere` is a separate field and adds no task to the count |
+| `TestProgress_DecisionsAndCorrections` | counts `watchman_items` | also counts the owner's chat decisions of 5.7; the old cases keep their numbers |
+| The `stripGoal` cases of `WatchmanArmingTests.swift` | "Watchman · 3/12 · 2 h" | the three forms of 5.6 |
+| `WatchmanPanelPlanTests.swift` (`criteriaSentence`, panel rows) | criteria sentence first | the header count and the metas of 5.6; `criteriaSentence` stays for VoiceOver of "Done when" |
+| `WatchmanListBlockTests.swift` (iPhone: `row.counts`, `row.spoken`, `criteriaValue`) | "1 of 3 criteria · 1 of 4 tasks" | "1 of 4 tasks"; spoken text starts with tasks; `criteriaValue` stays for the detail screen |
+| The narrow-surface tests above (`TestNarrowSurfaces_Pinned`, `TestAgent04_…`, `TestChatMode_…`, `TestOrchestratorTools_SeedEqualsWriteTools`) | the list of 1.1 | the list of 1.1 plus `session_replies`, `watchman_criterion_tasks`, `watchman_decision_record` |
+| The judge event tests of `internal/watchmanact` | an event per changed `why` | an event per changed verdict or evidence |
 
 **Stay green, checked in the plan's last task:** `TestAskOnly_FilesCardDespiteExecuteTrust`, `TestWATCHMAN01_*`, `TestWATCHMAN04_*`, `TestWATCHMAN06_NoActingImports`, `TestWATCHMAN07_*`, `TestWATCHMAN08_*`, `TestWATCHMAN09_*`, `TestMCP_NoWatchmanSettingsWrite`, `TestResultsFenced_Watchman*`, `TestProj12_*`, `TestBGAI01_*`, `TestLIVE01_*`, `TestChatMessageInserts_AllLink` (the new chat lines go through the linked insert), `TestStartFromGoal_SubSessionLimits`.
+
+**Inventory, Part 5:** AGENT-04's list gains the three tool names of Part 5. WATCHMAN-07 gains "and its `uncheckable` mark". WATCHMAN-01 gains "a goal's `merge_cap` narrows what Watchman merges; only the owner widens it". The `TestWATCHMAN01_*` merge tests stay green with an empty cap.
 
 **Inventory:** AGENT-04's paragraph "The Watchman chat's narrow set" gets the new list and keeps "no built-in, no folder mount, no Quick Connection, no connector, no `get_action`; a new name needs the owner's approval". WATCHMAN-01 gains "the chat's session tools use the same limit list". A new entry WATCHMAN-10: "a check-in acts only on armed sessions, inside the hard limits and the bounds of 2.6, at most ten times a turn; after the start turn the goal and the instructions change only by a card". Each has a guard test named `Test<Module>NN_…`.
 
@@ -326,7 +473,18 @@ Each task runs in its own worktree from the umbrella branch and names its packag
 | 22 | The `merge:` claim line in the brief and the 10 min release | 4.5 | brief text; sweep releases after 10 min without a run and not before | none |
 | 23 | Close after the merge | 4.6, D17 | closed when all four conditions hold; kept with a live child, unmerged work or a shared worktree; stop-then-crash closes on the next pass; a close against a running `finish_session` is a no-op | 18 |
 | 24 | Docs, inventory entries, the "stay green" list run once | Contracts | the guard tests named above | all |
+| 25 | Tasks elsewhere: the read, the data field, the move through `update_target` | 5.1, D26 | the four tests of 5.1 | 16 |
+| 26 | Migration `session_messages.hold_reason`; the deliverer stores it; `lines` in the data; tool result; prompt rule | 5.2, D27 | the Go tests of 5.2; schema tests | none |
+| 27 | `session_replies`; `last_reply` in the data; the prompt rule | 5.3, D28 | the tests of 5.3 | 1, 14 |
+| 28 | `Activity.Since`; `Stalled` from the parked row; a check-in's restart refused for a working session | 5.4, D29 | the Go tests of 5.4 | 7 |
+| 29 | Judge due on a new or moved task; an event only on a changed verdict or evidence | 5.5, D30 | the four tests of 5.5 | none |
+| 30 | Migration (`watchman_criterion_tasks`, `watchman_criteria.uncheckable`, the tool's seed row); `watchman_criterion_tasks`; `SetTx` keeps links; the judge's `checkable`; the draft and start-rule sentences; the progress fields | 5.6, D24, D25, D33 | the Go tests of 5.6; the two WATCHMAN-07 guards with the new column; prompt tests on both providers; schema tests | 7, 14 |
+| 31 | The panel on the Mac: the task bar, "Done when" header and metas, the rewrite row, the task's second line, the line state, "The tasks are elsewhere", the card of an agent line | 5.1, 5.2, 5.4, 5.6 | `WatchmanPanelPlanTests` and the copy tests named in 5.2, 5.4, 5.6; `make desktop-shots` of the panel compared with the mockup | 25, 26, 28, 30 |
+| 32 | The session's button, the counters line, the iPhone row and detail | 5.6, D24 | the `stripGoal` cases; `counters`; `WatchmanListBlockTests` | none |
+| 33 | `watchman_decision_record` (with its seed row); Decisions count; the panel row | 5.7, D31 | the tests of 5.7 | 7 |
+| 34 | Migration `watchman_goals.merge_cap`; `watchman_instruction_set` param; the effective mode in the three readers; the Merging line | 5.8, D32 | the tests of 5.8, the new WATCHMAN-01 guard | none |
+| 35 | Docs, guide page, inventory text of Part 5, the "stay green" list run once more | Contracts | the guard tests named above | 25–34 |
 
 ## Questions for the owner
 
-None open. Ask #3392 answered: check-in every 30 min (D11), the live limit is a project setting (D13), the goal in the start turn is written by Watchman once (D20).
+None open. The design of Part 5 is approved (ask #3402). Ask #3392 answered: check-in every 30 min (D11), the live limit is a project setting (D13), the goal in the start turn is written by Watchman once (D20).
