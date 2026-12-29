@@ -18,3 +18,11 @@ The side panel keeps its sections, rows and links (`WatchmanSidePanel.swift`), m
 | 8 | The counters line of Progress and the iPhone's Watchman screen | the criteria count comes first | tasks come first; the criteria count stays only beside "Done when" |
 
 The second line of a task row is the note line that a blocked task has today (`WatchmanPanelPlan.Row.note`). A blocked task keeps its own note; the new notes appear only on rows that are not blocked. The iPhone panel gets the same texts in its existing rows.
+
+## Round 4 (spec review, ask #3403)
+
+- State 6: the Merging row is a menu with the modes the project allows; the owner's choice is the rule the merge step obeys.
+- "Being checked now" is shown only until the judge ran; after that the line reads "Not shown yet: " and the judge's reason.
+- All tasks merged and one criterion needs a rewrite: the top line says so.
+- A tool call open for 2 h: one card to the owner, no restart.
+- iPhone: the Progress screen and the list row with the same facts and no controls.
