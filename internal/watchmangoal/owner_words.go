@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -26,7 +26,9 @@ var (
 	// sentenceEndRe is the end of a sentence with the space after it, or a
 	// blank line. A single line break ends none: the words before it may turn
 	// the ones after it round.
-	sentenceEndRe = regexp.MustCompile(`[.!?…]\s+|\n[^\S\n]*\n\s*`)
+	sentenceEndRe = regexp.MustCompile(`[.!?]+["'”’»)\]]*\s+|\n[^\S\n]*\n\s*`)
+	// abbreviationRe is a last word whose full stop ends no sentence.
+	abbreviationRe = regexp.MustCompile(`(?i)^[^\pL\pN]*((\pL\.)+|(etc|vs|cf|incl|excl|approx|resp|напр|др|см)\.)$`)
 )
 
 const (
@@ -38,6 +40,9 @@ const (
 	// quoteCut stands in ownerWords for a cut inline quote, so the words on
 	// its two sides do not join.
 	quoteCut = "\uFFFC"
+	// blockCut stands for a cut block or line of the app until the inline
+	// quotes are cut, so one that runs across it is cut whole.
+	blockCut = "\uFFFD"
 )
 
 // ownerWords are the parts of an owner's chat message that the owner wrote,
@@ -62,11 +67,8 @@ func ownerWords(text string, card *chat.QuestionCard) []string {
 	if len(lines) > 0 && strings.TrimSpace(lines[0]) == answersLine {
 		return cardAnswers(strings.Join(lines[1:], "\n"), card)
 	}
-	var out, part []string
-	flush := func() {
-		out = appendPart(out, strings.Join(part, "\n"))
-		part = nil
-	}
+	var own []string
+	cut := func() { own = append(own, blockCut) }
 	// A ">" block runs to the next blank line, as in Markdown. The app marks
 	// each line of a passage and puts the owner's comment right under it, so
 	// the block under an itemLineRe line is only its marked lines.
@@ -88,26 +90,29 @@ func ownerWords(text string, card *chat.QuestionCard) []string {
 				fence = ""
 			}
 		case mark != "":
-			flush()
+			cut()
 			fence, quote = mark, noQuote
 		case itemLineRe.MatchString(l):
-			flush()
+			cut()
 			quote = itemQuote
 		case strings.HasPrefix(l, ">"):
-			flush()
+			cut()
 			if quote == noQuote {
 				quote = quoteBlock
 			}
 		case batchLineRe.MatchString(l):
-			flush()
+			cut()
 		case quote == quoteBlock && l != "":
 			// a line of the quote that lost its ">"
 		default:
 			quote = noQuote
-			part = append(part, l)
+			own = append(own, l)
 		}
 	}
-	flush()
+	var out []string
+	for _, part := range strings.Split(cutQuotes(strings.Join(own, "\n")), blockCut) {
+		out = appendPart(out, part)
+	}
 	return out
 }
 
@@ -116,10 +121,17 @@ func ownerWords(text string, card *chat.QuestionCard) []string {
 // (ChatQuestionAnswer.format), the question as the agent wrote it, line breaks
 // too. So the questions are read off in that order, and the first text that
 // does not follow it ends the answers: a line inside a question may look like
-// an answer. Without a card there are none.
+// an answer. An answer that is one of the options is taken as it is, any other
+// without its inline quotes. There are none without a card, and none when a
+// label of the card breaks a line: its rest would read as an answer.
 func cardAnswers(body string, card *chat.QuestionCard) (out []string) {
 	if card == nil {
 		return nil
+	}
+	for _, q := range card.Questions {
+		if slices.ContainsFunc(q.Options, func(o chat.QuestionOption) bool { return strings.ContainsAny(o.Label, "\r\n") }) {
+			return nil
+		}
 	}
 	for _, q := range card.Questions {
 		rest, ok := strings.CutPrefix(body, "- "+unixLines(q.Question)+answerArrow)
@@ -128,13 +140,17 @@ func cardAnswers(body string, card *chat.QuestionCard) (out []string) {
 		}
 		var answer string
 		answer, body, _ = strings.Cut(rest, "\n")
+		answer = strings.TrimSpace(answer)
+		if !slices.ContainsFunc(q.Options, func(o chat.QuestionOption) bool { return o.Label == answer }) {
+			answer = cutQuotes(answer)
+		}
 		out = appendPart(out, answer)
 	}
 	return out
 }
 
 func appendPart(out []string, part string) []string {
-	if part = strings.TrimSpace(cutQuotes(part)); part != "" {
+	if part = strings.TrimSpace(part); part != "" {
 		out = append(out, part)
 	}
 	return out
@@ -142,35 +158,107 @@ func appendPart(out []string, part string) []string {
 
 func unixLines(s string) string { return strings.ReplaceAll(s, "\r\n", "\n") }
 
-// ownerSentence is the owner's sentence, or run of sentences, in parts that
-// holds the matched quote, on one line, so that a "not" or a question mark the
-// quote left out is kept. A sentence of more than most runes gives the quote.
-func ownerSentence(parts []string, quote string, most int) string {
+// sentence is one sentence of a part: the bytes from start to end, with the
+// space after it. opens marks the first one of a paragraph.
+type sentence struct {
+	start, end int
+	opens      bool
+}
+
+// sentences splits part. In doubt (an abbreviation, an ellipsis) it does not
+// split: a longer sentence keeps more of what the owner said.
+func sentences(part string) []sentence {
+	var out []sentence
+	start, opens := 0, true
+	for _, at := range sentenceEndRe.FindAllStringIndex(part, -1) {
+		end := part[at[0]:at[1]]
+		blank := strings.Count(end, "\n") > 1
+		if !blank && strings.HasPrefix(end, ".") && !strings.ContainsAny(end, "!?") {
+			words := strings.Fields(part[start : at[0]+1])
+			if strings.HasPrefix(end, "..") || abbreviationRe.MatchString(words[len(words)-1]) {
+				continue
+			}
+		}
+		out = append(out, sentence{start, at[1], opens})
+		start, opens = at[1], blank
+	}
+	if start < len(part) {
+		out = append(out, sentence{start, len(part), opens})
+	}
+	return out
+}
+
+// ownerContext is what the journal keeps for a quote that parts hold: the
+// owner's paragraph around it on one line, or its sentence when the paragraph
+// has more than most runes, so that a "not" the quote left out is kept. It
+// refuses a quote that stands in two different sentences, one from a question,
+// and one whose sentence is too long to keep.
+func ownerContext(parts []string, quote string, most int) (string, error) {
+	q := strings.Fields(sessionfeed.NormalizeQuote(quote))
+	var said, kept string
+	asked := false
 	for _, part := range parts {
-		holds := func(s string) bool { return sessionfeed.MatchOwnerQuote(quote, []string{s}) == nil }
-		if !holds(part) {
+		if sessionfeed.MatchOwnerQuote(quote, []string{part}) != nil {
 			continue
 		}
-		cuts := []int{0}
-		for _, at := range sentenceEndRe.FindAllStringIndex(part, -1) {
-			cuts = append(cuts, at[1])
+		all := sentences(part)
+		var words []string
+		var in []int // the sentence of each word
+		for i, s := range all {
+			for _, w := range strings.Fields(sessionfeed.NormalizeQuote(part[s.start:s.end])) {
+				words, in = append(words, w), append(in, i)
+			}
 		}
-		if last := len(cuts) - 1; cuts[last] != len(part) {
-			cuts = append(cuts, len(part))
+		for i := 0; i+len(q) <= len(words); i++ {
+			if !slices.Equal(words[i:i+len(q)], q) {
+				continue
+			}
+			from, to := in[i], in[i+len(q)-1]
+			own := part[all[from].start:all[to].end]
+			line := journalLine(own)
+			if said != "" {
+				if line != said {
+					return "", errUnclearQuote
+				}
+				continue
+			}
+			said, asked = line, isQuestion(own)
+			for !all[from].opens {
+				from--
+			}
+			for to+1 < len(all) && !all[to+1].opens {
+				to++
+			}
+			kept = journalLine(part[all[from].start:all[to].end])
 		}
-		n := len(cuts) - 1
-		end := cuts[1+sort.Search(n-1, func(i int) bool { return holds(part[:cuts[i+1]]) })]
-		start := cuts[n-1-sort.Search(n-1, func(i int) bool {
-			from := cuts[n-1-i]
-			return from < end && holds(part[from:end])
-		})]
-		s := strings.ReplaceAll(strings.Join(strings.Fields(part[start:end]), " "), quoteCut, "“…”")
-		if utf8.RuneCountInString(s) <= most {
-			return s
-		}
-		break
 	}
-	return quote
+	switch {
+	case said == "":
+		return "", errNotOwnerWords
+	case asked:
+		return "", errQuestionQuote
+	case utf8.RuneCountInString(kept) <= most:
+		return kept, nil
+	case utf8.RuneCountInString(said) <= most:
+		return said, nil
+	}
+	return "", errLongSentence
+}
+
+// isQuestion reports whether s holds a question mark, one inside a link or a
+// path aside.
+func isQuestion(s string) bool {
+	return slices.ContainsFunc(strings.Fields(s), func(w string) bool {
+		if strings.ContainsAny(w, "/=") {
+			w = w[len(strings.TrimRightFunc(w, func(r rune) bool { return !wordRune(r) })):]
+		}
+		return strings.ContainsAny(w, "?？؟")
+	})
+}
+
+// journalLine is s as the journal shows it, “…” for a cut inline quote.
+func journalLine(s string) string {
+	return strings.ReplaceAll(strings.Join(strings.Fields(s), " "), quoteCut, "“…”")
 }
 
 // cutQuotes puts quoteCut in place of each inline quote of s: "…", “…”, «…»,

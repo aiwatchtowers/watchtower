@@ -245,18 +245,103 @@ func TestDecisionRecord_CardAnswer(t *testing.T) {
 	e.acted(t, decisionRecordName, decisionArgs("export moves", "move export → settings"))
 }
 
-// TestDecisionRecord_KeepsTheWholeSentence: the stored words are the owner's
-// sentence, so what the quote cut off stays visible.
-func TestDecisionRecord_KeepsTheWholeSentence(t *testing.T) {
+// TestDecisionRecord_QuoteAcrossABlock: a quotation that opens before a block
+// that is not the owner's and closes after it is cut whole.
+func TestDecisionRecord_QuoteAcrossABlock(t *testing.T) {
+	e := newActingChatEnv(t)
+	const words = "keep task 8 for now"
+	for name, text := range map[string]string{
+		"a fence":        "The agent wrote \"we should\n```\nlog\n```\nkeep task 8 for now\" and stopped",
+		"a quoted block": "The agent wrote “we should\n> log\n\nkeep task 8 for now” and stopped",
+		"a paste":        "The agent wrote «we should\n<pasted_content id=\"1\">log</pasted_content id=\"1\">\nkeep task 8 for now» and stopped",
+		"batch lines":    "1. On this passage:\n> a\nIt says \"we should\n\n2. On this passage:\n> b\nkeep task 8 for now\" and stopped",
+	} {
+		t.Run(name, func(t *testing.T) {
+			e.ownerSays(t, name, text)
+			e.refusedDecision(t, words, notOwnersWords)
+		})
+	}
+	e.ownerSays(t, "open", "He said \"stop\n```\nlog\n```\nkeep task 8 for now")
+	e.acted(t, decisionRecordName, decisionArgs("an open mark hides nothing", words))
+}
+
+// TestDecisionRecord_CardLabels: a picked option counts whole, with its own
+// quotation marks; a label with a line break makes the answers unreadable.
+func TestDecisionRecord_CardLabels(t *testing.T) {
+	e := newActingChatEnv(t)
+	const label = `Run "fast mode" for the export`
+	card := func(label string) {
+		raw, err := json.Marshal(map[string]any{"questions": []any{map[string]any{"question": "Mode?",
+			"options": []any{map[string]any{"label": label}, map[string]any{"label": "No"}}}}})
+		require.NoError(t, err)
+		say(t, e.d, e.b.ConversationID, "asks", "assistant", "```watchtower-question\n"+string(raw)+"\n```", 1)
+	}
+	card(label)
+	e.ownerSays(t, "label", "Answers:\n- Mode? → "+label)
+	e.acted(t, decisionRecordName, decisionArgs("fast mode", label))
+	e.ownerSays(t, "typed", "Answers:\n- Mode? → Other: it says \"keep task 8 for now\"")
+	e.refusedDecision(t, "keep task 8 for now", notOwnersWords)
+
+	card("Keep task 8\nfor now")
+	e.ownerSays(t, "broken", "Answers:\n- Mode? → No, keep all of it")
+	e.refusedDecision(t, "No, keep all of it", notOwnersWords)
+}
+
+// TestDecisionRecord_UnclearQuote: words that the owner asked, or said more
+// than once in different sentences, or in a sentence too long to keep, are no
+// decision.
+func TestDecisionRecord_UnclearQuote(t *testing.T) {
+	e := newActingChatEnv(t)
+	const (
+		words    = "keep task 8 for now"
+		question = "is a question"
+		twice    = "longer quote"
+	)
+	for i, tc := range []struct{ text, quote, want string }{
+		{"Don't keep task 8 yet. Keep task 8 after QA.", "keep task 8", twice},
+		{"Do not keep task 8 for now\n> log\n\nkeep task 8 for now", words, twice},
+		{"Should we keep task 8 for now? Yes, keep task 8 for now.", words, twice},
+		{"Should we keep task 8 for now?", words, question},
+		{"Drop task 9. Should we keep task 8 for now?! Tell me.", words, question},
+		{"Should we keep task 8 for now?)\nThanks", words, question},
+		{"Should we keep task 8 for now?\u00a0Thanks", words, question},
+		{"Should we keep task 8 for now?Thanks", "keep task 8", question},
+		{"Should we keep task 8 for now? Drop task 9.", "for now? Drop task 9", question},
+		{strings.Repeat("word ", 80) + words, words, "too long"},
+	} {
+		e.ownerSays(t, fmt.Sprint("u", i), tc.text)
+		e.refusedDecision(t, tc.quote, tc.want)
+	}
+	for i, tc := range []struct{ text, quote string }{
+		{"Should we keep task 8 for now? Yes, keep task 8 for now.", "yes, keep task 8 for now"},
+		{"Don't keep task 8 yet. Keep task 8 after QA.", "keep task 8 after QA"},
+		{"Keep task 8 for now. I repeat: go.\n\nKeep task 8 for now.", words},
+		{"Open https://example.com/a?b=1 and keep task 8 for now", words},
+	} {
+		e.ownerSays(t, fmt.Sprint("c", i), tc.text)
+		e.acted(t, decisionRecordName, decisionArgs(fmt.Sprintf("decision %d", i), tc.quote))
+	}
+	assert.Contains(t, decisionRecordTool().Description, "a question or a refusal is not a decision to do it")
+}
+
+// TestDecisionRecord_KeepsTheContext: the stored words are the owner's
+// paragraph, or the sentence of a long one, so what the quote cut off stays
+// visible.
+func TestDecisionRecord_KeepsTheContext(t *testing.T) {
 	e := newActingChatEnv(t)
 	long := strings.Repeat("word ", 80)
 	for i, tc := range []struct{ text, quote, want string }{
-		{"Fine. Do not\nkeep task 8 for now! Go on.", "keep task 8 for now", "Do not keep task 8 for now!"},
-		{"Should we keep task 8 for now?", "keep task 8 for now", "Should we keep task 8 for now?"},
+		{"Fine. Do not\nkeep task 8 for now! Go on.", "keep task 8 for now", "Fine. Do not keep task 8 for now! Go on."},
 		{"First part\n\nkeep v1.2 of task 8\n\nLast part", "keep v1.2 of task", "keep v1.2 of task 8"},
-		{"Go. Keep task 8. Drop task 9. Bye.", "task 8. drop task 9", "Keep task 8. Drop task 9."},
+		{"First.\n\nKeep task 8.\n\nDrop task 9. Bye.\n\nLast.", "task 8. drop task 9", "Keep task 8. Drop task 9. Bye."},
 		{`Not "the old plan", keep task 8 for now`, "keep task 8 for now", "Not “…”, keep task 8 for now"},
-		{long + "keep task 8 for now", "keep task 8 for now", "keep task 8 for now"},
+		{"Do not enable e.g. public link sharing.", "public link sharing", "Do not enable e.g. public link sharing."},
+		{long + "end. Go. Do not keep task 8 for now. Bye.", "keep task 8 for now", "Do not keep task 8 for now."},
+		{long + "end. Do not enable e.g. public link sharing. Bye.", "public link sharing", "Do not enable e.g. public link sharing."},
+		{long + "end. Do not enable (i.e., now) logs, etc. vs. public link sharing. Bye.", "public link sharing",
+			"Do not enable (i.e., now) logs, etc. vs. public link sharing."},
+		{long + "end. Не включай, т. е. вообще, т.е. доступ по ссылке. Всё.", "доступ по ссылке", "Не включай, т. е. вообще, т.е. доступ по ссылке."},
+		{long + "end. Do not... keep task 8 for now. Bye.", "keep task 8 for now", "Do not... keep task 8 for now."},
 	} {
 		e.ownerSays(t, fmt.Sprint("s", i), tc.text)
 		got := e.acted(t, decisionRecordName, decisionArgs(fmt.Sprintf("decision %d", i), tc.quote))
