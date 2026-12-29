@@ -513,7 +513,8 @@ func journalLine(s string) string {
 // as the owner's own: Do "not" keep it.
 const maxEmphasis = 2
 
-// span is an inline quote: its runes from from to before to, marks included.
+// span is an inline quote with its marks: the first rune and the one after the
+// last.
 type span struct{ from, to int }
 
 // cutQuotes puts quoteCut in place of each inline quote of s: "…", “…”, «…»,
@@ -594,7 +595,8 @@ func quoteSpans(r []rune) []span {
 	var out []span
 	open := map[string][]int{} // where the open marks of a kind stand
 	german := func(i int) bool { return r[i] == '„' }
-	for i, n := 0, 0; i < len(r); i += n {
+	var n int
+	for i := 0; i < len(r); i += n {
 		n = markRun(r, i)
 		kind, side := quoteMark(r, i, n)
 		if side == noMark {
