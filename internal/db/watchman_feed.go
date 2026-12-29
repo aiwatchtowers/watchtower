@@ -114,6 +114,9 @@ func watchmanFeedGoal(ctx context.Context, tx *sql.Tx, goal int64, now time.Time
 	if g.GuardCursor, err = watchmanGuardCursor(ctx, tx, goal); err != nil {
 		return g, err
 	}
+	// Decisions and status changes are stamped in whole seconds, the hand-over
+	// in nanoseconds: its own second counts as after it.
+	since = since.Truncate(time.Second)
 	from := since
 	if lookBack := now.Add(-watchmanFeedLookBack); g.GuardCursor == 0 && lookBack.After(from) {
 		from = lookBack

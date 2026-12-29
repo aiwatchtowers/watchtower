@@ -283,6 +283,21 @@ func TestFeed_OpenCheckBelowTheCursorHoldsNothingBack(t *testing.T) {
 	assert.Equal(t, want, e.lines(), "the check above the line")
 }
 
+// Status changes and decisions are stamped in whole seconds, the hand-over in
+// nanoseconds: what falls in its own second counts as after it.
+func TestFeed_TheHandOversOwnSecondCounts(t *testing.T) {
+	e := newFeedEnv(t)
+	e.armedAgain(checkinT0.Add(700 * time.Millisecond))
+	guard := e.item(e.session, e.task, "guard", "done", "answered", "allow", "", "tag", checkinT0)
+	change := e.change(e.task, "todo", "in_progress", "agent", checkinT0)
+	e.item(e.session, e.task, "guard", "done", "answered", "deny", "", "tag", checkinT0.Add(-time.Second))
+	e.change(e.task, "in_progress", "todo", "agent", checkinT0.Add(-time.Second))
+	assert.Equal(t, []WatchmanFeedLine{
+		{Key: fmt.Sprintf("watchman:guard:%d", guard), Text: "**Commands** · 1 allowed once"},
+		{Key: fmt.Sprintf("watchman:status:%d", change), Text: fmt.Sprintf("**In progress** · #%d task", e.task)},
+	}, e.lines())
+}
+
 func TestFeed_CommandsBelowTheOpenCheckCount(t *testing.T) {
 	e := newFeedEnv(t)
 	first := e.command("answered", "allow", "", "tag")
