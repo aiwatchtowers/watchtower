@@ -50,7 +50,7 @@ Choices made while writing this spec (the builder's part of the design, or a rea
 | C1 | "Older than the deletion" means **already stored in Watchtower at that moment**, not "posted before it" | A message posted while the Mac was asleep and synced after the update has never been shown. Dropping it would lose it silently, which `INBOX-09` exists to prevent |
 | C2 | The deletion is a step at daemon start, not a database migration | A failing migration stops the app from opening. The design wants the old Inbox to stay and the next launch to retry |
 | C3 | The rule result is stored on the item, computed in Go in the same transaction that writes the item or the rules | Home, the badge, the feed and the "Waiting for me" automation read items with their own SQL. One column gives all of them the same answer |
-| C4 | The short brief is a view over today's brief, not a new prompt version | The brief already carries links, due dates and reasons. No new cost and no prompt evaluation |
+| C4 | The short brief is a view over today's brief and the live records, not a new prompt version (D80) | No new cost and no prompt evaluation. The brief alone has no meeting ids and is not asked for due dates |
 | C5 | Old `briefings` rows are deleted, not only hidden | The design lists old briefs as deleted. Their history is then gone everywhere: Home, the iPhone, the chat's tools. Today's brief is then written again on its schedule: one extra model call, once |
 | C6 | **Remove** also turns the module's switch off when it was on and only lacked a source | Otherwise connecting that source later would start a module nobody can see. **Bring Back** does not turn it on again; Try does |
 | C7 | The Inbox watermark is not moved. What was stored at the deletion is remembered row by row where a time cannot tell old from new | Jira, Linear and calendar are scanned by the source's own dates, and mail and calendar sync rewrite `synced_at`. Moving the watermark would lose a ticket updated before the deletion and synced after it |
@@ -496,14 +496,7 @@ The Desktop is the only writer at creation. Afterwards the owner's edit and an a
 
 ### 4.2 Short brief
 
-Go computes up to three lines when it builds the feed, so the Mac and the phone match. A brief item qualifies when it is about the owner's own work and has a reason:
-
-- an `attention` item whose source is an Inbox item, a target, a ticket or an event; its reason is the item's own;
-- a `your_day` item with a target or a track and a due date; its reason is the date ("Due tomorrow").
-
-Order: overdue or due today, then attention by priority, then the rest. Two items about one record count once. Each line has one action: **Reply** for a message that waits, **Prepare** for an event, else **Open**. An action whose record is gone is not drawn, and that item does not qualify.
-
-Everything else is behind **What else happened**, unchanged. With no line that qualifies, the brief says "Nothing of yours is urgent today" and offers the rest. An old stored brief reads the same way.
+At most three lines about the owner's own work, each with a reason and one action; the rest is behind **What else happened**, unchanged. Go computes them from the stored brief and the live records when it builds the feed, so the Mac and the phone match. The rules, texts, failures and decisions D80–D83 and C80–C83 are in [the short brief's design](2026-12-30-short-brief-design.md).
 
 ## Contracts
 

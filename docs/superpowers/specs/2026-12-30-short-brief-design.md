@@ -1,0 +1,115 @@
+# The short brief (quiet start, Task 18)
+
+Replaces §4.2 of the [quiet start spec](2026-12-27-quiet-start-design.md). Screen 3 of its mockup stays, except the meeting's reason.
+
+## Why
+
+The morning brief is long. The owner wants to open it and see at most three things of their own, each with a reason and one button. The rest stays one press away. The brief must never say that nothing is urgent while something waits.
+
+## What the owner sees
+
+```
+Morning brief                                  Morning brief
+Tuesday, December 8                            Tuesday, December 8
+
+Answer Colleague A about the release  [Reply]  Nothing is due today. 3 in your Inbox wait for you.
+They asked yesterday, the release is at 15:00
+                                               What else happened ›
+Finish DEMO-12                         [Open]
+Due tomorrow
+
+Prepare for "Release planning"      [Prepare]
+You run it, starts at 11:00
+
+What else happened ›
+```
+
+"What else happened" opens today's full brief and plan, unchanged, on the Mac and on the phone.
+
+## Decisions
+
+The owner's, ask #1691:
+
+| # | Decision |
+|---|---|
+| D80 | Lines come from the stored brief plus the live records. The prompt is not changed |
+| D81 | What waits for the owner may be a line: a thread where the next move is theirs, a workbench whose agent asked them something. Digests and people may not |
+| D82 | A meeting is a line only when the owner runs it: at most one, the nearest today |
+| D83 | On the phone, Open on a personal target shows its details in place. The target is changed on the Mac |
+
+Ours, for the owner to check here:
+
+| # | Decision | Why |
+|---|---|---|
+| C80 | The brief's own items come first. Live records only fill free lines | The model has weighed the whole day. Otherwise a few long overdue targets would hold all three lines every day |
+| C81 | Free lines are filled in this order: the meeting, due today, agents' questions, overdue (latest date first) | The meeting has a fixed hour |
+| C82 | A past day's brief gets no live lines and no "nothing" sentence. With no line left it shows the full brief | It is a record of that day |
+| C83 | A record closed after the brief was written gives up its line, and the next item takes it | A line must have a working button |
+
+## Which items become lines
+
+1. **The brief's `attention` items**, when the record is still open and there is a reason:
+   - a message that waits for the owner (`db.OpenInboxClause`, so not a folded one);
+   - an open personal target; an open ticket whose key matches one issue;
+   - an active thread whose `ball_on` is the owner;
+   - a workbench with an open ask.
+2. **The brief's `your_day` items**: an open target with a due date, or a thread as above.
+3. **Live records**, only today and only for free lines (C81): personal targets and the owner's tickets due today or overdue, the meeting (D82), workbenches with open asks.
+
+Inside the brief's part: overdue or due today, then attention by priority, then the rest.
+
+**Reasons.** An attention item keeps its own. Without one, or in a past day's brief, the record's due date gives it: "Overdue since Dec 6", "Due today", "Due tomorrow", "Due Friday, Dec 11". A thread says "The next move is yours", a workbench "2 questions wait for you", a meeting "You run it, starts at 11:00". With no reason there is no line.
+
+**One record, one line.** A target and the message, ticket or thread it was made from are one record. The first in order stays.
+
+**A meeting the owner runs:** its organizer is one of the owner's connected addresses, someone else is invited, it is not cancelled or all-day, and it has not started. Known limit: a meeting made on a shared calendar has the calendar as its organizer and is missed.
+
+## When there are no lines today
+
+| State | Text | The rest |
+|---|---|---|
+| Nothing waits, no high-priority item left in the brief | "Nothing of yours is urgent today" | closed |
+| Something waits in the Inbox | "Nothing is due today. 3 in your Inbox wait for you." | closed, or open when a high-priority item is left |
+| Nothing waits, a high-priority item is left (a digest, a person) | no sentence | open |
+
+The number is the sum of the folders' `waiting`, the same as "Waiting for you".
+
+## Buttons
+
+| Record | Mac | Phone |
+|---|---|---|
+| Message | **Reply** when it can be answered and no reply waits for approval, else **Open** | the same |
+| Target | Open: Targets | Open: text, due date and intent in place |
+| Ticket | Open: the tracker's page | the same |
+| Thread | Open: its card | the same |
+| Workbench | Open: its board | Open: the workbench |
+| Meeting | **Prepare**: the meeting's page with its preparation | Prepare: the meeting's page |
+
+## Approaches
+
+- **Stored brief plus live records** (chosen). No new model cost, and old briefs work too. The program has to read more tables.
+- **Stored brief only**, as planned. Least work, but the brief has no meeting ids and is not asked for due dates, so screen 3 could not be drawn.
+- **A new prompt.** Livelier reasons, but it needs a quality evaluation and helps only new briefs.
+
+## How it is built
+
+Go computes the lines in the feed's own read and sends them as `LegacySection.short`: the lines (title, reason, action, record kind and id, link, a clipped detail, start time), the waiting number, and whether the rest is open. Both apps draw that and decide nothing. The meeting's hour is formatted by the client in its own zone. The interface package holds the shared words. `ChangeTables` gains `calendar_events`, `linear_issues` and `owner_asks`. No migration, no prompt change.
+
+## Failures and races
+
+| Case | Result | Test |
+|---|---|---|
+| Older Mac with a new phone | no `short`: the present card | `testNoShortBriefFromAnOlderTowerDrawsTheOldCard` |
+| New Mac with an older phone | the phone ignores `short` | wire compatibility test |
+| The brief's JSON cannot be read | no `short`: the present card | Go case |
+| Today has a plan but no brief | no `short`: the present card with its Make button | Go case |
+| The record closes while the line is on screen | the press answers as any press on a closed record; the next feed drops the line | Go case, Mac and phone tests |
+| The meeting starts while the brief is open | the client drops the line at its start time | interface test |
+| The card is over the phone's record budget | `short` stays, the long lists are cut as today | hub test |
+| A line of a kind this build does not know | drawn without a button | interface test |
+
+Go and the interface package read the same cases from `internal/inboxfeed/testdata/short_brief_cases.json`.
+
+## Not in this work
+
+A personal target screen on the phone, a change to the brief's prompt, and changes to Home.
