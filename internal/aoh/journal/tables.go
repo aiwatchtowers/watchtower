@@ -650,9 +650,9 @@ var Tables = map[string]TableSpec{
 	"inbox_items": {
 		Class:      JournalOwner,
 		NaturalKey: []string{"id"},
-		Account:    &AccountRef{NamespacedEmbedded: []string{"waiting_user_ids"}, Rules: map[string]string{"channel_id": "@inbox_source_key", "sender_user_id": "@inbox_source_key"}},
+		Account:    &AccountRef{NamespacedEmbedded: []string{"waiting_user_ids", "mentions:$[*].sender", "unlisted_messages:$[*].sender"}, Rules: map[string]string{"channel_id": "@inbox_source_key", "sender_user_id": "@inbox_source_key"}},
 		Remap:      map[string]string{"target_id": "targets"},
-		Columns:    []string{"id", "channel_id", "message_ts", "thread_ts", "sender_user_id", "trigger_type", "snippet", "context", "raw_text", "permalink", "status", "priority", "ai_reason", "resolved_reason", "snooze_until", "waiting_user_ids", "target_id", "read_at", "created_at", "updated_at", "item_class", "archived_at", "archive_reason", "why_matters", "thread_digest", "draft_reply", "card_status", "card_generated_at", "composed_at", "mentions", "mentions_earlier", "mentioned_at", "rule_action", "rule_key"},
+		Columns:    []string{"id", "channel_id", "message_ts", "thread_ts", "sender_user_id", "trigger_type", "snippet", "context", "raw_text", "permalink", "status", "priority", "ai_reason", "resolved_reason", "snooze_until", "waiting_user_ids", "target_id", "read_at", "created_at", "updated_at", "item_class", "archived_at", "archive_reason", "why_matters", "thread_digest", "draft_reply", "card_status", "card_generated_at", "composed_at", "mentions", "mentions_earlier", "mentioned_at", "rule_action", "rule_key", "unlisted_messages"},
 	},
 	// what the fresh start remembered as already stored (quiet start §1.1):
 	// the detectors on either host ask it what is old. The account is named

@@ -10,6 +10,12 @@
 ALTER TABLE inbox_items ADD COLUMN rule_action TEXT NOT NULL DEFAULT '';
 ALTER TABLE inbox_items ADD COLUMN rule_key TEXT NOT NULL DEFAULT '';
 
+-- What matching needs about the messages an item holds and mentions does not
+-- list: a JSON array of {"sender", "kind"}, each pair once. '' = the item
+-- was written before this column; a pair with both values empty stands for
+-- messages nobody knows any more. It holds no text and no screen reads it.
+ALTER TABLE inbox_items ADD COLUMN unlisted_messages TEXT NOT NULL DEFAULT '';
+
 -- The message link of the Inbox item a track event came from, kept when the
 -- fresh start deletes that item.
 ALTER TABLE track_events ADD COLUMN source_permalink TEXT NOT NULL DEFAULT '';
@@ -162,5 +168,6 @@ DROP TABLE IF EXISTS inbox_setup;
 DROP TABLE IF EXISTS inbox_rules;
 ALTER TABLE chat_conversations DROP COLUMN brainstorm;
 ALTER TABLE track_events DROP COLUMN source_permalink;
+ALTER TABLE inbox_items DROP COLUMN unlisted_messages;
 ALTER TABLE inbox_items DROP COLUMN rule_key;
 ALTER TABLE inbox_items DROP COLUMN rule_action;

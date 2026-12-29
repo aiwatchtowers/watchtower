@@ -1,9 +1,12 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 )
 
@@ -65,6 +68,38 @@ func (db *DB) TombstoneSlackMessages(keys []SlackMessageKey) (int, error) {
 // tombstoneBatch caps the keys one tombstone transaction writes.
 const tombstoneBatch = 200
 
+// clearSlackCopies are the statements that clear what is left of one
+// tombstoned message, each taking (channel id, ts).
+var clearSlackCopies = []string{
+	`DELETE FROM reactions WHERE channel_id = ? AND message_ts = ?`,
+	`DELETE FROM files WHERE message_channel_id = ? AND message_ts = ?`,
+	// A tombstone is an UPDATE, so the media_items cascade never fires:
+	// the image and link descriptions go explicitly. media_items_kb_dirty_del
+	// marks each ok row's stored kb_ref, which can be stale (a top-level
+	// message that gained replies moved from its day document to its
+	// thread); messages_kb_dirty marks the document the message renders
+	// into now (the SQL twin of kb.MediaParentRef). A fetch that returns
+	// the message lets discovery record its media again.
+	`DELETE FROM media_items WHERE slack_channel_id = ? AND slack_ts = ?`,
+	`UPDATE inbox_items SET snippet = '', context = '', raw_text = ''
+	 WHERE channel_id = ? AND message_ts = ? AND (snippet != '' OR context != '' OR raw_text != '')`,
+}
+
+// blankSlackMention blanks the message's text in a channel-level item's
+// mentions list (ts deduped, so at most one entry matches). An entry with no
+// text is a deleted message, which the owner's Inbox rules no longer count.
+const blankSlackMention = `UPDATE inbox_items SET mentions = json_set(mentions, '$[' || (
+	     SELECT key FROM json_each(inbox_items.mentions) WHERE json_extract(value, '$.ts') = ?2) || '].text', '')
+	 WHERE channel_id = ?1 AND json_valid(mentions) AND EXISTS (
+	     SELECT 1 FROM json_each(inbox_items.mentions)
+	     WHERE json_extract(value, '$.ts') = ?2 AND json_extract(value, '$.text') != '')`
+
+// openItemsListingSlackMessage finds the open items whose mentions list the
+// message (channel id, ts).
+const openItemsListingSlackMessage = `SELECT id FROM inbox_items
+	 WHERE channel_id = ?1 AND ` + openInboxItemClause + ` AND json_valid(mentions) AND EXISTS (
+	     SELECT 1 FROM json_each(inbox_items.mentions) WHERE json_extract(value, '$.ts') = ?2)`
+
 func (db *DB) tombstoneSlackBatch(keys []SlackMessageKey) (int, error) {
 	tx, err := db.Begin()
 	if err != nil {
@@ -72,27 +107,10 @@ func (db *DB) tombstoneSlackBatch(keys []SlackMessageKey) (int, error) {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	stmts := []string{
-		`DELETE FROM reactions WHERE channel_id = ? AND message_ts = ?`,
-		`DELETE FROM files WHERE message_channel_id = ? AND message_ts = ?`,
-		// A tombstone is an UPDATE, so the media_items cascade never fires:
-		// the image and link descriptions go explicitly. media_items_kb_dirty_del
-		// marks each ok row's stored kb_ref, which can be stale (a top-level
-		// message that gained replies moved from its day document to its
-		// thread); messages_kb_dirty marks the document the message renders
-		// into now (the SQL twin of kb.MediaParentRef). A fetch that returns
-		// the message lets discovery record its media again.
-		`DELETE FROM media_items WHERE slack_channel_id = ? AND slack_ts = ?`,
-		`UPDATE inbox_items SET snippet = '', context = '', raw_text = ''
-		 WHERE channel_id = ? AND message_ts = ? AND (snippet != '' OR context != '' OR raw_text != '')`,
-		// A channel-level item lists folded messages in mentions (ts deduped,
-		// so at most one entry matches).
-		`UPDATE inbox_items SET mentions = json_set(mentions, '$[' || (
-		     SELECT key FROM json_each(inbox_items.mentions) WHERE json_extract(value, '$.ts') = ?2) || '].text', '')
-		 WHERE channel_id = ?1 AND json_valid(mentions) AND EXISTS (
-		     SELECT 1 FROM json_each(inbox_items.mentions)
-		     WHERE json_extract(value, '$.ts') = ?2 AND json_extract(value, '$.text') != '')`,
-	}
+	// The items that lost a listed message are matched again at the end of
+	// the batch, with the rules read once. A batch that blanks no listed
+	// message reads no rule.
+	rematch := map[int64]bool{}
 	n := 0
 	for _, k := range keys {
 		res, err := tx.Exec(`UPDATE messages SET is_deleted = 1, text = '', raw_json = '{}'
@@ -108,16 +126,72 @@ func (db *DB) tombstoneSlackBatch(keys []SlackMessageKey) (int, error) {
 			continue
 		}
 		n++
-		for _, q := range stmts {
+		for _, q := range clearSlackCopies {
 			if _, err := tx.Exec(q, k.ChannelID, k.TS); err != nil {
 				return 0, fmt.Errorf("clearing copies of %s/%s: %w", k.ChannelID, k.TS, err)
 			}
 		}
+		if err := blankListedSlackMention(tx, k, rematch); err != nil {
+			return 0, err
+		}
+	}
+	if err := applyInboxRulesToAll(tx, rematch); err != nil {
+		return 0, err
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("commit slack tombstones: %w", err)
 	}
 	return n, nil
+}
+
+// blankListedSlackMention blanks the message's entry in the mentions of the
+// items that list it and adds the open ones among them to rematch.
+func blankListedSlackMention(tx *sql.Tx, k SlackMessageKey, rematch map[int64]bool) error {
+	res, err := tx.Exec(blankSlackMention, k.ChannelID, k.TS)
+	if err != nil {
+		return fmt.Errorf("clearing copies of %s/%s: %w", k.ChannelID, k.TS, err)
+	}
+	blanked, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("clearing copies of %s/%s: %w", k.ChannelID, k.TS, err)
+	}
+	if blanked == 0 {
+		return nil
+	}
+	rows, err := tx.Query(openItemsListingSlackMessage, k.ChannelID, k.TS)
+	if err != nil {
+		return fmt.Errorf("finding the inbox items that listed %s/%s: %w", k.ChannelID, k.TS, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return fmt.Errorf("finding the inbox items that listed %s/%s: %w", k.ChannelID, k.TS, err)
+		}
+		rematch[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("finding the inbox items that listed %s/%s: %w", k.ChannelID, k.TS, err)
+	}
+	return nil
+}
+
+// applyInboxRulesToAll matches the given items again, reading the rules
+// once; no item, no read.
+func applyInboxRulesToAll(tx *sql.Tx, ids map[int64]bool) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	rules, _, err := loadInboxRules(context.Background(), tx)
+	if err != nil {
+		return err
+	}
+	for _, id := range slices.Sorted(maps.Keys(ids)) {
+		if err := applyInboxRulesTo(tx, rules, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // SlackDeletionSweepDay returns the last UTC day ("YYYY-MM-DD") the Slack

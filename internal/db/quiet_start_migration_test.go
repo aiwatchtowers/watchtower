@@ -429,6 +429,7 @@ func TestQuietStart_Schema(t *testing.T) {
 	}, columns("module_state"))
 	assert.Equal(t, text(`''`), columns("inbox_items")["rule_action"])
 	assert.Equal(t, text(`''`), columns("inbox_items")["rule_key"])
+	assert.Equal(t, text(`''`), columns("inbox_items")["unlisted_messages"])
 	assert.Equal(t, text(`''`), columns("track_events")["source_permalink"])
 	assert.Equal(t, text(`''`), columns("chat_conversations")["brainstorm"])
 

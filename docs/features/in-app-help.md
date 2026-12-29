@@ -26,7 +26,7 @@ Two sessions built #426 in parallel; #330 (Ask Watchtower, spec `docs/superpower
 
 ## The "?" on every tab (quiet start, 2026-12-29)
 
-Spec: `docs/superpowers/specs/2026-12-27-quiet-start-design.md` §4.1 (D15–D18, C14–C17, P26, P27, P35–P37; plan decisions 14 and 15).
+Spec: `docs/superpowers/specs/2026-12-27-quiet-start-design.md` §4.1 (D17–D20, C14–C17, P26, P27, P35–P37; plan decisions 14 and 15).
 
 - **Button.** `ScreenHelpButton` (DesignKit) in `SidebarTopRow` (`App/Navigation.swift`), the top row of the menu column: at the row's trailing edge, and under the fold button in the icon rail. The row is the window's, so no tab's header has a "?" and a new tab gets it by itself.
 - **Card.** `ScreenHelpCard`, a popover to the right of the button; its state is `AppState.screenHelp` (`ScreenHelpState`, `AppState+ScreenHelp.swift`). "?" again, Esc, a click outside, a change of tab (`selectedDestination`'s `didSet`), ⌘/ (which then does what it always did; the Files editor behind the card is remembered at the opening, `webViewBehind`, since the popover holds the keyboard until it is gone) and the welcome tour close it; under the tour it does not open.
