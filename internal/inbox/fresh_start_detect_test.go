@@ -7,12 +7,16 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/caldav"
 	"watchtower/internal/db"
 	"watchtower/internal/freshstart"
 )
@@ -365,6 +369,7 @@ func TestFreshStart_TrackerChanges(t *testing.T) {
 }
 
 func TestFreshStart_CalendarChanges(t *testing.T) {
+	calendars := []func(*freshInbox) string{func(*freshInbox) string { return "team" }, (*freshInbox).caldavID, (*freshInbox).icsID}
 	for _, c := range []struct {
 		name string
 		do   func(f *freshInbox, e freshEvent)
@@ -398,7 +403,7 @@ func TestFreshStart_CalendarChanges(t *testing.T) {
 			f.store(e)
 		}, 1},
 	} {
-		for _, calendar := range []func(*freshInbox) string{func(*freshInbox) string { return "team" }, (*freshInbox).icsID} {
+		for _, calendar := range calendars {
 			f := newFreshInbox(t)
 			cal := calendar(f)
 			t.Run(c.name+" "+cal, func(t *testing.T) {
@@ -413,23 +418,71 @@ func TestFreshStart_CalendarChanges(t *testing.T) {
 		}
 	}
 
-	t.Run("the owner invited later", func(t *testing.T) {
+	for _, calendar := range calendars {
 		f := newFreshInbox(t)
-		e := f.event("ev", "team", f.T.Add(-40*time.Minute), f.T.Add(-30*time.Minute))
-		invited := e.attendees
-		e.attendees = `[{"email":"bob@example.com","response_status":"accepted"}]`
-		f.store(e)
-		f.clear(freshMe)
-		e.attendees, e.updated, e.synced = invited, f.T.Add(5*time.Minute), f.T.Add(10*time.Minute)
-		f.store(e)
-		f.wants(1, "newly addressed to the owner")
-	})
-	t.Run("owner's email not known at T", func(t *testing.T) {
-		f := newFreshInbox(t)
-		f.store(f.event("ev", "team", f.T.Add(-40*time.Minute), f.T.Add(-30*time.Minute)))
-		f.clear()
-		f.wants(0, "known later")
-	})
+		cal := calendar(f)
+		t.Run("the owner invited later "+cal, func(t *testing.T) {
+			f.t = t
+			e := f.event(cal+":ev", cal, f.T.Add(-40*time.Minute), f.T.Add(-30*time.Minute))
+			invited := e.attendees
+			e.attendees = `[{"email":"bob@example.com","response_status":"accepted"}]`
+			f.store(e)
+			f.clear(freshMe)
+			e.attendees, e.updated, e.synced = invited, f.T.Add(5*time.Minute), f.T.Add(10*time.Minute)
+			f.store(e)
+			f.wants(1, "newly addressed to the owner")
+		})
+		f = newFreshInbox(t)
+		t.Run("owner's email not known at T "+cal, func(t *testing.T) {
+			f.t = t
+			f.store(f.event(cal+":ev", cal, f.T.Add(-40*time.Minute), f.T.Add(-30*time.Minute)))
+			f.clear()
+			f.wants(0, "known later")
+		})
+	}
+}
+
+// An ICS feed without LAST-MODIFIED stamps every export with a new DTSTAMP,
+// which the real sync stores as updated_at: the old invitation stays gone,
+// and the same event moved arrives.
+func TestFreshStart_ICSExportWithoutLastModified(t *testing.T) {
+	f := newFreshInbox(t)
+	const layout = "20060102T150405Z"
+	start := time.Now().UTC().Add(24 * time.Hour).Truncate(time.Second)
+	var body string
+	export := func(stamp, start time.Time) {
+		body = strings.Join([]string{"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN", "BEGIN:VEVENT", "UID:ev1",
+			"DTSTAMP:" + stamp.UTC().Format(layout), "DTSTART:" + start.Format(layout), "DTEND:" + start.Add(time.Hour).Format(layout),
+			"SUMMARY:Review", "ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:" + freshMe, "END:VEVENT", "END:VCALENDAR", ""}, "\r\n")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) }))
+	t.Cleanup(srv.Close)
+	account := db.CalendarAccount{ID: f.ics, Provider: "ics", LabelHint: "feed.example.com"}
+	cfg := testConfig()
+	cfg.Calendar.SyncDaysAhead = 7
+	sync := func() (updatedAt string) {
+		t.Helper()
+		n, err := caldav.NewSyncer(account, &caldav.Credentials{FeedURL: srv.URL}, f.d, cfg, nil).Sync(context.Background())
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
+		require.NoError(t, f.d.QueryRow(`SELECT updated_at FROM calendar_events WHERE calendar_id = ?`, f.icsID()).Scan(&updatedAt))
+		return updatedAt
+	}
+
+	export(f.T.Add(-time.Hour), start)
+	first := sync()
+	f.wants(1, "control: the invitation makes an item")
+	f.watermark(f.T.Add(-2 * time.Hour))
+	f.clear(freshMe)
+
+	export(f.T.Add(time.Minute), start)
+	require.NotEqual(t, first, sync(), "the export changed updated_at")
+	f.wants(0, "the same invitation, exported again")
+
+	export(f.T.Add(2*time.Minute), start.Add(2*time.Hour))
+	sync()
+	f.watermark(f.T.Add(-2 * time.Hour))
+	f.wants(1, "moved")
 }
 
 // A meeting kept for its recording stays seen when its Google account goes,
