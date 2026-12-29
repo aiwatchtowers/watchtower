@@ -84,6 +84,9 @@ type WatchmanStartCard struct {
 	// RootID is the armed target whose cap the caller found reached
 	// (ParkWatchmanCap only; 0 = TargetID).
 	RootID int64
+	// SessionID is a session whose own arming allows the start too
+	// (ParkWatchmanCap only, a hand-over's; 0 = only a target's does).
+	SessionID int64
 }
 
 // insertWatchmanStartCardTx writes c; false when a card with its ref was
@@ -168,8 +171,8 @@ func (r WatchmanCapPark) String() string {
 
 // ParkWatchmanCap settles a cap hit in one write transaction. It re-reads,
 // in the transaction, the nearest armed ancestor of c.TargetID and the starts
-// counted under it: none left is WatchmanCapDisarmed, another one than
-// c.RootID (0 = c.TargetID) WatchmanCapMoved, a count since `since` below
+// counted under it: none left (and c.SessionID not armed itself) is
+// WatchmanCapDisarmed, another one than c.RootID (0 = c.TargetID) WatchmanCapMoved, a count since `since` below
 // limit WatchmanCapBelowCap — nothing is written and the item stays open.
 // An error writes nothing either (its outcome is WatchmanCapMoved).
 // Else it writes the cap card on that armed target when none
@@ -192,6 +195,15 @@ func (db *DB) ParkWatchmanCap(ctx context.Context, c WatchmanStartCard, limit in
 	root, err := watchmanArmedAncestorOn(ctx, tx, c.TargetID)
 	if err != nil {
 		return WatchmanCapMoved, err
+	}
+	if root == 0 && c.SessionID != 0 {
+		own, err := watchmanStartArmedTx(ctx, tx, c.SessionID, c.TargetID)
+		if err != nil {
+			return WatchmanCapMoved, err
+		}
+		if own {
+			root = c.TargetID
+		}
 	}
 	if root == 0 {
 		return WatchmanCapDisarmed, nil

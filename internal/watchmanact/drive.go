@@ -18,11 +18,11 @@ import (
 
 // The drive step (spec 2026-12-01-watchman-autofinish §4, D8): after a merge
 // or a session that finished without one, Watchman looks at each armed
-// target (the outermost of nested ones). While it has open leaves and no live
-// session, it starts the next one (through the start path: one live session
-// per target subtree, the daily cap, the retry rule; claims against the
-// armed target). When every leaf is done, an umbrella target goes into the
-// default branch: through its final merge item when the twin approved the
+// target (the outermost of nested ones). While it has open leaves, no live
+// session on the target itself and fewer than parallel_sessions live in its
+// subtree, it starts the next one (through the start path: that count, the
+// daily cap, the retry rule; claims against the armed target). When every leaf
+// is done, an umbrella target goes into the default branch: through its final merge item when the twin approved the
 // umbrella at the head origin has, else through an umbrella session whose
 // own finish, review and Approve produce that approval. Once the umbrella —
 // or, with no umbrella, the last leaf's merge — landed in the default
@@ -104,13 +104,14 @@ func (t *Twin) driveTarget(ctx context.Context, a db.WatchmanArmedTarget) error 
 		if held, err := t.d.DB.WatchmanDriveHeld(ctx, a.TargetID); err != nil || held {
 			return err
 		}
-		// The start path refuses while any session of the subtree is live.
+		// The start path refuses while a session is live on the target itself, or
+		// parallel_sessions of them are in its subtree.
 		folderID, err := t.targetFolderID(a.TargetID)
 		if err != nil {
 			return err
 		}
 		_, _, err = t.startForTarget(ctx, StartReq{WorkbenchID: a.WorkbenchID, TargetID: a.TargetID, Cause: db.WatchmanStartDrive,
-			Brief: fmt.Sprintf("Work on group #%d", a.TargetID), CapCause: fmt.Sprintf("next task #%d", open[0].ID), FolderID: folderID, NextTask: true})
+			Brief: fmt.Sprintf("Work on group #%d", a.TargetID), CapCause: fmt.Sprintf("next task #%d", open[0].ID), FolderID: folderID, NextTask: true, Alone: true})
 		return noStaleErr(err)
 	}
 	// A leaf in progress, in review, blocked, snoozed or waiting on an ask is
@@ -127,31 +128,33 @@ func (t *Twin) driveTarget(ctx context.Context, a db.WatchmanArmedTarget) error 
 }
 
 // TargetLive is the start path's live check (TwinDeps.LiveForTarget in the
-// daemon): a session bound to targetID or anywhere in its subtree, armed or
-// not, other than except, whose run the session host holds and has not seen
-// exit. nil live = none is live.
+// daemon): the unfinished sessions bound to targetID or anywhere in its
+// subtree (db.WatchmanTargetSessions: armed or not, sub-sessions left out),
+// other than except, whose run the session host holds and has not seen exit.
+// nil live = none is live.
 func TargetLive(ctx context.Context, database *db.DB, live func(ctx context.Context, sessionID int64) (askanswer.LiveRun, bool, error),
-	targetID, except int64) (int64, bool, error) {
+	targetID, except int64) ([]int64, error) {
 	if live == nil {
-		return 0, false, nil
+		return nil, nil
 	}
 	ids, err := database.WatchmanTargetSessions(targetID)
 	if err != nil {
-		return 0, false, err
+		return nil, err
 	}
+	var out []int64
 	for _, id := range ids {
 		if id == except {
 			continue
 		}
 		run, ok, err := live(ctx, id)
 		if err != nil {
-			return 0, false, fmt.Errorf("reading the live run of session %d: %w", id, err)
+			return nil, fmt.Errorf("reading the live run of session %d: %w", id, err)
 		}
 		if ok && !run.Exited {
-			return id, true, nil
+			out = append(out, id)
 		}
 	}
-	return 0, false, nil
+	return out, nil
 }
 
 // finishTarget runs once every leaf is done or dismissed. A final merge
@@ -393,7 +396,7 @@ func (t *Twin) startUmbrellaSession(ctx context.Context, a db.WatchmanArmedTarge
 	}
 	r := StartReq{WorkbenchID: a.WorkbenchID, TargetID: a.TargetID, Cause: db.WatchmanStartDrive,
 		Brief: umbrellaBrief(a.TargetID, umbrella, def), CapCause: fmt.Sprintf("bring the umbrella of #%d to %s", a.TargetID, def),
-		FolderID: folderID}
+		FolderID: folderID, Alone: true}
 	if ok, err := t.canStart(ctx, r); err != nil || !ok {
 		return err
 	}

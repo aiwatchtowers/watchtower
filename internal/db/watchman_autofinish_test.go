@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -644,7 +646,11 @@ type armedTree struct {
 
 func newArmedTree(t *testing.T) *armedTree {
 	t.Helper()
-	d := openTestDB(t)
+	return armedTreeOn(t, openTestDB(t))
+}
+
+func armedTreeOn(t *testing.T, d *DB) *armedTree {
+	t.Helper()
 	wb := newTestWorkbench(t, d)
 	a := &armedTree{d: d, wb: wb, now: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)}
 	a.since = a.now.Add(-24 * time.Hour)
@@ -661,9 +667,11 @@ func (a *armedTree) arm(t *testing.T, id int64) {
 	require.NoError(t, a.d.UpsertWatchmanArming(WatchmanArming{Scope: "target", RefID: id, ArmedAt: a.now, ArmedBy: "cli"}))
 }
 
+// seed writes one start of target made an hour ago: it counts toward the
+// day's cap and holds no place of parallel_sessions.
 func (a *armedTree) seed(t *testing.T, target int64) {
 	t.Helper()
-	_, err := a.d.Exec(`INSERT INTO watchman_starts (target_id, cause, started_at) VALUES (?, 'restart', ?)`, target, wmTime(a.now))
+	_, err := a.d.Exec(`INSERT INTO watchman_starts (target_id, cause, started_at) VALUES (?, 'restart', ?)`, target, wmTime(a.now.Add(-time.Hour)))
 	require.NoError(t, err)
 }
 
@@ -1139,4 +1147,191 @@ func TestQueueWatchmanFinalMerge_RoundItemFolderMustMatch(t *testing.T) {
 	_, got, err = d.QueueWatchmanFinalMerge(ctx, final, now, nil)
 	require.NoError(t, err)
 	assert.Equal(t, WatchmanFinalQueued, got, "the home folder by id matches a target with none")
+}
+
+// limitClaim is claim for a start spelled out in s (its times filled in).
+func (a *armedTree) limitClaim(t *testing.T, d *DB, s WatchmanStart) WatchmanClaim {
+	t.Helper()
+	if s.Cause == "" {
+		s.Cause = WatchmanStartDrive
+	}
+	if s.RootID == 0 {
+		s.RootID = a.r
+	}
+	if s.StartedAt.IsZero() {
+		s.StartedAt = a.now
+	}
+	_, res, err := d.ClaimWatchmanStartArmed(context.Background(), s, 30, a.since)
+	require.NoError(t, err)
+	return res
+}
+
+func (a *armedTree) parallel(t *testing.T, value string) {
+	t.Helper()
+	_, err := SetWatchmanProjectSetting(a.d, a.wb, "parallel_sessions", value, a.now)
+	require.NoError(t, err)
+}
+
+// Two processes at one below the limit: the claims' write transactions decide,
+// so exactly one starts.
+func TestClaim_TwoProcessesAtTheLimitOneStart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "acme.db")
+	first, err := Open(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = first.Close() })
+	second, err := Open(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = second.Close() })
+	a := armedTreeOn(t, first)
+	driveSession(t, first, a.wb, a.l1)
+	driveSession(t, first, a.wb, a.l2)
+
+	got := make([]WatchmanClaim, 2)
+	errs := make([]error, 2)
+	var wg sync.WaitGroup
+	for i, d := range []*DB{first, second} {
+		wg.Go(func() {
+			_, got[i], errs[i] = d.ClaimWatchmanStartArmed(context.Background(),
+				WatchmanStart{TargetID: a.r, RootID: a.r, Cause: WatchmanStartFix, StartedAt: a.now}, 30, a.since)
+		})
+	}
+	wg.Wait()
+	require.NoError(t, errors.Join(errs...))
+	assert.ElementsMatch(t, []WatchmanClaim{WatchmanClaimMade, WatchmanClaimAtLimit}, got)
+	assert.Equal(t, 1, a.rows(t, a.r), "one row")
+}
+
+// A claim whose start is not known yet holds a place for 10 min; one that
+// failed, one marked made (its session is counted instead) and an old one
+// hold none.
+func TestClaim_UnmadeClaimCounts(t *testing.T) {
+	a := newArmedTree(t)
+	a.parallel(t, "1")
+	require.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l1}))
+	assert.Equal(t, WatchmanClaimAtLimit, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l2}))
+	assert.Zero(t, a.rows(t, a.l2), "a refused claim writes nothing")
+	assert.Equal(t, WatchmanClaimAtLimit, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l2, StartedAt: a.now.Add(10*time.Minute - time.Second)}))
+	assert.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l2, StartedAt: a.now.Add(10 * time.Minute)}))
+
+	t.Run("failed", func(t *testing.T) {
+		a := newArmedTree(t)
+		a.parallel(t, "1")
+		id, res := a.claim(t, a.l1, a.r)
+		require.Equal(t, WatchmanClaimMade, res)
+		require.NoError(t, a.d.FailWatchmanStart(id, 0))
+		assert.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l2}))
+	})
+	t.Run("made", func(t *testing.T) {
+		a := newArmedTree(t)
+		a.parallel(t, "2")
+		id, res := a.claim(t, a.l1, a.r)
+		require.Equal(t, WatchmanClaimMade, res)
+		require.NoError(t, a.d.MarkWatchmanStartMade(context.Background(), id, driveSession(t, a.d, a.wb, a.l1), ""))
+		assert.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l2}), "its session and it are one")
+	})
+}
+
+// A start that replaces a session is never refused by the count: three of the
+// owner's own sessions do not park a restart. The daily cap still holds it.
+func TestClaim_ReplacingIgnoresTheLimit(t *testing.T) {
+	a := newArmedTree(t)
+	old := driveSession(t, a.d, a.wb, a.l1)
+	for range 3 {
+		driveSession(t, a.d, a.wb, a.l2)
+	}
+	assert.Equal(t, WatchmanClaimAtLimit, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l1, Cause: WatchmanStartRestart}))
+	assert.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l1, Cause: WatchmanStartRestart, Replacing: old}))
+	var replaces int64
+	require.NoError(t, a.d.QueryRow(`SELECT replaces_session_id FROM watchman_starts`).Scan(&replaces))
+	assert.Equal(t, old, replaces)
+	_, res, err := a.d.ClaimWatchmanStartArmed(context.Background(),
+		WatchmanStart{TargetID: a.l1, RootID: a.r, Cause: WatchmanStartRestart, Replacing: old, StartedAt: a.now}, 1, a.since)
+	require.NoError(t, err)
+	assert.Equal(t, WatchmanClaimCapped, res)
+}
+
+func TestClaim_SubSessionNotCounted(t *testing.T) {
+	a := newArmedTree(t)
+	a.parallel(t, "2")
+	parent := driveSession(t, a.d, a.wb, a.l1)
+	for range 4 {
+		child := driveSession(t, a.d, a.wb, a.l1)
+		_, err := a.d.Exec(`UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?`, parent, child)
+		require.NoError(t, err)
+	}
+	ids, err := a.d.WatchmanTargetSessions(a.r)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{parent}, ids)
+	assert.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l2}))
+}
+
+// A lowered setting applies to the next start: it stops no session.
+func TestClaim_SettingLoweredStopsNothing(t *testing.T) {
+	a := newArmedTree(t)
+	var ids []int64
+	for range 3 {
+		ids = append(ids, driveSession(t, a.d, a.wb, a.l1))
+	}
+	a.parallel(t, "1")
+	assert.Equal(t, WatchmanClaimAtLimit, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l2}))
+	assert.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l1, Cause: WatchmanStartRestart, Replacing: ids[0]}))
+	got, err := a.d.WatchmanTargetSessions(a.r)
+	require.NoError(t, err)
+	assert.Equal(t, ids, got, "no session was stopped")
+}
+
+// What the claim leaves out: finished rows, shells, rows being deleted,
+// another target's sessions, and rows the caller saw with no live run (Gone).
+func TestClaim_CountsLiveRootSessionsOnly(t *testing.T) {
+	a := newArmedTree(t)
+	a.parallel(t, "1")
+	set := func(id int64, what string) {
+		t.Helper()
+		_, err := a.d.Exec(`UPDATE terminal_sessions SET `+what+` WHERE id = ?`, id)
+		require.NoError(t, err)
+	}
+	set(driveSession(t, a.d, a.wb, a.l1), `finished_at = '2026-12-01T11:00:00Z'`)
+	set(driveSession(t, a.d, a.wb, a.l1), `delete_requested_at = '2026-12-01T11:00:00Z'`)
+	driveSession(t, a.d, a.wb, a.other)
+	exited := driveSession(t, a.d, a.wb, a.l1)
+	assert.Equal(t, WatchmanClaimAtLimit, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l2}))
+	assert.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l2, Gone: []int64{exited}}))
+}
+
+// A start that asks for its target alone is refused while a session or an
+// unmade claim is on that very target, below the limit too; one on another
+// target of the goal does not hold it.
+func TestClaim_AloneOnItsTarget(t *testing.T) {
+	a := newArmedTree(t)
+	require.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l1, Alone: true}))
+	assert.Equal(t, WatchmanClaimAtLimit, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l1, Alone: true}), "a claim in flight")
+	assert.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, WatchmanStart{TargetID: a.l2, Alone: true}))
+
+	b := newArmedTree(t)
+	on := driveSession(t, b.d, b.wb, b.l1)
+	assert.Equal(t, WatchmanClaimAtLimit, b.limitClaim(t, b.d, WatchmanStart{TargetID: b.l1, Alone: true}), "a session")
+	assert.Equal(t, WatchmanClaimMade, b.limitClaim(t, b.d, WatchmanStart{TargetID: b.l1, Alone: true, Gone: []int64{on}}))
+	assert.Equal(t, WatchmanClaimMade, b.limitClaim(t, b.d, WatchmanStart{TargetID: b.l1}), "a start that does not ask")
+}
+
+// A hand-over's next session may be armed by its session alone: the claim
+// takes the target itself for the root, counts there, and reads the arming in
+// its own transaction.
+func TestClaim_SessionArmedCountsItsOwnTarget(t *testing.T) {
+	a := newArmedTree(t)
+	s := driveSession(t, a.d, a.wb, a.other)
+	start := WatchmanStart{TargetID: a.other, RootID: a.other, SessionID: s, Gone: []int64{s}}
+	assert.Equal(t, WatchmanClaimDisarmed, a.limitClaim(t, a.d, start), "neither is armed")
+	require.NoError(t, a.d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: s, ArmedAt: a.now, ArmedBy: "cli"}))
+	assert.Equal(t, WatchmanClaimMade, a.limitClaim(t, a.d, start))
+	for range 3 {
+		driveSession(t, a.d, a.wb, a.other)
+	}
+	assert.Equal(t, WatchmanClaimAtLimit, a.limitClaim(t, a.d, start))
+	a.arm(t, a.other)
+	a.reparent(t, a.other, a.r)
+	assert.Equal(t, WatchmanClaimAtLimit, a.limitClaim(t, a.d, start), "its own arming is the nearest")
+	_, err := a.d.DeleteWatchmanArming("target", a.other)
+	require.NoError(t, err)
+	assert.Equal(t, WatchmanClaimMoved, a.limitClaim(t, a.d, start), "covered by the goal now")
 }

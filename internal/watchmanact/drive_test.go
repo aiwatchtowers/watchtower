@@ -57,7 +57,7 @@ func newDriveEnv(t *testing.T) *driveEnv {
 		e.mu.Unlock()
 		return e.startSession(ctx, p.WorkbenchID, p.TargetID, p.Brief)
 	}
-	e.twin.d.LiveForTarget = func(ctx context.Context, target, except int64) (int64, bool, error) {
+	e.twin.d.LiveForTarget = func(ctx context.Context, target, except int64) ([]int64, error) {
 		return TargetLive(ctx, e.db, e.port.Live, target, except)
 	}
 	return e
@@ -295,6 +295,8 @@ func TestDrive_MergeWakesTheNextPass(t *testing.T) {
 
 // The central check (TargetLive): any live session, armed or not, on the
 // target or anywhere in its subtree.
+// Three live sessions of the goal hold the drive, wherever they are bound;
+// one on the target itself holds it alone (its session works on the group).
 func TestDrive_NoStartWhileASessionLives(t *testing.T) {
 	for name, bind := range map[string]func(e *driveEnv, leaf int64) int64{
 		"bound to the target": func(e *driveEnv, _ int64) int64 { return e.newSession(e.target) },
@@ -303,11 +305,32 @@ func TestDrive_NoStartWhileASessionLives(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e := newDriveEnv(t)
 			leaf := e.leaf("next", "todo")
-			bind(e, leaf)
+			for range 3 {
+				bind(e, leaf)
+			}
 			e.drive()
 			e.wantStarts()
 		})
 	}
+	t.Run("one on the target", func(t *testing.T) {
+		e := newDriveEnv(t)
+		e.leaf("next", "todo")
+		on := e.newSession(e.target)
+		e.drive()
+		e.wantStarts()
+		e.finishSession(on)
+		e.drive()
+		e.wantStarts(e.group())
+	})
+	t.Run("two on a leaf leave a place", func(t *testing.T) {
+		e := newDriveEnv(t)
+		leaf := e.leaf("next", "todo")
+		e.newSession(leaf)
+		e.newSession(leaf)
+		e.drive()
+		e.drive()
+		e.wantStarts(e.group())
+	})
 	t.Run("an exited run is not live", func(t *testing.T) {
 		e := newDriveEnv(t)
 		e.leaf("next", "todo")
@@ -332,6 +355,8 @@ func TestDrive_NoStartWhileMergePending(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e := newDriveEnv(t)
 			leaf := e.leaf("next", "todo")
+			e.newSession(leaf) // below the limit: only the wait holds the drive
+			e.newSession(leaf)
 			id := e.mergeDone(leaf, "", "")
 			_, err := e.db.Exec(state, id)
 			e.must(err)
@@ -501,14 +526,14 @@ func TestDrive_PluginStopBeforeTheClaim(t *testing.T) {
 	e.must(err)
 	e.finishSession(session)
 	looks := 0
-	e.twin.d.LiveForTarget = func(context.Context, int64, int64) (int64, bool, error) {
+	e.twin.d.LiveForTarget = func(context.Context, int64, int64) ([]int64, error) {
 		if looks++; looks == 1 {
 			held, err := e.db.WatchmanDriveHeld(context.Background(), e.target)
 			e.must(err)
 			require.False(t, held)
 			e.must(e.db.RecordPluginStop(session, run.Start, db.PluginLostStop, e.now()))
 		}
-		return 0, false, nil
+		return nil, nil
 	}
 	e.drive()
 	require.NotZero(t, looks, "the start path was reached before the stop")
@@ -532,7 +557,8 @@ func TestDrive_NestedArmedTargetsDriveOnce(t *testing.T) {
 			e := newDriveEnv(t)
 			e.disarmTarget()
 			inner := e.leafUnder(e.target, "inner group", "todo")
-			e.leafUnder(inner, "task", "todo")
+			task := e.leafUnder(inner, "task", "todo")
+			e.newSession(task) // below the limit: one session more fits twice
 			if innerFirst {
 				e.armTarget(inner)
 				e.armTarget(e.target)
@@ -552,7 +578,7 @@ func TestDrive_CapReachedParksOnceNoStart(t *testing.T) {
 	leaf := e.leaf("next", "todo")
 	for i := 0; i < MaxStartsPerDay; i++ {
 		_, ok, err := e.db.ClaimWatchmanStart(context.Background(),
-			db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartRestart, StartedAt: e.now()}, MaxStartsPerDay, e.now().Add(-startWindow))
+			db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartRestart, StartedAt: e.now().Add(-time.Hour)}, MaxStartsPerDay, e.now().Add(-startWindow))
 		require.NoError(t, err)
 		require.True(t, ok)
 	}
@@ -987,7 +1013,7 @@ func TestDrive_RestartSafe(t *testing.T) {
 // one start.
 func TestDrive_TwoPassesAtOnceStartOnce(t *testing.T) {
 	e := newDriveEnv(t)
-	e.leaf("next", "todo")
+	e.newSession(e.leaf("next", "todo")) // below the limit: one session more fits twice
 	var once sync.Once
 	e.onStart = func() { once.Do(e.drive) }
 	e.drive()

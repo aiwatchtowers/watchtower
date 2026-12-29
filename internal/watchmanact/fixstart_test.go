@@ -55,20 +55,29 @@ func (e *fixStartEnv) wire() {
 		e.places = append(e.places, p)
 		return start(ctx, p.WorkbenchID, p.TargetID, p.Brief)
 	}
-	e.twin.d.LiveForTarget = func(_ context.Context, _, except int64) (int64, bool, error) {
+	e.twin.d.LiveForTarget = func(_ context.Context, _, except int64) ([]int64, error) {
+		var ids []int64
 		// Production counts the item's own session when it is live too.
 		e.port.mu.Lock()
 		own := e.port.live[e.session]
 		e.port.mu.Unlock()
 		if own && e.session != except {
-			return e.session, true, nil
+			ids = append(ids, e.session)
 		}
 		for id, ok := range e.live {
 			if ok && id != except {
-				return id, true, nil
+				ids = append(ids, id)
 			}
 		}
-		return 0, false, nil
+		return ids, nil
+	}
+}
+
+// fillLive puts three other live sessions on the goal: parallel_sessions'
+// default.
+func (e *fixStartEnv) fillLive() {
+	for id := int64(900); id < 903; id++ {
+		e.live[id] = true
 	}
 }
 
@@ -112,15 +121,23 @@ func TestMerge_FixRequestCannotTypeParks(t *testing.T) {
 	assert.Empty(t, e.briefs)
 }
 
-// The live session is also what the start path would refuse on.
+// The item's own live session is one of the three the start path refuses on.
 func TestMerge_FixStartRefusedByTheItemsOwnLiveSession(t *testing.T) {
 	e := newFixStartEnv(t)
 	e.port.mu.Lock()
 	e.port.live[e.session] = true
 	e.port.mu.Unlock()
-	ok, _, err := e.twin.startForTarget(context.Background(), StartReq{WorkbenchID: e.wb, TargetID: e.target, Cause: db.WatchmanStartFix, Brief: "x", CapCause: "x"})
+	e.live[900], e.live[901] = true, true
+	r := StartReq{WorkbenchID: e.wb, TargetID: e.target, Cause: db.WatchmanStartFix, Brief: "x", CapCause: "x"}
+	ok, _, err := e.twin.startForTarget(context.Background(), r)
 	require.NoError(t, err)
 	assert.False(t, ok)
+	e.port.mu.Lock()
+	e.port.live[e.session] = false
+	e.port.mu.Unlock()
+	ok, _, err = e.twin.startForTarget(context.Background(), r)
+	require.NoError(t, err)
+	assert.True(t, ok, "two others leave a place")
 }
 
 // A target armed only through its session gets no automatic start: parked at once.
@@ -133,12 +150,12 @@ func TestMerge_FixSessionOnlyArmingParksAtOnce(t *testing.T) {
 	assert.Empty(t, e.briefs)
 }
 
-// Another live session on the target refuses the start for now: the item is
-// asked again without spending an attempt or a fix request, starts when that
-// session ends, and parks 6 h after the first refusal if it never does.
+// Three other live sessions of the goal refuse the start for now: the item is
+// asked again without spending an attempt or a fix request, starts when one
+// ends, and parks 6 h after the first refusal if none ever does.
 func TestMerge_FixStartWaitsForOtherLiveSession(t *testing.T) {
 	e := newFixStartEnv(t)
-	e.live[900] = true
+	e.fillLive()
 	e.run()
 	assert.Empty(t, e.briefs)
 	e.wantQueued(e.itemID, StartRetryAfter)
@@ -162,7 +179,7 @@ func TestMerge_FixStartWaitsForOtherLiveSession(t *testing.T) {
 
 func TestMerge_FixStartRefusedForeverParksAfter6h(t *testing.T) {
 	e := newFixStartEnv(t)
-	e.live[900] = true
+	e.fillLive()
 	e.run()
 	e.advance(fixWaitMax)
 	e.run()
@@ -381,7 +398,7 @@ func TestMerge_FixSecondCycleStartsAgain(t *testing.T) {
 // by its own stale 6 h stamp.
 func TestMerge_FixRefusedStartThenPushSupersedes(t *testing.T) {
 	e := newFixStartEnv(t)
-	e.live[900] = true
+	e.fillLive()
 	e.run()
 	e.wantQueued(e.itemID, StartRetryAfter)
 	e.gh.mu.Lock()
@@ -488,7 +505,7 @@ func TestMerge_FixPlaceFailureCardNamesPlace(t *testing.T) {
 // back, so the request is a fresh one and the fix session path decides it.
 func TestMerge_FixNoSessionTakesNoteBack(t *testing.T) {
 	e := newFixStartEnv(t)
-	e.live[900] = true // the start is refused for now
+	e.fillLive() // the start is refused for now
 	e.run()
 	assert.Empty(t, e.lines())
 	it := e.full(e.itemID)

@@ -814,7 +814,7 @@ func TestWatchmanMerge_OffDuringStartStartsNoMergeSession(t *testing.T) {
 				e.advance(StartRetryAfter)
 			}
 			live, once := e.twin.d.LiveForTarget, sync.OnceFunc(func() { change(e) })
-			e.twin.d.LiveForTarget = func(ctx context.Context, target, except int64) (int64, bool, error) {
+			e.twin.d.LiveForTarget = func(ctx context.Context, target, except int64) ([]int64, error) {
 				once()
 				return live(ctx, target, except)
 			}
@@ -843,7 +843,7 @@ func TestWatchmanMerge_OffDuringStartStartsNoMergeSession(t *testing.T) {
 	t.Run("a fix of the PR still starts", func(t *testing.T) {
 		e := newFixStartEnv(t)
 		live := e.twin.d.LiveForTarget
-		e.twin.d.LiveForTarget = func(ctx context.Context, target, except int64) (int64, bool, error) {
+		e.twin.d.LiveForTarget = func(ctx context.Context, target, except int64) ([]int64, error) {
 			e.autoMerge("off")
 			return live(ctx, target, except)
 		}
@@ -1362,7 +1362,7 @@ func TestWatchmanMerge_DroppedRequestIgnoresOldStart(t *testing.T) {
 		e.port.mu.Unlock()
 		e.live[601] = false
 		live := e.twin.d.LiveForTarget
-		e.twin.d.LiveForTarget = func(context.Context, int64, int64) (int64, bool, error) { return 0, false, errors.New("host down") }
+		e.twin.d.LiveForTarget = func(context.Context, int64, int64) ([]int64, error) { return nil, errors.New("host down") }
 		e.run()
 		require.Equal(t, "queued", e.full(e.itemID).State)
 		e.twin.d.LiveForTarget = live

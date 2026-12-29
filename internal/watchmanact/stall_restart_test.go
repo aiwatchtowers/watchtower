@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -129,7 +130,7 @@ func (e *restartEnv) wire() {
 		e.t.Error("a restart used the unplaced start")
 		return 0, errors.New("unplaced")
 	}
-	d.LiveForTarget = func(_ context.Context, target, except int64) (int64, bool, error) {
+	d.LiveForTarget = func(_ context.Context, target, except int64) ([]int64, error) {
 		e.mu.Lock()
 		hook := e.onLive
 		e.mu.Unlock()
@@ -148,12 +149,7 @@ func (e *restartEnv) wire() {
 		e.must(rows.Err())
 		e.port.mu.Lock()
 		defer e.port.mu.Unlock()
-		for _, id := range ids {
-			if e.port.live[id] && id != except {
-				return id, true, nil
-			}
-		}
-		return 0, false, nil
+		return slices.DeleteFunc(ids, func(id int64) bool { return !e.port.live[id] || id == except }), nil
 	}
 }
 
@@ -549,13 +545,30 @@ func TestStall_NoTargetParksWithoutStop(t *testing.T) {
 
 func TestStall_CannotStartParksWithoutStop(t *testing.T) {
 	e := newRestartEnv(t)
-	other := e.addSession()
-	e.setLive(other, true) // another live session on the target
-	e.decide(e.stalledAfterThreePings())
+	at := e.stalledAfterThreePings()
+	// A restart on the target failed just now: the retry rule holds the next.
+	id, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartRestart, StartedAt: at},
+		MaxStartsPerDay, at.Add(-startWindow))
+	e.must(err)
+	require.True(t, ok)
+	e.must(e.db.FailWatchmanStart(id, 0))
+	e.decide(at)
 	require.Empty(t, e.stopped())
 	require.Empty(t, e.placed())
 	require.Equal(t, StallReason, e.parkedReason())
 	require.Zero(t, e.feedCalls, "no brief for a start that cannot be made")
+}
+
+// Other live sessions of the goal, past parallel_sessions too, do not hold a
+// restart: it takes its own session's place.
+func TestStall_RestartsBesideOtherLiveSessions(t *testing.T) {
+	e := newRestartEnv(t)
+	for range 3 {
+		e.setLive(e.addSession(), true)
+	}
+	e.decide(e.stalledAfterThreePings())
+	require.Equal(t, []int64{e.session}, e.stopped())
+	require.Len(t, e.placed(), 1)
 }
 
 func (e *restartEnv) addSession() int64 {
@@ -679,7 +692,7 @@ func TestStall_ClaimWithoutOutcomeAndALiveRunParksWithoutStopping(t *testing.T) 
 	at := e.stalledAfterThreePings()
 	e.markOwed()
 	_, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartRestart,
-		StartedAt: at, Replaces: e.session}, MaxStartsPerDay, at.Add(-startWindow))
+		StartedAt: at, Replacing: e.session}, MaxStartsPerDay, at.Add(-startWindow))
 	e.must(err)
 	require.True(t, ok)
 	e.setLive(e.session, true)
@@ -725,7 +738,7 @@ func TestStall_DaemonDiesAfterStartSettlesByTheLink(t *testing.T) {
 			e.markOwed()
 			newID := e.addSession()
 			id, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartRestart,
-				StartedAt: at, Replaces: e.session}, MaxStartsPerDay, at.Add(-startWindow))
+				StartedAt: at, Replacing: e.session}, MaxStartsPerDay, at.Add(-startWindow))
 			e.must(err)
 			require.True(t, ok)
 			e.must(e.db.MarkWatchmanStartMade(context.Background(), id, newID, ""))
@@ -754,7 +767,7 @@ func TestStall_DaemonDiesBeforeTheLink(t *testing.T) {
 		at := e.stalledAfterThreePings()
 		e.markOwed()
 		_, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartRestart,
-			StartedAt: at, Replaces: e.session}, MaxStartsPerDay, at.Add(-startWindow))
+			StartedAt: at, Replacing: e.session}, MaxStartsPerDay, at.Add(-startWindow))
 		e.must(err)
 		require.True(t, ok)
 		e.setLive(e.session, false)
@@ -782,7 +795,7 @@ func TestStall_ClaimOfAnotherSessionIsNotAdopted(t *testing.T) {
 	e.markOwed()
 	other := e.addSession()
 	id, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartRestart,
-		StartedAt: at, Replaces: other}, MaxStartsPerDay, at.Add(-startWindow))
+		StartedAt: at, Replacing: other}, MaxStartsPerDay, at.Add(-startWindow))
 	e.must(err)
 	require.True(t, ok)
 	e.must(e.db.MarkWatchmanStartMade(context.Background(), id, other, ""))
@@ -801,7 +814,7 @@ func TestStall_DaemonDiesAfterLinkOfAFailedLaunchParks(t *testing.T) {
 	e.markOwed()
 	failed := e.addSession()
 	id, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartRestart,
-		StartedAt: at, Replaces: e.session}, MaxStartsPerDay, at.Add(-startWindow))
+		StartedAt: at, Replacing: e.session}, MaxStartsPerDay, at.Add(-startWindow))
 	e.must(err)
 	require.True(t, ok)
 	e.must(e.db.FailWatchmanStart(id, failed))
@@ -823,7 +836,7 @@ func TestStall_DaemonDiesAfterAFailedStartWithNoRowParksAsFailed(t *testing.T) {
 	at := e.stalledAfterThreePings()
 	e.markOwed()
 	id, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartRestart,
-		StartedAt: at, Replaces: e.session}, MaxStartsPerDay, at.Add(-startWindow))
+		StartedAt: at, Replacing: e.session}, MaxStartsPerDay, at.Add(-startWindow))
 	e.must(err)
 	require.True(t, ok)
 	e.must(e.db.FailWatchmanStart(id, 0))
@@ -845,7 +858,7 @@ func TestStall_LinkWithoutAnOutcomeIsNotASuccess(t *testing.T) {
 	e.markOwed()
 	linked := e.addSession()
 	id, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartRestart,
-		StartedAt: at, Replaces: e.session}, MaxStartsPerDay, at.Add(-startWindow))
+		StartedAt: at, Replacing: e.session}, MaxStartsPerDay, at.Add(-startWindow))
 	e.must(err)
 	require.True(t, ok)
 	_, err = e.db.Exec(`UPDATE watchman_starts SET session_id = ? WHERE id = ?`, linked, id)
@@ -971,7 +984,7 @@ func TestStall_EarlierEpisodesClaimIsNotReused(t *testing.T) {
 	at := e.stalledAfterThreePings()
 	old := e.addSession()
 	id, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartRestart,
-		StartedAt: stallT0.Add(-time.Hour), Replaces: e.session}, MaxStartsPerDay, stallT0.Add(-startWindow))
+		StartedAt: stallT0.Add(-time.Hour), Replacing: e.session}, MaxStartsPerDay, stallT0.Add(-startWindow))
 	e.must(err)
 	require.True(t, ok)
 	e.must(e.db.MarkWatchmanStartMade(context.Background(), id, old, ""))
@@ -1044,7 +1057,7 @@ func TestStall_ReplacementDeletedBeforeRecovery(t *testing.T) {
 	e.markOwed()
 	gone := e.addSession()
 	id, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartRestart,
-		StartedAt: at, Replaces: e.session}, MaxStartsPerDay, at.Add(-startWindow))
+		StartedAt: at, Replacing: e.session}, MaxStartsPerDay, at.Add(-startWindow))
 	e.must(err)
 	require.True(t, ok)
 	e.must(e.db.MarkWatchmanStartMade(context.Background(), id, gone, ""))
@@ -1144,7 +1157,7 @@ func TestStall_AgentErrorOnARunningReplacementIsNotAFailedLaunch(t *testing.T) {
 	_, err := e.db.Exec(`UPDATE terminal_sessions SET agent_error = 'rate limit', agent_failed_at = ? WHERE id = ?`, db.AgentStateStamp(at), running)
 	e.must(err)
 	id, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartRestart,
-		StartedAt: at, Replaces: e.session}, MaxStartsPerDay, at.Add(-startWindow))
+		StartedAt: at, Replacing: e.session}, MaxStartsPerDay, at.Add(-startWindow))
 	e.must(err)
 	require.True(t, ok)
 	e.must(e.db.MarkWatchmanStartMade(context.Background(), id, running, ""))
@@ -1181,7 +1194,7 @@ func TestStall_OnlyTheStartWorktreeIsHandedOver(t *testing.T) {
 				e.must(err)
 			}
 			_, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartRestart,
-				StartedAt: stallT0, Replaces: e.session}, MaxStartsPerDay, stallT0.Add(-startWindow))
+				StartedAt: stallT0, Replacing: e.session}, MaxStartsPerDay, stallT0.Add(-startWindow))
 			e.must(err)
 			require.True(t, ok)
 			newID := e.addSession()
