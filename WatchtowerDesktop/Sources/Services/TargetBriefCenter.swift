@@ -52,10 +52,7 @@ final class TargetBriefCenter {
             }
         }
 
-        /// What the drain sends when this job reaches the front. Nil only for a
-        /// job recorded by `markFailed` — a brief whose hand-off failed before
-        /// there was anything to run — which is born `.failed` and therefore
-        /// never reaches the drain.
+        /// What the drain sends when this job reaches the front.
         struct Request {
             let target: Target
             let text: String
@@ -66,7 +63,7 @@ final class TargetBriefCenter {
         /// hold stays attached to the target the brief was started for, even
         /// when a later brief is already streaming.
         let targetID: Int
-        let request: Request?
+        let request: Request
         /// The VM driving this job — built when the job STARTS, not when it is
         /// enqueued (so a DB that opens in between still works), and held until
         /// the run finishes so the stream survives view teardown.
@@ -247,7 +244,7 @@ final class TargetBriefCenter {
 
     /// The started job once its VM is known: sent, watched to its end, then
     /// the queue drains on.
-    private func run(_ next: (id: BriefJob.ID, request: BriefJob.Request), chatVM: TargetChatViewModel?) async {
+    private func run(_ next: BriefJob, chatVM: TargetChatViewModel?) async {
         guard let chatVM else {
             failToStart(next.id, message: "Database not available")
             return
@@ -278,7 +275,7 @@ final class TargetBriefCenter {
     /// reply. Its Retry runs instead of a send, and the run is followed like
     /// a sent one. A retry that does not start fails visibly; nothing goes
     /// into the box, since the message is in the chat.
-    private func rerun(_ next: (id: BriefJob.ID, request: BriefJob.Request), on chatVM: TargetChatViewModel) async {
+    private func rerun(_ next: BriefJob, on chatVM: TargetChatViewModel) async {
         takeOutReturnedCopy(of: next.request.target.id)
         setVM(chatVM, for: next.id)
         guard await chatVM.retryBrainstorm() else {
@@ -329,9 +326,7 @@ final class TargetBriefCenter {
     /// A brief that never went out lands in the chat's composer, after any
     /// owner draft, so re-asking is one press instead of a retype. False for
     /// a blank brief (nothing to give back).
-    private func returnBrief(
-        _ job: (id: BriefJob.ID, request: BriefJob.Request), to chatVM: TargetChatViewModel
-    ) -> Bool {
+    private func returnBrief(_ job: BriefJob, to chatVM: TargetChatViewModel) -> Bool {
         let text = job.request.text
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         let draft = chatVM.inputText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -425,13 +420,9 @@ final class TargetBriefCenter {
         drain()
     }
 
-    /// The oldest brief waiting to run. A `markFailed` record carries no
-    /// request and is born `.failed`, so it is never picked up here.
-    private func nextQueuedBrief() -> (id: BriefJob.ID, request: BriefJob.Request)? {
-        for job in briefs where job.phase == .queued {
-            if let request = job.request { return (job.id, request) }
-        }
-        return nil
+    /// The oldest brief waiting to run.
+    private func nextQueuedBrief() -> BriefJob? {
+        briefs.first { $0.phase == .queued }
     }
 
     private func finish(_ jobID: BriefJob.ID, vm: TargetChatViewModel) {
@@ -448,14 +439,6 @@ final class TargetBriefCenter {
         } else {
             briefs.removeAll { $0.id == jobID }
         }
-    }
-
-    /// Record a brief that could not even start (e.g. the post-create fetch
-    /// for the hand-off failed) so the target's detail view shows the same
-    /// failure banner a failed run does. The row itself already exists.
-    /// Per target: a brief streaming for any other target is untouched.
-    func markFailed(targetID: Int, message: String) {
-        briefs.append(BriefJob(targetID: targetID, request: nil, phase: .failed(message)))
     }
 
     /// Explicit dismissal of this target's failure banner (its close button).

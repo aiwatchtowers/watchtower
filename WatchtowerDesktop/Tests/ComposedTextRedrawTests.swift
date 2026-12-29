@@ -156,7 +156,7 @@ final class ComposedTextRedrawTests: XCTestCase {
         await untilObserved { !center.briefs.isEmpty }
 
         XCTAssertFalse(view.hasMarkedText())
-        XCTAssertEqual(center.briefs.first?.request?.text, "Prepare the client demo\n\nNote milk")
+        XCTAssertEqual(center.briefs.first?.request.text, "Prepare the client demo\n\nNote milk")
         let intent = try await manager.dbPool.read { try TargetQueries.fetchByID($0, id: target.id)?.intent }
         XCTAssertEqual(intent, "Note milk")
         XCTAssertNil(appState.targetPageBrainstorm.error(for: target.id))
