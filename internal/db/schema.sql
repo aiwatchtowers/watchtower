@@ -4614,11 +4614,14 @@ CREATE TABLE IF NOT EXISTS orchestrator_answers (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_conversations_orchestrator
     ON chat_conversations(context_id) WHERE context_type = 'orchestrator';
 
--- Agent browser grants (00230, rebuilt by 00246). A grant belongs to an
--- owner ask (a workbench session) or an agent_actions card (a chat), exactly
--- one, and to one Desktop browser instance: instance_key 'session:N' or
--- 'chat:N', instance_id the instance's UUID. Only the owner's answer grants
--- it (the Watchman chat and twin refuse such an ask). domains is the JSON
+-- Agent browser grants (00230, rebuilt by 00246 and 00277). A grant belongs
+-- to an owner ask (a workbench session) or an agent_actions card (a chat),
+-- exactly one, and to one Desktop browser instance: instance_key 'session:N'
+-- or 'chat:N', instance_id the instance's UUID. Only the owner's answer
+-- grants it (the Watchman chat and twin refuse such an ask). A connect run's
+-- grant ('connect:N') has neither ask nor card: the owner's Start in the
+-- connect panel is the answer, so it is inserted granted (an undecided one is
+-- refused). domains is the JSON
 -- array asked for; granted_domains (JSON, '' = not decided), cookie_source
 -- and granted_at are written once by the first reader of the answer, while
 -- granted_at = '' and ended_at IS NULL; signin_domains is written by
@@ -4629,7 +4632,8 @@ CREATE TABLE IF NOT EXISTS browser_grants (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     ask_id          INTEGER REFERENCES owner_asks(id) ON DELETE CASCADE,
     action_id       INTEGER REFERENCES agent_actions(id) ON DELETE CASCADE,
-    instance_key    TEXT NOT NULL CHECK (instance_key GLOB 'session:[0-9]*' OR instance_key GLOB 'chat:[0-9]*'),
+    instance_key    TEXT NOT NULL CHECK (instance_key GLOB 'session:[0-9]*' OR instance_key GLOB 'chat:[0-9]*'
+                                         OR instance_key GLOB 'connect:[0-9]*'),
     instance_id     TEXT NOT NULL,
     domains         TEXT NOT NULL,
     granted_domains TEXT NOT NULL DEFAULT '',
@@ -4638,7 +4642,8 @@ CREATE TABLE IF NOT EXISTS browser_grants (
     created_at      TEXT NOT NULL,
     granted_at      TEXT NOT NULL DEFAULT '',
     ended_at        TEXT,
-    CHECK ((ask_id IS NULL) <> (action_id IS NULL))
+    CHECK ((instance_key GLOB 'connect:[0-9]*' AND ask_id IS NULL AND action_id IS NULL AND granted_at <> '')
+        OR (instance_key NOT GLOB 'connect:[0-9]*' AND (ask_id IS NULL) <> (action_id IS NULL)))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_browser_grants_ask ON browser_grants(ask_id) WHERE ask_id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_browser_grants_action ON browser_grants(action_id) WHERE action_id IS NOT NULL;
@@ -4663,7 +4668,8 @@ CREATE TABLE IF NOT EXISTS browser_logins (
 -- One row per agent browser call: ids and sizes only, never page text
 -- (00230, rebuilt by 00246). ok is NULL while the call runs (a killed CLI
 -- leaves it NULL: "unfinished"); conversation_id is a chat's call, NULL for a
--- workbench session's.
+-- workbench session's; connect_run (00277) is a connect run's, whose
+-- session_id is 0, NULL for a session's or a chat's.
 CREATE TABLE IF NOT EXISTS browser_audit (
     id              INTEGER PRIMARY KEY,
     session_id      INTEGER NOT NULL,
@@ -4673,10 +4679,12 @@ CREATE TABLE IF NOT EXISTS browser_audit (
     host            TEXT NOT NULL DEFAULT '',
     bytes_out       INTEGER NOT NULL DEFAULT 0,
     ok              INTEGER CHECK (ok IN (0,1)),
-    created_at      TEXT NOT NULL
+    created_at      TEXT NOT NULL,
+    connect_run     INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_browser_audit_session ON browser_audit(session_id);
 CREATE INDEX IF NOT EXISTS idx_browser_audit_conversation ON browser_audit(conversation_id) WHERE conversation_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_browser_audit_connect ON browser_audit(connect_run) WHERE connect_run IS NOT NULL;
 
 -- Agent browser in chats (00247): the workspace switch for chats bound to no
 -- workbench (a bound chat follows projects.agent_browser). At most one row;
