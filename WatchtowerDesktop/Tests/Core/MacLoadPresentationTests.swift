@@ -178,7 +178,7 @@ final class MacLoadPresentationTests: XCTestCase {
         XCTAssertEqual(data.spokenSpeed, "last read 34 MB/s, write 1.5 MB/s")
         let empty = try XCTUnwrap(MacLoadChartData(
             history(start: "2026-12-27T10:00:00Z", end: "2026-12-27T11:00:00Z", step: 60, points: []), period: .hour))
-        XCTAssertEqual(empty.spokenMemory, "no data")
+        XCTAssertEqual(empty.spokenMemory, "–")
     }
 
     func testAnAnswerWithoutPointsIsNoChart() {
@@ -313,6 +313,27 @@ final class MacLoadPresentationTests: XCTestCase {
         XCTAssertNil(data.cpuAverageText)
         XCTAssertNil(data.cpuPeakText(timeZone: .gmt))
         XCTAssertNil(data.cpuSummary)
+        XCTAssertEqual(data.spokenCPU(timeZone: .gmt), "–")
+    }
+
+    func testTheCPUCardIsSpokenAsItsHeader() throws {
+        let data = try hour([MacLoadPoint(at: "2026-12-27T11:01:00Z", cpuPercent: 88.2)])
+        XCTAssertEqual(data.spokenCPU(timeZone: .gmt), "average 88%, peak 88% at 11:01")
+    }
+
+    /// Spec §4.1: the CPU tile's second line is about the picked period.
+    func testTheCPUTileHasNoSecondLineWithoutThePeriodsCharts() throws {
+        let data = try hour([MacLoadPoint(at: "2026-12-27T11:01:00Z", cpuPercent: 88.2)])
+        XCTAssertEqual(Text.cpuNote(showsPeriods: true, historyFailed: false, charts: data), "average 88% · peak 88%")
+        XCTAssertNil(Text.cpuNote(showsPeriods: true, historyFailed: false, charts: nil))
+        XCTAssertNil(Text.cpuNote(showsPeriods: true, historyFailed: false, charts: try hour([])))
+        XCTAssertNil(Text.cpuNote(showsPeriods: false, historyFailed: false, charts: data), "the tab shows no periods")
+    }
+
+    /// Spec §8: the charts of before may still be there.
+    func testTheCPUTileHasNoSecondLineAfterAFailedRead() throws {
+        let data = try hour([MacLoadPoint(at: "2026-12-27T11:01:00Z", cpuPercent: 88.2)])
+        XCTAssertNil(Text.cpuNote(showsPeriods: true, historyFailed: true, charts: data))
     }
 
     // MARK: - Free space
@@ -376,7 +397,13 @@ final class MacLoadPresentationTests: XCTestCase {
         let disk = try XCTUnwrap(data.diskSparkline(diskTotal: 400 * gb))
         XCTAssertEqual(disk.points.map(\.value), [200, 200])
         XCTAssertEqual(disk.scale, 199...201)
-        XCTAssertEqual(data.diskSparkline(diskTotal: nil), MacLoadSparkline(points: data.diskUsed, scale: 0...100))
+    }
+
+    /// A filling disk's line falls, with or without its size.
+    func testTheDiskSparklineIsFreeSpaceWithoutASizeToo() throws {
+        let line = try XCTUnwrap(disk([50, 60]).diskSparkline(diskTotal: nil))
+        XCTAssertEqual(line.points.map(\.value), [50, 40])
+        XCTAssertEqual(line.scale, 0...100)
     }
 
     func testMemoryAboveTheInstalledGetsARoundScale() throws {
@@ -399,6 +426,23 @@ final class MacLoadPresentationTests: XCTestCase {
         XCTAssertNil(Text.memoryInstalled(nil))
         XCTAssertEqual(Text.diskFreeHeader(state()), "free, 212 GB")
         XCTAssertEqual(Text.diskFreeHeader(nil), "free")
+        XCTAssertEqual(Text.diskUsedHeader("78%"), "used, 78%")
+        XCTAssertEqual(Text.diskUsedHeader(nil), "used")
+        XCTAssertEqual(Text.overTheLast(.day, "−9 GB"), "−9 GB over the last day")
+    }
+
+    func testFreeSpaceIsSpokenAsFarAsItIsKnown() {
+        XCTAssertEqual(Text.spokenFreeSpace(header: "free, 212 GB", change: "−9 GB over the last day"), "free, 212 GB, −9 GB over the last day")
+        XCTAssertEqual(Text.spokenFreeSpace(header: nil, change: "−9 GB over the last day"), "−9 GB over the last day")
+        XCTAssertEqual(Text.spokenFreeSpace(header: nil, change: nil), "–")
+    }
+
+    /// A large disk's marks keep all their digits; the view has room for five.
+    func testScaleMarks() throws {
+        XCTAssertEqual(MacLoadChartData.marks(0...100, unit: "%").map(\.label), ["0%", "50%", "100%"])
+        XCTAssertEqual(MacLoadChartData.marks(0...5, unit: "").map(\.label), ["0", "2.5", "5"])
+        let scale = try XCTUnwrap(disk([69, 70]).freeSpace(diskTotal: 4000 * gb)).scale
+        XCTAssertEqual(MacLoadChartData.marks(scale, unit: " GB").map(\.label), ["1190 GB", "1220 GB", "1250 GB"])
     }
 
     func testTheSpeedUnitFollowsTheHighestPoint() throws {
@@ -427,7 +471,7 @@ final class MacLoadPresentationTests: XCTestCase {
 
     // MARK: - Under the pointer
 
-    func testThePointerTakesTheNearestPoint() throws {
+    func testThePointerTakesThePointWhoseStepItIsIn() throws {
         let data = try hour([
             MacLoadPoint(at: "2026-12-27T11:00:00Z", cpuPercent: 30, memUsed: 40 * gib, swapUsed: 0, diskUsedPercent: 50,
                          readPerSecond: 1_000_000, writtenPerSecond: 2_000_000),
@@ -435,23 +479,54 @@ final class MacLoadPresentationTests: XCTestCase {
                          readPerSecond: 34_000_000, writtenPerSecond: 1_500_000)
         ])
         func text(_ card: MacLoadCard, _ time: String, diskTotal: Int64? = nil) throws -> String? {
-            data.pointerValue(card, at: try date("2026-12-27T\(time)Z"), diskTotal: diskTotal, timeZone: .gmt)?.label
+            data.pointer(card, diskTotal: diskTotal, timeZone: .gmt).value(at: try date("2026-12-27T\(time)Z"))?.label
         }
-        XCTAssertEqual(try text(.cpu, "11:00:29"), "11:00 · 30%")
-        XCTAssertEqual(try text(.cpu, "11:00:31"), "11:01 · 34%")
+        XCTAssertEqual(try text(.cpu, "11:00:00"), "11:00 · 30%")
+        XCTAssertEqual(try text(.cpu, "11:00:59"), "11:00 · 30%", "a point stands at the start of its step")
+        XCTAssertEqual(try text(.cpu, "11:01:00"), "11:01 · 34%")
         XCTAssertEqual(try text(.memory, "11:00:00"), "11:00 · used 40 GB")
         XCTAssertEqual(try text(.memory, "11:01:00"), "11:01 · used 41 GB, swap 2 GB")
         XCTAssertEqual(try text(.disk, "11:01:00", diskTotal: 400 * gb), "11:01 · 212 GB free")
         XCTAssertEqual(try text(.disk, "11:01:00"), "11:01 · 47% used")
         XCTAssertEqual(try text(.speed, "11:01:00"), "11:01 · read 34 MB/s, write 1.5 MB/s")
-        let value = data.pointerValue(.cpu, at: try date("2026-12-27T11:00:31Z"), diskTotal: nil, timeZone: .gmt)
-        XCTAssertEqual(value?.at, try date("2026-12-27T11:01:00Z"), "the rule stands on the point")
+        let value = data.pointer(.cpu, diskTotal: nil, timeZone: .gmt).value(at: try date("2026-12-27T11:00:31Z"))
+        XCTAssertEqual(value?.at, try date("2026-12-27T11:00:00Z"), "the rule stands on the point")
+    }
+
+    /// A year's step is about two days: its second day is not the next step.
+    func testThePointerOverAYearStaysInItsStep() throws {
+        let points = [
+            MacLoadPoint(at: "2026-03-12T12:00:00Z", cpuPercent: 20),
+            MacLoadPoint(at: "2026-03-14T12:00:00Z", cpuPercent: 60)
+        ]
+        let data = try XCTUnwrap(MacLoadChartData(
+            history(start: "2025-12-27T12:00:00Z", end: "2026-12-27T12:00:00Z", step: 172_800, points: points), period: .year))
+        let pointer = data.pointer(.cpu, diskTotal: nil, timeZone: .gmt)
+        XCTAssertEqual(pointer.value(at: try date("2026-03-14T11:00:00Z"))?.label, "12 Mar · 20%")
+        XCTAssertEqual(pointer.value(at: try date("2026-03-16T11:00:00Z"))?.label, "14 Mar · 60%")
+        XCTAssertNil(pointer.value(at: try date("2026-03-16T12:00:00Z")), "after the last step")
+    }
+
+    /// The card is drawn again only for another point.
+    func testThePointerKeepsItsTimeOnTheSamePoint() throws {
+        let data = try hour(["11:00", "11:01", "11:10"].map { MacLoadPoint(at: "2026-12-27T\($0):00Z", cpuPercent: 30) })
+        let pointer = data.pointer(.cpu, diskTotal: nil, timeZone: .gmt)
+        let first = try date("2026-12-27T11:00:10Z")
+        let second = try date("2026-12-27T11:01:10Z")
+        let asleep = try date("2026-12-27T11:05:00Z")
+        XCTAssertEqual(pointer.kept(nil, movedTo: first), first)
+        XCTAssertEqual(pointer.kept(first, movedTo: try date("2026-12-27T11:00:50Z")), first)
+        XCTAssertEqual(pointer.kept(first, movedTo: second), second)
+        XCTAssertEqual(pointer.kept(second, movedTo: asleep), asleep)
+        XCTAssertEqual(pointer.kept(asleep, movedTo: try date("2026-12-27T11:06:00Z")), asleep)
+        XCTAssertEqual(pointer.kept(asleep, movedTo: first), first)
+        XCTAssertNil(pointer.kept(first, movedTo: nil))
     }
 
     /// Whole GB as in the header: the history's 0.1% would show as a decimal.
     func testThePointerNamesFreeSpaceInWholeGigabytes() throws {
         let data = try disk([78.7])
-        let value = data.pointerValue(.disk, at: try date("2026-12-27T11:00:00Z"), diskTotal: 994 * gb, timeZone: .gmt)
+        let value = data.pointer(.disk, diskTotal: 994 * gb, timeZone: .gmt).value(at: try date("2026-12-27T11:00:00Z"))
         XCTAssertEqual(value?.text, "212 GB free")
     }
 
@@ -461,26 +536,29 @@ final class MacLoadPresentationTests: XCTestCase {
             MacLoadPoint(at: "2026-12-27T11:00:00Z", readPerSecond: 1_000_000, writtenPerSecond: 2_000_000),
             MacLoadPoint(at: "2026-12-27T11:01:00Z", writtenPerSecond: 3_000_000)
         ])
-        let value = data.pointerValue(.speed, at: try date("2026-12-27T11:01:00Z"), diskTotal: nil, timeZone: .gmt)
+        let value = data.pointer(.speed, diskTotal: nil, timeZone: .gmt).value(at: try date("2026-12-27T11:01:00Z"))
         XCTAssertEqual(value?.text, "write 3 MB/s")
     }
 
     func testThePointerShowsNothingInAGap() throws {
         let data = try hour(["11:00", "11:02", "11:10"].map { MacLoadPoint(at: "2026-12-27T\($0):00Z", cpuPercent: 30) })
         func at(_ time: String) throws -> Date? {
-            data.pointerValue(.cpu, at: try date("2026-12-27T\(time)Z"), diskTotal: nil, timeZone: .gmt)?.at
+            data.pointer(.cpu, diskTotal: nil, timeZone: .gmt).value(at: try date("2026-12-27T\(time)Z"))?.at
         }
-        XCTAssertEqual(try at("11:01:00"), try date("2026-12-27T11:00:00Z"), "one missing step is no sleep")
-        XCTAssertNil(try at("11:06:00"))
-        XCTAssertNil(try at("11:03:01"))
-        XCTAssertEqual(try at("11:09:00"), try date("2026-12-27T11:10:00Z"), "a point counts for one step on either side")
-        XCTAssertNil(try at("11:30:00"), "nothing was collected there")
+        XCTAssertNil(try at("10:59:59"), "before the first point")
+        XCTAssertEqual(try at("11:00:59"), try date("2026-12-27T11:00:00Z"))
+        XCTAssertNil(try at("11:01:00"), "a missing step has no value")
+        XCTAssertNil(try at("11:03:00"))
+        XCTAssertNil(try at("11:09:59"), "just before the point after the gap")
+        XCTAssertEqual(try at("11:10:00"), try date("2026-12-27T11:10:00Z"))
+        XCTAssertEqual(try at("11:10:59"), try date("2026-12-27T11:10:00Z"))
+        XCTAssertNil(try at("11:11:00"), "after the last step")
     }
 
     func testThePointerShowsNothingWithoutPoints() throws {
         let data = try hour([])
         for card in [MacLoadCard.cpu, .memory, .disk, .speed] {
-            XCTAssertNil(data.pointerValue(card, at: try date("2026-12-27T11:00:00Z"), diskTotal: 400 * gb, timeZone: .gmt))
+            XCTAssertNil(data.pointer(card, diskTotal: 400 * gb, timeZone: .gmt).value(at: try date("2026-12-27T11:00:00Z")))
         }
     }
 
