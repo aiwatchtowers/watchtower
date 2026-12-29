@@ -25,12 +25,12 @@ func downHarnessRebuilds(t *testing.T, d *sql.DB) {
 	dir := filepath.Join("..", "..", "db", "migrations")
 	files, err := filepath.Glob(filepath.Join(dir, "0026[2-5]_*.sql"))
 	require.NoError(t, err)
-	for _, name := range []string{"00268_*.sql", "00271_*.sql", "00275_*.sql", "00276_*.sql"} {
+	for _, name := range []string{"00268_*.sql", "00271_*.sql", "00275_*.sql", "00276_*.sql", "00277_*.sql"} {
 		above, err := filepath.Glob(filepath.Join(dir, name))
 		require.NoError(t, err)
 		files = append(files, above...)
 	}
-	require.Len(t, files, 8)
+	require.Len(t, files, 9)
 	only := fstest.MapFS{}
 	for _, f := range files {
 		b, err := os.ReadFile(f)
@@ -62,7 +62,7 @@ func TestAOHTriggersSurviveAutomationRunsRebuild(t *testing.T) {
 			// merged ideas (00273), ai_local_outage with ai_local_sent
 			// (00274), the sign-ins (00270) and the
 			// transcripts' prefix index (00269) go first, by hand; then the
-			// harness rebuilds (00262-00265), 00268, 00271, 00275 and 00276 go
+			// harness rebuilds (00262-00265), 00268, 00271, 00275, 00276 and 00277 go
 			// back by their own Down, so the reopen runs them over the
 			// installed triggers too.
 			for _, stmt := range []string{
