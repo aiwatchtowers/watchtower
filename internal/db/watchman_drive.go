@@ -195,7 +195,9 @@ const watchmanGroupsCTE = `WITH RECURSIVE groups_above(id) AS (
 // and the goal root at now: it was told to work every leaf of its group, so
 // the drive starts none of them beside it. A session on the goal itself takes
 // one place of parallel_sessions and no leaf (spec 2026-12-29-watchman-manager
-// §4.2).
+// §4.2). A session that finished with its hand-over not settled (to be
+// decided, parked for the owner, or its next session still owed) holds the
+// group too: the one that goes on with it works the same leaves.
 func (db *DB) WatchmanGroupTaken(ctx context.Context, root, leafID int64, now time.Time) (bool, error) {
 	return watchmanGroupTakenOn(ctx, db, root, leafID, now)
 }
@@ -204,8 +206,12 @@ func (db *DB) WatchmanGroupTaken(ctx context.Context, root, leafID int64, now ti
 func watchmanGroupTakenOn(ctx context.Context, q Querier, root, leafID int64, now time.Time) (bool, error) {
 	var taken bool
 	if err := q.QueryRowContext(ctx, watchmanGroupsCTE+` SELECT EXISTS (SELECT 1 FROM terminal_sessions ts
-		WHERE ts.target_id IN (SELECT id FROM groups_above) AND `+watchmanHoldsWorkSQL+` AND ts.`+NotDeletingSQL+`)`,
-		leafID, root, wmTime(now.Add(-WatchmanStartInFlight))).Scan(&taken); err != nil {
+		WHERE ts.target_id IN (SELECT id FROM groups_above) AND `+watchmanHoldsWorkSQL+` AND ts.`+NotDeletingSQL+`)
+		OR EXISTS (SELECT 1 FROM watchman_items wi JOIN terminal_sessions ts ON ts.id = wi.session_id
+			WHERE ts.target_id IN (SELECT id FROM groups_above) AND ts.`+NotDeletingSQL+` AND wi.kind = 'handover'
+			  AND (wi.state IN ('queued', 'deciding')
+			    OR (wi.state = 'done' AND (wi.error IN (?4, ?5) OR (wi.outcome = 'parked' AND wi.owner_done_at IS NULL)))))`,
+		leafID, root, wmTime(now.Add(-WatchmanStartInFlight)), WatchmanStartPending, WatchmanStartClaimed).Scan(&taken); err != nil {
 		return false, fmt.Errorf("reading the sessions on the groups of target %d: %w", leafID, err)
 	}
 	return taken, nil

@@ -3,6 +3,7 @@ package cmd
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,6 +27,7 @@ import (
 	"watchtower/internal/hub"
 	"watchtower/internal/orchestrator"
 	"watchtower/internal/tools"
+	"watchtower/internal/watchmanact"
 	"watchtower/internal/workbenchgit"
 )
 
@@ -225,6 +227,85 @@ func TestCheckin_CloseReady(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(root, "draft.txt"), []byte("wip"), 0o600))
 	require.ErrorContains(t, ready(own), "uncommitted changes")
 	assert.DirExists(t, root, "the check removes nothing")
+}
+
+// TestClose_AfterMergeOverARealRepository (spec 2026-12-29-watchman-manager
+// §4.6): the twin's close over the real checks and cleanup. Work that is not
+// merged, or not saved, keeps the session, its worktree and its running agent,
+// and says so; once merged and clean the agent is stopped, the worktree goes
+// and so does the row.
+func TestClose_AfterMergeOverARealRepository(t *testing.T) {
+	f := newCleanupFixture(t)
+	root := f.pushedWorktree("wt", "feat/x")
+	head, err := exec.Command(f.git, "-C", root, "rev-parse", "HEAD").Output()
+	require.NoError(t, err)
+	res, err := f.database.Exec(`INSERT INTO targets (text, period_start, period_end, status, project_id)
+		VALUES ('Part A', '2026-12-01', '2026-12-31', 'done', ?)`, f.wb)
+	require.NoError(t, err)
+	leaf, err := res.LastInsertId()
+	require.NoError(t, err)
+	_, err = f.database.Exec(`UPDATE terminal_sessions SET target_id = ?, agent_cwd = ? WHERE id = ?`, leaf, root, f.session)
+	require.NoError(t, err)
+	_, err = f.database.Exec(`INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, question,
+		state, outcome, approved_head, created_at, decided_at)
+		VALUES (?, ?, ?, 'merge', 'round', 1, 'feat/x', 'done', 'merged', ?, '2026-12-01T10:00:00Z', '2026-12-01T11:00:00Z')`,
+		f.wb, f.session, leaf, strings.TrimSpace(string(head)))
+	require.NoError(t, err)
+
+	started, running := time.Now(), true
+	runs := func(context.Context) (map[int64]time.Time, error) {
+		if running {
+			return map[int64]time.Time{f.session: started}, nil
+		}
+		return map[int64]time.Time{}, nil
+	}
+	deps := orchestrator.ToolDeps{
+		Run: func(context.Context, int64) (askanswer.LiveRun, bool, error) {
+			return askanswer.LiveRun{Run: 1, StartedAt: started}, running, nil
+		},
+		Stop:         func(context.Context, int64, uint64) error { running = false; return nil },
+		CloseReady:   orchestratorCloseReady(f.database, runs),
+		Close:        orchestratorClose(f.database, log.New(io.Discard, "", 0), closeCleanupLock(f.dbPath(), cleanupLockWait), runs),
+		NotifyClosed: func(context.Context, int64, int64) error { return nil },
+		Now:          time.Now,
+	}
+	noted := 0
+	closeIt := func() error {
+		return orchestrator.CloseUnattended(context.Background(), f.database, deps, watchmanact.CloseRequest{
+			WorkbenchID: f.wb, SessionID: f.session,
+			Still: func(context.Context) error { return nil },
+			With:  func(*sql.Tx) error { noted++; return nil },
+		})
+	}
+	var kept *watchmanact.CloseRefusal
+
+	draft := filepath.Join(root, "draft.txt")
+	require.NoError(t, os.WriteFile(draft, []byte("wip"), 0o600))
+	require.ErrorAs(t, closeIt(), &kept)
+	assert.Contains(t, kept.Why, "uncommitted changes")
+	assert.FileExists(t, draft)
+	assert.True(t, running, "its agent was not stopped")
+
+	f.gitIn(root, "add", "draft.txt")
+	f.gitIn(root, "commit", "-q", "-m", "after the merge")
+	f.gitIn(root, "push", "-q", "origin", "feat/x")
+	require.ErrorAs(t, closeIt(), &kept)
+	assert.Contains(t, kept.Why, "not merged")
+	assert.FileExists(t, draft)
+	assert.True(t, running)
+	assert.Zero(t, noted)
+
+	f.gitIn(root, "reset", "-q", "--hard", "HEAD~1")
+	f.gitIn(root, "push", "-q", "--force", "origin", "feat/x")
+	require.NoError(t, closeIt())
+	assert.False(t, running)
+	assert.NoDirExists(t, root)
+	assert.Equal(t, 1, noted)
+	_, err = f.database.TerminalDeleteRequestedAt(context.Background(), f.session)
+	require.ErrorIs(t, err, db.ErrTerminalSessionNotFound)
+
+	require.NoError(t, closeIt(), "closed again: nothing to do")
+	assert.Equal(t, 1, noted)
 }
 
 // TestClose_NotifySessionClosed: the notice reaches a listening hub as one

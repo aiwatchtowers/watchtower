@@ -64,6 +64,7 @@ import (
 	"watchtower/internal/meeting"
 	"watchtower/internal/notify"
 	"watchtower/internal/oauthclient"
+	"watchtower/internal/orchestrator"
 	"watchtower/internal/ownerconfirm"
 	"watchtower/internal/platform"
 	"watchtower/internal/policy"
@@ -1717,6 +1718,10 @@ func wireWatchmanTwin(d *daemon.Daemon, cfg *config.Config, database *db.DB) (cl
 	port := sessionstart.NewPort(startDeps, nil)
 	answerer := watchmanAnswerer(database, port, cfg.WorkspaceDir())
 	start, stop, startIn := watchmanStarts(port)
+	closing := closeToolDeps(cfg, database, func() *sessionstart.Port { return port }, log.Default())
+	d.SetWatchmanClose(func(ctx context.Context, r watchmanact.CloseRequest) error {
+		return orchestrator.CloseUnattended(ctx, database, closing, r) //nolint:wrapcheck // a CloseRefusal says what holds it
+	})
 	// CheckWatchmanStart and the starts must come from the same port: were the
 	// check to pass an agent the start refuses, a refused fix would restart its
 	// deadline on every pass.

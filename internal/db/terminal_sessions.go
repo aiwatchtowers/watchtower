@@ -346,12 +346,14 @@ func (db *DB) WorkbenchSessionIDs(ctx context.Context, workbenchID int64) ([]int
 // while it still carries the close's stamp. False when the mark was cleared
 // or replaced meanwhile (a Mac Resume), or the row is gone.
 func (db *DB) DeleteMarkedTerminalSession(ctx context.Context, id int64, stamp string) (bool, error) {
-	return db.deleteMarkedSession(ctx, id, `DELETE FROM terminal_sessions WHERE id = ? AND delete_requested_at = ?`, stamp)
+	return db.deleteMarkedSession(ctx, id, `DELETE FROM terminal_sessions WHERE id = ? AND delete_requested_at = ?`, stamp, nil)
 }
 
 // deleteMarkedSession runs del, which deletes row id while it carries stamp, and
-// gives back the owner's lines in a first prompt that was never sent.
-func (db *DB) deleteMarkedSession(ctx context.Context, id int64, del, stamp string) (gone bool, err error) {
+// gives back the owner's lines in a first prompt that was never sent. with, when
+// set, writes in the same transaction once the row is deleted; its error keeps
+// the row.
+func (db *DB) deleteMarkedSession(ctx context.Context, id int64, del, stamp string, with func(*sql.Tx) error) (gone bool, err error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, fmt.Errorf("deleting closed terminal session %d: %w", id, err)
@@ -373,6 +375,11 @@ func (db *DB) deleteMarkedSession(ctx context.Context, id int64, del, stamp stri
 	if err := reopenHeldLines(ctx, tx, lines, held, target); err != nil {
 		return false, err
 	}
+	if with != nil {
+		if err := with(tx); err != nil {
+			return false, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("deleting closed terminal session %d: %w", id, err)
 	}
@@ -386,10 +393,12 @@ func (db *DB) deleteMarkedSession(ctx context.Context, id int64, del, stamp stri
 // close's own check keeps the row (deleting it would set the child's parent
 // to NULL and cut it off the tree). False when a child holds it, the mark
 // was cleared or replaced, or the row is gone. The phone close keeps
-// DeleteMarkedTerminalSession: its semantics do not change.
-func (db *DB) DeleteMarkedChildlessTerminalSession(ctx context.Context, id int64, stamp string) (bool, error) {
+// DeleteMarkedTerminalSession: its semantics do not change. with (nil = none)
+// writes in the delete's own transaction, and only when this call deleted the
+// row: what it says of the close is said once, whoever else tries.
+func (db *DB) DeleteMarkedChildlessTerminalSession(ctx context.Context, id int64, stamp string, with func(*sql.Tx) error) (bool, error) {
 	return db.deleteMarkedSession(ctx, id, `DELETE FROM terminal_sessions WHERE id = ? AND delete_requested_at = ?
-		AND NOT EXISTS (SELECT 1 FROM terminal_sessions c WHERE c.parent_session_id = terminal_sessions.id AND c.kind <> 'shell')`, stamp)
+		AND NOT EXISTS (SELECT 1 FROM terminal_sessions c WHERE c.parent_session_id = terminal_sessions.id AND c.kind <> 'shell')`, stamp, with)
 }
 
 // runStartExpr is the row's run mark stamp, agent_turns' since; NULL when

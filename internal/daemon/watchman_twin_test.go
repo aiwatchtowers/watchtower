@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -23,6 +24,8 @@ type fakeTwin struct {
 	runs, held, stalls, starts, drives atomic.Int32
 	prs, lines, blocks                 atomic.Int32
 	planHolds                          atomic.Int32
+	closes, closedAfterDrive           atomic.Int32
+	closeErr                           error
 	heldFirst                          atomic.Int32 // the drives given what the holds' pass right before checked
 	waited                             atomic.Bool
 	gen                                atomic.Value // the routing generation the last pass saw
@@ -54,6 +57,30 @@ func (f *fakeTwin) Drive(_ context.Context, checked map[int64]string) {
 func (f *fakeTwin) ReadGuardPRs(context.Context) { f.prs.Add(1) }
 func (f *fakeTwin) DeliverLines(context.Context) { f.lines.Add(1) }
 func (f *fakeTwin) CheckBlocks(context.Context)  { f.blocks.Add(1) }
+func (f *fakeTwin) CloseMerged(context.Context) (int, error) {
+	if f.closes.Add(1) == f.drives.Load() {
+		f.closedAfterDrive.Add(1)
+	}
+	return 0, f.closeErr
+}
+
+// The close of merged sessions is the last step of an allowed pass, right
+// after the drive; paused background AI closes nothing, and a failed one is
+// logged by its type alone and leaves the next pass alone.
+func TestWatchmanTwinPhase_ClosesMergedAfterTheDrive(t *testing.T) {
+	d, _, logged := newBackfillDaemon(t)
+	twin := &fakeTwin{closeErr: errors.New("secret text")}
+	d.watchmanTwin = twin
+	d.SetConsent(newFakeConsent(consentPausedByOwner).read)
+	d.phaseWatchmanTwin(context.Background())
+	require.Zero(t, twin.closes.Load())
+	d.SetConsent(newFakeConsent(consentAllowed).read)
+	d.phaseWatchmanTwin(context.Background())
+	d.phaseWatchmanTwin(context.Background())
+	require.Equal(t, int32(2), twin.closedAfterDrive.Load())
+	require.Contains(t, logged.String(), "closing merged sessions")
+	require.NotContains(t, logged.String(), "secret")
+}
 
 // The pull requests of the owner's stopped merges are read, the lines his
 // buttons left typed and the blocked tasks checked, on every pass and on the
@@ -425,9 +452,11 @@ func TestWatchmanTwinDeps_Wired(t *testing.T) {
 	startIn := func(context.Context, watchmanact.StartPlace) (int64, error) { return 0, nil }
 	checkAgent := func(context.Context, string) error { return nil }
 	feed := func(context.Context, int64, int) ([]string, error) { return nil, nil }
+	d.SetWatchmanClose(func(context.Context, watchmanact.CloseRequest) error { return nil })
 	deps := d.watchmanTwinDeps(nil, live, start, stop, startIn, checkAgent, feed)
 	for name, wired := range map[string]bool{
-		"ReadRun": deps.ReadRun != nil, "BranchWorktree": deps.BranchWorktree != nil, "PRBase": deps.PRBase != nil,
+		"CloseSession": deps.CloseSession != nil,
+		"ReadRun":      deps.ReadRun != nil, "BranchWorktree": deps.BranchWorktree != nil, "PRBase": deps.PRBase != nil,
 		"ReviewPlace": deps.ReviewPlace != nil, "Live": deps.Live != nil, "LiveForTarget": deps.LiveForTarget != nil,
 		"Relevance": deps.Relevance != nil, "WakeRelevance": deps.WakeRelevance != nil, "Wake": deps.Wake != nil,
 		"StartSession": deps.StartSession != nil, "StartSessionIn": deps.StartSessionIn != nil,

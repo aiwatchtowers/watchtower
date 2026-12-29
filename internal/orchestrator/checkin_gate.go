@@ -126,18 +126,55 @@ func armedScope(tx *sql.Tx, b tools.Binding, sessionID int64) error {
 	return &tools.ValidationError{Msg: fmt.Sprintf("session #%d is not handed to Watchman; report it", sessionID)}
 }
 
+// closeScope is close_session's goal scope: goalScope, and a check-in may also
+// close a session that has finished, which armedScope leaves out, when the
+// twin's own close after a merge may (db.WatchmanClosableSessions): by coverage
+// of its own, on a done leaf, with nothing of it still waited for.
+func closeScope(ctx context.Context) goalScopeFunc {
+	return func(tx *sql.Tx, b tools.Binding, sessionID int64) error {
+		if err := inGoalTree(tx, b, sessionID); err != nil || !b.Unattended {
+			return err
+		}
+		var finished bool
+		err := tx.QueryRowContext(ctx, `SELECT finished_at IS NOT NULL FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL, sessionID).Scan(&finished)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("reading session #%d: %w", sessionID, err)
+		}
+		if !finished {
+			return armedScope(tx, b, sessionID)
+		}
+		closable, err := db.WatchmanClosableSessionsOn(ctx, tx, sessionID)
+		if err != nil {
+			return err //nolint:wrapcheck // names the read
+		}
+		if len(closable) == 0 {
+			return &tools.ValidationError{Msg: fmt.Sprintf("session #%d has finished and may not be closed by Watchman now; report it", sessionID)}
+		}
+		return nil
+	}
+}
+
 // stillActs is asked right before each effect of a check-in on the session: its
 // turn still runs, and goalScope read again, since the turn may have ended or
 // the owner taken the session back during the tool's slow steps. Another
 // turn's binding passes.
 func stillActs(ctx context.Context, d *db.DB, b tools.Binding, sessionID int64) error {
+	return stillIn(ctx, d, b, sessionID, goalScope)
+}
+
+// stillCloses is stillActs for close_session, by its own scope (closeScope).
+func stillCloses(ctx context.Context, d *db.DB, b tools.Binding, sessionID int64) error {
+	return stillIn(ctx, d, b, sessionID, closeScope(ctx))
+}
+
+func stillIn(ctx context.Context, d *db.DB, b tools.Binding, sessionID int64, scope goalScopeFunc) error {
 	if !b.Unattended {
 		return nil
 	}
 	if err := b.UnattendedTurnRuns(); err != nil {
 		return inWords("this check-in has ended", err)
 	}
-	err := goalSessionIn(ctx, d, b, sessionID)
+	err := readGoalScope(ctx, d, b, sessionID, scope)
 	var refused *tools.ValidationError
 	if err == nil || errors.As(err, &refused) {
 		return err

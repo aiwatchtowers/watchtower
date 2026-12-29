@@ -86,6 +86,10 @@ type TwinDeps struct {
 	// launch is the run the decision saw: a stop of any other run (the owner
 	// relaunched meanwhile) is ErrRunChanged, nothing stopped.
 	StopSession func(ctx context.Context, sessionID int64, launch uint64) error
+	// CloseSession closes a session after its merge as close_session does
+	// (orchestrator.CloseUnattended): nil = its row is gone; a *CloseRefusal =
+	// it stays, and why. nil = CloseMerged closes nothing.
+	CloseSession func(ctx context.Context, r CloseRequest) error
 	// StartSessionIn is StartSession in an existing directory with a given
 	// agent (a stall restart keeps the stalled session's worktree and kind);
 	// nil = no restart is made.
@@ -217,6 +221,9 @@ type Twin struct {
 	// helperAfter is the waiting merge releaseHelperMerges looked at last: the
 	// next pass begins behind it. Only the twin loop uses it.
 	helperAfter int64
+	// closeAfter is, by session, when CloseMerged may try again a close that
+	// did not go through. Only the twin loop uses it.
+	closeAfter map[int64]time.Time
 	// rel is the relevance pass's queue and backoff (relevance.go).
 	rel relevanceState
 }
@@ -246,7 +253,7 @@ func NewTwin(d TwinDeps) *Twin {
 	if d.After == nil {
 		d.After = func(d time.Duration, f func()) { time.AfterFunc(d, f) }
 	}
-	return &Twin{d: d, starting: map[int64]bool{}, settingsUnread: map[int64]bool{}, unknownSince: map[int64]time.Time{}, stopOwed: map[int64]int64{}, helperWaits: map[int64]helperWait{}}
+	return &Twin{d: d, starting: map[int64]bool{}, settingsUnread: map[int64]bool{}, unknownSince: map[int64]time.Time{}, stopOwed: map[int64]int64{}, helperWaits: map[int64]helperWait{}, closeAfter: map[int64]time.Time{}}
 }
 
 // twinKinds are the item kinds this worker leases, each with the ref kind

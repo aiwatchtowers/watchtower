@@ -2683,7 +2683,7 @@ func TestDeleteMarkedChildlessTerminalSession_KeepsAParent(t *testing.T) {
 		return c
 	}
 	child("shell")
-	if ok, err := d.DeleteMarkedChildlessTerminalSession(ctx, id, closeStampA); err != nil || !ok {
+	if ok, err := d.DeleteMarkedChildlessTerminalSession(ctx, id, closeStampA, nil); err != nil || !ok {
 		t.Fatalf("delete with only a shell child = %v, %v; want true", ok, err)
 	}
 
@@ -2692,7 +2692,7 @@ func TestDeleteMarkedChildlessTerminalSession_KeepsAParent(t *testing.T) {
 		t.Fatal(err)
 	}
 	agent := child("claude")
-	if ok, err := d.DeleteMarkedChildlessTerminalSession(ctx, id, closeStampA); err != nil || ok {
+	if ok, err := d.DeleteMarkedChildlessTerminalSession(ctx, id, closeStampA, nil); err != nil || ok {
 		t.Fatalf("delete with an agent child = %v, %v; want false", ok, err)
 	}
 	if at, _ := d.TerminalDeleteRequestedAt(ctx, id); at != closeStampA {
@@ -2701,7 +2701,7 @@ func TestDeleteMarkedChildlessTerminalSession_KeepsAParent(t *testing.T) {
 	if _, err := d.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, agent); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := d.DeleteMarkedChildlessTerminalSession(ctx, id, closeStampA); err != nil || !ok {
+	if ok, err := d.DeleteMarkedChildlessTerminalSession(ctx, id, closeStampA, nil); err != nil || !ok {
 		t.Fatalf("delete once the child is gone = %v, %v; want true", ok, err)
 	}
 

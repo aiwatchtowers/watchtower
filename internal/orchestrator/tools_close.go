@@ -45,24 +45,55 @@ func closeSessionTool(deps ToolDeps) *tools.Tool {
 	t := goalWriteTool("close_session",
 		"Close a session of this goal: stop it, clean up its worktree and branch, and delete it. "+
 			"Unmerged work is kept, and so is the row of a session whose sub-sessions still exist.",
-		deps, checkSessionArgs, scopeSession, goalSession, runClose)
+		deps, checkSessionArgs, scopeSession, goalSessionClose, runClose)
 	t.Surfaces = []string{tools.SurfaceWatchman}
 	return t
 }
 
+// closeBy is who closes a session: wb, its workbench; goal, the goal chat it is
+// closed from (0 = none, the twin after a merge); unattended, that nobody
+// asked for this close, so it takes only what is merged and clean; still, asked
+// right before each effect of an unattended one, why the session is not its to
+// close any more; with, written in the transaction that deletes the row (nil =
+// nothing).
+type closeBy struct {
+	wb, goal   int64
+	unattended bool
+	still      func(context.Context) error
+	with       func(*sql.Tx) error
+}
+
 func runClose(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, call tools.Call) (any, error) {
-	id := a.SessionID
+	b := call.Binding
+	by := closeBy{wb: b.WorkbenchID, goal: b.GoalTargetID, unattended: b.Unattended,
+		still: func(ctx context.Context) error { return stillCloses(ctx, d, b, a.SessionID) }}
+	res, stopped, err := closeSession(ctx, d, deps, by, a.SessionID)
+	switch {
+	case err == nil:
+		return res, nil
+	case stopped && b.Unattended:
+		return stoppedOnly("close_session", a.SessionID, err), nil
+	}
+	return nil, err // a typed zero result would not be a nil any
+}
+
+// closeSession is the whole close of session id; stopped: it stopped the agent,
+// whatever came after.
+func closeSession(ctx context.Context, d *db.DB, deps ToolDeps, by closeBy, id int64) (res sessionResult, stopped bool, err error) {
 	if deps.Close == nil {
-		return nil, errors.New("no session cleanup in this process")
+		return res, false, errors.New("no session cleanup in this process")
 	}
 	// A running sub-session refuses the close before the stop: deleting the
-	// parent's row would cut it off the tree.
-	running, err := runningChildren(ctx, d, deps, call.Binding.GoalTargetID, id)
-	if err != nil {
-		return nil, err
-	}
-	if len(running) > 0 {
-		return nil, fmt.Errorf("#%d has running sub-sessions %s; stop or close them first", id, idList(running))
+	// parent's row would cut it off the tree. A close from no goal chat has no
+	// tree: checkinCloseLook refuses it for any sub-session at all.
+	if by.goal != 0 {
+		running, err := runningChildren(ctx, d, deps, by.goal, id)
+		if err != nil {
+			return res, false, err
+		}
+		if len(running) > 0 {
+			return res, false, fmt.Errorf("#%d has running sub-sessions %s; stop or close them first", id, idList(running))
+		}
 	}
 	// 1. Stop, the same stop as stop_session (deps.Stop with the launch
 	// read; not stopLaunch, whose words are stop_session's). A failed stop
@@ -70,39 +101,46 @@ func runClose(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, call 
 	// is read before a check-in's look, which may take long.
 	run, live, err := runOf(ctx, deps, id)
 	if err != nil {
-		return nil, fmt.Errorf("#%d did not stop; nothing was cleaned: %w", id, err)
+		return res, false, fmt.Errorf("#%d did not stop; nothing was cleaned: %w", id, err)
 	}
-	if err := checkinCloseLook(ctx, d, deps, call.Binding, id, run, live); err != nil {
-		return nil, fmt.Errorf("#%d was not stopped: %w", id, err)
+	if err := checkinCloseLook(ctx, d, deps, by, id, run, live); err != nil {
+		return res, false, fmt.Errorf("#%d was not stopped: %w", id, err)
 	}
 	if live {
 		if err := deps.Stop(ctx, id, run.Run); err != nil {
 			if errors.Is(err, watchmanact.ErrRunChanged) {
-				return nil, fmt.Errorf("#%d did not stop; nothing was cleaned: it was restarted meanwhile", id)
+				return res, false, fmt.Errorf("#%d did not stop; nothing was cleaned: it was restarted meanwhile", id)
 			}
-			return nil, fmt.Errorf("#%d did not stop; nothing was cleaned: %w", id, err)
+			return res, false, fmt.Errorf("#%d did not stop; nothing was cleaned: %w", id, err)
 		}
 	}
-	res, err := finishClose(ctx, d, deps, call.Binding, id, live)
-	switch {
-	case err == nil:
-		return res, nil
-	case live && call.Binding.Unattended:
-		return stoppedOnly("close_session", id, err), nil
+	res, err = finishClose(ctx, d, deps, by, id, live)
+	return res, live, err
+}
+
+// alreadyClosed is the close of a session another close finished first: its row
+// is gone, so nothing is cleaned and nobody is told twice.
+func alreadyClosed(id int64, stopped bool) sessionResult {
+	res := sessionResult{Line: fmt.Sprintf("#%d is already closed", id), closed: true}
+	if stopped {
+		res.Stopped = id
 	}
-	return nil, err // a typed zero result would not be a nil any
+	return res
 }
 
 // finishClose is the close past its stop: the check-in's second look, the
 // mark, the cleanup, the delete. stopped: this close stopped the agent (else it
 // was not running).
-func finishClose(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Binding, id int64, stopped bool) (sessionResult, error) {
-	wb, was := b.WorkbenchID, "was not running and was"
+func finishClose(ctx context.Context, d *db.DB, deps ToolDeps, by closeBy, id int64, stopped bool) (sessionResult, error) {
+	wb, was := by.wb, "was not running and was"
 	if stopped {
 		was = "was stopped but"
 	}
-	if b.Unattended {
-		if err := checkinCleanLook(ctx, d, deps, b, id); err != nil {
+	if gone, _ := closeRowMark(ctx, d, id); gone {
+		return alreadyClosed(id, stopped), nil
+	}
+	if by.unattended {
+		if err := checkinCleanLook(ctx, deps, by, id); err != nil {
 			return sessionResult{}, wordedf("#%d %s not cleaned up: %w", id, was, err)
 		}
 		// Nobody asked for this cleanup: its git writes run no repository hook.
@@ -117,7 +155,7 @@ func finishClose(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Binding, 
 		return sessionResult{}, wordedf("#%d %s not closed: %w", id, was, inWords("its sub-sessions could not be read", err))
 	}
 	if len(children) > 0 {
-		if b.Unattended { // one that appeared since the look may work in the worktree
+		if by.unattended { // one that appeared since the look may work in the worktree
 			return sessionResult{}, wordedf("#%d %s not cleaned up: %w", id, was, childrenKeepRow(children))
 		}
 		// Another close (the phone's, a Desktop delete) that claimed the row
@@ -140,13 +178,15 @@ func finishClose(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Binding, 
 	}
 	res, err := sessionResult{}, wordedf("#%d is already being closed", id)
 	if marked {
-		res, err = closeMarked(ctx, d, deps, closing{wb: wb, id: id, stamp: stamp, stopped: stopped})
+		res, err = closeMarked(ctx, d, deps, closing{wb: wb, id: id, stamp: stamp, stopped: stopped, with: by.with})
+	} else if gone, _ := closeRowMark(ctx, d, id); gone {
+		return alreadyClosed(id, stopped), nil
 	}
-	if err != nil && b.Unattended {
+	if err != nil && by.unattended {
 		switch {
 		case stopped:
 			err = wordedf("#%d was stopped; %w", id, err) // these errors do not say it
-		case marked:
+		case marked && by.goal != 0:
 			// The cleanup began and may have removed something: an effect, so
 			// the write is applied and costs its place of the budget, as a stop
 			// alone does (stoppedOnly).
@@ -157,11 +197,12 @@ func finishClose(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Binding, 
 }
 
 // closing is one marked close of session id: stamp, its own mark; stopped,
-// whether it stopped the agent (else it was not running).
+// whether it stopped the agent (else it was not running); with, closeBy's.
 type closing struct {
 	wb, id  int64
 	stamp   string
 	stopped bool
+	with    func(*sql.Tx) error
 }
 
 // keptResult is a close that kept something: what follows how the agent was
@@ -178,8 +219,8 @@ func keptResult(id int64, stopped bool, what string) sessionResult {
 // own re-checks pass pushed work that is not merged), and the owner may have
 // reopened the session, or taken it back, since: the look at the work comes
 // first, it is the slow one. A host that cannot be read refuses.
-func checkinCleanLook(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Binding, id int64) error {
-	if err := deps.CloseReady(ctx, b.WorkbenchID, id); err != nil {
+func checkinCleanLook(ctx context.Context, deps ToolDeps, by closeBy, id int64) error {
+	if err := deps.CloseReady(ctx, by.wb, id); err != nil {
 		return inWords("its work could not be confirmed merged and clean", err)
 	}
 	if _, live, err := runOf(ctx, deps, id); err != nil {
@@ -187,7 +228,7 @@ func checkinCleanLook(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Bind
 	} else if live {
 		return wordedf("it runs again")
 	}
-	return stillActs(ctx, d, b, id)
+	return by.still(ctx)
 }
 
 // childrenKeepRow says the sub-sessions keep the session's row.
@@ -199,15 +240,15 @@ func childrenKeepRow(children []int64) error {
 // closes only what is merged and clean and has no child rows, and learns it
 // before the stop (the owner's close may stop first and keep the rest). run
 // and live were read before the look: a session restarted or reopened during
-// it is the owner's again. Another turn's binding passes.
-func checkinCloseLook(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Binding, id int64, run askanswer.LiveRun, live bool) error {
-	if !b.Unattended {
+// it is the owner's again. An attended close passes.
+func checkinCloseLook(ctx context.Context, d *db.DB, deps ToolDeps, by closeBy, id int64, run askanswer.LiveRun, live bool) error {
+	if !by.unattended {
 		return nil
 	}
 	if deps.CloseReady == nil {
 		return errors.New("whether it may be closed cannot be read here")
 	}
-	if err := deps.CloseReady(ctx, b.WorkbenchID, id); err != nil {
+	if err := deps.CloseReady(ctx, by.wb, id); err != nil {
 		return err
 	}
 	children, err := childRows(ctx, d, id)
@@ -224,7 +265,7 @@ func checkinCloseLook(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Bind
 	if nowLive != live || now.Run != run.Run || !now.StartedAt.Equal(run.StartedAt) {
 		return errors.New("it was restarted or stopped meanwhile")
 	}
-	return stillActs(ctx, d, b, id)
+	return by.still(ctx)
 }
 
 // errClosePanicked is a cleanup that panicked (cleanUp).
@@ -338,7 +379,7 @@ func settleMarked(ctx context.Context, d *db.DB, deps ToolDeps, c closing) (res 
 	}
 	// The delete re-checks the children in its own statement: a sub-session
 	// launched since the check above keeps the row.
-	deleted, err := d.DeleteMarkedChildlessTerminalSession(ctx, id, stamp)
+	deleted, err := d.DeleteMarkedChildlessTerminalSession(ctx, id, stamp, c.with)
 	if err != nil {
 		log.Printf("orchestrator: close_session: deleting #%d failed (%T)", id, err)
 		return kept(ctx, d, c, "kept the row: deleting it failed"), "", false, nil
@@ -374,7 +415,7 @@ func closed(ctx context.Context, deps ToolDeps, c closing, summary string) sessi
 		// Not the action's failure either: the daemon's sweep takes the folder.
 		log.Printf("orchestrator: close_session: removing #%d's folder failed (%T)", id, err)
 	}
-	res := sessionResult{Line: fmt.Sprintf("Closed #%d", id)}
+	res := sessionResult{Line: fmt.Sprintf("Closed #%d", id), closed: true}
 	if summary = strings.TrimSpace(summary); summary != "" {
 		res.Line += ": " + summary
 	}
