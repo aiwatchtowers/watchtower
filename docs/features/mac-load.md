@@ -21,7 +21,7 @@ Spec: `docs/superpowers/specs/2026-12-27-mac-load-design.md`, the new look and t
 
 ## The switch
 
-`mac_load.enabled`, default true in Go (`DefaultMacLoadEnabled`) and in Swift. **Settings → General → Show this Mac's load** writes it on **Save**, and only when it was changed there. So an install that never touched the switch is on, and one whose config says `false` stays off. A `config.yaml` that is missing or does not parse reads as on in the app. There is no managed-preferences (organization policy) key for the load.
+`mac_load.enabled`, default true in Go (`DefaultMacLoadEnabled`) and in Swift. **Settings → General → Show this Mac's load** writes it on **Save**, and only when it was changed there. So an install that never touched the switch is on, and one whose config says `false` stays off. A `config.yaml` that is missing or does not parse reads as on when the app first loads it; a later reload that fails keeps the value it had. There is no managed-preferences (organization policy) key for the load.
 
 - The daemon needs no restart: it looks at the config file each time it is asked and once a minute, and reads the file again only when it changed. A config that does not load leaves the switch as it was and is tried again at most once a minute.
 - Off: no reading, no tab, no tray columns, no bar group, no phone section, dark deck keys. The loop still wakes once a minute to look at the switch and tidies the history files once an hour, so what was collected ages out.
@@ -66,7 +66,7 @@ Keys: `t` Unix seconds, `c` CPU %, `cp` CPU peak, `m`/`mt` memory used/installed
 - The `.jsonl` files are only appended to and deleted whole, so a file stays until all it can hold is too old: a little over a week of minutes, up to two calendar years of hours. The charts cut to their period.
 - `Tidy`, at start and hourly, first writes the line of each finished hour that has none, then deletes. If the hours cannot be written, nothing is deleted.
 - A line that is not a sample is skipped, and a write after a half-written line starts a new one. Two samples for one minute (two daemons at a restart) count once: the first, unless it had no CPU.
-- Size: a minute line is about 155 bytes (under 2 MB for the 7 days), an hour line about 170 bytes (about 1.5 MB a year, at most two yearly files). The whole history stays at about 5 MB at most.
+- Size: a minute line is about 155 bytes (under 2 MB for the 7 days), an hour line about 170 bytes (about 1.5 MB a year, at most two yearly files). By this estimate the whole history is about 5 MB; no cap is enforced, and expired files are deleted only by a tidy pass whose hourly read and write succeeded.
 - The folder is under the data root, so Time Machine leaves it out ([time-machine-exclusion.md](time-machine-exclusion.md)).
 
 ## Tower commands
@@ -107,7 +107,7 @@ Three columns under the plan cards, each with a meter: `CPU 34%`, `RAM 41 of 64 
 ### What it costs
 
 - One read of all counters in the daemon: 70 µs (`BenchmarkRead`, Apple M3 Max).
-- One `mac_load.get` over the tower socket, the daemon's side and a Go caller together: about 160 µs of CPU (`BenchmarkGetOverSocket`, Apple M3 Max; the pass mark is under 1 ms). At one call in 5 s that is under 0.01% of one core.
+- One `mac_load.get` over the tower socket, the daemon's side and a Go caller together: 107 to 193 µs of CPU over several runs (`BenchmarkGetOverSocket`, Apple M3 Max; the pass mark is under 1 ms). The benchmark calls back to back, so the reader's caches are warm, and it leaves out the daemon's own switch check; a call every 5 s on an idle Mac can cost more. At 193 µs a call, one in 5 s is under 0.01% of one core.
 - **The app's side of the bar (the request from Swift and the redraw) has not been measured.** It is bounded by tests only: one request per 5 s with the bar alone, and no observation change for reads with the same whole numbers. That is why the bar's switch ships off.
 
 ### Usage → This Mac
@@ -138,7 +138,7 @@ The hub's slice, its records, cadence, restart and switch are in [go-hub.md](go-
 **CPU**, **RAM** and **SSD** on keys 27, 28 and 29, on every screen with the bottom row. CPU and SSD are orange from 70% and red from 90%; RAM takes its colour from the memory pressure: green, orange or red, and a neutral grey when the pressure is unknown; the percentage stays. SSD is the used share. A press opens **This Mac** (navigation type `mac_load`; **Plans** while the switch is off).
 
 - `load.js` asks `mac_load.get` over the daemon's socket every 2 s, beside the poll, only while one of these keys is on a drawn bottom row and the Mac is known to be unlocked. Until the daemon has answered that the switch is on, and again once it answers off, it asks about every 30 s, so the keys can take half a minute to light up after the switch is turned on. The first read is always at once when the keys appear or the Mac is unlocked. A daemon that stops answering after an "on" is still asked every 2 s. A whole read has 1 s. One connection stays open; a failed read closes it, and so does an answer of more than 64 KB without its end.
-- **Dark or dashes:** the keys start dark and stay dark until the daemon has once answered that the switch is on. Only after that does a missing answer show dashes. An answer that it is off, or from a daemon without the command, makes them dark again. So on a Mac with the switch off the deck shows nothing, whatever fails.
+- **Dark or dashes:** the keys start dark and stay dark until the daemon has once answered that the switch is on. Only after that does a missing answer show dashes. An answer that it is off, or from a daemon without the command, makes them dark again. So a deck whose last answer was not "on" shows nothing, whatever fails.
 - **The workspace** comes from the app's preference `streamDeck.workbenchDatabase` (`defaults`), the only process a read can start: for the first read, then at most once a minute, and only after a failed read.
 
 ## v1 limits

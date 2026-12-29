@@ -6,7 +6,7 @@ See how busy your Mac is, now and over the last hour, day, week or year: CPU, me
 <!-- learn
 id: mac-load-glance
 title: See how loaded your Mac is
-text: Open **Usage → This Mac** for CPU, memory and disk, now and over time. No setup needed.
+text: Open **Usage → This Mac** to see CPU, memory and disk, now and over time.
 area: setup
 level: next
 kind: feature
@@ -28,7 +28,7 @@ It is on from the start, unless you turned it off. Watchtower's background servi
 - **Disk** is the free space of your Mac's own disk. Finder can show more, because it counts files macOS may delete.
 - **Disk speed**, in the charts only, is what all physical drives together read and write.
 
-Samples by minute are kept for a week, averages by hour for a year. The files hold only numbers and times, take about 5 MB at most and stay on your Mac. Your iPhone gets the numbers through [Mobile sync](../concepts/privacy.md#what-goes-to-icloud), encrypted.
+Samples by minute are kept for a week, averages by hour for a year. The files hold only numbers and times, take about 5 MB and stay on your Mac. Your iPhone gets the numbers through [Mobile sync](../concepts/privacy.md#what-goes-to-icloud), encrypted.
 
 Your Mac still falls asleep as usual. Time asleep, or with Watchtower's background service stopped, is a gap in the charts.
 
