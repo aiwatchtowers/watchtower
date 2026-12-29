@@ -608,6 +608,17 @@ func TestDraft_OwnersWordsDecide(t *testing.T) {
 		person("hide my manager", nameRef{Name: "Boris Lemm"}))
 }
 
+// Models write a channel or a person as a bare name too.
+func TestParseDraft_BareNames(t *testing.T) {
+	w := newWorld(t)
+	w.rosterLoaded()
+	w.writes(alice)
+	d, err := ParseDraft(`{"rules":[{"words":"w","action":"top","people":["Colleague A"],"channels":["release"],"projects":[],"kinds":[]}],"wishes":[]}`,
+		"Colleague A in #release", w.dir())
+	require.NoError(t, err)
+	assert.Equal(t, []string{"top: Messages to you from Colleague A in #release"}, labels(d))
+}
+
 func TestDraft_FoldUnderATopIsNotPromised(t *testing.T) {
 	w := newWorld(t)
 	w.rosterLoaded()
@@ -676,6 +687,10 @@ func TestDraft_CaseFormsAndOrdinaryWords(t *testing.T) {
 		{"Hide any kind of message from Boris", nameRef{Name: "Boris Kim"}, []who{{"Boris Kim", true}, {"Борис Кравец", true}}, "“Boris” fits Boris Kim and Борис Кравец. Write the full name as it is here."},
 		{"Hide Boris", nameRef{Name: "Boris Smith"}, []who{{"Boris Kim", true}}, "“Boris” may be Boris Kim. If so, write the name that way in your words."},
 		{"Hide Boris", nameRef{Name: "Boris Kim"}, []who{{"Boris Kim", true}, {"Boris Lemm", false}}, from + "Boris Kim"},
+		{"Спрячь всё от Юли", nameRef{Name: "Юля", Spellings: []string{"Yulia Stone"}}, []who{{"Юлия Стоун", true}, {"Yulia Stone", true}, {"Yulia Moss", true}}, "Nobody called “Юля” was found in your Slack and recent mail. Check the name in your words."},
+		{"Спрячь всё от Юли", nameRef{Name: "Юля", Spellings: []string{"Yulia", "Yulia Stone"}}, []who{{"Yulia Stone", true}, {"Yulia Moss", true}}, "“Юля” fits Yulia Stone and Yulia Moss. Add a last name to your words."},
+		{"Hide everything from my manager", nameRef{Name: "manager", Spellings: []string{"Boris Lemm"}}, []who{{"Boris Lemm", true}}, "Nobody called “manager” was found in your Slack and recent mail. Check the name in your words."},
+		{"от Анны Марии", nameRef{Name: "Аннамария", Spellings: []string{"Anna Maria"}}, []who{{"Anna Maria K", true}}, from + "Anna Maria K"},
 		{"всё от Льва", nameRef{Name: "Лев", Spellings: []string{"Lev"}}, []who{{"Lev Kim", true}}, from + "Lev Kim"},
 		{"всё от Эда", nameRef{Name: "Эд", Spellings: []string{"Ed"}}, []who{{"Ed Kim", true}}, from + "Ed Kim"},
 		{"всё от Ии", nameRef{Name: "Ия", Spellings: []string{"Iia"}}, []who{{"Iia Kim", true}}, from + "Iia Kim"},

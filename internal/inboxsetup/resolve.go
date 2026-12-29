@@ -3,6 +3,7 @@ package inboxsetup
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/mail"
 	"slices"
@@ -180,6 +181,17 @@ type nameRef struct {
 	All       bool     `json:"all"`
 }
 
+// UnmarshalJSON also takes a bare name: models shorten {"name": "random"} so.
+func (ref *nameRef) UnmarshalJSON(b []byte) error {
+	var name string
+	if json.Unmarshal(b, &name) == nil {
+		*ref = nameRef{Name: name}
+		return nil
+	}
+	type object nameRef // without this method
+	return json.Unmarshal(b, (*object)(ref))
+}
+
 // errNumber: a number that is not in the list, or of another kind.
 var errNumber = fmt.Errorf("a number that is not in the list")
 
@@ -211,9 +223,13 @@ func (dir Directory) resolve(kind string, ref nameRef, words string) (found []*t
 	whole, unsure := true, false // the owner wrote all of the name; none of it
 	var parts []string           // what they wrote of it
 	if mailAddress(ref.Name) == "" {
+		if kind == KindPerson { // a spelling without the last name, or with one the name has not
+			ref.Spellings = slices.DeleteFunc(slices.Clone(ref.Spellings), func(way string) bool {
+				return mailAddress(way) == "" && (shorter(way, ref.Name) || shorter(ref.Name, way))
+			})
+		}
 		whole, parts = ref.asWritten(words)
 		unsure = !whole && (len(parts) == 0 || kind != KindPerson)
-		ref.Spellings = slices.DeleteFunc(slices.Clone(ref.Spellings), func(way string) bool { return kind == KindPerson && shorter(way, ref.Name) })
 	}
 	var near, far []*thing
 	for _, t := range dir.all {
