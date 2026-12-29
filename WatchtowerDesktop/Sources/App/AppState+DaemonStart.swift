@@ -52,6 +52,7 @@ extension AppState {
                 : await OnboardingFinishPlan.bringUpDaemon(daemon)
             guard let self else { return }
             if up {
+                await waitForStartedDaemon(daemon)
                 daemonStartQueue.succeeded()
             } else {
                 daemonStartFailure = Self.daemonStartFailureText(daemonManager.errorMessage)
@@ -110,10 +111,21 @@ extension AppState {
     func startRefused(_ daemon: any DaemonControl) {
         if daemon.daemonIsRunning() {
             daemonManager.errorMessage = nil
+            daemonManager.isRunning = true
             daemonStartQueue.succeeded()
         } else {
             daemonStartFailure = Self.daemonStartFailureText(daemonManager.errorMessage)
         }
+    }
+
+    /// Keeps a start's queue item open until its daemon shows up (the detach
+    /// exits before the pid file is there), so a restart queued behind it
+    /// finds a daemon to stop. One not up by the bound is left to the status
+    /// poll.
+    func waitForStartedDaemon(_ daemon: any DaemonControl) async {
+        _ = await Self.waitUntilRunning(
+            daemon, bound: min(daemonStartWaitBound, DaemonManager.daemonUpBound), interval: daemonStartPollInterval,
+            now: daemonStartWaitNow, sleep: daemonStartWaitSleep)
     }
 
     private static func waitUntilRunning(

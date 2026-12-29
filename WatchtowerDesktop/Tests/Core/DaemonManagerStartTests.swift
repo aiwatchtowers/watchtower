@@ -145,6 +145,20 @@ final class DaemonManagerStartTests: XCTestCase {
         XCTAssertEqual(reads, 3)
     }
 
+    /// Another process starts a daemon after the restart's stop: no failure.
+    /// Refused with none running stays one.
+    func testRestartRefusedNextToAnotherDaemonIsNoFailure() async throws {
+        let script = try makeScript("[ \"$2\" = stop ] && exit 0\necho 'daemon already running (PID 42)' >&2\nexit 1")
+        try await DaemonManager.restart(noSync: false, cliPath: script) { 42 }
+        do {
+            try await DaemonManager.restart(noSync: false, cliPath: script) { nil }
+            XCTFail("a refused start with no daemon is a failure")
+        } catch {
+            XCTAssertEqual(
+                error as? DaemonRestartError, .startFailed(status: 1, stderr: "daemon already running (PID 42)\n"))
+        }
+    }
+
     /// A daemon that never shows up ends the wait at its bound.
     func testRestartWaitForThePidIsBounded() async throws {
         let script = try makeScript("exit 0")

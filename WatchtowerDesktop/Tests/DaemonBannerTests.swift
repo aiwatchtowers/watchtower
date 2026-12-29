@@ -167,7 +167,7 @@ final class DaemonBannerTests: XCTestCase {
     /// what was asked for, so the banner stays quiet.
     func testStartThatLosesToAnotherDaemonIsNoFailure() async {
         let starts: [(AppState) -> Void] = [
-            { $0.startDaemonFromBanner() }, { $0.startDaemonIfDown(caller: "test") }
+            { $0.startDaemonFromBanner() }, { $0.startDaemonIfDown(caller: "test") }, { $0.ensureDaemonRunning() }
         ]
         for start in starts {
             let daemon = FakeDaemon()
@@ -180,6 +180,38 @@ final class DaemonBannerTests: XCTestCase {
             XCTAssertEqual(daemon.starts, 1)
             XCTAssertNil(appState.daemonStartFailure)
             XCTAssertNil(appState.daemonManager.errorMessage, "the tray shows no error either")
+            XCTAssertTrue(appState.daemonManager.isRunning, "the banner does not wait for the next poll")
+        }
+    }
+
+    /// Onboarding's finish needs a daemon that read what the steps wrote: one
+    /// another process started meanwhile is restarted, not reported.
+    func testBringUpThatLosesToAnotherDaemonRestartsIt() async {
+        let daemon = FakeDaemon()
+        daemon.startSucceeds = false
+        daemon.onStart = { daemon.running = true }
+        let appState = makeAppState(daemon)
+        appState.bringUpDaemonInBackground(startOnly: false)
+        await appState.daemonStartChain?.value
+        XCTAssertEqual([daemon.starts, daemon.restarts], [1, 1])
+        XCTAssertNil(appState.daemonStartFailure)
+    }
+
+    /// A start's queue item ends only once its daemon shows up, so whatever
+    /// is queued behind it finds that daemon.
+    func testStartsHoldTheQueueUntilTheDaemonIsUp() async {
+        let starts: [(AppState) -> Void] = [
+            { $0.startDaemonIfDown(caller: "test") }, { $0.ensureDaemonRunning() },
+            { $0.bringUpDaemonInBackground(startOnly: false) }
+        ]
+        for start in starts {
+            let daemon = FakeDaemon()
+            daemon.runningAfterChecks = 5
+            let appState = makeAppState(daemon)
+            appState.daemonStartWaitBound = .seconds(5)
+            start(appState)
+            let seen = await appState.enqueueDaemonStart { daemon.daemonIsRunning() }.value
+            XCTAssertTrue(seen)
         }
     }
 

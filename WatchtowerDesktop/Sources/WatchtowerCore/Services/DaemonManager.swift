@@ -349,7 +349,7 @@ package final class DaemonManager {
     }
 
     /// `restart()` over an explicit CLI and pid read, so a test drives it with
-    /// a stand-in script. After the detach it waits (up to `restartUpBound`)
+    /// a stand-in script. After the detach it waits (up to `daemonUpBound`)
     /// for the new daemon's pid file: `--detach` exits before the child writes
     /// it, and a restart or start queued right behind this one would find no
     /// daemon to stop and be refused with "daemon already running". A daemon
@@ -357,7 +357,7 @@ package final class DaemonManager {
     nonisolated static func restart(
         noSync: Bool,
         cliPath: String?,
-        upBound: Duration = restartUpBound,
+        upBound: Duration = daemonUpBound,
         daemonPID: () -> pid_t?
     ) async throws {
         guard let path = cliPath else {
@@ -384,6 +384,9 @@ package final class DaemonManager {
 
         let result = try await launchDetachedDaemon(path: path, noSync: noSync)
         if result.status != 0 {
+            // The old daemon is gone (above), so one running now was started
+            // by another process after it: the restart's goal is met.
+            if daemonPID() != nil { return }
             throw DaemonRestartError.startFailed(status: result.status, stderr: result.stderr)
         }
 
@@ -401,8 +404,8 @@ package final class DaemonManager {
         Constants.runsUnderXCTest ? nil : Constants.findCLIPath()
     }
 
-    /// How long `restart()` waits for the new daemon's pid file.
-    nonisolated static let restartUpBound: Duration = .seconds(10)
+    /// How long a start or restart waits for the new daemon's pid file.
+    package nonisolated static let daemonUpBound: Duration = .seconds(10)
 
     /// Bound on how long `restart()` waits for a `sync stop` that returned
     /// non-zero to actually take the daemon down before it gives up and
