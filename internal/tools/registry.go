@@ -1250,7 +1250,9 @@ func directApplyGate(t *Tool, b Binding) error {
 // External — the read side decides too (AGENT-03). DirectApply is execute for
 // this call only; the stored trust row is not consulted or changed. An
 // AlwaysAsk tool is ask on the same grounds as External, and so is every
-// call of an AskOnly binding (a Watchman check-in). Otherwise the row
+// call of an AskOnly binding (a Watchman check-in) and of a chat whose
+// brainstorm is open or whose mark cannot be read (read at each call, so the
+// stored trust works again once the brainstorm ended). Otherwise the row
 // for the binding's own surface decides: an execute set for another surface
 // does not apply here. The automation surface has its own order
 // (resolveAutomationTrust); auto reports that an automation grant decided.
@@ -1261,6 +1263,9 @@ func (r *Registry) resolveTrust(ctx context.Context, t *Tool, args json.RawMessa
 		if ask, err := t.AskFirst(ctx, r.db, args, b); ask || err != nil {
 			return TrustAsk, false, nil //nolint:nilerr // an error is an answer here: the owner's Approve
 		}
+	}
+	if open, err := r.db.ChatBrainstormOpen(ctx, b.ConversationID); open || err != nil {
+		return TrustAsk, false, nil //nolint:nilerr // a mark that cannot be read counts as open
 	}
 	if b.AskOnly {
 		return TrustAsk, false, nil

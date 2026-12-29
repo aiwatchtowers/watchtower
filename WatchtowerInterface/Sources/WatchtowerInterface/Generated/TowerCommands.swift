@@ -16,6 +16,7 @@ public enum TowerCommand: String, CaseIterable, Sendable {
     case chatReplyFinish = "chat.reply.finish"
     case chatReviewerThread = "chat.reviewer_thread"
     case chatSelectBranch = "chat.select_branch"
+    case chatSetBrainstorm = "chat.set_brainstorm"
     case chatSetModel = "chat.set_model"
     case chatSetTitle = "chat.set_title"
     case dayplanAdd = "dayplan.add"
@@ -96,6 +97,7 @@ public enum TowerCommand: String, CaseIterable, Sendable {
         case .chatReplyFinish: false
         case .chatReviewerThread: false
         case .chatSelectBranch: false
+        case .chatSetBrainstorm: false
         case .chatSetModel: false
         case .chatSetTitle: false
         case .dayplanAdd: false
