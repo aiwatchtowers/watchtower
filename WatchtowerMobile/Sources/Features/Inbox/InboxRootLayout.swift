@@ -160,6 +160,20 @@ struct InboxRootScreen: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, Spacing.large)
             }
+            let quietStart = InboxQuietStart(state: state, setup: center.feed?.setup, closedAt: center.freshStartClosedAt)
+            // The clearing line on top of the Inbox, above the approvals (quiet start spec §1.5); in the empty state
+            // the setup line too, which the list draws otherwise.
+            if quietStart.clearing != nil || quietStart.showsSetupLine {
+                VStack(alignment: .leading, spacing: 0) {
+                    if let notice = quietStart.clearing {
+                        InboxFreshStartCard(notice: notice) { center.closeFreshStart($0) }
+                    }
+                    if quietStart.showsSetupLine {
+                        InboxSetupLine()
+                    }
+                }
+                .padding(.horizontal, Spacing.small)
+            }
             switch state {
             case .ready, .macAway:
                 if let feed = center.feed {

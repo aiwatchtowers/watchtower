@@ -67,7 +67,8 @@ struct InboxCardStatusBar: View {
 /// - a reminder: Snooze 1h (the Workbench's secondary pill), then Done;
 /// - a thread row (P3b): its own presses, then Reply… when it can be replied to;
 /// - an artifact: Discuss in Chat.
-/// The brief and the legacy cards carry their buttons in the card itself.
+/// The brief, the legacy cards and a message the rules fold carry their
+/// buttons in the card itself.
 struct InboxCardStatusActions: View {
     let vm: ActionStripViewModel
     let entry: InboxListEntry
@@ -79,7 +80,7 @@ struct InboxCardStatusActions: View {
             approvalButtons
         } else if entry.refKey == nil, ActionStripViewModel.isReminder(card) {
             reminderButtons
-        } else if let facts = refFacts {
+        } else if card.group != .folded, let facts = refFacts {
             threadButtons(facts)
         } else if entry.refKey == nil, card.cardKind == .artifact, card.id.first == "o" {
             InboxStripButton(title: Self.discussInChat) { onCardAction(InboxRowActions.discuss(card, entry: entry)) }

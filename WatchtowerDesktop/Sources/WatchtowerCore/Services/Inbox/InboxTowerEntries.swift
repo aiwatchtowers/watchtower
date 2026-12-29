@@ -48,6 +48,12 @@ package enum InboxTowerEntries {
         return entry(for: row, card: card, records: records)
     }
 
+    /// The message a row of "Folded by your rules" opens; nil until a GRDB
+    /// read holds its record.
+    package static func foldedMessage(refKey: String?, records: InboxFeedSnapshot) -> InboxFolderEntry? {
+        records.messages.first { "\(InboxRef.Kind.inboxItem.rawValue):\($0.item.id)" == refKey }.map(InboxFolderEntry.message)
+    }
+
     /// A legacy entry's list (Track my threads, Idea finder, Messages): its
     /// items in the feed's order, grouped as the Mac groups them — ideas
     /// awaiting a verdict under Waiting for you (the list's own word for

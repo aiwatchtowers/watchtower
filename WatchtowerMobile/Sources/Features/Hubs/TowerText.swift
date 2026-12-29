@@ -6,7 +6,8 @@ import WatchtowerSync
 /// the hub's name where it has one ("Acme Mac is asleep") and "your tower"
 /// where it has none. The only "Mac" left on screen lives in this file: the
 /// steps that point into the Mac app's menus (shown only for a Mac hub,
-/// `TowerHost`) and the pairing line that explains the word once.
+/// `TowerHost`), the Inbox's lines about what only that app does
+/// (`InboxMacText`) and the pairing line that explains the word once.
 /// `TowerWordGuardTests` fails on a new "Mac" anywhere else.
 enum TowerText {
     static let word = "tower"
@@ -369,4 +370,15 @@ extension TowerText {
 
     /// The removed host's entry (spec §5.4).
     static let aohRemoved = "Removed from the workspace"
+}
+
+/// The Inbox's lines that point into the Mac app (quiet start spec §1.4, §1.8): only it sets the Inbox up and lists
+/// every folded message, whichever tower the phone reads.
+enum InboxMacText {
+    static let setupTitle = "Set up the Inbox on your Mac"
+
+    /// The open folded group's last line: the folded items past the rows the tower sent.
+    static func moreFolded(_ count: Int) -> String {
+        "\(count) more on your Mac"
+    }
 }

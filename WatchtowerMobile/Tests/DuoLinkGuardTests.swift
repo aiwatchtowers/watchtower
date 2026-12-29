@@ -16,6 +16,7 @@ final class DuoLinkGuardTests: XCTestCase {
         "Features/Chats/ChatListView.swift",
         "Features/Chats/ChatsGateView.swift",
         "Features/Inbox/InboxBriefHistory.swift",
+        "Features/Inbox/InboxQuietStartLines.swift",
         "Features/Inbox/InboxRootLayout.swift",
         "Features/Inbox/InboxTabView.swift",
         "Features/Now/NowSections.swift",

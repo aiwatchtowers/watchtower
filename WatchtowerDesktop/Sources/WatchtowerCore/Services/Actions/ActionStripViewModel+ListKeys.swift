@@ -7,12 +7,28 @@ import WatchtowerInterface
 /// Older fold (Home switches §8) are not drawn, so the keys skip them; the
 /// folds themselves are not rows.
 extension ActionStripViewModel {
+    /// Every listed row, in the list's order (Earlier's, the Older
+    /// fold's and the rules' folded rows included, open or not).
+    package var listEntries: [InboxListEntry] {
+        listModel?.listedEntries ?? []
+    }
+
+    func isListed(entryID: String?) -> Bool {
+        guard let entryID else { return false }
+        return listEntries.contains { $0.id == entryID }
+    }
+
+    package var selectedListEntry: InboxListEntry? {
+        guard let selectedEntryID else { return nil }
+        return listEntries.first { $0.id == selectedEntryID }
+    }
+
     /// The rows the list draws, in its order: an open Older fold's rows
-    /// after Waiting for you's New rows.
+    /// after Waiting for you's New rows, open folded rows last.
     package var shownListEntries: [InboxListEntry] {
         (listModel?.groups ?? []).filter { $0.group != .earlier || showsEarlier }.flatMap { group in
             group.entries + (group.olderFold.flatMap { $0.isOpen ? $0.entries : nil } ?? [])
-        }
+        } + (foldedOpen ? listModel?.folded?.entries ?? [] : [])
     }
 
     /// Selects the row `offset` rows from the selected one as the owner's
@@ -94,6 +110,34 @@ extension ActionStripViewModel {
         let selectionInside = selectionInOlderFold
         olderOpen = false
         if selectionInside { _ = showListEntry(waitingGroup?.entries.last?.id) }
+    }
+
+    /// "Folded by your rules · N" pressed. Closing it with the selection
+    /// inside gives way to the first waiting row, with no read mark, so a
+    /// selection is never hidden.
+    package func toggleFolded() {
+        foldedOpen.toggle()
+        guard !foldedOpen, let selectedEntryID,
+              listModel?.folded?.entries.contains(where: { $0.id == selectedEntryID }) == true else { return }
+        _ = showListEntry(firstShownWaitingID)
+    }
+
+    /// **Show 200 More**: the feed is read again for 200 rows past the ones
+    /// it carries, and every later read asks for as many. A second press
+    /// before the answer asks for the same.
+    package func showMoreFolded() {
+        guard let folded = listModel?.folded, folded.more > 0 else { return }
+        foldedLimit = max(foldedLimit ?? 0, folded.received + Self.foldedStep)
+        feedLoader?.reload()
+    }
+
+    nonisolated static let foldedStep = 200
+}
+
+extension InboxListModel {
+    /// Every row of the list, in its order, folds open or not.
+    package var listedEntries: [InboxListEntry] {
+        groups.flatMap(\.listedEntries) + (folded?.entries ?? [])
     }
 }
 

@@ -169,6 +169,16 @@ enum InboxPhoneText {
         "\(isOpen ? "▾" : "▸") Older than 7 days · \(count)"
     }
 
+    /// The folded group's line (quiet start spec §1.4): "▸ Folded by your rules · 11" from the shared label; ▾ while
+    /// open, the Older fold's arrow.
+    static func foldedFold(_ label: String, isOpen: Bool) -> String {
+        "\(isOpen ? "▾" : "▸") \(label)"
+    }
+
+    /// The setup line's second line while the Inbox is not set up (quiet start spec §1.8, mockup screen 8); its title
+    /// is `InboxMacText.setupTitle`.
+    static let setupText = "Tell it what matters to you, and it shows here too."
+
     /// The Earlier header's fold: "▸ 9"; ▾ while open.
     static func earlierFold(_ count: Int, isFolded: Bool) -> String {
         "\(isFolded ? "▸" : "▾") \(count)"

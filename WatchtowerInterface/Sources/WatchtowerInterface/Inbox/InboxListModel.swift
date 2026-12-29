@@ -25,6 +25,9 @@ public struct InboxListModel: Equatable, Sendable {
     /// cut cards are not named, a line with no count while any shown folder
     /// had waiting cards cut. nil on the Mac, which reads with no limit.
     public let waitingMoreLine: String?
+    /// "Folded by your rules", after the groups: under All only, and never
+    /// before the Inbox is set up. No group of the list holds its card.
+    public let folded: InboxFoldedGroup?
 
     /// `expanding` holds the cards whose "▸ N more threads" fold is open (P3a);
     /// `olderOpen` opens the Older fold (All only; view state, never saved).
@@ -42,7 +45,7 @@ public struct InboxListModel: Equatable, Sendable {
         let scope = InboxListScope(feed.folders, filter: filter)
         title = scope.title
         var byGroup: [CardGroup: [Card]] = [:]
-        for card in feed.cards where !hidden.isHidden(card: card) {
+        for card in feed.cards where card.group != .folded && !hidden.isHidden(card: card) {
             let card = InboxGrouping.normalized(card, now: now, timeZone: timeZone)
             if scope.lists(card) { byGroup[card.group, default: []].append(card) }
         }
@@ -60,6 +63,7 @@ public struct InboxListModel: Equatable, Sendable {
             Self.sessionGroup(.earlier, byGroup[.earlier] ?? [], now: now, timeZone: timeZone)
         ].compactMap { $0 }
         waitingMoreLine = platform == .phone ? scope.cutLine(feed.more ?? []) : nil
+        folded = filter == .all && feed.setup?.isNew != true ? InboxFoldedGroup(feed: feed, hidden: hidden, now: now, timeZone: timeZone) : nil
     }
 
     /// How All splits off the rows older than 7 days: whether the fold is
@@ -183,6 +187,11 @@ public struct InboxListModel: Equatable, Sendable {
         return InboxListGroup(group: group, title: title, count: entries.count, entries: entries, folds: [], olderFold: nil)
     }
 
+}
+
+extension FeedSetup {
+    /// The owner has neither set the Inbox up nor skipped it.
+    public var isNew: Bool { state == "new" }
 }
 
 /// One group of the list.

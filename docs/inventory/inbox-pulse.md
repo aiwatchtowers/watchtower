@@ -245,7 +245,7 @@ deleted with the triage stage, not relaxed.
 
 ## INBOX-10 — A folded item is counted and shown, never lost
 
-**Status:** Enforced in the feed; the apps draw the folded group from quiet start Task 6 on, and no release ships Task 3 without it (2026-12-29, quiet start, spec `docs/superpowers/specs/2026-12-27-quiet-start-design.md` §1.1–1.4, approved by the owner in asks #1624, #1631, #1638)
+**Status:** Enforced in the feed and drawn by both apps (2026-12-29, quiet start, spec `docs/superpowers/specs/2026-12-27-quiet-start-design.md` §1.1–1.4, approved by the owner in asks #1624, #1631, #1638)
 
 **Observable:** The owner's Inbox rules raise an item (`top`) or fold it (`fold`); no rule deletes, closes or marks one read. A folded item stays open: it can be opened, answered, closed and snoozed like any other. It does not wait on the owner, so it is in no badge and no waiting count, not in the "Waiting for me" card, not in the Morning brief's list, and its arrival starts no run and no notification. It is not hidden: the Inbox root ends with "Folded by your rules", which lists the folded items newest first, each with the label of its rule, and says how many there are in all, past the rows it draws and past any limit of the feed.
 
@@ -269,6 +269,8 @@ deleted with the triage stage, not relaxed.
 - `internal/db/inbox_test.go::TestGetInboxItemsForBriefing_RulesApply`
 - `internal/db/inbox_rules_writers_test.go::TestInboxWriters_AreAllDecided` — every writer of an item decides its rule.
 - `WatchtowerDesktop/Tests/HomeWaitingModelTests.swift` — `top` on Home.
+- `WatchtowerInterface/Tests/WatchtowerInterfaceTests/Inbox/InboxFoldedGroupTests.swift` — the one group both apps draw: apart from what waits, its full count, a row's own presses.
+- `WatchtowerDesktop/Tests/InboxFoldedPanelTests.swift` and `WatchtowerMobile/Tests/InboxQuietStartTests.swift` — the group on the Mac (last, closed, every row reachable through Show 200 More, a message's buttons act) and on the iPhone.
 
 ## Changelog
 
@@ -317,3 +319,4 @@ deleted with the triage stage, not relaxed.
   - **Jira.** `jira_assigned` skips an issue whose `updated_at` is within 60 s of the owner's newest own-comment activity (a comment's creation or its edit). This is the bump the owner's resolving comment itself causes, which used to re-mint an item that could never auto-resolve. Trade-off: a colleague's change inside that window is not surfaced until the issue changes again. Auto-resolve still keys on a comment's creation only. The owner's identity is resolved once per cycle. Each issue key's own comments are read at most once per cycle, through `idx_jira_comments_issue_author` (00079). A failed read is a detector error, which freezes the watermark per INBOX-09 (`TestInbox09_OwnJiraCommentReadErrorFreezesWatermark`).
 - 2026-12-29 (quiet start Task 2, spec `docs/superpowers/specs/2026-12-27-quiet-start-design.md` §1.1–1.3): the writers under INBOX-02 and INBOX-09 (`CreateInboxItem`, `UpdateInboxItemSnippet`, `AppendInboxMentions`, `DeduplicateThreadInboxItems`) also decide `rule_action` and `rule_key` in their own transaction. A failed match rolls the item's write back and is returned, so the watermark stays. The detectors also find a message stored late and older than a full list when the pending item knows nobody with its sender and kind; before, it was taken for counted and never shown. No contract changed, no guard changed.
 - 2026-12-29 (quiet start Task 3): INBOX-10 added. The readers of the open items follow the owner's rules; the feed gains the folded card and `setup`/`folded`.
+- 2026-12-29 (quiet start Task 6): INBOX-10 is drawn: the Mac and the iPhone end All with "Folded by your rules · N". No contract text changed; guards added.

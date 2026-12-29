@@ -6,7 +6,8 @@ import WatchtowerSync
 import XCTest
 @testable import WatchtowerMobile
 
-/// The Inbox's frames of the tour (mobile Inbox mockups §1–§6): one named shot per mockup frame, light and dark.
+/// The Inbox's frames of the tour (mobile Inbox mockups §1–§6; quiet start mockup screens 8 and 13, "Q"): one named
+/// shot per mockup frame, light and dark.
 /// `DemoTourTests.testEveryInboxMockupFrameHasAShot` pins the list.
 enum InboxTourFrames {
     /// Mockup §, frame → shot.
@@ -40,7 +41,9 @@ enum InboxTourFrames {
         ("R5 Past brief day", "inbox-brief-day"),
         ("C1 Tune sheet", "inbox-tune-sheet"),
         ("C1 Tune sheet above its newest end", "inbox-tune-scrolled-back"),
-        ("C1 Watchman chat above its newest end", "inbox-watchman-scrolled-back")
+        ("C1 Watchman chat above its newest end", "inbox-watchman-scrolled-back"),
+        ("Q8 Not set up — the setup line below what waits", "inbox-setup-line"),
+        ("Q13 After the clearing — its line, and the folded group open", "inbox-fresh-start-folded")
     ]
 }
 
@@ -50,7 +53,8 @@ extension ScreenshotTourTests {
         var shot: InboxShot
         var path: [InboxRoute] = []
         var alone: AnyView?
-        /// The Inbox's state message sits under Now's parts on the root: the frame is drawn scrolled to it.
+        /// The Inbox's state message (or the end of its list) sits under Now's parts on the root: the frame is drawn
+        /// scrolled to it.
         var showsStateMessage = false
         /// A chat drawn scrolled above its newest end.
         var scrolledBack = false
@@ -211,6 +215,15 @@ extension ScreenshotTourTests {
         case "inbox-watchman-scrolled-back":
             frame.alone = AnyView(watchmanChat(inbox: center, inputs: frame.shot.inputs))
             frame.scrolledBack = true
+        case "inbox-setup-line":
+            // Quiet start mockup screen 8: the approval and the waiting message, then the line that points to the Mac.
+            center.showForTour(feed: Seed.notSetUpFeed(now: now))
+            frame.showsStateMessage = true
+        case "inbox-fresh-start-folded":
+            // Screen 13: the clearing's line on top, and "Folded by your rules" open down to "250 more on your Mac".
+            center.showForTour(feed: Seed.foldedFeed(now: now))
+            center.listFoldedOpen = true
+            frame.showsStateMessage = true
         case "inbox-brief-day":
             let day = Seed.briefHistory(now: now)[0].date
             frame.path = [.card(Seed.brief), .briefDay(day)]
