@@ -23,6 +23,8 @@ final class StoreKitRelayStoreTests: XCTestCase {
         // The query needs a session before it: storekitd on iOS 27 settles which store a process talks to when the
         // process first connects. Without a configuration that is the sandbox for the rest of the process, storekitd
         // refuses it the test certificates, and every purchase is unverified.
+        // Known limit: the clear can land between that first save and the query too, and iOS 27 then stays on the
+        // sandbox. Not seen in the cold runs made so far.
         if await !Self.storeKitConnected {
             let configured = try SKTestSession(configurationFileNamed: "Relay")
             for await _ in StoreKit.Transaction.unfinished {}
