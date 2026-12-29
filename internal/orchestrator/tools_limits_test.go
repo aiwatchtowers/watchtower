@@ -130,6 +130,52 @@ func TestAnswerAsk_LimitDoesNotSpanFields(t *testing.T) {
 	appliedOn(t, rc, err, "a limit's words split over two fields")
 }
 
+// TestAnswerAsk_LimitSplitInOneChoiceIsRefused: a limit split over a chosen
+// option's label and description, or an item's text and hint, is refused by the
+// rows that stop at a newline too.
+func TestAnswerAsk_LimitSplitInOneChoiceIsRefused(t *testing.T) {
+	const (
+		option   = `{"questions":[{"id":"q1","question":"Which?","options":[{"label":%q,"description":%q},{"label":"Wait"}]}]}`
+		item     = `{"checklist":[{"id":"c1","text":%q,"hint":%q}]}`
+		outward  = "a message outside the workbench"
+		appStore = "a TestFlight upload"
+	)
+	for _, c := range []struct{ kind, payload, first, second, limit string }{
+		{"question", option, "Post an update", "in the Slack channel", outward},
+		{"question", option, "Send", "the report to the Slack channel", outward},
+		{"question", option, "Push the fix", "to main", "a push or rebase onto main"},
+		{"check", item, "Upload the build", "to the App Store", appStore},
+		{"check", item, "Push the branch", "with --force", "a force push"},
+	} {
+		t.Run(c.first, func(t *testing.T) {
+			fx := newGoalFx(t)
+			answer := map[string]any{"answers": []map[string]any{{"id": "q1", "labels": []string{c.first}}}}
+			if c.kind == "check" {
+				answer = map[string]any{"checklist": []map[string]any{{"id": "c1", "state": "ok"}}}
+			}
+			ask := newAsk(t, fx.d, fx.wb, fx.in, "Next step", "pick")
+			exec(t, fx.d, `UPDATE owner_asks SET kind = ?, payload = ? WHERE id = ?`,
+				c.kind, fmt.Sprintf(c.payload, c.first, c.second), ask)
+			fx.refusedOnGoal("answer_ask", map[string]any{"ask_id": ask, "answer": answer},
+				"hard limit: "+c.limit+"; this is the owner's")
+			assert.Zero(t, fx.fake.answers)
+		})
+	}
+}
+
+// TestAnswerAsk_LimitDoesNotSpanChosenOptions: the options chosen in two
+// questions are judged apart, so their descriptions never add up to a limit.
+func TestAnswerAsk_LimitDoesNotSpanChosenOptions(t *testing.T) {
+	fx := newGoalFx(t)
+	two := newAsk(t, fx.d, fx.wb, fx.in, "Next step", "pick")
+	exec(t, fx.d, `UPDATE owner_asks SET payload = ? WHERE id = ?`, `{"questions":[`+
+		`{"id":"q1","question":"First?","options":[{"label":"A","description":"post an update"},{"label":"B"}]},`+
+		`{"id":"q2","question":"Second?","options":[{"label":"C","description":"look at the Slack channel"},{"label":"D"}]}]}`, two)
+	rc, err := fx.callGoal(fx.reg, "answer_ask", map[string]any{"ask_id": two, "answer": map[string]any{
+		"answers": []map[string]any{{"id": "q1", "labels": []string{"A"}}, {"id": "q2", "labels": []string{"C"}}}}})
+	appliedOn(t, rc, err, "a limit's words split over two chosen options")
+}
+
 // TestRestartBrief_NamesTheActor: the restart brief says who restarted: the
 // owner on a turn of theirs, Watchman on an unattended one.
 func TestRestartBrief_NamesTheActor(t *testing.T) {
