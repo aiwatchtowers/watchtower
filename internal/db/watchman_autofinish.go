@@ -282,7 +282,7 @@ type WatchmanStart struct {
 	// Replaces is the stalled session a restart replaces (0 = none).
 	Replaces int64
 	// NextTask marks the drive's start for open leaves: refused while the
-	// drive is held (WatchmanDriveHeld).
+	// drive is held (WatchmanDriveHeld) on TargetID or on RootID.
 	NextTask bool
 }
 
@@ -314,7 +314,7 @@ const (
 // a target moved under another armed target (one other than s.RootID) is
 // WatchmanClaimMoved — never a claim or a cap, so the count and the arming
 // read the same tree. A next task's start held by a plugin stop recorded since the
-// caller's look is WatchmanClaimHeld.
+// caller's look, on the target or anywhere under s.RootID, is WatchmanClaimHeld.
 func (db *DB) ClaimWatchmanStartArmed(ctx context.Context, s WatchmanStart, limit int, since time.Time) (int64, WatchmanClaim, error) {
 	return db.claimWatchmanStart(ctx, s, limit, since, true)
 }
@@ -348,12 +348,14 @@ func (db *DB) claimWatchmanStart(ctx context.Context, s WatchmanStart, limit int
 		}
 	}
 	if s.NextTask {
-		held, err := watchmanDriveHeldOn(ctx, tx, s.TargetID)
-		if err != nil {
-			return 0, WatchmanClaimCapped, err
-		}
-		if held {
-			return 0, WatchmanClaimHeld, nil
+		for _, target := range slices.Compact([]int64{s.TargetID, root}) {
+			held, err := watchmanDriveHeldOn(ctx, tx, target)
+			if err != nil {
+				return 0, WatchmanClaimCapped, err
+			}
+			if held {
+				return 0, WatchmanClaimHeld, nil
+			}
 		}
 	}
 	n, err := countWatchmanStartsUnder(ctx, tx, root, since)

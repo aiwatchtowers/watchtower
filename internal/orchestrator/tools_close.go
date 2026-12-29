@@ -62,12 +62,25 @@ func runClose(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, call 
 	if len(running) > 0 {
 		return nil, fmt.Errorf("#%d has running sub-sessions %s; stop or close them first", id, idList(running))
 	}
+	// A check-in closes only what is merged and clean, and learns it before
+	// the stop: the owner's close may stop first and keep the rest.
+	if call.Binding.Unattended {
+		if deps.CloseReady == nil {
+			return nil, fmt.Errorf("#%d was not stopped: whether it may be closed cannot be read here", id)
+		}
+		if err := deps.CloseReady(ctx, wb, id); err != nil {
+			return nil, fmt.Errorf("#%d was not stopped: %w", id, err)
+		}
+	}
 	// 1. Stop, the same stop as stop_session (deps.Stop with the launch
 	// read; not stopLaunch, whose words are stop_session's). A failed stop
 	// touches nothing, and every refusal says so in the spec's words.
 	run, live, err := runOf(ctx, deps, id)
 	if err != nil {
 		return nil, fmt.Errorf("#%d did not stop; nothing was cleaned: %w", id, err)
+	}
+	if err := stillArmed(ctx, d, call.Binding, id); err != nil {
+		return nil, fmt.Errorf("#%d was not stopped: %w", id, err)
 	}
 	if live {
 		if err := deps.Stop(ctx, id, run.Run); err != nil {

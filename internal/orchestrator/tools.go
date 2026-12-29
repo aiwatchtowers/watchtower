@@ -73,10 +73,16 @@ type ToolDeps struct {
 	// day's cap and the retry rule hold. The session's id, or why nothing
 	// started. nil = a check-in starts nothing.
 	StartTarget func(ctx context.Context, wb, target int64) (sessionID int64, err error)
-	// AskParked is whether the twin would leave the ask to the owner before
-	// any answer of its own (watchmanact.AskParkedForCheckin). Asked in a
-	// check-in only; nil = a check-in answers nothing.
-	AskParked func(ctx context.Context, askID int64) (reason string, parked bool, err error)
+	// AskParked is whether the twin would leave the ask, or this answer to
+	// it, to the owner (watchmanact.AskParkedForCheckin). Asked in a check-in
+	// only; nil = a check-in answers nothing.
+	AskParked func(ctx context.Context, askID int64, answer string) (reason string, parked bool, err error)
+	// CloseReady is why a check-in may not close the session yet, nil when it
+	// may: its work is merged and its cleanup would keep nothing (cmd:
+	// orchestratorCloseReady). Asked before the stop, since an unattended
+	// close stops nothing it could not finish; nil = a check-in closes
+	// nothing. The owner's close never asks it.
+	CloseReady func(ctx context.Context, workbenchID, sessionID int64) error
 	// Close is close_session's cleanup (spec 2026-12-13 §3.6 step 3): the
 	// phone close's own (cmd: daemonSessionClose under closeCleanupLock) on
 	// a stopped session this close has marked. The tool takes the mark and

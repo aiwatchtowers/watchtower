@@ -97,9 +97,12 @@ type fakeSessions struct {
 	// calls; unattendedStarts says of each StartIn whether its checkout was
 	// marked unattended.
 	startTargets     [][2]int64
-	parked           func(askID int64) (string, bool, error)
+	parked           func(askID int64, answer string) (string, bool, error)
 	asked            []int64
 	unattendedStarts []bool
+	// closeReadyErr is CloseReady's answer, closeReady its calls.
+	closeReadyErr error
+	closeReady    []int64
 }
 
 func (f *fakeSessions) hit(where string) {
@@ -183,13 +186,18 @@ func (f *fakeSessions) deps() ToolDeps {
 			}
 			return f.newSessionRow(wb, target), nil
 		},
-		AskParked: func(_ context.Context, askID int64) (string, bool, error) {
+		AskParked: func(_ context.Context, askID int64, answer string) (string, bool, error) {
 			f.hit("ask_parked")
 			f.asked = append(f.asked, askID)
 			if f.parked == nil {
 				return "", false, nil
 			}
-			return f.parked(askID)
+			return f.parked(askID, answer)
+		},
+		CloseReady: func(_ context.Context, _, id int64) error {
+			f.hit("close_ready")
+			f.closeReady = append(f.closeReady, id)
+			return f.closeReadyErr
 		},
 		StartIn: func(ctx context.Context, p watchmanact.StartPlace) (int64, error) {
 			f.hit("start_in")

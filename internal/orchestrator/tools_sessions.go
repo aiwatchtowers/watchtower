@@ -340,13 +340,16 @@ func liveParent(ctx context.Context, live sessionmsg.LiveFunc, tree []db.GoalTre
 
 func stopSessionTool(deps ToolDeps) *tools.Tool {
 	return goalWriteTool("stop_session", "Stop a running session of this project.", deps, checkSessionArgs, scopeSession, goalSession,
-		func(ctx context.Context, _ *db.DB, deps ToolDeps, a sessionArgs, _ tools.Call) (any, error) {
+		func(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, call tools.Call) (any, error) {
 			run, running, err := runOf(ctx, deps, a.SessionID)
 			if err != nil {
 				return nil, err
 			}
 			if !running {
 				return nil, fmt.Errorf("#%d is not running", a.SessionID)
+			}
+			if err := stillArmed(ctx, d, call.Binding, a.SessionID); err != nil {
+				return nil, err
 			}
 			if err := stopLaunch(ctx, deps, a.SessionID, run); err != nil {
 				return nil, err
@@ -428,6 +431,9 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, cal
 	}
 	run, running, err := runOf(ctx, deps, a.SessionID)
 	if err != nil {
+		return nil, err
+	}
+	if err := stillArmed(ctx, d, call.Binding, a.SessionID); err != nil {
 		return nil, err
 	}
 	if running {
@@ -664,7 +670,7 @@ func answerScope(ctx context.Context, d *db.DB, deps ToolDeps, a answerArgs, b t
 	if err := checkAskContent(ctx, d, ask, answer); err != nil {
 		return err
 	}
-	return checkinAsk(ctx, deps, b, ask.ID)
+	return checkinAsk(ctx, deps, b, ask.ID, answerText(answer))
 }
 
 // goalAsk is answer_ask's membership check: the ask is one of a session in the
@@ -754,7 +760,7 @@ func runAnswer(ctx context.Context, d *db.DB, deps ToolDeps, a answerArgs, call 
 	if err := checkAskContent(ctx, d, ask, answer); err != nil {
 		return nil, err
 	}
-	if err := checkinAsk(ctx, deps, call.Binding, ask.ID); err != nil {
+	if err := checkinAsk(ctx, deps, call.Binding, ask.ID, answerText(answer)); err != nil {
 		return nil, err
 	}
 	// The chat's provenance (D7) is written by the compare-and-set that

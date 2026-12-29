@@ -15,7 +15,8 @@ import (
 
 // CheckinActs are the writes a check-in turn runs under the owner's trust in
 // each (spec 2026-12-29-watchman-manager §2.2): on sessions and targets handed
-// to Watchman only (goalScope, goalStart).
+// to Watchman only (goalScope, goalStart). The two board writes are cards for
+// now (CheckinCardOnly).
 var CheckinActs = []string{
 	"message_session", "watchman_agent_line", "restart_session", "stop_session", "start_project_session",
 	"answer_ask", "close_session", "watchman_channel_post", "create_targets", "update_target",
@@ -54,15 +55,44 @@ func CheckinGate(a Access, d *db.DB, turnID string) func(tool string, args json.
 		if err := a.Allows(tool, args); err != nil {
 			return err
 		}
-		var used int
-		if err := d.QueryRow(`SELECT COUNT(*) FROM agent_actions
-			WHERE turn_id = ? AND status NOT IN ('rejected', 'failed')`, turnID).Scan(&used); err != nil {
-			return fmt.Errorf("reading this check-in's budget: %w", err)
-		}
-		if used >= CheckinBudget {
-			return ErrCheckinBudget
-		}
-		return nil
+		return checkinBudgetLeft(d, turnID, 0)
+	}
+}
+
+// CheckinAdmit is a check-in turn's Binding.AdmitTx: CheckinGate's limits read
+// again in the transaction that inserts the write's row (id), so of two calls
+// at once, in one process or two, only one takes the last place. A limit on
+// what the turn wrote before belongs here.
+func CheckinAdmit(turnID string) func(tx *sql.Tx, id int64, tool string, args json.RawMessage) error {
+	return func(tx *sql.Tx, id int64, _ string, _ json.RawMessage) error {
+		return checkinBudgetLeft(tx, turnID, id)
+	}
+}
+
+// checkinBudgetLeft is ErrCheckinBudget once the turn has made CheckinBudget
+// writes, the row except (0 = none) not counted.
+func checkinBudgetLeft(q interface {
+	QueryRow(query string, args ...any) *sql.Row
+}, turnID string, except int64) error {
+	var used int
+	if err := q.QueryRow(`SELECT COUNT(*) FROM agent_actions
+		WHERE turn_id = ? AND id <> ? AND status NOT IN ('rejected', 'failed')`, turnID, except).Scan(&used); err != nil {
+		return fmt.Errorf("reading this check-in's budget: %w", err)
+	}
+	if used >= CheckinBudget {
+		return ErrCheckinBudget
+	}
+	return nil
+}
+
+// CheckinCardOnly is a check-in turn's Binding.CardOnly: Access.CardOnly, and
+// the board writes until their scope holds them to the goal's own tree
+// (plan Task 16). Today it checks the workbench alone, so the owner's trust
+// would let a check-in write anywhere on the board.
+func CheckinCardOnly(a Access) func(tool string) bool {
+	return func(tool string) bool {
+		return a.CardOnly(tool) ||
+			a.Origin == OriginWatchman && (tool == "create_targets" || tool == "update_target")
 	}
 }
 
@@ -94,6 +124,16 @@ func armedScope(tx *sql.Tx, b tools.Binding, sessionID int64) error {
 		}
 	}
 	return &tools.ValidationError{Msg: fmt.Sprintf("session #%d is not handed to Watchman; report it", sessionID)}
+}
+
+// stillArmed is goalScope read again right before a check-in stops the
+// session: the owner may have taken it back since the scope. Another turn's
+// binding passes.
+func stillArmed(ctx context.Context, d *db.DB, b tools.Binding, sessionID int64) error {
+	if !b.Unattended {
+		return nil
+	}
+	return goalSessionIn(ctx, d, b, sessionID)
 }
 
 // checkinStart is a check-in's start_project_session scope, after the goal's
@@ -130,16 +170,16 @@ func runCheckinStart(ctx context.Context, deps ToolDeps, a startArgs, b tools.Bi
 	return out, nil
 }
 
-// checkinAsk refuses a check-in's answer to an ask the twin would leave to the
-// owner (ToolDeps.AskParked). It may call a model: never inside a transaction.
-func checkinAsk(ctx context.Context, deps ToolDeps, b tools.Binding, askID int64) error {
+// checkinAsk refuses a check-in's answer where the twin would leave the ask, or
+// that answer to it, to the owner (ToolDeps.AskParked). It may call a model: never inside a transaction.
+func checkinAsk(ctx context.Context, deps ToolDeps, b tools.Binding, askID int64, answer string) error {
 	if !b.Unattended {
 		return nil
 	}
 	if deps.AskParked == nil {
 		return fmt.Errorf("answer refused: whether ask #%d is the owner's cannot be read here", askID)
 	}
-	reason, parked, err := deps.AskParked(ctx, askID)
+	reason, parked, err := deps.AskParked(ctx, askID, answer)
 	if err != nil {
 		return fmt.Errorf("answer refused: %w", err)
 	}

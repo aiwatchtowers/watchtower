@@ -21,15 +21,16 @@ type AskGateDeps struct {
 	Parked func(ctx context.Context, text string) (bool, string, error)
 }
 
-// AskParkedForCheckin reports whether ask askID is the owner's to answer, and
-// why, for a check-in turn: what the twin would park before an answer of its
-// own, a check-in cannot answer either. In the twin's order: what it already
-// parked, a hard limit in the ask, the light label (one that fails, times out
-// or is not wired parks), a review the project leaves to the owner, the
-// contract fact. Unlike the twin, which checks an option once it chose it, the
-// gate reads every option and checklist item, since the answer is not known
-// here. It calls a model: never inside a transaction. An error is no verdict.
-func AskParkedForCheckin(ctx context.Context, deps AskGateDeps, askID int64) (reason string, parked bool, err error) {
+// AskParkedForCheckin reports whether ask askID, or answer to it (the
+// check-in's own words, "" = none), is the owner's, and why: what the twin
+// would park, a check-in cannot answer either. In the twin's order: what it
+// already parked, a hard limit in the ask, the light label of the ask and then
+// of the ask with the answer (one that fails, times out or is not wired
+// parks), a review the project leaves to the owner, the contract fact. The
+// limits and the first label read every option and checklist item, chosen or
+// not; the answer's own hard limits are checkAskContent's (orchestrator). It
+// calls a model: never inside a transaction. An error is no verdict.
+func AskParkedForCheckin(ctx context.Context, deps AskGateDeps, askID int64, answer string) (reason string, parked bool, err error) {
 	ask, err := deps.DB.GetOwnerAskByID(askID)
 	if err != nil {
 		return "", false, fmt.Errorf("reading ask #%d: %w", askID, err)
@@ -54,8 +55,14 @@ func AskParkedForCheckin(ctx context.Context, deps AskGateDeps, askID int64) (re
 	for _, f := range p.Focus {
 		situation += "\n" + f.Text
 	}
-	if reason, parked, err = labelParksAsk(ctx, deps, watchman.Redact(situation)); err != nil || parked {
+	situation = watchman.Redact(situation)
+	if reason, parked, err = labelParksAsk(ctx, deps, situation); err != nil || parked {
 		return reason, parked, err
+	}
+	if strings.TrimSpace(answer) != "" {
+		if reason, parked, err = labelParksAsk(ctx, deps, situation+"\n"+watchman.Redact(answer)); err != nil || parked {
+			return reason, parked, err
+		}
 	}
 	if ask.Kind == asks.KindReview {
 		owners, kind, err := reviewIsOwners(deps.DB, ask.WorkbenchID, ask.DocType, ask.DocPath)

@@ -437,10 +437,12 @@ func checkedChatBinding(database *db.DB, turn string, turnFunc func() string) (t
 		binding.TurnGate = orchestrator.WatchmanTurnGate(access)
 		if access.Origin == orchestrator.OriginWatchman {
 			// A check-in acts inside its bounds (spec
-			// 2026-12-29-watchman-manager §2.2): its list and budget, two
-			// tools as cards, no knowledge reads, armed sessions only.
+			// 2026-12-29-watchman-manager §2.2): its list and budget (read
+			// again as each write's row is inserted), some tools as cards,
+			// no knowledge reads, armed sessions only.
 			binding.TurnGate = orchestrator.CheckinGate(access, database, turn)
-			binding.CardOnly, binding.ReadGate = access.CardOnly, orchestrator.CheckinReadGate(access)
+			binding.AdmitTx = orchestrator.CheckinAdmit(turn)
+			binding.CardOnly, binding.ReadGate = orchestrator.CheckinCardOnly(access), orchestrator.CheckinReadGate(access)
 			binding.Unattended = true
 		}
 		surface, conversation := binding.Surface, binding.ConversationID

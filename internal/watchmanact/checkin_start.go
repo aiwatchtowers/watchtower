@@ -4,16 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"watchtower/internal/db"
 )
 
 // StartForCheckin starts the next session on target for a check-in turn, by
 // the drive's own path (startForTarget, cause drive): the target must be armed
-// (itself or an ancestor), no session may be live under the armed target, the
-// day's cap and the retry rule hold, the checkout is unattended. The brief is
-// built here, never taken from the caller. It returns the new session, or why
-// nothing started.
+// (itself or an ancestor), the drive not held on it or on the armed target, no
+// session may be live under the armed target, the day's cap and the retry rule
+// hold, the checkout is unattended. The brief is built here, never taken from
+// the caller. It returns the new session, or why nothing started.
 func StartForCheckin(ctx context.Context, d TwinDeps, workbenchID, target int64) (int64, error) {
 	t := NewTwin(d)
 	root, err := d.DB.WatchmanArmedAncestor(target)
@@ -28,10 +29,14 @@ func StartForCheckin(ctx context.Context, d TwinDeps, workbenchID, target int64)
 	} else if busy {
 		return 0, fmt.Errorf("nothing started on target #%d: its merge or handover is under way or waits for the owner", target)
 	}
-	if held, err := d.DB.WatchmanDriveHeld(ctx, target); err != nil {
-		return 0, err
-	} else if held {
-		return 0, fmt.Errorf("nothing started on target #%d: its starts wait for the owner", target)
+	// The drive asks the hold of the armed target, so a stop held on one leaf
+	// holds its siblings too.
+	for _, id := range slices.Compact([]int64{target, root}) {
+		if held, err := d.DB.WatchmanDriveHeld(ctx, id); err != nil {
+			return 0, err
+		} else if held {
+			return 0, fmt.Errorf("nothing started on target #%d: its starts wait for the owner", target)
+		}
 	}
 	if d.LiveForTarget != nil {
 		if sid, live, err := d.LiveForTarget(ctx, root, 0); err != nil {

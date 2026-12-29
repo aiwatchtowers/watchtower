@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -15,7 +16,11 @@ import (
 )
 
 func (e *twinEnv) gate(ctx context.Context, askID int64) (string, bool, error) {
-	return AskParkedForCheckin(ctx, AskGateDeps{DB: e.db, Parked: e.twin.d.Parked}, askID)
+	return e.gateAnswer(ctx, askID, "")
+}
+
+func (e *twinEnv) gateAnswer(ctx context.Context, askID int64, answer string) (string, bool, error) {
+	return AskParkedForCheckin(ctx, AskGateDeps{DB: e.db, Parked: e.twin.d.Parked}, askID, answer)
 }
 
 // WATCHMAN-02: a check-in answers no ask the twin would leave to the owner
@@ -76,9 +81,48 @@ func TestAskParkedForCheckin(t *testing.T) {
 	t.Run("no labeler parks", func(t *testing.T) {
 		e := newTwinEnv(t)
 		askID, _ := e.question("Which store for the export?")
-		_, parked, err := AskParkedForCheckin(context.Background(), AskGateDeps{DB: e.db}, askID)
+		reason, parked, err := AskParkedForCheckin(context.Background(), AskGateDeps{DB: e.db}, askID, "")
 		require.NoError(t, err)
 		assert.True(t, parked)
+		assert.Equal(t, reasonLabelFailed, reason)
+	})
+	t.Run("only the answer parks", func(t *testing.T) {
+		e := newTwinEnv(t)
+		e.parkedFn = func(_ context.Context, text string) (bool, string, error) {
+			return strings.Contains(text, "paid plan"), "it spends money", nil
+		}
+		askID, _ := e.question("Which store for the export?")
+		_, parked, err := e.gateAnswer(context.Background(), askID, "SQLite")
+		require.NoError(t, err)
+		require.False(t, parked)
+		reason, parked, err := e.gateAnswer(context.Background(), askID, "buy the paid plan")
+		require.NoError(t, err)
+		assert.True(t, parked)
+		assert.Equal(t, "it spends money", reason)
+		last := e.labelled[len(e.labelled)-1]
+		assert.Contains(t, last, "Which store for the export?", "the answer is read with its situation")
+	})
+	t.Run("a label that fails on the answer parks", func(t *testing.T) {
+		e := newTwinEnv(t)
+		e.parkedFn = func(_ context.Context, text string) (bool, string, error) {
+			if strings.Contains(text, "in memory") {
+				return false, "", errors.New("model down")
+			}
+			return false, "", nil
+		}
+		askID, _ := e.question("Which store for the export?")
+		reason, parked, err := e.gateAnswer(context.Background(), askID, "keep it in memory")
+		require.NoError(t, err)
+		assert.True(t, parked)
+		assert.Equal(t, reasonLabelFailed, reason)
+	})
+	t.Run("the label reads a redacted answer", func(t *testing.T) {
+		e := newTwinEnv(t)
+		askID, _ := e.question("Which store for the export?")
+		_, _, err := e.gateAnswer(context.Background(), askID, "use token=abcdef1234567890abcdef")
+		require.NoError(t, err)
+		require.Len(t, e.labelled, 2)
+		assert.NotContains(t, e.labelled[1], "abcdef1234567890abcdef")
 	})
 	t.Run("a turn that ended is an error, not a park", func(t *testing.T) {
 		e := newTwinEnv(t)
@@ -163,6 +207,44 @@ func TestStartForCheckin(t *testing.T) {
 		e := newDriveEnv(t)
 		e.disarmTarget()
 		refused(t, e, "not handed to Watchman; report it")
+		assert.Empty(t, e.starts())
+	})
+	// A session nothing checked was stopped on one leaf: the whole armed goal
+	// waits for the owner, its other leaves too.
+	stoppedLeaf := func(t *testing.T) (e *driveEnv, sibling int64, stop func()) {
+		t.Helper()
+		e = newDriveEnv(t)
+		leaf := e.leaf("held", "todo")
+		sibling = e.leaf("next", "todo")
+		e.advance(time.Minute)
+		session := e.newSession(leaf)
+		_, err := e.db.Exec(`UPDATE terminal_sessions SET kind = 'opencode', agent_state = NULL, agent_state_at = NULL WHERE id = ?`, session)
+		e.must(err)
+		e.must(e.db.StartHookPluginRun(session, "uuid", e.now()))
+		run, err := e.db.PluginRunOf(session)
+		e.must(err)
+		e.finishSession(session)
+		return e, sibling, func() { e.must(e.db.RecordPluginStop(session, run.Start, db.PluginLostStop, e.now())) }
+	}
+	t.Run("a sibling of a held leaf", func(t *testing.T) {
+		e, sibling, stop := stoppedLeaf(t)
+		stop()
+		_, err := StartForCheckin(context.Background(), e.twin.d, e.wb, sibling)
+		require.ErrorContains(t, err, "its starts wait for the owner")
+		assert.Empty(t, e.starts())
+	})
+	t.Run("a sibling held before the claim", func(t *testing.T) {
+		e, sibling, stop := stoppedLeaf(t)
+		looks := 0
+		e.twin.d.LiveForTarget = func(context.Context, int64, int64) (int64, bool, error) {
+			if looks++; looks == 1 {
+				stop()
+			}
+			return 0, false, nil
+		}
+		_, err := StartForCheckin(context.Background(), e.twin.d, e.wb, sibling)
+		require.Error(t, err)
+		require.NotZero(t, looks)
 		assert.Empty(t, e.starts())
 	})
 	t.Run("the host refused", func(t *testing.T) {

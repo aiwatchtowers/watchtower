@@ -2,9 +2,11 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -61,8 +63,8 @@ func orchestratorToolDeps(cfg *config.Config, database *db.DB) orchestrator.Tool
 				},
 			}, workbenchID, targetID)
 		},
-		AskParked: func(ctx context.Context, askID int64) (string, bool, error) {
-			return watchmanact.AskParkedForCheckin(ctx, watchmanact.AskGateDeps{DB: database, Parked: labelParked}, askID)
+		AskParked: func(ctx context.Context, askID int64, answer string) (string, bool, error) {
+			return watchmanact.AskParkedForCheckin(ctx, watchmanact.AskGateDeps{DB: database, Parked: labelParked}, askID, answer)
 		},
 		Workspace:   cfg.WorkspaceDir(),
 		WakeLearner: func() { watchmanLearnerWake(quiet, cfg) },
@@ -94,6 +96,8 @@ func orchestratorToolDeps(cfg *config.Config, database *db.DB) orchestrator.Tool
 			// dies with it, and the tool queues it as a chat message instead.
 			return askanswer.New(askanswer.Deps{DB: database, Sessions: portOf()}).Answer(ctx, r) //nolint:wrapcheck // the tool names the ask
 		},
+		CloseReady: orchestratorCloseReady(database,
+			func(ctx context.Context) (map[int64]time.Time, error) { return portOf().Runs(ctx) }),
 		// close_session's cleanup is the phone close's (spec 2026-12-13
 		// §3.6), its log on stderr: stdout is the MCP protocol.
 		Close: orchestratorClose(database, log.New(os.Stderr, "", log.LstdFlags), closeCleanupLock(cfg.DBPath(), cleanupLockWait),
@@ -152,20 +156,7 @@ const orchestratorCloseListTimeout = 10 * time.Second
 func orchestratorClose(database *db.DB, logger *log.Logger, lock func(context.Context, string) (func(), error),
 	runs func(context.Context) (map[int64]time.Time, error)) func(context.Context, int64, int64) (orchestrator.CloseOutcome, error) {
 	run := daemonSessionClose(database, logger, lock)
-	liveNow := func(ctx context.Context) ([]int64, error) {
-		lctx, cancel := context.WithTimeout(ctx, orchestratorCloseListTimeout)
-		m, err := runs(lctx)
-		cancel()
-		live, err := sessioncleanup.LiveRows(m, err)
-		if err != nil {
-			return nil, fmt.Errorf("listing the running sessions: %w", err)
-		}
-		ids := make([]int64, 0, len(live))
-		for id := range live {
-			ids = append(ids, id)
-		}
-		return ids, nil
-	}
+	liveNow := func(ctx context.Context) ([]int64, error) { return liveSessionIDs(ctx, runs) }
 	return func(ctx context.Context, workbenchID, sessionID int64) (orchestrator.CloseOutcome, error) {
 		live, err := liveNow(ctx)
 		if err != nil {
@@ -185,6 +176,52 @@ func orchestratorClose(database *db.DB, logger *log.Logger, lock func(context.Co
 		}
 		return out, nil
 	}
+}
+
+// orchestratorCloseReady is a check-in's look before close_session stops
+// anything (spec 2026-12-29-watchman-manager D17): the session's leaf is
+// done and merged, and the cleanup after the stop would lose and keep
+// nothing (sessioncleanup.CloseReady, over the host's live sessions). It
+// only reads; any failure is a refusal. What changes between this look and
+// the stop is kept by the cleanup, which re-checks each item before it goes.
+func orchestratorCloseReady(database *db.DB, runs func(context.Context) (map[int64]time.Time, error)) func(context.Context, int64, int64) error {
+	return func(ctx context.Context, workbenchID, sessionID int64) error {
+		ctx, cancel := context.WithTimeout(ctx, sessionCloseTimeout)
+		defer cancel()
+		heads, err := watchmanact.MergedHeads(ctx, database, sessionID)
+		if err != nil {
+			return err //nolint:wrapcheck // says why the work is not merged
+		}
+		live, err := liveSessionIDs(ctx, runs)
+		if err != nil {
+			return err
+		}
+		blocks, err := sessioncleanup.CloseReady(ctx, cleanupDeps(database),
+			sessioncleanup.Request{WorkbenchID: workbenchID, SessionID: sessionID, LiveSessions: live}, heads)
+		if err != nil {
+			return err //nolint:wrapcheck // names what could not be read
+		}
+		if len(blocks) > 0 {
+			return errors.New(strings.Join(blocks, "; "))
+		}
+		return nil
+	}
+}
+
+// liveSessionIDs are the sessions the session host lists as running.
+func liveSessionIDs(ctx context.Context, runs func(context.Context) (map[int64]time.Time, error)) ([]int64, error) {
+	lctx, cancel := context.WithTimeout(ctx, orchestratorCloseListTimeout)
+	m, err := runs(lctx)
+	cancel()
+	live, err := sessioncleanup.LiveRows(m, err)
+	if err != nil {
+		return nil, fmt.Errorf("listing the running sessions: %w", err)
+	}
+	ids := make([]int64, 0, len(live))
+	for id := range live {
+		ids = append(ids, id)
+	}
+	return ids, nil
 }
 
 // notifySessionClosed tells the running hub a session's row is gone

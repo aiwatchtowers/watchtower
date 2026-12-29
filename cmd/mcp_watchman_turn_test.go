@@ -418,6 +418,9 @@ type checkinCmdFx struct {
 	stops  []int64
 	starts []watchmanact.StartPlace
 	closes []int64
+	// endTurn ends the running turn as its process does: its name goes, then
+	// its lock.
+	endTurn func()
 }
 
 // noCheckinHost is a session host that runs nothing.
@@ -473,7 +476,8 @@ func newCheckinCmdFx(t *testing.T) *checkinCmdFx {
 	deps.RemoveFolder = func(context.Context, int64) error { return nil }
 	deps.ChatsGone = func([]int64) {}
 	deps.Answer = askanswer.New(askanswer.Deps{DB: fx.d, Sessions: noCheckinHost{}}).Answer
-	deps.AskParked = func(context.Context, int64) (string, bool, error) { return "", false, nil }
+	deps.CloseReady = func(context.Context, int64, int64) error { return nil }
+	deps.AskParked = func(context.Context, int64, string) (string, bool, error) { return "", false, nil }
 	deps.WakeMessages, deps.WakeLearner = func() {}, func() {}
 
 	fx.reg = tools.New(fx.d)
@@ -504,12 +508,22 @@ func (fx *checkinCmdFx) session(t *testing.T, armed bool) (id, ask int64) {
 	return id, ask
 }
 
-// turn is the binding of a running turn from origin.
+// turn is the binding of a running turn from origin. The turn runs until the
+// next one starts, fx.endTurn or the test's end.
 func (fx *checkinCmdFx) turn(t *testing.T, turn, origin string) tools.Binding {
 	t.Helper()
+	if fx.endTurn != nil {
+		fx.endTurn()
+	}
 	fx.turnWith(t, turn, "user", db.OrchestratorTurnAccess{Origin: origin})
 	unlock := fx.holdLock(t, fx.conv)
-	defer unlock()
+	lockPath, err := chatstore.TurnLockPathFor(fx.dbPath, fx.conv)
+	require.NoError(t, err)
+	require.NoError(t, chatstore.WriteTurnLockHolder(lockPath, turn))
+	fx.endTurn = func() {
+		require.NoError(t, chatstore.ClearTurnLockHolder(lockPath))
+		unlock()
+	}
 	t.Setenv(orchestrator.TurnEnv, turn)
 	return fx.watchmanBinding(t, fx.target, turn)
 }
@@ -609,6 +623,8 @@ func TestCheckin_BoundsReachTheBinding(t *testing.T) {
 	assert.True(t, checkin.CardOnly("watchman_goal_set"))
 	assert.False(t, checkin.CardOnly("message_session"))
 	assert.False(t, checkin.AskOnly)
+	assert.True(t, checkin.CardOnly("create_targets"))
+	assert.NotNil(t, checkin.AdmitTx)
 
 	for range orchestrator.CheckinBudget {
 		_, err := fx.d.InsertAgentAction(db.AgentAction{Tool: "message_session", Surface: tools.SurfaceWatchman,
@@ -623,6 +639,21 @@ func TestCheckin_BoundsReachTheBinding(t *testing.T) {
 	assert.Nil(t, owner.CardOnly)
 	assert.Nil(t, owner.ReadGate)
 	assert.False(t, owner.Unattended)
+	assert.Nil(t, owner.AdmitTx)
+}
+
+// TestCheckin_EndedTurnWritesNothing: an MCP child that outlives its check-in
+// (cancelled, its lock released) writes nothing more.
+func TestCheckin_EndedTurnWritesNothing(t *testing.T) {
+	fx := newCheckinCmdFx(t)
+	armed, _ := fx.session(t, true)
+	stop := json.RawMessage(`{"session_id":` + strconv.FormatInt(armed, 10) + `,"reason":"unblocks"}`)
+	checkin := fx.turn(t, "c1", orchestrator.OriginWatchman)
+	fx.endTurn()
+	_, err := fx.reg.Propose(context.Background(), "stop_session", stop, checkin)
+	require.ErrorContains(t, err, "this check-in has ended")
+	assert.Empty(t, fx.stops)
+	assert.Zero(t, fx.count(t, `SELECT COUNT(*) FROM agent_actions`))
 }
 
 // TestCheckin_LabelAskedOncePerPassedText: a text the label let through is

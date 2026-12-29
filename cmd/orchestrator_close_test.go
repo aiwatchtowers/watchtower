@@ -10,8 +10,10 @@ import (
 	"log"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -149,6 +151,47 @@ func TestClose_ListFailureRunsNothing(t *testing.T) {
 		context.Background(), f.wb, f.session)
 	require.ErrorContains(t, err, "listing the running sessions")
 	assert.DirExists(t, root)
+}
+
+// TestCheckin_CloseReady (spec 2026-12-29-watchman-manager D17): a check-in
+// closes a session only after its leaf's merge landed and with nothing
+// unsaved, read while the session's agent still runs, and a list that fails
+// is not ready.
+func TestCheckin_CloseReady(t *testing.T) {
+	f := newCleanupFixture(t)
+	root := f.pushedWorktree("wt", "feat/x")
+	head, err := exec.Command(f.git, "-C", root, "rev-parse", "HEAD").Output()
+	require.NoError(t, err)
+	res, err := f.database.Exec(`INSERT INTO targets (text, period_start, period_end, status, project_id)
+		VALUES ('Part A', '2026-12-01', '2026-12-31', 'done', ?)`, f.wb)
+	require.NoError(t, err)
+	leaf, err := res.LastInsertId()
+	require.NoError(t, err)
+	_, err = f.database.Exec(`UPDATE terminal_sessions SET target_id = ?, agent_cwd = ? WHERE id = ?`, leaf, root, f.session)
+	require.NoError(t, err)
+	own := func(context.Context) (map[int64]time.Time, error) {
+		return map[int64]time.Time{f.session: time.Now()}, nil
+	}
+	ready := func(runs func(context.Context) (map[int64]time.Time, error)) error {
+		return orchestratorCloseReady(f.database, runs)(context.Background(), f.wb, f.session)
+	}
+
+	require.ErrorContains(t, ready(own), "not merged")
+
+	_, err = f.database.Exec(`INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, question,
+		state, outcome, approved_head, created_at, decided_at)
+		VALUES (?, ?, ?, 'merge', 'round', 1, 'feat/x', 'done', 'merged', ?, '2026-12-01T10:00:00Z', '2026-12-01T11:00:00Z')`,
+		f.wb, f.session, leaf, strings.TrimSpace(string(head)))
+	require.NoError(t, err)
+	require.NoError(t, ready(own), "merged and clean, its own agent running")
+
+	require.ErrorContains(t, ready(func(context.Context) (map[int64]time.Time, error) {
+		return nil, errors.New("the session host stalled")
+	}), "listing the running sessions")
+
+	require.NoError(t, os.WriteFile(filepath.Join(root, "draft.txt"), []byte("wip"), 0o600))
+	require.ErrorContains(t, ready(own), "uncommitted changes")
+	assert.DirExists(t, root, "the check removes nothing")
 }
 
 // TestClose_NotifySessionClosed: the notice reaches a listening hub as one

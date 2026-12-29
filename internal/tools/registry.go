@@ -12,6 +12,7 @@ package tools
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -179,18 +180,27 @@ type Binding struct {
 	// Watchman goal chat sets it from its turn's origin and grants (spec
 	// 2026-12-13-watchman-chat-session-control §4); reads never pass it.
 	TurnGate func(tool string, args json.RawMessage) error
+	// AdmitTx, when set, is asked inside the write transaction that records a
+	// proposal, after its row (id) is inserted: an error leaves no row and
+	// refuses the call. A limit counted from the rows belongs here: TurnGate
+	// reads before the insert, so two calls at once may both pass it. It must
+	// read through tx only and call nothing slow. A Watchman check-in turn
+	// sets it (orchestrator.CheckinAdmit). Not persisted.
+	AdmitTx func(tx *sql.Tx, id int64, tool string, args json.RawMessage) error
 	// TurnRunning, when set, checks at the call that this binding's turn is
 	// the chat's own turn and still runs. A read that changes what the chat
 	// has read (read_goal_channel's cursor) changes it only when this is set
-	// and answers nil; the Watchman goal chat sets it. Not persisted.
+	// and answers nil; the Watchman goal chat sets it. An Unattended write
+	// needs it too, at the proposal and again right before it runs. Not
+	// persisted.
 	TurnRunning func() error
 	// AskOnly files every write this binding admits as a pending card the
 	// owner approves, whatever trust row or grant exists. Not persisted — the
 	// owner's later Apply does not need it.
 	AskOnly bool
 	// CardOnly, when set, is AskOnly for the tools it answers true for: a
-	// Watchman check-in turn's goal and instruction writes
-	// (orchestrator.Access.CardOnly). Not persisted, like AskOnly.
+	// Watchman check-in turn's goal and instruction writes and its board
+	// writes (orchestrator.CheckinCardOnly). Not persisted, like AskOnly.
 	CardOnly func(tool string) bool
 	// ReadGate, when set, is asked before a read tool runs: an error refuses
 	// the call, and ListFor leaves the tool out. A Watchman check-in turn sets
@@ -920,7 +930,7 @@ func (r *Registry) propose(ctx context.Context, name string, args json.RawMessag
 	if err != nil {
 		return Receipt{}, err
 	}
-	id, err := r.insertProposal(newProposalRow(t, args, trust, b))
+	id, err := r.insertProposal(newProposalRow(t, args, trust, b), b)
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -949,8 +959,9 @@ func (r *Registry) propose(ctx context.Context, name string, args json.RawMessag
 // open proposal for the button and one whose task already exists (AGENT-05);
 // a Reply to an Inbox item goes through db.InsertInboxReplyProposal, which
 // refuses a second open reply to the same item. Typed refusals come back
-// wrapped.
-func (r *Registry) insertProposal(row db.AgentAction) (int64, error) {
+// wrapped. Any other row passes b.AdmitTx in the insert's own transaction; the
+// two Inbox kinds never carry one (a check-in's context is its goal chat).
+func (r *Registry) insertProposal(row db.AgentAction, b Binding) (int64, error) {
 	var (
 		id  int64
 		err error
@@ -961,12 +972,45 @@ func (r *Registry) insertProposal(row db.AgentAction) (int64, error) {
 	case row.ContextType == db.InboxItemContextType && IsInboxReplyTool(row.Tool):
 		id, err = r.db.InsertInboxReplyProposal(row, inboxReplyTools)
 	default:
-		return r.wdb().InsertAgentAction(row)
+		return r.insertAdmitted(row, b)
 	}
 	if err != nil {
 		return 0, fmt.Errorf("%s: %w", row.Tool, err)
 	}
 	return id, nil
+}
+
+// insertAdmitted inserts row under b.AdmitTx, whose refusal leaves no row and
+// comes back in its own words.
+func (r *Registry) insertAdmitted(row db.AgentAction, b Binding) (int64, error) {
+	if b.AdmitTx == nil {
+		return r.wdb().InsertAgentAction(row)
+	}
+	var refused error
+	id, err := r.wdb().InsertAgentAction(row, func(tx *sql.Tx, id int64) error {
+		refused = b.AdmitTx(tx, id, row.Tool, json.RawMessage(row.ArgsJSON))
+		return refused
+	})
+	if refused != nil {
+		return 0, &ValidationError{Msg: refused.Error()}
+	}
+	return id, err
+}
+
+// unattendedTurnRuns refuses an Unattended write whose turn no longer runs, or
+// whose turn cannot be read: the MCP child of a cancelled check-in may outlive
+// it. Another binding passes.
+func (b Binding) unattendedTurnRuns() error {
+	if !b.Unattended {
+		return nil
+	}
+	if b.TurnRunning == nil {
+		return &ValidationError{Msg: "this check-in has ended: its turn cannot be read"}
+	}
+	if err := b.TurnRunning(); err != nil {
+		return &ValidationError{Msg: "this check-in has ended: " + err.Error()}
+	}
+	return nil
 }
 
 // Approve moves a pending row to approved, first merging the owner's edit
@@ -1142,6 +1186,9 @@ func (r *Registry) admitProposal(ctx context.Context, t *Tool, args json.RawMess
 	if err != nil {
 		return nil, b, err
 	}
+	if err := b.unattendedTurnRuns(); err != nil {
+		return nil, b, err
+	}
 	if b.TurnGate != nil {
 		if err := b.TurnGate(t.Name, args); err != nil {
 			return nil, b, &ValidationError{Msg: err.Error()}
@@ -1278,7 +1325,7 @@ func directApplyGate(t *Tool, b Binding) error {
 // this call only; the stored trust row is not consulted or changed. An
 // AlwaysAsk tool is ask on the same grounds as External, and so is every
 // call of an AskOnly binding and every call the binding's CardOnly names (a
-// Watchman check-in's goal and instruction). Otherwise the row
+// Watchman check-in's goal, instruction and board writes). Otherwise the row
 // for the binding's own surface decides: an execute set for another surface
 // does not apply here. The automation surface has its own order
 // (resolveAutomationTrust); auto reports that an automation grant decided.
@@ -1755,6 +1802,11 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 	fence := live.Fence
 	if !t.External {
 		fence = nil
+	}
+	// Last, since the wait for the apply lock and the scope may outlive a
+	// check-in's turn; live carries TurnRunning, the stored binding does not.
+	if err := live.unattendedTurnRuns(); err != nil {
+		return r.recordFailure(id, from, nil, err)
 	}
 	result, execErr := t.Execute(ctx, r.db, call)
 	if execErr != nil {

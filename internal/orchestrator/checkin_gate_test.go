@@ -22,6 +22,7 @@ import (
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmanact"
 	"watchtower/internal/watchmangoal"
+	"watchtower/internal/workbenchfiles"
 )
 
 const checkinTurn = "c1"
@@ -53,8 +54,10 @@ func (fx *checkinFx) checkin() tools.Binding {
 	b := fx.goalBinding()
 	b.TurnID = checkinTurn
 	b.TurnGate = CheckinGate(a, fx.d, checkinTurn)
-	b.CardOnly, b.ReadGate = a.CardOnly, CheckinReadGate(a)
+	b.AdmitTx = CheckinAdmit(checkinTurn)
+	b.CardOnly, b.ReadGate = CheckinCardOnly(a), CheckinReadGate(a)
 	b.Unattended = true
+	b.TurnRunning = func() error { return nil }
 	return b
 }
 
@@ -167,6 +170,213 @@ func TestCheckinGate_FailsClosed(t *testing.T) {
 	require.ErrorIs(t, gate("send_slack_message", nil), ErrCheckinNotAllowed)
 	exec(t, fx.d, `ALTER TABLE agent_actions RENAME TO agent_actions_gone`)
 	require.Error(t, gate("stop_session", nil))
+}
+
+// TestCheckin_BudgetHoldsForParallelCalls: two calls of one turn, each on its
+// own connection (a turn may have two MCP children), both read nine writes:
+// one is the tenth, the other is refused and leaves no row.
+func TestCheckin_BudgetHoldsForParallelCalls(t *testing.T) {
+	fx := newCheckinFx(t)
+	for range CheckinBudget - 1 {
+		newAction(t, fx.d, fx.conv, fx.wb, "message_session", checkinTurn, time.Now())
+	}
+	d2, err := db.Open(fx.file)
+	require.NoError(t, err)
+	t.Cleanup(func() { d2.Close() })
+	fake2 := &fakeSessions{d: d2, runs: fx.fake.runs, launch: fx.fake.launch, workspace: fx.fake.workspace}
+	reg2 := tools.New(d2)
+	for _, tl := range append(WriteTools(fake2.deps()), GoalTools(fake2.deps())...) {
+		require.NoError(t, reg2.Register(tl))
+	}
+	// Neither goes on before both have passed the gate's own count.
+	var passed sync.WaitGroup
+	passed.Add(2)
+	call := func(reg *tools.Registry, d *db.DB, text string) (tools.Receipt, error) {
+		b := fx.checkin()
+		gate := CheckinGate(ParseAccess(OriginWatchman, ""), d, checkinTurn)
+		b.TurnGate = func(tool string, args json.RawMessage) error {
+			err := gate(tool, args)
+			passed.Done()
+			passed.Wait()
+			return err
+		}
+		return reg.Propose(context.Background(), "message_session",
+			json.RawMessage(fmt.Sprintf(`{"session_id":%d,"text":%q,"reason":"r"}`, fx.in, text)), b)
+	}
+	got, errs := make([]tools.Receipt, 2), make([]error, 2)
+	var wg sync.WaitGroup
+	for i, c := range []struct {
+		reg *tools.Registry
+		d   *db.DB
+	}{{fx.reg, fx.d}, {reg2, d2}} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			got[i], errs[i] = call(c.reg, c.d, fmt.Sprintf("line %d", i))
+		}()
+	}
+	wg.Wait()
+	won := 0
+	if errs[0] != nil {
+		won = 1
+	}
+	appliedOn(t, got[won], errs[won], "the tenth")
+	var verr *tools.ValidationError
+	require.ErrorAs(t, errs[1-won], &verr, "the eleventh")
+	assert.Equal(t, ErrCheckinBudget.Error(), verr.Msg)
+	assert.Equal(t, CheckinBudget, fx.count(`SELECT COUNT(*) FROM agent_actions WHERE turn_id = ?`, checkinTurn))
+	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM session_messages`))
+}
+
+// TestCheckin_BoardWritesAreCards: until the board tools check what is handed
+// to Watchman, a check-in's targets wait for the owner whatever his trust in
+// them; his own turn writes at once.
+func TestCheckin_BoardWritesAreCards(t *testing.T) {
+	fx := newCheckinFx(t)
+	noSession := func() string { return "" }
+	for _, tl := range []*tools.Tool{
+		tools.NewCreateTargets(workbenchfiles.New(t.TempDir()), noSession),
+		tools.NewUpdateTarget(workbenchfiles.New(t.TempDir()), noSession),
+	} {
+		require.NoError(t, fx.reg.Register(tl))
+		require.NoError(t, fx.reg.SetTrust(tl.Name, tools.SurfaceWatchman, tools.TrustExecute))
+	}
+	board := fx.count(`SELECT COUNT(*) FROM targets`)
+	create := map[string]any{"items": []any{map[string]any{"text": "Write the billing docs"}}}
+	for tool, args := range map[string]map[string]any{
+		"create_targets": create,
+		"update_target":  {"target_id": fx.other, "status": "done"},
+	} {
+		rc, err := fx.propose(context.Background(), tool, args)
+		require.NoError(t, err, tool)
+		assert.Equal(t, "pending", rc.Status, tool)
+	}
+	assert.Equal(t, board, fx.count(`SELECT COUNT(*) FROM targets`))
+	assert.Zero(t, fx.count(`SELECT COUNT(*) FROM targets WHERE id = ? AND status = 'done'`, fx.other))
+
+	rc, err := fx.callGoal(fx.reg, "create_targets", create)
+	appliedOn(t, rc, err, "the owner's turn")
+	assert.False(t, CheckinCardOnly(Access{Origin: OriginMac})("create_targets"))
+	assert.False(t, CheckinCardOnly(ParseAccess(OriginWatchman, ""))("message_session"))
+}
+
+// TestCheckin_TakenBackBeforeStop: the owner takes the session back after the
+// write's own check and before its stop: nothing is stopped or started.
+func TestCheckin_TakenBackBeforeStop(t *testing.T) {
+	for tool, where := range map[string]string{"stop_session": "run", "restart_session": "run", "close_session": "close_ready"} {
+		for _, running := range []bool{true, false} {
+			if tool == "stop_session" && !running {
+				continue
+			}
+			t.Run(fmt.Sprintf("%s running=%v", tool, running), func(t *testing.T) {
+				fx := newCheckinFx(t)
+				if !running {
+					delete(fx.fake.runs, fx.in)
+				}
+				fx.fake.probe = func(at string) {
+					if at == where {
+						exec(t, fx.d, `DELETE FROM watchman_arming WHERE scope = 'session' AND ref_id = ?`, fx.in)
+					}
+				}
+				rc, err := fx.propose(context.Background(), tool, map[string]any{"session_id": fx.in})
+				require.NoError(t, err)
+				assert.Equal(t, "failed", rc.Status)
+				assert.Contains(t, rc.Error, "not handed to Watchman")
+				assert.Empty(t, fx.fake.stops)
+				assert.Empty(t, fx.fake.startIns)
+				assert.Empty(t, fx.fake.closes)
+				mark, gone := fx.mark(fx.in)
+				assert.Empty(t, mark)
+				assert.False(t, gone)
+			})
+		}
+	}
+}
+
+// TestCheckin_EndedTurnWritesNothing: a turn that no longer runs writes
+// nothing: refused with no row, and a call already recorded is not run. A
+// binding that cannot tell is refused too.
+func TestCheckin_EndedTurnWritesNothing(t *testing.T) {
+	over := errors.New("the turn is over")
+	stop := func(fx *checkinFx, running func() error) (tools.Receipt, error) {
+		b := fx.checkin()
+		b.TurnRunning = running
+		return fx.reg.Propose(context.Background(), "stop_session",
+			json.RawMessage(fmt.Sprintf(`{"session_id":%d,"reason":"r"}`, fx.in)), b)
+	}
+	for name, running := range map[string]func() error{"ended": func() error { return over }, "unknown": nil} {
+		t.Run(name, func(t *testing.T) {
+			fx := newCheckinFx(t)
+			_, err := stop(fx, running)
+			var verr *tools.ValidationError
+			require.ErrorAs(t, err, &verr)
+			assert.Contains(t, verr.Msg, "this check-in has ended")
+			assert.Zero(t, fx.count(`SELECT COUNT(*) FROM agent_actions`))
+			assert.Empty(t, fx.fake.stops)
+		})
+	}
+	t.Run("ended after the proposal", func(t *testing.T) {
+		fx := newCheckinFx(t)
+		asked := 0
+		rc, err := stop(fx, func() error {
+			if asked++; asked > 1 {
+				return over
+			}
+			return nil
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "failed", rc.Status)
+		assert.Contains(t, rc.Error, "this check-in has ended")
+		assert.Empty(t, fx.fake.stops)
+	})
+}
+
+// TestCheckin_CloseOnlyWhatIsReady: a check-in closes a session only when its
+// work is merged and its worktree clean (ToolDeps.CloseReady), asked before
+// the stop: a refused close leaves the agent running. The owner's close asks
+// nothing.
+func TestCheckin_CloseOnlyWhatIsReady(t *testing.T) {
+	args := func(id int64) map[string]any { return map[string]any{"session_id": id} }
+	t.Run("not ready", func(t *testing.T) {
+		fx := newCheckinFx(t)
+		fx.fake.closeReadyErr = errors.New("feature/billing is not merged")
+		rc, err := fx.propose(context.Background(), "close_session", args(fx.in))
+		require.NoError(t, err)
+		assert.Equal(t, "failed", rc.Status)
+		assert.Contains(t, rc.Error, "feature/billing is not merged")
+		assert.Empty(t, fx.fake.stops)
+		assert.Empty(t, fx.fake.closes)
+		mark, gone := fx.mark(fx.in)
+		assert.Empty(t, mark)
+		assert.False(t, gone)
+	})
+	t.Run("no check in this process", func(t *testing.T) {
+		fx := newCheckinFx(t)
+		deps := fx.fake.deps()
+		deps.CloseReady = nil
+		reg := tools.New(fx.d)
+		require.NoError(t, reg.Register(closeSessionTool(deps)))
+		rc, err := reg.Propose(context.Background(), "close_session",
+			json.RawMessage(fmt.Sprintf(`{"session_id":%d,"reason":"r"}`, fx.in)), fx.checkin())
+		require.NoError(t, err)
+		assert.Equal(t, "failed", rc.Status)
+		assert.Empty(t, fx.fake.stops)
+	})
+	t.Run("ready", func(t *testing.T) {
+		fx := newCheckinFx(t)
+		fx.fake.stopExits = true
+		rc, err := fx.propose(context.Background(), "close_session", args(fx.in))
+		appliedOn(t, rc, err, "merged and clean")
+		assert.Equal(t, []int64{fx.in}, fx.fake.closeReady)
+		assert.Len(t, fx.fake.stops, 1)
+	})
+	t.Run("the owner's close", func(t *testing.T) {
+		fx := newCheckinFx(t)
+		fx.fake.stopExits, fx.fake.closeReadyErr = true, errors.New("not merged")
+		rc, err := fx.callGoal(fx.reg, "close_session", args(fx.in))
+		appliedOn(t, rc, err, "the owner decides")
+		assert.Empty(t, fx.fake.closeReady)
+	})
 }
 
 // TestCheckin_TrustAskGivesCard: the owner's trust of ask on one tool keeps a
@@ -317,8 +527,8 @@ func TestCheckin_AnswerParkedWhereTheTwinParks(t *testing.T) {
 	answer := map[string]any{"answers": []any{map[string]any{"id": "a", "labels": []string{"SQLite"}, "other": ""}}}
 	setup := func(t *testing.T, title, payload string, label func(context.Context, string) (bool, string, error)) (*checkinFx, int64) {
 		fx := newCheckinFx(t)
-		fx.fake.parked = func(id int64) (string, bool, error) {
-			return watchmanact.AskParkedForCheckin(context.Background(), watchmanact.AskGateDeps{DB: fx.d, Parked: label}, id)
+		fx.fake.parked = func(id int64, given string) (string, bool, error) {
+			return watchmanact.AskParkedForCheckin(context.Background(), watchmanact.AskGateDeps{DB: fx.d, Parked: label}, id, given)
 		}
 		return fx, fx.questionAsk(t, title, payload)
 	}
@@ -329,8 +539,8 @@ func TestCheckin_AnswerParkedWhereTheTwinParks(t *testing.T) {
 		"hard limit":            {"Run git push origin main now?", storeQuestion, "hard limit", pass},
 		"hard limit unchosen":   {"What next?", strings.Replace(storeQuestion, "Files", "git push origin main", 1), "is the owner's: ", pass},
 		"parked label":          {"Which store?", storeQuestion, "it spends money", func(context.Context, string) (bool, string, error) { return true, "it spends money", nil }},
-		"failed label":          {"Which store?", storeQuestion, "is the owner's: ", func(context.Context, string) (bool, string, error) { return false, "", errors.New("model down") }},
-		"no label":              {"Which store?", storeQuestion, "is the owner's: ", nil},
+		"failed label":          {"Which store?", storeQuestion, "is the owner's: the hard-limit check did not answer", func(context.Context, string) (bool, string, error) { return false, "", errors.New("model down") }},
+		"no label":              {"Which store?", storeQuestion, "is the owner's: the hard-limit check did not answer", nil},
 		"contract":              {"Which store for docs/inventory/workbench.md?", storeQuestion, "behavior contract", pass},
 		"contract in an option": {"Which file?", strings.Replace(storeQuestion, "Files", "docs/inventory/workbench.md", 1), "behavior contract", pass},
 	} {
@@ -346,10 +556,26 @@ func TestCheckin_AnswerParkedWhereTheTwinParks(t *testing.T) {
 		exec(t, fx.d, `UPDATE owner_asks SET kind = ?, doc_path = 'docs/export.md', doc_type = 'other' WHERE id = ?`, asks.KindReview, ask)
 		fx.refused(t, "answer_ask", map[string]any{"ask_id": ask, "answer": map[string]any{"verdict": "approved"}}, "Answer this review on the Mac.")
 	})
+	// The ask is harmless and the answer is not: its words are labelled too.
+	spends := func(_ context.Context, text string) (bool, string, error) {
+		return strings.Contains(text, "paid plan"), "it spends money", nil
+	}
+	for name, given := range map[string]map[string]any{
+		"other": {"answers": []any{map[string]any{"id": "a", "labels": []string{}, "other": "buy the paid plan"}}},
+		"note":  {"answers": []any{map[string]any{"id": "a", "labels": []string{"SQLite"}, "other": ""}}, "note": "and buy the paid plan"},
+	} {
+		t.Run("only the answer parks: "+name, func(t *testing.T) {
+			fx, ask := setup(t, "Which store?", storeQuestion, spends)
+			fx.refused(t, "answer_ask", map[string]any{"ask_id": ask, "answer": given}, "it spends money")
+			assert.Zero(t, fx.fake.answers)
+			rc, err := fx.propose(context.Background(), "answer_ask", map[string]any{"ask_id": ask, "answer": answer})
+			appliedOn(t, rc, err, "a harmless answer to the same ask")
+		})
+	}
 	t.Run("a verdict that cannot be read", func(t *testing.T) {
 		fx := newCheckinFx(t)
 		ask := fx.questionAsk(t, "Which store?", storeQuestion)
-		fx.fake.parked = func(int64) (string, bool, error) { return "", false, errors.New("disk") }
+		fx.fake.parked = func(int64, string) (string, bool, error) { return "", false, errors.New("disk") }
 		_, err := fx.propose(context.Background(), "answer_ask", map[string]any{"ask_id": ask, "answer": answer})
 		require.ErrorContains(t, err, "answer refused")
 		assert.Zero(t, fx.count(`SELECT COUNT(*) FROM agent_actions`))
@@ -357,7 +583,7 @@ func TestCheckin_AnswerParkedWhereTheTwinParks(t *testing.T) {
 	t.Run("parked after the proposal", func(t *testing.T) {
 		fx := newCheckinFx(t)
 		ask := fx.questionAsk(t, "Which store?", storeQuestion)
-		fx.fake.parked = func(int64) (string, bool, error) { return "low confidence", len(fx.fake.asked) > 1, nil }
+		fx.fake.parked = func(int64, string) (string, bool, error) { return "low confidence", len(fx.fake.asked) > 1, nil }
 		rc, err := fx.propose(context.Background(), "answer_ask", map[string]any{"ask_id": ask, "answer": answer})
 		require.NoError(t, err)
 		assert.Equal(t, "failed", rc.Status)
@@ -515,7 +741,7 @@ func TestCheckin_TwinAndCheckinOneAnswer(t *testing.T) {
 	})
 	t.Run("the owner after a refusal", func(t *testing.T) {
 		fx, ask, d2, _ := setup(t)
-		fx.fake.parked = func(int64) (string, bool, error) { return "low confidence", true, nil }
+		fx.fake.parked = func(int64, string) (string, bool, error) { return "low confidence", true, nil }
 		fx.refused(t, "answer_ask", map[string]any{"ask_id": ask, "answer": answer}, "low confidence")
 		exec(t, d2, owners, twins, ask)
 		assert.Equal(t, twins, stored(t, fx, ask))
