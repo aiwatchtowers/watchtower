@@ -81,7 +81,7 @@ Four cards in a two-column grid (one column when the window is narrow), each abo
 
 | Card | Header | Drawn |
 |---|---|---|
-| CPU | average, and the peak with its time | percent, 0–100 |
+| CPU | average, and the peak with its time (over a year: the peak alone, a year's step is about two days) | percent, 0–100 |
 | Memory | legend `used`, `swap`; `of 64 GB` | bytes, 0 to installed memory (as today) |
 | Disk space | `free, 212 GB`; the change over the period | **free gigabytes on a scale that fits the data** |
 | Disk speed | legend `read`, `write`; unit | bytes per second (as today) |
