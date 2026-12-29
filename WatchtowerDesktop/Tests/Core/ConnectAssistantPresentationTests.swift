@@ -18,20 +18,19 @@ struct ConnectAssistantPresentationTests {
     private func slack(
         _ state: ConnectAssistantState,
         harness: ConnectHarness? = nil,
-        mode: ConnectAssistantMode = .browser,
-        browser: Bool = true
+        mode: ConnectAssistantMode = .browser
     ) -> Pres {
-        Pres(service: "Slack", harness: harness ?? claude, mode: mode, browserAvailable: browser, state: state)
+        Pres(service: "Slack", harness: harness ?? claude, mode: mode, state: state)
     }
 
-    @Test("header and mode line name the harness, or say words mode")
+    @Test("the header names the harness; the mode line says whose browser, or words")
     func header() {
         #expect(slack(.empty).title == "Connect Slack")
         #expect(slack(.empty).harness == "Claude")
-        #expect(slack(.empty).modeLine == "Using Claude in Chrome")
-        #expect(slack(.empty, harness: codexBrowser).modeLine == "Using Codex in Chrome")
+        #expect(slack(.empty).modeLine == "Using the browser in Watchtower")
+        #expect(slack(.empty, harness: codexBrowser).modeLine == "Using the browser in Watchtower")
         #expect(slack(.empty, mode: .words).modeLine == "I'll tell you each step")
-        #expect(slack(.empty, browser: false).modeLine == "I'll tell you each step")
+        #expect(slack(.empty, harness: codex).modeLine == "I'll tell you each step")
         #expect(slack(.empty).composerPlaceholder == "Ask a question…")
     }
 
@@ -47,70 +46,9 @@ struct ConnectAssistantPresentationTests {
 
     @Test("narrow scope: no browser, words only, and the panel says why")
     func narrow() {
-        let claude = slack(.empty, browser: false)
-        #expect(claude.intro == "I'll connect Slack with you. Claude in Chrome isn't connected, so I can't use "
-            + "your browser. I'll tell you each step and check it. Start?")
-        #expect(claude.actions == [.start, .setUpByHand])
-        let words = slack(.empty, harness: codex, browser: false)
+        let words = slack(.empty, harness: codex)
         #expect(words.intro == "I'll connect Slack with you. Codex can't use your browser yet. "
             + "I'll tell you each step and check it. Start?")
-    }
-
-    @Test("no browser before the run: the guide, Check again, Continue without the browser, by hand")
-    func browserMissing() {
-        let missing = Pres(service: "Slack", harness: claude, mode: .words, browserAvailable: false,
-                           state: .browserMissing, browserCheck: .notChecked)
-        #expect(missing.intro == "I'll connect Slack with you. Claude in Chrome isn't connected, so I can't use "
-            + "your browser. Connect it and press Check again, or continue and I'll tell you each step.")
-        #expect(missing.modeLine == "I'll tell you each step")
-        #expect(missing.actions.map(\.title) == ["Check again", "Continue without the browser", "Set up by hand"])
-        #expect(missing.status == nil && missing.card == nil)
-        let guide = try? #require(missing.browserGuide)
-        #expect(guide?.title == "Connect Claude in Chrome")
-        #expect(guide?.steps == [
-            "Install the Claude extension for Chrome.",
-            "Open it in Chrome and sign in with the same claude.ai account Claude uses on this Mac.",
-            "If you just installed it, restart Chrome."
-        ])
-        #expect(guide?.linkTitle == "claude.ai/chrome")
-        #expect(guide?.link.absoluteString == "https://claude.ai/chrome")
-        #expect(guide?.lead == nil && guide?.note == nil)
-
-        let checking = Pres(service: "Slack", harness: claude, mode: .words, browserAvailable: false,
-                            state: .browserMissing, browserCheck: .checking)
-        #expect(checking.browserGuide?.note == "Checking for Claude in Chrome…")
-        #expect(checking.actions == [.cancel])
-        let still = Pres(service: "Slack", harness: claude, mode: .words, browserAvailable: false,
-                         state: .browserMissing, browserCheck: .stillMissing)
-        #expect(still.browserGuide?.note == "Still not connected.")
-        #expect(still.actions == [.checkBrowser, .continueWithoutBrowser, .setUpByHand])
-        let failed = Pres(service: "Slack", harness: claude, mode: .words, browserAvailable: false,
-                          state: .browserMissing, browserCheck: .failed)
-        #expect(failed.browserGuide?.note == "Couldn't check the browser — try again.")
-        #expect(failed.actions == [.checkBrowser, .continueWithoutBrowser, .setUpByHand])
-    }
-
-    @Test("the browser lost mid-run: the guide and Check again beside the run, never over a card")
-    func browserLost() {
-        func lost(_ state: ConnectAssistantState, _ check: ConnectBrowserCheck? = .notChecked) -> Pres {
-            Pres(service: "Slack", harness: claude, mode: .words, browserAvailable: false, state: state,
-                 browserCheck: check)
-        }
-        #expect(lost(.thinking).browserGuide?.lead
-            == "Claude in Chrome isn't connected any more, so I'm telling you each step.")
-        #expect(lost(.thinking).actions == [.cancel, .checkBrowser])
-        #expect(lost(.listening).actions == [.cancel, .checkBrowser])
-        #expect(lost(.waiting(step: "press Allow")).actions == [.cancel, .checkBrowser])
-        #expect(lost(.thinking, .checking).actions == [.cancel])
-        #expect(lost(.thinking, .stillMissing).browserGuide?.note == "Still not connected.")
-        #expect(lost(.thinking, .failed).browserGuide?.note == "Couldn't check the browser — try again.")
-        #expect(lost(.thinking, .failed).actions == [.cancel, .checkBrowser])
-        #expect(lost(.secret(label: "Token")).browserGuide == nil)
-        #expect(lost(.confirm(.slackPKCE)).browserGuide == nil)
-        #expect(lost(.failed(.quota)).browserGuide == nil)
-        #expect(lost(.done(accounts: 1, noun: .workspace)).browserGuide == nil)
-        #expect(lost(.thinking, nil).browserGuide == nil, "declined, or never lost: no guide")
-        #expect(slack(.empty).browserGuide == nil)
     }
 
     @Test("loading: working, or waiting for the customer in the browser, with Cancel")
@@ -186,12 +124,12 @@ struct ConnectAssistantPresentationTests {
     @Test("the help text names what v1 cannot enforce")
     func testHelpTextNamesV1Limit() {
         let browser = slack(.empty).helpText
-        #expect(browser == "Claude works in your own Chrome. It opens only the pages this setup needs, but a link, "
-            + "a form or a redirect to another site can't be blocked: Claude is only told not to follow one. "
+        #expect(browser == "Claude works in Watchtower's own browser, only on the sites this setup needs. "
+            + "The browser is hidden while a secret card is open. "
             + "You make the click that shows a secret and close that page before Send; while it is open, "
             + "Claude could read it. A secret you paste into the card goes straight to Watchtower; "
             + "Claude never gets it.")
-        let words = slack(.empty, harness: codex, browser: false).helpText
+        let words = slack(.empty, harness: codex).helpText
         #expect(words == "Codex tells you each step and checks it; you do the clicks in your browser. "
             + "A secret you paste into the card goes straight to Watchtower; Codex never gets it.")
     }

@@ -41,24 +41,10 @@ package enum ConnectAssistantServer: Equatable, Sendable {
     case url(String)
 }
 
-/// The browser guide's **Check again** (#1144): not pressed yet, running
-/// (a probe turn), it found no browser again, or the probe gave no answer
-/// (it failed: nothing is known about the browser).
-package enum ConnectBrowserCheck: Equatable, Sendable {
-    case notChecked
-    case checking
-    case stillMissing
-    case failed
-}
-
 /// One state of the connect assistant panel (§7).
 package enum ConnectAssistantState: Equatable, Sendable {
     /// Just opened: the invitation and **Start**.
     case empty
-    /// Start's probe found no connected browser on a browser harness
-    /// (#1144): before the agent's first turn the panel offers to connect
-    /// the browser (**Check again**) or to go on in words.
-    case browserMissing
     /// The agent is working.
     case thinking
     /// The agent's turn ended and it waits on the customer's answer in the
@@ -112,17 +98,11 @@ package struct ConnectAssistantLine: Equatable, Sendable {
 package struct ConnectAssistantPresentation: Equatable, Sendable {
     package enum Action: Equatable, Sendable {
         case start, guideInWords, retry, setUpByHand, openIt, cancel
-        /// The browser guide's: probe again (#1144).
-        case checkBrowser
-        /// The browser-missing state's: the run starts in words.
-        case continueWithoutBrowser
 
         package var title: String {
             switch self {
             case .start: "Start"
             case .guideInWords: "Guide me in words"
-            case .checkBrowser: "Check again"
-            case .continueWithoutBrowser: "Continue without the browser"
             case .retry: "Retry"
             case .setUpByHand: "Set up by hand"
             case .openIt: "Open it"
@@ -172,24 +152,6 @@ package struct ConnectAssistantPresentation: Equatable, Sendable {
         case confirm(ConfirmCard)
     }
 
-    /// How to connect the harness's browser (#1144): shown when the probe
-    /// found none before the run, and mid-run once the browser was lost.
-    /// **Check again** is one of the panel's actions.
-    package struct BrowserGuide: Equatable, Sendable {
-        package let title: String
-        /// Mid-run only: why the run went on in words.
-        package var lead: String?
-        package let steps: [String]
-        /// The extension's page, linked under the first step.
-        package var linkTitle = "claude.ai/chrome"
-        package var link = Self.extensionPage
-        /// The last Check again: in progress, or still no browser.
-        package var note: String?
-
-        // A fixed https string always parses.
-        package static let extensionPage = URL(string: "https://claude.ai/chrome")!
-    }
-
     package let title: String
     package let harness: String
     package let modeLine: String
@@ -201,7 +163,6 @@ package struct ConnectAssistantPresentation: Equatable, Sendable {
     package let intro: String?
     package let status: Status?
     package let card: Card?
-    package let browserGuide: BrowserGuide?
     /// In order; the first is the panel's one prominent action.
     package let actions: [Action]
     package let composerPlaceholder: String
@@ -218,49 +179,36 @@ package struct ConnectAssistantPresentation: Equatable, Sendable {
 
     /// - Parameters:
     ///   - service: the connector's display name ("Slack").
-    ///   - browserAvailable: false when the harness's browser is not detected (no extension, §10 S1);
-    ///     the panel then runs in words only. A harness whose capability is not `.browser` never has one.
     ///   - secretKind: the secret card's `request_secret` kind, for its close-first line.
-    ///   - browserCheck: the browser guide's check while the session offers the guide (the probe
-    ///     or a browser tool found the extension not connected); nil when it does not.
     package init(
         service: String,
         harness: ConnectHarness,
         mode: ConnectAssistantMode,
-        browserAvailable: Bool = true,
         state: ConnectAssistantState,
-        secretKind: String? = nil,
-        browserCheck: ConnectBrowserCheck? = nil
+        secretKind: String? = nil
     ) {
-        let browserAvailable = browserAvailable && harness.capability == .browser
-        let words = mode == .words || !browserAvailable
+        // A harness that cannot drive the browser is always in words.
+        let words = mode == .words || harness.capability != .browser
         title = "Connect \(service)"
         self.harness = harness.name
-        modeLine = Self.modeLine(harness: harness, words: words)
+        modeLine = Self.modeLine(words: words)
         helpText = Self.helpText(harness: harness, words: words)
         wordsOnly = words
         composerPlaceholder = Self.composerPlaceholder
         var intro: String?
         var status: Status?
         var card: Card?
-        var guide: BrowserGuide?
         var actions: [Action] = []
         switch state {
         case .empty:
-            if browserAvailable {
+            if harness.capability == .browser {
                 intro = "I'll connect \(service) with you. Start?"
                 actions = words ? [.start, .setUpByHand] : [.start, .guideInWords, .setUpByHand]
             } else {
                 intro = "I'll connect \(service) with you. "
-                    + Self.noBrowser(harness) + " I'll tell you each step and check it. Start?"
+                    + "\(harness.name) can't use your browser yet. I'll tell you each step and check it. Start?"
                 actions = [.start, .setUpByHand]
             }
-        case .browserMissing:
-            let check = browserCheck ?? .notChecked
-            intro = "I'll connect \(service) with you. " + Self.noBrowser(harness)
-                + " Connect it and press Check again, or continue and I'll tell you each step."
-            guide = Self.browserGuide(harness, check: check)
-            actions = check == .checking ? [.cancel] : [.checkBrowser, .continueWithoutBrowser, .setUpByHand]
         case .thinking:
             status = Status(kind: .progress, text: "Working on it…")
             actions = [.cancel]
@@ -286,51 +234,14 @@ package struct ConnectAssistantPresentation: Equatable, Sendable {
         case let .done(accounts, noun):
             status = Status(kind: .success, text: "\(service) is connected — \(noun.counted(accounts))")
         }
-        // Mid-run, the browser lost: the run goes on in words, and the guide
-        // with Check again stays beside it (no dead end, #1144).
-        if let browserCheck, Self.runShowsGuide(state) {
-            guide = Self.browserGuide(harness, check: browserCheck)
-            guide?.lead = "\(harness.name) in Chrome isn't connected any more, so I'm telling you each step."
-            if browserCheck != .checking { actions.append(.checkBrowser) }
-        }
         self.intro = intro
         self.status = status
         self.card = card
-        browserGuide = guide
         self.actions = actions
     }
 
-    /// The run states that show the mid-run browser guide: the agent works
-    /// or waits, with no card in the way.
-    private static func runShowsGuide(_ state: ConnectAssistantState) -> Bool {
-        switch state {
-        case .thinking, .listening, .waiting: true
-        case .empty, .browserMissing, .failed, .busy, .secret, .confirm, .done: false
-        }
-    }
-
-    /// The steps that connect Claude in Chrome: the extension installed, signed
-    /// in with the harness's own claude.ai account, Chrome restarted.
-    private static func browserGuide(_ harness: ConnectHarness, check: ConnectBrowserCheck) -> BrowserGuide {
-        let name = harness.name
-        let note: String? = switch check {
-        case .notChecked: nil
-        case .checking: "Checking for \(name) in Chrome…"
-        case .stillMissing: "Still not connected."
-        case .failed: "Couldn't check the browser — try again."
-        }
-        return BrowserGuide(
-            title: "Connect \(name) in Chrome",
-            steps: [
-                "Install the \(name) extension for Chrome.",
-                "Open it in Chrome and sign in with the same claude.ai account \(name) uses on this Mac.",
-                "If you just installed it, restart Chrome."
-            ],
-            note: note)
-    }
-
-    package static func modeLine(harness: ConnectHarness, words: Bool) -> String {
-        words ? "I'll tell you each step" : "Using \(harness.name) in Chrome"
+    package static func modeLine(words: Bool) -> String {
+        words ? "I'll tell you each step" : "Using the browser in Watchtower"
     }
 
     /// The secret card's footnote: the value never reaches the model (§5.3, §6).
@@ -384,10 +295,9 @@ package struct ConnectAssistantPresentation: Equatable, Sendable {
         guard !words else {
             return "\(name) tells you each step and checks it; you do the clicks in your browser. " + secrets
         }
-        return "\(name) works in your own Chrome. It opens only the pages this setup needs, but a link, a form "
-            + "or a redirect to another site can't be blocked: \(name) is only told not to follow one. "
-            + "You make the click that shows a secret and close that page before Send; while it is open, "
-            + "\(name) could read it. " + secrets
+        return "\(name) works in Watchtower's own browser, only on the sites this setup needs. The browser is hidden "
+            + "while a secret card is open. You make the click that shows a secret and close that page before Send; "
+            + "while it is open, \(name) could read it. " + secrets
     }
 
     /// The entry points' agent buttons (§7): secondary, with the sparkles icon.
@@ -404,15 +314,6 @@ package struct ConnectAssistantPresentation: Equatable, Sendable {
         guard let harness else { return "Everything stays on your Mac. Connect opens the same sheet as in Settings." }
         return "Everything stays on your Mac. \(harness.name) walks you through each sign-in; "
             + "Connect opens the same sheet as in Settings."
-    }
-
-    /// Why the run is in words: a browser harness whose browser is not
-    /// detected, or a harness that cannot drive one.
-    private static func noBrowser(_ harness: ConnectHarness) -> String {
-        switch harness.capability {
-        case .browser: "\(harness.name) in Chrome isn't connected, so I can't use your browser."
-        case .words, .none: "\(harness.name) can't use your browser yet."
-        }
     }
 
     private static func failure(

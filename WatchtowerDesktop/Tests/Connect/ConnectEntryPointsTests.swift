@@ -303,7 +303,6 @@ final class ConnectEntryPointsTests: XCTestCase {
         XCTAssertFalse(ConnectAssistantHost.acceptsQuestions(.empty))
         XCTAssertFalse(ConnectAssistantHost.acceptsQuestions(.failed(.quota)))
         XCTAssertFalse(ConnectAssistantHost.acceptsQuestions(.busy))
-        XCTAssertFalse(ConnectAssistantHost.acceptsQuestions(.browserMissing), "the agent's first turn has not started")
         XCTAssertTrue(ConnectAssistantHost.acceptsQuestions(.listening))
         XCTAssertTrue(ConnectAssistantHost.acceptsQuestions(.secret(label: "Token")))
         XCTAssertTrue(ConnectAssistantHost.acceptsQuestions(.done(accounts: 1, noun: .account)))
@@ -442,51 +441,57 @@ final class ConnectEntryPointsTests: XCTestCase {
         XCTAssertTrue(state.connectAssistantPanelSession === state.connectAssistants.loaded("company"))
     }
 
-    /// The browser-missing pause routes through the app state: Check again
-    /// runs a probe turn on the same session, Continue without the browser
-    /// starts its first turn in words.
-    func testBrowserMissingRoutesCheckAgainAndContinue() async throws {
+    /// Start goes through the app state: with its sites unreadable twice the
+    /// run starts in words on the same session, with no browser registered.
+    func testStartWithUnreadableSitesGoesOnInWords() async throws {
         let state = appState(ready: ["claude"])
         let ai = ScriptedAIService()
-        install(ai: ai, in: state)
-        let session = try await pausedBrowserRun(state, ai: ai)
+        let browsers = FakeConnectBrowserRuns()
+        browsers.answerHosts(.failure(FakeConnectBrowserRuns.Refused()), .failure(FakeConnectBrowserRuns.Refused()))
+        install(ai: ai, in: state, browsers: browsers)
+        state.openConnectAssistant(service: "company")
+        let session = try XCTUnwrap(state.connectAssistants.loaded("company"))
+        XCTAssertEqual(session.harness.capability, .browser)
+        session.opened()
+        await session.hostsAnswered()
+        XCTAssertEqual(session.startInfo, .failed)
 
-        state.connectAssistantRun(.checkBrowser, service: "company")
-        XCTAssertEqual(session.browserCheck, .checking)
-        await ai.untilCalls(2)
-        XCTAssertEqual(ai.calls[1].prompt, ConnectBrowserProbe.prompt, "Check again is a probe call")
-        XCTAssertEqual(ai.calls[1].connectArgs, ConnectBrowserProbe.connectArgs(service: "company"))
-        answerProbe(ai, "[]", call: 1)
-        await session.prepared()
-        XCTAssertEqual(session.state, .browserMissing)
-        XCTAssertTrue(state.connectAssistants.loaded("company") === session, "the same session")
-
-        state.connectAssistantRun(.continueWithoutBrowser, service: "company")
+        state.connectAssistantRun(.start, service: "company")
+        await session.hostsAnswered()
         await session.prepared()
         await session.engine?.started()
-        XCTAssertEqual(ai.calls.count, 3)
-        XCTAssertEqual(ai.calls[2].prompt, ConnectAssistantSession.startPrompt)
-        XCTAssertEqual(ai.calls[2].connectArgs?.last, "words", "a words run")
+        XCTAssertTrue(state.connectAssistants.loaded("company") === session, "the same session")
+        XCTAssertEqual(ai.calls.map(\.prompt), [ConnectAssistantSession.startPrompt])
+        XCTAssertEqual(ai.calls.first?.connectArgs?.last, "words")
+        XCTAssertTrue(browsers.registered.isEmpty)
+        XCTAssertEqual(session.notice, ConnectAssistantSession.noBrowserNotice)
     }
 
-    /// A run paused on the browser is under way: an offer change that keeps
-    /// its harness keeps the session; one that removes the harness drops it.
-    func testBrowserMissingPauseSurvivesAnOfferChange() async throws {
-        XCTAssertTrue(AppState.runUnderWay(.browserMissing))
+    /// An offer change that keeps the harness keeps the run and its browser;
+    /// one that removes the harness drops the session, and the browser closes.
+    func testBrowserRunSurvivesAnOfferChange() async throws {
         let state = appState(ready: ["claude"])
         let ai = ScriptedAIService()
-        install(ai: ai, in: state)
-        let session = try await pausedBrowserRun(state, ai: ai)
+        let browsers = FakeConnectBrowserRuns()
+        install(ai: ai, in: state, browsers: browsers)
+        state.openConnectAssistant(service: "company")
+        let session = try XCTUnwrap(state.connectAssistants.loaded("company"))
+        _ = try await startRun(session, ai: ai)
+        let run = try XCTUnwrap(browsers.registered.last)
+        XCTAssertEqual(session.browser, .live(run: run))
 
         state.connectReadyProviders = ["claude", "codex"]
-        XCTAssertTrue(state.currentConnectSession("company") === session, "the paused run is kept")
-        XCTAssertEqual(session.state, .browserMissing)
+        XCTAssertTrue(state.currentConnectSession("company") === session, "the run is kept")
+        XCTAssertEqual(session.browser, .live(run: run))
+        XCTAssertFalse(browsers.events.contains(.end(run)))
 
         state.connectReadyProviders = ["codex"]
         let fresh = state.currentConnectSession("company")
         XCTAssertFalse(fresh === session, "its harness is gone: the session is made anew")
         XCTAssertEqual(fresh?.harness.id, "codex")
         XCTAssertEqual(session.state, .empty, "the dropped session's run ended")
+        XCTAssertEqual(browsers.events.last, .end(run))
+        XCTAssertEqual(session.browser, .none)
     }
 
     // MARK: - Details, onboarding, company entries (Task 15)
@@ -698,48 +703,28 @@ final class ConnectEntryPointsTests: XCTestCase {
 
     /// The app state's sessions over a scripted AI and a one-flow driver:
     /// the real session, no CLI.
-    private func install(ai: ScriptedAIService, in state: AppState, connects: Bool = false) {
+    private func install(
+        ai: ScriptedAIService,
+        in state: AppState,
+        connects: Bool = false,
+        browsers: FakeConnectBrowserRuns = FakeConnectBrowserRuns()
+    ) {
         state.connectAssistant.center = ConnectAssistantCenter { [weak state] service in
             guard let state, let initial = state.connectHarnesses.initial else { return nil }
             return ConnectAssistantSession(
                 service: service, displayName: AppState.connectServiceName(service),
                 harnesses: state.connectHarnesses.harnesses, initial: initial,
                 driver: OneFlowDriver(service: service, connects: connects),
-                aiService: ai, probe: ConnectBrowserProbe(aiService: ai), gate: EmbeddedStreamGate())
+                aiService: ai, browsers: browsers, gate: EmbeddedStreamGate())
         }
         addTeardownBlock { @MainActor in state.connectAssistant.closeAll() }
     }
 
-    /// A company run on the browser harness whose probe found no browser:
-    /// paused before its first turn.
-    private func pausedBrowserRun(_ state: AppState, ai: ScriptedAIService) async throws -> ConnectAssistantSession {
-        state.openConnectAssistant(service: "company")
-        let session = try XCTUnwrap(state.connectAssistants.loaded("company"))
-        XCTAssertEqual(session.harness.capability, .browser)
-        session.start()
-        await ai.untilCalls(1)
-        answerProbe(ai, "[]", call: 0)
-        await session.prepared()
-        XCTAssertEqual(session.state, .browserMissing)
-        return session
-    }
-
-    /// Answers the probe turn at `call` with `result` as the list tool's.
-    private func answerProbe(_ ai: ScriptedAIService, _ result: String, call: Int) {
-        ai.emit(.toolStart(ChatToolStart(turnID: "p", id: "probe\(call)",
-                                         name: "claude-in-chrome:list_connected_browsers", argsJSON: "{}")),
-                .toolEnd(ChatToolEnd(turnID: "p", id: "probe\(call)", ok: true, summary: result, sources: [])),
-                call: call)
-    }
-
-    /// Starts a words-only run. A browser harness would first run a probe
-    /// turn that the scripted AI never answers, so `prepared()` would wait
-    /// forever: such a test fails here instead of hanging.
+    /// Opens the panel's session, presses Start once its sites are known and
+    /// returns the number of the first turn.
     private func startRun(_ session: ConnectAssistantSession, ai: ScriptedAIService) async throws -> Int {
-        guard session.harness.capability != .browser else {
-            XCTFail("startRun needs a words-only harness (codex): \(session.harness.id) probes its browser first")
-            throw CancellationError()
-        }
+        session.opened()
+        await session.hostsAnswered()
         session.start()
         await session.prepared()
         await session.engine?.started()

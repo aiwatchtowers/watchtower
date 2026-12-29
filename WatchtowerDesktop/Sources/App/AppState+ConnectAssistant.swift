@@ -157,8 +157,7 @@ extension AppState {
         return connectAssistants.session(for: service)
     }
 
-    /// The panel's Start, Guide me in words, Retry, Check again and Continue
-    /// without the browser: a run (or its probe) starts only on
+    /// The panel's Start, Guide me in words and Retry: a run starts only on
     /// a harness the current offer still holds. A session whose harness was
     /// taken away (the policy, the CLI gone) is made again and shows its
     /// empty state on the current initial harness; with none offered the
@@ -175,8 +174,6 @@ extension AppState {
         case .start: cached.start()
         case .guideInWords: cached.guideInWords()
         case .retry: cached.retry()
-        case .checkBrowser: cached.checkBrowser()
-        case .continueWithoutBrowser: cached.continueWithoutBrowser()
         case .setUpByHand, .openIt, .cancel: break
         }
     }
@@ -229,7 +226,7 @@ extension AppState {
     /// not after it failed, ended in another window's favour or finished.
     static func runUnderWay(_ state: ConnectAssistantState) -> Bool {
         switch state {
-        case .thinking, .listening, .waiting, .secret, .confirm, .browserMissing: true
+        case .thinking, .listening, .waiting, .secret, .confirm: true
         case .empty, .failed, .busy, .done: false
         }
     }
@@ -294,7 +291,7 @@ extension AppState {
         return ConnectAssistantSession(
             service: service, displayName: Self.connectServiceName(service), harnesses: offered.harnesses,
             initial: initial, driver: driver, aiService: WatchtowerAIService(),
-            probe: ConnectBrowserProbe(aiService: WatchtowerAIService()), gate: embeddedChatCenter.gate)
+            browsers: AgentBrowserConnectRuns.shared, gate: embeddedChatCenter.gate)
     }
 
     /// One driver per service for the life of this state: a flow a run

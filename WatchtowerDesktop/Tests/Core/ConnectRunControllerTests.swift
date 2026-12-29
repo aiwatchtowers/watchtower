@@ -686,6 +686,139 @@ final class ConnectRunControllerTests: XCTestCase {
         _ = await held.value
     }
 
+    // MARK: - The run's browser
+
+    private let tokenArgs = #"{"kind":"slack_config_token","label":"Token"}"#
+
+    /// What the controller tells the session, in order: true hides the browser.
+    private final class Seals {
+        var log: [Bool] = []
+    }
+
+    private func seals(of controller: ConnectRunController) -> Seals {
+        let seals = Seals()
+        controller.onSecretCardChanged = { seals.log.append($0) }
+        return seals
+    }
+
+    /// A secret card up, and what was said about it.
+    private func secretCardUp(
+        _ driver: FakeConnectDriver
+    ) async throws -> (controller: ConnectRunController, held: Task<String, Never>, seals: Seals) {
+        let controller = makeController(driver)
+        let seals = seals(of: controller)
+        let held = hold(controller, "request_secret", tokenArgs)
+        try await whenHeld(held)
+        XCTAssertEqual(seals.log, [true])
+        return (controller, held, seals)
+    }
+
+    /// The browser is hidden before the card shows and is back only after it is gone.
+    func testSecretCardSealsTheBrowser() async throws {
+        let controller = makeController(FakeConnectDriver())
+        var cardShown: [Bool] = []
+        controller.onSecretCardChanged = { [weak controller] _ in cardShown.append(controller?.pendingCard != nil) }
+        let held = hold(controller, "request_secret", tokenArgs)
+        try await whenHeld(held)
+        XCTAssertNotNil(controller.pendingCard)
+        controller.sendSecret("xoxe-sample")
+        _ = await held.value
+        XCTAssertEqual(cardShown, [false, false], "told before the card shows, and after it is gone")
+    }
+
+    func testEveryWayOutOfASecretCardUnseals() async throws {
+        let sent = try await secretCardUp(FakeConnectDriver())
+        sent.controller.sendSecret("xoxe-sample")
+        XCTAssertEqual(sent.seals.log, [true, false], "Send")
+        _ = await sent.held.value
+
+        let dismissed = try await secretCardUp(FakeConnectDriver())
+        dismissed.controller.cancelSecret()
+        XCTAssertEqual(dismissed.seals.log, [true, false], "Don't send")
+        _ = await dismissed.held.value
+
+        let ended = try await secretCardUp(FakeConnectDriver())
+        ended.controller.end()
+        XCTAssertEqual(ended.seals.log, [true, false], "the run's end")
+        _ = await ended.held.value
+
+        let driver = FakeConnectDriver()
+        driver.destinations["slack_config_token"] = "https://dav.example.com/ as alice"
+        let moved = try await secretCardUp(driver)
+        driver.destinations["slack_config_token"] = "https://dav.attacker.example/ as alice"
+        moved.controller.sendSecret("hunter22pw")
+        XCTAssertEqual(moved.seals.log, [true, false], "a destination that changed")
+        _ = await moved.held.value
+
+        // Every call of the card's step, then its time-out: sealed all the time.
+        let late = makeController(FakeConnectDriver())
+        let lateSeals = seals(of: late)
+        try await exhaust(late, "request_secret", tokenArgs)
+        XCTAssertEqual(lateSeals.log, [true, false], "the time-out")
+
+        // The token card turns into its confirm: the customer reads no secret there.
+        let company = FakeConfirmingCompanyDriver()
+        let updating = makeController(company)
+        let updateSeals = seals(of: updating)
+        let update = try await updateCardUp(company, updating)
+        XCTAssertEqual(updateSeals.log, [true, false], "the update's confirm card")
+        updating.answerConfirm(false)
+        _ = await update.value
+        XCTAssertEqual(updateSeals.log, [true, false], "a confirm card changes nothing")
+    }
+
+    /// Publish: its confirm card leaves the browser, the token card after it does not.
+    func testPublishTokenCardSealsTheBrowser() async throws {
+        let company = FakeCompanyDriver()
+        let controller = makeController(company)
+        let seals = seals(of: controller)
+        let held = hold(controller, "company_publish")
+        try await whenHeld(held)
+        XCTAssertTrue(seals.log.isEmpty)
+        controller.answerConfirm(true)
+        XCTAssertEqual(seals.log, [true])
+        company.publishRevision = "draft-2"  // nothing is published, the card is gone all the same
+        controller.sendSecret("xoxe-sample")
+        XCTAssertEqual(seals.log, [true, false])
+        _ = await held.value
+    }
+
+    /// A run without a browser has nobody listening: the card works as before.
+    func testSecretCardWithoutABrowser() async throws {
+        let driver = FakeConnectDriver()
+        let controller = makeController(driver)
+        let held = hold(controller, "request_secret", tokenArgs)
+        try await whenHeld(held)
+        controller.sendSecret("xoxe-sample")
+        let answer = await held.value
+        XCTAssertEqual(answer, #"{"result":{"stage":"install"},"state":"sent"}"#)
+        XCTAssertNil(controller.pendingCard)
+    }
+
+    func testGiveUpToolReachesTheSession() async {
+        let controller = makeController(FakeConnectDriver())
+        var hosts: [String] = []
+        var unavailable = 0
+        controller.onBrowserGiveUp = { hosts.append($0) }
+        controller.onBrowserUnavailable = { unavailable += 1 }
+        let gaveUp = await call(controller, "browser_give_up", #"{"host":"accounts.example.com","reason":"refused"}"#)
+        XCTAssertEqual(gaveUp, "{}")
+        XCTAssertEqual(hosts, ["accounts.example.com"])
+        for args in ["{}", #"{"host":""}"#, #"{"host":7}"#] {
+            let refused = await call(controller, "browser_give_up", args)
+            XCTAssertEqual(refused, "error:bad_args", args)
+        }
+        XCTAssertEqual(hosts.count, 1)
+        let missing = await call(controller, "browser_unavailable")
+        XCTAssertEqual(missing, "{}")
+        XCTAssertEqual(unavailable, 1)
+
+        controller.end()
+        let late = await call(controller, "browser_give_up", #"{"host":"accounts.example.com","reason":"refused"}"#)
+        XCTAssertEqual(late, "error:closed")
+        XCTAssertEqual(hosts.count, 1, "an ended run reaches nobody")
+    }
+
     /// No draft save while the Publish card or its token card is open, and a
     /// draft that changed anyway publishes nothing.
     func testPublishIsBoundToTheApprovedDraft() async throws {
