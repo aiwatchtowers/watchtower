@@ -505,6 +505,41 @@ final class AppStateTests: XCTestCase {
         XCTAssertEqual(screen(appState), .onboarding)
     }
 
+    /// Quiet start C40: an install that finished onboarding before goals were
+    /// saved keeps reading as all four, whether its local step says so or
+    /// only its database. Nothing is written.
+    func testFinishedInstallWithoutSavedGoalsReadsAsBefore() async throws {
+        for stepSaysFinished in [true, false] {
+            let (defaults, suiteName) = try onboardingSuite()
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+            if stepSaysFinished {
+                defaults.set(OnboardingV2Step.complete.rawValue, forKey: OnboardingStateMachineV2.stepKey)
+            } else {
+                try await dbManager.dbPool.write { db in
+                    _ = try TestDatabase.insertGoogleAccount(db, email: "me@example.com")
+                    try TestDatabase.insertProfile(db, slackUserID: "google:me@example.com", onboardingDone: true)
+                }
+            }
+
+            let appState = await launch(defaults, db: dbManager)
+
+            XCTAssertEqual(appState.onboardingGoals.savedGoals, Set(OnboardingGoal.allCases))
+            XCTAssertNil(defaults.object(forKey: OnboardingGoalsModel.goalsKey))
+            XCTAssertNil(defaults.object(forKey: OnboardingGoalsModel.draftKey))
+        }
+    }
+
+    /// A first run is not a finished install: its goals start empty.
+    func testFreshInstallHasNoGoals() async throws {
+        let (defaults, suiteName) = try onboardingSuite()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let appState = await launch(defaults, db: dbManager)
+
+        XCTAssertEqual(appState.onboardingGoals.savedGoals, [])
+        XCTAssertEqual(appState.onboardingGoals.selection.goals, [])
+    }
+
     func testFreshInstallWithoutADatabaseOpensGoals() async throws {
         let (defaults, suiteName) = try onboardingSuite()
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -669,6 +704,9 @@ final class AppStateTests: XCTestCase {
         XCTAssertEqual(screen(appState), .main)
         XCTAssertEqual(appState.onboarding.currentStep, .purpose)
         XCTAssertEqual(defaults.string(forKey: OnboardingStateMachineV2.stepKey), "purpose")
+        // The launch goes on as a finished install, so it reads as one (C40).
+        XCTAssertEqual(appState.onboardingGoals.savedGoals, Set(OnboardingGoal.allCases))
+        XCTAssertNil(defaults.object(forKey: OnboardingGoalsModel.goalsKey))
     }
 
     func testStartOnboardingResetsTheGoalsStep() async throws {
