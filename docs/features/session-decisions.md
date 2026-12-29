@@ -11,7 +11,7 @@ Migration `00219_session_decisions.sql`, table `session_decisions` (mirrored in 
 - UNIQUE `(session_id, decision)`; indexes `(workbench_id, created_at DESC)` and `(session_id, created_at)`.
 - The folder merge re-keys `workbench_id` (a plain `opMove` entry of `mergeTables`); it never drops or dedupes.
 
-Go side: `internal/db/session_decisions.go` (`InsertSessionDecision`, `FindSessionDecision`, `GetSessionDecision`, `CountSessionDecisions`). There is no update and no delete (SDEC-02); rows leave only with their workbench (cascade), and a deleted session keeps its decisions.
+Go side: `internal/db/session_decisions.go` (`InsertSessionDecision`, `FindSessionDecision`, `GetSessionDecision`, `CountSessionDecisions`, `RecordOwnerChatDecision`). There is no update and no delete (SDEC-02); rows leave only with their workbench (cascade), and a deleted session keeps its decisions.
 
 ## The writer: `record_decision`
 
@@ -40,6 +40,17 @@ Go side: `internal/db/session_decisions.go` (`InsertSessionDecision`, `FindSessi
 **What `owner` means.** Only that the cited evidence came from the owner: an answered ask of this session, or owner words found in this tab's transcripts. It does not prove the owner approved this exact decision text; a row can cite real owner words about a different choice. The row shows the source so the owner can judge.
 
 **Residual.** An agent with a shell can write a user line into its own transcript. The `owner` label is therefore evidence against an agent without a shell, not a security boundary. The row shows its source (the ask link or the quote in quotes), so the owner sees what a claim rests on.
+
+## The second writer: the Watchman chat
+
+`watchman_decision_record` (`internal/watchmangoal/actions.go`, spec `2026-12-29-watchman-manager-design.md` §5.7) records a decision the owner states in a goal's Watchman chat. Arguments: `decision` (200 runes), `owner_quote` (300 runes), `reason`. `RecordOwnerChatDecision` writes the row: no session, the goal's target, `decided_by = 'owner'`, `why` = `OwnerChatDecisionWhy`. That fixed `why` marks the row, because a row of a deleted session has no session either (`OwnerChatDecisionSQL`).
+
+- **Whose words.** The quote must be in the message that opened this turn, at least 3 words in a row or a whole part of it (`sessionfeed.MatchOwnerQuote`). `ownerWords` (`owner_words.go`) first leaves out what the owner did not write: pastes, fenced blocks, `>` lines, the questions of an answered card, the lines the app adds, and a whole message that holds a line of Watchtower's or of another agent. An agent's reply, a channel post or a document is never this turn's message. The check runs at the call and again on Approve.
+- **Whose turn.** Any turn of the owner's, a fresh phone turn without a grant included. A check-in is refused twice: the tool is in neither list of a check-in's writes, and the turn's origin is checked. The owner's rerun of a check-in has no message of the owner's, so nothing can be quoted.
+- **Live Slack.** A chat marked as built on Live Slack answers records no decision, because the text is the model's wording (LIVE-01).
+- **Same decision.** Compared per goal, without case and with whitespace runs as one space; the first row's id comes back with `already_recorded: true`. The read and the insert are one write transaction, because the UNIQUE key does not cover a row without a session: of two calls at once the second finds the first one's row.
+- **Failure.** Nothing is shown as recorded: the call's row is `failed` with "the decision was not recorded", and no count moves.
+- **Where it shows.** The goal's progress counts it (`Progress.Decisions`) and shows today's as "You: …"; the chat's data block carries the newest 50 as `owner_decisions`, so the model does not record one again.
 
 ## `finish_session`
 
@@ -92,3 +103,6 @@ SDEC-01 and SDEC-02 (`docs/inventory/workbench.md`); the tool-registry lists in 
 - A park-only answer reads as `watchman`. So does an owner answer to a question ask whose note starts with Watchman's park text (the park check reads `$.note` for every non-review, non-folder ask).
 - An A→B→A launch replay is dropped only while B's transcript exists: once Claude Code deletes it, B's launch prompt replayed into the resumed A is not known as a launch (that needs a launch fingerprint stored apart from the transcripts).
 - The journal is agent-reported: no decision appears unless the agent records it.
+- A Watchman chat's decision in other words is a second row: only case and spacing are ignored.
+- Text the owner pastes into the Watchman chat with no mark (no paste tag, fence or `>`) cannot be told from typing.
+- The Mac's list shows a Watchman chat's decision as one whose session is gone.

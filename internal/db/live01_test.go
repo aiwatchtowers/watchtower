@@ -127,6 +127,7 @@ var liveCheckedReaders = map[string]bool{
 	"ListRecentChatTurns":     true, // target next step
 	"LiveSlackOwnerLineOK":    true, // remember:
 	"CheckinDigestData":       true, // check-in digest
+	"checkOwnerSaid":          true, // the owner's decision from the Watchman chat
 }
 
 // displayOnlyReaders touch the chat tables without feeding a lasting store.

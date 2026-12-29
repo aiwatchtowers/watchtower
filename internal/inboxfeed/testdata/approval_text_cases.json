@@ -1269,6 +1269,24 @@
     }
   },
   {
+    "name": "watchman_decision_record",
+    "tool": "watchman_decision_record",
+    "args": "{\"decision\": \"Do every task, keep task 8\", \"owner_quote\": \"do all tasks, keep T8\", \"reason\": \"r\"}",
+    "result": "",
+    "workbench_names": {},
+    "expect": {
+      "title": "Record your decision",
+      "summary": [
+        "Do every task, keep task 8",
+        "Your words: do all tasks, keep T8"
+      ],
+      "edit_on_mac": false,
+      "disclosure": "",
+      "recipe_text": "",
+      "diff": []
+    }
+  },
+  {
     "name": "artifact_edit",
     "tool": "artifact_edit",
     "args": "{\"key\": \"q4-plan\", \"base_version\": 3, \"edits\": [{\"old_text\": \"June 5\", \"new_text\": \"June 12\"}, {\"old_text\": \"Draft.\\n\", \"new_text\": \"\"}], \"reason\": \"r\"}",

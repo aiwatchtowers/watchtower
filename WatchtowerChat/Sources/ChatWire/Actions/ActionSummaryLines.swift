@@ -181,7 +181,8 @@ public enum ActionSummaryLines {
     }
 
     /// The Watchman chat's proposals word for word: the goal with every criterion, the instruction with what it is for,
-    /// the line with its session, the post with its channel (a done write's "Was: …" is `summaryLines`'). Go's `inboxfeed.watchmanLines` is its twin.
+    /// the line with its session, the post with its channel, the decision with the owner's words (a done write's
+    /// "Was: …" is `summaryLines`'). Go's `inboxfeed.watchmanLines` is its twin.
     /// Nil for any other tool.
     private static func watchmanSummaryLines(for action: ChatAgentAction) -> [String]? {
         guard ChatAgentAction.watchmanTools.contains(action.tool) else { return nil }
@@ -201,6 +202,8 @@ public enum ActionSummaryLines {
             return ["To the agent of session #\(value("session_id")):", ChatAgentAction.stringValue(args["text"]) ?? ""]
         case "watchman_channel_post":
             return ["In channel \(value("channel")):", ChatAgentAction.stringValue(args["text"]) ?? ""]
+        case "watchman_decision_record":
+            return [value("decision"), "Your words: \(value("owner_quote"))"]
         default:
             return nil
         }

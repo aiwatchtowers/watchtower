@@ -3402,6 +3402,26 @@
     ],
     "type": "object"
   },
+  "watchman_decision_record": {
+    "additionalProperties": false,
+    "properties": {
+      "decision": {
+        "type": "string"
+      },
+      "owner_quote": {
+        "type": "string"
+      },
+      "reason": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "decision",
+      "owner_quote",
+      "reason"
+    ],
+    "type": "object"
+  },
   "watchman_goal_set": {
     "additionalProperties": false,
     "properties": {

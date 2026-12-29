@@ -345,6 +345,40 @@ func TestWatchmanTurn_GoalSetRefusedOnPhoneWithoutPermissions(t *testing.T) {
 	assert.Equal(t, "Ship it", g.Goal)
 }
 
+// TestWatchmanTurn_DecisionOnAnyOwnersTurn: the owner's decision needs no
+// grant on a fresh phone turn and is written at once through the real
+// registry; a stale turn, a turn of no origin and a check-in refuse it.
+func TestWatchmanTurn_DecisionOnAnyOwnersTurn(t *testing.T) {
+	const tool = "watchman_decision_record"
+	args := json.RawMessage(`{"decision":"keep task 8","owner_quote":"keep task 8 for now","reason":"asked"}`)
+	fx, target := newWatchmanTurnFx(t)
+	for turn, c := range map[string]struct {
+		access db.OrchestratorTurnAccess
+		msg    string
+	}{
+		"stale": {db.OrchestratorTurnAccess{Origin: orchestrator.OriginPhone, Grants: "typing,start_sessions,permissions",
+			SentAt: time.Now().Add(-11 * time.Minute).UTC().Format(time.RFC3339)}, "say it again to act"},
+		"none":    {db.OrchestratorTurnAccess{}, "only reads"},
+		"checkin": {db.OrchestratorTurnAccess{Origin: orchestrator.OriginWatchman}, orchestrator.ErrCheckinNotAllowed.Error()},
+	} {
+		require.ErrorContains(t, fx.watchmanGate(t, target, turn, c.access)(tool, args), c.msg, turn)
+	}
+
+	fx.turnWith(t, "t1", "user", db.OrchestratorTurnAccess{Origin: orchestrator.OriginPhone, SentAt: time.Now().UTC().Format(time.RFC3339)})
+	_, err := fx.d.Exec(`UPDATE chat_messages SET text = 'Keep task 8 for now.' WHERE turn_id = 't1' AND role = 'user'`)
+	require.NoError(t, err)
+	unlock := fx.holdLock(t, fx.conv)
+	t.Setenv(orchestrator.TurnEnv, "t1")
+	b := fx.watchmanBinding(t, target, "t1")
+	unlock()
+	rc, err := buildToolRegistry(&config.Config{ActiveWorkspace: "test-ws"}, fx.d).Propose(context.Background(), tool, args, b)
+	require.NoError(t, err)
+	assert.Equal(t, "applied", rc.Status, rc.Error)
+	var rows int
+	require.NoError(t, fx.d.QueryRow(`SELECT COUNT(*) FROM session_decisions WHERE decided_by = 'owner' AND target_id = ?`, target).Scan(&rows))
+	assert.Equal(t, 1, rows)
+}
+
 // TestWatchmanTurn_AgentLineExecutesOnMacTurn: on a Mac turn the real tool
 // set (the registry buildToolRegistry mounts, over orchestratorToolDeps;
 // only the session host's answer "this session runs" is faked) queues the

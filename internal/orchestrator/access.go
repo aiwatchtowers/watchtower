@@ -103,6 +103,9 @@ var GoalToolGrants = map[string]Grant{
 	"watchman_agent_line":      {Grants: Grants{Typing: true}},
 	"watchman_instruction_set": {Grants: Grants{Permissions: true}},
 	"watchman_goal_set":        {Grants: Grants{Permissions: true}},
+	// One journal row of what the owner just wrote: any fresh phone turn. A
+	// check-in never records one (CheckinActs, CheckinCards).
+	"watchman_decision_record": {},
 }
 
 // toolGrant is the grant write tool `tool` needs: ToolGrants, then

@@ -233,6 +233,13 @@ public enum ActionToolCatalog {
             destination: "Watchman",
             alwaysAsks: false
         ),
+        // A decision the owner made in the Watchman goal chat (spec 2026-12-29-watchman-manager §5.7).
+        "watchman_decision_record": ReactionToolInfo(
+            title: "Record your decision",
+            summary: "Writes a decision you made in the chat to the decisions, with your own words",
+            destination: "Watchman",
+            alwaysAsks: false
+        ),
         // The stored connector-call name keeps its own copy, found by name
         // (the Mac's stored rows) and by class alike (spec 2026-10-16 D5).
         ConnectorCallProposal.tool: ReactionToolInfo(

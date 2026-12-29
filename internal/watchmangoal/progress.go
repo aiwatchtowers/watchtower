@@ -60,7 +60,8 @@ type Round struct {
 }
 
 // TimelineEvent is one thing that happened today. Kind is status, criterion,
-// watchman or merge; Ref is target:N, criterion:N or item:N.
+// watchman or merge; Ref is target:N, criterion:N or item:N, "" for a decision
+// the owner stated in the Watchman chat.
 type TimelineEvent struct {
 	At   time.Time `json:"at"`
 	Kind string    `json:"kind"`
@@ -79,7 +80,7 @@ type Progress struct {
 	Tasks       int             `json:"tasks"`
 	Running     int             `json:"running"`      // live agent sessions: this one and the subtree's
 	RoundsToday int             `json:"rounds_today"` // review rounds that started today
-	Decisions   int             `json:"decisions"`    // as the journal counts them, without the owner's merges; every day
+	Decisions   int             `json:"decisions"`    // as the journal counts them, without the owner's merges, and the owner's own in the chat; every day
 	Corrections int             `json:"corrections"`
 	Items       []TaskProgress  `json:"items"`
 	Timeline    []TimelineEvent `json:"timeline"`
@@ -244,6 +245,7 @@ func readProgress(ctx context.Context, tx *sql.Tx, workbench, root, session int6
 		{"lines", s.lines},
 		{"criteria", s.criteria},
 		{"Watchman items", s.items},
+		{"owner decisions", s.ownerDecisions},
 		{"blocks", s.blocks},
 	} {
 		if err := read.run(ctx, &p); err != nil {
@@ -471,6 +473,23 @@ func (s snapshot) items(ctx context.Context, p *Progress) error {
 		`+db.WatchmanShownChoiceSQL+`, outcome
 		FROM watchman_items WHERE state = 'done' AND `+isToday+` AND `+ofProgress+` ORDER BY happened DESC, id DESC`,
 		itemEvent)
+}
+
+// ofOwnerChat picks the decisions the owner stated in the Watchman chat of the
+// progress's target or of one under it.
+const ofOwnerChat = `workbench_id = ?2 AND target_id IN (SELECT id FROM sub) AND ` + db.OwnerChatDecisionSQL
+
+// ownerDecisions counts the decisions the owner stated in the chat and adds
+// today's.
+func (s snapshot) ownerDecisions(ctx context.Context, p *Progress) error {
+	var n int
+	if err := s.tx.QueryRowContext(ctx, subtree+`SELECT COUNT(*) FROM session_decisions WHERE `+ofOwnerChat, s.root, s.workbench).Scan(&n); err != nil {
+		return err
+	}
+	p.Decisions += n
+	return s.events(ctx, p, subtree+`SELECT id, created_at AS happened, 'watchman', decision, '', '' FROM session_decisions
+		WHERE `+ofOwnerChat+` AND `+isToday+` ORDER BY happened DESC, id DESC`,
+		func(ev *TimelineEvent, _ int64, decision, _, _ string) { ev.Text = "You: " + line(decision) })
 }
 
 // itemEvent sets the Ref and Text of a finished Watchman item's event; Kind

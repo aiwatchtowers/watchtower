@@ -1126,6 +1126,16 @@ func TestCheckin_KnowledgeRefused(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// TestCheckin_DecisionRefused: a check-in never records the owner's decision,
+// even with words the owner did write in the chat.
+func TestCheckin_DecisionRefused(t *testing.T) {
+	fx := newCheckinFx(t)
+	exec(t, fx.d, `INSERT INTO chat_messages (conversation_id, turn_id, role, text, created_at) VALUES (?, 'own', 'user', 'keep task 8 for now', 1)`, fx.conv)
+	fx.refused(t, "watchman_decision_record", map[string]any{"decision": "keep task 8", "owner_quote": "keep task 8 for now"},
+		ErrCheckinNotAllowed.Error())
+	assert.Zero(t, fx.count(`SELECT COUNT(*) FROM session_decisions`))
+}
+
 // TestCheckin_StartWithPromptRefused: a check-in starts a session on a target
 // only; its brief, folder, agent and parent are not the model's to choose.
 func TestCheckin_StartWithPromptRefused(t *testing.T) {

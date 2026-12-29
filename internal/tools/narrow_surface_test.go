@@ -20,12 +20,12 @@ import (
 // the owner's approval.
 func TestNarrowSurfaces_Pinned(t *testing.T) {
 	assert.Equal(t, []string{SurfaceWatchman}, slices.Sorted(maps.Keys(narrowSurfaces)))
-	// The goal chat: its three cards, then its session control over the
+	// The goal chat: its own four tools, then its session control over the
 	// goal's session tree (spec 2026-12-13-watchman-chat-session-control
 	// §3.1, ask #2543), then the workbench reads, the new reads and the new
 	// writes (spec 2026-12-29-watchman-manager §1.1).
 	assert.Equal(t, []string{
-		"watchman_goal_set", "watchman_instruction_set", "watchman_agent_line",
+		"watchman_goal_set", "watchman_instruction_set", "watchman_agent_line", "watchman_decision_record",
 		"get_agent_session", "message_session", "stop_session", "restart_session", "start_project_session",
 		"answer_ask", "close_session",
 		"workbench_info", "workbench_board", "list_targets", "get_target", "list_comments", "list_asks", "get_ask",
