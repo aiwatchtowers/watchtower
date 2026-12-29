@@ -362,9 +362,13 @@ package enum WatchmanSessionCopy {
 
     package static let leftForYou = "Left for you"
     package static let handedThrough = "Handed over through"
-    /// Under the goal: a session held through targets is taken back on their panels, not here; nil without one.
-    package static func handedThroughHelp(_ state: WatchmanArmedState) -> String? {
-        state.targets.isEmpty ? nil : WatchmanArmingCopy.viaTargetHelp(targets: state.targets, direct: state.ownRow)
+    /// Under the goal: a session held through targets is taken back on their panels, one held through the session
+    /// above it there, not here; nil without either.
+    package static func handedThroughHelp(_ state: WatchmanArmedState) -> String? { WatchmanArmingCopy.throughHelp(state) }
+    /// The row that names the covering session; it has no link. nil beside the targets' rows.
+    package static func throughSession(_ state: WatchmanArmedState) -> String? {
+        guard state.targets.isEmpty else { return nil }
+        return state.through.map { "Session \($0.session)" }
     }
     package static let nothingLeft = "Nothing — every decision is settled"
     package static let finish = "Finish session"

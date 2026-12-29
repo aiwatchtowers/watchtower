@@ -135,6 +135,17 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(phone.model.form).purpose, .goal)
     }
 
+    /// Held through the session that started it, whose own row covers it (no target): it is taken back there.
+    func testThroughSessionHasNoTakeBack() {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record(armed: true, armedSessionID: 12, revision: 2))
+        XCTAssertEqual(phone.model.screen, .watchman)
+        XCTAssertFalse(phone.model.canTakeBack)
+        XCTAssertFalse(phone.model.canEditInstruction)
+        phone.model.receive(record: Phone.record(armed: true, revision: 2))
+        XCTAssertTrue(phone.model.canTakeBack, "handed over itself")
+    }
+
     // MARK: - On its way
 
     func testSentWaitsForMac() async throws {
@@ -687,6 +698,22 @@ final class WatchmanSessionViewModelTests: XCTestCase {
             phone.model.notice, "#300 is still handed over: take it back on its panel too, or Watchman keeps working on it")
         await phone.pass(60)
         XCTAssertNil(phone.model.toast)
+    }
+
+    /// The same under a parent session, which is named also when a target covers that one.
+    func testTakeBackUnderACoveredParentNamesTheSession() async {
+        for target: Int64 in [0, 300] {
+            let phone = Phone()
+            phone.model.receive(record: Phone.record(armed: true, revision: 1))
+            phone.model.takeBack()
+            await phone.model.sending?.value
+            phone.model.receiveApplied(phone.action(result: ["taken_at": .string("2026-12-10T09:30:00Z")]))
+            phone.model.receive(record: Phone.record(armed: true, armedTargetID: target, armedSessionID: 12, revision: 1))
+            XCTAssertNil(phone.model.toast)
+            XCTAssertEqual(
+                phone.model.notice,
+                "Session 12 is still handed over: take it back there too, or Watchman keeps working on it")
+        }
     }
 
     /// The tower keeps a Take back for its undo 38 s (`db.WatchmanTakebackKeep`): a record that comes late never offers

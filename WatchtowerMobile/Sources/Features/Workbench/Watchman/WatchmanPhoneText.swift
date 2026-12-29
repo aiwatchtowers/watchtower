@@ -39,6 +39,9 @@ enum WatchmanPhoneText {
     static func throughTarget(_ target: Int64) -> String {
         "Watchman has this session through target #\(target), but not with this goal."
     }
+    static func throughSession(_ session: Int64) -> String {
+        "Watchman has this session through session \(session), but not with this goal."
+    }
     static let sessionOver = "That session is over. Your goal and criteria are saved here."
     static let startNew = "Start with a new session"
     static let tryAgain = "Try again"

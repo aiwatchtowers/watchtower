@@ -72,6 +72,46 @@ final class WatchmanArmingCopyTests: XCTestCase {
                            + "or Watchman keeps working on it")
     }
 
+    /// A sub-session covered through the session above it: the spec's strings (2026-12-29-watchman-manager §4.3a).
+    func testThroughSessionCopyIsVerbatim() {
+        let plain = WatchmanArmedState(arming: .viaSession(since: nil), through: .init(session: 12))
+        XCTAssertEqual(Copy.throughHelp(plain), "Handed over through session 12 — take it back there")
+        XCTAssertEqual(Copy.takeBackFirst(plain, note: "Press Return"), "Take session 12 back first. Press Return")
+
+        let under = WatchmanArmedState(arming: .viaSession(since: nil), through: .init(session: 12, targets: [4]))
+        XCTAssertEqual(Copy.throughHelp(under), "Handed over through session 12, under #4 — take #4 back on its panel")
+        XCTAssertEqual(Copy.takeBackFirst(under), "Take #4 back on its panel first.")
+        let both = WatchmanArmedState.Through(session: 12, targets: [4, 7])
+        XCTAssertEqual(Copy.throughSessionHelp(both, direct: false),
+                       "Handed over through session 12, under #4 and #7 — take #4 and #7 back on their panels")
+
+        let own = WatchmanArmedState(arming: .direct(since: nil), ownRow: true, through: .init(session: 12, targets: [4]))
+        XCTAssertEqual(Copy.throughHelp(own), "Handed over through session 12 and directly — Take back here removes the "
+            + "direct hand-over; take session 12 back there")
+        XCTAssertEqual(Copy.takeBackFirst(own), "Take back both this session and session 12 first.")
+        XCTAssertEqual(Copy.alsoThroughSession(12), "Also handed over through session 12: take it back there too")
+        XCTAssertEqual(Copy.takeBackDirectHelp(session: 12),
+                       "Takes back only this session's own hand-over; session 12 still hands it to Watchman")
+
+        XCTAssertEqual(WatchmanSessionCopy.throughSession(under), "Session 12")
+        XCTAssertNil(WatchmanSessionCopy.throughSession(.init(arming: .viaTarget(since: nil), targets: [7])))
+        XCTAssertNil(Copy.throughHelp(.init(arming: .direct(since: nil), ownRow: true)))
+    }
+
+    /// The sessions a check-in replaced go and come back with this one, in Go's words (`watchmangoal.ReleasedLine`,
+    /// `RestoredLine`); a reply without the keys says nothing.
+    func testReleasedAndRestoredLines() throws {
+        func taken(_ json: String) throws -> String? {
+            try JSONDecoder().decode(WatchmanDisarmReply.self, from: Data(json.utf8)).notice
+        }
+        XCTAssertEqual(try taken(#"{"ok":true,"released":[12,13]}"#), "Released with it: session 12, session 13")
+        XCTAssertEqual(try taken(#"{"ok":true,"released":[12],"sidecar_error":"disk full"}"#),
+                       "Released with it: session 12\n\(Copy.takeBackSidecarNote)")
+        XCTAssertNil(try taken(#"{"ok":true}"#))
+        let undone = try JSONDecoder().decode(WatchmanArmReply.self, from: Data(#"{"ok":true,"restored":[12]}"#.utf8))
+        XCTAssertEqual(Copy.armedNotice(undone), "Back with Watchman too: session 12")
+    }
+
     /// The tuning spec's instruction copy (§2, §3), verbatim.
     func testInstructionCopyIsVerbatim() {
         XCTAssertEqual(Copy.fieldLabel, "Instruction for Watchman (optional)")

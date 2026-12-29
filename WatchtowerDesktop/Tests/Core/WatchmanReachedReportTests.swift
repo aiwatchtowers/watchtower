@@ -76,6 +76,18 @@ final class WatchmanReachedReportTests: XCTestCase {
         }
     }
 
+    /// Still covered through the session above it: the card names that one, and offers no Finish session.
+    func testReachedUnderACoveredParentNamesTheSession() {
+        let through = WatchmanArmedState(arming: .viaSession(since: nil), through: .init(session: 12))
+        let covered = WatchmanReachedReport(note: "", handedAt: nil, reachedAt: Self.reachedAt, state: through)
+        XCTAssertEqual(covered.headline,
+                       "still handed over through session 12: take it back there, or give it a new goal")
+        XCTAssertFalse(covered.offersFinish)
+        let own = WatchmanArmedState(arming: .direct(since: nil), ownRow: true, through: .init(session: 12))
+        XCTAssertEqual(WatchmanReachedReport(note: "", handedAt: nil, reachedAt: Self.reachedAt, state: own).headline,
+                       "the session is still handed over to Watchman: take it back, or give it a new goal")
+    }
+
     func testReachedWithNothingArmedIsTheOwners() throws {
         try pool.write { db in
             let goal = try TestDatabase.insertWorkbenchTarget(db, projectID: project)

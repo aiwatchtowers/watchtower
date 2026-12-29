@@ -37,6 +37,11 @@ public enum WatchmanText {
         "#\(target) is still handed over: take it back on its panel too, or Watchman keeps working on it"
     }
 
+    /// The same, while the session that started this one still hands it to Watchman.
+    public static func stillHandedOver(session: Int64) -> String {
+        "Session \(session) is still handed over: take it back there too, or Watchman keeps working on it"
+    }
+
     // MARK: Who approves (the Mac's `WatchmanSetupCopy` and `WatchmanArmingCopy`)
 
     public static let reviewsQuestion = "Who approves before work goes on?"

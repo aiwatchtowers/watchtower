@@ -11,6 +11,23 @@ package struct WatchmanArmedState: Equatable, Sendable {
         /// Under an armed target, whatever its own row says: without that
         /// row it is taken back on the target only.
         case viaTarget(since: Date?)
+        /// A sub-session covered only through the session that started it:
+        /// it is taken back there.
+        case viaSession(since: Date?)
+    }
+
+    /// The session above a sub-session that covers it: the nearest one that
+    /// has a row of its own or is under an armed target.
+    package struct Through: Equatable, Sendable {
+        package let session: Int64
+        /// The armed targets over that session, the oldest arming first;
+        /// empty when it has a row of its own, which decides first.
+        package let targets: [Int64]
+
+        package init(session: Int64, targets: [Int64] = []) {
+            self.session = session
+            self.targets = targets
+        }
     }
 
     /// How many of the goal's criteria are met.
@@ -33,6 +50,10 @@ package struct WatchmanArmedState: Equatable, Sendable {
     /// is `since`): each one keeps the session Watchman's by itself. A status
     /// names only the oldest.
     package let targets: [Int64]
+    /// The session it is covered through, also beside a row of its own; nil
+    /// for one under an armed target itself (`targets` says it all) and for a
+    /// status read, which names it only when nothing nearer covers.
+    package let through: Through?
     /// nil without a goal: the session keeps the look it had before goals.
     package let goal: Progress?
 
@@ -41,11 +62,17 @@ package struct WatchmanArmedState: Equatable, Sendable {
     package let isFinished: Bool
 
     package init(
-        arming: Arming, ownRow: Bool = false, targets: [Int64] = [], goal: Progress? = nil, isFinished: Bool = false
+        arming: Arming,
+        ownRow: Bool = false,
+        targets: [Int64] = [],
+        through: Through? = nil,
+        goal: Progress? = nil,
+        isFinished: Bool = false
     ) {
         self.arming = arming
         self.ownRow = ownRow
         self.targets = targets
+        self.through = through
         self.goal = goal
         self.isFinished = isFinished
     }
@@ -57,7 +84,10 @@ package struct WatchmanArmedState: Equatable, Sendable {
         }
         let entry = status.armedSessions[id]
         let since = entry?.armedAt ?? status.modeSince
-        if let entry, entry.target != 0 {
+        if let entry, entry.session != 0 {
+            self.init(arming: .viaSession(since: since),
+                      through: Through(session: entry.session, targets: entry.target == 0 ? [] : [entry.target]))
+        } else if let entry, entry.target != 0 {
             self.init(arming: .viaTarget(since: since),
                       ownRow: status.armed.contains { $0.scope == .session && $0.id == id },
                       targets: [entry.target])
@@ -71,7 +101,7 @@ package struct WatchmanArmedState: Equatable, Sendable {
     package var since: Date? {
         switch arming {
         case .none: nil
-        case let .direct(since), let .viaTarget(since): since
+        case let .direct(since), let .viaTarget(since), let .viaSession(since): since
         }
     }
 }

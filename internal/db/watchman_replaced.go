@@ -109,6 +109,7 @@ func RestoreReplacedSessionsTx(tx *sql.Tx, replaced []WatchmanReplaced, now time
 	}
 	// All are in before one is judged: what covers a sub-session may be
 	// another row of the same chain.
+	//nolint:gosec // G202: watchmanSessionArmingPrunedSQL is the package's own constant predicate; every value is a bound arg.
 	rows, err := tx.Query(`DELETE FROM watchman_arming WHERE scope = 'session'
 		AND `+watchmanSessionArmingPrunedSQL()+`
 		AND ref_id IN (SELECT value FROM json_each(?)) RETURNING ref_id`,
