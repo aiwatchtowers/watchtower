@@ -432,8 +432,9 @@ struct MainNavigationView: View {
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .overlay(alignment: .topTrailing) {
-            if appState.isHelpChatShown, let chatVM = appState.chatViewModel {
-                HelpChatPanel(chatVM: chatVM)
+            if let kind = appState.chatPanel, let chatVM = kind == .help ? appState.helpViewModel : appState.chatViewModel {
+                HelpChatPanel(chatVM: chatVM, kind: kind)
+                    .id(kind)
                     .padding(12)
             }
         }
@@ -463,8 +464,7 @@ struct MainNavigationView: View {
         // land on a hidden tab either.
         .onChange(of: appState.selectedDestination) { _, new in
             applyFeatureFallback()
-            // The AI Chat tab shows the same thread; one view of it at a time.
-            if new == .chat { appState.isHelpChatShown = false }
+            if new == .chat { appState.chatPanelFollowsTab() }
         }
     }
 

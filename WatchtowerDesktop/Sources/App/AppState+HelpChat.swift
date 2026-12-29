@@ -1,9 +1,209 @@
 import AppKit
+import ChatUI
+import ChatWire
+import GRDB
+import Observation
+import WatchtowerChatText
 import WatchtowerCore
 import WebKit
-import WatchtowerChatText
+
+/// The chat panel over the current tab: the work chat (⌘/, "Ask Watchtower") or the help chat ("Help").
+enum ChatPanelKind { case ask, help }
+
+/// What the app's two chat models are made with; tests pass their own.
+struct ChatEnvironment {
+    /// nil: the workspace's `chat.sock` client.
+    var client: (any ChatClient)?
+    var clock: any ChatUIClock = ContinuousChatUIClock()
+    /// Where the models keep what they remember between launches, and the app the last help chat.
+    var defaults: UserDefaults = .standard
+    var now: () -> Date = Date.init
+}
+
+/// The help chat beside the work chat (quiet start spec §4.1).
+@MainActor
+@Observable
+final class HelpChatState {
+    fileprivate(set) var model: ChatViewModel?
+    /// The help chat the engine's list has shown: once it is off the list, it was deleted or archived.
+    @ObservationIgnored fileprivate var listedID: Int64?
+    /// The last question asked: the next one goes after it, so two presses never make two chats.
+    @ObservationIgnored fileprivate var asking: Task<Void, Never>?
+    /// Which owner messages are ready questions, with their guide sections. In memory only.
+    @ObservationIgnored let guides = HelpGuideLinks()
+    /// Opens a guide section in the browser; tests record it.
+    @ObservationIgnored var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
+}
+
+/// The ready questions sent this launch: the guide section of each, by the owner message it became.
+@MainActor
+@Observable
+final class HelpGuideLinks {
+    /// By the client key of a question that has not started its turn.
+    @ObservationIgnored private var expected: [String: GuideSection] = [:]
+    private var sections: [Int64: GuideSection] = [:]
+
+    func expect(_ section: GuideSection, key: String) { expected[key] = section }
+
+    func started(_ key: String, messageID: Int64) {
+        if let section = expected.removeValue(forKey: key) { sections[messageID] = section }
+    }
+
+    func section(ofMessage id: Int64) -> GuideSection? { sections[id] }
+}
 
 extension AppState {
+    /// ⌘/'s panel is on screen.
+    var isHelpChatShown: Bool {
+        get { chatPanel == .ask }
+        set {
+            if newValue { chatPanel = .ask } else if chatPanel == .ask { chatPanel = nil }
+        }
+    }
+
+    /// The help chat's own model, beside `chatViewModel`: the same client and list, its own saved keys.
+    var helpViewModel: ChatViewModel? { helpChat.model }
+
+    /// Where the app keeps the last help chat's id, for each database.
+    static func lastHelpChatKey(_ db: DatabaseManager) -> String { "chat.help.lastConversationID.\(db.dbPool.path)" }
+
+    func makeHelpChatViewModel(_ db: DatabaseManager, client: any ChatClient, beside work: ChatViewModel) -> ChatViewModel {
+        let help = makeMainChatViewModel(db, client: client, role: .help, sharedList: work.list)
+        (work.guides, help.guides) = (helpChat.guides, helpChat.guides)
+        help.onStartDaemon = { [weak self] in self?.startChatDaemon() }
+        help.onConversationCreated = { [weak self] id in self?.lastHelpChatID = id }
+        help.onOpenInChats = { [weak self] what in
+            guard let self else { return }
+            openHelpInChats()
+            switch what {
+            case let .artifact(key, version): chatViewModel?.openArtifact(key: key, version: version)
+            case let .browser(action): chatViewModel?.openBrowserPanel(for: action)
+            }
+        }
+        work.onSelected = { [weak self] _ in self?.helpChatCameUpInChats() }
+        work.list.onChange = { [weak self] in self?.helpChatListChanged() }
+        helpChat.model = help
+        return help
+    }
+
+    /// The help chat asked last; it survives a restart.
+    private var lastHelpChatID: Int64? {
+        get {
+            databaseManager.flatMap { chatEnvironment.defaults.object(forKey: Self.lastHelpChatKey($0)) as? Int }.map(Int64.init)
+        }
+        set {
+            guard let databaseManager else { return }
+            let key = Self.lastHelpChatKey(databaseManager)
+            if let newValue {
+                chatEnvironment.defaults.set(Int(newValue), forKey: key)
+            } else {
+                chatEnvironment.defaults.removeObject(forKey: key)
+            }
+        }
+    }
+
+    /// A question about the screen goes to the help chat at once and its panel opens; with that chat open in Chats, it goes
+    /// there. The work chat is not touched. `guide` is a ready question's section; nil for a typed one.
+    func askHelp(_ text: String, guide: GuideSection?) async {
+        let question = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // The welcome tour covers the main window: nothing opens behind it.
+        guard mainCommandsEnabled, !question.isEmpty else { return }
+        ensureChatViewModels()
+        let screen = currentScreenContext()
+        let previous = helpChat.asking
+        let asking = Task {
+            await previous?.value
+            await sendHelp(question, guide: guide, screen: screen)
+        }
+        helpChat.asking = asking
+        await asking.value
+    }
+
+    private func sendHelp(_ question: String, guide: GuideSection?, screen: ScreenContext) async {
+        guard let help = helpViewModel, let work = chatViewModel else { return }
+        switch HelpChatChoice.decide(last: await lastHelpChat(), now: chatEnvironment.now()) {
+        case .resume(let id) where selectedDestination == .chat && work.isShowing(conversationID: id):
+            chatPanel = nil
+            await work.ask(question, guide: guide, screen: screen)
+            return
+        case .resume(let id):
+            help.moveBox(to: id)
+        case .landing:
+            help.moveBox(to: nil)
+        }
+        chatPanel = .help
+        await help.ask(question, guide: guide, screen: screen)
+    }
+
+    /// The last help chat as it is now; nil when there is none, or it was deleted. The engine's list first; the database
+    /// when the list is not read yet, or does not have a chat just made.
+    private func lastHelpChat() async -> ChatLandingPolicy.LastConversation? {
+        guard let id = lastHelpChatID, let help = helpViewModel, let databaseManager, help.list.pendingDelete != id else { return nil }
+        let isAnswering = help.isShowing(conversationID: id) && help.conversation.isTurnRunning
+        if let row = help.list.store.list?.conversations.first(where: { $0.id == id }) {
+            return .init(row, isStreaming: isAnswering || row.leaseOwner != nil || row.state == .answering)
+        }
+        do {
+            let row = try await databaseManager.dbPool.read { db in
+                try Row.fetchOne(db, sql: "SELECT title, updated_at, archived_at FROM chat_conversations WHERE id = ?", arguments: [id])
+            }
+            return row.map {
+                let title: String = $0["title"]
+                let archivedAt: Double? = $0["archived_at"]
+                return .init(id: id, updatedAt: Date(timeIntervalSince1970: $0["updated_at"]), isArchived: archivedAt != nil,
+                             hasMessages: !title.isEmpty, isStreaming: isAnswering)
+            }
+        } catch {
+            // Nobody knows: the chat help shows goes on, else a new one.
+            guard help.isShowing(conversationID: id) else { return nil }
+            return .init(id: id, updatedAt: chatEnvironment.now(), isArchived: false, hasMessages: true, isStreaming: isAnswering)
+        }
+    }
+
+    /// **New** in the help panel: the next question starts another help chat, which then is the last one.
+    func newHelpChat() {
+        lastHelpChatID = nil
+        helpViewModel?.moveBox(to: nil)
+    }
+
+    /// **Open in Chats** in the help panel: the help chat in the tab, with what was not sent in its box there. The work
+    /// chat is left as when the owner picks another chat.
+    func openHelpInChats() {
+        guard let help = helpViewModel, help.isChatOnScreen, let id = help.conversationID, let work = chatViewModel else { return }
+        help.handOver(to: work)
+        chatPanel = nil
+        openChatConversation(id)
+    }
+
+    /// Chats came on screen. It shows ⌘/'s chat, so that panel closes; the help panel stays over another chat.
+    func chatPanelFollowsTab() {
+        isHelpChatShown = false
+        helpChatCameUpInChats()
+    }
+
+    /// One view of a chat at a time: with the help chat on screen in Chats its panel closes, as Open in Chats does.
+    private func helpChatCameUpInChats() {
+        guard chatPanel == .help, selectedDestination == .chat, let work = chatViewModel, let help = helpViewModel,
+              help.isChatOnScreen, let id = help.conversationID, work.isShowing(conversationID: id) else { return }
+        help.handOver(to: work)
+        chatPanel = nil
+    }
+
+    /// The help chat was deleted (also while its Undo waits) or archived, here or on the iPhone: its panel closes and its
+    /// box waits for the next help chat. Its id is kept, so an undone delete brings it back.
+    private func helpChatListChanged() {
+        guard let help = helpViewModel, help.isChatOnScreen, let id = help.conversationID else { return }
+        let isListed = help.list.store.list?.conversations.contains { $0.id == id } == true
+        if isListed { helpChat.listedID = id }
+        guard help.list.pendingDelete == id || (!isListed && helpChat.listedID == id) else { return }
+        help.moveBox(to: nil)
+        if chatPanel == .help { chatPanel = nil }
+    }
+
+    /// A guide section in the browser.
+    func openGuide(_ section: GuideSection) { helpChat.openURL(section.url) }
+
+    /// ⌘/'s panel: closed when it is on screen, else shown, in place of the help panel too.
     func toggleHelpChat() {
         if isHelpChatShown {
             isHelpChatShown = false
@@ -24,7 +224,7 @@ extension AppState {
     /// leaves it first (`enterHelpPopup`): the popup is outside projects.
     private func resumeLastChatIfUnopened() {
         guard let chatViewModel else { return }
-        let defaults = UserDefaults.standard
+        let defaults = chatEnvironment.defaults
         let workspace = databaseManager?.dbPool.path ?? ""
         let sameWorkspace = defaults.string(forKey: "chat.lastWorkspace") == workspace
         let lastID = defaults.integer(forKey: "chat.lastConversationID")
@@ -32,7 +232,7 @@ extension AppState {
         chatViewModel.enterHelpPopup(
             rememberedConversationID: sameWorkspace && lastID != 0 ? Int64(lastID) : nil,
             lastViewedAt: sameWorkspace && viewedAt != 0 ? Date(timeIntervalSince1970: viewedAt) : nil,
-            now: Date())
+            now: chatEnvironment.now())
     }
 
     /// Opens the popup with `prefill` in its composer (an analytics hint's Discuss); an existing draft is kept.
@@ -52,6 +252,8 @@ extension AppState {
         switch HelpChatPolicy.action(destination: selectedDestination, editorHasKeyboard: webView != nil) {
         case .focusChatComposer:
             bringMainWindowForward()
+            // The help panel may stand over the chat ⌘/ goes to.
+            chatPanel = nil
             chatViewModel?.requestComposerFocus()
         case .editorToggleComment:
             // A web view without a focused Monaco text (a diff, a recipe form)
@@ -95,7 +297,7 @@ extension AppState {
         } else {
             return
         }
-        isHelpChatShown = false
+        chatPanel = nil
     }
 
     /// The web view that is, or contains, the key window's first responder.
