@@ -26,3 +26,8 @@ The second line of a task row is the note line that a blocked task has today (`W
 - All tasks merged and one criterion needs a rewrite: the top line says so.
 - A tool call open for 2 h: one card to the owner, no restart.
 - iPhone: the Progress screen and the list row with the same facts and no controls.
+
+## Round 5 (spec review, ask #3408)
+
+- States 2a, 2b and 8 carry their numbers.
+- iPhone: the Watchman block of a session counts tasks and draws the bar of tasks; the top line when a rewrite holds the goal.
