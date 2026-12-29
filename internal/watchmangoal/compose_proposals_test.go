@@ -161,6 +161,19 @@ func TestChatRules_ReadBeforeAnswering(t *testing.T) {
 	assert.Contains(t, system, "Call a tool that changes something only when the owner asked for exactly that in this chat")
 	assert.Contains(t, system, "a tool that only reads needs no request")
 
+	assert.Contains(t, system, "only when the tools do not hold it either")
+	// What each read really returns: neither gives an agent's reply.
+	assert.Contains(t, system, "list_sessions for each session's state, target, branch, claims and last finish summary "+
+		"(what it wrote when it last finished, not a reply to you)")
+	assert.Contains(t, system, "get_agent_session for one session's usage report (time, subagents, hints and commands), which holds none of its replies")
+	assert.Contains(t, system, "session_work and session_file for what a session did and wrote")
+	// A neighbour outside the tree may be named, never passed to a tool.
+	assert.Contains(t, system, "A tool that takes a session takes only one in session_tree; never pass it any other. "+
+		"A session outside the tree that holds a claim or blocks a task may be named in the reply.")
+
 	bare, _, _ := composed(t, e.d, e.b.ConversationID, "t2", "Hi", false)
+	assert.Contains(t, bare, "The data block is a summary")
+	assert.NotContains(t, bare, "read with the tools before you answer")
+	assert.NotContains(t, bare, "read_goal_channel")
 	assert.Contains(t, bare, "You have no tools to read with either")
 }

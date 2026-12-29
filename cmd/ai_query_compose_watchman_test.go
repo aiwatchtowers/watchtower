@@ -51,7 +51,9 @@ func TestQueryCompose_WatchmanGoalTurn(t *testing.T) {
 	evs := runQuery(t, query(t, text, ptr(text), ""), args...)
 	assert.Contains(t, eventTypes(evs), chat.EventStarted, "%+v", evs)
 	assert.Contains(t, e.captured(t, "system.txt"), "You are Watchman")
-	assert.Contains(t, e.captured(t, "system.txt"), "read with the tools before you answer")
+	// No --tools: nothing to read with, so no read-first rule.
+	assert.NotContains(t, e.captured(t, "system.txt"), "read with the tools before you answer")
+	assert.Contains(t, e.captured(t, "system.txt"), "You have no tools to read with either")
 	assert.Contains(t, e.captured(t, "prompt.txt"), "Ship the search")
 	assert.Equal(t, 2, rowCount(t, e.d, e.conv))
 	var remembered int
@@ -375,6 +377,7 @@ func TestQueryCompose_WatchmanToolTurn(t *testing.T) {
 		e.goalArgs("t1", "--tools", "chat", "--surface", watchmangoal.ChatSurface, "--context-type", "watchman_goal", "--context-id", target)...)
 	assert.Contains(t, eventTypes(evs), chat.EventStarted, "%+v", evs)
 	assert.Equal(t, 2, rowCount(t, e.d, e.conv))
+	assert.Contains(t, e.captured(t, "system.txt"), "read with the tools before you answer")
 }
 
 // TestWatchmanGoalTools_NotOnOtherServers: a terminal session's server
