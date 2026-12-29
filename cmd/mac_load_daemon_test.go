@@ -132,11 +132,14 @@ func TestStartMacLoad_StopWaitsForTheLoop(t *testing.T) {
 }
 
 // The tower the daemon builds has the service: without one the command is
-// refused. The switch is off, so nothing is measured here.
+// refused. The switch is turned off, so nothing is measured here.
 func TestSyncDaemon_TowerAnswersMacLoad(t *testing.T) {
 	_, configPath := workspaceInitHome(t)
 	_, err := initWorkspace(configPath, "", "default", false)
 	require.NoError(t, err)
+	written, err := os.ReadFile(configPath)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(configPath, append(written, "\nmac_load:\n  enabled: false\n"...), 0o600))
 	cfg, err := config.Load(configPath)
 	require.NoError(t, err)
 	database, err := db.Open(cfg.DBPath())
