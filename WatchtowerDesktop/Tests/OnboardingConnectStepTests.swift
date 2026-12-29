@@ -1,4 +1,6 @@
 import XCTest
+import SwiftUI
+import ViewInspector
 @testable import WatchtowerDesktop
 import WatchtowerCore
 import WatchtowerTestSupport
@@ -12,6 +14,22 @@ final class OnboardingConnectStepTests: XCTestCase {
         XCTAssertEqual(OnboardingConnectStepView.slackSheet().daemonPolicy, .deferred)
         XCTAssertEqual(OnboardingConnectStepView.googleSheet().daemonPolicy, .deferred)
         XCTAssertEqual(OnboardingConnectStepView.jiraSheet().daemonPolicy, .deferred)
+    }
+
+    /// Quiet start §2.6: with every source forbidden the step has its line
+    /// and Continue, and no word about a Connect that is not there.
+    func testCaptionsGoWithTheCards() throws {
+        func texts(_ sources: [OnboardingConnectSource]) throws -> [String] {
+            let layout = OnboardingConnectLayout(
+                line: "The line", sources: sources, harness: nil, onBack: {}, onContinue: {},
+                row: { Text($0.policySource) }, notice: { EmptyView() })
+            return try layout.inspect().findAll(ViewType.Text.self).map { try $0.string() }
+        }
+        let captions = [ConnectAssistantPresentation.onboardingFootnote(nil), "You can continue without any"]
+        XCTAssertEqual(try texts([]), ["Connect your sources", "The line", "Back", "Continue"])
+        XCTAssertEqual(
+            try texts([.slack, .jira]),
+            ["Connect your sources", "The line", "slack", "jira", captions[0], "Back", captions[1], "Continue"])
     }
 
     /// Connecting Google means every service its client may ask for,

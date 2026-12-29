@@ -66,6 +66,23 @@ final class HomeViewTests: XCTestCase {
         XCTAssertThrowsError(try loading.inspect().find(text: "Nothing needs you right now."))
     }
 
+    /// Quiet start §2.6: with no goal every feature Home prepares is off, so
+    /// Getting ready is hidden; the two zones a new owner reads stay.
+    func testHomeIsNotEmptyWithNoGoals() throws {
+        let off = Dictionary(uniqueKeysWithValues: ReadinessFeature.allCases.map { ($0, Readiness.off) })
+        let zone = GettingReadyPolicy.step(
+            readiness: off, ownerKnown: true, policy: .none,
+            memory: GettingReadyMemory(hiddenByOwner: false, firstShownAt: nil, completedAt: nil),
+            sawUnready: false, now: Date(), briefingHour: 8).zone
+        XCTAssertEqual(zone, .hidden)
+        let shown = try texts(HomeContent(
+            snapshot: viewSnapshot(zone), today: Date(), onLink: { _ in }, onHideGettingReady: {},
+            brief: HomeBriefState(readiness: HomeDayZoneView.readinessLine(off[.briefing], briefingHour: 8))))
+        XCTAssertTrue(shown.contains("Waiting for you"))
+        XCTAssertTrue(shown.contains("Day"))
+        XCTAssertTrue(shown.contains("The brief is off — turn it on in Settings → Features."))
+    }
+
     // MARK: - Background AI (#1886, spec §6.3)
 
     /// The paused card shows whatever the Getting ready zone does (hidden
