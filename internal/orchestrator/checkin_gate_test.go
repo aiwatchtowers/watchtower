@@ -74,6 +74,13 @@ func (fx *checkinFx) propose(ctx context.Context, tool string, args map[string]a
 	return fx.reg.Propose(ctx, tool, raw, fx.checkin())
 }
 
+// nextSlot makes the writes so far an earlier check-in's: the next propose is
+// a later slot's.
+func (fx *checkinFx) nextSlot() {
+	fx.t.Helper()
+	exec(fx.t, fx.d, `UPDATE agent_actions SET turn_id = 'earlier' WHERE turn_id = ?`, checkinTurn)
+}
+
 // refused asserts the check-in's call is refused with msg in it and leaves no
 // row.
 func (fx *checkinFx) refused(t *testing.T, tool string, args map[string]any, msg string) {
@@ -230,6 +237,193 @@ func TestCheckin_BudgetHoldsForParallelCalls(t *testing.T) {
 	assert.Equal(t, ErrCheckinBudget.Error(), verr.Msg)
 	assert.Equal(t, CheckinBudget, fx.count(`SELECT COUNT(*) FROM agent_actions WHERE turn_id = ?`, checkinTurn))
 	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM session_messages`))
+}
+
+// slotCall is a call of the check-in slot turn by an MCP child of its own
+// (registry reg over d).
+func (fx *checkinFx) slotCall(reg *tools.Registry, d *db.DB, turn, tool string, args map[string]any) (tools.Receipt, error) {
+	fx.t.Helper()
+	args["reason"] = "the check-in found it"
+	raw, err := json.Marshal(args)
+	require.NoError(fx.t, err)
+	b := fx.checkin()
+	b.TurnID = turn
+	b.TurnGate = CheckinGate(ParseAccess(OriginWatchman, ""), d, turn)
+	b.AdmitTx = CheckinAdmit(turn)
+	return reg.Propose(context.Background(), tool, raw, b)
+}
+
+// alreadyDone asserts the refusal of a call the check-in has made, with want
+// of the first call in it.
+func alreadyDone(t *testing.T, err error, want string) {
+	t.Helper()
+	var verr *tools.ValidationError
+	require.ErrorAs(t, err, &verr)
+	assert.Contains(t, verr.Msg, "already done in this check-in: ")
+	assert.Contains(t, verr.Msg, want)
+}
+
+// TestCheckinGate_RerunWithOtherTextActsOnce: the child of a slot is killed
+// after its writes; the slot's rerun, a new model run in a new process, words
+// them otherwise: each is refused with the stored result, nothing is sent,
+// started or posted twice.
+func TestCheckinGate_RerunWithOtherTextActsOnce(t *testing.T) {
+	const slot = "checkin-5-1700000000"
+	fx := newCheckinFx(t)
+	arm(t, fx.d, "target", fx.goal)
+	child := func() (*tools.Registry, *db.DB) {
+		d, err := db.Open(fx.file)
+		require.NoError(t, err)
+		t.Cleanup(func() { d.Close() })
+		deps := (&fakeSessions{d: d, runs: fx.fake.runs, launch: fx.fake.launch, workspace: fx.fake.workspace}).deps()
+		start := deps.StartTarget
+		deps.StartTarget = func(ctx context.Context, wb, target int64, runs func() error) (int64, error) {
+			now := time.Now()
+			_, ok, err := d.ClaimWatchmanStart(ctx, db.WatchmanStart{TargetID: target, Cause: "drive", StartedAt: now}, 30, now.Add(-time.Hour))
+			require.NoError(t, err)
+			require.True(t, ok)
+			return start(ctx, wb, target, runs)
+		}
+		reg := tools.New(d)
+		for _, tl := range append(WriteTools(deps), GoalTools(deps)...) {
+			require.NoError(t, reg.Register(tl))
+		}
+		return reg, d
+	}
+	channel := fmt.Sprintf("target:%d", fx.goal)
+	calls := func(text string) map[string]map[string]any {
+		return map[string]map[string]any{
+			"message_session":       {"session_id": fx.in, "text": text},
+			"start_project_session": {"target_id": fx.goal},
+			"watchman_channel_post": {"channel": channel, "text": text},
+		}
+	}
+
+	reg, d := child()
+	stored := map[string]string{}
+	for tool, args := range calls("run the billing tests") {
+		rc, err := fx.slotCall(reg, d, slot, tool, args)
+		appliedOn(t, rc, err, tool)
+		stored[tool] = fx.action(rc.ActionID).ResultJSON
+		require.NotEmpty(t, stored[tool])
+	}
+	require.NoError(t, d.Close(), "the child is killed before its reply")
+
+	reg, d = child()
+	again := calls("please check billing once more")
+	again["watchman_channel_post"]["channel"] = fmt.Sprintf(" target:0%d ", fx.goal)
+	for tool, args := range again {
+		_, err := fx.slotCall(reg, d, slot, tool, args)
+		alreadyDone(t, err, stored[tool])
+	}
+	for _, table := range []string{"session_messages", "watchman_starts", "channel_posts"} {
+		assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM `+table), table)
+	}
+	assert.Equal(t, 3, fx.count(`SELECT COUNT(*) FROM agent_actions`), "a refusal writes no row")
+
+	rc, err := fx.slotCall(reg, d, "checkin-5-1700001800", "message_session", calls("run the billing tests")["message_session"])
+	appliedOn(t, rc, err, "the next slot")
+}
+
+// TestCheckinGate_SecondSubjectPasses: the rule is per tool and subject.
+func TestCheckinGate_SecondSubjectPasses(t *testing.T) {
+	fx := newCheckinFx(t)
+	arm(t, fx.d, "session", fx.idle)
+	line := func(id int64) map[string]any {
+		return map[string]any{"session_id": id, "text": "run the billing tests"}
+	}
+	rc, err := fx.propose(context.Background(), "message_session", line(fx.in))
+	appliedOn(t, rc, err, "the first")
+	fx.refused(t, "message_session", line(fx.in), "already done in this check-in")
+	rc, err = fx.propose(context.Background(), "message_session", line(fx.idle))
+	appliedOn(t, rc, err, "another session")
+	rc, err = fx.propose(context.Background(), "stop_session", map[string]any{"session_id": fx.in})
+	appliedOn(t, rc, err, "another tool")
+}
+
+// TestCheckinGate_FailedCallMayRepeat: a failed or rejected write does not
+// block its repeat; a card that waits does.
+func TestCheckinGate_FailedCallMayRepeat(t *testing.T) {
+	stop := map[string]any{"session_id": int64(0)}
+	for status, blocks := range map[string]bool{
+		"failed": false, "rejected": false,
+		"pending": true, "approved": true, "executing": true, "applied": true,
+	} {
+		t.Run(status, func(t *testing.T) {
+			fx := newCheckinFx(t)
+			stop["session_id"] = fx.in
+			id := newAction(t, fx.d, fx.conv, fx.wb, "stop_session", checkinTurn, time.Now())
+			exec(t, fx.d, `UPDATE agent_actions SET status = ?, args_json = ? WHERE id = ?`, status, fmt.Sprintf(`{"session_id":%d}`, fx.in), id)
+			if blocks {
+				fx.refused(t, "stop_session", stop, "already done in this check-in: "+status)
+				assert.Empty(t, fx.fake.stops)
+				return
+			}
+			rc, err := fx.propose(context.Background(), "stop_session", stop)
+			appliedOn(t, rc, err, "a repeat")
+		})
+	}
+}
+
+// TestCheckinGate_ExecutingIsNotRunTwice: the child died inside a write, so
+// whether it landed is not known: the settle fails the row, and the rerun is
+// refused all the same.
+func TestCheckinGate_ExecutingIsNotRunTwice(t *testing.T) {
+	fx := newCheckinFx(t)
+	id := fx.goalExecuting(fx.conv, fx.goal, "stop_session", fmt.Sprintf(`{"session_id":%d}`, fx.in))
+	exec(t, fx.d, `UPDATE agent_actions SET turn_id = ? WHERE id = ?`, checkinTurn, id)
+	n, err := SettleInterrupted(context.Background(), fx.d, filepath.Dir(fx.file))
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	require.Equal(t, "failed", fx.action(id).Status)
+	fx.refused(t, "stop_session", map[string]any{"session_id": fx.in}, "already done in this check-in: "+InterruptedReason)
+	assert.Empty(t, fx.fake.stops)
+}
+
+// TestCheckinGate_OwnerTurnUnbounded: the owner's own turn repeats a write.
+func TestCheckinGate_OwnerTurnUnbounded(t *testing.T) {
+	fx := newCheckinFx(t)
+	for range 2 {
+		rc, err := fx.callGoal(fx.reg, "message_session", map[string]any{"session_id": fx.in, "text": "run the billing tests"})
+		appliedOn(t, rc, err, "the owner's turn")
+	}
+	assert.Equal(t, 2, fx.count(`SELECT COUNT(*) FROM session_messages`))
+}
+
+// TestCheckinAdmit_OnePerSubject: a call that passed the gate before the first
+// one's row was there (two calls at once) is refused at its insert.
+func TestCheckinAdmit_OnePerSubject(t *testing.T) {
+	fx := newCheckinFx(t)
+	line := map[string]any{"session_id": fx.in, "text": "run the billing tests"}
+	rc, err := fx.propose(context.Background(), "message_session", line)
+	appliedOn(t, rc, err, "the first")
+	b := fx.checkin()
+	b.TurnGate = func(string, json.RawMessage) error { return nil }
+	raw, err := json.Marshal(line)
+	require.NoError(t, err)
+	_, err = fx.reg.Propose(context.Background(), "message_session", raw, b)
+	alreadyDone(t, err, fx.action(rc.ActionID).ResultJSON)
+	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM agent_actions`))
+	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM session_messages`))
+}
+
+// TestCheckinSubject: every write a check-in may make has a subject, so none
+// is left outside the rule.
+func TestCheckinSubject(t *testing.T) {
+	args := json.RawMessage(`{"session_id":7,"target_id":9,"ask_id":4,"channel":" target:05 ","text":"x"}`)
+	want := map[string]string{
+		"message_session": "session:7", "watchman_agent_line": "session:7", "restart_session": "session:7",
+		"stop_session": "session:7", "close_session": "session:7",
+		"start_project_session": "target:9", "update_target": "target:9",
+		"answer_ask": "ask:4", "watchman_channel_post": "channel:target:5",
+		"create_targets": "goal", "watchman_goal_set": "goal", "watchman_instruction_set": "goal",
+	}
+	got := map[string]string{}
+	for _, tool := range append(append([]string{}, CheckinActs...), CheckinCards...) {
+		got[tool] = CheckinSubject(tool, args)
+	}
+	assert.Equal(t, want, got)
+	assert.Empty(t, CheckinSubject("send_slack_message", args))
 }
 
 // TestCheckin_BoardWritesAreCards: until the board tools check what is handed
@@ -857,6 +1051,7 @@ func TestCheckin_RestartHandOverFails(t *testing.T) {
 			assert.True(t, armed)
 
 			exec(t, fx.d, `DROP TRIGGER keep_arming`)
+			fx.nextSlot()
 			rc, err = fx.propose(context.Background(), "restart_session", args())
 			appliedOn(t, rc, err, "the failed replacement does not run")
 			assert.Equal(t, []int64{resultOf(t, rc).SessionID}, fx.fake.launched)
@@ -964,6 +1159,7 @@ func TestCheckin_RestartRefusedBesideItsReplacement(t *testing.T) {
 	require.Contains(t, resultOf(t, rc).Line, "stays handed to Watchman too")
 	fx.running(id, 1)
 
+	fx.nextSlot()
 	rc, err = fx.propose(context.Background(), "restart_session", args())
 	require.NoError(t, err)
 	assert.Equal(t, "failed", rc.Status)
@@ -1170,7 +1366,8 @@ func TestCheckin_StartFromTargetBuildsBrief(t *testing.T) {
 	assert.Positive(t, resultOf(t, rc).SessionID)
 
 	fx.fake.startErr = errors.New("host closed")
-	rc, err = fx.propose(context.Background(), "start_project_session", start)
+	arm(t, fx.d, "target", fx.goal)
+	rc, err = fx.propose(context.Background(), "start_project_session", map[string]any{"target_id": fx.goal})
 	require.NoError(t, err)
 	assert.Equal(t, "failed", rc.Status)
 	assert.Contains(t, rc.Error, "host closed")
@@ -1287,6 +1484,7 @@ func TestCheckin_MessageMarkedWatchmans(t *testing.T) {
 	}
 
 	require.NoError(t, fx.reg.SetTrust("watchman_agent_line", tools.SurfaceWatchman, tools.TrustAsk))
+	fx.nextSlot()
 	rc, err := fx.propose(context.Background(), "watchman_agent_line", map[string]any{"session_id": fx.in, "text": "then the docs"})
 	require.NoError(t, err)
 	require.Equal(t, "pending", rc.Status)

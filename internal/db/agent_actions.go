@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -183,6 +184,33 @@ func (db *DB) ListAgentActions(f AgentActionFilter) ([]AgentAction, error) {
 	rows, err := db.Query(q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("listing agent actions: %w", err)
+	}
+	defer rows.Close()
+	var out []AgentAction
+	for rows.Next() {
+		a, err := scanAgentAction(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scanning agent action: %w", err)
+		}
+		out = append(out, *a)
+	}
+	return out, rows.Err()
+}
+
+// AgentActionsOfTurn returns the turn's rows, oldest first.
+func (db *DB) AgentActionsOfTurn(ctx context.Context, turnID string) ([]AgentAction, error) {
+	return agentActionsOfTurn(ctx, db, turnID)
+}
+
+// AgentActionsOfTurnTx is AgentActionsOfTurn read inside tx.
+func AgentActionsOfTurnTx(ctx context.Context, tx *sql.Tx, turnID string) ([]AgentAction, error) {
+	return agentActionsOfTurn(ctx, tx, turnID)
+}
+
+func agentActionsOfTurn(ctx context.Context, q Querier, turnID string) ([]AgentAction, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+agentActionColumns+` FROM agent_actions WHERE turn_id = ? ORDER BY id`, turnID)
+	if err != nil {
+		return nil, fmt.Errorf("listing agent actions of turn %s: %w", turnID, err)
 	}
 	defer rows.Close()
 	var out []AgentAction
