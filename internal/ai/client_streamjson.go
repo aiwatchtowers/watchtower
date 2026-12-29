@@ -100,7 +100,7 @@ type StreamGate interface {
 // chatGated reports whether the run is a gated chat run with the chat
 // built-ins on: the chat set, its deny list and its pre-allowed names.
 func (c *Client) chatGated() bool {
-	return c.streamJSON && c.streamHooks.Gate != nil && ChatBuiltinsOn() && !c.browser && !c.browserProbe
+	return c.streamJSON && c.streamHooks.Gate != nil && ChatBuiltinsOn() && !c.noBuiltins
 }
 
 // ErrStreamJSONNoSandbox refuses a stream-json run without its file sandbox
