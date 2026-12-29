@@ -468,6 +468,35 @@ func TestWatchmanBoard_OwnerColumnStands(t *testing.T) {
 	})
 }
 
+// TestWatchmanUpdateTarget_ParentsOldColumnIgnored: the board does not show
+// the column a parent kept from when it was a leaf, so it holds no status.
+func TestWatchmanUpdateTarget_ParentsOldColumnIgnored(t *testing.T) {
+	fx := newGoalBoardFx(t)
+	cols := seedColumns(t, fx.d, fx.a)
+	child := db.SeedTestWorkbenchTarget(t, fx.d, fx.a, sql.NullInt64{Int64: fx.task, Valid: true}, "Parse dates")
+	fx.exec(t, `UPDATE targets SET status = 'in_progress', status_actor = 'agent' WHERE id = ?`, child)
+	fx.exec(t, `UPDATE targets SET board_column_id = ? WHERE id = ?`, cols["Code"], fx.task)
+	status, stored := targetColumn(t, fx.d, fx.task)
+	require.Equal(t, "in_progress", status)
+	require.Equal(t, cols["Code"], stored.Int64, "the column is still stored")
+	fx.applied(t, fx.checkin(), "update_target", map[string]any{"target_id": fx.task, "status": "todo"})
+	assert.Equal(t, "todo", fx.target(t, fx.task).Status)
+}
+
+// TestWatchmanUpdateTarget_ClosedStaysClosedAbove: a parent that was done
+// already and follows the rollup to dismissed is not finished by the call.
+func TestWatchmanUpdateTarget_ClosedStaysClosedAbove(t *testing.T) {
+	fx := newGoalBoardFx(t)
+	under := sql.NullInt64{Int64: fx.task, Valid: true}
+	finished, dropped := db.SeedTestWorkbenchTarget(t, fx.d, fx.a, under, "Finished"), db.SeedTestWorkbenchTarget(t, fx.d, fx.a, under, "Dropped")
+	db.SeedTestWorkbenchTarget(t, fx.d, fx.a, sql.NullInt64{Int64: fx.other, Valid: true}, "Keeps the docs open")
+	require.NoError(t, fx.d.UpdateTargetStatus(int(dropped), "dismissed"))
+	require.NoError(t, fx.d.UpdateTargetStatus(int(finished), "done"))
+	require.Equal(t, "done", fx.target(t, fx.task).Status)
+	fx.applied(t, fx.ownerTurn(), "update_target", map[string]any{"target_id": finished, "parent_id": fx.other})
+	assert.Equal(t, "dismissed", fx.target(t, fx.task).Status)
+}
+
 // TestWatchmanUpdateTarget_HardLimitTextRefused: no text either tool writes may
 // name an act that is the owner's.
 func TestWatchmanUpdateTarget_HardLimitTextRefused(t *testing.T) {

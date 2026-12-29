@@ -24,6 +24,7 @@ import (
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
+	"watchtower/internal/workbenchfolders"
 )
 
 // Access classifies what a tool does: a read never needs approval, a write
@@ -1829,13 +1830,16 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 	return r.finishTransition(id, from, "applied", string(resultJSON), "", fence)
 }
 
-// refusalOf makes the refusal (a ValidationError) of a check-in's write
-// permanent: the checks that only a check-in passes read Binding.Unattended,
-// which a Retry of the stored row does not have, so a Retry would do what the
-// check-in was refused. Any other failure keeps its Retry.
+// refusalOf makes the refusal (a ValidationError, or a session's, folder's or
+// agent's workbenchfolders.Refusal) of a check-in's write permanent: it is the
+// check-in's answer, not a card, and the checks that only a check-in passes
+// read Binding.Unattended, which a Retry of the stored row does not have, so a
+// Retry would do what the check-in was refused. A tool returns a refusal typed
+// for this; any other failure keeps its row for the owner.
 func refusalOf(b Binding, err error) error {
 	var verr *ValidationError
-	if b.Unattended && errors.As(err, &verr) {
+	var refusal *workbenchfolders.Refusal
+	if b.Unattended && (errors.As(err, &verr) || errors.As(err, &refusal)) {
 		return Permanent(err)
 	}
 	return err

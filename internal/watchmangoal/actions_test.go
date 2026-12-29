@@ -447,6 +447,23 @@ func TestWatchmanChatActions_StatusChangeFailsAfterTheWrite(t *testing.T) {
 	assert.Len(t, e.lines, 1, "queued once")
 }
 
+// TestAgentLine_ClosedSessionIsARefusal: the look right before the line is
+// queued refuses a session that left the chat's scope as the scope check does,
+// so a check-in's row is dismissed.
+func TestAgentLine_ClosedSessionIsARefusal(t *testing.T) {
+	e := newChatEnv(t)
+	exec(t, e.d, `DELETE FROM terminal_sessions WHERE id = ?`, e.session)
+	raw, err := json.Marshal(e.lineArgs())
+	require.NoError(t, err)
+	tool, ok := e.reg.Get(agentLineName)
+	require.True(t, ok)
+	_, err = tool.Execute(context.Background(), e.d, tools.Call{Args: raw, Binding: e.b})
+	var verr *tools.ValidationError
+	require.ErrorAs(t, err, &verr)
+	assert.Contains(t, verr.Msg, "is closed, or Watchman does not act for it")
+	assert.Empty(t, e.lines)
+}
+
 // TestWatchmanChatActions_DeletedBetweenTheCheckAndTheWrite: the writes
 // look again themselves, so a delete after the scope check leaves no row.
 func TestWatchmanChatActions_DeletedBetweenTheCheckAndTheWrite(t *testing.T) {

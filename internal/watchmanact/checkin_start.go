@@ -7,6 +7,7 @@ import (
 	"log"
 
 	"watchtower/internal/db"
+	"watchtower/internal/tools"
 )
 
 // StartForCheckin starts a session on target, a leaf, for a check-in turn, by
@@ -15,7 +16,9 @@ import (
 // look), and the goal, the outermost armed target over it, not landing, not
 // held and below its parallel_sessions; the day's cap and the retry rule hold,
 // the checkout is unattended. The brief is built here, never taken from the
-// caller. It returns the new session, or why nothing started.
+// caller. It returns the new session, or why nothing started: a
+// tools.ValidationError when the drive or runs refuses, any other error for a
+// read or a launch that failed.
 //
 // runs is why the check-in may start nothing now (its turn ended, the target
 // left its goal), nil while it may. It is asked again after the host's reads,
@@ -29,7 +32,7 @@ func StartForCheckin(ctx context.Context, d TwinDeps, workbenchID, target int64,
 		return 0, err
 	}
 	if root == 0 {
-		return 0, fmt.Errorf("target #%d is not handed to Watchman; report it", target)
+		return 0, driveRefusal("target #%d is not handed to Watchman; report it", target)
 	}
 	goal, err := t.outermostArmed(root)
 	if err != nil {
@@ -56,15 +59,21 @@ func StartForCheckin(ctx context.Context, d TwinDeps, workbenchID, target int64,
 		log.Printf("watchman: a check-in's start on target %d: %v", target, err)
 		return 0, fmt.Errorf("nothing started on target #%d: %w", target, ended)
 	case errors.Is(err, errStartStale):
-		return 0, fmt.Errorf("nothing started on target #%d: it moved meanwhile, try again: %w", target, err)
+		return 0, driveRefusal("nothing started on target #%d: it moved meanwhile, try again: %v", target, err)
 	case errors.Is(err, errNestedCap):
-		return 0, fmt.Errorf("nothing started on target #%d: held by the start limits, #%d had its starts of the day", target, root)
+		return 0, driveRefusal("nothing started on target #%d: held by the start limits, #%d had its starts of the day", target, root)
 	case started:
 		return sid, err // err: the session runs, its record could not be marked
 	case err != nil:
 		return 0, err
 	}
-	return 0, fmt.Errorf("nothing started on target #%d: it is no free task, or held by the start limits or a recent failure", target)
+	return 0, driveRefusal("nothing started on target #%d: it is no free task, or held by the start limits or a recent failure", target)
+}
+
+// driveRefusal is what the drive's rules answer, not a failure: the check-in's
+// row ends dismissed for it, and the next check-in may ask again.
+func driveRefusal(format string, args ...any) error {
+	return &tools.ValidationError{Msg: fmt.Sprintf(format, args...)}
 }
 
 // checkinStartHeld is why a check-in starts nothing on target under goal, in
@@ -73,24 +82,24 @@ func (t *Twin) checkinStartHeld(ctx context.Context, goal, target int64) error {
 	if landing, err := t.d.DB.WatchmanTargetBusy(goal); err != nil {
 		return err
 	} else if landing {
-		return fmt.Errorf("nothing started on target #%d: the final merge of #%d is under way", target, goal)
+		return driveRefusal("nothing started on target #%d: the final merge of #%d is under way", target, goal)
 	}
 	if held, err := t.d.DB.WatchmanDriveHeld(ctx, goal); err != nil {
 		return err
 	} else if held {
-		return fmt.Errorf("nothing started on target #%d: its starts wait for the owner", target)
+		return driveRefusal("nothing started on target #%d: its starts wait for the owner", target)
 	}
 	if t.d.LiveForTarget != nil {
 		if live, err := t.d.LiveForTarget(ctx, target, 0); err != nil {
 			return fmt.Errorf("reading the live sessions of target #%d: %w", target, err)
 		} else if len(live) > 0 {
-			return fmt.Errorf("nothing started on target #%d: session #%d already works on it", target, live[0])
+			return driveRefusal("nothing started on target #%d: session #%d already works on it", target, live[0])
 		}
 	}
 	if held, err := t.leafHeld(ctx, goal, target); err != nil {
 		return err
 	} else if held {
-		return fmt.Errorf("nothing started on target #%d: a session has it or its group, or its merge or handover is under way or waits for the owner", target)
+		return driveRefusal("nothing started on target #%d: a session has it or its group, or its merge or handover is under way or waits for the owner", target)
 	}
 	return nil
 }

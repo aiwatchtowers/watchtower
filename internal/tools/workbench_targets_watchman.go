@@ -192,8 +192,8 @@ func finishes(t *db.Target, a updateTargetArgs, move *columnMove) bool {
 
 // withGoalRollup runs a goal chat's board write in tx and refuses what its
 // status rollup (PROJ-05) did to the targets above it, so the caller's
-// transaction rolls back: a target it closed, if only until a later step of
-// the same write, and in a check-in a target it moved whose last move was the
+// transaction rolls back: an open target it closed, if only until a later step
+// of the same write, and in a check-in a target it moved whose last move was the
 // owner's (that would empty his block too) or that stood in a column (which
 // the move clears). It reads the status history the write left, not a copy of
 // the rollup's rules. A refusal is permanent: a Retry of the row would not be
@@ -218,7 +218,7 @@ func withGoalRollup(ctx context.Context, tx *sql.Tx, b Binding, target int64, wr
 	if err := write(); err != nil {
 		return err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT h.target_id, h.to_status,
+	rows, err := tx.QueryContext(ctx, `SELECT h.target_id, h.from_status, h.to_status,
 			COALESCE((SELECT p.actor = ? AND p.from_status IS NOT NULL FROM target_status_history p
 				WHERE p.target_id = h.target_id AND p.id <= ? ORDER BY p.id DESC LIMIT 1), 0)
 		FROM target_status_history h
@@ -230,9 +230,9 @@ func withGoalRollup(ctx context.Context, tx *sql.Tx, b Binding, target int64, wr
 	defer rows.Close()
 	for rows.Next() {
 		var id int64
-		var to string
+		var from, to string
 		var owners bool
-		if err := rows.Scan(&id, &to, &owners); err != nil {
+		if err := rows.Scan(&id, &from, &to, &owners); err != nil {
 			return fmt.Errorf("reading what the write moved: %w", err)
 		}
 		if b.Unattended && owners {
@@ -241,7 +241,7 @@ func withGoalRollup(ctx context.Context, tx *sql.Tx, b Binding, target int64, wr
 		if columned[id] {
 			return Permanent(inColumn(id))
 		}
-		if closedStatus(to) {
+		if closedStatus(to) && !closedStatus(from) {
 			return Permanent(&ValidationError{Msg: fmt.Sprintf("this would make target #%d %s; Watchman cannot finish a task", id, to)})
 		}
 	}
@@ -328,8 +328,9 @@ func goalParent(ctx context.Context, q db.Querier, b Binding, parent int64) erro
 
 // ownerWordStands refuses a check-in's change of status or block where the
 // owner had the last word on t: its last move is his, he took a block off it
-// (db.PlanReleased's mark, which outlives later moves), or it stands in a
-// column (inColumn). The targets above t are withGoalRollup's.
+// (db.PlanReleased's mark, which outlives later moves), or it is a leaf that
+// stands in a column (inColumn, leavesInColumns). The targets above t are
+// withGoalRollup's.
 func ownerWordStands(ctx context.Context, q db.Querier, t *db.Target, a updateTargetArgs) error {
 	if a.Status == "" && a.Blocked == nil && !a.clearBlocked {
 		return nil
@@ -337,7 +338,8 @@ func ownerWordStands(ctx context.Context, q db.Querier, t *db.Target, a updateTa
 	var moved, released, columned bool
 	if err := q.QueryRowContext(ctx, `SELECT
 			COALESCE((SELECT actor = ? AND from_status IS NOT NULL FROM target_status_history WHERE target_id = t.id ORDER BY id DESC LIMIT 1), 0),
-			blocked_by_plan = 0 AND blocked_plan_line != '' AND blocked_who = '', board_column_id IS NOT NULL
+			blocked_by_plan = 0 AND blocked_plan_line != '' AND blocked_who = '',
+			board_column_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM targets c WHERE c.parent_id = t.id)
 		FROM targets t WHERE id = ?`, db.ActorOwner, t.ID).Scan(&moved, &released, &columned); err != nil {
 		return fmt.Errorf("reading who moved target %d: %w", t.ID, err)
 	}

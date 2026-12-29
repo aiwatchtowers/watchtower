@@ -26,6 +26,7 @@ import (
 	"watchtower/internal/watchmanact"
 	"watchtower/internal/watchmangoal"
 	"watchtower/internal/workbenchfiles"
+	"watchtower/internal/workbenchfolders"
 	"watchtower/internal/workbenchgit"
 )
 
@@ -791,7 +792,154 @@ func TestCheckin_CloseRunChanged(t *testing.T) {
 			rc, err := fx.propose(context.Background(), "close_session", map[string]any{"session_id": fx.in})
 			require.NoError(t, err)
 			assert.Equal(t, "failed", rc.Status)
-			assert.Contains(t, rc.Error, "meanwhile")
+			assert.Contains(t, rc.Error, "it was restarted or stopped meanwhile")
+			assert.NotEmpty(t, fx.action(rc.ActionID).DismissedAt, "a refusal is no card")
+			assert.Empty(t, fx.fake.stops)
+			assert.Empty(t, fx.fake.closes)
+			mark, gone := fx.mark(fx.in)
+			assert.Empty(t, mark)
+			assert.False(t, gone)
+		})
+	}
+}
+
+// TestCheckin_RefusalIsNoCard: what a check-in is refused once its row exists
+// is the check-in's answer: the row is failed and dismissed. The owner's own
+// call refused the same way keeps its row as it was, with the same words.
+func TestCheckin_RefusalIsNoCard(t *testing.T) {
+	session := func(fx *checkinFx) map[string]any { return map[string]any{"session_id": fx.in} }
+	message := func(fx *checkinFx) map[string]any {
+		return map[string]any{"session_id": fx.in, "text": "run the billing tests"}
+	}
+	stopped := func(fx *checkinFx) { delete(fx.fake.runs, fx.in) }
+	restarted := func(fx *checkinFx) {
+		fx.fake.launch = map[int64]uint64{fx.in: 9}
+	}
+	gone := &workbenchfolders.Refusal{Code: workbenchfolders.CodeFolderRemoved, Detail: "the folder was removed."}
+	unguarded := &workbenchfolders.Refusal{Code: workbenchfolders.CodeAgentUnguarded, Detail: "nothing checks this agent."}
+	for name, c := range map[string]struct {
+		tool string
+		set  func(fx *checkinFx)
+		args func(fx *checkinFx) map[string]any
+		want string
+	}{
+		"close, running sub-sessions": {"close_session", func(fx *checkinFx) {
+			child := newSession(t, fx.d, fx.wb, "billing-tests", fx.goal)
+			exec(t, fx.d, `UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?`, fx.in, child)
+			fx.running(child, 1)
+		}, session, "has running sub-sessions"},
+		"close, restarted at the stop": {"close_session", restarted, session, "nothing was cleaned: it was restarted meanwhile"},
+		"stop, not running":            {"stop_session", stopped, session, "is not running"},
+		"stop, restarted":              {"stop_session", restarted, session, "was restarted meanwhile; not stopped"},
+		"restart, restarted":           {"restart_session", restarted, session, "was restarted meanwhile; not stopped"},
+		"restart, its parent is being removed": {"restart_session", func(fx *checkinFx) {
+			parent := newSession(t, fx.d, fx.wb, "billing-lead", fx.goal)
+			exec(t, fx.d, `UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?`, parent, fx.in)
+			_, err := fx.d.MarkTerminalDeleteRequested(context.Background(), parent, stamp(time.Now()))
+			require.NoError(t, err)
+		}, session, "is being removed; nothing was stopped"},
+		"restart, the folder is refused": {"restart_session", func(fx *checkinFx) { fx.fake.folderErr = gone }, session,
+			"nothing was stopped"},
+		"restart, the agent is refused": {"restart_session", func(fx *checkinFx) { fx.fake.agentErr = unguarded }, session,
+			"nothing was stopped"},
+		"message, not running": {"message_session", stopped, message, "is not running"},
+		"line, not running":    {"watchman_agent_line", stopped, message, "is not running"},
+		"answer, answered meanwhile": {"answer_ask", func(fx *checkinFx) {
+			fx.fake.probe = func(at string) {
+				if at == "answer" {
+					exec(t, fx.d, `UPDATE owner_asks SET status = 'answered', answer = '{"note":"mine"}', answered_at = ?`, stamp(time.Now()))
+				}
+			}
+		}, func(fx *checkinFx) map[string]any {
+			return map[string]any{"ask_id": newAsk(t, fx.d, fx.wb, fx.in, "Which?", "pick"), "answer": map[string]any{"note": "yes"}}
+		}, "was answered meanwhile; yours was not stored"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := newCheckinFx(t)
+			args := c.args(fx)
+			c.set(fx)
+			rc, err := fx.propose(context.Background(), c.tool, args)
+			require.NoError(t, err)
+			require.Equal(t, "failed", rc.Status)
+			assert.Contains(t, rc.Error, c.want)
+			assert.NotEmpty(t, fx.action(rc.ActionID).DismissedAt, "a refusal is no card")
+			assert.Empty(t, fx.fake.stops)
+			assert.Empty(t, fx.fake.closes)
+			assert.Empty(t, fx.fake.startIns)
+			own := newCheckinFx(t)
+			args = c.args(own)
+			c.set(own)
+			rc2, err := own.callGoal(own.reg, c.tool, args)
+			require.NoError(t, err)
+			require.Equal(t, "failed", rc2.Status)
+			assert.Equal(t, rc.Error, rc2.Error, "the owner reads the same words")
+			assert.Empty(t, own.action(rc2.ActionID).DismissedAt, "his own refused call stays as it was")
+		})
+	}
+}
+
+// TestCheckin_FailureKeepsItsRow: what could not be read or done is no
+// refusal: its row waits for the owner.
+func TestCheckin_FailureKeepsItsRow(t *testing.T) {
+	for name, c := range map[string]struct {
+		tool string
+		set  func(f *fakeSessions)
+	}{
+		"stop, the host is lost":           {"stop_session", func(f *fakeSessions) { f.stopErr = errors.New("the host is closed") }},
+		"restart, the folder is not read":  {"restart_session", func(f *fakeSessions) { f.folderErr = errors.New("disk I/O error") }},
+		"restart, the agent check is lost": {"restart_session", func(f *fakeSessions) { f.agentErr = errors.New("disk I/O error") }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := newCheckinFx(t)
+			c.set(fx.fake)
+			rc, err := fx.propose(context.Background(), c.tool, map[string]any{"session_id": fx.in})
+			require.NoError(t, err)
+			require.Equal(t, "failed", rc.Status)
+			assert.Empty(t, fx.action(rc.ActionID).DismissedAt)
+			assert.Empty(t, fx.fake.stops)
+		})
+	}
+}
+
+// TestCheckin_CloseLookUnreadIsNoCard: a check-in's look at a session it would
+// close ends the same way whatever could not be read, before the stop or
+// before the cleanup of one that did not run: failed, dismissed, the reason on
+// the row, nothing touched.
+func TestCheckin_CloseLookUnreadIsNoCard(t *testing.T) {
+	for name, c := range map[string]struct {
+		look int // the CloseReady call the read fails at
+		host bool
+		want string
+	}{
+		"work, before the stop":     {1, false, "#%d was not stopped: "},
+		"host, before the stop":     {1, true, "#%d was not stopped: "},
+		"work, before the clean-up": {2, false, "#%d was not running and was not cleaned up: "},
+		"host, before the clean-up": {2, true, "#%d was not running and was not cleaned up: "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := newCheckinFx(t)
+			if c.look == 2 {
+				delete(fx.fake.runs, fx.in)
+			}
+			looks := 0
+			fx.fake.probe = func(at string) {
+				if at != "close_ready" {
+					return
+				}
+				if looks++; looks != c.look {
+					return
+				}
+				if c.host {
+					fx.fake.runErr = errors.New("the host is closed")
+				} else {
+					fx.fake.closeReadyErr = errors.New("git is busy")
+				}
+			}
+			rc, err := fx.propose(context.Background(), "close_session", map[string]any{"session_id": fx.in})
+			require.NoError(t, err)
+			require.Equal(t, "failed", rc.Status)
+			assert.Contains(t, rc.Error, fmt.Sprintf(c.want, fx.in))
+			assert.NotEmpty(t, fx.action(rc.ActionID).DismissedAt)
 			assert.Empty(t, fx.fake.stops)
 			assert.Empty(t, fx.fake.closes)
 			mark, gone := fx.mark(fx.in)

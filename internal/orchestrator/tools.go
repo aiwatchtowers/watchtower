@@ -394,7 +394,14 @@ func goalWriteTool[T any](name, description string, deps ToolDeps, check func(*T
 // notFound is a session, target or ask the chat's project does not have;
 // another project's is not found either.
 func notFound(what string, id int64) error {
-	return &tools.ValidationError{Msg: fmt.Sprintf("there is no %s #%d in this project", what, id)}
+	return refusedf("there is no %s #%d in this project", what, id)
+}
+
+// refusedf is a refusal in the tool's own words, never a failed read or act: a
+// check-in's row ends dismissed for it (tools.refusalOf), the owner's own call
+// reads the same words as before.
+func refusedf(format string, args ...any) error {
+	return &tools.ValidationError{Msg: fmt.Sprintf(format, args...)}
 }
 
 // checkHardLimit is the hard-limit check every Watchman chat tool shares.
