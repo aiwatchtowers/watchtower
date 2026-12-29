@@ -248,7 +248,8 @@ func TestSnoozeEnds_FollowsCurrentRules(t *testing.T)
 func TestPurge02_InboxRulesLoseTheAccount(t *testing.T)
 // accounts 1 and 11; a rule only of account 1 is deleted, a shared one keeps the rest and gets a new label, one with no names and one with broken JSON stay;
 // the revision goes up each time, so a save from an older screen is refused, also with no saved rules; items are matched again; a second run changes no rule;
-// Google and mail channels; an address only the wiped mailbox has goes, one another mailbox has too stays, in any letter case
+// Google and mail channels; an address no other mailbox has goes, one another mailbox has stays, in any letter case;
+// a rule with the address saved between the two passes, and with the messages already deleted, goes too
 func TestInboxWriters_AreAllDecided(t *testing.T)
 // reads the Go sources: every INSERT or UPDATE of inbox_items is in a list that says "matches" or why it need not; a new writer fails it
 func TestAOH_InboxMessageSendersAreRemapped(t *testing.T) // mentions and unlisted_messages
