@@ -209,17 +209,38 @@ final class ComposedTextRedrawTests: XCTestCase {
         XCTAssertEqual(intent, "Note milk")
     }
 
-    /// An Intent nobody typed into is not written as its page goes: it may
-    /// have been changed elsewhere meanwhile.
-    func testAPageLeftUntouchedKeepsANewerIntent() async throws {
+    /// The caret in the Intent is not typing: an Intent changed elsewhere
+    /// meanwhile (an agent, an approved proposal) is never written over.
+    func testClosingAPageNobodyTypedInKeepsANewerIntent() async throws {
+        try await checkANewerIntentStays { _, content in
+            content.rootView = AnyView(Text("Another page"))
+            self.settle(content)
+        }
+    }
+
+    func testSwitchingTheTabOfAPageNobodyTypedInKeepsANewerIntent() async throws {
+        try await checkANewerIntentStays { page, _ in try self.press("Links", in: page.window) }
+    }
+
+    func testLeavingAnIntentNobodyTypedInKeepsANewerOne() async throws {
+        try await checkANewerIntentStays { page, _ in XCTAssertTrue(page.window.makeFirstResponder(nil)) }
+    }
+
+    private func checkANewerIntentStays(_ leave: (IntentPage, NSHostingView<AnyView>) throws -> Void) async throws {
         let page = try await intentPage()
         defer { page.close() }
         let content = try XCTUnwrap(page.window.contentView as? NSHostingView<AnyView>)
-        _ = try await page.manager.dbPool.write { [id = page.target.id] in
-            try $0.execute(sql: "UPDATE targets SET intent = 'Newer' WHERE id = ?", arguments: [id])
+        let view = try composing("x", in: page.window) { $0.string == "Note" }
+        view.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertEqual(view.string, "Note")
+        let changed = try await page.manager.dbPool.write { [id = page.target.id] db -> Target? in
+            try db.execute(sql: "UPDATE targets SET intent = 'Newer' WHERE id = ?", arguments: [id])
+            return try TargetQueries.fetchByID(db, id: id)
         }
-        content.rootView = AnyView(Text("Another page"))
+        content.rootView = page.draw(try XCTUnwrap(changed))
         settle(content)
+        XCTAssertTrue(page.window.firstResponder === view, "the same page, the caret still in it")
+        try leave(page, content)
         await writesRun(page)
         let intent = try await page.storedIntent()
         XCTAssertEqual(intent, "Newer")
@@ -270,6 +291,8 @@ final class ComposedTextRedrawTests: XCTestCase {
         let manager: DatabaseManager
         let path: String
         let theme: Theme
+        /// The page as its host draws it for the target's current row.
+        let draw: @MainActor (Target) -> AnyView
 
         @MainActor
         func close() {
@@ -317,12 +340,13 @@ final class ComposedTextRedrawTests: XCTestCase {
         let target = try XCTUnwrap(stored)
         let viewModel = TargetsViewModel(dbManager: manager, cliRunner: FakeCLIRunner(), tower: manager.fakeTower)
         let theme = Theme()
-        let (window, _) = host(Box(), height: 1400) { _ in
+        let draw: @MainActor (Target) -> AnyView = { target in
             AnyView(TargetDetailView(target: target, viewModel: viewModel).environment(appState)
                 .background(ThemeProbe(theme: theme)))
         }
+        let (window, _) = host(Box(), height: 1400) { _ in draw(target) }
         return IntentPage(window: window, target: target, viewModel: viewModel, appState: appState, manager: manager,
-                          path: path, theme: theme)
+                          path: path, theme: theme, draw: draw)
     }
 
     /// The phrase replaces the answer with a blank: the card was complete only

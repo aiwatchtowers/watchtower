@@ -1829,9 +1829,13 @@ struct TargetDetailView: View {
         let (typed, saved, page) = (editingIntent, target, appState.targetPageBrainstorm)
         guard trimmed != saved.intent else {
             // The owner went back to the stored words.
+            settledIntent = typed
             page.intentSaved(saved.id)
             return
         }
+        // Nothing typed: the difference is an Intent changed elsewhere meanwhile. Words a failed
+        // Brainstorm save kept are still the owner's.
+        guard typed != settledIntent || page.unsavedIntent(for: saved) != nil else { return }
         Task {
             // Saved after all: what a failed Brainstorm save kept is stale.
             if await viewModel.updateIntent(saved, to: trimmed) {
