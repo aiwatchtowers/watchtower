@@ -683,9 +683,10 @@ const slackInboxTriggers = "('mention','dm','thread_reply','reaction','stream','
 // per-kind column, a Slack namespaced column's "<account>:" prefix, a mail
 // or Slack inbox source key, an event's calendar account (@calendar_account)
 // or a learned rule's scope key (@learned_rule_scope). A row with no account
-// logs none (NULL and an empty source) and ships under the no-account tag; a
-// row that should name one and does not logs UnresolvedSource. Mail kinds
-// are logged as the purge source names: gmail → google.
+// (under ZeroIsNone a zero id too) logs none (NULL and an empty source) and
+// ships under the no-account tag; a row that should name one and does not
+// logs UnresolvedSource. Mail kinds are logged as the purge source names:
+// gmail → google.
 func accountExprs(s TableSpec, ref string) (id, source string) {
 	a := s.Account
 	if a == nil {
@@ -733,6 +734,9 @@ func accountExprs(s TableSpec, ref string) (id, source string) {
 	case strings.HasPrefix(a.Source, "@") && a.IDColumn != "":
 		kind := col(strings.TrimPrefix(a.Source, "@"))
 		id = col(a.IDColumn)
+		if a.ZeroIsNone {
+			id = fmt.Sprintf("NULLIF(%s, 0)", id)
+		}
 		source = fmt.Sprintf("(CASE %[1]s WHEN 'gmail' THEN 'google' ELSE COALESCE(%[1]s, '') END)", kind)
 	case a.Source != "" && a.IDColumn != "":
 		id, source = col(a.IDColumn), "'"+purgeSource(a.Source)+"'"

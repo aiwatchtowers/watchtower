@@ -8,7 +8,7 @@ You may prefer Codex for some tasks, or run both on one board. A session's agent
 
 ## How it works
 
-**Settings → System → Workbench → Default Agent** picks the agent for a plain new session, **Work on It** and a session started from the iPhone. The new-session menus list each agent and can start the other one. An agent that is not installed shows "(not installed)" and is disabled. Codex rows carry a **Codex** tag.
+**Settings → System → Workbench → Default Agent** picks the agent for a plain new session, **Work on It** and a session started from the iPhone. The new-session menus list each agent and can start any installed one. An agent that is not installed shows "(not installed)" and is disabled. Codex rows carry a **Codex** tag.
 
 When Watchtower sets up a workbench and finds Codex, it also sets up the Codex part: the same skill in `.agents/skills`, and trust for Watchtower's hooks, asked from Codex itself.
 

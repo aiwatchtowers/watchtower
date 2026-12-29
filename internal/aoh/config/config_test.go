@@ -188,6 +188,10 @@ func seedPrimary(t *testing.T, w *world) {
 	daily := automation(t, m.d, m.env.WorkspaceDir, "daily", "")
 	exec(t, m.d, `INSERT INTO inbox_folder_routes (automation_id, folder_id) VALUES (?, 11)`, daily)
 	exec(t, m.d, `UPDATE inbox_folder_state SET revision = 7 WHERE id = 1`)
+	exec(t, m.d, `INSERT INTO inbox_rules (rule_key, action, senders, channels, projects, kinds, label, origin, position, created_at)
+		VALUES ('r1', 'top', '["1:UB","lead@example.com"]', '["1:C2"]', '["jira:DEMO"]', '["dm"]', 'My lead first', 'words', 0, '2026-12-01T00:00:00Z')`)
+	exec(t, m.d, `UPDATE inbox_setup SET state = 'rules', words = 'my lead first', revision = 3, fresh_start = 'done',
+		fresh_start_at = 1767607200, updated_at = '2026-12-01T00:00:00Z' WHERE id = 1`)
 	exec(t, m.d, `INSERT INTO notification_routes (kind_id, mac, phone, updated_at) VALUES ('agent.ask', 1, 0, '2026-12-01T00:00:00Z')`)
 	exec(t, m.d, `INSERT INTO notification_settings (id, paused_phone, quiet_enabled, phone_mode, reminder_minutes, updated_at, quiet_tz) VALUES (1, 1, 1, 'always', 10, '2026-12-01T00:00:00Z', 'Europe/Kyiv')`)
 }
@@ -224,6 +228,12 @@ func TestAOHConfigRecordCarriesEveryConfigTable(t *testing.T) {
 	require.Equal(t, int64(10), one[int64](t, a.d, `SELECT parent_id FROM inbox_folders WHERE slug = 'deep'`))
 	require.Equal(t, int64(11), one[int64](t, a.d, `SELECT folder_id FROM inbox_folder_routes WHERE automation_id = ?`, daily))
 	require.Equal(t, int64(7), one[int64](t, a.d, `SELECT revision FROM inbox_folder_state`))
+	require.JSONEq(t, `["2:UB","lead@example.com"]`, one[string](t, a.d, `SELECT senders FROM inbox_rules WHERE rule_key = 'r1'`), "a rule's senders map to this host's account; a mail address passes")
+	require.JSONEq(t, `["2:C2"]`, one[string](t, a.d, `SELECT channels FROM inbox_rules WHERE rule_key = 'r1'`))
+	require.Equal(t, `["jira:DEMO"]|["dm"]|top|My lead first|words`, one[string](t, a.d, `SELECT projects || '|' || kinds || '|' || action || '|' || label || '|' || origin FROM inbox_rules WHERE rule_key = 'r1'`))
+	require.Equal(t, "rules|my lead first|3|done|1767607200", one[string](t, a.d, `SELECT state || '|' || words || '|' || revision || '|' || fresh_start || '|' || fresh_start_at FROM inbox_setup WHERE id = 1`),
+		"the AOH learns the setup and the moment of the fresh start from the Mac")
+	require.Equal(t, 1, one[int](t, a.d, `SELECT COUNT(*) FROM inbox_setup`))
 	require.Equal(t, 0, one[int](t, a.d, `SELECT phone FROM notification_routes WHERE kind_id = 'agent.ask'`))
 	require.Equal(t, "always", one[string](t, a.d, `SELECT phone_mode FROM notification_settings WHERE id = 1`))
 	require.Equal(t, 10, one[int](t, a.d, `SELECT reminder_minutes FROM notification_settings WHERE id = 1`))

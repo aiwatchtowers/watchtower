@@ -117,7 +117,8 @@ func (db *DB) GetEmailAccount(id int64) (EmailAccount, error) {
 
 // DeleteEmailAccount removes a connected mailbox; its imap_messages rows cascade.
 // The counts of its threads the local model failed at in ideas, whose items
-// start with the thread's ref tag (imap:<account>:<message>), go with it.
+// start with the thread's ref tag (imap:<account>:<message>), go with it,
+// and so does what the fresh start remembered of its mail (inbox_fresh_seen).
 func (db *DB) DeleteEmailAccount(id int64) error {
 	tx, err := db.Begin()
 	if err != nil {
@@ -127,6 +128,9 @@ func (db *DB) DeleteEmailAccount(id int64) error {
 	lo, hi := prefixRange(fmt.Sprintf("imap:%d:", id))
 	if _, err := tx.Exec(`DELETE FROM ai_local_state WHERE tag = 'ideas.digest_email' AND item >= ? AND item < ?`, lo, hi); err != nil {
 		return fmt.Errorf("deleting the local model state of email account %d: %w", id, err)
+	}
+	if err := deleteFreshSeenTx(tx, "imap", id); err != nil {
+		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM email_accounts WHERE id = ?`, id); err != nil {
 		return fmt.Errorf("deleting email account %d: %w", id, err)

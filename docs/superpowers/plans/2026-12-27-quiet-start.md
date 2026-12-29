@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** approved by the owner (ask #3274), screen 13 with it. **Task 17 was rewritten after that**, for the new §4.1 (approved, ask #1585): its own approval is the ask chain that starts at #1592, and no code of Task 17 is written before it.
+**Status:** approved by the owner (ask #3274, screen 13 with it; the changes of 2026-12-28 to the migration rules and Tasks 1, 11 and 20, ask #1575; Task 17 as rewritten for the new §4.1, ask #1594).
 
 **Goal:** A new user sees only what is theirs: the Inbox is set up from their own words, unused modules look the same everywhere, a target is created as written, and help is one press away.
 
@@ -10,12 +10,14 @@
 
 **Tech Stack:** Go 1.26, SQLite (goose, SQLCipher), SwiftUI macOS 14+ with GRDB (`WatchtowerDesktop/`), the generated `WatchtowerInterface/` package, `WatchtowerKit/`, SwiftUI iOS 17+ (`WatchtowerMobile/`).
 
-**Spec:** [docs/superpowers/specs/2026-12-27-quiet-start-design.md](../specs/2026-12-27-quiet-start-design.md) (approved, ask #3271; §4.1 as rewritten for Task 17, ask #1585). Design and mockups, screens 1–13: [quiet-start](../../design/mockups/quiet-start/design.md). Section numbers (§), P, C and D numbers below are the spec's.
+**Spec:** [docs/superpowers/specs/2026-12-27-quiet-start-design.md](../specs/2026-12-27-quiet-start-design.md) (approved, ask #3271; the changes after Task 1's brainstorm, ask #1565; §4.1 as rewritten for Task 17, ask #1585). Design and mockups, screens 1–13: [quiet-start](../../design/mockups/quiet-start/design.md). Section numbers (§), P, C and D numbers below are the spec's.
 
 ## Global Constraints
 
 - UI words are copied verbatim from the spec and the mockup. Repo text and UI strings are in English.
-- One migration, Task 1. No other task adds one. If its number is taken at merge time, renumber it.
+- One migration file, Task 1. No other task adds one. Its number is one above the highest in `origin/main`, in the umbrella and in every open PR: 00274 is in `main` (PR #1359, merged 2026-12-28), so today it is 00275. Task 1 merges `origin/main` into its branch before it writes the file, so 00274 is there first. It is checked before Task 1 merges into the umbrella and again before the umbrella's PR.
+- **Lower numbers go into `main` first.** goose refuses a database where a lower number appears after a higher one was applied, and the app then does not open. So while an open PR holds a number below the umbrella's, the umbrella does not merge: that PR merges first or is renumbered above. A gap in the numbers is harmless. The same holds for test databases: when a lower number reaches the umbrella from `main`, they are made again.
+- A column found missing later goes into that same file, with `schema.sql`, the snapshots and the AOH declarations, in the task that needs it, and only until the umbrella is in `main`. goose does not replay a file, so every test database that already ran it is made again. Others learn it from git: the merge commit into the umbrella is then named `quiet start TNN: <title> (migration changed)`, and whoever merges the umbrella into a task branch and sees that name deletes their test databases. Go and Swift unit tests make theirs on every run and need nothing.
 - At most 20 rules: "Up to 20 rules. Remove 2 to go on" (the number is how many are too many). Nothing is dropped silently.
 - Only triggers in `db.InboxFeedTriggers` are matched. No rule ever touches an approval, a reminder or an agent question.
 - `inbox_last_processed_ts` is never written by the fresh start.
@@ -89,10 +91,10 @@ Compare the list with `.github/workflows/*.yml` before the first gate: the workf
 
 ### Task 1: The migration
 
-**Depends on:** none. **Weight:** hard. **Covers:** §1.1, §2.2 (first bullet), P16, P18 (first half).
+**Depends on:** none. **Weight:** hard. **Covers:** §1.1, §2.2 (first two bullets), P16, P18 (first half), P18a (migration).
 
 **Files:**
-- Create: `internal/db/migrations/00274_quiet_start.sql`, `internal/db/quiet_start_migration_test.go`
+- Create: `internal/db/testdata/module_output_cases.json`, `internal/db/migrations/00275_quiet_start.sql` (the number by the rule in Global Constraints), `internal/db/quiet_start_migration_test.go`
 - Modify: `internal/db/schema.sql`, `internal/db/db_test.go` (`TestAllTablesExist`), `internal/aoh/journal/tables.go`, `account.go`, `internal/aoh/config/{publish,apply}.go`, `internal/db/account_purge_steps.go`, `calendar_accounts.go` (`DeleteCalendarAccount`), `email_accounts.go` (`DeleteEmailAccount`)
 - Regenerate: schema golden, `WatchtowerDesktop/Tests/Support/TestDatabase+Schema.swift`, AOH golden rows
 - Test: also `internal/aoh/journal/tables_test.go`, `account_purge_steps_test.go`
@@ -106,15 +108,15 @@ Follow the `add-migration` skill. Only new tables and `ADD COLUMN`, so no table 
 | `workbench` | `projects` |
 | `watchman` | `watchman_arming` or `watchman_workbenches` |
 | `meetings` | `calendar_events` or `meeting_transcripts` |
-| `catch-up` | `catchup_recaps` |
-| `digests` | `digests` or `stream_digests` |
-| `people` | `people_cards` |
-| `memory` | `memory_nodes` |
+| `catch-up` | `catchup_recaps` with `status = 'ready'` and a non-empty `topics`, `decisions`, `meetings` or `needs_you` in `body_json` (JSON that is not valid counts as empty, here and in `topics_json`) |
+| `digests` | `digests` with a non-empty `summary`, or `stream_digests` with a non-empty array in `topics_json` |
+| `people` | `people_cards` with `status = 'active'` |
+| `memory` | `memory_nodes` with `type != 'entity'` |
 | `statistics` | `messages` |
 | `tracks` | `tracks` |
-| `morning-brief`, `idea-finder`, `track-my-threads` | `automation_outputs` or a succeeded `automation_runs` row of that built-in; Morning brief also `briefings`, Idea finder also `ideas` |
+| `morning-brief`, `idea-finder`, `track-my-threads` | `automation_outputs` of that built-in; Morning brief also `briefings` or a `day_plan_items` row with `source_type NOT IN ('manual', 'calendar')`, Idea finder also `ideas` with `source = 'mined'`, Track my threads also `tracks` with `origin = 'auto'`. A succeeded run alone does not count |
 
-Task 11 reads the same table to set the mark later.
+Task 11 reads the same table to set the mark later. The conditions are written once in SQL here and once in Swift there, so both are tested on one file, `module_output_cases.json`: each case has a name, the rows to insert and the full list of modules they set up. A JSON column is read only behind `json_valid`, because SQLite's JSON functions fail on broken text and would fail the whole migration.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -126,21 +128,32 @@ func TestQuietStart_UsedDatabase(t *testing.T)
 //   inbox_items row; briefings row; automation_outputs kind inbox; owner folder.
 // An automation_outputs row of kind report alone gives "none"
 func TestQuietStart_ModulesWithOutputAreSetUp(t *testing.T)
-// one subtest per module id: output present → set_up_at not NULL; the other eleven stay unset
+// the positive cases of module_output_cases.json, one for EACH source in the table above, not one per module
+// (watchman_arming and watchman_workbenches, calendar_events and meeting_transcripts, each of the four recap lists,
+// digests and stream_digests, automation_outputs of each built-in, briefings, day_plan_items, ideas, auto tracks).
+// The set of modules is compared whole: usually one; an auto track gives tracks and track-my-threads,
+// a watchman_workbenches row gives watchman and workbench, because it needs a projects row
+func TestQuietStart_AttemptsAreNotOutput(t *testing.T)
+// the negative cases of the same file; the listed module is not set up: a building, a failed and a ready but empty recap (catch-up);
+// an insufficient_data card (people); an owner idea and a chat-born one (idea-finder); a custom track
+// (track-my-threads; the tracks module is set up by it); a day plan with no items and one with only manual and calendar items
+// (morning-brief); entity nodes only (memory); a digest with no summary and a stream digest with no topics (digests); a succeeded run with no output (each of the three built-ins).
+// Broken JSON in body_json and in topics_json: the migration succeeds, catch-up and digests are not set up,
+// and a good row beside the broken one still counts
 func TestPurge02_FreshSeenGoesWithItsAccount(t *testing.T)
 // two google accounts, a caldav and an imap account: deleting one removes only its rows
 func TestAOH_FreshSeenAndRulesAreRemapped(t *testing.T)
 // a caldav event's ref and account_id, and a rule's senders and channels, map to the host's account ids
 ```
 
-Rows are inserted at version 273 and then migrated, as the existing migration tests do.
+Rows are inserted at the version before this file and then migrated, as the existing migration tests do. The tests hold the file's number in one constant and take the version before it from the embedded list, so renumbering changes the file name and that constant only.
 
 - [ ] **Step 2:** Run `go test ./internal/db/ ./internal/aoh/... -run 'QuietStart|Purge02|AOH'`. Expected: FAIL, no such table.
 - [ ] **Step 3:** Write the migration and declare every table: `inbox_rules`, `inbox_setup` class Config; `inbox_fresh_seen` class Journal with its account by `@source` and `ref` by `@calendar_id`; `module_state` HostLocal. The JSON arrays of `inbox_rules` need a remap of each element: add a rule beside `@learned_rule_scope` in `account.go`, reusing its Slack id mapping; mail addresses and `kinds` pass unchanged.
-- [ ] **Step 4:** Regenerate: `go test ./internal/db/ -run 'TestSchemaGolden|TestDesktopTestSchema' -update`. Then run `go test ./internal/db/ ./internal/aoh/... ./internal/inboxfeed/`. Expected: PASS. If `internal/aoh/journal/automation_runs_rebuild_test.go` fails, let it replay 00274; its assertions stay.
+- [ ] **Step 4:** Regenerate: `go test ./internal/db/ -run 'TestSchemaGolden|TestDesktopTestSchema' -update`. Then run `go test ./internal/db/ ./internal/aoh/... ./internal/inboxfeed/`. Expected: PASS. If `internal/aoh/journal/automation_runs_rebuild_test.go` fails, let it replay the new file; its assertions stay.
 - [ ] **Step 5:** Commit `feat(db): quiet start tables`.
 
-**When it fails:** goose runs the file in one transaction, so a failure or a killed process leaves version 273 and the next open starts over. A waiter gets `db.ErrMigrationInProgress`. Test `TestQuietStart_FailedMigrationLeavesOldSchema`: with a table named `inbox_rules` already present the migration fails and `inbox_items` has no `rule_action`.
+**When it fails:** goose runs the file in one transaction, so a failure or a killed process leaves the version before it and the next open starts over. A waiter gets `db.ErrMigrationInProgress`. Test `TestQuietStart_FailedMigrationLeavesOldSchema`: with a table named `inbox_rules` already present the migration fails and `inbox_items` has no `rule_action`.
 
 ---
 
@@ -662,7 +675,7 @@ Swift `testOldTrackEventKeepsItsSlackLink`, `testOpenCardGoneAfterFreshStart`.
 
 ### Task 11: The module table and its state
 
-**Depends on:** T1. **Weight:** hard. **Covers:** §2.1–2.3, P19 (state), P20.
+**Depends on:** T1. **Weight:** hard. **Covers:** §2.1–2.3, P18a (app), P19 (state), P20.
 
 **Files:**
 - Create: `WatchtowerDesktop/Sources/WatchtowerCore/Services/ModuleTable.swift`, `WatchtowerCore/Database/Queries/ModuleStateQueries.swift`, `WatchtowerDesktop/Sources/Services/ModuleStateStore.swift`, `Views/Components/ModuleNotSetUpView.swift`, `Tests/Core/ModuleTableTests.swift`, `Tests/Core/ModuleStateQueriesTests.swift`, `Tests/ModuleStateStoreTests.swift`
@@ -700,7 +713,7 @@ struct ModuleNotSetUpView: View { enum Size { case compact, full } }
 
 If `SidebarDestination` cannot be seen from Core, `tab` is its raw value. Words for Workbench, Watchman and Idea finder come from screens 4, 5 and 12; the other sentences reuse `EmptyStateCopyTable`. Every not-set-up case of `TabEmptyState` draws `ModuleNotSetUpView(.full)`; its "getting ready" and "used but empty" cases stay.
 
-- [ ] **Step 1: Write the failing tests:** `testEveryModuleHasARow` (12 rows; name, sentence and need not empty), `testUnknownReadinessDrawsNothing`, `testOnWithSourceAndNoOutputIsGettingReady`, `testSetUpNeverGoesBack` (output gone, switch off), `testSetUpThenRemove` and `testRemoveThenSetUp` (P20: both end set up, not removed), `testRemoveTurnsTheSwitchOffFirst`, `testRemoveWithAFailedSwitchMarksNothing`, `testQuitBetweenTheTwoWrites` (a new store: off, visible, Try), `testBringBackLeavesItOffAndTryTurnsItOn`, `testRemoveOffersNothingWhenSetUp`, `testFailedWriteShowsTheReason`, `testOutputTableMatchesTheMigration` (one row per output table: `withOutput` names that module and no other).
+- [ ] **Step 1: Write the failing tests:** `testEveryModuleHasARow` (12 rows; name, sentence and need not empty), `testUnknownReadinessDrawsNothing`, `testOnWithSourceAndNoOutputIsGettingReady`, `testSetUpNeverGoesBack` (output gone, switch off), `testSetUpThenRemove` and `testRemoveThenSetUp` (P20: both end set up, not removed), `testRemoveTurnsTheSwitchOffFirst`, `testRemoveWithAFailedSwitchMarksNothing`, `testQuitBetweenTheTwoWrites` (a new store: off, visible, Try), `testBringBackLeavesItOffAndTryTurnsItOn`, `testRemoveOffersNothingWhenSetUp`, `testFailedWriteShowsTheReason`, `testOutputTableMatchesTheMigration` (every case of T1's `internal/db/testdata/module_output_cases.json`, positive, negative and broken JSON: `withOutput` gives exactly the listed modules and throws nothing).
 - [ ] **Step 2:** Run `make test-swift FILTER='ModuleTableTests|ModuleStateQueriesTests|ModuleStateStoreTests'`. Expected: FAIL.
 - [ ] **Step 3:** Implement. **Step 4:** the same, plus `FILTER='EmptyState|InboxDayPaneTests|FeatureReadinessTests|GettingReadyTests|WatchmanJournalCopyTests|ViewDatabaseWriteCallSiteTests'`. Expected: PASS; each present case is kept for the new component.
 - [ ] **Step 5:** Commit `feat(desktop): one look for a module that is not set up`.
@@ -915,7 +928,7 @@ JSON names are snake_case. Attention `source_type` that qualify: `inbox`, `targe
 - [ ] **Step 2: Rehearse on a copy.** The owner names the database. Make the copy with the **installed** app's tools, into a new workspace folder outside the repo; a repo-built binary opens only that copy, with syncing and model calls off. A database encrypted for the installed app may refuse a repo-built binary (`docs/features/db-encryption.md`): then the rehearsal uses a signed test build, never the live file. Check: the counts per table before and after differ only as `TestFreshStart_DeletesExactlyTheList` allows; the open approvals are the same; the step's duration (write it in the PR; if the write lock is held longer than 5 seconds, tell the owner before the PR); a second start deletes nothing; no old item returns after one detector pass. Only counts and durations go into the report, no content. Ask the owner before deleting the copy.
 - [ ] **Step 3:** Walk through screens 1–13 in the built app on a fresh workspace and on the copy, and on the iPhone simulator.
 - [ ] **Step 4:** Merge `origin/main` into the umbrella, renumber the migration if needed, run the full gate, then the final review of the whole branch (`debate-review`, whose panel has codex in it). Fix until it converges.
-- [ ] **Step 5:** `scripts/leak-check.sh origin/main..HEAD`, push, one PR `feature/quiet-start` → `main`. Its body names the rehearsal's result, the Linux jobs CI must run, and that the release clears the Inbox. Merge only when CI is green, read from the jobs' conclusions.
+- [ ] **Step 5:** `scripts/leak-check.sh origin/main..HEAD`, push, one PR `feature/quiet-start` → `main`. Its body names the rehearsal's result, the Linux jobs CI must run, and that the release clears the Inbox. Before it merges, check the migration's number against `origin/main` and the open PRs once more; if an open PR holds a lower number, stop: that PR merges or is renumbered first (Global Constraints). Merge only after the owner says yes to this merge, in the terminal, with the rehearsal's result in front of them, and only when CI is green, read from the jobs' conclusions. A green CI, or the approval of this plan, is not that yes: the release after it clears the Inbox for good.
 
 **A failure after the release:** the deletion cannot be undone (D5). A failed fresh start leaves the old Inbox and tries again at the next start; the reason is in `inbox_setup.fresh_start_error` and the daemon log.
 
@@ -932,7 +945,7 @@ JSON names are snake_case. Attention `source_type` that qualify: `inbox`, `targe
 | P5 | 3 | P15 | 10 | P25 | 15, 16 |
 | P6 | 4, 5, 7 | P16 | 1 | P26 | 17 |
 | P7 | 5 | P17 | 6 | P27 | 17 |
-| P8 | 5 | P18 | 1, 10 | P28 | 18 |
+| P8 | 5 | P18, P18a | 1, 10; 1, 11 | P28 | 18 |
 | P9 | 8 | P19 | 11, 12, 19 | P29 | 1, 9 |
 | P10 | 10 | P20 | 11 | P30 | 4, 5, 7 |
 | P31 | 3, 6, 7, 10 | P32 | 17 | P33 | 17 |

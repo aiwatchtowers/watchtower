@@ -254,6 +254,8 @@ func mapColumn(spec TableSpec, c string, v any, cols map[string]any, fn accountF
 		return mapString(v, func(s string) (string, error) { return mapInboxSourceKey(s, fn) })
 	case "@learned_rule_scope":
 		return mapString(v, func(s string) (string, error) { return mapLearnedScope(s, fn) })
+	case "@inbox_rule_ids":
+		return mapString(v, func(s string) (string, error) { return mapInboxRuleIDs(s, fn) })
 	case "@calendar_id":
 		return mapString(v, func(s string) (string, error) { return mapCalendarID(s, fn) })
 	case "@media_parent":
@@ -582,6 +584,54 @@ func mapLearnedScope(s string, fn accountFn) (string, error) {
 		return "", err
 	}
 	return prefix + out, nil
+}
+
+// mapInboxRuleIDs maps inbox_rules.senders or channels: a JSON array of
+// inbox item sender_user_id or channel_id values, each mapped like
+// mapInboxSourceKey (a namespaced Slack id, "gmail:<account>:…",
+// "imap:<account>:…"; a mail address or any other text passes). Text that
+// is not a JSON array is kept as written, and so is an array no element of
+// which changed. An element whose account is gone (errAccountGone) leaves
+// the array, as an id leaves any list (mapEmbedded); when the last one
+// leaves, the error goes to the caller, who drops the row: an empty array
+// means "any", so the rule would match everybody.
+func mapInboxRuleIDs(s string, fn accountFn) (string, error) {
+	var elems []any
+	d := json.NewDecoder(strings.NewReader(s))
+	d.UseNumber()
+	if !decodes(d, &elems) || d.More() {
+		return s, nil
+	}
+	kept := make([]any, 0, len(elems))
+	changed := false
+	for _, e := range elems {
+		id, ok := e.(string)
+		if !ok {
+			kept = append(kept, e)
+			continue
+		}
+		out, err := mapInboxSourceKey(id, fn)
+		if errors.Is(err, errAccountGone) {
+			changed = true
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		changed = changed || out != id
+		kept = append(kept, out)
+	}
+	if !changed {
+		return s, nil
+	}
+	if len(kept) == 0 {
+		return "", errAccountGone
+	}
+	raw, err := encodeJSON(kept)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
 }
 
 // mapCalendarID maps a CalDAV/ICS calendar or event id

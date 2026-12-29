@@ -118,7 +118,7 @@ replaces: [iphone-type-into-sessions]
 area: iphone
 level: power
 kind: feature
-since: next
+since: 0.36.0
 -->
 
 Three switches on the phone, under **Apps → Settings → Workbench**, also need the Mac's permission, given when linking or later with **Allow…**. The typing and permission switches start off either way.
