@@ -54,7 +54,8 @@ goals are `workCommunication`, `tasksAndJira`, `meetings`, `development`.
   step loses nothing (C41). The route and the step dots read only
   `onboarding_v2_goals`, saved by Continue. Continue leaves the draft (the
   saved goals hold no switches); a re-run's `seedForRerun` removes it.
-- A finished install with no `onboarding_v2_goals` reads as all four, in
+- A finished install (one whose profile cannot be read at this launch
+  included) with no `onboarding_v2_goals` reads as all four, in
   memory only (`adoptFinishedInstall`, called by `reconcileOnboarding`, C40):
   the saved goals also decide the meeting model's download and the order of
   the Learn cards. A saved empty list is a choice and stays empty.

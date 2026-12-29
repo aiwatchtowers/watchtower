@@ -88,8 +88,8 @@ private struct GoogleDetailAgentScene: View {
     }
 }
 
-/// Onboarding step 2 from its own rows (`OnboardingConnectSourceRow`), with
-/// the cards and the line `OnboardingConnectPlan` gives the real step. With a
+/// Onboarding step 2 from its own parts (`OnboardingConnectLayout`,
+/// `OnboardingConnectSourceRow`), with the cards and the line `OnboardingConnectPlan` gives the real step. With a
 /// harness, **Connect with Claude** comes first on every source and today's
 /// **Connect** second; **Continue** stays the one prominent button.
 struct OnboardingConnectScene: View {
@@ -97,42 +97,14 @@ struct OnboardingConnectScene: View {
     var goals = Set(OnboardingGoal.allCases)
     var policy = ManagedPolicy.none
 
-    private var sources: [OnboardingConnectSource] { OnboardingConnectPlan.sources(for: goals, policy: policy) }
-
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.large) {
             OnboardingStepIndicator(steps: [.purpose, .connect, .aiConsent], current: .connect)
                 .frame(maxWidth: .infinity)
-            VStack(alignment: .leading, spacing: Spacing.compact) {
-                Text("Connect your sources").font(.headline)
-                Text(OnboardingConnectPlan.line(for: goals, policy: policy))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
-            VStack(spacing: Spacing.small) {
-                ForEach(sources, id: \.policySource) { source in
-                    row(source)
-                }
-            }
-            if !sources.isEmpty {
-                Label(ConnectAssistantPresentation.onboardingFootnote(harness), systemImage: "lock")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            HStack {
-                Button("Back") {}
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if !sources.isEmpty {
-                    Text("You can continue without any")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Button {} label: { Text("Continue").fontWeight(.semibold).frame(minWidth: 120) }
-                    .onboardingPrimaryButton()
-            }
-            .padding(.top, Spacing.regular)
+            OnboardingConnectLayout(
+                line: OnboardingConnectPlan.line(for: goals, policy: policy),
+                sources: OnboardingConnectPlan.sources(for: goals, policy: policy),
+                harness: harness, onBack: {}, onContinue: {}, row: { row($0) }, notice: { EmptyView() })
         }
         .padding(.horizontal, 48)
         .padding(.vertical, 28)

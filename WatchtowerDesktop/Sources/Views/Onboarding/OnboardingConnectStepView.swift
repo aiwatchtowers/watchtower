@@ -121,63 +121,22 @@ struct OnboardingConnectStepView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Connect your sources").font(.headline)
-                Text(OnboardingConnectPlan.line(for: savedGoals, policy: policy))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
-
-            VStack(spacing: Spacing.small) {
-                ForEach(Array(sources.enumerated()), id: \.offset) { _, source in
-                    row(source)
+        OnboardingConnectLayout(
+            line: OnboardingConnectPlan.line(for: savedGoals, policy: policy),
+            sources: sources,
+            harness: offeredHarness,
+            continueDisabled: isContinuing || appState.isFinishingOnboarding,
+            onBack: onBack,
+            onContinue: {
+                Task {
+                    isContinuing = true
+                    await onContinue()
+                    isContinuing = false
                 }
-            }
-
-            // With no card both captions would speak of a Connect that is not there.
-            if !sources.isEmpty {
-                Label(ConnectAssistantPresentation.onboardingFootnote(offeredHarness), systemImage: "lock")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            if let databaseError {
-                HStack {
-                    Text("Could not open the database: \(databaseError)")
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                        .textSelection(.enabled)
-                    Button("Retry") { Task { await openDatabase() } }
-                }
-            }
-
-            Spacer(minLength: 0)
-
-            HStack {
-                Button("Back", action: onBack)
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if !sources.isEmpty {
-                    Text("You can continue without any")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Button {
-                    Task {
-                        isContinuing = true
-                        await onContinue()
-                        isContinuing = false
-                    }
-                } label: {
-                    Text("Continue").fontWeight(.semibold).frame(minWidth: 120)
-                }
-                .onboardingPrimaryButton()
-                .keyboardShortcut(.defaultAction)
-                .disabled(isContinuing || appState.isFinishingOnboarding)
-            }
-        }
+            },
+            row: { row($0) },
+            notice: { databaseNotice }
+        )
         .sheet(item: $sheet) { sheet in
             switch sheet {
             case .slack: Self.slackSheet()
@@ -279,6 +238,18 @@ struct OnboardingConnectStepView: View {
         databaseError = await appState.openDatabaseForOnboarding()?.message
     }
 
+    @ViewBuilder private var databaseNotice: some View {
+        if let databaseError {
+            HStack {
+                Text("Could not open the database: \(databaseError)")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .textSelection(.enabled)
+                Button("Retry") { Task { await openDatabase() } }
+            }
+        }
+    }
+
     @ViewBuilder
     private func row(_ source: OnboardingConnectSource) -> some View {
         switch source {
@@ -363,6 +334,62 @@ struct OnboardingConnectStepView: View {
                 }
             }
             .font(.caption)
+        }
+    }
+}
+
+/// The Connect step around its source rows: title, line, captions, footer.
+/// With no card (every source forbidden) both captions about connecting go
+/// too. The design shots draw it with sample rows.
+struct OnboardingConnectLayout<Row: View, Notice: View>: View {
+    let line: String
+    let sources: [OnboardingConnectSource]
+    let harness: ConnectHarness?
+    var continueDisabled = false
+    let onBack: () -> Void
+    let onContinue: () -> Void
+    @ViewBuilder let row: (OnboardingConnectSource) -> Row
+    @ViewBuilder let notice: () -> Notice
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.large) {
+            VStack(alignment: .leading, spacing: Spacing.compact) {
+                Text("Connect your sources").font(.headline)
+                Text(line)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+
+            if !sources.isEmpty {
+                VStack(spacing: Spacing.small) {
+                    ForEach(sources, id: \.policySource) { row($0) }
+                }
+                Label(ConnectAssistantPresentation.onboardingFootnote(harness), systemImage: "lock")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            notice()
+
+            Spacer(minLength: 0)
+
+            HStack {
+                Button("Back", action: onBack)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if !sources.isEmpty {
+                    Text("You can continue without any")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Button(action: onContinue) {
+                    Text("Continue").fontWeight(.semibold).frame(minWidth: 120)
+                }
+                .onboardingPrimaryButton()
+                .keyboardShortcut(.defaultAction)
+                .disabled(continueDisabled)
+            }
         }
     }
 }

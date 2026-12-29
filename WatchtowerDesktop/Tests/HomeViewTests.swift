@@ -75,9 +75,12 @@ final class HomeViewTests: XCTestCase {
             memory: GettingReadyMemory(hiddenByOwner: false, firstShownAt: nil, completedAt: nil),
             sawUnready: false, now: Date(), briefingHour: 8).zone
         XCTAssertEqual(zone, .hidden)
-        let shown = try texts(makeContent(viewSnapshot(zone)))
+        let shown = try texts(HomeContent(
+            snapshot: viewSnapshot(zone), today: Date(), onLink: { _ in }, onHideGettingReady: {},
+            brief: HomeBriefState(readiness: HomeDayZoneView.readinessLine(off[.briefing], briefingHour: 8))))
         XCTAssertTrue(shown.contains("Waiting for you"))
         XCTAssertTrue(shown.contains("Day"))
+        XCTAssertTrue(shown.contains("The brief is off — turn it on in Settings → Features."))
     }
 
     // MARK: - Background AI (#1886, spec §6.3)

@@ -704,6 +704,9 @@ final class AppStateTests: XCTestCase {
         XCTAssertEqual(screen(appState), .main)
         XCTAssertEqual(appState.onboarding.currentStep, .purpose)
         XCTAssertEqual(defaults.string(forKey: OnboardingStateMachineV2.stepKey), "purpose")
+        // The launch goes on as a finished install, so it reads as one (C40).
+        XCTAssertEqual(appState.onboardingGoals.savedGoals, Set(OnboardingGoal.allCases))
+        XCTAssertNil(defaults.object(forKey: OnboardingGoalsModel.goalsKey))
     }
 
     func testStartOnboardingResetsTheGoalsStep() async throws {
