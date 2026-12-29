@@ -303,6 +303,18 @@ func TestGuesses_AnswersInThreads(t *testing.T) {
 	assert.Equal(t, []string{"person 1:UA 5"}, w.shown())
 }
 
+// An answer is dated when the owner first answered, not by a later word in
+// the question's thread.
+func TestGuesses_ALaterWordInTheThreadMovesNothing(t *testing.T) {
+	w := newWorld(t)
+	times(5, func(i int) {
+		root := w.say(dmA, alice, day(i+2), "question", "")
+		w.say(dmA, me, day(i+2).Add(time.Minute), "answer", "")
+		w.say(dmA, me, day(1).Add(time.Duration(i)*time.Minute), "one more thing", root)
+	})
+	assert.Equal(t, []string{"person 1:UA 5"}, w.shown())
+}
+
 func TestGuesses_TieGoesToTheMostRecent(t *testing.T) {
 	w := newWorld(t)
 	times(5, func(i int) {

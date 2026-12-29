@@ -201,22 +201,43 @@ func slackMessages(ctx context.Context, d *db.DB, loc *time.Location, query stri
 }
 
 // directTalks splits direct messages into conversations: the channel's main
-// line, and each thread. A thread's first message belongs to the thread when
-// the owner answered there, else to the main line, never to both: one
-// question must not count as two answers.
+// line, and each thread. A thread's first message belongs where the owner
+// answered it first, the main line when the owner did not, and never to
+// both: one question must not count as two answers.
 func directTalks(msgs []slackMessage, owner string) [][]slackMessage {
-	answered := map[[2]string]bool{}
+	inThread := map[[2]string]string{} // the owner's first reply in a thread
+	inMain := map[string][]string{}    // the owner's lines in a channel, sorted
 	for _, m := range msgs {
-		if m.isReply() && m.user == owner {
-			answered[[2]string{m.channel, m.thread}] = true
+		if m.user != owner {
+			continue
 		}
+		if !m.isReply() {
+			inMain[m.channel] = append(inMain[m.channel], m.ts)
+			continue
+		}
+		key := [2]string{m.channel, m.thread}
+		if first, ok := inThread[key]; !ok || m.ts < first {
+			inThread[key] = m.ts
+		}
+	}
+	for _, lines := range inMain {
+		slices.Sort(lines)
+	}
+	threadFirst := func(m slackMessage) bool {
+		reply, ok := inThread[[2]string{m.channel, m.ts}]
+		if !ok {
+			return false
+		}
+		lines := inMain[m.channel]
+		next, _ := slices.BinarySearch(lines, m.ts+"~") // the first line after m
+		return next == len(lines) || reply < lines[next]
 	}
 	talks := map[[2]string][]slackMessage{}
 	for _, m := range msgs {
 		key := [2]string{m.channel, ""}
 		if m.isReply() {
 			key[1] = m.thread
-		} else if answered[[2]string{m.channel, m.ts}] {
+		} else if threadFirst(m) {
 			key[1] = m.ts
 		}
 		talks[key] = append(talks[key], m)

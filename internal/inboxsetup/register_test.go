@@ -176,6 +176,23 @@ func TestSetupSave_RetryIsOneSave(t *testing.T) {
 	assert.Equal(t, before, w.dump())
 }
 
+// Two deliveries of one save overlap: the second is past the ledger's first
+// look when the first commits. It answers the first one's revision, not
+// "changed".
+func TestSetupSave_OverlappingRetryIsOneSave(t *testing.T) {
+	w := newWorld(t)
+	req := saveRequest("r1", "rules", 0, fold("", alice))
+	overlapped := theApp
+	overlapped.Desktop = func(context.Context) error { // runs between the two looks
+		require.Equal(t, int64(1), w.saved(req))
+		return nil
+	}
+	resp := w.call(overlapped, "inbox.setup.save", req)
+	require.Equal(t, api.StatusOK, resp.Status, "%+v", resp.Refusal)
+	assert.JSONEq(t, `{"revision":1}`, string(resp.Result))
+	assert.Equal(t, int64(1), w.get().Revision)
+}
+
 // TestSetupSave_Refuses21 (P30).
 func TestSetupSave_Refuses21(t *testing.T) {
 	w := newWorld(t)
