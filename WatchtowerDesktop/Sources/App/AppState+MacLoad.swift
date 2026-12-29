@@ -17,8 +17,8 @@ extension MacLoadModel {
     }
 }
 
-/// The Mac's load in the app (mac load spec §5): Usage → This Mac and the
-/// tray popup's line.
+/// The Mac's load in the app (mac load spec §5): Usage → This Mac, the tray
+/// popup's card and the bottom bar.
 extension AppState {
     /// A test run never reaches a daemon.
     func makeMacLoadModel() -> MacLoadModel {

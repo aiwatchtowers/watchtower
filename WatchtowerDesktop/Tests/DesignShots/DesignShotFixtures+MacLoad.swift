@@ -62,11 +62,13 @@ enum MacLoadShotFixtures {
 
     static func settings() -> AnyView {
         let path = FileManager.default.temporaryDirectory.appendingPathComponent("no-such-\(UUID().uuidString).yaml").path
-        return AnyView(GeneralSettings(config: ConfigService(configPath: path)))
+        return AnyView(
+            GeneralSettings(config: ConfigService(configPath: path))
+                .defaultAppStorage(UserDefaults(suiteName: "MacLoadShots-\(UUID().uuidString)") ?? .standard))
     }
 
     static var shots: [DesignShot] {
-        [
+        MacLoadBarShotFixtures.shots + [
             DesignShot(name: "mac-load-tab", size: NSSize(width: 1120, height: 760)) { tab(.answered(load), charts()) },
             DesignShot(name: "mac-load-tab-year", size: NSSize(width: 1120, height: 760)) {
                 tab(.answered(load), charts(.year), period: .year)
@@ -81,7 +83,7 @@ enum MacLoadShotFixtures {
             },
             DesignShot(name: "mac-load-tray", size: NSSize(width: 390, height: 680)) { tray(.answered(load)) },
             DesignShot(name: "mac-load-tray-no-service", size: NSSize(width: 390, height: 680)) { tray(.noAnswer) },
-            DesignShot(name: "mac-load-settings", size: NSSize(width: 620, height: 460)) { settings() }
+            DesignShot(name: "mac-load-settings", size: NSSize(width: 620, height: 560)) { settings() }
         ]
     }
 }

@@ -9,10 +9,14 @@ struct StatusBarView: View {
     @State private var backfillLine: String?
     @State private var refreshTask: Task<Void, Never>?
     @State private var refreshGate = ForegroundRefreshGate()
+    @AppStorage(MacLoadBarSwitch.key) private var showsMacLoad = MacLoadBarSwitch.isOnByDefault
 
     /// The app's one `DaemonManager`, polled from `AppState.initialize()`
     /// for the tray too: this bar never starts or stops its poll (board #731).
     private var daemonManager: DaemonManager { appState.daemonManager }
+
+    /// Nil while the saved `mac_load.enabled` is off.
+    private var macLoad: MacLoadModel? { appState.sharedConfig.savedMacLoadEnabled ? appState.macLoad : nil }
 
     var body: some View {
         HStack(spacing: 16) {
@@ -46,6 +50,8 @@ struct StatusBarView: View {
 
             Spacer()
 
+            if let macLoad { MacLoadBarGroup(model: macLoad, open: appState.openMacLoad) }
+
             // Subscription plan limits — the menu bar's text, shown here even
             // when the menu bar toggle hides it; nil when the feature is off
             // or no provider has numbers. Click opens Usage → Plans.
@@ -76,10 +82,14 @@ struct StatusBarView: View {
                 .foregroundStyle(.tertiary)
         }
         .font(.caption)
+        .lineLimit(1) // a narrow window cuts a text, the bar stays one line
         .foregroundStyle(.secondary)
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .background(Color(.windowBackgroundColor))
+        // On the bar and not on the group: a group hidden by the daemon's
+        // "off" comes back only if somebody still asks.
+        .macLoadViewer(.bar, of: macLoad, active: showsMacLoad)
         .onAppear {
             loadStats()
             // Every 30 s while a window is on screen; back on screen after
