@@ -13,6 +13,9 @@ struct EmptyStateContext {
     var isTurningOn: (String) -> Bool = { _ in false }
     /// Turn on, Connect and Open Settings; a tab's own action is the tab's.
     var perform: (EmptyStateAction) -> Void = { _ in }
+    /// A tab whose module is not set up draws `ModuleNotSetUpView`; nil, or
+    /// a module nothing is known about yet, keeps the empty state below.
+    var modules: ModuleStateStore?
 
     /// Before `AppState` hands a real one in: no readiness line, no
     /// state-gated button.
@@ -67,7 +70,14 @@ struct TabEmptyState<Extra: View>: View {
     }
 
     var body: some View {
-        if let copy = shownCopy {
+        if let copy = shownCopy, let modules = context.modules, let module = moduleNotSetUp {
+            VStack(spacing: Spacing.medium) {
+                ModuleNotSetUpView(row: module, store: modules, size: .full, icon: copy.icon, ownAction: ownAction(copy))
+                extra
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding()
+        } else if let copy = shownCopy {
             let readiness = copy.feature.flatMap(context.readiness)
             let featureID = copy.feature.flatMap { feature in
                 FeatureReadiness.turnOnFeatureID(
@@ -93,6 +103,19 @@ struct TabEmptyState<Extra: View>: View {
         } else {
             extra
         }
+    }
+
+    /// The tab's module while it is not set up or closed by the organization.
+    /// "Getting ready", used but empty and unknown keep the empty state.
+    private var moduleNotSetUp: ModuleRow? {
+        guard let row = ModuleTable.row(tab: copyKey), let presence = context.modules?.presence(row.id),
+              presence == .notSetUp || presence == .closedByOrganization else { return nil }
+        return row
+    }
+
+    private func ownAction(_ copy: EmptyStateCopy) -> (label: String, run: () -> Void)? {
+        guard case .tabAction(let label) = copy.primaryAction else { return nil }
+        return (label, onTabAction)
     }
 
     private var shownCopy: EmptyStateCopy? {

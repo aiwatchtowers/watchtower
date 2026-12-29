@@ -16,7 +16,8 @@ extension AppState {
             briefingHour: readinessCenter.briefingHour,
             turnOnError: { [weak self] in self?.emptyStateTurnOnError(for: $0) },
             isTurningOn: { [weak self] in self?.turningOnFeatureID == $0 },
-            perform: { [weak self] in self?.performEmptyStateAction($0) }
+            perform: { [weak self] in self?.performEmptyStateAction($0) },
+            modules: modules
         )
     }
 

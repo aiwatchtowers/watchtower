@@ -55,7 +55,8 @@ package enum EmptyStateAction: Equatable, Sendable {
     case allowBackgroundAI
 }
 
-/// The per-tab copy (first-run spec §1.5). UI text is English only.
+/// The per-tab copy (first-run spec §1.5). UI text is English only. The
+/// tab modules of `ModuleTable` take their one sentence from here.
 package enum EmptyStateCopyTable {
     /// Keyed by `SidebarDestination.rawValue` (SidebarDestination lives in the
     /// Desktop target; Workbench's persisted raw value is "projects"), plus

@@ -46,6 +46,10 @@ final class ReadinessCenter {
     /// The daemon has been down past `FeatureReadiness.daemonDownGrace`:
     /// the app-wide banner's Start shows. Follows the status poll and the tick.
     private(set) var daemonDown = false
+    /// What the last evaluation read, for `ModuleStateStore`; nil until the
+    /// first one and after `stop()`. `now` alone moving changes nothing, so
+    /// a view that follows a module is not redrawn on every tick.
+    private(set) var inputs: ReadinessInputs?
 
     /// The daemon's throttle stamps read here, a subset of
     /// `DaemonStampFiles.names`.
@@ -61,6 +65,9 @@ final class ReadinessCenter {
         var jiraBoardsSelected: Bool
         /// The Slack Live verdicts behind `ReadinessInputs.slackLiveOnly`.
         var slackLiveVerdicts: [String]
+        /// Which modules made something; nil when that read failed, which
+        /// leaves the rest of the snapshot standing.
+        var modulesWithOutput: Set<ModuleID>?
     }
 
     @ObservationIgnored private let environment: any ReadinessEnvironment
@@ -74,6 +81,10 @@ final class ReadinessCenter {
     /// automation wrote `slack_live_status`): the sidebar's sources re-read,
     /// so Catch-Up and Statistics follow the same Live the readiness does.
     @ObservationIgnored var onSlackLiveChange: (@MainActor () async -> Void)?
+    /// Called after every read that found out which modules have output, a
+    /// read that found no change included: a mark that failed to be written
+    /// is tried again on the next tick.
+    @ObservationIgnored var onModuleOutputs: (@MainActor (Set<ModuleID>) async -> Void)?
     /// The tick's wait between re-reads; tests replace it to tick by hand.
     @ObservationIgnored var tickSleep: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     /// Bumped by `start`/`stop`: a value from an earlier observation is dropped.
@@ -99,7 +110,8 @@ final class ReadinessCenter {
                 let tables = try await pool.read { db in
                     try Set(String.fetchAll(db, sql: "SELECT name FROM sqlite_master WHERE type = 'table'"))
                 }
-                let regions: [any DatabaseRegionConvertible] = ReadinessQueries.observedTables
+                let observed = Set(ReadinessQueries.observedTables + ModuleStateQueries.outputTables)
+                let regions: [any DatabaseRegionConvertible] = observed
                     .filter(tables.contains)
                     .map { Table($0) }
                 let observation = ValueObservation.tracking(regions: regions, fetch: Self.readSnapshot)
@@ -107,6 +119,7 @@ final class ReadinessCenter {
                 for try await value in observation.values(in: pool) {
                     guard let self, self.generation == current else { return }
                     self.apply(value)
+                    self.reportModuleOutputs(value)
                     self.refresh()
                 }
             } catch {
@@ -132,7 +145,22 @@ final class ReadinessCenter {
                    runningBackfillStarts: try ReadinessQueries.runningBackfillStarts(db),
                    memoryHasRun: try ReadinessQueries.memoryHasRun(db),
                    jiraBoardsSelected: try ReadinessQueries.jiraBoardsSelected(db),
-                   slackLiveVerdicts: try ReadinessQueries.slackLiveVerdicts(db))
+                   slackLiveVerdicts: try ReadinessQueries.slackLiveVerdicts(db),
+                   modulesWithOutput: readModuleOutputs(db))
+    }
+
+    nonisolated private static func readModuleOutputs(_ db: Database) -> Set<ModuleID>? {
+        do {
+            return try ModuleStateQueries.withOutput(db)
+        } catch {
+            NSLog("ReadinessCenter: reading the modules' output: %@", error.localizedDescription)
+            return nil
+        }
+    }
+
+    private func reportModuleOutputs(_ value: DBSnapshot) {
+        guard let found = value.modulesWithOutput, let onModuleOutputs else { return }
+        Task { await onModuleOutputs(found) }
     }
 
     /// Takes a fresh snapshot; a change of the Live verdicts after the first
@@ -158,6 +186,7 @@ final class ReadinessCenter {
             let value = try await pool.read(Self.readSnapshot)
             guard generation == current else { return }
             if value != snapshot { apply(value) }
+            reportModuleOutputs(value)
         } catch {
             NSLog("ReadinessCenter: re-reading readiness: %@", error.localizedDescription)
         }
@@ -174,6 +203,7 @@ final class ReadinessCenter {
         tickTask = nil
         snapshot = nil
         pool = nil
+        if inputs != nil { inputs = nil }
     }
 
     /// Re-reads the non-DB inputs and re-evaluates. A no-op until the first
@@ -190,12 +220,19 @@ final class ReadinessCenter {
                 self.refresh()
             }
         }
+        publish(inputs)
         let next = FeatureReadiness.evaluate(inputs)
         if next != readiness { readiness = next }
         if inputs.briefingHour != briefingHour { briefingHour = inputs.briefingHour }
         let down = FeatureReadiness.isDaemonDown(
             running: inputs.daemonRunning, since: inputs.daemonNotRunningSince, now: inputs.now)
         if down != daemonDown { daemonDown = down }
+    }
+
+    private func publish(_ next: ReadinessInputs) {
+        var same = next
+        if let inputs { same.now = inputs.now }
+        if same != inputs { inputs = next }
     }
 
     func readiness(for feature: ReadinessFeature) -> Readiness? {

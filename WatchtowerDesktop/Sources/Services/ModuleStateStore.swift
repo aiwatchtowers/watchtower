@@ -1,0 +1,307 @@
+import Foundation
+import GRDB
+import Observation
+import WatchtowerCore
+
+/// What Remove has to ask before anything is turned off (spec §2.3, screen 31).
+enum RemovalPreview: Equatable {
+    case none
+    /// `losesJiraComments`: Stream Digests goes off while Jira is connected.
+    case ask([FeatureDependents.Dependent], losesJiraComments: Bool)
+    case failed(String)
+}
+
+enum RemovalResult: Equatable {
+    case removed
+    case notRemoved(String)
+}
+
+/// Whether each module is set up, removed or waiting for the owner, app-wide:
+/// every window and screen reads this one store, which reads `module_state`
+/// and is its only writer (spec Part 2).
+///
+/// Nothing is said about any module until four things have each been read
+/// once: the features list, the connected sources, readiness and
+/// `module_state` with the first outputs marked in it (spec C32).
+@MainActor
+@Observable
+final class ModuleStateStore {
+    enum Presence: Equatable {
+        case unknown, notSetUp, closedByOrganization, gettingReady, setUp, removed
+    }
+
+    /// What the store reads and does outside its table; `AppState` builds it.
+    struct Environment {
+        var featuresRead: () -> Bool
+        var sourcesRead: () -> Bool
+        /// `ReadinessCenter.inputs`.
+        var inputs: () -> ReadinessInputs?
+        var policy: () -> ManagedPolicy
+        /// Turn on for several features; the reason it did not land, or nil.
+        var turnOn: ([String]) async -> String?
+        /// The daemon's restart after a switch went off; on failure it shows
+        /// the app-wide banner itself and throws.
+        var restart: () async throws -> Void
+        /// Opens a step that is not a switch.
+        var open: (ModuleStep, ModuleRow) -> Void
+        /// A module was removed: its open tab closes.
+        var onRemoved: (ModuleRow) -> Void = { _ in }
+        var now: () -> Date = { Date() }
+    }
+
+    /// nil until `module_state` was read with the first outputs marked in it.
+    private var states: [ModuleID: ModuleState]?
+    /// The module a Try or a Remove runs for.
+    private(set) var busy: Set<ModuleID> = []
+    /// Why the last Try or Remove of a module did not land.
+    private(set) var errors: [ModuleID: String] = [:]
+
+    @ObservationIgnored private let environment: Environment
+    @ObservationIgnored private let manager: FeatureManagerService
+    @ObservationIgnored private var pool: DatabasePool?
+    /// What the open dialog named: the owner's yes covers these and no others.
+    @ObservationIgnored private var named: [ModuleID: [FeatureDependents.Dependent]] = [:]
+    /// The writer connection's change count behind `states`: an older
+    /// transaction's answer never overwrites a newer one's.
+    @ObservationIgnored private var appliedVersion = -1
+
+    init(manager: FeatureManagerService, environment: Environment) {
+        self.manager = manager
+        self.environment = environment
+    }
+
+    /// The table is read with the first outputs, not here.
+    func start(pool: DatabasePool) {
+        stop()
+        self.pool = pool
+    }
+
+    func stop() {
+        pool = nil
+        appliedVersion = -1
+        if states != nil { states = nil }
+    }
+
+    // MARK: - Reading
+
+    func presence(_ id: ModuleID) -> Presence {
+        guard environment.featuresRead(), environment.sourcesRead(),
+              let inputs = environment.inputs(), let states else { return .unknown }
+        let state = states[id] ?? ModuleState()
+        if state.setUpAt != nil { return .setUp }
+        if state.removedAt != nil { return .removed }
+        switch ModuleNeeds.evaluate(ModuleTable.row(id), inputs, policy: environment.policy()) {
+        case nil: return .gettingReady
+        case .closed: return .closedByOrganization
+        case .step: return .notSetUp
+        }
+    }
+
+    /// Offered to the owner, in the table's order; the ones the organization
+    /// closed are left out (spec D30).
+    var notSetUp: [ModuleRow] { ModuleTable.rows.filter { presence($0.id) == .notSetUp } }
+
+    var removed: [ModuleRow] { ModuleTable.rows.filter { presence($0.id) == .removed } }
+
+    /// The first missing step; nil unless the module is not set up and open to the owner.
+    func tryModule(_ id: ModuleID) -> ModuleStep? {
+        guard presence(id) == .notSetUp, let inputs = environment.inputs(),
+              case .step(let step) = ModuleNeeds.evaluate(ModuleTable.row(id), inputs, policy: environment.policy())
+        else { return nil }
+        return step
+    }
+
+    // MARK: - Try
+
+    /// Does the module's next step. Never opens a macOS panel by itself.
+    func runTry(_ id: ModuleID) async {
+        guard !busy.contains(id), let step = tryModule(id) else { return }
+        errors[id] = nil
+        guard case .turnOn(let ids) = step else {
+            environment.open(step, ModuleTable.row(id))
+            return
+        }
+        busy.insert(id)
+        defer { busy.remove(id) }
+        errors[id] = await environment.turnOn(ids)
+    }
+
+    // MARK: - Remove
+
+    /// What the dialog has to say; asks the Feature Manager and changes
+    /// nothing. A failure is also in `errors`.
+    func removalDependents(_ id: ModuleID) async -> RemovalPreview {
+        guard !busy.contains(id) else { return .failed(AppState.featureChangesBusy) }
+        busy.insert(id)
+        defer { busy.remove(id) }
+        let preview = await readDependents(id)
+        if case .failed(let reason) = preview { errors[id] = reason } else { errors[id] = nil }
+        return preview
+    }
+
+    private func readDependents(_ id: ModuleID) async -> RemovalPreview {
+        named[id] = nil
+        guard isRemovable(id) else { return .none }
+        let own = switchesToTurnOff(id)
+        guard !own.isEmpty else { return .none }
+        guard !manager.isApplying else { return .failed(AppState.featureChangesBusy) }
+        await manager.load()
+        if let error = manager.loadError { return .failed(error) }
+
+        let on = own.filter(isOn)
+        var found: [FeatureDependents.Dependent] = []
+        for switchID in on {
+            guard let dependents = await manager.dependents(of: switchID) else {
+                return .failed(manager.loadError ?? Self.dependentsUnread)
+            }
+            found += dependents.filter { dependent in
+                !own.contains(dependent.id) && !OnboardingFeaturePlan.alwaysOnFeatureIDs.contains(dependent.id)
+                    && !found.contains { $0.id == dependent.id }
+            }
+        }
+        named[id] = found
+        let losesJiraComments = on.contains(Self.streamDigestsID) && environment.inputs()?.connected.jira == true
+        return found.isEmpty && !losesJiraComments ? .none : .ask(found, losesJiraComments: losesJiraComments)
+    }
+
+    /// Turns off what has to go off, then marks the module. The dependants go
+    /// first and the module's own switches last, so after any failure one of
+    /// its own is still on and Remove can be pressed again (plan decision 32).
+    func remove(_ id: ModuleID, withDependents: Bool) async -> RemovalResult {
+        guard !busy.contains(id) else { return .notRemoved(AppState.featureChangesBusy) }
+        busy.insert(id)
+        defer { busy.remove(id) }
+        let result = await performRemove(id, withDependents: withDependents)
+        if case .notRemoved(let reason) = result { errors[id] = reason } else { errors[id] = nil }
+        return result
+    }
+
+    private func performRemove(_ id: ModuleID, withDependents: Bool) async -> RemovalResult {
+        let row = ModuleTable.row(id)
+        guard isRemovable(id) else { return .notRemoved(Self.notRemovable(row)) }
+        let own = switchesToTurnOff(id)
+        if !own.isEmpty {
+            var ids = own
+            if withDependents {
+                if named[id] == nil, case .failed(let reason) = await readDependents(id) { return .notRemoved(reason) }
+                ids = (named[id] ?? []).map(\.id) + own
+            }
+            if let reason = await turnOff(ids) { return .notRemoved(reason) }
+        }
+        named[id] = nil
+        let at = timestamp
+        do {
+            let marked = try await write { db in try ModuleStateQueries.remove(db, id, at: at) }
+            guard marked else { return .notRemoved(Self.notRemovable(row)) }
+        } catch {
+            return .notRemoved(error.localizedDescription)
+        }
+        environment.onRemoved(row)
+        return .removed
+    }
+
+    /// Clears the mark only: the module comes back off, with Try. The reason
+    /// it did not land, or nil.
+    @discardableResult
+    func bringBack(_ id: ModuleID) async -> String? {
+        do {
+            try await write { db in try ModuleStateQueries.bringBack(db, id) }
+            errors[id] = nil
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    /// The modules `ModuleStateQueries.withOutput` found: the new ones are
+    /// marked set up, removed or not. The first call also makes the table known.
+    func outputsChanged(_ found: Set<ModuleID>) async {
+        guard pool != nil else { return }
+        let new = states.map { states in found.filter { states[$0]?.setUpAt == nil } } ?? found
+        guard states == nil || !new.isEmpty else { return }
+        let at = timestamp
+        do {
+            try await write { db in
+                let known = try ModuleStateQueries.fetch(db)
+                for id in ModuleID.allCases where new.contains(id) && known[id]?.setUpAt == nil {
+                    try ModuleStateQueries.markSetUp(db, id, at: at)
+                }
+            }
+        } catch {
+            // Nothing is claimed about a module on a failed write; the next tick tries again.
+            NSLog("ModuleStateStore: marking modules set up: %@", error.localizedDescription)
+        }
+    }
+
+    // MARK: - Pieces
+
+    private var timestamp: Int64 { Int64(environment.now().timeIntervalSince1970) }
+
+    /// One transaction: the change and the table as it left it, so `states`
+    /// never lags behind a write that landed.
+    private func write<T: Sendable>(_ change: @escaping @Sendable (Database) throws -> T) async throws -> T {
+        guard let pool else { throw NoDatabase() }
+        let (value, fetched, version) = try await pool.write { db in
+            let value = try change(db)
+            return (value, try ModuleStateQueries.fetch(db), db.totalChangesCount)
+        }
+        if self.pool === pool, version >= appliedVersion {
+            appliedVersion = version
+            if fetched != states { states = fetched }
+        }
+        return value
+    }
+
+    private struct NoDatabase: LocalizedError {
+        var errorDescription: String? { "The database is not open" }
+    }
+
+    /// Remove is offered only while the module is not set up (spec §2.3).
+    private func isRemovable(_ id: ModuleID) -> Bool {
+        [.notSetUp, .closedByOrganization].contains(presence(id))
+    }
+
+    /// The module's own switches, without one it shares with a module that
+    /// is still there (spec D31).
+    private func switchesToTurnOff(_ id: ModuleID) -> [String] {
+        ModuleTable.row(id).switchIDs.filter { switchID in
+            ModuleTable.rows.allSatisfy { other in
+                other.id == id || !other.switchIDs.contains(switchID) || presence(other.id) == .removed
+            }
+        }
+    }
+
+    private func isOn(_ switchID: String) -> Bool {
+        manager.features.contains { $0.id == switchID && $0.state == "enabled" }
+    }
+
+    /// Judges by the switches as a fresh read shows them, not by the error
+    /// slot: a daemon that did not restart does not keep the module (its
+    /// banner is `restart`'s), a switch that stayed on does.
+    private func turnOff(_ ids: [String]) async -> String? {
+        let result = await manager.disableNow(ids, restart: environment.restart)
+        if result.busy { return AppState.featureChangesBusy }
+        guard let failure = manager.loadError else { return nil }
+        await manager.load()
+        if let error = manager.loadError { return error }
+        let stillOn = ids.filter(isOn)
+        guard !stillOn.isEmpty else { return nil }
+        return Self.partlyOff(off: titles(result.disabled), stillOn: titles(stillOn), reason: failure)
+    }
+
+    private func titles(_ ids: [String]) -> [String] {
+        ids.map { id in manager.features.first { $0.id == id }?.title ?? id }
+    }
+
+    private static let streamDigestsID = "stream-digests"
+    private static let dependentsUnread = "The list of dependent features could not be read"
+
+    private static func notRemovable(_ row: ModuleRow) -> String {
+        "\(row.name) is in use now, so it was not removed."
+    }
+
+    static func partlyOff(off: [String], stillOn: [String], reason: String) -> String {
+        let done = off.isEmpty ? "" : "Turned off: \(off.joined(separator: ", ")). "
+        return done + "Still on: \(stillOn.joined(separator: ", ")). \(reason)"
+    }
+}
