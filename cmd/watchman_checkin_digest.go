@@ -77,7 +77,7 @@ type checkinHead struct{ dir, branch, head string }
 // SetWatchmanCheckinPRSeen); checkin_digest is the caller's to store, under its
 // claim (SetWatchmanCheckinDigest). git and gh run outside any transaction.
 func checkinDigest(ctx context.Context, d *db.DB, h checkinHost, targetID int64, now time.Time) (string, error) {
-	data, sessions, err := watchmangoal.CheckinDigestData(ctx, d, targetID, now)
+	data, sessions, err := watchmangoal.CheckinDigestData(ctx, d, targetID, now, h.live)
 	if err != nil {
 		return "", err
 	}

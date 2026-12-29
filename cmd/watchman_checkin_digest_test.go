@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -23,6 +25,7 @@ type digestFixture struct {
 	pr      *checkinPR
 	prErr   error
 	asked   []string // the branches the PR reader was asked for
+	dead    int64    // the session the host does not run; it runs the others
 }
 
 func newDigestFixture(t *testing.T) *digestFixture {
@@ -52,14 +55,34 @@ func (f *digestFixture) addSession(t *testing.T, folder string) int64 {
 	return id
 }
 
-func (f *digestFixture) digestAt(t *testing.T, now time.Time) string {
-	t.Helper()
+func (f *digestFixture) digestHost() checkinHost {
 	h := f.host(nil)
 	h.pr = func(_ context.Context, _, branch string) (*checkinPR, error) {
 		f.asked = append(f.asked, branch)
 		return f.pr, f.prErr
 	}
-	got, err := checkinDigest(context.Background(), f.d, h, f.goal, now)
+	h.live = func(context.Context) (map[int64]bool, error) {
+		rows, err := f.d.Query(`SELECT id FROM terminal_sessions WHERE id <> ?`, f.dead)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = rows.Close() }()
+		running := map[int64]bool{}
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				return nil, err
+			}
+			running[id] = true
+		}
+		return running, rows.Err()
+	}
+	return h
+}
+
+func (f *digestFixture) digestAt(t *testing.T, now time.Time) string {
+	t.Helper()
+	got, err := checkinDigest(context.Background(), f.d, f.digestHost(), f.goal, now)
 	require.NoError(t, err)
 	require.Len(t, got, 64)
 	return got
@@ -235,9 +258,38 @@ func TestCheckinDigest_RemovedWorktreeReadsItsBranch(t *testing.T) {
 	assert.NotEqual(t, first, f.digest(t))
 }
 
+// An agent whose process died writes no row: only the session host knows, and
+// the turn would show the session as stopped.
+func TestCheckinDigest_DeadSessionChangesIt(t *testing.T) {
+	f := newDigestFixture(t)
+	_, err := f.d.Exec(`UPDATE terminal_sessions SET agent_state = 'working' WHERE id = ?`, f.session)
+	require.NoError(t, err)
+	first := f.digest(t)
+	f.dead = f.session
+	assert.NotEqual(t, first, f.digest(t))
+}
+
+func TestCheckinDigest_HostFailureIsAnError(t *testing.T) {
+	f := newDigestFixture(t)
+	h := f.digestHost()
+	down := errors.New("host down")
+	h.live = func(context.Context) (map[int64]bool, error) { return nil, down }
+	_, err := checkinDigest(context.Background(), f.d, h, f.goal, checkinRunNow)
+	require.ErrorIs(t, err, down)
+}
+
+func TestCheckinDigest_BrokenRepositoryIsAnError(t *testing.T) {
+	f := newDigestFixture(t)
+	broken := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(broken, ".git"), []byte("not a gitfile\n"), 0o600))
+	id := f.addSession(t, broken)
+	_, err := checkinDigest(context.Background(), f.d, f.digestHost(), f.goal, checkinRunNow)
+	require.ErrorContains(t, err, fmt.Sprintf("reading the branch of session %d", id))
+}
+
 func TestCheckinDigest_Errors(t *testing.T) {
 	f := newDigestFixture(t)
-	h := f.host(nil)
+	h := f.digestHost()
 	_, err := checkinDigest(context.Background(), f.d, h, f.goal+1000, checkinRunNow)
 	require.ErrorIs(t, err, watchmangoal.ErrNotAGoalChat)
 

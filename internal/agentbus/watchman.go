@@ -72,6 +72,16 @@ func UnreadForGoal(ctx context.Context, q db.Querier, workbenchID, goalTargetID 
 	return n, nil
 }
 
+// NewestForGoal is the id of the newest post of the goal's channels that is
+// not its own, read or not; 0 = none.
+func NewestForGoal(ctx context.Context, q db.Querier, workbenchID, goalTargetID int64) (int64, error) {
+	var id int64
+	if err := q.QueryRowContext(ctx, goalChannelsSQL+`SELECT COALESCE(MAX(p.id), 0) `+goalUnreadSQL, goalTargetID, workbenchID, "", 0).Scan(&id); err != nil {
+		return 0, fmt.Errorf("finding the newest post of goal %d: %w", goalTargetID, err)
+	}
+	return id, nil
+}
+
 // ReadForGoal returns the oldest unread posts of the goal's channels (or of
 // only, which must be one of them: any other gives none) and moves the goal's
 // own cursor of each channel to the last post returned; a session's cursor

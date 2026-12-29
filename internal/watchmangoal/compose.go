@@ -120,6 +120,8 @@ type goalData struct {
 	workbench int64
 	// tree is the tree as the database holds it, before the host overlay.
 	tree []db.GoalTreeSession
+	// allTasks is every task, before the cut of Tasks; not in the prompt.
+	allTasks []TaskProgress
 }
 
 // goalClaim is one claim of the workbench: the key and the session holding it.

@@ -50,7 +50,10 @@ type checkinHost struct {
 	withTools func() bool
 	now       func() time.Time
 	logf      func(format string, args ...any)
-	pr        checkinPRReader // for checkinDigest
+	// For checkinDigest: the PR reader, and the sessions the session host
+	// runs, read as the turn's own compose reads them (composeLive).
+	pr   checkinPRReader
+	live func(context.Context) (map[int64]bool, error)
 }
 
 // checkinOwnerAskFence opens the reply's owner-ask block (§5).
@@ -540,6 +543,7 @@ func watchmanCheckinDeps(cfg *config.Config, database *db.DB) daemon.CheckinDeps
 		now:       time.Now,
 		logf:      log.Printf,
 		pr:        readCheckinPR,
+		live:      func(ctx context.Context) (map[int64]bool, error) { return hostRuns(ctx, cfg) },
 	}
 	return daemon.CheckinDeps{
 		Run: func(ctx context.Context, c db.WatchmanCheckinClaim) (daemon.CheckinResult, error) {
