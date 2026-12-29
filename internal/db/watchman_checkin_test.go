@@ -134,6 +134,80 @@ func TestWatchmanCheckinDigest_ClaimIsTheFence(t *testing.T) {
 	assert.ErrorIs(t, err, sql.ErrNoRows)
 }
 
+// A new hand-over forgets the digest, so its first report always comes; a pass
+// that only finds the same hand-over keeps it.
+func TestWatchmanCheckinDigest_NewHandOverForgetsIt(t *testing.T) {
+	d := openTestDB(t)
+	_, goal := checkinGoal(t, d)
+	ctx := context.Background()
+	due := scheduled(t, d, goal)
+	got := claimCheckins(t, d, due)
+	require.Len(t, got, 1)
+	require.NoError(t, d.SetWatchmanCheckinDigest(ctx, got[0], "one"))
+	require.NoError(t, d.FinishWatchmanCheckin(ctx, got[0], due, due, 7))
+	digest := func() string {
+		t.Helper()
+		stored, err := d.WatchmanCheckinDigest(ctx, goal)
+		require.NoError(t, err)
+		return stored
+	}
+	require.Empty(t, claimCheckins(t, d, due.Add(time.Minute)))
+	require.Equal(t, "one", digest())
+
+	armCheckinTarget(t, d, goal, due.Add(2*time.Minute))
+	require.Empty(t, claimCheckins(t, d, due.Add(3*time.Minute)))
+	require.Empty(t, digest())
+}
+
+// A quiet slot moves the due time by the interval from the slot, so the
+// minute the pass was late does not add up; it says nothing of a report.
+func TestSkipWatchmanCheckinQuiet(t *testing.T) {
+	ctx := context.Background()
+	claimed := func(t *testing.T) (d *DB, wb, goal int64, c WatchmanCheckinClaim) {
+		t.Helper()
+		d = openTestDB(t)
+		wb, goal = checkinGoal(t, d)
+		due := scheduled(t, d, goal)
+		got := claimCheckins(t, d, due)
+		require.Len(t, got, 1)
+		require.NoError(t, d.SetWatchmanCheckinDigest(ctx, got[0], "one"))
+		_, err := d.Exec(`UPDATE watchman_goals SET checkin_at = '2026-12-14T08:00:00Z', checkin_reply_id = 7, checkin_failures = 1`)
+		require.NoError(t, err)
+		return d, wb, goal, got[0]
+	}
+	t.Run("the next slot", func(t *testing.T) {
+		d, wb, goal, c := claimed(t)
+		setCheckinEvery(t, d, wb, "3h") // saved while the slot ran
+		before := readCheckin(t, d, goal)
+		require.NoError(t, d.SkipWatchmanCheckinQuiet(ctx, c, c.Slot.Add(time.Minute)))
+		want := before
+		want.Due, want.Slot, want.Failures = nullTime(c.Slot.Add(3*time.Hour)), sql.NullString{}, 0
+		assert.Equal(t, want, readCheckin(t, d, goal))
+		stored, err := d.WatchmanCheckinDigest(ctx, goal)
+		require.NoError(t, err)
+		assert.Equal(t, "one", stored)
+	})
+	t.Run("a slot long past starts from now", func(t *testing.T) {
+		d, _, goal, c := claimed(t) // the Mac slept
+		now := c.Slot.Add(5 * time.Hour)
+		require.NoError(t, d.SkipWatchmanCheckinQuiet(ctx, c, now))
+		assert.Equal(t, nullTime(now.Add(30*time.Minute)), readCheckin(t, d, goal).Due)
+	})
+	t.Run("switched off", func(t *testing.T) {
+		d, wb, goal, c := claimed(t)
+		setCheckinEvery(t, d, wb, "off")
+		require.NoError(t, d.SkipWatchmanCheckinQuiet(ctx, c, c.Slot))
+		assert.Equal(t, nullTime(c.Slot.Add(c.Interval)), readCheckin(t, d, goal).Due)
+	})
+	t.Run("another run has the slot", func(t *testing.T) {
+		d, _, goal, c := claimed(t)
+		require.Len(t, claimCheckins(t, d, c.Lease), 1)
+		before := readCheckin(t, d, goal)
+		require.NoError(t, d.SkipWatchmanCheckinQuiet(ctx, c, c.Lease))
+		assert.Equal(t, before, readCheckin(t, d, goal))
+	})
+}
+
 func TestWatchmanCheckinPRSeen_FirstWriterWins(t *testing.T) {
 	d := openTestDB(t)
 	_, goal := checkinGoal(t, d)

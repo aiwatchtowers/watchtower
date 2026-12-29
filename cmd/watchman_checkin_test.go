@@ -85,7 +85,9 @@ func (f *checkinFixture) finishAndClaimNext(t *testing.T, res daemon.CheckinResu
 
 func (f *checkinFixture) host(spawn checkinSpawner) checkinHost {
 	return checkinHost{spawn: spawn, withTools: func() bool { return true }, now: func() time.Time { return f.clock },
-		logf: func(format string, args ...any) { f.logs = append(f.logs, fmt.Sprintf(format, args...)) }}
+		logf: func(format string, args ...any) { f.logs = append(f.logs, fmt.Sprintf(format, args...)) },
+		pr:   func(context.Context, string, string) (*checkinPR, error) { return nil, nil },
+		live: func(context.Context) (map[int64]bool, error) { return map[int64]bool{}, nil }}
 }
 
 func (f *checkinFixture) run(t *testing.T, spawn checkinSpawner) (daemon.CheckinResult, error) {

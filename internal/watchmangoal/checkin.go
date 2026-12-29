@@ -316,18 +316,28 @@ func digestAsks(ctx context.Context, tx *sql.Tx, goalID int64, since string, lim
 	return out, more, err
 }
 
+// watchmanChoiceLineSQL is a watchman_items row's line in a check-in's
+// Decisions section, and watchmanChoiceShownSQL picks the rows that have one:
+// the choices Watchman made on the items of the goal's targets (own,
+// db.WatchmanGoalOwnCTE) and sessions (sess, sessCTE).
+const (
+	watchmanChoiceLineSQL  = `'watchman: ' || COALESCE(NULLIF(question, ''), kind) || ' → ' || choice`
+	watchmanChoiceShownSQL = `(target_id IN (SELECT id FROM own) OR (target_id IS NULL AND session_id IN (SELECT id FROM sess))) AND ` +
+		db.WatchmanTwinDecisionSQL + ` AND choice != ''`
+)
+
 // digestDecisions lists the decision lines written since: the session
 // decisions on the goal's targets and sessions, and the choices Watchman made
-// on the items of those sessions.
+// on their items.
 func digestDecisions(ctx context.Context, tx *sql.Tx, goalID int64, since string, limit int) (out []string, more int, err error) {
 	more, err = digestRows(ctx, tx, "decisions", ` , `+sessCTE+` SELECT line FROM (
 			SELECT decided_by || ': ' || decision AS line, created_at AS at, id
 			FROM session_decisions
 			WHERE (target_id IN (SELECT id FROM own) OR (target_id IS NULL AND session_id IN (SELECT id FROM sess))) AND substr(created_at, 1, 19) >= ?2
 			UNION ALL
-			SELECT 'watchman: ' || COALESCE(NULLIF(question, ''), kind) || ' → ' || choice, decided_at, 1000000000 + id
+			SELECT `+watchmanChoiceLineSQL+`, decided_at, 1000000000 + id
 			FROM watchman_items
-			WHERE (target_id IN (SELECT id FROM own) OR (target_id IS NULL AND session_id IN (SELECT id FROM sess))) AND `+db.WatchmanTwinDecisionSQL+` AND choice != ''
+			WHERE `+watchmanChoiceShownSQL+`
 				AND substr(decided_at, 1, 19) >= ?2
 		) ORDER BY at DESC, id DESC`, goalID, since, limit, func(r *sql.Rows) error {
 		var line string

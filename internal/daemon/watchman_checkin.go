@@ -32,6 +32,9 @@ const (
 	// CheckinStale: the slot went stale (the owner chatted past its failed
 	// run); it is skipped to the next interval, the failure not counted.
 	CheckinStale
+	// CheckinQuiet: nothing changed since the last report; no turn ran, and
+	// the next slot is scheduled with no other trace.
+	CheckinQuiet
 )
 
 // CheckinResult is one run's end.
@@ -182,6 +185,8 @@ func (d *Daemon) runWatchmanCheckin(ctx context.Context, c db.WatchmanCheckinCla
 		err = d.db.DropWatchmanCheckin(ctx, c)
 	case CheckinStale:
 		err = d.db.SkipWatchmanCheckin(ctx, c, now)
+	case CheckinQuiet:
+		err = d.db.SkipWatchmanCheckinQuiet(ctx, c, now)
 	default: // CheckinFailed, and an outcome the runner left unset
 		if stopping {
 			return

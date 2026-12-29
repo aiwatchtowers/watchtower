@@ -102,7 +102,8 @@ func orchestratorTurnAccess() db.OrchestratorTurnAccess {
 }
 
 // composeLive is the session host's view a goal chat turn's prompt reads
-// (hostRuns on the run's config); runAIQuery sets it. nil: the prompt says
+// (checkinRuns on the run's config, as the check-in digest reads it);
+// runAIQuery sets it. nil, or a host that does not answer: the prompt says
 // the session states are unknown.
 var composeLive func(context.Context) (map[int64]bool, error)
 

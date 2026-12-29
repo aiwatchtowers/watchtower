@@ -173,6 +173,112 @@ func TestCheckinDigestData_DecisionChangesIt(t *testing.T) {
 	assert.Equal(t, third, digestBody(t, d, goal, testNow), "of another goal")
 }
 
+// A shell is in no tree, but the Sessions section names it with its task.
+func TestCheckinDigestData_ShellChangesIt(t *testing.T) {
+	d, wb := board(t)
+	goal := newTarget(t, d, wb, 0)
+	task := newTarget(t, d, wb, goal)
+	s := newSession(t, d, wb, "shell", goal)
+	first := digestBody(t, d, goal, testNow)
+	exec(t, d, `UPDATE terminal_sessions SET title = 'Load test' WHERE id = ?`, s)
+	second := digestBody(t, d, goal, testNow)
+	assert.NotEqual(t, first, second, "its title")
+	exec(t, d, `UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, task, s)
+	assert.NotEqual(t, second, digestBody(t, d, goal, testNow), "its task")
+}
+
+// The Decisions section shows Watchman's choices on every item of the goal's
+// tasks and sessions, those of sessions not handed over too, and whichever
+// item was decided last. An item without a choice shows nothing there.
+func TestCheckinDigestData_WatchmanChoiceChangesIt(t *testing.T) {
+	d, wb := board(t)
+	goal := newTarget(t, d, wb, 0)
+	s := newSession(t, d, wb, "claude", goal)
+	ref := 0
+	item := func(session, target any) (id int64) {
+		ref++
+		res, err := d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, state, created_at)
+			VALUES (?, ?, ?, 'ask', 'ask', ?, 'queued','2026-12-10T08:00:00Z')`, wb, session, target, ref)
+		require.NoError(t, err)
+		id, err = res.LastInsertId()
+		require.NoError(t, err)
+		return id
+	}
+	decide := func(id int64, choice string) {
+		exec(t, d, `UPDATE watchman_items SET state = 'done', outcome = 'answered', choice = ?, decided_at = '2026-12-10T08:30:00Z' WHERE id = ?`, choice, id)
+	}
+	shown := func() []string {
+		got, err := ReadCheckinDigest(context.Background(), d, goal, testNow.AddDate(0, 0, -7), 100)
+		require.NoError(t, err)
+		return got.Decisions
+	}
+	ofSession, ofTarget := item(s, nil), item(nil, newTarget(t, d, wb, goal))
+	other := item(nil, newTarget(t, d, wb, 0))
+	seen := []string{digestBody(t, d, goal, testNow)}
+	require.Empty(t, shown())
+	// The older item is decided last.
+	for i, id := range []int64{ofTarget, ofSession} {
+		decide(id, "Trigram")
+		require.Len(t, shown(), i+1)
+		got := digestBody(t, d, goal, testNow)
+		assert.NotContains(t, seen, got)
+		seen = append(seen, got)
+	}
+	// An item queued again and decided the other way between two slots: the
+	// count of decisions is the same, the line is not.
+	decide(ofSession, "Prefix")
+	require.Contains(t, shown()[0]+shown()[1], "Prefix")
+	last := digestBody(t, d, goal, testNow)
+	assert.NotContains(t, seen, last)
+	assert.Equal(t, last, digestBody(t, d, goal, testNow.Add(72*time.Hour)), "its age is no event")
+	decide(other, "Full text")
+	require.Len(t, shown(), 2)
+	assert.Equal(t, last, digestBody(t, d, goal, testNow), "of another goal")
+}
+
+// A session being deleted has no mark, also when the tree read before the
+// owner's delete still lists it.
+func TestCheckinDigestData_DeletingSessionHasNoMark(t *testing.T) {
+	d, wb := board(t)
+	goal := newTarget(t, d, wb, 0)
+	kept, gone := newSession(t, d, wb, "claude", goal), newSession(t, d, wb, "claude", goal)
+	ids := func() (out []int64) {
+		tx, err := d.Begin()
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback() }()
+		marks, err := digestSessionMarks(context.Background(), tx, goal, []db.GoalTreeSession{{ID: kept}, {ID: gone}})
+		require.NoError(t, err)
+		for _, m := range marks {
+			out = append(out, m.ID)
+		}
+		return out
+	}
+	require.Equal(t, []int64{kept, gone}, ids())
+	exec(t, d, `UPDATE terminal_sessions SET delete_requested_at = '2026-12-10T08:00:00Z' WHERE id = ?`, gone)
+	assert.Equal(t, []int64{kept}, ids())
+}
+
+// A chat past its Live Slack mark is not read into the stored digest (LIVE-01).
+// It is an error, so the turn runs: a digest without its proposals and lines
+// would call a change there nothing new.
+func TestCheckinDigestData_LiveSlackChatIsAnError(t *testing.T) {
+	d, wb := board(t)
+	goal := newTarget(t, d, wb, 0)
+	var conv, before, live int64
+	require.NoError(t, d.QueryRow(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
+		VALUES ('', ?, CAST(? AS TEXT), 1, 1) RETURNING id`, db.WatchmanGoalContextType, goal).Scan(&conv))
+	digestBody(t, d, goal, testNow) // a chat with no message yet
+	for _, id := range []*int64{&before, &live} {
+		require.NoError(t, d.QueryRow(`INSERT INTO chat_messages (conversation_id, role, text, created_at)
+			VALUES (?, 'assistant', 'a reply', 1) RETURNING id`, conv).Scan(id))
+	}
+	digestBody(t, d, goal, testNow)
+	exec(t, d, `UPDATE chat_conversations SET live_slack_since = ? WHERE id = ?`, live, conv)
+	_, _, err := CheckinDigestData(context.Background(), d, goal, testNow,
+		func(context.Context) (map[int64]bool, error) { return map[int64]bool{}, nil })
+	require.ErrorIs(t, err, errLiveSlackChat)
+}
+
 // A chat turn goes on without the progress; a digest does not.
 func TestCheckinDigestData_ProgressFailureIsAnError(t *testing.T) {
 	d, wb := board(t)
