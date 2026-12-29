@@ -293,7 +293,14 @@ final class ComposedTextRedrawTests: XCTestCase {
         let view = try composing(" milk", in: page.window) { $0.string == "Note" }
         let release = DispatchSemaphore(value: 0)
         let pool = page.manager.dbPool
-        let busy = Task.detached { try pool.writeWithoutTransaction { _ in release.wait() } }
+        let held = expectation(description: "the writer is held")
+        let busy = Task.detached {
+            try pool.writeWithoutTransaction { _ in
+                held.fulfill()
+                release.wait()
+            }
+        }
+        await fulfillment(of: [held], timeout: 10)
         for words in [" milk", " and eggs"] {
             XCTAssertTrue(page.window.makeFirstResponder(view))
             view.insertText(words, replacementRange: NSRange(location: NSNotFound, length: 0))
