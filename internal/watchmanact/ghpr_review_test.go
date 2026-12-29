@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -47,19 +46,22 @@ func TestReadPRWork_ReadsDecisionAndNewest20(t *testing.T) {
 	}
 	comments[len(comments)-1]["body"] = strings.Repeat("я", 2100) // n = 24, the newest
 	reviews = append(reviews, map[string]any{"author": map[string]any{"login": "colleague"}, "body": "", "submittedAt": at.Format(time.RFC3339)})
-	raw, err := json.Marshal(map[string]any{"number": 7, "state": "OPEN", "reviewDecision": "CHANGES_REQUESTED",
+	raw, err := json.Marshal(map[string]any{"number": 7, "url": "https://github.com/acme/web/pull/7", "state": "OPEN", "reviewDecision": "CHANGES_REQUESTED",
 		"comments": comments, "reviews": reviews, "statusCheckRollup": []map[string]any{
 			{"__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "FAILURE"},
 			{"__typename": "StatusContext", "context": "lint", "state": "SUCCESS"}}})
 	require.NoError(t, err)
 	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "answer.json"), raw, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "pr.json"), raw, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "api.json"), []byte("[]"), 0o600))
 
-	pr, err := ReadPRWork(context.Background(), stubGH(t, `echo "$*" > args; cat answer.json`), dir, "wt/billing")
+	pr, err := ReadPRWork(context.Background(), stubGH(t, `echo "$*" >> args; cat "$1.json"`), dir, "wt/billing")
 	require.NoError(t, err)
+	require.NoError(t, pr.LineCommentsErr)
 	args, err := os.ReadFile(filepath.Join(dir, "args"))
 	require.NoError(t, err)
-	assert.Equal(t, "pr view wt/billing --json number,state,statusCheckRollup,reviewDecision,reviews,comments\n", string(args))
+	assert.Equal(t, "pr view wt/billing --json number,state,statusCheckRollup,reviewDecision,reviews,comments,url\n"+
+		"api --hostname github.com repos/acme/web/pulls/7/comments?per_page=100&sort=created&direction=desc\n", string(args))
 	assert.Equal(t, 7, pr.Number)
 	assert.Equal(t, "OPEN", pr.State)
 	assert.Equal(t, "CHANGES_REQUESTED", pr.ReviewDecision)
@@ -73,6 +75,47 @@ func TestReadPRWork_ReadsDecisionAndNewest20(t *testing.T) {
 		assert.Equal(t, "colleague", c.Author)
 	}
 	assert.Equal(t, "comment 5", pr.Comments[19].Body)
+}
+
+// lineReviewPR is a PR whose one review asks for changes with no text of its
+// own: what it asks is on a line.
+const lineReviewPR = `{"number":7,"url":"https://github.com/acme/web/pull/7","state":"OPEN","reviewDecision":"CHANGES_REQUESTED",
+	"reviews":[{"author":{"login":"colleague"},"body":"","submittedAt":"2026-12-01T10:00:00Z"}],
+	"comments":[{"author":{"login":"colleague"},"body":"thanks","createdAt":"2026-12-01T09:00:00Z"}]}`
+
+func TestReadPRWork_CommentOnLine(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "pr.json"), []byte(lineReviewPR), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "api.json"),
+		[]byte(`[{"user":{"login":"colleague"},"body":"rename it","path":"src/a.go","created_at":"2026-12-01T10:00:00Z"}]`), 0o600))
+	pr, err := ReadPRWork(context.Background(), stubGH(t, `cat "$1.json"`), dir, "wt/billing")
+	require.NoError(t, err)
+	require.NoError(t, pr.LineCommentsErr)
+	assert.Equal(t, "CHANGES_REQUESTED", pr.ReviewDecision)
+	assert.Equal(t, 2, pr.CommentCount)
+	assert.Equal(t, []PRComment{
+		{Author: "colleague", Body: "rename it", Path: "src/a.go", At: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)},
+		{Author: "colleague", Body: "thanks", At: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)}}, pr.Comments)
+}
+
+// TestReadPRWork_LineCommentsFail: the second read's failure leaves the
+// first one's answer, and is told.
+func TestReadPRWork_LineCommentsFail(t *testing.T) {
+	noURL := strings.Replace(lineReviewPR, "/pull/7", "", 1)
+	for name, c := range map[string]struct{ pr, api, want string }{
+		"gh fails":   {lineReviewPR, `echo 'HTTP 502' >&2; exit 1`, "HTTP 502"},
+		"not JSON":   {lineReviewPR, `echo '{'`, "decoding the comments on lines"},
+		"no address": {noURL, `touch asked`, "no address of the PR"},
+	} {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "pr.json"), []byte(c.pr), 0o600))
+		pr, err := ReadPRWork(context.Background(), stubGH(t, `if [ "$1" = pr ]; then cat pr.json; else `+c.api+`; fi`), dir, "wt/billing")
+		require.NoError(t, err, name)
+		require.ErrorContains(t, pr.LineCommentsErr, c.want, name)
+		assert.Equal(t, 7, pr.Number, name)
+		assert.Len(t, pr.Comments, 1, name)
+		assert.NoFileExists(t, filepath.Join(dir, "asked"), name)
+	}
 }
 
 func TestReadPRWork_NoPR(t *testing.T) {
@@ -112,16 +155,8 @@ func TestReadPRWork_SlowGhIsKilled(t *testing.T) {
 		_, err := ReadPRWork(ctx, run, dir, "wt/billing")
 		done <- err
 	}()
-	raw, err := os.ReadFile(fifo) // opens once the stub does, ends at its close
-	require.NoError(t, err)
-	gh, child, ok := strings.Cut(strings.TrimSpace(string(raw)), " ")
-	require.True(t, ok)
-	group, err := strconv.Atoi(gh)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = syscall.Kill(-group, syscall.SIGKILL) })
-	pid, err := strconv.Atoi(child)
-	require.NoError(t, err)
+	_, child := proctest.StubPIDs(t, fifo, done)
 	cancel()
 	require.Error(t, <-done)
-	proctest.WaitProcessExit(t, pid)
+	proctest.WaitProcessExit(t, child)
 }

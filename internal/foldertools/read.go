@@ -84,6 +84,47 @@ func (f *Folder) ReadLines(ctx context.Context, rel string, offset, limit int) (
 	return lines, more && err == nil, err
 }
 
+// Found is what Find made of a path.
+type Found struct {
+	// Rel is the file's real path in the folder, with "/".
+	Rel string
+	// Missing: nothing is there now. Whether a file ever was, and that Rel
+	// was not a folder then, is the caller's to check.
+	Missing bool
+}
+
+// Find judges rel as ReadLines does, for a caller that has git compare the
+// file: the path to give git, which leads through no link. A path where
+// nothing is passes too when a file there would.
+func (f *Folder) Find(ctx context.Context, rel string) (Found, error) {
+	return inPlace(f, func() (Found, error) {
+		if rel == "" {
+			return Found{}, argError("path is empty")
+		}
+		found, err := f.resolve(ctx, rel)
+		if !errors.Is(err, fs.ErrNotExist) || errors.Is(err, codewalk.ErrGit) {
+			return Found{Rel: found}, err
+		}
+		// resolve has refused a credential's path already.
+		missing, err := codewalk.StrictMissing(ctx, f.root, rel)
+		return Found{Rel: missing, Missing: true}, err
+	})
+}
+
+// StillFound is an error unless rel, asked again, is what found says: git
+// went by path, and another process can have swapped a file or a folder on
+// the way for a link meanwhile.
+func (f *Folder) StillFound(ctx context.Context, rel string, found Found) error {
+	again, err := f.Find(ctx, rel)
+	if err != nil {
+		return err
+	}
+	if again != found {
+		return errChanged
+	}
+	return nil
+}
+
 // readFile is the file that asked names, by its real path. It is judged
 // before the open and again after it, since another process can swap a file
 // or a folder for a link in between.

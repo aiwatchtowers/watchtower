@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 const (
 	prWorkComments     = 20   // the newest comments ReadPRWork keeps
 	prWorkCommentRunes = 2000 // where it cuts a comment's body
+	prLineComments     = 100  // the newest comments on lines it reads, GitHub's largest page
 )
 
 // PRWork is a branch's pull request as a reader of the work sees it: its
@@ -29,10 +31,13 @@ type PRWork struct {
 	// how many there are.
 	Comments     []PRComment
 	CommentCount int
+	// LineCommentsErr is why the comments on lines of the diff are not in
+	// Comments; nil = they are, the newest prLineComments of them.
+	LineCommentsErr error
 }
 
-// PRComment is a comment of the conversation or the text of a review. Path is
-// the file it is on: "" for these two, and `gh pr view` lists no others.
+// PRComment is a comment of the conversation, the text of a review or a
+// comment on a line; Path is the file of the last, "" for the other two.
 type PRComment struct {
 	Author, Body, Path string
 	At                 time.Time
@@ -47,22 +52,35 @@ type prWorkComment struct {
 	SubmittedAt string `json:"submittedAt"` // a review's
 }
 
+// prLineComment is one of GitHub's pulls/<n>/comments.
+type prLineComment struct {
+	User struct {
+		Login string `json:"login"`
+	} `json:"user"`
+	Body      string `json:"body"`
+	Path      string `json:"path"`
+	CreatedAt string `json:"created_at"`
+}
+
 type prWorkRaw struct {
 	prRaw
+	URL            string          `json:"url"`
 	ReviewDecision string          `json:"reviewDecision"`
 	Reviews        []prWorkComment `json:"reviews"`
 	Comments       []prWorkComment `json:"comments"`
 }
 
-// ReadPRWork reads the PR of branch in dir with one `gh pr view`; a branch
-// with no PR is nil, nil. gh takes a branch named like a number for a PR
+// ReadPRWork reads the PR of branch in dir with `gh pr view`, and the comments
+// on its lines, which that lists nowhere, with a `gh api`: when only the
+// second fails, the rest stands and LineCommentsErr says so. A branch with no
+// PR is nil, nil. gh takes a branch named like a number for a PR
 // number, a URL for a PR of any repository and a leading dash for a flag, so
 // such a branch is refused.
 func ReadPRWork(ctx context.Context, run RunFunc, dir, branch string) (*PRWork, error) {
 	if strings.Trim(strings.TrimPrefix(branch, "#"), "0123456789") == "" || strings.HasPrefix(branch, "-") || strings.Contains(branch, "://") {
 		return nil, fmt.Errorf("no PR can be looked up by the branch name %q", branch)
 	}
-	out, err := run(ctx, dir, "gh", "pr", "view", branch, "--json", "number,state,statusCheckRollup,reviewDecision,reviews,comments")
+	out, err := run(ctx, dir, "gh", "pr", "view", branch, "--json", "number,state,statusCheckRollup,reviewDecision,reviews,comments,url")
 	if err != nil {
 		if noPullRequest(err) {
 			return nil, nil
@@ -80,21 +98,54 @@ func ReadPRWork(ctx context.Context, run RunFunc, dir, branch string) (*PRWork, 
 	ci, _ := ClassifyChecks(info.Checks)
 	w := &PRWork{Number: info.Number, State: info.State, Checks: info.Checks, CI: ci, ReviewDecision: raw.ReviewDecision}
 	for _, c := range slices.Concat(raw.Comments, raw.Reviews) {
-		body := strings.TrimSpace(c.Body)
-		if body == "" { // a bare approval, or only comments on lines
-			continue
-		}
 		at := c.CreatedAt
 		if at == "" {
 			at = c.SubmittedAt
 		}
-		stamp, _ := time.Parse(time.RFC3339, at) // unreadable = zero, listed last
-		w.Comments = append(w.Comments, PRComment{Author: c.Author.Login, Body: textutil.Truncate(body, prWorkCommentRunes, ""), At: stamp})
+		w.add(c.Author.Login, c.Body, "", at)
+	}
+	onLines, err := readLineComments(ctx, run, dir, raw.URL)
+	w.LineCommentsErr = err
+	for _, c := range onLines {
+		w.add(c.User.Login, c.Body, c.Path, c.CreatedAt)
 	}
 	w.CommentCount = len(w.Comments)
 	slices.SortStableFunc(w.Comments, func(a, b PRComment) int { return b.At.Compare(a.At) })
 	w.Comments = w.Comments[:min(len(w.Comments), prWorkComments)]
 	return w, nil
+}
+
+// add takes a comment that has text; a bare approval, or a review of only
+// comments on lines, has none.
+func (w *PRWork) add(author, body, path, at string) {
+	if body = strings.TrimSpace(body); body == "" {
+		return
+	}
+	stamp, _ := time.Parse(time.RFC3339, at) // unreadable = zero, listed last
+	w.Comments = append(w.Comments, PRComment{Author: author, Body: textutil.Truncate(body, prWorkCommentRunes, ""), Path: path, At: stamp})
+}
+
+// readLineComments reads the newest comments on lines of the PR at prURL.
+// The repository is the URL's: in a fork gh reads the PR of the parent.
+func readLineComments(ctx context.Context, run RunFunc, dir, prURL string) ([]prLineComment, error) {
+	u, err := url.Parse(prURL)
+	if err != nil {
+		return nil, fmt.Errorf("the PR's address: %w", err)
+	}
+	seg := strings.Split(strings.Trim(u.Path, "/"), "/") // owner/repo/pull/7
+	if u.Host == "" || len(seg) != 4 || seg[2] != "pull" {
+		return nil, fmt.Errorf("gh answered no address of the PR: %q", prURL)
+	}
+	out, err := run(ctx, dir, "gh", "api", "--hostname", u.Host, fmt.Sprintf("repos/%s/%s/pulls/%s/comments?per_page=%d&sort=created&direction=desc",
+		url.PathEscape(seg[0]), url.PathEscape(seg[1]), url.PathEscape(seg[3]), prLineComments))
+	if err != nil {
+		return nil, fmt.Errorf("reading the comments on lines: %w", err)
+	}
+	var list []prLineComment
+	if err := json.Unmarshal(out, &list); err != nil {
+		return nil, fmt.Errorf("decoding the comments on lines: %w", err)
+	}
+	return list, nil
 }
 
 // GroupRun is a RunFunc whose process has its own process group, killed whole

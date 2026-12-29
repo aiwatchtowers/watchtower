@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	osexec "os/exec"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/jsonschema-go/jsonschema"
 
@@ -41,6 +43,10 @@ var (
 	errFolderGone = &tools.ValidationError{Msg: "the session's folder is gone"}
 	errNoRepo     = &tools.ValidationError{Msg: "the session's folder is in no git repository"}
 	errNoBase     = &tools.ValidationError{Msg: "there is no base branch to compare with"}
+	errNoFile     = &tools.ValidationError{Msg: "no such file in the folder, now or at the base"}
+	errWasFolder  = &tools.ValidationError{Msg: "the path is not a file at the base"}
+
+	errPageFull = errors.New("the page is full")
 )
 
 type sessionWorkArgs struct {
@@ -55,17 +61,23 @@ type sessionFileArgs struct {
 }
 
 type sessionWork struct {
-	Folder       string       `json:"folder"`
-	FolderGone   bool         `json:"folder_gone,omitempty"`
-	NoRepository bool         `json:"no_repository,omitempty"`
-	Branch       string       `json:"branch"`
-	BaseBranch   string       `json:"base_branch"`
-	Commits      []string     `json:"commits"`
-	MoreCommits  bool         `json:"more_commits,omitempty"`
-	Files        []workedFile `json:"files"`
-	FilesTotal   int          `json:"files_total"`
-	Uncommitted  int          `json:"uncommitted"`
-	PR           *workPR      `json:"pr"`
+	Folder       string `json:"folder"`
+	FolderGone   bool   `json:"folder_gone,omitempty"`
+	NoRepository bool   `json:"no_repository,omitempty"`
+	Branch       string `json:"branch"`
+	BaseBranch   string `json:"base_branch"`
+	// BaseCommit is what the commits and files are counted from.
+	// FromWorktreeStart: it is where the session's worktree was cut, which
+	// need not be on BaseBranch.
+	BaseCommit        string `json:"base_commit,omitempty"`
+	FromWorktreeStart bool   `json:"from_worktree_start,omitempty"`
+
+	Commits     []string     `json:"commits"`
+	MoreCommits bool         `json:"more_commits,omitempty"`
+	Files       []workedFile `json:"files"`
+	FilesTotal  int          `json:"files_total"`
+	Uncommitted int          `json:"uncommitted"`
+	PR          *workPR      `json:"pr"`
 }
 
 type workedFile struct {
@@ -75,8 +87,8 @@ type workedFile struct {
 }
 
 // workPR is the branch's pull request. Stale: GitHub gave no answer for it,
-// so the number is the one stored on the session's target and nothing else
-// is known; Error is why, when gh failed.
+// so the number and state are the stored ones and nothing else is known;
+// Error is why, when gh failed.
 type workPR struct {
 	Number         int64         `json:"number,omitempty"`
 	State          string        `json:"state,omitempty"`
@@ -84,8 +96,11 @@ type workPR struct {
 	ReviewDecision string        `json:"review_decision,omitempty"`
 	Comments       []workComment `json:"comments,omitempty"`
 	CommentCount   int           `json:"comment_count,omitempty"`
-	Stale          bool          `json:"stale,omitempty"`
-	Error          string        `json:"error,omitempty"`
+	// LineCommentsError: Comments lacks those on lines of the diff.
+	LineCommentsError string `json:"line_comments_error,omitempty"`
+
+	Stale bool   `json:"stale,omitempty"`
+	Error string `json:"error,omitempty"`
 }
 
 type workChecks struct {
@@ -116,7 +131,9 @@ type sessionFile struct {
 func sessionWorkTool(deps ToolDeps) *tools.Tool {
 	return goalReadTool("session_work",
 		"What a session of this goal has done: its branch, the commits and changed files since the base branch, how many files are uncommitted, "+
-			"and its pull request with checks, review decision and newest comments. pr.stale: only the stored PR number is known. "+
+			"and its pull request with checks, review decision and newest comments. "+
+			"from_worktree_start: commits and files are counted from base_commit, where the session's worktree was cut, not from base_branch. "+
+			"pr.stale: only the stored number and state are known. pr.line_comments_error: comments on lines of code could not be read. "+
 			"folder_gone: the session's folder is removed.",
 		func(a *sessionWorkArgs) (int64, error) { return a.SessionID, nil },
 		func(ctx context.Context, d *db.DB, s *db.TerminalSession, _ sessionWorkArgs) (any, error) {
@@ -129,7 +146,7 @@ func sessionWorkTool(deps ToolDeps) *tools.Tool {
 func sessionFileTool(deps ToolDeps) *tools.Tool {
 	return goalReadTool("session_file",
 		"Read a file of the folder of a session of this goal, up to 400 lines a call: its content, or its diff since the base branch with uncommitted changes. "+
-			"When more is true, call again with next_offset. A new file git does not track yet has an empty diff: read its content.",
+			"When more is true, call again with next_offset. The diff of a deleted file works too. A new file git does not track yet has an empty diff: read its content.",
 		func(a *sessionFileArgs) (int64, error) {
 			switch {
 			case a.Path == "":
@@ -190,25 +207,30 @@ func goalReadTool[T any](name, description string, check func(*T) (sessionID int
 }
 
 func readSessionWork(ctx context.Context, d *db.DB, deps ToolDeps, s *db.TerminalSession) (any, error) {
-	w := sessionWork{Folder: s.FolderPath, Commits: []string{}, Files: []workedFile{}}
+	blank := sessionWork{Folder: s.FolderPath, Commits: []string{}, Files: []workedFile{}}
 	there, err := folderThere(s.FolderPath)
 	if err != nil {
 		return nil, err
 	}
-	switch {
-	case !there:
-		w.FolderGone = true
-	case !gitbin.InsideRepository(s.FolderPath):
-		w.NoRepository = true
-	default:
-		g, err := deps.gitIn(s.FolderPath)
+	w := blank
+	if there {
+		if gitbin.InsideRepository(s.FolderPath) {
+			var g gitIn
+			if g, err = deps.gitIn(s.FolderPath); err == nil {
+				err = g.readWork(ctx, s.WorktreeBase, &w)
+			}
+		} else {
+			w.NoRepository = true
+		}
+		// A folder removed meanwhile reads as a failure or as no repository.
+		if (err != nil || w.NoRepository) && ctx.Err() == nil && folderGone(s.FolderPath) {
+			w, there, err = blank, false, nil
+		}
 		if err != nil {
 			return nil, err
 		}
-		if err := g.readWork(ctx, s.WorktreeBase, &w); err != nil {
-			return nil, err
-		}
 	}
+	w.FolderGone = !there
 	if w.PR, err = readWorkPR(ctx, d, deps, s, w.Branch, there); err != nil {
 		return nil, err
 	}
@@ -230,12 +252,18 @@ func folderThere(path string) (bool, error) {
 	return fi.IsDir(), nil
 }
 
+// folderGone is a sure no from folderThere.
+func folderGone(path string) bool {
+	there, err := folderThere(path)
+	return err == nil && !there
+}
+
 // readWorkPR is the pull request of branch, read by gh from the session's
 // folder. In a removed folder it is the branch the session's rows name, read
-// from the folder it was started for. With no answer from gh the PR stored on
-// the session's target stands in, stale. nil = no PR is known.
+// from the folder it was started for. With no answer from gh what is stored
+// stands in, stale. nil = no PR is known.
 func readWorkPR(ctx context.Context, d *db.DB, deps ToolDeps, s *db.TerminalSession, branch string, there bool) (*workPR, error) {
-	var stored *workPR
+	var targetPR string
 	if branch == "" {
 		branch = s.WorktreeBranch.String
 	}
@@ -244,9 +272,7 @@ func readWorkPR(ctx context.Context, d *db.DB, deps ToolDeps, s *db.TerminalSess
 		if err != nil {
 			return nil, err //nolint:wrapcheck // it names the target
 		}
-		if _, n := db.PRCacheRef(t.PR); n.Valid {
-			stored = &workPR{Number: n.Int64, Stale: true}
-		}
+		targetPR = t.PR
 		if branch == "" && !there {
 			branch = t.Branch
 		}
@@ -262,28 +288,83 @@ func readWorkPR(ctx context.Context, d *db.DB, deps ToolDeps, s *db.TerminalSess
 		}
 	}
 	if deps.RunGh == nil || branch == "" || !there {
-		return stored, nil
+		return storedPR(ctx, d, s, targetPR, branch)
 	}
-	lctx, cancel := deps.limited(ctx, ghReadLimit)
-	defer cancel()
-	pr, err := watchmanact.ReadPRWork(lctx, deps.RunGh, dir, branch)
-	if ctx.Err() != nil {
+	pr, err := askGh(ctx, deps, dir, branch)
+	switch {
+	case ctx.Err() != nil:
 		return nil, ctx.Err() //nolint:wrapcheck // the call itself was cut off
-	}
-	if err != nil {
-		if lctx.Err() != nil {
-			err = fmt.Errorf("gh did not answer within %s", ghReadLimit)
+	case err != nil:
+		stored, serr := storedPR(ctx, d, s, targetPR, branch)
+		if serr != nil {
+			return nil, serr
 		}
 		if stored == nil {
 			stored = &workPR{Stale: true}
 		}
 		stored.Error = err.Error()
 		return stored, nil
-	}
-	if pr == nil {
-		return stored, nil
+	case pr == nil: // GitHub knows no PR of the branch, whatever is stored for it
+		return storedPR(ctx, d, s, targetPR, "")
 	}
 	return workPROf(pr), nil
+}
+
+// askGh is the PR of branch as gh reads it in dir, under one limit. gh needs
+// git to know the repository, and a macOS with no git answers with its
+// install dialog, so with no git it is not started.
+func askGh(ctx context.Context, deps ToolDeps, dir, branch string) (*watchmanact.PRWork, error) {
+	if _, err := deps.gitIn(dir); err != nil {
+		return nil, err
+	}
+	lctx, cancel := deps.limited(ctx, ghReadLimit)
+	defer cancel()
+	pr, err := watchmanact.ReadPRWork(lctx, deps.RunGh, dir, branch)
+	if lctx.Err() != nil {
+		late := fmt.Errorf("gh did not answer within %s", ghReadLimit)
+		if err != nil {
+			err = late
+		} else if pr != nil && pr.LineCommentsErr != nil {
+			pr.LineCommentsErr = late
+		}
+	}
+	return pr, err //nolint:wrapcheck // it names the branch
+}
+
+// storedPR is what the database knows with no GitHub: the PR on the
+// session's target, else the one last found for branch, with its cached
+// state (workbench_pr_states of the session's folder). nil = none.
+func storedPR(ctx context.Context, d *db.DB, s *db.TerminalSession, targetPR, branch string) (*workPR, error) {
+	ref, number := db.PRCacheRef(targetPR)
+	if !number.Valid {
+		if branch == "" {
+			return nil, nil
+		}
+		ref = db.BranchCacheRef(branch)
+	}
+	var row db.PRState
+	folder, err := d.SessionFolderID(ctx, s.ID)
+	if err == nil {
+		var rows map[string]db.PRState
+		if rows, err = d.PRStatesContext(ctx, s.WorkbenchID.Int64, folder); err == nil {
+			row = rows[ref]
+		}
+	}
+	if err != nil && !errors.Is(err, db.ErrWorkbenchNotFound) { // no folder row, nothing cached
+		return nil, err //nolint:wrapcheck // it names the session or the workbench
+	}
+	if !number.Valid {
+		number = row.PRNumber
+	}
+	if !number.Valid {
+		return nil, nil
+	}
+	out := &workPR{Number: number.Int64, Stale: true}
+	switch row.State {
+	case "open", "merged", "closed":
+		out.State = strings.ToUpper(row.State) // as gh spells it
+	}
+	return out, nil
 }
 
 func workPROf(pr *watchmanact.PRWork) *workPR {
@@ -295,6 +376,9 @@ func workPROf(pr *watchmanact.PRWork) *workPR {
 		checks.Failed = append(checks.Failed, c.Name)
 	}
 	out := &workPR{Number: int64(pr.Number), State: pr.State, Checks: checks, ReviewDecision: pr.ReviewDecision, CommentCount: pr.CommentCount}
+	if pr.LineCommentsErr != nil {
+		out.LineCommentsError = pr.LineCommentsErr.Error()
+	}
 	for _, c := range pr.Comments {
 		out.Comments = append(out.Comments, workComment{Author: c.Author, Path: c.Path, At: c.At.Format(time.RFC3339), Body: c.Body})
 	}
@@ -309,29 +393,12 @@ func readSessionFile(ctx context.Context, deps ToolDeps, s *db.TerminalSession, 
 	if !there {
 		return nil, errFolderGone
 	}
-	folder, err := foldertools.Open(s.FolderPath)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, errFolderGone
-	}
+	lines, more, err := filePage(ctx, deps, s, a)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // it says what it opened
-	}
-	defer func() { _ = folder.Close() }()
-
-	// A diff passes the same sandbox: what may not be read is not compared.
-	lctx, cancel := deps.limited(gitbin.WithProcessGroup(ctx), deps.gitLimit())
-	defer cancel()
-	lines, more, err := folder.ReadLines(lctx, a.Path, a.Offset, fileLines)
-	if err != nil {
-		if lctx.Err() != nil && ctx.Err() == nil {
-			err = fmt.Errorf("the file was not read within %s", deps.gitLimit())
+		if ctx.Err() == nil && folderGone(s.FolderPath) {
+			err = errFolderGone // removed meanwhile
 		}
-		return nil, err //nolint:wrapcheck // the folder tools' own refusal
-	}
-	if a.Mode == "diff" {
-		if lines, more, err = diffLines(ctx, deps, s, a); err != nil {
-			return nil, err
-		}
+		return nil, err
 	}
 	size := 0
 	for i, l := range lines {
@@ -347,9 +414,48 @@ func readSessionFile(ctx context.Context, deps ToolDeps, s *db.TerminalSession, 
 	return out, nil
 }
 
+// filePage is up to fileLines lines of the file or of its diff.
+func filePage(ctx context.Context, deps ToolDeps, s *db.TerminalSession, a sessionFileArgs) (lines []string, more bool, err error) {
+	folder, err := foldertools.Open(s.FolderPath)
+	if err != nil {
+		return nil, false, err //nolint:wrapcheck // it says what it opened
+	}
+	defer func() { _ = folder.Close() }()
+	if a.Mode == "diff" {
+		return diffLines(ctx, deps, folder, s, a)
+	}
+	err = deps.judged(ctx, func(ctx context.Context) error {
+		lines, more, err = folder.ReadLines(ctx, a.Path, a.Offset, fileLines)
+		return err //nolint:wrapcheck // the folder tools' own refusal
+	})
+	return lines, more, err
+}
+
+// judged runs one call of the folder tools, whose own git has the limit of
+// ours.
+func (d ToolDeps) judged(ctx context.Context, call func(context.Context) error) error {
+	lctx, cancel := d.limited(gitbin.WithProcessGroup(ctx), d.gitLimit())
+	defer cancel()
+	err := call(lctx)
+	if err != nil && lctx.Err() != nil && ctx.Err() == nil {
+		return fmt.Errorf("the file was not read within %s", d.gitLimit())
+	}
+	return err
+}
+
 // diffLines is the page of the diff from the base commit to the file on
-// disk, so uncommitted changes are in it.
-func diffLines(ctx context.Context, deps ToolDeps, s *db.TerminalSession, a sessionFileArgs) (lines []string, more bool, err error) {
+// disk, so uncommitted changes are in it; a deleted file has one too. The
+// path passes the same sandbox as a read, before git goes by it and after:
+// what may not be read is not compared.
+func diffLines(ctx context.Context, deps ToolDeps, folder *foldertools.Folder, s *db.TerminalSession, a sessionFileArgs) (lines []string, more bool, err error) {
+	var file foldertools.Found
+	err = deps.judged(ctx, func(ctx context.Context) error {
+		file, err = folder.Find(ctx, a.Path)
+		return err //nolint:wrapcheck // the folder tools' own refusal
+	})
+	if err != nil {
+		return nil, false, err
+	}
 	if !gitbin.InsideRepository(s.FolderPath) {
 		return nil, false, errNoRepo
 	}
@@ -357,24 +463,91 @@ func diffLines(ctx context.Context, deps ToolDeps, s *db.TerminalSession, a sess
 	if err != nil {
 		return nil, false, err
 	}
-	_, base, err := g.base(ctx, s.WorktreeBase)
+	base, err := g.base(ctx, s.WorktreeBase)
 	if err != nil {
 		return nil, false, err
 	}
-	if base == "" {
+	if base.commit == "" {
 		return nil, false, errNoBase
 	}
-	out, err := g.run(ctx, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=all", "--relative",
-		base, "--", ":(literal)"+filepath.ToSlash(filepath.Clean(a.Path)))
-	if err != nil || out == "" {
+	// A path that was a folder would have git compare every file that was
+	// under it, and none of those was judged.
+	pathspec := ":(literal)" + file.Rel
+	entry, err := g.run(ctx, "ls-tree", "-z", base.commit, "--", pathspec)
+	switch {
+	case err != nil:
+		return nil, false, err
+	case entry == "" && file.Missing:
+		return nil, false, errNoFile
+	case entry != "" && !strings.Contains(entry, " blob "):
+		return nil, false, errWasFolder
+	}
+	page := linePage{skip: a.Offset}
+	err = g.stream(ctx, &page, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=all", "--relative",
+		base.commit, "--", pathspec)
+	if err != nil && !page.more {
 		return nil, false, err
 	}
-	all := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
-	all = all[min(a.Offset, len(all)):]
-	for _, l := range all[:min(fileLines, len(all))] {
-		lines = append(lines, textutil.Truncate(strings.ToValidUTF8(l, "\uFFFD"), foldertools.MaxLineChars, "…"))
+	page.end()
+	err = deps.judged(ctx, func(ctx context.Context) error {
+		return folder.StillFound(ctx, a.Path, file) //nolint:wrapcheck // the folder tools' own refusal
+	})
+	if err != nil {
+		return nil, false, err
 	}
-	return lines, len(all) > fileLines, nil
+	return page.lines, page.more, nil
+}
+
+// linePage is a writer that keeps fileLines lines after the first skip, each
+// cut as the folder tools cut one, and fails once there is more.
+type linePage struct {
+	skip  int
+	lines []string
+	more  bool
+
+	line []byte // the open line, up to lineBytes
+	cut  bool   // the open line had more
+}
+
+// lineBytes holds MaxLineChars characters and the one that shows a cut.
+const lineBytes = utf8.UTFMax * (foldertools.MaxLineChars + 1)
+
+func (p *linePage) Write(b []byte) (int, error) {
+	for rest := b; len(rest) > 0; {
+		if p.skip == 0 && len(p.lines) == fileLines {
+			p.more = true
+			return len(b) - len(rest), errPageFull
+		}
+		part, after, ended := bytes.Cut(rest, []byte("\n"))
+		if p.skip == 0 {
+			room := min(len(part), lineBytes-len(p.line))
+			p.line, p.cut = append(p.line, part[:room]...), p.cut || room < len(part)
+		}
+		if ended {
+			p.endLine()
+		}
+		rest = after
+	}
+	return len(b), nil
+}
+
+func (p *linePage) endLine() {
+	if p.skip > 0 {
+		p.skip--
+		return
+	}
+	text := textutil.Truncate(strings.ToValidUTF8(string(p.line), "\uFFFD"), foldertools.MaxLineChars, "…")
+	if p.cut && !strings.HasSuffix(text, "…") {
+		text += "…"
+	}
+	p.lines, p.line, p.cut = append(p.lines, text), p.line[:0], false
+}
+
+// end takes a last line with no newline.
+func (p *linePage) end() {
+	if len(p.line) > 0 && len(p.lines) < fileLines {
+		p.endLine()
+	}
 }
 
 func (d ToolDeps) gitLimit() time.Duration {
@@ -399,36 +572,48 @@ type gitIn struct {
 }
 
 func (d ToolDeps) gitIn(dir string) (gitIn, error) {
-	bin := d.git
-	if bin == "" {
-		var ok bool
-		if bin, ok = gitbin.Locate(); !ok {
-			return gitIn{}, gitbin.ErrUnavailable
-		}
+	locate := d.git
+	if locate == nil {
+		locate = gitbin.Locate
+	}
+	bin, ok := locate()
+	if !ok {
+		return gitIn{}, gitbin.ErrUnavailable
 	}
 	return gitIn{bin: bin, dir: dir, deps: d}, nil
 }
 
-// run is one git command under the limit, killed at it with its children.
-func (g gitIn) run(ctx context.Context, args ...string) (string, error) {
+// stream is one git command under the limit, killed at it with its children,
+// its output written to w. It never reaches the network: in a partial clone
+// a missing blob is an error.
+func (g gitIn) stream(ctx context.Context, w io.Writer, args ...string) error {
 	lctx, cancel := g.deps.limited(gitbin.WithProcessGroup(ctx), g.deps.gitLimit())
 	defer cancel()
 	argv, err := gitbin.ReadArgsIn(lctx, g.bin, g.dir, args...)
-	var out, stderr []byte
+	var stderr []byte
 	if err == nil {
-		out, stderr, err = gitbin.Exec(lctx, g.dir, nil, g.bin, argv...)
+		stderr, err = gitbin.ExecTo(lctx, g.dir, gitbin.NoLazyFetchEnv(), w, g.bin, argv...)
 	}
 	switch {
 	case err == nil:
-		return string(out), nil
+		return nil
 	case ctx.Err() != nil:
-		return "", ctx.Err() //nolint:wrapcheck // the call itself was cut off
+		return ctx.Err() //nolint:wrapcheck // the call itself was cut off
 	case lctx.Err() != nil:
-		return "", fmt.Errorf("git %s did not answer within %s", args[0], g.deps.gitLimit())
+		return fmt.Errorf("git %s did not answer within %s", args[0], g.deps.gitLimit())
 	case len(stderr) > 0:
-		return "", fmt.Errorf("git %s: %w: %s", args[0], err, textutil.Truncate(string(stderr), 500, "…"))
+		return fmt.Errorf("git %s: %w: %s", args[0], err, textutil.Truncate(string(stderr), 500, "…"))
 	}
-	return "", fmt.Errorf("git %s: %w", args[0], err)
+	return fmt.Errorf("git %s: %w", args[0], err)
+}
+
+// run is stream's whole output, for a command whose output is small.
+func (g gitIn) run(ctx context.Context, args ...string) (string, error) {
+	var out bytes.Buffer
+	if err := g.stream(ctx, &out, args...); err != nil {
+		return "", err
+	}
+	return out.String(), nil
 }
 
 // ask is run for a command that answers no with exit code 1.
@@ -453,11 +638,12 @@ func (g gitIn) readWork(ctx context.Context, worktreeBase string, w *sessionWork
 		return err
 	}
 	w.Uncommitted = strings.Count(status, "\x00")
-	name, base, err := g.base(ctx, worktreeBase)
+	from, err := g.base(ctx, worktreeBase)
 	if err != nil {
 		return err
 	}
-	w.BaseBranch = name
+	base := from.commit
+	w.BaseBranch, w.BaseCommit, w.FromWorktreeStart = from.branch, base, from.worktree
 	if base == "" {
 		return nil
 	}
@@ -492,56 +678,69 @@ func (g gitIn) readWork(ctx context.Context, worktreeBase string, w *sessionWork
 	return nil
 }
 
-// base is the default branch's name (origin/HEAD's, else main, else master;
-// origin's branch before the local one) and the commit the work is measured
-// from: HEAD's merge-base with it, or worktreeBase when that is nearer, for a
-// worktree cut from another branch. "" = no commit yet, or nothing to
-// measure against.
-func (g gitIn) base(ctx context.Context, worktreeBase string) (name, sha string, err error) {
-	if _, ok, err := g.commit(ctx, "HEAD"); err != nil || !ok {
-		return "", "", err
+// workBase is what a session's work is measured from: a commit, "" = no
+// commit yet or nothing to measure against. branch is the default branch's
+// name; worktree says commit is where the worktree was cut, on whatever
+// branch that was.
+type workBase struct {
+	branch, commit string
+	worktree       bool
+}
+
+// base finds the default branch (origin/HEAD's, else main, else master;
+// origin's branch before the local one) and the base: worktreeBase while HEAD
+// still holds it, else the merge-base with the default branch. So a branch
+// that is merged already keeps its work. The one exception is a merge-base
+// past worktreeBase that is not HEAD: the branch has taken in a newer default
+// branch, whose commits are not the session's.
+func (g gitIn) base(ctx context.Context, worktreeBase string) (workBase, error) {
+	head, ok, err := g.commit(ctx, "HEAD")
+	if err != nil || !ok {
+		return workBase{}, err
 	}
+	b, err := g.mergeBase(ctx)
+	if err != nil || worktreeBase == "" || strings.Trim(worktreeBase, "0123456789abcdef") != "" {
+		return b, err
+	}
+	if _, ok, err := g.commit(ctx, worktreeBase); err != nil || !ok {
+		return b, err
+	}
+	if _, ok, err := g.ask(ctx, "merge-base", "--is-ancestor", worktreeBase, "HEAD"); err != nil || !ok {
+		return b, err // the branch was rewritten since
+	}
+	if b.commit != "" && b.commit != head && b.commit != worktreeBase {
+		if _, past, err := g.ask(ctx, "merge-base", "--is-ancestor", worktreeBase, b.commit); err != nil || past {
+			return b, err
+		}
+	}
+	return workBase{branch: b.branch, commit: worktreeBase, worktree: true}, nil
+}
+
+// mergeBase is the default branch and HEAD's merge-base with it.
+func (g gitIn) mergeBase(ctx context.Context) (workBase, error) {
 	names := []string{"main", "master"}
 	remote, ok, err := g.ask(ctx, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
 	if err != nil {
-		return "", "", err
+		return workBase{}, err
 	}
 	if ok {
 		names = append([]string{strings.TrimPrefix(remote, "refs/remotes/origin/")}, names...)
 	}
 	for _, n := range names {
 		for _, ref := range []string{"refs/remotes/origin/" + n, "refs/heads/" + n} {
-			if sha != "" {
-				break
-			}
-			_, ok, err := g.commit(ctx, ref)
+			sha, ok, err := g.commit(ctx, ref)
 			if err == nil && ok {
-				name = n
-				sha, _, err = g.ask(ctx, "merge-base", "HEAD", ref)
+				sha, ok, err = g.ask(ctx, "merge-base", "HEAD", ref)
 			}
 			if err != nil {
-				return "", "", err
+				return workBase{}, err
+			}
+			if ok {
+				return workBase{branch: n, commit: sha}, nil
 			}
 		}
 	}
-	if sha == "" {
-		name = ""
-	}
-	if worktreeBase == "" || strings.Trim(worktreeBase, "0123456789abcdef") != "" {
-		return name, sha, nil
-	}
-	if _, ok, err := g.commit(ctx, worktreeBase); err != nil || !ok {
-		return name, sha, err
-	}
-	if _, ok, err := g.ask(ctx, "merge-base", "--is-ancestor", worktreeBase, "HEAD"); err != nil || !ok {
-		return name, sha, err // the branch was rewritten since
-	}
-	if sha != "" {
-		if _, older, err := g.ask(ctx, "merge-base", "--is-ancestor", worktreeBase, sha); err != nil || older {
-			return name, sha, err
-		}
-	}
-	return name, worktreeBase, nil
+	return workBase{}, nil
 }
 
 // commit is the commit rev names; no when there is none.

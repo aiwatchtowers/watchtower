@@ -100,9 +100,9 @@ type ToolDeps struct {
 	// may run; 0 = 10 s.
 	GitLimit time.Duration
 	// limit and git are, in tests, in place of context.WithTimeout and of
-	// the git binary.
+	// gitbin.Locate.
 	limit func(context.Context, time.Duration) (context.Context, context.CancelFunc)
-	git   string
+	git   func() (string, bool)
 }
 
 // liveFunc is Run as sessionmsg reads it: running = listed and not exited.

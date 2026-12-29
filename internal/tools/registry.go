@@ -661,10 +661,10 @@ func (r *Registry) List(surface string) []*Tool {
 // has none — a chat with no workbench is never offered a tool that could only
 // answer "works only in a workbench session". MCP tools/list and the
 // runtime-B loop list through it. A binding whose workbench cannot be read
-// lists as one with none — the same tools a bound chat sees, since every
-// workbench tool on a chat takes workbench_id — and each call then fails on
-// that read (live). That read's error is returned beside the list, which is
-// still the one to serve, for the caller to log.
+// lists as one with none: the workbench tools that take workbench_id stay,
+// the others (session_work, session_file) are gone, and each call then fails
+// on that read (live). That read's error is returned beside the list, which
+// is still the one to serve, for the caller to log.
 func (r *Registry) ListFor(b Binding) ([]*Tool, error) {
 	b, err := b.live()
 	if err != nil {

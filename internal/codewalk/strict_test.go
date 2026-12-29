@@ -913,3 +913,49 @@ func TestOpenText(t *testing.T) {
 		t.Error("OpenText followed a link out of the folder")
 	}
 }
+
+// TestStrictMissing: a path where nothing is passes only where a file would
+// be listed.
+func TestStrictMissing(t *testing.T) {
+	outside := t.TempDir()
+	for _, repo := range []bool{true, false} {
+		dir := plainDir(t)
+		if repo {
+			gitInit(t, dir)
+			write(t, dir, ".gitignore", []byte("*.log\nbuild/\n"))
+		}
+		write(t, dir, "sub/there.txt", []byte("x"))
+		if err := os.Symlink(outside, filepath.Join(dir, "link")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(outside, "none"), filepath.Join(dir, "dangling")); err != nil {
+			t.Fatal(err)
+		}
+		root := openRoot(t, dir)
+		for rel, want := range map[string]error{
+			"gone.txt":      nil,
+			"sub/gone.txt":  nil,
+			"no/gone.txt":   nil,
+			"../gone.txt":   ErrOutside,
+			".":             ErrNotListed,
+			"sub/there.txt": ErrNotListed,
+			"sub":           ErrNotListed,
+			"link/gone.txt": ErrNotListed,
+			"dangling":      ErrNotListed,
+			".git/gone":     ErrNotListed,
+		} {
+			got, err := StrictMissing(context.Background(), root, rel)
+			if !errors.Is(err, want) || (want == nil && got != rel) {
+				t.Errorf("repository %v, %s: %q, %v, want %v", repo, rel, got, err, want)
+			}
+		}
+		if !repo {
+			continue
+		}
+		for _, rel := range []string{"gone.log", "build/gone.txt"} {
+			if _, err := StrictMissing(context.Background(), root, rel); !errors.Is(err, ErrNotListed) {
+				t.Errorf("ignored %s: %v", rel, err)
+			}
+		}
+	}
+}

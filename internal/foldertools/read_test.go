@@ -328,3 +328,46 @@ func TestResultSize_Read(t *testing.T) {
 		t.Errorf("one over: next_line %d, %d bytes; want 41", r.NextLine, sizeOf(t, r))
 	}
 }
+
+// TestFind: the real path of a file, and of one that is gone; a credential
+// is refused there or not.
+func TestFind(t *testing.T) {
+	dir := plainDir(t)
+	gitInit(t, dir)
+	write(t, dir, "sub/a.txt", "a")
+	write(t, dir, "key.txt", "k")
+	must(t, os.Symlink("sub/a.txt", filepath.Join(dir, "link")))
+	f := openFolder(t, dir, filepath.Join(dir, "key.txt"), filepath.Join(dir, "gone-key.txt"))
+	ctx := context.Background()
+	for rel, want := range map[string]Found{
+		"sub/a.txt":    {Rel: "sub/a.txt"},
+		"link":         {Rel: "sub/a.txt"},
+		"sub/gone.txt": {Rel: "sub/gone.txt", Missing: true},
+	} {
+		got, err := f.Find(ctx, rel)
+		if err != nil || got != want {
+			t.Errorf("%s: %+v, %v, want %+v", rel, got, err, want)
+		}
+		must(t, f.StillFound(ctx, rel, got))
+	}
+	for _, rel := range []string{"key.txt", "gone-key.txt"} {
+		if _, err := f.Find(ctx, rel); !errors.Is(err, errSecret) {
+			t.Errorf("%s: %v, want a refusal", rel, err)
+		}
+	}
+	if _, err := f.Find(ctx, ""); err == nil {
+		t.Error("an empty path passed")
+	}
+
+	// Changed since: gone, or leading elsewhere.
+	found, err := f.Find(ctx, "link")
+	must(t, err)
+	must(t, os.Remove(filepath.Join(dir, "link")))
+	if err := f.StillFound(ctx, "link", found); !errors.Is(err, errChanged) {
+		t.Errorf("a file that is gone: %v", err)
+	}
+	must(t, os.Symlink(t.TempDir(), filepath.Join(dir, "link")))
+	if err := f.StillFound(ctx, "link", found); err == nil {
+		t.Error("a link out of the folder passed")
+	}
+}

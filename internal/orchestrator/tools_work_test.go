@@ -2,20 +2,24 @@ package orchestrator
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/db"
+	"watchtower/internal/foldertools"
+	"watchtower/internal/gitbin"
 	"watchtower/internal/proctest"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchmanact"
@@ -167,8 +171,9 @@ func TestSessionWork_CommitsFilesUncommitted(t *testing.T) {
 }
 
 // TestSessionWork_WorktreeBase: a worktree cut from a feature branch is
-// measured from its cut, not with the feature's own commits; a base that is
-// gone, or is older than the merge-base with main, changes nothing.
+// measured from its cut, not with the feature's own commits, and the answer
+// says so, since the cut need not be on base_branch. A base that is gone
+// changes nothing.
 func TestSessionWork_WorktreeBase(t *testing.T) {
 	fx := newWorkFx(t)
 	start := fx.head()
@@ -182,8 +187,103 @@ func TestSessionWork_WorktreeBase(t *testing.T) {
 		"--output=x":             {"feat: mine", "feature work of another"},
 	} {
 		exec(t, fx.d, `UPDATE terminal_sessions SET worktree_base = ? WHERE id = ?`, base, fx.in)
-		assert.Equal(t, want, fx.work().Commits, base)
+		w := fx.work()
+		assert.Equal(t, want, w.Commits, base)
+		assert.Equal(t, "main", w.BaseBranch)
+		recorded := base == cut || base == start
+		assert.Equal(t, recorded, w.FromWorktreeStart, base)
+		if !recorded {
+			base = start // the merge-base
+		}
+		assert.Equal(t, base, w.BaseCommit)
 	}
+}
+
+// TestSessionWork_MergedBranchKeepsItsWork: once main holds the branch, HEAD
+// is its own merge-base; the work is still what came since the cut.
+func TestSessionWork_MergedBranchKeepsItsWork(t *testing.T) {
+	fx := newWorkFx(t)
+	start := fx.head()
+	exec(t, fx.d, `UPDATE terminal_sessions SET worktree_base = ? WHERE id = ?`, start, fx.in)
+	fx.write("a.txt", "one\nTWO\n")
+	fx.commit("feat: mine")
+	gitRun(t, fx.dir, "checkout", "-q", "main")
+	gitRun(t, fx.dir, "merge", "-q", "--no-ff", "-m", "merge", "wt/billing")
+	gitRun(t, fx.dir, "checkout", "-q", "wt/billing")
+	w := fx.work()
+	assert.Equal(t, []string{"feat: mine"}, w.Commits)
+	assert.Equal(t, []workedFile{{Path: "a.txt", Added: 1, Removed: 1}}, w.Files)
+	assert.Equal(t, start, w.BaseCommit)
+	assert.True(t, w.FromWorktreeStart)
+	assert.Contains(t, fx.file(map[string]any{"path": "a.txt", "mode": "diff"}).Lines, "+TWO")
+}
+
+// TestSessionWork_NewerMainTakenIn: a branch that merged a newer main is not
+// credited with main's commits.
+func TestSessionWork_NewerMainTakenIn(t *testing.T) {
+	fx := newWorkFx(t)
+	exec(t, fx.d, `UPDATE terminal_sessions SET worktree_base = ? WHERE id = ?`, fx.head(), fx.in)
+	fx.write("a.txt", "one\nTWO\n")
+	fx.commit("feat: mine")
+	gitRun(t, fx.dir, "checkout", "-q", "main")
+	fx.write("b.txt", "another's\n")
+	fx.commit("feat: another's")
+	theirs := fx.head()
+	gitRun(t, fx.dir, "checkout", "-q", "wt/billing")
+	gitRun(t, fx.dir, "merge", "-q", "-m", "take in main", "main")
+	w := fx.work()
+	assert.ElementsMatch(t, []string{"take in main", "feat: mine"}, w.Commits)
+	assert.Equal(t, []workedFile{{Path: "a.txt", Added: 1, Removed: 1}}, w.Files)
+	assert.Equal(t, theirs, w.BaseCommit)
+	assert.False(t, w.FromWorktreeStart)
+}
+
+// gitStub is ToolDeps.git for a script with body in place of git.
+func gitStub(t *testing.T, body string) func() (string, bool) {
+	t.Helper()
+	stub := filepath.Join(t.TempDir(), "git")
+	require.NoError(t, os.WriteFile(stub, []byte("#!/bin/sh\n"+body+"\n"), 0o700))
+	return func() (string, bool) { return stub, true }
+}
+
+// TestSessionReads_GitNeverFetches: a session's folder can be a partial
+// clone, where git fetches a blob it lacks unless told not to.
+func TestSessionReads_GitNeverFetches(t *testing.T) {
+	fx := newWorkFx(t)
+	fx.write("a.txt", "one\nTWO\n")
+	fx.commit("feat: a")
+	git, ok := gitbin.Locate()
+	require.True(t, ok)
+	log := filepath.Join(t.TempDir(), "log")
+	fx.deps.git = gitStub(t, `echo "$GIT_NO_LAZY_FETCH,${GIT_ALLOW_PROTOCOL-unset}, $*" >> '`+log+`'; exec '`+git+`' "$@"`)
+	fx.work()
+	fx.file(map[string]any{"path": "a.txt", "mode": "diff"})
+	raw, err := os.ReadFile(log)
+	require.NoError(t, err)
+	for _, command := range []string{" status ", " log ", " diff ", " ls-tree ", " merge-base "} {
+		seen := false
+		for line := range strings.Lines(string(raw)) {
+			if strings.Contains(line, command) {
+				seen = true
+				assert.True(t, strings.HasPrefix(line, "1,, "), line)
+			}
+		}
+		assert.True(t, seen, command)
+	}
+}
+
+// TestSessionReads_FolderRemovedMeanwhile: git's failure in a folder that
+// went away during the call is told as the folder being gone.
+func TestSessionReads_FolderRemovedMeanwhile(t *testing.T) {
+	fx := newWorkFx(t)
+	fx.deps.git = gitStub(t, `rm -rf '`+fx.dir+`'; exit 1`)
+	exec(t, fx.d, `UPDATE targets SET pr = '#12' WHERE id = ?`, fx.goal)
+	w := fx.work()
+	assert.Equal(t, sessionWork{Folder: fx.dir, FolderGone: true, Commits: []string{}, Files: []workedFile{}, PR: &workPR{Number: 12, Stale: true}}, w)
+
+	fx = newWorkFx(t)
+	fx.deps.git = gitStub(t, `rm -rf '`+fx.dir+`'; exit 1`)
+	fx.refused("session_file", map[string]any{"session_id": fx.in, "path": "a.txt", "mode": "diff"}, "the session's folder is gone")
 }
 
 func TestSessionWork_Caps(t *testing.T) {
@@ -220,15 +320,18 @@ func TestSessionWork_PlainCheckout(t *testing.T) {
 	exec(t, fx.d, `UPDATE terminal_sessions SET folder_path = ? WHERE id = ?`, t.TempDir(), fx.in)
 	w = fx.work()
 	assert.True(t, w.NoRepository)
-	fx.refused("session_file", map[string]any{"session_id": fx.in, "path": "none.txt", "mode": "diff"}, "no such file in the folder")
+	fx.refused("session_file", map[string]any{"session_id": fx.in, "path": "none.txt", "mode": "diff"}, "the session's folder is in no git repository")
 }
 
-// ghAnswer is a RunGh that answers one PR and records the folder and branch
-// it was asked for.
+// ghAnswer is a RunGh that answers one PR with no comment on a line, and
+// records the folder and branch it was asked for.
 func ghAnswer(asked *[]string) func(context.Context, string, string, ...string) ([]byte, error) {
 	return func(_ context.Context, dir, _ string, args ...string) ([]byte, error) {
+		if args[0] == "api" {
+			return []byte(`[]`), nil
+		}
 		*asked = append(*asked, dir, args[2])
-		return []byte(`{"number":7,"state":"OPEN","reviewDecision":"CHANGES_REQUESTED",
+		return []byte(`{"number":7,"url":"https://github.com/acme/web/pull/7","state":"OPEN","reviewDecision":"CHANGES_REQUESTED",
 			"statusCheckRollup":[{"__typename":"StatusContext","context":"lint","state":"FAILURE"}],
 			"comments":[{"author":{"login":"colleague"},"body":"rename it","createdAt":"2026-12-01T10:00:00Z"}]}`), nil
 	}
@@ -288,6 +391,59 @@ func TestSessionWork_GhFailsGivesStoredPR(t *testing.T) {
 	assert.Equal(t, &workPR{Number: 12, Stale: true}, fx.work().PR)
 }
 
+// TestSessionWork_GhFailsGivesCachedPR: with no answer from gh, the state
+// cached for the session's folder stands in, by the target's PR or by the
+// branch.
+func TestSessionWork_GhFailsGivesCachedPR(t *testing.T) {
+	fx := newWorkFx(t)
+	folder, err := fx.d.SessionFolderID(context.Background(), fx.in)
+	require.NoError(t, err)
+	cache := func(ref, state string, number int64) {
+		require.NoError(t, fx.d.UpsertPRState(db.PRState{WorkbenchID: fx.wb, FolderID: folder, Ref: ref, State: state,
+			PRNumber: sql.NullInt64{Int64: number, Valid: number > 0}, CheckedAt: "2026-12-01T10:00:00Z"}))
+	}
+	var answer error
+	fx.deps.RunGh = func(context.Context, string, string, ...string) ([]byte, error) { return nil, answer }
+	stale := func(number int64, state string) {
+		t.Helper()
+		answer = errors.New("offline")
+		pr := fx.work().PR
+		assert.Contains(t, pr.Error, "offline")
+		pr.Error = ""
+		assert.Equal(t, &workPR{Number: number, State: state, Stale: true}, pr)
+	}
+	stale(0, "")
+	cache("branch:wt/billing", "none", 0)
+	stale(0, "")
+	cache("branch:wt/billing", "open", 9)
+	stale(9, "OPEN")
+	answer = errors.New("no pull requests found for branch")
+	assert.Nil(t, fx.work().PR, "gh answered: the branch has none now")
+
+	exec(t, fx.d, `UPDATE targets SET pr = '#12' WHERE id = ?`, fx.goal)
+	stale(12, "")
+	cache("pr:12", "unknown", 12)
+	stale(12, "")
+	cache("pr:12", "merged", 12)
+	stale(12, "MERGED")
+}
+
+// TestSessionWork_NoGitNoGh: gh would run the git that is not there, which
+// on a new Mac opens the install dialog.
+func TestSessionWork_NoGitNoGh(t *testing.T) {
+	fx := newWorkFx(t)
+	home := t.TempDir()
+	exec(t, fx.d, `UPDATE projects SET folder_path = ? WHERE id = ?`, home, fx.wb)
+	exec(t, fx.d, `UPDATE terminal_sessions SET workbench_folder_id = NULL, folder_path = ?, worktree_branch = 'wt/billing' WHERE id = ?`,
+		filepath.Join(home, "gone"), fx.in)
+	fx.deps.git = func() (string, bool) { return "", false }
+	fx.deps.RunGh = func(context.Context, string, string, ...string) ([]byte, error) {
+		t.Error("gh ran")
+		return nil, nil
+	}
+	assert.Equal(t, &workPR{Stale: true, Error: gitbin.ErrUnavailable.Error()}, fx.work().PR)
+}
+
 // limitAfter is ToolDeps.limit that ends each command's time when done is
 // closed, and records the limits asked for.
 func limitAfter(done <-chan struct{}, asked *[]time.Duration) func(context.Context, time.Duration) (context.Context, context.CancelFunc) {
@@ -318,32 +474,43 @@ func TestSessionWork_GhSlowIsCut(t *testing.T) {
 	assert.Equal(t, &workPR{Stale: true, Error: "gh did not answer within 15s"}, fx.work().PR)
 	assert.Equal(t, 15*time.Second, asked[len(asked)-1])
 	assert.Equal(t, 10*time.Second, asked[0])
+
+	// Only the second read is late: the PR stands, with a mark.
+	done = make(chan struct{})
+	fx.deps.limit = limitAfter(done, &asked)
+	var branches []string
+	answer := ghAnswer(&branches)
+	fx.deps.RunGh = func(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
+		if args[0] != "api" {
+			return answer(ctx, dir, name, args...)
+		}
+		close(done)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	pr := fx.work().PR
+	assert.EqualValues(t, 7, pr.Number)
+	assert.False(t, pr.Stale)
+	assert.Len(t, pr.Comments, 1)
+	assert.Equal(t, "gh did not answer within 15s", pr.LineCommentsError)
 }
 
 func TestSessionWork_GitKilledAtLimit(t *testing.T) {
 	fx := newWorkFx(t)
 	tmp := t.TempDir()
-	fifo, stub := filepath.Join(tmp, "pid"), filepath.Join(tmp, "git")
+	fifo := filepath.Join(tmp, "pid")
 	require.NoError(t, syscall.Mkfifo(fifo, 0o600))
-	require.NoError(t, os.WriteFile(stub, []byte("#!/bin/sh\nsleep 1000000 & echo \"$$ $!\" > '"+fifo+"'; wait\n"), 0o700))
 	done := make(chan struct{})
 	var asked []time.Duration
-	fx.deps.git, fx.deps.GitLimit, fx.deps.limit = stub, 3*time.Second, limitAfter(done, &asked)
+	fx.deps.git = gitStub(t, `sleep 1000000 & echo "$$ $!" > '`+fifo+`'; wait`)
+	fx.deps.GitLimit, fx.deps.limit = 3*time.Second, limitAfter(done, &asked)
 
 	result := make(chan error, 1)
 	go func() {
 		_, err := fx.read("session_work", map[string]any{"session_id": fx.in})
 		result <- err
 	}()
-	raw, err := os.ReadFile(fifo) // opens once the stub does, ends at its close
-	require.NoError(t, err)
-	pids := strings.Fields(string(raw))
-	require.Len(t, pids, 2)
-	group, err := strconv.Atoi(pids[0])
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = syscall.Kill(-group, syscall.SIGKILL) })
-	child, err := strconv.Atoi(pids[1])
-	require.NoError(t, err)
+	_, child := proctest.StubPIDs(t, fifo, result)
 	close(done)
 	require.EqualError(t, <-result, "git symbolic-ref did not answer within 3s")
 	proctest.WaitProcessExit(t, child)
@@ -423,6 +590,104 @@ func TestSessionFile_Diff(t *testing.T) {
 	assert.Empty(t, fx.file(map[string]any{"path": "untracked.txt", "mode": "diff"}).Lines)
 	gitRun(t, fx.dir, "branch", "-D", "main")
 	fx.refused("session_file", map[string]any{"session_id": fx.in, "path": "a.txt", "mode": "diff"}, "there is no base branch to compare with")
+}
+
+// TestSessionFile_DiffThroughLink: git is given the file the sandbox judged,
+// not the link that led to it.
+func TestSessionFile_DiffThroughLink(t *testing.T) {
+	fx := newWorkFx(t)
+	require.NoError(t, os.Symlink("a.txt", filepath.Join(fx.dir, "link.txt")))
+	fx.commit("a link")
+	fx.write("a.txt", "one\nTWO\n")
+	assert.Contains(t, fx.file(map[string]any{"path": "link.txt", "mode": "diff"}).Lines, "+TWO")
+}
+
+// TestSessionFile_DiffOfDeletedFile: a deleted file has a diff, for a path
+// that could be read if it were there.
+func TestSessionFile_DiffOfDeletedFile(t *testing.T) {
+	fx := newWorkFx(t)
+	gitRun(t, fx.dir, "checkout", "-q", "main")
+	require.NoError(t, os.Mkdir(filepath.Join(fx.dir, "sub"), 0o700))
+	fx.write("sub/c.txt", "gone\n")
+	fx.write("secret.txt", "TOKEN\n")
+	fx.commit("more")
+	gitRun(t, fx.dir, "checkout", "-q", "wt/billing")
+	gitRun(t, fx.dir, "merge", "-q", "main")
+	fx.write(".gitignore", ".env\nsecret.txt\n")
+	require.NoError(t, os.RemoveAll(filepath.Join(fx.dir, "sub")))
+	require.NoError(t, os.Remove(filepath.Join(fx.dir, "secret.txt")))
+	require.NoError(t, os.Remove(filepath.Join(fx.dir, "a.txt")))
+	for path, line := range map[string]string{"a.txt": "-two", "sub/c.txt": "-gone"} {
+		page := fx.file(map[string]any{"path": path, "mode": "diff"})
+		assert.Contains(t, page.Lines, line)
+		assert.Contains(t, page.Lines, "+++ /dev/null")
+		_, err := fx.read("session_file", map[string]any{"session_id": fx.in, "path": path})
+		require.EqualError(t, err, "no such file in the folder")
+	}
+	fx.refused("session_file", map[string]any{"session_id": fx.in, "path": "never.txt", "mode": "diff"}, "no such file in the folder, now or at the base")
+	fx.refused("session_file", map[string]any{"session_id": fx.in, "path": "sub", "mode": "diff"}, "the path is not a file at the base")
+
+	// .gitignore rules once the deletion is staged: until then git tracks the
+	// file, and a tracked file is readable there too.
+	gitRun(t, fx.dir, "add", "-A")
+	_, err := fx.read("session_file", map[string]any{"session_id": fx.in, "path": "secret.txt", "mode": "diff"})
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "TOKEN")
+	assert.Contains(t, fx.file(map[string]any{"path": "a.txt", "mode": "diff"}).Lines, "-two")
+}
+
+// TestSessionFile_SecretListRefused: a file of the list of credentials is
+// refused though git does not ignore it, there or deleted.
+func TestSessionFile_SecretListRefused(t *testing.T) {
+	fx := newWorkFx(t)
+	gitRun(t, fx.dir, "checkout", "-q", "main")
+	fx.write(".netrc", "TOKEN\n")
+	fx.commit("a credential")
+	gitRun(t, fx.dir, "checkout", "-q", "wt/billing")
+	gitRun(t, fx.dir, "merge", "-q", "main")
+	t.Setenv("HOME", fx.dir)
+	refused := func(modes ...string) {
+		t.Helper()
+		for _, mode := range modes {
+			_, err := fx.read("session_file", map[string]any{"session_id": fx.in, "path": ".netrc", "mode": mode})
+			require.ErrorContains(t, err, "a credentials file, which is never shown", mode)
+		}
+	}
+	refused("content", "diff")
+	require.NoError(t, os.Remove(filepath.Join(fx.dir, ".netrc")))
+	refused("diff")
+}
+
+// TestLinePage: a page is the same however git's output is cut into writes,
+// and a line without end is not held whole.
+func TestLinePage(t *testing.T) {
+	long := strings.Repeat("я", foldertools.MaxLineChars*10)
+	text := "one\n\n" + long + "\nlast"
+	for _, size := range []int{1, 7, len(text)} {
+		page := linePage{skip: 1}
+		for rest := text; rest != ""; {
+			n := min(size, len(rest))
+			_, err := page.Write([]byte(rest[:n]))
+			require.NoError(t, err)
+			assert.LessOrEqual(t, len(page.line), lineBytes)
+			rest = rest[n:]
+		}
+		page.end()
+		require.Len(t, page.lines, 3)
+		assert.Empty(t, page.lines[0])
+		assert.True(t, strings.HasSuffix(page.lines[1], "я…"))
+		assert.LessOrEqual(t, utf8.RuneCountInString(page.lines[1]), foldertools.MaxLineChars+1)
+		assert.Equal(t, "last", page.lines[2])
+		assert.False(t, page.more)
+	}
+	var page linePage
+	_, err := page.Write([]byte(strings.Repeat("x\n", fileLines)))
+	require.NoError(t, err)
+	assert.False(t, page.more)
+	_, err = page.Write([]byte("x"))
+	require.ErrorIs(t, err, errPageFull)
+	assert.True(t, page.more)
+	assert.Len(t, page.lines, fileLines)
 }
 
 func TestSessionFile_EscapeAndSecretRefused(t *testing.T) {
