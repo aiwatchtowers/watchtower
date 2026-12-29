@@ -120,7 +120,7 @@ It promises no time for the first report (a busy chat or a failure can delay it)
 
 ### 2.2 The first report comes 5 minutes after the hand-over
 
-`scheduleWatchmanCheckin` (`internal/db/watchman_checkin.go`): on a new hand-over (`checkin_armed_at` differs from the arming key) the first due time is `now + min(5 min, interval)` in place of `now + interval`, counted from the pass that schedules it, and replaces any due time there was. A goal armed only through session rows has the constant key `sessions`, so handing one more session into a goal that already has a schedule moves nothing. A later change of the interval does not move a due time that no report has used yet and that is past or within 5 minutes of the change (this keeps the pending first report). Everything after it is unchanged: later reports count from completion, one push per report, `off` and a missing consent stop them. So the cost is one report earlier, not more reports.
+`scheduleWatchmanCheckin` (`internal/db/watchman_checkin.go`): on a new hand-over (`checkin_armed_at` differs from the arming key) the first due time is `now + min(5 min, interval)` in place of `now + interval`, counted from the pass that schedules it, and replaces any due time there was. A goal armed only through session rows has the constant key `sessions`, so handing one more session into a goal that already has a schedule moves nothing. A pass that sees a new hand-over while a report still holds its lease reschedules nothing; the 5 minutes count from a later pass. A later change of the interval does not move the pending first report (no report has finished since the hand-over) when it is past due or due within 5 minutes of the change; after the first report a near due time does move. Everything after it is unchanged: later reports count from completion, one push per report, `off` and a missing consent stop them. So the cost is one report earlier, not more reports.
 
 - **Tests** (`internal/db/watchman_checkin_test.go`): first due at 5 min for 2 h; the second due at completion + 2 h; `off` schedules nothing.
 
@@ -208,14 +208,18 @@ Docs in the same change: `docs/features/watchman.md` (hand-over, check-in, write
 - Lines come up to 60 s after the event; a session's stop that ended before the pass saw it gets no line.
 - The message of 1.5 can be lost (a crash right after the hand-over); it is not retried. A session with no live run gets none; it reads the text in its brief.
 - A Copilot session's "now" line has gaps: `assistant.turn_end` closes each model step, so the turn reads as ended until the next line.
-- A change of `checkin_every` does not move a due time that no report has used yet and that is past or within 5 minutes of the change; it fires at its old time.
+- A change of `checkin_every` does not move the pending first report (no report has finished since the hand-over) when it is past due or due within 5 minutes of the change; it fires at its old time. After the first report a near due time does move.
+- A goal handed over again while a report holds its lease gets its first report 5 minutes after a later pass.
 - The iPhone draws Watchman's notes as assistant replies (the Mac draws system rows).
 - The text output of `watchman progress` carries no "now" line.
-- An open guard check holds the command line back while it is younger than 10 minutes; an older one holds nothing. A merge check that ends after a later line, and a permission prompt sent back after a later line, are not counted. Neither is a decision made in the same second as the hand-over, nor a parked command whose tool name cannot be read.
+- An open guard check holds the command line back while it is younger than 10 minutes; an older one holds nothing. A merge check that ends after a later line, and a permission prompt sent back after a later line, are not counted. Neither is a parked command whose tool name cannot be read. Stamps are whole seconds, so what happened earlier in the hand-over's own second gets its line too.
 - A pass that runs while a session is being closed leaves its commands out; if the close is then undone, a decision the cursor passed is not written. Commands of a session whose row is gone can appear in a later line. The daemon being down for more than 4 minutes just as a hold ends can drop a held decision, only before a goal's first command line.
-- A goal handed over before this change gets its old status changes at once, 20 lines a minute. Status lines name no session, so they stay when a session is being deleted.
+- A goal handed over before this change gets its old status changes and session stops since the hand-over, 20 status lines a pass (one a minute, up to 5 more in an upkeep cycle).
+- Only a leaf target gives status lines: one that gets children (the session's bound target, once the session creates tasks under it) gives none for its own status. Status lines name no session, so they stay when a session is being deleted.
 - A session that stopped with an error gets the error line only for that stop; one that finished and then failed gets both lines. A later hook that restamps a stop gives it a second line.
 - A sub-session with no target of its own gets no line, and its commands are in no count.
 - A background shell that never exits keeps the "waiting" line away; when the staleness probe ends the background count, the line can come on the next pass.
 - The pass shares the reports' goroutine: while a report runs, lines can be later than 60 seconds. It runs before the background-AI consent check (it makes no AI call). With no CLI binary path neither it nor the check-in is wired.
 - A reached nested goal is still a boundary of the outer goal's scope.
+- A goal reached or taken back before the next pass never gets the lines not yet written: the pass reads open, armed goals only.
+- The daemon's upkeep writes the lines before it drops the last arming row of an ended session. A session that ends between those two steps can still lose its line, and so can commands an open check still holds back.
