@@ -33,12 +33,12 @@ var (
 	// full stop of a bare number ends no sentence there.
 	numberedRe = regexp.MustCompile(`(?:^|\s)1(?:\.\d+)*\.\s|(?:^|\n) *\d+(?:\.\d+)*\.\s`)
 	numberRe   = regexp.MustCompile(`^\d+(?:\.\d+)*\.$`)
-	// itemRe is a line that starts a list item, with its marker; looseLineRe is
-	// one after blank lines that belongs to the text before them: an item, or an
-	// indented line, which goes on with the item above.
-	itemRe      = regexp.MustCompile(`^ *([-*•]|\d+(?:\.\d+)*[.)])(?: |$)`)
-	looseLineRe = regexp.MustCompile(`\n[ \n]*\n( *(?:[-*•]|\d+(?:\.\d+)*[.)])[ \n]| +[^ \n])`)
-	wordRe      = regexp.MustCompile(`[^ \n]+`)
+	// itemRe is a line that starts a list item, with its marker.
+	itemRe = regexp.MustCompile(`^ *([-*•]|\d+(?:\.\d+)*[.)])(?: |$)`)
+	// afterCutRe is text that ends in a cut quotation with no punctuation after
+	// it, an item's marker aside.
+	afterCutRe = regexp.MustCompile(quoteCut + `[^\pL\pN.,;:!?…–—]*(?:\n *\d+(?:\.\d+)*[.)] )?$`)
+	wordRe     = regexp.MustCompile(`[^ \n]+`)
 )
 
 const (
@@ -55,6 +55,12 @@ const (
 	// blockCut stands for a cut block or line of the app until the inline
 	// quotes are cut, so one that runs across it is cut whole.
 	blockCut = "\uFFFD"
+	// quoteDoubt stands for text whose quotation marks pair in no sure way: no
+	// text that holds it is kept.
+	quoteDoubt = "\uFFFE"
+	// typedMark stands after otherAnswer of the app. A lone dash is no word in
+	// sessionfeed's match.
+	typedMark = "⸺ "
 	// left is journalLine's mark for words left out between two others.
 	left = "…"
 )
@@ -66,10 +72,11 @@ const (
 // to card's questions count (cardAnswers). A message that holds a line of
 // Watchtower's or of another agent has none. A few words of the owner's lost
 // this way are the accepted cost; text pasted with no mark at all, as the
-// chat's composer sends a paste, cannot be told from typing.
-func ownerWords(text string, card *chat.QuestionCard) []string {
+// chat's composer sends a paste, cannot be told from typing. sure is the same
+// without the words that an unclosed quote may hold (cutQuotes).
+func ownerWords(text string, card *chat.QuestionCard) (words, sure []string) {
 	if sessionfeed.TypedByOthers(text) {
-		return nil
+		return nil, nil
 	}
 	lines := strings.Split(withoutPastes(plainText(text)), "\n")
 	if strings.HasPrefix(lines[0], skillLineLead) && strings.HasSuffix(lines[0], skillLineTail) {
@@ -123,11 +130,14 @@ func ownerWords(text string, card *chat.QuestionCard) []string {
 			own = append(own, line)
 		}
 	}
-	var out []string
-	for _, part := range strings.Split(cutQuotes(strings.Join(own, "\n")), blockCut) {
-		out = appendPart(out, part)
+	all, certain := cutQuotes(strings.Join(own, "\n"))
+	for _, part := range strings.Split(all, blockCut) {
+		words = appendPart(words, part)
 	}
-	return out
+	for _, part := range strings.Split(certain, blockCut) {
+		sure = appendPart(sure, part)
+	}
+	return words, sure
 }
 
 // cardAnswers are the owner's answers in body, the lines under "Answers:". The
@@ -136,15 +146,16 @@ func ownerWords(text string, card *chat.QuestionCard) []string {
 // too. So the questions are read off in that order, and the first text that
 // does not follow it ends the answers: a line inside a question may look like
 // an answer. An answer that is one of the options is taken as it is, any other,
-// and one the owner may have typed, without its inline quotes. There are none without a card, and none when a
-// label of the card breaks a line: its rest would read as an answer.
-func cardAnswers(body string, card *chat.QuestionCard) (out []string) {
+// and one the owner may have typed, without its inline quotes, what the owner
+// typed apart from the app's words before it. There are none without a card, and
+// none when a label of the card breaks a line: its rest would read as an answer.
+func cardAnswers(body string, card *chat.QuestionCard) (words, sure []string) {
 	if card == nil {
-		return nil
+		return nil, nil
 	}
 	for _, q := range card.Questions {
 		if slices.ContainsFunc(q.Options, func(o chat.QuestionOption) bool { return strings.ContainsAny(o.Label, "\r\n") }) {
-			return nil
+			return nil, nil
 		}
 	}
 	for _, q := range card.Questions {
@@ -155,13 +166,17 @@ func cardAnswers(body string, card *chat.QuestionCard) (out []string) {
 		var answer string
 		answer, body, _ = strings.Cut(rest, "\n")
 		answer = strings.TrimSpace(answer)
-		if strings.Contains(answer, otherAnswer) ||
-			!slices.ContainsFunc(q.Options, func(o chat.QuestionOption) bool { return plainText(o.Label) == answer }) {
-			answer = cutQuotes(answer)
+		certain := answer
+		if picked, typed, other := strings.Cut(answer, otherAnswer); other {
+			picked, certain = cutQuotes(picked)
+			typed, typedCertain := cutQuotes(typed)
+			answer, certain = picked+otherAnswer+typedMark+typed, certain+otherAnswer+typedMark+typedCertain
+		} else if !slices.ContainsFunc(q.Options, func(o chat.QuestionOption) bool { return plainText(o.Label) == answer }) {
+			answer, certain = cutQuotes(answer)
 		}
-		out = appendPart(out, answer)
+		words, sure = appendPart(words, answer), appendPart(sure, certain)
 	}
-	return out
+	return words, sure
 }
 
 func appendPart(out []string, part string) []string {
@@ -171,10 +186,10 @@ func appendPart(out []string, part string) []string {
 	return out
 }
 
-// plainText is s with Unix line ends and a space for each character that marks
-// a cut here.
+// plainText is s with Unix line ends and without the characters that mark
+// something here.
 func plainText(s string) string {
-	return strings.NewReplacer("\r\n", "\n", quoteCut, " ", blockCut, " ").Replace(strings.ToValidUTF8(s, blockCut))
+	return strings.NewReplacer("\r\n", "\n", quoteCut, " ", blockCut, " ", quoteDoubt, " ", strings.TrimSpace(typedMark), "—").Replace(strings.ToValidUTF8(s, blockCut))
 }
 
 // sentence is one sentence of a part: the bytes from start to end, with the
@@ -213,9 +228,14 @@ func sentences(part string) []sentence {
 // beside its own (itemContext), else the owner's paragraph around it, or its
 // sentence when the paragraph has more than most runes. It refuses a quote that
 // stands in two places that differ, one from a question, and one whose sentence
-// or item is too long to keep.
-func ownerContext(parts []string, quote string, most int) (string, error) {
+// or item is too long to keep. Where it is not sure whose words the quote or the
+// ones beside it are, it refuses too: a place that sure lacks, a cut quotation
+// right before the quote (Do "not ever" keep it), and quoteDoubt in the text.
+func ownerContext(parts, sure []string, quote string, most int) (string, error) {
 	q := strings.Fields(sessionfeed.NormalizeQuote(quote))
+	if places(parts, q) != places(sure, q) {
+		return "", errNotOwnerWords
+	}
 	var said, kept string
 	asked := false
 	for _, part := range parts {
@@ -235,9 +255,15 @@ func ownerContext(parts []string, quote string, most int) (string, error) {
 				continue
 			}
 			from, to := at[i][0], at[i+len(q)-1][1]
+			if m := afterCutRe.FindString(part[:from]); m != "" && !strings.Contains(m, "\n\n") {
+				return "", errNotOwnerWords
+			}
 			own, question := itemContext(part, from, to)
 			around := own
-			if own == "" {
+			switch {
+			case own != "" && question:
+				return "", errQuestionQuote // the list may be asked about in one place only
+			case own == "":
 				own, around = sentenceContext(part, from, to)
 				question = isQuestion(own)
 			}
@@ -252,23 +278,43 @@ func ownerContext(parts []string, quote string, most int) (string, error) {
 		return "", errNotOwnerWords
 	case asked:
 		return "", errQuestionQuote
-	case utf8.RuneCountInString(kept) <= most:
-		return kept, nil
-	case utf8.RuneCountInString(said) <= most:
-		return said, nil
+	case utf8.RuneCountInString(kept) > most:
+		kept = said
 	}
-	return "", errLongSentence
+	switch {
+	case utf8.RuneCountInString(kept) > most:
+		return "", errLongSentence
+	case strings.Contains(kept, quoteDoubt):
+		return "", errNotOwnerWords
+	}
+	return kept, nil
+}
+
+// places is in how many places of parts the words q stand.
+func places(parts, q []string) (n int) {
+	for _, part := range parts {
+		words := strings.Fields(sessionfeed.NormalizeQuote(part))
+		for i := 0; i+len(q) <= len(words); i++ {
+			if slices.Equal(words[i:i+len(q)], q) {
+				n++
+			}
+		}
+	}
+	return n
 }
 
 // tidy is part with only plain spaces and line breaks, the tabs that indent a
-// line as spaces up to the next multiple of four, and without the blank lines
-// before a line that goes on with a list (looseLineRe).
+// line as spaces up to the next multiple of four, and one blank line for more.
+// The blank lines before an item or an indented line go: it belongs to the text
+// before them. An indented line that is no item loses its indent there under a
+// list, as it may speak of the whole list.
 func tidy(part string) string {
-	lines := strings.Split(part, "\n")
-	for i, l := range lines {
+	var out []string
+	gap, list := false, false // a blank line before this one; an item above it
+	for _, l := range strings.Split(part, "\n") {
 		text := strings.TrimLeftFunc(l, unicode.IsSpace)
 		if text == "" {
-			lines[i] = ""
+			gap = len(out) > 0
 			continue
 		}
 		indent := 0
@@ -278,14 +324,24 @@ func tidy(part string) string {
 				indent = (indent + 3) / 4 * 4
 			}
 		}
-		lines[i] = strings.Repeat(" ", indent) + strings.Map(func(r rune) rune {
+		text = strings.Map(func(r rune) rune {
 			if unicode.IsSpace(r) {
 				return ' '
 			}
 			return r
 		}, text)
+		item := itemRe.MatchString(text)
+		switch {
+		case !gap || item:
+		case indent == 0:
+			out, list = append(out, ""), false
+		case list:
+			indent = 0
+		}
+		gap, list = false, list || item
+		out = append(out, strings.Repeat(" ", indent)+text)
 	}
-	return looseLineRe.ReplaceAllString(strings.Join(lines, "\n"), "\n$1")
+	return strings.Join(out, "\n")
 }
 
 // sentenceContext is the sentence of part that holds the bytes from..to (all of
@@ -319,9 +375,9 @@ type listLine struct {
 }
 
 // listBlock is the lines of part around the bytes from..to, up to a blank line
-// on each side, with the first and the last line that hold them. A line belongs
-// to the item above it when it is indented under it; one that is not may speak of
-// the whole list.
+// on each side and with the paragraph after a list, with the first and the last
+// line that hold them. A line belongs to the item above it when it is indented
+// under it; one that is not may speak of the whole list.
 func listBlock(part string, from, to int) (lines []listLine, first, last int) {
 	start := 0
 	if i := strings.LastIndex(part[:from], "\n\n"); i >= 0 {
@@ -330,6 +386,13 @@ func listBlock(part string, from, to int) (lines []listLine, first, last int) {
 	end := len(part)
 	if i := strings.Index(part[to:], "\n\n"); i >= 0 {
 		end = to + i
+		if slices.ContainsFunc(strings.Split(part[start:end], "\n"), itemRe.MatchString) {
+			next := end + 2
+			end = len(part)
+			if i := strings.Index(part[next:], "\n\n"); i >= 0 {
+				end = next + i
+			}
+		}
 	}
 	at, item := 0, -1
 	for i, text := range strings.Split(part[start:end], "\n") {
@@ -360,11 +423,10 @@ func listBlock(part string, from, to int) (lines []listLine, first, last int) {
 
 // itemContext is what the journal keeps for the bytes from..to of part when
 // they start in a list item or right under one, "" when they do not: all the
-// text up to a blank line on each side but the plain items beside it
-// (plainItem), with left for what is cut. What is in doubt is kept, so a line
-// that may turn the item round is never lost. question tells that a kept line
-// has a question mark, or that a cut one may be the end of a kept question
-// (openLead).
+// text of its listBlock but the plain items beside it (plainItem), with left for
+// what is cut. What is in doubt is kept, so a line that may turn the item round is
+// never lost. question tells that a kept line has a question mark, or that a cut
+// one may be the end of a kept question (openLead).
 func itemContext(part string, from, to int) (kept string, question bool) {
 	lines, first, last := listBlock(part, from, to)
 	own := first
@@ -430,22 +492,14 @@ func heading(lines []listLine, i int) bool {
 }
 
 // plainItem reports whether the item that starts at i says nothing of others: it
-// is no heading, no other list follows under it, and the next line does not go
-// on with its sentence.
+// is no heading, no other list follows under it, and the next line is an item,
+// so it can not end this one's sentence.
 func plainItem(lines []listLine, i int) bool {
 	if heading(lines, i) {
 		return false
 	}
 	end := itemEnd(lines, i)
-	if end == len(lines) {
-		return true
-	}
-	next := lines[end]
-	if next.marker != "" {
-		return next.indent < lines[i].indent || next.beside(lines[i])
-	}
-	r, _ := utf8.DecodeRuneInString(strings.TrimLeftFunc(next.text, func(r rune) bool { return !wordRune(r) }))
-	return !unicode.IsLower(r)
+	return end == len(lines) || lines[end].marker != "" && (lines[end].indent < lines[i].indent || lines[end].beside(lines[i]))
 }
 
 // openLead reports whether a question in a cut item may be that of a kept line
@@ -504,9 +558,10 @@ func isQuestion(s string) bool {
 	})
 }
 
-// journalLine is s as the journal shows it, “…” for a cut inline quote.
+// journalLine is s as the journal shows it, “…” for a cut inline quote and
+// without the app's words before a typed answer.
 func journalLine(s string) string {
-	return strings.ReplaceAll(strings.Join(strings.Fields(s), " "), quoteCut, "“…”")
+	return strings.NewReplacer(quoteCut, "“…”", otherAnswer+typedMark, "").Replace(strings.Join(strings.Fields(s), " "))
 }
 
 // maxEmphasis is how many words in quotation marks the owner's sentence may hold
@@ -518,40 +573,55 @@ const maxEmphasis = 2
 type span struct{ from, to int }
 
 // cutQuotes puts quoteCut in place of each inline quote of s: "…", “…”, «…»,
-// „…“ and `…`. A mark with no pair is an ordinary character (quoteSpans). One or
-// two words in marks on a line that has others are the owner's emphasis and stay,
-// marks included.
-func cutQuotes(s string) string {
+// „…“ and `…`, and quoteDoubt where the marks pair in no sure way (quoteSpans). A
+// mark with no pair is an ordinary character. One or two words in marks on a line
+// that has others are the owner's emphasis and stay, marks included. sure is the
+// same without the words that a mark left open may quote.
+func cutQuotes(s string) (cut, sure string) {
 	r := []rune(s)
-	spans := quoteSpans(r)
-	quoted, inQuote := make([]bool, len(r)), make([]bool, len(r))
+	spans, unsure, open := quoteSpans(r)
+	inQuote, marks := make([]bool, len(r)), make([]string, len(r))
 	for _, q := range spans {
 		for i := q.from; i < q.to; i++ {
 			inQuote[i] = true
 		}
 	}
-	for _, q := range spans {
-		if emphasis(r, inQuote, q) {
-			continue
-		}
+	put := func(q span, mark string) {
 		for i := q.from; i < q.to; i++ {
-			quoted[i] = true
+			marks[i] = mark
 		}
 	}
-	var b strings.Builder
-	for i, c := range r {
-		switch {
-		case !quoted[i]:
-			if i > 0 && quoted[i-1] && wordRune(c) {
-				b.WriteByte(' ')
-			}
-			b.WriteRune(c)
-		case i == 0 || !quoted[i-1]:
-			if i > 0 && wordRune(r[i-1]) {
-				b.WriteByte(' ')
-			}
-			b.WriteString(quoteCut)
+	for _, q := range spans {
+		if !emphasis(r, inQuote, q) {
+			put(q, quoteCut)
 		}
+	}
+	for _, q := range unsure {
+		put(q, quoteDoubt)
+	}
+	cut = putMarks(r, marks)
+	for _, q := range open {
+		put(q, quoteDoubt)
+	}
+	return cut, putMarks(r, marks)
+}
+
+// putMarks is r with one mark in place of each run of runes that has it.
+func putMarks(r []rune, marks []string) string {
+	var b strings.Builder
+	last := ""
+	for i, c := range r {
+		mark := marks[i]
+		if mark != last && (mark == "" && wordRune(c) || last == "" && i > 0 && wordRune(r[i-1])) {
+			b.WriteByte(' ')
+		}
+		switch {
+		case mark == "":
+			b.WriteRune(c)
+		case mark != last:
+			b.WriteString(mark)
+		}
+		last = mark
 	}
 	return b.String()
 }
@@ -588,12 +658,23 @@ const (
 	eitherSide
 )
 
+// quoteMarks is what quoteSpans has seen of one kind of mark.
+type quoteMarks struct {
+	count  int
+	first  int   // the first mark that opened a quote, -1 before one
+	last   int   // the end of the last mark
+	closed int   // the end of the last mark that closed one
+	open   []int // the marks that are open
+	glued  bool  // one stands between two characters that tell nothing of its side
+}
+
 // quoteSpans pairs the quotation marks of r, each kind alone: a closing mark
-// takes the nearest open one of its kind, and a mark left without a pair counts
-// for nothing, so an unclosed quote hides no word of the owner's.
-func quoteSpans(r []rune) []span {
-	var out []span
-	open := map[string][]int{} // where the open marks of a kind stand
+// takes the nearest open one of its kind. unsure is where the pairs may be wrong:
+// up to a closing mark with no pair after an opening one, and between all marks
+// of a kind with a glued one. open is from a mark left open to the last closing
+// one after it: a quote may run there, and what is outside is clear.
+func quoteSpans(r []rune) (spans, unsure, open []span) {
+	seen := map[string]*quoteMarks{}
 	german := func(i int) bool { return r[i] == '„' }
 	var n int
 	for i := 0; i < len(r); i += n {
@@ -602,19 +683,40 @@ func quoteSpans(r []rune) []span {
 		if side == noMark {
 			continue
 		}
-		stack := open[kind]
-		if r[i] == '“' && side == eitherSide && !slices.ContainsFunc(stack, german) {
+		m := seen[kind]
+		if m == nil {
+			m = &quoteMarks{first: -1}
+			seen[kind] = m
+		}
+		m.count, m.last = m.count+1, i+n
+		m.glued = m.glued || side == eitherSide && i > 0 && !unicode.IsSpace(r[i-1])
+		if r[i] == '“' && side == eitherSide && !slices.ContainsFunc(m.open, german) {
 			side = opensQuote // “ closes „ and only seldom another “
 		}
 		switch {
-		case len(stack) > 0 && side != opensQuote:
-			out = append(out, span{stack[len(stack)-1], i + n})
-			open[kind] = stack[:len(stack)-1]
+		case len(m.open) > 0 && side != opensQuote:
+			spans = append(spans, span{m.open[len(m.open)-1], i + n})
+			m.open, m.closed = m.open[:len(m.open)-1], i+n
 		case side != closesQuote || r[i] == '“':
-			open[kind] = append(stack, i)
+			m.open = append(m.open, i)
+			if m.first < 0 {
+				m.first = i
+			}
+		case m.first >= 0:
+			unsure = append(unsure, span{m.first, i + n})
 		}
 	}
-	return out
+	for _, m := range seen {
+		if m.glued && m.count > 1 {
+			unsure = append(unsure, span{max(m.first, 0), m.last})
+		}
+		for _, i := range m.open {
+			if i < m.closed {
+				open = append(open, span{i, m.closed})
+			}
+		}
+	}
+	return spans, unsure, open
 }
 
 // quoteMark is the kind of the mark of n runes at i, one for the marks that pair

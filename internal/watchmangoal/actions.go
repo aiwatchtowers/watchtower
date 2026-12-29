@@ -398,7 +398,7 @@ func checkOwnerSaid(ctx context.Context, d *db.DB, quote string, b tools.Binding
 	if err != nil {
 		return "", err
 	}
-	words := ownerWords(text, card)
+	words, sure := ownerWords(text, card)
 	if strings.Contains(quote, quoteCut) {
 		return "", errNotOwnerWords
 	}
@@ -408,7 +408,7 @@ func checkOwnerSaid(ctx context.Context, d *db.DB, quote string, b tools.Binding
 	case err != nil:
 		return "", errNotOwnerWords
 	}
-	return ownerContext(words, quote, maxDecisionQuoteRunes)
+	return ownerContext(words, sure, quote, maxDecisionQuoteRunes)
 }
 
 // checkinOrigin is orchestrator.OriginWatchman, which this package cannot

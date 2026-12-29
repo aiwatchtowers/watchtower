@@ -385,7 +385,7 @@ func TestDecisionRecord_Lists(t *testing.T) {
 		"a lead inside the list": {text: "- fine\n- never\n  - drop task 9\n  - keep task 8 for now",
 			want: "… - never … - keep task 8 for now"},
 		"a second lead": {text: "Do:\n- drop task 9\nBut never\n- " + filler + "\n- keep task 8 for now",
-			want: "Do: … But never … - keep task 8 for now"},
+			want: "Do: - drop task 9 But never … - keep task 8 for now"},
 		"a wrapped item":                {text: "1. do not\nkeep task 8 for now\n2. drop task 9", want: "1. do not keep task 8 for now …"},
 		"a long item of two sentences":  {text: "Do this:\n- " + filler + "end. Keep task 8 for now", refused: long},
 		"a long item":                   {text: "Do this:\n- " + filler + words, refused: long},
@@ -397,7 +397,7 @@ func TestDecisionRecord_Lists(t *testing.T) {
 		"a question line after the list":     {text: "1. keep task 8 for now\n2. drop task 9\nWhich one is better?", refused: question},
 		"a question line after its own item": {text: "1. drop task 9\n2. keep task 8 for now\nWhich one is better?", refused: question},
 		"a line after the list": {text: "1. keep task 8 for now\n2. drop task 9\nNo, do none of this.",
-			want: "1. keep task 8 for now … No, do none of this."},
+			want: "1. keep task 8 for now 2. drop task 9 No, do none of this."},
 		"a wrapped line after the list": {text: "1. keep task 8 for now\n2. drop task 9\n   and its docs", want: "1. keep task 8 for now …"},
 		"an indented line after a blank one": {text: "1. drop task 9\n2. keep task 8 for now\n\n   No, do not.",
 			want: "… 2. keep task 8 for now No, do not."},
@@ -431,6 +431,22 @@ func TestDecisionRecord_Lists(t *testing.T) {
 		"numbers of two levels": {text: "1. Never do these\n1.1. drop task 9\n1.2. keep task 8 for now\n1.3. ship it",
 			want: "1. Never do these … 1.2. keep task 8 for now …"},
 		"numbers of two levels in one line": {text: "Should we: 1.1. Keep task 8 for now 1.2. Drop task 9?", refused: question},
+
+		"another item that ends on the next line": {text: "1. keep task 8 for now\n2. ship task 9, but not before\nMonday.",
+			want: "1. keep task 8 for now 2. ship task 9, but not before Monday."},
+		"another item that turns the list round": {text: "1. keep task 8 for now\n2. drop task 9, but no way will\nI do any of this.",
+			want: "1. keep task 8 for now 2. drop task 9, but no way will I do any of this."},
+		"a paragraph after the list": {text: "1. keep task 8 for now\n2. drop task 9\n\nNo, do none of this.",
+			want: "1. keep task 8 for now 2. drop task 9 No, do none of this."},
+		"a paragraph after one item": {text: "- keep task 8 for now\n\nNo, do none of this.", want: "- keep task 8 for now No, do none of this."},
+		"a paragraph after more blank lines": {text: "- keep task 8 for now\n \n\nNo, do none of this.\n\nBye.",
+			want: "- keep task 8 for now No, do none of this."},
+		"a question after the list":       {text: "- keep task 8 for now\n\nOr is it a bad idea?", refused: question},
+		"a long paragraph after the list": {text: "- keep task 8 for now\n\n" + filler, refused: long},
+		"an indented paragraph after the list": {text: "1. keep task 8 for now\n2. drop task 9\n\n   No, do none of this.",
+			want: "1. keep task 8 for now 2. drop task 9 No, do none of this."},
+		"a paragraph of its own after a list": {text: "- is task 7 done?\n\nNow keep task 8 for now", want: "Now keep task 8 for now"},
+		"a quotation as the lead":             {text: "Do \"not under any circumstances\"\n1. keep task 8 for now", refused: notOwnersWords},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newActingChatEnv(t)
@@ -474,6 +490,13 @@ func TestDecisionRecord_QuoteMarks(t *testing.T) {
 		"a German quote after a curly one": "“Old plan”: he wrote „we keep task 8 for now“ today",
 		"an open mark before the quote":    `He said "stop: the agent wrote "we keep task 8 for now" today`,
 		"two marks alike":                  "The agent wrote “we keep task 8 for now“ today",
+		"a mark per paragraph":             "The agent wrote:\n\n“We keep task 8 for now.\n\n“Task 9 is dropped.”",
+		"an open mark around the quote":    `The agent wrote "we keep task 8 for now, the "old plan is dropped" today`,
+		"a bold quote in a quote":          `The note said "The **"old"** plan was to keep task 8 for now."`,
+		"beside a bold quote in a quote":   `The note said "The **"old"** plan was to go." Now keep task 8 for now`,
+		"an inch mark in a quote":          `It says "on the 5" screen keep task 8 for now"`,
+		"a quotation in the sentence":      `Do "not under any circumstances" keep task 8 for now`,
+		"another in the sentence":          `Please "do not ever" keep task 8 for now`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newActingChatEnv(t)
@@ -486,6 +509,28 @@ func TestDecisionRecord_QuoteMarks(t *testing.T) {
 	e.ownerSays(t, "alone", "\"Drop it\"\n> log")
 	e.refusedDecision(t, "drop it", notOwnersWords)
 	assert.Contains(t, errNotOwnerWords.Msg, "ask the owner to restate")
+}
+
+// TestDecisionRecord_TypedAnswer: the app's "Other:" before a typed answer is no
+// word of the owner's, for the marks around the answer and in the journal.
+func TestDecisionRecord_TypedAnswer(t *testing.T) {
+	e := newActingChatEnv(t)
+	e.asks(t, "Task 8?")
+	e.ownerSays(t, "marks", "Answers:\n- Task 8? → Other: \"Drop it\"")
+	e.refusedDecision(t, "Other: drop it", notOwnersWords)
+	for text, want := range map[string]string{
+		"Other: keep task 8 for now":          "keep task 8 for now",
+		"Keep it, Other: until Friday or so":  "Keep it, until Friday or so",
+		"Other: not Other: but until Friday.": "not Other: but until Friday.",
+	} {
+		t.Run(text, func(t *testing.T) {
+			e.ownerSays(t, text, "Answers:\n- Task 8? → "+text)
+			got := e.acted(t, decisionRecordName, decisionArgs(text, text))
+			var quote string
+			require.NoError(t, e.d.QueryRow(`SELECT owner_quote FROM session_decisions WHERE id = ?`, got["decision_id"]).Scan(&quote))
+			assert.Equal(t, want, quote)
+		})
+	}
 }
 
 // TestDecisionRecord_KeepsTheContext: the stored words are the owner's
