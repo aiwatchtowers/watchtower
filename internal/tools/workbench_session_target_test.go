@@ -224,7 +224,9 @@ func TestSetSessionTarget_WarnsOutsideTheGoal(t *testing.T) {
 	})
 	t.Run("cleared", func(t *testing.T) {
 		fx := seed(t)
-		assert.NotContains(t, rebind(t, fx, 0), "warning", "no target, so nothing is outside the goal")
+		assert.Equal(t, fmt.Sprintf("this session is handed to Watchman with goal #%[1]d; it now has no target, so Watchman's view "+
+			"will not show this work — bind a target under #%[1]d (set_session_target) if the work belongs to the goal", fx.aTarget),
+			rebind(t, fx, 0)["warning"])
 	})
 	t.Run("under another top-level goal", func(t *testing.T) {
 		fx := seed(t)
@@ -259,6 +261,12 @@ func TestSetSessionTarget_WarnsOutsideTheGoal(t *testing.T) {
 			_, err := fx.d.Exec(stmt)
 			require.NoError(t, err)
 			assert.NotContains(t, rebind(t, fx, fx.outside), "warning")
+		})
+		t.Run(name+", cleared", func(t *testing.T) {
+			fx := seed(t)
+			_, err := fx.d.Exec(stmt)
+			require.NoError(t, err)
+			assert.NotContains(t, rebind(t, fx, 0), "warning")
 		})
 	}
 }

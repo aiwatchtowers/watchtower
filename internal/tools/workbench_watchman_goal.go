@@ -77,11 +77,16 @@ func nestedUnderGoalNote(goal int64) string {
 }
 
 // outsideGoalWarning is the line for a session of workbench workbenchID that
-// was under goal and is now bound to target: "" when either is 0 or target is
-// the goal's own target or anywhere below it, a nearer goal in between or not.
+// was under goal and is now bound to target (0 = none, which is outside too):
+// "" when goal is 0, or target is the goal's own target or anywhere below it,
+// a nearer goal in between or not.
 func outsideGoalWarning(d *db.DB, workbenchID, goal, target int64) (string, error) {
-	if goal == 0 || target == 0 {
+	if goal == 0 {
 		return "", nil
+	}
+	if target == 0 {
+		return fmt.Sprintf("this session is handed to Watchman with goal #%[1]d; it now has no target, so Watchman's view "+
+			"will not show this work — bind a target under #%[1]d (set_session_target) if the work belongs to the goal", goal), nil
 	}
 	inside, err := d.InTicketSubtree(workbenchID, goal, target)
 	if err != nil || inside {

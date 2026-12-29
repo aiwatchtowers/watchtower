@@ -325,5 +325,6 @@ func TestCreateTargets_ArmingReadFailureWritesNothing(t *testing.T) {
 
 	rc, err := proposeIn(t, askRegistry(t, fx.d, strconv.FormatInt(session, 10)), fx.a, "create_targets", twoTopItems)
 	require.True(t, err != nil || rc.Status == "failed", "receipt: %+v", rc)
+	assert.Contains(t, fmt.Sprint(err, rc.Error), "watchman_arming", "the cause")
 	assert.Equal(t, before, countWorkbenchTargets(t, fx.d, fx.a), "no target is created")
 }
