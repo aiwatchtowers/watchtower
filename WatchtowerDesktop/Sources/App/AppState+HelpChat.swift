@@ -248,6 +248,7 @@ extension AppState {
     func askWatchtower() {
         // The welcome tour covers the main window: nothing opens behind it.
         guard mainCommandsEnabled else { return }
+        closeScreenHelp()
         let webView = Self.webViewWithKeyboard()
         switch HelpChatPolicy.action(destination: selectedDestination, editorHasKeyboard: webView != nil) {
         case .focusChatComposer:

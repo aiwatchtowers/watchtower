@@ -83,7 +83,8 @@ struct ActionStripView: View {
                         appState.settingsTab = .system
                         appState.openSettingsWindow?()
                     },
-                    backgroundAIPaused: !appState.backgroundAI.isAllowed
+                    backgroundAIPaused: !appState.backgroundAI.isAllowed,
+                    cheatSheetRequests: appState.screenHelp.cheatSheetRequests
                 )
                 // ⌥⌘S (the Workbench menu's panel item) hides or shows the list here.
                 .focusedSceneValue(\.inboxMenu, InboxMenuContext(vm: vm))
@@ -186,9 +187,9 @@ struct ActionStripView: View {
 /// (`InboxLegacyListPane`: Track my threads, Idea finder, Messages), or
 /// "This card is gone". An empty root says so and keeps the reaction cheat
 /// sheet inline while nothing in the Inbox waits on the owner (B); otherwise
-/// the cheat sheet stays one `?` click away in the card pane, never among
-/// the cards (a card-shaped help block there would read as something
-/// waiting on the owner).
+/// the "?" card's "Which reactions are commands?" opens it in the card pane,
+/// never among the cards (a card-shaped help block there would read as
+/// something waiting on the owner).
 /// Split out of `ActionStripView` so it takes plain inputs and can be tested
 /// without an `AppState`.
 struct ActionStripActionsView: View {
@@ -278,8 +279,10 @@ struct ActionStripActionsView: View {
     var onOpenAISettings: () -> Void = {}
     /// `AppState.backgroundAI` reads paused (Home's "Background AI is paused").
     var backgroundAIPaused = false
+    /// Counts the presses of "Which reactions are commands?" in the "?" card: each opens the cheat sheet in the pane.
+    var cheatSheetRequests = 0
 
-    /// What the header opened in the reading pane, and the Idea finder's
+    /// What the header or the "?" card opened in the reading pane, and the Idea finder's
     /// open row; settable at init so a design shot can open one.
     @State var aux: InboxAuxPane?
     @State var ideasRow: InboxIdeasRow?
@@ -336,14 +339,14 @@ struct ActionStripActionsView: View {
             ideasRow = nil
             tuneOpen = false
         }
+        .onChange(of: cheatSheetRequests) { _, _ in openAux(.reactionCommands) }
     }
 
     /// The list panel, with its keys (`InboxListKeys`: ↑/↓, ⌘↩, Space)
     /// while it has the keyboard.
     private var listPanel: some View {
         InboxListPanel(
-            vm: vm, now: now, showsCheatSheetButton: !showsInlineCheatSheet,
-            onCheatSheet: { openAux(.reactionCommands) }, onNewAutomation: onNewArtifact, onOpenAux: openAux,
+            vm: vm, now: now, onNewAutomation: onNewArtifact, onOpenAux: openAux,
             onCardAction: onCardAction,
             onApprovalsNote: { Task { await vm.pressApprovalsNote(turnOn: onTurnOnApprovals, runHistory: onRunHistory) } },
             onRowClick: { listHasKeyboard = true },
@@ -459,7 +462,7 @@ struct ActionStripActionsView: View {
     }
 
     /// The empty Inbox keeps the cheat sheet inline while nothing in it
-    /// waits (every folder's count is 0); then its `?` is not shown.
+    /// waits (every folder's count is 0).
     private var showsInlineCheatSheet: Bool {
         vm.hasRead && vm.legacyList == nil && aux == nil && vm.listEntries.isEmpty && vm.listFilter == .all
             && vm.folderMenu.snapshot.counts.values.allSatisfy { $0 == 0 }
@@ -860,7 +863,7 @@ struct ActionStripActionsView: View {
         }
     }
 
-    /// The menu's and header's pane opens in the reading pane in place of the selected card.
+    /// The menu's and the "?" card's pane opens in the reading pane in place of the selected card.
     private func openAux(_ pane: InboxAuxPane) {
         aux = pane
         // It shows in the card pane, which Tune would cover.

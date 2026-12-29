@@ -18,9 +18,12 @@ final class AppState {
     /// `WatchtowerApp` describes cannot arise. Tests still construct their own
     /// `AppState()` instances.
     static let shared = AppState()
-    var selectedDestination: SidebarDestination = .home
+    var selectedDestination: SidebarDestination = .home {
+        didSet { if selectedDestination != oldValue { closeScreenHelp() } }
+    }
     var chatPanel: ChatPanelKind? // the chat panel over the current tab: the ⌘/ chat or help (`AppState+HelpChat`)
     let helpChat = HelpChatState() // the help chat's model and what goes with it
+    let screenHelp = ScreenHelpState() // the "?" card over the tab (`AppState+ScreenHelp`)
     var welcomeTour = WelcomeTourState() // the welcome tour over the main screen (`AppState+WelcomeTour.swift`)
 
     /// Which feature ids are currently disabled — drives sidebar visibility,

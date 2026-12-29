@@ -358,8 +358,9 @@ final class InboxReadingPaneTests: XCTestCase {
     }
 
     /// The Inbox's header, above the menu, the list and the reading pane
-    /// (b-01): its title and the `?`, which opens the cheat sheet in the
-    /// reading pane; the header has no pop-up and no filter segments.
+    /// (b-01): its title, and no `?` of its own; the cheat sheet's button is
+    /// a question of the "?" card (quiet start spec §4.1). The header has no
+    /// pop-up and no filter segments.
     func testHeaderShowsTheTitleAndTheCheatSheetButton() async throws {
         let (pool, path) = try TestDatabase.createPool()
         defer { TestDatabase.cleanup(path: path) }
@@ -375,7 +376,8 @@ final class InboxReadingPaneTests: XCTestCase {
             onEnable: {}, onOpenSettings: {}, onOpen: { _ in })
 
         XCTAssertNoThrow(try sut.inspect().find(text: "Inbox"))
-        XCTAssertNoThrow(try sut.inspect().find(viewWithAccessibilityIdentifier: "actionStrip.cheatSheetButton"))
+        XCTAssertThrowsError(try sut.inspect().find(InboxListSwitcher.self).find(viewWithAccessibilityLabel: "Reaction commands"))
+        XCTAssertTrue(ScreenHelpTable.help(for: .inbox).questions.contains { $0.action == .reactionCheatSheet })
         // "Inbox ⌄ All" names the list's filter (Inbox redesign); no filter segments.
         XCTAssertNoThrow(try sut.inspect().find(InboxListSwitcher.self).find(text: "All"))
         for gone in ["Day", "Automations"] {

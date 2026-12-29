@@ -43,7 +43,8 @@ final class ActionStripActionsViewTests: XCTestCase {
     private func view(
         _ vm: ActionStripViewModel,
         rows: [ReactionCheatSheet.Row],
-        feature: ReactionCheatSheetView.FeatureState
+        feature: ReactionCheatSheetView.FeatureState,
+        aux: InboxAuxPane? = nil
     ) -> ActionStripActionsView {
         ActionStripActionsView(
             vm: vm,
@@ -53,7 +54,8 @@ final class ActionStripActionsViewTests: XCTestCase {
             featureError: nil,
             onEnable: {},
             onOpenSettings: {},
-            onOpen: { _ in }
+            onOpen: { _ in },
+            aux: aux
         )
     }
 
@@ -66,7 +68,6 @@ final class ActionStripActionsViewTests: XCTestCase {
         XCTAssertNoThrow(try sut.inspect().find(ReactionCheatSheetView.self))
         XCTAssertNoThrow(try sut.inspect().find(button: "Enable Reaction Commands"))
         XCTAssertNoThrow(try sut.inspect().find(text: "Brief me"))
-        XCTAssertThrowsError(try sut.inspect().find(viewWithAccessibilityIdentifier: "actionStrip.cheatSheetButton"))
     }
 
     func testEmptyStripWithFeatureOnShowsTheStatusLineAndNoEnableButton() async throws {
@@ -106,7 +107,11 @@ final class ActionStripActionsViewTests: XCTestCase {
         let inbox = try sut.inspect().find(viewWithAccessibilityIdentifier: InboxCardPane<EmptyView>.identifier)
         XCTAssertThrowsError(try inbox.find(ReactionCheatSheetView.self), "no inline sheet among real cards")
         XCTAssertThrowsError(try inbox.find(button: "Enable Reaction Commands"))
-        XCTAssertNoThrow(try sut.inspect().find(viewWithAccessibilityIdentifier: "actionStrip.cheatSheetButton"))
+        // The "?" card's "Which reactions are commands?" opens it in the card pane, over the card.
+        let asked = view(vm, rows: await dictionaryRows(pool), feature: .off, aux: .reactionCommands)
+        let pane = try asked.inspect().find(viewWithAccessibilityIdentifier: InboxCardPane<EmptyView>.identifier)
+        XCTAssertNoThrow(try pane.find(ReactionCheatSheetView.self))
+        XCTAssertNoThrow(try pane.find(button: "Enable Reaction Commands"))
     }
 
     /// One source of truth: a mapping the owner added in Settings (a custom
@@ -124,7 +129,7 @@ final class ActionStripActionsViewTests: XCTestCase {
     }
 
     /// An empty legacy list (opened from the root, as a route to Messages
-    /// does) shows its own empty state; the cheat sheet stays behind `?` there.
+    /// does) shows its own empty state; the cheat sheet stays behind the "?" card there.
     func testEmptyLegacyListShowsItsOwnEmptyState() async throws {
         let suite = "ActionStripActionsViewTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -136,7 +141,8 @@ final class ActionStripActionsViewTests: XCTestCase {
 
         XCTAssertNoThrow(try sut.inspect().find(text: "No messages waiting"))
         XCTAssertThrowsError(try sut.inspect().find(ReactionCheatSheetView.self))
-        XCTAssertNoThrow(try sut.inspect().find(viewWithAccessibilityIdentifier: "actionStrip.cheatSheetButton"))
+        let asked = view(vm, rows: [], feature: .off, aux: .reactionCommands)
+        XCTAssertNoThrow(try asked.inspect().find(ReactionCheatSheetView.self), "one question of the ? card away")
         XCTAssertNoThrow(try sut.inspect().find(viewWithAccessibilityIdentifier: "inbox.emptyLegacyList"))
     }
 
