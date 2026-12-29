@@ -47,7 +47,7 @@ extension AppState {
     /// Usage → This Mac, or Plans while the switch is off.
     func openMacLoad() {
         let tab = UsageView.Tab.thisMac.shown(macLoad: sharedConfig.savedMacLoadEnabled)
-        UserDefaults.standard.set(tab.rawValue, forKey: UsageView.selectedTabKey)
+        usageTabDefaults.set(tab.rawValue, forKey: UsageView.selectedTabKey)
         selectedDestination = .usage
     }
 

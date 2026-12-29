@@ -2,6 +2,9 @@ import DesignKit
 import SwiftUI
 import WatchtowerCore
 
+/// What a click on the tray's card and on the bottom bar's group does.
+private let openThisMacHelp = "Open \(MacLoadPresentation.tabTitle) in Usage"
+
 /// The tray popup's card under the plan cards: three numbers with meters. A
 /// click opens the tab. Without an answer from the daemon there is no card.
 struct MacLoadTrayLine: View {
@@ -21,7 +24,7 @@ struct MacLoadTrayLine: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(MacLoadBarSwitch.openHelp)
+            .help(openThisMacHelp)
             .accessibilityLabel(columns.map(\.spoken).joined(separator: ", "))
         }
     }
@@ -55,13 +58,17 @@ private struct MacLoadTrayColumnView: View {
 /// preference of the app and not a field of `config.yaml`.
 enum MacLoadBarSwitch {
     static let key = "macLoad.showInStatusBar"
-    static let isOnByDefault = true
-    fileprivate static let openHelp = "Open \(MacLoadPresentation.tabTitle) in Usage"
+    /// Off: what an always-visible reader costs the app is not measured yet
+    /// (mac load look spec §2.1).
+    static let isOnByDefault = false
 }
 
 /// The bottom bar's CPU, RAM and SSD, with the divider on their right. Drawn
 /// while the bar's switch is on and the model has a line. It asks for
-/// nothing: `StatusBarView` is the viewer, so a hidden group can come back.
+/// nothing: `StatusBarView` is the viewer, and hides it in a narrow window.
+/// Its width is the same for all numbers and dashes: `StatusBarView` stops
+/// asking for a group that does not fit, and the dashes that leaves must not
+/// fit either, or the bar would flicker.
 struct MacLoadBarGroup: View {
     let model: MacLoadModel
     let open: () -> Void
@@ -77,7 +84,7 @@ struct MacLoadBarGroup: View {
             }
             .buttonStyle(.plain)
             .fixedSize()
-            .help(MacLoadBarSwitch.openHelp)
+            .help(openThisMacHelp)
             .accessibilityLabel(line.spoken)
 
             Divider().frame(height: 12)
@@ -93,10 +100,12 @@ private struct MacLoadBarItem: View {
             Text(item.caption)
             MacLoadSmallMeter(meter: item.meter)
                 .frame(width: MacLoadSmallMeter.barSize.width, height: MacLoadSmallMeter.barSize.height)
-            // As wide as two digits, so the bar stands still from 9% to 10%.
-            Text(item.text)
-                .monospacedDigit()
-                .frame(minWidth: MacLoadSmallMeter.barNumberWidth, alignment: .leading)
+            // As wide as the longest text, so the bar stands still for any number.
+            ZStack(alignment: .leading) {
+                Text("100%").hidden()
+                Text(item.text)
+            }
+            .monospacedDigit()
         }
         .foregroundStyle(item.meter.level == .normal ? AnyShapeStyle(.secondary) : AnyShapeStyle(item.meter.color))
     }
@@ -105,7 +114,6 @@ private struct MacLoadBarItem: View {
 /// The filled share in the colour of its level; only the track without a number.
 private struct MacLoadSmallMeter: View {
     static let barSize = CGSize(width: 26, height: 5)
-    static let barNumberWidth: CGFloat = 24
     static let trayHeight: CGFloat = 4
 
     let meter: MacLoadMeter

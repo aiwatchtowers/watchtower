@@ -968,6 +968,7 @@ enum DesignShotFixtures {
         RoutingPillShotFixtures.cleanUp()
         NotificationsShotFixtures.cleanUp()
         MeetingsShotFixtures.cleanUp()
+        MacLoadShotFixtures.cleanUp()
         if let newTaskPoolPath { TestDatabase.cleanup(path: newTaskPoolPath) }
         newTaskPoolPath = nil
         UserDefaults().removePersistentDomain(forName: defaultsSuite)

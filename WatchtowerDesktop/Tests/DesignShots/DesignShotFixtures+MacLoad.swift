@@ -2,6 +2,7 @@ import DesignKit
 import SwiftUI
 import WatchtowerCore
 import WatchtowerInterface
+import XCTest
 @testable import WatchtowerDesktop
 
 /// Usage → This Mac, the tray line and the switch, against
@@ -60,11 +61,24 @@ enum MacLoadShotFixtures {
             .background(Surface.window))
     }
 
-    static func settings() -> AnyView {
+    private static let suite = "MacLoadShots-\(UUID().uuidString)"
+
+    /// This run's own defaults, never this Mac's, with the bar's switch on:
+    /// it ships off. Without them the shot fails.
+    static func barOnDefaults() throws -> UserDefaults {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.set(true, forKey: MacLoadBarSwitch.key)
+        return defaults
+    }
+
+    static func cleanUp() {
+        UserDefaults().removePersistentDomain(forName: suite)
+        MacLoadBarShotFixtures.cleanUp()
+    }
+
+    static func settings() throws -> AnyView {
         let path = FileManager.default.temporaryDirectory.appendingPathComponent("no-such-\(UUID().uuidString).yaml").path
-        return AnyView(
-            GeneralSettings(config: ConfigService(configPath: path))
-                .defaultAppStorage(UserDefaults(suiteName: "MacLoadShots-\(UUID().uuidString)") ?? .standard))
+        return AnyView(GeneralSettings(config: ConfigService(configPath: path)).defaultAppStorage(try barOnDefaults()))
     }
 
     static var shots: [DesignShot] {
@@ -83,7 +97,7 @@ enum MacLoadShotFixtures {
             },
             DesignShot(name: "mac-load-tray", size: NSSize(width: 390, height: 680)) { tray(.answered(load)) },
             DesignShot(name: "mac-load-tray-no-service", size: NSSize(width: 390, height: 680)) { tray(.noAnswer) },
-            DesignShot(name: "mac-load-settings", size: NSSize(width: 620, height: 560)) { settings() }
+            DesignShot(name: "mac-load-settings", prepare: { try settings() }, size: NSSize(width: 620, height: 560))
         ]
     }
 }
