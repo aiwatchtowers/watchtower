@@ -82,6 +82,7 @@ final class MacLoadModelTests: XCTestCase {
         await turns()
         XCTAssertEqual(daemon.gets, 0)
         XCTAssertEqual(daemon.periods, [])
+        XCTAssertEqual(daemon.hours, 0)
         XCTAssertEqual(clock.sleeperCount, 0)
     }
 
@@ -113,6 +114,7 @@ final class MacLoadModelTests: XCTestCase {
         model.appear(.tray)
         await clock.waitForSleeper(at: .seconds(2))
         XCTAssertEqual(daemon.periods, [])
+        XCTAssertEqual(daemon.hours, 0)
     }
 
     func testHistoryIsReadOnAPeriodChangeAndOnceAMinute() async {
@@ -180,7 +182,7 @@ final class MacLoadModelTests: XCTestCase {
 
         let appState = appState(switchOn: true)
         let kept = MacLoadModel(charts: MacLoadShotFixtures.charts(), get: { nil }, history: { _ in nil })
-        appState.dropMacLoadWhenSwitchedOff(kept)
+        appState.followMacLoadSwitch(kept)
         try appState.sharedConfig.save()
         await turns()
         XCTAssertNotEqual(kept.charts, .waiting, "an unrelated save keeps them")
@@ -277,7 +279,7 @@ final class MacLoadModelTests: XCTestCase {
         daemon.historyFails = true
         for (cause, leave) in [
             ("another period", { self.model.period = .week }), ("the tab is left", { self.model.disappear(.tab) }),
-            ("the switch", { self.model.drop() })
+            ("the switch", { self.model.setSaved(on: false) })
         ] as [(String, () -> Void)] {
             model.appear(.tab)
             await settle("the failure before \(cause)") { model.historyFailed }
@@ -375,6 +377,7 @@ final class MacLoadModelTests: XCTestCase {
         await settle("no answer") { model.live == .noAnswer }
         XCTAssertNil(model.live.trayState)
         XCTAssertEqual(daemon.periods, [])
+        XCTAssertEqual(daemon.hours, 0)
         await clock.waitForSleepers(1)
 
         daemon.state = MacLoadState(enabled: true, at: "2026-12-27T10:00:02Z", cpuPercent: 12)
@@ -468,6 +471,22 @@ final class MacLoadModelTests: XCTestCase {
         await clock.waitForSleeper(at: .seconds(2))
         XCTAssertNil(model.live.note(charts: model.charts))
         XCTAssertEqual(daemon.periods, [])
+        XCTAssertEqual(daemon.hours, 0)
+    }
+
+    /// Nothing is kept from the first such answer on, so the next ones tell
+    /// the views nothing new.
+    func testADaemonThatStaysOffChangesNothingTheTabDraws() async {
+        daemon.state = MacLoadState(enabled: false)
+        model.appear(.tab)
+        await sleeps(until: .seconds(2))
+        let changes = changes { model in
+            _ = (model.charts, model.lastHour, model.installedMemory, model.diskTotal)
+        }
+        clock.advance(by: .seconds(2))
+        await settle("the next answer") { daemon.gets == 2 }
+        await sleeps(until: .seconds(4))
+        XCTAssertEqual(changes.count, 0)
     }
 
     /// The disk space chart keeps its gigabytes the same way.
@@ -475,7 +494,7 @@ final class MacLoadModelTests: XCTestCase {
         daemon.state?.diskTotal = 1_000_000_000_000
         model.appear(.tab)
         await settle("the numbers") { model.diskTotal == 1_000_000_000_000 }
-        await clock.waitForSleepers(2)
+        await sleepers(2)
         daemon.state = MacLoadState(enabled: true, at: "2026-12-27T10:00:02Z", cpuPercent: 12)
         clock.advance(by: .seconds(2))
         await settle("an answer without it") { model.live.trayState?.cpuPercent == 12 }
@@ -495,6 +514,22 @@ final class MacLoadModelTests: XCTestCase {
 
     private func sleepers(_ count: Int, line: UInt = #line) async {
         await settle("\(count) sleepers", { clock.sleeperCount == count }, line: line)
+    }
+
+    @MainActor
+    private final class Changes {
+        var count = 0
+    }
+
+    /// Counts the first change of what `read` reads.
+    private func changes(of read: (MacLoadModel) -> Void) -> Changes {
+        let changes = Changes()
+        withObservationTracking {
+            read(model)
+        } onChange: {
+            MainActor.assumeIsolated { changes.count += 1 }
+        }
+        return changes
     }
 
     func testTheBarAloneAsksEveryFiveSecondsAndForNoHistory() async {
@@ -642,7 +677,7 @@ final class MacLoadModelTests: XCTestCase {
         daemon.holdsHistory = true
         clock.advance(by: .seconds(60))
         await settle("the reads") { daemon.gets == 2 && daemon.periods.count == 2 && daemon.hours == 2 }
-        model.drop()
+        model.setSaved(on: false)
         assertNothingKept("at once")
         daemon.release()
         await turns()
@@ -653,31 +688,61 @@ final class MacLoadModelTests: XCTestCase {
         XCTAssertEqual(clock.sleeperCount, 0)
         XCTAssertEqual(daemon.gets, 2, "nothing was asked for a switch that is off")
 
-        model.appear(.bar)
+        model.setSaved(on: true)
         XCTAssertEqual(barTexts, dashes, "on again")
+        await turns()
+        XCTAssertEqual(daemon.gets, 2, "nobody looks")
+        model.appear(.bar)
+        XCTAssertEqual(barTexts, dashes)
         await settle("the numbers") { barTexts?.first == "34%" }
     }
 
-    /// Off and on again before a view was drawn: the views never left, and
-    /// the numbers return by themselves.
-    func testSwitchedOnAgainUnderTheSameViewersItGoesOn() async {
+    /// Off lasts until the switch is on again, not until the views leave;
+    /// then the same views get their numbers with no turn to wait out.
+    func testSwitchedOffUnderAViewerItStaysOffUntilItIsOnAgain() async {
         model.appear(.bar)
         await sleeps(until: .seconds(5))
-        clock.advance(by: .seconds(1))
-        model.drop()
-        await sleeps(until: .seconds(6))
+        model.setSaved(on: false)
+        for _ in 0..<3 {
+            await turns()
+            clock.advance(by: .seconds(5))
+        }
+        model.appear(.tray)
+        await turns()
         XCTAssertEqual(daemon.gets, 1)
-        clock.advance(by: .seconds(5))
-        await settle("the numbers") { barTexts?.first == "34%" }
+        XCTAssertEqual(clock.sleeperCount, 0)
+        assertNothingKept("off")
+
+        model.setSaved(on: true)
+        XCTAssertEqual(barTexts, dashes)
+        await settle("the numbers, without time moving") { barTexts?.first == "34%" }
         XCTAssertEqual(daemon.gets, 2)
+    }
+
+    /// Saved off at launch: no dashes and no question, whoever looks. The
+    /// app's own setting brings them.
+    func testSavedOffFromTheStartNothingIsAskedOrShown() async throws {
+        let appState = appState(switchOn: false)
+        appState.followMacLoadSwitch(model)
+        XCTAssertNil(model.barLine)
+        for viewer in [MacLoadModel.Viewer.bar, .tray, .tab] { model.appear(viewer) }
+        await turns()
+        clock.advance(by: .seconds(600))
+        await turns()
+        XCTAssertEqual(daemon.gets, 0)
+        XCTAssertEqual(daemon.periods, [])
+        XCTAssertEqual(daemon.hours, 0)
+        XCTAssertEqual(clock.sleeperCount, 0)
+        assertNothingKept("off")
+
+        appState.sharedConfig.macLoadEnabled = true
+        try appState.sharedConfig.save()
+        await settle("the numbers") { barTexts?.first == "34%" }
+        XCTAssertEqual(daemon.gets, 1)
     }
 
     /// The bar is drawn again only for another whole number.
     func testReadsWithTheSameWholeNumbersDoNotChangeTheBar() async {
-        @MainActor final class Count {
-            var changes = 0
-        }
-        let count = Count()
         model.appear(.bar)
         await settle("the numbers") { barTexts?.first == "34%" }
         func read(_ number: Int, cpu: Double) async {
@@ -686,15 +751,11 @@ final class MacLoadModelTests: XCTestCase {
             clock.advance(by: .seconds(5))
             await settle("read \(number)") { model.live == .answered(daemon.state ?? MacLoadState(enabled: false)) }
         }
-        withObservationTracking {
-            _ = model.barLine
-        } onChange: {
-            MainActor.assumeIsolated { count.changes += 1 }
-        }
+        let changes = changes { _ = $0.barLine }
         for (index, cpu) in [33.6, 34.2, 34.4, 33.9].enumerated() { await read(index + 1, cpu: cpu) }
-        XCTAssertEqual(count.changes, 0)
+        XCTAssertEqual(changes.count, 0)
         await read(5, cpu: 35)
-        XCTAssertEqual(count.changes, 1)
+        XCTAssertEqual(changes.count, 1)
         XCTAssertEqual(barTexts?.first, "35%")
     }
 
@@ -752,6 +813,31 @@ final class MacLoadModelTests: XCTestCase {
         daemon.historyFails = true
         clock.advance(by: .seconds(60))
         await settle("the lines are back") { model.lastHour != nil && model.historyFailed }
+    }
+
+    /// The quick try after a failed period read asks for the hour only when
+    /// that failed too.
+    func testTheQuickTryReadsTheHourOnlyWhenItIsMissing() async {
+        for hourFails in [false, true] {
+            let daemon = FakeDaemon()
+            daemon.historyFails = true
+            daemon.hourFails = hourFails
+            let model = MacLoadModel(clock: clock, get: daemon.get, history: daemon.history)
+            model.appear(.tab)
+            await settle("the failure") { model.historyFailed && (model.lastHour != nil) == !hourFails }
+            await turns()
+            await sleepers(2)
+            clock.advance(by: .seconds(2))
+            await settle("the quick try") { daemon.periods.count == 2 }
+            await turns()
+            await sleepers(2)
+            XCTAssertEqual(daemon.hours, hourFails ? 2 : 1, "hour fails: \(hourFails)")
+            clock.advance(by: .seconds(60))
+            await settle("a minute later") { daemon.periods.count == 3 }
+            await turns()
+            XCTAssertEqual(daemon.hours, hourFails ? 3 : 2, "hour fails: \(hourFails)")
+            model.disappear(.tab)
+        }
     }
 
     /// An hour that does not come holds nothing up.

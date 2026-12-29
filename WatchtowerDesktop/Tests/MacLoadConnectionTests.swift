@@ -52,15 +52,24 @@ final class MacLoadConnectionTests: XCTestCase {
 
     private let clock = TowerTestClock()
 
-    /// The client and the stub answer off the main actor, on the shared
-    /// thread pool, so each turn goes through that pool and back. A condition
-    /// that never comes fails after a number of turns, not after a time.
-    private func settle(_ message: String, line: UInt = #line, _ condition: () -> Bool) async {
-        for _ in 0..<20_000 {
-            if condition() { return }
-            await Task.detached { await Task.yield() }.value
+    /// Returns when `condition` holds, looked at now and after each change of
+    /// the model it reads. The client and the stub work off the main actor,
+    /// so no number of turns here bounds them: this waits for the change
+    /// itself, however loaded the machine is. A test therefore waits for any
+    /// end of a read and asserts which one it was, so a wrong answer fails.
+    /// There is no other bound: a read that never ends, or an hour that
+    /// fails (the model has no sign for that), would keep the test waiting.
+    private func changes(until condition: () -> Bool) async {
+        while !condition() {
+            await withCheckedContinuation { continuation in
+                withObservationTracking {
+                    _ = condition()
+                } onChange: {
+                    // Before the change; this actor goes on after it.
+                    continuation.resume()
+                }
+            }
         }
-        XCTFail("never: \(message)", line: line)
     }
 
     func testItAsksForTheNumbersAndThePickedPeriod() async throws {
@@ -69,11 +78,16 @@ final class MacLoadConnectionTests: XCTestCase {
         model.period = .week
         model.appear(.tab)
         defer { model.disappear(.tab) }
-        await settle("the week's charts") {
-            if case .data(let data) = model.charts { data.period == .week } else { false }
-        }
-        await settle("the hour for the tiles") { model.lastHour != nil }
+        await changes { model.live != .waiting }
         XCTAssertEqual(model.live.trayState?.cpuPercent, 34)
+        guard model.live.trayState != nil else { return } // no charts are read then
+        await changes { model.charts != .waiting || model.historyFailed }
+        if case .data(let data) = model.charts {
+            XCTAssertEqual(data.period, .week)
+        } else {
+            XCTFail("no charts of the week")
+        }
+        await changes { model.lastHour != nil } // for the tiles
         XCTAssertEqual(tower.commands, ["tower.hello", "mac_load.get", "mac_load.history", "mac_load.history"])
         // The two are on their way together, in either order.
         let asked = tower.requests.suffix(2).map(\.params)
@@ -87,8 +101,9 @@ final class MacLoadConnectionTests: XCTestCase {
         let tower = Tower(.answers)
         let model = MacLoadModel.over(tower, clock: clock)
         model.appear(.bar)
-        await settle("the numbers") { model.barLine?.cpu.text == "34%" }
-        await settle("the bar's own pace") { clock.hasSleeper(at: .seconds(5)) }
+        await changes { model.live != .waiting }
+        XCTAssertEqual(model.barLine?.cpu.text, "34%")
+        await clock.waitForSleeper(at: .seconds(5)) // the bar's own pace
         model.disappear(.bar)
         XCTAssertEqual(tower.commands, ["tower.hello", "mac_load.get"])
     }
@@ -100,10 +115,11 @@ final class MacLoadConnectionTests: XCTestCase {
             let clock = TowerTestClock()
             let model = MacLoadModel.over(transport, clock: clock)
             model.appear(.tab)
-            await settle("\(name): the read waits") { clock.hasSleeper(at: MacLoadModel.answerLimit) }
+            await clock.waitForSleeper(at: MacLoadModel.answerLimit)
             XCTAssertEqual(model.live, .waiting, name)
             clock.advance(by: MacLoadModel.answerLimit)
-            await settle("\(name): no answer") { model.live == .noAnswer }
+            await changes { model.live != .waiting }
+            XCTAssertEqual(model.live, .noAnswer, name)
             XCTAssertEqual(model.charts, .waiting, name)
             model.disappear(.tab)
         }
@@ -116,7 +132,8 @@ final class MacLoadConnectionTests: XCTestCase {
         let model = MacLoadModel.over(tower, clock: clock)
         model.appear(.tab)
         defer { model.disappear(.tab) }
-        await settle("no answer") { model.live == .noAnswer }
+        await changes { model.live != .waiting }
+        XCTAssertEqual(model.live, .noAnswer)
         XCTAssertEqual(tower.commands, ["tower.hello"])
     }
 }

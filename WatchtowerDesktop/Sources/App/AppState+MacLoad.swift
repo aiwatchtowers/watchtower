@@ -26,22 +26,22 @@ extension AppState {
             return MacLoadModel(get: { nil }, history: { _ in nil })
         }
         let model = MacLoadModel.over(SocketTransport { Constants.activeWorkspaceDir() })
-        dropMacLoadWhenSwitchedOff(model)
+        followMacLoadSwitch(model)
         return model
     }
 
-    /// Forgets the kept charts when the switch is saved as off, whether or
-    /// not a view shows them then.
-    func dropMacLoadWhenSwitchedOff(_ model: MacLoadModel) {
-        withObservationTracking {
-            _ = sharedConfig.savedMacLoadEnabled
+    /// Tells the model the saved switch, now and after each change of it,
+    /// whether or not a view shows the load then.
+    func followMacLoadSwitch(_ model: MacLoadModel) {
+        let saved = withObservationTracking {
+            sharedConfig.savedMacLoadEnabled
         } onChange: {
             Task { @MainActor [weak self, weak model] in
                 guard let self, let model else { return }
-                if !self.sharedConfig.savedMacLoadEnabled { model.drop() }
-                self.dropMacLoadWhenSwitchedOff(model)
+                self.followMacLoadSwitch(model)
             }
         }
+        model.setSaved(on: saved)
     }
 
     /// Usage → This Mac, or Plans while the switch is off.

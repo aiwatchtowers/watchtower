@@ -7,10 +7,14 @@ import WatchtowerInterface
 /// while one of them is on screen: the numbers every 2 s for the tab and the
 /// tray, every 5 s for the bar alone; the charts once a minute for the tab.
 ///
-/// Who writes: the live loop with its answer limit, the charts loop and the
-/// read of the hour write what they were answered; `disappear` and `drop`
-/// forget it. Forgetting wins: it cancels the writer first, and a cancelled
-/// writer writes nothing, whenever its answer comes.
+/// Who writes: the saved switch has one writer, `setSaved`, called by the
+/// owner of the setting. The live loop with its answer limit, the charts loop
+/// and the read of the hour write what they were answered; `disappear` and
+/// `setSaved(on: false)` forget it. The switch wins over the viewers: while it
+/// is off they are only counted, and nothing is asked. Forgetting wins over
+/// the loops: it cancels them first, and a cancelled loop writes nothing. Its
+/// read is not cancelled, though: a loop started later joins a read still on
+/// its way (`pendingGet`, `pendingHistory`) and shows that read's answer.
 @MainActor
 @Observable
 final class MacLoadModel {
@@ -28,8 +32,10 @@ final class MacLoadModel {
     private(set) var live: MacLoadLive {
         didSet { updateBarLine() }
     }
-    /// The bottom bar's three numbers, nil when it shows nothing. Set only to
-    /// another value, so a read that changes no whole number draws no view.
+    /// The bottom bar's three numbers; nil while the saved switch is off or
+    /// the daemon's last answer says it does not measure, dashes without an
+    /// answer. Set only to another value, so a read that changes no whole
+    /// number draws no view.
     private(set) var barLine: MacLoadBarLine?
     /// The last hour, for the lines in the tiles, whatever period is picked;
     /// nil when its last read failed, and while the tab has no numbers.
@@ -52,14 +58,15 @@ final class MacLoadModel {
     }
 
     @ObservationIgnored private var viewers: [Viewer: Int] = [:]
-    /// False from `drop` until a viewer comes, or stays past one turn.
-    @ObservationIgnored private var isOn = true {
+    /// The saved switch, `mac_load.enabled`; on until told, as its default is.
+    @ObservationIgnored private var savedOn = true {
         didSet { updateBarLine() }
     }
     @ObservationIgnored private var liveTask: Task<Void, Never>?
     /// The length of the live loop's sleep; nil while it reads.
     @ObservationIgnored private var liveWait: Duration?
     @ObservationIgnored private var chartsTask: Task<Void, Never>?
+    /// The hour read of this minute; nil once it has answered.
     @ObservationIgnored private var hourTask: Task<Void, Never>?
     /// The reads on their way. The tower client does not cancel one, so the
     /// next viewer waits for it instead of adding another.
@@ -87,7 +94,7 @@ final class MacLoadModel {
 
     func appear(_ viewer: Viewer) {
         viewers[viewer, default: 0] += 1
-        isOn = true
+        guard savedOn else { return }
         // The tab and the tray do not sit out the bar's longer sleep. A read
         // on its way serves them too.
         if liveTask == nil || liveWait.map({ $0 > liveEvery }) == true {
@@ -100,36 +107,39 @@ final class MacLoadModel {
         viewers[viewer, default: 0] -= 1
         if viewers.values.allSatisfy({ $0 <= 0 }) {
             viewers = [:]
-            liveTask?.cancel()
-            liveTask = nil
-            liveWait = nil
-            live = .waiting // the next viewer never sees old numbers
+            stopLive() // the next viewer never sees old numbers
         }
         updateCharts()
     }
 
-    /// The feature was switched off: nothing is kept for the next time. The
-    /// views leave a moment later; until then nothing is asked, and if the
-    /// switch is on again before they did, the loop goes on after one turn.
-    func drop() {
-        isOn = false
-        forget()
-        live = .waiting
-        if liveTask != nil { startLive(waitingFirst: true) }
+    /// The owner of the setting tells the saved switch: once at the start and
+    /// after each change, the same value again is no change. Off keeps
+    /// nothing for the next time; on reads at once if somebody looks.
+    func setSaved(on: Bool) {
+        guard on != savedOn else { return }
+        savedOn = on
+        if !on {
+            stopLive()
+            forget()
+        } else if !viewers.isEmpty {
+            startLive()
+        }
     }
 
+    /// Assigns only what changes: a daemon that is off comes here with each
+    /// of its answers.
     private func forget() {
         stopCharts()
-        charts = .waiting
-        lastHour = nil
-        installedMemory = nil
-        diskTotal = nil
+        if charts != .waiting { charts = .waiting }
+        if lastHour != nil { lastHour = nil }
+        if installedMemory != nil { installedMemory = nil }
+        if diskTotal != nil { diskTotal = nil }
     }
 
     /// The model does not know the bar's own switch; its view asks only while
     /// that is on.
     private func updateBarLine() {
-        let line = MacLoadPresentation.barLine(saved: isOn, bar: true, live: live)
+        let line = MacLoadPresentation.barLine(saved: savedOn, bar: true, live: live)
         if line != barLine { barLine = line }
     }
 
@@ -140,16 +150,17 @@ final class MacLoadModel {
         viewers[.tab, default: 0] > 0 || viewers[.tray, default: 0] > 0 ? Self.tabEvery : Self.barEvery
     }
 
-    private func startLive(waitingFirst: Bool = false) {
+    private func startLive() {
         liveTask?.cancel()
         liveWait = nil
-        liveTask = Task {
-            if waitingFirst {
-                guard await pause() else { return }
-                isOn = true
-            }
-            await readLive()
-        }
+        liveTask = Task { await readLive() }
+    }
+
+    private func stopLive() {
+        liveTask?.cancel()
+        liveTask = nil
+        liveWait = nil
+        live = .waiting
     }
 
     private func readLive() async {
@@ -256,8 +267,10 @@ final class MacLoadModel {
 
     private func readCharts() async {
         var triedAgain = false
+        var soon = false
         while !Task.isCancelled {
-            if period != .hour { readHour() }
+            // The quick try leaves out an hour that this minute already has.
+            if period != .hour, !soon || hourTask != nil { readHour() }
             let next = await chartsNow()
             guard !Task.isCancelled else { return }
             // One read serves both. A period change cancels this loop, so
@@ -272,8 +285,9 @@ final class MacLoadModel {
                 chartsFailed()
             }
             // A failed read is tried again soon, but only once: the daemon
-            // logs each failure.
-            let soon = next == nil && !triedAgain
+            // logs each failure. Where the period and the hour both fail,
+            // that is two at first, two at the quick try, then two a minute.
+            soon = next == nil && !triedAgain
             triedAgain = next == nil
             do { try await clock.sleep(for: soon ? Self.tabEvery : Self.chartsEvery) } catch { return }
         }
@@ -284,9 +298,11 @@ final class MacLoadModel {
     private func readHour() {
         hourTask?.cancel()
         hourTask = Task {
+            guard !Task.isCancelled else { return }
             let answer = await sharedHistory(.hour)
             guard !Task.isCancelled else { return }
             lastHour = answer.flatMap { MacLoadChartData($0, period: .hour) }
+            if lastHour != nil { hourTask = nil }
         }
     }
 
