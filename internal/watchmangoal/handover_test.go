@@ -3,8 +3,10 @@ package watchmangoal
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
 	_ "watchtower/internal/harness/all" // the real agents: agy is Unguarded
+	"watchtower/internal/sessionfeed"
 )
 
 func newSession(t *testing.T, d *db.DB, wb int64, kind string, target int64) int64 {
@@ -1181,6 +1184,35 @@ func TestHandOver_UnderAnArmedTargetAddsNoLineAndNoMessage(t *testing.T) {
 	assert.Zero(t, messages(t, d))
 }
 
+// A target above the session armed while the hand-over prepared: Watchman has
+// the session by the write.
+func TestHandOver_CoveredDuringThePreparationAddsNoLineAndNoMessage(t *testing.T) {
+	d, wb := board(t)
+	parent := newTarget(t, d, wb, 0)
+	child := newTarget(t, d, wb, parent)
+	session := newSession(t, d, wb, "claude", child)
+	deps, _ := fakeDeps(d)
+	deps.BeforeWrite = func() error {
+		_, err := d.ArmWatchman(db.WatchmanArming{Scope: "target", RefID: parent, ArmedAt: testNow, ArmedBy: "cli"})
+		return err
+	}
+	r := request(session)
+	r.TargetID, r.Reviews = child, nil
+	_, err := HandOver(context.Background(), deps, r)
+	require.ErrorIs(t, err, ErrReviewsUnset, "the review choices are asked for as before")
+
+	_, err = d.Exec(`DELETE FROM watchman_arming`)
+	require.NoError(t, err)
+	r.Reviews = request(session).Reviews
+	res, err := HandOver(context.Background(), deps, r)
+	require.NoError(t, err)
+	assert.True(t, res.ArmingInserted)
+	assert.False(t, res.New)
+	assert.False(t, res.Told)
+	assert.Empty(t, handoverLines(t, d, child))
+	assert.Zero(t, messages(t, d))
+}
+
 // A caller that went away after the commit (a closed phone link) does not
 // lose the message.
 func TestHandOver_QueuesTheMessage(t *testing.T) {
@@ -1200,9 +1232,16 @@ func TestHandOver_QueuesTheMessage(t *testing.T) {
 	var text string
 	require.NoError(t, d.QueryRow(`SELECT text FROM session_messages WHERE to_session_id = ? AND kind = 'message' AND state = 'queued'
 		AND from_session_id IS NULL AND goal_target_id = ? AND goal_armed = 1 AND workbench_id = ?`, session, res.TargetID, wb).Scan(&text))
-	assert.Equal(t, fmt.Sprintf("The owner handed this session to Watchman with goal #%[1]d; asks are answered by his twin; "+
+	assert.Equal(t, fmt.Sprintf("Watchman: The owner handed this session to Watchman with goal #%[1]d; asks are answered by his twin; "+
 		"do not wait, keep working. Create this goal's tasks under #%[1]d. "+
 		"Break the goal into tasks under #%[1]d (create_targets) and set their statuses as you work.", res.TargetID), text)
+	record, err := json.Marshal(map[string]any{"type": "user", "uuid": "u1", "message": map[string]any{"role": "user", "content": text}})
+	require.NoError(t, err)
+	feed, err := sessionfeed.Parse(strings.NewReader(string(record)+"\n"), 0, "conv1")
+	require.NoError(t, err)
+	require.Len(t, feed.Entries, 1)
+	assert.Equal(t, sessionfeed.KindWatchtower, feed.Entries[0].Kind, "never the owner's words")
+	assert.Equal(t, sessionfeed.ViaWatchman, feed.Entries[0].Via)
 	in, err := d.SessionInGoalScope(context.Background(), res.TargetID, session, true)
 	require.NoError(t, err)
 	assert.True(t, in, "the deliverer types it only to a session of the goal")

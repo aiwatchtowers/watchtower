@@ -81,7 +81,7 @@ struct WatchmanChatPane: View {
                                 report: WatchmanReachedReport(note: message.text, handedAt: handedAt,
                                                               reachedAt: message.createdAt, state: state))
         default:
-            Text(message.text).font(.caption).foregroundStyle(.secondary)
+            Text(WatchmanFeed.noteText(message.text)).font(.caption).foregroundStyle(.secondary)
         }
     }
 
@@ -128,9 +128,10 @@ struct WatchmanModelPillRow: View {
     }
 }
 
-/// How Watchman's own notes enter the feed: a decision line and the newest goal-reached report draw as rows of their
-/// own (`ChatFeedContext.systemRow`); the owner-role row that starts a progress report is not drawn, its reply is; every
-/// other note and reply stays a message. A trigger is known from its own key (`checkinTriggers`), so it never shows
+/// How Watchman's own notes enter the feed: a decision line, the newest goal-reached report and a plain note (the
+/// hand-over line, any key this build does not know) draw as rows of their own (`ChatFeedContext.systemRow`), with no
+/// message buttons; the owner-role row that starts a progress report is not drawn, its reply is; an older report and
+/// every reply stay a message. A trigger is known from its own key (`checkinTriggers`), so it never shows
 /// while the notes are read or when that read fails.
 enum WatchmanFeed {
     static func messages(
@@ -142,12 +143,19 @@ enum WatchmanFeed {
         messages.compactMap { message in
             if checkinTriggers.contains(message.id) { return nil }
             return switch marks[message.id] {
-            case .decision: row(message)
+            case .decision, .note: row(message)
             case .goalReached where message.id == reached: row(message)
             case .checkin where message.role == "user": nil
             default: message
             }
         }
+    }
+
+    /// A plain note's text as its row draws it: inline Markdown without links, since a title it quotes is not ours.
+    static func noteText(_ text: String) -> AttributedString {
+        var styled = AgentFinishedRow.inlineMarkdown(text)
+        styled.link = nil
+        return styled
     }
 
     /// The message to bring into view will never have a row: it is not drawn, or messages newer than it are loaded and

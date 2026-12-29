@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"watchtower/internal/db"
+	"watchtower/internal/sessionfeed"
 	"watchtower/internal/sessionmsg"
 	"watchtower/internal/watchman"
 )
@@ -23,14 +24,15 @@ func noteText(s string) string {
 }
 
 // HandedOverText tells a session that Watchman has it; goal is its unreached
-// goal target, 0 for none. The brief shows it, and the hand-over's message
-// starts with it.
+// goal target, 0 for none. The brief shows it, and the hand-over's message is
+// it after sessionfeed.WatchmanPrefix.
 func HandedOverText(goal int64) string {
 	if goal == 0 {
 		return "The owner handed this session to Watchman; asks are answered by his twin; do not wait, keep working."
 	}
 	return fmt.Sprintf("The owner handed this session to Watchman with goal #%[1]d; asks are answered by his twin; "+
-		"do not wait, keep working. Create this goal's tasks under #%[1]d.", goal)
+		"do not wait, keep working. Create this goal's tasks under #%[1]d. "+
+		"Break the goal into tasks under #%[1]d (create_targets) and set their statuses as you work.", goal)
 }
 
 // handoverLine is the hand-over's line in the goal chat; title is the
@@ -56,16 +58,17 @@ func writeHandoverLine(tx *sql.Tx, target int64, line string, armedAt time.Time)
 
 // tellSession queues the message that gives a session its new goal, and
 // reports whether it did. The hand-over is committed by now, so a failure is
-// only logged and not retried: the session's next brief says the same. The
-// row is tied to the armed goal, so it is not typed into a session taken back
-// before the delivery.
+// only logged and not retried. A session with no live run does not get the
+// row either (the deliverer fails it not_running); in both cases the brief of
+// its next run says the same text. The row is tied to the armed goal, so it
+// is not typed into a session taken back before the delivery. Its prefix
+// makes the session's feed read it as Watchman's words, not the owner's.
 func (deps Deps) tellSession(ctx context.Context, workbench, sessionID, goal int64) bool {
 	_, err := deps.DB.InsertSessionMessage(ctx, db.SessionMessage{
-		WorkbenchID: workbench,
-		ToSessionID: sql.NullInt64{Int64: sessionID, Valid: true},
-		Kind:        sessionmsg.KindMessage,
-		Text: HandedOverText(goal) + fmt.Sprintf(" Break the goal into tasks under #%d (create_targets) and set their statuses as you work.",
-			goal),
+		WorkbenchID:  workbench,
+		ToSessionID:  sql.NullInt64{Int64: sessionID, Valid: true},
+		Kind:         sessionmsg.KindMessage,
+		Text:         sessionfeed.WatchmanPrefix + HandedOverText(goal),
 		GoalTargetID: sql.NullInt64{Int64: goal, Valid: true},
 		GoalArmed:    true,
 	})

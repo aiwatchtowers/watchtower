@@ -340,14 +340,13 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 		// A new hand-over, whoever asks for it, needs the owner's review
 		// choices. Covered when it began is not enough: the session's target
 		// may have left the armed subtree since, so the coverage is read
-		// again here.
-		covered := false
-		if wasArmed {
-			if covered, err = stillCovered(ctx, tx, r.SessionID); err != nil {
-				return err
-			}
+		// again here. One armed only since still needs the choices,
+		// but Watchman has the session, so it is not New.
+		covered, err := stillCovered(ctx, tx, r.SessionID)
+		if err != nil {
+			return err
 		}
-		if !covered && !r.OnlyArmed {
+		if !(wasArmed && covered) && !r.OnlyArmed {
 			// Who merges first: the hand-over sheet asks it first.
 			if err := mergeChosen(tx, s.workbench, nil); err != nil {
 				return err
