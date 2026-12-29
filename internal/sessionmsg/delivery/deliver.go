@@ -209,6 +209,7 @@ func (d *Deliverer) Tick(ctx context.Context) {
 	}
 	if err != nil {
 		d.logf("reading the session host: %v", err)
+		d.noteGoalLines(ctx) // it needs the database alone
 		return
 	}
 	d.noteStops(runs)

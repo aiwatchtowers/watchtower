@@ -93,9 +93,12 @@ func TestWatchmanCompose_LinesSayWhatBecameOfThem(t *testing.T) {
 	}
 	failed, delivered, waiting := insert(e.target), insert(e.target), insert(e.target)
 	insert(e.target + 1000) // another goal's
+	old := insert(e.target) // before this chat: an earlier goal's
+	_, err := e.d.Exec(`UPDATE session_messages SET created_at = '2020-01-01T00:00:00Z' WHERE id = ?`, old)
+	require.NoError(t, err)
 	require.NoError(t, e.d.FailQueuedSessionMessage(t.Context(), failed, "left_goal"))
 	require.NoError(t, e.d.SettleSessionMessage(t.Context(), delivered, db.SessionMessageDelivered, "", time.Now()))
-	_, err := e.d.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, client_key) VALUES (?, 'assistant', 'n', 1, ?)`,
+	_, err = e.d.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, client_key) VALUES (?, 'assistant', 'n', 1, ?)`,
 		e.b.ConversationID, db.WatchmanLineChatKey(waiting, "held:prompt_has_text"))
 	require.NoError(t, err)
 
@@ -108,4 +111,5 @@ func TestWatchmanCompose_LinesSayWhatBecameOfThem(t *testing.T) {
 	assert.Equal(t, "prompt_has_text", data.Lines[2].WaitingFor)
 	assert.NotContains(t, user, "secret words")
 	assert.Contains(t, system, "say queued, never sent or received")
+	assert.Contains(t, system, "except delivery_unknown and unknown_after_restart")
 }

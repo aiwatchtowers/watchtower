@@ -1,9 +1,11 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,26 +20,32 @@ import (
 const (
 	// goalHoldTold is how long a goal's line waits before its chat is told.
 	goalHoldTold = time.Minute
-	// goalNoteWindow bounds the lines looked at: past it a line is settled
-	// and its chat was told.
+	// goalNoteWindow bounds the lines looked at, by their age: past it a line
+	// has expired and its chat was told, unless no daemon ran meanwhile (such
+	// a line is then not told).
 	goalNoteWindow = QueuedLifetime + 24*time.Hour
 	// maxNoteLineRunes caps the line a note quotes.
 	maxNoteLineRunes = 160
-	// holdNotRunning is the hold of a line whose session does not run.
-	holdNotRunning = "not_running"
+	// holdOther is a wait with no hold noted: the host could not be reached.
+	holdOther = "other"
 )
 
 // goalLine is a goal chat's line (session_messages with a goal) and the chat
 // it came from.
 type goalLine struct {
-	id, to, conv              int64
-	state, reason, text       string
-	createdAt                 string
-	cleared, heldTold, ending bool // ending: its failed, typed or delivered note is there
+	id, to, conv        int64
+	state, reason, text string
+	createdAt           string
+	told                []string // the client_keys of its notes in the chat
+}
+
+// has reports whether the chat has l's note of stage.
+func (l goalLine) has(stage string) bool {
+	return slices.Contains(l.told, db.WatchmanLineChatKey(l.id, stage))
 }
 
 // noteGoalLines tells each goal's chat what became of the lines it queued:
-// one that waits longer than goalHoldTold (once, with why), one that failed,
+// one that waits longer than goalHoldTold (once per reason), one that failed,
 // one left typed without its Return, and one delivered after its wait was
 // told. A goal's line has no sending session, so nobody else hears of it
 // (#1483). It reads the settled rows rather than hooking each settle, so a
@@ -50,7 +58,7 @@ func (d *Deliverer) noteGoalLines(ctx context.Context) {
 	}
 	for _, l := range lines {
 		stage, text := d.goalNote(l)
-		if stage == "" {
+		if stage == "" || l.has(stage) {
 			continue
 		}
 		if quoted := strings.Join(strings.Fields(l.text), " "); quoted != "" {
@@ -64,24 +72,22 @@ func (d *Deliverer) noteGoalLines(ctx context.Context) {
 	}
 }
 
-// goalLines are the recent goal lines that have a chat and no final note. A
-// chat younger than the line is another goal's on the same target.
+// goalLines are the recent goal lines that have a chat. A chat younger than
+// the line is another goal's on the same target. The notes are read by a
+// range of the unique client_key index (';' follows ':'), never by the chat's
+// length.
 func (d *Deliverer) goalLines(ctx context.Context) ([]goalLine, error) {
-	prefix := db.WatchmanChatKeyPrefix + "line:"
 	rows, err := d.DB.QueryContext(ctx, `
-		SELECT id, session, conv, state, reason, text, created_at, cleared, held, ending FROM (
-			SELECT s.id, COALESCE(s.to_session_id, 0) AS session, c.id AS conv, s.state, s.reason, s.text, s.created_at,
-				s.prompt_cleared_at IS NOT NULL AS cleared,
-				EXISTS (SELECT 1 FROM chat_messages m WHERE m.conversation_id = c.id AND m.client_key LIKE ?1 || s.id || ':held:%') AS held,
-				EXISTS (SELECT 1 FROM chat_messages m WHERE m.conversation_id = c.id
-					AND m.client_key IN (?1 || s.id || ':failed', ?1 || s.id || ':typed', ?1 || s.id || ':delivered')) AS ending
-			FROM session_messages s JOIN chat_conversations c ON c.id = (
-				SELECT id FROM chat_conversations WHERE context_type = ?2 AND context_id = CAST(s.goal_target_id AS TEXT)
-				ORDER BY updated_at DESC, id DESC LIMIT 1)
-			WHERE s.goal_target_id IS NOT NULL AND s.created_at >= ?3
-				AND CAST(strftime('%s', s.created_at) AS INTEGER) + 1 > c.created_at)
-		WHERE NOT ending ORDER BY id`,
-		prefix, db.WatchmanGoalContextType, d.now().Add(-goalNoteWindow).UTC().Format(time.RFC3339))
+		SELECT s.id, COALESCE(s.to_session_id, 0), c.id, s.state, s.reason, s.text, s.created_at,
+			COALESCE((SELECT group_concat(m.client_key, ' ') FROM chat_messages m WHERE m.conversation_id = c.id
+				AND m.client_key >= ?1 || s.id || ':' AND m.client_key < ?1 || s.id || ';'), '')
+		FROM session_messages s JOIN chat_conversations c ON c.id = (
+			SELECT id FROM chat_conversations WHERE context_type = ?2 AND context_id = CAST(s.goal_target_id AS TEXT)
+			ORDER BY updated_at DESC, id DESC LIMIT 1)
+		WHERE s.goal_target_id IS NOT NULL AND s.created_at >= ?3
+			AND CAST(strftime('%s', s.created_at) AS INTEGER) + 1 > c.created_at
+		ORDER BY s.id`,
+		db.WatchmanLineChatKeyPrefix, db.WatchmanGoalContextType, d.now().Add(-goalNoteWindow).UTC().Format(time.RFC3339))
 	if err != nil {
 		return nil, err
 	}
@@ -89,39 +95,41 @@ func (d *Deliverer) goalLines(ctx context.Context) ([]goalLine, error) {
 	var out []goalLine
 	for rows.Next() {
 		var l goalLine
-		if err := rows.Scan(&l.id, &l.to, &l.conv, &l.state, &l.reason, &l.text, &l.createdAt, &l.cleared, &l.heldTold, &l.ending); err != nil {
+		var told string
+		if err := rows.Scan(&l.id, &l.to, &l.conv, &l.state, &l.reason, &l.text, &l.createdAt, &told); err != nil {
 			return nil, err
 		}
+		l.told = strings.Fields(told)
 		out = append(out, l)
 	}
 	return out, rows.Err()
 }
 
-// goalNote is the note l needs now: its key's stage and its text; "" = none.
+// goalNote is the note l's state asks for: its key's stage and its text; "" =
+// none.
 func (d *Deliverer) goalNote(l goalLine) (stage, text string) {
+	to := "a deleted session"
+	if l.to != 0 {
+		to = fmt.Sprintf("session #%d", l.to)
+	}
 	switch l.state {
 	case db.SessionMessageFailed:
-		return "failed", goalFailedText(l.to, l.reason)
+		return "failed", goalFailedText(to, l.reason)
 	case db.SessionMessageDelivered:
-		switch {
-		case l.reason == db.SessionMessageTypedNotSubmitted && !l.cleared:
-			return "typed", fmt.Sprintf("**Not sent yet:** the line is typed into session #%d, but Return was not pressed. "+
-				"Open the session and press Return, or clear the line.", l.to)
-		case l.heldTold && l.reason == "":
-			return "delivered", fmt.Sprintf("**Delivered** to session #%d.", l.to)
+		if l.reason == db.SessionMessageTypedNotSubmitted {
+			return "typed", fmt.Sprintf("**Typed, not sent:** the line went into the input of %s, but Return was not pressed. "+
+				"If it is still there, press Return or clear it.", to)
+		}
+		if len(l.told) > 0 { // its wait was told
+			return "delivered", fmt.Sprintf("**Delivered** to %s.", to)
 		}
 	case sessionmsg.StateQueued:
 		at, err := time.Parse(time.RFC3339, l.createdAt)
-		if err != nil || l.heldTold || d.now().Sub(at) < goalHoldTold {
+		if err != nil || d.now().Sub(at) < goalHoldTold {
 			return "", ""
 		}
-		hold := d.holdOf(l.id)
-		if strings.HasPrefix(l.reason, db.SessionMessageWaitingPrefix) {
-			hold = holdNotRunning
-		}
-		if why := goalHoldText(hold); why != "" {
-			return "held:" + hold, fmt.Sprintf("**Not delivered yet:** the line to session #%d is waiting. %s", l.to, why)
-		}
+		hold := cmp.Or(d.holdOf(l.id), holdOther)
+		return "held:" + hold, fmt.Sprintf("**Not delivered yet:** the line to %s is waiting. %s", to, goalHoldText(hold))
 	}
 	return "", ""
 }
@@ -133,20 +141,16 @@ func (d *Deliverer) holdOf(id int64) string {
 	return d.lastHold[id]
 }
 
-// goalHoldText is what a held line waits for, in the owner's words; "" for
-// no hold.
+// goalHoldText is what a held line waits for, in the owner's words. The gate
+// answers agent_busy also when the hooks' events were lost.
 func goalHoldText(hold string) string {
 	switch hold {
-	case "":
-		return ""
 	case sessionhost.HeldPromptHasText:
 		return "The session's input holds text that was not sent. Open the session and send or clear that text; the line goes in after it."
 	case sessionline.HoldNeedsApproval, sessionhost.HeldDialog:
 		return "The session shows a permission prompt. Answer it; the line goes in after it."
 	case sessionline.HoldAgentBusy:
-		return "The agent is busy; the line goes in when it can take one."
-	case holdNotRunning:
-		return "The session is not running; the line goes in when it runs again."
+		return "The agent is busy, or its state is not known; the line goes in when it can take one."
 	default:
 		return "The session cannot take a line right now."
 	}
@@ -154,11 +158,11 @@ func goalHoldText(hold string) string {
 
 // goalFailedText is a failed line's note. Only a reason that leaves the
 // paste unknown says the line may have arrived.
-func goalFailedText(to int64, reason string) string {
+func goalFailedText(to, reason string) string {
 	var why string
 	switch reason {
 	case sessionmsg.ReasonDeliveryUnknown, sessionmsg.ReasonUnknownAfterRestart:
-		return fmt.Sprintf("**Delivery not confirmed:** the line to session #%d may not have arrived. Check the session before sending it again.", to)
+		return fmt.Sprintf("**Delivery not confirmed:** the line to %s may not have arrived. Check the session before sending it again.", to)
 	case sessionmsg.ReasonLeftGoal:
 		why = "the session left this goal before the line could go in (taken back, closed or moved)"
 	case sessionmsg.ReasonNotRunning:
@@ -176,5 +180,5 @@ func goalFailedText(to int64, reason string) string {
 	default:
 		why = "the session cannot take typed lines"
 	}
-	return fmt.Sprintf("**Not delivered:** the line to session #%d did not go in: %s. Nothing was typed.", to, why)
+	return fmt.Sprintf("**Not delivered:** the line to %s did not go in: %s. Nothing was typed.", to, why)
 }

@@ -303,8 +303,11 @@ func WatchmanItemChatKey(itemID int64) string {
 // line messageID (session_messages) reached stage: "held:<hold>", "failed",
 // "typed" or "delivered".
 func WatchmanLineChatKey(messageID int64, stage string) string {
-	return fmt.Sprintf("%sline:%d:%s", WatchmanChatKeyPrefix, messageID, stage)
+	return fmt.Sprintf("%s%d:%s", WatchmanLineChatKeyPrefix, messageID, stage)
 }
+
+// WatchmanLineChatKeyPrefix starts every WatchmanLineChatKey.
+const WatchmanLineChatKeyPrefix = WatchmanChatKeyPrefix + "line:"
 
 // CheckinTriggerText is the text of a Watchman check-in's trigger row: the
 // owner message the check-in's reply answers (#3048 §3).

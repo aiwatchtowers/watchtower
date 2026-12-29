@@ -70,6 +70,8 @@ func TestGoalNotes_HeldOverPromptThenTakenBack(t *testing.T) {
 
 	g.now = time.Now().Add(goalHoldTold + time.Second)
 	g.del.Tick(t.Context())
+	g.del = g.deliverer() // a restart forgets the hold, not the note
+	g.port.outcomes = []handlers.DeliverResult{heldOverText}
 	g.del.Tick(t.Context())
 	notes := g.notes(t, conv)
 	require.Len(t, notes, 1)
@@ -154,8 +156,42 @@ func TestGoalNotes_OnlyAnUnknownPasteMayHaveArrived(t *testing.T) {
 		sessionmsg.ReasonLeftGoal: false, sessionmsg.ReasonNotRunning: false, sessionmsg.ReasonCannotType: false,
 		sessionmsg.ReasonExpired: false, sessionmsg.ReasonPromptNotCleared: false, sessionmsg.ReasonTooLarge: false,
 	} {
-		text := goalFailedText(7, reason)
+		text := goalFailedText("session #7", reason)
 		assert.Equal(t, unknown, strings.Contains(text, "may not have arrived"), reason)
 		assert.Equal(t, !unknown, strings.Contains(text, "Nothing was typed"), reason)
 	}
+}
+
+// TestGoalNotes_ANewHoldIsTold: a wait the owner must end is told also after
+// another one was, each once.
+func TestGoalNotes_ANewHoldIsTold(t *testing.T) {
+	g := newGoalWorld(t)
+	conv := g.chat(t)
+	id := g.agentLine(t)
+	g.now = time.Now().Add(goalHoldTold + time.Second)
+	for _, hold := range []string{"agent_busy", "needs_approval", "agent_busy", ""} {
+		g.del.init()
+		g.del.noteHold(id, hold)
+		g.del.noteGoalLines(t.Context())
+	}
+	var keys []string
+	for _, n := range g.notes(t, conv) {
+		keys = append(keys, n.key)
+	}
+	assert.Equal(t, []string{db.WatchmanLineChatKey(id, "held:agent_busy"), db.WatchmanLineChatKey(id, "held:needs_approval"),
+		db.WatchmanLineChatKey(id, "held:other")}, keys)
+}
+
+// TestGoalNotes_TypedAndGoneIsStillTold: the input emptied (the run ended)
+// before the chat was told.
+func TestGoalNotes_TypedAndGoneIsStillTold(t *testing.T) {
+	g := newGoalWorld(t)
+	conv := g.chat(t)
+	id := g.agentLine(t)
+	require.NoError(t, g.d.SettleSessionMessage(t.Context(), id, db.SessionMessageDelivered, db.SessionMessageTypedNotSubmitted, time.Now()))
+	require.NoError(t, g.d.ClearPromptFlag(t.Context(), id, time.Now()))
+	g.now = time.Now()
+	g.del.init()
+	g.del.noteGoalLines(t.Context())
+	require.Len(t, g.notes(t, conv), 1)
 }
