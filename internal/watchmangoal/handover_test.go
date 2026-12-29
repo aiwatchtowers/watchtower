@@ -187,6 +187,23 @@ func TestHandOver_AdoptsTheSessionsTargets(t *testing.T) {
 	}
 }
 
+// Another session's work below a target keeps the whole tree where it is: under
+// the goal, reaching it would disarm that session too.
+func TestHandOver_LeavesATreeAnotherSessionWorksIn(t *testing.T) {
+	d, wb := board(t)
+	session := newSession(t, d, wb, "claude", 0)
+	shared, own := ownTarget(t, d, wb, session), ownTarget(t, d, wb, session)
+	child := newTarget(t, d, wb, shared)
+	newSession(t, d, wb, "claude", child)
+	deps, _ := fakeDeps(d)
+	res, err := HandOver(context.Background(), deps, request(session))
+	require.NoError(t, err)
+	assert.Equal(t, []int64{own}, res.Adopted)
+	assert.Zero(t, parentOf(t, d, shared))
+	assert.Equal(t, shared, parentOf(t, d, child))
+	assert.Equal(t, "desktop", armedBy(t, d, session))
+}
+
 func TestHandOver_BoundSessionAdoptsNothing(t *testing.T) {
 	d, wb := board(t)
 	bound := newTarget(t, d, wb, 0)

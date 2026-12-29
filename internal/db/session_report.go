@@ -183,25 +183,29 @@ func SetSessionTargetTx(tx *sql.Tx, sessionID int64, targetID sql.NullInt64) err
 
 // SessionAdoptableTargetsTx is the ids, in id order, of workbench
 // workbenchID's targets that a hand-over of session sessionID to Watchman
-// moves under the goal's new target: top-level and open, no goal on them or
-// anywhere below, a status written by this session and by no other, and no
-// other session bound to them (a session being deleted binds nothing).
+// moves under the goal's new target: top-level and open, with a status written
+// by this session, and, on them and anywhere below, no goal, no other session
+// bound and no status written by another session (one being deleted does not
+// count). A target moves with its whole subtree, so another session's work in
+// it would land under this goal.
 func SessionAdoptableTargetsTx(tx *sql.Tx, sessionID, workbenchID int64) ([]int64, error) {
-	// with_goal is every target that has a goal on it or below it.
-	rows, err := tx.Query(`WITH RECURSIVE with_goal(id) AS (
+	// taken is every target with a goal or another session's work on it or below it.
+	rows, err := tx.Query(`WITH RECURSIVE taken(id) AS (
 			SELECT target_id FROM watchman_goals
 			UNION
-			SELECT t.parent_id FROM targets t JOIN with_goal ON t.id = with_goal.id WHERE t.parent_id IS NOT NULL
+			SELECT target_id FROM terminal_sessions
+			WHERE target_id IS NOT NULL AND id != ?1 AND `+NotDeletingSQL+`
+			UNION
+			SELECT o.target_id FROM terminal_session_targets o JOIN terminal_sessions s ON s.id = o.session_id
+			WHERE o.session_id != ?1 AND o.status_at IS NOT NULL AND s.`+NotDeletingSQL+`
+			UNION
+			SELECT t.parent_id FROM targets t JOIN taken ON t.id = taken.id WHERE t.parent_id IS NOT NULL
 		)
 		SELECT t.id FROM targets t
 		JOIN terminal_session_targets l ON l.target_id = t.id AND l.session_id = ?1 AND l.status_at IS NOT NULL
 		WHERE t.project_id = ?2 AND t.parent_id IS NULL
 			AND t.status IN ('todo', 'in_progress', 'in_review', 'blocked')
-			AND t.id NOT IN (SELECT id FROM with_goal)
-			AND NOT EXISTS (SELECT 1 FROM terminal_session_targets o
-				WHERE o.target_id = t.id AND o.session_id != ?1 AND o.status_at IS NOT NULL)
-			AND NOT EXISTS (SELECT 1 FROM terminal_sessions s
-				WHERE s.target_id = t.id AND s.id != ?1 AND s.`+NotDeletingSQL+`)
+			AND t.id NOT IN (SELECT id FROM taken)
 		ORDER BY t.id`, sessionID, workbenchID)
 	if err != nil {
 		return nil, fmt.Errorf("reading the own targets of session %d: %w", sessionID, err)

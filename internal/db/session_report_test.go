@@ -731,6 +731,27 @@ func TestSessionAdoptableTargets(t *testing.T) {
 		{"a session being deleted is bound to it", run(`UPDATE terminal_sessions SET target_id = ?,
 			delete_requested_at = '2026-10-01T12:00:00Z' WHERE id = ?`,
 			func(f fixture) []any { return []any{f.target, f.other} }), true},
+		{"a session being deleted wrote a status", func(t *testing.T, d *DB, f fixture) {
+			setStatusAt(t, d, f.other, f.target, "2026-10-01T09:00:00Z")
+			_, err := d.Exec(`UPDATE terminal_sessions SET delete_requested_at = '2026-10-01T12:00:00Z' WHERE id = ?`, f.other)
+			require.NoError(t, err)
+		}, true},
+		{"another session is bound to a child", func(t *testing.T, d *DB, f fixture) {
+			require.NoError(t, d.SetSessionTarget(f.other, nullID(child(t, d, f.wb, f.target))))
+			_, err := d.Exec(`DELETE FROM terminal_session_targets WHERE session_id = ?`, f.other)
+			require.NoError(t, err)
+		}, false},
+		{"another session wrote a grandchild's status", func(t *testing.T, d *DB, f fixture) {
+			setStatusAt(t, d, f.other, child(t, d, f.wb, child(t, d, f.wb, f.target)), "2026-10-01T09:00:00Z")
+		}, false},
+		{"another session only commented on a child", func(t *testing.T, d *DB, f fixture) {
+			require.NoError(t, d.LinkSessionTarget(f.other, child(t, d, f.wb, f.target)))
+		}, true},
+		{"only this session works below", func(t *testing.T, d *DB, f fixture) {
+			c := child(t, d, f.wb, f.target)
+			setStatusAt(t, d, f.session, c, "2026-10-01T09:00:00Z")
+			require.NoError(t, d.SetSessionTarget(f.session, nullID(child(t, d, f.wb, c))))
+		}, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
