@@ -848,6 +848,20 @@ func IsWatchmanStart(ctx context.Context) bool {
 	return v
 }
 
+type heldPromptKey struct{}
+
+// WithHeldPrompt marks ctx as a start whose session is handed to Watchman right
+// after it: its first prompt is held as a covered session's is (holdPrompt).
+func WithHeldPrompt(ctx context.Context) context.Context {
+	return context.WithValue(ctx, heldPromptKey{}, true)
+}
+
+// IsHeldPrompt reports whether ctx carries WithHeldPrompt.
+func IsHeldPrompt(ctx context.Context) bool {
+	v, _ := ctx.Value(heldPromptKey{}).(bool)
+	return v
+}
+
 // checkGuarded refuses Watchman's start of an Unguarded agent, the agent
 // named; it never picks another one. The owner's starts are not checked.
 func checkGuarded(ctx context.Context, agent agentkind.Kind) error {
@@ -1685,12 +1699,12 @@ func HoldsPrompt(d *db.DB, agent string, row int64) (bool, error) {
 }
 
 // holdPrompt takes m's first prompt out of the launch of a session an arming
-// covers and stores it on the row: the session host types it once the agent's
-// plugin has answered (spec 2026-12-26-opencode-watchman-design §3, P7). held:
-// stored, so the launch must leave it out; before is what the row held until
-// then. A prompt that cannot be stored refuses the launch. A launch only a host
-// with the plugin watch can serve (a covered one, Watchman's own, one of a row
-// that still holds a prompt) is refused on an older host. The prompt is stored
+// covers, or is about to (WithHeldPrompt), and stores it on the row: the
+// session host types it once the agent's plugin has answered (spec
+// 2026-12-26-opencode-watchman-design §3, P7). held: stored, so the launch must
+// leave it out; before is what the row held until then. A prompt that cannot be stored refuses the launch. A launch only a host
+// with the plugin watch can serve (a covered one, one about to be, Watchman's
+// own, one of a row that still holds a prompt) is refused on an older host. The prompt is stored
 // before that refusal: the next launch of the row sends it. Nothing for an
 // agent with no plugin of ours. db.ErrHeldPromptOtherRun: a run other than the
 // one that wrote mark has begun on the row; nothing is stored.
@@ -1704,6 +1718,7 @@ func holdPrompt(ctx context.Context, d Deps, c *sessionhost.Client, row int64, m
 	if err != nil {
 		return false, "", err
 	}
+	needsWatch = needsWatch || IsHeldPrompt(ctx)
 	if m.Prompt != nil && needsWatch {
 		if before, err = d.DB.HoldPrompt(context.WithoutCancel(ctx), row, mark, *m.Prompt); err != nil {
 			return false, "", err //nolint:wrapcheck // the db names the row

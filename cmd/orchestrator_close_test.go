@@ -90,7 +90,7 @@ func TestClose_KeepsUnmerged(t *testing.T) {
 	}
 
 	line := lineOf(closeIt())
-	assert.Equal(t, fmt.Sprintf("Stopped #%d, kept: worktree %s: uncommitted changes", f.session, filepath.Base(root)), line)
+	assert.Equal(t, fmt.Sprintf("#%d was not running; kept: worktree %s: uncommitted changes", f.session, filepath.Base(root)), line)
 	assert.DirExists(t, root)
 	assert.FileExists(t, filepath.Join(root, "draft.txt"))
 	mark, err := f.database.TerminalDeleteRequestedAt(context.Background(), f.session)

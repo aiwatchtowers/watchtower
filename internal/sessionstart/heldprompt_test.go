@@ -59,6 +59,19 @@ func TestLaunch_CoveredPromptWaits(t *testing.T) {
 		assert.Equal(t, "--standalone\n-s\n"+w.row(row).claudeID+"\n-p\n"+WorkOnPrompt(tid, false, true), w.stubFile("argv", row))
 		assert.Empty(t, w.heldPrompt(row))
 	})
+	// The start's caller hands the session to Watchman once it runs.
+	t.Run("covered after the start", func(t *testing.T) {
+		w := newWorld(t)
+		d := w.preparedDeps()
+		tid := w.target("Ship it")
+		ctx := WithHeldPrompt(context.Background())
+		res, err := Begin(ctx, d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), Place: "folder"})
+		require.NoError(t, err)
+		require.NoError(t, Finish(ctx, d, res.SessionID, "folder", "", false))
+		w.launched(res.SessionID)
+		assert.Equal(t, "--standalone\n-s\n"+w.row(res.SessionID).claudeID, w.stubFile("argv", res.SessionID))
+		assert.Equal(t, WorkOnPrompt(tid, false, true), w.heldPrompt(res.SessionID))
+	})
 	t.Run("cannot be stored", func(t *testing.T) {
 		w := newWorld(t)
 		_, err := w.db.Exec(`CREATE TRIGGER full BEFORE UPDATE OF held_prompt ON terminal_sessions

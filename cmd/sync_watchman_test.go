@@ -21,10 +21,11 @@ type fakeWatchmanPort struct {
 	req      handlers.StartRequest
 	stopErr  error
 	watchman bool
+	held     bool
 }
 
 func (f *fakeWatchmanPort) Start(ctx context.Context, r handlers.StartRequest) (handlers.StartResult, error) {
-	f.req, f.watchman = r, sessionstart.IsWatchmanStart(ctx)
+	f.req, f.watchman, f.held = r, sessionstart.IsWatchmanStart(ctx), sessionstart.IsHeldPrompt(ctx)
 	return handlers.StartResult{SessionID: 42}, nil
 }
 
@@ -70,6 +71,12 @@ func TestWatchmanStarts_StartInPassesPlace(t *testing.T) {
 	assert.Equal(t, "codex", port.req.Agent)
 	assert.EqualValues(t, 3, port.req.FolderID)
 	assert.True(t, port.watchman, "an Unguarded agent is refused to Watchman's start")
+	assert.False(t, port.held)
+
+	_, err = startIn(context.Background(), watchmanact.StartPlace{WorkbenchID: 7, TargetID: 9, HoldPrompt: true})
+	require.NoError(t, err)
+	assert.True(t, port.held, "the session is handed over after the start")
+	assert.True(t, port.watchman)
 }
 
 // Watchman's starts follow a default agent set while the daemon runs; an

@@ -451,7 +451,7 @@ func agentWorktree(ctx context.Context, d *db.DB, s db.ArmedSession, bench strin
 // restartBrief tells the replacement where it stands: the target, the
 // branch and worktree dir, the last lines of the stalled session's feed
 // (none when the feed cannot be read), the handover asks it inherits
-// (inheritLine) and RestartLine. Only the asks' read failing is an error: a
+// (InheritLine) and RestartLine. Only the asks' read failing is an error: a
 // brief without them would let the replacement's finish supersede the
 // carried items.
 func (t *Twin) restartBrief(ctx context.Context, s db.ArmedSession, dir string) (string, error) {
@@ -478,18 +478,18 @@ func (t *Twin) restartBrief(ctx context.Context, s db.ArmedSession, dir string) 
 		}
 	}
 	if len(carried) > 0 {
-		b.WriteString("\n" + inheritLine(carried) + "\n")
+		b.WriteString("\n" + InheritLine(carried) + "\n")
 	}
 	b.WriteString("\n" + RestartLine)
 	return b.String(), nil
 }
 
-// inheritLine names the handover asks of the previous session held for its
+// InheritLine names the handover asks of the previous session held for its
 // finish (WatchmanCarriedHandoverAsks, lowest first), which the restart moves
 // to the replacement as it settles, and how the replacement passes one to
 // its finish. Read before the start: an ask the owner answers before the
 // restart settles stays behind, which the line says.
-func inheritLine(ids []int64) string {
+func InheritLine(ids []int64) string {
 	refs := make([]string, len(ids))
 	for i, id := range ids {
 		refs[i] = "#" + strconv.FormatInt(id, 10)

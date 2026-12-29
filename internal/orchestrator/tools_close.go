@@ -129,7 +129,7 @@ func finishClose(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Binding, 
 		if mark != "" {
 			return sessionResult{}, fmt.Errorf("#%d is already being closed elsewhere; nothing was cleaned", id)
 		}
-		return cleanUnmarked(ctx, deps, wb, id, children, was)
+		return cleanUnmarked(ctx, deps, wb, id, children, stopped, was)
 	}
 	// 3. Mark. The stamp is this close's own: the clear and the delete act
 	// only on it.
@@ -140,12 +140,37 @@ func finishClose(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Binding, 
 	}
 	res, err := sessionResult{}, fmt.Errorf("#%d is already being closed", id)
 	if marked {
-		res, err = closeMarked(ctx, d, deps, wb, id, stamp)
+		res, err = closeMarked(ctx, d, deps, closing{wb: wb, id: id, stamp: stamp, stopped: stopped})
 	}
-	if err != nil && b.Unattended && stopped {
-		err = fmt.Errorf("#%d was stopped; %w", id, err) // these errors do not say it
+	if err != nil && b.Unattended {
+		switch {
+		case stopped:
+			err = fmt.Errorf("#%d was stopped; %w", id, err) // these errors do not say it
+		case marked:
+			// The cleanup began and may have removed something: an effect, so
+			// the write is applied and costs its place of the budget, as a stop
+			// alone does (stoppedOnly).
+			return sessionResult{Line: fmt.Sprintf("#%d was not running; %s", id, err)}, nil
+		}
 	}
 	return res, err
+}
+
+// closing is one marked close of session id: stamp, its own mark; stopped,
+// whether it stopped the agent (else it was not running).
+type closing struct {
+	wb, id  int64
+	stamp   string
+	stopped bool
+}
+
+// keptResult is a close that kept something: what follows how the agent was
+// found, and Stopped only for an agent this close stopped.
+func keptResult(id int64, stopped bool, what string) sessionResult {
+	if stopped {
+		return sessionResult{Line: fmt.Sprintf("Stopped #%d, %s", id, what), Stopped: id}
+	}
+	return sessionResult{Line: fmt.Sprintf("#%d was not running; %s", id, what)}
 }
 
 // checkinCleanLook is why a check-in may not clean up session id now that no
@@ -223,8 +248,9 @@ func cleanUp(ctx context.Context, deps ToolDeps, wb, id int64) (out CloseOutcome
 // cleanUnmarked is the close of a session that still has sub-session
 // rows: its cleanup runs, its row is never marked nor deleted, and the
 // line says why it stays. A failed or panicked cleanup has no mark to take
-// back. was: finishClose's words for whether the agent was stopped.
-func cleanUnmarked(ctx context.Context, deps ToolDeps, wb, id int64, children []int64, was string) (sessionResult, error) {
+// back. stopped and was: finishClose's, whether the agent was stopped and the
+// words for it.
+func cleanUnmarked(ctx context.Context, deps ToolDeps, wb, id int64, children []int64, stopped bool, was string) (sessionResult, error) {
 	out, err := cleanUp(ctx, deps, wb, id)
 	if errors.Is(err, errClosePanicked) {
 		return sessionResult{}, fmt.Errorf("closing #%d failed part-way; its row stays", id)
@@ -232,14 +258,14 @@ func cleanUnmarked(ctx context.Context, deps ToolDeps, wb, id int64, children []
 	if err != nil {
 		return sessionResult{}, fmt.Errorf("#%d %s not cleaned up: %w", id, was, err)
 	}
-	line := fmt.Sprintf("Stopped #%d, kept the row: sub-sessions %s still exist", id, idList(children))
+	line := fmt.Sprintf("kept the row: sub-sessions %s still exist", idList(children))
 	switch summary := strings.TrimSpace(out.Summary); {
 	case len(out.Kept) > 0:
 		line += "; kept: " + strings.Join(out.Kept, "; ")
 	case summary != "":
 		line += "; " + summary
 	}
-	return sessionResult{Line: line, Stopped: id}, nil
+	return keptResult(id, stopped, line), nil
 }
 
 // closeMarked is the close past its mark: clean up, decide, tell the
@@ -247,21 +273,22 @@ func cleanUnmarked(ctx context.Context, deps ToolDeps, wb, id int64, children []
 // the re-checks) is settleMarked; a failure or a panic there takes the
 // mark back (only this close's stamp) and the action fails. The notice
 // after the delete is best effort (closed).
-func closeMarked(ctx context.Context, d *db.DB, deps ToolDeps, wb, id int64, stamp string) (sessionResult, error) {
-	res, summary, gone, err := settleMarked(ctx, d, deps, wb, id, stamp)
+func closeMarked(ctx context.Context, d *db.DB, deps ToolDeps, c closing) (sessionResult, error) {
+	id := c.id
+	res, summary, gone, err := settleMarked(ctx, d, deps, c)
 	if errors.Is(err, errClosePanicked) {
 		// A panic past the delete would leave nothing to take back: the row
 		// is gone, and the close says so.
 		if g, _ := closeRowMark(ctx, d, id); g {
-			return closed(ctx, deps, wb, id, summary), nil
+			return closed(ctx, deps, c, summary), nil
 		}
-		return sessionResult{}, fmt.Errorf("closing #%d failed part-way; %s", id, clearCloseMark(ctx, d, id, stamp))
+		return sessionResult{}, fmt.Errorf("closing #%d failed part-way; %s", id, clearCloseMark(ctx, d, id, c.stamp))
 	}
 	if err != nil {
 		return sessionResult{}, err
 	}
 	if gone {
-		return closed(ctx, deps, wb, id, summary), nil
+		return closed(ctx, deps, c, summary), nil
 	}
 	return res, nil
 }
@@ -269,7 +296,8 @@ func closeMarked(ctx context.Context, d *db.DB, deps ToolDeps, wb, id int64, sta
 // settleMarked runs the cleanup and decides: gone (the row is deleted,
 // summary what the cleanup removed) or a kept result. A panic anywhere in it
 // is errClosePanicked.
-func settleMarked(ctx context.Context, d *db.DB, deps ToolDeps, wb, id int64, stamp string) (res sessionResult, summary string, gone bool, err error) {
+func settleMarked(ctx context.Context, d *db.DB, deps ToolDeps, c closing) (res sessionResult, summary string, gone bool, err error) {
+	id, stamp := c.id, c.stamp
 	defer func() {
 		if p := recover(); p != nil {
 			// The value's type and the stack, never the value (FILES-01).
@@ -278,7 +306,7 @@ func settleMarked(ctx context.Context, d *db.DB, deps ToolDeps, wb, id int64, st
 		}
 	}()
 	// 4. Clean up.
-	out, err := cleanUp(ctx, deps, wb, id)
+	out, err := cleanUp(ctx, deps, c.wb, id)
 	if errors.Is(err, errClosePanicked) {
 		return sessionResult{}, "", false, err
 	}
@@ -293,26 +321,26 @@ func settleMarked(ctx context.Context, d *db.DB, deps ToolDeps, wb, id int64, st
 	}
 	// 5. Decide.
 	if len(out.Kept) > 0 {
-		return kept(ctx, d, id, stamp, "kept: "+strings.Join(out.Kept, "; ")), "", false, nil
+		return kept(ctx, d, c, "kept: "+strings.Join(out.Kept, "; ")), "", false, nil
 	}
 	children, err := childRows(ctx, d, id)
 	if err != nil {
-		return kept(ctx, d, id, stamp, "kept the row: its sub-sessions could not be read"), "", false, nil
+		return kept(ctx, d, c, "kept the row: its sub-sessions could not be read"), "", false, nil
 	}
 	if len(children) > 0 {
-		return kept(ctx, d, id, stamp, "kept the row: sub-sessions "+idList(children)+" still exist"), "", false, nil
+		return kept(ctx, d, c, "kept the row: sub-sessions "+idList(children)+" still exist"), "", false, nil
 	}
 	// A run started again since the stop (a restart from elsewhere) keeps
 	// the row, as the phone close does.
 	if _, live, err := runOf(ctx, deps, id); err != nil || live {
-		return kept(ctx, d, id, stamp, "kept the row: its agent is running again"), "", false, nil
+		return kept(ctx, d, c, "kept the row: its agent is running again"), "", false, nil
 	}
 	// The delete re-checks the children in its own statement: a sub-session
 	// launched since the check above keeps the row.
 	deleted, err := d.DeleteMarkedChildlessTerminalSession(ctx, id, stamp)
 	if err != nil {
 		log.Printf("orchestrator: close_session: deleting #%d failed (%T)", id, err)
-		return kept(ctx, d, id, stamp, "kept the row: deleting it failed"), "", false, nil
+		return kept(ctx, d, c, "kept the row: deleting it failed"), "", false, nil
 	}
 	if !deleted {
 		g, mark := closeRowMark(ctx, d, id)
@@ -320,23 +348,24 @@ func settleMarked(ctx context.Context, d *db.DB, deps ToolDeps, wb, id int64, st
 		case g:
 			return sessionResult{}, out.Summary, true, nil
 		case mark == "":
-			return kept(ctx, d, id, stamp, "kept the row: it was reopened meanwhile"), "", false, nil
+			return kept(ctx, d, c, "kept the row: it was reopened meanwhile"), "", false, nil
 		case mark == stamp:
 			// Still this close's own claim: only a child held the delete.
 			if children, err := childRows(ctx, d, id); err == nil && len(children) > 0 {
-				return kept(ctx, d, id, stamp, "kept the row: sub-sessions "+idList(children)+" still exist"), "", false, nil
+				return kept(ctx, d, c, "kept the row: sub-sessions "+idList(children)+" still exist"), "", false, nil
 			}
-			return kept(ctx, d, id, stamp, "kept the row: a sub-session holds it"), "", false, nil
+			return kept(ctx, d, c, "kept the row: a sub-session holds it"), "", false, nil
 		}
-		return kept(ctx, d, id, stamp, "kept the row: another delete holds it"), "", false, nil
+		return kept(ctx, d, c, "kept the row: another delete holds it"), "", false, nil
 	}
 	return sessionResult{}, out.Summary, true, nil
 }
 
 // closed is a close whose row is gone: the Desktop hears of it (5) and the
 // session's own folder goes, both best effort.
-func closed(ctx context.Context, deps ToolDeps, wb, id int64, summary string) sessionResult {
-	if err := notifyClosed(ctx, deps, wb, id); err != nil {
+func closed(ctx context.Context, deps ToolDeps, c closing, summary string) sessionResult {
+	id := c.id
+	if err := notifyClosed(ctx, deps, c.wb, id); err != nil {
 		// Not the action's failure: the Desktop's reload drops the row.
 		log.Printf("orchestrator: close_session: telling the Desktop #%d closed failed (%T)", id, err)
 	}
@@ -344,11 +373,14 @@ func closed(ctx context.Context, deps ToolDeps, wb, id int64, summary string) se
 		// Not the action's failure either: the daemon's sweep takes the folder.
 		log.Printf("orchestrator: close_session: removing #%d's folder failed (%T)", id, err)
 	}
-	line := fmt.Sprintf("Closed #%d", id)
+	res := sessionResult{Line: fmt.Sprintf("Closed #%d", id)}
 	if summary = strings.TrimSpace(summary); summary != "" {
-		line += ": " + summary
+		res.Line += ": " + summary
 	}
-	return sessionResult{Line: line, Stopped: id}
+	if c.stopped {
+		res.Stopped = id
+	}
+	return res
 }
 
 // notifyClosed is deps.NotifyClosed on a context of its own, bounded by
@@ -388,12 +420,11 @@ func removeFolder(ctx context.Context, deps ToolDeps, id int64) (err error) {
 
 // kept is a close that leaves the row: its mark taken back, the row shown
 // stopped.
-func kept(ctx context.Context, d *db.DB, id int64, stamp, what string) sessionResult {
-	line := fmt.Sprintf("Stopped #%d, %s", id, what)
-	if !clearMark(ctx, d, id, stamp) {
-		line += "; the row stays hidden until the app's next launch"
+func kept(ctx context.Context, d *db.DB, c closing, what string) sessionResult {
+	if !clearMark(ctx, d, c.id, c.stamp) {
+		what += "; the row stays hidden until the app's next launch"
 	}
-	return sessionResult{Line: line, Stopped: id}
+	return keptResult(c.id, c.stopped, what)
 }
 
 // clearCloseMark takes the mark back and says whether the row is visible

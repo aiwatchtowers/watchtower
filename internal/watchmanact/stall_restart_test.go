@@ -1548,12 +1548,12 @@ func TestStall_RestartBriefNamesNoAskThatDoesNotMove(t *testing.T) {
 // refused by the finish gate, and with several asks only one is handed over
 // while the others stay open for the owner (none of them "closes").
 func TestStall_InheritLineSaysWhatARefusalMeansAndWhereTheOthersGo(t *testing.T) {
-	one := inheritLine([]int64{7})
+	one := InheritLine([]int64{7})
 	require.Contains(t, one, "handover_ask_id 7;")
 	require.Contains(t, one, "not filed by this session")
 	require.Contains(t, one, "finish without it")
 
-	many := inheritLine([]int64{7, 9})
+	many := InheritLine([]int64{7, 9})
 	require.Contains(t, many, "#7, #9")
 	require.Contains(t, many, "the others stay open for the owner")
 	require.NotContains(t, many, "close")
