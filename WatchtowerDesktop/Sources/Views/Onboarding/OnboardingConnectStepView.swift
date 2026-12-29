@@ -135,9 +135,12 @@ struct OnboardingConnectStepView: View {
                 }
             }
 
-            Label(ConnectAssistantPresentation.onboardingFootnote(offeredHarness), systemImage: "lock")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            // With no card both captions would speak of a Connect that is not there.
+            if !sources.isEmpty {
+                Label(ConnectAssistantPresentation.onboardingFootnote(offeredHarness), systemImage: "lock")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
 
             if let databaseError {
                 HStack {
@@ -156,9 +159,11 @@ struct OnboardingConnectStepView: View {
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
                 Spacer()
-                Text("You can continue without any")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if !sources.isEmpty {
+                    Text("You can continue without any")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 Button {
                     Task {
                         isContinuing = true

@@ -18,7 +18,7 @@ The app updates itself either way, so `brew upgrade` leaves it alone. `brew unin
 
 ## What the Goals step decides
 
-Each goal turns on a fixed set of features; the goals are not permissions. All four start ticked, and unticking all of them means Workbench only.
+Each goal turns on a fixed set of features; the goals are not permissions. On your first setup none is ticked: tick what you want, or none, and press **Continue**. If you quit on this step, your ticks and switches are there next time.
 
 | Goal | Turns on | Connect step offers |
 |---|---|---|
@@ -47,11 +47,11 @@ A **Check failed** tile says why under it. "Watchtower couldn’t run the check 
 
 ## What the Connect step shows
 
-Only the sources your goals need, as cards: Slack, Google ("Calendar"), Jira and Linear. A source your company's profile does not allow is not offered. With Claude or Codex installed, a card offers **Connect with Claude** (or Codex) first; the assistant opens beside the step and sets the source up with you ([Connect with an agent](../features/connect-with-an-agent.md)).
+The sources your goals need, as cards: Slack, Google ("Calendar"), Jira and Linear. With no goal ticked it offers all four. A source your company's profile does not allow is not offered; if none is left, the step says so and you continue. With Claude or Codex installed, a card offers **Connect with Claude** (or Codex) first; the assistant opens beside the step and sets the source up with you ([Connect with an agent](../features/connect-with-an-agent.md)).
 
 Google connects Calendar here through Watchtower's app; Gmail needs your company's Google project or your own, so connect it afterwards in **Connections → Google**. **Connect** opens the same sheet as **Connections**, and a connected card shows a check mark and the account name. The Jira sheet's **Also connect Confluence** box (ticked) adds Confluence to the same sign-in and selects up to five spaces you wrote in or viewed lately. After Jira connects, the sheet asks which boards to sync (**Choose Boards**); only those boards sync, and **Skip** leaves Jira's tabs saying "Choose Jira boards to get this" until you pick some. The Linear sheet signs in with Linear in the browser or takes a personal API key. The step says "You can continue without any" and **Continue** is on even with nothing connected.
 
-After Slack connects, Watchtower loads its people list in the background ("Loading people… N") so Day Plan, Inbox and People know who is who. If your goals need no source (Workbench only), this step is skipped.
+After Slack connects, Watchtower loads its people list in the background ("Loading people… N") so Day Plan, Inbox and People know who is who. With only **Development in Workbench** ticked, this step is skipped.
 
 ## Allow background AI, or not now
 <!-- learn: none -->

@@ -893,6 +893,7 @@ enum DesignShotCatalog {
             + MeetingsShotFixtures.shots // The Meetings tab and its search in recordings (spec 2026-12-25).
             + AgyStartPromptsShotFixtures.shots // A session that may wait at its terminal, docs/design/mockups/harness-agy.
             + MacLoadShotFixtures.shots // Usage → This Mac, the tray line and the switch (spec 2026-12-27).
+            + OnboardingNoGoalsShotFixtures.shots // Onboarding with nothing chosen (quiet start, screen 15).
             + NewTargetShotFixtures.shots // The New Target sheet and Brainstorm on a target's Details (quiet start, part 3).
     }
 }
