@@ -89,7 +89,13 @@ final class StreamDeckSwitch {
         }
         guard let manifest, let version = try? JSONDecoder().decode(Manifest.self, from: manifest).version,
               let installed = numbers(version), let minimum = numbers(minimumPlugin) else { return false }
-        return installed.lexicographicallyPrecedes(minimum)
+        let count = max(installed.count, minimum.count)
+        return padded(installed, to: count).lexicographicallyPrecedes(padded(minimum, to: count))
+    }
+
+    /// A part that is not written is zero: `0.6` is `0.6.0.0`.
+    private static func padded(_ numbers: [Int], to count: Int) -> [Int] {
+        numbers + Array(repeating: 0, count: count - numbers.count)
     }
 
     private static func numbers(_ version: String) -> [Int]? {

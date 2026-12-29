@@ -76,6 +76,13 @@ final class StreamDeckKeySocketTests: XCTestCase {
         return info.st_mode & 0o777
     }
 
+    /// The plugin connects to this path.
+    func testTheAppListensWhereThePluginLooks() {
+        XCTAssertTrue(
+            StreamDeckKeySocket.defaultPath.hasSuffix("/Library/Application Support/Watchtower/deck.sock"),
+            StreamDeckKeySocket.defaultPath)
+    }
+
     func testAnAcceptedPeerGetsTheLineAndTheEnd() throws {
         try start(listener())
         XCTAssertEqual(readToEnd(try connect()), Self.line)
@@ -224,6 +231,72 @@ final class StreamDeckKeySocketTests: XCTestCase {
         told.wait()
         XCTAssertEqual(logged.withLock { $0 }, ["Stream Deck: the key was not delivered"])
         XCTAssertEqual(readToEnd(try connect()), Self.line)
+    }
+
+    // MARK: - A peer whose check ends with a refusal
+
+    /// The plugin gave up during the check, so its process could not be read: that is not a refused program.
+    func testAPeerThatLeftDuringAnUnreadableCheckIsNotARefusal() throws {
+        let leaving = heldChecks(refusal: .unreadable)
+        let later = heldChecks()
+        let calls = OSAllocatedUnfairLock(initialState: 0)
+        let listener = listener { _ in
+            let call = calls.withLock { count -> Int in
+                count += 1
+                return count
+            }
+            return call == 1 ? leaving.check() : later.check()
+        }
+        let refusals = OSAllocatedUnfairLock(initialState: [StreamDeckPeerRefusal]())
+        let finished = DispatchSemaphore(value: 0)
+        try listener.start(answer: Data(Self.line.utf8)) { [use = LastUse(finished)] refusal in
+            withExtendedLifetime(use) { refusals.withLock { $0.append(refusal) } }
+        }
+        let peer = try connect()
+        leaving.waitFor(1)
+        leave(peer)
+        leaving.releaseAll()
+        // Four more are checked at once only when the first one's place is free, so the stop comes after it.
+        for _ in 0..<4 { _ = try connect() }
+        later.waitFor(4)
+        listener.stop()
+        later.releaseAll()
+        finished.wait()
+        XCTAssertEqual(refusals.withLock { $0 }, [])
+        XCTAssertEqual(logged.withLock { $0 }, [])
+    }
+
+    /// One connection is inside `check` when `peer` acts; then its check ends with `refusal`, and that is told.
+    private func assertTold(
+        _ refusal: StreamDeckPeerRefusal, when peer: (Int32) -> Void, line: UInt = #line
+    ) throws {
+        let held = heldChecks(refusal: refusal)
+        let refusals = OSAllocatedUnfairLock(initialState: [StreamDeckPeerRefusal]())
+        let told = DispatchSemaphore(value: 0)
+        logged.withLock { $0 = [] }
+        try listener { _ in held.check() }.start(answer: Data(Self.line.utf8)) { refusal in
+            refusals.withLock { $0.append(refusal) }
+            told.signal()
+        }
+        let fd = try connect()
+        held.waitFor(1)
+        peer(fd)
+        held.releaseAll()
+        told.wait()
+        XCTAssertEqual(refusals.withLock { $0 }, [refusal], line: line)
+        XCTAssertEqual(logged.withLock { $0 }, ["Stream Deck: key not given: \(refusal.rawValue)"], line: line)
+    }
+
+    func testAPeerThatStaysAndCannotBeReadIsARefusal() throws {
+        try assertTold(.unreadable) { _ in }
+        // It only ended its own side: it still reads.
+        try assertTold(.unreadable) { XCTAssertEqual(shutdown($0, SHUT_WR), 0) }
+    }
+
+    func testAProgramThatFailedACheckIsARefusalAlsoWhenItLeft() throws {
+        for refusal in [StreamDeckPeerRefusal.notNode, .notStreamDeck, .notPlugin] {
+            try assertTold(refusal) { leave($0) }
+        }
     }
 
     // MARK: - A connection whose check runs while its listener ends

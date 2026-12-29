@@ -609,6 +609,26 @@ final class StreamDeckAnswerReceiverTests: XCTestCase {
         }
     }
 
+    /// The key goes only through the real check, from the one store the receiver, the launch and Settings share.
+    func testTheRunningAppGivesTheKeyThroughTheRealCheck() throws {
+        let source = try String(
+            contentsOf: Self.desktop.appendingPathComponent("Sources/WatchtowerCore/Services/StreamDeckKeyStore.swift"),
+            encoding: .utf8)
+        let start = try XCTUnwrap(source.range(of: "package static let live: StreamDeckKeyStore = {"))
+        let end = try XCTUnwrap(source.range(of: "\n    }()\n", range: start.upperBound..<source.endIndex))
+        let live = source[start.upperBound..<end.lowerBound]
+        for wiring in [
+            "listener: StreamDeckKeySocket(",
+            "path: StreamDeckKeySocket.defaultPath, check: { StreamDeckPeerCheck.live($0) }, log: log)"
+        ] {
+            XCTAssertTrue(live.contains(wiring), wiring)
+        }
+        let section = try String(
+            contentsOf: Self.desktop.appendingPathComponent("Sources/Views/Settings/StreamDeckSection.swift"),
+            encoding: .utf8)
+        XCTAssertTrue(section.contains("    static let live = StreamDeckSwitch(keys: StreamDeckKeyStore.live)\n"))
+    }
+
     private static let desktop = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent()
 }

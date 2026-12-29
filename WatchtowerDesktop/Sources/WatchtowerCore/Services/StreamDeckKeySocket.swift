@@ -11,7 +11,8 @@ package protocol StreamDeckKeyListening: AnyObject, Sendable {
 /// The unix socket the Stream Deck plugin reads its signing key from. A peer that passes `check` gets one line
 /// and the end; a refused one gets the end alone, and the plugin takes that for a refusal. So a full listener
 /// closes nothing: the next connection waits in the listen queue. Nothing is read from a peer. A connection
-/// whose check is still running when its listener stops gets no key.
+/// whose check is still running when its listener stops gets no key. A peer that left during its check, so that
+/// it could not be read, is not a refused program: nothing is logged or told.
 package final class StreamDeckKeySocket: StreamDeckKeyListening, @unchecked Sendable {
     package static let defaultPath: String = {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -81,9 +82,10 @@ package final class StreamDeckKeySocket: StreamDeckKeyListening, @unchecked Send
                 // Stopped or replaced during the check: the answer is retired, and nobody waits for a refusal.
                 let retired = source.isCancelled
                 let sent = !retired && refusal == nil && Self.send(answer, to: conn)
+                let left = refusal == .unreadable && Self.hasLeft(conn)
                 close(conn)
                 slots.signal()
-                guard !retired else { return }
+                guard !retired, !left else { return }
                 if let refusal {
                     log("Stream Deck: key not given: \(refusal.rawValue)")
                     onRefusal(refusal)
@@ -164,6 +166,13 @@ package final class StreamDeckKeySocket: StreamDeckKeyListening, @unchecked Send
             return nil
         }
         return conn
+    }
+
+    /// Whether the peer closed its end. Asked with `POLLOUT`: with `POLLIN` a peer that ended only its own side
+    /// and still reads would look the same.
+    private static func hasLeft(_ conn: Int32) -> Bool {
+        var end = pollfd(fd: conn, events: Int16(POLLOUT), revents: 0)
+        return poll(&end, 1, 0) == 1 && end.revents & Int16(POLLHUP) != 0
     }
 
     /// False when the peer left, or did not take the whole line within the send limit.

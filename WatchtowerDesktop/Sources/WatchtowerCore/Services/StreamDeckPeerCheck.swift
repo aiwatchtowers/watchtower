@@ -35,7 +35,10 @@ package enum StreamDeckPeerCheck {
         guard isStreamDecks else { return .notStreamDeck }
         guard let arguments = peer.arguments() else { return .unreadable }
         let script = arguments.first { !$0.hasPrefix("-") }
-        return script == pluginScript(home: home) ? nil : .notPlugin
+        guard script == pluginScript(home: home) else { return .notPlugin }
+        // The parent and the arguments were read by pid. The same run of the peer must still be there, or its pid
+        // may have named another process.
+        return peer.peerSatisfies(nodeRequirement) == true ? nil : .unreadable
     }
 
     /// The live check of a connected socket: the peer's audit token (`LOCAL_PEERTOKEN`).

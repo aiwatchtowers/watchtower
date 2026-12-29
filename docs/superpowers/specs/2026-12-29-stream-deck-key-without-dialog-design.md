@@ -43,8 +43,8 @@ do not change.
 - **The old Keychain item.** At each launch with the switch on, and when the switch is turned off, the store
   deletes the login keychain item under the stored key id with the delete call it uses today
   (`StreamDeckKeychain.delete`, `SecItemDelete` with `kSecUseAuthenticationUIFail`, so macOS shows no dialog).
-  No item is a success. A delete that fails is logged once per launch and ignored: nothing reads the item any
-  more. The switch stays on, so the owner does nothing.
+  No item is a success. A delete that fails is logged on each try (at launch and at turn-off) and ignored:
+  nothing reads the item any more. The switch stays on, so the owner does nothing.
 - **Removed:** from `StreamDeckKeychain` and `LoginKeychain` everything but `delete`: the add, the read, the
   access-list reading (`isOpenToOthers`), the `replaced` error and the replacement of an open key.
 
@@ -52,7 +52,7 @@ do not change.
 
 Path: `~/Library/Application Support/Watchtower/deck.sock`, mode 0600, a stale file is removed before `bind`.
 The listener follows `OwnerConfirmIO`: accept on its own queue, never the main actor, at most 4 connections at
-a time, each closed after 1 s.
+a time. Nothing is read from a peer. The write has a 1 s limit; the check has no time limit.
 
 For each connection the app reads the peer's audit token (`LOCAL_PEERTOKEN`) and gives the key only when all
 three hold:
@@ -92,6 +92,9 @@ parent `com.elgato.StreamDeck`, team `Y93VXCB8Q5`; 12 arguments, the script foun
 - The connection was accepted and closed with no byte at all, which is how the app refuses: nothing is posted,
   the key shows **See Mac** for 2 s, and the app comes forward, the way a press with the switch off does
   today. The log has one fixed reason.
+- A connection the app retires while the switch is being turned off is closed with no byte too, so the plugin
+  reads it as a refusal (**See Mac**). A peer that left during its check, so that it could not be read, is not
+  recorded as a refusal in the app: no log line and no line in Settings.
 - **Allow on Mac** is removed from the keys, the states and the guide.
 
 ## 7. What the owner sees
@@ -121,12 +124,13 @@ parent `com.elgato.StreamDeck`, team `Y93VXCB8Q5`; 12 arguments, the script foun
 | The app closes between the answer and the press's check | The new launch has a new key; the message is refused as `badMAC`; **Not sent**; the next press works | `StreamDeckKeyStoreTests`: a new store has another key |
 | The app closes in the middle of the answer line | A short line is not a key; **Not sent**, the app is not started | `key.test.js`: a cut line is **Not sent** and nothing is opened |
 | The plugin stops in the middle of a read | The connection closes; nothing was posted | `key.test.js`: stop ends the read |
-| The peer sends nothing and keeps the connection | Closed after 1 s; the cap of 4 keeps the app's queue free | `StreamDeckKeySocketTests`: an idle peer is closed |
+| The peer sends nothing and keeps the connection | Nothing is read from it: it gets the line or the end at once | `StreamDeckKeySocketTests`: an idle peer is closed |
+| Four checks never return | All 4 places stay taken: no new connection is served and presses show **Not sent**, until the switch is turned off and on | None: the check has no time limit (§5) |
 | A stale socket file after a crash | Removed before `bind` | `StreamDeckKeySocketTests`: a stale file does not stop the listener |
 | The listener cannot start | The switch shows as on, every press is **Not sent**, the log says why; Settings shows "Could not start. Turn this off and on." | `StreamDeckSectionTests` |
 | Elgato ships another Node or another plugin path | Check 1 or 3 fails; the key shows **See Mac**, the app comes forward, Settings shows the refusal line (§7), the log names the reason; fixed in an app update | `StreamDeckPeerCheckTests`: each check alone refuses; `StreamDeckSectionTests`: the refusal line; `StreamDeckKeyStoreTests`: a refusal is kept with its time, a later one replaces it, and a key given afterwards does not remove it; `key.test.js`: a connection closed with no byte is **See Mac**; `plugin.test.js`: **See Mac** brings the app forward |
 | The old Keychain item is there at launch | Deleted; the switch stays on | `StreamDeckKeyStoreTests`: the old item is deleted at launch and the id is kept |
-| The old item cannot be deleted | Logged once, ignored; the switch stays on and presses work | `StreamDeckKeyStoreTests`: a failed delete keeps the switch on and gives a key |
+| The old item cannot be deleted | Logged on each try, ignored; the switch stays on and presses work | `StreamDeckKeyStoreTests`: a failed delete keeps the switch on and gives a key |
 
 **Writers.** The key and the key id are written only by `StreamDeckKeyStore` on the main actor. The listener
 reads a copy handed to it at start and at each change. The last refusal is also written only by the store: the
@@ -145,7 +149,9 @@ locked. New: no dialog exists, so no program can show it and wait for the owner'
 files or reads its memory. New in the same class: one that restarts the Stream Deck software with a changed
 environment (`NODE_OPTIONS`), or any other Stream Deck plugin the owner installed that rewrites its own
 arguments to pass check 3 (§5). The parent is
-read by pid, so a parent that ends and whose pid is reused between the two reads is not covered.
+read by pid, so a parent that ends and whose pid is reused between the two reads is not covered. The peer's own
+pid is: after the parent and the arguments are read by pid, the Node requirement is checked again by audit
+token, so a reused pid is refused (`unreadable`).
 
 **Lost and replaced:** the dialog was a visible signal when another program asked for the key. Its place is
 taken by the refusal line in Settings (§7): a program that asks and fails the checks leaves a line the owner

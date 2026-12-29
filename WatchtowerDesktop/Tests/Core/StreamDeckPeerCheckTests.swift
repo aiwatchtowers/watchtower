@@ -11,6 +11,8 @@ final class StreamDeckPeerCheckTests: XCTestCase {
         var node: Bool? = true // swiftlint:disable:this discouraged_optional_boolean
         var streamDeck: Bool? = true // swiftlint:disable:this discouraged_optional_boolean
         var args: [String]? = [StreamDeckPeerCheckTests.script]
+        /// What happens to the process once its arguments are read.
+        var afterArguments: (FakePeer) -> Void = { _ in }
         private(set) var asked: [String] = []
 
         func peerSatisfies(_ requirement: String) -> Bool? { // swiftlint:disable:this discouraged_optional_boolean
@@ -25,6 +27,7 @@ final class StreamDeckPeerCheckTests: XCTestCase {
 
         func arguments() -> [String]? {
             asked.append("arguments")
+            defer { afterArguments(self) }
             return args
         }
     }
@@ -54,8 +57,23 @@ final class StreamDeckPeerCheckTests: XCTestCase {
         XCTAssertEqual(peer.asked, [
             "peer: \(StreamDeckPeerCheck.nodeRequirement)",
             "parent: \(StreamDeckPeerCheck.streamDeckRequirement)",
-            "arguments"
+            "arguments",
+            "peer: \(StreamDeckPeerCheck.nodeRequirement)"
         ])
+    }
+
+    /// The parent and the arguments are read by pid. When the peer is gone after that, they may be another process's.
+    func testAPeerWhoseTokenNoLongerHoldsAfterThePidReadsIsRefused() {
+        XCTAssertEqual(refusal { $0.afterArguments = { $0.node = nil } }, .unreadable)
+        XCTAssertEqual(refusal { $0.afterArguments = { $0.node = false } }, .unreadable)
+        XCTAssertNil(refusal { $0.afterArguments = { $0.node = true } })
+    }
+
+    func testAnotherScriptStaysTheReasonWhenThePeerIsGoneAfterwards() {
+        XCTAssertEqual(refusal {
+            $0.args = []
+            $0.afterArguments = { $0.node = nil }
+        }, .notPlugin)
     }
 
     func testAPeerThatIsNotNodeIsRefused() {

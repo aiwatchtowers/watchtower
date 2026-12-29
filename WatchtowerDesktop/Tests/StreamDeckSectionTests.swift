@@ -157,7 +157,12 @@ final class StreamDeckSectionTests: XCTestCase {
         let cases: [(manifest: String?, isOld: Bool)] = [
             (#"{"Name":"Watchtower Deck","Version":"0.5.0.0"}"#, true),
             (#"{"Version":"0.5.12.3"}"#, true),
+            (#"{"Version":"0.5.9.9"}"#, true),
+            (#"{"Version":"0.5"}"#, true),
             (#"{"Version":"0.6.0.0"}"#, false),
+            (#"{"Version":"0.6.0"}"#, false),
+            (#"{"Version":"0.6"}"#, false),
+            (#"{"Version":"0.6.0.1"}"#, false),
             (#"{"Version":"0.10.0.0"}"#, false),
             (#"{"Version":"1.0.0.0"}"#, false),
             (#"{"Name":"Watchtower Deck"}"#, false),

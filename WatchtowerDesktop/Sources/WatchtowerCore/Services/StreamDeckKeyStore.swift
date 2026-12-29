@@ -163,6 +163,8 @@ package final class StreamDeckKeyStore {
         }
     }
 
+    /// Zeroes only the stored bytes. The answer line and the key's base64 text in it are not zeroed: they live
+    /// until the listener's closure ends.
     private func dropKey() {
         if let count = secret?.count { secret?.resetBytes(in: 0..<count) }
         secret = nil
