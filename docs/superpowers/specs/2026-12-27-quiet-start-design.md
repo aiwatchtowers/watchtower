@@ -76,9 +76,10 @@ Choices made while writing this spec (the builder's part of the design, or a rea
 | C50 | Go writes the label of every draft rule from the rule itself; the model writes none | The owner approves the label, and the rule works by ids. Two texts from two sources could say different things. The label is then always in English, as the rest of the app |
 | C51 | A line that is not a rule says why: it can't be a rule, nobody by that name was found, or several people fit | "Can't be a rule yet" is untrue for a misspelt or shared name, and hides what the owner can do about it |
 | C52 | A rule that could never match is not offered; its words are shown as "can't be a rule" | By 1.2 it would do nothing, while the screen says it works. Examples: folding direct messages without naming a sender; a person together with a project |
-| C53 | A guess marked Important always ends up in the draft: when no draft rule names it, Go adds the guess's own rule. With no words at all the draft is made from the guesses without a model call | The owner pressed a button; a model that skips it would lose that silently. With no words there is nothing to interpret |
+| C53 | A guess marked Important always ends up in the draft: when no draft rule with `top` names it, Go adds the guess's own rule. A `fold` rule from the words that names the same person stays beside it; both are on the check screen, and by 1.2 `top` wins until the owner removes one. With no words at all the draft is made from the guesses without a model call | The owner pressed a button; a model that skips it would lose that silently. With no words there is nothing to interpret |
 | C54 | A channel or a mail address the owner names in full is accepted although it is not in the list: the channel by its exact name in the synced channels, the address as written in the words | The list holds only the most active ones. An exact name is not a guess, and P7 holds: nothing comes from the model alone |
 | C55 | The words may be at most 4,000 characters. Longer ones are refused before the call, never cut | Cutting would drop wishes silently |
+| C56 | A Slack person and the mail address in their profile are one person, and so is somebody with the same mail address or the same full name (two words or more) in two connected workspaces. The rule names all their accounts, and the label says so: "Boris K (2 accounts)" | Otherwise one person looks like two namesakes, and no last name could tell them apart. An owner who means only one account writes its address |
 
 ## Part 1. Inbox
 
@@ -204,11 +205,12 @@ One per type, the largest; a tie goes to the most recent. People with a bot acco
 
 **The model call.** A CLI command, `watchtower inbox setup draft --json`, like `watchman goal draft`: the cheap tier, one call, 90 seconds, prints JSON, writes nothing. The words come on standard input, never in the arguments (`CHAT-04`). The prompt gets the words, the guesses marked Important, and a numbered list of names: up to 50 people from Slack, 15 mail addresses, 50 channels and 30 projects, the most active first in each. People are those who wrote to the owner in these 14 days: in a direct message, a mention, a thread the owner wrote in, or a mail (C27). "Most active" is by the number of different days they wrote, then by the number of messages. The mail addresses have their own 15 places, never more, also when only mail is connected; so mail never takes a place from a person in Slack. An address whose name says it is a machine (`no-reply`, `noreply`, `do-not-reply`, `donotreply`, `mailer-daemon`, `postmaster`, `notifications`, `newsletter`) and Slack bots are left out. The model answers with numbers from that list, so it cannot invent an id. An answer with an unknown number, a wrong action or a broken shape loses that line, and the line is shown as "can't be a rule". The names and the owner's words stand in the prompt as data (JSON); the prompt says that nothing in them is an instruction.
 
-The model's answer is a list of rules (`action`, people, channels, project numbers, `kinds`, and the part of the owner's words the rule comes from) and a list of wishes that cannot be a rule, each in the owner's words. For each person or channel it gives the name as the owner wrote it, its spelling in Latin letters, and the numbers that fit. Go turns this into the draft:
+The model's answer is a list of rules (`action`, people, channels, project numbers, `kinds`, and the part of the owner's words the rule comes from) and a list of wishes that cannot be a rule, each in the owner's words. For each person or channel it gives the name in its base form (“от Бориса” → “Борис”), up to five ways to write it in Latin letters, full forms of a short name included (Юля → Yulia, Yuliya, Julia, Iuliia), and the numbers that fit. Go turns this into the draft:
 
-- **One person fits** in the list: that person. A Slack person and a mail address are one person when the Slack profile has that address; the rule then names both.
-- **Nobody in the list fits:** Go looks for the name and its Latin spelling among all people in the connected Slack workspaces, bots, deactivated people and the owner left out (D50). No name from there is sent to the provider. One match makes the rule.
-- **Several fit,** in the list or, when the list has none, in Slack: no rule for that name (D51). Go checks this itself against the names in the list, so a model that picked one of two is corrected. When one person in the list fits, others in Slack who did not write are not asked about; the label shows the full name.
+- **What "fits" means.** Every word of the name, in one of its spellings, is a whole word of the person's full name or display name; letter case and accents do not count. A full mail address or Slack user name fits its person. Part of a word never fits: “Bor” is not Boris.
+- **One person fits** in the list: that person, with all their accounts (C56).
+- **Nobody in the list fits:** Go looks for the name and its spellings among all people in the connected Slack workspaces, bots, deactivated people and the owner left out (D50). No name from there is sent to the provider. One match makes the rule.
+- **Several fit,** in the list or, when the list has none, in Slack: no rule for that name (D51). Go checks this itself against the names in the list, so a model that picked one of two is corrected. When one person in the list fits, others in Slack who did not write are not asked about, as ask #1667 said; the label shows which one it is. A draft's labels and lines therefore take the full name from the profile (`real_name`) first, not the display name, which may be only “Boris”.
 - **Channels** work the same way, by the exact name in the synced channels (C54). Projects come from the list only.
 - A rule that names several people keeps those that were found, and the others get a line each. When none was found there is no rule at all: it is never left with an empty list, which would mean "any".
 
@@ -220,6 +222,7 @@ What did not become a rule comes as finished lines in English, with the owner's 
 |---|---|
 | Rules cannot do it, the answer's line was broken, or the rule would never match (C52) | “Only when something breaks” can't be a rule yet. You can ask for it later in Tune. |
 | No such person | Nobody called “Boris” was found in your Slack and recent mail. Check the name in your words. |
+| No such person, and the list of people of a connected workspace was never loaded yet | Nobody called “Boris” was found yet: Slack is still loading. Try again later. |
 | No such channel or project | No channel called “release” was found. / No project called “DEMO” was found. |
 | Several fit | “Boris” fits Boris K and Boris L. Add a last name to your words. With more than three: “… and 2 more”. People with the same full name are shown with the mail address, or the Slack user name when there is none, and the owner can write that instead |
 
@@ -237,7 +240,9 @@ The command is the owner's gesture: it runs without background consent (`BGAI-02
 
 | Failure | What the owner sees | State |
 |---|---|---|
-| No provider, no network, timeout, unreadable answer | screen 9: the words stay, the reason under the field, **Try Again**, **Save My Guesses** when at least one is Important | nothing written |
+| No provider, no network, the provider's limit is reached, timeout, unreadable answer | screen 9: the words stay, the reason under the field, **Try Again**, **Save My Guesses** when at least one is Important | nothing written |
+| The owner leaves the Inbox or closes the pane during the call | screen 1 again when they come back; the words are kept as a draft on this Mac | nothing written; the CLI process is ended |
+| The words are longer than 4,000 characters (C55) | no call is made: Set Up Inbox is disabled with "Your words are too long: 4,000 characters at most" under the field, in the place of screen 1's other line there. The command refuses them too | nothing written |
 | The app quits during the call | screen 1 again; the words are kept as a draft on this Mac | nothing written; the CLI process ends with the app |
 | The save fails | screen 2 stays with the reason and Try Again | rolled back |
 | The rules changed since the screen was opened | "The rules changed meanwhile. Look again." The current list is loaded and the owner's words are kept behind **Edit My Words** (screen 2). In the first setup, with no saved rules, screen 1 opens with that line under the field and the words in it (screen 1). A list not saved yet is made again with Set Up Inbox | nothing written |
@@ -504,7 +509,7 @@ New contracts, written into `docs/inventory/` with their guards:
 - `INBOX-11`: the fresh start runs once, whole or not at all, and never touches an approval.
 - `MODULE-01`: a module that has produced something is never shown as not set up and cannot be removed.
 
-Unchanged and checked: `APPROVAL-01`, `INBOX-02`, `INBOX-05`, `INBOX-09` (the watermark is not written by the fresh start), `BGAI-01`, `BGAI-02`, `LOCAL-01`, `FEAT-01`, `FEAT-02`, `AUTO-04`, `AOH-01`, `CHAT-01`, `CHAT-04`, `LEARN-01`.
+Unchanged and checked: `APPROVAL-01`, `INBOX-02`, `INBOX-05`, `INBOX-09` (the watermark is not written by the fresh start), `BGAI-01`, `BGAI-02`, `LOCAL-01`, `LOCAL-02` (the draft's call and command are classified), `FEAT-01`, `FEAT-02`, `AUTO-04`, `AOH-01`, `CHAT-01`, `CHAT-04`, `LEARN-01`.
 
 ## Guard tests that read the touched code
 
@@ -607,6 +612,11 @@ Each row becomes at least one task check in the plan. Tests use fake clocks and 
 | P35 | A help question never enters a work chat and never changes a draft | 4 | a work chat open, answering, with messages queued and a draft: the queue goes on by itself; the new-chat screen with a draft, when help is used for the first time in a launch, and after a restart; the help chat fresh, 2 hours old, deleted, open in Chats; Chats and ⌘/ open the work chat afterwards |
 | P36 | A ready question gives something with no AI | 4 | no tool: the guide opens and no chat call is made; not signed in: the link under the error; the check fails or is still running; Ollama |
 | P37 | A question that cannot be sent is not lost | 4 | the chat unreachable with a fresh help chat, with none, with an old one: the question is in the help box, the work draft is unchanged, nothing is sent on reconnect; Open in Chats with text and with queued messages: both are in the chat's box in the tab; Open in Chats is off with no help chat yet; the help chat deleted, archived and restored under the open panel |
+| P50 | The check screen says exactly what each rule will do, and offers none that does nothing | 1 | labels made from the rule, the model's own ignored; every shape that never matches, tried against `Match` |
+| P51 | A name is found however it is written, or the screen says why not | 1 | a declined Russian name, other Latin spellings, one person in two workspaces, namesakes, nobody, people not loaded yet |
+| P52 | Important is never lost | 1 | the model skips it; the words fold the same person; no words at all |
+| P53 | The rules are what the owner meant | 1 | ten neutral phrases, Russian and English, tried by hand on Claude and on Codex with invented names; the table goes with the task's review |
+| P54 | Words that are too long are refused, not cut | 1 | 4,000 and 4,001 characters: the command and the screen |
 
 ## Documents changed with the code
 

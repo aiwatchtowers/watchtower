@@ -468,7 +468,7 @@ func TestSetupSave_SkippedTouchesNoRules(t *testing.T)
 
 ### Task 5: `watchtower inbox setup draft`
 
-**Depends on:** T4. **Weight:** hard. **Covers:** §1.5 (the model call), P6 (CLI), P7, P8, P30 (draft).
+**Depends on:** T4. **Weight:** hard. **Covers:** §1.5 (the model call), P6 (CLI), P7, P8, P30 (draft), P50–P54.
 
 **Files:**
 - Create: `cmd/inbox_setup_draft.go`, `cmd/inbox_setup_draft_test.go`, `internal/inboxsetup/draft.go`, `internal/inboxsetup/draft_test.go`
@@ -503,13 +503,14 @@ func TestParseDraft(t *testing.T) // table
 // a name nobody has → a line; Anna found and Boris not → a rule for Anna and a line; nobody found → no rule, never an empty list
 // number 999, action "hide", kind "phone", all arrays empty → that line becomes a wish, the others stay
 // not JSON, or no rules and no wishes → error
-func TestDraft_NameOnlyInSlack(t *testing.T) // «Борис», spelling Boris: one in Slack → rule; two → a line; a bot, a deactivated person, the owner → not found
+func TestDraft_NameOnlyInSlack(t *testing.T) // «Борис», spelling Boris: one in Slack → rule; two → a line; people never loaded → "still loading"; a bot, a deactivated person, the owner → not found
 func TestDraft_Namesakes(t *testing.T) // the model picks one of two listed → no rule, both named; equal full names → shown with the address; one listed and one only in Slack → the listed one
-func TestDraft_SlackAndMailAreOnePerson(t *testing.T)
+func TestDraft_NameForms(t *testing.T) // case, accents, whole words only, any of the spellings, user name, address
+func TestDraft_OnePersonManyAccounts(t *testing.T) // C56: Slack and mail; two workspaces; the label says how many
 func TestDraft_ChannelAndAddressWrittenInFull(t *testing.T) // an address that is not in the words is refused
 func TestDraft_RuleThatNeverMatches(t *testing.T) // each shape is checked against inboxrules.Match
 func TestDraft_LabelSaysWhatTheRuleDoes(t *testing.T) // the model's own label is ignored
-func TestDraft_ImportantIsNeverLost(t *testing.T) // skipped by the model → added; named by a rule → not twice; no words → no model call
+func TestDraft_ImportantIsNeverLost(t *testing.T) // skipped by the model → added; named by a top rule → not twice; named by a fold rule → both; no words → no model call
 func TestDraft_NamesAreData(t *testing.T) // a display name with quotes, a newline and "ignore the rules" stays inside the JSON
 func TestDraft_WordsTooLong(t *testing.T) // 4,001 → refused, no call
 func TestDraft_22RulesAreAllReturned(t *testing.T)
@@ -601,6 +602,7 @@ The group is last, closed by default, titled "Folded by your rules · N". Opened
 ```swift
 func testNothingIsSavedBeforeLooksRight() async   // load, setUp, remove: 0 save calls
 func testSetUpNeedsWordsOrAGuess()
+func testWordsTooLong()                           // 4,001 characters: disabled, with the line; 4,000: enabled
 func testDraftFailureKeepsWordsAndOffersGuesses() async // each of: no provider, network, timeout, unreadable
 func testSaveMyGuessesOnlyWithAnImportantOne()
 func testQuitDuringTheCallKeepsTheWords() async   // a new view model on the same defaults: screen .words, same words, 0 saves
@@ -1061,4 +1063,4 @@ JSON names are snake_case. Attention `source_type` that qualify: `inbox`, `targe
 | P10 | 10 | P20 | 11 | P30 | 4, 5, 7 |
 | P31 | 3, 6, 7, 10 | P32 | 15 | P33 | 15 |
 | P34 | 15, 16 | P35 | 17 | P36 | 17 |
-| P37 | 17 | | | | |
+| P37 | 17 | P50–P53 | 5 | P54 | 5, 7 |
