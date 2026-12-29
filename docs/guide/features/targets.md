@@ -49,6 +49,10 @@ requires: feature:next-step
 
 **The assistant works only on your instruction.** In a discussion it proposes changes as cards you **Approve** or **Reject**. On a direct instruction ("break this down", "set the deadline to Friday") it applies edits to this target and its new sub-targets at once.
 
+**A brainstorm only proposes.** In a chat started with **Brainstorm** the assistant asks up to three questions, then proposes the target's text, and every change waits for your **Approve**, even with a tool you trust. It ends when you approve the text of this target or press **End Brainstorm** above the input; after that the chat works as any other.
+
+If you edit the Intent after a text was proposed, approving it changes nothing and the card says **The Intent changed after this text was proposed**. Ask for the text again.
+
 A change to any other target on its line (sub-targets at any depth, parents) always waits for your **Approve**. It never touches siblings or unrelated targets, and never acts between your messages.
 
 **The next step is refreshed by the daemon.** After each sync cycle the daemon writes a **NEXT STEP** card for every To Do, In Progress or Blocked target that has none, or whose text changed since the last one. It handles up to 100 targets per cycle and gives each 3 tries a day, so a target whose reply keeps failing stops until you edit it or tomorrow arrives.

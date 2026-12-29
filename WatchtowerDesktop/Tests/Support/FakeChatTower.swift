@@ -79,6 +79,8 @@ package final class FakeChatTower: ChatTowerSending, @unchecked Sendable {
     private static let messageGone = "This message no longer exists."
     private static let mainChat = "Watchtower's chat writes this chat itself. Update the app."
     private static let workbenchGone = "This workbench no longer exists."
+    private static let targetOnly = "Only a target's chat can hold a brainstorm."
+    private static let chatStarted = "This chat already has messages."
     private static let badRequest = "Watchtower couldn't apply this: the request is incomplete. Update the app."
 
     // One switch over the commands the Desktop sends.
@@ -154,6 +156,28 @@ package final class FakeChatTower: ChatTowerSending, @unchecked Sendable {
                                arguments: [q.provider.isEmpty ? nil : q.provider,
                                            q.provider.isEmpty ? nil : q.model, q.conversationID])
                 guard db.changesCount > 0 else { throw Refusal(sentence: Self.chatGone) }
+            }
+            return done
+        case .chatSetBrainstorm:
+            // Go's chatSetBrainstorm: a target's chat only; `open` needs a chat with no messages; the other two
+            // change only an open one. `updated_at` stays.
+            let q = try request(ChatSetBrainstormRequest.self)
+            guard let state = BrainstormState(rawValue: q.state) else {
+                throw Refusal(sentence: Self.badRequest, code: .unsupported)
+            }
+            try await write(gone: Self.chatGone) { db in
+                guard let conv = try ChatConversationQueries.fetchByID(db, id: q.conversationID) else {
+                    throw Refusal(sentence: Self.chatGone)
+                }
+                try Self.refuseMainChat(db, q.conversationID)
+                guard conv.contextType == "target" else { throw Refusal(sentence: Self.targetOnly, code: .notPermitted) }
+                if state == .open {
+                    let started = try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM chat_messages WHERE conversation_id = ?)",
+                                                    arguments: [conv.id]) ?? false
+                    if started { throw Refusal(sentence: Self.chatStarted, code: .changed) }
+                }
+                try db.execute(sql: "UPDATE chat_conversations SET brainstorm = ? WHERE id = ? AND (? = 'open' OR brainstorm = 'open')",
+                               arguments: [state.rawValue, conv.id, state.rawValue])
             }
             return done
         case .chatContext:

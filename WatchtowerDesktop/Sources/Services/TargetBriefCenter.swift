@@ -56,6 +56,8 @@ final class TargetBriefCenter {
         struct Request {
             let target: Target
             let text: String
+            /// Opens the chat's brainstorm before the text goes out.
+            let brainstorm: Bool
         }
 
         let id = UUID()
@@ -199,12 +201,13 @@ final class TargetBriefCenter {
     /// other — keeps streaming: nothing is cancelled here, and this job starts
     /// when the queue reaches it. Another target's `.failed` banner is left
     /// standing too; this target's own goes, since this is the owner asking
-    /// again.
-    func startBrief(target: Target, text: String) {
+    /// again. `brainstorm`: the text goes out only into a chat whose
+    /// brainstorm mark was written first.
+    func startBrief(target: Target, text: String, brainstorm: Bool = false) {
         // Asking again answers this target's own earlier failure.
         dismissFailure(targetID: target.id)
         briefs.append(BriefJob(targetID: target.id,
-                               request: BriefJob.Request(target: target, text: text)))
+                               request: BriefJob.Request(target: target, text: text, brainstorm: brainstorm)))
         drain()
     }
 
@@ -234,12 +237,32 @@ final class TargetBriefCenter {
                     await self?.rerun(next, on: unanswered)
                     return
                 }
-                let chatVM = try await makeChatVM(next.request.target)
+                let chatVM = next.request.brainstorm
+                    ? try await Self.openedChat(for: next.request.target, makeChatVM)
+                    : try await makeChatVM(next.request.target)
                 await self?.run(next, chatVM: chatVM)
             } catch {
                 self?.failToStart(next.id, message: error.localizedDescription)
             }
         }
+    }
+
+    /// The brainstorm's chat with its mark written. A chat the owner used
+    /// meanwhile is left as it is and the choice is made once more. Until the
+    /// mark is there nothing is sent and no box is touched, so a brainstorm's
+    /// text never lies in the box of an ordinary chat.
+    private static func openedChat(
+        for target: Target, _ makeChatVM: (Target) async throws -> TargetChatViewModel?
+    ) async throws -> TargetChatViewModel? {
+        for _ in 0..<2 {
+            guard let chat = try await makeChatVM(target) else { return nil }
+            switch await chat.openBrainstorm() {
+            case .opened: return chat
+            case .taken: continue
+            case .failed(let reason): throw TargetBrainstormChatError(reason: reason.hasSuffix(".") ? reason : reason + ".")
+            }
+        }
+        throw TargetBrainstormChatError(reason: "The chat was busy when this brief was due.")
     }
 
     /// The started job once its VM is known: sent, watched to its end, then

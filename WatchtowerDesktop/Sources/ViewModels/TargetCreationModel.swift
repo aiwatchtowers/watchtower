@@ -102,7 +102,7 @@ final class TargetCreationModel {
     /// the text as written. The chat is chosen when the queued job starts.
     func brainstorm(_ text: String, prefill: TargetPrefill?) async -> Target? {
         guard let target = await create(text, prefill: prefill) else { return nil }
-        briefCenter.startBrief(target: target, text: text.trimmingCharacters(in: .whitespacesAndNewlines))
+        briefCenter.startBrief(target: target, text: text.trimmingCharacters(in: .whitespacesAndNewlines), brainstorm: true)
         return target
     }
 
