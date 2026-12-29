@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/net/publicsuffix"
+
 	"watchtower/docs/guide"
 )
 
@@ -376,17 +378,36 @@ var singleProductDomains = []string{"linear.app", "modelcontextprotocol.io"}
 // grants one (connect-own-browser spec D9).
 var wholeVendorDomains = []string{"google.com", "microsoft.com", "apple.com", "atlassian.com", "slack.com"}
 
+// wholeDomains returns the playbook's domains that grant more than a named
+// host: a vendor's whole domain, a registrable domain that is not one
+// product, or a public suffix.
+func wholeDomains(p Playbook) []string {
+	var out []string
+	for _, d := range p.Domains {
+		if slices.Contains(singleProductDomains, d) {
+			continue
+		}
+		root, err := publicsuffix.EffectiveTLDPlusOne(d)
+		if slices.Contains(wholeVendorDomains, d) || err != nil || root == d {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
 func TestConnectPlaybooks_NoWholeVendorDomain(t *testing.T) {
 	for _, p := range all(t) {
-		for _, d := range p.Domains {
-			if slices.Contains(wholeVendorDomains, d) {
-				t.Errorf("%s: %q is a vendor's whole domain", p.ID, d)
-				continue
-			}
-			if strings.Count(d, ".") < 2 && !slices.Contains(singleProductDomains, d) {
-				t.Errorf("%s: %q is a bare registrable domain; name the host", p.ID, d)
-			}
+		if bad := wholeDomains(p); len(bad) > 0 {
+			t.Errorf("%s: %v grant a whole domain; name the host", p.ID, bad)
 		}
+	}
+	// One fixture per way a domain is too wide; named hosts and the two
+	// single products pass.
+	p := fixture(t, "acme", "google.com, example.co.uk, example.com, co.uk, "+
+		"console.cloud.google.com, linear.app, modelcontextprotocol.io", "**Agent:** call `connect_status`.")
+	want := []string{"google.com", "example.co.uk", "example.com", "co.uk"}
+	if got := wholeDomains(p); !slices.Equal(got, want) {
+		t.Errorf("wholeDomains = %v, want %v", got, want)
 	}
 }
 
@@ -395,16 +416,89 @@ func TestConnectPlaybooks_NoWholeVendorDomain(t *testing.T) {
 // granted host, and it never sees the owner's sign-in.
 var signInHosts = map[string][]string{}
 
-// valueHosts are hosts a step names as a value the assistant saves or types
-// into a field, never as a page it opens.
+// valueHosts are hosts a step names, in inline code only, as a value the
+// assistant saves or types into a field, never as a page it opens.
 var valueHosts = map[string][]string{
 	// The CalDAV server address set_fields takes.
 	"calendar": {"caldav.icloud.com"},
-	// The form of the site address company_draft saves.
-	"company-atlassian": {"acme.atlassian.net"},
+	// The callback URL saved in the app, and the form of the site address
+	// company_draft saves.
+	"company-atlassian": {"localhost", "acme.atlassian.net"},
+	// The callback URLs saved in the application.
+	"company-linear": {"localhost"},
+	// The redirect address saved in the app's manifest.
+	"company-microsoft": {"127.0.0.1"},
 }
 
-var stepURL = regexp.MustCompile("https://[^\\s)`\"<>]+")
+var (
+	mdLink  = regexp.MustCompile(`\[[^\[\]]*\]\(\s*([^)\s]*)[^)]*\)`)
+	stepURL = regexp.MustCompile("(?i)https?://[^\\s)`\"]+")
+)
+
+// The places a step can name an address.
+const (
+	refLink = "link" // a Markdown link's destination
+	refBare = "bare" // a URL in the prose
+	refCode = "code" // a URL in inline code
+)
+
+// hostRef is one address a step names.
+type hostRef struct {
+	host, at string
+	// https is false for http and protocol-relative addresses.
+	https bool
+}
+
+// hostOf cuts the lower-cased host out of an address. It does not use
+// url.Parse, which refuses a placeholder such as <workspace>.
+func hostOf(addr string) string {
+	_, rest, _ := strings.Cut(addr, "//")
+	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+		rest = rest[:i]
+	}
+	rest = rest[strings.LastIndex(rest, "@")+1:]
+	rest, _, _ = strings.Cut(rest, ":")
+	// The punctuation of the sentence around a bare URL.
+	rest = strings.TrimRight(rest, ".,;")
+	// The closing bracket of an <https://host> autolink.
+	if strings.HasSuffix(rest, ">") && !strings.Contains(rest, "<") {
+		rest = strings.TrimSuffix(rest, ">")
+	}
+	return strings.ToLower(rest)
+}
+
+// stepRefs returns every address the playbook's steps name. A link is read by
+// its destination, never its text.
+func stepRefs(p Playbook) []hostRef {
+	var out []hostRef
+	add := func(at, addr string) {
+		low := strings.ToLower(addr)
+		out = append(out, hostRef{host: hostOf(addr), at: at, https: strings.HasPrefix(low, "https://")})
+	}
+	for _, steps := range p.sections {
+		for _, s := range steps {
+			for _, m := range mdLink.FindAllStringSubmatch(s.Text, -1) {
+				dest := m[1]
+				if strings.HasPrefix(dest, "<") {
+					dest = strings.TrimSuffix(dest[1:], ">")
+				}
+				if low := strings.ToLower(dest); strings.HasPrefix(low, "//") || stepURL.MatchString(low) {
+					add(refLink, dest)
+				}
+			}
+			for i, part := range strings.Split(mdLink.ReplaceAllString(s.Text, " "), "`") {
+				at := refBare
+				if i%2 == 1 {
+					at = refCode
+				}
+				for _, addr := range stepURL.FindAllString(part, -1) {
+					add(at, addr)
+				}
+			}
+		}
+	}
+	return out
+}
 
 // covers reports whether a grant of domains reaches host: an entry or a
 // subdomain of one.
@@ -414,23 +508,137 @@ func covers(domains []string, host string) bool {
 	})
 }
 
-func TestConnectPlaybooks_EveryStepHostIsGranted(t *testing.T) {
-	for _, p := range all(t) {
-		for name, steps := range p.sections {
-			for _, s := range steps {
-				for _, raw := range stepURL.FindAllString(s.Text, -1) {
-					u, err := url.Parse(strings.TrimRight(raw, ".,;:"))
-					if err != nil {
-						t.Errorf("%s: %s step %d: %v", p.ID, name, s.N, err)
-						continue
-					}
-					host := u.Hostname()
-					if covers(p.Domains, host) || slices.Contains(signInHosts[p.ID], host) || slices.Contains(valueHosts[p.ID], host) {
-						continue
-					}
-					t.Errorf("%s: %s step %d names %q, which domains does not cover", p.ID, name, s.N, host)
-				}
+// uncoveredHosts returns, sorted, the hosts the playbook's steps name that
+// the browser will not open and no exception allows: an address outside
+// domains, a host with a placeholder, or a page that is not https.
+func uncoveredHosts(p Playbook) []string {
+	var out []string
+	for _, r := range stepRefs(p) {
+		opens := r.https && !strings.ContainsAny(r.host, "<>")
+		switch {
+		case r.at == refCode && slices.Contains(valueHosts[p.ID], r.host):
+		case opens && (covers(p.Domains, r.host) || slices.Contains(signInHosts[p.ID], r.host)):
+		default:
+			out = append(out, r.host)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// staleExceptions returns the "id host" entries of an exception map that name
+// no playbook, or a host that playbook's steps no longer name; with at set,
+// the host must appear in that place.
+func staleExceptions(pbs []Playbook, exceptions map[string][]string, at string) []string {
+	var out []string
+	for id, hosts := range exceptions {
+		var refs []hostRef
+		if i := slices.IndexFunc(pbs, func(p Playbook) bool { return p.ID == id }); i >= 0 {
+			refs = stepRefs(pbs[i])
+		}
+		for _, h := range hosts {
+			if !slices.ContainsFunc(refs, func(r hostRef) bool { return r.host == h && (at == "" || r.at == at) }) {
+				out = append(out, id+" "+h)
 			}
 		}
 	}
+	slices.Sort(out)
+	return out
+}
+
+func TestConnectPlaybooks_EveryStepHostIsGranted(t *testing.T) {
+	pbs := all(t)
+	for _, p := range pbs {
+		if bad := uncoveredHosts(p); len(bad) > 0 {
+			t.Errorf("%s: its steps name %v, which the browser will not open with these domains", p.ID, bad)
+		}
+	}
+	if stale := staleExceptions(pbs, valueHosts, refCode); len(stale) > 0 {
+		t.Errorf("stale valueHosts entries: %v", stale)
+	}
+	if stale := staleExceptions(pbs, signInHosts, ""); len(stale) > 0 {
+		t.Errorf("stale signInHosts entries: %v", stale)
+	}
+
+	// The fixtures are the calendar playbook (valueHosts has
+	// caldav.icloud.com for it) granting api.example.com.
+	for _, c := range []struct {
+		name, step string
+		want       []string
+	}{
+		{"covered and subdomain", "open https://api.example.com/a and [b](https://eu.api.example.com).", nil},
+		{"upper case", "open HTTPS://API.Example.Com/a.", nil},
+		{"not covered", "open https://other.example.com.", []string{"other.example.com"}},
+		{"link destination, not text", "open [https://api.example.com/a](https://other.example.com/x).", []string{"other.example.com"}},
+		{"placeholder", "open `https://<workspace>.slack.com/admin`.", []string{"<workspace>.slack.com"}},
+		{"placeholder under a granted host", "open https://<team>.api.example.com.", []string{"<team>.api.example.com"}},
+		{"placeholder link", "open [it](https://<workspace>.slack.com/admin).", []string{"<workspace>.slack.com"}},
+		{"autolink", "open <https://api.example.com>.", nil},
+		{"http link", "open [it](http://api.example.com).", []string{"api.example.com"}},
+		{"protocol-relative link", "open [it](//other.example.com/x).", []string{"other.example.com"}},
+		{"http in code", "save `http://127.0.0.1:<port>/callback`.", []string{"127.0.0.1"}},
+		{"value in code", "type `https://caldav.icloud.com`.", nil},
+		{"value host as a link", "open [it](https://caldav.icloud.com/x).", []string{"caldav.icloud.com"}},
+		{"value host as a bare URL", "open https://caldav.icloud.com/x.", []string{"caldav.icloud.com"}},
+	} {
+		p := fixture(t, "calendar", "api.example.com", "**Agent:** "+c.step)
+		if got := uncoveredHosts(p); !slices.Equal(got, c.want) {
+			t.Errorf("%s: uncoveredHosts = %v, want %v", c.name, got, c.want)
+		}
+	}
+
+	fix := []Playbook{fixture(t, "calendar", "api.example.com", "**Agent:** open https://caldav.icloud.com.")}
+	exceptions := map[string][]string{"calendar": {"caldav.icloud.com", "gone.example.com"}, "no-such": {"a.example.com"}}
+	want := []string{"calendar gone.example.com", "no-such a.example.com"}
+	if got := staleExceptions(fix, exceptions, ""); !slices.Equal(got, want) {
+		t.Errorf("staleExceptions = %v, want %v", got, want)
+	}
+	// A value host that is no longer in inline code is stale too.
+	want = []string{"calendar caldav.icloud.com", "calendar gone.example.com", "no-such a.example.com"}
+	if got := staleExceptions(fix, exceptions, refCode); !slices.Equal(got, want) {
+		t.Errorf("staleExceptions in code = %v, want %v", got, want)
+	}
+}
+
+// knownSignInHosts are the vendors' sign-in pages; a grant of one would let
+// the assistant read and type where the owner signs in.
+var knownSignInHosts = []string{
+	"accounts.google.com", "login.microsoftonline.com", "login.live.com",
+	"id.atlassian.com", "appleid.apple.com", "idmsa.apple.com",
+}
+
+// grantedSignInHosts returns the playbook's domains that are a sign-in host
+// or a subdomain of one.
+func grantedSignInHosts(p Playbook) []string {
+	var out []string
+	for _, d := range p.Domains {
+		if covers(knownSignInHosts, d) {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+func TestConnectPlaybooks_NoSignInHostGranted(t *testing.T) {
+	for _, p := range all(t) {
+		if bad := grantedSignInHosts(p); len(bad) > 0 {
+			t.Errorf("%s: %v are sign-in hosts", p.ID, bad)
+		}
+	}
+	p := fixture(t, "acme", "accounts.google.com, eu.id.atlassian.com, support.google.com", "**Agent:** call `connect_status`.")
+	want := []string{"accounts.google.com", "eu.id.atlassian.com"}
+	if got := grantedSignInHosts(p); !slices.Equal(got, want) {
+		t.Errorf("grantedSignInHosts = %v, want %v", got, want)
+	}
+}
+
+// fixture parses a one-step playbook with the given id and domains.
+func fixture(t *testing.T, id, domains, step string) Playbook {
+	t.Helper()
+	block := "service: calendar\ndomains: " + domains + "\ntools: connect_status"
+	p, err := parse(id, "connect/"+id+".md", page(block, "1. "+step))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
 }
