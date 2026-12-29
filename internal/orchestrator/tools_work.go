@@ -11,7 +11,6 @@ import (
 	"os"
 	osexec "os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -69,8 +68,8 @@ type sessionWork struct {
 	BaseBranch   string `json:"base_branch"`
 	// BaseCommit is what the commits and files are counted from.
 	// FromWorktreeStart: it is where the session's worktree was cut, which
-	// need not be on BaseBranch, and BaseBranch holds either all of the
-	// session's branch or nothing of it since the cut (see base).
+	// need not be on BaseBranch, and since then nothing of BaseBranch came in
+	// and nothing of the session went out to it (see base).
 	BaseCommit        string `json:"base_commit,omitempty"`
 	FromWorktreeStart bool   `json:"from_worktree_start,omitempty"`
 
@@ -133,10 +132,12 @@ type sessionFile struct {
 // killed at its limit leaves nothing behind.
 func sessionWorkTool(deps ToolDeps) *tools.Tool {
 	return goalReadTool("session_work",
-		"What a session of this goal has done: its branch, the commits and changed files since the base branch, how many files are uncommitted, "+
+		"What a session of this goal has done: its branch, the commits and changed files that the base branch does not hold yet "+
+			"(once it holds them all, everything since the session's worktree was cut), how many files are uncommitted, "+
 			"and its pull request with checks, review decision and newest comments. "+
-			"from_worktree_start: commits and files are counted from base_commit, where the session's worktree was cut, not from base_branch. "+
-			"With it or without, commits of another branch merged into the session's are counted too, so some can be other people's. "+
+			"from_worktree_start: they are counted from the cut, and the base branch took none of them and gave none (a squash merge does not show). "+
+			"Without it, work that is merged already can be missing, or other people's counted. "+
+			"Commits of another branch merged into the session's are counted either way. "+
 			"pr.stale: only the stored number and state are known. pr.line_comments_error: comments on lines of code could not be read or counted. "+
 			"folder_gone: the session's folder is removed.",
 		func(a *sessionWorkArgs) (int64, error) { return a.SessionID, nil },
@@ -695,24 +696,23 @@ type workBase struct {
 }
 
 // base finds the default branch (origin/HEAD's, else main, else master;
-// origin's branch before the local one) and the base. While HEAD holds
-// worktreeBase, where the worktree was cut, that is the base, else the
-// merge-base with the default branch. For each ref of that branch, by its
-// merge-base with HEAD:
-//   - worktreeBase or older: nothing came in through this ref since the cut.
-//   - newer, on HEAD's own first-parent line: the default branch took the
-//     session's commits, all of them when it is HEAD. They stay counted, and
-//     with only a part taken the base is unmarked.
-//   - newer, off that line: the session's branch took it in. It is the base,
-//     unmarked, as what is before it is not the session's.
+// origin's branch before the local one) and the base, so that the work is what
+// the default branch does not hold yet. While HEAD holds worktreeBase, where
+// the worktree was cut, each ref of that branch says, by its merge-base with
+// HEAD:
+//   - worktreeBase or older: nothing came in or went out since the cut.
+//   - HEAD: it holds all of the work. The base is worktreeBase, unmarked.
+//   - else the merge-base is the base, unmarked; of two, the later one.
 //
-// Limits: when the default branch took the session's work and the session
-// then takes the default branch in, the earlier work is not counted. Another
-// branch merged only into the session's counts as the session's work,
-// whatever the mark. What the session took from the default branch by a rebase
-// or a fast-forward lies on HEAD's own line, so it is counted as if the
-// default branch had taken it from the session. So is all it took in any way,
-// and marked, once the default branch holds HEAD.
+// worktreeBase is marked when every ref says the first. Without a worktreeBase
+// that HEAD holds, the base is the plain merge-base, unmarked.
+//
+// Limits: commits the default branch took already, a local one forwarded to
+// them included, are not counted while the session has later work. After a
+// squash merge they still are. Once the default branch holds everything, the
+// work runs from the cut, with what the branch took in or was rebased onto,
+// hence no mark. Another feature branch merged only into the session's counts
+// as its work.
 func (g gitIn) base(ctx context.Context, worktreeBase string) (workBase, error) {
 	head, ok, err := g.commit(ctx, "HEAD")
 	if err != nil || !ok {
@@ -722,41 +722,36 @@ func (g gitIn) base(ctx context.Context, worktreeBase string) (workBase, error) 
 	if err != nil || worktreeBase == "" || strings.Trim(worktreeBase, "0123456789abcdef") != "" {
 		return b, err
 	}
-	if _, ok, err := g.commit(ctx, worktreeBase); err != nil || !ok {
+	cut, ok, err := g.commit(ctx, worktreeBase)
+	if err != nil || !ok {
 		return b, err
 	}
-	if ok, err := g.holds(ctx, head, worktreeBase); err != nil || !ok {
+	if ok, err := g.holds(ctx, head, cut); err != nil || !ok {
 		return b, err // the branch was rewritten since
 	}
-	line, err := g.run(ctx, "rev-list", "--first-parent", worktreeBase+".."+head)
-	if err != nil {
-		return workBase{}, err
-	}
-	own, marked, foreign := strings.Fields(line), true, ""
+	later := ""
 	for _, mb := range shared {
-		if slices.Contains(own, mb) {
-			marked = marked && mb == head
-			continue
-		}
-		if old, err := g.holds(ctx, worktreeBase, mb); err != nil {
+		if old, err := g.holds(ctx, cut, mb); err != nil {
 			return workBase{}, err
 		} else if old {
 			continue
 		}
-		newer := foreign == ""
-		if !newer {
-			if newer, err = g.holds(ctx, mb, foreign); err != nil {
+		if mb == head {
+			return workBase{branch: b.branch, commit: cut}, nil
+		}
+		if later != "" {
+			if newer, err := g.holds(ctx, mb, later); err != nil {
 				return workBase{}, err
+			} else if !newer {
+				continue
 			}
 		}
-		if newer {
-			foreign = mb
-		}
+		later = mb
 	}
-	if foreign != "" {
-		return workBase{branch: b.branch, commit: foreign}, nil
+	if later != "" {
+		return workBase{branch: b.branch, commit: later}, nil
 	}
-	return workBase{branch: b.branch, commit: worktreeBase, worktree: marked}, nil
+	return workBase{branch: b.branch, commit: cut, worktree: true}, nil
 }
 
 // holds reports whether commit is rev or one before it.

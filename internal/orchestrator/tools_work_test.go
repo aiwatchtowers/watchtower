@@ -201,7 +201,7 @@ func TestSessionWork_WorktreeBase(t *testing.T) {
 }
 
 // TestSessionWork_MergedBranchKeepsItsWork: once main holds the branch, HEAD
-// is its own merge-base; the work is still what came since the cut.
+// is its own merge-base; the work is still what came since the cut, unmarked.
 func TestSessionWork_MergedBranchKeepsItsWork(t *testing.T) {
 	fx := newWorkFx(t)
 	start := fx.head()
@@ -215,7 +215,7 @@ func TestSessionWork_MergedBranchKeepsItsWork(t *testing.T) {
 	assert.Equal(t, []string{"feat: mine"}, w.Commits)
 	assert.Equal(t, []workedFile{{Path: "a.txt", Added: 1, Removed: 1}}, w.Files)
 	assert.Equal(t, start, w.BaseCommit)
-	assert.True(t, w.FromWorktreeStart)
+	assert.False(t, w.FromWorktreeStart)
 	assert.Contains(t, fx.file(map[string]any{"path": "a.txt", "mode": "diff"}).Lines, "+TWO")
 }
 
@@ -239,11 +239,11 @@ func TestSessionWork_NewerMainTakenIn(t *testing.T) {
 	assert.False(t, w.FromWorktreeStart)
 }
 
-// TestSessionWork_BaseByHistory: the work is what came since the worktree was
-// cut, merged since or not, and without what the default branch brought in.
-// The last four rows are a known limit (see base): what the branch took from
-// main is counted with it after a rebase, and once main holds all of the
-// branch, where it is marked too.
+// TestSessionWork_BaseByHistory: the work is what main does not hold yet, or,
+// once main holds all of it, everything since the worktree was cut. Known
+// limits (see base): "merged, then continued" and "local main forwarded, more"
+// no longer list the commits main took, "squash-merged" still does, and the
+// last five list what the branch took from main, so they are not marked.
 func TestSessionWork_BaseByHistory(t *testing.T) {
 	const (
 		mine, more, taken = "feat: mine", "feat: more", "take in main"
@@ -257,24 +257,26 @@ func TestSessionWork_BaseByHistory(t *testing.T) {
 	}{
 		"main has gone nowhere":        {[]string{"work"}, []string{mine}, "start", true},
 		"main went on, not taken in":   {[]string{"work", "main"}, []string{mine}, "start", true},
-		"merged and stopped":           {[]string{"work", "merge"}, []string{mine}, "start", true},
-		"merged, then continued":       {[]string{"work", "merge", "more"}, []string{more, mine}, "start", false},
-		"merged twice":                 {[]string{"work", "merge", "more", "merge"}, []string{more, mine}, "start", true},
-		"merged, main went on":         {[]string{"work", "merge", "main"}, []string{mine}, "start", true},
+		"merged and stopped":           {[]string{"work", "merge"}, []string{mine}, "start", false},
+		"merged, then continued":       {[]string{"work", "merge", "more"}, []string{more}, mine, false},
+		"merged twice":                 {[]string{"work", "merge", "more", "merge"}, []string{more, mine}, "start", false},
+		"merged, main went on":         {[]string{"work", "merge", "main"}, []string{mine}, "start", false},
 		"squash-merged":                {[]string{"work", "squash"}, []string{mine}, "start", true},
-		"forwarded":                    {[]string{"work", "forward"}, []string{mine}, "start", true},
-		"forwarded, main went on":      {[]string{"work", "forward", "main"}, []string{mine}, "start", true},
-		"local main forwarded, more":   {[]string{"origin", "work", "forward", "more"}, []string{more, mine}, "start", false},
+		"forwarded":                    {[]string{"work", "forward"}, []string{mine}, "start", false},
+		"forwarded, main went on":      {[]string{"work", "forward", "main"}, []string{mine}, "start", false},
+		"local main forwarded, more":   {[]string{"origin", "work", "forward", "more"}, []string{more}, mine, false},
 		"newer main merged in":         {[]string{"work", "main", "take"}, []string{taken, mine}, theirs, false},
 		"newer main not on origin":     {[]string{"origin", "work", "main", "take"}, []string{taken, mine}, theirs, false},
 		"newer still not on origin":    {[]string{"work", "main", "origin", "main again", "take"}, []string{taken, mine}, theirs2, false},
 		"local main behind origin":     {[]string{"work", "main", "main again", "take", "origin", "main back"}, []string{taken, mine}, theirs2, false},
 		"another session's main too":   {[]string{"main", "work", "take", "other session"}, []string{taken, mine}, theirs, false},
 		"a topic main holds as well":   {[]string{"work", "topic", "take topic"}, []string{taken, mine}, theirs, false},
-		"rebased on a newer main":      {[]string{"work", "main", "rebase"}, []string{mine, theirs}, "start", false},
-		"merged in, then merged":       {[]string{"work", "main", "take", "merge"}, []string{taken, mine, theirs}, "start", true},
-		"rebased, then merged":         {[]string{"work", "main", "rebase", "merge"}, []string{mine, theirs}, "start", true},
-		"only forwarded to newer main": {[]string{"main", "take"}, []string{theirs}, "start", true},
+		"rebased on a newer main":      {[]string{"work", "main", "rebase"}, []string{mine}, theirs, false},
+		"merged in, then merged":       {[]string{"work", "main", "take", "merge"}, []string{taken, mine, theirs}, "start", false},
+		"rebased, then merged":         {[]string{"work", "main", "rebase", "merge"}, []string{mine, theirs}, "start", false},
+		"rebased, main forwarded":      {[]string{"work", "main", "rebase", "forward"}, []string{mine, theirs}, "start", false},
+		"merged, not on origin yet":    {[]string{"work", "main", "origin", "take", "merge"}, []string{taken, mine, theirs}, "start", false},
+		"only forwarded to newer main": {[]string{"main", "take"}, []string{theirs}, "start", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fx := newWorkFx(t)
@@ -292,6 +294,7 @@ func TestSessionWork_BaseByHistory(t *testing.T) {
 				case "work":
 					fx.write("a.txt", "one\nTWO\n")
 					fx.commit(mine)
+					at[mine] = fx.head()
 				case "more":
 					fx.write("a.txt", "one\nTWO\nthree\n")
 					fx.commit(more)
@@ -344,8 +347,10 @@ func TestSessionWork_BaseByHistory(t *testing.T) {
 			assert.ElementsMatch(t, c.commits, w.Commits)
 			assert.Equal(t, at[c.since], w.BaseCommit)
 			assert.Equal(t, c.marked, w.FromWorktreeStart)
-			for path, subject := range map[string]string{"a.txt": mine, "b.txt": theirs} {
-				counted := slices.Contains(c.commits, subject)
+			for path, counted := range map[string]bool{
+				"a.txt": slices.Contains(c.commits, mine) || slices.Contains(c.commits, more),
+				"b.txt": slices.Contains(c.commits, theirs),
+			} {
 				assert.Equal(t, counted, slices.ContainsFunc(w.Files, func(f workedFile) bool { return f.Path == path }), path)
 				assert.Equal(t, counted, len(fx.file(map[string]any{"path": path, "mode": "diff"}).Lines) > 0, "the diff of "+path)
 			}
