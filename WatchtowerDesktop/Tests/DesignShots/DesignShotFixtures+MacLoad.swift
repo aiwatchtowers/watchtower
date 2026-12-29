@@ -5,7 +5,7 @@ import WatchtowerInterface
 @testable import WatchtowerDesktop
 
 /// Usage → This Mac, the tray line and the switch, against
-/// docs/design/mockups/mac-load. All numbers are made up.
+/// docs/design/mockups/mac-load-look. All numbers are made up.
 @MainActor
 enum MacLoadShotFixtures {
     static let load = MacLoadState(
@@ -25,8 +25,10 @@ enum MacLoadShotFixtures {
     /// A day with a night's sleep in the middle, or a year with only its
     /// last days.
     static func charts(_ period: MacLoadPeriod = .day) -> MacLoadCharts {
-        .data(data(period, shown: period == .year ? Array(176..<180) : Array(0..<78) + Array(100..<180)))
+        .data(data(period, shown: period == .year ? Array(176..<180) : withSleep))
     }
+
+    private static let withSleep = Array(0..<78) + Array(100..<180)
 
     /// A year that was measured to the end.
     static func wholeYear() -> MacLoadCharts { .data(data(.year, shown: Array(0..<180))) }
@@ -34,8 +36,9 @@ enum MacLoadShotFixtures {
     /// The tiles' lines.
     static func lastHour() -> MacLoadChartData { data(.hour, shown: Array(0..<180)) }
 
-    /// `speed` 1 is tens of MB/s.
-    static func data(_ period: MacLoadPeriod, shown: [Int], speed: Double = 1) -> MacLoadChartData {
+    /// Memory, swap and the disk end at the numbers of `load`, or the disk at
+    /// `diskUsed`. `speed` 1 is tens of MB/s.
+    static func data(_ period: MacLoadPeriod, shown: [Int], speed: Double = 1, diskUsed: Double = 78) -> MacLoadChartData {
         let seconds = switch period {
         case .hour: 3600
         case .day: 86_400
@@ -45,15 +48,16 @@ enum MacLoadShotFixtures {
         let step = seconds / 180
         let start = end.addingTimeInterval(-Double(seconds))
         let points = shown.map { index in
-            let wave = sin(Double(index) / 14) + 0.3 * sin(Double(index) * 1.7)
+            let wave = Self.wave(index)
+            let toLast = wave - Self.wave(179)
             let cpu = index == 150 ? 88 : 30 + 14 * wave
             // The disk fills up and ends at the live number.
             let left = Double(179 - index)
             return MacLoadPoint(
                 at: start.addingTimeInterval(Double(index * step)).ISO8601Format(), cpuPercent: cpu,
                 cpuPeak: period == .year ? min(cpu + 25, 100) : nil,
-                memUsed: Int64((38 + 5 * wave) * 1_073_741_824), swapUsed: Int64((3 + 2 * wave) * 1_073_741_824),
-                diskUsedPercent: 78 - left / 190 + 0.1 * sin(left / 9), readPerSecond: Int64(24e6 * speed * (1.4 + wave)),
+                memUsed: Int64((41 + 5 * toLast) * 1_073_741_824), swapUsed: Int64((2 + toLast) * 1_073_741_824),
+                diskUsedPercent: diskUsed - left / 190 + 0.1 * sin(left / 9), readPerSecond: Int64(24e6 * speed * (1.4 + wave)),
                 writtenPerSecond: Int64(14e6 * speed * (1.4 + cos(Double(index) / 11))))
         }
         let history = MacLoadHistory(enabled: true, start: start.ISO8601Format(), end: end.ISO8601Format(),
@@ -61,6 +65,8 @@ enum MacLoadShotFixtures {
         guard let data = MacLoadChartData(history, period: period) else { preconditionFailure("the mac load fixture has no chart") }
         return data
     }
+
+    private static func wave(_ index: Int) -> Double { sin(Double(index) / 14) + 0.3 * sin(Double(index) * 1.7) }
 
     /// Kept from the last time, while the new read runs.
     static func keptCharts() -> MacLoadCharts {
@@ -92,6 +98,15 @@ enum MacLoadShotFixtures {
         return tab(.answered(live), .data(data(.day, shown: Array(0..<180), speed: 0.004)), lastHour: lastHour(), diskTotal: nil)
     }
 
+    /// Four digits of free GB, at the least width with two columns.
+    private static func largeDisk() -> AnyView {
+        var live = load
+        live.diskFree = 1_200_000_000_000
+        live.diskTotal = 4_000_000_000_000
+        return tab(.answered(live), .data(data(.day, shown: withSleep, diskUsed: 70)),
+                   lastHour: data(.hour, shown: Array(0..<180), diskUsed: 70), diskTotal: live.diskTotal)
+    }
+
     static func tray(_ live: MacLoadLive) -> AnyView {
         AnyView(TrayPopupContent(
             model: PlansPopupPresentation(screen: PlansShotFixtures.model()), showInMenuBar: .constant(true),
@@ -108,29 +123,51 @@ enum MacLoadShotFixtures {
 
     static var shots: [DesignShot] { tabShots + stateShots + otherShots }
 
+    private static let wide = NSSize(width: 1120, height: 780)
+    /// The least width with two columns.
+    private static let tight = NSSize(width: 800, height: 780)
+
+    /// The tab with a pointer, `step` steps after the start of the period.
+    private static func pointerShot(
+        _ name: String,
+        _ charts: MacLoadCharts,
+        step: Double,
+        stepSeconds: Double,
+        period: MacLoadPeriod = .day
+    ) -> DesignShot {
+        DesignShot(name: name, size: wide) {
+            tab(.answered(load), charts, lastHour: lastHour(), pointedAt: end.addingTimeInterval((step - 180) * stepSeconds), period: period)
+        }
+    }
+
     /// The tab with charts.
     private static var tabShots: [DesignShot] {
-        let size = NSSize(width: 1120, height: 780)
-        return [
-            DesignShot(name: "mac-load-tab", size: size) { tab(.answered(load), charts(), lastHour: lastHour()) },
-            DesignShot(name: "mac-load-tab-pointer", size: size) {
-                tab(.answered(load), charts(), lastHour: lastHour(), pointedAt: end.addingTimeInterval(-30 * 480))
-            },
-            DesignShot(name: "mac-load-tab-pointer-early", size: size) {
-                tab(.answered(load), charts(), lastHour: lastHour(), pointedAt: end.addingTimeInterval(-179 * 480))
-            },
-            DesignShot(name: "mac-load-tab-year", size: size) {
+        [
+            DesignShot(name: "mac-load-tab", size: wide) { tab(.answered(load), charts(), lastHour: lastHour()) },
+            pointerShot("mac-load-tab-pointer", charts(), step: 150, stepSeconds: 480),
+            pointerShot("mac-load-tab-pointer-early", charts(), step: 1, stepSeconds: 480),
+            // The Mac slept: no rule and no value.
+            pointerShot("mac-load-tab-pointer-gap", charts(), step: 99.9, stepSeconds: 480),
+            // Late in the step of the peak: still that step's value.
+            pointerShot("mac-load-tab-pointer-year", wholeYear(), step: 150.9, stepSeconds: 175_200, period: .year),
+            DesignShot(name: "mac-load-tab-year", size: wide) {
                 tab(.answered(load), charts(.year), lastHour: lastHour(), period: .year)
             },
-            // The least width with two columns.
-            DesignShot(name: "mac-load-tab-whole-year", size: NSSize(width: 800, height: 780)) {
+            DesignShot(name: "mac-load-tab-whole-year", size: tight) {
                 tab(.answered(busy), wholeYear(), lastHour: lastHour(), period: .year)
             },
-            DesignShot(name: "mac-load-tab-no-disk-size", size: size) { noDiskSize() },
-            // The first hour read failed: no lines in the tiles.
-            DesignShot(name: "mac-load-tab-return", size: size) { tab(.waiting, keptCharts()) },
-            // The charts of before stay, with their own times.
-            DesignShot(name: "mac-load-tab-kept-history-failed", size: size) {
+            // The longest header of the CPU card.
+            DesignShot(name: "mac-load-tab-week", size: tight) {
+                tab(.answered(load), charts(.week), lastHour: lastHour(), period: .week)
+            },
+            DesignShot(name: "mac-load-tab-large-disk", size: tight) { largeDisk() },
+            DesignShot(name: "mac-load-tab-no-disk-size", size: wide) { noDiskSize() },
+            // Open again, no answer yet: the charts of before, with their own times.
+            DesignShot(name: "mac-load-tab-return", size: wide) { tab(.waiting, keptCharts()) },
+            // Only the hour read failed: no lines in the tiles, the charts are there.
+            DesignShot(name: "mac-load-tab-hour-failed", size: wide) { tab(.answered(load), charts()) },
+            // The period's read failed: the charts of before stay, without the CPU tile's second line.
+            DesignShot(name: "mac-load-tab-kept-history-failed", size: wide) {
                 tab(.answered(load), keptCharts(), historyFailed: true)
             },
             DesignShot(name: "mac-load-tab-narrow", size: NSSize(width: 560, height: 1520)) {

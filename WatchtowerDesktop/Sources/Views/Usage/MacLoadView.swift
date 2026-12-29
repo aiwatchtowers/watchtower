@@ -59,12 +59,6 @@ struct MacLoadContent: View {
         }
     }
 
-    /// The CPU tile's second line, about the picked period: absent without
-    /// its charts and after a failed read of them.
-    var cpuNote: String? {
-        showsPeriods && !historyFailed ? drawnCharts?.cpuSummary : nil
-    }
-
     /// The picker is there whenever another period may have charts. Before
     /// the first answer it is there only with charts kept from the last time.
     var showsPeriods: Bool {
@@ -83,8 +77,9 @@ struct MacLoadContent: View {
     private func tiles(_ load: MacLoadState?, isNarrow: Bool) -> some View {
         let row = isNarrow ? AnyLayout(VStackLayout(spacing: Spacing.medium)) : AnyLayout(HStackLayout(spacing: Spacing.medium))
         return row {
-            tile("CPU", MacLoadPresentation.cpu(load), note: cpuNote, meter: MacLoadPresentation.cpuMeter(load),
-                 line: lastHour?.cpuSparkline, color: Tone.status("blue"))
+            tile("CPU", MacLoadPresentation.cpu(load),
+                 note: MacLoadPresentation.cpuNote(showsPeriods: showsPeriods, historyFailed: historyFailed, charts: drawnCharts),
+                 meter: MacLoadPresentation.cpuMeter(load), line: lastHour?.cpuSparkline, color: Tone.status("blue"))
             tile("Memory", MacLoadPresentation.memoryUsed(load), note: MacLoadPresentation.memoryNote(load),
                  meter: MacLoadPresentation.memoryMeter(load),
                  line: lastHour?.memorySparkline(installed: installedMemory), color: Tone.status("purple"))
@@ -143,28 +138,26 @@ struct MacLoadChartList: View, Equatable {
     let pointedAt: Date?
 
     var body: some View {
+        let axis = MacLoadTimeAxis(data)
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Spacing.medium, alignment: .top), count: isNarrow ? 1 : 2),
                   spacing: Spacing.medium) {
-            cpu
-            memory
-            diskSpace
-            diskSpeed
+            cpu(axis)
+            memory(axis)
+            diskSpace(axis)
+            diskSpeed(axis)
         }
     }
 
-    private var cpu: some View {
-        let average = data.cpuAverageText
-        let peak = data.cpuPeakText()
-        let spoken = [average, peak].compactMap { $0 }.joined(separator: ", ")
-        return MacLoadChartCard(
-            title: "CPU", card: .cpu, data: data, diskTotal: diskTotal,
+    private func cpu(_ axis: MacLoadTimeAxis) -> some View {
+        MacLoadChartCard(
+            title: "CPU", axis: axis, pointer: data.pointer(.cpu, diskTotal: diskTotal),
             lines: [MacLoadChartLine(name: "CPU", points: data.cpu, color: Tone.status("blue"))],
-            scale: 0...100, unit: "%", note: average, trailing: peak, spoken: spoken.isEmpty ? "no data" : spoken, pointedAt: pointedAt)
+            scale: 0...100, unit: "%", note: data.cpuAverageText, trailing: data.cpuPeakText(), spoken: data.spokenCPU(), pointedAt: pointedAt)
     }
 
-    private var memory: some View {
+    private func memory(_ axis: MacLoadTimeAxis) -> some View {
         MacLoadChartCard(
-            title: "Memory", card: .memory, data: data, diskTotal: diskTotal,
+            title: "Memory", axis: axis, pointer: data.pointer(.memory, diskTotal: diskTotal),
             lines: [MacLoadChartLine(name: "used", points: data.memory, color: Tone.status("purple")),
                     MacLoadChartLine(name: "swap", points: data.swap, color: Tone.warning)],
             scale: 0...data.memoryTop(installed: installedMemory), unit: " GB",
@@ -173,31 +166,47 @@ struct MacLoadChartList: View, Equatable {
 
     /// Free space on a scale that fits it; the used share while the disk's
     /// size was never read.
-    @ViewBuilder private var diskSpace: some View {
+    @ViewBuilder
+    private func diskSpace(_ axis: MacLoadTimeAxis) -> some View {
+        let pointer = data.pointer(.disk, diskTotal: diskTotal)
         if let free = data.freeSpace(diskTotal: diskTotal) {
-            let change = free.change.map { "\($0) over the last \(data.period.rawValue)" }
-            let spoken = [diskFree, change].compactMap { $0 }.joined(separator: ", ")
+            let change = free.change.map { MacLoadPresentation.overTheLast(data.period, $0) }
             MacLoadChartCard(
-                title: "Disk space", card: .disk, data: data, diskTotal: diskTotal,
+                title: "Disk space", axis: axis, pointer: pointer,
                 lines: [MacLoadChartLine(name: "free", points: free.points, color: Tone.status("green"))],
                 scale: free.scale, unit: " GB", note: diskFree ?? MacLoadPresentation.diskFreeHeader(nil), trailing: change,
-                spoken: spoken.isEmpty ? MacLoadPresentation.absent : spoken, pointedAt: pointedAt)
+                spoken: MacLoadPresentation.spokenFreeSpace(header: diskFree, change: change), pointedAt: pointedAt)
         } else {
             MacLoadChartCard(
-                title: "Disk space", card: .disk, data: data, diskTotal: diskTotal,
+                title: "Disk space", axis: axis, pointer: pointer,
                 lines: [MacLoadChartLine(name: "used", points: data.diskUsed, color: Tone.status("green"))],
-                scale: 0...100, unit: "%", note: diskUsed.map { "used, " + $0 } ?? "used",
+                scale: 0...100, unit: "%", note: MacLoadPresentation.diskUsedHeader(diskUsed),
                 spoken: MacLoadPresentation.spokenDisk(diskUsed), pointedAt: pointedAt)
         }
     }
 
-    private var diskSpeed: some View {
+    private func diskSpeed(_ axis: MacLoadTimeAxis) -> some View {
         let speed = data.speed
         return MacLoadChartCard(
-            title: "Disk speed", card: .speed, data: data, diskTotal: diskTotal,
+            title: "Disk speed", axis: axis, pointer: data.pointer(.speed, diskTotal: diskTotal),
             lines: [MacLoadChartLine(name: "read", points: speed.read, color: Tone.status("blue")),
                     MacLoadChartLine(name: "write", points: speed.written, color: Tone.status("green"))],
             scale: 0...speed.top, unit: "", trailing: speed.unit, spoken: data.spokenSpeed, pointedAt: pointedAt)
+    }
+}
+
+/// The time axis the four cards share, made once per data.
+private struct MacLoadTimeAxis {
+    let period: MacLoadPeriod
+    let start: Date
+    let end: Date
+    let ticks: [(date: Date, label: String)]
+
+    init(_ data: MacLoadChartData) {
+        period = data.period
+        start = data.start
+        end = data.end
+        ticks = data.ticks()
     }
 }
 
@@ -205,18 +214,30 @@ private struct MacLoadChartLine {
     let name: String
     let points: [MacLoadChartPoint]
     let color: Color
+    /// The points that are alone in their segment.
+    let alone: [MacLoadChartPoint]
+
+    init(name: String, points: [MacLoadChartPoint], color: Color) {
+        self.name = name
+        self.points = points
+        self.color = color
+        alone = Dictionary(grouping: points, by: \.segment).values.filter { $0.count == 1 }.flatMap { $0 }
+    }
 }
 
 /// One chart under its header. Two lines are named beside the title; one has
 /// its `note` there. The first line is filled down to the scale's low end.
 private struct MacLoadChartCard: View {
     private static let plotHeight: CGFloat = 168
-    private static let scaleWidth: CGFloat = 44
+    /// Room for five digits: "12000 GB", a disk of many TB.
+    private static let scaleWidth: CGFloat = 56
+    private static let pointerDash: [CGFloat] = [3, 3]
+    /// In square points, as `symbolSize` takes it.
+    private static let pointerDotArea: CGFloat = 40
 
     let title: String
-    let card: MacLoadCard
-    let data: MacLoadChartData
-    let diskTotal: Int64?
+    let axis: MacLoadTimeAxis
+    let pointer: MacLoadPointer
     let lines: [MacLoadChartLine]
     let scale: ClosedRange<Double>
     let unit: String
@@ -225,15 +246,25 @@ private struct MacLoadChartCard: View {
     /// For VoiceOver, instead of the drawing.
     let spoken: String
     let pointedAt: Date?
-    /// The time under the pointer; nil without one.
+    /// Where the pointer came to its point; nil without a pointer. Kept while
+    /// it stays on that point, so the card is drawn again only for another.
     @State private var hovered: Date?
+
+    private var selection: Binding<Date?> {
+        Binding {
+            hovered
+        } set: { date in
+            let next = pointer.kept(hovered, movedTo: date)
+            if next != hovered { hovered = next }
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.medium) {
             header
             plot
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(title) over the last \(data.period.rawValue)")
+                .accessibilityLabel(MacLoadPresentation.overTheLast(axis.period, title))
                 .accessibilityValue(spoken)
         }
         .padding(Spacing.medium)
@@ -265,29 +296,30 @@ private struct MacLoadChartCard: View {
     }
 
     private var plot: some View {
-        Chart {
+        let marks = MacLoadChartData.marks(scale, unit: unit)
+        return Chart {
             ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
                 MacLoadLineMarks(line: line, floor: index == 0 ? scale.lowerBound : nil)
             }
-            if let value = (hovered ?? pointedAt).flatMap({ data.pointerValue(card, at: $0, diskTotal: diskTotal) }) {
-                pointer(value)
+            if let value = (hovered ?? pointedAt).flatMap(pointer.value) {
+                rule(value)
             }
         }
-        .chartXSelection(value: $hovered)
-        .chartXScale(domain: data.start...data.end)
+        .chartXSelection(value: selection)
+        .chartXScale(domain: axis.start...axis.end)
         .chartYScale(domain: scale)
         .chartYAxis {
-            AxisMarks(position: .trailing, values: [scale.lowerBound, (scale.lowerBound + scale.upperBound) / 2, scale.upperBound]) { value in
+            AxisMarks(position: .trailing, values: marks.map(\.value)) { value in
                 AxisGridLine()
                 AxisValueLabel {
                     // One width, so that the time axes line up.
-                    Text(MacLoadChartData.number(value.as(Double.self) ?? 0) + unit)
+                    Text(marks[value.index].label)
                         .frame(width: Self.scaleWidth, alignment: .leading)
                 }
             }
         }
         .chartXAxis {
-            let ticks = data.ticks()
+            let ticks = axis.ticks
             AxisMarks(values: ticks.map(\.date)) { value in
                 AxisValueLabel(anchor: value.index == 0 ? .topLeading : value.index == ticks.count - 1 ? .topTrailing : .top) {
                     Text(ticks[value.index].label)
@@ -298,15 +330,15 @@ private struct MacLoadChartCard: View {
         .chartPlotStyle { $0.frame(height: Self.plotHeight) }
     }
 
-    /// The rule at the point nearest to the pointer, its value on the side
-    /// with more room.
+    /// The rule at the point under the pointer, its value on the side with
+    /// more room.
     @ChartContentBuilder
-    private func pointer(_ value: MacLoadPointerValue) -> some ChartContent {
-        let isLate = value.at.timeIntervalSince(data.start) > data.end.timeIntervalSince(value.at)
+    private func rule(_ value: MacLoadPointerValue) -> some ChartContent {
+        let isLate = value.at.timeIntervalSince(axis.start) > axis.end.timeIntervalSince(value.at)
         RuleMark(x: .value("Time", value.at))
             // The plain style is a shade of the chart's own blue.
             .foregroundStyle(Color.secondary)
-            .lineStyle(StrokeStyle(lineWidth: Stroke.hairline, dash: [3, 3]))
+            .lineStyle(StrokeStyle(lineWidth: Stroke.hairline, dash: Self.pointerDash))
             .annotation(position: isLate ? .leading : .trailing, alignment: .top, spacing: Spacing.regular,
                         overflowResolution: .init(x: .fit(to: .plot), y: .fit(to: .plot))) {
                 Text(value.label)
@@ -322,7 +354,7 @@ private struct MacLoadChartCard: View {
             ForEach(line.points.filter { $0.at == value.at }, id: \.at) { point in
                 PointMark(x: .value("Time", point.at), y: .value(line.name, point.value))
                     .foregroundStyle(line.color)
-                    .symbolSize(40)
+                    .symbolSize(Self.pointerDotArea)
             }
         }
     }
@@ -354,6 +386,11 @@ private struct MacLoadSparklineView: View, Equatable {
 
 /// One line with its gaps, filled down to `floor` when there is one.
 private struct MacLoadLineMarks: ChartContent {
+    /// The area under the line.
+    private static let areaOpacity = 0.14
+    /// In square points, as `symbolSize` takes it.
+    private static let aloneDotArea: CGFloat = 12
+
     let line: MacLoadChartLine
     let floor: Double?
 
@@ -362,7 +399,7 @@ private struct MacLoadLineMarks: ChartContent {
             ForEach(line.points, id: \.at) { point in
                 AreaMark(x: .value("Time", point.at), yStart: .value("Floor", floor), yEnd: .value(line.name, point.value),
                          series: .value("Line", "\(line.name) \(point.segment)"))
-                    .foregroundStyle(line.color.opacity(ChipTint.fillOpacity))
+                    .foregroundStyle(line.color.opacity(Self.areaOpacity))
             }
         }
         ForEach(line.points, id: \.at) { point in
@@ -372,24 +409,10 @@ private struct MacLoadLineMarks: ChartContent {
                 .lineStyle(StrokeStyle(lineWidth: Stroke.selection, lineJoin: .round))
         }
         // A line needs two points: one alone is a dot.
-        ForEach(Self.alone(line.points), id: \.at) { point in
+        ForEach(line.alone, id: \.at) { point in
             PointMark(x: .value("Time", point.at), y: .value(line.name, point.value))
                 .foregroundStyle(line.color)
-                .symbolSize(12)
-        }
-    }
-
-    private static func alone(_ points: [MacLoadChartPoint]) -> [MacLoadChartPoint] {
-        Dictionary(grouping: points, by: \.segment).values.filter { $0.count == 1 }.flatMap { $0 }
-    }
-}
-
-private extension MacLoadLevel {
-    var color: Color {
-        switch self {
-        case .normal: Tone.success
-        case .warning: Tone.warning
-        case .critical: Tone.error
+                .symbolSize(Self.aloneDotArea)
         }
     }
 }
