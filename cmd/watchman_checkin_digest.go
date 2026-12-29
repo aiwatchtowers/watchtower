@@ -41,19 +41,41 @@ func (p checkinPR) line() string {
 // error = the branch has none.
 type checkinPRReader func(ctx context.Context, dir, branch string) (*checkinPR, error)
 
-// errCheckinPRNotWired is readCheckinPR's answer until it reads a PR.
-var errCheckinPRNotWired = errors.New("reading a PR for the check-in digest is not wired yet")
+// readCheckinPR is the daemon's checkinPRReader, over gh.
+func readCheckinPR(ctx context.Context, dir, branch string) (*checkinPR, error) {
+	return readCheckinPRWith(ctx, watchmanact.GroupRun, dir, branch)
+}
 
-// readCheckinPR is the daemon's checkinPRReader.
-//
-// TODO(watchman-manager Task 3): the one adapter to wire when the branch with
-// watchmanact.ReadPRWork is merged: call it with watchmanact.GroupRun, dir and
-// branch; a nil PRWork is a nil checkinPR; State, CI, ReviewDecision and
-// CommentCount are the four fields; and a LineCommentsErr is returned as the
-// error, because the count is then short and would look like a change. Until
-// then every read fails, which the digest takes as a gh that did not answer.
-func readCheckinPR(context.Context, string, string) (*checkinPR, error) {
-	return nil, errCheckinPRNotWired
+// readCheckinPRWith reads the PR through run. Comments on lines that could
+// not be read are an error: the count is then short and would look like a
+// change.
+func readCheckinPRWith(ctx context.Context, run watchmanact.RunFunc, dir, branch string) (*checkinPR, error) {
+	w, err := watchmanact.ReadPRWork(ctx, run, dir, branch)
+	if err != nil {
+		return nil, fmt.Errorf("reading the PR for the check-in digest: %w", err)
+	}
+	if w == nil {
+		return nil, nil //nolint:nilnil // the branch has no PR
+	}
+	if w.LineCommentsErr != nil {
+		return nil, fmt.Errorf("reading the PR's line comments for the check-in digest: %w", w.LineCommentsErr)
+	}
+	return &checkinPR{State: w.State, CI: checkinCIText(w.CI), Review: w.ReviewDecision, Comments: w.CommentCount}, nil
+}
+
+// checkinCIText is a PR's checks as one word of the digest.
+func checkinCIText(s watchmanact.CIState) string {
+	switch s {
+	case watchmanact.CIGreen:
+		return "green"
+	case watchmanact.CIPending:
+		return "pending"
+	case watchmanact.CIRed:
+		return "red"
+	case watchmanact.CINone:
+		return "none"
+	}
+	return fmt.Sprintf("ci-%d", int(s))
 }
 
 // checkinHead is where a session's branch stands. An empty head is a session

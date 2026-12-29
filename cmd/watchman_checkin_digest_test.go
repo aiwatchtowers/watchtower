@@ -340,9 +340,47 @@ func TestCheckinDigest_Errors(t *testing.T) {
 	assert.Empty(t, f.seen(t))
 }
 
-// The adapter the controller wires after Task 3 fails until then, which the
-// digest takes as a gh that cannot be read.
-func TestCheckinDigest_UnwiredReaderIsAFailure(t *testing.T) {
-	_, err := readCheckinPR(context.Background(), t.TempDir(), "feature/search")
-	require.ErrorIs(t, err, errCheckinPRNotWired)
+// ghDigestAnswers is a RunFunc that answers `gh pr view` with view and `gh api` with
+// lines; an empty lines fails that read.
+func ghDigestAnswers(view, lines string, viewErr error) func(context.Context, string, string, ...string) ([]byte, error) {
+	return func(_ context.Context, _, _ string, args ...string) ([]byte, error) {
+		if len(args) > 0 && args[0] == "pr" {
+			return []byte(view), viewErr
+		}
+		if lines == "" {
+			return nil, errors.New("gh api: HTTP 502")
+		}
+		return []byte(lines), nil
+	}
+}
+
+const checkinPRView = `{"number":7,"url":"https://github.com/acme/web/pull/7","state":"OPEN","reviewDecision":"CHANGES_REQUESTED",
+"statusCheckRollup":[],"reviews":[],"comments":[{"author":{"login":"colleague"},"body":"one","createdAt":"2026-12-01T10:00:00Z"}]}`
+
+func TestReadCheckinPR_TakesTheFourFields(t *testing.T) {
+	lines := `[{"user":{"login":"colleague"},"body":"on a line","path":"a.go","created_at":"2026-12-01T11:00:00Z"}]`
+	pr, err := readCheckinPRWith(context.Background(), ghDigestAnswers(checkinPRView, lines, nil), t.TempDir(), "feature/search")
+	require.NoError(t, err)
+	require.NotNil(t, pr)
+	assert.Equal(t, "OPEN", pr.State)
+	assert.Equal(t, "CHANGES_REQUESTED", pr.Review)
+	assert.Equal(t, 2, pr.Comments)
+	assert.NotEmpty(t, pr.CI)
+}
+
+func TestReadCheckinPR_NoPRIsNil(t *testing.T) {
+	pr, err := readCheckinPRWith(context.Background(),
+		ghDigestAnswers("", "[]", errors.New(`no pull requests found for branch "feature/search"`)), t.TempDir(), "feature/search")
+	require.NoError(t, err)
+	assert.Nil(t, pr)
+}
+
+// A gh that fails, on the PR or only on its line comments, is an error: the
+// digest then keeps the line it read last instead of a short count.
+func TestReadCheckinPR_FailedReadsAreErrors(t *testing.T) {
+	_, err := readCheckinPRWith(context.Background(), ghDigestAnswers("", "[]", errors.New("gh: HTTP 502")), t.TempDir(), "feature/search")
+	require.Error(t, err)
+
+	_, err = readCheckinPRWith(context.Background(), ghDigestAnswers(checkinPRView, "", nil), t.TempDir(), "feature/search")
+	require.Error(t, err)
 }
