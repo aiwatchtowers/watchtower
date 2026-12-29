@@ -37,21 +37,15 @@ type Options struct {
 	// (chat mode).
 	MCPArgs []string
 	// MCPEnvVars name environment variables of this process handed to the
-	// watchtower MCP server child (a connect run's socket and token).
+	// watchtower MCP server child (a connect run's socket, token and
+	// number).
 	MCPEnvVars []string
-	// Browser turns on the provider's browser for this run (the connect
-	// surface only); the caller sets it only when the row's Caps.Connect is
-	// browser, and a transport with no browser ignores it. BrowserHosts are
-	// the hosts the browser may navigate to.
-	Browser      bool
-	BrowserHosts []string
-	// BrowserProbe is the connect assistant's S1 probe turn: the browser
-	// with its list_connected_browsers tool only and no MCP server of ours.
-	// Set only for a provider whose Caps.Connect is browser.
-	BrowserProbe bool
+	// NoBuiltinTools leaves the run the tools of its MCP servers only (the
+	// connect surface). A transport whose CLI cannot hide its built-ins
+	// ignores it.
+	NoBuiltinTools bool
 	// ChildEnv replaces the environment the provider child inherits (nil =
-	// this process's): the probe's child goes without the connect socket
-	// and token. A transport that cannot set it ignores it.
+	// this process's). A transport that cannot set it ignores it.
 	ChildEnv []string
 	// ExternalMCP are the owner's Quick Connections mounted beside the
 	// watchtower server; nil = none.

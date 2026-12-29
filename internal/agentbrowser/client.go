@@ -135,7 +135,7 @@ func (d Deps) withDefaults() Deps {
 		d.Logf = log.Printf
 	}
 	if d.hasChrome == nil {
-		d.hasChrome = chromePresent
+		d.hasChrome = ChromePresent
 	}
 	if d.LoginClock == nil {
 		d.LoginClock = waitTimer

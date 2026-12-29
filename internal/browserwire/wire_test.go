@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/connectwire"
 )
 
 // goldenFixtures are the structs whose lines testdata/<name>.jsonl pins;
@@ -84,8 +86,38 @@ func TestBrowserWire_DeadlineIsBudgetPlus5s(t *testing.T) {
 		CmdScreenshot: 20 * time.Second, CmdLoginState: 20 * time.Second,
 		CmdCookies: 20 * time.Second, CmdStatus: 20 * time.Second,
 	} {
-		assert.Equal(t, want, callTimeout(cmd), cmd)
+		for _, key := range []string{"session:7", "chat:12"} {
+			assert.Equal(t, want, callTimeout(key, cmd), "%s %s", key, cmd)
+		}
 	}
+}
+
+// A tool call of a connect run ends at connectwire.CallTimeout, so a connect
+// key waits for the wheel ConnectWheelWait only: every command its browser
+// tools send has its answer, or its timeout, before that.
+func TestBrowserWire_ConnectCommandsFitTheToolCall(t *testing.T) {
+	assert.Equal(t, 10*time.Second, ConnectWheelWait)
+	for cmd, want := range map[string]time.Duration{
+		CmdOpen: 45 * time.Second, CmdAct: 30 * time.Second, CmdLoginOpen: 30 * time.Second,
+		CmdEnsure: 20 * time.Second, CmdInstallGrant: 20 * time.Second, CmdRead: 20 * time.Second,
+		CmdLoginState: 20 * time.Second, CmdCookies: 20 * time.Second, CmdStatus: 20 * time.Second,
+	} {
+		got := callTimeout("connect:7", cmd)
+		assert.Equal(t, want, got, cmd)
+		assert.Less(t, got, connectwire.CallTimeout, cmd)
+	}
+}
+
+// The Desktop must stop waiting for the wheel of a connect run when Go says
+// so: testdata/waits.json pins the time for both sides.
+func TestBrowserWire_ConnectWheelWaitIsTheFixtures(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "waits.json"))
+	require.NoError(t, err)
+	var waits struct {
+		ConnectWheelWaitSeconds int `json:"connect_wheel_wait_seconds"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &waits))
+	assert.Equal(t, ConnectWheelWait, time.Duration(waits.ConnectWheelWaitSeconds)*time.Second)
 }
 
 // The owner's time to answer an eval question, as testdata/waits.json pins

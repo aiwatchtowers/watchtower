@@ -146,9 +146,30 @@ func TestWire_CasesCoverTheContract(t *testing.T) {
 			assert.True(t, states[tool][s], "no %s case for %s", s, tool)
 		}
 	}
-	for _, n := range []string{"hello", "hello_ok", "hello_busy", "choose_items", "company_draft", "start_started"} {
+	for _, n := range []string{"hello", "hello_ok", "hello_busy", "choose_items", "company_draft", "start_started",
+		"request_browser_give_up", "browser_give_up_done", "request_browser_unavailable", "browser_unavailable_done"} {
 		assert.True(t, names[n], "no case %s", n)
 	}
+}
+
+// The two browser calls' names and arguments are the fixture's: the Swift
+// side reads the same lines.
+func TestWire_BrowserCallsAreTheFixtures(t *testing.T) {
+	giveUp, err := json.Marshal(GiveUp{Host: "accounts.example.com", Reason: "This browser may not be secure"})
+	require.NoError(t, err)
+	want := map[string]string{ToolBrowserGiveUp: string(giveUp), ToolBrowserUnavailable: `{}`}
+	seen := 0
+	for _, c := range loadCases(t) {
+		if c.Kind != "request" || want[c.Tool] == "" {
+			continue
+		}
+		seen++
+		var r Request
+		require.NoError(t, json.Unmarshal([]byte(c.Line), &r))
+		assert.Equal(t, c.Tool, r.Tool)
+		assert.Equal(t, want[c.Tool], string(r.Args))
+	}
+	assert.Equal(t, len(want), seen)
 }
 
 // fakeRun is a Desktop run socket: it admits a peer whose hello carries
@@ -421,6 +442,40 @@ func TestCall_CancelledCallIsNeverSent(t *testing.T) {
 	})
 }
 
+// CallSent writes its line whatever became of ctx; only the wait for the
+// answer ends with it.
+func TestCallSent_CancelledCallIsStillSent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		got := make(chan string, 4)
+		c := pipeRun(t, func(_ net.Conn, r Request) { got <- r.Tool }) // no answer
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := c.CallSent(ctx, ToolBrowserUnavailable, nil)
+		require.ErrorIs(t, err, context.Canceled, "sent, and not waited for")
+		synctest.Wait()
+		require.Len(t, got, 1)
+		assert.Equal(t, ToolBrowserUnavailable, <-got)
+	})
+}
+
+// A line that cannot go out holds CallSent for SendWait, and is an error of
+// its own also when ctx is cancelled.
+func TestCallSent_UnsentIsAnError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := pipeRun(t, func(_ net.Conn, r Request) { t.Errorf("the Desktop got %s", r.Tool) })
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		c.writeTurn <- struct{}{} // another call is writing
+		start := time.Now()
+		_, err := c.CallSent(ctx, ToolBrowserUnavailable, nil)
+		assert.Equal(t, SendWait, time.Since(start))
+		var we *Error
+		require.ErrorAs(t, err, &we)
+		assert.Contains(t, we.Message, "was not sent: the connection stayed busy for "+SendWait.String())
+		<-c.writeTurn
+	})
+}
+
 // A write cut mid-frame closes the connection: the next call gets closed,
 // and nothing is ever appended to the partial line.
 func TestCall_WriteCutMidFrameClosesTheConnection(t *testing.T) {
@@ -524,7 +579,7 @@ func TestCall_NotSentTimeoutKeepsTheConnection(t *testing.T) {
 // After a transport timeout only a re-attach tool is told to call again;
 // a tool that may have started something is told to check connect_status.
 func TestCall_TimeoutMessagePerToolKind(t *testing.T) {
-	for _, tool := range []string{"connect_status", "connect_wait", "request_secret", "slack_live_probe"} {
+	for _, tool := range []string{"connect_status", "connect_wait", "request_secret", "slack_live_probe", ToolBrowserGiveUp} {
 		assert.True(t, strings.HasSuffix(noAnswer(tool), "call it again"), tool)
 	}
 	for _, tool := range []string{"connect_start", "company_publish", "company_check", "set_fields", "connect_cancel", "choose", "company_draft"} {

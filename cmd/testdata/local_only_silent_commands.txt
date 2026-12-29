@@ -14,7 +14,6 @@ agents stats
 ai background allow
 ai background pause
 ai background status
-ai connect-guard
 ai local models
 ai local pull
 ai local sent
@@ -57,6 +56,8 @@ automations validate
 automations wake
 backfill status
 browser act
+browser connect-grant
+browser connect-hosts
 browser disable
 browser enable
 browser eval

@@ -29,7 +29,7 @@ const (
 	ReadFolderFolderTools = "folder_tools"
 
 	// Connect: how the provider's agent can guide a connection (spec
-	// 2026-11-21 agent connect). Browser drives the owner's browser, words
+	// 2026-11-21 agent connect). Browser drives Watchtower's browser, words
 	// tells each step in text, none offers no guide.
 	ConnectBrowser = "browser"
 	ConnectWords   = "words"
