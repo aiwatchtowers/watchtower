@@ -22,7 +22,7 @@ struct InboxMessagePane: View {
     /// The moment the source line's time is told from.
     var now = Date()
     /// Reply from this card while the Messages entry stands in for Waiting
-    /// for me (inbox builder B): **Reply…** when the item has a write path,
+    /// for me (inbox builder B), and from a message the rules fold: **Reply…** when the item has a write path,
     /// and under the buttons its composer or "Reply waiting for approval".
     /// Nil: today's card, no Reply.
     var reply: InboxRowActionsContent?

@@ -7,7 +7,8 @@ import WatchtowerInterface
 /// "Waiting for you (N)" as the ask stack (the selected row with its
 /// buttons) with, under All, its rows older than 7 days folded at its end
 /// ("▸ Older than 7 days · M", Home switches §8), Today as session rows,
-/// and Earlier folded ("Earlier ▸ N").
+/// Earlier folded ("Earlier ▸ N"), and last, under All, what the owner's
+/// rules fold ("▸ Folded by your rules · N", quiet start spec §1.4).
 /// Groups, counts and rows are `InboxListModel`'s (Go's); nothing here
 /// re-derives them. A click selects a row and marks its card read; the
 /// automatic selection (`ActionStripViewModel.autoSelect`) never does.
@@ -44,7 +45,10 @@ struct InboxListPanel: View {
                         ForEach(model?.groups ?? [], id: \.group) { group in
                             groupView(group)
                         }
-                        if model?.groups.isEmpty ?? true, vm.towerFeed != nil {
+                        if let folded = model?.folded {
+                            foldedGroup(folded)
+                        }
+                        if model?.groups.isEmpty ?? true, model?.folded == nil, vm.towerFeed != nil {
                             Text("Nothing here")
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
@@ -94,7 +98,7 @@ struct InboxListPanel: View {
             .padding(.horizontal, Spacing.medium)
             .padding(.top, Spacing.regular)
             if vm.showsEarlier {
-                sessionRows(group)
+                sessionRows(group.entries)
             }
         default:
             HStack {
@@ -106,7 +110,7 @@ struct InboxListPanel: View {
                     .monospacedDigit()
                     .padding(.trailing, Spacing.medium)
             }
-            sessionRows(group)
+            sessionRows(group.entries)
         }
     }
 
@@ -143,13 +147,7 @@ struct InboxListPanel: View {
     /// drawn and pressed like the others (no thread cap).
     @ViewBuilder
     private func olderFold(_ fold: InboxOlderFold) -> some View {
-        Button { vm.toggleOlderFold() } label: {
-            HStack(spacing: Spacing.small) {
-                Text(fold.isOpen ? "▾" : "▸").font(.caption2)
-                Text("Older than 7 days · \(fold.count)").font(.caption)
-            }
-        }
-        .buttonStyle(.kitQuiet)
+        foldLine("Older than 7 days · \(fold.count)", isOpen: fold.isOpen) { vm.toggleOlderFold() }
         .help(fold.isOpen ? "Hide the rows older than 7 days" : "Show the rows older than 7 days")
         .padding(.leading, PanelAskRow<EmptyView, EmptyView, EmptyModifier>.actionsIndent + Spacing.small)
         .padding(.top, Spacing.small)
@@ -159,6 +157,38 @@ struct InboxListPanel: View {
                 waitingRow(entry)
             }
         }
+    }
+
+    /// "▸ Folded by your rules · N", the last thing in the list; open, its
+    /// rows as session rows with their rule's label, then **Show 200 More**
+    /// while the feed carries only the newest of them.
+    @ViewBuilder
+    private func foldedGroup(_ folded: InboxFoldedGroup) -> some View {
+        foldLine(folded.label, isOpen: vm.foldedOpen) { vm.toggleFolded() }
+            .padding(.horizontal, Spacing.medium)
+            .padding(.top, Spacing.regular)
+            .accessibilityIdentifier("inbox.folded")
+        if vm.foldedOpen {
+            sessionRows(folded.entries)
+            if folded.more > 0 {
+                Button("Show 200 More") { vm.showMoreFolded() }
+                    .buttonStyle(.kitQuiet)
+                    .font(.caption)
+                    .padding(.horizontal, Spacing.medium)
+                    .padding(.top, Spacing.small)
+                    .accessibilityIdentifier("inbox.folded.more")
+            }
+        }
+    }
+
+    private func foldLine(_ title: String, isOpen: Bool, toggle: @escaping () -> Void) -> some View {
+        Button(action: toggle) {
+            HStack(spacing: Spacing.small) {
+                Text(isOpen ? "▾" : "▸").font(.caption2)
+                Text(title).font(.caption)
+            }
+        }
+        .buttonStyle(.kitQuiet)
     }
 
     @ViewBuilder
@@ -179,10 +209,15 @@ struct InboxListPanel: View {
         .padding(.leading, PanelAskRow<EmptyView, EmptyView, EmptyModifier>.actionsIndent + Spacing.small)
     }
 
-    private func sessionRows(_ group: InboxListGroup) -> some View {
-        ForEach(group.entries) { entry in
+    private func sessionRows(_ entries: [InboxListEntry]) -> some View {
+        ForEach(entries) { entry in
             InboxSessionRow(vm: vm, entry: entry, isSelected: vm.selectedEntryID == entry.id) { select(entry) }
                 .id(entry.id)
+            if entry.refKey != nil {
+                InboxRowFailure(vm: vm, entryID: entry.id)
+                    .controlSize(.small)
+                    .padding(.horizontal, Spacing.medium)
+            }
         }
     }
 

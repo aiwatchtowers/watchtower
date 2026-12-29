@@ -1,10 +1,10 @@
 # Inbox
 
-The Inbox is where what waits on you lands, and where your automations put what they make. A list puts what needs you first; the card you select opens beside it with its buttons.
+The Inbox is where what waits on you lands, and where your automations put what they make. What needs you comes first; the selected card opens beside it.
 
 ## Why use it
 
-You open the Inbox at 09:00. **Waiting for you** lists the draft Jira issue your :ticket: reaction asked for, and a Slack ping. You read the draft and press **Approve**; on the ping, **Reply…**. Reports sit under **Today**; older ones stay folded.
+**Waiting for you** lists the draft Jira issue your :ticket: reaction asked for, and a Slack ping. You read the draft and press **Approve**; on the ping, **Reply…**. Reports sit under **Today**.
 
 ## How it works
 
@@ -20,11 +20,12 @@ since: 0.29.12
 action: nav:inbox
 -->
 
-The list has three groups, each with its count:
+The list has these groups, each with its count:
 
 - **Waiting for you**: approvals, due reminders and the rows that wait on you (a message to answer, an idea to judge). The selected row shows its buttons in place. On **All** only, rows older than 7 days fold under **Older than 7 days** at the end.
 - **Today**: today's cards, newest first; a dot marks an unread one.
 - **Earlier**: everything older. It starts folded.
+- **Folded by your rules** (on **All**, once set up): messages your Inbox rules fold, each with its rule. Starts closed; nothing in it notifies or counts as waiting. Click one to answer or close it.
 
 The card pane's header has segments (**Card**, **Automation**; the brief adds **Today** and **History**) and **⋯**; its status bar holds the state and buttons.
 
@@ -41,7 +42,7 @@ action: nav:inbox
 replaces: [inbox-filters]
 changed: The filters above the list are gone; folders you arrange replace them.
 -->
-Press **Inbox ⌄** above the list. **All** shows the root's cards plus every waiting card of every shown folder. **Needs approval** and **Waiting for me** filter the list, then your folders follow as a tree, each with its count. Your pick is remembered.
+Press **Inbox ⌄** above the list. **All** shows the root's cards plus whatever waits in shown folders. **Needs approval** and **Waiting for me** filter the list; your folders follow as a tree with counts. Your pick is remembered.
 
 An automation's cards go to its folder, the root unless you moved it. **Move to Folder** moves the automation, so its earlier cards move too; a recipe can also name a folder for one card ([which folder a card goes to](automations-inbox-buttons.md#which-folder-a-card-goes-to)). Folders nest 3 deep, up to 100, titles up to 60 characters.
 
@@ -114,18 +115,18 @@ since: 0.24.0
 action: nav:automations
 -->
 
-An emoji from your dictionary on a Slack message makes the built-in **Reactions** gather the thread and compose an action, checked each sync. For the cheat sheet, press **?** in the menu, then **Which reactions are commands?**
+An emoji from your dictionary on a Slack message makes the built-in **Reactions** gather the thread and compose an action, checked each sync. Cheat sheet: **?** in the menu, then **Which reactions are commands?**
 
 | Emoji | Does | Default |
 |---|---|---|
-| :eyes: | Starts a track on the topic | Asks first |
+| :eyes: | Starts a track on the topic | Asks first, in **Needs approval** |
 | :bulb: | Captures the message as an idea | Applies at once |
 | :alarm_clock: | A reminder, tomorrow 09:00 unless it names a time | Applies at once |
 | :pushpin: | Summarises the thread (**Thread brief**) | Applies at once |
 | :white_check_mark: | Turns the message into a target | Asks first |
 | :ticket: | Drafts an issue in Jira or Linear | Always asks |
 
-"Asks first" waits in **Needs approval**. An issue goes to the tracker whose keys the channel mentions (`ENG-41` Linear, `ABC-9` Jira), else the one your dictionary names ([Reactions and tracks](automations-rules.md)). Earlier reactions are never acted on.
+An issue goes to the tracker whose keys the channel mentions (`ENG-41` Linear, `ABC-9` Jira), else the one your dictionary names ([Reactions and tracks](automations-rules.md)). Earlier reactions are never acted on.
 
 ## Using it
 
@@ -187,13 +188,13 @@ action: nav:inbox
 
 ### Arrange your folders
 
-- **New Folder…** in the **Inbox ⌄** menu, or **⋯** on a folder: **Rename…**, **Icon**, **New Folder Inside**, **Hide** / **Show**, **Delete…**. Delete never deletes content: it moves up to the parent.
-- Drag a folder to reorder it, or onto another to nest it.
+- **New Folder…** in **Inbox ⌄**, or a folder's **⋯**: **Rename…**, **Icon**, **New Folder Inside**, **Hide** / **Show**, **Delete…**. Delete never deletes content: it moves up to the parent.
+- Drag a folder to reorder or nest it.
 - **Show Hidden Folders** draws hidden ones dimmed; their cards still arrive.
 
 ### Manage an automation from its card
 
-An automation's card has its own **⋯** with the Automations tab's commands, such as **Run Now**, **Schedule…** and **Turn Off**.
+Its **⋯** has the Automations tab's commands, such as **Run Now**, **Schedule…** and **Turn Off**.
 
 ### Tune what lands here
 <!-- learn: none -->

@@ -198,6 +198,17 @@ public extension TowerText {
     static let openStep = "Open"
     /// Waiting for me's line when the hub's limit cut waiting cards it cannot name.
     static let moreWaitingNotShown = "More waiting items not shown — open on the Mac"
+    /// The folded group's line (quiet start spec §1.4).
+    static func foldedByRules(_ n: Int) -> String { "Folded by your rules · \(n)" }
+    // The one-time clearing (quiet start spec §1.5, screens 8 and 13).
+    static let freshStartComing = "Watchtower will clear the old Inbox once, with its folders. Your words and rules stay. "
+        + "A folder you make before that is deleted too."
+    static func freshStartFailed(_ reason: String) -> String {
+        "It did not work last time: \(reason). It tries again when Watchtower starts."
+    }
+    static let freshStartDoneTitle = "The Inbox starts fresh in this version"
+    static let freshStartDoneText = "Everything that was in it is deleted, including folders. Your targets, workbenches, "
+        + "automations, rules, chats and synced messages are where they were."
     static let reminderDetail = "reminder"
     /// A session row's status.
     static let dailyBrief = "Daily brief"
