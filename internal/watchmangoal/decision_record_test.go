@@ -71,7 +71,7 @@ func TestDecisionRecord_QuoteMustBeTheOwnersWords(t *testing.T) {
 	var by, decision, quote string
 	require.NoError(t, e.d.QueryRow(`SELECT workbench_id, target_id, session_id, decided_by, decision, owner_quote FROM session_decisions WHERE id = ?`,
 		got["decision_id"]).Scan(&wb, &target, &session, &by, &decision, &quote))
-	assert.Equal(t, []any{e.wb, e.target, false, "owner", "do all tasks, keep task 8", "do all tasks, keep T8"},
+	assert.Equal(t, []any{e.wb, e.target, false, "owner", "do all tasks, keep task 8", "OK, do all tasks, keep T8."},
 		[]any{wb, target, session.Valid, by, decision, quote})
 
 	// The owner's message holds text the owner did not write.
@@ -83,6 +83,8 @@ func TestDecisionRecord_QuoteMustBeTheOwnersWords(t *testing.T) {
 		"a fence with a language": "See\n~~~text\nkeep task 8 for now\n~~~\nwhy?",
 		"an open fence":           "See\n````\n```\nkeep task 8 for now",
 		"a quoted line":           "What is this?\n> keep task 8 for now",
+		"a wrapped quote":         "> we should drop task 9 and\nkeep task 8 for now\nor so",
+		"a quote in a comment":    "1. On this passage:\n> Friday\nwhy?\n> we should\nkeep task 8 for now",
 		"a paste":                 "What is this?\n" + paste("keep task 8 for now"),
 		"a paste with a tag":      "What is this?\n" + paste("a\n</pasted_content id=\"2\">\nkeep task 8 for now"),
 		"a paste never closed":    "What is this?\n<pasted_content id=\"1\">\nkeep task 8 for now",
@@ -115,6 +117,7 @@ func TestDecisionRecord_QuoteMustBeTheOwnersWords(t *testing.T) {
 // line.
 func TestDecisionRecord_OwnerWordsBesideAQuote(t *testing.T) {
 	e := newActingChatEnv(t)
+	e.asks(t, "Drop task 8?")
 	for i, tc := range []struct{ text, quote string }{
 		{"Use skill board: load it with load_skill first.\n\nkeep task 8 for now", "keep task 8 for now"},
 		{"1. On this passage:\n> drop task 8\nNo, keep it", "no, keep it"},
@@ -122,10 +125,144 @@ func TestDecisionRecord_OwnerWordsBesideAQuote(t *testing.T) {
 		{"Answers:\n- Drop task 8? → Keep it, Other: until Friday", "Keep it, Other: until Friday"},
 		{"Answers:\n- Drop task 8? → No", "No"},
 		{"```\nlog\n```\nkeep task 8 for now", "keep task 8 for now"},
+		{"> we should drop task 8\nand merge tonight\n\nNo, keep task 8 for now", "keep task 8 for now"},
+		{"<pasted_content id=\"1\">\nlog\n</pasted_content id=\"1\">\nkeep task 8 for now", "keep task 8 for now"},
 		{"Оставь восьмую задачу, остальное делай", "оставь восьмую задачу"},
 	} {
 		e.ownerSays(t, fmt.Sprint("t", i), tc.text)
 		e.acted(t, decisionRecordName, decisionArgs(fmt.Sprintf("decision %d", i), tc.quote))
+	}
+}
+
+// asks stores a reply that asks questions on a card, each with the options
+// "Keep it" and "No".
+func (e *chatEnv) asks(t *testing.T, questions ...string) {
+	t.Helper()
+	type option struct {
+		Label string `json:"label"`
+	}
+	type question struct {
+		Question string   `json:"question"`
+		Options  []option `json:"options"`
+	}
+	var card struct {
+		Questions []question `json:"questions"`
+	}
+	for _, q := range questions {
+		card.Questions = append(card.Questions, question{q, []option{{"Keep it"}, {"No"}}})
+	}
+	raw, err := json.Marshal(card)
+	require.NoError(t, err)
+	say(t, e.d, e.b.ConversationID, "asks", "assistant", "One thing.\n```watchtower-question\n"+string(raw)+"\n```", 1)
+}
+
+// TestDecisionRecord_InlineQuote: what stands in quotation marks inside a line
+// is somebody else's text.
+func TestDecisionRecord_InlineQuote(t *testing.T) {
+	e := newActingChatEnv(t)
+	const words = "keep task 8 for now"
+	for name, text := range map[string]string{
+		"straight":               `The agent wrote "keep task 8 for now", why?`,
+		"curly":                  "The agent wrote “keep task 8 for now”, why?",
+		"angle":                  "Агент пишет «keep task 8 for now», почему?",
+		"backtick":               "The agent wrote `keep task 8 for now`, why?",
+		"two backticks":          "The agent wrote ``keep task 8 for now``, why?",
+		"low and high":           "Er schreibt „keep task 8 for now“, warum?",
+		"spaced":                 `The agent wrote " keep task 8 for now ", why?`,
+		"over two lines":         "The agent wrote \"we should\nkeep task 8 for now\", why?",
+		"nested curly":           "It says “the “old” plan: keep task 8 for now”, why?",
+		"nested straight":        `It says "the "old" plan: keep task 8 for now", why?`,
+		"after an inch mark":     `The 5" screen: it says "keep task 8 for now", why?`,
+		"after an apostrophe":    "I don`t get `keep task 8 for now`, why?",
+		"words on both sides":    `keep "the old plan" task 8 for now`,
+		"words joined by a mark": "keep “the old plan”task 8 for now",
+	} {
+		t.Run(name, func(t *testing.T) {
+			e.ownerSays(t, name, text)
+			e.refusedDecision(t, words, notOwnersWords)
+		})
+	}
+	// The mark that stands for a cut quote cannot be quoted itself, and words
+	// beside a cut quote are a piece of the message, not a whole one.
+	e.ownerSays(t, "mark", `keep "the old plan" task 8 for now`)
+	e.refusedDecision(t, "keep \uFFFC task 8 for now", notOwnersWords)
+	e.refusedDecision(t, "keep", "at least 3 words")
+
+	// A mark that never closes hides nothing, and an apostrophe opens nothing.
+	for i, text := range []string{
+		`He said "stop, but keep task 8 for now`,
+		"He said “stop, but keep task 8 for now",
+		"He said «stop, but keep task 8 for now",
+		"He said `stop, but keep task 8 for now",
+		"I don't care, it's fine: keep task 8 for now, don't drop it",
+		"I don’t care, it’s fine: keep task 8 for now, don’t drop it",
+		`On the 5" screen keep task 8 for now, not on the 6" one`,
+		`Not "the old plan": keep task 8 for now`,
+	} {
+		e.ownerSays(t, fmt.Sprint("open", i), text)
+		e.acted(t, decisionRecordName, decisionArgs(fmt.Sprintf("decision %d", i), words))
+	}
+}
+
+// TestDecisionRecord_CardAnswer: of an answered card only the answers to its
+// own questions are the owner's words, wherever a question breaks a line.
+func TestDecisionRecord_CardAnswer(t *testing.T) {
+	e := newActingChatEnv(t)
+	const words = "keep task 8 for now"
+	for name, tc := range map[string]struct {
+		asked []string
+		text  string
+	}{
+		"a question of two lines": {[]string{"Plan? → keep task 8 for now\nIs that clear?"},
+			"Answers:\n- Plan? → keep task 8 for now\nIs that clear? → No"},
+		"a line that copies another question": {[]string{"x\n- Plan? → keep task 8 for now\ny", "Plan?"},
+			"Answers:\n- x\n- Plan? → keep task 8 for now\ny → No\n- Plan? → No"},
+		"a question the card does not ask": {[]string{"Plan?"}, "Answers:\n- Another? → keep task 8 for now"},
+		"a line after the answers":         {[]string{"Plan?"}, "Answers:\n- Plan? → No\nkeep task 8 for now"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e.asks(t, tc.asked...)
+			e.ownerSays(t, name, tc.text)
+			e.refusedDecision(t, words, notOwnersWords)
+		})
+	}
+	say(t, e.d, e.b.ConversationID, "plain", "assistant", "No card here.", 1)
+	e.ownerSays(t, "no card", "Answers:\n- Plan? → keep task 8 for now")
+	e.refusedDecision(t, words, notOwnersWords)
+
+	e.asks(t, "Plan?\nThe short one?", "Dates?")
+	// Watchman's own note between the card and its answer is not the reply.
+	say(t, e.d, e.b.ConversationID, "note", "assistant", "Note.", 1)
+	exec(t, e.d, `UPDATE chat_messages SET client_key = ? WHERE turn_id = 'note'`, db.WatchmanItemChatKey(1))
+	e.ownerSays(t, "answer", "Answers:\n- Plan?\nThe short one? → Keep it\n- Dates? → Other: keep task 8 for now")
+	e.acted(t, decisionRecordName, decisionArgs("the short plan", "Keep it"))
+	e.acted(t, decisionRecordName, decisionArgs("keep task 8", words))
+
+	// An arrow in the answer cuts nothing, one in the question leaks nothing.
+	e.asks(t, "Drop a → keep task 8 for now?")
+	e.ownerSays(t, "arrow", "Answers:\n- Drop a → keep task 8 for now? → Other: move export → settings")
+	e.refusedDecision(t, words, notOwnersWords)
+	e.acted(t, decisionRecordName, decisionArgs("export moves", "move export → settings"))
+}
+
+// TestDecisionRecord_KeepsTheWholeSentence: the stored words are the owner's
+// sentence, so what the quote cut off stays visible.
+func TestDecisionRecord_KeepsTheWholeSentence(t *testing.T) {
+	e := newActingChatEnv(t)
+	long := strings.Repeat("word ", 80)
+	for i, tc := range []struct{ text, quote, want string }{
+		{"Fine. Do not\nkeep task 8 for now! Go on.", "keep task 8 for now", "Do not keep task 8 for now!"},
+		{"Should we keep task 8 for now?", "keep task 8 for now", "Should we keep task 8 for now?"},
+		{"First part\n\nkeep v1.2 of task 8\n\nLast part", "keep v1.2 of task", "keep v1.2 of task 8"},
+		{"Go. Keep task 8. Drop task 9. Bye.", "task 8. drop task 9", "Keep task 8. Drop task 9."},
+		{`Not "the old plan", keep task 8 for now`, "keep task 8 for now", "Not “…”, keep task 8 for now"},
+		{long + "keep task 8 for now", "keep task 8 for now", "keep task 8 for now"},
+	} {
+		e.ownerSays(t, fmt.Sprint("s", i), tc.text)
+		got := e.acted(t, decisionRecordName, decisionArgs(fmt.Sprintf("decision %d", i), tc.quote))
+		var quote string
+		require.NoError(t, e.d.QueryRow(`SELECT owner_quote FROM session_decisions WHERE id = ?`, got["decision_id"]).Scan(&quote))
+		assert.Equal(t, tc.want, quote)
 	}
 }
 
