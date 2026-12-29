@@ -21,6 +21,7 @@ var unmarkedReadTools = map[string]string{
 	"list_asks":            "the owner's own asks",
 	"list_sessions":        "the owner's own sessions: titles, folders, states, targets and summaries",
 	"read_channel":         "posts of this workbench's own agents",
+	"read_goal_channel":    "posts of this workbench's own agents",
 	"get_review":           "the owner's own code review",
 	"get_spec_review":      "the owner's own review loop",
 	"load_skill":           "a skill file",

@@ -437,6 +437,13 @@ func checkedChatBinding(database *db.DB, turn string, turnFunc func() string) (t
 		// A check-in (#3048 D4) files only the proposals the gate lets
 		// through, each as a card, whatever the owner's trust.
 		binding.TurnGate, binding.AskOnly = orchestrator.WatchmanTurnGate(access), access.AsksOnly()
+		surface, conversation := binding.Surface, binding.ConversationID
+		binding.TurnRunning = func() error {
+			if _, err := checkTurnBinding(database, surface, conversation, turn, os.Getenv); err != nil {
+				return err
+			}
+			return checkTurnHoldsLock(database, conversation, turn)
+		}
 	}
 	binding.WorkbenchIDFunc = chatWorkbenchFunc(database, binding.ContextType, binding.ContextID, mcpFlagChatWorkbench)
 	return binding, nil
@@ -591,11 +598,7 @@ func checkTurnBinding(database *db.DB, surface string, conversation int64, turn 
 	if !inFlight {
 		return refuse("turn %q has no reply in flight", turn)
 	}
-	var file string
-	if err := database.QueryRowContext(ctx, `SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&file); err != nil {
-		return refuse("reading the database file: %w", err)
-	}
-	lockPath, err := chatstore.TurnLockPathFor(file, conversation)
+	lockPath, err := turnLockPath(ctx, database, conversation)
 	if err != nil {
 		return refuse("%w", err)
 	}
@@ -607,6 +610,35 @@ func checkTurnBinding(database *db.DB, surface string, conversation int64, turn 
 		return refuse("turn %q is not running", turn)
 	}
 	return rec.Access, nil
+}
+
+// turnLockPath is the turn lock file of conversation in database's folder.
+func turnLockPath(ctx context.Context, database *db.DB, conversation int64) (string, error) {
+	var file string
+	if err := database.QueryRowContext(ctx, `SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&file); err != nil {
+		return "", fmt.Errorf("reading the database file: %w", err)
+	}
+	return chatstore.TurnLockPathFor(file, conversation)
+}
+
+// checkTurnHoldsLock refuses unless the turn lock names turn as its holder.
+// checkTurnBinding sees only that the lock is held: a child left by a crashed
+// turn passes it while the next turn holds the lock and has no row yet. A
+// live turn always passes: `ai query` writes the name before it starts the
+// provider, whose child this is (beginCompose).
+func checkTurnHoldsLock(database *db.DB, conversation int64, turn string) error {
+	lockPath, err := turnLockPath(context.Background(), database, conversation)
+	if err != nil {
+		return err
+	}
+	holder, err := chatstore.TurnLockHolder(lockPath)
+	if err != nil {
+		return err
+	}
+	if holder != turn {
+		return fmt.Errorf("turn %q does not hold the turn lock", turn)
+	}
+	return nil
 }
 
 // checkNarrowContext checks a chat binding against the stored conversation.

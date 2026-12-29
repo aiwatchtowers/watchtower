@@ -294,6 +294,9 @@ func TestSendStripsControlsAndCaps4000(t *testing.T) {
 	to := b.session(t, b.wb, "claude", "Worker", 0)
 	_, err = Send(t.Context(), b.d, runSet(to), from, to, strings.Repeat("x", MaxTextRunes+1))
 	assert.Equal(t, CodeTooLong, refusalCode(err))
+	quoted := strings.Repeat("> [Channel bench] a\n", 10)
+	_, err = Send(t.Context(), b.d, runSet(to), from, to, quoted+strings.Repeat("x", MaxTextRunes+1-len(quoted)))
+	assert.Equal(t, CodeTooLong, refusalCode(err), "quotes the sender typed count")
 	assert.Zero(t, messageCount(t, b.d))
 }
 

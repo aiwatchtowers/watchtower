@@ -373,6 +373,9 @@ func TestLocalOnlyProof_NoOtherToolReturnsRawText(t *testing.T) {
 		if b.Surface == tools.WorkbenchSurface {
 			b.WorkbenchID = workbench
 		}
+		if b.Surface == tools.SurfaceWatchman { // a goal's chat
+			b.WorkbenchID, b.ContextType, b.ContextID = workbench, db.WatchmanGoalContextType, fmt.Sprint(e.ids["board target"])
+		}
 		from := reg
 		if _, ok := reg.Get(tool.Name); !ok {
 			from = automation
@@ -444,6 +447,7 @@ func quietTools(e *proofEnv) map[string][]quietCall {
 		"get_review":                row(`{"round_id":%d}`, "round"),
 		"list_sessions":             one(`{"include_stopped":true}`, processed),
 		"read_channel":              one(`{"channel":"bench"}`, processed),
+		"read_goal_channel":         one(`{"channel":"bench"}`, processed),
 		"get_chat_history":          seeded,
 		"list_chat_artifacts":       one(`{}`, `"note"`),
 		"get_chat_artifact":         {{`{"key":"note"}`, processed}, {`{"key":"plan"}`, "stays on this Mac"}},

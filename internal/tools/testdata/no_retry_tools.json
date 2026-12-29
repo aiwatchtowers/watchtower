@@ -19,6 +19,7 @@
   "take_back",
   "undo",
   "watchman_agent_line",
+  "watchman_channel_post",
   "watchman_goal_set",
   "watchman_instruction_set"
 ]

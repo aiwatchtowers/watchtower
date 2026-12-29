@@ -2728,7 +2728,7 @@ CREATE TABLE IF NOT EXISTS channel_posts (
     from_session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL,
     text            TEXT NOT NULL,
     created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
-);
+, from_watchman INTEGER NOT NULL DEFAULT 0, watchman_goal_id INTEGER REFERENCES targets(id) ON DELETE SET NULL);
 CREATE TABLE IF NOT EXISTS channel_cursors (
     session_id INTEGER NOT NULL REFERENCES terminal_sessions(id) ON DELETE CASCADE,
     channel    TEXT NOT NULL,
@@ -3072,6 +3072,13 @@ CREATE TABLE IF NOT EXISTS automation_pushes (
     notified_at     TEXT,
     queued_at       TEXT NOT NULL,
     updated_at      TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS watchman_channel_cursors (
+    goal_target_id INTEGER NOT NULL REFERENCES targets(id) ON DELETE CASCADE,
+    channel        TEXT NOT NULL,
+    workbench_id   INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    last_id        INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (goal_target_id, channel)
 );
 CREATE TABLE IF NOT EXISTS watchman_long_calls (
     session_id      INTEGER PRIMARY KEY REFERENCES terminal_sessions(id) ON DELETE CASCADE,
@@ -3678,6 +3685,8 @@ CREATE INDEX IF NOT EXISTS coach_proposals_conversation ON coach_proposals(conve
 CREATE UNIQUE INDEX IF NOT EXISTS idx_permission_requests_terminal_call
     ON permission_requests(terminal_session_id, terminal_call_id) WHERE terminal_call_id <> '';
 CREATE INDEX IF NOT EXISTS idx_ai_local_sent_at ON ai_local_sent(at);
+CREATE INDEX IF NOT EXISTS idx_watchman_channel_cursors_workbench ON watchman_channel_cursors(workbench_id);
+CREATE INDEX IF NOT EXISTS idx_channel_posts_watchman_goal ON channel_posts(watchman_goal_id);
 CREATE INDEX IF NOT EXISTS idx_handback_log_shipped_seq ON handback_log(shipped_seq);
 CREATE INDEX IF NOT EXISTS idx_handback_log_account ON handback_log(account_source, account_id);
 CREATE INDEX IF NOT EXISTS idx_handback_log_key ON handback_log(tbl, nkey, id);

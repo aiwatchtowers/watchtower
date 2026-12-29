@@ -2589,6 +2589,21 @@
     },
     "type": "object"
   },
+  "read_goal_channel": {
+    "additionalProperties": false,
+    "properties": {
+      "channel": {
+        "type": "string"
+      },
+      "since_id": {
+        "type": [
+          "null",
+          "integer"
+        ]
+      }
+    },
+    "type": "object"
+  },
   "record_decision": {
     "additionalProperties": false,
     "properties": {
@@ -3362,6 +3377,26 @@
     },
     "required": [
       "session_id",
+      "text",
+      "reason"
+    ],
+    "type": "object"
+  },
+  "watchman_channel_post": {
+    "additionalProperties": false,
+    "properties": {
+      "channel": {
+        "type": "string"
+      },
+      "reason": {
+        "type": "string"
+      },
+      "text": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "channel",
       "text",
       "reason"
     ],

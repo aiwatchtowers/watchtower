@@ -111,8 +111,9 @@ func TestOrchestratorTurnOrigin_StalePhone(t *testing.T) {
 	}
 }
 
-// TestOrchestratorTools_SeedEqualsWriteTools: the goal chat's execute seed
-// (00234) is WriteTools plus GoalToolGrants' tools, so no write tool of the
+// TestOrchestratorTools_SeedEqualsWriteTools: the goal chat's execute seeds
+// (the watchman rows of every migration that seeds tool_trust, read from a
+// fully migrated file) are WriteTools plus GoalToolGrants' tools, so no write tool of the
 // goal chat runs on a missing trust row and no seed row names a tool that is
 // gone.
 func TestOrchestratorTools_SeedEqualsWriteTools(t *testing.T) {

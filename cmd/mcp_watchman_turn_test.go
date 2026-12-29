@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/askanswer"
+	"watchtower/internal/chatstore"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/orchestrator"
@@ -87,6 +88,7 @@ var watchmanSessionCalls = []struct {
 	{"message_session", `{"session":1,"text":"x"}`, "typing"},
 	{"stop_session", `{"session":1}`, "typing"},
 	{"close_session", `{"session":1}`, "typing"},
+	{"watchman_channel_post", `{"channel":"target:1","text":"x"}`, "typing"},
 	{"restart_session", `{"session":1}`, "start_sessions,typing"},
 	{"start_project_session", `{"prompt":"x"}`, "start_sessions,typing"},
 	{"answer_ask", `{"ask":1,"answer":"yes"}`, "permissions"},
@@ -130,6 +132,44 @@ func TestWatchmanTurn_NoOriginReadsOnly(t *testing.T) {
 		gate := fx.watchmanBinding(t, target, "t1").TurnGate
 		require.ErrorContains(t, gate("stop_session", json.RawMessage(`{"session":1}`)), "only reads")
 	})
+}
+
+// TestWatchmanTurn_ChannelReadMarksOnlyInRunningTurn: read_goal_channel moves
+// the goal's cursor only while its own turn runs. A child whose turn check
+// failed, and one whose turn ended after the mount, read and move nothing.
+func TestWatchmanTurn_ChannelReadMarksOnlyInRunningTurn(t *testing.T) {
+	fx, target := newWatchmanTurnFx(t)
+	_, err := fx.d.Exec(`INSERT INTO channel_posts (workbench_id, channel, text) VALUES (?, 'bench', 'note')`, fx.wb)
+	require.NoError(t, err)
+	reg := buildToolRegistry(&config.Config{ActiveWorkspace: "test-ws"}, fx.d)
+	read := func(b tools.Binding) (cursors int) {
+		res, err := reg.CallRead(context.Background(), "read_goal_channel", json.RawMessage(`{}`), b)
+		require.NoError(t, err)
+		require.Len(t, res.(map[string]any)["posts"], 1)
+		require.NoError(t, fx.d.QueryRow(`SELECT COUNT(*) FROM watchman_channel_cursors`).Scan(&cursors))
+		assert.Equal(t, cursors == 1, res.(map[string]any)["marked_read"])
+		return cursors
+	}
+	lockPath, err := chatstore.TurnLockPathFor(fx.dbPath, fx.conv)
+	require.NoError(t, err)
+	assert.Zero(t, read(fx.watchmanBinding(t, target, "t1")), "no turn row")
+
+	fx.turnWith(t, "t1", "user", db.OrchestratorTurnAccess{Origin: orchestrator.OriginMac})
+	t.Setenv(orchestrator.TurnEnv, "t1")
+	assert.Zero(t, read(fx.watchmanBinding(t, target, "t1")), "no turn lock: the turn is not running")
+	unlock := fx.holdLock(t, fx.conv)
+	b := fx.watchmanBinding(t, target, "t1")
+	unlock()
+	assert.Zero(t, read(b), "the turn ended after the mount")
+	// The turn crashed (its reply stays partial) and the next one took the
+	// lock: until that one has its row, t1 is still the newest turn.
+	fx.holdLock(t, fx.conv)
+	require.NoError(t, chatstore.ClearTurnLockHolder(lockPath))
+	assert.Zero(t, read(b), "a next turn composes and has not named itself")
+	require.NoError(t, chatstore.WriteTurnLockHolder(lockPath, "t2"))
+	assert.Zero(t, read(b), "another turn holds the lock")
+	require.NoError(t, chatstore.WriteTurnLockHolder(lockPath, "t1"))
+	assert.Equal(t, 1, read(b), "the running turn marks the post read")
 }
 
 // TestWatchmanTurn_PhoneNeedsGrants: a phone turn writes a session tool only

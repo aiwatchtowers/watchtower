@@ -95,6 +95,8 @@ var ToolGrants = map[string]Grant{
 // kept apart from ToolGrants, whose set is WriteTools.
 var GoalToolGrants = map[string]Grant{
 	"close_session": {Grants: Grants{Typing: true}},
+	// A note the sessions under the goal read: typing, as message_session.
+	"watchman_channel_post": {Grants: Grants{Typing: true}},
 	// The goal chat's own tools (ask #2543): a line into a session needs
 	// typing, as message_session does; an instruction or a goal needs
 	// permissions.

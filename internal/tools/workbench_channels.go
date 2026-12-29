@@ -201,14 +201,15 @@ func NewReadChannel(sessionEnv func() string) *Tool {
 			if err != nil {
 				return nil, err
 			}
-			return wrapChannelRead(res), nil
+			return WrapChannelRead(res), nil
 		},
 	}
 }
 
-// wrapChannelRead is res as the tool answers: each post's text is the
-// marked, wrapped form.
-func wrapChannelRead(res agentbus.ReadResult) map[string]any {
+// WrapChannelRead is res as read_channel and the goal chat's
+// read_goal_channel answer: each post's text is the marked, wrapped form,
+// which names its author.
+func WrapChannelRead(res agentbus.ReadResult) map[string]any {
 	posts := make([]agentbus.ChannelPost, len(res.Posts))
 	for i, p := range res.Posts {
 		p.Text = agentbus.WrapPost(p)
@@ -217,6 +218,9 @@ func wrapChannelRead(res agentbus.ReadResult) map[string]any {
 	out := map[string]any{"posts": posts, "more": res.More}
 	if res.Groups != nil {
 		out["groups"] = res.Groups
+	}
+	if res.StartedFrom != nil {
+		out["started_from"] = *res.StartedFrom
 	}
 	return out
 }

@@ -111,6 +111,9 @@ CREATE INDEX idx_catchup_recaps_ack ON catchup_recaps(acknowledged_at, period_to
 index	idx_channel_posts_channel
 CREATE INDEX idx_channel_posts_channel ON channel_posts(workbench_id, channel, id)
 
+index	idx_channel_posts_watchman_goal
+CREATE INDEX idx_channel_posts_watchman_goal ON channel_posts(watchman_goal_id)
+
 index	idx_channels_is_archived
 CREATE INDEX idx_channels_is_archived ON channels(is_archived)
 
@@ -747,6 +750,9 @@ CREATE INDEX idx_voice_samples_transcript ON voice_samples(transcript_id)
 index	idx_watchman_backtests_wb
 CREATE INDEX idx_watchman_backtests_wb ON watchman_backtests(workbench_id, id)
 
+index	idx_watchman_channel_cursors_workbench
+CREATE INDEX idx_watchman_channel_cursors_workbench ON watchman_channel_cursors(workbench_id)
+
 index	idx_watchman_items_created
 CREATE INDEX idx_watchman_items_created ON watchman_items(created_at)
 
@@ -1310,7 +1316,7 @@ channel TEXT NOT NULL,
 from_session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL,
 text TEXT NOT NULL,
 created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
-)
+, from_watchman INTEGER NOT NULL DEFAULT 0, watchman_goal_id INTEGER REFERENCES targets(id) ON DELETE SET NULL)
 
 table	channel_settings
 CREATE TABLE channel_settings (
@@ -4419,6 +4425,15 @@ cost_usd REAL NOT NULL DEFAULT 0,
 progress TEXT NOT NULL DEFAULT ''
 )
 
+table	watchman_channel_cursors
+CREATE TABLE watchman_channel_cursors (
+goal_target_id INTEGER NOT NULL REFERENCES targets(id) ON DELETE CASCADE,
+channel TEXT NOT NULL,
+workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+last_id INTEGER NOT NULL DEFAULT 0,
+PRIMARY KEY (goal_target_id, channel)
+)
+
 table	watchman_cleared_goals
 CREATE TABLE watchman_cleared_goals (
 target_id INTEGER PRIMARY KEY REFERENCES targets(id) ON DELETE CASCADE,
@@ -5950,6 +5965,8 @@ GROUP BY up.ancestor
 3	from_session_id	INTEGER	notnull=0	dflt=NULL	pk=0
 4	text	TEXT	notnull=1	dflt=NULL	pk=0
 5	created_at	TEXT	notnull=1	dflt=strftime('%Y-%m-%dT%H:%M:%SZ','now')	pk=0
+6	from_watchman	INTEGER	notnull=1	dflt=0	pk=0
+7	watchman_goal_id	INTEGER	notnull=0	dflt=NULL	pk=0
 
 ## channel_settings
 0	channel_id	TEXT	notnull=0	dflt=NULL	pk=1
@@ -8677,6 +8694,12 @@ GROUP BY up.ancestor
 6	verdict	TEXT	notnull=1	dflt=''	pk=0
 7	cost_usd	REAL	notnull=1	dflt=0	pk=0
 8	progress	TEXT	notnull=1	dflt=''	pk=0
+
+## watchman_channel_cursors
+0	goal_target_id	INTEGER	notnull=1	dflt=NULL	pk=1
+1	channel	TEXT	notnull=1	dflt=NULL	pk=2
+2	workbench_id	INTEGER	notnull=1	dflt=NULL	pk=0
+3	last_id	INTEGER	notnull=1	dflt=0	pk=0
 
 ## watchman_cleared_goals
 0	target_id	INTEGER	notnull=0	dflt=NULL	pk=1
