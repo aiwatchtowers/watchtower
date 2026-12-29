@@ -910,9 +910,6 @@ func TestWatchmanGuard_Seen(t *testing.T) {
 // limit list (watchman.AskParkedBy), answer_ask by the question too.
 func TestWATCHMAN01_ChatToolsUseTheTwinsLimits(t *testing.T) {
 	fx, goal := newWatchmanTurnFx(t)
-	// The registry is production's, and a start under the goal asks the
-	// session host whether the row below runs: an empty home has no host.
-	t.Setenv("HOME", t.TempDir())
 	reg := buildToolRegistry(&config.Config{ActiveWorkspace: "test-ws"}, fx.d)
 	res, err := fx.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, target_id, folder_path, agent_session_id, created_at)
 		VALUES (?, 'claude', 'search', ?, '/repo/acme-web', 'cs-limits', '2026-12-01T00:00:00Z')`, fx.wb, goal)

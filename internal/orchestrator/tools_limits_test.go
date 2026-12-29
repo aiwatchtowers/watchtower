@@ -85,6 +85,41 @@ func TestAnswerAsk_MembershipBeforeContent(t *testing.T) {
 		fx.refusedOnGoal("answer_ask", map[string]any{"ask_id": ask, "answer": map[string]any{"note": "yes"}},
 			fmt.Sprintf("ask #%d is not from this goal's sessions", ask))
 	}
+	// An answer that does not fit the ask says nothing about its questions.
+	ask := newAsk(t, fx.d, fx.wb, fx.out, "May I?", "pick")
+	exec(t, fx.d, `UPDATE owner_asks SET payload = ? WHERE id = ?`,
+		`{"questions":[{"id":"q1","question":"Which?","options":[{"label":"A"},{"label":"B"}]}]}`, ask)
+	for _, answer := range []map[string]any{
+		{"answers": []map[string]any{}},
+		{"answers": []map[string]any{{"id": "q1", "labels": []string{"C"}}}},
+		{"answers": []map[string]any{{"id": "q1", "labels": []string{"A", "B"}}}},
+		{"unknown": true},
+	} {
+		fx.refusedOnGoal("answer_ask", map[string]any{"ask_id": ask, "answer": answer},
+			fmt.Sprintf("ask #%d is not from this goal's sessions", ask))
+	}
+}
+
+// TestAnswerAsk_LimitDoesNotSpanFields: each option description and checklist
+// item or hint is judged alone, so two harmless ones never add up to a limit.
+func TestAnswerAsk_LimitDoesNotSpanFields(t *testing.T) {
+	fx := newGoalFx(t)
+	seed := func(items string) int64 {
+		id := newAsk(t, fx.d, fx.wb, fx.in, "Next step", "pick")
+		exec(t, fx.d, `UPDATE owner_asks SET kind = 'check', payload = ? WHERE id = ?`, `{"checklist":[`+items+`]}`, id)
+		return id
+	}
+	ticked := map[string]any{"checklist": []map[string]any{{"id": "c1", "state": "ok"}}}
+	const limit = "hard limit: a release; this is the owner's"
+	for _, items := range []string{
+		`{"id":"c1","text":"cut the release"},{"id":"c2","text":"Release notes are ready for QA"}`,
+		`{"id":"c1","text":"Review the rough cut","hint":"cut the release"}`,
+	} {
+		fx.refusedOnGoal("answer_ask", map[string]any{"ask_id": seed(items), "answer": ticked}, limit)
+	}
+	rc, err := fx.callGoal(fx.reg, "answer_ask", map[string]any{"answer": ticked, "ask_id": seed(
+		`{"id":"c1","text":"Review the rough cut","hint":"Review the rough cut"},{"id":"c2","text":"Release notes are ready for QA"}`)})
+	appliedOn(t, rc, err, "a limit's words split over two fields")
 }
 
 // TestRestartBrief_NamesTheActor: the restart brief says who restarted: the
