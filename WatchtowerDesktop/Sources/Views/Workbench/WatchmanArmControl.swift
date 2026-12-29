@@ -368,6 +368,7 @@ struct WatchmanArmControl: View {
                     VStack(alignment: .leading, spacing: Spacing.regular) { noticeLines }
                         .padding(Spacing.large)
                         .frame(width: ListLayout.textColumn, alignment: .leading)
+                        .popoverSurface()
                 }
                 // The last line gone (accepted, reread) leaves nothing to show.
                 .onDisappear { showsNotices = false }
