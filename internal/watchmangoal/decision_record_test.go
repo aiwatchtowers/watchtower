@@ -354,8 +354,8 @@ func TestDecisionRecord_SentenceMarks(t *testing.T) {
 }
 
 // TestDecisionRecord_Lists: a list item counts alone with the line that leads
-// the list, so a "not" or a question of the lead is never lost and the other
-// items do not matter.
+// the list and everything else that is no plain item beside it, so a "not" or a
+// question of the lead is never lost and the other items do not matter.
 func TestDecisionRecord_Lists(t *testing.T) {
 	const (
 		words    = "keep task 8 for now"
@@ -371,28 +371,66 @@ func TestDecisionRecord_Lists(t *testing.T) {
 		"numbers under the words":     {text: "keep task 8 for now\n3. or drop task 9?", refused: question},
 		"a question in the lead":      {text: "Which of these?\n- keep task 8 for now\n- drop task 9", refused: question},
 		"a question in the item":      {text: "Do this:\n- keep task 8 for now, or not?\n- drop task 9", refused: question},
-		"a question in another item":  {text: "Do this:\n- is task 7 done?\n- keep task 8 for now\n- drop task 9", want: "Do this: … - keep task 8 for now"},
-		"a question in the last item": {text: "- keep task 8 for now\n- what about task 9?", want: "- keep task 8 for now"},
-		"stars":                       {text: "* is 7 done?\n* keep task 8 for now", want: "* keep task 8 for now"},
-		"round bullets":               {text: "• is 7 done?\n• keep task 8 for now", want: "• keep task 8 for now"},
-		"an indented list":            {text: "  - is 7 done?\n  - keep task 8 for now", want: "- keep task 8 for now"},
+		"a question in another item":  {text: "Do this:\n- is task 7 done?\n- keep task 8 for now\n- drop task 9", want: "Do this: … - keep task 8 for now …"},
+		"a question in the last item": {text: "- keep task 8 for now\n- what about task 9?", want: "- keep task 8 for now …"},
+		"stars":                       {text: "* is 7 done?\n* keep task 8 for now", want: "… * keep task 8 for now"},
+		"round bullets":               {text: "• is 7 done?\n• keep task 8 for now", want: "… • keep task 8 for now"},
+		"an indented list":            {text: "  - is 7 done?\n  - keep task 8 for now", want: "… - keep task 8 for now"},
 		"a negating lead": {text: "Hello. Do not do any of this:\n1. keep task 8 for now\n2. " + filler,
-			want: "Hello. Do not do any of this: 1. keep task 8 for now"},
+			want: "Hello. Do not do any of this: 1. keep task 8 for now …"},
 		"a lead of two lines": {text: "Hi.\nDo not,\nplease, do this:\n- " + filler + "\n- keep task 8 for now",
-			want: "Do not, please, do this: … - keep task 8 for now"},
+			want: "Hi. Do not, please, do this: … - keep task 8 for now"},
 		"a lead over a blank line": {text: "Do not do this:\n\n1. drop task 9\n\n3) keep task 8 for now",
-			want: "Do not do this: … 3) keep task 8 for now"},
+			want: "Do not do this: 1. drop task 9 3) keep task 8 for now"},
 		"a lead inside the list": {text: "- fine\n- never\n  - drop task 9\n  - keep task 8 for now",
-			want: "- never … - keep task 8 for now"},
+			want: "… - never … - keep task 8 for now"},
 		"a second lead": {text: "Do:\n- drop task 9\nBut never\n- " + filler + "\n- keep task 8 for now",
 			want: "Do: … But never … - keep task 8 for now"},
-		"a wrapped item":                {text: "1. do not\nkeep task 8 for now\n2. drop task 9", want: "1. do not keep task 8 for now"},
+		"a wrapped item":                {text: "1. do not\nkeep task 8 for now\n2. drop task 9", want: "1. do not keep task 8 for now …"},
 		"a long item of two sentences":  {text: "Do this:\n- " + filler + "end. Keep task 8 for now", refused: long},
 		"a long item":                   {text: "Do this:\n- " + filler + words, refused: long},
 		"a long lead and its item":      {text: "Do " + strings.Repeat("word ", 58) + "for me.\n- " + words + "\n- drop task 9", refused: long},
 		"the same item under two leads": {text: "Do:\n- keep task 8 for now\n\nDo not:\n- keep task 8 for now", refused: twice},
 		"plain lines":                   {text: "keep task 8 for now\nwhat about task 9?", refused: restate},
 		"long plain lines":              {text: "keep task 8 for now\n" + filler, refused: restate},
+
+		"a question line after the list":     {text: "1. keep task 8 for now\n2. drop task 9\nWhich one is better?", refused: question},
+		"a question line after its own item": {text: "1. drop task 9\n2. keep task 8 for now\nWhich one is better?", refused: question},
+		"a line after the list": {text: "1. keep task 8 for now\n2. drop task 9\nNo, do none of this.",
+			want: "1. keep task 8 for now … No, do none of this."},
+		"a wrapped line after the list": {text: "1. keep task 8 for now\n2. drop task 9\n   and its docs", want: "1. keep task 8 for now …"},
+		"an indented line after a blank one": {text: "1. drop task 9\n2. keep task 8 for now\n\n   No, do not.",
+			want: "… 2. keep task 8 for now No, do not."},
+		"another item that wraps with no indent": {text: "1. never\ndo what follows.\n2. keep task 8 for now",
+			want: "1. never do what follows. 2. keep task 8 for now"},
+		"a heading item":            {text: "1. Do not do this:\n- keep task 8 for now\n- drop task 9", want: "1. Do not do this: - keep task 8 for now …"},
+		"a heading of one kind":     {text: "- Do not do this:\n- drop task 9\n- keep task 8 for now", want: "- Do not do this: … - keep task 8 for now"},
+		"a wrapped heading":         {text: "- Do not\n  do this:\n- drop task 9\n- keep task 8 for now", want: "- Do not do this: … - keep task 8 for now"},
+		"a bold heading":            {text: "- **Do not do this:**\n- keep task 8 for now", want: "- **Do not do this:** - keep task 8 for now"},
+		"a question as the heading": {text: "1. Should we do these?\n- keep task 8 for now", refused: question},
+		"a tab under a parent":      {text: "- never\n\t- keep task 8 for now\n\t- drop task 9", want: "- never - keep task 8 for now …"},
+		"a tab and a space":         {text: " - never\n\t- keep task 8 for now", want: "- never - keep task 8 for now"},
+		"its own nested items":      {text: "- keep task 8 for now\n  - but not its docs\n- drop task 9?", want: "- keep task 8 for now - but not its docs …"},
+		"another item with nested ones": {text: "- drop task 9\n  - no, never\n- keep task 8 for now",
+			want: "- drop task 9 - no, never - keep task 8 for now"},
+
+		"a lead with an ellipsis":       {text: "Should we do these...\n- keep task 8 for now\n- drop task 9?", refused: question},
+		"a lead with one mark of it":    {text: "Should we do these…\n- keep task 8 for now\n- drop task 9?", refused: question},
+		"a lead with e.g.":              {text: "Should we do some, e.g.\n- keep task 8 for now\n- drop task 9?", refused: question},
+		"a lead with etc.":              {text: "Should we do tests, docs, etc.\n- keep task 8 for now\n- drop task 9?", refused: question},
+		"a finished lead":               {text: "Do these.\n- keep task 8 for now\n- is task 9 done?", want: "Do these. - keep task 8 for now …"},
+		"a parent as the lead":          {text: "- Should we\n  - keep task 8 for now\n  - drop task 9?\n- ship it", refused: question},
+		"a finished parent":             {text: "- Do these.\n  - keep task 8 for now\n  - is task 9 done?\n- ship it", want: "- Do these. - keep task 8 for now …"},
+		"a line between as the lead":    {text: "- ship it\nShould we\n- keep task 8 for now\n- drop task 9?", refused: question},
+		"the end of the lead's own run": {text: "Should we\n- keep task 8 for now\n- drop task 9?\nAnd do these.\n- ship it", refused: question},
+		"a nested question":             {text: "Should we\n- keep task 8 for now\n- drop\n  - task 7\n  - task 9?", refused: question},
+		"a heading as the lead":         {text: "1. Should we do these:\n2. keep task 8 for now\n3. drop task 9?", refused: question},
+
+		"the same item, asked first": {text: "Do these:\n- keep task 8 for now\n- drop task 9?\n\nDo these:\n- keep task 8 for now\n- drop task 9",
+			refused: question},
+		"numbers of two levels": {text: "1. Never do these\n1.1. drop task 9\n1.2. keep task 8 for now\n1.3. ship it",
+			want: "1. Never do these … 1.2. keep task 8 for now …"},
+		"numbers of two levels in one line": {text: "Should we: 1.1. Keep task 8 for now 1.2. Drop task 9?", refused: question},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newActingChatEnv(t)
@@ -407,6 +445,47 @@ func TestDecisionRecord_Lists(t *testing.T) {
 			assert.Equal(t, tc.want, quote)
 		})
 	}
+}
+
+// TestDecisionRecord_QuoteMarks: only a mark that surely pairs cuts, and one or
+// two words in marks inside the owner's sentence are the owner's emphasis.
+func TestDecisionRecord_QuoteMarks(t *testing.T) {
+	const words = "keep task 8 for now"
+	for name, tc := range map[string]struct{ text, want string }{
+		"a German quote before another": {"„Old plan“: Do not “ever” keep task 8 for now.", "„Old plan“: Do not “ever” keep task 8 for now."},
+		"a long German quote":           {"„The very old plan“: Do not “ever” keep task 8 for now.", "“…”: Do not “ever” keep task 8 for now."},
+		"a German quote in a quote":     {"„The “very” old plan“ no, keep task 8 for now", "“…” no, keep task 8 for now"},
+		"an emphasised not":             {`Do "not" keep task 8 for now`, `Do "not" keep task 8 for now`},
+		"an emphasised do not":          {"«Do not» keep task 8 for now", "«Do not» keep task 8 for now"},
+		"a mark left open":              {`He said "stop, do not "ever" keep task 8 for now`, `He said "stop, do not "ever" keep task 8 for now`},
+		"a curly mark left open":        {"He said “stop, do not “ever” keep task 8 for now", "He said “stop, do not “ever” keep task 8 for now"},
+		"a spaced backtick span":        {"Not ` the old plan ` but `x` keep task 8 for now", "Not “…” but `x` keep task 8 for now"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newActingChatEnv(t)
+			e.ownerSays(t, "marks", tc.text)
+			got := e.acted(t, decisionRecordName, decisionArgs(name, words))
+			var quote string
+			require.NoError(t, e.d.QueryRow(`SELECT owner_quote FROM session_decisions WHERE id = ?`, got["decision_id"]).Scan(&quote))
+			assert.Equal(t, tc.want, quote)
+		})
+	}
+	for name, text := range map[string]string{
+		"a German quote after a curly one": "“Old plan”: he wrote „we keep task 8 for now“ today",
+		"an open mark before the quote":    `He said "stop: the agent wrote "we keep task 8 for now" today`,
+		"two marks alike":                  "The agent wrote “we keep task 8 for now“ today",
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newActingChatEnv(t)
+			e.ownerSays(t, "marks", text)
+			e.refusedDecision(t, words, notOwnersWords)
+		})
+	}
+	// Two words in marks that stand alone are no emphasis.
+	e := newActingChatEnv(t)
+	e.ownerSays(t, "alone", "\"Drop it\"\n> log")
+	e.refusedDecision(t, "drop it", notOwnersWords)
+	assert.Contains(t, errNotOwnerWords.Msg, "ask the owner to restate")
 }
 
 // TestDecisionRecord_KeepsTheContext: the stored words are the owner's

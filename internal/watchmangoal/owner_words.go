@@ -31,12 +31,13 @@ var (
 	abbreviationRe = regexp.MustCompile(`(?i)^[^\pL\pN]*((\pL\.)+|(etc|vs|cf|incl|excl|approx|resp|напр|др|см)\.)$`)
 	// numberedRe tells a text that numbers its parts, on lines or in a row: the
 	// full stop of a bare number ends no sentence there.
-	numberedRe = regexp.MustCompile(`(?:^|\s)1\.\s|(?:^|\n) *\d+\.\s`)
-	numberRe   = regexp.MustCompile(`^\d+\.$`)
-	// itemRe is a line that starts a list item; looseItemRe is one after blank
-	// lines, which belongs to the text before them.
-	itemRe      = regexp.MustCompile(`^ *(?:[-*•]|\d+[.)])(?: |$)`)
-	looseItemRe = regexp.MustCompile(`\n[ \n]*\n( *(?:[-*•]|\d+[.)])[ \n])`)
+	numberedRe = regexp.MustCompile(`(?:^|\s)1(?:\.\d+)*\.\s|(?:^|\n) *\d+(?:\.\d+)*\.\s`)
+	numberRe   = regexp.MustCompile(`^\d+(?:\.\d+)*\.$`)
+	// itemRe is a line that starts a list item, with its marker; looseLineRe is
+	// one after blank lines that belongs to the text before them: an item, or an
+	// indented line, which goes on with the item above.
+	itemRe      = regexp.MustCompile(`^ *([-*•]|\d+(?:\.\d+)*[.)])(?: |$)`)
+	looseLineRe = regexp.MustCompile(`\n[ \n]*\n( *(?:[-*•]|\d+(?:\.\d+)*[.)])[ \n]| +[^ \n])`)
 	wordRe      = regexp.MustCompile(`[^ \n]+`)
 )
 
@@ -208,8 +209,8 @@ func sentences(part string) []sentence {
 }
 
 // ownerContext is what the journal keeps for a quote that parts hold, on one
-// line, so that a "not" the quote left out is kept: its list item with what
-// leads to it (itemContext), else the owner's paragraph around it, or its
+// line, so that a "not" the quote left out is kept: its list without the items
+// beside its own (itemContext), else the owner's paragraph around it, or its
 // sentence when the paragraph has more than most runes. It refuses a quote that
 // stands in two places that differ, one from a question, and one whose sentence
 // or item is too long to keep.
@@ -234,7 +235,8 @@ func ownerContext(parts []string, quote string, most int) (string, error) {
 				continue
 			}
 			from, to := at[i][0], at[i+len(q)-1][1]
-			own, around, question := itemContext(part, from, to)
+			own, question := itemContext(part, from, to)
+			around := own
 			if own == "" {
 				own, around = sentenceContext(part, from, to)
 				question = isQuestion(own)
@@ -242,7 +244,7 @@ func ownerContext(parts []string, quote string, most int) (string, error) {
 			if said != "" && (own != said || around != kept) {
 				return "", errUnclearQuote
 			}
-			said, kept, asked = own, around, question
+			said, kept, asked = own, around, asked || question
 		}
 	}
 	switch {
@@ -258,16 +260,32 @@ func ownerContext(parts []string, quote string, most int) (string, error) {
 	return "", errLongSentence
 }
 
-// tidy is part with only plain spaces and line breaks, and without the blank
-// lines before a list item.
+// tidy is part with only plain spaces and line breaks, the tabs that indent a
+// line as spaces up to the next multiple of four, and without the blank lines
+// before a line that goes on with a list (looseLineRe).
 func tidy(part string) string {
-	part = strings.Map(func(r rune) rune {
-		if r != '\n' && unicode.IsSpace(r) {
-			return ' '
+	lines := strings.Split(part, "\n")
+	for i, l := range lines {
+		text := strings.TrimLeftFunc(l, unicode.IsSpace)
+		if text == "" {
+			lines[i] = ""
+			continue
 		}
-		return r
-	}, part)
-	return looseItemRe.ReplaceAllString(part, "\n$1")
+		indent := 0
+		for _, r := range l[:len(l)-len(text)] {
+			indent++
+			if r == '\t' {
+				indent = (indent + 3) / 4 * 4
+			}
+		}
+		lines[i] = strings.Repeat(" ", indent) + strings.Map(func(r rune) rune {
+			if unicode.IsSpace(r) {
+				return ' '
+			}
+			return r
+		}, text)
+	}
+	return looseLineRe.ReplaceAllString(strings.Join(lines, "\n"), "\n$1")
 }
 
 // sentenceContext is the sentence of part that holds the bytes from..to (all of
@@ -291,88 +309,188 @@ func sentenceContext(part string, from, to int) (own, around string) {
 	return own, journalLine(part[all[a].start:all[b].end])
 }
 
-// itemContext is the list item of part that holds the bytes from..to, "" when
-// they start in none, after what leads to it: the text right before the list,
-// the items it is nested in, and a line between the items that may lead the
-// rest. Other items are left out, so a question in one does not count, with
-// one exception: under a lead that ends no sentence, a question mark in the
-// last item may be the lead's.
-func itemContext(part string, from, to int) (own, around string, question bool) {
-	lines := strings.Split(part, "\n")
-	first, last, offset := 0, 0, 0
-	for i, l := range lines {
-		if offset <= from {
+// listLine is one line of the block of text around a quote.
+type listLine struct {
+	text       string
+	start, end int    // its bytes in the block
+	indent     int    // in spaces
+	marker     string // of an item, without its digits; "" for any other line
+	item       int    // the line that starts the item it is in, -1 for none
+}
+
+// listBlock is the lines of part around the bytes from..to, up to a blank line
+// on each side, with the first and the last line that hold them. A line belongs
+// to the item above it when it is indented under it; one that is not may speak of
+// the whole list.
+func listBlock(part string, from, to int) (lines []listLine, first, last int) {
+	start := 0
+	if i := strings.LastIndex(part[:from], "\n\n"); i >= 0 {
+		start = i + 2
+	}
+	end := len(part)
+	if i := strings.Index(part[to:], "\n\n"); i >= 0 {
+		end = to + i
+	}
+	at, item := 0, -1
+	for i, text := range strings.Split(part[start:end], "\n") {
+		l := listLine{text: text, start: at, end: at + len(text), indent: len(text) - len(strings.TrimLeft(text, " "))}
+		if m := itemRe.FindStringSubmatch(text); m != nil {
+			l.marker = strings.Map(func(r rune) rune {
+				if unicode.IsDigit(r) {
+					return -1
+				}
+				return r
+			}, m[1]) + " "
+			item = i
+		} else if item >= 0 && l.indent < lines[item].indent+2 {
+			item = -1
+		}
+		l.item = item
+		if start+at <= from {
 			first = i
 		}
-		if offset < to {
+		if start+at < to {
 			last = i
 		}
-		offset += len(l) + 1
+		at += len(text) + 1
+		lines = append(lines, l)
 	}
-	blank := func(i int) bool { return strings.TrimSpace(lines[i]) == "" }
-	indent := func(i int) int { return len(lines[i]) - len(strings.TrimLeft(lines[i], " ")) }
-	top, list := first, -1
-	for ; top >= 0 && !blank(top); top-- {
-		if itemRe.MatchString(lines[top]) {
-			list = top
-		}
-	}
-	if list < 0 {
-		return "", "", false
-	}
-	top++
-	for !itemRe.MatchString(lines[first]) {
-		first--
-	}
-	last++
-	for last < len(lines) && !blank(last) && !itemRe.MatchString(lines[last]) {
-		last++
-	}
+	return lines, first, last
+}
 
-	keep := make([]bool, first)
-	for i, in := first-1, indent(first); i >= list; i-- {
-		if itemRe.MatchString(lines[i]) && indent(i) < in {
-			keep[i], in = true, indent(i)
+// itemContext is what the journal keeps for the bytes from..to of part when
+// they start in a list item or right under one, "" when they do not: all the
+// text up to a blank line on each side but the plain items beside it
+// (plainItem), with left for what is cut. What is in doubt is kept, so a line
+// that may turn the item round is never lost. question tells that a kept line
+// has a question mark, or that a cut one may be the end of a kept question
+// (openLead).
+func itemContext(part string, from, to int) (kept string, question bool) {
+	lines, first, last := listBlock(part, from, to)
+	own := first
+	for own >= 0 && lines[own].marker == "" {
+		own--
+	}
+	if own < 0 {
+		return "", false
+	}
+	// The item of the quote and those it is nested in: only an item beside one of
+	// these can be cut.
+	path := []listLine{lines[own]}
+	for i := own - 1; i >= 0; i-- {
+		if lines[i].marker != "" && lines[i].indent < path[len(path)-1].indent {
+			path = append(path, lines[i])
 		}
 	}
-	for i, item := list, list; i < first; i++ {
-		if itemRe.MatchString(lines[i]) {
-			item = i
-		} else {
-			keep[i] = keep[item] || indent(i) <= indent(item)
+	cut := make([]bool, len(lines))
+	for i, l := range lines {
+		switch {
+		case l.item == i:
+			cut[i] = i != own && lines[last].item != i && (i < first || i > last) &&
+				slices.ContainsFunc(path, l.beside) && plainItem(lines, i)
+		case l.item >= 0:
+			cut[i] = cut[l.item]
 		}
 	}
 	var said []string
-	open := false
-	if top < list {
-		lead := strings.Join(lines[top:list], "\n")
-		start := len(lead) - len(strings.TrimLeft(lines[list-1], " "))
-		all := sentences(lead)
-		a := len(all) - 1
-		for all[a].start > start {
-			a--
-		}
-		said = append(said, lead[all[a].start:])
-		open = !strings.ContainsAny(lead[len(strings.TrimRight(lead, " .!")):], ".!")
-	}
-	for i := list; i < first; i++ {
+	for i, l := range lines {
 		switch {
-		case keep[i]:
-			said = append(said, lines[i])
-		case len(said) > 0 && said[len(said)-1] != left:
+		case !cut[i]:
+			said = append(said, l.text)
+		case len(said) == 0 || said[len(said)-1] != left:
 			said = append(said, left)
 		}
 	}
-	own = journalLine(strings.Join(append(said, lines[first:last]...), " "))
+	kept = journalLine(strings.Join(said, " "))
+	return kept, isQuestion(kept) || openLead(lines, cut)
+}
 
-	end := last
-	for i := last; open && i < len(lines) && !blank(i); i++ {
-		if itemRe.MatchString(lines[i]) {
-			last = i
-		}
-		end = i + 1
+// beside reports whether two items are of one list: the same indent and the same
+// kind of marker.
+func (l listLine) beside(o listLine) bool {
+	return l.marker != "" && l.marker == o.marker && l.indent == o.indent
+}
+
+// itemEnd is the line after the item that starts at i, without the items under
+// it.
+func itemEnd(lines []listLine, i int) int {
+	end := i + 1
+	for end < len(lines) && lines[end].item == i {
+		end++
 	}
-	return own, own, isQuestion(own) || isQuestion(strings.Join(lines[last:end], " "))
+	return end
+}
+
+// heading reports whether a line of the item that starts at i ends in a colon,
+// marks after it aside.
+func heading(lines []listLine, i int) bool {
+	return slices.ContainsFunc(lines[i:itemEnd(lines, i)], func(l listLine) bool {
+		return strings.ContainsAny(l.text[len(strings.TrimRightFunc(l.text, func(r rune) bool { return !wordRune(r) })):], ":：")
+	})
+}
+
+// plainItem reports whether the item that starts at i says nothing of others: it
+// is no heading, no other list follows under it, and the next line does not go
+// on with its sentence.
+func plainItem(lines []listLine, i int) bool {
+	if heading(lines, i) {
+		return false
+	}
+	end := itemEnd(lines, i)
+	if end == len(lines) {
+		return true
+	}
+	next := lines[end]
+	if next.marker != "" {
+		return next.indent < lines[i].indent || next.beside(lines[i])
+	}
+	r, _ := utf8.DecodeRuneInString(strings.TrimLeftFunc(next.text, func(r rune) bool { return !wordRune(r) }))
+	return !unicode.IsLower(r)
+}
+
+// openLead reports whether a question in a cut item may be that of a kept line
+// before it: "Should we", or "Do these:", over a list whose last item ends in a
+// question mark. A lead is the last line before an item that is not in one, is a
+// heading or has the item under it; it is open when it ends no sentence. A list
+// ends where no plain item follows, so each lead's own list counts.
+func openLead(lines []listLine, cut []bool) bool {
+	texts := make([]string, len(lines))
+	for i, l := range lines {
+		texts[i] = l.text
+	}
+	starts := sentences(strings.Join(texts, "\n"))
+	ends := func(i int) bool { // whether line i ends a sentence
+		return slices.ContainsFunc(starts, func(s sentence) bool {
+			return s.start > lines[i].end && s.start <= lines[i+1].start+lines[i+1].indent
+		})
+	}
+	open := func(i, asked int) bool { // whether line i is an open lead of the item at asked
+		if cut[i] || lines[i+1].marker == "" || ends(i) {
+			return false
+		}
+		in := lines[i].item
+		if in < 0 || heading(lines, in) {
+			return true
+		}
+		lead, item := lines[in], lines[asked]
+		return item.indent > lead.indent || item.indent == lead.indent && !item.beside(lead)
+	}
+	for asked := range lines {
+		if !cut[asked] || lines[asked].item != asked {
+			continue
+		}
+		end := itemEnd(lines, asked)
+		if !isQuestion(strings.Join(texts[asked:end], " ")) ||
+			end < len(lines) && lines[end].beside(lines[asked]) && !heading(lines, end) {
+			continue
+		}
+		for i := range asked {
+			if open(i, asked) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // isQuestion reports whether s holds a question mark, one inside a link or a
@@ -391,30 +509,32 @@ func journalLine(s string) string {
 	return strings.ReplaceAll(strings.Join(strings.Fields(s), " "), quoteCut, "“…”")
 }
 
-// quoteMarks are the marks that open an inline quote.
-const quoteMarks = "“«„\"`"
+// maxEmphasis is how many words in quotation marks the owner's sentence may hold
+// as the owner's own: Do "not" keep it.
+const maxEmphasis = 2
+
+// span is an inline quote: its runes from from to before to, marks included.
+type span struct{ from, to int }
 
 // cutQuotes puts quoteCut in place of each inline quote of s: "…", “…”, «…»,
-// „…“ and `…`. A mark that never closes is an ordinary character. The quotes
-// are looked for in reading order and again for each mark alone, and a word in
-// any of them is cut: an open mark that closes on one inside another quote
-// does not bare the rest of it.
+// „…“ and `…`. A mark with no pair is an ordinary character (quoteSpans). One or
+// two words in marks on a line that has others are the owner's emphasis and stay,
+// marks included.
 func cutQuotes(s string) string {
 	r := []rune(s)
-	quoted := make([]bool, len(r))
-	for _, marks := range append(strings.Split(quoteMarks, ""), quoteMarks) {
-		for i := 0; i < len(r); {
-			n := markRun(r, i)
-			end := i + n
-			if strings.ContainsRune(marks, r[i]) {
-				if e := quoteEnd(r, i, n); e > 0 {
-					end = e
-					for j := i; j < end; j++ {
-						quoted[j] = true
-					}
-				}
-			}
-			i = end
+	spans := quoteSpans(r)
+	quoted, inQuote := make([]bool, len(r)), make([]bool, len(r))
+	for _, q := range spans {
+		for i := q.from; i < q.to; i++ {
+			inQuote[i] = true
+		}
+	}
+	for _, q := range spans {
+		if emphasis(r, inQuote, q) {
+			continue
+		}
+		for i := q.from; i < q.to; i++ {
+			quoted[i] = true
 		}
 	}
 	var b strings.Builder
@@ -435,6 +555,107 @@ func cutQuotes(s string) string {
 	return b.String()
 }
 
+// emphasis reports whether q is at most maxEmphasis words of one line that has
+// a word outside any quote.
+func emphasis(r []rune, inQuote []bool, q span) bool {
+	text := string(r[q.from:q.to])
+	if strings.ContainsAny(text, "\n"+blockCut) || len(strings.Fields(sessionfeed.NormalizeQuote(text))) > maxEmphasis {
+		return false
+	}
+	from, to := q.from, q.to
+	for from > 0 && r[from-1] != '\n' {
+		from--
+	}
+	for to < len(r) && r[to] != '\n' {
+		to++
+	}
+	for i := from; i < to; i++ {
+		if !inQuote[i] && wordRune(r[i]) {
+			return true
+		}
+	}
+	return false
+}
+
+// What a quotation mark may do where it stands.
+type markSide int
+
+const (
+	noMark markSide = iota
+	opensQuote
+	closesQuote
+	eitherSide
+)
+
+// quoteSpans pairs the quotation marks of r, each kind alone: a closing mark
+// takes the nearest open one of its kind, and a mark left without a pair counts
+// for nothing, so an unclosed quote hides no word of the owner's.
+func quoteSpans(r []rune) []span {
+	var out []span
+	open := map[string][]int{} // where the open marks of a kind stand
+	german := func(i int) bool { return r[i] == '„' }
+	for i, n := 0, 0; i < len(r); i += n {
+		n = markRun(r, i)
+		kind, side := quoteMark(r, i, n)
+		if side == noMark {
+			continue
+		}
+		stack := open[kind]
+		if r[i] == '“' && side == eitherSide && !slices.ContainsFunc(stack, german) {
+			side = opensQuote // “ closes „ and only seldom another “
+		}
+		switch {
+		case len(stack) > 0 && side != opensQuote:
+			out = append(out, span{stack[len(stack)-1], i + n})
+			open[kind] = stack[:len(stack)-1]
+		case side != closesQuote || r[i] == '“':
+			open[kind] = append(stack, i)
+		}
+	}
+	return out
+}
+
+// quoteMark is the kind of the mark of n runes at i, one for the marks that pair
+// with each other, and what it may do there.
+func quoteMark(r []rune, i, n int) (kind string, side markSide) {
+	switch r[i] {
+	case '„':
+		return "“", opensQuote
+	case '”':
+		return "“", closesQuote
+	case '«':
+		return "«", opensQuote
+	case '»':
+		return "«", closesQuote
+	case '“', '"', '`':
+		side = sideOf(r, i, n)
+		if r[i] == '`' && side == eitherSide && wordAt(r, i-1) {
+			side = noMark // an apostrophe typed as a backtick
+		}
+		return string(r[i : i+n]), side
+	}
+	return "", noMark
+}
+
+// sideOf tells by the runes around the mark of n runes at i whether it opens a
+// quote (a space before it, a word after it), closes one or may do either.
+func sideOf(r []rune, i, n int) markSide {
+	const opening = "([{<“«„\"`'‘"
+	atStart := i == 0 || unicode.IsSpace(r[i-1])
+	next := ' '
+	if i+n < len(r) {
+		next = r[i+n]
+	}
+	switch {
+	case (atStart || strings.ContainsRune(opening+"-–—/", r[i-1])) &&
+		!unicode.IsSpace(next) && !strings.ContainsRune(".,;:!?…)]}>”»", next):
+		return opensQuote
+	case !atStart && !wordRune(next):
+		return closesQuote
+	}
+	return eitherSide
+}
+
 // markRun is how many runes the mark at i has: a run of backticks is one mark.
 func markRun(r []rune, i int) int {
 	n := 1
@@ -444,72 +665,7 @@ func markRun(r []rune, i int) int {
 	return n
 }
 
-// quoteEnd is the index after the inline quote that the mark of n runes at i
-// opens, 0 when it opens none.
-func quoteEnd(r []rune, i, n int) int {
-	switch r[i] {
-	case '“':
-		return pairEnd(r, i, "”")
-	case '«':
-		return pairEnd(r, i, "»")
-	case '„':
-		return pairEnd(r, i, "“”")
-	case '"', '`':
-		return sameMarkEnd(r, i, n)
-	}
-	return 0
-}
-
-// pairEnd is the index after the mark that closes the one at i, past nested
-// pairs of the same kind; with an inner mark left open, after the last closing
-// one.
-func pairEnd(r []rune, i int, closing string) int {
-	depth, last := 0, 0
-	for j := i; j < len(r); j++ {
-		switch {
-		case r[j] == r[i]:
-			depth++
-		case strings.ContainsRune(closing, r[j]):
-			last = j + 1
-			if depth--; depth == 0 {
-				return last
-			}
-		}
-	}
-	return last
-}
-
-// sameMarkEnd is quoteEnd for a mark that closes with itself. One right after
-// a word opens nothing (5", an apostrophe typed as a backtick), but a straight
-// one between two words does. It closes at the next mark that stands at the
-// end of a word, past nested straight pairs; with an inner one left open, after
-// the last such mark; with none, at the next mark.
-func sameMarkEnd(r []rune, i, n int) int {
-	wordAt := func(j int) bool { return j >= 0 && j < len(r) && wordRune(r[j]) }
-	if wordAt(i-1) && (r[i] == '`' || !wordAt(i+n)) {
-		return 0
-	}
-	depth, first, last := 1, 0, 0
-	for j := i + n; j < len(r); j += markRun(r, j) {
-		m := markRun(r, j)
-		if r[j] != r[i] || m != n {
-			continue
-		}
-		switch {
-		case !unicode.IsSpace(r[j-1]) && !wordAt(j+m):
-			last = j + m
-			if depth--; depth == 0 {
-				return last
-			}
-		case r[j] == '"' && !wordAt(j-1) && wordAt(j+m):
-			depth++
-		}
-		if first == 0 {
-			first = j + m
-		}
-	}
-	return max(first, last)
-}
+func wordAt(r []rune, i int) bool { return i >= 0 && i < len(r) && wordRune(r[i]) }
 
 func wordRune(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
 

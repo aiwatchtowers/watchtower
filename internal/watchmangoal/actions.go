@@ -352,7 +352,8 @@ func cleanDecision(in *decisionRecordInput) error {
 var (
 	errNotOwnersTurn = &tools.ValidationError{Msg: "a decision is recorded only in the owner's own turn"}
 	errNotOwnerWords = &tools.ValidationError{Msg: "owner_quote is not in the owner's own words of this message: " +
-		"copy them exactly, without words in quotation marks, backticks or quoted lines (a paste is not detected and counts as the owner's text)"}
+		"copy them exactly, without words in quotation marks, backticks or quoted lines (a paste is not detected and counts as the owner's text), " +
+		"or ask the owner to restate the decision alone in one message"}
 	errShortQuote = &tools.ValidationError{Msg: "owner_quote is only a piece of the owner's message: " +
 		"quote at least 3 words in a row, or the whole message"}
 	errLiveSlackDecision = &tools.ValidationError{Msg: "this chat holds Live Slack answers, which are not kept, " +
