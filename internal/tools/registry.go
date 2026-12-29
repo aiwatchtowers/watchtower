@@ -199,8 +199,8 @@ type Binding struct {
 	// owner's later Apply does not need it.
 	AskOnly bool
 	// CardOnly, when set, is AskOnly for the tools it answers true for: a
-	// Watchman check-in turn's goal and instruction writes and its board
-	// writes (orchestrator.CheckinCardOnly). Not persisted, like AskOnly.
+	// Watchman check-in turn's goal and instruction writes
+	// (orchestrator.CheckinCardOnly). Not persisted, like AskOnly.
 	CardOnly func(tool string) bool
 	// ReadGate, when set, is asked before a read tool runs: an error refuses
 	// the call, and ListFor leaves the tool out. A Watchman check-in turn sets
@@ -1327,7 +1327,7 @@ func directApplyGate(t *Tool, b Binding) error {
 // this call only; the stored trust row is not consulted or changed. An
 // AlwaysAsk tool is ask on the same grounds as External, and so is every
 // call of an AskOnly binding and every call the binding's CardOnly names (a
-// Watchman check-in's goal, instruction and board writes). Otherwise the row
+// Watchman check-in's goal and instruction writes). Otherwise the row
 // for the binding's own surface decides: an execute set for another surface
 // does not apply here. The automation surface has its own order
 // (resolveAutomationTrust); auto reports that an automation grant decided.

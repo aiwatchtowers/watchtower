@@ -1,0 +1,227 @@
+package tools
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"strings"
+
+	"watchtower/internal/db"
+	"watchtower/internal/watchman"
+)
+
+// The board writes of a Watchman goal chat (spec
+// 2026-12-29-watchman-manager-design §3.4): create_targets and update_target
+// on SurfaceWatchman reach the goal's target and what is under it, and finish
+// nothing. The checks run in Scope and again in the write transaction, so what
+// the owner did in between wins. Another surface's binding passes them all.
+
+// limitReasons are the hard limits of watchman.TextLimit as a refusal names
+// them.
+var limitReasons = map[watchman.HardLimit]string{
+	watchman.LimitMainRef:    "a push or rebase onto main",
+	watchman.LimitForcePush:  "a force push",
+	watchman.LimitRelease:    "a release",
+	watchman.LimitTag:        "a tag",
+	watchman.LimitTestFlight: "a TestFlight upload",
+	watchman.LimitOutward:    "a message outside the workbench",
+}
+
+// CheckHardLimit refuses text that names a hard limit's act, by the list the
+// twin parks an ask by (WATCHMAN-01): no Watchman chat tool passes what the
+// twin would not.
+func CheckHardLimit(text string) error {
+	l, ok := watchman.TextLimit(text)
+	if !ok {
+		return nil
+	}
+	reason := limitReasons[l]
+	if reason == "" { // a new row of the list still refuses
+		reason = string(l)
+	}
+	return &ValidationError{Msg: "hard limit: " + reason + "; this is the owner's"}
+}
+
+func checkHardLimits(texts ...string) error {
+	for _, text := range texts {
+		if err := CheckHardLimit(text); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkGoalCreate is what a goal chat's create_targets may do: every parent is
+// under its goal, no text names an owner's act, and a check-in adds nothing
+// under a closed target, which a new open child would reopen.
+func checkGoalCreate(ctx context.Context, q db.Querier, b Binding, a createTargetsArgs) error {
+	if b.Surface != SurfaceWatchman {
+		return nil
+	}
+	if err := goalWrites(ctx, q, b); err != nil {
+		return err
+	}
+	if err := checkHardLimits(a.Reason); err != nil {
+		return err
+	}
+	for _, it := range a.Items {
+		if err := checkHardLimits(it.Text, it.Intent); err != nil {
+			return err
+		}
+		if it.ParentKey != "" {
+			continue
+		}
+		parent := it.ParentID
+		if parent == 0 {
+			parent = b.GoalTargetID
+		}
+		if err := goalParent(ctx, q, b, parent); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// underChatGoal puts every input with no parent under the chat's goal.
+func underChatGoal(goal int64, inputs []db.WorkbenchTargetInput) {
+	for i := range inputs {
+		if !inputs[i].ParentID.Valid && inputs[i].BatchParent == 0 {
+			inputs[i].ParentID = sql.NullInt64{Int64: goal, Valid: true}
+		}
+	}
+}
+
+// checkGoalUpdate is what a goal chat's update_target may do to t, read before
+// the call's checks: t and its new parent are under the goal, it finishes
+// nothing, no text names an owner's act, and nobody changed t since it was
+// read. A check-in leaves the owner's last word on t's status, block and
+// column alone.
+func checkGoalUpdate(ctx context.Context, q db.Querier, b Binding, t *db.Target, a updateTargetArgs, move *columnMove) error {
+	if b.Surface != SurfaceWatchman {
+		return nil
+	}
+	texts := []string{a.Reason, a.Text, a.Intent}
+	if a.Blocked != nil {
+		texts = append(texts, a.Blocked.Step, a.Blocked.Why)
+	}
+	if err := checkHardLimits(texts...); err != nil {
+		return err
+	}
+	if finishes(t, a, move) {
+		return &ValidationError{Msg: "Watchman cannot finish a task; its session or its merge does"}
+	}
+	if err := goalWrites(ctx, q, b); err != nil {
+		return err
+	}
+	if err := underGoal(ctx, q, b, int64(t.ID)); err != nil {
+		return err
+	}
+	if a.ParentID != nil {
+		if *a.ParentID == 0 {
+			return &ValidationError{Msg: fmt.Sprintf("target #%d stays under this goal; parent_id 0 would take it out", t.ID)}
+		}
+		if err := goalParent(ctx, q, b, *a.ParentID); err != nil {
+			return err
+		}
+	}
+	if b.Unattended {
+		if err := ownerWordStands(ctx, q, t, a); err != nil {
+			return err
+		}
+	}
+	return unchangedSince(ctx, q, t)
+}
+
+// finishes reports whether the update closes t or calls it complete.
+func finishes(t *db.Target, a updateTargetArgs, move *columnMove) bool {
+	closed := func(status string) bool { return status == "done" || status == "dismissed" }
+	return closed(a.Status) || move != nil && closed(move.status) && (move.status != t.Status || strings.TrimSpace(deref(a.Column)) != "") ||
+		a.Progress != nil && *a.Progress >= 1
+}
+
+// goalWrites refuses a goal chat with no goal, and a check-in whose goal the
+// owner took back.
+func goalWrites(ctx context.Context, q db.Querier, b Binding) error {
+	if b.GoalTargetID <= 0 {
+		return &ValidationError{Msg: "this chat has no goal; it writes nothing on the board"}
+	}
+	if !b.Unattended {
+		return nil
+	}
+	armed, err := db.WatchmanGoalArmed(ctx, q, b.GoalTargetID)
+	if err != nil {
+		return fmt.Errorf("reading whether the goal is handed to Watchman: %w", err)
+	}
+	if !armed {
+		return &ValidationError{Msg: fmt.Sprintf("goal #%d is not handed to Watchman; report it", b.GoalTargetID)}
+	}
+	return nil
+}
+
+func underGoal(ctx context.Context, q db.Querier, b Binding, target int64) error {
+	in, err := db.InTicketSubtreeOn(ctx, q, b.WorkbenchID, b.GoalTargetID, target)
+	if err != nil {
+		return err //nolint:wrapcheck // names both targets
+	}
+	if !in {
+		return &ValidationError{Msg: fmt.Sprintf("target #%d is not under this goal", target)}
+	}
+	return nil
+}
+
+// goalParent checks a target something goes under.
+func goalParent(ctx context.Context, q db.Querier, b Binding, parent int64) error {
+	if err := underGoal(ctx, q, b, parent); err != nil || !b.Unattended {
+		return err
+	}
+	var status string
+	if err := q.QueryRowContext(ctx, `SELECT status FROM targets WHERE id = ?`, parent).Scan(&status); err != nil {
+		return fmt.Errorf("reading target %d: %w", parent, err)
+	}
+	if status == "done" || status == "dismissed" {
+		return &ValidationError{Msg: fmt.Sprintf("target #%d is %s; report it", parent, status)}
+	}
+	return nil
+}
+
+// ownerWordStands refuses a check-in's change of status, block or column where
+// the owner had the last word: t's last move is his, or he took a block off it
+// (db.PlanReleased's mark, which outlives later moves). A column move within
+// one status leaves no trace of who made it, so a check-in makes none.
+func ownerWordStands(ctx context.Context, q db.Querier, t *db.Target, a updateTargetArgs) error {
+	if a.Column != nil {
+		return &ValidationError{Msg: "a check-in gives a status, not a column; the columns are the owner's"}
+	}
+	if a.Status == "" && a.Blocked == nil && !a.clearBlocked {
+		return nil
+	}
+	var moved, released bool
+	if err := q.QueryRowContext(ctx, `SELECT
+			COALESCE((SELECT actor = ? AND from_status IS NOT NULL FROM target_status_history WHERE target_id = t.id ORDER BY id DESC LIMIT 1), 0),
+			blocked_by_plan = 0 AND blocked_plan_line != '' AND blocked_who = ''
+		FROM targets t WHERE id = ?`, db.ActorOwner, t.ID).Scan(&moved, &released); err != nil {
+		return fmt.Errorf("reading who moved target %d: %w", t.ID, err)
+	}
+	if moved {
+		return &ValidationError{Msg: fmt.Sprintf("the owner moved target #%d last; its status is his, report it", t.ID)}
+	}
+	if released && a.Blocked != nil {
+		return &ValidationError{Msg: fmt.Sprintf("the owner took the block off target #%d; report it", t.ID)}
+	}
+	return nil
+}
+
+// unchangedSince refuses the write when t is not as it was read: the update
+// writes the title and the intent together and judges the status by that read.
+func unchangedSince(ctx context.Context, q db.Querier, t *db.Target) error {
+	var status, text, intent, priority string
+	var parent sql.NullInt64
+	if err := q.QueryRowContext(ctx, `SELECT status, text, intent, priority, parent_id FROM targets WHERE id = ?`, t.ID).
+		Scan(&status, &text, &intent, &priority, &parent); err != nil {
+		return fmt.Errorf("reading target %d: %w", t.ID, err)
+	}
+	if status != t.Status || text != t.Text || intent != t.Intent || priority != t.Priority || parent != t.ParentID {
+		return &ValidationError{Msg: fmt.Sprintf("target #%d changed during this call; read it again", t.ID)}
+	}
+	return nil
+}

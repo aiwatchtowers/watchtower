@@ -15,12 +15,18 @@ import (
 
 // CheckinActs are the writes a check-in turn runs under the owner's trust in
 // each (spec 2026-12-29-watchman-manager §2.2): on sessions and targets handed
-// to Watchman only (goalScope, goalStart). The two board writes are cards for
-// now (CheckinCardOnly).
+// to Watchman only (goalScope, goalStart), and on the board under the goal
+// only (tools.checkGoalCreate, checkGoalUpdate).
 var CheckinActs = []string{
 	"message_session", "watchman_agent_line", "restart_session", "stop_session", "start_project_session",
-	"answer_ask", "close_session", "watchman_channel_post", "create_targets", "update_target",
+	"answer_ask", "close_session", "watchman_channel_post", createTargetsTool, updateTargetTool,
 }
+
+// The board writes (tools.NewCreateTargets, NewUpdateTarget).
+const (
+	createTargetsTool = "create_targets"
+	updateTargetTool  = "update_target"
+)
 
 // CheckinCards are the writes a check-in only files as cards, whatever the
 // owner's trust (CardOnly).
@@ -61,12 +67,66 @@ func CheckinGate(a Access, d *db.DB, turnID string) func(tool string, args json.
 
 // CheckinAdmit is a check-in turn's Binding.AdmitTx: CheckinGate's limits read
 // again in the transaction that inserts the write's row (id), so of two calls
-// at once, in one process or two, only one takes the last place. A limit on
-// what the turn wrote before belongs here.
+// at once, in one process or two, only one takes the last place; and one call
+// per CheckinSubject, so the rerun of a slot (the same turn id) writes nothing
+// twice.
 func CheckinAdmit(turnID string) func(tx *sql.Tx, id int64, tool string, args json.RawMessage) error {
-	return func(tx *sql.Tx, id int64, _ string, _ json.RawMessage) error {
-		return checkinBudgetLeft(tx, turnID, id)
+	return func(tx *sql.Tx, id int64, tool string, args json.RawMessage) error {
+		if err := checkinBudgetLeft(tx, turnID, id); err != nil {
+			return err
+		}
+		return checkinNotDone(tx, turnID, id, tool, args)
 	}
+}
+
+// CheckinSubject is what a check-in's call of tool is about, for the rule of
+// one call per slot, tool and subject (spec 2026-12-29-watchman-manager §2.5):
+// the goal for create_targets, the target for update_target; "" = a tool the
+// rule does not hold.
+func CheckinSubject(tool string, args json.RawMessage) string {
+	switch tool {
+	case createTargetsTool:
+		return "goal"
+	case updateTargetTool:
+		var a struct {
+			TargetID int64 `json:"target_id"`
+		}
+		if json.Unmarshal(args, &a) == nil {
+			return fmt.Sprintf("target:%d", a.TargetID)
+		}
+	}
+	return ""
+}
+
+// checkinNotDone refuses a call whose tool and subject another row of the turn
+// has: applied, on its way, or interrupted, since it may have written. A
+// refused or failed one may be repeated.
+func checkinNotDone(tx *sql.Tx, turnID string, id int64, tool string, args json.RawMessage) error {
+	subject := CheckinSubject(tool, args)
+	if subject == "" {
+		return nil
+	}
+	rows, err := tx.Query(`SELECT args_json, CASE WHEN status = 'failed' THEN error WHEN status = 'applied' THEN result_json ELSE status END
+		FROM agent_actions WHERE turn_id = ? AND tool = ? AND id <> ?
+			AND (status IN ('pending', 'approved', 'executing', 'applied') OR (status = 'failed' AND error = ?)) ORDER BY id`,
+		turnID, tool, id, InterruptedReason)
+	if err != nil {
+		return fmt.Errorf("reading what this check-in did: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var before, outcome string
+		if err := rows.Scan(&before, &outcome); err != nil {
+			return fmt.Errorf("reading what this check-in did: %w", err)
+		}
+		if CheckinSubject(tool, json.RawMessage(before)) == subject {
+			return &tools.ValidationError{Msg: "already done in this check-in: " + outcome}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("reading what this check-in did: %w", err)
+	}
+	return nil
 }
 
 // checkinBudgetLeft is ErrCheckinBudget once the turn has made CheckinBudget
@@ -85,16 +145,8 @@ func checkinBudgetLeft(q interface {
 	return nil
 }
 
-// CheckinCardOnly is a check-in turn's Binding.CardOnly: Access.CardOnly, and
-// the board writes until their scope holds them to the goal's own tree
-// (plan Task 16). Today it checks the workbench alone, so the owner's trust
-// would let a check-in write anywhere on the board.
-func CheckinCardOnly(a Access) func(tool string) bool {
-	return func(tool string) bool {
-		return a.CardOnly(tool) ||
-			a.Origin == OriginWatchman && (tool == "create_targets" || tool == "update_target")
-	}
-}
+// CheckinCardOnly is a check-in turn's Binding.CardOnly.
+func CheckinCardOnly(a Access) func(tool string) bool { return a.CardOnly }
 
 // CheckinReadGate is a check-in turn's Binding.ReadGate: it reads no
 // knowledge, so a page somebody else wrote cannot steer a turn that acts

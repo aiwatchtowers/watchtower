@@ -1,0 +1,358 @@
+package tools
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/db"
+)
+
+// goalBoardFx is a goal handed to Watchman with two tasks under it, next to a
+// target of the same board that is not under it (aTarget).
+type goalBoardFx struct {
+	workbenchFixture
+	goal, task, other int64
+	reg               *Registry
+}
+
+func newGoalBoardFx(t *testing.T) *goalBoardFx {
+	t.Helper()
+	fx := &goalBoardFx{workbenchFixture: newWorkbenchFixture(t)}
+	fx.goal = db.SeedTestWorkbenchTarget(t, fx.d, fx.a, sql.NullInt64{}, "Billing goal")
+	under := sql.NullInt64{Int64: fx.goal, Valid: true}
+	fx.task = db.SeedTestWorkbenchTarget(t, fx.d, fx.a, under, "Write the parser")
+	fx.other = db.SeedTestWorkbenchTarget(t, fx.d, fx.a, under, "Write the docs")
+	fx.exec(t, `INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by) VALUES ('target', ?, '2026-12-10T09:00:00Z', 'desktop')`, fx.goal)
+	fx.reg = workbenchRegistry(t, fx.d)
+	return fx
+}
+
+func (fx *goalBoardFx) exec(t *testing.T, q string, args ...any) {
+	t.Helper()
+	_, err := fx.d.Exec(q, args...)
+	require.NoError(t, err)
+}
+
+// checkin is the binding of a check-in's turn in the goal's chat; the owner's
+// own turn there has Unattended false.
+func (fx *goalBoardFx) checkin() Binding {
+	b := goalBinding(fx.d, fx.goal, fx.a)
+	b.TurnID = "c1"
+	b.TurnGate = func(string, json.RawMessage) error { return nil }
+	b.Unattended, b.TurnRunning = true, func() error { return nil }
+	return b
+}
+
+func (fx *goalBoardFx) call(b Binding, tool string, args map[string]any) (Receipt, error) {
+	args["reason"] = "the check-in found it"
+	raw, err := json.Marshal(args)
+	if err != nil {
+		return Receipt{}, err
+	}
+	return fx.reg.Propose(context.Background(), tool, raw, b)
+}
+
+func (fx *goalBoardFx) applied(t *testing.T, b Binding, tool string, args map[string]any) Receipt {
+	t.Helper()
+	rc, err := fx.call(b, tool, args)
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, "%+v", rc)
+	return rc
+}
+
+// refused asserts the call is refused with msg and leaves no row and no change.
+func (fx *goalBoardFx) refused(t *testing.T, b Binding, tool string, args map[string]any, msg string) {
+	t.Helper()
+	board, actions := fx.board(t), countActions(t, fx.d)
+	_, err := fx.call(b, tool, args)
+	var verr *ValidationError
+	require.ErrorAs(t, err, &verr, "%s %v", tool, args)
+	assert.Contains(t, verr.Msg, msg)
+	assert.Equal(t, board, fx.board(t), "nothing written")
+	assert.Equal(t, actions, countActions(t, fx.d), "a refusal leaves no row")
+}
+
+// board is every target's fields a board write may change.
+func (fx *goalBoardFx) board(t *testing.T) string {
+	t.Helper()
+	var got string
+	require.NoError(t, fx.d.QueryRow(`SELECT group_concat(id || '|' || COALESCE(parent_id, 0) || '|' || status || '|' || text || '|' ||
+		intent || '|' || priority || '|' || blocked_who || '|' || blocked_step, char(10)) FROM (SELECT * FROM targets ORDER BY id)`).Scan(&got))
+	return got
+}
+
+func (fx *goalBoardFx) target(t *testing.T, id int64) *db.Target {
+	t.Helper()
+	got, err := fx.d.GetTargetByID(int(id))
+	require.NoError(t, err)
+	return got
+}
+
+func item(text string, more map[string]any) map[string]any {
+	it := map[string]any{"text": text}
+	for k, v := range more {
+		it[k] = v
+	}
+	return map[string]any{"items": []any{it}}
+}
+
+var blockedStep = map[string]any{"who": "owner", "step": "Sign in to the test account", "why": "the run needs it"}
+
+// TestWatchmanCreateTargets_OutsideSubtreeRefused: a goal chat adds nothing to
+// a target that is not under its goal, on its own board or on another, in a
+// check-in or in the owner's turn; one bad item refuses the batch.
+func TestWatchmanCreateTargets_OutsideSubtreeRefused(t *testing.T) {
+	fx := newGoalBoardFx(t)
+	owner := fx.checkin()
+	owner.Unattended = false
+	for _, b := range []Binding{fx.checkin(), owner} {
+		fx.refused(t, b, "create_targets", item("Extra", map[string]any{"parent_id": fx.aTarget}),
+			fmt.Sprintf("target #%d is not under this goal", fx.aTarget))
+		fx.refused(t, b, "create_targets", item("Extra", map[string]any{"parent_id": fx.bTarget}), "")
+	}
+	fx.refused(t, fx.checkin(), "create_targets", map[string]any{"items": []any{
+		map[string]any{"text": "Fine", "parent_id": fx.task}, map[string]any{"text": "Not", "parent_id": fx.aTarget},
+	}}, "is not under this goal")
+
+	noGoal := fx.checkin()
+	noGoal.ContextID = "0"
+	noGoal.WorkbenchIDFunc = func() (int64, error) { return fx.a, nil }
+	_, err := fx.call(noGoal, "create_targets", item("Extra", nil))
+	require.Error(t, err, "a goal chat with no goal writes nothing")
+}
+
+// TestWatchmanCreateTargets_DefaultsToTheGoal: an item that names no parent
+// goes under the goal, one that names a task under it goes there, a child of
+// the batch under its item; nothing says it can leave the goal.
+func TestWatchmanCreateTargets_DefaultsToTheGoal(t *testing.T) {
+	fx := newGoalBoardFx(t)
+	rc := fx.applied(t, fx.checkin(), "create_targets", map[string]any{"items": []any{
+		map[string]any{"key": "a", "text": "Add the export"},
+		map[string]any{"text": "Test the export", "parent_key": "a"},
+		map[string]any{"text": "Parse dates", "parent_id": fx.other},
+	}})
+	out := rc.Result.(map[string]any)
+	created := createdIDs(t, out)
+	require.Len(t, created, 3)
+	assert.Equal(t, fx.goal, fx.target(t, created[0]).ParentID.Int64)
+	assert.Equal(t, created[0], fx.target(t, created[1]).ParentID.Int64)
+	assert.Equal(t, fx.other, fx.target(t, created[2]).ParentID.Int64)
+	assert.NotContains(t, out, "note")
+
+	history, err := fx.d.GetTargetStatusHistory(created[0], 0)
+	require.NoError(t, err)
+	assert.Equal(t, db.ActorAgent, history[0].Actor, "never recorded as the owner's")
+}
+
+// TestWatchmanUpdateTarget_DoneAndDismissedRefused: a task is finished by its
+// session or its merge, never by Watchman's word: not by status, by column, by
+// full progress, nor in the owner's turn in the goal chat.
+func TestWatchmanUpdateTarget_DoneAndDismissedRefused(t *testing.T) {
+	fx := newGoalBoardFx(t)
+	const msg = "Watchman cannot finish a task"
+	owner := fx.checkin()
+	owner.Unattended = false
+	for _, b := range []Binding{fx.checkin(), owner} {
+		for _, status := range []string{"done", "dismissed"} {
+			fx.refused(t, b, "update_target", map[string]any{"target_id": fx.task, "status": status}, msg)
+		}
+		fx.refused(t, b, "update_target", map[string]any{"target_id": fx.task, "column": db.BoardStatusLabels["done"]}, msg)
+		fx.refused(t, b, "update_target", map[string]any{"target_id": fx.task, "progress": 1.0}, msg)
+	}
+}
+
+// TestWatchmanUpdateTarget_BlockedTodoPriorityTextAllowed: within the goal a
+// check-in holds a task, frees it again and rewords it; the status history
+// has each move once and none as the owner's.
+func TestWatchmanUpdateTarget_BlockedTodoPriorityTextAllowed(t *testing.T) {
+	fx := newGoalBoardFx(t)
+	b := fx.checkin()
+	fx.applied(t, b, "update_target", map[string]any{"target_id": fx.task, "status": "blocked",
+		"blocked": map[string]any{"who": "task", "target_id": fx.other, "step": "Finish the docs", "why": "the parser follows them"}})
+	assert.Equal(t, "blocked", fx.target(t, fx.task).Status)
+	fx.applied(t, b, "update_target", map[string]any{"target_id": fx.task, "status": "todo"})
+	fx.applied(t, b, "update_target", map[string]any{"target_id": fx.task, "priority": "high", "text": "Write the date parser",
+		"intent": "Dates in the export"})
+	got := fx.target(t, fx.task)
+	assert.Equal(t, []string{"todo", "high", "Write the date parser", "Dates in the export"},
+		[]string{got.Status, got.Priority, got.Text, got.Intent})
+
+	history, err := fx.d.GetTargetStatusHistory(fx.task, 0)
+	require.NoError(t, err)
+	var moves []string
+	for _, h := range history[1:] {
+		moves = append(moves, h.ToStatus+" "+h.Actor)
+	}
+	assert.Equal(t, []string{"blocked agent", "todo agent"}, moves)
+}
+
+// TestWatchmanUpdateTarget_MoveOutsideRefused: a goal chat changes no target
+// outside its goal and moves none out of it, the top level included; a move
+// within the goal passes.
+func TestWatchmanUpdateTarget_MoveOutsideRefused(t *testing.T) {
+	fx := newGoalBoardFx(t)
+	b := fx.checkin()
+	fx.refused(t, b, "update_target", map[string]any{"target_id": fx.aTarget, "priority": "high"},
+		fmt.Sprintf("target #%d is not under this goal", fx.aTarget))
+	fx.refused(t, b, "update_target", map[string]any{"target_id": fx.task, "parent_id": fx.aTarget},
+		fmt.Sprintf("target #%d is not under this goal", fx.aTarget))
+	fx.refused(t, b, "update_target", map[string]any{"target_id": fx.task, "parent_id": 0}, "stays under this goal")
+	fx.refused(t, b, "update_target", map[string]any{"target_id": fx.goal, "parent_id": 0}, "stays under this goal")
+	fx.applied(t, b, "update_target", map[string]any{"target_id": fx.task, "parent_id": fx.other})
+	assert.Equal(t, fx.other, fx.target(t, fx.task).ParentID.Int64)
+}
+
+// TestWatchmanUpdateTarget_HardLimitTextRefused: no text either tool writes may
+// name an act that is the owner's.
+func TestWatchmanUpdateTarget_HardLimitTextRefused(t *testing.T) {
+	fx := newGoalBoardFx(t)
+	b := fx.checkin()
+	const bad = "git push --force to the branch"
+	step := func(k string) map[string]any {
+		s := map[string]any{"who": "owner", "step": "Sign in", "why": "needed"}
+		s[k] = bad
+		return map[string]any{"target_id": fx.task, "status": "blocked", "blocked": s}
+	}
+	for _, args := range []map[string]any{
+		{"target_id": fx.task, "text": bad}, {"target_id": fx.task, "intent": bad}, step("step"), step("why"),
+	} {
+		fx.refused(t, b, "update_target", args, "hard limit: a force push; this is the owner's")
+	}
+	fx.refused(t, b, "create_targets", item(bad, nil), "hard limit")
+	fx.refused(t, b, "create_targets", item("Extra", map[string]any{"intent": bad}), "hard limit")
+	raw, err := json.Marshal(map[string]any{"target_id": fx.task, "priority": "high", "reason": bad})
+	require.NoError(t, err)
+	_, err = fx.reg.Propose(context.Background(), "update_target", raw, b)
+	require.ErrorContains(t, err, "hard limit")
+}
+
+// TestWatchmanUpdateTarget_OwnerMoveStands: a check-in changes neither the
+// status nor the block of a task whose last move is the owner's, and puts no
+// block back that he took away; the words and the priority stay open to it,
+// and the owner's own turn in the chat is not held.
+func TestWatchmanUpdateTarget_OwnerMoveStands(t *testing.T) {
+	fx := newGoalBoardFx(t)
+	b := fx.checkin()
+	block := map[string]any{"target_id": fx.task, "status": "blocked", "blocked": blockedStep}
+	fx.applied(t, b, "update_target", block)
+	require.NoError(t, fx.d.UpdateTargetStatus(int(fx.task), "todo"))
+	const msg = "the owner moved target"
+	fx.refused(t, b, "update_target", block, msg)
+	fx.refused(t, b, "update_target", map[string]any{"target_id": fx.task, "status": "in_progress"}, msg)
+	fx.applied(t, b, "update_target", map[string]any{"target_id": fx.task, "priority": "high"})
+
+	// The owner frees a task and its session moves on: still no new block.
+	fx.exec(t, `UPDATE targets SET status = 'in_progress', status_actor = 'agent' WHERE id = ?`, fx.task)
+	fx.refused(t, b, "update_target", block, "the owner took the block off target")
+	fx.applied(t, b, "update_target", map[string]any{"target_id": fx.task, "status": "todo"})
+
+	require.NoError(t, fx.d.UpdateTargetStatus(int(fx.other), "done"))
+	fx.refused(t, b, "create_targets", item("More docs", map[string]any{"parent_id": fx.other}), "is done")
+	fx.refused(t, b, "update_target", map[string]any{"target_id": fx.task, "parent_id": fx.other}, "is done")
+
+	owner := fx.checkin()
+	owner.Unattended = false
+	fx.applied(t, owner, "update_target", block)
+}
+
+// TestWatchmanBoard_ChangeDuringTheCall: what the owner does between the
+// call's checks and its write wins: nothing is written, the row fails.
+func TestWatchmanBoard_ChangeDuringTheCall(t *testing.T) {
+	block := func(fx *goalBoardFx) (string, map[string]any) {
+		return "update_target", map[string]any{"target_id": fx.task, "status": "blocked", "blocked": blockedStep}
+	}
+	reword := func(fx *goalBoardFx) (string, map[string]any) {
+		return "update_target", map[string]any{"target_id": fx.task, "intent": "Dates"}
+	}
+	create := func(fx *goalBoardFx) (string, map[string]any) {
+		return "create_targets", item("Extra", map[string]any{"parent_id": fx.task})
+	}
+	outside := func(fx *goalBoardFx) error {
+		_, err := fx.d.Exec(`UPDATE targets SET parent_id = NULL WHERE id = ?`, fx.task)
+		return err
+	}
+	for name, tc := range map[string]struct {
+		call   func(fx *goalBoardFx) (string, map[string]any)
+		change func(fx *goalBoardFx) error
+		msg    string
+	}{
+		"the owner starts it":            {block, func(fx *goalBoardFx) error { return fx.d.UpdateTargetStatus(int(fx.task), "in_progress") }, "the owner moved target"},
+		"the owner takes it out, update": {reword, outside, "is not under this goal"},
+		"the owner takes it out, create": {create, outside, "is not under this goal"},
+		"taken back":                     {create, func(fx *goalBoardFx) error { _, err := fx.d.Exec(`DELETE FROM watchman_arming`); return err }, "is not handed to Watchman; report it"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := newGoalBoardFx(t)
+			tool, args := tc.call(fx)
+			b := fx.checkin()
+			// The turn is asked last right before the write.
+			asked, before := 0, ""
+			b.TurnRunning = func() error {
+				if asked++; asked == 3 {
+					if err := tc.change(fx); err != nil {
+						return err
+					}
+					before = fx.board(t)
+				}
+				return nil
+			}
+			rc, err := fx.call(b, tool, args)
+			require.NoError(t, err)
+			assert.Equal(t, "failed", rc.Status)
+			assert.Contains(t, rc.Error, tc.msg)
+			assert.Equal(t, before, fx.board(t))
+		})
+	}
+	t.Run("the turn ends", func(t *testing.T) {
+		for _, call := range []func(fx *goalBoardFx) (string, map[string]any){reword, create} {
+			fx := newGoalBoardFx(t)
+			tool, args := call(fx)
+			before, asked, b := fx.board(t), 0, fx.checkin()
+			b.TurnRunning = func() error {
+				if asked++; asked == 3 {
+					return errors.New("it was stopped")
+				}
+				return nil
+			}
+			rc, err := fx.call(b, tool, args)
+			require.NoError(t, err)
+			assert.Equal(t, "failed", rc.Status)
+			assert.Contains(t, rc.Error, "this check-in has ended")
+			assert.Equal(t, before, fx.board(t))
+		}
+	})
+}
+
+// TestWatchmanUpdateTarget_ReadAgainInTheWrite: the words the owner wrote
+// after the call read the task are not written over.
+func TestWatchmanUpdateTarget_ReadAgainInTheWrite(t *testing.T) {
+	fx := newGoalBoardFx(t)
+	read := fx.target(t, fx.task)
+	fx.exec(t, `UPDATE targets SET text = 'Write the CSV parser' WHERE id = ?`, fx.task)
+	b := fx.checkin()
+	b.WorkbenchID, b.GoalTargetID = fx.a, fx.goal
+	err := checkGoalUpdate(context.Background(), fx.d, b, read, updateTargetArgs{TargetID: fx.task, Intent: "Dates"}, nil)
+	require.ErrorContains(t, err, "changed during this call; read it again")
+}
+
+// TestCreateTargets_SessionSurfaceUnchanged: a workbench session and a chat
+// that is no goal chat keep both tools as they were.
+func TestCreateTargets_SessionSurfaceUnchanged(t *testing.T) {
+	fx := newGoalBoardFx(t)
+	out := mustApply(t, fx.reg, fx.a, "create_targets", `{"items":[{"text":"Top"},{"text":"Push to main","parent_id":`+
+		fmt.Sprint(fx.aTarget)+`}],"reason":"plan"}`)
+	assert.False(t, fx.target(t, createdIDs(t, out)[0]).ParentID.Valid)
+	mustApply(t, fx.reg, fx.a, "update_target", fmt.Sprintf(`{"target_id":%d,"parent_id":0,"reason":"r"}`, fx.task))
+	mustApply(t, fx.reg, fx.a, "update_target", fmt.Sprintf(`{"target_id":%d,"status":"done","reason":"r"}`, fx.aTarget))
+
+	require.NoError(t, fx.reg.SetTrust("update_target", "main", TrustExecute))
+	chat := Binding{Surface: "main", ConversationID: 1, WorkbenchIDFunc: func() (int64, error) { return fx.a, nil }}
+	fx.applied(t, chat, "update_target", map[string]any{"target_id": fx.task, "status": "done"})
+}

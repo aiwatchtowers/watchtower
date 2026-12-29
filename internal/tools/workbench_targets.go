@@ -72,7 +72,10 @@ func NewCreateTargets(store workbenchfiles.Store, sessionEnv func() string, plan
 			if err := json.Unmarshal(raw, &a); err != nil {
 				return &ValidationError{Msg: "invalid arguments"}
 			}
-			return scopeTargetItems(ctx, d, a.Items, b)
+			if err := scopeTargetItems(ctx, d, a.Items, b); err != nil {
+				return err
+			}
+			return checkGoalCreate(ctx, d, b, a)
 		},
 		Execute: func(ctx context.Context, d *db.DB, call Call) (any, error) {
 			var a createTargetsArgs
@@ -87,7 +90,7 @@ func NewCreateTargets(store workbenchfiles.Store, sessionEnv func() string, plan
 			if err != nil {
 				return nil, err
 			}
-			created, nestedUnder, err := insertTargetItems(d, store, call.Binding.WorkbenchID, session, a.Items, folders)
+			created, nestedUnder, err := insertTargetItems(ctx, d, store, call.Binding, session, a, folders)
 			if err != nil {
 				return nil, err
 			}
@@ -272,7 +275,10 @@ func itemFolders(ctx context.Context, d *db.DB, workbenchID int64, sessionEnv fu
 // (invalid = none): its arming is read inside the transaction, so a Take back
 // committed before it nests nothing, and a failed read writes nothing.
 // nestedUnder is the goal the items without a parent went under; 0 = none did.
-func insertTargetItems(d *db.DB, store workbenchfiles.Store, workbenchID int64, session sql.NullInt64, items []newTargetItem, folders []sql.NullInt64) (created []createdTarget, nestedUnder int64, err error) {
+// In a Watchman goal chat they go under the chat's goal, always (nestedUnder
+// stays 0), and checkGoalCreate runs again inside the transaction.
+func insertTargetItems(ctx context.Context, d *db.DB, store workbenchfiles.Store, b Binding, session sql.NullInt64, a createTargetsArgs, folders []sql.NullInt64) (created []createdTarget, nestedUnder int64, err error) {
+	workbenchID, items := b.WorkbenchID, a.Items
 	var paths []string
 	for _, it := range items {
 		paths = append(paths, it.Images...)
@@ -281,11 +287,19 @@ func insertTargetItems(d *db.DB, store workbenchfiles.Store, workbenchID int64, 
 	if err != nil {
 		return nil, 0, err
 	}
+	if err := b.UnattendedTurnRuns(); err != nil {
+		return nil, 0, images.undo(d, workbenchID, err)
+	}
 	inputs := targetInputs(items, folders)
 	var ids []int64
 	err = d.WithTx(func(tx *sql.Tx) error {
+		if err := checkGoalCreate(ctx, tx, b, a); err != nil {
+			return err
+		}
 		var err error
-		if nestedUnder, err = nestUnderGoal(context.Background(), tx, session, inputs); err != nil {
+		if b.Surface == SurfaceWatchman {
+			underChatGoal(b.GoalTargetID, inputs)
+		} else if nestedUnder, err = nestUnderGoal(context.Background(), tx, session, inputs); err != nil {
 			return err
 		}
 		if ids, err = d.CreateWorkbenchTargetsTx(tx, workbenchID, db.ActorAgent, inputs); err != nil {
@@ -401,6 +415,9 @@ func NewUpdateTarget(store workbenchfiles.Store, sessionEnv func() string) *Tool
 			if err != nil {
 				return err
 			}
+			if err := checkGoalUpdate(ctx, d, b, t, a, move); err != nil {
+				return err
+			}
 			if err := scopeTargetBlock(ctx, d, t, a, move); err != nil {
 				return err
 			}
@@ -427,7 +444,7 @@ func NewUpdateTarget(store workbenchfiles.Store, sessionEnv func() string) *Tool
 			if setFolder {
 				folderWrite = &folder
 			}
-			out, statusWritten, err := applyTargetUpdate(d, store, call.Binding.WorkbenchID, a, folderWrite)
+			out, statusWritten, err := applyTargetUpdate(ctx, d, store, call.Binding, a, folderWrite)
 			if err != nil {
 				return nil, err
 			}
@@ -499,8 +516,11 @@ func nothingToUpdate(a updateTargetArgs) bool {
 // empties the step — and the image rows in one
 // transaction, so a failure part-way leaves the target untouched. A detached
 // image's copy is removed once no row names it. folder, when not nil, is the
-// target's new folder (targetFolder).
-func applyTargetUpdate(d *db.DB, store workbenchfiles.Store, workbenchID int64, a updateTargetArgs, folder *sql.NullInt64) (out map[string]any, statusWritten bool, err error) {
+// target's new folder (targetFolder). In a Watchman goal chat checkGoalUpdate
+// runs again first in the transaction, so an owner's change since the read of
+// the target wins.
+func applyTargetUpdate(ctx context.Context, d *db.DB, store workbenchfiles.Store, b Binding, a updateTargetArgs, folder *sql.NullInt64) (out map[string]any, statusWritten bool, err error) {
+	workbenchID := b.WorkbenchID
 	t, err := targetInWorkbench(d, workbenchID, a.TargetID)
 	if err != nil {
 		return nil, false, err
@@ -518,8 +538,14 @@ func applyTargetUpdate(d *db.DB, store workbenchfiles.Store, workbenchID int64, 
 	if err != nil {
 		return nil, false, err
 	}
+	if err := b.UnattendedTurnRuns(); err != nil {
+		return nil, false, images.undo(d, workbenchID, err)
+	}
 	var detached []string
 	err = d.WithTx(func(tx *sql.Tx) error {
+		if err := checkGoalUpdate(ctx, tx, b, t, a, move); err != nil {
+			return err
+		}
 		written, err := applyTargetFields(d, tx, t, a, move)
 		if err != nil {
 			return err

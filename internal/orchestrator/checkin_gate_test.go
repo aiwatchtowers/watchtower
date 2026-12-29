@@ -232,36 +232,107 @@ func TestCheckin_BudgetHoldsForParallelCalls(t *testing.T) {
 	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM session_messages`))
 }
 
-// TestCheckin_BoardWritesAreCards: until the board tools check what is handed
-// to Watchman, a check-in's targets wait for the owner whatever his trust in
-// them; his own turn writes at once.
-func TestCheckin_BoardWritesAreCards(t *testing.T) {
-	fx := newCheckinFx(t)
+// boardTools registers the two board writes as cmd does.
+func (fx *checkinFx) boardTools(t *testing.T) {
+	t.Helper()
 	noSession := func() string { return "" }
-	for _, tl := range []*tools.Tool{
+	for _, tl := range BoardTools([]*tools.Tool{
 		tools.NewCreateTargets(workbenchfiles.New(t.TempDir()), noSession, nil),
 		tools.NewUpdateTarget(workbenchfiles.New(t.TempDir()), noSession),
-	} {
+	}) {
 		require.NoError(t, fx.reg.Register(tl))
-		require.NoError(t, fx.reg.SetTrust(tl.Name, tools.SurfaceWatchman, tools.TrustExecute))
 	}
-	board := fx.count(`SELECT COUNT(*) FROM targets`)
-	create := map[string]any{"items": []any{map[string]any{"text": "Write the billing docs"}}}
-	for tool, args := range map[string]map[string]any{
-		"create_targets": create,
-		"update_target":  {"target_id": fx.other, "status": "done"},
-	} {
-		rc, err := fx.propose(context.Background(), tool, args)
-		require.NoError(t, err, tool)
-		assert.Equal(t, "pending", rc.Status, tool)
-	}
-	assert.Equal(t, board, fx.count(`SELECT COUNT(*) FROM targets`))
-	assert.Zero(t, fx.count(`SELECT COUNT(*) FROM targets WHERE id = ? AND status = 'done'`, fx.other))
+}
 
-	rc, err := fx.callGoal(fx.reg, "create_targets", create)
-	appliedOn(t, rc, err, "the owner's turn")
-	assert.False(t, CheckinCardOnly(Access{Origin: OriginMac})("create_targets"))
-	assert.False(t, CheckinCardOnly(ParseAccess(OriginWatchman, ""))("message_session"))
+func newTask(text string) map[string]any {
+	return map[string]any{"items": []any{map[string]any{"text": text}}}
+}
+
+// TestCheckin_BoardWritesActUnderTheGoal: a check-in's board writes run by the
+// seeded trust (00278), under its goal alone; none is a card.
+func TestCheckin_BoardWritesActUnderTheGoal(t *testing.T) {
+	fx := newCheckinFx(t)
+	fx.boardTools(t)
+	rc, err := fx.propose(context.Background(), "create_targets", newTask("Write the billing docs"))
+	appliedOn(t, rc, err, "a task under the goal")
+	var task int64
+	require.NoError(t, fx.d.QueryRow(`SELECT id FROM targets WHERE text = 'Write the billing docs' AND parent_id = ?`, fx.goal).Scan(&task))
+	rc, err = fx.propose(context.Background(), "update_target", map[string]any{"target_id": task, "priority": "high"})
+	appliedOn(t, rc, err, "the task")
+	fx.refused(t, "update_target", map[string]any{"target_id": fx.other, "priority": "high"}, "is not under this goal")
+	assert.False(t, CheckinCardOnly(ParseAccess(OriginWatchman, ""))("create_targets"))
+}
+
+// TestCheckin_BoardWriteOncePerSlot: a check-in creates once and changes a task
+// once; the second call gets the first one's result, or that it is not known
+// when its process died during it. A refused or failed one may be repeated,
+// and the owner's turn is not held.
+func TestCheckin_BoardWriteOncePerSlot(t *testing.T) {
+	fx := newCheckinFx(t)
+	fx.boardTools(t)
+	newBoardTask := func(text string) int64 {
+		id := newTarget(t, fx.d, fx.wb, text, "todo")
+		exec(t, fx.d, `UPDATE targets SET parent_id = ? WHERE id = ?`, fx.goal, id)
+		return id
+	}
+	one, two := newBoardTask("feature/one"), newBoardTask("feature/two")
+	set := func(target int64, priority string) map[string]any {
+		return map[string]any{"target_id": target, "priority": priority}
+	}
+	const again = "already done in this check-in"
+
+	rc, err := fx.propose(context.Background(), "create_targets", newTask("Docs"))
+	appliedOn(t, rc, err, "the first")
+	fx.refused(t, "create_targets", newTask("Docs"), again+`: {"created":[{"target_id":`)
+	rc, err = fx.propose(context.Background(), "update_target", set(one, "high"))
+	appliedOn(t, rc, err, "one")
+	fx.refused(t, "update_target", set(one, "low"), again)
+	rc, err = fx.propose(context.Background(), "update_target", set(two, "high"))
+	appliedOn(t, rc, err, "two")
+
+	row := func(status, msg string) {
+		exec(t, fx.d, `UPDATE agent_actions SET status = ?, error = ?, result_json = '' WHERE tool = 'create_targets' AND turn_id = ?`, status, msg, checkinTurn)
+	}
+	for _, status := range []string{"executing", "approved", "pending"} {
+		row(status, "")
+		fx.refused(t, "create_targets", newTask("Docs"), again+": "+status)
+	}
+	row("failed", InterruptedReason)
+	fx.refused(t, "create_targets", newTask("Docs"), again+": "+InterruptedReason)
+	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM targets WHERE text = 'Docs'`))
+
+	owner, err := fx.callGoal(fx.reg, "create_targets", newTask("The owner's"))
+	appliedOn(t, owner, err, "the owner's turn")
+	row("failed", "the disk is full")
+	rc, err = fx.propose(context.Background(), "create_targets", newTask("Docs again"))
+	appliedOn(t, rc, err, "after a failed one")
+}
+
+// TestBoardTools_ApplyLockOfTheGoalChat: a goal chat's board write waits for
+// the conversation's apply lock, so a settle never closes it while it runs; a
+// workbench session's write takes no lock.
+func TestBoardTools_ApplyLockOfTheGoalChat(t *testing.T) {
+	fx := newCheckinFx(t)
+	fx.boardTools(t)
+	for _, name := range []string{"create_targets", "update_target"} {
+		tl, ok := fx.reg.Get(name)
+		require.True(t, ok)
+		unlock, err := tl.ApplyLock(context.Background(), fx.d, &db.AgentAction{Surface: tools.SurfaceWatchman, ConversationID: fx.conv})
+		require.NoError(t, err)
+		id := fx.goalExecuting(fx.conv, fx.goal, name, `{}`)
+		n, err := SettleInterrupted(context.Background(), fx.d, filepath.Dir(fx.file))
+		require.NoError(t, err)
+		assert.Zero(t, n, "%s runs", name)
+
+		free, err := tl.ApplyLock(context.Background(), fx.d, &db.AgentAction{Surface: tools.WorkbenchSurface})
+		require.NoError(t, err, "a session's write waits for nothing")
+		free()
+		unlock()
+		n, err = SettleInterrupted(context.Background(), fx.d, filepath.Dir(fx.file))
+		require.NoError(t, err)
+		assert.Equal(t, 1, n)
+		assert.Equal(t, InterruptedReason, fx.action(id).Error)
+	}
 }
 
 // TestCheckin_TakenBackBeforeStop: the owner takes the session back after the
