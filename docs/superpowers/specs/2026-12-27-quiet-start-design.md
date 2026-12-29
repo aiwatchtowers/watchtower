@@ -45,6 +45,7 @@ Choices made while writing this spec (the builder's part of the design, or a rea
 | C11 | Create from a digest stays in the digest and shows "Target created" with **Open** | The owner is reading it. Without the line nothing on that screen says the target was made |
 | C12 | Brainstorm always goes to the new target's chat, also from a digest or Add sub-target | Its first question waits for an answer there. A chat started out of sight looks as if nothing happened |
 | C13 | A brainstorm's tab is named "Brainstorm", the next one of the same target "Brainstorm 2" and so on | The owner sees which chat asks for Approve, and two brainstorms can be told apart |
+| C14 | A text proposed in a brainstorm is not written over an Intent that changed meanwhile: Approve fails with the reason, and the text has to be proposed again | The owner may write the Intent by hand while the card waits; losing those words silently is worse than one more reply |
 
 ## Part 1. Inbox
 
@@ -295,7 +296,7 @@ The goals start unchosen. Continue works with none chosen and still goes through
 
 **An Intent changed meanwhile is not overwritten.** A text proposed in a brainstorm is written only if the Intent is still the one the assistant read for that reply. Otherwise nothing is written, the card fails with "The Intent changed after this text was proposed", the chat stays a brainstorm, and the assistant is told, so it can propose again from the new Intent. Other chats keep today's behaviour.
 
-**What the brainstorm does not hold back:** a file edit, a command or a site covered by an "Allow always" rule, given in this chat or in any other, because those rules hold for every chat; and edits inside the chat's own folder. None of them can change a target. "Every change" in the chat's line means the changes of the target and what the assistant's write tools do in Watchtower.
+**What the brainstorm does not hold back:** a file edit, a command or a site covered by an "Allow always" rule, given in this chat or in any other, because those rules hold for every chat; and edits inside the chat's own folder. None of them changes a target directly: a rule cannot allow Watchtower's own command. A script that an allowed command starts is outside the app's sight, in a brainstorm as in any chat. "Every change" in the chat's line means the changes of the target and what the assistant's write tools do in Watchtower.
 
 | Failure | Result |
 |---|---|

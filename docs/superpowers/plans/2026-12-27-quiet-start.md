@@ -44,7 +44,7 @@
 12. **Only an applied change of the target ends a brainstorm** (or End Brainstorm). Approving a write tool's card does not: it writes something else, and the target's text is still being worked out.
 13. **The brainstorm mark is written by a Go command**, `chat.set_brainstorm`. No Swift code writes a chat table (`ChatTablesWriteGuardTests`, `docs/inventory/chat.md`).
 14. **A mark that cannot be read counts as `open`**, in Go and in Swift. A conversation with no row is not a failed read: it is not open, so every other chat keeps its order of trust.
-15. **"Allow always" rules of the built-in tools stay in force during a brainstorm** (`connectorpolicy`, `chat_tool_rules`). They cover files, commands and sites, never the target's fields. `docs/features/target-brief-chat.md` names this limit.
+15. **"Allow always" rules of the built-in tools stay in force during a brainstorm** (`connectorpolicy`, `chat_tool_rules`). They cover files, commands and sites and do not change a target directly. `docs/features/target-brief-chat.md` names this limit.
 
 ## Review Focus
 
