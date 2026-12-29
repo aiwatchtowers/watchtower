@@ -75,7 +75,7 @@ func startProjectSession(deps ToolDeps) *tools.Tool {
 					return agentkind.LaunchRefusal("agent", a.Agent, err)
 				}
 			}
-			return nil
+			return checkHardLimit(a.Prompt)
 		},
 		func(ctx context.Context, d *db.DB, a startArgs, wb int64) error {
 			if a.TargetID > 0 {
@@ -428,8 +428,13 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, cal
 			return nil, err
 		}
 	}
-	brief := fmt.Sprintf("Target #%d.\nWorktree: %s\nThe owner restarted session #%d from %s; pick up from the branch's state.",
-		target, dir, a.SessionID, chatName(call.Binding))
+	// The brief says who restarted: a check-in turn is nobody's own.
+	actor := "The owner"
+	if call.Binding.Unattended {
+		actor = "Watchman"
+	}
+	brief := fmt.Sprintf("Target #%d.\nWorktree: %s\n%s restarted session #%d from %s; pick up from the branch's state.",
+		target, dir, actor, a.SessionID, chatName(call.Binding))
 	id, err := deps.StartIn(ctx, watchmanact.StartPlace{WorkbenchID: wb, TargetID: target, Brief: brief,
 		Dir: dir, Agent: old.Kind, FolderID: folder, ParentSessionID: parent})
 	if err != nil {
@@ -529,7 +534,8 @@ type answerArgs struct {
 // would be stored (normalised and validated as the phone's), or the
 // refusal: not found, already answered, a review, a browser grant (BROWSER-04:
 // the owner's alone; a failed check is an error, never "not a grant"), a hard
-// limit.
+// limit named by the ask or by the answer, an ask the twin would leave to the
+// owner (watchmanact.AskLeftToOwner).
 func openAsk(ctx context.Context, d *db.DB, wb int64, a answerArgs) (*db.OwnerAsk, asks.Answer, error) {
 	ask, err := d.GetOwnerAsk(wb, a.AskID)
 	if errors.Is(err, db.ErrAskNotFound) {
@@ -567,8 +573,19 @@ func openAsk(ctx context.Context, d *db.DB, wb int64, a answerArgs) (*db.OwnerAs
 	if problem := askanswer.AnswerProblem(ask.Kind, ask.DocType, payload, answer); problem != nil {
 		return nil, asks.Answer{}, &tools.ValidationError{Msg: problem.Error()}
 	}
-	if err := checkHardLimit(answerText(answer)); err != nil {
+	// The ask's text with the answer, as the twin reads question and choice:
+	// a plain "yes" must not allow what the question names.
+	text := watchmanact.AskCheckText(ask.Title, ask.Summary, payload) + "\n" + answerText(answer)
+	if err := checkHardLimit(text); err != nil {
 		return nil, asks.Answer{}, err
+	}
+	_, left, err := watchmanact.AskLeftToOwner(ctx, d, ask.ID)
+	if err != nil {
+		return nil, asks.Answer{}, fmt.Errorf("answer refused: %w", err)
+	}
+	if left {
+		return nil, asks.Answer{}, &tools.ValidationError{Msg: fmt.Sprintf(
+			"ask #%d is left to the owner: it names a behavior contract or a guard test", a.AskID)}
 	}
 	return ask, answer, nil
 }

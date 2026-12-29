@@ -105,7 +105,7 @@ func TestGoalChatDeps_LineHardLimitRefused(t *testing.T) {
 		"send a message to the slack channel about the release": "a message outside the workbench",
 	} {
 		_, err := fx.lineText(OriginMac, "", text)
-		require.ErrorContains(t, err, "refused, a hard limit: "+reason, text)
+		require.ErrorContains(t, err, "hard limit: "+reason+"; this is the owner's", text)
 	}
 	assert.Zero(t, fx.count(`SELECT COUNT(*) FROM agent_actions`))
 	assert.Zero(t, fx.count(`SELECT COUNT(*) FROM session_messages`))

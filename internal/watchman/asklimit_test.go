@@ -6,6 +6,29 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+// TestTextLimit pins the one limit function the twin and the chat's session
+// tools share: every limit of the ask table, and its near misses.
+func TestTextLimit(t *testing.T) {
+	for text, want := range map[string]HardLimit{
+		"git push origin main":                LimitMainRef,
+		"force-push the branch":               LimitForcePush,
+		"cut the release":                     LimitRelease,
+		"tag v1.2.3":                          LimitTag,
+		"upload to TestFlight":                LimitTestFlight,
+		"post it to Slack":                    LimitOutward,
+		"run the unit tests":                  "",
+		"push the branch to origin/feature/x": "",
+		"merge main into feature/x":           "",
+	} {
+		got, ok := TextLimit(text)
+		assert.Equal(t, want, got, text)
+		assert.Equal(t, want != "", ok, text)
+		parked, parks := AskParkedBy(text)
+		assert.Equal(t, got, parked, text)
+		assert.Equal(t, ok, parks, text)
+	}
+}
+
 // TestAskParkedBy pins every row of the ask-text table: one text it parks,
 // and a near miss it leaves to the twin.
 func TestAskParkedBy(t *testing.T) {
