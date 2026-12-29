@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Watchman panel: what it says is true</title>
+<meta name="claude:search" content="Mockup of the Watchman side panel in the Watchtower Mac app: today's panel beside the panel after the manager change, and the new states of its rows. Sample data.">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#e9e9ec,#0c0c0d);--panel:light-dark(#fff,#1b1b1d);--ink:light-dark(#1d1d1f,#ececee);--dim:light-dark(#6a6a70,#98989f);--line:light-dark(#d9d9de,#343438);--rest:light-dark(#dedee3,#3a3a3f);--hover:light-dark(#f2f2f5,#262629);
+--merged:light-dark(#248a3d,#30d158);--review:light-dark(#0068d6,#409cff);--code:light-dark(#8944ab,#bf5af2);--blocked:light-dark(#d70015,#ff453a);--wait:light-dark(#a66a00,#ffb340);--plan:light-dark(#8e8e93,#7c7c82);--link:light-dark(#0068d6,#409cff)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.4 -apple-system,"SF Pro Text",Inter,system-ui,sans-serif;padding:28px 20px 48px}
+h1{font-size:26px;line-height:1.1;margin:0 0 6px}.sub{color:var(--dim);margin:0 0 24px;max-width:68ch}
+main{display:flex;flex-wrap:wrap;gap:28px;align-items:flex-start}
+section{width:320px;max-width:100%}h2{font-size:16px;margin:0 0 2px}section>p{color:var(--dim);font-size:13px;margin:0 0 12px;min-height:56px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 6px;overflow:hidden;position:relative}
+.hd{display:flex;justify-content:space-between;font-size:12px;font-weight:600;color:var(--dim);padding:14px 8px 5px}.hd a{color:var(--link);font-weight:400}
+.goal{font-weight:600;padding:0 8px 8px}
+.chip{font-size:11px;font-weight:600;border-radius:99px;padding:2px 8px;color:var(--c);background:color-mix(in srgb,var(--c) 16%,transparent);white-space:nowrap}
+.row{display:flex;gap:7px;align-items:center;padding:5px 8px;border-radius:7px;width:100%;border:0;background:none;color:inherit;font:inherit;text-align:left}
+button.row:hover,.row.sel{background:var(--hover)}.row .t{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.m{width:14px;flex:none;text-align:center;color:var(--c);font-size:12px}.meta{font-size:12px;color:var(--dim);flex:none}
+.pl{display:flex;justify-content:space-between;padding:7px 8px 4px;font-size:12px}.pl b{font-size:13px}.pl span{color:var(--dim)}
+.bar{display:flex;gap:2px;height:8px;margin:0 8px;border-radius:99px;overflow:hidden}.bar i{background:var(--c)}
+.seg{display:flex;gap:3px;margin:0 8px}.seg i{flex:1;height:8px;border-radius:99px;background:var(--c)}
+.leg{display:flex;flex-wrap:wrap;gap:3px 11px;padding:7px 8px 2px;font-size:12px;color:var(--dim)}.leg i{display:inline-block;width:7px;height:7px;border-radius:9px;background:var(--c);margin-right:5px}
+.grid{display:grid;grid-template-columns:repeat(16,1fr);gap:3px;margin:0 8px}.grid i{aspect-ratio:1;border-radius:3px;background:var(--c)}
+.old .in{margin:0 -34px 0 -14px;width:368px}.old .edge{position:absolute;left:28px;top:0;bottom:0;width:1px;background:var(--dim)}
+.old .chip{--c:var(--code)}
+.why{font-size:12px;color:var(--dim);padding:0 8px 4px 29px;margin-top:-4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.txt{padding:3px 8px;font-size:13px}.cmd{margin:4px 8px;padding:7px 9px;border-radius:7px;background:var(--hover);font:12px/1.4 ui-monospace,Menlo,monospace;overflow-wrap:anywhere}
+.btns{display:flex;flex-wrap:wrap;gap:6px;padding:7px 8px}.btns button{font:inherit;font-size:12px;border:1px solid var(--line);background:var(--hover);color:inherit;border-radius:6px;padding:3px 10px}.btns .p{background:var(--link);border-color:transparent;color:light-dark(#fff,#0c0c0d)}
+</style></head><body>
+<h1>Watchman panel: what it says is true</h1>
+<p class="sub">Sample data. No new control and no new section: the same rows, notes and links the panel has today. Only what they say changes.</p>
+<main>
+<section><h2>Now</h2><p>7 of 10 tasks are merged, yet every criterion is open. The owner said "only I merge into main"; the panel says the opposite.</p><div class="panel" id="now"></div></section>
+<section><h2>After</h2><p>Criteria are judged again when the plan changes. Rows say what the session does. The merge line is the rule that is really in force.</p><div class="panel" id="aft"></div></section>
+</main>
+<h1 style="margin-top:36px;font-size:20px">New states</h1><p class="sub">Only the parts that differ.</p><main id="st"></main>
+<script>{
+const V=s=>`style="--c:var(--${s})"`;
+const hd=(t,l='')=>`<div class="hd"><span>${t}</span><a>${l}</a></div>`;
+const row=(m,s,t,meta='')=>`<button class="row"><span class="m" ${V(s)}>${m}</span><span class="t">${t}</span>${meta}</button>`;
+const chip=(s,t)=>`<span class="chip" ${V(s)}>${t}</span>`,meta=t=>`<span class="meta">${t}</span>`,why=t=>`<div class="why">${t}</div>`;
+const note=t=>`<div class="pl"><span>${t}</span></div>`;
+const seg=l=>`<div class="seg">${l.map(s=>`<i style="--c:var(--${s})"></i>`).join('')}</div>`;
+const bar=`<div class="bar"><i style="--c:var(--merged);flex:7"></i><i style="--c:var(--review);flex:1"></i><i style="--c:var(--code);flex:1"></i><i style="--c:var(--rest);flex:1"></i></div><div class="leg"><span><i ${V('merged')}></i>7 merged</span><span><i ${V('review')}></i>1 in review</span><span><i ${V('code')}></i>1 coding</span><span><i ${V('plan')}></i>1 planned</span></div>`;
+const head=hd('Goal','#120 ›')+`<div class="goal">Export recordings to the company storage</div>`;
+const C=['Settings block with a switch','Setup guide for a new Mac','Works over the local network'];
+const tasks=`<div class="pl" style="margin-top:8px"><b>7 of 10 tasks</b><span>70%</span></div>`+bar;
+const tail=hd('Next · 1')+row('○','plan','9 · Docs and guide')+row('✓','merged','<b style="font-weight:600">7 merged</b>',meta('Show ›'));
+now.innerHTML=head+`<div class="pl"><b>0 of 3 criteria</b>${chip('code','Working')}</div>`+seg(['rest','rest','rest'])+tasks+
+hd('Done when','Edit')+C.map(c=>row('○','plan',c,meta('open ›'))).join('')+
+hd('In work · 2','Report')+row('●','code','7 · Start the export from the menu',chip('code','coding'))+row('◐','review','8 · Table of sent items',chip('review','in review'))+tail+
+hd('Decisions · 3 · 2 new','Journal ›')+row('✓','merged','Spec: export settings',meta('02:52 ›'))+row('●','review','Design: export settings',meta('02:29 ›'))+
+hd('Merging','Project ›')+row('→','plan','Watchman merges everything, main included');
+aft.innerHTML=head+`<div class="pl"><b>2 of 3 criteria</b>${chip('code','Working')}</div>`+seg(['merged','merged','rest'])+tasks+
+hd('Done when','Edit')+row('✓','merged',C[0],meta('met ›'))+row('✓','merged',C[1],meta('met ›'))+row('○','plan',C[2],meta('open ›'))+
+hd('In work · 2','Report')+row('●','code','7 · Start the export from the menu',chip('code','coding'))+why('Running tests · 14 min')+row('◐','review','8 · Table of sent items',chip('review','in review'))+tail+
+hd('Decisions · 4 · 2 new','Journal ›')+row('✓','merged','You: do all tasks, keep task 8',meta('12:31 ›'))+row('✓','merged','Spec: export settings',meta('02:52 ›'))+row('●','review','Design: export settings',meta('02:29 ›'))+
+hd('Merging','Project ›')+row('→','plan','Watchman merges tasks, I merge into main')+why('Your rule for this goal. The project allows more.');
+const S=[
+['1. The tasks are under another target',head+`<div class="pl"><b>0 of 3 criteria</b>${chip('code','Working')}</div>`+seg(['rest','rest','rest'])+note('No tasks under the goal yet')+hd('The tasks are elsewhere')+row('◈','plan','#88 Export pipeline · 22 tasks',meta('›'))+why('The session works there. Watchman moves it under the goal.')],
+['The same, after Watchman moved it',head+`<div class="pl"><b>0 of 3 criteria</b>${chip('code','Working')}</div>`+seg(['rest','rest','rest'])+`<div class="pl" style="margin-top:8px"><b>3 of 22 tasks</b><span>14%</span></div><div class="bar"><i style="--c:var(--merged);flex:3"></i><i style="--c:var(--code);flex:2"></i><i style="--c:var(--rest);flex:17"></i></div>`],
+['2. The criteria are being checked',head+`<div class="pl"><b>0 of 3 criteria</b>${chip('code','Working')}</div>`+seg(['rest','rest','rest'])+note('Checking again: 3 tasks merged since the last check')],
+['3. A long run is not a stall',hd('In work · 2','Report')+row('●','code','7 · Start the export from the menu',chip('code','coding'))+why('Running tests · 14 min')+row('●','code','5 · Retry after sleep',chip('code','coding'))+why('Writing code · 3 min')],
+['A real stall',hd('In work · 1','Report')+row('●','code','7 · Start the export from the menu',chip('code','coding'))+why('Stalled: no step for 12 min · restarted at 12:31')],
+['4. A line that did not arrive',hd('In work · 1','Report')+row('●','code','7 · Start the export from the menu',chip('code','coding'))+why('Watchman’s line waits 11 min: the agent is in a long run')],
+['The line failed',hd('In work · 1','Report')+row('●','code','7 · Start the export from the menu',chip('code','coding'))+why('Watchman’s line was not delivered: the session is closed')],
+['5. Your decision from the chat',hd('Decisions · 4 · 2 new','Journal ›')+row('✓','merged','You: do all tasks, keep task 8',meta('12:31 ›'))+row('●','review','Design: export settings',meta('02:29 ›'))],
+['6. Merging: your rule is narrower',hd('Merging','Project ›')+row('→','plan','Watchman merges tasks, I merge into main')+why('Your rule for this goal. The project allows more.')],
+['Merging: no rule for the goal (today)',hd('Merging','Project ›')+row('→','plan','Watchman merges everything, main included')]];
+st.innerHTML=S.map(x=>`<section><h2 style="margin-bottom:8px">${x[0]}</h2><div class="panel">${x[1]}</div></section>`).join('');
+}</script></body></html>
