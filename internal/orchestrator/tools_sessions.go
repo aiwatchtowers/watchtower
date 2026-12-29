@@ -441,7 +441,7 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, cal
 	brief := fmt.Sprintf("Target #%d.\nWorktree: %s\n%s restarted session #%d from %s; pick up from the branch's state.",
 		target, dir, actor, a.SessionID, chatName(call.Binding))
 	id, err := deps.StartIn(ctx, watchmanact.StartPlace{WorkbenchID: wb, TargetID: target, Brief: brief,
-		Dir: dir, Agent: old.Kind, FolderID: folder, ParentSessionID: parent, TargetInherited: inherited})
+		Dir: dir, Agent: old.Kind, FolderID: folder, ParentSessionID: parent, TargetInherited: inherited, Restart: true})
 	if err != nil {
 		if running {
 			return nil, fmt.Errorf("#%d stopped, not started again: %w", a.SessionID, err)

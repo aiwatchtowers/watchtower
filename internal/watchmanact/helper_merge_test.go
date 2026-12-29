@@ -320,6 +320,209 @@ func TestHelperMerge_ParentLeftUnreviewedCommits(t *testing.T) {
 	}
 }
 
+// mergeOf is session's one merge item.
+func (e *helperEnv) mergeOf(session int64) db.WatchmanItem {
+	e.t.Helper()
+	var id int64
+	e.must(e.db.QueryRow(`SELECT id FROM watchman_items WHERE kind = 'merge' AND session_id = ?`, session).Scan(&id))
+	it := e.item(id)
+	it.ID = id
+	return it
+}
+
+// openCover has the parent's round at h1 approved, its merge waiting for a
+// fix; settle ends that merge.
+func (e *helperEnv) openCover() (cover int64, settle func(outcome string)) {
+	e.t.Helper()
+	e.parentApproved("h1", "/tmp/acme", "")
+	cover = e.mergeOf(e.parent).ID
+	_, err := e.db.Exec(`UPDATE watchman_items SET state = 'waiting_fix', not_before = '2199-01-01T00:00:00Z' WHERE id = ?`, cover)
+	e.must(err)
+	return cover, func(outcome string) {
+		_, err := e.db.Exec(`UPDATE watchman_items SET state = 'done', outcome = ? WHERE id = ?`, outcome, cover)
+		e.must(err)
+	}
+}
+
+// Another approval that holds the helper's work covers it once its merge
+// settled, not while it is queued: superseded later, it would land nothing and
+// nobody would hear of the helper's work.
+func TestHelperMerge_PendingUntilTheCoveringMergeSettles(t *testing.T) {
+	// queued is a helper whose merge is queued and waits for its PR.
+	queued := func(t *testing.T) *helperEnv {
+		e := newHelperEnv(t)
+		e.approve()
+		e.gh.pr = nil
+		e.finishParent()
+		e.passAfter(time.Minute)
+		require.Equal(t, "queued", e.merge().State)
+		return e
+	}
+	noPR := func(*helperEnv) {}
+	moved := func(e *helperEnv) { e.gh.pr, e.gh.local = openPR("h2"), "h2" }
+	for name, c := range map[string]struct {
+		set    func(e *helperEnv)
+		settle string
+		check  func(t *testing.T, e *helperEnv)
+	}{
+		"no PR, the covering merge superseded": {noPR, OutcomeSuperseded, func(t *testing.T, e *helperEnv) {
+			assert.Equal(t, 1, e.gh.called(createCall))
+		}},
+		"no PR, the covering merge landed": {noPR, OutcomeMerged, func(t *testing.T, e *helperEnv) {
+			wantOutcome(t, e.mergeOf(e.session), OutcomeSuperseded)
+			assert.Zero(t, e.gh.called(createCall))
+		}},
+		"the PR moved, the covering merge superseded": {moved, OutcomeSuperseded, func(t *testing.T, e *helperEnv) {
+			it := e.mergeOf(e.session)
+			wantOutcome(t, it, OutcomeParked)
+			assert.Equal(t, reasonParentLeftCommits, it.ParkReason)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := queued(t)
+			_, settle := e.openCover()
+			c.set(e)
+			e.passAfter(time.Hour)
+			e.twin = NewTwin(e.twin.d) // a restart waits on
+			e.passAfter(time.Hour)
+			it := e.mergeOf(e.session)
+			require.Equal(t, "queued", it.State)
+			require.Zero(t, it.Attempts, "waiting is no failed attempt")
+			require.Zero(t, e.gh.called(createCall))
+			settle(c.settle)
+			e.passAfter(time.Hour)
+			c.check(t, e)
+		})
+	}
+
+	t.Run("the covering merge taken back", func(t *testing.T) {
+		e := queued(t)
+		e.openCover()
+		_, err := e.db.DeleteWatchmanArming("target", e.target) // the helper stays armed by itself
+		e.must(err)
+		e.passAfter(time.Hour)
+		assert.Equal(t, 1, e.gh.called(createCall), "nobody works that merge")
+	})
+	t.Run("both left behind on one head", func(t *testing.T) {
+		e := queued(t)
+		cover, _ := e.openCover()
+		_, err := e.db.Exec(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, round_id, state, outcome, error, created_at)
+			SELECT workbench_id, session_id, 'review_code', 'round', ref_id, ref_id, 'done', 'approved',
+				'the merge was left by session #1 on branch task/export', '2026-12-01T00:00:00Z' FROM watchman_items WHERE id = ?`, cover)
+		e.must(err)
+		e.passAfter(time.Hour)
+		assert.Equal(t, 1, e.gh.called(createCall), "the older of the two goes on")
+	})
+}
+
+// Watchman's own fetch has no credentials for a private repository: the tip
+// GitHub confirms is opened all the same. Work that moved on ends in a card
+// when nobody can tell whether it landed, never silently.
+func TestHelperMerge_LandingUnread(t *testing.T) {
+	left := func(t *testing.T) *helperEnv {
+		e := newHelperEnv(t)
+		e.approve()
+		e.gh.fetchErr = errors.New("could not read Username")
+		e.finishParent()
+		return e
+	}
+	t.Run("no PR yet", func(t *testing.T) {
+		e := left(t)
+		e.gh.pr = nil
+		e.passAfter(time.Hour)
+		e.passAfter(time.Hour)
+		assert.Equal(t, 1, e.gh.called(createCall))
+		assert.Zero(t, e.merge().Attempts)
+	})
+	t.Run("the PR moved", func(t *testing.T) {
+		e := left(t)
+		e.gh.pr, e.gh.local = openPR("h2"), "h2"
+		for range MaxAttempts {
+			e.passAfter(time.Hour)
+		}
+		wantOutcome(t, e.merge(), OutcomeParked)
+		assert.Empty(t, e.gh.mergeCalls())
+	})
+}
+
+// A helper covered by its own arming row only, finished before its parent:
+// upkeep keeps the row while the merge waits, so the work still lands.
+func TestHelperMerge_FinishedHelperKeepsItsArming(t *testing.T) {
+	e := newHelperEnv(t)
+	e.approve()
+	e.setSession(e.session, "finished_at", "2026-12-01T00:00:00Z")
+	_, err := e.db.DeleteWatchmanArming("target", e.target)
+	e.must(err)
+	_, err = e.db.PruneWatchmanArming()
+	e.must(err)
+	e.finishParent()
+	e.passAfter(time.Hour)
+	wantOutcome(t, e.merge(), OutcomeMerged)
+	_, err = e.db.PruneWatchmanArming()
+	e.must(err)
+	armed, err := e.db.WatchmanItemArmed(e.session, 0)
+	e.must(err)
+	assert.False(t, armed, "nothing is owed any more")
+}
+
+// The time a parent gets to come back is its own: the session that replaced
+// it gets all of it, not what the old one left.
+func TestHelperMerge_ReplacedParentGetsItsOwnGrace(t *testing.T) {
+	e := newHelperEnv(t)
+	e.approve()
+	e.port.live[e.parent] = false
+	e.passAfter(time.Minute)
+	e.passAfter(mergeGrace - 6*time.Minute)
+	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id)
+		VALUES (?, 'claude', 'Parent again', '/tmp/acme', 'uuid-again', ?)`, e.wb, e.target)
+	e.must(err)
+	again, _ := res.LastInsertId()
+	_, err = e.db.Exec(`INSERT INTO watchman_starts (target_id, cause, session_id, started_at, ok, replaces_session_id)
+		VALUES (?, 'restart', ?, '2026-12-01T00:00:00Z', 1, ?)`, e.target, again, e.parent)
+	e.must(err)
+	e.finishParent()
+	e.passAfter(mergeDefer + time.Minute)
+	assert.Zero(t, e.mergeItems(), "gone for the first look only")
+	e.passAfter(mergeGrace)
+	wantOutcome(t, e.merge(), OutcomeMerged)
+}
+
+// One waiting merge whose reads eat the pass's time does not starve the rest:
+// each gets a bounded part, and the next pass goes on behind it.
+func TestHelperMerge_SlowItemDoesNotStarveTheRest(t *testing.T) {
+	e := newHelperEnv(t)
+	review := e.approve()
+	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id)
+		VALUES (?, 'claude', 'Another parent', '/tmp/acme', 'uuid-another', ?)`, e.wb, e.target)
+	e.must(err)
+	another, _ := res.LastInsertId()
+	e.port.live[another] = true
+	round, err := e.db.CreateReviewRound(db.ReviewRound{ProjectID: e.wb, SessionID: sql.NullInt64{Int64: e.session, Valid: true},
+		Source: db.ReviewSourceFolder, FolderRoot: "/tmp/acme", BaseSHA: "b1", BaseLabel: "main", TreeSHA: "t3", HeadSHA: "h1"})
+	e.must(err)
+	_, err = e.db.Exec(`INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, round_id, state, outcome, error, created_at)
+		SELECT workbench_id, session_id, target_id, kind, 'round', ?, ?, state, outcome, ?, created_at FROM watchman_items WHERE id = ?`,
+		round, round, db.HelperMergeWaits(another, "task/export"), review)
+	e.must(err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var looked []int64
+	e.twin.d.ReviewPlace = func(c context.Context, _, session int64) (ReviewPlace, error) {
+		looked = append(looked, session)
+		end, ok := c.Deadline()
+		assert.True(t, ok)
+		assert.LessOrEqual(t, time.Until(end), helperItemTimeout)
+		cancel() // the pass's time is over
+		return ReviewPlace{}, c.Err()
+	}
+	e.twin.releaseHelperMerges(ctx)
+	require.Equal(t, []int64{e.parent}, looked)
+	e.clock = e.clock.Add(mergeDefer)
+	e.twin.releaseHelperMerges(context.Background())
+	assert.Equal(t, []int64{e.parent, another, e.parent}, looked)
+}
+
 // A helper that BindArmedChildren moves while its review waits or runs is
 // merged under the target it has then, not the one the review was queued with.
 func TestReviewApprove_MovedHelperMergesUnderItsPresentTarget(t *testing.T) {

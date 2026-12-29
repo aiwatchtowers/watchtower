@@ -372,6 +372,37 @@ func TestWorkbenchSessionStartWithAnInheritedTarget(t *testing.T) {
 	assert.Equal(t, []int{0, 1}, inherited)
 }
 
+// start_session of an armed session whose target was cleared after the tool
+// read it: the helper takes no target. The CLI marks that start as Watchman's,
+// which does not make it a restart that keeps the target as its own.
+func TestWorkbenchSessionStartFromAnArmedCallerWithoutItsTarget(t *testing.T) {
+	database := writeActionsConfig(t)
+	wb, err := database.CreateWorkbench("acme", t.TempDir())
+	require.NoError(t, err)
+	folder, err := database.GetWorkbench(wb)
+	require.NoError(t, err)
+	_, err = devpack.InstallStateHooks(folder.FolderPath, "/usr/local/bin/watchtower", wb)
+	require.NoError(t, err)
+	target := db.SeedTestWorkbenchTarget(t, database, wb, sql.NullInt64{}, "Export")
+	caller, err := database.CreateTerminalSession(context.Background(), db.NewTerminalSession{WorkbenchID: wb, Kind: "codex", Title: "p", FolderPath: "/x"})
+	require.NoError(t, err)
+	require.NoError(t, database.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: caller, ArmedAt: time.Now(), ArmedBy: "cli"}))
+	sessionHostForTest(t)
+	spawnedFinishes(t)
+	t.Setenv(terminalSessionEnv, strconv.FormatInt(caller, 10))
+
+	out, err := runSession(t, "start", "--workbench", strconv.FormatInt(wb, 10), "--agent", "claude", "--json",
+		"--target", strconv.FormatInt(target, 10), "--parent", strconv.FormatInt(caller, 10), "--target-inherited")
+	require.NoError(t, err, out)
+	var got sessionStartOutput
+	require.NoError(t, json.Unmarshal([]byte(out), &got), out)
+	var bound sql.NullInt64
+	var inherited int
+	require.NoError(t, database.QueryRow(`SELECT target_id, target_inherited FROM terminal_sessions WHERE id = ?`, got.SessionID).Scan(&bound, &inherited))
+	assert.False(t, bound.Valid, "target #%d", bound.Int64)
+	assert.Zero(t, inherited)
+}
+
 // A refused start answers ok:false with its code (spec D42), exit 1, and
 // writes no row.
 func TestWorkbenchSessionStartRefusalJSON(t *testing.T) {

@@ -51,6 +51,10 @@ type StartRequest struct {
 	// TargetInherited: Target is the parent session's, taken because the
 	// sub-session was started without one (terminal_sessions.target_inherited).
 	TargetInherited bool
+	// Restart: the session replaces a stopped one and goes on with its task,
+	// so it keeps Target as its own when the parent has none to pass on any
+	// more. Only the restart paths set it.
+	Restart bool
 	// Dir, when set, is an existing directory the session starts in as it
 	// is — no worktree is made (a stall restart keeps the stalled session's).
 	Dir string

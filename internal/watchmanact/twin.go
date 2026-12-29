@@ -125,6 +125,10 @@ type TwinDeps struct {
 // the stall decision saw.
 var ErrRunChanged = errors.New("the session's run changed")
 
+// ErrTargetMoved is StartSessionIn's answer when the parent whose target the
+// session takes moved to another one after the start was claimed for it.
+var ErrTargetMoved = errors.New("the parent session moved to another target")
+
 // StartPlace is one placed start: the session starts in Dir (an existing
 // worktree) and runs Agent ("" = the default).
 type StartPlace struct {
@@ -138,6 +142,9 @@ type StartPlace struct {
 	// TargetInherited: the stopped session had its target from that parent
 	// (db.SessionTargetInherited), so the new one has it the same way.
 	TargetInherited bool
+	// Restart: the new session replaces a stopped one
+	// (handlers.StartRequest.Restart).
+	Restart bool
 }
 
 // Twin answers the queued items of armed sessions in the owner's place: the
@@ -198,6 +205,9 @@ type Twin struct {
 	// helperWaits holds, by review item, what was seen of the parent a
 	// helper's merge waits for (releaseHelperMerges). Only the twin loop uses it.
 	helperWaits map[int64]helperWait
+	// helperAfter is the waiting merge releaseHelperMerges looked at last: the
+	// next pass begins behind it. Only the twin loop uses it.
+	helperAfter int64
 	// rel is the relevance pass's queue and backoff (relevance.go).
 	rel relevanceState
 }

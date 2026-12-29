@@ -81,8 +81,9 @@ const (
 	// reasonMergeStuck: GitHub took the merge call but the PR stayed open.
 	reasonMergeStuck = mergeRefusedPrefix + "the PR is still open a day after the merge call"
 	// reasonParentLeftCommits parks the approved work of a helper on its
-	// parent's branch: the parent stopped and left later commits there.
-	reasonParentLeftCommits = "the parent session stopped and left commits nobody reviewed on the branch, on top of this approved work"
+	// parent's branch, which moved on after the Approve. It names no author of
+	// the later commits: they are the parent's or the helper's own.
+	reasonParentLeftCommits = "the branch has later commits nobody reviewed, and the parent session no longer works on it"
 )
 
 // wrongBaseReason parks an open PR whose base is not the one it should
@@ -921,10 +922,17 @@ func (j *job) openApprovedPR(ctx context.Context, p mergePlace, age time.Duratio
 		return
 	}
 	// A helper's work may have landed with its parent's, the branch gone.
-	if _, over, err := j.leftByParent(ctx, p); err != nil {
+	switch work, err := j.leftByParent(ctx, p); {
+	case work == workUnread:
+		// Not known is not landed: the approved tip, read through gh, decides.
+		log.Printf("watchman twin: item %d: whether the helper's work landed: %v", j.it.ID, err)
+	case err != nil:
 		j.fail(ctx, err)
 		return
-	} else if over {
+	case work == workLanding:
+		j.deferFor(mergeDefer)
+		return
+	case work == workLanded:
 		j.finishMerge(ctx, p, j.outcome(OutcomeSuperseded), "")
 		return
 	}

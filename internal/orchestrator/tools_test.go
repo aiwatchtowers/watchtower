@@ -382,7 +382,7 @@ func TestOrchestratorTools_ExecuteAndJournal(t *testing.T) {
 	}
 	require.Len(t, fx.fake.startIns, 1)
 	p := fx.fake.startIns[0]
-	assert.Equal(t, watchmanact.StartPlace{WorkbenchID: fx.wb, TargetID: target, Dir: "/repo/acme-web", Agent: "claude", Brief: p.Brief}, p)
+	assert.Equal(t, watchmanact.StartPlace{WorkbenchID: fx.wb, TargetID: target, Dir: "/repo/acme-web", Agent: "claude", Brief: p.Brief, Restart: true}, p)
 	assert.Contains(t, p.Brief, fmt.Sprintf("restarted session #%d", s))
 	assert.Equal(t, [][2]int64{{other, 4}, {s, 3}}, fx.fake.stops)
 }
@@ -404,6 +404,7 @@ func TestOrchestratorRestart_HelperStaysOne(t *testing.T) {
 		require.Len(t, fx.fake.startIns, 1)
 		assert.Equal(t, parent, fx.fake.startIns[0].ParentSessionID)
 		assert.Equal(t, mark == 1, fx.fake.startIns[0].TargetInherited)
+		assert.True(t, fx.fake.startIns[0].Restart)
 	}
 }
 

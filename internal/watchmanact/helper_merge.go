@@ -1,9 +1,11 @@
 package watchmanact
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,36 +23,49 @@ import (
 // the drive's final merge (an umbrella target's, never a round's). The mark
 // decides between the first two: a round has it or its merge item, never both.
 
-// helperReadTimeout bounds the git reads of one pass over the waiting merges.
-const helperReadTimeout = 30 * time.Second
+const (
+	// helperReadTimeout bounds the git reads of one pass over the waiting
+	// merges, helperItemTimeout those of one of them.
+	helperReadTimeout = 30 * time.Second
+	helperItemTimeout = 10 * time.Second
+)
 
 // helperWait is what the twin loop saw of a waiting merge's parent. Kept in
 // memory: after a restart the parent gets its time to come back anew.
 type helperWait struct {
 	next      time.Time // the next look at the parent's run and place
+	parent    int64     // the parent goneSince is about: another one gets its own time
 	goneSince time.Time // its run was seen gone at every look since; zero = not gone
 }
 
 // releaseHelperMerges queues the merges of approved helpers whose parent no
-// longer lands them. One that cannot be read waits for the next look.
+// longer lands them. One that cannot be read waits for the next look. The
+// daemon's one loop waits for this pass, so its time is bounded, and each
+// item's: the next pass goes on behind the last one looked at.
 func (t *Twin) releaseHelperMerges(ctx context.Context) {
-	items, err := t.d.DB.WaitingHelperMerges(ctx)
+	items, err := t.d.DB.WaitingHelperMerges(ctx) // by id
 	if err != nil {
 		log.Printf("watchman twin: %v", err)
 		return
 	}
-	waiting := make(map[int64]bool, len(items))
-	ctx, cancel := context.WithTimeout(ctx, helperReadTimeout)
-	defer cancel()
-	for _, it := range items {
-		waiting[it.ID] = true
-		if err := t.releaseHelperMerge(ctx, it); err != nil {
-			log.Printf("watchman twin: item %d: the helper's merge still waits: %v", it.ID, err)
+	for id := range t.helperWaits {
+		if !slices.ContainsFunc(items, func(it db.WatchmanItem) bool { return it.ID == id }) {
+			delete(t.helperWaits, id)
 		}
 	}
-	for id := range t.helperWaits {
-		if !waiting[id] {
-			delete(t.helperWaits, id)
+	first := max(0, slices.IndexFunc(items, func(it db.WatchmanItem) bool { return it.ID > t.helperAfter }))
+	ctx, cancel := context.WithTimeout(ctx, helperReadTimeout)
+	defer cancel()
+	for _, it := range slices.Concat(items[first:], items[:first]) {
+		if ctx.Err() != nil {
+			return
+		}
+		t.helperAfter = it.ID
+		one, done := context.WithTimeout(ctx, helperItemTimeout)
+		err := t.releaseHelperMerge(one, it)
+		done()
+		if err != nil {
+			log.Printf("watchman twin: item %d: the helper's merge still waits: %v", it.ID, err)
 		}
 	}
 }
@@ -92,7 +107,8 @@ func (t *Twin) releaseHelperMerge(ctx context.Context, it db.WatchmanItem) error
 			return err
 		}
 	}
-	covered, settled, err := t.coveredByOther(ctx, it.WorkbenchID, it.SessionID, branch, round.FolderRoot, round.HeadSHA)
+	covered, settled, err := t.coveredByOther(ctx, db.WatchmanItem{WorkbenchID: it.WorkbenchID, SessionID: it.SessionID},
+		branch, round.FolderRoot, round.HeadSHA)
 	switch {
 	case err != nil:
 		// Queued all the same: the merge step checks again, and says so to the
@@ -129,8 +145,8 @@ func (t *Twin) parentLands(ctx context.Context, it db.WatchmanItem, parent int64
 		}
 		if !ok || run.Exited {
 			now := t.d.Clock()
-			if w.goneSince.IsZero() {
-				w.goneSince = now
+			if w.goneSince.IsZero() || w.parent != parent {
+				w.parent, w.goneSince = parent, now
 			}
 			return now.Sub(w.goneSince) < mergeGrace, nil
 		}
@@ -178,13 +194,27 @@ func (t *Twin) sameRepo(ctx context.Context, a, b string) (bool, error) {
 
 // coveredByOther reports whether another session's approved round on branch of
 // dir's repository holds head, so its merge lands head too; settled = that
-// merge ended (merged, or a card of the owner's).
-func (t *Twin) coveredByOther(ctx context.Context, workbenchID, sessionID int64, branch, dir, head string) (covered, settled bool, err error) {
-	others, err := t.d.DB.OtherRoundMerges(ctx, workbenchID, sessionID, branch)
+// merge ended (merged, or a card of the owner's). own is the merge that asks
+// (ID 0 = not queued yet). An open merge counts only while it is worked.
+func (t *Twin) coveredByOther(ctx context.Context, own db.WatchmanItem, branch, dir, head string) (covered, settled bool, err error) {
+	others, err := t.d.DB.OtherRoundMerges(ctx, own.WorkbenchID, own.SessionID, branch)
 	if err != nil {
 		return false, false, err
 	}
+	// A settled one is the last word, whatever else is under way.
+	slices.SortStableFunc(others, func(a, b db.WatchmanItem) int {
+		return cmp.Compare(openRank(a), openRank(b))
+	})
 	for _, o := range others {
+		if o.State != "done" {
+			works, err := t.worksFor(ctx, own, o, head)
+			if err != nil {
+				return false, false, err
+			}
+			if !works {
+				continue
+			}
+		}
 		round, err := t.d.DB.ReviewRoundByID(o.RefID)
 		if err != nil {
 			return false, false, err
@@ -210,6 +240,30 @@ func (t *Twin) coveredByOther(ctx context.Context, workbenchID, sessionID int64,
 		}
 	}
 	return false, false, nil
+}
+
+// openRank sorts settled merges before open ones.
+func openRank(it db.WatchmanItem) int {
+	if it.State == "done" {
+		return 0
+	}
+	return 1
+}
+
+// worksFor reports whether the merge own may wait for the open merge o: o's
+// work is still handed to Watchman (one taken back is leased by nobody), and o
+// does not wait for own in turn — of two left behind on the same head the
+// older goes on.
+func (t *Twin) worksFor(ctx context.Context, own, o db.WatchmanItem, head string) (bool, error) {
+	armed, err := t.d.DB.WatchmanItemArmed(o.SessionID, o.TargetID)
+	if err != nil || !armed {
+		return false, err
+	}
+	if own.ID == 0 || o.ID < own.ID || o.ApprovedHead != head {
+		return true, nil
+	}
+	left, err := db.HelperMergeWasLeft(ctx, t.d.DB, o.RefID)
+	return !left, err
 }
 
 // retarget moves the item to the target its session has now, when that is one
@@ -243,39 +297,66 @@ func (j *job) retarget(ctx context.Context) bool {
 	return true
 }
 
-// leftByParent reports whether the item merges a helper's round that its
-// parent left behind (left), and whether that work has landed or lands with
-// another session's approval already (over).
-func (j *job) leftByParent(ctx context.Context, p mergePlace) (left, over bool, err error) {
+// leftWork is what became of the approved work of a helper whose parent left
+// it behind (job.leftByParent).
+type leftWork int
+
+const (
+	workNotLeft leftWork = iota // no such item: a session of its own, or no round
+	workOpen                    // nobody lands it but this item
+	workLanding                 // another session's merge that holds it is under way
+	workLanded                  // it landed, or a settled merge holds it
+	workUnread                  // whether it landed cannot be read (the error says why)
+)
+
+// leftByParent reports what became of the item's work, when that is a
+// helper's round its parent left behind. workUnread comes with the failed
+// landing check: Watchman's own fetch has no credentials for a private
+// repository, so it may fail every time. Any other error leaves nothing known.
+func (j *job) leftByParent(ctx context.Context, p mergePlace) (leftWork, error) {
 	if j.it.RefKind != "round" {
-		return false, false, nil
+		return workNotLeft, nil
 	}
-	if left, err = db.HelperMergeWasLeft(ctx, j.t.d.DB, j.it.RefID); err != nil || !left {
-		return false, false, err
+	left, err := db.HelperMergeWasLeft(ctx, j.t.d.DB, j.it.RefID)
+	if err != nil || !left {
+		return workNotLeft, err
 	}
-	covered, _, err := j.t.coveredByOther(ctx, j.it.WorkbenchID, j.it.SessionID, p.branch, p.dir, p.head)
-	if err != nil || covered {
-		return true, covered, err
+	covered, settled, err := j.t.coveredByOther(ctx, j.it, p.branch, p.dir, p.head)
+	switch {
+	case err != nil:
+		return workOpen, err
+	case covered && settled:
+		return workLanded, nil
+	case covered:
+		return workLanding, nil
 	}
 	if p.mergeCase() != caseTaskUnderUmbrella {
 		p.umbrella = p.def
 	}
-	over, err = j.inUmbrella(ctx, p)
-	return true, over, err
+	switch in, err := j.inUmbrella(ctx, p); {
+	case err != nil:
+		return workUnread, err
+	case in:
+		return workLanded, nil
+	}
+	return workOpen, nil
 }
 
 // branchMoved finishes an item whose branch or PR no longer stands on the
 // approved head. Superseded: the session that moved it is reviewed again. Not
-// so for a helper's work its parent left behind: the parent that added the
-// commits is gone and nobody reviews them, so the owner gets a card, unless
-// the approved work landed.
+// so for a helper's work its parent left behind: nobody reviews the later
+// commits, whoever made them, so the owner gets a card, unless the approved
+// work landed. While another merge that holds it is under way the item waits
+// for that one's end; a landing that cannot be read is a failed attempt, in
+// the end a card.
 func (j *job) branchMoved(ctx context.Context, p mergePlace) {
-	left, over, err := j.leftByParent(ctx, p)
-	switch {
+	switch work, err := j.leftByParent(ctx, p); {
 	case err != nil:
 		j.fail(ctx, err)
-	case left && !over:
+	case work == workOpen:
 		j.park(ctx, reasonParentLeftCommits)
+	case work == workLanding:
+		j.deferFor(mergeDefer)
 	default:
 		j.finishMerge(ctx, p, j.outcome(OutcomeSuperseded), "")
 	}

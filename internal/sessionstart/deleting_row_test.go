@@ -128,27 +128,54 @@ func TestStartInheritsWhatTheParentHasAtTheInsert(t *testing.T) {
 			require.NoError(w.t, err)
 		}, func(_, _ int64) int64 { return 0 }, false},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			w := newWorld(t)
-			w.installHome()
-			target, parent := w.armedParent("Ship it")
-			other, _ := w.armedParent("Bill it")
-			beforeInsert = func() { tc.change(w, parent, target, other) }
-			t.Cleanup(func() { beforeInsert = nil })
-			id := w.begin(handlers.StartRequest{Workbench: w.wb, Target: &target, Brief: "check the export", ParentSessionID: parent, TargetInherited: true})
-			got, inherited, title := w.binding(id)
-			assert.Equal(t, tc.want(target, other), got)
-			assert.Equal(t, tc.inherited, inherited)
-			switch got {
-			case target:
-				assert.Equal(t, "Ship it", title)
-			case other:
-				assert.Equal(t, "Bill it", title)
-			default:
-				assert.NotEqual(t, "Ship it", title)
-			}
-		})
+		// An armed parent's start_session is a Watchman start too (the CLI marks
+		// every start from inside an armed session): it decides nothing here.
+		for name, ctx := range map[string]context.Context{"": context.Background(), ", a Watchman start": WithWatchmanStart(context.Background())} {
+			t.Run(tc.name+name, func(t *testing.T) {
+				w := newWorld(t)
+				w.installHome()
+				target, parent := w.armedParent("Ship it")
+				other, _ := w.armedParent("Bill it")
+				beforeInsert = func() { tc.change(w, parent, target, other) }
+				t.Cleanup(func() { beforeInsert = nil })
+				st, done, _, err := begin(ctx, w.deps(), handlers.StartRequest{Workbench: w.wb, Target: &target, Brief: "check the export", ParentSessionID: parent, TargetInherited: true})
+				require.NoError(t, err)
+				done()
+				got, inherited, title := w.binding(st.id)
+				assert.Equal(t, tc.want(target, other), got)
+				assert.Equal(t, tc.inherited, inherited)
+				switch got {
+				case target:
+					assert.Equal(t, "Ship it", title)
+				case other:
+					assert.Equal(t, "Bill it", title)
+				default:
+					assert.NotEqual(t, "Ship it", title)
+				}
+			})
+		}
 	}
+}
+
+// A start Watchman claimed for the parent's target is refused when the parent
+// works on another one at the insert: its cap and its armed check were the old
+// target's. No row is left; a start without a claim follows the parent.
+func TestClaimedStartRefusesAParentThatMoved(t *testing.T) {
+	w := newWorld(t)
+	w.installHome()
+	target, parent := w.armedParent("Ship it")
+	other, _ := w.armedParent("Bill it")
+	require.NoError(t, w.db.SetSessionTarget(parent, sql.NullInt64{Int64: other, Valid: true}))
+	count := func() (n int) {
+		require.NoError(t, w.db.QueryRow(`SELECT COUNT(*) FROM terminal_sessions`).Scan(&n))
+		return n
+	}
+	before := count()
+	ctx := db.WithWatchmanStartClaim(WithWatchmanStart(context.Background()), 7)
+	_, _, _, err := begin(ctx, w.deps(), handlers.StartRequest{Workbench: w.wb, Target: &target,
+		Brief: "go on", ParentSessionID: parent, TargetInherited: true, Restart: true})
+	require.ErrorIs(t, err, ErrInheritedTargetMoved)
+	assert.Equal(t, before, count())
 }
 
 // A replacement of a helper keeps the task it was started for: the mark too
@@ -160,7 +187,7 @@ func TestWatchmanRestartOfAHelperKeepsItsTarget(t *testing.T) {
 	target, parent := w.armedParent("Ship it")
 	restart := func() (int64, bool) {
 		st, done, _, err := begin(WithWatchmanStart(context.Background()), w.deps(), handlers.StartRequest{Workbench: w.wb, Target: &target,
-			Brief: "go on", ParentSessionID: parent, TargetInherited: true})
+			Brief: "go on", ParentSessionID: parent, TargetInherited: true, Restart: true})
 		require.NoError(t, err)
 		done()
 		got, inherited, _ := w.binding(st.id)

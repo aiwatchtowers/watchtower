@@ -783,7 +783,7 @@ func begin(ctx context.Context, d Deps, r handlers.StartRequest) (st *newStart, 
 		}
 	}
 	st = &newStart{d: d, wb: wb, target: target, agent: agent, choice: choice, title: strings.TrimSpace(r.Title),
-		automationRun: r.AutomationRunID, parent: r.ParentSessionID, targetInherited: r.TargetInherited, dir: r.Dir}
+		automationRun: r.AutomationRunID, parent: r.ParentSessionID, targetInherited: r.TargetInherited, restart: r.Restart, dir: r.Dir}
 	if st.launch, err = planLaunch(ctx, d, agent, wb.id); err != nil {
 		release()
 		return nil, nil, res, err
@@ -902,6 +902,7 @@ type newStart struct {
 	parent        int64
 	// targetInherited: target is the parent's (StartRequest.TargetInherited).
 	targetInherited bool
+	restart         bool // StartRequest.Restart
 	// dir, when set, is where the session starts as it is (StartRequest.Dir).
 	dir string
 }
@@ -982,12 +983,22 @@ func (s *newStart) insert(ctx context.Context) error {
 	return nil
 }
 
+// ErrInheritedTargetMoved refuses a start Watchman claimed for the parent's
+// target when the parent works on another one by the time the row is written:
+// the claim, its daily cap and its armed check are the old target's.
+var ErrInheritedTargetMoved = errors.New("the parent session moved to another target since the start was claimed")
+
 // recheckInherited settles, in insert's transaction, a target the caller says
 // is the parent's: the row takes the one the parent has now. When the parent
 // has none to pass on, the session starts without a target, as it would have
 // had the caller read it later (BindArmedChildren gives it one if the parent
-// gets one again) — but Watchman's own start is a restart of a helper on a
-// task he covers: it keeps the task as its own, for its parent left it.
+// gets one again) — but a restart (StartRequest.Restart) goes on with the task
+// of the session it replaces: it keeps the task as its own, for its parent
+// left it. IsWatchmanStart says nothing of this: it also marks the first start
+// of a helper by an armed parent.
+//
+// A parent on another target is followed, except by a start Watchman claimed
+// (ErrInheritedTargetMoved).
 func (s *newStart) recheckInherited(ctx context.Context, tx *sql.Tx) error {
 	if !s.targetInherited || s.target == nil || s.parent == 0 {
 		s.targetInherited = false
@@ -1001,10 +1012,12 @@ func (s *newStart) recheckInherited(ctx context.Context, tx *sql.Tx) error {
 		return nil
 	case now == 0:
 		s.targetInherited = false
-		if !IsWatchmanStart(ctx) {
+		if !s.restart {
 			s.target = nil
 		}
 		return nil
+	case db.WatchmanStartClaim(ctx) != 0:
+		return ErrInheritedTargetMoved
 	}
 	t, err := loadTarget(ctx, tx, now, s.wb.id)
 	if err != nil {
