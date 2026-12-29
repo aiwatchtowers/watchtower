@@ -69,9 +69,9 @@ kind: feature
 since: 0.35.1
 -->
 
-Your agent can't change your data by itself through these servers. The one the app installs only reads; the second one, described here, only proposes: nothing changes until you press **Approve**.
+Your agent can't change your data by itself through these servers. `watchtower` only reads; `watchtower-targets`, described here, only proposes: nothing changes until you press **Approve**.
 
-`watchtower mcp --targets` is that second server for an agent that manages your personal targets: create them (with sub-targets), rename, move under another target, change status, delete. It has the read tools above plus `create_personal_targets`, `update_personal_target`, `delete_personal_target` and `get_action`.
+`watchtower-targets` (`watchtower mcp --targets`) is for an agent that manages your personal targets: create them (with sub-targets), rename, move under another target, change status, delete. It has the read tools above plus `create_personal_targets`, `update_personal_target`, `delete_personal_target` and `get_action`.
 
 Each change is a card in the Inbox's **Needs approval**; the agent calls `get_action` to see whether you approved it. Workbench targets are never touched. For another client, add a second server with `"args": ["mcp", "--targets"]`.
 

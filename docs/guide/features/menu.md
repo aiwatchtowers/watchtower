@@ -53,7 +53,6 @@ On the Inbox, **Which reactions are commands?** opens the cheat sheet right ther
 - **A tab is missing from the menu.** Turn its feature on in Settings → Features and connect its source, or look under **HIDDEN**.
 - **The Inbox badge is lower than the Inbox's count.** The badge leaves out what waited 7 days or more; the list's **Waiting for you** counts everything.
 - **No Inbox badge.** Nothing new waits, or the background service hasn't answered since launch.
-
 - **"AI isn't set up. Questions open the guide."** The command-line tool of the AI provider you chose isn't on this Mac. The questions open their page of the guide in your browser; **Set Up AI** opens **Settings** → **System** → **AI**.
 - **The Help panel shows an error instead of an answer.** The provider isn't signed in or didn't start: do what the line says, then ask again. **Read in the guide** under a ready question's error opens the page that answers it.
 
