@@ -59,17 +59,24 @@ package enum MacLoadPresentation {
     }
 
     package static func memory(_ load: MacLoadState?) -> String {
-        var text = absent
-        if let used = load?.memUsed, let total = load?.memTotal {
-            text = "\(whole(Double(used) / gibibyte)) of \(whole(Double(total) / gibibyte)) GB"
-        }
-        if let swap = load?.swapUsed, swap > 0 { text += " · swap " + swapSize(Double(swap)) }
-        return text
+        [memoryUsed(load), swap(load?.swapUsed)].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// Without the swap: the tile and the tray column have that in a line of its own.
+    package static func memoryUsed(_ load: MacLoadState?) -> String {
+        guard let used = load?.memUsed, let total = load?.memTotal else { return absent }
+        return "\(whole(Double(used) / gibibyte)) \(ofMemory(total))"
+    }
+
+    /// Nil when no swap is in use.
+    static func swap(_ bytes: Int64?) -> String? {
+        guard let bytes, bytes > 0 else { return nil }
+        return "swap " + swapSize(Double(bytes))
     }
 
     package static func diskFree(_ load: MacLoadState?) -> String {
         guard let free = load?.diskFree else { return absent }
-        return "\(whole(Double(free) / gigabyte)) GB free"
+        return diskSize(free) + " free"
     }
 
     package static func disk(_ load: MacLoadState?) -> String {
@@ -78,8 +85,7 @@ package enum MacLoadPresentation {
     }
 
     package static func diskUsedPercent(_ load: MacLoadState?) -> String? {
-        guard let free = load?.diskFree, let total = load?.diskTotal, total > 0 else { return nil }
-        return percent(100 * Double(total - free) / Double(total))
+        diskShare(load).map(percent)
     }
 
     /// The disk space chart for VoiceOver, by `diskUsedPercent`.
@@ -92,7 +98,173 @@ package enum MacLoadPresentation {
         return gigabytes > 0 ? "\(gigabytes) GB" : "\(max(1, whole(bytes / mebibyte))) MB"
     }
 
+    private static func ofMemory(_ total: Int64) -> String { "of \(whole(Double(total) / gibibyte)) GB" }
+    private static func diskSize(_ bytes: Int64) -> String { "\(whole(Double(bytes) / gigabyte)) GB" }
+
+    /// Used of installed memory, in percent.
+    private static func memoryShare(_ load: MacLoadState?) -> Double? {
+        guard let used = load?.memUsed, let total = load?.memTotal, total > 0 else { return nil }
+        return 100 * Double(used) / Double(total)
+    }
+
+    private static func diskShare(_ load: MacLoadState?) -> Double? {
+        guard let free = load?.diskFree, let total = load?.diskTotal, total > 0 else { return nil }
+        return 100 * Double(total - free) / Double(total)
+    }
+
     private static func whole(_ value: Double) -> Int { Int(value.rounded()) }
+}
+
+/// How loaded a part of the Mac is: the colour of its meter.
+package enum MacLoadLevel: Equatable, Sendable {
+    case normal, warning, critical
+}
+
+/// A small meter. Made of whole percents, so a reading that shows the same
+/// number is the same meter.
+package struct MacLoadMeter: Equatable, Sendable {
+    package static let empty = Self(percent: nil, level: .normal)
+
+    /// Nil for a number that could not be read.
+    package let percent: Int?
+    package let level: MacLoadLevel
+
+    /// The filled part, 0 to 1.
+    package var fill: Double { percent.map { min(max(Double($0) / 100, 0), 1) } ?? 0 }
+}
+
+// MARK: - Levels, tiles and card headers
+
+extension MacLoadPresentation {
+    /// CPU and the used share of the disk: the Stream Deck's rule.
+    package static func level(percent: Int?) -> MacLoadLevel {
+        switch percent ?? 0 {
+        case 90...: .critical
+        case 70...: .warning
+        default: .normal
+        }
+    }
+
+    /// Memory: its `mem_pressure`, never its share.
+    package static func level(pressure: String?) -> MacLoadLevel {
+        switch pressure {
+        case "critical": .critical
+        case "warning": .warning
+        default: .normal
+        }
+    }
+
+    package static func cpuMeter(_ load: MacLoadState?) -> MacLoadMeter { meter(load?.cpuPercent) }
+    package static func diskMeter(_ load: MacLoadState?) -> MacLoadMeter { meter(diskShare(load)) }
+
+    package static func memoryMeter(_ load: MacLoadState?) -> MacLoadMeter {
+        guard let share = memoryShare(load) else { return .empty }
+        return MacLoadMeter(percent: whole(share), level: level(pressure: load?.memPressure))
+    }
+
+    private static func meter(_ value: Double?) -> MacLoadMeter {
+        let percent = value.map(whole)
+        return MacLoadMeter(percent: percent, level: level(percent: percent))
+    }
+
+    /// The memory tile's second line.
+    package static func memoryNote(_ load: MacLoadState?) -> String? {
+        let parts = [swap(load?.swapUsed), load?.memPressure.map { "pressure " + $0 }].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// The disk tile's second line.
+    package static func diskNote(_ load: MacLoadState?) -> String? {
+        guard let used = diskUsedPercent(load), let total = load?.diskTotal else { return nil }
+        return "\(used) used of \(diskSize(total))"
+    }
+
+    /// The memory card's header; nil when the installed memory was never read.
+    package static func memoryInstalled(_ installed: Int64?) -> String? { installed.map(ofMemory) }
+
+    /// The disk space card's header while it draws free space.
+    package static func diskFreeHeader(_ load: MacLoadState?) -> String {
+        load?.diskFree.map { "free, " + diskSize($0) } ?? "free"
+    }
+
+    /// The change of a free space in GB; nil under 1 GB, or under 1.5 quanta
+    /// of the history, which is rounded to 0.1% of the disk.
+    fileprivate static func diskChange(_ gigabytes: Double, total: Int64) -> String? {
+        let quantum = Double(total) / gigabyte * 0.001
+        // The tolerance keeps a change of exactly the threshold that computes a hair under it.
+        guard abs(gigabytes) >= max(1, 1.5 * quantum) - 1e-6 else { return nil }
+        return "\(gigabytes < 0 ? "−" : "+")\(whole(abs(gigabytes))) GB"
+    }
+
+    /// Free gigabytes at a used share of a disk of `total` bytes.
+    fileprivate static func freeGigabytes(usedPercent: Double, total: Int64) -> Double {
+        Double(total) / gigabyte * (1 - usedPercent / 100)
+    }
+
+    /// Whole GB, as the card's header: the history's rounding would show in a decimal.
+    fileprivate static func freeText(gigabytes: Double) -> String { "\(whole(gigabytes)) GB free" }
+}
+
+// MARK: - The bottom bar and the tray popup
+
+/// The load in the window's bottom bar. Equal for two readings with the same
+/// whole percents and levels, so the bar is not drawn again for them.
+package struct MacLoadBarLine: Equatable, Sendable {
+    package struct Item: Equatable, Sendable {
+        package let caption: String
+        package let meter: MacLoadMeter
+
+        package var text: String { meter.percent.map { MacLoadPresentation.percent(Double($0)) } ?? MacLoadPresentation.absent }
+    }
+
+    package let cpu: Item
+    package let memory: Item
+    package let disk: Item
+
+    fileprivate init(_ load: MacLoadState?) {
+        cpu = Item(caption: "CPU", meter: MacLoadPresentation.cpuMeter(load))
+        memory = Item(caption: "RAM", meter: MacLoadPresentation.memoryMeter(load))
+        disk = Item(caption: "SSD", meter: MacLoadPresentation.diskMeter(load))
+    }
+
+    package var items: [Item] { [cpu, memory, disk] }
+
+    /// For VoiceOver, which reads the group as one button.
+    package var spoken: String {
+        let used = disk.meter.percent == nil ? "" : " used"
+        return "This Mac's load: CPU \(cpu.text), memory \(memory.text), disk \(disk.text)\(used)"
+    }
+}
+
+/// One column of the tray popup's load.
+package struct MacLoadTrayColumn: Equatable, Sendable {
+    package let caption: String
+    package let value: String
+    /// A small second line: the swap in use.
+    package let detail: String?
+    package let meter: MacLoadMeter
+    /// The whole column in one text, for VoiceOver and the help.
+    package let spoken: String
+}
+
+extension MacLoadPresentation {
+    /// What the bottom bar shows; nil hides it. `saved` is the load's saved
+    /// switch, `bar` the bar's own. Without an answer the bar keeps its place
+    /// with dashes; only the daemon's word that it is off hides it.
+    package static func barLine(saved: Bool, bar: Bool, live: MacLoadLive) -> MacLoadBarLine? {
+        guard saved, bar else { return nil }
+        if case .answered(let state) = live, !state.enabled { return nil }
+        return MacLoadBarLine(live.trayState)
+    }
+
+    package static func trayColumns(_ load: MacLoadState?) -> [MacLoadTrayColumn] {
+        [
+            MacLoadTrayColumn(caption: "CPU", value: cpu(load), detail: nil, meter: cpuMeter(load), spoken: trayCPU(load)),
+            MacLoadTrayColumn(caption: "RAM", value: memoryUsed(load), detail: swap(load?.swapUsed), meter: memoryMeter(load),
+                              spoken: trayMemory(load)),
+            MacLoadTrayColumn(caption: "SSD", value: diskFree(load), detail: nil, meter: diskMeter(load), spoken: "SSD " + diskFree(load))
+        ]
+    }
 }
 
 /// One point of a chart line. A line breaks between two segments: a time
@@ -115,6 +287,10 @@ package struct MacLoadChartData: Equatable, Sendable {
     package let diskUsed: [MacLoadChartPoint]
     package let read: [MacLoadChartPoint]
     package let written: [MacLoadChartPoint]
+    /// The busiest time: the highest point, over a year the busiest minute.
+    package let cpuPeak: MacLoadChartPoint?
+    /// Seconds from one point to the next. A point stands at the start of its step.
+    package let step: TimeInterval
     package let isEmpty: Bool
     /// False once the charts wait for a new read: their end is a time by then.
     package var endsNow = true
@@ -141,7 +317,9 @@ package struct MacLoadChartData: Equatable, Sendable {
         self.period = period
         self.start = start
         self.end = end
+        self.step = TimeInterval(step)
         cpu = line(\.cpuPercent)
+        cpuPeak = (period == .year ? line(\.cpuPeak) : cpu).max { $0.value < $1.value }
         memory = line { $0.memUsed.map { Double($0) / MacLoadPresentation.gibibyte } }
         swap = line { $0.swapUsed.map { Double($0) / MacLoadPresentation.gibibyte } }
         diskUsed = line(\.diskUsedPercent)
@@ -172,7 +350,10 @@ package struct MacLoadChartData: Equatable, Sendable {
 
     /// The two-line charts for VoiceOver: each line's name and last value.
     package var spokenMemory: String { Self.spoken([("used", memory), ("swap", swap)], unit: "GB") }
-    package var spokenSpeed: String { Self.spoken([("read", read), ("write", written)], unit: "MB/s") }
+    package var spokenSpeed: String {
+        let speed = speed
+        return Self.spoken([("read", speed.read), ("write", speed.written)], unit: speed.unit)
+    }
 
     private static func spoken(_ lines: [(name: String, points: [MacLoadChartPoint])], unit: String) -> String {
         let values = lines.compactMap { line in line.points.last.map { "\(line.name) \(number($0.value)) \(unit)" } }
@@ -186,9 +367,7 @@ package struct MacLoadChartData: Equatable, Sendable {
 
     /// Five times across the axis; the last is now while the charts are current.
     package func ticks(timeZone: TimeZone = .current) -> [(date: Date, label: String)] {
-        let format = DateFormatter()
-        format.locale = Locale(identifier: "en_US_POSIX")
-        format.timeZone = timeZone
+        let format = Self.timeFormat(timeZone)
         format.dateFormat = switch period {
         case .hour, .day: "HH:mm"
         case .week: "EEE"
@@ -201,6 +380,24 @@ package struct MacLoadChartData: Equatable, Sendable {
         } + [(end, endsNow ? "now" : format.string(from: end))]
     }
 
+    private static func timeFormat(_ timeZone: TimeZone) -> DateFormatter {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.timeZone = timeZone
+        return format
+    }
+
+    /// The time of one point: more exact than the marks under the chart.
+    private func time(of date: Date, timeZone: TimeZone) -> String {
+        let format = Self.timeFormat(timeZone)
+        format.dateFormat = switch period {
+        case .hour, .day: "HH:mm"
+        case .week: "EEE HH:mm"
+        case .year: "d MMM"
+        }
+        return format.string(from: date)
+    }
+
     /// The first of 1, 2, 5, 10, 20, 50, … that is not below `value`.
     private static func roundTop(_ value: Double) -> Double {
         var top = 1.0
@@ -211,4 +408,173 @@ package struct MacLoadChartData: Equatable, Sendable {
     }
 
     private static func date(_ text: String) -> Date? { try? Date(text, strategy: .iso8601) }
+}
+
+// MARK: - Numbers of the period
+
+extension MacLoadChartData {
+    package var cpuAverageText: String? { cpuAverage.map { "average " + MacLoadPresentation.percent($0) } }
+
+    /// The peak for the CPU card, with its time except over a year: a year's
+    /// step is about two days, and its start may not be the peak's day.
+    package func cpuPeakText(timeZone: TimeZone = .current) -> String? {
+        guard let cpuPeak, let peak = cpuPeakShare else { return nil }
+        let word: String
+        switch period {
+        case .hour, .day: word = "at"
+        case .week: word = "on"
+        case .year: return peak
+        }
+        return "\(peak) \(word) \(time(of: cpuPeak.at, timeZone: timeZone))"
+    }
+
+    /// The CPU tile's second line; nil without points.
+    package var cpuSummary: String? {
+        let parts = [cpuAverageText, cpuPeakShare].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private var cpuPeakShare: String? { cpuPeak.map { "peak " + MacLoadPresentation.percent($0.value) } }
+
+    /// The free space over the period. Nil when the disk's size was never read
+    /// or there are no points: the card then draws `diskUsed` on 0–100.
+    package func freeSpace(diskTotal: Int64?) -> MacLoadFreeSpace? {
+        guard let diskTotal, diskTotal > 0 else { return nil }
+        let points = diskUsed.map { point in
+            MacLoadChartPoint(at: point.at, value: MacLoadPresentation.freeGigabytes(usedPercent: point.value, total: diskTotal),
+                              segment: point.segment)
+        }
+        let values = points.map(\.value)
+        guard let first = values.first, let last = values.last, let lowest = values.min(), let highest = values.max() else { return nil }
+        let change = MacLoadPresentation.diskChange(last - first, total: diskTotal)
+        return MacLoadFreeSpace(points: points, scale: Self.fittedScale(lowest, highest), change: change)
+    }
+
+    /// Whole steps around the values, an even number of them: the mark in the
+    /// middle is a whole number too, and the scale always has a height. A step
+    /// is added on the side the values are closer to.
+    private static func fittedScale(_ lowest: Double, _ highest: Double) -> ClosedRange<Double> {
+        let step = roundTop((highest - lowest) / 4)
+        var low = max(0, (lowest / step).rounded(.down) * step)
+        var high = max(low, (highest / step).rounded(.up) * step)
+        while high == low || (high - low).truncatingRemainder(dividingBy: 2 * step) != 0 {
+            if low > 0, lowest - low <= high - highest { low -= step } else { high += step }
+        }
+        return low...high
+    }
+
+    /// The disk speed in the unit that suits the period's highest point.
+    package var speed: MacLoadSpeed {
+        let highest = (read + written).map(\.value).max() ?? 1
+        guard highest < 1 else { return MacLoadSpeed(unit: "MB/s", read: read, written: written, top: speedTop) }
+        func kilobytes(_ points: [MacLoadChartPoint]) -> [MacLoadChartPoint] {
+            points.map { MacLoadChartPoint(at: $0.at, value: $0.value * 1000, segment: $0.segment) }
+        }
+        return MacLoadSpeed(unit: "KB/s", read: kilobytes(read), written: kilobytes(written), top: Self.roundTop(highest * 1000))
+    }
+}
+
+/// The disk space card's line in free GB, on a scale that fits it.
+package struct MacLoadFreeSpace: Equatable, Sendable {
+    package let points: [MacLoadChartPoint]
+    package let scale: ClosedRange<Double>
+    /// Over the period, such as `−9 GB`; nil when it is too small to tell.
+    package let change: String?
+}
+
+/// The disk speed card's lines, both in one unit.
+package struct MacLoadSpeed: Equatable, Sendable {
+    package let unit: String
+    package let read: [MacLoadChartPoint]
+    package let written: [MacLoadChartPoint]
+    package let top: Double
+}
+
+// MARK: - Sparklines
+
+/// A tile's small line, from the last hour's data.
+package struct MacLoadSparkline: Equatable, Sendable {
+    package let points: [MacLoadChartPoint]
+    package let scale: ClosedRange<Double>
+}
+
+/// Each is nil without points.
+extension MacLoadChartData {
+    package var cpuSparkline: MacLoadSparkline? { Self.sparkline(cpu, scale: 0...100) }
+
+    package func memorySparkline(installed: Int64?) -> MacLoadSparkline? {
+        let highest = memory.map(\.value).max() ?? 0
+        let total = Double(installed ?? 0) / MacLoadPresentation.gibibyte
+        return Self.sparkline(memory, scale: 0...(total > 0 && total >= highest ? total : Self.roundTop(highest)))
+    }
+
+    package func diskSparkline(diskTotal: Int64?) -> MacLoadSparkline? {
+        guard let free = freeSpace(diskTotal: diskTotal) else { return Self.sparkline(diskUsed, scale: 0...100) }
+        return Self.sparkline(free.points, scale: free.scale)
+    }
+
+    private static func sparkline(_ points: [MacLoadChartPoint], scale: ClosedRange<Double>) -> MacLoadSparkline? {
+        points.isEmpty ? nil : MacLoadSparkline(points: points, scale: scale)
+    }
+}
+
+// MARK: - Under the pointer
+
+package enum MacLoadCard: Sendable {
+    case cpu, memory, disk, speed
+}
+
+/// What a card shows at the point nearest to the pointer.
+package struct MacLoadPointerValue: Equatable, Sendable {
+    /// The point's own time: the rule stands there.
+    package let at: Date
+    package let time: String
+    package let text: String
+
+    package var label: String { "\(time) · \(text)" }
+}
+
+extension MacLoadChartData {
+    /// Nil where the chart has nothing: a point counts for one step to either
+    /// side, so a sleep gap wider than two steps has a part without a value.
+    package func pointerValue(
+        _ card: MacLoadCard,
+        at date: Date,
+        diskTotal: Int64?,
+        timeZone: TimeZone = .current
+    ) -> MacLoadPointerValue? {
+        let lines: [PointerLine]
+        switch card {
+        case .cpu:
+            lines = [PointerLine(points: cpu, text: MacLoadPresentation.percent)]
+        case .memory:
+            lines = [
+                PointerLine(points: memory) { "used \(Self.number($0)) GB" },
+                PointerLine(points: swap) { MacLoadPresentation.swap(Int64($0 * MacLoadPresentation.gibibyte)) }
+            ]
+        case .disk:
+            if let free = freeSpace(diskTotal: diskTotal) {
+                lines = [PointerLine(points: free.points, text: MacLoadPresentation.freeText)]
+            } else {
+                lines = [PointerLine(points: diskUsed) { MacLoadPresentation.percent($0) + " used" }]
+            }
+        case .speed:
+            let speed = speed
+            lines = [
+                PointerLine(points: speed.read) { "read \(Self.number($0)) \(speed.unit)" },
+                PointerLine(points: speed.written) { "write \(Self.number($0)) \(speed.unit)" }
+            ]
+        }
+        func distance(_ point: MacLoadChartPoint) -> TimeInterval { abs(point.at.timeIntervalSince(date)) }
+        guard let nearest = lines.flatMap(\.points).min(by: { distance($0) < distance($1) }), distance(nearest) <= step else { return nil }
+        let texts = lines.compactMap { line in line.points.first { $0.at == nearest.at }.flatMap { line.text($0.value) } }
+        guard !texts.isEmpty else { return nil }
+        return MacLoadPointerValue(at: nearest.at, time: time(of: nearest.at, timeZone: timeZone), text: texts.joined(separator: ", "))
+    }
+
+    private struct PointerLine {
+        let points: [MacLoadChartPoint]
+        /// Nil for a value that is not named, such as no swap in use.
+        let text: (Double) -> String?
+    }
 }
