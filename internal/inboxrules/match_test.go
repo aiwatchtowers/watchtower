@@ -225,3 +225,24 @@ func TestKindOf(t *testing.T) {
 		t.Errorf("Triggers() = %v, want the 9 feed triggers", Triggers())
 	}
 }
+
+// TestMatch_DirectMentionNeedsItsSender: a direct message that also @mentions
+// the owner carries the kind "mention". It is still a direct message, so only
+// a fold rule that names its sender folds it.
+func TestMatch_DirectMentionNeedsItsSender(t *testing.T) {
+	item := Item{Trigger: mention, Channel: chanDM, Direct: true, Messages: []Message{msg(userA, mention)}}
+	for name, rule := range map[string]Rule{
+		"by kind":    {Key: "r", Action: ActionFold, Kinds: []string{mention}},
+		"by channel": {Key: "r", Action: ActionFold, Channels: []string{chanDM}},
+	} {
+		if action, _ := Match([]Rule{rule}, item); action != "" {
+			t.Errorf("%s: action = %q, want none", name, action)
+		}
+	}
+	if action, _ := Match([]Rule{{Key: "r", Action: ActionFold, Senders: []string{userA}}}, item); action != ActionFold {
+		t.Errorf("by sender: action = %q, want fold", action)
+	}
+	if action, _ := Match([]Rule{{Key: "r", Action: ActionTop, Kinds: []string{mention}}}, item); action != ActionTop {
+		t.Errorf("top by kind: action = %q, want top", action)
+	}
+}

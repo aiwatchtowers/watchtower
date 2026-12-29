@@ -236,6 +236,21 @@ func TestPurge02_InboxRulesLoseTheAccount(t *testing.T) {
 		assert.Equal(t, shown+2, setupRevision(t, d))
 	})
 
+	t.Run("undoing a failed sign-in leaves the rules alone", func(t *testing.T) {
+		d := mailboxes(t)
+		shown, before := setupRevision(t, d), storedRules(t, d)
+		google, err := d.CreateGoogleAccount(GoogleAccount{})
+		require.NoError(t, err)
+		mail, err := d.CreateEmailAccount(EmailAccount{Provider: "imap", EmailAddress: "new@example.com", Host: "h", Port: 1, Security: "none", Folder: "INBOX"})
+		require.NoError(t, err)
+		require.NoError(t, d.UndoNewGoogleAccount(google))
+		require.NoError(t, d.UndoNewEmailAccount(mail))
+		assert.Equal(t, before, storedRules(t, d))
+		assert.Equal(t, shown, setupRevision(t, d), "an open setup screen can still save")
+		_, err = d.GetEmailAccount(mail)
+		assert.Error(t, err, "the account itself is gone")
+	})
+
 	t.Run("a failure rolls the step back", func(t *testing.T) {
 		d := mailboxes(t)
 		id := mustCreateInboxItem(t, d, InboxItem{ChannelID: "gmail:1:thr", MessageTS: "m1", SenderUserID: "x@example.com", TriggerType: "email_received"})

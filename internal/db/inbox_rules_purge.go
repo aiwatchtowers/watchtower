@@ -368,7 +368,7 @@ func namesByID(ctx context.Context, q inboxRuleQuerier, query string, ids []stri
 	for i, id := range ids {
 		args[i] = id
 	}
-	//nolint:gosec // G202: query is one of two constant statements of this file and the list is only "?" placeholders; every id is a bound arg.
+	// query is one of two constant statements of this file.
 	rows, err := q.QueryContext(ctx, query+`(?`+strings.Repeat(",?", len(ids)-1)+`)`, args...)
 	if err != nil {
 		return nil, err

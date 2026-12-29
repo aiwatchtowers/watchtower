@@ -95,7 +95,7 @@ func TestAppendInboxMentions_CapAndEarlier(t *testing.T) {
 	d := openTestDB(t)
 	var seed []InboxMention
 	for i := 1; i <= InboxMentionsKeep; i++ {
-		seed = append(seed, InboxMention{TS: fmt.Sprintf("%d.0", i), Trigger: "mention"})
+		seed = append(seed, InboxMention{TS: fmt.Sprintf("%d.0", i), SenderID: "1:U1", Trigger: "mention", Text: "a"})
 	}
 	raw, _, _ := PackInboxMentions(seed)
 	id, err := d.CreateInboxItem(InboxItem{ChannelID: "1:C1", MessageTS: "20.0", SenderUserID: "1:U1",
@@ -111,7 +111,7 @@ func TestAppendInboxMentions_CapAndEarlier(t *testing.T) {
 	assert.Equal(t, "2.0", mustMentions(t, it.Mentions)[0].TS)
 	assert.Equal(t, "21.0", it.MessageTS)
 
-	grew, err = d.AppendInboxMentions(int(id), InboxItem{MessageTS: "1.0"}, []InboxMention{{TS: "1.0"}})
+	grew, err = d.AppendInboxMentions(int(id), InboxItem{MessageTS: "1.0"}, []InboxMention{seed[0]})
 	require.NoError(t, err)
 	assert.False(t, grew, "the message that fell off is not counted again")
 }

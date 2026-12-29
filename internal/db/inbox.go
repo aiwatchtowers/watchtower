@@ -574,7 +574,7 @@ const (
 			SELECT 1 FROM inbox_items ii
 			WHERE ii.channel_id = m.channel_id AND ii.message_ts = m.ts
 		)
-		AND ` + notListedInMentions + `
+		AND ` + notListedInMentionsHead + `'mention'` + notListedInMentionsTail + `
 		ORDER BY +m.ts_unix DESC`
 	pendingMentionsStoredSQL = pendingMentionsHead + sinceStored + pendingMentionsTail
 	pendingMentionsPostedSQL = pendingMentionsHead + sincePosted + pendingMentionsTail
@@ -592,7 +592,7 @@ const (
 			SELECT 1 FROM inbox_items ii
 			WHERE ii.channel_id = m.channel_id AND ii.message_ts = m.ts
 		)
-		AND ` + notListedInMentions + `
+		AND ` + notListedInMentionsHead + `'dm'` + notListedInMentionsTail + `
 		ORDER BY +m.ts_unix DESC`
 
 	threadRepliesSQL = `SELECT m.channel_id, m.ts, COALESCE(m.thread_ts, ''), m.user_id, m.text, m.permalink, m.ts_unix
@@ -615,7 +615,7 @@ const (
 		      SELECT 1 FROM inbox_items ii
 		      WHERE ii.channel_id = m.channel_id AND ii.message_ts = m.ts
 		  )
-		  AND ` + notListedInMentions + `
+		  AND ` + notListedInMentionsHead + `'thread_reply'` + notListedInMentionsTail + `
 		ORDER BY +m.ts_unix DESC`
 
 	reactionRequestsSQL = `SELECT m.channel_id, m.ts, COALESCE(m.thread_ts, ''),
@@ -633,7 +633,7 @@ const (
 		      SELECT 1 FROM inbox_items ii
 		      WHERE ii.channel_id = m.channel_id AND ii.message_ts = m.ts
 		  )
-		  AND ` + notListedInMentions + `
+		  AND ` + notListedInMentionsHead + `'reaction'` + notListedInMentionsTail + `
 		GROUP BY +m.channel_id, +m.ts
 		ORDER BY +m.ts_unix DESC`
 )

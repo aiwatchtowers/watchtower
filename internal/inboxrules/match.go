@@ -48,6 +48,10 @@ type Rule struct {
 type Item struct {
 	// Trigger is inbox_items.trigger_type, Channel its channel_id.
 	Trigger, Channel string
+	// Direct: the item is of a Slack direct message channel. A direct message
+	// that also @mentions the owner has the kind "mention", so the kinds alone
+	// do not say it.
+	Direct bool
 	// Project is "jira:<issue key>" or "linear:<issue key>" for a ticket,
 	// "" for anything else.
 	Project string
@@ -157,7 +161,7 @@ func (r Rule) matches(item Item) bool {
 		return slices.ContainsFunc(item.Messages, r.matchesMessage)
 	case ActionFold:
 		for _, m := range item.Messages {
-			direct := m.Kind == kindDM || item.Trigger == kindDM
+			direct := item.Direct || m.Kind == kindDM || item.Trigger == kindDM
 			if (direct && len(r.Senders) == 0) || !r.matchesMessage(m) {
 				return false
 			}

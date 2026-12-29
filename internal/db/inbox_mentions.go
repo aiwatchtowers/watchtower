@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,22 +28,36 @@ const (
 // messages): a message already listed in an inbox item's mentions for its
 // channel — pending, resolved or dismissed — is not news, and neither is one
 // at or before the oldest kept entry of a list that has dropped older ones
-// (it was counted in mentions_earlier). Only items written at or after the
+// (it was counted in mentions_earlier), unless the item is still pending and
+// its unlisted_messages name nobody with this sender and kind: such a message
+// was stored late and never reached the item, and the owner's Inbox rules must
+// see its sender (AppendInboxMentions). Only items written at or after the
 // message was posted (less an hour of clock slack) can list it, which keeps
 // the JSON scan to the recent items of the channel. A malformed list reads as
 // empty instead of failing the detector.
-const notListedInMentions = `NOT EXISTS (
+//
+// The query puts the kind it finds, a quoted SQL string, between the two
+// halves. A reaction's sender is not m.user_id, so an old reaction always
+// passes here and AppendInboxMentions decides.
+const (
+	notListedInMentionsHead = `NOT EXISTS (
 			SELECT 1 FROM inbox_items il
 			WHERE il.channel_id = m.channel_id AND il.mentions <> '[]'
 			  AND MAX(il.created_at, il.mentioned_at) >= strftime('%Y-%m-%dT%H:%M:%SZ', m.ts_unix - 3600, 'unixepoch')
 			  AND (
 			    (il.mentions_earlier > 0 AND m.ts_unix <= CAST(json_extract(
-			        CASE WHEN json_valid(il.mentions) THEN il.mentions ELSE '[]' END, '$[0].ts') AS REAL))
+			        CASE WHEN json_valid(il.mentions) THEN il.mentions ELSE '[]' END, '$[0].ts') AS REAL)
+			      AND NOT (il.status = 'pending' AND json_valid(il.unlisted_messages) AND NOT EXISTS (
+			        SELECT 1 FROM json_each(CASE WHEN json_valid(il.unlisted_messages) THEN il.unlisted_messages ELSE '[]' END) u
+			        WHERE json_extract(il.unlisted_messages, u.fullkey || '.sender') = m.user_id
+			          AND json_extract(il.unlisted_messages, u.fullkey || '.kind') = `
+	notListedInMentionsTail = `)))
 			    OR EXISTS (
 			      SELECT 1 FROM json_each(CASE WHEN json_valid(il.mentions) THEN il.mentions ELSE '[]' END) je
 			      WHERE json_extract(je.value, '$.ts') = m.ts)
 			  )
 		)`
+)
 
 // InboxMention is one message folded into a channel-level Slack inbox item.
 type InboxMention struct {
@@ -195,7 +210,9 @@ func InboxMentionLines(raw string, earlier int, names map[string]string, withIDs
 // existed — or one whose list is malformed (logged) — is seeded with its own
 // message first; a ts already listed is skipped, and while older entries have
 // fallen off, so is anything older than the oldest kept one (it was counted
-// already). Only when the list actually grows does the row change: the list,
+// already) — but not when unlisted_messages names nobody with its sender and
+// kind: that message was stored late and never counted, so it counts now, as
+// one more entry that fell off. Only when the list actually grows does the row change: the list,
 // mentions_earlier, mentioned_at = now, read_at cleared, and — when latest is
 // newer than the row's own message — its message_ts/sender/snippet/context/
 // raw_text/permalink. grew reports whether anything was written.
@@ -238,9 +255,12 @@ func (db *DB) AppendInboxMentions(id int, latest InboxItem, add []InboxMention) 
 			oldest = m.TS
 		}
 	}
+	counted := func(m InboxMention) bool {
+		return before.unlisted == "" || slices.Contains(before.messageParts().stored, mentionPair(m))
+	}
 	added := 0
 	for _, m := range add {
-		if seen[m.TS] || (earlier > 0 && slackTSLess(m.TS, oldest)) {
+		if seen[m.TS] || (earlier > 0 && slackTSLess(m.TS, oldest) && counted(m)) {
 			continue
 		}
 		seen[m.TS] = true

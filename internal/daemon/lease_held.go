@@ -36,7 +36,9 @@ type leaseHeld struct {
 	// for the built-in sweep. It is never taken with aoh.mu held.
 	mu   sync.Mutex
 	step func(context.Context) error
-	ctx  context.Context //nolint:containedctx // leaseAllows takes only the phase name (TestAOHGatedPhasesWrapped), so the run's context is kept here
+	// runCtx gives the run's context: leaseAllows takes only the phase name
+	// (TestAOHGatedPhasesWrapped). nil before RunLeaseHeldStep and Run.
+	runCtx func() context.Context
 	// done: the step succeeded for the hold (gated, epoch). A hold is new
 	// when it was seen lost in between, or when its epoch differs: a lease
 	// lost and taken again between two checks.
@@ -83,7 +85,7 @@ func (d *Daemon) RunLeaseHeldStep(ctx context.Context) {
 // setLeaseHeldContext keeps the run's context for the step.
 func (d *Daemon) setLeaseHeldContext(ctx context.Context) {
 	d.held.mu.Lock()
-	d.held.ctx = ctx
+	d.held.runCtx = func() context.Context { return ctx }
 	d.held.mu.Unlock()
 }
 
@@ -132,13 +134,17 @@ func (d *Daemon) holdNow() (gated bool, epoch uint64, held bool) {
 // is new, else the re-match when the rules changed. It asks the lease again
 // under its mutex and does nothing while it is not held. ran says that the
 // caller's answer may be old: the step or a re-match was started, which may
-// have taken a while, or the lease was found lost. The caller then asks the
+// have taken a while, the call waited for the step of another goroutine, or
+// the lease was found lost. The caller then asks the
 // lease again.
 func (d *Daemon) leaseHeldStep() (ran bool) {
 	if !d.held.armed.Load() {
 		return false
 	}
-	d.held.mu.Lock()
+	waited := !d.held.mu.TryLock()
+	if waited {
+		d.held.mu.Lock() // another goroutine runs the step: the caller's answer grows old here
+	}
 	defer d.held.mu.Unlock()
 	gated, epoch, held := d.holdNow()
 	if !held {
@@ -146,12 +152,12 @@ func (d *Daemon) leaseHeldStep() (ran bool) {
 		d.held.done = false
 		return true
 	}
-	ctx := d.held.ctx
-	if ctx == nil {
-		ctx = context.Background()
+	ctx := context.Background()
+	if d.held.runCtx != nil {
+		ctx = d.held.runCtx()
 	}
 	if d.held.done && gated == d.held.gated && epoch == d.held.epoch {
-		return d.followInboxRules(ctx)
+		return d.followInboxRules(ctx) || waited
 	}
 	if d.held.step != nil {
 		if err := d.held.step(ctx); err != nil {

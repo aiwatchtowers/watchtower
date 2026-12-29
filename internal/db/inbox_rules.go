@@ -453,6 +453,7 @@ func (it ruleItem) item() inboxrules.Item {
 	return inboxrules.Item{
 		Trigger:  it.trigger,
 		Channel:  it.channel,
+		Direct:   it.direct(),
 		Project:  it.project(),
 		Messages: itemMessages(it),
 	}
@@ -469,18 +470,31 @@ func (it ruleItem) project() string {
 	return ""
 }
 
-// slackThread says whether the row is a Slack thread item: it shows only the
-// thread's last message, so its other messages are known only from
-// unlisted_messages.
-func (it ruleItem) slackThread() bool {
-	if it.threadTS == "" {
+// direct says whether the row is of a Slack direct message channel: Slack
+// starts the id of one with "D". A group direct message is a channel of
+// several people and is not one.
+func (it ruleItem) direct() bool {
+	if !it.slack() {
 		return false
 	}
+	_, raw, ok := strings.Cut(it.channel, ":")
+	return ok && strings.HasPrefix(raw, "D")
+}
+
+// slack says whether the row is of a Slack message.
+func (it ruleItem) slack() bool {
 	switch it.trigger {
 	case "mention", "dm", "thread_reply", "reaction":
 		return true
 	}
 	return false
+}
+
+// slackThread says whether the row is a Slack thread item: it shows only the
+// thread's last message, so its other messages are known only from
+// unlisted_messages.
+func (it ruleItem) slackThread() bool {
+	return it.threadTS != "" && it.slack()
 }
 
 // own is the message the row itself shows. A ticket carries its issue key in

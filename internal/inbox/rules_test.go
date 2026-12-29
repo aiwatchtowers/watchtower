@@ -72,7 +72,7 @@ func TestRules_ThreadKeepsEarlierSenders(t *testing.T) {
 		saveInboxRules(t, d, foldSenders("quiet-anna", rulesA))
 		p := New(d, testConfig(), nil, log.Default())
 
-		created, err := p.createItemsFromCandidates([]db.InboxCandidate{anna, boris}, rulesMe, false)
+		created, err := p.createItemsFromCandidates([]db.InboxCandidate{anna, boris}, rulesMe)
 		require.NoError(t, err)
 		require.Equal(t, 1, created)
 		results, unlisted := pendingRuleRows(t, d)
@@ -86,9 +86,9 @@ func TestRules_ThreadKeepsEarlierSenders(t *testing.T) {
 		saveInboxRules(t, d, foldSenders("quiet-anna", rulesA))
 		p := New(d, testConfig(), nil, log.Default())
 
-		_, err := p.createItemsFromCandidates([]db.InboxCandidate{boris}, rulesMe, false)
+		_, err := p.createItemsFromCandidates([]db.InboxCandidate{boris}, rulesMe)
 		require.NoError(t, err)
-		created, err := p.createItemsFromCandidates([]db.InboxCandidate{anna, annaAgain}, rulesMe, false)
+		created, err := p.createItemsFromCandidates([]db.InboxCandidate{anna, annaAgain}, rulesMe)
 		require.NoError(t, err)
 		require.Zero(t, created, "folded into the thread's item")
 		results, unlisted := pendingRuleRows(t, d)
@@ -108,9 +108,9 @@ func TestRules_ThreadKeepsEarlierSenders(t *testing.T) {
 		saveInboxRules(t, d, foldSenders("quiet-anna", rulesA))
 		p := New(d, testConfig(), nil, log.Default())
 
-		_, err := p.createItemsFromCandidates([]db.InboxCandidate{anna}, rulesMe, false)
+		_, err := p.createItemsFromCandidates([]db.InboxCandidate{anna}, rulesMe)
 		require.NoError(t, err)
-		_, err = p.createItemsFromCandidates([]db.InboxCandidate{annaAgain}, rulesMe, false)
+		_, err = p.createItemsFromCandidates([]db.InboxCandidate{annaAgain}, rulesMe)
 		require.NoError(t, err)
 		results, _ := pendingRuleRows(t, d)
 		assert.Equal(t, []string{"fold:quiet-anna"}, results)
@@ -145,7 +145,7 @@ func TestRules_BusyChannelIsFolded(t *testing.T) {
 			saveInboxRules(t, d, foldSenders("quiet-anna", rulesA))
 			p := New(d, testConfig(), nil, log.Default())
 
-			created, err := p.createItemsFromCandidates(busy(c.first), rulesMe, false)
+			created, err := p.createItemsFromCandidates(busy(c.first), rulesMe)
 			require.NoError(t, err)
 			require.Equal(t, 1, created)
 			items, lists := pendingMentionItems(t, d)
@@ -157,4 +157,74 @@ func TestRules_BusyChannelIsFolded(t *testing.T) {
 			assert.JSONEq(t, c.unlisted, unlisted[0])
 		})
 	}
+}
+
+// TestRules_DirectMentionIsNotFoldedByKind: groupCandidates keeps a direct
+// message that @mentions the owner as a mention; it stays a direct message for
+// the rules.
+func TestRules_DirectMentionIsNotFoldedByKind(t *testing.T) {
+	d := newTestDB(t)
+	seedWorkspaceAndUser(t, d, rulesMe)
+	saveInboxRules(t, d, inboxrules.Rule{Key: "quiet", Action: inboxrules.ActionFold, Origin: "words", Kinds: []string{"mention"}})
+	p := New(d, testConfig(), nil, log.Default())
+
+	direct := candidate(100, "", rulesB, "mention", "<@U_ME1> are you there?")
+	direct.ChannelID = "1:D1"
+	alsoDM := direct
+	alsoDM.TriggerType = "dm"
+	_, err := p.createItemsFromCandidates([]db.InboxCandidate{direct, alsoDM}, rulesMe)
+	require.NoError(t, err)
+	_, err = p.createItemsFromCandidates([]db.InboxCandidate{candidate(100, "", rulesB, "mention", "<@U_ME1> the build is red")}, rulesMe)
+	require.NoError(t, err)
+
+	results, _ := pendingRuleRows(t, d)
+	assert.Equal(t, []string{":", "fold:quiet"}, results, "the direct message stays, the channel is folded")
+}
+
+// TestRules_LateOldMessageUnfoldsTheItem (P2a): Boris's message is stored
+// late and is older than everything a full list still holds. The detector
+// finds it, it counts among the earlier ones, and the item is no longer
+// folded. Anna's own old messages were counted and are not news.
+func TestRules_LateOldMessageUnfoldsTheItem(t *testing.T) {
+	d := newTestDB(t)
+	seedWorkspaceAndUser(t, d, rulesMe)
+	saveInboxRules(t, d, foldSenders("quiet-anna", rulesA))
+	p := New(d, testConfig(), nil, log.Default())
+	var busy []db.InboxCandidate
+	for i := range 25 {
+		busy = append(busy, candidate(float64(100+i), "", rulesA, "mention", fmt.Sprintf("<@U_ME1> build %d is red", i)))
+	}
+	_, err := p.createItemsFromCandidates(busy, rulesMe)
+	require.NoError(t, err)
+	results, _ := pendingRuleRows(t, d)
+	require.Equal(t, []string{"fold:quiet-anna"}, results)
+
+	for _, m := range []struct{ ts, user string }{{"50.0", rulesB}, {"51.0", rulesA}} {
+		require.NoError(t, d.UpsertMessage(db.Message{ChannelID: rulesChannel, TS: m.ts, UserID: m.user, Text: "<@U_ME1> who owns the build?"}))
+	}
+	found, err := d.FindPendingMentions(1, rulesMe, 0)
+	require.NoError(t, err)
+	require.Len(t, found, 1, "only the message whose sender the item does not know")
+	assert.Equal(t, rulesB, found[0].SenderUserID)
+
+	created, err := p.createItemsFromCandidates(found, rulesMe)
+	require.NoError(t, err)
+	assert.Zero(t, created)
+	results, unlisted := pendingRuleRows(t, d)
+	assert.Equal(t, []string{":"}, results)
+	assert.JSONEq(t, `[{"sender":"1:U_ANNA","kind":"mention"},{"sender":"1:U_BORIS","kind":"mention"}]`, unlisted[0])
+	items, lists := pendingMentionItems(t, d)
+	assert.Len(t, lists[0], db.InboxMentionsKeep)
+	assert.Equal(t, 6, items[0].MentionsEarlier)
+
+	found, err = d.FindPendingMentions(1, rulesMe, 0)
+	require.NoError(t, err)
+	assert.Empty(t, found, "counted once")
+
+	// A resolved item brings none of its old messages back.
+	_, err = d.Exec(`UPDATE inbox_items SET status = 'resolved', unlisted_messages = '[]'`)
+	require.NoError(t, err)
+	found, err = d.FindPendingMentions(1, rulesMe, 0)
+	require.NoError(t, err)
+	assert.Empty(t, found)
 }

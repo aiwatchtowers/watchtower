@@ -135,18 +135,34 @@ func (db *DB) SetGoogleAccountClient(id int64, clientID, companySlug string) err
 // mailbox knows is read before the transaction begins). Deleting a missing
 // account deletes no row, mirroring DeleteEmailAccount/DeleteCalendarAccount.
 func (db *DB) DeleteGoogleAccount(id int64) error {
+	return db.deleteGoogleAccount(id, true)
+}
+
+// UndoNewGoogleAccount removes an account whose sign-in failed right after its
+// row was made. It is DeleteGoogleAccount without the edit of the owner's Inbox
+// rules: the account never held anything, and nobody asked for a wipe.
+func (db *DB) UndoNewGoogleAccount(id int64) error {
+	return db.deleteGoogleAccount(id, false)
+}
+
+func (db *DB) deleteGoogleAccount(id int64, cleanRules bool) error {
 	ctx := context.Background()
-	known, err := db.InboxRuleAddressesElsewhere(ctx, "google", id)
-	if err != nil {
-		return fmt.Errorf("deleting google account %d: %w", id, err)
+	var known InboxRuleAddresses
+	if cleanRules {
+		var err error
+		if known, err = db.InboxRuleAddressesElsewhere(ctx, "google", id); err != nil {
+			return fmt.Errorf("deleting google account %d: %w", id, err)
+		}
 	}
 	tx, err := db.Begin()
 	if err != nil {
 		return fmt.Errorf("deleting google account %d: %w", id, err)
 	}
 	defer tx.Rollback()
-	if _, err := PurgeInboxRulesTx(ctx, tx, "google", id, known); err != nil {
-		return fmt.Errorf("deleting google account %d: %w", id, err)
+	if cleanRules {
+		if _, err := PurgeInboxRulesTx(ctx, tx, "google", id, known); err != nil {
+			return fmt.Errorf("deleting google account %d: %w", id, err)
+		}
 	}
 	if _, err := purgeGoogleAccountCalendarsTx(tx, id); err != nil {
 		return fmt.Errorf("deleting google account %d: %w", id, err)

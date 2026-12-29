@@ -123,18 +123,34 @@ func (db *DB) GetEmailAccount(id int64) (EmailAccount, error) {
 // Inbox rules in the same transaction (PurgeInboxRulesTx; which senders
 // another mailbox knows is read before the transaction begins).
 func (db *DB) DeleteEmailAccount(id int64) error {
+	return db.deleteEmailAccount(id, true)
+}
+
+// UndoNewEmailAccount removes an account whose sign-in failed right after its
+// row was made. It is DeleteEmailAccount without the edit of the owner's Inbox
+// rules: the account never held anything, and nobody asked for a wipe.
+func (db *DB) UndoNewEmailAccount(id int64) error {
+	return db.deleteEmailAccount(id, false)
+}
+
+func (db *DB) deleteEmailAccount(id int64, cleanRules bool) error {
 	ctx := context.Background()
-	known, err := db.InboxRuleAddressesElsewhere(ctx, "imap", id)
-	if err != nil {
-		return fmt.Errorf("deleting email account %d: %w", id, err)
+	var known InboxRuleAddresses
+	if cleanRules {
+		var err error
+		if known, err = db.InboxRuleAddressesElsewhere(ctx, "imap", id); err != nil {
+			return fmt.Errorf("deleting email account %d: %w", id, err)
+		}
 	}
 	tx, err := db.Begin()
 	if err != nil {
 		return fmt.Errorf("deleting email account %d: %w", id, err)
 	}
 	defer tx.Rollback()
-	if _, err := PurgeInboxRulesTx(ctx, tx, "imap", id, known); err != nil {
-		return fmt.Errorf("deleting email account %d: %w", id, err)
+	if cleanRules {
+		if _, err := PurgeInboxRulesTx(ctx, tx, "imap", id, known); err != nil {
+			return fmt.Errorf("deleting email account %d: %w", id, err)
+		}
 	}
 	lo, hi := prefixRange(fmt.Sprintf("imap:%d:", id))
 	if _, err := tx.Exec(`DELETE FROM ai_local_state WHERE tag = 'ideas.digest_email' AND item >= ? AND item < ?`, lo, hi); err != nil {

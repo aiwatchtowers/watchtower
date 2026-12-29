@@ -847,9 +847,9 @@ func TestPurge02_RunCleansTheInboxRulesTwice(t *testing.T) {
 	}
 
 	var passes []string
-	real := inboxRulesPurge
+	orig := inboxRulesPurge
 	inboxRulesPurge = func(d *db.DB, ctx context.Context, source string, id int64) (int, error) {
-		n, err := real(d, ctx, source, id)
+		n, err := orig(d, ctx, source, id)
 		var left int
 		if qerr := d.QueryRow(`SELECT COUNT(*) FROM gmail_messages WHERE account_id = 1`).Scan(&left); qerr != nil {
 			t.Fatal(qerr)
@@ -857,7 +857,7 @@ func TestPurge02_RunCleansTheInboxRulesTwice(t *testing.T) {
 		passes = append(passes, fmt.Sprintf("%s %d: %d rule(s), %d message(s) left", source, id, n, left))
 		return n, err
 	}
-	t.Cleanup(func() { inboxRulesPurge = real })
+	t.Cleanup(func() { inboxRulesPurge = orig })
 	// After the last step: the first pass moved the revision on, so this is
 	// a screen opened after it.
 	afterSteps = func() {
@@ -924,14 +924,14 @@ func TestPurge02_InboxRulesFailureFailsTheRun(t *testing.T) {
 			token := filepath.Join(dir, "slack_token_1.json")
 			seedSignIn(t, token, "{}")
 			calls := 0
-			real := inboxRulesPurge
+			orig := inboxRulesPurge
 			inboxRulesPurge = func(d *db.DB, ctx context.Context, source string, id int64) (int, error) {
 				if calls++; calls == failPass {
 					return 0, errors.New("rules say no")
 				}
-				return real(d, ctx, source, id)
+				return orig(d, ctx, source, id)
 			}
-			t.Cleanup(func() { inboxRulesPurge = real })
+			t.Cleanup(func() { inboxRulesPurge = orig })
 
 			p := scheduledRow(t, d, "slack", 1)
 			done, err := Run(context.Background(), d, dir, p, setting(true), time.Minute)
@@ -969,12 +969,12 @@ func TestPurge02_InboxRulesFailureFailsTheRun(t *testing.T) {
 		)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		real := inboxRulesPurge
+		orig := inboxRulesPurge
 		inboxRulesPurge = func(d *db.DB, ctx context.Context, source string, id int64) (int, error) {
 			cancel() // the daemon stops while the write waits
-			return real(d, ctx, source, id)
+			return orig(d, ctx, source, id)
 		}
-		t.Cleanup(func() { inboxRulesPurge = real })
+		t.Cleanup(func() { inboxRulesPurge = orig })
 		p := scheduledRow(t, d, "slack", 1)
 		done, err := Run(ctx, d, t.TempDir(), p, setting(true), time.Minute)
 		if done || err != nil {

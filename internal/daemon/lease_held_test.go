@@ -6,6 +6,7 @@ import (
 	"log"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -253,15 +254,15 @@ func TestLeaseHeld_RematchesWhenTheRulesChange(t *testing.T) {
 		// them a second time and takes that for what was matched.
 		p := newHeldProbe(t, true)
 		p.lease.held.Store(true)
-		real := p.d.held.rematch
+		orig := p.d.held.rematch
 		p.d.held.rematch = func(ctx context.Context) (int, string, error) {
-			n, used, err := real(ctx)
+			n, used, err := orig(ctx)
 			p.stored = "rules-saved-right-after"
 			return n, used, err
 		}
 		p.d.RunLeaseHeldStep(ctx)
 		require.Equal(t, 1, p.rematches)
-		p.d.held.rematch = real
+		p.d.held.rematch = orig
 		assert.Equal(t, 3, p.phases(3))
 		assert.Equal(t, 2, p.rematches)
 	})
@@ -326,4 +327,48 @@ func TestLeaseHeld_RematchInboxOnADatabase(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, d.leaseAllows("digests"))
 	assert.Equal(t, ":", result())
+}
+
+// TestLeaseHeld_WaiterAsksAgain: the automations' check and a sync slot ask
+// at once. The step runs once, and the one that waited for it asks the lease
+// again, so a hold lost during the step lets neither of them write.
+func TestLeaseHeld_WaiterAsksAgain(t *testing.T) {
+	p := newHeldProbe(t, true)
+	p.lease.held.Store(true)
+	inStep, release := make(chan struct{}), make(chan struct{})
+	p.onStep = func() { close(inStep); <-release }
+
+	answers := make(chan bool, 2)
+	go func() { answers <- p.d.leaseAllows("slack") }()
+	<-inStep
+	writer := p.d.AutomationsWriter()
+	started := make(chan struct{})
+	go func() { close(started); answers <- writer() }()
+	<-started
+	p.lease.held.Store(false)
+	close(release)
+
+	assert.False(t, <-answers)
+	assert.False(t, <-answers)
+	assert.Equal(t, 1, p.steps)
+}
+
+// TestLeaseHeldStep_WaitingMakesTheAnswerOld: a call that waited for another
+// goroutine's step says so even when it had nothing to run itself.
+func TestLeaseHeldStep_WaitingMakesTheAnswerOld(t *testing.T) {
+	p := newHeldProbe(t, true)
+	p.lease.held.Store(true)
+	p.d.RunLeaseHeldStep(context.Background())
+	assert.False(t, p.d.leaseHeldStep(), "nothing to run, nobody to wait for")
+
+	p.d.held.mu.Lock()
+	ran := make(chan bool, 1)
+	go func() { ran <- p.d.leaseHeldStep() }()
+	select {
+	case <-ran:
+		t.Fatal("it did not wait")
+	case <-time.After(50 * time.Millisecond):
+	}
+	p.d.held.mu.Unlock()
+	assert.True(t, <-ran)
 }

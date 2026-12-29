@@ -128,15 +128,15 @@ func Run(ctx context.Context, d *db.DB, workspaceDir string, p db.AccountPurge,
 var inboxRulesPurge = (*db.DB).PurgeInboxRules
 
 // purgeInboxRules takes the account out of the owner's Inbox rules
-// (db.PurgeInboxRules: a Slack or Google account; any other source changes
-// nothing). It is a step of the run like any other: a failure is recorded on
+// (db.PurgeInboxRules: a Slack, Google or mail account; any other source
+// changes nothing). It is a step of the run like any other: a failure is recorded on
 // the row and the next run repeats it, and a shutdown is a pause. It is not
 // one of PurgeSteps because it edits rows instead of deleting them, so the
 // verify count has nothing to ask of it; a second pass that changes no rule
 // is its check.
 func purgeInboxRules(ctx context.Context, d *db.DB, p db.AccountPurge) (paused bool, err error) {
 	if ctx.Err() != nil {
-		return true, nil
+		return true, nil //nolint:nilerr // a shutdown is a pause, not a failure
 	}
 	if _, err := inboxRulesPurge(d, ctx, p.Source, p.AccountID); err != nil {
 		if ctx.Err() != nil {
