@@ -355,6 +355,9 @@ type Daemon struct {
 
 	// aoh is the always-on hub's writer-lease gate (aoh_gate.go).
 	aoh aohGate
+	// held is the step of a new hold of the writer lease and the Inbox
+	// rules while it lasts (lease_held.go).
+	held leaseHeld
 }
 
 // New creates a Daemon. Slack orchestrators are attached separately via
@@ -603,6 +606,7 @@ func (d *Daemon) SetPIDPath(path string) {
 // The caller is responsible for wiring signal handling into the context.
 // Each tick or wake event triggers an incremental sync.
 func (d *Daemon) Run(ctx context.Context) error {
+	d.setLeaseHeldContext(ctx)
 	// Before anything that can call a model: an old count of the local model's
 	// outage could let ticked data out.
 	d.resetLocalOutage()

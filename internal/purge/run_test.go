@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"watchtower/internal/db"
+	"watchtower/internal/inboxrules"
 	"watchtower/internal/secretstore/secretstoretest"
 )
 
@@ -805,4 +806,183 @@ func TestApply_RemoveAfterLiveLeaseGivesFullNotice(t *testing.T) {
 	if len(got.Schedule) != 1 || !got.Schedule[0].DueAt.Equal(pass.Add(Grace)) {
 		t.Fatalf("want a fresh row due Grace after the pass that sees the remove, got %+v", got.Schedule)
 	}
+}
+
+// inboxRuleKeys reads the keys of the owner's Inbox rules, in order.
+func inboxRuleKeys(t *testing.T, d *db.DB) []string {
+	t.Helper()
+	_, rules, err := d.InboxSetup(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := make([]string, 0, len(rules))
+	for _, r := range rules {
+		keys = append(keys, r.Key)
+	}
+	return keys
+}
+
+// PURGE-02 (quiet start §1.1): a run takes the account's people and channels
+// out of the owner's Inbox rules before its first step and once more after
+// its last one, so a rule saved from a setup screen while the steps ran —
+// with the account's messages already deleted — goes too.
+func TestPurge02_RunCleansTheInboxRulesTwice(t *testing.T) {
+	d := openPurgeDB(t)
+	ctx := context.Background()
+	execAll(t, d,
+		`INSERT INTO google_accounts (id, email, status, gmail_enabled, calendar_enabled) VALUES (1, 'a@example.com', 'revoked', 1, 1), (2, 'b@example.com', 'ok', 1, 1)`,
+		`INSERT INTO gmail_messages (account_id, id, thread_id, from_email, internal_date) VALUES (1, 'm1', 't1', 'only1@example.com', 1), (1, 'm2', 't1', 'both@example.com', 2)`,
+		`INSERT INTO gmail_messages (account_id, id, thread_id, from_email, internal_date) VALUES (2, 'm3', 't2', 'Both@Example.com', 3)`,
+	)
+	rule := func(key string, senders, channels []string) inboxrules.Rule {
+		return inboxrules.Rule{Key: key, Action: inboxrules.ActionFold, Origin: "words", Label: key, Senders: senders, Channels: channels}
+	}
+	if _, err := d.SaveInboxSetup(ctx, "rules", "", 0, []inboxrules.Rule{
+		rule("only-1", []string{"only1@example.com"}, nil),
+		rule("thread-of-1", nil, []string{"gmail:1:t1"}),
+		rule("both", []string{"both@example.com", "only1@example.com"}, nil),
+		rule("other", []string{"1:UA"}, []string{"gmail:2:t2"}),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var passes []string
+	orig := inboxRulesPurge
+	inboxRulesPurge = func(d *db.DB, ctx context.Context, source string, id int64) (int, error) {
+		n, err := orig(d, ctx, source, id)
+		var left int
+		if qerr := d.QueryRow(`SELECT COUNT(*) FROM gmail_messages WHERE account_id = 1`).Scan(&left); qerr != nil {
+			t.Fatal(qerr)
+		}
+		passes = append(passes, fmt.Sprintf("%s %d: %d rule(s), %d message(s) left", source, id, n, left))
+		return n, err
+	}
+	t.Cleanup(func() { inboxRulesPurge = orig })
+	// After the last step: the first pass moved the revision on, so this is
+	// a screen opened after it.
+	afterSteps = func() {
+		if got := inboxRuleKeys(t, d); !slices.Equal(got, []string{"both", "other"}) {
+			t.Errorf("rules after the first pass: %v", got)
+		}
+		setup, rules, err := d.InboxSetup(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rules = append(rules, rule("saved-between", []string{"only1@example.com"}, nil), rule("saved-thread", []string{"both@example.com"}, []string{"gmail:1:t9"}))
+		if _, err := d.SaveInboxSetup(ctx, "rules", "", setup.Revision, rules); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { afterSteps = func() {} })
+
+	shown, _, err := d.InboxSetup(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	p := scheduledRow(t, d, "google", 1)
+	done, err := Run(ctx, d, dir, p, setting(true), time.Minute)
+	if err != nil || !done {
+		t.Fatalf("Run = %v, %v", done, err)
+	}
+	want := []string{"google 1: 3 rule(s), 2 message(s) left", "google 1: 2 rule(s), 0 message(s) left"}
+	if !slices.Equal(passes, want) {
+		t.Fatalf("passes = %q, want %q", passes, want)
+	}
+	if got := inboxRuleKeys(t, d); !slices.Equal(got, []string{"both", "other"}) {
+		t.Fatalf("rules after the run: %v", got)
+	}
+	_, rules, err := d.InboxSetup(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rules[0].Senders; !slices.Equal(got, []string{"both@example.com"}) {
+		t.Errorf("the address another mailbox has stays: %v", got)
+	}
+	if got := rules[0].Label; got != "Messages from both@example.com" {
+		t.Errorf("the label is made again: %q", got)
+	}
+	// A save from the screen opened before the wipe is refused.
+	var conflict *db.ErrInboxRevisionConflict
+	if _, err := d.SaveInboxSetup(ctx, "rules", "", shown.Revision, nil); !errors.As(err, &conflict) {
+		t.Fatalf("stale save: %v", err)
+	}
+}
+
+// PURGE-02: the clean-up of the Inbox rules is a step of the run. A failure
+// is recorded on the row and the next run repeats it; a shutdown is a pause.
+// Neither pass may be skipped: the account is not purged without both.
+func TestPurge02_InboxRulesFailureFailsTheRun(t *testing.T) {
+	for _, failPass := range []int{1, 2} {
+		t.Run(fmt.Sprintf("pass %d fails", failPass), func(t *testing.T) {
+			d := openPurgeDB(t)
+			execAll(t, d,
+				`INSERT INTO slack_accounts (id, team_id, status) VALUES (1, 'T1', 'revoked')`,
+				`INSERT INTO messages (channel_id, ts, user_id, text) VALUES ('1:C1', '1.0', '1:U1', 'hi')`,
+			)
+			dir := t.TempDir()
+			token := filepath.Join(dir, "slack_token_1.json")
+			seedSignIn(t, token, "{}")
+			calls := 0
+			orig := inboxRulesPurge
+			inboxRulesPurge = func(d *db.DB, ctx context.Context, source string, id int64) (int, error) {
+				if calls++; calls == failPass {
+					return 0, errors.New("rules say no")
+				}
+				return orig(d, ctx, source, id)
+			}
+			t.Cleanup(func() { inboxRulesPurge = orig })
+
+			p := scheduledRow(t, d, "slack", 1)
+			done, err := Run(context.Background(), d, dir, p, setting(true), time.Minute)
+			if done || err == nil || !strings.Contains(err.Error(), "rules say no") {
+				t.Fatalf("Run = %v, %v; want the failure", done, err)
+			}
+			open, err := d.ListAccountPurges(true)
+			if err != nil || len(open) != 1 || open[0].State != "running" || !strings.Contains(open[0].Error, "rules say no") {
+				t.Fatalf("after the failure: %+v %v", open, err)
+			}
+			var status string
+			if err := d.QueryRow(`SELECT status FROM slack_accounts WHERE id = 1`).Scan(&status); err != nil || status != "revoked" {
+				t.Fatalf("status = %q, %v", status, err)
+			}
+			if !secretstoretest.Saved(t, token) {
+				t.Fatal("the token stays")
+			}
+			// The next run repeats both passes and finishes.
+			calls = failPass
+			done, err = Run(context.Background(), d, dir, open[0], setting(true), time.Minute)
+			if err != nil || !done {
+				t.Fatalf("next cycle = %v, %v; want done", done, err)
+			}
+			if calls != failPass+2 {
+				t.Fatalf("the next run made %d passes, want 2", calls-failPass)
+			}
+		})
+	}
+
+	t.Run("a shutdown is a pause", func(t *testing.T) {
+		d := openPurgeDB(t)
+		execAll(t, d,
+			`INSERT INTO slack_accounts (id, team_id, status) VALUES (1, 'T1', 'revoked')`,
+			`INSERT INTO messages (channel_id, ts, user_id, text) VALUES ('1:C1', '1.0', '1:U1', 'hi')`,
+		)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		orig := inboxRulesPurge
+		inboxRulesPurge = func(d *db.DB, ctx context.Context, source string, id int64) (int, error) {
+			cancel() // the daemon stops while the write waits
+			return orig(d, ctx, source, id)
+		}
+		t.Cleanup(func() { inboxRulesPurge = orig })
+		p := scheduledRow(t, d, "slack", 1)
+		done, err := Run(ctx, d, t.TempDir(), p, setting(true), time.Minute)
+		if done || err != nil {
+			t.Fatalf("Run = %v, %v; want a pause", done, err)
+		}
+		open, err := d.ListAccountPurges(true)
+		if err != nil || len(open) != 1 || open[0].State != "running" || open[0].Error != "" {
+			t.Fatalf("after the pause: %+v %v", open, err)
+		}
+	})
 }

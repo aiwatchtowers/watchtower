@@ -169,7 +169,7 @@ func TestGatherInbox_WithItems(t *testing.T) {
 // one, not only the newest.
 func TestGatherInbox_AccumulatedChannelItemListsEveryMessage(t *testing.T) {
 	p := newTestPipeline(t)
-	mentions, earlier := db.PackInboxMentions([]db.InboxMention{
+	mentions, earlier, _ := db.PackInboxMentions([]db.InboxMention{
 		{TS: "1.000001", SenderID: "U1", Trigger: "mention", Text: "budget question"},
 		{TS: "2.000001", SenderID: "U2", Trigger: "mention", Text: "deck review"},
 	})

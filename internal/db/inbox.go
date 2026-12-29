@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"watchtower/internal/inboxrules"
 	watchtowerslack "watchtower/internal/slack"
 )
 
@@ -19,7 +21,7 @@ const inboxSelectCols = `id, channel_id, message_ts, thread_ts, sender_user_id,
 	COALESCE(read_at,''), created_at, updated_at,
 	COALESCE(item_class,'actionable'), COALESCE(archived_at,''), COALESCE(archive_reason,''),
 	COALESCE(why_matters,''), COALESCE(thread_digest,''), COALESCE(draft_reply,''), COALESCE(card_status,'none'), COALESCE(card_generated_at,''),
-	COALESCE(composed_at,''), mentions, mentions_earlier`
+	COALESCE(composed_at,''), mentions, mentions_earlier, unlisted_messages`
 
 // inboxItemColumns is an alias for inboxSelectCols used by feed queries.
 const inboxItemColumns = inboxSelectCols
@@ -35,7 +37,7 @@ func scanInboxItem(row interface{ Scan(...any) error }) (*InboxItem, error) {
 		&it.ReadAt, &it.CreatedAt, &it.UpdatedAt,
 		&it.ItemClass, &it.ArchivedAt, &it.ArchiveReason,
 		&it.WhyMatters, &it.ThreadDigest, &it.DraftReply, &it.CardStatus, &cardGeneratedAt,
-		&it.ComposedAt, &it.Mentions, &it.MentionsEarlier,
+		&it.ComposedAt, &it.Mentions, &it.MentionsEarlier, &it.UnlistedMessages,
 	); err != nil {
 		return nil, err
 	}
@@ -60,7 +62,14 @@ func scanInboxItems(rows interface {
 	return items, rows.Err()
 }
 
-// CreateInboxItem inserts a new inbox item and returns its ID.
+// CreateInboxItem inserts a new inbox item and returns its ID. In the same
+// transaction the owner's Inbox rules decide its rule_action and rule_key
+// (applyInboxRules).
+//
+// UnlistedMessages "" is filled here: a Slack thread item, which lists no
+// message in Mentions, starts with its own sender and trigger
+// (backfill-mentions creates such items one message at a time), any other
+// item with "[]".
 func (db *DB) CreateInboxItem(it InboxItem) (int64, error) {
 	if it.Status == "" {
 		it.Status = "pending"
@@ -75,16 +84,33 @@ func (db *DB) CreateInboxItem(it InboxItem) (int64, error) {
 	if it.Mentions == "" {
 		it.Mentions = "[]"
 	}
-	res, err := db.Exec(`INSERT INTO inbox_items (channel_id, message_ts, thread_ts, sender_user_id,
-		trigger_type, snippet, context, raw_text, permalink, status, priority, ai_reason, waiting_user_ids, item_class, mentions, mentions_earlier, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		it.ChannelID, it.MessageTS, it.ThreadTS, it.SenderUserID,
-		it.TriggerType, it.Snippet, it.Context, it.RawText, it.Permalink, it.Status, it.Priority, it.AIReason, it.WaitingUserIDs, it.ItemClass, it.Mentions, it.MentionsEarlier, now, now,
-	)
-	if err != nil {
-		return 0, fmt.Errorf("inserting inbox item: %w", err)
+	if it.UnlistedMessages == "" {
+		row := ruleItem{threadTS: it.ThreadTS, sender: it.SenderUserID, trigger: it.TriggerType}
+		it.UnlistedMessages = "[]"
+		if row.slackThread() {
+			it.UnlistedMessages = packMessages([]inboxrules.Message{row.own()})
+		}
 	}
-	return res.LastInsertId()
+	var id int64
+	err := db.WithTx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`INSERT INTO inbox_items (channel_id, message_ts, thread_ts, sender_user_id,
+			trigger_type, snippet, context, raw_text, permalink, status, priority, ai_reason, waiting_user_ids, item_class, mentions, mentions_earlier, unlisted_messages, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			it.ChannelID, it.MessageTS, it.ThreadTS, it.SenderUserID,
+			it.TriggerType, it.Snippet, it.Context, it.RawText, it.Permalink, it.Status, it.Priority, it.AIReason, it.WaitingUserIDs, it.ItemClass, it.Mentions, it.MentionsEarlier, it.UnlistedMessages, now, now,
+		)
+		if err != nil {
+			return fmt.Errorf("inserting inbox item: %w", err)
+		}
+		if id, err = res.LastInsertId(); err != nil {
+			return fmt.Errorf("inserting inbox item: %w", err)
+		}
+		return applyInboxRules(tx, id)
+	})
+	if err != nil {
+		return 0, err
+	}
+	return id, nil
 }
 
 // FindPendingInboxByThread returns the ID of an existing pending inbox item
@@ -111,18 +137,41 @@ func (db *DB) FindPendingInboxByThread(channelID, threadTS string) (int, error) 
 // message_ts and permalink of an existing inbox item (the detector's
 // thread-fold path), marks it unread and stamps mentioned_at, so a reply
 // folded into an older thread item reaches Catch-Up's window (#586).
-func (db *DB) UpdateInboxItemSnippet(id int, messageTS, senderUserID, snippet, context, rawText, permalink string) error {
-	_, err := db.Exec(`UPDATE inbox_items SET
-		message_ts = ?, sender_user_id = ?, snippet = ?, context = ?, raw_text = ?, permalink = ?,
-		ai_reason = '', read_at = NULL,
-		mentioned_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
-		updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
-		WHERE id = ?`,
-		messageTS, senderUserID, snippet, context, rawText, permalink, id)
-	if err != nil {
-		return fmt.Errorf("updating inbox item %d snippet: %w", id, err)
-	}
-	return nil
+//
+// group is every message of the group that is folded in (only SenderID and
+// Trigger are read); nil stands for the one message given here. Their
+// senders and kinds join the item's unlisted_messages, beside the ones it
+// had, and the owner's Inbox rules decide the item again, all in one
+// transaction.
+func (db *DB) UpdateInboxItemSnippet(id int, messageTS, senderUserID, snippet, context, rawText, permalink string, group []InboxMention) error {
+	return db.WithTx(func(tx *sql.Tx) error {
+		before, err := scanRuleItem(tx.QueryRow(`SELECT `+ruleItemCols+` FROM inbox_items WHERE id = ?`, id))
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil // no such item: nothing to update, as before
+		}
+		if err != nil {
+			return fmt.Errorf("reading inbox item %d: %w", id, err)
+		}
+		add := mentionPairs(group)
+		if len(group) == 0 {
+			latest := before
+			latest.sender = senderUserID
+			add = []inboxrules.Message{latest.own()}
+		}
+		_, err = tx.Exec(`UPDATE inbox_items SET
+			message_ts = ?, sender_user_id = ?, snippet = ?, context = ?, raw_text = ?, permalink = ?,
+			unlisted_messages = ?,
+			ai_reason = '', read_at = NULL,
+			mentioned_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
+			updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+			WHERE id = ?`,
+			messageTS, senderUserID, snippet, context, rawText, permalink,
+			nextUnlisted(before, before.mentions, add), id)
+		if err != nil {
+			return fmt.Errorf("updating inbox item %d snippet: %w", id, err)
+		}
+		return applyInboxRules(tx, int64(id))
+	})
 }
 
 // GetInboxItem returns a single inbox item by ID (int64 variant).
@@ -326,29 +375,81 @@ func (db *DB) GetInboxItemsForBriefing() ([]InboxItem, error) {
 // share thread_ts = ”, so grouping them by (channel_id, thread_ts,
 // trigger_type) with no guard would collapse every unrelated plain-channel
 // mention in a channel into a single surviving item (audit #112).
+//
+// It is one transaction: the item that stays takes over the messages of the
+// ones it closes (their senders and kinds join its unlisted_messages) and the
+// owner's Inbox rules decide it again, so a folded person's item cannot
+// swallow somebody else's message.
 func (db *DB) DeduplicateThreadInboxItems() (int, error) {
-	// Find threads with multiple pending items.
-	res, err := db.Exec(`UPDATE inbox_items SET status = 'resolved', resolved_reason = 'Merged duplicate'
-		WHERE status = 'pending'
-		AND thread_ts <> ''
-		AND id NOT IN (
-			SELECT MAX(id) FROM inbox_items
-			WHERE status = 'pending' AND thread_ts <> ''
-			GROUP BY channel_id, thread_ts, trigger_type
-		)
-		AND EXISTS (
-			SELECT 1 FROM inbox_items i2
-			WHERE i2.channel_id = inbox_items.channel_id
-			AND i2.thread_ts = inbox_items.thread_ts
-			AND i2.trigger_type = inbox_items.trigger_type
-			AND i2.status = 'pending'
-			AND i2.id != inbox_items.id
-		)`)
+	closed := 0
+	err := db.WithTx(func(tx *sql.Tx) error {
+		var err error
+		closed, err = deduplicateThreadInboxItemsTx(tx)
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	return closed, nil
+}
+
+// duplicateThreadItemsSQL reads every pending item of a thread and trigger
+// that has more than one, the item that stays (the highest id) first in its
+// group.
+const duplicateThreadItemsSQL = `SELECT ` + ruleItemCols + ` FROM inbox_items
+	WHERE status = 'pending' AND thread_ts <> ''
+	  AND (channel_id, thread_ts, trigger_type) IN (
+		SELECT channel_id, thread_ts, trigger_type FROM inbox_items
+		WHERE status = 'pending' AND thread_ts <> ''
+		GROUP BY channel_id, thread_ts, trigger_type HAVING COUNT(*) > 1)
+	ORDER BY channel_id, thread_ts, trigger_type, id DESC`
+
+func deduplicateThreadInboxItemsTx(tx *sql.Tx) (int, error) {
+	pending, err := readRuleItems(context.Background(), tx, duplicateThreadItemsSQL)
 	if err != nil {
 		return 0, fmt.Errorf("deduplicating thread inbox items: %w", err)
 	}
-	n, _ := res.RowsAffected()
-	return int(n), nil
+	type group struct {
+		keeper ruleItem
+		closed []any
+		add    []inboxrules.Message
+	}
+	var groups []*group
+	for _, it := range pending {
+		last := len(groups) - 1
+		if last < 0 || groups[last].keeper.channel != it.channel || groups[last].keeper.threadTS != it.threadTS || groups[last].keeper.trigger != it.trigger {
+			groups = append(groups, &group{keeper: it})
+			continue
+		}
+		groups[last].closed = append(groups[last].closed, it.id)
+		groups[last].add = append(groups[last].add, itemMessages(it)...)
+	}
+	if len(groups) == 0 {
+		return 0, nil
+	}
+
+	rules, _, err := loadInboxRules(context.Background(), tx)
+	if err != nil {
+		return 0, err
+	}
+	closed := 0
+	for _, g := range groups {
+		//nolint:gosec // G202: the IN list is only "?" placeholders; every id is a bound arg.
+		if _, err := tx.Exec(`UPDATE inbox_items SET status = 'resolved', resolved_reason = 'Merged duplicate'
+			WHERE id IN (?`+strings.Repeat(",?", len(g.closed)-1)+`)`, g.closed...); err != nil {
+			return 0, fmt.Errorf("closing duplicates of inbox item %d: %w", g.keeper.id, err)
+		}
+		closed += len(g.closed)
+		if unlisted := nextUnlisted(g.keeper, g.keeper.mentions, g.add); unlisted != g.keeper.unlisted {
+			if _, err := tx.Exec(`UPDATE inbox_items SET unlisted_messages = ? WHERE id = ?`, unlisted, g.keeper.id); err != nil {
+				return 0, fmt.Errorf("merging the messages of duplicates into inbox item %d: %w", g.keeper.id, err)
+			}
+		}
+		if err := applyInboxRulesTo(tx, rules, g.keeper.id); err != nil {
+			return 0, err
+		}
+	}
+	return closed, nil
 }
 
 // MergeWaitingUserIDs adds new user IDs to the waiting_user_ids JSON array of an inbox item.
@@ -473,7 +574,7 @@ const (
 			SELECT 1 FROM inbox_items ii
 			WHERE ii.channel_id = m.channel_id AND ii.message_ts = m.ts
 		)
-		AND ` + notListedInMentions + `
+		AND ` + notListedInMentionsHead + `'mention'` + notListedInMentionsTail + `
 		ORDER BY +m.ts_unix DESC`
 	pendingMentionsStoredSQL = pendingMentionsHead + sinceStored + pendingMentionsTail
 	pendingMentionsPostedSQL = pendingMentionsHead + sincePosted + pendingMentionsTail
@@ -491,7 +592,7 @@ const (
 			SELECT 1 FROM inbox_items ii
 			WHERE ii.channel_id = m.channel_id AND ii.message_ts = m.ts
 		)
-		AND ` + notListedInMentions + `
+		AND ` + notListedInMentionsHead + `'dm', 'mention'` + notListedInMentionsTail + `
 		ORDER BY +m.ts_unix DESC`
 
 	threadRepliesSQL = `SELECT m.channel_id, m.ts, COALESCE(m.thread_ts, ''), m.user_id, m.text, m.permalink, m.ts_unix
@@ -514,7 +615,7 @@ const (
 		      SELECT 1 FROM inbox_items ii
 		      WHERE ii.channel_id = m.channel_id AND ii.message_ts = m.ts
 		  )
-		  AND ` + notListedInMentions + `
+		  AND ` + notListedInMentionsHead + `'thread_reply'` + notListedInMentionsTail + `
 		ORDER BY +m.ts_unix DESC`
 
 	reactionRequestsSQL = `SELECT m.channel_id, m.ts, COALESCE(m.thread_ts, ''),
@@ -532,7 +633,7 @@ const (
 		      SELECT 1 FROM inbox_items ii
 		      WHERE ii.channel_id = m.channel_id AND ii.message_ts = m.ts
 		  )
-		  AND ` + notListedInMentions + `
+		  AND ` + notListedInMentionsHead + `'reaction'` + notListedInMentionsTail + `
 		GROUP BY +m.channel_id, +m.ts
 		ORDER BY +m.ts_unix DESC`
 )

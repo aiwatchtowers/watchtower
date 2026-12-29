@@ -55,7 +55,9 @@ var purgeLeft = (*db.DB).PurgeLeft
 
 // Run purges one account (PURGE-02): it starts a scheduled row — after
 // re-planning that one account against the current rows, since the caller's
-// plan is a snapshot —, runs every step in chunks of ChunkRows rows until the
+// plan is a snapshot —, takes the account's people and channels out of the
+// owner's Inbox rules (purgeInboxRules, again after the verify count), runs
+// every step in chunks of ChunkRows rows until the
 // step deletes nothing, counts the rows on the ledger, verifies that no step
 // still matches a row (#1769, A4: rows left end the row failed with
 // "left: <table>=<n>, …"; a failed count is a failed chunk), deletes the
@@ -80,6 +82,12 @@ func Run(ctx context.Context, d *db.DB, workspaceDir string, p db.AccountPurge,
 	steps, err := d.PurgeSteps(p.Source, p.AccountID)
 	if err != nil {
 		return false, fail(d, p.ID, err)
+	}
+	// The account's people and channels leave the owner's Inbox rules before
+	// its inbox items are deleted, on every run, so an interrupted purge
+	// repeats it.
+	if paused, err := purgeInboxRules(ctx, d, p); paused || err != nil {
+		return false, err
 	}
 	deadline := clock().Add(budget)
 	for _, step := range steps {
@@ -107,7 +115,36 @@ func Run(ctx context.Context, d *db.DB, workspaceDir string, p db.AccountPurge,
 	if paused, err := verify(ctx, d, p, steps, deadline); paused || err != nil {
 		return false, err
 	}
+	// Once more with the data gone, for a rule saved from a setup screen
+	// while the steps ran: the first pass moved the revision on, so only a
+	// screen opened after it could save, and this pass cleans what it saved.
+	if paused, err := purgeInboxRules(ctx, d, p); paused || err != nil {
+		return false, err
+	}
 	return finish(ctx, d, workspaceDir, p)
+}
+
+// inboxRulesPurge is db.PurgeInboxRules; a seam for tests.
+var inboxRulesPurge = (*db.DB).PurgeInboxRules
+
+// purgeInboxRules takes the account out of the owner's Inbox rules
+// (db.PurgeInboxRules: a Slack, Google or mail account; any other source
+// changes nothing). It is a step of the run like any other: a failure is recorded on
+// the row and the next run repeats it, and a shutdown is a pause. It is not
+// one of PurgeSteps because it edits rows instead of deleting them, so the
+// verify count has nothing to ask of it; a second pass that changes no rule
+// is its check.
+func purgeInboxRules(ctx context.Context, d *db.DB, p db.AccountPurge) (paused bool, err error) {
+	if ctx.Err() != nil {
+		return true, nil //nolint:nilerr // a shutdown is a pause, not a failure
+	}
+	if _, err := inboxRulesPurge(d, ctx, p.Source, p.AccountID); err != nil {
+		if ctx.Err() != nil {
+			return true, nil //nolint:nilerr // shutdown cut the write off (rolled back): resume next cycle
+		}
+		return false, fail(d, p.ID, err)
+	}
+	return false, nil
 }
 
 // finish ends a verified run in one hold of the account's token lock: it

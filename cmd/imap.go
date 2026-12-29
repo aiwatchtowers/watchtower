@@ -80,7 +80,7 @@ func createEmailAccountWithCredentials(ctx context.Context, database *db.DB, wor
 		return 0, fmt.Errorf("saving account: %w", err)
 	}
 	if err := saveEmailSignIn(ctx, database, workspaceDir, id, creds, client, warnOut); err != nil {
-		if delErr := database.DeleteEmailAccount(id); delErr != nil {
+		if delErr := database.UndoNewEmailAccount(id); delErr != nil {
 			fmt.Fprintf(warnOut, "warning: failed to roll back orphaned account %d after its sign-in was not saved: %v\n", id, delErr)
 		}
 		return 0, err

@@ -428,7 +428,7 @@ extension TargetChatViewModelTests {
         XCTAssertEqual(ordinary[0], TargetChatViewModel.buildSystemPrompt(target: try rig.stored(), dbPool: rig.manager.dbPool))
     }
 
-    // MARK: - The proposed text in the reply (D15)
+    // MARK: - The proposed text in the reply (D17)
 
     func testProposedTextIsInTheStoredReply() async throws {
         let rig = try rig()

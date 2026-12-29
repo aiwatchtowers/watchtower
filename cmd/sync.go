@@ -1414,6 +1414,11 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	if err := database.FillEmptyAccountLabels(); err != nil {
 		logger.Printf("accounts: failed to fill empty labels: %v", err)
 	}
+	// The owner's Inbox rules: each time this process begins to hold the
+	// writer lease (an unlinked daemon: now), every open item is matched
+	// again before any gated work, the built-ins' included.
+	d.SetOnLeaseHeld(d.RematchInbox)
+	d.RunLeaseHeldStep(ctx)
 	// Built-ins (the Morning brief at the briefing slot): wired whatever the
 	// owner-recipe upgrade step did — a failed step never stops the brief.
 	wireBuiltins(d, cfg, database, gen, logger)
