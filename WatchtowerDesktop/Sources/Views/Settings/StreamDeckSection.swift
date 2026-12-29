@@ -1,5 +1,4 @@
 import Foundation
-import Security
 import SwiftUI
 import WatchtowerCore
 
@@ -11,83 +10,91 @@ final class StreamDeckSwitch {
     nonisolated static let installedPluginFolder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
         "Library/Application Support/com.elgato.StreamDeck/Plugins/com.watchtower.deck.sdPlugin")
 
+    /// The oldest plugin that works with this app. Raise it only when an older
+    /// one stops working, not at each plugin version.
+    static let minimumPlugin = "0.6.0.0"
+
     private(set) var isOn: Bool
     /// Stored, not asked on each draw: Observation cannot see the file system.
     private(set) var isInstalled: Bool
-    /// A failed write stays until the next switch action; a read error until
-    /// the key reads again.
-    var error: String? { writeError ?? readError }
-    private var writeError: String?
-    private var readError: String?
+    private(set) var pluginIsOld: Bool
+
+    /// Every line that holds; none hides another. The refusal is the sign that
+    /// a program asked for the key.
+    var error: String? {
+        var lines: [String] = []
+        if keys.listenerFailed { lines.append("Could not start. Turn this off and on.") }
+        if pluginIsOld { lines.append("The Stream Deck plugin is old. Build and install it again.") }
+        if let refusal = keys.lastRefusal {
+            let time = refusal.at.formatted(date: .abbreviated, time: .shortened)
+            lines.append("Watchtower did not give the key to a program at \(time): it is not the Stream Deck plugin "
+                + "Watchtower knows. If the deck does not work, update Watchtower and the plugin.")
+        }
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
+    }
 
     private let keys: StreamDeckKeyStore
     private let pluginFolder: URL
     private let fileExists: (String) -> Bool
-    private let log: (String) -> Void
+    private let readFile: (String) -> Data?
 
     init(
         keys: StreamDeckKeyStore,
-        log: @escaping (String) -> Void,
         pluginFolder: URL = StreamDeckSwitch.installedPluginFolder,
-        fileExists: @escaping (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+        fileExists: @escaping (String) -> Bool = { FileManager.default.fileExists(atPath: $0) },
+        readFile: @escaping (String) -> Data? = { FileManager.default.contents(atPath: $0) }
     ) {
         self.keys = keys
         self.pluginFolder = pluginFolder
         self.fileExists = fileExists
-        self.log = log
+        self.readFile = readFile
         isOn = keys.keyID != nil
         isInstalled = fileExists(pluginFolder.path)
+        pluginIsOld = Self.isOld(manifest: readFile(Self.manifestPath(pluginFolder)))
     }
 
-    /// The app's one switch, over the defaults and the keychain
-    /// `StreamDeckAnswerReceiver` reads.
-    static let live: StreamDeckSwitch = {
-        let log: (String) -> Void = { NSLog("%@", $0) }
-        return StreamDeckSwitch(
-            keys: StreamDeckKeyStore(defaults: .standard, keychain: LoginKeychain(), log: log), log: log)
-    }()
+    /// The app's one switch, over the store `StreamDeckAnswerReceiver` reads.
+    static let live = StreamDeckSwitch(keys: StreamDeckKeyStore.live)
 
     /// Without the plugin the switch does nothing, so it shows only to turn it off.
     var isShown: Bool { isOn || isInstalled }
 
-    /// Looks for the plugin, reads the switch and, when it is on, tries its
-    /// key without a macOS dialog. That replaces a key other programs can read,
-    /// or turns the switch off when it cannot, so the switch is read after it.
+    /// Looks for the plugin and its version, and reads the switch.
     func refresh() {
         isInstalled = fileExists(pluginFolder.path)
-        defer { isOn = keys.keyID != nil }
-        do {
-            _ = try keys.key() // reads no Keychain when off
-            readError = nil
-        } catch StreamDeckKeyError.replaced {
-            log("Stream Deck: other programs could read the key, so it was not used")
-            readError = nil
-        } catch {
-            log("Stream Deck: could not read the key: \(error)")
-            readError = "Could not read the key from the Keychain. Turn this off and on again."
-        }
+        pluginIsOld = Self.isOld(manifest: readFile(Self.manifestPath(pluginFolder)))
+        isOn = keys.keyID != nil
     }
 
     func set(_ on: Bool) {
-        writeError = nil
-        readError = nil
         if on {
-            do {
-                try keys.turnOn()
-            } catch {
-                log("Stream Deck: could not save the key: \(error)")
-                writeError = "Could not save the key in the Keychain: \(Self.reason(error))"
-            }
+            keys.turnOn()
         } else {
             keys.turnOff()
         }
         isOn = keys.keyID != nil
     }
 
-    /// macOS's words for a Keychain status; no key material either way.
-    private static func reason(_ error: any Error) -> String {
-        guard case let StreamDeckKeyError.keychain(status) = error else { return error.localizedDescription }
-        return SecCopyErrorMessageString(status, nil) as String? ?? "error \(status)"
+    private static func manifestPath(_ folder: URL) -> String {
+        folder.appendingPathComponent("manifest.json").path
+    }
+
+    /// Only a version that reads as numbers can be old: without one there is
+    /// nothing to tell the owner to do.
+    private static func isOld(manifest: Data?) -> Bool {
+        struct Manifest: Decodable {
+            let version: String
+
+            enum CodingKeys: String, CodingKey { case version = "Version" }
+        }
+        guard let manifest, let version = try? JSONDecoder().decode(Manifest.self, from: manifest).version,
+              let installed = numbers(version), let minimum = numbers(minimumPlugin) else { return false }
+        return installed.lexicographicallyPrecedes(minimum)
+    }
+
+    private static func numbers(_ version: String) -> [Int]? {
+        let parts = version.split(separator: ".", omittingEmptySubsequences: false).map { Int($0) }
+        return parts.contains(nil) ? nil : parts.compactMap { $0 }
     }
 }
 
@@ -111,8 +118,7 @@ struct StreamDeckSection: View {
 struct StreamDeckContent: View {
     static let title =
         "Answer asks, approve reviews, allow agents' requests and run automations from the Stream Deck"
-    static let caption = "macOS asks once after each start of the Stream Deck software. "
-        + "Press Allow, not Always Allow. If you press Always Allow, Watchtower makes a new key and asks again."
+    static let caption = "Works while Watchtower is running and the Mac is unlocked."
 
     let isOn: Bool
     let error: String?

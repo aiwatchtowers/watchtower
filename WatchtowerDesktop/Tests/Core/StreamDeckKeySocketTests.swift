@@ -290,10 +290,19 @@ final class StreamDeckKeySocketTests: XCTestCase {
         XCTAssertEqual(readToEnd(try connect()), "b\n")
     }
 
-    func testAPathThatCannotBeBoundThrows() {
-        XCTAssertThrowsError(try start(listener(path: folder + "/none/deck.sock"))) {
-            XCTAssertEqual($0 as? UnixSocket.Failure, .io(ENOENT))
+    func testAPathThatCannotBeBoundThrows() throws {
+        try Data().write(to: URL(fileURLWithPath: folder + "/file"))
+        XCTAssertThrowsError(try start(listener(path: folder + "/file/deck.sock"))) {
+            XCTAssertEqual($0 as? UnixSocket.Failure, .io(ENOTDIR))
         }
+    }
+
+    func testAMissingFolderIsMadeForTheOwnerOnly() throws {
+        try start(listener(path: folder + "/none/deck.sock"))
+        var info = stat()
+        XCTAssertEqual(lstat(folder + "/none", &info), 0)
+        XCTAssertEqual(info.st_mode & 0o777, 0o700)
+        XCTAssertEqual(lstat(folder + "/none/deck.sock", &info), 0)
     }
 
     /// `sockaddr_un` would cut a longer path and bind another file.

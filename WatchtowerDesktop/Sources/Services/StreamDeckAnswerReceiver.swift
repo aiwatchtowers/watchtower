@@ -10,7 +10,7 @@ import WatchtowerCore
 /// permissions §4, PROJ-21), and starts an automation (spec 2026-12-27 Stream
 /// Deck workbench screens §5, AUTO-09). The message comes over the distributed
 /// notification bus, where any process of this user can post, so it counts
-/// only with a valid MAC under the key in the login keychain, young, not
+/// only with a valid MAC under the key `StreamDeckKeyStore` holds, young, not
 /// repeated, and with the screen unlocked. It then runs the function the
 /// card's own button runs. A refusal stores no answer and no decision and
 /// shows nothing, except that a verified approval's refusal says why in the
@@ -96,7 +96,7 @@ final class StreamDeckAnswerReceiver {
         let log: (String) -> Void = { NSLog("%@", $0) }
         let start = ContinuousClock.now
         return StreamDeckAnswerReceiver(
-            keys: StreamDeckKeyStore(defaults: .standard, keychain: LoginKeychain(), log: log),
+            keys: StreamDeckKeyStore.live,
             environment: Environment(
                 now: { Date() },
                 uptime: { ContinuousClock.now - start },
@@ -402,7 +402,7 @@ final class StreamDeckAnswerReceiver {
         do {
             key = try keys.key()
         } catch {
-            // `StreamDeckKeyError`: a status or a case, never the key.
+            // `StreamDeckKeyError`: a case, never the key.
             throw Refused(.keyUnreadable, detail: "\(error)")
         }
         // Turned off since the first check.

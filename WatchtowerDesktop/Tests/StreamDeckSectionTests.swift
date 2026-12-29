@@ -1,52 +1,62 @@
 import Foundation
-import Security
 import XCTest
 @testable import WatchtowerDesktop
 import WatchtowerCore
 import WatchtowerTestSupport
 
 /// The Settings switch for answering from the Stream Deck (spec 2026-12-25
-/// Stream Deck answers §7). Every test uses a fake keychain and its own
-/// defaults suite.
+/// Stream Deck answers §7). Every test uses a fake keychain, a fake
+/// listener and its own defaults suite.
 @MainActor
 final class StreamDeckSectionTests: XCTestCase {
     private let folder = URL(fileURLWithPath: "/nonexistent/com.watchtower.deck.sdPlugin")
     private var suite = ""
     private var defaults: UserDefaults!
-    private var keychain: FakeStreamDeckKeychain!
+    private var listener: FakeStreamDeckKeyListener!
     private var installed = true
-    private var log: [String] = []
+    /// The installed `manifest.json`; nil when there is none.
+    private var manifest: String?
 
     override func setUp() async throws {
         suite = "StreamDeckSectionTests-\(UUID().uuidString)"
         defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        keychain = FakeStreamDeckKeychain()
+        listener = FakeStreamDeckKeyListener()
         installed = true
-        log = []
+        manifest = nil
     }
 
     override func tearDown() async throws {
         defaults.removePersistentDomain(forName: suite)
     }
 
+    private static let refusedAt = Date(timeIntervalSince1970: 1_700_000_000)
+    private static let couldNotStart = "Could not start. Turn this off and on."
+    private static let oldPlugin = "The Stream Deck plugin is old. Build and install it again."
+    private static let refusal = "Watchtower did not give the key to a program at "
+        + refusedAt.formatted(date: .abbreviated, time: .shortened)
+        + ": it is not the Stream Deck plugin Watchtower knows. "
+        + "If the deck does not work, update Watchtower and the plugin."
+
     private func makeKeys() -> StreamDeckKeyStore {
-        StreamDeckKeyStore(defaults: defaults, keychain: keychain) { _ in }
+        StreamDeckKeyStore(
+            defaults: defaults, keychain: FakeStreamDeckKeychain(), listener: listener, log: { _ in },
+            now: { Self.refusedAt })
     }
 
-    private func makeSwitch() -> StreamDeckSwitch {
+    private func makeSwitch(_ keys: StreamDeckKeyStore? = nil) -> StreamDeckSwitch {
         let path = folder.path
-        let record: (String) -> Void = { [self] in log.append($0) }
-        return StreamDeckSwitch(keys: makeKeys(), log: record, pluginFolder: folder) { [self] in
-            installed && $0 == path
-        }
+        return StreamDeckSwitch(
+            keys: keys ?? makeKeys(), pluginFolder: folder,
+            fileExists: { [self] in installed && $0 == path },
+            readFile: { [self] in $0 == path + "/manifest.json" ? manifest.map { Data($0.utf8) } : nil })
     }
 
-    func testHiddenWithoutThePluginUnlessOn() throws {
+    func testHiddenWithoutThePluginUnlessOn() {
         installed = false
         XCTAssertFalse(makeSwitch().isShown)
         installed = true
         XCTAssertTrue(makeSwitch().isShown)
-        try makeKeys().turnOn()
+        makeKeys().turnOn()
         XCTAssertTrue(makeSwitch().isShown)
         installed = false
         XCTAssertTrue(makeSwitch().isShown)
@@ -60,8 +70,8 @@ final class StreamDeckSectionTests: XCTestCase {
     }
 
     /// The stored setting did not change with the label.
-    func testAStoredKeyKeepsTheSwitchOn() throws {
-        try makeKeys().turnOn()
+    func testAStoredKeyKeepsTheSwitchOn() {
+        makeKeys().turnOn()
         XCTAssertTrue(makeSwitch().isOn)
     }
 
@@ -79,9 +89,9 @@ final class StreamDeckSectionTests: XCTestCase {
         XCTAssertFalse(model.isShown)
     }
 
-    func testRefreshSeesTheSwitchChangedElsewhere() throws {
+    func testRefreshSeesTheSwitchChangedElsewhere() {
         let model = makeSwitch()
-        try makeKeys().turnOn()
+        makeKeys().turnOn()
         model.refresh()
         XCTAssertTrue(model.isOn)
         makeKeys().turnOff()
@@ -89,76 +99,105 @@ final class StreamDeckSectionTests: XCTestCase {
         XCTAssertFalse(model.isOn)
     }
 
-    func testRefreshClearsTheReadErrorOnceTheKeyReads() {
-        let model = makeSwitch()
+    func testTheSwitchTurnsTheStoreOnAndOff() {
+        let keys = makeKeys()
+        let model = makeSwitch(keys)
         model.set(true)
-        keychain.readResult = .failure(.keychain(status: errSecAuthFailed))
-        model.refresh()
-        XCTAssertNotNil(model.error)
-        keychain.readResult = nil
-        model.refresh()
-        XCTAssertNil(model.error)
-    }
-
-    /// Opening Settings after Always Allow: the new key is in place, so there
-    /// is nothing for the owner to do.
-    func testRefreshReplacesAnOpenKeyWithoutAnError() throws {
-        let model = makeSwitch()
-        model.set(true)
-        let opened = try XCTUnwrap(makeKeys().keyID)
-        keychain.openToOthers(account: opened)
-        model.refresh()
         XCTAssertTrue(model.isOn)
+        XCTAssertNotNil(keys.keyID)
         XCTAssertNil(model.error)
-        XCTAssertEqual(log.count, 1, "\(log)")
-        let replaced = try XCTUnwrap(makeKeys().keyID)
-        XCTAssertNotEqual(replaced, opened)
-        XCTAssertEqual(Array(keychain.items.keys), [replaced])
-    }
-
-    func testRefreshShowsTheSwitchOffWhenTheNewKeyCannotBeStored() throws {
-        let model = makeSwitch()
-        model.set(true)
-        keychain.openToOthers(account: try XCTUnwrap(makeKeys().keyID))
-        keychain.onAdd = { throw StreamDeckKeyError.keychain(status: errSecInteractionNotAllowed) }
-        model.refresh()
+        model.set(false)
         XCTAssertFalse(model.isOn)
-        XCTAssertNil(makeKeys().keyID)
+        XCTAssertNil(keys.keyID)
     }
 
-    func testTheCaptionSaysWhatAlwaysAllowDoes() {
-        XCTAssertTrue(StreamDeckContent.caption.hasSuffix(
-            "If you press Always Allow, Watchtower makes a new key and asks again."), StreamDeckContent.caption)
+    func testTheCaption() {
+        XCTAssertEqual(
+            StreamDeckContent.caption, "Works while Watchtower is running and the Mac is unlocked.")
     }
 
-    func testRefreshKeepsAWriteErrorUntilTheNextSwitchAction() {
-        keychain.onAdd = { throw StreamDeckKeyError.keychain(status: errSecInteractionNotAllowed) }
+    // MARK: - The error lines
+
+    func testAListenerThatCannotStartShowsCouldNotStart() {
+        listener.startError = CocoaError(.fileWriteUnknown)
         let model = makeSwitch()
         model.set(true)
-        let failed = model.error
-        XCTAssertNotNil(failed)
-        model.refresh() // coming back to the app
-        XCTAssertEqual(model.error, failed)
-        keychain.onAdd = nil
+        XCTAssertTrue(model.isOn)
+        XCTAssertEqual(model.error, Self.couldNotStart)
+        listener.startError = nil
+        model.set(false)
+        XCTAssertNil(model.error)
         model.set(true)
         XCTAssertNil(model.error)
     }
 
-    func testBothKeychainFailuresAreLoggedWithoutTheKey() throws {
-        let model = makeSwitch()
-        keychain.onAdd = { throw StreamDeckKeyError.keychain(status: errSecInteractionNotAllowed) }
-        model.set(true)
-        XCTAssertEqual(log.count, 1)
-        XCTAssertTrue(log.last?.contains("\(errSecInteractionNotAllowed)") == true, "\(log)")
-
-        keychain.onAdd = nil
-        model.set(true)
-        keychain.readResult = .failure(.keychain(status: errSecAuthFailed))
+    /// The text follows the store with no `refresh()`, and SwiftUI is told.
+    func testARefusalShowsTheLineWithItsDateAndTime() {
+        let keys = makeKeys()
+        let model = makeSwitch(keys)
+        let told = expectation(description: "SwiftUI is told")
+        withObservationTracking { XCTAssertNil(model.error) } onChange: { told.fulfill() }
+        keys.noteRefusal(.notNode)
+        wait(for: [told], timeout: 0)
+        XCTAssertEqual(model.error, Self.refusal)
         model.refresh()
-        XCTAssertEqual(log.count, 2)
-        XCTAssertTrue(log.last?.contains("\(errSecAuthFailed)") == true, "\(log)")
-        let key = try XCTUnwrap(keychain.items.values.first.flatMap { String(data: $0, encoding: .utf8) })
-        XCTAssertFalse(log.joined().contains(key))
+        XCTAssertEqual(model.error, Self.refusal)
+    }
+
+    func testCouldNotStartAndARefusalBothShow() {
+        let keys = makeKeys()
+        let model = makeSwitch(keys)
+        listener.startError = CocoaError(.fileWriteUnknown)
+        model.set(true)
+        keys.noteRefusal(.notPlugin)
+        XCTAssertEqual(model.error, Self.couldNotStart + "\n" + Self.refusal)
+    }
+
+    func testAnOldPluginShowsBuildAndInstallItAgain() {
+        let cases: [(manifest: String?, isOld: Bool)] = [
+            (#"{"Name":"Watchtower Deck","Version":"0.5.0.0"}"#, true),
+            (#"{"Version":"0.5.12.3"}"#, true),
+            (#"{"Version":"0.6.0.0"}"#, false),
+            (#"{"Version":"0.10.0.0"}"#, false),
+            (#"{"Version":"1.0.0.0"}"#, false),
+            (#"{"Name":"Watchtower Deck"}"#, false),
+            (#"{"Version":"next"}"#, false),
+            ("not JSON", false),
+            (nil, false)
+        ]
+        for (text, isOld) in cases {
+            manifest = text
+            XCTAssertEqual(makeSwitch().error, isOld ? Self.oldPlugin : nil, text ?? "no manifest")
+        }
+    }
+
+    func testRefreshSeesThePluginUpdated() {
+        manifest = #"{"Version":"0.5.0.0"}"#
+        let model = makeSwitch()
+        manifest = #"{"Version":"0.6.0.0"}"#
+        XCTAssertEqual(model.error, Self.oldPlugin)
+        model.refresh()
+        XCTAssertNil(model.error)
+    }
+
+    func testAnOldPluginAndARefusalBothShow() {
+        manifest = #"{"Version":"0.5.0.0"}"#
+        let keys = makeKeys()
+        keys.noteRefusal(.notNode)
+        XCTAssertEqual(makeSwitch(keys).error, Self.oldPlugin + "\n" + Self.refusal)
+    }
+
+    func testThePluginInTheRepoIsNotOld() throws {
+        let file = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .deletingLastPathComponent()
+            .appendingPathComponent("streamdeck/com.watchtower.deck.sdPlugin/manifest.json")
+        let data = try Data(contentsOf: file)
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        // Without a version of numbers the check below would pass on nothing.
+        let version = try XCTUnwrap(fields["Version"] as? String)
+        XCTAssertEqual(version.split(separator: ".").compactMap { Int($0) }.count, 4, version)
+        manifest = String(bytes: data, encoding: .utf8)
+        XCTAssertFalse(makeSwitch().pluginIsOld)
     }
 
     /// The section draws nothing while hidden, so only the form can look for
@@ -183,41 +222,5 @@ final class StreamDeckSectionTests: XCTestCase {
     func testThePluginFolderIsTheStreamDeckOne() {
         XCTAssertTrue(StreamDeckSwitch.installedPluginFolder.path.hasSuffix(
             "/Library/Application Support/com.elgato.StreamDeck/Plugins/com.watchtower.deck.sdPlugin"))
-    }
-
-    func testAFailedKeychainWriteLeavesItOff() throws {
-        keychain.onAdd = { throw StreamDeckKeyError.keychain(status: errSecInteractionNotAllowed) }
-        let model = makeSwitch()
-        model.set(true)
-        XCTAssertFalse(model.isOn)
-        let reason = try XCTUnwrap(SecCopyErrorMessageString(errSecInteractionNotAllowed, nil) as String?)
-        XCTAssertEqual(model.error, "Could not save the key in the Keychain: \(reason)")
-        XCTAssertNil(makeKeys().keyID)
-    }
-
-    func testAFailedReadSaysToTurnItOffAndOn() throws {
-        let model = makeSwitch()
-        model.set(true)
-        XCTAssertTrue(model.isOn)
-        XCTAssertNil(model.error)
-        let first = try XCTUnwrap(makeKeys().keyID)
-        XCTAssertEqual(Array(keychain.items.keys), [first])
-
-        keychain.readResult = .failure(.keychain(status: errSecAuthFailed))
-        model.refresh()
-        XCTAssertTrue(model.isOn)
-        XCTAssertEqual(model.error, "Could not read the key from the Keychain. Turn this off and on again.")
-
-        keychain.readResult = nil
-        model.set(false)
-        XCTAssertFalse(model.isOn)
-        XCTAssertNil(model.error)
-        XCTAssertEqual(keychain.items, [:])
-
-        model.set(true)
-        model.refresh()
-        XCTAssertTrue(model.isOn)
-        XCTAssertNil(model.error)
-        XCTAssertNotEqual(makeKeys().keyID, first)
     }
 }

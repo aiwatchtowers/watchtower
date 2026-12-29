@@ -111,11 +111,18 @@ package final class StreamDeckKeySocket: StreamDeckKeyListening, @unchecked Send
         if FileIdentity(path: path) == running.file { unlink(path) }
     }
 
-    /// A listening socket at `path`, only the owner's to open, in place of whatever file was there.
+    /// A listening socket at `path`, only the owner's to open, in place of whatever file was there. Makes the
+    /// path's folder when there is none.
     private func bindSocket() throws -> (fd: Int32, file: FileIdentity) {
         guard path.utf8.count < MemoryLayout.size(ofValue: sockaddr_un().sun_path) else {
             throw UnixSocket.Failure.pathTooLong
         }
+        // On a new Mac nothing may have made the app's folder yet; one that is there keeps its mode. When it
+        // cannot be made, the bind below says why.
+        try? FileManager.default.createDirectory(
+            atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw UnixSocket.Failure.io(errno) }
         guard fcntl(fd, F_SETFD, FD_CLOEXEC) == 0, fcntl(fd, F_SETFL, O_NONBLOCK) == 0,
