@@ -4,8 +4,7 @@ import XCTest
 
 /// Skips a test that needs the system to start audio while the Mac sleeps or is in a dark wake: powerd then keeps
 /// the audio capability off and an audio queue cannot start. The answer comes from the system before the test
-/// starts, never from the test's own failure. This gate never skips in CI, whatever the
-/// Mac says there.
+/// starts, never from the test's own failure. This gate never skips in CI, whatever the Mac says there.
 enum SystemSleepTestGate {
     /// `kIOPMSystemCapabilityAudio` (xnu's IOPM.h): set in a full wake, clear in sleep and in a dark wake. A
     /// sleeping display alone leaves it set.

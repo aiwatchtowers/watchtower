@@ -4107,3 +4107,13 @@ Entry format:
 - rule-gap (candidate, dim 4): *a query on a tick that relies on a partial index writes the index's WHERE value as a constant, never a bound parameter, and its EXPLAIN QUERY PLAN is read once.*
 - rule-gap (candidate, dim 6): *a message that says "nothing happened" is checked against every path that stores its reason code.*
 - outcome: TBD
+
+## 2026-12-29 — fix/1479-sleeping-mac-tests (#1479, #1480: scroll gesture tests skip while the Mac's display sleeps, one audio start test while the system sleeps or is in a dark wake; the state is read from the system, never skipped in CI; tests and one doc line; panel: prosecutor (4) + codex (0) + one agent on the three pr-review-toolkit lenses (3); judge verified by reading, no runs) — verdict: approve
+
+- contested: a locked but awake screen, which the sibling wheel test skips and this one does not. Left out: it predates the branch and the owner limited the skip to a sleeping display. [6]
+- contested: the live test that the registry key exists may go red on a virtualised runner. Kept: without it a renamed key turns the gate off unseen, and a red test there says so. [7]
+- false-positive: none refuted. [6/7]
+- miss: codex returned nothing; the "always runs in CI" wording, untrue beside older skips, came from the other two lanes. [9]
+- weak-dimension: 7. The dark wake, the state the audio gate exists for, was only simulated through its bits.
+- rule-gap (candidate, dim 7): *an environment skip reads the state from the system before the test starts, never from the failure, is a pure function with a test for each answer, runs the test on an unknown state, and never applies in CI.*
+- outcome: TBD
