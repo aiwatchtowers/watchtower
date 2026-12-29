@@ -699,6 +699,70 @@ func TestStall_ReplacementNeverPreparedParks(t *testing.T) {
 	}
 }
 
+// The time failed tries are counted over starts anew after a pause of
+// background AI: nothing was tried meanwhile.
+func TestStall_PausedAIRestartsTheCountOfFailedTries(t *testing.T) {
+	e := newRestartEnv(t)
+	at := e.stalledAfterThreePings()
+	e.markOwed()
+	e.setLive(e.session, false)
+	_, err := e.db.Exec(`ALTER TABLE owner_asks RENAME TO owner_asks_hidden`)
+	e.must(err)
+	allow := func(on bool) {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		e.allowed = on
+	}
+	e.check(at)
+	allow(false)
+	e.check(at.Add(time.Minute))
+	allow(true)
+	at = at.Add(15 * time.Minute)
+	e.check(at)
+	e.check(at.Add(db.WatchmanStartInFlight - time.Second))
+	require.Zero(t, e.stallItemCount(), "still owed")
+	require.Equal(t, stallRestarting, e.rowOf(e.session).LastDelivery)
+	e.check(at.Add(db.WatchmanStartInFlight))
+	require.Equal(t, 1, e.stallItemCount())
+	require.Empty(t, e.rowOf(e.session).LastDelivery)
+}
+
+// The target is deleted while its session's restart is owed: no replacement
+// can come, so the next tick gives the checkout back, also while background AI
+// is paused. A stopped agent parks for the owner; one whose run is still live
+// goes on under the normal watch.
+func TestStall_TargetRemovedRetiresAnOwedRestart(t *testing.T) {
+	for _, live := range []bool{false, true} {
+		t.Run("run live "+strconv.FormatBool(live), func(t *testing.T) {
+			e := newRestartEnv(t)
+			at := e.stalledAfterThreePings()
+			e.markOwed()
+			e.setLive(e.session, live)
+			e.allowed = false
+			fixInItsCheckout := func() error {
+				e.setLive(e.session, false)
+				defer e.setLive(e.session, live)
+				return e.twin.fixPlaceTaken(context.Background(), StartReq{Dir: "/tmp/acme"}, at)
+			}
+			_, err := e.db.Exec(`DELETE FROM targets WHERE id = ?`, e.target)
+			e.must(err)
+			require.Error(t, fixInItsCheckout(), "owed")
+
+			e.check(at)
+			require.Empty(t, e.rowOf(e.session).LastDelivery)
+			require.NoError(t, fixInItsCheckout())
+			require.Empty(t, e.placed())
+			if live {
+				require.Zero(t, e.stallItemCount())
+				return
+			}
+			require.Equal(t, "The agent stalled and the restart failed: its target was removed", e.parkedReason())
+			e.check(at.Add(time.Minute))
+			require.Equal(t, 1, e.stallItemCount(), "one card")
+		})
+	}
+}
+
 // The replacement launched but its claim can never be marked made: the
 // completion (which marks it in its own transaction) does not settle, so the
 // replacement is never an unrecorded restart; the marker stays and the next

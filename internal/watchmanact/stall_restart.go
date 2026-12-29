@@ -175,6 +175,9 @@ func (t *Twin) stillStalled(ctx context.Context, s db.ArmedSession, st *db.Watch
 	return ok && !stop.After(st.StoppedAt)
 }
 
+// errTargetRemoved is why an owed restart parks once its target is gone.
+var errTargetRemoved = errors.New("its target was removed")
+
 // reconcileRestart finishes or settles a restart the daemon left half done,
 // by the claim made for this very session (never by time, never by what runs
 // on the target — a session the owner started by hand is not adopted): a row
@@ -183,10 +186,13 @@ func (t *Twin) stillStalled(ctx context.Context, s db.ArmedSession, st *db.Watch
 // finished); a claim with no outcome recorded is ambiguous and parks, even
 // with a live run (it may be the owner's relaunch). With no claim and the old
 // run gone, the replacement is started now (once background AI is allowed);
-// with the run still live the normal decision comes again.
+// with the run still live the normal decision comes again. A session whose
+// target was removed meanwhile (target_id goes NULL, its claims go with the
+// target) gets no replacement, so nothing is owed: the stall parks, or, with
+// the run still live, only the marker goes.
 // True when it handled the session this tick.
 func (t *Twin) reconcileRestart(ctx context.Context, s db.ArmedSession, live askanswer.LiveRun, hostOK bool, now time.Time) bool {
-	if t.d.StartSessionIn == nil || s.TargetID == 0 {
+	if t.d.StartSessionIn == nil {
 		return false
 	}
 	st, err := t.d.DB.WatchmanStall(s.SessionID)
@@ -220,9 +226,21 @@ func (t *Twin) reconcileRestart(ctx context.Context, s db.ArmedSession, live ask
 	}
 	if hostOK && !live.Exited { // no claim: the stop may not have happened
 		t.memo(s.SessionID).restartFailing = time.Time{}
+		if s.TargetID == 0 {
+			st.LastDelivery = ""
+			if err := t.d.DB.UpsertWatchmanStall(*st); err != nil { // tried again next tick
+				log.Printf("watchman stall: %v", err)
+				return true
+			}
+		}
 		return false
 	}
-	if !t.aiAllowed() {
+	if s.TargetID == 0 {
+		t.parkRestart(s, st, errTargetRemoved, now)
+		return true
+	}
+	if !t.aiAllowed() { // nothing is tried, so nothing fails
+		t.memo(s.SessionID).restartFailing = time.Time{}
 		return true
 	}
 	place, err := t.restartReq(ctx, s)

@@ -124,8 +124,9 @@ func knownAgent(kind string) string {
 // changed under it: the cap park found the cap changed on fresh reads (the
 // target moved under another armed target, or its count is below the cap
 // now), the claim found the target's armed target changed, or a restart met
-// another start under way in this process. No start, no card, nothing settled: the request is tried again next pass. It is wrapped
-// with the target, its armed target and the reason.
+// another start under way in this process. No start, no card, nothing settled:
+// the request is tried again next pass. It is wrapped with the target, its
+// armed target and the reason.
 var errStartStale = errors.New("the start's reads changed under it")
 
 // beforeCapPark runs between canStart's count and the cap park; tests use
@@ -159,8 +160,8 @@ func placeCard(branch string, err error) string {
 	return watchman.Clip(placeCardPrefix+branch+": "+detail, errorTextLimit)
 }
 
-// checkoutBusyError refuses a fix start for now: Session holds the checkout it
-// would work in (fixPlaceTaken). Nothing was claimed and no try is spent.
+// checkoutBusyError refuses a fix start for now: it waits for Session
+// (fixPlaceTaken). Nothing was claimed and no try is spent.
 type checkoutBusyError struct{ Session int64 }
 
 func (e checkoutBusyError) Error() string {
@@ -168,18 +169,20 @@ func (e checkoutBusyError) Error() string {
 }
 
 // busyCardPrefix leads the text of a checkoutBusyError (fixWaitText).
-const busyCardPrefix = "Another session holds the checkout of "
+const busyCardPrefix = "Waiting for session #"
 
 // fixWaitText is what the 6 h park of a fix on branch tells the owner when err
-// was its latest refusal: the place error (placeCard) or the session that
-// holds the checkout. "" for any other refusal: the fix's own reason stands.
+// was its latest refusal: the place error (placeCard) or the session the fix
+// waits for. It does not say where that session works: it may be an earlier
+// start of this fix in another checkout, or have a run the host cannot tell
+// of. "" for any other refusal: the fix's own reason stands.
 func fixWaitText(branch string, err error) string {
 	var busy checkoutBusyError
 	switch {
 	case errors.Is(err, errPlaceDeferred):
 		return placeCard(branch, err)
 	case errors.As(err, &busy):
-		return watchman.Clip(busyCardPrefix+branch+": session #"+strconv.FormatInt(busy.Session, 10), errorTextLimit)
+		return watchman.Clip(busyCardPrefix+strconv.FormatInt(busy.Session, 10)+" before a fix of "+branch, errorTextLimit)
 	}
 	return ""
 }
@@ -372,8 +375,8 @@ func (t *Twin) canStartUnder(ctx context.Context, r *StartReq, root int64) (ok, 
 // its target, or one an earlier start of the same item launched before the
 // daemon died with the claim unmarked (db.WatchmanFixSession.OwnStart). Such
 // a session holds the start while its run is live, while its row is too young
-// for the run to be there yet, or while its restart is owed: the replacement
-// will work there. A run the host cannot tell of holds it too. Sessions in
+// for the run to be there yet, or while a restart is owed that will start its
+// replacement there (restartsIn). A run the host cannot tell of holds it too. Sessions in
 // other checkouts hold nothing. r.Dir is "" on the look before the place is
 // made.
 //
@@ -394,7 +397,7 @@ func (t *Twin) fixPlaceTaken(ctx context.Context, r StartReq, now time.Time) err
 		if !there && !s.OwnStart {
 			continue
 		}
-		busy := s.Launching || s.Restarting
+		busy := s.Launching || s.Restarting && (s.OwnStart || t.restartsIn(ctx, s.ID, want))
 		if !busy && t.d.Live != nil {
 			run, ok, err := t.d.Live(ctx, s.ID)
 			if err != nil {
@@ -408,6 +411,25 @@ func (t *Twin) fixPlaceTaken(ctx context.Context, r StartReq, now time.Time) err
 		}
 	}
 	return nil
+}
+
+// restartsIn reports whether the restart owed to session id starts in the
+// checkout want: the place RestartPlace picks, not every directory the session
+// worked in. A place that cannot be read now counts as want.
+func (t *Twin) restartsIn(ctx context.Context, id int64, want string) bool {
+	s, armed, err := t.d.DB.WatchmanArmedSession(id)
+	if err == nil && !armed { // taken back since the list was read: no restart comes
+		return false
+	}
+	dir := ""
+	if err == nil {
+		dir, _, err = t.restartPlace(ctx, s)
+	}
+	if err != nil {
+		log.Printf("watchman start: the place of session %d's restart: %v", id, err)
+		return true
+	}
+	return checkoutRoot(dir) == want
 }
 
 // checkoutRoot is the root of the checkout dir is in, links resolved; dir

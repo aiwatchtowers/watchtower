@@ -760,7 +760,7 @@ type WatchmanFixSession struct {
 // included, for any of them may work in the fix's checkout.
 func (db *DB) WatchmanFixSessions(ctx context.Context, targetID, itemID int64, now time.Time) ([]WatchmanFixSession, error) {
 	rows, err := db.QueryContext(ctx, `SELECT ts.id, ts.folder_path,
-			CASE WHEN ts.agent_cwd_at >= `+runStartExpr+` OR `+watchmanRestartOwedSQL()+` THEN COALESCE(ts.agent_cwd, '') ELSE '' END,
+			COALESCE(ts.agent_cwd, ''), ts.agent_cwd_at, `+runStartExpr+`,
 			ts.created_at > ?3 AND ts.created_at <= ?4
 				AND NOT EXISTS (SELECT 1 FROM watchman_starts f WHERE f.session_id = ts.id AND f.failed = 1)
 				AND NOT (`+watchmanLaunchFailedSQL+`)
@@ -778,8 +778,14 @@ func (db *DB) WatchmanFixSessions(ctx context.Context, targetID, itemID int64, n
 	var out []WatchmanFixSession
 	for rows.Next() {
 		var s WatchmanFixSession
-		if err := rows.Scan(&s.ID, &s.Folder, &s.AgentCwd, &s.Launching, &s.OwnStart, &s.Restarting); err != nil {
+		var cwdAt, runStart sql.NullString
+		if err := rows.Scan(&s.ID, &s.Folder, &s.AgentCwd, &cwdAt, &runStart, &s.Launching, &s.OwnStart, &s.Restarting); err != nil {
 			return nil, fmt.Errorf("reading the sessions a fix on target %d may meet: %w", targetID, err)
+		}
+		// Parsed, not compared as text: a malformed stamp may sort after any mark.
+		at, since := parsedStampOrZero(cwdAt), parsedStampOrZero(runStart)
+		if !s.Restarting && (at.IsZero() || since.IsZero() || at.Before(since)) {
+			s.AgentCwd = ""
 		}
 		out = append(out, s)
 	}

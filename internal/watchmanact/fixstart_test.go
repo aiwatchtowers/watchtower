@@ -3,6 +3,7 @@ package watchmanact
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
@@ -711,8 +712,7 @@ func TestMerge_FixStartNotHeldByAnUnrelatedLaterSession(t *testing.T) {
 func TestMerge_FixStartWaitsForAnOwedRestartInItsCheckout(t *testing.T) {
 	e := newFixStartEnv(t)
 	created := e.now().Add(-time.Hour)
-	stalled := e.sessionIn(e.target, "/tmp/elsewhere", created)
-	e.cwdIn(stalled, fixDir, created, created)
+	stalled := e.sessionIn(e.target, fixDir, created)
 	e.setRun(stalled, false)
 	owe := func(marker string) {
 		t.Helper()
@@ -728,6 +728,40 @@ func TestMerge_FixStartWaitsForAnOwedRestartInItsCheckout(t *testing.T) {
 	e.advance(StartRetryAfter)
 	e.run()
 	assert.Len(t, e.places, 1)
+}
+
+// An owed restart holds the one checkout its replacement will start in: the
+// worktree the agent moved to, not the one the session was started in — unless
+// the old run is still live, which holds both.
+func TestMerge_OwedRestartHoldsOnlyItsReplacementsCheckout(t *testing.T) {
+	home := realDir(t, t.TempDir())
+	gitInit(t, home)
+	started, moved := filepath.Join(home, "wt-a"), filepath.Join(home, "wt-b")
+	gitCmd(t, home, "worktree", "add", "-q", "-b", "a", started)
+	gitCmd(t, home, "worktree", "add", "-q", "-b", "b", moved)
+
+	e := newFixStartEnv(t)
+	_, err := e.db.Exec(`UPDATE projects SET folder_path = ? WHERE id = ?`, home, e.wb)
+	e.must(err)
+	created := e.now().Add(-time.Hour)
+	stalled := e.sessionIn(e.target, started, created)
+	e.cwdIn(stalled, moved, created, created)
+	e.must(e.db.UpsertWatchmanStall(db.WatchmanStallRow{SessionID: stalled, StoppedAt: created, LastDelivery: stallRestarting}))
+	fixIn := func(dir string) error {
+		return e.twin.fixPlaceTaken(context.Background(), StartReq{TargetID: e.target, ItemID: e.itemID, Dir: dir}, e.now())
+	}
+	held := checkoutBusyError{Session: stalled}
+	require.Equal(t, held, fixIn(started), "the old run is still live")
+
+	e.setRun(stalled, false)
+	require.NoError(t, fixIn(started))
+	require.Equal(t, held, fixIn(moved))
+
+	_, err = e.db.Exec(`PRAGMA foreign_keys = OFF`)
+	e.must(err)
+	_, err = e.db.Exec(`UPDATE terminal_sessions SET workbench_folder_id = 99 WHERE id = ?`, stalled)
+	e.must(err)
+	require.Equal(t, held, fixIn(started), "its place cannot be read")
 }
 
 // A reopened session's directory is its earlier run's until the new run
@@ -777,7 +811,7 @@ func TestMerge_FixParkNamesTheSessionInItsCheckout(t *testing.T) {
 			e.run()
 			e.advance(fixWaitMax)
 			e.run()
-			e.wantParked(fixParkPrefix + "Another session holds the checkout of task/export: session #" + strconv.FormatInt(other, 10))
+			e.wantParked(fixParkPrefix + "Waiting for session #" + strconv.FormatInt(other, 10) + " before a fix of task/export")
 		})
 	}
 }

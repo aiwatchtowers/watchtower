@@ -111,9 +111,11 @@ func TestLinkWatchmanStartTx_OnlyAnOpenClaim(t *testing.T) {
 	sid, _, failed = read(settled)
 	assert.Equal(t, []int64{0, 1}, []int64{sid, failed})
 
-	a.link(t, 0, 43) // a start with no claim links nothing
-	sid, _, _ = read(open)
-	assert.Equal(t, int64(41), sid)
+	made, _ := a.claim(t, a.l1, a.r)
+	require.NoError(t, a.d.MarkWatchmanStartMade(context.Background(), made, 43, ""))
+	a.link(t, made, 44)
+	sid, ok, _ = read(made)
+	assert.Equal(t, []int64{43, 1}, []int64{sid, ok})
 }
 
 // The owner's own start that failed to launch has no claim to say so; its row
@@ -170,6 +172,8 @@ func TestWatchmanFixSessions_AgentCwdOfTheCurrentRun(t *testing.T) {
 		{"stamp cleared by a new run", nil, `{"since":"` + began + `"}`, ""},
 		{"no run mark", after, nil, ""},
 		{"unreadable run mark", after, `{`, ""},
+		{"malformed stamp", "yesterday", `{"since":"` + began + `"}`, ""},
+		{"malformed run mark", after, `{"since":"0"}`, ""},
 	} {
 		_, err := a.d.Exec(`UPDATE terminal_sessions SET agent_cwd = '/tmp/acme-wt', agent_cwd_at = ?, agent_turns = ? WHERE id = ?`, c.at, c.turns, s)
 		require.NoError(t, err)
