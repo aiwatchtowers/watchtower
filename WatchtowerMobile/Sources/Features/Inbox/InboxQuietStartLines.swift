@@ -64,7 +64,7 @@ struct InboxFreshStartCard: View {
 struct InboxSetupLine: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.tight) {
-            Text(InboxPhoneText.setupTitle).font(TypeScale.rowEmphasis)
+            Text(InboxMacText.setupTitle).font(TypeScale.rowEmphasis)
             Text(InboxPhoneText.setupText).font(TypeScale.meta).foregroundStyle(.secondary)
         }
         .fixedSize(horizontal: false, vertical: true)
