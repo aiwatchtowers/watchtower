@@ -18,7 +18,7 @@ import (
 
 // auditRow is the call's row without an outcome.
 func (c *call) auditRow(askID int64) db.BrowserAuditRow {
-	return db.BrowserAuditRow{SessionID: c.sessionID, ConversationID: c.conversationID, AskID: askID,
+	return db.BrowserAuditRow{SessionID: c.sessionID, ConversationID: c.conversationID, ConnectRun: c.connectRun, AskID: askID,
 		Tool: c.verb, Host: c.host, CreatedAt: c.deps.Now()}
 }
 

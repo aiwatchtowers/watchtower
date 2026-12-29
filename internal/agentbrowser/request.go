@@ -104,8 +104,11 @@ func Request(ctx context.Context, deps RequestDeps, key string, hosts []string, 
 	}
 	c := &call{deps: deps.Deps, key: key}
 	var err error
-	if c.sessionID, c.conversationID, err = parseKey(key); err != nil {
+	if c.sessionID, c.conversationID, c.connectRun, err = parseKey(key); err != nil {
 		return "", err
+	}
+	if c.connectRun > 0 { // its one grant is GrantConnect's, and there is no owner's question
+		return "", &browserwire.Error{Code: browserwire.CodeUnknownKey, Message: MsgNoIdentity}
 	}
 	r := &request{call: c, deps: deps, reason: strings.Join(strings.Fields(reason), " ")}
 	if r.hosts, err = grantDomains(hosts); err != nil {

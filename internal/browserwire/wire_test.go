@@ -14,7 +14,8 @@ import (
 // goldenFixtures are the structs whose lines testdata/<name>.jsonl pins;
 // the Swift BrowserWire decodes and re-encodes the same files (Task 3).
 var goldenFixtures = map[string]any{
-	"hello": Hello{V: Version, Key: "session:42", Cwd: "/w/app", PID: 4242},
+	"hello":         Hello{V: Version, Key: "session:42", Cwd: "/w/app", PID: 4242},
+	"hello_connect": Hello{V: Version, Key: "connect:7", Cwd: "/w/app", PID: 4242, Token: "tok-ZZ"},
 	"hello_reply_error": HelloReply{OK: false, Error: &Error{
 		Code: CodeUnknownKey, Message: "session 42 is not live",
 	}},

@@ -37,7 +37,8 @@ func answeredDone(raw string) bool {
 // The `login` verb. The sign-in happens in the agent's own browser, in the
 // Desktop; its ref ties that panel to the owner's question: "ask:N" (an
 // owner ask, filed here) for a session, "action:N" (a chat card, filed by
-// Deps.SigninCard) for a chat. Each call moves it one step: files and
+// Deps.SigninCard) for a chat. A connect run has no question, and its
+// key is the ref (connectLogin). Each call moves it one step: files and
 // opens it, reports that it waits, or reads its outcome, which saves the
 // host's cookies on Done and nothing otherwise (F14).
 //
@@ -68,8 +69,12 @@ type signin struct {
 	State string `json:"state"`
 }
 
-// question names the owner's question of a ref.
+// question names the owner's question of a ref; for a connect run, whose
+// sign-in has none, the run.
 func (s signin) question() string {
+	if strings.HasPrefix(s.Ref, connectKeyPrefix) {
+		return s.Ref
+	}
 	if id, ok := refID(s.Ref, "action"); ok {
 		return fmt.Sprintf("card #%d", id)
 	}
@@ -85,7 +90,10 @@ const (
 func (c *call) login(ctx context.Context, g db.BrowserGrant) (Result, error) {
 	host := c.args.Host
 	if !DomainAllowed(host, g.GrantedDomains) {
-		return Result{}, outside(host, g)
+		return Result{}, c.outside(host, g)
+	}
+	if c.connectRun > 0 {
+		return c.connectLogin(ctx, g)
 	}
 	// Twice: a cancelled sign-in to another host makes room for this one.
 	for range 2 {
@@ -112,7 +120,7 @@ func (c *call) login(ctx context.Context, g db.BrowserGrant) (Result, error) {
 		}
 		c.forgetSignin(ctx, s)
 		if s.Host == host {
-			return Result{Text: "sign-in cancelled, nothing saved", State: LoginCancelled}, nil
+			return loginCancelled(), nil
 		}
 	}
 	return Result{}, failed("another sign-in is in the way; try again")
@@ -224,7 +232,11 @@ func (c *call) saveSignin(ctx context.Context, g db.BrowserGrant, s signin) (Res
 			return Result{}, ctx.Err()
 		}
 		c.deps.Logf("agentbrowser: saving the login of %s failed (%s)", s.question(), errKind(err))
-		return Result{}, failed("nothing saved: the login could not be written; run login %s again", s.Host)
+		again := "run login " + s.Host + " again"
+		if c.connectRun > 0 {
+			again = "call browser_login again"
+		}
+		return Result{}, failed("nothing saved: the login could not be written; %s", again)
 	}
 	c.forgetSignin(ctx, s)
 	return Result{State: LoginDone, Text: fmt.Sprintf("signed in, login saved for %s", s.Host)}, nil
@@ -319,8 +331,7 @@ func (c *call) notOpened(ctx context.Context, ref string) bool {
 	// On its own connection and time: either may be what failed.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), browserwire.HelloTimeout)
 	defer cancel()
-	cl, err := c.deps.Dial(ctx, browserwire.SocketPath(c.dbPath),
-		browserwire.Hello{Cwd: c.deps.Cwd, Key: c.key, PID: c.deps.PID, V: browserwire.Version})
+	cl, err := c.deps.Dial(ctx, browserwire.SocketPath(c.dbPath), c.hello())
 	var s signin
 	if err == nil {
 		defer func() { _ = cl.Close() }()

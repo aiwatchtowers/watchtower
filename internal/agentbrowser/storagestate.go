@@ -71,14 +71,14 @@ const keychainDeadline = 60 * time.Second
 // read leaves its part out and says so; the browser still starts. loaded
 // are the granted domains whose saved login it read (activeGrant.loaded):
 // none for a grant with no cookies or a failed read; a domain whose row
-// does not parse is left out.
-func (s *cookieReader) grantState(ctx context.Context, d decision) (StorageState, map[string]bool, []string) {
-	st := emptyState()
+// does not parse is left out. importFailed says the chosen browser gave
+// no cookies.
+func (s *cookieReader) grantState(ctx context.Context, d decision) (st StorageState, loaded map[string]bool, notes []string, importFailed bool) {
+	st = emptyState()
 	if d.cookies == cookiesNone {
-		return st, nil, nil
+		return st, nil, nil, false
 	}
-	var notes []string
-	loaded := map[string]bool{}
+	loaded = map[string]bool{}
 	logins, err := s.db.BrowserLoginsFor(ctx, d.domains)
 	if err != nil {
 		s.logf("reading saved logins: %v", err)
@@ -110,11 +110,11 @@ func (s *cookieReader) grantState(ctx context.Context, d decision) (StorageState
 	if d.cookies == cookiesChrome || d.cookies == cookiesFirefox {
 		imported, note := s.importCookies(ctx, d)
 		if note != "" {
-			notes = append(notes, note)
+			notes, importFailed = append(notes, note), true
 		}
 		st = mergeState(st, imported)
 	}
-	return stateFor(st, d.domains), loaded, notes
+	return stateFor(st, d.domains), loaded, notes, importFailed
 }
 
 // importCookies reads the chosen browser's cookies of d's domains under
