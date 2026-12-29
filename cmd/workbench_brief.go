@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
@@ -27,6 +28,7 @@ import (
 	"watchtower/internal/kb"
 	"watchtower/internal/reviewdiff"
 	"watchtower/internal/tools"
+	"watchtower/internal/watchmanact"
 	"watchtower/internal/workbenchcheck"
 	"watchtower/internal/workbenchmethod"
 )
@@ -284,7 +286,7 @@ func briefFromDB(ctx context.Context, database *db.DB, p *db.Workbench, r briefR
 	}
 	asks := loadBriefAsks(database, p.ID, r.row, stderr)
 	rowLines := joinBriefLines(briefReviewLines(database, p.ID, r.row, stderr), briefCleanupLine(database, p.ID, r.row, stderr), hint)
-	ownerLines := joinBriefLines(briefInstructionsSlot(database, p.ID, stderr), briefWatchmanLine(database, p.ID, r.row, r.agent, stderr))
+	ownerLines := joinBriefLines(briefInstructionsSlot(database, p.ID, stderr), briefWatchmanLine(ctx, database, p.ID, r.row, r.agent, stderr))
 	return func() string {
 		// The mismatch check reads the workbench folder, which resync updates; a
 		// session worktree's own copy follows on its next worktree install.
@@ -413,11 +415,15 @@ func briefInstructionsSlot(database *db.DB, workbenchID int64, stderr io.Writer)
 // briefWatchmanLineText is the spec's line for a session the owner handed to Watchman.
 const briefWatchmanLineText = "The owner handed this session to Watchman; asks are answered by his twin; do not wait, keep working."
 
-// briefWatchmanLine is briefWatchmanLineText while the brief's own session is
-// armed (arming is the delegation); "" when it is not, when the session is
+// briefMergeClaimLine tells an armed session with an umbrella branch to hold
+// the claim on it while it merges; %s is the claim key.
+const briefMergeClaimLine = "Before you merge into the umbrella branch, claim `%s`; release it after the push."
+
+// briefWatchmanLine is briefWatchmanLineText, with briefMergeClaim under it,
+// while the brief's own session is armed (arming is the delegation); "" when it is not, when the session is
 // not of this agent and workbench, or when the read fails (logged to stderr,
 // the hook's log; the brief goes on).
-func briefWatchmanLine(database *db.DB, workbenchID, sessionID int64, agent string, stderr io.Writer) string {
+func briefWatchmanLine(ctx context.Context, database *db.DB, workbenchID, sessionID int64, agent string, stderr io.Writer) string {
 	if sessionID == 0 {
 		return ""
 	}
@@ -435,7 +441,48 @@ func briefWatchmanLine(database *db.DB, workbenchID, sessionID int64, agent stri
 	if !armed {
 		return ""
 	}
-	return briefWatchmanLineText
+	return joinBriefLines(briefWatchmanLineText, briefMergeClaim(ctx, database, row, stderr))
+}
+
+// briefMergeClaim is briefMergeClaimLine for the umbrella branch of the
+// session's target (watchmanact.UmbrellaOf); "" when there is none, when no
+// claim key can carry the branch's name, or when a read fails (logged). The
+// default branch is the session folder's own, read with git; a folder that
+// cannot say leaves main and master.
+func briefMergeClaim(ctx context.Context, database *db.DB, row *db.TerminalSession, stderr io.Writer) string {
+	fail := func(err error) string {
+		fmt.Fprintf(stderr, "watchtower: workbench %d brief: merge claim: %v\n", row.WorkbenchID.Int64, err)
+		return ""
+	}
+	ticket, err := database.SessionTicket(row.ID)
+	if err != nil {
+		return fail(err)
+	}
+	if ticket == 0 {
+		return ""
+	}
+	defaults := []string{"main", "master"}
+	ctx, cancel := context.WithTimeout(ctx, briefHintBudget)
+	defer cancel()
+	if repo, err := reviewdiff.Open(row.FolderPath, nil); err == nil {
+		if def, err := repo.DefaultBranch(ctx); err == nil && def != "" {
+			defaults = []string{def}
+		}
+	}
+	branch, _, err := watchmanact.UmbrellaOf(database, ticket, defaults...)
+	if err != nil {
+		return fail(err)
+	}
+	// A branch name is free text on the target: one that could break out of
+	// the line, or that claim would refuse, is not quoted to the agent.
+	if branch == "" || strings.ContainsFunc(branch, func(c rune) bool { return c == '`' || !unicode.IsGraphic(c) || unicode.IsSpace(c) }) {
+		return ""
+	}
+	key := agentbus.MergeClaimPrefix + branch
+	if _, err := agentbus.NormalizeKey(key); err != nil {
+		return ""
+	}
+	return fmt.Sprintf(briefMergeClaimLine, key)
 }
 
 // joinBriefLines joins the non-empty parts with newlines.

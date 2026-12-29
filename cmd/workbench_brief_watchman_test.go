@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"database/sql"
 	"io"
 	"strconv"
 	"strings"
@@ -78,4 +79,65 @@ func TestProj12_BriefWatchmanReadErrorGoesToStderr(t *testing.T) {
 	out := loadWorkbenchBrief(pid, &stderr, "claude", "")
 	require.NotContains(t, out, watchmanBriefLine)
 	require.Contains(t, stderr.String(), "brief: watchman arming:")
+}
+
+// branchTarget adds a target of workbench pid under parent (0 = none) on
+// branch ("" = none) and returns its id.
+func branchTarget(t *testing.T, database *db.DB, pid, parent int64, branch string) int64 {
+	t.Helper()
+	id, err := database.CreateTarget(db.Target{Text: "acme task", Status: "todo", Priority: "medium", Ownership: "mine",
+		SourceType: "manual", ParentID: sql.NullInt64{Int64: parent, Valid: parent != 0},
+		WorkbenchID: sql.NullInt64{Int64: pid, Valid: true}})
+	require.NoError(t, err)
+	_, err = database.Exec(`UPDATE targets SET branch = ? WHERE id = ?`, branch, id)
+	require.NoError(t, err)
+	return id
+}
+
+func setBriefSessionTarget(t *testing.T, database *db.DB, row, target int64) {
+	t.Helper()
+	_, err := database.Exec(`UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, target, row)
+	require.NoError(t, err)
+}
+
+func mergeClaimLine(branch string) string {
+	return "Before you merge into the umbrella branch, claim `merge:" + branch + "`; release it after the push."
+}
+
+func TestBriefWatchmanLine_NamesTheMergeClaim(t *testing.T) {
+	database, pid, row := claudeRowFixture(t)
+	umbrella := branchTarget(t, database, pid, 0, "feature/acme")
+	setBriefSessionTarget(t, database, row, branchTarget(t, database, pid, umbrella, "wt/task"))
+
+	out, _ := runBriefHook(t, pid, "")
+	require.NotContains(t, out, "claim `merge:", "not armed")
+
+	armBriefSession(t, database, row)
+	out, _ = runBriefHook(t, pid, "")
+	require.Contains(t, out, watchmanBriefLine+"\n"+mergeClaimLine("feature/acme"))
+
+	// The default branch is no umbrella, and neither is no branch at all.
+	for _, parent := range []string{"main", ""} {
+		setBriefSessionTarget(t, database, row, branchTarget(t, database, pid, branchTarget(t, database, pid, 0, parent), ""))
+		out, _ = runBriefHook(t, pid, "")
+		require.Contains(t, out, watchmanBriefLine)
+		require.NotContains(t, out, "claim `merge:", "parent branch %q", parent)
+	}
+}
+
+// The default branch is the session folder's own: origin/HEAD's, whatever its
+// name.
+func TestBriefWatchmanLine_DefaultBranchOfTheSessionFolderIsNoUmbrella(t *testing.T) {
+	repo := gitBranchRepo(t)
+	gitIn(t, repo, "update-ref", "refs/remotes/origin/trunk", "HEAD")
+	gitIn(t, repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+	database, pid, row := claudeRowFixture(t)
+	_, err := database.Exec(`UPDATE terminal_sessions SET folder_path = ? WHERE id = ?`, repo, row)
+	require.NoError(t, err)
+	armBriefSession(t, database, row)
+	setBriefSessionTarget(t, database, row, branchTarget(t, database, pid, branchTarget(t, database, pid, 0, "trunk"), ""))
+
+	out, _ := runBriefHook(t, pid, "")
+	require.Contains(t, out, watchmanBriefLine)
+	require.NotContains(t, out, "claim `merge:")
 }
