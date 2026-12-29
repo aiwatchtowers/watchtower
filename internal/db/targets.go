@@ -199,7 +199,7 @@ func updateTargetOn(q targetsQuerier, t Target) error {
 	// Derive progress from status (applied when target has no non-dismissed children).
 	progress := statusToProgress(t.Status)
 
-	_, err := q.Exec(`UPDATE targets SET
+	res, err := q.Exec(`UPDATE targets SET
 		text = ?, intent = ?, level = ?, custom_label = ?, period_start = ?, period_end = ?,
 		parent_id = ?, status = ?, priority = ?, ownership = ?,
 		ball_on = ?, due_date = ?, snooze_until = ?, blocking = ?,
@@ -215,7 +215,12 @@ func updateTargetOn(q targetsQuerier, t Target) error {
 	if err != nil {
 		return fmt.Errorf("updating target %d: %w", t.ID, err)
 	}
-	if t.ParentID != oldParentID {
+	// A row deleted meanwhile moved nowhere.
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("updating target %d: %w", t.ID, err)
+	}
+	if n > 0 && t.ParentID != oldParentID {
 		if err := markGoalsDueOnParents(q, oldParentID, t.ParentID); err != nil {
 			return err
 		}
@@ -669,8 +674,11 @@ func (db *DB) DeleteTargetChats(id int) (chats []int64, err error) {
 		// The parent is read in the delete's transaction: a reparent
 		// committed meanwhile cannot make the rollup walk the old parent.
 		var parentID sql.NullInt64
-		_ = tx.QueryRow(`SELECT parent_id FROM targets WHERE id = ?`, id).Scan(&parentID)
-		taken, derr := deleteTargetOn(tx, int64(id))
+		if err := tx.QueryRow(`SELECT parent_id FROM targets WHERE id = ?`, id).Scan(&parentID); err != nil &&
+			!errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("deleting target %d: reading its parent: %w", id, err)
+		}
+		taken, derr := deleteTargetOn(tx, int64(id), parentID)
 		if derr != nil {
 			return derr
 		}

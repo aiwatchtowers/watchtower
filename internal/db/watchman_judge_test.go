@@ -308,3 +308,117 @@ func TestWatchmanGoalsDueOnReparent(t *testing.T) {
 	require.NoError(t, d.UpdateTarget(*got))
 	assert.False(t, goalDue(t, d, to), "the same row written again")
 }
+
+// A row deleted before a full-row update is written has not moved anywhere.
+func TestWatchmanGoalsDueOnReparent_MissingRowQueuesNoRun(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	root := childTarget(t, d, wb, 0)
+	task := childTarget(t, d, wb, 0)
+	judgedGoal(t, d, root)
+	got, err := d.GetTargetByID(int(task))
+	require.NoError(t, err)
+	require.NoError(t, d.DeleteTarget(int(task)))
+
+	got.ParentID = sql.NullInt64{Int64: root, Valid: true}
+	require.NoError(t, d.UpdateTarget(*got))
+	assert.False(t, goalDue(t, d, root))
+}
+
+// A deleted task leaves the goals above it, and its sub-targets go to the top
+// level with it.
+func TestWatchmanGoalsDueOnDelete(t *testing.T) {
+	for name, remove := range map[string]func(*DB, int64) error{
+		"DeleteTargetChats": func(d *DB, id int64) error {
+			_, err := d.DeleteTargetChats(int(id))
+			return err
+		},
+		"DeleteTargetTx": func(d *DB, id int64) error {
+			return d.WithTx(func(tx *sql.Tx) error {
+				_, err := d.DeleteTargetTx(tx, id)
+				return err
+			})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := openTestDB(t)
+			wb := newTestWorkbench(t, d)
+			root, other := childTarget(t, d, wb, 0), childTarget(t, d, wb, 0)
+			mid := childTarget(t, d, wb, root)
+			task := childTarget(t, d, wb, mid)
+			sub := childTarget(t, d, wb, task)
+			judgedGoal(t, d, root)
+			judgedGoal(t, d, other)
+			failGoalUpdates(t, d)
+			require.ErrorContains(t, remove(d, task), "simulated trigger failure")
+			assert.Equal(t, mid, targetParent(t, d, task).Int64, "the delete rolled back")
+			assert.Equal(t, task, targetParent(t, d, sub).Int64)
+			_, err := d.Exec(`DROP TRIGGER fail_goal_due`)
+			require.NoError(t, err)
+
+			require.NoError(t, remove(d, task))
+			assert.Zero(t, targetParent(t, d, sub).Int64, "the sub-target left the goal")
+			assert.True(t, goalDue(t, d, root))
+			assert.False(t, goalDue(t, d, other))
+		})
+	}
+}
+
+// failGoalUpdates aborts every write of an existing goal.
+func failGoalUpdates(t *testing.T, d *DB) {
+	t.Helper()
+	_, err := d.Exec(`CREATE TRIGGER fail_goal_due BEFORE UPDATE ON watchman_goals
+		BEGIN SELECT RAISE(ABORT, 'simulated trigger failure'); END`)
+	require.NoError(t, err)
+}
+
+// Neither the task's write nor the judge's due time exists without the other
+// (spec 5.5): a failed trigger undoes the create and the move.
+func TestWatchmanGoalsDue_FailureUndoesTheTaskWrite(t *testing.T) {
+	valid := func(id int64) sql.NullInt64 { return sql.NullInt64{Int64: id, Valid: true} }
+	for name, write := range map[string]func(d *DB, wb, from, to, task int64) error{
+		"CreateTarget": func(d *DB, wb, _, to, _ int64) error {
+			_, err := d.CreateTarget(Target{Text: "new", WorkbenchID: valid(wb), ParentID: valid(to),
+				Status: "todo", Priority: "medium", Ownership: "mine", SourceType: "manual"})
+			return err
+		},
+		"CreateWorkbenchTargetsTx": func(d *DB, wb, _, to, _ int64) error {
+			return d.WithTx(func(tx *sql.Tx) error {
+				_, err := d.CreateWorkbenchTargetsTx(tx, wb, ActorOwner, []WorkbenchTargetInput{{Title: "new", ParentID: valid(to)}})
+				return err
+			})
+		},
+		"PromoteSubItemToChild": func(d *DB, _, from, _, _ int64) error {
+			_, err := d.PromoteSubItemToChild(from, 0, PromoteOverrides{})
+			return err
+		},
+		"MoveWorkbenchTargetTx": func(d *DB, wb, _, to, task int64) error {
+			return d.WithTx(func(tx *sql.Tx) error { return d.MoveWorkbenchTargetTx(tx, wb, task, valid(to)) })
+		},
+		"UpdateTarget": func(d *DB, _, _, to, task int64) error {
+			got, err := d.GetTargetByID(int(task))
+			if err != nil {
+				return err
+			}
+			got.ParentID = valid(to)
+			return d.UpdateTarget(*got)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := openTestDB(t)
+			wb := newTestWorkbench(t, d)
+			from, to := childTarget(t, d, wb, 0), childTarget(t, d, wb, 0)
+			task := childTarget(t, d, wb, from)
+			_, err := d.Exec(`UPDATE targets SET sub_items = '[{"text":"step","done":false}]' WHERE id = ?`, from)
+			require.NoError(t, err)
+			judgedGoal(t, d, from)
+			judgedGoal(t, d, to)
+			failGoalUpdates(t, d)
+			before := countRows(t, d, `SELECT COUNT(*) FROM targets`)
+
+			require.ErrorContains(t, write(d, wb, from, to, task), "simulated trigger failure")
+			assert.Equal(t, before, countRows(t, d, `SELECT COUNT(*) FROM targets`), "no new row")
+			assert.Equal(t, from, targetParent(t, d, task).Int64, "the old parent")
+		})
+	}
+}

@@ -238,6 +238,9 @@ func (r *judgeRun) prepareEnd(ctx context.Context, marks map[int64]judgeMark, pl
 // the goal's chat. What can have changed during the model call is read again
 // first: a task reopened or blocked, a review round opened, another
 // auto_merge or work the owner took back leaves the goal open and due (false).
+// So does a change the verdicts do not cover: a trigger that fired during the
+// run (settle cleared the run's own claim, so a due time still set is the
+// trigger's) or a task list other than the one judged (spec 5.5).
 func (r *judgeRun) reach(tx *sql.Tx, end *goalEnd) (bool, error) {
 	ctx := context.Background() // a few local reads; the commit is not cut short
 	tasks, err := db.WatchmanGoalTasks(ctx, tx, r.goal.TargetID)
@@ -248,6 +251,12 @@ func (r *judgeRun) reach(tx *sql.Tx, end *goalEnd) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	var triggered bool
+	if err := tx.QueryRow(`SELECT judge_due_at IS NOT NULL FROM watchman_goals WHERE target_id = ?`, r.goal.TargetID).Scan(&triggered); err != nil {
+		return false, fmt.Errorf("reading the goal's due time: %w", err)
+	}
+	// Both lists are in the order of their ids.
+	same = same && !triggered && slices.EqualFunc(tasks, end.plan.tasks, func(a, b db.Target) bool { return a.ID == b.ID })
 	for _, t := range tasks {
 		if t.Status == "done" {
 			continue
