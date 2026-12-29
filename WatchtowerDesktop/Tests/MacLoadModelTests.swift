@@ -21,8 +21,13 @@ final class MacLoadModelTests: XCTestCase {
         var holds = false
         var holdsHistory = false
         var historyFails = false
+        var holdsHour = false
+        var hourFails = false
         private(set) var gets = 0
+        /// The history reads but the hour's, which are counted apart: the
+        /// tiles ask for the hour beside any picked period.
         private(set) var periods: [MacLoadPeriod] = []
+        private(set) var hours = 0
         private var held: [CheckedContinuation<Void, Never>] = []
 
         func get() async -> MacLoadState? {
@@ -32,9 +37,9 @@ final class MacLoadModelTests: XCTestCase {
         }
 
         func history(_ period: MacLoadPeriod) async -> MacLoadHistory? {
-            periods.append(period)
-            if holdsHistory { await withCheckedContinuation { held.append($0) } }
-            guard let state, !historyFails else { return nil }
+            if period == .hour { hours += 1 } else { periods.append(period) }
+            if holdsHistory || (period == .hour && holdsHour) { await withCheckedContinuation { held.append($0) } }
+            guard let state, !(period == .hour ? hourFails : historyFails) else { return nil }
             guard state.enabled else { return MacLoadHistory(enabled: false) }
             return MacLoadHistory(
                 enabled: true, start: "2026-12-26T10:00:00Z", end: "2026-12-27T10:00:00Z", stepSeconds: 480,
@@ -44,6 +49,7 @@ final class MacLoadModelTests: XCTestCase {
         func release() {
             holds = false
             holdsHistory = false
+            holdsHour = false
             held.forEach { $0.resume() }
             held = []
         }
@@ -462,6 +468,334 @@ final class MacLoadModelTests: XCTestCase {
         await clock.waitForSleeper(at: .seconds(2))
         XCTAssertNil(model.live.note(charts: model.charts))
         XCTAssertEqual(daemon.periods, [])
+    }
+
+    /// The disk space chart keeps its gigabytes the same way.
+    func testTheDiskSizeIsRemembered() async {
+        daemon.state?.diskTotal = 1_000_000_000_000
+        model.appear(.tab)
+        await settle("the numbers") { model.diskTotal == 1_000_000_000_000 }
+        await clock.waitForSleepers(2)
+        daemon.state = MacLoadState(enabled: true, at: "2026-12-27T10:00:02Z", cpuPercent: 12)
+        clock.advance(by: .seconds(2))
+        await settle("an answer without it") { model.live.trayState?.cpuPercent == 12 }
+        XCTAssertEqual(model.diskTotal, 1_000_000_000_000)
+    }
+
+    // MARK: - The bottom bar
+
+    private var barTexts: [String]? { model.barLine?.items.map(\.text) }
+    private let dashes = ["–", "–", "–"]
+
+    /// Fails, rather than waits for ever, when the loop keeps another pace.
+    private func sleeps(until offset: Duration, on clock: TowerTestClock? = nil, line: UInt = #line) async {
+        let clock = clock ?? self.clock
+        await settle("a sleep until \(offset)", { clock.hasSleeper(at: offset) }, line: line)
+    }
+
+    private func sleepers(_ count: Int, line: UInt = #line) async {
+        await settle("\(count) sleepers", { clock.sleeperCount == count }, line: line)
+    }
+
+    func testTheBarAloneAsksEveryFiveSecondsAndForNoHistory() async {
+        model.appear(.bar)
+        for read in 1...3 {
+            await sleeps(until: .seconds(5 * read))
+            clock.advance(by: .milliseconds(4_900))
+            await turns()
+            XCTAssertEqual(daemon.gets, read, "no sooner")
+            clock.advance(by: .milliseconds(100))
+            await settle("read \(read + 1)") { daemon.gets == read + 1 }
+        }
+        XCTAssertEqual(barTexts, ["34%", "–", "–"])
+        XCTAssertEqual(daemon.periods, [])
+        XCTAssertEqual(daemon.hours, 0)
+    }
+
+    /// One loop at the shortest pace of those who look.
+    func testTheTabOrTheTrayBesideTheBarSetsThePace() async {
+        for other in [MacLoadModel.Viewer.tab, .tray] {
+            let clock = TowerTestClock()
+            let daemon = FakeDaemon()
+            let model = MacLoadModel(clock: clock, get: daemon.get, history: daemon.history)
+            model.appear(.bar)
+            await sleeps(until: .seconds(5), on: clock)
+            clock.advance(by: .seconds(1))
+            model.appear(other)
+            await settle("\(other): read at once, not at the bar's next turn") { daemon.gets == 2 }
+            await sleeps(until: .seconds(3), on: clock)
+            XCTAssertFalse(clock.hasSleeper(at: .seconds(5)), "\(other): no second loop")
+            clock.advance(by: .seconds(2))
+            await settle("\(other): every 2 s") { daemon.gets == 3 }
+            await sleeps(until: .seconds(5), on: clock)
+
+            model.disappear(other)
+            clock.advance(by: .seconds(2))
+            await settle("\(other): the turn already set") { daemon.gets == 4 }
+            await sleeps(until: .seconds(10), on: clock)
+            clock.advance(by: .milliseconds(4_900))
+            await turns()
+            XCTAssertEqual(daemon.gets, 4, "\(other): the bar's own pace again")
+            clock.advance(by: .milliseconds(100))
+            await settle("\(other): 5 s") { daemon.gets == 5 }
+            await sleeps(until: .seconds(15), on: clock)
+
+            model.disappear(.bar)
+            XCTAssertEqual(clock.sleeperCount, 0)
+            clock.advance(by: .seconds(600))
+            await turns()
+            XCTAssertEqual(daemon.gets, 5, "\(other): nobody looks")
+        }
+    }
+
+    /// A read on its way serves the tab too, and the tab's pace follows it.
+    func testTheTabOpenedDuringTheBarsReadAddsNone() async {
+        daemon.holds = true
+        model.appear(.bar)
+        await sleepers(1)
+        model.appear(.tray)
+        await turns()
+        XCTAssertEqual(daemon.gets, 1)
+        daemon.release()
+        await sleeps(until: .seconds(2))
+        XCTAssertEqual(daemon.gets, 1)
+    }
+
+    /// Slow, then gone in the middle of the read, then started again.
+    func testTheBarShowsDashesUntilTheDaemonAnswersAgain() async {
+        XCTAssertEqual(barTexts, dashes, "before anything is asked")
+        daemon.holds = true
+        model.appear(.bar)
+        await sleepers(1)
+        XCTAssertEqual(barTexts, dashes)
+        clock.advance(by: MacLoadModel.answerLimit)
+        await settle("no answer") { model.live == .noAnswer }
+        XCTAssertEqual(barTexts, dashes)
+
+        let running = daemon.state
+        daemon.state = nil
+        daemon.release()
+        await sleeps(until: .seconds(9))
+        XCTAssertEqual(model.live, .noAnswer)
+        daemon.state = running
+        clock.advance(by: .seconds(5))
+        await settle("the numbers") { barTexts == ["34%", "–", "–"] }
+
+        await sleeps(until: .seconds(14))
+        daemon.state = nil
+        clock.advance(by: .seconds(5))
+        await settle("stopped: no old numbers") { barTexts == dashes }
+    }
+
+    /// The bar stays an asking viewer while the daemon is off.
+    func testADaemonThatIsOffHidesTheBarUntilItIsOn() async {
+        daemon.state = MacLoadState(enabled: false)
+        model.appear(.bar)
+        await settle("hidden") { model.barLine == nil }
+        await sleeps(until: .seconds(5))
+        daemon.state = MacLoadState(enabled: true, at: "2026-12-27T10:00:05Z", cpuPercent: 12)
+        clock.advance(by: .seconds(5))
+        await settle("shown") { barTexts == ["12%", "–", "–"] }
+    }
+
+    /// Closed while a read is on its way: its answer changes nothing, and
+    /// the next look starts with dashes.
+    func testTheBarForgetsItsNumbersWithItsLastViewer() async {
+        model.appear(.bar)
+        await settle("the numbers") { barTexts == ["34%", "–", "–"] }
+        await sleeps(until: .seconds(5))
+        daemon.holds = true
+        clock.advance(by: .seconds(5))
+        await settle("the read") { daemon.gets == 2 }
+        model.disappear(.bar)
+        XCTAssertEqual(barTexts, dashes)
+        daemon.release()
+        await turns()
+        XCTAssertEqual(barTexts, dashes)
+        XCTAssertEqual(model.live, .waiting)
+        XCTAssertEqual(clock.sleeperCount, 0)
+    }
+
+    private func answeringEverything() {
+        daemon.state?.memTotal = 64 << 30
+        daemon.state?.diskTotal = 1_000_000_000_000
+    }
+
+    private func assertNothingKept(_ message: String, line: UInt = #line) {
+        XCTAssertNil(model.barLine, message, line: line)
+        XCTAssertEqual(model.live, .waiting, message, line: line)
+        XCTAssertEqual(model.charts, .waiting, message, line: line)
+        XCTAssertNil(model.lastHour, message, line: line)
+        XCTAssertNil(model.installedMemory, message, line: line)
+        XCTAssertNil(model.diskTotal, message, line: line)
+    }
+
+    /// The switch goes off a moment before the views leave. What was asked
+    /// before that does not come back.
+    func testSwitchingOffKeepsNothingOfAReadOnItsWay() async {
+        answeringEverything()
+        model.appear(.bar)
+        model.appear(.tab)
+        await settle("all is there") { model.barLine != nil && model.diskTotal != nil && model.lastHour != nil && shows(.day) }
+        await sleepers(2)
+        daemon.holds = true
+        daemon.holdsHistory = true
+        clock.advance(by: .seconds(60))
+        await settle("the reads") { daemon.gets == 2 && daemon.periods.count == 2 && daemon.hours == 2 }
+        model.drop()
+        assertNothingKept("at once")
+        daemon.release()
+        await turns()
+        assertNothingKept("after the late answers")
+        model.disappear(.tab)
+        model.disappear(.bar)
+        assertNothingKept("the views left")
+        XCTAssertEqual(clock.sleeperCount, 0)
+        XCTAssertEqual(daemon.gets, 2, "nothing was asked for a switch that is off")
+
+        model.appear(.bar)
+        XCTAssertEqual(barTexts, dashes, "on again")
+        await settle("the numbers") { barTexts?.first == "34%" }
+    }
+
+    /// Off and on again before a view was drawn: the views never left, and
+    /// the numbers return by themselves.
+    func testSwitchedOnAgainUnderTheSameViewersItGoesOn() async {
+        model.appear(.bar)
+        await sleeps(until: .seconds(5))
+        clock.advance(by: .seconds(1))
+        model.drop()
+        await sleeps(until: .seconds(6))
+        XCTAssertEqual(daemon.gets, 1)
+        clock.advance(by: .seconds(5))
+        await settle("the numbers") { barTexts?.first == "34%" }
+        XCTAssertEqual(daemon.gets, 2)
+    }
+
+    /// The bar is drawn again only for another whole number.
+    func testReadsWithTheSameWholeNumbersDoNotChangeTheBar() async {
+        @MainActor final class Count {
+            var changes = 0
+        }
+        let count = Count()
+        model.appear(.bar)
+        await settle("the numbers") { barTexts?.first == "34%" }
+        func read(_ number: Int, cpu: Double) async {
+            await sleeps(until: .seconds(5 * number))
+            daemon.state = MacLoadState(enabled: true, at: "2026-12-27T10:00:0\(number)Z", cpuPercent: cpu)
+            clock.advance(by: .seconds(5))
+            await settle("read \(number)") { model.live == .answered(daemon.state ?? MacLoadState(enabled: false)) }
+        }
+        withObservationTracking {
+            _ = model.barLine
+        } onChange: {
+            MainActor.assumeIsolated { count.changes += 1 }
+        }
+        for (index, cpu) in [33.6, 34.2, 34.4, 33.9].enumerated() { await read(index + 1, cpu: cpu) }
+        XCTAssertEqual(count.changes, 0)
+        await read(5, cpu: 35)
+        XCTAssertEqual(count.changes, 1)
+        XCTAssertEqual(barTexts?.first, "35%")
+    }
+
+    // MARK: - The last hour
+
+    /// The tiles' lines come on the same tick as the picked period's charts.
+    func testTheLastHourIsReadBesideThePickedPeriod() async {
+        model.period = .week
+        model.appear(.tab)
+        await settle("both") { shows(.week) && model.lastHour != nil }
+        XCTAssertEqual(model.lastHour?.period, .hour)
+        XCTAssertNotNil(model.lastHour?.cpuSparkline)
+        for minute in 1...2 {
+            await sleepers(2)
+            XCTAssertEqual(daemon.periods.count, minute)
+            XCTAssertEqual(daemon.hours, minute)
+            clock.advance(by: .seconds(60))
+            await settle("a minute later") { daemon.periods.count == minute + 1 && daemon.hours == minute + 1 }
+        }
+    }
+
+    func testThePickedHourIsReadOnce() async {
+        model.period = .hour
+        model.appear(.tab)
+        await settle("the hour") { shows(.hour) && model.lastHour != nil }
+        await sleepers(2)
+        await turns()
+        XCTAssertEqual(daemon.hours, 1)
+        clock.advance(by: .seconds(60))
+        await settle("a minute later") { daemon.hours == 2 }
+        await sleepers(2)
+        await turns()
+        XCTAssertEqual(daemon.hours, 2)
+        XCTAssertEqual(daemon.periods, [])
+
+        daemon.hourFails = true
+        clock.advance(by: .seconds(60))
+        await settle("the failure") { model.historyFailed }
+        XCTAssertNil(model.lastHour)
+    }
+
+    /// One of the two reads fails: the other's part stays.
+    func testTheHourAndThePeriodFailApart() async {
+        model.appear(.tab)
+        await settle("both") { chartsEndNow && model.lastHour != nil }
+        await sleepers(2)
+        daemon.hourFails = true
+        clock.advance(by: .seconds(60))
+        await settle("no lines in the tiles") { daemon.hours == 2 && model.lastHour == nil }
+        await sleepers(2)
+        XCTAssertTrue(chartsEndNow, "the charts are there")
+        XCTAssertFalse(model.historyFailed)
+
+        daemon.hourFails = false
+        daemon.historyFails = true
+        clock.advance(by: .seconds(60))
+        await settle("the lines are back") { model.lastHour != nil && model.historyFailed }
+    }
+
+    /// An hour that does not come holds nothing up.
+    func testAnHourThatHangsDoesNotHoldTheCharts() async {
+        daemon.holdsHour = true
+        model.appear(.tab)
+        await settle("the charts") { chartsEndNow }
+        await sleepers(2)
+        clock.advance(by: .seconds(60))
+        await settle("the next charts") { daemon.periods.count == 2 }
+        await turns()
+        XCTAssertEqual(daemon.hours, 1, "one read waits")
+        XCTAssertNil(model.lastHour)
+        daemon.release()
+        await settle("the late hour") { model.lastHour != nil }
+    }
+
+    /// It stays through a change of the period, and goes with the tab and
+    /// with the daemon: by the next look it is not the last hour any more.
+    func testTheLastHourGoesWithTheTabAndTheDaemon() async {
+        model.appear(.bar)
+        model.appear(.tab)
+        await settle("the hour") { model.lastHour != nil }
+        model.period = .week
+        XCTAssertNotNil(model.lastHour, "another period")
+        await settle("the week") { shows(.week) }
+        await sleepers(2)
+
+        daemon.holdsHour = true
+        clock.advance(by: .seconds(60))
+        await settle("the read") { daemon.hours == 3 }
+        model.disappear(.tab)
+        XCTAssertNil(model.lastHour, "the tab is left")
+        daemon.release()
+        await turns()
+        XCTAssertNil(model.lastHour, "its late answer")
+
+        model.appear(.tab)
+        await settle("the hour again") { model.lastHour != nil }
+        await sleepers(2)
+        daemon.state = nil
+        clock.advance(by: .seconds(2))
+        await settle("no answer") { model.live == .noAnswer }
+        XCTAssertNil(model.lastHour, "the daemon stopped")
     }
 
     // MARK: - Who counts as a viewer

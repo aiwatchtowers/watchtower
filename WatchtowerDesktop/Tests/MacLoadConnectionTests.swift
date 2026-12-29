@@ -52,12 +52,13 @@ final class MacLoadConnectionTests: XCTestCase {
 
     private let clock = TowerTestClock()
 
-    /// The client answers off the main actor: about 10 s at most, and it
-    /// ends as soon as `condition` holds.
+    /// The client and the stub answer off the main actor, on the shared
+    /// thread pool, so each turn goes through that pool and back. A condition
+    /// that never comes fails after a number of turns, not after a time.
     private func settle(_ message: String, line: UInt = #line, _ condition: () -> Bool) async {
-        for _ in 0..<2_000 {
+        for _ in 0..<20_000 {
             if condition() { return }
-            try? await Task.sleep(for: .milliseconds(5))
+            await Task.detached { await Task.yield() }.value
         }
         XCTFail("never: \(message)", line: line)
     }
@@ -71,9 +72,25 @@ final class MacLoadConnectionTests: XCTestCase {
         await settle("the week's charts") {
             if case .data(let data) = model.charts { data.period == .week } else { false }
         }
+        await settle("the hour for the tiles") { model.lastHour != nil }
         XCTAssertEqual(model.live.trayState?.cpuPercent, 34)
-        XCTAssertEqual(tower.commands, ["tower.hello", "mac_load.get", "mac_load.history"])
-        XCTAssertEqual(tower.requests.last?.params, try RawJSON(data: Data(#"{"period":"week"}"#.utf8)))
+        XCTAssertEqual(tower.commands, ["tower.hello", "mac_load.get", "mac_load.history", "mac_load.history"])
+        // The two are on their way together, in either order.
+        let asked = tower.requests.suffix(2).map(\.params)
+        for period in ["week", "hour"] {
+            XCTAssertTrue(asked.contains(try RawJSON(data: Data(#"{"period":"\#(period)"}"#.utf8))), period)
+        }
+    }
+
+    /// The bar's own request, and nothing else.
+    func testTheBarAsksForTheNumbersOnly() async {
+        let tower = Tower(.answers)
+        let model = MacLoadModel.over(tower, clock: clock)
+        model.appear(.bar)
+        await settle("the numbers") { model.barLine?.cpu.text == "34%" }
+        await settle("the bar's own pace") { clock.hasSleeper(at: .seconds(5)) }
+        model.disappear(.bar)
+        XCTAssertEqual(tower.commands, ["tower.hello", "mac_load.get"])
     }
 
     /// The daemon is stopped, or it accepts and never answers.
