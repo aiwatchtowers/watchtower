@@ -249,6 +249,22 @@ func watchmanProtectionWarning(ctx context.Context, repos []string, accepted map
 	return text, warned
 }
 
+// watchmanScopeWarnings sets what the owner arms knowing: the covered
+// repositories' unprotected branches and missing guards.
+func watchmanScopeWarnings(ctx context.Context, database *db.DB, rows []db.WatchmanArming, workbenches []int64, out *watchmanArmJSON) error {
+	repos, err := watchmanScopeRepos(ctx, database, rows, workbenches)
+	if err != nil {
+		return err
+	}
+	accepted, err := database.ProtectionAcceptedPaths(ctx)
+	if err != nil {
+		return err
+	}
+	out.ProtectionWarning, out.ProtectionRepos = watchmanProtectionWarning(ctx, repos, accepted)
+	watchmanGuardWarnings(ctx, repos, &out.HooksWarning)
+	return watchmanGuardHookWarnings(ctx, database, rows, &out.HooksWarning)
+}
+
 // addLine appends line to the newline-joined text unless it is there.
 func addLine(text *string, line string) {
 	if slices.Contains(strings.Split(*text, "\n"), line) {
@@ -546,17 +562,7 @@ func watchmanArm(cmd *cobra.Command, out *watchmanArmJSON) error {
 		return err
 	}
 	out.FirstTime = len(first) > 0
-	repos, err := watchmanScopeRepos(cmd.Context(), database, rows, workbenches)
-	if err != nil {
-		return err
-	}
-	accepted, err := database.ProtectionAcceptedPaths(cmd.Context())
-	if err != nil {
-		return err
-	}
-	out.ProtectionWarning, out.ProtectionRepos = watchmanProtectionWarning(cmd.Context(), repos, accepted)
-	watchmanGuardWarnings(cmd.Context(), repos, &out.HooksWarning)
-	if err := watchmanGuardHookWarnings(cmd.Context(), database, rows, &out.HooksWarning); err != nil {
+	if err := watchmanScopeWarnings(cmd.Context(), database, rows, workbenches, out); err != nil {
 		return err
 	}
 
