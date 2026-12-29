@@ -92,27 +92,32 @@ func tableRows(t *testing.T, d *db.DB) map[string]string {
 	t.Helper()
 	out := map[string]string{}
 	for table := range allTableCounts(t, d) {
-		rows, err := d.Query(`SELECT * FROM "` + table + `"`)
-		require.NoError(t, err)
-		cols, err := rows.Columns()
-		require.NoError(t, err)
-		var b strings.Builder
-		for rows.Next() {
-			vals := make([]any, len(cols))
-			for i := range vals {
-				vals[i] = new(any)
-			}
-			require.NoError(t, rows.Scan(vals...))
-			for _, v := range vals {
-				fmt.Fprintf(&b, "%v|", *v.(*any))
-			}
-			b.WriteByte('\n')
-		}
-		require.NoError(t, rows.Err())
-		rows.Close()
-		out[table] = b.String()
+		out[table] = rowsOf(t, d, table)
 	}
 	return out
+}
+
+func rowsOf(t *testing.T, d *db.DB, table string) string {
+	t.Helper()
+	rows, err := d.Query(`SELECT * FROM "` + table + `"`)
+	require.NoError(t, err)
+	defer rows.Close()
+	cols, err := rows.Columns()
+	require.NoError(t, err)
+	var b strings.Builder
+	for rows.Next() {
+		vals := make([]any, len(cols))
+		for i := range vals {
+			vals[i] = new(any)
+		}
+		require.NoError(t, rows.Scan(vals...))
+		for _, v := range vals {
+			fmt.Fprintf(&b, "%v|", *v.(*any))
+		}
+		b.WriteByte('\n')
+	}
+	require.NoError(t, rows.Err())
+	return b.String()
 }
 
 func TestInboxSetupDraft_WritesNothing(t *testing.T) {

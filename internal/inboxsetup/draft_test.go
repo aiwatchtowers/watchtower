@@ -39,9 +39,9 @@ const (
 )
 
 // person adds a Slack person with a full profile.
-func (w *world) person(id, real, display, username, email string) {
+func (w *world) person(id, realName, display, username, email string) {
 	w.t.Helper()
-	w.exec(`INSERT INTO users (id, name, display_name, real_name, email) VALUES (?, ?, ?, ?, ?)`, id, username, display, real, email)
+	w.exec(`INSERT INTO users (id, name, display_name, real_name, email) VALUES (?, ?, ?, ?, ?)`, id, username, display, realName, email)
 }
 
 // writes makes id one of the people who wrote to the owner.
@@ -433,6 +433,7 @@ func make2(t *testing.T, w *world, gen *draftGen, in DraftInput) (Draft, error) 
 func TestDraft_ImportantIsNeverLost(t *testing.T) {
 	w := newWorld(t)
 	w.rosterLoaded()
+	w.jira("BILL-1", "me-jira", "todo", day(1))
 	w.writes(alice)
 	marks := []Important{{KindPerson, alice}, {KindChannel, release}, {KindProject, "jira:DEMO"}}
 	const own = "top: Messages to you from Colleague A"
@@ -455,6 +456,7 @@ func TestDraft_ImportantIsNeverLost(t *testing.T) {
 		"covered":              {rule("top", draftRule{People: append(a, nameRef{Name: "Colleague B"})}), append([]string{"top: Messages to you from Colleague A and Colleague B"}, own2...)},
 		"narrower":             {rule("top", draftRule{People: a, Kinds: []string{"mention"}}), append([]string{"top: Mentions from Colleague A", own}, own2...)},
 		"folded by the words":  {rule("fold", draftRule{People: a}), append([]string{"fold: Messages to you from Colleague A", own}, own2...)},
+		"another project":      {rule("top", draftRule{Projects: []nameRef{{Name: "BILL"}}, Kinds: []string{"assigned"}}), append([]string{"top: Tickets assigned to you in BILL", own}, own2...)},
 		"a wider ticket rule":  {rule("top", draftRule{Kinds: []string{"assigned"}}), []string{"top: Tickets assigned to you", own, own2[0]}},
 	} {
 		t.Run(name, func(t *testing.T) {
