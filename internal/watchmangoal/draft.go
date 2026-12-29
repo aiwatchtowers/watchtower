@@ -65,9 +65,10 @@ var SessionLastReport = func(ctx context.Context, sessionID int64) (string, erro
 
 // DraftSourceFor reads the source for targetID, or, when it is 0, for
 // sessionID: the session's target when it has one, else its title and first
-// prompt. With a sessionID it adds what that session has; a part that is
-// missing or cannot be read is left out; an unreadable first prompt is an
-// error only when nothing else is there to draft from. It writes nothing.
+// prompt. A sessionID that names no session is an error, with a targetID too.
+// With a sessionID it adds what that session has; a part that is missing or
+// cannot be read is left out; an unreadable first prompt is an error only when
+// nothing else is there to draft from. It writes nothing.
 func DraftSourceFor(ctx context.Context, d *db.DB, targetID, sessionID int64) (DraftSource, error) {
 	if targetID == 0 && sessionID == 0 {
 		return DraftSource{}, errors.New("a target or a session is required")
@@ -84,7 +85,7 @@ func DraftSourceFor(ctx context.Context, d *db.DB, targetID, sessionID int64) (D
 		if src.empty() {
 			return DraftSource{}, err
 		}
-		logSkipped(sessionID, "the first prompt", err)
+		LogSkipped(sessionID, "the first prompt", err)
 	}
 	return src, nil
 }
@@ -100,16 +101,16 @@ func (e *firstPromptError) Error() string {
 }
 func (e *firstPromptError) Unwrap() error { return e.err }
 
-// logSkipped logs a part of session sessionID the draft goes on without: the
+// LogSkipped logs a part of session sessionID the draft goes on without: the
 // class of the error only, as its text may hold a path or content (FILES-01).
-func logSkipped(sessionID int64, part string, err error) {
+func LogSkipped(sessionID int64, part string, err error) {
 	log.Printf("watchman draft: session %d: %s left out (%s)", sessionID, part, logredact.Class(err))
 }
 
 // baseDraftSource is DraftSourceFor's Text and Intent. With a
 // *firstPromptError the Text is still the session's title.
 func baseDraftSource(ctx context.Context, d *db.DB, targetID, sessionID int64) (DraftSource, error) {
-	if targetID == 0 {
+	if sessionID != 0 {
 		var title string
 		var target sql.NullInt64
 		err := d.QueryRowContext(ctx, `SELECT title, target_id FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL, sessionID).
@@ -120,14 +121,16 @@ func baseDraftSource(ctx context.Context, d *db.DB, targetID, sessionID int64) (
 		if err != nil {
 			return DraftSource{}, fmt.Errorf("reading session %d: %w", sessionID, err)
 		}
-		if !target.Valid {
+		if targetID == 0 && !target.Valid {
 			first, err := SessionOwnerText(ctx, d, sessionID)
 			if err != nil {
 				return DraftSource{Text: strings.TrimSpace(title)}, &firstPromptError{sessionID, err}
 			}
 			return DraftSource{Text: strings.TrimSpace(title), Intent: strings.TrimSpace(first)}, nil
 		}
-		targetID = target.Int64
+		if targetID == 0 {
+			targetID = target.Int64
+		}
 	}
 	return targetDraftSource(ctx, d, targetID)
 }
@@ -137,19 +140,19 @@ func baseDraftSource(ctx context.Context, d *db.DB, targetID, sessionID int64) (
 func addSessionSource(ctx context.Context, d *db.DB, sessionID int64, src *DraftSource) {
 	targets, intents, err := linkedTargets(ctx, d, sessionID)
 	if err != nil {
-		logSkipped(sessionID, "its targets", err)
+		LogSkipped(sessionID, "its targets", err)
 	}
 	src.Targets = clipLines(targets)
 
 	tasks, err := planTasks(ctx, d, sessionID, append([]string{src.Intent}, intents...))
 	if err != nil {
-		logSkipped(sessionID, "the plan", err)
+		LogSkipped(sessionID, "the plan", err)
 	}
 	src.PlanTasks = clipLines(tasks)
 
 	given, err := SessionOwnerPrompts(ctx, sessionID, draftPrompts)
 	if err != nil {
-		logSkipped(sessionID, "the owner's prompts", err)
+		LogSkipped(sessionID, "the owner's prompts", err)
 		given = nil
 	}
 	var lines []string
@@ -162,7 +165,7 @@ func addSessionSource(ctx context.Context, d *db.DB, sessionID int64, src *Draft
 
 	report, err := SessionLastReport(ctx, sessionID)
 	if err != nil {
-		logSkipped(sessionID, "the last report", err)
+		LogSkipped(sessionID, "the last report", err)
 		report = ""
 	}
 	src.Report = watchman.Clip(strings.TrimSpace(watchman.Redact(report)), maxDraftSourceRunes)

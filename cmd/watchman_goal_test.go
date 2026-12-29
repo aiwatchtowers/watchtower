@@ -19,6 +19,7 @@ import (
 
 	"watchtower/internal/agentfiles"
 	"watchtower/internal/config"
+	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/sessionfeed"
 	"watchtower/internal/watchmangoal"
@@ -600,6 +601,45 @@ func TestWatchmanGoalDraft_TargetAndSession(t *testing.T) {
 	assert.Equal(t, "the flag is in", src["last_report"])
 }
 
+// draftTimeline is the texts of a draft's timeline over the given
+// conversations; an entry at minute 0 has no time.
+func draftTimeline(t *testing.T, convs ...[]sessionfeed.Entry) string {
+	t.Helper()
+	r := &draftReader{loaded: true, sess: &db.TerminalSession{}}
+	for _, entries := range convs {
+		r.convs = append(r.convs, draftConv{read: true, entries: entries})
+	}
+	all, err := r.timeline(context.Background(), 1)
+	require.NoError(t, err)
+	var out []string
+	for _, e := range all {
+		out = append(out, e.Text)
+	}
+	return strings.Join(out, " ")
+}
+
+func draftEntry(text string, minute int) sessionfeed.Entry {
+	e := sessionfeed.Entry{Kind: sessionfeed.KindOwner, Text: text}
+	if minute > 0 {
+		e.At = time.Date(2026, 1, 1, 10, minute, 0, 0, time.UTC)
+	}
+	return e
+}
+
+// An entry without a time stays beside its own transcript's neighbours; a
+// transcript without any keeps its ledger place among the others.
+func TestWatchmanGoalDraft_TimelineWithoutTimes(t *testing.T) {
+	type conv = []sessionfeed.Entry
+	e := draftEntry
+	assert.Equal(t, "b0 b1 b2 a1 a9", draftTimeline(t, conv{e("a1", 5), e("a9", 9)}, conv{e("b0", 0), e("b1", 2), e("b2", 0)}),
+		"a leading entry takes the next time of its own transcript")
+	assert.Equal(t, "a1 n1 n2 b1 a9", draftTimeline(t, conv{e("a1", 1), e("a9", 9)}, conv{e("n1", 0), e("n2", 0)}, conv{e("b1", 4)}),
+		"between the conversations around it")
+	assert.Equal(t, "n1 a1", draftTimeline(t, conv{e("n1", 0)}, conv{e("a1", 1)}), "first of all")
+	assert.Equal(t, "b1 a9 n1 n2", draftTimeline(t, conv{e("a9", 9)}, conv{e("b1", 4)}, conv{e("n1", 0)}, conv{e("n2", 0)}), "last of all")
+	assert.Equal(t, "n1 n2", draftTimeline(t, conv{e("n1", 0)}, conv{e("n2", 0)}), "no time anywhere")
+}
+
 // One draft reads each conversation once: the first prompt, the last prompts
 // and the last report come from one snapshot.
 func TestWatchmanGoalDraft_ReadsEachConversationOnce(t *testing.T) {
@@ -788,6 +828,10 @@ func TestWatchmanGoalDraft_TranscriptReadFails(t *testing.T) {
 func TestWatchmanGoalDraft_Failures(t *testing.T) {
 	wb, _ := watchmanFixture(t)
 	id := strconv.FormatInt(plainTarget(t, wb), 10)
+	unknown := &draftCLIGen{reply: `{"goal": "g", "criteria": ["c"]}`}
+	_, unknownErr := draftCLI(t, unknown, "--target", id, "--session", "999999", "--json")
+	require.ErrorContains(t, unknownErr, "session 999999")
+	assert.Zero(t, unknown.calls, "no model call for a session that is not there")
 	for name, gen := range map[string]*draftCLIGen{
 		"provider":   {err: errors.New("provider down")},
 		"unreadable": {reply: "no json here"},

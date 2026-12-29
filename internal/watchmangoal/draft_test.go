@@ -88,6 +88,8 @@ func TestDraftSourceFor_Failures(t *testing.T) {
 	assert.ErrorIs(t, err, sql.ErrNoRows)
 	_, err = DraftSourceFor(context.Background(), d, 0, 999)
 	assert.ErrorIs(t, err, sql.ErrNoRows)
+	_, err = DraftSourceFor(context.Background(), d, newTarget(t, d, wb, 0), 999)
+	assert.ErrorIs(t, err, sql.ErrNoRows, "a valid target does not hide an unknown session")
 
 	old := SessionOwnerText
 	t.Cleanup(func() { SessionOwnerText = old })
