@@ -388,11 +388,12 @@ struct ActionStripActionsView: View {
                 // the first list, where "Loading the Inbox…" stands in for it.
                 if let status = vm.feedStatus(now: now ?? Date()) {
                     InboxFeedStatusLine(status: status) { Task { await vm.retryFeed() } }
-                    if vm.towerFeed == nil {
+                    if vm.towerFeed == nil, aux == nil {
                         Spacer(minLength: 0)
                     }
                 }
-                if vm.towerFeed != nil || vm.feedLoader == nil {
+                // What the header or the "?" card opened needs no list.
+                if aux != nil || vm.towerFeed != nil || vm.feedLoader == nil {
                     feedContent
                 }
             }
@@ -468,13 +469,15 @@ struct ActionStripActionsView: View {
             && vm.folderMenu.snapshot.counts.values.allSatisfy { $0 == 0 }
     }
 
-    /// The card pane's body: the first read's failure or spinner, what the
-    /// list's header opened, the gone card, the shown segment (Automation,
+    /// The card pane's body: what the list's header or the "?" card opened,
+    /// the first read's failure or spinner, the gone card, the shown segment (Automation,
     /// History; a past day or its "Nothing for this day."), a legacy card's
     /// items, the selected card, or the empty Inbox's state.
     @ViewBuilder
     private var content: some View {
-        if !vm.hasRead, let reason = vm.firstReadError {
+        if let aux {
+            auxPane(aux)
+        } else if !vm.hasRead, let reason = vm.firstReadError {
             // The first read failed: say so, never a spinner that never ends.
             Self.firstReadFailure(reason) { Task { await vm.refresh() } }
         } else if !vm.hasRead {
@@ -483,8 +486,6 @@ struct ActionStripActionsView: View {
                 .controlSize(.small)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .accessibilityIdentifier("inbox.loading")
-        } else if let aux {
-            auxPane(aux)
         } else if vm.selectedCardGone {
             InboxCardGoneView(listHidden: vm.listPanelHidden) { vm.listPanelHidden = false }
         } else if let card = vm.selectedCard, vm.shownSegment == .automation, let automation = card.automation {

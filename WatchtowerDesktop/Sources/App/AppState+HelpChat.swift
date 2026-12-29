@@ -31,6 +31,8 @@ final class HelpChatState {
     @ObservationIgnored fileprivate var asking: Task<ChatViewModel?, Never>?
     /// Which owner messages are ready questions, with their guide sections. In memory only.
     @ObservationIgnored let guides = HelpGuideLinks()
+    /// The window with the keyboard; a test's window is never key.
+    @ObservationIgnored var keyWindow: () -> NSWindow? = { NSApp?.keyWindow }
     /// Opens a guide section in the browser; tests record it.
     @ObservationIgnored var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
 }
@@ -267,8 +269,10 @@ extension AppState {
     func askWatchtower() {
         // The welcome tour covers the main window: nothing opens behind it.
         guard mainCommandsEnabled else { return }
+        // The "?" card took the keyboard from the editor, and its popover holds it until it is gone.
+        let behindCard = isScreenHelpShown ? screenHelp.webViewBehind : nil
         closeScreenHelp()
-        let webView = Self.webViewWithKeyboard()
+        let webView = webViewWithKeyboard() ?? behindCard
         switch HelpChatPolicy.action(destination: selectedDestination, editorHasKeyboard: webView != nil) {
         case .focusChatComposer:
             bringMainWindowForward()
@@ -279,7 +283,7 @@ extension AppState {
             // A web view without a focused Monaco text (a diff, a recipe form)
             // answers false: the popup opens instead.
             Task {
-                let script = "(window.wt && wt.toggleComment) ? wt.toggleComment() : false"
+                let script = behindCard == nil ? Self.toggleComment : Self.focusTextAndToggleComment
                 let handled = try? await webView?.evaluateJavaScript(script) as? Bool
                 if handled != true { toggleHelpChat() }
             }
@@ -287,6 +291,18 @@ extension AppState {
             toggleHelpChat()
         }
     }
+
+    private static let toggleComment = "(window.wt && wt.toggleComment) ? wt.toggleComment() : false"
+    /// The editor's text is still the page's active element, but may not have the focus back yet: `focus()` gives it
+    /// back. Anything else that is active (the find field) stays as it is.
+    private static let focusTextAndToggleComment = """
+    (function () {
+      var active = document.activeElement;
+      if (!window.wt || !wt.toggleComment || !active) { return false; }
+      if (active.classList.contains("inputarea") || active.classList.contains("native-edit-context")) { wt.focus(); }
+      return wt.toggleComment();
+    })()
+    """
 
     /// The sidebar destinations shown right now (feature and source rules):
     /// the only screens a `watchtower-nav://` link in a chat answer may open.
@@ -323,8 +339,8 @@ extension AppState {
     }
 
     /// The web view that is, or contains, the key window's first responder.
-    private static func webViewWithKeyboard() -> WKWebView? {
-        var view = NSApp.keyWindow?.firstResponder as? NSView
+    func webViewWithKeyboard() -> WKWebView? {
+        var view = helpChat.keyWindow()?.firstResponder as? NSView
         while let current = view {
             if let web = current as? WKWebView { return web }
             view = current.superview

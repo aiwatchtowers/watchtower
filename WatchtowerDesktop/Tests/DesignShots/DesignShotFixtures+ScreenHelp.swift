@@ -93,6 +93,7 @@ enum ScreenHelpShotFixtures {
         let engine = HelpChatEngine()
         let app = try app(.found("/opt/acme/claude"), engine: engine)
         app.selectedDestination = .targets
+        app.toggleScreenHelp()
         await app.press(ScreenHelpTable.help(for: .targets).questions[0])
         let help = try XCTUnwrap(app.helpViewModel)
         _ = await settles { help.conversation.isTurnRunning }

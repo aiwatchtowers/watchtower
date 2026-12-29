@@ -4,11 +4,12 @@ import SwiftUI
 import ViewInspector
 @testable import WatchtowerDesktop
 import WatchtowerCore
+import WatchtowerInterface
 import WatchtowerTestSupport
 
 /// The Inbox strip's Actions segment and its reaction cheat sheet: inline on
-/// an empty strip (with the feature's enable/status line), behind a `?`
-/// popover on a non-empty one, rows always from the live dictionary.
+/// an empty strip (with the feature's enable/status line), in the card pane
+/// when the "?" card asks for it, rows always from the live dictionary.
 @MainActor
 final class ActionStripActionsViewTests: XCTestCase {
     private var paths: [String] = []
@@ -199,6 +200,36 @@ final class ActionStripActionsViewTests: XCTestCase {
         XCTAssertThrowsError(try sut.inspect().find(viewWithAccessibilityIdentifier: "inbox.readFailed"))
         XCTAssertThrowsError(try sut.inspect().find(viewWithAccessibilityIdentifier: "inbox.loading"))
         XCTAssertEqual(vm.outputRows.count, 1, "the read landed")
+    }
+
+    /// Asked for, the cheat sheet needs nothing of the Inbox: it shows before the first list and the first read, and
+    /// over a read that failed.
+    func testTheAskedForCheatSheetWaitsForNoRead() async throws {
+        func shows(_ vm: ActionStripViewModel, _ what: String, line: UInt = #line) throws {
+            let sut = try view(vm, rows: [], feature: .off, aux: .reactionCommands).inspect()
+            XCTAssertNoThrow(try sut.find(ReactionCheatSheetView.self), what, line: line)
+            for gone in ["inbox.loading", "inbox.readFailed"] {
+                XCTAssertThrowsError(try sut.find(viewWithAccessibilityIdentifier: gone), "\(what): \(gone)", line: line)
+            }
+        }
+        let pool = try makePool()
+        let vm = ActionStripViewModel(dbPool: pool, cliRunner: FakeCLIRunner())
+        XCTAssertFalse(vm.hasRead)
+        try shows(vm, "nothing read")
+
+        let tower = try FeedCaseTransport.seeded("desktop_actions_view_one_artifact", pool: pool)
+        let client = TowerClient(transport: tower, clock: ContinuousClock(), restartDaemon: nil, startDaemon: nil)
+        vm.attach(InboxFeedLoader(client: client) { FeedRequest() })
+        XCTAssertNil(vm.towerFeed)
+        try shows(vm, "the feed is not loaded")
+
+        try await pool.write { db in
+            try db.execute(sql: "ALTER TABLE automations RENAME TO automations_kept")
+            try db.execute(sql: "CREATE VIEW automations AS SELECT 1 AS unrelated")
+        }
+        await vm.follow(tower)
+        XCTAssertNotNil(vm.firstReadError)
+        try shows(vm, "the first read failed")
     }
 
     func testFeatureStateFollowsTheLoadedFeatureList() {

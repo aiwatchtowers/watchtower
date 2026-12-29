@@ -274,6 +274,34 @@ final class ScreenHelpTests: XCTestCase {
         XCTAssertEqual(help.guideSection(under: try XCTUnwrap(help.messages.last)), question(0).guide)
     }
 
+    /// A second click or Return before the card is gone asks nothing.
+    func testADoublePressAsksOnce() async throws {
+        try open()
+        let ready = try card().find(button: "What is a target for?")
+        try ready.tap()
+        try ready.tap()
+        await until("it is sent") { !self.engine.turns.isEmpty }
+        engine.finish(try XCTUnwrap(app.helpViewModel?.conversationID))
+        await rest()
+        XCTAssertEqual(engine.turns.map(\.text), ["What is a target for?"])
+
+        try open()
+        let field = try card(typed: "And this?").find(ViewType.TextField.self)
+        try field.callOnSubmit()
+        try field.callOnSubmit()
+        await until("the typed one is sent") { self.engine.turns.count == 2 }
+        engine.finish(try XCTUnwrap(app.helpViewModel?.conversationID))
+        await rest()
+        XCTAssertEqual(engine.turns.map(\.text), ["What is a target for?", "And this?"])
+
+        try open(on: .inbox)
+        let sheet = try card().find(button: "Which reactions are commands?")
+        try sheet.tap()
+        try sheet.tap()
+        await rest()
+        XCTAssertEqual(app.screenHelp.cheatSheetRequests, 1)
+    }
+
     func testReadTheGuideOpensTheGuide() async throws {
         try open()
         try card().find(button: "Read the guide").tap()
@@ -320,6 +348,11 @@ final class ScreenHelpTests: XCTestCase {
     // MARK: - No AI
 
     func testNoToolOpensTheGuideAndMakesNoChatCall() async throws {
+        // New chats an earlier run left behind: a starting model discards them.
+        let stale = [(ChatViewModel.Role.work, 7), (.help, 8)].map {
+            (key: ChatViewModel.savedKey("landingDraft.engine", role: $0.0, manager.dbPool), id: $0.1)
+        }
+        for draft in stale { defaults.set(draft.id, forKey: draft.key) }
         try await openWithoutATool()
         try card().find(button: "How do I split a target into steps?").tap()
         await until("the guide opens") { !self.opened.isEmpty }
@@ -329,6 +362,36 @@ final class ScreenHelpTests: XCTestCase {
         XCTAssertNil(app.chatPanel)
         XCTAssertFalse(app.isScreenHelpShown)
         XCTAssertEqual(tool.asked, ["claude"], "the preferred provider's tool")
+        XCTAssertEqual(stale.map { defaults.integer(forKey: $0.key) }, [7, 8], "left for the first real use")
+    }
+
+    /// The models are there by the press when the tool is; a late answer about a card that is gone makes none.
+    func testTheChatIsMadeOnceTheToolIsFound() async throws {
+        tool.hold()
+        try open()
+        await until("the check runs") { self.tool.asked.count == 1 }
+        app.closeScreenHelp()
+        tool.release()
+        await rest()
+        XCTAssertNil(app.helpViewModel)
+        try open()
+        XCTAssertNil(app.helpViewModel, "not before the check answers")
+        await until("the chat is made") { self.app.helpViewModel != nil }
+    }
+
+    /// Pressed before the check answers, the question makes the models itself: it goes, or with the chat out of reach it
+    /// waits in the box, as when they were there before.
+    func testAPressAheadOfTheCheckKnowsWhetherTheChatIsReachable() async throws {
+        tool.hold()
+        engine.report(.unavailable)
+        try open()
+        await app.press(question(0))
+        XCTAssertEqual(app.helpViewModel?.composer.draft, "What is a target for?")
+        XCTAssertTrue(engine.turns.isEmpty)
+        engine.report(.connected)
+        await rest()
+        XCTAssertTrue(engine.turns.isEmpty, "never sent later by itself")
+        XCTAssertEqual(app.chatPanel, .help)
     }
 
     func testAPendingOrFailedCheckCountsAsAvailable() async throws {

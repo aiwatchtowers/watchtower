@@ -3,13 +3,12 @@ import WatchtowerCore
 
 /// "React in Slack to act": the reaction dictionary as a table of emoji →
 /// what happens, whether it asks first, and where the result lands. Shown
-/// inline when the Inbox strip is empty and in the strip's `?` popover
-/// otherwise. Static help, never a strip card (STRIP-01) — every input comes
+/// inline when the Inbox strip is empty, and in the card pane when the menu's
+/// "?" card asks for it. Static help, never a strip card (STRIP-01) — every input comes
 /// in from the caller, and it reads or writes nothing itself.
 struct ReactionCheatSheetView: View {
     /// Whether the `reaction-commands` feature is on, per the last
-    /// `features list` load. `.unknown` (not loaded yet, or the popover,
-    /// which has no enable affordance) renders no status row at all.
+    /// `features list` load. `.unknown` (not loaded yet) renders no status row at all.
     enum FeatureState: Equatable {
         case unknown
         case off

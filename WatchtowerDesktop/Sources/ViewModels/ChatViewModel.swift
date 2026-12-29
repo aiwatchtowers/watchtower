@@ -137,7 +137,7 @@ final class ChatViewModel {
     }
     private var inspectorOpenKey: String { Self.savedKey("inspectorOpen", role: role, dbPool) }
     /// The key of something this model remembers between launches: per workspace, and never the other model's.
-    private static func savedKey(_ name: String, role: Role, _ pool: DatabasePool) -> String {
+    static func savedKey(_ name: String, role: Role, _ pool: DatabasePool) -> String {
         "chat.\(role == .help ? "help." : "")\(name).\(pool.path)"
     }
     /// What the Artifacts tab shows in each chat (memory only); none is the list.

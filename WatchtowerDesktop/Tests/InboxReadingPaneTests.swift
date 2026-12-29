@@ -358,10 +358,10 @@ final class InboxReadingPaneTests: XCTestCase {
     }
 
     /// The Inbox's header, above the menu, the list and the reading pane
-    /// (b-01): its title, and no `?` of its own; the cheat sheet's button is
-    /// a question of the "?" card (quiet start spec §4.1). The header has no
+    /// (b-01): its title, and no `?` of its own; the cheat sheet is a
+    /// question of the "?" card (quiet start spec §4.1). The header has no
     /// pop-up and no filter segments.
-    func testHeaderShowsTheTitleAndTheCheatSheetButton() async throws {
+    func testHeaderShowsTheTitleAndNoCheatSheetButton() async throws {
         let (pool, path) = try TestDatabase.createPool()
         defer { TestDatabase.cleanup(path: path) }
         let suite = "InboxReadingPaneTests.\(UUID().uuidString)"
