@@ -43,7 +43,7 @@ var askLimits = []struct {
 // the chat's session tools judge a text by (askLimits). A text naming several
 // gets the first in table order.
 func TextLimit(text string) (HardLimit, bool) {
-	hits := AskLimitsHit(text)
+	hits := askLimitsHit(text)
 	if len(hits) == 0 {
 		return "", false
 	}
@@ -56,8 +56,8 @@ func TextLimit(text string) (HardLimit, bool) {
 // not a row: the twin decides it (ask #2196; MentionsContract).
 func AskParkedBy(text string) (HardLimit, bool) { return TextLimit(text) }
 
-// AskLimitsHit is every hard limit a text names, in table order, each once.
-func AskLimitsHit(text string) []HardLimit {
+// askLimitsHit is every hard limit a text names, in table order, each once.
+func askLimitsHit(text string) []HardLimit {
 	plain := markdownMarks.Replace(text)
 	var hits []HardLimit
 	for _, l := range askLimits {

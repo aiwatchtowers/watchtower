@@ -44,6 +44,49 @@ func TestAnswerAsk_ReviewAndOwnerLeftRefused(t *testing.T) {
 	appliedOn(t, rc, err, "an ordinary ask")
 }
 
+// TestAnswerAsk_ChosenDescriptionAndCheckItemsAreChecked: what the answer
+// agrees to is checked too: a chosen option's description, and a check ask's
+// item texts and hints. A description of an option not chosen is not.
+func TestAnswerAsk_ChosenDescriptionAndCheckItemsAreChecked(t *testing.T) {
+	fx := newGoalFx(t)
+	seed := func(kind, payload string) int64 {
+		id := newAsk(t, fx.d, fx.wb, fx.in, "Next step", "pick")
+		exec(t, fx.d, `UPDATE owner_asks SET kind = ?, payload = ? WHERE id = ?`, kind, payload, id)
+		return id
+	}
+	const limit = "hard limit: a TestFlight upload; this is the owner's"
+	const options = `{"questions":[{"id":"q1","question":"Which?","options":[
+		{"label":"Proceed","description":"upload to TestFlight"},{"label":"Wait","description":"do nothing"}]}]}`
+	labels := func(label string) map[string]any {
+		return map[string]any{"answers": []map[string]any{{"id": "q1", "labels": []string{label}}}}
+	}
+	ticked := map[string]any{"checklist": []map[string]any{{"id": "c1", "state": "ok"}}}
+
+	fx.refusedOnGoal("answer_ask", map[string]any{"ask_id": seed("question", options), "answer": labels("Proceed")}, limit)
+	for _, item := range []string{
+		`{"id":"c1","text":"upload to TestFlight"}`,
+		`{"id":"c1","text":"the last step","hint":"upload to TestFlight"}`,
+	} {
+		check := seed("check", `{"checklist":[`+item+`]}`)
+		fx.refusedOnGoal("answer_ask", map[string]any{"ask_id": check, "answer": ticked}, limit)
+	}
+	assert.Zero(t, fx.fake.answers)
+
+	rc, err := fx.callGoal(fx.reg, "answer_ask", map[string]any{"ask_id": seed("question", options), "answer": labels("Wait")})
+	appliedOn(t, rc, err, "the other option")
+}
+
+// TestAnswerAsk_MembershipBeforeContent: an ask of a session outside the
+// goal's tree is refused for that, whatever it names or says.
+func TestAnswerAsk_MembershipBeforeContent(t *testing.T) {
+	fx := newGoalFx(t)
+	for _, summary := range []string{"cut the release?", "TestACME01_Totals fails"} {
+		ask := newAsk(t, fx.d, fx.wb, fx.out, "May I?", summary)
+		fx.refusedOnGoal("answer_ask", map[string]any{"ask_id": ask, "answer": map[string]any{"note": "yes"}},
+			fmt.Sprintf("ask #%d is not from this goal's sessions", ask))
+	}
+}
+
 // TestRestartBrief_NamesTheActor: the restart brief says who restarted: the
 // owner on a turn of theirs, Watchman on an unattended one.
 func TestRestartBrief_NamesTheActor(t *testing.T) {

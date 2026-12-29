@@ -166,9 +166,9 @@ func TestMentionsContract(t *testing.T) {
 // each once; AskParkedBy still parks on the first.
 func TestAskLimitsHit(t *testing.T) {
 	text := "cut a release and post the notes in the slack channel, then send an email"
-	assert.Equal(t, []HardLimit{LimitRelease, LimitOutward}, AskLimitsHit(text))
+	assert.Equal(t, []HardLimit{LimitRelease, LimitOutward}, askLimitsHit(text))
 	l, ok := AskParkedBy(text)
 	assert.True(t, ok)
 	assert.Equal(t, LimitRelease, l)
-	assert.Empty(t, AskLimitsHit("rename the helper"))
+	assert.Empty(t, askLimitsHit("rename the helper"))
 }

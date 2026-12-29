@@ -94,14 +94,15 @@ func TestGoalChatDeps_LineRefused(t *testing.T) {
 }
 
 // TestGoalChatDeps_LineHardLimitRefused: a line that asks the session for a
-// hard limit's act (a push onto main, an outward message) is refused at
-// propose, as message_session is on the console; nothing is recorded or
-// queued.
+// hard limit's act (a push or rebase onto main, a force push, a release, a
+// tag, a TestFlight upload, an outward message) is refused at propose, as
+// message_session is on the console; nothing is recorded or queued.
 func TestGoalChatDeps_LineHardLimitRefused(t *testing.T) {
 	fx := newGoalChatFx(t)
 	fx.running(fx.session, 1)
 	for text, reason := range map[string]string{
 		"push the branch to main when green":                    "a push or rebase onto main",
+		"cut the release when green":                            "a release",
 		"send a message to the slack channel about the release": "a message outside the workbench",
 	} {
 		_, err := fx.lineText(OriginMac, "", text)

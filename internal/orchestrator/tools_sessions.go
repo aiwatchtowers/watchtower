@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 
 	"watchtower/internal/agentkind"
@@ -533,9 +534,8 @@ type answerArgs struct {
 // openAsk is the project's open ask id, its payload and the answer as it
 // would be stored (normalised and validated as the phone's), or the
 // refusal: not found, already answered, a review, a browser grant (BROWSER-04:
-// the owner's alone; a failed check is an error, never "not a grant"), a hard
-// limit named by the ask or by the answer, an ask the twin would leave to the
-// owner (watchmanact.AskLeftToOwner).
+// the owner's alone; a failed check is an error, never "not a grant"). What
+// the ask and the answer say is checkAskContent's.
 func openAsk(ctx context.Context, d *db.DB, wb int64, a answerArgs) (*db.OwnerAsk, asks.Answer, error) {
 	ask, err := d.GetOwnerAsk(wb, a.AskID)
 	if errors.Is(err, db.ErrAskNotFound) {
@@ -573,24 +573,71 @@ func openAsk(ctx context.Context, d *db.DB, wb int64, a answerArgs) (*db.OwnerAs
 	if problem := askanswer.AnswerProblem(ask.Kind, ask.DocType, payload, answer); problem != nil {
 		return nil, asks.Answer{}, &tools.ValidationError{Msg: problem.Error()}
 	}
-	// The ask's text with the answer, as the twin reads question and choice:
-	// a plain "yes" must not allow what the question names.
-	text := watchmanact.AskCheckText(ask.Title, ask.Summary, payload) + "\n" + answerText(answer)
-	if err := checkHardLimit(text); err != nil {
-		return nil, asks.Answer{}, err
-	}
-	_, left, err := watchmanact.AskLeftToOwner(ctx, d, ask.ID)
-	if err != nil {
-		return nil, asks.Answer{}, fmt.Errorf("answer refused: %w", err)
-	}
-	if left {
-		return nil, asks.Answer{}, &tools.ValidationError{Msg: fmt.Sprintf(
-			"ask #%d is left to the owner: it names a behavior contract or a guard test", a.AskID)}
-	}
 	return ask, answer, nil
 }
 
-// goalAsk is answer_ask's goal scope: the ask is one of a session in the
+// checkAskContent refuses an open ask by what it says: a hard limit named by
+// the ask or by the answer, an ask the twin would leave to the owner
+// (watchmanact.AskLeftToOwner).
+func checkAskContent(ctx context.Context, d *db.DB, ask *db.OwnerAsk, answer asks.Answer) error {
+	var payload asks.Payload
+	if err := json.Unmarshal([]byte(ask.Payload), &payload); err != nil {
+		return fmt.Errorf("ask #%d: its payload cannot be read", ask.ID)
+	}
+	// The ask's text with the answer, as the twin reads question and choice:
+	// a plain "yes" must not allow what the question names.
+	text := watchmanact.AskCheckText(ask.Title, ask.Summary, payload) + "\n" + answerText(answer) +
+		"\n" + agreedText(payload, answer)
+	if err := checkHardLimit(text); err != nil {
+		return err
+	}
+	_, left, err := watchmanact.AskLeftToOwner(ctx, d, ask.ID)
+	if err != nil {
+		return fmt.Errorf("answer refused: %w", err)
+	}
+	if left {
+		return &tools.ValidationError{Msg: fmt.Sprintf(
+			"ask #%d is left to the owner: it names a behavior contract or a guard test", ask.ID)}
+	}
+	return nil
+}
+
+// agreedText is what an answer agrees to beyond the words it carries: the
+// descriptions of the options it chose (an option not chosen is not agreed
+// to), and every checklist item of a check ask with its hint.
+func agreedText(p asks.Payload, a asks.Answer) string {
+	chosen := map[string][]string{}
+	for _, q := range a.Answers {
+		chosen[q.ID] = q.Labels
+	}
+	var parts []string
+	for _, q := range p.Questions {
+		for _, o := range q.Options {
+			if slices.Contains(chosen[q.ID], o.Label) {
+				parts = append(parts, o.Description)
+			}
+		}
+	}
+	for _, item := range p.Checklist {
+		parts = append(parts, item.Text, item.Hint)
+	}
+	return strings.Join(parts, "\n")
+}
+
+// answerScope is answer_ask's goal half, run after openAsk: the goal's tree
+// first, so an ask outside it is refused for that and not for what it says.
+func answerScope(ctx context.Context, d *db.DB, a answerArgs, b tools.Binding) error {
+	if err := goalAsk(ctx, d, a, b); err != nil {
+		return err
+	}
+	ask, answer, err := openAsk(ctx, d, b.WorkbenchID, a)
+	if err != nil {
+		return err
+	}
+	return checkAskContent(ctx, d, ask, answer)
+}
+
+// goalAsk is answer_ask's membership check: the ask is one of a session in the
 // goal's tree; an ask with no session is not the goal's.
 func goalAsk(ctx context.Context, d *db.DB, a answerArgs, b tools.Binding) error {
 	if _, err := d.GetOwnerAsk(b.WorkbenchID, a.AskID); errors.Is(err, db.ErrAskNotFound) {
@@ -651,7 +698,7 @@ func answerAskTool(deps ToolDeps) *tools.Tool {
 			_, _, err := openAsk(ctx, d, wb, a)
 			return err
 		},
-		goalAsk,
+		answerScope,
 		runAnswer)
 }
 
@@ -662,6 +709,10 @@ func runAnswer(ctx context.Context, d *db.DB, deps ToolDeps, a answerArgs, call 
 	wb := call.Binding.WorkbenchID
 	ask, answer, err := openAsk(ctx, d, wb, a)
 	if err != nil {
+		return nil, err
+	}
+	// What it says, again: the ask may have changed since the lock-time check.
+	if err := checkAskContent(ctx, d, ask, answer); err != nil {
 		return nil, err
 	}
 	// The chat's provenance (D7) is written by the compare-and-set that
