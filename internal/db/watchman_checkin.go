@@ -442,8 +442,8 @@ func (db *DB) WatchmanCheckinDigest(ctx context.Context, targetID int64) (string
 // SetWatchmanCheckinDigest stores the digest of claim c's slot, while c still
 // holds it: call it before the write that ends the claim, with "" for a report
 // whose digest is not known. The other writers of checkin_digest are
-// FinishWatchmanCheckinDigestLost, which clears it under the same claim, and
-// the claim pass, which clears it for a new hand-over and leaves a goal alone
+// FinishWatchmanCheckinDigestLost and FailWatchmanCheckin (the skip after the
+// last failure), which clear it under the same claim, and the claim pass, which clears it for a new hand-over and leaves a goal alone
 // while a lease runs. So two writers are two runs of one slot: the one that
 // holds the lease wins, and a run that lost it changes nothing (no error, as
 // with the claim's other writes).
@@ -760,6 +760,31 @@ func WatchmanCheckinSince(ctx context.Context, q Querier, goalID int64, slot tim
 		return floor, nil
 	}
 	return since, nil
+}
+
+// WatchmanCheckinHandover is when goalID was handed to Watchman, read through
+// q: watchmanCheckinHandover, else, for a goal armed only through rows below
+// it, the earliest arming of those that are left. Zero when nothing arms it.
+func WatchmanCheckinHandover(ctx context.Context, q Querier, goalID int64) (time.Time, error) {
+	var armed sql.NullString
+	err := q.QueryRowContext(ctx, `SELECT checkin_armed_at FROM watchman_goals WHERE target_id = ?`, goalID).Scan(&armed)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, fmt.Errorf("reading the hand-over of goal %d: %w", goalID, err)
+	}
+	at, err := watchmanCheckinHandover(ctx, q, goalID, armed)
+	if err != nil || !at.IsZero() {
+		return at, err
+	}
+	below, err := WatchmanGoalArming(ctx, q, goalID)
+	if err != nil {
+		return time.Time{}, err
+	}
+	for _, a := range below {
+		if at.IsZero() || a.ArmedAt.Before(at) {
+			at = a.ArmedAt.UTC()
+		}
+	}
+	return at, nil
 }
 
 // watchmanCheckinHandover is goalID's hand-over time: checkin_armed_at when

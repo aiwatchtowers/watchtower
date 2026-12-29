@@ -1094,6 +1094,39 @@ func TestCheckinTriggerKey(t *testing.T) {
 	assert.True(t, strings.HasPrefix(CheckinTriggerKey(31, slot), WatchmanChatKeyPrefix), "a keyed note: out of the replay")
 }
 
+// TestWatchmanCheckinHandover: the armed time, else the armed ancestor's, else
+// (a goal armed through its sessions) the earliest arming below; zero without.
+func TestWatchmanCheckinHandover(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+	wb, goal := checkinGoal(t, d) // armed through watchman_arming at checkinT0
+	handover := func() time.Time {
+		t.Helper()
+		got, err := WatchmanCheckinHandover(ctx, d, goal)
+		require.NoError(t, err)
+		return got
+	}
+	assert.Equal(t, checkinT0, handover(), "not stamped yet: the arming")
+	_, err := d.Exec(`UPDATE watchman_goals SET checkin_armed_at = ? WHERE target_id = ?`, wmTime(checkinT0.Add(time.Hour)), goal)
+	require.NoError(t, err)
+	assert.Equal(t, checkinT0.Add(time.Hour), handover())
+
+	_, err = d.Exec(`UPDATE watchman_goals SET checkin_armed_at = ? WHERE target_id = ?`, watchmanCheckinSessionsKey, goal)
+	require.NoError(t, err)
+	_, err = d.DeleteWatchmanArming("target", goal)
+	require.NoError(t, err)
+	assert.True(t, handover().IsZero(), "nothing arms it")
+	for _, after := range []time.Duration{2 * time.Minute, time.Minute} {
+		s := driveSession(t, d, wb, goal)
+		require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: s, ArmedAt: checkinT0.Add(after), ArmedBy: "desktop"}))
+	}
+	assert.Equal(t, checkinT0.Add(time.Minute), handover(), "the earliest session's arming")
+
+	_, err = d.Exec(`DELETE FROM watchman_goals`)
+	require.NoError(t, err)
+	assert.Equal(t, checkinT0.Add(time.Minute), handover(), "a target with no goal row is no error")
+}
+
 // TestWatchmanCheckinSince: the digest of a slot reads since the last report;
 // the first one an interval back from the slot, never before the goal's target
 // was made or its hand-over (#3048 §4).

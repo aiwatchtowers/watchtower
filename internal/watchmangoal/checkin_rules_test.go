@@ -19,7 +19,8 @@ import (
 // tools only file a card; it names no tool the turn does not have.
 func TestCheckinRules_PromiseOnlyWhatTheToolsDo(t *testing.T) {
 	for _, want := range []string{"scheduled check-in", "at most 8 lines", "«стоим, потому что X»",
-		"name one only when your earlier reports in this chat do not"} {
+		"name one only if it merged shortly before your last report and no report shown here has it",
+		"Older reports may be cut from this chat", "never present an old merge as new"} {
 		assert.Contains(t, watchmangoal.CheckinRules, want)
 	}
 	for _, want := range []string{"```owner-ask", "two to four short options", "Do not ask what an open ask in the digest already asks"} {
@@ -36,7 +37,10 @@ func TestCheckinRules_PromiseOnlyWhatTheToolsDo(t *testing.T) {
 		"only on sessions the data lists as armed",
 		"watchman_goal_set and watchman_instruction_set file a card",
 		"report every action as done, queued, refused or waiting for a card, from the tool's result",
-		"earlier calls of this slot are refused as already done; report their stored results",
+		"one call per tool and subject in a check-in",
+		"earlier calls of this slot are refused as already done: report their stored results",
+		"A refusal that says a call did not run means it is not done: say so",
+		"One that failed may be tried again",
 		fmt.Sprintf("at most %d changes", orchestrator.CheckinBudget),
 	} {
 		assert.Contains(t, watchmangoal.CheckinToolRules, want)

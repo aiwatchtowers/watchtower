@@ -22,7 +22,8 @@ const CheckinDigestLimit = 10
 const checkinRules = "This turn is a scheduled check-in, not a message from the owner: the owner's message «" + db.CheckinTriggerText +
 	"» only stands for the schedule. Look at the goal as a whole, from the data block of the turn and from what changed " +
 	"since your last report (the digest below), and find what is stuck. PRs merged earlier are listed because a merge may be seen late: " +
-	"name one only when your earlier reports in this chat do not.\n" +
+	"name one only if it merged shortly before your last report and no report shown here has it. " +
+	"Older reports may be cut from this chat, so never present an old merge as new.\n" +
 	"Write at most 8 lines, the owner reads them on a phone. When nothing moved, write one line: «стоим, потому что X», " +
 	"where X is the reason."
 
@@ -56,7 +57,9 @@ const checkinToolRules = "This turn is the timer's, not the owner's: nobody aske
 	"The goal takes its new text, the whole list of criteria and the revision from the data (0 without a goal).\n" +
 	"Another tool may file a card too: its result says so. A check-in makes at most 10 changes, cards included.\n" +
 	"In the reply report every action as done, queued, refused or waiting for a card, from the tool's result, never from what you meant to do. " +
-	"When a run of this check-in broke off, its earlier calls of this slot are refused as already done; report their stored results. " +
+	"Make one call per tool and subject in a check-in (a session, a target, an ask, a channel); new tasks, the goal and " +
+	"the instruction go in one call each. When a run of this check-in broke off, its earlier calls of this slot are refused as already done: " +
+	"report their stored results. A refusal that says a call did not run means it is not done: say so. One that failed may be tried again. " +
 	"Do not propose again what is pending, approved or executing, nor what was rejected or applied."
 
 // checkinRerunToolRules are an owner's rerun's tool rules: the rerun is the

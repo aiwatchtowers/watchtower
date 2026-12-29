@@ -171,10 +171,12 @@ func TestReadCheckinDigest_PRsFromTheCache(t *testing.T) {
 
 // The PR cache may see a merge only after the report that followed it. The
 // slot's hash moves then, so the turn must read that merge, though it is older
-// than the last report: the digest names every merge CheckinDigestData counts.
+// than the last report: the digest names every merge CheckinDigestData counts
+// since the hand-over, each earlier one with its time.
 func TestReadCheckinDigest_NamesAMergeSeenLate(t *testing.T) {
 	d, wb := board(t)
 	goal := newTarget(t, d, wb, 0)
+	handOver(t, d, goal, digestSince.Add(-time.Hour))
 	late, fresh := newTarget(t, d, wb, goal), newTarget(t, d, wb, goal)
 	forgetCreation(t, d)
 	exec(t, d, `UPDATE targets SET pr = '#41' WHERE id = ?`, late)
@@ -187,7 +189,7 @@ func TestReadCheckinDigest_NamesAMergeSeenLate(t *testing.T) {
 	assert.Empty(t, c.PRs)
 	require.Len(t, c.EarlierPRs, 1)
 	assert.Equal(t, late, c.EarlierPRs[0].TargetID)
-	line := fmt.Sprintf("PRs merged earlier: #41 (target #%d)", late)
+	line := fmt.Sprintf("PRs merged earlier: #41 (target #%d, merged 2026-12-10T07:59:00Z)", late)
 	assert.Equal(t, line, c.Render(), "never «nothing changed»: this may be the news")
 
 	prState(t, d, wb, "pr:42", "merged", digestSince.Add(time.Hour))
@@ -202,13 +204,50 @@ func TestReadCheckinDigest_NamesAMergeSeenLate(t *testing.T) {
 	defer func() { _ = tx.Rollback() }()
 	hashed, err := goalMergedPRs(context.Background(), tx, goal)
 	require.NoError(t, err)
-	assert.Len(t, hashed, len(c.PRs)+len(c.EarlierPRs), "every merge the hash counts")
+	assert.Len(t, hashed, len(c.PRs)+len(c.EarlierPRs), "every merge the hash counts since the hand-over")
+}
+
+// handOver writes goal's row with the hand-over the claim stamped.
+func handOver(t *testing.T, d *db.DB, goal int64, at time.Time) {
+	t.Helper()
+	exec(t, d, `INSERT INTO watchman_goals (target_id, goal, updated_at, updated_by, checkin_armed_at) VALUES (?, 'ship it', ?, 'owner_ui', ?)`,
+		goal, at8601(at), at.UTC().Format(time.RFC3339Nano))
+}
+
+// A merge from before the goal was handed over is no news of Watchman's: it is
+// neither named nor counted. One in the hand-over's own second stays (the
+// merge stamps are whole seconds).
+func TestReadCheckinDigest_EarlierMergesStartAtTheHandover(t *testing.T) {
+	d, wb := board(t)
+	goal := newTarget(t, d, wb, 0)
+	armed := digestSince.Add(-time.Hour)
+	for i, at := range []time.Time{armed.Add(-time.Second), armed, armed.Add(time.Minute)} {
+		task := newTarget(t, d, wb, goal)
+		exec(t, d, `UPDATE targets SET pr = ? WHERE id = ?`, fmt.Sprint(41+i), task)
+		prState(t, d, wb, fmt.Sprintf("pr:%d", 41+i), "merged", at)
+	}
+	forgetCreation(t, d)
+	named := func() (prs []string) {
+		t.Helper()
+		c := readDigest(t, d, goal, 10)
+		assert.Zero(t, c.MoreEarlierPRs)
+		for _, p := range c.EarlierPRs {
+			prs = append(prs, p.PR)
+		}
+		return prs
+	}
+
+	assert.Empty(t, named(), "no hand-over known: no old merge is offered as news")
+	assert.Equal(t, NothingChanged, readDigest(t, d, goal, 10).Render())
+	handOver(t, d, goal, armed.Add(500*time.Millisecond))
+	assert.Equal(t, []string{"43", "42"}, named())
 }
 
 // Earlier merges have a limit of their own, newest first; the rest are counted.
 func TestReadCheckinDigest_EarlierMergesAreCapped(t *testing.T) {
 	d, wb := board(t)
 	goal := newTarget(t, d, wb, 0)
+	handOver(t, d, goal, digestSince.Add(-24*time.Hour))
 	for i := range earlierMergesLimit + 2 {
 		task := newTarget(t, d, wb, goal)
 		exec(t, d, `UPDATE targets SET pr = ? WHERE id = ?`, fmt.Sprint(100+i), task)

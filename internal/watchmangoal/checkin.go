@@ -63,9 +63,10 @@ type CheckinDigest struct {
 	Targets  []DigestTarget
 	Sessions []DigestSession
 	PRs      []DigestPR
-	// EarlierPRs merged before Since. The PR cache may see a merge only after
-	// the report that followed it, and nothing stamps when it was seen; the
-	// slot's hash counts such a merge, so the turn is shown it.
+	// EarlierPRs merged before Since, but not before the goal's hand-over (none
+	// when that is not known). The PR cache may see a merge only after the
+	// report that followed it, and nothing stamps when it was seen; the slot's
+	// hash counts such a merge, so the turn is shown it with its time.
 	EarlierPRs []DigestPR
 	Asks       []DigestAsk
 	Decisions  []string
@@ -195,8 +196,9 @@ func digestSessions(ctx context.Context, tx *sql.Tx, goalID int64, since string,
 	return out, more, err
 }
 
-// digestPRs puts every merge of the goal's targets into out: PRs has those
-// since out.Since (to the second, as every kind here), EarlierPRs the rest.
+// digestPRs puts the merges of the goal's targets into out: PRs has those
+// since out.Since (to the second, as every kind here), EarlierPRs the older
+// ones since the hand-over (db.WatchmanCheckinHandover).
 // The target's pr value keys the workbench_pr_states row (db.PRCacheRef) of
 // the target's own folder (the home folder when it has none): two folders may
 // both have a PR of one number. The cache is the only place a PR's own change
@@ -206,11 +208,21 @@ func digestPRs(ctx context.Context, tx *sql.Tx, goalID int64, limit int, out *Ch
 	if err != nil {
 		return err
 	}
+	handover, err := db.WatchmanCheckinHandover(ctx, tx, goalID)
+	if err != nil {
+		return err
+	}
 	sort.SliceStable(merged, func(i, j int) bool { return merged[i].MergedAt.After(merged[j].MergedAt) })
-	since := out.Since.UTC().Truncate(time.Second)
-	fresh := sort.Search(len(merged), func(i int) bool { return merged[i].MergedAt.Before(since) })
+	// from is how many of merged, newest first, are not before at.
+	from := func(at time.Time) int {
+		at = at.UTC().Truncate(time.Second)
+		return sort.Search(len(merged), func(i int) bool { return merged[i].MergedAt.Before(at) })
+	}
+	fresh := from(out.Since)
 	out.PRs, out.MorePRs = firstPRs(merged[:fresh], limit)
-	out.EarlierPRs, out.MoreEarlierPRs = firstPRs(merged[fresh:], earlierMergesLimit)
+	if !handover.IsZero() {
+		out.EarlierPRs, out.MoreEarlierPRs = firstPRs(merged[fresh:max(fresh, from(handover))], earlierMergesLimit)
+	}
 	return nil
 }
 
@@ -420,7 +432,7 @@ func (c CheckinDigest) Render() string {
 	if len(c.EarlierPRs) > 0 {
 		earlier := make([]string, len(c.EarlierPRs))
 		for i, p := range c.EarlierPRs {
-			earlier[i] = fmt.Sprintf("%s (target #%d)", oneLine(p.PR), p.TargetID)
+			earlier[i] = fmt.Sprintf("%s (target #%d, merged %s)", oneLine(p.PR), p.TargetID, p.MergedAt.UTC().Format(time.RFC3339))
 		}
 		b.WriteString("PRs merged earlier: " + strings.Join(earlier, ", "))
 		if c.MoreEarlierPRs > 0 {
