@@ -240,28 +240,41 @@ func TestSessionWork_NewerMainTakenIn(t *testing.T) {
 }
 
 // TestSessionWork_BaseByHistory: the work is what came since the worktree was
-// cut, merged since or not, and without what main brought in; a list that can
-// hold that is not marked as counted from the cut.
+// cut, merged since or not, and without what the default branch brought in.
+// The last four rows are a known limit (see base): what the branch took from
+// main is counted with it after a rebase, and once main holds all of the
+// branch, where it is marked too.
 func TestSessionWork_BaseByHistory(t *testing.T) {
-	const mine, more, theirs, taken = "feat: mine", "feat: more", "feat: another's", "take in main"
+	const (
+		mine, more, taken = "feat: mine", "feat: more", "take in main"
+		theirs, theirs2   = "feat: another's", "feat: another's too"
+	)
 	for name, c := range map[string]struct {
 		steps   []string
 		commits []string // counted; theirs among them = b.txt is too
 		since   string   // the subject of the commit counted from
 		marked  bool
 	}{
-		"merged and stopped":         {[]string{"work", "merge"}, []string{mine}, "start", true},
-		"merged, then continued":     {[]string{"work", "merge", "more"}, []string{more, mine}, "start", true},
-		"merged twice":               {[]string{"work", "merge", "more", "merge"}, []string{more, mine}, "start", true},
-		"merged, main went on":       {[]string{"work", "merge", "main"}, []string{mine}, "start", true},
-		"newer main merged in":       {[]string{"work", "main", "take"}, []string{taken, mine}, theirs, false},
-		"rebased on a newer main":    {[]string{"work", "main", "rebase"}, []string{mine}, theirs, false},
-		"merged in, then merged":     {[]string{"work", "main", "take", "merge"}, []string{taken, mine}, theirs, false},
-		"rebased, then merged":       {[]string{"work", "main", "rebase", "merge"}, []string{mine}, theirs, false},
-		"newer main not on origin":   {[]string{"origin", "work", "main", "take"}, []string{taken, mine}, theirs, false},
-		"rebased, main forwarded":    {[]string{"work", "main", "rebase", "forward"}, []string{mine, theirs}, "start", false},
-		"only forwarded to main":     {[]string{"main", "take"}, []string{theirs}, "start", false},
-		"cut, main has gone nowhere": {[]string{"work"}, []string{mine}, "start", true},
+		"main has gone nowhere":        {[]string{"work"}, []string{mine}, "start", true},
+		"main went on, not taken in":   {[]string{"work", "main"}, []string{mine}, "start", true},
+		"merged and stopped":           {[]string{"work", "merge"}, []string{mine}, "start", true},
+		"merged, then continued":       {[]string{"work", "merge", "more"}, []string{more, mine}, "start", false},
+		"merged twice":                 {[]string{"work", "merge", "more", "merge"}, []string{more, mine}, "start", true},
+		"merged, main went on":         {[]string{"work", "merge", "main"}, []string{mine}, "start", true},
+		"squash-merged":                {[]string{"work", "squash"}, []string{mine}, "start", true},
+		"forwarded":                    {[]string{"work", "forward"}, []string{mine}, "start", true},
+		"forwarded, main went on":      {[]string{"work", "forward", "main"}, []string{mine}, "start", true},
+		"local main forwarded, more":   {[]string{"origin", "work", "forward", "more"}, []string{more, mine}, "start", false},
+		"newer main merged in":         {[]string{"work", "main", "take"}, []string{taken, mine}, theirs, false},
+		"newer main not on origin":     {[]string{"origin", "work", "main", "take"}, []string{taken, mine}, theirs, false},
+		"newer still not on origin":    {[]string{"work", "main", "origin", "main again", "take"}, []string{taken, mine}, theirs2, false},
+		"local main behind origin":     {[]string{"work", "main", "main again", "take", "origin", "main back"}, []string{taken, mine}, theirs2, false},
+		"another session's main too":   {[]string{"main", "work", "take", "other session"}, []string{taken, mine}, theirs, false},
+		"a topic main holds as well":   {[]string{"work", "topic", "take topic"}, []string{taken, mine}, theirs, false},
+		"rebased on a newer main":      {[]string{"work", "main", "rebase"}, []string{mine, theirs}, "start", false},
+		"merged in, then merged":       {[]string{"work", "main", "take", "merge"}, []string{taken, mine, theirs}, "start", true},
+		"rebased, then merged":         {[]string{"work", "main", "rebase", "merge"}, []string{mine, theirs}, "start", true},
+		"only forwarded to newer main": {[]string{"main", "take"}, []string{theirs}, "start", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fx := newWorkFx(t)
@@ -287,6 +300,33 @@ func TestSessionWork_BaseByHistory(t *testing.T) {
 						fx.write("b.txt", "another's\n")
 						fx.commit(theirs)
 						at[theirs] = fx.head()
+					})
+				case "main again":
+					onMain(func() {
+						fx.write("b.txt", "another's\ntoo\n")
+						fx.commit(theirs2)
+						at[theirs2] = fx.head()
+					})
+				case "main back":
+					gitRun(t, fx.dir, "update-ref", "refs/heads/main", "main^")
+				case "other session": // it took main in too, and main was forwarded to it
+					gitRun(t, fx.dir, "checkout", "-q", "-b", "wt/other", at["start"])
+					fx.write("c.txt", "the other's\n")
+					fx.commit("feat: the other session's")
+					gitRun(t, fx.dir, "merge", "-q", "-m", "take in main there", "main")
+					onMain(func() { gitRun(t, fx.dir, "merge", "-q", "--ff-only", "wt/other") })
+				case "topic":
+					gitRun(t, fx.dir, "checkout", "-q", "-b", "topic", "main")
+					fx.write("b.txt", "another's\n")
+					fx.commit(theirs)
+					at[theirs] = fx.head()
+					onMain(func() { gitRun(t, fx.dir, "merge", "-q", "--no-ff", "-m", "merge topic", "topic") })
+				case "take topic":
+					gitRun(t, fx.dir, "merge", "-q", "-m", taken, "topic")
+				case "squash":
+					onMain(func() {
+						gitRun(t, fx.dir, "merge", "-q", "--squash", "wt/billing")
+						fx.commit("feat: mine, squashed")
 					})
 				case "take":
 					gitRun(t, fx.dir, "merge", "-q", "-m", taken, "main")
@@ -319,6 +359,31 @@ func gitStub(t *testing.T, body string) func() (string, bool) {
 	stub := filepath.Join(t.TempDir(), "git")
 	require.NoError(t, os.WriteFile(stub, []byte("#!/bin/sh\n"+body+"\n"), 0o700))
 	return func() (string, bool) { return stub, true }
+}
+
+// TestSessionWork_DefaultBranchReadOnce: a default branch that moves while the
+// tool reads, as after a fetch, changes nothing in this answer.
+func TestSessionWork_DefaultBranchReadOnce(t *testing.T) {
+	fx := newWorkFx(t)
+	start := fx.head()
+	exec(t, fx.d, `UPDATE terminal_sessions SET worktree_base = ? WHERE id = ?`, start, fx.in)
+	gitRun(t, fx.dir, "checkout", "-q", "-b", "topic")
+	fx.write("b.txt", "another's\n")
+	fx.commit("feat: another's")
+	gitRun(t, fx.dir, "checkout", "-q", "wt/billing")
+	fx.write("a.txt", "one\nTWO\n")
+	fx.commit("feat: mine")
+	gitRun(t, fx.dir, "merge", "-q", "-m", "take in topic", "topic")
+	git, ok := gitbin.Locate()
+	require.True(t, ok)
+	fx.deps.git = gitStub(t, `'`+git+`' "$@"; code=$?
+case "$*" in *'refs/heads/main^{commit}'*) '`+git+`' -C '`+fx.dir+`' update-ref refs/heads/main topic;; esac
+exit $code`)
+	w := fx.work()
+	gitRun(t, fx.dir, "merge-base", "--is-ancestor", "topic", "main") // it did move
+	assert.Equal(t, start, w.BaseCommit)
+	assert.True(t, w.FromWorktreeStart)
+	assert.ElementsMatch(t, []string{"take in topic", "feat: mine", "feat: another's"}, w.Commits)
 }
 
 // TestSessionReads_GitNeverFetches: a session's folder can be a partial

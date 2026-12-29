@@ -914,8 +914,6 @@ func TestOpenText(t *testing.T) {
 	}
 }
 
-// TestStrictMissing: a path where nothing is passes only where a file would
-// be listed.
 // git reads a leading ":" in a path as pathspec magic: asked about ":secret"
 // it would answer about "secret".
 func TestStrictMissing_ColonNameIsLiteral(t *testing.T) {
@@ -976,6 +974,8 @@ func TestStrict_GitNeverFetches(t *testing.T) {
 	}
 }
 
+// TestStrictMissing: a path where nothing is passes only where a file would
+// be listed.
 func TestStrictMissing(t *testing.T) {
 	outside := t.TempDir()
 	for _, repo := range []bool{true, false} {
