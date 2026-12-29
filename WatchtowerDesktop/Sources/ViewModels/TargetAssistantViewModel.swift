@@ -134,14 +134,7 @@ final class TargetAssistantViewModel {
     /// again on each call) or the tab could not be created; `errorMessage`
     /// says why, and nothing changed.
     func brainstormChat() async -> TargetChatViewModel? {
-        // A first tab or a "+" under way lands first: its tab may be the empty one.
-        while let creating { _ = await creating.value }
-        if listUnread {
-            // A failed read is not final: read again, and let the first tab
-            // of a target that has none land (`load` starts it).
-            load()
-            while let creating { _ = await creating.value }
-        }
+        await settleTabs()
         // Still unknown chats: a new tab would stand beside ones nobody can see.
         guard !listUnread else { return nil }
         errorMessage = nil
@@ -159,9 +152,20 @@ final class TargetAssistantViewModel {
     /// Brainstorm pressed again retries there instead of opening a tab.
     /// Nil for every other chat; `brainstormChat()` then chooses as ever.
     func brainstormRetryChat(for text: String) async -> TargetChatViewModel? {
-        while let creating { _ = await creating.value }
+        await settleTabs()
         guard let chat = activeChat, chat.awaitsBrainstormReply(to: text) else { return nil }
         return chat
+    }
+
+    /// Before a brainstorm chooses its chat: a first tab or a "+" under way
+    /// lands (its tab may be the empty one), and a tab list that could not be
+    /// read is read again, since a failed read is not final.
+    private func settleTabs() async {
+        while let creating { _ = await creating.value }
+        guard listUnread else { return }
+        load()
+        // `load` starts the first tab of a target that has none.
+        while let creating { _ = await creating.value }
     }
 
     /// No message, sent or being sent: a failed read counts as "has messages".

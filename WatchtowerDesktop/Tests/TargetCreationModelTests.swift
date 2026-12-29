@@ -464,6 +464,42 @@ final class TargetCreationModelTests: XCTestCase {
         }
     }
 
+    /// The tab list could not be read when the target's chats were opened: it
+    /// is read again before the choice, so the retry still finds its tab.
+    func testBrainstormRetryFindsItsTabAfterAFailedRead() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        func rename(_ from: String, to name: String) async throws {
+            try await manager.dbPool.writeWithoutTransaction { db in
+                try db.execute(sql: "PRAGMA legacy_alter_table = ON; ALTER TABLE \(from) RENAME TO \(name);"
+                    + " PRAGMA legacy_alter_table = OFF")
+            }
+        }
+        let center = TargetBriefCenter()
+        let answering = MockClaudeService(events: [.sessionID("s1"), .text("What must the client see?"), .done])
+        let service = SwitchedService(MockClaudeService(error: NoProvider()))
+        _ = wire(center, manager) { service }
+        let created = await makeModel(manager, center: center).brainstorm(Self.text, prefill: nil)
+        await center.task?.value
+        let target = try XCTUnwrap(created)
+
+        // The app starts again and cannot read the chats at first.
+        service.current = answering
+        let assistants = wire(center, manager) { service }
+        try await rename("chat_conversations", to: "chat_conversations_away")
+        let container = assistants.container(
+            for: target, viewModel: TargetsViewModel(dbManager: manager, tower: manager.fakeTower), dbManager: manager)
+        XCTAssertNil(container.activeChat)
+        try await rename("chat_conversations_away", to: "chat_conversations")
+
+        center.startBrief(target: target, text: Self.text)
+        await center.task?.value
+
+        XCTAssertEqual(try chatTitles(manager, targetID: target.id), ["Brainstorm"], "no new tab")
+        XCTAssertEqual(try ownerMessages(manager, targetID: target.id), [Self.text], "no second copy")
+        XCTAssertEqual(try replies(manager, targetID: target.id), ["What must the client see?"])
+    }
+
     /// A retried brainstorm that fails again is a failure like the first,
     /// still one tab and one message, and can be retried once more.
     func testARetriedBrainstormThatFailsAgainStaysRetryable() async throws {
