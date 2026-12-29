@@ -444,6 +444,30 @@ func TestCheckinRuns_HungHostIsAnError(t *testing.T) {
 	})
 }
 
+// A real host that takes the request and never answers: what ends checkinRuns'
+// wait is an error, never "nothing runs". The test ends the wait itself once
+// the host was asked, so it waits for no clock; the length of the wait is
+// TestCheckinRuns_HungHostIsAnError's.
+func TestCheckinRuns_SilentHostIsAnError(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	asked := make(chan struct{}, 1)
+	serveSessionHost(t, func(c net.Conn) {
+		if _, err := c.Read(make([]byte, 1)); err != nil {
+			return
+		}
+		select {
+		case asked <- struct{}{}:
+			cancel()
+		default:
+		}
+	})
+	runs, err := checkinRuns(ctx, &config.Config{ActiveWorkspace: "acme"})
+	require.ErrorContains(t, err, "cancelled")
+	assert.Nil(t, runs)
+	assert.Len(t, asked, 1, "the host was asked before the wait ended")
+}
+
 // The daemon's host reads the sessions through checkinRuns, for which a host
 // that hangs up is an error; hostRuns would say that nothing runs.
 func TestWatchmanCheckinHost_ReadsTheSessionHost(t *testing.T) {

@@ -646,8 +646,9 @@ func (db *DB) DeferWatchmanCheckin(ctx context.Context, c WatchmanCheckinClaim, 
 // FailWatchmanCheckin counts a failed run of claim c; the lease stays, so the
 // slot fires again when it ends. The WatchmanCheckinMaxFailures-th failure
 // skips the slot (skipped true): the next one is due an interval after now
-// (see watchmanCheckinNextDue), the count back at 0. A claim that lost its
-// slot changes nothing.
+// (see watchmanCheckinNextDue), the count back at 0, and the stored digest is
+// cleared: the skipped slot reported nothing, so the next one is never quiet.
+// A claim that lost its slot changes nothing.
 func (db *DB) FailWatchmanCheckin(ctx context.Context, c WatchmanCheckinClaim, now time.Time) (skipped bool, err error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -669,8 +670,8 @@ func (db *DB) FailWatchmanCheckin(ctx context.Context, c WatchmanCheckinClaim, n
 		return false, fmt.Errorf("failing the check-in of goal %d: %w", c.TargetID, err)
 	}
 	if failures >= WatchmanCheckinMaxFailures {
-		if _, err := tx.ExecContext(ctx, `UPDATE watchman_goals SET checkin_slot = NULL, checkin_failures = 0, checkin_due_at = ?
-			WHERE target_id = ?`, due, c.TargetID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE watchman_goals SET checkin_slot = NULL, checkin_failures = 0, checkin_due_at = ?,
+			checkin_digest = '' WHERE target_id = ?`, due, c.TargetID); err != nil {
 			return false, fmt.Errorf("skipping the check-in of goal %d: %w", c.TargetID, err)
 		}
 		skipped = true

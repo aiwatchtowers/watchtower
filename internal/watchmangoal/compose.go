@@ -183,9 +183,9 @@ func Compose(ctx context.Context, d *db.DB, conv int64, turnID, text string, fro
 // ComposeCheckin is Compose for the daemon's check-in of goal chat conv
 // (#3048 §3, D4): the owner message is the slot's trigger row (from; its
 // text db.CheckinTriggerText), and with tools the rules say what a check-in
-// may do (checkinToolRules: only proposals, each a card), never the owner
-// turn's chatToolRules. An owner's rerun of a check-in is the owner's turn
-// and composes with ComposeCheckinRerun.
+// may do on its own (checkinToolRules), never the owner turn's
+// chatToolRules. An owner's rerun of a check-in is the owner's turn and
+// composes with ComposeCheckinRerun.
 func ComposeCheckin(ctx context.Context, d *db.DB, conv int64, turnID string, trigger int64, withTools bool,
 	activity ActivityFunc, live func(context.Context) (map[int64]bool, error), logf func(string, ...any)) (system, prompt string,
 	workbench int64, anchor db.ChatAnchor, err error) {

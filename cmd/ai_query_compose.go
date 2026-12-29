@@ -196,8 +196,8 @@ func composeCheckin(ctx context.Context, d *db.DB, conv int64, turnID string, tr
 	if err != nil {
 		return "", "", fmt.Errorf("check-in: %w", err)
 	}
-	// The daemon's run composes with the check-in's tool rules (only
-	// cards, D4); an owner's rerun is the owner's turn and keeps theirs.
+	// The daemon's run composes with the check-in's tool rules; an owner's
+	// rerun is the owner's turn and keeps theirs.
 	var workbench int64
 	var anchor db.ChatAnchor
 	activity := sessionActivity(d, os.Stderr)

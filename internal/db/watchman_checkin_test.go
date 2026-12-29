@@ -848,6 +848,12 @@ func TestWatchmanCheckin_ThirdFailureSkipsSlot(t *testing.T) {
 	due := scheduled(t, d, goal)
 	ctx := context.Background()
 	now := due
+	storedDigest := func() (digest string) {
+		require.NoError(t, d.QueryRow(`SELECT checkin_digest FROM watchman_goals WHERE target_id = ?`, goal).Scan(&digest))
+		return digest
+	}
+	_, err := d.Exec(`UPDATE watchman_goals SET checkin_digest = 'last-report' WHERE target_id = ?`, goal)
+	require.NoError(t, err)
 	var slot time.Time
 	for i := range 2 {
 		got := claimCheckins(t, d, now)
@@ -858,10 +864,11 @@ func TestWatchmanCheckin_ThirdFailureSkipsSlot(t *testing.T) {
 		require.NoError(t, err)
 		assert.False(t, skipped)
 		assert.Equal(t, nullTime(now.Add(WatchmanCheckinLease)), readCheckin(t, d, goal).Due, "the lease stays")
+		assert.Equal(t, "last-report", storedDigest(), "the slot is still to run")
 		now = now.Add(WatchmanCheckinLease)
 	}
 	require.NoError(t, d.Close())
-	d, err := Open(path)
+	d, err = Open(path)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = d.Close() })
 
@@ -876,6 +883,7 @@ func TestWatchmanCheckin_ThirdFailureSkipsSlot(t *testing.T) {
 	assert.Equal(t, 0, s.Failures)
 	assert.Equal(t, nullTime(now.Add(30*time.Minute)), s.Due)
 	assert.Equal(t, slot, got[0].Slot)
+	assert.Empty(t, storedDigest(), "a skipped slot reported nothing: the next one is never quiet")
 }
 
 func TestDropWatchmanCheckin_ReachedInFlight(t *testing.T) {

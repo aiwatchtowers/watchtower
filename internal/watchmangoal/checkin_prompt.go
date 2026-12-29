@@ -21,7 +21,8 @@ const CheckinDigestLimit = 10
 // check-in does, and what it cannot.
 const checkinRules = "This turn is a scheduled check-in, not a message from the owner: the owner's message «" + db.CheckinTriggerText +
 	"» only stands for the schedule. Look at the goal as a whole, from the data block of the turn and from what changed " +
-	"since your last report (the digest below), and find what is stuck.\n" +
+	"since your last report (the digest below), and find what is stuck. PRs merged earlier are listed because a merge may be seen late: " +
+	"name one only when your earlier reports in this chat do not.\n" +
 	"Write at most 8 lines, the owner reads them on a phone. When nothing moved, write one line: «стоим, потому что X», " +
 	"where X is the reason."
 
@@ -37,26 +38,33 @@ const checkinAskRules = "When you need the owner's answer to go on, end the repl
 const checkinRerunAskRules = "The owner reran this check-in by hand and reads the reply in the chat: when you need their answer, " +
 	"ask it in plain text at the end of the reply, with no fenced block."
 
-// checkinToolRules are a daemon's check-in's tool rules (#3048 D4, ask
-// #2597), in place of the owner turn's chatToolRules (ComposeCheckin): the
-// goal and the instruction are cards whatever the trust
-// (orchestrator.CheckinCards), the session tools run on what is handed to
-// Watchman (orchestrator.CheckinActs).
-const checkinToolRules = "This turn is the schedule's, not the owner's: two of this chat's tools only propose, " +
-	"and each files a card the owner approves or rejects, whatever the owner's trust setting:\n" +
-	"- " + goalSetName + ": a new goal text and the whole list of criteria, with the revision from the data (0 without a goal).\n" +
-	"- " + instructionSetName + ": the owner's instruction for this target or one of its sessions.\n" +
-	agentLineName + " (one line to a session's agent, marked as Watchman's), " +
-	"answer_ask, close_session, stop_session, restart_session, start_project_session and message_session work only on what is handed to Watchman: " +
-	"anything else is refused in a check-in; get_agent_session only reads.\n" +
-	"The owner asked for nothing, so change only what unblocks the goal, one change at a time, and only for sessions in session_tree. " +
-	"Report each card as waiting for the owner's approval, never as done. " +
+// checkinToolRules are a daemon's check-in's tool rules (spec
+// 2026-12-29-watchman-manager §2.4), in place of the owner turn's
+// chatToolRules (ComposeCheckin). They name every write of
+// orchestrator.CheckinActs and CheckinCards and the limits its gate keeps
+// (checkin_gate.go). The daemon's rerun of a slot reads them too, so they say
+// what became of the calls of the run that broke off.
+const checkinToolRules = "This turn is the timer's, not the owner's: nobody asked for a change and nobody watches. " +
+	"Act only on what blocks the goal, one action per problem, and only on sessions the data lists as armed (sessions); " +
+	"session_tree may show more of them, and what is not armed you only report. What each tool may do here:\n" +
+	"- message_session, " + agentLineName + ", restart_session, stop_session, close_session: an armed session.\n" +
+	"- start_project_session: a target handed to Watchman, by target_id alone, with no prompt, folder, agent or parent.\n" +
+	"- answer_ask: an open ask you can answer from the goal and the data. One the owner must answer is refused: report it.\n" +
+	"- watchman_channel_post: a post the sessions need to go on.\n" +
+	"- create_targets, update_target: tasks under this goal only; to finish or dismiss a task is the owner's.\n" +
+	"- " + goalSetName + " and " + instructionSetName + " file a card the owner approves or rejects, whatever the owner's trust. " +
+	"The goal takes its new text, the whole list of criteria and the revision from the data (0 without a goal).\n" +
+	"Another tool may file a card too: its result says so. A check-in makes at most 10 changes, cards included.\n" +
+	"In the reply report every action as done, queued, refused or waiting for a card, from the tool's result, never from what you meant to do. " +
+	"When a run of this check-in broke off, its earlier calls of this slot are refused as already done; report their stored results. " +
 	"Do not propose again what is pending, approved or executing, nor what was rejected or applied."
 
 // checkinRerunToolRules are an owner's rerun's tool rules: the rerun is the
-// owner's own turn, with chatToolRules and the owner's trust.
+// owner's own turn, with chatToolRules and the owner's trust. No rule of the
+// slot stops its calls, so the words must keep it from acting twice.
 const checkinRerunToolRules = "This rerun is the owner's own turn: the tool rules above apply as in any of their turns. " +
-	"They asked for a report, not a change: name what would unblock the goal, and the owner asks for it."
+	"They asked for a report, not a change: name what would unblock the goal, and the owner asks for it. " +
+	"What this check-in did before stays done: do not do it again; report their stored results from the data."
 
 // checkinNoToolRules is a check-in with no tools.
 const checkinNoToolRules = "You cannot change or propose anything in this turn: report what is stuck and what would unblock it."

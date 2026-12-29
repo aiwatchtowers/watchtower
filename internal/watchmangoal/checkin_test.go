@@ -2,6 +2,7 @@ package watchmangoal
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"testing"
 	"time"
@@ -166,6 +167,59 @@ func TestReadCheckinDigest_PRsFromTheCache(t *testing.T) {
 	assert.Equal(t, merged, c.PRs[0].TargetID)
 	assert.Equal(t, "merged", c.PRs[0].State)
 	assert.Contains(t, c.Render(), "merged")
+}
+
+// The PR cache may see a merge only after the report that followed it. The
+// slot's hash moves then, so the turn must read that merge, though it is older
+// than the last report: the digest names every merge CheckinDigestData counts.
+func TestReadCheckinDigest_NamesAMergeSeenLate(t *testing.T) {
+	d, wb := board(t)
+	goal := newTarget(t, d, wb, 0)
+	late, fresh := newTarget(t, d, wb, goal), newTarget(t, d, wb, goal)
+	forgetCreation(t, d)
+	exec(t, d, `UPDATE targets SET pr = '#41' WHERE id = ?`, late)
+	exec(t, d, `UPDATE targets SET pr = '#42' WHERE id = ?`, fresh)
+	prState(t, d, wb, "pr:41", "open", time.Time{})
+	require.Equal(t, NothingChanged, readDigest(t, d, goal, 10).Render())
+
+	exec(t, d, `UPDATE workbench_pr_states SET state = 'merged', merged_at = ?`, at8601(digestSince.Add(-time.Minute)))
+	c := readDigest(t, d, goal, 10)
+	assert.Empty(t, c.PRs)
+	require.Len(t, c.EarlierPRs, 1)
+	assert.Equal(t, late, c.EarlierPRs[0].TargetID)
+	line := fmt.Sprintf("PRs merged earlier: #41 (target #%d)", late)
+	assert.Equal(t, line, c.Render(), "never «nothing changed»: this may be the news")
+
+	prState(t, d, wb, "pr:42", "merged", digestSince.Add(time.Hour))
+	c = readDigest(t, d, goal, 10)
+	require.Len(t, c.PRs, 1)
+	assert.Equal(t, fresh, c.PRs[0].TargetID)
+	assert.Contains(t, c.Render(), "#42 merged")
+	assert.Contains(t, c.Render(), line)
+
+	tx, err := d.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	hashed, err := goalMergedPRs(context.Background(), tx, goal)
+	require.NoError(t, err)
+	assert.Len(t, hashed, len(c.PRs)+len(c.EarlierPRs), "every merge the hash counts")
+}
+
+// Earlier merges have a limit of their own, newest first; the rest are counted.
+func TestReadCheckinDigest_EarlierMergesAreCapped(t *testing.T) {
+	d, wb := board(t)
+	goal := newTarget(t, d, wb, 0)
+	for i := range earlierMergesLimit + 2 {
+		task := newTarget(t, d, wb, goal)
+		exec(t, d, `UPDATE targets SET pr = ? WHERE id = ?`, fmt.Sprint(100+i), task)
+		prState(t, d, wb, fmt.Sprintf("pr:%d", 100+i), "merged", digestSince.Add(time.Duration(i-1000)*time.Minute))
+	}
+	forgetCreation(t, d)
+	c := readDigest(t, d, goal, 1)
+	require.Len(t, c.EarlierPRs, earlierMergesLimit)
+	assert.Equal(t, fmt.Sprint(100+earlierMergesLimit+1), c.EarlierPRs[0].PR)
+	assert.Equal(t, 2, c.MoreEarlierPRs)
+	assert.Contains(t, c.Render(), "… and 2 more")
 }
 
 func TestReadCheckinDigest_BoundarySecondCounts(t *testing.T) {
