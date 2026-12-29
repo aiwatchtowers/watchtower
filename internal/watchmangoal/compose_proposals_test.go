@@ -2,9 +2,11 @@ package watchmangoal
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -77,4 +79,33 @@ func TestWatchmanCompose_NoProposals(t *testing.T) {
 	_, prompt, _, _, err := Compose(context.Background(), e.d, e.b.ConversationID, "t1", "Hi", 0, false, false, nil, nil, t.Logf)
 	require.NoError(t, err)
 	assert.Contains(t, prompt, `"proposals":[]`)
+}
+
+// TestWatchmanCompose_LinesSayWhatBecameOfThem: a queued line is told apart
+// from a delivered one, with what it waits for (#1483).
+func TestWatchmanCompose_LinesSayWhatBecameOfThem(t *testing.T) {
+	e := newChatEnv(t)
+	insert := func(goal int64) int64 {
+		id, err := e.d.InsertSessionMessage(t.Context(), db.SessionMessage{WorkbenchID: e.wb, Kind: "message", Text: "secret words",
+			GoalTargetID: sql.NullInt64{Int64: goal, Valid: true}, GoalArmed: true})
+		require.NoError(t, err)
+		return id
+	}
+	failed, delivered, waiting := insert(e.target), insert(e.target), insert(e.target)
+	insert(e.target + 1000) // another goal's
+	require.NoError(t, e.d.FailQueuedSessionMessage(t.Context(), failed, "left_goal"))
+	require.NoError(t, e.d.SettleSessionMessage(t.Context(), delivered, db.SessionMessageDelivered, "", time.Now()))
+	_, err := e.d.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, client_key) VALUES (?, 'assistant', 'n', 1, ?)`,
+		e.b.ConversationID, db.WatchmanLineChatKey(waiting, "held:prompt_has_text"))
+	require.NoError(t, err)
+
+	system, user, data := composed(t, e.d, e.b.ConversationID, "t1", "Did it arrive?", true)
+	require.Len(t, data.Lines, 3)
+	assert.Equal(t, []int64{failed, delivered, waiting}, []int64{data.Lines[0].MessageID, data.Lines[1].MessageID, data.Lines[2].MessageID})
+	assert.Equal(t, "left_goal", data.Lines[0].Reason)
+	assert.Equal(t, "delivered", data.Lines[1].State)
+	assert.Equal(t, "queued", data.Lines[2].State)
+	assert.Equal(t, "prompt_has_text", data.Lines[2].WaitingFor)
+	assert.NotContains(t, user, "secret words")
+	assert.Contains(t, system, "say queued, never sent or received")
 }

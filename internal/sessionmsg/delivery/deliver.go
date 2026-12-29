@@ -193,7 +193,8 @@ func (d *Deliverer) Start(ctx context.Context) error {
 }
 
 // Tick delivers what may go of the queue, then clears the prompt flag of
-// typed messages whose text left the prompt.
+// typed messages whose text left the prompt and tells each goal's chat what
+// became of its lines.
 func (d *Deliverer) Tick(ctx context.Context) {
 	d.init()
 	if ctx.Err() != nil {
@@ -255,6 +256,7 @@ func (d *Deliverer) Tick(ctx context.Context) {
 		return
 	}
 	d.clearPromptFlags(ctx, runs)
+	d.noteGoalLines(ctx)
 }
 
 // goesNative: m may go through the receiver's own channel (#3436): a peer's

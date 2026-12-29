@@ -299,6 +299,13 @@ func WatchmanItemChatKey(itemID int64) string {
 	return fmt.Sprintf("%sitem:%d", WatchmanChatKeyPrefix, itemID)
 }
 
+// WatchmanLineChatKey is the client_key of the goal chat's note that queued
+// line messageID (session_messages) reached stage: "held:<hold>", "failed",
+// "typed" or "delivered".
+func WatchmanLineChatKey(messageID int64, stage string) string {
+	return fmt.Sprintf("%sline:%d:%s", WatchmanChatKeyPrefix, messageID, stage)
+}
+
 // CheckinTriggerText is the text of a Watchman check-in's trigger row: the
 // owner message the check-in's reply answers (#3048 §3).
 const CheckinTriggerText = "Плановая проверка"
