@@ -160,7 +160,9 @@ jobs:
               - 'Makefile'
               - '.github/workflows/ci.yml'
               - 'scripts/**'
-              - 'docs/guide/reference/keyboard-shortcuts.md'
+              # the "?" card's questions name guide sections (ScreenHelpTests), and the
+              # shortcuts page is compared with the catalog
+              - 'docs/guide/**'
               - 'docs/mdm/site.json'
               - 'cmd/testdata/**'
               - 'internal/{agentreport,aiconsent,asks,automations,automations/blocks,automations/builtin,chat,chatengine,chatstore,coach,codewalk,companybundle,config,connectwire,db,dbkey,ideas,inbox,inboxfeed,instructions,jira,localonly,localsetup,notify,orchestrator,planusage,policy,purge,reviewdiff,sessionhost,sessionstart,sessionstate,skills,slackapp,slackconnect,slackmode,specreview,tools,watchman,watchmangoal}/testdata/**'
