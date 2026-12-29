@@ -102,7 +102,10 @@ type HandOverRequest struct {
 type HandOverResult struct {
 	TargetID      int64
 	TargetCreated bool
-	Goal          Goal
+	// Adopted: the session's own top-level targets moved under a created
+	// target, by id. Take back leaves them there.
+	Adopted []int64
+	Goal    Goal
 	// TurnedOn: the first hand-over of the workbench. The caller wakes the
 	// learner when Watchman is set.
 	TurnedOn TurnedOn
@@ -315,7 +318,7 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 		if res.TurnedOn, err = plan.WriteTx(tx, now); err != nil {
 			return err
 		}
-		if res.TargetID, res.TargetCreated, err = handOverTarget(deps.DB, tx, s, r); err != nil {
+		if res.TargetID, res.TargetCreated, res.Adopted, err = handOverTarget(deps.DB, tx, s, r); err != nil {
 			return err
 		}
 		if res.Goal, err = SetTx(tx, SetRequest{TargetID: res.TargetID, Goal: r.Goal, Criteria: r.Criteria, By: by.updatedBy,
@@ -455,18 +458,35 @@ func stillArmed(tx *sql.Tx, sessionID int64, a db.WatchmanSessionArming) error {
 }
 
 // handOverTarget is the target the goal goes on; the session is bound to it.
-func handOverTarget(d *db.DB, tx *sql.Tx, s session, r HandOverRequest) (id int64, created bool, err error) {
+// One made here takes the session's own top-level targets under it (adopted),
+// so the goal shows the work the session already has.
+func handOverTarget(d *db.DB, tx *sql.Tx, s session, r HandOverRequest) (id int64, created bool, adopted []int64, err error) {
 	if r.TargetID != s.target.Int64 { // an unbound session reads as 0
-		return 0, false, ErrStale
+		return 0, false, nil, ErrStale
 	}
 	if s.target.Valid {
-		return s.target.Int64, false, nil
+		return s.target.Int64, false, nil, nil
+	}
+	// Read before the new target exists: the binding below links it to the
+	// session with a status, which would make it one of its own.
+	adopted, err = db.SessionAdoptableTargetsTx(tx, r.SessionID, s.workbench)
+	if err != nil {
+		return 0, false, nil, err
 	}
 	ids, err := d.CreateWorkbenchTargetsTx(tx, s.workbench, db.ActorOwner, []db.WorkbenchTargetInput{{Title: strings.TrimSpace(r.Goal), FolderID: s.folderID}})
 	if err != nil {
-		return 0, false, fmt.Errorf("making a target from the goal: %w", err)
+		return 0, false, nil, fmt.Errorf("making a target from the goal: %w", err)
 	}
-	return ids[0], true, db.SetSessionTargetTx(tx, r.SessionID, sql.NullInt64{Int64: ids[0], Valid: true})
+	goal := sql.NullInt64{Int64: ids[0], Valid: true}
+	if err := db.SetSessionTargetTx(tx, r.SessionID, goal); err != nil {
+		return 0, false, nil, err
+	}
+	for _, own := range adopted {
+		if err := d.MoveWorkbenchTargetTx(tx, s.workbench, own, goal); err != nil {
+			return 0, false, nil, fmt.Errorf("moving target %d under the goal: %w", own, err)
+		}
+	}
+	return ids[0], true, adopted, nil
 }
 
 // Querier is a *db.DB or a *sql.Tx.

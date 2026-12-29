@@ -86,6 +86,23 @@ func TestCreateTargetsStoresTheCallersFolder(t *testing.T) {
 	}
 }
 
+// The hand-over adopts what the session wrote a status to (Watchman live
+// hand-over, 1.1): a target counts from its creation, with no later write.
+func TestCreateTargets_LinksTheSessionWithStatus(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	session := seedTerminalSession(t, fx.d, fx.a)
+	reg := askRegistry(t, fx.d, strconv.FormatInt(session, 10))
+	ids := createdIDs(t, mustApply(t, reg, fx.a, "create_targets",
+		`{"items":[{"text":"Plan","key":"plan"},{"text":"Step","parent_key":"plan"}],"reason":"plan"}`))
+	require.Len(t, ids, 2)
+	for _, id := range ids {
+		var stamped bool
+		require.NoError(t, fx.d.QueryRow(`SELECT status_at IS NOT NULL FROM terminal_session_targets
+			WHERE session_id = ? AND target_id = ?`, session, id).Scan(&stamped))
+		assert.True(t, stamped, "target %d", id)
+	}
+}
+
 func TestUpdateTargetFolderByName(t *testing.T) {
 	fx := newWorkbenchFixture(t)
 	hub := addBenchFolder(t, fx.d, fx.a, "hub")
