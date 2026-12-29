@@ -25,7 +25,7 @@ var WatchmanProjectSettingKeys = map[string][]string{
 	"review_design": {"me", "watchman"},
 	"review_spec":   {"me", "watchman"},
 	"review_plan":   {"me", "watchman"},
-	"checkin_every": {"off", "6h", "4h", "3h", "2h", "1h"},
+	"checkin_every": {"off", "6h", "4h", "3h", "2h", "1h", "30m", "15m"},
 	// How many sessions of one goal run at once (WatchmanParallelSessions).
 	"parallel_sessions": {"1", "2", "3", "4", "5", "6"},
 }
@@ -51,14 +51,14 @@ var (
 
 // watchmanProjectSettingDefault is each key's value when its row is missing:
 // auto_merge all (D5), every review Watchman's (C7), today's behaviour, and
-// a check-in every 2h (#3048 D1), and three sessions of a goal at once
-// (spec 2026-12-29-watchman-manager-design.md §4.1, D13).
+// a check-in every 30m (spec 2026-12-29-watchman-manager-design.md §2.3, D11)
+// and three sessions of a goal at once (§4.1, D13 there).
 var watchmanProjectSettingDefault = map[string]string{
 	"auto_merge":        "all",
 	"review_design":     "watchman",
 	"review_spec":       "watchman",
 	"review_plan":       "watchman",
-	"checkin_every":     "2h",
+	"checkin_every":     "30m",
 	"parallel_sessions": "3",
 }
 

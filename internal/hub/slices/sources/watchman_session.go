@@ -96,8 +96,8 @@ type watchmanSessionPayload struct {
 	Instruction string          `json:"instruction,omitempty"`
 	Goal        *watchmanGoal   `json:"goal,omitempty"`
 	Merging     watchmanMerging `json:"merging"`
-	// CheckinEvery is the project's check-in interval: off, 6h, 4h, 3h, 2h
-	// or 1h (2h until it saves its own).
+	// CheckinEvery is the project's check-in interval: off, 6h, 4h, 3h, 2h,
+	// 1h, 30m or 15m (30m until it saves its own).
 	CheckinEvery string `json:"checkin_every"`
 	// ParallelSessions is how many sessions of one goal may run when Watchman
 	// starts another: 1 to 6 (3 until the project saves its own).

@@ -52,7 +52,7 @@ func TestWatchmanSettings_JSONKeysPinned(t *testing.T) {
 	out, err := settingsCLI(t, "settings", "get", "--workbench", wb, "--json")
 	require.NoError(t, err, out)
 	assert.Equal(t, []string{"armed", "auto_merge", "checkin_every", "last_saved", "learning_line", "parallel_sessions", "pre_fill", "review_pre_fill", "reviews", "sources", "workbench_id"}, jsonKeys(t, out))
-	assert.JSONEq(t, `{"workbench_id":`+wb+`,"auto_merge":"all","checkin_every":"2h","parallel_sessions":"3",
+	assert.JSONEq(t, `{"workbench_id":`+wb+`,"auto_merge":"all","checkin_every":"30m","parallel_sessions":"3",
 		"sources":{"auto_merge":"default","review_design":"default","review_spec":"default","review_plan":"default","checkin_every":"default","parallel_sessions":"default"},
 		"last_saved":{"auto_merge":"","review_design":"","review_spec":"","review_plan":""},
 		"armed":false,"learning_line":"Not learning on this project yet","pre_fill":{"auto_merge":"umbrella",
@@ -74,7 +74,7 @@ func TestWatchmanSettings_JSONKeysPinned(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal([]byte(out), &got))
 	assert.Equal(t, "off", got.AutoMerge)
-	assert.Equal(t, "2h", got.CheckinEvery)
+	assert.Equal(t, "30m", got.CheckinEvery)
 	assert.Equal(t, map[string]string{"auto_merge": "project", "review_design": "default", "review_spec": "default", "review_plan": "project", "checkin_every": "default", "parallel_sessions": "default"}, got.Sources)
 	assert.Equal(t, map[string]string{"auto_merge": "off", "review_design": "", "review_spec": "", "review_plan": "me"}, got.LastSaved)
 	assert.Equal(t, map[string]string{"design": "watchman", "spec": "watchman", "plan": "me"}, got.Reviews)
@@ -462,5 +462,5 @@ func TestWatchmanSettingsSet_ValueHelpNamesCheckinEvery(t *testing.T) {
 	set, _, err := watchmanCmd.Find([]string{"settings", "set"})
 	require.NoError(t, err)
 	usage := set.Flags().Lookup("value").Usage
-	assert.Contains(t, usage, "checkin_every: off, 6h, 4h, 3h, 2h or 1h")
+	assert.Contains(t, usage, "checkin_every: off, 6h, 4h, 3h, 2h, 1h, 30m or 15m")
 }

@@ -1,0 +1,211 @@
+package cmd
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+
+	"watchtower/internal/db"
+	"watchtower/internal/gitbin"
+	"watchtower/internal/watchmanact"
+	"watchtower/internal/watchmangoal"
+)
+
+// The limits of one read of a digest.
+const (
+	checkinGitTimeout = 10 * time.Second
+	checkinPRTimeout  = 15 * time.Second
+)
+
+// checkinPR is what a digest takes of a branch's PR.
+type checkinPR struct {
+	State    string // open, merged, closed, as the reader words it
+	CI       string // the summary of its checks
+	Review   string // the review decision
+	Comments int    // of the conversation and of the lines together
+}
+
+func (p checkinPR) line() string {
+	return fmt.Sprintf("%s|%s|%s|%d", p.State, p.CI, p.Review, p.Comments)
+}
+
+// checkinPRReader reads the PR of branch from the checkout dir; nil without an
+// error = the branch has none.
+type checkinPRReader func(ctx context.Context, dir, branch string) (*checkinPR, error)
+
+// errCheckinPRNotWired is readCheckinPR's answer until it reads a PR.
+var errCheckinPRNotWired = errors.New("reading a PR for the check-in digest is not wired yet")
+
+// readCheckinPR is the daemon's checkinPRReader.
+//
+// TODO(watchman-manager Task 3): the one adapter to wire when the branch with
+// watchmanact.ReadPRWork is merged: call it with watchmanact.GroupRun, dir and
+// branch; a nil PRWork is a nil checkinPR; State, CI, ReviewDecision and
+// CommentCount are the four fields; and a LineCommentsErr is returned as the
+// error, because the count is then short and would look like a change. Until
+// then every read fails, which the digest takes as a gh that did not answer.
+func readCheckinPR(context.Context, string, string) (*checkinPR, error) {
+	return nil, errCheckinPRNotWired
+}
+
+// checkinHead is where a session's branch stands. An empty head is a session
+// without one to read: its folder is gone or is no repository, or the
+// repository has no commit.
+type checkinHead struct{ dir, branch, head string }
+
+// checkinDigest is the digest of what a check-in of goal targetID would read
+// at now: its data block without anything that only gets older
+// (watchmangoal.CheckinDigestData), and for each armed session its branch's
+// HEAD commit and its PR line. Two equal digests mean that nothing happened in
+// between.
+//
+// A gh that fails is no change: the last line read of that session counts,
+// from watchman_goals.checkin_pr_seen, and without one it is as if there were
+// no PR. After a gh that ran out of its time the other PRs are not asked for:
+// one hang must not take the slot's lease. Any other failure is the error, and
+// the caller then runs the turn: a missing digest never means "nothing new".
+//
+// It is the only writer of checkin_pr_seen (who wins a race:
+// SetWatchmanCheckinPRSeen); checkin_digest is the caller's to store, under its
+// claim (SetWatchmanCheckinDigest). git and gh run outside any transaction.
+func checkinDigest(ctx context.Context, d *db.DB, h checkinHost, targetID int64, now time.Time) (string, error) {
+	data, sessions, err := watchmangoal.CheckinDigestData(ctx, d, targetID, now)
+	if err != nil {
+		return "", err
+	}
+	last, stored, err := d.WatchmanCheckinPRSeen(ctx, targetID)
+	if err != nil {
+		return "", err
+	}
+	type sessionPart struct {
+		ID   int64  `json:"id"`
+		Head string `json:"head"`
+		PR   string `json:"pr"`
+	}
+	parts := make([]sessionPart, 0, len(sessions))
+	seen := map[int64]string{} // of the sessions armed now only
+	hung := false
+	for _, id := range sessions {
+		at, err := readCheckinHead(ctx, d, id)
+		if err != nil {
+			return "", fmt.Errorf("reading the branch of session %d: %w", id, err)
+		}
+		part := sessionPart{ID: id, Head: at.head, PR: last[id]}
+		switch {
+		case at.branch == "":
+			part.PR = ""
+		case !hung:
+			pr, timedOut, err := readCheckinPRLimited(ctx, h.pr, at)
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			switch {
+			case err != nil:
+				hung = timedOut
+				// Ids only: gh's text may quote the repository.
+				h.logf("watchman check-in: goal %d: the PR of session %d was not read, its last reading counts", targetID, id)
+			case pr == nil:
+				part.PR = ""
+			default:
+				part.PR = pr.line()
+			}
+		}
+		if part.PR != "" {
+			seen[id] = part.PR
+		}
+		parts = append(parts, part)
+	}
+	if err := d.SetWatchmanCheckinPRSeen(ctx, targetID, stored, seen); err != nil {
+		return "", err
+	}
+	body, err := json.Marshal(struct {
+		Data     json.RawMessage `json:"data"`
+		Sessions []sessionPart   `json:"sessions"`
+	}{data, parts})
+	if err != nil {
+		return "", fmt.Errorf("encoding the digest of goal %d: %w", targetID, err)
+	}
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// readCheckinPRLimited is one PR read under its limit; timedOut says it was
+// the limit that ended it.
+func readCheckinPRLimited(ctx context.Context, read checkinPRReader, at checkinHead) (pr *checkinPR, timedOut bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, checkinPRTimeout)
+	defer cancel()
+	pr, err = read(ctx, at.dir, at.branch)
+	return pr, errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded), err
+}
+
+// readCheckinHead finds session id's branch and its HEAD commit: in its own
+// folder, or, once its worktree is removed, that worktree's branch in the
+// workbench folder it was started for.
+func readCheckinHead(ctx context.Context, d *db.DB, id int64) (checkinHead, error) {
+	s, err := d.GetTerminalSession(id)
+	if err != nil {
+		return checkinHead{}, err
+	}
+	there, err := isRepositoryFolder(s.FolderPath)
+	if err != nil {
+		return checkinHead{}, err
+	}
+	if there {
+		branch, err := checkinGit(ctx, s.FolderPath, "symbolic-ref", "--quiet", "--short", "HEAD")
+		if err != nil {
+			return checkinHead{}, err
+		}
+		if branch == "" { // a detached HEAD
+			branch = s.WorktreeBranch.String
+		}
+		head, err := checkinGit(ctx, s.FolderPath, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+		return checkinHead{dir: s.FolderPath, branch: branch, head: head}, err
+	}
+	branch := s.WorktreeBranch.String
+	if branch == "" {
+		return checkinHead{}, nil
+	}
+	folder, _, err := d.SessionFolderPath(ctx, id)
+	if err != nil {
+		return checkinHead{}, err
+	}
+	if there, err = isRepositoryFolder(folder); err != nil || !there {
+		return checkinHead{}, err
+	}
+	head, err := checkinGit(ctx, folder, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch+"^{commit}")
+	return checkinHead{dir: folder, branch: branch, head: head}, err
+}
+
+// isRepositoryFolder says that folder is there and inside a git repository.
+func isRepositoryFolder(folder string) (bool, error) {
+	if _, err := os.Stat(folder); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	return gitbin.InsideRepository(folder), nil
+}
+
+// checkinGit is one git read under its limit, in its own process group. ""
+// is git's quiet "no such ref" (exit 1).
+func checkinGit(ctx context.Context, dir string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(gitbin.WithProcessGroup(ctx), checkinGitTimeout)
+	defer cancel()
+	out, err := watchmanact.GitRead(ctx, dir, "git", args...)
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("git %s: %w", args[0], err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}

@@ -16,8 +16,8 @@ type WatchmanSettingsSetRequest struct {
 	Value *string `json:"value,omitempty"`
 	// Settings saves several settings at once, by key (review_design,
 	// review_spec, review_plan: me, watchman; checkin_every: off, 6h, 4h, 3h,
-	// 2h, 1h; parallel_sessions: 1 to 6); "" goes back to the default, as
-	// Value. A key given here and in Key is refused.
+	// 2h, 1h, 30m, 15m; parallel_sessions: 1 to 6); "" goes back to the
+	// default, as Value. A key given here and in Key is refused.
 	Settings map[string]string `json:"settings,omitempty"`
 	// Goal is the project goal: missing leaves it, "" deletes it.
 	Goal *string `json:"goal,omitempty"`

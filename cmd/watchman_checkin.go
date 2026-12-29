@@ -50,6 +50,7 @@ type checkinHost struct {
 	withTools func() bool
 	now       func() time.Time
 	logf      func(format string, args ...any)
+	pr        checkinPRReader // for checkinDigest
 }
 
 // checkinOwnerAskFence opens the reply's owner-ask block (§5).
@@ -538,6 +539,7 @@ func watchmanCheckinDeps(cfg *config.Config, database *db.DB) daemon.CheckinDeps
 		withTools: func() bool { return providers.RunsChild(provider()) },
 		now:       time.Now,
 		logf:      log.Printf,
+		pr:        readCheckinPR,
 	}
 	return daemon.CheckinDeps{
 		Run: func(ctx context.Context, c db.WatchmanCheckinClaim) (daemon.CheckinResult, error) {

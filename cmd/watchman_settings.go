@@ -54,8 +54,8 @@ func init() {
 		Long: "--key auto_merge --value off|umbrella|all says what Watchman merges by itself: nothing, tasks into their\n" +
 			"umbrella branch, or everything; --key auto_merge --inherit goes back to the default (all). --set KEY=VALUE\n" +
 			"(repeatable) saves one setting more: review_design, review_spec and review_plan say who approves the design, the\n" +
-			"spec and the plan (me or watchman); checkin_every says how often Watchman reports on a goal (off, 6h, 4h, 3h, 2h\n" +
-			"or 1h; 2h by default); parallel_sessions says how many sessions of one goal may run when Watchman starts another\n" +
+			"spec and the plan (me or watchman); checkin_every says how often Watchman reports on a goal (off, 6h, 4h, 3h, 2h,\n" +
+			"1h, 30m or 15m; 30m by default); parallel_sessions says how many sessions of one goal may run when Watchman starts another\n" +
 			"(1 to 6; 3 by default; running sessions are never stopped by it). --goal TEXT saves the project goal (an empty one clears it, over 2000\n" +
 			"characters it is clipped); without --goal it stays. All are saved together or not at all. Prints what each was\n" +
 			"before. --if-unset saves each value only while the workbench has none of its own for that setting, and says what\n" +
@@ -65,7 +65,7 @@ func init() {
 	}
 	set.Flags().Int64Var(&watchmanSettingsSetFlagBench, "workbench", 0, "workbench id")
 	set.Flags().StringVar(&watchmanSettingsSetFlagKey, "key", "", "the setting (auto_merge, review_design, review_spec, review_plan, checkin_every or parallel_sessions)")
-	set.Flags().StringVar(&watchmanSettingsSetFlagValue, "value", "", "its value (auto_merge: off, umbrella or all; review_*: me or watchman; checkin_every: off, 6h, 4h, 3h, 2h or 1h; parallel_sessions: 1 to 6)")
+	set.Flags().StringVar(&watchmanSettingsSetFlagValue, "value", "", "its value (auto_merge: off, umbrella or all; review_*: me or watchman; checkin_every: off, 6h, 4h, 3h, 2h, 1h, 30m or 15m; parallel_sessions: 1 to 6)")
 	set.Flags().BoolVar(&watchmanSettingsSetFlagInherit, "inherit", false, "go back to the default")
 	set.Flags().BoolVar(&watchmanSettingsSetFlagIfUnset, "if-unset", false, "save each value only while the workbench has none of its own")
 	set.Flags().StringArrayVar(&watchmanSettingsSetFlagSet, "set", nil, "a setting as KEY=VALUE (repeatable)")
@@ -92,7 +92,7 @@ func init() {
 type watchmanSettingsJSON struct {
 	WorkbenchID      int64             `json:"workbench_id"`
 	AutoMerge        string            `json:"auto_merge"`
-	CheckinEvery     string            `json:"checkin_every"`     // off, 1h, 2h, 3h, 4h or 6h
+	CheckinEvery     string            `json:"checkin_every"`     // off, 15m, 30m, 1h, 2h, 3h, 4h or 6h
 	ParallelSessions string            `json:"parallel_sessions"` // 1 to 6
 	Sources          map[string]string `json:"sources"`           // by key: project | default
 	LastSaved        map[string]string `json:"last_saved"`        // by key; "" = no project saved one yet
