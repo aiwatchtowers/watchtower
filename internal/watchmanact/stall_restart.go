@@ -195,6 +195,7 @@ func (t *Twin) reconcileRestart(ctx context.Context, s db.ArmedSession, live ask
 		return false
 	}
 	if st == nil || st.LastDelivery != stallRestarting {
+		t.memo(s.SessionID).restartFailing = time.Time{}
 		return false
 	}
 	claim, err := t.d.DB.WatchmanRestartClaimFor(s.SessionID, st.StoppedAt)
@@ -218,6 +219,7 @@ func (t *Twin) reconcileRestart(ctx context.Context, s db.ArmedSession, live ask
 		return true
 	}
 	if hostOK && !live.Exited { // no claim: the stop may not have happened
+		t.memo(s.SessionID).restartFailing = time.Time{}
 		return false
 	}
 	if !t.aiAllowed() {
@@ -225,7 +227,7 @@ func (t *Twin) reconcileRestart(ctx context.Context, s db.ArmedSession, live ask
 	}
 	place, err := t.restartReq(ctx, s)
 	if err != nil {
-		log.Printf("watchman stall: session %d: %v", s.SessionID, err)
+		t.deferReplacement(s, st, err, now)
 		return true
 	}
 	t.startReplacement(ctx, s, st, now, place)
@@ -236,13 +238,16 @@ func (t *Twin) reconcileRestart(ctx context.Context, s db.ArmedSession, live ask
 // settles the restart; a start that did not happen parks s's stall at once,
 // so the stopped agent has its card. Two failures defer without parking,
 // the restart marker kept for reconcileRestart's next tick: the carried
-// asks' read failing (before the start) and errStartStale.
+// asks' read failing (before the start, and only for a time:
+// deferReplacement) and errStartStale (another start under way, a target
+// moved meanwhile).
 func (t *Twin) startReplacement(ctx context.Context, s db.ArmedSession, st *db.WatchmanStallRow, now time.Time, req StartReq) {
 	brief, err := t.restartBrief(ctx, s, req.Dir)
-	if err != nil { // the marker stays: reconcileRestart starts it next tick
-		log.Printf("watchman stall: session %d: replacement deferred: %v", s.SessionID, err)
+	if err != nil {
+		t.deferReplacement(s, st, err, now)
 		return
 	}
+	t.memo(s.SessionID).restartFailing = time.Time{}
 	req.Brief = brief
 	started, sid, err := t.startForTarget(ctx, req)
 	if errors.Is(err, errStartStale) { // the marker stays: reconcileRestart starts it next tick
@@ -250,15 +255,7 @@ func (t *Twin) startReplacement(ctx context.Context, s db.ArmedSession, st *db.W
 		return
 	}
 	if !started {
-		// The card keeps the error whole; the log line its Error() form,
-		// which fingerprints git's words (FILES-01).
-		why, logged := "it was not started", "it was not started"
-		if err != nil {
-			why, logged = logredact.Full(err), err.Error()
-		}
-		st.LastDelivery = ""
-		const failed = "The agent stalled and the restart failed: "
-		t.parkStallLogged(s, st, watchman.Clip(failed+why, errorTextLimit), failed+logged, now)
+		t.parkRestart(s, st, err, now)
 		return
 	}
 	if err != nil { // started, only its record failed: the replacement runs
@@ -269,6 +266,37 @@ func (t *Twin) startReplacement(ctx context.Context, s db.ArmedSession, st *db.W
 		return
 	}
 	t.completeRestart(s, sid, now)
+}
+
+// deferReplacement keeps the owed restart of the stopped s for the next tick:
+// its replacement could not be prepared (err). The marker holds the session's
+// place and its checkout, so this does not go on for ever: once every tick of
+// db.WatchmanStartInFlight failed so, the stall parks with the reason. The
+// time is kept in memory; a daemon restart counts it anew.
+func (t *Twin) deferReplacement(s db.ArmedSession, st *db.WatchmanStallRow, err error, now time.Time) {
+	memo := t.memo(s.SessionID)
+	if memo.restartFailing.IsZero() {
+		memo.restartFailing = now
+	}
+	if now.Sub(memo.restartFailing) >= db.WatchmanStartInFlight {
+		t.parkRestart(s, st, err, now)
+		return
+	}
+	log.Printf("watchman stall: session %d: replacement deferred: %v", s.SessionID, err)
+}
+
+// parkRestart parks the stall of the stopped s: its replacement did not
+// start, for err (nil: the start path refused it). The card keeps the error
+// whole; the log line its Error() form, which fingerprints git's words
+// (FILES-01).
+func (t *Twin) parkRestart(s db.ArmedSession, st *db.WatchmanStallRow, err error, now time.Time) {
+	why, logged := "it was not started", "it was not started"
+	if err != nil {
+		why, logged = logredact.Full(err), err.Error()
+	}
+	st.LastDelivery = ""
+	const failed = "The agent stalled and the restart failed: "
+	t.parkStallLogged(s, st, watchman.Clip(failed+why, errorTextLimit), failed+logged, now)
 }
 
 // completeRestart settles the restart in one transaction (the marker stays

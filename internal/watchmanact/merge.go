@@ -1334,17 +1334,17 @@ func (j *job) waitFix(ctx context.Context, p mergePlace) {
 	}
 	if j.now().Sub(asked) >= fixWaitMax && !awaits {
 		reason := j.it.FixReason
-		if strings.HasPrefix(j.it.Error, placeCardPrefix) {
-			reason = j.it.Error // the latest retry could not make its place
+		if isFixWait(j.it.Error) {
+			reason = j.it.Error // the latest retry had no place, or a session held it
 		}
 		j.park(ctx, fixParkPrefix+reason)
 		return
 	}
 	// A fix session whose start failed is tried again (the start path spaces
 	// the tries and ends them on the third failure). The latest retry's
-	// place error is kept in the item's error for the park above (fix_reason
-	// stays the prompt, fix_requested_at the deadline); a retry that got
-	// past its place drops it.
+	// place error, or the session that held its checkout, is kept in the
+	// item's error for the park above (fix_reason stays the prompt,
+	// fix_requested_at the deadline); a retry that got past its place drops it.
 	errText := j.it.Error
 	if j.it.TargetID != 0 {
 		n, _, _, err := j.t.d.DB.WatchmanFailedStarts(j.it.TargetID, db.WatchmanStartFix, j.it.ID, j.now().Add(-startWindow))
@@ -1360,12 +1360,8 @@ func (j *job) waitFix(ctx context.Context, p mergePlace) {
 			if err != nil {
 				log.Printf("watchman twin: item %d: %v", j.it.ID, err)
 			}
-			switch {
-			case isMergeMark(errText):
-			case errors.Is(err, errPlaceDeferred):
-				errText = placeCard(p.branch, err)
-			case strings.HasPrefix(errText, placeCardPrefix):
-				errText = ""
+			if wait := fixWaitText(p.branch, err); !isMergeMark(errText) && (wait != "" || isFixWait(errText)) {
+				errText = wait
 			}
 		}
 	}
@@ -1441,9 +1437,10 @@ func (t *Twin) requestFix(ctx context.Context, j *job, p mergePlace, reason, hea
 		}
 	}
 	// Without a start, a refusal on earlier passes ends like a wait that never
-	// saw a push — naming the place error when the last refusal was one.
+	// saw a push — naming the place error, or the session in the fix's
+	// checkout, when the last refusal was one.
 	if !delivered && j.it.FixRequestedAt != nil && j.now().Sub(since) >= fixWaitMax && !awaits {
-		if strings.HasPrefix(j.it.FixReason, placeCardPrefix) {
+		if isFixWait(j.it.FixReason) {
 			reason = j.it.FixReason
 		}
 		j.park(ctx, fixParkPrefix+reason)
@@ -1623,12 +1620,13 @@ func (t *Twin) fixStartReady(ctx context.Context, j *job, p mergePlace, reason s
 		return true
 	case errors.Is(err, errStartUnwanted):
 		return false
-	case errors.Is(err, errPlaceDeferred):
+	case fixWaitText(p.branch, err) != "":
 		// No place on the branch now (the worktree list, the fetch or the
-		// worktree failed): asked again like a refused start, nothing spent;
-		// the refusal's reason is the place error, which the 6 h park shows.
+		// worktree failed), or another session holds the checkout: asked again
+		// like a refused start, nothing spent; the refusal's reason is that
+		// error, which the 6 h park shows.
 		log.Printf("watchman twin: item %d: %v", j.it.ID, err)
-		deferReason = placeCard(p.branch, err)
+		deferReason = fixWaitText(p.branch, err)
 	case err != nil:
 		// A failed start with tries left is retried by waitFix; an error before
 		// any start was claimed is the item's own failure.
@@ -1642,9 +1640,10 @@ func (t *Twin) fixStartReady(ctx context.Context, j *job, p mergePlace, reason s
 	}
 	// Nothing started and nothing failed: the start path settled the item
 	// (cap card, disarm) or refused for now (the goal's live sessions at the
-	// limit, a session in the fix's checkout, a start under way, a default agent nothing guards: that one has its card). A
-	// settled item has no lease left, so the defer writes nothing; a refused
-	// one is asked again, its 6 h counting from the first refusal.
+	// limit, a session in the fix's checkout, a start under way, a default
+	// agent nothing guards: that one has its card). A settled item has no
+	// lease left, so the defer writes nothing; a refused one is asked again,
+	// its 6 h counting from the first refusal.
 	now := j.now()
 	notBefore := now.Add(StartRetryAfter)
 	switch ok, err := t.d.DB.DeferFixStartWatchmanItem(j.it.ID, j.lease, notBefore, deferReason, now, j.it.OwnerMergeAsk, now); {

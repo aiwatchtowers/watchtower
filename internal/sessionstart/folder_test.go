@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -124,6 +125,29 @@ func TestStartDefaultsToTheHomeFolder(t *testing.T) {
 	folder, parent := w.folderOf(id)
 	assert.Equal(t, sql.NullInt64{Int64: home.ID, Valid: true}, folder)
 	assert.False(t, parent.Valid)
+}
+
+// The row's insert links the Watchman claim the start was made for; the
+// outcome stays open. A refused start links nothing.
+func TestStartLinksItsWatchmanClaim(t *testing.T) {
+	w := newWorld(t)
+	now := time.Now().UTC() // the claim's stamp only; nothing waits on it
+	claim, ok, err := w.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: w.target("export"), Cause: db.WatchmanStartFix, StartedAt: now},
+		1, now.Add(-time.Hour))
+	require.NoError(t, err)
+	require.True(t, ok)
+	linked := func() (session int64) {
+		t.Helper()
+		require.NoError(t, w.db.QueryRow(`SELECT session_id FROM watchman_starts WHERE id = ? AND ok = 0 AND failed = 0`, claim).Scan(&session))
+		return session
+	}
+	ctx := db.WithWatchmanStartClaim(context.Background(), claim)
+	_, err = Begin(ctx, w.deps(), handlers.StartRequest{Workbench: w.wb, FolderID: w.addFolder(false).ID})
+	requireRefusal(t, err, CodeNotInstalled)
+	assert.Zero(t, linked())
+	res, err := Begin(ctx, w.deps(), handlers.StartRequest{Workbench: w.wb})
+	require.NoError(t, err)
+	assert.Equal(t, res.SessionID, linked())
 }
 
 // installHome installs Watchtower's hooks in the home folder, as a

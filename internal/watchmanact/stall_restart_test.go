@@ -638,15 +638,65 @@ func TestStall_StopFailsParks(t *testing.T) {
 	require.Empty(t, e.rowOf(e.session).LastDelivery)
 }
 
-func TestStall_StartNotMadeAfterStopParks(t *testing.T) {
+// Another start under the same armed target is under way while the agent is
+// being stopped (it holds the start lock): the restart stays owed with no
+// card, and the next tick makes the one replacement.
+func TestStall_AnotherStartUnderWayKeepsTheRestartOwed(t *testing.T) {
 	e := newRestartEnv(t)
-	// A start for the target already under way in this process: nothing is
-	// started, yet the stopped agent still gets its card.
-	e.twin.targetStarts.Store(e.target, true)
-	e.decide(e.stalledAfterThreePings())
+	e.afterStop = func() { e.twin.targetStarts.Store(e.target, true) }
+	at := e.decide(e.stalledAfterThreePings())
 	require.Len(t, e.stopped(), 1)
-	require.Empty(t, e.placed())
-	require.Equal(t, "The agent stalled and the restart failed: it was not started", e.parkedReason())
+	for i := range 3 { // reconcileRestart meets it too
+		require.Empty(t, e.placed())
+		require.Zero(t, e.stallItemCount(), "nothing is parked")
+		require.Equal(t, stallRestarting, e.rowOf(e.session).LastDelivery, "the marker stays")
+		e.check(at.Add(time.Duration(i+1) * time.Minute))
+	}
+	e.twin.targetStarts.Delete(e.target)
+	e.check(at.Add(4 * time.Minute))
+	e.check(at.Add(5 * time.Minute))
+	require.Len(t, e.placed(), 1, "one replacement")
+	require.Len(t, e.stopped(), 1)
+	require.Zero(t, e.stallItemCount())
+}
+
+// A replacement that cannot be prepared after the stop holds the place for
+// WatchmanStartInFlight at most: then the stall parks with the reason.
+func TestStall_ReplacementNeverPreparedParks(t *testing.T) {
+	for _, c := range []struct {
+		name, reason string
+		spoil        func(e *restartEnv)
+	}{
+		{"the parent is stuck in deletion", "being removed", func(e *restartEnv) {
+			_, err := e.db.Exec(`UPDATE terminal_sessions SET delete_requested_at = ? WHERE id =
+				(SELECT parent_session_id FROM terminal_sessions WHERE id = ?)`, stallT0.Format(time.RFC3339), e.session)
+			e.must(err)
+		}},
+		{"the carried asks cannot be read", "owner_asks", func(e *restartEnv) {
+			_, err := e.db.Exec(`ALTER TABLE owner_asks RENAME TO owner_asks_hidden`)
+			e.must(err)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newRestartEnv(t)
+			e.makeSub()
+			at := e.stalledAfterThreePings()
+			e.markOwed() // stopped; the replacement is owed
+			e.setLive(e.session, false)
+			c.spoil(e)
+			e.check(at)
+			e.check(at.Add(db.WatchmanStartInFlight - time.Second))
+			require.Zero(t, e.stallItemCount(), "still owed")
+			require.Equal(t, stallRestarting, e.rowOf(e.session).LastDelivery)
+
+			e.check(at.Add(db.WatchmanStartInFlight))
+			require.Empty(t, e.placed())
+			require.Contains(t, e.parkedReason(), "The agent stalled and the restart failed: ")
+			require.Contains(t, e.parkedReason(), c.reason)
+			require.Empty(t, e.rowOf(e.session).LastDelivery, "its place is free")
+			require.NotNil(t, e.rowOf(e.session).ParkedAt)
+		})
+	}
 }
 
 // The replacement launched but its claim can never be marked made: the
@@ -849,9 +899,9 @@ func TestStall_DaemonDiesAfterAFailedStartWithNoRowParksAsFailed(t *testing.T) {
 	require.False(t, e.finished(e.session))
 }
 
-// A claim linked to a session with no outcome recorded (not something the
-// start path writes: the link and the outcome are one statement) is not read
-// as a success: the old session is not ended nor its worktree handed over.
+// A claim linked to a session with no outcome recorded (the daemon died
+// during the launch: the row's insert writes the link) is not read as a
+// success: the old session is not ended nor its worktree handed over.
 func TestStall_LinkWithoutAnOutcomeIsNotASuccess(t *testing.T) {
 	e := newRestartEnv(t)
 	at := e.stalledAfterThreePings()
@@ -873,9 +923,9 @@ func TestStall_LinkWithoutAnOutcomeIsNotASuccess(t *testing.T) {
 	require.Nil(t, e.rowOf(linked))
 }
 
-// A failed launch whose outcome cannot be written leaves the claim unlinked
-// (never linked with failed = 0): the stall parks with the failure at once and
-// the old session keeps its worktree.
+// A failed launch whose outcome cannot be written gets no link from the
+// failure's record either: the stall parks with the failure at once and the
+// old session keeps its worktree.
 func TestStall_FailedLaunchIsNeverLinkedWithoutItsFailure(t *testing.T) {
 	e := newRestartEnv(t)
 	_, err := e.db.Exec(`CREATE TRIGGER no_fail BEFORE UPDATE ON watchman_starts BEGIN SELECT RAISE(ABORT, 'no write'); END`)

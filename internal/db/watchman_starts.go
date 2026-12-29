@@ -449,8 +449,7 @@ func watchmanStartOverTx(ctx context.Context, tx *sql.Tx, id int64) (over Watchm
 			EXISTS (SELECT 1 FROM terminal_sessions ts
 				WHERE ts.target_id = wi.target_id AND ts.id <> COALESCE(wi.session_id, 0) AND ts.kind <> 'shell'
 				AND ts.`+NotDeletingSQL+` AND unixepoch(ts.created_at) >= unixepoch(COALESCE(wi.decided_at, wi.created_at))
-				AND NOT (ts.agent_failed_at IS NOT NULL AND ts.agent_failed_at = ts.agent_state_at
-					AND ts.agent_cwd IS NULL AND ts.agent_transcript_path IS NULL))
+				AND NOT (`+watchmanLaunchFailedSQL+`))
 		FROM watchman_items wi LEFT JOIN targets t ON t.id = wi.target_id AND t.project_id = wi.workbench_id
 		WHERE wi.id = ?1`, id, watchmanRefusalKey(WatchmanRefusedHandover, id, "")).
 		Scan(&target, &status, &asked, &refused, &closed, &started)
@@ -604,6 +603,44 @@ func (db *DB) CloseEndedWatchmanFixCards(ctx context.Context) error {
 	return nil
 }
 
+// watchmanLaunchFailedSQL is a terminal_sessions row ts whose latest state is
+// a failed launch's (setLaunchError) with no run behind it: a real run's
+// failed turn left a cwd or a transcript.
+const watchmanLaunchFailedSQL = `ts.agent_failed_at IS NOT NULL AND ts.agent_failed_at IS ts.agent_state_at
+	AND ts.agent_cwd IS NULL AND ts.agent_transcript_path IS NULL`
+
+// watchmanStartClaimKey carries a start's claim to the row it makes.
+type watchmanStartClaimKey struct{}
+
+// WithWatchmanStartClaim marks ctx with the claim (a watchman_starts id) of
+// the session about to be started under it, for LinkWatchmanStartTx.
+func WithWatchmanStartClaim(ctx context.Context, claimID int64) context.Context {
+	return context.WithValue(ctx, watchmanStartClaimKey{}, claimID)
+}
+
+// WatchmanStartClaim is the claim ctx carries, 0 when none.
+func WatchmanStartClaim(ctx context.Context) int64 {
+	id, _ := ctx.Value(watchmanStartClaimKey{}).(int64)
+	return id
+}
+
+// LinkWatchmanStartTx links the claim ctx carries, if any, to the session row
+// just inserted in tx: the two are committed together, so a process that dies
+// during the launch leaves a claim that names its session. It says nothing
+// about the launch: ok or failed is recorded when it is over
+// (MarkWatchmanStartMade, FailWatchmanStart).
+func LinkWatchmanStartTx(ctx context.Context, tx *sql.Tx, sessionID int64) error {
+	claim := WatchmanStartClaim(ctx)
+	if claim == 0 {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE watchman_starts SET session_id = ? WHERE id = ? AND ok = 0 AND failed = 0`,
+		sessionID, claim); err != nil {
+		return fmt.Errorf("linking watchman start %d to session %d: %w", claim, sessionID, err)
+	}
+	return nil
+}
+
 // MarkWatchmanStartMade records the session a claimed start made and ends the
 // refusals of the request that started now (requested as in WatchmanRefusal),
 // in one transaction.
@@ -699,32 +736,41 @@ func (db *DB) ParkWatchmanItemOpen(ctx context.Context, id, targetID int64, reas
 // WatchmanFixSession is an unfinished agent session as a fix start looks at
 // it: where it works, and whether it may be a run of the start itself.
 type WatchmanFixSession struct {
-	ID               int64
-	Folder, AgentCwd string // AgentCwd "" = unknown
-	// Launching: the row is younger than WatchmanStartInFlight and no claim
-	// records its launch as failed, so its run may still be coming. Never the
+	ID     int64
+	Folder string
+	// AgentCwd is where the agent works, "" when unknown: reported before the
+	// current run began, or with no readable run mark or stamp (PROJ-11's rule
+	// for the Desktop). An owed restart keeps it whatever its age: the
+	// replacement starts there (watchmanact.RestartPlace).
+	AgentCwd string
+	// Launching: the row is younger than WatchmanStartInFlight and its launch
+	// is not known to have failed, so its run may still be coming. Never the
 	// item's own session, whose run came long before its review.
 	Launching bool
-	// OwnStart: the row was written while a fix start claimed for the item
-	// was under way, and that claim never got its outcome — the process died.
+	// OwnStart: a fix start claimed for the item made the row
+	// (LinkWatchmanStartTx) and never got its outcome — the process died.
 	OwnStart bool
+	// Restarting: its restart is owed (watchmanRestartOwedSQL), so the
+	// replacement will work in its checkout, whether or not a run is there.
+	Restarting bool
 }
 
 // WatchmanFixSessions are the unfinished agent sessions a fix start for item
 // itemID on targetID may meet: of every workbench and target, sub-sessions
 // included, for any of them may work in the fix's checkout.
 func (db *DB) WatchmanFixSessions(ctx context.Context, targetID, itemID int64, now time.Time) ([]WatchmanFixSession, error) {
-	rows, err := db.QueryContext(ctx, `SELECT ts.id, ts.folder_path, COALESCE(ts.agent_cwd, ''),
+	rows, err := db.QueryContext(ctx, `SELECT ts.id, ts.folder_path,
+			CASE WHEN ts.agent_cwd_at >= `+runStartExpr+` OR `+watchmanRestartOwedSQL()+` THEN COALESCE(ts.agent_cwd, '') ELSE '' END,
 			ts.created_at > ?3 AND ts.created_at <= ?4
 				AND NOT EXISTS (SELECT 1 FROM watchman_starts f WHERE f.session_id = ts.id AND f.failed = 1)
+				AND NOT (`+watchmanLaunchFailedSQL+`)
 				AND NOT EXISTS (SELECT 1 FROM watchman_items i WHERE i.id = ?2 AND i.session_id = ts.id),
 			EXISTS (SELECT 1 FROM watchman_starts w WHERE w.target_id = ?1 AND w.item_id = ?2 AND w.item_id != 0 AND w.cause = 'fix'
-				AND w.ok = 0 AND w.failed = 0 AND ts.target_id = w.target_id AND ts.created_at >= w.started_at
-				AND ts.created_at <= strftime('%Y-%m-%dT%H:%M:%SZ', w.started_at, ?5))
+				AND w.ok = 0 AND w.failed = 0 AND w.session_id = ts.id),
+			`+watchmanRestartOwedSQL()+`
 		FROM terminal_sessions ts
 		WHERE ts.finished_at IS NULL AND ts.kind <> 'shell' AND ts.`+NotDeletingSQL+`
-		ORDER BY ts.id`, targetID, itemID, wmTime(now.Add(-WatchmanStartInFlight)), wmTime(now),
-		fmt.Sprintf("+%d seconds", int(WatchmanStartInFlight.Seconds())))
+		ORDER BY ts.id`, targetID, itemID, wmTime(now.Add(-WatchmanStartInFlight)), wmTime(now))
 	if err != nil {
 		return nil, fmt.Errorf("reading the sessions a fix on target %d may meet: %w", targetID, err)
 	}
@@ -732,7 +778,7 @@ func (db *DB) WatchmanFixSessions(ctx context.Context, targetID, itemID int64, n
 	var out []WatchmanFixSession
 	for rows.Next() {
 		var s WatchmanFixSession
-		if err := rows.Scan(&s.ID, &s.Folder, &s.AgentCwd, &s.Launching, &s.OwnStart); err != nil {
+		if err := rows.Scan(&s.ID, &s.Folder, &s.AgentCwd, &s.Launching, &s.OwnStart, &s.Restarting); err != nil {
 			return nil, fmt.Errorf("reading the sessions a fix on target %d may meet: %w", targetID, err)
 		}
 		out = append(out, s)

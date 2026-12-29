@@ -432,6 +432,14 @@ func (db *DB) WatchmanStartRoom(ctx context.Context, s WatchmanStart) (bool, err
 	return db.watchmanStartRoom(ctx, db, s, s.RootID)
 }
 
+// watchmanRestartOwedSQL is a terminal_sessions row ts whose restart is owed
+// (WatchmanStallRestarting) while Watchman still has it. A function, as
+// armedSessionsFrom.
+func watchmanRestartOwedSQL() string {
+	return `(ts.id IN (SELECT id FROM (` + armedSessionsFrom() + `))
+		AND EXISTS (SELECT 1 FROM watchman_stalls st WHERE st.session_id = ts.id AND st.last_delivery = '` + WatchmanStallRestarting + `'))`
+}
+
 // watchmanStartRoom reports whether s may add a session under root: the
 // unfinished root sessions of root's subtree (WatchmanTargetSessions, but
 // s.Gone) and the claims in flight there are fewer than the project's
@@ -439,8 +447,9 @@ func (db *DB) WatchmanStartRoom(ctx context.Context, s WatchmanStart) (bool, err
 // start; and, with s.Alone, none of either is on s.TargetID.
 //
 // A session in s.Gone holds its place all the same in two cases:
-//   - its row is younger than WatchmanStartInFlight and is not one a claim
-//     records as a failed launch. The row is written before the run goes live,
+//   - its row is younger than WatchmanStartInFlight and its launch is not
+//     known to have failed (by its claim, or by the row's own launch error,
+//     watchmanLaunchFailedSQL). The row is written before the run goes live,
 //     so the caller may have looked in between — at another Watchman process's
 //     start, marked made since, or at the owner's, which has no claim. A
 //     session that exited that soon holds its place until then too.
@@ -451,7 +460,11 @@ func (db *DB) WatchmanStartRoom(ctx context.Context, s WatchmanStart) (bool, err
 //     and the replacement (s.Replacing) is never asked. The owner is asked
 //     nothing: his own start always wins, the replacement runs beside it.
 //
-// The claim of a sub-session's restart takes no place, as the sub-session.
+// One start takes one place. A claim is counted only until its session's row
+// is there (LinkWatchmanStartTx links the two as the row is written), and
+// while a restart is owed, the reserved session stands for its claim and for
+// its replacement's row too. The claim of a sub-session's restart takes no
+// place, as the sub-session.
 func (db *DB) watchmanStartRoom(ctx context.Context, q Querier, s WatchmanStart, root int64) (bool, error) {
 	workbench, err := targetWorkbenchOn(ctx, q, root)
 	if err != nil {
@@ -466,15 +479,21 @@ func (db *DB) watchmanStartRoom(ctx context.Context, q Querier, s WatchmanStart,
 		return false, fmt.Errorf("counting the live sessions under target %d: %w", root, err)
 	}
 	var all, own int
-	if err := q.QueryRowContext(ctx, watchmanTreeCTE+`, taken(target_id) AS (
+	if err := q.QueryRowContext(ctx, watchmanTreeCTE+`, reserved(id) AS (
+			SELECT ts.id FROM terminal_sessions ts WHERE `+watchmanRootSessionSQL+` AND ts.`+NotDeletingSQL+`
+				AND `+watchmanRestartOwedSQL()+`
+		), taken(target_id) AS (
 			SELECT ts.target_id FROM terminal_sessions ts WHERE `+watchmanRootSessionSQL+` AND ts.`+NotDeletingSQL+`
 				AND (ts.id NOT IN (SELECT value FROM json_each(?3))
 					OR (ts.created_at > ?4 AND ts.created_at <= ?5
-						AND NOT EXISTS (SELECT 1 FROM watchman_starts f WHERE f.session_id = ts.id AND f.failed = 1))
-					OR (ts.id IN (SELECT id FROM (`+armedSessionsFrom()+`))
-						AND EXISTS (SELECT 1 FROM watchman_stalls st WHERE st.session_id = ts.id AND st.last_delivery = '`+WatchmanStallRestarting+`')))
+						AND NOT EXISTS (SELECT 1 FROM watchman_starts f WHERE f.session_id = ts.id AND f.failed = 1)
+						AND NOT (`+watchmanLaunchFailedSQL+`))
+					OR ts.id IN (SELECT id FROM reserved))
+				AND NOT EXISTS (SELECT 1 FROM watchman_starts r WHERE r.session_id = ts.id AND r.failed = 0
+					AND r.replaces_session_id IN (SELECT id FROM reserved))
 			UNION ALL
 			SELECT target_id FROM watchman_starts WHERE target_id IN (SELECT id FROM down) AND ok = 0 AND failed = 0 AND started_at > ?4
+				AND session_id = 0 AND COALESCE(replaces_session_id, 0) NOT IN (SELECT id FROM reserved)
 				AND NOT EXISTS (SELECT 1 FROM terminal_sessions o WHERE o.id = replaces_session_id AND o.parent_session_id IS NOT NULL)
 		)
 		SELECT COUNT(*), COUNT(CASE WHEN target_id = ?2 THEN 1 END) FROM taken`,
@@ -485,8 +504,9 @@ func (db *DB) watchmanStartRoom(ctx context.Context, q Querier, s WatchmanStart,
 }
 
 // FailWatchmanStart records that the claimed start id's launch failed, with
-// the session row it left (0: none) — in one statement, so a claim is never
-// linked to a launch without saying whether it failed.
+// the session row it left (0: none), in one statement. A claim linked to its
+// row (LinkWatchmanStartTx) with neither ok nor failed is a launch whose
+// outcome nobody recorded.
 func (db *DB) FailWatchmanStart(id, sessionID int64) error {
 	if _, err := db.Exec(`UPDATE watchman_starts SET failed = 1, session_id = CASE WHEN ? != 0 THEN ? ELSE session_id END WHERE id = ?`,
 		sessionID, sessionID, id); err != nil {

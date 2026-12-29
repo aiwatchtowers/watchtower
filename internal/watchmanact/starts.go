@@ -7,6 +7,7 @@ import (
 	"log"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -122,8 +123,8 @@ func knownAgent(kind string) string {
 // errStartStale marks a start the start path deferred because what it read
 // changed under it: the cap park found the cap changed on fresh reads (the
 // target moved under another armed target, or its count is below the cap
-// now), or the claim found the target's armed target changed. No start, no
-// card, nothing settled: the request is tried again next pass. It is wrapped
+// now), the claim found the target's armed target changed, or a restart met
+// another start under way in this process. No start, no card, nothing settled: the request is tried again next pass. It is wrapped
 // with the target, its armed target and the reason.
 var errStartStale = errors.New("the start's reads changed under it")
 
@@ -156,6 +157,36 @@ const placeCardPrefix = "Watchman could not make a place for "
 func placeCard(branch string, err error) string {
 	detail := strings.TrimPrefix(err.Error(), errPlaceDeferred.Error()+": ")
 	return watchman.Clip(placeCardPrefix+branch+": "+detail, errorTextLimit)
+}
+
+// checkoutBusyError refuses a fix start for now: Session holds the checkout it
+// would work in (fixPlaceTaken). Nothing was claimed and no try is spent.
+type checkoutBusyError struct{ Session int64 }
+
+func (e checkoutBusyError) Error() string {
+	return "the fix waits for session " + strconv.FormatInt(e.Session, 10)
+}
+
+// busyCardPrefix leads the text of a checkoutBusyError (fixWaitText).
+const busyCardPrefix = "Another session holds the checkout of "
+
+// fixWaitText is what the 6 h park of a fix on branch tells the owner when err
+// was its latest refusal: the place error (placeCard) or the session that
+// holds the checkout. "" for any other refusal: the fix's own reason stands.
+func fixWaitText(branch string, err error) string {
+	var busy checkoutBusyError
+	switch {
+	case errors.Is(err, errPlaceDeferred):
+		return placeCard(branch, err)
+	case errors.As(err, &busy):
+		return watchman.Clip(busyCardPrefix+branch+": session #"+strconv.FormatInt(busy.Session, 10), errorTextLimit)
+	}
+	return ""
+}
+
+// isFixWait reports whether text is fixWaitText's.
+func isFixWait(text string) bool {
+	return strings.HasPrefix(text, placeCardPrefix) || strings.HasPrefix(text, busyCardPrefix)
 }
 
 // branchCheckout is the checkout of folder's repository that has branch
@@ -323,29 +354,36 @@ func (t *Twin) canStartUnder(ctx context.Context, r *StartReq, root int64) (ok, 
 		return false, false, nil
 	}
 	if r.Cause == db.WatchmanStartFix {
-		if busy, err := t.fixPlaceTaken(ctx, *r, now); err != nil || busy {
+		// The claim's own count, before the fix's worktree is made. After the
+		// cap, as in the claim: a spent budget ends in its card, not in a wait.
+		if room, err := t.d.DB.WatchmanStartRoom(ctx, r.claim(root, now)); err != nil || !room {
+			return false, false, err //nolint:wrapcheck // WatchmanStartRoom wraps
+		}
+		if err := t.fixPlaceTaken(ctx, *r, now); err != nil {
 			return false, false, err
 		}
 	}
 	return true, false, nil
 }
 
-// fixPlaceTaken reports whether a fix start must wait for another session, so
-// that two never work in one checkout: one that works in r.Dir (its folder or
-// its agent's directory is in that checkout), whatever its target, or one an
-// earlier start of the same item launched before the daemon died with the
-// claim unmarked (db.WatchmanFixSession.OwnStart). Such a session holds the
-// start while its run is live, or while its row is too young for the run to
-// be there yet. A run the host cannot tell of holds it too. Sessions in other
-// checkouts hold nothing. r.Dir is "" on the look before the place is made.
+// fixPlaceTaken refuses (checkoutBusyError) a fix start that must wait for
+// another session, so that two never work in one checkout: one that works in
+// r.Dir (its folder or its agent's directory is in that checkout), whatever
+// its target, or one an earlier start of the same item launched before the
+// daemon died with the claim unmarked (db.WatchmanFixSession.OwnStart). Such
+// a session holds the start while its run is live, while its row is too young
+// for the run to be there yet, or while its restart is owed: the replacement
+// will work there. A run the host cannot tell of holds it too. Sessions in
+// other checkouts hold nothing. r.Dir is "" on the look before the place is
+// made.
 //
 // Other writers of the checkout: another Watchman start on this goal waits on
 // the start lock, held from here to the launch; a session the owner or
 // another goal starts in it after this read is not seen, and runs beside.
-func (t *Twin) fixPlaceTaken(ctx context.Context, r StartReq, now time.Time) (bool, error) {
+func (t *Twin) fixPlaceTaken(ctx context.Context, r StartReq, now time.Time) error {
 	sessions, err := t.d.DB.WatchmanFixSessions(ctx, r.TargetID, r.ItemID, now)
 	if err != nil {
-		return false, err
+		return err //nolint:wrapcheck // WatchmanFixSessions wraps
 	}
 	want := ""
 	if r.Dir != "" {
@@ -356,21 +394,20 @@ func (t *Twin) fixPlaceTaken(ctx context.Context, r StartReq, now time.Time) (bo
 		if !there && !s.OwnStart {
 			continue
 		}
-		busy := s.Launching
+		busy := s.Launching || s.Restarting
 		if !busy && t.d.Live != nil {
 			run, ok, err := t.d.Live(ctx, s.ID)
 			if err != nil {
-				log.Printf("watchman start on target %d: the fix waits: reading the live run of session %d: %v", r.TargetID, s.ID, err)
-				return true, nil
+				log.Printf("watchman start on target %d: reading the live run of session %d: %v", r.TargetID, s.ID, err)
+				return checkoutBusyError{Session: s.ID}
 			}
 			busy = ok && !run.Exited
 		}
 		if busy {
-			log.Printf("watchman start on target %d: the fix waits for session %d", r.TargetID, s.ID)
-			return true, nil
+			return checkoutBusyError{Session: s.ID}
 		}
 	}
-	return false, nil
+	return nil
 }
 
 // checkoutRoot is the root of the checkout dir is in, links resolved; dir
@@ -388,10 +425,13 @@ func checkoutRoot(dir string) string {
 
 // hasRoom is the start path's look at parallel_sessions ahead of the claim,
 // which counts again in its transaction: fewer live sessions under r.root
-// than the project's setting (never asked of a restart; none while it cannot
-// be read, no try spent) and, with r.Alone, none on r's own target. It notes
-// on r the sessions with no live run, read before the runs are: one that
-// appears later is counted by the claim.
+// than the project's setting, and, with r.Alone, the claim's own count: the
+// places it counts beside them (a launch, an owed restart, a claim in flight)
+// included, and none on r's own target. canStartUnder makes that count for a
+// fix after the cap; a hand-over prepares nothing ahead of the claim, so it
+// needs none. Never asked of a restart; no room while the setting
+// cannot be read, no try spent. It notes on r the sessions with no live run,
+// read before the runs are: one that appears later is counted by the claim.
 func (t *Twin) hasRoom(ctx context.Context, r *StartReq) (bool, error) {
 	fail := func(err error) (bool, error) {
 		return false, fmt.Errorf("watchman start on target %d: reading the live sessions of target %d: %w", r.TargetID, r.root, err)
@@ -479,7 +519,8 @@ func (t *Twin) lockStarts(keys ...int64) (release func(), ok bool) {
 // when nothing was started; sid is the session a start made. err only for a
 // start that failed short of that final card, for a read that failed, for
 // errStartStale (a read changed under it — the cap at the park, the armed
-// target at the claim: nothing settled, try again next pass), or for
+// target at the claim — or a restart met another start under way: nothing
+// settled, try again next pass), for checkoutBusyError, or for
 // errStartUnwanted.
 //
 // The card writer finishes the requesting item without a lease check: a
@@ -495,11 +536,18 @@ func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, si
 	}
 	// One start at a time per armed target (its live count and its cap; the
 	// claim's transaction decides between processes) and per leaf (a leaf
-	// moved under another armed target during a launch still waits for it). Both are held through the launch; a held
-	// one refuses at once, so the order cannot deadlock.
+	// moved under another armed target during a launch still waits for it).
+	// Both are held through the launch; a held one refuses at once, so the
+	// order cannot deadlock.
 	release, free := t.lockStarts(r.TargetID, root)
 	if !free {
-		return false, 0, nil // a start for this leaf or under this armed target is under way in this process
+		// A start for this leaf or under this armed target is under way in this
+		// process. The session a restart replaces is stopped already, so its
+		// caller is told to come back rather than that nothing will start.
+		if r.Replacing != 0 {
+			return false, 0, fmt.Errorf("%w: target %d: another start is under way", errStartStale, r.TargetID)
+		}
+		return false, 0, nil
 	}
 	defer release()
 	// The target's open tasks are checked against main by the relevance
@@ -543,18 +591,18 @@ func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, si
 	}
 	// A place Watchman makes is unattended: its checkout runs no filter
 	// driver of the repository's but git-lfs's standard one (spec
-	// 2026-12-02 §2a).
-	startCtx := workbenchgit.WithUnattendedCheckout(ctx)
+	// 2026-12-02 §2a). The start links its claim to the session's row as it
+	// writes it (db.LinkWatchmanStartTx).
+	startCtx := db.WithWatchmanStartClaim(workbenchgit.WithUnattendedCheckout(ctx), id)
 	if r.placed() {
 		sid, err = t.d.StartSessionIn(startCtx, StartPlace{WorkbenchID: r.WorkbenchID, TargetID: r.TargetID, Brief: r.Brief, Dir: r.Dir, Agent: r.Agent,
 			FolderID: r.FolderID, ParentSessionID: r.ParentSessionID})
 	} else {
 		sid, err = t.d.StartSession(startCtx, r.WorkbenchID, r.TargetID, r.Brief)
 	}
-	// The session and the outcome are written together (one statement each
-	// way): a claim is linked only with its outcome, so a crash in between
-	// leaves an unlinked claim, read as "may have started", never a linked
-	// one read as a success.
+	// The outcome is written now, in one statement each way. A crash before it
+	// leaves a claim with neither ok nor failed, linked to its session or not:
+	// read as "may have started", never as a success.
 	if err != nil {
 		// The agent changed since canStart asked (or nothing asks there): the
 		// start's own refusal is the last word, and its claim goes with it.

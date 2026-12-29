@@ -49,7 +49,8 @@ func GitHead(run func(ctx context.Context, dir, name string, args ...string) ([]
 // stallMemo is what the stall watch remembers of a session between ticks,
 // in memory only (a restart forgets it, which at worst pings sooner or logs
 // once more): a host read failing (logged once per streak), the sub-session
-// timing, and when a parked session's HEAD was last read.
+// timing, when a parked session's HEAD was last read, and since when its
+// replacement could not be prepared.
 type stallMemo struct {
 	hostFailing bool
 	// heldFailing: the read of the held handover's open asks failed on the
@@ -60,6 +61,9 @@ type stallMemo struct {
 	childLive  bool
 	childrenAt time.Time
 	headAt     time.Time
+	// restartFailing is the first of the ticks in a row that could not
+	// prepare the owed replacement of the stopped session (deferReplacement).
+	restartFailing time.Time
 }
 
 func (t *Twin) memo(id int64) *stallMemo {

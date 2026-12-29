@@ -3,6 +3,7 @@ package watchmanact
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
@@ -599,6 +600,24 @@ func (e *fixStartEnv) setRun(id int64, live bool) {
 	e.port.live[id] = live
 }
 
+// cwdIn records that id's agent reported dir at `at`, in a run begun at since.
+func (e *fixStartEnv) cwdIn(id int64, dir string, at, since time.Time) {
+	e.t.Helper()
+	_, err := e.db.Exec(`UPDATE terminal_sessions SET agent_cwd = ?, agent_cwd_at = ?, agent_turns = json_object('since', ?) WHERE id = ?`,
+		dir, db.AgentStateStamp(at), db.AgentStateStamp(since), id)
+	e.must(err)
+}
+
+// fixClaim claims a fix start for the env's item now, with no outcome.
+func (e *fixStartEnv) fixClaim() int64 {
+	e.t.Helper()
+	id, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartFix,
+		ItemID: e.itemID, StartedAt: e.now()}, MaxStartsPerDay, e.now().Add(-startWindow))
+	e.must(err)
+	require.True(e.t, ok)
+	return id
+}
+
 func (e *fixStartEnv) claims() (n int) {
 	e.t.Helper()
 	e.must(e.db.QueryRow(`SELECT COUNT(*) FROM watchman_starts`).Scan(&n))
@@ -625,8 +644,7 @@ func TestMerge_FixStartWaitsForTheSessionInItsCheckout(t *testing.T) {
 			}
 			other := e.sessionIn(0, dir, created)
 			if c.cwd {
-				_, err := e.db.Exec(`UPDATE terminal_sessions SET agent_cwd = ? WHERE id = ?`, fixDir, other)
-				e.must(err)
+				e.cwdIn(other, fixDir, created.Add(time.Minute), created)
 			}
 			e.setRun(other, !c.launch)
 			e.run()
@@ -658,11 +676,10 @@ func TestMerge_FixStartWaitsForTheUnmarkedStartsSession(t *testing.T) {
 	for name, dir := range map[string]string{"in the checkout": fixDir, "in an earlier checkout": "/tmp/acme-old"} {
 		t.Run(name, func(t *testing.T) {
 			e := newFixStartEnv(t)
-			_, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartFix,
-				ItemID: e.itemID, StartedAt: e.now()}, MaxStartsPerDay, e.now().Add(-startWindow))
-			e.must(err)
-			require.True(t, ok)
+			claim := e.fixClaim()
 			crashed := e.sessionIn(e.target, dir, e.now().Add(time.Second))
+			_, err := e.db.Exec(`UPDATE watchman_starts SET session_id = ? WHERE id = ?`, crashed, claim)
+			e.must(err)
 			for range 3 { // the first passes wait for the retry rule, the next for the session
 				e.advance(StartRetryAfter)
 				e.run()
@@ -676,6 +693,109 @@ func TestMerge_FixStartWaitsForTheUnmarkedStartsSession(t *testing.T) {
 			assert.Len(t, e.briefs, 1)
 		})
 	}
+}
+
+// The daemon died before the fix session's row was written: another session
+// started on the target later, in another checkout, is not taken for it.
+func TestMerge_FixStartNotHeldByAnUnrelatedLaterSession(t *testing.T) {
+	e := newFixStartEnv(t)
+	e.fixClaim()
+	e.sessionIn(e.target, "/tmp/acme/.claude/worktrees/br-other", e.now().Add(time.Second))
+	e.advance(StartRetryAfter)
+	e.run()
+	assert.Len(t, e.places, 1)
+}
+
+// A stall restart owed in the checkout holds the fix: the old run is stopped,
+// and the replacement will work there.
+func TestMerge_FixStartWaitsForAnOwedRestartInItsCheckout(t *testing.T) {
+	e := newFixStartEnv(t)
+	created := e.now().Add(-time.Hour)
+	stalled := e.sessionIn(e.target, "/tmp/elsewhere", created)
+	e.cwdIn(stalled, fixDir, created, created)
+	e.setRun(stalled, false)
+	owe := func(marker string) {
+		t.Helper()
+		e.must(e.db.UpsertWatchmanStall(db.WatchmanStallRow{SessionID: stalled, StoppedAt: created, LastDelivery: marker}))
+	}
+	owe(stallRestarting)
+	e.run()
+	assert.Empty(t, e.briefs)
+	e.wantQueued(e.itemID, StartRetryAfter)
+	assert.Zero(t, e.claims(), "no try spent")
+
+	owe("")
+	e.advance(StartRetryAfter)
+	e.run()
+	assert.Len(t, e.places, 1)
+}
+
+// A reopened session's directory is its earlier run's until the new run
+// reports one: it does not hold a checkout the agent may have left.
+func TestMerge_FixStartNotHeldByAnEarlierRunsDirectory(t *testing.T) {
+	e := newFixStartEnv(t)
+	created := e.now().Add(-time.Hour)
+	reopened := e.sessionIn(0, "/tmp/elsewhere", created)
+	e.cwdIn(reopened, fixDir, created, created.Add(time.Minute))
+	e.run()
+	assert.Len(t, e.places, 1)
+}
+
+// With the last place held by a start still in flight the fix is refused
+// before its worktree is made.
+func TestMerge_FixRefusedByAStartInFlightMakesNoWorktree(t *testing.T) {
+	e := newFixStartEnv(t)
+	_, err := db.SetWatchmanProjectSetting(e.db, e.wb, "parallel_sessions", "1", e.now())
+	e.must(err)
+	_, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartDrive,
+		StartedAt: e.now()}, MaxStartsPerDay, e.now().Add(-startWindow))
+	e.must(err)
+	require.True(t, ok)
+	e.run()
+	assert.Empty(t, e.briefs)
+	assert.Empty(t, e.gh.madeFor(), "no worktree for a refused start")
+	e.wantQueued(e.itemID, StartRetryAfter)
+
+	e.advance(StartRetryAfter)
+	e.run()
+	assert.Len(t, e.places, 1)
+}
+
+// The 6 h park names the session that held the checkout, on a first request
+// and on a failed start's retry alike.
+func TestMerge_FixParkNamesTheSessionInItsCheckout(t *testing.T) {
+	for _, retry := range []bool{false, true} {
+		t.Run("retry "+strconv.FormatBool(retry), func(t *testing.T) {
+			e := newFixStartEnv(t)
+			if retry {
+				e.startErr = errors.New("boom")
+				e.run()
+				e.startErr = nil
+				e.advance(StartRetryAfter)
+			}
+			other := e.sessionIn(0, fixDir, e.now().Add(-time.Hour))
+			e.run()
+			e.advance(fixWaitMax)
+			e.run()
+			e.wantParked(fixParkPrefix + "Another session holds the checkout of task/export: session #" + strconv.FormatInt(other, 10))
+		})
+	}
+}
+
+// The start is told its claim, which the session's insert links to the row.
+func TestMerge_FixStartCarriesItsClaim(t *testing.T) {
+	e := newFixStartEnv(t)
+	start := e.twin.d.StartSessionIn
+	var carried int64
+	e.twin.d.StartSessionIn = func(ctx context.Context, p StartPlace) (int64, error) {
+		carried = db.WatchmanStartClaim(ctx)
+		return start(ctx, p)
+	}
+	e.run()
+	require.Len(t, e.places, 1)
+	var claim int64
+	e.must(e.db.QueryRow(`SELECT id FROM watchman_starts`).Scan(&claim))
+	assert.Equal(t, claim, carried)
 }
 
 // The retry of a failed fix start waits for the checkout like the first one.
