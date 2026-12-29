@@ -197,18 +197,20 @@ func (db *DB) ListAgentActions(f AgentActionFilter) ([]AgentAction, error) {
 	return out, rows.Err()
 }
 
-// AgentActionsOfTurn returns the turn's rows, oldest first.
-func (db *DB) AgentActionsOfTurn(ctx context.Context, turnID string) ([]AgentAction, error) {
-	return agentActionsOfTurn(ctx, db, turnID)
+// AgentActionsOfTurn returns the rows of a conversation's turn, oldest first.
+// turn_id has no index: the conversation's does the work.
+func (db *DB) AgentActionsOfTurn(ctx context.Context, conversationID int64, turnID string) ([]AgentAction, error) {
+	return agentActionsOfTurn(ctx, db, conversationID, turnID)
 }
 
 // AgentActionsOfTurnTx is AgentActionsOfTurn read inside tx.
-func AgentActionsOfTurnTx(ctx context.Context, tx *sql.Tx, turnID string) ([]AgentAction, error) {
-	return agentActionsOfTurn(ctx, tx, turnID)
+func AgentActionsOfTurnTx(ctx context.Context, tx *sql.Tx, conversationID int64, turnID string) ([]AgentAction, error) {
+	return agentActionsOfTurn(ctx, tx, conversationID, turnID)
 }
 
-func agentActionsOfTurn(ctx context.Context, q Querier, turnID string) ([]AgentAction, error) {
-	rows, err := q.QueryContext(ctx, `SELECT `+agentActionColumns+` FROM agent_actions WHERE turn_id = ? ORDER BY id`, turnID)
+func agentActionsOfTurn(ctx context.Context, q Querier, conversationID int64, turnID string) ([]AgentAction, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+agentActionColumns+` FROM agent_actions
+		WHERE conversation_id = ? AND turn_id = ? ORDER BY id`, conversationID, turnID)
 	if err != nil {
 		return nil, fmt.Errorf("listing agent actions of turn %s: %w", turnID, err)
 	}

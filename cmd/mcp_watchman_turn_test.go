@@ -628,7 +628,7 @@ func TestCheckin_BoundsReachTheBinding(t *testing.T) {
 
 	for range orchestrator.CheckinBudget {
 		_, err := fx.d.InsertAgentAction(db.AgentAction{Tool: "message_session", Surface: tools.SurfaceWatchman,
-			TurnID: "c1", ArgsJSON: `{}`, Status: "applied"})
+			ConversationID: checkin.ConversationID, TurnID: "c1", ArgsJSON: `{}`, Status: "applied"})
 		require.NoError(t, err)
 	}
 	_, err := fx.reg.Propose(context.Background(), "message_session", line, checkin)

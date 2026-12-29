@@ -57,8 +57,8 @@ func (fx *checkinFx) checkin() tools.Binding {
 	a := ParseAccess(OriginWatchman, "")
 	b := fx.goalBinding()
 	b.TurnID = checkinTurn
-	b.TurnGate = CheckinGate(a, fx.d, checkinTurn)
-	b.AdmitTx = CheckinAdmit(checkinTurn)
+	b.TurnGate = CheckinGate(a, fx.d, fx.conv, checkinTurn)
+	b.AdmitTx = CheckinAdmit(fx.conv, checkinTurn)
 	b.CardOnly, b.ReadGate = CheckinCardOnly(a), CheckinReadGate(a)
 	b.Unattended = true
 	b.TurnRunning = func() error { return nil }
@@ -173,10 +173,24 @@ func TestCheckin_EleventhCallRefused(t *testing.T) {
 	assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM session_messages`))
 }
 
+// TestCheckinLimits_UnreadableRowsRefuse: the turn's rows cannot be read: the
+// gate refuses, and so does the insert's own check of a call that passed it.
+func TestCheckinLimits_UnreadableRowsRefuse(t *testing.T) {
+	const unread = "listing agent actions of turn " + checkinTurn
+	fx := newCheckinFx(t)
+	exec(t, fx.d, `ALTER TABLE agent_actions RENAME TO agent_actions_gone`)
+	args := json.RawMessage(fmt.Sprintf(`{"session_id":%d}`, fx.in))
+	require.ErrorContains(t, CheckinGate(ParseAccess(OriginWatchman, ""), fx.d, fx.conv, checkinTurn)("stop_session", args), unread)
+	tx, err := fx.d.Begin()
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	require.ErrorContains(t, CheckinAdmit(fx.conv, checkinTurn)(tx, 1, "stop_session", args), unread)
+}
+
 // TestCheckinGate_FailsClosed: a budget that cannot be read refuses.
 func TestCheckinGate_FailsClosed(t *testing.T) {
 	fx := newCheckinFx(t)
-	gate := CheckinGate(ParseAccess(OriginWatchman, ""), fx.d, checkinTurn)
+	gate := CheckinGate(ParseAccess(OriginWatchman, ""), fx.d, fx.conv, checkinTurn)
 	require.NoError(t, gate("stop_session", nil))
 	require.ErrorIs(t, gate("send_slack_message", nil), ErrCheckinNotAllowed)
 	exec(t, fx.d, `ALTER TABLE agent_actions RENAME TO agent_actions_gone`)
@@ -204,7 +218,7 @@ func TestCheckin_BudgetHoldsForParallelCalls(t *testing.T) {
 	passed.Add(2)
 	call := func(reg *tools.Registry, d *db.DB, text string) (tools.Receipt, error) {
 		b := fx.checkin()
-		gate := CheckinGate(ParseAccess(OriginWatchman, ""), d, checkinTurn)
+		gate := CheckinGate(ParseAccess(OriginWatchman, ""), d, fx.conv, checkinTurn)
 		b.TurnGate = func(tool string, args json.RawMessage) error {
 			err := gate(tool, args)
 			passed.Done()
@@ -248,8 +262,8 @@ func (fx *checkinFx) slotCall(reg *tools.Registry, d *db.DB, turn, tool string, 
 	require.NoError(fx.t, err)
 	b := fx.checkin()
 	b.TurnID = turn
-	b.TurnGate = CheckinGate(ParseAccess(OriginWatchman, ""), d, turn)
-	b.AdmitTx = CheckinAdmit(turn)
+	b.TurnGate = CheckinGate(ParseAccess(OriginWatchman, ""), d, fx.conv, turn)
+	b.AdmitTx = CheckinAdmit(fx.conv, turn)
 	return reg.Propose(context.Background(), tool, raw, b)
 }
 
@@ -342,12 +356,12 @@ func TestCheckinGate_SecondSubjectPasses(t *testing.T) {
 }
 
 // TestCheckinGate_FailedCallMayRepeat: a failed or rejected write does not
-// block its repeat; a card that waits does.
+// block its repeat; one that ran or runs does (one that did not run:
+// TestCheckinGate_NotRunIsNotCalledDone).
 func TestCheckinGate_FailedCallMayRepeat(t *testing.T) {
 	stop := map[string]any{"session_id": int64(0)}
 	for status, blocks := range map[string]bool{
-		"failed": false, "rejected": false,
-		"pending": true, "approved": true, "executing": true, "applied": true,
+		"failed": false, "rejected": false, "executing": true, "applied": true,
 	} {
 		t.Run(status, func(t *testing.T) {
 			fx := newCheckinFx(t)
@@ -363,6 +377,45 @@ func TestCheckinGate_FailedCallMayRepeat(t *testing.T) {
 			appliedOn(t, rc, err, "a repeat")
 		})
 	}
+}
+
+// TestCheckinGate_NotRunIsNotCalledDone: a write that did not run still takes
+// its subject for the slot, but its repeat is not told it was done: one whose
+// child ended while it waited for the apply lock stays approved, and a card
+// waits for the owner.
+func TestCheckinGate_NotRunIsNotCalledDone(t *testing.T) {
+	call := func(fx *checkinFx, reg *tools.Registry) (tools.Receipt, error) {
+		return reg.Propose(context.Background(), "stop_session", json.RawMessage(fmt.Sprintf(`{"session_id":%d,"reason":"r"}`, fx.in)), fx.checkin())
+	}
+	repeat := func(t *testing.T, fx *checkinFx, status, want string) {
+		t.Helper()
+		require.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM agent_actions WHERE status = ?`, status))
+		_, err := call(fx, fx.reg)
+		var verr *tools.ValidationError
+		require.ErrorAs(t, err, &verr)
+		assert.Equal(t, want, verr.Msg)
+		assert.Equal(t, 1, fx.count(`SELECT COUNT(*) FROM agent_actions`), "no second row")
+		assert.Empty(t, fx.fake.stops)
+	}
+	t.Run("approved, never claimed", func(t *testing.T) {
+		fx := newCheckinFx(t)
+		reg := tools.New(fx.d)
+		tl := fx.writeTool("stop_session")
+		tl.ApplyLock = func(context.Context, *db.DB, *db.AgentAction) (func(), error) {
+			return nil, errors.New("the apply lock was not taken")
+		}
+		require.NoError(t, reg.Register(tl))
+		_, _ = call(fx, reg)
+		repeat(t, fx, "approved", "not run in this check-in: it was approved but has not run; do not report it as done")
+	})
+	t.Run("pending card", func(t *testing.T) {
+		fx := newCheckinFx(t)
+		require.NoError(t, fx.reg.SetTrust("stop_session", tools.SurfaceWatchman, tools.TrustAsk))
+		rc, err := call(fx, fx.reg)
+		require.NoError(t, err)
+		require.Equal(t, "pending", rc.Status)
+		repeat(t, fx, "pending", "not run in this check-in: it waits for the owner's Approve; do not report it as done")
+	})
 }
 
 // TestCheckinGate_ExecutingIsNotRunTwice: the child died inside a write, so
