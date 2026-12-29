@@ -21,6 +21,7 @@ const (
 	// item id it covers follows.
 	WatchmanGuardChatKeyPrefix = WatchmanChatKeyPrefix + "guard:"
 	watchmanStatusKeyPrefix    = WatchmanChatKeyPrefix + "status:"
+	watchmanSessionKeyPrefix   = WatchmanChatKeyPrefix + "session:"
 
 	// watchmanFeedStatusMax caps the status lines of a goal in one pass; the
 	// rest come with the next one.
@@ -35,6 +36,9 @@ const (
 	// back is still counted by the pass after the hold ends.
 	watchmanFeedHold     = 10 * time.Minute
 	watchmanFeedLookBack = 15 * time.Minute
+	// watchmanWaitingAfter is how long a session waits before a line says so:
+	// it keeps out the stop between two turns and the wait for the twin.
+	watchmanWaitingAfter = 3 * time.Minute
 )
 
 // WatchmanFeedLine is one line for a goal's chat and its client_key.
@@ -123,6 +127,11 @@ func watchmanFeedGoal(ctx context.Context, tx *sql.Tx, goal int64, now time.Time
 		return g, err
 	}
 	lines = append(lines, statuses...)
+	sessions, err := watchmanSessionLines(ctx, tx, goal, since, now.Add(-watchmanWaitingAfter), clip)
+	if err != nil {
+		return g, err
+	}
+	lines = append(lines, sessions...)
 	// Stamps are UTC ISO-8601; some writers keep fractions of a second.
 	slices.SortStableFunc(lines, func(a, b feedLine) int { return cmp.Compare(feedSecond(a.at), feedSecond(b.at)) })
 	for _, l := range lines {
@@ -172,9 +181,11 @@ const (
 var feedVerdicts = []string{"allowed once", "sent back to rewrite", "refused", verdictLeftForYou}
 
 // watchmanGoalItemSQL holds for an item of the goal's tasks, or of a session
-// on one of them (alias-free columns, inside watchmanGoalOwnCTE).
-const watchmanGoalItemSQL = `(target_id IN (SELECT id FROM own) OR (target_id IS NULL AND session_id IN (
-	SELECT id FROM terminal_sessions WHERE target_id IN (SELECT id FROM own) AND ` + NotDeletingSQL + `)))`
+// on one of them, unless its session is being deleted (alias-free columns,
+// inside watchmanGoalOwnCTE).
+const watchmanGoalItemSQL = `((target_id IN (SELECT id FROM own) OR (target_id IS NULL AND session_id IN (
+	SELECT id FROM terminal_sessions WHERE target_id IN (SELECT id FROM own))))
+	AND COALESCE(session_id, 0) NOT IN (SELECT id FROM terminal_sessions WHERE NOT (` + NotDeletingSQL + `)))`
 
 // watchmanCommandLine is the one line about the commands Watchman decided
 // for goal's sessions past cursor and not before from, none when there are
@@ -325,6 +336,63 @@ func watchmanStatusLines(ctx context.Context, tx *sql.Tx, goal int64, since time
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("reading the status changes: %w", err)
+	}
+	return out, nil
+}
+
+// feedSessionTitles names how a session stopped, by the word in the line's key.
+var feedSessionTitles = map[string]string{
+	"finished": "Session finished",
+	"failed":   "Session stopped with an error",
+	"waiting":  "Session is waiting",
+}
+
+// watchmanSessionLines are the stops since the hand-over that the sessions of
+// goal's tasks show now and that have no line. A session that finished and
+// then failed has both. A failed turn is stored as waiting too, with one
+// stamp for both (SetTerminalAgentState), so it is not told again as a wait;
+// neither is a finished session, nor one with agents or shells in flight.
+func watchmanSessionLines(ctx context.Context, tx *sql.Tx, goal int64, since, waitingBy time.Time, clip func(string) string) ([]feedLine, error) {
+	rows, err := tx.QueryContext(ctx, watchmanGoalOwnCTE+`,
+		sess AS (SELECT * FROM terminal_sessions WHERE target_id IN (SELECT id FROM own) AND `+NotDeletingSQL+`),
+		stops(id, title, what, detail, at) AS (
+			SELECT id, title, 'finished', finish_summary, finished_at FROM sess
+			UNION ALL SELECT id, title, 'failed', agent_error, agent_failed_at FROM sess
+			UNION ALL SELECT id, title, 'waiting', '', agent_state_at FROM sess
+				WHERE agent_state = 'waiting' AND finished_at IS NULL AND agent_failed_at IS NOT agent_state_at
+				  AND COALESCE(agent_background, 0) = 0 AND COALESCE(agent_background_shells, 0) = 0
+				  AND julianday(agent_state_at) <= julianday(?3))
+		SELECT s.id, s.title, s.what, s.detail, s.at FROM stops s
+		WHERE julianday(s.at) >= julianday(?2)
+		  AND NOT EXISTS (SELECT 1 FROM chat_conversations c JOIN chat_messages m ON m.conversation_id = c.id
+			WHERE c.context_type = ?4 AND c.context_id = CAST(?1 AS TEXT)
+			  AND m.client_key = '`+watchmanSessionKeyPrefix+`' || s.id || ':' || s.what || ':' || s.at)
+		ORDER BY s.at, s.id`, goal, wmArmTime(since), wmArmTime(waitingBy), WatchmanGoalContextType)
+	if err != nil {
+		return nil, fmt.Errorf("reading the stopped sessions: %w", err)
+	}
+	defer rows.Close()
+	var out []feedLine
+	for rows.Next() {
+		var id int64
+		var title, what, detail, at string
+		if err := rows.Scan(&id, &title, &what, &detail, &at); err != nil {
+			return nil, fmt.Errorf("reading the stopped sessions: %w", err)
+		}
+		detail = strings.TrimSpace(detail)
+		if what == "finished" { // the summary's first line only
+			detail, _, _ = strings.Cut(detail, "\n")
+			detail = strings.TrimSpace(detail)
+		}
+		text := fmt.Sprintf("**%s** · %s", feedSessionTitles[what], clip(title))
+		if detail != "" {
+			text += " · " + clip(detail)
+		}
+		key := fmt.Sprintf("%s%d:%s:%s", watchmanSessionKeyPrefix, id, what, at)
+		out = append(out, feedLine{WatchmanFeedLine{Key: key, Text: text}, at})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading the stopped sessions: %w", err)
 	}
 	return out, nil
 }

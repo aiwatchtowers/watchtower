@@ -13,10 +13,11 @@ import (
 )
 
 // WriteFeed writes into the chat of each armed goal the lines it lacks: the
-// commands Watchman decided and the status changes of the goal's tasks (spec
-// 2026-12-29-watchman-live-handover §2.3). It costs no model turn and enters
-// a write transaction only for a goal that lacks a line. A goal that failed
-// is in err, the others are written; what is missing comes with the next pass.
+// commands Watchman decided, the status changes of the goal's tasks and the
+// stops of their sessions (spec 2026-12-29-watchman-live-handover §2.3). It
+// costs no model turn and enters a write transaction only for a goal that
+// lacks a line. A goal that failed is in err, the others are written; what is
+// missing comes with the next pass.
 func WriteFeed(ctx context.Context, d *db.DB, now time.Time) (written int, err error) {
 	return writeFeed(ctx, d, now, d.WithTx)
 }
