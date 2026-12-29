@@ -55,12 +55,26 @@ func rowsOf(text string) int {
 }
 
 func TestUnderControl_TwelveLeaves(t *testing.T) {
-	d, _, goal := goalWithLeaves(t, 12)
+	d, wb, goal := goalWithLeaves(t, 0)
+	statuses := map[string]int{"todo": 6, "in_progress": 3, "in_review": 2, "blocked": 1, "done": 1, "dismissed": 1}
+	for status, n := range statuses {
+		for i := 0; i < n; i++ {
+			exec(t, d, `UPDATE targets SET status = ? WHERE id = ?`, status, newTarget(t, d, wb, goal))
+		}
+	}
 	lines := writeUnderControl(t, d, goal)
 	require.Len(t, lines, 1)
 	assert.True(t, strings.HasPrefix(lines[0], "**Under control** · 12 tasks\n"), lines[0])
 	assert.Equal(t, 12, rowsOf(lines[0]))
-	assert.Equal(t, 12, strings.Count(lines[0], "\n- board item — todo"))
+	rows := map[string]int{}
+	for _, row := range strings.Split(lines[0], "\n") {
+		if status, ok := strings.CutPrefix(row, "- board item — "); ok {
+			rows[status]++
+		}
+	}
+	assert.Equal(t, map[string]int{"todo": 6, "in_progress": 3, "in_review": 2, "blocked": 1}, rows)
+	assert.NotContains(t, lines[0], "— done")
+	assert.NotContains(t, lines[0], "— dismissed")
 	assert.NotContains(t, lines[0], "more on the board")
 }
 

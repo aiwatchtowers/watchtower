@@ -64,14 +64,15 @@ func underControlKey(leaves []db.Target) string {
 	return fmt.Sprintf("%sunder-control-%d-%x", db.WatchmanChatKeyPrefix, len(ids), sum[:8])
 }
 
-// WriteUnderControl puts the open tasks under targetID into its goal chat; a
-// goal with none under it (the target itself does not count) gets no line.
+// WriteUnderControl puts the unfinished tasks under targetID into its goal
+// chat, by id; a goal with none under it (the target itself does not count)
+// gets no line.
 //
 // Writers of this line: HandOver after its commit, and the start turn. The
 // client_key names the set of tasks and is unique per chat, so the two, or a
 // repeated call, write one line for one set.
 func WriteUnderControl(ctx context.Context, d *db.DB, targetID int64) error {
-	open, err := d.WatchmanOpenLeaves(targetID)
+	open, err := d.WatchmanUnfinishedLeaves(targetID)
 	if err != nil {
 		return err
 	}
