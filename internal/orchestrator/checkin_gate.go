@@ -126,12 +126,16 @@ func armedScope(tx *sql.Tx, b tools.Binding, sessionID int64) error {
 	return &tools.ValidationError{Msg: fmt.Sprintf("session #%d is not handed to Watchman; report it", sessionID)}
 }
 
-// stillArmed is goalScope read again right before a check-in stops the
-// session: the owner may have taken it back since the scope. Another turn's
-// binding passes.
-func stillArmed(ctx context.Context, d *db.DB, b tools.Binding, sessionID int64) error {
+// stillActs is asked right before each effect of a check-in on the session: its
+// turn still runs, and goalScope read again, since the turn may have ended or
+// the owner taken the session back during the tool's slow steps. Another
+// turn's binding passes.
+func stillActs(ctx context.Context, d *db.DB, b tools.Binding, sessionID int64) error {
 	if !b.Unattended {
 		return nil
+	}
+	if err := b.UnattendedTurnRuns(); err != nil {
+		return err //nolint:wrapcheck // says the check-in has ended
 	}
 	return goalSessionIn(ctx, d, b, sessionID)
 }

@@ -2,6 +2,7 @@ package sessioncleanup
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -88,6 +89,28 @@ func TestCloseReady_WorkedElsewhere(t *testing.T) {
 			wantBlocks(t, f, nil, tc.want)
 		})
 	}
+}
+
+// TestCloseReady_UnknownPlace: a close that cannot say where the agent works
+// is not ready: no hook has reported its folder, or the session was started in
+// a plain folder, whose agent may work in any repository.
+func TestCloseReady_UnknownPlace(t *testing.T) {
+	t.Run("no folder reported", func(t *testing.T) {
+		f := newFixture(t)
+		f.pushedWork("wt", "feat/x") // not the session's own: no item judges it
+		f.store.activity = []SessionActivity{{ID: testSession, WorkbenchID: testWorkbench, Title: "own"}}
+		wantBlocks(t, f, nil, "where the session works is not known")
+	})
+	t.Run("a plain folder", func(t *testing.T) {
+		f := newFixture(t)
+		plain := filepath.Join(f.base, "plain")
+		if err := os.MkdirAll(plain, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		f.store.folders[testWorkbench] = plain
+		f.store.activity = []SessionActivity{{ID: testSession, WorkbenchID: testWorkbench, Title: "own", AgentCwd: f.repo}}
+		wantBlocks(t, f, nil, "not in a repository")
+	})
 }
 
 // wantBlocks runs CloseReady with the session's own terminal live and wants

@@ -80,8 +80,8 @@ type ToolDeps struct {
 	// CloseReady is why a check-in may not close the session yet, nil when it
 	// may: its work is merged and its cleanup would keep nothing (cmd:
 	// orchestratorCloseReady). Asked before the stop, since an unattended
-	// close stops nothing it could not finish; nil = a check-in closes
-	// nothing. The owner's close never asks it.
+	// close stops nothing it could not finish, and again before the cleanup;
+	// nil = a check-in closes nothing. The owner's close never asks it.
 	CloseReady func(ctx context.Context, workbenchID, sessionID int64) error
 	// Close is close_session's cleanup (spec 2026-12-13 §3.6 step 3): the
 	// phone close's own (cmd: daemonSessionClose under closeCleanupLock) on

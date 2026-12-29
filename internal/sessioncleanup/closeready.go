@@ -16,12 +16,16 @@ import (
 // agent's own cannot be told from another's yet), hold nothing. On top of
 // the cleanup's rules, which pass pushed work, each commit that would go
 // must be merged: in the default branch or under one of mergedHeads. The
-// worktree the session works in counts whoever owns it. It removes nothing
-// and takes no lock; the close's own apply re-checks everything.
+// worktree the session works in counts whoever owns it, and a session whose
+// place is not known is not ready. It removes nothing and takes no lock. The
+// cleanup re-checks its own rules only, not the merge: the close asks this
+// again once the agent is stopped.
 func CloseReady(ctx context.Context, d Deps, r Request, mergedHeads []string) ([]string, error) {
 	r.beforeStop, r.NoSize = true, true
-	if plain, err := nonGitClose(ctx, d, r); err != nil || plain {
+	if plain, err := nonGitClose(ctx, d, r); err != nil {
 		return nil, err
+	} else if plain {
+		return []string{"the session's folder is not in a repository, so its work cannot be checked"}, nil
 	}
 	b, err := newBuilder(ctx, d, r)
 	if err != nil {
@@ -72,7 +76,7 @@ func (b *builder) closeBlock(ctx context.Context, it Item, heads []string) strin
 func (b *builder) workedInBlock(ctx context.Context, heads []string) string {
 	cwd := b.activity[b.req.SessionID].AgentCwd
 	if cwd == "" {
-		return ""
+		return "where the session works is not known"
 	}
 	var in *worktree
 	for i, w := range b.repo.worktrees {

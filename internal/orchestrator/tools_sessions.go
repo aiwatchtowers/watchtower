@@ -348,7 +348,7 @@ func stopSessionTool(deps ToolDeps) *tools.Tool {
 			if !running {
 				return nil, fmt.Errorf("#%d is not running", a.SessionID)
 			}
-			if err := stillArmed(ctx, d, call.Binding, a.SessionID); err != nil {
+			if err := stillActs(ctx, d, call.Binding, a.SessionID); err != nil {
 				return nil, err
 			}
 			if err := stopLaunch(ctx, deps, a.SessionID, run); err != nil {
@@ -433,7 +433,7 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, cal
 	if err != nil {
 		return nil, err
 	}
-	if err := stillArmed(ctx, d, call.Binding, a.SessionID); err != nil {
+	if err := stillActs(ctx, d, call.Binding, a.SessionID); err != nil {
 		return nil, err
 	}
 	if running {
@@ -451,8 +451,12 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, cal
 	}
 	brief := fmt.Sprintf("Target #%d.\nWorktree: %s\n%s restarted session #%d from %s; pick up from the branch's state.",
 		target, dir, actor, a.SessionID, chatName(call.Binding))
-	id, err := deps.StartIn(ctx, watchmanact.StartPlace{WorkbenchID: wb, TargetID: target, Brief: brief,
-		Dir: dir, Agent: old.Kind, FolderID: folder, ParentSessionID: parent})
+	// Again after the stop, which waits for the agent's exit.
+	var id int64
+	if err = stillActs(ctx, d, call.Binding, a.SessionID); err == nil {
+		id, err = deps.StartIn(ctx, watchmanact.StartPlace{WorkbenchID: wb, TargetID: target, Brief: brief,
+			Dir: dir, Agent: old.Kind, FolderID: folder, ParentSessionID: parent})
+	}
 	if err != nil {
 		if running {
 			return nil, fmt.Errorf("#%d stopped, not started again: %w", a.SessionID, err)
@@ -774,6 +778,12 @@ func runAnswer(ctx context.Context, d *db.DB, deps ToolDeps, a answerArgs, call 
 			return err
 		}
 		return db.RecordOrchestratorAnswerTx(tx, ask.ID, call.ActionID, deps.now().UTC().Format("2006-01-02T15:04:05Z"))
+	}
+	// The label model's answer may outlive a check-in's turn. Not in
+	// provenance: the check reads the database, whose one connection the
+	// write holds.
+	if err := call.Binding.UnattendedTurnRuns(); err != nil {
+		return nil, err //nolint:wrapcheck // says the check-in has ended
 	}
 	res, err := deps.Answer(ctx, askanswer.AnswerRequest{Ask: ask, Answer: answer, Also: provenance})
 	if verr := (*tools.ValidationError)(nil); errors.As(err, &verr) {

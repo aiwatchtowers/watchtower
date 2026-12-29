@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchmanact"
@@ -62,24 +63,15 @@ func runClose(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, call 
 	if len(running) > 0 {
 		return nil, fmt.Errorf("#%d has running sub-sessions %s; stop or close them first", id, idList(running))
 	}
-	// A check-in closes only what is merged and clean, and learns it before
-	// the stop: the owner's close may stop first and keep the rest.
-	if call.Binding.Unattended {
-		if deps.CloseReady == nil {
-			return nil, fmt.Errorf("#%d was not stopped: whether it may be closed cannot be read here", id)
-		}
-		if err := deps.CloseReady(ctx, wb, id); err != nil {
-			return nil, fmt.Errorf("#%d was not stopped: %w", id, err)
-		}
-	}
 	// 1. Stop, the same stop as stop_session (deps.Stop with the launch
 	// read; not stopLaunch, whose words are stop_session's). A failed stop
-	// touches nothing, and every refusal says so in the spec's words.
+	// touches nothing, and every refusal says so in the spec's words. The run
+	// is read before a check-in's look, which may take long.
 	run, live, err := runOf(ctx, deps, id)
 	if err != nil {
 		return nil, fmt.Errorf("#%d did not stop; nothing was cleaned: %w", id, err)
 	}
-	if err := stillArmed(ctx, d, call.Binding, id); err != nil {
+	if err := checkinCloseLook(ctx, d, deps, call.Binding, id, run, live); err != nil {
 		return nil, fmt.Errorf("#%d was not stopped: %w", id, err)
 	}
 	if live {
@@ -88,6 +80,17 @@ func runClose(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, call 
 				return nil, fmt.Errorf("#%d did not stop; nothing was cleaned: it was restarted meanwhile", id)
 			}
 			return nil, fmt.Errorf("#%d did not stop; nothing was cleaned: %w", id, err)
+		}
+	}
+	// A check-in looks again: the agent may have committed until its stop, and
+	// the cleanup's own re-checks pass pushed work that is not merged.
+	if call.Binding.Unattended {
+		err := deps.CloseReady(ctx, wb, id)
+		if err == nil {
+			err = stillActs(ctx, d, call.Binding, id)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("#%d was stopped but not cleaned up: %w", id, err)
 		}
 	}
 	// 2. A session with sub-session rows is never marked: its row stays
@@ -129,6 +132,38 @@ func runClose(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, call 
 		return nil, err // a typed zero result would not be a nil any
 	}
 	return res, nil
+}
+
+// checkinCloseLook is why a check-in may not stop session id to close it: it
+// closes only what is merged and clean and has no child rows, and learns it
+// before the stop (the owner's close may stop first and keep the rest). run
+// and live were read before the look: a session restarted or reopened during
+// it is the owner's again. Another turn's binding passes.
+func checkinCloseLook(ctx context.Context, d *db.DB, deps ToolDeps, b tools.Binding, id int64, run askanswer.LiveRun, live bool) error {
+	if !b.Unattended {
+		return nil
+	}
+	if deps.CloseReady == nil {
+		return errors.New("whether it may be closed cannot be read here")
+	}
+	if err := deps.CloseReady(ctx, b.WorkbenchID, id); err != nil {
+		return err
+	}
+	children, err := childRows(ctx, d, id)
+	if err != nil {
+		return err
+	}
+	if len(children) > 0 {
+		return fmt.Errorf("sub-sessions %s still exist, so its row would stay", idList(children))
+	}
+	now, nowLive, err := runOf(ctx, deps, id)
+	if err != nil {
+		return err
+	}
+	if nowLive != live || now.Run != run.Run || !now.StartedAt.Equal(run.StartedAt) {
+		return errors.New("it was restarted or stopped meanwhile")
+	}
+	return stillActs(ctx, d, b, id)
 }
 
 // errClosePanicked is a cleanup that panicked (cleanUp).

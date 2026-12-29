@@ -182,8 +182,8 @@ func orchestratorClose(database *db.DB, logger *log.Logger, lock func(context.Co
 // anything (spec 2026-12-29-watchman-manager D17): the session's leaf is
 // done and merged, and the cleanup after the stop would lose and keep
 // nothing (sessioncleanup.CloseReady, over the host's live sessions). It
-// only reads; any failure is a refusal. What changes between this look and
-// the stop is kept by the cleanup, which re-checks each item before it goes.
+// only reads; any failure is a refusal. close_session asks it again once the
+// agent is stopped, for what changed between the first look and the stop.
 func orchestratorCloseReady(database *db.DB, runs func(context.Context) (map[int64]time.Time, error)) func(context.Context, int64, int64) error {
 	return func(ctx context.Context, workbenchID, sessionID int64) error {
 		ctx, cancel := context.WithTimeout(ctx, sessionCloseTimeout)

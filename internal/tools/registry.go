@@ -191,8 +191,8 @@ type Binding struct {
 	// the chat's own turn and still runs. A read that changes what the chat
 	// has read (read_goal_channel's cursor) changes it only when this is set
 	// and answers nil; the Watchman goal chat sets it. An Unattended write
-	// needs it too, at the proposal and again right before it runs. Not
-	// persisted.
+	// needs it too, at the proposal, right before it runs, and in the tool's
+	// body after a slow step (UnattendedTurnRuns). Not persisted.
 	TurnRunning func() error
 	// AskOnly files every write this binding admits as a pending card the
 	// owner approves, whatever trust row or grant exists. Not persisted — the
@@ -997,10 +997,11 @@ func (r *Registry) insertAdmitted(row db.AgentAction, b Binding) (int64, error) 
 	return id, err
 }
 
-// unattendedTurnRuns refuses an Unattended write whose turn no longer runs, or
+// UnattendedTurnRuns refuses an Unattended write whose turn no longer runs, or
 // whose turn cannot be read: the MCP child of a cancelled check-in may outlive
-// it. Another binding passes.
-func (b Binding) unattendedTurnRuns() error {
+// it. Another binding passes. A tool with a slow step asks it again before its
+// effect; never inside a transaction (TurnRunning may read the database).
+func (b Binding) UnattendedTurnRuns() error {
 	if !b.Unattended {
 		return nil
 	}
@@ -1186,7 +1187,7 @@ func (r *Registry) admitProposal(ctx context.Context, t *Tool, args json.RawMess
 	if err != nil {
 		return nil, b, err
 	}
-	if err := b.unattendedTurnRuns(); err != nil {
+	if err := b.UnattendedTurnRuns(); err != nil {
 		return nil, b, err
 	}
 	if b.TurnGate != nil {
@@ -1761,6 +1762,7 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 	call.Binding.BeforeEffect = live.BeforeEffect
 	call.Binding.Fence = live.Fence
 	call.Binding.Unattended = live.Unattended
+	call.Binding.TurnRunning = live.TurnRunning
 	// Re-scope against the stored binding: a retried or late-applied workbench
 	// row — an automation run's included, its workbench resolved from the run —
 	// must still belong to a live workbench and touch only its rows.
@@ -1804,8 +1806,8 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 		fence = nil
 	}
 	// Last, since the wait for the apply lock and the scope may outlive a
-	// check-in's turn; live carries TurnRunning, the stored binding does not.
-	if err := live.unattendedTurnRuns(); err != nil {
+	// check-in's turn. A tool with a slow step of its own asks again.
+	if err := call.Binding.UnattendedTurnRuns(); err != nil {
 		return r.recordFailure(id, from, nil, err)
 	}
 	result, execErr := t.Execute(ctx, r.db, call)
