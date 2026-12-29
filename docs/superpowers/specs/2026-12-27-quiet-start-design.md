@@ -475,7 +475,7 @@ Everything else is behind **What else happened**, unchanged. With no line that q
 | `TGT-BRIEF-01` | one clause added to axis 3: the owner's trust setting does not apply while the chat's brainstorm is open. The guards are unchanged | ask #1570 |
 | `TGT-BRIEF-03` | strengthened: while a chat's brainstorm is open, an `execute` block is a pending card too, and a trusted write tool waits for Approve. Everything else in it and its guards stay | ask #1570 |
 | `PURGE-02` | extended, not weakened: a wipe also cleans the Inbox rules (1.1) | ask #1588 |
-| `PURGE-02` | note: the remembered row of an event the wipe already keeps stays with it under account 0 (C73) | this revision |
+| `PURGE-02` | note: the remembered row of an event the wipe already keeps stays with it under account 0 (C73) | ask #1683 |
 | `FOLDER-01` | one-time exception in the text; the guard is unchanged | ask #3265 |
 
 New contracts, written into `docs/inventory/` with their guards:

@@ -10,7 +10,7 @@
 
 **Tech Stack:** Go 1.26, SQLite (goose, SQLCipher), SwiftUI macOS 14+ with GRDB (`WatchtowerDesktop/`), the generated `WatchtowerInterface/` package, `WatchtowerKit/`, SwiftUI iOS 17+ (`WatchtowerMobile/`).
 
-**Spec:** [docs/superpowers/specs/2026-12-27-quiet-start-design.md](../specs/2026-12-27-quiet-start-design.md) (approved, ask #3271; the changes after Task 1's brainstorm, ask #1565; part 3 revised, ask #1570; §4.1 as rewritten for Task 17, ask #1585; §1.4 and §1.8 with D23, D24, C19–C23, C28, C29, ask #1638). Design and mockups, screens 1–14: [quiet-start](../../design/mockups/quiet-start/design.md). Section numbers (§), P, C and D numbers below are the spec's.
+**Spec:** [docs/superpowers/specs/2026-12-27-quiet-start-design.md](../specs/2026-12-27-quiet-start-design.md) (approved, ask #3271; the changes after Task 1's brainstorm, ask #1565; part 3 revised, ask #1570; §4.1 as rewritten for Task 17, ask #1585; §1.4 and §1.8 with D23, D24, C19–C23, C28, C29, ask #1638; §1.7 with D70, C70–C74, ask #1683). Design and mockups, screens 1–14: [quiet-start](../../design/mockups/quiet-start/design.md). Section numbers (§), P, C and D numbers below are the spec's.
 
 ## Global Constraints
 
