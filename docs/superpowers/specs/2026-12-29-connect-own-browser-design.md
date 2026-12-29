@@ -47,6 +47,7 @@ The connect assistant (onboarding Connect step, Connections tab, company setup w
 | D12 | The line under **Start** drops the mockup's last word "once": macOS asks on every run until the owner chooses **Always Allow**. | my call (one word off the approved mockup) |
 | D13 | While a secret card is open **Give back** is drawn as in the mockup but disabled: giving the browser back would show the secret's page to the assistant. | my call |
 | D14 | An open sign-in is cancelled after 900 s with no input from the owner in the browser, not 900 s after it opened. | my call |
+| D15 | After a give-up the mockup's **Give back to <harness>** button closes the browser instead of returning the wheel: the assistant no longer has a browser. The wheel timer is off there. | my call |
 
 ## Approaches
 
@@ -143,7 +144,7 @@ With no browser (words mode, an ended browser) seal and unseal do nothing and th
 
 The session watches its browser. The run goes on in words mode, with a hidden follow-up turn as the lost-extension path did, when:
 
-- the assistant called `browser_give_up`: the session marks the run ended for the assistant (a later hello answers `unknown_key`) and gives the owner the wheel, but the browser stays on screen with the refusing page, as in the mockup's state 6 ("You are using the browser · the agent waits"). The owner closes it with ✕; **Give back** there closes it too, since nothing is left to give it back to; the run's end closes it in any case. The grant ends when the browser closes. The panel says "<site> didn't let Watchtower's browser sign in. I'll tell you each step instead: do them in your own browser." (`<site>` is the tool's host, shown only when the grant covers it);
+- the assistant called `browser_give_up`: the session marks the run ended for the assistant (a later hello answers `unknown_key`) and gives the owner the wheel, but the browser stays on screen with the refusing page, as in the mockup's state 6 ("You are using the browser · the agent waits"). The owner closes it with ✕; **Give back** there closes it too, since nothing is left to give it back to (D15); the wheel's 2-minute timer is off for a retired run, so the browser never closes or changes its status row by itself; the run's end closes it in any case. The grant ends when the browser closes. The panel says "<site> didn't let Watchtower's browser sign in. I'll tell you each step instead: do them in your own browser." (`<site>` is the tool's host, shown only when the grant covers it);
 - the browser ended under the run (the page crashed twice in a minute): "The browser stopped. I'll tell you each step instead.";
 - the browser never started (D8).
 
@@ -164,7 +165,7 @@ Go: `internal/ai/browser.go` (the Chrome tool tokens, deny list, settings hook),
 
 All are additions approved by D3 and D4; no existing guard is relaxed. If a task finds a guard whose assertion would have to be weakened, it stops and asks the owner.
 
-- **BROWSER-01:** the keys gain `connect:N`; its browser and grant end when the run ends (Cancel, ✕ of the panel, Retry, a harness switch, `done`, a fall back to words), at quit, and at the next start's sweep.
+- **BROWSER-01:** the keys gain `connect:N`; its browser and grant end when the run ends (Cancel, ✕ of the panel, Retry, a harness switch, `done`, a fall back to words because the browser ended or never started), at quit, and at the next start's sweep. After a give-up the assistant loses the browser at once (`unknown_key`), while the browser and its grant live until the owner closes it or the run ends.
 - **BROWSER-03:** a connect call writes its row with `connect_run`.
 - **BROWSER-04:** a connect run's grant has no ask. The owner's press of **Start** in the connect panel is the answer; the domains come from the playbook in the binary; the row's only writer is `browser connect-grant`, refused under an agent and refused by the Desktop for a run that press did not register. No CLI verb, socket command, card, Watchman or phone path registers a run.
 - **BROWSER-05:** a connect run's browser shows itself once, in place of the list.
@@ -212,6 +213,7 @@ All are additions approved by D3 and D4; no existing guard is relaxed. If a task
 | secret card | the owner hid the browser with ✕ | the browser shows again with the card | `ConnectEntryPointsTests.testSecretCardShowsAHiddenBrowser` |
 | `browser_give_up` | the owner closes the kept browser, or presses **Give back** | the browser closes, the grant ends, the run goes on in words | `ConnectAssistantSessionTests.testRefusedBrowserStaysUntilTheOwnerClosesIt` |
 | secret card | the run ends, or the card is cancelled | the page is closed before the wheel returns | `BrowserSealTests.testUnsealClosesThePageFirst`, `ConnectRunControllerTests.testSecretCardSealsTheBrowser` |
+| `browser_give_up` | the owner leaves the kept browser idle past 2 minutes | nothing: the timer is off for a retired run, the status row stays | `BrowserWheelTests.testTimerIsOffForARetiredConnectRun` |
 | `browser_give_up` | called for a host outside the grant | the run still falls back; the line names no site | `ConnectAssistantSessionTests.testGiveUpSwitchesToWords` |
 | migration | fails part-way | one transaction: the tables stay as they were | `TestMigration00277_ConnectRows` (old rows kept, a connect row accepted, a connect row with an ask refused) |
 | panel | ✕ on the address bar, then **Show the browser** | the run and the page are kept | `ConnectEntryPointsTests.testHiddenBrowserKeepsTheRun` |
