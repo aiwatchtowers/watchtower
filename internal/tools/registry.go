@@ -189,6 +189,10 @@ type Binding struct {
 	// Watchman check-in turn (orchestrator.Access.AsksOnly, #3048 D4); not
 	// persisted — the owner's later Apply does not need it.
 	AskOnly bool
+	// Unattended is true for a Watchman check-in turn: nobody is at the chat,
+	// so what a write says of its actor is Watchman, not the owner. Not
+	// persisted, like AskOnly.
+	Unattended bool
 	// BeforeEffect, set only by the automations executor for a run's call,
 	// runs in Apply right before an External tool's Execute, after the row
 	// is claimed executing: the run's begun record ships and the writer
@@ -1688,6 +1692,7 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 	call.Binding.TerminalSessionID = live.TerminalSessionID
 	call.Binding.BeforeEffect = live.BeforeEffect
 	call.Binding.Fence = live.Fence
+	call.Binding.Unattended = live.Unattended
 	// Re-scope against the stored binding: a retried or late-applied workbench
 	// row — an automation run's included, its workbench resolved from the run —
 	// must still belong to a live workbench and touch only its rows.

@@ -220,6 +220,40 @@ var watchmanOwnCalls = []struct {
 	{"watchman_agent_line", `{"text":"x"}`, "typing"},
 }
 
+// TestWatchmanTurn_UnattendedOnlyForACheckin: the binding says nobody is at
+// the keyboard only for a check-in's turn that passed its checks.
+func TestWatchmanTurn_UnattendedOnlyForACheckin(t *testing.T) {
+	for _, c := range []struct {
+		origin string
+		want   bool
+	}{
+		{orchestrator.OriginWatchman, true},
+		{orchestrator.OriginMac, false},
+		{orchestrator.OriginPhone, false},
+	} {
+		t.Run(c.origin, func(t *testing.T) {
+			fx, target := newWatchmanTurnFx(t)
+			// A fresh send time and the grant: without them a phone turn is a
+			// stale one and never reaches the flag as a phone's.
+			fx.turnWith(t, "t1", "user", db.OrchestratorTurnAccess{Origin: c.origin,
+				Grants: "typing", SentAt: time.Now().UTC().Format(time.RFC3339)})
+			fx.holdLock(t, fx.conv)
+			t.Setenv(orchestrator.TurnEnv, "t1")
+			b := fx.watchmanBinding(t, target, "t1")
+			if !c.want {
+				require.NoError(t, b.TurnGate("stop_session", json.RawMessage(`{"session":1}`)), "the owner's valid turn")
+			}
+			assert.Equal(t, c.want, b.Unattended)
+		})
+	}
+	t.Run("failed binding check", func(t *testing.T) {
+		fx, target := newWatchmanTurnFx(t)
+		fx.turnWith(t, "t1", "user", db.OrchestratorTurnAccess{Origin: orchestrator.OriginWatchman})
+		t.Setenv(orchestrator.TurnEnv, "t1") // no turn lock held: the turn is not running
+		assert.False(t, fx.watchmanBinding(t, target, "t1").Unattended)
+	})
+}
+
 // TestWatchmanTurn_NoGateRefusesAll: a turn with no origin, one with no turn
 // row, and a binding with no gate at all only read — the three own tools
 // included, which no longer pass on any turn (ask #2543).

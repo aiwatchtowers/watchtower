@@ -334,6 +334,14 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 	}
+	// No cmd test reaches the owner's session host: on darwin the default
+	// socket does not follow HOME. A short path nothing can create reads as
+	// "no host", and with SocketEnv set the legacy sockets are not asked
+	// either. A test that runs its own host sets SocketEnv itself.
+	if err := os.Setenv(sessionhost.SocketEnv, "/nonexistent/wt-test.sock"); err != nil {
+		fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
+		os.Exit(1)
+	}
 	// make exports the build profile's app credentials (.env): no test may
 	// read the real ones, or a local `make test` differs from CI. A test that
 	// needs one sets its own fake.

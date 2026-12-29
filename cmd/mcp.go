@@ -437,6 +437,7 @@ func checkedChatBinding(database *db.DB, turn string, turnFunc func() string) (t
 		// A check-in (#3048 D4) files only the proposals the gate lets
 		// through, each as a card, whatever the owner's trust.
 		binding.TurnGate, binding.AskOnly = orchestrator.WatchmanTurnGate(access), access.AsksOnly()
+		binding.Unattended = access.Origin == orchestrator.OriginWatchman
 		surface, conversation := binding.Surface, binding.ConversationID
 		binding.TurnRunning = func() error {
 			if _, err := checkTurnBinding(database, surface, conversation, turn, os.Getenv); err != nil {

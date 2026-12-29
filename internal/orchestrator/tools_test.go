@@ -715,9 +715,9 @@ func TestOrchestratorMessage_StoppedSessionRefused(t *testing.T) {
 	assert.Equal(t, 1, fx.fake.wakes)
 }
 
-// TestOrchestratorTools_HardLimitRefused: a message or an answer that asks
-// for an outward message or a push onto main is refused with the limit's
-// reason; nothing is stored, typed or queued.
+// TestOrchestratorTools_HardLimitRefused: a message or an answer that names a
+// hard limit is refused with the limit's reason (the first of the list when it
+// names several); nothing is stored, typed or queued.
 func TestOrchestratorTools_HardLimitRefused(t *testing.T) {
 	fx := newToolFx(t)
 	s := fx.session("billing")
@@ -726,10 +726,9 @@ func TestOrchestratorTools_HardLimitRefused(t *testing.T) {
 	texts := map[string]string{
 		"send a message to the slack channel about the release": "a message outside the workbench",
 		"push the branch to main when green":                    "a push or rebase onto main",
-		// An earlier row (release, TestFlight) matches first: it may not hide
-		// the outward one behind it.
-		"cut a release and post in the slack channel":    "a message outside the workbench",
-		"upload to TestFlight, then message the channel": "a message outside the workbench",
+		// Two limits in one text: the first row of the list is named.
+		"cut a release and post in the slack channel":    "a release",
+		"upload to TestFlight, then message the channel": "a TestFlight upload",
 	}
 	for text, reason := range texts {
 		_, err := fx.call("message_session", map[string]any{"session_id": s, "text": text})

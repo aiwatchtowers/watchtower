@@ -340,23 +340,30 @@ func notFound(what string, id int64) error {
 	return &tools.ValidationError{Msg: fmt.Sprintf("there is no %s #%d in this project", what, id)}
 }
 
-// limitReasons are the hard limits a text the chat sends into a session is
-// checked against (spec §6.2 Hard limits), with the reason the owner reads.
+// limitReasons are the hard limits of watchman.TextLimit as the chat's
+// refusal names them.
 var limitReasons = map[watchman.HardLimit]string{
-	watchman.LimitMainRef: "a push or rebase onto main",
-	watchman.LimitOutward: "a message outside the workbench",
+	watchman.LimitMainRef:    "a push or rebase onto main",
+	watchman.LimitForcePush:  "a force push",
+	watchman.LimitRelease:    "a release",
+	watchman.LimitTag:        "a tag",
+	watchman.LimitTestFlight: "a TestFlight upload",
+	watchman.LimitOutward:    "a message outside the workbench",
 }
 
-// checkHardLimit refuses text that asks a session for a hard limit's act.
+// checkHardLimit refuses text that names a hard limit's act, by the list the
+// twin parks an ask by (WATCHMAN-01): no chat tool passes what the twin would
+// not.
 func checkHardLimit(text string) error {
-	// Every row the text hits, not the first: "cut a release and post in
-	// the channel" hits the release row before the outward one.
-	for _, l := range watchman.AskLimitsHit(text) {
-		if reason, ours := limitReasons[l]; ours {
-			return &tools.ValidationError{Msg: "refused, a hard limit: " + reason + " is the owner's own step"}
-		}
+	l, ok := watchman.TextLimit(text)
+	if !ok {
+		return nil
 	}
-	return nil
+	reason := limitReasons[l]
+	if reason == "" { // a new row of the list still refuses
+		reason = string(l)
+	}
+	return &tools.ValidationError{Msg: "hard limit: " + reason + "; this is the owner's"}
 }
 
 // needReason trims the reason and refuses an empty one.

@@ -340,15 +340,19 @@ func reviewFindings(row *db.SpecReview) (*specreview.Result, []specreview.Ledger
 // none); errDocFolderUnresolved when that folder row is gone, not the
 // workbench's, or its folder is not on disk.
 func (t *Twin) inventoryDir(ctx context.Context, workbenchID int64, docFolder sql.NullInt64) (string, error) {
+	return inventoryDir(ctx, t.d.DB, workbenchID, docFolder)
+}
+
+func inventoryDir(ctx context.Context, d *db.DB, workbenchID int64, docFolder sql.NullInt64) (string, error) {
 	if !docFolder.Valid {
 		// A legacy ask from before multi-folder workbenches: the home folder.
-		wb, err := t.d.DB.GetWorkbench(workbenchID)
+		wb, err := d.GetWorkbench(workbenchID)
 		if err != nil {
 			return "", err
 		}
 		return filepath.Join(wb.FolderPath, filepath.FromSlash(inventoryName)), nil
 	}
-	f, err := t.d.DB.WorkbenchFolderByID(ctx, docFolder.Int64)
+	f, err := d.WorkbenchFolderByID(ctx, docFolder.Int64)
 	if errors.Is(err, db.ErrWorkbenchNotFound) || (err == nil && f.WorkbenchID != workbenchID) {
 		return "", fmt.Errorf("%w: folder %d of workbench %d", errDocFolderUnresolved, docFolder.Int64, workbenchID)
 	}
@@ -369,18 +373,23 @@ func (t *Twin) inventoryDir(ctx context.Context, workbenchID int64, docFolder sq
 // item with no session); errDocFolderUnresolved when the session is gone,
 // its folder left the bench or is not on disk.
 func (t *Twin) sessionInventoryDir(ctx context.Context, it db.WatchmanItem) (string, error) {
-	if it.SessionID == 0 {
-		return t.inventoryDir(ctx, it.WorkbenchID, sql.NullInt64{})
+	return sessionInventoryDir(ctx, t.d.DB, it.WorkbenchID, it.SessionID)
+}
+
+// sessionInventoryDir takes session 0 for none.
+func sessionInventoryDir(ctx context.Context, d *db.DB, workbenchID, sessionID int64) (string, error) {
+	if sessionID == 0 {
+		return inventoryDir(ctx, d, workbenchID, sql.NullInt64{})
 	}
-	path, removed, err := t.d.DB.SessionFolderPath(ctx, it.SessionID)
+	path, removed, err := d.SessionFolderPath(ctx, sessionID)
 	if errors.Is(err, db.ErrTerminalSessionNotFound) {
-		return "", fmt.Errorf("%w: session %d", errDocFolderUnresolved, it.SessionID)
+		return "", fmt.Errorf("%w: session %d", errDocFolderUnresolved, sessionID)
 	}
 	if err != nil {
 		return "", err
 	}
 	if st, err := os.Stat(path); removed || err != nil || !st.IsDir() {
-		return "", fmt.Errorf("%w: session %d's folder %s is gone", errDocFolderUnresolved, it.SessionID, path)
+		return "", fmt.Errorf("%w: session %d's folder %s is gone", errDocFolderUnresolved, sessionID, path)
 	}
 	return filepath.Join(path, filepath.FromSlash(inventoryName)), nil
 }

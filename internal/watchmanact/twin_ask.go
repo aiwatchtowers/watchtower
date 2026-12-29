@@ -288,31 +288,7 @@ func (j *job) situation(p asks.Payload) string {
 // option the agent offers nor the changes field, which are not a decision
 // yet (the choice is checked after the model).
 func (j *job) checkText(p asks.Payload) string {
-	parts := []string{strings.TrimSpace(j.ask.Title), strings.TrimSpace(j.ask.Summary)}
-	for _, q := range p.Questions {
-		parts = append(parts, strings.TrimSpace(q.Question))
-	}
-	return strings.Join(parts, "\n")
-}
-
-// factText is what the contract detector reads of an ask: its raw fields,
-// one line each — title, summary, changes, each question, option label and
-// option description, each focus text. Wider than checkText (options and
-// changes are read: a contract they name is still a fact), and never the
-// display text (AskSituation's " (recommended)" and ": " would read as
-// clause breaks to ProtectedDoc's no-change rule).
-func (j *job) factText(p asks.Payload) string {
-	lines := []string{j.ask.Title, j.ask.Summary, j.ask.Changes}
-	for _, q := range p.Questions {
-		lines = append(lines, q.Question)
-		for _, o := range q.Options {
-			lines = append(lines, o.Label, o.Description)
-		}
-	}
-	for _, f := range p.Focus {
-		lines = append(lines, f.Text)
-	}
-	return strings.Join(lines, "\n")
+	return AskCheckText(j.ask.Title, j.ask.Summary, p)
 }
 
 // decideQuestion is a question ask: parked by the Go table or the label
@@ -330,7 +306,7 @@ func (j *job) decideQuestion(ctx context.Context, p asks.Payload) {
 		j.fail(ctx, err)
 		return
 	}
-	fact := askFact(dir, !unresolved, j.factText(p))
+	fact := askFact(dir, !unresolved, askFactText(*j.ask, p))
 	options := questionOptions(p)
 	mayRun, err := watchman.RunYourselfFits(ctx, j.t.d.DB, *j.ask, p)
 	if err != nil {
