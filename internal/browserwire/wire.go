@@ -100,13 +100,16 @@ func GrantDir(dbPath string, grantID int64) string {
 }
 
 // Hello is the connection's first line, from the CLI: the protocol
-// version, the caller's key (`session:<id>` or `chat:<id>`), its working
-// folder (the Desktop repeats the identity check) and its pid.
+// version, the caller's key (`session:<id>`, `chat:<id>` or `connect:<run>`),
+// its working folder (the Desktop repeats the identity check) and its pid.
+// Token is the secret of a connect run, whose number is not one; the other
+// keys never carry it. It goes nowhere but this line.
 type Hello struct {
-	Cwd string `json:"cwd"`
-	Key string `json:"key"`
-	PID int    `json:"pid"`
-	V   int    `json:"v"`
+	Cwd   string `json:"cwd"`
+	Key   string `json:"key"`
+	PID   int    `json:"pid"`
+	Token string `json:"token,omitempty"`
+	V     int    `json:"v"`
 }
 
 // HelloReply answers a Hello: {"ok":true}, or {"ok":false,"error":{…}}
