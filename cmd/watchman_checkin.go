@@ -24,6 +24,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/daemon"
 	"watchtower/internal/db"
+	"watchtower/internal/logredact"
 	"watchtower/internal/orchestrator"
 	"watchtower/internal/providers"
 	"watchtower/internal/sessionstart"
@@ -80,8 +81,9 @@ type checkinSlotRows struct {
 }
 
 // runCheckin runs claim c's check-in (§3). A slot whose digest is the one the
-// last report was made on is CheckinQuiet: no turn, nothing written (spec
-// 2026-12-29-watchman-manager-design.md §2.3, D12). Before the spawn one write
+// last report was made on is CheckinQuiet: no turn, no chat, message or digest
+// written (spec 2026-12-29-watchman-manager-design.md §2.3, D12; reading the
+// digest may store a PR line in checkin_pr_seen). Before the spawn one write
 // transaction checks that c still holds its slot, under the hand-over it
 // was claimed for, and that the goal is not reached
 // (db.CheckWatchmanCheckinHoldTx: else CheckinGone, or the lost lease as the
@@ -109,7 +111,7 @@ func runCheckin(ctx context.Context, d *db.DB, h checkinHost, c db.WatchmanCheck
 	if s.reply != 0 {
 		// Landed under an earlier run: its row's time is the closest known;
 		// that run read its digest at some time at or after the slot. What it
-		// read is not known, so no digest is stored: the next slot runs.
+		// read is not known, so the stored digest goes: the next slot runs.
 		return finishCheckin(ctx, d, h, c, s, s.replyAt, c.Slot, "")
 	}
 	turn := s.turn
@@ -158,8 +160,8 @@ func runCheckin(ctx context.Context, d *db.DB, h checkinHost, c db.WatchmanCheck
 // whether it is the one stored with the last report. It runs before the turn
 // lock and in no write transaction: only c's holder stores a digest, and
 // openCheckinSlot checks that c still is. A failure is logged and is never
-// "nothing new": same is false, and an unread digest is "", which is not
-// stored. It has a third of what is left of the lease, so a git or gh that
+// "nothing new": same is false, and an unread digest is "", which equals no
+// later one. It has a third of what is left of the lease, so a git or gh that
 // hangs leaves the turn its time.
 func readCheckinDigest(ctx context.Context, d *db.DB, h checkinHost, c db.WatchmanCheckinClaim) (digest string, same bool) {
 	ctx, cancel := context.WithTimeout(ctx, c.Lease.Sub(h.now())/3)
@@ -179,9 +181,12 @@ func readCheckinDigest(ctx context.Context, d *db.DB, h checkinHost, c db.Watchm
 
 // finishCheckin ends a slot whose done reply landed: its owner ask is filed
 // (a failure is logged; the report stands and is never doubled), the digest
-// its turn was run on is stored ("" = not known, none is), and the result is
-// CheckinDone with the reply. The digest comes after the reply and before the
-// write that ends the claim: a death or a failed write in between costs one
+// its turn was run on is stored, and the result is CheckinDone with the reply.
+// The stored digest is always the newest report's: "" (not known) goes over an
+// older report's one too, and when the write fails DigestLost has the write
+// that ends the claim clear it. The digest comes after the reply and before
+// that write: after a death in between the claim is still held, so no slot is
+// compared with the older digest before the rerun stores "". Each costs one
 // extra turn, never a lost one. A lost lease is the error: the run that took
 // the slot over files the ask.
 func finishCheckin(ctx context.Context, d *db.DB, h checkinHost, c db.WatchmanCheckinClaim, s checkinSlotRows,
@@ -200,10 +205,9 @@ func finishCheckin(ctx context.Context, d *db.DB, h checkinHost, c db.WatchmanCh
 	case strings.Contains(s.replyText, checkinOwnerAskFence):
 		h.logf("watchman check-in of goal %d: reply %d has a malformed owner-ask block, left as is", c.TargetID, s.reply)
 	}
-	if digest != "" {
-		if err := d.SetWatchmanCheckinDigest(ctx, c, digest); err != nil {
-			h.logf("watchman check-in of goal %d: the digest was not stored, so the next slot runs: %v", c.TargetID, err)
-		}
+	if err := d.SetWatchmanCheckinDigest(ctx, c, digest); err != nil {
+		h.logf("watchman check-in of goal %d: the digest was not stored, so the next slot runs: %v", c.TargetID, err)
+		done.DigestLost = true
 	}
 	return done, nil
 }
@@ -577,16 +581,22 @@ func execCheckinSpawner(exe, workspace, configPath, dbPath string, grace time.Du
 // (liveSessions): "nothing runs" at two slots in a row would be two equal
 // digests.
 func checkinRuns(ctx context.Context, cfg *config.Config) (map[int64]bool, error) {
-	return checkinRunsWithin(ctx, cfg, sessionstart.HostRunsTimeout)
-}
-
-// checkinRunsWithin is checkinRuns that gives a silent host limit to answer.
-func checkinRunsWithin(ctx context.Context, cfg *config.Config, limit time.Duration) (map[int64]bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, limit)
-	defer cancel()
 	p := sessionstart.NewPort(sessionStartDeps(cfg, nil), nil)
 	defer func() { _ = p.Close() }()
-	return liveSessions(p)(ctx)
+	return boundedRuns(ctx, liveSessions(p))
+}
+
+// boundedRuns is read under HostRunsTimeout: a silent host is given up on. Its
+// error may name the host's socket, so a log line shows only its class and a
+// fingerprint (FILES-01).
+func boundedRuns(ctx context.Context, read func(context.Context) (map[int64]bool, error)) (map[int64]bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, sessionstart.HostRunsTimeout)
+	defer cancel()
+	runs, err := read(ctx)
+	if err != nil {
+		return nil, logredact.Errorf("asking the session host (%s): %s", logredact.Class(err), logredact.Text(err.Error()))
+	}
+	return runs, nil
 }
 
 // watchmanCheckinHost is the daemon's checkinHost, with exe as the child.

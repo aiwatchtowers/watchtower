@@ -173,6 +173,32 @@ func TestCheckinDigestData_DecisionChangesIt(t *testing.T) {
 	assert.Equal(t, third, digestBody(t, d, goal, testNow), "of another goal")
 }
 
+// The PRs section names a merge of any goal task's PR, which no session's
+// branch need be on: the cached state alone moves it. How long ago it merged
+// does not, nor does another folder's PR of the same number.
+func TestCheckinDigestData_MergedPRChangesIt(t *testing.T) {
+	d, wb := board(t)
+	goal := newTarget(t, d, wb, 0)
+	task := newTarget(t, d, wb, goal)
+	exec(t, d, `INSERT INTO watchman_goals (target_id, goal, updated_at, updated_by) VALUES (?, 'Ship the search', '2026-12-10T09:00:00Z', 'owner_ui')`, goal)
+	exec(t, d, `UPDATE targets SET pr = '42' WHERE id = ?`, task)
+	prState(t, d, wb, "pr:42", "open", time.Time{})
+	first := digestBody(t, d, goal, testNow)
+	exec(t, d, `UPDATE workbench_pr_states SET checked_at = '2026-12-10T12:05:00Z'`)
+	assert.Equal(t, first, digestBody(t, d, goal, testNow), "read again, still open")
+
+	exec(t, d, `INSERT INTO workbench_folders (workbench_id, folder_path, position, added_by, name) VALUES (?, '/tmp/other', 1, 'owner', 'other')`, wb)
+	exec(t, d, `INSERT INTO workbench_pr_states (project_id, workbench_folder_id, ref, state, merged_at, checked_at)
+		VALUES (?, (SELECT MAX(id) FROM workbench_folders), 'pr:42', 'merged', '2026-12-10T11:00:00Z', '2026-12-10T12:00:00Z')`, wb)
+	assert.Equal(t, first, digestBody(t, d, goal, testNow), "another folder's")
+
+	exec(t, d, `UPDATE workbench_pr_states SET state = 'merged', merged_at = '2026-12-10T11:30:00Z' WHERE state = 'open'`)
+	merged := digestBody(t, d, goal, testNow)
+	assert.NotEqual(t, first, merged)
+	exec(t, d, `UPDATE watchman_goals SET checkin_at = '2026-12-10T11:45:00Z' WHERE target_id = ?`, goal)
+	assert.Equal(t, merged, digestBody(t, d, goal, testNow.Add(72*time.Hour)), "the cutoff moves past it")
+}
+
 // A shell is in no tree, but the Sessions section names it with its task.
 func TestCheckinDigestData_ShellChangesIt(t *testing.T) {
 	d, wb := board(t)

@@ -38,8 +38,8 @@ type digestSession struct {
 
 // CheckinDigestData is the data block a turn on target's goal reads, with all
 // its tasks and asks, its agents' states and finish summaries, the newest
-// session decision, Watchman's choices and the newest channel post, for a
-// digest (spec 2026-12-29-watchman-manager-design.md §2.3, §5.4), and the ids
+// session decision, Watchman's choices, the tasks' merged PRs (as the PR cache
+// has them) and the newest channel post, for a digest (spec 2026-12-29-watchman-manager-design.md §2.3, §5.4), and the ids
 // of the goal's armed sessions in the same snapshot. It holds only what changes
 // with an event. Left out are the time, minutes since a change, the tool an
 // agent runs now, and today's events and rounds: those go at midnight with
@@ -101,6 +101,16 @@ func CheckinDigestData(ctx context.Context, d *db.DB, target int64, now time.Tim
 	if err != nil {
 		return nil, nil, err
 	}
+	// Every merge, not those since the last report: that cutoff moves with
+	// each report and would change the digest by itself.
+	merged, err := goalMergedPRs(ctx, tx, target, "")
+	if err != nil {
+		return nil, nil, err
+	}
+	merges := make([]digestMergeMark, 0, len(merged))
+	for _, p := range merged {
+		merges = append(merges, digestMergeMark{Target: p.TargetID, PR: p.PR, State: p.State, MergedAt: p.MergedAt})
+	}
 	// The unread count alone is the same after one post is read and another
 	// one comes.
 	var newestPost int64
@@ -146,12 +156,21 @@ func CheckinDigestData(ctx context.Context, d *db.DB, target int64, now time.Tim
 		Asks           []digestAskMark     `json:"asks"`
 		NewestDecision int64               `json:"newest_decision"`
 		Choices        []digestChoice      `json:"choices"`
+		MergedPRs      []digestMergeMark   `json:"merged_prs"`
 		NewestPost     int64               `json:"newest_post"`
-	}{data, tree, marks, allAsks, newestDecision, choices, newestPost})
+	}{data, tree, marks, allAsks, newestDecision, choices, merges, newestPost})
 	if err != nil {
 		return nil, nil, fmt.Errorf("encoding the goal of target %d: %w", target, err)
 	}
 	return body, sessions, nil
+}
+
+// digestMergeMark is a goal task's merged PR, as the turn's PRs section names it.
+type digestMergeMark struct {
+	Target   int64     `json:"target"`
+	PR       string    `json:"pr"`
+	State    string    `json:"state"`
+	MergedAt time.Time `json:"merged_at"`
 }
 
 // digestSessionMark is what the turn's Sessions section says of one session

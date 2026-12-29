@@ -440,11 +440,13 @@ func (db *DB) WatchmanCheckinDigest(ctx context.Context, targetID int64) (string
 }
 
 // SetWatchmanCheckinDigest stores the digest of claim c's slot, while c still
-// holds it: call it before the write that ends the claim. The other writer of
-// checkin_digest is the claim pass, which clears it for a new hand-over and
-// leaves a goal alone while a lease runs. So two writers are two runs of one
-// slot: the one that holds the lease wins, and a run that lost it changes
-// nothing (no error, as with the claim's other writes).
+// holds it: call it before the write that ends the claim, with "" for a report
+// whose digest is not known. The other writers of checkin_digest are
+// FinishWatchmanCheckinDigestLost, which clears it under the same claim, and
+// the claim pass, which clears it for a new hand-over and leaves a goal alone
+// while a lease runs. So two writers are two runs of one slot: the one that
+// holds the lease wins, and a run that lost it changes nothing (no error, as
+// with the claim's other writes).
 func (db *DB) SetWatchmanCheckinDigest(ctx context.Context, c WatchmanCheckinClaim, digest string) error {
 	return db.endWatchmanCheckin(ctx, `UPDATE watchman_goals SET checkin_digest = ?
 		WHERE target_id = ? AND checkin_slot = ? AND checkin_due_at = ?`, c, digest)
@@ -541,11 +543,24 @@ func watchmanCheckinNextDue(q Querier, c WatchmanCheckinClaim, next func(interva
 // watchmanCheckinNextDue), and checkin_at, where the next digest starts
 // (WatchmanCheckinSince), is digestAt, no later than when this turn read its
 // digest, so a change made while the model wrote is in the next report. A
-// claim that lost its slot changes nothing.
+// claim that lost its slot changes nothing. checkin_digest stays what
+// SetWatchmanCheckinDigest made it.
 func (db *DB) FinishWatchmanCheckin(ctx context.Context, c WatchmanCheckinClaim, replyAt, digestAt time.Time, replyID int64) error {
+	return db.finishWatchmanCheckin(ctx, c, replyAt, digestAt, replyID, false)
+}
+
+// FinishWatchmanCheckinDigestLost is FinishWatchmanCheckin for a report whose
+// SetWatchmanCheckinDigest failed: the digest still stored is an older
+// report's, and is cleared in the same write, so the next slot runs.
+func (db *DB) FinishWatchmanCheckinDigestLost(ctx context.Context, c WatchmanCheckinClaim, replyAt, digestAt time.Time, replyID int64) error {
+	return db.finishWatchmanCheckin(ctx, c, replyAt, digestAt, replyID, true)
+}
+
+func (db *DB) finishWatchmanCheckin(ctx context.Context, c WatchmanCheckinClaim, replyAt, digestAt time.Time, replyID int64, digestLost bool) error {
 	return db.endWatchmanCheckinDue(ctx, `UPDATE watchman_goals SET checkin_at = ?, checkin_due_at = ?, checkin_slot = NULL,
-		checkin_failures = 0, checkin_reply_id = ? WHERE target_id = ? AND checkin_slot = ? AND checkin_due_at = ?`,
-		c, replyAt, func(due string) []any { return []any{wmTime(digestAt), due, replyID} })
+		checkin_failures = 0, checkin_reply_id = ?, checkin_digest = CASE WHEN ? THEN '' ELSE checkin_digest END
+		WHERE target_id = ? AND checkin_slot = ? AND checkin_due_at = ?`,
+		c, replyAt, func(due string) []any { return []any{wmTime(digestAt), due, replyID, digestLost} })
 }
 
 // DropWatchmanCheckin ends claim c without a report: the goal was reached or
@@ -566,11 +581,12 @@ func (db *DB) SkipWatchmanCheckin(ctx context.Context, c WatchmanCheckinClaim, n
 }
 
 // SkipWatchmanCheckinQuiet ends claim c without a turn: nothing changed since
-// the last report. It schedules the next slot and writes nothing else: that is
-// an interval (see watchmanCheckinNextDue) after this slot, so the passes'
-// delays do not add up, or after now when that is already past (the Mac
-// slept). checkin_at stays, so the next report covers this time too. A claim
-// that lost its slot changes nothing.
+// the last report. It only schedules the next slot, an interval (see
+// watchmanCheckinNextDue) after this one, so the passes' delays do not add up,
+// or after now when that is already past (the Mac slept). checkin_at and
+// checkin_digest stay, so the next report covers this time too. A claim that
+// lost its slot, also since the runner checked it, changes nothing and is no
+// error: the new holder's run decides.
 func (db *DB) SkipWatchmanCheckinQuiet(ctx context.Context, c WatchmanCheckinClaim, now time.Time) error {
 	return db.endWatchmanCheckinNext(ctx, `UPDATE watchman_goals SET checkin_due_at = ?, checkin_slot = NULL, checkin_failures = 0
 		WHERE target_id = ? AND checkin_slot = ? AND checkin_due_at = ?`, c, func(interval time.Duration) time.Time {

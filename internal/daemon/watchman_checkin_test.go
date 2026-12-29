@@ -260,6 +260,32 @@ func TestWatchmanCheckin_OutcomesMapToDB(t *testing.T) {
 	}
 }
 
+// A report whose digest was not stored leaves none: the one stored is an older
+// report's. Any other report's end leaves the digest alone.
+func TestCheckinDone_DigestLostClearsTheOldOne(t *testing.T) {
+	for _, tc := range []struct {
+		lost bool
+		want string
+	}{{true, ""}, {false, "one"}} {
+		d, database, _ := newBackfillDaemon(t)
+		goal := dueCheckinGoal(t, database, checkinNow)
+		_, err := database.Exec(`UPDATE watchman_goals SET checkin_digest = 'one' WHERE target_id = ?`, goal)
+		require.NoError(t, err)
+		d.SetConsent(newFakeConsent(consentAllowed).read)
+		d.SetWatchmanCheckin(CheckinDeps{
+			Run: func(context.Context, db.WatchmanCheckinClaim) (CheckinResult, error) {
+				return CheckinResult{Outcome: CheckinDone, ReplyID: 7, DigestLost: tc.lost}, nil
+			},
+			Now: func() time.Time { return checkinNow },
+		})
+		d.phaseWatchmanCheckin(context.Background())
+		require.Equal(t, rfc(checkinNow.Add(30*time.Minute)), readCheckinRow(t, database, goal).Due)
+		stored, err := database.WatchmanCheckinDigest(context.Background(), goal)
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, stored)
+	}
+}
+
 // A quiet slot is no report and no failure: only the next slot is scheduled,
 // an interval after this one, and not a line is logged. A stop right after it
 // still writes that.

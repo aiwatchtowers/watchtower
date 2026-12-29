@@ -33,7 +33,7 @@ const (
 	// run); it is skipped to the next interval, the failure not counted.
 	CheckinStale
 	// CheckinQuiet: nothing changed since the last report; no turn ran, and
-	// the next slot is scheduled with no other trace.
+	// the next slot is scheduled; no chat, message or digest is written.
 	CheckinQuiet
 )
 
@@ -43,6 +43,9 @@ type CheckinResult struct {
 	ReplyAt  time.Time // CheckinDone: when the reply landed
 	DigestAt time.Time // CheckinDone: no later than when its digest was read
 	ReplyID  int64     // CheckinDone: the reply's chat message
+	// CheckinDone: the write of the slot's digest failed, so the stored one is
+	// an older report's and goes with the slot's end.
+	DigestLost bool
 }
 
 // CheckinDeps is the check-in's runner. Run runs one claimed slot's turn: a
@@ -178,7 +181,11 @@ func (d *Daemon) runWatchmanCheckin(ctx context.Context, c db.WatchmanCheckinCla
 		if digestAt.IsZero() {
 			digestAt = replyAt
 		}
-		err = d.db.FinishWatchmanCheckin(ctx, c, replyAt, digestAt, res.ReplyID)
+		finish := d.db.FinishWatchmanCheckin
+		if res.DigestLost {
+			finish = d.db.FinishWatchmanCheckinDigestLost
+		}
+		err = finish(ctx, c, replyAt, digestAt, res.ReplyID)
 	case CheckinBusy:
 		err = d.db.DeferWatchmanCheckin(ctx, c, now)
 	case CheckinGone:

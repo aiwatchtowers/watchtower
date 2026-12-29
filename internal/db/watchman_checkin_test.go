@@ -134,6 +134,38 @@ func TestWatchmanCheckinDigest_ClaimIsTheFence(t *testing.T) {
 	assert.ErrorIs(t, err, sql.ErrNoRows)
 }
 
+// A report whose digest was not stored ends the slot as any report does and
+// forgets the digest of the one before it; a run that lost the slot forgets
+// nothing.
+func TestFinishWatchmanCheckinDigestLost(t *testing.T) {
+	d := openTestDB(t)
+	_, goal := checkinGoal(t, d)
+	ctx := context.Background()
+	due := scheduled(t, d, goal)
+	stale := claimCheckins(t, d, due)
+	require.Len(t, stale, 1)
+	require.NoError(t, d.SetWatchmanCheckinDigest(ctx, stale[0], "one"))
+	digest := func() string {
+		t.Helper()
+		stored, err := d.WatchmanCheckinDigest(ctx, goal)
+		require.NoError(t, err)
+		return stored
+	}
+	got := claimCheckins(t, d, stale[0].Lease)
+	require.Len(t, got, 1)
+	before := readCheckin(t, d, goal)
+	require.NoError(t, d.FinishWatchmanCheckinDigestLost(ctx, stale[0], due, due, 7))
+	assert.Equal(t, before, readCheckin(t, d, goal))
+	assert.Equal(t, "one", digest())
+
+	replyAt := got[0].Slot.Add(20 * time.Minute)
+	require.NoError(t, d.FinishWatchmanCheckinDigestLost(ctx, got[0], replyAt, replyAt, 8))
+	assert.Empty(t, digest())
+	after := readCheckin(t, d, goal)
+	assert.False(t, after.Slot.Valid)
+	assert.Equal(t, nullTime(replyAt.Add(30*time.Minute)), after.Due)
+}
+
 // A new hand-over forgets the digest, so its first report always comes; a pass
 // that only finds the same hand-over keeps it.
 func TestWatchmanCheckinDigest_NewHandOverForgetsIt(t *testing.T) {

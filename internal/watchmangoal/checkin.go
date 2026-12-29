@@ -193,18 +193,31 @@ func digestSessions(ctx context.Context, tx *sql.Tx, goalID int64, since string,
 // both have a PR of one number. The cache is the only place a PR's own change
 // is stamped, so an edit of the target alone does not make its PR news.
 func digestPRs(ctx context.Context, tx *sql.Tx, goalID int64, since string, limit int) (out []DigestPR, more int, err error) {
+	if out, err = goalMergedPRs(ctx, tx, goalID, since); err != nil {
+		return nil, 0, err
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].MergedAt.After(out[j].MergedAt) })
+	if len(out) > limit {
+		more, out = len(out)-limit, out[:limit]
+	}
+	return out, more, nil
+}
+
+// goalMergedPRs is every PR digestPRs has to choose from, by target id; since
+// "" is all that ever merged.
+func goalMergedPRs(ctx context.Context, tx *sql.Tx, goalID int64, since string) (out []DigestPR, err error) {
 	targets, err := goalPRTargets(ctx, tx, goalID)
 	if err != nil || len(targets) == 0 {
-		return nil, 0, err
+		return nil, err
 	}
 	workbench := targets[0].project
 	home, err := db.HomeFolderIDOn(ctx, tx, workbench)
 	if err != nil {
-		return nil, 0, fmt.Errorf("reading the digest's PRs: %w", err)
+		return nil, fmt.Errorf("reading the digest's PRs: %w", err)
 	}
 	merged, err := mergedSince(ctx, tx, workbench, since)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	for _, t := range targets {
 		folder := t.folder
@@ -217,11 +230,7 @@ func digestPRs(ctx context.Context, tx *sql.Tx, goalID int64, since string, limi
 			out = append(out, t.pr)
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].MergedAt.After(out[j].MergedAt) })
-	if len(out) > limit {
-		more, out = len(out)-limit, out[:limit]
-	}
-	return out, more, nil
+	return out, nil
 }
 
 type mergeKey struct {

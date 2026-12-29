@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -17,7 +19,9 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/daemon"
 	"watchtower/internal/db"
+	"watchtower/internal/logcanary"
 	"watchtower/internal/sessionhost"
+	"watchtower/internal/sessionstart"
 )
 
 // A quiet slot (spec 2026-12-29-watchman-manager-design §2.3, D12): the digest
@@ -236,12 +240,99 @@ func TestRunCheckin_TriedSlotIsNeverQuiet(t *testing.T) {
 	assert.Equal(t, 1, calls)
 }
 
-// No digest never means "nothing new": the turn runs, and nothing is stored,
-// so the next slot runs too.
+// setState is the armed session's agent state, which the digest reads.
+func (f *digestFixture) setState(t *testing.T, state string) {
+	t.Helper()
+	_, err := f.d.Exec(`UPDATE terminal_sessions SET agent_state = ? WHERE id = ?`, state, f.session)
+	require.NoError(t, err)
+}
+
+// The report on the way there (A to B) was made on a digest nobody knows: back
+// at A the older digest must not make the slot quiet, or the owner's newest
+// report keeps saying B.
+func TestRunCheckin_BackAfterAnUnknownDigestRuns(t *testing.T) {
+	reportedA := func(t *testing.T) *digestFixture {
+		t.Helper()
+		f := newDigestFixture(t)
+		f.setState(t, "working")
+		f.reported(t)
+		f.setState(t, "waiting")
+		return f
+	}
+	backAtA := func(t *testing.T, f *digestFixture, res daemon.CheckinResult) {
+		t.Helper()
+		require.Equal(t, daemon.CheckinDone, res.Outcome)
+		f.finishAndClaimNext(t, res)
+		f.setState(t, "working")
+		f.extraTurnThenQuiet(t)
+	}
+	t.Run("the digest was not read", func(t *testing.T) {
+		f := reportedA(t)
+		h := f.digestHost()
+		h.live = func(context.Context) (map[int64]bool, error) { return nil, errors.New("host down") }
+		res, err := f.runWith(context.Background(), h, &fakeCompose{d: f.d, reply: "It waits."})
+		require.NoError(t, err)
+		require.Empty(t, f.stored(t))
+		backAtA(t, f, res)
+	})
+	t.Run("the daemon died after the reply", func(t *testing.T) {
+		f := reportedA(t)
+		restore := f.failDigestWrites(t)
+		_, calls := f.slot(t)
+		require.Equal(t, 1, calls)
+		restore()
+		f.claimAt(t, f.claim.Lease.Add(time.Minute))
+		res, calls := f.slot(t)
+		require.Zero(t, calls, "the reply is there")
+		require.Empty(t, f.stored(t))
+		backAtA(t, f, res)
+	})
+	t.Run("the digest was not stored", func(t *testing.T) {
+		f := reportedA(t)
+		restore := f.failDigestWrites(t)
+		res, calls := f.slot(t)
+		require.Equal(t, 1, calls)
+		require.True(t, res.DigestLost)
+		restore()
+		backAtA(t, f, res)
+	})
+}
+
+// git's own words may name a folder or a branch: the log gets a fingerprint.
+func TestFILES01_CheckinDigestLogsNoGitText(t *testing.T) {
+	f := newDigestFixture(t)
+	canary := logcanary.Text("gitstderr")
+	gitIn(t, f.repo, "config", "core.repositoryformatversion", "1")
+	gitIn(t, f.repo, "config", "extensions."+canary, "x")
+	_, calls := f.slot(t)
+	assert.Equal(t, 1, calls)
+	require.Len(t, f.logs, 1)
+	assert.Contains(t, f.logs[0], "git symbolic-ref")
+	assert.NotContains(t, f.logs[0], logcanary.Marker)
+}
+
+// A silent host's error names its socket, an unreadable folder's the folder:
+// both reach the log as a class and a fingerprint.
+func TestFILES01_CheckinDigestLogsNoPath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), logcanary.Text("folder"))
+	_, err := boundedRuns(context.Background(), func(context.Context) (map[int64]bool, error) {
+		return nil, &net.OpError{Op: "read", Net: "unix", Addr: &net.UnixAddr{Name: path, Net: "unix"}, Err: os.ErrDeadlineExceeded}
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "timeout")
+	assert.NotContains(t, err.Error(), logcanary.Marker)
+
+	require.NoError(t, os.WriteFile(path, nil, 0o600))
+	_, err = isRepositoryFolder(filepath.Join(path, "under-a-file"))
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), logcanary.Marker)
+}
+
+// No digest never means "nothing new": the turn runs, and the digest of the
+// report before it goes, so the next slot runs too.
 func TestRunCheckin_NoDigestRunsTheTurn(t *testing.T) {
 	f := newDigestFixture(t)
 	f.reported(t)
-	old := f.stored(t)
 	h := f.digestHost()
 	h.live = func(context.Context) (map[int64]bool, error) { return nil, errors.New("host down") }
 	c := &fakeCompose{d: f.d, reply: "All on track."}
@@ -249,7 +340,7 @@ func TestRunCheckin_NoDigestRunsTheTurn(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, daemon.CheckinDone, res.Outcome)
 	assert.Equal(t, 1, c.calls)
-	assert.Equal(t, old, f.stored(t))
+	assert.Empty(t, f.stored(t))
 	require.Len(t, f.logs, 1)
 	assert.Contains(t, f.logs[0], "host down")
 }
@@ -339,15 +430,18 @@ func serveSessionHost(t *testing.T, serve func(net.Conn)) {
 
 func hangUp(c net.Conn) { _ = c.Close() }
 
-// A host that takes the connection and never answers is given up on, long
-// before the caller's own time is over.
+// A host that takes the connection and never answers is given up on after
+// HostRunsTimeout, on synctest's clock.
 func TestCheckinRuns_HungHostIsAnError(t *testing.T) {
-	serveSessionHost(t, func(net.Conn) {}) // held open
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_, err := checkinRunsWithin(ctx, &config.Config{ActiveWorkspace: "acme"}, 10*time.Millisecond)
-	require.Error(t, err)
-	require.NoError(t, ctx.Err(), "the read's own limit ended it")
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		_, err := boundedRuns(context.Background(), func(ctx context.Context) (map[int64]bool, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		})
+		require.ErrorContains(t, err, "timeout")
+		assert.Equal(t, sessionstart.HostRunsTimeout, time.Since(start))
+	})
 }
 
 // The daemon's host reads the sessions through checkinRuns, for which a host
