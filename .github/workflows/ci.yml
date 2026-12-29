@@ -48,7 +48,7 @@ jobs:
   #   swift  — Swift Lint + Kit Test and Swift Test: the Swift trees, the
   #            Makefile, scripts/ and this file, plus the Go-side files Swift
   #            tests read (shared testdata, schema.sql, contract files, the
-  #            Go packages dual-path tests list, keyboard-shortcuts.md, the
+  #            Go packages dual-path tests list, the user guide, the
   #            issue form) and what the CLI they build runs
   #            (CodeNavRealCLITests: `code index|search`; SQLCipherInteropTests:
   #            internal/sqlcipher/cmd/interop) with go.mod/go.sum. The CLI's
@@ -160,7 +160,9 @@ jobs:
               - 'Makefile'
               - '.github/workflows/ci.yml'
               - 'scripts/**'
-              - 'docs/guide/reference/keyboard-shortcuts.md'
+              # the "?" card's questions name guide sections (ScreenHelpTests), and the
+              # shortcuts page is compared with the catalog
+              - 'docs/guide/**'
               - 'docs/mdm/site.json'
               - 'cmd/testdata/**'
               - 'internal/{agentreport,aiconsent,asks,automations,automations/blocks,automations/builtin,chat,chatengine,chatstore,coach,codewalk,companybundle,config,connectwire,db,dbkey,ideas,inbox,inboxfeed,instructions,jira,localonly,localsetup,notify,orchestrator,planusage,policy,purge,reviewdiff,sessionhost,sessionstart,sessionstate,skills,slackapp,slackconnect,slackmode,specreview,tools,watchman,watchmangoal}/testdata/**'
@@ -237,8 +239,8 @@ jobs:
         run: bash scripts/ci-dedupe-gate.sh
 
   # The user guide is a Go package (docs/guide): its links, anchors and page
-  # sizes are checked by its tests. Runs on its own, so a guide-only PR gets
-  # just this and the leak check (plus Swift for keyboard-shortcuts.md).
+  # sizes are checked by its tests. A guide-only PR gets this, the leak check
+  # and the Swift jobs (ScreenHelpTests reads the pages).
   guide-check:
     name: Guide Check
     needs: gate

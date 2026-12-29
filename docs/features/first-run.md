@@ -380,9 +380,10 @@ stamp"), the same as Go's `loadLast*` (`daemon.go:1679`, `:1803`) and pinned by
 - **Spec §1.5 deviation as built:** the Inbox row has no button — the reaction
   cheat sheet is inline (spec row updated). Since C1 T11b the All filter
   lists today's day card once the owner is known, so the cheat sheet then
-  sits behind `?`; with no owner All stays empty, with OWNER-02 and the sheet.
+  sits behind the Inbox's "?" card; with no owner All stays empty, with OWNER-02 and the sheet.
   Since inbox builder B the root lists today's Morning brief entry once the
-  owner is known, and the cheat sheet is behind `?` in the Inbox header.
+  owner is known, and the cheat sheet is a question of the menu's "?" card
+  ("Which reactions are commands?", `in-app-help.md`).
 
 ## Fresh-install first cycle (Go daemon, P4)
 

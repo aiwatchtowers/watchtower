@@ -15,8 +15,6 @@ struct InboxListPanel: View {
     let vm: ActionStripViewModel
     /// The moment the rows' times are told from; nil is now (design shots fix it).
     var now: Date?
-    var showsCheatSheetButton = true
-    var onCheatSheet: () -> Void = {}
     var onNewAutomation: () -> Void = {}
     var onOpenAux: (InboxAuxPane) -> Void = { _ in }
     var onCardAction: (InboxCardCommand) -> Void = { _ in }
@@ -31,8 +29,7 @@ struct InboxListPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             InboxListSwitcher(
-                vm: vm, showsCheatSheetButton: showsCheatSheetButton, onCheatSheet: onCheatSheet,
-                onNewAutomation: onNewAutomation, onOpenAux: onOpenAux)
+                vm: vm, onNewAutomation: onNewAutomation, onOpenAux: onOpenAux)
             if vm.listFilter == .needsApproval, let artifactMenu {
                 InboxApprovalsMenuLine(menu: artifactMenu, isEnabled: vm.folderMenu.approvalsEnabled)
             }

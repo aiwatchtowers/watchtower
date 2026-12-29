@@ -1,7 +1,7 @@
 # Quiet start — spec
 
 **Design (approved, ask #3265):** [design.md](../../design/mockups/quiet-start/design.md)
-**Mockups:** [index.html](../../design/mockups/quiet-start/index.html), screens 1–14. Screens 9–12 were drawn with this spec and are approved together with it; screen 13 comes from the plan's review and is approved with the plan; screen 14 comes from the brainstorm on part 3 (D10–D12) and is approved with this spec's revision (ask #1570)
+**Mockups:** [index.html](../../design/mockups/quiet-start/index.html), screens 1–14. On every one the "?" is where §4.1 puts it: in the menu, never in a tab's or a list's header. Screens 9–12 were drawn with this spec and are approved together with it; screen 13 comes from the plan's review and is approved with the plan; screen 14 comes from the brainstorm on part 3 (D10–D12) and is approved with this spec's revision (ask #1570)
 **Umbrella branch:** `feature/quiet-start`. Every task merges there; one PR goes from it to `main`.
 
 A new user should see only what is theirs. The Inbox asks what matters, turns the answer into rules the owner can read, and shows the rest as folded. Modules nobody has set up look the same everywhere. A target is created as written. Help is one press away.
@@ -28,6 +28,10 @@ This file says what to build and how it fails. The plan splits it into tasks. So
 | D14 | A brainstorm whose text got no reply (no provider, a failed run) stays in the chat as a message with Retry. Brainstorm pressed again with the same text retries it in the same tab | ask #1598 |
 | D15 | A Slack thread follows the same rule as a channel: it is folded only when the rule fits every message that reached its item, and `top` needs one | ask #1600 |
 | D16 | Wiping an account's data also cleans the Inbox rules: its people and channels leave them | ask #1588 |
+| D17 | "?" opens a small card, not the chat. A question from it never goes into a work chat | ask #1548 |
+| D18 | "?" stands in the top row of the menu on the left, one place for every tab | ask #1558 |
+| D19 | A ready question always works: with no AI tool installed it opens its section of the guide | ask #1564 |
+| D20 | One to three questions on a tab, not always three | ask #1571 |
 
 Choices made while writing this spec (the builder's part of the design, or a reading of it):
 
@@ -46,6 +50,10 @@ Choices made while writing this spec (the builder's part of the design, or a rea
 | C11 | Create from a digest stays in the digest and shows "Target created" with **Open** | The owner is reading it. Without the line nothing on that screen says the target was made |
 | C12 | Brainstorm always goes to the new target's chat, also from a digest or Add sub-target | Its first question waits for an answer there. A chat started out of sight looks as if nothing happened |
 | C13 | A brainstorm's tab is named "Brainstorm", the next one of the same target "Brainstorm 2" and so on | The owner sees which chat asks for Approve, and two brainstorms can be told apart |
+| C14 | Help questions share one ordinary chat while it is fresh (2 hours, the window Chats already uses), then a new one starts | The owner left this open (ask #1576). A chat per question would fill Chats in the first hour; a hidden kind of chat needs a migration and rules on both devices |
+| C15 | Help has its own chat model beside the one Chats and ⌘/ share | Showing another chat in the shared one sends the messages queued in the work chat back to its box, so "?" would silently stop queued work. With its own model the work chat is not left at all, and stays the last chat |
+| C16 | With no AI tool the field for the owner's own question is replaced by **Set Up AI** | Nothing could answer it. The ready questions and **Read the guide** stay |
+| C17 | A question that could not be sent stays in the box and is not sent later by itself | The chat behaves so today. An answer that arrives by itself an hour later is about a screen the owner has left |
 
 ## Part 1. Inbox
 
@@ -337,11 +345,76 @@ The Desktop is the only writer at creation. Afterwards the owner's edit and an a
 
 ### 4.1 Help
 
-`ScreenHelpButton` in the design kit, in the top right corner of every tab's header. It opens the help chat that ⌘/ opens, with the tab's name and three ready questions from one table keyed by `SidebarDestination`. Pressing a question sends it. On Chats the "?" opens the same panel; ⌘/ there still puts the cursor in the composer.
+**The button.** One "?" in the top row of the menu on the left, beside the fold button, on every tab. With the menu folded it stands under the fold button. The row belongs to the window, so no tab's header changes, and a new tab gets the button by itself. While the welcome tour covers the window it does nothing, like ⌘/.
 
-In the Inbox it replaces the reaction "?". "Which reactions are commands?" is one of its three questions and opens the cheat sheet directly, without AI.
+**The card.** "?" opens a small card to its right, over the tab: the title "About <tab>", one to three ready questions, the field "Ask about this screen", and **Read the guide**, which opens the guide in the browser. "?" again, Esc, a click outside or a change of tab closes it. ⌘/ closes it and does what it does today: ⌘/ itself is not changed.
 
-With no provider the panel shows the questions disabled and today's reason; the cheat sheet still opens. A chat already running keeps its reply, and the ready question waits in the box.
+**A question with AI.** Pressing a ready question, or sending the field, closes the card and sends the words at once with the current screen, as ⌘/ does.
+
+- They go to the **help chat**: an ordinary chat in Chats, outside any project. The last help chat is used while its last activity is less than 2 hours old or it is still answering; otherwise, or when it was deleted or archived, a new one starts. The app remembers its id for each database; there is no migration.
+- The answer is shown in the panel ⌘/ uses, over any tab, Chats too. Help has its own chat model (C15), so the chat open in Chats is not left: its running reply, its queued messages, its unsent text, quotes and files stay as they are, on the new-chat screen too, and Chats and ⌘/ still open it. What a chat model remembers between launches (its unsent new chat, and the chats it has still to discard) is kept apart for help: a starting model discards the unsent new chat it finds, and must never find the other's.
+- The help panel is titled **Help**; the ⌘/ panel keeps "Ask Watchtower". One panel at a time: ⌘/ over the help panel shows the work chat instead, and a help question over the ⌘/ panel shows the help chat.
+- **New** in the help panel starts a new help chat, which then is the last one. As today, it is off while an answer runs.
+- **Open in Chats** in the help panel opens the help chat in the tab and closes the panel. What was not sent goes along: the text in the box, and the messages still queued, are put into that chat's box in Chats, after any text there. It is off until the help chat exists, that is, before its first question is sent. This is the owner's own switch of chats, so the work chat is left as when another chat is picked in the list: its queued messages go back to its box. Picking the help chat in the list while the panel shows it does the same.
+- When the help chat is deleted or archived, here or on the iPhone, while the panel shows it, the panel closes. Text not sent stays in the box of the next help chat. If the delete is undone, the next question uses that chat again.
+- One view of a chat at a time: when Chats is on screen with the help chat itself open, the question is sent there and no panel opens. The text in its box stays.
+- When the help chat is still answering, the question waits in the queue a chat already has.
+- When the chat cannot be reached, the panel opens with the line the chat shows today, and the question stays in the help panel's own box, after any text already there. This is so also when there is no help chat yet, or the old one is no longer fresh: the box is then the help model's new chat, never the work one. It is not sent later by itself. Closing the panel keeps the box; quitting the app before the first send loses it.
+
+**A question without AI.** When the card opens, the app checks that the preferred provider's tool is installed. While the check runs, or if it fails, AI counts as available; so does a provider that needs no tool, such as Ollama.
+
+- With no tool, a ready question opens its section of the guide in the browser and is marked with an arrow. In place of the field the card says "AI isn't set up. Questions open the guide." with **Set Up AI**, which opens Settings → AI.
+- A tool that is installed but not signed in is known only after sending. The chat shows today's error, and under it **Read in the guide** opens the section of that question. It is shown only for a ready question that failed because the provider is not signed in or did not start, and is gone after the app restarts.
+
+**Inbox.** The reaction "?" leaves the Inbox header. "Which reactions are commands?" is one of the Inbox's questions and opens the cheat sheet in the Inbox directly, with or without AI. When the Inbox is empty the cheat sheet is drawn in it as today.
+
+**Questions.** One table keyed by `SidebarDestination`. Each question names a section of `docs/guide/`; a test fails when the section does not exist. The test cannot tell whether the section really answers: that is read at review, and a page changed by another task of this work keeps its answer.
+
+| Tab | Question | Guide section |
+|---|---|---|
+| Home | What is on this page? | `features/home.md#how-it-works` |
+|  | What is Waiting for you? | `features/home.md#waiting-for-you` |
+|  | What should I try first? | `start/first-week.md` |
+| Chats | What can I ask here? | `features/ai-chat.md#why-use-it` |
+|  | Where do the answers come from? | `features/ai-chat.md#how-it-works` |
+|  | What can it change for me? | `features/ai-chat-actions.md` |
+| Catch Up | What is a recap made from? | `features/catch-up.md#how-it-works` |
+|  | How do I build one? | `features/catch-up.md#build-a-recap` |
+| Inbox | What waits for me here, and what doesn't? | `features/inbox.md#what-waits-and-what-doesnt` |
+|  | How do I get fewer cards here? | `features/inbox-tune.md#using-it` |
+|  | Which reactions are commands? | `features/inbox.md#reaction-commands` |
+| Meetings | Where do these meetings come from? | `features/calendar-and-meeting-prep.md#where-events-come-from` |
+|  | How do I record a meeting? | `features/meeting-recording.md#using-it` |
+|  | What does Prepare do? | `features/calendar-and-meeting-prep.md#what-prepare-reads` |
+| Targets | What is a target for? | `features/targets.md#why-use-it` |
+|  | How do I split a target into steps? | `features/targets.md#how-it-works` |
+|  | What can the assistant do with it? | `features/targets.md#how-it-works` |
+| Workbench | What is a workbench for? | `features/workbench/README.md#why-use-it` |
+|  | How do I start one? | `features/workbench/README.md#using-it` |
+|  | An agent asked me something. Where do I answer? | `features/workbench/asks.md#find-your-asks` |
+| Automations | What can I automate? | `features/automations-recipes.md#the-templates` |
+|  | How do I make one? | `features/automations.md#make-one` |
+|  | Can it send or change things without asking me? | `features/automations-safety.md#what-a-run-can-write` |
+| Digests | What gets a digest, and when? | `features/digests.md#how-it-works` |
+|  | How do I leave a channel out? | `features/statistics.md#how-it-works` |
+| People | Who gets a card? | `features/people.md#how-it-works` |
+|  | How do I stop a card for someone? | `features/people.md#using-it` |
+| Memory | What does it remember? | `features/memory.md#how-it-works` |
+|  | How do I correct it? | `features/memory.md#using-it` |
+| Statistics | What does Mute for AI do? | `features/statistics.md#how-it-works` |
+|  | How do I stop syncing a channel? | `features/statistics.md#using-it` |
+| Connections | What does each source give me? | `concepts/sources-and-accounts.md#what-each-source-gives` |
+|  | What happens if I remove an account? | `concepts/sources-and-accounts.md#what-removing-an-account-does` |
+|  | What leaves my Mac? | `concepts/privacy.md` |
+| Usage | What do these numbers mean? | `concepts/ai-providers-and-cost.md#where-to-see-usage` |
+|  | How do I spend less on AI? | `concepts/ai-providers-and-cost.md#what-drives-cost` |
+| MCP Server | What is the MCP server for? | `features/claude-code-integration.md#why-use-it` |
+|  | How do I connect Cursor or Codex? | `features/claude-code-integration.md#install-for-another-client` |
+|  | Can it change my data? | `features/claude-code-integration.md#let-your-agent-organise-your-targets` |
+| Notifications | How do I turn one kind off? | `features/notifications.md#choose-where-each-kind-goes` |
+|  | How do I silence everything for a while? | `features/notifications.md#pause-or-quiet-your-notifications` |
+
+**Ways considered.** Opening the ⌘/ chat with the questions inside: less code, but ⌘/ resumes the last chat, so a question would land in a work conversation. A "?" in each tab's header: sixteen edits, and no common place, since the Inbox and Automations have their title over the left list, Home's scrolls away and Statistics has none. A common strip over every tab: one place, but it takes a line of height everywhere.
 
 ### 4.2 Short brief
 
@@ -407,7 +480,7 @@ Found by search, not by running them. "Fails" means it fails until the named fix
 | `ChatTablesWriteGuardTests` | no | the brainstorm mark is written by `chat.set_brainstorm` in Go |
 | `KeyboardShortcutCatalogTests` | only if one of the two lists is left behind | change the catalog and `docs/guide/reference/keyboard-shortcuts.md` together |
 | `TargetChatViewModelTests` (the prompt ends with the questions block) | no | the new block goes before it |
-| `ActionStripActionsViewTests`, `InboxReadingPaneTests`, `NoOwnerEmptyStateViewTests` | yes | the cheat sheet is opened from the shared "?" |
+| `ActionStripActionsViewTests`, `InboxReadingPaneTests`, `NoOwnerEmptyStateViewTests` | yes | the cheat sheet is opened from the help card |
 | `docs/guide` size and link tests | maybe | keep pages under 8 KB |
 
 A guard is never relaxed to pass. If one listed as "no" fails, stop and ask the owner.
@@ -447,7 +520,7 @@ Each row becomes at least one task check in the plan. Tests use fake clocks and 
 | P23 | Goals start empty, Connect is still shown, a second run keeps what is on | 2 | onboarding model and state machine |
 | P24 | Create keeps every character and calls no AI itself (the page's Next step is D13) | 3 | one line, many lines, a 300-character first line cut at a word; a provider that fails the test if called |
 | P25 | Brainstorm creates first and never applies by itself | 3 | an `execute` reply becomes a proposal; a trusted write tool waits for Approve; restart in between; no provider; End Brainstorm brings the ordinary behaviour back, and a failed End keeps the line |
-| P26 | The same "?" on every tab with three questions | 4 | a test over all `SidebarDestination` cases |
+| P26 | The same "?" in one place on every tab, with one to three questions, each with an existing guide section | 4 | a test over all `SidebarDestination` cases, menu open and folded; every section is looked up in `docs/guide/` |
 | P27 | The cheat sheet opens without AI | 4 | no provider connected |
 | P28 | At most three lines, each with a reason and a working action | 4 | Go cases: none, many, duplicates, a deleted record; the same fixture on Mac and phone |
 | P29 | A record that left the database and came back still counts as old | 1 | delete and store again a mail, a Google event, a Google event whose time was moved before `T`, and an ICS event without LAST-MODIFIED whose DTSTAMP changes on each export; removing one account deletes only its own rows; a CalDAV row maps to the host's account id |
@@ -456,6 +529,9 @@ Each row becomes at least one task check in the plan. Tests use fake clocks and 
 | P32 | After Create and Brainstorm the owner lands where part 3's table says | 3 | one case per row and column of the table; the list scrolls to the row; a filter that hides it; the digest's line and its Open |
 | P33 | Brainstorm is on an open target's page, with or without chats, and sends what is there now | 3 | an open, a done and a dismissed target; an Intent still being typed; a save that fails; disabled while one waits or runs |
 | P34 | Brainstorm never enters an existing conversation | 3 | an empty chat is used; beside a conversation a new tab opens, and the old chat's messages, mark and running reply are unchanged; the names of C13; the tab cannot be created |
+| P35 | A help question never enters a work chat and never changes a draft | 4 | a work chat open, answering, with messages queued and a draft: the queue goes on by itself; the new-chat screen with a draft, when help is used for the first time in a launch, and after a restart; the help chat fresh, 2 hours old, deleted, open in Chats; Chats and ⌘/ open the work chat afterwards |
+| P36 | A ready question gives something with no AI | 4 | no tool: the guide opens and no chat call is made; not signed in: the link under the error; the check fails or is still running; Ollama |
+| P37 | A question that cannot be sent is not lost | 4 | the chat unreachable with a fresh help chat, with none, with an old one: the question is in the help box, the work draft is unchanged, nothing is sent on reconnect; Open in Chats with text and with queued messages: both are in the chat's box in the tab; Open in Chats is off with no help chat yet; the help chat deleted, archived and restored under the open panel |
 
 ## Documents changed with the code
 
@@ -472,7 +548,7 @@ Four parts, as in the design. Parts 2, 3 and 4 can start at once on different co
 - The migration is one task, first, for parts 1, 2 and 3 together. In part 3 the sheet and the target's page do not need it; the brainstorm mark does. No other task adds a migration file. If a later task finds a column missing, it is added to this same file, with the snapshots, before the umbrella is merged to `main`; never after.
 - The Inbox's "Not set up" line needs parts 1 and 2.
 - The fresh start is the last task of part 1.
-- Both the "?" and part 1 touch the Inbox header. The "?" task goes first.
+- The "?" task removes one button from the Inbox header, which part 1 also touches. Neither waits for the other; whoever merges second keeps both changes.
 
 The umbrella is not merged to `main` in pieces: a release with the fresh start but without setup would leave an empty Inbox. Each task runs only its package's tests. The full set of CI jobs runs once before a task merges into the umbrella, and once on the umbrella before its PR.
 

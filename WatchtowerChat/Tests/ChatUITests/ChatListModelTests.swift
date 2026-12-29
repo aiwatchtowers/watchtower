@@ -33,6 +33,19 @@ final class ChatListModelTests: XCTestCase {
         XCTAssertNil(model.pendingDelete)
     }
 
+    /// A shell that follows one chat hears of its delete at once, and of the Undo.
+    func testAChangeOfTheListIsToldToTheShell() async {
+        let client = FakeChatClient()
+        let model = ChatListModel(client: client, clock: ManualClock())
+        model.store.apply(.snapshot(list()))
+        var seen: [Int64?] = []
+        model.onChange = { [weak model] in seen.append(model?.pendingDelete) }
+        model.delete(1)
+        XCTAssertEqual(seen, [1])
+        model.undo()
+        XCTAssertEqual(seen, [1, nil])
+    }
+
     func testRefusedDeleteBringsTheRowBack() async {
         let client = FakeChatClient()
         let clock = ManualClock()

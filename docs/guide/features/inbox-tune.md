@@ -37,7 +37,7 @@ Tune chats are not listed in **Chats**. The newest one opens each time, whicheve
 <!-- learn: none -->
 
 1. In the Inbox, press the Tune icon in the card's header (**Tune the Inbox**). The **Tune Inbox** panel takes the card's place; **Esc** or picking a row closes it.
-2. An empty chat shows your last 7 days, such as "Last 7 days: 42 cards, 30 opened, 12 never opened; noisiest: Morning brief", with up to four starters. Press one, or type in **Tell me what to change in the Inbox…**.
+2. An empty chat shows your last 7 days, such as "Last 7 days: 42 cards, 30 opened, 12 never opened; noisiest: Morning brief", with up to four starters. Press one, or type in **Tell me what to change in the Inbox…**. For fewer cards, name the automation and the change: "Run Release notes on Mondays only", "In Release notes, keep only what mentions my team" or "Move Release notes to my Later folder".
 3. A proposal shows as a card under the reply that made it:
    - A folder move reads like "Move “Release notes” here, with its 6 past cards". **Accept** moves it; **Decline** closes it.
    - A recipe edit shows the lines that change. **Open Draft** opens the recipe in the automation editor, where you can change it; your save marks the proposal done. **Decline** closes it.

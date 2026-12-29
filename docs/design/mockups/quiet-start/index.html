@@ -17,7 +17,7 @@ body{margin:0;background:#141416;color:#ececec;font-family:-apple-system,'SF Pro
 /* window */
 .win{width:1190px;height:660px;display:flex;background:#1c1c1e;border:1px solid #3a3a3d;border-radius:11px;overflow:hidden}
 .win.short{height:500px}
-.side{width:178px;flex:none;background:#252527;padding:12px 8px;display:flex;flex-direction:column;gap:2px}
+.side{position:relative;width:178px;flex:none;background:#252527;padding:12px 8px;display:flex;flex-direction:column;gap:2px}
 .lights{display:flex;gap:7px;padding:2px 6px 14px}
 .lights i{width:11px;height:11px;border-radius:50%;background:#55555a}
 .nav{padding:5px 10px;border-radius:6px}
@@ -106,7 +106,7 @@ kbd{font:inherit;opacity:.7;margin-left:5px}
 <section class="shot"><h2>1. Inbox before it is set up</h2>
 <p class="desc">The owner's words come first. Up to three guesses, counted from synced data without AI. An open approval stays on top, always.</p>
 <div class="scroll"><div class="win"><div class="side" data-on="Inbox"></div><div class="main">
-<div class="bar"><b>Inbox</b><span class="sp"></span><span class="q">?</span></div>
+<div class="bar"><b>Inbox</b></div>
 <div class="setup"><div class="scol">
 <div class="strip"><span style="flex:1">1 approval waits for you</span><span class="b2">Open</span></div>
 <h3>What matters to you at work?</h3>
@@ -123,7 +123,7 @@ kbd{font:inherit;opacity:.7;margin-left:5px}
 <section class="shot"><h2>2. Check before it applies</h2>
 <p class="desc">Set Up Inbox turns the words into a short list. Nothing changes until the owner presses Looks Right; each line can be removed, and the words can be edited.</p>
 <div class="scroll"><div class="win short"><div class="side" data-on="Inbox"></div><div class="main">
-<div class="bar"><b>Inbox</b><span class="sp"></span><span class="q">?</span></div>
+<div class="bar"><b>Inbox</b></div>
 <div class="setup"><div class="scol">
 <h3>This is how I understood you</h3>
 <div class="card">
@@ -138,7 +138,7 @@ kbd{font:inherit;opacity:.7;margin-left:5px}
 <section class="shot"><h2>3. Inbox in daily use</h2>
 <p class="desc">What waits for the owner takes the screen. Modules nobody has tried yet share one folded line at the bottom. The brief is three lines about the owner's own work, each with a reason and one action.</p>
 <div class="scroll"><div class="win"><div class="side" data-on="Inbox"></div><div class="main"><div class="split">
-<div class="list"><div class="row"><b style="font-size:14px">Inbox</b><span class="sp"></span><span class="q">?</span></div>
+<div class="list"><div class="row"><b style="font-size:14px">Inbox</b></div>
 <div class="gh">Waiting for you (3)</div>
 <div class="it"><b>Colleague A</b><p>Can you look at the release review before noon?</p></div>
 <div class="it"><b>DEMO-12</b><p>Assigned to you, due tomorrow</p></div>
@@ -158,7 +158,7 @@ kbd{font:inherit;opacity:.7;margin-left:5px}
 <section class="shot"><h2>4. Modules that are not set up: Home</h2>
 <p class="desc">One line saying what the module does, Try and Remove. Same shape for every module. Remove hides it; the sidebar's Hidden list brings it back.</p>
 <div class="scroll"><div class="win short"><div class="side" data-on="Home"></div><div class="main" style="overflow:hidden">
-<div style="padding:22px 26px 0;display:flex"><div><b style="font-size:22px">Home</b><div class="mut">Tuesday, December 8</div></div><span class="sp"></span><span class="q">?</span></div>
+<div style="padding:22px 26px 0;display:flex"><div><b style="font-size:22px">Home</b><div class="mut">Tuesday, December 8</div></div></div>
 <div class="home">
 <div class="card"><div class="zt">Waiting for you</div>
 <div class="row"><b>Colleague A</b><span class="g">Can you look at the release review before noon?</span><span class="b2">Reply</span></div>
@@ -171,7 +171,7 @@ kbd{font:inherit;opacity:.7;margin-left:5px}
 <section class="shot"><h2>5. Modules that are not set up: a tab, and the first workbench</h2>
 <p class="desc">The tab says what it is for before anything opens. Choose Folder… opens the macOS panel only after this explanation.</p>
 <div class="scroll"><div class="win short"><div class="side" data-on="Workbench"></div><div class="main">
-<div class="bar"><b>Workbench</b><span class="sp"></span><span class="q">?</span></div>
+<div class="bar"><b>Workbench</b></div>
 <div class="center"><h3>A workbench is a folder where agents work for you</h3>
 <p>Choose a folder with your project, or make an empty one. Watchtower keeps a board of tasks for it and starts an agent there. Nothing in the folder changes until you give the agent a task.</p>
 <div class="acts"><span class="b1">Choose Folder…</span><span class="b3">Remove</span></div></div></div></div></div></section>
@@ -189,12 +189,14 @@ kbd{font:inherit;opacity:.7;margin-left:5px}
 <div class="inp">Type or dictate an answer</div></div></div></div></div></section>
 
 <section class="shot"><h2>7. Help on every screen</h2>
-<p class="desc">The same “?” in the same corner of every tab. It opens today's help chat (⌘/), which already knows the screen, with three questions for that screen.</p>
-<div class="scroll"><div class="win short"><div class="side" data-on="Targets"></div><div class="main" style="position:relative">
-<div class="bar"><b>Targets</b><span class="sp"></span><span class="b2">New Target</span><span class="q hot">?</span></div>
-<div style="padding:14px 20px"><div class="row"><b>Prepare the client demo</b></div><div class="row"><b>Close the quarter report</b></div></div>
-<div class="help"><b>About Targets</b><div class="hq">What is a target for?</div><div class="hq">How do I split a target into steps?</div><div class="hq">What can the assistant do with it?</div><div class="inp">Ask about this screen</div></div>
-</div></div></div></section>
+<p class="desc">The same “?” in the top row of the menu, on every tab. It opens a small card with one to three questions for that screen. A question opens in a chat for help, never in a work chat.</p>
+<div class="scroll"><div class="win short" style="position:relative"><div class="side" data-on="Targets" data-help="1"></div><div class="main"><div class="bar"><b>Targets</b><span class="sp"></span><span class="b2">New Target</span></div><div style="padding:14px 20px"><div class="row"><b>Prepare the client demo</b></div><div class="row"><b>Close the quarter report</b></div></div></div><div class="help" style="left:186px;right:auto;top:8px"><b>About Targets</b><div class="hq" style="display:flex">What is a target for?</div><div class="hq" style="display:flex">How do I split a target into steps?</div><div class="hq" style="display:flex">What can the assistant do with it?</div><div class="inp">Ask about this screen</div><div class="dim">Read the guide ↗</div></div></div></div>
+<p class="desc">With the menu folded the “?” stands under the fold button; the card opens beside it.</p>
+<div class="card" style="width:52px;height:150px;padding:10px 0;display:flex;flex-direction:column;align-items:center;gap:10px"><span class="b2" style="display:grid;place-items:center;width:28px;height:22px;padding:0">▯</span><span class="q hot">?</span></div>
+<p class="desc">With no AI tool installed the questions open the guide in the browser.</p>
+<div class="scroll"><div class="win short" style="position:relative"><div class="side" data-on="Targets" data-help="1"></div><div class="main"><div class="bar"><b>Targets</b><span class="sp"></span><span class="b2">New Target</span></div><div style="padding:14px 20px"><div class="row"><b>Prepare the client demo</b></div><div class="row"><b>Close the quarter report</b></div></div></div><div class="help" style="left:186px;right:auto;top:8px"><b>About Targets</b><div class="hq" style="display:flex">What is a target for?<span class="sp"></span>↗</div><div class="hq" style="display:flex">How do I split a target into steps?<span class="sp"></span>↗</div><div class="hq" style="display:flex">What can the assistant do with it?<span class="sp"></span>↗</div><div class="dim">AI isn't set up. Questions open the guide.</div><div class="acts"><span class="b2">Set Up AI</span><span class="sp"></span><span class="dim">Read the guide ↗</span></div></div></div></div>
+<p class="desc">The tool is installed but not signed in: today's error in the help panel, and a link to the answer. The panel says Help; the ⌘/ panel keeps Ask Watchtower.</p>
+<div class="card" style="max-width:420px"><div class="row" style="margin-bottom:12px"><b>Help</b><span class="sp"></span><span class="dim">New</span><span class="dim">Open in Chats</span><span class="dim">✕</span></div><div class="bub me">What is a target for?</div><div class="err" style="margin-top:10px">The AI provider isn't signed in. Open Terminal and run: claude auth login</div><div class="dim" style="margin-top:6px">Read in the guide ↗</div></div></section>
 
 <section class="shot"><h2>8. After the update, and on the iPhone</h2>
 <p class="desc">On the Mac the owner sees screen 1 with this line above the question. The iPhone keeps showing approvals and what waits, and points to the Mac until the Inbox is set up.</p>
@@ -203,7 +205,7 @@ kbd{font:inherit;opacity:.7;margin-left:5px}
 <section class="shot"><h2>9. When the setup call fails</h2>
 <p class="desc">Screen 1 with the reason under the field. The words stay. The guesses marked Important can be saved as rules without AI; that button is shown only when at least one is marked.</p>
 <div class="scroll"><div class="win"><div class="side" data-on="Inbox"></div><div class="main">
-<div class="bar"><b>Inbox</b><span class="sp"></span><span class="q">?</span></div>
+<div class="bar"><b>Inbox</b></div>
 <div class="setup"><div class="scol">
 <h3>What matters to you at work?</h3>
 <div class="field"><span>Anything from Colleague A. Tickets assigned to me.</span><div class="foot"><span class="mic"><svg viewBox="0 0 16 16"><rect x="5.5" y="1.5" width="5" height="8" rx="2.5"/><path d="M3 7.5a5 5 0 0 0 10 0M8 12.5v2"/></svg></span>Type or dictate, in any language</div></div>
@@ -219,7 +221,7 @@ kbd{font:inherit;opacity:.7;margin-left:5px}
 <section class="shot"><h2>10. “What matters to you” in Tune</h2>
 <p class="desc">Tune keeps its chat. One row under its title says how the Inbox is set up now. Edit opens the check screen in the same pane, with the saved rules and words. The saved rules change only at Looks Right. After “Just show what waits for me” the row says “Not set up yet” and its button is Set Up.</p>
 <div class="scroll"><div class="win short"><div class="side" data-on="Inbox"></div><div class="main"><div class="split">
-<div class="list"><div class="row"><b style="font-size:14px">Inbox</b><span class="sp"></span><span class="q">?</span></div>
+<div class="list"><div class="row"><b style="font-size:14px">Inbox</b></div>
 <div class="gh">Waiting for you (3)</div>
 <div class="it"><b>Colleague A</b><p>Can you look at the release review before noon?</p></div>
 <div class="it"><b>DEMO-12</b><p>Assigned to you, due tomorrow</p></div>
@@ -237,7 +239,7 @@ kbd{font:inherit;opacity:.7;margin-left:5px}
 <section class="shot"><h2>11. The “Inbox” section in Learned Rules</h2>
 <p class="desc">Today's pane, opened from the same place, with one new section first. Mutes and Boosts keep their look and their effect. The trash button removes a rule at once.</p>
 <div class="scroll"><div class="win short"><div class="side" data-on="Inbox"></div><div class="main"><div class="split">
-<div class="list"><div class="row"><b style="font-size:14px">Inbox</b><span class="sp"></span><span class="q">?</span></div>
+<div class="list"><div class="row"><b style="font-size:14px">Inbox</b></div>
 <div class="gh">Waiting for you (3)</div>
 <div class="it"><b>Colleague A</b><p>Can you look at the release review before noon?</p></div>
 <div class="it"><b>DEMO-12</b><p>Assigned to you, due tomorrow</p></div>
@@ -271,7 +273,7 @@ kbd{font:inherit;opacity:.7;margin-left:5px}
 <div class="sheets">
 <div style="width:380px;max-width:100%"><p class="lab">Before the clearing</p><div class="card">Watchtower will clear the old Inbox once, with its folders. Your words and rules stay. A folder you make before that is deleted too.</div>
 <p class="lab" style="margin-top:18px">After a failed try</p><div class="card">Watchtower will clear the old Inbox once, with its folders. Your words and rules stay. A folder you make before that is deleted too.<div class="err" style="margin-top:6px">It did not work last time: the disk is full. It tries again when Watchtower starts.</div></div></div>
-<div style="width:380px;max-width:100%"><p class="lab">After it, on top of a list that is set up</p><div class="card" style="padding:8px 14px"><div class="row"><b>Inbox</b><span class="sp"></span><span class="q">?</span></div>
+<div style="width:380px;max-width:100%"><p class="lab">After it, on top of a list that is set up</p><div class="card" style="padding:8px 14px"><div class="row"><b>Inbox</b></div>
 <div class="strip" style="align-items:flex-start"><div style="flex:1"><b>The Inbox starts fresh in this version</b><div class="mut">Everything that was in it is deleted, including folders. Your targets, workbenches, automations, rules, chats and synced messages are where they were.</div></div><span class="b3">✕</span></div>
 <div class="gh">Waiting for you (1)</div><div class="it"><b>Colleague A</b><p>Can you look at the release review before noon?</p></div>
 <div class="gh">Folded by your rules · 450</div><div class="it"><b>#release</b><p>Thread replies in #release</p></div><div class="it"><b>#release</b><p>Reactions in #release</p></div><span class="b3">Show 200 More</span></div></div>
@@ -299,7 +301,7 @@ kbd{font:inherit;opacity:.7;margin-left:5px}
 <script>
 document.querySelectorAll('.side').forEach(function(s){
   var on=s.dataset.on;
-  s.innerHTML='<div class="lights"><i></i><i></i><i></i></div>'+['Home','Inbox','Targets','Workbench','Automations','Meetings'].map(function(n){return '<div class="nav'+(n===on?' on':'')+'">'+n+'</div>'}).join('')+'<div class="navh">Hidden · 2</div>';
+  s.innerHTML='<div class="lights"><i></i><i></i><i></i></div><span class="q'+(s.dataset.help?' hot':'')+'" style="position:absolute;right:10px;top:8px">?</span>'+['Home','Inbox','Targets','Workbench','Automations','Meetings'].map(function(n){return '<div class="nav'+(n===on?' on':'')+'">'+n+'</div>'}).join('')+'<div class="navh">Hidden · 2</div>';
 });
 </script>
 </body></html>
