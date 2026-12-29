@@ -192,7 +192,7 @@ final class InboxQuietStartTests: XCTestCase {
         let whole = try XCTUnwrap(list(try feedWithFolded(total: 2, sent: 2), foldedOpen: true).folded)
         XCTAssertEqual(whole.label, "▾ Folded by your rules · 2")
         XCTAssertNil(whole.moreLine)
-        XCTAssertEqual(InboxPhoneText.moreOnYourMac(1), "1 more on your Mac")
+        XCTAssertEqual(InboxMacText.moreFolded(1), "1 more on your Mac")
     }
 
     func testFoldedGroupClosesWhenItLeavesTheFeed() throws {
@@ -353,7 +353,7 @@ final class InboxQuietStartTests: XCTestCase {
         }
         feed.setup = nil
         XCTAssertFalse(list(feed).showsSetupLine, "an older Mac")
-        XCTAssertEqual(InboxPhoneText.setupTitle, "Set up the Inbox on your Mac")
+        XCTAssertEqual(InboxMacText.setupTitle, "Set up the Inbox on your Mac")
         XCTAssertEqual(InboxPhoneText.setupText, "Tell it what matters to you, and it shows here too.")
     }
 

@@ -175,13 +175,8 @@ enum InboxPhoneText {
         "\(isOpen ? "▾" : "▸") \(label)"
     }
 
-    /// The open folded group's last line: the folded items past the rows the hub sent.
-    static func moreOnYourMac(_ count: Int) -> String {
-        "\(count) more on your Mac"
-    }
-
-    // The setup line while the Inbox is not set up (quiet start spec §1.8, mockup screen 8).
-    static let setupTitle = "Set up the Inbox on your Mac"
+    /// The setup line's second line while the Inbox is not set up (quiet start spec §1.8, mockup screen 8); its title
+    /// is `InboxMacText.setupTitle`.
     static let setupText = "Tell it what matters to you, and it shows here too."
 
     /// The Earlier header's fold: "▸ 9"; ▾ while open.

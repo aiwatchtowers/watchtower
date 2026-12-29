@@ -85,7 +85,7 @@ struct InboxPhoneList: Equatable {
             self.isOpen = isOpen
             label = InboxPhoneText.foldedFold(group.label, isOpen: isOpen)
             rows = isOpen ? group.entries.map(InboxPhoneRow.init) : []
-            moreLine = isOpen && group.more > 0 ? InboxPhoneText.moreOnYourMac(group.more) : nil
+            moreLine = isOpen && group.more > 0 ? InboxMacText.moreFolded(group.more) : nil
         }
     }
 

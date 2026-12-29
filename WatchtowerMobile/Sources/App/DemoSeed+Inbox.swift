@@ -552,10 +552,7 @@ extension DemoSeed {
             let counted = "\(total) folded"
             var folded = card(
                 foldedCard, rootID, .legacy, "Folded by your rules", source: "Mentions, DMs and replies", at: rows.first?.at ?? now,
-                blocks: [
-                    ["type": "text", "markdown": "\(counted) · Mentions, DMs and replies"],
-                    ["type": "text", "markdown": "On your Mac"]
-                ],
+                blocks: [["type": "text", "markdown": "\(counted) · Mentions, DMs and replies"]],
                 preview: counted,
                 refs: rows.map { row in
                     var facts = ref(
