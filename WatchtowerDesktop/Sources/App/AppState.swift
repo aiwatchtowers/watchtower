@@ -1070,7 +1070,10 @@ final class AppState {
             onboarding.goTo(.purpose)
         }
         onboarding.settle(route: route)
-        needsOnboarding = !skipThisLaunch && onboarding.currentStep != .complete
+        let needed = !skipThisLaunch && onboarding.currentStep != .complete
+        // Before anything reads the saved goals (the model download, Learn).
+        if !needed { onboardingGoals.adoptFinishedInstall() }
+        needsOnboarding = needed
     }
 
     /// Settings' account changes (Add, Remove, re-login) while onboarding is

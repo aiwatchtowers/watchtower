@@ -49,14 +49,26 @@ package final class OnboardingGoalsModel {
     /// read — never the live checkboxes, so the dots do not move while the
     /// owner is still picking.
     package static let goalsKey = "onboarding_v2_goals"
-    /// Every goal (owner decision 2026-10-14, #756: Meetings is on by default).
-    package static let defaultGoals: Set<OnboardingGoal> = [.workCommunication, .tasksAndJira, .meetings, .development]
+    /// The live choice (`OnboardingFeatureSelection.kept`), written on every
+    /// change so a quit loses neither the ticks nor the Customize switches.
+    /// Never read for the route or the step dots.
+    package static let draftKey = "onboarding_v2_goals_draft"
+    /// What a finished install with no record of saved goals reads as
+    /// (`adoptFinishedInstall`): the goals chosen in advance before a first
+    /// run started empty.
+    private static let unrecordedGoals: Set<OnboardingGoal> = [.workCommunication, .tasksAndJira, .meetings, .development]
     /// The Slack history the first sync fetches when nothing set it: the
     /// old onboarding's default pick, kept so a fresh install syncs as much
     /// as it used to.
     package static let defaultHistoryDays = 3
 
-    package var selection: OnboardingFeatureSelection
+    /// Empty on a first run (quiet start D6): the owner chooses, nothing is
+    /// chosen for them.
+    package var selection: OnboardingFeatureSelection {
+        didSet {
+            if keepsChoice { defaults.set(selection.kept, forKey: Self.draftKey) }
+        }
+    }
     /// An English language name, the `digest.language` value Continue writes.
     package var language: String
     /// The Customize features screen is showing in place of the goals.
@@ -72,6 +84,8 @@ package final class OnboardingGoalsModel {
     package private(set) var wroteChanges = false
 
     @ObservationIgnored private let defaults: UserDefaults
+    /// Off while the app, not the owner, sets `selection`.
+    @ObservationIgnored private var keepsChoice = true
     @ObservationIgnored private let checkAgents: () async -> OnboardingAgentCheckResult
     /// The tiles' agents alone, for a pick a passing pending agent must not hide.
     @ObservationIgnored private let checkTiles: (() async -> OnboardingAgentCheckResult)?
@@ -116,11 +130,33 @@ package final class OnboardingGoalsModel {
         self.checkTiles = checkTiles
         self.configuredProvider = configuredProvider
         self.actions = actions
-        let saved = (defaults.stringArray(forKey: Self.goalsKey)?.compactMap(OnboardingGoal.init(rawValue:)))
-            .map(Set.init) ?? Self.defaultGoals
+        let saved = Self.recordedGoals(in: defaults) ?? []
         savedGoals = saved
-        selection = OnboardingFeatureSelection(goals: saved)
+        selection = OnboardingFeatureSelection(kept: defaults.object(forKey: Self.draftKey))
+            ?? OnboardingFeatureSelection(goals: saved)
         language = systemLanguage
+    }
+
+    /// The goals the last Continue saved; nil when none ever did.
+    private static func recordedGoals(in defaults: UserDefaults) -> Set<OnboardingGoal>? {
+        defaults.stringArray(forKey: goalsKey).map { Set($0.compactMap(OnboardingGoal.init(rawValue:))) }
+    }
+
+    /// Launch found onboarding finished. Without a record of saved goals the
+    /// install reads as all four, as it did before a first run started empty:
+    /// the saved goals decide the meeting model's download and the order of
+    /// the Learn cards. In memory only, so the stand-in is never taken for the
+    /// owner's choice; a saved empty choice is one and stays. What the setup
+    /// kept is not used.
+    package func adoptFinishedInstall() {
+        savedGoals = Self.recordedGoals(in: defaults) ?? Self.unrecordedGoals
+        replaceSelection(OnboardingFeatureSelection(goals: savedGoals))
+    }
+
+    private func replaceSelection(_ new: OnboardingFeatureSelection) {
+        keepsChoice = false
+        selection = new
+        keepsChoice = true
     }
 
     /// The route the indicator and a relaunch follow.
@@ -280,10 +316,11 @@ package final class OnboardingGoalsModel {
     /// "Run setup again" starts from what is in effect now: the feature set
     /// (`OnboardingFeatureSelection.current`) and the configured language
     /// (`language`, English when the config names none — Go's default),
-    /// never the macOS default.
+    /// never the macOS default. What an earlier setup kept is dropped.
     package func seedForRerun(enabledFeatureIDs: Set<String>, language: String) {
         prepareForRerun()
-        selection = OnboardingFeatureSelection.current(enabledIDs: enabledFeatureIDs, savedGoals: savedGoals)
+        replaceSelection(.current(enabledIDs: enabledFeatureIDs, savedGoals: savedGoals))
+        defaults.removeObject(forKey: Self.draftKey)
         self.language = language
         configuredLanguage = language
         languagePrepared = true
@@ -301,8 +338,9 @@ package final class OnboardingGoalsModel {
     /// features CLI and the Connect step's account sheets need one), then
     /// the language, then the features. Stops at the first failure with
     /// `continueError` set and returns nil; on success persists the goals and
-    /// returns the route to advance by. Zero goals is allowed — the
-    /// Development-only path. When Settings changed the provider under the
+    /// returns the route to advance by. Zero goals is allowed: only the
+    /// always-on features stay on. The kept choice (`draftKey`) stays, because
+    /// the saved goals hold no switches and the owner may come Back. When Settings changed the provider under the
     /// step (`providerOvertaken`) it checks the new one and returns nil, and
     /// the owner presses Continue again: before the first write nothing is
     /// written, after the last one the goals are not saved.

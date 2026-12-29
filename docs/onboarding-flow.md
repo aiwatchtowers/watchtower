@@ -36,7 +36,7 @@ Customize screen never loses what was picked.
  ┌──────────────────────────────────────────────────────────────────┐
  │ 1. GOALS (purpose)                                               │
  │  goals: Work communication · Tasks & Jira · Meetings ·           │
- │         Development in Workbench   (default: all four)           │
+ │         Development in Workbench   (first run: none)             │
  │  "Customize features →" · assistant language row · AI agent      │
  │  section (Claude Code | Codex CLI tiles, owner's pick)           │
  │  per agent: `ai which` finds the executable (none/forbidden →    │
@@ -55,7 +55,8 @@ Customize screen never loses what was picked.
                  ▼
  ┌──────────────────────────────────────────────────────────────────┐
  │ 2. CONNECT        skipped when the goals are Development only   │
- │  one card per source the goals need (Slack, Google, Jira)       │
+ │  one card per source the goals need (Slack, Google, Jira,       │
+ │  Linear); with no goal, every source                            │
  │  Google always asks for mail AND calendar, whatever the goals   │
  │  Add sheets in `.deferred` mode — no daemon restart             │
  │  a new Slack account → `sync --users-only` in the background    │
@@ -83,8 +84,9 @@ asks again; see [background-ai-consent.md](features/background-ai-consent.md).
 The goals it
 reads are the ones saved by the last successful Goals Continue
 (`onboarding_v2_goals`), never the live checkboxes, so the step dots do not
-move while the owner is still picking. Zero goals behave like Development
-only.
+move while the owner is still picking. With no goal
+Connect still runs; only Development alone skips it. The live choice is kept
+under its own key, `onboarding_v2_goals_draft`, and is there after a quit.
 
 ## Persistence and the legacy migration
 
