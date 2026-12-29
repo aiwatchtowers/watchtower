@@ -333,6 +333,7 @@ func approvalPart(a FeedAction) Part {
 	}
 	if a.StateText != "" {
 		payload["state_text"] = a.StateText
+		payload["state_kind"] = a.StateKind
 	}
 	var tail string
 	switch {

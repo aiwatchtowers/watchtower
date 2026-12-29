@@ -71,6 +71,7 @@ func TestAOHTriggersSurviveAutomationRunsRebuild(t *testing.T) {
 				`DROP TRIGGER meeting_transcripts_prefix_ai`, `DROP TRIGGER meeting_transcripts_prefix_ad`,
 				`DROP TRIGGER meeting_transcripts_prefix_au`, `DROP TABLE transcripts_prefix_fts`,
 				`DROP TABLE watchman_long_calls`, `ALTER TABLE session_messages DROP COLUMN hold_reason`,
+				`ALTER TABLE session_messages DROP COLUMN failed_at`,
 				`DELETE FROM goose_db_version WHERE version_id IN (269, 270, 272, 273, 274, 282)`,
 			} {
 				_, err = d.Exec(stmt)

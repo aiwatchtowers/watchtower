@@ -3038,6 +3038,8 @@ CREATE INDEX IF NOT EXISTS idx_owner_asks_session ON owner_asks(session_id);
 -- other sender. hold_reason (00282): why a queued row is held now (agent_busy,
 -- needs_approval, prompt_has_text, …); '' = nothing holds it. Its only writer
 -- is the deliverer, when the hold changes; delivery or failure clears it.
+-- failed_at (00282): when the row failed, set by the update that fails it;
+-- NULL = it did not fail, or it failed before 00282.
 CREATE TABLE IF NOT EXISTS session_messages (
     id                INTEGER PRIMARY KEY AUTOINCREMENT,
     workbench_id      INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -3053,7 +3055,8 @@ CREATE TABLE IF NOT EXISTS session_messages (
     goal_target_id    INTEGER,
     goal_armed        INTEGER NOT NULL DEFAULT 0,
     notice            INTEGER NOT NULL DEFAULT 0, -- 1 = the deliverer's notice to a sender: never wakes (00236)
-    hold_reason       TEXT NOT NULL DEFAULT ''
+    hold_reason       TEXT NOT NULL DEFAULT '',
+    failed_at         TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_session_messages_state ON session_messages(state);
 CREATE INDEX IF NOT EXISTS idx_session_messages_to ON session_messages(to_session_id, state);

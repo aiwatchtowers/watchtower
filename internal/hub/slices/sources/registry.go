@@ -165,7 +165,9 @@ var WorkbenchOnlyKinds = []slices.Kind{
 // chat_feed; agent_actions stays, as a tool's proposal is written by the
 // session's MCP process, not the engine. tune_feed rides on agent_actions
 // too: that makes it a database kind, which every commit of another process
-// marks dirty (the Mac's Tune turns and decisions), with no chat_* key. spec_reviews feeds every kind whose
+// marks dirty (the Mac's Tune turns and decisions), with no chat_* key; and
+// on session_messages, whose rows are the state of a goal chat's lines to
+// agents. spec_reviews feeds every kind whose
 // read hides the author loop's asks (askVisible) or reads the loop round
 // (db.SpecLoopRoundSQL): a queue or a reveal writes only that table (#1945).
 var ChangeTables = withOrchestratorTables(withInboxTables(map[string][]slices.Kind{
@@ -188,9 +190,9 @@ var ChangeTables = withOrchestratorTables(withInboxTables(map[string][]slices.Ki
 	"watchman_items":            {slices.KindWatchmanSession},
 	"watchman_instructions":     {slices.KindWatchmanSession},
 	"watchman_project_settings": {slices.KindWatchmanSession},
-	"review_rounds":             {slices.KindWatchmanSession},                      // a task's commits and what it serves
-	"workbench_pr_states":       {slices.KindWatchmanSession},                      // a task's PR
-	"session_messages":          {slices.KindChatFeed, slices.KindWatchmanSession}, // a line to an agent: its card, its task
+	"review_rounds":             {slices.KindWatchmanSession},                                           // a task's commits and what it serves
+	"workbench_pr_states":       {slices.KindWatchmanSession},                                           // a task's PR
+	"session_messages":          {slices.KindChatFeed, slices.KindTuneFeed, slices.KindWatchmanSession}, // a line to an agent: its card, its task
 	"calendar_events":           {"calendar_event"},
 	"meeting_prep_cache":        {"calendar_event"},
 	"meeting_transcripts":       {"calendar_event", "meeting_transcript"},

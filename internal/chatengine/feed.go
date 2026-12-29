@@ -388,6 +388,8 @@ type FeedAction struct {
 	// absent for every other tool, for a line whose row is gone and from an
 	// older engine.
 	StateText string `json:"state_text,omitempty"`
+	// StateKind is what StateText says: waiting, done or failed.
+	StateKind string `json:"state_kind,omitempty"`
 }
 
 type Feed struct {
@@ -835,7 +837,7 @@ func chatFeedActionsTx(ctx context.Context, tx *sql.Tx, conv int64, window []cha
 		if reason != "" {
 			a.Reason = &reason
 		}
-		if id := lineMessageID(a, resultJSON); id != 0 {
+		if id := lineMessageID(a.Tool, a.Surface, a.Status, resultJSON); id != 0 {
 			lines[len(out)] = id
 		}
 		out = append(out, a)

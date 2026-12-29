@@ -111,6 +111,46 @@ func TestHoldReasonOfAHostHold(t *testing.T) {
 	assert.Equal(t, 2, updates(), "the claim and the requeue")
 }
 
+// After a restart a line the host held over text in the prompt is still only
+// watched: a claim could end in a crash, which fails a line that never went
+// in as unknown. It goes in once the prompt clears.
+func TestPromptHoldSurvivesRestart(t *testing.T) {
+	g := newGoalWorld(t)
+	g.port.prompt = holdsText
+	g.port.outcomes = []handlers.DeliverResult{heldOverText}
+	id := g.agentLine(t)
+	g.del.Tick(t.Context())
+	require.Equal(t, held{state: "queued", hold: sessionhost.HeldPromptHasText}, g.held(t, id))
+	tried := len(g.port.deliveries())
+	updates := g.countUpdates(t)
+
+	g.del = g.deliverer()
+	for range 3 {
+		g.del.Tick(t.Context())
+	}
+	assert.Equal(t, held{state: "queued", hold: sessionhost.HeldPromptHasText}, g.held(t, id))
+	assert.Len(t, g.port.deliveries(), tried, "not tried again")
+	assert.Zero(t, updates(), "not claimed")
+
+	g.port.prompt = nil
+	g.del.Tick(t.Context())
+	assert.Equal(t, held{state: "delivered"}, g.held(t, id))
+}
+
+// A line that expires right after a restart still names the text in the
+// prompt that held it.
+func TestPromptHoldExpiresByNameAfterRestart(t *testing.T) {
+	g := newGoalWorld(t)
+	g.port.prompt = holdsText
+	g.port.outcomes = []handlers.DeliverResult{heldOverText}
+	id := g.agentLine(t)
+	g.del.Tick(t.Context())
+	g.del = g.deliverer()
+	g.now = time.Now().Add(2 * QueuedLifetime)
+	g.del.Tick(t.Context())
+	assert.Equal(t, held{state: "failed", reason: sessionmsg.ReasonPromptNotCleared}, g.held(t, id))
+}
+
 // TestLineOfAClosedSessionFails: the session closes, is taken back or never
 // reads the line in time while it waits: the row fails with the reason it has
 // today and holds nothing.

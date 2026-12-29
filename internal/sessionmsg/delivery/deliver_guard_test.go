@@ -79,6 +79,25 @@ func TestRunLostAfterThePasteIsFinal(t *testing.T) {
 	assert.Len(t, w.port.deliveries(), 2, "each pasted once, never again")
 }
 
+// A Return the terminal refused after the paste is final and unconfirmed for
+// a message: the paste is in. A finished line still waits for its parent's
+// next run.
+func TestReturnLostAfterThePasteIsNotConfirmed(t *testing.T) {
+	w := newWorld(t)
+	parent := w.session(t, "Lead", "waiting", 0)
+	from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", parent)
+	w.port.setRun(to, runStart, true)
+	w.port.setRun(parent, runStart, true)
+	lost := handlers.DeliverResult{Outcome: handlers.DeliverNoSession, Reason: sessionhost.ReturnLost}
+	w.port.outcomes = []handlers.DeliverResult{lost, lost}
+	id := w.queue(t, sessionmsg.KindMessage, from, to, "hi")
+	fin := w.queue(t, sessionmsg.KindFinished, to, parent, "done")
+	w.del.Tick(t.Context())
+	assert.Equal(t, row{state: "failed", reason: "delivery_unknown"}, w.row(t, id))
+	assert.Equal(t, "queued", w.row(t, fin).state)
+	requireTold(t, w, from, sessionmsg.DeliveryUnknownLine(to))
+}
+
 // delivered_at keeps milliseconds: a prompt's `working` stamped in the same
 // second but before the paste never clears the flag; one after it does.
 func TestPromptFlagSubSecondPrecision(t *testing.T) {

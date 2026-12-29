@@ -171,8 +171,8 @@ func goalFailedText(to, reason string) string {
 	case sessionmsg.ReasonLeftGoal:
 		why = "the session left this goal before the line could go in (taken back, closed or moved)"
 	case sessionmsg.ReasonNotRunning:
-		// The run may have ended between the paste and its Return
-		// (sessionhost.ReturnLost), so this promises nothing about the paste.
+		// Nothing was pasted (a lost Return is delivery_unknown), but a row
+		// an older version failed may have been: this promises nothing.
 		return fmt.Sprintf("**Not delivered:** the line to %s did not go in: the session is not running. "+
 			"If it stopped just now, check it before sending the line again.", to)
 	case sessionmsg.ReasonNotFound, sessionmsg.ReasonNotAPeer:

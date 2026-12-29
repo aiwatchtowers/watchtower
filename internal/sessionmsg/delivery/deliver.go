@@ -299,7 +299,7 @@ func (d *Deliverer) deliver(ctx context.Context, m db.SessionMessage, runs map[i
 		return
 	}
 	if !finishLine(m) && d.olderThan(m, QueuedLifetime) {
-		d.fail(ctx, m, d.expiryReason(m.ID), false)
+		d.fail(ctx, m, d.expiryReason(m), false)
 		return
 	}
 	live, ok, err := d.Port.Live(ctx, to)
@@ -315,7 +315,7 @@ func (d *Deliverer) deliver(ctx context.Context, m db.SessionMessage, runs map[i
 	// tick's opening list: a receiver that restarted since that list is a
 	// new run, and a row it never had a chance at is not old for it.
 	if !finishLine(m) && d.heldTooLong(m, live.StartedAt) {
-		d.fail(ctx, m, d.expiryReason(m.ID), false)
+		d.fail(ctx, m, d.expiryReason(m), false)
 		return
 	}
 	// Once the host held the row over prompt text, the prompt is read, not
@@ -324,7 +324,7 @@ func (d *Deliverer) deliver(ctx context.Context, m db.SessionMessage, runs map[i
 	// the host's to answer (it may be cannot_type), and so is every one after
 	// the text went — so a run that stops taking pastes under a held row fails
 	// it only then, or at its expiry. Read before the state below, so the gate sees a fresh row.
-	stillHeld := d.heldOverPrompt(m.ID) && d.promptHolds(ctx, to, live.Run)
+	stillHeld := d.heldOverPrompt(m) && d.promptHolds(ctx, to, live.Run)
 	now := d.now()
 	_, row, err := sessionline.Load(ctx, d.DB, target.ID, live.StartedAt, now)
 	if err != nil {
@@ -341,6 +341,7 @@ func (d *Deliverer) deliver(ctx context.Context, m db.SessionMessage, runs map[i
 		return
 	}
 	if stillHeld {
+		d.noteHold(m.ID, holdPromptText) // after a restart, for the goal's note
 		// The claim's goal check, without its write: a line taken back fails
 		// now, not once the prompt clears. An unread goal leaves it held.
 		if in, err := d.inGoal(ctx, m); err != nil {
@@ -472,9 +473,11 @@ func (d *Deliverer) settle(ctx context.Context, m db.SessionMessage, res handler
 	case handlers.DeliverNoPasteMode:
 		d.fail(ctx, m, sessionmsg.ReasonCannotType, true)
 	default:
-		if res.Reason == sessionhost.LostAfterPaste {
-			// Pasted, then the run ended: it may have landed. Final, never
-			// requeued (at most once); the sender is told.
+		if res.Reason == sessionhost.LostAfterPaste || (res.Reason == sessionhost.ReturnLost && !finishLine(m)) {
+			// Pasted, then the run ended or the terminal refused the Return:
+			// it may have landed. Final, never requeued (at most once); the
+			// sender is told. A finish line without its Return still waits
+			// for its parent's next run (below).
 			d.fail(ctx, m, sessionmsg.ReasonDeliveryUnknown, true)
 			return
 		}
@@ -670,18 +673,23 @@ func (d *Deliverer) resolveOrphanWakes(ctx context.Context) {
 
 // expiryReason names why an expired row waited: text that stayed in the
 // receiver's prompt, else plain expiry.
-func (d *Deliverer) expiryReason(id int64) string {
-	if d.heldOverPrompt(id) {
+func (d *Deliverer) expiryReason(m db.SessionMessage) string {
+	if d.heldOverPrompt(m) {
 		return sessionmsg.ReasonPromptNotCleared
 	}
 	return sessionmsg.ReasonExpired
 }
 
-// heldOverPrompt: the message's last hold was over text in the prompt.
-func (d *Deliverer) heldOverPrompt(id int64) bool {
+// heldOverPrompt: the message's last hold was over text in the prompt. A
+// deliverer that has not held it yet (a restart) goes by the stored one.
+func (d *Deliverer) heldOverPrompt(m db.SessionMessage) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.lastHold[id] == holdPromptText
+	last, ok := d.lastHold[m.ID]
+	if !ok {
+		last = m.HoldReason
+	}
+	return last == holdPromptText
 }
 
 func (d *Deliverer) noteHold(id int64, reason string) {

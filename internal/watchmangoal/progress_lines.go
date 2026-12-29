@@ -22,28 +22,26 @@ type LineState struct {
 	QueuedAt time.Time `json:"queued_at"`
 }
 
-// linesSQL are the lines of a goal chat to the tasks' sessions, closed ones
-// too, that wait, or failed since ?3 with no later one that arrived; oldest
-// first. A row keeps no time of its failure: the deliverer's note in the
-// goal's chat has it (looked up by its unique key), else the time the line
+// linesSQL are the lines of goal ?1's own chat to the tasks' sessions, closed
+// ones too, that wait, or failed since ?3 with no later one that arrived;
+// oldest first. Another goal's lines do not count: a session that moved here
+// brings none along, and a goal nested in the subtree shows its lines in its
+// own progress. A row that failed before 00282 has no failed_at: the time it
 // was queued stands for it.
 const linesSQL = subtree + `SELECT t.target_id, m.id, m.to_session_id, m.state,
 		CASE m.state WHEN 'failed' THEN m.reason ELSE m.hold_reason END, m.created_at
 	FROM terminal_sessions t JOIN session_messages m ON m.to_session_id = t.id
-	WHERE t.project_id = ?2 AND t.target_id IN (SELECT id FROM sub) AND t.` + db.NotDeletingSQL + ` AND m.goal_target_id IS NOT NULL
+	WHERE t.project_id = ?2 AND t.target_id IN (SELECT id FROM sub) AND t.` + db.NotDeletingSQL + ` AND m.goal_target_id = ?1
 	  AND (m.state IN ('queued','delivering') OR (m.state = 'failed'
-		AND COALESCE((SELECT MAX(n.created_at) FROM chat_conversations c JOIN chat_messages n ON n.conversation_id = c.id
-				AND n.client_key = ?4 || m.id || ':failed'
-			WHERE c.context_type = '` + db.WatchmanGoalContextType + `' AND c.context_id = CAST(m.goal_target_id AS TEXT)),
-			CAST(strftime('%s', m.created_at) AS INTEGER)) >= ?3
+		AND CAST(strftime('%s', COALESCE(m.failed_at, m.created_at)) AS INTEGER) >= ?3
 		AND NOT EXISTS (SELECT 1 FROM session_messages l WHERE l.to_session_id = m.to_session_id AND l.id > m.id
-			AND l.goal_target_id IS NOT NULL AND l.state = 'delivered' AND l.reason = '')))
+			AND l.goal_target_id = ?1 AND l.state = 'delivered' AND l.reason = '')))
 	ORDER BY m.id`
 
 // lines puts on each task the line to one of its sessions that waits longest,
 // else the newest that failed.
 func (s snapshot) lines(ctx context.Context, p *Progress) error {
-	rows, err := s.tx.QueryContext(ctx, linesSQL, s.root, s.workbench, s.now.Add(-failedLineShown).Unix(), db.WatchmanLineChatKeyPrefix)
+	rows, err := s.tx.QueryContext(ctx, linesSQL, s.root, s.workbench, s.now.Add(-failedLineShown).Unix())
 	if err != nil {
 		return err
 	}

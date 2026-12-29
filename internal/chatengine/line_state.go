@@ -43,8 +43,8 @@ func (r lineRow) waits() bool {
 
 // lineMessageID is the message an applied agent line queued; 0 for any other
 // row.
-func lineMessageID(a FeedAction, resultJSON string) int64 {
-	if a.Tool != agentLineTool || a.Surface != tools.SurfaceWatchman || a.Status != "applied" {
+func lineMessageID(tool, surface, status, resultJSON string) int64 {
+	if tool != agentLineTool || surface != tools.SurfaceWatchman || status != "applied" {
 		return 0
 	}
 	var r struct {
@@ -56,15 +56,20 @@ func lineMessageID(a FeedAction, resultJSON string) int64 {
 	return r.MessageID
 }
 
-// lineStatesTx sets the StateText of actions, whose lines are messages (by
-// index), and returns the ones that wait. A row that is gone leaves its card
-// the status word.
-func lineStatesTx(ctx context.Context, tx *sql.Tx, conv int64, actions []FeedAction, messages map[int]int64, now time.Time) (map[int64]lineWait, error) {
+// readLinesTx are the message rows of messages (by index), by id.
+func readLinesTx(ctx context.Context, tx *sql.Tx, messages map[int]int64) (map[int64]lineRow, error) {
 	if len(messages) == 0 {
 		return nil, nil
 	}
 	in, args := inList(slices.Collect(maps.Values(messages)))
-	lines, err := scanLineRows(tx.QueryContext(ctx, lineRowsSQL+in+`)`, args...))
+	return scanLineRows(tx.QueryContext(ctx, lineRowsSQL+in+`)`, args...))
+}
+
+// lineStatesTx sets the StateText and StateKind of actions, whose lines are messages (by
+// index), and returns the ones that wait. A row that is gone leaves its card
+// the status word.
+func lineStatesTx(ctx context.Context, tx *sql.Tx, conv int64, actions []FeedAction, messages map[int]int64, now time.Time) (map[int64]lineWait, error) {
+	lines, err := readLinesTx(ctx, tx, messages)
 	if err != nil {
 		return nil, err
 	}
@@ -74,7 +79,7 @@ func lineStatesTx(ctx context.Context, tx *sql.Tx, conv int64, actions []FeedAct
 		if !ok {
 			continue
 		}
-		actions[i].StateText = r.text(now.Location())
+		actions[i].StateText, actions[i].StateKind = r.text(now.Location()), r.kind()
 		if r.waits() {
 			if waits == nil {
 				waits = map[int64]lineWait{}
@@ -107,8 +112,32 @@ func scanLineRows(rows *sql.Rows, err error) (map[int64]lineRow, error) {
 	return out, nil
 }
 
-// text is the state in the owner's words. Only a reason that says so claims
-// that the line did not go in.
+// The kinds of a line's state, which pick the card's icon and tone. A line
+// typed but not sent waits: the owner's Return sends it.
+const (
+	lineWaiting = "waiting"
+	lineDone    = "done"
+	lineFailed  = "failed"
+)
+
+func (r lineRow) kind() string {
+	switch {
+	case r.state == db.SessionMessageDelivered && r.reason != db.SessionMessageTypedNotSubmitted:
+		return lineDone
+	case r.state == db.SessionMessageFailed:
+		return lineFailed
+	default:
+		return lineWaiting
+	}
+}
+
+// text is the state in the owner's words. "not delivered" is said only for a
+// reason that settles a line nothing was typed for; one that may have gone in
+// (a lost Return, a crash mid-way) reads "delivery not confirmed".
+//
+// Swift says the same for the Mac's goal chat, which reads the row itself
+// (WatchtowerCore AgentLineState): a word changed here changes there, with
+// both table tests (line_state_test.go, AgentLineStateTests).
 func (r lineRow) text(loc *time.Location) string {
 	switch r.state {
 	case db.SessionMessageDelivered:
@@ -130,7 +159,7 @@ func (r lineRow) text(loc *time.Location) string {
 func waitingLineText(hold string) string {
 	switch hold {
 	case sessionline.HoldAgentBusy:
-		return "waiting: the agent is in a long run"
+		return "waiting: the agent is busy"
 	case sessionline.HoldNeedsApproval, sessionhost.HeldDialog:
 		return "waiting: the agent asks for a permission"
 	case sessionhost.HeldPromptHasText:
@@ -144,7 +173,9 @@ func failedLineText(reason string) string {
 	switch reason {
 	case sessionmsg.ReasonDeliveryUnknown, sessionmsg.ReasonUnknownAfterRestart:
 		return "delivery not confirmed"
-	case sessionmsg.ReasonNotRunning, sessionmsg.ReasonNotFound, sessionmsg.ReasonNotAPeer:
+	case sessionmsg.ReasonNotRunning:
+		return "not delivered: the session is not running"
+	case sessionmsg.ReasonNotFound, sessionmsg.ReasonNotAPeer:
 		return "not delivered: the session is closed"
 	case sessionmsg.ReasonLeftGoal:
 		return "not delivered: the session left this goal"

@@ -1,10 +1,8 @@
 package watchmangoal
 
 import (
-	"context"
 	"database/sql"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -60,7 +58,8 @@ func TestProgress_TaskLine(t *testing.T) {
 	require.NoError(t, d.SettleSessionMessage(t.Context(), waits, db.SessionMessageDelivered, db.SessionMessageTypedNotSubmitted, now))
 	require.NoError(t, d.FailQueuedSessionMessage(t.Context(), later, "left_goal"))
 	assert.Equal(t, later, line().MessageID)
-	exec(t, d, `UPDATE session_messages SET created_at = '2026-12-09T11:00:00Z' WHERE id = ?`, later)
+	failedAt(t, d, failed, "2026-12-10T09:05:00Z")
+	failedAt(t, d, later, "2026-12-09T11:00:00Z")
 	assert.Equal(t, failed, line().MessageID, "a failure is over after 24 h")
 
 	last := goalLine(t, d, wb, root, worker, "2026-12-10T11:59:30Z")
@@ -68,35 +67,58 @@ func TestProgress_TaskLine(t *testing.T) {
 	assert.Nil(t, line(), "a later line arrived")
 }
 
+// failedAt sets when line id failed.
+func failedAt(t *testing.T, d *db.DB, id int64, at string) {
+	t.Helper()
+	exec(t, d, `UPDATE session_messages SET failed_at = ? WHERE id = ?`, at, id)
+}
+
 // A line that waited past its lifetime is older than a day when it fails: the
-// chat's note of the failure says when that was.
+// row says when that was. One that failed before the row said so goes by the
+// time it was queued.
 func TestProgress_TaskLineExpiredToday(t *testing.T) {
 	now := utc("2026-12-10T12:00:00Z")
 	d, wb := board(t)
 	root := newTarget(t, d, wb, 0)
-	task := newTarget(t, d, wb, root)
-	worker := newSession(t, d, wb, "claude", task)
-	var conv int64
-	require.NoError(t, d.WithTx(func(tx *sql.Tx) (err error) {
-		conv, err = ConversationFor(tx, root)
-		return err
-	}))
+	worker := newSession(t, d, wb, "claude", newTarget(t, d, wb, root))
+	s := newSession(t, d, wb, "claude", root)
 	id := goalLine(t, d, wb, root, worker, "2026-12-07T09:00:00Z")
 	require.NoError(t, d.FailQueuedSessionMessage(t.Context(), id, "expired"))
-	note := func(at time.Time) {
-		exec(t, d, `DELETE FROM chat_messages WHERE conversation_id = ?`, conv)
-		exec(t, d, `INSERT INTO chat_messages (conversation_id, role, text, created_at, client_key) VALUES (?, 'assistant', 'n', ?, ?)`,
-			conv, at.Unix(), db.WatchmanLineChatKey(id, "failed"))
-	}
-	load := func() *LineState {
-		p, err := LoadProgress(context.Background(), d, wb, newSession(t, d, wb, "claude", root), now, nil)
-		require.NoError(t, err)
-		return p.Items[0].Line
-	}
-	assert.Nil(t, load(), "no note: the time it was queued counts")
-	note(now.Add(-2 * time.Hour))
+	load := func() *LineState { return progress(t, d, wb, s, now).Items[0].Line }
+	failedAt(t, d, id, "2026-12-10T10:00:00Z")
 	require.NotNil(t, load())
 	assert.Equal(t, "expired", load().Reason)
-	note(now.Add(-25 * time.Hour))
+	failedAt(t, d, id, "2026-12-09T11:00:00Z")
 	assert.Nil(t, load())
+	exec(t, d, `UPDATE session_messages SET failed_at = NULL WHERE id = ?`, id)
+	assert.Nil(t, load())
+	exec(t, d, `UPDATE session_messages SET created_at = '2026-12-10T09:00:00Z' WHERE id = ?`, id)
+	assert.NotNil(t, load())
+}
+
+// A task and its session moved from goal A to goal B: A's lines are not B's,
+// and a line of another goal that arrived hides no failure of this one.
+func TestProgress_TaskLineOfAnotherGoal(t *testing.T) {
+	now := utc("2026-12-10T12:00:00Z")
+	d, wb := board(t)
+	a, b := newTarget(t, d, wb, 0), newTarget(t, d, wb, 0)
+	task := newTarget(t, d, wb, a)
+	worker := newSession(t, d, wb, "claude", task)
+	s := newSession(t, d, wb, "claude", b)
+	goalLine(t, d, wb, a, worker, "2026-12-10T09:00:00Z")
+	exec(t, d, `UPDATE targets SET parent_id = ? WHERE id = ?`, b, task)
+	line := func() *LineState {
+		t.Helper()
+		p := progress(t, d, wb, s, now)
+		require.Len(t, p.Items, 1)
+		return p.Items[0].Line
+	}
+	assert.Nil(t, line(), "A's line waits, on A")
+
+	failed := goalLine(t, d, wb, b, worker, "2026-12-10T10:00:00Z")
+	require.NoError(t, d.FailQueuedSessionMessage(t.Context(), failed, "not_running"))
+	other := goalLine(t, d, wb, a, worker, "2026-12-10T11:00:00Z")
+	require.NoError(t, d.SettleSessionMessage(t.Context(), other, db.SessionMessageDelivered, "", now))
+	require.NotNil(t, line(), "A's delivery says nothing of B's line")
+	assert.Equal(t, failed, line().MessageID)
 }

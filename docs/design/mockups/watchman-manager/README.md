@@ -34,4 +34,4 @@ The second line of a task row is the note line that a blocked task has today (`W
 
 ## Round 6 (plan review, ask #3412)
 
-State 9 added: the chat card of a `watchman_agent_line` action shows the line's state ("waiting: …", "delivered 12:31", "not delivered: …") where it shows "applied" today. The card itself is the existing one; only the status text changes (spec 5.2, "Chat card").
+State 9 added: the chat card of a `watchman_agent_line` action shows the line's state ("waiting: …", "delivered 12:31", "not delivered: …") where it shows "applied" today. The card itself is the existing one; the status text and the icon change: an arrow while the line waits, a check once it arrived, the failure icon when it did not (spec 5.2, "Chat card"). Two texts differ from the picture: every `agent_busy` hold reads "the agent is busy" (states 4 and 9 draw "the agent is in a long run"), and a session that is not running reads "the session is not running" ("closed" stays for one that is gone).
