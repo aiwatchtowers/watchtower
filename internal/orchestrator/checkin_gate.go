@@ -129,10 +129,12 @@ func CheckinSubject(tool string, args json.RawMessage) string {
 	return ""
 }
 
-// The refusals of a write whose first call in the slot did not run: approved
-// and not claimed (its child ended, or the apply lock was not taken), or a
-// card.
+// The refusals of a write whose first call in the slot is not known to be
+// done: it started and has no result (executing, or settled as interrupted),
+// it was approved and not claimed (its child ended, or the apply lock was not
+// taken), or it is a card.
 var (
+	errCheckinUnknown   = errors.New("not repeated in this check-in: the first call started and its result is not known; do not report it as done")
 	errCheckinNotRun    = errors.New("not run in this check-in: it was approved but has not run; do not report it as done")
 	errCheckinCardWaits = errors.New("not run in this check-in: it waits for the owner's Approve; do not report it as done")
 )
@@ -141,8 +143,8 @@ var (
 // turn's rows has already: the slot's rerun is a new model run and may word
 // the same write otherwise (spec 2026-12-29-watchman-manager §2.5). A failed
 // or rejected row does not count, except one settled as interrupted: its
-// write may have landed. One that did not run counts and is not called done.
-// The row except (0 = none) is the write's own.
+// write may have landed. Only an applied one is called done. The row except
+// (0 = none) is the write's own.
 func checkinOncePerSubject(rows []db.AgentAction, except int64, tool string, args json.RawMessage) error {
 	subject := CheckinSubject(tool, args)
 	for _, r := range rows {
@@ -151,8 +153,8 @@ func checkinOncePerSubject(rows []db.AgentAction, except int64, tool string, arg
 		}
 		done := r.Status
 		switch {
-		case r.Status == "failed" && r.Error == InterruptedReason:
-			done = InterruptedReason
+		case r.Status == "executing", r.Status == "failed" && r.Error == InterruptedReason:
+			return errCheckinUnknown
 		case r.Status == "failed" || r.Status == "rejected":
 			continue
 		case r.Status == "approved":

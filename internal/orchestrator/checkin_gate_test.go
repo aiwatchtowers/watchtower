@@ -360,16 +360,17 @@ func TestCheckinGate_SecondSubjectPasses(t *testing.T) {
 // TestCheckinGate_NotRunIsNotCalledDone).
 func TestCheckinGate_FailedCallMayRepeat(t *testing.T) {
 	stop := map[string]any{"session_id": int64(0)}
-	for status, blocks := range map[string]bool{
-		"failed": false, "rejected": false, "executing": true, "applied": true,
+	for status, refusal := range map[string]string{
+		"failed": "", "rejected": "", "applied": "already done in this check-in: applied",
+		"executing": "not repeated in this check-in: the first call started and its result is not known; do not report it as done",
 	} {
 		t.Run(status, func(t *testing.T) {
 			fx := newCheckinFx(t)
 			stop["session_id"] = fx.in
 			id := newAction(t, fx.d, fx.conv, fx.wb, "stop_session", checkinTurn, time.Now())
 			exec(t, fx.d, `UPDATE agent_actions SET status = ?, args_json = ? WHERE id = ?`, status, fmt.Sprintf(`{"session_id":%d}`, fx.in), id)
-			if blocks {
-				fx.refused(t, "stop_session", stop, "already done in this check-in: "+status)
+			if refusal != "" {
+				fx.refused(t, "stop_session", stop, refusal)
 				assert.Empty(t, fx.fake.stops)
 				return
 			}
@@ -429,7 +430,8 @@ func TestCheckinGate_ExecutingIsNotRunTwice(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, n)
 	require.Equal(t, "failed", fx.action(id).Status)
-	fx.refused(t, "stop_session", map[string]any{"session_id": fx.in}, "already done in this check-in: "+InterruptedReason)
+	fx.refused(t, "stop_session", map[string]any{"session_id": fx.in},
+		"not repeated in this check-in: the first call started and its result is not known; do not report it as done")
 	assert.Empty(t, fx.fake.stops)
 }
 
