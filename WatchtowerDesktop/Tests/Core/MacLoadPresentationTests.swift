@@ -210,6 +210,11 @@ final class MacLoadPresentationTests: XCTestCase {
         XCTAssertEqual(Text.diskMeter(load).fill, 0.78)
     }
 
+    func testAMetersFillStaysInsideTheMeter() {
+        XCTAssertEqual(MacLoadMeter(percent: 140, level: .critical).fill, 1)
+        XCTAssertEqual(MacLoadMeter(percent: -5, level: .normal).fill, 0)
+    }
+
     /// The colour follows the number as it is shown, as on the Stream Deck.
     func testALevelFollowsTheShownPercent() {
         var load = state()
@@ -295,7 +300,7 @@ final class MacLoadPresentationTests: XCTestCase {
                 history(start: "2025-12-27T12:00:00Z", end: "2026-12-27T12:00:00Z", step: 172_800, points: points), period: .year))
         }
         let data = try year(points)
-        XCTAssertEqual(data.cpuPeakText(timeZone: .gmt), "peak 97% on 12 Mar")
+        XCTAssertEqual(data.cpuPeakText(timeZone: .gmt), "peak 97%", "a step of days: its start is not the peak's day")
         XCTAssertEqual(data.cpuSummary, "average 40% · peak 97%")
         let noPeaks = try year([MacLoadPoint(at: "2026-03-12T12:00:00Z", cpuPercent: 20)])
         XCTAssertNil(noPeaks.cpuPeak, "an average is not passed off as the peak")
@@ -339,6 +344,19 @@ final class MacLoadPresentationTests: XCTestCase {
         XCTAssertNil(try XCTUnwrap(disk([50]).freeSpace(diskTotal: 1000 * gb)).change)
     }
 
+    /// History is rounded to 0.1% of the disk: a single such quantum is no change.
+    func testAChangeNeedsMoreThanTheRoundingOfTheHistory() throws {
+        func change(_ first: Double, _ last: Double, total: Int64) throws -> String? {
+            try XCTUnwrap(disk([first, last]).freeSpace(diskTotal: total * gb)).change
+        }
+        XCTAssertNil(try change(50, 50.1, total: 1000), "one quantum of 1 GB")
+        XCTAssertEqual(try change(50, 50.2, total: 1000), "−2 GB")
+        XCTAssertNil(try change(50, 50.1, total: 2000), "one quantum of 2 GB")
+        XCTAssertEqual(try change(50, 50.2, total: 2000), "−4 GB")
+        XCTAssertEqual(try change(16, 16.4, total: 250), "−1 GB", "1 GB, though it computes as a hair less")
+        XCTAssertNil(try change(50, 50.39, total: 250), "just under 1 GB")
+    }
+
     func testNoFreeSpaceWithoutASizeOrPoints() throws {
         XCTAssertNil(try disk([50]).freeSpace(diskTotal: nil))
         XCTAssertNil(try disk([50]).freeSpace(diskTotal: 0))
@@ -359,6 +377,11 @@ final class MacLoadPresentationTests: XCTestCase {
         XCTAssertEqual(disk.points.map(\.value), [200, 200])
         XCTAssertEqual(disk.scale, 199...201)
         XCTAssertEqual(data.diskSparkline(diskTotal: nil), MacLoadSparkline(points: data.diskUsed, scale: 0...100))
+    }
+
+    func testMemoryAboveTheInstalledGetsARoundScale() throws {
+        let data = try hour([MacLoadPoint(at: "2026-12-27T11:00:00Z", memUsed: 40 * gib)])
+        XCTAssertEqual(data.memorySparkline(installed: 32 * gib)?.scale, 0...50)
     }
 
     func testAnEmptyHourHasNoSparklines() throws {
@@ -425,6 +448,13 @@ final class MacLoadPresentationTests: XCTestCase {
         XCTAssertEqual(value?.at, try date("2026-12-27T11:01:00Z"), "the rule stands on the point")
     }
 
+    /// Whole GB as in the header: the history's 0.1% would show as a decimal.
+    func testThePointerNamesFreeSpaceInWholeGigabytes() throws {
+        let data = try disk([78.7])
+        let value = data.pointerValue(.disk, at: try date("2026-12-27T11:00:00Z"), diskTotal: 994 * gb, timeZone: .gmt)
+        XCTAssertEqual(value?.text, "212 GB free")
+    }
+
     /// A line without a value at that time is left out, not carried over.
     func testThePointerLeavesOutAnAbsentLine() throws {
         let data = try hour([
@@ -443,7 +473,7 @@ final class MacLoadPresentationTests: XCTestCase {
         XCTAssertEqual(try at("11:01:00"), try date("2026-12-27T11:00:00Z"), "one missing step is no sleep")
         XCTAssertNil(try at("11:06:00"))
         XCTAssertNil(try at("11:03:01"))
-        XCTAssertEqual(try at("11:09:00"), try date("2026-12-27T11:10:00Z"), "a point's own step is not the gap")
+        XCTAssertEqual(try at("11:09:00"), try date("2026-12-27T11:10:00Z"), "a point counts for one step on either side")
         XCTAssertNil(try at("11:30:00"), "nothing was collected there")
     }
 

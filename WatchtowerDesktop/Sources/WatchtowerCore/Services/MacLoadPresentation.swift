@@ -187,9 +187,12 @@ extension MacLoadPresentation {
         load?.diskFree.map { "free, " + diskSize($0) } ?? "free"
     }
 
-    /// The change of a free space in GB; nil when it is under 1 GB.
-    fileprivate static func diskChange(_ gigabytes: Double) -> String? {
-        guard abs(gigabytes) >= 1 else { return nil }
+    /// The change of a free space in GB; nil under 1 GB, or under 1.5 quanta
+    /// of the history, which is rounded to 0.1% of the disk.
+    fileprivate static func diskChange(_ gigabytes: Double, total: Int64) -> String? {
+        let quantum = Double(total) / gigabyte * 0.001
+        // The tolerance keeps a change of exactly the threshold that computes a hair under it.
+        guard abs(gigabytes) >= max(1, 1.5 * quantum) - 1e-6 else { return nil }
         return "\(gigabytes < 0 ? "−" : "+")\(whole(abs(gigabytes))) GB"
     }
 
@@ -197,6 +200,9 @@ extension MacLoadPresentation {
     fileprivate static func freeGigabytes(usedPercent: Double, total: Int64) -> Double {
         Double(total) / gigabyte * (1 - usedPercent / 100)
     }
+
+    /// Whole GB, as the card's header: the history's rounding would show in a decimal.
+    fileprivate static func freeText(gigabytes: Double) -> String { "\(whole(gigabytes)) GB free" }
 }
 
 // MARK: - The bottom bar and the tray popup
@@ -409,12 +415,15 @@ package struct MacLoadChartData: Equatable, Sendable {
 extension MacLoadChartData {
     package var cpuAverageText: String? { cpuAverage.map { "average " + MacLoadPresentation.percent($0) } }
 
-    /// The peak with its time, for the CPU card.
+    /// The peak for the CPU card, with its time except over a year: a year's
+    /// step is about two days, and its start may not be the peak's day.
     package func cpuPeakText(timeZone: TimeZone = .current) -> String? {
         guard let cpuPeak, let peak = cpuPeakShare else { return nil }
-        let word = switch period {
-        case .hour, .day: "at"
-        case .week, .year: "on"
+        let word: String
+        switch period {
+        case .hour, .day: word = "at"
+        case .week: word = "on"
+        case .year: return peak
         }
         return "\(peak) \(word) \(time(of: cpuPeak.at, timeZone: timeZone))"
     }
@@ -437,7 +446,8 @@ extension MacLoadChartData {
         }
         let values = points.map(\.value)
         guard let first = values.first, let last = values.last, let lowest = values.min(), let highest = values.max() else { return nil }
-        return MacLoadFreeSpace(points: points, scale: Self.fittedScale(lowest, highest), change: MacLoadPresentation.diskChange(last - first))
+        let change = MacLoadPresentation.diskChange(last - first, total: diskTotal)
+        return MacLoadFreeSpace(points: points, scale: Self.fittedScale(lowest, highest), change: change)
     }
 
     /// Whole steps around the values, an even number of them: the mark in the
@@ -468,7 +478,7 @@ extension MacLoadChartData {
 package struct MacLoadFreeSpace: Equatable, Sendable {
     package let points: [MacLoadChartPoint]
     package let scale: ClosedRange<Double>
-    /// Over the period, such as `−9 GB`; nil when it is under 1 GB.
+    /// Over the period, such as `−9 GB`; nil when it is too small to tell.
     package let change: String?
 }
 
@@ -544,7 +554,7 @@ extension MacLoadChartData {
             ]
         case .disk:
             if let free = freeSpace(diskTotal: diskTotal) {
-                lines = [PointerLine(points: free.points) { "\(Self.number($0)) GB free" }]
+                lines = [PointerLine(points: free.points, text: MacLoadPresentation.freeText)]
             } else {
                 lines = [PointerLine(points: diskUsed) { MacLoadPresentation.percent($0) + " used" }]
             }
