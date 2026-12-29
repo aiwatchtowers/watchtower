@@ -1,6 +1,6 @@
 # Watchman chat on the iPhone: its own screen
 
-Sections A–E are approved (ask #3439). Section F and the missing Stop during a check were added after that, for the choices E, F and G in 6.5 of `docs/superpowers/specs/2026-12-29-watchman-manager-design.md`. No app code is written yet. Open `index.html` in a browser. All data is a neutral sample.
+Sections A–E are approved (ask #3439). Section F and the missing Stop during a check were added after that, for the choices E–H in 6.5 of `docs/superpowers/specs/2026-12-29-watchman-manager-design.md`. No app code is written yet. Open `index.html` in a browser. All data is a neutral sample.
 
 "Today" is drawn from the app's code. Sizes come from the code and from usual system heights (status bar, keyboard), not from a phone screenshot, so the line counts are close, not exact.
 
@@ -25,7 +25,18 @@ Causes of 2 and 3 were read from the code. Nothing was timed on a real phone or 
 | C. Jump to latest | A wide button on the text | A small round button at the right, in its own strip, so it covers nothing. The strip takes two lines and shows only when you scroll up |
 | D. After a send | Text in the bubble and in the field | Text in the bubble only. The app keeps a copy until the Mac confirms; if the send fails, the text is back in the field with the error line |
 | E. Slow send | "Sending…" until the answer starts | "Sending…", then "Received", then "Thinking…". During Watchman's own check a line says "Watchman is finishing a check. It answers you next." |
-| F. A message that waits on the Mac | It waits on the phone; Edit and remove are there | It waits on the Mac, with "Take back" on the phone that sent it. A sixth message, a late failure and a message that waited too long each have their own line |
+| F. A message that waits on the Mac | It waits on the phone; Edit and remove are there | It waits on the Mac, with "Take back" on the phone that sent it (choice G). A sixth message, a late failure and a message that waited too long each have their own line |
+
+Section F draws the recommended options. What changes with another one:
+
+| Frame of section F | Needs | With another option |
+|---|---|---|
+| waiting, this phone | E (a), G (a) | G (b): the same frame without "Take back" |
+| waiting, your second phone | E (a), G (a) | G (b): the frame falls away, both phones look the same |
+| a sixth message; the Mac could not start it | E (a) | the same with every F, G and H |
+| it waited too long | E (a) | the same frame with every F; only the time after which it shows changes: 10 min on the way or 30 min on the Mac with F (b), 10 min in all with F (a), the new limit with F (c) |
+
+With E (b) section F falls away. Not drawn, text only (spec, 6.3 and 6.4): the line about a model that is not available, and what choice H adds — with (a) one line on the session screen, with (b) another text in the frame "it waited too long".
 
 ## Where the real code changed the drawing
 
@@ -41,7 +52,7 @@ Causes of 2 and 3 were read from the code. Nothing was timed on a real phone or 
 
 ## Choices for you
 
-Answered as recommended (ask #3439). The open ones, E, F and G, are in the spec, 6.5.
+Answered as recommended (ask #3439). The open ones, E, F, G and H, are in the spec, 6.5.
 
 1. **What opens when you tap a session that Watchman runs?** (a) The session screen with the goal card and the chat row, as drawn. (b) The chat at once: one tap less, but the progress is then one tap away. Recommended: **(a)**.
 2. **A message sent during Watchman's own check.** (a) The Mac takes it at once and answers after the check; you can close the app. (b) It waits on the phone as today, with a plain line; smaller to build, but the chat must stay open. Recommended: **(a)**.
