@@ -574,7 +574,8 @@ func TestDraft_OwnersWordsDecide(t *testing.T) {
 		return append(labels(d), d.Wishes...)
 	}
 	const from = "fold: Messages to you from "
-	both := "“Boris” fits Boris Kravets and Boris Lemm. Add a last name to your words."
+	const both, part = "“Boris” fits Boris Kravets and Boris Lemm. Add a last name to your words.",
+		"“Boris” fits Boris Lemm and Boris Kravets. Write the full name as it is here."
 
 	for name, want := range map[string]string{"release": "#release", "releases": "#releases"} {
 		other := map[string]string{"release": "releases", "releases": "release"}[name]
@@ -596,10 +597,11 @@ func TestDraft_OwnersWordsDecide(t *testing.T) {
 	dir = w.dir()
 	for _, words := range []string{"fold everything from Boris", "всё от Бориса спрятать"} {
 		for _, ref := range []nameRef{
-			{Name: "Boris Lemm", Numbers: []int{l}}, {Name: "Boris Lemm", Spellings: []string{"Борис Лемм"}}, {Name: "Boris"},
+			{Name: "Boris Lemm", Numbers: []int{l}}, {Name: "Boris Lemm", Spellings: []string{"Борис Лемм"}},
 		} {
-			assert.Equal(t, []string{both}, person(words, ref), "the model may not add the last name: %q %+v", words, ref)
+			assert.Equal(t, []string{part}, person(words, ref), "the model may not add the last name: %q %+v", words, ref)
 		}
+		assert.Equal(t, []string{both}, person(words, nameRef{Name: "Boris"}))
 	}
 	assert.Equal(t, []string{from + "Boris Kravets"}, person("от Бориса Кравца", nameRef{Name: "Борис Кравец", Spellings: []string{"Boris Kravets"}}))
 	assert.Equal(t, []string{"“Boris Lemm” may be Boris Lemm. If so, write the name that way in your words."},
@@ -649,4 +651,64 @@ func TestDraft_MailNeedsAnAddress(t *testing.T) {
 		parse(t, w.dir(), "", boris).Wishes)
 	boris.People[0].All = true
 	assert.Equal(t, []string{"fold: Messages to you from Boris Kravets (@bk, Acme) and Boris Kravets (@bl, Acme)"}, labels(parse(t, w.dir(), "", boris)))
+}
+
+// A case form may change the start of a name; it must not turn into another
+// person, and an ordinary word is no last name.
+func TestDraft_CaseFormsAndOrdinaryWords(t *testing.T) {
+	type who struct {
+		name   string
+		listed bool
+	}
+	const from = "fold: Messages to you from "
+	for _, c := range []struct {
+		words string
+		ref   nameRef
+		who   []who
+		want  string
+	}{
+		{"Спрячь всё от Льва Толстого", nameRef{Name: "Лев Толстой", Spellings: []string{"Lev Tolstoy"}}, []who{{"Lev Tolstoy", false}, {"Lev Kim", true}}, from + "Lev Tolstoy"},
+		{"Спрячь всё от Льва Толстого", nameRef{Name: "Лев Толстой", Spellings: []string{"Lev Tolstoy"}}, []who{{"Lev Tolstoy", false}, {"Anna Tolstoy", true}}, from + "Lev Tolstoy"},
+		{"Спрячь всё от Льва Толстого", nameRef{Name: "Лев Толстой", Spellings: []string{"Lev Tolstoy"}}, []who{{"Lev Tolstoy", true}, {"Lev Kim", true}}, from + "Lev Tolstoy"},
+		{"Сховай усе від Бориса Шевця", nameRef{Name: "Борис Швець", Spellings: []string{"Boris Shvets"}}, []who{{"Boris Shvets", false}, {"Boris Kravets", true}}, from + "Boris Shvets"},
+		{"Stop messages from Anna", nameRef{Name: "Anna Stone"}, []who{{"Anna Stone", true}, {"Anna Verdi", true}}, "“Anna” fits Anna Stone and Anna Verdi. Write the full name as it is here."},
+		{"Show me less from Boris", nameRef{Name: "Boris Lemm"}, []who{{"Boris Lemm", true}, {"Boris Kravets", true}}, "“Boris” fits Boris Lemm and Boris Kravets. Write the full name as it is here."},
+		{"Hide any kind of message from Boris", nameRef{Name: "Boris Kim"}, []who{{"Boris Kim", true}, {"Борис Кравец", true}}, "“Boris” fits Boris Kim and Борис Кравец. Write the full name as it is here."},
+		{"Hide Boris", nameRef{Name: "Boris Smith"}, []who{{"Boris Kim", true}}, "“Boris” may be Boris Kim. If so, write the name that way in your words."},
+		{"Hide Boris", nameRef{Name: "Boris Kim"}, []who{{"Boris Kim", true}, {"Boris Lemm", false}}, from + "Boris Kim"},
+		{"всё от Льва", nameRef{Name: "Лев", Spellings: []string{"Lev"}}, []who{{"Lev Kim", true}}, from + "Lev Kim"},
+		{"всё от Эда", nameRef{Name: "Эд", Spellings: []string{"Ed"}}, []who{{"Ed Kim", true}}, from + "Ed Kim"},
+		{"всё от Ии", nameRef{Name: "Ия", Spellings: []string{"Iia"}}, []who{{"Iia Kim", true}}, from + "Iia Kim"},
+		{"Всё от @Юля", nameRef{Name: "@Юля", Spellings: []string{"Yulia"}}, []who{{"Yulia Stone", true}}, from + "Yulia Stone"},
+		{"от Анны-Марии", nameRef{Name: "Анна-Мария", Spellings: []string{"Annamaria"}}, []who{{"Annamaria K", true}}, from + "Annamaria K"},
+		{"от Павла Кравца", nameRef{Name: "Павел Кравец", Spellings: []string{"Pavel Kravets"}}, []who{{"Pavel Kravets", true}, {"Pavel Lemm", true}}, from + "Pavel Kravets"},
+	} {
+		t.Run(c.words+" "+c.who[0].name, func(t *testing.T) {
+			w := newWorld(t)
+			w.rosterLoaded()
+			for i, p := range c.who {
+				id := fmt.Sprintf("1:UW%d", i)
+				w.person(id, p.name, "", fmt.Sprintf("user%d", i), "")
+				if p.listed {
+					w.writes(id)
+				}
+			}
+			d := parse(t, w.dir(), c.words, rule("fold", draftRule{People: []nameRef{c.ref}}))
+			assert.Equal(t, []string{c.want}, append(labels(d), d.Wishes...))
+		})
+	}
+}
+
+func TestDraft_ChannelTheOwnerDidNotName(t *testing.T) {
+	w := newWorld(t)
+	w.rosterLoaded()
+	w.exec(`INSERT INTO channels (id, name, type, is_member) VALUES ('1:CD', 'design-eu', 'public', 1)`)
+	channel := func(words string, ref nameRef) []string {
+		d := parse(t, w.dir(), words, rule("fold", draftRule{Channels: []nameRef{ref}}))
+		return append(labels(d), d.Wishes...)
+	}
+	assert.Equal(t, []string{"“release” may be #release. If so, write the name that way in your words."}, channel("hide the noisy channel", nameRef{Name: "release"}))
+	assert.Equal(t, []string{"“design-eu” may be #design-eu. If so, write the name that way in your words."}, channel("hide the design channel", nameRef{Name: "design-eu"}))
+	assert.Equal(t, []string{"fold: Messages to you in #release"}, channel("спрячь канал релизов", nameRef{Name: "релизы", Spellings: []string{"release", "releases"}}))
+	assert.Equal(t, []string{"fold: Messages to you in #design-eu"}, channel("hide design eu", nameRef{Name: "design eu", Spellings: []string{"design-eu"}}))
 }

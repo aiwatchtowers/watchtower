@@ -208,10 +208,12 @@ func (dir Directory) resolve(kind string, ref nameRef, words string) (found []*t
 			return pick(kind, name, exact, ref.All)
 		}
 	}
-	unsure := false
-	if kind == KindPerson && mailAddress(ref.Name) == "" {
-		ref, unsure = ref.asWritten(words)
-		name = clip(ref.Name)
+	whole, unsure := true, false // the owner wrote all of the name; none of it
+	var parts []string           // what they wrote of it
+	if mailAddress(ref.Name) == "" {
+		whole, parts = ref.asWritten(words)
+		unsure = !whole && (len(parts) == 0 || kind != KindPerson)
+		ref.Spellings = slices.DeleteFunc(slices.Clone(ref.Spellings), func(way string) bool { return kind == KindPerson && shorter(way, ref.Name) })
 	}
 	var near, far []*thing
 	for _, t := range dir.all {
@@ -239,6 +241,14 @@ func (dir Directory) resolve(kind string, ref nameRef, words string) (found []*t
 			}
 		}
 	}
+	if !whole && !unsure {
+		// The model added a part of the name, or its case form is too far
+		// from it: if what was written fits others too, it is not our choice.
+		others := dir.sharing(parts, len(near) > 0)
+		if line := partLine(asNamed(ref.Name, parts), fit, others); line != "" {
+			return nil, line, nil
+		}
+	}
 	if len(fit) > 0 {
 		return pick(kind, name, fit, ref.All)
 	}
@@ -246,12 +256,7 @@ func (dir Directory) resolve(kind string, ref nameRef, words string) (found []*t
 		return []*thing{{kind: KindPerson, ids: []string{address}, name: address}}, "", nil
 	}
 	if len(pointed) > 0 {
-		pointed = pointed[:min(len(pointed), maxNamed)]
-		names := make([]string, len(pointed))
-		for i, t := range pointed {
-			names[i] = t.shown()
-		}
-		return nil, fmt.Sprintf("“%s” may be %s. If so, write the name that way in your words.", name, strings.Join(names, " or ")), nil
+		return nil, maybeLine(name, pointed), nil
 	}
 	switch {
 	case kind == KindChannel:
@@ -291,69 +296,149 @@ func (dir Directory) writtenInFull(kind, name, words string) (exact []*thing, fu
 			exact = append(exact, t)
 		}
 	}
-	// A channel or a project may still be known by another spelling.
-	return exact, kind == KindPerson || len(exact) > 0
+	// Without one the name may still be known by another spelling; an
+	// address has none.
+	return exact, len(exact) > 0 || strings.Contains(whole, "@")
 }
 
-// asWritten is ref with only the words of the name the owner wrote, in
-// whatever form or alphabet: a last name the model added would choose between
-// namesakes. unsure: the owner wrote none of them.
-func (ref nameRef) asWritten(words string) (out nameRef, unsure bool) {
+// asWritten compares the name with the owner's words. whole: they wrote all
+// of it, in some form, spelling or alphabet, the words of a longer name side
+// by side. Else written are the words of the name that stand there alone.
+func (ref nameRef) asWritten(words string) (whole bool, written []string) {
 	have := wordsOf(words)
-	own := func(w string) bool { return slices.ContainsFunc(have, func(h string) bool { return sameStem(w, h) }) }
+	at := func(w string) (places []int) {
+		for i, h := range have {
+			if sameStem(w, h) {
+				places = append(places, i)
+			}
+		}
+		return places
+	}
 	parts := wordsOf(ref.Name)
-	var kept []string
-	for _, w := range parts {
-		if own(w) {
-			kept = append(kept, w)
+	for _, way := range append([]string{ref.Name}, ref.Spellings...) {
+		if p := wordsOf(way); mailAddress(way) == "" && len(p) > 0 && !shorter(way, ref.Name) && sideBySide(p, at) {
+			return true, parts
 		}
 	}
-	out = nameRef{Name: ref.Name, Numbers: ref.Numbers, All: ref.All}
-	for _, way := range ref.Spellings {
-		// A spelling with fewer words has lost a last name.
-		if p := wordsOf(way); mailAddress(way) == "" && len(p) >= len(parts) {
-			out.Spellings = append(out.Spellings, way)
-			if len(p) == len(parts) && !slices.ContainsFunc(p, func(w string) bool { return !own(w) }) {
-				return nameRef{Name: ref.Name, Numbers: ref.Numbers, All: ref.All, Spellings: longEnough(ref.Spellings, len(parts))}, false
+	for _, w := range parts {
+		if len(at(w)) > 0 {
+			written = append(written, w)
+		}
+	}
+	return false, written
+}
+
+// sideBySide: every word has a place, next to the place of another one.
+func sideBySide(parts []string, at func(string) []int) bool {
+	for i, w := range parts {
+		if !slices.ContainsFunc(at(w), func(p int) bool {
+			return len(parts) == 1 || slices.ContainsFunc(parts, func(o string) bool {
+				return o != parts[i] && slices.ContainsFunc(at(o), func(q int) bool { return q == p-1 || q == p+1 })
+			})
+		}) {
+			return false
+		}
+	}
+	return true
+}
+
+// shorter: way has lost a word of name, as "Boris" has of "Boris K". One word
+// for two ("Annamaria") has not.
+func shorter(way, name string) bool {
+	w, n := wordsOf(way), wordsOf(name)
+	return len(w) < len(n) && 5*len(latin.Replace(strings.Join(w, ""))) < 4*len(latin.Replace(strings.Join(n, "")))
+}
+
+// sharing are the people with one of these words in their name, in any form;
+// only the listed ones when the name already fits a listed person (D50).
+func (dir Directory) sharing(parts []string, listed bool) []*thing {
+	var out []*thing
+	for _, t := range dir.all {
+		if t.kind != KindPerson || (listed && !t.listed) {
+			continue
+		}
+		for w := range t.words {
+			if slices.ContainsFunc(parts, func(p string) bool { return sameStem(p, w) || sameStem(w, p) }) {
+				out = append(out, t)
+				break
 			}
 		}
 	}
-	if len(kept) == len(parts) {
-		return out, false
-	}
-	if len(kept) == 0 {
-		return out, true
-	}
-	cut := nameRef{Name: strings.Join(keepWords(ref.Name, kept), " "), Numbers: ref.Numbers, All: ref.All}
-	for _, way := range out.Spellings {
-		cut.Spellings = append(cut.Spellings, wordsOf(way)...)
-	}
-	return cut, false
+	return out
 }
 
-func longEnough(ways []string, n int) []string {
-	return slices.DeleteFunc(slices.Clone(ways), func(w string) bool { return mailAddress(w) != "" || len(wordsOf(w)) < n })
+// asNamed are these plain words as name writes them.
+func asNamed(name string, parts []string) string {
+	return strings.Join(slices.DeleteFunc(strings.Fields(clip(name)), func(f string) bool {
+		return !slices.ContainsFunc(wordsOf(f), func(w string) bool { return slices.Contains(parts, w) })
+	}), " ")
 }
 
-// keepWords are the words of name, as written, whose plain form is in kept.
-func keepWords(name string, kept []string) []string {
-	return slices.DeleteFunc(strings.Fields(name), func(f string) bool {
-		return !slices.ContainsFunc(wordsOf(f), func(w string) bool { return slices.Contains(kept, w) })
-	})
+// partLine is the line when others share the part of a name the owner wrote,
+// "" when nobody else does.
+func partLine(part string, fit, others []*thing) string {
+	all := slices.Clone(fit)
+	for _, t := range others {
+		if !slices.Contains(all, t) {
+			all = append(all, t)
+		}
+	}
+	switch {
+	case len(all) == len(fit) && len(fit) <= 1:
+		return ""
+	case len(all) == 1:
+		return maybeLine(part, all)
+	}
+	names := make([]string, len(all))
+	for i, t := range all {
+		names[i] = t.shown()
+	}
+	return fmt.Sprintf("“%s” fits %s. Write the full name as it is here.", part, listed(names))
 }
 
-// sameStem: two plain words may be forms of one name, in either alphabet:
-// they share the first half of a ("Борис", "Бориса", "Boris").
-func sameStem(a, b string) bool {
-	x, y := latin.Replace(a), latin.Replace(b)
-	if len(x) <= 2 {
-		return x == y
+func maybeLine(name string, who []*thing) string {
+	names := []string{}
+	for _, t := range who[:min(len(who), maxNamed)] {
+		names = append(names, t.shown())
+	}
+	return fmt.Sprintf("“%s” may be %s. If so, write the name that way in your words.", name, strings.Join(names, " or "))
+}
+
+// sameStem: written may be a form of the plain word name, in either alphabet.
+// Latin words have no cases, so there only an ending "s" may differ. Else the
+// words share the first half or the consonants ("Лев" and "Льва", "Швець" and
+// "Шевця").
+func sameStem(name, written string) bool {
+	if name == written {
+		return true
+	}
+	x, y := latin.Replace(name), latin.Replace(written)
+	if x == name && y == written {
+		return y == x+"s" || y == x+"es" || x == y+"s" || x == y+"es"
+	}
+	if utf8.RuneCountInString(written) < 2 || x == "" || y == "" {
+		return false
+	}
+	if x == y {
+		return true
+	}
+	if rest, ok := strings.CutPrefix(consonants(y), consonants(x)); ok && len(rest) <= 1 && x[0] == y[0] {
+		return true
 	}
 	n := 0
 	for n < len(x) && n < len(y) && x[n] == y[n] {
 		n++
 	}
-	return n >= max(2, (len(x)+1)/2)
+	return len(x) > 3 && n >= (len(x)+1)/2
+}
+
+func consonants(s string) string {
+	return strings.Map(func(r rune) rune {
+		if strings.ContainsRune("aeiouy", r) {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 // latin writes plain Russian and Ukrainian letters in Latin ones.
@@ -429,10 +514,6 @@ func severalLine(kind, name string, fit []*thing) string {
 		}
 		names = append(names, shown)
 	}
-	list := strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
-	if more := len(names) - maxNamed; more > 0 {
-		list = fmt.Sprintf("%s and %d more", strings.Join(names[:maxNamed], ", "), more)
-	}
 	both := "both"
 	if len(fit) > 2 {
 		both = "all of them"
@@ -446,7 +527,15 @@ func severalLine(kind, name string, fit []*thing) string {
 	case len(count) == 1:
 		advice = "Write the address, or say that you mean " + both + "."
 	}
-	return fmt.Sprintf("“%s” fits %s. %s", strings.TrimPrefix(name, "#"), list, advice)
+	return fmt.Sprintf("“%s” fits %s. %s", strings.TrimPrefix(name, "#"), listed(names), advice)
+}
+
+// listed is "A and B", with only the first maxNamed of more.
+func listed(names []string) string {
+	if more := len(names) - maxNamed; more > 0 {
+		return fmt.Sprintf("%s and %d more", strings.Join(names[:maxNamed], ", "), more)
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 }
 
 // plain is s for comparing: letter case and accents do not count.
