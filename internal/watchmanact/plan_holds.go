@@ -326,8 +326,8 @@ func (c *planCopies) up(id int64) (out []int64) {
 // choose finds the copy that counts for each target that names a task of the
 // plans of leaves, and the circles these targets are in (db.PlanTask.Circles).
 // Each of them waits by the line of its own copy, one that nothing is judged
-// about now, such as one a session works on, too. A plan task with no target
-// closes no circle.
+// about now, such as one a session works on, too. A finished target waits for
+// nothing, so it closes no circle, and neither does a plan task with no target.
 func (c *planCopies) choose(targets, leaves []db.PlanTarget) (counts map[int64]*planFile, circles map[int64]int) {
 	plans := map[string]bool{}
 	for _, t := range leaves {
@@ -347,6 +347,9 @@ func (c *planCopies) choose(targets, leaves []db.PlanTarget) (counts map[int64]*
 			continue
 		}
 		counts[t.ID] = plan
+		if t.Status == "done" || t.Status == "dismissed" {
+			continue
+		}
 		if task, ok := plan.tasks[named.n]; ok {
 			nodes = append(nodes, plan.node(t.ID, named.plan, task, c.targets))
 		}

@@ -179,6 +179,35 @@ func TestPlanHolds_ACircleIsOfTheCopiesThatCount(t *testing.T) {
 	}
 }
 
+// TestPlanHolds_AFinishedTaskClosesNoCircle: Task 1 waits for Task 3 and that
+// for Task 2 in lane X's copy, Task 2 for Task 1 in lane Y's.
+func TestPlanHolds_AFinishedTaskClosesNoCircle(t *testing.T) {
+	for _, status := range []string{"done", "dismissed"} {
+		t.Run(status, func(t *testing.T) {
+			e := newPlanEnv(t)
+			x, xs := e.lane("Lane X", "Task 3", "none", "Task 2")
+			e.besideTheTasks(x, xs)
+			y, ys := e.lane("Lane Y", "none", "Task 1", "none")
+			e.besideTheTasks(y, ys)
+			first, second, third := e.taskUnder(x, 1), e.taskUnder(y, 2), e.taskUnder(x, 3)
+			e.pass()
+			for _, id := range []int64{first, second, third} {
+				require.Equal(t, notHeld, e.hold(id), "all three are open: a circle")
+			}
+
+			e.setStatus(second, status)
+			e.pass()
+			assert.Equal(t, heldOn(third), e.hold(first))
+			assert.Equal(t, notHeld, e.hold(third), "what it waits for is finished")
+			assert.Zero(t, e.pass(), "it stays so")
+
+			e.setStatus(third, "done")
+			e.pass()
+			assert.Equal(t, notHeld, e.hold(first))
+		})
+	}
+}
+
 // TestHoldPlanTasks_ATaskNotUnderControlIsNotChecked: it got no hold only
 // because it was not Watchman's; it is handed over before the drive looks.
 func TestHoldPlanTasks_ATaskNotUnderControlIsNotChecked(t *testing.T) {
