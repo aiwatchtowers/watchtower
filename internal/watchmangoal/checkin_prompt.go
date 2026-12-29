@@ -44,7 +44,8 @@ const checkinRerunAskRules = "The owner reran this check-in by hand and reads th
 // chatToolRules (ComposeCheckin). They name every write of
 // orchestrator.CheckinActs and CheckinCards and the limits its gate keeps
 // (checkin_gate.go). The daemon's rerun of a slot reads them too, so they say
-// what became of the calls of the run that broke off.
+// how to read the refusal of a call an earlier run made: done, not run, or
+// not known.
 const checkinToolRules = "This turn is the timer's, not the owner's: nobody asked for a change and nobody watches. " +
 	"Act only on what blocks the goal, one action per problem, and only on sessions the data lists as armed (sessions); " +
 	"session_tree may show more of them, and what is not armed you only report. What each tool may do here:\n" +
@@ -59,7 +60,9 @@ const checkinToolRules = "This turn is the timer's, not the owner's: nobody aske
 	"In the reply report every action as done, queued, refused or waiting for a card, from the tool's result, never from what you meant to do. " +
 	"Make one call per tool and subject in a check-in (a session, a target, an ask, a channel); new tasks, the goal and " +
 	"the instruction go in one call each. When a run of this check-in broke off, its earlier calls of this slot are refused as already done: " +
-	"report their stored results. A refusal that says a call did not run means it is not done: say so. One that failed may be tried again. " +
+	"report their stored results. A refusal that says a call did not run means it is not done: say so. " +
+	"A refusal that says the call was interrupted, has an unknown result or is still executing means nobody knows yet whether it was done: " +
+	"say so and do not repeat it, even when the refusal also calls it already done. Any other failed call may be tried again. " +
 	"Do not propose again what is pending, approved or executing, nor what was rejected or applied."
 
 // checkinRerunToolRules are an owner's rerun's tool rules: the rerun is the

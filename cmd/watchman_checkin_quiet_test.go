@@ -20,6 +20,7 @@ import (
 	"watchtower/internal/daemon"
 	"watchtower/internal/db"
 	"watchtower/internal/logcanary"
+	"watchtower/internal/logredact"
 	"watchtower/internal/sessionhost"
 	"watchtower/internal/sessionstart"
 )
@@ -444,11 +445,10 @@ func TestCheckinRuns_HungHostIsAnError(t *testing.T) {
 	})
 }
 
-// A real host that takes the request and never answers: what ends checkinRuns'
-// wait is an error, never "nothing runs". The test ends the wait itself once
-// the host was asked ("cancelled"); on a loaded machine HostRunsTimeout may end
-// it first ("timeout"). The length of the wait is
-// TestCheckinRuns_HungHostIsAnError's.
+// A real host that takes the request and never answers: what ends the wait is
+// an error, never "nothing runs". The read is checkinRuns' own (liveSessions)
+// without HostRunsTimeout around it, so only the test ends the wait, once the
+// host was asked. The length of the wait is TestCheckinRuns_HungHostIsAnError's.
 func TestCheckinRuns_SilentHostIsAnError(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -457,9 +457,22 @@ func TestCheckinRuns_SilentHostIsAnError(t *testing.T) {
 			cancel()
 		}
 	})
-	runs, err := checkinRuns(ctx, &config.Config{ActiveWorkspace: "acme"})
+	p := sessionstart.NewPort(sessionStartDeps(&config.Config{ActiveWorkspace: "acme"}, nil), nil)
+	defer func() { _ = p.Close() }()
+	runs, err := liveSessions(p)(ctx)
 	require.Error(t, err)
-	assert.Regexp(t, "cancelled|timeout", err.Error())
+	assert.Equal(t, "cancelled", logredact.Class(err))
+	assert.Nil(t, runs)
+}
+
+// checkinRuns ends with its caller: a context cancelled before the call is
+// "cancelled" at once. One it did not pass down would end as "timeout".
+func TestCheckinRuns_EndsWithItsCaller(t *testing.T) {
+	serveSessionHost(t, func(net.Conn) {})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	runs, err := checkinRuns(ctx, &config.Config{ActiveWorkspace: "acme"})
+	require.ErrorContains(t, err, "(cancelled)")
 	assert.Nil(t, runs)
 }
 

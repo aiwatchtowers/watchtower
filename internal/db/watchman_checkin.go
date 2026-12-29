@@ -443,10 +443,11 @@ func (db *DB) WatchmanCheckinDigest(ctx context.Context, targetID int64) (string
 // holds it: call it before the write that ends the claim, with "" for a report
 // whose digest is not known. The other writers of checkin_digest are
 // FinishWatchmanCheckinDigestLost and FailWatchmanCheckin (the skip after the
-// last failure), which clear it under the same claim, and the claim pass, which clears it for a new hand-over and leaves a goal alone
-// while a lease runs. So two writers are two runs of one slot: the one that
-// holds the lease wins, and a run that lost it changes nothing (no error, as
-// with the claim's other writes).
+// last failure), which clear it under the same claim, and the claim pass,
+// which clears it for a new hand-over and leaves a goal alone while a lease
+// runs. So two writers are two runs of one slot: the one that holds the lease
+// wins, and a run that lost it changes nothing (no error, as with the claim's
+// other writes).
 func (db *DB) SetWatchmanCheckinDigest(ctx context.Context, c WatchmanCheckinClaim, digest string) error {
 	return db.endWatchmanCheckin(ctx, `UPDATE watchman_goals SET checkin_digest = ?
 		WHERE target_id = ? AND checkin_slot = ? AND checkin_due_at = ?`, c, digest)

@@ -40,7 +40,8 @@ func TestCheckinRules_PromiseOnlyWhatTheToolsDo(t *testing.T) {
 		"one call per tool and subject in a check-in",
 		"earlier calls of this slot are refused as already done: report their stored results",
 		"A refusal that says a call did not run means it is not done: say so",
-		"One that failed may be tried again",
+		"was interrupted, has an unknown result or is still executing means nobody knows yet whether it was done: say so and do not repeat it",
+		"Any other failed call may be tried again",
 		fmt.Sprintf("at most %d changes", orchestrator.CheckinBudget),
 	} {
 		assert.Contains(t, watchmangoal.CheckinToolRules, want)
