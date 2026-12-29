@@ -1,7 +1,7 @@
 # Quiet start — spec
 
 **Design (approved, ask #3265):** [design.md](../../design/mockups/quiet-start/design.md)
-**Mockups:** [index.html](../../design/mockups/quiet-start/index.html), screens 1–14. On every one the "?" is where §4.1 puts it: in the menu, never in a tab's or a list's header. Screens 9–12 were drawn with this spec and are approved together with it; screen 13 comes from the plan's review and is approved with the plan; screen 14 comes from the brainstorm on part 3 (D10–D12) and is approved with this spec's revision (ask #1570)
+**Mockups:** [index.html](../../design/mockups/quiet-start/index.html), screens 1–15. On every one the "?" is where §4.1 puts it: in the menu, never in a tab's or a list's header. Screens 9–12 were drawn with this spec and are approved together with it; screen 13 comes from the plan's review and is approved with the plan; screen 14 comes from the brainstorm on part 3 (D10–D12) and is approved with this spec's revision (ask #1570); screen 15 shows onboarding with nothing chosen (§2.6) and is approved with the revision for Task 14
 **Umbrella branch:** `feature/quiet-start`. Every task merges there; one PR goes from it to `main`.
 
 A new user should see only what is theirs. The Inbox asks what matters, turns the answer into rules the owner can read, and shows the rest as folded. Modules nobody has set up look the same everywhere. A target is created as written. Help is one press away.
@@ -36,6 +36,8 @@ This file says what to build and how it fails. The plan splits it into tasks. So
 | D22 | A brainstorm ends when the owner accepts the target's proposed text, or presses End Brainstorm. Another accepted card, such as a due date, does not end it | ask #1612 |
 | D40 | With no goal chosen, Connect offers every source: Slack, Google, Jira and Linear, except those the organization forbids | ask #1645 |
 
+Asks #3261, #3264 and #3265 do not open on this workbench's board (checked 2026-12-29). What they decided is recorded in the approved design, [design.md](../../design/mockups/quiet-start/design.md).
+
 Choices made while writing this spec (the builder's part of the design, or a reading of it):
 
 | # | Choice | Why |
@@ -58,8 +60,8 @@ Choices made while writing this spec (the builder's part of the design, or a rea
 | C16 | With no AI tool the field for the owner's own question is replaced by **Set Up AI** | Nothing could answer it. The ready questions and **Read the guide** stay |
 | C17 | A question that could not be sent stays in the box and is not sent later by itself | The chat behaves so today. An answer that arrives by itself an hour later is about a screen the owner has left |
 | C18 | A text proposed in a brainstorm is not written over an Intent that changed meanwhile: Approve fails with the reason, and the text has to be proposed again | The owner may write the Intent by hand while the card waits; losing those words silently is worse than one more reply |
-| C40 | Only a first run starts with no goals. An install that finished onboarding and has no saved goals reads as all four, as before | The saved goals also decide whether the meeting model is downloaded ahead of use and the order of Learn cards. An update must not change either |
-| C41 | The goals are saved by Continue, as today. Ticks made before the first Continue are not kept when the app quits | Saving them earlier needs a second stored value beside the one the step dots and a relaunch read, for four checkboxes |
+| C40 | Only a first run starts with no goals. An install that finished onboarding and has no saved goals reads as all four, as before. Whether it finished is decided at launch after the database is read, so a new Mac or cleared app settings count as finished too | The saved goals also decide whether the meeting model is downloaded ahead of use and the order of Learn cards. An update must not change either |
+| C41 | A tick on the goals step is kept at once, under its own key, and is there after the app quits. The step dots and the route of a relaunch still read only the goals saved by Continue | With all four chosen in advance a lost tick hardly showed. From an empty start it loses the owner's whole choice |
 
 ## Part 1. Inbox
 
@@ -307,9 +309,11 @@ With no workbench, the tab, Home's Try and the empty state all lead to the full-
 
 The goals start unchosen. Continue works with none chosen and still goes through Connect; Development alone still skips it, because it needs no source. What is chosen turns on; everything else is off and shows Try. Knowledge search and attention detection stay always on. An existing install keeps its switches. Running onboarding again shows the goals as they are on now, not empty.
 
-With no goal chosen, Connect shows all four cards, Slack, Google, Jira and Linear, without those the organization forbids. Its line under the title is then "Connect what you use. Skip any of them and connect later in the Connections tab."; with a goal chosen the line and the cards stay as today. Connecting a source there turns on no module.
+With no goal chosen, Connect shows all four cards, Slack, Google, Jira and Linear, without those the organization forbids. Its line under the title is then "Connect what you use. Skip any of them and connect later in the Connections tab."; with a goal chosen the line and the cards stay as today. Connecting a source there turns on no module. When the organization forbids every source the step would show, whatever the goals, there are no cards and the line says "Your organization turned these sources off. Continue without them."
 
-After setup with no goal and no source, Home is not empty: Waiting for you, Day and Watchman are always drawn, and Day says that the brief is off and where to turn it on.
+A tick is kept when the app quits on this step, before Continue too. Running onboarding again starts from what is on now and drops such a kept tick; Cancel there changes nothing.
+
+After setup with no goal and no source, Home is not empty: Waiting for you and Day are always drawn, and Day says that the brief is off and where to turn it on.
 
 ## Part 3. New target
 
@@ -539,7 +543,7 @@ Each row becomes at least one task check in the plan. Tests use fake clocks and 
 | P20 | Set up wins over Remove | 2 | both orders |
 | P21 | No macOS panel without an explanation | 2 | every first-workbench entry point |
 | P22 | Suggestions take at most 15% | 2 | layout test on Home and Inbox at the default size |
-| P23 | Goals start empty, Connect is still shown, a second run keeps what is on | 2 | onboarding model and state machine |
+| P23 | Goals start empty and a tick survives quitting. With none chosen Connect is still shown with every allowed source, and Home is not empty after it. A second run keeps what is on; a finished install with no saved goals reads as before | 2 | onboarding model, state machine, Connect plan and step, launch, Home |
 | P24 | Create keeps every character and calls no AI itself (the page's Next step is D13) | 3 | one line, many lines, a 300-character first line cut at a word; a provider that fails the test if called |
 | P25 | Brainstorm creates first and never applies by itself | 3 | an `execute` reply becomes a proposal; a trusted write tool waits for Approve; restart in between; no provider; End Brainstorm brings the ordinary behaviour back, and a failed End keeps the line; the proposed text is in the reply, also after a restart, and is left out only on an exact match; a sub-target's Intent is shown too; a held `execute` shows the "NOT applied" notice; a mark that cannot be read asks, in Go and in Swift; an Intent edited meanwhile is not overwritten |
 | P25a | Every other chat, automation and Watchman check-in decides as before | 3 | `resolveTrust` over the same calls with no mark, with `accepted`, with a conversation that has no row, on the automation surface and in a check-in: the answers are those of today; an ordinary target chat's prompt, reply text and `execute` are unchanged |
@@ -560,7 +564,6 @@ Each row becomes at least one task check in the plan. Tests use fake clocks and 
 ## Documents changed with the code
 
 - `docs/features/`: new `quiet-start.md` with its summary in the README and its line in `CLAUDE.md`; updates to `inbox-core.md`, `inbox-folders.md`, `target-brief-chat.md`, `feature-manager.md`, `first-run.md`, `onboarding-v2.md`, `in-app-help.md`, `always-on-hub.md`.
-- `docs/inventory/`: the contracts above.
 - The app's own shortcut list (`KeyboardShortcutCatalog`) and `docs/guide/reference/keyboard-shortcuts.md`: Return is "Create (new target)", ⌘Return is "Brainstorm (new target)".
 - `docs/inventory/`: the contracts above, `PURGE-02` in `account-purge.md` among them.
 - `docs/guide/`: Inbox, new target, first run, help. The release notes say plainly that the Inbox is cleared.
