@@ -267,6 +267,7 @@ watchman_goals	Never
 watchman_instructions	Never
 watchman_items	Never
 watchman_lines	Never
+watchman_long_calls	Never
 watchman_precedents	Never
 watchman_profile	Never
 watchman_project_settings	Never

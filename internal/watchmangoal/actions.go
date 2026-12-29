@@ -228,7 +228,8 @@ func agentLineTool(send func(ctx context.Context, d *db.DB, wb, session, goal in
 			if err != nil {
 				return nil, fmt.Errorf("%w: nothing was queued", err)
 			}
-			return map[string]any{"session_id": in.SessionID, "message_id": id, "state": "queued"}, nil
+			return map[string]any{"session_id": in.SessionID, "message_id": id, "state": "queued",
+				"note": fmt.Sprintf("Queued for #%d, not delivered yet", in.SessionID)}, nil
 		})
 }
 

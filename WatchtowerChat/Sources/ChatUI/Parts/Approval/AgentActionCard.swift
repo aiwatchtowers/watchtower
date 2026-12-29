@@ -225,6 +225,7 @@ public struct AgentActionCard: View {
             return ConnectorCallProposal.statusLabel(for: action, sessionHolds: sessionHolds)
         }
         if action.isBrowserCard { return BrowserCardProposal.statusLabel(for: action) }
+        if let line = action.lineState { return line }
         switch action.status {
         case "pending": return "Awaiting your approval"
         case "approved": return "Approved"

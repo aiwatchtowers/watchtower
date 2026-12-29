@@ -192,6 +192,23 @@ final class AgentActionCardModelTests: XCTestCase {
         XCTAssertEqual(AgentActionCard.statusLabel(for: action(), sessionHolds: false), "Awaiting your approval")
     }
 
+    /// The card of a line to an agent says what became of the line (#3950), in the card and in the "Worked" row; every
+    /// other card, with the field or without it, shows its status word.
+    func testLineToAnAgentShowsItsState() {
+        func labels(_ tool: String, _ status: String, _ state: String) -> [String] {
+            let card = ChatAgentAction(id: 7, tool: tool, argsJSON: "{}", surface: "watchman", status: status, stateText: state)
+            return [AgentActionCard.statusLabel(for: card, sessionHolds: false),
+                    ActionRow.status(for: card, proposal: nil, sessionHolds: false)]
+        }
+        for state in ["waiting: the agent is in a long run", "delivered 12:31", "not delivered: the session is closed"] {
+            XCTAssertEqual(labels("watchman_agent_line", "applied", state), [state, state])
+            XCTAssertEqual(labels("create_target", "applied", state), ["Done", "Done"])
+        }
+        XCTAssertEqual(labels("watchman_agent_line", "applied", ""), ["Done", "Done"], "its row is gone, or an older engine")
+        XCTAssertEqual(labels("watchman_agent_line", "rejected", "waiting"), ["Rejected", "Rejected"])
+        XCTAssertEqual(labels("create_target", "applied", ""), ["Done", "Done"])
+    }
+
     /// The gesture error hides once the row settles or says the same; a `tracks start` failure outlives the row.
     func testGestureErrorRule() {
         let busy = ChatApprovalState(showsButtons: true, canAnswer: true, line: nil, gestureError: "SQLITE_BUSY",

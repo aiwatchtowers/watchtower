@@ -36,6 +36,9 @@ public struct ChatApprovalPayload: Decodable, Hashable, Sendable {
     /// An artifact edit still applying 10 minutes after its decision: its writer is gone. False from a daemon one
     /// version behind.
     public let interrupted: Bool
+    /// What became of the line an applied `watchman_agent_line` queued ("delivered 12:31"), shown in place of the
+    /// status word; "" for every other tool, for a line whose row is gone and from an daemon one version behind.
+    public let stateText: String
 
     public init(
         id: Int64,
@@ -53,7 +56,8 @@ public struct ChatApprovalPayload: Decodable, Hashable, Sendable {
         dismissedAt: String = "",
         toolClass: String? = nil,
         surface: String = "",
-        interrupted: Bool = false
+        interrupted: Bool = false,
+        stateText: String = ""
     ) {
         self.id = id
         self.tool = tool
@@ -71,6 +75,7 @@ public struct ChatApprovalPayload: Decodable, Hashable, Sendable {
         self.toolClass = toolClass
         self.surface = surface
         self.interrupted = interrupted
+        self.stateText = stateText
     }
 
     public init(action: ChatFeed.Action) {
@@ -78,7 +83,7 @@ public struct ChatApprovalPayload: Decodable, Hashable, Sendable {
                   argsSHA256: action.argsSHA256, status: action.status, reason: action.reason,
                   external: action.external, error: action.error, result: action.result, turnID: action.turnID,
                   argsComplete: action.argsComplete, dismissedAt: action.dismissedAt, toolClass: action.toolClass,
-                  surface: action.surface, interrupted: action.interrupted)
+                  surface: action.surface, interrupted: action.interrupted, stateText: action.stateText)
     }
 
     public init(from decoder: Decoder) throws {
@@ -99,12 +104,13 @@ public struct ChatApprovalPayload: Decodable, Hashable, Sendable {
         toolClass = try c.decodeIfPresent(String.self, forKey: .toolClass)
         surface = try c.decodeIfPresent(String.self, forKey: .surface) ?? ""
         interrupted = try c.decodeIfPresent(Bool.self, forKey: .interrupted) ?? false
+        stateText = try c.decodeIfPresent(String.self, forKey: .stateText) ?? ""
     }
 
     // convertFromSnakeCase maps "args_sha256" -> "argsSha256", "turn_id" -> "turnId".
     enum CodingKeys: String, CodingKey {
         case id, tool, title, argsDisplay, status, reason, external, error, result, argsComplete, dismissedAt, toolClass
-        case surface, interrupted
+        case surface, interrupted, stateText
         case argsSHA256 = "argsSha256"
         case turnID = "turnId"
     }

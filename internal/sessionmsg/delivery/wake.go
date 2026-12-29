@@ -86,6 +86,7 @@ func (d *Deliverer) noRun(ctx context.Context, m db.SessionMessage, runs map[int
 		d.fail(ctx, m, sessionmsg.ReasonExpired, false)
 		return
 	}
+	d.storeHold(ctx, m, "") // no run holds it: the row waits for the next one
 	if m.Kind == sessionmsg.KindFailure && m.Notice {
 		return // a notice never wakes
 	}

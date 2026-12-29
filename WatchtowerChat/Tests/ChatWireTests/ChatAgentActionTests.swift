@@ -58,6 +58,24 @@ final class ChatAgentActionTests: XCTestCase {
         XCTAssertEqual(row("executing").withServerFlags(of: payload("executing", false)), row("executing"))
     }
 
+    /// The state of a line to an agent comes from the payload and the feed action alike, onto a row the device read
+    /// itself too; without the field (an older engine) there is none.
+    func testLineStateComesFromThePayload() throws {
+        func json(_ state: String) -> Data {
+            Data(#"{"id": 4, "tool": "watchman_agent_line", "status": "applied"\#(state)}"#.utf8)
+        }
+        let decoder = ChatWireCoder.makeDecoder()
+        let row = ChatAgentAction(id: 4, tool: "watchman_agent_line", argsJSON: "{}", status: "applied")
+        for (state, want) in [(#", "state_text": "delivered 12:31""#, "delivered 12:31"), ("", nil)] as [(String, String?)] {
+            let payload = try decoder.decode(ChatApprovalPayload.self, from: json(state))
+            let feed = ChatApprovalPayload(action: try decoder.decode(ChatFeed.Action.self, from: json(state)))
+            for payload in [payload, feed] {
+                XCTAssertEqual(ChatAgentAction(payload: payload).lineState, want)
+                XCTAssertEqual(row.withServerFlags(of: payload).lineState, want)
+            }
+        }
+    }
+
     /// The chat feed's `dismissed_at` (mobile Inbox spec §12.9): a dismissed session call stops awaiting dismissal; a
     /// payload or feed action without the field (an older engine) reads as not dismissed.
     func testDismissedAtDecodesWithAndWithoutTheField() throws {

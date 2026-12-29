@@ -349,6 +349,7 @@ var displayOnlyReadersAt = map[string]string{
 	"watchmanact/goal_reached.go:InsertChatNote":        "inserts a decision line or a goal's report into the goal's chat under its leaf, no chat text read",
 	"sessionmsg/delivery/goal_notes.go:goalLines":       "finds a goal line's chat and which of its notes are there, by client_key; no chat text",
 	"watchmangoal/compose_lines.go:latestLines":         "reads the client_key of a goal line's waiting note; no chat text",
+	"watchmangoal/progress_lines.go:linesSQL":           "reads the time of a goal line's failure note, found by client_key; no chat text",
 	"watchmangoal/compose.go:ContextID":                 "reads a Watchman chat's context_type and context_id (its target); no text",
 	"watchmangoal/detail.go:DecisionsTx":                "reads the ids and client_key of a goal's Watchman decision lines to join their items; no chat text",
 	"watchmangoal/compose.go:loadChat":                  "reads a Watchman chat's context_type and context_id (its target); no text",

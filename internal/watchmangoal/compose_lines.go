@@ -20,6 +20,8 @@ type lineData struct {
 	SessionID int64  `json:"session_id"`
 	State     string `json:"state"`
 	Reason    string `json:"reason,omitempty"`
+	// Hold is what holds a waiting line now.
+	Hold string `json:"hold,omitempty"`
 	// HeldBy is every hold the chat was told of, oldest first; the last one
 	// need not be the one now, as each kind is told once.
 	HeldBy      []string `json:"held_by,omitempty"`
@@ -34,7 +36,7 @@ type lineData struct {
 // oldest first; lines older than conv are an earlier goal's. HeldBy is
 // read from the keys of the deliverer's notes in conv.
 func latestLines(ctx context.Context, tx *sql.Tx, conv, target int64) ([]lineData, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT s.id, COALESCE(s.to_session_id, 0), s.state, s.reason, s.created_at, COALESCE(s.delivered_at, ''),
+	rows, err := tx.QueryContext(ctx, `SELECT s.id, COALESCE(s.to_session_id, 0), s.state, s.reason, s.hold_reason, s.created_at, COALESCE(s.delivered_at, ''),
 			COALESCE(s.prompt_cleared_at, ''),
 			COALESCE((SELECT group_concat(m.client_key, ' ' ORDER BY m.id) FROM chat_messages m WHERE m.conversation_id = c.id
 				AND m.client_key >= ?2 || s.id || ':held:' AND m.client_key < ?2 || s.id || ':held;'), '')
@@ -50,7 +52,7 @@ func latestLines(ctx context.Context, tx *sql.Tx, conv, target int64) ([]lineDat
 	for rows.Next() {
 		var l lineData
 		var held string
-		if err := rows.Scan(&l.MessageID, &l.SessionID, &l.State, &l.Reason, &l.CreatedAt, &l.DeliveredAt, &l.LeftPromptAt, &held); err != nil {
+		if err := rows.Scan(&l.MessageID, &l.SessionID, &l.State, &l.Reason, &l.Hold, &l.CreatedAt, &l.DeliveredAt, &l.LeftPromptAt, &held); err != nil {
 			return nil, err
 		}
 		for _, key := range strings.Fields(held) {

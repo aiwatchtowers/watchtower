@@ -21,7 +21,11 @@ type SessionMessage struct {
 	CreatedAt       string
 	State           string // queued | delivering | delivered | failed
 	Reason          string
-	DeliveredAt     sql.NullString
+	// HoldReason is why a queued row is held now (00282): agent_busy,
+	// needs_approval, prompt_has_text, …; '' = nothing holds it. The
+	// deliverer is its only writer.
+	HoldReason  string
+	DeliveredAt sql.NullString
 	// PromptClearedAt is, on a typed_not_submitted row, when the text left
 	// the receiver's prompt; NULL while it may still sit there.
 	PromptClearedAt sql.NullString
@@ -59,7 +63,7 @@ const (
 )
 
 const sessionMessageCols = `id, workbench_id, from_session_id, to_session_id, kind, text, created_at, state, reason,
-	delivered_at, prompt_cleared_at, notice, goal_target_id, goal_armed`
+	delivered_at, prompt_cleared_at, notice, goal_target_id, goal_armed, hold_reason`
 
 // InsertSessionMessage queues m (its State, Reason and stamps are ignored;
 // an empty CreatedAt takes the default) and returns its id.
@@ -143,7 +147,7 @@ func (db *DB) SettleSessionMessage(ctx context.Context, id int64, state, reason 
 		// the same second but before the paste is not after it.
 		deliveredAt = at.UTC().Format(agentStateAtLayout)
 	}
-	res, err := db.ExecContext(ctx, `UPDATE session_messages SET state = ?, reason = ?, delivered_at = ?
+	res, err := db.ExecContext(ctx, `UPDATE session_messages SET state = ?, reason = ?, hold_reason = '', delivered_at = ?
 		WHERE id = ? AND state IN ('queued','delivering')`, state, reason, deliveredAt, id)
 	return requireMessageMoved(res, err, id, "settling")
 }
@@ -152,7 +156,7 @@ func (db *DB) SettleSessionMessage(ctx context.Context, id int64, state, reason 
 // still queued (never a row another tick has claimed); a row in any other
 // state is ErrSessionMessageNotPending.
 func (db *DB) FailQueuedSessionMessage(ctx context.Context, id int64, reason string) error {
-	res, err := db.ExecContext(ctx, `UPDATE session_messages SET state = 'failed', reason = ? WHERE id = ? AND state = 'queued'`,
+	res, err := db.ExecContext(ctx, `UPDATE session_messages SET state = 'failed', reason = ?, hold_reason = '' WHERE id = ? AND state = 'queued'`,
 		reason, id)
 	return requireMessageMoved(res, err, id, "failing")
 }
@@ -195,11 +199,23 @@ func (db *DB) MarkSessionMessageWaiting(ctx context.Context, id int64, reason st
 }
 
 // RequeueSessionMessage puts claimed message id back in the queue: the
-// session host held it (nothing was pasted). A row not delivering is
-// ErrSessionMessageNotPending.
-func (db *DB) RequeueSessionMessage(ctx context.Context, id int64) error {
-	res, err := db.ExecContext(ctx, `UPDATE session_messages SET state = 'queued' WHERE id = ? AND state = 'delivering'`, id)
+// session host held it over hold, or nothing was sent (hold ""): nothing was
+// pasted. A row not delivering is ErrSessionMessageNotPending.
+func (db *DB) RequeueSessionMessage(ctx context.Context, id int64, hold string) error {
+	res, err := db.ExecContext(ctx, `UPDATE session_messages SET state = 'queued', hold_reason = ?
+		WHERE id = ? AND state = 'delivering'`, hold, id)
 	return requireMessageMoved(res, err, id, "requeueing")
+}
+
+// SetSessionMessageHold stores why queued message id is held now ("" = nothing
+// holds it). A row that is not queued any more is left alone: the update that
+// moved it wrote its own.
+func (db *DB) SetSessionMessageHold(ctx context.Context, id int64, hold string) error {
+	if _, err := db.ExecContext(ctx, `UPDATE session_messages SET hold_reason = ?
+		WHERE id = ? AND state = 'queued'`, hold, id); err != nil {
+		return fmt.Errorf("storing the hold of session message %d: %w", id, err)
+	}
+	return nil
 }
 
 func requireMessageMoved(res sql.Result, err error, id int64, verb string) error {
@@ -249,7 +265,7 @@ func scanSessionMessagesQ(ctx context.Context, q Querier, what, query string, ar
 	for rows.Next() {
 		var m SessionMessage
 		if err := rows.Scan(&m.ID, &m.WorkbenchID, &m.FromSessionID, &m.ToSessionID, &m.Kind, &m.Text, &m.CreatedAt,
-			&m.State, &m.Reason, &m.DeliveredAt, &m.PromptClearedAt, &m.Notice, &m.GoalTargetID, &m.GoalArmed); err != nil {
+			&m.State, &m.Reason, &m.DeliveredAt, &m.PromptClearedAt, &m.Notice, &m.GoalTargetID, &m.GoalArmed, &m.HoldReason); err != nil {
 			return nil, fmt.Errorf("%s: %w", what, err)
 		}
 		out = append(out, m)
@@ -272,7 +288,7 @@ func (db *DB) FailInFlightSessionMessages(ctx context.Context, reason string, no
 	err := db.WithTx(func(tx *sql.Tx) error {
 		var err error
 		failed, err = scanSessionMessagesQ(ctx, tx, "failing in-flight session messages",
-			`UPDATE session_messages SET state = 'failed', reason = ? WHERE state = 'delivering' RETURNING `+sessionMessageCols, reason)
+			`UPDATE session_messages SET state = 'failed', reason = ?, hold_reason = '' WHERE state = 'delivering' RETURNING `+sessionMessageCols, reason)
 		if err != nil || notice == nil {
 			return err
 		}
@@ -295,7 +311,7 @@ func (db *DB) FailInFlightSessionMessages(ctx context.Context, reason string, no
 // ErrSessionMessageNotPending, and nothing is queued.
 func (db *DB) FailSessionMessage(ctx context.Context, id int64, reason string, notice *SessionMessage) error {
 	return db.WithTx(func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `UPDATE session_messages SET state = 'failed', reason = ?
+		res, err := tx.ExecContext(ctx, `UPDATE session_messages SET state = 'failed', reason = ?, hold_reason = ''
 			WHERE id = ? AND state = 'delivering'`, reason, id)
 		if err := requireMessageMoved(res, err, id, "failing"); err != nil {
 			return err

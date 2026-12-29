@@ -337,6 +337,7 @@ func (d *Deliverer) deliver(ctx context.Context, m db.SessionMessage, runs map[i
 	}
 	if hold != "" {
 		d.noteHold(m.ID, hold)
+		d.storeHold(ctx, m, hold)
 		return
 	}
 	if stillHeld {
@@ -391,6 +392,18 @@ func (d *Deliverer) deliver(ctx context.Context, m db.SessionMessage, runs map[i
 		},
 	})
 	d.settle(context.WithoutCancel(ctx), m, res, err)
+}
+
+// storeHold stores hold, why queued row m is held now, only when it differs
+// from the stored one: a row that waits an hour is not written every tick, nor
+// by the first tick after a restart.
+func (d *Deliverer) storeHold(ctx context.Context, m db.SessionMessage, hold string) {
+	if hold == m.HoldReason {
+		return
+	}
+	if err := d.DB.SetSessionMessageHold(ctx, m.ID, hold); err != nil {
+		d.logf("%v", err)
+	}
 }
 
 // inGoal: m is no goal chat's line, or its receiver is still the goal's.
@@ -453,7 +466,7 @@ func (d *Deliverer) settle(ctx context.Context, m db.SessionMessage, res handler
 			reason = holdPromptText
 		}
 		d.noteHold(m.ID, reason)
-		if err := d.DB.RequeueSessionMessage(ctx, m.ID); err != nil {
+		if err := d.DB.RequeueSessionMessage(ctx, m.ID, reason); err != nil {
 			d.logf("%v", err)
 		}
 	case handlers.DeliverNoPasteMode:
@@ -481,7 +494,7 @@ func (d *Deliverer) notSentYet(ctx context.Context, m db.SessionMessage, err err
 	if !logged {
 		d.logf("message %d: not sent, queued again: %v", m.ID, err)
 	}
-	if err := d.DB.RequeueSessionMessage(ctx, m.ID); err != nil {
+	if err := d.DB.RequeueSessionMessage(ctx, m.ID, ""); err != nil {
 		d.logf("%v", err)
 	}
 }
@@ -542,7 +555,7 @@ func parentNotice(m db.SessionMessage) *db.SessionMessage {
 func (d *Deliverer) notRunning(ctx context.Context, m db.SessionMessage, claimed bool) {
 	if finishLine(m) {
 		if claimed {
-			if err := d.DB.RequeueSessionMessage(ctx, m.ID); err != nil {
+			if err := d.DB.RequeueSessionMessage(ctx, m.ID, ""); err != nil {
 				d.logf("%v", err)
 			}
 		}

@@ -331,12 +331,17 @@ func approvalPart(a FeedAction) Part {
 	if a.Interrupted {
 		payload["interrupted"] = true
 	}
+	if a.StateText != "" {
+		payload["state_text"] = a.StateText
+	}
 	var tail string
 	switch {
 	case a.Interrupted:
 		tail = "interrupted"
 	case a.Status == "pending":
 		tail = "waiting for your approval"
+	case a.StateText != "":
+		tail = a.StateText
 	case a.Status == "applied":
 		tail = "done"
 	case a.Status == "rejected":

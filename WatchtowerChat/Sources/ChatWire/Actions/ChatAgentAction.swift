@@ -44,6 +44,9 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
     /// The server's word (`ChatApprovalPayload.interrupted`): an artifact edit left unfinished too long. Only the feed
     /// carries it, never a row; `isInterrupted` is what a card reads.
     public let interrupted: Bool
+    /// The server's word too (`ChatApprovalPayload.stateText`): what became of a line to an agent; "" for every other
+    /// action. Only the feed carries it, never a row; `lineState` is what a card reads.
+    public let stateText: String
 
     public init(
         id: Int64,
@@ -68,7 +71,8 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
         decidedAt: String = "",
         appliedAt: String = "",
         dismissedAt: String = "",
-        interrupted: Bool = false
+        interrupted: Bool = false,
+        stateText: String = ""
     ) {
         self.id = id
         self.tool = tool
@@ -93,6 +97,7 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
         self.appliedAt = appliedAt
         self.dismissedAt = dismissedAt
         self.interrupted = interrupted
+        self.stateText = stateText
     }
 
     /// The phone, and a Mac card whose row is not loaded yet: what the payload carries. The row columns it does not
@@ -114,20 +119,27 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
             resultJSON: Self.json(payload.result),
             error: payload.error,
             dismissedAt: payload.dismissedAt,
-            interrupted: payload.interrupted
+            interrupted: payload.interrupted,
+            stateText: payload.stateText
         )
     }
 
-    /// A row this device read itself, with what only the feed knows about it (`interrupted`). The rest stays the row's.
+    /// A row this device read itself, with what only the feed knows about it (`interrupted`, `stateText`). The rest stays the row's.
     public func withServerFlags(of payload: ChatApprovalPayload) -> Self {
-        guard payload.interrupted != interrupted else { return self }
+        guard payload.interrupted != interrupted || payload.stateText != stateText else { return self }
         return Self(
             id: id, tool: tool, external: external, argsJSON: argsJSON, argsStored: argsStored, argsSHA256: argsSHA256,
             argsComplete: argsComplete, reason: reason, surface: surface, conversationID: conversationID,
             contextType: contextType, contextID: contextID, turnID: turnID, status: status, trustAtCreate: trustAtCreate,
             resultJSON: resultJSON, error: error, createdAt: createdAt, decidedAt: decidedAt, appliedAt: appliedAt,
-            dismissedAt: dismissedAt, interrupted: payload.interrupted
+            dismissedAt: dismissedAt, interrupted: payload.interrupted, stateText: payload.stateText
         )
+    }
+
+    /// What a card of a line to an agent shows in place of "Done": the line was queued, and this is what became of it.
+    /// Nil for every other tool and status, and when the server said nothing.
+    public var lineState: String? {
+        tool == "watchman_agent_line" && status == "applied" && !stateText.isEmpty ? stateText : nil
     }
 
     /// The digest an approve pins (AGENT-07): the payload's `argsSHA256` when it carries one, else the hash of the
