@@ -15,7 +15,7 @@ final class ChatComposerAskTests: XCTestCase {
         client = FakeChatClient()
         conversation = ChatConversationModel(client: client, conversationID: 7, clock: ManualClock())
         composer = ChatComposerModel(conversation: conversation)
-        composer.onTurnStarted = { [unowned self] key, turn in started[key] = turn.userMessageID }
+        composer.onTurnStarted = { [weak self] key, turn in self?.started[key] = turn.userMessageID }
         conversation.store.apply(.snapshot(ChatUIFixtures.feed(messages: [ChatUIFixtures.message(2, text: "Hi.")])))
         composer.draft = "Half a thought"
         composer.quotes = [ChatQuoteDraft(quote: "Q3 is late", comment: "")]

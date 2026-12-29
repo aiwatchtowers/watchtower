@@ -128,7 +128,14 @@ public final class ChatComposerModel {
     /// The message being edited has files of its own, which the edit keeps: a blank edit is a message (the Mac's
     /// `editKeepsFiles`). Set by the shell that starts the edit; an applied send or a cancel clears it.
     public var editKeepsFiles = false
-    public private(set) var isSending = false
+    public private(set) var isSending = false {
+        didSet {
+            guard !isSending else { return }
+            let waiters = sendWaiters
+            sendWaiters = []
+            waiters.forEach { $0.resume() }
+        }
+    }
     /// The projects a new chat may be started in; set by a shell that offers them (the phone).
     public var newChatChoices: ChatNewChatChoices?
     /// Why the shell holds sending (for example a send that waits for the hub after a relaunch): Send is off and the
@@ -377,13 +384,14 @@ public final class ChatComposerModel {
         // Sent from the field as it is, it keeps its key: the same question, and never a second turn of one the engine
         // did take.
         let unsent = ChatComposerDraft(text: text, clientKey: clientKey)
-        guard conversation.reachability == .connected, !conversation.isGone, !isSending, !hasLeft, hold == nil,
+        let queues = conversation.conversationID != nil && (conversation.isTurnRunning || !queued.isEmpty)
+        guard conversation.reachability == .connected, !conversation.isGone, !hasLeft, hold == nil, queues || !isSending,
               ChatLimits.textFits(text) else {
             append(unsent)
             return false
         }
         let content = SentContent(draft: text, quotes: [], attachmentIDs: [], mentions: [], skill: nil, editing: nil)
-        if conversation.isTurnRunning || !queued.isEmpty, conversation.conversationID != nil {
+        if queues {
             if queued.isEmpty { awaited = runningReply() }
             queued.append(ChatQueuedMessage(preview: text, content: content, attachments: [], text: text, routing: routing,
                                             screenContext: screenContext, clientKey: clientKey, shellFiles: nil))
@@ -407,7 +415,7 @@ public final class ChatComposerModel {
         return false
     }
 
-    /// Returns once the Send on its way (not a queued message's) was answered; at once with none.
+    /// Returns once the send on its way was answered; at once with none.
     public func sendSettled() async {
         guard isSending else { return }
         await withCheckedContinuation { sendWaiters.append($0) }
@@ -416,9 +424,6 @@ public final class ChatComposerModel {
     private func endSend() {
         isSending = false
         checkQueue()
-        let waiters = sendWaiters
-        sendWaiters = []
-        waiters.forEach { $0.resume() }
     }
 
     /// Sends one message, in the chat on screen or a new one, and shows its bubble meanwhile. The echo is nil when no
