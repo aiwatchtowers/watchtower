@@ -66,6 +66,15 @@ final class WatchmanFeedTests: XCTestCase {
         XCTAssertFalse(text.runs.contains { $0.link != nil })
     }
 
+    /// Only Watchman's plain note is Markdown; the engine's own system rows keep their raw text.
+    func testOnlyAPlainNoteIsDrawnAsMarkdown() {
+        let raw = "**Stopped** `a_b` \\* [log](https://example.com)"
+        let note = WatchmanFeed.systemText(raw, mark: .note)
+        XCTAssertEqual(note, WatchmanFeed.noteText(raw))
+        XCTAssertTrue(note.runs.contains { $0.inlinePresentationIntent == .stronglyEmphasized })
+        XCTAssertEqual(WatchmanFeed.systemText(raw, mark: nil), AttributedString(raw))
+    }
+
     func testCheckinTriggerFromItsRow() {
         let row = { (role: String, key: String?) in
             ChatMessageRecord(id: 1, conversationID: 1, role: role, text: "", createdAt: 0, clientKey: key)

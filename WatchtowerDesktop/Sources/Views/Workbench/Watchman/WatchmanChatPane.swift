@@ -18,10 +18,11 @@ struct WatchmanChatPane: View {
     var body: some View {
         let feed = feed
         let reached = model.isReached ? chat.reachedMessage : nil
-        let shown = WatchmanFeed.messages(feed.messages, marks: chat.marks, reached: reached,
+        let marks = chat.rowMarks
+        let shown = WatchmanFeed.messages(feed.messages, marks: marks, reached: reached,
                                           checkinTriggers: chat.checkinTriggers)
         VStack(spacing: 0) {
-            ChatUI.ChatFeedView(messages: shown, context: context(feed), reader: chat.engine.readerSignals)
+            ChatUI.ChatFeedView(messages: shown, context: context(feed, marks: marks), reader: chat.engine.readerSignals)
                 .feedInSight($isInSight)
                 .onChange(of: WatchmanFeed.hasNoRow(model.focusMessage, loaded: feed.messages, shown: shown), initial: true) {
                     if $1 { model.focusMessage = nil }
@@ -47,7 +48,9 @@ struct WatchmanChatPane: View {
         return feed
     }
 
-    private func context(_ feed: EmbeddedChatFeed<EmptyView>) -> ChatFeedContext {
+    private func context(
+        _ feed: EmbeddedChatFeed<EmptyView>, marks: [Int64: WatchmanChatMark]
+    ) -> ChatFeedContext {
         var context = feed.context(follows: true)
         let calendar = model.calendar
         context.messageHeader = { message in
@@ -57,7 +60,7 @@ struct WatchmanChatPane: View {
                 .font(.caption)
                 .foregroundStyle(.secondary))
         }
-        context.systemRow = { message in AnyView(systemRow(message)) }
+        context.systemRow = { message in AnyView(systemRow(message, mark: marks[message.id])) }
         context.focusMessageID = model.focusMessage
         // A decision chosen since then stays.
         let clearFocus = { [model, focus = model.focusMessage] in
@@ -68,8 +71,8 @@ struct WatchmanChatPane: View {
         return context
     }
 
-    @ViewBuilder private func systemRow(_ message: ChatFeed.Message) -> some View {
-        switch chat.marks[message.id] {
+    @ViewBuilder private func systemRow(_ message: ChatFeed.Message, mark: WatchmanChatMark?) -> some View {
+        switch mark {
         case let .decision(id):
             if let item = chat.items[id] {
                 WatchmanDecisionLine(model: model, item: item, at: message.createdAt) { model.open(.decision(id)) }
@@ -81,7 +84,7 @@ struct WatchmanChatPane: View {
                                 report: WatchmanReachedReport(note: message.text, handedAt: handedAt,
                                                               reachedAt: message.createdAt, state: state))
         default:
-            Text(WatchmanFeed.noteText(message.text)).font(.caption).foregroundStyle(.secondary)
+            Text(WatchmanFeed.systemText(message.text, mark: mark)).font(.caption).foregroundStyle(.secondary)
         }
     }
 
@@ -149,6 +152,12 @@ enum WatchmanFeed {
             default: message
             }
         }
+    }
+
+    /// The text of a system row with no view of its own. Only Watchman's plain note is Markdown: the engine's rows (an
+    /// interrupted turn, a stopped one) are drawn as they are written.
+    static func systemText(_ text: String, mark: WatchmanChatMark?) -> AttributedString {
+        mark == .note ? noteText(text) : AttributedString(text)
     }
 
     /// A plain note's text as its row draws it: inline Markdown without links, since a title it quotes is not ours.
