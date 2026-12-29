@@ -24,7 +24,10 @@ func TestInsertChatNote_LinksUnderTheLeaf(t *testing.T) {
 
 	note := func(key string) {
 		t.Helper()
-		require.NoError(t, d.WithTx(func(tx *sql.Tx) error { return InsertChatNote(tx, conv, "note "+key, key) }))
+		require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+			_, err := db.InsertWatchmanChatNoteTx(tx, conv, "note "+key, key)
+			return err
+		}))
 	}
 	type row struct {
 		id     int64

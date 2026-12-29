@@ -203,6 +203,29 @@ func TestStartForCheckin(t *testing.T) {
 		refused(t, e, "already works")
 		assert.Empty(t, e.starts())
 	})
+	t.Run("beside a live session, to the goal's limit", func(t *testing.T) {
+		e := newDriveEnv(t)
+		e.newSession(e.leaf("a", "todo"))
+		e.newSession(e.leaf("b", "todo"))
+		// Nested under the goal, armed itself: the goal's places are the limit.
+		inner := e.leaf("inner group", "todo")
+		c, d := e.leafUnder(inner, "c", "todo"), e.leafUnder(inner, "d", "todo")
+		e.armTarget(inner)
+		_, err := StartForCheckin(context.Background(), e.twin.d, e.wb, c)
+		require.NoError(t, err)
+		_, err = StartForCheckin(context.Background(), e.twin.d, e.wb, d)
+		require.ErrorContains(t, err, "start limits")
+		e.wantLeafStarts(c)
+	})
+	t.Run("a session on its group", func(t *testing.T) {
+		e := newDriveEnv(t)
+		group := e.leaf("group", "todo")
+		task := e.leafUnder(group, "task", "todo")
+		e.newSession(group)
+		_, err := StartForCheckin(context.Background(), e.twin.d, e.wb, task)
+		require.ErrorContains(t, err, "its group")
+		assert.Empty(t, e.starts())
+	})
 	t.Run("not armed", func(t *testing.T) {
 		e := newDriveEnv(t)
 		e.disarmTarget()
@@ -236,11 +259,11 @@ func TestStartForCheckin(t *testing.T) {
 	t.Run("a sibling held before the claim", func(t *testing.T) {
 		e, sibling, stop := stoppedLeaf(t)
 		looks := 0
-		e.twin.d.LiveForTarget = func(context.Context, int64, int64) (int64, bool, error) {
+		e.twin.d.LiveForTarget = func(context.Context, int64, int64) ([]int64, error) {
 			if looks++; looks == 1 {
 				stop()
 			}
-			return 0, false, nil
+			return nil, nil
 		}
 		_, err := StartForCheckin(context.Background(), e.twin.d, e.wb, sibling)
 		require.Error(t, err)

@@ -113,3 +113,12 @@ func TestRedact_ShowsSubstitutions(t *testing.T) {
 		}
 	}
 }
+
+func TestOneLine(t *testing.T) {
+	if got := OneLine("  use\nghp_abcdefghijklmnopqrstuvwxyz0123\t here ", 40); got != "use [secret] here" { // leak-check:allow
+		t.Errorf("OneLine = %q", got)
+	}
+	if got := OneLine("one\ntwo three", 8); got != "one two…" {
+		t.Errorf("OneLine clipped = %q", got)
+	}
+}

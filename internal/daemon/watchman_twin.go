@@ -99,8 +99,8 @@ func (d *Daemon) watchmanTwinDeps(a *askanswer.Answerer, live func(ctx context.C
 			return read().Allowed()
 		},
 		Feed: feed,
-		LiveForTarget: func(ctx context.Context, targetID, except int64) (int64, bool, error) {
-			return liveOnTarget(ctx, d.db, live, targetID, except)
+		LiveForTarget: func(ctx context.Context, root, except int64) ([]int64, error) {
+			return liveOnTarget(ctx, d.db, live, root, except)
 		},
 		ReviewPlace:    watchmanact.LiveReviewPlace(d.db),
 		PRBase:         watchmanact.GHPRBase(watchmanact.ExecRun),
@@ -115,13 +115,12 @@ func (d *Daemon) watchmanTwinDeps(a *askanswer.Answerer, live func(ctx context.C
 	}
 }
 
-// liveOnTarget is the start path's one-live-session-per-target check
-// (TwinDeps.LiveForTarget): a session bound to targetID or anywhere in its
-// subtree, armed or not, other than except, whose run the session host still
-// holds and has not seen exit (watchmanact.TargetLive; nil live = none is
-// live).
+// liveOnTarget is the start path's live count (TwinDeps.LiveForTarget): the
+// sessions bound to targetID or anywhere in its subtree, armed or not, other
+// than except, whose run the session host still holds and has not seen exit
+// (watchmanact.TargetLive; nil live = none is live).
 func liveOnTarget(ctx context.Context, database *db.DB, live func(ctx context.Context, sessionID int64) (askanswer.LiveRun, bool, error),
-	targetID, except int64) (int64, bool, error) {
+	targetID, except int64) ([]int64, error) {
 	return watchmanact.TargetLive(ctx, database, live, targetID, except)
 }
 

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -26,7 +27,7 @@ type startEnv struct {
 	now      time.Time
 	startErr error
 	calls    int
-	live     map[int64]bool // the live sessions of the target
+	live     map[int64]bool // the live sessions of the target (no rows: only LiveForTarget names them)
 	nextSID  int64
 	started  []int64 // the session ids StartSession returned
 	// beforeLive runs inside LiveForTarget: the gap between canStart's arming
@@ -50,18 +51,46 @@ func newStartEnv(t *testing.T) *startEnv {
 		e.started = append(e.started, 500+e.nextSID)
 		return 500 + e.nextSID, nil
 	}
-	e.twin.d.LiveForTarget = func(_ context.Context, _, except int64) (int64, bool, error) {
+	e.twin.d.LiveForTarget = func(_ context.Context, _, except int64) ([]int64, error) {
 		if e.beforeLive != nil {
 			e.beforeLive()
 		}
+		var ids []int64
 		for id := range e.live {
 			if id != except {
-				return id, true, nil
+				ids = append(ids, id)
 			}
 		}
-		return 0, false, nil
+		return ids, nil
 	}
 	return e
+}
+
+// parallel saves the project's parallel_sessions.
+func (e *startEnv) parallel(value string) {
+	e.t.Helper()
+	_, err := db.SetWatchmanProjectSetting(e.db, e.wb, "parallel_sessions", value, e.now)
+	e.must(err)
+}
+
+// rowOn is a session row bound to target, live only where a test says so.
+func (e *startEnv) rowOn(target int64) int64 {
+	e.t.Helper()
+	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id)
+		VALUES (?, 'claude', 's', '/tmp/acme', 'uuid', ?)`, e.wb, target)
+	e.must(err)
+	id, _ := res.LastInsertId()
+	return id
+}
+
+// liveRows makes LiveForTarget the daemon's own check over ids, the sessions
+// with a live run.
+func (e *startEnv) liveRows(ids ...int64) {
+	e.twin.d.LiveForTarget = func(ctx context.Context, root, except int64) ([]int64, error) {
+		return TargetLive(ctx, e.db, func(_ context.Context, sid int64) (askanswer.LiveRun, bool, error) {
+			return askanswer.LiveRun{}, slices.Contains(ids, sid), nil
+		}, root, except)
+	}
 }
 
 func (e *startEnv) req(item int64) StartReq {
@@ -102,12 +131,13 @@ func (e *startEnv) mergeItem(ref int64) int64 {
 	return id
 }
 
-// fill claims n starts of other causes, so the target sits n/10 of the cap.
+// fill claims n starts of other causes an hour ago, so the target sits at n of
+// the cap and none of them is still in flight.
 func (e *startEnv) fill(n int) {
 	e.t.Helper()
 	for i := 0; i < n; i++ {
 		_, ok, err := e.db.ClaimWatchmanStart(context.Background(),
-			db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartRestart, StartedAt: e.now}, MaxStartsPerDay, e.now.Add(-startWindow))
+			db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartRestart, StartedAt: e.now.Add(-time.Hour)}, MaxStartsPerDay, e.now.Add(-startWindow))
 		e.must(err)
 		require.True(e.t, ok)
 	}
@@ -128,9 +158,11 @@ func (e *startEnv) driveCards(category string) []db.WatchmanItem {
 	return out
 }
 
+// Three live sessions of the goal (parallel_sessions' default) refuse a
+// start, two do not.
 func TestStart_OneLivePerTarget(t *testing.T) {
 	e := newStartEnv(t)
-	e.live[77] = true
+	e.live[77], e.live[78], e.live[79] = true, true, true
 	assert.False(t, e.mustStart(e.req(0)))
 	assert.Zero(t, e.calls)
 	// A restart replaces its own session: that one does not count.
@@ -138,6 +170,121 @@ func TestStart_OneLivePerTarget(t *testing.T) {
 	r.Cause, r.Replacing = db.WatchmanStartRestart, 77
 	assert.True(t, e.mustStart(r))
 	assert.Equal(t, 1, e.calls)
+	delete(e.live, 79)
+	assert.True(t, e.mustStart(e.req(0)), "allowed at two")
+	assert.Equal(t, 2, e.calls)
+}
+
+// With parallel_sessions = 1 a goal has one live session, as before the
+// setting: one live anywhere in the subtree refuses every start but a
+// restart's, whose own session is not asked about.
+func TestStart_SettingOneIsTodaysBehaviour(t *testing.T) {
+	t.Run("one live session", func(t *testing.T) {
+		e := newStartEnv(t)
+		e.parallel("1")
+		e.live[77] = true
+		assert.False(t, e.mustStart(e.req(0)))
+		fix := e.req(0)
+		fix.Cause = db.WatchmanStartFix
+		assert.False(t, e.mustStart(fix))
+		assert.Zero(t, e.calls)
+		r := e.req(0)
+		r.Cause, r.Replacing = db.WatchmanStartRestart, 77
+		assert.True(t, e.mustStart(r))
+		assert.Equal(t, 1, e.calls)
+		delete(e.live, 77)
+		assert.True(t, e.mustStart(e.req(0)))
+	})
+	t.Run("on a sibling leaf", func(t *testing.T) {
+		e := newStartEnv(t)
+		e.parallel("1")
+		l1, l2 := e.leafUnder(e.target, "leaf 1"), e.leafUnder(e.target, "leaf 2")
+		e.liveRows(e.rowOn(l2))
+		r := e.req(0)
+		r.TargetID = l1
+		assert.False(t, e.mustStart(r))
+		assert.Zero(t, e.calls)
+	})
+	t.Run("under an armed child", func(t *testing.T) {
+		e := newStartEnv(t)
+		e.parallel("1")
+		l1, c := e.leafUnder(e.target, "leaf 1"), e.leafUnder(e.target, "child")
+		cl := e.leafUnder(c, "child's leaf")
+		e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: c, ArmedAt: e.now, ArmedBy: "cli"}))
+		e.liveRows(e.rowOn(cl))
+		for _, target := range []int64{l1, cl} {
+			r := e.req(0)
+			r.TargetID = target
+			assert.False(t, e.mustStart(r))
+		}
+		assert.Zero(t, e.calls)
+	})
+	t.Run("the drive", func(t *testing.T) {
+		for _, onLeaf := range []bool{false, true} {
+			e := newDriveEnv(t)
+			_, err := db.SetWatchmanProjectSetting(e.db, e.wb, "parallel_sessions", "1", e.now())
+			e.must(err)
+			on, leaf := e.target, e.leaf("next", "todo")
+			if onLeaf {
+				on = leaf
+			}
+			live := e.newSession(on)
+			e.drive()
+			e.wantStarts()
+			e.finishSession(live)
+			e.drive()
+			e.drive()
+			e.wantLeafStarts(leaf)
+		}
+	})
+	t.Run("a fix session", func(t *testing.T) {
+		e := newFixStartEnv(t)
+		_, err := db.SetWatchmanProjectSetting(e.db, e.wb, "parallel_sessions", "1", e.now())
+		e.must(err)
+		e.live[900] = true
+		e.run()
+		assert.Empty(t, e.briefs)
+		e.wantQueued(e.itemID, StartRetryAfter)
+		e.live[900] = false
+		e.advance(StartRetryAfter)
+		e.run()
+		assert.Len(t, e.briefs, 1)
+	})
+}
+
+// While parallel_sessions cannot be read nothing starts and no try is spent; a
+// restart, which it never limits, goes on.
+func TestStart_SettingUnreadStartsNothing(t *testing.T) {
+	e := newStartEnv(t)
+	_, err := e.db.Exec(`ALTER TABLE watchman_project_settings RENAME TO held`)
+	e.must(err)
+	assert.False(t, e.mustStart(e.req(0)))
+	assert.Zero(t, e.calls)
+	r := e.req(0)
+	r.Cause, r.Replacing = db.WatchmanStartRestart, 77
+	assert.True(t, e.mustStart(r))
+	_, err = e.db.Exec(`ALTER TABLE held RENAME TO watchman_project_settings`)
+	e.must(err)
+	assert.True(t, e.mustStart(e.req(0)))
+	assert.Equal(t, 2, e.calls)
+}
+
+// Another process takes the last place between the live look and the claim:
+// the claim refuses, with no card and nothing left behind.
+func TestStart_AtLimitInTheClaimNoStartNoCard(t *testing.T) {
+	e := newStartEnv(t)
+	e.parallel("1")
+	e.beforeLive = func() { e.rowOn(e.target) }
+	_, err := e.db.Exec(`UPDATE terminal_sessions SET finished_at = '2026-12-01T10:00:00Z'`)
+	e.must(err)
+	item := e.mergeItem(1)
+	assert.False(t, e.mustStart(e.req(item)))
+	assert.Zero(t, e.calls)
+	n, err := e.db.CountWatchmanStarts(e.target, e.now.Add(-startWindow))
+	e.must(err)
+	assert.Zero(t, n)
+	assert.Empty(t, e.driveCards(db.WatchmanCardCap))
+	assert.Equal(t, "", e.item(item).Outcome, "the item is left open")
 }
 
 func TestDrive_CapHitParksOnceWithCause(t *testing.T) {
@@ -148,7 +295,7 @@ func TestDrive_CapHitParksOnceWithCause(t *testing.T) {
 	item := e.mergeItem(1)
 	r := e.req(item)
 	r.CapCause = "the next leaf"
-	assert.False(t, e.mustStart(r), "the 11th start is refused")
+	assert.False(t, e.mustStart(r), "one more start is refused")
 	assert.Equal(t, MaxStartsPerDay, e.calls)
 	cards := e.driveCards(db.WatchmanCardCap)
 	require.Len(t, cards, 1)
@@ -186,14 +333,24 @@ func TestStart_DisarmedAfterCanStartNoStart(t *testing.T) {
 	assert.Zero(t, e.calls)
 }
 
-// A second live session stays refused when the first is the one replaced.
+// A restart is not refused by the count, however many other sessions are
+// live; the retry rule still holds it inside 10 minutes of a failed one.
 func TestStart_SecondLiveSessionBlocksARestart(t *testing.T) {
 	e := newStartEnv(t)
-	e.live[77], e.live[78] = true, true
+	for id := int64(77); id < 81; id++ {
+		e.live[id] = true
+	}
 	r := e.req(0)
 	r.Cause, r.Replacing = db.WatchmanStartRestart, 77
-	assert.False(t, e.mustStart(r))
-	assert.Zero(t, e.calls)
+	e.startErr = errors.New("boom")
+	e.failStart(r)
+	e.startErr = nil
+	e.now = e.now.Add(StartRetryAfter - time.Second)
+	assert.False(t, e.mustStart(r), "the retry rule")
+	assert.Equal(t, 1, e.calls)
+	e.now = e.now.Add(time.Second)
+	assert.True(t, e.mustStart(r))
+	assert.Equal(t, 2, e.calls)
 }
 
 // The owner takes the target back after canStart read the arming, in the
@@ -326,14 +483,14 @@ func TestStart_FailedStartRetriesAfter10mThenParks(t *testing.T) {
 
 func TestStart_CapCheckedBeforeRetryPark(t *testing.T) {
 	e := newStartEnv(t)
-	e.fill(8)
+	e.fill(MaxStartsPerDay - 2)
 	item := e.mergeItem(1)
 	e.startErr = errors.New("boom")
 	r := e.req(item)
 	r.Cause = db.WatchmanStartFix
-	e.failStart(r) // the 9th start fails
+	e.failStart(r) // the last but one start fails
 	e.now = e.now.Add(StartRetryAfter)
-	e.failStart(r) // the 10th fails: the cap is reached before a third try
+	e.failStart(r) // the last fails: the cap is reached before a third try
 	e.now = e.now.Add(StartRetryAfter)
 	assert.False(t, e.mustStart(r))
 	assert.Equal(t, 2, e.calls)
@@ -482,12 +639,12 @@ func (e *startEnv) leafUnder(parent int64, title string) int64 {
 	return db.SeedTestWorkbenchTarget(e.t, e.db, e.wb, sql.NullInt64{Int64: parent, Valid: true}, title)
 }
 
-// seedStarts writes n starts claimed now, spread over targets in turn.
+// seedStarts writes n starts claimed an hour ago, spread over targets in turn.
 func (e *startEnv) seedStarts(n int, targets ...int64) {
 	e.t.Helper()
 	for i := 0; i < n; i++ {
 		_, err := e.db.Exec(`INSERT INTO watchman_starts (target_id, cause, started_at) VALUES (?, 'restart', ?)`,
-			targets[i%len(targets)], e.now.UTC().Format(time.RFC3339))
+			targets[i%len(targets)], e.now.Add(-time.Hour).UTC().Format(time.RFC3339))
 		e.must(err)
 	}
 }
@@ -507,28 +664,35 @@ func (e *startEnv) capCardTargets() []int64 {
 	return out
 }
 
-// A restart on leaf L1 of armed R while a session lives on its sibling L2:
-// the live check asks about R's subtree, so nothing starts.
+// A start on leaf L1 of armed R while three sessions live on its sibling L2:
+// the live check asks about R's subtree, so nothing starts. A restart there
+// asks too, and starts.
 func TestStart_SiblingLeafLiveBlocksRestart(t *testing.T) {
 	e := newStartEnv(t)
 	l1, l2 := e.leafUnder(e.target, "leaf 1"), e.leafUnder(e.target, "leaf 2")
 	var asked []int64
-	e.twin.d.LiveForTarget = func(_ context.Context, target, _ int64) (int64, bool, error) {
+	e.twin.d.LiveForTarget = func(_ context.Context, target, _ int64) ([]int64, error) {
 		asked = append(asked, target)
-		// The one live session is on L2: visible from L2 and from R.
-		return 600, target == l2 || target == e.target, nil
+		// The live sessions are on L2: visible from L2 and from R.
+		if target == l2 || target == e.target {
+			return []int64{600, 601, 602}, nil
+		}
+		return nil, nil
 	}
 	r := e.req(0)
-	r.TargetID, r.Cause, r.Replacing = l1, db.WatchmanStartRestart, 77
+	r.TargetID, r.Cause = l1, db.WatchmanStartFix
 	ok, err := e.twin.canStart(context.Background(), r)
 	require.NoError(t, err)
 	assert.False(t, ok)
 	assert.False(t, e.mustStart(r))
 	assert.Zero(t, e.calls)
 	assert.Equal(t, []int64{e.target, e.target}, asked, "the live check runs on the armed root")
+	r.Cause, r.Replacing = db.WatchmanStartRestart, 77
+	assert.True(t, e.mustStart(r))
+	assert.Equal(t, 1, e.calls)
 }
 
-// 10 starts split over R and L1 cap a fix start on L2, with one cap card on R.
+// A day's starts split over R and L1 cap a fix start on L2, with one cap card on R.
 func TestStart_CapSharedAcrossLeaves(t *testing.T) {
 	e := newStartEnv(t)
 	l1, l2 := e.leafUnder(e.target, "leaf 1"), e.leafUnder(e.target, "leaf 2")
@@ -608,8 +772,8 @@ func TestStart_MovedBetweenResolveAndClaimNoStart(t *testing.T) {
 	assert.Equal(t, 1, n)
 }
 
-// D3: the live check reads the nearest armed target's whole subtree. A
-// session live under armed child C defers a start on R's other leaf (C is
+// D3: the live check reads the nearest armed target's whole subtree. Three
+// sessions live under armed child C defer a start on R's other leaf (C is
 // in R's subtree) and one on C's own leaf (same nearest armed target, C);
 // nothing launches.
 func TestStart_LiveInArmedChildBlocksParent(t *testing.T) {
@@ -618,25 +782,21 @@ func TestStart_LiveInArmedChildBlocksParent(t *testing.T) {
 	c := e.leafUnder(e.target, "child")
 	cl := e.leafUnder(c, "child's leaf")
 	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: c, ArmedAt: e.now, ArmedBy: "cli"}))
-	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id)
-		VALUES (?, 'claude', 's', '/tmp/acme', 'uuid-c', ?)`, e.wb, cl)
-	e.must(err)
-	onC, _ := res.LastInsertId()
-	e.twin.d.LiveForTarget = func(ctx context.Context, target, except int64) (int64, bool, error) {
-		return TargetLive(ctx, e.db, func(_ context.Context, sid int64) (askanswer.LiveRun, bool, error) {
-			return askanswer.LiveRun{}, sid == onC, nil
-		}, target, except)
-	}
+	onC := []int64{e.rowOn(cl), e.rowOn(cl), e.rowOn(cl)}
+	e.liveRows(onC...)
 	r := e.req(0)
 	r.TargetID = l1
-	assert.False(t, e.mustStart(r), "R's leaf waits for the session under armed C")
+	assert.False(t, e.mustStart(r), "R's leaf waits for the sessions under armed C")
 	r.TargetID = cl
 	assert.False(t, e.mustStart(r), "C's own leaf waits too")
 	assert.Zero(t, e.calls)
 	assert.Empty(t, e.capCardTargets())
+	e.liveRows(onC[:2]...) // one of them exited
+	r.TargetID = l1
+	assert.True(t, e.mustStart(r), "two live leave a place")
 }
 
-// D3 the other way: 10 starts under armed child C do not spend R's budget.
+// D3 the other way: a day's starts under armed child C do not spend R's budget.
 func TestStart_ArmedChildBudgetIsNotParents(t *testing.T) {
 	e := newStartEnv(t)
 	l1 := e.leafUnder(e.target, "leaf 1")
@@ -679,8 +839,8 @@ func TestStart_LeafMovedDuringLaunchNoDuplicate(t *testing.T) {
 }
 
 // D3: a nested armed target checks its own nearest armed target only. Armed
-// parent R's session is live on R itself and on its leaf L1 (outside C's
-// subtree): a start on a leaf of armed child C does not wait for them,
+// parent R's sessions are live on R itself and on its leaf L1 (outside C's
+// subtree), three in all: a start on a leaf of armed child C does not wait for them,
 // while a start on R's other leaf L2 does.
 func TestStart_LiveInArmedParentDoesNotBlockChild(t *testing.T) {
 	e := newStartEnv(t)
@@ -689,16 +849,7 @@ func TestStart_LiveInArmedParentDoesNotBlockChild(t *testing.T) {
 	c := e.leafUnder(e.target, "child")
 	cl := e.leafUnder(c, "child's leaf")
 	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: c, ArmedAt: e.now, ArmedBy: "cli"}))
-	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id)
-		VALUES (?, 'claude', 's', '/tmp/acme', 'uuid-l1', ?)`, e.wb, l1)
-	e.must(err)
-	onL1, _ := res.LastInsertId()
-	onR := e.session // bound to R itself
-	e.twin.d.LiveForTarget = func(ctx context.Context, target, except int64) (int64, bool, error) {
-		return TargetLive(ctx, e.db, func(_ context.Context, sid int64) (askanswer.LiveRun, bool, error) {
-			return askanswer.LiveRun{}, sid == onR || sid == onL1, nil
-		}, target, except)
-	}
+	e.liveRows(e.session, e.rowOn(l1), e.rowOn(l1)) // the first is bound to R itself
 	r := e.req(0)
 	r.TargetID = l2
 	assert.False(t, e.mustStart(r), "R's other leaf waits for R's live sessions")
@@ -721,13 +872,16 @@ func TestStart_NewArmedParentAboveNearestStillStarts(t *testing.T) {
 		e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: id, ArmedAt: e.now, ArmedBy: "cli"}))
 	}
 	var asked []int64
-	e.twin.d.LiveForTarget = func(_ context.Context, target, _ int64) (int64, bool, error) {
+	e.twin.d.LiveForTarget = func(_ context.Context, target, _ int64) ([]int64, error) {
 		asked = append(asked, target)
 		if len(asked) == 1 { // the gap between the live check and the claim
 			_, err := e.db.Exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, r3, c)
 			e.must(err)
 		}
-		return 700, target == r3, nil // a session is live on R3
+		if target == r3 { // R3 is at the limit
+			return []int64{700, 701, 702}, nil
+		}
+		return nil, nil
 	}
 	r := e.req(0)
 	r.TargetID, r.Cause = cl, db.WatchmanStartFix

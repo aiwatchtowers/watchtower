@@ -58,7 +58,8 @@ func orchestratorToolDeps(cfg *config.Config, database *db.DB) orchestrator.Tool
 			start, _, startIn := watchmanStarts(portOf())
 			return watchmanact.StartForCheckin(ctx, watchmanact.TwinDeps{
 				DB: database, StartSession: start, StartSessionIn: startIn, CheckAgent: portOf().CheckWatchmanStart, Clock: time.Now,
-				LiveForTarget: func(ctx context.Context, target, except int64) (int64, bool, error) {
+				Live: run,
+				LiveForTarget: func(ctx context.Context, target, except int64) ([]int64, error) {
 					return watchmanact.TargetLive(ctx, database, run, target, except)
 				},
 			}, workbenchID, targetID)
@@ -110,6 +111,7 @@ func orchestratorToolDeps(cfg *config.Config, database *db.DB) orchestrator.Tool
 		},
 		WakeMessages:    func() { wakeSessionMessages(cfg) },
 		WakeAutomations: func() { _, _ = wakeAutomations(cfg) },
+		RunGh:           watchmanact.GroupRun,
 		Now:             time.Now,
 	}
 }

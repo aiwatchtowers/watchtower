@@ -32,11 +32,12 @@ func TestOrchestratorSetup_AllFieldsPresent(t *testing.T) {
 	wm, ok := got["watchman"].(map[string]any)
 	require.True(t, ok)
 	assert.Equal(t, map[string]any{
-		"auto_merge":    map[string]any{"value": "all", "source": "default"},
-		"review_design": map[string]any{"value": "watchman", "source": "default"},
-		"review_spec":   map[string]any{"value": "watchman", "source": "default"},
-		"review_plan":   map[string]any{"value": "watchman", "source": "default"},
-		"checkin_every": map[string]any{"value": "2h", "source": "default"},
+		"auto_merge":        map[string]any{"value": "all", "source": "default"},
+		"review_design":     map[string]any{"value": "watchman", "source": "default"},
+		"review_spec":       map[string]any{"value": "watchman", "source": "default"},
+		"review_plan":       map[string]any{"value": "watchman", "source": "default"},
+		"checkin_every":     map[string]any{"value": "30m", "source": "default"},
+		"parallel_sessions": map[string]any{"value": "3", "source": "default"},
 	}, wm["settings"])
 	assert.Equal(t, map[string]any{"design": "me", "spec": "me", "plan": "me",
 		"hint": "All three are yours until you change them."}, wm["review_pre_fill"])

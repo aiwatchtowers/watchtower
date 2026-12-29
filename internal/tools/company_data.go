@@ -20,6 +20,8 @@ var unmarkedReadTools = map[string]string{
 	"get_ask":              "the owner's own asks",
 	"list_asks":            "the owner's own asks",
 	"list_sessions":        "the owner's own sessions: titles, folders, states, targets and summaries",
+	"session_work":         "the git state and pull request of the owner's own session, no synced content",
+	"session_file":         "a file of the folder of the owner's own session, no synced content",
 	"read_channel":         "posts of this workbench's own agents",
 	"read_goal_channel":    "posts of this workbench's own agents",
 	"get_review":           "the owner's own code review",

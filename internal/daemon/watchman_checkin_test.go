@@ -20,7 +20,7 @@ import (
 var checkinNow = time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
 
 // dueCheckinGoal is a goal on a new workbench handed over by its target row,
-// its first check-in due at now (the default 2h interval).
+// its first check-in due at now (the default 30m interval).
 func dueCheckinGoal(t *testing.T, database *db.DB, now time.Time) int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -30,7 +30,7 @@ func dueCheckinGoal(t *testing.T, database *db.DB, now time.Time) int64 {
 	_, err = watchmangoal.Set(ctx, database, watchmangoal.SetRequest{TargetID: target, Goal: "ship it", Criteria: []string{"tests pass"}, By: "owner_ui"})
 	require.NoError(t, err)
 	require.NoError(t, database.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: target, ArmedAt: now, ArmedBy: "cli"}))
-	claims, err := database.ClaimWatchmanCheckins(ctx, now.Add(-2*time.Hour)) // schedules now
+	claims, err := database.ClaimWatchmanCheckins(ctx, now.Add(-5*time.Minute)) // schedules now
 	require.NoError(t, err)
 	require.Empty(t, claims)
 	return target
@@ -138,6 +138,39 @@ func TestWatchmanCheckin_PausedNoClaim(t *testing.T) {
 	require.Equal(t, rfc(checkinNow), before.Due)
 }
 
+// The goal chats' lines cost no model turn, so a pass writes them while
+// background AI is paused too; their failure does not stop the reports.
+func TestPhaseWatchmanCheckin_RunsTheFeedWithoutConsent(t *testing.T) {
+	d, database, logs := newBackfillDaemon(t)
+	goal := dueCheckinGoal(t, database, checkinNow)
+	before := readCheckinRow(t, database, goal)
+	fc := newFakeConsent(consentPausedByOwner)
+	d.SetConsent(fc.read)
+	var feeds []time.Time
+	var runs int
+	d.SetWatchmanCheckin(CheckinDeps{
+		Run: func(context.Context, db.WatchmanCheckinClaim) (CheckinResult, error) {
+			runs++
+			return CheckinResult{Outcome: CheckinBusy}, nil
+		},
+		Feed: func(_ context.Context, now time.Time) (int, error) {
+			feeds = append(feeds, now)
+			return 0, errors.New("the feed failed")
+		},
+		Now: func() time.Time { return checkinNow },
+	})
+	d.phaseWatchmanCheckin(context.Background())
+	require.Equal(t, []time.Time{checkinNow}, feeds)
+	require.Zero(t, runs)
+	require.Equal(t, before, readCheckinRow(t, database, goal), "nothing is claimed")
+	assert.Contains(t, logs.String(), "the feed failed")
+
+	fc.set(consentAllowed)
+	d.phaseWatchmanCheckin(context.Background())
+	assert.Len(t, feeds, 2)
+	assert.Equal(t, 1, runs)
+}
+
 // The consent is read again between the goals of one pass; a claim not run
 // keeps its lease.
 func TestWatchmanCheckin_ReadsConsentDuringThePass(t *testing.T) {
@@ -178,9 +211,9 @@ func TestWatchmanCheckin_OutcomesMapToDB(t *testing.T) {
 		want checkinRow
 	}{
 		{"done", CheckinResult{Outcome: CheckinDone, ReplyAt: replyAt, ReplyID: 42}, nil,
-			checkinRow{Due: rfc(replyAt.Add(2 * time.Hour)), At: rfc(replyAt), ReplyID: sql.NullInt64{Int64: 42, Valid: true}}},
+			checkinRow{Due: rfc(replyAt.Add(30 * time.Minute)), At: rfc(replyAt), ReplyID: sql.NullInt64{Int64: 42, Valid: true}}},
 		{"done with its digest time", CheckinResult{Outcome: CheckinDone, ReplyAt: replyAt, DigestAt: checkinNow.Add(time.Minute), ReplyID: 5}, nil,
-			checkinRow{Due: rfc(replyAt.Add(2 * time.Hour)), At: rfc(checkinNow.Add(time.Minute)), ReplyID: sql.NullInt64{Int64: 5, Valid: true}}},
+			checkinRow{Due: rfc(replyAt.Add(30 * time.Minute)), At: rfc(checkinNow.Add(time.Minute)), ReplyID: sql.NullInt64{Int64: 5, Valid: true}}},
 		{"busy", CheckinResult{Outcome: CheckinBusy}, nil,
 			checkinRow{Due: rfc(runAt.Add(db.WatchmanCheckinBusyBackoff)), Slot: rfc(checkinNow)}},
 		{"failed", CheckinResult{Outcome: CheckinFailed}, nil,
@@ -188,15 +221,15 @@ func TestWatchmanCheckin_OutcomesMapToDB(t *testing.T) {
 		{"gone", CheckinResult{Outcome: CheckinGone}, nil,
 			checkinRow{Due: rfc(lease)}},
 		{"stale", CheckinResult{Outcome: CheckinStale}, nil,
-			checkinRow{Due: rfc(runAt.Add(2 * time.Hour))}},
+			checkinRow{Due: rfc(runAt.Add(30 * time.Minute))}},
 		{"error", CheckinResult{Outcome: CheckinDone, ReplyAt: replyAt}, errors.New("exit status 1"),
 			checkinRow{Due: rfc(lease), Slot: rfc(checkinNow), Failures: 1}},
 		{"unset outcome", CheckinResult{}, nil,
 			checkinRow{Due: rfc(lease), Slot: rfc(checkinNow), Failures: 1}},
 		{"done, then an error", CheckinResult{Outcome: CheckinDone, ReplyAt: replyAt, ReplyID: 7}, errors.New("exit status 1"),
-			checkinRow{Due: rfc(replyAt.Add(2 * time.Hour)), At: rfc(replyAt), ReplyID: sql.NullInt64{Int64: 7, Valid: true}}},
+			checkinRow{Due: rfc(replyAt.Add(30 * time.Minute)), At: rfc(replyAt), ReplyID: sql.NullInt64{Int64: 7, Valid: true}}},
 		{"done without a time", CheckinResult{Outcome: CheckinDone, ReplyID: 9}, nil,
-			checkinRow{Due: rfc(runAt.Add(2 * time.Hour)), At: rfc(runAt), ReplyID: sql.NullInt64{Int64: 9, Valid: true}}},
+			checkinRow{Due: rfc(runAt.Add(30 * time.Minute)), At: rfc(runAt), ReplyID: sql.NullInt64{Int64: 9, Valid: true}}},
 		{"lease lost", CheckinResult{}, db.ErrWatchmanCheckinLeaseLost,
 			checkinRow{Due: rfc(lease), Slot: rfc(checkinNow)}},
 	} {

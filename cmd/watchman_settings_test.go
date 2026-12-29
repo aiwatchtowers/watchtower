@@ -51,9 +51,9 @@ func TestWatchmanSettings_JSONKeysPinned(t *testing.T) {
 	wb := strconv.FormatInt(agentsFixture(t), 10)
 	out, err := settingsCLI(t, "settings", "get", "--workbench", wb, "--json")
 	require.NoError(t, err, out)
-	assert.Equal(t, []string{"armed", "auto_merge", "checkin_every", "last_saved", "learning_line", "pre_fill", "review_pre_fill", "reviews", "sources", "workbench_id"}, jsonKeys(t, out))
-	assert.JSONEq(t, `{"workbench_id":`+wb+`,"auto_merge":"all","checkin_every":"2h",
-		"sources":{"auto_merge":"default","review_design":"default","review_spec":"default","review_plan":"default","checkin_every":"default"},
+	assert.Equal(t, []string{"armed", "auto_merge", "checkin_every", "last_saved", "learning_line", "parallel_sessions", "pre_fill", "review_pre_fill", "reviews", "sources", "workbench_id"}, jsonKeys(t, out))
+	assert.JSONEq(t, `{"workbench_id":`+wb+`,"auto_merge":"all","checkin_every":"30m","parallel_sessions":"3",
+		"sources":{"auto_merge":"default","review_design":"default","review_spec":"default","review_plan":"default","checkin_every":"default","parallel_sessions":"default"},
 		"last_saved":{"auto_merge":"","review_design":"","review_spec":"","review_plan":""},
 		"armed":false,"learning_line":"Not learning on this project yet","pre_fill":{"auto_merge":"umbrella",
 		"hint":"Skip it and the first hand-over asks. Anything else — tell it in the chat below."},
@@ -74,8 +74,8 @@ func TestWatchmanSettings_JSONKeysPinned(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal([]byte(out), &got))
 	assert.Equal(t, "off", got.AutoMerge)
-	assert.Equal(t, "2h", got.CheckinEvery)
-	assert.Equal(t, map[string]string{"auto_merge": "project", "review_design": "default", "review_spec": "default", "review_plan": "project", "checkin_every": "default"}, got.Sources)
+	assert.Equal(t, "30m", got.CheckinEvery)
+	assert.Equal(t, map[string]string{"auto_merge": "project", "review_design": "default", "review_spec": "default", "review_plan": "project", "checkin_every": "default", "parallel_sessions": "default"}, got.Sources)
 	assert.Equal(t, map[string]string{"auto_merge": "off", "review_design": "", "review_spec": "", "review_plan": "me"}, got.LastSaved)
 	assert.Equal(t, map[string]string{"design": "watchman", "spec": "watchman", "plan": "me"}, got.Reviews)
 	assert.Equal(t, map[string]string{"design": "me", "spec": "me", "plan": "me", "hint": "All three are yours until you change them."}, got.ReviewPreFill)
@@ -129,6 +129,44 @@ func TestWatchmanSettingsSet_CheckinEvery(t *testing.T) {
 	assert.Equal(t, "project", got.Sources["checkin_every"])
 	_, err = settingsCLI(t, "settings", "set", "--workbench", wb, "--key", "checkin_every", "--value", "5h")
 	require.Error(t, err)
+}
+
+// How many sessions run at once per goal: 1 to 6, 3 until the project saves
+// its own; anything else is refused and stores nothing.
+func TestWatchmanSettings_ParallelSessions(t *testing.T) {
+	id := agentsFixture(t)
+	wb := strconv.FormatInt(id, 10)
+	get := func() (value, source string) {
+		t.Helper()
+		out, err := settingsCLI(t, "settings", "get", "--workbench", wb, "--json")
+		require.NoError(t, err, out)
+		var got struct {
+			ParallelSessions string            `json:"parallel_sessions"`
+			Sources          map[string]string `json:"sources"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(out), &got))
+		return got.ParallelSessions, got.Sources["parallel_sessions"]
+	}
+	value, source := get()
+	assert.Equal(t, []string{"3", "default"}, []string{value, source})
+	for _, v := range []string{"1", "2", "3", "4", "5", "6"} {
+		_, err := settingsCLI(t, "settings", "set", "--workbench", wb, "--key", "parallel_sessions", "--value", v)
+		require.NoError(t, err, v)
+		value, source = get()
+		assert.Equal(t, []string{v, "project"}, []string{value, source})
+	}
+	for _, v := range []string{"0", "7", "x"} {
+		_, err := settingsCLI(t, "settings", "set", "--workbench", wb, "--key", "parallel_sessions", "--value", v)
+		require.Error(t, err, v)
+		value, _ = get()
+		assert.Equal(t, "6", value, "%q is not stored", v)
+	}
+	out, err := settingsCLI(t, "settings", "get", "--workbench", wb)
+	require.NoError(t, err)
+	assert.Contains(t, out, "parallel_sessions: 6 (project)\n")
+	set, _, err := watchmanCmd.Find([]string{"settings", "set"})
+	require.NoError(t, err)
+	assert.Contains(t, set.Flags().Lookup("value").Usage, "parallel_sessions: 1 to 6")
 }
 
 func TestWatchmanSettingsSet_RefusesBadInput(t *testing.T) {
@@ -424,5 +462,5 @@ func TestWatchmanSettingsSet_ValueHelpNamesCheckinEvery(t *testing.T) {
 	set, _, err := watchmanCmd.Find([]string{"settings", "set"})
 	require.NoError(t, err)
 	usage := set.Flags().Lookup("value").Usage
-	assert.Contains(t, usage, "checkin_every: off, 6h, 4h, 3h, 2h or 1h")
+	assert.Contains(t, usage, "checkin_every: off, 6h, 4h, 3h, 2h, 1h, 30m or 15m")
 }

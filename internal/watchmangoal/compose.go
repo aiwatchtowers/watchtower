@@ -38,7 +38,8 @@ const chatRules = "You are Watchman. The owner handed you the work on one target
 	"the progress of the whole goal (counters), the tasks of its plan, today's events, your latest items and the owner's instructions.\n" +
 	"The data can be cut. Without progress, the plan and today's events were not read: do not call them empty. " +
 	"tasks_not_shown and today_not_shown count what is left out. working says that an agent works; now is its open tool call, " +
-	"and it is not read for every agent: a missing now does not mean idle.\n" +
+	"else `last: <tool>` (the last call it finished, the turn still running), else `thinking` (working, no call yet). " +
+	"It is not read for every agent: a missing now does not mean idle.\n" +
 	"proposals are the changes you made or proposed earlier in this chat, with what became of each: pending still waits for the owner, " +
 	"rejected was declined, approved and executing were approved but their result is not known, applied was done, " +
 	"failed did not finish and its error says why. " +
@@ -119,6 +120,8 @@ type goalData struct {
 	workbench int64
 	// tree is the tree as the database holds it, before the host overlay.
 	tree []db.GoalTreeSession
+	// allTasks is every task, before the cut of Tasks; not in the prompt.
+	allTasks []TaskProgress
 }
 
 // goalClaim is one claim of the workbench: the key and the session holding it.

@@ -154,17 +154,43 @@ func TestFixPlace_FinalItemUsesItsPinnedFolder(t *testing.T) {
 	}
 }
 
-// The drive's next session is started for the target's workbench folder.
+// The drive's next session is started for its leaf's workbench folder, or for
+// the armed target's when the leaf names none.
 func TestDrive_NextSessionStartsInTheTargetsFolder(t *testing.T) {
 	e := newDriveEnv(t)
-	folder := e.addFolder("/tmp/acme-api")
-	_, err := e.db.Exec(`UPDATE targets SET workbench_folder_id = ? WHERE id = ?`, folder, e.target)
-	e.must(err)
-	e.leaf("first", "todo")
+	folder, own := e.addFolder("/tmp/acme-api"), e.addFolder("/tmp/acme-web")
+	e.exec(`UPDATE targets SET workbench_folder_id = ? WHERE id = ?`, folder, e.target)
+	first, second := e.leaf("first", "todo"), e.leaf("second", "todo")
+	e.exec(`UPDATE targets SET workbench_folder_id = ? WHERE id = ?`, own, second)
 	e.drive()
-	e.wantStarts(e.group())
-	require.Len(t, e.places, 1)
-	assert.Equal(t, StartPlace{WorkbenchID: e.wb, TargetID: e.target, Brief: e.group(), FolderID: folder}, e.places[0])
+	e.drive()
+	e.wantLeafStarts(first, second)
+	assert.Equal(t, []StartPlace{
+		{WorkbenchID: e.wb, TargetID: first, Brief: e.leafStart(first).brief, FolderID: folder},
+		{WorkbenchID: e.wb, TargetID: second, Brief: e.leafStart(second).brief, FolderID: own},
+	}, e.places)
+}
+
+// The umbrella session never starts in a checkout another session works in:
+// it waits, with nothing claimed, and starts at a later look.
+func TestDrive_UmbrellaSessionWaitsForItsCheckout(t *testing.T) {
+	e := newDriveEnv(t)
+	e.gh.worktrees = porcelain
+	e.umbrella()
+	e.leaf("only", "done")
+	other := e.newSession(0)
+	e.exec(`UPDATE terminal_sessions SET folder_path = '/tmp/acme-x' WHERE id = ?`, other)
+	for range 2 {
+		e.drive()
+		e.advance(driveLookEvery)
+	}
+	e.wantStarts()
+	n, err := e.db.CountWatchmanStarts(e.target, e.now().Add(-startWindow))
+	e.must(err)
+	assert.Zero(t, n, "nothing is claimed while it waits")
+	e.finishSession(other)
+	e.drive()
+	e.wantStarts(umbrellaBrief(e.target, "feature/x", "main"))
 }
 
 // The umbrella session starts on the umbrella branch, for the target's

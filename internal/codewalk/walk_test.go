@@ -47,7 +47,8 @@ func gitInit(t *testing.T, dir string) func(args ...string) {
 	git := func(args ...string) {
 		c := exec.Command(bin, args...)
 		c.Dir = dir
-		c.Env = append(gitEnv(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
+		// A fixture clones its submodule from a local folder; a read never does.
+		c.Env = append(gitEnv(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "GIT_ALLOW_PROTOCOL=file")
 		if out, err := c.CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v: %s", args, err, out)
 		}

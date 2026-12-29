@@ -40,6 +40,31 @@ func TestGetTerminalSession_NotFound(t *testing.T) {
 	}
 }
 
+func TestGetTerminalSession_TargetAndWorktreeBase(t *testing.T) {
+	d := openTestDB(t)
+	pid := newTestWorkbench(t, d)
+	insert := func(q string, args ...any) int64 {
+		t.Helper()
+		res, err := d.Exec(q, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, _ := res.LastInsertId()
+		return id
+	}
+	target := insert(`INSERT INTO targets (text, period_start, period_end, project_id) VALUES ('t', '2026-12-01', '2026-12-31', ?)`, pid)
+	const row = `INSERT INTO terminal_sessions (project_id, kind, title, folder_path, target_id, worktree_base)
+		VALUES (?, 'claude', 's', '/tmp/acme', ?, ?)`
+	s, err := d.GetTerminalSession(insert(row, pid, target, "abc123"))
+	if err != nil || s.TargetID != target || s.WorktreeBase != "abc123" {
+		t.Fatalf("session = %+v, err = %v", s, err)
+	}
+	s, err = d.GetTerminalSession(insert(row, pid, nil, nil))
+	if err != nil || s.TargetID != 0 || s.WorktreeBase != "" {
+		t.Fatalf("with neither: %+v, err = %v", s, err)
+	}
+}
+
 func TestSwitchTerminalAgentSessionID_OnlyThatProjectsClaudeRow(t *testing.T) {
 	d := openTestDB(t)
 	pid := newTestWorkbench(t, d)

@@ -965,6 +965,10 @@ func (s *newStart) insert(ctx context.Context) error {
 	if err != nil {
 		return err //nolint:wrapcheck // CreateTerminalSession wraps
 	}
+	// A Watchman start's claim names the row from the moment it exists.
+	if err := db.LinkWatchmanStartTx(ctx, tx, id); err != nil {
+		return err //nolint:wrapcheck // LinkWatchmanStartTx wraps
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("committing the start of a session: %w", err)
 	}

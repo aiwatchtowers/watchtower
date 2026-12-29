@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -20,6 +21,9 @@ const (
 	// WatchmanCheckinLease is how long a claimed slot is the claimer's; a run
 	// lost with its daemon fires again with the same slot after it.
 	WatchmanCheckinLease = 15 * time.Minute
+	// watchmanFirstCheckin is the wait for the first check-in after a new
+	// hand-over, when the interval is not shorter still.
+	watchmanFirstCheckin = 5 * time.Minute
 	// WatchmanCheckinBusyBackoff is the wait after an owner turn held the
 	// goal chat; the failure is not counted.
 	WatchmanCheckinBusyBackoff = 5 * time.Minute
@@ -55,6 +59,7 @@ type WatchmanCheckinClaim struct {
 // watchmanCheckinIntervals are checkin_every's values other than off.
 var watchmanCheckinIntervals = map[string]time.Duration{
 	"6h": 6 * time.Hour, "4h": 4 * time.Hour, "3h": 3 * time.Hour, "2h": 2 * time.Hour, "1h": time.Hour,
+	"30m": 30 * time.Minute, "15m": 15 * time.Minute,
 }
 
 // WatchmanCheckinInterval is the interval a checkin_every value stands for;
@@ -89,10 +94,14 @@ func watchmanCheckinEvery(stored string) time.Duration {
 // when checkin_every changes from the stored value `from` to `to` (#3048 codex 6):
 // due = due − old interval + new one, inside the setting's own transaction.
 // Only a waiting due time moves: a slot in flight (its lease, a busy or a
-// failure back-off; all keep checkin_slot) is left alone. off on either side
+// failure back-off; all keep checkin_slot) is left alone, and so is a pending
+// first report: no report finished since the hand-over
+// (watchmanCheckinReported) and due within watchmanFirstCheckin of now. A due
+// time further off came from the interval (switched on after the hand-over, or
+// a skipped slot) and moves. off on either side
 // changes nothing: while off the due time stays and the claim skips it, and
 // switched back on it fires (from before off, it is already past).
-func retimeWatchmanCheckins(ctx context.Context, q Querier, workbenchID int64, from, to string) error {
+func retimeWatchmanCheckins(ctx context.Context, q Querier, workbenchID int64, from, to string, changedAt time.Time) error {
 	old, now := watchmanCheckinEvery(from), watchmanCheckinEvery(to)
 	if old == 0 || now == 0 || old == now {
 		return nil
@@ -102,9 +111,16 @@ func retimeWatchmanCheckins(ctx context.Context, q Querier, workbenchID int64, f
 		return fmt.Errorf("reading the check-ins of workbench %d: %w", workbenchID, err)
 	}
 	for _, p := range all {
+		reported, err := watchmanCheckinReported(ctx, q, p)
+		if err != nil {
+			return err
+		}
 		at, err := time.Parse(time.RFC3339, p.due)
 		if err != nil {
 			return fmt.Errorf("reading the check-in due time %q of goal %d: %w", p.due, p.goal, err)
+		}
+		if !reported && !at.After(changedAt.Add(watchmanFirstCheckin)) {
+			continue
 		}
 		if _, err := q.ExecContext(ctx, `UPDATE watchman_goals SET checkin_due_at = ? WHERE target_id = ? AND checkin_due_at = ? AND checkin_slot IS NULL`,
 			wmTime(at.Add(now-old)), p.goal, p.due); err != nil {
@@ -115,14 +131,43 @@ func retimeWatchmanCheckins(ctx context.Context, q Querier, workbenchID int64, f
 }
 
 type pendingWatchmanCheckin struct {
-	goal int64
-	due  string
+	goal            int64
+	due             string
+	reportAt, armed sql.NullString
+}
+
+// watchmanCheckinReported reports whether a report of p's goal has finished
+// since its hand-over: checkin_at is later than the arming time, taken from
+// checkin_armed_at or, for a goal armed only through rows below its target,
+// from the earliest of those rows.
+func watchmanCheckinReported(ctx context.Context, q Querier, p pendingWatchmanCheckin) (bool, error) {
+	if !p.reportAt.Valid {
+		return false, nil
+	}
+	at, err := time.Parse(time.RFC3339, p.reportAt.String)
+	if err != nil {
+		return false, fmt.Errorf("reading the last check-in %q of goal %d: %w", p.reportAt.String, p.goal, err)
+	}
+	if since, err := time.Parse(time.RFC3339Nano, p.armed.String); err == nil {
+		return at.After(since), nil
+	}
+	rows, err := WatchmanGoalArming(ctx, q, p.goal)
+	if err != nil {
+		return false, err
+	}
+	for _, r := range rows {
+		if at.After(r.ArmedAt) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // pendingWatchmanCheckins reads the waiting due times retimeWatchmanCheckins
 // moves; all rows are read before any update runs on the same transaction.
 func pendingWatchmanCheckins(ctx context.Context, q Querier, workbenchID int64) ([]pendingWatchmanCheckin, error) {
-	rows, err := q.QueryContext(ctx, `SELECT g.target_id, g.checkin_due_at FROM watchman_goals g JOIN targets t ON t.id = g.target_id
+	rows, err := q.QueryContext(ctx, `SELECT g.target_id, g.checkin_due_at, g.checkin_at, g.checkin_armed_at
+		FROM watchman_goals g JOIN targets t ON t.id = g.target_id
 		WHERE t.project_id = ? AND g.checkin_due_at IS NOT NULL AND g.checkin_slot IS NULL AND g.checkin_failures = 0`, workbenchID)
 	if err != nil {
 		return nil, err
@@ -131,7 +176,7 @@ func pendingWatchmanCheckins(ctx context.Context, q Querier, workbenchID int64) 
 	var all []pendingWatchmanCheckin
 	for rows.Next() {
 		var p pendingWatchmanCheckin
-		if err := rows.Scan(&p.goal, &p.due); err != nil {
+		if err := rows.Scan(&p.goal, &p.due, &p.reportAt, &p.armed); err != nil {
 			return nil, err
 		}
 		all = append(all, p)
@@ -324,7 +369,7 @@ func claimWatchmanCheckin(ctx context.Context, tx *sql.Tx, g watchmanCheckinRow,
 		}
 		g.due = sql.NullString{}
 		if interval > 0 {
-			g.due = sql.NullString{String: wmTime(now.Add(interval)), Valid: true}
+			g.due = sql.NullString{String: wmTime(now.Add(min(watchmanFirstCheckin, interval))), Valid: true}
 		}
 		// The ask id stays only while that ask is open: an answer given
 		// before the new hand-over must not bring its first check-in forward.
@@ -379,6 +424,65 @@ func (db *DB) endWatchmanCheckin(ctx context.Context, query string, c WatchmanCh
 	args = append(args, c.TargetID, wmTime(c.Slot), wmTime(c.Lease))
 	if _, err := db.ExecContext(ctx, query, args...); err != nil {
 		return fmt.Errorf("ending the check-in of goal %d: %w", c.TargetID, err)
+	}
+	return nil
+}
+
+// WatchmanCheckinDigest is the digest of what goal targetID's last check-in
+// read; "" = none stored yet, sql.ErrNoRows = no such goal.
+func (db *DB) WatchmanCheckinDigest(ctx context.Context, targetID int64) (string, error) {
+	var digest string
+	if err := db.QueryRowContext(ctx, `SELECT checkin_digest FROM watchman_goals WHERE target_id = ?`, targetID).Scan(&digest); err != nil {
+		return "", fmt.Errorf("reading the check-in digest of goal %d: %w", targetID, err)
+	}
+	return digest, nil
+}
+
+// SetWatchmanCheckinDigest stores the digest of claim c's slot, while c still
+// holds it: call it before the write that ends the claim. It is the only
+// writer of checkin_digest, so two writers are two runs of one slot: the one
+// that holds the lease wins, and a run that lost it changes nothing (no
+// error, as with the claim's other writes).
+func (db *DB) SetWatchmanCheckinDigest(ctx context.Context, c WatchmanCheckinClaim, digest string) error {
+	return db.endWatchmanCheckin(ctx, `UPDATE watchman_goals SET checkin_digest = ?
+		WHERE target_id = ? AND checkin_slot = ? AND checkin_due_at = ?`, c, digest)
+}
+
+// WatchmanCheckinPRSeen is the last PR line read of each armed session of goal
+// targetID that had a PR, and the stored text itself, which
+// SetWatchmanCheckinPRSeen takes back. A text that does not parse is an empty
+// map: the lines are only a memory, and the next write replaces it.
+func (db *DB) WatchmanCheckinPRSeen(ctx context.Context, targetID int64) (seen map[int64]string, stored string, err error) {
+	if err := db.QueryRowContext(ctx, `SELECT checkin_pr_seen FROM watchman_goals WHERE target_id = ?`, targetID).Scan(&stored); err != nil {
+		return nil, "", fmt.Errorf("reading the PR lines of goal %d: %w", targetID, err)
+	}
+	if stored == "" || json.Unmarshal([]byte(stored), &seen) != nil || seen == nil {
+		seen = map[int64]string{}
+	}
+	return seen, stored, nil
+}
+
+// SetWatchmanCheckinPRSeen replaces the PR lines read as stored with seen. The
+// digest of a goal's slot is the only writer of checkin_pr_seen. It holds no
+// lease here (the lines are a reading, not the slot's result), so a run that
+// outlived its lease can meet the one that took the slot over: the first to
+// write wins, and the other's reading is dropped without an error. The next
+// digest reads the PRs again, so the worst of it is one turn too many.
+func (db *DB) SetWatchmanCheckinPRSeen(ctx context.Context, targetID int64, stored string, seen map[int64]string) error {
+	next := ""
+	if len(seen) > 0 {
+		raw, err := json.Marshal(seen)
+		if err != nil {
+			return fmt.Errorf("storing the PR lines of goal %d: %w", targetID, err)
+		}
+		next = string(raw)
+	}
+	if next == stored {
+		return nil
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE watchman_goals SET checkin_pr_seen = ? WHERE target_id = ? AND checkin_pr_seen = ?`,
+		next, targetID, stored); err != nil {
+		return fmt.Errorf("storing the PR lines of goal %d: %w", targetID, err)
 	}
 	return nil
 }

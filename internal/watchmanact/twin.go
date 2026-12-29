@@ -101,11 +101,11 @@ type TwinDeps struct {
 	// Feed reads the last n lines of a session's chat feed for a restart's
 	// brief; nil or an error leaves the brief without them.
 	Feed func(ctx context.Context, sessionID int64, n int) ([]string, error)
-	// LiveForTarget is a live session, armed or not, bound to the target or
-	// anywhere in its subtree, other than except (the session a restart
-	// replaces) — the start path keeps one per target (TargetLive); nil =
-	// none is live.
-	LiveForTarget func(ctx context.Context, targetID, except int64) (sessionID int64, ok bool, err error)
+	// LiveForTarget are the live sessions, armed or not, bound to root or
+	// anywhere in its subtree, sub-sessions left out, other than except (the
+	// session a restart replaces) — the start path keeps at most
+	// parallel_sessions per armed target (TargetLive); nil = none is live.
+	LiveForTarget func(ctx context.Context, root, except int64) ([]int64, error)
 	// Wake asks the caller for another pass (non-blocking; nil = none): a
 	// decision ended, so a slot is free for an item left queued, or an item
 	// put back with a not_before has come due.

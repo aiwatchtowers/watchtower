@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -429,4 +430,35 @@ func TestMissingWatchmanReviews(t *testing.T) {
 	putProjectSetting(t, d, wb, "review_design", "me", time.Now())
 	putProjectSetting(t, d, wb, "review_plan", "watchman", time.Now())
 	assert.Empty(t, missing())
+}
+
+// How many live sessions one goal may have: 3 without a row, the stored value
+// after it, and the strictest (1) for a value nobody can store.
+func TestWatchmanProjectSetting_ParallelSessions(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	read := func() int {
+		t.Helper()
+		n, err := d.WatchmanParallelSessions(context.Background(), d, wb)
+		require.NoError(t, err)
+		return n
+	}
+	assert.Equal(t, []string{"1", "2", "3", "4", "5", "6"}, WatchmanProjectSettingKeys["parallel_sessions"])
+	assert.Equal(t, 3, read())
+	assert.Equal(t, WatchmanSetting{Value: "3", Source: "default"}, effective(t, d, wb).Values["parallel_sessions"])
+	for i, v := range []string{"1", "2", "3", "4", "5", "6"} {
+		_, err := SetWatchmanProjectSetting(d, wb, "parallel_sessions", v, time.Now())
+		require.NoError(t, err)
+		assert.Equal(t, i+1, read())
+	}
+	for _, v := range []string{"0", "7", "x"} {
+		_, err := SetWatchmanProjectSetting(d, wb, "parallel_sessions", v, time.Now())
+		require.Error(t, err, v)
+	}
+	assert.Equal(t, 6, read(), "a refused value is not stored")
+	putProjectSetting(t, d, wb, "parallel_sessions", "40", time.Now())
+	assert.Equal(t, 1, read(), "a garbled value is the strictest")
+	n, err := d.WatchmanParallelSessions(context.Background(), d, 0)
+	require.NoError(t, err)
+	assert.Equal(t, 3, n, "a target with no workbench has the default")
 }

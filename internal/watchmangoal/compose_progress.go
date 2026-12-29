@@ -50,6 +50,7 @@ type taskData struct {
 func (data *goalData) addProgress(p Progress, working map[int64]bool, loc *time.Location) {
 	data.Progress = &progressData{CriteriaMet: p.Met, CriteriaTotal: p.Total, TasksMerged: p.Merged, TasksTotal: p.Tasks,
 		Running: p.Running, RoundsToday: p.RoundsToday, Decisions: p.Decisions, Corrections: p.Corrections}
+	data.allTasks = p.Items
 	for _, it := range p.Items {
 		data.Tasks = append(data.Tasks, chatTask(it, working[it.SessionID]))
 	}
@@ -104,6 +105,9 @@ func (data *goalData) addNow(ctx context.Context, activity ActivityFunc, onTarge
 // the agent's: never Text, and redacted before it is cut, because half a
 // secret may not match.
 func (a Activity) forPrompt() string {
+	if a.Last {
+		return "last: " + line(watchman.Redact(a.Tool))
+	}
 	return cmp.Or(line(watchman.Redact(a.Detail)), line(watchman.Redact(a.Tool)))
 }
 

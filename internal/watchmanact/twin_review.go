@@ -609,9 +609,9 @@ func (t *Twin) goalNotMet(ctx context.Context, targetID int64) string {
 		if c.Verdict != "not_met" {
 			continue
 		}
-		b.WriteString("\n- " + oneLine(c.Text, judgeTextMax))
+		b.WriteString("\n- " + watchman.OneLine(c.Text, judgeTextMax))
 		if c.Why != "" {
-			b.WriteString(": " + oneLine(c.Why, judgeTextMax))
+			b.WriteString(": " + watchman.OneLine(c.Why, judgeTextMax))
 		}
 	}
 	if b.Len() == 0 {
@@ -1120,7 +1120,7 @@ func GitRead(ctx context.Context, dir, name string, args ...string) ([]byte, err
 	}
 	var env []string
 	if slices.Contains(args, "merge-tree") {
-		env = []string{"GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL="}
+		env = gitbin.NoLazyFetchEnv()
 	}
 	out, stderr, err := gitbin.ExecEnv(ctx, dir, env, nil, bin, gitbin.ReadArgs(args...)...)
 	if err != nil {

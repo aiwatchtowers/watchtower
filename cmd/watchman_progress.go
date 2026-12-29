@@ -85,24 +85,34 @@ func runWatchmanProgress(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
-// sessionActivity reads what a session's agent does at the moment: the open
-// tool call of its current conversation. It is a hint, never a failure: empty
-// when there is none, and the class of an error other than "not found" goes to
-// errOut, never its text (FILES-01).
+// sessionActivity reads what a session's agent does at the moment in its
+// current conversation: the open tool call; in a turn without one, the last
+// completed call, else "thinking"; nothing once the turn ended. It is a hint,
+// never a failure: empty when it cannot be read, and the class of an error
+// other than "not found" goes to errOut, never its text (FILES-01).
 func sessionActivity(database *db.DB, errOut io.Writer) watchmangoal.ActivityFunc {
 	return func(ctx context.Context, sessionID int64) watchmangoal.Activity {
-		action, err := sessionCurrentAction(ctx, database, sessionID)
+		live, err := sessionCurrentAction(ctx, database, sessionID)
 		if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, db.ErrTerminalSessionNotFound) {
 			fmt.Fprintf(errOut, "watchtower: activity of session %d: %s\n", sessionID, diagnostics.ErrorClass(err.Error()))
 		}
-		if action == nil {
+		summary := func(a *sessionfeed.LiveAction) string { return cmp.Or(strings.TrimSpace(a.Summary), a.Tool) }
+		switch {
+		case live == nil || !live.TurnActive:
 			return watchmangoal.Activity{}
+		case live.Current != nil:
+			return watchmangoal.Activity{Text: summary(live.Current), Tool: live.Current.Tool, Detail: live.Current.Detail}
+		case live.Latest != nil:
+			return watchmangoal.Activity{Text: "last: " + summary(live.Latest), Tool: live.Latest.Tool, Last: true}
 		}
-		return watchmangoal.Activity{Text: cmp.Or(strings.TrimSpace(action.Summary), action.Tool), Tool: action.Tool, Detail: action.Detail}
+		// As the tool too: a prompt and the phone never get Text.
+		return watchmangoal.Activity{Text: "thinking", Tool: "thinking"}
 	}
 }
 
-func sessionCurrentAction(ctx context.Context, database *db.DB, sessionID int64) (*sessionfeed.LiveAction, error) {
+// sessionCurrentAction is the live state of the session's current
+// conversation, nil when it has no transcript.
+func sessionCurrentAction(ctx context.Context, database *db.DB, sessionID int64) (*sessionfeed.Live, error) {
 	sess, err := sessionagent.LoadSession(database, sessionID)
 	if err != nil {
 		return nil, err
@@ -126,11 +136,7 @@ func sessionCurrentAction(ctx context.Context, database *db.DB, sessionID int64)
 	if i < 0 || convs[i].Path == "" {
 		return nil, nil
 	}
-	live, err := sessionfeed.LiveOf(convs[i], false, time.Now())
-	if err != nil {
-		return nil, err
-	}
-	return live.Current, nil
+	return sessionfeed.LiveOf(convs[i], false, time.Now())
 }
 
 func loadWatchmanProgress(cmd *cobra.Command) (*watchmangoal.Progress, error) {

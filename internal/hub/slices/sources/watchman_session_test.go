@@ -203,6 +203,24 @@ func TestWatchmanSessionSlice_GoalOfTheArmedAncestor(t *testing.T) {
 	}
 }
 
+// A session handed over by its own row keeps the goal, its progress included,
+// after it moves to a task under it.
+func TestWatchmanSessionSlice_OwnRowKeepsTheGoalAfterAMove(t *testing.T) {
+	r := newWatchmanRig(t)
+	root := insertTarget(t, r.d, r.bench, targetSeed{})
+	exec(t, r.d, `UPDATE targets SET parent_id = ? WHERE id = ?`, root, r.target)
+	if _, err := watchmangoal.Set(context.Background(), r.d, watchmangoal.SetRequest{
+		TargetID: root, Goal: "Ship the release", Criteria: []string{"Tagged"}, By: "owner_ui",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.arm("session", r.session, armedAt, "desktop")
+	p := r.record()
+	if p.Goal == nil || p.Goal.TargetID != root || p.TargetID != r.target || p.Progress == nil || p.Progress.TargetID != root {
+		t.Fatalf("handed over on a task of the goal: target %d, goal %+v, progress %+v", p.TargetID, p.Goal, p.Progress)
+	}
+}
+
 // Two sessions under one armed goal share its progress timeline, but each
 // "Journal for this session" holds only that session's own Watchman items,
 // capped per session: a busier sibling never pushes them out.
@@ -401,27 +419,50 @@ func TestWatchmanSessionSlice_Merging(t *testing.T) {
 	}
 }
 
-// The record carries the effective check-in interval: the default 2h until
+// The record carries the effective check-in interval: the default 30m until
 // the project saves its own.
 func TestWatchmanSessionSlice_CheckinEvery(t *testing.T) {
 	r := newWatchmanRig(t)
-	if got := r.record().CheckinEvery; got != "2h" {
+	if got := r.record().CheckinEvery; got != "30m" {
 		t.Errorf("default check-in %q", got)
 	}
+	for _, every := range []string{"1h", "15m", "30m"} {
+		r.changed("watchman_project_settings", func() {
+			if _, err := db.SetWatchmanProjectSetting(r.d, r.bench, "checkin_every", every, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if got := r.record().CheckinEvery; got != every {
+			t.Errorf("saved check-in %q, want %q", got, every)
+		}
+		items, err := r.src.Items(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(items[0].Payload), `"checkin_every":"`+every+`"`) {
+			t.Errorf("%s lacks checkin_every %s", items[0].Payload, every)
+		}
+	}
+}
+
+// The record carries how many sessions run at once per goal: the default 3
+// until the project saves its own.
+func TestWatchmanSessionSlice_ParallelSessions(t *testing.T) {
+	r := newWatchmanRig(t)
+	if got := r.record().ParallelSessions; got != "3" {
+		t.Errorf("default parallel sessions %q", got)
+	}
 	r.changed("watchman_project_settings", func() {
-		if _, err := db.SetWatchmanProjectSetting(r.d, r.bench, "checkin_every", "1h", time.Now()); err != nil {
+		if _, err := db.SetWatchmanProjectSetting(r.d, r.bench, "parallel_sessions", "5", time.Now()); err != nil {
 			t.Fatal(err)
 		}
 	})
-	if got := r.record().CheckinEvery; got != "1h" {
-		t.Errorf("saved check-in %q", got)
-	}
 	items, err := r.src.Items(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(items[0].Payload), `"checkin_every":"1h"`) {
-		t.Errorf("%s lacks checkin_every", items[0].Payload)
+	if !strings.Contains(string(items[0].Payload), `"parallel_sessions":"5"`) {
+		t.Errorf("%s lacks parallel_sessions", items[0].Payload)
 	}
 }
 

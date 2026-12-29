@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -102,7 +103,10 @@ type HandOverRequest struct {
 type HandOverResult struct {
 	TargetID      int64
 	TargetCreated bool
-	Goal          Goal
+	// Adopted: the session's own top-level targets moved under a created
+	// target, by id. Take back leaves them there.
+	Adopted []int64
+	Goal    Goal
 	// TurnedOn: the first hand-over of the workbench. The caller wakes the
 	// learner when Watchman is set.
 	TurnedOn TurnedOn
@@ -110,7 +114,11 @@ type HandOverResult struct {
 	// ArmedAt is that row's armed_at after the write (a re-arm keeps it).
 	ArmingInserted bool
 	ArmedAt        time.Time
-	Sync           SyncResult
+	// New: this call handed the session over: it made the arming row, and no
+	// arming covered the session before. Told: the session's message with the
+	// goal was queued then.
+	New, Told bool
+	Sync      SyncResult
 }
 
 // TakeBackResult is the arming row that was removed.
@@ -259,12 +267,15 @@ func (r HandOverRequest) reviewsByKey() (map[string]string, error) {
 
 // HandOver writes the goal, the instruction, the project's merge setting,
 // its missing review choices and the arming row in one transaction, then
-// runs the arming effects. An armed session keeps its arming row and gets
-// the goal; the review choices are neither asked for nor stored then. The first hand-over
-// of a workbench turns Watchman and Agent analytics on there in the same
-// transaction. The preparation may take long: a session that was armed when
-// it began and was taken back since is ErrTakenBack, whoever did it;
-// OnlyArmed also refuses one taken back before.
+// runs the arming effects. A session no arming covered before also gets a
+// line in the goal chat, in the same transaction, and after the commit the
+// list of the goal's tasks there (WriteUnderControl) and a message. An armed
+// session keeps its arming row and gets the goal; the review choices are
+// neither asked for nor stored then. The first hand-over of a workbench turns
+// Watchman and Agent analytics on there in the same transaction. The
+// preparation may take long: a session that was armed when it began and was
+// taken back since is ErrTakenBack, whoever did it; OnlyArmed also refuses one
+// taken back before.
 func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult, error) {
 	if err := r.Validate(); err != nil {
 		return HandOverResult{}, err
@@ -278,10 +289,11 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 		return HandOverResult{}, err
 	}
 	armed, wasArmed := armings[r.SessionID]
-	workbench, plan, err := deps.planSession(ctx, r.SessionID)
+	planned, err := deps.planSession(ctx, r.SessionID)
 	if err != nil {
 		return HandOverResult{}, err
 	}
+	title := noteText(planned.title)
 	by := origins[r.Origin]
 	var res HandOverResult
 	res.Sync, err = deps.write(ctx, func(tx *sql.Tx) error {
@@ -290,7 +302,7 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 		if err != nil {
 			return err
 		}
-		if s.workbench != workbench {
+		if s.workbench != planned.workbench {
 			return ErrStale // moved since the plan
 		}
 		if r.OnlyArmed {
@@ -312,10 +324,10 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 				return err
 			}
 		}
-		if res.TurnedOn, err = plan.WriteTx(tx, now); err != nil {
+		if res.TurnedOn, err = planned.turnOn.WriteTx(tx, now); err != nil {
 			return err
 		}
-		if res.TargetID, res.TargetCreated, err = handOverTarget(deps.DB, tx, s, r); err != nil {
+		if res.TargetID, res.TargetCreated, res.Adopted, err = handOverTarget(deps.DB, tx, s, r); err != nil {
 			return err
 		}
 		if res.Goal, err = SetTx(tx, SetRequest{TargetID: res.TargetID, Goal: r.Goal, Criteria: r.Criteria, By: by.updatedBy,
@@ -330,14 +342,13 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 		// A new hand-over, whoever asks for it, needs the owner's review
 		// choices. Covered when it began is not enough: the session's target
 		// may have left the armed subtree since, so the coverage is read
-		// again here.
-		covered := false
-		if wasArmed {
-			if covered, err = stillCovered(ctx, tx, r.SessionID); err != nil {
-				return err
-			}
+		// again here. One armed only since still needs the choices,
+		// but Watchman has the session, so it is not New.
+		covered, err := stillCovered(ctx, tx, r.SessionID)
+		if err != nil {
+			return err
 		}
-		if !covered && !r.OnlyArmed {
+		if !(wasArmed && covered) && !r.OnlyArmed {
 			// Who merges first: the hand-over sheet asks it first.
 			if err := mergeChosen(tx, s.workbench, nil); err != nil {
 				return err
@@ -349,11 +360,26 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 		if res.ArmingInserted, err = db.ArmWatchmanSetTx(tx, []db.WatchmanArming{{Scope: "session", RefID: r.SessionID, ArmedAt: now, ArmedBy: by.armedBy}}, r.Instruction); err != nil {
 			return err
 		}
-		res.ArmedAt, err = ownArmedAt(tx, r.SessionID)
-		return err
+		if res.ArmedAt, err = ownArmedAt(tx, r.SessionID); err != nil {
+			return err
+		}
+		if res.New = res.ArmingInserted && !covered; !res.New {
+			return nil
+		}
+		return writeHandoverLine(tx, res.TargetID, handoverLine(title, len(res.Goal.Criteria)), res.ArmedAt)
 	})
 	if err != nil {
 		return HandOverResult{}, err
+	}
+	if res.New {
+		// As the effects: a caller that went away does not lose these.
+		// The hand-over stands without the list of tasks. A process death here
+		// loses the line: the start turn writes it again, and a goal whose start
+		// is done gets none until its set of tasks changes.
+		if err := WriteUnderControl(context.WithoutCancel(ctx), deps.DB, res.TargetID); err != nil {
+			log.Printf("watchman: listing the tasks under goal #%d: %v", res.TargetID, err)
+		}
+		res.Told = deps.tellSession(context.WithoutCancel(ctx), planned.workbench, r.SessionID, res.TargetID)
 	}
 	return res, nil
 }
@@ -455,18 +481,35 @@ func stillArmed(tx *sql.Tx, sessionID int64, a db.WatchmanSessionArming) error {
 }
 
 // handOverTarget is the target the goal goes on; the session is bound to it.
-func handOverTarget(d *db.DB, tx *sql.Tx, s session, r HandOverRequest) (id int64, created bool, err error) {
+// One made here takes the session's own top-level targets under it (adopted),
+// so the goal shows the work the session already has.
+func handOverTarget(d *db.DB, tx *sql.Tx, s session, r HandOverRequest) (id int64, created bool, adopted []int64, err error) {
 	if r.TargetID != s.target.Int64 { // an unbound session reads as 0
-		return 0, false, ErrStale
+		return 0, false, nil, ErrStale
 	}
 	if s.target.Valid {
-		return s.target.Int64, false, nil
+		return s.target.Int64, false, nil, nil
+	}
+	// Read before the new target exists: the binding below links it to the
+	// session with a status, which would make it one of its own.
+	adopted, err = db.SessionAdoptableTargetsTx(tx, r.SessionID, s.workbench)
+	if err != nil {
+		return 0, false, nil, err
 	}
 	ids, err := d.CreateWorkbenchTargetsTx(tx, s.workbench, db.ActorOwner, []db.WorkbenchTargetInput{{Title: strings.TrimSpace(r.Goal), FolderID: s.folderID}})
 	if err != nil {
-		return 0, false, fmt.Errorf("making a target from the goal: %w", err)
+		return 0, false, nil, fmt.Errorf("making a target from the goal: %w", err)
 	}
-	return ids[0], true, db.SetSessionTargetTx(tx, r.SessionID, sql.NullInt64{Int64: ids[0], Valid: true})
+	goal := sql.NullInt64{Int64: ids[0], Valid: true}
+	if err := db.SetSessionTargetTx(tx, r.SessionID, goal); err != nil {
+		return 0, false, nil, err
+	}
+	for _, own := range adopted {
+		if err := d.MoveWorkbenchTargetTx(tx, s.workbench, own, goal); err != nil {
+			return 0, false, nil, fmt.Errorf("moving target %d under the goal: %w", own, err)
+		}
+	}
+	return ids[0], true, adopted, nil
 }
 
 // Querier is a *db.DB or a *sql.Tx.
