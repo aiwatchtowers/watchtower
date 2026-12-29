@@ -21,7 +21,7 @@ changed: Learning moved from Settings to the workbench's own **Project setup**.
 
 Watchman reads your decisions in one workbench: answered asks, your comments and verdicts in diff and spec reviews, permission prompts you allowed or denied, your lines to agents (needs **Agent analytics**; Start learning turns it on), your commits (by the folder's git email) and merged pull requests. Automations, dismissed asks and others' commits are left out; secrets blanked.
 
-Each decision is one of eight categories: design, scope, UX text, tests, code review, document review, permission and finish. A light AI model labels them, so learning costs tokens; one it cannot place is dropped.
+Each decision is one of eight categories: design, scope, UX text, tests, code review, document review, permission and finish. A light AI model labels the rest, so learning costs tokens; one it cannot place is dropped.
 
 Weekly, the daemon turns recent decisions into rules per category and finds your sleep window: your usual quiet stretch between 20:00 and 12:00 over 28 days (seven active days needed).
 
@@ -55,7 +55,7 @@ replaces: [watchman-settings-editing]
 changed: Rules and limits moved from Settings to the workbench's own **Project setup**.
 -->
 
-In **Project setup**, under **Learned rules**, **Edit** opens a category's rules (one per line, at most 20); **Save** pins them until **Unpin**. **Limits, all projects** lists the limits you added, with **Remove**; built-in ones stay.
+In **Project setup**, under **Learned rules**, **Edit** opens a category's rules (one per line, at most 20); **Save** pins them against the weekly rebuild until **Unpin**. **Limits, all projects** lists the limits you added, with **Remove**; built-in ones stay.
 
 In a terminal, with `--workbench N` (the workbench id): `watchtower watchman learn` estimates (`--start` begins), `profile` shows what it learned (`profile set` sets the sleep window), `backtest` prints verdicts and cost (`--force` before learning ends), and `limits list|add|remove` manages your limits (`limits add --kind command --pattern "terraform apply"`, or `--kind tool`; a match waits for you). From an AI agent's session, `learn --start`, `backtest`, `profile set|unpin`, `limits add|remove`, `settings set`, `instruct`, `merged`, `guard allow|deny|retry`, `block`, `arm` (not `arm --check`) and `disarm` are refused.
 
@@ -74,9 +74,9 @@ changed: A hand-over now takes a goal and a **Done when** list, and Watchman's o
 
 **Watchman** on a session's strip hands it over (a shield in a split), on a target's panel every session under it, later ones too, and **Hand all running sessions to Watchman** in the menu bar all with a goal, merging and approvers chosen. Until **Take back**, Watchman answers their asks, spec reviews and Claude Code permission prompts (not reviews with questions) and reviews a session's changes before it may finish, at the Mac or away. The strip reads "Watchman · since 01:40" ("learning 42%" at first); with a goal, the [Watchman view](watchman-view.md) replaces the terminal.
 
-The sheet drafts the goal and **Done when** list for you to edit. **Hand over** needs the goal and one line, and asks [who approves](#who-approves) and who merges if the project never chose. An optional instruction works within its limits. The armed button's menu edits them (**Goal and criteria…**, **Instruction…**). On "Changed elsewhere", **Reload** shows the newer goal.
+The sheet drafts the goal and **Done when** list for you to edit. **Hand over** needs the goal and one line, and asks [who approves](#who-approves) and who merges if the project never chose. An optional instruction works within its limits. The armed button's menu edits them (**Goal and criteria…**, **Instruction…**). On "Changed elsewhere", **Reload** shows the newer goal instead of your text.
 
-The view's chat shows **Handed over**; a running session is told the goal. New targets go under it; a session with no target also brings the open top-level ones it set a status on, unless they hold a goal or another session's work, and they stay there after **Take back**. The chat then logs commands, task statuses and sessions finished, failed or waiting; **now** shows the current or last action.
+The chat shows **Handed over**; a running session is told the goal. Targets it then creates go under it; a session with no target also brings the open top-level ones it set a status on, unless one holds a goal or others' work; **Take back** leaves them there. It logs commands, task statuses and sessions finished, failed or waiting; **now** shows its latest action.
 
 A stopped agent is nudged after 3 minutes, at most three times, then waits for you or is [restarted once](watchman-finish.md).
 
@@ -99,16 +99,18 @@ Per project, a design, spec or plan review goes to you (your asks) or Watchman: 
 
 ### Get progress reports
 <!-- learn
-id: watchman-progress-report
+id: watchman-first-report
 title: Get a progress report from Watchman
-text: While a session is handed over, Watchman reports in its chat every two hours; change it under **Progress report**.
+text: Watchman reports on a handed-over session in about 5 minutes, then every two hours; see **Progress report**.
 area: development
 level: power
 kind: feature
-since: 0.33.0
+since: next
+replaces: [watchman-progress-report]
+changed: The first report now comes about 5 minutes after the hand-over.
 -->
 
-A handed-over session gets a progress report in its Watchman view (Mac) and session screen (iPhone): what moved, what is stuck, what it did. It comes 5 minutes after a goal's hand-over (later sessions keep the schedule), then every two hours; change or turn it off under **Progress report** in **Project Setup…** (Mac, iPhone) or with `watchtower watchman settings set --workbench N --key checkin_every --value 4h`. A report never acts on a session: changes are cards you approve. If it needs you, it asks; your answer brings the next report sooner. Away, your phone gets one notification per report ([iPhone alerts](iphone-alerts.md)). Reports stop at a reached goal or Take back.
+A handed-over session gets a progress report in its Watchman view (Mac) and session screen (iPhone): what moved, what is stuck, what it did. It comes about 5 minutes after a goal's hand-over (not per later session), then every two hours; change or turn it off under **Progress report** in **Project Setup…** (Mac, iPhone) or with `watchtower watchman settings set --workbench N --key checkin_every --value 4h`. A report never acts on a session: changes are cards you approve. If it needs you, it asks; your answer brings the next report sooner. Away, your phone gets one notification per report ([iPhone alerts](iphone-alerts.md)). Reports stop at a reached goal or Take back.
 
 ### Read the night's journal
 <!-- learn

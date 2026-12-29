@@ -203,7 +203,7 @@ Docs in the same change: `docs/features/watchman.md` (hand-over, check-in, write
 - A session that was bound to a target before the hand-over keeps the goal on that target; its tasks appear when the agent makes sub-targets (1.5 tells it to).
 - Adopted targets are not moved back by Take back or a reached goal (D7).
 - A session may bind itself outside its goal (D6); Watchman's view then stops showing that work until the target is moved under the goal.
-- Decisions made before this change are not written into the chat afterwards; a goal with no command line yet looks back 15 minutes at most, never before its hand-over.
+- A goal with no command line yet looks back 15 minutes at most, never before its hand-over.
 - No line for a commit or a push: a long coding stretch with no board change shows in the "now" line and in the timed report only.
 - Lines come up to 60 s after the event; a session's stop that ended before the pass saw it gets no line.
 - The message of 1.5 can be lost (a crash right after the hand-over); it is not retried. A session with no live run gets none; it reads the text in its brief.
