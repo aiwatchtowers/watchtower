@@ -214,6 +214,11 @@ public final class ChatComposerModel {
     /// A Send applied after the shell left the chat (the field, and so the kept draft, still held it): what it sent,
     /// with its key, so the shell takes exactly that out of the kept draft.
     @ObservationIgnored public var onLateApplied: ((ChatComposerDraft) -> Void)?
+    /// A turn of this composer started, its Send's or a queued message's: the client key it went under. The shell knows
+    /// by it which message in the feed is the question it asked (`ask`).
+    @ObservationIgnored public var onTurnStarted: ((String, ChatTurnStarted) -> Void)?
+    /// Callers of `sendSettled`.
+    @ObservationIgnored private var sendWaiters: [CheckedContinuation<Void, Never>] = []
 
     /// A reply the queue waits on: by id when known (the running reply, a queued turn's echo), else the newest reply
     /// after `after` (a turn whose reply row is not in the feed yet).
@@ -326,10 +331,7 @@ public final class ChatComposerModel {
             return false
         }
         isSending = true
-        defer {
-            isSending = false
-            checkQueue()
-        }
+        defer { endSend() }
         let importRefusal = await waitForImports()
         let sentDraft = draft
         let sentQuotes = quotes
@@ -337,44 +339,7 @@ public final class ChatComposerModel {
         let content = currentContent()
         let clientKey = unanswered?.content == content ? unanswered?.key ?? UUID().uuidString : UUID().uuidString
         let text = sendText ?? ""
-        // A client that creates the chat with its first turn sends conversation 0 (the send is kept from the start),
-        // unless a creation is already in flight: the send then goes into that chat.
-        let createsOnTurn = conversation.conversationID == nil && creating == nil && client.createsConversationOnTurn
-        let conversationID: Int64
-        if createsOnTurn {
-            conversationID = 0
-        } else {
-            guard let id = await ensureConversation() else { return false }
-            conversationID = id
-        }
-        let request = Self.turnRequest(conversationID: conversationID, content: content, text: text, routing: routing,
-                                       screenContext: screenContext, clientKey: clientKey,
-                                       projectID: createsOnTurn ? projectID : nil)
-        unanswered = (clientKey, content)
-        inFlightKey = clientKey
-        conversation.countOwnSend()
-        // An edit's message is in the feed already.
-        if editing == nil { startProvisional(clientKey: clientKey, text: text, content: content) }
-        // A turn that creates the chat is the creation in flight: a prewarm or an attach meanwhile gets its chat.
-        let created = createsOnTurn ? AsyncStream.makeStream(of: Int64?.self) : nil
-        if let created {
-            creationFailure = nil
-            creating = Task {
-                for await id in created.stream { return id }
-                return nil
-            }
-        }
-        let echo = await conversation.sendTurn(request)
-        inFlightKey = nil
-        if case .applied(.turn(let started))? = echo, let newID = started.conversationID, conversation.conversationID == nil {
-            conversation.adopt(newID)
-        }
-        if let created {
-            created.continuation.yield(conversation.conversationID)
-            created.continuation.finish()
-            creating = nil
-        }
-        settleProvisional(echo, clientKey: clientKey)
+        let (echo, createsOnTurn) = await deliver(content, text: text, screenContext: screenContext, clientKey: clientKey)
         switch echo {
         case .applied?:
             if hasLeft {
@@ -401,6 +366,107 @@ public final class ChatComposerModel {
         case nil:
             return false
         }
+    }
+
+    /// Sends `text` as a message of its own; what the field holds stays as it is (a ready question pressed outside the
+    /// chat). It queues behind a running answer, as a Send does. One that does not go (the chat out of reach, refused)
+    /// joins the field, after the text there, and is never sent later by itself. `clientKey` names it for
+    /// `onTurnStarted`. Whether the engine applied it now.
+    @discardableResult
+    public func ask(_ text: String, screenContext: String? = nil, clientKey: String = UUID().uuidString) async -> Bool {
+        // Sent from the field as it is, it keeps its key: the same question, and never a second turn of one the engine
+        // did take.
+        let unsent = ChatComposerDraft(text: text, clientKey: clientKey)
+        guard conversation.reachability == .connected, !conversation.isGone, !isSending, !hasLeft, hold == nil,
+              ChatLimits.textFits(text) else {
+            append(unsent)
+            return false
+        }
+        let content = SentContent(draft: text, quotes: [], attachmentIDs: [], mentions: [], skill: nil, editing: nil)
+        if conversation.isTurnRunning || !queued.isEmpty, conversation.conversationID != nil {
+            if queued.isEmpty { awaited = runningReply() }
+            queued.append(ChatQueuedMessage(preview: text, content: content, attachments: [], text: text, routing: routing,
+                                            screenContext: screenContext, clientKey: clientKey, shellFiles: nil))
+            checkQueue()
+            return false
+        }
+        isSending = true
+        defer { endSend() }
+        let (echo, createsOnTurn) = await deliver(content, text: text, screenContext: screenContext, clientKey: clientKey,
+                                                  isAside: true)
+        if case .applied? = echo {
+            notice = nil
+            return true
+        }
+        if case let .refused(code, message)? = echo {
+            notice = ChatConversationModel.refusalLine(code: code, message: message)
+            if createsOnTurn { creationFailure = notice }
+        }
+        append(unsent)
+        if hasLeft { onLateReturn?(unsent) }
+        return false
+    }
+
+    /// Returns once the Send on its way (not a queued message's) was answered; at once with none.
+    public func sendSettled() async {
+        guard isSending else { return }
+        await withCheckedContinuation { sendWaiters.append($0) }
+    }
+
+    private func endSend() {
+        isSending = false
+        checkQueue()
+        let waiters = sendWaiters
+        sendWaiters = []
+        waiters.forEach { $0.resume() }
+    }
+
+    /// Sends one message, in the chat on screen or a new one, and shows its bubble meanwhile. The echo is nil when no
+    /// chat could be made or the screen stopped before an answer; the flag: the turn was to create the chat itself.
+    /// `isAside`: the message is not the field's (`ask`).
+    private func deliver(
+        _ content: SentContent, text: String, screenContext: String?, clientKey: String, isAside: Bool = false
+    ) async -> (echo: ChatEcho?, createsOnTurn: Bool) {
+        // A client that creates the chat with its first turn sends conversation 0 (the send is kept from the start),
+        // unless a creation is already in flight: the send then goes into that chat.
+        let createsOnTurn = conversation.conversationID == nil && creating == nil && client.createsConversationOnTurn
+        let conversationID: Int64
+        if createsOnTurn {
+            conversationID = 0
+        } else {
+            guard let id = await ensureConversation() else { return (nil, false) }
+            conversationID = id
+        }
+        let request = Self.turnRequest(conversationID: conversationID, content: content, text: text, routing: routing,
+                                       screenContext: screenContext, clientKey: clientKey,
+                                       projectID: createsOnTurn ? projectID : nil)
+        if !isAside { unanswered = (clientKey, content) }
+        inFlightKey = clientKey
+        conversation.countOwnSend()
+        // An edit's message is in the feed already.
+        if content.editing == nil { startProvisional(clientKey: clientKey, text: text, content: content) }
+        // A turn that creates the chat is the creation in flight: a prewarm or an attach meanwhile gets its chat.
+        let created = createsOnTurn ? AsyncStream.makeStream(of: Int64?.self) : nil
+        if let created {
+            creationFailure = nil
+            creating = Task {
+                for await id in created.stream { return id }
+                return nil
+            }
+        }
+        let echo = await conversation.sendTurn(request)
+        inFlightKey = nil
+        if case .applied(.turn(let started))? = echo, let newID = started.conversationID, conversation.conversationID == nil {
+            conversation.adopt(newID)
+        }
+        if let created {
+            created.continuation.yield(conversation.conversationID)
+            created.continuation.finish()
+            creating = nil
+        }
+        settleProvisional(echo, clientKey: clientKey)
+        if case .applied(.turn(let started))? = echo { onTurnStarted?(clientKey, started) }
+        return (echo, createsOnTurn)
     }
 
     /// The bubble of a send going now (a Send's or a queued head's); a send of files alone has no words to show, and
@@ -663,6 +729,7 @@ public final class ChatComposerModel {
         inFlightKey = nil
         isSending = false
         settleProvisional(echo, clientKey: clientKey)
+        if case .applied(.turn(let started))? = echo { onTurnStarted?(clientKey, started) }
         queued.removeAll { $0.id == head.id }
         var unsent = head
         unsent.isSending = false
@@ -745,7 +812,15 @@ public final class ChatComposerModel {
     /// Puts `kept` into the field ahead of what it holds (into an empty field: the field becomes `kept`); the field's
     /// own skill wins.
     public func absorb(_ kept: ChatComposerDraft) {
-        let merged = kept.followed(by: keptDraft)
+        fill(kept.followed(by: keptDraft))
+    }
+
+    /// Puts `added` into the field after what it holds.
+    public func append(_ added: ChatComposerDraft) {
+        fill(keptDraft.followed(by: added))
+    }
+
+    private func fill(_ merged: ChatComposerDraft) {
         draft = merged.text
         quotes = merged.quotes
         attachments = merged.attachments
