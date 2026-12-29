@@ -1,9 +1,11 @@
 import AppKit
+import Combine
 import SwiftUI
 
 /// The onboarding window while the connect run's browser shows beside the
 /// assistant (#3904): wide enough for a page, and as it was once the browser
-/// is gone. What the owner did to the window meanwhile stays.
+/// is gone, or the app: its next launch opens the window at the saved frame.
+/// What the owner did to the window meanwhile stays.
 @MainActor
 @Observable
 final class OnboardingBrowserWidth {
@@ -13,7 +15,11 @@ final class OnboardingBrowserWidth {
     /// The content's least width; nil while no browser shows.
     private(set) var minimum: CGFloat?
     @ObservationIgnored weak var window: NSWindow? {
-        didSet { if window !== oldValue, isShown { grow() } }
+        didSet {
+            guard window !== oldValue else { return }
+            listen()
+            if isShown { grow() }
+        }
     }
     @ObservationIgnored private var isShown = false
     /// What was done to the window: how it was, and how it is since.
@@ -21,7 +27,15 @@ final class OnboardingBrowserWidth {
     /// The part of the window's screen it may take; nil when it is on none.
     @ObservationIgnored private let visible: @MainActor (NSWindow) -> NSRect?
 
-    init(visible: @escaping @MainActor (NSWindow) -> NSRect? = { $0.screen?.visibleFrame }) {
+    /// Where the window's and the app's news come from.
+    @ObservationIgnored private let news: NotificationCenter
+    @ObservationIgnored private var listening: Set<AnyCancellable> = []
+
+    init(
+        news: NotificationCenter = .default,
+        visible: @escaping @MainActor (NSWindow) -> NSRect? = { $0.screen?.visibleFrame }
+    ) {
+        self.news = news
         self.visible = visible
     }
 
@@ -31,19 +45,56 @@ final class OnboardingBrowserWidth {
         if shown { grow() } else { restore() }
     }
 
-    private func grow() {
+    /// Both come on the main thread and take effect before the poster goes on: a
+    /// quit waits for nothing that is later.
+    private func listen() {
+        listening = []
+        guard let window else { return }
+        news.publisher(for: NSWindow.didChangeScreenNotification, object: window)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.screenChanged() } }
+            .store(in: &listening)
+        news.publisher(for: NSApplication.willTerminateNotification)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.quits() } }
+            .store(in: &listening)
+    }
+
+    /// The window saves its frame as it changes; the wide one is not for the next launch.
+    private func quits() {
+        guard isShown else { return }
+        set(shown: false)
+        guard let window, !window.frameAutosaveName.isEmpty else { return }
+        window.saveFrame(usingName: window.frameAutosaveName)
+    }
+
+    /// Another screen has room for another width. The window still goes back to the
+    /// width it had at first, where the owner moved it to; a width of his own stays.
+    private func screenChanged() {
+        guard isShown, let window else { return }
+        var former: NSRect?
+        if let change, window.frame.width == change.grown.width {
+            former = change.former
+            if window.frame.minX != change.grown.minX { former?.origin.x = window.frame.minX }
+        }
+        grow(from: former)
+    }
+
+    /// `former` is what the window goes back to; nil for how it is now.
+    private func grow(from former: NSRect? = nil) {
         let screen = window.flatMap(visible)
         let least = min(Self.needed, screen?.width ?? Self.needed)
         defer { minimum = least }
         guard let window, !window.styleMask.contains(.fullScreen) else { return }
-        let former = window.frame
-        let missing = least - window.contentRect(forFrameRect: former).width
-        guard missing > 0 else { return }
-        var frame = former
+        let current = window.frame
+        let missing = least - window.contentRect(forFrameRect: current).width
+        guard missing > 0 else {
+            change = former.map { ($0, current) }
+            return
+        }
+        var frame = current
         frame.size.width += missing
         if let screen { frame.origin.x = max(screen.minX, min(frame.minX, screen.maxX - frame.width)) }
         window.setFrame(frame, display: true)
-        change = (former, window.frame)
+        change = (former ?? current, window.frame)
     }
 
     private func restore() {

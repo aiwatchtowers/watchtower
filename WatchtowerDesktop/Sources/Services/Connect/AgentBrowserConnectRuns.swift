@@ -26,10 +26,10 @@ final class AgentBrowserConnectRuns: ConnectBrowserRuns {
         self.capture = capture
     }
 
-    func register(run: Int64, token: String) {
+    func register(run: Int64, token: String, agent: String) {
         guard let host = host() else { return }
         host.onConnectRunEnded = { [weak self] in self?.ended($0) }
-        host.registerConnectRun(run, token: token)
+        host.registerConnectRun(run, token: token, agent: agent)
     }
 
     func retire(run: Int64) { host()?.retireConnectRun(run) }

@@ -389,7 +389,7 @@ package final class ConnectAssistantSession {
         let number = Int64.random(in: 1..<(Int64(1) << 53))
         browserRun = number
         browsers.onEnded(run: number) { [weak self] in self?.browserEnded(number) }
-        browsers.register(run: number, token: token)
+        browsers.register(run: number, token: token, agent: harness.name)
         var outcome: ConnectGrantOutcome?
         do {
             let browsers = browsers

@@ -134,8 +134,8 @@ final class BrowserWorkspace {
     static func token(_ run: Int64) -> String { "tok-\(run)" }
 
     /// A client let in as connect run `run`, which `host` knows from here on.
-    func connectClient(_ run: Int64, on host: BrowserHost) async throws -> BrowserTestClient {
-        host.registerConnectRun(run, token: Self.token(run))
+    func connectClient(_ run: Int64, on host: BrowserHost, agent: String? = nil) async throws -> BrowserTestClient {
+        host.registerConnectRun(run, token: Self.token(run), agent: agent)
         return try await connectClient(run)
     }
 

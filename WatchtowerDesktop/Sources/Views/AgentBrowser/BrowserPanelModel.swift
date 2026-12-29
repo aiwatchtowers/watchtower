@@ -155,10 +155,11 @@ final class BrowserPanelModel {
     /// The run of this browser is over; giving it back closes it.
     var isRetired: Bool { wheel?.isRetired == true }
 
-    /// There is a page or a sign-in the owner does not see now.
+    /// There is a page or a sign-in the owner does not see now, or a browser kept
+    /// for him alone, which only he can close.
     var canShow: Bool {
         guard !isOpen, let browser else { return false }
-        return browser.facts.hasOpened || browser.signin?.state == .open
+        return browser.facts.hasOpened || browser.signin?.state == .open || isRetired
     }
 
     var grantLine: String? { grantLine(agent: Self.theAgent) }
@@ -221,9 +222,9 @@ final class BrowserPanelModel {
     }
 
     /// The owner's ✕ on a connect run's browser: it goes on out of sight, or
-    /// closes when no agent is left to use it.
+    /// closes when no agent is left to use it, under a secret card too.
     func dismiss() {
-        if isRetired { giveBack() } else { close() }
+        if let wheel, wheel.isRetired { wheel.discard() } else { close() }
     }
 
     /// Another tab of the same place is in front now.

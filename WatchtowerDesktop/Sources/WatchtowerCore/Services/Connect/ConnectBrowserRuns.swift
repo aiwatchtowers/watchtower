@@ -5,7 +5,8 @@ import Foundation
 /// verbs. A run's browser is known by its number, new for every run.
 package protocol ConnectBrowserRuns: AnyObject, Sendable {
     /// Announces the run and its token, before any process of the run starts.
-    @MainActor func register(run: Int64, token: String)
+    /// `agent` is what the browser's own pages call who works in it.
+    @MainActor func register(run: Int64, token: String, agent: String)
     /// The assistant gives the browser back; it stays open for the owner.
     @MainActor func retire(run: Int64)
     /// The run is over: its browser closes. `onEnded` is not called for it.

@@ -10,7 +10,8 @@ import os
 final class BrowserConnectRuns: Sendable {
     private enum State {
         /// `isSealed`: the owner does his step, whether the browser is there yet or not.
-        case live(token: [UInt8], isSealed: Bool)
+        /// `agent`: the name of who works in the browser.
+        case live(token: [UInt8], isSealed: Bool, agent: String?)
         case retired, ended
     }
 
@@ -20,14 +21,14 @@ final class BrowserConnectRuns: Sendable {
     /// when `token` is not the run's. An empty token is none: nothing is kept of the call,
     /// and the run's real token is still taken after it.
     @discardableResult
-    func register(_ run: Int64, token: String) -> Bool {
+    func register(_ run: Int64, token: String, agent: String? = nil) -> Bool {
         guard !token.isEmpty else { return false }
         return runs.withLock { runs in
             switch runs[run] {
             case nil:
-                runs[run] = .live(token: Array(token.utf8), isSealed: false)
+                runs[run] = .live(token: Array(token.utf8), isSealed: false, agent: agent)
                 return true
-            case .live(let known, _): return Self.isSame(known, Array(token.utf8))
+            case .live(let known, _, _): return Self.isSame(known, Array(token.utf8))
             case .retired, .ended: return false
             }
         }
@@ -38,15 +39,22 @@ final class BrowserConnectRuns: Sendable {
     @discardableResult
     func setSealed(_ run: Int64, _ isSealed: Bool) -> Bool {
         runs.withLock { runs in
-            guard case .live(let token, _) = runs[run] else { return false }
-            runs[run] = .live(token: token, isSealed: isSealed)
+            guard case let .live(token, _, agent) = runs[run] else { return false }
+            runs[run] = .live(token: token, isSealed: isSealed, agent: agent)
             return true
         }
     }
 
     func isSealed(_ run: Int64) -> Bool {
         runs.withLock { runs in
-            if case .live(_, let isSealed) = runs[run] { isSealed } else { false }
+            if case .live(_, let isSealed, _) = runs[run] { isSealed } else { false }
+        }
+    }
+
+    /// The name of who works for a live run; nil when none was given.
+    func agent(of run: Int64) -> String? {
+        runs.withLock { runs in
+            if case .live(_, _, let agent) = runs[run] { agent } else { nil }
         }
     }
 
@@ -65,7 +73,7 @@ final class BrowserConnectRuns: Sendable {
     /// Whether a client that says `token` speaks for a live run.
     func standing(of run: Int64, token: String?) -> Bool {
         let known: [UInt8]? = runs.withLock { runs in
-            if case .live(let token, _) = runs[run] { token } else { nil }
+            if case .live(let token, _, _) = runs[run] { token } else { nil }
         }
         guard let known, let token, !token.isEmpty else { return false }
         return Self.isSame(known, Array(token.utf8))
