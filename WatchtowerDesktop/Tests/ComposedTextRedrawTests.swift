@@ -57,6 +57,7 @@ final class ComposedTextRedrawTests: XCTestCase {
 
     /// The field measures itself on the turn after it is made, which must not
     /// end a phrase begun by then without the binding hearing of it.
+    /// `async` matters: only then is the measuring still to come when the phrase begins.
     func testMeasuringANewFieldKeepsAPhraseComposedInIt() async throws {
         let box = Box()
         let (window, _) = host(box, Self.comment)
@@ -188,29 +189,83 @@ final class ComposedTextRedrawTests: XCTestCase {
         }
     }
 
-    /// The page goes while its Intent has the keyboard: a late end of editing
-    /// must not save the empty text of a page that is gone.
-    func testAPageClosedFromTheIntentNeverEmptiesIt() async throws {
+    /// The page goes while its Intent has the keyboard: the words typed are
+    /// saved, never the empty text of a page that is gone.
+    func testAPageClosedFromTheIntentSavesIt() async throws {
         let page = try await intentPage()
         defer { page.close() }
+        try await typeAndLeave(page) { $0.rootView = AnyView(Text("Another page")) }
+        let intent = try await page.storedIntent()
+        XCTAssertEqual(intent, "Note milk")
+        XCTAssertNil(page.viewModel.errorMessage)
+    }
+
+    /// Another tab takes the field away with the keyboard still in it.
+    func testSwitchingTheTabFromTheIntentSavesIt() async throws {
+        let page = try await intentPage()
+        defer { page.close() }
+        try await typeAndLeave(page) { _ in try self.press("Links", in: page.window) }
+        let intent = try await page.storedIntent()
+        XCTAssertEqual(intent, "Note milk")
+    }
+
+    /// An Intent nobody typed into is not written as its page goes: it may
+    /// have been changed elsewhere meanwhile.
+    func testAPageLeftUntouchedKeepsANewerIntent() async throws {
+        let page = try await intentPage()
+        defer { page.close() }
+        let content = try XCTUnwrap(page.window.contentView as? NSHostingView<AnyView>)
+        _ = try await page.manager.dbPool.write { [id = page.target.id] in
+            try $0.execute(sql: "UPDATE targets SET intent = 'Newer' WHERE id = ?", arguments: [id])
+        }
+        content.rootView = AnyView(Text("Another page"))
+        settle(content)
+        await writesRun(page)
+        let intent = try await page.storedIntent()
+        XCTAssertEqual(intent, "Newer")
+    }
+
+    /// A deleted target's page goes the same way, and has nothing to save to.
+    func testADeletedTargetsPageSavesNoIntent() async throws {
+        let page = try await intentPage()
+        defer { page.close() }
+        try await typeAndLeave(page) { content in
+            _ = try await page.manager.dbPool.write { [id = page.target.id] in
+                try $0.execute(sql: "DELETE FROM targets WHERE id = ?", arguments: [id])
+            }
+            let deleted = await page.viewModel.deleteTarget(page.target)
+            XCTAssertTrue(deleted)
+            content.rootView = AnyView(Text("Another page"))
+        }
+        XCTAssertNil(page.viewModel.errorMessage)
+    }
+
+    /// Types " milk" into the Intent and runs `leave`, which takes the field
+    /// off the window. Returns once the writes this started have run.
+    private func typeAndLeave(_ page: IntentPage, _ leave: (NSHostingView<AnyView>) async throws -> Void) async throws {
         let content = try XCTUnwrap(page.window.contentView as? NSHostingView<AnyView>)
         let view = try composing(" milk", in: page.window) { $0.string == "Note" }
         view.insertText(" milk", replacementRange: NSRange(location: NSNotFound, length: 0))
         settle(content)
-        content.rootView = AnyView(Text("Another page"))
+        try await leave(content)
         XCTAssertTrue(turn(content) { view.window == nil })
-        settle(content)
-        // Whatever the end of editing queued has run, and so has its write.
+        await writesRun(page)
+    }
+
+    /// The end of editing runs on the next turn and starts its write in a task.
+    private func writesRun(_ page: IntentPage) async {
         await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        await Task { @MainActor in }.value
+        while page.viewModel.isWriting { await Task.yield() }
+        // The write's own caller, already queued on the main actor, still has to hear how it went.
         for _ in 0..<20 { await Task.yield() }
-        let intent = try await page.storedIntent()
-        XCTAssertTrue(["Note", "Note milk"].contains(intent), intent ?? "nil")
     }
 
     /// A target's page with the Intent "Note".
     private struct IntentPage {
         let window: NSWindow
         let target: Target
+        let viewModel: TargetsViewModel
         let appState: AppState
         let manager: DatabaseManager
         let path: String
@@ -260,13 +315,14 @@ final class ComposedTextRedrawTests: XCTestCase {
             return try TargetQueries.fetchByID(db, id: id)
         }
         let target = try XCTUnwrap(stored)
-        let viewModel = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
+        let viewModel = TargetsViewModel(dbManager: manager, cliRunner: FakeCLIRunner(), tower: manager.fakeTower)
         let theme = Theme()
         let (window, _) = host(Box(), height: 1400) { _ in
             AnyView(TargetDetailView(target: target, viewModel: viewModel).environment(appState)
                 .background(ThemeProbe(theme: theme)))
         }
-        return IntentPage(window: window, target: target, appState: appState, manager: manager, path: path, theme: theme)
+        return IntentPage(window: window, target: target, viewModel: viewModel, appState: appState, manager: manager,
+                          path: path, theme: theme)
     }
 
     /// The phrase replaces the answer with a blank: the card was complete only

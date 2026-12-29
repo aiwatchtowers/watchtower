@@ -10,6 +10,8 @@ struct TargetDetailView: View {
 
     @State private var selectedTab: Tab = .details
     @State private var editingIntent: String = ""
+    /// `editingIntent` as last loaded or saved: any other text is the owner's typing.
+    @State private var settledIntent: String = ""
     @State private var editingBlocking: String = ""
     @State private var editingBallOn: String = ""
     @State private var hasDueDate: Bool = false
@@ -287,6 +289,7 @@ struct TargetDetailView: View {
         if let unsaved = appState.targetPageBrainstorm.unsavedIntent(for: t) {
             editingIntent = unsaved
         }
+        settledIntent = editingIntent
     }
 
     /// Compact failure banner for a brainstorm that errored (or never started)
@@ -1219,7 +1222,9 @@ struct TargetDetailView: View {
             // turning dark, the last touches of a page just opened) makes it
             // put its binding's text back over a phrase still being composed.
             CommentTextEditor(text: $editingIntent, draftKey: target.id, placeholder: "Why this target matters…",
-                              minHeight: 56, maxHeight: 160, cornerRadius: 8, onEndEditing: commitIntent)
+                              minHeight: 56, maxHeight: 160, cornerRadius: Radius.row, onEndEditing: commitIntent)
+                // Another tab, another target or a closed page takes the field away without ending its editing.
+                .onDisappear { if editingIntent != settledIntent { commitIntent() } }
         }
     }
 
@@ -1255,7 +1260,10 @@ struct TargetDetailView: View {
                 }
                 // A page that shows another target by now is another view (the
                 // host keys it by id): this write then changes nothing on screen.
-                if started { selectedTab = .assistant }
+                if started {
+                    settledIntent = typed
+                    selectedTab = .assistant
+                }
             }
         }
     }
@@ -1814,9 +1822,11 @@ struct TargetDetailView: View {
 
     // MARK: - Commit Helpers
 
+    /// Also runs as the page goes away, so a target just deleted is left alone.
     private func commitIntent() {
+        guard !viewModel.deletedIDs.contains(target.id) else { return }
         let trimmed = editingIntent.trimmingCharacters(in: .whitespacesAndNewlines)
-        let (saved, page) = (target, appState.targetPageBrainstorm)
+        let (typed, saved, page) = (editingIntent, target, appState.targetPageBrainstorm)
         guard trimmed != saved.intent else {
             // The owner went back to the stored words.
             page.intentSaved(saved.id)
@@ -1825,6 +1835,7 @@ struct TargetDetailView: View {
         Task {
             // Saved after all: what a failed Brainstorm save kept is stale.
             if await viewModel.updateIntent(saved, to: trimmed) {
+                settledIntent = typed
                 page.intentSaved(saved.id)
             } else {
                 page.intentNotSaved(saved, typed: trimmed)
