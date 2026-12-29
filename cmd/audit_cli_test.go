@@ -216,6 +216,8 @@ var cliNoContentCommands = map[string]bool{
 	"automations validate":            true,
 	"automations wake":                true,
 	"backfill status":                 true,
+	"browser connect-grant":           true,
+	"browser connect-hosts":           true,
 	"browser disable":                 true,
 	"browser enable":                  true,
 	"browser status":                  true,

@@ -57,6 +57,8 @@ automations validate
 automations wake
 backfill status
 browser act
+browser connect-grant
+browser connect-hosts
 browser disable
 browser enable
 browser eval

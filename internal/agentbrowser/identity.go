@@ -54,7 +54,7 @@ const (
 // key is believed no more than the others: the Desktop checks its token.
 func parseKey(key string) (sessionID, conversationID, connectRun int64, err error) {
 	if raw, ok := strings.CutPrefix(key, connectKeyPrefix); ok {
-		if n, ok := parseConnectRun(raw); ok {
+		if n, ok := ParseConnectRun(raw); ok {
 			return 0, 0, n, nil
 		}
 	}

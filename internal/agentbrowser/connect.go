@@ -29,9 +29,9 @@ const maxConnectRun = 1<<53 - 1
 // ConnectKey is the instance key of connect run n.
 func ConnectKey(n int64) string { return connectKeyPrefix + strconv.FormatInt(n, 10) }
 
-// parseConnectRun reads the number of a connect key, written only the way
+// ParseConnectRun reads the number of a connect run, written only the way
 // ConnectKey writes it.
-func parseConnectRun(raw string) (int64, bool) {
+func ParseConnectRun(raw string) (int64, bool) {
 	n, err := strconv.ParseInt(raw, 10, 64)
 	return n, err == nil && n > 0 && n <= maxConnectRun && strconv.FormatInt(n, 10) == raw
 }
@@ -50,9 +50,9 @@ const (
 	msgLoginBusy      = "another browser_login still waits for the owner; call browser_login again after it returns"
 )
 
-// chromePresent reports whether this Mac has a Chrome profile folder. One
+// ChromePresent reports whether this Mac has a Chrome profile folder. One
 // that is there and cannot be read counts: the import then says why.
-func chromePresent() bool {
+func ChromePresent() bool {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return false
