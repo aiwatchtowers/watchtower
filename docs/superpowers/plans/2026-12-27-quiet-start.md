@@ -505,7 +505,7 @@ func TestParseDraft(t *testing.T) // table
 // not JSON, or no rules and no wishes → error
 func TestDraft_NameOnlyInSlack(t *testing.T) // «Борис», spelling Boris: one in Slack → rule; two → a line; people never loaded → "still loading"; a bot, a deactivated person, the owner → not found
 func TestDraft_Namesakes(t *testing.T) // the model picks one of two listed → no rule, both named; equal full names → shown with the address; one listed and one only in Slack → the listed one
-func TestDraft_NameForms(t *testing.T) // case, accents, whole words only, any of the spellings, Latin and Cyrillic both ways, user name, address; a right number whose name does not compare is kept
+func TestDraft_NameForms(t *testing.T) // case, accents, whole words only, any of the spellings, Latin and Cyrillic both ways, user name, address; Bogdan's number for “Boris” → no rule, the "may be" line; with a Boris in Slack → Boris
 func TestDraft_OnePersonManyAccounts(t *testing.T) // C56: one address in two workspaces → one, the label says how many; one full name and other addresses → two; "both" → both
 func TestDraft_ChannelAndAddressWrittenInFull(t *testing.T) // an address that is not in the words is refused
 func TestDraft_RuleThatNeverMatches(t *testing.T) // each shape is checked against inboxrules.Match

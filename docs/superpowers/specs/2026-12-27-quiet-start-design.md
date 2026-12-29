@@ -208,7 +208,7 @@ One per type, the largest; a tie goes to the most recent. People with a bot acco
 The model's answer is a list of rules (`action`, people, channels, project numbers, `kinds`, and the part of the owner's words the rule comes from) and a list of wishes that cannot be a rule, each in the owner's words. For each person or channel it gives the name in its base form (“от Бориса” → “Борис”), up to eight other ways to write it, in Latin and in Cyrillic letters, full forms of a short name included (Юля → Юлия, Yulia, Yuliya, Julia, Iuliia; Boris → Борис), whether the owner means everybody of that name (“both Borises”), and the numbers that fit. Go turns this into the draft:
 
 - **What "fits" means.** Every word of the name, in one of its spellings, is a whole word of the person's full name or display name; letter case and accents do not count. A full mail address or Slack user name fits its person. Part of a word never fits: “Bor” is not Boris.
-- **Who fits in the list** is what Go finds by this comparison together with the model's numbers, so a right number still counts when the profile is written in a way nobody listed, and a wrong one beside the right person ends as "several fit", never as a rule.
+- **Who fits in the list** is decided by this comparison in Go, never by the model's number alone. A number of somebody else beside the person Go found makes it "several fit". A number whose name does not compare makes no rule: Go looks in Slack as if nobody fitted, and when nobody is found there either, the line offers that person as a question ("may be", below).
 - **One person fits** in the list: that person, with all their accounts (C56).
 - **Nobody in the list fits:** Go looks for the name and its spellings among all people in the connected Slack workspaces, bots, deactivated people and the owner left out (D50). No name from there is sent to the provider. One match makes the rule.
 - **Several fit,** in the list or, when the list has none, in Slack: no rule for that name (D51). A model that picked one of two is so corrected. Only when the owner says that everybody of that name is meant does the rule name them all. When one person in the list fits, others in Slack who did not write are not asked about, as ask #1667 said; the label shows which one it is. A draft's labels and lines therefore take the full name from the profile (`real_name`) first, not the display name, which may be only “Boris”.
@@ -223,6 +223,7 @@ What did not become a rule comes as finished lines in English, with the owner's 
 |---|---|
 | Rules cannot do it, the answer's line was broken, or the rule would never match (C52) | “Only when something breaks” can't be a rule yet. You can ask for it later in Tune. |
 | No such person | Nobody called “Boris” was found in your Slack and recent mail. Check the name in your words. |
+| No such person, but the model pointed at somebody in the list | “Boris” may be Bogdan K. If so, write the name that way in your words. |
 | No such person, and the list of people of a connected workspace was never loaded yet | Nobody called “Boris” was found yet: Slack is still loading. Try again later. |
 | No such channel or project | No channel called “release” was found. / No project called “DEMO” was found. |
 | Several fit | “Boris” fits Boris K and Boris L. Add a last name to your words. With more than three: “… and 2 more”. People with the same full name are shown with the mail address, or the workspace when there is none, and the line ends: Write the address, or say that you mean both |
@@ -579,7 +580,7 @@ Each row becomes at least one task check in the plan. Tests use fake clocks and 
 | P4g | An older phone draws the folded card with nothing waiting | 1 | a card of an unknown group lands in Today or Earlier, waiting 0, outside the badge |
 | P5 | Rules never hide an approval | 1 | `TestApproval01_*` with a rule that would match everything |
 | P6 | Setup saves nothing before Looks Right, on every failure in 1.5 | 1 | CLI writes no row; view model per failure; app quit mid-call |
-| P7 | The model cannot introduce an unknown person or channel, nor pick one of two namesakes | 1 | draft parsing with foreign numbers and broken JSON; two people of one name; a name found only in Slack |
+| P7 | The model cannot introduce an unknown person or channel, nor pick one of two namesakes, nor put another listed person in the place of the one named | 1 | draft parsing with foreign numbers and broken JSON; “Boris” with Bogdan's number: nobody else → no rule and the "may be" line, a Boris in Slack → Boris; two people of one name; a name found only in Slack |
 | P8 | The setup call respects On This Mac Only and needs no background consent | 1 | CLI tests with the source ticked and with consent off |
 | P9 | A chat's button only opens the screen | 1 | `NavLink` cases: long text, control characters, other parameters; no write on open |
 | P10 | The fresh start deletes exactly the list | 1 | a database with a row in every table; compare every table before and after |
