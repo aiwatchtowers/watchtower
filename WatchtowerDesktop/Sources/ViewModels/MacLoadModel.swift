@@ -160,7 +160,7 @@ final class MacLoadModel {
         liveTask?.cancel()
         liveTask = nil
         liveWait = nil
-        live = .waiting
+        if live != .waiting { live = .waiting }
     }
 
     private func readLive() async {

@@ -666,7 +666,7 @@ final class MacLoadModelTests: XCTestCase {
     }
 
     /// The switch goes off a moment before the views leave. What was asked
-    /// before that does not come back.
+    /// before that does not come back while the switch stays off.
     func testSwitchingOffKeepsNothingOfAReadOnItsWay() async {
         answeringEverything()
         model.appear(.bar)
@@ -720,7 +720,8 @@ final class MacLoadModelTests: XCTestCase {
     }
 
     /// Saved off at launch: no dashes and no question, whoever looks. The
-    /// app's own setting brings them.
+    /// app's own setting brings them, and takes them away again: the model
+    /// follows each save, not only the first.
     func testSavedOffFromTheStartNothingIsAskedOrShown() async throws {
         let appState = appState(switchOn: false)
         appState.followMacLoadSwitch(model)
@@ -738,6 +739,27 @@ final class MacLoadModelTests: XCTestCase {
         appState.sharedConfig.macLoadEnabled = true
         try appState.sharedConfig.save()
         await settle("the numbers") { barTexts?.first == "34%" }
+        XCTAssertEqual(daemon.gets, 1)
+
+        appState.sharedConfig.macLoadEnabled = false
+        try appState.sharedConfig.save()
+        await settle("off again") { model.barLine == nil }
+        assertNothingKept("off again")
+    }
+
+    /// Off and on again while a read is still out: the new loop joins that
+    /// read and shows its answer.
+    func testOffAndOnAgainDuringAReadJoinsIt() async {
+        daemon.holds = true
+        model.appear(.bar)
+        await settle("the read") { daemon.gets == 1 }
+        model.setSaved(on: false)
+        model.setSaved(on: true)
+        await turns()
+        XCTAssertEqual(daemon.gets, 1, "no read of its own")
+        XCTAssertEqual(barTexts, dashes)
+        daemon.release()
+        await settle("the joined answer") { barTexts == ["34%", "–", "–"] }
         XCTAssertEqual(daemon.gets, 1)
     }
 
