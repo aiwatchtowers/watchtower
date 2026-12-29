@@ -42,19 +42,25 @@ func (db *DB) CreateTarget(t Target) (int64, error) {
 	// Derive initial progress from status (no children yet).
 	progress := statusToProgress(t.Status)
 
-	res, err := db.Exec(`INSERT INTO targets
+	var id int64
+	err := db.WithTx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`INSERT INTO targets
 		(text, intent, level, custom_label, period_start, period_end, parent_id,
 		 status, priority, ownership, ball_on, due_date, snooze_until, blocking,
 		 tags, sub_items, notes, progress, source_type, source_id, ai_level_confidence, project_id)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.Text, t.Intent, t.Level, t.CustomLabel, t.PeriodStart, t.PeriodEnd, t.ParentID,
-		t.Status, t.Priority, t.Ownership, t.BallOn, t.DueDate, t.SnoozeUntil, t.Blocking,
-		t.Tags, t.SubItems, t.Notes, progress, t.SourceType, t.SourceID, t.AILevelConfidence, t.WorkbenchID,
-	)
-	if err != nil {
-		return 0, fmt.Errorf("inserting target: %w", err)
-	}
-	id, err := res.LastInsertId()
+			t.Text, t.Intent, t.Level, t.CustomLabel, t.PeriodStart, t.PeriodEnd, t.ParentID,
+			t.Status, t.Priority, t.Ownership, t.BallOn, t.DueDate, t.SnoozeUntil, t.Blocking,
+			t.Tags, t.SubItems, t.Notes, progress, t.SourceType, t.SourceID, t.AILevelConfidence, t.WorkbenchID,
+		)
+		if err != nil {
+			return fmt.Errorf("inserting target: %w", err)
+		}
+		if id, err = res.LastInsertId(); err != nil {
+			return err
+		}
+		return markGoalsDueOnParents(tx, t.ParentID)
+	})
 	if err != nil {
 		return 0, err
 	}
@@ -208,6 +214,11 @@ func updateTargetOn(q targetsQuerier, t Target) error {
 	)
 	if err != nil {
 		return fmt.Errorf("updating target %d: %w", t.ID, err)
+	}
+	if t.ParentID != oldParentID {
+		if err := markGoalsDueOnParents(q, oldParentID, t.ParentID); err != nil {
+			return err
+		}
 	}
 
 	// Update own progress when it has no non-dismissed children (leaf

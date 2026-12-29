@@ -223,3 +223,88 @@ func TestWatchmanGoalsDueOnStatusChange(t *testing.T) {
 		})
 	}
 }
+
+// clearDue puts every goal back to not due.
+func clearDue(t *testing.T, d *DB) {
+	t.Helper()
+	_, err := d.Exec(`UPDATE watchman_goals SET judge_due_at = NULL`)
+	require.NoError(t, err)
+}
+
+func TestWatchmanGoalsDueOnNewTask(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	root := childTarget(t, d, wb, 0)
+	mid := childTarget(t, d, wb, root)
+	other := childTarget(t, d, wb, 0)
+	judgedGoal(t, d, root)
+	judgedGoal(t, d, other)
+
+	before := time.Now()
+	childTarget(t, d, wb, mid)
+	require.True(t, goalDue(t, d, root), "a task created under the goal's subtree")
+	assert.False(t, goalDue(t, d, other), "another goal")
+	var due string
+	require.NoError(t, d.QueryRow(`SELECT judge_due_at FROM watchman_goals WHERE target_id = ?`, root).Scan(&due))
+	assert.GreaterOrEqual(t, due, wmTime(before.Add(WatchmanJudgeDelay)), "the burst of creates settles first")
+
+	clearDue(t, d)
+	childTarget(t, d, wb, 0)
+	assert.False(t, goalDue(t, d, root), "a task with no parent")
+
+	id, err := d.CreateTarget(Target{Text: "task", WorkbenchID: sql.NullInt64{Int64: wb, Valid: true},
+		ParentID: sql.NullInt64{Int64: mid, Valid: true}, Status: "todo", Priority: "medium", Ownership: "mine", SourceType: "manual"})
+	require.NoError(t, err)
+	require.NotZero(t, id)
+	assert.True(t, goalDue(t, d, root), "CreateTarget")
+
+	clearDue(t, d)
+	_, err = d.Exec(`UPDATE targets SET sub_items = '[{"text":"step","done":false}]' WHERE id = ?`, mid)
+	require.NoError(t, err)
+	_, err = d.PromoteSubItemToChild(mid, 0, PromoteOverrides{})
+	require.NoError(t, err)
+	assert.True(t, goalDue(t, d, root), "a promoted sub-item")
+}
+
+func TestWatchmanGoalsDueOnReparent(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	from, to := childTarget(t, d, wb, 0), childTarget(t, d, wb, 0)
+	task := childTarget(t, d, wb, from)
+	judgedGoal(t, d, from)
+	judgedGoal(t, d, to)
+	move := func(parent int64) {
+		t.Helper()
+		clearDue(t, d)
+		require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+			return d.MoveWorkbenchTargetTx(tx, wb, task, sql.NullInt64{Int64: parent, Valid: parent != 0})
+		}))
+	}
+
+	move(to)
+	assert.True(t, goalDue(t, d, from), "moved out")
+	assert.True(t, goalDue(t, d, to), "moved in")
+	move(to)
+	assert.False(t, goalDue(t, d, from))
+	assert.False(t, goalDue(t, d, to), "an unchanged parent")
+	move(0)
+	assert.False(t, goalDue(t, d, from))
+	assert.True(t, goalDue(t, d, to), "moved to the top level")
+
+	// The full-row update moves a task too.
+	got, err := d.GetTargetByID(int(task))
+	require.NoError(t, err)
+	got.ParentID = sql.NullInt64{Int64: from, Valid: true}
+	clearDue(t, d)
+	require.NoError(t, d.UpdateTarget(*got))
+	assert.True(t, goalDue(t, d, from))
+	assert.False(t, goalDue(t, d, to))
+	clearDue(t, d)
+	got.ParentID = sql.NullInt64{Int64: to, Valid: true}
+	require.NoError(t, d.UpdateTarget(*got))
+	assert.True(t, goalDue(t, d, from))
+	assert.True(t, goalDue(t, d, to))
+	clearDue(t, d)
+	require.NoError(t, d.UpdateTarget(*got))
+	assert.False(t, goalDue(t, d, to), "the same row written again")
+}

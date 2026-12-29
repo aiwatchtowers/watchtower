@@ -48,6 +48,23 @@ func markGoalsDueOn(q sqlExecer, targetID int64, now time.Time) error {
 	return nil
 }
 
+// markGoalsDueOnParents is the task list's trigger (spec 5.5): a task was
+// created under parents, or moved from one to another. It makes the judge due
+// for the goals over each of them; a top-level place (not Valid) has none.
+// The caller's transaction is the one that writes the task.
+func markGoalsDueOnParents(q sqlExecer, parents ...sql.NullInt64) error {
+	now := time.Now()
+	for _, p := range parents {
+		if !p.Valid {
+			continue
+		}
+		if err := markGoalsDueOn(q, p.Int64, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // judgeWorthy reports whether a target's move from one status to another can
 // change a goal's verdicts: a task is done or dismissed, or its review ended.
 func judgeWorthy(from, to string) bool {

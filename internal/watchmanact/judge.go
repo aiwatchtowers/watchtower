@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"reflect"
+	"maps"
 	"strings"
 	"time"
 
@@ -364,7 +364,8 @@ func (r *judgeRun) settle(ctx context.Context, marks map[int64]judgeMark, plan p
 	return nil
 }
 
-// writeVerdict stores m on criterion c, with an event when it changed.
+// writeVerdict stores m on criterion c, with an event when the verdict or the
+// set of its references changes; a reworded why or label only updates the row.
 func (r *judgeRun) writeVerdict(tx *sql.Tx, c watchmangoal.Criterion, m judgeMark) error {
 	evidence, err := json.Marshal(m.evidence)
 	if err != nil {
@@ -375,9 +376,7 @@ func (r *judgeRun) writeVerdict(tx *sql.Tx, c watchmangoal.Criterion, m judgeMar
 		m.verdict, m.why, string(evidence), at, c.ID, r.goal.TargetID); err != nil {
 		return fmt.Errorf("writing the verdict on criterion %d: %w", c.ID, err)
 	}
-	same := c.Verdict == m.verdict && c.Why == m.why && len(c.Evidence) == len(m.evidence) &&
-		(len(m.evidence) == 0 || reflect.DeepEqual(c.Evidence, m.evidence))
-	if same {
+	if c.Verdict == m.verdict && maps.Equal(refSet(c.Evidence), refSet(m.evidence)) {
 		return nil
 	}
 	if _, err := tx.Exec(`INSERT INTO watchman_criterion_events (target_id, criterion_id, at, verdict, why, evidence, by)
@@ -385,4 +384,14 @@ func (r *judgeRun) writeVerdict(tx *sql.Tx, c watchmangoal.Criterion, m judgeMar
 		return fmt.Errorf("recording the verdict on criterion %d: %w", c.ID, err)
 	}
 	return nil
+}
+
+// refSet is what the references point at, without their labels, order or
+// repeats.
+func refSet(evidence []watchmangoal.Evidence) map[watchmangoal.Evidence]bool {
+	set := map[watchmangoal.Evidence]bool{}
+	for _, e := range evidence {
+		set[watchmangoal.Evidence{Kind: e.Kind, Ref: e.Ref}] = true
+	}
+	return set
 }

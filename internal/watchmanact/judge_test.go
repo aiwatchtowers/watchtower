@@ -283,6 +283,50 @@ func TestJudge_TriggerMidRunStaysDue(t *testing.T) {
 	assert.NotNil(t, g.JudgeDueAt, "the change during the run is judged next")
 }
 
+// judgedOnce is a goal judged once (two "met" events) whose open task keeps
+// it from being reached, due again.
+func judgedOnce(t *testing.T) *judgeEnv {
+	t.Helper()
+	e := newJudgeEnv(t)
+	e.task("in_progress")
+	require.NoError(t, e.pass())
+	require.Equal(t, 2, e.count(`SELECT count(*) FROM watchman_criterion_events WHERE by = 'judge'`))
+	e.setDue(e.clock)
+	return e
+}
+
+func TestJudge_RewordedWhyLogsNoEvent(t *testing.T) {
+	e := judgedOnce(t)
+	ref := ev{Kind: "commit", Ref: e.commit[:10], Label: "the export, in other words"}
+	e.says(e.mark(0, "met", "seen again", ref), e.mark(1, "met", "still there", ref))
+	require.NoError(t, e.pass())
+	assert.Equal(t, 2, e.count(`SELECT count(*) FROM watchman_criterion_events WHERE by = 'judge'`))
+	g := e.goal()
+	assert.Equal(t, "seen again", g.Criteria[0].Why, "the row still follows the last run")
+	assert.Equal(t, "still there", g.Criteria[1].Why)
+	assert.Equal(t, ref.Label, g.Criteria[0].Evidence[0].Label)
+}
+
+func TestJudge_ChangedEvidenceLogsAnEvent(t *testing.T) {
+	e := judgedOnce(t)
+	first := ev{Kind: "commit", Ref: e.commit[:10]}
+	second := ev{Kind: "file", Ref: "export/export.go"}
+	e.says(e.mark(0, "met", "seen", first, second), e.mark(1, "met", "seen", first))
+	require.NoError(t, e.pass())
+	assert.Equal(t, 3, e.count(`SELECT count(*) FROM watchman_criterion_events WHERE by = 'judge'`), "a reference added")
+
+	// The same references in another order, one of them twice.
+	e.setDue(e.clock)
+	e.says(e.mark(0, "met", "seen", second, first, second), e.mark(1, "met", "seen", first))
+	require.NoError(t, e.pass())
+	assert.Equal(t, 3, e.count(`SELECT count(*) FROM watchman_criterion_events WHERE by = 'judge'`))
+
+	e.setDue(e.clock)
+	e.says(e.mark(0, "not_met", "seen", second, first), e.mark(1, "met", "seen", first))
+	require.NoError(t, e.pass())
+	assert.Equal(t, 4, e.count(`SELECT count(*) FROM watchman_criterion_events WHERE by = 'judge'`), "the verdict changed")
+}
+
 func TestJudge_MissingEvidenceStaysOpen(t *testing.T) {
 	for name, tc := range map[string]struct {
 		verdict string

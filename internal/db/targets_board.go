@@ -129,6 +129,9 @@ func reparentTargetOn(q targetsQuerier, id int64, parent sql.NullInt64) error {
 		updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?`, parent, id); err != nil {
 		return fmt.Errorf("moving target %d: %w", id, err)
 	}
+	if err := markGoalsDueOnParents(q, oldParent, parent); err != nil {
+		return err
+	}
 	for _, p := range []sql.NullInt64{oldParent, parent} {
 		if p.Valid {
 			if err := recomputeParentProgressOn(q, p.Int64); err != nil {
