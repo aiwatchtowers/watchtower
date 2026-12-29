@@ -105,6 +105,10 @@ func readSlack(ctx context.Context, d *db.DB, owners []slackOwner, now time.Time
 	return act, nil
 }
 
+// lead is how far before the window direct messages are read, so that an
+// answer in it finds a question from before it. A thread is read whole.
+const lead = window
+
 // The three reads of one account's window. Each is bounded by an index on
 // the window or on one thread, never the whole table; the
 // unary + keeps the planner off the indexes that would walk it
@@ -116,7 +120,7 @@ const (
 		WHERE c.type = 'dm' AND c.id LIKE ? AND m.ts_unix >= ? AND m.ts_unix <= ? AND m.is_deleted = 0`
 	// threadsSQL: the messages of the threads that got a reply in the window
 	// and that the owner ever wrote in, as the Inbox's thread detector has
-	// it, outside direct messages; the first message of each included.
+	// it, outside direct messages; each of these threads whole.
 	threadsSQL = `WITH joined AS MATERIALIZED (
 			SELECT t.channel_id, t.root FROM (
 				SELECT DISTINCT channel_id, thread_ts AS root FROM messages INDEXED BY idx_messages_ts_unix
@@ -128,11 +132,11 @@ const (
 		SELECT m.channel_id, m.ts, m.user_id, j.root
 			FROM joined j CROSS JOIN messages m INDEXED BY idx_messages_thread
 				ON m.channel_id = j.channel_id AND m.thread_ts = j.root
-			WHERE m.ts != j.root AND m.ts_unix >= ?1 AND m.ts_unix <= ?2 AND m.is_deleted = 0
+			WHERE m.ts != j.root AND m.ts_unix <= ?2 AND m.is_deleted = 0
 		UNION ALL
 		SELECT m.channel_id, m.ts, m.user_id, j.root
 			FROM joined j CROSS JOIN messages m ON m.channel_id = j.channel_id AND m.ts = j.root
-			WHERE m.ts_unix >= ?1 AND m.ts_unix <= ?2 AND m.is_deleted = 0`
+			WHERE m.ts_unix <= ?2 AND m.is_deleted = 0`
 	// mentionsSQL: the messages that name the owner.
 	mentionsSQL = `SELECT m.channel_id, m.ts, m.user_id, COALESCE(m.thread_ts, '')
 		FROM messages m INDEXED BY idx_messages_ts_unix
@@ -141,10 +145,11 @@ const (
 )
 
 func (a slackActivity) addAccount(ctx context.Context, d *db.DB, o slackOwner, now time.Time) error {
-	from, to := now.Add(-window).Unix(), now.Unix()
+	since := now.Add(-window)
+	from, to := since.Unix(), now.Unix()
 	prefix := strconv.FormatInt(o.account, 10) + ":%"
 
-	direct, err := slackMessages(ctx, d, now.Location(), directSQL, prefix, from, to)
+	direct, err := slackMessages(ctx, d, now.Location(), directSQL, prefix, since.Add(-lead).Unix(), to)
 	if err != nil {
 		return err
 	}
@@ -162,7 +167,7 @@ func (a slackActivity) addAccount(ctx context.Context, d *db.DB, o slackOwner, n
 	seen := map[[2]string]bool{}
 	for _, list := range [][]slackMessage{direct, threads, mentions} {
 		for _, m := range list {
-			if id := [2]string{m.channel, m.ts}; !seen[id] && m.user != o.user && m.user != "" {
+			if id := [2]string{m.channel, m.ts}; !m.at.Before(since) && !seen[id] && m.user != o.user && m.user != "" {
 				seen[id] = true
 				a.wrote.add(m.user, m.at)
 			}
@@ -172,7 +177,7 @@ func (a slackActivity) addAccount(ctx context.Context, d *db.DB, o slackOwner, n
 		a.mentions.add(m.channel, m.at)
 	}
 	for _, talk := range append(directTalks(direct, o.user), threadTalks(threads)...) {
-		a.addAnswers(talk, o.user)
+		a.addAnswers(talk, o.user, since)
 	}
 	return nil
 }
@@ -265,8 +270,9 @@ func values(m map[[2]string][]slackMessage) [][]slackMessage {
 
 // addAnswers counts the owner's answers in one conversation: the owner's
 // first message after messages of a person is one answer to that person,
-// however many messages it answers.
-func (a slackActivity) addAnswers(talk []slackMessage, owner string) {
+// however many messages it answers. Answers before since only settle what was
+// already answered.
+func (a slackActivity) addAnswers(talk []slackMessage, owner string, since time.Time) {
 	slices.SortFunc(talk, func(x, y slackMessage) int { return cmp.Compare(x.ts, y.ts) })
 	waiting := map[string]bool{}
 	for _, m := range talk {
@@ -274,8 +280,10 @@ func (a slackActivity) addAnswers(talk []slackMessage, owner string) {
 			waiting[m.user] = true
 			continue
 		}
-		for user := range waiting {
-			a.answers.add(user, m.at)
+		if !m.at.Before(since) {
+			for user := range waiting {
+				a.answers.add(user, m.at)
+			}
 		}
 		clear(waiting)
 	}
@@ -328,8 +336,12 @@ func readMail(ctx context.Context, d *db.DB, now time.Time) (map[string]*mailSen
 
 func addMailbox(ctx context.Context, d *db.DB, table string, id int64, email string, own map[string]bool, now time.Time, out map[string]*mailSender) error {
 	// table is one of two constants (readMail).
+	current := ""
+	if table == "imap_messages" {
+		current = ` AND ` + db.ImapCurrentEpoch // no copy from before the mailbox was numbered anew
+	}
 	rows, err := d.QueryContext(ctx, `SELECT from_email, from_name, to_json, internal_date FROM `+table+`
-		WHERE account_id = ? AND internal_date >= ? AND from_email != ''`,
+		WHERE account_id = ? AND internal_date >= ? AND from_email != ''`+current,
 		id, now.Add(-window).UTC().Format(time.RFC3339))
 	if err != nil {
 		return err

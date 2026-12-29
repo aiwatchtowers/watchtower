@@ -315,6 +315,22 @@ func TestGuesses_ALaterWordInTheThreadMovesNothing(t *testing.T) {
 	assert.Equal(t, []string{"person 1:UA 5"}, w.shown())
 }
 
+// The window is of the answers: a recent answer to a question from before it
+// counts, and an old answer does not.
+func TestGuesses_AnswerInTheWindowToAnOlderQuestion(t *testing.T) {
+	for name, channel := range map[string]string{"direct": dmA, "thread": release} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			times(4, func(i int) { w.exchange(dmA, alice, day(i+2)) })
+			w.exchange(dmA, alice, day(17))
+			root := w.say(channel, alice, day(15), "old question", "")
+			w.say(channel, me, day(13), "sorry, only now", root)
+			assert.Equal(t, []string{"person 1:UA 5"}, w.shown())
+			assert.Equal(t, 4, candidates(t, w)[KindPerson][0].Count, "old messages are not counted")
+		})
+	}
+}
+
 func TestGuesses_TieGoesToTheMostRecent(t *testing.T) {
 	w := newWorld(t)
 	times(5, func(i int) {
@@ -633,6 +649,11 @@ func TestCandidates_EveryWayToWrite(t *testing.T) {
 		w.exec(`INSERT INTO imap_messages (account_id, uid, from_email, to_json, internal_date) VALUES (1, ?, ?, '["me@example.com"]', ?)`,
 			uid, fmt.Sprintf("imap%d@example.com", uid), at.UTC().Format(time.RFC3339))
 	}
+	// The same mail stored before the mailbox was numbered anew.
+	w.exec(`UPDATE email_accounts SET uidvalidity = 7`)
+	w.exec(`UPDATE imap_messages SET uidvalidity = 7`)
+	w.exec(`INSERT INTO imap_messages (account_id, uid, uidvalidity, from_email, to_json, internal_date)
+		VALUES (1, 1, 6, 'imap1@example.com', '["me@example.com"]', ?)`, day(1).UTC().Format(time.RFC3339))
 	got := candidates(t, w)
 	counts := func(kind string) map[string]int {
 		out := map[string]int{}
