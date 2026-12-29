@@ -16,10 +16,10 @@ import (
 // sessionGoal is the target session sessionID is bound to and the goal that
 // covers it; both 0 unless the session is armed and that goal is still open
 // (a reached goal gave the session back, whatever armed target above still
-// covers it — WATCHMAN-08).
+// covers it — WATCHMAN-08). A session being deleted has no goal (PROJ-17).
 func sessionGoal(ctx context.Context, q db.Querier, sessionID int64) (bound, goal int64, err error) {
 	var target sql.NullInt64
-	err = q.QueryRowContext(ctx, `SELECT target_id FROM terminal_sessions WHERE id = ?`, sessionID).Scan(&target)
+	err = q.QueryRowContext(ctx, `SELECT target_id FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL, sessionID).Scan(&target)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, 0, nil
 	}

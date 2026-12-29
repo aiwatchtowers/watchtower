@@ -268,6 +268,10 @@ func TestCreateTargets_ArmedSessionNestsUnderGoal(t *testing.T) {
 			_, err := s.fx.d.Exec(`UPDATE watchman_goals SET reached_at = '2026-12-11T09:00:00Z'`)
 			require.NoError(t, err)
 		},
+		"the session is being deleted": func(t *testing.T, s setup) {
+			_, err := s.fx.d.Exec(`UPDATE terminal_sessions SET delete_requested_at = '2026-12-11T09:00:00Z' WHERE id = ?`, s.session)
+			require.NoError(t, err)
+		},
 		"session with no target": func(t *testing.T, s setup) {
 			require.NoError(t, s.fx.d.SetSessionTarget(s.session, sql.NullInt64{}))
 		},
