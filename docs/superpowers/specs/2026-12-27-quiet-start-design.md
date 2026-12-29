@@ -37,6 +37,7 @@ This file says what to build and how it fails. The plan splits it into tasks. So
 | D23 | The Morning brief does not take folded items | ask #1624 |
 | D24 | `top` messages come first on Home too, newest first among themselves | ask #1631 |
 | D25 | A guess about a person counts the owner's answers, not the other person's messages; a person or a channel is shown only with 2 different days behind it | ask #1630 |
+| D70 | A new occurrence of an old, unanswered meeting series still arrives after the fresh start, as it does today | ask #1671 |
 
 Choices made while writing this spec (the builder's part of the design, or a reading of it):
 
@@ -71,6 +72,11 @@ Choices made while writing this spec (the builder's part of the design, or a rea
 | C27 | The names given to the model are everyone who wrote to the owner, not only those answered; up to 50 people from Slack and, beside them, at most 15 mail addresses, automatic senders left out. So these names and addresses reach the AI provider at Set Up Inbox. Guesses about people come from Slack only | A person who is not on the list cannot become a rule, and the owner may well name somebody they have not answered yet. Newsletters write more often than colleagues and would push them out. Mail holds no reliable sign that the owner answered, so with mail alone there is no guess about a person |
 | C28 | D23 is about the brief's list of Inbox items. The brief also reads digests and tracks, which see every message, so what a folded message is about may still be told there. The list takes `top` items first. A brief already written is not rewritten when the rules change: a message folded at noon stays in today's brief | Digests and tracks sum up whole channels, not messages addressed to the owner. The list holds at most 20 items, so a raised one could be left out. Writing the brief again is a model call |
 | C29 | On Home `top` messages take the first places messages hold. Approvals and reminders keep the places their time gives them, and Older stays as it is, `top` or not (told in ask #1631) | Home shows only as many rows as fit. Raised messages put above everything could push an approval off it, and rules never hide an approval (P5) |
+| C70 | Where old and new cannot be told apart, the thing arrives | The owner sees an old item that came back and closes it. Nobody sees a new one that was dropped |
+| C71 | The Slack sync stamps a message with the time it is stored also when it was posted after the Inbox watermark, not only within 24 hours of the sync's start | Today an older message gets its post time. After three days of sleep and the update, two days of messages never shown would look stored before `T` and be lost without a word (C1). What the Inbox finds without a fresh start does not change: such a message is past the watermark by either time |
+| C72 | An attention reaction on the owner's own message is not checked against `T` | Reactions are stored without a time. A few old ones, on messages past the watermark, may come back once |
+| C73 | What was seen of an event follows the event, not its account | A Google calendar can lose its account and be taken by another one, while its events stay (an event with a recording always does). The event id alone is unique |
+| C74 | An event whose time was seen to change after `T` arrives even when it is back at its old time | Moved and moved back, it has the remembered version again, and the second move would be lost |
 
 ## Part 1. Inbox
 
@@ -114,7 +120,7 @@ The migration inserts the row with `state = 'new'`. `fresh_start` is `pending` w
 
 **`module_state`** (part 2): `module_id` TEXT PRIMARY KEY, `set_up_at`, `removed_at`, both nullable.
 
-**Always-on host.** `inbox_rules` and `inbox_setup` are class `Config`: the Mac writes, the host receives. Rule arrays carry namespaced Slack ids, so they need the account mapping `inbox_learned_rules.scope_key` has. The sender ids inside `inbox_items.mentions` and `unlisted_messages` get the account mapping `waiting_user_ids` has; without it a rule that names a person would not match on the other host. `module_state` is `HostLocal`. `inbox_fresh_seen` is class `Journal`, like the `inbox_items` it stands in for, with its account mapped by `source` and a CalDAV or ICS event id in `ref` mapped by the `@calendar_id` remap, as in `calendar_events`: the host must know what is old when it runs the detectors. When an account's data is wiped (`docs/features/revoke-purge.md`), its rows here go too; `DeleteCalendarAccount` and `DeleteEmailAccount` delete theirs in the same transaction.
+**Always-on host.** `inbox_rules` and `inbox_setup` are class `Config`: the Mac writes, the host receives. Rule arrays carry namespaced Slack ids, so they need the account mapping `inbox_learned_rules.scope_key` has. The sender ids inside `inbox_items.mentions` and `unlisted_messages` get the account mapping `waiting_user_ids` has; without it a rule that names a person would not match on the other host. `module_state` is `HostLocal`. `inbox_fresh_seen` is class `Journal`, like the `inbox_items` it stands in for, with its account mapped by `source` and a CalDAV or ICS event id in `ref` mapped by the `@calendar_id` remap, as in `calendar_events`: the host must know what is old when it runs the detectors. When an account's data is wiped (`docs/features/revoke-purge.md`), its rows here go too; `DeleteCalendarAccount` and `DeleteEmailAccount` delete theirs in the same transaction. An event that stays because a recording or a recap names it keeps its row, moved to account 0 (C73), on a wipe and on `DeleteGoogleAccount`.
 
 **The rules when an account's data is wiped.** `inbox_rules` has no account column, so its lists are edited. In one transaction, before the account's inbox items are deleted:
 
@@ -247,16 +253,16 @@ Nothing else is touched: not targets, chats, asks, `agent_actions`, reminders, d
 
 | Source | Rule |
 |---|---|
-| Slack | besides the watermark, a message must be first stored after `T`. Its `synced_at` is the first storing and is never rewritten. The second of `T` itself counts as before. A message whose row was removed with its account and fetched again counts as new, but only if it is dated after the watermark: Slack rows are not remembered one by one |
-| `backfill-mentions` | skips messages stored at or before `T` and says how many |
+| Slack | besides the watermark, a message must be first stored at or after `T`, counted in whole seconds: one stored in the second of `T` arrives (C70). Its `synced_at` is written at the first storing and never rewritten; it holds the storing time for every message posted after the watermark (C71), and the post time for older ones, which the watermark already leaves out. Reactions are not checked (C72). A message whose row was removed with its account and fetched again counts as new, but only if it is dated after the watermark: Slack rows are not remembered one by one |
+| `backfill-mentions` | skips messages stored before `T` and says how many. An account whose first sync began after `T` is not checked: nothing of it was stored then |
 | Gmail, IMAP | a message in `inbox_fresh_seen` is skipped for good. `synced_at` is rewritten when a mail is fetched again, so it cannot be the test. `version` is empty: a mail does not change |
-| Calendar | an event in `inbox_fresh_seen` is skipped while its `version` is the same. The version is made from what the event says: start, end, status, and whether the owner is among the attendees. Start and end are compared as moments, an all-day event by its dates. So a moved, a cancelled and a newly addressed event arrive, and an edited title or an answer does not bring an old invitation back. `updated_at` and `time_changed_at` are not used: the first can change on every ICS export, the second is lost when an event is stored again. If the owner's email is not known at `T`, that part is written as unknown and matches anything |
+| Calendar | an event in `inbox_fresh_seen` is skipped while its `version` is the same. The version is made from what the event says: start, end, status, and whether the owner is among the attendees. Start and end are compared as moments, an all-day event by its dates. So a moved, a cancelled and a newly addressed event arrive, and an edited title or an answer does not bring an old invitation back. The version does not use `updated_at`, which can change on every ICS export, or `time_changed_at`, which is lost when an event is stored again. If the owner's email is not known at `T`, that part is written as unknown and matches anything. An event whose `time_changed_at` is after `T` arrives whatever its version (C74). A Google event is looked up by its id under every Google account and under 0 (C73). A new occurrence of a series is an event of its own and arrives (D70) |
 | Jira, Linear issues | the same with `version` = `updated_at`. A ticket updated before `T` but synced after it is not in the table, or has another version, so it arrives |
 | Jira, Linear comments | a comment in `inbox_fresh_seen` is skipped for good; `version` is empty. The detectors pick comments by creation time, so editing an old comment makes no item today either |
 | Automation runs that started before `T` | their Inbox cards are dropped at commit; the run ends normally and its journal says why |
 | Day plans, tracks, ideas | the feed does not draw those last changed at or before `T`; their own screens do |
 
-All detectors ask one function, `freshstart.Seen`, so the check exists once. It is a second condition next to the watermark, never instead of it. The rows are written once and never cleaned up, except with their account: a mail or an event can leave the database and be fetched again (an ICS feed that was short for one sync), and it must still count as old. The cost is one short row per stored record.
+All detectors ask one package, `freshstart`, so the check exists once. It reads a remembered row by its primary key, only for a record that would otherwise become an item, and outside any write transaction. When it cannot be read, the pass fails and the watermark stays. It is a second condition next to the watermark, never instead of it. The rows are written once and never cleaned up, except with their account: a mail or an event can leave the database and be fetched again (an ICS feed that was short for one sync), and it must still count as old. The cost is one short row per stored record.
 
 Messages stored but not yet turned into items at `T` are not shown either. That is the price of C1. Tracks read new Inbox items on their own schedule, so an item deleted before their next scan is not read by them (C9).
 
@@ -469,6 +475,8 @@ Everything else is behind **What else happened**, unchanged. With no line that q
 | `TGT-BRIEF-01` | one clause added to axis 3: the owner's trust setting does not apply while the chat's brainstorm is open. The guards are unchanged | ask #1570 |
 | `TGT-BRIEF-03` | strengthened: while a chat's brainstorm is open, an `execute` block is a pending card too, and a trusted write tool waits for Approve. Everything else in it and its guards stay | ask #1570 |
 | `PURGE-02` | extended, not weakened: a wipe also cleans the Inbox rules (1.1) | ask #1588 |
+| `PURGE-02` | note: the remembered row of an event the wipe already keeps stays with it under account 0 (C73) | this revision |
+| `INBOX-09` | its Slack paragraph: the storing time is stamped also for a message posted after the watermark (C71). The rule and its guards are unchanged | this revision |
 | `FOLDER-01` | one-time exception in the text; the guard is unchanged | ask #3265 |
 
 New contracts, written into `docs/inventory/` with their guards:
@@ -477,7 +485,7 @@ New contracts, written into `docs/inventory/` with their guards:
 - `INBOX-11`: the fresh start runs once, whole or not at all, and never touches an approval.
 - `MODULE-01`: a module that has produced something is never shown as not set up and cannot be removed.
 
-Unchanged and checked: `APPROVAL-01`, `INBOX-02`, `INBOX-05`, `INBOX-09` (the watermark is not written by the fresh start), `BGAI-01`, `BGAI-02`, `LOCAL-01`, `FEAT-01`, `FEAT-02`, `AUTO-04`, `AOH-01`, `CHAT-01`, `CHAT-04`, `LEARN-01`.
+Unchanged and checked: `APPROVAL-01`, `INBOX-02`, `INBOX-05`, `BGAI-01`, `BGAI-02`, `LOCAL-01`, `FEAT-01`, `FEAT-02`, `AUTO-04`, `AOH-01`, `CHAT-01`, `CHAT-04`, `LEARN-01`.
 
 ## Guard tests that read the touched code
 
@@ -551,7 +559,7 @@ Each row becomes at least one task check in the plan. Tests use fake clocks and 
 | P9 | A chat's button only opens the screen | 1 | `NavLink` cases: long text, control characters, other parameters; no write on open |
 | P10 | The fresh start deletes exactly the list | 1 | a database with a row in every table; compare every table before and after |
 | P11 | Whole or nothing, once, retried | 1 | a fault at each statement; a second start after success; process killed before commit |
-| P12 | Old things do not return; unseen ones arrive | 1 | for each of Slack, Gmail, IMAP, Google calendar, CalDAV, ICS, Jira issue, Jira comment, Linear issue, Linear comment: stored before `T` gives nothing, also after a re-sync that rewrites `synced_at`; dated before `T` (and after the watermark) and stored after it gives an item. For Jira and Linear issues: changed after `T` gives an item. For calendar events: moved, cancelled or newly addressed to the owner after `T` gives an item; a new title, a new `updated_at` or the owner's answer gives nothing; an unknown owner email at `T` gives nothing for old events once it is known. For comments: an edit after `T` of one stored before it gives nothing. A calendar with no account does not fail the fresh start. One more with a watermark frozen long before `T` |
+| P12 | Old things do not return; unseen ones arrive | 1 | for each of Slack, Gmail, IMAP, Google calendar, CalDAV, ICS, Jira issue, Jira comment, Linear issue, Linear comment: stored before `T` gives nothing, also after a re-sync that rewrites `synced_at`; dated before `T` (and after the watermark) and stored after it gives an item. For Jira and Linear issues: changed after `T` gives an item. For calendar events: moved, cancelled or newly addressed to the owner after `T` gives an item; a new title, a new `updated_at` or the owner's answer gives nothing; an unknown owner email at `T` gives nothing for old events once it is known. For comments: an edit after `T` of one stored before it gives nothing. A calendar with no account does not fail the fresh start. One more with a watermark frozen long before `T`: a Slack message posted 3 days before `T` and stored after it arrives. An event moved after `T` and moved back arrives. A reaction added after `T` arrives |
 | P13 | A run that started before `T` leaves no card | 1 | run committed after the deletion |
 | P14 | The step waits for the lease | 1 | host holds the lease at start; handback; then it runs once |
 | P15 | Open approvals and target links survive | 1 | approve an action that names a deleted item; open the target's link; an old track event still opens its Slack message |
@@ -571,7 +579,7 @@ Each row becomes at least one task check in the plan. Tests use fake clocks and 
 | P26 | The same "?" in one place on every tab, with one to three questions, each with an existing guide section | 4 | a test over all `SidebarDestination` cases, menu open and folded; every section is looked up in `docs/guide/` |
 | P27 | The cheat sheet opens without AI | 4 | no provider connected |
 | P28 | At most three lines, each with a reason and a working action | 4 | Go cases: none, many, duplicates, a deleted record; the same fixture on Mac and phone |
-| P29 | A record that left the database and came back still counts as old | 1 | delete and store again a mail, a Google event, a Google event whose time was moved before `T`, and an ICS event without LAST-MODIFIED whose DTSTAMP changes on each export; removing one account deletes only its own rows; a CalDAV row maps to the host's account id |
+| P29 | A record that left the database and came back still counts as old | 1 | delete and store again a mail, a Google event, a Google event whose time was moved before `T`, and an ICS event without LAST-MODIFIED whose DTSTAMP changes on each export; removing one account deletes only its own rows; an event with a recording stays old when its Google account is removed or wiped, and when another account takes the calendar; a CalDAV row maps to the host's account id |
 | P30 | More than 20 rules cannot be saved, and the owner sees why | 1 | draft of 22; the save command refuses 21 |
 | P31 | The clearing is never silent and keeps what was set up while it waited | 1 | rules saved while `pending`, then the clearing: rules and state equal, the line is shown; a failed one shows its reason |
 | P32 | After Create and Brainstorm the owner lands where part 3's table says | 3 | one case per row and column of the table; the list scrolls to the row; a filter that hides it; the digest's line and its Open |
