@@ -11,6 +11,9 @@ struct DigestDetailView: View {
     @State private var showCreateTask = false
     @State private var targetPrefill: TargetPrefill?
     @State private var targetPrefillError: String?
+    /// "Target created" with Open (C11): the target last created from this
+    /// digest, until the digest is closed or another one is created from it.
+    @State private var createdLine = TargetCreatedLine()
     @State private var isBuildingPrefill = false
     @State private var jiraIssues: [String: JiraIssue] = [:]
     @State private var jiraConnected = false
@@ -31,6 +34,10 @@ struct DigestDetailView: View {
                         .font(.caption)
                         .foregroundStyle(.red)
                         .padding(.horizontal)
+                }
+
+                if let createdID = createdLine.targetID(in: digest.id) {
+                    targetCreatedLine(createdID)
                 }
 
                 // Header
@@ -76,7 +83,11 @@ struct DigestDetailView: View {
             .padding()
         }
         .sheet(isPresented: $showCreateTask) {
-            CreateTargetSheet(prefill: targetPrefill)
+            // Create stays in the digest and leaves its line; Brainstorm
+            // goes to the new target's chat (C12).
+            CreateTargetSheet(prefill: targetPrefill, origin: .digest) { target, action in
+                if action == .create { createdLine.created(target.id, from: digest.id) }
+            }
         }
         .navigationTitle(channelName.map { "#\($0)" } ?? "Digest")
         .task {
@@ -572,6 +583,22 @@ struct DigestDetailView: View {
         let channelID = decision.channelID.flatMap { $0.isEmpty ? nil : $0 } ?? digest.channelID
         guard !channelID.isEmpty else { return nil }
         return viewModel.slackMessageURL(channelID: channelID, messageTS: ts)
+    }
+
+    private func targetCreatedLine(_ targetID: Int) -> some View {
+        HStack(spacing: Spacing.regular) {
+            Text("Target created")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Button("Open") {
+                TargetCreationLanding.land(.openDetails, on: targetID, in: appState)
+            }
+            .buttonStyle(.kitSecondary)
+            .controlSize(.small)
+        }
+        .padding(Spacing.cozy)
+        .card()
     }
 
     private func openCreateTarget() {

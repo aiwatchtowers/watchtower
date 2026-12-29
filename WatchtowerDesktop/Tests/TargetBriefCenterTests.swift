@@ -31,7 +31,7 @@ final class TargetBriefCenterTests: XCTestCase {
     /// A center whose factory hands out VMs the test holds itself — the
     /// production factory likewise returns the container's live VM, the one
     /// the owner may already be typing into while a brief is queued.
-    private func makeCenter(chatVMFor: @escaping (Target) -> TargetChatViewModel?) -> TargetBriefCenter {
+    private func makeCenter(chatVMFor: @escaping (Target) throws -> TargetChatViewModel?) -> TargetBriefCenter {
         let center = TargetBriefCenter()
         center.makeChatVM = chatVMFor
         center.watchPause = { await Task.yield() }  // no clock in the watcher's loop
@@ -180,7 +180,7 @@ final class TargetBriefCenterTests: XCTestCase {
         XCTAssertEqual(persisted.filter { $0.role == "user" }.map(\.text), ["brief text"])
     }
 
-    /// THE queue guard (owner decision 16): a second Enter-create queues
+    /// THE queue guard (owner decision 16): a second Brainstorm queues
     /// behind the first instead of superseding it. Two targets and two
     /// DISTINCT mocks — a shared mock's accumulated `prompts` could not tell
     /// "A then B" from "B twice". A streams a complete execute-mode directive
@@ -279,27 +279,31 @@ final class TargetBriefCenterTests: XCTestCase {
         XCTAssertEqual(center.phase, .idle)
     }
 
-    /// The `CreateTargetSheet` hand-off failure path is per target too:
-    /// recording B's failure must not reach into A's running brief (the
-    /// second half of the single-slot bug — `markFailed` used to cancel it).
-    func testMarkFailedForAnotherTargetLeavesTheRunningBriefAlone() async throws {
+    /// A failure is per target: B's failed brief must not reach into A's
+    /// running one (the second half of the single-slot bug — a failure for
+    /// another target used to cancel it). B fails for real, its chat could
+    /// not be opened, before A starts.
+    func testAnotherTargetsFailureLeavesTheRunningBriefAlone() async throws {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let targetA = try makeTarget(manager, text: "target A")
         let targetB = try makeTarget(manager, text: "target B")
         let mockA = MockClaudeService(events: [.sessionID("a1"), .text("working on it")],
                                       thenAwaitsRelease: true)
-        let center = makeCenter(manager: manager, mock: mockA)
+        let center = makeCenter { target in
+            if target.id == targetB.id { throw BriefFailure(message: "Couldn't start the brief") }
+            return self.makeChatVM(manager, target: target, service: mockA)
+        }
 
+        center.startBrief(target: targetB, text: "brief B")
+        await center.task?.value
         center.startBrief(target: targetA, text: "brief A")
         let vmA = try await startedVM(center, for: targetA.id)
         await waitUntil("A's text to arrive") {
             vmA.messages.last?.text.contains("working on it") ?? false
         }
 
-        center.markFailed(targetID: targetB.id, message: "Couldn't start the brief")
-
-        XCTAssertTrue(vmA.isStreaming, "markFailed for another target cancelled the running brief")
+        XCTAssertTrue(vmA.isStreaming, "another target's failure cancelled the running brief")
         XCTAssertEqual(center.phase(for: targetA.id), .briefing(targetID: targetA.id))
         XCTAssertEqual(center.phase(for: targetB.id),
                        .failed(targetID: targetB.id, message: "Couldn't start the brief"))
@@ -308,7 +312,7 @@ final class TargetBriefCenterTests: XCTestCase {
         await waitUntil("A to finish") { center.phase(for: targetA.id) == .idle }
         let persistedA = try fetchPersistedMessages(manager, targetID: targetA.id)
         XCTAssertEqual(persistedA.filter { $0.role == "assistant" }.count, 1)
-        // B's hand-off failure is untouched by A completing.
+        // B's failure is untouched by A completing.
         XCTAssertEqual(center.phase(for: targetB.id),
                        .failed(targetID: targetB.id, message: "Couldn't start the brief"))
     }
@@ -397,23 +401,6 @@ final class TargetBriefCenterTests: XCTestCase {
         XCTAssertEqual(center.phase, .failed(targetID: targetA.id, message: "CLI unavailable"))
 
         center.dismissFailure(targetID: targetA.id)
-        XCTAssertEqual(center.phase, .idle)
-    }
-
-    /// `markFailed` (the CreateTargetSheet hand-off failure path) lands on
-    /// the same `.failed` phase a failed run does; `dismissFailure` clears
-    /// it and nothing else.
-    func testMarkFailedAndDismissFailure() {
-        let center = TargetBriefCenter()
-
-        center.dismissFailure(targetID: 7)  // no-op on idle
-        XCTAssertEqual(center.phase, .idle)
-
-        center.markFailed(targetID: 7, message: "Couldn't start the brief")
-        XCTAssertEqual(center.phase, .failed(targetID: 7, message: "Couldn't start the brief"))
-        XCTAssertEqual(center.phase(for: 7), .failed(targetID: 7, message: "Couldn't start the brief"))
-
-        center.dismissFailure(targetID: 7)
         XCTAssertEqual(center.phase, .idle)
     }
 
@@ -639,23 +626,35 @@ final class TargetBriefCenterTests: XCTestCase {
         XCTAssertEqual(center.phase, .idle)
     }
 
-    /// The delete paths' half: `drop(targetID:)` forgets that target's queued
-    /// AND failed jobs, and nothing of any other target's.
+    /// The delete paths' half: `drop(targetID:)` forgets a target's queued
+    /// job (B) and a target's failed one (C), and nothing of any other
+    /// target's. (One target no longer holds both: asking again replaces
+    /// its own failure.)
     func testDropForgetsTheTargetsQueuedAndFailedBriefsOnly() async throws {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let targetA = try makeTarget(manager, text: "target A")
         let targetB = try makeTarget(manager, text: "target B")
+        let targetC = try makeTarget(manager, text: "target C")
         let mockA = MockClaudeService(events: [.sessionID("a1"), .text("A working")], thenAwaitsRelease: true)
         let mockB = MockClaudeService(events: [.sessionID("b1"), .text("B reply"), .done])
-        let center = makeCenter(manager: manager) { $0.id == targetA.id ? mockA : mockB }
+        let center = makeCenter { target in
+            if target.id == targetC.id { throw BriefFailure(message: "Couldn't start the brief") }
+            return self.makeChatVM(manager, target: target, service: target.id == targetA.id ? mockA : mockB)
+        }
 
+        center.startBrief(target: targetC, text: "brief C")
+        await center.task?.value
+        XCTAssertEqual(center.phase(for: targetC.id),
+                       .failed(targetID: targetC.id, message: "Couldn't start the brief"))
         center.startBrief(target: targetA, text: "brief A")
-        center.markFailed(targetID: targetB.id, message: "Couldn't start the brief")
         center.startBrief(target: targetB, text: "brief B")
+        XCTAssertEqual(center.phase(for: targetB.id), .queued(targetID: targetB.id))
 
         center.drop(targetID: targetB.id)
-        XCTAssertEqual(center.phase(for: targetB.id), .idle, "B's queued or failed job survived the drop")
+        center.drop(targetID: targetC.id)
+        XCTAssertEqual(center.phase(for: targetB.id), .idle, "B's queued job survived the drop")
+        XCTAssertEqual(center.phase(for: targetC.id), .idle, "C's failed job survived the drop")
         // Dropping a target whose brief is streaming leaves that run alone.
         center.drop(targetID: targetA.id)
         XCTAssertEqual(center.phase(for: targetA.id), .briefing(targetID: targetA.id))
@@ -707,15 +706,214 @@ final class TargetBriefCenterTests: XCTestCase {
     }
 
     /// Dismissing one target's failure leaves another target's failure up.
-    func testDismissFailureClearsOnlyThatTarget() {
+    /// On an idle center it does nothing.
+    func testDismissFailureClearsOnlyThatTarget() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let targetA = try makeTarget(manager, text: "target A")
+        let targetB = try makeTarget(manager, text: "target B")
+        let center = makeCenter { target in
+            throw BriefFailure(message: target.id == targetA.id ? "A failed" : "B failed")
+        }
+
+        center.dismissFailure(targetID: targetA.id)  // no-op on idle
+        XCTAssertEqual(center.phase, .idle)
+
+        center.startBrief(target: targetA, text: "brief A")
+        await center.task?.value
+        center.startBrief(target: targetB, text: "brief B")
+        await center.task?.value
+        XCTAssertEqual(center.phase(for: targetA.id), .failed(targetID: targetA.id, message: "A failed"))
+
+        center.dismissFailure(targetID: targetA.id)
+
+        XCTAssertEqual(center.phase(for: targetA.id), .idle)
+        XCTAssertEqual(center.phase(for: targetB.id), .failed(targetID: targetB.id, message: "B failed"))
+
+        center.dismissFailure(targetID: targetB.id)
+        XCTAssertEqual(center.phase, .idle)
+    }
+
+    // MARK: - Brainstorm (quiet start, part 3)
+
+    /// D14, the center's half: a chat handed out for a retry whose Retry does
+    /// not start fails the brief on its target. Nothing goes into the box
+    /// (the message is in the chat already) and nothing is sent anew.
+    func testARetryThatDoesNotStartFailsVisiblyAndFillsNoBox() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let target = try makeTarget(manager)
+        let next = try makeTarget(manager, text: "next target")
+        let mock = MockClaudeService(events: [.sessionID("s1"), .text("ok"), .done])
+        // A chat with nothing to retry: the state changed after it was chosen.
+        let stale = try XCTUnwrap(makeChatVM(manager, target: target, service: mock))
+        let center = makeCenter { self.makeChatVM(manager, target: $0, service: mock) }
+        center.retryChat = { asked, _ in asked.id == target.id ? stale : nil }
+        stale.inputText = "half-typed draft"
+
+        center.startBrief(target: target, text: "brief text")
+        center.startBrief(target: next, text: "next brief")
+        await waitUntil("the queue to go on") { !mock.prompts.isEmpty && center.phase(for: next.id) == .idle }
+
+        XCTAssertEqual(center.phase(for: target.id), .failed(
+            targetID: target.id, message: "The brainstorm could not be retried. Press Brainstorm again."))
+        XCTAssertEqual(stale.inputText, "half-typed draft")
+        XCTAssertEqual(mock.prompts, ["next brief"])
+        XCTAssertTrue(try fetchPersistedMessages(manager, targetID: target.id).isEmpty)
+    }
+
+    /// The brainstorm's chat tab cannot be opened: the brief fails on its own
+    /// target with the reason, nothing is sent, and the queue goes on.
+    func testAChatThatCannotBeOpenedFailsWithItsReason() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let targetA = try makeTarget(manager, text: "target A")
+        let targetB = try makeTarget(manager, text: "target B")
+        struct NoTab: Error, LocalizedError {
+            var errorDescription: String? { "Failed to open a new chat: the daemon is not running" }
+        }
+        let mock = MockClaudeService(events: [.sessionID("s1"), .text("ok"), .done])
         let center = TargetBriefCenter()
-        center.markFailed(targetID: 1, message: "A failed")
-        center.markFailed(targetID: 2, message: "B failed")
+        center.watchPause = { await Task.yield() }
+        center.makeChatVM = { target in
+            if target.id == targetA.id { throw NoTab() }
+            return self.makeChatVM(manager, target: target, service: mock)
+        }
 
-        center.dismissFailure(targetID: 1)
+        center.startBrief(target: targetA, text: "brief A")
+        center.startBrief(target: targetB, text: "brief B")
+        await waitUntil("B to finish") { center.phase(for: targetB.id) == .idle && !mock.prompts.isEmpty }
 
-        XCTAssertEqual(center.phase(for: 1), .idle)
-        XCTAssertEqual(center.phase(for: 2), .failed(targetID: 2, message: "B failed"))
+        XCTAssertEqual(center.phase(for: targetA.id), .failed(
+            targetID: targetA.id, message: "Failed to open a new chat: the daemon is not running"))
+        XCTAssertEqual(mock.prompts, ["brief B"])
+        XCTAssertFalse(try hasConversation(manager, targetID: targetA.id))
+    }
+
+    /// Brainstorm pressed again is the owner's answer to the failure on that
+    /// target: the old reason goes, another target's stays.
+    func testANewBriefReplacesTheTargetsEarlierFailure() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let target = try makeTarget(manager)
+        let other = try makeTarget(manager, text: "another target")
+        let mock = MockClaudeService(events: [.sessionID("s1"), .text("ok"), .done])
+        var fails = true
+        let center = makeCenter { asked in
+            if asked.id == other.id { throw BriefFailure(message: "another target's failure") }
+            if fails { throw BriefFailure(message: "an earlier failure") }
+            return self.makeChatVM(manager, target: asked, service: mock)
+        }
+        center.startBrief(target: target, text: "brief text")
+        await center.task?.value
+        center.startBrief(target: other, text: "brief text")
+        await center.task?.value
+        XCTAssertEqual(center.phase(for: target.id), .failed(targetID: target.id, message: "an earlier failure"))
+        fails = false
+
+        center.startBrief(target: target, text: "brief text")
+
+        XCTAssertEqual(center.phase(for: target.id), .briefing(targetID: target.id))
+        await center.task?.value
+        XCTAssertEqual(center.phase(for: target.id), .idle)
+        XCTAssertEqual(center.phase(for: other.id),
+                       .failed(targetID: other.id, message: "another target's failure"))
+    }
+
+    /// A copy of a brief that went back into a chat's box is taken out when a
+    /// later brief of that target is sent — only where it stands as a whole
+    /// block, the last one first (it was put at the end). The owner's own
+    /// words are never cut, even when they hold the brief's words.
+    func testReturnedCopyIsTakenOutOfTheBox() {
+        typealias Center = TargetBriefCenter
+        XCTAssertEqual(Center.withoutCopy(of: "brief", in: "brief"), "")
+        XCTAssertEqual(Center.withoutCopy(of: "brief", in: "draft\n\nbrief"), "draft")
+        XCTAssertEqual(Center.withoutCopy(of: "brief", in: "brief\n\nand more"), "and more")
+        XCTAssertEqual(Center.withoutCopy(of: "brief", in: "before\n\nbrief\n\nafter"), "before\n\nafter")
+        XCTAssertEqual(Center.withoutCopy(of: "brief", in: "  brief \n"), "", "white space around the block goes with it")
+        XCTAssertEqual(Center.withoutCopy(of: "line one\nline two", in: "draft\n\nline one\nline two"), "draft")
+
+        // Not a block of its own: the owner's sentence stays whole.
+        XCTAssertEqual(Center.withoutCopy(of: "Call Bob", in: "Call Bob tomorrow about the invoice"),
+                       "Call Bob tomorrow about the invoice")
+        XCTAssertEqual(Center.withoutCopy(of: "Call Bob", in: "Do not Call Bob"), "Do not Call Bob")
+        XCTAssertEqual(Center.withoutCopy(of: "brief text", in: "brief, edited"), "brief, edited")
+
+        // The copy was put at the end: that one goes, not the owner's earlier line.
+        XCTAssertEqual(Center.withoutCopy(of: "Call Bob", in: "Call Bob\n\nmy note\n\nCall Bob"), "Call Bob\n\nmy note")
+        XCTAssertEqual(Center.withoutCopy(of: "Call Bob", in: "Call Bob tomorrow\n\nCall Bob"), "Call Bob tomorrow")
+
+        XCTAssertEqual(Center.withoutCopy(of: "  ", in: "draft"), "draft")
+    }
+
+    /// A copy the owner sent from the box, or changed, is theirs: its record
+    /// goes at once, and a later draft that happens to hold the same words is
+    /// not cut by the target's next brief.
+    func testACopyTheOwnerSentOrChangedCutsNoLaterDraft() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        for sends in [true, false] {
+            let target = try makeTarget(manager, text: sends ? "sent" : "changed")
+            let mock = MockClaudeService(events: [.sessionID("s1"), .text("ok"), .done])
+            let chatVM = try XCTUnwrap(makeChatVM(manager, target: target, service: mock))
+            let center = makeCenter { _ in chatVM }
+            try await manager.dbPool.write { db in
+                try db.execute(sql: """
+                    CREATE TRIGGER fail_owner_row BEFORE INSERT ON chat_messages
+                    BEGIN SELECT RAISE(ABORT, 'disk full'); END
+                    """)
+            }
+            center.startBrief(target: target, text: "Call Bob")
+            await center.task?.value
+            try await manager.dbPool.write { db in try db.execute(sql: "DROP TRIGGER fail_owner_row") }
+            XCTAssertEqual(chatVM.inputText, "Call Bob")
+
+            if sends {
+                chatVM.send()
+                await chatVM.engine.started()
+                await waitUntil("the owner's own reply") { !chatVM.isStreaming }
+                XCTAssertEqual(mock.prompts.count, 1, "the owner sent the copy themselves")
+            } else {
+                chatVM.inputText = "Call Bobby"
+            }
+            // The center sees the box change on the main actor's next turn.
+            await Task.yield()
+
+            // A new draft with the same words as a block of its own.
+            chatVM.inputText = "Things for Friday\n\nCall Bob"
+            center.startBrief(target: target, text: "Second brief")
+            await center.task?.value
+
+            XCTAssertEqual(chatVM.inputText, "Things for Friday\n\nCall Bob", "the owner's draft is whole")
+            XCTAssertEqual(center.phase(for: target.id), .idle)
+        }
+    }
+
+    /// One copy per target: a brief that goes back into the box takes the
+    /// earlier one's place there instead of standing beside it.
+    func testASecondReturnedBriefReplacesTheFirstCopy() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let target = try makeTarget(manager)
+        let mock = MockClaudeService(events: [.sessionID("s1"), .text("ok"), .done])
+        let chatVM = try XCTUnwrap(makeChatVM(manager, target: target, service: mock))
+        let center = makeCenter { _ in chatVM }
+        try await manager.dbPool.write { db in
+            try db.execute(sql: """
+                CREATE TRIGGER fail_owner_row BEFORE INSERT ON chat_messages
+                BEGIN SELECT RAISE(ABORT, 'disk full'); END
+                """)
+        }
+        chatVM.inputText = "half-typed draft"
+
+        center.startBrief(target: target, text: "first brief")
+        await center.task?.value
+        XCTAssertEqual(chatVM.inputText, "half-typed draft\n\nfirst brief")
+        center.startBrief(target: target, text: "second brief")
+        await center.task?.value
+
+        XCTAssertEqual(chatVM.inputText, "half-typed draft\n\nsecond brief")
+        XCTAssertTrue(mock.prompts.isEmpty)
     }
 }
 
@@ -775,4 +973,10 @@ private final class FailsFirstService: AIServiceProtocol, @unchecked Sendable {
                    purpose: purpose, readFolderAskID: readFolderAskID, readFolderRoundID: readFolderRoundID)
         }, dbPath: dbPath, persist: persist, provider: provider)
     }
+}
+
+/// A real reason a brief cannot start: its chat could not be opened.
+private struct BriefFailure: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
 }

@@ -108,8 +108,8 @@ After a click on the panel's empty space, a section label or the older header.
 | Keys | Action |
 |---|---|
 | **⌘N** | New target |
-| **Return** | Brief the assistant (new target) |
-| **⌘Return** | Just create (new target) |
+| **Return** | Create (new target) |
+| **⌘Return** | Brainstorm (new target) |
 | **⇧Return** | New line (new target) |
 | **⌘Return / ⌃Return** | Send a comment, or save the text you are editing (target comments) |
 | **Esc** | Cancel editing |

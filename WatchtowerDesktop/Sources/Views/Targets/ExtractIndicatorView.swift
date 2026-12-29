@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Global bottom-trailing capsule reflecting `TargetExtractCenter` state, so an
-/// in-flight "Extract with AI" run — and its finished result — is visible and
+/// in-flight "Split into several…" run — and its finished result — is visible and
 /// actionable from every screen and survives navigation. Hidden when idle.
 ///
 /// The `.failed` phase (Retry/Show-details capsule) renders via

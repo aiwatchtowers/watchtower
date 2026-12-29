@@ -1,7 +1,7 @@
 # Quiet start — spec
 
 **Design (approved, ask #3265):** [design.md](../../design/mockups/quiet-start/design.md)
-**Mockups:** [index.html](../../design/mockups/quiet-start/index.html), screens 1–13. Screens 9–12 were drawn with this spec and are approved together with it; screen 13 comes from the plan's review and is approved with the plan
+**Mockups:** [index.html](../../design/mockups/quiet-start/index.html), screens 1–14. Screens 9–12 were drawn with this spec and are approved together with it; screen 13 comes from the plan's review and is approved with the plan; screen 14 comes from the brainstorm on part 3 (D10–D12) and is approved with this spec's revision (ask #1570)
 **Umbrella branch:** `feature/quiet-start`. Every task merges there; one PR goes from it to `main`.
 
 A new user should see only what is theirs. The Inbox asks what matters, turns the answer into rules the owner can read, and shows the rest as folded. Modules nobody has set up look the same everywhere. A target is created as written. Help is one press away.
@@ -21,6 +21,11 @@ This file says what to build and how it fails. The plan splits it into tasks. So
 | D7 | `TGT-BRIEF-02` changes: the assistant gets the brief on Brainstorm, not on Enter | ask #3264 |
 | D8 | The lists of what is deleted and kept, open approvals and agent questions kept, and the one-time exception to `FOLDER-01` | ask #3265 |
 | D9 | This session writes documents only. The work is an umbrella built on several computers | ask #3261 |
+| D10 | After Create in Targets the new target opens on the right. Brainstorm stands in its Details, beside the Intent, for as long as the target is open | asks #1547, #1556 |
+| D11 | The sheet has only button names and keys; explanations are tooltips | ask #1561 |
+| D12 | Brainstorm on a target that already has a conversation opens a new chat tab | ask #1563 |
+| D13 | Create itself calls no AI. The page that opens after it prepares its Next step as every target's page does | ask #1598 |
+| D14 | A brainstorm whose text got no reply (no provider, a failed run) stays in the chat as a message with Retry. Brainstorm pressed again with the same text retries it in the same tab | ask #1598 |
 
 Choices made while writing this spec (the builder's part of the design, or a reading of it):
 
@@ -36,6 +41,9 @@ Choices made while writing this spec (the builder's part of the design, or a rea
 | C8 | Channel statistics lose the open targets made from old Inbox items | The count finds the channel through the deleted item. Keeping it needs a new column on `targets` for one number; the targets themselves are not touched |
 | C9 | Tracks may miss an item deleted before their next scan | Tracks read Inbox items on their own schedule, and what they had not read by `T` is gone, so such an event may be absent from its track. The message, ticket or mail itself stays. Running a tracks scan first would put an AI call before the deletion |
 | C10 | An attempt that gave nothing does not make a module used: an empty recap or day plan, a succeeded run with nothing made, Memory's first entity pages (2.2) | The mark is for good and takes Try and Remove away. Someone whose module is off or lacks a source, and who never got anything from it, sees Try and Remove again |
+| C11 | Create from a digest stays in the digest and shows "Target created" with **Open** | The owner is reading it. Without the line nothing on that screen says the target was made |
+| C12 | Brainstorm always goes to the new target's chat, also from a digest or Add sub-target | Its first question waits for an answer there. A chat started out of sight looks as if nothing happened |
+| C13 | A brainstorm's tab is named "Brainstorm", the next one of the same target "Brainstorm 2" and so on | The owner sees which chat asks for Approve, and two brainstorms can be told apart |
 
 ## Part 1. Inbox
 
@@ -75,9 +83,9 @@ The migration inserts the row with `state = 'new'`. `fresh_start` is `pending` w
 
 **`track_events`** gets `source_permalink` TEXT, default `''` (1.7, Links).
 
-**`module_state`** (part 2): `module_id` TEXT PRIMARY KEY, `set_up_at`, `removed_at`, both nullable.
+**`chat_conversations`** gets `brainstorm` TEXT, default `''`, one of `''`, `open`, `accepted` (part 3). Only the Mac changes it, through the command `chat.set_brainstorm`, which refuses any other caller, because Go alone writes the chat tables; Go also reads it before a trusted write tool runs. The plan's Task 16 lists what changes it.
 
-**`chat_conversations`** gets `brainstorm` TEXT (`''`, `open`, `accepted`), default `''`: the mark of part 3.
+**`module_state`** (part 2): `module_id` TEXT PRIMARY KEY, `set_up_at`, `removed_at`, both nullable.
 
 **Always-on host.** `inbox_rules` and `inbox_setup` are class `Config`: the Mac writes, the host receives. Rule arrays carry namespaced Slack ids, so they need the account mapping `inbox_learned_rules.scope_key` has. `module_state` is `HostLocal`. `inbox_fresh_seen` is class `Journal`, like the `inbox_items` it stands in for, with its account mapped by `source` and a CalDAV or ICS event id in `ref` mapped by the `@calendar_id` remap, as in `calendar_events`: the host must know what is old when it runs the detectors. When an account's data is wiped (`docs/features/revoke-purge.md`), its rows here go too; `DeleteCalendarAccount` and `DeleteEmailAccount` delete theirs in the same transaction.
 
@@ -260,18 +268,38 @@ The goals start unchosen. Continue works with none chosen and still goes through
 
 ## Part 3. New target
 
-- **Create** (Enter) is the prominent button. The first non-empty line is the title; everything after it is the description. If that line is longer than the 120-character limit, the title is cut and the whole line opens the description, so no text is lost. No AI, no due date.
+**The sheet** (screen 6)
+
+- **Create** (Enter) is the prominent button. The first non-empty line is the title; everything after it is the target's Intent. A line longer than 120 characters is cut at a word boundary and ends with "…", as today (one unbroken word is cut at 120). The whole line then opens the Intent, so no text is lost. No AI, no due date. The page that opens afterwards prepares its Next step as for any target (D13).
 - **Brainstorm** (⌘Enter) creates the target the same way, then opens its chat with the brainstorm instructions.
 - **Split into several…** is "Extract with AI" with a new name.
 - Shift+Enter is a new line, as now. The iPhone sheet does not change.
+- The sheet shows only the button names and their keys, no explanation line (D11). The explanations are tooltips: Create "Save the target as written", Brainstorm "Create the target, then answer up to three questions about it", Split into several… "Propose several targets from this text. You choose which to create". The empty field says "What needs to happen? The first line becomes the title." The old line "Enter — brief the assistant · ⌘Enter — just create" goes away.
 
-**Brainstorm instructions** are their own block, placed before the ready-answers block that must end the prompt. They say: ask at most three questions, one at a time, with ready answers where they fit; stop at "Enough, write it down"; then propose the text; never apply it; set a due date only if the owner named one. The app does not rely on the wording: in a brainstorm chat an `execute` action is shown as a proposal until the owner accepts the first one, and until then a write tool the owner had trusted to run without asking waits for Approve too. The mark is kept with the chat (`chat_conversations.brainstorm`, 1.1), so a restart does not lose it. While it is on, the chat says "Brainstorm: every change waits for your Approve" with an **End Brainstorm** button, for the owner who writes the target without accepting anything; it brings the ordinary behaviour back.
+**After Create** (screen 14)
+
+| The sheet was opened from | Create | Brainstorm |
+|---|---|---|
+| Targets | the new target opens on the right, on Details, and the list scrolls to its row. If a filter or a search hides the row, the target still opens and the filter stays | the new target opens on Assistant |
+| Add sub-target | the parent stays open and the new target is in its list of sub-targets, as today | goes to the new target, on Assistant |
+| a digest | the digest stays and shows "Target created" with **Open** until it is closed or another target is created from it | goes to Targets, the new target, on Assistant |
+
+**Brainstorm on the target's page** (screen 14). The button stands in Details beside the Intent heading and is there while the target is open (not done or dismissed), whether or not it has chats (D10). It saves an Intent still being typed, then sends the current title and Intent. The page switches to Assistant. If that save fails, nothing is sent, and the page stays on Details and shows the reason. While this target's brainstorm is waiting to start or its first reply is being written, the button is disabled.
+
+**Which chat it uses** (D12). If the active chat has no messages, that one. Otherwise a new chat tab, named by C13; the other chats keep their messages, their behaviour and any reply being written. The new chat does not see the old conversations, only the target. An empty chat that is used gets the same name, unless the owner has named it. One case is not a conversation yet (D14): the active chat holds only this same brainstorm text, and no word of a reply. Brainstorm then does what Retry does there, with no new tab and no second copy. If the text has changed since, it goes to a new tab, because the old message would send the old words.
+
+**Brainstorm instructions** are their own block, placed before the ready-answers block that must end the prompt. They say: ask at most three questions, one at a time, with ready answers where they fit; stop at "Enough, write it down"; then propose the text; never apply it; set a due date only if the owner named one. The app does not rely on the wording: in a brainstorm chat an `execute` action is shown as a proposal until the owner accepts the first one, and until then a write tool the owner had trusted to run without asking waits for Approve too. The mark is kept with the chat (`chat_conversations.brainstorm`, §1.1), so a restart does not lose it. While it is on, the chat says "Brainstorm: every change waits for your Approve" with an **End Brainstorm** button, for the owner who writes the target without accepting anything; it brings the ordinary behaviour back.
 
 | Failure | Result |
 |---|---|
 | Creating fails | the sheet stays open with the text and the reason |
-| No provider, or the chat is busy | the target exists; the text waits in the chat's box |
+| No provider | the target exists; the text stays in the chat as a message with the reason and Retry, and the chat is already a brainstorm, so Retry, or Brainstorm pressed again, goes on with it (D14) |
+| The owner writes in the empty chat just before the brainstorm starts in it | that chat stays an ordinary one, and the brainstorm opens in a new tab. If that fails too, nothing is sent, the text is not put into a box, and the chat shows the reason with "Press Brainstorm again" |
+| The new chat tab cannot be created | the target and its other chats stay as they were; Assistant shows the reason, and Brainstorm can be pressed again |
+| The brainstorm mark cannot be written at the start | nothing is sent, and the text is not put into the chat's box: from there it would go out as an ordinary message, whose reply may change the target by itself. The target keeps the text, the chat shows the reason with "Press Brainstorm again" |
+| The target is deleted while its brainstorm waits | nothing is sent |
 | The app quits during a reply | the target and the partial reply stay; Retry continues |
+| Brainstorm is pressed again after a send that failed | the text goes out once, and no copy of it stays in the chat's box; words the owner added there stay |
 | The app quits before the first message is sent | the target stays with its full text; Brainstorm can be opened from it |
 | A proposal is applied but the end of the brainstorm cannot be saved | the change stays; the chat keeps asking until the next accepted proposal or End Brainstorm |
 | Two quick presses of Enter | one target; the second press is ignored while the first is being saved |
@@ -303,7 +331,9 @@ Everything else is behind **What else happened**, unchanged. With no line that q
 
 | Contract | Change | Approval |
 |---|---|---|
-| `TGT-BRIEF-02` | brief on Brainstorm, not on Enter | asks #3264, #3265 |
+| `TGT-BRIEF-02` | brief on Brainstorm (in the sheet or on the target's page), not on Enter | asks #3264, #3265, #1556 |
+| `TGT-BRIEF-01` | one clause added to axis 3: the owner's trust setting does not apply while the chat's brainstorm is open. The guards are unchanged | ask #1570 |
+| `TGT-BRIEF-03` | strengthened: while a chat's brainstorm is open, an `execute` block is a pending card too, and a trusted write tool waits for Approve. Everything else in it and its guards stay | ask #1570 |
 | `FOLDER-01` | one-time exception in the text; the guard is unchanged | ask #3265 |
 
 New contracts, written into `docs/inventory/` with their guards:
@@ -312,7 +342,7 @@ New contracts, written into `docs/inventory/` with their guards:
 - `INBOX-11`: the fresh start runs once, whole or not at all, and never touches an approval.
 - `MODULE-01`: a module that has produced something is never shown as not set up and cannot be removed.
 
-Unchanged and checked: `APPROVAL-01`, `INBOX-02`, `INBOX-05`, `INBOX-09` (the watermark is not written by the fresh start), `BGAI-01`, `BGAI-02`, `LOCAL-01`, `FEAT-01`, `FEAT-02`, `AUTO-04`, `AOH-01`, `CHAT-04`, `LEARN-01`, `TGT-BRIEF-01`, `TGT-BRIEF-03`.
+Unchanged and checked: `APPROVAL-01`, `INBOX-02`, `INBOX-05`, `INBOX-09` (the watermark is not written by the fresh start), `BGAI-01`, `BGAI-02`, `LOCAL-01`, `FEAT-01`, `FEAT-02`, `AUTO-04`, `AOH-01`, `CHAT-01`, `CHAT-04`, `LEARN-01`.
 
 ## Guard tests that read the touched code
 
@@ -346,6 +376,8 @@ Found by search, not by running them. "Fails" means it fails until the named fix
 | `ViewDatabaseWriteCallSiteTests` | no | writes go through a view model |
 | `OnboardingGoalsModelTests`, `OnboardingFeaturePlanTests` | yes | the default is empty (D6) |
 | `ComposedTextRedrawTests`, `TargetBriefCenterTests`, `TargetComposerLogicTests` | yes | Enter creates only (D7) |
+| `ChatTablesWriteGuardTests` | no | the brainstorm mark is written by `chat.set_brainstorm` in Go |
+| `KeyboardShortcutCatalogTests` | only if one of the two lists is left behind | change the catalog and `docs/guide/reference/keyboard-shortcuts.md` together |
 | `TargetChatViewModelTests` (the prompt ends with the questions block) | no | the new block goes before it |
 | `ActionStripActionsViewTests`, `InboxReadingPaneTests`, `NoOwnerEmptyStateViewTests` | yes | the cheat sheet is opened from the shared "?" |
 | `docs/guide` size and link tests | maybe | keep pages under 8 KB |
@@ -382,26 +414,30 @@ Each row becomes at least one task check in the plan. Tests use fake clocks and 
 | P21 | No macOS panel without an explanation | 2 | every first-workbench entry point |
 | P22 | Suggestions take at most 15% | 2 | layout test on Home and Inbox at the default size |
 | P23 | Goals start empty, Connect is still shown, a second run keeps what is on | 2 | onboarding model and state machine |
-| P24 | Create keeps every character and calls no AI | 3 | one line, many lines, a 300-character first line; a provider that fails the test if called |
-| P25 | Brainstorm creates first and never applies by itself | 3 | an `execute` reply becomes a proposal; a trusted write tool waits for Approve; restart in between; no provider |
+| P24 | Create keeps every character and calls no AI itself (the page's Next step is D13) | 3 | one line, many lines, a 300-character first line cut at a word; a provider that fails the test if called |
+| P25 | Brainstorm creates first and never applies by itself | 3 | an `execute` reply becomes a proposal; a trusted write tool waits for Approve; restart in between; no provider; End Brainstorm brings the ordinary behaviour back, and a failed End keeps the line |
 | P26 | The same "?" on every tab with three questions | 4 | a test over all `SidebarDestination` cases |
 | P27 | The cheat sheet opens without AI | 4 | no provider connected |
 | P28 | At most three lines, each with a reason and a working action | 4 | Go cases: none, many, duplicates, a deleted record; the same fixture on Mac and phone |
 | P29 | A record that left the database and came back still counts as old | 1 | delete and store again a mail, a Google event, a Google event whose time was moved before `T`, and an ICS event without LAST-MODIFIED whose DTSTAMP changes on each export; removing one account deletes only its own rows; a CalDAV row maps to the host's account id |
 | P30 | More than 20 rules cannot be saved, and the owner sees why | 1 | draft of 22; the save command refuses 21 |
 | P31 | The clearing is never silent and keeps what was set up while it waited | 1 | rules saved while `pending`, then the clearing: rules and state equal, the line is shown; a failed one shows its reason |
+| P32 | After Create and Brainstorm the owner lands where part 3's table says | 3 | one case per row and column of the table; the list scrolls to the row; a filter that hides it; the digest's line and its Open |
+| P33 | Brainstorm is on an open target's page, with or without chats, and sends what is there now | 3 | an open, a done and a dismissed target; an Intent still being typed; a save that fails; disabled while one waits or runs |
+| P34 | Brainstorm never enters an existing conversation | 3 | an empty chat is used; beside a conversation a new tab opens, and the old chat's messages, mark and running reply are unchanged; the names of C13; the tab cannot be created |
 
 ## Documents changed with the code
 
 - `docs/features/`: new `quiet-start.md` with its summary in the README and its line in `CLAUDE.md`; updates to `inbox-core.md`, `inbox-folders.md`, `target-brief-chat.md`, `feature-manager.md`, `first-run.md`, `onboarding-v2.md`, `in-app-help.md`, `always-on-hub.md`.
 - `docs/inventory/`: the contracts above.
+- The app's own shortcut list (`KeyboardShortcutCatalog`) and `docs/guide/reference/keyboard-shortcuts.md`: Return is "Create (new target)", ⌘Return is "Brainstorm (new target)".
 - `docs/guide/`: Inbox, new target, first run, help. The release notes say plainly that the Inbox is cleared.
 
 ## Order and gates
 
-Four parts, as in the design. Parts 2, 3 and 4 can start at once on different computers. Shared edges:
+Four parts, as in the design. Parts 2, 3 and 4 can start at once on different computers, except what waits for the migration. Shared edges:
 
-- The migration is one task, first, for parts 1, 2 and 3 together. No other task adds a migration file. If a later task finds a column missing, it is added to this same file, with the snapshots, before the umbrella is merged to `main`; never after.
+- The migration is one task, first, for parts 1, 2 and 3 together. In part 3 the sheet and the target's page do not need it; the brainstorm mark does. No other task adds a migration file. If a later task finds a column missing, it is added to this same file, with the snapshots, before the umbrella is merged to `main`; never after.
 - The Inbox's "Not set up" line needs parts 1 and 2.
 - The fresh start is the last task of part 1.
 - Both the "?" and part 1 touch the Inbox header. The "?" task goes first.

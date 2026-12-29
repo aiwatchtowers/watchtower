@@ -1,7 +1,7 @@
 import Foundation
 import WatchtowerCore
 
-/// App-wide, single-slot registry for the "Extract with AI" target-extraction
+/// App-wide, single-slot registry for the "Split into several…" target-extraction
 /// call. It owns its own cancellable `Task`, so the extraction — and its result
 /// — survives the presenting `CreateTargetSheet` being dismissed and any
 /// navigation away (the "начал → ушёл → вернулся" contract shared with

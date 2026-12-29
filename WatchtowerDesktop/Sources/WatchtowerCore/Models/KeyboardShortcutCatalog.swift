@@ -62,8 +62,8 @@ package enum KeyboardShortcutCatalog {
         ]),
         Area("Targets", [
             Entry("⌘N", "New target"),
-            Entry("Return", "Brief the assistant (new target)"),
-            Entry("⌘Return", "Just create (new target)"),
+            Entry("Return", "Create (new target)"),
+            Entry("⌘Return", "Brainstorm (new target)"),
             Entry("⇧Return", "New line (new target)"),
             Entry("⌘Return / ⌃Return", "Send a comment, or save the text you are editing (target comments)"),
             Entry("Esc", "Cancel editing")
