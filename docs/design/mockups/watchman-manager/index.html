@@ -33,7 +33,7 @@ button.row:hover,.row.sel{background:var(--hover)}.row .t{flex:1;white-space:now
 <p class="sub">Sample data. No new control and no new section: the same rows, notes and links the panel has today. Only what they say changes.</p>
 <main>
 <section><h2>Now</h2><p>7 of 10 tasks are merged, yet every criterion is open. The owner said "only I merge into main"; the panel says the opposite.</p><div class="panel" id="now"></div></section>
-<section><h2>After</h2><p>Criteria are judged again when the plan changes. Rows say what the session does. The merge line is the rule that is really in force.</p><div class="panel" id="aft"></div></section>
+<section><h2>After</h2><p>Tasks are the progress. Done when is the acceptance list below it: each line says which tasks it waits for. The merge line is the rule really in force.</p><div class="panel" id="aft"></div></section>
 </main>
 <h1 style="margin-top:36px;font-size:20px">New states</h1><p class="sub">Only the parts that differ.</p><main id="st"></main>
 <script>{
@@ -47,21 +47,25 @@ const bar=`<div class="bar"><i style="--c:var(--merged);flex:7"></i><i style="--
 const head=hd('Goal','#120 ›')+`<div class="goal">Export recordings to the company storage</div>`;
 const C=['Settings block with a switch','Setup guide for a new Mac','Works over the local network'];
 const tasks=`<div class="pl" style="margin-top:8px"><b>7 of 10 tasks</b><span>70%</span></div>`+bar;
+const tasksTop=`<div class="pl"><b>7 of 10 tasks</b>${chip('code','Working')}</div>`+bar;
 const tail=hd('Next · 1')+row('○','plan','9 · Docs and guide')+row('✓','merged','<b style="font-weight:600">7 merged</b>',meta('Show ›'));
 now.innerHTML=head+`<div class="pl"><b>0 of 3 criteria</b>${chip('code','Working')}</div>`+seg(['rest','rest','rest'])+tasks+
 hd('Done when','Edit')+C.map(c=>row('○','plan',c,meta('open ›'))).join('')+
 hd('In work · 2','Report')+row('●','code','7 · Start the export from the menu',chip('code','coding'))+row('◐','review','8 · Table of sent items',chip('review','in review'))+tail+
 hd('Decisions · 3 · 2 new','Journal ›')+row('✓','merged','Spec: export settings',meta('02:52 ›'))+row('●','review','Design: export settings',meta('02:29 ›'))+
 hd('Merging','Project ›')+row('→','plan','Watchman merges everything, main included');
-aft.innerHTML=head+`<div class="pl"><b>2 of 3 criteria</b>${chip('code','Working')}</div>`+seg(['merged','merged','rest'])+tasks+
-hd('Done when','Edit')+row('✓','merged',C[0],meta('met ›'))+row('✓','merged',C[1],meta('met ›'))+row('○','plan',C[2],meta('open ›'))+
+aft.innerHTML=head+tasksTop+
+hd('Done when · 1 of 3','Edit')+row('✓','merged',C[0],meta('met ›'))+row('○','plan',C[1],meta('2 of 3 tasks ›'))+why('Waits for 8 · Table of sent items')+row('○','plan',C[2],meta('1 of 2 tasks ›'))+why('Waits for 9 · Docs and guide')+
 hd('In work · 2','Report')+row('●','code','7 · Start the export from the menu',chip('code','coding'))+why('Running tests · 14 min')+row('◐','review','8 · Table of sent items',chip('review','in review'))+tail+
 hd('Decisions · 4 · 2 new','Journal ›')+row('✓','merged','You: do all tasks, keep task 8',meta('12:31 ›'))+row('✓','merged','Spec: export settings',meta('02:52 ›'))+row('●','review','Design: export settings',meta('02:29 ›'))+
 hd('Merging','Project ›')+row('→','plan','Watchman merges tasks, I merge into main')+why('Your rule for this goal. The project allows more.');
 const S=[
-['1. The tasks are under another target',head+`<div class="pl"><b>0 of 3 criteria</b>${chip('code','Working')}</div>`+seg(['rest','rest','rest'])+note('No tasks under the goal yet')+hd('The tasks are elsewhere')+row('◈','plan','#88 Export pipeline · 22 tasks',meta('›'))+why('The session works there. Watchman moves it under the goal.')],
-['The same, after Watchman moved it',head+`<div class="pl"><b>0 of 3 criteria</b>${chip('code','Working')}</div>`+seg(['rest','rest','rest'])+`<div class="pl" style="margin-top:8px"><b>3 of 22 tasks</b><span>14%</span></div><div class="bar"><i style="--c:var(--merged);flex:3"></i><i style="--c:var(--code);flex:2"></i><i style="--c:var(--rest);flex:17"></i></div>`],
-['2. The criteria are being checked',head+`<div class="pl"><b>0 of 3 criteria</b>${chip('code','Working')}</div>`+seg(['rest','rest','rest'])+note('Checking again: 3 tasks merged since the last check')],
+['1. The tasks are under another target',head+`<div class="pl"><span>No tasks under the goal yet</span>${chip('code','Working')}</div>`+hd('The tasks are elsewhere')+row('◈','plan','#88 Export pipeline · 22 tasks',meta('›'))+why('The session works there. Watchman moves it under the goal.')],
+['The same, after Watchman moved it',head+`<div class="pl"><b>3 of 22 tasks</b>${chip('code','Working')}</div><div class="bar"><i style="--c:var(--merged);flex:3"></i><i style="--c:var(--code);flex:2"></i><i style="--c:var(--rest);flex:17"></i></div>`],
+['2. Done when: every line says what it waits for',hd('Done when · 0 of 3','Edit')+row('○','plan',C[0],meta('3 of 4 tasks ›'))+why('Waits for 7 · Start the export from the menu')+row('○','plan',C[1],meta('0 of 2 tasks ›'))+why('Waits for 8, 9')+row('○','plan',C[2],meta('all tasks merged ›'))+why('Being checked now')],
+['A criterion not met',hd('Done when · 1 of 3','Edit')+row('✓','merged',C[0],meta('met ›'))+row('✗','blocked',C[1],meta('not met ›'))+why('The guide has no step for a second Mac')+row('○','plan',C[2],meta('1 of 2 tasks ›'))+why('Waits for 9 · Docs and guide')],
+['A criterion nobody can check',hd('Done when · 1 of 3','Edit')+row('✓','merged',C[0],meta('met ›'))+row('!','wait','Feels fast on a slow network',meta('rewrite ›'))+why('No test, review or task can show this. Watchman proposes a wording.')],
+['Goal reached',head+`<div class="pl"><b>10 of 10 tasks</b>${chip('merged','Goal reached')}</div><div class="bar"><i style="--c:var(--merged);flex:1"></i></div>`+hd('Done when · 3 of 3','Edit')+C.map(c=>row('✓','merged',c,meta('met ›'))).join('')],
 ['3. A long run is not a stall',hd('In work · 2','Report')+row('●','code','7 · Start the export from the menu',chip('code','coding'))+why('Running tests · 14 min')+row('●','code','5 · Retry after sleep',chip('code','coding'))+why('Writing code · 3 min')],
 ['A real stall',hd('In work · 1','Report')+row('●','code','7 · Start the export from the menu',chip('code','coding'))+why('Stalled: no step for 12 min · restarted at 12:31')],
 ['4. A line that did not arrive',hd('In work · 1','Report')+row('●','code','7 · Start the export from the menu',chip('code','coding'))+why('Watchman’s line waits 11 min: the agent is in a long run')],

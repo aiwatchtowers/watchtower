@@ -2,12 +2,14 @@
 
 Design for part 5 of the Watchman manager umbrella (#3950). Open `index.html` in a browser. All data is a neutral sample.
 
-The side panel keeps its sections, rows and links (`WatchmanSidePanel.swift`). No control and no section type is new; the one new header, "The tasks are elsewhere", uses the header and the `◈` target row that "Handed through" has today. What changes is what the rows say.
+The side panel keeps its sections, rows and links (`WatchmanSidePanel.swift`), minus one: the criteria count and its step bar leave the top of the panel (`WatchmanProgressBars`), and the count moves into the "Done when" header. No control and no section type is new; the one new header, "The tasks are elsewhere", uses the header and the `◈` target row that "Handed through" has today. What changes is what the rows say.
 
 | # | State | Today | After |
 |---|---|---|---|
 | 1 | The tasks sit under another target | "In work · 0", no hint | a `◈` row names the target and its task count; Watchman moves it under the goal in its start turn, and the plan then fills |
-| 2 | Tasks merged since the last criteria check | every criterion stays "open" until the next daily check | the criteria are judged again when the plan changes; meanwhile one note line says so |
+| 2 | Done when shown as progress | "0 of 3 criteria" with its own bar is the panel's first number, so 7 merged tasks of 10 look like no progress | tasks are the progress (the one bar at the top). Done when is the acceptance list: its header carries the count, an open line says how many of its tasks are merged and which it waits for |
+| 2a | A criterion no evidence can settle | stays "open" for ever | marked for rewriting when the goal is written; Watchman proposes a checkable wording. No "met" button for the owner: the judge stays the only writer of verdicts |
+| 2b | Tasks merged since the last check | verdicts lag | the criteria are judged again when the plan changes or a task merges; only a changed verdict is logged |
 | 3 | A session in a long tool run | Watchman calls it stalled in the chat | the task row's second line says what runs and for how long; "Stalled" appears only when the stall watch found one |
 | 4 | A line Watchman sent to the agent | shown as applied while it is only queued | the task row's second line says that it waits and why, or that it failed |
 | 5 | A decision the owner made in the Watchman chat | not in Decisions | a row "You: …" in Decisions and in the journal |
