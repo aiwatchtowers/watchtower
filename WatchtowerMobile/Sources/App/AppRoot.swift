@@ -1474,30 +1474,51 @@ extension AppRoot: TransportFollowerHost {
         }
     }
 
+    /// Whether `hubID`'s row may name another route than `session`'s. true when it cannot be read: a move is under way
+    /// for a reason, and its wait for a hung fetch must end, or every later move of the hub waits behind it.
+    private func routeDiffers(_ session: HubSession, _ hubID: String) -> Bool {
+        do {
+            guard let row = try registry.row(hubID), row.state == .linked else { return false }
+            return session.route != row.link.route
+        } catch {
+            Self.logger.error("hub row unreadable before a route move: \(error.localizedDescription, privacy: .public)")
+            return true
+        }
+    }
+
     /// Rebuilds `hubID`'s session on its row's route when the session runs on another: after the session's fetches
-    /// ended (the feed marked and deleted the control on the old transport), the old session stops its transport and
-    /// closes its files, then a new one opens the same replica (its tokens reset there, `ReplicaStore.adoptRoute`)
-    /// on the new route's own transport store, and takes its place on screen. One socket at a time: the old relay
-    /// transport detaches before the new one attaches (carry-over 4). The old session's alert subscription call ends
+    /// ended (the feed marked and deleted the control on the old transport; a fetch that hangs on iCloud is cut off
+    /// after a grace, `HubSession.endFetchesForRouteMove`), the old session stops its transport and closes its files,
+    /// then a new one opens the same replica (its tokens reset there, `ReplicaStore.adoptRoute`) on the new route's own
+    /// transport store, and takes its place on screen. A session whose transport was cut off is always rebuilt, even
+    /// when its row went back to its route or cannot be read meanwhile: it would never fetch again. A row that cannot be
+    /// read before the wait counts as another route, so the wait is bounded; one still unreadable after a cut leaves the
+    /// hub unopened. One socket at a time: the old relay transport detaches before the new one attaches (carry-over 4). The old session's alert subscription call ends
     /// (or its cap passes) before the new session is built, so a queued delete or save does not overlap the new one's.
     /// The row is read again after those waits: a hub removed meanwhile is the removal's, and never comes back. A
     /// session that cannot be built leaves the hub unopened, as at launch, its alert subscription kept: it is still linked.
     private func performRouteMove(_ hubID: String) async {
         guard let old = env.session(hubID) else { return }
-        await old.waitForFetches()
-        let row: HubRow
+        var cutOff = false
+        if routeDiffers(old, hubID) {
+            cutOff = await old.endFetchesForRouteMove()
+        } else {
+            await old.waitForFetches()
+        }
         do {
-            guard let current = try registry.row(hubID), current.state == .linked else { return }
-            row = current
+            guard let current = try registry.row(hubID), current.state == .linked,
+                  cutOff || old.route != current.link.route else { return }
         } catch {
             Self.logger.error("hub row unreadable at a route move: \(error.localizedDescription, privacy: .public)")
-            return
+            guard cutOff else { return }
         }
-        guard env.session(hubID) === old, old.route != row.link.route else { return }
+        guard env.session(hubID) === old else { return }
         // An upgrade's pass closes its relay transport first: the new session opens the same store.
         await old.relayUpgrader?.idle()
         unwire(old)
         await old.shutDown()
+        // A fetch begun during the waits above ends before the replica closes; its transport is stopped.
+        await old.waitForFetches()
         await old.alertRegistrar?.idle()
         do {
             guard let fresh = try registry.row(hubID), fresh.state == .linked, env.session(hubID) === old else { return }

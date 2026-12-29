@@ -1,0 +1,142 @@
+[
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 10463,
+    "size": 1048576,
+    "_meta": {
+     "antigravity": {
+      "turnUsage": {
+       "inputTokens": 10312,
+       "outputTokens": 151,
+       "cachedReadTokens": 0,
+       "cachedWriteTokens": 0,
+       "thoughtTokens": 90,
+       "totalTokens": 10463
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "call_101",
+    "name": "read_file",
+    "args": {
+     "Path": "/Users/user/work/note.txt"
+    },
+    "status": "in_progress",
+    "kind": "read",
+    "title": "File note.txt",
+    "locations": [
+     {
+      "path": "/Users/user/work/note.txt"
+     }
+    ],
+    "rawInput": {
+     "Path": "/Users/user/work/note.txt"
+    }
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "call_101",
+    "name": "read_file",
+    "args": {
+     "Path": "/Users/user/work/note.txt"
+    },
+    "status": "failed",
+    "kind": "read",
+    "title": "File note.txt",
+    "locations": [
+     {
+      "path": "/Users/user/work/note.txt"
+     }
+    ],
+    "rawInput": {
+     "Path": "/Users/user/work/note.txt"
+    },
+    "rawOutput": "permission check failed for read_file \"/Users/user/work/note.txt\": Permission denied for read_file(/Users/user/work/note.txt). Matches user-configured deny rule.",
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "permission check failed for read_file \"/Users/user/work/note.txt\": Permission denied for read_file(/Users/user/work/note.txt). Matches user-configured deny rule."
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "REFUSED"
+    },
+    "messageId": "step-3"
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 10654,
+    "size": 1048576,
+    "_meta": {
+     "antigravity": {
+      "turnUsage": {
+       "inputTokens": 12655,
+       "outputTokens": 207,
+       "cachedReadTokens": 8255,
+       "cachedWriteTokens": 0,
+       "thoughtTokens": 143,
+       "totalTokens": 21117
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "result": {
+   "stopReason": "end_turn",
+   "usage": {
+    "inputTokens": 12655,
+    "outputTokens": 207,
+    "cachedReadTokens": 8255,
+    "cachedWriteTokens": 0,
+    "thoughtTokens": 143,
+    "totalTokens": 21117
+   }
+  },
+  "id": 5
+ }
+]

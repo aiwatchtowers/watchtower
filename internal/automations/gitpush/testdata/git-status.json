@@ -1,0 +1,147 @@
+{
+  "recipes": [
+    {
+      "path": "/work/acme-app/.watchtower/automations/conflict.md",
+      "workbench_id": 1,
+      "folder_id": 1,
+      "folder_name": "acme-app",
+      "automation_id": 6,
+      "name": "conflict",
+      "op": "write",
+      "state": "conflict",
+      "generation": 1,
+      "synced": true,
+      "main_branch": "main",
+      "line": "In Git · differs from main",
+      "banner": {
+        "title": "Also changed on main",
+        "text": "Your version runs on this Mac.",
+        "tooltip": "",
+        "buttons": [
+          "compare"
+        ]
+      },
+      "row_line": "Also changed on main",
+      "confirm_pushes": false,
+      "deleted": false,
+      "needs_notice": true
+    },
+    {
+      "path": "/work/acme-app/.watchtower/automations/edited.md",
+      "workbench_id": 1,
+      "folder_id": 1,
+      "folder_name": "acme-app",
+      "automation_id": 1,
+      "name": "edited",
+      "op": "",
+      "state": "",
+      "generation": 0,
+      "synced": false,
+      "main_branch": "main",
+      "line": "In Git · not on main",
+      "banner": {
+        "title": "Not on main yet",
+        "text": "This version is not on main. Confirm it to push it.",
+        "tooltip": "",
+        "buttons": [
+          "review"
+        ]
+      },
+      "row_line": "",
+      "confirm_pushes": true,
+      "deleted": false,
+      "needs_notice": false
+    },
+    {
+      "path": "/work/acme-app/.watchtower/automations/mail.md",
+      "workbench_id": 1,
+      "folder_id": 1,
+      "folder_name": "acme-app",
+      "automation_id": 2,
+      "name": "mail",
+      "op": "write",
+      "state": "pending",
+      "generation": 2,
+      "synced": false,
+      "main_branch": "main",
+      "line": "In Git · pushing to main…",
+      "banner": null,
+      "row_line": "",
+      "confirm_pushes": false,
+      "deleted": false,
+      "needs_notice": false
+    },
+    {
+      "path": "/work/acme-app/.watchtower/automations/on-main.md",
+      "workbench_id": 1,
+      "folder_id": 1,
+      "folder_name": "acme-app",
+      "automation_id": 3,
+      "name": "on-main",
+      "op": "write",
+      "state": "pushed",
+      "generation": 1,
+      "synced": true,
+      "main_branch": "main",
+      "line": "In Git · on main",
+      "banner": null,
+      "row_line": "",
+      "confirm_pushes": false,
+      "deleted": false,
+      "needs_notice": false
+    },
+    {
+      "path": "/work/acme-app/.watchtower/automations/refused.md",
+      "workbench_id": 1,
+      "folder_id": 1,
+      "folder_name": "acme-app",
+      "automation_id": 4,
+      "name": "refused",
+      "op": "write",
+      "state": "refused_hook",
+      "generation": 1,
+      "synced": true,
+      "main_branch": "main",
+      "line": "In Git · not on main",
+      "banner": {
+        "title": "Not pushed to main",
+        "text": "The repository's check said:\nrefused.md:3: email address",
+        "tooltip": "refused.md:3: email address",
+        "buttons": [
+          "edit"
+        ]
+      },
+      "row_line": "Not on main: the repository's check refused it",
+      "confirm_pushes": false,
+      "deleted": false,
+      "needs_notice": true
+    },
+    {
+      "path": "/work/acme-app/.watchtower/automations/removed.md",
+      "workbench_id": 1,
+      "folder_id": 1,
+      "folder_name": "acme-app",
+      "automation_id": 0,
+      "name": "removed",
+      "op": "delete",
+      "state": "refused_hook",
+      "generation": 2,
+      "synced": false,
+      "main_branch": "main",
+      "line": "In Git · not on main",
+      "banner": {
+        "title": "Deletion not pushed to main",
+        "text": "The repository's check refused it.",
+        "tooltip": "",
+        "buttons": [
+          "restore",
+          "try_again"
+        ]
+      },
+      "row_line": "Deleted here, still on main",
+      "confirm_pushes": false,
+      "deleted": true,
+      "needs_notice": true
+    }
+  ]
+}

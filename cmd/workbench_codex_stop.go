@@ -14,12 +14,13 @@ import (
 	"watchtower/internal/agentkind"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 )
 
 // Codex starts the next model step after a blocked Stop without a new prompt.
 // Run both checks in parallel, as separate Codex handlers did, and emit their
 // combined decision before a single writer is allowed to mark the session idle.
-func codexCombinedStopBlocked(parent context.Context, stdout, stderr io.Writer, cfg *config.Config, database *db.DB,
+func codexCombinedStopBlocked(parent context.Context, h harness.Harness, stdout, stderr io.Writer, cfg *config.Config, database *db.DB,
 	row db.TerminalSession, in hookEvent, at time.Time) bool {
 	ctx, cancel := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer cancel()
@@ -51,7 +52,7 @@ func codexCombinedStopBlocked(parent context.Context, stdout, stderr io.Writer, 
 	if ctx.Err() != nil {
 		return true // the hook was interrupted before the turn end was confirmed
 	}
-	return writeStopBlock(stdout, strings.Join(reasons, "\n\n"))
+	return writeStopBlock(stdout, h, strings.Join(reasons, "\n\n"))
 }
 
 // A failed drift check lets the stop pass unless the independent ask guard blocked it.

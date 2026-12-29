@@ -13,6 +13,9 @@ final class ReviewRecordingSink: ReviewLineSink {
 
     var lines: [Line] = []
     var result: SessionLineDelivery.Delivery = .submitted
+    /// What the session's lines left typed say in place of "press Return".
+    var look: String?
+    func lookFirst(_ sessionID: Int64) -> String? { look }
     /// The last line's later tries (a held line's retry).
     private(set) var onRetry: (@MainActor (SessionLineDelivery.Delivery) -> Void)?
 

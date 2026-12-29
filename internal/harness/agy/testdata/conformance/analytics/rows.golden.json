@@ -1,0 +1,211 @@
+{
+  "Sessions": [
+    {
+      "SessionUUID": "00000000-0000-4000-8000-000000000555"
+    }
+  ],
+  "Events": [
+    {
+      "Key": "owner_turn:agy:00000000-0000-4000-8000-000000000555@0",
+      "Kind": "owner_turn",
+      "TS": "2026-01-01T00:00:00.000Z",
+      "Trigger": "hook"
+    },
+    {
+      "Key": "owner_turn:agy:00000000-0000-4000-8000-000000000555@1",
+      "Kind": "owner_turn",
+      "TS": "2026-01-01T00:00:01.000Z",
+      "Trigger": "owner"
+    },
+    {
+      "Key": "api_call:agy:00000000-0000-4000-8000-000000000555@2",
+      "Kind": "api_call",
+      "TS": "2026-01-01T00:00:02.000Z",
+      "Name": "example-model",
+      "InputTokens": 100,
+      "OutputTokens": 5,
+      "CacheReadTokens": 20,
+      "CostEstimated": true
+    },
+    {
+      "Key": "tool:agy:00000000-0000-4000-8000-000000000555@2.0",
+      "Kind": "tool",
+      "TS": "2026-01-01T00:00:02.000Z",
+      "Name": "Read",
+      "Target": "internal/a.go",
+      "Outcome": "pending"
+    },
+    {
+      "Key": "tool:agy:00000000-0000-4000-8000-000000000555@2.1",
+      "Kind": "tool",
+      "TS": "2026-01-01T00:00:02.000Z",
+      "Name": "Bash",
+      "Target": "go test",
+      "Outcome": "pending"
+    },
+    {
+      "Key": "api_call:agy:00000000-0000-4000-8000-000000000555@5",
+      "Kind": "api_call",
+      "TS": "2026-01-01T00:00:05.000Z",
+      "Name": "example-model",
+      "InputTokens": 100,
+      "OutputTokens": 5,
+      "CacheReadTokens": 20,
+      "CostEstimated": true
+    },
+    {
+      "Key": "tool:agy:00000000-0000-4000-8000-000000000555@5.0",
+      "Kind": "tool",
+      "TS": "2026-01-01T00:00:05.000Z",
+      "Name": "mcp__example__find",
+      "Outcome": "pending"
+    },
+    {
+      "Key": "api_call:agy:00000000-0000-4000-8000-000000000555@7",
+      "Kind": "api_call",
+      "TS": "2026-01-01T00:00:07.000Z",
+      "Name": "example-model",
+      "InputTokens": 100,
+      "OutputTokens": 5,
+      "CacheReadTokens": 20,
+      "CostEstimated": true
+    },
+    {
+      "Key": "tool:agy:00000000-0000-4000-8000-000000000555@7.0",
+      "Kind": "tool",
+      "TS": "2026-01-01T00:00:07.000Z",
+      "Name": "Agent",
+      "Target": "research",
+      "Outcome": "pending"
+    },
+    {
+      "Key": "tool:agy:00000000-0000-4000-8000-000000000555@7.1",
+      "Kind": "tool",
+      "TS": "2026-01-01T00:00:07.000Z",
+      "Name": "Bash",
+      "Target": "git status",
+      "Outcome": "pending"
+    },
+    {
+      "Key": "api_call:agy:00000000-0000-4000-8000-000000000555@10",
+      "Kind": "api_call",
+      "TS": "2026-01-01T00:00:10.000Z",
+      "Name": "example-model",
+      "InputTokens": 100,
+      "OutputTokens": 5,
+      "CacheReadTokens": 20,
+      "CostEstimated": true
+    },
+    {
+      "Key": "owner_turn:agy:00000000-0000-4000-8000-000000000555@11",
+      "Kind": "owner_turn",
+      "TS": "2026-01-01T00:00:11.000Z",
+      "Trigger": "notification"
+    },
+    {
+      "Key": "api_call:agy:00000000-0000-4000-8000-000000000555@12",
+      "Kind": "api_call",
+      "TS": "2026-01-01T00:00:12.000Z",
+      "Name": "example-model",
+      "InputTokens": 100,
+      "OutputTokens": 5,
+      "CacheReadTokens": 20,
+      "CostEstimated": true
+    },
+    {
+      "Key": "tool:agy:00000000-0000-4000-8000-000000000555@12.0",
+      "Kind": "tool",
+      "TS": "2026-01-01T00:00:12.000Z",
+      "Name": "Bash",
+      "Target": "sleep",
+      "Outcome": "pending"
+    },
+    {
+      "Key": "owner_turn:agy:00000000-0000-4000-8000-000000000555@12",
+      "Kind": "owner_turn",
+      "TS": "2026-01-01T00:00:14.000Z",
+      "Trigger": "interrupt"
+    },
+    {
+      "Key": "owner_turn:agy:00000000-0000-4000-8000-000000000555@15",
+      "Kind": "owner_turn",
+      "TS": "2026-01-01T00:00:15.000Z",
+      "Trigger": "owner"
+    },
+    {
+      "Key": "api_call:agy:00000000-0000-4000-8000-000000000555@16",
+      "Kind": "api_call",
+      "TS": "2026-01-01T00:00:16.000Z",
+      "Name": "example-model",
+      "InputTokens": 100,
+      "OutputTokens": 5,
+      "CacheReadTokens": 20,
+      "CostEstimated": true
+    },
+    {
+      "Key": "owner_turn:agy:00000000-0000-4000-8000-000000000555@16",
+      "Kind": "owner_turn",
+      "TS": "2026-01-01T00:00:16.000Z",
+      "Trigger": "interrupt"
+    },
+    {
+      "Key": "owner_turn:agy:00000000-0000-4000-8000-000000000555@17",
+      "Kind": "owner_turn",
+      "TS": "2026-01-01T00:00:17.000Z",
+      "Trigger": "owner"
+    },
+    {
+      "Key": "api_call:agy:00000000-0000-4000-8000-000000000555@18",
+      "Kind": "api_call",
+      "TS": "2026-01-01T00:00:18.000Z",
+      "Name": "example-model",
+      "InputTokens": 7,
+      "OutputTokens": 3,
+      "CacheReadTokens": 900,
+      "CostEstimated": true
+    }
+  ],
+  "ToolResults": [
+    {
+      "ToolUseID": "agy:00000000-0000-4000-8000-000000000555@2.0",
+      "TS": "2026-01-01T00:00:04.000Z",
+      "Outcome": "ok",
+      "HasResultBytes": true
+    },
+    {
+      "ToolUseID": "agy:00000000-0000-4000-8000-000000000555@2.1",
+      "TS": "2026-01-01T00:00:05.000Z",
+      "Outcome": "error",
+      "ErrorClass": "exit_code",
+      "HasResultBytes": true
+    },
+    {
+      "ToolUseID": "agy:00000000-0000-4000-8000-000000000555@5.0",
+      "TS": "2026-01-01T00:00:07.000Z",
+      "Outcome": "denied",
+      "ErrorClass": "permission-rule",
+      "HasResultBytes": true
+    },
+    {
+      "ToolUseID": "agy:00000000-0000-4000-8000-000000000555@7.0",
+      "TS": "2026-01-01T00:00:10.000Z",
+      "Outcome": "ok",
+      "HasResultBytes": true
+    },
+    {
+      "ToolUseID": "agy:00000000-0000-4000-8000-000000000555@7.1",
+      "TS": "2026-01-01T00:00:09.000Z",
+      "Outcome": "ok",
+      "HasResultBytes": true
+    },
+    {
+      "ToolUseID": "agy:00000000-0000-4000-8000-000000000555@12.0",
+      "TS": "2026-01-01T00:00:14.000Z",
+      "Outcome": "interrupted",
+      "HasResultBytes": true
+    }
+  ],
+  "Unknown": {
+    "X_CONFORMANCE_UNKNOWN": 1
+  }
+}

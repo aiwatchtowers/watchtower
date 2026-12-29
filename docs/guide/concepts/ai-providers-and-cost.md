@@ -4,15 +4,15 @@ Watchtower has no AI of its own and no API key to paste. It calls a provider you
 
 ## The providers
 <!-- learn
-id: ai-pick-any-provider
+id: ai-pick-provider-antigravity
 title: Pick the AI provider you already use
-text: Choose Claude, Codex, OpenCode, GitHub Copilot or a local model in **Settings → System → AI**.
-replaces: [ai-pick-provider]
-changed: OpenCode and GitHub Copilot can now run Watchtower's AI.
+text: Choose Claude, Codex, OpenCode, GitHub Copilot, Antigravity or a local model in **Settings → System → AI**.
+replaces: [ai-pick-any-provider]
+changed: Antigravity can now run Watchtower's AI.
 area: setup
 level: next
 kind: feature
-since: 0.36.0
+since: 0.37.0
 -->
 
 | Provider | How it runs | Needs |
@@ -22,12 +22,15 @@ since: 0.36.0
 | **Ollama / Local** | Any OpenAI-compatible server (Ollama, LM Studio, vLLM), at `http://localhost:11434` unless you change it | A running server and a chosen model |
 | **OpenCode** | The OpenCode command-line tool, version 2 (`opencode`) | Installed and signed in to a provider in OpenCode |
 | **GitHub Copilot** | The GitHub Copilot command-line tool (`copilot`) | Installed and signed in |
+| **Antigravity** | The Antigravity command-line tool (`agy`) | Installed and signed in |
 
 OpenCode sends the text to the AI provider you signed in to in OpenCode. It runs the background features and Watchtower's tools and reads images. It reads a project folder in the chats and reviews about code, with [some limits](#what-opencode-and-github-copilot-read-in-a-folder). It has no PDF reading, web search, commands and file edits, Quick Connections, reserve provider or plan limits in Watchtower. It can also use [a provider from your own `opencode.json`](#use-a-provider-from-your-opencodejson). An automation's `agent()` step gets no provider key from the environment: sign in with `opencode auth login`, or keep the key in a file (below). An `llm()` step works like any other AI call of Watchtower.
 
 GitHub Copilot runs every background feature, Watchtower's tools and images. It also reads a project folder in the chats and reviews about code, with the same limits. It has no PDF reading, web search, commands and file edits, Quick Connections, reserve provider or plan limits in Watchtower.
 
-Setup checks the Claude, Codex, OpenCode or Copilot tool and keeps **Continue** off until it finds one ([Set up Watchtower](../start/setup.md)). When no provider is picked and only Codex is installed, setup picks Codex for you. If Watchtower cannot find the tool, set its path under **Settings → System → AI** (the field shows "Auto-detect"), then press **Test connection**. The main chat also has a provider and model pill for switching per chat. If your company's profile limits providers, the provider picker in **Settings → System → AI** lists only those; a configured provider it forbids shows "(not allowed)" there, and every AI call fails until you pick another.
+Antigravity does the same as GitHub Copilot here, and reads a project folder with the same limits. Unlike GitHub Copilot, it shows its [plan limits](../features/plans.md).
+
+Setup checks the Claude, Codex, OpenCode, Antigravity or Copilot tool and keeps **Continue** off until it finds one ([Set up Watchtower](../start/setup.md)). When no provider is picked and only Codex is installed, setup picks Codex for you. If Watchtower cannot find the tool, set its path under **Settings → System → AI** (the field shows "Auto-detect"), then press **Test connection**. The main chat also has a provider and model pill for switching per chat. If your company's profile limits providers, the provider picker in **Settings → System → AI** lists only those; a configured provider it forbids shows "(not allowed)" there, and every AI call fails until you pick another.
 
 ### What OpenCode and GitHub Copilot read in a folder
 <!-- learn
@@ -41,7 +44,7 @@ since: 0.36.0
 action: nav:projects
 -->
 
-With OpenCode or GitHub Copilot, the assistant can read the folder in a question about code, **Not clear?**, **Discuss**, spec review and the **Reviewer** of **Branch review**. It only reads.
+With OpenCode, Antigravity or GitHub Copilot, the assistant can read the folder in a question about code, **Not clear?**, **Discuss**, spec review and the **Reviewer** of **Branch review**. It only reads. All of this section holds for Antigravity too.
 
 In these chats it has no tools that write or send, such as creating a target or a Slack message, and no Quick Connections. Ollama reads no folder.
 
@@ -105,6 +108,7 @@ Defaults:
 - **Codex:** `gpt-5.6-luna` (light) and `gpt-5.6-sol` (strong), the models the Codex tool offers on a ChatGPT sign-in. A newer model such as `gpt-6-astra` needs an up-to-date Codex: run `codex update`, then type it into **Strong model**.
 - **Ollama / Local:** none, so pick a model; one model then serves both tiers.
 - **OpenCode:** none. While a tier is empty, OpenCode picks a model of a provider you signed in to or defined; Watchtower does not read the default in your own `opencode.json`. To choose one, type it as `provider/model`. OpenCode's own free models work only when you type one.
+- **Antigravity:** none. `agy` picks the model; to choose one, type its name.
 - **GitHub Copilot:** `auto` for both tiers, so Copilot picks the model. To choose one, type its name.
 
 Override either tier in **Light model** and **Strong model**, or press **Provider default** to clear it.
@@ -188,7 +192,7 @@ text: **Set Up Local Model…** in Settings opens Ollama, downloads a model that
 area: setup
 level: power
 kind: feature
-since: next
+since: 0.37.0
 action: hotkey:settings
 -->
 
@@ -219,7 +223,7 @@ text: **When the local model is unavailable**: let the work wait, or allow Claud
 area: setup
 level: power
 kind: feature
-since: next
+since: 0.37.0
 action: hotkey:settings
 -->
 
@@ -275,14 +279,14 @@ changed: Usage now shows every AI call by job, with cost, on the Watchtower tab.
 
 **Usage** has four tabs:
 
-- **Plans**: Claude and Codex subscription limits, history and forecasts ([Plans and subscription limits](../features/plans.md)).
+- **Plans**: Claude, Codex and Antigravity subscription limits, history and forecasts ([Plans and subscription limits](../features/plans.md)).
 - **Watchtower**: what Watchtower, your automations and your chats spend on AI, for **Today**, **7 days** or **30 days**. A totals row shows calls, fresh input, cache, output and cost for Watchtower, your automations and chats together, the same total Home shows; workbenches are not in it. Below it, **Watchtower collecting and processing** lists each job (digests, briefing, ideas, memory, images, built-in automations and so on) with calls, tokens, output, cost and tokens per call, and its own tokens and cost next to the title. **Your automations** is a separate section with one row per automation of your own. Tokens everywhere on the tab count fresh input, cache and output together, so the rows add up to their section's title. **Chats and workbenches** shows one line each: your chats, and workbench sessions plus the helper calls Watchtower makes for workbenches. Workbench sessions count only for workbenches with analytics on; the tab names the ones left out.
 - **Progress**: history of the background runs and their steps, without tokens.
 - **Usage**: pick a day to see its run log, one entry per background run with status, duration, items and errors. It shows no tokens or money; **Open Watchtower tab** takes you there.
 
 Reading the numbers:
 
-- Cost is what the provider reports, which for Claude is the price at API rates even on a subscription, so it is not your bill. A figure with **≈** is an estimate from a price table, and **≥** means some calls have no price (Codex, GitHub Copilot and local models), so the real total is higher; those calls still count in the token columns.
+- Cost is what the provider reports, which for Claude is the price at API rates even on a subscription, so it is not your bill. A figure with **≈** is an estimate from a price table, and **≥** means some calls have no price (Codex, Antigravity, GitHub Copilot and local models), so the real total is higher; those calls still count in the token columns.
 - A grey line under the totals names every gap in them: calls where the provider gave no usage (counted by length), calls with no price, and **Untagged** calls, which a Watchtower job lists with the command that made it.
 - The tab starts counting from the first AI call after the update ("Recording starts with the next AI call"), keeps 90 days and refreshes every minute. Home shows today's total as **AI spend** (Watchtower, your automations and chats, without workbenches).
 - A call that could not be written anywhere is missing from the tab; the cause (usually a full disk) leaves a line in `watchtower.log`.
@@ -292,9 +296,9 @@ For a terminal, `watchtower usage llm` prints the same numbers ([Command-line re
 ## Claude plan limits
 <!-- learn: none -->
 
-**Usage → Plans** shows Claude and Codex subscription limits separately, with history, forecasts and independent refresh. Claude's limits belong to the account, so chats and Claude Code draw from the same windows.
+**Usage → Plans** shows Claude, Codex and Antigravity subscription limits separately, with history, forecasts and independent refresh. Claude's limits belong to the account, so chats and Claude Code draw from the same windows.
 
-Both readers use existing sign-ins without AI model calls. The common **Subscription plan limits** feature switches them off together. Claude's limit notices have their own switch, the **Plan limits** row in [Notifications](../features/notifications.md); Codex adds information to Plans and the menu.
+All three readers use existing sign-ins without AI model calls. The common **Subscription plan limits** feature switches them off together. Claude's limit notices have their own switch, the **Plan limits** row in [Notifications](../features/notifications.md); Codex and Antigravity send no notices and only add information to Plans and the menu.
 
 See [Plans and subscription limits](../features/plans.md) for window selection, menu counters, stale data and sign-in fixes.
 

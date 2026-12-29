@@ -186,7 +186,9 @@ final class PlansUsageTests: XCTestCase {
             "network": "Couldn't update Codex limits. Retry to update.",
             "cloud_bedrock": "Couldn't update Codex limits. Retry to update.",
             "cloud_vertex": "Couldn't update Codex limits. Retry to update.",
-            "cloud_foundry": "Couldn't update Codex limits. Retry to update."
+            "cloud_foundry": "Couldn't update Codex limits. Retry to update.",
+            "failed": "Couldn't update Codex limits. Retry to update.",
+            "format": "Couldn't update Codex limits. Retry to update."
         ]
         XCTAssertEqual(Set(errors.keys), Set(PlansOperationError.codes))
         for (code, expected) in errors { XCTAssertEqual(PlansPresentation.errorText(code, provider: .codex), expected, code) }
@@ -220,6 +222,7 @@ final class PlansUsageTests: XCTestCase {
         return try Data(contentsOf: root.appendingPathComponent("internal/planusage/testdata/\(name)"))
     }
 
+    @MainActor
     func testSharedGoPlotAndPublicWireFixture() throws {
         let data = try sharedFixture("projection_v1.json")
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
@@ -236,6 +239,14 @@ final class PlansUsageTests: XCTestCase {
                                      history: [value.key: [PlanUsageSample(takenAt: fetched, percent: 40, resetsAt: value.resetsAt)]],
                                      publicationIntegrity: .verified)
         XCTAssertEqual(try status.forecast(for: value, now: fetched).line, wire.line)
+        // The codex package writes this fixture: its binary has Claude and Codex alone.
+        let saved = AgentRegistry.shared.snapshot
+        defer { AgentRegistry.shared.replace(saved) }
+        var pair = AgentRegistry.bundled
+        for index in pair.rows.indices where !["claude", "codex"].contains(pair.rows[index].id) {
+            pair.rows[index].planUsage.hasUsage = false
+        }
+        AgentRegistry.shared.replace(pair)
         let cases = try XCTUnwrap(JSONSerialization.jsonObject(with: sharedFixture("aggregate_v1.json")) as? [String: Any])
         for value in cases.values {
             let envelope = try PlansEnvelope.decode(JSONSerialization.data(withJSONObject: value))
@@ -248,6 +259,7 @@ final class PlansUsageTests: XCTestCase {
     /// The CLI's own golden, "menu_bar" included: what a successful Retry reads.
     func testTheCLIAnswerForAllProvidersDecodes() throws {
         let envelope = try PlansEnvelope.decode(sharedFixture("../../../cmd/testdata/usage_plans.golden.json"))
+        XCTAssertEqual(envelope.providers.map(\.provider), [.claude, .codex, .agy])
         XCTAssertEqual(envelope.providers.map(\.provider), PlanUsageProvider.allCases)
     }
 

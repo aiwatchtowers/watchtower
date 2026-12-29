@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+
+	"watchtower/internal/db"
 )
 
 // Event is a workbench hook's input, Claude Code's or Codex's, in one shape
@@ -29,17 +31,25 @@ type Event struct {
 	// UnreadHint is another way to do what an unread call wanted, for the
 	// agent that is refused it; "" when the module knows none.
 	UnreadHint string `json:"-"`
+	// UnreadRuns are the programs (one that starts with -- is an option of the
+	// agent's own program) that change files when a Bash call runs them, in a
+	// form whose files the module cannot read. The guard
+	// refuses a command that names one as unread, with UnreadHint, unless all of
+	// it is on a closed list of commands that run no text (watchman.RunsProgram).
+	UnreadRuns []string `json:"-"`
 	// OwnTool says of an unread call that it is readable, but calls one of the
 	// agent's own tools that no limit describes: the owner is told so.
 	OwnTool bool `json:"-"`
-	// Files are the files of one call that changes several (OpenCode's
-	// patch): the guard judges each one as a ToolName call with that
-	// file_path. nil for a call whose ToolInput names all it touches.
+	// Files are the files of one call that changes several (a patch of
+	// OpenCode's or Codex's): the guard judges each one as a ToolName call with
+	// that file_path. Those of a Bash call, which runs a patch, are judged as
+	// Edit calls, and the command as itself. nil for a call whose ToolInput
+	// names all it touches.
 	Files []FileChange `json:"-"`
 	// FlatTool is the agent's own name of the tool when ToolName is a
-	// translation: OpenCode's question, or an MCP name that does not say where
-	// the server's ends (acme_notes_post), whose ToolName is a guess. An
-	// owner's limit is matched on both.
+	// translation: Codex's patch, OpenCode's question, or an MCP name that does
+	// not say where the server's ends (acme_notes_post), whose ToolName is a
+	// guess. An owner's limit is matched on both.
 	FlatTool string `json:"-"`
 	// RawInput is the call's input as the agent sent it when ToolInput is
 	// rebuilt from it, unknown fields left out (WholeInput).
@@ -48,6 +58,14 @@ type Event struct {
 	// registered in this run. Only such a hook is the plugin's heartbeat
 	// (db.RecordHookPluginHeartbeat); false for every other agent.
 	ToolGuard bool `json:"-"`
+	// MovesRow: the agent tells its conversation id only in its hooks, and this
+	// one names the conversation its terminal is on now, so the row takes
+	// SessionID and TranscriptPath from it. Only a module of such an agent sets it.
+	MovesRow bool `json:"-"`
+	// Tools is what the event says of the tool calls open in the session; nil
+	// says nothing. It counts for an ignored event too (no Event), such as a
+	// subagent's, whose calls hold the row's Return like its own.
+	Tools *db.ToolChange `json:"-"`
 	// StateLost: a HookPlugin agent's plugin lost its events for good, so no
 	// state of this run can be known any more (db.MarkHookPluginLost). Such a
 	// hook names no Event.

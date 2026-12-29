@@ -90,20 +90,20 @@ since: 0.30.0
 action: nav:projects
 -->
 
-Recipes in a folder's `.watchtower/automations/` go to git by default. To keep them on this Mac, open **Project Setup…** from the workbench header: the **Automations** section of **Workflow** has one row per folder with **In Git** and **Only on This Mac**. New recipes from the app are saved in the main folder, the row that says **New automations are saved here.**
+Recipes in a folder's `.watchtower/automations/` go to git by default; [saving in the app pushes them](../automations-in-git.md). To keep them on this Mac, open **Project Setup…** from the workbench header: the **Automations** section of **Workflow** has one row per folder with **In Git** and **Only on This Mac**. New recipes from the app are saved in the main folder, the row that says **New automations are saved here.**
 
-**Only on This Mac** writes one line into `.git/info/exclude`; nothing is written into the repository. Every checkout of the repository on this Mac shares that file, so the choice applies to all of them. A session worktree checks out the recipes its starting commit still tracks; once that commit no longer tracks them, a new session worktree has none. To change one by hand, edit the bench folder's file.
+**Only on This Mac** writes one line into `.git/info/exclude`; nothing is written into the repository. All checkouts of the repository on this Mac share that file and choice. A session worktree checks out the recipes its starting commit still tracks; once that commit no longer tracks them, a new session worktree has none. To change one by hand, edit the bench folder's file.
 
-Recipes already committed stay in git, listed under **These recipes are still in git:**. **Remove from Git…** stages their removal and keeps the files; you commit it yourself. Another checkout that pulls that commit loses its copies, so copy them somewhere outside that checkout first. The line stays when the folder leaves the bench: put it back and choose **In Git**, or delete the line by hand.
+Recipes already committed stay in git, listed under **These recipes are still in git:**. **Remove from Git…** stages their removal and keeps the files; you commit it yourself. Another checkout that pulls that commit loses its copies, so first copy them outside it. The line stays when the folder leaves the bench: put it back and choose **In Git**, or delete the line by hand.
 
 ## When it's empty or wrong
 
 - **Git unavailable** or **Not a repository** on a root. The folder works for reading and sessions; branch features are off there.
-- **The install icon on a root.** Setting the folder up failed. Press **Retry**; until then sessions refuse to start there with **Install Watchtower in <name> first**.
-- **Can’t remove <name> from the bench** or **Can’t merge “<B>” yet.** Finish the sessions still running there, or shorten a Watchman goal if the message says so, then try again.
-- **Couldn’t put <name> on the bench: …**, **Couldn’t locate <name>: …** or **Couldn’t merge “<B>”: …** The reason follows the colon. **that workbench is not on the workbench list any more.** means the other bench was deleted or merged meanwhile.
-- **Merged “<B>”, but … failed.** The board, asks and sessions moved; only moving its target images or updating search failed. A folder whose setup failed shows the install icon with **Retry**.
-- **An agent's message is in the prompt.** It was typed but not sent. Click **Show in Terminal** and press Return. With a session started before an update, **Dismiss** clears the note.
+- **The install icon on a root.** Setup failed. Press **Retry**; until then no session starts there: **Install Watchtower in <name> first**.
+- **Can’t remove <name> from the bench** or **Can’t merge “<B>” yet.** Finish its running sessions (or shorten a Watchman goal, if told to), then retry.
+- **Couldn’t put <name> on the bench: …**, **Couldn’t locate <name>: …** or **Couldn’t merge “<B>”: …** The reason follows the colon. **that workbench is not on the workbench list any more.** means it was deleted or merged.
+- **Merged “<B>”, but … failed.** The board, asks and sessions moved; only its target images or search update failed. A folder whose setup failed shows the install icon with **Retry**.
+- **An agent's message is in the prompt.** It was typed but not sent. Click **Show in Terminal** and press Return. If the note mentions an open tool call, check for a permission prompt first. With a session started before an update, **Dismiss** clears the note.
 - **⏸ Message to … is waiting** in Workchat. The other session is busy or at a prompt; the message goes when it can.
 
 ## Related

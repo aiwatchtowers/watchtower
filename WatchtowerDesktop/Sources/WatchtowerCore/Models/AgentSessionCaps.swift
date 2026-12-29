@@ -42,6 +42,10 @@ package struct AgentSessionCaps: Equatable, Sendable {
     /// skill listing that agent analytics' Context and Skills blocks read
     /// (a Codex rollout records neither).
     package let analyticsContext: Bool
+    /// The agent may put questions of its own on the terminal before its
+    /// first hook (sign-in, folder trust): a live session that has reported
+    /// nothing in this run may be waiting for the owner there.
+    package let startPrompts: Bool
 
     package init(
         midturnInput: Bool,
@@ -53,7 +57,8 @@ package struct AgentSessionCaps: Equatable, Sendable {
         pullEndsApproval: Bool = false,
         launchHooks: Bool = false,
         appSessionID: Bool = false,
-        analyticsContext: Bool = false
+        analyticsContext: Bool = false,
+        startPrompts: Bool = false
     ) {
         self.midturnInput = midturnInput
         self.phoneInput = phoneInput
@@ -65,6 +70,7 @@ package struct AgentSessionCaps: Equatable, Sendable {
         self.launchHooks = launchHooks
         self.appSessionID = appSessionID
         self.analyticsContext = analyticsContext
+        self.startPrompts = startPrompts
     }
 
     /// A kind that is not an agent (a shell) offers nothing.

@@ -3,9 +3,9 @@ package harness
 import (
 	"context"
 	"path/filepath"
-	"strconv"
 
 	"watchtower/internal/config"
+	"watchtower/internal/db"
 )
 
 // Env is what every facet reads its harness's paths from: the config
@@ -64,10 +64,7 @@ func LaunchFilesDir(dbPath string) string {
 // SessionDir is Watchtower's own folder of session row, beside the database
 // at dbPath, "" for a database with no file or for no row.
 func SessionDir(dbPath string, row int64) string {
-	if dbPath == "" || row <= 0 {
-		return ""
-	}
-	return filepath.Join(filepath.Dir(dbPath), "sessions", strconv.FormatInt(row, 10))
+	return db.SessionDir(dbPath, row)
 }
 
 // Override replaces a harness's binary lookup or home directory; a nil

@@ -446,3 +446,30 @@ func TestInstallTemplate_RenderRefusesLikeInstall(t *testing.T) {
 	assert.Contains(t, err.Error(), "is a workbench template")
 	assert.NoFileExists(t, filepath.Join(c.personal, "jira-state-report.md"))
 }
+
+// The second bench folder's recipe is stored under a slug with the folder's
+// name when the first one has a file of the same name.
+func TestInstallTemplateRollBack_FindsTheRowByItsPath(t *testing.T) {
+	d := db.OpenTestDB(t)
+	bench, err := d.CreateWorkbench("acme", t.TempDir())
+	require.NoError(t, err)
+	row := func(slug, path string) int64 {
+		id, err := d.UpsertAutomationIndex(db.Automation{Slug: slug, Scope: "workbench", ProjectID: bench, Path: path,
+			Name: "Digest", TriggerKind: "manual", ContentHash: "h", ApprovalHash: "h"})
+		require.NoError(t, err)
+		return id
+	}
+	first := row("digest", filepath.Join(t.TempDir(), "digest.md"))
+	path := filepath.Join(t.TempDir(), "digest.md")
+	require.NoError(t, os.WriteFile(path, []byte("x"), 0o600))
+	second := row("other/digest", path)
+
+	var warn strings.Builder
+	rollBackTemplateInstall(d, automations.Scope{Kind: automations.ScopeWorkbench, WorkbenchID: bench}, []string{path}, &warn)
+	assert.Empty(t, warn.String())
+	assert.NoFileExists(t, path)
+	_, err = d.GetAutomation(second)
+	require.ErrorIs(t, err, db.ErrAutomationNotFound)
+	_, err = d.GetAutomation(first)
+	require.NoError(t, err)
+}

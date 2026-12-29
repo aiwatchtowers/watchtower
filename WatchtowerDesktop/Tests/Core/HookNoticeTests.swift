@@ -63,6 +63,16 @@ final class HookNoticeTests: XCTestCase {
         XCTAssertEqual(HookNotice.sentences(in: old + doubt, agent: "Acme"), [])
     }
 
+    /// Go's `freshNotice` with both of its reasons.
+    func testStartedFreshIsGosSentence() throws {
+        let texts = try table().texts
+        let gone = HookNotice.startedFresh(.conversationGone, agent: "Copilot")
+        XCTAssertEqual(gone, texts["fresh"])
+        XCTAssertEqual(HookNotice.startedFresh(.noConversation, agent: "Copilot"), texts["noid"])
+        XCTAssertEqual(HookNotice.sentences(in: "Placed. " + gone + " Setup failed.", agent: "Copilot"), [gone])
+        XCTAssertFalse(HookNotice.saysHooksMissing(gone, agent: "Copilot"))
+    }
+
     // MARK: - The row
 
     private func withRow(_ body: (DatabasePool, Int64) async throws -> Void) async throws {
@@ -100,13 +110,36 @@ final class HookNoticeTests: XCTestCase {
     func testAWriteOverAnotherWritersTextIsRefused() async throws {
         try await withRow { pool, id in
             try await set("Placed.", pool, id)
-            let stale = try await pool.write { [now] in try TerminalSessionQueries.replaceStartNotice($0, id: id, held: "", with: now) }
+            let stale = try await pool.write { [now] in
+                try TerminalSessionQueries.replaceStartNotice($0, id: id, launchGen: nil, held: "", with: now)
+            }
             XCTAssertFalse(stale)
             var held = try await notice(pool, id)
             XCTAssertEqual(held, "Placed.")
             try await HookNotice.record(now, row: id, agent: "Copilot", in: pool)
             held = try await notice(pool, id)
             XCTAssertEqual(held, "Placed. " + now, "read again, both texts stay")
+        }
+    }
+
+    /// Only the launch that owns the row writes: a relaunch's sentence that
+    /// comes after another launch, between the read and the write too, is dropped.
+    func testAnOlderLaunchLeavesTheNotice() async throws {
+        try await withRow { pool, id in
+            try await set("Placed.", pool, id)
+            let gen = try await pool.write { try TerminalSessionQueries.touch($0, id: id) }
+            let own = try XCTUnwrap(gen)
+            let later = try await pool.write { try TerminalSessionQueries.touch($0, id: id) }
+            let late = try await pool.write { [now] in
+                try TerminalSessionQueries.replaceStartNotice($0, id: id, launchGen: own, held: "Placed.", with: now)
+            }
+            XCTAssertFalse(late)
+            try await HookNotice.record(now, row: id, launchGen: own, agent: "Copilot", in: pool)
+            var held = try await notice(pool, id)
+            XCTAssertEqual(held, "Placed.")
+            try await HookNotice.record(now, row: id, launchGen: later, agent: "Copilot", in: pool)
+            held = try await notice(pool, id)
+            XCTAssertEqual(held, "Placed. " + now)
         }
     }
 

@@ -210,6 +210,14 @@ func TypedLine(toID int64) string {
 	return fmt.Sprintf("[Message to #%d was typed into the session but not submitted; it waits in its prompt.]", toID)
 }
 
+// TypedHeldLine is TypedLine for a message whose Return the session host
+// holds until the receiver's open tool call ends. The end is not followed: a
+// Return given up later leaves the text in the prompt, so the line does not
+// promise more.
+func TypedHeldLine(toID int64) string {
+	return fmt.Sprintf("[Message to #%d was typed into the session while a tool call runs there; it goes by itself when the call ends. Do not send it again.]", toID)
+}
+
 // StartFailureReason is the FailureLine reason of a sub-session whose launch
 // failed after the host answered.
 func StartFailureReason(launchError string) string {

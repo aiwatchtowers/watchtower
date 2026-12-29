@@ -1,0 +1,4 @@
+agy 1.5.30
+$ agy models  (exit 1)
+Fetching available models...
+Error: Please sign in to view available models. Launch the CLI without arguments to sign in.

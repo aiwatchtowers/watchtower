@@ -192,19 +192,22 @@ struct InboxRowDetailView: View {
     var showsReply = false
     @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
-    @State private var replying: InboxRefRowModel?
+    @Environment(AppEnvironment.self) private var env
+    @Environment(\.columnTab) private var columnTab
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             content(now: context.date)
         }
         .navigationBarTitleDisplayMode(.inline)
-        .sheet(item: $replying) { row in
-            InboxReplySheet(center: center, cardID: cardID, row: row)
-        }
         .onAppear {
-            if showsReply, let row = model(now: Date())?.row { replying = row }
+            if showsReply, let row = model(now: Date())?.row { reply(row) }
         }
+    }
+
+    /// Reply… opens on the tab's host (`TabSheet.reply`), so a fold keeps it and its text.
+    private func reply(_ row: InboxRefRowModel) {
+        env.navigation.present(.reply(ReplyRequest(center: center, cardID: cardID, row: row)), in: columnTab ?? env.navigation.tab)
     }
 
     private func model(now: Date) -> (card: InboxCardModel, row: InboxRefRowModel, detail: InboxRowDetailModel)? {
@@ -227,7 +230,7 @@ struct InboxRowDetailView: View {
     private func content(now: Date) -> some View {
         if let found = model(now: now) {
             let (card, row, detail) = found
-            let actions = InboxRefRowActions(center: center, card: card, now: now, onReply: { replying = $0 }, openURL: { openURL($0) })
+            let actions = InboxRefRowActions(center: center, card: card, now: now, onReply: { reply($0) }, openURL: { openURL($0) })
             ScrollView {
                 VStack(alignment: .leading, spacing: Spacing.regular) {
                     header(detail)
@@ -320,7 +323,7 @@ struct InboxRowDetailView: View {
                     .buttonStyle(SecondaryActionStyle())
                 }
                 if row.canReply {
-                    Button(InboxText.reply) { replying = row }.buttonStyle(SecondaryActionStyle())
+                    Button(InboxText.reply) { reply(row) }.buttonStyle(SecondaryActionStyle())
                 }
                 if let done {
                     Button(InboxText.done) { actions.press(done, row) }.buttonStyle(ProminentActionStyle())

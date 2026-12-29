@@ -15,6 +15,7 @@ extension AppState {
     /// built, so one built off screen starts gated.
     func applyUIVisibility(_ onScreen: Bool) {
         calendarViewModel?.setOnScreen(onScreen)
+        automationPushCenter?.setOnScreen(onScreen)
         workbenchesViewModel?.setOnScreen(onScreen)
         workbenchesViewModel?.codeFiles.setOnScreen(onScreen)
         actionStripViewModel?.setWindowOnScreen(onScreen)

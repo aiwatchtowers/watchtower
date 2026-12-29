@@ -1,10 +1,10 @@
 # Automations
 
-An automation is a small recipe that Watchtower runs for you on a schedule, when new messages or changes arrive, or when you ask: read your mail or Jira, have the assistant summarise it, leave the result in your Inbox or as a report. You describe it in plain words, or start from a template.
+An automation is a small recipe that Watchtower runs on a schedule, when new messages or changes arrive, or when you ask: read your mail or Jira, have the assistant summarise it, leave the result in your Inbox or as a report. Describe it in plain words, or start from a template.
 
 ## Why use it
 
-Some chores repeat: a Monday Jira summary, a digest of new mail, a Friday team report. It can only do what you approved, and it stops at its budget.
+Chores repeat: a Monday Jira summary, a mail digest, a Friday team report. It can only do what you approved, and it stops at its budget.
 
 ## How it works
 
@@ -12,7 +12,7 @@ A recipe is one Markdown file: settings (when it runs, what it may touch, where 
 
 A run that waits for your answer, an approval or a session keeps waiting through a daemon restart or an update: the question stays in your stack, and the run goes on once you answer. A run that was working when the daemon stopped ends as interrupted.
 
-A recipe never runs until you confirm it, every run has its own token and time budget, and writes wait for your approval. The details are in [Confirmation, budgets and writes](automations-safety.md).
+A recipe never runs until you confirm it, every run has its own token and time budget, and writes wait for your approval. Details: [Confirmation, budgets and writes](automations-safety.md).
 
 ## Using it
 
@@ -134,6 +134,7 @@ Reaction commands are the **Reactions** card in **Built in**, and each custom tr
 - [Buttons on automation cards](automations-inbox-buttons.md)
 - [Reactions and tracks in Automations](automations-rules.md)
 - [Confirmation, budgets and writes](automations-safety.md)
+- [Automations in git](automations-in-git.md)
 - [Start form and key launcher](automations-start-form.md)
 
 For developers: [docs/features/automations.md](../../features/automations.md)

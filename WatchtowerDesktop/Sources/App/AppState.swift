@@ -380,6 +380,11 @@ final class AppState {
     /// Launches the sessions automation runs request (spec §13.1); built
     /// once with the Workbench wiring, polling while the feature is on.
     private(set) var automationSessionCenter: AutomationSessionCenter?
+    /// Sends approved recipes to main and reads each one's git status.
+    private(set) var automationPushCenter: AutomationPushCenter?
+    @ObservationIgnored var ownerConfirmSocket = OwnerConfirmSocket.untried
+    /// A "not pushed" click waiting for the model it opens.
+    var pendingAutomationPush: AutomationPushTarget?
     /// The "Run Automation…" palette (⌃⌘R) is up.
     var isRunAutomationPaletteShown = false
     private(set) var automationKeys: LeaderHotKeyController? // the leader + key sequences (spec §3.2); nil without hotkeys
@@ -566,8 +571,9 @@ final class AppState {
     /// children or ask macOS for permissions; nil runs the real thing
     /// (`daemonManager`, `wireAppDatabase`'s body).
     @ObservationIgnored var daemonControlOverride: (any DaemonControl)?
-    /// The Desktop's one tower client (`AppState+Tower`); tests set their own.
+    /// The tower client the screens share (`AppState+Tower`); tests set their own. Only the Mac's load has another (`AppState+MacLoad`).
     @ObservationIgnored lazy var towerClient: TowerClient = makeTowerClient()
+    @ObservationIgnored lazy var macLoad = makeMacLoadModel() // AppState+MacLoad: Usage → This Mac and the tray line
     @ObservationIgnored lazy var notificationsViewModel = makeNotificationsViewModel() // AppState+Tower
     /// The owner's pause, from `tower.hello` or the last Pause/Resume (the tray).
     var syncPaused = false
@@ -825,7 +831,7 @@ final class AppState {
                     // Sessions waiting in the Undo batch were deleted in the
                     // quit's async phase (PROJ-17, `QuitCoordinator`).
                     self?.stopHubCenterForQuit()
-                    self?.automationsViewModel?.stop(); self?.automationSessionCenter?.stop()
+                    self?.automationsViewModel?.stop(); self?.automationSessionCenter?.stop(); self?.automationPushCenter?.stop()
                     self?.homeCenter.endReading(); self?.learnCenter.stop()
                     self?.readinessCenter.stop(); self?.localSentWatch?.stop(); NotificationRoutesStore.shared.stop()
                 }
@@ -1395,6 +1401,10 @@ final class AppState {
         wireInboxRoute(vm)
         automationEditorCenter = editorCenter
         automationTemplatePanels = makeTemplatePanels(vm: vm, cli: cli)
+        automationPushCenter = makeAutomationPushCenter(dbPool: dbPool)
+        automationPushCenter?.setOnScreen(uiVisibility.isOnScreen)
+        syncAutomationPushCenter()
+        deliverAutomationPush()
     }
 
     /// The onboarding on screen was started from Settings: it can be
@@ -1888,6 +1898,7 @@ final class AppState {
             vm.hostRestartListURL = HostRestartList.defaultURL() // the reattach leaves the restart's rows to it
         }
         vm.startHostReattach()
+        vm.followOutsideRuns() // sub-sessions and woken sessions go live without a click
         // Board #1716: sessions whose delete cleanup a quit or crash cut short are cleaned again, once.
         Task { [weak vm] in await vm?.requeueDeletingRowsAtLaunch() }
         startHostRestart() // after the reattach: it stops what the reattach adopted
@@ -1900,6 +1911,7 @@ final class AppState {
             automationSessionCenter = makeAutomationSessionCenter(dbPool: dbPool, cliRunner: cliRunner)
         }
         syncAutomationSessionCenter()
+        deliverAutomationPush()
     }
 
     /// The spec review author loop and Discuss threads (#1121, #1036): the

@@ -114,12 +114,21 @@ type Update struct {
 // it and applied by the session that asked.
 const ToolClassConnectorCall = "connector_call"
 
+// LookupStoredPath is the SessionProfile.TranscriptLookup of an agent whose
+// conversation is known only by the transcript path its hooks stored on the
+// row: no path, or no file there, is no conversation. A relaunch looks first
+// (Go sessionstart.reopen, the Desktop's rowToLaunch) and starts such a row
+// fresh, because the agent opens an unknown id as an empty conversation
+// without an error.
+const LookupStoredPath = "stored_path"
+
 // SessionProfile is how the Desktop drives the agent's terminal.
 type SessionProfile struct {
 	Input InputProfile `json:"input"`
 	// TranscriptLookup names the transcript reader the Desktop uses
 	// (a neutral value, never an id). "none": it has no reader, so it does
 	// not know whether a conversation exists and never says there is none.
+	// LookupStoredPath: by the row's stored transcript path alone.
 	TranscriptLookup string `json:"transcript_lookup"`
 	// WorktreeDir is where the agent keeps its worktrees, relative to the
 	// folder; "" when it keeps none there.
@@ -174,6 +183,9 @@ type PlanUsageCopy struct {
 	DefaultBucket string `json:"default_bucket,omitempty"`
 	// SurfaceBreakdown: the usage splits by surface (CLI, web, …).
 	SurfaceBreakdown bool `json:"surface_breakdown"`
+	// Optional: the owner may well not have this agent. Until its first
+	// reading its card says what is wrong and nothing else warns.
+	Optional bool `json:"optional,omitempty"`
 	// Messages is the panel's wording of the plan-limit failure codes.
 	Messages *PlanUsageMessages `json:"messages,omitempty"`
 }

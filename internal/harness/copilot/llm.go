@@ -530,15 +530,11 @@ func (c *Client) request(system, user string) turnRequest {
 // With a folder it takes no flag of the caller but its config scope, which
 // goes with the database, and the database only when the call may have it.
 func (c *Client) serverArgs() []string {
-	switch {
-	case c.readFolder == "" && c.noDatabase():
-		return nil
-	case c.readFolder == "":
-		return append([]string{"mcp", "--db-path", c.dbPath}, c.mcpArgs...)
-	case c.noDatabase():
-		return []string{"mcp", "--read-folder", c.readFolder, "--folder-only"}
+	db := c.dbPath
+	if c.noDatabase() {
+		db = ""
 	}
-	return append([]string{"mcp", "--read-folder", c.readFolder, "--db-path", c.dbPath}, acpkit.ConfigScope(c.mcpArgs)...)
+	return acpkit.ToolServerArgs(c.readFolder, db, c.mcpArgs)
 }
 
 // watchtowerServer is `watchtower mcp` with args. It gets two of

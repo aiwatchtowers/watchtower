@@ -310,6 +310,47 @@ func TestSessionFeed_CodexSessionReturnsEntries(t *testing.T) {
 	assert.NotContains(t, got, "transcript_dirs", "a Codex rollout has no Claude Code project")
 }
 
+func TestSessionFeed_AgySessionReturnsEntries(t *testing.T) {
+	fx := newSessionFeedFx(t, "conv-1")
+	home := os.Getenv("HOME") // writeActionsConfig's temporary one
+	id := "00000000-0000-0000-0000-000000000001"
+	res, err := fx.database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
+		VALUES (?, 'agy', 'ag', '/tmp/acme', ?)`, fx.wb, id)
+	require.NoError(t, err)
+	row, _ := res.LastInsertId()
+	feed := func(more ...string) map[string]any {
+		t.Helper()
+		out, _, err := runWorkbench(t, append([]string{"session-feed", "--session", strconv.FormatInt(row, 10), "--json"}, more...)...)
+		require.NoError(t, err)
+		var got map[string]any
+		require.NoError(t, json.Unmarshal([]byte(out), &got))
+		return got
+	}
+	assert.Empty(t, feed()["entries"], "agy has written nothing yet")
+
+	logs := filepath.Join(home, ".gemini", "antigravity-cli", "brain", id, ".system_generated", "logs")
+	require.NoError(t, os.MkdirAll(logs, 0o755))
+	path := filepath.Join(logs, "transcript_full.jsonl")
+	step := func(n int, typ, text string) string {
+		return jsonRec(map[string]any{"step_index": n, "type": typ, "status": "DONE", "created_at": "2026-12-27T10:00:00Z", "content": text})
+	}
+	body := step(0, "USER_INPUT", "<USER_REQUEST>\nhello agy\n</USER_REQUEST>") + step(1, "PLANNER_RESPONSE", "hi owner")
+	require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+	got := feed()
+	entries := got["entries"].([]any)
+	require.Len(t, entries, 2)
+	assert.Equal(t, "hello agy", entries[0].(map[string]any)["text"])
+	assert.Equal(t, "agent", entries[1].(map[string]any)["kind"])
+	assert.NotContains(t, got, "transcript_dirs", "agy's chats are in no Claude Code project")
+
+	// A new process goes on from the printed cursor.
+	require.NoError(t, os.WriteFile(path, []byte(body+step(2, "USER_INPUT", "<USER_REQUEST>\nmore\n</USER_REQUEST>")), 0o600))
+	next := feed("--after", got["cursor"].(string))
+	require.Len(t, next["entries"], 1)
+	assert.Equal(t, "more", next["entries"].([]any)[0].(map[string]any)["text"])
+	assert.NotContains(t, next, "replaced")
+}
+
 func feedToolUse(uuid, id, name string, input map[string]any) string {
 	return jsonRec(map[string]any{"type": "assistant", "uuid": uuid, "timestamp": "2026-10-01T10:00:09Z",
 		"message": map[string]any{"id": "m-" + uuid, "role": "assistant", "content": []map[string]any{{

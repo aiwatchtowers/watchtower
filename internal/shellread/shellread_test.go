@@ -117,3 +117,18 @@ func TestSplitSpans(t *testing.T) {
 		t.Error("an unterminated quote was read")
 	}
 }
+
+// An & is part of a redirect only after a > or < that is one itself: after an
+// escaped or quoted one it sends the command to the background.
+func TestHiddenText_Background(t *testing.T) {
+	for text, want := range map[string]bool{
+		`echo \>& ls`: true, `echo \<& ls`: true, `echo x\>& ls`: true, `echo '>'& ls`: true, `echo ">"& ls`: true,
+		`echo > \>& ls`: true, `echo & ls`: true, `echo \\\>& ls`: true,
+		`echo 2>&1`: false, `echo >&2`: false, `echo \\>&2`: false, `cat <&3`: false, `echo \>>&2`: false, `echo &> x`: false,
+		`echo '\>& ls'`: false, `echo "\>& ls"`: false,
+	} {
+		if got := HiddenText(text); got != want {
+			t.Errorf("HiddenText(%q) = %v, want %v", text, got, want)
+		}
+	}
+}

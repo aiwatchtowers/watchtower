@@ -33,7 +33,7 @@ One runtime (`internal/hub`, `Run`) inside the daemon joins these packages:
 | `internal/hub/transport` | The `Transport` seam (`Write`/`Changes`/`Delete`, `Expect` preconditions, zones), `relay` — the hosted relay client (the relay's Go client and generated proto vendored by `make relay-go`, pinned in `transport/relay/VERSION`, at relay `d573502` (carries `delete_account`, local changes put back after the re-pin); local changes not in the relay repository sit on the copy and must be put back after a re-pin, which overwrites them: `Conn.Connected` in `client/ws.go`, the non-200-without-an-error rule of `post` in `client/client.go` with its two tests (#1872), `Error.RelayNowMs` filled by `errorOf` in `client/client.go` (read by `relay/errors.go`, so a re-pin without it fails to compile), and the fake-clock timing tests in `client/client_test.go` — `diff` the copy against the relay checkout of the old pin before re-pinning) — `memfake`, the in-memory relay/CloudKit stand-in for tests, and `cloudkit` (phase 3) — the client of `WatchtowerCloudBridge.app` over `<hub dir>/bridge.sock` (`bridge.proto`/`bridgepb`, frames pinned by `testdata/frames.json` for the Swift bridge; runtime zone names mapped onto `DataZone-<hub_id>`/`RelayZone-<hub_id>`, every phone on the one shared mailbox `relay/<relay id>/*`; the bridge's generation in `<hub dir>/bridge.generation` so a lost `bridge.db` resets cursors and refuses old tags), its `Supervisor` and the `bridgefake` test bridge. |
 | `internal/hub/link` | Linking: link codes, the pair zone hello, the awaiting keybox, the SAS confirmation (`Confirm(device, code, ok)`), grants (`typing`, `permissions`, `start_sessions`), unlink and the revoke hook; a linked phone's `device` record naming its relay id with the `relay_auth` key's proof (`VerifyRelayIDProof`, relay client Phase 3b Task 23) sets `devices.relay_device_id`, takes the id (with its admission stamp and any relay lapse) off any other row (ask #1005; a hello's unproven id is stored only when no other row holds it), clears the phone's own admission stamp, and `OnRelayIDNamed` makes the runtime run the link upkeep (`set_hub_readers`) and read the account state at once. |
 | `internal/hub/actions` | The processor (ordered actions per phone by `action_seq`: hold ahead of a gap, one `resend_from` per gap (asked again once the ask is 10 minutes old and another action is read ahead of it, #1498), `skip_to`, the exactly-once ledger, `received`/final echoes, the legacy unordered path, controls, and the phone's `device-<id>` record through `link.Center.ApplyDeviceRecord`, on CloudKit's shared `RelayZone` and, since G1, in its relay mailbox with no creator check, see `relay-client.md`) and the dispatcher; the hosted relay keeps one mailbox per phone, read drain-then-read per phone as in phase 1 (a zone event reads only the mailbox it names, see Phase 4 → Relay ops per action), while the shared `RelayZone` (`actions/shared.go`) is read once per pass with every record routed to the phone its envelope's sender names (every linked phone with or without a relay id; a name naming another device than its sender is dropped as `sender_mismatch`; the hub's own records go to the phone whose key opens them; `control_queue` keyed `<zone>@<device>`, moved when a phone's mailbox changes shape; a failed phone's records wait for the next pass with the zone token held back; only a record whose own content fails is struck, and it is passed over after `MaxRecordStrikes` = 3 failures over at least `StrikeWindow` = 10 min — a store or transport error never strikes); `actions/handlers` holds every action handler (asks, board, session start/stop, session input and Interrupt, permission answers, chat/report requests, recording uploads). |
-| `internal/hub/slices` | The publisher (hash per record, debounced saves with a 60 s full diff — only the kinds an applied phone action nudges (`PublishNow`) skip the debounce; one that arrives while a cycle runs is taken between its kinds and saved next, not after the cycle; they are still held by the transport spacing and by a failed save's retry (the backoff, or the relay's `retry_after_s` after RATE_LIMITED, capped at `RetryRateLimitedMax` 60 s); a held kind keeps its time across the periodic full diff and Resume's full diff, which cover only the kinds not held, except that a Resume after a transport switch drops the retries (and backoffs) of the old transport, spacing holds kept; one kind's failed save does not stop the cycle (#1761): the later kinds still go and only the failed one is retried, on its own backoff (1 s doubling to 10 s, to 5 min for `record_too_large`/`unsupported_version`), while a transport- or zone-wide refusal (`unavailable`, `hub_quota`, `rate_limited`, `forbidden`, `not_vouched`, `unsupported_version`, `entitlement_inactive`), ctx and an epoch rotation still end the cycle (the kinds it never tried back off by the stopping failure's class, by the plain backoff after an epoch rotation); `last_publish_at` moves unless the cycle tried kinds and finished none —, the 900 KB guard, heartbeat), the change watch (`data_version` poll: 250 ms while a phone was in touch within the last 10 min (`ActiveWindow`), else 1 s; nudges from handlers and the session-state lane) and `slices/sources`, one source per slice kind. |
+| `internal/hub/slices` | The publisher (hash per record, debounced saves with a 60 s full diff — on the relay the debounce (150 ms, at most 1 s) is the urgent kinds' (`UrgentKinds`) only: the others are collected for a fixed 1 s from the first one marked and their changed records go out in one Save (`batch.go`), after the heartbeat, the urgent kinds and the nudged ones, at most 768 KiB each so a batch is one relay request; hashes, outcomes, retries and deletes stay per kind, a refusal that depends on what was sent (not cycle-wide, or `hub_quota`) falls back to one Save per kind in the same cycle, a kind whose last Save (its own, or a batch with it) failed with `ErrUnavailable` or `hub_quota` goes on its own after the batch until it is saved, nudged again or not (a failing heartbeat too; the urgent kinds keep their place), the longest-failed first (`Publisher.alone`), so one kind whose content always fails starves no other, records sealed under an epoch retired meanwhile are not sent, and a newly linked phone's first cycle and CloudKit are not batched; only the kinds an applied phone action nudges (`PublishNow`) skip the debounce; one that arrives while a cycle runs is taken between its kinds and saved next, not after the cycle; they are still held by the transport spacing and by a failed save's retry (the backoff, or the relay's `retry_after_s` after RATE_LIMITED, capped at `RetryRateLimitedMax` 60 s); a held kind keeps its time across the periodic full diff and Resume's full diff, which cover only the kinds not held, except that a Resume after a transport switch drops the retries (and backoffs) of the old transport, spacing holds kept; one kind's failed save does not stop the cycle (#1761): the later kinds still go and only the failed one is retried, on its own backoff (1 s doubling to 10 s, to 5 min for `record_too_large`/`unsupported_version`), while a transport- or zone-wide refusal (`unavailable`, `hub_quota`, `rate_limited`, `forbidden`, `not_vouched`, `unsupported_version`, `entitlement_inactive`; a save, a delete or a save of alert signals whose every record is refused `unavailable` in its outcome counts as such, and the failure line names the first record refused, while a write with any record done or refused for another reason skips the refused records and goes on, so a batch is judged over all its kinds' records: one refused whole ends the cycle and its kinds go on their own from then on, one that took any record leaves the refused ones as their kinds' skips, #3866), ctx, a pause and an epoch rotation still end the cycle (on the relay `hub_quota` does not, except in a newly linked phone's first cycle: a kind that does not fit must not hold back the others; there a refused kind's backoff doubles up to `RetryQuotaMax` 60 s, not 10 s, except an urgent kind's and the heartbeat's) (the kinds it never tried back off by the stopping failure's class, by the plain backoff after an epoch rotation, not at all after a pause); `last_publish_at` moves unless the cycle tried kinds and finished none —, the 900 KB guard, heartbeat), the change watch (`data_version` poll: 250 ms while a phone was in touch within the last 10 min (`ActiveWindow`), else 1 s; nudges from handlers and the session-state lane) and `slices/sources`, one source per slice kind. |
 | `internal/hub/alerts` (phase 4) | The pusher: work alerts to the paying phones over the relay's `send_alert`, at most once per (alert key, phone), with the `alert_pushes` ledger (below). |
 | `internal/hub/measure` (phase 4) | `Recorder`: content-free latency samples (read → applied → slice saved) into `latency_samples`. |
 | `internal/hub/platform` | Darwin/Linux specifics: the owner-away signal, keeping the machine awake, and `PeerUID` (the unix-socket peer check of the control socket and the bridge client). |
@@ -335,6 +335,21 @@ rulings asks #827, #881, #883). The hub leaves the test workspace for real data 
   `get_account_state` the hub is `paused`/`needs_relay` — `Publisher.Pause`, `Processor.SetPaused(true)`, state kept,
   no handler run, sessions untouched; re-read every 5 min (`NeedsRelayPoll`) and at once on `ENTITLEMENT_EXPIRED`,
   `SLOT_REMOVED` or `ENTITLEMENT_INACTIVE`; pairing is never paused. Resume publishes one full diff.
+  Any publisher pause (`PauseFor`: this one, a transport switch, no iCloud, a CloudKit reset, staged assets) ends a
+  cycle already running. Its reads are cancelled at once and no further kind is read. The one Save or
+  Delete call in progress gets up to `pauseWriteGrace` (10 s): all its requests (its chunks, the relay's asset
+  uploads) may still go out within the grace, and once it answers it is recorded in `slice_state` as usual. No other
+  Save or Delete call begins, except the one for an alert's signals, which follow their alert within the same grace.
+  A call that outlives the grace, be it by a later chunk, is cancelled and unrecorded as a whole. `PauseFor` returns once the cycle has ended (a call that ignores its context holds it longer). Such a
+  cycle is no failure: no error, no retry backoff, no `stuck_since` for the kinds it cut off (unless a record of the
+  kind was refused before), which the full diff after Resume covers; a kind that failed before the pause, or a refusal that arrives with it, keeps its error and its
+  backoff. Known limit: a write cancelled after the grace has an unknown outcome and records nothing, as when the
+  daemon stops in one, and the next full diff saves the record again. So a new record whose save landed and whose item
+  then leaves its source stays in the zone; a record whose delete landed and whose item then returns unchanged stays
+  absent until its payload changes; the CloudKit bridge has no cancel, so it may still finish the request after
+  `PauseFor` returned. A relay batch is one such Save for all its kinds: answered within the grace it is recorded for
+  each of them, cancelled it is recorded for none, and a pause while it is still collected sends nothing. Tests:
+  `slices/pause_midcycle_test.go`, `slices/batch_pause_test.go`.
 - **A closed pairing slot is dropped** (#1127): the hub answers in a `pair/<slot>` zone for `pairSlotLifetime` (600 s)
   after it heard of it, rewriting the slot's keyboxes on every link upkeep. Once the relay refuses the slot
   `FORBIDDEN` (the phone promoted it, or it expired there), the first refused read or write marks the slot closed
@@ -478,7 +493,14 @@ decisions asks #843, #851, #956; the plan's Global Constraints are the contract)
   (`limitExceeded`) is halved and each half sent again, and only a record refused alone is answered
   `record_too_large`, for that item alone (#1745: a 4 MiB frame in one request failed every publish cycle). A
   request that fails otherwise after earlier ones went through keeps their results and refuses the rest with its
-  class; a failure before anything went through still fails the whole call.
+  class; a failure before anything went through still fails the whole call. An error with no class of its own (a
+  `CKError` code the mapping does not list, or no `CKError` at all) is answered `unavailable`. One
+  record's own result has one more rule (`recordFailureClass`): the codes about that record's asset
+  (`assetFileNotFound`, `assetFileModified`, `assetNotAvailable`) are `bad_request`, as is a save whose reply is no
+  record of the hub's, because a write refused `unavailable` whole stops the publisher's cycle and one bad record
+  would starve every later kind. A failed call or change page keeps `unavailable` for these codes. For both
+  the bridge logs the domain and numeric code, nothing else: one line per call for the records refused that way, with
+  a count of each domain and code (#3866).
 - **Adoption** (`hub adopt`). Desktop's `HubAdoptionDriver` reads the state only through `hub adopt --status --json`,
   hands the settings over on stdin (`--settings-stdin`), then the keys on stdin (`--keys-stdin`, a separate call),
   deletes its Keychain items, and confirms (`--confirm-deleted`). Go derives the Swift directory itself and leaves
@@ -518,6 +540,32 @@ decisions asks #843, #851, #956; the plan's Global Constraints are the contract)
   toward the relay waits at least 5 minutes after the previous one; a switch toward CloudKit is immediate. Every
   accepted switch rotates the keyring. A notice is left in the transport being left (decision 1), and old keys are
   kept for 7 days (decision 2). `hub_meta.transport` is `cloudkit|relay`.
+- **A person's switch to a silent CloudKit is refused** (#3866). `Switcher.PollOther` polls the inactive transport
+  on every turn of `Run`'s loop (30 s apart at most, sooner after a kick or during a backoff) and counts its failed
+  polls in a row, per transport, in memory (`failed`, under `s.mu`). After `silentAfter` (3) of them, which can take
+  seconds, a person's request toward CloudKit is answered `transport_switch_rejected`, `unavailable` with
+  `retry_after_s` 60; the hub stays on the relay and nothing is recorded. The next good poll accepts requests again.
+  A switch for `entitlement_expired` still goes, a request toward the relay never reads the count, and a hub already
+  on CloudKit or heading there answers with where it runs, as before.
+  - Counts as a failure only what speaks about the transport (`PassReport.Reach`): a mailbox read that failed with
+    `transport.ErrUnavailable` (a later page included), a poll that used up the old-side timeout even if it returned
+    no error, and a pass held because the Mac's iCloud account cannot be used (`actions.PauseNoICloud`).
+    Starts the count over: any other pass whose mailbox read was answered, even one that ended with an error of its
+    own (one phone's record, a held-back hello), and the hub moving to that transport. Changes nothing: a pass that
+    read nothing (the hub's own store failing first, a read refused with another transport error, a hold for another
+    reason such as a CloudKit reset), one cut off by the host closing, and one that ended after the hub moved to the
+    transport it polled.
+  - A request read on iCloud proves iCloud answers, so it is never refused as silent (`requestToCloudKit`). The iCloud
+    copy of a request already refused over the relay is dropped as a repeat of the same control: the phone has its
+    answer, and asks again with a new request.
+  - A restart starts at zero, so the first request is accepted however CloudKit is doing.
+  - "In a row" means with no answered poll between: a pass that changes nothing (a read refused `forbidden` or
+    rate-limited, for one) neither adds to the count nor clears it. A CloudKit that answers only such errors never
+    reads as silent, so a request toward it is accepted.
+  - Known limit: the bridge refuses a whole change page as `unavailable` when one record fails with an unlisted
+    CKError, so such a page counts as a failed poll. The page does not go away, so every poll of that mailbox fails
+    and requests toward CloudKit read on the relay are refused for every phone, until that record is gone or the
+    daemon restarts (the count starts at zero).
 - **The code `hub pair` issues follows the active transport** (#1127). On a host whose active transport is CloudKit
   (`hubRuntime.cloudKitCodes`: the switch on CloudKit and the bridge's `transport.Shares`) `OpPair` issues a CloudKit
   code (`link.Center.IssueCloudKitFor`: v4, `transport: cloudkit`, `transports: ["cloudkit"]` plus `relay` only when
@@ -1132,7 +1180,8 @@ never shown.
 - **The log names the reason.** A failed publish cycle, a kind's source read, a phone's mailbox read and the relay readers sync log a
   content-free reason after their class (`internal/hub/logreason`): the relay's error code when the chain carries one
   (`other: relay code CONFLICT`), else the deepest typed Go error (`unavailable: *net.OpError`), else `untyped` —
-  never the error's text. The cycle line lists the kinds it retries (`kinds retried: owner_ask, target`). Each of the
+  never the error's text. The cycle line lists the kinds it retries (`kinds retried: owner_ask, target`), not those a
+  pause cut off. Each of the
   lines goes through a `logreason.Limiter` (one per publisher, processor and hub runtime): the first copy is logged,
   then at most one per `logreason.RepeatEvery` (10 min) with "(repeated N more times over 10m0s)"; a different line
   logs at once. The cycle line is keyed by its reason alone (the kinds retried vary through one outage), the mailbox
@@ -1149,11 +1198,42 @@ never shown.
 - **Heartbeat `stuck_since`** (optional Unix seconds): when the oldest kind whose last attempt did not go through
   whole first failed — a failed save or source read, or a record the cycle skipped (oversized, unsealable, refused by
   the transport). `Publisher.StuckSince` keeps it per kind (`slices/stuck.go`) until an attempt goes through whole; an
-  epoch rotation's abort counts neither way. The heartbeat restamps at once when the value changes. `last_publish_at`
-  keeps its meaning (moves when any kind finished). The phone's use of it is in
-  [mobile-companion.md](mobile-companion.md) ("The data's age").
-- **Heartbeat copy** (board #2771, first-load hint #3549). The data zone's `heartbeat` is saved last in a long log, so a
-  phone coming back after a night reads it at the tail of its pull. The publisher's `OnSaved` (composed in `runtime.go`,
+  epoch rotation's abort counts neither way, and a source's `ErrKeepPublished` is no failure. The heartbeat restamps at
+  once when the value changes. `last_publish_at` keeps its meaning (moves when any kind finished). The phone's use of
+  it is in [mobile-companion.md](mobile-companion.md) ("The data's age").
+- **The heartbeat's stamp does not wait** (#3865). The heartbeat is the first kind of `publishOrder`, ahead of the
+  urgent kinds, so no other kind's slow read or save delays its stamp; it is not one of `UrgentKinds`, and a newly
+  linked phone's cycle still publishes the urgent kinds before it (`fillOrder`). Its accounts read of the main database
+  ends after `heartbeatAccountsTimeout` (5 s). On a timeout, as on a read error, the stamp goes out with the accounts
+  last read (none on a hub that has not read them since its start), logged once per streak, and the next good read
+  restamps with the new ones. A pause or a stop during the read stamps nothing. A kind that turns stuck later in the
+  cycle marks the heartbeat for the next one.
+  - **A failing heartbeat on the relay goes last.** It is first only while it is healthy. When its own save failed
+    with `unavailable` (the call, or its one record's outcome) or `hub_quota`, it takes the place of any failing kind
+    (`Publisher.alone`): after the urgent kinds and the batch, until it is saved once. So only the first cycle that
+    meets the failure stops before the other kinds. Tests: `internal/hub/slices/batch_pause_test.go`.
+  - Known limit: CloudKit cycles and a newly linked phone's cycles do not reorder. A phone stays newly linked until
+    one cycle completes with no error, so a heartbeat that keeps failing keeps its cycles newly linked; the other
+    kinds then go only in the cycles `Run` runs while the heartbeat waits out its retry. If CloudKit refuses the
+    heartbeat's record alone as `unavailable` every time (an error with no class of its own), the write counts as
+    refused whole and the cycle stops before every other kind, the urgent ones included; in a newly linked phone's
+    cycle it stops after the urgent kinds. The log names the record and the code.
+  - **End of the cycle.** When the restamp falls due while the later kinds run, the same cycle publishes the heartbeat
+    once more at its end (`heartbeatDueAgain`; it reads the clock and the always-on link state, not the main
+    database, so a cycle with no restamp due reads the accounts once). That stamp carries this cycle's
+    `last_publish_at`, which stays moved if a pause or a stop then cuts the end's own try. A cycle that a pause, a
+    stop, a rotation or a refusal of the whole transport ends early does not, nor does one whose first try was
+    deferred, failed or refused (its record alone too): that waits for its own time.
+  - **Writers.** The publisher's cycle is the only one that stamps, and cycles run one at a time, so the later stamp
+    wins: the end's over the start's. A nudge cycle between two full diffs stamps only if it was asked for the
+    heartbeat.
+  - **Cost and limits.** While the main database is starved every full diff spends up to 5 s on the accounts read
+    before the first urgent kind (an ask nudged in that window waits up to 5 s more), and up to 5 s more at its end
+    when it stamps there. The 5 s cover the wait for the connection, not a block inside the preparation of a statement:
+    the driver's prepare does not observe the context. That is a known limit.
+  - Tests: `internal/hub/slices/heartbeat_first_test.go`.
+- **Heartbeat copy** (board #2771, first-load hint #3549). The data zone's `heartbeat` is restamped all night, so in
+  a long log it sits near the end and a phone coming back reads it at the tail of its pull. The publisher's `OnSaved` (composed in `runtime.go`,
   `onSavedWith`; the session chat's callback still runs first) calls `HeartbeatCopier.Notify(stamp)` with
   `HeartbeatSource.Stamped()`, the saved payload's `UpdatedAt`, after each saved restamp. `HeartbeatCopier.Refresh()`
   sends one more copy of that saved stamp when only the hint moved (none before a first saved heartbeat): the count is
@@ -1194,6 +1274,7 @@ never shown.
     |---|---|
     | Published (single records skipped or refused for good do not matter) | no |
     | Source read, record build or save failed for this kind only | up to 2 min from the start of the fill (`firstLoadHold`), then the kind is named in `missing` |
+    | The source answers `ErrKeepPublished` (only `mac_load`) | no |
     | The whole transport refuses, a pause or rotation cut the cycle | until a cycle gets through |
 
     A kind leaves `missing` when it goes through later. A refusal of the whole transport also drops the own failures
@@ -1201,8 +1282,7 @@ never shown.
   - **A held hub.** A fresh hub is held until its first phone vouches for it; `noteLinkWhileHeld` remembers that it saw
     no phone, so the first cycle after the hold is a newly linked one.
   - **Limit.** The count and that memory do not survive a restart. A hub restarted after the link and before `ready`
-    sends no count until `ready`, and its heartbeat does not go ahead of the rest; the full diff still publishes
-    everything and sets `ready`, so the load ends.
+    sends no count until `ready`; the full diff still publishes everything and sets `ready`, so the load ends.
   - Tests: `internal/hub/slices/first_load_test.go`, plus the copy tests above.
 
 ## Live link (2026-11-18, #1992)
@@ -1248,6 +1328,21 @@ report milestones of `session_timeline` — still follow the state change's `sig
   first pass after the start runs every live session and every session without a stored report (offline, no gh) and
   republishes the stored reports (`TestSessionReportAChangeWhileTheHubWasOffRunsOnTheFirstPass`); the phone repeats
   `session_chat_request` every minute and may repeat a report request.
+- **Runs given up on.** The main database's pool has one connection, so a run whose reads ignore its timeout keeps
+  waiting for it while the next run queues behind. The board reads behind the report, its summaries and the git
+  refresher therefore take the run's ctx (`GetWorkbenchBoardContext`, `SessionLinkedTargetsContext`,
+  `GetWorkbenchContext` and their siblings in `internal/db`): a timed-out read leaves the queue
+  (`TestTimedOutReportReadLeavesNoWaiter`, `TestContextReadsLeaveTheConnectionQueue`, and for every later statement
+  `TestReportReadsRunEveryStatementUnderTheRunsContext`, `TestContextReadsRunEveryStatementUnderTheirContext`). A run
+  given up on that has not returned yet (still unwinding, or in a call that takes no ctx) is tracked per session
+  (reports) or workbench (summaries, git status) by `inflight` in `runner.go`: no second run starts for that key until
+  it returns, the stored value stays, one line is logged, and the skipped run stays due
+  (`TestNoSecondRunWhileAnAbandonedOneLives`, `TestARunSkippedForAnAbandonedOneStaysDue`). Its return wakes the runner
+  when a run was skipped for it, so that one starts at once, not after `Idle`
+  (`TestTheSkippedRunStartsWhenTheAbandonedOneReturns`). Known limits: the tracker lives in the runner, so a hub
+  restarted inside the same daemon (`reconcile` in `internal/hub/hub.go`) starts with an empty one. The stop cancels
+  the old runs' ctx, so only a call that ignores it can overlap a new run, at most one extra run per key per restart.
+  The session chat runner is not covered.
 - **Writers.** The cached report (sidecar `session_reports`) is written only by the report runner's loop
   (`save`, pruned by `RunDue`), and the session chat payloads only by the chat loop's `run`: background and requested
   passes are the same loop, serial, so the later pass's value wins. The request state (`reportEntry.networkRequested`,
@@ -1298,7 +1393,8 @@ its `Options.Watchman`; without it every kind is `not_supported`.
   evidence `{kind: "target", label: "drafted"}` only for a new goal (`SetRequest.DraftedFrom`, the hand-over's
   `drafted_from` param); 0 or absent = typed, or an older tower. `decisions` are the newest 40 decision lines of the
   goal's Watchman chat (`client_key` `watchman:item:N`), newest first, each with its item's judgement, `correction_sent_at` (a correction that reached a session) and `correction_problem`
-  (why the Mac's courier did not send it, absent once sent or from an older Mac); `judgeable` is
+  (why the Mac's courier did not send it, absent once sent or from an older Mac) or `correction_unconfirmed` (it may have
+  been sent, nothing confirmed it; `correction_problem` is absent then); `judgeable` is
   the Desktop's own predicate (`db.WatchmanTwinDecisionSQL`). A line whose item is gone is left out. An older tower
   sends none of them; the phone then shows no History, tag or buttons.
 - **`progress`** (`watchman_progress.go`, from `watchmangoal.LoadProgressOf`; absent for a session with no target that is
@@ -1361,7 +1457,8 @@ its `Options.Watchman`; without it every kind is `not_supported`.
   app's courier types it into the item's session only while that session runs on the Mac with bracketed paste and the
   phone still holds the typing grant (PROJ-16), read right before the try; it never starts a session or copies
   (watchman.md, Correct…). The slice's decision then carries `correction_sent_at` ("Sent to the session"), or
-  `correction_problem` ("Not sent — <reason>. Retry it in the journal on your tower."); with neither the phone says only
+  `correction_problem` ("Not sent — <reason>. Retry it in the journal on your tower."), or `correction_unconfirmed`
+  ("The session did not confirm it: it may have been sent. Look at its terminal on your tower."); with none the phone says only
   "Saved. Your tower sends it to the session when it can." (an older Mac never reports). A corrected text over 4000 characters (or 16000 bytes) is `invalid_params`,
   and the text a result echoes is clipped to the same limit. Learning reads it like a Mac judgement (`TestJournalSource_PhoneJudgementBecomesPrecedent`).
 
@@ -1529,3 +1626,11 @@ sentences for an older hub (pinned by `TestFallbackMessagesMatchThePhone`), and 
 
 - **Slice.** Each `workbenchAutomation` in the `workbench` slice carries `inputs`, the recipe's `automations.inputs_json` array as is (`[]` for none, a built-in or a watch recipe). A runnable automation whose forms would pass 256 KiB of wire bytes in one workbench record publishes no form and reads state `form_on_mac` (an older phone shows its unknown state as "Open on the tower").
 - **`automation_run` param `input`** (JSON object, omitted when absent). `applyAutomationRun` validates it with `automations.ValidateInput` and enqueues with it; a recipe with a form never returns the already-active run (a run with input is never coalesced, AUTO-09) and queues a new one. No `input` where a required field has no default: refused `conflict`, "This automation now needs its start form — refresh and try again, or update Watchtower on the iPhone"; values the form no longer takes: `invalid_params` with the validator's message. An offline action is validated when the hub applies it. Guard: `TestAutomationRunWithInputQueuesWhileOneIsActive`. Details: [automations.md](automations.md) "Start form".
+
+## The Mac's load on the phone: `mac_load` and `mac_load_request` (2026-12-28)
+
+- **Slice `mac_load`** (`sources/mac_load.go`), under both MobileSync modes: `mac_load-now` is the `mac_load.get` result, `mac_load-history-<period>` (`hour`, `day`, `week`, `year`) the `mac_load.history` result plus `period`, at most 120 points. `Items` never measures; it returns the last payloads.
+- **Action `mac_load_request`** `{period}`: read-only, no grant. It counts for 2 minutes from the action's `created_at`, so one that arrives later is applied and starts nothing. An unknown period is `invalid_params`; with the switch off, `not_supported`.
+- **Timer** (`mac_load_timer.go`), only while a request counts: `now` every 5 s on the relay and every 30 s over iCloud, each asked chart at once and then every minute. When the last request runs out it stops, and the last records stay with their `at` and `end`.
+- **Restart.** The published payloads are kept in `<workspace>/macload/phone.json` (0600; written once a minute while a phone looks, when it stops looking and when the hub stops), so the first cycle finds the same bytes and sends nothing. Without a readable file `now` is the newest collected minute, with that minute's time, and there are no charts. When the history cannot be read either, the source returns `slices.ErrKeepPublished`: the phone keeps its last records, and the kind counts neither for `stuck_since` nor for the first load. It is read again at the next full diff.
+- **Switch.** Heartbeat capability `mac_load: "on"` while `mac_load.enabled` is on and the machine can be read; absent otherwise. The supervisor's 5 s `reconcile` compares it (`followMacLoad`) and republishes the heartbeat and the slice on a change: off deletes the records and the file.

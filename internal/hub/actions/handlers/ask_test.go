@@ -127,6 +127,26 @@ func TestARerunAfterAFailedEchoSaveIsAppliedWithTheKeptDelivery(t *testing.T) {
 	}
 }
 
+// A held Return is said beside the delivery, on a re-run too: the phone must
+// not tell the owner to press it while a permission prompt may be up.
+func TestAnAnswerWhoseReturnIsHeldSaysSo(t *testing.T) {
+	e := newEnv(t)
+	s := e.seedAsk(asks.KindQuestion, questions)
+	e.port.start(s.session)
+	e.port.result = DeliverResult{Outcome: DeliverTyped, ReturnHeld: true}
+	req := e.answerAction(s, yes)
+	for range 2 {
+		out := e.h.askAnswer(context.Background(), req)
+		wantDelivery(t, out, deliveryTyped)
+		if out.Result["return_held"] != true {
+			t.Fatalf("result = %v, want return_held", out.Result)
+		}
+	}
+	if n := len(e.port.lines()); n != 1 {
+		t.Fatalf("lines delivered = %d, want 1", n)
+	}
+}
+
 // The same answer already stored with no delivery kept for this action (the
 // hub stopped before keeping it): applied, the delivery left out, nothing
 // written or typed again.

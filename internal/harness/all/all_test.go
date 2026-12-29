@@ -13,8 +13,8 @@ import (
 // functions in dependency order, then by import path, so a module that
 // imports more than another can register later than its path suggests;
 // this pin catches that the moment it happens.
-// copilot follows opencode; the plan puts agy between them when it moves in.
-var displayOrder = []harness.ID{"claude", "codex", "ollama", "opencode", "copilot"}
+// agy follows opencode and copilot follows agy.
+var displayOrder = []harness.ID{"claude", "codex", "ollama", "opencode", "agy", "copilot"}
 
 func TestAll_RegistersInDisplayOrder(t *testing.T) {
 	var got []harness.ID

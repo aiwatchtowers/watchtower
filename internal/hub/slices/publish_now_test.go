@@ -123,15 +123,15 @@ func TestPublishNowBurstSavesEachChangeQuicklyAtMostOncePerSpacing(t *testing.T)
 }
 
 // PublishSoon (the data_version poll, the source watchers) keeps the trailing
-// debounce: only an action's nudge skips it.
+// debounce for an urgent kind: only an action's nudge skips it.
 func TestPublishSoonStillWaitsForTheDebounce(t *testing.T) {
 	r := newRig(t, transport.KindRelay)
-	src := &fakeSource{kind: "target"}
+	src := &fakeSource{kind: "owner_ask"}
 	src.set(item("1", `{"v":0}`))
 	ru, saves := r.runFakeSaves(src)
 	ru.step(RelaySpacing)
 	src.set(item("1", `{"v":1}`))
-	ru.publishSoon("target")
+	ru.publishSoon("owner_ask")
 	if n := len(saves.times()); n != 1 {
 		t.Fatalf("%d saves before the debounce, want only the start's", n)
 	}
@@ -204,8 +204,8 @@ func TestRateLimitedSaveWaitsTheRelaysRetryAfter(t *testing.T) {
 }
 
 // PublishNow makes only its own kinds due: a kind PublishSoon marked keeps
-// its debounce.
-func TestPublishNowLeavesPublishSoonKindsOnTheirDebounce(t *testing.T) {
+// its window (the relay batch's).
+func TestPublishNowLeavesPublishSoonKindsInTheirWindow(t *testing.T) {
 	r := newRig(t, transport.KindRelay)
 	soon, now := &fakeSource{kind: "workbench"}, &fakeSource{kind: "target"}
 	soon.set(item("1", `{"v":0}`))
@@ -217,9 +217,13 @@ func TestPublishNowLeavesPublishSoonKindsOnTheirDebounce(t *testing.T) {
 	if a, b := len(soon.readTimes()), len(now.readTimes()); a != 1 || b != 2 {
 		t.Fatalf("reads soon=%d now=%d after the nudge, want 1 and 2", a, b)
 	}
-	ru.step(Debounce)
+	ru.step(MaxDebounceWait - time.Millisecond)
+	if n := len(soon.readTimes()); n != 1 {
+		t.Fatalf("the PublishSoon kind read %d times inside its window, want 1", n)
+	}
+	ru.step(time.Millisecond)
 	if n := len(soon.readTimes()); n != 2 {
-		t.Fatalf("the PublishSoon kind read %d times after its debounce, want 2", n)
+		t.Fatalf("the PublishSoon kind read %d times after its window, want 2", n)
 	}
 }
 

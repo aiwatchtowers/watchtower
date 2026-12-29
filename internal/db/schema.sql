@@ -543,7 +543,7 @@ CREATE TABLE IF NOT EXISTS track_events (
                     CHECK(action_status IN ('none','pending','applied','dismissed')),
     read_at         TEXT,
     created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
-    source_permalink TEXT NOT NULL DEFAULT '' -- the message link of the Inbox item the event came from, kept when the fresh start deletes that item; '' = read the item's own (00275)
+    source_permalink TEXT NOT NULL DEFAULT '' -- the message link of the Inbox item the event came from, kept when the fresh start deletes that item; '' = read the item's own (00277)
 );
 CREATE INDEX IF NOT EXISTS idx_track_events_track ON track_events(track_id, created_at DESC);
 
@@ -595,9 +595,9 @@ CREATE TABLE IF NOT EXISTS inbox_items (
     mentions        TEXT NOT NULL DEFAULT '[]', -- channel-level Slack items: JSON [{ts,sender,trigger,text,permalink}] of the folded messages, oldest first, the 20 newest
     mentions_earlier INTEGER NOT NULL DEFAULT 0, -- older folded messages that fell off the 20-entry list
     mentioned_at    TEXT NOT NULL DEFAULT '', -- when a fold last added a message ('' = never); Catch-Up windows use MAX(created_at, mentioned_at)
-    rule_action     TEXT NOT NULL DEFAULT '', -- what the owner's inbox_rules decide for this item: '' = no rule, 'top' or 'fold'; Go writes it in the transaction that writes the item or the rules (00275)
-    rule_key        TEXT NOT NULL DEFAULT '', -- inbox_rules.rule_key of the rule that decided rule_action; '' = none (00275)
-    unlisted_messages TEXT NOT NULL DEFAULT '', -- what rule matching needs about the item's messages that mentions does not list: JSON [{sender,kind}], each pair once (a thread item: every message; a channel item: those that fell off the list); '' = written before 00275; a pair with both values empty = messages nobody knows any more; no text, no screen reads it
+    rule_action     TEXT NOT NULL DEFAULT '', -- what the owner's inbox_rules decide for this item: '' = no rule, 'top' or 'fold'; Go writes it in the transaction that writes the item or the rules (00277)
+    rule_key        TEXT NOT NULL DEFAULT '', -- inbox_rules.rule_key of the rule that decided rule_action; '' = none (00277)
+    unlisted_messages TEXT NOT NULL DEFAULT '', -- what rule matching needs about the item's messages that mentions does not list: JSON [{sender,kind}], each pair once (a thread item: every message; a channel item: those that fell off the list); '' = written before 00277; a pair with both values empty = messages nobody knows any more; no text, no screen reads it
     UNIQUE(channel_id, message_ts)
 );
 CREATE INDEX IF NOT EXISTS idx_inbox_items_status ON inbox_items(status);
@@ -622,7 +622,7 @@ CREATE TABLE IF NOT EXISTS inbox_learned_rules (
 );
 CREATE INDEX IF NOT EXISTS idx_inbox_learned_rules_scope ON inbox_learned_rules(rule_type, scope_key);
 
--- Quiet start (00275). inbox_rules: the owner's Inbox rules, written by the
+-- Quiet start (00277). inbox_rules: the owner's Inbox rules, written by the
 -- Inbox setup and by Learned Rules, at most 20. A rule matches an item when
 -- every non-empty array matches, any value of an array being enough; a rule
 -- with all four arrays empty is refused. 'top' beats 'fold'; among equals the
@@ -642,7 +642,7 @@ CREATE TABLE IF NOT EXISTS inbox_rules (
 );
 
 -- inbox_setup: the Inbox setup and the one-time fresh start, one row
--- (00275). The migration inserts it with state 'new', and fresh_start
+-- (00277). The migration inserts it with state 'new', and fresh_start
 -- 'pending' when the database already held an Inbox to clear (an inbox item,
 -- a brief, an automation card of kind inbox, or an owner folder), else
 -- 'none'. The fresh start is a daemon step in one transaction, never a
@@ -660,7 +660,7 @@ CREATE TABLE IF NOT EXISTS inbox_setup (
 
 -- inbox_fresh_seen: what was already stored when the fresh start ran, one
 -- short row per record, so a detector can tell an old record from a new one
--- where a time cannot (00275). A second condition next to the Inbox
+-- where a time cannot (00277). A second condition next to the Inbox
 -- watermark, never instead of it. Written once by the fresh start and never
 -- cleaned up, except with their account: an account purge and the delete of a
 -- Google, mail or calendar account remove its rows.
@@ -2626,7 +2626,7 @@ CREATE TABLE IF NOT EXISTS chat_conversations (
     routing_reason         TEXT NOT NULL DEFAULT '',
     live_slack_since       INTEGER,                             -- chat_messages.id of the first Live Slack turn; NULL = never (00188)
     tail_floor             INTEGER,                             -- newest chat_messages.id when the retention sweep last ran: a row at or below it with no parent is a root on purpose, not an older binary's unlinked tail; NULL = none (00238)
-    brainstorm             TEXT NOT NULL DEFAULT '' CHECK (brainstorm IN ('', 'open', 'accepted')) -- the brainstorm mark of a new target's chat: 'open' while its proposals wait for the owner, 'accepted' after the first one was accepted; '' = not a brainstorm (00275)
+    brainstorm             TEXT NOT NULL DEFAULT '' CHECK (brainstorm IN ('', 'open', 'accepted')) -- the brainstorm mark of a new target's chat: 'open' while its proposals wait for the owner, 'accepted' after the first one was accepted; '' = not a brainstorm (00277)
 );
 CREATE INDEX IF NOT EXISTS idx_chat_conversations_project ON chat_conversations(project_id);
 
@@ -3015,7 +3015,7 @@ CREATE TABLE IF NOT EXISTS terminal_sessions (
     agent_background_shells INTEGER CHECK (agent_background_shells IS NULL OR agent_background_shells >= 0), -- in-flight background shells (run_in_background Bash) at the last Stop of this run, lowered by a SubagentStop's snapshot; set and NULLed with agent_background; NULL = none / unknown
     chat_question     TEXT, -- a question the Stop ask guard let through and recorded for escalation: strict, a short one while the owner was present; soft, any chat question or full request, present or away: JSON {"question": "...", "options": [{"label","recommended"}], "level": "full"} (level only for a full request soft recorded with the message's own text); NULL = none (written by Go; the Desktop's Start fresh clears it)
     chat_question_at  TEXT, -- the guard's Stop time, agent_state_at format; NULL with chat_question
-    agent_turns       TEXT, -- JSON {"since": run mark, "turns": {"<agent_id>": {"start": stamp, "stop": stamp}}, "held_typed": the first prompt the session host typed}: the last SubagentStart/SubagentStop per subagent or teammate of this run, open while start > stop; a stamp before since writes nothing; NULL = none (written by Go; the Desktop's Start fresh clears it)
+    agent_turns       TEXT, -- JSON {"since": run mark, "turns": {"<agent_id>": {"start": stamp, "stop": stamp}}, "held_typed": the first prompt the session host typed, "brief": "<run>/<conversation>" last handed the workbench brief by a hook, "brief_owed": [the same form, begun in a run and still without theirs]}: the last SubagentStart/SubagentStop per subagent or teammate of this run, open while start > stop; a stamp before since writes nothing; NULL = none (written by Go; the Desktop's Start fresh clears it)
     agent_transcript_path TEXT, -- the transcript path the agent's SessionStart hook reported (00109); NULL = none (written by Go; the Desktop's Start fresh clears it)
     agent_cwd         TEXT, -- the main agent's working directory as the last main-thread hook reported it (absolute; Go only); NULL = unknown
     agent_cwd_at      TEXT, -- that report's event time, agent_state_at format; NULL with agent_cwd
@@ -3032,6 +3032,7 @@ CREATE TABLE IF NOT EXISTS terminal_sessions (
     workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL, -- the workbench folder the session was started for (its cwd is that folder or a worktree of it); NULL = a standalone terminal, or a row the Desktop wrote without the CLI (read as the home folder) (00209)
     parent_session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL, -- the session that started this one as a sub-session; NULL = none (00209)
     launch_gen        INTEGER NOT NULL DEFAULT 0, -- bumped by every launch of the row, in the statement or transaction that reads the conversation id it launches (Desktop open, Start fresh, Go reopen); Start fresh's undo writes only while it still holds the value Start fresh got (00237)
+    agent_open_tools  TEXT, -- JSON {"<conversation id>": {"<step>": open time}}, times in agent_state_at format: the agent's tool calls now open, each perhaps with a permission dialog no hook reports (00276); a call opened before the running process started is not open; NULL = none (Go only: the hooks and the session host)
     claude_session_id TEXT GENERATED ALWAYS AS (agent_session_id) VIRTUAL, -- read-only alias of agent_session_id for binaries built before 00262 (an adopted session host's watch); never read or written by current code (00262)
     hook_plugin_at    TEXT, -- when the plugin that runs this agent's hooks first reported in the current run with its pre-tool guard, agent_state_at format; NULL = not in this run; the Desktop only clears it at Start fresh and puts it back when that is undone (00271)
     held_prompt       TEXT, -- the first prompt a held start waits with; NULL = none (00271)
@@ -4402,7 +4403,7 @@ CREATE TABLE IF NOT EXISTS watchman_items (
     owner_done_at TEXT,       -- the owner marked a waiting item done (Desktop only)
     correction_sent_at TEXT,  -- the owner's correction reached a session (Desktop only)
     feedback_device TEXT NOT NULL DEFAULT '',  -- the phone that judged (hub device id); '' = the Mac (00229)
-    correction_problem TEXT NOT NULL DEFAULT '',  -- why the Mac's courier did not send a phone's correction; Mac-only, while correction_sent_at IS NULL (00229)
+    correction_problem TEXT NOT NULL DEFAULT '',  -- why a correction was not sent, or that its session did not confirm it (db.WatchmanCorrectionUnconfirmed); Mac-only, while correction_sent_at IS NULL (00229)
     moves         INTEGER,    -- review_code: times its diff moved after the decision (00207)
     approved_head TEXT NOT NULL DEFAULT '',  -- merge: the PR head the review approved (00215)
     fix_reason    TEXT NOT NULL DEFAULT '',  -- merge: why the PR was sent back for a fix
@@ -5137,7 +5138,29 @@ CREATE TABLE IF NOT EXISTS ai_local_sent (
 );
 CREATE INDEX IF NOT EXISTS idx_ai_local_sent_at ON ai_local_sent(at);
 
--- module_state: which modules the owner has used or removed (00275). A row
+-- automation_pushes: approved workbench recipes on their way to the default branch of an In Git folder, one row per recipe path (#3778). No foreign key on path: a deletion outlives its automation. Never journalled.
+CREATE TABLE IF NOT EXISTS automation_pushes (
+    path            TEXT PRIMARY KEY,                    -- absolute recipe path
+    workbench_id    INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    op              TEXT NOT NULL CHECK (op IN ('write','delete')),
+    recipe_text     TEXT NOT NULL,                       -- the exact approved bytes; 'delete': the text that was deleted
+    state           TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','waiting_network','refused_hook','conflict','refused_remote','refused_setup','pushed','idle')), -- idle = nothing to push
+    saved_here      INTEGER NOT NULL DEFAULT 0 CHECK (saved_here IN (0,1)), -- 1 = saved or deleted in the app, 0 = only confirmed
+    generation      INTEGER NOT NULL DEFAULT 1,          -- +1 on every enqueue and owner's choice
+    pushed_blob     TEXT NOT NULL DEFAULT '',            -- the blob last known on main; '' with a pushed_commit = no such file there
+    pushed_commit   TEXT NOT NULL DEFAULT '',            -- main's commit pushed_blob was seen in; '' = nothing known yet
+    base_commit     TEXT NOT NULL DEFAULT '',            -- the folder's HEAD at the approval; '' = unknown
+    main_exact      INTEGER NOT NULL DEFAULT 0 CHECK (main_exact IN (0,1)), -- 1 = Keep Mine: only pushed_blob may be replaced on main
+    detail          TEXT NOT NULL DEFAULT '',            -- git's or the hook's last lines
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TEXT,                                -- RFC 3339 UTC
+    synced          INTEGER NOT NULL DEFAULT 0 CHECK (synced IN (0,1)), -- 1 = the folder was brought into step
+    notified_at     TEXT,                                -- the owner was told about this state
+    queued_at       TEXT NOT NULL,
+    updated_at      TEXT NOT NULL
+);
+
+-- module_state: which modules the owner has used or removed (00277). A row
 -- per module id: workbench, watchman, meetings, catch-up, digests, people,
 -- memory, statistics, tracks, morning-brief, idea-finder, track-my-threads.
 -- The migration sets set_up_at for every module that already had output;

@@ -283,6 +283,7 @@ func HiddenText(text string) bool {
 		return true // a subshell, a group, a body, a function definition
 	}
 	var quote byte
+	redirect := -1 // where the last > or < is that is neither quoted nor escaped
 	for i := 0; i < len(text); i++ {
 		ch := text[i]
 		switch {
@@ -306,11 +307,13 @@ func HiddenText(text string) bool {
 			continue
 		case strings.HasPrefix(text[i:], "<<<"):
 			return true
+		case ch == '>' || ch == '<':
+			redirect = i
 		case ch == '&':
 			switch {
 			case i+1 < len(text) && text[i+1] == '&':
 				i++
-			case i+1 < len(text) && text[i+1] == '>', i > 0 && (text[i-1] == '>' || text[i-1] == '<'):
+			case i+1 < len(text) && text[i+1] == '>', redirect >= 0 && redirect == i-1:
 			default:
 				return true
 			}

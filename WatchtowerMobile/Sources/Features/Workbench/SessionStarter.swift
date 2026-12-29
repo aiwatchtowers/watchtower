@@ -214,6 +214,11 @@ final class SessionStarter {
     private(set) var watchmanAttempts: [StartSubject: WatchmanStartAttempt] = [:]
     /// Why the last Watchman start or its hand-over was not queued; the sheet's alert, until `watchmanSendError = nil`.
     var watchmanSendError: String?
+    /// The session whose hand-over each tab's host start sheet has open over itself (`HandOverKeptSheet`), by tab.
+    /// Written by that start sheet (its Try again opens it, the nested sheet's close clears it); read by the sheet
+    /// and by the `SessionScreen` of that session beside it, which then leaves the goal over the start sheet and does
+    /// not put it in the start sheet's place (final review F2). All on the main actor, the last write wins.
+    var startSheetHandOvers: [AppTab: Int64] = [:]
     /// Session id → the tower's answer to its close (`applied` result); a kept one until Dismiss.
     private(set) var closeResults: [Int64: SessionCloseResult] = [:]
     /// The last close the tower applied as `closed`.
@@ -696,8 +701,10 @@ final class SessionStarter {
         dropSeen()
     }
 
-    func sheetClosed(_ id: UUID) {
+    /// The start sheet `id` closed; on `tab`'s host it takes its open hand-over with it (`startSheetHandOvers`).
+    func sheetClosed(_ id: UUID, on tab: AppTab) {
         sheets[id] = nil
+        startSheetHandOvers[tab] = nil
         dropSeen()
     }
 
@@ -786,6 +793,28 @@ final class SessionStarter {
                 actionID: row.id, params: params,
                 outcome: .handedOver(session: session, target: target ?? 0, warning: warning), appliedAt: now())
         }
+    }
+
+    /// The start sheet's Try again on a kept start (`retry` `.filledSheet` or `.handOver`); false for a new start, which
+    /// the sheet fills itself. A filled sheet is recorded under `tab` before its form opens (final review F2).
+    @discardableResult
+    func retryKept(_ progress: WatchmanStartProgress, sessions: WatchmanSessionCenter, on tab: AppTab) -> Bool {
+        switch progress.retry {
+        case let .filledSheet(session)?:
+            retryFilledSheet(sessions.model(sessionID: session), session: session, filledFrom: progress.row, on: tab)
+        case let .handOver(row)?:
+            Task { await handOverKept(row) }
+        case .newStart?, nil:
+            return false
+        }
+        return true
+    }
+
+    /// Reopens the kept start's filled hand-over over the start sheet on `tab`'s host, recorded first so the session's
+    /// screen beside the sheet leaves the goal over it.
+    func retryFilledSheet(_ model: WatchmanSessionViewModel, session: Int64, filledFrom row: PendingAction?, on tab: AppTab) {
+        startSheetHandOvers[tab] = session
+        openHandOver(model, filledFrom: row, targetText: "")
     }
 
     /// Opens `model`'s hand-over sheet, filled from the kept start `row` unless it has text of its own: the hand-over sent

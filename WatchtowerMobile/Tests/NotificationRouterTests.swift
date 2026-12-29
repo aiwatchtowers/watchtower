@@ -126,7 +126,7 @@ final class NotificationRouterTests: XCTestCase {
         XCTAssertEqual(navigation.tab, .inbox)
         XCTAssertTrue(navigation.inboxPath.isEmpty, "the Inbox at its root")
 
-        navigation.workbenchPath.append(UsageRoute())
+        navigation.workbenchPath.append(.ask(AskRoute(id: 1)))
         navigation.inboxPath.append(UsageRoute())
         navigation.show(.notice(hubID: "hub-a", deeplink: "tab:automations"))
         XCTAssertEqual(navigation.tab, .workbench)
@@ -213,11 +213,11 @@ final class NotificationRouterTests: XCTestCase {
     func testTheScreenIsNoLongerOnTopOncePoppedCoveredOrLeft() {
         let navigation = AppNavigation()
         navigation.show(.session(hubID: "hub-a", sessionID: 11))
-        navigation.workbenchPath.append(AskRoute(id: 1))
+        navigation.workbenchPath.append(.ask(AskRoute(id: 1)))
         XCTAssertNil(navigation.alertOnScreen, "covered")
         navigation.workbenchPath.removeLast(2)
         XCTAssertNil(navigation.alertOnScreen, "popped")
-        navigation.workbenchPath.append(SessionRoute(id: 11))
+        navigation.workbenchPath.append(.session(SessionRoute(id: 11)))
         XCTAssertNil(navigation.alertOnScreen, "a different screen at the same depth is not the alert's")
         navigation.show(.session(hubID: "hub-a", sessionID: 11))
         navigation.tab = .inbox

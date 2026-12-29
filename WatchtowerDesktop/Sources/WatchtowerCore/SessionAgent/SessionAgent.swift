@@ -43,6 +43,9 @@ package protocol SessionAgent: Sendable {
     /// `transcript_lookup` names a lookup this build has). False: its false
     /// means "not known", never "no conversation".
     var looksUpTranscripts: Bool { get }
+    /// Whether the path the row stores is all `transcriptExists` looks at, so
+    /// its answer needs no transcript home.
+    var looksUpStoredPathAlone: Bool { get }
     /// The agent's transcript home in `environment` (the login shell's, which
     /// the launched agent reads); nil when its lookup needs none.
     func transcriptHome(environment: [String: String]) -> URL?

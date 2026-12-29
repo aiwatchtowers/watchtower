@@ -34,3 +34,15 @@ func TestProviderPolicy_CopilotFollowsThePolicy(t *testing.T) {
 	require.NoError(t, Allowed("copilot"))
 	require.ErrorIs(t, Allowed("claude"), policy.ErrNotAllowed)
 }
+
+// Antigravity is a known provider like the others: usable without a
+// policy, refused by one that does not name it, allowed by one that does.
+func TestProviderPolicy_AgyFollowsThePolicy(t *testing.T) {
+	policytest.Set(t, nil)
+	require.NoError(t, Allowed("agy"))
+	policytest.Set(t, map[string]any{"AllowedAIProviders": []any{"claude", "codex"}})
+	require.ErrorIs(t, Allowed("agy"), policy.ErrNotAllowed)
+	policytest.Set(t, map[string]any{"AllowedAIProviders": []any{"agy"}})
+	require.NoError(t, Allowed("agy"))
+	require.ErrorIs(t, Allowed("claude"), policy.ErrNotAllowed)
+}

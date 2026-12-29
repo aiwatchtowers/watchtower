@@ -671,6 +671,18 @@ final class SessionHostV2ClientTests: XCTestCase {
         XCTAssertTrue(run.hosted.neverStarted)
     }
 
+    /// Only a hook plugin writes a run's mark. An agent that is prepared but
+    /// has no plugin leaves none, so its run is never taken for a failed one.
+    func testAPreparedAgentWithoutAHookPluginHasNoRunMark() async throws {
+        XCTAssertEqual(AgentKind.agy.row?.caps.preparesSession, true)
+        let agy = try await refusedFresh(.agy)
+        XCTAssertNil(agy.hosted.runMark)
+        let plugin = try await refusedFresh(.opencode)
+        XCTAssertNotNil(plugin.hosted.runMark)
+        agy.hosted.detachFromHost()
+        plugin.hosted.detachFromHost()
+    }
+
     /// Codex's arguments are the same for every conversation: its retry goes
     /// again as it is, with no second question that could newly fail.
     func testACodexStartFreshRetryAsksNothingAgain() async throws {

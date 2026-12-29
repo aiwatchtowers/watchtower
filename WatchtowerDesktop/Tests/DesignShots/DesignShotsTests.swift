@@ -64,9 +64,19 @@ final class DesignShotsTests: XCTestCase {
         })
     }
 
+    /// In Git's push question and the waiting row alone (#3778).
+    func testPushRecipesShotsRender() throws {
+        try renderShots(PushRecipesShotFixtures.shots)
+    }
+
     /// The Quick Capture window alone (#3483).
     func testQuickCaptureShotsRender() throws {
         try renderShots(QuickCaptureShotFixtures.shots)
+    }
+
+    /// This Mac's load alone, against docs/design/mockups/mac-load.
+    func testMacLoadShotsRender() throws {
+        try renderShots(MacLoadShotFixtures.shots)
     }
 
     /// Inbox builder A's shots alone (mockups a-01 … a-11).
@@ -124,6 +134,10 @@ final class DesignShotsTests: XCTestCase {
 
     func testProviderFallbackShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("provider-") })
+    }
+
+    func testSessionRowReviewHoverShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("session-row-review-hover") })
     }
 
     func testSessionCapsShotsRender() throws {
@@ -304,6 +318,12 @@ final class DesignShotsTests: XCTestCase {
     /// The seven scenes of `docs/design/mockups/harness-opencode` alone.
     func testOpenCodeShotsRender() throws {
         try renderShots(OnboardingAgentShotFixtures.openCodeShots + HarnessSettingsShotFixtures.openCodeShots)
+    }
+
+    /// The scenes of `docs/design/mockups/harness-agy` alone.
+    func testAgyShotsRender() throws {
+        try renderShots(OnboardingAgentShotFixtures.agyShots + HarnessSettingsShotFixtures.agyShots
+            + AgyStartPromptsShotFixtures.shots)
     }
 
     /// The plan limits without a token spec's mockups (#1885).
@@ -518,6 +538,11 @@ final class DesignShotsTests: XCTestCase {
         let hints: Set<String> = ["company-overview-empty", "company-overview-empty-narrow", "company-overview-codeOpen",
                                   "company-overview-codeOpen-narrow", "company-overview-codePaste"]
         try renderShots(CompanySetupShotFixtures.shots.filter { hints.contains($0.name) })
+    }
+
+    /// Where an automation's recipe is: the card, the deleted card and the list (#3778).
+    func testAutomationGitShotsRender() throws {
+        try renderShots(AutomationShotFixtures.gitShots)
     }
 
     /// The automation key launcher's shots alone (#2683 T6).

@@ -54,7 +54,7 @@ final class RelayPayloadTests: XCTestCase {
                 "watchman_hand_over", "watchman_take_back", "watchman_undo_take_back", "watchman_goal_set",
                 "watchman_goal_edit", "watchman_instruction_edit",
                 "watchman_goal_draft", "watchman_chat_start", "watchman_feedback",
-                "watchman_start", "watchman_start_draft"
+                "watchman_start", "watchman_start_draft", "mac_load_request"
             ]
         )
     }

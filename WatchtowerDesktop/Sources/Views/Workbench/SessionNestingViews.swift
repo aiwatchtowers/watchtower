@@ -14,6 +14,7 @@ struct SessionPromptNotice: View {
         if let status = vm.sessionStatuses[sessionID], status.messageInPrompt {
             SessionPromptNoticeBar(
                 eventsLost: status.eventsLost,
+                toolOpen: status.toolCallOpen,
                 offersDismiss: vm.promptNoticeOffersDismiss,
                 showInTerminal: { Task { await vm.showTerminal(sessionID: sessionID, projectID: projectID) } },
                 dismiss: { Task { await vm.dismissPromptMessages(sessionID: sessionID, projectID: projectID) } }
@@ -25,6 +26,7 @@ struct SessionPromptNotice: View {
 /// The notice bar itself (`SessionPromptNotice`), on the warning tone.
 struct SessionPromptNoticeBar: View {
     var eventsLost = false
+    var toolOpen = false
     let offersDismiss: Bool
     let showInTerminal: () -> Void
     let dismiss: () -> Void
@@ -35,7 +37,7 @@ struct SessionPromptNoticeBar: View {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(Tone.warning)
                     .accessibilityHidden(true)
-                Text(SessionNestingPresentation.promptNotice(eventsLost: eventsLost))
+                Text(SessionNestingPresentation.promptNotice(eventsLost: eventsLost, toolOpen: toolOpen))
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: Spacing.small)
                 Button(SessionNestingPresentation.showInTerminal, action: showInTerminal)

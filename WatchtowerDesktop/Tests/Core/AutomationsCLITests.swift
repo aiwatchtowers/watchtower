@@ -205,12 +205,71 @@ final class AutomationsCLITests: XCTestCase {
         XCTAssertEqual(none.installed, [])
     }
 
+    // MARK: Git verbs
+
+    func testConfirmAlwaysPassesTheTextOnScreen() async throws {
+        let (cli, runner) = cli()
+        try await cli.confirm(7, hash: "h", contentHash: "c")
+        XCTAssertEqual(runner.invocations, [["automations", "confirm", "7", "--hash", "h", "--content-hash", "c"]])
+    }
+
+    func testPushArgsAndReport() async throws {
+        let (cli, runner) = cli(#"{"busy":false,"results":[{"path":"/w/a.md","workbench_id":3,"op":"write","#
+            + #""state":"waiting_network","detail":"offline","generation":2}]}"#)
+        let report = try await cli.push(retryNow: false)
+        _ = try await cli.push(retryNow: true)
+        _ = try await cli.push(path: "/w/a.md")
+        XCTAssertEqual(runner.invocations, [
+            ["automations", "push", "--json"],
+            ["automations", "push", "--retry-now", "--json"],
+            ["automations", "push", "--path", "/w/a.md", "--json"]
+        ])
+        XCTAssertFalse(report.busy)
+        XCTAssertEqual(report.results, [PushReport.Result(path: "/w/a.md", workbenchID: 3, op: "write",
+                                                          state: .waitingNetwork, detail: "offline", generation: 2)])
+        let busy = try await self.cli(#"{"busy":true,"results":[]}"#).0.push(retryNow: false)
+        XCTAssertTrue(busy.busy)
+    }
+
+    func testMarkNotifiedArgs() async throws {
+        let (cli, runner) = cli(#"{"busy":false,"results":[]}"#)
+        try await cli.markNotified(path: "/w/a.md", generation: 4)
+        XCTAssertEqual(runner.invocations,
+                       [["automations", "push", "--notified", "/w/a.md", "--generation", "4", "--json"]])
+    }
+
+    func testGitStatusArgs() async throws {
+        let (status, statusRunner) = cli(#"{"recipes":[]}"#)
+        let none = try await status.gitStatus()
+        XCTAssertEqual(none, [])
+        XCTAssertEqual(statusRunner.invocations, [["automations", "git-status", "--json"]])
+        let (compare, compareRunner) = cli(#"{"main_text":null,"mine_text":"x","main_blob":"","generation":1}"#)
+        _ = try await compare.comparison(path: "/w/a.md")
+        XCTAssertEqual(compareRunner.invocations, [["automations", "git-status", "--compare", "/w/a.md", "--json"]])
+    }
+
+    func testResolveArgs() async throws {
+        // Go prints nothing on success.
+        let (cli, runner) = cli("")
+        try await cli.resolve(path: "/w/a.md", .keepMine(mainBlob: "b1", generation: 3))
+        try await cli.resolve(path: "/w/a.md", .takeMain(mainBlob: "", generation: 4))
+        try await cli.resolve(path: "/w/a.md", .restore)
+        XCTAssertEqual(runner.invocations, [
+            ["automations", "push-resolve", "/w/a.md", "--keep", "mine", "--main-blob", "b1", "--generation", "3"],
+            ["automations", "push-resolve", "/w/a.md", "--keep", "main", "--main-blob", "", "--generation", "4"],
+            ["automations", "push-resolve", "/w/a.md", "--restore"]
+        ])
+    }
+
     func testOtherArgs() {
         XCTAssertEqual(AutomationsCLI.args(.show(7)), ["automations", "show", "7", "--json"])
-        XCTAssertEqual(AutomationsCLI.args(.confirm(7, hash: "h")), ["automations", "confirm", "7", "--hash", "h"])
+        XCTAssertEqual(AutomationsCLI.args(.confirm(7, hash: "h", contentHash: "c")),
+                       ["automations", "confirm", "7", "--hash", "h", "--content-hash", "c"])
         XCTAssertEqual(AutomationsCLI.args(.setEnabled(7, true)), ["automations", "enable", "7"])
         XCTAssertEqual(AutomationsCLI.args(.setEnabled(7, false)), ["automations", "disable", "7"])
         XCTAssertEqual(AutomationsCLI.args(.delete(7)), ["automations", "delete", "7"])
+        XCTAssertEqual(AutomationsCLI.args(.delete(7, contentHash: "abc")),
+                       ["automations", "delete", "7", "--content-hash", "abc"])
         XCTAssertEqual(AutomationsCLI.args(.cancel(runID: 9)), ["automations", "cancel", "9"])
         XCTAssertEqual(AutomationsCLI.args(.wake), ["automations", "wake"])
         XCTAssertEqual(AutomationsCLI.args(.templates), ["automations", "templates", "--json"])

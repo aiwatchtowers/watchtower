@@ -347,7 +347,8 @@ func (h *Handlers) deliverPhoneLine(ctx context.Context, l phoneLine, live LiveR
 			s, row, fresh := h.readState(ctx, l.sessionID, live)
 			a := vouch(s, row, fresh)
 			agent, _ := agentkind.Parse(row.Kind)
-			a.CanSubmit = a.CanSubmit && sessionline.MayReturn(row, h.d.Clock(), sessionCaps(agent))
+			mayReturn := sessionline.MayReturn(row, h.d.Clock(), sessionCaps(agent))
+			a.CanSubmit, a.ToolOpen = a.CanSubmit && mayReturn, a.ToolOpen && mayReturn
 			return a
 		},
 	})
@@ -370,7 +371,7 @@ func (h *Handlers) deliverPhoneLine(ctx context.Context, l phoneLine, live LiveR
 		}
 		return o, ""
 	case DeliverTyped:
-		return actions.Outcome{Status: wire.StatusApplied, Delivery: deliveryTyped}, ""
+		return deliveredOutcome(deliveryTyped, res.ReturnHeld), ""
 	case DeliverHeld:
 		if res.Reason == sessionhost.HeldDialog {
 			// A permission prompt opened after the gate read: the host

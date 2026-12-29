@@ -85,6 +85,8 @@ struct RootTabView: View {
 
     var body: some View {
         tabs
+            // The one writer of `AppNavigation.columnMode` (iPhone Duo spec §1): measured whichever tab is selected.
+            .measuresColumnMode()
         // A hub switch rebuilds the tabs, so every tab's stack starts at
         // its root (multi-hub spec §5.6). Only the tabs: the recorder's
         // cover and the REC bar below stay outside it, so the recorder
@@ -166,17 +168,21 @@ struct RootTabView: View {
         return env.inbox.badge(capability: heartbeat == nil ? InboxCapability.on : heartbeat?.capabilities?.inbox)
     }
 
-    @ViewBuilder
+    /// A tab's screens, with the host of its typed sheets above its columns (`tabSheetHost`): a fold that builds the
+    /// columns again keeps an open sheet and its text (iPhone Duo spec §7, A3).
     private func content(for tab: Tab) -> some View {
-        switch tab {
-        case .inbox:
-            InboxTabView(shot: inboxShot)
-        case .workbench:
-            WorkbenchListView()
-        case .chats:
-            ChatsTabView(shot: chatsShot)
-        case .apps:
-            AppsView(calendarNow: appsCalendarNow)
+        Group {
+            switch tab {
+            case .inbox:
+                InboxTabView(shot: inboxShot)
+            case .workbench:
+                WorkbenchListView()
+            case .chats:
+                ChatsTabView(shot: chatsShot)
+            case .apps:
+                AppsView(calendarNow: appsCalendarNow)
+            }
         }
+        .tabSheetHost(tab)
     }
 }

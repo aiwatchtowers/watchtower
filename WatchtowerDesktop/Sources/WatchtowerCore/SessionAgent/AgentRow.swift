@@ -74,6 +74,9 @@ package struct AgentRow: Decodable, Equatable, Sendable {
         /// A plugin of ours, loaded into each session, runs its hooks (Go's
         /// `harness.Caps.HookPlugin`).
         package var hookPlugin: Bool = false
+        /// Its hooks report each tool call's start and end, so a Return waits
+        /// while one is open (Go's `harness.ToolCallReporter`).
+        package var reportsToolCalls: Bool = false
 
         init() {}
 
@@ -87,6 +90,7 @@ package struct AgentRow: Decodable, Equatable, Sendable {
             unguarded = c.value("unguarded", true)
             preparesSession = c.value("prepares_session", false)
             hookPlugin = c.value("hook_plugin", false)
+            reportsToolCalls = c.value("reports_tool_calls", false)
         }
 
         private struct Provider: Decodable {
@@ -295,6 +299,7 @@ package struct AgentRow: Decodable, Equatable, Sendable {
         package var storage: String = ""
         package var defaultBucket: String?
         package var surfaceBreakdown: Bool = false
+        package var isOptional: Bool = false
         package var messages = Messages()
 
         init() {}
@@ -308,6 +313,7 @@ package struct AgentRow: Decodable, Equatable, Sendable {
             storage = c.value("storage", "")
             defaultBucket = c.optional("default_bucket")
             surfaceBreakdown = c.value("surface_breakdown", false)
+            isOptional = c.value("optional", false)
             messages = c.optional("messages") ?? Messages()
         }
     }

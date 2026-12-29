@@ -43,9 +43,11 @@ func removeStagedAssets(dir string, st *state.Store) error {
 }
 
 // forgetStagedAssets is a CloudKit reset's half (the Swift hub's account and
-// data-zone resets): with the publisher held, so no cycle is reading or
-// uploading a staged file, the files and descriptors go and the transcript
-// source forgets what it staged; the resumed full diff stages anew.
+// data-zone resets): with the publisher held, so no cycle is reading a staged
+// file, the files and descriptors go and the transcript source forgets what
+// it staged; the resumed full diff stages anew. One upload may still be in
+// flight: a write that outlived PauseFor's grace is cancelled on the hub
+// side, but the bridge cannot be told to stop it.
 func (h *hubRuntime) forgetStagedAssets() {
 	if h.pub != nil {
 		h.pub.PauseFor(pauseStagedAssets)

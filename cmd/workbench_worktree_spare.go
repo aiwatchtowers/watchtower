@@ -769,7 +769,7 @@ func installWorktreeFiles(ctx context.Context, id int64, folder string, agent ag
 	}
 	o.NewFolder = true
 	_, err = devpack.InstallWorkbench(ctx, o)
-	return errors.Join(err, codex.InstallFilesFor(ctx, o, string(agent))) //nolint:wrapcheck // devpack's own errors
+	return errors.Join(err, codex.InstallFilesFor(ctx, o, string(agent)), installWorktreeAgents(ctx, id, folder, agent)) //nolint:wrapcheck // devpack's own errors
 }
 
 // workbenchSpareSpawn starts `workbench worktree spare` for the workbench

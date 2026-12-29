@@ -258,7 +258,7 @@ cmd/workbench_hook.go | ident runCodexAskGuardHook | 1
 cmd/workbench_hook.go | ident runCodexBrief | 1
 cmd/workbench_hook.go | ident runCodexSessionStateHook | 1
 cmd/workbench_hook.go | ident runCodexStopHook | 2
-cmd/workbench_hook_row.go | ident codexHookRow | 2
+cmd/workbench_hook_row.go | ident codexHookRow | 1
 cmd/workbench_hook_row.go | ident noteForeignCodexSession | 1
 cmd/workbench_hook_row.go | ident resolveCodexHookRow | 2
 cmd/workbench_launch_args.go | ident codex | 1
@@ -300,7 +300,6 @@ cmd/workbench_session_state.go | ident RestampCodexPromptTurn | 1
 cmd/workbench_session_state.go | ident codexBackgroundCount | 1
 cmd/workbench_session_state.go | ident codexPermissionRequest | 3
 cmd/workbench_session_state.go | ident noteForeignCodexSession | 1
-cmd/workbench_session_state.go | ident recordCodexHookState | 2
 cmd/workbench_session_state.go | ident recordCodexPrompt | 2
 cmd/workbench_session_state.go | ident recordCodexStopState | 1
 cmd/workbench_session_state.go | ident runCodexSessionStateHook | 1
@@ -675,9 +674,6 @@ internal/devpack/mcp_linked.go | ident claudeConfigPath | 2
 internal/devpack/mcp_linked.go | ident relativeClaudeConfigDir | 2
 internal/devpack/methodology.go | ident Claude | 2
 internal/devpack/methodology.go | ident Codex | 2
-internal/devpack/methodology.go | ident CodexFlowExcludeLine | 2
-internal/devpack/methodology.go | ident CodexSkillsDir | 1
-internal/devpack/workbench.go | ident CodexSkillsDir | 1
 internal/devpack/workbench.go | ident ErrCodexNotFound | 1
 internal/devpack/workbench.go | ident relativeClaudeConfigDir | 1
 internal/devpack/workbench.go | literal "claude" | 4

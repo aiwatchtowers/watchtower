@@ -71,16 +71,17 @@ final class FakeTerminalSession: TerminalSessionProcess {
         return stopAnswer
     }
 
-    /// The host's Exit after its Stop: with `exitsAfterStop` the run ends
-    /// during the wait (the host's Exit with `requested`); else the wait
-    /// times out.
+    /// With `exitsAfterStop` the run ends during the wait after a Stop (the
+    /// host's Exit with `requested`), then `afterExit` runs; else it times out.
     var exitsAfterStop = false
     private(set) var exitWaits: [Duration] = []
+    var afterExit: (() async -> Void)?
     func waitForExit(timeout: Duration) async -> Bool {
         exitWaits.append(timeout)
         guard exitsAfterStop else { return false }
         exitRequested = true
         exit(nil)
+        await afterExit?()
         return true
     }
 

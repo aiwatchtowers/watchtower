@@ -101,7 +101,7 @@ func (p *Processor) passShared(ctx context.Context, g zoneGroup, ps *pass) []err
 		}
 		errs = p.passError(b, err, errs)
 	}
-	err := p.pull(ctx, g.zone, func(batch transport.Batch) error {
+	err := p.pullNoted(ctx, g.zone, ps, func(batch transport.Batch) error {
 		p.lockMu()
 		defer p.mu.Unlock()
 		heldBack := false

@@ -1384,3 +1384,15 @@ func TestRunWatched(t *testing.T) {
 		assert.Equal(t, tc.want, RunWatched(func(k string) string { return tc.env[k] }), name)
 	}
 }
+
+// TestRunIDNamesTheRunNotItsToken: two runs have two ids, one run has one,
+// and the stored id does not hold the token.
+func TestRunIDNamesTheRunNotItsToken(t *testing.T) {
+	id := func(token string) string {
+		return RunID(func(name string) string { return map[string]string{RunTokenEnv: token}[name] })
+	}
+	assert.Empty(t, id(""), "no host started it")
+	assert.Equal(t, id("first-run"), id("first-run"))
+	assert.NotEqual(t, id("first-run"), id("second-run"))
+	assert.NotContains(t, id("first-run"), "first-run")
+}

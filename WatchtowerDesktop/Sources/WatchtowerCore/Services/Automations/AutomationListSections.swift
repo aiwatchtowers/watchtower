@@ -129,10 +129,12 @@ package struct AutomationListSection: Identifiable, Equatable, Sendable {
     package let title: String
     package let drafts: [AutomationDraftRow]
     package let items: [AutomationListItem]
+    /// Recipes deleted here whose deletion waits for the owner.
+    package let deleted: [RecipeGitStatus]
 
     /// The section header's count.
-    package var count: Int { drafts.count + items.count }
-    package var isEmpty: Bool { drafts.isEmpty && items.isEmpty }
+    package var count: Int { drafts.count + items.count + deleted.count }
+    package var isEmpty: Bool { drafts.isEmpty && items.isEmpty && deleted.isEmpty }
 
     /// What a folded header still says, in order: "1 failed", "1 draft",
     /// "1 needs confirmation" (plural: "2 drafts", "2 need confirmation"); empty when nothing needs the owner. Failed and
@@ -146,11 +148,18 @@ package struct AutomationListSection: Identifiable, Equatable, Sendable {
             .compactMap { $0 }
     }
 
-    package init(id: String, title: String, drafts: [AutomationDraftRow], items: [AutomationListItem]) {
+    package init(
+        id: String,
+        title: String,
+        drafts: [AutomationDraftRow],
+        items: [AutomationListItem],
+        deleted: [RecipeGitStatus] = []
+    ) {
         self.id = id
         self.title = title
         self.drafts = drafts
         self.items = items
+        self.deleted = deleted
     }
 }
 
@@ -180,12 +189,14 @@ package enum AutomationListSections {
 
     /// Built in first (every `isBuiltin` item, never in Personal; a built-in
     /// has no drafts), then Personal, then each workbench by name, drafts at the top of
-    /// their section. `query` filters items (name or slug) and drafts (name),
+    /// their section and `deleted` recipes at its end. `query` filters items
+    /// (name or slug), drafts (name) and deleted recipes (name or file),
     /// ignoring case; a section with nothing left is omitted. A workbench
     /// recipe or draft whose workbench is not in `workbenches` is not shown.
     package static func make(
         items: [AutomationListItem],
         drafts: [AutomationDraftRow],
+        deleted: [RecipeGitStatus] = [],
         workbenches: [(id: Int64, name: String)],
         query: String
     ) -> [AutomationListSection] {
@@ -195,6 +206,7 @@ package enum AutomationListSections {
         }
         let shownItems = items.filter { matches($0.automation.name, $0.automation.slug) }
         let shownDrafts = drafts.filter { matches($0.name) }
+        let shownDeleted = deleted.filter { matches($0.name, $0.fileStem) }
 
         var sections: [AutomationListSection] = []
         let builtin = AutomationListSection(
@@ -216,7 +228,8 @@ package enum AutomationListSections {
             let section = AutomationListSection(
                 id: workbenchID(workbench.id), title: workbench.name,
                 drafts: shownDrafts.filter { $0.workbenchID == workbench.id },
-                items: shownItems.filter { $0.automation.scope == .workbench && $0.automation.projectID == workbench.id }
+                items: shownItems.filter { $0.automation.scope == .workbench && $0.automation.projectID == workbench.id },
+                deleted: shownDeleted.filter { $0.workbenchID == workbench.id }
             )
             if !section.isEmpty { sections.append(section) }
         }

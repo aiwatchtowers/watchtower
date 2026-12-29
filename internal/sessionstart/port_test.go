@@ -549,3 +549,18 @@ func TestPortConversationReadFailureIsLogged(t *testing.T) {
 	assert.Empty(t, p.conversation(7))
 	assert.Contains(t, buf.String(), "session 7: conversation read failed")
 }
+
+// An open tool call reaches the host as the reason the Return waits, not as a
+// refusal: the line is pasted and the host says why it was not sent yet.
+func TestPortDeliverPassesToolOpen(t *testing.T) {
+	w := newWorld(t)
+	p := w.port()
+	sid, info := w.startedSession(p)
+	res, err := p.Deliver(context.Background(), handlers.DeliverRequest{
+		SessionID: sid, Run: info.Launch, Text: "hello", HoldIfPromptText: true, Settle: 50 * time.Millisecond,
+		Check: func(context.Context) handlers.CheckAnswer { return handlers.CheckAnswer{Fresh: true, ToolOpen: true} },
+	})
+	require.NoError(t, err)
+	assert.Equal(t, handlers.DeliverResult{Outcome: handlers.DeliverTyped, Reason: sessionhost.TypedToolOpen}, res)
+	w.waitPTY(sid, pasteOpen+"hello"+pasteClose)
+}

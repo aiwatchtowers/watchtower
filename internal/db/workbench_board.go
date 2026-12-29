@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 )
@@ -45,23 +46,29 @@ type boardCounts struct{ newForAgent, unreadForOwner int }
 // prune it with WithoutArchived. An unknown workbench yields an empty board;
 // callers check GetWorkbench first.
 func (db *DB) GetWorkbenchBoard(workbenchID int64) ([]BoardNode, error) {
-	targets, err := db.listBoardTargets(workbenchID)
+	return db.GetWorkbenchBoardContext(context.Background(), workbenchID)
+}
+
+// GetWorkbenchBoardContext is GetWorkbenchBoard under ctx: once ctx ends it
+// no longer waits for or holds the pool's one connection.
+func (db *DB) GetWorkbenchBoardContext(ctx context.Context, workbenchID int64) ([]BoardNode, error) {
+	targets, err := db.listBoardTargets(ctx, workbenchID)
 	if err != nil {
 		return nil, err
 	}
-	counts, err := db.boardCommentCounts(workbenchID)
+	counts, err := db.boardCommentCounts(ctx, workbenchID)
 	if err != nil {
 		return nil, err
 	}
-	since, err := db.workbenchStatusSince(workbenchID)
+	since, err := db.workbenchStatusSince(ctx, workbenchID)
 	if err != nil {
 		return nil, err
 	}
-	archived, err := db.workbenchArchivedTargets(workbenchID)
+	archived, err := db.workbenchArchivedTargets(ctx, workbenchID)
 	if err != nil {
 		return nil, err
 	}
-	columns, err := db.boardLeafColumns(workbenchID, targets)
+	columns, err := db.boardLeafColumns(ctx, workbenchID, targets)
 	if err != nil {
 		return nil, err
 	}
@@ -71,8 +78,8 @@ func (db *DB) GetWorkbenchBoard(workbenchID int64) ([]BoardNode, error) {
 
 // workbenchArchivedTargets returns the ids of workbench workbenchID's archived
 // targets (the workbench_target_archive view, PROJ-15).
-func (db *DB) workbenchArchivedTargets(workbenchID int64) (map[int64]bool, error) {
-	rows, err := db.Query(`SELECT target_id FROM workbench_target_archive
+func (db *DB) workbenchArchivedTargets(ctx context.Context, workbenchID int64) (map[int64]bool, error) {
+	rows, err := db.QueryContext(ctx, `SELECT target_id FROM workbench_target_archive
 		WHERE project_id = ? AND archived = 1`, workbenchID)
 	if err != nil {
 		return nil, fmt.Errorf("reading archived board targets: %w", err)
@@ -109,8 +116,8 @@ func WithoutArchived(board []BoardNode) []BoardNode {
 	return out
 }
 
-func (db *DB) listBoardTargets(workbenchID int64) ([]Target, error) {
-	rows, err := db.Query(`SELECT `+targetSelectCols+` FROM targets WHERE project_id = ? ORDER BY `+boardSiblingOrder, workbenchID)
+func (db *DB) listBoardTargets(ctx context.Context, workbenchID int64) ([]Target, error) {
+	rows, err := db.QueryContext(ctx, `SELECT `+targetSelectCols+` FROM targets WHERE project_id = ? ORDER BY `+boardSiblingOrder, workbenchID)
 	if err != nil {
 		return nil, fmt.Errorf("listing board targets: %w", err)
 	}
@@ -126,8 +133,8 @@ func (db *DB) listBoardTargets(workbenchID int64) ([]Target, error) {
 	return out, rows.Err()
 }
 
-func (db *DB) boardCommentCounts(workbenchID int64) (map[int64]boardCounts, error) {
-	rows, err := db.Query(`SELECT c.target_id,
+func (db *DB) boardCommentCounts(ctx context.Context, workbenchID int64) (map[int64]boardCounts, error) {
+	rows, err := db.QueryContext(ctx, `SELECT c.target_id,
 		SUM(CASE WHEN `+newForAgentPredicate+` THEN 1 ELSE 0 END),
 		SUM(CASE WHEN c.author = 'agent' AND c.read_at = '' THEN 1 ELSE 0 END)
 		FROM project_comments c

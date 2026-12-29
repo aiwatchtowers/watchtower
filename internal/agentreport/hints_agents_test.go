@@ -60,6 +60,7 @@ func TestHints_ClaudeOnlyUnchanged(t *testing.T) {
 const (
 	copilot  = "copilot"
 	openCode = "opencode"
+	agy      = "agy"
 	unknown  = "someone-new" // no module registers it
 )
 
@@ -90,7 +91,7 @@ var claudeOnly = regexp.MustCompile(`Claude|CLAUDE|\.claude|/fewer-permission|/c
 // Every hint that another agent's sessions can fire names nothing of Claude
 // Code, in either language, and offers no lines for its settings.
 func TestHints_OtherAgentsGetNoClaudeAdvice(t *testing.T) {
-	for _, agent := range []string{agentlog.AgentCodex, openCode, copilot, unknown} {
+	for _, agent := range []string{agentlog.AgentCodex, openCode, copilot, agy, unknown} {
 		for _, l := range []Lang{English, Russian} {
 			all, _ := allRulesInput()
 			seen := map[string]bool{}
@@ -139,7 +140,7 @@ func TestHintH2_EachAgentsSettings(t *testing.T) {
 	s.add("s1", 0, tl("Bash", "git log", 9*sec, "ok"))
 	for agent, want := range map[string]string{
 		agentlog.AgentClaude: "h2.action", "": "h2.action", agentlog.AgentCodex: "h2.action.codex",
-		openCode: "h2.action.opencode", copilot: "h2.action.any", unknown: "h2.action.any",
+		openCode: "h2.action.opencode", copilot: "h2.action.any", agy: "h2.action.any", unknown: "h2.action.any",
 	} {
 		hs := hintsOf(Hints(withAgents(eventsInput(s), map[string]string{"s1": agent})), "H2")
 		require.Len(t, hs, 1, agent)

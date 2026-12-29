@@ -142,25 +142,58 @@ struct InboxTabView: View {
 
     private var center: InboxCenter { shot?.center ?? env.inbox }
 
+    /// The tab in `TabColumns` (iPhone Duo spec §2): the list column is the root in its own stack; the detail is the
+    /// Inbox stack, whose root is the same list in `.stack` and `.overlay` (Back leads to it) and the hint in
+    /// `.columns`. A fold re-lays these views and leaves `inboxPath` alone.
     var body: some View {
         @Bindable var navigation = env.navigation
-        NavigationStack(path: $navigation.inboxPath) {
-            TimelineView(.periodic(from: .now, by: 30)) { context in
-                let inputs = shot?.inputs ?? InboxInputs.current(env, now: context.date)
-                InboxRootScreen(
-                    center: center, inputs: inputs, now: context.date.addingTimeInterval(nowShot?.clockOffset ?? 0), nowShot: nowShot,
-                    revealed: shot?.revealed ?? [:]
-                )
+        TabColumns(tab: .inbox, hasDetail: !navigation.inboxPath.isEmpty) {
+            NavigationStack { root.refreshable { await env.refresh(.pull) } }
+        } detail: {
+            NavigationStack(path: $navigation.inboxPath) {
+                ColumnDetailRoot(hint: DetailHint.card) { root }
+                    .navigationDestination(for: InboxRoute.self) { route in
+                        // One screen per route (review C1): `open` replaces the route at the same depth, where SwiftUI
+                        // would keep the last screen's state (a card's mark-read) under the new route.
+                        InboxDestination(route: route, center: center, shot: shot)
+                            .id(route)
+                            .detailRoot(isFirst: navigation.inboxPath.count == 1)
+                            .onAppear { navigation.noteInboxRoot(route) }
+                    }
+                    // A route a `RouteLink` pushed above the first screen, at its place (`InboxPathSlot`).
+                    .navigationDestination(for: InboxPathSlot.self) { slot in
+                        Group {
+                            if let route = slot.route.base as? InboxRoute {
+                                InboxDestination(route: route, center: center, shot: shot)
+                                    .id(slot)
+                                    .detailRoot(isFirst: false)
+                            } else {
+                                NowStackRouteView(route: slot.route, replica: env.workbenchReplica)
+                            }
+                        }
+                        .environment(\.localPushScope, slot.scope)
+                    }
+                    .nowDestinations(replica: env.workbenchReplica)
+                    // `refresh(.pull)` fetches every slice in one pass: Now's replica and the Inbox feed alike. Here,
+                    // over the destinations, every pushed screen has it too, as before the columns.
+                    .refreshable { await env.refresh(.pull) }
             }
-            .tabRoot()
-            .hubSwitcher()
-            .navigationDestination(for: InboxRoute.self) { route in
-                InboxDestination(route: route, center: center, shot: shot)
-            }
-            .nowDestinations(replica: env.workbenchReplica)
-            // `refresh(.pull)` fetches every slice in one pass: Now's replica and the Inbox feed alike.
-            .refreshable { await env.refresh(.pull) }
+            // On the detail stack, so every pushed screen's `RouteLink` pushes at its place (`InboxPathSlot`); the
+            // list column keeps the plain links.
+            .environment(\.routeWrap, .inbox)
         }
+    }
+
+    private var root: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            let inputs = shot?.inputs ?? InboxInputs.current(env, now: context.date)
+            InboxRootScreen(
+                center: center, inputs: inputs, now: context.date.addingTimeInterval(nowShot?.clockOffset ?? 0), nowShot: nowShot,
+                revealed: shot?.revealed ?? [:]
+            )
+        }
+        .tabRoot()
+        .hubSwitcher()
     }
 }
 
@@ -179,6 +212,7 @@ struct InboxDestination: View {
                 InboxFolderView(center: center, folderID: id, inputs: inputs)
             case let .card(id):
                 InboxCardDetailView(center: center, cardID: id, inputs: inputs, shot: shot)
+                    .accessibilityIdentifier(ScreenID.inboxCard)
             case let .row(cardID, row):
                 InboxRowDetailView(center: center, cardID: cardID, rowKey: row, grants: inputs.grants)
             case let .briefDay(date):
@@ -279,29 +313,31 @@ struct InboxRootList: View {
     var revealed: [String: HorizontalEdge] = [:]
     @AppStorage(InboxPhoneList.earlierFoldedKey) private var earlierFolded = true
     @AppStorage(InboxThreadFolds.key) private var threadFolds = ""
-    /// The Older fold under All (Home switches §8): closed on every launch, never remembered (C18); it closes again
-    /// once the list has no fold (another filter, or nothing older left).
-    @State private var olderOpen = false
 
     var body: some View {
+        // The Older fold under All (Home switches §8) is the center's `listOlderOpen`, so a fold keeps a card opened
+        // from it on screen: closed on every launch, never remembered (C18); it closes again once the list has no
+        // fold (another filter, or nothing older left).
+        @Bindable var center = center
         let list = InboxPhoneList(
             feed: feed, filter: filter, hidden: center.hidden, now: inputs.now,
             expanding: InboxThreadFolds.expanding(threadFolds, feedIDs: Set(feed.cards.map(\.id))), earlierFolded: earlierFolded,
-            olderOpen: olderOpen
+            olderOpen: center.listOlderOpen
         )
         VStack(alignment: .leading, spacing: 0) {
             InboxOutboxLines(center: center, macAway: inputs.macAway != nil)
             InboxListView(
                 center: center, feed: feed, list: list, inputs: inputs, earlierFolded: $earlierFolded, threadFolds: $threadFolds,
-                olderOpen: $olderOpen, revealed: revealed
+                olderOpen: $center.listOlderOpen, revealed: revealed
             )
             if let older = InboxListView.olderLine(feed: feed, filter: filter, hidden: center.hidden, now: inputs.now) {
                 InboxFootnote(text: older)
             }
         }
         .padding(.horizontal, Spacing.small)
-        .onChange(of: list.hasOlderFold) { _, hasFold in
-            if !hasFold { olderOpen = false }
+        // On mount too: the last older row may have left while the list was not drawn (the overlay closed).
+        .onChange(of: list.hasOlderFold, initial: true) { _, hasFold in
+            if !hasFold, center.listOlderOpen { center.listOlderOpen = false }
         }
     }
 }
@@ -314,6 +350,7 @@ struct InboxRootList: View {
 /// while it goes, the refusal in its meta line; a blocked row swipes only to its way out (Refresh or its named Retry).
 struct InboxListView: View {
     @Environment(AppEnvironment.self) private var env
+    @Environment(\.routeColumn) private var column
     let center: InboxCenter
     let feed: Feed
     let list: InboxPhoneList
@@ -325,13 +362,10 @@ struct InboxListView: View {
     var showsEmpty = true
     /// The tour's rows drawn swiped open, by row id.
     var revealed: [String: HorizontalEdge] = [:]
-    @State private var replying: InboxListReply?
+    @Environment(\.columnTab) private var columnTab
 
     var body: some View {
         content
-            .sheet(item: $replying) { reply in
-                InboxReplySheet(center: center, cardID: reply.cardID, row: reply.row)
-            }
     }
 
     @ViewBuilder
@@ -417,10 +451,11 @@ struct InboxListView: View {
             ? recovery.map { recovery in [SwipeAction(title: recovery.title, tone: .blue) { recover(recovery, rows: pressRows) }] } ?? []
             : swipes(InboxSwipeActions.trailing(row.entry, card: card), row, card)
         return SwipeRow(leading: leading, trailing: trailing, revealed: revealed[row.id]) {
-            NavigationLink(value: row.route) {
+            RouteLink(row.route) {
                 PhoneStateRow(icon: row.icon, title: row.title, metaItems: row.metaItems(pressed: state), time: row.time, detail: row.detail)
             }
             .buttonStyle(.plain)
+            .openedRow(row.route, in: .inbox)
             .opacity(state.isPressBusy ? PhoneOpacity.busy : 1)
             .contextMenu {
                 ForEach(leading + trailing) { swipe in
@@ -441,9 +476,15 @@ struct InboxListView: View {
     private func run(_ press: InboxSwipePress, _ card: InboxCardModel) {
         switch press {
         case let .open(route):
-            env.navigation.inboxPath.append(route)
+            // In the list column it replaces the open detail (iPhone Duo spec §3); in a stack it pushes.
+            if column == .list {
+                env.navigation.open(route, in: .inbox)
+            } else {
+                env.navigation.inboxPath.append(route)
+            }
         case let .reply(row):
-            replying = InboxListReply(cardID: card.id, row: row)
+            // On the tab's host (`TabSheet.reply`), so a fold keeps the sheet and its text.
+            env.navigation.present(.reply(ReplyRequest(center: center, cardID: card.id, row: row)), in: columnTab ?? env.navigation.tab)
         case let .send(build):
             Task { await center.press(build) }
         }
@@ -494,14 +535,6 @@ struct InboxListView: View {
     }
 }
 
-/// A Reply swipe's sheet: the row it answers on its card.
-struct InboxListReply: Identifiable {
-    let cardID: String
-    let row: InboxRefRowModel
-
-    var id: String { "\(cardID)#\(row.key)" }
-}
-
 extension InboxRowState? {
     /// A press on its way.
     var isPressBusy: Bool {
@@ -544,7 +577,7 @@ struct InboxFolderLink: View {
     let row: InboxFolderRow
 
     var body: some View {
-        NavigationLink(value: InboxRoute.folder(row.folder.id)) {
+        RouteLink(InboxRoute.folder(row.folder.id)) {
             FlatRow(icon: .symbol(row.folder.icon.isEmpty ? "folder" : row.folder.icon, tone: .secondary), title: row.folder.title) {
                 EmptyView()
             } trailing: {
@@ -552,6 +585,7 @@ struct InboxFolderLink: View {
             }
         }
         .buttonStyle(.plain)
+        .openedRow(InboxRoute.folder(row.folder.id), in: .inbox)
     }
 }
 
@@ -632,7 +666,7 @@ struct InboxOutboxLines: View {
             .padding(.top, Spacing.regular)
         }
         if let title = model.undeliveredTitle {
-            NavigationLink(value: InboxRoute.notDelivered) {
+            RouteLink(InboxRoute.notDelivered) {
                 HStack(spacing: Spacing.medium) {
                     Text(title).font(TypeScale.rowTitle).foregroundStyle(PhoneTone.red.color)
                     Spacer(minLength: Spacing.medium)
@@ -643,6 +677,7 @@ struct InboxOutboxLines: View {
                 .card(padding: EdgeInsets(top: Spacing.tight, leading: Spacing.medium, bottom: Spacing.tight, trailing: Spacing.medium))
             }
             .buttonStyle(.plain)
+            .openedRow(InboxRoute.notDelivered, in: .inbox)
             .padding(.top, Spacing.regular)
         }
     }

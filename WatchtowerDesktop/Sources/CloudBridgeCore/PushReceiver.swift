@@ -69,7 +69,7 @@ public final class PushReceiver: @unchecked Sendable {
         do {
             try await save(subscription(hubID: hubID))
         } catch {
-            bridgeLogger.notice("subscription save failed: \(bridgeFailureClass(error), privacy: .public)")
+            bridgeLogger.notice("subscription save failed: \(bridgeFailureLabel(error), privacy: .public)")
         }
     }
 }

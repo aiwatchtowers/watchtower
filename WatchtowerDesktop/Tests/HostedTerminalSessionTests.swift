@@ -1537,7 +1537,9 @@ final class HostedTerminalSessionTests: XCTestCase {
         XCTAssertTrue(calls.stopCancelled)
         XCTAssertTrue(calls.transportsAtReclaim.isEmpty)
         XCTAssertEqual(transports.count, 2, "no relaunch")
-        XCTAssertEqual(calls.undos, 0)
+        // Nothing was launched, so the replaced conversation comes back, after the stop.
+        await waitBounded { calls.undos == 1 }
+        XCTAssertEqual(calls.undos, 1)
     }
 
     /// A Start fresh whose retry launch went out on its connection.

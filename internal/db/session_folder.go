@@ -15,7 +15,7 @@ import (
 // it) reads as the workbench's projects.folder_path. ErrTerminalSessionNotFound
 // when there is no such session on a workbench.
 func (db *DB) SessionFolderPath(ctx context.Context, sessionID int64) (path string, removed bool, err error) {
-	ok, err := db.hasColumnsCached("terminal_sessions", "workbench_folder_id")
+	ok, err := db.hasColumnsCached(ctx, "terminal_sessions", "workbench_folder_id")
 	if err != nil {
 		return "", false, err
 	}
@@ -42,7 +42,7 @@ func (db *DB) SessionFolderPath(ctx context.Context, sessionID int64) (path stri
 // ErrTerminalSessionNotFound when there is no such session on a workbench;
 // ErrWorkbenchNotFound when its workbench has no folder row at all.
 func (db *DB) SessionFolderID(ctx context.Context, sessionID int64) (int64, error) {
-	ok, err := db.hasColumnsCached("terminal_sessions", "workbench_folder_id")
+	ok, err := db.hasColumnsCached(ctx, "terminal_sessions", "workbench_folder_id")
 	if err != nil {
 		return 0, err
 	}

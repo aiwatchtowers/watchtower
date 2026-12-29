@@ -10,9 +10,10 @@ final class OnboardingAgentChoiceTests: XCTestCase {
         _ codex: Choice.Status,
         _ copilot: Choice.Status = .notInstalled,
         opencode: Choice.Status = .notInstalled,
+        agy: Choice.Status = .notInstalled,
         configured: String? = nil
     ) -> Choice {
-        var choice = Choice(statuses: [.claude: claude, .codex: codex, .opencode: opencode, .copilot: copilot])
+        var choice = Choice(statuses: [.claude: claude, .codex: codex, .opencode: opencode, .agy: agy, .copilot: copilot])
         choice.applyDefault(configured: configured)
         return choice
     }
@@ -78,7 +79,7 @@ final class OnboardingAgentChoiceTests: XCTestCase {
 
     func testOtherProviderContinuesWithoutTiles() {
         let other = Choice(
-            statuses: [.claude: .notInstalled, .codex: .notInstalled, .opencode: .notInstalled, .copilot: .notInstalled],
+            statuses: [.claude: .notInstalled, .codex: .notInstalled, .opencode: .notInstalled, .agy: .notInstalled, .copilot: .notInstalled],
             otherProvider: "Ollama"
         )
         XCTAssertTrue(other.canContinue)
@@ -125,7 +126,7 @@ final class OnboardingAgentChoiceTests: XCTestCase {
         )
         XCTAssertEqual(
             choice(.notInstalled, .notInstalled).caption,
-            "Watchtower needs Claude Code, Codex CLI, OpenCode or GitHub Copilot CLI on this Mac. "
+            "Watchtower needs Claude Code, Codex CLI, OpenCode, Antigravity CLI or GitHub Copilot CLI on this Mac. "
                 + "Pick one, install it and sign in — it takes a couple of minutes."
         )
         // One forbidden, the other missing: still the "needs" caption.
@@ -352,7 +353,7 @@ final class OnboardingAgentChoiceTests: XCTestCase {
 
     func testOtherProviderFailureBringsTilesBack() {
         var failed = Choice(
-            statuses: [.claude: .ready, .codex: .notInstalled, .opencode: .notInstalled, .copilot: .notInstalled],
+            statuses: [.claude: .ready, .codex: .notInstalled, .opencode: .notInstalled, .agy: .notInstalled, .copilot: .notInstalled],
             otherProvider: "Ollama",
             otherProviderFailure: "Couldn’t reach the server."
         )
@@ -364,7 +365,7 @@ final class OnboardingAgentChoiceTests: XCTestCase {
         XCTAssertEqual(
             failed.caption,
             "Ollama, set in Settings → AI, didn’t answer: Couldn’t reach the server. "
-                + "Pick Claude Code, Codex CLI, OpenCode or GitHub Copilot CLI instead, or fix it in Settings and check again."
+                + "Pick Claude Code, Codex CLI, OpenCode, Antigravity CLI or GitHub Copilot CLI instead, or fix it in Settings and check again."
         )
         XCTAssertEqual(Choice.Setup.docsLink, "Other ways to install")
     }
@@ -419,11 +420,11 @@ final class OnboardingAgentChoiceTests: XCTestCase {
         forbidden.pick(.copilot)
         XCTAssertEqual(forbidden.selected, .claude)
         XCTAssertEqual(forbidden.tile(.copilot).status, "Turned off by your organization")
-        XCTAssertTrue(forbidden.caption.contains("needs Claude Code, Codex CLI or OpenCode on this Mac"), forbidden.caption)
+        XCTAssertTrue(forbidden.caption.contains("needs Claude Code, Codex CLI, OpenCode or Antigravity CLI on this Mac"), forbidden.caption)
     }
 
     func testPolicyForbidsBoth() {
-        let both = choice(.forbidden, .forbidden, .forbidden, opencode: .forbidden)
+        let both = choice(.forbidden, .forbidden, .forbidden, opencode: .forbidden, agy: .forbidden)
         XCTAssertNil(both.selected)
         XCTAssertFalse(both.canContinue)
         XCTAssertFalse(both.noneInstalled)
@@ -559,6 +560,80 @@ final class OnboardingAgentChoiceTests: XCTestCase {
         XCTAssertFalse(panel.busy)
         failed.checkStarted()
         XCTAssertEqual(failed.setup?.busy, true)
+    }
+
+    // MARK: Antigravity
+
+    func testAgyReadyIsPickedAndSaved() {
+        let only = choice(.notInstalled, .notInstalled, agy: .ready)
+        XCTAssertEqual(only.selected, .agy)
+        XCTAssertTrue(only.canContinue)
+        XCTAssertNil(only.setup)
+        XCTAssertEqual(only.tile(.agy).title, "Antigravity CLI")
+        XCTAssertEqual(only.tile(.agy).status, "Ready · signed in")
+        XCTAssertEqual(only.providerToSave(configured: nil), "agy")
+    }
+
+    func testClaudePreselectedWithAgyReady() {
+        let all = choice(.ready, .ready, agy: .ready)
+        XCTAssertEqual(all.selected, .claude)
+        XCTAssertEqual(all.providerToSave(configured: nil), "claude")
+    }
+
+    func testAgySignedOutNamesItsSignIn() throws {
+        let only = choice(.notInstalled, .notInstalled, agy: .signedOut)
+        XCTAssertEqual(only.tile(.agy).status, "Installed · not signed in")
+        XCTAssertEqual(only.signInToOpen, .agy)
+        XCTAssertEqual(only.terminalCommand, "agy login")
+        XCTAssertFalse(only.canContinue)
+        let panel = try XCTUnwrap(only.setup)
+        XCTAssertEqual(panel.title, "Sign in to Antigravity CLI")
+        XCTAssertTrue(panel.runsSignIn)
+    }
+
+    func testAgyNotInstalledNamesInstallAndSignIn() throws {
+        var missing = choice(.notInstalled, .notInstalled)
+        missing.pick(.agy)
+        let panel = try XCTUnwrap(missing.setup)
+        XCTAssertEqual(panel.title, "Install Antigravity CLI")
+        XCTAssertEqual(panel.steps.map(\.command), ["curl -fsSL https://antigravity.google/cli/install.sh | bash", "agy login"])
+        XCTAssertTrue(panel.showsManualPath)
+        XCTAssertFalse(missing.canContinue)
+    }
+
+    /// A failed check offers no sign-in and holds Continue. Which code means
+    /// failed is `OnboardingAgentCheckTests`'.
+    func testAgyCheckFailed() throws {
+        var failed = choice(.ready, .ready, agy: .failed(Choice.failureMessage(.agy, code: "timeout", error: nil)))
+        failed.pick(.agy)
+        XCTAssertEqual(failed.tile(.agy).status, "Check failed")
+        XCTAssertNil(failed.signInToOpen)
+        XCTAssertFalse(failed.canContinue)
+        XCTAssertEqual(try XCTUnwrap(failed.setup).title, "Couldn’t check Antigravity CLI")
+    }
+
+    /// `error_code: capability` (the private folder, a refused account): a
+    /// neutral line naming the agent, never the CLI's own text; Continue
+    /// waits until a ready agent is picked.
+    func testAgyRefusedCheckBlocksContinue() throws {
+        let line = Choice.failureMessage(.agy, code: "capability", error: "secret /path")
+        XCTAssertEqual(line, "Antigravity CLI can’t run Watchtower’s AI on this Mac or with this account. "
+            + "Pick another agent, or run it once in Terminal, then check again.")
+        var refused = choice(.ready, .ready, agy: .failed(line))
+        refused.pick(.agy)
+        XCTAssertEqual(refused.tile(.agy).status, "Check failed")
+        XCTAssertEqual(refused.setup?.detail, line)
+        XCTAssertEqual(refused.setup?.runsSignIn, false)
+        XCTAssertNil(refused.signInToOpen)
+        XCTAssertNil(refused.terminalCommand)
+        XCTAssertFalse(refused.canContinue)
+        XCTAssertNil(refused.providerToSave(configured: nil))
+        XCTAssertEqual(refused.continueHint, "Continue unlocks once Antigravity CLI is ready")
+        for agent in [Choice.Agent.claude, .codex] {
+            var other = refused
+            other.pick(agent)
+            XCTAssertTrue(other.canContinue, agent.rawValue)
+        }
     }
 
     // MARK: Outdated CLI (asks #1161, #1163)

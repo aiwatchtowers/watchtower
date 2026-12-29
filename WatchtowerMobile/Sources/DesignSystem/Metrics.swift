@@ -63,6 +63,16 @@ enum PhoneMetrics {
     static let watchmanMessageAvatar: CGFloat = 26
     /// A staged image above a workbench field (phone images mockups `.th`).
     static let stagedImage: CGFloat = 64
+    /// The narrowest tab that draws its list as an overlay over the opened item (iPhone Duo spec §1): the Duo's
+    /// inner display in portrait (669 pt). Below it the tab is one stack, as on every other iPhone.
+    static let overlayMinWidth: CGFloat = 600
+    /// The narrowest tab that draws the list and the opened item side by side: the Duo's inner display in
+    /// landscape (951 pt).
+    static let columnsMinWidth: CGFloat = 900
+    /// The list column's width, beside the opened item or over it.
+    static let listColumn: CGFloat = 340
+    /// A chat's widest readable column on a wide display.
+    static let readableColumn: CGFloat = 560
 }
 
 /// The phone's view opacities: a closed card, a line not yet taken, a
@@ -82,4 +92,6 @@ enum PhoneOpacity {
     static let disabled = 0.5
     /// The white of a file tile or pill on the owner's accent bubble (iPhone chat mockup 2b).
     static let thumbTint = 0.22
+    /// The dimmed opened item under a tab's list overlay (iPhone Duo spec §1).
+    static let backdrop = 0.3
 }

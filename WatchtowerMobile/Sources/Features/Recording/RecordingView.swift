@@ -23,6 +23,7 @@ struct RecordingView: View {
         }
         .padding(.horizontal, Spacing.page)
         .padding(.vertical, Spacing.medium)
+        .readsScreenWidth()
     }
 }
 
@@ -249,6 +250,8 @@ private struct RecordingSavedView: View {
 
                 Button("See recordings") { env.showRecordings() }
                     .buttonStyle(ProminentActionStyle())
+                    .gateButtonCap()
+                    .frame(maxWidth: .infinity)
             }
         }
     }

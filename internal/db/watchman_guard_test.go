@@ -442,6 +442,19 @@ func TestGuardTitles_SameOnTheDesktop(t *testing.T) {
 	}
 }
 
+// The Mac stores the state of a correction nobody confirmed as this sentence,
+// and Go tells the phone from it: the two never drift apart (#3033).
+func TestWatchmanCorrectionUnconfirmed_SameOnTheDesktop(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "..", "WatchtowerDesktop", "Sources", "WatchtowerCore", "Models", "WatchmanItem.swift"))
+	require.NoError(t, err)
+	assert.Contains(t, string(src), `"`+WatchmanCorrectionUnconfirmed+`"`)
+	assert.True(t, WatchmanCorrectionMayHaveGone(WatchmanCorrectionUnconfirmed))
+	assert.True(t, WatchmanCorrectionMayHaveGone("the line to session 3 was cut off and may be in its prompt"))
+	for _, surelyNotSent := range []string{"", "its session is not running on this Mac", "the line to session 3 was refused"} {
+		assert.False(t, WatchmanCorrectionMayHaveGone(surelyNotSent), surelyNotSent)
+	}
+}
+
 // wmQueryPlan is the steps SQLite plans for query.
 func wmQueryPlan(t *testing.T, d *DB, query string, args ...any) []string {
 	t.Helper()

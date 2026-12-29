@@ -63,6 +63,7 @@ import (
 	"watchtower/internal/hub/transport"
 	"watchtower/internal/hub/transport/cloudkit"
 	"watchtower/internal/hub/transport/relay"
+	"watchtower/internal/macload"
 	"watchtower/internal/notify"
 	"watchtower/internal/policy"
 	"watchtower/internal/sessionhost"
@@ -230,6 +231,8 @@ type Options struct {
 	// the AI spend, for the usage slice (#2819). nil = enabled / no spend.
 	PlanUsageEnabled func() (bool, error)
 	UsageSpend       func(ctx context.Context, now time.Time) (sources.UsageSpend, error)
+	// MacLoad measures this Mac's load, for the mac_load slice (nil = none).
+	MacLoad *macload.Service
 	// AOHRelay, when set, lends the running hub's relay transport to the
 	// always-on hub's host runner in this process (aoh_relay.go).
 	AOHRelay *AOHRelay
@@ -670,6 +673,9 @@ func (s *supervisor) reconcile(ctx context.Context) {
 	}
 	if !want || s.hub != nil {
 		s.held = ""
+	}
+	if s.hub != nil {
+		s.hub.followMacLoad()
 	}
 	s.laterMobileHub()
 	if want && s.hub == nil && !time.Now().Before(s.nextStart) {

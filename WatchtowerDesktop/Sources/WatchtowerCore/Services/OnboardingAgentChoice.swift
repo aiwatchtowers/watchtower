@@ -548,6 +548,11 @@ package struct OnboardingAgentChoice: Equatable, Sendable {
         case "invalid_output":
             // Go's text names Codex even for Claude: always our own words.
             return "\(agent.productName) answered but ignored Watchtower’s instructions. Update it and check again."
+        case "capability":
+            // Go's text is dropped on purpose (it may name paths), and the
+            // code covers more than one refusal.
+            return "\(agent.productName) can’t run Watchtower’s AI on this Mac or with this account. "
+                + "Pick another agent, or run it once in Terminal, then check again."
         default:
             let tail = error.flatMap { $0.isEmpty ? nil : " (\($0))" } ?? ""
             return "\(agent.productName) didn’t answer\(tail). Run it once in Terminal to see what it says, then check again."

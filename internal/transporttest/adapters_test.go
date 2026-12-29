@@ -346,6 +346,7 @@ var adapters = []*Adapter{
 		},
 	},
 	opencodeAdapter,
+	agyAdapter,
 }
 
 // codexClient is the codex chat/query client as cmd builds it

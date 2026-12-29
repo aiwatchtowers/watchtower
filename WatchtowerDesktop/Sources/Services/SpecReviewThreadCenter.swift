@@ -10,17 +10,31 @@ import WatchtowerCore
 /// only when the session is surely gone.
 @MainActor
 protocol SpecReviewQuestionDelivering: AnyObject {
-    func deliverSpecReviewQuestion(_ line: String, questionID: Int64, sessionID: Int64) async -> SessionLineDelivery.Delivery
+    func deliverSpecReviewQuestion(
+        _ line: String,
+        questionID: Int64,
+        sessionID: Int64,
+        onHeldEvent: @escaping (SessionLineDelivery.HeldEvent) -> Void
+    ) async -> SessionLineDelivery.Delivery
     /// The question closed before its line went: a line filed after it in
     /// the session's order may go now.
     func forgetSpecReviewQuestion(questionID: Int64)
+    /// What a line left typed says in place of "press Return" (`SessionLineDelivery.lookFirst`).
+    func lookFirst(_ sessionID: Int64) -> String?
+}
+
+extension SpecReviewQuestionDelivering {
+    func lookFirst(_ sessionID: Int64) -> String? { nil }
 }
 
 extension SessionLineDelivery: SpecReviewQuestionDelivering {
     /// In the session's spec review order (`SpecReviewLineOrder`), behind a
     /// round's findings line filed before it.
-    func deliverSpecReviewQuestion(_ line: String, questionID: Int64, sessionID: Int64) async -> Delivery {
-        await specReviewLines.send(line, key: .specReviewQuestion(questionID), sessionID: sessionID)
+    func deliverSpecReviewQuestion(
+        _ line: String, questionID: Int64, sessionID: Int64, onHeldEvent: @escaping (HeldEvent) -> Void
+    ) async -> Delivery {
+        await specReviewLines.send(line, key: .specReviewQuestion(questionID), sessionID: sessionID,
+                                   onHeldEvent: onHeldEvent)
     }
 
     func forgetSpecReviewQuestion(questionID: Int64) {
@@ -72,6 +86,10 @@ final class SpecReviewThreadCenter {
     nonisolated static let notReachedNotice = "The question may not have reached the author"
     nonisolated static let typedNotice =
         "The question to the author is typed into their session — press Return there to send it."
+    /// `typedNotice`, or why to look at the terminal before that Return.
+    nonisolated static func typedNotice(lookFirst: String?) -> String {
+        lookFirst.map { "The question to the author is typed into their session, not sent. \($0)" } ?? typedNotice
+    }
     nonisolated static let copiedNotice =
         "The question to the author is copied — paste it into their session and press Return."
 
@@ -251,8 +269,14 @@ final class SpecReviewThreadCenter {
     /// One try of a question's line; true when it closed the question (its
     /// session is gone).
     private func deliverQuestion(_ pending: PendingQuestion) async -> Bool {
-        switch await delivery.deliverSpecReviewQuestion(pending.line, questionID: pending.id,
-                                                        sessionID: pending.sessionID) {
+        var ended = false
+        let sent = await delivery.deliverSpecReviewQuestion(pending.line, questionID: pending.id,
+                                                            sessionID: pending.sessionID) { [weak self] event in
+            guard case let .tried(end) = event else { return }
+            ended = true
+            self?.returnEnded(pending, end)
+        }
+        switch sent {
         case .submitted:
             undelivered[pending.id] = nil
             delivered.insert(pending.id)
@@ -260,7 +284,12 @@ final class SpecReviewThreadCenter {
             // In the session, not sent: the owner presses Return.
             undelivered[pending.id] = nil
             delivered.insert(pending.id)
-            tell(pending.thread, Self.typedNotice)
+            tell(pending.thread, Self.typedNotice(lookFirst: delivery.lookFirst(pending.sessionID)))
+        case .returnHeld:
+            // The session host sends it; `returnEnded` hears if it does not, maybe before this answer.
+            guard !ended else { break }
+            undelivered[pending.id] = nil
+            delivered.insert(pending.id)
         case .copied:
             undelivered[pending.id] = nil
             delivered.insert(pending.id)
@@ -278,6 +307,44 @@ final class SpecReviewThreadCenter {
             return true
         }
         return false
+    }
+
+    /// How the Return the host held for a question's line ended. `.noSession`:
+    /// its run ended with nothing sent, so the next pass tries it again (a
+    /// gone session closes the question there).
+    private func returnEnded(_ pending: PendingQuestion, _ end: SessionLineDelivery.Delivery) {
+        switch end {
+        case .held, .queued, .returnHeld:
+            return
+        case .noSession:
+            delivered.remove(pending.id)
+            undelivered[pending.id] = pending
+            startPolling()
+            return
+        case .submitted:
+            break
+        case .typed:
+            tellIfOpen(pending, Self.typedNotice(lookFirst: delivery.lookFirst(pending.sessionID)))
+        case .copied:
+            tellIfOpen(pending, Self.copiedNotice)
+        case .unknown:
+            // It may have reached the author: never sent again (P25).
+            tellIfOpen(pending, SessionLineDelivery.reviewUnknownNote)
+        }
+        undelivered[pending.id] = nil
+        delivered.insert(pending.id)
+    }
+
+    /// `tell`, for the end of a held Return: it may come late, and is said only
+    /// while its question is still the thread's open one, or it would read as
+    /// the next one's. A question not read yet counts as open.
+    private func tellIfOpen(_ pending: PendingQuestion, _ notice: String) {
+        let rows = questions[pending.thread] ?? []
+        let closed = rows.contains { $0.id == pending.id && $0.state != .open }
+        let newer = rows.contains { $0.id > pending.id }
+            || undelivered.values.contains { $0.thread == pending.thread && $0.id > pending.id }
+        guard !closed, !newer else { return }
+        tell(pending.thread, notice)
     }
 
     /// One pass: types the questions not typed yet, then sends the
