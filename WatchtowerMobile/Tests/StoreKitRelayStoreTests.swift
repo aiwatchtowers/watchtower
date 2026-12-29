@@ -19,9 +19,14 @@ final class StoreKitRelayStoreTests: XCTestCase {
         // A freshly installed app's first call to storekitd runs storekitd's install handling, which clears the app's
         // StoreKit state. When that first call is the session's configuration save, the clear can land after the save:
         // the client is then bound to the sandbox store with no account, and every purchase in the process hangs. A
-        // plain transaction query goes first, so the session is created after the install handling.
+        // plain transaction query goes first, so the session the tests use is created after the install handling.
+        // The query needs a session before it: storekitd on iOS 27 settles which store a process talks to when the
+        // process first connects. Without a configuration that is the sandbox for the rest of the process, storekitd
+        // refuses it the test certificates, and every purchase is unverified.
         if await !Self.storeKitConnected {
+            let configured = try SKTestSession(configurationFileNamed: "Relay")
             for await _ in StoreKit.Transaction.unfinished {}
+            withExtendedLifetime(configured) {}
             await MainActor.run { Self.storeKitConnected = true }
         }
         session = try SKTestSession(configurationFileNamed: "Relay")
