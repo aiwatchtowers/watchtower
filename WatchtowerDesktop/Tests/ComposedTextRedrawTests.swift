@@ -55,6 +55,19 @@ final class ComposedTextRedrawTests: XCTestCase {
         XCTAssertEqual(drafts.texts, ["a": "", "b": ""])
     }
 
+    /// The field measures itself on the turn after it is made, which must not
+    /// end a phrase begun by then without the binding hearing of it.
+    func testMeasuringANewFieldKeepsAPhraseComposedInIt() async throws {
+        let box = Box()
+        let (window, _) = host(box, Self.comment)
+        defer { window.close() }
+        let view = try composing("milk", in: window)
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        XCTAssertTrue(view.hasMarkedText())
+        ComposedText.commit()
+        XCTAssertEqual(box.text, "Note milk")
+    }
+
     func testReplyTakesThePhraseStillComposed() throws {
         var sent: [String] = []
         let thread = CommentThreadContent(id: 1, quote: "", statusNote: nil, entries: [])
@@ -126,12 +139,115 @@ final class ComposedTextRedrawTests: XCTestCase {
         XCTAssertEqual(appState.targetBriefCenter.briefs.isEmpty, action == .create)
     }
 
-    /// Brainstorm beside a target's Intent: that field is SwiftUI's own
-    /// `TextEditor`, whose phrase a button's action would drop. The phrase is
-    /// saved with the Intent and sent with it.
+    /// Brainstorm beside a target's Intent: the phrase is saved with the
+    /// Intent and sent with it.
     func testPageBrainstormTakesThePhraseStillComposedInTheIntent() async throws {
+        let page = try await intentPage()
+        defer { page.close() }
+        let (window, target) = (page.window, page.target)
+        let view = try composing(" milk", in: window) { $0.string == "Note" }
+
+        try press("Brainstorm", in: window)
+        let center = page.appState.targetBriefCenter
+        await untilObserved { !center.briefs.isEmpty }
+
+        XCTAssertFalse(view.hasMarkedText())
+        XCTAssertEqual(center.briefs.first?.request.text, "Prepare the client demo\n\nNote milk")
+        let intent = try await page.storedIntent()
+        XCTAssertEqual(intent, "Note milk")
+        XCTAssertNil(page.appState.targetPageBrainstorm.error(for: target.id))
+    }
+
+    /// macOS switching to dark by itself restyles the page: the phrase stays.
+    func testAThemeChangeKeepsThePhraseComposedInTheIntent() async throws {
+        let page = try await intentPage()
+        defer { page.close() }
+        let content = try XCTUnwrap(page.window.contentView)
+        page.window.appearance = NSAppearance(named: .aqua)
+        XCTAssertTrue(turn(content) { page.theme.shown == .light })
+        let view = try composing(" milk", in: page.window) { $0.string == "Note" }
+        settle(content)
+
+        page.window.appearance = NSAppearance(named: .darkAqua)
+        XCTAssertTrue(turn(content) { page.theme.shown == .dark })
+        settle(content)
+        XCTAssertEqual(view.string, "Note milk")
+        XCTAssertTrue(view.hasMarkedText())
+    }
+
+    func testLeavingTheIntentSavesIt() async throws {
+        let page = try await intentPage()
+        defer { page.close() }
+        let view = try composing(" milk", in: page.window) { $0.string == "Note" }
+        view.insertText(" milk", replacementRange: NSRange(location: NSNotFound, length: 0))
+        settle(try XCTUnwrap(page.window.contentView))
+        XCTAssertTrue(page.window.makeFirstResponder(nil))
+        for try await intent in page.storedIntents() where intent != "Note" {
+            XCTAssertEqual(intent, "Note milk")
+            break
+        }
+    }
+
+    /// The page goes while its Intent has the keyboard: a late end of editing
+    /// must not save the empty text of a page that is gone.
+    func testAPageClosedFromTheIntentNeverEmptiesIt() async throws {
+        let page = try await intentPage()
+        defer { page.close() }
+        let content = try XCTUnwrap(page.window.contentView as? NSHostingView<AnyView>)
+        let view = try composing(" milk", in: page.window) { $0.string == "Note" }
+        view.insertText(" milk", replacementRange: NSRange(location: NSNotFound, length: 0))
+        settle(content)
+        content.rootView = AnyView(Text("Another page"))
+        XCTAssertTrue(turn(content) { view.window == nil })
+        settle(content)
+        // Whatever the end of editing queued has run, and so has its write.
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        for _ in 0..<20 { await Task.yield() }
+        let intent = try await page.storedIntent()
+        XCTAssertTrue(["Note", "Note milk"].contains(intent), intent ?? "nil")
+    }
+
+    /// A target's page with the Intent "Note".
+    private struct IntentPage {
+        let window: NSWindow
+        let target: Target
+        let appState: AppState
+        let manager: DatabaseManager
+        let path: String
+        let theme: Theme
+
+        @MainActor
+        func close() {
+            window.close()
+            TestDatabase.cleanup(path: path)
+        }
+
+        func storedIntent() async throws -> String? {
+            try await manager.dbPool.read { [id = target.id] in try TargetQueries.fetchByID($0, id: id)?.intent }
+        }
+
+        func storedIntents() -> AsyncValueObservation<String?> {
+            ValueObservation.tracking { [id = target.id] in try TargetQueries.fetchByID($0, id: id)?.intent }
+                .values(in: manager.dbPool)
+        }
+    }
+
+    /// The colour scheme the page was last drawn with.
+    private final class Theme {
+        var shown: ColorScheme?
+    }
+
+    private struct ThemeProbe: View {
+        let theme: Theme
+        @Environment(\.colorScheme) private var scheme
+        var body: some View {
+            theme.shown = scheme
+            return Color.clear
+        }
+    }
+
+    private func intentPage() async throws -> IntentPage {
         let (manager, path) = try TestDatabase.createDatabaseManager()
-        defer { TestDatabase.cleanup(path: path) }
         let appState = AppState.isolated()
         appState.databaseManager = manager
         // A stored next step: a page whose target has none asks the
@@ -145,21 +261,12 @@ final class ComposedTextRedrawTests: XCTestCase {
         }
         let target = try XCTUnwrap(stored)
         let viewModel = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
+        let theme = Theme()
         let (window, _) = host(Box(), height: 1400) { _ in
-            AnyView(TargetDetailView(target: target, viewModel: viewModel).environment(appState))
+            AnyView(TargetDetailView(target: target, viewModel: viewModel).environment(appState)
+                .background(ThemeProbe(theme: theme)))
         }
-        defer { window.close() }
-        let view = try composing(" milk", in: window) { $0.string == "Note" }
-
-        try press("Brainstorm", in: window)
-        let center = appState.targetBriefCenter
-        await untilObserved { !center.briefs.isEmpty }
-
-        XCTAssertFalse(view.hasMarkedText())
-        XCTAssertEqual(center.briefs.first?.request.text, "Prepare the client demo\n\nNote milk")
-        let intent = try await manager.dbPool.read { try TargetQueries.fetchByID($0, id: target.id)?.intent }
-        XCTAssertEqual(intent, "Note milk")
-        XCTAssertNil(appState.targetPageBrainstorm.error(for: target.id))
+        return IntentPage(window: window, target: target, appState: appState, manager: manager, path: path, theme: theme)
     }
 
     /// The phrase replaces the answer with a blank: the card was complete only
@@ -269,6 +376,16 @@ final class ComposedTextRedrawTests: XCTestCase {
                            replacementRange: NSRange(location: NSNotFound, length: 0))
         XCTAssertTrue(view.hasMarkedText())
         return view
+    }
+
+    /// Lets the window's main loop go on until `met`; false when it never is.
+    private func turn(_ view: NSView, until met: () -> Bool) -> Bool {
+        let deadline = Date(timeIntervalSinceNow: 10)
+        while !met(), Date() < deadline {
+            view.layoutSubtreeIfNeeded()
+            RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
+        }
+        return met()
     }
 
     /// Runs what is already due; waits for no real time.

@@ -49,11 +49,6 @@ struct TargetDetailView: View {
     @State private var assistantInput: String = ""
     @State private var showWatchSheet = false
     @State private var watchesVM: TargetWatchesViewModel?
-    @FocusState private var focusedField: Field?
-
-    enum Field: Hashable {
-        case intent
-    }
 
     enum Tab: String, CaseIterable {
         case details = "Details"
@@ -173,12 +168,6 @@ struct TargetDetailView: View {
             // Pick up suggestions written by the daemon's next-step phase.
             if !isGeneratingNextStep { nextStep = target.decodedNextStep }
             recomputeNextStepStaleness(from: nil)
-        }
-        .onChange(of: focusedField) { oldValue, _ in
-            switch oldValue {
-            case .intent: commitIntent()
-            case .none: break
-            }
         }
         .sheet(isPresented: $showAddSubTarget) {
             CreateTargetSheet(
@@ -1226,22 +1215,11 @@ struct TargetDetailView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
             }
-            ZStack(alignment: .topLeading) {
-                EditorPlaceholder(isEmpty: editingIntent.isEmpty) {
-                    Text("Why this target matters…")
-                        .foregroundStyle(.tertiary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 10)
-                }
-                TextEditor(text: $editingIntent)
-                    .font(.body)
-                    .scrollContentBackground(.hidden)
-                    .padding(6)
-                    .frame(minHeight: 56, maxHeight: 160)
-                    .focused($focusedField, equals: .intent)
-            }
-            .background(Color(nsColor: .textBackgroundColor))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
+            // Not SwiftUI's `TextEditor`: a restyle of the page (the system
+            // turning dark, the last touches of a page just opened) makes it
+            // put its binding's text back over a phrase still being composed.
+            CommentTextEditor(text: $editingIntent, draftKey: target.id, placeholder: "Why this target matters…",
+                              minHeight: 56, maxHeight: 160, cornerRadius: 8, onEndEditing: commitIntent)
         }
     }
 
@@ -1265,9 +1243,8 @@ struct TargetDetailView: View {
     /// Intent to a brainstorm chat and shows Assistant. An Intent that cannot
     /// be saved sends nothing: the page stays on Details with the reason.
     private func startBrainstorm() {
-        // The Intent is SwiftUI's own `TextEditor`: a phrase still being
-        // composed or dictated reaches its binding only on the next turn,
-        // so the text is read inside the closure.
+        // A phrase still being composed or dictated reaches the binding in
+        // the commit, so the text is read inside the closure.
         ComposedText.commit {
             let (pressed, typed, viewModel) = (target, editingIntent, viewModel)
             let (page, center) = (appState.targetPageBrainstorm, appState.targetBriefCenter)
