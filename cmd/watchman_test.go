@@ -248,7 +248,7 @@ func TestWatchmanStatus_JSONKeysPinned(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal([]byte(out), &armed))
 	require.Len(t, armed.ArmedSessions, 1)
-	assert.Equal(t, []string{"armed_at", "id", "instructions", "target"}, mapKeys(armed.ArmedSessions[0]))
+	assert.Equal(t, []string{"armed_at", "id", "instructions", "session", "target"}, mapKeys(armed.ArmedSessions[0]))
 	assert.JSONEq(t, `"ship task 3 only"`, string(armed.ArmedSessions[0]["instructions"]))
 }
 

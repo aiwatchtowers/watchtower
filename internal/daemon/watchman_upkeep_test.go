@@ -385,6 +385,49 @@ func TestWatchmanUpkeep_PrunesStallRows(t *testing.T) {
 	assert.Contains(t, logs.String(), "1 stall count(s)")
 }
 
+// TestSubSession_TakesLinesAndKeepsAwake: a finished parent holds the Mac
+// awake, and its sub-session in the sidecar with its hooks, while that one
+// works. The lines' half is in internal/watchmanact, under the same name.
+func TestSubSession_TakesLinesAndKeepsAwake(t *testing.T) {
+	d, database, _, clk := newUpkeepDaemon(t)
+	awake := &fakeAwake{}
+	d.SetWatchmanAwake(awake.hold)
+	var hooks []string
+	d.SetWatchmanHooks(func(_ context.Context, worktree string) error {
+		hooks = append(hooks, worktree)
+		return nil
+	})
+	wb, err := database.CreateWorkbench("acme", t.TempDir())
+	require.NoError(t, err)
+	folder := t.TempDir()
+	parent, child := upkeepSession(t, database, wb, t.TempDir()), upkeepSession(t, database, wb, folder)
+	_, err = database.Exec(`UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?`, parent, child)
+	require.NoError(t, err)
+	armUpkeepSession(t, database, parent)
+	finish := func(id int64) {
+		t.Helper()
+		_, err := database.Exec(`UPDATE terminal_sessions SET finished_at = '2026-11-18T01:00:00.000Z' WHERE id = ?`, id)
+		require.NoError(t, err)
+	}
+
+	finish(parent)
+	d.phaseWatchmanUpkeep(context.Background())
+	assert.Equal(t, []string{WatchmanAwakeReason}, awake.holds)
+	assert.Zero(t, awake.releases)
+	assert.Equal(t, []string{folder}, hooks)
+	sc, err := watchmanact.ReadSidecar(watchmanact.SidecarPath(d.config.WorkspaceDir()))
+	require.NoError(t, err)
+	assert.Equal(t, watchmanact.Sidecar{Sessions: []int64{child}, Worktrees: []string{folder}}, sc)
+
+	finish(child)
+	clk.advance(15*time.Minute, 15*time.Minute)
+	d.phaseWatchmanUpkeep(context.Background())
+	assert.Equal(t, 1, awake.releases, "nothing works any more")
+	armed, err := database.ListWatchmanArming()
+	require.NoError(t, err)
+	assert.Empty(t, armed)
+}
+
 // An open check of a finished session ends with it; one of a session only
 // taken back waits for it to be handed over again (WATCHMAN-04).
 func TestWatchmanUpkeep_ClosesChecksOfEndedSessions(t *testing.T) {

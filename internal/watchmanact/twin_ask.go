@@ -57,6 +57,9 @@ const (
 	reasonLabelFailed    = "the hard-limit check did not answer"
 	reasonNoTarget       = "the session has no target to continue on"
 	reasonParkForMorning = "the twin left this handover for the morning"
+	// reasonThroughParent parks the handover of a session covered through its
+	// parent alone (spec 4.3a): what comes next may be a start.
+	reasonThroughParent = "Watchman has this session through its parent only, so a next session is yours to start"
 	// reasonBrowserGrant parks a browser grant ask (BROWSER-04): only the
 	// owner answers it, so the twin leaves it open, with no model call.
 	reasonBrowserGrant = "a browser grant is the owner's alone"
@@ -332,7 +335,20 @@ func (j *job) decideQuestion(ctx context.Context, p asks.Payload) {
 
 // decideHandover is a finish handover: continue in a new session on the
 // item's target, park it for the morning, or accept it as done.
+//
+// "Continue" is a start, and a parent gives no right to one (spec 4.3a): the
+// handover of a session covered through its parent alone is parked for the
+// owner with no model call.
 func (j *job) decideHandover(ctx context.Context, p asks.Payload) {
+	own, err := j.t.d.DB.WatchmanItemArmed(j.it.SessionID, j.it.TargetID)
+	if err != nil {
+		j.fail(ctx, err)
+		return
+	}
+	if !own {
+		j.park(ctx, reasonThroughParent)
+		return
+	}
 	if !j.decide(ctx, p, watchman.Item{Category: watchman.CategoryFinish, Options: HandoverOptions}, "") {
 		return
 	}

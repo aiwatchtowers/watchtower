@@ -342,7 +342,7 @@ func (db *DB) HandOverCheckinRestart(oldID, newID int64) (kept bool, err error) 
 func moveSessionArmingTx(tx *sql.Tx, oldID, newID int64) (kept bool, err error) {
 	// Read before the row goes: it is what covers the sub-session.
 	var covers bool
-	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM (`+coversLiveSubSessionSQL()+` AND covered.via = ? AND covered.id <> ?))`,
+	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM (`+coversWorkSQL()+` AND covered.via = ? AND covered.id <> ?))`,
 		oldID, newID).Scan(&covers); err != nil {
 		return false, fmt.Errorf("reading the sub-sessions of session %d: %w", oldID, err)
 	}

@@ -1,12 +1,23 @@
 package cmd
 
 import (
+	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/db"
+	"watchtower/internal/harness/opencode/opencodetest"
+	"watchtower/internal/sessionstart"
+	"watchtower/internal/watchmanact"
+	"watchtower/internal/watchmangoal"
 )
 
 func subSessionOf(t *testing.T, wb, parent int64) int64 {
@@ -37,6 +48,120 @@ func replaceSession(t *testing.T, wb, old int64, target any) int64 {
 	_, err = d.Exec(`UPDATE terminal_sessions SET finished_at = '2026-11-01T10:00:00.000Z' WHERE id = ?`, old)
 	require.NoError(t, err)
 	return fresh
+}
+
+// TestSubSession_MeetsFinishGateAndStopGuard: the Stop guard reads the owner
+// as away in a covered sub-session, from the database and, with that
+// unreadable, from the sidecar. The finish gate's half is in internal/tools.
+func TestSubSession_MeetsFinishGateAndStopGuard(t *testing.T) {
+	database, pid, row := stopGuardFixture(t)
+	parent := insertHookRow(t, database, pid, "codex")
+	_, err := database.Exec(`UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?`, parent, row)
+	require.NoError(t, err)
+	armed, ok := askGuardSessionArmed(database, row, "")
+	assert.False(t, armed, "nobody handed the parent over")
+	assert.True(t, ok)
+
+	armSessionForGuard(t, database, parent)
+	armed, ok = askGuardSessionArmed(database, row, "")
+	assert.True(t, armed)
+	assert.True(t, ok)
+	setOwnerPresence(t, database, row, time.Now())
+	useAskGuardGen(t, &stubAskGuardGen{reply: e1Verdict})
+	out, _, err := runAskGuardStopHook(t, strconv.FormatInt(pid, 10), strings.NewReader(guardPayload(e1Message, false)))
+	require.NoError(t, err)
+	assert.Equal(t, guardBlock(t, askGuardReasonAway), out)
+
+	workspace := t.TempDir()
+	_, err = watchmanact.RefreshSidecar(context.Background(), workspace, database)
+	require.NoError(t, err)
+	breakWatchmanArmingTable(t, database)
+	armed, ok = askGuardSessionArmed(database, row, watchmanact.SidecarPath(workspace))
+	assert.True(t, armed, "the sidecar names the sub-session")
+	assert.True(t, ok)
+}
+
+// TestSubSession_GuardHookHoldsTheLimits: the guard hook stops a hard limit in
+// a covered sub-session, and does with the database gone.
+func TestSubSession_GuardHookHoldsTheLimits(t *testing.T) {
+	id, folder := guardSession(t, false)
+	var path string
+	d := openAgentsTestMain(t, &path)
+	var wb int64
+	require.NoError(t, d.QueryRow(`SELECT project_id FROM terminal_sessions WHERE id = ?`, id).Scan(&wb))
+	parent, _ := armSession(t, wb, "claude", nil, false)
+	_, err := d.Exec(`UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?`, parent, id)
+	require.NoError(t, err)
+	push := guardInput(t, "Bash", map[string]string{"command": "git push origin main"}, folder)
+	var store *countingGuardStore
+	out, _ := runGuardHook(guardDeps(t, &store), push)
+	assert.Empty(t, out, "nobody handed the parent over")
+
+	require.NoError(t, d.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: parent, ArmedAt: time.Now(), ArmedBy: "cli"}))
+	const parked = "Parked for the owner: main_ref — continue with other work"
+	out, _ = runGuardHook(guardDeps(t, &store), push)
+	assert.Equal(t, parked, guardDenial(t, out))
+
+	cfg, err := workspaceConfigFromFlags()
+	require.NoError(t, err)
+	_, err = watchmanact.RefreshSidecar(context.Background(), cfg.WorkspaceDir(), d)
+	require.NoError(t, err)
+	gone := guardDeps(t, &store)
+	gone.open = func() (watchmanGuardStore, error) { return nil, errors.New("unable to open database file") }
+	out, _ = runGuardHook(gone, push)
+	assert.Equal(t, parked, guardDenial(t, out), "the sidecar decides")
+}
+
+// TestSubSession_CannotStartUnguardedAgent: a session covered through its
+// parent, at any depth, is Watchman when it starts one.
+func TestSubSession_CannotStartUnguardedAgent(t *testing.T) {
+	opencodetest.Unguarded(t)
+	database := writeActionsConfig(t)
+	wb, err := database.CreateWorkbench("acme", t.TempDir())
+	require.NoError(t, err)
+	sessionHostForTest(t)
+	spawnedFinishes(t)
+	parent := insertHookRow(t, database, wb, "codex")
+	child := insertHookRow(t, database, wb, "codex")
+	grandchild := insertHookRow(t, database, wb, "codex")
+	for sub, of := range map[int64]int64{child: parent, grandchild: child} {
+		_, err := database.Exec(`UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?`, of, sub)
+		require.NoError(t, err)
+	}
+	armSessionForGuard(t, database, parent)
+
+	for _, caller := range []int64{child, grandchild} {
+		t.Setenv(terminalSessionEnv, strconv.FormatInt(caller, 10))
+		out, err := runSession(t, "start", "--workbench", strconv.FormatInt(wb, 10), "--agent", "opencode", "--json")
+		require.Error(t, err)
+		assert.Contains(t, out, sessionstart.CodeAgentUnguarded, "caller %d", caller)
+	}
+	var n int
+	require.NoError(t, database.QueryRow(`SELECT COUNT(*) FROM terminal_sessions`).Scan(&n))
+	assert.Equal(t, 3, n, "no row written")
+}
+
+// TestSubSession_BriefNamesNoGoalThroughParent: the brief line of a session
+// covered only through its parent names no goal of its own target.
+func TestSubSession_BriefNamesNoGoalThroughParent(t *testing.T) {
+	database, pid, row := claudeRowFixture(t)
+	parent := insertHookRow(t, database, pid, "codex")
+	_, err := database.Exec(`UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?`, parent, row)
+	require.NoError(t, err)
+	armBriefSession(t, database, parent)
+	target := db.SeedTestWorkbenchTarget(t, database, pid, sql.NullInt64{}, "Export")
+	require.NoError(t, database.SetSessionTarget(row, sql.NullInt64{Int64: target, Valid: true}))
+	_, err = database.Exec(`INSERT INTO watchman_goals (target_id, goal, updated_at, updated_by)
+		VALUES (?, 'ship it', '2026-12-10T09:00:00Z', 'owner_ui')`, target)
+	require.NoError(t, err)
+
+	out, _ := runBriefHook(t, pid, "")
+	assert.Contains(t, out, watchmanBriefLine)
+	assert.NotContains(t, out, watchmangoal.HandedOverText(target))
+
+	armBriefSession(t, database, row)
+	out, _ = runBriefHook(t, pid, "")
+	assert.Contains(t, out, watchmangoal.HandedOverText(target), "handed over by itself: the goal is named")
 }
 
 func TestSubSession_TakeBackAloneNamesTheParent(t *testing.T) {

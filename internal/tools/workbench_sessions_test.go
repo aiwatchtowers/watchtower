@@ -317,8 +317,9 @@ func TestStartSession_ArmedParentBindsChild(t *testing.T) {
 	assert.Equal(t, before, countWorkbenchTargets(t, fx.d, fx.a), "no new target")
 }
 
-// A parent handed over by itself, its target under no armed one, would leave
-// the helper on the target and still uncovered: it starts without one.
+// A parent handed over by itself, its target under no armed one: the target
+// would add nothing to the cover the helper has through its parent, so it
+// starts without one.
 func TestStartSession_ParentArmedAloneBindsNothing(t *testing.T) {
 	fx := newWorkbenchFixture(t)
 	caller, w, reg := armedCaller(t, fx, false)

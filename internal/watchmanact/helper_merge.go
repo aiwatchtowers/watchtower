@@ -18,10 +18,16 @@ import (
 // ends that wait on every pass: the merge is queued once the parent went away
 // without landing the work.
 //
-// A merge item of a round has three writers, all QueueWatchmanMergeTx, whose
-// insert does nothing when the round has one: the Approve, this release, and
-// the drive's final merge (an umbrella target's, never a round's). The mark
-// decides between the first two: a round has it or its merge item, never both.
+// A sub-session Watchman has through its parent only leaves the same mark on
+// any branch, and its merge is never queued: the parent takes the branch, or,
+// once it is gone, the owner gets one card (leaveToParent, spec 4.3a).
+//
+// A merge item of a round has four writers, all QueueWatchmanMergeTx, whose
+// insert does nothing when the round has one: the Approve, this release, the
+// card of a left branch (db.ParkLeftBranch), and the drive's final merge (an
+// umbrella target's, never a round's). The mark decides between the first
+// three: each takes it with a compare-and-set, so a round has the mark or its
+// merge item, never both.
 
 const (
 	// helperReadTimeout bounds the git reads of one pass over the waiting
@@ -76,8 +82,8 @@ func (t *Twin) releaseHelperMerge(ctx context.Context, it db.WatchmanItem) error
 		return fmt.Errorf("unreadable mark %q", it.Error)
 	}
 	// Taken back: nothing is done until the work is handed over again.
-	armed, err := t.d.DB.WatchmanItemArmed(it.SessionID, it.TargetID)
-	if err != nil || !armed {
+	covered, err := t.d.DB.WatchmanItemCovered(it.SessionID, it.TargetID)
+	if err != nil || !covered {
 		return err
 	}
 	round, err := t.d.DB.ReviewRoundByID(it.RoundID)
@@ -86,6 +92,13 @@ func (t *Twin) releaseHelperMerge(ctx context.Context, it db.WatchmanItem) error
 	}
 	if round == nil {
 		return fmt.Errorf("review round %d is gone", it.RoundID)
+	}
+	own, err := t.d.DB.WatchmanItemArmed(it.SessionID, it.TargetID)
+	if err != nil {
+		return err
+	}
+	if !own {
+		return t.leaveToParent(ctx, it, parent, branch, round)
 	}
 	works, err := db.WatchmanWorkingSession(ctx, t.d.DB, parent)
 	if err == nil && works == 0 {
@@ -107,18 +120,18 @@ func (t *Twin) releaseHelperMerge(ctx context.Context, it db.WatchmanItem) error
 			return err
 		}
 	}
-	covered, settled, err := t.coveredByOther(ctx, db.WatchmanItem{WorkbenchID: it.WorkbenchID, SessionID: it.SessionID},
+	landing, settled, err := t.coveredByOther(ctx, db.WatchmanItem{WorkbenchID: it.WorkbenchID, SessionID: it.SessionID},
 		branch, round.FolderRoot, round.HeadSHA)
 	switch {
 	case err != nil:
 		// Queued all the same: the merge step checks again, and says so to the
 		// owner when it cannot.
 		log.Printf("watchman twin: item %d: whether another approval holds the helper's work: %v", it.ID, err)
-	case covered && settled:
+	case landing && settled:
 		log.Printf("watchman twin: item %d: the helper's work is in another session's approved merge", it.ID)
 		_, err = t.d.DB.SetWatchmanItemError(it.ID, it.Error, "")
 		return err
-	case covered:
+	case landing:
 		return nil // looked at again while that merge is under way
 	}
 	target, err := db.HelperTarget(ctx, t.d.DB, it.SessionID, it.TargetID)
@@ -138,19 +151,9 @@ func (t *Twin) releaseHelperMerge(ctx context.Context, it db.WatchmanItem) error
 // mergeGrace, read at each look, means it does not: it exited without
 // finish_session. A host that does not answer says nothing about the run.
 func (t *Twin) parentLands(ctx context.Context, it db.WatchmanItem, parent int64, branch, dir string, w *helperWait) (bool, error) {
-	if t.d.Live != nil {
-		run, ok, err := t.d.Live(ctx, parent)
-		if err != nil {
-			return true, fmt.Errorf("reading the run of parent session %d: %w", parent, err)
-		}
-		if !ok || run.Exited {
-			now := t.d.Clock()
-			if w.goneSince.IsZero() || w.parent != parent {
-				w.parent, w.goneSince = parent, now
-			}
-			return now.Sub(w.goneSince) < mergeGrace, nil
-		}
-		w.goneSince = time.Time{}
+	gone, comesBack, err := t.parentGone(ctx, parent, w)
+	if err != nil || gone {
+		return comesBack, err
 	}
 	if t.d.ReviewPlace == nil {
 		return true, nil
@@ -161,6 +164,134 @@ func (t *Twin) parentLands(ctx context.Context, it db.WatchmanItem, parent int64
 	}
 	same, err := t.sameBranch(ctx, above, branch, dir)
 	return same || err != nil, err
+}
+
+// parentGone reports whether session parent's run is gone, and whether it may
+// still come back: until it was seen gone for mergeGrace, or while the host
+// does not answer (an error).
+func (t *Twin) parentGone(ctx context.Context, parent int64, w *helperWait) (gone, comesBack bool, err error) {
+	if t.d.Live == nil {
+		return false, true, nil
+	}
+	run, ok, err := t.d.Live(ctx, parent)
+	if err != nil {
+		return false, true, fmt.Errorf("reading the run of parent session %d: %w", parent, err)
+	}
+	if ok && !run.Exited {
+		w.goneSince = time.Time{}
+		return false, true, nil
+	}
+	now := t.d.Clock()
+	if w.goneSince.IsZero() || w.parent != parent {
+		w.parent, w.goneSince = parent, now
+	}
+	return true, now.Sub(w.goneSince) < mergeGrace, nil
+}
+
+// leaveToParent looks after the approved branch of a sub-session Watchman has
+// through its parent only: it merges nothing (spec 4.3a). The wait ends when
+// the parent has the work, or, with the parent gone before that, in one card
+// for the owner. The parent is the session above, handed over by itself or
+// not: a sub-session of a sub-session gives its branch to that one, whose own
+// approval then goes further up.
+func (t *Twin) leaveToParent(ctx context.Context, it db.WatchmanItem, parent int64, branch string, round *db.ReviewRound) error {
+	works, err := db.LiveSessionOrReplacement(ctx, t.d.DB, parent)
+	if err != nil {
+		return err
+	}
+	now, w := t.d.Clock(), t.helperWaits[it.ID]
+	if now.Before(w.next) && works != 0 {
+		return nil
+	}
+	w.next = now.Add(mergeDefer)
+	comesBack := false
+	if works != 0 {
+		_, comesBack, err = t.parentGone(ctx, works, &w)
+	}
+	t.helperWaits[it.ID] = w
+	if err != nil {
+		return err
+	}
+	took, err := t.parentTook(ctx, it.WorkbenchID, slices.Compact([]int64{parent, cmp.Or(works, parent)}), branch, round)
+	switch {
+	case took:
+		log.Printf("watchman twin: item %d: the parent session has branch %s", it.ID, branch)
+		_, err = t.d.DB.SetWatchmanItemError(it.ID, it.Error, "")
+		return err
+	case comesBack:
+		return err
+	case err != nil:
+		// The owner is told all the same: with the parent gone nobody else
+		// looks at the branch again.
+		log.Printf("watchman twin: item %d: whether the parent took branch %s: %v", it.ID, branch, err)
+	}
+	parked, err := t.d.DB.ParkLeftBranch(it, db.WatchmanItem{WorkbenchID: it.WorkbenchID, SessionID: it.SessionID,
+		TargetID: it.TargetID, RefKind: "round", RefID: round.ID, ApprovedHead: round.HeadSHA, Question: branch},
+		leftBranchReason(branch, it.SessionID, parent), now)
+	if parked {
+		log.Printf("watchman twin: item %d: parent session %d is gone; branch %s is the owner's", it.ID, parent, branch)
+	}
+	return err
+}
+
+// leftBranchReason is the card of an approved branch nobody takes.
+func leftBranchReason(branch string, session, parent int64) string {
+	what := "branch " + branch
+	if branch == "" {
+		what = "the work"
+	}
+	return fmt.Sprintf("%s of session %d is approved, but its parent session %d ended and did not take it; merge it by hand or give it to another session",
+		what, session, parent)
+}
+
+// parentTook reports whether one of sessions (a parent and the session that
+// replaced it) has round's head: on its own branch, in one of its approved
+// rounds, or already in the default branch as last fetched. A parent that
+// works on branch itself has the work only once it is approved there: until
+// then nobody reviewed it as the parent's. A read that failed is an error
+// unless another one found the work.
+func (t *Twin) parentTook(ctx context.Context, workbench int64, sessions []int64, branch string, round *db.ReviewRound) (bool, error) {
+	var failed error
+	holds := func(dir, ref string) bool {
+		ok, err := IsAncestor(ctx, t.read, dir, round.HeadSHA, ref)
+		if err != nil {
+			failed = err
+		}
+		return ok
+	}
+	for _, id := range sessions {
+		heads, err := t.d.DB.ApprovedHeads(ctx, id)
+		if err != nil {
+			return false, err
+		}
+		for _, head := range heads {
+			if head == round.HeadSHA || holds(round.FolderRoot, head) {
+				return true, nil
+			}
+		}
+	}
+	if t.d.ReviewPlace != nil {
+		for _, id := range sessions {
+			above, err := t.d.ReviewPlace(ctx, workbench, id)
+			if err != nil {
+				failed = fmt.Errorf("reading the place of parent session %d: %w", id, err)
+				continue
+			}
+			same, err := t.sameBranch(ctx, above, branch, round.FolderRoot)
+			if err != nil {
+				failed = err
+				continue
+			}
+			if !same && !above.Empty && above.Round.HeadSHA != "" && holds(above.Round.FolderRoot, above.Round.HeadSHA) {
+				return true, nil
+			}
+		}
+	}
+	// The default branch as last fetched: a repository without a remote has none.
+	if ok, err := IsAncestor(ctx, t.read, round.FolderRoot, round.HeadSHA, "refs/remotes/origin/HEAD"); err == nil && ok {
+		return true, nil
+	}
+	return false, failed
 }
 
 // sameBranch reports whether place holds changes on branch of dir's repository.

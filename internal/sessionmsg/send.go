@@ -14,6 +14,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -385,9 +386,16 @@ func QueueFinished(ctx context.Context, d *db.DB, child *db.TerminalSession, sum
 	if err != nil {
 		return 0, false, err
 	}
+	branch, err := d.BranchLeftToParent(ctx, child.ID, child.TargetID)
+	if err != nil {
+		log.Printf("sessionmsg: the finish line of session %d names no branch: %v", child.ID, err)
+	}
+	text := FinishLine(child.ID, child.Title, folder, summary)
+	if branch != "" {
+		text += fmt.Sprintf("\n(Watchman approved its branch %s and does not merge it: take the branch into your work.)", oneLine(branch))
+	}
 	id, err = d.InsertSessionMessage(ctx, db.SessionMessage{WorkbenchID: parent.WorkbenchID.Int64,
-		FromSessionID: validID(child.ID), ToSessionID: validID(parent.ID), Kind: KindFinished,
-		Text: FinishLine(child.ID, child.Title, folder, summary)})
+		FromSessionID: validID(child.ID), ToSessionID: validID(parent.ID), Kind: KindFinished, Text: text})
 	if err != nil {
 		return 0, false, err //nolint:wrapcheck // InsertSessionMessage names the write
 	}

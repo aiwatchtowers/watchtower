@@ -137,6 +137,10 @@ type Deps struct {
 	// taking out the install of each of stale (ids whose workbench is
 	// gone); nil skips the backstop.
 	Reinstall func(ctx context.Context, workbenchID int64, dir string, agent agentkind.Kind, stale []int64) error
+	// GuardFolder rewrites Watchman's sidecar and puts his git hooks in
+	// folder, the one a sub-session of a session handed to him is about to
+	// start in (guardCovered); nil leaves both to the daemon's upkeep.
+	GuardFolder func(ctx context.Context, folder string) error
 	// SkillKnowsGroups reports whether the folder's agent skill knows the
 	// group work-on prompt (`integrate status`); nil = it does (the shipped
 	// skill does, as the Desktop assumes while the status is unknown).
@@ -567,11 +571,11 @@ func Finish(ctx context.Context, d Deps, sessionID int64, place, brief string, p
 	if err != nil {
 		return err
 	}
-	var wbID, targetID, runID, folderID sql.NullInt64
+	var wbID, targetID, runID, folderID, parentID sql.NullInt64
 	var kind, claudeID, rowFolder string
 	err = d.DB.QueryRowContext(ctx, `SELECT project_id, kind, target_id, COALESCE(agent_session_id, ''), automation_run_id,
-		workbench_folder_id, folder_path FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL, sessionID).
-		Scan(&wbID, &kind, &targetID, &claudeID, &runID, &folderID, &rowFolder)
+		workbench_folder_id, folder_path, parent_session_id FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL, sessionID).
+		Scan(&wbID, &kind, &targetID, &claudeID, &runID, &folderID, &rowFolder, &parentID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("terminal session %d: %w", sessionID, db.ErrTerminalSessionNotFound)
 	}
@@ -585,7 +589,8 @@ func Finish(ctx context.Context, d Deps, sessionID int64, place, brief string, p
 	if err := agent.LaunchError(); err != nil {
 		return fmt.Errorf("terminal session %d: %w", sessionID, err)
 	}
-	st := &newStart{d: d, agent: agent, choice: choice, claudeID: claudeID, id: sessionID, automationRun: runID.Int64}
+	st := &newStart{d: d, agent: agent, choice: choice, claudeID: claudeID, id: sessionID, automationRun: runID.Int64,
+		parent: parentID.Int64}
 	// A row the host already runs is refused before anything below writes
 	// to it: its failure and its folder_path belong to the live run.
 	if err := st.refuseIfRunning(ctx); err != nil {
@@ -1184,6 +1189,7 @@ func (s *newStart) finish(ctx context.Context) error {
 			return fmt.Errorf("handing over session %d: %w", s.id, err)
 		}
 	}
+	s.guardCovered(ctx, dir)
 	_, _ = EnsureInstall(ctx, s.d, s.id, s.wb.id, dir, s.agent) // logged; the launch goes on
 	m := Mode{Agent: string(s.agent), SessionID: s.claudeID, AutomationRunID: s.automationRun,
 		OriginEnv: originEnv(ctx, s.d.DB, s.automationRun)}
@@ -1245,6 +1251,34 @@ func (s *newStart) finish(ctx context.Context) error {
 	started = true
 	s.prepareSpare(placed)
 	return nil
+}
+
+// guardTimeout bounds guardCovered: it runs under the workbench's placement
+// lock, and the daemon's upkeep does the same work again.
+const guardTimeout = 15 * time.Second
+
+// guardCovered puts Watchman's guard (Deps.GuardFolder) in the folder of a
+// sub-session that is Watchman's through its parent, before its agent's first
+// turn. The start goes on whatever fails here: the log names it, and the
+// daemon's next upkeep repairs it. Until then the agent's guard hook works all
+// the same, for it reads the database.
+func (s *newStart) guardCovered(ctx context.Context, dir string) {
+	if s.parent == 0 || s.d.GuardFolder == nil {
+		return
+	}
+	covered, err := s.d.DB.WatchmanSessionArmed(s.id)
+	if err == nil && !covered {
+		return
+	}
+	if err == nil {
+		gctx, cancel := context.WithTimeout(ctx, guardTimeout)
+		defer cancel()
+		err = s.d.GuardFolder(gctx, dir)
+	}
+	if err != nil {
+		log.Printf("sessionstart: session %d: Watchman's guard was not put in its folder (the daemon does it at its next cycle): %s",
+			s.id, logredact.Text(err.Error()))
+	}
 }
 
 // rowKept: the row is there and nobody asked for its delete. An unreadable one

@@ -440,7 +440,13 @@ func briefWatchmanLine(ctx context.Context, database *db.DB, workbenchID, sessio
 	if !armed {
 		return ""
 	}
-	goal, err := db.WatchmanGoalFor(ctx, database, session.TargetID)
+	// A sub-session covered only through its parent works on no goal of its own
+	// target's: none is named.
+	var goal int64
+	armings, err := db.WatchmanSessionArmings(ctx, database)
+	if a, ok := armings[sessionID]; err == nil && ok && a.SessionID == 0 {
+		goal, err = db.WatchmanGoalFor(ctx, database, session.TargetID)
+	}
 	if err == nil && goal != 0 {
 		// Watchman no longer judges a reached goal: it is not named.
 		var reached bool

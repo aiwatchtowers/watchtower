@@ -656,7 +656,8 @@ func reviewSituation(summary, notMet string, place ReviewPlace) string {
 // in its own transaction (spec 2026-12-01-watchman-autofinish §1): a crash
 // leaves both or neither. A helper working on its parent's branch queues none
 // while that parent works (sharesParentBranch): the branch is the parent's to
-// merge, with what it has not finished yet.
+// merge, with what it has not finished yet. A sub-session Watchman has through
+// its parent only queues none on any branch.
 func (j *job) approveRound(ctx context.Context, round *db.ReviewRound, place ReviewPlace) {
 	park, why := protectedPlace(place)
 	if park == "" {
@@ -708,6 +709,20 @@ func (j *job) approveRound(ctx context.Context, round *db.ReviewRound, place Rev
 		if !ok {
 			return errRoundClosed
 		}
+		own, err := db.WatchmanItemArmedTx(tx, j.it.SessionID, j.it.TargetID)
+		if err != nil {
+			return err
+		}
+		if above, err := db.ParentSessionID(ctx, tx, j.it.SessionID); err != nil {
+			return err
+		} else if !own && above != 0 {
+			// Covered through its parent only: Watchman merges nothing of it. The
+			// mark has the pass watch whether the parent takes the branch
+			// (leaveToParent).
+			waits, parent = true, above
+			o.Error = db.HelperMergeWaits(above, place.Branch)
+			return j.finishTx(tx, o)
+		}
 		if parent != 0 {
 			// Read again: with the parent finished meanwhile nobody else merges
 			// the branch, so the helper's merge is queued. Otherwise the mark
@@ -736,7 +751,7 @@ func (j *job) approveRound(ctx context.Context, round *db.ReviewRound, place Rev
 		return j.finishTx(tx, o)
 	})
 	if err == nil && waits {
-		log.Printf("watchman twin: item %d: approved; no merge queued, parent session %d works on branch %s", j.it.ID, parent, place.Branch)
+		log.Printf("watchman twin: item %d: approved; no merge queued, branch %[3]s is parent session %[2]d's to merge", j.it.ID, parent, place.Branch)
 	}
 	j.roundWritten(ctx, err, round.ID, reviewdiff.ApprovedLine(round.ID))
 }

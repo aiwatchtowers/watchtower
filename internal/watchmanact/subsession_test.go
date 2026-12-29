@@ -1,0 +1,673 @@
+package watchmanact
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/askanswer"
+	"watchtower/internal/asks"
+	"watchtower/internal/db"
+	"watchtower/internal/watchman"
+)
+
+// These tests hold the twin's side of spec 2026-12-29-watchman-manager 4.3a: a
+// sub-session of a session handed to Watchman is decided for like the session
+// itself, and gets no merge and no start through its parent.
+
+// addSession inserts a live session of the workbench; 0 = no target, no parent.
+func (e *twinEnv) addSession(kind string, target, parent int64) int64 {
+	e.t.Helper()
+	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id, parent_session_id, agent_state, agent_state_at)
+		VALUES (?, ?, 'Sub', '/tmp/acme/sub', 'uuid-' || hex(randomblob(4)), NULLIF(?, 0), NULLIF(?, 0), 'waiting', ?)`,
+		e.wb, kind, target, parent, db.AgentStateStamp(time.Now()))
+	e.must(err)
+	id, err := res.LastInsertId()
+	e.must(err)
+	e.port.live[id] = true
+	return id
+}
+
+// throughParent makes e.session a session with its own row only, and returns
+// a sub-session of it on a target outside the handed-over work.
+func (e *twinEnv) throughParent(kind string) (sub, target int64) {
+	e.t.Helper()
+	target = e.newTarget(0)
+	return e.addSession(kind, target, e.session), target
+}
+
+func (e *twinEnv) armTargetRow(id int64) {
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: id, ArmedAt: time.Now(), ArmedBy: "cli"}))
+}
+
+// subLayouts are the layouts of 4.3a; each returns the main session, which
+// is covered in its own right, and the sub-session.
+func subLayouts() map[string]func(e *twinEnv, kind string) (main, sub int64) {
+	underTarget := func(e *twinEnv) (under int64) {
+		e.disarm()
+		goal := e.newTarget(0)
+		under = e.newTarget(goal)
+		e.armTargetRow(goal)
+		e.must(e.db.SetSessionTarget(e.session, sql.NullInt64{Int64: under, Valid: true}))
+		return under
+	}
+	return map[string]func(e *twinEnv, kind string) (main, sub int64){
+		"a: bound to the parent's target": func(e *twinEnv, kind string) (int64, int64) {
+			under := underTarget(e)
+			sub := e.addSession(kind, 0, e.session)
+			_, err := e.db.BindArmedChildren(context.Background())
+			e.must(err)
+			got, err := e.db.SessionTicket(sub)
+			e.must(err)
+			require.Equal(e.t, under, got)
+			return e.session, sub
+		},
+		"b: own target under the armed one": func(e *twinEnv, kind string) (int64, int64) {
+			return e.session, e.addSession(kind, e.newTarget(underTarget(e)), e.session)
+		},
+		"c: own target outside": func(e *twinEnv, kind string) (int64, int64) {
+			underTarget(e)
+			return e.session, e.addSession(kind, e.newTarget(0), e.session)
+		},
+		"d1: the parent's own row, no target": func(e *twinEnv, kind string) (int64, int64) {
+			return e.session, e.addSession(kind, 0, e.session)
+		},
+		"d2: the parent's own row, a target": func(e *twinEnv, kind string) (int64, int64) {
+			sub, _ := e.throughParent(kind)
+			return e.session, sub
+		},
+		"e: depth 2 under a": func(e *twinEnv, kind string) (int64, int64) {
+			underTarget(e)
+			mid := e.addSession("claude", 0, e.session)
+			_, err := e.db.BindArmedChildren(context.Background())
+			e.must(err)
+			return e.session, e.addSession(kind, 0, mid)
+		},
+		"e: depth 2 under c": func(e *twinEnv, kind string) (int64, int64) {
+			underTarget(e)
+			return e.session, e.addSession(kind, e.newTarget(0), e.addSession("claude", e.newTarget(0), e.session))
+		},
+		"e: depth 2 under d1": func(e *twinEnv, kind string) (int64, int64) {
+			return e.session, e.addSession(kind, 0, e.addSession("claude", 0, e.session))
+		},
+	}
+}
+
+// openAsk files a question from session as its agent does, item and all.
+func (e *twinEnv) openAsk(session int64, title string) (askID int64) {
+	e.t.Helper()
+	e.must(e.db.WithTx(func(tx *sql.Tx) error {
+		var err error
+		askID, _, err = e.db.InsertOwnerAsk(tx, db.OwnerAsk{WorkbenchID: e.wb, SessionID: sql.NullInt64{Int64: session, Valid: true},
+			Kind: asks.KindQuestion, Title: title, Payload: oneQuestion})
+		return err
+	}))
+	return askID
+}
+
+func (e *twinEnv) askOf(session int64, title string) (askID, itemID int64) {
+	e.t.Helper()
+	askID = e.openAsk(session, title)
+	itemID, inserted, err := e.db.QueueWatchmanWaitPoint(db.WatchmanItem{WorkbenchID: e.wb, SessionID: session,
+		Kind: "ask", RefKind: "ask", RefID: askID, Question: title, CreatedAt: time.Now()})
+	e.must(err)
+	require.True(e.t, inserted, "the ask of session %d reached no Watchman", session)
+	return askID, itemID
+}
+
+func TestSubSession_AskReachesWatchman(t *testing.T) {
+	for name, layout := range subLayouts() {
+		t.Run(name, func(t *testing.T) {
+			e := newTwinEnv(t)
+			main, sub := layout(e, "claude")
+			for _, session := range []int64{main, sub} {
+				ask, item := e.askOf(session, "Which store?")
+				e.run()
+				it := e.item(item)
+				wantOutcome(t, it, OutcomeAnswered)
+				assert.Equal(t, "SQLite", it.Choice)
+				status, ans := e.askAnswer(ask)
+				assert.Equal(t, "answered", status)
+				assert.Equal(t, []string{"SQLite"}, ans.Answers[0].Labels)
+			}
+			assert.Equal(t, 2, e.decideCalls())
+		})
+	}
+	t.Run("another workbench stays the owner's", func(t *testing.T) {
+		e := newTwinEnv(t)
+		other, err := e.db.CreateWorkbench("other", t.TempDir())
+		e.must(err)
+		sub := e.addSession("claude", 0, e.session)
+		_, err = e.db.Exec(`UPDATE terminal_sessions SET project_id = ? WHERE id = ?`, other, sub)
+		e.must(err)
+		main := e.wb
+		e.wb = other
+		ask := e.openAsk(sub, "Which store?")
+		_, inserted, err := e.db.QueueWatchmanWaitPoint(db.WatchmanItem{WorkbenchID: other, SessionID: sub,
+			Kind: "ask", RefKind: "ask", RefID: ask, Question: "Which store?", CreatedAt: time.Now()})
+		e.must(err)
+		assert.False(t, inserted)
+		e.wb = main
+		assert.Zero(t, e.run())
+		status, _ := e.askAnswer(ask)
+		assert.Equal(t, "open", status)
+	})
+	t.Run("an automation's ask stays outside", func(t *testing.T) {
+		e := newTwinEnv(t)
+		sub := e.addSession("claude", 0, e.session)
+		_, err := e.db.Exec(`INSERT INTO automations (id, slug, scope, project_id, path) VALUES (1, 'nightly', 'workbench', ?, '/w/a.md')`, e.wb)
+		e.must(err)
+		_, err = e.db.Exec(`INSERT INTO automation_runs (id, automation_id, trigger, status) VALUES (1, 1, 'manual', 'succeeded')`)
+		e.must(err)
+		_, err = e.db.Exec(`UPDATE terminal_sessions SET automation_run_id = 1 WHERE id = ?`, sub)
+		e.must(err)
+		ask := e.openAsk(sub, "Which store?")
+		e.run()
+		status, _ := e.askAnswer(ask)
+		assert.Equal(t, "open", status)
+	})
+}
+
+// The host closes or the process dies between the ask and its item: the next
+// pass, of a daemon started anew, finds the open ask and queues it once.
+func TestSubSession_MissedAskQueuedNextPass(t *testing.T) {
+	e := newTwinEnv(t)
+	sub, _ := e.throughParent("claude")
+	ask := e.openAsk(sub, "Which store?")
+	e.twin = NewTwin(e.twin.d)
+	scan := func() int {
+		n, err := e.db.ScanWatchmanWaitPoints(time.Now(), func(s string) string { return s })
+		e.must(err)
+		return n
+	}
+	assert.Equal(t, 1, scan())
+	assert.Zero(t, scan(), "queued once")
+	e.run()
+	status, _ := e.askAnswer(ask)
+	assert.Equal(t, "answered", status)
+	assert.Equal(t, 1, e.decideCalls())
+	assert.Zero(t, scan())
+}
+
+// The same rules in the main session and in the sub-session: a call the twin
+// allows, one it denies, one that is the owner's alone, and one that is held
+// because the database's limits cannot be read.
+func TestSubSession_PermissionDecidedAsInMain(t *testing.T) {
+	calls := map[string]struct {
+		command, choice string
+		outcome, status string
+		byRule          string // what the permission-evaluate hook says
+	}{
+		"allowed": {"go test ./internal/x", PermissionAllow, OutcomeAnswered, db.PermissionAllowed, PermissionAllow},
+		"refused": {"rm -rf build", PermissionDeny, OutcomeAnswered, db.PermissionDenied, ""},
+		"held":    {"git push origin main", PermissionAllow, OutcomeParked, db.PermissionDenied, PermissionDeny},
+	}
+	branch := func(context.Context, string) string { return "feature/x" }
+	for name, layout := range subLayouts() {
+		for _, kind := range []string{"claude", "opencode"} {
+			for what, c := range calls {
+				t.Run(name+"/"+kind+"/"+what, func(t *testing.T) {
+					e := newTwinEnv(t)
+					e.withPermRun(&permRun{branches: []string{"feature/x"}, headBase: "feature/watchman"})
+					e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) { return permDecision(c.choice), nil }
+					main, sub := layout(e, kind)
+					type result struct {
+						outcome, choice, category, park string
+						status, by, opinion             string
+					}
+					decide := func(session int64) result {
+						_, err := e.db.Exec(`UPDATE terminal_sessions SET kind = ? WHERE id = ?`, kind, session)
+						e.must(err)
+						req, err := e.db.OpenPermissionRequest(session, e.wb, "uuid", "Bash", c.command, false, time.Now(), db.AgentOrder{})
+						e.must(err)
+						item, inserted, err := e.db.QueueWatchmanWaitPoint(db.WatchmanItem{WorkbenchID: e.wb, SessionID: session,
+							Kind: "permission", RefKind: "permission", RefID: req, Question: db.WatchmanPermissionText("Bash", c.command), CreatedAt: time.Now()})
+						e.must(err)
+						require.True(t, inserted, "the request of session %d reached no Watchman", session)
+						e.run()
+						it := e.item(item)
+						require.Equal(t, "done", it.State)
+						r := result{outcome: it.Outcome, choice: it.Choice, category: it.Category, park: it.ParkReason}
+						r.status, r.by = e.permStatus(req)
+						r.opinion, _, err = EvaluatePermission(context.Background(), e.db, session,
+							PermissionQuestion{Tool: "Bash", Summary: c.command}, branch, nil, time.Now())
+						e.must(err)
+						return r
+					}
+					inMain, inSub := decide(main), decide(sub)
+					assert.Equal(t, inMain, inSub)
+					assert.Equal(t, c.outcome, inSub.outcome)
+					assert.Equal(t, c.status, inSub.status)
+					assert.Equal(t, askanswer.ByWatchman, inSub.by)
+					assert.Equal(t, c.byRule, inSub.opinion)
+				})
+			}
+		}
+	}
+	t.Run("its own folders count, not its parent's", func(t *testing.T) {
+		e := newTwinEnv(t)
+		sub := e.addSession("claude", 0, e.session)
+		_, err := e.db.Exec(`UPDATE terminal_sessions SET folder_path = '/tmp/acme-other' WHERE id = ?`, sub)
+		e.must(err)
+		s, armed, err := e.db.WatchmanArmedSession(sub)
+		e.must(err)
+		require.True(t, armed)
+		assert.Equal(t, "/tmp/acme-other", s.Folder)
+	})
+}
+
+// failingArming is a store whose arming read fails.
+type failingArming struct{ *db.DB }
+
+func (failingArming) WatchmanArmedSession(int64) (db.ArmedSession, bool, error) {
+	return db.ArmedSession{}, false, errors.New("the database is locked")
+}
+
+// The read of the cover fails: the item stays queued and the permission
+// opinion is none, so the owner is asked.
+func TestSubSession_ArmingReadFails(t *testing.T) {
+	e := newTwinEnv(t)
+	sub, _ := e.throughParent("claude")
+	_, item := e.askOf(sub, "Which store?")
+	_, err := e.db.Exec(`ALTER TABLE watchman_arming RENAME TO watchman_arming_away`)
+	e.must(err)
+	assert.Zero(t, e.run())
+	it := e.item(item)
+	assert.Equal(t, "queued", it.State)
+	assert.Zero(t, it.Attempts)
+	_, err = e.db.Exec(`ALTER TABLE watchman_arming_away RENAME TO watchman_arming`)
+	e.must(err)
+
+	got, _, err := EvaluatePermission(context.Background(), failingArming{e.db}, sub, PermissionQuestion{Tool: "Bash", Summary: "go test ./..."},
+		func(context.Context, string) string { return "feature/x" }, nil, time.Now())
+	require.Error(t, err)
+	assert.Empty(t, got)
+
+	e.run()
+	wantOutcome(t, e.item(item), OutcomeAnswered)
+}
+
+func (e *twinEnv) handoverOf(session, target int64) (askID, itemID int64) {
+	e.t.Helper()
+	askID = e.openAsk(session, "Left: the CSV import")
+	itemID, _, err := queueItem(e.db, db.WatchmanItem{WorkbenchID: e.wb, SessionID: session, TargetID: target,
+		Kind: "handover", RefKind: "ask", RefID: askID, Question: "Left: the CSV import"})
+	e.must(err)
+	return askID, itemID
+}
+
+// "Continue" is a start, and a parent gives no right to one: the hand-over is
+// parked with no model call, by the next pass too when the first one died.
+func TestSubSession_HandoverIsParkedForTheOwner(t *testing.T) {
+	continues := func(e *twinEnv) {
+		e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+			d := decision(HandoverContinue)
+			d.Category = "finish"
+			return d, nil
+		}
+	}
+	t.Run("through the parent", func(t *testing.T) {
+		e := newTwinEnv(t)
+		continues(e)
+		sub, target := e.throughParent("claude")
+		ask, item := e.handoverOf(sub, target)
+		e.run()
+		e.wantParked(ask, item, reasonThroughParent)
+		assert.Zero(t, e.decideCalls())
+		assert.Empty(t, e.started)
+	})
+	t.Run("the process died before the park", func(t *testing.T) {
+		e := newTwinEnv(t)
+		continues(e)
+		sub, target := e.throughParent("claude")
+		ask, item := e.handoverOf(sub, target)
+		it, err := e.db.LeaseArmedWatchmanItem(time.Now().Add(-time.Hour), time.Minute, nil)
+		e.must(err)
+		require.NotNil(t, it)
+		e.twin = NewTwin(e.twin.d)
+		e.run()
+		e.wantParked(ask, item, reasonThroughParent)
+		assert.Zero(t, e.decideCalls())
+	})
+	t.Run("the parent was taken back first", func(t *testing.T) {
+		e := newTwinEnv(t)
+		continues(e)
+		sub, target := e.throughParent("claude")
+		ask, item := e.handoverOf(sub, target)
+		e.disarm()
+		assert.Zero(t, e.run())
+		assert.Equal(t, "queued", e.item(item).State)
+		status, _ := e.askAnswer(ask)
+		assert.Equal(t, "open", status)
+	})
+	t.Run("covered in its own right as today", func(t *testing.T) {
+		e := newTwinEnv(t)
+		continues(e)
+		sub, target := e.throughParent("claude")
+		e.armTargetRow(target)
+		_, item := e.handoverOf(sub, target)
+		e.run()
+		wantOutcome(t, e.item(item), OutcomeAnswered)
+		assert.Len(t, e.started, 1)
+	})
+}
+
+// newThroughEnv is a helperEnv whose session has a target of its own outside
+// the handed-over work, and whose parent has its own row: Watchman has the
+// session through its parent only. The parent works on another branch.
+func newThroughEnv(t *testing.T) *helperEnv {
+	t.Helper()
+	e := newHelperEnv(t)
+	e.disarm()
+	_, err := e.db.DeleteWatchmanArming("target", e.target)
+	e.must(err)
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: e.parent, ArmedAt: time.Now(), ArmedBy: "cli"}))
+	e.setSession(e.parent, "target_id", nil)
+	e.setSession(e.session, "target_inherited", 0)
+	e.above.Branch = "task/umbrella"
+	e.above.Round.HeadSHA = "p1"
+	return e
+}
+
+func (e *helperEnv) mark(review int64) string { return e.item(review).Error }
+
+func TestSubSession_ApprovedThroughParentQueuesNoMerge(t *testing.T) {
+	e := newThroughEnv(t)
+	review := e.approve()
+	rounds := e.rounds()
+	require.Len(t, rounds, 1)
+	assert.Equal(t, db.ReviewOutcomeApproved, rounds[0].Outcome, "the round is closed")
+	for range 3 {
+		e.passAfter(time.Hour)
+	}
+	assert.Zero(t, e.mergeItems(), "the parent works: the branch is its to take")
+	assert.Empty(t, e.gh.mergeCalls())
+	branch, err := e.db.BranchLeftToParent(context.Background(), e.session, e.target)
+	e.must(err)
+	assert.Equal(t, "task/export", branch, "the summary to the parent names it")
+
+	e.gh.inUmb = true // the parent merged the branch into its own
+	e.passAfter(time.Hour)
+	assert.Empty(t, e.mark(review), "taken: nothing is owed any more")
+	e.finishParent()
+	e.passAfter(time.Hour)
+	assert.Zero(t, e.mergeItems())
+}
+
+// Its own target under an armed one keeps the merge, as today.
+func TestSubSession_ApprovedInItsOwnRightIsMerged(t *testing.T) {
+	e := newThroughEnv(t)
+	e.armTargetRow(e.target)
+	e.queueReview()
+	e.run()
+	assert.Equal(t, 1, e.mergeItems())
+}
+
+func TestSubSession_ApprovedBranchWithoutParentIsACard(t *testing.T) {
+	card := func(t *testing.T, e *helperEnv) {
+		t.Helper()
+		it := e.merge()
+		wantOutcome(t, it, OutcomeParked)
+		assert.Contains(t, it.ParkReason, "task/export")
+		assert.Empty(t, e.gh.mergeCalls())
+	}
+	for name, leave := range map[string]func(e *helperEnv){
+		"finished": func(e *helperEnv) { e.finishParent() },
+		"finished, then Watchman restarted": func(e *helperEnv) {
+			e.finishParent()
+			e.twin = NewTwin(e.twin.d)
+		},
+		"both finished, and the upkeep ran": func(e *helperEnv) {
+			e.finishParent()
+			e.setSession(e.session, "finished_at", "2026-12-01T00:00:00Z")
+			_, err := e.db.PruneWatchmanArming()
+			e.must(err)
+		},
+		"finished, and its place cannot be read": func(e *helperEnv) {
+			e.finishParent()
+			e.aboveErr = errors.New("git: no such folder")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newThroughEnv(t)
+			e.approve()
+			leave(e)
+			e.passAfter(time.Hour)
+			card(t, e)
+			e.passAfter(time.Hour)
+			card(t, e) // one card, once
+		})
+	}
+	t.Run("its agent exited without finishing", func(t *testing.T) {
+		e := newThroughEnv(t)
+		e.approve()
+		e.port.live[e.parent] = false
+		e.passAfter(time.Minute)
+		assert.Zero(t, e.mergeItems(), "it may come back")
+		e.passAfter(mergeGrace)
+		card(t, e)
+	})
+	t.Run("the host does not answer", func(t *testing.T) {
+		e := newThroughEnv(t)
+		e.approve()
+		e.liveErr = errors.New("session host is closed")
+		for range 3 {
+			e.passAfter(time.Hour)
+		}
+		assert.Zero(t, e.mergeItems(), "nobody knows that the parent is gone")
+		e.liveErr = nil
+		e.port.live[e.parent] = false
+		e.passAfter(time.Hour)
+		e.passAfter(mergeGrace)
+		card(t, e)
+	})
+	t.Run("taken back first", func(t *testing.T) {
+		e := newThroughEnv(t)
+		review := e.approve()
+		_, err := e.db.DeleteWatchmanArming("session", e.parent)
+		e.must(err)
+		e.finishParent()
+		e.passAfter(time.Hour)
+		assert.Zero(t, e.mergeItems())
+		assert.NotEmpty(t, e.mark(review))
+	})
+	t.Run("taken back between the read and the card", func(t *testing.T) {
+		e := newThroughEnv(t)
+		review := e.approve()
+		items, err := e.db.WaitingHelperMerges(context.Background())
+		e.must(err)
+		require.Len(t, items, 1)
+		_, err = e.db.DeleteWatchmanArming("session", e.parent)
+		e.must(err)
+		parked, err := e.db.ParkLeftBranch(items[0], db.WatchmanItem{WorkbenchID: e.wb, SessionID: e.session, TargetID: e.target,
+			RefKind: "round", RefID: e.roundOf(review)}, "gone", e.clock)
+		e.must(err)
+		assert.False(t, parked)
+		assert.Zero(t, e.mergeItems())
+	})
+	t.Run("handed over itself meanwhile", func(t *testing.T) {
+		e := newThroughEnv(t)
+		e.approve()
+		e.finishParent()
+		e.arm()
+		e.passAfter(time.Hour)
+		wantOutcome(t, e.merge(), OutcomeMerged)
+	})
+	t.Run("the parent's approved round has it", func(t *testing.T) {
+		e := newThroughEnv(t)
+		review := e.approve()
+		e.parentApproved("h1", "/tmp/acme", OutcomeMerged)
+		_, err := e.db.Exec(`UPDATE review_rounds SET outcome = 'approved' WHERE session_id = ?`, e.parent)
+		e.must(err)
+		e.passAfter(time.Hour)
+		assert.Empty(t, e.mark(review))
+		assert.Equal(t, 1, e.mergeItems(), "the parent's own")
+	})
+}
+
+// Through the parent no session is started for a sub-session's stopped work,
+// and its target's leaves are not Watchman's to close.
+func TestSubSession_NoStartOrCloseThroughParent(t *testing.T) {
+	e := newTwinEnv(t)
+	sub, target := e.throughParent("claude")
+	own, err := e.db.WatchmanItemArmed(sub, target)
+	e.must(err)
+	assert.False(t, own)
+	armed, err := e.db.WatchmanStartArmed(sub, target)
+	e.must(err)
+	assert.False(t, armed, "no start on its target")
+	assert.False(t, e.twin.restartsIn(context.Background(), sub, "/tmp/acme/sub"), "no restart is owed there")
+
+	// A merge item planted for it is never taken up.
+	item, _, err := queueItem(e.db, db.WatchmanItem{WorkbenchID: e.wb, SessionID: sub, TargetID: target,
+		Kind: "merge", RefKind: "round", RefID: 1, Question: "task/export"})
+	e.must(err)
+	e.run()
+	it := e.item(item)
+	assert.Equal(t, "queued", it.State)
+	assert.Zero(t, it.Attempts)
+}
+
+// The goal is reached: what was covered through its sessions goes with it,
+// and so does a session one of them had replaced, in the same commit.
+func TestSubSession_ReachedGoalReleasesIt(t *testing.T) {
+	covered := func(e *judgeEnv, id int64) bool {
+		ok, err := e.db.WatchmanSessionArmed(id)
+		e.must(err)
+		return ok
+	}
+	t.Run("a sub-session", func(t *testing.T) {
+		e := newJudgeEnv(t)
+		sub := e.addSession("claude", 0, e.session)
+		require.True(t, covered(e, sub))
+		require.True(t, e.reached())
+		assert.False(t, covered(e, sub))
+	})
+	for name, link := range map[string]func(e *judgeEnv, old int64){
+		"a stall restart": func(e *judgeEnv, old int64) {
+			e.exec(`INSERT INTO watchman_starts (target_id, cause, session_id, started_at, ok, replaces_session_id)
+				VALUES (?, 'restart', ?, '2026-12-01T00:00:00Z', 1, ?)`, e.target, e.session, old)
+		},
+		"a check-in's restart": func(e *judgeEnv, old int64) {
+			e.exec(`UPDATE watchman_arming SET replaced_by_session_id = ? WHERE scope = 'session' AND ref_id = ?`, e.session, old)
+		},
+	} {
+		t.Run("the session replaced by "+name, func(t *testing.T) {
+			e := newJudgeEnv(t)
+			old := e.addSession("claude", e.newTarget(0), 0)
+			sub := e.addSession("claude", 0, old)
+			e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: old, ArmedAt: time.Now(), ArmedBy: "cli"}))
+			e.exec(`UPDATE terminal_sessions SET finished_at = '2026-12-01T00:00:00Z' WHERE id = ?`, old)
+			link(e, old)
+			require.True(t, covered(e, sub))
+			require.True(t, e.reached())
+			assert.False(t, covered(e, sub))
+			assert.Zero(t, e.armedRows())
+		})
+	}
+}
+
+// subOf inserts a live sub-session of the env's session, on target.
+func (e *stallEnv) subOf(target int64) int64 {
+	e.t.Helper()
+	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, parent_session_id, target_id, agent_state, agent_state_at)
+		VALUES (?, 'claude', 'Sub', '/tmp/acme', 'uuid-sub', ?, NULLIF(?, 0), 'waiting', ?)`, e.wb, e.session, target, db.AgentStateStamp(stallT0))
+	e.must(err)
+	id, err := res.LastInsertId()
+	e.must(err)
+	e.port.mu.Lock()
+	defer e.port.mu.Unlock()
+	e.port.live[id] = true
+	return id
+}
+
+func TestStall_SubSessionThroughParentPinged(t *testing.T) {
+	t.Run("pinged", func(t *testing.T) {
+		e := newStallEnv(t)
+		sub := e.subOf(0)
+		require.Equal(t, 1, e.check(stallT0.Add(StallAfter)))
+		st, err := e.db.WatchmanStall(sub)
+		e.must(err)
+		require.NotNil(t, st)
+		assert.Equal(t, 1, st.Pings)
+	})
+	t.Run("the parent taken back right before the ping", func(t *testing.T) {
+		e := newStallEnv(t)
+		e.subOf(0)
+		e.onHead = func() {
+			_, err := e.db.DeleteWatchmanArming("session", e.session)
+			e.must(err)
+		}
+		assert.Zero(t, e.check(stallT0.Add(StallAfter)))
+	})
+}
+
+// A restart is a start: after the pings the sub-session is parked with a
+// card, and nothing is stopped.
+func TestStall_SubSessionThroughParentParksInsteadOfRestart(t *testing.T) {
+	setup := func(t *testing.T) (*restartEnv, int64) {
+		e := newRestartEnv(t)
+		sub := e.subOf(db.SeedTestWorkbenchTarget(t, e.db, e.wb, sql.NullInt64{}, "outside"))
+		e.state("working", stallT0)
+		return e, sub
+	}
+	t.Run("parked", func(t *testing.T) {
+		e, sub := setup(t)
+		at := stallT0
+		for range StallMaxPings + 1 {
+			at = e.cycleFor(sub, at.Add(time.Second))
+		}
+		assert.Len(t, e.port.delivered(), StallMaxPings)
+		assert.Empty(t, e.stopped())
+		assert.Empty(t, e.placed())
+		assert.Equal(t, 1, e.stallItemCount())
+		assert.Equal(t, StallReason, e.parkedReason())
+		assert.False(t, e.finished(sub))
+	})
+	// The restart was owed when its own target left the handed-over work: with
+	// the run gone, no replacement is started.
+	t.Run("a restart already owed", func(t *testing.T) {
+		e, sub := setup(t)
+		at := stallT0
+		for range StallMaxPings {
+			at = e.cycleFor(sub, at.Add(time.Second))
+		}
+		_, err := e.db.Exec(`UPDATE watchman_stalls SET last_delivery = ? WHERE session_id = ?`, stallRestarting, sub)
+		e.must(err)
+		e.setLive(sub, false)
+		e.check(at.Add(time.Minute))
+		assert.Empty(t, e.placed())
+		assert.Zero(t, e.startRows())
+		assert.Equal(t, 1, e.stallItemCount())
+	})
+}
+
+func TestSubSession_TakesLinesAndKeepsAwake(t *testing.T) {
+	line := func(e *stallEnv, session int64, text string) {
+		e.must(e.db.WithTx(func(tx *sql.Tx) error { return e.db.AddWatchmanLineTx(tx, session, 0, text, stallT0) }))
+		// A line about an item goes only into a session still handed over.
+		_, err := e.db.Exec(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, outcome, created_at)
+			VALUES (?, ?, 'permission', 'permission', ?, 'done', 'answered', '2026-11-21T09:00:00Z')`, e.wb, session, session)
+		e.must(err)
+		_, err = e.db.Exec(`UPDATE watchman_lines SET item_id = (SELECT MAX(id) FROM watchman_items) WHERE id = (SELECT MAX(id) FROM watchman_lines)`)
+		e.must(err)
+	}
+	e := newStallEnv(t)
+	sub := e.subOf(0)
+	line(e, sub, "Watchman: do not run this")
+	e.twin.DeliverLines(context.Background())
+	assert.Equal(t, []string{"Watchman: do not run this"}, e.port.delivered())
+
+	e = newStallEnv(t)
+	sub = e.subOf(0)
+	line(e, sub, "Watchman: do not run this")
+	_, err := e.db.DeleteWatchmanArming("session", e.session)
+	e.must(err)
+	e.twin.DeliverLines(context.Background())
+	assert.Empty(t, e.port.delivered(), "taken back with its parent")
+}

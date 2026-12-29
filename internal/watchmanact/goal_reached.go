@@ -291,6 +291,7 @@ func (r *judgeRun) reach(tx *sql.Tx, end *goalEnd) (bool, error) {
 		return false, err
 	}
 	end.disarmed = 0
+	var released []int64
 	for _, a := range end.plan.arming {
 		if !slices.ContainsFunc(arming, func(b db.WatchmanArming) bool { return a.Scope == b.Scope && a.RefID == b.RefID }) {
 			continue // its session moved to another target
@@ -299,9 +300,23 @@ func (r *judgeRun) reach(tx *sql.Tx, end *goalEnd) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		if ok {
-			end.disarmed++
+		if !ok {
+			continue
 		}
+		end.disarmed++
+		if a.Scope == "session" {
+			released = append(released, a.RefID)
+			continue
+		}
+		under, err := db.WatchmanSessionsUnderTargetTx(tx, a.RefID)
+		if err != nil {
+			return false, err
+		}
+		released = append(released, under...)
+	}
+	// The sessions these replaced go with them, as in a Take back.
+	if _, err := db.ReleaseReplacedSessionsTx(tx, released); err != nil {
+		return false, err
 	}
 	still, err := db.WatchmanGoalArmed(ctx, tx, r.goal.TargetID)
 	if err != nil {

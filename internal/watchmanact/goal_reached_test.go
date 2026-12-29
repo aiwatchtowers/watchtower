@@ -414,10 +414,14 @@ func TestWATCHMAN08_GoalReachedDisarmsOnly(t *testing.T) {
 // owner's, so the twin leaves its next question alone.
 func TestWATCHMAN04_GoalReachedHandsBack(t *testing.T) {
 	e := newJudgeEnv(t)
+	sub := e.addSession("claude", 0, e.session)
 	require.True(t, e.reached())
 	ask, item := e.question("Which database?")
+	e.session = sub // and so is a sub-session's, covered through it before
+	subAsk, subItem := e.question("Which driver?")
 	assert.Zero(t, e.run())
 	e.wantUntouched(ask, item)
+	e.wantUntouched(subAsk, subItem)
 	assert.Zero(t, e.decideCalls())
 }
 

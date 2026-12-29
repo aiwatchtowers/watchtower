@@ -363,6 +363,36 @@ func TestQueueFinishedAndStartFailure(t *testing.T) {
 	assert.False(t, queued, "a session with no parent tells no one")
 }
 
+// The finish line of a sub-session Watchman has through its parent only tells
+// the parent whose turn it is to take the approved branch.
+func TestQueueFinished_NamesTheBranchLeftToTheParent(t *testing.T) {
+	b := newBench(t)
+	parent := b.session(t, b.wb, "claude", "Lead", 0)
+	child := b.session(t, b.wb, "claude", "API", parent)
+	_, err := b.d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, outcome, error, created_at)
+		VALUES (?, ?, 'review_code', 'session', ?, 'done', 'approved', ?, '2026-12-13T10:00:00Z')`,
+		b.wb, child, child, db.HelperMergeWaits(parent, "feature/api"))
+	require.NoError(t, err)
+	row, ok, err := LoadSession(t.Context(), b.d, child)
+	require.NoError(t, err)
+	require.True(t, ok)
+	last := func() string {
+		_, queued, err := QueueFinished(t.Context(), b.d, row, "all green")
+		require.NoError(t, err)
+		require.True(t, queued)
+		rows, err := b.d.QueuedSessionMessages(t.Context())
+		require.NoError(t, err)
+		return rows[len(rows)-1].Text
+	}
+	line := FinishLine(child, "API", folderName(t, b), "all green")
+	assert.Equal(t, line+"\n(Watchman approved its branch feature/api and does not merge it: take the branch into your work.)", last())
+
+	// The branch cannot be read: the parent hears of the finish all the same.
+	_, err = b.d.Exec(`ALTER TABLE watchman_items RENAME TO watchman_items_gone`)
+	require.NoError(t, err)
+	assert.Equal(t, line, last())
+}
+
 func folderName(t *testing.T, b *bench) string {
 	t.Helper()
 	f, err := b.d.WorkbenchFolderByID(t.Context(), b.home)

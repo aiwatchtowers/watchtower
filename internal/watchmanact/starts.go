@@ -450,6 +450,9 @@ func (t *Twin) fixPlaceTaken(ctx context.Context, r StartReq, now time.Time) err
 // restart, a tick later, may resolve it there.
 func (t *Twin) restartsIn(ctx context.Context, id int64, want string) bool {
 	s, armed, err := t.d.DB.WatchmanArmedSession(id)
+	if err == nil && armed { // through its parent alone Watchman restarts nothing
+		armed, err = t.d.DB.WatchmanSessionOwnArmed(ctx, id)
+	}
 	if err == nil && !armed { // taken back since the list was read: no restart comes
 		return false
 	}

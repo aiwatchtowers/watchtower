@@ -129,7 +129,8 @@ func (db *DB) ClearWatchmanArming() (n int64, err error) {
 // runs after the session ended) or its approved work still waits for the
 // parent session's merge (HelperMergeWaits; the mark goes in the transaction
 // that queues the merge item, so no moment is without either) or a live
-// sub-session, at any depth, is covered through it. It binds two positional ?:
+// sub-session, at any depth, is covered through it, or a finished one whose
+// approved branch no parent took yet (coversWorkSQL). It binds two positional ?:
 // WatchmanStartPending, WatchmanStartClaimed. PruneWatchmanArming deletes
 // these rows, and an Undo puts back none of them
 // (RestoreReplacedSessionsTx). A function, as armedSessionsFrom.
@@ -142,8 +143,8 @@ func watchmanSessionArmingPrunedSQL() string {
 				WHERE wi.session_id = watchman_arming.ref_id
 				  AND ((wi.kind = 'handover' AND (wi.state IN ('queued', 'deciding') OR (wi.state = 'done' AND wi.error IN (?, ?))))
 				    OR (wi.kind = 'merge' AND wi.state IN ('queued', 'deciding', 'waiting_fix'))
-				    OR (wi.kind = 'review_code' AND wi.state = 'done' AND wi.outcome = 'approved' AND wi.error LIKE '` + helperMergeWaits + `%'))))
-		 AND watchman_arming.ref_id NOT IN (` + coversLiveSubSessionSQL() + `)`
+				    OR (` + helperMergeOwedSQL + `))))
+		 AND watchman_arming.ref_id NOT IN (` + coversWorkSQL() + `)`
 }
 
 // PruneWatchmanArming removes arming rows nothing can be decided for any
@@ -269,6 +270,16 @@ func coversLiveSubSessionSQL() string {
 	return armedTargetsCTE(watchmanArmingTable) + `, ` + coveredCTE(watchmanArmingTable) + `
 	SELECT covered.via FROM covered JOIN terminal_sessions ts ON ts.id = covered.id
 	WHERE covered.via <> covered.id AND ts.finished_at IS NULL`
+}
+
+// coversWorkSQL is coversLiveSubSessionSQL plus the finished sub-sessions
+// whose approved branch no parent has taken yet: without the cover nobody
+// would tell the owner about that branch (ParkLeftBranch).
+func coversWorkSQL() string {
+	return armedTargetsCTE(watchmanArmingTable) + `, ` + coveredCTE(watchmanArmingTable) + `
+	SELECT covered.via FROM covered JOIN terminal_sessions ts ON ts.id = covered.id
+	WHERE covered.via <> covered.id AND (ts.finished_at IS NULL
+	  OR EXISTS (SELECT 1 FROM watchman_items wi WHERE wi.session_id = ts.id AND ` + helperMergeOwedSQL + `))`
 }
 
 // WatchmanCoversLiveSubSession reports whether a live sub-session, at any

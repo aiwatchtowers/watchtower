@@ -24,6 +24,7 @@ import (
 	"watchtower/internal/harness/codex"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/sessionstart"
+	"watchtower/internal/watchmanact"
 	"watchtower/internal/workbenchfolders"
 )
 
@@ -514,5 +515,8 @@ func sessionStartDeps(cfg *config.Config, database *db.DB) sessionstart.Deps {
 	d.InstallFiles = installWorktreeFiles
 	d.PrepareSpare = func(workbenchID int64) { requestSpare(cfg.DBPath(), workbenchID, cfg.ActiveWorkspace) }
 	d.Reinstall = sessionReinstall(cfg)
+	d.GuardFolder = func(ctx context.Context, folder string) error {
+		return watchmanact.GuardFolder(ctx, cfg.WorkspaceDir(), database, folder)
+	}
 	return d
 }

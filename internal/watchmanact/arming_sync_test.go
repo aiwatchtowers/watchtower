@@ -183,6 +183,48 @@ func TestSyncArming_HooksFailed(t *testing.T) {
 	}
 }
 
+// What a covered sub-session's start does before its agent runs: the sidecar
+// names it and its worktree has the hooks; one failing does not stop the
+// other, and a folder outside git has no hooks to fail.
+func TestSubSession_GuardFolder(t *testing.T) {
+	ctx := context.Background()
+	rig := func(t *testing.T) (*armingRig, int64) {
+		t.Helper()
+		r := newArmingRig(t)
+		res, err := r.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, parent_session_id)
+			SELECT project_id, 'claude', 'sub', folder_path, 'sid-sub', id FROM terminal_sessions WHERE id = ?`, r.session)
+		require.NoError(t, err)
+		sub, err := res.LastInsertId()
+		require.NoError(t, err)
+		require.NoError(t, r.d.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: r.session, ArmedAt: time.Now(), ArmedBy: "cli"}))
+		return r, sub
+	}
+	t.Run("both", func(t *testing.T) {
+		r, sub := rig(t)
+		require.NoError(t, GuardFolder(ctx, r.ws, r.d, r.work))
+		assert.Equal(t, []int64{r.session, sub}, r.sidecarSessions(t))
+		assert.Equal(t, HooksDir(r.ws), r.hooksPath())
+	})
+	t.Run("outside git", func(t *testing.T) {
+		r, sub := rig(t)
+		require.NoError(t, GuardFolder(ctx, r.ws, r.d, t.TempDir()))
+		assert.Contains(t, r.sidecarSessions(t), sub)
+	})
+	t.Run("the hooks fail", func(t *testing.T) {
+		r, sub := rig(t)
+		require.NoError(t, os.MkdirAll(filepath.Dir(HooksDir(r.ws)), 0o755))
+		require.NoError(t, os.WriteFile(HooksDir(r.ws), nil, 0o600))
+		require.Error(t, GuardFolder(ctx, r.ws, r.d, r.work))
+		assert.Contains(t, r.sidecarSessions(t), sub)
+	})
+	t.Run("the sidecar fails", func(t *testing.T) {
+		r, _ := rig(t)
+		require.NoError(t, os.MkdirAll(SidecarPath(r.ws), 0o755))
+		require.Error(t, GuardFolder(ctx, r.ws, r.d, r.work))
+		assert.Equal(t, HooksDir(r.ws), r.hooksPath())
+	})
+}
+
 // A take-back whose restore is delayed past a concurrent hand-over never
 // strips the hooks that hand-over installs: the restore decides and acts
 // under the hooks lock, so the hand-over's install waits for it and lands
