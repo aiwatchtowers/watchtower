@@ -56,6 +56,13 @@ type watchmanTask struct {
 	// older than nowReadEvery: while nothing builds the slice, and by
 	// progressReadEvery for a session that is not armed.
 	Now string `json:"now"`
+	// NowSince is when the open tool call in Now started, absent without one;
+	// the phone counts the minutes.
+	NowSince *wire.Time `json:"now_since,omitempty"`
+	// Stalled is a parked stall of the task's session; LongCall, that a card
+	// asked the owner about the call in Now.
+	Stalled  bool `json:"stalled,omitempty"`
+	LongCall bool `json:"long_call,omitempty"`
 	// ChangedAt is the last status change, absent when unknown.
 	ChangedAt *wire.Time      `json:"changed_at,omitempty"`
 	SessionID int64           `json:"session_id"` // 0 = none
@@ -224,13 +231,16 @@ func phoneProgress(p watchmangoal.Progress, now time.Time) *watchmanProgress {
 	})
 	p.Items, _ = clipList(p.Items, watchmanTasksMax)
 	for _, it := range p.Items {
-		t := watchmanTask{TargetID: it.TargetID, Stage: it.Stage, Blocked: it.Blocked, Now: it.Now, SessionID: it.SessionID, Rounds: []watchmanRound{},
+		t := watchmanTask{TargetID: it.TargetID, Stage: it.Stage, Blocked: it.Blocked, Now: it.Now, Stalled: it.Stalled, LongCall: it.LongCall, SessionID: it.SessionID, Rounds: []watchmanRound{},
 			Serves: append([]int64{}, it.Serves...), Changes: watchmanChanges{PR: it.Changes.PR, PRState: it.Changes.PRState,
 				Additions: it.Changes.Additions, Deletions: it.Changes.Deletions, Commits: append([]string{}, it.Changes.Commits...)}}
 		t.Title, _ = clipText(it.Title, watchmanEvidenceLimit)
 		t.Changes.Branch, _ = clipText(it.Changes.Branch, watchmanEvidenceLimit)
 		if it.SnoozedUntil != nil {
 			t.SnoozedUntil = &wire.Time{Time: *it.SnoozedUntil}
+		}
+		if !it.NowSince.IsZero() {
+			t.NowSince = &wire.Time{Time: it.NowSince}
 		}
 		if it.SinceChange > 0 {
 			t.ChangedAt = &wire.Time{Time: now.Add(-it.SinceChange)}
@@ -260,7 +270,7 @@ type nowCache map[int64]nowRead
 type nowRead struct {
 	target int64 // the session's target at the read
 	at     time.Time
-	text   string
+	did    watchmangoal.Activity
 }
 
 // build is the ActivityFunc of one build of the slice: it calls read for a
@@ -289,9 +299,9 @@ func (c *nowCache) build(reads context.Context, d *db.DB, read watchmangoal.Acti
 		}
 		if now.Sub(last.at) >= nowReadEvery && n < nowReadsMax && reads.Err() == nil {
 			n++
-			last.at, last.text = now, read(reads, session).Text
+			last.at, last.did = now, read(reads, session)
 			(*c)[session] = last
 		}
-		return watchmangoal.Activity{Text: last.text}
+		return last.did
 	}
 }

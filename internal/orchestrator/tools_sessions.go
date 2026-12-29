@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -368,12 +369,12 @@ func stopSessionTool(deps ToolDeps) *tools.Tool {
 }
 
 func restartSessionTool(deps ToolDeps) *tools.Tool {
-	return goalWriteTool("restart_session",
+	return dropLongCallArg(goalWriteTool("restart_session",
 		"Restart a session of this project: stop it, then start a new one on the same target in the same worktree.",
-		deps, checkSessionArgs,
-		func(ctx context.Context, d *db.DB, a sessionArgs, wb int64) error {
+		deps, checkRestartArgs,
+		func(ctx context.Context, d *db.DB, a restartArgs, wb int64) error {
 			if _, err := sessionIn(ctx, d, wb, a.SessionID); err != nil {
-				return err
+				return cmp.Or(longCallGone(a, err), err)
 			}
 			target, err := d.SessionTicket(a.SessionID)
 			if err != nil {
@@ -384,17 +385,22 @@ func restartSessionTool(deps ToolDeps) *tools.Tool {
 			}
 			return nil
 		},
-		goalSession,
-		runRestart)
+		func(ctx context.Context, d *db.DB, a restartArgs, b tools.Binding) error {
+			if err := goalSession(ctx, d, a.sessionArgs, b); err != nil {
+				return err
+			}
+			return notWorking(ctx, d, deps, b, a.SessionID)
+		},
+		runRestart))
 }
 
-func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, call tools.Call) (any, error) {
+func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a restartArgs, call tools.Call) (any, error) {
 	if deps.StartIn == nil {
 		return nil, errors.New("no session starter in this process")
 	}
 	old, err := sessionIn(ctx, d, call.Binding.WorkbenchID, a.SessionID)
 	if err != nil {
-		return nil, err
+		return nil, cmp.Or(longCallGone(a, err), err)
 	}
 	target, err := d.SessionTicket(a.SessionID)
 	if err != nil {
@@ -446,6 +452,9 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, cal
 	if err != nil {
 		return nil, err
 	}
+	if err := longCallRuns(ctx, deps, a, run, running); err != nil {
+		return nil, err
+	}
 	var carried []int64
 	if call.Binding.Unattended {
 		// The handover asks its hand-over moves to the new session, which must
@@ -463,6 +472,10 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, cal
 		}
 	}
 	if running {
+		// The scope asked already; the steps since took a while.
+		if err := notWorking(ctx, d, deps, call.Binding, a.SessionID); err != nil {
+			return nil, err
+		}
 		// A failed stop starts nothing: two sessions would work one worktree.
 		if err := stopLaunch(ctx, deps, a.SessionID, run); err != nil {
 			return nil, err

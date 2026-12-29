@@ -87,7 +87,8 @@ func runWatchmanProgress(cmd *cobra.Command, _ []string) error {
 
 // sessionActivity reads what a session's agent does at the moment in its
 // current conversation: the open tool call; in a turn without one, the last
-// completed call, else "thinking"; nothing once the turn ended. It is a hint,
+// completed call, else "thinking"; nothing once the turn ended. Since is the
+// open call's start in the transcript. It is a hint,
 // never a failure: empty when it cannot be read, and the class of an error
 // other than "not found" goes to errOut, never its text (FILES-01).
 func sessionActivity(database *db.DB, errOut io.Writer) watchmangoal.ActivityFunc {
@@ -96,17 +97,24 @@ func sessionActivity(database *db.DB, errOut io.Writer) watchmangoal.ActivityFun
 		if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, db.ErrTerminalSessionNotFound) {
 			fmt.Fprintf(errOut, "watchtower: activity of session %d: %s\n", sessionID, diagnostics.ErrorClass(err.Error()))
 		}
+		if err != nil || live == nil {
+			return watchmangoal.Activity{} // no log was read: nobody may say that a call ended
+		}
+		// A tail that holds no record of the turn does not say whether a call
+		// is open.
+		known := !live.TurnAt.IsZero() || live.LastCompleted() != nil
 		summary := func(a *sessionfeed.LiveAction) string { return cmp.Or(strings.TrimSpace(a.Summary), a.Tool) }
 		switch {
-		case live == nil || !live.TurnActive:
-			return watchmangoal.Activity{}
+		case !live.TurnActive:
+			return watchmangoal.Activity{Known: known}
 		case live.Current != nil:
-			return watchmangoal.Activity{Text: summary(live.Current), Tool: live.Current.Tool, Detail: live.Current.Detail}
+			return watchmangoal.Activity{Text: summary(live.Current), Tool: live.Current.Tool, Detail: live.Current.Detail,
+				Since: live.Current.StartedAt, Known: true}
 		case live.Latest != nil:
-			return watchmangoal.Activity{Text: "last: " + summary(live.Latest), Tool: live.Latest.Tool, Last: true}
+			return watchmangoal.Activity{Text: "last: " + summary(live.Latest), Tool: live.Latest.Tool, Last: true, Known: true}
 		}
 		// As the tool too: a prompt and the phone never get Text.
-		return watchmangoal.Activity{Text: "thinking", Tool: "thinking"}
+		return watchmangoal.Activity{Text: "thinking", Tool: "thinking", Known: known}
 	}
 }
 

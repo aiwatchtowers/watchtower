@@ -76,26 +76,28 @@ func (data *goalData) addNow(ctx context.Context, activity ActivityFunc, onTarge
 	}
 	reads, cancel := context.WithTimeout(ctx, chatActivityFor)
 	defer cancel()
-	seen := map[int64]string{}
-	now := func(session, target int64) string {
-		text, ok := seen[session]
+	seen := map[int64]Activity{}
+	now := func(session, target int64) Activity {
+		a, ok := seen[session]
 		if !ok && len(seen) < maxChatActivity && reads.Err() == nil {
 			// The check follows the read: what was read before a move is ours.
-			if text = activity(reads, session).forPrompt(); text != "" && !onTarget(session, target) {
-				text = ""
+			if a = activity(reads, session); a.forPrompt() != "" && !onTarget(session, target) {
+				a = Activity{}
 			}
-			seen[session] = text
+			seen[session] = a
 		}
-		return text
+		return a
 	}
 	for i := range data.Sessions {
 		if s := &data.Sessions[i]; s.Working {
-			s.Now = now(s.ID, s.target)
+			a := now(s.ID, s.target)
+			// The minutes are of the turn's time and in no digest.
+			s.Now, s.NowForMin, s.LongCall = a.forPrompt(), CallMinutes(a, data.CurrentTime), s.mark.longCall(a)
 		}
 	}
 	for i := range data.Tasks {
 		if t := &data.Tasks[i]; t.Working {
-			t.Now = now(t.SessionID, t.TargetID)
+			t.Now = now(t.SessionID, t.TargetID).forPrompt()
 		}
 	}
 	return ctx.Err()
@@ -115,7 +117,8 @@ func (a Activity) forPrompt() string {
 // gets, never a raw shell command.
 func (f ActivityFunc) Redacted() ActivityFunc {
 	return func(ctx context.Context, sessionID int64) Activity {
-		return Activity{Text: f(ctx, sessionID).forPrompt()}
+		a := f(ctx, sessionID)
+		return Activity{Text: a.forPrompt(), Since: a.Since, Known: a.Known}
 	}
 }
 

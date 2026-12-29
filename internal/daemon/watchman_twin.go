@@ -12,6 +12,7 @@ import (
 	"watchtower/internal/prompts"
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmanact"
+	"watchtower/internal/watchmangoal"
 )
 
 // WatchmanTwin is the twin worker the daemon drives (watchmanact.Twin).
@@ -64,13 +65,15 @@ const watchmanRelevanceTick = 60 * time.Second
 // through gh (GHPRBase). live reads a session's live run from the same
 // session port the Answerer delivers through (the stall watch; nil = off).
 // checkAgent refuses an agent Watchman may not start (TwinDeps.CheckAgent).
+// activity reads the tool call a session has open (the long-call pass; nil = off).
 func (d *Daemon) SetWatchmanTwin(a *askanswer.Answerer, live func(ctx context.Context, sessionID int64) (askanswer.LiveRun, bool, error),
 	start func(ctx context.Context, workbenchID, targetID int64, brief string) (int64, error),
 	stop func(ctx context.Context, sessionID int64, launch uint64) error,
 	startIn func(ctx context.Context, p watchmanact.StartPlace) (int64, error),
 	checkAgent func(ctx context.Context, agent string) error,
-	feed func(ctx context.Context, sessionID int64, n int) ([]string, error)) {
-	d.watchmanTwin = watchmanact.NewTwin(d.watchmanTwinDeps(a, live, start, stop, startIn, checkAgent, feed))
+	feed func(ctx context.Context, sessionID int64, n int) ([]string, error),
+	activity watchmangoal.ActivityFunc) {
+	d.watchmanTwin = watchmanact.NewTwin(d.watchmanTwinDeps(a, live, start, stop, startIn, checkAgent, feed, activity))
 }
 
 // watchmanTwinDeps is SetWatchmanTwin's wiring, apart from the Twin it feeds
@@ -80,7 +83,8 @@ func (d *Daemon) watchmanTwinDeps(a *askanswer.Answerer, live func(ctx context.C
 	stop func(ctx context.Context, sessionID int64, launch uint64) error,
 	startIn func(ctx context.Context, p watchmanact.StartPlace) (int64, error),
 	checkAgent func(ctx context.Context, agent string) error,
-	feed func(ctx context.Context, sessionID int64, n int) ([]string, error)) watchmanact.TwinDeps {
+	feed func(ctx context.Context, sessionID int64, n int) ([]string, error),
+	activity watchmangoal.ActivityFunc) watchmanact.TwinDeps {
 	return watchmanact.TwinDeps{
 		DB:       d.db,
 		Answerer: a,
@@ -103,7 +107,8 @@ func (d *Daemon) watchmanTwinDeps(a *askanswer.Answerer, live func(ctx context.C
 			}
 			return read().Allowed()
 		},
-		Feed: feed,
+		Feed:     feed,
+		Activity: activity,
 		LiveForTarget: func(ctx context.Context, root, except int64) ([]int64, error) {
 			return liveOnTarget(ctx, d.db, live, root, except)
 		},

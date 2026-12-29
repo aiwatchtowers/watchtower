@@ -36,6 +36,15 @@ type TaskProgress struct {
 	SnoozedUntil *time.Time `json:"snoozed_until,omitempty"`
 	// Now is what the task's agent does at the moment, "" unless it works.
 	Now string `json:"now"`
+	// NowSince is when the open tool call in Now started, zero without one.
+	NowSince time.Time `json:"now_since,omitzero"`
+	// Stalled is that Watchman parked a stall of the task's session. Only the
+	// stall watch says so: a long call is work.
+	Stalled bool `json:"stalled,omitempty"`
+	// LongCall is that a card asked the owner whether to restart the session
+	// for the call in Now.
+	LongCall bool `json:"long_call,omitempty"`
+	mark     stallMark
 	// SinceChange is the time since the last status change, 0 when unknown.
 	SinceChange time.Duration `json:"since_change_ns"`
 	// SessionID is the task's live agent session that was active last, 0
@@ -113,6 +122,11 @@ type Activity struct {
 	// Last marks a completed call: Tool is its name, Detail is empty, Text
 	// can be a raw shell command.
 	Last bool
+	// Since is when the open tool call started, zero without one.
+	Since time.Time
+	// Known is that the agent's log was read: with a zero Since, no call is
+	// open. Without it nobody may say that a call ended.
+	Known bool
 }
 
 // ActivityFunc is what the agent of a session does at the moment, zero when
@@ -188,7 +202,8 @@ func load(ctx context.Context, d *db.DB, now time.Time, activity ActivityFunc, r
 	// where a handle with one connection would wait for its own transaction.
 	for i := range p.Items {
 		if it := &p.Items[i]; working[it.SessionID] {
-			it.Now = line(activity(ctx, it.SessionID).Text)
+			a := activity(ctx, it.SessionID)
+			it.Now, it.NowSince, it.LongCall = line(a.Text), a.Since, it.mark.longCall(a)
 		}
 	}
 	if working[p.RootSessionID] {
@@ -241,6 +256,7 @@ func readProgress(ctx context.Context, tx *sql.Tx, workbench, root, session int6
 		{"changes", s.changes},
 		{"status history", s.history},
 		{"sessions", s.sessions},
+		{"stalls", s.stalls},
 		{"lines", s.lines},
 		{"criteria", s.criteria},
 		{"Watchman items", s.items},
@@ -430,6 +446,27 @@ func (s snapshot) sessions(ctx context.Context, p *Progress) error {
 	}
 	p.RootSessionID = live[s.root]
 	return rows.Err()
+}
+
+// stalls says which tasks' sessions the stall watch gave up on, and keeps the
+// calls the owner was asked about for load, which reads what runs now.
+func (s snapshot) stalls(ctx context.Context, p *Progress) error {
+	ids := make([]int64, 0, len(p.Items))
+	for _, it := range p.Items {
+		if it.SessionID != 0 {
+			ids = append(ids, it.SessionID)
+		}
+	}
+	marks, err := stallMarks(ctx, s.tx, ids)
+	if err != nil {
+		return err
+	}
+	for i := range p.Items {
+		it := &p.Items[i]
+		it.mark = marks[it.SessionID]
+		it.Stalled = it.mark.stalled
+	}
+	return nil
 }
 
 // criteria adds the goal's counters and today's criterion events.

@@ -51,9 +51,13 @@ type ToolDeps struct {
 	Workspace string
 	// Run reads a session's run off the session host: ok false when the host
 	// lists none. Stop and restart stop the launch it read (F2).
-	Run     func(ctx context.Context, sessionID int64) (askanswer.LiveRun, bool, error)
-	Start   func(ctx context.Context, r StartRequest) (StartResult, error)
-	StartIn func(ctx context.Context, p watchmanact.StartPlace) (int64, error)
+	Run func(ctx context.Context, sessionID int64) (askanswer.LiveRun, bool, error)
+	// Activity reads the tool call a session has open and its start: a
+	// check-in restarts no session that works, and a long call's card only its
+	// own call. nil = not known.
+	Activity watchmangoal.ActivityFunc
+	Start    func(ctx context.Context, r StartRequest) (StartResult, error)
+	StartIn  func(ctx context.Context, p watchmanact.StartPlace) (int64, error)
 	// Stop stops launch of the session; a run that changed since is
 	// watchmanact.ErrRunChanged, nothing stopped.
 	Stop   func(ctx context.Context, sessionID int64, launch uint64) error

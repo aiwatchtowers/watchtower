@@ -320,18 +320,19 @@ func TestSessionActivity(t *testing.T) {
 	fx := newSessionFeedFx(t, "conv-1")
 	call := feedToolUse("a2", "toolu_b", "Bash", map[string]any{"command": "make lint"})
 	read := sessionActivity(fx.database, t.Output())
+	since := time.Date(2026, 10, 1, 10, 0, 9, 0, time.UTC) // feedToolUse's
 	for name, tc := range map[string]struct {
 		lines []string
 		want  watchmangoal.Activity
 	}{
-		"open call": {[]string{call}, watchmangoal.Activity{Text: "make lint", Tool: "Bash"}},
+		"open call": {[]string{call}, watchmangoal.Activity{Text: "make lint", Tool: "Bash", Since: since, Known: true}},
 		"open call after a completed one": {[]string{call, feedToolResult("toolu_b"),
 			feedToolUse("a3", "toolu_c", "Read", map[string]any{"file_path": "plan.md"})},
-			watchmangoal.Activity{Text: "plan.md", Tool: "Read", Detail: "plan.md"}},
+			watchmangoal.Activity{Text: "plan.md", Tool: "Read", Detail: "plan.md", Since: since, Known: true}},
 		"completed call": {[]string{call, feedToolResult("toolu_b")},
-			watchmangoal.Activity{Text: "last: make lint", Tool: "Bash", Last: true}},
-		"no call yet": {nil, watchmangoal.Activity{Text: "thinking", Tool: "thinking"}},
-		"ended turn":  {[]string{call, feedToolResult("toolu_b"), feedTurnEnd()}, watchmangoal.Activity{}},
+			watchmangoal.Activity{Text: "last: make lint", Tool: "Bash", Last: true, Known: true}},
+		"no call yet": {nil, watchmangoal.Activity{Text: "thinking", Tool: "thinking", Known: true}},
+		"ended turn":  {[]string{call, feedToolResult("toolu_b"), feedTurnEnd()}, watchmangoal.Activity{Known: true}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fx.transcript(t, "conv-1", append([]string{feedUser("u1", "go")}, tc.lines...)...)

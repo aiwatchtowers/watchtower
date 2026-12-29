@@ -50,4 +50,37 @@ func TestWatchmanProgressJSON_CarriesPart5Fields(t *testing.T) {
 	want, err := json.Marshal(map[string]any{"message_id": id, "session_id": agent, "state": "queued", "reason": "agent_busy", "queued_at": "2026-12-10T08:50:00Z"})
 	require.NoError(t, err)
 	assert.JSONEq(t, string(want), string(r.Progress.Items[0]["line"]))
+	for _, key := range []string{"now_since", "stalled", "long_call"} {
+		assert.NotContains(t, r.Progress.Items[0], key)
+	}
+
+	t.Run("a stalled session and a long call", progressCarriesTheLongCall)
+}
+
+func progressCarriesTheLongCall(t *testing.T) {
+	fx := newSessionFeedFx(t, "conv-1")
+	root, task := plainTarget(t, fx.wb), plainTarget(t, fx.wb)
+	lead, _ := armSession(t, fx.wb, "claude", root, false)
+	_, err := fx.database.Exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, root, task)
+	require.NoError(t, err)
+	_, err = fx.database.Exec(`UPDATE terminal_sessions SET target_id = ?, agent_state = 'working' WHERE id = ?`, task, fx.session)
+	require.NoError(t, err)
+	fx.transcript(t, "conv-1", feedUser("u1", "go"), feedToolUse("a2", "toolu_b", "Bash", map[string]any{"command": "make lint"}))
+	started := time.Date(2026, 10, 1, 10, 0, 9, 0, time.UTC) // feedToolUse's
+	_, err = fx.database.Exec(`INSERT INTO watchman_long_calls (session_id, call_started_at, card_at) VALUES (?, ?, ?)`,
+		fx.session, db.WatchmanLongCallTime(started), db.WatchmanLongCallTime(started.Add(2*time.Hour)))
+	require.NoError(t, err)
+	parked := started.Add(3 * time.Hour)
+	require.NoError(t, fx.database.UpsertWatchmanStall(db.WatchmanStallRow{SessionID: fx.session, StoppedAt: started, ParkedAt: &parked}))
+
+	out, err := progressCLI(t, "--workbench", strconv.FormatInt(fx.wb, 10), "--session", strconv.FormatInt(lead, 10), "--json")
+	require.NoError(t, err, out)
+	assert.NotContains(t, out, "make lint")
+	var r watchmanProgressJSON
+	require.NoError(t, json.Unmarshal([]byte(out), &r))
+	require.Len(t, r.Progress.Items, 1)
+	it := r.Progress.Items[0]
+	assert.True(t, it.NowSince.Equal(started), "%v", it.NowSince)
+	assert.True(t, it.Stalled)
+	assert.True(t, it.LongCall)
 }

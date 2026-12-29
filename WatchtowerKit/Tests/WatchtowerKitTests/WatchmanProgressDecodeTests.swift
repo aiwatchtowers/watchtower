@@ -20,4 +20,15 @@ final class WatchmanProgressDecodeTests: XCTestCase {
         XCTAssertEqual(try item(#","line":{"message_id":51,"session_id":9,"state":"delivering","queued_at":1765000000}"#).line?.reason, "")
         XCTAssertNil(try item("").line, "an older tower, or no such line")
     }
+
+    func testLongCallAndStall() throws {
+        let long = try item(#","now":"Bash","now_since":1765000000,"stalled":true,"long_call":true"#)
+        XCTAssertEqual(long.nowSince, Date(timeIntervalSince1970: 1_765_000_000))
+        XCTAssertTrue(long.stalled)
+        XCTAssertTrue(long.longCall)
+        let old = try item("")
+        XCTAssertNil(old.nowSince, "an older tower, or no open call")
+        XCTAssertFalse(old.stalled)
+        XCTAssertFalse(old.longCall)
+    }
 }

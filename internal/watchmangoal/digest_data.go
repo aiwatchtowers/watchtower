@@ -41,10 +41,10 @@ type digestSession struct {
 // session decision, Watchman's choices, the tasks' merged PRs (as the PR cache
 // has them) and the newest channel post, for a digest (spec 2026-12-29-watchman-manager-design.md §2.3, §5.4), and the ids
 // of the goal's armed sessions in the same snapshot. It holds only what changes
-// with an event. Left out are the time, minutes since a change, the tool an
-// agent runs now, and today's events and rounds: those go at midnight with
-// nothing done, and each event shows in a stage, a verdict, an item or a
-// counter too. It writes nothing: a goal without a chat gets none.
+// with an event; a parked stall is one. Left out are the time, minutes since a
+// change, the tool an agent runs now with its minutes, a long call and its
+// card, and today's events and rounds: those go at midnight with nothing done,
+// and each event shows in a stage, a verdict, an item or a counter too. It writes nothing: a goal without a chat gets none.
 // live is the sessions the session host runs, as in Compose: a process that
 // died writes no row. Without its answer there is no digest.
 // ErrNotAGoalChat for a target that is gone.
@@ -78,7 +78,9 @@ func CheckinDigestData(ctx context.Context, d *db.DB, target int64, now time.Tim
 		return nil, nil, fmt.Errorf("target %d: %w", target, errLiveSlackChat)
 	}
 	if conv != 0 {
-		if data.Proposals, data.ProposalsNotShown, err = latestProposals(ctx, tx, conv); err != nil {
+		// A long call's card is Go's own question to the owner: filed or closed,
+		// it is nothing for the model to act on.
+		if data.Proposals, data.ProposalsNotShown, err = latestProposals(ctx, tx, conv, "AND "+db.NotLongCallCardSQL); err != nil {
 			return nil, nil, fmt.Errorf("reading the Watchman chat's proposals: %w", err)
 		}
 		if data.Lines, err = latestLines(ctx, tx, conv, target); err != nil {

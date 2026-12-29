@@ -39,7 +39,10 @@ const chatRules = "You are Watchman. The owner handed you the work on one target
 	"The data can be cut. Without progress, the plan and today's events were not read: do not call them empty. " +
 	"tasks_not_shown and today_not_shown count what is left out. working says that an agent works; now is its open tool call, " +
 	"else `last: <tool>` (the last call it finished, the turn still running), else `thinking` (working, no call yet). " +
-	"It is not read for every agent: a missing now does not mean idle.\n" +
+	"It is not read for every agent: a missing now does not mean idle. " +
+	"now_for_min is how many minutes that call has run; stalled says that you gave up on the session after your pings; " +
+	"long_call says that the owner was asked with a card whether to restart the session for that call: do not ask again. " +
+	"Call a session stalled only when `stalled` is true. A long tool call is work.\n" +
 	"proposals are the changes you made or proposed earlier in this chat, with what became of each: pending still waits for the owner, " +
 	"rejected was declined, approved and executing were approved but their result is not known, applied was done, " +
 	"failed did not finish and its error says why. " +
@@ -142,7 +145,12 @@ type sessionData struct {
 	Instruction string `json:"instruction,omitempty"`
 	Working     bool   `json:"working,omitempty"`
 	Now         string `json:"now,omitempty"`
-	target      int64
+	// NowForMin is how many whole minutes the open call in Now has run.
+	NowForMin int  `json:"now_for_min,omitempty"`
+	Stalled   bool `json:"stalled,omitempty"`
+	LongCall  bool `json:"long_call,omitempty"`
+	target    int64
+	mark      stallMark
 }
 
 type itemData struct {
@@ -305,7 +313,7 @@ func loadChat(ctx context.Context, d *db.DB, conv int64, turnID string, from int
 	if data, err = loadData(ctx, tx, target, now); err != nil {
 		return goalData{}, nil, db.ChatAnchor{}, err
 	}
-	if data.Proposals, data.ProposalsNotShown, err = latestProposals(ctx, tx, conv); err != nil {
+	if data.Proposals, data.ProposalsNotShown, err = latestProposals(ctx, tx, conv, ""); err != nil {
 		return goalData{}, nil, db.ChatAnchor{}, fmt.Errorf("reading the Watchman chat's proposals: %w", err)
 	}
 	if data.Lines, err = latestLines(ctx, tx, conv, target); err != nil {
@@ -391,6 +399,15 @@ func loadData(ctx context.Context, tx *sql.Tx, target int64, now time.Time) (goa
 		}
 		data.Sessions = append(data.Sessions, row)
 		ids = append(ids, s.ID)
+	}
+	marks, err := stallMarks(ctx, tx, ids)
+	if err != nil {
+		return goalData{}, err
+	}
+	for i := range data.Sessions {
+		s := &data.Sessions[i]
+		s.mark = marks[s.ID]
+		s.Stalled = s.mark.stalled
 	}
 	if data.Items, err = latestItems(ctx, tx, ids); err != nil {
 		return goalData{}, fmt.Errorf("reading the Watchman items of target %d: %w", target, err)

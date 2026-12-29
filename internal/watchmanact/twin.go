@@ -18,6 +18,7 @@ import (
 	"watchtower/internal/fsutil"
 	"watchtower/internal/prompts"
 	"watchtower/internal/watchman"
+	"watchtower/internal/watchmangoal"
 )
 
 // The twin worker's limits (spec 2026-11-16-watchman-design §§4, 7): at most
@@ -69,6 +70,9 @@ type TwinDeps struct {
 	// Live reads a session's live run from the session host (the same port
 	// the Answerer delivers through); nil turns the stall watch off.
 	Live func(ctx context.Context, sessionID int64) (askanswer.LiveRun, bool, error)
+	// Activity reads the tool call a session has open and its start, for the
+	// long-call pass of the stall watch; nil = no pass.
+	Activity watchmangoal.ActivityFunc
 	// Head reads the HEAD commit of a session's worktree folder for the
 	// stall watch's progress check; nil = GitHead over Run.
 	Head func(ctx context.Context, folder string) (string, error)
