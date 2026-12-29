@@ -61,7 +61,12 @@ func setCheckinDue(t *testing.T, d *DB, goal int64, due time.Time) {
 
 func setCheckinEvery(t *testing.T, d *DB, wb int64, value string) {
 	t.Helper()
-	_, err := SetWatchmanProjectSetting(d, wb, "checkin_every", value, checkinT0)
+	setCheckinEveryAt(t, d, wb, value, checkinT0)
+}
+
+func setCheckinEveryAt(t *testing.T, d *DB, wb int64, value string, now time.Time) {
+	t.Helper()
+	_, err := SetWatchmanProjectSetting(d, wb, "checkin_every", value, now)
 	require.NoError(t, err)
 }
 
@@ -404,7 +409,7 @@ func TestWatchmanCheckin_IntervalChangeKeepsTheFirstDue(t *testing.T) {
 	keeps := func(t *testing.T, d *DB, wb, goal int64, due time.Time) {
 		t.Helper()
 		for _, v := range []string{"6h", "1h"} {
-			setCheckinEvery(t, d, wb, v)
+			setCheckinEveryAt(t, d, wb, v, due.Add(-time.Minute))
 			assert.Equal(t, nullTime(due), readCheckin(t, d, goal).Due, v)
 		}
 	}
@@ -453,6 +458,59 @@ func TestWatchmanCheckin_IntervalChangeKeepsTheFirstDue(t *testing.T) {
 		setCheckinEvery(t, d, wb, "6h")
 		assert.Equal(t, nullTime(due.Add(time.Minute+6*time.Hour)), readCheckin(t, d, goal).Due)
 	})
+}
+
+// Switching checkin_every on after a hand-over made while off sets the due
+// time from the interval, so a later change moves it.
+func TestWatchmanCheckin_IntervalChangeRetimesADueSetWhenSwitchedOn(t *testing.T) {
+	d := openTestDB(t)
+	wb, goal := checkinGoal(t, d)
+	setCheckinEvery(t, d, wb, "off")
+	assert.Empty(t, claimCheckins(t, d, checkinT0))
+	on := checkinT0.Add(time.Hour)
+	setCheckinEveryAt(t, d, wb, "6h", on)
+	assert.Empty(t, claimCheckins(t, d, on))
+	require.Equal(t, nullTime(on.Add(6*time.Hour)), readCheckin(t, d, goal).Due)
+
+	setCheckinEveryAt(t, d, wb, "1h", on.Add(time.Minute))
+	assert.Equal(t, nullTime(on.Add(time.Hour)), readCheckin(t, d, goal).Due)
+}
+
+// A skipped first slot leaves no report, and its next due time comes from
+// the interval, so a change moves it.
+func TestWatchmanCheckin_IntervalChangeRetimesADueSetBySkip(t *testing.T) {
+	d := openTestDB(t)
+	wb, goal := checkinGoal(t, d)
+	due := scheduled(t, d, goal)
+	got := claimCheckins(t, d, due)
+	require.Len(t, got, 1)
+	require.NoError(t, d.SkipWatchmanCheckin(context.Background(), got[0], due))
+	require.Equal(t, nullTime(due.Add(2*time.Hour)), readCheckin(t, d, goal).Due)
+
+	setCheckinEveryAt(t, d, wb, "6h", due.Add(time.Minute))
+	assert.Equal(t, nullTime(due.Add(6*time.Hour)), readCheckin(t, d, goal).Due)
+}
+
+// A goal armed only through sessions whose sessions were swapped after a
+// report has only arm rows newer than it; its periodic due time still moves.
+func TestWatchmanCheckin_IntervalChangeRetimesAfterASessionSwap(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	goal := childTarget(t, d, wb, 0)
+	plantGoal(t, d, goal)
+	a, b := driveSession(t, d, wb, goal), driveSession(t, d, wb, goal)
+	require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: a, ArmedAt: checkinT0, ArmedBy: "desktop"}))
+	due := scheduled(t, d, goal)
+	got := claimCheckins(t, d, due)
+	require.Len(t, got, 1)
+	replyAt := due.Add(time.Minute)
+	require.NoError(t, d.FinishWatchmanCheckin(context.Background(), got[0], replyAt, replyAt, 7))
+	require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: b, ArmedAt: replyAt.Add(time.Minute), ArmedBy: "desktop"}))
+	_, err := d.DeleteWatchmanArming("session", a)
+	require.NoError(t, err)
+
+	setCheckinEveryAt(t, d, wb, "6h", replyAt.Add(2*time.Minute))
+	assert.Equal(t, nullTime(replyAt.Add(6*time.Hour)), readCheckin(t, d, goal).Due)
 }
 
 // A retime leaves a slot in flight, a busy back-off and a failure back-off
