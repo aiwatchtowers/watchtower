@@ -410,13 +410,22 @@ func briefInstructionsSlot(database *db.DB, workbenchID int64, stderr io.Writer)
 	return instructions.BriefSlot(t)
 }
 
-// briefWatchmanLineText is the spec's line for a session the owner handed to Watchman.
-const briefWatchmanLineText = "The owner handed this session to Watchman; asks are answered by his twin; do not wait, keep working."
+// briefWatchmanLineText is the spec's line for a session the owner handed to
+// Watchman; goal is the unreached goal target over the session's target, 0 for
+// none.
+func briefWatchmanLineText(goal int64) string {
+	if goal == 0 {
+		return "The owner handed this session to Watchman; asks are answered by his twin; do not wait, keep working."
+	}
+	return fmt.Sprintf("The owner handed this session to Watchman with goal #%[1]d; asks are answered by his twin; "+
+		"do not wait, keep working. Create this goal's tasks under #%[1]d.", goal)
+}
 
 // briefWatchmanLine is briefWatchmanLineText while the brief's own session is
 // armed (arming is the delegation); "" when it is not, when the session is
-// not of this agent and workbench, or when the read fails (logged to stderr,
-// the hook's log; the brief goes on).
+// not of this agent and workbench, or when the arming read fails. A failed
+// goal read leaves the goal out. Both are logged to stderr, the hook's log,
+// and the brief goes on.
 func briefWatchmanLine(database *db.DB, workbenchID, sessionID int64, agent string, stderr io.Writer) string {
 	if sessionID == 0 {
 		return ""
@@ -427,7 +436,7 @@ func briefWatchmanLine(database *db.DB, workbenchID, sessionID int64, agent stri
 	if err != nil || row.Kind != agent || !row.WorkbenchID.Valid || row.WorkbenchID.Int64 != workbenchID {
 		return ""
 	}
-	armed, err := database.WatchmanSessionArmed(sessionID)
+	session, armed, err := database.WatchmanArmedSession(sessionID)
 	if err != nil {
 		fmt.Fprintf(stderr, "watchtower: workbench %d brief: watchman arming: %v\n", workbenchID, err)
 		return ""
@@ -435,7 +444,20 @@ func briefWatchmanLine(database *db.DB, workbenchID, sessionID int64, agent stri
 	if !armed {
 		return ""
 	}
-	return briefWatchmanLineText
+	goal, err := db.WatchmanGoalFor(context.Background(), database, session.TargetID)
+	if err == nil && goal != 0 {
+		// Watchman no longer judges a reached goal: it is not named.
+		var reached bool
+		err = database.QueryRow(`SELECT reached_at IS NOT NULL FROM watchman_goals WHERE target_id = ?`, goal).Scan(&reached)
+		if reached {
+			goal = 0
+		}
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "watchtower: workbench %d brief: watchman goal: %v\n", workbenchID, err)
+		goal = 0
+	}
+	return briefWatchmanLineText(goal)
 }
 
 // joinBriefLines joins the non-empty parts with newlines.
