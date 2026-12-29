@@ -33,7 +33,7 @@ The bar is built so that it costs little, and task 1 proves it before the rest i
 - The bar draws from one `Equatable` value of whole percents and levels (`MacLoadBarLine`). A read that gives the same whole numbers changes nothing on screen.
 - **Measured in task 1, the daemon's side:** `BenchmarkGetOverSocket` in `internal/macload` (a tower socket, the real reader, one connection). **Pass:** under 1 ms of CPU per call, daemon and a Go caller together, which is under 0.02% of one core at one call in 5 s. This benchmark does not see the Swift client or SwiftUI.
 - **Bounded by tests, the app's side** (tasks 3 and 4): on the test clock a `.bar` viewer alone makes exactly one request per 5 s; N reads with the same whole numbers give zero observation changes of the bar line (`withObservationTracking` count), so SwiftUI has nothing to redraw.
-- **Measured in task 6, the app itself:** a debug build of the app on a scratch workspace (never the installed app's database), main window on screen for 10 minutes, the process's CPU time with the bar switch on and with it off. **Pass:** the difference is under 0.6 s of CPU in 10 minutes (0.1% of one core). The two numbers go into the report and the feature note. If the session cannot run this build, the report names the check as not run and the feature note says the app's side is bounded by tests only; the criterion in §1 is then not claimed as met.
+- **Measured in task 6, the app itself:** a debug build of the app on a scratch workspace (never the installed app's database), main window on screen for 10 minutes, the process's CPU time with the bar switch on and with it off. **Pass:** the difference is under 0.6 s of CPU in 10 minutes (0.1% of one core). The two numbers go into the report and the feature note. If the session cannot run this build, the bar is not shipped on unproven: the bar switch (`macLoad.showInStatusBar`) then defaults to **off**, the report names the check as not run, and the feature note says the app's side is bounded by tests only. The load switch itself stays on by default: its cost is the daemon's, measured in §2 and task 1. Task 6 has a test for the default it ships with.
 - **If either measurement fails:** the bar's cadence goes to 30 s, numbers in the bar are then up to 30 s old, and the owner is told in the report. This fallback is the session's choice (see Decisions).
 
 ## 3. On by default
@@ -117,7 +117,7 @@ CPU ▮ 34%   RAM ▮ 64%   SSD ▮ 78%
 `MacLoadSection`:
 
 - `Show this Mac's load`: as today (config, applied on **Save**), now on by default.
-- New: `Show it in the bottom bar`, caption `CPU, RAM and SSD at the bottom of the window.` Stored in the app's preferences (`UserDefaults`, key `macLoad.showInStatusBar`, default on), applied at once, with no **Save**. It is disabled while the **saved** value of the first switch is off: an unsaved flip of the first switch changes nothing yet, here as on every screen.
+- New: `Show it in the bottom bar`, caption `CPU, RAM and SSD at the bottom of the window.` Stored in the app's preferences (`UserDefaults`, key `macLoad.showInStatusBar`, default on; off if the app's cost could not be measured, §2.1), applied at once, with no **Save**. It is disabled while the **saved** value of the first switch is off: an unsaved flip of the first switch changes nothing yet, here as on every screen.
 
 The two switches differ on purpose: the first one changes what the daemon does and goes through the config file and **Save** like the rest of the page; the second one only hides a view.
 
@@ -195,5 +195,6 @@ Tasks 1, 2 and 3 may run in parallel; 5 and 6 may run in parallel after 4.
 - The bar switch lives in the app's preferences and applies at once; the first switch stays under **Save** — session's choice: only this app's window reads the bar switch. **Open to the owner.**
 - The bar alone asks every 5 s, and its cost is measured before the views are built (§2.1) — session's choice. **Open to the owner.**
 - The pass numbers of the cost gate (1 ms of CPU per call; 0.1% of one core in the app) and the fallback to one read in 30 s when a measurement fails — session's choice; the alternative is to ship the bar off by default. **Open to the owner.**
+- If the app's CPU cannot be measured in the session, the bar switch ships off by default and the load switch stays on by default — session's choice: the owner tied "on by default" to the cost, and an unmeasured bar is not on. **Open to the owner.**
 - With no answer from the daemon the bar group stays with `–` instead of leaving — session's choice, so the bar does not jump; shown in the mockup. **Open to the owner.**
 - Swap stays visible in the tray popup, as a second line of the RAM column — keeps today's behaviour.
