@@ -538,21 +538,39 @@ extension DemoSeed {
 
         /// Mockup screen 13: the Inbox after its clearing, set up, with one message waiting and `total` items folded
         /// by the owner's rules, `sent` of them as rows of the folded card (newest first, each with its rule's label).
+        /// The card is shaped as Go sends it (`inboxfeed.foldedCard`, `inboxlegacy.Folded`): each item's title is its
+        /// message's first line and its subtitle "who · where", the facts carry neither, and the document is a note.
         static func foldedFeed(now: Date, total: Int = 252, sent: Int = 2) -> Feed {
-            let rules = ["Thread replies in #release", "Reactions in #release"]
+            let kinds = [
+                (text: "Done, the notes are in the release thread.", rule: "Thread replies in #release", trigger: "thread_reply"),
+                (text: "Reacted to your release summary", rule: "Reactions in #release", trigger: "reaction")
+            ]
             let rows = (0..<sent).map { index in
-                (id: Int64(800 + index), title: "Colleague \(["B", "C", "D"][index % 3]) in #release", rule: rules[index % rules.count],
+                (id: Int64(800 + index), who: "Colleague \(["B", "C", "D"][index % 3]) · #release", kind: kinds[index % kinds.count],
                  at: now.addingTimeInterval(-Double(index + 1) * 1_800))
             }
+            let counted = "\(total) folded"
             var folded = card(
-                foldedCard, rootID, .legacy, "Folded by your rules", source: "", at: rows.first?.at ?? now,
-                refs: rows.map { ref(.inboxItem, $0.id, waits: false, reply: true, title: $0.title, subtitle: "Slack") },
+                foldedCard, rootID, .legacy, "Folded by your rules", source: "Mentions, DMs and replies", at: rows.first?.at ?? now,
+                blocks: [
+                    ["type": "text", "markdown": "\(counted) · Mentions, DMs and replies"],
+                    ["type": "text", "markdown": "On your Mac"]
+                ],
+                preview: counted,
+                refs: rows.map { row in
+                    var facts = ref(
+                        .inboxItem, row.id, waits: false, reply: true, link: "https://example.com/acme/thread/\(row.id)",
+                        trigger: row.kind.trigger
+                    )
+                    facts.stamp = stamp(row.at)
+                    return facts
+                },
                 legacy: LegacySection(
                     kind: .messages,
                     items: rows.map { row in
                         LegacyItem(
-                            refKind: .inboxItem, id: row.id, title: row.title, subtitle: "Slack", preview: "", stamp: stamp(row.at), end: "",
-                            unread: false, high: false, stopped: false, done: false, date: "", rule: row.rule
+                            refKind: .inboxItem, id: row.id, title: row.kind.text, subtitle: row.who, preview: "", stamp: stamp(row.at),
+                            end: "", unread: false, high: false, stopped: false, done: false, date: "", rule: row.kind.rule
                         )
                     },
                     attention: [], history: [], historyMore: false, dayTitle: ""
