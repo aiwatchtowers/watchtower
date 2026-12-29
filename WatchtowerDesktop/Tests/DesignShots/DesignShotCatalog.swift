@@ -882,6 +882,7 @@ enum DesignShotCatalog {
             + HarnessSettingsShotFixtures.shots // GitHub Copilot in the agent lists, against docs/design/mockups/harness-copilot.
             + TargetMoveSheetShotFixtures.shots // The Targets tab's Move to… sheet (spec 2026-12-20).
             + MeetingsShotFixtures.shots // The Meetings tab and its search in recordings (spec 2026-12-25).
+            + NewTargetShotFixtures.shots // The New Target sheet and Brainstorm on a target's Details (quiet start, part 3).
     }
 }
 
@@ -956,6 +957,7 @@ enum DesignShotFixtures {
         RoutingPillShotFixtures.cleanUp()
         NotificationsShotFixtures.cleanUp()
         MeetingsShotFixtures.cleanUp()
+        NewTargetShotFixtures.cleanUp()
         if let newTaskPoolPath { TestDatabase.cleanup(path: newTaskPoolPath) }
         newTaskPoolPath = nil
         UserDefaults().removePersistentDomain(forName: defaultsSuite)
