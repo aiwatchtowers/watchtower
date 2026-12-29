@@ -10,8 +10,14 @@ import AppKit
 /// stores the full-screen state outside system window restoration, which is
 /// off when the owner quits. So the app keeps both itself, in its own keys.
 ///
-/// Writers: only this class, one instance per main window. With two main
-/// windows open the last one moved wins.
+/// Writers: only this class, one instance per main window. Frame and full
+/// screen are one snapshot: a saved frame also clears the full-screen flag,
+/// so with two main windows the last one changed wins both. A main window
+/// opened beside another (New Window) is not restored: it would land on the
+/// first one.
+///
+/// Full screen is entered only for a window on screen in a regular app: a
+/// login launch runs as an accessory and closes its window at once.
 ///
 /// What is never written:
 /// - a frame while the window is full screen or between a `will…` and a
@@ -30,10 +36,12 @@ final class MainWindowPlacement: NSObject {
 
     private(set) weak var window: NSWindow?
     private let defaults: UserDefaults
+    private let center: NotificationCenter
     private let isShown: @MainActor (NSWindow) -> Bool
+    private let hasSibling: @MainActor (NSWindow) -> Bool
     private let enterFullScreen: @MainActor (NSWindow) -> Void
 
-    private var started = false
+    private(set) var started = false
     /// Closed, never shown yet, or the app is terminating: nothing is written.
     private var away = false
     private var inFullScreenTransition = false
@@ -41,12 +49,20 @@ final class MainWindowPlacement: NSObject {
     init(
         window: NSWindow,
         defaults: UserDefaults = .standard,
-        isShown: @escaping @MainActor (NSWindow) -> Bool = { $0.isVisible },
+        center: NotificationCenter = .default,
+        isShown: @escaping @MainActor (NSWindow) -> Bool = {
+            $0.isVisible && NSApp?.activationPolicy() == .regular
+        },
+        hasSibling: @escaping @MainActor (NSWindow) -> Bool = { window in
+            NSApp?.windows.contains { $0 !== window && $0.isVisible && TrayAppDelegate.isMainWindow($0) } ?? false
+        },
         enterFullScreen: @escaping @MainActor (NSWindow) -> Void = { $0.toggleFullScreen(nil) }
     ) {
         self.window = window
         self.defaults = defaults
+        self.center = center
         self.isShown = isShown
+        self.hasSibling = hasSibling
         self.enterFullScreen = enterFullScreen
     }
 
@@ -58,7 +74,6 @@ final class MainWindowPlacement: NSObject {
         started = true
         restore(window)
 
-        let center = NotificationCenter.default
         let windowEvents: [(NSNotification.Name, Selector)] = [
             (NSWindow.didMoveNotification, #selector(frameChanged)),
             (NSWindow.didResizeNotification, #selector(frameChanged)),
@@ -80,7 +95,8 @@ final class MainWindowPlacement: NSObject {
     /// A window that is not on screen yet (a login launch closes it at once)
     /// gets its frame now and its full screen when it first becomes key.
     private func restore(_ window: NSWindow) {
-        if let saved = defaults.string(forKey: Self.frameKey), !window.styleMask.contains(.fullScreen) {
+        let restores = !hasSibling(window) && !window.styleMask.contains(.fullScreen)
+        if restores, let saved = defaults.string(forKey: Self.frameKey) {
             window.setFrame(from: saved)
         }
         guard isShown(window) else {
@@ -89,7 +105,7 @@ final class MainWindowPlacement: NSObject {
         }
         away = false
         inFullScreenTransition = false
-        if defaults.bool(forKey: Self.fullScreenKey), !window.styleMask.contains(.fullScreen) {
+        if restores, defaults.bool(forKey: Self.fullScreenKey) {
             enterFullScreen(window)
         }
     }
@@ -97,6 +113,7 @@ final class MainWindowPlacement: NSObject {
     @objc private func frameChanged() {
         guard let window, !away, !inFullScreenTransition, !window.styleMask.contains(.fullScreen) else { return }
         defaults.set(window.frameDescriptor, forKey: Self.frameKey)
+        defaults.set(false, forKey: Self.fullScreenKey)
     }
 
     @objc private func fullScreenWillChange() {
@@ -111,13 +128,11 @@ final class MainWindowPlacement: NSObject {
 
     @objc private func didExitFullScreen() {
         inFullScreenTransition = false
-        guard !away else { return }
-        defaults.set(false, forKey: Self.fullScreenKey)
         frameChanged()
     }
 
     /// The window is closing or the app is terminating.
-    @objc func wentAway() {
+    @objc private func wentAway() {
         away = true
     }
 

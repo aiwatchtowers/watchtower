@@ -626,7 +626,7 @@ struct OpaqueWindowBackground: NSViewRepresentable {
 }
 
 class OpaqueBackgroundView: NSView {
-    private var placement: MainWindowPlacement?
+    private(set) var placement: MainWindowPlacement?
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()

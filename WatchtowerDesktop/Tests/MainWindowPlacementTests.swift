@@ -3,23 +3,29 @@ import AppKit
 @testable import WatchtowerDesktop
 
 /// No window here is ever ordered in: `isShown` stands in for visibility and
-/// the notifications AppKit would post are posted by hand.
+/// the notifications AppKit would post are posted by hand, on the test's own
+/// center. A frame descriptor is restored only with a screen, so the class
+/// runs in CI's Swift UI Tests job.
 @MainActor
 final class MainWindowPlacementTests: XCTestCase {
     private var suiteName = ""
     private var defaults: UserDefaults!
+    private let center = NotificationCenter()
     private var shown = true
+    private var sibling = false
     private var fullScreenEntries = 0
 
     override func setUp() async throws {
+        try WindowServerTestGate.skipIfAbsent()
         suiteName = "MainWindowPlacementTests-\(UUID().uuidString)"
         defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         shown = true
+        sibling = false
         fullScreenEntries = 0
     }
 
     override func tearDown() async throws {
-        defaults.removePersistentDomain(forName: suiteName)
+        defaults?.removePersistentDomain(forName: suiteName)
         defaults = nil
     }
 
@@ -35,13 +41,15 @@ final class MainWindowPlacementTests: XCTestCase {
         MainWindowPlacement(
             window: window,
             defaults: defaults,
-            isShown: { [unowned self] _ in self.shown },
-            enterFullScreen: { [unowned self] _ in self.fullScreenEntries += 1 }
+            center: center,
+            isShown: { [weak self] _ in self?.shown ?? false },
+            hasSibling: { [weak self] _ in self?.sibling ?? false },
+            enterFullScreen: { [weak self] _ in self?.fullScreenEntries += 1 }
         )
     }
 
     private func post(_ name: NSNotification.Name, _ window: NSWindow) {
-        NotificationCenter.default.post(name: name, object: window)
+        center.post(name: name, object: window)
     }
 
     private func move(_ window: NSWindow, to rect: NSRect) {
@@ -141,6 +149,7 @@ final class MainWindowPlacementTests: XCTestCase {
 
         post(NSWindow.didBecomeKeyNotification, window)
         XCTAssertEqual(fullScreenEntries, 1)
+        XCTAssertTrue(defaults.bool(forKey: MainWindowPlacement.fullScreenKey), "the restore wrote nothing")
         post(NSWindow.didBecomeKeyNotification, window)
         XCTAssertEqual(fullScreenEntries, 1, "only the first key after a close restores")
     }
@@ -152,10 +161,76 @@ final class MainWindowPlacementTests: XCTestCase {
         post(NSWindow.willEnterFullScreenNotification, window)
         post(NSWindow.didEnterFullScreenNotification, window)
 
-        placement.wentAway()
+        center.post(name: NSApplication.willTerminateNotification, object: nil)
         post(NSWindow.didExitFullScreenNotification, window)
+        move(window, to: NSRect(x: 5, y: 5, width: 800, height: 600))
 
         XCTAssertTrue(defaults.bool(forKey: MainWindowPlacement.fullScreenKey))
+        XCTAssertNil(defaults.string(forKey: MainWindowPlacement.frameKey))
+    }
+
+    func testAReopenedWindowGetsItsSavedFrameBack() {
+        let window = makeWindow()
+        let placement = makePlacement(window)
+        placement.start()
+        move(window, to: NSRect(x: 120, y: 140, width: 820, height: 640))
+        let saved = window.frame
+
+        post(NSWindow.willCloseNotification, window)
+        move(window, to: NSRect(x: 5, y: 5, width: 1000, height: 700))
+        post(NSWindow.didBecomeKeyNotification, window)
+
+        XCTAssertEqual(window.frame, saved)
+        XCTAssertEqual(fullScreenEntries, 0)
+    }
+
+    /// One snapshot: the frame of a windowed window never pairs with another
+    /// window's full screen.
+    func testAWindowedMoveClearsFullScreen() {
+        let fullScreen = makeWindow()
+        let first = makePlacement(fullScreen)
+        first.start()
+        sibling = true
+        let windowed = makeWindow()
+        let second = makePlacement(windowed)
+        second.start()
+
+        post(NSWindow.willEnterFullScreenNotification, fullScreen)
+        post(NSWindow.didEnterFullScreenNotification, fullScreen)
+        move(windowed, to: NSRect(x: 120, y: 140, width: 820, height: 640))
+
+        XCTAssertFalse(defaults.bool(forKey: MainWindowPlacement.fullScreenKey))
+        XCTAssertEqual(defaults.string(forKey: MainWindowPlacement.frameKey), windowed.frameDescriptor)
+    }
+
+    func testAWindowOpenedBesideAnotherIsNotRestored() {
+        defaults.set(true, forKey: MainWindowPlacement.fullScreenKey)
+        defaults.set(makeWindow(NSRect(x: 120, y: 140, width: 820, height: 640)).frameDescriptor,
+                     forKey: MainWindowPlacement.frameKey)
+        sibling = true
+        let window = makeWindow()
+        let own = window.frame
+        let placement = makePlacement(window)
+        placement.start()
+
+        XCTAssertEqual(window.frame, own)
+        XCTAssertEqual(fullScreenEntries, 0)
+    }
+
+    /// The wiring: the main window's background view starts a placement for
+    /// its window one main-queue turn after it mounts.
+    func testTheBackgroundViewStartsAPlacementForItsWindow() async {
+        let window = makeWindow()
+        let view = OpaqueBackgroundView()
+        window.contentView?.addSubview(view)
+        XCTAssertTrue(view.placement?.window === window)
+        XCTAssertEqual(view.placement?.started, false)
+
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+
+        XCTAssertEqual(view.placement?.started, true)
     }
 
     func testAWindowNotShownYetGoesFullScreenWhenItFirstBecomesKey() {
