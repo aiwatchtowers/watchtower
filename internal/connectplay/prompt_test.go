@@ -86,7 +86,8 @@ func TestConnectSystemPrompt_CarriesTheRules(t *testing.T) {
 			"the call in a loop",
 		"starts again. That `timeout` rule is for the connection tools only: a browser tool's `timeout` has its own " +
 			"rule above",
-		"On `timeout` of `browser_act`, what it did is unknown: read the page before you repeat it",
+		"On `timeout` of `browser_open` or `browser_act`, what it did is unknown: read the page before you repeat it",
+		"A `timeout` of `browser_read` may be tried once more",
 	} {
 		if !strings.Contains(browser, s) {
 			t.Errorf("browser prompt lacks %q", s)

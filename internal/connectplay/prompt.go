@@ -123,8 +123,8 @@ func browserRules(hosts []string) string {
 		"- On `owner_wheel` the customer holds the browser for a step only they can do: ask them to finish what is " +
 			"open in the Watchtower browser and hand the browser back, then read the page before you go on; do not repeat " +
 			"the call in a loop.",
-		"- On `timeout` of `browser_act`, what it did is unknown: read the page before you repeat it. A `timeout` of " +
-			"`browser_open` or `browser_read` may be tried once more.",
+		"- On `timeout` of `browser_open` or `browser_act`, what it did is unknown: read the page before you repeat " +
+			"it. A `timeout` of `browser_read` may be tried once more.",
 		"- When a browser tool answers `closed`, `crashed`, `no_grant`, `unknown_key` or `no_desktop`, or you have no " +
 			"browser tools, go on in words and say so: from then on tell the customer each browser step, then check it " +
 			"with connect_status.",
