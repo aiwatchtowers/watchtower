@@ -542,6 +542,10 @@ type InboxItem struct {
 	// every message, a channel item's dropped ones). "" on a row written
 	// before the column existed; CreateInboxItem fills it when it is "".
 	UnlistedMessages string
+	// RuleAction is what the owner's Inbox rules decide for the item: "",
+	// inboxrules.ActionTop or inboxrules.ActionFold. Read only: the writers
+	// compute it (applyInboxRules).
+	RuleAction string
 }
 
 // DashboardSituation is a cluster of inbox signals composed into a single

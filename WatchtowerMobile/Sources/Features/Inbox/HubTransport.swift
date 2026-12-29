@@ -249,6 +249,9 @@ final class HubTransport: TowerTransport, @unchecked Sendable {
         let decoder = JSONDecoder()
         var folders: [(folder: Folder, cardIDs: [String])] = []
         var more: [FolderMore] = []
+        // The feed's own fields travel on the root's record (none from an older hub).
+        var setup: FeedSetup?
+        var folded: Int?
         for payload in records.folders {
             guard let folder = try? decoder.decode(Folder.self, from: payload) else {
                 logger.warning("an inbox folder record does not decode")
@@ -256,6 +259,15 @@ final class HubTransport: TowerTransport, @unchecked Sendable {
             }
             let extra = try? decoder.decode(RecordExtra.self, from: payload)
             folders.append((folder, extra?.cardIDs ?? []))
+            if folder.kind == .root {
+                // On their own: a `setup` this app cannot read must not cost the counts and the order above.
+                do {
+                    let root = try decoder.decode(RootExtra.self, from: payload)
+                    (setup, folded) = (root.setup, root.folded)
+                } catch {
+                    logger.warning("the inbox root's setup does not decode")
+                }
+            }
             if let count = extra?.more, count > 0 {
                 // `more_waiting`: how many of the cut cards wait (none from an older hub), for "N more waiting";
                 // `more_waiting_older`: how many of those are older than 7 days, for the Older fold's M (0 from an older hub).
@@ -292,7 +304,9 @@ final class HubTransport: TowerTransport, @unchecked Sendable {
         }
         .map(\.card)
         more.sort { $0.folderID < $1.folderID }
-        return Feed(v: 1, builtAt: "", folders: folders.map(\.folder), cards: cards, more: more.isEmpty ? nil : more)
+        return Feed(
+            v: 1, builtAt: "", folders: folders.map(\.folder), cards: cards, more: more.isEmpty ? nil : more, setup: setup, folded: folded
+        )
     }
 
     /// Needs approval (0), the pinned cards (1), the rest (2); inside Needs approval, an open proposal before a
@@ -305,7 +319,7 @@ final class HubTransport: TowerTransport, @unchecked Sendable {
         return card.pinned ? 2 : 3
     }
 
-    /// What a folder record carries beside the generated `Folder`: `more`, `more_waiting`, `more_waiting_older` and
+    /// What a folder record carries beside the generated `Folder`: `more`, `more_waiting`, `more_waiting_older`,
     /// `card_ids`.
     private struct RecordExtra: Decodable {
         let more: Int?
@@ -319,6 +333,12 @@ final class HubTransport: TowerTransport, @unchecked Sendable {
             case moreWaitingOlder = "more_waiting_older"
             case cardIDs = "card_ids"
         }
+    }
+
+    /// The feed's own fields, on the root's record only.
+    private struct RootExtra: Decodable {
+        let setup: FeedSetup?
+        let folded: Int?
     }
 
     /// Every Inbox record of `store`.

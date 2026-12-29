@@ -124,6 +124,7 @@ package enum InboxTowerEntries {
         var refs: [Int64: [InboxRef]] = [:]
         var shown: Set<InboxRef> = []
         var waiting: Set<InboxRef> = []
+        var hidden: [Int64: Set<InboxRef>] = [:]
         for card in feed.cards {
             for fact in card.refFacts {
                 guard let kind = InboxRef.Kind(rawValue: fact.kind.rawValue) else { continue }
@@ -135,12 +136,15 @@ package enum InboxTowerEntries {
             refs[id] = card.refFacts.compactMap { fact in
                 InboxRef.Kind(rawValue: fact.kind.rawValue).map { InboxRef(kind: $0, id: fact.id) }
             }
+            hidden[id] = Set(card.refFacts.filter { !$0.open }.compactMap { fact in
+                InboxRef.Kind(rawValue: fact.kind.rawValue).map { InboxRef(kind: $0, id: fact.id) }
+            })
             if card.folderID != approvalsFolder { artifacts[card.folderID, default: 0] += 1 }
         }
         let counts = Dictionary(feed.folders.map { ($0.id, $0.count) }) { first, _ in first }
         return InboxFolderMenuSnapshot(
             tree: tree(read.tree, feed: feed), counts: counts, artifacts: artifacts, refs: refs,
-            refState: InboxRefState(shown: shown, waiting: waiting), waitingForMe: read.waitingForMe,
+            refState: InboxRefState(shown: shown, waiting: waiting, hidden: hidden), waitingForMe: read.waitingForMe,
             needsApproval: read.needsApproval, ideaFinderPresent: read.ideaFinderPresent)
     }
 
@@ -166,7 +170,7 @@ package enum InboxTowerEntries {
             return .legacyDay(.placeholder(date: date, stamp: parse(card.stamp) ?? Date()))
         case .tracks?: return .legacyTracks
         case .ideas?: return .legacyIdeas
-        case .messages?: return .legacyMessages
+        case .messages?: return card.group == .folded ? nil : .legacyMessages
         case .watchman?: return .watchman
         case .threadBriefs?, .unknown?, nil: return nil
         }

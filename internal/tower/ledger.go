@@ -392,6 +392,18 @@ func (c *Ctx) Write(ctx context.Context, fn func(tx *sql.Tx) (any, error)) (any,
 			return nil, err
 		}
 	}
+	if c.guarded {
+		// The ledger again under the write lock: a duplicate that committed
+		// since the call began answers before fn compares anything with what
+		// that duplicate wrote (a revision, say).
+		done, err := db.TowerRequestDoneTx(ctx, tx, c.requestID)
+		if err != nil {
+			return nil, err
+		}
+		if done {
+			return nil, c.alreadyDone(ctx, tx)
+		}
+	}
 	res, err := fn(tx)
 	if err != nil {
 		return nil, err
@@ -403,16 +415,7 @@ func (c *Ctx) Write(ctx context.Context, fn func(tx *sql.Tx) (any, error)) (any,
 		}
 		err = db.FinishTowerRequestTx(tx, c.requestID, c.command, string(stored), c.Now())
 		if errors.Is(err, db.ErrTowerRequestExists) {
-			_ = tx.Rollback()
-			row, gerr := c.DB.GetTowerRequest(ctx, c.requestID)
-			if gerr != nil {
-				return nil, gerr
-			}
-			if row == nil {
-				return nil, fmt.Errorf("tower: the done row of %s is gone", c.command)
-			}
-			c.stored = json.RawMessage(row.ResultJSON)
-			return nil, errAlreadyDone
+			return nil, c.alreadyDone(ctx, tx)
 		}
 		if err != nil {
 			return nil, err
@@ -434,6 +437,21 @@ func (c *Ctx) Write(ctx context.Context, fn func(tx *sql.Tx) (any, error)) (any,
 		changed(c.spec.ChangeTables)
 	}
 	return res, nil
+}
+
+// alreadyDone rolls a guarded Write back and keeps the result that another
+// call with the same request_id committed, for errAlreadyDone's answer.
+func (c *Ctx) alreadyDone(ctx context.Context, tx *sql.Tx) error {
+	_ = tx.Rollback()
+	row, err := c.DB.GetTowerRequest(ctx, c.requestID)
+	if err != nil {
+		return err
+	}
+	if row == nil {
+		return fmt.Errorf("tower: the done row of %s is gone", c.command)
+	}
+	c.stored = json.RawMessage(row.ResultJSON)
+	return errAlreadyDone
 }
 
 // pressConflict is a guarded Write's answer to err from recording its press

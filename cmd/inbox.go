@@ -15,6 +15,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/inbox"
+	"watchtower/internal/inboxrules"
 	"watchtower/internal/logredact"
 	"watchtower/internal/prompts"
 	"watchtower/internal/tools"
@@ -113,6 +114,22 @@ func init() {
 	_ = inboxBackfillMentionsCmd.MarkFlagRequired("since")
 }
 
+// inboxJSONItem is an item as `watchtower inbox --json` prints it.
+type inboxJSONItem struct {
+	db.InboxItem
+	// Folded: a rule of the owner's folds the item.
+	Folded bool
+}
+
+// inboxJSON is items for --json; no items stay null, as before.
+func inboxJSON(items []db.InboxItem) []inboxJSONItem {
+	var out []inboxJSONItem
+	for _, it := range items {
+		out = append(out, inboxJSONItem{InboxItem: it, Folded: it.RuleAction == inboxrules.ActionFold})
+	}
+	return out
+}
+
 func runInbox(cmd *cobra.Command, _ []string) error {
 	database, err := openInboxForReader()
 	if err != nil {
@@ -135,7 +152,7 @@ func runInbox(cmd *cobra.Command, _ []string) error {
 	}
 
 	if inboxFlagJSON {
-		data, err := json.MarshalIndent(items, "", "  ")
+		data, err := json.MarshalIndent(inboxJSON(items), "", "  ")
 		if err != nil {
 			return fmt.Errorf("marshaling JSON: %w", err)
 		}
@@ -185,6 +202,9 @@ func runInbox(cmd *cobra.Command, _ []string) error {
 
 		if item.Status != "pending" {
 			line += fmt.Sprintf("  (%s)", item.Status)
+		}
+		if item.RuleAction == inboxrules.ActionFold {
+			line += "  (folded)"
 		}
 
 		fmt.Fprintln(out, line)

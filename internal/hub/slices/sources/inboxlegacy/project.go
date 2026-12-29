@@ -307,8 +307,22 @@ const unprojectedLine = "Open it on your Mac."
 
 // Unprojected is the document a card carries when its section does not
 // project: one line sending the owner to the Mac.
-func Unprojected() string {
-	doc, err := blocks.Validate("inboxlegacy", []any{text(unprojectedLine)}, validateOptions)
+func Unprojected() string { return note(unprojectedLine) }
+
+// Folded is the document of the folded card (inboxfeed.FoldedCardID):
+// preview, which counts the items past the card's rows too. An app that
+// knows the card draws its typed items; an older one shows this.
+func Folded(preview string) string {
+	return note(preview+" · Mentions, DMs and replies", onYourMac)
+}
+
+// note is a document of lines; "" when it does not validate.
+func note(lines ...string) string {
+	raw := make([]any, 0, len(lines))
+	for _, l := range lines {
+		raw = append(raw, text(l))
+	}
+	doc, err := blocks.Validate("inboxlegacy", raw, validateOptions)
 	if err != nil {
 		return ""
 	}

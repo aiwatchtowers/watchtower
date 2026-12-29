@@ -647,7 +647,7 @@ struct ActionStripActionsView: View {
             ideaCard: { InboxCardPlaceholder(idea: $0).padding(Spacing.page) }
         )
         let handler = rowHandler(replyHost: InboxRefHooks.replyHost(item))
-        let refHooks = refHooks(handler)
+        let refHooks = refHooks(handler, cardID: InboxRefHooks.cardID(item))
         let withHooks = pane
             .refHooks(refHooks.hooks)
             .messageReply({ refHooks.messageReply($0) }, onPress: Self.messageReplyPress(handler))
@@ -658,10 +658,10 @@ struct ActionStripActionsView: View {
     // MARK: - Native row actions
 
     /// The native actions on an artifact's rows with a `ref`.
-    private func refHooks(_ handler: InboxRowActionHandler) -> InboxRefHooks {
+    private func refHooks(_ handler: InboxRowActionHandler, cardID: Int64? = nil) -> InboxRefHooks {
         // Labeled: with several closures a trailing one would be ambiguous.
         // swiftlint:disable trailing_closure
-        InboxRefHooks(vm: vm, navScreens: navScreens, workbenches: workbenches,
+        InboxRefHooks(vm: vm, navScreens: navScreens, workbenches: workbenches, cardID: cardID,
                       sessionHoldsCall: { sessionHoldsCall?($0) ?? false }, ideasAvailable: ideas != nil,
                       onCommand: onCardAction,
                       onPress: { ref, press in Self.dispatch(press, on: ref, handler) })
