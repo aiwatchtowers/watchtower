@@ -77,6 +77,8 @@ type fakeGH struct {
 	// repos answers a folder's repository (its common git directory); "" =
 	// one repository for every folder.
 	repos map[string]string
+	// repoErr fails that read.
+	repoErr error
 }
 
 // repoDirCmd reads a folder's repository (sameRepo).
@@ -174,6 +176,8 @@ func (f *fakeGH) run(_ context.Context, dir, name string, args ...string) ([]byt
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch {
+	case cmd == repoDirCmd && f.repoErr != nil:
+		return nil, f.repoErr
 	case cmd == repoDirCmd:
 		if r := f.repos[dir]; r != "" {
 			return []byte(r + "\n"), nil
@@ -954,6 +958,45 @@ func TestMerge_TaskBranchMergedIntoUmbrellaIsDone(t *testing.T) {
 	if s, c := e.targetStatus(e.target), e.targetColumn(e.target); s != "done" || c != columnComplete {
 		t.Fatalf("leaf = %s/%s, want done/Complete", s, c)
 	}
+}
+
+// An umbrella in another repository is no place for a leaf's branch: the leaf
+// is merged by its own pull request, and the nearest umbrella of its own
+// repository counts when there is one. A repository that cannot be read
+// merges nothing.
+func TestMerge_UmbrellaOfAnotherRepository(t *testing.T) {
+	setup := func(t *testing.T) (*mergeEnv, int64) {
+		e := newMergeEnv(t)
+		root := e.umbrella()
+		_, err := e.db.Exec(`UPDATE targets SET workbench_folder_id = ? WHERE id = ?`, e.addFolder("/tmp/other"), root)
+		e.must(err)
+		e.gh.repos = map[string]string{"/tmp/other": "/tmp/other/.git"}
+		e.gh.inUmb = true // the check of a wrong umbrella would pass
+		return e, root
+	}
+	t.Run("its own pull request", func(t *testing.T) {
+		e, _ := setup(t)
+		e.run()
+		require.Len(t, e.gh.mergeCalls(), 1)
+		require.NotContains(t, e.item(e.itemID).Choice, "feature/x")
+	})
+	t.Run("a farther umbrella of its repository", func(t *testing.T) {
+		e, root := setup(t)
+		top := db.SeedTestWorkbenchTarget(t, e.db, e.wb, sql.NullInt64{}, "top")
+		_, err := e.db.Exec(`UPDATE targets SET branch = 'feature/top' WHERE id = ?`, top)
+		e.must(err)
+		_, err = e.db.Exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, top, root)
+		e.must(err)
+		e.run()
+		require.Equal(t, "task/export into feature/top", e.item(e.itemID).Choice)
+	})
+	t.Run("its folder cannot be read", func(t *testing.T) {
+		e, _ := setup(t)
+		e.gh.repoErr = errors.New("not a git repository")
+		e.run()
+		e.wantNoMerge()
+		require.NotEqual(t, OutcomeMerged, e.item(e.itemID).Outcome)
+	})
 }
 
 func TestMerge_TaskBranchNotInUmbrellaFixRequest(t *testing.T) {

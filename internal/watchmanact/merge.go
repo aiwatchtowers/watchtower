@@ -523,7 +523,11 @@ func (t *Twin) mergePlaceOf(ctx context.Context, it db.WatchmanItem) (mergePlace
 		return p, ghErr(err)
 	}
 	p.def = def
-	p.umbrella, p.umbrellaTarget, err = UmbrellaOf(t.d.DB, start, def)
+	home, err := t.itemFolder(ctx, it)
+	if err != nil {
+		return p, err
+	}
+	p.umbrella, p.umbrellaTarget, err = umbrellaIn(ctx, t.d.DB, t.read, p.dir, home, it.WorkbenchID, start, def)
 	return p, err
 }
 
@@ -562,6 +566,29 @@ func (t *Twin) folderPath(ctx context.Context, workbenchID int64, id sql.NullInt
 // above, start's own such branch (a session on the umbrella's own target).
 // It returns the branch and the target carrying it ("", 0 = none).
 func UmbrellaOf(d *db.DB, start int64, def ...string) (string, int64, error) {
+	return umbrellaAbove(d, start, nil, def...)
+}
+
+// umbrellaIn is UmbrellaOf for work in checkout dir: an ancestor whose folder
+// is another repository is passed over, its branch is not one this work can
+// be merged into (the work then goes to a farther umbrella in its own
+// repository, or by a pull request). home is the workbench folder the work was
+// done for ("" = not known): an ancestor of the same folder needs no git. read
+// runs git.
+func umbrellaIn(ctx context.Context, d *db.DB, read RunFunc, dir, home string, workbenchID, start int64, def string) (string, int64, error) {
+	t := &Twin{d: TwinDeps{DB: d, ReadRun: read}}
+	return umbrellaAbove(d, start, func(tg *db.Target) (bool, error) {
+		folder, err := t.targetFolder(ctx, workbenchID, tg)
+		if err != nil || folder == home {
+			return err == nil, err
+		}
+		return t.sameRepo(ctx, folder, dir)
+	}, def)
+}
+
+// umbrellaAbove is the walk; takes says whether an ancestor's branch counts
+// (nil = each does).
+func umbrellaAbove(d *db.DB, start int64, takes func(*db.Target) (bool, error), def ...string) (string, int64, error) {
 	var own string
 	var ownID int64
 	id := start
@@ -571,10 +598,15 @@ func UmbrellaOf(d *db.DB, start int64, def ...string) (string, int64, error) {
 			return "", 0, err
 		}
 		if b := strings.TrimSpace(tg.Branch); b != "" && !slices.Contains(def, b) {
-			if depth > 0 {
+			if depth == 0 {
+				own, ownID = b, id
+			} else if takes == nil {
+				return b, id, nil
+			} else if ok, err := takes(tg); err != nil {
+				return "", 0, err
+			} else if ok {
 				return b, id, nil
 			}
-			own, ownID = b, id
 		}
 		id = tg.ParentID.Int64
 	}
