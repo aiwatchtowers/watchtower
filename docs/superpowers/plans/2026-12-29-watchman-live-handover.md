@@ -13,7 +13,8 @@
 ## Global Constraints
 
 - No schema change. No new setting. No change to `decisionLine`, to the check-in's prompt, digest, tools or push.
-- No line ever carries a command, a path or a tool argument.
+- No line ever carries a guard item's command, path or tool argument (spec D5). Text that comes from a row — a target's title, a session's title, the first line of `finish_summary`, `agent_error` — goes through one clip (`db.WatchmanNoteClip`, Task 4): one line, at most 120 runes, `…` at the cut, Markdown control characters escaped. `finish_summary` is the agent's own summary for the owner and the session card already shows it; it is not filtered further.
+- **Plan decision P1 (recorded with `record_decision`, not in the spec):** the minute pass's lines are written while background AI is paused too. They use no model and send nothing off the Mac; the consent gate (BGAI-01) covers model calls. Reports and the judge stay behind the gate.
 - Every new step runs only for a goal that is armed and not reached (WATCHMAN-04). No WATCHMAN guard test is relaxed, renamed or split; `TestChatMessageInserts_AllLink` and the LIVE-01 list get new rows, never a looser assertion.
 - Write transactions are short: reads and text building happen before the write transaction; a transaction that only reads uses `BeginTx(ctx, &sql.TxOptions{ReadOnly: true})`.
 - Tests use a test clock and `testdata`/`os.Getwd()`; no wall-clock waits, no `runtime.Caller`.
@@ -32,10 +33,10 @@
 
 ## Review Focus
 
-1. A target title or session title with Markdown or a newline in a chat line → one line, clipped like a decision line's question (`oneLine`), never broken formatting. Test in Task 6 (`TestFeed_TitlesAreOneLine`).
+1. A target title or session title with Markdown or a newline in a chat line → one line, clipped like a decision line's question (`oneLine`), never broken formatting. Tests in Task 6 (`TestFeed_TitlesAreOneLine`) and Task 7 (`TestFeed_SessionTextIsOneClippedLine`).
 2. A goal whose chat conversation does not exist yet (nobody opened it) → `ConversationFor` creates it and the line lands; no error, no skipped goal. Test in Task 4 (`TestHandOver_LineCreatesTheChat`).
 3. A session under the goal that is being deleted (PROJ-17, `db.NotDeletingSQL`) → no session line, no command counts from it. Test in Task 7 (`TestFeed_DeletingSessionIsSkipped`).
-4. A workbench with many goals and nothing new → the minute pass opens no write transaction. Test in Task 6 (`TestFeed_NothingNewWritesNothing`, asserts through the lock-metrics counter or a tx hook the package already has; else asserts `InsertWatchmanFeedLines` is not called).
+4. A workbench with many goals and nothing new → the minute pass opens no write transaction. Test in Task 6 (`TestWriteFeed_NothingNewWritesNothing`: `WriteFeed` takes its write step as an unexported function value; the test passes a counting one and asserts zero calls).
 5. A hand-over repeated for an armed session (the sheet's Save on an armed session) → no second "Handed over" line, no second message, nothing adopted again. Test in Task 4 (`TestHandOver_RepeatAddsNothing`).
 
 ---
@@ -46,7 +47,7 @@
 
 **Files:**
 - Modify: `internal/watchmangoal/handover.go` (`handOverTarget`)
-- Modify: `internal/db/session_report.go` (adoption query), `internal/tools/workbench_targets.go` (creation link)
+- Modify: `internal/db/session_report.go` (adoption query). `internal/tools/workbench_targets.go` is **not** touched here: Task 2 owns `insertTargetItems`.
 - Test: `internal/watchmangoal/handover_test.go`, `internal/db/session_report_test.go`, `internal/tools/workbench_targets_test.go`
 
 **Interfaces:**
@@ -57,8 +58,8 @@
 - [ ] **Step 1: Failing tests for the query** — `TestSessionAdoptableTargets` (table test): returns a target with this session's `status_at` link; skips a link with `status_at IS NULL`, status `done`/`dismissed`, `parent_id` set, a target with a `watchman_goals` row, a target with a goal on a descendant, another workbench's target, a target another session has a `status_at` link to, a target another session's `terminal_sessions.target_id` names.
 - [ ] **Step 2:** Run `go test ./internal/db -run TestSessionAdoptableTargets` — FAIL (undefined).
 - [ ] **Step 3:** Implement `SessionAdoptableTargetsTx`.
-- [ ] **Step 4: Failing test for the creation link** — `TestCreateTargets_LinksTheSessionWithStatus`: `create_targets` called from a session leaves a `terminal_session_targets` row with `status_at` set for each new target. If it already passes, keep the test and skip Step 5.
-- [ ] **Step 5:** In `insertTargetItems`' transaction call the existing status-link upsert (`upsertStatusLink`, exported as a Tx function if needed) for every created id when a session is the caller.
+- [ ] **Step 4: Pin the creation link** — `TestCreateTargets_LinksTheSessionWithStatus`: `create_targets` called from a session leaves a `terminal_session_targets` row with `status_at` set for each new target. The tool already does this after the insert (`linkSession(…, true, ids...)` in `NewCreateTargets`), so the test passes as written; it is a pin, no production change.
+- [ ] **Step 5:** If Step 4's test fails, stop and report to the controller (the link's fix then goes into Task 2, which owns the function).
 - [ ] **Step 6: Failing tests for the hand-over** — `TestHandOver_AdoptsTheSessionsTargets` (one and several; `res.Adopted` lists them; each now has `parent_id` = `res.TargetID`; the goal target's progress rolled up), `TestHandOver_BoundSessionAdoptsNothing`, `TestHandOver_AdoptionFailureWritesNothing` (make the move fail, e.g. a target deleted through a second connection is not possible inside one tx — use a trigger created in the test that aborts updates of `targets.parent_id`; assert no `watchman_goals`, no `watchman_arming`, no new target), `TestTakeBack_LeavesAdoptedTargets`.
 - [ ] **Step 7:** In `handOverTarget`, after `SetSessionTargetTx`, call `SessionAdoptableTargetsTx` and move each id under the new target; return the ids (extend the function's results, set `res.Adopted` in `HandOver`).
 - [ ] **Step 8:** Run `go test ./internal/watchmangoal ./internal/db -run 'HandOver|TakeBack|Adoptable' ` and `go test ./internal/tools -run TestCreateTargets` — PASS. `make lint-diff`.
@@ -78,7 +79,7 @@
 
 - [ ] **Step 1: Failing tests** — `TestCreateTargets_ArmedSessionNestsUnderGoal`: an armed session bound to goal target G creates two items without a parent → both have `parent_id` = the bound target; result text contains `nested under goal #G; a target that is not part of this goal: update_target with parent_id 0` once. Table cases: explicit `parent_id` kept; `parent_key` child kept under its batch parent while the batch parent is nested; not armed → top level, no line; armed with no goal → top level; session with no target → top level; a Take back committed before the call → top level. `TestCreateTargets_ArmingReadFailureWritesNothing`: a failing arming read (drop `watchman_arming` in the test) fails the call and creates no target.
 - [ ] **Step 2:** Run `go test ./internal/tools -run TestCreateTargets` — FAIL.
-- [ ] **Step 3:** Implement `sessionGoal`; in `insertTargetItems` call it inside the `WithTx` (pass `tx`), set `ParentID` on inputs that have neither a parent id nor a batch parent, and return whether anything was nested so the tool's result adds the line.
+- [ ] **Step 3:** Implement `sessionGoal`; change the signature to `insertTargetItems(d *db.DB, store workbenchfiles.Store, workbenchID int64, session sql.NullInt64, items []newTargetItem, folders []sql.NullInt64) (created []createdTarget, nestedUnder int64, err error)` (`session` from `terminalSessionOf`, invalid = no session = no nesting); call `sessionGoal` inside the `WithTx` (pass `tx`), set `ParentID` on inputs that have neither a parent id nor a batch parent; `nestedUnder` is the goal when anything was nested, and the tool's result then adds the line. This task is the only one that changes this function.
 - [ ] **Step 4: Failing tests** — `TestSetSessionTarget_WarnsOutsideTheGoal`: armed session bound under G rebinding to a target G does not cover, and to 0 → the call succeeds and its result contains the warning text with G and T; under G, not armed, armed without a goal → no warning. `TestSetSessionTarget_WarningReadFailureKeepsTheResult`.
 - [ ] **Step 5:** In `set_session_target`'s `Execute`: read `sessionGoal` before the write; after the write, when the old goal ≠ 0 and `db.WatchmanGoalFor(new) != old goal`, add the warning to the result; a failed read logs and returns the plain result.
 - [ ] **Step 6:** Run `go test ./internal/tools -run 'TestCreateTargets|TestSetSessionTarget'` — PASS. `make lint-diff`.
@@ -113,13 +114,15 @@
 **Interfaces:**
 - Produces: `func InsertWatchmanChatNoteTx(tx *sql.Tx, conv int64, text, key string) (inserted bool, err error)` in `internal/db/watchman_chat_note.go` — the body of today's `insertChatNote` (insert `ON CONFLICT DO NOTHING`, link under the chat's leaf only when a row was written). Tasks 6 and 7 use it.
 - Produces: `func WatchmanHandoverChatKey(armedAt time.Time) string` → `watchman:handover:<UnixNano>`.
+- Produces: `HandOverResult.New bool` — this call handed the session over: its arming row was inserted (`ArmingInserted`) **and** the session was not covered by an armed target before the call (the `covered` value `HandOver` already computes; a session under a target Watchman already has is covered). The line and the message go only when `New`.
 - Produces: `HandOverResult.Told bool` (the message was queued).
+- Produces: `func WatchmanNoteClip(s string) string` in `internal/db/watchman_chat_note.go` — the Global Constraints' clip; Tasks 6 and 7 use it.
 - Consumes: `watchmangoal.ConversationFor(tx, goal)`, `db.InsertSessionMessage`, `HandOverResult.ArmingInserted`, `res.ArmedAt`.
 
 - [ ] **Step 1: Feed tests first** — Swift: `WatchmanChatMark(clientKey:)` gives `.note` for `watchman:handover:1`, `watchman:guard:5`, `watchman:status:9`, `watchman:session:3:waiting:x`. Go: find how `tune_feed.go` (the phone's feed) classifies a `watchman:` row; add `TestTuneFeed_UnknownWatchmanKeyIsAPlainNote` asserting such a row is in the feed as a system note with no decision id. Run `make test-swift FILTER=<the mark's test class>` and `go test ./internal/hub/slices/sources -run TestTuneFeed_UnknownWatchmanKey`. If either fails, fix the classifier to the Mac's rule (unknown key → plain note) in this task.
 - [ ] **Step 2: Move the writer** — failing test `TestInsertWatchmanChatNoteTx` (first call inserts and becomes the leaf; second call with the same key inserts nothing and moves no leaf). Implement by moving the body; update both callers; rename the allow-list entry in `chat_inserts_scan_test.go`. Run `go test ./internal/db -run 'TestInsertWatchmanChatNoteTx|TestChatMessageInserts' ./internal/watchmanact` — PASS.
-- [ ] **Step 3: Failing hand-over tests** — `TestHandOver_WritesTheHandedOverLine` (one assistant row in the goal's chat with key `WatchmanHandoverChatKey(res.ArmedAt)` and text `**Handed over** · <title> · 2 criteria`), `TestHandOver_LineCreatesTheChat` (no conversation before), `TestHandOver_RepeatAddsNothing` (second `HandOver` for the armed session: one line, one message, nothing adopted), `TestUndoTakeBack_AddsNoLineAndNoMessage`, `TestHandOver_UnderAnArmedTargetAddsNoLine`, `TestHandOver_QueuesTheMessage` (one `session_messages` row: `to_session_id` = the session, kind `message`, `from_session_id` NULL, `goal_target_id` = G, `goal_armed` true, text = Global Constraints' message), `TestHandOver_MessageFailureLeavesTheHandOver` (make the insert fail — drop `session_messages` in the test; the hand-over returns no error, `res.Told` is false).
-- [ ] **Step 4:** In `HandOver`'s transaction, when `res.ArmingInserted` (a new hand-over of this session): insert the line through `ConversationFor` + `InsertWatchmanChatNoteTx`; title through the same one-line clip a decision line uses (export it from where it lives or move it beside the writer). After the transaction returns without error and `res.ArmingInserted`: `InsertSessionMessage`; an error is logged, `res.Told` stays false.
+- [ ] **Step 3: Failing hand-over tests** — `TestHandOver_WritesTheHandedOverLine` (one assistant row in the goal's chat with key `WatchmanHandoverChatKey(res.ArmedAt)` and text `**Handed over** · <title> · 2 criteria`), `TestHandOver_LineCreatesTheChat` (no conversation before), `TestHandOver_RepeatAddsNothing` (second `HandOver` for the armed session: one line, one message, nothing adopted), `TestUndoTakeBack_AddsNoLineAndNoMessage`, `TestHandOver_UnderAnArmedTargetAddsNoLineAndNoMessage` (the session's target sits under a target armed by scope `target`; the session gets its own arming row, `res.ArmingInserted` is true, `res.New` is false, the chat has no hand-over line, `session_messages` has no row), `TestHandOver_QueuesTheMessage` (one `session_messages` row: `to_session_id` = the session, kind `message`, `from_session_id` NULL, `goal_target_id` = G, `goal_armed` true, text = Global Constraints' message), `TestHandOver_MessageFailureLeavesTheHandOver` (make the insert fail — drop `session_messages` in the test; the hand-over returns no error, `res.Told` is false).
+- [ ] **Step 4:** In `HandOver`'s transaction set `res.New = res.ArmingInserted && !covered`; when `res.New`, insert the line through `ConversationFor` + `InsertWatchmanChatNoteTx`, the title through `db.WatchmanNoteClip` (add it with `TestWatchmanNoteClip`: newline, `**`, 300 runes). After the transaction returns without error and `res.New`: `InsertSessionMessage`; an error is logged, `res.Told` stays false.
 - [ ] **Step 5:** Run `go test ./internal/watchmangoal -run 'HandOver|UndoTakeBack'` — PASS. `make lint-diff`.
 - [ ] **Step 6:** Commit `feat(watchman): a line and a message at the hand-over (#3907)`.
 
@@ -167,7 +170,7 @@
   ```
   Task 7 adds session lines inside `WatchmanFeed` (a third reader function in the same file).
 - Produces (`internal/watchmangoal/feed.go`): `func WriteFeed(ctx context.Context, d *db.DB, now time.Time) (written int, err error)` — `d.WatchmanFeed`, then per goal one `WithTx`: `WatchmanFeedStillValidTx` (not armed → nothing; cursor moved → drop the guard line, keep the rest), `ConversationFor`, `db.InsertWatchmanChatNoteTx` per line.
-- Produces: `CheckinDeps.Feed func(ctx context.Context, now time.Time) (int, error)`; `phaseWatchmanCheckin` calls it first, before the background-AI gate, and logs its error.
+- Produces: `CheckinDeps.Feed func(ctx context.Context, now time.Time) (int, error)`; `phaseWatchmanCheckin` calls it first, before the background-AI gate (plan decision P1 in Global Constraints), and logs its error.
 - Consumes: `db.InsertWatchmanChatNoteTx` (Task 4); the guard verdict wording in `internal/db/watchman_guard.go` (the SQL `CASE` that gives `Command allowed once` / `Command sent back to rewrite` / `Command refused`; a parked guard item is "left for you") — reuse it, do not write a second mapping; the hand-over time of a goal (`watchmanCheckinHandover`); the goal's session scope the check-in digest uses (`SessionInGoalScope`'s SQL).
 
 - [ ] **Step 1: Failing tests for the readers** (`internal/db/watchman_feed_test.go`, a fixed `now`):
@@ -176,11 +179,13 @@
   - `TestFeed_CommandLineHoldsNoCommand`: no substring of any item's command or input in the text.
   - `TestFeed_CommandCursor`: with a note keyed `watchman:guard:10` in the chat only items with id > 10 count; none → no line.
   - `TestFeed_CommandsOfOtherSessionsDoNotCount`.
+  - `TestFeed_OnlyTheTwinsDecisionsCount`: a guard item the owner decided himself (find how `watchman_items` tells the twin's answer from the owner's — the column `watchman progress`'s decisions count reads) is in no count; a parked item counts once, as `left for you`, and the owner's later answer to it adds nothing; an open item is in no count.
+  - `TestFeed_SentBackPromptCounts`: a `permission` item with `db.WatchmanSentBack` true counts as `sent back to rewrite` (the same set `WatchmanShownChoiceSQL` covers); an item with `error != ''` (`Command not checked`) counts as `left for you`.
   - `TestFeed_StatusLines`: each `to_status` gives its text; `from_status IS NULL` gives `**New task**`; `actor = 'system'` ends with ` · automatic` and the text does not contain `Watchman`; key `watchman:status:<history id>`.
   - `TestFeed_StatusSkips`: `actor = 'owner'`; `changed_at` before the hand-over; the goal's own target; a target with sub-targets; a target outside the goal; a target under another goal (nearest goal wins); a row that already has its note.
   - `TestFeed_StatusCap`: 25 changes → 20 oldest; after their notes exist → 5.
   - `TestFeed_UndoneChangeGivesASecondLine`.
-  - `TestFeed_TitlesAreOneLine`: a title with `\n` and `**` gives one clipped line.
+  - `TestFeed_TitlesAreOneLine`: a title with `\n` and `**` gives one line, through `db.WatchmanNoteClip`.
   - `TestFeed_UnarmedOrReachedGoalGivesNothing`.
 - [ ] **Step 2:** Run `go test ./internal/db -run TestFeed` — FAIL.
 - [ ] **Step 3:** Implement `WatchmanFeed` (read-only tx; one reader function per kind; text built in Go) and `WatchmanFeedStillValidTx`. Add the LIVE-01 rows the new `chat_messages` reads need.
@@ -202,9 +207,9 @@
 - Consumes: `WatchmanFeed`'s per-goal assembly from Task 6; `terminal_sessions` columns `finished_at`, `finish_summary`, `agent_failed_at`, `agent_error`, `agent_state`, `agent_state_at`, `agent_background`, `agent_background_shells`; `db.NotDeletingSQL`.
 - Produces: `const watchmanWaitingAfter = 3 * time.Minute`.
 
-- [ ] **Step 1: Failing tests** — `TestFeed_SessionFinished` (text with the first line of `finish_summary`, key `watchman:session:<id>:finished:<finished_at>`), `TestFeed_SessionFailed`, `TestFeed_SessionWaiting` (waiting for 3 min → line; 2 min 59 s → none; with `agent_background > 0` or `agent_background_shells > 0` → none; finished → only the finished line), `TestFeed_SessionStateBeforeTheHandOverGivesNothing`, `TestFeed_SameStateAddsNothing` (the note exists), `TestFeed_NewStopAfterResumeGivesANewLine` (a later `agent_state_at`), `TestFeed_DeletingSessionIsSkipped` (also for command counts), `TestFeed_SessionOutsideTheGoalGivesNothing`.
+- [ ] **Step 1: Failing tests** — `TestFeed_SessionFinished` (text with the first line of `finish_summary`, key `watchman:session:<id>:finished:<finished_at>`), `TestFeed_SessionFailed`, `TestFeed_SessionTextIsOneClippedLine` (a `finish_summary` whose first line is 300 runes with `**` and a backtick, and an `agent_error` with a newline: each line is one line, at most 120 runes of that text, Markdown escaped, ends with `…`; an empty `finish_summary` or `agent_error` gives the line without the last ` · ` part), `TestFeed_SessionWaiting` (waiting for 3 min → line; 2 min 59 s → none; with `agent_background > 0` or `agent_background_shells > 0` → none; finished → only the finished line), `TestFeed_SessionStateBeforeTheHandOverGivesNothing`, `TestFeed_SameStateAddsNothing` (the note exists), `TestFeed_NewStopAfterResumeGivesANewLine` (a later `agent_state_at`), `TestFeed_DeletingSessionIsSkipped` (also for command counts), `TestFeed_SessionOutsideTheGoalGivesNothing`.
 - [ ] **Step 2:** Run `go test ./internal/db -run TestFeed_Session` — FAIL.
-- [ ] **Step 3:** Implement the third reader; apply `NotDeletingSQL` to the session scope of all three readers.
+- [ ] **Step 3:** Implement the third reader, every row text through `db.WatchmanNoteClip`; apply `NotDeletingSQL` to the session scope of all three readers.
 - [ ] **Step 4:** Run `go test ./internal/db -run TestFeed` — PASS. `make lint-diff`.
 - [ ] **Step 5:** Commit `feat(watchman): the goal chat says when a session stopped (#3907)`.
 
@@ -218,9 +223,9 @@
 
 **Interfaces:**
 - Consumes: `sessionfeed.Live` (`Current`, `Latest`, `TurnActive`).
-- The activity's text: an open call → as today; turn active, no open call, a completed call → `last: <tool name>`; turn active, none → `thinking`; turn ended → empty. `Detail` stays empty unless a call is open.
+- The activity's text: an open call → as today; turn active, no open call, a completed call → `last: <summary>`, the summary of `Live.Latest` as the feed gives it (this is what `watchman progress` prints); turn active, none → `thinking`; turn ended → empty. `Detail` stays empty unless a call is open. The chat's compose never gets the summary: for a `last:` activity it writes `last: <tool name>`.
 
-- [ ] **Step 1: Failing tests** — `TestSessionActivity` table: the four states above; `TestCompose_LastActionCarriesNoCommand`: a `last:` activity whose completed call was a Bash command leaves no part of that command in the compose data block.
+- [ ] **Step 1: Failing tests** — `TestSessionActivity` table: the four states above, the third asserting the full summary (`last: ` + the completed call's summary); `TestWatchmanProgress_PrintsTheLastAction` (the text output's now line holds that summary); `TestCompose_LastActionCarriesNoCommand`: a `last:` activity whose completed call was a Bash command gives `last: Bash` in the compose data block and no part of the command.
 - [ ] **Step 2:** Run `go test ./cmd -run 'TestSessionActivity|TestCompose_LastAction'` — FAIL.
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** Run the same command and `go test ./cmd -run WatchmanProgress` — PASS. `make lint-diff`.
