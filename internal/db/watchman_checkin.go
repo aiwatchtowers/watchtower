@@ -20,6 +20,9 @@ const (
 	// WatchmanCheckinLease is how long a claimed slot is the claimer's; a run
 	// lost with its daemon fires again with the same slot after it.
 	WatchmanCheckinLease = 15 * time.Minute
+	// watchmanFirstCheckin is the wait for the first check-in after a new
+	// hand-over, when the interval is not shorter still.
+	watchmanFirstCheckin = 5 * time.Minute
 	// WatchmanCheckinBusyBackoff is the wait after an owner turn held the
 	// goal chat; the failure is not counted.
 	WatchmanCheckinBusyBackoff = 5 * time.Minute
@@ -324,7 +327,7 @@ func claimWatchmanCheckin(ctx context.Context, tx *sql.Tx, g watchmanCheckinRow,
 		}
 		g.due = sql.NullString{}
 		if interval > 0 {
-			g.due = sql.NullString{String: wmTime(now.Add(interval)), Valid: true}
+			g.due = sql.NullString{String: wmTime(now.Add(min(watchmanFirstCheckin, interval))), Valid: true}
 		}
 		// The ask id stays only while that ask is open: an answer given
 		// before the new hand-over must not bring its first check-in forward.
