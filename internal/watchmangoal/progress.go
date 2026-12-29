@@ -99,13 +99,17 @@ var stages = map[string]string{"todo": "plan", "snoozed": "plan", "in_progress":
 var statusLabels = map[string]string{"todo": "Plan", "snoozed": "Snoozed", "in_progress": "Code", "in_review": "Review",
 	"done": "Merged", "blocked": "Blocked", "dismissed": "Dismissed"}
 
-// Activity is an agent's open tool call.
+// Activity is what an agent does now: its open tool call, else the last one
+// its turn completed; before the first, Text and Tool are "thinking".
 type Activity struct {
 	// Text is what the owner sees; it can be a raw shell command.
 	Text string
 	// Tool is the tool's name. Detail is what the call is about, uncut and
 	// never a shell command, or "". A prompt gets only these (forPrompt).
 	Tool, Detail string
+	// Last marks a completed call: Tool is its name, Detail is empty, Text
+	// can be a raw shell command.
+	Last bool
 }
 
 // ActivityFunc is what the agent of a session does at the moment, zero when

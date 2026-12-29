@@ -289,3 +289,17 @@ func TestWatchmanCompose_TimesAreLocal(t *testing.T) {
 	assert.Positive(t, second)
 	assert.Greater(t, first, second, "newest first")
 }
+
+// A completed call's text can be a raw shell command: a model and the phone
+// get only the tool's name.
+func TestActivity_ForPromptLast(t *testing.T) {
+	a := Activity{Text: "last: deploy --pin canary", Tool: "Bash", Last: true}
+	assert.Equal(t, "last: Bash", a.forPrompt())
+}
+
+func TestActivityFunc_RedactedLast(t *testing.T) {
+	f := ActivityFunc(func(context.Context, int64) Activity {
+		return Activity{Text: "last: deploy --pin canary", Tool: "Bash", Last: true}
+	})
+	assert.Equal(t, Activity{Text: "last: Bash"}, f.Redacted()(context.Background(), 1))
+}
