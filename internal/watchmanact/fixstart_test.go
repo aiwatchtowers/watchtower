@@ -765,6 +765,39 @@ func TestMerge_OwedRestartHoldsOnlyItsReplacementsCheckout(t *testing.T) {
 	require.Equal(t, held, fixIn(started), "its place cannot be read")
 }
 
+// Two spellings of one folder that differ in case are one checkout on a volume
+// that ignores case (the macOS default): for a session started there, one that
+// moved there and one whose restart is owed there.
+func TestMerge_CheckoutIsComparedAsTheDiskReadsIt(t *testing.T) {
+	home := realDir(t, t.TempDir())
+	gitInit(t, home)
+	wt := filepath.Join(home, "wt-a")
+	gitCmd(t, home, "worktree", "add", "-q", "-b", "a", wt)
+	spelled := filepath.Join(home, "WT-A")
+	if _, err := os.Stat(spelled); err != nil {
+		t.Skip("the volume tells case apart")
+	}
+	e := newFixStartEnv(t)
+	_, err := e.db.Exec(`UPDATE projects SET folder_path = ? WHERE id = ?`, home, e.wb)
+	e.must(err)
+	created := e.now().Add(-time.Hour)
+	place := func() error {
+		return e.twin.fixPlaceTaken(context.Background(), StartReq{TargetID: e.target, ItemID: e.itemID, Dir: spelled}, e.now())
+	}
+	started := e.sessionIn(0, wt, created)
+	require.Equal(t, checkoutBusyError{Session: started}, place(), "started there")
+	e.setRun(started, false)
+
+	moved := e.sessionIn(e.target, home, created)
+	e.cwdIn(moved, wt, created.Add(time.Minute), created)
+	require.Equal(t, checkoutBusyError{Session: moved}, place(), "moved there")
+
+	e.setRun(moved, false)
+	require.NoError(t, place())
+	e.must(e.db.UpsertWatchmanStall(db.WatchmanStallRow{SessionID: moved, StoppedAt: created, LastDelivery: stallRestarting}))
+	require.Equal(t, checkoutBusyError{Session: moved}, place(), "its restart is owed there")
+}
+
 // While git cannot list the worktrees, or the workbench folder cannot be read,
 // the place of an owed restart is not known: it holds the checkout the agent
 // moved to and the one it was started in. Once the agent's directory is gone

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
 )
 
@@ -37,7 +39,13 @@ type driveEnv struct {
 
 func newDriveEnv(t *testing.T) *driveEnv {
 	t.Helper()
-	e := &driveEnv{twinEnv: newTwinEnv(t), gh: &fakeGH{def: "main", local: "h1"},
+	return newDriveEnvOn(t, db.OpenTestDB(t))
+}
+
+// newDriveEnvOn is newDriveEnv over d.
+func newDriveEnvOn(t *testing.T, d *db.DB) *driveEnv {
+	t.Helper()
+	e := &driveEnv{twinEnv: newTwinEnvOn(t, d), gh: &fakeGH{def: "main", local: "h1"},
 		// A lease's deadline is a context deadline: the fake clock starts at a
 		// fixed date and only moves forward.
 		clock: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)}
@@ -96,7 +104,7 @@ func (e *driveEnv) finishSession(id int64) {
 func (e *driveEnv) newSession(target int64) int64 {
 	e.t.Helper()
 	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id, agent_state, agent_state_at, created_at)
-		VALUES (?, 'claude', 'Started', '/tmp/acme', 'uuid', ?, 'working', ?, ?)`, e.wb, target, db.AgentStateStamp(e.now()), e.now().UTC().Format(time.RFC3339))
+		VALUES (?, 'claude', 'Started', '/tmp/acme', 'uuid', NULLIF(?, 0), 'working', ?, ?)`, e.wb, target, db.AgentStateStamp(e.now()), e.now().UTC().Format(time.RFC3339))
 	e.must(err)
 	id, _ := res.LastInsertId()
 	e.port.mu.Lock()
@@ -265,21 +273,263 @@ func (e *driveEnv) wantStarts(briefs ...string) {
 	assert.Equal(e.t, want, e.starts())
 }
 
-func (e *driveEnv) group() string { return fmt.Sprintf("Work on group #%d", e.target) }
+// leafStart is the drive's start of a session on leaf.
+func (e *driveEnv) leafStart(leaf int64) startCall {
+	return startCall{e.wb, leaf, fmt.Sprintf("Work on target #%d", leaf)}
+}
+
+// wantLeafStarts checks the starts made so far: one on each leaf, in order.
+func (e *driveEnv) wantLeafStarts(leaves ...int64) {
+	e.t.Helper()
+	var want []startCall
+	for _, l := range leaves {
+		want = append(want, e.leafStart(l))
+	}
+	assert.Equal(e.t, want, e.starts())
+}
+
+// newestSession is the session made last.
+func (e *driveEnv) newestSession() (id int64) {
+	e.t.Helper()
+	e.must(e.db.QueryRow(`SELECT MAX(id) FROM terminal_sessions`).Scan(&id))
+	return id
+}
+
+// Three free leaves get three sessions, one a pass, each bound to its own
+// leaf; at parallel_sessions (3) the next pass starts nothing.
+func TestDrive_ThreeLeavesThreeSessions(t *testing.T) {
+	e := newDriveEnv(t)
+	a, b, c, d := e.leaf("a", "todo"), e.leaf("b", "todo"), e.leaf("c", "todo"), e.leaf("d", "todo")
+	for range 3 {
+		e.drive()
+	}
+	e.wantLeafStarts(a, b, c)
+	bound := map[int64]int{}
+	for _, leaf := range []int64{a, b, c, d} {
+		var n int
+		e.must(e.db.QueryRow(`SELECT COUNT(*) FROM terminal_sessions WHERE target_id = ? AND finished_at IS NULL`, leaf).Scan(&n))
+		bound[leaf] = n
+	}
+	assert.Equal(t, map[int64]int{a: 1, b: 1, c: 1, d: 0}, bound)
+	e.drive()
+	e.wantLeafStarts(a, b, c)
+
+	// A place freed goes to the leaf still waiting.
+	_, err := e.db.Exec(`UPDATE targets SET status = 'done' WHERE id = ?`, a)
+	e.must(err)
+	var onA int64
+	e.must(e.db.QueryRow(`SELECT id FROM terminal_sessions WHERE target_id = ?`, a).Scan(&onA))
+	e.finishSession(onA)
+	e.drive()
+	e.wantLeafStarts(a, b, c, d)
+}
+
+func TestDrive_OneStartPerPass(t *testing.T) {
+	e := newDriveEnv(t)
+	a, b := e.leaf("a", "todo"), e.leaf("b", "todo")
+	e.drive()
+	e.wantLeafStarts(a)
+	e.drive()
+	e.wantLeafStarts(a, b)
+}
+
+// A leaf is taken by its start, not by its agent's in_progress: the agent
+// never moves it, and the next pass takes the next leaf. A session finished
+// with its leaf still todo gives the leaf back.
+func TestDrive_LeafLeavesTheListAtTheClaim(t *testing.T) {
+	e := newDriveEnv(t)
+	a, b := e.leaf("a", "todo"), e.leaf("b", "todo")
+	e.drive()
+	onA := e.newestSession()
+	e.advance(time.Hour) // the claim no longer counts, the session does
+	e.drive()
+	tg, err := e.db.GetTargetByID(int(a))
+	e.must(err)
+	require.Equal(t, "todo", tg.Status)
+	e.wantLeafStarts(a, b)
+	e.drive()
+	e.wantLeafStarts(a, b)
+	e.finishSession(onA)
+	e.drive()
+	e.wantLeafStarts(a, b, a)
+}
+
+// The daemon died between the claim and the start: the claim holds its leaf
+// for db.WatchmanStartInFlight, the next leaf starts meanwhile, and then the
+// leaf is free again.
+func TestDrive_CrashAfterTheClaimHoldsOnlyItsLeaf(t *testing.T) {
+	e := newDriveEnv(t)
+	a, b := e.leaf("a", "todo"), e.leaf("b", "todo")
+	_, res, err := e.db.ClaimWatchmanStartArmed(context.Background(), db.WatchmanStart{TargetID: a, RootID: e.target, DriveRoot: e.target,
+		Cause: db.WatchmanStartDrive, NextTask: true, StartedAt: e.now()}, MaxStartsPerDay, e.now().Add(-startWindow))
+	e.must(err)
+	require.Equal(t, db.WatchmanClaimMade, res)
+	e.twin = NewTwin(e.twin.d) // the daemon started anew
+	e.drive()
+	e.drive()
+	e.wantLeafStarts(b)
+	e.advance(db.WatchmanStartInFlight)
+	e.drive()
+	e.wantLeafStarts(b, a)
+}
+
+// A merge waiting for its fix holds its own leaf; the other one starts.
+func TestDrive_WaitingFixBlocksOnlyItsLeaf(t *testing.T) {
+	e := newDriveEnv(t)
+	a, b := e.leaf("a", "todo"), e.leaf("b", "todo")
+	id := e.mergeDone(a, "", "")
+	_, err := e.db.Exec(`UPDATE watchman_items SET state = 'waiting_fix', fix_head = 'h1' WHERE id = ?`, id)
+	e.must(err)
+	e.drive()
+	e.drive()
+	e.wantLeafStarts(b)
+}
+
+// The armed target's own final merge under way holds every start under it.
+func TestDrive_FinalMergeBlocksEveryStart(t *testing.T) {
+	for _, state := range []string{"queued", "deciding", "waiting_fix"} {
+		t.Run(state, func(t *testing.T) {
+			e := newDriveEnv(t)
+			leaf := e.leaf("a", "todo")
+			id := e.finalDone("", "h1", "", "", e.now())
+			_, err := e.db.Exec(`UPDATE watchman_items SET state = ? WHERE id = ?`, state, id)
+			e.must(err)
+			e.drive()
+			e.wantStarts()
+			_, err = e.db.Exec(`UPDATE watchman_items SET state = 'done', outcome = 'merged' WHERE id = ?`, id)
+			e.must(err)
+			e.drive()
+			e.wantLeafStarts(leaf)
+		})
+	}
+}
+
+// A leaf on hold and one with a question open to the owner are passed over.
+func TestDrive_HeldAndAskedLeavesSkipped(t *testing.T) {
+	e := newDriveEnv(t)
+	e.hideBlocked()
+	held, asked, free := e.leaf("held", "todo"), e.leaf("asked", "todo"), e.leaf("free", "todo")
+	e.holdTask(held)
+	e.exec(`INSERT INTO owner_asks (project_id, target_id, kind, title) VALUES (?, ?, 'question', 'Which one?')`, e.wb, asked)
+	e.drive()
+	e.drive()
+	e.wantLeafStarts(free)
+}
+
+// Two daemons, each on its own connection, look at one goal at the same time
+// and choose the same leaf: the claim's transaction gives it to one of them,
+// the other starts nothing, writes no card and takes the next leaf on its next
+// pass.
+func TestDrive_TwoPassesAtOnceOneStartPerLeaf(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "watchtower.db")
+	open := func() *db.DB {
+		d, err := db.Open(path)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = d.Close() })
+		return d
+	}
+	first := open()
+	e := newDriveEnvOn(t, first)
+	a, b := e.leaf("a", "todo"), e.leaf("b", "todo")
+	second := open()
+	var looked sync.WaitGroup
+	looked.Add(2)
+	twinOn := func(d *db.DB) *Twin {
+		deps := e.twin.d
+		deps.DB = d
+		var once sync.Once
+		deps.LiveForTarget = func(ctx context.Context, target, except int64) ([]int64, error) {
+			// Both passes have chosen their leaf and claimed nothing yet.
+			once.Do(func() { looked.Done(); looked.Wait() })
+			return TargetLive(ctx, d, e.port.Live, target, except)
+		}
+		return NewTwin(deps)
+	}
+	twins := []*Twin{twinOn(first), twinOn(second)}
+	var passes sync.WaitGroup
+	for _, tw := range twins {
+		passes.Go(func() { tw.Drive(context.Background()) })
+	}
+	passes.Wait()
+	e.wantLeafStarts(a)
+	assert.Empty(t, e.startCards())
+
+	twins[1].Drive(context.Background())
+	twins[0].Drive(context.Background())
+	e.wantLeafStarts(a, b)
+}
+
+// A goal with no children is its own leaf.
+func TestDrive_LeafIsTheArmedTargetItself(t *testing.T) {
+	e := newDriveEnv(t)
+	e.drive()
+	e.wantStarts(fmt.Sprintf("Work on target #%d", e.target))
+	e.drive()
+	e.wantLeafStarts(e.target)
+}
+
+// A leaf whose start failed waits for the retry rule by itself, and one whose
+// tries are spent gets its one card: neither stands before the next leaf.
+func TestDrive_FailingLeafLetsTheNextOneStart(t *testing.T) {
+	e := newDriveEnv(t)
+	bad := e.leaf("bad", "todo")
+	e.startErr = errors.New("the host is gone")
+	for range MaxAttempts {
+		e.drive()
+		e.advance(StartRetryAfter)
+	}
+	e.wantLeafStarts(bad, bad, bad)
+	require.Len(t, e.startCards(), 1)
+	e.startErr = nil
+	good := e.leaf("good", "todo")
+	e.drive()
+	e.drive()
+	e.wantLeafStarts(bad, bad, bad, good)
+	assert.Len(t, e.startCards(), 1)
+
+	// Within the retry rule of a first failure the next leaf starts too.
+	f := newDriveEnv(t)
+	a, b := f.leaf("a", "todo"), f.leaf("b", "todo")
+	f.startErr = errors.New("the host is gone")
+	f.drive()
+	f.startErr = nil
+	f.drive()
+	f.wantLeafStarts(a, b)
+	f.advance(StartRetryAfter)
+	f.drive()
+	f.wantLeafStarts(a, b, a)
+}
+
+// The daemon died after a leaf's last failed claim, before its card: the next
+// pass writes the card and starts the next leaf.
+func TestDrive_CrashBeforeTheCardOfASpentLeaf(t *testing.T) {
+	e := newDriveEnv(t)
+	bad, good := e.leaf("bad", "todo"), e.leaf("good", "todo")
+	for i := range MaxAttempts {
+		_, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: bad, Cause: db.WatchmanStartDrive,
+			StartedAt: e.now().Add(-time.Duration(i+1) * time.Hour)}, MaxStartsPerDay, e.now().Add(-startWindow))
+		e.must(err)
+		require.True(t, ok)
+	}
+	e.drive()
+	e.drive()
+	e.wantLeafStarts(good)
+	assert.Equal(t, []startCard{{"parked", startFailedPrefix + unconfirmedStart}}, e.startCards())
+}
 
 func TestDrive_StartsNextSessionAfterMerge(t *testing.T) {
 	e := newDriveEnv(t)
 	done := e.leaf("first", "done")
-	e.leaf("second", "todo")
+	next := e.leaf("second", "todo")
 	e.mergeDone(done, OutcomeMerged, "PR #7 into main")
 	e.drive()
-	e.wantStarts(e.group())
-	n, err := e.db.CountWatchmanStarts(e.target, e.now().Add(-time.Hour))
+	e.wantLeafStarts(next)
+	n, err := e.db.CountWatchmanStartsUnder(e.target, e.now().Add(-time.Hour))
 	require.NoError(t, err)
 	assert.Equal(t, 1, n, "the start is claimed against the armed target's daily cap")
 	// The new session lives: the next pass starts nothing.
 	e.drive()
-	e.wantStarts(e.group())
+	e.wantLeafStarts(next)
 	assert.Empty(t, e.finishedEntries())
 }
 
@@ -295,8 +545,8 @@ func TestDrive_MergeWakesTheNextPass(t *testing.T) {
 
 // The central check (TargetLive): any live session, armed or not, on the
 // target or anywhere in its subtree.
-// Three live sessions of the goal hold the drive, wherever they are bound;
-// one on the target itself holds it alone (its session works on the group).
+// Three live sessions of the goal hold the drive, wherever they are bound: the
+// free leaf starts once one of them ends.
 func TestDrive_NoStartWhileASessionLives(t *testing.T) {
 	for name, bind := range map[string]func(e *driveEnv, leaf int64) int64{
 		"bound to the target": func(e *driveEnv, _ int64) int64 { return e.newSession(e.target) },
@@ -304,36 +554,46 @@ func TestDrive_NoStartWhileASessionLives(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newDriveEnv(t)
-			leaf := e.leaf("next", "todo")
+			taken, free := e.leaf("taken", "todo"), e.leaf("free", "todo")
+			var live int64
 			for range 3 {
-				bind(e, leaf)
+				live = bind(e, taken)
 			}
 			e.drive()
 			e.wantStarts()
+			e.finishSession(live)
+			_, err := e.db.Exec(`UPDATE targets SET status = 'in_progress' WHERE id = ?`, taken)
+			e.must(err)
+			e.drive()
+			e.wantLeafStarts(free)
 		})
 	}
-	t.Run("one on the target", func(t *testing.T) {
+	t.Run("one on the target takes one place", func(t *testing.T) {
 		e := newDriveEnv(t)
-		e.leaf("next", "todo")
-		on := e.newSession(e.target)
-		e.drive()
-		e.wantStarts()
-		e.finishSession(on)
-		e.drive()
-		e.wantStarts(e.group())
+		a, b := e.leaf("a", "todo"), e.leaf("b", "todo")
+		e.leaf("c", "todo")
+		e.newSession(e.target)
+		for range 3 {
+			e.drive()
+		}
+		e.wantLeafStarts(a, b)
 	})
 	t.Run("two on a leaf leave a place", func(t *testing.T) {
 		e := newDriveEnv(t)
-		leaf := e.leaf("next", "todo")
-		e.newSession(leaf)
-		e.newSession(leaf)
+		taken, leaf := e.leaf("taken", "todo"), e.leaf("next", "todo")
+		e.leaf("last", "todo")
+		e.newSession(taken)
+		e.newSession(taken)
 		e.drive()
 		e.drive()
-		e.wantStarts(e.group())
+		e.wantLeafStarts(leaf)
 	})
 	t.Run("an exited run is not live", func(t *testing.T) {
 		e := newDriveEnv(t)
-		e.leaf("next", "todo")
+		// Three places taken, one of them by a run that is gone.
+		leaf := e.leaf("next", "todo")
+		e.newSession(e.target)
+		e.newSession(e.target)
 		dead := e.newSession(e.target)
 		e.port.mu.Lock()
 		delete(e.port.live, dead) // the host no longer holds its run
@@ -343,7 +603,7 @@ func TestDrive_NoStartWhileASessionLives(t *testing.T) {
 			e.now().Add(-time.Hour).UTC().Format(time.RFC3339), dead)
 		e.must(err)
 		e.drive()
-		e.wantStarts(e.group())
+		e.wantLeafStarts(leaf)
 	})
 }
 
@@ -358,30 +618,29 @@ func TestDrive_NoStartWhileMergePending(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newDriveEnv(t)
-			leaf := e.leaf("next", "todo")
-			e.newSession(leaf) // below the limit: only the wait holds the drive
-			e.newSession(leaf)
+			leaf := e.leaf("next", "todo") // free but for the wait
+			e.newSession(e.target)         // below the limit: only the wait holds the leaf
 			id := e.mergeDone(leaf, "", "")
 			_, err := e.db.Exec(state, id)
 			e.must(err)
 			e.drive()
 			e.wantStarts()
-			// Once it is settled, the next pass starts the next session.
+			// Once it is settled, the next pass starts the leaf's session.
 			_, err = e.db.Exec(`UPDATE watchman_items SET kind = 'merge', ref_kind = 'round', state = 'done', outcome = 'merged', error = '' WHERE id = ?`, id)
 			e.must(err)
 			e.drive()
-			e.wantStarts(e.group())
+			e.wantLeafStarts(leaf)
 		})
 	}
 }
 
 // A handover parked for the owner — whoever answered its ask since — or
 // whose next session failed to start, is the owner's: the drive starts
-// nothing over it until he marks it done (or, for a failed start, a real
+// nothing on its leaf until he marks it done (or, for a failed start, a real
 // agent session was started since).
 func TestDrive_ParkedHandoverBlocks(t *testing.T) {
-	handover := func(e *driveEnv, outcome, errText string) int64 {
-		id, _, err := queueItemAt(e.db, db.WatchmanItem{WorkbenchID: e.wb, SessionID: e.session, TargetID: e.target, Kind: "handover", RefKind: "ask", RefID: 99}, e.now())
+	handover := func(e *driveEnv, leaf int64, outcome, errText string) int64 {
+		id, _, err := queueItemAt(e.db, db.WatchmanItem{WorkbenchID: e.wb, SessionID: e.session, TargetID: leaf, Kind: "handover", RefKind: "ask", RefID: 99}, e.now())
 		e.must(err)
 		_, err = e.db.Exec(`UPDATE watchman_items SET state = 'done', outcome = ?, error = ?, decided_at = ? WHERE id = ?`, outcome, errText,
 			e.now().UTC().Add(time.Minute).Format(time.RFC3339), id)
@@ -394,13 +653,13 @@ func TestDrive_ParkedHandoverBlocks(t *testing.T) {
 	}
 	t.Run("parked (its ask answered by the twin)", func(t *testing.T) {
 		e := newDriveEnv(t)
-		e.leaf("next", "todo")
-		id := handover(e, OutcomeParked, "")
+		leaf := e.leaf("next", "todo")
+		id := handover(e, leaf, OutcomeParked, "")
 		e.drive()
 		e.wantStarts()
 		markDone(e, id)
 		e.drive()
-		e.wantStarts(e.group())
+		e.wantLeafStarts(leaf)
 	})
 	for name, errText := range map[string]string{
 		"start failed":     startFailedPrefix + "the host is gone",
@@ -408,15 +667,15 @@ func TestDrive_ParkedHandoverBlocks(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newDriveEnv(t)
-			e.leaf("next", "todo")
-			handover(e, OutcomeAnswered, errText)
+			leaf := e.leaf("next", "todo")
+			handover(e, leaf, OutcomeAnswered, errText)
 			e.drive()
 			e.wantStarts()
 			later := e.now().UTC().Add(time.Hour).Format(time.RFC3339)
 			// A failed launch's leftover row (the agent never reported) is no
 			// replacement.
 			res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id, created_at, finished_at)
-				VALUES (?, 'claude', 'Failed', '/tmp/acme', 'uuid', ?, ?, ?)`, e.wb, e.target, later, later)
+				VALUES (?, 'claude', 'Failed', '/tmp/acme', 'uuid', ?, ?, ?)`, e.wb, leaf, later, later)
 			e.must(err)
 			leftover, _ := res.LastInsertId()
 			e.drive()
@@ -425,18 +684,18 @@ func TestDrive_ParkedHandoverBlocks(t *testing.T) {
 			_, err = e.db.Exec(`UPDATE terminal_sessions SET agent_state_at = ? WHERE id = ?`, db.AgentStateStamp(e.now()), leftover)
 			e.must(err)
 			e.drive()
-			e.wantStarts(e.group())
+			e.wantLeafStarts(leaf)
 		})
 	}
 	t.Run("start failed, marked done", func(t *testing.T) {
 		e := newDriveEnv(t)
-		e.leaf("next", "todo")
-		id := handover(e, OutcomeAnswered, startFailedPrefix+"x")
+		leaf := e.leaf("next", "todo")
+		id := handover(e, leaf, OutcomeAnswered, startFailedPrefix+"x")
 		e.drive()
 		e.wantStarts()
 		markDone(e, id)
 		e.drive()
-		e.wantStarts(e.group())
+		e.wantLeafStarts(leaf)
 	})
 }
 
@@ -444,11 +703,12 @@ func TestDrive_ParkedHandoverBlocks(t *testing.T) {
 // replaced: the same plugin would most likely fail again, up to the day's cap.
 // The owner's restart, once it reported, or his Mark done lets the drive on.
 func TestDrive_SilentPluginStopIsNotRestarted(t *testing.T) {
-	stopped := func(t *testing.T) (e *driveEnv, session int64) {
+	// The stopped session keeps its leaf; next is free and waits for the hold.
+	stopped := func(t *testing.T) (e *driveEnv, session, leaf, next int64) {
 		e = newDriveEnv(t)
-		e.leaf("next", "todo")
+		leaf, next = e.leaf("first", "todo"), e.leaf("next", "todo")
 		e.drive()
-		e.wantStarts(e.group())
+		e.wantLeafStarts(leaf)
 		e.must(e.db.QueryRow(`SELECT MAX(id) FROM terminal_sessions`).Scan(&session))
 		_, err := e.db.Exec(`UPDATE terminal_sessions SET kind = 'opencode', agent_state = NULL, agent_state_at = NULL WHERE id = ?`, session)
 		e.must(err)
@@ -464,35 +724,35 @@ func TestDrive_SilentPluginStopIsNotRestarted(t *testing.T) {
 			e.advance(time.Hour)
 			e.drive()
 		}
-		e.wantStarts(e.group())
-		return e, session
+		e.wantLeafStarts(leaf)
+		return e, session, leaf, next
 	}
 	t.Run("restarted by the owner", func(t *testing.T) {
-		e, session := stopped(t)
+		e, session, leaf, next := stopped(t)
 		e.must(e.db.StartHookPluginRun(session, "uuid", e.now()))
 		e.drive()
-		e.wantStarts(e.group())
+		e.wantLeafStarts(leaf)
 		e.must(e.db.RecordHookPluginHeartbeat(session, e.wb, "uuid", e.now(), ""))
 		e.drive()
-		e.wantStarts(e.group(), e.group())
+		e.wantLeafStarts(leaf, next)
 	})
 	t.Run("marked done", func(t *testing.T) {
-		e, session := stopped(t)
+		e, session, leaf, next := stopped(t)
 		_, err := e.db.Exec(`UPDATE watchman_items SET owner_done_at = ? WHERE session_id = ?`, e.now().UTC().Format(time.RFC3339), session)
 		e.must(err)
 		e.drive()
-		e.wantStarts(e.group(), e.group())
+		e.wantLeafStarts(leaf, next)
 	})
 	t.Run("handed over anew", func(t *testing.T) {
-		e, session := stopped(t)
+		e, session, leaf, _ := stopped(t)
 		e.finishSession(session) // while it is open, the hand-over is refused (watchmangoal.TargetEnforced)
 		e.disarmTarget()
 		e.armTarget(e.target)
 		e.drive()
-		e.wantStarts(e.group(), e.group())
+		e.wantLeafStarts(leaf, leaf)
 	})
 	t.Run("the target is still finished", func(t *testing.T) {
-		e, _ := stopped(t)
+		e, _, leaf, _ := stopped(t)
 		_, err := e.db.Exec(`UPDATE targets SET status = 'done' WHERE parent_id = ?`, e.target)
 		e.must(err)
 		e.mergeDone(e.leaf("landed", "done"), OutcomeMerged, "PR #7 into main")
@@ -500,11 +760,11 @@ func TestDrive_SilentPluginStopIsNotRestarted(t *testing.T) {
 		e.must(err)
 		require.True(t, held)
 		e.drive()
-		e.wantStarts(e.group())
+		e.wantLeafStarts(leaf)
 		e.wantFinished("PR #7")
 	})
 	t.Run("the umbrella still gets its session", func(t *testing.T) {
-		e, _ := stopped(t)
+		e, _, leaf, _ := stopped(t)
 		_, err := e.db.Exec(`UPDATE targets SET status = 'done' WHERE parent_id = ?`, e.target)
 		e.must(err)
 		e.umbrella()
@@ -512,7 +772,7 @@ func TestDrive_SilentPluginStopIsNotRestarted(t *testing.T) {
 		e.must(err)
 		require.True(t, held)
 		e.drive()
-		e.wantStarts(e.group(), umbrellaBrief(e.target, "feature/x", "main"))
+		assert.Equal(t, []startCall{e.leafStart(leaf), {e.wb, e.target, umbrellaBrief(e.target, "feature/x", "main")}}, e.starts())
 	})
 }
 
@@ -554,7 +814,8 @@ func TestDrive_HandoverErrorsMatchTheTwin(t *testing.T) {
 }
 
 // Nested armed targets: the outermost one drives its whole subtree, once,
-// whichever was armed first.
+// whichever was armed first, and its own parallel_sessions is the only limit:
+// its two sessions elsewhere leave one place, not three, under the inner one.
 func TestDrive_NestedArmedTargetsDriveOnce(t *testing.T) {
 	for _, innerFirst := range []bool{true, false} {
 		t.Run(fmt.Sprintf("inner armed first=%v", innerFirst), func(t *testing.T) {
@@ -562,7 +823,10 @@ func TestDrive_NestedArmedTargetsDriveOnce(t *testing.T) {
 			e.disarmTarget()
 			inner := e.leafUnder(e.target, "inner group", "todo")
 			task := e.leafUnder(inner, "task", "todo")
-			e.newSession(task) // below the limit: one session more fits twice
+			e.leafUnder(inner, "second task", "todo")
+			outside := e.leaf("outside the inner group", "in_progress")
+			e.newSession(outside)
+			e.newSession(outside)
 			if innerFirst {
 				e.armTarget(inner)
 				e.armTarget(e.target)
@@ -572,9 +836,116 @@ func TestDrive_NestedArmedTargetsDriveOnce(t *testing.T) {
 			}
 			e.drive()
 			e.drive()
-			e.wantStarts(e.group())
+			e.wantLeafStarts(task)
 		})
 	}
+}
+
+// The daily cap of a nested armed target holds only the leaves under it: the
+// outer goal, with a budget of its own, goes on with its next leaf, one a pass,
+// and the cap has its one card.
+func TestDrive_NestedCapLetsTheOuterGoalGoOn(t *testing.T) {
+	e := newDriveEnv(t)
+	inner := e.leaf("inner group", "todo")
+	e.armTarget(inner)
+	capped := e.leafUnder(inner, "capped", "todo")
+	e.leafUnder(inner, "capped too", "todo")
+	a, b := e.leaf("a", "todo"), e.leaf("b", "todo")
+	for range MaxStartsPerDay {
+		_, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: capped, RootID: inner,
+			Cause: db.WatchmanStartRestart, StartedAt: e.now().Add(-time.Hour)}, MaxStartsPerDay, e.now().Add(-startWindow))
+		e.must(err)
+		require.True(t, ok)
+	}
+	e.drive()
+	e.wantLeafStarts(a)
+	e.drive()
+	e.wantLeafStarts(a, b)
+	var cards int
+	e.must(e.db.QueryRow(`SELECT COUNT(*) FROM watchman_items WHERE kind = 'drive' AND category = ?`, db.WatchmanCardCap).Scan(&cards))
+	assert.Equal(t, 1, cards)
+}
+
+// The daemon died between the row of a leaf's session and its launch: the
+// row names no run, so once its claim is no longer in flight the leaf is
+// started again, by the retry rule. A run the session host still holds, or a
+// host that cannot say, keeps the leaf; the other leaves go on meanwhile.
+func TestDrive_LostLaunchIsStartedAgain(t *testing.T) {
+	lost := func(t *testing.T) (e *driveEnv, session, leaf, other int64) {
+		e = newDriveEnv(t)
+		leaf, other = e.leaf("lost", "todo"), e.leaf("other", "todo")
+		session = e.newSession(leaf)
+		_, err := e.db.Exec(`UPDATE terminal_sessions SET agent_state = NULL, agent_state_at = NULL WHERE id = ?`, session)
+		e.must(err)
+		_, err = e.db.Exec(`INSERT INTO watchman_starts (target_id, cause, started_at, ok, failed, session_id) VALUES (?, ?, ?, 0, 0, ?)`,
+			leaf, db.WatchmanStartDrive, e.now().UTC().Format(time.RFC3339), session)
+		e.must(err)
+		return e, session, leaf, other
+	}
+	setLive := func(e *driveEnv, session int64, live bool) {
+		e.port.mu.Lock()
+		defer e.port.mu.Unlock()
+		if live {
+			e.port.live[session] = true
+		} else {
+			delete(e.port.live, session)
+		}
+	}
+	t.Run("no run", func(t *testing.T) {
+		e, session, leaf, other := lost(t)
+		setLive(e, session, false)
+		e.drive()
+		e.wantLeafStarts(other)
+		e.advance(db.WatchmanStartInFlight)
+		e.drive()
+		e.wantLeafStarts(other, leaf)
+		e.advance(db.WatchmanStartInFlight)
+		e.drive()
+		e.wantLeafStarts(other, leaf) // its new session keeps it
+	})
+	t.Run("a live run", func(t *testing.T) {
+		e, session, leaf, other := lost(t)
+		e.advance(db.WatchmanStartInFlight)
+		e.drive()
+		e.drive()
+		e.wantLeafStarts(other)
+		setLive(e, session, false)
+		e.drive()
+		e.wantLeafStarts(other, leaf)
+	})
+	t.Run("the host cannot say", func(t *testing.T) {
+		e, session, _, other := lost(t)
+		read := e.twin.d.Live
+		e.twin.d.Live = func(ctx context.Context, id int64) (askanswer.LiveRun, bool, error) {
+			if id == session {
+				return askanswer.LiveRun{}, false, errors.New("the host is gone")
+			}
+			return read(ctx, id)
+		}
+		// The room is counted by another reader; here only the leaf's own.
+		e.twin.d.LiveForTarget = func(context.Context, int64, int64) ([]int64, error) { return nil, nil }
+		e.advance(db.WatchmanStartInFlight)
+		e.drive()
+		e.drive()
+		e.wantLeafStarts(other)
+	})
+}
+
+// A session on a group works the group's leaves, so the drive starts none of
+// them beside it; the leaf outside the group starts, and the group's once
+// that session finished.
+func TestDrive_GroupSessionKeepsItsLeaves(t *testing.T) {
+	e := newDriveEnv(t)
+	group := e.leaf("group", "todo")
+	first := e.leafUnder(group, "first", "todo")
+	outside := e.leaf("outside", "todo")
+	session := e.newSession(group)
+	e.drive()
+	e.drive()
+	e.wantLeafStarts(outside)
+	e.finishSession(session)
+	e.drive()
+	e.wantLeafStarts(outside, first)
 }
 
 func TestDrive_CapReachedParksOnceNoStart(t *testing.T) {
@@ -604,16 +975,16 @@ func TestDrive_CapReachedParksOnceNoStart(t *testing.T) {
 
 func TestDrive_StartFailsRetriesAfterTheRetryRule(t *testing.T) {
 	e := newDriveEnv(t)
-	e.leaf("next", "todo")
+	leaf := e.leaf("next", "todo")
 	e.startErr = errors.New("the host is gone")
 	e.drive()
-	e.wantStarts(e.group())
+	e.wantLeafStarts(leaf)
 	e.drive() // within StartRetryAfter: no second try
-	e.wantStarts(e.group())
+	e.wantLeafStarts(leaf)
 	e.startErr = nil
 	e.advance(StartRetryAfter)
 	e.drive()
-	e.wantStarts(e.group(), e.group())
+	e.wantLeafStarts(leaf, leaf)
 }
 
 func TestDrive_UmbrellaFinalMergeQueuedOnApprovedHead(t *testing.T) {
@@ -1002,26 +1373,27 @@ func TestDrive_DefaultBranchReadThrottled(t *testing.T) {
 func TestDrive_RestartSafe(t *testing.T) {
 	e := newDriveEnv(t)
 	done := e.leaf("first", "done")
-	e.leaf("second", "todo")
+	leaf := e.leaf("second", "todo")
 	e.mergeDone(done, OutcomeMerged, "PR #7 into main") // merged, then the daemon died
 	restarted := NewTwin(e.twin.d)
 	restarted.Drive(context.Background())
 	restarted.Drive(context.Background())
-	e.wantStarts(e.group())
+	e.wantLeafStarts(leaf)
 	again := NewTwin(e.twin.d) // restarted once more
 	again.Drive(context.Background())
-	e.wantStarts(e.group())
+	e.wantLeafStarts(leaf)
 }
 
 // Two passes at once (a second pass while the first one's start runs):
 // one start.
 func TestDrive_TwoPassesAtOnceStartOnce(t *testing.T) {
 	e := newDriveEnv(t)
-	e.newSession(e.leaf("next", "todo")) // below the limit: one session more fits twice
+	leaf := e.leaf("next", "todo")
+	e.leaf("last", "todo") // below the limit: the second pass has a leaf and a place too
 	var once sync.Once
 	e.onStart = func() { once.Do(e.drive) }
 	e.drive()
-	e.wantStarts(e.group())
+	e.wantLeafStarts(leaf)
 }
 
 // Taken back between the drive's reads and its write: nothing is queued
