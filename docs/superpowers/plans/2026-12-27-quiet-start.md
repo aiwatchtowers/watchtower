@@ -60,7 +60,7 @@ Numbers 26–69 are not used; Task 9 was given 70 and up.
 
 70. **`Snapshot` asks the database, it does not hold the table.** `Load` reads `T` only; `Seen` is one primary-key read. The table has a row for every stored mail, event, issue and comment, and a pass has few candidates. `Load` runs after the detector's own read, so a fresh start committed in between is noticed.
 71. **`freshstart` owns the refs.** Task 10 writes rows with the same helpers and SQL expressions the detectors look them up with: mail `<id>` (Gmail) and `<uidvalidity>:<folder>:<uid>` (IMAP); event `calendar_events.id`; issue the Jira key and the Linear issue id; comment the comment id.
-72. **The Slack stamp** (spec C71) is one more condition in `Orchestrator.stampSyncedAt`: the watermark is read once at the start of a run; 0 (never set, or reset by a wipe) changes nothing, and a backfill still stamps the post time. `BackfillMentions` therefore skips a row only when its storing time is known (not equal to the post time) and before `T`, or is 0.
+72. **The Slack stamp** (spec C71) is one more condition in `Orchestrator.stampSyncedAt`: the watermark is read once at the start of a run and kept in `searchResume` beside `startedAt`, so a resumed window uses the first run's; 0 (never set, or reset by a wipe) changes nothing, and a backfill still stamps the post time. `BackfillMentions` therefore skips a row only when its storing time is known (not equal to the post time) and before `T`, or is 0.
 73. **A kept event's row moves to account 0** by an `INSERT OR IGNORE … SELECT` before the account's rows are deleted: a chunked step in the Google purge, one statement in `DeleteGoogleAccount`.
 
 ## Review Focus
@@ -690,7 +690,7 @@ func EventAccount(calendarID string, accountID *int64) (source string, account i
 | ICS event without LAST-MODIFIED whose DTSTAMP changes on each export | none |
 | owner's email unknown at `T`, known later | none |
 
-Also `TestEventVersion_SameMomentOtherZone`, `TestEventVersion_AllDayIgnoresZone`, `TestSlack_TheSecondOfTStillArrives`, `TestBackfill_SkipsAndSaysHowMany`, `TestSnapshot_NoFreshStart` (nothing is ever seen), `TestEventAccount` (`caldav:7`, `ics:9`, a Google calendar, a calendar with no account → 0), `TestSeen_UsesThePrimaryKey` (query plan), `TestSeen_ReadErrorKeepsTheWatermark` (each detector), `TestBackfill_LoadedHistoryIsNotSkipped`, `TestStampSyncedAt_PostedAfterTheWatermark` (a new test; the present ones stay as they are) and `TestPurge02_KeptEventStaysSeen`.
+Also `TestEventVersion_SameMomentOtherZone`, `TestEventVersion_AllDayIgnoresZone`, `TestSlack_TheSecondOfTStillArrives`, `TestBackfill_SkipsAndSaysHowMany`, `TestSnapshot_NoFreshStart` (nothing is ever seen), `TestEventAccount` (`caldav:7`, `ics:9`, a Google calendar, a calendar with no account → 0), `TestSeen_UsesThePrimaryKey` (query plan), `TestSeen_ReadErrorKeepsTheWatermark` (each detector), `TestBackfill_LoadedHistoryIsNotSkipped`, `TestStampSyncedAt_PostedAfterTheWatermark`, `TestSearchResume_KeepsTheWindowsWatermark` (new tests; the present ones stay as they are) and `TestPurge02_KeptEventStaysSeen`.
 
 - [ ] **Step 2:** Run `go test ./internal/freshstart/ ./internal/inbox/ -run 'FreshStart|EventVersion|Snapshot|EventAccount|Backfill|TheSecond'`. Expected: FAIL.
 - [ ] **Step 3:** Implement. Until T10 the tests write the snapshot rows by hand.
