@@ -43,7 +43,7 @@ The card shows at most three lines, each with its reason and one button. They co
 
 With no lines it says "Nothing of yours is urgent today", or "Nothing is due today." and how many in your Inbox wait for you. It says neither when it cannot be sure, for example when Watchtower does not know who you are on a connected account.
 
-**What else happened** opens and closes the full brief and plan. It starts open when something important is only there.
+**What else happened** opens and closes the full brief and plan. It opens by itself when something important is only there.
 
 The iPhone shows the same lines. There **Open** on a target shows its details in place; you change the target on the Mac.
 
@@ -86,7 +86,7 @@ since: 0.24.0
 action: nav:automations
 -->
 
-- In the Inbox, open the root's **Morning brief** entry for today, or **History** on its card for an earlier day. A briefing notification, Home's **Briefing** link and **Whole brief ›** on Home open it too.
+- In the Inbox, open the root's **Morning brief** entry for today, or **History** on its card for an earlier day. A briefing notification and Home's **Briefing** link open it too; Home's **Whole brief ›** opens it in full.
 - Press a line's button to act on it. Press **What else happened** for the full brief and the day's plan.
 - In the full brief, click an item to jump to its track, digest, target or person. Items that suggest new work show **Make a Task**, which creates the target and opens it. While the item's source is ticked in Settings → AI → **On This Mac Only**, the target names the sender and the channel but does not quote the message.
 - The card's header has **Discuss in Chat**.

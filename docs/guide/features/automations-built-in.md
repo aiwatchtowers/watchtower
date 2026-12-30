@@ -10,7 +10,7 @@ Your morning read, your tracks, your ideas and your reaction commands used to ha
 <!-- learn
 id: builtin-morning-brief
 title: Get a morning brief and day plan
-text: The **Morning brief** built-in writes your briefing and day plan each morning onto the Inbox's **Your day** card.
+text: The **Morning brief** built-in writes your briefing and day plan each morning onto the Inbox's **Morning brief** card.
 area: automations
 level: basics
 kind: feature

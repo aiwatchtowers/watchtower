@@ -27,14 +27,14 @@ Every sync cycle after that, calendar events are synced into today's plan and co
 
 ### Find the plan
 
-In the Inbox, today's plan is on the **Morning brief** entry in the root, earlier days under **History** on its card; Home's **Day plan** link opens today's. The plan lists all-day events, then time blocks in time order ("09:00–09:30"), then the backlog, with "3/5" done in the **Plan** header.
+In the Inbox, open the **Morning brief** entry in the root and press **What else happened**: the plan is there, above the full brief. Earlier days are under **History** on the card. Home's **Day plan** link opens today's plan at once. The plan lists all-day events, then time blocks in time order ("09:00–09:30"), then the backlog, with "3/5" done in the **Plan** header.
 
 ### Work the plan
 
 <!-- learn
 id: dayplan-work
 title: Tick off today's plan
-text: Click an item's circle on today's **Your day** card to mark it done; the **Plan** header counts progress.
+text: Click an item's circle on today's plan to mark it done; the **Plan** header counts progress.
 area: planning
 level: basics
 kind: feature
