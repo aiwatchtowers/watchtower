@@ -64,7 +64,8 @@ final class InboxSetupViewModel {
     private(set) var saveError: String?
     private(set) var changedLine: String?
     /// A save of the first setup was refused, since the setup is another one by
-    /// now, and none has worked after it. Outlives `changedLine`, which goes with the next press.
+    /// now, and none has worked after it. Outlives `changedLine`, which goes
+    /// with the next press.
     private(set) var wasRefused = false
     /// A save's failure or refusal that no screen has shown yet.
     private(set) var hasNews = false
@@ -540,7 +541,7 @@ final class InboxSetupViewModel {
         draftError = nil
         land()
         if let failure { screen = .unreadable(failure) }
-        changedLine = "The rules changed meanwhile. Look again."
+        changedLine = InboxSetupRules.changedLine
         hasNews = true
         if place == .first { wasRefused = true }
     }
@@ -579,8 +580,9 @@ final class InboxSetupViewModel {
     }
 
     /// A save landed. What it was pressed with is done, so the row goes; what
-    /// the owner changed since stays in it. Only the owner changes `marks`, and `wordsAreSaved` ends only with the
-    /// owner's edit, so a read during the save does not count as a change.
+    /// the owner changed since stays in it. Only the owner changes `marks`, and
+    /// `wordsAreSaved` ends only with the owner's edit, so a read during the
+    /// save does not count as a change.
     private func forgetKept(words sent: String, marks pressed: [InboxSetupMark: Bool]) {
         let changed = marks.filter { pressed[$0.key] != $0.value }
         let hasDropped = changed.count < marks.count

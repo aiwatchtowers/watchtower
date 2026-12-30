@@ -82,7 +82,7 @@ struct InboxLearnedRulesView: View {
 
     private func inboxRow(_ rule: InboxRule) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: Spacing.medium) {
-            Text(rule.action == "fold" ? "Folded" : "On top").fontWeight(.semibold)
+            Text(InboxSetupRules.actionTitle(rule)).fontWeight(.semibold)
             VStack(alignment: .leading, spacing: Spacing.tight) {
                 Text(rule.label)
                 if rule.unreadable { Text(InboxSetupCheckView.unreadableRule) }

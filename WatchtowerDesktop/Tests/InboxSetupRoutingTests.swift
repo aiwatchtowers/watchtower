@@ -30,7 +30,7 @@ final class InboxSetupRoutingTests: XCTestCase {
     // MARK: - Which screen
 
     /// Every way into the Inbox, from another tab and with the setup already
-    /// on the screen. Only the menu opens the Inbox by itself.
+    /// on the screen. Only the menu and a bare link open the Inbox by itself.
     func testOnlyAPlainOpenShowsTheSetup() async {
         typealias Way = (name: String, shows: Bool, go: @MainActor (AppState) async -> Void)
         let line = BriefLine(

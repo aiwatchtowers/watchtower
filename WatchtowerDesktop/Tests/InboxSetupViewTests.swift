@@ -385,38 +385,38 @@ final class InboxSetupViewTests: XCTestCase {
 
     // MARK: - The screens
 
-    /// What each screen says and offers, besides its title.
+    /// What each screen says and offers, besides its title; the guesses are the
+    /// words' screens'.
     func testEachScreenOffersItsOwnButtons() async throws {
         let first = ["Set Up Inbox", "Just show what waits for me"]
         let check = ["Looks Right", "Edit My Words"]
-        let expected: [(Sample.Screen, line: String?, buttons: [String])] = [
-            (.empty, nil, first), (.words, nil, first),
-            (.long, "Your words are too long: 4,000 characters at most", first),
-            (.drafting, "Making your rules…", ["Cancel"]),
+        let expected: [(Sample.Screen, line: String?, buttons: [String], hasGuesses: Bool)] = [
+            (.empty, nil, first, true), (.words, nil, first, true),
+            (.long, "Your words are too long: 4,000 characters at most", first, true),
+            (.drafting, "Making your rules…", ["Cancel"], true),
             (.failed, "No answer from the AI in 90 seconds. Your words are kept, and nothing is saved yet.",
-             ["Try Again", "Save My Guesses", "Just show what waits for me"]),
-            (.check, InboxSetupSample.wish, check),
-            (.checkEmpty, "No rules. The Inbox shows everything as it is.", check),
-            (.checkMany, "Up to 20 rules. Remove 2 to go on", check),
-            (.checkUnreadable, "This rule can't be read and does nothing", check),
-            (.checkChanged, "The rules changed meanwhile. Look again.", check),
-            (.checkWordsChanged, "Your words changed after this list was made. Edit My Words and Set Up Inbox to use them.", check),
-            (.checkSaveFailed, Sample.down, ["Try Again", "Edit My Words"]),
-            (.skipFailed, "Couldn't save: \(Sample.down)", first),
-            (.wordsChanged, "The rules changed meanwhile. Look again.", ["Set Up Inbox"]),
-            (.unreadable, "Watchtower sent an answer this app can't read.", ["Try Again"]),
-            (.damaged, "Your unsaved words are damaged and can't be shown.", ["Start Over"]),
-            (.unsaved, "Not saved yet: \(Sample.down)", first)
+             ["Try Again", "Save My Guesses", "Just show what waits for me"], true),
+            (.check, InboxSetupSample.wish, check, false),
+            (.checkEmpty, "No rules. The Inbox shows everything as it is.", check, false),
+            (.checkMany, "Up to 20 rules. Remove 2 to go on", check, false),
+            (.checkUnreadable, "This rule can't be read and does nothing", check, false),
+            (.checkChanged, "The rules changed meanwhile. Look again.", check, false),
+            (.checkWordsChanged, "Your words changed after this list was made. Edit My Words and Set Up Inbox to use them.", check, false),
+            (.checkSaveFailed, Sample.down, ["Try Again", "Edit My Words"], false),
+            (.skipFailed, "Couldn't save: \(Sample.down)", first, true),
+            (.wordsChanged, "The rules changed meanwhile. Look again.", ["Set Up Inbox"], true),
+            (.unreadable, "Watchtower sent an answer this app can't read.", ["Try Again"], false),
+            (.damaged, "Your unsaved words are damaged and can't be shown.", ["Start Over"], false),
+            (.unsaved, "Not saved yet: \(Sample.down)", first, true)
         ]
-        for (screen, line, buttons) in expected {
+        for (screen, line, buttons, hasGuesses) in expected {
             let sut = InboxSetupView(model: try await Sample.on(screen).model, place: .first)
             let shown = try texts(sut)
             if let line { XCTAssertTrue(shown.contains(line), "\(screen): \(shown)") }
             let all = ["Set Up Inbox", "Try Again", "Save My Guesses", "Just show what waits for me", "Cancel", "Looks Right",
                        "Edit My Words", "Start Over"]
             XCTAssertEqual(all.filter(shown.contains), all.filter(buttons.contains), "\(screen)")
-            XCTAssertEqual(shown.contains("From your last 14 days. Is this important?"),
-                           [.words, .drafting].contains(try model(screen: screen, shown)), "\(screen)")
+            XCTAssertEqual(shown.contains("From your last 14 days. Is this important?"), hasGuesses, "\(screen)")
         }
         let tune = InboxSetupView(model: try await Sample.on(.words).model, place: .tune)
         XCTAssertFalse(try texts(tune).contains("Just show what waits for me"))
@@ -513,12 +513,6 @@ final class InboxSetupViewTests: XCTestCase {
     }
 
     // MARK: - Helpers
-
-    /// Of the screens above, the ones that show the guesses: the words'.
-    private func model(screen: Sample.Screen, _ shown: [String]) throws -> InboxSetupViewModel.Screen {
-        guard shown.contains(InboxSetupView.question), ![.unreadable, .damaged].contains(screen) else { return .check }
-        return .words
-    }
 
     private func texts(_ view: some View) throws -> [String] {
         try view.inspect().findAll(ViewType.Text.self).map { try $0.string() }

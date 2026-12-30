@@ -19,7 +19,7 @@ final class InboxSetupCenter {
     /// then, so any way in that does not say so shows the usual Inbox.
     fileprivate(set) var openedByItself = false
     /// Counts the requests to open the setup in Tune.
-    var tuneRequests = 0
+    fileprivate(set) var tuneRequests = 0
     /// The request the Inbox tab has followed.
     @ObservationIgnored private var tuneRequestTaken = 0
     /// The models before this one, still writing their last words.

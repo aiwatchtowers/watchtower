@@ -99,7 +99,7 @@ struct InboxSetupCheckView: View {
     }
 
     private func action(_ rule: InboxRule) -> some View {
-        Text(rule.action == "fold" ? "Folded" : "On top").fontWeight(.semibold)
+        Text(InboxSetupRules.actionTitle(rule)).fontWeight(.semibold)
     }
 
     private func label(_ rule: InboxRule) -> some View {

@@ -6,6 +6,8 @@ import WatchtowerInterface
 enum InboxSetupRules {
     /// Go's `inboxrules.MaxRules`.
     static let limit = 20
+    /// Beside the list as it is now, after a save of an older one was refused.
+    static let changedLine = "The rules changed meanwhile. Look again."
 
     /// The draft's rules, then the shown ones that stay beside it: saved
     /// (they have a key), and made from Important or unreadable. A draft's
@@ -25,6 +27,11 @@ enum InboxSetupRules {
     static func same(_ a: InboxRule, _ b: InboxRule) -> Bool {
         a.action == b.action && Set(a.senders) == Set(b.senders) && Set(a.channels) == Set(b.channels)
             && Set(a.projects) == Set(b.projects) && Set(a.kinds) == Set(b.kinds)
+    }
+
+    /// The word before a rule's label.
+    static func actionTitle(_ rule: InboxRule) -> String {
+        rule.action == "fold" ? "Folded" : "On top"
     }
 
     /// nil: they fit.

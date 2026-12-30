@@ -144,7 +144,7 @@ final class InboxLearnedRulesViewModel {
                     return false
                 }
                 noteAwaitsList = true
-                inboxNote = "The rules changed meanwhile. Look again."
+                inboxNote = InboxSetupRules.changedLine
             }
             await loadInbox()
             return true
