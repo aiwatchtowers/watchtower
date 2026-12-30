@@ -144,7 +144,10 @@ A calendar granted this way fills the Meetings tab, which is always shown
 (`recordGoogleConnection`), with or without the Meetings goal; the goal
 still decides only the `briefing` feature.
 
-**Sidebar visibility.** A tab shows when its feature rule AND its source
+**Sidebar visibility.** A module's tab follows its state first (quiet start,
+[quiet-start.md](quiet-start.md)): never used, it is shown also while its feature
+is off or its source is missing, and explains itself; removed, it is hidden. For
+every other tab, and for a module in use, a tab shows when its feature rule AND its source
 rule hold (`SidebarDestination.isVisible`, `ConnectedSources`): Meetings
 has neither (always shown, #274); Statistics needs Slack or mail; Catch-Up needs any source
 (Slack, mail, Jira, Linear or a calendar). Inbox has neither rule since C1 (it

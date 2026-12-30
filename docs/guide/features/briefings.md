@@ -41,11 +41,13 @@ The card shows at most three lines, each with its reason and one button. They co
 | **Prepare** | The meeting's page with its preparation |
 | **Open** | The message or thread in the Inbox, the target in Targets, the ticket in your browser, or the workbench's board |
 
+A message, its ticket and the target made from it share one line.
+
 With no lines it says "Nothing of yours is urgent today", or "Nothing is due today." and how many in your Inbox wait for you. It says neither when it cannot be sure, for example when Watchtower does not know who you are on a connected account.
 
-**What else happened** opens and closes the full brief and plan. It opens by itself when something important is only there.
+**What else happened** opens and closes the full brief and plan. It opens by itself when something important is only there. The Mac remembers what you opened or closed until you quit the app.
 
-The iPhone shows the same lines. There **Open** on a target shows its details in place; you change the target on the Mac.
+The iPhone shows the same lines. There **Open** on a target shows its details in place; you change the target on the Mac. A line whose message or thread isn't on the phone says **Open on the Mac**, and a meeting's line can stay a little past its start, until the Mac sends the next update.
 
 ### When a day card is read
 
@@ -104,6 +106,9 @@ Before today's brief exists, today's card says "No briefings yet" and "Generated
 - **Didn't work yet — retries automatically.** The last attempt failed, with the reason in the line. After three failures it waits until tomorrow.
 - **No briefing today though the hour passed.** The sync may not have run (the Mac was off or the daemon isn't running), or there was nothing to summarise. See [Day Plan](day-plan.md) for the same gate.
 - **Make it now.** Press **Make today's brief and plan** on today's card, or **Make today's brief** when the card has only a plan or Day Plan is off. A refusal shows in red on the card.
+- **A meeting you run has no line.** It was made on a shared calendar, so the calendar is its organizer, not you.
+- **A ticket's line has no button.** The ticket has no web page to open.
+- **A ticket in the lines isn't yours.** The brief judged that it needs your attention; tickets added only because they are due are always yours.
 
 No briefing today? See [No briefing or day plan today](../troubleshooting/no-briefing-or-day-plan.md).
 

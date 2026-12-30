@@ -1,21 +1,19 @@
 # Home
 
-Home is the page Watchtower opens on. It shows what needs you right now and, on a new install, how far the setup has got.
+Home is the page Watchtower opens on. It shows what needs you now, how far a new install has got, and what you haven't set up yet.
 
 ## Why use it
 
-After a meeting you want one answer: what is waiting for me? Home puts what waits on you beside your day, then your agents, cards to learn from, Watchman and the numbers.
+After a meeting you want one answer: what is waiting for me? Home puts that beside your day, with your agents and the numbers below.
 
 ## How it works
 
-Home only reads what the app produced, about every 30 seconds, and the Inbox each minute. Two columns at 3 : 2 share their edges: **Waiting for you** over **Workbench** on the left, **Day** beside both on the right. Below sit **Learn Watchtower** left, **Watchman** over **Numbers** right, then a line of links.
-
-Day matches the left column's height and scrolls; other blocks fit their content. Below 900 points they stack.
+Home only reads what the app produced, about every 30 seconds, and the Inbox each minute. Two columns at 3 : 2 share their edges: **Waiting for you** over **Workbench** on the left, **Day** beside both on the right. Below sit **Not set up** across the width, **Learn Watchtower** left, **Watchman** over **Numbers** right, then a line of links. Below 900 points they stack.
 
 ### Switches you choose
 <!-- learn: none -->
 
-Three blocks have a switch in their header: **Waiting for you** (**New** / **Older**), **Day** (**Today** / **Tomorrow** / **Week**) and **Numbers** (**Today** / **Week**). They start on New, Today and Today, and this Mac remembers your pick. Home never changes a view by itself, whatever the day or hour.
+Three blocks have a switch in their header: **Waiting for you** (**New** / **Older**), **Day** (**Today** / **Tomorrow** / **Week**) and **Numbers** (**Today** / **Week**). This Mac remembers your pick; Home never changes a view by itself.
 
 ### Waiting for you
 <!-- learn
@@ -41,7 +39,7 @@ since: 0.30.3
 action: nav:home
 -->
 
-**Waiting for you** holds the Inbox's waiting rows, split at 7 days. **New · N** shows up to five rows, newest first (more when Workbench is hidden), each with one button:
+**Waiting for you** holds the Inbox's waiting rows, split at 7 days. **New · N** shows up to five rows, newest first, each with one button:
 
 - **Approve** on an approval the row can show (any other, a new automation included, reads **Review**);
 - **Done** on a due reminder;
@@ -57,7 +55,7 @@ A Slack draft names who it goes to ("→ #release-acme"). **N more new ›** ope
 
 On **Older**, **Dismiss all older than 30 days** shows while a proposal has waited that long. It reads the Inbox afresh and asks "Dismiss K proposals older than 30 days?"; **Dismiss K** rejects exactly those, one by one, and sends nothing. Reminders and messages stay.
 
-The run goes on if you leave Home. Rows decided elsewhere meanwhile are skipped; failures leave "Dismissed D of K. F couldn't be dismissed." with **Retry**.
+The run goes on if you leave Home; failures leave "Dismissed D of K. F couldn't be dismissed." with **Retry**.
 
 ### Day
 <!-- learn
@@ -75,9 +73,9 @@ changed: Daily brief became Day, with a timeline and Today, Tomorrow and Week.
 
 **Today** and **Tomorrow** draw the day's meetings on an hour timeline. Overlapping meetings sit side by side in amber; a red line marks now. All-day events share one line above; a click opens the meeting in **Meetings**.
 
-Under Today: **Urgent:** from today's brief, **Due today:**, **Overdue:**, the overlaps, and **Whole brief ›**, which opens the full brief in the [Inbox](inbox.md), marked read. Before the brief exists its time takes Urgent's place ("Brief at 8:00 AM"). Under Tomorrow: **Due tomorrow:** and the overlaps.
+Under Today: **Urgent:** from today's brief, **Due today:**, **Overdue:**, the overlaps, and **Whole brief ›**, which opens the full brief in the [Inbox](inbox.md), marked read. Before the brief exists its time takes Urgent's place ("Brief at 8:00 AM"); while it is off, turn it on in Automations → **Built in**. Under Tomorrow: **Due tomorrow:** and the overlaps.
 
-**Week** lists Monday to Sunday with each day's meetings, overlaps and span; click a day to open its timeline in place. A day without meetings says "No meetings" and the next one within 14 days. A failed read says "Couldn't read today's plan." with **Retry**.
+**Week** lists Monday to Sunday with each day's meetings, overlaps and span; click a day to open its timeline in place. A failed read says "Couldn't read today's plan." with **Retry**.
 
 ### Workbench
 <!-- learn
@@ -94,6 +92,20 @@ action: nav:home
 The **Workbench** block sums up your agents: up to three sessions ready to check, each with **Check** for Branch review, then one line per workbench ("2 running · 1 failed · 4 asks · 3 questions, 1 review", the oldest ask's age amber after 7 days), which opens its **Waiting for you**.
 
 The last row may show **Coach suggests**, a change to your agent setup: **Accept**, **Decline** or **Open in Analytics** ([Agent coach](agent-coach.md)).
+
+### Not set up
+<!-- learn
+id: home-not-set-up
+title: Start the rest of Watchtower from Home
+text: **Not set up** on Home lists what you haven't used yet: **Try** starts a module, **Remove** puts it away.
+area: setup
+level: basics
+kind: feature
+since: next
+action: nav:home
+-->
+
+**Not set up** offers the [modules](menu.md#modules-you-havent-set-up) you have never used, in two places; **N more** unfolds the rest until you leave Home. **Try** takes the module's next step, **Remove** puts it away. With no source connected, **Connect your sources** comes first. A module **Getting ready** already names isn't repeated here.
 
 ### Learn Watchtower
 <!-- learn
@@ -114,7 +126,7 @@ The block shows three cards you haven't seen ("3 of 12 new to you"). A card's bu
 ### Watchman
 <!-- learn: none -->
 
-**Watchman** shows last night ("Night: 4 decisions · 1 unsure") and "N merges wait for you". **Journal ›** opens the [journal](watchman.md#read-the-nights-journal). A quiet night says "Quiet night, nothing to decide.", a failed read has **Retry**. **Turn On** opens **Project Setup…** for your last workbench.
+**Watchman** shows last night ("Night: 4 decisions · 1 unsure") and "N merges wait for you". **Journal ›** opens the [journal](watchman.md#read-the-nights-journal). **Turn On** opens **Project Setup…** for your last workbench. Until you first use Watchman, it is a row under **Not set up** instead.
 
 ### Numbers
 <!-- learn
@@ -151,11 +163,11 @@ When an account's data is scheduled for deletion ([Revoked access](../concepts/r
 
 On a new install a **Getting ready** zone sits above the blocks, its header counting the ready ones ("6 of 11 ready"). Each feature on and not yet ready gets a status line, such as "Preparing now" or "Within ~15 min". Finished features share one **Ready** line; a name opens it. If the background sync has stopped for 30 seconds or more, unfinished features say "Watchtower isn't running"; the banner has **Start**.
 
-While no account tells Watchtower who you are, the Inbox, Briefing and Day Plan lines say "Connect Slack, Google, Jira, Linear or an email account to get this", with **Open Connections**. A Jira site or Linear workspace that hasn't said who you are shows "Waiting for your Jira identity…" (or Linear).
+While no account tells Watchtower who you are, the Inbox, Briefing and Day Plan lines say "Connect Slack, Google, Jira, Linear or an email account to get this", with **Open Connections**.
 
 A source you haven't connected becomes a dashed row ("Connect Slack to get …", naming what it fills) with **Connect**, unless your company forbids every source behind it. A connected Jira with no board picked keeps **Choose Jira boards**, which opens **Connections** → **Jira** → **Boards**.
 
-When every feature is ready or retrying on its own, the zone shrinks to "Everything's ready" for the rest of that launch. It folds three days after it first showed, whatever still waits. An install that was already ready never sees it.
+When every feature is ready or retrying on its own, the zone shrinks to "Everything's ready" for the rest of that launch. It folds three days after it first showed, whatever still waits.
 
 ## Using it
 
@@ -165,7 +177,7 @@ When every feature is ready or retrying on its own, the zone shrinks to "Everyth
 ## When it's empty or wrong
 
 - **No Getting ready zone.** Nothing is preparing or waiting for a source, three days passed, or you hid it.
-- **A block is missing.** It has nothing to show: no sessions or asks for Workbench, every card seen for Learn Watchtower.
+- **A block is missing.** It has nothing to show: no sessions or asks for Workbench, every card seen for Learn Watchtower, every module used or removed for Not set up.
 - **A link or number is missing.** Its tab is hidden, or its feature or source is off.
 - **No meetings in Day.** Calendar isn't connected, or the events are all-day, cancelled or declined.
 - **Older rows aren't in the Inbox list.** They fold under **Older than 7 days** at the end of **Waiting for you**, on **All**.

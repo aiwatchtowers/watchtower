@@ -21,8 +21,8 @@ Most tabs are empty for the first few minutes, and each one says what will land 
 
 ## Day 1: read Home
 
-- **Try:** open **Home** and look at **Getting ready**.
-- **See:** how many features are ready, a line per feature still preparing, with a status such as "Preparing now" or "Within ~15 min", and the finished ones on a **Ready** line. Below it, the feed shows what is waiting on you.
+- **Try:** open **Home** and look at **Getting ready**, then at **Not set up**.
+- **See:** how many features are ready, a line per feature still preparing, with a status such as "Preparing now" or "Within ~15 min", and the finished ones on a **Ready** line. Below it, **Waiting for you** shows what is waiting on you, and **Not set up** offers what you haven't started: **Try** starts it, **Remove** puts it away.
 - **Needs:** nothing.
 
 Details: [Home](../features/home.md). A tab that stays empty is explained on [A tab is empty](../troubleshooting/tab-is-empty.md).
