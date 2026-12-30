@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"testing"
 	"time"
 
@@ -199,4 +200,131 @@ func TestWatchmanFixSessions_OwedRestart(t *testing.T) {
 	assert.Empty(t, got.AgentCwd)
 	a.owe(t, s, "")
 	assert.False(t, a.fixSession(t, 7, s).Restarting)
+}
+
+// The row of the drive's own start is refused when another session took the
+// target after the claim. A leaf's claim saw nobody there, so any session that
+// holds it counts; on an armed target only a main session bound since the
+// claim does, or an old one would refuse the umbrella's session for ever.
+func TestLinkWatchmanStartTx_RefusesATargetTakenSince(t *testing.T) {
+	for name, c := range map[string]struct {
+		root    bool // the armed target, else a leaf
+		cause   string
+		item    int64
+		group   bool   // the target is a leaf of a group, which the other session takes
+		nested  bool   // the group is armed itself, under the goal
+		other   string // the other session's row, set over the defaults
+		refused bool
+	}{
+		"nobody else":                       {cause: WatchmanStartDrive},
+		"the owner's on the leaf":           {cause: WatchmanStartDrive, other: `kind = 'claude'`, refused: true},
+		"rebound to the leaf, an older row": {cause: WatchmanStartDrive, other: `created_at = '2026-11-01T00:00:00Z'`, refused: true},
+		"finished":                          {cause: WatchmanStartDrive, other: `finished_at = '2026-12-01T12:00:00Z'`},
+		"a shell":                           {cause: WatchmanStartDrive, other: `kind = 'shell'`},
+		"a fix":                             {cause: WatchmanStartFix, other: `kind = 'claude'`},
+		"a hand-over's next session":        {cause: WatchmanStartDrive, item: 7, other: `kind = 'claude'`},
+		"the owner's on the group":          {cause: WatchmanStartDrive, group: true, other: `kind = 'claude'`, refused: true},
+		"the owner's on an armed group":     {cause: WatchmanStartDrive, group: true, nested: true, other: `kind = 'claude'`, refused: true},
+		"finished on the group":             {cause: WatchmanStartDrive, group: true, other: `finished_at = '2026-12-01T12:00:00Z'`},
+		"a fix under the group":             {cause: WatchmanStartFix, group: true, other: `kind = 'claude'`},
+		"the goal, taken since":             {root: true, cause: WatchmanStartDrive, other: `created_at = '2026-12-01T12:00:01Z'`, refused: true},
+		"the goal, bound since":             {root: true, cause: WatchmanStartDrive, other: `created_at = '2026-11-01T00:00:00Z', target_bound_at = '2026-12-01T12:00:01.5Z'`, refused: true},
+		"the goal, an old session":          {root: true, cause: WatchmanStartDrive, other: `created_at = '2026-11-01T00:00:00Z'`},
+		"the goal, a helper of its session": {root: true, cause: WatchmanStartDrive, other: `created_at = '2026-12-01T12:00:01Z', parent_session_id = (SELECT MIN(id) FROM terminal_sessions)`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newArmedTree(t)
+			target := a.l1
+			if c.root {
+				target = a.r
+			}
+			on := target
+			if c.group {
+				on = a.l1
+				target = SeedTestWorkbenchTarget(t, a.d, a.wb, nullID(a.l1), "leaf of the group")
+			}
+			if c.nested {
+				a.arm(t, a.l1)
+			}
+			session := func(on int64) int64 {
+				id := newTestSession(t, a.d, a.wb)
+				_, err := a.d.Exec(`UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, on, id)
+				require.NoError(t, err)
+				return id
+			}
+			session(a.other)
+			res, err := a.d.Exec(`INSERT INTO watchman_starts (target_id, cause, item_id, started_at) VALUES (?, ?, ?, ?)`, target, c.cause, c.item, wmTime(a.now))
+			require.NoError(t, err)
+			claim, err := res.LastInsertId()
+			require.NoError(t, err)
+			if c.other != "" {
+				_, err := a.d.Exec(`UPDATE terminal_sessions SET `+c.other+` WHERE id = ?`, session(on))
+				require.NoError(t, err)
+			}
+			mine := session(target)
+			ctx := WithWatchmanStartClaim(context.Background(), claim)
+			err = a.d.WithTx(func(tx *sql.Tx) error { return LinkWatchmanStartTx(ctx, tx, mine) })
+			if c.refused {
+				require.ErrorIs(t, err, ErrWatchmanStartMoved)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+// A helper's next session is refused by a sub-session on its target: the
+// caller's word that its run is gone frees the target, but not for a row the
+// caller did not see, one launched a moment ago or one owed a restart. The
+// umbrella's session (no SessionID) does not ask.
+func TestClaim_AHelpersStartWaitsForASubSession(t *testing.T) {
+	for name, c := range map[string]struct {
+		set      string // the sub-session's row, set over an old unfinished one
+		gone     bool   // the caller saw it with no live run
+		owed     bool   // its restart is owed
+		itself   bool   // it is the helper
+		umbrella bool
+		want     WatchmanClaim
+	}{
+		"live, or not seen by the look": {want: WatchmanClaimAtLimit},
+		"its run is gone":               {gone: true, want: WatchmanClaimMade},
+		"launched a moment ago":         {gone: true, set: `created_at = '2026-12-01T11:59:59Z'`, want: WatchmanClaimAtLimit},
+		"its restart is owed":           {gone: true, owed: true, want: WatchmanClaimAtLimit},
+		"finished":                      {set: `finished_at = '2026-12-01T11:00:00Z'`, want: WatchmanClaimMade},
+		"being deleted":                 {set: `delete_requested_at = '2026-12-01T11:00:00Z'`, want: WatchmanClaimMade},
+		"on another target":             {set: `target_id = (SELECT MAX(id) FROM targets)`, want: WatchmanClaimMade},
+		"the helper itself":             {itself: true, want: WatchmanClaimMade},
+		"the umbrella's session":        {umbrella: true, want: WatchmanClaimMade},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newArmedTree(t)
+			sub := driveSession(t, a.d, a.wb, a.l1)
+			_, err := a.d.Exec(`UPDATE terminal_sessions SET created_at = '2026-11-01T00:00:00Z', parent_session_id = ? WHERE id = ?`,
+				driveSession(t, a.d, a.wb, a.other), sub)
+			require.NoError(t, err)
+			SeedTestWorkbenchTarget(t, a.d, a.wb, nullID(a.r), "the last one")
+			if c.set != "" {
+				_, err := a.d.Exec(`UPDATE terminal_sessions SET `+c.set+` WHERE id = ?`, sub)
+				require.NoError(t, err)
+			}
+			if c.owed {
+				require.NoError(t, a.d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: sub, ArmedAt: a.now, ArmedBy: "cli"}))
+				a.owe(t, sub, WatchmanStallRestarting)
+			}
+			s := WatchmanStart{TargetID: a.l1, RootID: a.r, Cause: WatchmanStartDrive, StartedAt: a.now, Alone: true, SessionID: sub + 1000}
+			switch {
+			case c.itself:
+				s.SessionID = sub
+			case c.umbrella:
+				s.SessionID = 0
+			}
+			ctx := context.Background()
+			if c.gone {
+				ctx = WithWatchmanGoneSubSessions(ctx, []int64{sub})
+			}
+			_, res, err := a.d.ClaimWatchmanStartArmed(ctx, s, 30, a.since)
+			require.NoError(t, err)
+			assert.Equal(t, c.want, res)
+		})
+	}
 }

@@ -512,3 +512,26 @@ func TestWorktreeSetupIsTheHomeFoldersOnly(t *testing.T) {
 	require.NotEmpty(t, r.branch, "placed in a worktree of hub")
 	assert.NotContains(t, w.notice(id), SetupNotRunPrefix)
 }
+
+// The owner's session takes the leaf between Watchman's claim and the start's
+// row: the start is refused and writes no second session.
+func TestStartRefusesALeafTakenSinceItsWatchmanClaim(t *testing.T) {
+	w := newWorld(t)
+	now := time.Now().UTC() // the claim's stamp only; nothing waits on it
+	target := w.target("export")
+	claim, ok, err := w.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: target, Cause: db.WatchmanStartDrive, StartedAt: now},
+		1, now.Add(-time.Hour))
+	require.NoError(t, err)
+	require.True(t, ok)
+	beforeInsert = func() {
+		_, err := w.db.CreateTerminalSession(context.Background(), db.NewTerminalSession{WorkbenchID: w.wb, Kind: "codex", FolderPath: w.folder, Title: "owner's", TargetID: target})
+		require.NoError(t, err)
+	}
+	t.Cleanup(func() { beforeInsert = nil })
+	_, err = Begin(db.WithWatchmanStartClaim(context.Background(), claim), w.deps(), handlers.StartRequest{Workbench: w.wb, Target: &target})
+	require.ErrorIs(t, err, db.ErrWatchmanStartMoved)
+	assert.Equal(t, 1, w.rowCount(), "only the owner's")
+	var linked int64
+	require.NoError(t, w.db.QueryRow(`SELECT session_id FROM watchman_starts WHERE id = ?`, claim).Scan(&linked))
+	assert.Zero(t, linked)
+}

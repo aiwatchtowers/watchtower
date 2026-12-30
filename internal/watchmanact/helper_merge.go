@@ -392,7 +392,10 @@ func (t *Twin) sameRepo(ctx context.Context, a, b string) (bool, error) {
 // coveredByOther reports whether another session's approved round on branch of
 // dir's repository holds head, so its merge lands head too; settled = that
 // merge ended (merged, or a card of the owner's). own is the merge that asks
-// (ID 0 = not queued yet). An open merge counts only while it is worked.
+// (ID 0 = not queued yet). An open merge counts only while it is worked. One
+// whose checkout or history cannot be read (its folder is gone) is logged and
+// passed over: another may hold head. Only when none does is it the error.
+// Nothing is written here, so there is no race and nothing to restart.
 func (t *Twin) coveredByOther(ctx context.Context, own db.WatchmanItem, branch, dir, head string) (covered, settled bool, err error) {
 	others, err := t.d.DB.OtherRoundMerges(ctx, own.WorkbenchID, own.SessionID, branch)
 	if err != nil {
@@ -402,6 +405,7 @@ func (t *Twin) coveredByOther(ctx context.Context, own db.WatchmanItem, branch, 
 	slices.SortStableFunc(others, func(a, b db.WatchmanItem) int {
 		return cmp.Compare(openRank(a), openRank(b))
 	})
+	var unread error
 	for _, o := range others {
 		if o.State != "done" {
 			works, err := t.worksFor(ctx, own, o, head)
@@ -421,7 +425,9 @@ func (t *Twin) coveredByOther(ctx context.Context, own db.WatchmanItem, branch, 
 		}
 		same, err := t.sameRepo(ctx, round.FolderRoot, dir)
 		if err != nil {
-			return false, false, err
+			log.Printf("watchman twin: item %d: %v", o.ID, err)
+			unread = err
+			continue
 		}
 		if !same {
 			continue
@@ -429,14 +435,16 @@ func (t *Twin) coveredByOther(ctx context.Context, own db.WatchmanItem, branch, 
 		holds := o.ApprovedHead == head
 		if !holds {
 			if holds, err = IsAncestor(ctx, t.read, dir, head, o.ApprovedHead); err != nil {
-				return false, false, err
+				log.Printf("watchman twin: item %d: %v", o.ID, err)
+				unread = err
+				continue
 			}
 		}
 		if holds {
 			return true, o.State == "done", nil
 		}
 	}
-	return false, false, nil
+	return false, false, unread
 }
 
 // openRank sorts settled merges before open ones.

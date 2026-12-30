@@ -135,9 +135,11 @@ type TwinDeps struct {
 // the stall decision saw.
 var ErrRunChanged = errors.New("the session's run changed")
 
-// ErrTargetMoved is StartSessionIn's answer when the parent whose target the
-// session takes moved to another one after the start was claimed for it.
-var ErrTargetMoved = errors.New("the parent session moved to another target")
+// ErrTargetMoved is the answer of a start whose claim no longer fits when its
+// row is written: the parent whose target the session takes moved to another
+// one (StartSessionIn), or somebody's session took the target first
+// (db.LinkWatchmanStartTx). No row was written.
+var ErrTargetMoved = db.ErrWatchmanStartMoved
 
 // ErrAlreadyRuns is StartSessionIn's answer, beside the session's id, when
 // another client launched the new session's row first.

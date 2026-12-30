@@ -667,6 +667,9 @@ func WatchmanStartClaim(ctx context.Context) int64 {
 // during the launch leaves a claim that names its session. It says nothing
 // about the launch: ok or failed is recorded when it is over
 // (MarkWatchmanStartMade, FailWatchmanStart).
+//
+// It refuses with ErrWatchmanStartMoved the drive's start on a target another
+// session took after the claim (watchmanStartOvertakenTx).
 func LinkWatchmanStartTx(ctx context.Context, tx *sql.Tx, sessionID int64) error {
 	claim := WatchmanStartClaim(ctx)
 	if claim == 0 {
@@ -676,7 +679,88 @@ func LinkWatchmanStartTx(ctx context.Context, tx *sql.Tx, sessionID int64) error
 		sessionID, claim); err != nil {
 		return fmt.Errorf("linking watchman start %d to session %d: %w", claim, sessionID, err)
 	}
+	return watchmanStartOvertakenTx(ctx, tx, claim, sessionID)
+}
+
+// ErrWatchmanStartMoved refuses the row of a Watchman start whose claim no
+// longer fits; the caller rolls its insert back.
+var ErrWatchmanStartMoved = errors.New("the start's target changed after it was claimed")
+
+// watchmanStartOvertakenTx refuses the row sessionID of the drive's own start
+// (a next task, a check-in's start, the umbrella's session: cause drive, no
+// item) when another session works on its target since the claim, or on a group
+// between that target and the goal (watchmanGroupTakenOn, as the claim: that
+// session was told to work every leaf of the group). The writers
+// are the owner's or an agent's start or bind and this insert, each in a write
+// transaction: the first to commit wins. His row first: Watchman's is not
+// written, and the caller drops the claim. Watchman's first: a later bind
+// leaves both, as the owner asked for it then. A daemon that dies between the
+// claim and this row leaves the claim, which holds the target for
+// WatchmanStartInFlight as before; no second row comes of it.
+//
+// The claim of a leaf saw nobody on it, so any session that holds it now came
+// later. A target armed itself may have old ones (helpers of its session, a
+// session whose run is gone), so there only a main session bound since counts.
+// The rule is chosen for the umbrella's session. Limit: a leaf armed in its own
+// right gets it too, so a sub-session bound to it between the claim and this
+// row is not seen, and both run.
+// The other starts are not asked: a fix, a restart and a hand-over's next
+// session start beside a session on purpose, or are held by its live run.
+func watchmanStartOvertakenTx(ctx context.Context, tx *sql.Tx, claim, sessionID int64) error {
+	var target int64
+	var startedAt string
+	err := tx.QueryRowContext(ctx, `SELECT target_id, started_at FROM watchman_starts WHERE id = ? AND cause = ? AND item_id = 0`,
+		claim, WatchmanStartDrive).Scan(&target, &startedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("reading watchman start %d: %w", claim, err)
+	}
+	at, err := time.Parse(time.RFC3339, startedAt)
+	if err != nil {
+		return fmt.Errorf("parsing watchman start time %q: %w", startedAt, err)
+	}
+	var taken bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM terminal_sessions ts
+		WHERE ts.target_id = ?1 AND ts.id <> ?2 AND `+watchmanHoldsWorkSQL+` AND ts.`+NotDeletingSQL+`
+		  AND (NOT EXISTS (SELECT 1 FROM watchman_arming WHERE scope = 'target' AND ref_id = ?1)
+		    OR (ts.parent_session_id IS NULL AND substr(COALESCE(ts.target_bound_at, ts.created_at), 1, 19) >= substr(?4, 1, 19))))`,
+		target, sessionID, wmTime(at.Add(-WatchmanStartInFlight)), startedAt).Scan(&taken); err != nil {
+		return fmt.Errorf("reading the sessions on target %d: %w", target, err)
+	}
+	if !taken {
+		goal, err := watchmanOutermostArmedOn(ctx, tx, target)
+		if err != nil {
+			return err
+		}
+		if goal != 0 && goal != target { // 0: taken back since the claim
+			if taken, err = watchmanGroupTakenOn(ctx, tx, goal, target, at); err != nil {
+				return err
+			}
+		}
+	}
+	if taken {
+		return fmt.Errorf("%w: another session works on target %d or its group", ErrWatchmanStartMoved, target)
+	}
 	return nil
+}
+
+// watchmanOutermostArmedOn is the topmost armed one of targetID and its
+// ancestors, the goal whose drive covers it (WatchmanArmedTargets), read
+// through q; 0 when none is, or the ancestry loops.
+func watchmanOutermostArmedOn(ctx context.Context, q Querier, targetID int64) (goal int64, err error) {
+	for at := targetID; at != 0; {
+		near, err := watchmanArmedAncestorOn(ctx, q, at)
+		if err != nil || near == 0 {
+			return goal, err
+		}
+		goal = near
+		if err := q.QueryRowContext(ctx, `SELECT COALESCE(parent_id, 0) FROM targets WHERE id = ?`, near).Scan(&at); err != nil {
+			return 0, fmt.Errorf("reading the parent of target %d: %w", near, err)
+		}
+	}
+	return goal, nil
 }
 
 // MarkWatchmanStartMade records the session a claimed start made and ends the

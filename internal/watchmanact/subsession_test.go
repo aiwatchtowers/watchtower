@@ -1321,3 +1321,226 @@ func TestSubSession_TakesLinesAndKeepsAwake(t *testing.T) {
 	e.twin.DeliverLines(context.Background())
 	assert.Empty(t, e.port.delivered(), "taken back with its parent")
 }
+
+// A helper works on its parent's target: its "Continue" waits, no try spent,
+// while the parent's session is there, and starts one session after it. A
+// target closed meanwhile ends the wait.
+func TestSubSession_ContinueOfAHelperWaitsForItsParent(t *testing.T) {
+	for name, c := range map[string]struct {
+		restart, close bool
+		starts         int
+		left           string // the item's error in the end
+	}{
+		"the parent finished":                             {starts: 1},
+		"the parent finished, Watchman restarted between": {restart: true, starts: 1},
+		"the parent finished the target":                  {close: true, left: string(db.WatchmanOverTargetClosed)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newTwinEnv(t)
+			e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+				d := decision(HandoverContinue)
+				d.Category = "finish"
+				return d, nil
+			}
+			e.twin.d.LiveForTarget = func(ctx context.Context, target, except int64) ([]int64, error) {
+				return TargetLive(ctx, e.db, e.port.Live, target, except)
+			}
+			e.armTargetRow(e.target)
+			helper := e.addSession("claude", e.target, e.session)
+			_, err := e.db.Exec(`UPDATE terminal_sessions SET target_inherited = 1 WHERE id = ?`, helper)
+			e.must(err)
+			_, item := e.handoverOf(helper, e.target)
+			for range MaxAttempts + 1 {
+				e.run()
+			}
+			assert.Zero(t, e.startCount(), "the parent works on the target")
+			assert.Equal(t, pendingStart, e.item(item).Error, "still owed")
+			n, err := e.db.CountWatchmanStarts(e.target, e.twin.d.Clock().Add(-startWindow))
+			e.must(err)
+			assert.Zero(t, n, "no claim")
+
+			if c.restart {
+				e.twin = NewTwin(e.twin.d)
+			}
+			if c.close {
+				_, err := e.db.Exec(`UPDATE targets SET status = 'done' WHERE id = ?`, e.target)
+				e.must(err)
+			}
+			_, err = e.db.Exec(`UPDATE terminal_sessions SET finished_at = ? WHERE id IN (?, ?)`, db.AgentStateStamp(time.Now()), e.session, helper)
+			e.must(err)
+			e.run()
+			e.run()
+			assert.Equal(t, c.starts, e.startCount())
+			assert.Equal(t, c.left, e.item(item).Error)
+		})
+	}
+}
+
+// The session on a helper's target may be a sub-session too, which takes no
+// place of parallel_sessions: the helper's "Continue" waits for it the same,
+// and starts one session once its run is over, its row finished or not.
+func TestSubSession_ContinueOfAHelperWaitsForASubSession(t *testing.T) {
+	for name, c := range map[string]struct {
+		mainOver  bool // the helper's parent is a main session, finished; the other is its second helper
+		hostDown  bool // the session host does not answer about the other
+		restart   bool // Watchman restarts between the refusal and the next pass
+		launching bool // the other's row is there, its run not yet
+		finish    bool // the other finishes; else its run alone ends
+	}{
+		"its parent is a sub-session":                 {finish: true},
+		"its parent, a sub-session, exits unfinished": {},
+		"another helper after the main session":       {mainOver: true, finish: true},
+		"Watchman restarted between":                  {restart: true, finish: true},
+		"the host does not answer":                    {hostDown: true, finish: true},
+		"the other's launch is under way":             {launching: true, finish: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newTwinEnv(t)
+			e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+				d := decision(HandoverContinue)
+				d.Category = "finish"
+				return d, nil
+			}
+			down := c.hostDown
+			e.twin.d.LiveForTarget = func(ctx context.Context, target, except int64) ([]int64, error) {
+				return TargetLive(ctx, e.db, e.port.Live, target, except)
+			}
+			_, err := db.SetWatchmanProjectSetting(e.db, e.wb, "parallel_sessions", "5", time.Now())
+			e.must(err)
+			e.armTargetRow(e.target)
+			leaf := e.newTarget(e.target)
+			other := e.addSession("claude", leaf, e.session)
+			parent := other
+			if c.mainOver {
+				parent = e.session
+				_, err := e.db.Exec(`UPDATE terminal_sessions SET target_id = ?, finished_at = ? WHERE id = ?`, leaf, db.AgentStateStamp(time.Now()), e.session)
+				e.must(err)
+			}
+			helper := e.addSession("claude", leaf, parent)
+			_, err = e.db.Exec(`UPDATE terminal_sessions SET target_inherited = 1 WHERE id = ?`, helper)
+			e.must(err)
+			// Old rows: only their runs hold a place.
+			old := time.Now().Add(-time.Hour).UTC().Format("2006-01-02T15:04:05Z")
+			_, err = e.db.Exec(`UPDATE terminal_sessions SET created_at = ?`, old)
+			e.must(err)
+			if c.launching {
+				_, err = e.db.Exec(`UPDATE terminal_sessions SET created_at = ? WHERE id = ?`, time.Now().UTC().Add(-time.Second).Format("2006-01-02T15:04:05Z"), other)
+				e.must(err)
+				e.port.live[other] = false
+			}
+			e.twin.d.Live = func(ctx context.Context, id int64) (askanswer.LiveRun, bool, error) {
+				if down && id == other {
+					return askanswer.LiveRun{}, false, errors.New("the host is closed")
+				}
+				return e.port.Live(ctx, id)
+			}
+			_, item := e.handoverOf(helper, leaf)
+			for range MaxAttempts + 1 {
+				e.run()
+			}
+			assert.Zero(t, e.startCount(), "another session works on the target")
+			assert.Equal(t, pendingStart, e.item(item).Error, "still owed")
+			n, err := e.db.CountWatchmanStarts(leaf, e.twin.d.Clock().Add(-startWindow))
+			e.must(err)
+			assert.Zero(t, n, "no claim")
+
+			if c.restart {
+				e.twin = NewTwin(e.twin.d)
+			}
+			down = false
+			e.port.live[other] = false
+			if c.finish {
+				_, err = e.db.Exec(`UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`, db.AgentStateStamp(time.Now()), other)
+				e.must(err)
+			}
+			e.run()
+			e.run()
+			assert.Equal(t, 1, e.startCount())
+			assert.Empty(t, e.item(item).Error)
+		})
+	}
+}
+
+// An owed "Continue" outlives the row of the session that asked for it, and a
+// row that is gone, or a parent that is, does not say the session was no
+// helper: the start waits for whoever works on the target.
+func TestSubSession_ContinueOfADeletedHelperWaits(t *testing.T) {
+	for name, parentGone := range map[string]bool{"the helper's row is deleted": false, "its parent's row is deleted": true} {
+		t.Run(name, func(t *testing.T) {
+			e := newTwinEnv(t)
+			e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+				d := decision(HandoverContinue)
+				d.Category = "finish"
+				return d, nil
+			}
+			e.twin.d.Live = e.port.Live
+			e.twin.d.LiveForTarget = func(ctx context.Context, target, except int64) ([]int64, error) {
+				return TargetLive(ctx, e.db, e.port.Live, target, except)
+			}
+			_, err := db.SetWatchmanProjectSetting(e.db, e.wb, "parallel_sessions", "5", time.Now())
+			e.must(err)
+			e.armTargetRow(e.target)
+			helper := e.addSession("claude", e.target, e.session)
+			works, deleted := e.session, helper
+			if parentGone {
+				works, deleted = e.addSession("claude", e.target, e.session), e.session
+			}
+			_, err = e.db.Exec(`UPDATE terminal_sessions SET target_inherited = 1 WHERE parent_session_id IS NOT NULL`)
+			e.must(err)
+			_, item := e.handoverOf(helper, e.target)
+			e.run()
+			require.Zero(t, e.startCount())
+			require.Equal(t, pendingStart, e.item(item).Error)
+
+			_, err = e.db.Exec(`UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`, db.AgentStateStamp(time.Now()), helper)
+			e.must(err)
+			_, err = e.db.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, deleted)
+			e.must(err)
+			for range MaxAttempts + 1 {
+				e.run()
+			}
+			assert.Zero(t, e.startCount(), "another session works on the target")
+			assert.Equal(t, pendingStart, e.item(item).Error, "still owed")
+
+			e.port.live[works] = false
+			_, err = e.db.Exec(`UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`, db.AgentStateStamp(time.Now()), works)
+			e.must(err)
+			e.run()
+			e.run()
+			assert.Equal(t, 1, e.startCount())
+			assert.Empty(t, e.item(item).Error)
+		})
+	}
+}
+
+// The target of a helper's owed start is closed after the last look at it and
+// before the claim: no session, no try, no claim left behind.
+func TestSubSession_TargetClosedBeforeAHelpersClaim(t *testing.T) {
+	e := newTwinEnv(t)
+	e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+		d := decision(HandoverContinue)
+		d.Category = "finish"
+		return d, nil
+	}
+	e.armTargetRow(e.target)
+	helper := e.addSession("claude", e.target, e.session)
+	_, err := e.db.Exec(`UPDATE terminal_sessions SET target_inherited = 1 WHERE id = ?`, helper)
+	e.must(err)
+	_, item := e.handoverOf(helper, e.target)
+	_, err = e.db.Exec(`UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`, db.AgentStateStamp(time.Now()), e.session)
+	e.must(err)
+	prev := beforeStartClaim
+	beforeStartClaim = func() {
+		_, err := e.db.Exec(`UPDATE targets SET status = 'done' WHERE id = ?`, e.target)
+		assert.NoError(t, err)
+	}
+	t.Cleanup(func() { beforeStartClaim = prev })
+	e.run()
+	assert.Zero(t, e.startCount())
+	it := e.item(item)
+	assert.Equal(t, string(db.WatchmanOverTargetClosed), it.Error)
+	assert.Zero(t, it.Attempts, "no try spent")
+	n, err := e.db.CountWatchmanStarts(e.target, e.twin.d.Clock().Add(-startWindow))
+	e.must(err)
+	assert.Zero(t, n, "no claim")
+}
