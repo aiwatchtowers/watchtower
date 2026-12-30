@@ -198,7 +198,7 @@ func (j *job) tellOwnerMerges(ctx context.Context, session int64, p mergePlace) 
 	switch r, err := j.t.d.DB.WatchmanMergeRuleFor(ctx, j.it.WorkbenchID, j.it.SessionID, j.it.TargetID); {
 	case err != nil:
 	case r.Above:
-		where = "by the rule of a goal above this one"
+		where = "by the rule of another goal over this work"
 	case r.ByGoal():
 		where = "for this goal"
 	}

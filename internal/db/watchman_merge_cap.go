@@ -53,8 +53,9 @@ type WatchmanMergeRule struct {
 	Cap string
 	// Mode is what is in force: the narrower of the two; off after an error.
 	Mode string
-	// Above: only the cap of a goal above the work's own one (the nearest goal
-	// over it) sets Mode; with ByGoal it says whose rule a text names.
+	// Above: only the cap of another goal than the work's own one (the nearest
+	// goal over it) sets Mode: one over that goal, or a parent session's. With
+	// ByGoal it says whose rule a text names.
 	Above bool
 }
 
