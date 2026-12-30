@@ -91,6 +91,9 @@ package struct WatchmanGoalPanel: Equatable, Sendable {
     package let sessions: [Session]
     /// The project's stored `auto_merge`; nil when it has none of its own.
     package let autoMerge: String?
+    /// The goal's own merge rule, and the narrowest of it and those of the goals above.
+    package let mergeCap: WatchmanMergeCap
+    package let treeMergeCap: WatchmanMergeCap
 
     package struct Session: Identifiable, Equatable, Sendable {
         package let id: Int64
@@ -114,7 +117,9 @@ package struct WatchmanGoalPanel: Equatable, Sendable {
         reachedAt: Date? = nil,
         judgeFailures: Int = 0,
         sessions: [Session] = [],
-        autoMerge: String? = nil
+        autoMerge: String? = nil,
+        mergeCap: WatchmanMergeCap = .project,
+        treeMergeCap: WatchmanMergeCap? = nil
     ) {
         self.session = session
         self.workbenchID = workbenchID
@@ -126,7 +131,12 @@ package struct WatchmanGoalPanel: Equatable, Sendable {
         self.judgeFailures = judgeFailures
         self.sessions = sessions
         self.autoMerge = autoMerge
+        self.mergeCap = mergeCap
+        self.treeMergeCap = treeMergeCap ?? mergeCap
     }
+
+    /// The merging row and its menu.
+    package var merge: WatchmanGoalMerge { WatchmanGoalMerge(autoMerge: autoMerge, cap: mergeCap, treeCap: treeMergeCap) }
 
     package var met: Int { criteria.count { $0.verdict == .met } }
 

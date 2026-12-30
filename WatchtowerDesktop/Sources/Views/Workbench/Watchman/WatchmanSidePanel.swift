@@ -79,7 +79,7 @@ struct WatchmanSidePanel: View {
             decisions
             WatchmanPanelHeader(title: WatchmanSessionCopy.merging, link: WatchmanSessionCopy.project,
                                 action: actions.openProject)
-            WatchmanPanelRow(mark: "⤳", text: WatchmanSessionCopy.merging(panel.autoMerge))
+            WatchmanMergeRow(model: model, target: panel.targetID, menu: panel.merge)
         }
     }
 
@@ -372,6 +372,9 @@ enum WatchmanMarks {
         if round.end == nil { return ("●", Tone.status("blue")) }
         return round.sentBack ? ("✗", Tone.error) : ("✓", Tone.success)
     }
+
+    /// One entry of the merging menu.
+    static func choice(_ isCurrent: Bool) -> (String, Color) { isCurrent ? stage(.merged) : stage(.planned) }
 
     /// A task's mark by its stage: the row, its chip and the legend share the tone.
     static func stage(_ stage: WatchmanPanelStage) -> (String, Color) {

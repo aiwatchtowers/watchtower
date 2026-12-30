@@ -20,6 +20,8 @@ enum WatchmanPanelShotFixtures {
         var reply: [String: Any] = [:]
         var decisions = WatchmanDecisions()
         var height: CGFloat = 860
+        var autoMerge = "umbrella"
+        var mergeCap = WatchmanMergeCap.project
     }
 
     static let widths: [CGFloat] = [240, 300, 440]
@@ -38,7 +40,8 @@ enum WatchmanPanelShotFixtures {
         } + [
             DesignShot(name: "watchman-panel-notes", size: NSSize(width: 1060, height: 260)) {
                 AnyView(columns { _ in notes.padding(Spacing.regular) })
-            }
+            },
+            DesignShot(name: "watchman-panel-merging-menu", size: NSSize(width: 520, height: 150)) { AnyView(mergingMenu) }
         ]
     }
 
@@ -82,7 +85,7 @@ enum WatchmanPanelShotFixtures {
             panel: WatchmanGoalPanel(session: 42, workbenchID: 1, targetID: goal,
                                      goal: "Export recordings to the company storage", criteria: state.criteria,
                                      reachedAt: state.reached ? Date(timeIntervalSince1970: 1_796_900_000) : nil,
-                                     autoMerge: "umbrella"),
+                                     autoMerge: state.autoMerge, mergeCap: state.mergeCap),
             decisions: state.decisions)
         let model = WatchmanSessionViewModel(sessionID: 42, deps: .init(
             read: { _ in snapshot },
@@ -117,6 +120,15 @@ enum WatchmanPanelShotFixtures {
         .padding(Spacing.large)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .detailBackground()
+    }
+
+    /// The open menu of the merging row, on a project that allows every merge (mockup `watchman-manager`, state 6).
+    private static var mergingMenu: some View {
+        WatchmanMergeChoices(menu: WatchmanGoalMerge(autoMerge: "all", cap: .umbrella, treeCap: .umbrella)) { _ in }
+            .popoverSurface()
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Radius.control))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .detailBackground()
     }
 
     /// Rows with a second line, as a blocked task will have (#1397), and the waiting stage no task has yet.
@@ -276,7 +288,8 @@ extension WatchmanPanelShotFixtures {
             Sample(name: "manager-stalled", criteria: [], progress: .tasks(ten(stalled)), height: 560),
             Sample(name: "manager-line-waits", criteria: [], progress: .tasks(ten(line("queued", "agent_busy"))), height: 560),
             Sample(name: "manager-line-failed", criteria: [], progress: .tasks(ten(line("failed", "not_found"))), height: 560),
-            Sample(name: "manager-root-line", criteria: [], progress: .tasks(ten()), reply: rootLine, height: 560)
+            Sample(name: "manager-root-line", criteria: [], progress: .tasks(ten()), reply: rootLine, height: 560),
+            Sample(name: "manager-merging", criteria: [], progress: .tasks([]), height: 460, autoMerge: "all", mergeCap: .umbrella)
         ]
     }
 }

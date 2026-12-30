@@ -102,11 +102,65 @@ func TestGoalMergeRule_CapIsTheGoalsOwn(t *testing.T) {
 	for _, stored := range []string{"umbrella", ""} {
 		r, err := d.SetWatchmanMergeCap(context.Background(), 2, stored)
 		require.NoError(t, err)
-		assert.Equal(t, WatchmanMergeRule{Project: "all", Cap: stored, Mode: "off"}, r)
+		assert.Equal(t, WatchmanMergeRule{Project: "all", Cap: stored, Mode: "off", Above: true}, r)
 		r, err = d.WatchmanGoalMergeRule(context.Background(), 2)
 		require.NoError(t, err)
-		assert.Equal(t, WatchmanMergeRule{Project: "all", Cap: stored, Mode: "off"}, r)
+		assert.Equal(t, WatchmanMergeRule{Project: "all", Cap: stored, Mode: "off", Above: true}, r)
 	}
+}
+
+// Whose rule is in force: the project's, the one of the goal the work belongs
+// to (the nearest over it), or only the one of a goal above that.
+func TestEffectiveMerge_WhoseRule(t *testing.T) {
+	type rule struct {
+		byGoal, above bool
+	}
+	project, own, above := rule{}, rule{byGoal: true}, rule{byGoal: true, above: true}
+	for _, c := range []struct {
+		name, project, outer, nested string
+		want                         rule
+	}{
+		{"no caps", "all", "", "", project},
+		{"the nested goal's", "all", "", "umbrella", own},
+		{"the outer goal's, the nested one as the project", "all", "off", "", above},
+		{"the outer goal's, narrower than the nested one's", "all", "off", "umbrella", above},
+		{"both goals'", "all", "umbrella", "umbrella", own},
+		{"the nested goal's, narrower than the outer one's", "all", "umbrella", "off", own},
+		{"the project is as narrow", "umbrella", "umbrella", "umbrella", project},
+		{"the nested cap is wider than the project's", "umbrella", "off", "umbrella", above},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := capTree(t)
+			putProjectSetting(t, d, 1, "auto_merge", c.project, ownerMergeNow)
+			capGoal(t, d, 1, c.outer)
+			capGoal(t, d, 2, c.nested)
+			for _, target := range []int64{2, 3} { // the nested goal and a task of it
+				r, err := d.WatchmanMergeRuleFor(context.Background(), 1, 0, target)
+				require.NoError(t, err)
+				assert.Equal(t, c.want, rule{r.ByGoal(), r.Above}, "target %d", target)
+			}
+		})
+	}
+	t.Run("a task of the outer goal alone", func(t *testing.T) {
+		d := capTree(t)
+		capGoal(t, d, 1, "off")
+		r, err := d.WatchmanMergeRuleFor(context.Background(), 1, 0, 3)
+		require.NoError(t, err)
+		assert.Equal(t, own, rule{r.ByGoal(), r.Above}, "the nearest goal is the task's own")
+	})
+	t.Run("a sub-session under its parent's goal", func(t *testing.T) {
+		d := capTree(t)
+		capGoal(t, d, 1, "umbrella")
+		capGoal(t, d, 9, "")
+		wmSession(t, d, 10, 1, "claude", 2, false)
+		subSession(t, d, 11, 1, 10, 9)
+		armRow(t, d, "session", 10, ownerMergeNow)
+		for session, want := range map[int64]rule{10: own, 11: above} {
+			r, err := d.WatchmanMergeRuleFor(context.Background(), 1, session, 0)
+			require.NoError(t, err)
+			assert.Equal(t, want, rule{r.ByGoal(), r.Above}, "session %d", session)
+		}
+	})
 }
 
 // A goal past the end of the walk up the tree may narrow the rule: a walk that

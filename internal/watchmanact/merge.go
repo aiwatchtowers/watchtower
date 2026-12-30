@@ -477,6 +477,17 @@ func (t *Twin) roundStillApproved(workbenchID, sessionID, round int64) (bool, er
 		last.Outcome == db.ReviewOutcomeApproved, nil
 }
 
+// workTarget is the target an item's work is for, whose parents hold its
+// umbrella: the item's own, which it keeps when its session is unbound or moved
+// meanwhile, else the one its session is on (0 = none). The gate (mergePlaceOf)
+// and what the twin is told (watchmanMerges) both read it here.
+func workTarget(d *db.DB, sessionID, targetID int64) (int64, error) {
+	if targetID != 0 || sessionID == 0 {
+		return targetID, nil
+	}
+	return d.SessionTicket(sessionID)
+}
+
 // mergePlaceOf reads where the item merges: the round's folder and the
 // branch its Approve was for (the item's question; the round's branch when
 // empty), or, for an umbrella's final item (ref target), the folder the item
@@ -484,7 +495,7 @@ func (t *Twin) roundStillApproved(workbenchID, sessionID, round int64) (bool, er
 // and the target's branch; then the default branch and the umbrella above.
 func (t *Twin) mergePlaceOf(ctx context.Context, it db.WatchmanItem) (mergePlace, error) {
 	p := mergePlace{branch: strings.TrimSpace(it.Question), head: it.ApprovedHead}
-	start := it.TargetID
+	var start int64
 	switch it.RefKind {
 	case "round":
 		r, err := t.d.DB.ReviewRoundByID(it.RefID)
@@ -498,11 +509,8 @@ func (t *Twin) mergePlaceOf(ctx context.Context, it db.WatchmanItem) (mergePlace
 		if p.branch == "" {
 			p.branch = r.Branch
 		}
-		if start == 0 && it.SessionID != 0 {
-			var err error
-			if start, err = t.d.DB.SessionTicket(it.SessionID); err != nil {
-				return p, err
-			}
+		if start, err = workTarget(t.d.DB, it.SessionID, it.TargetID); err != nil {
+			return p, err
 		}
 	default: // "target": the umbrella's final merge
 		tg, err := t.d.DB.GetTargetByID(int(it.RefID))

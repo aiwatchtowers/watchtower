@@ -34,6 +34,9 @@ func (j *job) guardMergeCheck(ctx context.Context, pr db.GuardPR) {
 	case err != nil:
 		j.guardMergeFailed(ctx, pr, err)
 		return
+	case rule.Mode != "all" && rule.Above:
+		j.guardMergeToOwner(ctx, pr, "the owner's merge rule for a goal above this one does not cover it")
+		return
 	case rule.Mode != "all" && rule.ByGoal():
 		j.guardMergeToOwner(ctx, pr, "the owner's merge rule for this goal does not cover it")
 		return

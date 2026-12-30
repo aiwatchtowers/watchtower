@@ -2,6 +2,7 @@ package watchmanact
 
 import (
 	"context"
+	"database/sql"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -115,6 +116,100 @@ func TestMergeCap_TwinCountsTheItemsTarget(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, want, merges, "target %d", target)
 	}
+}
+
+// A session unbound while its merge waits: the gate still reads the item's own
+// target, so the twin is told the same, not that the owner merges.
+func TestMergeCap_UnboundMidFlightReadsTheItemsTarget(t *testing.T) {
+	e := newMergeEnv(t)
+	e.task()
+	e.autoMerge("umbrella")
+	dir := benchRepo(t, e.twinEnv)
+	gitCmd(t, dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	_, err := e.db.Exec(`UPDATE targets SET branch = 'task/export' WHERE id = ?`, e.target)
+	e.must(err)
+	_, err = e.db.Exec(`UPDATE terminal_sessions SET target_id = NULL WHERE id = ?`, e.session)
+	e.must(err)
+
+	place, err := e.twin.mergePlaceOf(context.Background(), e.full(e.itemID))
+	require.NoError(t, err)
+	require.Equal(t, "feature/billing", place.umbrella, "the gate's umbrella")
+	for target, want := range map[int64]bool{e.target: true, 0: false} {
+		merges, err := watchmanMerges(context.Background(), e.db, watchman.Item{WorkbenchID: e.wb, SessionID: e.session, TargetID: target})
+		require.NoError(t, err)
+		assert.Equal(t, want, merges, "target %d", target)
+	}
+}
+
+// Each place that names the rule says whose it is: this goal's, only a goal's
+// above it, or the project's.
+func TestMergeCap_TextsNameWhoseRule(t *testing.T) {
+	rules := []struct {
+		name, project, own, above string
+		line, guard, report       string
+	}{
+		{name: "this goal's", project: "all", own: "off",
+			line:   "is the owner's for this goal: do not merge it",
+			guard:  "the owner's merge rule for this goal does not cover it",
+			report: "I merged nothing: by your rule for this goal you merge everything. Merge what is still open."},
+		{name: "a goal above", project: "all", above: "off",
+			line:   "is the owner's by the rule of a goal above this one: do not merge it",
+			guard:  "the owner's merge rule for a goal above this one does not cover it",
+			report: "I merged nothing: by your rule for a goal above this one you merge everything. Merge what is still open."},
+		{name: "the project's", project: "off", own: "off", above: "off",
+			line:   "is the owner's on this project: do not merge it",
+			guard:  "auto_merge of this project does not cover it",
+			report: "I merged nothing: auto-merge is off. Merge what is still open."},
+	}
+	for _, c := range rules {
+		t.Run("the agent's line: "+c.name, func(t *testing.T) {
+			e := newMergeEnv(t)
+			e.task()
+			e.autoMerge(c.project)
+			capGoal(t, e.db, e.target, c.own)
+			capGoal(t, e.db, parentOf(t, e.db, e.target), c.above)
+			e.run()
+			e.wantAtGate()
+			require.Len(t, e.lines(), 1)
+			assert.Contains(t, e.lines()[0], c.line)
+		})
+		t.Run("the guard's stop: "+c.name, func(t *testing.T) {
+			e := newMergeCheckEnv(t)
+			e.set("all")
+			id := e.merge("acme/x")
+			e.set(c.project)
+			capGoal(t, e.db, e.target, c.own)
+			capGoal(t, e.db, putUnder(t, e.db, e.wb, e.target), c.above)
+			require.Equal(t, 1, e.run())
+			wantOutcome(t, e.full(id), OutcomeParked)
+			require.Len(t, e.lines(), 1)
+			assert.Contains(t, e.lines()[0], c.guard)
+		})
+		t.Run("the goal's report: "+c.name, func(t *testing.T) {
+			e := newJudgeEnv(t)
+			e.autoMerge(c.project)
+			capGoal(t, e.db, e.target, c.own)
+			capGoal(t, e.db, putUnder(t, e.db, e.wb, e.target), c.above)
+			e.task("done")
+			require.True(t, e.reached())
+			assert.Contains(t, e.reports()[0], c.report)
+		})
+	}
+}
+
+func parentOf(t *testing.T, d *db.DB, target int64) (parent int64) {
+	t.Helper()
+	require.NoError(t, d.QueryRow(`SELECT parent_id FROM targets WHERE id = ?`, target).Scan(&parent))
+	return parent
+}
+
+// putUnder gives target a new parent and returns it.
+func putUnder(t *testing.T, d *db.DB, workbench, target int64) int64 {
+	t.Helper()
+	root := db.SeedTestWorkbenchTarget(t, d, workbench, sql.NullInt64{}, "The goal above")
+	_, err := d.Exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, root, target)
+	require.NoError(t, err)
+	return root
 }
 
 // The rule is narrowed between the gate and the mark of the merge call: the
@@ -232,9 +327,15 @@ func TestGoalReached_FollowsTheRuleOverEachTask(t *testing.T) {
 		e.gh.pr = openPR("h1")
 		// The merge step, for a session on no target.
 		e.exec(`UPDATE terminal_sessions SET target_id = NULL WHERE id = ?`, e.session)
-		merges, err := watchmanMerges(context.Background(), e.db, watchman.Item{WorkbenchID: e.wb, SessionID: e.session, TargetID: task})
-		require.NoError(t, err)
-		require.False(t, merges, "the owner merges the task")
+		if nested == "umbrella" {
+			mode, err := mergeModeFor(e.db, e.wb, e.session, task)
+			require.NoError(t, err)
+			require.Equal(t, mergeModeUmbrella, mode, "the rule leaves the task to Watchman")
+		} else {
+			merges, err := watchmanMerges(context.Background(), e.db, watchman.Item{WorkbenchID: e.wb, SessionID: e.session, TargetID: task})
+			require.NoError(t, err)
+			require.False(t, merges, "the owner merges the task")
+		}
 		e.exec(`UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, e.target, e.session)
 		return e, nestedGoal
 	}

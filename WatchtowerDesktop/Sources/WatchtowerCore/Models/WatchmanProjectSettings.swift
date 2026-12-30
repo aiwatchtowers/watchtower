@@ -8,6 +8,15 @@ package enum WatchmanMergeChoice: String, CaseIterable, Hashable, Sendable {
     case umbrella
     /// Watchman merges everything.
     case all
+
+    /// The project's stored `auto_merge`; nil when it set none (Go's default, all). An unlisted one is off, as in Go.
+    package init(autoMerge: String?) { self = autoMerge.map { Self(rawValue: $0) ?? .off } ?? .all }
+
+    /// The merges Watchman does, the fewest first (the order of Go's `WatchmanProjectSettingKeys["auto_merge"]`).
+    package static let narrowestFirst: [Self] = [.off, .umbrella, .all]
+
+    /// Whether fewer merges are Watchman's than with `other`.
+    package func isNarrower(than other: Self) -> Bool { Self.narrowestFirst.first { $0 == self || $0 == other } == self && self != other }
 }
 
 /// How often Watchman reports on a handed-over goal in its chat
