@@ -250,22 +250,25 @@ final class AppNavigation {
         return alert.depth == 0 || detail[alert.depth - 1] == alert.screen
     }
 
-    /// The session screen on top, in either mode (workchat or Watchman chat), however it was opened. Unlike
-    /// `visibleAlertScreen` it does not quiet the session's alerts: the Watchman chat draws no permission card, so a
-    /// permission request for it still needs its banner. The workbench list reads it so it does not push the same
+    /// The session screen on top, in either mode (workchat or Watchman) or its Watchman chat, however it was opened.
+    /// Unlike `visibleAlertScreen` it does not quiet the session's alerts: the Watchman screens draw no permission
+    /// card, so a permission request still needs its banner. The workbench list reads it so it does not push the same
     /// session a second time (`WorkbenchView.opensForClose`).
     private(set) var visibleSessionScreen: AlertDestination?
+    /// Which of the session's screens reported it: SwiftUI orders the one appearing and the one leaving either way.
+    private var sessionScreenOwner = ""
 
     /// The session screen on top for the close double-push guard: the one that says so, else the alert screen.
     var sessionScreenOnTop: AlertDestination? { visibleSessionScreen ?? alertOnScreen }
 
-    func sessionScreenAppeared(_ screen: AlertDestination) {
+    func sessionScreenAppeared(_ screen: AlertDestination, by owner: String = "session") {
         visibleSessionScreen = screen
+        sessionScreenOwner = owner
     }
 
-    /// Clears only its own screen, as `screenDisappeared`.
-    func sessionScreenDisappeared(_ screen: AlertDestination) {
-        if visibleSessionScreen == screen { visibleSessionScreen = nil }
+    /// Clears only its own screen, as `screenDisappeared`: not the session's other screen that is on top now.
+    func sessionScreenDisappeared(_ screen: AlertDestination, by owner: String = "session") {
+        if visibleSessionScreen == screen, sessionScreenOwner == owner { visibleSessionScreen = nil }
     }
 
     func screenAppeared(_ screen: AlertDestination) {

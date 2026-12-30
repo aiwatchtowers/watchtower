@@ -8,12 +8,14 @@ struct WatchmanDetailView: View {
     let model: WatchmanSessionViewModel
     let feedback: WatchmanFeedbackModel
     let route: WatchmanRoute
-    /// Back to the Watchman chat; nil while the session shows none.
+    /// Opens the Watchman chat, or goes back to it from a drill-in over it; nil while the session shows none.
     let inChat: (() -> Void)?
     let open: (WatchmanRoute) -> Void
 
     var body: some View {
         switch route {
+        // Not a drill-in: the session's screen draws the chat itself.
+        case .chat: EmptyView()
         case .progress:
             if let record = model.record, let progress = record.progress {
                 WatchmanProgressView(record: record, progress: progress, open: open)

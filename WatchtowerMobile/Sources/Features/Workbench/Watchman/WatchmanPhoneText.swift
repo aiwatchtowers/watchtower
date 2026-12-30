@@ -96,6 +96,7 @@ enum WatchmanPhoneText {
     static let watchmanAccessibility = "Watchman"
     static let withWatchman = "With Watchman"
     static let latestInJournal = "Latest in the journal"
+    static let chatWithWatchman = "Chat with Watchman"
     static let chatHint = "Ask Watchman, correct it, or change the goal.\nIt answers the agent for you."
     static let goalReached = "Goal reached"
     static let stateWorking = "Working"

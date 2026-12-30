@@ -1,8 +1,8 @@
 import SwiftUI
 import WatchtowerKit
 
-/// Over the session's screen, the Watchman chat and the workchat alike: a change on its way ("Sent — waits for your
-/// Mac"), a refusal whose sheet is closed (with Dismiss), a refused judgement of this session's whose decision no record
+/// Over the session's screen, Watchman's and the workchat alike, not over the Watchman chat pushed on it: a change on
+/// its way ("Sent — waits for your Mac"), a refusal whose sheet is closed (with Dismiss), a refused judgement of this session's whose decision no record
 /// shows (with Dismiss), what the tower added to a change it made, and the goal-reached card.
 struct WatchmanLines: View {
     let model: WatchmanSessionViewModel

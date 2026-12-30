@@ -164,8 +164,8 @@ struct InboxTuneSheet: View {
     }
 }
 
-/// The Tune chat's feed, notices, proposals and composer, inside the Tune sheet or under a session's Watchman status
-/// card (`header`). It marks the session visible while it is on screen.
+/// The Tune chat's feed, notices, proposals and composer, inside the Tune sheet or under the Watchman chat's goal
+/// line (`header`). It marks the session visible while it is on screen.
 struct TuneChatPane<Header: View>: View {
     private var style: any ChatUIStyle { PhoneChatStyle(look: look) }
 
@@ -178,7 +178,7 @@ struct TuneChatPane<Header: View>: View {
     /// What a message is drawn in (the Watchman chat's shield, name and time beside its text, OK / Correct… under a
     /// decision); nil, or nil for a message, draws the message alone.
     var messageFrame: ((ChatFeed.Message, AnyView) -> AnyView?)?
-    /// What stands in the feed's place before the first message (the Watchman chat's journal lines); nil: the empty feed.
+    /// What stands in the feed's place before the first message (the Watchman chat's hint); nil: the empty feed.
     var intro: AnyView?
     /// `.watchman`: the Watchman chat's Send in its colour, its messages from the top.
     var look = PhoneChatStyle.Look.chat
@@ -220,7 +220,7 @@ struct TuneChatPane<Header: View>: View {
 
     @ViewBuilder
     private func screen(gateInputs: ChatsGateInputs, inbox inputs: InboxInputs) -> some View {
-        // The header is outside the gate: a session's status card and its Progress link stay when the chat is shut.
+        // The header is outside the gate: the Watchman chat's goal line stays when the chat is shut.
         VStack(spacing: 0) {
             header()
             content(gateInputs: gateInputs, inbox: inputs)
