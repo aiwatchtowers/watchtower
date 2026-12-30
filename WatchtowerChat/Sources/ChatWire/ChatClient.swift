@@ -31,10 +31,14 @@ public protocol ChatClient: Sendable {
     /// How long after Send the provisional bubble shows: a client whose echo comes almost at once (the Mac's
     /// chat.sock) waits 300 ms, so the bubble never flickers; the phone's relay shows it at once (`.zero`).
     @MainActor var provisionalDrawDelay: Duration { get }
+    /// The host takes a send of `conversation` while a turn runs in it and starts it itself once it can (the phone's
+    /// Watchman chat on a Mac that says so): the composer sends at once and queues nothing. False: it queues.
+    @MainActor func takesTurnsWhileRunning(_ conversation: Int64) -> Bool
 }
 
 extension ChatClient {
     public var createsConversationOnTurn: Bool { false }
+    @MainActor public func takesTurnsWhileRunning(_ conversation: Int64) -> Bool { false }
     @MainActor public func sendStage(clientKey: String) -> ChatSendStage { .sending }
     @MainActor public func turnGivenUp(clientKey: String) {}
     @MainActor public var waitingForHostLine: String? { nil }
