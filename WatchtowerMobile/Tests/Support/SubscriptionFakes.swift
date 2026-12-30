@@ -176,12 +176,14 @@ final class FakeSubscriptionStore: RelaySubscriptionStore, @unchecked Sendable {
 
     func purchase(accountToken: UUID) async throws -> RelayPurchaseResult {
         await waitWhileParked()
-        let (result, error) = lock.withLock { () -> (RelayPurchaseResult, Error?) in
+        let (answer, result, error) = lock.withLock {
             state.accountTokens.append(accountToken)
-            return (state.onPurchase?(accountToken) ?? state.purchaseResult, state.purchaseError)
+            return (state.onPurchase, state.purchaseResult, state.purchaseError)
         }
+        // Outside the lock: the closure may read this store.
+        let answered = answer?(accountToken)
         if let error { throw error }
-        return result
+        return answered ?? result
     }
 
     func unfinished() async -> [RelayTransaction] {
