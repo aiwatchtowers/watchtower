@@ -439,17 +439,9 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a restartArgs, cal
 	if err != nil {
 		return nil, fmt.Errorf("reading the project: %w", err)
 	}
-	// The new session keeps the old one's parent (spec §3.5), so a
-	// sub-session stays one and stays in its goal's tree. A parent being
-	// removed would refuse the start after the stop: it stops nothing.
-	var parent int64
-	if old.ParentSessionID.Valid {
-		parent = old.ParentSessionID.Int64
-		if _, ok, err := sessionmsg.LoadSession(ctx, d, parent); err != nil {
-			return nil, err //nolint:wrapcheck // LoadSession names the session
-		} else if !ok {
-			return nil, refusedf("#%d's parent session #%d is being removed; nothing was stopped", a.SessionID, parent)
-		}
+	parent, err := restartParent(ctx, d, old)
+	if err != nil {
+		return nil, err
 	}
 	inherited, err := db.SessionTargetInherited(ctx, d, a.SessionID)
 	if err != nil {
@@ -564,13 +556,7 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a restartArgs, cal
 	}
 	stays := ""
 	if kept {
-		why := "its open work (a review, merge or handover)"
-		if covers, err := d.WatchmanCoversLiveSubSession(ctx, a.SessionID); err != nil {
-			log.Printf("orchestrator: restart_session: %v", err) // the line names the other reason only
-		} else if covers {
-			why = "its live sub-session or " + why
-		}
-		stays = fmt.Sprintf("; #%d stays handed to Watchman too, for %s", a.SessionID, why)
+		stays = staysHandedWords(ctx, d, a.SessionID)
 	}
 	if err != nil {
 		if handedTo != 0 {
@@ -615,6 +601,35 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a restartArgs, cal
 		out.Line += fmt.Sprintf("; its worktree stays with #%d: the worktree could not be handed over", a.SessionID)
 	}
 	return out, nil
+}
+
+// restartParent is the parent the session that replaces old gets, 0 for none.
+// The new session keeps the old one's parent (spec §3.5), so a sub-session
+// stays one and stays in its goal's tree. A parent being removed would refuse
+// the start after the stop: it stops nothing.
+func restartParent(ctx context.Context, d *db.DB, old *db.TerminalSession) (int64, error) {
+	if !old.ParentSessionID.Valid {
+		return 0, nil
+	}
+	parent := old.ParentSessionID.Int64
+	if _, ok, err := sessionmsg.LoadSession(ctx, d, parent); err != nil {
+		return 0, err //nolint:wrapcheck // LoadSession names the session
+	} else if !ok {
+		return 0, refusedf("#%d's parent session #%d is being removed; nothing was stopped", old.ID, parent)
+	}
+	return parent, nil
+}
+
+// staysHandedWords is the end of a restart's line for the replaced session id
+// that Watchman keeps too, with why.
+func staysHandedWords(ctx context.Context, d *db.DB, id int64) string {
+	why := "its open work (a review, merge or handover)"
+	if covers, err := d.WatchmanCoversLiveSubSession(ctx, id); err != nil {
+		log.Printf("orchestrator: restart_session: %v", err) // the line names the other reason only
+	} else if covers {
+		why = "its live sub-session or " + why
+	}
+	return fmt.Sprintf("; #%d stays handed to Watchman too, for %s", id, why)
 }
 
 // startFailedWords is a line's reason for a start that failed by itself.

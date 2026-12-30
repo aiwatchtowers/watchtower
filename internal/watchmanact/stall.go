@@ -211,18 +211,8 @@ func (t *Twin) checkStall(ctx context.Context, s db.ArmedSession) {
 		memo.headAt = now
 	}
 	if st != nil {
-		progress := asks > st.AsksSeen || (head != "" && st.Head != "" && head != st.Head)
-		if !progress && parked {
-			if progress, err = t.d.DB.WatchmanStallItemDone(id); err != nil {
-				log.Printf("watchman stall: %v", err)
-				return
-			}
-		}
-		if progress {
-			if !t.resetStall(st, head, asks) {
-				return
-			}
-			parked = false
+		if parked, ok = t.takeProgress(st, parked, head, asks); !ok {
+			return
 		}
 	}
 
@@ -306,6 +296,28 @@ func (t *Twin) checkStall(ctx context.Context, s db.ArmedSession) {
 			t.parkStall(s, st, StallStuckReason, now)
 		}
 	}
+}
+
+// takeProgress is checkStall's step 1 for a session with a stall row: an ask or
+// a HEAD the row did not see, or for a parked one its item marked done, resets
+// the row. stillParked is parked after that; ok is false when a read or the
+// reset failed, which ends the tick.
+func (t *Twin) takeProgress(st *db.WatchmanStallRow, parked bool, head string, asks int) (stillParked, ok bool) {
+	progress := asks > st.AsksSeen || (head != "" && st.Head != "" && head != st.Head)
+	if !progress && parked {
+		var err error
+		if progress, err = t.d.DB.WatchmanStallItemDone(st.SessionID); err != nil {
+			log.Printf("watchman stall: %v", err)
+			return parked, false
+		}
+	}
+	if progress {
+		if !t.resetStall(st, head, asks) {
+			return parked, false
+		}
+		parked = false
+	}
+	return parked, true
 }
 
 // dropHeldHandoverAsks takes the open asks of the session's handovers held

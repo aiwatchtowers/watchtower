@@ -561,25 +561,7 @@ func watchmanArm(cmd *cobra.Command, out *watchmanArmJSON) error {
 	}
 
 	if watchmanArmFlagCheck {
-		if out.FirstTime {
-			est := &watchman.EstimateStatus{}
-			for _, wb := range first {
-				e, err := watchman.Estimate(cmd.Context(), database, watchmanGit, wb)
-				if err != nil {
-					return err
-				}
-				est.Decisions += e.Decisions
-				est.NeedLabels += e.NeedLabels
-				est.Tokens += e.Tokens
-			}
-			out.Estimate = est
-		}
-		arming, err := database.ListWatchmanArming()
-		if err != nil {
-			return err
-		}
-		out.Armed = watchman.ArmedEntries(arming)
-		return nil
+		return watchmanArmCheck(cmd.Context(), database, first, out)
 	}
 
 	if handOver != nil {
@@ -667,20 +649,49 @@ func watchmanArm(cmd *cobra.Command, out *watchmanArmJSON) error {
 	if changed || turned.Watchman {
 		nudge = func() { watchmanArmingNudge(cmd, cfg) }
 	}
-	// As a hand-over card does; before the sync wakes the daemon. The arm stands
-	// without the holds: the daemon's pass sets them, for a target that is a
-	// task itself too, and its drive starts no task that pass did not check.
+	watchmanHoldOnPlans(cmd.Context(), database, rows) // before the sync wakes the daemon
+	out.synced(watchmanact.SyncArming(cmd.Context(), cfg.WorkspaceDir(), database, armedBefore, nudge))
+	watchmanTurnedOn(cmd, cfg, database, turned, out)
+	return nil
+}
+
+// watchmanArmCheck is what `watchman arm --check` reports last: what learning
+// the workbenches first would take, and what is armed now.
+func watchmanArmCheck(ctx context.Context, database *db.DB, first []int64, out *watchmanArmJSON) error {
+	if out.FirstTime {
+		est := &watchman.EstimateStatus{}
+		for _, wb := range first {
+			e, err := watchman.Estimate(ctx, database, watchmanGit, wb)
+			if err != nil {
+				return err
+			}
+			est.Decisions += e.Decisions
+			est.NeedLabels += e.NeedLabels
+			est.Tokens += e.Tokens
+		}
+		out.Estimate = est
+	}
+	arming, err := database.ListWatchmanArming()
+	if err != nil {
+		return err
+	}
+	out.Armed = watchman.ArmedEntries(arming)
+	return nil
+}
+
+// watchmanHoldOnPlans holds the tasks under each armed target of rows on their
+// plan, as a hand-over card does. The arm stands without the holds: the
+// daemon's pass sets them, for a target that is a task itself too, and its
+// drive starts no task that pass did not check.
+func watchmanHoldOnPlans(ctx context.Context, database *db.DB, rows []db.WatchmanArming) {
 	for _, r := range rows {
 		if r.Scope != "target" {
 			continue
 		}
-		if _, err := watchmanact.SetPlanHolds(context.WithoutCancel(cmd.Context()), database, r.RefID); err != nil {
+		if _, err := watchmanact.SetPlanHolds(context.WithoutCancel(ctx), database, r.RefID); err != nil {
 			log.Printf("watchman: holding the tasks under target #%d on their plan: %v", r.RefID, err)
 		}
 	}
-	out.synced(watchmanact.SyncArming(cmd.Context(), cfg.WorkspaceDir(), database, armedBefore, nudge))
-	watchmanTurnedOn(cmd, cfg, database, turned, out)
-	return nil
 }
 
 // watchmanArmBeforeWrite runs between the arm's preparation and its write
