@@ -1,7 +1,10 @@
+import GRDB
 import SwiftUI
+import ViewInspector
+import WatchtowerCore
+import WatchtowerTestSupport
 import XCTest
 @testable import WatchtowerDesktop
-import WatchtowerCore
 
 final class SidebarSectionTests: XCTestCase {
 
@@ -43,15 +46,15 @@ final class SidebarSectionTests: XCTestCase {
         XCTAssertEqual(SidebarDestination.inbox.id, "inbox")
         XCTAssertNil(SidebarSection.containing(.inbox))
         for section in SidebarSection.ordered {
-            XCTAssertFalse(section.partition(hidden: hidden).hidden.contains(.inbox), section.title)
             XCTAssertEqual(
-                SidebarView.visibleItems(in: section, hidden: hidden, disabledFeatures: [], connected: .all),
-                SidebarView.visibleItems(in: section, hidden: [], disabledFeatures: [], connected: .all),
+                SidebarView.visibleItems(in: section, hidden: hidden, disabledFeatures: [], connected: .all, modules: .none),
+                SidebarView.visibleItems(in: section, hidden: [], disabledFeatures: [], connected: .all, modules: .none),
                 "the stale entry hides nothing in \(section.title)"
             )
         }
+        XCTAssertEqual(HiddenItems.merged(userHidden: hidden, removed: []) { _ in true }, [])
         XCTAssertTrue(SidebarDestination.rootItems.contains(.inbox))
-        XCTAssertTrue(SidebarDestination.inbox.isVisible(disabledFeatures: [], connected: .none))
+        XCTAssertTrue(SidebarDestination.inbox.isVisible(disabledFeatures: [], connected: .none, modules: .none))
     }
 
     /// Briefings, Day Plan, Tracks and Ideas are Inbox filters since C1: no
@@ -88,16 +91,16 @@ final class SidebarSectionTests: XCTestCase {
         XCTAssertFalse(SidebarDestination.toolItems.contains(.chat))
     }
 
-    func testPartitionSplitsHiddenPreservingOrder() {
-        let (visible, hidden) = SidebarSection.analytics.partition(hidden: [SidebarDestination.people.id])
-        XCTAssertEqual(visible, [.digests, .memory, .statistics])
-        XCTAssertEqual(hidden, [.people])
-    }
-
-    func testPartitionEmptyHiddenKeepsAllVisible() {
-        let (visible, hidden) = SidebarSection.today.partition(hidden: [])
-        XCTAssertEqual(visible, SidebarSection.today.items)
-        XCTAssertTrue(hidden.isEmpty)
+    func testATabHiddenByHandMovesFromItsSectionToHidden() {
+        func visible(hidden: Set<String>) -> [SidebarDestination] {
+            SidebarView.visibleItems(in: .analytics, hidden: hidden, disabledFeatures: [], connected: .all, modules: .none)
+        }
+        XCTAssertEqual(visible(hidden: ["people"]), [.digests, .memory, .statistics], "the order stays")
+        XCTAssertEqual(
+            HiddenItems.merged(userHidden: ["people"], removed: []) { _ in true },
+            [HiddenItem(destination: .people, isRemoved: false)])
+        XCTAssertEqual(visible(hidden: []), SidebarSection.analytics.items)
+        XCTAssertEqual(HiddenItems.merged(userHidden: [], removed: []) { _ in true }, [])
     }
 
     func testCollapsedByDefault() {
@@ -240,17 +243,18 @@ final class SidebarSectionTests: XCTestCase {
     // MARK: - Feature-gated visibility
 
     func testDisabledFeatureHidesItsTabs() {
-        XCTAssertFalse(SidebarDestination.memory.isVisible(disabledFeatures: ["memory"], connected: .all))
-        XCTAssertTrue(SidebarDestination.digests.isVisible(disabledFeatures: ["ideas"], connected: .all))
+        XCTAssertFalse(SidebarDestination.memory.isVisible(disabledFeatures: ["memory"], connected: .all, modules: .none))
+        XCTAssertTrue(SidebarDestination.digests.isVisible(disabledFeatures: ["ideas"], connected: .all, modules: .none))
     }
 
     /// .digests requires ANY of slack-digests/stream-digests/ideas: hidden
     /// only when all three are disabled, visible if any one is enabled.
     func testDigestsAnyOfRule() {
-        XCTAssertFalse(SidebarDestination.digests.isVisible(disabledFeatures: ["slack-digests", "stream-digests", "ideas"], connected: .all))
-        XCTAssertTrue(SidebarDestination.digests.isVisible(disabledFeatures: ["slack-digests", "stream-digests"], connected: .all))
-        XCTAssertTrue(SidebarDestination.digests.isVisible(disabledFeatures: ["slack-digests", "ideas"], connected: .all))
-        XCTAssertTrue(SidebarDestination.digests.isVisible(disabledFeatures: ["stream-digests", "ideas"], connected: .all))
+        XCTAssertFalse(
+            SidebarDestination.digests.isVisible(disabledFeatures: ["slack-digests", "stream-digests", "ideas"], connected: .all, modules: .none))
+        XCTAssertTrue(SidebarDestination.digests.isVisible(disabledFeatures: ["slack-digests", "stream-digests"], connected: .all, modules: .none))
+        XCTAssertTrue(SidebarDestination.digests.isVisible(disabledFeatures: ["slack-digests", "ideas"], connected: .all, modules: .none))
+        XCTAssertTrue(SidebarDestination.digests.isVisible(disabledFeatures: ["stream-digests", "ideas"], connected: .all, modules: .none))
     }
 
     /// Core tabs have neither gate: everything off, nothing connected.
@@ -259,8 +263,8 @@ final class SidebarSectionTests: XCTestCase {
             "slack-digests", "stream-digests", "ideas", "memory",
             "briefing", "day-plan", "tracks", "people-cards", "secretary-inbox"
         ]
-        XCTAssertTrue(SidebarDestination.targets.isVisible(disabledFeatures: everythingDisabled, connected: .none))
-        XCTAssertTrue(SidebarDestination.chat.isVisible(disabledFeatures: everythingDisabled, connected: .none))
+        XCTAssertTrue(SidebarDestination.targets.isVisible(disabledFeatures: everythingDisabled, connected: .none, modules: .none))
+        XCTAssertTrue(SidebarDestination.chat.isVisible(disabledFeatures: everythingDisabled, connected: .none, modules: .none))
     }
 
     /// The Inbox has neither gate (C1: it also holds the briefings, plans,
@@ -268,9 +272,10 @@ final class SidebarSectionTests: XCTestCase {
     /// offers to connect one and lists the recordings.
     func testInboxAndMeetingsHaveNoGate() {
         let everythingDisabled: Set<String> = ["secretary-inbox", "briefing", "day-plan"]
-        XCTAssertTrue(SidebarDestination.inbox.isVisible(disabledFeatures: everythingDisabled, connected: ConnectedSources(slack: true)))
-        XCTAssertTrue(SidebarDestination.inbox.isVisible(disabledFeatures: everythingDisabled, connected: .none))
-        XCTAssertTrue(SidebarDestination.calendar.isVisible(disabledFeatures: everythingDisabled, connected: .none))
+        XCTAssertTrue(
+            SidebarDestination.inbox.isVisible(disabledFeatures: everythingDisabled, connected: ConnectedSources(slack: true), modules: .none))
+        XCTAssertTrue(SidebarDestination.inbox.isVisible(disabledFeatures: everythingDisabled, connected: .none, modules: .none))
+        XCTAssertTrue(SidebarDestination.calendar.isVisible(disabledFeatures: everythingDisabled, connected: .none, modules: .none))
         XCTAssertEqual(SidebarDestination.calendar.title, "Meetings")
         XCTAssertEqual(SidebarDestination.calendar.rawValue, "calendar", "saved selections and tour links use it")
     }
@@ -284,7 +289,7 @@ final class SidebarSectionTests: XCTestCase {
 
     func testDevOnlyInstallSeesExactlyTheUngatedTabs() {
         let visible = SidebarDestination.allCases.filter {
-            $0.isVisible(disabledFeatures: Self.devOnlyDisabled, connected: .none)
+            $0.isVisible(disabledFeatures: Self.devOnlyDisabled, connected: .none, modules: .none)
         }
         // Automations' feature is unmanaged by onboarding, so a dev-only
         // install keeps whatever state it has (here: on).
@@ -296,16 +301,16 @@ final class SidebarSectionTests: XCTestCase {
 
     func testDevOnlyFallbackIsHome() {
         XCTAssertEqual(
-            SidebarDestination.fallbackDestination(current: .catchUp, disabled: Self.devOnlyDisabled, connected: .none),
+            SidebarDestination.fallbackDestination(current: .catchUp, disabled: Self.devOnlyDisabled, connected: .none, modules: .none),
             .home
         )
-        XCTAssertNil(SidebarDestination.fallbackDestination(current: .targets, disabled: Self.devOnlyDisabled, connected: .none))
-        XCTAssertNil(SidebarDestination.fallbackDestination(current: .inbox, disabled: Self.devOnlyDisabled, connected: .none))
+        XCTAssertNil(SidebarDestination.fallbackDestination(current: .targets, disabled: Self.devOnlyDisabled, connected: .none, modules: .none))
+        XCTAssertNil(SidebarDestination.fallbackDestination(current: .inbox, disabled: Self.devOnlyDisabled, connected: .none, modules: .none))
     }
 
     func testFallbackIsHomeEvenWhenInboxShows() {
         XCTAssertEqual(
-            SidebarDestination.fallbackDestination(current: .statistics, disabled: [], connected: ConnectedSources(jira: true)),
+            SidebarDestination.fallbackDestination(current: .statistics, disabled: [], connected: ConnectedSources(jira: true), modules: .none),
             .home
         )
     }
@@ -329,7 +334,7 @@ final class SidebarSectionTests: XCTestCase {
         ]
         for c in cases {
             XCTAssertEqual(
-                SidebarDestination.catchUp.isVisible(disabledFeatures: c.disabled, connected: c.connected),
+                SidebarDestination.catchUp.isVisible(disabledFeatures: c.disabled, connected: c.connected, modules: .none),
                 c.expected, c.why
             )
         }
@@ -339,14 +344,15 @@ final class SidebarSectionTests: XCTestCase {
     func testInboxShowsWithoutAnySource() {
         let everythingDisabled: Set<String> = ["secretary-inbox", "slack-digests", "stream-digests"]
         for connected in [ConnectedSources(jira: true), ConnectedSources(calendar: true), ConnectedSources(slack: true), .none] {
-            XCTAssertTrue(SidebarDestination.inbox.isVisible(disabledFeatures: everythingDisabled, connected: connected), "\(connected)")
+            XCTAssertTrue(
+                SidebarDestination.inbox.isVisible(disabledFeatures: everythingDisabled, connected: connected, modules: .none), "\(connected)")
         }
     }
 
     /// A Jira-only install that lands on a hidden tab falls back to Home.
     func testJiraOnlyFallbackIsHome() {
         XCTAssertEqual(
-            SidebarDestination.fallbackDestination(current: .statistics, disabled: [], connected: ConnectedSources(jira: true)),
+            SidebarDestination.fallbackDestination(current: .statistics, disabled: [], connected: ConnectedSources(jira: true), modules: .none),
             .home
         )
     }
@@ -364,10 +370,10 @@ final class SidebarSectionTests: XCTestCase {
             (.catchUp, .none, false)
         ]
         for (tab, connected, expected) in cases {
-            XCTAssertEqual(tab.isVisible(disabledFeatures: [], connected: connected), expected, "\(tab) with \(connected)")
+            XCTAssertEqual(tab.isVisible(disabledFeatures: [], connected: connected, modules: .none), expected, "\(tab) with \(connected)")
         }
         // Both axes: a source alone does not resurrect a disabled feature's tab.
-        XCTAssertFalse(SidebarDestination.people.isVisible(disabledFeatures: ["people-cards"], connected: .all))
+        XCTAssertFalse(SidebarDestination.people.isVisible(disabledFeatures: ["people-cards"], connected: .all, modules: .none))
     }
 
     // MARK: - Collapsed-section badge aggregation
@@ -387,7 +393,8 @@ final class SidebarSectionTests: XCTestCase {
             in: .analytics,
             hidden: hidden,
             disabledFeatures: disabled,
-            connected: connected
+            connected: connected,
+            modules: .none
         ) { Self.insightsCounts[$0] ?? 0 }
     }
 
@@ -416,17 +423,17 @@ final class SidebarSectionTests: XCTestCase {
     /// Inbox once it was in FOCUS, is ignored.
     func testHiddenEntryOfARemovedTabIsIgnored() {
         XCTAssertEqual(insightsBadge(hidden: ["ideas", "briefings", "dayPlan", "tracks", "inbox"]), 15)
-        XCTAssertEqual(SidebarSection.today.partition(hidden: ["ideas", "dayPlan", "inbox"]).hidden, [])
+        XCTAssertEqual(HiddenItems.merged(userHidden: ["ideas", "dayPlan", "inbox"], removed: []) { _ in true }, [])
     }
 
     // MARK: - Navigation fallback
 
     func testFallbackDestinationSwitchesAwayWhenCurrentBecomesHidden() {
-        XCTAssertEqual(SidebarDestination.fallbackDestination(current: .memory, disabled: ["memory"], connected: .all), .home)
+        XCTAssertEqual(SidebarDestination.fallbackDestination(current: .memory, disabled: ["memory"], connected: .all, modules: .none), .home)
     }
 
     func testFallbackDestinationNilWhenCurrentStillVisible() {
-        XCTAssertNil(SidebarDestination.fallbackDestination(current: .targets, disabled: ["ideas"], connected: .all))
+        XCTAssertNil(SidebarDestination.fallbackDestination(current: .targets, disabled: ["ideas"], connected: .all, modules: .none))
     }
 
     // MARK: - Icon rail
@@ -473,5 +480,251 @@ final class SidebarSectionTests: XCTestCase {
     func testRailHelpAppendsAPositiveCount() {
         XCTAssertEqual(SidebarView.railHelp(title: "Digests", count: 4), "Digests · 4")
         XCTAssertEqual(SidebarView.railHelp(title: "Digests", count: 0), "Digests")
+    }
+
+    // MARK: - The Hidden list
+
+    /// The menu of an app whose database holds these removal marks and whose
+    /// preferences hold these tabs hidden by hand. Nothing else about the
+    /// modules is read, so the other tabs follow today's rule.
+    @MainActor
+    private struct Menu {
+        let app: AppState
+        let pool: DatabasePool
+        let defaults: UserDefaults
+
+        func view(folded: Bool = false) throws -> InspectableView<ViewType.ClassifiedView> {
+            @Bindable var state = app
+            return try SidebarView(selection: $state.selectedDestination, compact: folded, defaults: defaults)
+                .environment(app).inspect()
+        }
+
+        /// The tabs and section labels down to Chats, in the menu's order.
+        func texts() throws -> [String] {
+            // The first of the two layouts: the other is the same tabs in a scroll view.
+            try view().find(ViewType.ViewThatFits.self).vStack(0).findAll(ViewType.Text.self).map { try $0.string() }
+        }
+
+        func press(_ title: String) throws { try view().find(button: title).tap() }
+
+        // ViewInspector does not read a context menu, so its content is pressed.
+        func pressHide(_ tab: SidebarDestination) throws {
+            try view().find(SidebarView.self).actualView().hideButton(tab).inspect().find(button: "Hide").tap()
+        }
+
+        func pressReturn(_ action: String, _ item: HiddenItem) throws {
+            try view().find(SidebarView.self).actualView().returnButton(item).inspect().find(button: action).tap()
+        }
+    }
+
+    @MainActor
+    private func menu(
+        removed: Set<ModuleID> = [],
+        hidden: Set<String> = [],
+        isListOpen: Bool = false,
+        connected: ConnectedSources = .all,
+        before: (Database) throws -> Void = { _ in }
+    ) throws -> Menu {
+        let app = AppState.isolated()
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        try manager.dbPool.write { db in
+            for id in removed { _ = try ModuleStateQueries.remove(db, id, at: 50) }
+            try before(db)
+        }
+        app.databaseManager = manager
+        app.featureVisibility.connectedSources = connected
+        app.modules.start(pool: manager.dbPool)
+        addTeardownBlock { @MainActor in
+            app.modules.stop()
+            TestDatabase.cleanup(path: path)
+        }
+        let defaults = try scratchDefaults()
+        defaults.set(Array(hidden), forKey: "sidebar.hiddenItems")
+        defaults.set(false, forKey: SidebarView.storageKey(.analytics))
+        if isListOpen { defaults.set(false, forKey: SidebarView.hiddenListKey) }
+        return Menu(app: app, pool: manager.dbPool, defaults: defaults)
+    }
+
+    /// Screen 6: Workbench and People removed, Statistics hidden by hand.
+    @MainActor
+    func testHiddenListHasEachItemOnce() throws {
+        let all = HiddenItems.merged(
+            userHidden: ["statistics", "people", "memory", "inbox"], removed: [.people, .workbench]
+        ) { $0 != .memory && $0 != .people }
+        XCTAssertEqual(all, [
+            HiddenItem(destination: .workbench, isRemoved: true), HiddenItem(destination: .people, isRemoved: true),
+            HiddenItem(destination: .statistics, isRemoved: false)
+        ], "the menu's order; Memory's own rule hides it, and the Inbox has no Hide")
+
+        let menu = try menu(removed: [.workbench, .people], hidden: ["statistics", "people"], isListOpen: true)
+        XCTAssertEqual(try menu.texts(), [
+            "Home", "Inbox", "Targets", "Automations", "Meetings", "FOCUS", "Catch Up", "INSIGHTS", "Digests", "Memory",
+            "HIDDEN · 3", "Workbench", "People", "Statistics"
+        ])
+    }
+
+    @MainActor
+    func testNothingHiddenHasNoList() throws {
+        XCTAssertFalse(try menu(isListOpen: true).texts().contains { $0.hasPrefix("HIDDEN") })
+        // Statistics has no source, so its own rule hides it.
+        let noSource = try menu(hidden: ["statistics"], isListOpen: true, connected: .none)
+        XCTAssertFalse(try noSource.texts().contains { $0.hasPrefix("HIDDEN") })
+    }
+
+    /// Spec C128: its tab is in the menu, so it is not in Hidden.
+    @MainActor
+    func testRemovedDigestsWithDecisionsIsNotInHidden() throws {
+        let held = try menu(removed: [.digests], isListOpen: true) {
+            _ = try TestDatabase.insertIdea($0, kind: "decision", status: "active")
+        }
+        XCTAssertEqual(try held.texts().filter { $0 == "Digests" }.count, 1)
+        XCTAssertFalse(try held.texts().contains { $0.hasPrefix("HIDDEN") })
+
+        let empty = try menu(removed: [.digests], isListOpen: true)
+        XCTAssertEqual(Array(try empty.texts().suffix(2)), ["HIDDEN · 1", "Digests"])
+    }
+
+    @MainActor
+    func testClickOnARemovedModuleBringsItBackAndOpensIt() async throws {
+        let menu = try menu(removed: [.people], isListOpen: true)
+        try menu.press("People")
+        await untilObserved { menu.app.selectedDestination == .people }
+        XCTAssertFalse(menu.app.modules.isRemoved(.people))
+        XCTAssertEqual(Array(try menu.texts().suffix(4)), ["Digests", "People", "Memory", "Statistics"])
+    }
+
+    @MainActor
+    func testBringBackInTheMenuOfAnItemOpensNothing() async throws {
+        let menu = try menu(removed: [.people], isListOpen: true)
+        try menu.pressReturn("Bring Back", HiddenItem(destination: .people, isRemoved: true))
+        await untilObserved { !menu.app.modules.isRemoved(.people) }
+        XCTAssertEqual(menu.app.selectedDestination, .home)
+    }
+
+    @MainActor
+    func testBringBackFromHiddenListKeepsTheUserHiding() async throws {
+        let menu = try menu(removed: [.people], hidden: ["people"], isListOpen: true)
+        XCTAssertEqual(Array(try menu.texts().suffix(2)), ["HIDDEN · 1", "People"])
+        try menu.press("People")
+        await untilObserved { menu.app.selectedDestination == .people }
+        XCTAssertFalse(menu.app.modules.isRemoved(.people))
+        XCTAssertEqual(menu.defaults.stringArray(forKey: "sidebar.hiddenItems"), ["people"])
+        XCTAssertEqual(Array(try menu.texts().suffix(2)), ["HIDDEN · 1", "People"], "still hidden by hand, and open")
+
+        try menu.pressReturn("Show", HiddenItem(destination: .people, isRemoved: false))
+        XCTAssertEqual(menu.defaults.stringArray(forKey: "sidebar.hiddenItems"), [])
+        XCTAssertFalse(try menu.texts().contains("HIDDEN · 1"))
+    }
+
+    /// An item hidden by hand opens on a click and stays hidden; Hide puts one there.
+    @MainActor
+    func testHideAndAClickOnAnItemHiddenByHand() throws {
+        let menu = try menu(isListOpen: true)
+        try menu.pressHide(.statistics)
+        XCTAssertEqual(menu.defaults.stringArray(forKey: "sidebar.hiddenItems"), ["statistics"])
+        XCTAssertEqual(Array(try menu.texts().suffix(2)), ["HIDDEN · 1", "Statistics"])
+        try menu.press("Statistics")
+        XCTAssertEqual(menu.app.selectedDestination, .statistics)
+        XCTAssertEqual(Array(try menu.texts().suffix(2)), ["HIDDEN · 1", "Statistics"])
+    }
+
+    @MainActor
+    func testFailedBringBackSaysWhy() async throws {
+        let menu = try menu(removed: [.people], isListOpen: true) { db in
+            try db.execute(sql: """
+                CREATE TRIGGER no_more BEFORE UPDATE ON module_state BEGIN SELECT RAISE(ABORT, 'disk is full'); END
+                """)
+        }
+        try menu.press("People")
+        await untilObserved { menu.app.modules.errors[.people] != nil }
+        XCTAssertEqual(menu.app.selectedDestination, .home, "a click opens nothing")
+        XCTAssertTrue(menu.app.modules.isRemoved(.people))
+        let shown = try menu.texts().suffix(3)
+        XCTAssertEqual(Array(shown.prefix(2)), ["HIDDEN · 1", "People"])
+        XCTAssertTrue(try XCTUnwrap(shown.last).contains("disk is full"))
+
+        try await menu.pool.write { try $0.execute(sql: "DROP TRIGGER no_more") }
+        try menu.press("People")
+        await untilObserved { menu.app.selectedDestination == .people }
+        XCTAssertNil(menu.app.modules.errors[.people])
+    }
+
+    @MainActor
+    func testHiddenIsClosedAtFirstAndKeepsItsState() throws {
+        let menu = try menu(hidden: ["statistics"])
+        XCTAssertEqual(try menu.texts().last, "HIDDEN · 1")
+        try menu.press("HIDDEN · 1")
+        XCTAssertEqual(menu.defaults.object(forKey: "sidebar.hidden.collapsed") as? Bool, false)
+        XCTAssertEqual(try menu.texts().last, "Statistics", "a relaunch reads it back")
+        try menu.press("HIDDEN · 1")
+        XCTAssertEqual(try menu.texts().last, "HIDDEN · 1")
+    }
+
+    @MainActor
+    func testIconsFollowTheMenuWithoutHidden() throws {
+        let menu = try menu(removed: [.workbench, .people], hidden: ["statistics"], isListOpen: true)
+        let icons = try menu.view(folded: true).findAll(ViewType.Image.self).map { try $0.actualImage().name() }
+        let shown: [SidebarDestination] = [
+            .home, .inbox, .targets, .automations, .calendar, .catchUp, .digests, .memory, .chat
+        ]
+        for tab in shown { XCTAssertTrue(icons.contains(tab.icon), tab.title) }
+        for tab in [SidebarDestination.workbench, .people, .statistics] {
+            XCTAssertFalse(icons.contains(tab.icon), tab.title)
+        }
+        let labels = try menu.view(folded: true).findAll(ViewType.Text.self).map { try $0.string() }
+        XCTAssertFalse(labels.contains { $0.hasPrefix("HIDDEN") }, "\(labels)")
+    }
+
+    /// In a window lower than the open menu the tabs scroll, and what stands
+    /// under them is not pushed out.
+    @MainActor
+    func testMenuScrollsInALowWindow() throws {
+        let menu = try menu(removed: [.workbench, .people], hidden: ["statistics"], isListOpen: true, connected: .none)
+        @Bindable var state = menu.app
+        let column = VStack(spacing: 0) {
+            SidebarTopRow(showMenu: .constant(true))
+            SidebarView(selection: $state.selectedDestination, defaults: menu.defaults)
+        }
+        func hosted(height: CGFloat) -> NSHostingController<some View> {
+            let host = NSHostingController(rootView: column.frame(width: 180).environment(menu.app))
+            host.view.frame = NSRect(x: 0, y: 0, width: 180, height: height)
+            host.view.layoutSubtreeIfNeeded()
+            return host
+        }
+        func scrolls(_ view: NSView) -> Bool { view is NSScrollView || view.subviews.contains(where: scrolls) }
+
+        let low = hosted(height: 500)
+        XCTAssertLessThanOrEqual(low.sizeThatFits(in: CGSize(width: 180, height: 500)).height, 500)
+        XCTAssertTrue(scrolls(low.view))
+        XCTAssertFalse(scrolls(hosted(height: 800).view), "with room it is the plain menu")
+    }
+
+    @MainActor
+    func testSectionWithNoVisibleTabHasNoHeader() throws {
+        let menu = try menu(removed: [.catchUp], hidden: ["digests", "people", "memory", "statistics"])
+        XCTAssertEqual(
+            try menu.texts(),
+            ["Home", "Inbox", "Targets", "Workbench", "Automations", "Meetings", "HIDDEN · 5"])
+    }
+
+    /// The menu's room in the smallest window: 600 pt less the row above and
+    /// the status bar below. The part above Chats scrolls, so Chats, the tools
+    /// and the next meeting stay on screen, also with a reason under a module.
+    @MainActor
+    func testMenuFitsTheSmallestWindow() async throws {
+        let menu = try menu(removed: [.workbench, .people], hidden: ["statistics"], isListOpen: true) { db in
+            try db.execute(sql: """
+                CREATE TRIGGER no_more BEFORE UPDATE ON module_state
+                BEGIN SELECT RAISE(ABORT, 'The database is busy with a long write of another process'); END
+                """)
+        }
+        for id in [ModuleID.workbench, .people] { _ = await menu.app.modules.bringBack(id) }
+        @Bindable var state = menu.app
+        let sidebar = SidebarView(selection: $state.selectedDestination, defaults: menu.defaults)
+            .environment(menu.app).frame(width: 180)
+        let room: CGFloat = 600 - 27 - 25
+        let controller = NSHostingController(rootView: sidebar)
+        XCTAssertGreaterThan(NSHostingView(rootView: sidebar).fittingSize.height, room, "more than fits")
+        XCTAssertEqual(controller.sizeThatFits(in: CGSize(width: 180, height: room)).height, room)
     }
 }

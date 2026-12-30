@@ -80,7 +80,7 @@ final class HomeViewTests: XCTestCase {
             brief: HomeBriefState(readiness: HomeDayZoneView.readinessLine(off[.briefing], briefingHour: 8))))
         XCTAssertTrue(shown.contains("Waiting for you"))
         XCTAssertTrue(shown.contains("Day"))
-        XCTAssertTrue(shown.contains("The brief is off — turn it on in Settings → Features."))
+        XCTAssertTrue(shown.contains("The brief is off — turn it on in Automations → Built in."))
     }
 
     // MARK: - Background AI (#1886, spec §6.3)

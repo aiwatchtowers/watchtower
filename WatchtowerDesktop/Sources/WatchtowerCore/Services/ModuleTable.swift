@@ -31,7 +31,7 @@ package enum ModuleSource: CaseIterable, Sendable {
     /// Known limit: `ConnectedSources` does not tell Gmail from IMAP or
     /// Google Calendar from CalDAV, so while the policy allows one of the
     /// two, a connected account of the other still counts.
-    func isAllowed(by policy: ManagedPolicy) -> Bool {
+    package func isAllowed(by policy: ManagedPolicy) -> Bool {
         policySources.contains(where: policy.sourceAllowed)
     }
 
@@ -131,7 +131,7 @@ package enum ModuleNeeds {
             part.switchID.map { !inputs.disabledFeatureIDs.contains($0) } ?? true
         }
         let on = parts.filter(isOn)
-        let digestsOff = inputs.disabledFeatureIDs.contains(slackDigestsID)
+        let digestsOff = inputs.disabledFeatureIDs.contains(ModuleTable.slackDigestsID)
         let works = on.contains { hasSource($0, inputs) && !($0.readsSlackDigests && digestsOff) }
         let aiReady = !row.needsAI || inputs.backgroundAI.isAllowed
         if works { return aiReady ? nil : .step(.allowBackgroundAI) }
@@ -141,10 +141,8 @@ package enum ModuleNeeds {
         let off = parts.filter { $0.need == first.need && !isOn($0) }.compactMap(\.switchID)
         if !off.isEmpty { return .step(.turnOn(off)) }
         if !on.contains(where: { hasSource($0, inputs) }) { return .step(sourceStep(on, inputs)) }
-        return .step(.turnOn([slackDigestsID]))
+        return .step(.turnOn([ModuleTable.slackDigestsID]))
     }
-
-    private static let slackDigestsID = "slack-digests"
 
     private static func aiForbidden(_ inputs: ReadinessInputs, _ policy: ManagedPolicy) -> Bool {
         policy.allowBackgroundAI == false
@@ -181,6 +179,8 @@ package enum ModuleNeeds {
 /// One row per module (spec §2.2's table). Inbox, Home, Targets, Connections
 /// and Automations have none: they cannot be removed.
 package enum ModuleTable {
+    package static let slackDigestsID = "slack-digests"
+
     package static let rows: [ModuleRow] = [
         ModuleRow(
             id: .workbench, name: "Workbench",
@@ -199,7 +199,7 @@ package enum ModuleTable {
         ModuleRow(
             id: .digests, name: "Digests", sentence: tabSentence("digests"),
             parts: [
-                ModulePart("slack-digests", need: .sources([.slack])),
+                ModulePart(slackDigestsID, need: .sources([.slack])),
                 ModulePart("stream-digests", need: .sources([.mail, .jira, .linear]))
             ],
             needsAI: true, tab: "digests"),

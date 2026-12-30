@@ -47,6 +47,9 @@ struct HomeView: View {
                 aiSpend: appState.homeCenter.aiSpend(appState.homeCenter.switches.numbers),
                 onAllowBackgroundAI: { appState.presentBackgroundAIConsent() },
                 backgroundAI: HomeBackgroundAICard.make(appState.backgroundAI),
+                modules: appState.homeModuleRows,
+                moduleStore: appState.modules,
+                showsWatchman: appState.showsWatchmanOnHome,
                 recoveryCard: appState.databaseKeyRecovery.homeCard,
                 onCreateRecoveryPhrase: { appState.createRecoveryPhraseFromHome() },
                 onRecoveryNotNow: { appState.dismissRecoveryPhraseCard() }
@@ -121,6 +124,14 @@ struct HomeContent: View {
     /// card above the Getting ready zone, never hidden with it.
     let backgroundAI: HomeBackgroundAICard?
     let onAllowBackgroundAI: () -> Void
+    /// The "Not set up" card's rows and the store behind their buttons; nil
+    /// rows: no card.
+    let modules: HomeModuleRows?
+    let moduleStore: ModuleStateStore?
+    /// The card opens unfolded; the owner's own press is the card's state.
+    let unfoldsModules: Bool
+    /// Watchman's own block; without it Watchman may have a row in the card.
+    let showsWatchman: Bool
     /// The one-time recovery phrase card (spec §8.1, O7 (b)), above the
     /// first zone.
     let recoveryCard: RecoveryPhraseHomeCard?
@@ -158,11 +169,19 @@ struct HomeContent: View {
         aiSpend: HomeAISpend = .unavailable,
         onAllowBackgroundAI: @escaping () -> Void = {},
         backgroundAI: HomeBackgroundAICard? = nil,
+        modules: HomeModuleRows? = nil,
+        moduleStore: ModuleStateStore? = nil,
+        showsWatchman: Bool = true,
         recoveryCard: RecoveryPhraseHomeCard? = nil,
         onCreateRecoveryPhrase: @escaping () -> Void = {},
         onRecoveryNotNow: @escaping () -> Void = {},
-        showsLearnAll: Bool = false
+        showsLearnAll: Bool = false,
+        unfoldsModules: Bool = false
     ) {
+        self.unfoldsModules = unfoldsModules
+        self.modules = modules
+        self.moduleStore = moduleStore
+        self.showsWatchman = showsWatchman
         self.recoveryCard = recoveryCard
         self.onCreateRecoveryPhrase = onCreateRecoveryPhrase
         self.onRecoveryNotNow = onRecoveryNotNow
@@ -273,15 +292,21 @@ struct HomeContent: View {
                         coachNote: coachNote)
                         .homeGridSlot(.workbench)
                 }
+                if let modules, let moduleStore {
+                    HomeModulesCard(rows: modules, store: moduleStore, isUnfolded: unfoldsModules) { onLink(.connect(.anySource)) }
+                        .homeGridSlot(.modules)
+                }
                 if let learn, !learn.home.isEmpty {
                     LearnZoneView(selection: learn, actions: learnActions) { showsLearnAll = true }
                         .homeGridSlot(.learn)
                 }
-                WatchmanHomeRow(
-                    counts: snapshot.watchman, off: snapshot.watchmanOff, failed: snapshot.watchmanFailed,
-                    onOpen: { onLink(.watchmanJournal) }, onTurnOn: { onLink(.watchmanTurnOn) },
-                    onRetry: onRetryWatchman)
-                    .homeGridSlot(.watchman)
+                if showsWatchman {
+                    WatchmanHomeRow(
+                        counts: snapshot.watchman, off: snapshot.watchmanOff, failed: snapshot.watchmanFailed,
+                        onOpen: { onLink(.watchmanJournal) }, onTurnOn: { onLink(.watchmanTurnOn) },
+                        onRetry: onRetryWatchman)
+                        .homeGridSlot(.watchman)
+                }
                 // From the first numbers read on; the shown range's numbers,
                 // none while its read is in flight.
                 if snapshot.numbers != nil || snapshot.numbersWeek != nil {

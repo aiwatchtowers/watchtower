@@ -13,7 +13,8 @@ struct EmptyStateContext {
     var isTurningOn: (String) -> Bool = { _ in false }
     /// Turn on, Connect and Open Settings; a tab's own action is the tab's.
     var perform: (EmptyStateAction) -> Void = { _ in }
-    /// A tab whose module is not set up draws `ModuleNotSetUpView`; nil, or
+    /// A tab whose module is not set up draws `ModuleNotSetUpView`, one whose
+    /// module was removed `ModuleRemovedView`; nil, or
     /// a module nothing is known about yet, keeps the empty state below.
     var modules: ModuleStateStore?
 
@@ -70,7 +71,11 @@ struct TabEmptyState<Extra: View>: View {
     }
 
     var body: some View {
-        if let copy = shownCopy, let modules = context.modules, let module = moduleNotSetUp {
+        if let modules = context.modules, let module, modules.isRemoved(module.id) {
+            ModuleRemovedView(row: module, store: modules, place: .tab)
+                .frame(maxWidth: PaneWidth.narrowPage)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if let copy = shownCopy, let modules = context.modules, let module = moduleNotSetUp {
             VStack(spacing: Spacing.medium) {
                 ModuleNotSetUpView(row: module, store: modules, size: .full, icon: copy.icon)
                 // The tab's own content offers to connect or turn on, which
@@ -107,10 +112,12 @@ struct TabEmptyState<Extra: View>: View {
         }
     }
 
+    private var module: ModuleRow? { ModuleTable.row(tab: copyKey) }
+
     /// The tab's module while it is not set up or closed by the organization.
     /// "Getting ready", used but empty and unknown keep the empty state.
     private var moduleNotSetUp: ModuleRow? {
-        guard let row = ModuleTable.row(tab: copyKey), let presence = context.modules?.presence(row.id),
+        guard let row = module, let presence = context.modules?.presence(row.id),
               presence == .notSetUp || presence == .closedByOrganization else { return nil }
         return row
     }

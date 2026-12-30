@@ -133,9 +133,10 @@ extension AppState {
     /// screen is hidden now, with why. A module with no screen of its own
     /// (`opens` nil) is never listed. `ManagedPolicy` has no feature key, so
     /// no feature is turned off by the organization yet: the policy set is
-    /// empty and the reasons are Settings or a missing connection.
+    /// empty and the reasons are Remove, Settings or a missing connection.
     func welcomeTourHiddenModules(_ modules: [WelcomeTourModule]) -> [WelcomeTourHiddenModule] {
         let visible = visibleHelpScreenIDs
+        let tabs = moduleTabs
         let disabled = featureVisibility.disabledFeatureIDs
         let connected = featureVisibility.connectedSources
         return modules.compactMap { module in
@@ -143,14 +144,15 @@ extension AppState {
             // An Inbox nav host (Briefings, Tracks…) hides with the Inbox.
             let destination = SidebarDestination(rawValue: opens)
                 ?? (InboxRoute.aliasHosts.contains(opens) ? .inbox : nil)
-            guard let destination, let reason = SidebarVisibility.hiddenReason(
+            guard let destination else { return nil }
+            let reason = tabs.modes[destination] == .hidden ? .removed : SidebarVisibility.hiddenReason(
                 requiredFeatures: destination.requiredFeatures,
                 requiredSources: destination.requiredSources,
                 disabledFeatures: disabled,
                 policyDisabledFeatures: [],
                 connected: connected
-            ) else { return nil }
-            return WelcomeTourHiddenModule(id: module.id, reason: reason.text)
+            )
+            return reason.map { WelcomeTourHiddenModule(id: module.id, reason: $0.text) }
         }
     }
 

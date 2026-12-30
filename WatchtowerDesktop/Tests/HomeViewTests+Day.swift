@@ -384,7 +384,7 @@ extension HomeViewTests {
         XCTAssertEqual(HomeDayZoneView.readinessLine(.scheduled(.nextCycle(minutes: 15)), briefingHour: 8),
                        "Brief within ~15 min")
         XCTAssertEqual(HomeDayZoneView.readinessLine(.off, briefingHour: 8),
-                       "The brief is off — turn it on in Settings → Features.")
+                       "The brief is off — turn it on in Automations → Built in.")
         XCTAssertEqual(HomeDayZoneView.readinessLine(.preparing(detail: nil), briefingHour: 8), "Brief: Preparing now")
         XCTAssertNil(HomeDayZoneView.readinessLine(nil, briefingHour: 8))
 

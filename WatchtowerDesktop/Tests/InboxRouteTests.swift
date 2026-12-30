@@ -159,7 +159,10 @@ final class InboxRouteTests: XCTestCase {
         }
         // A hidden-items entry naming one is ignored: FOCUS shows Catch Up,
         // and the Inbox sits at the root (Inbox redesign D1).
-        XCTAssertEqual(SidebarSection.today.partition(hidden: Set(expected.keys)).visible, [.catchUp])
+        XCTAssertEqual(
+            SidebarView.visibleItems(
+                in: .today, hidden: Set(expected.keys), disabledFeatures: [], connected: .all, modules: .none),
+            [.catchUp])
         XCTAssertTrue(SidebarDestination.rootItems.contains(.inbox))
     }
 

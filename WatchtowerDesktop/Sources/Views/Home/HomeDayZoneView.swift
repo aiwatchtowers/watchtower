@@ -126,7 +126,7 @@ struct HomeDayZoneView: View {
         case nil: return nil
         case .ready?, .scheduled(.at)?: return "Brief at \(hourLabel(briefingHour))"
         case .scheduled(let eta)?: return "Brief \(FeatureReadiness.phrase(eta))"
-        case .off?: return "The brief is off — turn it on in Settings → Features."
+        case .off?: return "The brief is off — turn it on in Automations → Built in."
         case let readiness?: return "Brief: \(FeatureReadiness.line(readiness))"
         }
     }

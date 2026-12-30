@@ -31,16 +31,44 @@ extension AppState {
     }
 
     /// The links Home's links zone may show: each only while its tab is
-    /// visible (and, for the brief and the plan, their feature is on).
+    /// visible (and, for the brief and the plan, their feature is on). They
+    /// lead to content, so a tab that only explains its module has no link,
+    /// and neither has a removed module, also while its tab holds decisions.
     var homeLinksAllowed: Set<HomeLinkKind> {
         let disabled = featureVisibility.disabledFeatureIDs
         let connected = featureVisibility.connectedSources
         return Set(Self.homeLinkTabs
             .filter { _, tab, feature in
-                tab.isVisible(disabledFeatures: disabled, connected: connected)
+                tab.isVisible(disabledFeatures: disabled, connected: connected, modules: .none)
+                    && ModuleTable.row(tab: tab.rawValue).map { modules.isRemoved($0.id) } != true
                     && feature?.featureID.map(disabled.contains) != true
             }
             .map(\.0))
+    }
+
+    /// What Home's "Not set up" card lists; nil: no card.
+    var homeModuleRows: HomeModuleRows? {
+        HomeModuleRows.make(
+            notSetUp: modules.notSetUp, nextStep: modules.tryModule,
+            gettingReady: homeCenter.snapshot?.gettingReady ?? .hidden,
+            asksForAI: HomeBackgroundAICard.make(backgroundAI)?.actionTitle != nil,
+            hasWorkbench: hasWorkbench, showsWatchman: showsWatchmanOnHome,
+            connected: featureVisibility.connectedSources, policy: managedPolicy.policy)
+    }
+
+    /// Until the list is read, a Workbench that is set up stands for one.
+    private var hasWorkbench: Bool {
+        guard let workbenches = workbenchesViewModel, workbenches.listWasRead else {
+            return modules.presence(.workbench) == .setUp
+        }
+        return !workbenches.summaries.isEmpty
+    }
+
+    var showsWatchmanOnHome: Bool {
+        guard let snapshot = homeCenter.snapshot else { return false }
+        return HomeModuleRows.showsWatchman(
+            presence: modules.presence(.watchman), isRemoved: modules.isRemoved(.watchman),
+            off: snapshot.watchmanOff, failed: snapshot.watchmanFailed)
     }
 
     /// The sources Brief of the day may show: calendar rows only with a
@@ -69,8 +97,8 @@ extension AppState {
     }
 
     /// A Home click: a tab, or an item through the tab's own navigate helper.
-    /// A tab hidden right now is left to `applyFeatureFallback` (Navigation),
-    /// so a stale link lands on Home.
+    /// A tab hidden right now is left to `leaveHiddenTab`, so a stale link
+    /// lands on Home.
     func openHomeLink(_ link: HomeLink) { // swiftlint:disable:this cyclomatic_complexity
         switch link {
         case .inbox: selectedDestination = .inbox

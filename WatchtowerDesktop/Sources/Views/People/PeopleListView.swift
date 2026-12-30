@@ -10,6 +10,33 @@ struct PeopleListView: View {
     private static let teamSummaryID = "__team_summary__"
 
     var body: some View {
+        VStack(spacing: 0) {
+            if let vm = viewModel, !Self.isEmpty(vm) {
+                TabModuleRow(tab: .people, modules: appState.modules)
+            }
+            columns
+        }
+        .animation(.easeInOut(duration: 0.25), value: selectedUserID)
+        .navigationTitle("People")
+        .onAppear {
+            if let db = appState.databaseManager, viewModel == nil {
+                viewModel = PeopleViewModel(dbManager: db)
+                viewModel?.startObserving()
+            }
+            if let userID = appState.pendingPersonUserID {
+                selectedUserID = userID
+                appState.pendingPersonUserID = nil
+            }
+        }
+        .onChange(of: appState.pendingPersonUserID) { _, newID in
+            if let userID = newID {
+                selectedUserID = userID
+                appState.pendingPersonUserID = nil
+            }
+        }
+    }
+
+    private var columns: some View {
         HStack(spacing: 0) {
             if let vm = viewModel {
                 listPanel(vm)
@@ -72,24 +99,12 @@ struct PeopleListView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .animation(.easeInOut(duration: 0.25), value: selectedUserID)
-        .navigationTitle("People")
-        .onAppear {
-            if let db = appState.databaseManager, viewModel == nil {
-                viewModel = PeopleViewModel(dbManager: db)
-                viewModel?.startObserving()
-            }
-            if let userID = appState.pendingPersonUserID {
-                selectedUserID = userID
-                appState.pendingPersonUserID = nil
-            }
-        }
-        .onChange(of: appState.pendingPersonUserID) { _, newID in
-            if let userID = newID {
-                selectedUserID = userID
-                appState.pendingPersonUserID = nil
-            }
-        }
+    }
+
+    /// Nobody in the list, stopped people included (a filter that hides every
+    /// card is not this).
+    private static func isEmpty(_ vm: PeopleViewModel) -> Bool {
+        vm.cards.isEmpty && vm.stoppedPeopleIDs.isEmpty
     }
 
     /// No cards at all (a filter that hides every card is not this).
@@ -127,9 +142,9 @@ struct PeopleListView: View {
             if let error = vm.errorMessage {
                 WriteErrorBanner(message: error) { vm.errorMessage = nil }
             }
-            if vm.cards.isEmpty, vm.stoppedPeopleIDs.isEmpty, let error = vm.loadError {
+            if Self.isEmpty(vm), let error = vm.loadError {
                 ErrorView(title: "Error", message: error, actionTitle: PeopleCardCopy.retry) { vm.load() }
-            } else if vm.cards.isEmpty, vm.stoppedPeopleIDs.isEmpty {
+            } else if Self.isEmpty(vm) {
                 Self.emptyState(context: appState.emptyStateContext)
             } else {
                 if let error = vm.loadError {

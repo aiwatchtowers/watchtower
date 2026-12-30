@@ -44,9 +44,10 @@ enum HomeShotFixtures {
         numbersView: HomeNumbersView = .today,
         numbers: NumbersShot = .sample,
         workbenchFailed: Bool = false,
-        watchman: WatchmanShot = .night
+        watchman: WatchmanShot = .night,
+        modules: ModulesShot? = nil
     ) -> AnyView {
-        var zone = gettingReady ? Self.gettingReady : .hidden
+        var zone = modules?.zone ?? (gettingReady ? Self.gettingReady : .hidden)
         if backgroundAI != nil, case let .shown(cards, rows) = zone {
             zone = .shown(cards: cards.filter { !$0.feature.usesBackgroundAI }, sourceRows: rows)
         }
@@ -62,11 +63,22 @@ enum HomeShotFixtures {
                 purges: purges, learn: learn,
                 aiSpend: HomeAISpend(value: numbers == .zero ? "$0.00" : numbersView == .week ? "≥ $31.20" : "≥ $6.40",
                                      tooltip: LLMUsagePresentation.homeAISpendTooltip),
-                backgroundAI: backgroundAI, recoveryCard: recoveryCard))
+                backgroundAI: backgroundAI, modules: modules?.rows, moduleStore: modules?.store,
+                showsWatchman: modules?.showsWatchman ?? true, recoveryCard: recoveryCard,
+                unfoldsModules: modules?.isUnfolded ?? false))
         } catch {
             XCTFail("home shot fixture failed: \(error)")
             return AnyView(Text("fixture failed: \(String(describing: error))").foregroundStyle(.red))
         }
+    }
+
+    /// The "Not set up" card's values, with Getting ready as it stands beside it.
+    struct ModulesShot {
+        var zone = GettingReadyZone.hidden
+        let rows: HomeModuleRows?
+        let store: ModuleStateStore
+        let showsWatchman: Bool
+        var isUnfolded = false
     }
 
     /// Five features ready, five still preparing, one failed, and Jira to connect.
@@ -103,7 +115,8 @@ enum HomeShotFixtures {
     /// offsite, two meetings, one target due: `state-day-before-brief.png`);
     /// a day without meetings (`state-day-no-meetings.png`); a failed
     /// calendar read, which reads no events at all (`state-day-failed.png`).
-    enum DayShot { case week, beforeBrief, noMeetings, failed }
+    /// `.nothing`: a new install, no calendar and no target.
+    enum DayShot { case week, beforeBrief, noMeetings, failed, nothing }
 
     private static func snapshot(
         gettingReady: GettingReadyZone,
@@ -250,7 +263,7 @@ enum HomeShotFixtures {
         case .noMeetings:
             data.events = data.events.filter { $0.startDate >= calendar.startOfDay(for: now).addingTimeInterval(2 * 86400) }
             data.nextMeetingEvent = data.events.first
-        case .failed:
+        case .failed, .nothing:
             data.events = []
             data.allDayEvents = []
             data.nextMeetingEvent = nil
@@ -296,7 +309,7 @@ enum HomeShotFixtures {
                              link: .calendarEvent(id: id))
         }
         // A failed calendar read lists no event anywhere.
-        let noEvents = dayShot == .failed
+        let noEvents = dayShot == .failed || dayShot == .nothing
         return HomeFeed(
             ongoing: noEvents ? nil
                 : event("standup", "acme daily standup", minutes: -10, length: 25, chip: "until 10:55", ongoing: true),
@@ -304,7 +317,7 @@ enum HomeShotFixtures {
                 event("review", "Billing export review", minutes: 35, chip: "in 35 min", prep: true, isNext: true),
                 event("design", "Design critique", minutes: 200, length: 60)
             ],
-            due: dayShot == .beforeBrief ? [FeedDue(id: 4, title: "Q1 budget", overdue: false)] : [
+            due: dayShot == .nothing ? [] : dayShot == .beforeBrief ? [FeedDue(id: 4, title: "Q1 budget", overdue: false)] : [
                 FeedDue(id: 4, title: "Q1 budget", overdue: false),
                 FeedDue(id: 5, title: "Send the Q4 plan to Bob", overdue: true)
             ],
@@ -497,6 +510,8 @@ extension HomeShotFixtures {
         case today
         /// Before today's brief: the readiness line, then the calendar and the targets.
         case before
+        /// Morning brief is off.
+        case off
         /// The Inbox and the calendar reads failed.
         case readFailed
 
@@ -516,6 +531,8 @@ extension HomeShotFixtures {
                     feed: InboxListFeeds.feed(cards: [card]), now: now, calendar: calendar))
             case .before:
                 return HomeBriefState(readiness: HomeDayZoneView.readinessLine(.ready, briefingHour: 8))
+            case .off:
+                return HomeBriefState(readiness: HomeDayZoneView.readinessLine(.off, briefingHour: 8))
             case .readFailed:
                 return HomeBriefState(briefFailed: true, readiness: HomeDayZoneView.readinessLine(.ready, briefingHour: 8))
             }
