@@ -41,6 +41,10 @@ func StartForCheckin(ctx context.Context, d TwinDeps, workbenchID, target int64,
 	if err := t.checkinStartHeld(ctx, workbenchID, goal, target); err != nil {
 		return 0, err
 	}
+	intent, err := t.checkinPlanHeld(ctx, goal, target)
+	if err != nil {
+		return 0, err
+	}
 	folderID, err := t.targetFolderID(target)
 	if err == nil && folderID == 0 { // the leaf names no folder: the goal's, as the drive
 		folderID, err = t.targetFolderID(goal)
@@ -51,7 +55,7 @@ func StartForCheckin(ctx context.Context, d TwinDeps, workbenchID, target int64,
 	var ended error
 	started, sid, err := t.startForTarget(ctx, StartReq{WorkbenchID: workbenchID, TargetID: target, Cause: db.WatchmanStartDrive,
 		Brief: fmt.Sprintf("Work on target #%d", target), CapCause: fmt.Sprintf("a check-in's start on #%d", target),
-		FolderID: folderID, NextTask: true, DriveRoot: goal,
+		FolderID: folderID, NextTask: true, Intent: &intent, DriveRoot: goal,
 		Wanted: func() bool { ended = runs(); return ended == nil }})
 	switch {
 	case errors.Is(err, errStartUnwanted):
@@ -109,6 +113,34 @@ func (t *Twin) checkinStartHeld(ctx context.Context, workbenchID, goal, target i
 		return driveRefusal("nothing started on target #%d: a session has it or its group, or its merge or handover is under way or waits for the owner", target)
 	}
 	return nil
+}
+
+// checkinPlanHeld judges target's intent against its plan now, as the pass
+// before a drive does (HoldPlanTasks), since the check-in may have written it
+// in this turn. It returns the intent judged, for the claim to compare, or why
+// nothing starts: the plan's earlier tasks are not finished, or the intent
+// changed since the plan was read.
+func (t *Twin) checkinPlanHeld(ctx context.Context, goal, target int64) (string, error) {
+	leaf, err := t.d.DB.GetTargetByID(int(target))
+	if err != nil {
+		return "", fmt.Errorf("reading target %d: %w", target, err)
+	}
+	if _, planned := planOf(leaf.Intent); !planned {
+		return leaf.Intent, nil
+	}
+	checked := map[int64]string{}
+	if _, err := t.holdPlanTasksUnder(ctx, target, map[int64]bool{}, checked); err != nil {
+		return "", fmt.Errorf("checking the plan of target %d: %w", target, err)
+	}
+	if held, err := t.d.DB.WatchmanStartHeld(ctx, goal, target); err != nil {
+		return "", err
+	} else if held {
+		return "", driveRefusal("nothing started on target #%d: it waits for the plan's earlier tasks", target)
+	}
+	if checked[target] != leaf.Intent {
+		return "", driveRefusal("nothing started on target #%d: it is no free task, or it moved meanwhile", target)
+	}
+	return leaf.Intent, nil
 }
 
 // goalFull refuses a start on target while goal runs as many sessions as the

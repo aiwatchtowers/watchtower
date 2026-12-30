@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/db"
+	"watchtower/internal/tools"
 )
 
 func turnRuns() error { return nil }
@@ -323,4 +324,53 @@ func TestCheckinStart_FailureCountsWithTheDrive(t *testing.T) {
 	e.drive()
 	require.Error(t, checkin())
 	require.Equal(t, MaxAttempts, tries, "it is the owner's now")
+}
+
+// A check-in starts no task of a plan that waits for another, with no pass of
+// the twin before it: the hold is judged at its own start.
+func TestCheckinStart_PlanTaskWaitsForItsDependency(t *testing.T) {
+	e := newPlanEnv(t)
+	writePlan(t, e.benchFolder(), planText("none", "Task 1"))
+	ids := e.tasks(2)
+	id, err := StartForCheckin(context.Background(), e.twin.d, e.wb, ids[1], turnRuns)
+	require.ErrorContains(t, err, "waits for the plan's earlier tasks")
+	var refused *tools.ValidationError
+	require.ErrorAs(t, err, &refused)
+	assert.Zero(t, id)
+	assert.Empty(t, e.starts())
+	assert.Equal(t, heldOn(ids[0]), e.hold(ids[1]))
+
+	_, err = StartForCheckin(context.Background(), e.twin.d, e.wb, ids[0], turnRuns)
+	require.NoError(t, err)
+	e.wantLeafStarts(ids[0])
+}
+
+// The check-in points a free target's intent at a plan task whose dependency
+// is not finished, then starts it in the same turn.
+func TestCheckinStart_IntentPointedAtAWaitingPlanTask(t *testing.T) {
+	e := newPlanEnv(t)
+	writePlan(t, e.benchFolder(), planText("none", "Task 1"))
+	first, free := e.leaf("Part 1", "todo"), e.leaf("free", "todo")
+	e.exec(`UPDATE targets SET intent = ? WHERE id = ?`, planIntent(1), first)
+	e.twin.HoldPlanTasks(context.Background())
+	e.exec(`UPDATE targets SET intent = ? WHERE id = ?`, planIntent(2), free)
+	_, err := StartForCheckin(context.Background(), e.twin.d, e.wb, free, turnRuns)
+	require.ErrorContains(t, err, "waits for the plan's earlier tasks")
+	assert.Empty(t, e.starts())
+	assert.Equal(t, heldOn(first), e.hold(free))
+}
+
+// The intent changes between the check-in's judgement and its claim: the
+// claim compares it again and starts nothing.
+func TestCheckinStart_IntentChangedBeforeTheClaim(t *testing.T) {
+	e := newPlanEnv(t)
+	writePlan(t, e.benchFolder(), planText("none", "Task 1"))
+	ids := e.tasks(1)
+	e.twin.d.CheckAgent = func(context.Context, string) error {
+		e.exec(`UPDATE targets SET intent = ? WHERE id = ?`, planIntent(2), ids[0])
+		return nil
+	}
+	_, err := StartForCheckin(context.Background(), e.twin.d, e.wb, ids[0], turnRuns)
+	require.Error(t, err)
+	assert.Empty(t, e.starts())
 }
