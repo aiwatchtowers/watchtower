@@ -343,11 +343,11 @@ private struct DraftStub {
         var all: [pid_t] { [command, child] }
     }
 
-    /// Writes its own pid and its child's, then waits. In a loop: the child
-    /// may be gone before the script's own signal has come, and a script that
-    /// just ended there would skip its trap.
+    /// Writes its own pid and its child's, then waits. The second more is for
+    /// the trap: the child may be gone before the script's own signal has come,
+    /// and a script that just ended there would skip it.
     static let hangs = "sleep 60 & echo \"$$ $!\" > \"$DIR/pids.new\"; mv \"$DIR/pids.new\" \"$DIR/pids\"; "
-        + "while :; do wait; done"
+        + "wait; sleep 1"
 
     /// The same, but on SIGTERM it takes 1.5 s to finish.
     static let cleansUpSlowly = "trap 'sleep 1.5; echo cleaned up > \"$DIR/cleaned\"; exit 1' TERM; " + hangs
